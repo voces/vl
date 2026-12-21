@@ -1,5 +1,5 @@
 // The JS hosts' half of `-O` (L10): the compiler runs every step (`compiler/opt_pipe.vl`)
-// and this file only answers its requests, as `opt_pipeline` in `scripts/vl-host/src/optimize.rs`
+// and this file only answers its requests, as `opt_pipeline` in `scripts/vl-host/src/main.rs`
 // does natively — validate through the engine, print, and run binaryen through binaryen.js.
 // No compiler logic lives here: the argv binaryen runs is the compiler's, interpreted with
 // `wasm-opt`'s own rules, so a JS-host `-O` build is byte-identical to a native one.

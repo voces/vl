@@ -1,7 +1,7 @@
-// The tables the native host (`scripts/vl-host/src/`) shares with the compiler and std,
+// The tables the native host (`scripts/vl-host/src/main.rs`) shares with the compiler and std,
 // held to one answer by reading source text.
-// Errno: `mod wasi` in floor_fs.rs and std/fs.vl's `E*` consts each give WASI preview1's number;
-// a code on one side only is listed with its reason; the host spells no errno as a literal
+// Errno: `mod wasi` in main.rs and std/fs.vl's `E*` consts each give WASI preview1's number;
+// a code on one side only is listed with its reason; main.rs spells no errno as a literal
 // outside `mod wasi`; std/fs.vl is std's only errno source and `errnoName` names each code.
 // Floor: `FS_FLOOR` (compiler/check_intrinsics.vl) states every import beneath std:fs, std:args,
 // std:process and std:env; `HOST_FLOOR` names exactly its rows and states no signature, and
@@ -12,7 +12,7 @@ import { IoError, listDir, readTextFile } from "std:fs"
 import { sort } from "std:array"
 import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
 import { parseI64 } from "std:fmt"
-import { env, hostSource } from "./support/harness"
+import { env } from "./support/harness"
 
 function root(): string {
   const s = env("VL_STD")
@@ -97,10 +97,10 @@ function num(s: string): i32 {
 
 type HostTable = { table: Table, open: i32, close: i32 }
 
-// `mod wasi` in floor_fs.rs: one `pub const E…: i32 = N;` per line.
+// `mod wasi` in main.rs: one `pub const E…: i32 = N;` per line.
 function hostTable(src: string): HostTable {
-  const open = indexOfFrom(src, "\npub(crate) mod wasi {\n", 0)
-  if open < 0 { fail("floor_fs.rs: want a `mod wasi {` block, got none") }
+  const open = indexOfFrom(src, "\nmod wasi {\n", 0)
+  if open < 0 { fail("main.rs: want a `mod wasi {` block, got none") }
   const close = indexOfFrom(src, "\n}\n", open)
   const block = src.slice(open, close)
   const t = emptyTable()
@@ -122,12 +122,10 @@ function hostTable(src: string): HostTable {
     }
     if !ok {
       fail(
-        "floor_fs.rs mod wasi: want `pub const E…: i32 = N;`, got \""
-          + line
-          + "\"",
+        "main.rs mod wasi: want `pub const E…: i32 = N;`, got \"" + line + "\"",
       )
     }
-    add(t, name, n, "floor_fs.rs mod wasi")
+    add(t, name, n, "main.rs mod wasi")
   }
   return { table: t, open: open, close: close }
 }
@@ -182,20 +180,20 @@ function checkWasi(side: string, t: Table, w: Map<string, i32>): string[] {
 
 it("errno: host and std agree with each other and with WASI preview1", () => {
   const w = wasi()
-  const host = hostTable(read("scripts/vl-host/src/floor_fs.rs")).table
+  const host = hostTable(read("scripts/vl-host/src/main.rs")).table
   const std = stdTable(read("std/fs.vl"))
   if host.names.length < 10 || std.names.length < 5 {
     fail(
       "parsed too little: want >=10 host and >=5 std codes, got \{host.names.length} and \{std.names.length}",
     )
   }
-  const bad = checkWasi("floor_fs.rs", host, w)
+  const bad = checkWasi("main.rs", host, w)
   for b in checkWasi("std/fs.vl", std, w) { bad.push(b) }
   for name in std.names {
     const h = host.nums.get(name)
     const n = std.nums.get(name) ?? -1
     if h != null && h != n {
-      bad.push("\{name}: floor_fs.rs says \{h}, std/fs.vl says \{n}")
+      bad.push("\{name}: main.rs says \{h}, std/fs.vl says \{n}")
     }
   }
   const hostOnly: string[] = []
@@ -212,7 +210,7 @@ it("errno: host and std agree with each other and with WASI preview1", () => {
   const gotStd = join(sorted(stdOnly), ",")
   if gotHost != wantHost {
     bad.push(
-      "named only in floor_fs.rs: want [\{wantHost}] (HOST_ONLY), got [\{gotHost}]",
+      "named only in main.rs: want [\{wantHost}] (HOST_ONLY), got [\{gotHost}]",
     )
   }
   if gotStd != wantStd {
@@ -265,8 +263,8 @@ function errLiteral(line: string): boolean {
   }
 }
 
-it("errno: the host states no errno as a literal outside `mod wasi`", () => {
-  const src = hostSource(".")
+it("errno: main.rs states no errno as a literal outside `mod wasi`", () => {
+  const src = read("scripts/vl-host/src/main.rs")
   const h = hostTable(src)
   const bad: string[] = []
   let at = 0
@@ -277,7 +275,7 @@ it("errno: the host states no errno as a literal outside `mod wasi`", () => {
     i = i + 1
     if inside { continue }
     if commentedLiteral(line) || errLiteral(line) {
-      bad.push("host source line \{i}: " + trim(line))
+      bad.push("main.rs:\{i}: " + trim(line))
     }
   }
   if bad.length > 0 {
@@ -419,7 +417,7 @@ function block(src: string, head: string, what: string): string {
 
 // `HOST_FLOOR`'s names: each `("<name>", floor_<handler>)` entry.
 function hostNames(mainRs: string): string[] {
-  const body = block(mainRs, "const HOST_FLOOR:", "floor.rs")
+  const body = block(mainRs, "const HOST_FLOOR:", "main.rs")
   const out: string[] = []
   let from = 0
   while true {
@@ -460,17 +458,17 @@ function hostProblems(
   const g = join(sorted(host), ", ")
   if w != g {
     bad.push(
-      "floor.rs HOST_FLOOR against FS_FLOOR\n  want: " + w + "\n  got:  " + g,
+      "main.rs HOST_FLOOR against FS_FLOOR\n  want: " + w + "\n  got:  " + g,
     )
   }
   const seen: string[] = []
   for n in host {
     for m in seen {
-      if m == n { bad.push("floor.rs HOST_FLOOR: a name listed twice") }
+      if m == n { bad.push("main.rs HOST_FLOOR: a name listed twice") }
     }
     seen.push(n)
   }
-  const body = block(mainRs, "const HOST_FLOOR:", "floor.rs")
+  const body = block(mainRs, "const HOST_FLOOR:", "main.rs")
   const sigs: string[] = []
   const quoted = split(body, "\"")
   let i = 1
@@ -479,7 +477,7 @@ function hostProblems(
     i = i + 2
   }
   if sigs.length > 0 {
-    bad.push("floor.rs HOST_FLOOR spells a signature: " + join(sigs, ", "))
+    bad.push("main.rs HOST_FLOOR spells a signature: " + join(sigs, ", "))
   }
   if !buildRs.includes("compiler/check_intrinsics.vl") {
     bad.push("build.rs does not read FS_FLOOR")
@@ -544,7 +542,7 @@ it(
       "HOST_FLOOR",
       hostProblems(
         read("compiler/check_intrinsics.vl"),
-        read("scripts/vl-host/src/floor.rs"),
+        read("scripts/vl-host/src/main.rs"),
         read("scripts/vl-host/build.rs"),
       ),
     )
@@ -557,7 +555,7 @@ it("host floor: the checker and the builtin list read the table", () => {
 
 it("host floor: every check is red on a perturbed source", () => {
   const intr = read("compiler/check_intrinsics.vl")
-  const main = read("scripts/vl-host/src/floor.rs")
+  const main = read("scripts/vl-host/src/main.rs")
   const build = read("scripts/vl-host/build.rs")
   const row = "  \"__env_get__\", \"(u8[]) => u8[]\", \"\","
   red(

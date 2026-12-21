@@ -174,7 +174,7 @@ static SEEDS: Mutex<Option<Vec<SeedRef>>> = Mutex::new(None);
 /// The guest engine: wasm GC and the features `vl build` writes, the seed's wasm stack cap with an
 /// async stack at least that large, and no epoch or fuel, so no store needs a deadline.
 fn guest_engine() -> Result<Engine> {
-    let mut cfg = crate::engine::gc_config(Collector::Copying);
+    let mut cfg = crate::gc_config(Collector::Copying);
     cfg.gc_heap_initial_size(64 << 20);
     cfg.async_stack_size(crate::SEED_WASM_STACK + (1 << 20));
     cfg.max_wasm_stack(crate::SEED_WASM_STACK);
@@ -182,7 +182,7 @@ fn guest_engine() -> Result<Engine> {
     cfg.shared_memory(true);
     // A failure keeps its first line only, so a trap at the stack cap walks no frames.
     cfg.wasm_backtrace_max_frames(None);
-    crate::engine::pin_seed_isa(&mut cfg)?;
+    crate::pin_seed_isa(&mut cfg)?;
     Engine::new(&cfg)
 }
 
@@ -256,7 +256,7 @@ impl Recorder {
 struct GuestIo {
     out: Mutex<Vec<u8>>,
     reason: Mutex<Vec<u8>>,
-    win: Mutex<Option<crate::floor::IoWin>>,
+    win: Mutex<Option<crate::IoWin>>,
 }
 
 /// A guest's call of an import the kind leaves unbound: answered as `link`, naming it.
@@ -282,7 +282,7 @@ struct Tables {
 
 struct SeedRef {
     len: usize,
-    source: crate::seed::CompilerSource,
+    source: crate::CompilerSource,
     sha: Option<[u8; 32]>,
 }
 
@@ -496,7 +496,7 @@ impl Embed {
     }
 
     fn compile(&mut self, engine: &Engine, bytes: &[u8]) -> Reply {
-        let sha = crate::compile_cache::sha256(bytes);
+        let sha = crate::sha256(bytes);
         let cached = CACHE
             .lock()
             .unwrap()
@@ -512,7 +512,7 @@ impl Embed {
                 let made = if is_seed(bytes, &sha) {
                     seed_cached(engine, bytes)
                 } else {
-                    crate::compile_cache::cached_user_module(engine, bytes, || Module::from_binary(engine, bytes))
+                    crate::cached_user_module(engine, bytes, || Module::from_binary(engine, bytes))
                 };
                 match made {
                     Ok(m) => CACHE
@@ -645,16 +645,16 @@ fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
     let mut guard = SEEDS.lock().unwrap();
     let seeds = guard.get_or_insert_with(|| {
         let mut sources = Vec::new();
-        if let Ok(g) = crate::seed::RESOLVED_SEED.lock() {
+        if let Ok(g) = crate::RESOLVED_SEED.lock() {
             sources.extend(g.clone());
         }
-        sources.push(crate::seed::resolve_compiler_with_origin(None).0);
+        sources.push(crate::resolve_compiler_with_origin(None).0);
         sources
             .into_iter()
             .filter_map(|source| {
                 let len = match &source {
-                    crate::seed::CompilerSource::Path(p) => std::fs::metadata(p).ok()?.len() as usize,
-                    crate::seed::CompilerSource::Embedded(b) => b.len(),
+                    crate::CompilerSource::Path(p) => std::fs::metadata(p).ok()?.len() as usize,
+                    crate::CompilerSource::Embedded(b) => b.len(),
                 };
                 Some(SeedRef {
                     len,
@@ -670,8 +670,8 @@ fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
         }
         if s.sha.is_none() {
             s.sha = match &s.source {
-                crate::seed::CompilerSource::Path(p) => std::fs::read(p).ok().map(|b| crate::compile_cache::sha256(&b)),
-                crate::seed::CompilerSource::Embedded(b) => Some(b.sha256()),
+                crate::CompilerSource::Path(p) => std::fs::read(p).ok().map(|b| crate::sha256(&b)),
+                crate::CompilerSource::Embedded(b) => Some(b.sha256()),
             };
         }
         if s.sha.as_ref() == Some(sha) {
@@ -927,8 +927,8 @@ fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
         "imports",
         "__io_write__",
         move |mut c: Caller<'_, ()>, fd: i32, addr: i32, len: i32| -> i32 {
-            let Some(m) = crate::floor::GuestMem::of(c.get_export("memory")) else {
-                return -crate::floor_fs::wasi::EBADF;
+            let Some(m) = crate::GuestMem::of(c.get_export("memory")) else {
+                return -crate::wasi::EBADF;
             };
             let bytes = m
                 .read(&c, addr.max(0) as usize, len.max(0) as usize)
@@ -1011,16 +1011,16 @@ fn send(io: &GuestIo, fd: i32, bytes: &[u8]) -> i32 {
             let _ = std::io::stdout().flush();
             match std::io::stderr().write_all(bytes) {
                 Ok(()) => 0,
-                Err(e) => -crate::floor_fs::wasi_errno(&e),
+                Err(e) => -crate::wasi_errno(&e),
             }
         }
-        _ => -crate::floor_fs::wasi::EBADF,
+        _ => -crate::wasi::EBADF,
     }
 }
 
 /// The calling guest's window, kept for a trap in its start function, then drained.
 fn drain_caller(c: &mut Caller<'_, ()>, io: &GuestIo) {
-    let Some(w) = crate::floor::io_win(c.get_export("memory"), c.get_export("__vl_io_window__")) else {
+    let Some(w) = crate::io_win(c.get_export("memory"), c.get_export("__vl_io_window__")) else {
         return;
     };
     *io.win.lock().unwrap() = Some(w.clone());
@@ -1030,7 +1030,7 @@ fn drain_caller(c: &mut Caller<'_, ()>, io: &GuestIo) {
 /// A "program" guest's window drained, read from its instance.
 fn drain_guest(g: &mut Guest) {
     let Some(io) = g.io.clone() else { return };
-    let w = crate::floor::io_win(
+    let w = crate::io_win(
         g.inst.get_export(&mut g.store, "memory"),
         g.inst.get_export(&mut g.store, "__vl_io_window__"),
     );
@@ -1040,8 +1040,8 @@ fn drain_guest(g: &mut Guest) {
 }
 
 /// What window `w` holds, decoded and cleared by the program host's own reader, sent on.
-fn drain(cx: impl AsContextMut, w: &crate::floor::IoWin, io: &GuestIo) {
-    if let Some((stream, bytes)) = crate::floor::io_take(cx, w) {
+fn drain(cx: impl AsContextMut, w: &crate::IoWin, io: &GuestIo) {
+    if let Some((stream, bytes)) = crate::io_take(cx, w) {
         let _ = send(io, stream, &bytes);
     }
 }
@@ -1049,20 +1049,20 @@ fn drain(cx: impl AsContextMut, w: &crate::floor::IoWin, io: &GuestIo) {
 /// The resolved seed's module through the seed's disk cache: the same group as its own sidecars
 /// (`seed-<key>-<guest engine tag>.cwasm`), so the seed cache's pruning bounds it.
 fn seed_cached(engine: &Engine, bytes: &[u8]) -> Result<Module> {
-    let dir = crate::seed::seed_cache_dir();
-    let tag = crate::seed::engine_cache_tag(engine);
+    let dir = crate::seed_cache_dir();
+    let tag = crate::engine_cache_tag(engine);
     let sidecar = dir.as_ref().map(|d| {
         d.join(format!(
             "seed-{}-{tag}.cwasm",
-            crate::seed::seed_content_key(bytes)
+            crate::seed_content_key(bytes)
         ))
     });
     let hit = sidecar.as_ref().is_some_and(|p| p.exists());
-    let m = crate::seed::cached_module(engine, sidecar.as_deref(), hit, None, None, || {
+    let m = crate::cached_module(engine, sidecar.as_deref(), hit, None, None, || {
         Module::from_binary(engine, bytes)
     })?;
     if let (Some(p), false) = (sidecar.as_ref(), hit) {
-        crate::compile_cache::prune_user_cache(p);
+        crate::prune_user_cache(p);
     }
     Ok(m)
 }

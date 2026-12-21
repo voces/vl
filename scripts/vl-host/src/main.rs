@@ -37,24 +37,7 @@
 // directory: it pairs only with the copies inside it, so a pin is one file. An
 // explicit override still wins, and a distribution binary announces it on stderr.
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use crate::commands::{build_cmd, BuildOpts, run_cmd};
-use crate::compile::{
-    ROOT_QUERY, bare_refusal, DiagStyle, malformed_cached_result, read_module_key,
-    staged_root_and_cwd, StrOut,
-};
-use crate::engine::{finish_guest_profile, guest_fuel_on};
-use crate::optimize::{SRC_MODULE, wasm_frames};
-use crate::program::trap_report;
-use crate::pump::{
-    HOST_ABI, cli_pump, pack_check_result, print_pump_lines, pump_session, PumpOut,
-    unpack_check_result,
-};
-use crate::seed::{
-    compiler_hash, CompilerSource, embedded_std_hash, native_seed_for, resolve_compiler,
-    resolve_compiler_with_origin, resolved_std_modules, seed_cmd, seed_hash, SeedOrigin, std_cmd,
-    std_hash, std_source, StdOrigin, StdSource,
-};
+use std::sync::{Arc, Mutex};
 use wasmtime::*;
 
 /// The opt-in whole-compile file cache (`VL_COMPILE_CACHE=1`; incremental-compilation-design.md S1).
@@ -67,16 +50,6 @@ mod js_engine;
 mod std_embedded;
 /// `std:wasm`'s guest engine and its embed thread.
 mod wasm_embed;
-mod commands;
-mod compile;
-mod engine;
-mod floor;
-mod floor_fs;
-mod optimize;
-mod program;
-mod pump;
-mod seed;
-mod test_runner;
 
 // ── self-discovery: help, version, usage errors ───────────────────────────────
 //
@@ -126,7 +99,7 @@ mod test_runner;
 /// `is_terminal()` on the SPECIFIC stream being written — stdout for help,
 /// stderr for usage errors — so a piped stdout with a terminal stderr colors the
 /// error and not the pipe.
-pub(crate) fn color_ok(stream_is_terminal: bool) -> bool {
+fn color_ok(stream_is_terminal: bool) -> bool {
     stream_is_terminal
         && std::env::var_os("NO_COLOR").is_none()
         && std::env::var_os("TERM").map_or(true, |t| t != "dumb")
@@ -134,7 +107,7 @@ pub(crate) fn color_ok(stream_is_terminal: bool) -> bool {
 
 /// The ANSI fragments one printer uses, resolved for one stream. All-empty when
 /// color is off, so the format strings below need no branching.
-pub(crate) struct Style {
+struct Style {
     dim: &'static str,
     reset: &'static str,
 }
@@ -177,7 +150,7 @@ impl Style {
 /// per-type import family is i32/i64/f32/f64/bool/char), so there is nothing here
 /// to colour yet.
 #[derive(Clone, Copy)]
-pub(crate) struct Palette {
+struct Palette {
     /// `(open, close)` around a rendered number or boolean.
     value: (&'static str, &'static str),
 }
@@ -297,7 +270,7 @@ fn version_report() -> String {
 
 /// `vl`'s command line as the compiler seed parsed it (`compiler/cli_args.vl`): its fields in
 /// order, a repeated one once per value.
-pub(crate) struct CommandLine(Vec<(String, String)>);
+struct CommandLine(Vec<(String, String)>);
 
 impl CommandLine {
     /// The field's last value.
@@ -414,13 +387,10672 @@ fn unescape_field(v: &str) -> String {
 
 /// The seed reads the command line, so a seed that does not load ends the run: its error, then
 /// how to restore one.
-pub(crate) fn seed_unloaded(e: Error) -> ! {
+fn seed_unloaded(e: Error) -> ! {
     eprintln!("Error: {e:#}");
     eprintln!(
         "vl: the command line is read by the compiler seed, which did not load — restore it with \
          `scripts/refresh-compiler.sh --allow-refetch` in a checkout, or reinstall vl"
     );
     std::process::exit(EXIT_FAILED);
+}
+
+/// A `std/` directory is VL's own if it holds the modules `std/` is required to
+/// have. The marker exists for the DEVELOPMENT-TREE search below, which would
+/// otherwise happily adopt any unrelated directory called `std` sitting above the
+/// binary (`/usr/include/std`, a vendored C++ tree, …) and then report every
+/// `std:` import as a missing module rather than as the wrong directory.
+fn is_vl_std(dir: &std::path::Path) -> bool {
+    dir.join("array.vl").is_file() && dir.join("test.vl").is_file()
+}
+
+/// Whether THIS binary is a DISTRIBUTION artifact.
+///
+/// `--features embed-seed` bakes the compiler seed in, and a binary carrying its
+/// own seed is by definition the shipped one rather than a checkout's build
+/// output — so the same flag decides that the filesystem is not consulted for a
+/// seed or for std (D1573, D1574). A development build keeps both filesystem
+/// rungs, because that is how the repo's own scripts drive a freshly built seed
+/// and the tree they are editing.
+const DISTRIBUTION: bool = cfg!(feature = "embed-seed");
+
+/// A DEVELOPMENT TREE: a VL checkout, holding both the compiler sources and a real
+/// `std/`. Two markers rather than one, because `std/` alone is also what a
+/// release layout has beside a pinned binary — and adopting THAT is the silent
+/// pairing D1573 is about. This predicate names the tree someone is WORKING in.
+fn is_dev_tree(dir: &std::path::Path) -> bool {
+    dir.join("compiler").join("entry.vl").is_file() && is_vl_std(&dir.join("std"))
+}
+
+/// The development checkout this binary was built in — the nearest ancestor of the
+/// EXE that is one — or `None` on a distribution build, which never has one.
+///
+/// A walk rather than a fixed depth: `../../../..` was a property of one build
+/// layout (`scripts/vl-host/target/release/vl`), and a binary copied or symlinked
+/// to any other depth silently resolved NO std at all.
+fn dev_tree() -> Option<&'static std::path::Path> {
+    static TREE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    TREE.get_or_init(|| {
+        if DISTRIBUTION {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        dir.ancestors()
+            .find(|a| is_dev_tree(a))
+            .map(|p| p.to_path_buf())
+    })
+    .as_deref()
+}
+
+/// Where `std:` sources come from for this process.
+enum StdSource {
+    Dir(std::path::PathBuf),
+    Embedded,
+}
+
+/// WHY that source was chosen. `vl --version` and `vl std` name it, so "which std
+/// is this binary actually using" is a question with an answer rather than a
+/// guess about the machine it is running on.
+#[derive(Clone, Copy, PartialEq)]
+enum StdOrigin {
+    Env,      // $VL_STD
+    DevTree,  // the checkout the exe sits in
+    Embedded, // baked into this binary by `vl run scripts/gen-std.vl`
+}
+
+impl StdOrigin {
+    fn label(self) -> &'static str {
+        match self {
+            StdOrigin::Env => "$VL_STD override",
+            StdOrigin::DevTree => "development tree",
+            StdOrigin::Embedded => "embedded in this binary",
+        }
+    }
+}
+
+/// The resolved std source, decided ONCE per process (the announcement below must
+/// print once, and every `std:` import asks this).
+///
+/// A distribution binary ANNOUNCES an override, because the silence is the defect:
+/// a released `vl` reading some other checkout's `std/` compiles a program against
+/// sources its seed never saw, and nothing said so. A development build does not
+/// announce — it IS the exception, `$VL_STD` is how its own gates pin the tree
+/// under test, and `vl --version` reports the answer either way.
+fn std_source() -> &'static (StdSource, StdOrigin) {
+    static SOURCE: std::sync::OnceLock<(StdSource, StdOrigin)> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        if let Some(dir) = std::env::var_os("VL_STD") {
+            let dir = std::path::PathBuf::from(dir);
+            if DISTRIBUTION {
+                eprintln!("vl: using std from $VL_STD ({})", dir.display());
+            }
+            return (StdSource::Dir(dir), StdOrigin::Env);
+        }
+        if let Some(tree) = dev_tree() {
+            return (StdSource::Dir(tree.join("std")), StdOrigin::DevTree);
+        }
+        note_ignored_sibling_std();
+        (StdSource::Embedded, StdOrigin::Embedded)
+    })
+}
+
+/// A `std/` sitting beside a distribution binary is a PIN FROM THE OLD LAYOUT —
+/// two files copied, the binary and its sources. It is no longer read (the binary
+/// carries its own), and going silently inert is the same failure mode in reverse,
+/// so say it once and name both fixes.
+fn note_ignored_sibling_std() {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    else {
+        return;
+    };
+    if !dir.join("std").is_dir() {
+        return;
+    }
+    eprintln!(
+        "note: ignoring the `std/` beside this binary — this `vl` carries its own std \
+         (`vl std --hash`).\n      Delete it, or set $VL_STD to use it deliberately."
+    );
+}
+
+/// The embedded source of `std:<name>`, or `None` when this binary carries no such
+/// module. `STD_MODULES` is generated sorted, so the lookup is a binary search.
+fn embedded_std(name: &str) -> Option<&'static str> {
+    std_embedded::STD_MODULES
+        .binary_search_by_key(&name, |(n, _)| n)
+        .ok()
+        .map(|i| std_embedded::STD_MODULES[i].1)
+}
+
+/// Read the source of `std:<name>`, and on failure explain — ONCE per process —
+/// where the host actually looked.
+///
+/// The guest raises `Cannot resolve import "std:test" (no module std:test)`, which
+/// is true but reads as "VL has no such module" when the real cause is "this binary
+/// was pointed at a directory that is not VL's std". The host is the only side that
+/// knows where it read from, so it is the only side that can name it; the guest
+/// diagnostic stays exactly as it is and this rides alongside on stderr.
+fn read_std_module(name: &str) -> Option<String> {
+    let (source, origin) = std_source();
+    let found = match source {
+        StdSource::Dir(d) => read_utf8(&d.join(format!("{name}.vl"))),
+        StdSource::Embedded => embedded_std(name).map(str::to_string),
+    };
+    if found.is_none() {
+        static EXPLAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !EXPLAINED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            match source {
+                StdSource::Dir(d) => {
+                    eprintln!(
+                        "note: `std:{name}` was not found at {} ({})",
+                        d.join(format!("{name}.vl")).display(),
+                        origin.label()
+                    );
+                    if !d.is_dir() {
+                        eprintln!("      that directory does not exist");
+                    }
+                    if *origin == StdOrigin::Env {
+                        eprintln!(
+                            "      unset $VL_STD to use the std embedded in this binary \
+                             (`vl std --list`)"
+                        );
+                    }
+                }
+                StdSource::Embedded => eprintln!(
+                    "note: this `vl` carries {} std modules and `std:{name}` is not one \
+                     — see `vl std --list`",
+                    std_embedded::STD_MODULES.len()
+                ),
+            }
+        }
+    }
+    found
+}
+
+/// The identity of a std TREE, as 16 hex digits: FNV-1a 64 over
+/// `<name>\0<byte length>\0<source>\0` per module, in sorted name order.
+///
+/// `stdHash` in scripts/gen-std.vl computes the same digest over the same tree,
+/// and tests/vl/std_cmd.test.vl compares the two — so the answer this prints is
+/// cross-checked against an independent implementation rather than trusted. The
+/// length joins the fields so no rename can forge another tree's digest. Not
+/// cryptographic: it answers "is this the std that binary was built with".
+fn std_hash<'a>(modules: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |bytes: &[u8], h: &mut u64| {
+        for b in bytes {
+            *h = (*h ^ *b as u64).wrapping_mul(PRIME);
+        }
+    };
+    for (name, src) in modules {
+        feed(name.as_bytes(), &mut h);
+        feed(b"\0", &mut h);
+        feed(src.len().to_string().as_bytes(), &mut h);
+        feed(b"\0", &mut h);
+        feed(src, &mut h);
+        feed(b"\0", &mut h);
+    }
+    format!("{h:016x}")
+}
+
+/// The identity of a compiler SEED, as 16 hex digits — `std_hash`'s own fold,
+/// applied to the one blob a seed is. A byte COUNT alone cannot tell two seeds
+/// apart when they happen to match; this can, without a second hasher.
+fn seed_hash(bytes: &[u8]) -> String {
+    std_hash(std::iter::once(("seed", bytes)))
+}
+
+/// Every `.vl` under `dir` (recursive), as `(std:`-less name, source bytes)` sorted
+/// by name — the shape `std_hash` folds, and the same walk `collectStdSources` in
+/// scripts/gen-std.vl makes over the tree.
+fn read_std_dir(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &std::path::Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, &format!("{prefix}{name}/"), out);
+            } else if let Some(stem) = name.strip_suffix(".vl") {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push((format!("{prefix}{stem}"), bytes));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The resolved std as `(name, source bytes)` pairs — a directory read, or this
+/// binary's own copy. What `vl --version` and `vl std` count and hash.
+fn resolved_std_modules() -> Vec<(String, Vec<u8>)> {
+    match &std_source().0 {
+        StdSource::Dir(d) => read_std_dir(d),
+        StdSource::Embedded => std_embedded::STD_MODULES
+            .iter()
+            .map(|(n, s)| ((*n).to_string(), s.as_bytes().to_vec()))
+            .collect(),
+    }
+}
+
+/// The digest of this binary's OWN std copy — the one `vl std --list/--hash/--dump`
+/// speak for, whatever the resolution above picked.
+fn embedded_std_hash() -> String {
+    std_hash(
+        std_embedded::STD_MODULES
+            .iter()
+            .map(|(n, s)| (*n, s.as_bytes())),
+    )
+}
+
+/// The engine for a USER PROGRAM's store, its GC heap starting at `initial` bytes.
+///
+/// wasmtime's copying collector grows its heap once a collection leaves it half full, so
+/// `initial` only spares the small early heaps their collections. The price: committed
+/// memory tracks TOTAL allocation up to `initial`, per store.
+/// docs/internals/perf/gc-heap-policy-2026-09.md.
+fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
+    Engine::new(&gc_engine_config(collector, initial)?)
+}
+
+/// `gc_engine`'s configuration, for a caller that adds to it (`--case-timeout`'s epoch).
+fn gc_engine_config(collector: Collector, initial: u64) -> Result<Config> {
+    let mut cfg = gc_config(collector);
+    cfg.gc_heap_initial_size(initial);
+    // `$VL_FUEL=1` meters the program too (`[fuel] program`); the engine's cache tag keys a fuel
+    // module apart from a plain one.
+    if guest_fuel_on() {
+        cfg.consume_fuel(true);
+    }
+    // A program module cached under a pinned level loads on any runner that has it, as the
+    // seed's sidecar does; without it the cache key names this CPU and a CI cache misses.
+    pin_seed_isa(&mut cfg)?;
+    // A `--shared-memory` module's memory. wasmtime reads this flag only when it creates a
+    // shared memory — no codegen, no engine hash — so a module without one pays nothing.
+    cfg.wasm_threads(true);
+    cfg.shared_memory(true);
+    Ok(cfg)
+}
+
+/// `vl run`: one store per process. Past 16 MiB a larger first heap saves no CPU, since
+/// wasmtime grows the heap with the live set, and costs its size in committed memory.
+/// docs/internals/perf/gc-heap-policy-2026-09.md.
+const RUN_GC_HEAP_INITIAL: u64 = 16 << 20;
+
+/// `vl run --batch`: a fresh store per case, so every case that allocates past the heap
+/// faults in a heap of its own; at 256 MiB that cost a batch 45% of its wall time.
+const BATCH_GC_HEAP_INITIAL: u64 = 64 << 20;
+
+/// `vl test`: one store per worker and one worker per core, so the per-store price is
+/// multiplied; 8 MiB keeps most of the CPU win at a fraction of the memory.
+const TEST_GC_HEAP_INITIAL: u64 = 8 << 20;
+
+/// The user-program store's first GC heap size: `$VL_GC_HEAP` when set (bytes, or a
+/// number with a `K`, `M` or `G` binary suffix, e.g. `64M`), else `default`. An
+/// unparsable value is a hard error, as `$VL_GC`'s is, so a typo cannot quietly run
+/// at the default.
+fn gc_heap_initial(default: u64) -> Result<u64> {
+    let Some(raw) = std::env::var_os("VL_GC_HEAP") else {
+        return Ok(default);
+    };
+    match raw.to_str() {
+        Some("") => Ok(default),
+        Some(v) => parse_byte_size(v).ok_or_else(|| {
+            Error::msg(format!(
+                "unknown $VL_GC_HEAP `{v}` (bytes, or a number with a K, M or G suffix, at most 4G)"
+            ))
+        }),
+        None => {
+            bail!("$VL_GC_HEAP is not valid UTF-8 (bytes, or a number with a K, M or G suffix)")
+        }
+    }
+}
+
+/// `1234`, `64K`, `256M`, `1G` (binary multiples, either case); `None` for anything
+/// else, and for a size past the GC heap's 4 GiB index space.
+fn parse_byte_size(v: &str) -> Option<u64> {
+    let (digits, shift) = match v.as_bytes().last()?.to_ascii_uppercase() {
+        b'K' => (&v[..v.len() - 1], 10),
+        b'M' => (&v[..v.len() - 1], 20),
+        b'G' => (&v[..v.len() - 1], 30),
+        _ => (v, 0),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let bytes = digits.parse::<u64>().ok()?.checked_mul(1u64 << shift)?;
+    (bytes <= 1 << 32).then_some(bytes)
+}
+
+/// Copying-collector cycles in the current process, from wasmtime's trace log ("Begin copying
+/// collection", once per cycle): this version exposes no public counter. Printed under
+/// `$VL_GC_STATS=1` for the C1 regression guard (`tests/vl_gc_heap_shape_test.ts`).
+static GC_COLLECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The largest heap occupancy any collection left behind ("After collection, GC heap's
+/// allocated bytes = 0x…"): the peak live set as seen at a collection.
+static GC_MAX_LIVE: AtomicU64 = AtomicU64::new(0);
+
+/// What this thread's collections last reported: how many there were and the live bytes the
+/// latest left. Per thread because a store collects on the thread that runs it.
+#[derive(Clone, Copy, Default)]
+struct GcSeen {
+    collections: u64,
+    live: u64,
+}
+
+thread_local! {
+    static GC_SEEN: std::cell::Cell<GcSeen> = const {
+        std::cell::Cell::new(GcSeen { collections: 0, live: 0 })
+    };
+}
+
+struct GcStatsLog;
+
+/// The log targets carrying the three messages `GcStatsLog` reads.
+const GC_LOG_TARGETS: [&str; 3] = [
+    "wasmtime::runtime::vm::gc",
+    "wasmtime::runtime::vm::gc::enabled::copying",
+    "wasmtime::runtime::store::gc",
+];
+
+/// A `fmt::Write` keeping the first 96 bytes of a message, so reading one allocates nothing.
+struct LogPrefix {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl std::fmt::Write for LogPrefix {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// The hex number at the start of `s`, up to its first non-hex byte.
+fn leading_hex(s: &str) -> Option<u64> {
+    let end = s.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(s.len());
+    u64::from_str_radix(&s[..end], 16).ok()
+}
+
+impl log::Log for GcStatsLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() == log::Level::Trace && GC_LOG_TARGETS.contains(&metadata.target())
+    }
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let mut p = LogPrefix {
+            buf: [0; 96],
+            len: 0,
+        };
+        let _ = std::fmt::write(&mut p, *record.args());
+        // A cut inside a multi-byte character loses only the tail, which no prefix reads.
+        let msg = match std::str::from_utf8(&p.buf[..p.len]) {
+            Ok(s) => s,
+            Err(e) => std::str::from_utf8(&p.buf[..e.valid_up_to()]).unwrap_or(""),
+        };
+        let mut seen = GC_SEEN.get();
+        if msg.starts_with("Begin copying collection") {
+            GC_COLLECTIONS.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(n) = msg
+            .strip_prefix("After collection, GC heap's allocated bytes = 0x")
+            .and_then(leading_hex)
+        {
+            GC_MAX_LIVE.fetch_max(n, Ordering::Relaxed);
+            seen.collections += 1;
+            seen.live = n;
+        }
+        GC_SEEN.set(seen);
+    }
+    fn flush(&self) {}
+}
+
+static GC_STATS_LOG: GcStatsLog = GcStatsLog;
+
+/// Installs `GC_STATS_LOG`, once per process: the seed's heap-growth policy reads it, and
+/// so does `$VL_GC_STATS`. `log::set_logger` is one-shot, hence the `Once`.
+fn install_gc_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::set_max_level(log::LevelFilter::Trace);
+        let _ = log::set_logger(&GC_STATS_LOG);
+    });
+}
+
+/// Whether `$VL_GC_STATS=1` asks for the collection count when the run finishes; installs
+/// the log that counts them. Undocumented on purpose: a measurement facility, like
+/// `$VL_COMPILE_GC_TRACE`, not a tuning knob.
+fn maybe_install_gc_stats() -> bool {
+    if !gc_stats_on() {
+        return false;
+    }
+    install_gc_log();
+    true
+}
+
+/// Whether `$VL_GC_STATS=1` asked for the collector's readings.
+fn gc_stats_on() -> bool {
+    std::env::var("VL_GC_STATS").ok().as_deref() == Some("1")
+}
+
+/// The live bytes a collection forced once the compile returned left (`compile_end_live`), or
+/// `u64::MAX` when none ran.
+static GC_END_LIVE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Forces one collection of the compiler's store after its compile, and keeps what it left:
+/// what the compile retains, read at a fixed point whatever the earlier collections' timing.
+/// Kept out of `GC_MAX_LIVE` and `GC_COLLECTIONS`, which stay the readings of the compile's own.
+fn compile_end_live(store: &mut Store<()>) {
+    let max = GC_MAX_LIVE.load(Ordering::Relaxed);
+    let cycles = GC_COLLECTIONS.load(Ordering::Relaxed);
+    let before = GC_SEEN.get().collections;
+    if store.gc(None).is_ok() && GC_SEEN.get().collections > before {
+        GC_END_LIVE.store(GC_SEEN.get().live, Ordering::Relaxed);
+    }
+    GC_MAX_LIVE.store(max, Ordering::Relaxed);
+    GC_COLLECTIONS.store(cycles, Ordering::Relaxed);
+}
+
+/// The compiler's collections and peak live set on stderr, for `vl build` and the CLI pump;
+/// `vl build` adds the live set at compile end (`compile_end_live`).
+fn print_compile_gc_stats() {
+    let end = GC_END_LIVE.load(Ordering::Relaxed);
+    let tail = if end == u64::MAX {
+        String::new()
+    } else {
+        format!(", live at compile end: {} KiB", end >> 10)
+    };
+    eprintln!(
+        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}",
+        GC_COLLECTIONS.load(Ordering::Relaxed),
+        GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
+    );
+}
+
+/// Prints the collection count on stderr when `gc_stats` asked for it — after the
+/// run, so the count covers everything the program allocated — then passes
+/// `result` through unchanged.
+fn finish_gc_stats(gc_stats: bool, result: Result<()>) -> Result<()> {
+    if gc_stats {
+        eprintln!(
+            "vl: gc collections: {}",
+            GC_COLLECTIONS.load(Ordering::Relaxed)
+        );
+    }
+    result
+}
+
+/// The engine for a store that drives the COMPILER SEED (`build`'s one-shot compile,
+/// the CLI pump's command loop, `run`'s and `--batch`'s compile phase). Identical to
+/// `gc_engine` except that a profiled run (`$VL_PROFILE_GUEST`) and the copying collector
+/// add EPOCH INTERRUPTION, the clock of the sampler and of `--case-timeout`.
+///
+/// Split from `gc_engine` rather than folded into it because every store on such an
+/// engine MUST arm a deadline callback before it runs anything (`arm_seed_store`):
+/// the default deadline is 0 and the default action is a TRAP, so an unarmed store
+/// dies in the module's start function. The user-program engine stays plain unless
+/// `vl run --profile` asks for one (`arm_program_store`).
+fn seed_engine(collector: Collector) -> Result<Engine> {
+    seed_engine_sized(collector, None)
+}
+
+/// `seed_engine` with an optional first GC heap size (`gc_heap_initial_size`).
+fn seed_engine_sized(collector: Collector, initial: Option<u64>) -> Result<Engine> {
+    let mut cfg = gc_config(collector);
+    // The compiler recurses once per nesting level of the program it reads, about half a
+    // KiB a level, so wasmtime's default 512 KiB stack capped a function at ~950 nested
+    // blocks (D2182). `main` backs the larger cap with a native stack of its own, and
+    // pages are committed only as deep as a compile goes. Without that thread the default
+    // stays: a wasm cap past the native stack aborts the process instead of trapping. wasmtime
+    // refuses a wasm stack larger than its async stack, though this host never runs async.
+    if ON_SEED_STACK_THREAD.load(Ordering::Relaxed) {
+        cfg.async_stack_size(SEED_WASM_STACK + (1 << 20));
+        cfg.max_wasm_stack(SEED_WASM_STACK);
+    }
+    if let Some(bytes) = initial {
+        cfg.gc_heap_initial_size(bytes);
+    }
+    // The copying seed ticks one clock (`register_seed_clock`), which `--case-timeout` reads.
+    if guest_profile_path().is_some() || matches!(collector, Collector::Copying) {
+        cfg.epoch_interruption(true);
+    }
+    if guest_fuel_on() {
+        cfg.consume_fuel(true);
+    }
+    pin_seed_isa(&mut cfg)?;
+    Engine::new(&cfg)
+}
+
+/// `$VL_ISA=<cranelift x86 preset>` (e.g. `x86-64-v3`) compiles the seed, and every program
+/// module, for that feature level instead of the features inferred from this CPU. The cache
+/// tag then names the level rather than the CPU model, so a `.cwasm` cached on one CI runner
+/// loads on another. A CPU lacking a pinned feature refuses the artifact at load and recompiles.
+fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
+    if let Some((triple, preset)) = PRECOMPILE_TARGET.get() {
+        cfg.target(triple)?;
+        if let Some(preset) = preset {
+            // SAFETY: as below; the artifact is loaded only where the CPU has the preset.
+            unsafe {
+                cfg.cranelift_flag_enable(preset);
+            }
+        }
+        return Ok(());
+    }
+    let isa = match std::env::var("VL_ISA") {
+        Ok(isa) if !isa.is_empty() => isa,
+        _ => return Ok(()),
+    };
+    if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        bail!("$VL_ISA is supported only on x86_64 Linux hosts");
+    }
+    cfg.target("x86_64-unknown-linux-gnu")?;
+    // SAFETY: wasmtime checks every enabled ISA flag against the host CPU before it runs or
+    // deserializes code compiled under it, so an unsupported level fails loudly.
+    unsafe {
+        cfg.cranelift_flag_enable(&isa);
+    }
+    Ok(())
+}
+
+/// The engine for a ONE-SHOT compile (`vl build`, `vl run`) whose ENTRY FILE is
+/// `source_len` bytes (named on stderr under `$VL_COMPILE_GC_TRACE=1`). `$VL_COMPILE_GC`
+/// picks the collector: `auto` (the default) and `copying` are the copying collector from a
+/// `COPYING_COMPILE_HEAP_INITIAL` first heap, `null` the null collector. An unknown value is
+/// a hard error, as `$VL_GC`'s is.
+///
+/// The null collector never frees, so a compile's peak memory is everything it ever
+/// allocated (2.4 GB for sunpa's `game.vl`), capped at the GC heap's 4 GiB. Copying holds
+/// that build to ~0.56 GB at no wall cost (docs/internals/profiling-the-compiler.md).
+fn compile_engine(source_len: usize) -> Result<Engine> {
+    let collector = compile_collector()?;
+    // `$VL_COMPILE_GC_TRACE=1` names the choice on stderr, so a test can see it.
+    if std::env::var("VL_COMPILE_GC_TRACE").is_ok_and(|v| v == "1") {
+        let name = if matches!(collector, Collector::Copying) {
+            "copying"
+        } else {
+            "null"
+        };
+        eprintln!("vl: compile collector: {name} (entry file {source_len} bytes)");
+    }
+    COMPILE_UNDER_NULL.store(!matches!(collector, Collector::Copying), Ordering::Relaxed);
+    match collector {
+        Collector::Copying => copying_seed_engine(),
+        _ => seed_engine(collector),
+    }
+}
+
+/// The seed engine under the copying collector, shared by the one-shot compile and the CLI
+/// pump. A serialized module loads only into an engine with the same tunables, the first
+/// GC heap size among them, so giving both the same heap makes them one configuration with
+/// one `.cwasm` sidecar instead of two copies of the same code.
+/// One per process, so the command-line parse and the command it starts share the seed
+/// `seed_module` loaded.
+fn copying_seed_engine() -> Result<Engine> {
+    static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+    let mut slot = ENGINE.lock().unwrap();
+    if let Some(engine) = slot.as_ref() {
+        return Ok(engine.clone());
+    }
+    let initial = compile_heap_initial(COPYING_COMPILE_HEAP_INITIAL)?;
+    let engine = seed_engine_sized(Collector::Copying, Some(initial))?;
+    register_seed_clock(&engine);
+    *slot = Some(engine.clone());
+    Ok(engine)
+}
+
+/// The copying seed engines whose epoch `SEED_CLOCK_TICK` advances.
+static SEED_CLOCK_ENGINES: Mutex<Vec<EngineWeak>> = Mutex::new(Vec::new());
+
+/// How often a running seed store's epoch callback runs.
+const SEED_CLOCK_TICK: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Ticks `engine`'s epoch every `SEED_CLOCK_TICK` from one clock thread, for as long as the
+/// engine lives. A profiled run is clocked by the sampler's own thread instead.
+fn register_seed_clock(engine: &Engine) {
+    install_gc_log();
+    SEED_CLOCK_ENGINES.lock().unwrap().push(engine.weak());
+    static CLOCK: std::sync::Once = std::sync::Once::new();
+    if guest_profile_path().is_none() {
+        CLOCK.call_once(|| {
+            std::thread::spawn(|| loop {
+                std::thread::sleep(SEED_CLOCK_TICK);
+                SEED_CLOCK_ENGINES
+                    .lock()
+                    .unwrap()
+                    .retain(|weak| match weak.upgrade() {
+                        Some(engine) => {
+                            engine.increment_epoch();
+                            true
+                        }
+                        None => false,
+                    });
+            });
+        });
+    }
+}
+
+/// Whether `engine` is a copying seed engine `register_seed_clock` ticks.
+fn seed_clock_ticks(engine: &Engine) -> bool {
+    SEED_CLOCK_ENGINES
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|weak| weak.upgrade().is_some_and(|e| Engine::same(&e, engine)))
+}
+
+/// The copying seed store's first GC heap, 128 MiB per semispace; the heap doubles from
+/// here. Starting from 0 costs CPU: the small early heaps collect over and over. The knee
+/// of a 2 MB unit's CPU/RSS curve (D2319), and `$VL_COMPILE_GC_HEAP` overrides it.
+const COPYING_COMPILE_HEAP_INITIAL: u64 = 256 << 20;
+
+/// The copying compile's first heap: `$VL_COMPILE_GC_HEAP` when set (the `$VL_GC_HEAP`
+/// syntax), else `default`. A measurement and memory-tight-box knob; a bad value is a
+/// hard error.
+fn compile_heap_initial(default: u64) -> Result<u64> {
+    match std::env::var("VL_COMPILE_GC_HEAP").ok().as_deref() {
+        None | Some("") => Ok(default),
+        Some(v) => parse_byte_size(v).ok_or_else(|| {
+            Error::msg(format!(
+                "unknown $VL_COMPILE_GC_HEAP `{v}` (bytes, or a number with a K, M or G suffix, at most 4G)"
+            ))
+        }),
+    }
+}
+
+fn compile_collector() -> Result<Collector> {
+    match std::env::var("VL_COMPILE_GC").ok().as_deref() {
+        None | Some("") | Some("auto") | Some("copying") => Ok(Collector::Copying),
+        Some("null") => Ok(Collector::Null),
+        Some(other) => bail!("unknown $VL_COMPILE_GC `{other}` (auto | null | copying)"),
+    }
+}
+
+fn gc_config(collector: Collector) -> Config {
+    let mut cfg = Config::new();
+    cfg.wasm_gc(true);
+    cfg.wasm_function_references(true);
+    // `$VL_COMPILE_GC=null` (never frees) gets a large reservation to grow into;
+    // `compile_engine` owns the choice for a one-shot compile.
+    cfg.collector(collector);
+    if matches!(collector, Collector::Null) {
+        cfg.gc_heap_reservation(8 << 30); // 8 GiB virtual reservation (lazily committed)
+    }
+    cfg
+}
+
+/// The collector for the USER PROGRAM's store (`vl run`) — `Collector::Auto`
+/// (the engine's best general-purpose collector: tracing, cycle-collecting,
+/// with an in-Wasm bump-allocation fast path) unless `$VL_GC` overrides it.
+///
+/// The knob is a RUNTIME tuning dial with no effect on program semantics: every
+/// collector runs the same emitted module to the same result, they differ only
+/// in throughput, pause behavior and peak footprint. It is deliberately an
+/// environment variable rather than a CLI flag — the engine is built before any
+/// guest code runs, and all `vl` flag parsing lives in the guest (`compiler/cli.vl`).
+///
+///   auto (default) — engine's choice; tracing, collects cycles
+///   tracing        — force the copying collector: fastest allocation, collects
+///                    cycles, stop-the-world pauses, uses half the heap
+///   refcount       — deferred reference counting: shorter pauses, much lower
+///                    throughput, and it CANNOT reclaim cycles (they leak for
+///                    the life of the process)
+///   none           — never collect; bump-allocate until the heap is exhausted,
+///                    then trap. For short batch runs only.
+///
+/// An unrecognized value is a hard error rather than a silent fallback: a typo
+/// here would otherwise quietly measure the wrong thing.
+fn run_collector() -> Result<Collector> {
+    match std::env::var("VL_GC").ok().as_deref() {
+        None | Some("") | Some("auto") => Ok(Collector::Auto),
+        Some("tracing") => Ok(Collector::Copying),
+        Some("refcount") => Ok(Collector::DeferredReferenceCounting),
+        Some("none") => Ok(Collector::Null),
+        Some(other) => bail!("unknown $VL_GC `{other}` (auto | tracing | refcount | none)"),
+    }
+}
+
+/// Read one guest string through the per-element `<name>Len(i)` / `<name>At(i, j)` ABI.
+///
+/// STAGE 2c: the element is a UTF-8 **byte**, not a code point. Every one of the five
+/// hand-copied `char::from_u32(at(i, j))` loops this replaces would render a non-ASCII
+/// diagnostic as mojibake the moment the guest's `s[j]` changed unit — and §2.6 of the
+/// migration map named exactly that: "all five change together or diagnostics render
+/// mojibake". They are one function now so they cannot change separately again.
+///
+/// Lossy by design (`strings-design.md` §Validity, Go-lean): a guest string is bytes that
+/// are USUALLY UTF-8, so a malformed run becomes U+FFFD rather than an error.
+fn read_guest_str<F>(len: i32, mut at: F) -> Result<String>
+where
+    F: FnMut(i32) -> Result<i32>,
+{
+    let mut bytes = Vec::with_capacity(len.max(0) as usize);
+    for j in 0..len {
+        bytes.push(at(j)? as u8);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// How a refused compile's diagnostics print: `vl check`'s pretty report, or `--concise`'s one
+/// line each, styled when the stream takes colour. Set once from the command line; a compile
+/// that stores its refusal keys it (`DiagStyle::key`).
+#[derive(Clone, Copy)]
+struct DiagStyle {
+    concise: bool,
+    color: bool,
+}
+
+static DIAG_STYLE: Mutex<DiagStyle> = Mutex::new(DiagStyle { concise: false, color: false });
+
+impl DiagStyle {
+    fn get() -> DiagStyle {
+        DIAG_STYLE.lock().map(|s| *s).unwrap_or(DiagStyle { concise: false, color: false })
+    }
+    fn set(style: DiagStyle) {
+        if let Ok(mut s) = DIAG_STYLE.lock() {
+            *s = style;
+        }
+    }
+    fn key(self) -> String {
+        format!("{}{}", if self.concise { "concise" } else { "pretty" }, if self.color { "+color" } else { "" })
+    }
+}
+
+/// A refused compile's report, rendered by the compiler's own `vl check` renderer
+/// (`diagReportBuild`, compiler/cli.vl) so every command prints one shape.
+fn diag_report(inst: &Instance, store: &mut Store<()>, rc: i32) -> Result<String> {
+    let style = DiagStyle::get();
+    let build = inst.get_typed_func::<(i32, i32, i32), i32>(&mut *store, "diagReportBuild")?;
+    build.call(&mut *store, (rc, i32::from(style.concise), i32::from(style.color)))?;
+    StrOut::probe(store, inst, "diagReport")?.read(store)
+}
+
+/// Where the compiler seed bytes come from: a path on disk (the dev/CI default,
+/// cached via a `.cwasm` sidecar) or bytes baked into THIS binary at build time (a
+/// release build with `--features embed-seed`, so the shipped `vl` is a single
+/// self-contained file with no out-of-band asset).
+#[derive(Clone)]
+enum CompilerSource {
+    Path(String),
+    Embedded(&'static EmbeddedSeed),
+}
+
+/// The seed baked into this binary, zstd-compressed; its length and SHA-256 are baked beside it
+/// so the cache keys never decompress, and `bytes` decompresses once, on the compile fallback.
+pub(crate) struct EmbeddedSeed {
+    packed: &'static [u8],
+    len: usize,
+    sha: &'static str,
+    plain: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl EmbeddedSeed {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = u8::from_str_radix(&self.sha[2 * i..2 * i + 2], 16).unwrap_or(0);
+        }
+        out
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.plain.get_or_init(|| {
+            zstd::bulk::decompress(self.packed, self.len).expect("the embedded seed is corrupt")
+        })
+    }
+}
+
+#[cfg(feature = "embed-seed")]
+static EMBEDDED_SEED: EmbeddedSeed = EmbeddedSeed {
+    packed: include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm.zst")),
+    len: match usize::from_str_radix(env!("VL_SEED_LEN"), 10) {
+        Ok(n) => n,
+        Err(_) => panic!("VL_SEED_LEN"),
+    },
+    sha: env!("VL_SEED_SHA256"),
+    plain: std::sync::OnceLock::new(),
+};
+
+/// The embedded seed precompiled for this target's baseline CPU (`vl seed --precompile`),
+/// empty when the release build carried none. `PRECOMPILED_MAGIC`, the seed's
+/// `$VL_SEED_KEY`, then the zstd-compressed `Module::serialize` output.
+#[cfg(feature = "embed-seed")]
+static EMBEDDED_PRECOMPILED: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/seed-precompiled.bin"));
+
+const PRECOMPILED_MAGIC: &[u8; 8] = b"VLPRE001";
+
+/// The compressed artifact inside `EMBEDDED_PRECOMPILED`, when this binary carries one for
+/// the seed it embeds.
+fn embedded_precompiled() -> Option<&'static [u8]> {
+    #[cfg(feature = "embed-seed")]
+    {
+        let b = EMBEDDED_PRECOMPILED;
+        (b.len() > 24
+            && &b[..8] == PRECOMPILED_MAGIC
+            && &b[8..24] == env!("VL_SEED_KEY").as_bytes())
+        .then(|| &b[24..])
+    }
+    #[cfg(not(feature = "embed-seed"))]
+    {
+        None
+    }
+}
+
+/// Set only by `vl seed --precompile`: the target triple the seed engine compiles for, and
+/// the Cranelift preset naming its baseline CPU. `pin_seed_isa` reads it.
+static PRECOMPILE_TARGET: std::sync::OnceLock<(String, Option<&'static str>)> =
+    std::sync::OnceLock::new();
+
+/// The CPU every shipped binary of an architecture may assume: x86-64-v2 (SSE4.2, POPCNT,
+/// CMPXCHG16B, every x86-64 CPU since 2009) and the aarch64 base ISA. A newer CPU still
+/// runs the artifact; one older than the preset fails wasmtime's load check and compiles.
+fn precompile_baseline(triple: &str) -> Result<Option<&'static str>> {
+    match triple.split('-').next() {
+        Some("x86_64") => Ok(Some("x86-64-v2")),
+        Some("aarch64") => Ok(None),
+        _ => bail!("vl seed --precompile: no baseline CPU for `{triple}` (x86_64-* or aarch64-*)"),
+    }
+}
+
+/// `vl seed --precompile <triple> --out <path>`: compile `seed` for `triple`'s baseline CPU
+/// under the engine `vl build` and `vl run` use, and write it in the form `build.rs` embeds
+/// (`$VL_EMBED_PRECOMPILED`). A knob that changes that engine is refused, since the artifact
+/// would then match no default run.
+fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
+    for var in [
+        "VL_ISA",
+        "VL_COMPILE_GC",
+        "VL_COMPILE_GC_HEAP",
+        "VL_SEED_STACK",
+        "VL_FUEL",
+        "VL_PROFILE_GUEST",
+    ] {
+        if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+            bail!("vl seed --precompile: unset ${var}; the artifact must match a default run's engine");
+        }
+    }
+    PRECOMPILE_TARGET
+        .set((triple.to_string(), precompile_baseline(triple)?))
+        .map_err(|_| Error::msg("vl seed --precompile: the target is already set"))?;
+    let engine = copying_seed_engine()?;
+    // `precompile_module`, not `Module::from_binary`: the target may not be this machine.
+    let artifact = engine
+        .precompile_module(seed)
+        .map_err(|e| e.context("precompiling the compiler seed"))?;
+    let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed {
+        key = (key ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut file = PRECOMPILED_MAGIC.to_vec();
+    file.extend_from_slice(format!("{key:016x}").as_bytes());
+    file.extend(zstd::bulk::compress(&artifact, 19)?);
+    std::fs::write(out, &file).map_err(|e| Error::from(e).context(format!("writing `{out}`")))?;
+    eprintln!(
+        "vl: precompiled the seed for {triple}: {} bytes, {} compressed",
+        artifact.len(),
+        file.len()
+    );
+    Ok(())
+}
+
+/// The compiled-in seed, present only when built with `--features embed-seed`.
+fn embedded_seed() -> Option<&'static EmbeddedSeed> {
+    #[cfg(feature = "embed-seed")]
+    {
+        Some(&EMBEDDED_SEED)
+    }
+    #[cfg(not(feature = "embed-seed"))]
+    {
+        None
+    }
+}
+
+/// A short stable token naming the ENGINE CONFIGURATION a compiled module belongs to.
+///
+/// A serialized module only deserializes into an engine whose config matches the one
+/// that compiled it, and this host builds SEVERAL from the same seed: the copying engine
+/// that `build`, `run` and the CLI pump share, `run --batch`'s and the self-compile's
+/// null-collector one, and a fuel-metered twin of each. The collector is part of the
+/// compiled code (it decides the GC barriers Cranelift emits). Every cache path is therefore
+/// keyed on this token, so each configuration gets its OWN entry and all of them stay
+/// warm — one shared path instead has alternating commands overwrite each other and
+/// pay a full Cranelift recompile of the seed per alternation, a fixed cost that
+/// dwarfs the work of a small program.
+///
+/// wasmtime's own compatibility hash is the authority on which engines can share a
+/// compiled artifact ("if this Hash matches, binaries from one are guaranteed to
+/// deserialize in the other"), so the token tracks exactly what deserialization
+/// checks — including the wasmtime version and target — rather than a hand-listed
+/// subset that would drift. It is only a cache KEY: a collision or a hash that shifts
+/// between builds costs one recompile, never correctness.
+fn engine_cache_tag(engine: &Engine) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    engine.precompile_compatibility_hash().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// A seed's IDENTITY, as 16 hex digits — the on-disk counterpart of `build.rs`'s
+/// `$VL_SEED_KEY`, which bakes the same thing for the EMBEDDED seed (where there is
+/// no file to read at startup). The two live in different directories and are never
+/// compared, so they need not agree, and this one does not: it is FNV-1a over 8-byte
+/// WORDS in four independent lanes, because the byte-at-a-time form is one serial
+/// multiply chain (measured; `docs/internals/perf-opportunities-2026-09.md` item 4).
+/// A warm run does not compute it at all: `seed_identity` reads it from the stat memo.
+///
+/// It only has to be stable and collision-free across seeds, never cryptographic: a
+/// collision costs one wrong-cache deserialize, which `cached_module` already falls
+/// through to a recompile.
+fn seed_content_key(bytes: &[u8]) -> String {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h = [0xcbf2_9ce4_8422_2325u64; 4];
+    let mut chunks = bytes.chunks_exact(32);
+    for c in &mut chunks {
+        for (l, lane) in h.iter_mut().enumerate() {
+            let w = u64::from_le_bytes(c[l * 8..l * 8 + 8].try_into().unwrap());
+            *lane = (*lane ^ w).wrapping_mul(PRIME);
+        }
+    }
+    // The length joins the lanes, so a truncation cannot land on the same key.
+    let mut acc = h[0] ^ h[1].rotate_left(16) ^ h[2].rotate_left(32) ^ h[3].rotate_left(48);
+    acc = (acc ^ bytes.len() as u64).wrapping_mul(PRIME);
+    for b in chunks.remainder() {
+        acc = (acc ^ *b as u64).wrapping_mul(PRIME);
+    }
+    format!("{acc:016x}")
+}
+
+/// The on-disk seed's compilation cache directory: `$VL_SEED_CACHE_DIR`, else `seed/` under
+/// the user cache root. Never beside the seed: a checkout the user cloned could ship a
+/// sidecar there, and a sidecar is native code. Both levels must pass `private_cache_dir`; a
+/// directory that fails runs the seed uncached, with one line saying why. Separate from the
+/// root so a test's private `$VL_CACHE_DIR` (the module cache) still shares one warm seed.
+fn seed_cache_dir() -> Option<std::path::PathBuf> {
+    let var = std::env::var_os("VL_SEED_CACHE_DIR").filter(|v| !v.is_empty());
+    let (dirs, dir) = match var {
+        Some(d) => {
+            let d = std::path::PathBuf::from(d);
+            (vec![d.clone()], d)
+        }
+        None => {
+            let root = user_cache_root()?;
+            let d = root.join("seed");
+            (vec![root, d.clone()], d)
+        }
+    };
+    for d in &dirs {
+        if let Err(why) = private_cache_dir(d) {
+            eprintln!("vl: not caching the compiler in `{}`: {why}", d.display());
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+/// Where the EMBEDDED seed's compilation cache lives — the sidecar's counterpart for
+/// bytes that have no path of their own. A distributed `vl` has no `build/` next to
+/// it, so without this every invocation re-runs Cranelift over the whole ~1 MB seed
+/// (seconds, not milliseconds); with it, that cost is paid once per machine.
+///
+/// The file is CONTENT-KEYED on `$VL_SEED_KEY` (baked by `build.rs`) and on `tag` (the
+/// engine configuration), so two `vl` binaries carrying different seeds never collide,
+/// an upgraded binary simply misses instead of loading something stale, and the
+/// engine configurations do not evict each other.
+///
+/// Directory, first hit wins: `$VL_CACHE_DIR` · `$XDG_CACHE_HOME/vl` ·
+/// `$HOME/.cache/vl` · `%LOCALAPPDATA%\vl`. `None` (no home, no XDG) means "run
+/// uncached" — correct, just slow, which is the right failure for a cache.
+fn seed_cache_path(tag: &str) -> Option<std::path::PathBuf> {
+    #[cfg(not(feature = "embed-seed"))]
+    {
+        // No baked seed, so no `$VL_SEED_KEY` to name a cache with. The on-disk
+        // seed's own `.cwasm` sidecar covers this build, and carries `tag` itself.
+        let _ = tag;
+        None
+    }
+    #[cfg(feature = "embed-seed")]
+    {
+        seed_cache_path_impl(tag)
+    }
+}
+
+#[cfg(feature = "embed-seed")]
+fn seed_cache_path_impl(tag: &str) -> Option<std::path::PathBuf> {
+    let dir = user_cache_root()?;
+    if let Err(why) = private_cache_dir(&dir) {
+        // Loud, unlike the module cache: without this entry every invocation recompiles
+        // the whole seed, a slowdown of seconds nobody would otherwise explain.
+        eprintln!("vl: not caching the compiler in `{}`: {why}", dir.display());
+        return None;
+    }
+    let ours = dir.join(format!("seed-{}-{tag}.cwasm", env!("VL_SEED_KEY")));
+    prune_user_cache(&ours);
+    Some(ours)
+}
+
+/// The user cache directory, first hit wins: `$VL_CACHE_DIR` · `$XDG_CACHE_HOME/vl` ·
+/// `$HOME/.cache/vl` · `%LOCALAPPDATA%\vl`. Shared by the embedded seed's cache and the
+/// user-module cache (`modules/` under it). Not created here.
+fn user_cache_root() -> Option<std::path::PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    Some(if let Some(d) = var("VL_CACHE_DIR") {
+        std::path::PathBuf::from(d)
+    } else if let Some(d) = var("XDG_CACHE_HOME") {
+        std::path::PathBuf::from(d).join("vl")
+    } else if let Some(h) = var("HOME") {
+        std::path::PathBuf::from(h).join(".cache/vl")
+    } else if let Some(d) = var("LOCALAPPDATA") {
+        std::path::PathBuf::from(d).join("vl")
+    } else {
+        return None;
+    })
+}
+
+/// Create `dir` if missing (mode 0700 on Unix) and say whether files in it may be
+/// trusted by `deserialize`: `Ok` only when it is a directory owned by this process's
+/// effective user and not writable by group or others. A cache dir someone else made
+/// first (a shared `$VL_CACHE_DIR` under /tmp) could hold forged entries, and a forged
+/// entry is code execution. On Windows the default `%LOCALAPPDATA%` is per-user and no
+/// check is made.
+fn private_cache_dir(dir: &std::path::Path) -> std::result::Result<(), &'static str> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        if !dir.is_dir() {
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir);
+        }
+        let meta = std::fs::metadata(dir).map_err(|_| "cannot create it")?;
+        if !meta.is_dir() {
+            return Err("not a directory");
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err("owned by another user");
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err("writable by group or others (`chmod go-w` it, or remove it)");
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir).map_err(|_| "cannot create it")
+    }
+}
+
+/// WHY a seed was chosen — the seed half of `StdOrigin`, named by `vl --version`
+/// and `vl seed --path`.
+#[derive(Clone, Copy, PartialEq)]
+enum SeedOrigin {
+    Flag,     // --compiler <path>
+    Env,      // $VL_COMPILER_WASM
+    Cwd,      // ./build/vl-compiler.wasm, in a development tree
+    DevTree,  // the checkout the exe sits in
+    Embedded, // baked into this binary by build.rs
+    Missing,  // nothing resolved; the loader will say how to build one
+}
+
+impl SeedOrigin {
+    fn label(self) -> &'static str {
+        match self {
+            SeedOrigin::Flag => "--compiler",
+            SeedOrigin::Env => "$VL_COMPILER_WASM override",
+            SeedOrigin::Cwd => "development tree (current directory)",
+            SeedOrigin::DevTree => "development tree",
+            SeedOrigin::Embedded => "embedded in this binary",
+            SeedOrigin::Missing => "not found",
+        }
+    }
+}
+
+/// Resolve which compiler seed to load, first hit wins:
+///   --compiler <path> → $VL_COMPILER_WASM → a DEVELOPMENT tree's
+///   build/vl-compiler.wasm → the copy embedded in this binary
+/// An EXPLICIT request (flag or env) is honoured strictly — a missing file is an
+/// error, never a silent fall-through to the embedded copy. A DISTRIBUTION build
+/// skips both development rungs, so the current directory cannot decide which
+/// compiler a released `vl` is (D1574: the same binary was two compilers depending
+/// on where it was run). With nothing resolved at all, return the default path so
+/// the loader emits its build-the-seed hint.
+fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
+    let (mut source, origin) = resolve_compiler_with_origin(explicit);
+    // A development tree's working seed compiles through its native form when one stands for it
+    // (`refresh-compiler.sh --native`); an explicit seed is honoured as given.
+    if matches!(origin, SeedOrigin::Cwd | SeedOrigin::DevTree) {
+        if let CompilerSource::Path(p) = &source {
+            if let Some(n) = native_seed_for(p) {
+                source = CompilerSource::Path(n);
+            }
+        }
+    }
+    if let Ok(mut g) = RESOLVED_SEED.lock() {
+        *g = Some(source.clone());
+    }
+    // Sized HERE, on the one path every subcommand takes, so a compiler-trap
+    // banner names the seed that crashed whichever command was running.
+    note_seed_size(match &source {
+        CompilerSource::Path(p) => std::fs::metadata(p).map(|m| m.len() as usize).unwrap_or(0),
+        CompilerSource::Embedded(b) => b.len(),
+    });
+    source
+}
+
+/// The native form of working seed `path` (`<stem>.native.<sha>.wasm`, binaryen `-O3` with
+/// inlining, named by the SHA-256 of the seed it was derived from), when the seed's stat memo
+/// records that SHA-256, so no call hashes the seed. It runs only on the large seed stack, whose
+/// depth its larger frames need, and never in a metered run, whose readings are graded against
+/// the plain seed's; `$VL_NATIVE_SEED=0` turns it off. `vl seed`, whose bytes go to V8, never
+/// takes it.
+fn native_seed_for(path: &str) -> Option<String> {
+    if std::env::var("VL_NATIVE_SEED").ok().as_deref() == Some("0")
+        || !ON_SEED_STACK_THREAD.load(Ordering::Relaxed)
+        || guest_fuel_on()
+        || guest_profile_path().is_some()
+        || gc_stats_on()
+    {
+        return None;
+    }
+    let sha = read_seed_memo(path)?.sha?;
+    let p = std::path::Path::new(path);
+    let stem = p.file_stem()?.to_str()?;
+    let native = p.with_file_name(format!("{stem}.native.{}.wasm", hex(&sha)));
+    native.is_file().then(|| native.to_string_lossy().into_owned())
+}
+
+/// The seed this command resolved last, so a report rendered after the compile (a trap, an
+/// engine-refused module) asks the seed that compiled, `--compiler` included.
+static RESOLVED_SEED: Mutex<Option<CompilerSource>> = Mutex::new(None);
+
+/// The seed a report renders with: the one this command resolved, else the default. The argv
+/// parse resolves the default first, so this relies on the command's own resolve running later.
+fn report_seed() -> CompilerSource {
+    RESOLVED_SEED.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| resolve_compiler(None))
+}
+
+fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, SeedOrigin) {
+    if let Some(p) = explicit {
+        return (CompilerSource::Path(p), SeedOrigin::Flag);
+    }
+    if let Ok(p) = std::env::var("VL_COMPILER_WASM") {
+        // Announced for the same reason `$VL_STD` is, and only on the same builds:
+        // on a distribution binary an on-disk seed is the exception, and a seed
+        // that does not match the std beside it miscompiles at exit 0.
+        if DISTRIBUTION {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("vl: using the compiler seed from $VL_COMPILER_WASM ({p})");
+            }
+        }
+        return (CompilerSource::Path(p), SeedOrigin::Env);
+    }
+    const DEFAULT: &str = "build/vl-compiler.wasm";
+    if !DISTRIBUTION {
+        if std::path::Path::new(DEFAULT).exists() {
+            return (CompilerSource::Path(DEFAULT.to_string()), SeedOrigin::Cwd);
+        }
+        if let Some(p) = dev_tree().map(|t| t.join(DEFAULT)).filter(|p| p.exists()) {
+            return (
+                CompilerSource::Path(p.to_string_lossy().into_owned()),
+                SeedOrigin::DevTree,
+            );
+        }
+    }
+    if let Some(bytes) = embedded_seed() {
+        return (CompilerSource::Embedded(bytes), SeedOrigin::Embedded);
+    }
+    (
+        CompilerSource::Path(DEFAULT.to_string()),
+        SeedOrigin::Missing,
+    )
+}
+
+/// `vl seed` — write a development tree's resolved seed to stdout (or `--out`), for a tool that
+/// bundles it for V8, or print where it came from with `--path`. An embedded seed is not
+/// written: a release binary embeds the native form, which V8 cannot run, so V8 consumers take
+/// the published plain seed (docs/architecture/README.md §6). `--precompile`, `--cache-dir` and
+/// `--cache-files` serve the native host and answer for any source.
+fn seed_cmd(cl: &CommandLine) -> Result<()> {
+    // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
+    // would overflow (`native_seed_for`).
+    let source = resolve_compiler_with_origin(cl.owned("compiler")).0;
+    let mode = cl.get("mode").unwrap_or_default();
+    if mode == "precompile" {
+        let triple = cl.get("triple").unwrap_or_default();
+        let out = cl.get("out").unwrap_or_default();
+        let bytes: Vec<u8> = match &source {
+            CompilerSource::Path(p) => std::fs::read(p)
+                .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
+            CompilerSource::Embedded(b) => b.bytes().to_vec(),
+        };
+        return precompile_seed(&bytes, triple, out);
+    }
+    if mode == "cache-files" {
+        // This seed's compiled forms, one per engine configuration, for a script to pack.
+        let (Some(dir), CompilerSource::Path(p)) = (seed_cache_dir(), &source) else {
+            return Ok(());
+        };
+        let key = seed_identity(p)
+            .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
+            .key;
+        let prefix = format!("seed-{key}-");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with(&prefix) && n.ends_with(".cwasm"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        for f in files {
+            println!("{}", dir.join(f).display());
+        }
+        return Ok(());
+    }
+    if mode == "cache-dir" {
+        match seed_cache_dir() {
+            Some(d) => println!("{}", d.display()),
+            None => bail!("no usable seed cache directory (set $VL_SEED_CACHE_DIR, or $HOME)"),
+        }
+        return Ok(());
+    }
+    if mode == "path" {
+        match &source {
+            CompilerSource::Path(p) => println!("{p}"),
+            CompilerSource::Embedded(_) => println!("embedded"),
+        }
+        return Ok(());
+    }
+    // A release binary embeds the native form, which overflows V8's stack on deep nesting, and
+    // these bytes go to V8 (docs/architecture/README.md §6).
+    let bytes: Vec<u8> = match &source {
+        CompilerSource::Path(p) => {
+            std::fs::read(p).map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
+        }
+        CompilerSource::Embedded(_) => bail!(
+            "this vl writes no seed: the one it embeds is for its own native engine, and a \
+             JavaScript engine takes the published seed `vl-compiler.wasm` from \
+             https://github.com/voces/vl/releases/tag/seed-latest"
+        ),
+    };
+    // `--out` exists so a build step needs no shell redirect: `deno task` refuses
+    // `> file 2>/dev/null`, and a task that silently half-works is worse than a flag.
+    if let Some(out) = cl.get("out") {
+        if let Some(dir) = std::path::Path::new(out).parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        std::fs::write(out, &bytes)
+            .map_err(|e| Error::from(e).context(format!("writing seed `{out}`")))?;
+        return Ok(());
+    }
+    // REFUSE TO PAINT A TERMINAL WITH 1.6 MiB OF WASM. Writing binary to a tty is
+    // never what anyone meant, and the damage (a wedged terminal) lands before the
+    // user can react — so this is an error with the two fixes in it, not a warning
+    // after the fact. A pipe or a redirect is not a tty and passes straight through.
+    use std::io::{IsTerminal, Write};
+    if std::io::stdout().is_terminal() {
+        bail!(
+            "vl seed writes {} bytes of wasm to stdout, and stdout is a terminal.\n\
+             Redirect it, or name a file:\n\
+             \x20 vl seed --out vl-compiler.wasm\n\
+             \x20 vl seed > vl-compiler.wasm\n\
+             Use `vl seed --path` to print where the seed came from instead.",
+            bytes.len()
+        );
+    }
+    std::io::stdout().write_all(&bytes)?;
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+/// `vl std` — the sibling of `vl seed`, for the std this binary carries.
+///
+/// A pin is one file (D1573), so the sources that used to be copied beside the
+/// binary have to be readable OUT of it: `--dump <dir>` writes them, `--list` and
+/// `--hash` say what is in there. Those three speak for the EMBEDDED copy, always
+/// — a bare `vl std` is the one that answers "and which std will this run use",
+/// naming the override when there is one.
+fn std_cmd(cl: &CommandLine) -> Result<()> {
+    let mode = cl.get("mode").unwrap_or_default();
+    if let Some(dir) = cl.get("dir") {
+        let root = std::path::Path::new(dir);
+        for (name, src) in std_embedded::STD_MODULES {
+            let path = root.join(format!("{name}.vl"));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, src)
+                .map_err(|e| Error::from(e).context(format!("writing `{}`", path.display())))?;
+        }
+        println!(
+            "wrote {} std modules to {dir}",
+            std_embedded::STD_MODULES.len()
+        );
+        return Ok(());
+    }
+    if mode == "hash" {
+        println!("{}", embedded_std_hash());
+        return Ok(());
+    }
+    if mode == "list" {
+        for (name, src) in std_embedded::STD_MODULES {
+            println!("std:{name}\t{} bytes", src.len());
+        }
+        return Ok(());
+    }
+    let s = Style::stdout();
+    let (d, r) = (s.dim, s.reset);
+    let (source, origin) = std_source();
+    let modules = resolved_std_modules();
+    let hash = std_hash(modules.iter().map(|(n, s)| (n.as_str(), s.as_slice())));
+    match source {
+        StdSource::Dir(p) => println!("std: {} ({})", p.display(), origin.label()),
+        StdSource::Embedded => println!("std: embedded in this binary"),
+    }
+    println!("     {} modules, {hash}", modules.len());
+    let embedded = embedded_std_hash();
+    if *origin != StdOrigin::Embedded {
+        println!(
+            "     embedded: {} modules, {embedded}{}",
+            std_embedded::STD_MODULES.len(),
+            if embedded == hash {
+                " (identical)"
+            } else {
+                " (DIFFERENT)"
+            }
+        );
+    }
+    println!("{d}     vl std --list · vl std --hash · vl std --dump <dir>{r}");
+    Ok(())
+}
+
+/// Drive the self-hosted compiler module: feed `source` in, call `entry`
+/// (`compileSrc` for the full pipeline, `checkSrc` for parse + typecheck only),
+/// optionally enabling the `name` custom section (`emit_names`), and return the
+/// emitted wasm bytes (empty for a check), or the compiler's own diagnostics as
+/// the error (`vl check`'s report, `diag_report`).
+/// Load + instantiate the self-hosted compiler module, reusing a `.cwasm` SIDECAR
+/// that caches the Cranelift compilation (the dominant fixed cost of every
+/// invocation), keyed by the seed's CONTENT and by engine configuration (a separate
+/// sidecar per one). Shared by every subcommand that
+/// drives the seed (`compile_vl_located`, the pump). `deserialize_file` runs the file as
+/// native code; what stands between it and a forged file is `cached_module`'s SAFETY note.
+///
+/// Under `$VL_PROFILE_GUEST` this is also where the sampler starts and where the store
+/// is armed — before instantiation, since the module's start function is guest code an
+/// unarmed epoch-interrupting store would trap in.
+fn load_compiler(engine: &Engine, source: &CompilerSource) -> Result<(Store<()>, Instance)> {
+    Ok(load_compiler_keep(engine, source)?.0)
+}
+
+/// `load_compiler`, also handing back the `Module` so a caller can instantiate it again
+/// (`vl test`'s compile pool) without a second sidecar load.
+fn load_compiler_keep(
+    engine: &Engine,
+    source: &CompilerSource,
+) -> Result<((Store<()>, Instance), Module)> {
+    let module = seed_module(engine, source)?;
+    start_guest_profile(engine, &module)?;
+    let pair = instantiate_compiler(engine, &module, source)?;
+    Ok((pair, module))
+}
+
+/// One fresh compiler instance in its own store: armed, instantiated, ABI-checked.
+fn instantiate_compiler(
+    engine: &Engine,
+    module: &Module,
+    source: &CompilerSource,
+) -> Result<(Store<()>, Instance)> {
+    let mut store = Store::new(engine, ());
+    arm_seed_store(&mut store);
+    arm_guest_fuel(&mut store)?;
+    let linker = Linker::new(engine);
+    let inst = from_compiler(linker.instantiate(&mut store, module))?;
+    check_seed_abi(&mut store, &inst, source)?;
+    // `$VL_TEST_COMPILER_TRAP=1`: the compiler traps at the first record type it collects (tests
+    // only), so a test can read a compiler trap's report. A seed without the export ignores it.
+    if std::env::var("VL_TEST_COMPILER_TRAP").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestCompilerTrap") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    Ok((store, inst))
+}
+
+/// The module-loading half of `load_compiler` (the `.cwasm` sidecar dance), split
+/// out so `vl run --batch` can load + Cranelift-cache the compiler ONCE and then
+/// instantiate it freshly per case (a fresh Store per case keeps cases isolated;
+/// the Module — the expensive half — is engine-level and shareable).
+/// The seed's module for `engine`, loaded once per process: the command-line parse loads it
+/// first, and the command it starts compiles with the same one.
+fn seed_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
+    static LOADED: Mutex<Vec<(Engine, String, Module)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    let loaded = LOADED.lock().unwrap().iter()
+        .find(|(e, k, _)| Engine::same(e, engine) && *k == id)
+        .map(|(_, _, m)| m.clone());
+    if let Some(module) = loaded {
+        return Ok(module);
+    }
+    let module = load_compiler_module(engine, source)?;
+    LOADED.lock().unwrap().push((engine.clone(), id, module.clone()));
+    Ok(module)
+}
+
+fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
+    // Both cache paths carry the engine configuration, since a module compiled under
+    // one only deserializes under a matching one (see `engine_cache_tag`).
+    let tag = engine_cache_tag(engine);
+    let module = match source {
+        // Embedded seed (a `--features embed-seed` release binary). Its cache lives in
+        // the user cache dir rather than beside the module, since a distributed `vl`
+        // has no `build/` of its own — and it is CONTENT-KEYED, so there is no
+        // freshness question to ask (different bytes ⇒ different file).
+        CompilerSource::Embedded(bytes) => {
+            let cache = seed_cache_path(&tag);
+            // A cache miss costs seconds of silence (DV-006), so say what the wait is before it
+            // starts. Engine configurations cache apart, so a miss is per configuration, not
+            // per `vl` version, and with no cache directory it is every run. `cached_module`
+            // prints the cached form's line only when this process is the one compiling.
+            if cache.is_none() {
+                eprintln!(
+                    "vl: compiling the compiler for this machine; this takes from seconds to a minute, and with no usable cache directory every run does it"
+                );
+            }
+            let announce = "vl: compiling the compiler for this machine; this takes from seconds to a minute, and the result is cached for later runs";
+            cached_module(
+                engine,
+                cache.as_deref(),
+                true,
+                Some(announce),
+                embedded_precompiled(),
+                || {
+                    Module::from_binary(engine, bytes.bytes())
+                        .map_err(|e| e.context("loading the embedded compiler seed"))
+                },
+            )?
+        }
+        // On-disk seed: CONTENT-KEYED like the embedded one, `seed-<seed key>-<engine
+        // tag>.cwasm` in `seed_cache_dir`, so a copy of the seed anywhere hits and two seeds
+        // alternate without evicting each other. The key comes from `seed_identity`, so a
+        // warm run reads the seed's stat memo instead of the seed.
+        CompilerSource::Path(compiler_path) => {
+            let loading = || {
+                format!(
+                    "loading compiler module `{compiler_path}` (build it with: scripts/refresh-compiler.sh)"
+                )
+            };
+            let ids =
+                seed_identity(compiler_path).map_err(|e| Error::from(e).context(loading()))?;
+            let dir = seed_cache_dir();
+            let sidecar = dir
+                .as_ref()
+                .map(|d| d.join(format!("seed-{}-{tag}.cwasm", ids.key)));
+            let hit = sidecar.as_ref().is_some_and(|p| p.exists());
+            let cache = sidecar.as_deref();
+            let module = cached_module(engine, cache, hit, None, None, || {
+                let bytes =
+                    seed_bytes(compiler_path).map_err(|e| Error::from(e).context(loading()))?;
+                // The memo vouched for the file as it was when it was stat'ed; bytes that
+                // hash differently were written since, and `compiler_hash` may already
+                // have answered for the old ones. Dropping the memo lets the next run
+                // resolve the identity from the bytes.
+                if seed_content_key(&bytes) != ids.key {
+                    let _ = std::fs::remove_file(format!("{compiler_path}.key"));
+                    bail!("the compiler seed `{compiler_path}` changed while this run was loading it; run it again");
+                }
+                Module::from_binary(engine, &bytes).map_err(|e| {
+                    e.context(format!(
+                        "loading compiler module `{compiler_path}` (build it with: scripts/refresh-compiler.sh)"
+                    ))
+                })
+            })?;
+            // Only after a MISS — the one invocation that just published a new key, and
+            // so the only one that can have orphaned an old seed's entries. Keeping it
+            // off the hit path keeps the warm case at zero directory reads.
+            if let (Some(p), false) = (sidecar.as_ref(), hit) {
+                prune_user_cache(p);
+            }
+            module
+        }
+    };
+    Ok(module)
+}
+
+/// Load a compiler module through a Cranelift-compilation cache: deserialize `cache`
+/// when it exists and `usable` says it is not superseded, else `compile` and publish
+/// the result there. Compiling the ~1 MB seed takes SECONDS and deserializing takes
+/// milliseconds, so this is the difference between a usable CLI and an unusable one.
+///
+/// `cache: None` means "no cache available" (no home dir, or a non-embed build) —
+/// every call compiles, correct but slow.
+///
+/// Publishing is best-effort in every direction: a read-only or full cache dir is
+/// non-fatal, and a cache entry that fails to deserialize falls through to a recompile
+/// that REWRITES it, so the miss costs one invocation instead of every later one. That
+/// fall-through is the LAST line of defence, not the routine one — the path itself
+/// carries the engine configuration and the wasmtime build (`engine_cache_tag`), so an
+/// incompatible artifact normally lands at a different path rather than colliding
+/// here. What still reaches it is a file at our path that is truncated, foreign, or
+/// otherwise unreadable.
+///
+/// A miss first tries `precompiled` (the release binary's own artifact). Failing that, it
+/// compiles under `seed_compile_lock`, so concurrent cold runs compile the seed once: whoever takes the lock second finds the first one's file and
+/// deserializes it. `announce` is printed only by the process that goes on to compile.
+///
+/// Every `cache` a caller passes is a file this binary wrote in a directory `private_cache_dir`
+/// vouched for (`seed_cache_dir`, the embedded seed's cache root), never a path inside a
+/// checkout, so no repository can ship one (docs/internals/cli-design.md). `load_sidecar`
+/// checks its digest before wasmtime sees it.
+fn cached_module(
+    engine: &Engine,
+    cache: Option<&std::path::Path>,
+    usable: bool,
+    announce: Option<&str>,
+    precompiled: Option<&[u8]>,
+    compile: impl Fn() -> Result<Module>,
+) -> Result<Module> {
+    let load = |path: &std::path::Path| load_sidecar(engine, path);
+    if let (Some(path), true) = (cache, usable) {
+        if let Some(m) = load(path) {
+            touch_lru(path);
+            return Ok(m);
+        }
+    }
+    // The binary's own precompiled seed costs a decompress, not a compile, so it is taken
+    // before the lock: concurrent first runs each load it rather than queue behind one.
+    if let Some(m) = precompiled.and_then(|z| load_precompiled(engine, cache, z)) {
+        return Ok(m);
+    }
+    // A miss (or an unreadable entry, which is recompiled over). Another process may be
+    // compiling the same seed now; once it publishes, its file is what this one wants.
+    let _lock = cache.and_then(seed_compile_lock);
+    if let (Some(path), Some(_)) = (cache, _lock.as_ref()) {
+        if let Some(m) = path.exists().then(|| load(path)).flatten() {
+            return Ok(m);
+        }
+    }
+    if let Some(line) = announce {
+        eprintln!("{line}");
+    }
+    if let Some(path) = cache {
+        if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+            eprintln!("vl: seed cache compile: {}", path.display());
+        }
+    }
+    let compile_and_cache = || -> Result<Module> {
+        let m = compile()?;
+        if let (Some(path), Ok(bytes)) = (cache, m.serialize()) {
+            publish_sidecar(path, &bytes);
+        }
+        Ok(m)
+    };
+    compile_and_cache()
+}
+
+/// The trailer `publish_sidecar` appends to a seed sidecar: this magic, then the SHA-256 of the
+/// `Module::serialize` bytes before it. wasmtime reads only the extents the artifact's ELF headers
+/// name, so `deserialize_file` maps the trailer without reading it.
+const SIDECAR_MAGIC: &[u8; 8] = b"vlseedc1";
+const SIDECAR_TRAILER: usize = 40;
+
+/// The memo beside a seed sidecar: its stamp (`render_seed_stamp`) when a run last hashed it and
+/// found its trailer's digest.
+fn sidecar_memo(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("ok")
+}
+
+/// Write `bytes` to `path` through a temp file unique to this process and a rename, so a
+/// concurrent reader sees the whole old file or the whole new one, and an existing mmap keeps
+/// the old inode. Best-effort.
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) {
+    let tmp = std::path::PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Publish a `Module::serialize` output as the seed sidecar `path`, with its digest trailer.
+fn publish_sidecar(path: &std::path::Path, bytes: &[u8]) {
+    let mut file = Vec::with_capacity(bytes.len() + SIDECAR_TRAILER);
+    file.extend_from_slice(bytes);
+    file.extend_from_slice(SIDECAR_MAGIC);
+    file.extend_from_slice(&sha256(bytes));
+    write_atomic(path, &file);
+}
+
+/// Deserialize the seed sidecar `path` only when its bytes have the digest its trailer names,
+/// else `None`, which the caller rebuilds and republishes. A memo equal to the sidecar's stamp now
+/// vouches without a read: the run that wrote it hashed these bytes, and any write since moves
+/// ctime. Otherwise the sidecar is read and hashed, deserialized from those bytes, and the memo
+/// written under `stamp_unchanged`'s rule. `$VL_CACHE_TRACE=1` names a rejection.
+///
+/// SAFETY of `deserialize_file` and `deserialize`: wasmtime's header check is no defence against
+/// a corrupt artifact, so what reaches it matched the SHA-256 this host recorded when it
+/// serialized it. The digest is not a MAC; `private_cache_dir` makes the directory writable only
+/// by this user, who could replace the `vl` binary as well.
+fn load_sidecar(engine: &Engine, path: &std::path::Path) -> Option<Module> {
+    let before = seed_stamp(path);
+    let memo = std::fs::read_to_string(sidecar_memo(path)).ok();
+    if before.is_some_and(|s| memo.as_deref() == Some(&render_seed_stamp(&s))) {
+        return unsafe { Module::deserialize_file(engine, path) }.ok();
+    }
+    let at = std::time::SystemTime::now();
+    let file = std::fs::read(path).ok()?;
+    let (artifact, trailer) = file.split_at(file.len().saturating_sub(SIDECAR_TRAILER));
+    if trailer.len() != SIDECAR_TRAILER || trailer[..8] != SIDECAR_MAGIC[..] || trailer[8..] != sha256(artifact) {
+        if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+            eprintln!("vl: seed cache rejected (digest mismatch): {}", path.display());
+        }
+        return None;
+    }
+    let module = unsafe { Module::deserialize(engine, artifact) }.ok()?;
+    if let Some(stamp) = stamp_unchanged(path, before, at) {
+        write_atomic(&sidecar_memo(path), render_seed_stamp(&stamp).as_bytes());
+    }
+    Some(module)
+}
+
+/// Load the seed precompiled into this binary (`embedded_precompiled`) and publish it to
+/// `cache`, so later runs map the file instead of decompressing. `None` when `engine` is not
+/// the configuration it was compiled for (another collector, fuel) or the CPU lacks its
+/// baseline; the caller then compiles. `$VL_CACHE_TRACE=1` names the outcome.
+///
+/// SAFETY of `deserialize`: the bytes are part of this executable, written by `vl seed
+/// --precompile` at release build time and checked by `build.rs` against the embedded seed,
+/// so they are as trusted as the code running this function.
+fn load_precompiled(
+    engine: &Engine,
+    cache: Option<&std::path::Path>,
+    compressed: &[u8],
+) -> Option<Module> {
+    let trace = std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0");
+    let loaded = zstd::stream::decode_all(compressed)
+        .map_err(Error::from)
+        .and_then(|bytes| unsafe { Module::deserialize(engine, &bytes) }.map(|m| (m, bytes)));
+    match loaded {
+        Ok((m, bytes)) => {
+            if trace {
+                eprintln!("vl: seed cache precompiled: loaded");
+            }
+            if let Some(path) = cache {
+                publish_sidecar(path, &bytes);
+            }
+            Some(m)
+        }
+        Err(e) => {
+            if trace {
+                eprintln!("vl: seed cache precompiled: rejected ({e:#})");
+            }
+            None
+        }
+    }
+}
+
+/// Take the seed cache directory's compile lock (`seed-compile.lock` beside `cache`), blocking
+/// behind another `vl` that holds it after one line saying so. One lock per directory rather
+/// than per entry, so concurrent cold runs of different engine configurations also compile one
+/// at a time: each compile peaks near a gigabyte. `None` (a lock file that cannot be created or
+/// locked, as in a read-only directory) compiles unlocked, as every run did before the lock.
+/// The lock is released when the returned file is dropped, or when the process dies.
+fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
+    let path = cache.parent()?.join("seed-compile.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!("vl: waiting for another vl to finish compiling the compiler");
+            file.lock().ok().map(|()| file)
+        }
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
+// ── the user-module compilation cache ───────────────────────────────────────
+// `vl run x.wasm`, `vl run x.vl`, `--batch` and `vl test` all hand the engine a
+// module to Cranelift-compile, and on a 100 KB–MB module that compile is the whole
+// fixed cost of a short run (0.3–0.5 s). The seed has had a cache for that since the
+// start; this is the same idea for the modules the seed EMITS, with two differences
+// forced by where the files live and how many there are:
+//
+// * the directory is shared by every module the user ever runs, so it is BOUNDED
+//   (`cache_max_bytes`, least-recently-used first, with every other cache); and
+// * an entry is wrapped in an ENVELOPE that names the wasm it came from (SHA-256),
+//   the engine configuration it was compiled under, and the SHA-256 of the artifact
+//   itself, all verified before `Module::deserialize` sees a byte. The seed's sidecar
+//   relies on the path alone; a cache dir holding thousands of entries written by
+//   interrupted, concurrent and differently-versioned processes earns the check.
+//   docs/internals/cli-design.md.
+
+/// The soft size of the whole user cache (`modules/`, `compile/`, `args/` and the seed caches):
+/// `$VL_CACHE_MAX_MB` MiB, default 2048. Soft, because a prune pass runs at most once per
+/// `CACHE_PRUNE_EVERY`, so a burst of misses can overshoot it until the next pass.
+fn cache_max_bytes() -> u64 {
+    let mb = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
+    mb("VL_CACHE_MAX_MB")
+        .or_else(|| mb("VL_COMPILE_CACHE_MAX_MB").inspect(|_| renamed_env("VL_COMPILE_CACHE_MAX_MB", "VL_CACHE_MAX_MB")))
+        .unwrap_or(2048)
+        .saturating_mul(1 << 20)
+}
+
+/// The minimum interval between two prune passes over the user cache. A pass stats every
+/// entry, and a corpus run misses thousands of times a minute; once a minute keeps the
+/// scan off the per-miss path while still bounding the directory.
+const CACHE_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The envelope's first bytes. Bump the digit when the layout changes; an old entry
+/// then fails the magic check and is recompiled over.
+const MODULE_CACHE_MAGIC: &[u8; 8] = b"VLMODC01";
+
+/// Envelope layout: magic · SHA-256(wasm) · engine tag (16 ASCII hex) ·
+/// SHA-256(artifact) · artifact length (u64 LE) · artifact.
+const MODULE_CACHE_HEADER: usize = 8 + 32 + 16 + 32 + 8;
+
+/// Whether `$VL_NO_CACHE` turns off the cache `scope` names: `modules` (compiled user modules) or
+/// `compile` (whole-compile results). Its value is `1` or `all` for every cache, or a comma list
+/// of scopes; empty or `0` is none. The seed's own cache is never off: without it every `vl`
+/// invocation would recompile the compiler. `VL_NO_COMPILE_CACHE=1` and `VL_COMPILE_CACHE=0`
+/// still mean `compile`, with a warning.
+pub(crate) fn cache_off(scope: &str) -> bool {
+    let named = std::env::var("VL_NO_CACHE").is_ok_and(|v| no_cache_names(&v, scope));
+    if named || scope != "compile" {
+        return named;
+    }
+    if std::env::var_os("VL_NO_COMPILE_CACHE").is_some_and(|v| !v.is_empty() && v != "0") {
+        renamed_env("VL_NO_COMPILE_CACHE=1", "VL_NO_CACHE=compile");
+        return true;
+    }
+    if std::env::var_os("VL_COMPILE_CACHE").is_some_and(|v| v == "0") {
+        renamed_env("VL_COMPILE_CACHE=0", "VL_NO_CACHE=compile");
+        return true;
+    }
+    false
+}
+
+/// Whether a `$VL_NO_CACHE` value names `scope` (`cache_off`).
+pub(crate) fn no_cache_names(v: &str, scope: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty() && v != "0" && (v == "1" || v == "all" || v.split(',').any(|s| s.trim() == scope))
+}
+
+/// One stderr line per process for each renamed cache variable still in use.
+fn renamed_env(old: &str, new: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == old) {
+        said.push(old.to_string());
+        eprintln!("vl: `{old}` is renamed `{new}`; the old name will be removed");
+    }
+}
+
+/// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
+/// `rejected (<why>)` or `off` — for tests and for diagnosing a cache that is not
+/// paying off, and `vl: seed cache compile: <path>` when this process compiles the seed
+/// for its cache (`cached_module`). Silent otherwise.
+fn module_cache_trace(what: &str, path: Option<&std::path::Path>) {
+    if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+        match path {
+            Some(p) => eprintln!("vl: module cache {what}: {}", p.display()),
+            None => eprintln!("vl: module cache {what}"),
+        }
+    }
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Modules up to this many bytes validate and compile on a one-thread rayon pool of the
+/// calling thread's own: wasmtime fans functions out over the global pool, whose woken
+/// threads only spin for a module of a few functions. Larger modules keep the fan-out.
+/// docs/internals/cli-design.md.
+const SERIAL_COMPILE_MAX_BYTES: usize = 64 << 10;
+
+/// Run `f`, a validation or compile of a `len`-byte module, on the pool its size calls for.
+/// An explicit `$RAYON_NUM_THREADS` sizes the global pool and is used for every module.
+fn by_module_size<R: Send>(len: usize, f: impl FnOnce() -> R + Send) -> R {
+    thread_local! {
+        static SERIAL: Option<rayon::ThreadPool> =
+            rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
+    }
+    let explicit = std::env::var_os("RAYON_NUM_THREADS").is_some_and(|v| !v.is_empty());
+    if len > SERIAL_COMPILE_MAX_BYTES || explicit {
+        return f();
+    }
+    SERIAL.with(|pool| match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    })
+}
+
+/// Compile a USER module (`Module::new`), through the on-disk cache when one is
+/// available. A module the engine refuses returns `Module::new`'s own error, exactly
+/// as uncached; every cache failure is silent and falls back to compiling.
+fn user_module(engine: &Engine, bytes: &[u8]) -> Result<Module> {
+    cached_user_module(engine, bytes, || Module::new(engine, bytes))
+}
+
+/// `user_module`'s cache around `compile`, which builds the module from `bytes`: a
+/// `std:wasm` guest passes `Module::from_binary`, which takes no text.
+fn cached_user_module(
+    engine: &Engine,
+    bytes: &[u8],
+    compile: impl Fn() -> Result<Module> + Sync,
+) -> Result<Module> {
+    if cache_off("modules") {
+        module_cache_trace("off", None);
+        return by_module_size(bytes.len(), || compile());
+    }
+    let Some(root) = user_cache_root() else {
+        return by_module_size(bytes.len(), || compile());
+    };
+    // Both levels: files live in `modules/`, and whoever controls `root` can swap it.
+    let dir = root.join("modules");
+    if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
+        module_cache_trace("rejected (unsafe dir)", Some(&dir));
+        return by_module_size(bytes.len(), || compile());
+    }
+    let wasm_hash = sha256(bytes);
+    let tag = engine_cache_tag(engine);
+    let path = dir.join(format!("{}-{tag}.cwasm", hex(&wasm_hash)));
+    match read_module_cache(engine, &path, &wasm_hash, &tag) {
+        Ok(module) => {
+            module_cache_trace("hit", Some(&path));
+            touch_lru(&path);
+            return Ok(module);
+        }
+        Err(Some(why)) => module_cache_trace(&format!("rejected ({why})"), Some(&path)),
+        Err(None) => module_cache_trace("miss", Some(&path)),
+    }
+    let module = by_module_size(bytes.len(), || compile())?;
+    if let Ok(artifact) = module.serialize() {
+        write_module_cache(&path, &wasm_hash, &tag, &artifact);
+        prune_user_cache(&path);
+    }
+    Ok(module)
+}
+
+/// Load a cache entry, or say why not: `Err(None)` is an ordinary miss (no file),
+/// `Err(Some(why))` an entry that exists and failed a check — it is then recompiled
+/// and overwritten.
+///
+/// SAFETY of the `deserialize` below: wasmtime documents that deserializing bytes it
+/// did not produce is undefined behaviour, and that its own header check (version,
+/// target, engine configuration) is NOT a defence against corruption. Every byte
+/// handed to it here has passed an exact SHA-256 comparison against the digest this
+/// host stored when it serialized that artifact under this engine tag for this wasm,
+/// so what reaches wasmtime is byte-for-byte what `Module::serialize` produced. The
+/// digest is not a MAC: a writer that recomputes it can forge an entry. Precondition,
+/// checked by the caller (`private_cache_dir`): only this user can write the directory,
+/// so such a writer already had the power to replace the `vl` binary.
+fn read_module_cache(
+    engine: &Engine,
+    path: &std::path::Path,
+    wasm_hash: &[u8; 32],
+    tag: &str,
+) -> std::result::Result<Module, Option<&'static str>> {
+    let file = std::fs::read(path).map_err(|_| None)?;
+    if file.len() < MODULE_CACHE_HEADER || &file[..8] != MODULE_CACHE_MAGIC {
+        return Err(Some("bad header"));
+    }
+    if &file[8..40] != wasm_hash || &file[40..56] != tag.as_bytes() {
+        return Err(Some("key mismatch"));
+    }
+    let len = u64::from_le_bytes(file[88..96].try_into().unwrap());
+    let artifact = &file[MODULE_CACHE_HEADER..];
+    if len != artifact.len() as u64 {
+        return Err(Some("truncated"));
+    }
+    if file[56..88] != sha256(artifact) {
+        return Err(Some("digest mismatch"));
+    }
+    let module =
+        unsafe { Module::deserialize(engine, artifact) }.map_err(|_| Some("incompatible"))?;
+    // LRU: a hit makes the entry young again. Throttled to once a minute so a hot
+    // entry costs no write per run; best-effort (a read-only dir just ages).
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= 60);
+    if stale {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
+    Ok(module)
+}
+
+/// Publish an entry atomically: write a temp file unique to this process AND thread
+/// (`vl test` compiles on several), then rename it into place, so a concurrent reader
+/// sees the whole old file or the whole new one. Best-effort.
+fn write_module_cache(path: &std::path::Path, wasm_hash: &[u8; 32], tag: &str, artifact: &[u8]) {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let mut file = Vec::with_capacity(MODULE_CACHE_HEADER + artifact.len());
+    file.extend_from_slice(MODULE_CACHE_MAGIC);
+    file.extend_from_slice(wasm_hash);
+    file.extend_from_slice(tag.as_bytes());
+    file.extend_from_slice(&sha256(artifact));
+    file.extend_from_slice(&(artifact.len() as u64).to_le_bytes());
+    file.extend_from_slice(artifact);
+    if file.len() != MODULE_CACHE_HEADER + artifact.len() {
+        return; // a tag that is not 16 bytes would misplace every field after it
+    }
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::write(&tmp, &file).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Bring the whole user cache back under `cache_max_bytes` by deleting the least-recently-used
+/// entries (`*.cwasm` with a seed sidecar's `*.ok`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
+/// oldest mtime first (a hit makes its entry young through `touch_lru`; `ours`, just written, is
+/// never a candidate), plus temp files a killed process left more than an hour ago. Called only
+/// after a miss wrote an entry, so the warm path never lists a directory, and it passes unless
+/// the root's `.last-prune` stamp is missing or older than `CACHE_PRUNE_EVERY`. Two processes
+/// pruning at once is harmless.
+pub(crate) fn prune_user_cache(ours: &std::path::Path) {
+    let Some(root) = user_cache_root() else { return };
+    let stamp = root.join(".last-prune");
+    let recent = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < CACHE_PRUNE_EVERY);
+    if recent || std::fs::write(&stamp, b"").is_err() {
+        return;
+    }
+    let mut dirs = vec![root.clone(), root.join("modules"), root.join("compile"), root.join("args"), root.join("seed")];
+    // An explicit `$VL_SEED_CACHE_DIR` outside the root is its owner's to bound (CI's is per job).
+    if let Some(d) = seed_cache_dir().filter(|d| d.starts_with(&root) && !dirs.contains(d)) {
+        dirs.push(d);
+    }
+    let mut live: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for dir in &dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".tmp") {
+                if mtime.elapsed().is_ok_and(|a| a.as_secs() > 3600) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            } else if name.ends_with(".ok") && !path.with_extension("cwasm").exists() {
+                let _ = std::fs::remove_file(&path);
+            } else if [".cwasm", ".m", ".r"].iter().any(|s| name.ends_with(s)) && path != ours {
+                live.push((mtime, meta.len(), path));
+            }
+        }
+    }
+    let max = cache_max_bytes();
+    let ours_len = std::fs::metadata(ours).map_or(0, |m| m.len());
+    let mut total: u64 = ours_len + live.iter().map(|e| e.1).sum::<u64>();
+    if total <= max {
+        return;
+    }
+    live.sort_by(|a, b| a.0.cmp(&b.0)); // oldest first
+    for (_, len, path) in live {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            let _ = std::fs::remove_file(sidecar_memo(&path));
+        }
+    }
+}
+
+/// Make a cache entry young again for `prune_user_cache`, at most once a minute: an entry in
+/// daily use is only read, so without this its mtime would stay its write time.
+pub(crate) fn touch_lru(path: &std::path::Path) {
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= 60);
+    if stale {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
+}
+
+/// The reply to a guest's request for module `key`: a `std:` key maps to `<stdDir>/<name>.vl`
+/// (slash segments are subdirectories), every other key is a filesystem path read as-is, and
+/// `None` is "not found". A [`ROOT_QUERY`] key is answered with that module's project root.
+/// Every module the compiler is told about comes through here, so a compile-cache recording
+/// on this thread sees each one (`compile_cache::record_read`), its root included.
+fn read_module_key(key: &str) -> Option<String> {
+    let data = if let Some(path) = key.strip_prefix(ROOT_QUERY) {
+        Some(module_root_of(path))
+    } else if let Some(path) = key.strip_prefix(DIR_QUERY) {
+        dir_listing(path)
+    } else {
+        match key.strip_prefix("std:") {
+            Some(name) => read_std_module(name),
+            None => read_utf8(std::path::Path::new(key)),
+        }
+    };
+    compile_cache::record_read(key, data.as_deref());
+    data
+}
+
+/// The key prefix that asks [`read_module_key`] for a module's project root rather than its
+/// source. No path holds a NUL, so it cannot name a file.
+const ROOT_QUERY: &str = "\0root:";
+
+/// The key prefix that asks [`read_module_key`] for a directory's listing, in the form
+/// [`dir_listing`] returns: `CMD_LIST_DIR` is served through it, so a recording sees it.
+const DIR_QUERY: &str = "\0dir:";
+
+/// The entries of directory `path` as `CMD_LIST_DIR` commits them, in `read_dir` order: per
+/// entry a `1` (a directory) or `0`, its name, and a NUL. `None` when `path` is not a
+/// directory (a file, or missing).
+fn dir_listing(path: &str) -> Option<String> {
+    let entries = std::fs::read_dir(path).ok()?;
+    let mut s = String::new();
+    for entry in entries.flatten() {
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        s.push(if is_dir { '1' } else { '0' });
+        s.push_str(&entry.file_name().to_string_lossy());
+        s.push('\0');
+    }
+    Some(s)
+}
+
+/// The entries that mark a directory as a module's root (modules.md M3.7): a `vl.json` file,
+/// which must be empty, or a `.git` file or directory. `lsp/src/vlRoot.ts` (`ROOT_MARKERS`)
+/// holds the same list, so the CLI and the editor find one root per module.
+const ROOT_SENTINELS: [&str; 2] = ["vl.json", ".git"];
+
+/// `--root=<dir>` from this process's command line, absolute and `/`-separated, or "": the
+/// root of a module that has none of its own. Read once, before `--`, for every command.
+fn root_flag() -> &'static str {
+    static FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FLAG.get_or_init(|| {
+        let dir = std::env::args()
+            .skip(1)
+            .take_while(|a| a != "--")
+            .filter_map(|a| a.strip_prefix("--root=").map(str::to_string))
+            .last()
+            .unwrap_or_default();
+        if dir.is_empty() {
+            return String::new();
+        }
+        let p = std::path::Path::new(&dir);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().map(|c| c.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        };
+        lexical_normalise(&abs).to_string_lossy().replace('\\', "/")
+    })
+}
+
+/// Set while `vl run` compiles `-e` or standard input, whose `source.vl` key names no file and
+/// so has no root of its own (modules.md M3.7).
+static INLINE_ENTRY: AtomicBool = AtomicBool::new(false);
+
+/// `path` with `.` dropped and each `..` taking the segment before it, without touching disk.
+fn lexical_normalise(path: &std::path::Path) -> std::path::PathBuf {
+    let mut norm = std::path::PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                norm.pop();
+            }
+            other => norm.push(other),
+        }
+    }
+    norm
+}
+
+/// Whether directory `dir` marks a root: a `.git` entry, or a `vl.json` file. A `vl.json` holding
+/// anything but whitespace is refused, as a program is (exit 1), since its fields are not ruled.
+fn marks_root(dir: &std::path::Path) -> bool {
+    let manifest = dir.join("vl.json");
+    if manifest.is_file() {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        if !text.trim().is_empty() {
+            eprintln!(
+                "[ERROR]: {} marks a project root and must be empty: its fields are not ruled yet",
+                manifest.display()
+            );
+            std::process::exit(EXIT_FAILED);
+        }
+        return true;
+    }
+    dir.join(ROOT_SENTINELS[1]).exists()
+}
+
+/// The root of module path `key` (modules.md M3.7): the nearest ancestor of its directory that
+/// [`marks_root`], else `--root` ([`root_flag`]), absolute, lexically normalised and
+/// `/`-separated, or "" when neither gives one. A relative key is taken against the cwd, which
+/// the guest is staged with too. The inline source has no ancestor of its own.
+fn module_root_of(key: &str) -> String {
+    if INLINE_ENTRY.load(Ordering::Relaxed) && key == "source.vl" {
+        return root_flag().to_string();
+    }
+    let path = std::path::Path::new(key);
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(c) => c.join(path),
+            Err(_) => return String::new(),
+        }
+    };
+    let norm = lexical_normalise(&abs);
+    let found = norm.parent().and_then(|d| d.ancestors().find(|a| marks_root(a)));
+    match found {
+        Some(r) if cfg!(windows) => r.to_string_lossy().replace('\\', "/"),
+        Some(r) => r.to_string_lossy().into_owned(),
+        None => root_flag().to_string(),
+    }
+}
+
+/// Stages a module's project root into the guest (`modRootKey`/`modRootDir` and
+/// `modRootCommit`, driver.vl), which keys the module's stable id on its path relative to that
+/// root (D5760). `probe` is `None` on a seed that predates the channel.
+struct RootIn {
+    key: StrIn,
+    dir: StrIn,
+    commit: TypedFunc<(), i32>,
+}
+
+impl RootIn {
+    fn probe(store: &mut Store<()>, inst: &Instance) -> Option<Self> {
+        Some(RootIn {
+            key: StrIn::probe(&mut *store, inst, "modRootKey").ok()?,
+            dir: StrIn::probe(&mut *store, inst, "modRootDir").ok()?,
+            commit: inst
+                .get_typed_func::<(), i32>(&mut *store, "modRootCommit")
+                .ok()?,
+        })
+    }
+
+    /// Stages `key`'s root. A `std:` key keys on its name and is skipped.
+    fn note(this: &Option<Self>, store: &mut Store<()>, key: &str) -> Result<()> {
+        let Some(r) = this else { return Ok(()) };
+        if key.starts_with("std:") {
+            return Ok(());
+        }
+        let root = read_module_key(&format!("{ROOT_QUERY}{key}")).unwrap_or_default();
+        r.key.send(&mut *store, key)?;
+        r.dir.send(&mut *store, &root)?;
+        r.commit.call(&mut *store, ())?;
+        Ok(())
+    }
+}
+
+/// Read a file as UTF-8, distinguishing "missing/unreadable" from "present but
+/// not UTF-8": the latter gets a stderr note naming the real cause — otherwise
+/// it surfaces downstream as a generic "cannot read" / "cannot resolve import"
+/// diagnostic pointing the user at the wrong problem.
+fn read_utf8(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    match String::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!(
+                "vl: `{}` is not valid UTF-8 (first invalid byte at offset {}) — treating it as unreadable",
+                path.display(),
+                e.utf8_error().valid_up_to()
+            );
+            None
+        }
+    }
+}
+
+/// One string-INPUT channel into the compiler module (`src`, `modKey`, `modSrc`,
+/// `cliResult`, …): the required per-code-point `<name>Push(cp)` export, plus two
+/// optional BATCHED variants probed from the instance — the same graceful-ABI-
+/// fallback idiom as the module fetch loop. A seed exporting
+/// them gets the batched path; a seed that predates them falls back to
+/// per-code-point pushes, byte-identical in behavior.
+///
+/// Batched ABI (live since the seed grew `srcLoad`/`modKeyLoad`/`modSrcLoad`/
+/// `cliResultLoad` — `compiler/driver.vl`'s `srcLoad` header owns the protocol):
+///   `<name>Reserve(n: i32) -> i32` — capacity hint: about to append n more code
+///       points (lets the buffer preallocate once instead of growing per push).
+///       No seed exports one: VL has no list-capacity primitive, and `.push`'s 2×
+///       growth already bounds the copy. Probed anyway — the two halves are
+///       INDEPENDENTLY optional, so a seed may offer either, both or neither.
+///   the staging memory + `<name>Load(count: i32) -> i32` — append the `count`
+///       UTF-32LE code points the host wrote at mem[0..4*count).
+///
+/// The staging memory is probed as `ioMem` FIRST and then as `memory`. `ioMem` was
+/// this ABI's private name, written before VL had linear memory at all; since P0.2
+/// (`buffer-design.md` §C5, ruling O4(i)) a module that touches linear memory
+/// exports it AUTOMATICALLY under the universal name `memory`, and there is no way
+/// for a `.vl` file to name it anything else — nor should there be, since a
+/// bespoke export name for the compiler's own memory would be language surface
+/// invented for one consumer. So `memory` is the name that actually arrives and
+/// `ioMem` is kept as the first probe: it costs one failed lookup at startup and
+/// keeps the door open for a module that ever does dedicate a second memory to
+/// staging. Widening a probe is back-compatible in BOTH directions — an old seed
+/// exports neither and falls back, and an old host finds neither on a new seed and
+/// falls back too (see the fallback-composition proofs in `perf-program.md` §6).
+struct StrIn {
+    push: TypedFunc<i32, i32>,
+    reserve: Option<TypedFunc<i32, i32>>,
+    bulk: Option<(Memory, TypedFunc<i32, i32>)>,
+}
+
+impl StrIn {
+    /// Errors only when the required `<name>Push` export is missing/mistyped, so
+    /// callers gate on it exactly as they gated on `get_typed_func` before.
+    fn probe(store: &mut Store<()>, inst: &Instance, name: &str) -> Result<Self> {
+        let push = inst.get_typed_func::<i32, i32>(&mut *store, &format!("{name}Push"))?;
+        let reserve = inst
+            .get_typed_func::<i32, i32>(&mut *store, &format!("{name}Reserve"))
+            .ok();
+        let mem = io_mem(&mut *store, inst);
+        let bulk = mem.zip(
+            inst.get_typed_func::<i32, i32>(&mut *store, &format!("{name}Load"))
+                .ok(),
+        );
+        Ok(StrIn {
+            push,
+            reserve,
+            bulk,
+        })
+    }
+
+    /// Send one whole string: reserve hint (when offered), then memory-staged
+    /// chunks (when offered), else one `Push` call per code point.
+    fn send(&self, store: &mut Store<()>, s: &str) -> Result<()> {
+        if self.reserve.is_some() || self.bulk.is_some() {
+            let n = s.chars().count();
+            if let Some(reserve) = &self.reserve {
+                reserve.call(&mut *store, n as i32)?;
+            }
+            if let Some((mem, load)) = &self.bulk {
+                let cap = mem.data_size(&mut *store) / 4;
+                if cap > 0 {
+                    let mut chars = s.chars().peekable();
+                    let mut bytes: Vec<u8> = Vec::with_capacity(cap.min(n) * 4);
+                    while chars.peek().is_some() {
+                        bytes.clear();
+                        for ch in chars.by_ref().take(cap) {
+                            bytes.extend_from_slice(&(ch as u32).to_le_bytes());
+                        }
+                        mem.write(&mut *store, 0, &bytes)?;
+                        load.call(&mut *store, (bytes.len() / 4) as i32)?;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        for ch in s.chars() {
+            self.push.call(&mut *store, ch as i32)?;
+        }
+        Ok(())
+    }
+}
+
+/// The module's staging window for BOTH directions of the bulk ABI: `ioMem` first,
+/// then `memory`. See `StrIn`'s header for why the second name is the one that
+/// actually arrives and why the first is kept.
+fn io_mem(store: &mut Store<()>, inst: &Instance) -> Option<Memory> {
+    inst.get_memory(&mut *store, "ioMem")
+        .or_else(|| inst.get_memory(&mut *store, "memory"))
+}
+
+/// One BYTE-output channel out of the compiler module (`rbyte` — the emitted wasm):
+/// the required `<name>Len()` / `<name>At(i)` accessor pair, plus the optional bulk
+/// `<name>Store(off, count)` probed from the instance. It is the exact mirror of
+/// `StrIn`, and the same graceful-ABI-fallback idiom: a seed exporting `Store` gets
+/// the bulk path, a seed that predates it falls back to one call per byte,
+/// byte-identical in behaviour.
+///
+/// Bulk ABI (`compiler/driver.vl`'s `rbyteStore` header owns the protocol): the
+/// guest packs `written` bytes FOUR PER i32 WORD, little-endian, at byte 0 of the
+/// staging memory and returns `written`; the host copies `mem[0..written)` straight
+/// out. Chunk = the whole window (65,536 bytes), so a ~1.1 MB self-compile reads
+/// back in 17 calls instead of 1,112,716.
+///
+/// A `Store` that returns 0, a negative, or more than it was asked for is a
+/// PROTOCOL VIOLATION and fails the read. It is deliberately not "fall back and
+/// carry on": re-asking from the same offset is an infinite loop, and a hang is a
+/// witness that breaks every comparator downstream of it (`perf-program.md` §6.7).
+struct BytesOut {
+    name: String,
+    len: TypedFunc<(), i32>,
+    at: TypedFunc<i32, i32>,
+    bulk: Option<(Memory, TypedFunc<(i32, i32), i32>)>,
+}
+
+impl BytesOut {
+    /// Errors only when the required `<name>Len`/`<name>At` exports are missing or
+    /// mistyped, so callers gate on them exactly as they gated on `get_typed_func`.
+    fn probe(store: &mut Store<()>, inst: &Instance, name: &str) -> Result<Self> {
+        let len = inst.get_typed_func::<(), i32>(&mut *store, &format!("{name}Len"))?;
+        let at = inst.get_typed_func::<i32, i32>(&mut *store, &format!("{name}At"))?;
+        let bulk = io_mem(&mut *store, inst).zip(
+            inst.get_typed_func::<(i32, i32), i32>(&mut *store, &format!("{name}Store"))
+                .ok(),
+        );
+        Ok(BytesOut {
+            name: name.to_string(),
+            len,
+            at,
+            bulk,
+        })
+    }
+
+    fn read(&self, store: &mut Store<()>) -> Result<Vec<u8>> {
+        let n = self.len.call(&mut *store, ())?.max(0);
+        let mut out: Vec<u8> = Vec::with_capacity(n as usize);
+        if let Some((mem, store_fn)) = &self.bulk {
+            let cap = mem.data_size(&mut *store);
+            if cap > 0 {
+                let mut off = 0i32;
+                while off < n {
+                    let want = ((n - off) as usize).min(cap) as i32;
+                    let got = store_fn.call(&mut *store, (off, want))?;
+                    if got <= 0 || got > want {
+                        bail!(
+                            "{}Store({off}, {want}) returned {got} — bulk read-back ABI violation",
+                            self.name
+                        );
+                    }
+                    out.extend_from_slice(&mem.data(&*store)[..got as usize]);
+                    off += got;
+                }
+                return Ok(out);
+            }
+        }
+        for i in 0..n {
+            out.push(self.at.call(&mut *store, i)? as u8);
+        }
+        Ok(out)
+    }
+}
+
+/// One STRING-output channel out of the compiler module (`cliCmdData`, `cliCmdPath`,
+/// …): the `<name>Len()` / `<name>At(j)` code-point accessor pair plus the optional
+/// bulk `<name>Store(off, count)`, which writes `written` UTF-32LE code points at
+/// byte 0 of the staging memory. Same protocol and same failure rule as `BytesOut`;
+/// the chunk is `memory_size / 4` code points because the element is already a word.
+///
+/// `cliCmdPath` deliberately has NO `Store` twin in the compiler, so the fallback
+/// arm here is not a museum piece for old seeds — it runs on every `vl check`.
+struct StrOut {
+    name: String,
+    len: TypedFunc<(), i32>,
+    at: TypedFunc<i32, i32>,
+    bulk: Option<(Memory, TypedFunc<(i32, i32), i32>)>,
+}
+
+impl StrOut {
+    fn probe(store: &mut Store<()>, inst: &Instance, name: &str) -> Result<Self> {
+        let len = inst.get_typed_func::<(), i32>(&mut *store, &format!("{name}Len"))?;
+        let at = inst.get_typed_func::<i32, i32>(&mut *store, &format!("{name}At"))?;
+        let bulk = io_mem(&mut *store, inst).zip(
+            inst.get_typed_func::<(i32, i32), i32>(&mut *store, &format!("{name}Store"))
+                .ok(),
+        );
+        Ok(StrOut {
+            name: name.to_string(),
+            len,
+            at,
+            bulk,
+        })
+    }
+
+    /// STAGE 2c: the payload is UTF-8 **bytes**, so the bulk window carries FOUR elements
+    /// per i32 word instead of one, and the host's copy is a `memcpy` of exactly the bytes
+    /// it wants rather than a strided gather that rebuilt each code point from four. That
+    /// is the same packing `rbyteStore` has always used on the wasm read-back channel —
+    /// §2.6 predicted the two would converge the moment the element became a byte, and this
+    /// is that convergence: the guest halves are now the same loop.
+    fn read(&self, store: &mut Store<()>) -> Result<String> {
+        let n = self.len.call(&mut *store, ())?.max(0);
+        let mut bytes = Vec::with_capacity(n as usize);
+        if let Some((mem, store_fn)) = &self.bulk {
+            let cap = mem.data_size(&mut *store);
+            if cap > 0 {
+                let mut off = 0i32;
+                while off < n {
+                    let want = ((n - off) as usize).min(cap) as i32;
+                    let got = store_fn.call(&mut *store, (off, want))?;
+                    if got <= 0 || got > want {
+                        bail!(
+                            "{}Store({off}, {want}) returned {got} — bulk read-back ABI violation",
+                            self.name
+                        );
+                    }
+                    bytes.extend_from_slice(&mem.data(&*store)[..got as usize]);
+                    off += got;
+                }
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+        for j in 0..n {
+            bytes.push(self.at.call(&mut *store, j)? as u8);
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// Stage `source` (as `source_path`) into a freshly-loaded compiler instance: run
+/// the module fetch loop when it has imports, then `srcReset` + `srcPush`. Leaves
+/// the instance ready for a `checkSrc` / `compileSrc` / `lintSrc` call. Used by
+/// `compile_vl_located` (build/run); `check` drives its own module fetch from VL via the
+/// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
+/// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
+/// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
+/// mirror of `cliHasHomeMethod` (`compiler/cli_util.vl`); graded by
+/// `tests/vl/module_gate.test.vl`.
+fn has_home_method(source: &str) -> bool {
+    let b = source.as_bytes();
+    let n = b.len();
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'.' {
+            let mut j = i + 1;
+            while j < n && blank(b[j]) {
+                j += 1;
+            }
+            let st = j;
+            while j < n && ident(b[j]) {
+                j += 1;
+            }
+            if j > st {
+                let name = &source[st..j];
+                while j < n && blank(b[j]) {
+                    j += 1;
+                }
+                if j < n && b[j] == b'(' && std_embedded::HOME_METHODS.contains(&name) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// True when `source` holds a backtick template literal that has a `${…}` hole.
+///
+/// Skips `//` comments and `"…"` / `'…'` literals so a backtick written in prose
+/// — the common case in this repo's own sources — never arms the module fetch
+/// loop. A hole-less `` `plain` `` needs no `std:fmt` renderer and is left on the
+/// single-source path. Byte-oriented: every character it tests is ASCII, and a
+/// multi-byte UTF-8 sequence's continuation bytes are all >= 0x80.
+fn has_template_hole(source: &str) -> bool {
+    let b = source.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    while i < n {
+        match b[i] {
+            b'/' if i + 1 < n && b[i + 1] == b'/' => {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                // `"` interpolates, `'` does not: a char literal is one code
+                // point and could not hold a hole.
+                let holes = q == b'"';
+                i += 1;
+                while i < n && b[i] != q {
+                    if b[i] == b'\\' {
+                        if holes && i + 1 < n && b[i + 1] == b'{' {
+                            return true;
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'`' => {
+                i += 1;
+                while i < n && b[i] != b'`' {
+                    if b[i] == b'\\' {
+                        if i + 1 < n && b[i + 1] == b'{' {
+                            return true;
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Stage the two process-wide facts `lintScopeKeyOf` (driver.vl) needs to judge a
+/// RELATIVE path safely: the VL checkout `std_source()` resolves `std:` from
+/// (`vlRootPush`/`vlRootCommit`), and this process's cwd (`cwdPush`/`cwdCommit`) —
+/// what a relative CLI argument resolves against, without which `cd /tmp/proj &&
+/// vl check std/evil.vl` passed as std by spelling alone (D2355 review round 2).
+/// Shared by `cli_pump` (fmt/check/test) and `stage_program` (build/run), so the
+/// three commands agree. An older seed lacks these exports; `.ok()` then leaves
+/// every such rule declining, same as before them.
+fn stage_vl_root_and_cwd(store: &mut Store<()>, inst: &Instance) -> Result<()> {
+    let (root, cwd) = staged_root_and_cwd();
+    if let (Ok(root_push), Ok(root_commit)) = (
+        inst.get_typed_func::<i32, i32>(&mut *store, "vlRootPush"),
+        inst.get_typed_func::<(), i32>(&mut *store, "vlRootCommit"),
+    ) {
+        for ch in root.chars() {
+            root_push.call(&mut *store, ch as i32)?;
+        }
+        root_commit.call(&mut *store, ())?;
+    }
+    if let (Ok(cwd_push), Ok(cwd_commit)) = (
+        inst.get_typed_func::<i32, i32>(&mut *store, "cwdPush"),
+        inst.get_typed_func::<(), i32>(&mut *store, "cwdCommit"),
+    ) {
+        for ch in cwd.chars() {
+            cwd_push.call(&mut *store, ch as i32)?;
+        }
+        cwd_commit.call(&mut *store, ())?;
+    }
+    Ok(())
+}
+
+/// The two strings `stage_vl_root_and_cwd` stages, computed apart from the staging so the
+/// compile cache keys exactly what the guest would be told. Empty when there is none.
+fn staged_root_and_cwd() -> (String, String) {
+    let root = match std_source() {
+        (StdSource::Dir(d), _) => d.parent().map(|r| r.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|c| c.to_string_lossy().into_owned());
+    // The guest compares `/`-separated keys (`checkOriginKeyOf`), so Windows paths are
+    // staged with forward slashes, as `stage_program` stages the entry path.
+    let slash = |s: String| {
+        if cfg!(windows) {
+            s.replace('\\', "/")
+        } else {
+            s
+        }
+    };
+    (
+        slash(root.unwrap_or_default()),
+        slash(cwd.unwrap_or_default()),
+    )
+}
+
+/// One read of the seed file: its bytes, plus the stat and the clock taken just BEFORE the
+/// read, which are what `write_seed_memo` needs to prove the bytes belong to that stat.
+#[derive(Clone)]
+struct SeedRead {
+    bytes: Arc<Vec<u8>>,
+    stamp: Option<SeedStamp>,
+    at: std::time::SystemTime,
+}
+
+/// The seed file's bytes, read ONCE per process and path: `load_compiler_module` compiles
+/// these and `compiler_hash` hashes these, so a seed replaced on disk mid-run (another
+/// shell's `refresh-compiler.sh`) cannot file one seed's output under the other's key.
+fn seed_read(path: &str) -> std::io::Result<SeedRead> {
+    static SEED: Mutex<Option<(String, SeedRead)>> = Mutex::new(None);
+    let mut slot = SEED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, read)) = slot.as_ref() {
+        if p == path {
+            return Ok(read.clone());
+        }
+    }
+    let at = std::time::SystemTime::now();
+    let stamp = seed_stamp(path);
+    let read = SeedRead {
+        bytes: Arc::new(std::fs::read(path)?),
+        stamp,
+        at,
+    };
+    *slot = Some((path.to_string(), read.clone()));
+    Ok(read)
+}
+
+fn seed_bytes(path: &str) -> std::io::Result<Arc<Vec<u8>>> {
+    seed_read(path).map(|r| r.bytes)
+}
+
+/// What a seed IS to the two caches keyed on it: `key` names its `.cwasm` sidecar
+/// (`seed_content_key`), and `sha`, when already known, is `compiler_hash`'s answer.
+#[derive(Clone)]
+struct SeedIds {
+    key: String,
+    sha: Option<[u8; 32]>,
+}
+
+/// The seed's identity, resolved ONCE per process and path. A valid `<seed>.key` memo
+/// answers it without reading the seed; otherwise the seed is read and hashed, and the
+/// memo is rewritten for the next process (docs/internals/cli-design.md).
+fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
+    static IDS: Mutex<Option<(String, SeedIds)>> = Mutex::new(None);
+    let mut slot = IDS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, ids)) = slot.as_ref() {
+        if p == path {
+            return Ok(ids.clone());
+        }
+    }
+    let ids = match read_seed_memo(path) {
+        Some(ids) => ids,
+        None => {
+            let read = seed_read(path)?;
+            let key = seed_content_key(&read.bytes);
+            let sha = write_seed_memo(path, &read, &key);
+            SeedIds { key, sha }
+        }
+    };
+    *slot = Some((path.to_string(), ids.clone()));
+    Ok(ids)
+}
+
+/// The SHA-256 of the seed bytes this process compiles with — the compile cache's compiler
+/// identity. `None` when the seed cannot be read (the compile then fails on its own).
+fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
+    // Memoised per seed: the command-line parse hashes the default seed, and the command it
+    // starts may compile with another (`--compiler`).
+    static HASHES: Mutex<Vec<(String, Option<[u8; 32]>)>> = Mutex::new(Vec::new());
+    let id = match source {
+        CompilerSource::Path(p) => p.clone(),
+        CompilerSource::Embedded(_) => "\0embedded".to_string(),
+    };
+    if let Some((_, h)) = HASHES.lock().unwrap().iter().find(|(k, _)| *k == id) {
+        return *h;
+    }
+    let h = match source {
+        CompilerSource::Embedded(bytes) => Some(bytes.sha256()),
+        CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
+            Some(sha) => Some(sha),
+            None => seed_bytes(p).ok().map(|b| sha256(&b)),
+        }),
+    };
+    HASHES.lock().unwrap().push((id, h));
+    h
+}
+
+/// Everything about the seed file that a rewrite of its content changes: a write moves
+/// ctime (which no caller can set), a replacement moves the inode, a copy the inode or
+/// device. Unix only; elsewhere there is no stamp, so no memo is read or written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SeedStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+#[cfg(unix)]
+fn seed_stamp(path: impl AsRef<std::path::Path>) -> Option<SeedStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    if !m.is_file() || m.ctime() <= 0 {
+        return None;
+    }
+    Some(SeedStamp {
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        mtime: (m.mtime(), m.mtime_nsec()),
+        ctime: (m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[cfg(not(unix))]
+fn seed_stamp(_path: impl AsRef<std::path::Path>) -> Option<SeedStamp> {
+    None
+}
+
+const SEED_MEMO_FORMAT: &str = "vlseedkey1";
+
+/// A memo line's stamp fields, in the order `read_seed_memo` compares them.
+fn render_seed_stamp(s: &SeedStamp) -> String {
+    format!(
+        "{} {} {} {} {} {} {}",
+        s.dev, s.ino, s.size, s.mtime.0, s.mtime.1, s.ctime.0, s.ctime.1
+    )
+}
+
+/// The memo's identity when every stamp field matches the seed's stat NOW, else `None`:
+/// a missing, malformed or foreign-format memo, or one taken against other bytes.
+fn read_seed_memo(path: &str) -> Option<SeedIds> {
+    let stamp = seed_stamp(path)?;
+    let text = std::fs::read_to_string(format!("{path}.key")).ok()?;
+    let fields: Vec<&str> = text.strip_suffix('\n')?.split(' ').collect();
+    let [format, stamp_fields @ .., key, sha] = fields.as_slice() else {
+        return None;
+    };
+    let is_hex = |s: &str, n: usize| {
+        s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if *format != SEED_MEMO_FORMAT
+        || stamp_fields.join(" ") != render_seed_stamp(&stamp)
+        || !is_hex(key, 16)
+        || !is_hex(sha, 64)
+    {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (i, b) in digest.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&sha[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(SeedIds {
+        key: key.to_string(),
+        sha: Some(digest),
+    })
+}
+
+/// `before`, the stamp taken at `at` before a read, when the file's stat is unchanged after the
+/// read and the read began at least two seconds after the file's last change, so no write can have landed inside
+/// the same timestamp tick unseen.
+fn stamp_unchanged(
+    path: impl AsRef<std::path::Path>,
+    before: Option<SeedStamp>,
+    at: std::time::SystemTime,
+) -> Option<SeedStamp> {
+    let before = before?;
+    if seed_stamp(path)? != before {
+        return None;
+    }
+    let began = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    (began >= before.ctime.0 + 2).then_some(before)
+}
+
+/// Record `key` and the bytes' SHA-256 against the stamp taken before `read`, and return that
+/// SHA-256, when `stamp_unchanged` vouches for the read. Otherwise `None` and no memo.
+fn write_seed_memo(path: &str, read: &SeedRead, key: &str) -> Option<[u8; 32]> {
+    let before = stamp_unchanged(path, read.stamp, read.at)?;
+    let sha = sha256(&read.bytes);
+    let line = format!("{SEED_MEMO_FORMAT} {} {key} {}\n", render_seed_stamp(&before), hex(&sha));
+    write_atomic(std::path::Path::new(&format!("{path}.key")), line.as_bytes());
+    Some(sha)
+}
+
+/// command-queue pump.
+fn stage_program(
+    store: &mut Store<()>,
+    inst: &Instance,
+    source: &str,
+    source_path: &str,
+) -> Result<()> {
+    // Module keys are `/`-separated: the compiler joins a relative import onto the entry key
+    // by splitting at `/`, so a Windows `compiler\entry.vl` would find no directory.
+    let slashed;
+    let source_path = if cfg!(windows) && source_path.contains('\\') {
+        slashed = source_path.replace('\\', "/");
+        slashed.as_str()
+    } else {
+        source_path
+    };
+    let src_reset = inst.get_typed_func::<(), i32>(&mut *store, "srcReset")?;
+    let src_in = StrIn::probe(store, inst, "src")?;
+    stage_vl_root_and_cwd(store, inst)?;
+    // `checkMemSharedOrigin` (D2355) needs the RAW entry path even when `source`
+    // has no imports at all, in which case the module commit below never runs —
+    // staged unconditionally so `vl build`/`vl run` agree with `vl check`.
+    if let (Ok(cep_push), Ok(cep_commit)) = (
+        inst.get_typed_func::<i32, i32>(&mut *store, "checkEntryPathPush"),
+        inst.get_typed_func::<(), i32>(&mut *store, "checkEntryPathCommit"),
+    ) {
+        for ch in source_path.chars() {
+            cep_push.call(&mut *store, ch as i32)?;
+        }
+        cep_commit.call(&mut *store, ())?;
+    }
+
+    // Multi-file module resolution (H3): when the source has a line-leading
+    // `import {` (the host CLI's cheap textual gate — an import-free file keeps
+    // the single-source path byte-identical) AND the compiler module exposes the
+    // module-table exports (older seeds: fall back to today's behavior), run the
+    // FETCH LOOP — commit the entry, then read + commit whatever resolved keys
+    // the compiler still needs, until the graph is closed. Module keys are
+    // `/`-separated paths relative to whatever the entry path was, so the host
+    // just reads them; a missing file commits `found = 0` (the unresolvable
+    // diagnostic fires inside the wasm instead of an infinite re-request).
+    // A re-export (`export { … } from "…"`) is a module dependency too, so it must
+    // also arm the fetch loop — gate on a leading `import {` OR `export {`.
+    // AN INTERPOLATION HOLE `\{…}` also arms it — in EITHER quoted form, a
+    // `"…"` string or a `` `…` `` template: the hole desugars to a call into
+    // `std:fmt`, which the compiler can only reach through this loop. Its scan
+    // is real rather than `contains('`')` because a backtick in a `//` comment
+    // is ordinary (2,409 corpus files carry one) and must not move a program off
+    // the single-source path.
+    //
+    // This gate, `has_template_hole` and `has_home_method` are a mirror of
+    // `cliNeedsModules` (compiler/cli_util.vl); graded by tests/vl/module_gate.test.vl.
+    // A host that does not arm the loop leaves the guest asking for a module nobody
+    // fetches, and the symptom is silence rather than an error.
+    let has_imports = source.lines().any(|l| {
+        let t = l.trim_start();
+        let imp = t
+            .strip_prefix("import")
+            .map(|rest| rest.trim_start().starts_with('{'))
+            .unwrap_or(false);
+        let reexp = t
+            .strip_prefix("export")
+            .map(|rest| rest.trim_start().starts_with('{'))
+            .unwrap_or(false);
+        imp || reexp
+    }) || has_template_hole(source)
+        || has_home_method(source);
+    // Set when the module fetch loop stages the program: `compileSrc`/`checkSrc`
+    // then run the module pipeline off the module table and never read the
+    // single-source buffer, so pushing the entry source AGAIN through the
+    // per-code-point boundary would only double the staging cost.
+    let mut staged_via_modules = false;
+    if has_imports {
+        if let (
+            Ok(mod_reset),
+            Ok(key_in),
+            Ok(msrc_in),
+            Ok(commit),
+            Ok(pend_n),
+            Ok(pend_len),
+            Ok(pend_at),
+        ) = (
+            inst.get_typed_func::<(), i32>(&mut *store, "modReset"),
+            StrIn::probe(&mut *store, inst, "modKey"),
+            StrIn::probe(&mut *store, inst, "modSrc"),
+            inst.get_typed_func::<i32, i32>(&mut *store, "modCommit"),
+            inst.get_typed_func::<(), i32>(&mut *store, "modPendingCount"),
+            inst.get_typed_func::<i32, i32>(&mut *store, "modPendingLen"),
+            inst.get_typed_func::<(i32, i32), i32>(&mut *store, "modPendingAt"),
+        ) {
+            let root_in = RootIn::probe(&mut *store, inst);
+            let commit_module =
+                |store: &mut Store<()>, key: &str, src: Option<&str>| -> Result<()> {
+                    RootIn::note(&root_in, store, key)?;
+                    key_in.send(store, key)?;
+                    if let Some(s) = src {
+                        msrc_in.send(store, s)?;
+                    }
+                    commit.call(&mut *store, if src.is_some() { 1 } else { 0 })?;
+                    Ok(())
+                };
+            mod_reset.call(&mut *store, ())?;
+            commit_module(store, source_path, Some(source))?;
+            loop {
+                let n = pend_n.call(&mut *store, ())?;
+                if n == 0 {
+                    break;
+                }
+                // Snapshot the pending keys first — committing mutates the list.
+                let mut keys = Vec::with_capacity(n as usize);
+                for i in 0..n {
+                    let len = pend_len.call(&mut *store, i)?;
+                    let key = read_guest_str(len, |j| Ok(pend_at.call(&mut *store, (i, j))?))?;
+                    keys.push(key);
+                }
+                for key in keys {
+                    // A missing file commits `found = 0` (the compiler's
+                    // Cannot-resolve diagnostic fires, never the host).
+                    let src = read_module_key(&key);
+                    commit_module(store, &key, src.as_deref())?;
+                }
+            }
+            staged_via_modules = true;
+        }
+    }
+
+    if !staged_via_modules {
+        src_reset.call(&mut *store, ())?;
+        src_in.send(store, source)?;
+    }
+    Ok(())
+}
+
+/// Coarse phase timer, active only when `$VL_PROFILE` is set. Prints
+/// `[profile] <label>: <ms>` to stderr so the self-compile pipeline can be
+/// attributed (load/deserialize vs staging vs compile vs readback) without perf.
+macro_rules! phase {
+    ($label:expr, $body:expr) => {{
+        let profiling = std::env::var_os("VL_PROFILE").is_some();
+        let t0 = profiling.then(std::time::Instant::now);
+        let r = $body;
+        if let Some(t0) = t0 {
+            eprintln!("[profile] {}: {} ms", $label, t0.elapsed().as_millis());
+        }
+        r
+    }};
+}
+
+/// How a `vl build` module links into its host: `--import-memory` and the `std:buffer`
+/// heap window. The default is the shape every other path emits — a defined memory and
+/// the historical window — so only `build_cmd` ever passes anything else.
+#[derive(Clone, Copy, Default, Debug)]
+struct LinkOpts {
+    import_memory: bool,
+    /// `--shared-memory=<pages>`: the memory's declared max, which makes it shared.
+    shared_pages: Option<i32>,
+    /// `--initial-memory=<size>` / `--max-memory=<size>`, in pages (D3560).
+    initial_pages: Option<i32>,
+    max_pages: Option<i32>,
+    /// `(base, limit)`, validated by the seed's parse (`compiler/cli_args.vl`).
+    heap: Option<(i32, i32)>,
+    /// `--low-memory-unused[=<bytes>]`: no access reaches below this address (`None`: no promise).
+    low_memory: Option<i32>,
+    /// `-O` / `-O3`: the seed emits the shapes binaryen scalarises (an inline map store) rather
+    /// than the smaller out-of-line ones a plain build gets.
+    optimizing: bool,
+    /// `--test-emit-refusal`: test harness only, the seed refuses a call to its test hooks.
+    test_emit_refusal: bool,
+    /// `$VL_NO_HOST_IMPORTS=1`: the module may import nothing (the compiler seed's own build), and
+    /// the seed refuses the construct that demands an import.
+    no_host_imports: bool,
+}
+
+impl LinkOpts {
+    /// The memory and heap fields of a parsed `vl run` or `vl build` command line.
+    fn of(cl: &CommandLine) -> LinkOpts {
+        let heap = cl.num("heap-base").zip(cl.num("heap-limit"));
+        LinkOpts {
+            import_memory: cl.has("import-memory"),
+            shared_pages: cl.num("shared"),
+            initial_pages: cl.num("initial"),
+            max_pages: cl.num("max"),
+            heap,
+            low_memory: cl.num("low-memory"),
+            optimizing: cl.has("opt"),
+            test_emit_refusal: cl.has("test-emit-refusal"),
+            no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
+        }
+    }
+}
+
+/// The refusal for a link flag the seed has no setter for.
+fn stale_seed_for(flag: &str, export: &str) -> Error {
+    Error::msg(format!(
+        "this compiler seed predates `{flag}` (no `{export}` export) — refresh it \
+         (`scripts/refresh-compiler.sh`) or drop the flag"
+    ))
+}
+
+/// The default `std:buffer` window's base, as the compiler holds it (`gHeapBase`).
+const HEAP_BASE_DEFAULT: i64 = 1024;
+
+/// A `vl build` refusal that depends on the compiled module, exit 2.
+fn usage_exit(msg: &str) -> ! {
+    eprintln!("vl build: {msg}");
+    eprintln!("    see `vl help build`");
+    std::process::exit(EXIT_USAGE);
+}
+
+/// Which `--names` custom sections a compile asks the seed for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Names {
+    Off,
+    /// The name section and `vl-src`.
+    Full,
+    /// The name section alone: an `-O`/`-O3` build strips `vl-src` before binaryen, so
+    /// the seed need not build it (D2311).
+    NoSrcMap,
+}
+
+/// Load the seed, stage `source`, call `entry`, and hand the emitted bytes back
+/// ALONGSIDE the live compiler instance, so a failure that happens after the compile
+/// - the engine refusing the emitted module - can still ask it where the offending
+/// bytes came from (`locate_invalid_module`, D1578).
+///
+/// ZERO COST ON THE HAPPY PATH, which is why it exists rather than a pre-validate:
+/// nothing is read out of the guest unless the module is already known not to load.
+///
+/// `$VL_PROFILE_GUEST` rides in `load_compiler`, which arms the store this call runs
+/// on; `engine` has to have come from `seed_engine` or the sampler never fires.
+/// A program the compiler refused: the parse, type or emit error it reported, and the notes
+/// printed before it. Both are functions of the compile's inputs, so the compile cache stores
+/// them (`pack_compile`) and a hit prints them again and exits as the cold run did.
+struct Refused {
+    text: String,
+    notes: Vec<String>,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The refusal `e` is when nothing wraps it: printed as its report, stored by the compile cache.
+fn bare_refusal(e: &Error) -> Option<&Refused> {
+    (e.chain().count() == 1).then(|| e.downcast_ref::<Refused>()).flatten()
+}
+
+/// A compile's result as a compile-cache blob: `0` and the module when `valid` accepts it,
+/// or `1`, the notes and the text of a bare `Refused`. Anything else is `None`: a trap, an
+/// invalid module, a refusal with context around it, or one printed with a backtrace.
+fn pack_compile<X>(r: &Result<(Vec<u8>, X)>, valid: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    match r {
+        Ok((bytes, _)) => valid(bytes).then(|| [&[0u8][..], bytes].concat()),
+        Err(e) => {
+            if compile_cache::backtraces_on() {
+                return None;
+            }
+            let refused = bare_refusal(e)?;
+            let mut v = vec![1u8];
+            v.extend_from_slice(&(refused.notes.len() as u64).to_le_bytes());
+            for s in refused.notes.iter().chain([&refused.text]) {
+                v.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                v.extend_from_slice(s.as_bytes());
+            }
+            Some(v)
+        }
+    }
+}
+
+/// `pack_compile`'s inverse, as a hit's result: a refusal prints its notes, as the cold
+/// compile did, and returns the same error. A blob it did not write exits 71.
+fn unpack_compile<X>(blob: Vec<u8>) -> Result<(Vec<u8>, Option<X>)> {
+    fn strings(b: &[u8]) -> Option<Vec<String>> {
+        let n = usize::try_from(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)).ok()?;
+        let mut at = 8;
+        let mut out = Vec::new();
+        for _ in 0..=n {
+            let len = usize::try_from(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?)).ok()?;
+            let s = b.get(at + 8..(at + 8).checked_add(len)?)?;
+            out.push(String::from_utf8(s.to_vec()).ok()?);
+            at += 8 + len;
+        }
+        (at == b.len()).then_some(out)
+    }
+    match blob.first() {
+        Some(0) => Ok((blob[1..].to_vec(), None)),
+        Some(1) => match strings(&blob[1..]) {
+            Some(mut notes) => {
+                let text = notes.pop().unwrap_or_default();
+                for note in &notes {
+                    eprintln!("{note}");
+                }
+                Err(Error::new(Refused { text, notes }))
+            }
+            None => malformed_cached_result(),
+        },
+        _ => malformed_cached_result(),
+    }
+}
+
+fn malformed_cached_result() -> ! {
+    eprintln!("vl: compile cache: a malformed cached result");
+    std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
+}
+
+fn compile_vl_located(
+    engine: &Engine,
+    compiler: &CompilerSource,
+    source: &str,
+    source_path: &str,
+    entry: &str,
+    emit_names: Names,
+    link: LinkOpts,
+) -> Result<(Vec<u8>, Option<(Store<()>, Instance)>)> {
+    let (mut store, inst) = phase!("load_compiler", load_compiler(engine, compiler))?;
+    let compiled = compile_vl_instance(
+        &mut store,
+        &inst,
+        source,
+        source_path,
+        entry,
+        emit_names,
+        link,
+    );
+    // A claim whose build or lowering met a refusal declined, so the compile refused: the note
+    // names the claim beside the refusal.
+    let bytes = match compiled {
+        Err(refusal) => {
+            let notes: Vec<String> = invalid_claims(&mut store, &inst, 0)
+                .map(|t| t.lines().map(str::to_string).collect())
+                .unwrap_or_default();
+            for note in &notes {
+                eprintln!("{note}");
+            }
+            return Err(match refusal.downcast::<Refused>() {
+                Ok(r) => Error::new(Refused { notes, ..r }),
+                Err(e) => e,
+            });
+        }
+        Ok(b) => b,
+    };
+    // A declined claim fails the compile, so a recorded refusal beside a module is a compiler bug.
+    if let Some(bug) = invalid_claims(&mut store, &inst, 1) {
+        INVALID_MODULE.store(true, Ordering::Relaxed);
+        return Err(Error::msg(bug));
+    }
+    // A module the engine refuses is the compiler's bug: rc 70, naming the function and line.
+    if claims_taken(&inst, &mut store) {
+        if let Err(e) = by_module_size(bytes.len(), || Module::validate(engine, &bytes)) {
+            return Err(invalid_module(&format!("{e:?}"), Some((store, inst)), source_path, Some(&bytes), true));
+        }
+    }
+    Ok((bytes, Some((store, inst))))
+}
+
+/// Is `text` the engine refusing a MODULE (rather than a program failing at run time)?
+/// Keyed on the two host paths that produce it - `Module::new`'s translation error and
+/// `validate_written_module`'s context - never on the validator's own sentence, which
+/// says nothing about which module it was reading.
+fn is_invalid_module(text: &str) -> bool {
+    text.contains("Invalid input WebAssembly code")
+        || text.contains("is not a valid WebAssembly module")
+}
+
+/// `sentence` with the heap types it elides named (`heap_names::explain`), asking the
+/// compiler instance that emitted `bytes` for each type's VL name. A seed without the
+/// `emitTypeLabel*` exports still gets the indices and shapes.
+fn name_heap_types(
+    bytes: &[u8],
+    sentence: &str,
+    store: &mut Store<()>,
+    inst: &Instance,
+) -> Option<String> {
+    let len = inst
+        .get_typed_func::<i32, i32>(&mut *store, "emitTypeLabelLen")
+        .ok();
+    let at = inst
+        .get_typed_func::<(i32, i32), i32>(&mut *store, "emitTypeLabelAt")
+        .ok();
+    heap_names::explain(bytes, sentence, &mut |idx| match (&len, &at) {
+        (Some(len), Some(at)) => {
+            let n = len.call(&mut *store, idx as i32).unwrap_or(0);
+            read_guest_str(n, |j| at.call(&mut *store, (idx as i32, j))).unwrap_or_default()
+        }
+        _ => String::new(),
+    })
+}
+
+/// D1578 - turn "the engine refused the module at offset 188" into a diagnostic that
+/// names the FUNCTION and the line of its declaration, and mark the failure a vl BUG so
+/// it exits 70. Any other error passes through untouched.
+///
+/// `session` is the compiler instance the module came out of; without it (an older seed,
+/// or the profiler rung) the sentence keeps the engine's text and loses only the
+/// position - which is what every such failure printed before this row.
+fn locate_invalid_module(
+    err: Error,
+    session: Option<(Store<()>, Instance)>,
+    entry: &str,
+    bytes: Option<&[u8]>,
+    emitted: bool,
+) -> Error {
+    let text = format!("{err:?}");
+    if !is_invalid_module(&text) {
+        return err;
+    }
+    invalid_module(&text, session, entry, bytes, emitted)
+}
+
+/// `--keep-invalid`'s path for this build: an engine-refused module's bytes are written there.
+static KEEP_INVALID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Writes `bytes`, a module the engine refused, to `--keep-invalid`'s path when one was given.
+fn keep_invalid_module(bytes: Option<&[u8]>) {
+    let path = KEEP_INVALID.lock().ok().and_then(|g| g.clone());
+    if let (Some(p), Some(b)) = (path, bytes) {
+        match std::fs::write(&p, b) {
+            Ok(()) => eprintln!("vl: kept the invalid module at {p}"),
+            Err(e) => eprintln!("vl: could not keep the invalid module at {p}: {e}"),
+        }
+    }
+}
+
+/// The engine's refusal `text` of the module `bytes` (written by the compile `session`, for
+/// `entry`; `emitted` when the bytes are the emitter's, not binaryen's) as the vl bug it is,
+/// exiting 70. The seed renders it (`invalidReportOut`, compiler/invalid_report.vl) from the text,
+/// the entry and the sentence with its heap types named by the validator (`heap_names`).
+fn invalid_module(
+    text: &str,
+    session: Option<(Store<()>, Instance)>,
+    entry: &str,
+    bytes: Option<&[u8]>,
+    emitted: bool,
+) -> Error {
+    keep_invalid_module(bytes);
+    INVALID_MODULE.store(true, Ordering::Relaxed);
+    let report = (|| {
+        let (mut store, inst) = match session {
+            Some(s) => s,
+            None => load_compiler(&copying_seed_engine().ok()?, &report_seed()).ok()?,
+        };
+        let sentence = invalid_out(&mut store, &inst, "invalidSentenceOut", text, None)?;
+        let named = bytes
+            .and_then(|b| name_heap_types(b, &sentence, &mut store, &inst))
+            .unwrap_or_default();
+        let optimized = if emitted { "" } else { "binaryen" };
+        let arg = format!("{text}\0{named}\0{entry}\0{optimized}");
+        invalid_out(&mut store, &inst, "invalidReportOut", &arg, None)
+    })();
+    Error::msg(report.unwrap_or_else(|| {
+        eprintln!("vl: the compiler seed has no `invalidReportOut` export, so this refusal prints unrendered");
+        text.to_string()
+    }))
+}
+
+/// Calls the seed's `export` (compiler/invalid_report.vl) over `arg`, with `strict` when it takes
+/// one, and reads `invalidOut`; `None` when the seed lacks it.
+fn invalid_out(
+    store: &mut Store<()>,
+    inst: &Instance,
+    export: &str,
+    arg: &str,
+    strict: Option<i32>,
+) -> Option<String> {
+    stage_host_arg(store, inst, arg).ok()?;
+    match strict {
+        Some(k) => inst.get_typed_func::<i32, i32>(&mut *store, export).ok()?.call(&mut *store, k).ok()?,
+        None => inst.get_typed_func::<(), i32>(&mut *store, export).ok()?.call(&mut *store, ()).ok()?,
+    };
+    StrOut::probe(store, inst, "invalidOut").ok()?.read(store).ok()
+}
+
+/// The IR claim refusals of the compile that just ran on `inst`, rendered by the seed
+/// (`invalidClaimsOut`); `None` when there were none. `mode` 0 is the notes beside a refusal, a
+/// line each; 1 the vl bug when the compile wrote a module anyway; 2 that bug's sentence alone.
+fn invalid_claims(store: &mut Store<()>, inst: &Instance, mode: i32) -> Option<String> {
+    if inst.get_export(&mut *store, "invalidClaimsOut").is_none() {
+        return None;
+    }
+    invalid_out(store, inst, "invalidClaimsOut", "", Some(mode)).filter(|s| !s.is_empty())
+}
+
+// ── the sampling guest profiler (`$VL_PROFILE_GUEST`) ────────────────────────
+//
+// `$VL_PROFILE_GUEST=<out.json>` writes a Firefox-profiler JSON naming where the
+// COMPILER SEED spends its time. Three pieces: `seed_engine` turns on EPOCH
+// INTERRUPTION, a timer thread bumps the epoch every `GUEST_SAMPLE_INTERVAL`, and
+// each seed-driving store's deadline callback takes one `GuestProfiler` stack
+// sample per bump. Build the seed with `--names` for legible frames.
+//
+// SAMPLES ARE PER STORE, NOT PER CALL, which is why one profile covers the CLI
+// pump's whole command loop (`check`, `fmt`, `test`, `--json`) as well as `build`'s
+// single `compileSrc`: the callback fires whenever GUEST code is on the stack,
+// however many times the host crossed into it. Tying this to the one-shot compile
+// entry was a duplicated engine + module + store, not a property of the sampler.
+//
+// `$VL_PROFILE_GUEST` profiles the compiler, not the module it emitted: that runs on a
+// second engine, and a `GuestProfiler` may only carry modules from one. `vl run --profile`
+// samples the program on that engine with the same sampler (`start_sampler`).
+
+/// One stack sample per millisecond of guest execution, and the `delta` each sample
+/// is credited with. The two must agree or the profile's times are a scaled lie.
+const GUEST_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// The output path `$VL_PROFILE_GUEST` names, or `None` when this run is not
+/// profiled. An EMPTY value reads as "off" rather than as a file called "".
+fn guest_profile_path() -> Option<String> {
+    std::env::var("VL_PROFILE_GUEST")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// The live sampler: the profiler it appends to, the timer thread driving it, and
+/// where the JSON goes. One per process, in `GUEST_PROFILE`.
+struct GuestProfile {
+    profiler: Arc<Mutex<Option<GuestProfiler>>>,
+    stop: Arc<AtomicBool>,
+    timer: Option<std::thread::JoinHandle<()>>,
+    out_path: String,
+}
+
+/// The process's profiler, `None` on an unprofiled run. A static rather than a
+/// value threaded through the entries because every subcommand has to FINISH it on
+/// the way out, including the pump, which leaves by `process::exit`.
+static GUEST_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
+
+/// Begin sampling `module` on `engine`, if this run is profiled. Call once, with the
+/// seed's module, before the first store is armed; `engine` must have come from
+/// `seed_engine` or the deadline never fires.
+fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
+    let Some(out_path) = guest_profile_path() else {
+        return Ok(());
+    };
+    *GUEST_PROFILE.lock().unwrap() = Some(start_sampler(engine, "vl-compiler", module, out_path)?);
+    Ok(())
+}
+
+/// A sampler over `module` on `engine`, whose epoch a timer thread bumps every
+/// `GUEST_SAMPLE_INTERVAL`; stores on it sample from their deadline callbacks.
+fn start_sampler(
+    engine: &Engine,
+    label: &str,
+    module: &Module,
+    out_path: String,
+) -> Result<GuestProfile> {
+    let profiler = Arc::new(Mutex::new(Some(GuestProfiler::new(
+        engine,
+        label,
+        GUEST_SAMPLE_INTERVAL,
+        vec![(label.to_string(), module.clone())],
+    )?)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let timer = {
+        let stop = stop.clone();
+        let weak = engine.weak();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(GUEST_SAMPLE_INTERVAL);
+                match weak.upgrade() {
+                    Some(engine) => engine.increment_epoch(),
+                    None => break,
+                }
+            }
+        })
+    };
+    Ok(GuestProfile {
+        profiler,
+        stop,
+        timer: Some(timer),
+        out_path,
+    })
+}
+
+/// Stops `g`'s timer and writes its profile, saying where on stderr.
+fn write_sampler(mut g: GuestProfile) {
+    g.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = g.timer.take() {
+        let _ = t.join();
+    }
+    let Some(p) = g.profiler.lock().unwrap().take() else {
+        return;
+    };
+    let out_path = &g.out_path;
+    let written = std::fs::File::create(out_path)
+        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
+        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
+    match written {
+        Ok(()) => eprintln!(
+            "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
+        ),
+        Err(e) => eprintln!("vl: profile: not written: {e:?}"),
+    }
+}
+
+/// Whether `$VL_FUEL=1` asks for the compiler's work as a COUNT: wasmtime fuel, about one
+/// unit per guest instruction, the same on every run whatever else the box is doing. A
+/// fuel engine compiles the seed to different code, so it caches under its own `.cwasm`
+/// sidecar. `scripts/plumb-shape-cost.vl` grades it.
+fn guest_fuel_on() -> bool {
+    std::env::var("VL_FUEL").ok().as_deref() == Some("1")
+}
+
+/// Under `$VL_FUEL=1`, print `[alloc] guest: <bytes>` to stderr: how far the process's resident
+/// set grew across the compile call. Under the null collector, which never frees, that is the
+/// bytes the compiler allocated, to the page; `tests/vl_scaling_shape_test.ts` grades it.
+fn report_guest_alloc(resident0: u64) {
+    if guest_fuel_on() {
+        eprintln!(
+            "[alloc] guest: {}",
+            resident_bytes().saturating_sub(resident0)
+        );
+    }
+}
+
+/// Give a store on a fuel engine all the fuel there is, so metering never traps. A NO-OP
+/// without `$VL_FUEL`; like `arm_seed_store` it must run before the store runs anything.
+fn arm_guest_fuel(store: &mut Store<()>) -> Result<()> {
+    if guest_fuel_on() {
+        store.set_fuel(u64::MAX)?;
+    }
+    Ok(())
+}
+
+thread_local! {
+    // The fuel left at this thread's last fuel-weighed sample, which the next sample and a
+    // store's tail are weighed from; `None` once the tail is weighed, so guest work after the
+    // `[fuel] guest` report weighs nothing. Arming a store starts it at `u64::MAX`.
+    static FUEL_WEIGHED_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether profile samples weigh fuel (`VL_PROFILE_GUEST_FUEL=1` under `$VL_FUEL=1`), written as
+/// microseconds so a weight reads as fuel.
+fn guest_profile_fuel_on() -> bool {
+    std::env::var("VL_PROFILE_GUEST_FUEL").is_ok_and(|v| v == "1")
+}
+
+/// The fuel burned since this thread's last fuel-weighed sample, `now` being the fuel left, as a
+/// sample's weight: zero when `now` is unreadable or the store's tail is already weighed.
+fn fuel_weigh_since(now: Option<u64>) -> std::time::Duration {
+    let used = FUEL_WEIGHED_AT.with(|c| match (c.get(), now) {
+        (Some(at), Some(now)) => {
+            c.set(Some(now));
+            at.saturating_sub(now)
+        }
+        _ => 0,
+    });
+    std::time::Duration::from_micros(used)
+}
+
+/// On a fuel-weighed profile, weigh the fuel `store` burned since its last sample as one final
+/// sample, so the weights sum to the `[fuel] guest` total this precedes. Call on the thread that
+/// ran the store.
+fn weigh_guest_fuel_tail(store: &Store<()>) {
+    if !guest_fuel_on() || !guest_profile_fuel_on() {
+        return;
+    }
+    let delta = fuel_weigh_since(store.get_fuel().ok());
+    FUEL_WEIGHED_AT.with(|c| c.set(None));
+    if let Some(g) = GUEST_PROFILE.lock().unwrap().as_ref() {
+        if let Some(p) = g.profiler.lock().unwrap().as_mut() {
+            p.sample(store, delta);
+        }
+    }
+}
+
+/// Under `$VL_FUEL=1`, print `[fuel] guest: <n>` to stderr: the fuel `store` has burned.
+fn report_guest_fuel(store: &Store<()>) {
+    weigh_guest_fuel_tail(store);
+    if guest_fuel_on() {
+        if let Ok(left) = store.get_fuel() {
+            eprintln!("[fuel] guest: {}", u64::MAX - left);
+        }
+    }
+}
+
+/// The process's resident set in bytes, from `/proc/self/statm` (on Windows the working set,
+/// on macOS the Mach task's resident size); 0 where that is unreadable.
+#[cfg(windows)]
+fn resident_bytes() -> u64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters {
+        cb: std::mem::size_of::<Counters>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a pseudo-handle for this process and a buffer of the size `cb` declares.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    if ok == 0 {
+        0
+    } else {
+        c.working_set_size as u64
+    }
+}
+
+/// macOS has no `/proc`: the resident size is Mach's `MACH_TASK_BASIC_INFO` for this task.
+#[cfg(target_os = "macos")]
+fn resident_bytes() -> u64 {
+    #[repr(C, packed(4))]
+    #[derive(Default)]
+    struct BasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time: [i32; 2],
+        system_time: [i32; 2],
+        policy: i32,
+        suspend_count: i32,
+    }
+    const MACH_TASK_BASIC_INFO: i32 = 20;
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: i32, info: *mut BasicInfo, count: *mut u32) -> i32;
+    }
+    let mut info = BasicInfo::default();
+    let mut count = (std::mem::size_of::<BasicInfo>() / 4) as u32;
+    // SAFETY: this task's own port, and a buffer of the `count` words the flavor fills.
+    let kr = unsafe { task_info(mach_task_self_, MACH_TASK_BASIC_INFO, &mut info, &mut count) };
+    if kr == 0 {
+        info.resident_size
+    } else {
+        0
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn resident_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map_or(0, |pages| pages * 4096)
+}
+
+thread_local! {
+    // The wall-clock instant `vl run --batch --case-timeout` stops the running case at, `None`
+    // outside such a case. Read by the deadline callbacks of the case's compile and run stores.
+    static CASE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The error a store past `CASE_DEADLINE` traps with, or `None` while the case has time left.
+fn case_deadline_passed() -> Option<Error> {
+    let d = CASE_DEADLINE.with(|c| c.get())?;
+    (std::time::Instant::now() >= d).then(|| Error::msg("the case ran past --case-timeout"))
+}
+
+/// Arm a seed `store` so each epoch bump takes a profile sample, on a profiled run, and
+/// checks `--case-timeout`'s deadline, on a copying engine. A NO-OP for a store needing neither.
+///
+/// Must run BEFORE the store executes anything: with epoch interruption enabled the
+/// default deadline is 0 and the default action is a trap, so an unarmed store dies
+/// inside the module's start function.
+fn arm_seed_store(store: &mut Store<()>) {
+    let prof = GUEST_PROFILE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|g| g.profiler.clone());
+    let clocked = seed_clock_ticks(store.engine());
+    if prof.is_none() && !clocked {
+        return;
+    }
+    store.set_epoch_deadline(1);
+    let alloc = std::env::var("VL_PROFILE_GUEST_ALLOC").is_ok_and(|v| v == "1");
+    let fuel = guest_profile_fuel_on();
+    if fuel {
+        FUEL_WEIGHED_AT.with(|c| c.set(Some(u64::MAX)));
+    }
+    let mut last = resident_bytes();
+    let stop_on_sigint = prof.is_some() && guest_sigint_stop_arm();
+    store.epoch_deadline_callback(move |cx| {
+        if let Some(e) = case_deadline_passed() {
+            return Err(e);
+        }
+        if stop_on_sigint && GUEST_SIGINT.load(Ordering::Relaxed) {
+            return Err(Error::msg("stopped by SIGINT ($VL_PROFILE_GUEST_SIGINT)"));
+        }
+        if let Some(p) = prof.as_ref() {
+            if let Some(p) = p.lock().unwrap().as_mut() {
+                let delta = if fuel {
+                    fuel_weigh_since(cx.as_context().get_fuel().ok())
+                } else if alloc {
+                    let now = resident_bytes();
+                    let grew = now.saturating_sub(last);
+                    last = now;
+                    std::time::Duration::from_nanos(grew)
+                } else {
+                    GUEST_SAMPLE_INTERVAL
+                };
+                p.sample(&cx, delta);
+            }
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+}
+
+/// Set by SIGINT under `$VL_PROFILE_GUEST_SIGINT=1`; the next sample traps the guest.
+static GUEST_SIGINT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn guest_sigint(_: libc::c_int) {
+    GUEST_SIGINT.store(true, Ordering::Relaxed);
+}
+
+/// Under `$VL_PROFILE_GUEST_SIGINT=1`, makes SIGINT stop a profiled guest at its next sample with a
+/// trap, so a hung compile ends with the guest's backtrace and its profile written; false when the
+/// flag is off or the platform has no SIGINT handler.
+fn guest_sigint_stop_arm() -> bool {
+    if std::env::var("VL_PROFILE_GUEST_SIGINT").ok().as_deref() != Some("1") {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let handler: extern "C" fn(libc::c_int) = guest_sigint;
+        unsafe { libc::signal(libc::SIGINT, handler as libc::sighandler_t) };
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Stop sampling and write the profile. Idempotent — the second call finds `None` —
+/// so it can sit on both ways out of the process: `main` after `real_main` returns
+/// (success or failure), and the pump's own `process::exit`.
+///
+/// A FAILED compile still writes its profile: the interesting runs are often the
+/// slow ones that end in a diagnostic. A write error is reported and swallowed
+/// rather than replacing the command's own exit status.
+fn finish_guest_profile() {
+    if let Some(g) = GUEST_PROFILE.lock().unwrap().take() {
+        write_sampler(g);
+    }
+}
+
+/// What `vl run --profile` asked for, as the seed decided it (`profile-kind`): a
+/// Firefox-profiler JSON at `profile`, or a map Linux `perf` reads.
+enum ProgramProfile {
+    Json(String),
+    Perf(ProfilingStrategy),
+}
+
+impl ProgramProfile {
+    fn of(cl: &CommandLine) -> Option<ProgramProfile> {
+        Some(match cl.get("profile-kind")? {
+            "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
+            "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
+            _ => ProgramProfile::Json(cl.owned("profile").unwrap_or_default()),
+        })
+    }
+}
+
+/// The profiled run in progress: what it writes, the engine it profiles, when it began and the
+/// GC readings it started from, so the summary is the program's alone and not its compile's.
+struct ProgramRun {
+    profile: ProgramProfile,
+    engine: EngineWeak,
+    copying: bool,
+    start: std::time::Instant,
+    compiled: Option<std::time::Instant>,
+    collections0: u64,
+    live0: u64,
+}
+
+/// `Some` while `vl run --profile` runs: `run_cmd` begins it, `run_compiled` marks the compile
+/// done, and `finish_program_profile` reports, from `__proc_exit__` too on its way out.
+static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
+
+/// The user program's sampler (`start_sampler`) on the profiled engine.
+static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
+
+/// The stacks `vl run --profile` sampled, tallied for its stderr summary: per function name, the
+/// samples whose leaf it is (self) and the samples with it anywhere on the stack, counted once
+/// per sample so recursion cannot count twice (incl). `scripts/profile-rank.vl` ranks the same.
+#[derive(Default)]
+struct StackTally {
+    samples: u64,
+    by_name: std::collections::HashMap<String, (u64, u64)>,
+}
+
+impl StackTally {
+    fn add(&mut self, bt: &WasmBacktrace) {
+        let frames = bt.frames();
+        if frames.is_empty() {
+            return;
+        }
+        self.samples += 1;
+        let name = |f: &FrameInfo| match f.func_name() {
+            Some(n) => n.to_string(),
+            None => format!("wasm-function[{}]", f.func_index()),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (k, f) in frames.iter().enumerate() {
+            let n = name(f);
+            let e = self.by_name.entry(n.clone()).or_default();
+            if k == 0 {
+                e.0 += 1;
+            }
+            if seen.insert(n) {
+                e.1 += 1;
+            }
+        }
+    }
+
+    /// The `top` functions by self samples, then incl, as stderr lines.
+    fn report(&self, top: usize) -> Vec<String> {
+        if self.samples == 0 {
+            return vec!["vl: profile: no samples; the run was shorter than one sample".to_string()];
+        }
+        let mut rows: Vec<(&String, &(u64, u64))> = self.by_name.iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let pct = |n: u64| 100.0 * n as f64 / self.samples as f64;
+        let mut out = vec![format!(
+            "vl: profile: {} samples; the top {} by self time:",
+            self.samples,
+            top.min(rows.len())
+        )];
+        out.push("    self%   incl%  function".to_string());
+        for (n, (s, i)) in rows.into_iter().take(top) {
+            out.push(format!("  {:7.2} {:7.2}  {n}", pct(*s), pct(*i)));
+        }
+        out
+    }
+}
+
+/// The profiled run's tally, fed from the same epoch callback that feeds its sampler.
+static PROGRAM_TALLY: Mutex<Option<StackTally>> = Mutex::new(None);
+
+/// How many functions `vl run --profile`'s stderr summary lists.
+const PROFILE_TOP: usize = 10;
+
+/// Starts `vl run --profile`'s clock on `engine`, before the compile, so the compile is timed.
+fn begin_program_profile(profile: ProgramProfile, engine: &Engine, copying: bool) {
+    install_gc_log();
+    *PROGRAM_RUN.lock().unwrap() = Some(ProgramRun {
+        profile,
+        engine: engine.weak(),
+        copying,
+        start: std::time::Instant::now(),
+        compiled: None,
+        collections0: 0,
+        live0: 0,
+    });
+}
+
+/// The compile is done and `module` is about to run on `engine`: marks the time, sets the GC
+/// readings aside, and starts the sampler when a JSON was asked for.
+fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
+    let mut run = PROGRAM_RUN.lock().unwrap();
+    let Some(run) = run.as_mut() else {
+        return Ok(());
+    };
+    run.compiled = Some(std::time::Instant::now());
+    run.collections0 = GC_COLLECTIONS.load(Ordering::Relaxed);
+    run.live0 = GC_MAX_LIVE.swap(0, Ordering::Relaxed);
+    if let ProgramProfile::Json(out_path) = &run.profile {
+        *PROGRAM_PROFILE.lock().unwrap() =
+            Some(start_sampler(engine, "program", module, out_path.clone())?);
+        *PROGRAM_TALLY.lock().unwrap() = Some(StackTally::default());
+    }
+    Ok(())
+}
+
+/// Arms a program `store` before it runs anything: on the profiled engine, one sample per epoch
+/// tick; in a timed `--batch` case, the deadline. Keyed on the engine, as `arm_seed_store` is,
+/// because an unarmed store on an epoch engine traps at deadline 0. One callback per store.
+fn arm_program_store(store: &mut Store<()>) {
+    let profiled = PROGRAM_RUN
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.engine.upgrade())
+        .is_some_and(|e| Engine::same(&e, store.engine()));
+    let timed = CASE_DEADLINE.with(|c| c.get()).is_some();
+    if !profiled && !timed {
+        return;
+    }
+    let prof = if profiled {
+        PROGRAM_PROFILE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| g.profiler.clone())
+    } else {
+        None
+    };
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |cx| {
+        if let Some(e) = case_deadline_passed() {
+            return Err(e);
+        }
+        if let Some(p) = prof.as_ref() {
+            if let Some(p) = p.lock().unwrap().as_mut() {
+                p.sample(&cx, GUEST_SAMPLE_INTERVAL);
+            }
+            if let Some(t) = PROGRAM_TALLY.lock().unwrap().as_mut() {
+                t.add(&WasmBacktrace::capture(&cx));
+            }
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+}
+
+/// Ends `vl run --profile`: one stderr line with the compile and run times and, under the
+/// copying collector, the program's collections and peak live set; then the profile written
+/// and, for a JSON profile, the functions with the most self time.
+/// Idempotent; a no-op on an unprofiled run.
+fn finish_program_profile() {
+    let Some(run) = PROGRAM_RUN.lock().unwrap().take() else {
+        return;
+    };
+    let end = std::time::Instant::now();
+    let compiled = run.compiled.unwrap_or(end);
+    let live = GC_MAX_LIVE.fetch_max(run.live0, Ordering::Relaxed);
+    let secs = |d: std::time::Duration| format!("{:.3} s", d.as_secs_f64());
+    let collections = GC_COLLECTIONS
+        .load(Ordering::Relaxed)
+        .saturating_sub(run.collections0);
+    let gc = match (run.copying, collections) {
+        (false, _) => "GC collections are counted under the copying collector only".to_string(),
+        (true, 0) => "no GC collections".to_string(),
+        (true, n) => format!(
+            "{n} GC collection{}, peak live {} KiB",
+            if n == 1 { "" } else { "s" },
+            live >> 10
+        ),
+    };
+    eprintln!(
+        "vl: profile: compile {}, run {}; {gc}",
+        secs(compiled - run.start),
+        secs(end - compiled),
+    );
+    match run.profile {
+        ProgramProfile::Perf(ProfilingStrategy::JitDump) => eprintln!(
+            "vl: profile: wrote jit-{}.dump; `perf inject --jit` reads it beside `perf record -k mono`",
+            std::process::id()
+        ),
+        ProgramProfile::Perf(_) => eprintln!(
+            "vl: profile: wrote /tmp/perf-{}.map, which `perf report` reads",
+            std::process::id()
+        ),
+        ProgramProfile::Json(_) => {
+            if let Some(g) = PROGRAM_PROFILE.lock().unwrap().take() {
+                write_sampler(g);
+            }
+            if let Some(t) = PROGRAM_TALLY.lock().unwrap().take() {
+                for line in t.report(PROFILE_TOP) {
+                    eprintln!("{line}");
+                }
+            }
+        }
+    }
+}
+
+/// Every switch a compile's instance takes before it compiles, from its names mode, its link
+/// options and the environment: `vl run` and `vl build` arm through this, and so does a
+/// `vl check --codegen` whose module they reuse, so the two cannot emit apart. Returns whether
+/// the rep shadow and which identity shadow mode were armed, which the compile reports after.
+fn arm_compile(
+    store: &mut Store<()>,
+    inst: &Instance,
+    emit_names: Names,
+    link: LinkOpts,
+) -> Result<bool> {
+    let mut store = store;
+    // Opt into the wasm "name" custom section so trap backtraces name functions.
+    // The export is OFF by default (the compiler leaves goldens byte-identical);
+    // we flip it on only here, for the native tool's build/run paths. The export
+    // is absent from older compiler modules, so treat a missing symbol as a no-op.
+    if emit_names != Names::Off {
+        if let Ok(set_names) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitNames") {
+            set_names.call(&mut store, 1)?;
+        }
+    }
+    // Dropping `vl-src` is an optimisation only: a seed without the export writes the
+    // section, and the `-O` path strips it before binaryen runs either way.
+    if emit_names == Names::NoSrcMap {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitSrcMap") {
+            set.call(&mut store, 0)?;
+        }
+    }
+    // `-O` / `-O3` next: the seed keeps a map store inline, where binaryen can scalarise the map.
+    // Optional, like `setEmitNames`: an older seed has no out-of-line store to withhold.
+    if link.optimizing {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOptimized") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `vl build --import-memory`. Unlike the name section this changes what the module
+    // LINKS against, so a seed without the export is refused rather than ignored: a
+    // module that silently defined its own memory would link and then not share it.
+    if link.import_memory {
+        let set = inst
+            .get_typed_func::<i32, i32>(&mut store, "setImportMemory")
+            .map_err(|_| stale_seed_for("--import-memory", "setImportMemory"))?;
+        set.call(&mut store, 1)?;
+    }
+    // `--shared-memory=<pages>`: refused on an old seed for the same reason — a module whose
+    // memory is not shared cannot back two instances, and fails only when a host tries.
+    if let Some(pages) = link.shared_pages {
+        let set = inst
+            .get_typed_func::<i32, i32>(&mut store, "setSharedMemory")
+            .map_err(|_| stale_seed_for("--shared-memory", "setSharedMemory"))?;
+        if set.call(&mut store, pages)? != 0 {
+            bail!("the compiler refused a shared memory of {pages} pages");
+        }
+    }
+    // `--test-emit-refusal`: refused on an old seed, since a test that pins a refusal would
+    // otherwise build clean and measure nothing.
+    // `$VL_TEST_CLAIM_REFUSAL=1|2`: every claimed function or start refuses before or after its body
+    // lowers (tests only), the control for the soft-refusal fallback. A seed without the export ignores it.
+    if let Ok(k) = std::env::var("VL_TEST_CLAIM_REFUSAL") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setTestClaimRefusal") {
+            set.call(&mut store, k.parse().unwrap_or(0))?;
+        }
+    }
+    arm_test_fault(inst, &mut *store)?;
+    // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which
+    // `$VL_IR_SHADOW` prints (the analyses' test instrument). A seed without the export ignores it.
+    if std::env::var("VL_IR_GRAPH").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrGraph") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_FNREP_SHADOW=1`: FNREP R1's shadow walks every kept unit's function-value places and
+    // banks its class rows, which `$VL_IR_SHADOW` prints. A seed without the export ignores it.
+    if std::env::var("VL_FNREP_SHADOW").is_ok_and(|v| v == "1") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setFnrepShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
+    // their reader needs (`row fit`, D18077). A seed without the export ignores it.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_IR_REQUIRE_CLAIM=1`: a function or start body the IR does not claim fails instead of
+    // lowering through legacy. Refused on an old seed, which would build legacy's bytes and pass.
+    if std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0") {
+        let set = inst
+            .get_typed_func::<i32, i32>(&mut store, "setRequireClaim")
+            .map_err(|_| stale_seed_for("$VL_IR_REQUIRE_CLAIM", "setRequireClaim"))?;
+        set.call(&mut store, 1)?;
+    }
+    // `$VL_NO_HOST_IMPORTS=1`: optional on an older seed, which cannot record a demand, because a
+    // refresh's first rung compiles with the previous seed; the rungs after it build with the new one.
+    if link.no_host_imports {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setNoHostImports") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    if link.test_emit_refusal {
+        let set = inst
+            .get_typed_func::<i32, i32>(&mut store, "setTestEmitRefusal")
+            .map_err(|_| stale_seed_for("--test-emit-refusal", "setTestEmitRefusal"))?;
+        set.call(&mut store, 1)?;
+    }
+    // `--initial-memory=` / `--max-memory=`: refused on an old seed for the same reason — a
+    // module that started at one page would grow, and detach the host's views, after all.
+    if link.initial_pages.is_some() || link.max_pages.is_some() {
+        let (initial, max) = (link.initial_pages.unwrap_or(1), link.max_pages.unwrap_or(0));
+        let set = inst
+            .get_typed_func::<(i32, i32), i32>(&mut store, "setMemoryPages")
+            .map_err(|_| stale_seed_for("--initial-memory / --max-memory", "setMemoryPages"))?;
+        if set.call(&mut store, (initial, max))? != 0 {
+            bail!("the compiler refused a memory of {initial} initial and {max} max pages");
+        }
+    }
+    // `--heap-base=` / `--heap-limit=`: refused on an old seed for the same reason — a
+    // module that ignored its window would allocate over whatever the host put there.
+    if let Some((base, limit)) = link.heap {
+        let set = inst
+            .get_typed_func::<(i32, i32), i32>(&mut store, "setHeapWindow")
+            .map_err(|_| stale_seed_for("--heap-base / --heap-limit", "setHeapWindow"))?;
+        if set.call(&mut store, (base, limit))? != 0 {
+            bail!("the compiler refused the heap window [{base:#x}, {limit:#x})");
+        }
+    }
+    // `--low-memory-unused`: the seed folds `a + K` into the memarg under the promise. The bare
+    // flag's 1 KiB is also binaryen's, which folds an i32 `a + K` on its own, so an older seed
+    // only loses the i64 form there; a sized promise is the seed's alone and needs the export.
+    if let Some(bytes) = link.low_memory {
+        match inst.get_typed_func::<i32, i32>(&mut store, "setLowMemoryUnused") {
+            Ok(set) => {
+                if set.call(&mut store, bytes)? != 0 {
+                    bail!("the compiler refused --low-memory-unused={bytes}");
+                }
+            }
+            Err(_) if bytes as i64 == LOW_MEMORY_BINARYEN => {}
+            Err(_) => {
+                return Err(stale_seed_for(
+                    "--low-memory-unused=<bytes>",
+                    "setLowMemoryUnused",
+                ))
+            }
+        }
+    }
+
+    // Rep-tree differential mode ($VL_REP_SHADOW): arm the guest's shadow
+    // harness (same missing-export tolerance as `setEmitNames` — older
+    // compiler modules just no-op) and read its disagreement + coverage
+    // report back to stderr after the compile. Debug-only: the baseline
+    // gates run with the variable unset, where the harness costs the guest
+    // one boolean test and prints nothing.
+    let rep_shadow = std::env::var_os("VL_REP_SHADOW").is_some();
+    if rep_shadow {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setRepShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    arm_cls_census(inst, &mut store);
+    arm_opaque_snames(inst, &mut store);
+    Ok(rep_shadow)
+}
+
+/// The per-invocation body of a compile, over an already-instantiated compiler:
+/// stage the source, call `entry`, read the emitted bytes back (or the compiler's
+/// diagnostics as the error). `vl run --batch` instantiates the compiler once per
+/// case (cheap) from a once-loaded Module (expensive) and calls this directly.
+fn compile_vl_instance(
+    store: &mut Store<()>,
+    inst: &Instance,
+    source: &str,
+    source_path: &str,
+    entry: &str,
+    emit_names: Names,
+    link: LinkOpts,
+) -> Result<Vec<u8>> {
+    let mut store = store;
+    note_compiling(source_path);
+
+    let compile = from_compiler(inst.get_typed_func::<(), i32>(&mut store, entry))?;
+    let result = from_compiler(BytesOut::probe(&mut store, inst, "rbyte"))?;
+
+    let rep_shadow = arm_compile(store, inst, emit_names, link)?;
+    // Every caller here compiles once on a fresh instance and drops it, so the compiler may
+    // release what it keeps for a later compile (the module token cache) once it has served
+    // this one (D2317). Optional, like `setEmitNames`: an older seed just keeps it.
+    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOneShot") {
+        set.call(&mut store, 1)?;
+    }
+
+    from_compiler(phase!(
+        "stage_program",
+        stage_program(store, inst, source, source_path)
+    ))?;
+    // THE D1500 CALL. A non-zero `rc` is the compiler REPORTING on the program and
+    // is not a fault; an `Err` here is the compiler dying mid-compile, which is.
+    let resident0 = resident_bytes();
+    let called = phase!("compile.call", compile.call(&mut store, ()));
+    if called.is_err() {
+        COMPILE_HEAP_AT_FAULT.store(store.gc_heap_capacity() as u64, Ordering::Relaxed);
+        note_trap_site(store, inst);
+    }
+    let rc = from_compiler(called)?;
+    report_guest_fuel(store);
+    report_guest_alloc(resident0);
+    report_compile(inst, store, source_path);
+    if rc != 0 {
+        let text = from_compiler(diag_report(inst, store, rc))?;
+        return Err(Error::new(Refused { text: text.trim_end().to_string(), notes: Vec::new() }));
+    }
+    let bytes = from_compiler(phase!("readback", result.read(&mut store)))?;
+    if rep_shadow {
+        from_compiler(report_rep_shadow(inst, &mut store, source_path))?;
+    }
+    Ok(bytes)
+}
+
+/// Whether `$VL_IR_SHADOW` asks for the IR's per-function rows (any value but empty or `0`). The
+/// guest keeps them on every compile, so the switch only prints them.
+fn ir_shadow_on() -> bool {
+    std::env::var("VL_IR_SHADOW").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Whether the measuring knob `name` is set to `1`.
+fn knob_on(name: &str) -> bool {
+    std::env::var(name).ok().as_deref() == Some("1")
+}
+
+/// The knobs that print a per-compile guest report (`report_compile`).
+const REPORT_KNOBS: [&str; 6] = [
+    "VL_LATE_DEMANDS",
+    "VL_CHECK_COST",
+    "VL_INST_KEYS",
+    "VL_TY_CENSUS",
+    "VL_TOUCH_SET",
+    "VL_CLS_CENSUS",
+];
+
+/// Whether any per-compile guest report is asked for.
+fn reports_on() -> bool {
+    REPORT_KNOBS.iter().any(|k| knob_on(k)) || ir_shadow_on()
+}
+
+/// Whether the compile that just ran on `inst` took an IR claim: the guest counts a
+/// `claimed …` row per claimed unit even unarmed. A seed without the rows answers false.
+fn claims_taken(inst: &Instance, store: &mut Store<()>) -> bool {
+    let (Ok(count), Ok(len), Ok(at)) = (
+        inst.get_typed_func::<(), i32>(&mut *store, "irShadowRowCount"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "irShadowRowAt"),
+    ) else {
+        return false;
+    };
+    let n = count.call(&mut *store, ()).unwrap_or(0);
+    (0..n).any(|i| {
+        len.call(&mut *store, i).unwrap_or(0) >= 7
+            && (0..7).all(|j| at.call(&mut *store, (i, j)).ok() == Some(b"claimed"[j as usize] as i32))
+    })
+}
+
+/// The rows of a guest report whose exports are `[count, len, at]`: `count()` rows, row `i`
+/// `len(i)` code points long, each read by `at(i, j)`. `None` when the seed lacks an export.
+fn guest_rows(inst: &Instance, store: &mut Store<()>, [count, len, at]: [&str; 3]) -> Option<Vec<String>> {
+    let count = inst.get_typed_func::<(), i32>(&mut *store, count).ok()?;
+    let len = inst.get_typed_func::<i32, i32>(&mut *store, len).ok()?;
+    let at = inst.get_typed_func::<(i32, i32), i32>(&mut *store, at).ok()?;
+    let n = count.call(&mut *store, ()).unwrap_or(0);
+    let mut rows = Vec::new();
+    for i in 0..n {
+        let l = len.call(&mut *store, i).unwrap_or(0);
+        let mut row = String::new();
+        for j in 0..l {
+            let c = at.call(&mut *store, (i, j)).unwrap_or(63) as u32;
+            row.push(char::from_u32(c).unwrap_or('?'));
+        }
+        rows.push(row);
+    }
+    Some(rows)
+}
+
+/// Print `[<tag>] <path>: <row>` to stderr for each row, in one write.
+fn print_rows<S: AsRef<str>>(tag: &str, path: &str, rows: impl IntoIterator<Item = S>) {
+    let text: String = rows
+        .into_iter()
+        .map(|r| format!("[{tag}] {path}: {}\n", r.as_ref()))
+        .collect();
+    eprint!("{text}");
+}
+
+/// Under `knob=1`, print the guest report `exports` as `[<tag>] <path>: <row>` lines. A seed
+/// without the exports prints nothing.
+fn report_rows(inst: &Instance, store: &mut Store<()>, path: &str, knob: &str, tag: &str, exports: [&str; 3]) {
+    if knob_on(knob) {
+        if let Some(rows) = guest_rows(inst, store, exports) {
+            print_rows(tag, path, &rows);
+        }
+    }
+}
+
+/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
+/// a compile whose seed lacks it: say so and exit, rather than print nothing.
+fn tooling_knob_missing(knob: &str) -> ! {
+    eprintln!(
+        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
+         then pass --compiler <tooling.wasm>"
+    );
+    std::process::exit(EXIT_USAGE);
+}
+
+/// Print the per-compile guest reports the knobs ask for, to stderr, in this order:
+/// - `$VL_LATE_DEMANDS=1`: `[late] <path>: <n>`, then `demand <name>` per key the elaboration
+///   minted after `elabRun` returned.
+/// - `$VL_CHECK_COST=1`: the checker's cost rows (full check passes by cause, type arena rows).
+/// - `$VL_INST_KEYS=1`: the instance-key shadow, a summary then each key only one side has.
+/// - `$VL_TY_CENSUS=1`: the substitution census per (node, instance). Only the tooling compiler
+///   carries it, so another seed is refused with `tooling_knob_missing`.
+/// - `$VL_TOUCH_SET=1`: per top-level function, the module globals it or its callees touch, with
+///   a trailing `lambda` / `unknown` where the set may be short (init-order-design-2026-11.md §2.1).
+/// - `$VL_CLS_CENSUS=1`: the classifier phase census, `<fn>\t<site>\t<phase>\t<n>` per row.
+/// - `$VL_IR_SHADOW`: the IR shadow's rows as `<n>\t<row>` (a verifier failure's row carries the
+///   function's printed IR).
+///
+/// A seed without a report's exports prints nothing for it.
+fn report_compile(inst: &Instance, store: &mut Store<()>, path: &str) {
+    if knob_on("VL_LATE_DEMANDS") {
+        if let Some(rows) = guest_rows(inst, store, ["elabLateCount", "elabLateLen", "elabLateAt"]) {
+            let head = format!("{}", rows.len());
+            print_rows("late", path, std::iter::once(head).chain(rows.iter().map(|r| format!("demand {r}"))));
+        }
+    }
+    report_rows(inst, store, path, "VL_CHECK_COST", "check-cost", ["checkStatsCount", "checkStatsLen", "checkStatsAt"]);
+    report_rows(inst, store, path, "VL_INST_KEYS", "inst", ["instKeysBuild", "instKeysLen", "instKeysAt"]);
+    if knob_on("VL_TY_CENSUS") {
+        match guest_rows(inst, store, ["tyCensusBuild", "tyCensusLen", "tyCensusAt"]) {
+            Some(rows) => print_rows("tyat", path, &rows),
+            None => tooling_knob_missing("$VL_TY_CENSUS"),
+        }
+    }
+    if knob_on("VL_TOUCH_SET") {
+        if let (Ok(build), Ok(at)) = (
+            inst.get_typed_func::<(), i32>(&mut *store, "touchDumpBuild"),
+            inst.get_typed_func::<i32, i32>(&mut *store, "touchDumpAt"),
+        ) {
+            let n = build.call(&mut *store, ()).unwrap_or(0);
+            let text: String = (0..n)
+                .map(|j| char::from_u32(at.call(&mut *store, j).unwrap_or(63) as u32).unwrap_or('?'))
+                .collect();
+            print_rows("touch", path, text.lines());
+        }
+    }
+    report_rows(inst, store, path, "VL_CLS_CENSUS", "cls", ["clsCensusCount", "clsCensusLen", "clsCensusAt"]);
+    if ir_shadow_on() {
+        let exports = ["irShadowRowCount", "irShadowRowLen", "irShadowRowAt"];
+        if let (Ok(num), Some(rows)) = (
+            inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowN"),
+            guest_rows(inst, store, exports),
+        ) {
+            let numbered = rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| format!("{}\t{r}", num.call(&mut *store, i as i32).unwrap_or(0)))
+                .collect::<Vec<_>>();
+            print_rows("ir", path, &numbered);
+        }
+    }
+}
+
+/// `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`, `nofs`,
+/// `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`), armed on every
+/// compiler instance a command compiles through (a single compile and a batch session alike). The
+/// spec goes over a byte at a time, then 0. A seed without the export ignores it.
+fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
+    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
+        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut *store, "testFaultByte") {
+            for b in spec.bytes().filter(|b| *b != 0) {
+                push.call(&mut *store, i32::from(b))?;
+            }
+            push.call(&mut *store, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// Arms the opaque shape-row labels ($VL_OPAQUE_SNAMES=1, a measuring instrument) for the
+/// compiles this instance runs. A seed without `setOpaqueSNames` ignores it.
+fn arm_opaque_snames(inst: &Instance, store: &mut Store<()>) {
+    if knob_on("VL_OPAQUE_SNAMES") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOpaqueSNames") {
+            let _ = set.call(&mut *store, 1);
+        }
+    }
+}
+
+/// Under `$VL_CLS_CENSUS=1`, arm the guest's classifier census. A seed without
+/// `setClsCensus` ignores it.
+fn arm_cls_census(inst: &Instance, store: &mut Store<()>) {
+    if knob_on("VL_CLS_CENSUS") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setClsCensus") {
+            let _ = set.call(&mut *store, 1);
+        }
+    }
+}
+
+/// Stream the guest's rep-shadow report ($VL_REP_SHADOW mode) to stderr: one
+/// greppable `rep-shadow[path]` line per coverage tally / unsupported-reason
+/// bucket / flat-vs-tree disagreement (the indexed accessor pattern —
+/// strings cross the no-import boundary one code point at a time). Tolerates a
+/// compiler module without the exports (a pre-harness seed): silent no-op.
+fn report_rep_shadow(inst: &Instance, store: &mut Store<()>, path: &str) -> Result<()> {
+    let read_str = |store: &mut Store<()>,
+                    len_of: &TypedFunc<i32, i32>,
+                    at: &TypedFunc<(i32, i32), i32>,
+                    i: i32|
+     -> Result<String> {
+        let len = len_of.call(&mut *store, i)?;
+        read_guest_str(len, |j| Ok(at.call(&mut *store, (i, j))?))
+    };
+    if let (Ok(stat), Ok(rcount), Ok(rlen), Ok(rat), Ok(rn), Ok(mcount), Ok(mlen), Ok(mat)) = (
+        inst.get_typed_func::<i32, i32>(&mut *store, "repShadowStat"),
+        inst.get_typed_func::<(), i32>(&mut *store, "repShadowReasonCount"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "repShadowReasonLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "repShadowReasonAt"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "repShadowReasonN"),
+        inst.get_typed_func::<(), i32>(&mut *store, "repShadowCount"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "repShadowMsgLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "repShadowMsgAt"),
+    ) {
+        let total = stat.call(&mut *store, 0)?;
+        let real = stat.call(&mut *store, 1)?;
+        eprintln!("rep-shadow[{path}]: types={total} real={real}");
+        // The structural-identity equivalence tallies (the rep-column rewrite's proof):
+        // how many (spelling, id) pairs were compared, and the three ways they can part —
+        // a false MERGE (two spellings, one id: the dangerous one, it fuses layouts), a
+        // false SPLIT (one spelling, two ids), and a rendered-length mismatch (the two
+        // recursions have different shapes even where they agree on the partition).
+        let hc_checked = stat.call(&mut *store, 2)?;
+        let hc_merge = stat.call(&mut *store, 3)?;
+        let hc_split = stat.call(&mut *store, 4)?;
+        let hc_len = stat.call(&mut *store, 5)?;
+        eprintln!(
+            "rep-shadow[{path}]: hc checked={hc_checked} merge={hc_merge} split={hc_split} len={hc_len}"
+        );
+        for i in 0..rcount.call(&mut *store, ())? {
+            let name = read_str(&mut *store, &rlen, &rat, i)?;
+            let n = rn.call(&mut *store, i)?;
+            eprintln!("rep-shadow[{path}]: unsup {name} x{n}");
+        }
+        for i in 0..mcount.call(&mut *store, ())? {
+            let msg = read_str(&mut *store, &mlen, &mat, i)?;
+            eprintln!("rep-shadow[{path}]: DISAGREE {msg}");
+        }
+    }
+    Ok(())
+}
+
+/// The SHORTEST round-tripping decimal for `v` in `{:e}` layout, chosen as ECMA-262
+/// `Number::toString` step 5 chooses it: the fewest digits that round-trip, then the candidate
+/// closest to `v`, then on an exact tie the even last digit.
+///
+/// `format!("{:e}", v)` gives the fewest digits, `k`, but on an exact tie Rust's shortest
+/// formatter takes the odd last digit (D1011). `{:.*e}` at precision `k` is the correctly
+/// rounded, half-to-even candidate, so when it round-trips it is the closest and the spec's
+/// choice. When it does not, the other neighbour at `k` digits is the one that does, and that
+/// is the one `{:e}` produced. 2^-24 is such a case: its 16-digit half-to-even candidate
+/// `…062` falls in the narrower gap below a power of two and does not round-trip (D16472).
+fn shortest_sci(v: f64) -> String {
+    let shortest = format!("{:e}", v);
+    let mant = shortest.split('e').next().unwrap_or("");
+    let k = mant.bytes().filter(|b| b.is_ascii_digit()).count().max(1);
+    let even = format!("{:.*e}", k - 1, v);
+    if even.parse::<f64>() == Ok(v) {
+        even
+    } else {
+        shortest
+    }
+}
+
+/// `shortest_sci` at f32's own precision: the fewest digits that read back as the same f32,
+/// then the closest, then the even last digit (D18496).
+fn shortest_sci32(v: f32) -> String {
+    let shortest = format!("{:e}", v);
+    let mant = shortest.split('e').next().unwrap_or("");
+    let k = mant.bytes().filter(|b| b.is_ascii_digit()).count().max(1);
+    let even = format!("{:.*e}", k - 1, v);
+    if even.parse::<f32>() == Ok(v) {
+        even
+    } else {
+        shortest
+    }
+}
+
+/// Render an f64 exactly as JS `String(v)` does (ECMA-262 `Number::toString`, radix 10). The JS
+/// hosts (`playground/src/runtime.ts`, `vl run --engine=node`) sink through `String(v)`, so a
+/// corpus `@log` line reads the same under either host; `tests/node/host_float_print.ts`
+/// compares the two over every power of two, the subnormal boundaries and a random sample.
+///
+/// The digit string is `shortest_sci`'s, the spec's step 5. This function is the layout, where
+/// Rust's `{}` differs from JS in four places:
+///
+/// | value           | Rust `{}`                | JS `String(v)` |
+/// | --------------- | ------------------------ | -------------- |
+/// | `-0.0`          | `-0`                      | `0`            |
+/// | `1e21`          | `1000000000000000000000`  | `1e+21`        |
+/// | `1e-7`          | `0.0000001`               | `1e-7`         |
+/// | `f64::INFINITY` | `inf`                     | `Infinity`     |
+fn js_number_to_string(v: f64) -> String {
+    js_special(v).unwrap_or_else(|| js_layout(v < 0.0, &shortest_sci(v.abs())))
+}
+
+/// An f32 rendered by `js_number_to_string`'s rule at its own width: the digits are the shortest
+/// that read back as the same f32, not those of its f64 widening (`0.1 as f32` prints `0.1`).
+fn js_f32_to_string(v: f32) -> String {
+    js_special(v as f64).unwrap_or_else(|| js_layout(v < 0.0, &shortest_sci32(v.abs())))
+}
+
+/// The specials of `Number::toString`: NaN, the infinities, and both zeros as `0`.
+fn js_special(v: f64) -> Option<String> {
+    if v.is_nan() {
+        return Some("NaN".to_string());
+    }
+    if v.is_infinite() {
+        return Some(if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string());
+    }
+    // `v == 0.0` holds for BOTH signs of zero, which is exactly the spec's rule:
+    // `Number::toString` returns "0" for -0 as well as +0.
+    if v == 0.0 {
+        return Some("0".to_string());
+    }
+    None
+}
+
+/// `Number::toString`'s layout of a finite nonzero value given its shortest `{:e}` digits.
+fn js_layout(neg: bool, sci: &str) -> String {
+    let (mant, exp) = sci
+        .split_once('e')
+        .expect("Rust's {:e} always emits an exponent");
+    // `s` in the spec's terms: the shortest digit string, no radix point.
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let n = exp.parse::<i32>().expect("{:e} exponent is an integer") + 1;
+    let body = if k <= n && n <= 21 {
+        // Integral, no exponent needed: the digits then `n - k` zeros.
+        format!("{}{}", digits, "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        // A radix point inside the digits.
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        // Leading "0." then `-n` zeros. The `-6` boundary is the spec's, and is why
+        // `1e-6` prints positionally (`0.000001`) while `1e-7` does not.
+        format!("0.{}{}", "0".repeat((-n) as usize), digits)
+    } else {
+        // Exponential form. The exponent is always signed, and the radix point
+        // appears only when there is more than one digit (`1e+21`, not `1.e+21`).
+        let e = n - 1;
+        let head = if k == 1 {
+            digits.clone()
+        } else {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        };
+        format!("{}e{}{}", head, if e >= 0 { "+" } else { "-" }, e.abs())
+    };
+    if neg {
+        format!("-{body}")
+    } else {
+        body
+    }
+}
+
+/// A trap's text, rendered by the seed's `build` export (compiler/trap_report.vl) from raw facts:
+/// `head` the engine's text, `root` the error's root cause, `engine` a JavaScript engine's name
+/// (empty for wasmtime), `message` the trap's own text, and `frames` each frame's module offset,
+/// located against `module`'s `vl-src` rows. `None` when the seed does not load; a seed that loads
+/// without the renderer is named on stderr first.
+fn trap_render(
+    build: &str,
+    module: Option<&[u8]>,
+    head: &str,
+    root: &str,
+    engine: &str,
+    message: &str,
+    frames: &[u32],
+) -> Option<String> {
+    let seed_engine = copying_seed_engine().ok()?;
+    let (mut store, inst) = load_compiler(&seed_engine, &report_seed()).ok()?;
+    if inst.get_export(&mut store, build).is_none() {
+        eprintln!("vl: the compiler seed has no `{build}` export, so this failure prints unrendered");
+        return None;
+    }
+    let f = |store: &mut Store<()>, name: &str| inst.get_typed_func::<i32, i32>(&mut *store, name);
+    inst.get_typed_func::<(), i32>(&mut store, "trapReset").ok()?.call(&mut store, ()).ok()?;
+    let rows = match module {
+        Some(b) => src_rows_load(&mut store, &inst, b).unwrap_or(false),
+        None => false,
+    };
+    f(&mut store, "trapRowsSet").ok()?.call(&mut store, i32::from(rows)).ok()?;
+    let input = StrIn::probe(&mut store, &inst, "trapIn").ok()?;
+    let commit = f(&mut store, "trapInCommit").ok()?;
+    let add = f(&mut store, "trapFrameAdd").ok()?;
+    for (field, text) in [(0, head), (1, root), (2, engine), (3, message)] {
+        input.send(&mut store, text).ok()?;
+        commit.call(&mut store, field).ok()?;
+    }
+    for off in frames {
+        add.call(&mut store, *off as i32).ok()?;
+    }
+    inst.get_typed_func::<(), i32>(&mut store, build).ok()?.call(&mut store, ()).ok()?;
+    StrOut::probe(&mut store, &inst, "trapReport").ok()?.read(&mut store).ok()
+}
+
+/// A trapped program's report, rendered by the seed's `trapReportBuild` (`trap_render`).
+fn trap_report(
+    module: Option<&[u8]>,
+    head: &str,
+    engine: &str,
+    message: &str,
+    frames: &[u32],
+) -> Option<String> {
+    trap_render("trapReportBuild", module, head, "", engine, message, frames)
+}
+
+/// Instantiate an emitted VL program with the host print-import family and run it
+/// (top-level statements run via the wasm start function). Print output streams to
+/// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
+/// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
+fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
+    run_program_with(
+        engine,
+        bytes,
+        |bytes: &[u8]| {
+            use std::io::Write;
+            stdout_or_stop(std::io::stdout().write_all(bytes));
+        },
+        palette,
+    )
+}
+
+/// A program's stdout write or flush that failed ends the program (STD3.6, D5.1): quietly with
+/// `EXIT_STDOUT_CLOSED` when its reader has gone, else with the reason and `EXIT_FAILED`.
+fn stdout_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    // The send before a trap's report: its failure is dropped so the trap is still reported.
+    if QUIET_OUT.with(std::cell::Cell::get) {
+        return;
+    }
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(EXIT_STDOUT_CLOSED);
+    }
+    eprintln!("vl: cannot write the program's standard output: {e}");
+    std::process::exit(EXIT_FAILED);
+}
+
+/// A program's stdin read that failed ends the program (STD3.7, D5.1) with the reason and
+/// `EXIT_FAILED`, after the output written so far, as a failed stdout write does.
+fn stdin_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    stdout_or_stop(std::io::Write::flush(&mut std::io::stdout()));
+    eprintln!("vl: cannot read the program's standard input: {e}");
+    std::process::exit(EXIT_FAILED);
+}
+
+/// `run_program` with the print destination injected: every print import emits one
+/// line, newline included, and a `std:io` stdout write its exact text, through `sink`.
+/// The default (`run_program`) streams it to stdout as it arrives; `vl run --batch` captures them into a per-case
+/// buffer instead (many programs, one process, separated outputs).
+fn run_program_with(
+    engine: &Engine,
+    bytes: &[u8],
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
+    palette: Palette,
+) -> Result<()> {
+    run_compiled(engine, bytes, None, sink, palette)
+}
+
+/// `run_program_with` over a module the caller may already have compiled from `bytes`
+/// (`compile_and_run`'s cache check compiles it once); `None` compiles it here.
+fn run_compiled(
+    engine: &Engine,
+    bytes: &[u8],
+    module: Option<Module>,
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
+    palette: Palette,
+) -> Result<()> {
+    // The `vl-src` rows for THIS module, so a trap frame's offset resolves to a line.
+    note_src_map(bytes);
+    let module = match module {
+        Some(m) => m,
+        None => from_user(user_module(engine, bytes))?,
+    };
+    // The instance is dropped: `vl run` runs the start function (the program's top
+    // level) and exits. `vl test` needs the instance back to call exports on it, so
+    // it goes through `instantiate_program` directly.
+    start_program_profile(engine, &module)?;
+    let ran = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette);
+    finish_program_profile();
+    let (store, _) = ran?;
+    report_program_fuel(&store);
+    Ok(())
+}
+
+/// Under `$VL_FUEL=1`, print `[fuel] program: <n>` to stderr: the fuel the program's own store
+/// burned running its start function, about one unit per guest instruction, the same on every run
+/// of the same module (`scripts/bench-fuel.vl` ratchets it).
+fn report_program_fuel(store: &Store<()>) {
+    if guest_fuel_on() {
+        if let Ok(left) = store.get_fuel() {
+            eprintln!("[fuel] program: {}", u64::MAX - left);
+        }
+    }
+}
+
+// ── the host floor (`std:fs`, `std:args`, `std:process`, `std:env`) ──────────
+// Seventeen host imports. Unlike the print family they are OPTIONAL: the emitter declares
+// only the ones the program calls, so this side registers only what the module asks
+// for and a file-free program's instantiation is byte-for-byte the work it was before.
+//
+// THE TYPES COME FROM THE MODULE, NOT FROM HERE. A `u8[]` is a WasmGC struct in the
+// module's own rec group, and wasmtime treats rec-group types NOMINALLY: a
+// `StructType` this host minted with `StructType::new` would be a different type from
+// the module's, and the import would be rejected at instantiation with an incompatible
+// type. So `u8_list_types` recovers the module's own `StructType`/`ArrayType` by
+// reflecting the declared import signature (`Module::imports` -> `FuncType` ->
+// `RefType::heap_type` -> `HeapType::ConcreteStruct`), and every allocation this host
+// makes is pre-typed with THAT. Same reason the `FuncType` handed to `Linker::func_new`
+// is the module's own rather than one built here.
+//
+// THIS IS THE FIRST HOST IMPORT WHOSE SIGNATURE IS NOT SCALAR. Every other import in
+// this file is `func_wrap` with plain i32/i64/f32/f64 — see the header on
+// `instantiate_program` — which is why these use `func_new` with an explicit `FuncType`
+// and a `Caller` instead: `func_wrap`'s `WasmTy` impl for `Rooted<StructRef>` would
+// publish the ABSTRACT `(ref struct)` heap type, and function-result subtyping is
+// covariant, so `(ref struct)` does not satisfy a declared `(ref $bl8)` result.
+//
+// NO SANDBOX, DELIBERATELY AND WORTH SAYING OUT LOUD: a VL program run by `vl run`
+// reads and writes with the invoking user's full privileges, exactly like a script run
+// by `python` or `node`. There is no preopen set, no path allowlist and no chroot. If
+// VL ever grows a capability model, this is the layer it lands in.
+
+/// The WASI preview1 errnos this host can answer, and the only place it states their
+/// numbers: every handler below names one of these, never a literal.
+/// `tests/vl/host_agreement.test.vl` holds this block, `std/fs.vl` and the WASI
+/// numbering in agreement, so a code added here or there without the other fails there.
+mod wasi {
+    pub const EACCES: i32 = 2;
+    pub const EAGAIN: i32 = 6;
+    pub const EBADF: i32 = 8;
+    pub const EBUSY: i32 = 10;
+    pub const EDQUOT: i32 = 19;
+    pub const EEXIST: i32 = 20;
+    pub const EFAULT: i32 = 21;
+    pub const EFBIG: i32 = 22;
+    pub const EILSEQ: i32 = 25;
+    pub const EINTR: i32 = 27;
+    pub const EINVAL: i32 = 28;
+    pub const EIO: i32 = 29;
+    pub const EISDIR: i32 = 31;
+    pub const ELOOP: i32 = 32;
+    pub const EMFILE: i32 = 33;
+    pub const EMLINK: i32 = 34;
+    pub const ENAMETOOLONG: i32 = 37;
+    pub const ENFILE: i32 = 41;
+    pub const ENOENT: i32 = 44;
+    pub const ENOMEM: i32 = 48;
+    pub const ENOSPC: i32 = 51;
+    pub const ENOSYS: i32 = 52;
+    pub const ENOTDIR: i32 = 54;
+    pub const ENOTEMPTY: i32 = 55;
+    pub const ENOTSUP: i32 = 58;
+    pub const EPERM: i32 = 63;
+    pub const EROFS: i32 = 69;
+    pub const ESPIPE: i32 = 70;
+    pub const EXDEV: i32 = 75;
+}
+
+/// `wasi_errno` for a failed open of `p`. Windows answers "access denied" for a directory
+/// opened as a file, where Linux answers EISDIR; asked only after the open has failed.
+fn wasi_errno_at(e: &std::io::Error, p: &std::path::Path) -> i32 {
+    if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && p.is_dir() {
+        return wasi::EISDIR;
+    }
+    wasi_errno(e)
+}
+
+/// WASI preview1 errno for a `std::io::Error`.
+///
+/// **The numbering is WASI's, not the host platform's**, and the two disagree on almost
+/// every value that matters: WASI's `ENOENT` is 44 where POSIX's is 2, and WASI's 2 is
+/// `EACCES`. `std/fs.vl` hardcodes the WASI constants, so this function is the contract
+/// boundary — a raw `errno` leaking through would make `e.code == ENOENT` silently
+/// false for every missing file.
+///
+/// `ErrorKind` FIRST, raw errno second. The kind is portable and stable, so the common
+/// filesystem outcomes map identically on every OS; the raw table below it is Linux
+/// numbering and only catches what no kind names. The one kind that needs the raw errno
+/// as well is `PermissionDenied`, which `permission_errno` splits. Anything unrecognized
+/// becomes `EIO` rather than passing through as a number `std:fs` cannot interpret — an
+/// unmatchable code reaches the caller as an error that looks like none of them.
+fn wasi_errno(e: &std::io::Error) -> i32 {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => return wasi::ENOENT,
+        ErrorKind::PermissionDenied => return permission_errno(e),
+        ErrorKind::AlreadyExists => return wasi::EEXIST,
+        ErrorKind::IsADirectory => return wasi::EISDIR,
+        ErrorKind::NotADirectory => return wasi::ENOTDIR,
+        ErrorKind::DirectoryNotEmpty => return wasi::ENOTEMPTY,
+        ErrorKind::ReadOnlyFilesystem => return wasi::EROFS,
+        ErrorKind::StorageFull => return wasi::ENOSPC,
+        ErrorKind::QuotaExceeded => return wasi::EDQUOT,
+        ErrorKind::FileTooLarge => return wasi::EFBIG,
+        ErrorKind::TooManyLinks => return wasi::EMLINK,
+        ErrorKind::InvalidFilename => return wasi::ENAMETOOLONG,
+        ErrorKind::CrossesDevices => return wasi::EXDEV,
+        ErrorKind::ResourceBusy | ErrorKind::ExecutableFileBusy => return wasi::EBUSY,
+        ErrorKind::OutOfMemory => return wasi::ENOMEM,
+        ErrorKind::Interrupted => return wasi::EINTR,
+        ErrorKind::WouldBlock => return wasi::EAGAIN,
+        ErrorKind::Unsupported => return wasi::ENOTSUP,
+        ErrorKind::InvalidInput | ErrorKind::InvalidData => return wasi::EINVAL,
+        _ => {}
+    }
+    // The keys are Linux's own numbers; the answers are WASI's.
+    match e.raw_os_error() {
+        Some(9) => wasi::EBADF,
+        Some(14) => wasi::EFAULT,
+        Some(23) => wasi::ENFILE,
+        Some(24) => wasi::EMFILE,
+        Some(29) => wasi::ESPIPE,
+        Some(38) => wasi::ENOSYS,
+        Some(40) => wasi::ELOOP,
+        Some(84) => wasi::EILSEQ,
+        _ => wasi::EIO, // the honest "something went wrong" of the set
+    }
+}
+
+/// `EPERM` or `EACCES` for a `PermissionDenied` error. Rust folds both POSIX errnos into
+/// that one kind; the raw errno tells them apart, and anything else (every Windows
+/// "access denied" among it) is `EACCES`.
+fn permission_errno(e: &std::io::Error) -> i32 {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::EPERM) {
+        return wasi::EPERM;
+    }
+    let _ = e;
+    wasi::EACCES
+}
+
+#[cfg(all(test, unix))]
+mod errno_tests {
+    use super::{wasi, wasi_errno};
+
+    #[test]
+    fn posix_eperm_and_eacces_stay_distinct() {
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(eperm.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(eacces.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(wasi_errno(&eperm), wasi::EPERM);
+        assert_eq!(wasi_errno(&eacces), wasi::EACCES);
+    }
+
+    #[test]
+    fn a_kind_without_a_raw_errno_is_eacces() {
+        let bare = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(wasi_errno(&bare), wasi::EACCES);
+    }
+}
+
+/// The program arguments `__args_count__` / `__args_get__` answer for.
+///
+/// A PROCESS-WIDE cell rather than a threaded parameter, because that is what these
+/// are: argv belongs to the process, and `instantiate_program` is reached from five
+/// call sites (`vl run`, `vl run --batch`, and three `vl test` paths) none of which
+/// would otherwise carry it. Empty unless `vl run` filled it, so `__args_count__()` is
+/// 0 under `vl test` and under `--batch` — where "the program's arguments" has no
+/// meaning, several programs sharing one process.
+static PROGRAM_ARGS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Whether `__io_read__` reads this process's stdin: set by `vl run` alone, so under `vl test` and
+/// `--batch`, several programs sharing one process, every read is the end of input. Under
+/// `vl run` with no file the source has already been read to the end, so the program sees EOF.
+static PROGRAM_STDIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_program_args(args: &[String]) {
+    let mut slot = PROGRAM_ARGS.lock().unwrap();
+    *slot = args.iter().map(|a| a.as_bytes().to_vec()).collect();
+}
+
+/// The module's OWN `u8[]` wrapper struct and its packed backing array, recovered from
+/// a declared fs import's signature. `None` when the module declares no fs import that
+/// mentions `u8[]` — in which case no handler that needs them is registered either.
+///
+/// SHAPE-CHECKED, not just position-checked: the struct must be `{ (ref <i8 array>),
+/// i32, i32 }`. Today no other import carries a struct so the first hit is always the
+/// right one, but "first concrete struct in any import signature" is the kind of rule
+/// that silently picks the wrong type the day a second one appears.
+fn u8_list_types(module: &Module) -> Option<(StructType, ArrayType)> {
+    for imp in module.imports() {
+        if imp.module() != "imports" {
+            continue;
+        }
+        let ExternType::Func(ft) = imp.ty() else {
+            continue;
+        };
+        for vt in ft.params().chain(ft.results()) {
+            let Some(rt) = vt.as_ref() else { continue };
+            let HeapType::ConcreteStruct(st) = rt.heap_type() else {
+                continue;
+            };
+            if st.fields().len() != 3 {
+                continue;
+            }
+            let Some(f0) = st.field(0) else { continue };
+            let Some(inner) = f0.element_type().as_val_type() else {
+                continue;
+            };
+            let Some(inner_ref) = inner.as_ref() else {
+                continue;
+            };
+            let HeapType::ConcreteArray(at) = inner_ref.heap_type() else {
+                continue;
+            };
+            if !at.element_type().is_i8() {
+                continue;
+            }
+            return Some((st.clone(), at.clone()));
+        }
+    }
+    None
+}
+
+/// Read a guest `u8[]` argument out as bytes.
+///
+/// The wrapper's `len` (field 1) is the live length and the BACKING may be longer —
+/// that is the whole point of the `{backing, len, cap}` shape, and reading
+/// `array.len()` instead would hand the syscall a path with trailing garbage after
+/// every `push`-grown build. `copy_to_i8_slice` requires the destination to match the
+/// backing exactly, so the copy is full-width and the truncation to `len` happens here.
+fn read_u8_list(caller: &mut Caller<'_, ()>, v: &Val) -> Result<Vec<u8>> {
+    let Val::AnyRef(Some(r)) = v else {
+        bail!("fs intrinsic: expected a non-null u8[] argument");
+    };
+    let s = r.to_rooted(&mut *caller)?.unwrap_struct(&caller)?.to_rooted(&mut *caller)?;
+    let backing = s.field(&mut *caller, 0)?;
+    let Val::AnyRef(Some(b)) = backing else {
+        bail!("fs intrinsic: u8[] wrapper has a null backing");
+    };
+    let arr = b.to_rooted(&mut *caller)?.unwrap_array(&caller)?.to_rooted(&mut *caller)?;
+    let cap = arr.len(&caller)? as usize;
+    let mut buf = vec![0u8; cap];
+    arr.copy_to_i8_slice(&mut *caller, &mut buf)?;
+    let len = match s.field(&mut *caller, 1)? {
+        Val::I32(n) if n >= 0 => n as usize,
+        _ => bail!("fs intrinsic: u8[] wrapper has a negative length"),
+    };
+    buf.truncate(len.min(cap));
+    Ok(buf)
+}
+
+/// Build a guest `u8[]` from bytes — the EMPTY one on the error path, a full one on
+/// success. Always non-null, because the declared result type is `(ref $bl8)` and the
+/// error signal is emptiness plus `__fs_errno__()`, never null.
+///
+/// The backing is allocated inside a `RootScope` and only the finished wrapper escapes
+/// it, promoted through an `OwnedRooted`. That is HYGIENE, not a fix for a measured
+/// leak, and the distinction is worth recording because the code reads like the latter.
+///
+/// The worry was real on inspection: `Func::new`'s trampoline (wasmtime 47
+/// `src/runtime/func.rs:2464`) roots the parameters and anything the handler allocates
+/// in the store's outer LIFO scope, and it enters no per-call scope — so nothing in the
+/// API obviously releases them. MEASURED instead of assumed: a program doing N whole-file
+/// reads in a loop, each allocating a fresh backing and wrapper, peaks at **20.5–20.8 MB
+/// RSS for N = 0, 20k, 100k, 150k, 200k and 400k alike** — flat, not linear. The
+/// collector reclaims them. (One 200k run read 628 MB and did not reproduce on a second
+/// 200k run at 20.8 MB; treat that as machine noise, which the flat series either side of
+/// it says it was.) The scope stays because it costs nothing and keeps the intermediate
+/// backing from outliving the call that made it.
+fn make_u8_list(
+    caller: &mut Caller<'_, ()>,
+    st: &StructType,
+    at: &ArrayType,
+    bytes: &[u8],
+) -> Result<Val> {
+    // The module's own `__vl_u8_from__` allocates the list and copies `bytes` in with one
+    // `array.copy` from a byte array made here, so every value of the type is still one the module
+    // made, as its `--closed-world` (`-O3`) build assumes (D18014), at one call per list (D18341).
+    if let Some(from) = caller
+        .get_export("__vl_u8_from__")
+        .and_then(|e| e.into_func())
+    {
+        let src_pre = ArrayRefPre::new(&mut *caller, at.clone());
+        let src = ArrayRef::new_from_i8_slice(&mut *caller, &src_pre, bytes)?;
+        let mut out = [Val::AnyRef(None)];
+        from.call(&mut *caller, &[Val::AnyRef(Some(src.into()))], &mut out)?;
+        if !matches!(&out[0], Val::AnyRef(Some(_))) {
+            bail!("fs intrinsic: `__vl_u8_from__` answered a null u8[]");
+        }
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
+    }
+    // A module built before `__vl_u8_from__`: its `__vl_u8_new__` allocates and each byte is set.
+    // Its exported setter keeps the backing's contents unknown to that analysis, so writing them
+    // here is sound.
+    if let Some(ctor) = caller.get_export("__vl_u8_new__").and_then(|e| e.into_func()) {
+        let n = i32::try_from(bytes.len())
+            .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
+        let mut out = [Val::AnyRef(None)];
+        ctor.call(&mut *caller, &[Val::I32(n)], &mut out)?;
+        let Val::AnyRef(Some(list)) = &out[0] else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
+        };
+        let wrapper = list.to_rooted(&mut *caller)?.unwrap_struct(&*caller)?.to_rooted(&mut *caller)?;
+        let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
+            bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
+        };
+        let arr = backing.to_rooted(&mut *caller)?.unwrap_array(&*caller)?.to_rooted(&mut *caller)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
+        }
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
+    }
+    // A module built before the exported constructor existed: the list is built here.
+    let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
+    let st_pre = StructRefPre::new(&mut *caller, st.clone());
+    let n = i32::try_from(bytes.len())
+        .map_err(|_| Error::msg("fs intrinsic: payload larger than i32 can index"))?;
+    let owned = {
+        let mut scope = RootScope::new(&mut *caller);
+        let backing = ArrayRef::new_from_i8_slice(&mut scope, &arr_pre, bytes)?;
+        let wrapper = StructRef::new(
+            &mut scope,
+            &st_pre,
+            &[
+                Val::AnyRef(Some(backing.into())),
+                Val::I32(n), // len
+                Val::I32(n), // cap — an exact-fit allocation, as `array.new_fixed` makes
+            ],
+        )?;
+        wrapper.to_owned_rooted(&mut scope)?
+    };
+    let rooted = owned.to_rooted(&mut *caller);
+    Ok(Val::AnyRef(Some(rooted.into())))
+}
+
+/// A path from guest bytes. UTF-8 on Unix is not required — `OsString` is built from
+/// the raw bytes, so a path no encoder would produce still round-trips. On a
+/// non-Unix host the bytes must be UTF-8 (Windows paths are UTF-16 underneath and
+/// there is no lossless byte view), and a non-UTF-8 path there is `EILSEQ`.
+#[cfg(unix)]
+fn os_path(bytes: &[u8]) -> Result<std::path::PathBuf, i32> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+#[cfg(not(unix))]
+fn os_path(bytes: &[u8]) -> Result<std::path::PathBuf, i32> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Ok(std::path::PathBuf::from(s)),
+        Err(_) => Err(wasi::EILSEQ),
+    }
+}
+
+/// The raw bytes of an OS string — a directory entry's name, an environment value.
+/// Unix hands them over as they are; elsewhere the string must be UTF-8 for the same
+/// reason `os_path` requires it, and `None` is the caller's `EILSEQ`.
+#[cfg(unix)]
+fn os_str_bytes(s: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(s.as_bytes().to_vec())
+}
+#[cfg(not(unix))]
+fn os_str_bytes(s: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    s.to_str().map(|t| t.as_bytes().to_vec())
+}
+
+/// An OS string from guest bytes — a command name, one of its arguments, an environment
+/// variable's name. The Unix / non-Unix split is `os_path`'s and for the same reason: a
+/// Unix argv element is bytes, and where it is not, a non-UTF-8 one is `EILSEQ`.
+#[cfg(unix)]
+fn os_string(bytes: &[u8]) -> Result<std::ffi::OsString, i32> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(std::ffi::OsString::from_vec(bytes.to_vec()))
+}
+#[cfg(not(unix))]
+fn os_string(bytes: &[u8]) -> Result<std::ffi::OsString, i32> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Ok(std::ffi::OsString::from(s)),
+        Err(_) => Err(wasi::EILSEQ),
+    }
+}
+
+/// The command and its arguments, out of `__proc_spawn__`'s one NUL-SEPARATED block.
+/// NUL SEPARATES, it does not terminate: `cmd` alone is a command with no arguments and
+/// `cmd\0` is a command with one EMPTY argument. An empty argv element is legal and a NUL
+/// inside one is not, which is what makes this encoding lossless.
+fn split_argv(block: &[u8]) -> Vec<Vec<u8>> {
+    block.split(|b| *b == 0).map(<[u8]>::to_vec).collect()
+}
+
+/// The exit code `__proc_spawn__` answers for a finished child. A child KILLED BY A SIGNAL has
+/// no exit code at all, and `128 + signal` is the shell's own answer for it — a number the
+/// caller can act on rather than an error, because the process did run.
+fn child_code(status: std::process::ExitStatus) -> i32 {
+    if let Some(c) = status.code() {
+        return c;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    128
+}
+
+/// The write behind `__fs_write_at__` and `__fs_write_from__`: 0, or a POSITIVE WASI errno.
+///
+/// `mode` 0 replaces the file (`O_TRUNC`, `off` ignored), 1 writes at `off` without
+/// truncating, 2 appends (`O_APPEND`, `off` ignored). Every mode creates a missing file
+/// except mode 1 at a non-zero offset, which is past the end of an empty file: `EINVAL`,
+/// and nothing is created. Mode 1 checks `off` against the size of the descriptor it
+/// OPENED, not a separate stat, so the check and the write see the same file; an offset
+/// past the end is `EINVAL`, because writes are contiguous and a gap is never zero-filled.
+/// `write_all` loops, so a short count is never reported as success.
+fn fs_write_mode(p: &std::path::Path, off: i64, data: &[u8], mode: i32) -> i32 {
+    use std::io::{Seek, SeekFrom, Write};
+    if off < 0 {
+        return wasi::EINVAL;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    match mode {
+        0 => o.write(true).create(true).truncate(true),
+        1 => o.write(true).create(off == 0),
+        2 => o.append(true).create(true),
+        _ => return wasi::EINVAL,
+    };
+    let mut f = match o.open(p) {
+        Ok(f) => f,
+        Err(err) if mode == 1 && off > 0 && err.kind() == std::io::ErrorKind::NotFound => {
+            return wasi::EINVAL; // past the end of a file that has no bytes
+        }
+        Err(err) => return wasi_errno_at(&err, p),
+    };
+    if mode == 1 {
+        match f.metadata() {
+            Ok(m) if (off as u64) > m.len() => return wasi::EINVAL,
+            Ok(_) => {}
+            Err(err) => return wasi_errno(&err),
+        }
+        if let Err(err) = f.seek(SeekFrom::Start(off as u64)) {
+            return wasi_errno(&err);
+        }
+    }
+    match f.write_all(data) {
+        Ok(()) => 0,
+        Err(err) => wasi_errno(&err),
+    }
+}
+
+/// What every host-floor handler closes over, one per instance.
+///
+/// `errno` is shared by every handler: zeroed on each success, set to a POSITIVE WASI errno
+/// on each failure. `__fs_errno__` only reads it, and the slots that cannot fail
+/// (`__args_count__`, `__proc_out__`, `__proc_err__`) leave it alone, so `lastErrno()` stays
+/// meaningful right after an unrelated failed call.
+///
+/// `proc_io` holds the last `__proc_spawn__`'s captured streams, for the two slots that fetch
+/// them: a wasm import returns ONE value, and stdout, stderr and the exit code are three.
+/// Per instance, so a `--batch` case cannot read another's; cleared at the START of each run,
+/// so a failed spawn answers empty.
+///
+/// `list` is the module's own `u8[]` wrapper and backing (`u8_list_types`), which every row
+/// whose result is a `u8[]` needs to build one.
+#[derive(Clone)]
+struct Floor {
+    errno: Arc<Mutex<i32>>,
+    proc_io: Arc<Mutex<(Vec<u8>, Vec<u8>)>>,
+    /// The last spawn's child CPU time in microseconds, or -1 when it was not measured.
+    proc_cpu: Arc<Mutex<i64>>,
+    list: Option<(StructType, ArrayType)>,
+    /// The program's output sink, the one `print` writes through: `std:io`'s stdout.
+    out: Arc<dyn Fn(&[u8]) + Send + Sync>,
+    /// The program's guests on the embed thread, and the cell `__wasm_error__` reads.
+    wasm: Arc<wasm_embed::Program>,
+}
+
+impl Floor {
+    fn set_errno(&self, code: i32) {
+        *self.errno.lock().unwrap() = code;
+    }
+
+    /// A guest `u8[]` holding `bytes`. Registration skips every row that needs this when the
+    /// module's list types were not found, so the `None` arm is a drift between the two.
+    fn u8_list(&self, c: &mut Caller<'_, ()>, bytes: &[u8]) -> Result<Val> {
+        let Some((st, at)) = &self.list else {
+            bail!("fs intrinsic: no u8[] wrapper type in this module's imports");
+        };
+        make_u8_list(c, st, at, bytes)
+    }
+}
+
+/// One host-floor handler: the instance's `Floor`, the caller, the arguments and the result
+/// slots, exactly as `Linker::func_new` hands them over.
+type FloorFn = fn(&Floor, &mut Caller<'_, ()>, &[Val], &mut [Val]) -> Result<()>;
+
+/// The host floor: every `imports` function beneath `std:fs`, `std:args`, `std:process` and
+/// `std:env`, one row each: the import name and its handler. The signature is not restated
+/// here: `build.rs` reads it from `FS_FLOOR` in `compiler/check_intrinsics.vl` into
+/// `FLOOR_SIGS`, and `floor_drift` refuses a name only one side holds.
+const HOST_FLOOR: &[(&str, FloorFn)] = &[
+    ("__fs_errno__", floor_fs_errno),
+    ("__args_count__", floor_args_count),
+    ("__fs_stat__", floor_fs_stat),
+    ("__fs_size__", floor_fs_size),
+    ("__fs_write__", floor_fs_write),
+    ("__fs_write_at__", floor_fs_write_at),
+    ("__fs_write_from__", floor_fs_write_from),
+    ("__proc_exit__", floor_proc_exit),
+    ("__fs_read__", floor_fs_read),
+    ("__fs_read_range__", floor_fs_read_range),
+    ("__fs_read_into__", floor_fs_read_into),
+    ("__fs_list__", floor_fs_list),
+    ("__args_get__", floor_args_get),
+    ("__proc_spawn__", floor_proc_spawn),
+    ("__proc_cpu__", floor_proc_cpu),
+    ("__fs_mkdirs__", floor_fs_mkdirs),
+    ("__fs_rmtree__", floor_fs_rmtree),
+    ("__fs_unlink__", floor_fs_unlink),
+    ("__proc_out__", floor_proc_out),
+    ("__proc_err__", floor_proc_err),
+    ("__env_get__", floor_env_get),
+    ("__fs_meta__", floor_fs_meta),
+    ("__io_write__", floor_io_write),
+    ("__io_read__", floor_io_read),
+    ("__io_terminal__", floor_io_terminal),
+    ("__wasm_compile__", floor_wasm_compile),
+    ("__wasm_instantiate__", floor_wasm_instantiate),
+    ("__wasm_call__", floor_wasm_call),
+    ("__wasm_push__", floor_wasm_push),
+    ("__wasm_read__", floor_wasm_read),
+    ("__wasm_global__", floor_wasm_global),
+    ("__wasm_recorded__", floor_wasm_recorded),
+    ("__wasm_stdout__", floor_wasm_stdout),
+    ("__wasm_drop__", floor_wasm_drop),
+    ("__wasm_error__", floor_wasm_error),
+];
+
+include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
+
+/// The signature `FS_FLOOR` states for `name`; `floor_drift` guarantees a `HOST_FLOOR` name has one.
+fn floor_sig(name: &str) -> &'static str {
+    FLOOR_SIGS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or("", |(_, s)| *s)
+}
+
+/// Every disagreement between the compiler's table and the host's handler names: a name one
+/// side lacks, or lists twice.
+#[cfg(test)]
+fn floor_drift(sigs: &[(&str, &str)], handlers: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, (n, _)) in sigs.iter().enumerate() {
+        if sigs[..i].iter().any(|(m, _)| m == n) {
+            out.push(format!("FS_FLOOR lists `{n}` twice"));
+        }
+        if !handlers.contains(n) {
+            out.push(format!("FS_FLOOR has `{n}`, HOST_FLOOR has no handler"));
+        }
+    }
+    for (i, n) in handlers.iter().enumerate() {
+        if handlers[..i].contains(n) {
+            out.push(format!("HOST_FLOOR lists `{n}` twice"));
+        }
+        if !sigs.iter().any(|(m, _)| m == n) {
+            out.push(format!("HOST_FLOOR has `{n}`, FS_FLOOR has no row"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::{floor_drift, FLOOR_SIGS, HOST_FLOOR};
+
+    fn names() -> Vec<&'static str> {
+        HOST_FLOOR.iter().map(|(n, _)| *n).collect()
+    }
+
+    #[test]
+    fn host_floor_and_fs_floor_agree() {
+        assert!(FLOOR_SIGS.len() >= 10, "parsed too few FS_FLOOR rows");
+        assert_eq!(floor_drift(FLOOR_SIGS, &names()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn drift_control_names_each_side() {
+        let mut sigs: Vec<(&str, &str)> = FLOOR_SIGS.to_vec();
+        sigs.push(("__fs_new__", "() => i32"));
+        let mut handlers = names();
+        handlers.retain(|n| *n != "__env_get__");
+        handlers.push("__fs_other__");
+        let got = floor_drift(&sigs, &handlers);
+        assert_eq!(got.len(), 3, "{got:?}");
+    }
+}
+
+/// The parameter and result counts a `HOST_FLOOR` signature states: `void` is no result.
+fn floor_sig_arity(sig: &str) -> (usize, usize) {
+    let (params, result) = sig.split_once(" => ").unwrap_or((sig, ""));
+    let inner = params.trim_start_matches('(').trim_end_matches(')');
+    let n = if inner.is_empty() {
+        0
+    } else {
+        inner.split(", ").count()
+    };
+    (n, usize::from(result != "void"))
+}
+
+/// Register the host-floor imports the module actually declares, from `HOST_FLOOR`.
+///
+/// GATED ON THE MODULE, twice over: a name the module does not import is never defined, and
+/// a name it does import is defined with the module's OWN `FuncType`, so a signature drift
+/// between emitter and host is an instantiation error naming the import rather than a wrong
+/// answer at runtime. A declared arity that differs from the row's is refused here, naming
+/// the import, rather than read out of bounds by the handler.
+///
+/// A row whose result is a `u8[]` is skipped when the module's list types were not found.
+fn register_fs_imports(
+    linker: &mut Linker<()>,
+    module: &Module,
+    errno: &Arc<Mutex<i32>>,
+    out: Arc<dyn Fn(&[u8]) + Send + Sync>,
+) -> Result<()> {
+    let declared: Vec<(String, FuncType)> = module
+        .imports()
+        .filter(|i| i.module() == "imports")
+        .filter_map(|i| match i.ty() {
+            ExternType::Func(ft) => Some((i.name().to_string(), ft)),
+            _ => None,
+        })
+        .collect();
+    let floor = Floor {
+        errno: errno.clone(),
+        proc_io: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+        proc_cpu: Arc::new(Mutex::new(-1)),
+        list: u8_list_types(module),
+        out,
+        wasm: wasm_embed::Program::new(),
+    };
+    for &(name, handler) in HOST_FLOOR {
+        let sig = floor_sig(name);
+        if sig.is_empty() {
+            bail!("host import `{name}` has no row in FS_FLOOR");
+        }
+        let Some((_, ft)) = declared.iter().find(|(n, _)| n == name) else {
+            continue;
+        };
+        if sig.ends_with("=> u8[]") && floor.list.is_none() {
+            continue;
+        }
+        let (params, results) = floor_sig_arity(sig);
+        if ft.params().len() != params || ft.results().len() != results {
+            bail!(
+                "host import `{name}` is declared with {} parameter(s) and {} result(s), \
+                 but this host provides `{sig}`",
+                ft.params().len(),
+                ft.results().len()
+            );
+        }
+        let f = floor.clone();
+        let drains = name != "__io_write__";
+        linker.func_new("imports", name, ft.clone(), move |mut c, args, results| {
+            // The window is empty whenever the host has control (`io`): what it holds goes first.
+            if drains {
+                io_drain_caller(&mut c, &*f.out);
+            }
+            handler(&f, &mut c, args, results)
+        })?;
+    }
+    Ok(())
+}
+
+/// `__fs_errno__()` — the out-of-band reason for the last failed call. Reads only.
+fn floor_fs_errno(
+    f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    results[0] = Val::I32(*f.errno.lock().unwrap());
+    Ok(())
+}
+
+/// `__args_count__()` — how many arguments followed the source file on the `vl run`
+/// command line. Cannot fail, so it does not write `errno`.
+fn floor_args_count(
+    _f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let n = PROGRAM_ARGS.lock().unwrap().len();
+    results[0] = Val::I32(i32::try_from(n).unwrap_or(i32::MAX));
+    Ok(())
+}
+
+/// `__fs_stat__(path)` — 0 = file, 1 = dir, negative = -errno. Follows symlinks
+/// (`metadata`, not `symlink_metadata`), so a link to a directory answers `dir`.
+/// Anything that is neither a directory nor a regular file — a fifo, a socket, a
+/// device — answers `file`, which is what `is_dir()` being false means and is the
+/// honest answer for a floor with a two-valued `FileKind` above it.
+fn floor_fs_stat(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let p = match os_path(&path) {
+        Ok(p) => p,
+        Err(code) => {
+            f.set_errno(code);
+            results[0] = Val::I32(-code);
+            return Ok(());
+        }
+    };
+    match std::fs::metadata(&p) {
+        Ok(m) => {
+            f.set_errno(0);
+            results[0] = Val::I32(if m.is_dir() { 1 } else { 0 });
+        }
+        Err(err) => {
+            let code = wasi_errno(&err);
+            f.set_errno(code);
+            results[0] = Val::I32(-code);
+        }
+    }
+    Ok(())
+}
+
+/// `__fs_meta__(path)` — the path's metadata, following links as `__fs_stat__` does: 40 bytes,
+/// little-endian: kind (i32, 0 file, 1 dir), permission bits (i32, `mode & 0o7777`), size,
+/// modified and changed times in nanoseconds since the Unix epoch, and the inode (each i64).
+/// EMPTY with `errno` set on failure. One `metadata` call, so the fields describe one moment.
+/// Off unix: the inode reads 0, the change time `modified`, and the mode is synthesized from the
+/// read-only bit.
+fn floor_fs_meta(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let out = match os_path(&path)
+        .and_then(|p| std::fs::metadata(&p).map_err(|err| wasi_errno_at(&err, &p)))
+    {
+        Ok(m) => {
+            f.set_errno(0);
+            meta_bytes(&m)
+        }
+        Err(code) => {
+            f.set_errno(code);
+            Vec::new()
+        }
+    };
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// Nanoseconds since the Unix epoch, saturating at the ends of i64.
+fn epoch_nanos(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    match t {
+        Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+            Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+        },
+        Err(_) => 0,
+    }
+}
+
+/// The 40-byte record `__fs_meta__` answers.
+fn meta_bytes(m: &std::fs::Metadata) -> Vec<u8> {
+    let kind: i32 = if m.is_dir() { 1 } else { 0 };
+    let size = i64::try_from(m.len()).unwrap_or(i64::MAX);
+    let modified = epoch_nanos(m.modified());
+    #[cfg(unix)]
+    let (mode, changed, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        let ch = m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec());
+        ((m.mode() & 0o7777) as i32, ch, m.ino() as i64)
+    };
+    // Off unix the mode is synthesized from the read-only bit, as Go and Node do.
+    #[cfg(not(unix))]
+    let (mode, changed, ino) = {
+        let rw: i32 = if m.permissions().readonly() { 0o444 } else { 0o666 };
+        (if m.is_dir() { rw | 0o111 } else { rw }, modified, 0i64)
+    };
+    let mut out = Vec::with_capacity(40);
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&mode.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&modified.to_le_bytes());
+    out.extend_from_slice(&changed.to_le_bytes());
+    out.extend_from_slice(&ino.to_le_bytes());
+    out
+}
+
+/// `__fs_size__(path)` — the file's size in bytes, negative = -errno. A size is never
+/// negative, so one i64 carries both answers unambiguously; the errno cell is written
+/// too, so a caller may read the reason the same way every other slot reports it.
+///
+/// A DIRECTORY IS `-EISDIR` rather than the dirent's own byte count, which is a block
+/// figure no caller can act on. Decided here rather than above, because the alternative
+/// is a second syscall and a TOCTOU window — the same reason `__fs_read__` does not
+/// pre-stat. A size past `i64::MAX` is `-EFBIG` rather than a silent clamp.
+fn floor_fs_size(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let p = match os_path(&path) {
+        Ok(p) => p,
+        Err(code) => {
+            f.set_errno(code);
+            results[0] = Val::I64(-i64::from(code));
+            return Ok(());
+        }
+    };
+    let code = match std::fs::metadata(&p) {
+        Ok(m) if m.is_dir() => wasi::EISDIR,
+        Ok(m) => match i64::try_from(m.len()) {
+            Ok(n) => {
+                f.set_errno(0);
+                results[0] = Val::I64(n);
+                return Ok(());
+            }
+            Err(_) => wasi::EFBIG,
+        },
+        Err(err) => wasi_errno(&err),
+    };
+    f.set_errno(code);
+    results[0] = Val::I64(-i64::from(code));
+    Ok(())
+}
+
+/// `__fs_write__(path, data)` — 0 = ok, negative = -errno. Whole-file, truncating,
+/// creating when absent: `std::fs::write`'s own semantics, which are `O_WRONLY |
+/// O_CREAT | O_TRUNC`. No parent directories are created — a missing parent is
+/// `ENOENT`, which is what the syscall says and not something to paper over here.
+fn floor_fs_write(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let data = read_u8_list(c, &args[1])?;
+    let p = match os_path(&path) {
+        Ok(p) => p,
+        Err(code) => {
+            f.set_errno(code);
+            results[0] = Val::I32(-code);
+            return Ok(());
+        }
+    };
+    match std::fs::write(&p, &data) {
+        Ok(()) => {
+            f.set_errno(0);
+            results[0] = Val::I32(0);
+        }
+        Err(err) => {
+            let code = wasi_errno(&err);
+            f.set_errno(code);
+            results[0] = Val::I32(-code);
+        }
+    }
+    Ok(())
+}
+
+/// `__fs_write_at__(path, offset, data, mode)` — `data` written by `fs_write_mode`'s
+/// `mode`: 0 = ok, negative = -errno. The `u8[]` source of `writeFileRange` and
+/// `appendFile`; `writeFile`'s stays on `__fs_write__`.
+fn floor_fs_write_at(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let Val::I64(off) = args[1] else {
+        bail!("fs intrinsic: __fs_write_at__ expected an i64 offset");
+    };
+    let data = read_u8_list(c, &args[2])?;
+    let Val::I32(mode) = args[3] else {
+        bail!("fs intrinsic: __fs_write_at__ expected an i32 mode");
+    };
+    let code = match os_path(&path) {
+        Err(bad) => bad,
+        Ok(p) => fs_write_mode(&p, off, &data, mode),
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_write_from__(path, offset, addr, len, mode)` — the same write, its bytes read
+/// IN PLACE from the module's exported linear memory at `[addr, addr + len)`, so a `Buf`
+/// reaches `write(2)` with no copy. A source outside the memory is `-EFAULT`, the
+/// mirror of `__fs_read_into__`'s destination. A zero-length source still opens the
+/// file, so a replace truncates and a missing file is created.
+fn floor_fs_write_from(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let Val::I64(off) = args[1] else {
+        bail!("fs intrinsic: __fs_write_from__ expected an i64 offset");
+    };
+    let Val::I32(addr) = args[2] else {
+        bail!("fs intrinsic: __fs_write_from__ expected an i32 address");
+    };
+    let Val::I32(len) = args[3] else {
+        bail!("fs intrinsic: __fs_write_from__ expected an i32 length");
+    };
+    let Val::I32(mode) = args[4] else {
+        bail!("fs intrinsic: __fs_write_from__ expected an i32 mode");
+    };
+    let code = if addr < 0 || len < 0 {
+        wasi::EINVAL
+    } else {
+        match os_path(&path) {
+            Err(bad) => bad,
+            Ok(p) if len == 0 => fs_write_mode(&p, off, &[], mode),
+            Ok(p) => {
+                // The emitter forces the memory to exist and to be exported
+                // whenever this slot is used, so a miss is a drift between
+                // the two halves, not something a program can spell.
+                let Some(Extern::Memory(mem)) = c.get_export("memory") else {
+                    bail!(
+                        "fs intrinsic: __fs_write_from__ needs the module's \
+                         exported `memory`, which this module does not have"
+                    );
+                };
+                let (a, n) = (addr as usize, len as usize);
+                match mem.data(&*c).get(a..).and_then(|t| t.get(..n)) {
+                    None => wasi::EFAULT,
+                    Some(src) => fs_write_mode(&p, off, src, mode),
+                }
+            }
+        }
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__proc_exit__(code)` — end the process NOW with `code`, answering nothing. The one
+/// import that never returns, so the guest sees no result and there is no errno to set.
+/// Both streams are flushed first: a `println!` line sink is line-buffered, and an exit
+/// that dropped the program's own last line would be a silent loss.
+fn floor_proc_exit(
+    _f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    args: &[Val],
+    _r: &mut [Val],
+) -> Result<()> {
+    let Val::I32(code) = args[0] else {
+        bail!("__proc_exit__: expected an i32 code");
+    };
+    use std::io::Write;
+    stdout_or_stop(std::io::stdout().flush());
+    finish_program_profile();
+    std::io::stderr().flush().ok();
+    std::process::exit(code);
+}
+
+/// A program's IO window (`io`): its memory and its `__vl_io_window__` global, read from the
+/// instance being served at each drain.
+type IoWin = (GuestMem, Global);
+
+thread_local! {
+    /// The window of the instance whose start function is running on this thread, taken at its
+    /// first host call: after a trap in the start function there is no `Instance` to read it from.
+    static START_WIN: std::cell::RefCell<Option<IoWin>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A program's linear memory, unshared or shared (`--shared-memory`), read and written in place.
+#[derive(Clone)]
+enum GuestMem {
+    Plain(Memory),
+    Shared(SharedMemory),
+}
+
+impl GuestMem {
+    fn of(e: Option<Extern>) -> Option<GuestMem> {
+        match e {
+            Some(Extern::Memory(m)) => Some(GuestMem::Plain(m)),
+            Some(Extern::SharedMemory(m)) => Some(GuestMem::Shared(m)),
+            _ => None,
+        }
+    }
+
+    /// `[a, a + n)`, or `None` when it is out of range.
+    fn read(&self, cx: impl AsContext, a: usize, n: usize) -> Option<Vec<u8>> {
+        match self {
+            GuestMem::Plain(m) => m.data(&cx).get(a..a + n).map(<[u8]>::to_vec),
+            // SAFETY: a shared memory's bytes may change under another thread; each is read once.
+            GuestMem::Shared(m) => m
+                .data()
+                .get(a..a + n)
+                .map(|cells| cells.iter().map(|c| unsafe { *c.get() }).collect()),
+        }
+    }
+
+    /// `b` at `a`; false when it does not fit.
+    fn write(&self, mut cx: impl AsContextMut, a: usize, b: &[u8]) -> bool {
+        match self {
+            GuestMem::Plain(m) => match m.data_mut(&mut cx).get_mut(a..a + b.len()) {
+                Some(dst) => {
+                    dst.copy_from_slice(b);
+                    true
+                }
+                None => false,
+            },
+            GuestMem::Shared(m) => match m.data().get(a..a + b.len()) {
+                Some(cells) => {
+                    // SAFETY: as `read`: each byte is written once, through its own cell.
+                    for (c, v) in cells.iter().zip(b) {
+                        unsafe { *c.get() = *v };
+                    }
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+}
+
+/// A new start function on this thread: nothing taken yet, and no carried stdout bytes.
+fn io_start_reset() {
+    START_WIN.with(|w| *w.borrow_mut() = None);
+}
+
+/// The window a module's `memory` and `__vl_io_window__` exports make, when it has both.
+fn io_win(memory: Option<Extern>, window: Option<Extern>) -> Option<IoWin> {
+    match (GuestMem::of(memory), window) {
+        (Some(m), Some(Extern::Global(g))) => Some((m, g)),
+        _ => None,
+    }
+}
+
+/// The window of the instance a host call came from, also kept as the running start's.
+fn io_win_of_caller(c: &mut Caller<'_, ()>) -> Option<IoWin> {
+    let w = io_win(c.get_export("memory"), c.get_export("__vl_io_window__"))?;
+    START_WIN.with(|s| *s.borrow_mut() = Some(w.clone()));
+    Some(w)
+}
+
+/// The window of `inst`.
+fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
+    io_win(
+        inst.get_export(&mut *store, "memory"),
+        inst.get_export(&mut *store, "__vl_io_window__"),
+    )
+}
+
+/// What the window of the calling instance holds, sent to `out`.
+fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&[u8])) {
+    if let Some(w) = io_win_of_caller(c) {
+        io_drain(c, &w, out);
+    }
+}
+
+/// What window `w` holds (header: fill, then stream; bytes from offset 8), its fill cleared: the
+/// stream and the bytes. A global still 0, or an empty fill, holds nothing.
+fn io_take(mut cx: impl AsContextMut, w: &IoWin) -> Option<(i32, Vec<u8>)> {
+    let (m, g) = w;
+    let Val::I32(base) = g.get(&mut cx) else { return None };
+    if base <= 0 {
+        return None;
+    }
+    let b = base as usize;
+    let head = m.read(&cx, b, 8)?;
+    let n = i32::from_le_bytes(head[0..4].try_into().unwrap());
+    let stream = i32::from_le_bytes(head[4..8].try_into().unwrap());
+    if n <= 0 {
+        return None;
+    }
+    let bytes = m.read(&cx, b + 8, n as usize)?;
+    m.write(&mut cx, b, &0i32.to_le_bytes());
+    Some((stream, bytes))
+}
+
+/// Sends what window `w` holds and clears its fill.
+fn io_drain(cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&[u8])) {
+    if let Some((stream, bytes)) = io_take(cx, w) {
+        let _ = io_send(stream, &bytes, out);
+    }
+}
+
+/// `bytes` on standard stream `stream`: stdout through the program's sink, stderr after stdout
+/// is flushed so the two keep call order; `None` for any other stream. A failure on stdout ends
+/// the program (STD3.6) inside the sink.
+fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&[u8])) -> Option<std::io::Result<()>> {
+    use std::io::Write;
+    match stream {
+        1 => {
+            out(bytes);
+            // Out now, partial line included: the host is about to act, and its own buffer must
+            // not hold what the program wrote before.
+            stdout_or_stop(std::io::stdout().flush());
+            Some(Ok(()))
+        }
+        2 => {
+            stdout_or_stop(std::io::stdout().flush());
+            Some(std::io::stderr().write_all(bytes))
+        }
+        _ => None,
+    }
+}
+
+thread_local! {
+    static QUIET_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with a failed stdout send dropped: the send before a trap's report (STD3.6).
+fn io_quiet<R>(f: impl FnOnce() -> R) -> R {
+    QUIET_OUT.with(|q| q.set(true));
+    let r = f();
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    QUIET_OUT.with(|q| q.set(false));
+    r
+}
+
+
+/// The linear-memory range `[addr, addr + len)` as bytes; an empty slice when it is out of range.
+fn io_range(c: &mut Caller<'_, ()>, addr: i32, len: i32) -> Vec<u8> {
+    let Some(m) = GuestMem::of(c.get_export("memory")) else { return Vec::new() };
+    m.read(&*c, addr.max(0) as usize, len.max(0) as usize).unwrap_or_default()
+}
+
+/// `__io_write__(fd, addr, len)` — the bytes at `[addr, addr + len)` on fd 1 (through the sink
+/// `print` writes: stdout, or a capture under `vl test` and `--batch`) or fd 2 (after stdout is
+/// flushed, so the streams keep call order); 0, or -errno. Any other fd writes nothing: -EBADF.
+fn floor_io_write(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let (Val::I32(fd), Val::I32(addr), Val::I32(len)) = (&args[0], &args[1], &args[2]) else {
+        bail!("__io_write__: expected (i32, i32, i32)");
+    };
+    let bytes = io_range(c, *addr, *len);
+    let code = match io_send(*fd, &bytes, &*f.out) {
+        None => wasi::EBADF,
+        Some(Ok(())) => 0,
+        Some(Err(e)) => wasi_errno(&e),
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__io_read__(fd, addr, cap)` — up to `cap` bytes of stdin into `[addr, addr + cap)`: the count,
+/// 0 at the end of input. Reads share the process's one buffered stdin. A read error ends the
+/// program (STD3.7, D5.1) as `stdin_or_stop` does; any fd but 0, or stdin outside `vl run`, is 0.
+fn floor_io_read(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::BufRead;
+    let (Val::I32(fd), Val::I32(addr), Val::I32(cap)) = (&args[0], &args[1], &args[2]) else {
+        bail!("__io_read__: expected (i32, i32, i32)");
+    };
+    let mut got: Vec<u8> = Vec::new();
+    let code = if *fd != 0 {
+        wasi::EBADF
+    } else if !PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed) {
+        0
+    } else {
+        let mut input = std::io::stdin().lock();
+        match input.fill_buf() {
+            Ok(buf) => {
+                let n = buf.len().min((*cap).max(0) as usize);
+                got.extend_from_slice(&buf[..n]);
+                input.consume(n);
+            }
+            Err(e) => stdin_or_stop(Err(e)),
+        }
+        0
+    };
+    if !got.is_empty() {
+        if let Some(m) = GuestMem::of(c.get_export("memory")) {
+            m.write(&mut *c, (*addr).max(0) as usize, &got);
+        }
+    }
+    f.set_errno(code);
+    results[0] = Val::I32(got.len() as i32);
+    Ok(())
+}
+
+/// `__io_terminal__(fd)` — 1 when standard stream `fd` is a terminal under `vl run`, else 0; a
+/// capture (`vl test`, `--batch`) is never one.
+fn floor_io_terminal(
+    _f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::IsTerminal;
+    let _ = io_win_of_caller(c);
+    let Val::I32(fd) = args[0] else { bail!("__io_terminal__: expected (i32)") };
+    let run = PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed);
+    let t = run
+        && match fd {
+            0 => std::io::stdin().is_terminal(),
+            1 => std::io::stdout().is_terminal(),
+            2 => std::io::stderr().is_terminal(),
+            _ => false,
+        };
+    results[0] = Val::I32(t as i32);
+    Ok(())
+}
+
+/// An `i32` argument of a `__wasm_*__` row.
+fn wasm_i32(v: &Val) -> Result<i32> {
+    match v {
+        Val::I32(n) => Ok(*n),
+        _ => bail!("std:wasm: expected an i32 argument"),
+    }
+}
+
+/// A `__wasm_*__` row's `i32` answer.
+fn wasm_answer(out: wasm_embed::Out) -> Val {
+    match out {
+        wasm_embed::Out::I32(n) => Val::I32(n),
+        wasm_embed::Out::I64(_) | wasm_embed::Out::Bytes(_) => Val::I32(-1),
+    }
+}
+
+/// `__wasm_compile__(bytes)` — a module handle, or -1 with the cell set.
+fn floor_wasm_compile(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let bytes = read_u8_list(c, &args[0])?;
+    results[0] = wasm_answer(f.wasm.row(wasm_embed::Req::Compile(bytes))?);
+    Ok(())
+}
+
+/// `__wasm_instantiate__(module, kind)` — an instance handle, or -1 with the cell set.
+fn floor_wasm_instantiate(f: &Floor, _c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Instantiate { module: wasm_i32(&args[0])?, kind: wasm_i32(&args[1])? };
+    results[0] = wasm_answer(f.wasm.row(req)?);
+    Ok(())
+}
+
+/// `__wasm_call__(instance, name, args, want)` — the export's answer (0 for none), or -1 with
+/// the cell set.
+fn floor_wasm_call(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Call {
+        inst: wasm_i32(&args[0])?,
+        name: read_u8_list(c, &args[1])?,
+        args: read_u8_list(c, &args[2])?,
+        want: wasm_i32(&args[3])?,
+    };
+    results[0] = wasm_answer(f.wasm.row(req)?);
+    Ok(())
+}
+
+/// `__wasm_push__(instance, name, text)` — 0, or -1 with the cell set.
+fn floor_wasm_push(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Push {
+        inst: wasm_i32(&args[0])?,
+        name: read_u8_list(c, &args[1])?,
+        text: read_u8_list(c, &args[2])?,
+    };
+    results[0] = wasm_answer(f.wasm.row(req)?);
+    Ok(())
+}
+
+/// `__wasm_read__(instance, len, at, args)` — the bytes, or EMPTY with the cell set.
+fn floor_wasm_read(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Read {
+        inst: wasm_i32(&args[0])?,
+        len: read_u8_list(c, &args[1])?,
+        at: read_u8_list(c, &args[2])?,
+        args: read_u8_list(c, &args[3])?,
+    };
+    let bytes = match f.wasm.row(req)? {
+        wasm_embed::Out::Bytes(b) => b,
+        _ => Vec::new(),
+    };
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__wasm_global__(instance, name)` — the exported global's value, or 0 with the cell set.
+fn floor_wasm_global(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Global { inst: wasm_i32(&args[0])?, name: read_u8_list(c, &args[1])? };
+    results[0] = match f.wasm.row(req)? {
+        wasm_embed::Out::I64(v) => Val::I64(v),
+        _ => Val::I64(0),
+    };
+    Ok(())
+}
+
+/// `__wasm_recorded__(instance)` — a "recorder" guest's set as little-endian `i32`s, ascending,
+/// or EMPTY with the cell set.
+fn floor_wasm_recorded(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let bytes = match f.wasm.row(wasm_embed::Req::Recorded(wasm_i32(&args[0])?))? {
+        wasm_embed::Out::Bytes(b) => b,
+        _ => Vec::new(),
+    };
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__wasm_stdout__(instance)` — a "program" guest's kept standard output, or EMPTY with the
+/// cell set.
+fn floor_wasm_stdout(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let bytes = match f.wasm.row(wasm_embed::Req::Stdout(wasm_i32(&args[0])?))? {
+        wasm_embed::Out::Bytes(b) => b,
+        _ => Vec::new(),
+    };
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__wasm_drop__(instance)` — 0, or -1 with the cell set.
+fn floor_wasm_drop(f: &Floor, _c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    results[0] = wasm_answer(f.wasm.row(wasm_embed::Req::Drop(wasm_i32(&args[0])?))?);
+    Ok(())
+}
+
+/// `__wasm_error__()` — the last `__wasm_*__` row's outcome: EMPTY, or a kind byte and the
+/// message. Read here, with no request to the embed thread.
+fn floor_wasm_error(f: &Floor, c: &mut Caller<'_, ()>, _a: &[Val], results: &mut [Val]) -> Result<()> {
+    results[0] = f.u8_list(c, &f.wasm.cell())?;
+    Ok(())
+}
+
+/// `__fs_read__(path)` — the whole file, or EMPTY with `errno` set.
+///
+/// READING A DIRECTORY IS `-EISDIR`, and it arrives here as the OS's own answer
+/// rather than as a pre-flight check: `std:fs` deliberately does not stat before
+/// reading (a syscall per read, plus a TOCTOU window where the thing stat'd is not
+/// the thing opened), so the host must let `read` fail and report why. On Linux the
+/// open succeeds and the `read` returns EISDIR; `wasi_errno` maps
+/// `ErrorKind::IsADirectory` to 31 on every platform that names it.
+fn floor_fs_read(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let out = match os_path(&path)
+        .and_then(|p| std::fs::read(&p).map_err(|err| wasi_errno_at(&err, &p)))
+    {
+        Ok(bytes) => {
+            f.set_errno(0);
+            bytes
+        }
+        Err(code) => {
+            f.set_errno(code);
+            Vec::new()
+        }
+    };
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// `__fs_read_range__(path, offset, length)` — at most `length` bytes starting at byte
+/// `offset`, or EMPTY with `errno` set. Fewer than `length` near the end of the file and
+/// EMPTY at or past it, neither of which is an error: a scan walks a file by advancing
+/// the offset until the answer is empty with `errno == 0`. A negative offset or length is
+/// `EINVAL`, matching the check `std:fs` makes before the call.
+///
+/// `take(length).read_to_end` rather than a `length`-sized zeroed buffer, because the
+/// length is the caller's WINDOW and not the file's: eagerly allocating it would cost a
+/// gigabyte to read ten bytes from a short file. Reading a directory is `-EISDIR` from
+/// the OS's own failed read, exactly as `__fs_read__` above.
+fn floor_fs_read_range(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = read_u8_list(c, &args[0])?;
+    let Val::I64(off) = args[1] else {
+        bail!("fs intrinsic: __fs_read_range__ expected an i64 offset");
+    };
+    let Val::I32(len) = args[2] else {
+        bail!("fs intrinsic: __fs_read_range__ expected an i32 length");
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut code = 0i32;
+    if off < 0 || len < 0 {
+        code = wasi::EINVAL;
+    } else {
+        match os_path(&path) {
+            Err(bad) => code = bad,
+            Ok(p) => match std::fs::File::open(&p) {
+                Err(err) => code = wasi_errno_at(&err, &p),
+                Ok(mut fh) => match fh.seek(SeekFrom::Start(off as u64)) {
+                    Err(err) => code = wasi_errno(&err),
+                    Ok(_) => {
+                        if let Err(err) = fh.take(u64::from(len as u32)).read_to_end(&mut out) {
+                            code = wasi_errno(&err);
+                        }
+                    }
+                },
+            },
+        }
+    }
+    if code != 0 {
+        out.clear();
+    }
+    f.set_errno(code);
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// `__fs_read_into__(path, offset, addr, cap)` — at most `cap` bytes from byte `offset`
+/// of the file, written STRAIGHT INTO the module's exported linear memory at byte
+/// `addr`. Answers the number of bytes written, or negative `-errno`; `errno` is set on
+/// every path so a caller may read the reason the same way every other slot reports it.
+///
+/// The whole point is that no GC array is allocated and no byte is copied twice: the
+/// `read(2)` lands in the guest's own pages. The read LOOPS until the window is full or
+/// the file ends, so a short answer means end of file rather than a short syscall — that
+/// is what makes the count a stop condition a scan can use. Offset at or past the end is
+/// 0 bytes and not an error, exactly as `__fs_read_range__` answers empty, and a window
+/// of 0 bytes still opens the file so the two agree about a missing one.
+///
+/// A destination outside the memory is `-EFAULT`: it cannot arise from a `Buf` that
+/// `std:buffer`'s allocator handed out, since that grows the memory to cover it, so this
+/// is the floor refusing a hand-built address rather than a case a caller reaches.
+fn floor_fs_read_into(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = read_u8_list(c, &args[0])?;
+    let Val::I64(off) = args[1] else {
+        bail!("fs intrinsic: __fs_read_into__ expected an i64 offset");
+    };
+    let Val::I32(addr) = args[2] else {
+        bail!("fs intrinsic: __fs_read_into__ expected an i32 address");
+    };
+    let Val::I32(cap) = args[3] else {
+        bail!("fs intrinsic: __fs_read_into__ expected an i32 capacity");
+    };
+    let mut code = 0i32;
+    let mut wrote = 0i32;
+    if off < 0 || addr < 0 || cap < 0 {
+        code = wasi::EINVAL;
+    } else {
+        // OPENED EVEN FOR A ZERO-BYTE WINDOW, so a missing file is `ENOENT`
+        // here exactly as it is for `__fs_read_range__` with length 0. A
+        // buffer with no room left is not a reason to stop answering the
+        // question the caller asked about the FILE.
+        match os_path(&path) {
+            Err(bad) => code = bad,
+            Ok(p) => match std::fs::File::open(&p) {
+                Err(err) => code = wasi_errno_at(&err, &p),
+                Ok(mut fh) => match fh.seek(SeekFrom::Start(off as u64)) {
+                    Err(err) => code = wasi_errno(&err),
+                    Ok(_) if cap == 0 => {}
+                    Ok(_) => {
+                        // The emitter forces the memory to exist and to be
+                        // exported whenever this slot is used, so a miss is a
+                        // drift between the two halves, not something a
+                        // program can spell.
+                        let Some(Extern::Memory(mem)) = c.get_export("memory") else {
+                            bail!(
+                                "fs intrinsic: __fs_read_into__ needs the \
+                                 module's exported `memory`, which this \
+                                 module does not have"
+                            );
+                        };
+                        let a = addr as usize;
+                        let n = cap as usize;
+                        let data = mem.data_mut(&mut *c);
+                        match data.get_mut(a..).and_then(|tail| tail.get_mut(..n)) {
+                            None => code = wasi::EFAULT,
+                            Some(dst) => {
+                                let mut filled = 0usize;
+                                while filled < n {
+                                    match fh.read(&mut dst[filled..]) {
+                                        Ok(0) => break,
+                                        Ok(k) => filled += k,
+                                        Err(err)
+                                            if err.kind() == std::io::ErrorKind::Interrupted => {}
+                                        Err(err) => {
+                                            code = wasi_errno(&err);
+                                            break;
+                                        }
+                                    }
+                                }
+                                wrote = filled as i32;
+                            }
+                        }
+                    }
+                },
+            },
+        }
+    }
+    if code != 0 {
+        wrote = -code;
+    }
+    f.set_errno(code);
+    results[0] = Val::I32(wrote);
+    Ok(())
+}
+
+/// `__fs_list__(path)` — the directory's entry NAMES, separated by 0x00 (NUL), or EMPTY
+/// with `errno` set.
+///
+/// `.` and `..` are filtered HERE, per the contract, so `std:fs` need not know
+/// whether a given platform's `read_dir` yields them (Unix's does not; the filter
+/// costs two comparisons and makes the answer platform-independent). A newline is a
+/// legal byte in a POSIX filename, so a name containing one is genuinely ambiguous
+/// in this encoding — that is the documented cost of a flat separated block, and
+/// `std:fs` treats 0x00 as a separator either way. NUL is the one byte a POSIX
+/// filename cannot contain, so a name holding a newline still lists as ONE entry.
+fn floor_fs_list(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let mut block: Vec<u8> = Vec::new();
+    let mut code = 0i32;
+    match os_path(&path) {
+        Err(bad) => code = bad,
+        Ok(p) => match std::fs::read_dir(&p) {
+            Err(err) => code = wasi_errno(&err),
+            Ok(entries) => {
+                for ent in entries {
+                    match ent {
+                        Err(err) => {
+                            code = wasi_errno(&err);
+                            break;
+                        }
+                        Ok(ent) => {
+                            let name = ent.file_name();
+                            if name == "." || name == ".." {
+                                continue;
+                            }
+                            match os_str_bytes(&name) {
+                                None => {
+                                    code = wasi::EILSEQ;
+                                    break;
+                                }
+                                Some(b) => {
+                                    if !block.is_empty() {
+                                        block.push(0x00);
+                                    }
+                                    block.extend_from_slice(&b);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    if code != 0 {
+        block.clear();
+    }
+    f.set_errno(code);
+    results[0] = f.u8_list(c, &block)?;
+    Ok(())
+}
+
+/// `__args_get__(i)` — argument `i` as bytes, or EMPTY with `errno = EINVAL` for an
+/// index outside `0 .. __args_count__()`.
+fn floor_args_get(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let Val::I32(i) = args[0] else {
+        bail!("__args_get__: expected an i32 index");
+    };
+    let picked = {
+        let all = PROGRAM_ARGS.lock().unwrap();
+        if i < 0 {
+            None
+        } else {
+            all.get(i as usize).cloned()
+        }
+    };
+    let out = match picked {
+        Some(b) => {
+            f.set_errno(0);
+            b
+        }
+        None => {
+            f.set_errno(wasi::EINVAL);
+            Vec::new()
+        }
+    };
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// `__proc_spawn__(cwd, argv, env, stdin)` — run a program to completion and answer its exit code,
+/// or a negative `-errno` when it could not be started (the exit code itself is an answer, never
+/// a failure; there is no shell). `cwd` is empty for this program's own; `env` is NUL-separated `NAME=VALUE` entries to set and
+/// bare `NAME` entries to remove, applied in order to a copy of the environment (empty block:
+/// none); `stdin` is the child's whole input (empty: an immediate end of file). The child's CPU
+/// time is left for `__proc_cpu__`.
+fn floor_proc_spawn(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let dir = read_u8_list(c, &args[0])?;
+    let block = read_u8_list(c, &args[1])?;
+    let envb = read_u8_list(c, &args[2])?;
+    let input = read_u8_list(c, &args[3])?;
+    *f.proc_io.lock().unwrap() = (Vec::new(), Vec::new());
+    *f.proc_cpu.lock().unwrap() = -1;
+    let mut code = 0i32;
+    let mut rc = 0i32;
+    let mut parts = split_argv(&block);
+    if parts.is_empty() || parts[0].is_empty() {
+        code = wasi::EINVAL;
+    } else {
+        let prog = parts.remove(0);
+        match os_string(&prog) {
+            Err(bad) => code = bad,
+            Ok(p) => {
+                let mut cmd = std::process::Command::new(&p);
+                if !dir.is_empty() {
+                    match os_path(&dir) {
+                        Ok(d) => {
+                            cmd.current_dir(d);
+                        }
+                        Err(bad) => code = bad,
+                    }
+                }
+                for a in &parts {
+                    match os_string(a) {
+                        Err(bad) => code = bad,
+                        Ok(s) => {
+                            cmd.arg(s);
+                        }
+                    }
+                }
+                if !envb.is_empty() {
+                    for entry in split_argv(&envb) {
+                        let (name, value) = match entry.iter().position(|b| *b == b'=') {
+                            Some(i) => (&entry[..i], Some(&entry[i + 1..])),
+                            None => (&entry[..], None),
+                        };
+                        match (os_string(name), value.map(os_string)) {
+                            (Ok(n), None) => {
+                                cmd.env_remove(n);
+                            }
+                            (Ok(n), Some(Ok(v))) => {
+                                cmd.env(n, v);
+                            }
+                            (Err(bad), _) | (_, Some(Err(bad))) => code = bad,
+                        }
+                    }
+                }
+                if code == 0 {
+                    match spawn_measured(&mut cmd, &input) {
+                        Err(err) => code = wasi_errno(&err),
+                        Ok((status, out, err, cpu)) => {
+                            rc = child_code(status);
+                            *f.proc_io.lock().unwrap() = (out, err);
+                            *f.proc_cpu.lock().unwrap() = cpu;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    f.set_errno(code);
+    results[0] = Val::I32(if code != 0 { -code } else { rc });
+    Ok(())
+}
+
+/// `__proc_cpu__()` — the last `__proc_spawn__` child's user plus system CPU time in
+/// microseconds, or -1 when it did not run or the host cannot measure it.
+fn floor_proc_cpu(
+    f: &Floor,
+    _c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    results[0] = Val::I64(*f.proc_cpu.lock().unwrap());
+    Ok(())
+}
+
+/// Run `cmd` with `input` on its stdin, capture both streams, and wait for it: its status,
+/// stdout, stderr and CPU microseconds (-1 off unix). Unix waits with `wait4` so the child's own
+/// resource usage is read, not the whole host's.
+fn spawn_measured(
+    cmd: &mut std::process::Command,
+    input: &[u8],
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>, i64)> {
+    use std::io::{Read, Write};
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut sin = child.stdin.take();
+    let mut sout = child.stdout.take().expect("piped");
+    let mut serr = child.stderr.take().expect("piped");
+    let feed = input.to_vec();
+    let w = std::thread::spawn(move || {
+        if let Some(s) = sin.as_mut() {
+            // A child that exits without reading closes the pipe; that is its answer, not ours.
+            let _ = s.write_all(&feed);
+        }
+    });
+    let o = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = sout.read_to_end(&mut v);
+        v
+    });
+    let e = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = serr.read_to_end(&mut v);
+        v
+    });
+    let _ = w.join();
+    let out = o.join().unwrap_or_default();
+    let err = e.join().unwrap_or_default();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let pid = child.id() as libc::pid_t;
+        let mut st: libc::c_int = 0;
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        loop {
+            let r = unsafe { libc::wait4(pid, &mut st, 0, &mut ru) };
+            if r == pid {
+                break;
+            }
+            let en = std::io::Error::last_os_error();
+            if en.kind() != std::io::ErrorKind::Interrupted {
+                return Err(en);
+            }
+        }
+        let us = |t: libc::timeval| i64::from(t.tv_sec) * 1_000_000 + i64::from(t.tv_usec);
+        let cpu = us(ru.ru_utime) + us(ru.ru_stime);
+        Ok((std::process::ExitStatus::from_raw(st), out, err, cpu))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = child.wait()?;
+        Ok((status, out, err, -1))
+    }
+}
+
+/// `__fs_mkdirs__(path)` — make `path` a directory, creating any missing parents: 0, or
+/// -errno. One that already exists is 0; a non-directory at `path` is `-EEXIST`, and one
+/// on the way to it `-ENOTDIR`.
+fn floor_fs_mkdirs(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::create_dir_all(&p) {
+            Ok(()) => 0,
+            Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_rmtree__(path)` — remove the directory `path` and everything under it: 0, or
+/// -errno. The root is read with `lstat`, so a file or a link there is `-ENOTDIR` and nothing
+/// is removed; `remove_dir_all` removes the links inside as links and never follows one.
+/// A root, the home directory or a directory holding the cwd is `-EINVAL`, whatever std checked.
+fn floor_fs_rmtree(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    // `home_dir` falls back to the passwd entry when `$HOME` is unset, as node's `os.homedir`.
+    let home = std::env::home_dir();
+    let cwd = std::env::current_dir().ok();
+    let code = match rmtree_root(&path, home.as_deref(), cwd.as_deref()) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_dir_all(&p) {
+            Ok(()) => 0,
+            Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_unlink__(path)` — remove the file or link `path`, never following a link: 0, or -errno.
+/// A directory is left in place and answers `-EISDIR` on every platform; the kind is read only
+/// after the unlink fails, where macOS answers `EPERM` and Windows "access denied".
+fn floor_fs_unlink(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_file(&p) {
+            Ok(()) => 0,
+            Err(err) => match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => wasi::EISDIR,
+                _ => wasi_errno(&err),
+            },
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// The directory `__fs_rmtree__` may remove for `path`, or the errno it answers instead:
+/// `ENOTDIR` for a file or link; `EINVAL` for a filesystem root, `home`, or a strict ancestor of
+/// `cwd`, each compared once `.`, `..` and links are resolved. Removes nothing.
+fn rmtree_root(
+    path: &[u8],
+    home: Option<&std::path::Path>,
+    cwd: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, i32> {
+    let mut end = path.len();
+    // A trailing `/` makes `lstat` follow a link at the root.
+    while end > 1 && path[end - 1] == b'/' {
+        end -= 1;
+    }
+    let p = os_path(&path[..end])?;
+    match std::fs::symlink_metadata(&p) {
+        Err(err) => Err(wasi_errno(&err)),
+        Ok(m) if !m.file_type().is_dir() => Err(wasi::ENOTDIR),
+        Ok(_) if is_fs_root(&p) => Err(wasi::EINVAL),
+        Ok(_) => match std::fs::canonicalize(&p) {
+            Err(err) => Err(wasi_errno(&err)),
+            Ok(real) if rmtree_refuses(&real, home, cwd) => Err(wasi::EINVAL),
+            Ok(_) => Ok(p),
+        },
+    }
+}
+
+/// Whether `p` is a filesystem root as spelled.
+fn is_fs_root(p: &std::path::Path) -> bool {
+    p.has_root() && p.parent().is_none()
+}
+
+/// Whether the resolved directory `real` is one `__fs_rmtree__` never removes: a root, `home`,
+/// or a strict ancestor of `cwd` (the cwd itself may go).
+fn rmtree_refuses(
+    real: &std::path::Path,
+    home: Option<&std::path::Path>,
+    cwd: Option<&std::path::Path>,
+) -> bool {
+    let resolved = |q: &std::path::Path| std::fs::canonicalize(q).ok();
+    is_fs_root(real)
+        || home.and_then(resolved).is_some_and(|h| h == real)
+        || cwd.and_then(resolved).is_some_and(|w| w != real && w.starts_with(real))
+}
+
+/// `rmtree_root`'s refusals, one row per spelling a caller can pass (extra slashes, `.`, `..`, a
+/// link), with `home` and the cwd standing in as directories under a fresh temp dir.
+#[cfg(test)]
+mod rmtree_root_tests {
+    use super::{rmtree_root, wasi};
+    use std::path::Path;
+
+    /// A fresh directory under the system temp dir holding `home/`, `sub/deep/` and `sub/de/`.
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vl-rmtree-{tag}-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::create_dir(d.join("home")).unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        std::fs::create_dir(d.join("sub/deep")).unwrap();
+        std::fs::create_dir(d.join("sub/de")).unwrap();
+        d
+    }
+
+    /// Unlinks what `scratch` and a test made, one entry at a time: no recursive remove.
+    fn unscratch(d: &Path) {
+        for f in ["toroot", "tohome", "f"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        for sub in ["home", "sub/deep", "sub/de", "sub", ""] {
+            std::fs::remove_dir(d.join(sub)).unwrap();
+        }
+    }
+
+    /// The check for `path` with `<d>/home` as the home directory and `<d>/sub/deep` as the cwd.
+    fn check(d: &Path, path: &str) -> Result<String, i32> {
+        let (home, cwd) = (d.join("home"), d.join("sub/deep"));
+        rmtree_root(path.as_bytes(), Some(&home), Some(&cwd)).map(|p| p.display().to_string())
+    }
+
+    // Only the check runs here: nothing in this module removes a directory that is not empty.
+    #[test]
+    fn every_spelling_of_the_root_is_einval() {
+        let d = scratch("root");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", d.join("toroot")).unwrap();
+        let depth = std::env::current_dir().unwrap().components().count();
+        let up = vec![".."; depth + 1].join("/");
+        let mut rows = vec![
+            "/".to_string(),
+            "//".to_string(),
+            "///".to_string(),
+            "/.".to_string(),
+            "/./".to_string(),
+            "/..".to_string(),
+            "/../..".to_string(),
+            format!("{}/../../../../../../../../../..", d.display()),
+            up,
+        ];
+        if cfg!(unix) {
+            rows.push(format!("{}/toroot/.", d.display()));
+            rows.push(format!("{}/toroot/./", d.display()));
+        }
+        let got: Vec<_> = rows.iter().filter(|r| check(&d, r) != Err(wasi::EINVAL)).collect();
+        unscratch(&d);
+        assert!(got.is_empty(), "not refused as a root: {got:?}");
+    }
+
+    #[test]
+    fn the_home_dir_and_a_strict_ancestor_of_the_cwd_are_einval() {
+        let d = scratch("home");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.join("home"), d.join("tohome")).unwrap();
+        let ds = d.display().to_string();
+        let mut rows = vec![
+            format!("{ds}/home"),
+            format!("{ds}/home/"),
+            format!("{ds}/sub/../home"),
+            format!("{ds}/sub"),
+            format!("{ds}/sub/deep/.."),
+            ds.clone(),
+        ];
+        if cfg!(unix) {
+            rows.push(format!("{ds}/tohome/."));
+        }
+        let got: Vec<_> = rows.iter().filter(|r| check(&d, r) != Err(wasi::EINVAL)).collect();
+        let deep = format!("{ds}/sub/deep");
+        let cwd_itself = check(&d, &deep);
+        unscratch(&d);
+        assert!(got.is_empty(), "not refused: {got:?}");
+        assert_eq!(cwd_itself, Ok(deep), "the cwd itself may be removed");
+    }
+
+    #[test]
+    fn a_directory_passes_and_a_link_or_file_is_enotdir() {
+        let d = scratch("dir");
+        std::fs::write(d.join("f"), "f").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/", d.join("toroot")).unwrap();
+        let ds = d.display().to_string();
+        let deep = format!("{ds}/sub/deep");
+        let rows = [
+            (check(&d, &deep), Ok(deep.clone())),
+            (check(&d, &format!("{deep}//")), Ok(deep.clone())),
+            (check(&d, &format!("{ds}/sub/de")), Ok(format!("{ds}/sub/de"))),
+            (check(&d, &format!("{ds}/f")), Err(wasi::ENOTDIR)),
+            (check(&d, &format!("{ds}/missing")), Err(wasi::ENOENT)),
+            (rmtree_root(ds.as_bytes(), None, None).map(|p| p.display().to_string()), Ok(ds.clone())),
+        ];
+        let toroot = if cfg!(unix) {
+            vec![check(&d, &format!("{ds}/toroot")), check(&d, &format!("{ds}/toroot/"))]
+        } else {
+            vec![]
+        };
+        unscratch(&d);
+        for (i, (got, want)) in rows.iter().enumerate() {
+            assert_eq!(got, want, "row {i}");
+        }
+        for got in toroot {
+            assert_eq!(got, Err(wasi::ENOTDIR));
+        }
+    }
+}
+
+/// `__proc_out__()` — the last `__proc_spawn__`'s captured stdout, EMPTY before the first run
+/// and after a failed one. Cannot fail, so like `__args_count__` it leaves `errno` alone:
+/// the reason the spawn failed stays readable after the caller has asked for the output.
+fn floor_proc_out(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let bytes = f.proc_io.lock().unwrap().0.clone();
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__proc_err__()` — the last `__proc_spawn__`'s captured stderr, as `__proc_out__`.
+fn floor_proc_err(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    _a: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let bytes = f.proc_io.lock().unwrap().1.clone();
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__env_get__(name)` — the variable's value as bytes, or EMPTY with `errno` set:
+/// `ENOENT` when it is not set, `EINVAL` for a name no environment can hold (empty, or
+/// carrying `=` or NUL), `EILSEQ` for a value this platform cannot hand over as bytes.
+/// A variable set to the EMPTY string answers empty with `errno` 0, which is the split.
+fn floor_env_get(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let name = read_u8_list(c, &args[0])?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut code = 0i32;
+    if name.is_empty() || name.contains(&0) || name.contains(&b'=') {
+        code = wasi::EINVAL;
+    } else {
+        match os_string(&name) {
+            Err(bad) => code = bad,
+            Ok(n) => match std::env::var_os(&n) {
+                None => code = wasi::ENOENT,
+                Some(v) => match os_str_bytes(&v) {
+                    None => code = wasi::EILSEQ,
+                    Some(b) => out = b,
+                },
+            },
+        }
+    }
+    if code != 0 {
+        out.clear();
+    }
+    f.set_errno(code);
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// The extern functions every `vl` host provides, in the order a refusal lists them.
+pub(crate) const EXTERN_FNS: &[&str] = &["nowMillis", "entropyU64", "monotonicNanos"];
+
+/// Nanoseconds since this process first asked, the value `monotonicNanos()` answers. The
+/// anchor is the first call, so the first reading is near 0 and later ones never go back.
+fn monotonic_nanos() -> i64 {
+    static ANCHOR: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *ANCHOR.get_or_init(std::time::Instant::now);
+    i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+/// Milliseconds since the Unix epoch, the value `nowMillis()` answers. A clock before the
+/// epoch is 0 rather than negative, and a clock past `i64::MAX` ms saturates: neither is
+/// reachable on a sane host, and both keep the import total.
+fn now_millis() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(_) => 0,
+    }
+}
+
+/// Refuse an extern whose DECLARED signature is not the one this host implements. The name
+/// is the contract, so a program declaring `nowMillis(): i32` is not asking for this
+/// function — and saying so here is better than a wasmtime type error naming no source.
+fn expect_extern_sig(name: &str, ft: &FuncType, params: &[&str], result: &[&str]) -> Result<()> {
+    // `ValType` implements neither `PartialEq` nor `Debug`, so the comparison and the message
+    // both run over these tags — which are also the VL spellings the author wrote.
+    fn tag(v: &ValType) -> &'static str {
+        if v.is_i32() {
+            "i32"
+        } else if v.is_i64() {
+            "i64"
+        } else if v.is_f32() {
+            "f32"
+        } else if v.is_f64() {
+            "f64"
+        } else {
+            "<non-scalar>"
+        }
+    }
+    let ps: Vec<&str> = ft.params().map(|v| tag(&v)).collect();
+    let rs: Vec<&str> = ft.results().map(|v| tag(&v)).collect();
+    if ps != params || rs != result {
+        bail!(
+            "extern function `{name}` is declared `({}) -> ({})`, but this host provides \
+             `({}) -> ({})`",
+            ps.join(", "),
+            rs.join(", "),
+            params.join(", "),
+            result.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Register the user externs (`extern function`) this module declares.
+///
+/// The module's import section IS the manifest, so this walks it: a name in the registry is
+/// defined with the module's OWN `FuncType` (a signature drift is then a named refusal, not
+/// a wrong answer), and a name outside it is a LOAD error naming the function. That refusal
+/// is the enforcement half of the design — the invoker must implement every extern — and it
+/// is deliberately better worded than wasmtime's anonymous `unknown import`.
+/// Under `vl test` (`STUB_EXTERNS`) such a name is a stub that fails only the test that calls it.
+///
+/// `vl build` does NOT apply it: a built module is for whatever host will run it, and this
+/// list describes only the one embedded here.
+///
+/// An extern GLOBAL is defined only from a `vl run --extern` value (`GLOBAL_DEFINES`);
+/// without one it refuses, and a define naming no declared global refuses too.
+fn register_extern_imports(
+    linker: &mut Linker<()>,
+    store: &mut Store<()>,
+    module: &Module,
+    ext_bools: &[String],
+) -> Result<()> {
+    let defines = GLOBAL_DEFINES.lock().unwrap().clone();
+    let mut declared_globals: Vec<String> = Vec::new();
+    for imp in module.imports() {
+        if imp.module() != "extern" {
+            continue;
+        }
+        let name = imp.name().to_string();
+        // An `extern let`/`extern const` is state another unit or the embedder owns, so this
+        // host defines one only from a value the caller gave; it never invents a zero.
+        if let ExternType::Global(gt) = imp.ty() {
+            let Some((_, raw)) = defines.iter().find(|(n, _)| *n == name) else {
+                bail!(
+                    "extern `{name}` is not supplied — pass {EXTERN_FLAG} {name}=<value>, or build \
+                     it with `vl build` and link it against the unit or host that exports `{name}`"
+                );
+            };
+            let is_bool = ext_bools.iter().any(|b| *b == name);
+            let val = parse_global_value(&name, gt.content(), is_bool, raw)?;
+            let global = Global::new(&mut *store, gt, val)?;
+            linker.define(&mut *store, "extern", &name, global)?;
+            declared_globals.push(name);
+            continue;
+        }
+        let ExternType::Func(ft) = imp.ty() else {
+            bail!("extern `{name}` is not imported as a function");
+        };
+        match name.as_str() {
+            // The first entry, and the one the external consumer asked for: a wall clock.
+            "nowMillis" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "nowMillis", ft, move |_c, _a, results| {
+                    results[0] = Val::I64(now_millis());
+                    Ok(())
+                })?;
+            }
+            // `std:time`'s monotonic clock, for measuring intervals and time-outs.
+            "monotonicNanos" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "monotonicNanos", ft, move |_c, _a, results| {
+                    results[0] = Val::I64(monotonic_nanos());
+                    Ok(())
+                })?;
+            }
+            // `std:random`'s entropy source: 64 bits from the operating system.
+            "entropyU64" => {
+                expect_extern_sig(&name, &ft, &[], &["i64"])?;
+                linker.func_new("extern", "entropyU64", ft, move |_c, _a, results| {
+                    let mut b = [0u8; 8];
+                    if let Err(e) = getrandom::fill(&mut b) {
+                        bail!("entropyU64: the operating system has no entropy to give: {e}");
+                    }
+                    results[0] = Val::I64(i64::from_le_bytes(b));
+                    Ok(())
+                })?;
+            }
+            // Under `vl test` a module is often imported only for its pure functions, so an
+            // unprovided extern is a stub that fails the test that CALLS it, naming the extern.
+            _ if STUB_EXTERNS.load(Ordering::Relaxed) => {
+                let msg = format!(
+                    "extern function `{name}` was called, but `vl test` does not provide it \
+                     (`vl` implements: {}); test the code that calls it under the host \
+                     that implements it",
+                    EXTERN_FNS.join(", ")
+                );
+                linker.func_new("extern", &name, ft, move |_c, _a, _r| bail!("{msg}"))?;
+            }
+            _ => bail!(
+                "extern function `{name}` is declared but this host does not provide it \
+                 (`vl` implements: {})",
+                EXTERN_FNS.join(", ")
+            ),
+        }
+    }
+    // A define the program never declares is a typo or a stale command line, not a no-op. Under
+    // `vl test` and `vl run --batch` one command line serves many modules, so it is checked there
+    // against the name only when no module declares it (`note_used_defines`).
+    note_used_defines(&declared_globals);
+    for (name, _) in &defines {
+        if STRICT_DEFINES.load(Ordering::Relaxed) && !declared_globals.contains(name) {
+            let have = if declared_globals.is_empty() {
+                "it declares no extern global".to_string()
+            } else {
+                format!("it declares: {}", declared_globals.join(", "))
+            };
+            bail!("`{EXTERN_FLAG} {name}=…` names no extern global this program declares ({have})");
+        }
+    }
+    Ok(())
+}
+
+/// The `vl run` flag that supplies an extern global's value, spelled once so a ruling on its
+/// name is a one-line change.
+const EXTERN_FLAG: &str = "--extern";
+
+/// Every `vl run --extern NAME=VALUE`, in command-line order, with the value still
+/// text: its type is the declared global's, known only once the module is loaded. Empty
+/// unless `vl run` filled it, as `PROGRAM_ARGS` is.
+static GLOBAL_DEFINES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Whether each module must declare every `--extern` name: true for a single `vl run`, false
+/// under `vl test` and `vl run --batch`, where one command line serves many modules.
+static STRICT_DEFINES: AtomicBool = AtomicBool::new(true);
+
+/// Whether an extern function this host does not implement is defined as a stub that fails
+/// when called, instead of refusing the load: true under `vl test` only.
+static STUB_EXTERNS: AtomicBool = AtomicBool::new(false);
+
+/// The `--extern` names some instantiated module declared, for the many-module check.
+static USED_DEFINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn note_used_defines(declared: &[String]) {
+    let mut used = USED_DEFINES.lock().unwrap();
+    for d in declared {
+        if !used.contains(d) {
+            used.push(d.clone());
+        }
+    }
+}
+
+/// Under `vl test` / `vl run --batch`: the `--extern` names no module declared, or `None`.
+fn unused_defines_error() -> Option<String> {
+    let used = USED_DEFINES.lock().unwrap();
+    let unused: Vec<String> = GLOBAL_DEFINES
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(n, _)| !used.contains(n))
+        .map(|(n, _)| n.clone())
+        .collect();
+    if unused.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "`{EXTERN_FLAG}` names no extern global any module here declares: {}",
+        unused.join(", ")
+    ))
+}
+
+/// The `extern let`/`extern const` globals a module's `vl-abi` section gives crossing kind
+/// `boolean` (docs/architecture/js-embed.md), which cross as a plain i32. Empty when
+/// the section is absent (a module from another producer, or one whose custom sections were
+/// stripped) or names a generation this host does not read.
+fn extern_bool_names(bytes: &[u8]) -> Vec<String> {
+    const ABI_GEN: u8 = 1;
+    const ABI_BOOL: u8 = 5;
+    const ABI_SCALAR: u8 = 9;
+    let mut out = Vec::new();
+    if bytes.len() < 8 || &bytes[0..4] != b"\0asm" {
+        return out;
+    }
+    let mut i = 8usize;
+    while i < bytes.len() {
+        let id = bytes[i];
+        i += 1;
+        let Some(size) = uleb(bytes, &mut i) else {
+            return out;
+        };
+        let Some(end) = i.checked_add(size as usize) else {
+            return out;
+        };
+        if end > bytes.len() {
+            return out;
+        }
+        if id == 0 {
+            let mut p = i;
+            if wasm_name(bytes, &mut p).as_deref() == Some("vl-abi") {
+                if bytes.get(p) != Some(&ABI_GEN) {
+                    return out;
+                }
+                p += 1;
+                // Four vectors of `name, vec(kind), kind` rows; the last is the extern globals. A
+                // kind-9 byte is followed by its domain key, a ULEB.
+                let kind_at = |p: &mut usize| -> Option<u8> {
+                    let k = *bytes.get(*p)?;
+                    *p += 1;
+                    if k == ABI_SCALAR {
+                        uleb(bytes, p)?;
+                    }
+                    Some(k)
+                };
+                for vector in 0..4 {
+                    let Some(n) = uleb(bytes, &mut p) else {
+                        return Vec::new();
+                    };
+                    for _ in 0..n {
+                        let Some(name) = wasm_name(bytes, &mut p) else {
+                            return Vec::new();
+                        };
+                        let Some(np) = uleb(bytes, &mut p) else {
+                            return Vec::new();
+                        };
+                        for _ in 0..np {
+                            if kind_at(&mut p).is_none() {
+                                return Vec::new();
+                            }
+                        }
+                        let Some(kind) = kind_at(&mut p) else {
+                            return Vec::new();
+                        };
+                        if vector == 3 && kind == ABI_BOOL {
+                            out.push(name);
+                        }
+                    }
+                }
+                return out;
+            }
+        }
+        i = end;
+    }
+    out
+}
+
+/// An integer spelled in decimal or `0x` hex, with an optional leading `-`.
+fn parse_define_int(raw: &str) -> Option<i128> {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let mag = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        Some(hex) if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+            i128::from_str_radix(hex, 16).ok()?
+        }
+        Some(_) => return None,
+        None if !body.is_empty() && body.chars().all(|c| c.is_ascii_digit()) => {
+            body.parse::<i128>().ok()?
+        }
+        None => return None,
+    };
+    Some(if neg { -mag } else { mag })
+}
+
+/// The value `--extern name=raw` gives a global of wasm type `ty`. An integer global
+/// takes an integer, signed or as its unsigned bit pattern (`0xFFFFFFFF` is an i32's -1); a
+/// float global takes any number Rust's float parser reads. Anything else names the global.
+fn parse_global_value(name: &str, ty: &ValType, is_bool: bool, raw: &str) -> Result<Val> {
+    let bad = |what: &str| -> Error {
+        Error::msg(format!(
+            "`{EXTERN_FLAG} {name}={raw}`: `{name}` is {what}, and `{raw}` is not one"
+        ))
+    };
+    let range = || -> Error {
+        Error::msg(format!(
+            "`{EXTERN_FLAG} {name}={raw}`: `{raw}` is out of range for `{name}`'s type"
+        ))
+    };
+    // A boolean crosses as an i32, and any value but 0 or 1 would be neither `true` nor `false`.
+    if is_bool && ty.is_i32() {
+        return match raw {
+            "true" | "1" => Ok(Val::I32(1)),
+            "false" | "0" => Ok(Val::I32(0)),
+            _ => Err(bad("a boolean global, which takes true, false, 1 or 0")),
+        };
+    }
+    // A finite spelling that rounds to an infinity is out of range, as an integer's would be;
+    // `inf`, `infinity` and `nan` stay accepted as what they say.
+    let spells_inf = |r: &str| r.to_ascii_lowercase().contains("inf");
+    if ty.is_i32() {
+        let v =
+            parse_define_int(raw).ok_or_else(|| bad("an i32 global, which takes an integer"))?;
+        if v < i32::MIN as i128 || v > u32::MAX as i128 {
+            return Err(range());
+        }
+        return Ok(Val::I32(v as u32 as i32));
+    }
+    if ty.is_i64() {
+        let v =
+            parse_define_int(raw).ok_or_else(|| bad("an i64 global, which takes an integer"))?;
+        if v < i64::MIN as i128 || v > u64::MAX as i128 {
+            return Err(range());
+        }
+        return Ok(Val::I64(v as u64 as i64));
+    }
+    if ty.is_f32() {
+        let v: f32 = raw
+            .parse()
+            .map_err(|_| bad("an f32 global, which takes a number"))?;
+        if v.is_infinite() && !spells_inf(raw) {
+            return Err(range());
+        }
+        return Ok(Val::F32(v.to_bits()));
+    }
+    if ty.is_f64() {
+        let v: f64 = raw
+            .parse()
+            .map_err(|_| bad("an f64 global, which takes a number"))?;
+        if v.is_infinite() && !spells_inf(raw) {
+            return Err(range());
+        }
+        return Ok(Val::F64(v.to_bits()));
+    }
+    bail!(
+        "extern global `{name}` has a type `{EXTERN_FLAG}` cannot spell \
+         (it takes i32, i64, f32 and f64 globals)"
+    )
+}
+
+/// Instantiate an already-loaded program module with the host print-import family,
+/// returning the live store + instance. Instantiation RUNS the start function (the
+/// VL program's top level), which for a `*.test.vl` module is the registration pass.
+///
+/// Every print import emits one line, newline included, through `sink`, and a `std:io`
+/// stdout write emits its exact text there too; the sink is `Send + Sync +
+/// Clone + 'static` so a test worker can point it at that worker's own capture
+/// buffer, which is what makes per-test output attribution structural rather than
+/// console-patching (each instance runs one test at a time).
+///
+/// `palette` is where ANSI enters — and the ONLY place a program's own output can
+/// acquire it. It reaches the per-type VALUE imports (i32/i64/f32/f64/bool) and
+/// not the string family, which is Node's split: `console.log(5)` colours,
+/// `console.log("s")` does not. Every capture sink passes `Palette::OFF`, so a
+/// redirected, batched or `vl test`-captured program is escape-free by
+/// construction rather than by a downstream strip.
+fn instantiate_program(
+    engine: &Engine,
+    module: &Module,
+    ext_bools: &[String],
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
+    palette: Palette,
+) -> Result<(Store<()>, Instance)> {
+    let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let mut store = Store::new(engine, ());
+    arm_program_store(&mut store);
+    // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
+    if guest_fuel_on() {
+        let _ = store.set_fuel(u64::MAX);
+    }
+    let mut linker = Linker::new(engine);
+
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_i32__", move |mut c: Caller<'_, ()>, v: i32| {
+        io_drain_caller(&mut c, &s);
+        palette.emit(&s, &v.to_string())
+    })?;
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_i64__", move |mut c: Caller<'_, ()>, v: i64| {
+        io_drain_caller(&mut c, &s);
+        palette.emit(&s, &v.to_string())
+    })?;
+    // f64: rendered through `js_number_to_string`, which is JS `String(v)`: the JS hosts sink
+    // through `String(v)`, so a corpus `@log` line reads the same under either.
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_f64__", move |mut c: Caller<'_, ()>, v: f64| {
+        io_drain_caller(&mut c, &s);
+        palette.emit(&s, &js_number_to_string(v))
+    })?;
+    // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
+    // (`runtime/loader.js`, `renderF32`).
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_f32__", move |mut c: Caller<'_, ()>, v: f32| {
+        io_drain_caller(&mut c, &s);
+        palette.emit(&s, &js_f32_to_string(v))
+    })?;
+    // Node colours `true`/`false` with the SAME yellow it gives numbers
+    // (`util.inspect.styles.boolean === 'yellow'`), so this shares `Palette::value`
+    // rather than inventing a second entry.
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_bool__", move |mut c: Caller<'_, ()>, v: i32| {
+        io_drain_caller(&mut c, &s);
+        palette.emit(&s, if v != 0 { "true" } else { "false" })
+    })?;
+    // NO PALETTE BELOW THIS LINE. `__print_char__`/`__print_str_flush__` carry a
+    // VL `string` value's own bytes; a bare string prints raw on a terminal
+    // exactly as it does in a pipe, and the renderer's output can therefore never
+    // pick up an escape on its way through a template hole or a log file.
+    let c = chars.clone();
+    // The argument is a UTF-8 **byte**, not a code point: the guest streams a string's
+    // storage bytes verbatim, and the host accumulates them and decodes once per line.
+    linker.func_wrap("imports", "__print_char__", move |b: i32| {
+        c.lock().unwrap().push(b as u8);
+    })?;
+    let c = chars.clone();
+    let s = sink.clone();
+    linker.func_wrap("imports", "__print_str_flush__", move |mut cx: Caller<'_, ()>| {
+        io_drain_caller(&mut cx, &s);
+        let mut buf = c.lock().unwrap();
+        // The string's own bytes, a character boundary or not (STD3.6: sent as written).
+        buf.push(b'\n');
+        s(&buf);
+        buf.clear();
+    })?;
+    // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
+    // trap the guest raises next, after any stdout the program printed.
+    // Under `vl test` the reason is kept for the failing test's report instead.
+    let c = chars.clone();
+    let s = sink.clone();
+    linker.func_wrap("imports", "__trap_flush__", move |mut cx: Caller<'_, ()>| {
+        io_quiet(|| io_drain_caller(&mut cx, &s));
+        let mut buf = c.lock().unwrap();
+        if TRAP_KEEP.with(std::cell::Cell::get) {
+            // `vl test`'s report is text.
+            let line = String::from_utf8_lossy(&buf).into_owned();
+            TRAP_REASON.with(|r| *r.borrow_mut() = line);
+        } else {
+            // The reason's own bytes, as written (STD3.6), after the program's stdout.
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            buf.push(b'\n');
+            let _ = std::io::stderr().write_all(&buf);
+        }
+        buf.clear();
+    })?;
+
+    // The FILESYSTEM floor, registered only for the imports this module declares — so a
+    // program that touches no file pays nothing and instantiates exactly as before.
+    let fs_errno: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
+    io_start_reset();
+    register_fs_imports(&mut linker, module, &fs_errno, Arc::new(sink.clone()))?;
+
+    // The USER externs, from the module's own import section. An unprovided one fails HERE,
+    // before instantiation, so the message names the function instead of arriving as
+    // wasmtime's `unknown import`.
+    register_extern_imports(&mut linker, &mut store, module, ext_bools)?;
+
+    // Instantiation runs the start function — the VL program's top level.
+    //
+    // THE FS IMPORTS ARE LIVE AT THAT MOMENT, and that is the whole reason this host can
+    // implement them while the V8 harness cannot: a `Caller` carries store access, so a
+    // handler firing from the start function can read and allocate GC objects without
+    // ever naming the instance — which does not exist yet. A JS host has no such
+    // handle (measured: `instance` is `undefined` for every import call made
+    // from a VL top level), and V8 gives JS no way to build a WasmGC object regardless.
+    let ran = linker.instantiate(&mut store, module);
+    // The start function returned or trapped: the window's bytes go out before any report, and
+    // before a trap's a failure to send them is dropped.
+    match &ran {
+        Ok(inst) => {
+            if let Some(w) = io_win_of_instance(&mut store, inst) {
+                io_drain(&mut store, &w, &sink);
+            }
+        }
+        Err(_) => io_quiet(|| {
+            if let Some(w) = START_WIN.with(|w| w.borrow_mut().take()) {
+                io_drain(&mut store, &w, &sink);
+            }
+        }),
+    }
+    let instance = from_user(ran)?;
+    Ok((store, instance))
+}
+
+/// Each input's output name in `--batch`'s DIR: its file name, or under `--key-by-path` its path
+/// with each `/` spelled `__`. Two inputs with one name would overwrite each other's `.out` and
+/// `.err`, so the batch refuses them rather than lose a case's result.
+fn batch_out_names(files: &[String], key_by_path: bool) -> Result<Vec<String>> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| {
+            if key_by_path {
+                f.trim_start_matches("./").replace('/', "__")
+            } else {
+                std::path::Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| f.clone())
+            }
+        })
+        .collect();
+    let mut first: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (f, n) in files.iter().zip(&names) {
+        if let Some(prev) = first.insert(n.as_str(), f.as_str()) {
+            let hint = if key_by_path { "" } else { "; pass --key-by-path to name outputs by path" };
+            bail!(
+                "vl run --batch: `{prev}` and `{f}` both write `{n}.out`, so one would overwrite the other{hint}"
+            );
+        }
+    }
+    Ok(names)
+}
+
+/// `vl run --batch --out-dir DIR <file.vl>... [--compiler seed]` — run MANY
+/// programs in ONE process. The per-invocation fixed costs a `vl run` pays —
+/// process spawn, two engine builds, deserializing + relocating the multi-MB
+/// compiler `.cwasm` — are paid ONCE here, and each case only pays its own
+/// (cheap) instantiate + compile + run. This is the fuzz loop's shape: the CI
+/// rep-fuzz job runs hundreds of generated cases per seed, and the fixed costs
+/// dominated each of them.
+///
+/// Cases stay ISOLATED: a fresh Store (its own GC heap) per case for both the
+/// compiler instance and the program, so no state leaks between cases — only
+/// the immutable engine-level Modules are shared.
+///
+/// Per input `<name>` (`batch_out_names`), writes into DIR:
+///   <name>.out — the program's print output (always written, even on failure)
+///   <name>.err — the same rendered error a failing `vl run` prints to stderr
+///                (compiler diagnostics / invalid-wasm / trap), only on failure
+/// The process exit code is 0 unless the batch itself cannot run (bad flags,
+/// unwritable DIR) — per-case failure is signalled by `<name>.err` existing, so
+/// one bad case never aborts the rest of the batch.
+fn run_batch(cl: &CommandLine) -> Result<()> {
+    let files: Vec<String> = cl.all("file").map(String::from).collect();
+    let key_by_path = cl.has("key-by-path");
+    let case_timeout: Option<u64> = cl.num("case-timeout");
+    let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
+    let out_dir = cl.get("out-dir").unwrap_or_default();
+    let defines = defines_of(cl);
+    let compiler = cl.owned("compiler");
+    let names = batch_out_names(&files, key_by_path)?;
+    STRICT_DEFINES.store(false, Ordering::Relaxed);
+    *GLOBAL_DEFINES.lock().unwrap() = defines;
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| Error::from(e).context(format!("creating --out-dir `{out_dir}`")))?;
+    let compiler = resolve_compiler(compiler);
+    let js = js_engine::resolve(engine);
+
+    // The one-shot compile's collector, so a case compiles in the batch exactly as it would
+    // alone: under null a large compile fills the heap and traps where `vl run` succeeds.
+    let compile_engine = match compile_collector()? {
+        Collector::Copying => copying_seed_engine()?,
+        other => seed_engine(other)?,
+    };
+    // A timed case is stopped by an epoch deadline: the copying compile engine already ticks
+    // one, and the run engine gets its own clock here.
+    if case_timeout.is_some() {
+        if js.is_some() {
+            bail!("vl run --batch: `--case-timeout` runs on the wasmtime engine only");
+        }
+        if !matches!(compile_collector()?, Collector::Copying) {
+            bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
+        }
+    }
+    let mut run_cfg = gc_engine_config(run_collector()?, gc_heap_initial(BATCH_GC_HEAP_INITIAL)?)?;
+    if case_timeout.is_some() {
+        run_cfg.epoch_interruption(true);
+    }
+    let run_engine = Engine::new(&run_cfg)?;
+    if case_timeout.is_some() {
+        let weak = run_engine.weak();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match weak.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => break,
+            }
+        });
+    }
+    let module = seed_module(&compile_engine, &compiler)?;
+    // Pre-link once; `instantiate_pre` re-checks nothing per case.
+    let pre = from_compiler(Linker::new(&compile_engine).instantiate_pre(&module))?;
+    // `run_batch` is the ONE loader that bypasses `load_compiler` (it holds the
+    // Module engine-level and instantiates per case for isolation), so the ABI
+    // check — and, under `$VL_PROFILE_GUEST`, the sampler's start and every store's
+    // arming — has to be repeated here or a stale seed reaches every case unchecked
+    // and the profile comes back empty. Once, against a throwaway store — not per case.
+    start_guest_profile(&compile_engine, &module)?;
+    {
+        let mut probe = Store::new(&compile_engine, ());
+        arm_seed_store(&mut probe);
+        arm_guest_fuel(&mut probe)?;
+        let inst = from_compiler(pre.instantiate(&mut probe))?;
+        check_seed_abi(&mut probe, &inst, &compiler)?;
+    }
+
+    for (f, name) in files.iter().zip(&names) {
+        let deadline = case_timeout
+            .map(|t| std::time::Instant::now() + std::time::Duration::from_secs(t));
+        CASE_DEADLINE.with(|c| c.set(deadline));
+        let captured: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let sink = {
+            let buf = captured.clone();
+            move |bytes: &[u8]| buf.lock().unwrap().extend_from_slice(bytes)
+        };
+        // Same pipeline as a single `vl run <file>`: prebuilt wasm runs directly,
+        // source compiles through the seed (names on, like `compile_and_run`).
+        let result = (|| -> Result<()> {
+            let raw =
+                std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+            let bytes = if raw.starts_with(b"\0asm") {
+                raw
+            } else {
+                let source = String::from_utf8(raw).map_err(|e| {
+                    Error::from(e).context(format!(
+                        "`{f}` is neither UTF-8 VL source nor a wasm module"
+                    ))
+                })?;
+                let mut store = Store::new(&compile_engine, ());
+                arm_seed_store(&mut store);
+                arm_guest_fuel(&mut store)?;
+                let inst = from_compiler(pre.instantiate(&mut store))?;
+                compile_vl_instance(
+                    &mut store,
+                    &inst,
+                    &source,
+                    f,
+                    "compileSrc",
+                    Names::Full,
+                    LinkOpts::default(),
+                )?
+            };
+            // `Palette::OFF`, and NOT the resolved one: a `.out` file is a machine
+            // artifact the corpus compares byte-for-byte, so `--batch` output stays
+            // escape-free even under `--color=always`.
+            if let Some(js) = &js {
+                let l = js_engine::launch(js, &bytes, true)?;
+                captured.lock().unwrap().extend_from_slice(&l.stdout);
+                if let Some(t) = l.trap {
+                    bail!("{t}");
+                }
+                if l.code != 0 {
+                    bail!(
+                        "the program exited with code {}\n{}",
+                        l.code,
+                        String::from_utf8_lossy(&l.stderr)
+                    );
+                }
+                return Ok(());
+            }
+            run_program_with(&run_engine, &bytes, sink.clone(), Palette::OFF)
+        })();
+        CASE_DEADLINE.with(|c| c.set(None));
+        std::fs::write(
+            format!("{out_dir}/{name}.out"),
+            &*captured.lock().unwrap(),
+        )?;
+        let err_path = format!("{out_dir}/{name}.err");
+        match result {
+            // Clear a stale `.err` so a reused DIR can't misclassify a pass.
+            Ok(()) => {
+                let _ = std::fs::remove_file(&err_path);
+            }
+            // What a failing `vl run` prints on stderr (`report`): a refusal's report, else
+            // the whole context chain, so a classifier reads one text either way.
+            Err(e) => match bare_refusal(&e) {
+                Some(r) => std::fs::write(&err_path, format!("{}\n", r.text))?,
+                None => std::fs::write(&err_path, format!("{e:?}\n"))?,
+            },
+        }
+    }
+    if let Some(msg) = unused_defines_error() {
+        bail!("vl run --batch: {msg}");
+    }
+    Ok(())
+}
+
+/// Resolve a binaryen CLI tool (`wasm-opt` for `-O`, `wasm-dis` for `--wat`): an
+/// explicit env override first (`$VL_WASM_OPT` / `$VL_WASM_DIS`), else a PATH scan.
+/// `None` when none is found, so the optional passes degrade gracefully.
+fn binaryen_tool(tool: &str, env_override: &str) -> Option<String> {
+    if let Ok(p) = std::env::var(env_override) {
+        return Some(p);
+    }
+    // Windows: `;`-separated PATH, and the spawnable file carries an extension
+    // (a native `.exe`, or npm's `.cmd` shim around the node script).
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        for ext in exts {
+            let cand = dir.join(format!("{tool}{ext}"));
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Platform-tailored note when a binaryen CLI tool isn't found, so `-O` / `--wat`
+/// degrade to a clear soft no-op rather than a silent one. macOS suggests Homebrew;
+/// other platforms point at the package manager / the prebuilt releases. The hint
+/// is compile-time `cfg!` (the binary is native per-platform), so it never suggests
+/// `brew` on Linux.
+fn binaryen_missing_note(flag: &str, tool: &str, env_override: &str, consequence: &str) {
+    let install = if cfg!(target_os = "macos") {
+        "`brew install binaryen`"
+    } else {
+        "your package manager, or https://github.com/WebAssembly/binaryen/releases"
+    };
+    eprintln!(
+        "note: {flag} requested but no `{tool}` on PATH ({consequence}) — install binaryen ({install}), or set ${env_override}"
+    );
+}
+
+/// The binaryen FEATURE enables, shared by both optimization rungs and by `--wat`.
+/// VL output is WasmGC, so the GC + reference-type features are REQUIRED for
+/// binaryen to even validate it; we enable EXACTLY those (plus bulk memory, below)
+/// — `-all` would turn on post-3.0 features that wasmtime then refuses to load.
+///
+/// `--enable-bulk-memory` is the linear-memory tier's flag. Binaryen 130 (the pinned
+/// version) HARD-FAILS validation on `memory.copy`/`memory.fill` without it — measured,
+/// `rc=1` and NO OUTPUT FILE WRITTEN, so a `vl build -O` would leave the unoptimized
+/// module on disk and `bail!` — and the flag is set here AHEAD of the emitter writing
+/// those opcodes so the day it does, `-O` does not break. Both engines VL targets
+/// (wasmtime 47, V8) have bulk memory on by default: it is wasm 2.0 core, so enabling
+/// it for binaryen costs nothing and closes a loud future failure.
+/// See `docs/internals/buffer-design.md` §B4.
+///
+/// `--enable-tail-call` is the same shape of flag for the same reason. Binaryen 130
+/// HARD-FAILS validation on `return_call`/`return_call_indirect` without it —
+/// measured: `rc=1`, "return_call* requires tail calls", and NO OUTPUT FILE
+/// WRITTEN, so `vl build -O` would `bail!` on every tail-recursive program, and the
+/// emitter writes `return_call` for a direct tail call (ROADMAP B18). Measured with
+/// it: `return_call` survives both `-O` and the full release profile intact, and
+/// wasmtime runs the result with no host change (the proposal is on by default).
+/// Because the enables are orthogonal to the optimization level, this belongs in the
+/// SHARED list — a rung that missed it would fail on exactly the programs the other rung optimizes fine.
+///
+/// `--enable-simd` is the same shape once more — the fixed-width 128-bit SIMD flag.
+/// Binaryen 130 rejects any `0xFD` opcode (`v128.*`, `f32x4.*`, …) without it, the
+/// same `rc=1`, no-output-file failure the two above have; it is enabled here AHEAD
+/// of the emitter writing a SIMD opcode so `-O` and `wasm-dis` accept it the day it
+/// does. Fixed SIMD is wasm baseline and wasmtime 47 runs it with no host change.
+/// Relaxed SIMD is a SEPARATE `--enable-relaxed-simd` flag, deliberately NOT enabled
+/// — its ops are non-deterministic (`simd-design.md` §A4/O6). See §G (S0).
+///
+/// `--enable-threads` is the atomics flag (`simd-design.md` §G1 "Atomics"). Binaryen 130
+/// rejects every `0xFE` opcode without it ("Atomic operations require threads"), the same
+/// no-output-file failure. It is on for every module, not only one that uses an atomic,
+/// because it is byte-neutral where no atomic appears (measured on the corpus at both rungs
+/// and on the compiler seed; see the PR that added it). It is independent of `shared`
+/// memory, and a `--shared-memory` build needs it for the same reason: binaryen refuses a
+/// shared memory without it, and it is already here.
+/// wasmtime needs no change: its `threads` feature is on by default and validates atomics
+/// on an ordinary (non-shared) memory.
+///
+/// `--enable-nontrapping-float-to-int` is the saturating-truncation flag (the eight
+/// `__trunc_sat_…__` intrinsics, `0xFC 0..7`). Binaryen 130 rejects `i32.trunc_sat_f32_s`
+/// and its siblings without it ("all used features should be allowed"), the same
+/// no-output-file failure. It is wasm 2.0 core, on by default in wasmtime and V8, and
+/// byte-neutral for a module that uses none (see the PR that added it).
+///
+/// `--enable-multivalue` is for the twins the multi-value step writes (D3625): a function
+/// with more than one result. Binaryen 130 refuses one without it. It is wasm 2.0 core, on
+/// by default in wasmtime and in V8 since 8.5, and byte-neutral where no twin was written:
+/// measured on the compiler seed at both rungs, the same bytes with the flag as without.
+const BINARYEN_FEATURES: &[&str] = &[
+    "--enable-reference-types",
+    "--enable-gc",
+    "--enable-bulk-memory",
+    "--enable-tail-call",
+    "--enable-simd",
+    "--enable-threads",
+    "--enable-nontrapping-float-to-int",
+    "--enable-multivalue",
+];
+
+/// The low region binaryen's own `--low-memory-unused` assumes, fixed in binaryen 130.
+const LOW_MEMORY_BINARYEN: i64 = 1024;
+
+/// The lowest heap base outside a `--low-memory-unused=<bytes>` promise: `bytes` rounded up to
+/// the multiple of 8 every base has to be.
+fn heap_base_above(bytes: i64) -> i64 {
+    (bytes + 7) & !7
+}
+
+/// Stages `bytes` as the compiler's `optIn`, through linear memory in chunks; the optimizer's
+/// exports (`compiler/opt_scan.vl`) read it. A seed without them cannot build `-O`.
+fn opt_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
+    let predates = |e: Error| {
+        e.context(
+            "`-O` stages the module through the compiler's `optInReset` and \
+             `optStripSrc`, which this seed predates",
+        )
+    };
+    inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")
+        .map_err(predates)?;
+    let reset = inst
+        .get_typed_func::<(), i32>(&mut *store, "optInReset")
+        .map_err(predates)?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optInLoad")?;
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory for optInLoad"))?;
+    reset.call(&mut *store, ())?;
+    let cap = mem.data_size(&*store).max(1);
+    for chunk in bytes.chunks(cap) {
+        mem.write(&mut *store, 0, chunk)?;
+        load.call(&mut *store, chunk.len() as i32)?;
+    }
+    Ok(())
+}
+
+/// `bytes` without its `vl-src` section (`None` when it has none), by the compiler's
+/// `optStripSrc`, on `session` when the build still holds one, else on a fresh instance.
+fn strip_src(
+    bytes: &[u8],
+    session: Option<&mut (Store<()>, Instance)>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+) -> Result<Option<Vec<u8>>> {
+    section_op(bytes, session, engine, compiler, SectionOp::StripSrc, None)
+}
+
+/// The compiler's module-rewriting exports over the staged `optIn` (`compiler/opt_scan.vl`).
+#[derive(Clone, Copy)]
+enum SectionOp {
+    StripSrc,
+    StripCustom,
+    SetMapUrl,
+}
+
+/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its argument
+/// (`optArgLoad`); `None` when `op` answers 0.
+fn section_op(
+    bytes: &[u8],
+    session: Option<&mut (Store<()>, Instance)>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+    op: SectionOp,
+    arg: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
+    with_compiler(session, engine, compiler, |store, inst| {
+        opt_stage(store, inst, bytes)?;
+        if let Some(a) = arg {
+            opt_stage_arg(store, inst, a.as_bytes())?;
+        }
+        let f = match op {
+            SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
+            SectionOp::StripCustom => {
+                inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?
+            }
+            SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
+        };
+        let done = f.call(&mut *store, ())? == 1;
+        let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
+        Ok(done.then_some(out))
+    })
+}
+
+/// `f` on `session` when the build still holds a compiler instance, else on a fresh one.
+fn with_compiler<T>(
+    session: Option<&mut (Store<()>, Instance)>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+    f: impl FnOnce(&mut Store<()>, &Instance) -> Result<T>,
+) -> Result<T> {
+    let mut fresh = None;
+    let (store, inst) = match session {
+        Some(s) => s,
+        None => fresh.insert(load_compiler(engine, compiler)?),
+    };
+    f(store, inst)
+}
+
+/// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
+fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, arg)
+}
+
+/// Stage `bytes` as the input of the compiler's `src_rows.vl` (`srcInLoad`).
+fn src_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "srcInReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "srcInLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, bytes)
+}
+
+/// `bytes` through the staging memory, one `load(count)` per window-sized chunk.
+fn load_staged(
+    store: &mut Store<()>,
+    inst: &Instance,
+    load: &TypedFunc<i32, i32>,
+    bytes: &[u8],
+) -> Result<()> {
+    let mem = io_mem(&mut *store, inst)
+        .ok_or_else(|| Error::msg("the compiler exports no staging memory"))?;
+    let cap = mem.data_size(&*store).max(1);
+    for chunk in bytes.chunks(cap) {
+        mem.write(&mut *store, 0, chunk)?;
+        load.call(&mut *store, chunk.len() as i32)?;
+    }
+    Ok(())
+}
+
+/// Stage `arg` as the compiler's `hostArg` (`compiler/host_arg.vl`).
+fn stage_host_arg(store: &mut Store<()>, inst: &Instance, arg: &str) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "hostArgReset")?;
+    let input = StrIn::probe(store, inst, "hostArg")?;
+    reset.call(&mut *store, ())?;
+    input.send(store, arg)
+}
+
+/// `$VL_INLINE_FAULT`: 1 faults the census (`optInline`), 2 the decision, 3 the rewrite
+/// (`optInlineRewrite`) and 4 the list-flattening step (`optInlineFlatStep`).
+fn inline_fault() -> u32 {
+    std::env::var("VL_INLINE_FAULT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`), from the build's flags and
+/// the variables the `-O` chain reads.
+fn opt_pipe_options(
+    names: bool,
+    stable_layout: bool,
+    map: bool,
+    engine_wasmtime: bool,
+) -> Result<i32> {
+    let set = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
+    let on = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty() && v != "0");
+    let roundtrip = match std::env::var("VL_OPT_ROUNDTRIP")
+        .unwrap_or_default()
+        .as_str()
+    {
+        "" => 0,
+        "1" => 256,
+        "fault" => 256 | 512,
+        other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
+    };
+    let bits = [
+        (set("VL_OPT_NO_INLINE"), 1),
+        (on("VL_INLINE_EXPLAIN"), 2),
+        (on("VL_INLINE_REBOX"), 4),
+        (on("VL_INLINE_SPILL"), 8),
+        (on("VL_OPT_NO_FLAT"), 16),
+        (set("VL_OPT_NO_MULTIVALUE"), 32),
+        (on("VL_MV_EXPLAIN"), 64),
+        (on("VL_MV_FAULT"), 128),
+        (map, 1024),
+        (names, 2048),
+        (stable_layout, 4096),
+        (set("VL_OPT_INLINE_DUMP"), 8192),
+        (set("VL_OPT_FLAT_DUMP"), 16384),
+        (set("VL_OPT_MV_DUMP"), 32768),
+        (set("VL_OPT_ESCAPE_DUMP"), 65536),
+        (engine_wasmtime, 131072),
+        (set("VL_OPT_NO_CHUNK"), 262144),
+    ];
+    Ok(bits
+        .iter()
+        .filter(|(b, _)| *b)
+        .fold(roundtrip, |acc, (_, bit)| acc | bit))
+}
+
+/// The compiler's whole `-O` chain (`optPipeStart`, `compiler/opt_pipe.vl`) on `bytes`, on one
+/// instance: the host answers its requests — validating a module, printing, a source map's
+/// moves, a dump, the escape step's `wasm-opt` run — and writes the module it ends with to
+/// `sink`. Answers the rung's `wasm-opt` argv over it.
+#[allow(clippy::too_many_arguments)]
+fn opt_pipeline(
+    bytes: &[u8],
+    sink: &str,
+    flag: &str,
+    options: i32,
+    low_memory: Option<i64>,
+    map: Option<&str>,
+    moved: &mut dyn FnMut(&[u8]) -> Result<()>,
+    engine: &Engine,
+    compiler: &CompilerSource,
+) -> Result<Vec<String>> {
+    let validate = |b: &[u8]| {
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(b)
+            .map(|_| ())
+    };
+    // The input validates on another thread while the steps before its answer run.
+    std::thread::scope(|s| {
+        let mut check = Some(s.spawn(|| validate(bytes).is_ok()));
+        let mut input_valid = None;
+        let (mut store, inst) = load_compiler(engine, compiler)?;
+        opt_stage(&mut store, &inst, bytes)?;
+        let start = inst
+            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "optPipeStart")
+            .map_err(|e| {
+                e.context(
+                    "`-O` runs through the compiler's `optPipeStart`, which this seed predates",
+                )
+            })?;
+        let resume = inst.get_typed_func::<i32, i32>(&mut store, "optPipeResume")?;
+        let argv_of = inst.get_typed_func::<(), i32>(&mut store, "optPipeArgv")?;
+        let rung = if flag == "-O3" { 3 } else { 1 };
+        let low = low_memory.map_or(0, |n| n as i32);
+        let fault = inline_fault() as i32;
+        let mut rq = start.call(&mut store, (rung, low, options, fault))?;
+        loop {
+            let data = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
+            let argv = |store: &mut Store<()>| -> Result<Vec<String>> {
+                argv_of.call(&mut *store, ())?;
+                let text = BytesOut::probe(&mut *store, &inst, "optOut")?.read(&mut *store)?;
+                Ok(String::from_utf8_lossy(&text)
+                    .split_terminator('\n')
+                    .map(String::from)
+                    .collect())
+            };
+            let answer = match rq {
+                0 => {
+                    std::fs::write(sink, &data)?;
+                    return argv(&mut store);
+                }
+                1 => {
+                    eprint!("{}", String::from_utf8_lossy(&data));
+                    0
+                }
+                2 => match validate(&data) {
+                    Ok(()) => 1,
+                    Err(e) => {
+                        opt_stage(&mut store, &inst, e.to_string().as_bytes())?;
+                        0
+                    }
+                },
+                3 => *input_valid
+                    .get_or_insert_with(|| check.take().is_some_and(|h| h.join().unwrap_or(false)))
+                    as i32,
+                4 => {
+                    moved(&data)?;
+                    0
+                }
+                5..=8 => {
+                    let var = [
+                        "VL_OPT_INLINE_DUMP",
+                        "VL_OPT_FLAT_DUMP",
+                        "VL_OPT_MV_DUMP",
+                        "VL_OPT_ESCAPE_DUMP",
+                    ][(rq - 5) as usize];
+                    if let Some(dump) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                        std::fs::write(dump, &data)?;
+                    }
+                    0
+                }
+                9 => {
+                    let passes = argv(&mut store)?;
+                    std::fs::write(sink, &data)?;
+                    optimize_in_place(sink, flag, &passes, map)?;
+                    let stepped = std::fs::read(sink).map_err(|e| {
+                        Error::from(e).context(format!("reading back the {flag}'d `{sink}`"))
+                    })?;
+                    opt_stage(&mut store, &inst, &stepped)?;
+                    1
+                }
+                10 => bail!("{}", String::from_utf8_lossy(&data)),
+                rc => {
+                    bail!("the compiler's -O pipeline made a request this host does not know: {rc}")
+                }
+            };
+            rq = resume.call(&mut store, answer)?;
+        }
+    })
+}
+
+/// The `wasm-opt` worker count when `$BINARYEN_CORES` is unset. Measured on plumb units
+/// (docs/internals/optimizer-in-vl.md): four threads cost the CPU of
+/// one, while binaryen's default of one per core cost 1.2-1.7x that and 2.5x the memory.
+const BINARYEN_CORES_DEFAULT: usize = 4;
+
+/// Shell out to `wasm-opt` to rewrite the emitted module IN PLACE with one of the
+/// two rungs above (`passes` from `rung_argv`, its `--no-inline` marks first, since
+/// `--no-inline=` is itself a pass and must run before the inliner), or with the escape step
+/// (`ESCAPE_INLINE_PASSES`) that runs before them.
+///
+/// A missing `wasm-opt` is a HARD ERROR, not a soft no-op. `-O` / `-O3` are never
+/// implied — a build only reaches here because the caller typed the flag — and
+/// silently handing back an unoptimized module at exit 0 makes every downstream
+/// check believe it got an optimized one. That is not hypothetical: it has produced
+/// published `-O3` timings that were re-runs of the `-O0` module (byte-identical,
+/// md5 verified) more than once, and both `bench/run.sh` and the `selfhost_native_opt`
+/// tests carry hand-written guards that exist only to detect this. A plain
+/// `vl build` never calls this function, so a toolchain without binaryen keeps
+/// working for every build that did not ask to be optimized.
+///
+/// `map`, when given, is the module's source map: binaryen reads it and writes it back
+/// rewritten for the module it writes (`--source-map`, D3561).
+///
+/// Runs `wasm-opt` over `path` in place, once per `--then`-separated stage of `passes`, each
+/// stage on the one before's output; with no `--then` it is one run.
+fn optimize_in_place<S: AsRef<str>>(
+    path: &str,
+    flag: &str,
+    passes: &[S],
+    map: Option<&str>,
+) -> Result<()> {
+    let all: Vec<&str> = passes.iter().map(AsRef::as_ref).collect();
+    for stage in all.split(|p| *p == "--then") {
+        optimize_stage(path, flag, stage, map)?;
+    }
+    Ok(())
+}
+
+fn optimize_stage(path: &str, flag: &str, passes: &[&str], map: Option<&str>) -> Result<()> {
+    let Some(opt) = binaryen_tool("wasm-opt", "VL_WASM_OPT") else {
+        // The unoptimized module is already on disk at this point. Leaving it there
+        // would re-open the hole from the other side: a caller that ignores the exit
+        // status still finds a plausible artifact, and a previously-good output has
+        // just been overwritten by an unoptimized one. A failed build leaves nothing.
+        let _ = std::fs::remove_file(path);
+        let install = if cfg!(target_os = "macos") {
+            "`brew install binaryen`"
+        } else {
+            "your package manager, or https://github.com/WebAssembly/binaryen/releases"
+        };
+        bail!(
+            "{flag} requires `wasm-opt` and none was found on PATH — install binaryen ({install}), \
+             or set $VL_WASM_OPT. (Build without {flag} to emit the unoptimized module.)"
+        );
+    };
+    let mut argv: Vec<&str> = vec![path];
+    argv.extend_from_slice(passes);
+    argv.extend_from_slice(BINARYEN_FEATURES);
+    if let Some(m) = map {
+        argv.extend_from_slice(&["--input-source-map", m, "--output-source-map", m]);
+    }
+    argv.extend_from_slice(&["-o", path]);
+    let mut cmd = std::process::Command::new(&opt);
+    cmd.args(&argv);
+    // Binaryen spins a worker per core by default; past a handful the extra threads buy
+    // little wall time and cost CPU and memory, which is what a build farm pays for. An
+    // explicit `$BINARYEN_CORES` wins, then `$VL_JOBS`; only with neither set does the cap
+    // apply. The output does not depend on the thread count.
+    if std::env::var_os("BINARYEN_CORES").is_none() {
+        let cores = match vl_jobs() {
+            Some(n) => n,
+            None => std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(BINARYEN_CORES_DEFAULT),
+        };
+        cmd.env("BINARYEN_CORES", cores.to_string());
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| Error::from(e).context(format!("running wasm-opt `{opt}`")))?;
+    if !status.success() {
+        bail!("wasm-opt `{opt}` failed (exit {:?})", status.code());
+    }
+    Ok(())
+}
+
+/// `vl build --wat`: shell out to `wasm-dis` to write a `.wat` text dump beside the
+/// emitted module. Like `-O`, WasmGC output needs the GC + reference-type features
+/// enabled for `wasm-dis` to parse it (NOT `-all` — see `optimize_in_place`), and
+/// carries `--enable-bulk-memory` for symmetry with `-O`. Measured: `wasm-dis`
+/// tolerates bulk-memory opcodes either way (rc=0 both), so this flag changes nothing
+/// today — the shared `BINARYEN_FEATURES` is what keeps the binaryen call sites from
+/// drifting apart. A missing `wasm-dis` is a soft no-op (the `.wasm` is already written).
+fn disassemble_to_wat(wasm_path: &str, wat_path: &str) -> Result<()> {
+    let Some(dis) = binaryen_tool("wasm-dis", "VL_WASM_DIS") else {
+        binaryen_missing_note("--wat", "wasm-dis", "VL_WASM_DIS", "skipped the .wat");
+        return Ok(());
+    };
+    let mut argv: Vec<&str> = vec![wasm_path];
+    argv.extend_from_slice(BINARYEN_FEATURES);
+    argv.extend_from_slice(&["-o", wat_path]);
+    let status = std::process::Command::new(&dis)
+        .args(&argv)
+        .status()
+        .map_err(|e| Error::from(e).context(format!("running wasm-dis `{dis}`")))?;
+    if !status.success() {
+        bail!("wasm-dis `{dis}` failed (exit {:?})", status.code());
+    }
+    // A native Windows `wasm-dis` writes `\r\n`; the dump is `\n` on every platform.
+    if cfg!(windows) {
+        if let Ok(text) = std::fs::read_to_string(wat_path) {
+            if text.contains('\r') {
+                std::fs::write(wat_path, text.replace("\r\n", "\n"))?;
+            }
+        }
+    }
+    println!("wrote {wat_path}");
+    Ok(())
+}
+
+/// `vl build`: prove the module we just wrote is one the engine will ACCEPT.
+///
+/// The compiler's `compileSrc` returning 0 means "the emitter ran to completion",
+/// NOT "the bytes are a valid module" — nothing in the guest can decide the latter,
+/// because the wasm validator lives in the engine and the guest is a VL program with
+/// no engine. So before this existed, an emitter bug that lowered the wrong type
+/// produced a module `vl build` wrote and reported `wrote x.wasm (92 bytes)` for,
+/// exiting 0, which `vl run` then rejected outright. Measured on master `08469b0`
+/// with `function mk<T>(_x: T): ((i32) => i32) | null { return null }` +
+/// `const a = mk(1)`: `vl run` exited 1 ("expected i32, found (ref null $type)")
+/// while `vl build -o x.wasm` exited 0, and `vl run x.wasm` on the artifact it
+/// blessed exited 1 with the same error.
+///
+/// `Module::validate` is EXACTLY the check `vl run` fails on — `Module::new`
+/// (`run_program_with`) validates before it translates — minus the Cranelift
+/// codegen `Module::new` also does. Measured (interleaved A/B, n=21, medians):
+/// the 1,031,680-byte compiler self-build pays +18.2 ms on 1,431 ms (+1.3%), a
+/// small corpus program +2.25 ms on 5.7 ms. So the cost is a scan, not a compile,
+/// and it is invisible on the build that dominates every gate.
+///
+/// Takes `bytes`, the module the caller already holds, rather than reading `path` back
+/// off disk, so an output that cannot be read back (`/dev/null`, a pipe, a write-only
+/// mount) still validates. The `-O`/`-O3` caller rewrites the file through `wasm-opt`,
+/// reads it back itself and passes those bytes; `path` only names the file in the error.
+///
+/// The file is left in place on failure, and this runs after `--wat`, because a
+/// module that fails to validate is precisely the one a compiler dev needs to
+/// disassemble. The exit code — not the artifact's absence — is what tells a
+/// caller not to use it. `--no-validate` writes the artifact without the gate.
+fn validate_written_module(engine: &Engine, bytes: &[u8], path: &str) -> Result<()> {
+    by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
+        Error::from(e).context(format!(
+            "`{path}` is not a valid WebAssembly module — it was written, but it cannot \
+             instantiate (this is a compiler emit bug; `--no-validate` skips this check)"
+        ))
+    })
+}
+
+/// Compile `source` through the seed (names enabled, for legible trap traces) and
+/// run the emitted module on the user-program engine.
+fn compile_and_run(
+    compiler: &CompilerSource,
+    source: &str,
+    source_path: &str,
+    run_engine: &Engine,
+    palette: Palette,
+    link: LinkOpts,
+    js: Option<&js_engine::JsEngine>,
+) -> Result<()> {
+    let compile_engine = compile_engine(source.len())?;
+    // The module a miss compiles to decide whether its bytes may be stored, kept so the
+    // run does not compile it a second time.
+    let compiled: std::cell::RefCell<Option<Module>> = std::cell::RefCell::new(None);
+    // `_located`, so a module the engine refuses can still be traced back to the
+    // function that emitted it (D1578). The instance is read only on that failure path,
+    // and a module the engine refuses is never stored, so a hit never needs one.
+    let (mut bytes, session) = compile_cache::serve(
+        run_cache_action(compiler, source, source_path, link).as_ref(),
+        &read_module_key,
+        || {
+            compile_vl_located(
+                &compile_engine,
+                compiler,
+                source,
+                source_path,
+                "compileSrc",
+                Names::Full,
+                link,
+            )
+        },
+        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
+            pack_compile(r, |b| match user_module(run_engine, b) {
+                Ok(m) => {
+                    *compiled.borrow_mut() = Some(m);
+                    true
+                }
+                Err(_) => false,
+            })
+        },
+        unpack_compile,
+    )?;
+    // The third seam, like the other two: `None` on every real run. A bypass variable, so
+    // the cache is off and `compiled` is empty whenever it fires.
+    if let Some(f) = fault_injection()? {
+        inject_fault(&f, &mut bytes)?;
+    }
+    if let Some(js) = js {
+        return js_engine::run(js, &bytes);
+    }
+    let module = compiled.into_inner();
+    let sink = |bytes: &[u8]| {
+        use std::io::Write;
+        stdout_or_stop(std::io::stdout().write_all(bytes));
+    };
+    match run_compiled(run_engine, &bytes, module, sink, palette) {
+        Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
+        ok => ok,
+    }
+}
+
+/// The switches every pump but a `--codegen` check's arms on its instance (`vl check`, `vl test`,
+/// `vl fmt`, `vl type`): the instruments its reports read.
+fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
+    let mut store = store;
+    arm_cls_census(inst, &mut store);
+    arm_test_fault(inst, &mut store)?;
+    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    arm_opaque_snames(inst, &mut store);
+    // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
+    // stays a build's.
+    if std::env::var_os("VL_REP_SHADOW").is_some() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setRepShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// The module a `vl check --codegen <file>` validated (emitted with names, as `vl run` emits it)
+/// is stored under `vl run`'s key, and without its name sections under a plain `vl build`'s,
+/// each with the check's reads so far as the transcript: a superset of the compile's, so a hit
+/// is still a replay. Nothing is stored unless the recorded read of the entry is the file now.
+fn codegen_check_stores(compiler: &CompilerSource, path: &str, bytes: &[u8]) {
+    let Some(reads) = compile_cache::shared_reads() else {
+        return;
+    };
+    let Some(source) = read_utf8(std::path::Path::new(path)) else {
+        return;
+    };
+    let entry = Some(sha256(source.as_bytes()));
+    if !reads.iter().any(|(k, h)| k == path && *h == entry) {
+        return;
+    }
+    let link = LinkOpts::default();
+    if let Some(a) = run_cache_action(compiler, &source, path, link) {
+        a.store_for(reads.clone(), &[&[0u8][..], bytes].concat());
+    }
+    let staged = format!("{path}\0{:?}\0{link:?}\0false\0", Names::Off);
+    if let Some(a) = build_cache_action(&staged, &source, compiler, false, false) {
+        a.store_for(reads, &[&[0u8][..], &strip_name_sections(bytes)].concat());
+    }
+}
+
+/// The file of a `vl check` whose emitted module `vl run` can reuse: one file argument, a
+/// `--codegen`, no other flag but `--concise` and `--severity=`, and the compile cache on.
+fn codegen_check_file(args: &[String]) -> Option<&str> {
+    if args.first().map(String::as_str) != Some("check") || compile_cache::mode().is_err() {
+        return None;
+    }
+    let mut codegen = false;
+    let mut file = None;
+    for a in args.iter().skip(1) {
+        match a.as_str() {
+            "--codegen" => codegen = true,
+            "--concise" => {}
+            s if s.starts_with("--severity=") => {}
+            s if s.starts_with('-') || file.is_some() => return None,
+            s => file = Some(s),
+        }
+    }
+    let file = file.filter(|f| codegen && std::path::Path::new(f).is_file())?;
+    Some(file)
+}
+
+/// `bytes` without the custom sections `--names` adds (`name`, `vl-src`): the module a build
+/// with names off emits, since the emitter keeps them a strippable tail of a plain build's bytes
+/// (`emitProgram`, compiler/emit_sections.vl). A malformed module comes back whole.
+fn strip_name_sections(bytes: &[u8]) -> Vec<u8> {
+    fn leb(b: &[u8], at: &mut usize) -> Option<usize> {
+        let (mut v, mut shift) = (0usize, 0);
+        loop {
+            let byte = *b.get(*at)?;
+            *at += 1;
+            v |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(v);
+            }
+            shift += 7;
+            if shift > 28 {
+                return None;
+            }
+        }
+    }
+    let strip = || -> Option<Vec<u8>> {
+        let mut out = bytes.get(..8)?.to_vec();
+        let mut at = 8;
+        while at < bytes.len() {
+            let start = at;
+            let id = bytes[at];
+            at += 1;
+            let size = leb(bytes, &mut at)?;
+            let end = at.checked_add(size).filter(|e| *e <= bytes.len())?;
+            if id == 0 {
+                let mut n = at;
+                let len = leb(bytes, &mut n)?;
+                let name = bytes.get(n..n.checked_add(len)?)?;
+                if name == b"name" || name == b"vl-src" {
+                    at = end;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&bytes[start..end]);
+            at = end;
+        }
+        Some(out)
+    };
+    strip().unwrap_or_else(|| bytes.to_vec())
+}
+
+/// `vl run`'s compile-cache action: keyed on what `compile_vl_instance` stages (the entry
+/// path, the name sections, the link options), what `stage_program` stages (the VL root,
+/// the cwd, the entry's bytes), the seed bytes that compile and, as `vl build` does, the
+/// resolved colour of stderr, where a refusal prints. The run engine is not a part: the
+/// stored result is the emitted wasm or a refusal, and the module cache keys its compile apart.
+fn run_cache_action(
+    compiler: &CompilerSource,
+    source: &str,
+    source_path: &str,
+    link: LinkOpts,
+) -> Option<compile_cache::Action> {
+    use std::io::IsTerminal;
+    compile_cache::Action::new("run", || {
+        let (root, cwd) = staged_root_and_cwd();
+        let staged = format!("{source_path}\0{:?}\0{link:?}", Names::Full);
+        let color = if color_ok(std::io::stderr().is_terminal()) { "color" } else { "plain" };
+        Some(vec![
+            compiler_hash(compiler)?.to_vec(),
+            staged.into_bytes(),
+            color.as_bytes().to_vec(),
+            DiagStyle::get().key().into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+            sha256(source.as_bytes()).to_vec(),
+        ])
+    })
+}
+
+/// The `--extern NAME=VALUE` fields of a parsed command line, each checked there.
+fn defines_of(cl: &CommandLine) -> Vec<(String, String)> {
+    cl.all("extern")
+        .filter_map(|spec| spec.split_once('='))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Set while `run_built`'s build runs, so the build's `wrote …` line stays off the run's stderr.
+static RUN_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
+/// `-O3`, `--names`, `--no-validate`) and its link flags, read back for the run. A build the
+/// compiler refuses fails here exactly as `vl build` does.
+fn run_built(file: &str, cl: &CommandLine, engine_wasmtime: bool) -> Result<Vec<u8>> {
+    let out = std::env::temp_dir().join(format!(
+        "vl-run-{}-{}.wasm",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let builds: Vec<&str> = cl.all("build").collect();
+    let opt = if builds.contains(&"-O3") {
+        Some("-O3")
+    } else if builds.contains(&"-O") {
+        Some("-O")
+    } else {
+        None
+    };
+    let mut link = LinkOpts::of(cl);
+    link.optimizing = opt.is_some();
+    let opts = BuildOpts {
+        input: file.to_string(),
+        out: out.to_string_lossy().into_owned(),
+        compiler: cl.owned("compiler"),
+        dts: None,
+        names: builds.contains(&"--names"),
+        wat: false,
+        no_validate: builds.contains(&"--no-validate"),
+        keep_invalid: cl.owned("keep-invalid"),
+        source_map: false,
+        stable_layout: false,
+        opt,
+        low_memory: None,
+        link,
+        engine_wasmtime,
+    };
+    RUN_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
+    let built = build_cmd(&opts).and_then(|()| {
+        std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"))
+    });
+    RUN_BUILD.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_file(&out);
+    built
+}
+
+/// `vl run` — compile + run a VL program, matching the TS CLI's `run`. Source comes
+/// from (in priority) `-e "<snippet>"`, a file argument, or stdin (when piped). A
+/// file whose bytes start with the wasm magic runs straight through wasmtime (a
+/// prebuilt module — lets `vl build`/`-O` output be run end to end); otherwise the
+/// source is compiled through the seed and the emitted module is run. The seed parsed
+/// the command line and refused what it could (`compiler/cli_args.vl`).
+fn run_cmd(cl: &CommandLine) -> Result<()> {
+    use std::io::{IsTerminal, Read};
+    if cl.has("batch") {
+        return run_batch(cl);
+    }
+    PROGRAM_STDIN.store(true, std::sync::atomic::Ordering::Relaxed);
+    let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
+    let link = LinkOpts::of(cl);
+    let inline = cl.owned("inline");
+    let file = cl.owned("file");
+    // The PROGRAM's own arguments — what `__args_count__` / `__args_get__` answer for: the
+    // positionals after the source file, then everything after `--` verbatim.
+    set_program_args(&cl.all("arg").map(String::from).collect::<Vec<_>>());
+    *GLOBAL_DEFINES.lock().unwrap() = defines_of(cl);
+    let compiler = resolve_compiler(cl.owned("compiler"));
+    let js = js_engine::resolve(engine);
+
+    const USAGE: &str = concat!(
+        "usage: vl run <file.vl> [args...] [-- args...] | -e <source> | < stdin\n",
+        "       a program argument that looks like a flag goes after `--`: ",
+        "vl run <file.vl> -- -v\n",
+        "       `vl help run` shows the full flag list",
+    );
+    let profile = ProgramProfile::of(cl);
+    let collector = run_collector()?;
+    let mut run_cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    match &profile {
+        Some(ProgramProfile::Json(_)) => {
+            run_cfg.epoch_interruption(true);
+        }
+        Some(ProgramProfile::Perf(strategy)) => {
+            run_cfg.profiler(*strategy);
+        }
+        None => {}
+    }
+    let run_engine = Engine::new(&run_cfg)?;
+    if let Some(p) = profile {
+        let copying = matches!(collector, Collector::Auto | Collector::Copying);
+        begin_program_profile(p, &run_engine, copying);
+    }
+    let gc_stats = maybe_install_gc_stats();
+    // The program's print output goes to THIS process's stdout, so stdout is the
+    // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even
+    // when stderr is still a terminal.
+    let palette = Palette::of(match cl.get("color") {
+        Some("always") => true,
+        Some("never") => false,
+        _ => color_ok(std::io::stdout().is_terminal()),
+    });
+
+    // A build flag runs the module `vl build` writes; the seed refused one without a source
+    // file to build.
+    if let (true, Some(f)) = (cl.has("build"), &file) {
+        let built = run_built(f, cl, js.is_none())?;
+        if let Some(js) = &js {
+            return js_engine::run(js, &built);
+        }
+        return finish_gc_stats(gc_stats, run_program(&run_engine, &built, palette));
+    }
+
+    // A file argument (no `-e`): a prebuilt wasm runs directly; else it's source.
+    if let (None, Some(f)) = (&inline, &file) {
+        let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+        if raw.starts_with(b"\0asm") {
+            if let Some(js) = &js {
+                return js_engine::run(js, &raw);
+            }
+            return finish_gc_stats(gc_stats, run_program(&run_engine, &raw, palette));
+        }
+        let source = String::from_utf8(raw).map_err(|e| {
+            Error::from(e).context(format!("`{f}` is neither UTF-8 VL source nor a wasm module"))
+        })?;
+        return finish_gc_stats(
+            gc_stats,
+            compile_and_run(&compiler, &source, f, &run_engine, palette, link, js.as_ref()),
+        );
+    }
+
+    // `-e` snippet, else stdin — but only when piped: an interactive TTY has
+    // nothing to read, so blocking on stdin would hang forever; show usage.
+    let source = if let Some(src) = inline {
+        src
+    } else {
+        if std::io::stdin().is_terminal() {
+            eprintln!("{USAGE}");
+            std::process::exit(EXIT_USAGE);
+        }
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    };
+    if source.trim().is_empty() {
+        eprintln!("{USAGE}");
+        std::process::exit(EXIT_USAGE);
+    }
+    INLINE_ENTRY.store(true, Ordering::Relaxed);
+    finish_gc_stats(
+        gc_stats,
+        compile_and_run(&compiler, &source, "source.vl", &run_engine, palette, link, js.as_ref()),
+    )
+}
+
+// ── `vl test` — the runner's MECHANISM half (docs/internals/vl-test-design.md) ──
+// All runner POLICY (discovery, compilation, the plan, the report, the exit code)
+// is VL, in `compiler/cli.vl`. What lands here is exactly what a wasm program
+// cannot do for itself: instantiate modules, schedule them across OS threads, and
+// catch a trap without dying. Three commands cross the boundary — stash a compiled
+// module, collect the registries, run the plan.
+
+/// One test file the brain compiled and handed over: its path (for messages) and
+/// the module bytes the emitter produced.
+struct TestFile {
+    path: String,
+    bytes: Vec<u8>,
+}
+
+/// What COLLECTION learned about one file. The `Module` is kept so the run phase
+/// does not pay Cranelift a second time — collection is where that cost lands, and
+/// it is paid in parallel.
+struct TestRegistry {
+    /// The file's path as the report names it, for `--no-capture`'s `=== RUN` lines.
+    path: String,
+    module: Option<Module>,
+    /// The module's `boolean` extern globals (`extern_bool_names`), for each re-instantiation.
+    ext_bools: Vec<String>,
+    names: Vec<String>,
+    skips: Vec<i32>,
+    /// "" unless the module failed to load or its top level trapped during
+    /// registration — then this file contributes no tests and one failure.
+    error: String,
+    /// The instance collection ran the top level in. The run phase takes it, so a file's
+    /// top level runs once per `vl test` rather than once per phase; reading the registry
+    /// changes no state, so it is still registered-but-untouched when the first test runs.
+    /// `None` when the file is re-instantiated for its run instead (`test_keep_instance`).
+    live: Mutex<Option<(Store<()>, Instance)>>,
+    /// Where `live` and every re-instantiation print (`TestSink`).
+    sink: TestSink,
+    /// What the top level printed while collection ran it, reported as the file's own block.
+    top_output: String,
+}
+
+/// A test file's output capture. Collection opens it to keep what the top level prints; the
+/// run phase clears it before each test, so a re-instantiation's top level reaches no test.
+/// A `stream` sink (`--no-capture`) writes each line to stdout as it is printed instead.
+#[derive(Clone, Default)]
+struct TestSink {
+    buf: Arc<Mutex<Vec<u8>>>,
+    on: Arc<std::sync::atomic::AtomicBool>,
+    stream: bool,
+}
+
+impl TestSink {
+    fn streaming(stream: bool) -> TestSink {
+        TestSink {
+            stream,
+            ..TestSink::default()
+        }
+    }
+
+    fn open(&self) {
+        self.on.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Take what the sink holds, leaving it empty.
+    fn take(&self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut *self.buf.lock().unwrap())).into_owned()
+    }
+
+    /// Under `--no-capture`, a `=== RUN` line on stdout before the output it heads, so a
+    /// hang shows which test or file was running.
+    fn announce(&self, what: &str) {
+        if self.stream {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "=== RUN  {what}");
+            let _ = out.flush();
+        }
+    }
+
+    fn writer(&self) -> impl Fn(&[u8]) + Send + Sync + Clone + 'static {
+        let sink = self.clone();
+        move |bytes: &[u8]| {
+            if sink.stream {
+                use std::io::Write as _;
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(bytes);
+                let _ = out.flush();
+            } else if sink.on.load(std::sync::atomic::Ordering::Relaxed) {
+                sink.buf.lock().unwrap().extend_from_slice(bytes);
+            }
+        }
+    }
+}
+
+/// The outcome of one planned test. `status`: 0 passed, 1 failed, 2 skipped.
+struct TestOutcome {
+    status: i32,
+    message: String,
+    output: String,
+}
+
+/// Run `job` over `0..n` across `jobs` OS threads and return the results IN INDEX
+/// ORDER, so the report is deterministic however the work was scheduled.
+///
+/// Hand-rolled over `std::thread::scope` + an atomic cursor rather than pulling in
+/// rayon: the host's whole dependency list is wasmtime + anyhow, and at this
+/// granularity (one unit of work = one wasm module) a work-stealing scheduler buys
+/// nothing a shared cursor does not.
+fn parallel_map<T: Send>(n: usize, jobs: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    parallel_map_stack(n, jobs, None, job)
+}
+
+/// `parallel_map` on threads with a `stack`-byte native stack. A worker that runs the
+/// compiler seed needs `MAIN_THREAD_STACK`, because the seed engine's wasm stack is
+/// sized for the thread `main` runs on.
+fn parallel_map_stack<T: Send>(
+    n: usize,
+    jobs: usize,
+    stack: Option<usize>,
+    job: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    if n == 0 {
+        return Vec::new();
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = jobs.max(1).min(n);
+    let cursor = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<T>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let slots_ref = &slots;
+    let job_ref = &job;
+    let cursor_ref = &cursor;
+    let work = move || loop {
+        let i = cursor_ref.fetch_add(1, Ordering::Relaxed);
+        if i >= n {
+            break;
+        }
+        let value = job_ref(i);
+        *slots_ref[i].lock().unwrap() = Some(value);
+    };
+    std::thread::scope(|scope| {
+        let mut started = 0;
+        for _ in 0..workers {
+            let mut builder = std::thread::Builder::new();
+            if let Some(bytes) = stack {
+                builder = builder.stack_size(bytes);
+            }
+            // A refused reservation starts no thread at all. A smaller native stack
+            // under an engine whose wasm stack was sized for `stack` would abort the
+            // process where the wasm should trap, so the workers that did start drain
+            // the cursor, and with none started the calling thread runs the work.
+            if builder.spawn_scoped(scope, work).is_ok() {
+                started += 1;
+            }
+        }
+        if started == 0 {
+            work();
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap()
+                .expect("every index is assigned exactly once")
+        })
+        .collect()
+}
+
+thread_local! {
+    /// Set while the test runner runs a file's top level or tests on this thread: `__trap_flush__` keeps the reason in
+    /// `TRAP_REASON` for the failing test's message rather than writing it to stderr.
+    static TRAP_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Keeps trap reasons on this thread until dropped, however the test runner returns.
+struct TrapKeepGuard;
+impl TrapKeepGuard {
+    fn keep() -> Self {
+        TRAP_KEEP.with(|k| k.set(true));
+        TRAP_REASON.with(|r| r.borrow_mut().clear());
+        TrapKeepGuard
+    }
+}
+impl Drop for TrapKeepGuard {
+    fn drop(&mut self) {
+        TRAP_KEEP.with(|k| k.set(false));
+    }
+}
+
+/// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
+fn trap_text_with_reason(e: &Error) -> String {
+    let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    if reason.is_empty() {
+        trap_text(e)
+    } else {
+        format!("{reason}\n{}", trap_text(e))
+    }
+}
+
+/// The one-line cause of an execution failure, for a test report, rendered by the seed
+/// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
+fn trap_text(e: &Error) -> String {
+    let trap = e.downcast_ref::<Trap>();
+    let head = trap.map_or_else(|| format!("{e}"), Trap::to_string);
+    let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
+    trap_render("trapCauseBuild", None, &head, &root, "", "", &[]).unwrap_or(head)
+}
+
+/// Read a `<len>(i)` / `<at>(i, j)` indexed string off a test instance — the same
+/// per-code-point crossing the module fetch loop uses.
+fn read_test_str(
+    store: &mut Store<()>,
+    len: &TypedFunc<i32, i32>,
+    at: &TypedFunc<(i32, i32), i32>,
+    i: i32,
+) -> Result<String> {
+    let n = len.call(&mut *store, i)?;
+    read_guest_str(n, |j| Ok(at.call(&mut *store, (i, j))?))
+}
+
+/// The memory a kept collection instance must leave free. Every file's kept instance
+/// stays live until its run, so a suite whose top levels hold large data would hold all
+/// of it at once; below this headroom a file is re-instantiated for its run instead.
+const TEST_KEEP_HEADROOM: u64 = 4 << 30;
+
+/// Whether collection may keep this file's instance for the run (`TEST_KEEP_HEADROOM`).
+/// Kept when the headroom cannot be read, as on a host with no `/proc/meminfo`.
+fn test_keep_instance() -> bool {
+    memory_headroom().is_none_or(|bytes| bytes >= TEST_KEEP_HEADROOM)
+}
+
+/// Collect one file's registry: load the module, instantiate it (which RUNS the
+/// registrations), and read the `vlt*` exports back. The instance is kept for the run.
+///
+/// What the top level prints belongs to no test: it is kept as `top_output`, the file's own
+/// block in the report, including what printed before a top-level trap.
+fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+    let _keep = TrapKeepGuard::keep();
+    let sink = TestSink::streaming(stream);
+    let failed = |error: String| TestRegistry {
+        path: file.path.clone(),
+        module: None,
+        ext_bools: Vec::new(),
+        names: Vec::new(),
+        skips: Vec::new(),
+        error,
+        live: Mutex::new(None),
+        sink: TestSink::streaming(stream),
+        top_output: sink.take(),
+    };
+    let module = match user_module(engine, &file.bytes) {
+        Ok(m) => m,
+        // The emitter produced bytes the engine will not load — a compiler bug, not
+        // a test failure, so name the file the host was given.
+        Err(e) => {
+            return failed(format!(
+                "`{}` emitted a module the engine rejected: {}",
+                file.path,
+                trap_text(&e)
+            ))
+        }
+    };
+    // `Palette::OFF` because this is the instance tests run in (`run_test_file`).
+    let ext_bools = extern_bool_names(&file.bytes);
+    sink.open();
+    sink.announce(&format!("{} (top level)", file.path));
+    let (mut store, inst) =
+        match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
+            Ok(pair) => pair,
+            Err(e) => return failed(trap_text_with_reason(&e)),
+        };
+    // A module without the protocol exports registered nothing runnable. That is
+    // not an error (an empty `*.test.vl` is legal) — it reports as "no tests".
+    let (count, name_len, name_at, skipped) = match (
+        inst.get_typed_func::<(), i32>(&mut store, "vltCount"),
+        inst.get_typed_func::<i32, i32>(&mut store, "vltNameLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut store, "vltNameAt"),
+        inst.get_typed_func::<i32, i32>(&mut store, "vltSkipped"),
+    ) {
+        (Ok(c), Ok(l), Ok(a), Ok(s)) => (c, l, a, s),
+        _ => {
+            return TestRegistry {
+                path: file.path.clone(),
+                module: Some(module),
+                ext_bools,
+                names: Vec::new(),
+                skips: Vec::new(),
+                error: String::new(),
+                live: Mutex::new(None),
+                top_output: sink.take(),
+                sink,
+            }
+        }
+    };
+    let read = (|| -> Result<(Vec<String>, Vec<i32>)> {
+        let n = count.call(&mut store, ())?;
+        let mut names = Vec::with_capacity(n.max(0) as usize);
+        let mut skips = Vec::with_capacity(n.max(0) as usize);
+        for i in 0..n {
+            names.push(read_test_str(&mut store, &name_len, &name_at, i)?);
+            skips.push(skipped.call(&mut store, i)?);
+        }
+        Ok((names, skips))
+    })();
+    match read {
+        Ok((names, skips)) => TestRegistry {
+            path: file.path.clone(),
+            module: Some(module),
+            ext_bools,
+            names,
+            skips,
+            error: String::new(),
+            live: Mutex::new(test_keep_instance().then_some((store, inst))),
+            top_output: sink.take(),
+            sink,
+        },
+        Err(e) => failed(format!("reading the test registry: {}", trap_text(&e))),
+    }
+}
+
+/// Run one file's selected tests, in one instance, one at a time — the design's
+/// "files parallel, tests within a file serial", which is what lets a file's tests
+/// share `beforeAll`-style setup and closure-captured state. The first test runs in
+/// the instance collection left (`TestRegistry::live`), so the top level runs once.
+///
+/// A TRAP fails that test and nothing else: the call unwinds, `vltFail*` still
+/// reads the message the matcher recorded, and the module is RE-INSTANTIATED so the
+/// next test starts from the registered-but-untouched state (registration replays
+/// deterministically). That re-instantiation is the isolation guarantee.
+///
+/// `selected` is (plan index, the test's index within this file); the returned
+/// outcomes carry the plan index back so the caller can scatter them.
+fn run_test_file(
+    engine: &Engine,
+    reg: &TestRegistry,
+    selected: &[(usize, i32)],
+) -> Vec<(usize, TestOutcome)> {
+    let _keep = TrapKeepGuard::keep();
+    let bail_all = |msg: &str| -> Vec<(usize, TestOutcome)> {
+        selected
+            .iter()
+            .map(|&(k, _)| {
+                (
+                    k,
+                    TestOutcome {
+                        status: 1,
+                        message: msg.to_string(),
+                        output: String::new(),
+                    },
+                )
+            })
+            .collect()
+    };
+    let Some(module) = &reg.module else {
+        return bail_all(&reg.error);
+    };
+    // Collection's instance, whose top level has already run; a file none of whose
+    // tests was selected just drops it.
+    let kept = reg.live.lock().unwrap().take();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let captured = reg.sink.buf.clone();
+    let sink = reg.sink.writer();
+    reg.sink.open();
+    // `Palette::OFF` IS LOAD-BEARING, not a default. A failing test's captured
+    // output is pushed CHARACTER BY CHARACTER into a VL string (`out_push`, at
+    // CMD_TEST_RUN) for the VL reporter to lay out — so an escape here would be an
+    // escape living inside a VL string value, which the ruling forbids, and it
+    // would land inside the reporter's own styling rather than beside it. The
+    // runner's summary colours itself from the host-resolved `--color` the pump
+    // injects; program output stays plain text.
+    let mut live = match kept {
+        Some(pair) => pair,
+        None => {
+            reg.sink
+                .announce(&format!("{} (top level, again)", reg.path));
+            match instantiate_program(engine, module, &reg.ext_bools, sink.clone(), Palette::OFF) {
+                Ok(pair) => pair,
+                Err(e) => return bail_all(&trap_text_with_reason(&e)),
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(selected.len());
+    for (done, &(plan_idx, local)) in selected.iter().enumerate() {
+        captured.lock().unwrap().clear();
+        if let Some(name) = reg.names.get(local as usize) {
+            reg.sink.announce(&format!("{}: {name}", reg.path));
+        }
+        let (store, inst) = &mut live;
+        let run = match inst.get_typed_func::<i32, i32>(&mut *store, "vltRun") {
+            Ok(f) => f,
+            Err(e) => {
+                out.push((
+                    plan_idx,
+                    TestOutcome {
+                        status: 1,
+                        message: format!("no `vltRun` export: {}", trap_text(&e)),
+                        output: String::new(),
+                    },
+                ));
+                continue;
+            }
+        };
+        let result = run.call(&mut *store, local);
+        if let Some(w) = io_win_of_instance(&mut *store, inst) {
+            io_drain(&mut *store, &w, &sink);
+        }
+        let text = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
+        match result {
+            Ok(1) => out.push((
+                plan_idx,
+                TestOutcome {
+                    status: 2,
+                    message: String::new(),
+                    output: String::new(),
+                },
+            )),
+            Ok(0) => out.push((
+                plan_idx,
+                TestOutcome {
+                    status: 0,
+                    message: String::new(),
+                    output: text,
+                },
+            )),
+            Ok(other) => out.push((
+                plan_idx,
+                TestOutcome {
+                    status: 1,
+                    message: format!("`vltRun` returned {other} (expected 0 or 1)"),
+                    output: text,
+                },
+            )),
+            Err(e) => {
+                // The matcher recorded its message before trapping; read it back off
+                // the (unwound but intact) instance. An empty one means the trap came
+                // from somewhere else — a raw `__trap__()`, a bad index — so the
+                // engine's own trap text is the message.
+                let mut message = String::new();
+                if let (Ok(len), Ok(at)) = (
+                    inst.get_typed_func::<(), i32>(&mut *store, "vltFailLen"),
+                    inst.get_typed_func::<i32, i32>(&mut *store, "vltFailAt"),
+                ) {
+                    if let Ok(s) = read_cli_str(&mut *store, &len, &at) {
+                        message = s;
+                    }
+                }
+                if message.is_empty() {
+                    message = trap_text_with_reason(&e);
+                }
+                TRAP_REASON.with(|r| r.borrow_mut().clear());
+                out.push((
+                    plan_idx,
+                    TestOutcome {
+                        status: 1,
+                        message,
+                        output: text,
+                    },
+                ));
+                // Re-instantiate for the next test, when there is one. A failure here is
+                // terminal for the rest of THIS file only.
+                if done + 1 == selected.len() {
+                    break;
+                }
+                reg.sink
+                    .announce(&format!("{} (top level, again after a trap)", reg.path));
+                match instantiate_program(
+                    engine,
+                    module,
+                    &reg.ext_bools,
+                    sink.clone(),
+                    Palette::OFF,
+                ) {
+                    Ok(pair) => live = pair,
+                    Err(e) => {
+                        let msg = format!("re-instantiating after a trap: {}", trap_text_with_reason(&e));
+                        let done: Vec<usize> = out.iter().map(|(k, _)| *k).collect();
+                        for &(k, _) in selected {
+                            if !done.contains(&k) {
+                                out.push((
+                                    k,
+                                    TestOutcome {
+                                        status: 1,
+                                        message: msg.clone(),
+                                        output: String::new(),
+                                    },
+                                ));
+                            }
+                        }
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The engine test programs load and run on, built once per `vl test` and shared
+/// by BOTH phases. It must be one engine: a `Module` belongs to the engine that
+/// compiled it, and instantiating a collect-phase module in a run-phase store built
+/// on a second engine fails as `incompatible import type for imports::__print_i32__`
+/// — the import types are structurally identical but engine-local, so the mismatch
+/// reads as a print-ABI bug and is nothing of the sort. Built lazily so `vl check`
+/// and `vl fmt`, which share this pump, never pay for an engine they do not use.
+fn test_engine(slot: &mut Option<Engine>) -> Result<Engine> {
+    if let Some(engine) = slot {
+        return Ok(engine.clone());
+    }
+    let engine = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
+    *slot = Some(engine.clone());
+    Ok(engine)
+}
+
+/// How many workers to use: the brain's `--jobs` when it asked for one, else `$VL_JOBS`,
+/// else one per available core. (`--jobs` is POLICY the VL side parses; the environment
+/// and the ncpu default are mechanism only the host can see.)
+fn test_worker_count(requested: i32) -> usize {
+    if requested > 0 {
+        return requested as usize;
+    }
+    if let Some(n) = vl_jobs() {
+        return n;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+/// `$VL_JOBS` as a positive worker count, or `None` when it is unset. A value that is not a
+/// positive integer is `None` too, after a one-line warning (printed once per process), so a
+/// typo falls back to the default rather than failing the run.
+fn vl_jobs() -> Option<usize> {
+    static JOBS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *JOBS.get_or_init(|| {
+        let raw = std::env::var("VL_JOBS").ok()?;
+        let parsed = parse_vl_jobs(&raw);
+        if parsed.is_none() {
+            eprintln!("vl: ignoring VL_JOBS={raw:?}: want a positive integer");
+        }
+        parsed
+    })
+}
+
+/// A `$VL_JOBS` value as a worker count: a positive integer, surrounding blanks allowed.
+fn parse_vl_jobs(raw: &str) -> Option<usize> {
+    raw.trim().parse::<usize>().ok().filter(|n| *n > 0)
+}
+
+/// What one pooled compile is assumed to hold at its peak, for the memory cap below.
+/// Each worker is a whole compiler instance with its own heap. The allowance is about
+/// twice what the largest consumer graph measured (docs/internals/vl-test-design.md,
+/// "The compile pool"), so a smaller graph only leaves the cap conservative.
+const TEST_COMPILE_BUDGET: u64 = 1 << 30;
+
+/// The pool's worker cap when no memory reading is available (off Linux, or neither
+/// file readable): a guess has to be one a small machine survives.
+const TEST_COMPILE_UNMEASURED_CAP: usize = 4;
+
+/// How many compiler instances `vl test`'s compile pool runs at once: the run's worker
+/// count, no more than there are files, and no more than half of `memory_headroom()`
+/// holds at `TEST_COMPILE_BUDGET` each — or `TEST_COMPILE_UNMEASURED_CAP` when there is
+/// no reading. Never below 1.
+fn test_compile_workers(requested: i32, files: usize) -> usize {
+    let workers = test_worker_count(requested).min(files);
+    let cap = match memory_headroom() {
+        Some(bytes) => (bytes / 2 / TEST_COMPILE_BUDGET) as usize,
+        None => TEST_COMPILE_UNMEASURED_CAP,
+    };
+    workers.min(cap).max(1)
+}
+
+/// What one `vl check` root worker is assumed to hold. A worker's instance is reused
+/// across roots and a wasm heap never shrinks, so it keeps the largest root's peak:
+/// checking `compiler/entry.vl` alone peaks at 1.1 GB.
+const CHECK_ROOT_BUDGET: u64 = 2 << 30;
+
+/// The check pool's worker ceiling unless `$VL_JOBS` names a count. Headroom is read
+/// once at start, and the gate runs several multi-root checks at once that each read the
+/// same figure, so a wider default let earlyoom kill a pooled check under a loaded box.
+const CHECK_POOL_MAX: usize = 2;
+
+/// How many instances a multi-root `vl check` runs at once: `test_compile_workers`'s
+/// rule at `CHECK_ROOT_BUDGET` a worker, and at most `CHECK_POOL_MAX` unless
+/// `$VL_JOBS` is set. Never below 1.
+fn check_root_workers(roots: usize) -> usize {
+    let workers = test_worker_count(0).min(roots);
+    let cap = match memory_headroom() {
+        Some(bytes) => (bytes / 2 / CHECK_ROOT_BUDGET) as usize,
+        None => TEST_COMPILE_UNMEASURED_CAP,
+    };
+    let ceiling = if vl_jobs().is_some() { usize::MAX } else { CHECK_POOL_MAX };
+    workers.min(cap).min(ceiling).max(1)
+}
+
+/// The memory this process may still take, in bytes: the smaller of the system's
+/// `MemAvailable` and its cgroup v2 headroom (`memory.max` minus `memory.current`, when
+/// `memory.max` is not `max`), so a container's limit counts as much as the machine's.
+/// `None` when neither can be read. `$VL_TEST_HEADROOM_GIB` replaces the reading, so a
+/// test that asserts on a pool's size grades the scheduler rather than the box's load.
+fn memory_headroom() -> Option<u64> {
+    let pinned = std::env::var("VL_TEST_HEADROOM_GIB").ok();
+    if let Some(gib) = pinned.and_then(|v| v.parse::<u64>().ok()) {
+        return Some(gib << 30);
+    }
+    let available = (|| {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kib * 1024)
+    })();
+    let cgroup = (|| {
+        let max = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok()?;
+        let max: u64 = max.trim().parse().ok()?; // "max" means no limit
+        let current = std::fs::read_to_string("/sys/fs/cgroup/memory.current").ok()?;
+        let current: u64 = current.trim().parse().ok()?;
+        Some(max.saturating_sub(current))
+    })();
+    match (available, cgroup) {
+        (Some(a), Some(c)) => Some(a.min(c)),
+        (a, c) => a.or(c),
+    }
+}
+
+/// Whether this pump may stage `vl test`'s compile pool or `vl check`'s root pool. Not under
+/// `$VL_FUEL` or a guest profile: both instruments read ONE store, and a pool's cost depends
+/// on which roots its schedule gives each worker, so it would read differently on each run.
+fn compile_pool_allowed() -> bool {
+    !guest_fuel_on() && guest_profile_path().is_none()
+}
+
+/// `wiStat`'s reasons in its order, then the import-free checks `wiModStat` adds.
+const CHECK_STAT_NAMES: [&str; 11] = [
+    "served", "unseen", "dirty", "entry", "demand", "fresh", "writer", "ambient", "asks",
+    "graph", "single",
+];
+
+/// Per `CHECK_STAT_NAMES` row, the roots and module checks every instance of this run
+/// counted: each retired pool worker's, then the parent's (`$VL_CHECK_STATS=1`).
+static CHECK_STATS: Mutex<[(i64, i64); 11]> = Mutex::new([(0, 0); 11]);
+
+/// Whether `$VL_CHECK_STATS` (`1`, or `trace`) asked `vl check` for its per-reason serving counts.
+fn check_stats_on() -> bool {
+    matches!(std::env::var("VL_CHECK_STATS").ok().as_deref(), Some("1" | "trace"))
+}
+
+/// Whether `$VL_CHECK_STATS=trace` also asked for one `[check] decline` row per declined root.
+fn check_trace_on() -> bool {
+    std::env::var("VL_CHECK_STATS").ok().as_deref() == Some("trace")
+}
+
+/// Print one instance's declined-root rows (`wiTraceCount`): reason, key, module count, and
+/// the module and imported name its guard named. A seed without the trace prints none.
+fn print_check_trace(store: &mut Store<()>, inst: &Instance) {
+    let (Ok(count), Ok(len), Ok(at)) = (
+        inst.get_typed_func::<(), i32>(&mut *store, "wiTraceCount"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "wiTraceLen"),
+        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "wiTraceAt"),
+    ) else {
+        return;
+    };
+    let n = count.call(&mut *store, ()).unwrap_or(0);
+    let mut rows = String::new();
+    for i in 0..n {
+        let l = len.call(&mut *store, i).unwrap_or(0);
+        let bytes: Vec<u8> = (0..l).map(|j| at.call(&mut *store, (i, j)).unwrap_or(0) as u8).collect();
+        let row = String::from_utf8_lossy(&bytes);
+        let mut f = row.splitn(2, ' ');
+        let why: usize = f.next().and_then(|w| w.parse().ok()).unwrap_or(usize::MAX);
+        let name = CHECK_STAT_NAMES.get(why).copied().unwrap_or("?");
+        rows.push_str(&format!("[check] decline {name} {}\n", f.next().unwrap_or("")));
+    }
+    eprint!("{rows}");
+}
+
+/// Add one instance's serving counts to the run's totals. A seed without `wiModStat` adds
+/// no counts.
+fn harvest_check_instance(store: &mut Store<()>, inst: &Instance) {
+    if !check_stats_on() {
+        return;
+    }
+    if check_trace_on() {
+        print_check_trace(store, inst);
+    }
+    let (Ok(stat), Ok(mods)) = (
+        inst.get_typed_func::<i32, i32>(&mut *store, "wiStat"),
+        inst.get_typed_func::<i32, i32>(&mut *store, "wiModStat"),
+    ) else {
+        return;
+    };
+    let mut totals = CHECK_STATS.lock().unwrap();
+    for (r, row) in totals.iter_mut().enumerate() {
+        let m = mods.call(&mut *store, r as i32).unwrap_or(0).max(0);
+        // An import-free check is one root and one module.
+        let roots = if r < 10 { stat.call(&mut *store, r as i32).unwrap_or(0) } else { m };
+        row.0 += i64::from(roots.max(0));
+        row.1 += i64::from(m);
+    }
+}
+
+/// `vl check`'s run totals on stderr: under `$VL_FUEL=1`, `[fuel] guest: <n>` of the one
+/// instance that checked every root, read before the serving counts are asked for; under
+/// `$VL_CHECK_STATS=1`, one `[check]` line per reason with its roots and module checks,
+/// then the module-check total.
+fn report_check_run(store: &mut Store<()>, inst: &Instance) {
+    weigh_guest_fuel_tail(store);
+    if guest_fuel_on() {
+        if let Ok(left) = store.get_fuel() {
+            eprintln!("[fuel] guest: {}", u64::MAX - left);
+        }
+    }
+    harvest_check_instance(store, inst);
+    if check_stats_on() {
+        let totals = CHECK_STATS.lock().unwrap();
+        let mut checked = 0;
+        for (name, (roots, mods)) in CHECK_STAT_NAMES.iter().zip(totals.iter()) {
+            if *name != "served" {
+                checked += mods;
+            }
+            eprintln!("[check] {name}: roots={roots} modules={mods}");
+        }
+        eprintln!("[check] module checks: {checked}");
+    }
+}
+
+/// One pool worker: a fresh compiler instance on `module`, driven through the same
+/// command loop in compile-one mode (`cliTestPoolStage(2)`) over the single file
+/// `path`. `Ok(Ok(bytes))` is the emitted test module; `Ok(Err(text))` is the file's
+/// report entry when it did not compile; `Err` is the compiler itself failing.
+///
+/// Each worker is a fresh instance, so it is one compile-cache action: keyed on the seed and
+/// what `compile_test_file_cold` stages, and only a module that compiled is stored. The
+/// worker's `CMD_LIST_DIR` reply is a constant, so its transcript is its module reads.
+fn compile_test_file_pooled(
+    engine: &Engine,
+    module: &Module,
+    source: &CompilerSource,
+    path: &str,
+    color_arg: &str,
+) -> Result<std::result::Result<Vec<u8>, String>> {
+    let action = compile_cache::Action::new("test-pool", || {
+        let (root, cwd) = staged_root_and_cwd();
+        Some(vec![
+            compiler_hash(source)?.to_vec(),
+            ["test", path, color_arg].join("\0").into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+            b"cliTestPoolStage=2".to_vec(),
+        ])
+    });
+    compile_cache::serve(
+        action.as_ref(),
+        &read_module_key,
+        || compile_test_file_cold(engine, module, source, path, color_arg),
+        |r| match r.as_ref().ok()? {
+            Ok(bytes) => Some([&[0u8][..], bytes].concat()),
+            Err(text) => Some([&[1u8][..], text.as_bytes()].concat()),
+        },
+        |b| match (b.first(), String::from_utf8(b.get(1..).unwrap_or_default().to_vec())) {
+            (Some(0), _) => Ok(Ok(b[1..].to_vec())),
+            (Some(1), Ok(text)) => Ok(Err(text)),
+            _ => malformed_cached_result(),
+        },
+    )
+}
+
+fn compile_test_file_cold(
+    engine: &Engine,
+    module: &Module,
+    source: &CompilerSource,
+    path: &str,
+    color_arg: &str,
+) -> Result<std::result::Result<Vec<u8>, String>> {
+    let (mut store, inst) = instantiate_compiler(engine, module, source)?;
+    let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
+    let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
+    let arg_commit = inst.get_typed_func::<(), i32>(&mut store, "cliArgCommit")?;
+    arg_reset.call(&mut store, ())?;
+    // `color_arg` is the brain's worker flags, one per line, the colour last.
+    for a in ["test", path].into_iter().chain(color_arg.split('\n')) {
+        for ch in a.chars() {
+            arg_push.call(&mut store, ch as i32)?;
+        }
+        arg_commit.call(&mut store, ())?;
+    }
+    stage_vl_root_and_cwd(&mut store, &inst)?;
+    inst.get_typed_func::<i32, i32>(&mut store, "cliTestPoolStage")?
+        .call(&mut store, 2)?;
+    let next = inst.get_typed_func::<(), i32>(&mut store, "cliNext")?;
+    let cmd_path = StrOut::probe(&mut store, &inst, "cliCmdPath")?;
+    let cmd_data = StrOut::probe(&mut store, &inst, "cliCmdData")?;
+    let result_in = StrIn::probe(&mut store, &inst, "cliResult")?;
+    let file_commit = inst.get_typed_func::<i32, i32>(&mut store, "cliFileCommit")?;
+    let root_in = RootIn::probe(&mut store, &inst);
+    let dir_commit = inst.get_typed_func::<i32, i32>(&mut store, "cliDirCommit")?;
+    let exit_code = inst.get_typed_func::<(), i32>(&mut store, "cliExitCode")?;
+    let mut bytes: Option<Vec<u8>> = None;
+    let mut printed = String::new();
+    loop {
+        match from_compiler(next.call(&mut store, ()))? {
+            CMD_DONE => break,
+            CMD_LIST_DIR => {
+                // The target is one file the brain already found, so it never lists.
+                dir_commit.call(&mut store, 0)?;
+            }
+            CMD_READ_FILE => {
+                let path = cmd_path.read(&mut store)?;
+                RootIn::note(&root_in, &mut store, &path)?;
+                let data = read_module_key(&path);
+                match data {
+                    Some(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_PRINT_OUT | CMD_PRINT_ERR => {
+                printed.push_str(&cmd_data.read(&mut store)?);
+                printed.push('\n');
+            }
+            CMD_TEST_STASH => {
+                bytes = Some(BytesOut::probe(&mut store, &inst, "rbyte")?.read(&mut store)?);
+            }
+            other => bail!("vl: unknown CLI command {other} from a test compile worker"),
+        }
+    }
+    let code = exit_code.call(&mut store, ())?;
+    Ok(match (code, bytes) {
+        (0, Some(b)) => Ok(b),
+        (1, _) => Err(cmd_data.read(&mut store)?),
+        (code, _) => Err(if printed.trim().is_empty() {
+            format!("the compile worker for `{path}` stopped with exit {code}")
+        } else {
+            printed.trim_end().to_string()
+        }),
+    })
+}
+
+/// `$VL_CHECK_KEEP_MODULES=<dir>`: under `vl check --codegen`, keep every module the engine
+/// accepts as `<dir>/<file name>.wasm`, compiled with the names `vl run` compiles with, so a
+/// caller that has just checked a file runs those bytes instead of compiling it again (the
+/// distilled corpus grader). Files are keyed by name alone, so a run's file names must differ;
+/// under `$VL_CHECK_KEEP_MODULES_KEY=path` a file is keyed by its path as given, `/` as `__`
+/// (the corpus oracle, whose cases share names). A seed whose CMD_VALIDATE does not name its
+/// file keeps nothing, and says so.
+fn keep_modules_dir(
+    store: &mut Store<()>,
+    inst: &Instance,
+) -> Result<Option<std::path::PathBuf>> {
+    let Some(dir) = std::env::var_os("VL_CHECK_KEEP_MODULES") else {
+        return Ok(None);
+    };
+    if inst.get_typed_func::<(), i32>(&mut *store, "cliValidateNamesFile").is_err() {
+        eprintln!(
+            "note: $VL_CHECK_KEEP_MODULES ignored: this seed does not name the file it validates"
+        );
+        return Ok(None);
+    }
+    if let Ok(set_names) = inst.get_typed_func::<i32, i32>(&mut *store, "setEmitNames") {
+        set_names.call(&mut *store, 1)?;
+    }
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::from(e).context(format!("creating {}", dir.display())))?;
+    Ok(Some(dir))
+}
+
+/// Write the validated module of source `path` under `dir` (see `keep_modules_dir`).
+fn keep_module(dir: &std::path::Path, path: &str, bytes: &[u8]) -> Result<()> {
+    let name = match std::env::var("VL_CHECK_KEEP_MODULES_KEY").ok().as_deref() {
+        Some("path") => path.replace(['/', '\\'], "__"),
+        Some("name") | None => std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string()),
+        Some(other) => bail!("$VL_CHECK_KEEP_MODULES_KEY={other}: want `name` or `path`"),
+    };
+    let out = dir.join(format!("{name}.wasm"));
+    std::fs::write(&out, bytes)
+        .map_err(|e| Error::from(e).context(format!("writing {}", out.display())))
+}
+
+/// One `vl check` root-pool worker: a compiler instance on `module`, given the run's own
+/// argv and the parent's walk (`cliCheckPresetRoot`), driven in check-one mode
+/// (`cliCheckPoolStage(2, pick)`) to check the roots it is handed one at a time. Anything
+/// but a file read (a directory listing, a print) defers the root to the parent.
+/// Starting an instance costs far more than a small root, so one instance checks root
+/// after root (`cliCheckNextRoot`), exactly as the in-process loop would, a deferred root
+/// included; only a fault or an unexpected command retires it.
+struct CheckWorker {
+    store: Store<()>,
+    next: TypedFunc<(), i32>,
+    next_root: TypedFunc<i32, i32>,
+    cmd_path: StrOut,
+    cmd_data: StrOut,
+    result_in: StrIn,
+    file_commit: TypedFunc<i32, i32>,
+    root_in: Option<RootIn>,
+    exit_code: TypedFunc<(), i32>,
+    inst: Instance,
+}
+
+impl CheckWorker {
+    fn start(
+        engine: &Engine,
+        module: &Module,
+        source: &CompilerSource,
+        argv: &[String],
+        roots: &[(String, i32)],
+        pick: usize,
+    ) -> Result<Self> {
+        let (mut store, inst) = instantiate_compiler(engine, module, source)?;
+        let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
+        let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
+        let arg_commit = inst.get_typed_func::<(), i32>(&mut store, "cliArgCommit")?;
+        arg_reset.call(&mut store, ())?;
+        for a in argv {
+            for ch in a.chars() {
+                arg_push.call(&mut store, ch as i32)?;
+            }
+            arg_commit.call(&mut store, ())?;
+        }
+        stage_vl_root_and_cwd(&mut store, &inst)?;
+        inst.get_typed_func::<(i32, i32), i32>(&mut store, "cliCheckPoolStage")?
+            .call(&mut store, (2, pick as i32))?;
+        // The parent's walk, root by root, so this instance never lists a directory.
+        let result_in = StrIn::probe(&mut store, &inst, "cliResult")?;
+        let preset = inst.get_typed_func::<i32, i32>(&mut store, "cliCheckPresetRoot")?;
+        for (path, from_dir) in roots {
+            result_in.send(&mut store, path)?;
+            preset.call(&mut store, *from_dir)?;
+        }
+        Ok(CheckWorker {
+            next: inst.get_typed_func::<(), i32>(&mut store, "cliNext")?,
+            next_root: inst.get_typed_func::<i32, i32>(&mut store, "cliCheckNextRoot")?,
+            cmd_path: StrOut::probe(&mut store, &inst, "cliCmdPath")?,
+            cmd_data: StrOut::probe(&mut store, &inst, "cliCmdData")?,
+            result_in,
+            file_commit: inst.get_typed_func::<i32, i32>(&mut store, "cliFileCommit")?,
+            root_in: RootIn::probe(&mut store, &inst),
+            exit_code: inst.get_typed_func::<(), i32>(&mut store, "cliExitCode")?,
+            inst,
+            store,
+        })
+    }
+
+    /// Run to the end of the current root. `Some(payload)` is that root's whole
+    /// contribution to the report; `None` asks the parent to check it itself. The flag is
+    /// whether this instance may take another root: true after a clean deferral (any
+    /// non-zero code), false after any command the pool does not service.
+    fn run_root(&mut self) -> Result<(Option<String>, bool)> {
+        let store = &mut self.store;
+        loop {
+            match self.next.call(&mut *store, ())? {
+                CMD_CHECK_ROOT_DONE => break,
+                CMD_READ_FILE => {
+                    let path = self.cmd_path.read(&mut *store)?;
+                    RootIn::note(&self.root_in, &mut *store, &path)?;
+                    match read_module_key(&path) {
+                        Some(s) => {
+                            self.result_in.send(&mut *store, &s)?;
+                            self.file_commit.call(&mut *store, 1)?;
+                        }
+                        None => {
+                            self.file_commit.call(&mut *store, 0)?;
+                        }
+                    }
+                }
+                _ => return Ok((None, false)),
+            }
+        }
+        match self.exit_code.call(&mut *store, ())? {
+            0 => Ok((Some(self.cmd_data.read(&mut *store)?), true)),
+            _ => Ok((None, true)),
+        }
+    }
+}
+
+/// The queued slots as a forest in preorder, where slot `i`'s parent is `parents[i]` (the
+/// earlier slot whose check can serve it, `cliCheckParentOf`): the slots in that order, the
+/// end of each position's subtree, and the `(start, end)` range of each tree. A parent that
+/// is not an earlier slot makes `i` a tree of its own. Trees keep the order of their roots.
+fn check_pool_forest(parents: &[Option<usize>]) -> (Vec<usize>, Vec<usize>, Vec<(usize, usize)>) {
+    let n = parents.len();
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut tops: Vec<usize> = Vec::new();
+    for (i, p) in parents.iter().enumerate() {
+        match p {
+            Some(p) if *p < i => kids[*p].push(i),
+            _ => tops.push(i),
+        }
+    }
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut end: Vec<usize> = vec![0; n];
+    let mut trees: Vec<(usize, usize)> = Vec::with_capacity(tops.len());
+    for &top in &tops {
+        let start = order.len();
+        // (slot, its position, whether its subtree is done)
+        let mut stack: Vec<(usize, usize, bool)> = vec![(top, 0, false)];
+        while let Some((s, at, done)) = stack.pop() {
+            if done {
+                end[at] = order.len();
+                continue;
+            }
+            let at = order.len();
+            order.push(s);
+            stack.push((s, at, true));
+            for &k in kids[s].iter().rev() {
+                stack.push((k, 0, false));
+            }
+        }
+        trees.push((start, order.len()));
+    }
+    (order, end, trees)
+}
+
+/// The parent of each of the `n` queued slots, from the brain's `cliCheckParentOf`; none when
+/// the compiler has no such export.
+fn check_pool_parents(store: &mut Store<()>, inst: &Instance, n: usize) -> Vec<Option<usize>> {
+    let Ok(parent_of) = inst.get_typed_func::<i32, i32>(&mut *store, "cliCheckParentOf") else {
+        return vec![None; n];
+    };
+    (0..n)
+        .map(|i| match parent_of.call(&mut *store, i as i32) {
+            Ok(p) if p >= 0 => Some(p as usize),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pool's queue: the forest of `check_pool_forest` as ranges of `order`, each owned by
+/// at most one thread, and the next tree no thread has taken.
+struct CheckSched {
+    order: Vec<usize>,
+    end: Vec<usize>,
+    units: Vec<(usize, usize)>,
+    trees: usize,
+    cursor: usize,
+}
+
+impl CheckSched {
+    /// The next slot for the thread owning unit `own`, and whether it tops a stolen range:
+    /// that unit's front, else the next untaken tree's, else the outermost subtree at the end
+    /// of the longest unit left. Only that stolen top is checked without the parent that could
+    /// serve it, since the rest of its subtree moves with it.
+    fn next(&mut self, own: &mut usize) -> Option<(usize, bool)> {
+        if let Some((a, b)) = self.units.get_mut(*own) {
+            if *a < *b {
+                *a += 1;
+                return Some((self.order[*a - 1], false));
+            }
+        }
+        while self.cursor < self.trees {
+            let u = self.cursor;
+            self.cursor += 1;
+            let (a, b) = &mut self.units[u];
+            if *a < *b {
+                *own = u;
+                *a += 1;
+                return Some((self.order[*a - 1], false));
+            }
+        }
+        let (u, _) = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, (a, b))| a < b)
+            .max_by_key(|(u, (a, b))| (b - a, std::cmp::Reverse(*u)))?;
+        let (a, b) = self.units[u];
+        // A position whose subtree reaches `b` has every ancestor already taken.
+        let p = (a..b).find(|&p| self.end[p] >= b).unwrap_or(b - 1);
+        self.units[u].1 = p;
+        self.units.push((p + 1, b));
+        *own = self.units.len() - 1;
+        Some((self.order[p], true))
+    }
+}
+
+/// Check the `n` queued roots on `workers` threads, keeping one `CheckWorker` per thread for
+/// as many roots as it can. A thread takes a tree of `check_pool_forest` and checks it in
+/// preorder, so a root follows the importer check that can serve it on the same instance; a
+/// thread with no tree left steals from `CheckSched::next`. A root whose worker deferred or
+/// failed comes back `None`, so the parent checks it and a compiler fault surfaces exactly as
+/// it would have; only after a failure does the thread start a fresh instance for its next root.
+fn check_roots_pooled(
+    engine: &Engine,
+    module: &Module,
+    source: &CompilerSource,
+    argv: &[String],
+    roots: &[(String, i32)],
+    parents: &[Option<usize>],
+    workers: usize,
+) -> Vec<Option<String>> {
+    let n = roots.len();
+    let (order, end, trees) = check_pool_forest(parents);
+    if test_trace_on() {
+        let sizes: Vec<String> = trees.iter().map(|(a, b)| (b - a).to_string()).collect();
+        let k = trees.len();
+        eprintln!("vl-test-trace check trees={k} sizes={}", sizes.join(","));
+    }
+    let k = trees.len();
+    let sched = Mutex::new(CheckSched { order, end, units: trees, trees: k, cursor: 0 });
+    let slots: Vec<Mutex<Option<String>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let work = || {
+        let mut worker: Option<CheckWorker> = None;
+        let mut own = usize::MAX;
+        loop {
+            let Some((i, stolen)) = sched.lock().unwrap().next(&mut own) else {
+                break;
+            };
+            let t0 = std::time::Instant::now();
+            let outcome = (|| -> Result<(Option<String>, bool)> {
+                match worker.as_mut() {
+                    Some(w) => {
+                        w.next_root.call(&mut w.store, i as i32)?;
+                    }
+                    None => {
+                        worker = Some(CheckWorker::start(engine, module, source, argv, roots, i)?)
+                    }
+                }
+                match worker.as_mut() {
+                    Some(w) => w.run_root(),
+                    None => Ok((None, false)),
+                }
+            })();
+            let (payload, keep) = outcome.unwrap_or((None, false));
+            if !keep {
+                if let Some(mut w) = worker.take() {
+                    harvest_check_instance(&mut w.store, &w.inst);
+                }
+            }
+            if test_trace_on() {
+                let how = if payload.is_some() { "pooled" } else { "deferred" };
+                let took = if stolen { " stolen" } else { "" };
+                let ms = t0.elapsed().as_millis();
+                eprintln!("vl-test-trace check root={i} ms={ms} {how}{took}");
+            }
+            *slots[i].lock().unwrap() = payload;
+        }
+        if let Some(mut w) = worker.take() {
+            harvest_check_instance(&mut w.store, &w.inst);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..workers.max(1).min(n) {
+            let builder = std::thread::Builder::new().stack_size(MAIN_THREAD_STACK);
+            if builder.spawn_scoped(scope, &work).is_err() {
+                break;
+            }
+        }
+    });
+    slots.into_iter().map(|s| s.into_inner().unwrap()).collect()
+}
+
+/// Whether `$VL_TEST_TRACE=1` asked for the per-file scheduling trace below.
+fn test_trace_on() -> bool {
+    std::env::var("VL_TEST_TRACE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+/// Emit one per-file scheduling stamp (`$VL_TEST_TRACE=1` only), microseconds
+/// from a phase-local epoch. `eprintln!` takes the stderr lock, so lines from
+/// concurrent workers never interleave.
+///
+/// WHY STAMPS AND NOT A STOPWATCH. The claim `vl test` makes is about
+/// SCHEDULING — files run concurrently — and wall clock cannot witness it. A
+/// ratio like "`--jobs N` finishes faster than `--jobs 1`" measures scheduling
+/// TIMES the free CPU the box happens to have, so a serial-fallback REGRESSION
+/// and a merely BUSY runner are indistinguishable: both read ~1.0. Two further
+/// shapes defeat it outright — the leg measured first absorbs the one-time
+/// wasmtime compile of the seed (a cold-start bias no idle box escapes), and on
+/// a single core N threads timeslicing are strictly SLOWER than one, so no
+/// correct scheduler can pass.
+///
+/// These stamps witness the schedule itself: the intervals OVERLAP under
+/// `--jobs N>1` and are DISJOINT under `--jobs 1`, on any core count, under any
+/// load. Contention makes each file take LONGER, which makes the overlap wider
+/// — the measurement gets more robust as the box gets busier, not less.
+fn test_trace_stamp(phase: &str, file: usize, start_us: u128, end_us: u128) {
+    eprintln!("vl-test-trace {phase} file={file} start_us={start_us} end_us={end_us}");
+}
+
+// ── `vl check` — driven by the in-wasm CLI command-queue (docs/cli-design.md) ──
+// The host is a thin PUMP: push argv, then call `cliNext()` until CMD_DONE,
+// servicing each raw I/O command (read a file, print a line) and committing the
+// result back. ALL policy — arg parsing, running the checker in-module,
+// diagnostic formatting, severity gating, the exit code — lives in `cli.vl`
+// inside the seed, so it survives the host's planned shrink to a WASI shim.
+
+const CMD_DONE: i32 = 0;
+const CMD_LIST_DIR: i32 = 1;
+const CMD_READ_FILE: i32 = 2;
+const CMD_WRITE_FILE: i32 = 3;
+const CMD_PRINT_OUT: i32 = 4;
+const CMD_PRINT_ERR: i32 = 5;
+const CMD_READ_STDIN: i32 = 6;
+const CMD_TEST_STASH: i32 = 7;
+const CMD_TEST_COLLECT: i32 = 8;
+const CMD_TEST_RUN: i32 = 9;
+const CMD_VALIDATE: i32 = 10;
+const CMD_TEST_ENQUEUE: i32 = 11;
+const CMD_TEST_COMPILE: i32 = 12;
+const CMD_CHECK_ENQUEUE: i32 = 13;
+const CMD_CHECK_POOL: i32 = 14;
+const CMD_CHECK_ROOT_DONE: i32 = 15;
+const CMD_READ_FILE_BYTES: i32 = 16;
+const CMD_REALPATH: i32 = 17;
+const CMD_READ_STDIN_BYTES: i32 = 18;
+const CMD_DEFINE: i32 = 19;
+// The guest's own cache lookup (`vl type`'s listing): `cliCmdPath` names the action kind and
+// `cliCmdData` its key; the reply is staged like a file read. On a miss the host records the
+// module reads until CMD_CACHE_PUT hands over `cliCmdData` to store under them.
+const CMD_CACHE_GET: i32 = 20;
+const CMD_CACHE_PUT: i32 = 21;
+
+// ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
+//
+// One host-side seam, corrupted on demand, so the validate-and-render path can be
+// exercised WITHOUT a live compiler bug.
+//
+// The path `vl check --codegen` takes when a module does not validate — emit →
+// CMD_VALIDATE → `Module::validate` → `cliResult` → `cliValidateCommit(0)` →
+// cli.vl's positionless `invalid-module` diagnostic → a non-zero exit — could
+// previously only be reached by a program the compiler MISCOMPILES. Its test
+// therefore had to name a live defect, and every fix to that defect reddened the
+// test and forced someone to find another one; over one day that constant was
+// re-pointed five times. Both ways out of that are bad: loosen the assertion until
+// something matches, or leave a real defect unfixed to feed a test.
+//
+// So the corruption is injected BETWEEN emission and validation. The emitter really
+// ran, the bytes really came off the `rbyte` channel, wasmtime's real validator
+// really rejects them, its real message really crosses back through `cliResult`,
+// and cli.vl really renders and really exits non-zero. Only the REASON the bytes
+// are bad is synthetic. A test that called the renderer with a canned string, or a
+// host that validated a hand-authored `.wasm` handed to it directly, would prove
+// none of that wiring — see the design note in tests/vl/check_codegen.test.vl.
+//
+// It cannot be reached by accident: an unmistakable variable name AND a named
+// value, neither of which any normal invocation sets. With the variable unset —
+// which is every real run — `fault_injection` returns `None` before touching
+// anything, and the seam at CMD_VALIDATE is a single `if` over that `None`.
+//
+// An UNRECOGNIZED value is a hard error, not a silent no-op. A typo in the value
+// would otherwise leave the injecting test measuring nothing while exiting exactly
+// the way an uninjected run does — the "test that passes by looking at nothing"
+// failure this whole change exists to remove.
+
+/// `$VL_FAULT_INJECT`, checked by `scripts/fault-inject.vl`: unset or empty is `None` (every
+/// real run). Called once before the pump loop, so a bad value fails the invocation up front.
+fn fault_injection() -> Result<Option<String>> {
+    let raw = std::env::var("VL_FAULT_INJECT").unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    run_fault_script(&[raw.clone()])?;
+    Ok(Some(raw))
+}
+
+/// Rewrites `bytes` by `fault` through `scripts/fault-inject.vl`. One entry point, so the
+/// three seams cannot disagree about what a fault name means.
+fn inject_fault(fault: &str, bytes: &mut Vec<u8>) -> Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tag = format!(
+        "vl-fault-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = std::env::temp_dir();
+    let (input, output) = (dir.join(format!("{tag}.in")), dir.join(format!("{tag}.out")));
+    std::fs::write(&input, &bytes[..])?;
+    let paths = [&input, &output].map(|p| p.to_string_lossy().into_owned());
+    let out = run_fault_script(&[fault.to_string(), paths[0].clone(), paths[1].clone()])
+        .and_then(|()| Ok(std::fs::read(&output)?));
+    let _ = std::fs::remove_file(&input);
+    let _ = std::fs::remove_file(&output);
+    *bytes = out?;
+    Ok(())
+}
+
+/// Runs the checkout's `scripts/fault-inject.vl` with `args` as a child `vl run` of this
+/// binary, without `$VL_FAULT_INJECT`: a child, so the compile it makes cannot overwrite the
+/// trap attribution this process is keeping. Its refusal becomes this run's error, verbatim.
+fn run_fault_script(args: &[String]) -> Result<()> {
+    let script = match std_source() {
+        (StdSource::Dir(d), _) => d.parent().map(|r| r.join("scripts/fault-inject.vl")),
+        _ => None,
+    }
+    .filter(|p| p.is_file());
+    let Some(script) = script else {
+        bail!("vl: $VL_FAULT_INJECT needs the checkout's scripts/fault-inject.vl");
+    };
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .arg("run")
+        .arg(&script)
+        .arg("--")
+        .args(args)
+        .env_remove("VL_FAULT_INJECT")
+        .output()?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if said.is_empty() {
+            bail!(
+                "vl: scripts/fault-inject.vl failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        bail!("{said}");
+    }
+    Ok(())
+}
+
+/// The host↔seed contract generation this binary speaks. Checked against the seed's
+/// exported `hostAbi()` before the seed is trusted; a mismatch is a hard error.
+///
+/// Covers the guest→host string element unit, the bulk `Load`/`Store` packing over
+/// the staging window, and the `CMD_*` table above. Bump in the SAME commit that
+/// changes any of them, and bump `hostAbi()` in `compiler/driver.vl` with it — that
+/// function's header carries the generation table and the reasoning.
+///
+///   1  strings are UTF-32 code points (pre-#1848)
+///   2  strings are UTF-8 bytes
+const HOST_ABI: i32 = 2;
+
+/// Refuse a seed this binary cannot talk to.
+///
+/// WHY THIS IS AN ERROR AND NOT A WARNING. The two artifacts do not fail loudly when
+/// they disagree — they produce WRONG OUTPUT AT A SUCCESSFUL EXIT CODE. #1848 flipped
+/// a string's element unit from a code point to a byte while adding, removing and
+/// re-typing nothing, so every export probe still succeeds and the negotiation reports
+/// "compatible"; the host then reads `4 * count` bytes where the seed wrote `count`,
+/// and the overshoot lands in its own leftover UTF-32 image of the last file it staged,
+/// which decodes perfectly. A stale `vl test` printed readable chunks of `std/test.vl`
+/// and exited 0, and a working feature was graded as broken on that output.
+///
+/// A seed exporting nothing here predates the stamp — which is exactly the vintage that
+/// produces the bug — so absent is a mismatch, not a pass.
+fn check_seed_abi(store: &mut Store<()>, inst: &Instance, source: &CompilerSource) -> Result<()> {
+    let seed = inst
+        .get_typed_func::<(), i32>(&mut *store, "hostAbi")
+        .ok()
+        .and_then(|f| f.call(&mut *store, ()).ok());
+    if seed == Some(HOST_ABI) {
+        return Ok(());
+    }
+    let seed_line = match seed {
+        Some(v) => format!("the seed speaks host ABI {v}"),
+        None => "the seed exports no `hostAbi` — it predates ABI versioning (ABI 1 or older)"
+            .to_string(),
+    };
+    // Name the RESOLVED seed: the resolution order is itself the surprise. A
+    // DEVELOPMENT build still prefers `./build/vl-compiler.wasm` over anything it
+    // was built with; a distribution build takes no filesystem rung at all
+    // (`resolve_compiler`), which is what stopped a released binary being two
+    // compilers depending on where it ran (D1574).
+    let where_ = match source {
+        CompilerSource::Path(p) => {
+            let meta = std::fs::metadata(p).ok();
+            match meta.map(|m| m.len()) {
+                Some(n) => format!("{p}  ({n} bytes)"),
+                None => p.clone(),
+            }
+        }
+        CompilerSource::Embedded(b) => {
+            format!("embedded in this binary ({} bytes)", b.len())
+        }
+    };
+    bail!(
+        "compiler seed ABI mismatch — this `vl` binary and this seed cannot talk to each other\n\
+         \n\
+         \x20 this vl host speaks host ABI {HOST_ABI}\n\
+         \x20 {seed_line}\n\
+         \x20 seed: {where_}\n\
+         \n\
+         The host<->seed contract — the string element unit, the bulk Load/Store packing,\n\
+         and the CMD_* command table (docs/internals/cli-design.md) — changed between\n\
+         these two builds. Running them together produces WRONG OUTPUT at a successful\n\
+         exit code, not a crash, so this is an error rather than a warning.\n\
+         \n\
+         Fix one of:\n\
+         \x20 rebuild the seed for this host    scripts/refresh-compiler.sh\n\
+         \x20 fetch a matching rolling seed     scripts/fetch-seed.sh\n\
+         \x20 rebuild the host for this seed    (cd scripts/vl-host && cargo build --release)\n\
+         \x20 point at a matching seed          --compiler <a seed that speaks ABI {HOST_ABI}>\n\
+         \n\
+         `vl --version` names the seed and the std this binary resolved, and which\n\
+         rung each came from."
+    )
+}
+
+/// Read a string payload via a bare `<prefix>Len()` / `<prefix>At(j)` accessor pair
+/// (one UTF-32 code point per `At`) off an instance that is NOT the compiler — a
+/// `vl test` module's `vltFailLen`/`vltFailAt`, whose exports come from `std:test`
+/// and carry no bulk twin. Payloads inside the compiler go through `StrOut`, which
+/// takes the bulk path when the seed offers one.
+fn read_cli_str(
+    store: &mut Store<()>,
+    len: &TypedFunc<(), i32>,
+    at: &TypedFunc<i32, i32>,
+) -> Result<String> {
+    let n = len.call(&mut *store, ())?;
+    read_guest_str(n, |j| Ok(at.call(&mut *store, j)?))
+}
+
+/// Windows only: a host path argument (`compiler\entry.vl`) is handed to the guest with `/`
+/// separators. Module keys are `/`-separated (the guest joins a relative import onto its
+/// importer's directory by splitting at `/`), and Windows reads a `/` path as well as a `\` one.
+/// Only an argument that names a `.vl` file or an existing path is touched, and everything
+/// from a literal `--` onward belongs to the program and passes through unchanged.
+fn slash_path_args(args: &[String]) -> Vec<String> {
+    let sep = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let is_path = i < sep
+                && a.contains('\\')
+                && (a.ends_with(".vl") || std::path::Path::new(a).exists());
+            if cfg!(windows) && is_path {
+                a.replace('\\', "/")
+            } else {
+                a.clone()
+            }
+        })
+        .collect()
+}
+
+/// `vl check` (and, later, every subcommand) over the command-queue pump. The host
+/// performs only raw mechanism: load the compiler module, resolve the compiler
+/// path + TTY colour, stream argv in, then loop servicing file reads and line
+/// prints until the VL program reports CMD_DONE, and exit with its code.
+fn cli_pump(args: &[String]) -> Result<()> {
+    use std::io::IsTerminal;
+    let args = &slash_path_args(args)[..];
+    // `vl test` stages the `--extern`s the seed hands over (CMD_DEFINE) for every test module,
+    // and stubs an extern none supplies.
+    if args.first().map(String::as_str) == Some("test") {
+        STRICT_DEFINES.store(false, Ordering::Relaxed);
+        STUB_EXTERNS.store(true, Ordering::Relaxed);
+    }
+    // The seed to load is the one `--compiler` names: the one flag the host reads.
+    let mut compiler: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--compiler" {
+            compiler = args.get(i + 1).cloned();
+            i += 1;
+        }
+        i += 1;
+    }
+    let compiler = resolve_compiler(compiler);
+    if args.first().map(String::as_str) == Some("check")
+        && std::env::var("VL_INLAY_PROBE").is_ok_and(|v| v == "1")
+    {
+        return inlay_probe(args, &compiler);
+    }
+
+    // TEST-ONLY, and `None` on every real run — see the `$VL_FAULT_INJECT` block
+    // above CMD_VALIDATE. Read HERE rather than at the seam so an unrecognized
+    // value fails the invocation up front instead of at whichever file first
+    // validates (and never, on a run that validates nothing).
+    let fault = fault_injection()?;
+
+    // TTY + NO_COLOR + TERM is host mechanism; the VL formatter can't probe isatty, so the
+    // resolved `auto` rides in as a trailing `--color=always|never`. A caller's own `--color=`
+    // is checked and applied by the seed.
+    let color_arg = if color_ok(std::io::stdout().is_terminal()) {
+        "--color=always"
+    } else {
+        "--color=never"
+    };
+
+    let gc_stats = maybe_install_gc_stats();
+    let mut code = if args.first().map(String::as_str) == Some("check") {
+        check_cached(args, &compiler, color_arg, fault.as_deref())?
+    } else {
+        pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
+    };
+    finish_guest_profile();
+    if gc_stats {
+        print_compile_gc_stats();
+    }
+    if let Some(msg) = unused_defines_error() {
+        eprintln!("vl test: {msg}");
+        code = code.max(EXIT_FAILED);
+    }
+    std::process::exit(code);
+}
+
+/// What a pump session prints. By default each line goes straight to its stream; under the
+/// compile cache (`capture`) the lines are kept in order instead, as a `check` action's
+/// result, and `side_effect` notes a run that wrote a file or read stdin, which stores nothing.
+#[derive(Default)]
+struct PumpOut {
+    capture: Option<Vec<(bool, String)>>,
+    side_effect: bool,
+    /// How many commands the guest issued other than printing and finishing.
+    requests: usize,
+}
+
+impl PumpOut {
+    /// Raw stdout text (no added newline).
+    fn out(&mut self, data: String) -> Result<()> {
+        match self.capture.as_mut() {
+            Some(lines) => lines.push((false, data)),
+            None => {
+                use std::io::Write;
+                write!(std::io::stdout(), "{data}")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One stderr line (a newline is added).
+    fn err(&mut self, line: String) -> Result<()> {
+        match self.capture.as_mut() {
+            Some(lines) => lines.push((true, line)),
+            None => {
+                use std::io::Write;
+                writeln!(std::io::stderr(), "{line}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Print captured lines exactly as a streaming session would have.
+fn print_pump_lines(lines: &[(bool, String)]) {
+    use std::io::Write;
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    for (to_err, text) in lines {
+        let _ = if *to_err {
+            out.flush().and_then(|_| writeln!(err, "{text}"))
+        } else {
+            err.flush().and_then(|_| write!(out, "{text}"))
+        };
+    }
+    let _ = out.flush();
+    let _ = err.flush();
+}
+
+/// A whole `vl check` run as one compile-cache action (kind `check`): keyed on the
+/// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
+/// transcript is every module read, root query and directory listing of the run and of its
+/// pool workers. The result is the printed lines in order and the exit code. A run that wrote
+/// a file (`--fix`, `--write-baseline`) or read stdin is never stored, so a hit never stands in
+/// for a write: by the transcript argument a hit's run would have written nothing either.
+fn check_cached(
+    args: &[String],
+    compiler: &CompilerSource,
+    color_arg: &str,
+    fault: Option<&str>,
+) -> Result<i32> {
+    let action = compile_cache::Action::new("check", || {
+        let (root, cwd) = staged_root_and_cwd();
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.push(color_arg);
+        Some(vec![
+            compiler_hash(compiler)?.to_vec(),
+            argv.join("\0").into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+        ])
+    })
+    .map(compile_cache::Action::process_wide);
+    if action.is_none() {
+        return pump_session(args, compiler, color_arg, fault, &mut PumpOut::default());
+    }
+    let run = compile_cache::serve(
+        action.as_ref(),
+        &read_module_key,
+        || {
+            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
+            match pump_session(args, compiler, color_arg, fault, &mut sink) {
+                Ok(code) => Ok((code, sink)),
+                Err(e) => {
+                    print_pump_lines(sink.capture.as_deref().unwrap_or_default());
+                    Err(e)
+                }
+            }
+        },
+        |r| {
+            let (code, sink) = r.as_ref().ok()?;
+            (!sink.side_effect).then(|| pack_check_result(*code, sink))
+        },
+        |bytes| match unpack_check_result(&bytes) {
+            Some(r) => Ok(r),
+            None => {
+                eprintln!("vl: compile cache: a malformed cached check result");
+                std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
+            }
+        },
+    )?;
+    let (code, sink) = run;
+    print_pump_lines(sink.capture.as_deref().unwrap_or_default());
+    Ok(code)
+}
+
+/// A `check` result as one stored blob: the exit code, then per printed line its stream
+/// (`0` stdout, `1` stderr), its length and its text.
+fn pack_check_result(code: i32, sink: &PumpOut) -> Vec<u8> {
+    let mut v = code.to_le_bytes().to_vec();
+    for (to_err, text) in sink.capture.as_deref().unwrap_or_default() {
+        v.push(*to_err as u8);
+        v.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        v.extend_from_slice(text.as_bytes());
+    }
+    v
+}
+
+fn unpack_check_result(b: &[u8]) -> Option<(i32, PumpOut)> {
+    let code = i32::from_le_bytes(b.get(..4)?.try_into().ok()?);
+    let mut lines = Vec::new();
+    let mut at = 4;
+    while at < b.len() {
+        let to_err = match b[at] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let n = u64::from_le_bytes(b.get(at + 1..at + 9)?.try_into().ok()?) as usize;
+        let text = b.get(at + 9..(at + 9).checked_add(n)?)?;
+        lines.push((to_err, String::from_utf8(text.to_vec()).ok()?));
+        at += 9 + n;
+    }
+    Some((code, PumpOut { capture: Some(lines), side_effect: false, requests: 0 }))
+}
+
+/// One pump session in a fresh compiler instance: load the compiler, stage argv (with
+/// `color_arg` last), the VL root and the cwd, then service commands until CMD_DONE, printing
+/// through `sink`. Returns the guest's exit code.
+fn pump_session(
+    args: &[String],
+    compiler: &CompilerSource,
+    color_arg: &str,
+    fault: Option<&str>,
+    sink: &mut PumpOut,
+) -> Result<i32> {
+    use std::io::Write;
+    // A COLLECTING collector: the copying engine `vl build`/`vl run` compile under, so the
+    // two load one `.cwasm` sidecar (`copying_seed_engine`). The pump drives one
+    // compiler instance across every file a directory walk finds, so its garbage grows
+    // with the FILE COUNT; under the null collector the heap only ever grows and a walk
+    // of a few dozen files dies with `wasm trap: allocation size too large`. Two copies
+    // of this repo's own `compiler/` (54 files) were enough.
+    let engine = match std::env::var("VL_PUMP_GC").ok().as_deref() {
+        Some("null") => seed_engine(Collector::Null)?,
+        Some("refcount") => seed_engine(Collector::DeferredReferenceCounting)?,
+        _ => copying_seed_engine()?,
+    };
+    // The seed reads the command line, so one that does not load ends the run with the remedy.
+    let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
+        Ok(loaded) => loaded,
+        Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => return Err(e),
+        Err(e) => seed_unloaded(e),
+    };
+    if args.first().map(String::as_str) == Some("args")
+        && inst.get_typed_func::<(), i32>(&mut store, "cliArgsParses").is_err()
+    {
+        bail!("this compiler seed predates the command-line parser (no `cliArgsParses` export)");
+    }
+
+    let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
+    let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
+    let arg_commit = inst.get_typed_func::<(), i32>(&mut store, "cliArgCommit")?;
+    arg_reset.call(&mut store, ())?;
+    for a in args {
+        for ch in a.chars() {
+            arg_push.call(&mut store, ch as i32)?;
+        }
+        arg_commit.call(&mut store, ())?;
+    }
+    for ch in color_arg.chars() {
+        arg_push.call(&mut store, ch as i32)?;
+    }
+    arg_commit.call(&mut store, ())?;
+
+    stage_vl_root_and_cwd(&mut store, &inst)?;
+    let keep_dir = keep_modules_dir(&mut store, &inst)?;
+    // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's
+    // whether or not the cache is on; names (a strippable tail) only when run reuses the module.
+    let reuse_file = codegen_check_file(args);
+    let codegen = args.first().map(String::as_str) == Some("check")
+        && args.iter().any(|a| a == "--codegen");
+    if codegen {
+        let names = if reuse_file.is_some() { Names::Full } else { Names::Off };
+        arm_compile(&mut store, &inst, names, LinkOpts::default())?;
+    } else {
+        arm_check(&mut store, &inst)?;
+    }
+    // `vl test`'s compile pool. A seed without the export compiles every test file in
+    // this one instance, as before the pool existed.
+    if compile_pool_allowed() {
+        if let Ok(stage) = inst.get_typed_func::<i32, i32>(&mut store, "cliTestPoolStage") {
+            stage.call(&mut store, 1)?;
+        }
+    }
+    // `vl check`'s root pool, the same way: a seed without it checks every root here.
+    if compile_pool_allowed() {
+        if let Ok(stage) = inst.get_typed_func::<(i32, i32), i32>(&mut store, "cliCheckPoolStage")
+        {
+            stage.call(&mut store, (1, -1))?;
+        }
+    }
+
+    let next = inst.get_typed_func::<(), i32>(&mut store, "cliNext")?;
+    let cmd_path = StrOut::probe(&mut store, &inst, "cliCmdPath")?;
+    let cmd_data = StrOut::probe(&mut store, &inst, "cliCmdData")?;
+    let result_in = StrIn::probe(&mut store, &inst, "cliResult")?;
+    let file_commit = inst.get_typed_func::<i32, i32>(&mut store, "cliFileCommit")?;
+    let root_in = RootIn::probe(&mut store, &inst);
+    let dir_name_push =inst.get_typed_func::<i32, i32>(&mut store, "cliDirNamePush")?;
+    let dir_entry_push = inst.get_typed_func::<i32, i32>(&mut store, "cliDirEntryPush")?;
+    let dir_commit = inst.get_typed_func::<i32, i32>(&mut store, "cliDirCommit")?;
+    let exit_code = inst.get_typed_func::<(), i32>(&mut store, "cliExitCode")?;
+
+    // `vl test` state: the modules the brain has handed over (CMD_TEST_STASH), then
+    // what collection learned about each (CMD_TEST_COLLECT), reused by the run.
+    let mut test_files: Vec<TestFile> = Vec::new();
+    let mut test_queue: Vec<String> = Vec::new();
+    let mut test_regs: Vec<TestRegistry> = Vec::new();
+    let mut test_engine_slot: Option<Engine> = None;
+    let mut check_queue: Vec<(String, i32)> = Vec::new();
+    // The open guest lookup, and whether the session had already done something a replay
+    // cannot re-ask when it was opened: one done since then means its result is not stored.
+    let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
+
+    loop {
+        let step = next.call(&mut store, ());
+        if step.is_err() {
+            note_trap_site(&mut store, &inst);
+        }
+        let cmd = step?;
+        if !matches!(cmd, CMD_DONE | CMD_PRINT_OUT | CMD_PRINT_ERR) {
+            sink.requests += 1;
+        }
+        match cmd {
+            CMD_DONE => break,
+            CMD_LIST_DIR => {
+                // List one directory (no recursion, no skip-list, no glob — all VL
+                // policy). `cliDirCommit(1)` when the path is a directory (entries
+                // streamed first), `0` when it is a file or does not exist, so the
+                // VL program can classify a file-vs-directory target.
+                // Served through `read_module_key`, so a compile-cache recording sees it.
+                let path = cmd_path.read(&mut store)?;
+                match read_module_key(&format!("{DIR_QUERY}{path}")) {
+                    Some(listing) => {
+                        for entry in listing.split_terminator('\0') {
+                            let mut chars = entry.chars();
+                            let is_dir = chars.next() == Some('1');
+                            for ch in chars {
+                                dir_name_push.call(&mut store, ch as i32)?;
+                            }
+                            dir_entry_push.call(&mut store, if is_dir { 1 } else { 0 })?;
+                        }
+                        dir_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        // Not a directory (a file, or missing) — no entries.
+                        dir_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_READ_FILE => {
+                let path = cmd_path.read(&mut store)?;
+                // The pump compiles what it is handed, so the file most recently
+                // delivered is the one a trap after this point died inside — the
+                // closest the HOST can get to a name the guest owns. A `std:` key
+                // is EXCLUDED: it is a dependency of the file under compilation,
+                // never the thing a reporter should be told to send.
+                if !path.starts_with("std:") {
+                    note_compiling(&path);
+                }
+                // A missing file commits `found = 0` (the VL program raises its own
+                // unresolvable-import / cannot-read diagnostic).
+                RootIn::note(&root_in, &mut store, &path)?;
+                let data = read_module_key(&path);
+                match data {
+                    Some(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_WRITE_FILE => {
+                // Write the formatted (or fixed) contents back to disk. Path +
+                // data both ride the current-command payload.
+                let path = cmd_path.read(&mut store)?;
+                let data = cmd_data.read(&mut store)?;
+                sink.side_effect = true;
+                std::fs::write(&path, data.as_bytes())
+                    .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
+            }
+            CMD_READ_STDIN => {
+                // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
+                // that is not UTF-8 stops the run naming its first bad byte, never replaced or
+                // dropped; a caller that wants bytes asks CMD_READ_STDIN_BYTES.
+                use std::io::Read;
+                sink.side_effect = true;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                match String::from_utf8(raw) {
+                    Ok(s) => {
+                        result_in.send(&mut store, &s)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(e) => {
+                        let sub = args.first().map_or("", String::as_str);
+                        sink.err(format!(
+                            "vl {sub}: stdin is not UTF-8: invalid byte at offset {}",
+                            e.utf8_error().valid_up_to()
+                        ))?;
+                        return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_CACHE_GET => {
+                // The guest names the kind and the key; the host adds the seed's hash, the root
+                // and the cwd, and serves the cache (thin-host: it decides nothing).
+                let kind = cmd_path.read(&mut store)?;
+                let key = cmd_data.read(&mut store)?;
+                if let Some((p, _)) = guest_pending.take() {
+                    p.abandon();
+                }
+                let action = compile_cache::Action::new(&kind, || {
+                    let (root, cwd) = staged_root_and_cwd();
+                    Some(vec![
+                        compiler_hash(compiler)?.to_vec(),
+                        key.clone().into_bytes(),
+                        root.into_bytes(),
+                        cwd.into_bytes(),
+                    ])
+                });
+                match action.map(|a| a.guest_get(&read_module_key)) {
+                    Some(compile_cache::GuestGet::Hit(bytes)) => {
+                        result_in.send(&mut store, &String::from_utf8_lossy(&bytes))?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Some(compile_cache::GuestGet::Miss(p)) => {
+                        guest_pending = Some((p, sink.side_effect));
+                        file_commit.call(&mut store, 0)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_CACHE_PUT => {
+                let data = cmd_data.read(&mut store)?;
+                if let Some((p, side_before)) = guest_pending.take() {
+                    if sink.side_effect && !side_before {
+                        p.abandon();
+                    } else {
+                        p.put(data.as_bytes());
+                    }
+                }
+            }
+            CMD_DEFINE => {
+                // One `vl test --extern NAME=VALUE`, already checked by the seed.
+                sink.side_effect = true;
+                let spec = cmd_data.read(&mut store)?;
+                if let Some((name, value)) = spec.split_once('=') {
+                    GLOBAL_DEFINES.lock().unwrap().push((name.to_string(), value.to_string()));
+                }
+            }
+            CMD_READ_STDIN_BYTES => {
+                // Stdin's raw bytes into `cliBytesIn`, as CMD_READ_FILE_BYTES stages a file's.
+                use std::io::Read;
+                sink.side_effect = true;
+                let mut raw = Vec::new();
+                std::io::stdin().read_to_end(&mut raw)?;
+                let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                reset.call(&mut store, ())?;
+                load_staged(&mut store, &inst, &load, &raw)?;
+                file_commit.call(&mut store, 1)?;
+            }
+            CMD_READ_FILE_BYTES => {
+                // Raw bytes through the staging memory into `cliBytesIn`; a miss commits 0. Not a
+                // recorded read, so a run that issues it stores nothing.
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
+                        let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
+                        reset.call(&mut store, ())?;
+                        load_staged(&mut store, &inst, &load, &bytes)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Err(_) => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_REALPATH => {
+                sink.side_effect = true;
+                let path = cmd_path.read(&mut store)?;
+                match real_path(&path) {
+                    Some(real) => {
+                        result_in.send(&mut store, &real)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_PRINT_OUT => {
+                // Raw stdout (no added newline) — formatted source carries its own
+                // trailing newline, so `vl fmt` output stays byte-exact.
+                let data = cmd_data.read(&mut store)?;
+                sink.out(data)?;
+            }
+            CMD_PRINT_ERR => {
+                let line = cmd_data.read(&mut store)?;
+                sink.err(line)?;
+            }
+            CMD_TEST_STASH => {
+                // The brain just emitted a test module; keep its bytes. They come
+                // back off the driver's own readback channel — the same `rbyte`
+                // `Len`/`At`/`Store` triple `vl build` reads — so nothing new
+                // crosses.
+                let path = cmd_path.read(&mut store)?;
+                let bytes = BytesOut::probe(&mut store, &inst, "rbyte")?.read(&mut store)?;
+                test_files.push(TestFile { path, bytes });
+            }
+            CMD_TEST_ENQUEUE => {
+                test_queue.push(cmd_path.read(&mut store)?);
+            }
+            CMD_TEST_COMPILE => {
+                // Compile every queued file, each in a fresh compiler instance of its
+                // own, and commit the outcomes back IN QUEUE ORDER — stashing the
+                // modules in that order too, which is the stash order the collect and
+                // run phases attribute by. The first compiler failure, in queue order,
+                // fails the run as the serial compile would have.
+                let jobs = inst.get_typed_func::<(), i32>(&mut store, "cliTestJobsWanted")?;
+                let workers = test_compile_workers(jobs.call(&mut store, ())?, test_queue.len());
+                if test_trace_on() {
+                    eprintln!("vl-test-trace workers phase=compile n={workers}");
+                }
+                let commit =
+                    inst.get_typed_func::<i32, i32>(&mut store, "cliTestCompiledCommit")?;
+                let trace = test_trace_on();
+                let epoch = std::time::Instant::now();
+                let queue = std::mem::take(&mut test_queue);
+                // The seed names the worker's flags, the colour it resolved last; an older seed
+                // leaves the colour to the host's.
+                let resolved = cmd_data.read(&mut store)?;
+                let last = resolved.rsplit('\n').next().unwrap_or_default();
+                let color_arg = if last.starts_with("--color=") { &resolved } else { color_arg };
+                let outcomes =
+                    parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
+                        let start_us = epoch.elapsed().as_micros();
+                        let r = compile_test_file_pooled(
+                            &engine,
+                            &compiler_module,
+                            &compiler,
+                            &queue[i],
+                            color_arg,
+                        );
+                        if trace {
+                            test_trace_stamp("compile", i, start_us, epoch.elapsed().as_micros());
+                        }
+                        r
+                    });
+                for (path, outcome) in queue.into_iter().zip(outcomes) {
+                    match outcome {
+                        Err(e) => {
+                            note_compiling(&path);
+                            return Err(e);
+                        }
+                        Ok(Ok(bytes)) => {
+                            test_files.push(TestFile { path, bytes });
+                            commit.call(&mut store, 0)?;
+                        }
+                        Ok(Err(text)) => {
+                            result_in.send(&mut store, &text)?;
+                            commit.call(&mut store, 1)?;
+                        }
+                    }
+                }
+            }
+            CMD_CHECK_ENQUEUE => {
+                let path = cmd_path.read(&mut store)?;
+                let from_dir = cmd_data.read(&mut store)?.parse::<i32>().unwrap_or(0);
+                check_queue.push((path, from_dir));
+            }
+            CMD_CHECK_POOL => {
+                // Check every queued root, each in a fresh compiler instance given this
+                // run's argv, and commit the outcomes back IN QUEUE ORDER: the brain folds
+                // each payload in where checking the root itself would have reported it,
+                // and checks any root whose worker handed none back itself.
+                let workers = check_root_workers(check_queue.len());
+                if test_trace_on() {
+                    eprintln!("vl-test-trace workers phase=check n={workers}");
+                }
+                let commit =
+                    inst.get_typed_func::<i32, i32>(&mut store, "cliCheckPooledCommit")?;
+                let mut argv: Vec<String> = args.to_vec();
+                argv.push(color_arg.to_string());
+                let queue = std::mem::take(&mut check_queue);
+                // One worker would only move the work into a second instance, so
+                // `VL_JOBS=1` (or no memory for two) keeps every root in this one.
+                let outcomes: Vec<Option<String>> = if workers <= 1 {
+                    queue.iter().map(|_| None).collect()
+                } else {
+                    let parents = check_pool_parents(&mut store, &inst, queue.len());
+                    check_roots_pooled(
+                        &engine,
+                        &compiler_module,
+                        &compiler,
+                        &argv,
+                        &queue,
+                        &parents,
+                        workers,
+                    )
+                };
+                for outcome in outcomes {
+                    match outcome {
+                        Some(payload) => {
+                            result_in.send(&mut store, &payload)?;
+                            commit.call(&mut store, 0)?;
+                        }
+                        None => {
+                            commit.call(&mut store, 1)?;
+                        }
+                    }
+                }
+            }
+            CMD_TEST_COLLECT => {
+                // Instantiate every stashed module in parallel (this is where the
+                // Cranelift compile lands) and commit each registry back IN STASH
+                // ORDER — the brain attributes names to files by commit order.
+                let jobs = inst.get_typed_func::<(), i32>(&mut store, "cliTestJobsWanted")?;
+                let workers = test_worker_count(jobs.call(&mut store, ())?);
+                if test_trace_on() {
+                    eprintln!("vl-test-trace workers phase=collect n={workers}");
+                }
+                let name_push = inst.get_typed_func::<i32, i32>(&mut store, "cliTestNamePush")?;
+                let name_commit =
+                    inst.get_typed_func::<i32, i32>(&mut store, "cliTestNameCommit")?;
+                let file_commit =
+                    inst.get_typed_func::<i32, i32>(&mut store, "cliTestFileCommit")?;
+                // Probed, so a seed that predates them still runs: without `cliTestTopOutPush`
+                // a top level's output has nowhere to go, and without the other nothing streams.
+                let top_push = inst
+                    .get_typed_func::<i32, i32>(&mut store, "cliTestTopOutPush")
+                    .ok();
+                let stream = match inst.get_typed_func::<(), i32>(&mut store, "cliTestStreamWanted")
+                {
+                    Ok(f) => f.call(&mut store, ())? != 0,
+                    Err(_) => false,
+                };
+                let engine_t = test_engine(&mut test_engine_slot)?;
+                let trace = test_trace_on();
+                let epoch = std::time::Instant::now();
+                test_regs = parallel_map(test_files.len(), workers, |i| {
+                    let start_us = epoch.elapsed().as_micros();
+                    let reg = collect_test_file(&engine_t, &test_files[i], stream);
+                    if trace {
+                        test_trace_stamp("collect", i, start_us, epoch.elapsed().as_micros());
+                    }
+                    reg
+                });
+                for reg in &test_regs {
+                    for (name, skip) in reg.names.iter().zip(reg.skips.iter()) {
+                        for ch in name.chars() {
+                            name_push.call(&mut store, ch as i32)?;
+                        }
+                        name_commit.call(&mut store, *skip)?;
+                    }
+                    let status = if reg.error.is_empty() { 0 } else { 1 };
+                    if status != 0 {
+                        result_in.send(&mut store, &reg.error)?;
+                    }
+                    if let Some(push) = &top_push {
+                        for ch in reg.top_output.chars() {
+                            push.call(&mut store, ch as i32)?;
+                        }
+                    }
+                    file_commit.call(&mut store, status)?;
+                }
+            }
+            CMD_TEST_RUN => {
+                // Read the plan the brain built, group it by file (one instance per
+                // file), run the files across the pool, and commit the outcomes back
+                // in PLAN order so the report is deterministic.
+                let jobs = inst.get_typed_func::<(), i32>(&mut store, "cliTestJobsWanted")?;
+                let workers = test_worker_count(jobs.call(&mut store, ())?);
+                if test_trace_on() {
+                    eprintln!("vl-test-trace workers phase=run n={workers}");
+                }
+                let plan_count = inst.get_typed_func::<(), i32>(&mut store, "cliTestPlanCount")?;
+                let plan_file = inst.get_typed_func::<i32, i32>(&mut store, "cliTestPlanFile")?;
+                let plan_test = inst.get_typed_func::<i32, i32>(&mut store, "cliTestPlanTest")?;
+                let out_push = inst.get_typed_func::<i32, i32>(&mut store, "cliTestOutPush")?;
+                let res_commit =
+                    inst.get_typed_func::<(i32, i32), i32>(&mut store, "cliTestResultCommit")?;
+                let n = plan_count.call(&mut store, ())?;
+                let mut per_file: Vec<Vec<(usize, i32)>> =
+                    (0..test_regs.len()).map(|_| Vec::new()).collect();
+                for k in 0..n {
+                    let f = plan_file.call(&mut store, k)? as usize;
+                    let t = plan_test.call(&mut store, k)?;
+                    if f < per_file.len() {
+                        per_file[f].push((k as usize, t));
+                    }
+                }
+                let engine_t = test_engine(&mut test_engine_slot)?;
+                let trace = test_trace_on();
+                let epoch = std::time::Instant::now();
+                let batches = parallel_map(per_file.len(), workers, |i| {
+                    let start_us = epoch.elapsed().as_micros();
+                    let batch = run_test_file(&engine_t, &test_regs[i], &per_file[i]);
+                    if trace {
+                        test_trace_stamp("run", i, start_us, epoch.elapsed().as_micros());
+                    }
+                    batch
+                });
+                let mut outcomes: Vec<Option<TestOutcome>> =
+                    (0..n as usize).map(|_| None).collect();
+                for batch in batches {
+                    for (k, outcome) in batch {
+                        if k < outcomes.len() {
+                            outcomes[k] = Some(outcome);
+                        }
+                    }
+                }
+                for (k, slot) in outcomes.into_iter().enumerate() {
+                    let outcome = slot.unwrap_or(TestOutcome {
+                        status: 1,
+                        message: "the runner produced no result for this test".to_string(),
+                        output: String::new(),
+                    });
+                    if !outcome.message.is_empty() {
+                        result_in.send(&mut store, &outcome.message)?;
+                    }
+                    for ch in outcome.output.chars() {
+                        out_push.call(&mut store, ch as i32)?;
+                    }
+                    res_commit.call(&mut store, (k as i32, outcome.status))?;
+                }
+            }
+            CMD_VALIDATE => {
+                // `vl check --codegen` just emitted a module for the current file.
+                // Run the engine's validator over it and hand the verdict back.
+                //
+                // This is the SAME check `vl build` runs over the file it wrote
+                // (`validate_written_module`) and the one `vl run` fails on, so a
+                // program that could not load fails the gate that promises it will
+                // lower. The bytes come off the driver's own `rbyte` readback channel,
+                // exactly as CMD_TEST_STASH reads them, in memory: there is no artifact
+                // and no `-O` rung here, so the emitter's bytes are what a caller runs.
+                //
+                // The commit is probed HERE, not up front with the rest of the pump
+                // exports, so a seed that predates this command — and therefore
+                // never issues it — still runs under this host.
+                let validate_commit =
+                    inst.get_typed_func::<i32, i32>(&mut store, "cliValidateCommit")?;
+                if reports_on() {
+                    let p = cmd_path.read(&mut store)?;
+                    report_compile(&inst, &mut store, &p);
+                }
+                let mut bytes = BytesOut::probe(&mut store, &inst, "rbyte")?.read(&mut store)?;
+                // THE SEAM. Between the emitter's bytes and the engine's verdict,
+                // and nowhere else — everything below this line is the real path.
+                // `fault` is `None` unless $VL_FAULT_INJECT named this fault.
+                if let Some(f) = fault {
+                    inject_fault(f, &mut bytes)?;
+                }
+                // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
+                let verdict = match invalid_claims(&mut store, &inst, 2) {
+                    Some(bug) => Err(bug),
+                    None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
+                        .map_err(|e| format!("{e}")),
+                };
+                match verdict {
+                    Ok(()) => {
+                        if let Some(dir) = &keep_dir {
+                            keep_module(dir, &cmd_path.read(&mut store)?, &bytes)?;
+                        }
+                        // Only a compile that returned 0: a late emit refusal can leave a
+                        // module that validates. A seed without `cliCompileRc` stores nothing.
+                        let compiled_clean = inst
+                            .get_typed_func::<(), i32>(&mut store, "cliCompileRc")
+                            .is_ok_and(|f| f.call(&mut store, ()).is_ok_and(|rc| rc == 0));
+                        if let (Some(f), None, true) = (reuse_file, fault, compiled_clean) {
+                            if cmd_path.read(&mut store)? == f {
+                                codegen_check_stores(compiler, f, &bytes);
+                            }
+                        }
+                        validate_commit.call(&mut store, 1)?;
+                    }
+                    Err(text) => {
+                        let text =
+                            name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text);
+                        result_in.send(&mut store, &text)?;
+                        validate_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            other => bail!("vl: unknown CLI command {other} from the wasm pump"),
+        }
+    }
+    // A guest that stopped between its lookup and its result (an unreadable file) stores nothing.
+    if let Some((p, _)) = guest_pending.take() {
+        p.abandon();
+    }
+    std::io::stdout().flush().ok();
+    std::io::stderr().flush().ok();
+    // AFTER the last guest call, and before the `exit` that keeps `main`'s own
+    // `finish_guest_profile` from ever running on this path.
+    let code = exit_code.call(&mut store, ())?;
+    if args.first().map(String::as_str) == Some("check") {
+        report_check_run(&mut store, &inst);
+    }
+    Ok(code)
+}
+
+/// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
+/// read is bounds-checked: this parses a section the host did not necessarily emit.
+fn uleb(b: &[u8], i: &mut usize) -> Option<u32> {
+    let (mut v, mut shift) = (0u32, 0u32);
+    loop {
+        let byte = *b.get(*i)?;
+        *i += 1;
+        v |= ((byte & 0x7f) as u32).checked_shl(shift)?;
+        if byte < 0x80 {
+            return Some(v);
+        }
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
+    }
+}
+
+/// A length-prefixed name from `b` at `*i`.
+fn wasm_name(b: &[u8], i: &mut usize) -> Option<String> {
+    let n = uleb(b, i)? as usize;
+    let end = i.checked_add(n)?;
+    let s = std::str::from_utf8(b.get(*i..end)?).ok()?.to_string();
+    *i = end;
+    Some(s)
+}
+
+/// The module currently running, for `report` to resolve a trap frame's offset against its
+/// `vl-src` rows. Set where the module's bytes are in hand and cleared nowhere: a process runs
+/// one user program, and `vl test`'s many modules each overwrite it before their own call.
+static SRC_MODULE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn note_src_map(bytes: &[u8]) {
+    if let Ok(mut slot) = SRC_MODULE.lock() {
+        *slot = Some(bytes.to_vec());
+    }
+}
+
+/// The module offsets of a trap's wasm frames, innermost first, for `trap_report`.
+fn wasm_frames(err: &Error) -> Vec<u32> {
+    // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
+    // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`.
+    let Some(bt) = err.downcast_ref::<WasmBacktrace>() else {
+        return Vec::new();
+    };
+    bt.frames()
+        .iter()
+        .filter_map(|f| Some(f.module_offset()? as u32))
+        .collect()
+}
+
+/// Reads `bytes`' `vl-src` rows into the compiler's `src_rows.vl`; false when it has none.
+fn src_rows_load(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<bool> {
+    src_stage(store, inst, bytes)?;
+    let load = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsLoad")?;
+    Ok(load.call(&mut *store, ())? == 1)
+}
+
+/// Moves the loaded rows through a `-O` step's moves stream (`srcRowsMove`).
+fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result<()> {
+    src_stage(store, inst, moves)?;
+    let mv = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsMove")?;
+    if mv.call(&mut *store, ())? != 1 {
+        bail!("the compiler's -O pipeline wrote a moves stream it cannot read");
+    }
+    Ok(())
+}
+
+// ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
+//
+// The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite. A standard source map
+// (v3, the wasm convention: one generated line, each segment's column a MODULE byte offset) is
+// what binaryen can carry through its own rewrite with
+// `--input-source-map`/`--output-source-map`, what DevTools reads off a `sourceMappingURL`
+// section, and what `vl addr2line` reads offline — so the build writes one, and every `wasm-opt`
+// run threads it (D3561).
+
+/// `p`'s real path, for `CMD_REALPATH` and the source map's directories: symlinks resolved,
+/// `/`-separated, without Windows' `\\?\` prefix. `None` when it does not resolve.
+fn real_path(p: &str) -> Option<String> {
+    let real = std::fs::canonicalize(p).ok()?;
+    let s = real.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    Some(if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.to_string()
+    })
+}
+
+/// Writes the source map of the rows loaded in `inst` to `mp`. The seed names the sources
+/// relative to the map's directory from the real paths of it and the input's (`srcMapJsonDirs`).
+fn write_source_map(
+    store: &mut Store<()>,
+    inst: &Instance,
+    mp: &str,
+    input: &str,
+    out: &str,
+) -> Result<()> {
+    let real_dir = |p: &str| {
+        let d = std::path::Path::new(p)
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or_else(|| ".".to_string(), |d| d.to_string_lossy().into_owned());
+        real_path(&d).unwrap_or_default()
+    };
+    let input_arg = if cfg!(windows) {
+        input.replace('\\', "/")
+    } else {
+        input.to_string()
+    };
+    stage_host_arg(
+        store,
+        inst,
+        &format!("{}\0{}\0{input_arg}", real_dir(out), real_dir(input)),
+    )?;
+    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJsonDirs")?;
+    json.call(&mut *store, ())?;
+    let text = BytesOut::probe(store, inst, "srcOut")?.read(store)?;
+    std::fs::write(mp, text).map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
 }
 
 // ── which module trapped ─────────────────────────────────────────────────────
@@ -441,7 +11073,7 @@ static FAULT_IN_COMPILER: AtomicBool = AtomicBool::new(false);
 /// The compile store's GC heap capacity when its compile call failed. wasmtime reports both a
 /// single object past 64 MiB and a heap that cannot grow past its 4 GiB index space as
 /// `AllocationTooLarge`; only the second leaves the heap at the cap.
-pub(crate) static COMPILE_HEAP_AT_FAULT: AtomicU64 = AtomicU64::new(0);
+static COMPILE_HEAP_AT_FAULT: AtomicU64 = AtomicU64::new(0);
 
 /// The GC heap's 4 GiB index space: wasmtime grows a heap by doubling and saturates here, so a
 /// null-collector compile that failed at this capacity failed by filling it.
@@ -449,13 +11081,13 @@ const NULL_HEAP_FULL: u64 = 1 << 32;
 
 /// Set by `compile_engine` when the one-shot compile runs under the null collector, so
 /// a compiler trap on `allocation size too large` can name the collecting escape.
-pub(crate) static COMPILE_UNDER_NULL: AtomicBool = AtomicBool::new(false);
+static COMPILE_UNDER_NULL: AtomicBool = AtomicBool::new(false);
 
 /// A module the emitter produced that the ENGINE refuses. `vl check` returned 0 to reach
 /// the emitter at all, so an invalid module is the compiler's fault by construction: it
 /// exits 70 like a compiler trap (#2483), so a caller can tell a vl BUG from a bad
 /// program without parsing stderr. Set by `locate_invalid_module` (D1578).
-pub(crate) static INVALID_MODULE: AtomicBool = AtomicBool::new(false);
+static INVALID_MODULE: AtomicBool = AtomicBool::new(false);
 
 /// The source file the host last handed the compiler, for the banner to name.
 static COMPILING: Mutex<Option<String>> = Mutex::new(None);
@@ -467,7 +11099,7 @@ static TRAP_SITE: Mutex<Option<String>> = Mutex::new(None);
 /// After a call into the compiler `inst` failed: asks it which declaration it was on and keeps the
 /// answer for `report`. Best effort, as the instance has just trapped: a seed without the export,
 /// or a second trap while answering, keeps nothing.
-pub(crate) fn note_trap_site(store: &mut Store<()>, inst: &Instance) {
+fn note_trap_site(store: &mut Store<()>, inst: &Instance) {
     let site = (|| -> Result<Option<String>> {
         let build = inst.get_typed_func::<(), i32>(&mut *store, "trapSiteBuild")?;
         // A trap for running out of fuel would otherwise trap again on the first instruction.
@@ -510,15 +11142,15 @@ static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
 /// detected", which is exactly the claim being made.
 const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
-pub(crate) const EXIT_FAILED: i32 = 1;
+const EXIT_FAILED: i32 = 1;
 /// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
 /// reports for a process that signal ends (STD3.6).
-pub(crate) const EXIT_STDOUT_CLOSED: i32 = 141;
+const EXIT_STDOUT_CLOSED: i32 = 141;
 /// An unusable command line or an unreadable input (`cli.vl`'s `EXIT_USAGE`).
-pub(crate) const EXIT_USAGE: i32 = 2;
+const EXIT_USAGE: i32 = 2;
 
 /// Record the file whose compile is under way, for `report`'s banner.
-pub(crate) fn note_compiling(path: &str) {
+fn note_compiling(path: &str) {
     // The walk refuses a root-marking `vl.json` with content, so every compile reads the marker,
     // a program with no imports too (modules.md M3.7). Asked as a recorded read, so a cache hit
     // replays the walk.
@@ -529,18 +11161,18 @@ pub(crate) fn note_compiling(path: &str) {
 }
 
 /// Record the resolved seed's size, for `report`'s banner.
-pub(crate) fn note_seed_size(n: usize) {
+fn note_seed_size(n: usize) {
     SEED_SIZE.store(n, Ordering::Relaxed);
 }
 
 /// Tag a failed call into the COMPILER instance / into the USER program's
 /// instance. Wrap the wasm call itself rather than the enclosing function: what
 /// the banner claims is which MODULE was executing, and only the call site knows.
-pub(crate) fn from_compiler<T>(r: Result<T>) -> Result<T> {
+fn from_compiler<T>(r: Result<T>) -> Result<T> {
     attribute(r, true)
 }
 
-pub(crate) fn from_user<T>(r: Result<T>) -> Result<T> {
+fn from_user<T>(r: Result<T>) -> Result<T> {
     attribute(r, false)
 }
 
@@ -562,7 +11194,7 @@ fn attribute<T>(r: Result<T>, compiler: bool) -> Result<T> {
 /// I/O failure never wears a program's error, and the flag is only as fresh as the
 /// last wasm call — so requiring both leaves a stale `true` unable to blame vl for
 /// a failure that never entered the compiler at all.
-pub(crate) fn report(err: Error) -> ! {
+fn report(err: Error) -> ! {
     // The program's own stdout first, a `std:io` write short of a newline included, so it
     // precedes the failure on a terminal as it does for `__trap_flush__`.
     std::io::Write::flush(&mut std::io::stdout()).ok();
@@ -641,15 +11273,15 @@ pub(crate) fn report(err: Error) -> ! {
 /// The wasm stack every compiler-seed engine may use: room for about a million nested
 /// blocks, so a program's nesting depth is bounded by the compile's memory and time
 /// rather than by the stack (D2182). Only `main`'s thread runs the seed.
-pub(crate) const SEED_WASM_STACK: usize = 512 << 20;
+const SEED_WASM_STACK: usize = 512 << 20;
 
 /// The native stack `main` runs on: the seed's wasm stack plus headroom for the host's
 /// own frames and wasmtime's trap handling beneath it.
-pub(crate) const MAIN_THREAD_STACK: usize = SEED_WASM_STACK + (64 << 20);
+const MAIN_THREAD_STACK: usize = SEED_WASM_STACK + (64 << 20);
 
 /// Set by the `MAIN_THREAD_STACK` thread as it starts, and only there: `seed_engine_sized`
 /// raises the wasm stack only when the native stack beneath it can hold it.
-pub(crate) static ON_SEED_STACK_THREAD: AtomicBool = AtomicBool::new(false);
+static ON_SEED_STACK_THREAD: AtomicBool = AtomicBool::new(false);
 
 /// Marks this process as a preferred victim of the OOM killer (and of earlyoom, which ranks by
 /// the same score), so a memory spike from many `vl` runs ends a `vl` before the editor or the
@@ -728,4 +11360,619 @@ fn real_main() -> Result<()> {
             }
         }
     }
+}
+
+/// `$VL_INLAY_PROBE=1 vl check --batch <file>...`: instead of diagnostics, one JSON line per file
+/// with the editor's view of it, read as `lsp/src/wasmChecker.ts` reads it on one instance: the
+/// symbol check's rc, how many `assignable` questions it asked about a negative type (-1 on a seed
+/// without `asgNegCount`), and the type of each inlay hint in the file's own module. A test
+/// instrument (the corpus oracle's hint check); it takes only file paths and `--compiler`.
+fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
+    use std::io::Write;
+    let mut files: Vec<&str> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--batch" => {}
+            "--compiler" => i += 1,
+            a if a.starts_with('-') => bail!("$VL_INLAY_PROBE: `vl check {a}` is not supported"),
+            a => files.push(a),
+        }
+        i += 1;
+    }
+    let engine = copying_seed_engine()?;
+    let (mut store, inst) = load_compiler(&engine, compiler)?;
+    stage_vl_root_and_cwd(&mut store, &inst)?;
+    let mod_reset = inst.get_typed_func::<(), i32>(&mut store, "modReset")?;
+    let check = inst.get_typed_func::<(), i32>(&mut store, "checkSrcSym")?;
+    let neg = inst.get_typed_func::<(), i32>(&mut store, "asgNegCount").ok();
+    let scan = inst.get_typed_func::<(), i32>(&mut store, "inlayScan")?;
+    let module_at = inst.get_typed_func::<i32, i32>(&mut store, "inlayModuleAt")?;
+    let type_len = inst.get_typed_func::<i32, i32>(&mut store, "inlayTypeLen")?;
+    let type_at = inst.get_typed_func::<(i32, i32), i32>(&mut store, "inlayTypeCharAt")?;
+    let mut out = std::io::stdout().lock();
+    for path in files {
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| Error::from(e).context(format!("reading {path}")))?;
+        // The module table outlives a check, and a single-source staging does not reset it.
+        mod_reset.call(&mut store, ())?;
+        stage_program(&mut store, &inst, &source, path)?;
+        let rc = check.call(&mut store, ())?;
+        let negs = match &neg {
+            Some(f) => f.call(&mut store, ())?,
+            None => -1,
+        };
+        let mut line = String::from("{\"file\":");
+        push_json_str(&mut line, path);
+        line.push_str(&format!(",\"rc\":{rc},\"neg\":{negs},\"types\":["));
+        let mut first = true;
+        for h in 0..scan.call(&mut store, ())? {
+            let len = type_len.call(&mut store, h)?;
+            if module_at.call(&mut store, h)? != 0 || len <= 0 {
+                continue;
+            }
+            let ty = read_guest_str(len, |j| Ok(type_at.call(&mut store, (h, j))?))?;
+            if !first {
+                line.push(',');
+            }
+            first = false;
+            push_json_str(&mut line, &ty);
+        }
+        line.push_str("]}");
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Append `s` to `out` as a JSON string.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// `vl build`'s compile-cache action: keyed on `staged` (what `compile_vl_instance` stages:
+/// the entry path, the name sections, the link options; and the `-o` a source map names),
+/// the resolved colour, what `stage_program` stages (the VL root, the cwd, the entry's bytes),
+/// the seed bytes that compile and, under `-O`/`-O3`,
+/// the `wasm-opt` that would run. `None` when the cache is off, or when the build reads the
+/// compiler instance after the compile (`reads_session`, the heap-window checks), which a
+/// hit does not have.
+fn build_cache_action(
+    staged: &str,
+    source: &str,
+    compiler: &CompilerSource,
+    optimizing: bool,
+    reads_session: bool,
+) -> Option<compile_cache::Action> {
+    use std::io::IsTerminal;
+    if reads_session {
+        if compile_cache::mode().is_ok() {
+            compile_cache::trace("off (the build reads the compiler instance)");
+        }
+        return None;
+    }
+    compile_cache::Action::new("build", || {
+        let (root, cwd) = staged_root_and_cwd();
+        let color = if color_ok(std::io::stderr().is_terminal()) {
+            "color"
+        } else {
+            "plain"
+        };
+        let wasm_opt = if optimizing { wasm_opt_id() } else { "absent" };
+        Some(vec![
+            compiler_hash(compiler)?.to_vec(),
+            staged.as_bytes().to_vec(),
+            color.as_bytes().to_vec(),
+            DiagStyle::get().key().into_bytes(),
+            root.into_bytes(),
+            cwd.into_bytes(),
+            sha256(source.as_bytes()).to_vec(),
+            wasm_opt.as_bytes().to_vec(),
+        ])
+    })
+}
+
+/// The `wasm-opt` an `-O` build would run, as a compile-cache key part: the path as resolved,
+/// its canonical file, that file's SHA-256 and its `--version` output (a script launcher's
+/// bytes do not name the binaryen it loads), or `absent`. Computed once per process.
+fn wasm_opt_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let Some(p) = binaryen_tool("wasm-opt", "VL_WASM_OPT") else {
+            return "absent".to_string();
+        };
+        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone().into());
+        let hash = std::fs::read(&real)
+            .map(|b| hex(&sha256(&b)))
+            .unwrap_or_default();
+        let version = std::process::Command::new(&p)
+            .arg("--version")
+            .output()
+            .map(|o| {
+                format!(
+                    "{:?} {}",
+                    o.status.code(),
+                    String::from_utf8_lossy(&o.stdout)
+                )
+            })
+            .unwrap_or_default();
+        format!("{p}\0{}\0{hash}\0{version}", real.display())
+    })
+}
+
+/// The `-O` chain's compile-cache action (stage S2): keyed on the bytes the chain is given
+/// (`vl-src` already stripped), the rung, every option the chain reads, the `wasm-opt` that
+/// would run and, under `--source-map`, what the map is made from (the emitter's bytes with
+/// their rows, the input and output paths and the directories they resolve to).
+fn opt_cache_action(
+    input_bytes: &[u8],
+    options: String,
+    map_inputs: Option<(&[u8], &str, &str)>,
+) -> Option<compile_cache::Action> {
+    compile_cache::Action::new("opt", || {
+        let mut parts = vec![
+            wasm_opt_id().as_bytes().to_vec(),
+            options.into_bytes(),
+            sha256(input_bytes).to_vec(),
+        ];
+        if let Some((emitted, input, out)) = map_inputs {
+            let dir = |p: &str| {
+                let parent = std::path::Path::new(p)
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty());
+                let d = parent.unwrap_or(std::path::Path::new("."));
+                std::fs::canonicalize(d)
+                    .map(|c| c.display().to_string())
+                    .unwrap_or_default()
+            };
+            let (_, cwd) = staged_root_and_cwd();
+            parts.push(sha256(emitted).to_vec());
+            parts.push(format!("{input}\0{out}\0{}\0{}\0{cwd}", dir(input), dir(out)).into_bytes());
+        }
+        Some(parts)
+    })
+}
+
+/// The `-O` chain's result as one stored blob: the module's length, the module, then the
+/// source map's text when there is one.
+fn pack_opt_result(module: &[u8], map: Option<&[u8]>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(9 + module.len() + map.map_or(0, <[u8]>::len));
+    v.push(map.is_some() as u8);
+    v.extend_from_slice(&(module.len() as u64).to_le_bytes());
+    v.extend_from_slice(module);
+    v.extend_from_slice(map.unwrap_or_default());
+    v
+}
+
+/// `pack_opt_result`'s inverse: `None` for a blob it did not write.
+fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let len = usize::try_from(u64::from_le_bytes(blob.get(1..9)?.try_into().ok()?)).ok()?;
+    let module = blob.get(9..9usize.checked_add(len)?)?.to_vec();
+    let rest = blob[9 + len..].to_vec();
+    match blob[0] {
+        0 if rest.is_empty() => Some((module, None)),
+        1 => Some((module, Some(rest))),
+        _ => None,
+    }
+}
+
+/// The `--dts` declaration the compiler instance renders from its last compile
+/// (`compiler/emit_dts.vl`); the host only carries the text.
+fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
+    let build = inst
+        .get_typed_func::<(), i32>(&mut *store, "dtsBuild")
+        .map_err(|_| stale_seed_for("--dts", "dtsBuild"))?;
+    build.call(&mut *store, ())?;
+    StrOut::probe(store, inst, "dts")?.read(store)
+}
+
+/// What `vl build` was asked for, from the command line the seed parsed (`compiler/cli_args.vl`),
+/// or from `vl run`'s build flags (`run_built`).
+struct BuildOpts {
+    input: String,
+    /// The output path; `-` is stdout.
+    out: String,
+    compiler: Option<String>,
+    dts: Option<String>,
+    names: bool,
+    wat: bool,
+    no_validate: bool,
+    /// `--keep-invalid <path>`: where an engine-refused module's bytes are written.
+    keep_invalid: Option<String>,
+    source_map: bool,
+    stable_layout: bool,
+    /// `-O` or `-O3`.
+    opt: Option<&'static str>,
+    low_memory: Option<i64>,
+    link: LinkOpts,
+    /// The module is for this process's own wasmtime run, not a file another host reads.
+    engine_wasmtime: bool,
+}
+
+impl BuildOpts {
+    fn of(cl: &CommandLine) -> BuildOpts {
+        BuildOpts {
+            input: cl.owned("input").unwrap_or_default(),
+            out: cl.owned("out").unwrap_or_default(),
+            compiler: cl.owned("compiler"),
+            dts: cl.owned("dts"),
+            names: cl.has("names"),
+            wat: cl.has("wat"),
+            no_validate: cl.has("no-validate"),
+            keep_invalid: cl.owned("keep-invalid"),
+            source_map: cl.has("source-map"),
+            stable_layout: cl.has("stable-layout"),
+            opt: match cl.get("opt") {
+                Some("O3") => Some("-O3"),
+                Some(_) => Some("-O"),
+                None => None,
+            },
+            low_memory: cl.num("low-memory"),
+            link: LinkOpts::of(cl),
+            engine_wasmtime: false,
+        }
+    }
+}
+
+/// `vl build` — see the header comment and `vl help build`. The seed refused every flag
+/// combination it could judge from the command line alone.
+fn build_cmd(o: &BuildOpts) -> Result<()> {
+    if let Ok(mut g) = KEEP_INVALID.lock() {
+        *g = o.keep_invalid.clone();
+    }
+    let input = o.input.as_str();
+    let compiler = resolve_compiler(o.compiler.clone());
+
+    // `compile_engine` names the entry file's size under `$VL_COMPILE_GC_TRACE`, so the
+    // source is read before the engine is built.
+    let source = std::fs::read_to_string(input)
+        .map_err(|e| Error::from(e).context(format!("reading `{input}`")))?;
+    let gc_stats = maybe_install_gc_stats();
+    let compile_engine = compile_engine(source.len())?;
+
+    // `-o -` is the stdout spelling: the module BYTES go to stdout and no file is
+    // created. The default stays the `cc` one (`p.vl` → `p.wasm` beside the source) —
+    // docs/internals/cli-design.md §"The output channel is RULED" carries the decision
+    // and the alternative it declined.
+    // The seed refused `-o -` on a terminal, and with `--wat` or `--source-map`, which write
+    // beside a path.
+    let out = o.out.clone();
+    let to_stdout = out == "-";
+    // Everything below writes and optimizes a PATH, so stdout mode borrows a temporary
+    // and streams it at the end. `-O`/`-O3` therefore reach stdout optimized, which is
+    // what makes the stream worth having.
+    let sink = if to_stdout {
+        std::env::temp_dir().join(format!("vl-build-{}.wasm", std::process::id()))
+    } else {
+        std::path::PathBuf::from(&out)
+    };
+    let sink_str = sink.to_string_lossy().into_owned();
+    let out_label = if to_stdout { "<stdout>" } else { out.as_str() };
+    // `--names` embeds a wasm "name" custom section (legible trap backtraces).
+    let names = o.names;
+    let optimizing = o.opt.is_some();
+    let low_memory = o.low_memory;
+    let stable_layout = o.stable_layout;
+    // `--source-map` needs the `vl-src` rows the map is made from, so it asks the seed for the
+    // `--names` sections and drops whichever the build did not ask for (D3561).
+    let source_map = o.source_map;
+    let names_mode = match (names || source_map, optimizing) {
+        (false, _) => Names::Off,
+        (true, true) if !source_map => Names::NoSrcMap,
+        (true, _) => Names::Full,
+    };
+    // `--import-memory`: the module imports `env.memory` instead of defining and exporting
+    // it (docs/internals/cli-design.md).
+    let link = o.link;
+    // `_located`, so a written module the engine refuses names the function it came
+    // from (D1578). The instance is read only on that failure path, and a module the engine
+    // refuses is never stored in the compile cache, so a hit never needs one.
+    // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
+    let dts_path = o.dts.clone();
+    let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
+        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
+        || dts_path.is_some();
+    // Keyed on the values staged, never on a filtered argv: flags are scanned anywhere, so
+    // `-o --names` both names the output and turns names on.
+    let staged = format!(
+        "{input}\0{names_mode:?}\0{link:?}\0{optimizing}\0{}",
+        if source_map { out.as_str() } else { "" }
+    );
+    let action = build_cache_action(&staged, &source, &compiler, optimizing, reads_session);
+    let (mut bytes, mut session) = compile_cache::serve(
+        action.as_ref(),
+        &read_module_key,
+        || {
+            compile_vl_located(
+                &compile_engine,
+                &compiler,
+                &source,
+                input,
+                "compileSrc",
+                names_mode,
+                link,
+            )
+        },
+        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
+            pack_compile(r, |b| {
+                by_module_size(b.len(), || Module::validate(&compile_engine, b)).is_ok()
+            })
+        },
+        unpack_compile,
+    )?;
+    // A unit sharing a host's memory that allocates with no window of its own starts at
+    // the default base, as every other such unit does. Legal, so a warning, not a refusal.
+    // Over a SHARED memory there is nothing to warn about: std:buffer's allocator keeps its
+    // pointer in the memory itself, so instances and units sharing a window share it safely.
+    // The default window starts at 1 KiB, inside a larger promise: refused once the module is
+    // known to allocate, since a module that never allocates is unaffected by where it starts.
+    if let (Some(n), None) = (low_memory, link.heap) {
+        if n > HEAP_BASE_DEFAULT {
+            if let Some((store, inst)) = session.as_mut() {
+                if let Ok(read) = inst.get_typed_func::<(), i32>(&mut *store, "heapWindowRead") {
+                    if read.call(&mut *store, ())? != 0 {
+                        usage_exit(&format!(
+                            "`{input}` allocates from std:buffer, whose default heap starts at \
+                             {HEAP_BASE_DEFAULT:#x}, inside `--low-memory-unused={n}`'s region — \
+                             give `--heap-base=` at least {:#x}",
+                            heap_base_above(n)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if link.import_memory && link.heap.is_none() && link.shared_pages.is_none() {
+        if let Some((store, inst)) = session.as_mut() {
+            if let Ok(read) = inst.get_typed_func::<(), i32>(&mut *store, "heapWindowRead") {
+                if read.call(&mut *store, ())? != 0 {
+                    eprintln!(
+                        "vl build: warning: `{input}` allocates from std:buffer under \
+                         --import-memory with no --heap-base; its heap starts at 1024, the \
+                         same address as every other such unit"
+                    );
+                }
+            }
+        }
+    }
+    // THE SECOND SEAM (D1594). `None` on every real run — see the `$VL_FAULT_INJECT`
+    // block. `vl check --codegen` renders the engine's refusal through cli.vl and this
+    // path through `locate_invalid_module`, so a control that exercises only the other
+    // one proves nothing about this sentence. Between the emitter's bytes and the
+    // engine's verdict, and nowhere else.
+    if let Some(f) = fault_injection()? {
+        inject_fault(&f, &mut bytes)?;
+    }
+    if gc_stats {
+        if let Some((store, _)) = session.as_mut() {
+            compile_end_live(store);
+        }
+        print_compile_gc_stats();
+    }
+    // `--dts`: the compiler renders the declaration from the tables this compile left, so it is
+    // read now, before any later step reuses the instance; it is written beside the module below.
+    let dts_text = match (&dts_path, session.as_mut()) {
+        (Some(_), Some((store, inst))) => Some(read_dts(store, inst)?),
+        (Some(_), None) => {
+            bail!("vl build: `--dts` needs the compiler instance, and none was kept")
+        }
+        (None, _) => None,
+    };
+    // `--source-map`: the map is made from the rows here, while they still describe these
+    // bytes. Both sections it borrowed are appended after the code, so dropping them moves no
+    // byte the map names; `vl-src` stays only in an unoptimized `--names` build, as before.
+    let map_path = source_map.then(|| format!("{out}.map"));
+    // The emitter's bytes with their rows: what an `-O` build's map is made from, so its key.
+    let emitted_bytes = if source_map && optimizing {
+        bytes.clone()
+    } else {
+        Vec::new()
+    };
+    if let Some(mp) = &map_path {
+        with_compiler(session.as_mut(), &compile_engine, &compiler, |store, inst| {
+            src_rows_load(store, inst, &bytes)?;
+            write_source_map(store, inst, mp, input, &out)
+        })?;
+        // Under `-O` this is the build's only `vl-src` (the seed omits it otherwise, `--names`
+        // or not), and its rows describe the emitter's bytes, which binaryen rewrites: kept
+        // through `-g` they would name the wrong source line for a trap.
+        if optimizing || !names {
+            if let Some(b) = strip_src(&bytes, session.as_mut(), &compile_engine, &compiler)? {
+                bytes = b;
+            }
+        }
+        if !names {
+            let op = SectionOp::StripCustom;
+            let s = session.as_mut();
+            if let Some(b) = section_op(&bytes, s, &compile_engine, &compiler, op, Some("name"))? {
+                bytes = b;
+            }
+        }
+    }
+    // An optimized build never reads the compiler instance again (a refused module is
+    // binaryen's bytes, which the emitter's spans do not describe), so its GC heap is freed
+    // here rather than held for the whole of `wasm-opt` (D2311).
+    if optimizing {
+        drop(session.take());
+    }
+    std::fs::write(&sink, &bytes)?;
+    // Optimize the written module in place (wasm-opt, when present). Two
+    // rungs, and `-O3` WINS when both are given — it is a superset of `-O`'s
+    // effect on every measured shape, so running `-O` first would only cost a
+    // process spawn. `-O3` is the release profile (`RELEASE_PASSES` in
+    // `compiler/opt_scan.vl`), not a bare binaryen level. `wasm-opt` rewrites the
+    // sink itself (a subprocess, not this host), so `bytes` goes stale the moment
+    // either rung runs — `final_bytes` is Some(..) exactly when that happened, and
+    // is the one place left that still reads the sink back off disk, because it is
+    // the only source of the post-optimize bytes (D1678).
+    let opt_rung = o.opt;
+    let mut final_bytes: Option<Vec<u8>> = None;
+    if let Some(flag) = opt_rung {
+        let map = map_path.as_deref();
+        // The chain is a function of these and of `bytes` (stage S2's key); a hit skips it.
+        // The seed is one of them: its `optRungArgv` reads the rung's input (`opt_pipeline`).
+        let seed = compiler_hash(&compiler)
+            .map(|h| hex(&h))
+            .unwrap_or_default();
+        let engine_wasmtime = o.engine_wasmtime;
+        let options = format!(
+            "{flag}\0{names}\0{low_memory:?}\0{stable_layout}\0{engine_wasmtime}\0{seed}"
+        );
+        let action = opt_cache_action(
+            &bytes,
+            options,
+            map.map(|_| (emitted_bytes.as_slice(), input, out.as_str())),
+        );
+        let chain = || -> Result<Vec<u8>> {
+            // The rows the map is made from, on an instance of their own, moved with each step
+            // that moves code; a twin is a copy of its function, so it gets a copy of its rows.
+            let mut rows = match map {
+                Some(mp) => {
+                    let (mut store, inst) = load_compiler(&compile_engine, &compiler)?;
+                    src_rows_load(&mut store, &inst, &emitted_bytes)?;
+                    write_source_map(&mut store, &inst, mp, input, &out)?;
+                    Some((store, inst))
+                }
+                None => None,
+            };
+            std::fs::write(&sink, &bytes)?;
+            let mut remap = |moved: &[u8]| -> Result<()> {
+                let (Some(mp), Some((store, inst))) = (map, rows.as_mut()) else {
+                    return Ok(());
+                };
+                src_rows_move(store, inst, moved)?;
+                write_source_map(store, inst, mp, input, &out)
+            };
+            // The compiler runs the steps before the rung, in order: the inline-record step, the
+            // multi-value step and the escape step (docs/internals/optimizer-in-vl.md).
+            let options =
+                opt_pipe_options(names, stable_layout, map.is_some(), engine_wasmtime)?;
+            let argv = phase!(
+                "opt.pipeline",
+                opt_pipeline(
+                    &bytes,
+                    &sink_str,
+                    flag,
+                    options,
+                    low_memory,
+                    map,
+                    &mut remap,
+                    &compile_engine,
+                    &compiler
+                )
+            )?;
+            phase!("opt.rung", optimize_in_place(&sink_str, flag, &argv, map))?;
+            let module = std::fs::read(&sink).map_err(|e| {
+                Error::from(e).context(format!("reading back the {flag}'d `{out_label}`"))
+            })?;
+            let map_text = map
+                .map(|mp| {
+                    std::fs::read(mp)
+                        .map_err(|e| Error::from(e).context(format!("reading back `{mp}`")))
+                })
+                .transpose()?;
+            Ok(pack_opt_result(&module, map_text.as_deref()))
+        };
+        // Only a module the engine accepts is stored, as for the emitter's bytes.
+        let blob = compile_cache::serve(
+            action.as_ref(),
+            &|_| None,
+            chain,
+            |r: &Result<Vec<u8>>| {
+                let b = r.as_ref().ok()?;
+                let (m, _) = unpack_opt_result(b)?;
+                by_module_size(m.len(), || Module::validate(&compile_engine, &m))
+                    .is_ok()
+                    .then(|| b.clone())
+            },
+            Ok,
+        )?;
+        let (module, map_text) = unpack_opt_result(&blob)
+            .ok_or_else(|| Error::msg(format!("{flag}: a malformed cached result")))?;
+        // A hit ran nothing, so the module and its map are written here; after a run this
+        // rewrites the same bytes.
+        std::fs::write(&sink, &module)?;
+        if let (Some(mp), Some(text)) = (map, &map_text) {
+            std::fs::write(mp, text)
+                .map_err(|e| Error::from(e).context(format!("writing `{mp}`")))?;
+        }
+        final_bytes = Some(module);
+    }
+    let final_bytes: &[u8] = final_bytes.as_deref().unwrap_or(&bytes);
+    // The `sourceMappingURL` section goes on last, naming the map by its file name: the two
+    // are written side by side, and a module moved with its map still finds it.
+    let mapped = match map_path.as_deref() {
+        Some(mp) => {
+            let url = std::path::Path::new(mp)
+                .file_name()
+                .map_or_else(|| mp.to_string(), |n| n.to_string_lossy().into_owned());
+            let s = session.as_mut();
+            let op = SectionOp::SetMapUrl;
+            section_op(final_bytes, s, &compile_engine, &compiler, op, Some(&url))?
+        }
+        None => None,
+    };
+    if let Some(m) = &mapped {
+        std::fs::write(&sink, m)?;
+    }
+    let final_bytes: &[u8] = mapped.as_deref().unwrap_or(final_bytes);
+    // STDERR, not stdout: this sentence is chatter about the run, and stdout carries the
+    // artifact and nothing else (cli-design.md). On stdout it made `vl build p.vl >
+    // out.bin` leave `out.bin` holding the sentence instead of the module (ROADMAP row 9).
+    // The buffer's own length, not a filesystem stat of the sink — `-o /dev/null`
+    // (or any path that discards what it's given) reported "wrote ... (0 bytes)"
+    // for a build that had in fact produced a full module (D1678).
+    // A build `vl run` makes for its build flags writes a scratch module it then runs.
+    if !RUN_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("wrote {out_label} ({} bytes)", final_bytes.len());
+    }
+    if let Some(mp) = &map_path {
+        eprintln!("wrote {mp}");
+    }
+    if let (Some(dp), Some(text)) = (&dts_path, &dts_text) {
+        std::fs::write(dp, text).map_err(|e| Error::from(e).context(format!("writing `{dp}`")))?;
+        eprintln!("wrote {dp}");
+    }
+    // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
+    // when present). Reflects the `-O`-optimized module if both are given.
+    // Refused above under `-o -`, which has no path to write beside.
+    if o.wat {
+        let wat = format!("{}.wat", out.strip_suffix(".wasm").unwrap_or(&out));
+        disassemble_to_wat(&out, &wat)?;
+    }
+    // `-o -`: the module reaches stdout here and the borrowed temporary goes away.
+    // BEFORE validation, so the stream mirrors the file case exactly — a module the
+    // engine refuses is still delivered, and the refusal is still the exit code.
+    if to_stdout {
+        use std::io::Write;
+        let mut o = std::io::stdout().lock();
+        o.write_all(final_bytes)?;
+        o.flush()?;
+        let _ = std::fs::remove_file(&sink);
+    }
+    // The written module must be a module the engine will ACCEPT — see
+    // `validate_written_module`. Runs LAST so `--wat` still dumps a broken
+    // module (that dump is how an emit bug gets diagnosed). Validates
+    // `final_bytes` — the buffer already in hand — rather than re-reading the sink,
+    // so a write-only or unreadable `-o` target no longer fails a check-clean
+    // build (D1678).
+    if !o.no_validate {
+        if let Err(e) = phase!(
+            "validate",
+            validate_written_module(&compile_engine, final_bytes, out_label)
+        ) {
+            // An OPTIMIZED artifact is binaryen's bytes, not the emitter's, so the
+            // emitter's byte ranges do not describe it: the seed is told so.
+            return Err(locate_invalid_module(e, session, input, Some(final_bytes), !optimizing));
+        }
+    }
+    Ok(())
 }

@@ -7,10 +7,6 @@
 //! `u8[]` through the module's own helper exports (docs/architecture/js-embed.md).
 
 use super::*;
-use crate::floor::PROGRAM_ARGS;
-use crate::program::{
-    extern_bool_names, parse_global_value, EXTERN_FLAG, EXTERN_FNS, GLOBAL_DEFINES,
-};
 use std::path::{Path, PathBuf};
 
 /// The engine `--engine=` names. `Wasmtime` is the default and takes none of this file's path.
@@ -443,6 +439,6 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str) -> String {
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();
-    crate::program::trap_report(Some(bytes), "", engine, message, &frames)
+    crate::trap_report(Some(bytes), "", engine, message, &frames)
         .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }

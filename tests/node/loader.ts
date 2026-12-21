@@ -341,9 +341,9 @@ function bumpGeneration(b: Uint8Array): Uint8Array {
 }
 
 test("loader: the default externs are the native host's `EXTERN_FNS`", () => {
-  const src = readFileSync(join(ROOT, "scripts/vl-host/src/program.rs"), "utf8");
+  const src = readFileSync(join(ROOT, "scripts/vl-host/src/main.rs"), "utf8");
   const m = /const EXTERN_FNS: &\[&str\] = &\[([^\]]*)\]/.exec(src);
-  if (!m) throw new Error("want `EXTERN_FNS` in scripts/vl-host/src/program.rs");
+  if (!m) throw new Error("want `EXTERN_FNS` in scripts/vl-host/src/main.rs");
   const native = [...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]).sort();
   assertEq(Object.keys(defaultExterns).sort(), native, "the loader's defaults vs EXTERN_FNS");
 });

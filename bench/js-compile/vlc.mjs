@@ -1,5 +1,5 @@
 // The seed compiler on a JS engine: the host's half of
-// `stage_program` (scripts/vl-host/src/compile.rs) and a `compileSrc`, on `node:*`. Prints its phase
+// `stage_program` (scripts/vl-host/src/main.rs) and a `compileSrc`, on `node:*`. Prints its phase
 // times and RSS to stderr; the module is byte-identical to `vl build`'s.
 //
 //     node|bun|deno run -A bench/js-compile/vlc.mjs <seed.wasm> <std dir> <entry.vl> <out.wasm>

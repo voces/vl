@@ -12,7 +12,7 @@
 // segment match could not tell the two apart. The fix drops the segment match
 // (`compiler/lint.vl` is prefix-only again) and instead walks UP from the FILE
 // ITSELF, independent of any open workspace, looking for the checkout's own markers
-// — the same shape `scripts/vl-host/src/seed.rs`'s `is_dev_tree`/`lintScopeKeyOf`
+// — the same shape `scripts/vl-host/src/main.rs`'s `is_dev_tree`/`lintScopeKeyOf`
 // give the CLI, so the editor and the CLI agree on the same tree.
 
 import { existsSync, statSync } from "node:fs";
@@ -22,7 +22,7 @@ import { workspaceRelative } from "./ratchetHold.ts";
 /**
  * Whether `dir` IS a VL checkout root: both `compiler/entry.vl` and `std/fmt.vl`
  * present as direct children. Two markers, not one, the same reason
- * `scripts/vl-host/src/seed.rs`'s `is_dev_tree` uses two — `std/` alone is also
+ * `scripts/vl-host/src/main.rs`'s `is_dev_tree` uses two — `std/` alone is also
  * what an unrelated project's own top-level directory can be named.
  */
 export const isVlCheckoutRoot = (dir: string): boolean =>
@@ -80,7 +80,7 @@ export const lintPathFor = (filePath: string): string | undefined => {
 
 /**
  * The entries that mark a module's root (modules.md M3.7): a `vl.json` file or a `.git` file
- * or directory. The CLI host holds the same list (`ROOT_SENTINELS`, scripts/vl-host/src/compile.rs).
+ * or directory. The CLI host holds the same list (`ROOT_SENTINELS`, scripts/vl-host/src/main.rs).
  */
 export const ROOT_MARKERS = ["vl.json", ".git"];
 
