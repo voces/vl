@@ -92,6 +92,7 @@ import {
   callTyArgsOf,
   i32ToStr,
   joinTail,
+  letAnnAt,
   letInitAt,
   nodeAt,
   nodeToks,
@@ -168,12 +169,6 @@ import {
   rcwPendSrcTy,
   rcwPinNote,
 } from "./check_covar_pins"
-import {
-  covarRootFreshLocal,
-  covarValueWriteAt,
-  covarValueWriteState,
-  covarWriteThrough,
-} from "./check_covar_write"
 import { cstrOwnerTop, noteAdoptCstr, noteBmCstr } from "./check_cstr_rows"
 import { curFnDeclIx, inferQuiet, njFnIx, tpEnvNames } from "./check_cursor"
 import {
@@ -510,11 +505,7 @@ import {
   noteScalarView,
   noteWidthView,
   recordTestWarning,
-  scalarViewLive,
-  scalarViewPairs,
-  scalarViewRoots,
 } from "./check_side_rows"
-import { refListViewTake, refViewPending } from "./check_ref_list_view"
 import {
   isvalCol,
   isvalEnd,
@@ -631,9 +622,9 @@ import {
   containerElemClassDiffers,
   containerWidenServed,
   containerWidenWhy,
+  covarNonNullArms,
   fieldStorageEq,
   listJoinStorageDiffers,
-  listPairNeedsCopy,
   objFieldNameSetsEq,
   recAdLanding,
   recDeclaredRowOf,
@@ -737,6 +728,8 @@ import {
   cwOccWalk,
   cwPeel,
   cwPeelValue,
+  cwRootFreshLocal,
+  cwRootLet,
   cwSetOccs,
   cwSlotPath,
   cwSlotWrittenValues,
@@ -1875,58 +1868,70 @@ function listElemWidens(se: i32, de: i32): boolean {
 // by a rep-scoped predicate that declines on an unrelated list sharing an element rep — a
 // false reject clause 2 forbids. A per-value `Writable` answer instead (D793): 0 = safe to copy, 1 = refuse, 2 = unknown, fall back to the rep-scoped scan.
 
-// Reported at the assignment rather than the write, since the assignment is what the
-// author can change. Not a capability concession: the copy exists (D791), this program is
-// the one shape it is not allowed to run in.
-export function covarWriteThroughErr(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return covarWriteThroughErrAt(srcExpr, srcTy, dstTy, srcExpr)
+// Whether delivering the named list `srcExpr` as `dstTy` needs a converting copy: records, or scalar
+// lists, into a list of a union the emitter boxes. Lists alias, so the copy would cut writes through
+// one handle off from the other (spec T6.2). A readonly list of records or of a readonly list arm
+// is a view instead.
+export function listCopyRefused(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
+  if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
+  if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
+  const s = tyAt(srcTy)
+  const d = tyAt(dstTy)
+  if !(s is TyArray) || !(d is TyArray) { return false }
+  const se = tyElemOf(s)
+  const de = tyElemOf(d)
+  if se < 0 || de < 0 || se >= T.tys.length || de >= T.tys.length {
+    return false
+  }
+  const st = tyAt(se)
+  if d.aRead == 1 && st is TyObj { return false }
+  if !(st is TyObj) && !listScalarElem(se) { return false }
+  const dt = tyAt(de)
+  // One non-null member beside `null` reps as its base with a null slot (D771), not a box.
+  if !(dt is TyUnion) || covarNonNullArms(dt.uMembers) < 2 { return false }
+  // A readonly list arm is a view that reads through the source (D18140).
+  if d.aRead == 1 && !(st is TyObj) {
+    for m in dt.uMembers {
+      const mt = tyAt(m)
+      if mt is TyArray && mt.aRead == 1 { return false }
+    }
+  }
+  if cwKeyOfRoot(srcExpr) == -1 { return false }
+  // A mutable destination of a list whose type is declared is refused by invariance, which offers
+  // the readonly view; an unannotated binding's list could have been built at either element.
+  if d.aRead == 1 { return true }
+  const root = cwRootLet(srcExpr)
+  return root >= 0 && letAnnAt(root) < 0
+}
+
+// Whether `t` is a list of one scalar a union box tags as a list: `i32`, `f64`, `string`, `i64`, `f32`.
+function listScalarElem(t: i32): boolean {
+  const a = tyAt(t)
+  if !(a is TyArray) || tyElemOpen(a) || tyElemOf(a) >= T.tys.length {
+    return false
+  }
+  const p = primNameOf(tyElemOf(a))
+  return p == "i32" || p == "f64" || p == "string" || p == "i64" || p == "f32"
+}
+
+export function listCopyRefusedErr(srcExpr: i32, srcTy: i32, dstTy: i32) {
+  return listCopyRefusedErrAt(srcTy, dstTy, srcExpr)
 }
 
 // The same refusal reported at `at`, for a delivery checked away from its own node (a generic
 // body's receiver, re-asked at the call that pins it).
-export function covarWriteThroughErrAt(
-  srcExpr: i32,
-  srcTy: i32,
-  dstTy: i32,
-  at: i32,
-) {
-  let where = "somewhere in this program"
-  const wAt = covarValueWriteAt(cwKeyOfRoot(srcExpr))
-  if wAt >= 0 { where = "(line " + i32ToStr(nodeLineOf(wAt)) + ")" }
+export function listCopyRefusedErrAt(srcTy: i32, dstTy: i32, at: i32) {
   return tErr(
-    "a "
-      + tyToStr(srcTy)
-      + " cannot be assigned to "
+    tyToStr(srcTy)
+      + " is not "
       + tyToStr(dstTy)
-      + " here: the list is WRITTEN THROUGH "
-      + where
-      + ", and a covariant list "
-      + "assignment is read-only. The two element storages differ, so the destination would "
-      + "have to hold a converted copy, and a store through either handle would not be seen "
-      + "through the other. Declare the source as "
+      + ": a container never widens implicitly. Its elements would be stored differently, so it "
+      + "would be a copy, and a write through either list would not reach the other. Declare the "
+      + "source as "
       + tyToStr(listMutableTwin(dstTy))
       + " so both handles share one element storage, or copy it with "
       + listCopyMapText(srcTy, dstTy),
     at,
-  )
-}
-
-// The second sentence (D853), reported at the assignment like its sibling but deliberately
-// not sharing its wording: nothing is copied here — both declared views rep as the
-// program's one box and every handle aliases one list — so what is wrong is that two
-// declared views of one written-through list disagree about which arms the elements may be.
-export function covarTwoUnionsErr(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  return tErr(
-    "a "
-      + tyToStr(srcTy)
-      + " cannot be assigned to "
-      + tyToStr(dstTy)
-      + " here: this list is ALSO declared with a DIFFERENT element union elsewhere in this "
-      + "program, and it is written through. VL lists alias, so the two declarations describe "
-      + "one storage: a store admitted by one of them can put an element the other has no arm "
-      + "for, and a read through that other one has no correct value. Give every handle on this "
-      + "list the same element type, or drop the write",
-    srcExpr,
   )
 }
 
@@ -2339,11 +2344,7 @@ function copySafeRecordAt(p: i32, dstTy: i32) {
   const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if a is TyVar || listTysElemDiffer(t, nonNulTyOf(listArmAt(t, d))) {
     if sparseGet(copySafeAt, p) < 0 {
-      sparseSet(
-        copySafeAt,
-        p,
-        if deliveryFresh(p) { 1 } else if sourceSettled(p) { 2 } else { 0 },
-      )
+      sparseSet(copySafeAt, p, if deliveryFresh(p) { 1 } else { 0 })
     }
   }
   return 0
@@ -7198,19 +7199,6 @@ function fnLocalFreshList(r: i32, fd: i32, seen: i32[]): boolean {
   return litBuildsFresh(init, seen)
 }
 
-// Whether nothing can change list `x` after its delivery: a `const` bound to a literal building
-// every value it holds, whose root nothing writes, so a snapshot of it never goes stale. An inner
-// list or record another binding holds does not count: the write state does not follow it (D16954).
-export function sourceSettled(x: i32): boolean {
-  const p = parenPeelIx(x)
-  if !covarRootFreshLocal(p) || covarValueWriteState(cwKeyOfRoot(p)) != 0 {
-    return false
-  }
-  const d = identDeclOf(p)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return dn is LetDecl && litBuildsFresh(cwPeel(dn.letInit), [])
-}
-
 // Whether the list value `x` is one nothing else holds, so a converting copy of it at this
 // delivery cannot go stale: a literal building every value it holds, a fresh call, or a `const`
 // bound to such a literal and read once per binding, at `x`. Adoption's `recLitOnlyDeclOf` differs: it
@@ -7231,7 +7219,7 @@ function freshConstInit(x: i32): i32 {
     p < 0
     || p >= P.nodes.length
     || !(nodeAt(p) is Ident)
-    || !covarRootFreshLocal(p)
+    || !cwRootFreshLocal(p)
     || !nestedRootReadOnlyHere(p)
   ) {
     return -1
@@ -8951,7 +8939,7 @@ function nestLeafOf(s: i32, d: i32): NestLeaf {
   if tyAt(seeIn) is TyArray || nestUnionMembers(seeIn, deeIn, mems) {
     out.nlInner = nestViewNote(s, d)
   } else {
-    out.nlLeaf = noteScalarView(see, dee, true)
+    out.nlLeaf = noteScalarView(see, dee)
   }
   return out
 }
@@ -9097,40 +9085,6 @@ function nestUnionArm(s: i32, d: i32): i32 {
   return arm
 }
 
-// The scalar view pairs (`scalarViewPairs`) once each rooted delivery's is settled: noted when its
-// root is written over the program the emitter lowers, which a store met after the delivery can
-// still make so (D18153), or another handle holds the list (`deliveryFresh`). Bits 0 to 2 are the
-// pairs, bits 3 to 5 the live ones (`scalarViewLive`).
-export function scalarViewPairsSettled(): i32 {
-  let i = 0
-  while i + 2 < scalarViewRoots.length {
-    const cx = scalarViewRoots[i]
-    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !deliveryFresh(cx) {
-      noteScalarView(
-        scalarViewRoots[i + 1],
-        scalarViewRoots[i + 2],
-        sparseGet(copySafeAt, cx) != 2,
-      )
-    }
-    i = i + 3
-  }
-  return scalarViewPairs + 8 * scalarViewLive
-}
-
-// The record-list deliveries from a fresh `const` (`refViewPending`) noted as views as the scalar
-// ones are: where a handle writes the root or another holds the list (D3041, D3059).
-export function refListViewsSettle() {
-  let i = 0
-  while i + 2 < refViewPending.length {
-    const cx = refViewPending[i]
-    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !deliveryFresh(cx) {
-      refListViewTake(cx, refViewPending[i + 1], refViewPending[i + 2])
-    }
-    i = i + 3
-  }
-  return refViewPending = []
-}
-
 // Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
 // elements a view serves (`listArmAt`); when it is, the view's pairs are noted for the box's
 // run-time conversion (D18140).
@@ -9155,7 +9109,7 @@ function unionListMemberViews(m: i32, dst: i32): boolean {
     return true
   }
   if !scalarElemWidenServed(se, de) { return false }
-  noteScalarView(se, de, true)
+  noteScalarView(se, de)
   return true
 }
 
@@ -9320,16 +9274,13 @@ function objShapeListElemAdapts(
       if cx < 0 {
         shapeAdaptNestedCopySet(true)
       } else if cwKeyOfRoot(cx) != -1 {
-        // A rooted source is a view when its root is written or escapes, which a store met later
-        // (a map store of this very value) can still make so; `scalarViewPairsSettled` decides.
-        scalarViewRoots.push(cx)
-        scalarViewRoots.push(tyElemOf(s))
-        scalarViewRoots.push(tyElemOf(d))
+        // A rooted source is a view: another handle on it may write it.
+        noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       } else {
         // A value with no named root, a call's result or a join, may alias a list written later,
         // so it is delivered as the view, which reads through (D18190, D18192).
-        noteScalarView(tyElemOf(s), tyElemOf(d), true)
+        noteScalarView(tyElemOf(s), tyElemOf(d))
         return false
       }
     }
@@ -9423,8 +9374,7 @@ function readonlyFixOf(
 ): i32 {
   const ro = viewifyLists(src, dst, 8)
   if ro < 0 || ro == dst { return -1 }
-  // A readonly copy is licensed where nothing writes the source (D791); the emitter decides a
-  // record-into-union copy, so the offer asks the same licence rather than promise it.
+  // A readonly offer is a view (D3041, D3028), never a copy.
   if pairS < 0 || pairD < 0 || pairS >= T.tys.length || pairD >= T.tys.length {
     return -1
   }
@@ -9434,10 +9384,6 @@ function readonlyFixOf(
     if pd is TyArray {
       // A view shares its records, so it serves none that stores a field differently.
       if recStorageFieldOf(tyElemOf(ps), tyElemOf(pd)) != "" { return -1 }
-      if listPairNeedsCopy(tyElemOf(ps), tyElemOf(pd)) {
-        const rx = parenPeelIx(srcExpr)
-        if covarValueWriteState(cwKeyOfRoot(rx)) != 0 { return -1 }
-      }
     }
   }
   if !assignable(src, ro) { return -1 }
@@ -9451,7 +9397,7 @@ function readonlyFixOf(
   const nR = shapeAdaptRecField
   const nS = shapeAdaptRecStorage
   const nF = shapeAdaptRecStorageField
-  const bad = covarWriteThrough(srcExpr, src, ro) != 0
+  const bad = listCopyRefused(srcExpr, src, ro)
     || objShapeAdapterlessAt(srcExpr, src, ro)
   shapeAdaptRecFieldSet(nR)
   shapeAdaptRecStorageSet(nS)
