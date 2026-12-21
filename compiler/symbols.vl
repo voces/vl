@@ -206,9 +206,12 @@ export function identDeclOf(ix: i32) {
   return identDeclIx[ix]
 }
 
-// The lazy check's mask (lazy-check.md): per node, 1 plus the top-level function whose pruned body
-// holds it, or 0; dense, since most of a std importer's nodes are pruned. A node minted after the
-// mask answers for the node it copies.
+// The lazy check's mask (lazy-check.md, the mask): per node of the arena at prune time, 1 plus the
+// function whose pruned body holds it; at a declaration outside every pruned body, PRUNE_DECL for
+// one whose own body is pruned, PRUNE_ASKS for one a demand may read, else 0, which a declaration
+// the lazy check holds state for never is. A minted node answers for the node it copies.
+const PRUNE_DECL = -2
+const PRUNE_ASKS = -1
 let astPruned: i32[] = []
 let astPrunedLen = 0
 let astPrunedAny = false
@@ -216,6 +219,10 @@ let astPrunedAny = false
 // has read since (`pruneBodyRead`).
 let astPrunedDecls: i32[] = []
 let astPrunedRead: {[i32]: boolean} = Map()
+// Per node minted after the mask, the live view's mask answer for the node it copies (`maskAt`),
+// or MASK_UNSET; fixed at its first read until an unprune clears it.
+const MASK_UNSET = -3
+let astMintMask: i32[] = []
 
 // The subtree a lazy check prunes for declaration `d`: a function's body, a binding's initialiser;
 // -1 for neither.
@@ -255,6 +262,14 @@ export function nodesPrune(decls: i32[]) {
       }
     }
   }
+  for d in astPrunedDecls { maskDeclMark(d, PRUNE_DECL) }
+  for l in pruneUseLets.keys() { maskDeclMark(l, PRUNE_ASKS) }
+  return 0
+}
+
+// Marks declaration node `d`, unmarked and outside every pruned body, `v`.
+function maskDeclMark(d: i32, v: i32) {
+  if d >= 0 && d < astPruned.length && astPruned[d] == 0 { astPruned[d] = v }
   return 0
 }
 
@@ -279,11 +294,24 @@ function maskOrigin(ix: i32): i32 {
   return at
 }
 
+// The mask's answer for node `ix`: 1 plus the function whose pruned body holds it, else 0 or less.
+function maskAt(ix: i32): i32 {
+  if ix < astPrunedLen { return if ix >= 0 { astPruned[ix] } else { 0 } }
+  const k = ix - astPrunedLen
+  while astMintMask.length <= k { astMintMask.push(MASK_UNSET) }
+  if astMintMask[k] == MASK_UNSET {
+    const o = maskOrigin(ix)
+    astMintMask[k] = if o >= 0 { astPruned[o] } else { 0 }
+  }
+  return astMintMask[k]
+}
+
 // The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
 export function nodePrunedOwner(ix: i32): i32 {
   if !astPrunedAny || ix < 0 { return -1 }
-  const at = maskOrigin(ix)
-  return if at >= 0 && at < astPruned.length { astPruned[at] - 1 } else { -1 }
+  const at = if ix < astPrunedLen { ix } else { maskOrigin(ix) }
+  const m = if at >= 0 { astPruned[at] } else { 0 }
+  return if m > 0 { m - 1 } else { -1 }
 }
 
 // A check read function `d`'s body; the build guard asks it of every pruned function it keeps.
@@ -320,7 +348,7 @@ export function nodePruneReset() {
   astPrunedDecls = []
   astPrunedRead = Map()
   pruneUseLets = Map()
-  liveFlags = []
+  astMintMask = []
   liveFrozen = false
   liveLateDemand = -1
   return 0
@@ -333,6 +361,7 @@ let astHeldKept: i32[] = []
 export function nodesHold(decls: {[i32]: boolean}, kept: i32[]) {
   astHeld = decls
   astHeldKept = kept
+  for d in decls.keys() { maskDeclMark(d, PRUNE_ASKS) }
   return 0
 }
 export function declHeld(d: i32): boolean { return astHeld.has(d) }
@@ -350,18 +379,14 @@ export function nodePruned(ix: i32): boolean { return nodePrunedOwner(ix) >= 0 }
 
 // The first node at or after `ix` outside every pruned body, or the arena's length: the live view
 // a pass after the last re-check walks (lazy-check.md, the live view).
-// Each node's answer is computed once (`liveFlags`, 1 when pruned); an unprune clears them.
 export function liveNodeNext(ix: i32): i32 {
   let at = if ix < 0 { 0 } else { ix }
   if !astPrunedAny { return at }
+  if at < astPrunedLen && astPruned[at] <= 0 { return at }
   const n = P.nodes.length
-  while liveFlags.length < n {
-    liveFlags.push(if nodePruned(liveFlags.length) { 1 } else { 0 })
-  }
-  while at < n && liveFlags[at] == 1 { at = at + 1 }
+  while at < n && maskAt(at) > 0 { at = at + 1 }
   return at
 }
-let liveFlags: i32[] = []
 
 // From the elaboration on, the live view is fixed: the passes that walk it skip a body demanded
 // later, so the driver reports the first such demand as an internal error.
@@ -370,24 +395,31 @@ export function liveLateDemandOf(): i32 { return liveLateDemand }
 let liveFrozen = false
 let liveLateDemand = -1
 
-// Whether declaration `d`'s body or initialiser (`prunableOf`) is pruned.
+// Whether declaration `d`'s body or initialiser (`prunableOf`) is pruned; one outside every pruned
+// body answers from its own mark.
 export function declBodyPruned(d: i32): boolean {
   if !astPrunedAny { return false }
+  const m = if d >= 0 && d < astPrunedLen { astPruned[d] } else { 1 }
+  if m <= 0 { return m == PRUNE_DECL }
   const b = prunableOf(d)
   return b >= 0 && nodePruned(b)
 }
 
 // Clears the pruned marks of declaration `d`'s body or initialiser.
 export function nodeUnprune(d: i32) {
-  liveFlags = []
+  astMintMask = []
   const body = prunableOf(d)
   if body < 0 { return 0 }
   if liveFrozen && liveLateDemand < 0 { liveLateDemand = d }
+  if d >= 0 && d < astPrunedLen && astPruned[d] == PRUNE_DECL {
+    astPruned[d] = PRUNE_ASKS
+  }
   const todo: i32[] = [body]
   while todo.length > 0 {
     const at = todo.pop()
-    if at >= 0 && at < astPruned.length && astPruned[at] != 0 {
-      astPruned[at] = 0
+    if at >= 0 && at < astPruned.length && astPruned[at] > 0 {
+      // A function nested in the body stays one a demand may read.
+      astPruned[at] = if nodeAt(at) is FuncDecl { PRUNE_ASKS } else { 0 }
       nodeChildrenPush(at, todo)
     }
   }
@@ -422,8 +454,14 @@ export function siteDemandSet(f: (site: i32, decl: i32) => i32) {
 
 // The one writer of a site's reference to a declaration (lazy-check.md): every table that maps a
 // site to a declaration records through it, so a kept site's reference demands a pruned body.
+// A declaration the mask leaves unmarked can demand nothing, so its sites skip the demand.
 export function siteDeclRecord(site: i32, decl: i32) {
-  if astPrunedAny && site >= 0 && decl >= 0 { siteDemandFn(site, decl) }
+  if astPrunedAny
+    && site >= 0
+    && decl >= 0
+    && (decl >= astPrunedLen || astPruned[decl] != 0) {
+    siteDemandFn(site, decl)
+  }
   siteRunFn(site, decl)
   return 0
 }
