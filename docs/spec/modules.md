@@ -529,8 +529,7 @@ std is the supported way to reach what they do.
   private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
 - `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
   constructors.
-- `print` stays as the bootstrap output, and is retired once a std io module exists (the owner's
-  direction, with no date). **[planned]** Step 2 of the io plan retires it: the functions row
+- `print` stays as the bootstrap output, and is retired once a std io module exists. **[planned]** Step 2 of the io plan retires it: the functions row
   loses `print`, and a call of an unbound `print` is refused with the removal note of
   [STD2.3](std.md#std2-3). A program that declares its own `print` is unaffected, as for any
   ambient name it binds. The removal is one-way, and the migration is mechanical

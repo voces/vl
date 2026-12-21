@@ -587,8 +587,8 @@ const n = four()
 print(k) // prints start, 4
 ```
 
-> Why: The rule is the ruling's own: "Initializers are also reordered at compile time wherever
-> that preserves behaviour, for globals and for locals." Moving only what the source order
+> Why: Initializers are reordered at compile time wherever that preserves behaviour, for globals
+> and for locals. Moving only what the source order
 > refuses keeps every accepted program's order its text,
 > and accepts the program its author evidently meant; an initialiser with no effect has no
 > observable time, so running it early changes no output. Moving a write's target would change
@@ -847,8 +847,8 @@ for i in 0 to 3 {
 }
 ```
 
-The spellings before the 2026-09-30 ruling, `B: { … }`, `L: while`, `break :B` and
-`continue :L`, are refused with the spelling that replaces them.
+The spellings `B: { … }`, `L: while`, `break :B` and `continue :L` are refused with the `@`
+spelling to write instead.
 
 > Why: A label and a value share the operand slot after `break`, so the label carries its own mark
 > and `break v` stays the short form. A bare jump never targets a block, as Rust's E0695 also
