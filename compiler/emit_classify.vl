@@ -1817,14 +1817,6 @@ export function identReadsGlobal(readIx: i32): boolean {
   return li >= 0 && identDeclOf(readIx) == li
 }
 
-function globalReadIsString(fnIx: i32, readIx: i32) {
-  const li = globalLetOfRead(fnIx, readIx)
-  if li < 0 { return false }
-  // A `string | null` global reads as a string under narrowing: the global read recovers
-  // non-null, and the `!= null` check reads the cell raw.
-  return globalReadAsk(sidOfNode(readIx), li, 2)
-}
-
 // The variant row of the `(ref null $variantHeap(vi))` niche expression `exprIx` holds, or -1
 // when it holds none. The one producer of the nullable-variant kind and its row:
 // `exprNullableVariant` is this answer `>= 0`. A read answers the storage it reads, so an arm and
@@ -1986,11 +1978,6 @@ export function exprNulScalarListKind(exprIx: i32, fnIx: i32): VKind | null {
   const rd = repOfNode(exprIx, fnIx)
   if rd.rdKind != null && isNulScalarListKind(rd.rdKind) { return rd.rdKind }
   return null
-}
-
-// Whether the binding `letIx` holds a `string | null` niche inside `fnIx`.
-export function letIsNulString(letIx: i32, fnIx: i32) {
-  return repSigKindOfTy(letBindTy(letIx, fnIx)) == "nulstr"
 }
 
 // The nullable rep kind of the value at `exprIx` (`nulstr`, `nulbool`, …), or null for a value
@@ -4616,14 +4603,6 @@ export function identIsEnvCapture(fnIx: i32, name: string): boolean {
 // `==` or `.slice` anywhere in an expression, so the walk below descends every expression
 // position, not only statement receivers. `exprString` reads the already-built local columns.
 
-// Whether the closed checked type of `ix` in `fnIx` is a plain string, a literal-union alias
-// excluded.
-function coalTyIsStr(ix: i32, fnIx: i32): boolean {
-  if nodeTyIsLitUnionAlias(ix) { return false }
-  const t = nodeTyInOf(ix, fnIx)
-  return tyKindOf(t) == TK_STR || tyIsBareStrLit(t)
-}
-
 // True if `binIx` is a `+` whose type in `fnIx` is a string (string concatenation).
 export function exprIsStrConcat(binIx: i32, fnIx: i32) {
   const e = nodeAt(binIx)
@@ -5676,19 +5655,6 @@ export function spreadDestRow(elems: i32[], fnIx: i32) {
     i = i + 1
   }
   return 0
-}
-
-// True when one arm of the join at `ifIx` holds an interned atom and the other a string: the
-// join is the string ref and the atom arm widens to its member text. The recorded-type rung
-// cannot see this inside a generic body, where the join's type is one ARM's and every other
-// predicate reads the THEN arm alone (D1728).
-export function ifJoinAtomMeetsString(ifIx: i32, fnIx: i32) {
-  const tv = ifThenValueIx(ifIx)
-  const ev = ifElseValueIx(ifIx)
-  if tv < 0 || ev < 0 { return false }
-  if exprIsLitAtom(tv, fnIx) { return exprString(ev, fnIx) }
-  if exprIsLitAtom(ev, fnIx) { return exprString(tv, fnIx) }
-  return false
 }
 
 // The `fbValtype` kind of a ref-typed if-expression join — string, string-list, f64-list,
@@ -7320,46 +7286,6 @@ function fnRetMapShapeAt(c: Call, callIx: i32, fnIx: i32) {
 }
 
 let gckDepth = 0
-// `letIsF64` for `q == 0`, `letIsI64` for 1, and `letIsString` or `letIsNulString` for 2, of
-// the global `letIx` that `sid` names, memoised by its ordinal in `globalStmts`.
-function globalReadAsk(sid: i32, letIx: i32, q: i32): boolean {
-  if gckDepth == 0 {
-    if gckStale() { gckDrop() }
-  }
-  const gi = sidArrGet(globalIndexBySid, sid)
-  const bit = 1 << q
-  if gi >= 0 && gi < grStamp.length {
-    if grStamp[gi] == gckGen && grLet[gi] == letIx && (grKnown[gi] & bit) != 0 {
-      return (grVal[gi] & bit) != 0
-    }
-  }
-  gckDepth = gckDepth + 1
-  let v = false
-  if q == 0 { v = letIsF64(letIx, -1) }
-  else if q == 1 { v = letIsI64(letIx, -1) }
-  else { v = letIsString(letIx, -1) || letIsNulString(letIx, -1) }
-  gckDepth = gckDepth - 1
-  if gi >= 0 {
-    while grStamp.length <= gi {
-      grStamp.push(0)
-      grLet.push(-1)
-      grKnown.push(0)
-      grVal.push(0)
-    }
-    if grStamp[gi] != gckGen || grLet[gi] != letIx {
-      grStamp[gi] = gckGen
-      grLet[gi] = letIx
-      grKnown[gi] = 0
-      grVal[gi] = 0
-    }
-    grKnown[gi] = grKnown[gi] | bit
-    if v { grVal[gi] = grVal[gi] | bit }
-  }
-  if gckDepth == 0 {
-    if gckStale() { gckDrop() }
-  }
-  return v
-}
 
 // The `fbValtype` kind of a module global's cell: a local's cell kind (`letCellKind`), read in
 // no frame, memoised per global on the walk generation.
@@ -9046,66 +8972,28 @@ function declLitUnionTyAt(
   return 0 - 1
 }
 
-// True if `exprIx` is a literal-union atom value (an i32 id) — a litunion-flagged local or a
-// litunion-annotated param. Distinguishes a real atom from a checker-inferred literal union.
-export function exprIsLitAtom(exprIx: i32, fnIx: i32) {
+// Whether the value at `exprIx` is a literal-union atom (an i32 id), bare or the `K | null`
+// niche: a read or call whose storage holds the atom, a string-typed value held in an i32 cell,
+// any other node whose rep is the atom; an assignment is the re-read of its target.
+export function exprIsLitAtom(exprIx: i32, fnIx: i32): boolean {
   if gLitUnionUsed == 0 { return false }
-  // A `K | null` niche binding or call holds an i32 atom id (or the -1 null sentinel). Any
-  // position that consumes it as an atom has the checker narrowing it non-null first, so it
-  // is a valid atom, with member texts from the node's narrowed type.
-  if exprNulLitUnion(exprIx, fnIx) { return true }
-  const e = nodeAt(unwrapParen(exprIx))
-  match e {
-    BinExpr => {
-      // An assignment's value is lowered as a re-read of its target, so it is an atom exactly
-      // when that target is one whose members are known (D2168).
-      if e.binOp == "=" {
-        if !assignTargetReReads(unwrapParen(exprIx), fnIx) { return false }
-        // A `K | null` niche target holds the atom of the member written (D16184).
-        if exprNulLitUnion(e.binLeft, fnIx) { return true }
-        if litAtomMemberTy(e.binLeft, fnIx) < 0 { return false }
-        return exprIsLitAtom(e.binLeft, fnIx)
-      }
-      // A `??` is an atom where its join reps as one, or as the nullable atom. A link the
-      // emitter minted re-associating a chain has no type and reads the chain's rep.
-      if e.binOp == "??" {
-        const cu = unwrapParen(exprIx)
-        const ch = coalLinkChainOf(cu)
-        const j = if ch >= 0 { ch } else { cu }
-        return nodeRepIsAtom(j, fnIx) || nodeRepIsNulAtom(j, fnIx)
-      }
-    }
-    Ident => {
-      return exprIsLitAtomIdent(e, exprIx, fnIx)
-    }
-    Index => {
-      // An index read is an atom where its storage is one. `readStoreOf` is `readRepOf`'s store
-      // half alone, without the conversions a hot caller need not pay for.
-      return readStoreOf(exprIx, fnIx) == "litatom"
-    }
-    // A value `if` is an atom exactly when its join reps as one.
-    IfStmt => {
-      if e.ifElse < 0 { return false }
-      return nodeRepIsAtom(unwrapParen(exprIx), fnIx)
-    }
-    Member => {
-      // A field read is an atom where its storage is one. `readStoreOf` is `readRepOf`'s store
-      // half alone, without the conversions a hot caller need not pay for.
-      return readStoreOf(exprIx, fnIx) == "litatom"
-    }
-    Call => {
-      // A call's result is an atom where its storage is one. A niche result is claimed above, so
-      // this asks `callStoreIsLitAtom`, the producer `readStoreOf` names "litatom" from, alone.
-      return callStoreIsLitAtom(e, unwrapParen(exprIx), fnIx)
-    }
-    // A cast is an atom exactly when its result reps as one.
-    AsExpr => {
-      return nodeRepIsAtom(unwrapParen(exprIx), fnIx)
-    }
-    // No other expression is a literal atom.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  const u = unwrapParen(exprIx)
+  if u < 0 { return false }
+  const e = nodeAt(u)
+  if e is BinExpr && e.binOp == "=" {
+    const sar = asgReadNode(u, fnIx)
+    return sar != u && exprIsLitAtom(sar, fnIx)
   }
-  return false
+  const d = repOfNode(u, fnIx)
+  if e is Ident || e is Member || e is Index || e is Call {
+    const st = readStoreOf(u, fnIx)
+    if st == "litatom" || st == "nullitatom" { return true }
+    // A slotless name read is a capture, held as its binding is.
+    if st == "type" && e is Ident { return capturedIsLitAtom(fnIx, e.identName) }
+    if st != "i32" { return false }
+    return d.rdAtom == 1 || d.rdKind == "str" || d.rdKind == "nulstr"
+  }
+  return d.rdAtom == 1
 }
 
 // Whether `ix` is an `as` from a literal-union atom to a registered literal union (for `as?`,
@@ -9133,13 +9021,6 @@ export function asExprLitAtomCast(ix: i32, fnIx: i32): boolean {
 export function asExprLitAtomYieldsAtom(ix: i32, fnIx: i32): boolean {
   if !asExprLitAtomCast(ix, fnIx) { return false }
   return !tyIsBareStrLit(tyPeelNul(nodeTyIxOf(ix)))
-}
-
-// Whether `as` node `ix` is an atom cast to a lone literal (`as! "a"`), whose result is its
-// string rather than the atom (D5289).
-export function asExprLitAtomYieldsStr(ix: i32, fnIx: i32): boolean {
-  if !asExprLitAtomCast(ix, fnIx) { return false }
-  return tyIsBareStrLit(tyPeelNul(nodeTyIxOf(ix)))
 }
 
 // Whether `ty` is a lone string literal type.
@@ -9211,28 +9092,6 @@ function frameDeclares(fnIx: i32, sid: i32, decl: i32): boolean {
     return parentLoopOfDecl(fn.fnBody, sid, decl) >= 0
   }
   return bodyLetOfDecl(fn.fnBody, decl) >= 0
-}
-
-// True if a name read `e` holds a literal-union atom: a capture, a `let` by the storage chosen
-// for its declaration, an atom param, or a walk variable.
-function exprIsLitAtomIdent(e: Ident, exprIx: i32, fnIx: i32): boolean {
-  // A captured variable, resolved against the enclosing frame's binding — the same node
-  // `captureValKind` sizes the env field from, checked first because a capture shadows
-  // nothing: it is by construction neither a local, param, nor global of the reader.
-  if capturedIsLitAtom(fnIx, e.identName) { return true }
-  // A `let`: the storage column, at the frame whose body declares it.
-  const ld = readLetDeclOf(exprIx, fnIx)
-  if ld >= 0 { return bindingIsLitAtom(ld, readDeclOwnerOf(ld, fnIx)) }
-  // A loop variable: the storage column, at the frame whose loop declares it.
-  const lvd = readLoopVarDeclOf(exprIx)
-  if lvd >= 0 { return bindingIsLitAtom(lvd, readDeclOwnerOf(lvd, fnIx)) }
-  const pt = paramTypeNodeOfRead(fnIx, unwrapParen(exprIx))
-  if pt >= 0 {
-    // The same structural predicate the rep layer assigns the valtype by, so the consumer
-    // agrees with the rep by construction.
-    return nodeRepIsAtom(pt, fnIx)
-  }
-  return false
 }
 
 // True if a field read `e` yields a literal-union atom, through a variant or nullable-variant
@@ -9672,20 +9531,6 @@ function methodCallIsNulNone(cfx: i32, fnIx: i32): boolean {
       && mapTyValIsNullUnit(mapRecvTyIn(cf.memObj, fnIx))
   }
   return arrElemIsNullUnitAt(cf.memObj, fnIx)
-}
-
-// D1576 — `x ?? d` where `x` is the `null` type is exactly `d`, so a classifier asked about
-// the `??` must answer about the default, at the default's rep. Returns `d`'s node index, or
-// -1 when this is not that shape. Without it, `print(x ?? "d")` classified i32 over a string ref.
-function coalesceNulNoneDefaultIx(exprIx: i32, fnIx: i32): i32 {
-  if exprIx < 0 { return -1 }
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is BinExpr {
-    if e.binOp == "??" {
-      if coalLhsIsNulUnit(e.binLeft, fnIx) { return e.binRight }
-    }
-  }
-  return -1
 }
 
 // Whether `??`'s left operand `lhsIx` is the `null` unit, so the `??` is its default: a value
@@ -11975,29 +11820,6 @@ export function unionIdentReadKind(exprIx: i32, fnIx: i32) {
   return if a >= 0 { a } else { -2 }
 }
 
-// The member-path dual of `unionIdentReadKind`: the atom kind a union-typed struct-field read
-// (`o.y`, field code 16) currently reads as — the narrowed atom's kind when the member path is
-// narrowed, -2 for an un-narrowed box read, -3 for a non-union-field member. An un-narrowed
-// read is not always the box: where the read site itself unboxes, this must say so too. D311.
-function memberUnionReadKind(exprIx: i32, fnIx: i32) {
-  const e = nodeAt(exprIx)
-  if e is Member {
-    if memberUnionFieldNameRead(exprIx, fnIx) != "" {
-      const a = memNarrowAtomKind(exprIx, fnIx)
-      if a >= 0 { return a }
-      const d = memReadUnboxAtomKind(exprIx, fnIx)
-      if d >= 0 { return d }
-      return -2
-    }
-    // A shared read delivering a box, typed as one atom (`emitMemSharedRead`'s twin).
-    if memberFieldIsUnionBox(exprIx, fnIx) {
-      const sa = pathReadAtomKind(exprIx, fnIx)
-      if sa >= 0 { return sa }
-    }
-  }
-  return -3
-}
-
 // The index-place dual of `unionIdentReadKind`: the atom kind a union-box element read
 // (`xs[0]`) reads as — the narrowed atom's kind, -2 for an un-narrowed box read, -3 when not a
 // union-element index. Every classifier asks it, since a captured binding's cell read `c[0]`
@@ -14009,20 +13831,6 @@ function compositionMapReadSlot(exprIx: i32, fnIx: i32): i32 {
 // produces a `string` (`docs/architecture/strings.md`). Like the array family, a
 // `.length`/index read yields an i32.
 
-// True if the function `name` declares `string` as its return type. The `fromCodePoint`
-// builtin (H2) constructs a single-character VL string, so it is `string`-returning too —
-// classifying it here routes `value + fromCodePoint(cp)` to string concat and
-// `let s = fromCodePoint(n)` to a string local, exactly as a user function would.
-function fnRetStringSid(sid: i32, name: string, fnIx: i32, at: i32) {
-  // The builtin string producers are recognized by spelling, not the function table
-  // — `sidText` reads the spelling back out of the intern table, faithful since callers mint.
-  const spelled = sidText(sid)
-  if spelled == "fromCodePoint" { return true }
-  if spelled == "fromCodePoints" { return true }
-  if spelled == "__str_from_bytes__" { return true }
-  return repOfNameResult(sid, name, fnIx, at).rdKind == "str"
-}
-
 // The wasm-type code (`0` i32/bool, `3` string, `4` i32[], `5` ref list, `6` string list)
 // of the field a `Member` access reads, resolving the receiver through the three
 // field-bearing shapes — a narrowed union local, a variant-typed value, or a plain struct —
@@ -14057,25 +13865,6 @@ function memberFieldIsRecordRef(memIx: i32, fnIx: i32): boolean {
   if p >= 0 { return fieldRowIsRecordRef(p) }
   if p <= -3 { return armRowIsRecordRef(-3 - p) }
   return p == FPOS_SHARED && memberFieldCode(memIx, fnIx) == FC_STRUCT
-}
-
-// Whether the field a `Member` read resolves to holds the union box; a shared read asks its
-// plan's code.
-function memberFieldIsUnionBox(memIx: i32, fnIx: i32): boolean {
-  const p = memberFieldPos(memIx, fnIx)
-  if p >= 0 { return fieldRowIsUnionBox(p) }
-  if p <= -3 { return armRowIsUnionBox(-3 - p) }
-  return p == FPOS_SHARED && memberFieldCode(memIx, fnIx) == FC_UNION
-}
-
-// Whether the field a `Member` read resolves to holds a string (`nul` false) or `string | null`
-// (`nul` true); a shared read asks its plan's code.
-function memberFieldIsStr(memIx: i32, fnIx: i32, nul: boolean): boolean {
-  const p = memberFieldPos(memIx, fnIx)
-  if p >= 0 { return fieldRowIsStr(p, nul) }
-  if p <= -3 { return armRowIsStr(-3 - p, nul) }
-  const want = if nul { FC_NUL_STR } else { FC_STR }
-  return p == FPOS_SHARED && memberFieldCode(memIx, fnIx) == want
 }
 
 // Whether the field a `Member` read resolves to holds the `K | null` niche; a shared read asks
@@ -14214,18 +14003,6 @@ function kindIn(k: string, ks: string[]): boolean {
   return false
 }
 
-// Whether the read at `exprIx` may read a string ref: typed a string or a nullable string, or a
-// literal union, which a box narrowed to that arm holds as its member string. A template's own
-// type parameter reads none.
-function readMayBeString(exprIx: i32, fnIx: i32): boolean {
-  const ty = nodeTyAt(exprIx, fnIx)
-  if ty >= 0 && ty < T.tys.length && tyAt(ty) is TyVar { return false }
-  const d = repOfNodeAt(exprIx, ty)
-  if d.rdKind == null { return false }
-  if d.rdKind == "str" || d.rdKind == "nulstr" { return true }
-  return d.rdKind == "i32" && tyIsLitUnion(ty)
-}
-
 // Whether read rep `rr` reads a string ref: 1 or 0, or -1 where it has no answer (no read rep,
 // or an atom store). A map read converted to a nullable string is `exprNullableString`'s.
 function readIsString(rr: ReadRep): i32 {
@@ -14243,322 +14020,37 @@ export function exprStrOperand(ix: i32, fnIx: i32): boolean {
   return exprString(ix, fnIx) || exprIsLitAtom(ix, fnIx)
 }
 
-// True if evaluating the expression at `exprIx` yields a string: a string literal, a
-// `string`-returning call, a string param/local reference, or a parenthesized string
-// expression. An index read / `.length` yields an i32, so neither counts.
-export function exprString(exprIx: i32, fnIx: i32) {
+// Whether the value at `exprIx` is a string ref: a read whose read rep is one, a call at its
+// instance's result, a value `if` or `??` whose join reps as a string or `string | null`, any
+// other node whose rep is the string; an assignment is the re-read of its target.
+export function exprString(exprIx: i32, fnIx: i32): boolean {
   if exprIx < 0 { return false }
-  // Before mono, the checked rep (the arms below read the generic template).
+  // Before mono, the checked rep of the generic template.
   if !emitPhaseReached("monomorphized") {
     return nodeRepIs(exprIx, "str", fnIx)
   }
+  const u = unwrapParen(exprIx)
   // A per-arm element read of a union of lists is its element union's rep.
-  const ux = unwrapParen(exprIx)
-  if luArmIndexReads(ux, fnIx) {
-    return repSigKindOfTy(nodeTyAt(ux, fnIx)) == "str"
+  if luArmIndexReads(u, fnIx) {
+    return repSigKindOfTy(nodeTyAt(u, fnIx)) == "str"
   }
-  // A name, field or element read is a string when what it reads there is one; a read whose
-  // storage the read rep does not cover, or a literal-union atom store, keeps the arms below.
-  const re = nodeAt(unwrapParen(exprIx))
-  if (
-    (re is Ident || re is Member || re is Index)
-    && readMayBeString(exprIx, fnIx)
-  ) {
-    const rs = readIsString(readRepOf(exprIx, fnIx))
-    if rs >= 0 { return rs == 1 }
+  const e = nodeAt(u)
+  if e is BinExpr && e.binOp == "=" {
+    const sar = asgReadNode(u, fnIx)
+    return sar != u && exprString(sar, fnIx)
   }
-  // A field read straight off a value `if` names no struct to the read rep; its checked rep
-  // decides (D17108).
-  if re is Member && nodeAt(unwrapParen(re.memObj)) is IfStmt {
-    return nodeRepIs(exprIx, "str", fnIx)
+  if e is Ident || e is Member || e is Index {
+    const rr = readRepOf(u, fnIx)
+    if rr.rrRead != "" { return readIsString(rr) == 1 }
   }
-  const e = nodeAt(exprIx)
-  match e {
-    StrLit => {
-      return true
-    }
-    Paren => {
-      return exprString(e.parInner, fnIx)
-    }
-    // `x as T` yields exactly `T`, asked of that recorded type rather than the operand — the
-    // point of the cast. A numeric cast lands here too and correctly answers false.
-    AsExpr => {
-      if e.asMode != "null" && asExprLitAtomYieldsStr(exprIx, fnIx) {
-        return true
-      }
-      return nodeRepIs(exprIx, "str", fnIx)
-    }
-    // An if-expression whose branch join is a string: the checker proved both arms agree, so
-    // the join's type (or the then-arm) classifies the whole `if` as kind 3, matching the emit.
-    IfStmt => {
-      // The join's checked type is arm-order-independent: a `string`-typed join may lead with
-      // an atom arm, which widens at `emitRefIfArm` — so the value is still a string.
-      if nodeRepIs(exprIx, "str", fnIx) { return true }
-      // A join the checker kept as a value union is that union's box, whatever its then arm
-      // is, so a string then arm does not make the `if` a string (D2839).
-      if tyIsValueUnionBox(nodeTyAt(exprIx, fnIx)) { return false }
-      // The arm-read of that same signal, for the body where the recorded join type is one
-      // arm's — the three sites this one decision moves through (`ifExprRefKind`,
-      // `exprHasStrOp`, here), or the rep and its readers disagree.
-      if ifJoinAtomMeetsString(exprIx, fnIx) { return true }
-      const tv = ifThenValueIx(exprIx)
-      return tv >= 0 && exprString(tv, fnIx)
-    }
-    Call => {
-      // Under INST's header, a call the elaboration keyed returns its instance's result.
-      const hcs = if e.callFn >= 0 { instHeaderCalleeSlot(unwrapParen(e.callFn)) } else { -1 }
-      if hcs >= 0 { return repOfFnSlot(hcs).rdKind == "str" }
-      // G6: `s.slice(...)` over a string receiver produces a string. Otherwise a
-      // bare call produces a string iff the callee declares a `string` return.
-      if exprIsStrMethod(exprIx, fnIx, "slice") { return true }
-      if popTakesElem(exprIx) {
-        return exprStringArray(popRecvOf(exprIx), fnIx)
-      }
-      // An INDEXED closure call `fs[i](x)` whose element signature returns `string`.
-      if cloArrCallRetKind(exprIx, fnIx) == "str" { return true }
-      // A call through a tagged set is its member calls, typed at this call by the checker.
-      if tagCallArms(exprIx, fnIx).length > 0 {
-        return nodeRepIs(exprIx, "str", fnIx)
-      }
-      if e.callFn < 0 { return false }
-      const callee = nodeAt(e.callFn)
-      if callee is Ident {
-        if (
-          fnRetStringSid(sidOfNode(e.callFn), callee.identName, fnIx, e.callFn)
-        ) {
-          return true
-        }
-        // A string-returning function value's resolved `>S` sig, except an aliased litunion
-        // call whose checker type softens to `string` while `call_ref` reps the i32 atom.
-        if calleeReturnsStringOfRead(e.callFn, fnIx)
-          && !nodeTyIsLitUnionAlias(exprIx) {
-          // A call the checker typed closed is that type (D15114), not the alias's first instance.
-          if !callTyClosedIn(exprIx, fnIx) { return true }
-          const rt = nodeTyInOf(exprIx, fnIx)
-          if tyKindOf(rt) == TK_STR || tyIsBareStrLit(rt) { return true }
-        }
-      }
-      // A value call the generic body shares, typed at a hole this instance pins (D3117), through
-      // a name or a field no closure literal of that signature reaches (D3203).
-      if callee is Ident || callee is Member {
-        if tyKindOf(holeOperandTyOf(exprIx, fnIx)) == TK_STR {
-          if sigKeyRetKind(cloCallSigKey(exprIx, fnIx)) == "str" { return true }
-        }
-      }
-      // A string-returning FIELD-closure call (`o.label(3)` over a `(i32) => string` field).
-      if callee is Member {
-        // A call the checker typed closed is that type (D15114).
-        if callTyClosedIn(exprIx, fnIx) {
-          const ct = nodeTyInOf(exprIx, fnIx)
-          if nodeTyIsLitUnionAlias(exprIx) { return false }
-          return tyKindOf(ct) == TK_STR || tyIsBareStrLit(ct)
-        }
-        const ffe = fieldClosureFeOfRecv(callee.memObj, callee.memProp, fnIx)
-        if ffe >= 0 {
-          // Except an aliased litunion whose checker type softens to `string`: same-fieldset
-          // twin rows can alias onto the OTHER row's string-result lambda (invalid wasm otherwise).
-          if repOfFnSlot(ffe).rdKind == "str" {
-            if nodeTyIsLitUnionAlias(exprIx) { return false }
-            // A `{f: (…) => string}` field beside a boolean twin collapses to one layout heap
-            // type, so trust the checker's recorded result type over the fe's kind when present.
-            const nts = nodeTyIxOf(exprIx)
-            // Only when the checker actually resolved it: an un-annotated param's recorded type
-            // may still be a type variable, which is an absence of an opinion, not a disagreement. D976.
-            if nts >= 0 {
-              if !tyHasTyVar(nts) {
-                return tyKindOf(nts) == TK_STR || tyIsBareStrLit(nts)
-              }
-            }
-            return true
-          }
-          return false
-        }
-      }
-      // A closure-value call whose sig the per-name resolvers can't key: resolve it the same way
-      // the emitter does, gated on the checker's plain-`string` result to exclude litunion aliases.
-      if nodeRepIs(exprIx, "str", fnIx) {
-        if sigKeyRetKind(cloCallSigKey(exprIx, fnIx)) == "str" { return true }
-      }
-      // …and a lone string literal result, whose function type returns the string ref (D8001).
-      if tyIsBareStrLit(nodeTyAt(exprIx, fnIx)) {
-        if sigKeyRetKind(cloCallSigKey(exprIx, fnIx)) == "str" { return true }
-      }
-      return false
-    }
-    BinExpr => {
-      // An assignment's value is its target cell (D14821).
-      if e.binOp == "=" {
-        const sar = asgReadNode(exprIx, fnIx)
-        if sar != exprIx { return exprString(sar, fnIx) }
-      }
-      // A map read narrowed out of a union value is no slot's box: its checked type decides.
-      if e.binOp == "??" && coalLeftNarrowedFromUnion(e, fnIx) {
-        return coalTyIsStr(exprIx, fnIx)
-      }
-      // `m[k] ?? d`/`m.get(k) ?? d` over a string-valued map yields a string ref (the value
-      // type); a nullable value with a nullable default stays `string | null`.
-      const cms = coalesceMvSlot(exprIx, fnIx)
-      if cms >= 0 {
-        return mvValKindAt(cms) == "str"
-          && !coalesceStaysNullable(exprIx, cms, fnIx)
-      }
-      // `r ?? d` over a `string | null` LHS yields a (non-null) string — the coalesce
-      // recovers the non-null array ref, so `.length`/`+`/etc. on the result work.
-      if e.binOp == "??" {
-        // Before monomorphize no cell is classified yet, so a closed `??` is its checked type.
-        if !emitPhaseReached("monomorphized") && callTyClosedIn(exprIx, fnIx) {
-          return coalTyIsStr(exprIx, fnIx)
-        }
-        if exprNullableString(e.binLeft, fnIx) { return true }
-        if coalesceNulAtomToStr(exprIx, fnIx) { return true }
-        if coalesceRetypedAtomToStr(exprIx, fnIx) { return true }
-        if coalesceOperandPinNonNull(exprIx, fnIx) {
-          return exprString(e.binLeft, fnIx)
-        }
-        if coalRetypedDead(exprIx, unwrapParen(e.binLeft), fnIx) {
-          return exprString(e.binLeft, fnIx)
-        }
-        // …and over a `null`-typed LHS the value is the default, at the default's rep (D1576).
-        const cnnS = coalesceNulNoneDefaultIx(exprIx, fnIx)
-        if cnnS >= 0 { return exprString(cnnS, fnIx) }
-      }
-      // G6: string concatenation `a + b` produces a string; no other binary operator
-      // does (`==`/`!=` yield an i32).
-      return exprIsStrConcat(exprIx, fnIx)
-    }
-    Ident => {
-      // A value-union ident is a string only when narrowed to the `string` atom — an
-      // un-narrowed union binding is the box, even when its init is a string literal.
-      const uk = unionIdentReadKind(exprIx, fnIx)
-      // ...unless the locals table slotted this binding as the string ref. The union resolver
-      // reads the CHECKER's type, which a hole-armed join records as one arm's; the slot is the
-      // rep, so where the two disagree about a binding the emitter itself sized, it wins (D1728).
-      if uk != -3 && !declaredString(exprIx) { return uk == 2 }
-      if (paramString(fnIx, exprIx)) { return true }
-      if declaredString(exprIx) { return true }
-      // A captured string reads as a string ref (kind 3), like a string param/local; `nulstr`
-      // too, since `exprNullableString` claims the `!= null` test first and never mis-routes it.
-      const csk = capturedKindOf(fnIx, e.identName)
-      if csk == "str" || csk == "nulstr" { return true }
-      return globalReadIsString(fnIx, exprIx)
-    }
-    // An index read over a string list (`names[i]`) yields a string ref — the only
-    // string-producing index form (an i32 list or `s[i]` yields an i32).
-    Index => {
-      if exprStringArray(e.idxArr, fnIx) { return true }
-      // A union-box cell narrowed to the `string` atom unboxes to the string ref — `exprString`
-      // has no typed-IR fast path (canon softens a literal union to `string`), unlike its siblings.
-      const iuk = indexUnionReadKind(exprIx, fnIx)
-      if iuk != -3 { return iuk == 2 }
-      // A string-valued MAP cell, and only once a guard has proved the key present: the read is
-      // `V | null` until then, which `exprNullableString` owns, and the checker types it non-null
-      // after, exactly as the ref-list arm of the index READ asks before it recovers (D1735).
-      const smv = mapReadMvSlot(exprIx, fnIx)
-      if smv >= 0 {
-        if mvValKindAt(smv) == "str" {
-          return nodeTyProvesNonNull(unwrapParen(exprIx))
-        }
-      }
-    }
-    // A field read `p.f` where `f` is a STRING struct field yields a string ref (gap #2:
-    // `let k = t.kind` must give `k` the string type, not i32).
-    Member => {
-      // A UNION-typed field read narrowed to the `string` atom unboxes to the
-      // string ref (the member-path dual of the Ident rule above).
-      const muk = memberUnionReadKind(exprIx, fnIx)
-      if muk != -3 { return muk == 2 }
-      // A field read whose declared type is `string` (code 3), or a `string | null` niche
-      // field (code 20) read as a value (it recovers the non-null string ref).
-      return memberFieldIsStr(exprIx, fnIx, false)
-        || memberFieldIsStr(exprIx, fnIx, true)
-    }
-    // A `?.` read an instance types a non-null string, its receiver being present (D16856).
-    OptMember => {
-      return nodeRepIs(exprIx, "str", fnIx)
-    }
-    // No other expression is a string value by its own form.
-    NumLit | CharLit | BoolLit | NullLit | Unary | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  // Under INST's header, a call the elaboration keyed returns its instance's result.
+  if e is Call && e.callFn >= 0 {
+    const hcs = instHeaderCalleeSlot(unwrapParen(e.callFn))
+    if hcs >= 0 { return repOfFnSlot(hcs).rdKind == "str" }
   }
-  return false
-}
-
-// True if the `LetDecl` at `letIx` declares a string-typed local: its annotation is
-// `string`, OR its initializer produces a string. Picks the local's valtype
-// (`(ref $aTypeIdx)` vs i32) in `collectLocals`.
-export function letIsString(letIx: i32, fnIx: i32) {
-  const d = nodeAt(letIx)
-  if d is LetDecl {
-    if d.letType >= 0 {
-      const lt = nodeAt(d.letType)
-      if lt is TypeRef {
-        // Canon's banked type: `nameIsString` reads the spelling, which softens a litunion to
-        // `string` — right here since nothing else claims the binding first.
-        if nodeTyPrimName(d.letType) == "string" { return true }
-        // A lone literal value is its string, whatever atom field initialises it (D7220).
-        if tyIsBareStrLit(nodeTyIxOf(d.letType)) { return true }
-        // A nullable literal union is the atom niche, whatever literal initialises it (D7122).
-        if tyIsNulLitUnionNiche(nodeTyIxOf(d.letType)) { return false }
-      }
-    }
-    return exprString(d.letInit, fnIx)
-  }
-  return false
-}
-
-// True if the `LetDecl`/global at `letIx` declares an `i64` binding. Annotation-only: a bare
-// integer literal stays i32 by design, so only an explicit `: i64` annotation selects the i64
-// slot (valtype `0x7e`, kind 10), and the initializer literal is then lowered as `i64.const`.
-export function letIsI64(letIx: i32, fnIx: i32) {
-  const d = nodeAt(letIx)
-  if d is LetDecl {
-    if d.letType >= 0 {
-      const lt = nodeAt(d.letType)
-      if lt is TypeRef {
-        // Canon's banked type (B144): `nodeTyPrimName` disagrees for an i64 literal union that
-        // softens to the spelling `i64`, so the arena type of the softened spelling is used instead.
-        let liTy = nodeTyIxOf(d.letType)
-        if canonRewroteNode(d.letType) { liTy = canonTyIxOf(d.letType) }
-        if tyScalarBaseIs(liTy, "i64") { return true }
-      }
-      return false
-    }
-    // Un-annotated: infer i64 from the initializer, mirroring the host and `letIsF64`. At
-    // module scope this recurses through `globalIsI64` for a global-ident operand.
-    if d.letInit >= 0 { return exprIsI64(d.letInit, fnIx) }
-  }
-  return false
-}
-
-// True if the `LetDecl`/global at `letIx` declares an `f64` binding: an explicit `: f64`
-// annotation, or an un-annotated binding whose initializer is a float `.` literal. Such a
-// binding selects the f64 slot (valtype 0x7c, kind 11). Accepting an un-annotated float
-// `let` here is strictly additive: no other arm claims an un-annotated float binding first.
-export function letIsF64(letIx: i32, fnIx: i32) {
-  const d = nodeAt(letIx)
-  if d is LetDecl {
-    if d.letType >= 0 {
-      const lt = nodeAt(d.letType)
-      if lt is TypeRef {
-        // Canon's banked type (B144): a numeric literal type/union softens to `f64` (never to
-        // `i64`), so the arena type of the softened spelling is used, as `letIsI64` does for i64.
-        let lfTy = nodeTyIxOf(d.letType)
-        if canonRewroteNode(d.letType) { lfTy = canonTyIxOf(d.letType) }
-        if tyScalarBaseIs(lfTy, "f64") { return true }
-      }
-      return false
-    }
-    if d.letInit >= 0 {
-      const ie = nodeAt(d.letInit)
-      if ie is NumLit { return numLitWidth(d.letInit, fnIx) == "f64" }
-      // An f32 init is not an f64 binding — this predicate is the binding-level answer every
-      // read site reaches, and without it an inferred-f32 global answered "f64" wrongly.
-      if exprIsF32(d.letInit, fnIx) { return false }
-      // Un-annotated: infer f64 from the initializer. At module scope this recurses through
-      // `globalIsF64` for a global-ident operand, terminating for an acyclic program.
-      return exprIsF64(d.letInit, fnIx)
-    }
-  }
-  return false
+  const k = repOfNode(u, fnIx).rdKind
+  if (e is IfStmt || e is BinExpr) && k == "nulstr" { return true }
+  return k == "str"
 }
 
 // Does the read `readIx` denote a live binding holding a closure in frame `fnIx`? The binding
@@ -15131,14 +14623,6 @@ function sigArityIsElemOf(key: string, listTy: i32): boolean {
   return sigTakesParams(key, et.fnParamTypes.length)
 }
 
-// True if the function-VALUE callee at `sid` (in scope of `fnIx`) returns a string — its
-// resolved `$fnsig` key's result kind is `"str"`. The value-call analogue of
-// `fnRetString` for a named function — drives the closure-call RESULT's string typing
-// (binding cell, print routing). `atIx` is the callee's own arena node (D2316).
-function calleeReturnsStringOfRead(atIx: i32, fnIx: i32) {
-  return sigKeyRetKind(readCloSigKey(atIx, fnIx)) == "str"
-}
-
 // How many un-annotated aliases `readCloSigKey` follows from binding to binding.
 const READ_ALIAS_HOPS = 16
 
@@ -15257,17 +14741,6 @@ function cloValueCallRetKind(callIx: i32, fnIx: i32): VKind | null {
   const ft = nodeTyAt(cfx, fnIx)
   if ft < 0 || ft >= T.tys.length || !(tyAt(ft) is TyFunc) { return null }
   return repSigKindOfTy(nodeTyAt(callIx, fnIx))
-}
-
-// The result kind of a call whose callee is an index into a list of function values (`fs[i](x)`):
-// the result of the `$fnsig` key the call is lowered with (`cloCallSigKey`); null for any other
-// callee.
-function cloArrCallRetKind(callIx: i32, fnIx: i32): VKind | null {
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 || !(nodeAt(c.callFn) is Index) {
-    return null
-  }
-  return sigKeyRetKind(cloCallSigKey(callIx, fnIx))
 }
 
 function paramCloSigKey(fnIx: i32, name: string) {
