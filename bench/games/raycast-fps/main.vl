@@ -1,0 +1,188 @@
+// A raycasting first-person shooter played by bots: the per-frame loop of a small FPS.
+//
+// Eight bots on two teams roam a 32 x 32 grid map of border walls and random pillars. Every
+// frame each bot renders its 96-column view by DDA ray casting into a depth buffer, finds
+// the nearest enemy it can see by casting a ray toward it, turns toward that enemy by a
+// fixed rotation, fires when lined up and off cooldown, and walks with per-axis wall
+// collision, turning 90 degrees when blocked. Hits and respawns draw from a MINSTD stream.
+// Prints each team's kills, the shots and hits, a depth-buffer checksum and a position
+// checksum.
+
+const N = 32
+const BOTS = 8
+const FRAMES = 60_000
+const COLS = 96
+const TURN_COS = 0.9986295347545738
+const TURN_SIN = 0.05233595624294383
+
+type Bot = {
+  x: f64,
+  y: f64,
+  dx: f64,
+  dy: f64,
+  hp: i32,
+  team: i32,
+  cooldown: i32,
+}
+
+let seed: i64 = 4242
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function cell(v: f64): i32 { return v.trunc() as! i32 }
+
+// The distance along (rx, ry) from (px, py) to the first wall, in units of the ray's length.
+function castRay(map: i32[], px: f64, py: f64, rx: f64, ry: f64): f64 {
+  let mx = cell(px)
+  let my = cell(py)
+  const ddx = if rx == 0.0 { 1.0e30 } else { (1.0 / rx).abs() }
+  const ddy = if ry == 0.0 { 1.0e30 } else { (1.0 / ry).abs() }
+  let sx = 1
+  let sy = 1
+  let sideX = (mx as f64 + 1.0 - px) * ddx
+  let sideY = (my as f64 + 1.0 - py) * ddy
+  if rx < 0.0 {
+    sx = -1
+    sideX = (px - mx as f64) * ddx
+  }
+  if ry < 0.0 {
+    sy = -1
+    sideY = (py - my as f64) * ddy
+  }
+  while true {
+    if sideX < sideY {
+      sideX = sideX + ddx
+      mx = mx + sx
+      if map[my * N + mx] != 0 { return sideX - ddx }
+    } else {
+      sideY = sideY + ddy
+      my = my + sy
+      if map[my * N + mx] != 0 { return sideY - ddy }
+    }
+  }
+  return 0.0
+}
+
+function spawn(map: i32[], b: Bot) {
+  let at = rand() % (N * N)
+  while map[at] != 0 { at = rand() % (N * N) }
+  b.x = (at % N) as f64 + 0.5
+  b.y = (at / N) as f64 + 0.5
+  b.hp = 100
+}
+
+function main() {
+  const map: i32[] = []
+  for i in 0 until N * N {
+    const x = i % N
+    const y = i / N
+    const border = x == 0 || y == 0 || x == N - 1 || y == N - 1
+    map.push(if border || rand() % 100 < 12 { 1 } else { 0 })
+  }
+  const bots: Bot[] = []
+  for i in 0 until BOTS {
+    const b: Bot = {
+      x: 0.0,
+      y: 0.0,
+      dx: 1.0,
+      dy: 0.0,
+      hp: 0,
+      team: i % 2,
+      cooldown: 0,
+    }
+    spawn(map, b)
+    bots.push(b)
+  }
+
+  const depth: f64[] = []
+  for c in 0 until COLS { depth.push(0.0) }
+  const kills = [0, 0]
+  let shots = 0
+  let hits = 0
+  let depthSum = 0.0
+
+  for frame in 0 until FRAMES {
+    for b in bots {
+      const planeX = -b.dy * 0.66
+      const planeY = b.dx * 0.66
+      for c in 0 until COLS {
+        const cam = 2.0 * (c as f64) / (COLS as f64) - 1.0
+        depth[c] = castRay(
+          map,
+          b.x,
+          b.y,
+          b.dx + planeX * cam,
+          b.dy + planeY * cam,
+        )
+      }
+      for d in depth { depthSum = depthSum + d }
+
+      let target: Bot | null = null
+      let tdist = 1.0e30
+      for e in bots {
+        if e.team == b.team { continue }
+        const ex = e.x - b.x
+        const ey = e.y - b.y
+        const dist = (ex * ex + ey * ey).sqrt()
+        if dist < tdist && castRay(map, b.x, b.y, ex / dist, ey / dist) > dist {
+          tdist = dist
+          target = e
+        }
+      }
+
+      if b.cooldown > 0 { b.cooldown = b.cooldown - 1 }
+      if target != null {
+        const tx = (target.x - b.x) / tdist
+        const ty = (target.y - b.y) / tdist
+        if b.dx * tx + b.dy * ty < 0.999 {
+          const s = if b.dx * ty - b.dy * tx > 0.0 { TURN_SIN } else { -TURN_SIN }
+          const nx = b.dx * TURN_COS - b.dy * s
+          b.dy = b.dx * s + b.dy * TURN_COS
+          b.dx = nx
+        }
+        if b.dx * tx + b.dy * ty > 0.995 && b.cooldown == 0 {
+          shots = shots + 1
+          b.cooldown = 8
+          if rand() % 100 < 60 {
+            hits = hits + 1
+            target.hp = target.hp - 25
+            if target.hp <= 0 {
+              kills[b.team] = kills[b.team] + 1
+              spawn(map, target)
+            }
+          }
+        }
+      }
+
+      const speed = if target != null && tdist < 4.0 { 0.0 } else { 0.05 }
+      const nx = b.x + b.dx * speed
+      const ny = b.y + b.dy * speed
+      let blocked = false
+      if map[cell(b.y) * N + cell(nx)] == 0 { b.x = nx } else { blocked = true }
+      if map[cell(ny) * N + cell(b.x)] == 0 { b.y = ny } else { blocked = true }
+      if blocked {
+        const t = b.dx
+        b.dx = -b.dy
+        b.dy = t
+      }
+    }
+  }
+
+  let check: i64 = 0
+  for b in bots {
+    check = (check * 31
+      + ((b.x * 256.0).trunc() as! i64) * 65536
+      + ((b.y * 256.0).trunc() as! i64))
+      % 1_000_000_007
+  }
+  print(kills[0])
+  print(kills[1])
+  print(shots)
+  print(hits)
+  print((depthSum * 16.0).trunc() as! i64)
+  print(check)
+}
+main()

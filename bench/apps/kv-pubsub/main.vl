@@ -1,0 +1,106 @@
+// An in-memory key-value store with publish/subscribe, driven by a random command stream.
+//
+// K string keys, each on one of C channels. P subscribers start on 4 random channels each.
+// Every command is drawn from a MINSTD stream:
+//   55%  GET    a key, summing the value lengths of hits
+//   30%  SET    a key to one of 64 pooled values and publish {key, value} on its channel
+//    5%  DEL    a key and publish {key, null} if it existed
+//    5%  SUB    a subscriber to a channel it is not already on
+//    5%  UNSUB  a random subscriber from a channel
+// Every 1,000 commands each subscriber drains its inbox. Prints the store size, GET hits,
+// GET misses, the value bytes read, the messages delivered and the live subscriptions.
+
+import { toString } from "std:fmt"
+import { includes, swapRemove } from "std:array"
+
+const K = 50_000
+const C = 256
+const P = 1_000
+const N = 3_000_000
+
+type Msg = { key: string, value: string | null }
+
+let seed: i64 = 7
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function main() {
+  const keys: string[] = []
+  for i in 0 until K { keys.push("user:" + toString(i)) }
+  const chans: string[] = []
+  for i in 0 until C { chans.push("chan:" + toString(i)) }
+  const pool: string[] = []
+  for i in 0 until 64 { pool.push("value-" + toString(i * 7919)) }
+
+  const store: {[string]: string} = Map()
+  const subs: {[string]: i32[]} = Map()
+  for c in chans { subs.set(c, []) }
+  const inbox: Msg[][] = []
+  for p in 0 until P {
+    inbox.push([])
+    for j in 0 until 4 {
+      const list = subs.get(chans[rand() % C])!
+      if !list.includes(p) { list.push(p) }
+    }
+  }
+
+  let hits = 0
+  let misses = 0
+  let bytes: i64 = 0
+  let delivered: i64 = 0
+  for op in 0 until N {
+    const r = rand() % 100
+    const k = rand() % K
+    const key = keys[k]
+    if r < 55 {
+      const v = store.get(key)
+      if v == null {
+        misses = misses + 1
+      } else {
+        hits = hits + 1
+        bytes = bytes + (v.length as i64)
+      }
+    } else if r < 85 {
+      const v = pool[rand() % 64]
+      store.set(key, v)
+      const msg: Msg = { key: key, value: v }
+      for p in subs.get(chans[k % C])! { inbox[p].push(msg) }
+    } else if r < 90 {
+      if store.delete(key) {
+        const msg: Msg = { key: key, value: null }
+        for p in subs.get(chans[k % C])! { inbox[p].push(msg) }
+      }
+    } else {
+      const list = subs.get(chans[k % C])!
+      if r < 95 {
+        const p = rand() % P
+        if !list.includes(p) { list.push(p) }
+      } else if list.length > 0 {
+        list.swapRemove(rand() % list.length)
+      }
+    }
+    if op % 1000 == 999 {
+      for box in inbox {
+        for m in box {
+          delivered = delivered + 1
+          const v = m.value
+          if v != null { bytes = bytes + (v.length as i64) }
+        }
+        box.clear()
+      }
+    }
+  }
+
+  let live = 0
+  for c in chans { live = live + subs.get(c)!.length }
+  print(store.length)
+  print(hits)
+  print(misses)
+  print(bytes)
+  print(delivered)
+  print(live)
+}
+main()
