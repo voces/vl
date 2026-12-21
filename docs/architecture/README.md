@@ -81,7 +81,7 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 - **Node arena and columns.** `P.nodes` (`compiler/ast.vl`) is the arena. Facts about nodes live
   in parallel arrays indexed by node, owned by the phase that produces the fact, read through
   bounded accessors that return a declared sentinel past their length; a table released at its
-  last phase ([`phase-life`](proposals/phase-life.md)) traps instead.
+  last phase ([`phase-life`](phase-life.md)) traps instead.
 - **Type arena.** The checker's `T.tys` holds every type it builds as a `Ty` element; a node's
   type is `nodeTyIx[node]`. Structural identity and canonical spelling are
   [`ty-canon`](ty-canon.md).
@@ -102,7 +102,7 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 - **State lives from the phase that produces it to the last phase that reads it.** The driver
   releases it through one registry, the per-compile reset, so no fact survives from one
   compilation to the next. Releasing at the entry of the phase after the last reader is
-  [`phase-life`](proposals/phase-life.md) (planned).
+  [`phase-life`](phase-life.md).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
@@ -141,11 +141,11 @@ line says how much.
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
 | [`check-run`](check-run.md) | every table a quiet probe can leave behind is a column of one rollback family, marked, cut and checked by one walk | partial |
 | [`init-order`](init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | partial |
-| [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
+| [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering proves no order | partial |
+| [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | partial |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`mod-check`](proposals/mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again | planned |
 | [`fn-family`](proposals/fn-family.md) | a function value created in a keyed unit names its declaration and the creator's key; fnrep resolves its unit at each decided signature | planned |
-| [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's, a string's or a number's method call nothing in scope takes finds its std export with no import | built |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |
