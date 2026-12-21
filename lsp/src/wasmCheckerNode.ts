@@ -116,8 +116,7 @@ export const loadWasmChecker = (
         tried.push(src.label);
       }
     }
-    // NAME EVERY RUNG. The old loader logged one path and left the reader to guess
-    // whether the others had even been considered.
+    // Name every rung tried.
     log(
       `[wasm-checker] no compiler seed — tried: ${tried.join(", ")}. ` +
         `Set \`vl.compilerWasm\` to a seed (the published \`vl-compiler.wasm\`).`,

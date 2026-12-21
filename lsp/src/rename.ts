@@ -281,9 +281,8 @@ export const planRenameAt = async (
     return { kind: "export", word: spec.sourceName, range: spec.sourceRange, target };
   }
 
-  // A use of an imported binding. The checker's site-resolved declaration decides, so a
-  // method call renames the candidate its receiver picked; otherwise `sources` (keyed by local
-  // name) does, confirmed against the module-0 occurrences so a shadowing local is not taken.
+  // A use of an imported binding: the checker's site-resolved declaration decides, else
+  // `sources` by local name, checked against module-0 occurrences so a shadowing local is not taken.
   const site = await checker.definitionSiteAt(source, entryKey, read, line, character);
   const before = (source.split("\n")[line] ?? "").slice(0, range.start.character);
   const importedTarget: RenameTarget | undefined = site !== undefined

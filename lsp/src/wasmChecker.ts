@@ -652,8 +652,7 @@ export const createWasmChecker = (
   type PushedSource = { text: string; bytes: number };
   let pushedExp: Exports | undefined;
   let pushedByKey = new Map<string, PushedSource>();
-  // Module commits since this checker was built, by route. An instrument, not a
-  // feature — `stagingCounts` is what proves the cache is live.
+  // Module commits since construction, by route (see `stagingCounts`).
   let pushedCommits = 0;
   let cachedCommits = 0;
   // Stages `key`'s root (`resolveModuleRoot`) in the seed, as the host stages each module it
@@ -1352,9 +1351,7 @@ export const createWasmChecker = (
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const count = exp.ufcsScanAt(line + 1, seedCol(source, line, character));
-    // The module table is read ONCE and indexed — a candidate names its module by
-    // table index, and re-reading the key per candidate would be O(candidates ×
-    // key length) wasm calls for a table of at most a dozen entries.
+    // Read the module table once; candidates name their module by index.
     const modCount = exp.modKeyCount();
     const keyOf: string[] = [];
     for (let m = 0; m < modCount; m++) {
@@ -1362,11 +1359,8 @@ export const createWasmChecker = (
     }
     const out: WasmUfcsCandidate[] = [];
     for (let i = 0; i < count; i++) {
-      // Module 0 is the ENTRY: its own `self`-functions are in scope already and
-      // need no `export` to be callable. Everything else is reached by an import,
-      // so a candidate that is not exported is not offerable — `std:str`'s private
-      // `mapAsciiCase` fits `self: string` exactly like `trim` does, and offering
-      // it would write an import the checker then refuses.
+      // Module 0's `self`-functions are in scope already; any other module's must be exported,
+      // or the import written for it would be refused.
       const mod = exp.ufcsScanModuleAt(i);
       if (mod !== 0 && exp.ufcsScanExportedAt(i) !== 1) continue;
       const name = readString(
