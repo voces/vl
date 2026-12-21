@@ -1,14 +1,11 @@
 # Strict ANF and one stackify pass (`stackify`)
 
-[Architecture](../README.md) › [Proposals](README.md) › `stackify`
+[Architecture](README.md) › `stackify`
 
 **Status:** partial
 
 **Invariant.** Evaluation order is the order of `let`s in a block; lowering reads a stack-carried
 mark on a `let` and proves no order of its own.
-
-Today the lowering reads the marks for every temp and valued out, and proves order only at the
-gaps listed below; the builder does not yet emit strict ANF.
 
 ## Prevents by construction
 
@@ -47,14 +44,12 @@ Operands evaluated in a different order from the source, or a lowering that cann
   reader writes it after them is held in a local of its own, as a late push's receiver is
   (`compiler/ir_build.vl:pushLateRhs`, `compiler/ir_build.vl:pushRhs`).
 
-## How it would be built
-
-Strict ANF in the builder completes it. Extra locals are a fuel and seed-size cost, never a capability.
-
 ## Status and gaps
 
-Each gap is a second producer of a reader's operand write order, or a check the lowering still
-makes, and names the step that deletes it.
+The lowering reads the marks for every temp and valued out. The builder does not emit strict ANF,
+so the lowering proves order at the gaps below; each is a second producer of a reader's
+operand write order, or a check the lowering makes, and names the step that deletes it. Extra
+locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
 - **Equality writes retry.** `compiler/ir_lower.vl:structEq` and
   `compiler/ir_lower_ref.vl:lowerValEq` write their operands in an order the marks do not model;
@@ -88,7 +83,7 @@ makes, and names the step that deletes it.
   decides whether a reader writes or skips its receiver, which the builder cannot see; every
   reader that skips asks `compiler/ir_lower.vl:irLHeldRow` first, so the hoist never contradicts a
   staged mark. Deleted when the hoist is a plan the builder reads.
-- **Builder staging.** The builder still stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
+- **Builder staging.** The builder stages leads per construct (`compiler/ir_build.vl:irBStageLeads`,
   `compiler/ir_build.vl:ifBelowLead`). `irBStageLeads` places a variable lead after the last statement
   in its own operand's span that writes it (an assignment, or `compiler/ir.vl:irOutVarOf`), and
   otherwise at the span's start: staging at the span's end would put the lead above values the span
@@ -97,4 +92,4 @@ makes, and names the step that deletes it.
 ## Open questions
 
 - Whether a value used once inside a nested block (an `if` arm) may be stack-carried across the
-  block boundary, or the pass stays within one block. Today each body is its own run.
+  block boundary, or the pass stays within one block. Each body is its own run.

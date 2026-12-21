@@ -11,13 +11,12 @@
 #   bash scripts/tooling-surface.sh --suite <family> # the suite that grades it, if any
 #   bash scripts/tooling-surface.sh --run <family>   # run that suite on its runner
 cd "$(dirname "$0")/.."
-FAMILIES="fnrep parse-image inst-census"
+FAMILIES="fnrep parse-image"
 case "${1:-}" in
   --families) printf '%s\n' $FAMILIES; exit 0 ;;
   --suite)
     case "${2:-}" in
       parse-image) echo tests/node/parse_image_stable.ts ;;
-      inst-census) echo tests/vl/inst_ty_census_frame.test.vl ;;
     esac
     exit 0 ;;
   --run)
@@ -43,9 +42,6 @@ case "$family" in
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
   parse-image)
     files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;
-  # INST's substitution census reads the elaboration's record and mono's clone of each instance.
-  inst-census)
-    files='compiler/inst_[^/]*\.vl|compiler/check_inst_keys\.vl|compiler/emit_inst_key\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|tests/vl/inst_ty_census_frame\.test\.vl' ;;
   *)
     echo "tooling-surface: unknown family '$family' (want one of: $FAMILIES)" >&2
     exit 2 ;;

@@ -117,7 +117,7 @@ export const diagnostics = async (
 ): Promise<VLDiagnostic[]> => {
   if (checker === undefined) return [];
   const errors = await checker.check(text, entryKey, reader).catch(() => []);
-  const diags = [...errors, ...checker.lint(text, entryKey)];
+  const diags = [...errors, ...checker.lint(text)];
   lastDiagnostics = { text, entryKey, diags };
   return diags;
 };
@@ -321,7 +321,6 @@ export const codeActions = async (
     () => known,
     only,
     checker,
-    entryKey,
   ).map((a) => {
     const action: CodeAction = { title: a.title, kind: a.kind, edits: a.edit.changes[entryKey] };
     if (a.isPreferred !== undefined) action.isPreferred = a.isPreferred;
@@ -343,7 +342,6 @@ export const organizeImports = (
     () => [],
     ["source.organizeImports"],
     checker,
-    entryKey,
   );
   return organize?.edit.changes[entryKey] ?? [];
 };

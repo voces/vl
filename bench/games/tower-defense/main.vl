@@ -1,0 +1,326 @@
+// A tower-defense match between two scripted AIs: the wave loop of a small tower-defense game.
+//
+// Each game carves a winding path across a W x H grid from a MINSTD stream. Before every wave
+// the defender spends its gold on towers, picking the kind from what the last wave sent and
+// placing it, up to MAX_TOWERS, on the free cell covering the most path cells. The attacker
+// spends a growing budget on runners, grunts and tanks whose hp grows each wave, leaning on
+// tanks once cannons outnumber half the arrows. Enemies spawn every few ticks and walk the
+// path in hundredths of a cell; frost halves a slowed enemy's speed. A tower off cooldown
+// fires at the enemy its rule picks within range: arrows the one furthest along, cannons the
+// one with the most hp, frost the closest. Projectiles home on their target a fixed step per
+// axis per tick and vanish if it dies first; cannon shells splash. Kills pay the defender; a
+// leak costs a life, and the attacker wins when lives run out. Prints the defender and
+// attacker wins, waves played, kills, leaks, shots fired and a checksum of the final boards.
+
+import { retain } from "std:array"
+
+const GAMES = 40
+const W = 24
+const H = 16
+const WAVES = 26
+const LIVES = 20
+const SUB = 100
+const MAX_TICKS = 4_000
+const MAX_TOWERS = 32
+
+type Cell = { x: i32, y: i32 }
+type EnemyKind = { hp: i32, speed: i32, bounty: i32, cost: i32 }
+type Enemy = { kind: EnemyKind, hp: i32, pos: i32, slow: i32 }
+type Targeting = "first" | "strongest" | "closest"
+type TowerKind = {
+  cost: i32,
+  range: i32,
+  damage: i32,
+  reload: i32,
+  speed: i32,
+  splash: i32,
+  slow: i32,
+  targeting: Targeting,
+}
+type Tower = { kind: TowerKind, x: i32, y: i32, cooldown: i32 }
+type Shot = { kind: TowerKind, x: i32, y: i32, target: Enemy }
+
+const RUNNER: EnemyKind = { hp: 30, speed: 18, bounty: 1, cost: 3 }
+const GRUNT: EnemyKind = { hp: 70, speed: 10, bounty: 2, cost: 5 }
+const TANK: EnemyKind = { hp: 260, speed: 6, bounty: 5, cost: 14 }
+
+const ARROW: TowerKind = {
+  cost: 25,
+  range: 300,
+  damage: 6,
+  reload: 4,
+  speed: 60,
+  splash: 0,
+  slow: 0,
+  targeting: "first",
+}
+const CANNON: TowerKind = {
+  cost: 45,
+  range: 250,
+  damage: 14,
+  reload: 12,
+  speed: 35,
+  splash: 90,
+  slow: 0,
+  targeting: "strongest",
+}
+const FROST: TowerKind = {
+  cost: 35,
+  range: 200,
+  damage: 2,
+  reload: 8,
+  speed: 50,
+  splash: 0,
+  slow: 20,
+  targeting: "closest",
+}
+
+let seed: i64 = 31337
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function center(c: i32): i32 { return c * SUB + SUB / 2 }
+
+function dist2(ax: i32, ay: i32, bx: i32, by: i32): i32 {
+  return (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+}
+
+function approach(from: i32, to: i32, step: i32): i32 {
+  if to > from + step { return from + step }
+  if to < from - step { return from - step }
+  return to
+}
+
+function carvePath(): Cell[] {
+  const path: Cell[] = []
+  let y = 2 + rand() % (H - 4)
+  for x in 0 until W {
+    path.push({ x: x, y: y })
+    if x > 0 && x < W - 1 && rand() % 3 == 0 {
+      const ty = 1 + rand() % (H - 2)
+      while y != ty {
+        y = y + (if ty > y { 1 } else { -1 })
+        path.push({ x: x, y: y })
+      }
+    }
+  }
+  return path
+}
+
+function census(towers: Tower[], kind: TowerKind): i32 {
+  let n = 0
+  for t in towers {
+    if t.kind === kind { n = n + 1 }
+  }
+  return n
+}
+
+// The defender's next tower: frost against a runner-led last wave once it has two towers and
+// few frosts, cannons against a heavy one while they number under half the arrows, else arrows.
+function pickTower(towers: Tower[], runnersLed: boolean): TowerKind {
+  if runnersLed
+    && towers.length >= 2
+    && census(towers, FROST) * 4 < towers.length {
+    return FROST
+  }
+  if !runnersLed && census(towers, CANNON) * 2 < census(towers, ARROW) {
+    return CANNON
+  }
+  return ARROW
+}
+
+function coverage(path: Cell[], x: i32, y: i32, range: i32): i32 {
+  let n = 0
+  for c in path {
+    if dist2(center(x), center(y), center(c.x), center(c.y)) <= range * range {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+function main() {
+  let defenderWins = 0
+  let attackerWins = 0
+  let waves = 0
+  let kills = 0
+  let leaks = 0
+  let fired = 0
+  let check: i64 = 0
+
+  for game in 0 until GAMES {
+    const path = carvePath()
+    const blocked: boolean[] = []
+    for i in 0 until W * H { blocked.push(false) }
+    for c in path { blocked[c.y * W + c.x] = true }
+    const towers: Tower[] = []
+    let gold = 100
+    let lives = LIVES
+    let runnersLed = false
+
+    for wave in 0 until WAVES {
+      while true {
+        const kind = pickTower(towers, runnersLed)
+        if gold < kind.cost || towers.length == MAX_TOWERS { break }
+        let best = -1
+        let bestCover = 0
+        for i in 0 until W * H {
+          if blocked[i] { continue }
+          const cover = coverage(path, i % W, i / W, kind.range)
+          if cover > bestCover {
+            bestCover = cover
+            best = i
+          }
+        }
+        if best < 0 { break }
+        blocked[best] = true
+        towers.push({ kind: kind, x: best % W, y: best / W, cooldown: 0 })
+        gold = gold - kind.cost
+      }
+
+      const heavy = census(towers, CANNON) * 2 > census(towers, ARROW)
+      const queue: EnemyKind[] = []
+      let budget = 30 + wave * 10
+      while budget >= RUNNER.cost {
+        const r = rand() % 10
+        let kind = if heavy {
+          if r < 2 { RUNNER } else if r < 5 { GRUNT } else { TANK }
+        } else {
+          if r < 6 { RUNNER } else if r < 9 { GRUNT } else { TANK }
+        }
+        if kind.cost > budget { kind = RUNNER }
+        budget = budget - kind.cost
+        queue.push(kind)
+      }
+      let runners = 0
+      for k in queue {
+        if k === RUNNER { runners = runners + 1 }
+      }
+      runnersLed = runners * 2 > queue.length
+
+      const enemies: Enemy[] = []
+      let shots: Shot[] = []
+      let next = 0
+      let tick = 0
+      while (next < queue.length || enemies.length > 0)
+        && tick < MAX_TICKS
+        && lives > 0 {
+        if tick % 5 == 0 && next < queue.length {
+          const k = queue[next]
+          enemies.push(
+            {
+              kind: k,
+              hp: k.hp * (100 + wave * 12 + wave * wave / 3) / 100,
+              pos: 0,
+              slow: 0,
+            },
+          )
+          next = next + 1
+        }
+        for e in enemies {
+          let speed = e.kind.speed
+          if e.slow > 0 {
+            speed = speed / 2
+            e.slow = e.slow - 1
+          }
+          e.pos = e.pos + speed
+          if e.pos / SUB >= path.length {
+            e.hp = 0
+            lives = lives - 1
+            leaks = leaks + 1
+          }
+        }
+        enemies.retain((e) => e.hp > 0)
+
+        for t in towers {
+          if t.cooldown > 0 {
+            t.cooldown = t.cooldown - 1
+            continue
+          }
+          const tx = center(t.x)
+          const ty = center(t.y)
+          const reach = t.kind.range * t.kind.range
+          let target: Enemy | null = null
+          let score = 0
+          for e in enemies {
+            const c = path[e.pos / SUB]
+            const d = dist2(tx, ty, center(c.x), center(c.y))
+            if d > reach { continue }
+            const s = match t.kind.targeting {
+              "first" => e.pos
+              "strongest" => e.hp
+              "closest" => -d
+            }
+            if target == null || s > score {
+              target = e
+              score = s
+            }
+          }
+          if target != null {
+            shots.push({ kind: t.kind, x: tx, y: ty, target: target })
+            t.cooldown = t.kind.reload
+            fired = fired + 1
+          }
+        }
+
+        const flying: Shot[] = []
+        for s in shots {
+          const goal = s.target
+          if goal.hp <= 0 { continue }
+          const c = path[goal.pos / SUB]
+          const gx = center(c.x)
+          const gy = center(c.y)
+          s.x = approach(s.x, gx, s.kind.speed)
+          s.y = approach(s.y, gy, s.kind.speed)
+          if s.x != gx || s.y != gy {
+            flying.push(s)
+            continue
+          }
+          for e in enemies {
+            const hit = if s.kind.splash > 0 {
+              const ec = path[e.pos / SUB]
+              dist2(gx, gy, center(ec.x), center(ec.y))
+                <= s.kind.splash * s.kind.splash
+            } else {
+              e === goal
+            }
+            if !hit || e.hp <= 0 { continue }
+            e.hp = e.hp - s.kind.damage
+            if s.kind.slow > 0 { e.slow = s.kind.slow }
+            if e.hp <= 0 {
+              kills = kills + 1
+              gold = gold + e.kind.bounty
+            }
+          }
+        }
+        shots = flying
+        enemies.retain((e) => e.hp > 0)
+        tick = tick + 1
+      }
+      waves = waves + 1
+      if lives <= 0 { break }
+      gold = gold + 10 + wave
+    }
+
+    if lives > 0 {
+      defenderWins = defenderWins + 1
+    } else {
+      attackerWins = attackerWins + 1
+    }
+    check = (check * 31 + (gold as i64) * 1000 + (lives as i64)) % 1_000_000_007
+    for t in towers {
+      check = (check * 31 + ((t.y * W + t.x) as i64)) % 1_000_000_007
+    }
+  }
+  print(defenderWins)
+  print(attackerWins)
+  print(waves)
+  print(kills)
+  print(leaks)
+  print(fired)
+  print(check)
+}
+main()

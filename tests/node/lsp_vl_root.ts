@@ -1,13 +1,7 @@
-// `lsp/src/vlRoot.ts` — the editor's checkout-root detection, unit-tested directly.
-//
-// THE REGRESSION THIS FILE EXISTS FOR (review round 2). The editor used to
-// relativize a document's path against whatever WORKSPACE FOLDER happened to be
-// open, so an unrelated project opened as a workspace root — one with its own
-// top-level `compiler/` or `std/` directory — could satisfy `compiler/lint.vl`'s
-// PREFIX match by coincidence. Root anchoring fixes this at the source: a path is
-// scoped only when it sits inside a directory that genuinely IS a VL checkout
-// (both `compiler/entry.vl` and `std/fmt.vl` present), found by walking UP from the
-// file itself, never from an open workspace folder.
+// `lsp/src/vlRoot.ts` — the editor's checkout-root detection, unit-tested directly. A file
+// scopes to a directory only when that directory genuinely IS a VL checkout (both
+// `compiler/entry.vl` and `std/fmt.vl` present), found by walking UP from the file itself, never
+// from an open workspace folder.
 //
 // No seed needed — this is pure filesystem walking over real temp directories.
 
@@ -15,14 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { test } from "node:test";
-import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { isVlCheckoutRoot, lintPathFor, resetVlRootCache, vlRootFor } from "../../lsp/src/vlRoot.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-
-const ENABLED = !SEED_SKIP;
-if (!ENABLED) {
-  console.warn("[lsp-vl-root] end-to-end test skipped — no build/vl-compiler.wasm.");
-}
+import { isVlCheckoutRoot, resetVlRootCache, vlRootFor } from "../../lsp/src/vlRoot.ts";
 
 /** A real VL checkout: `compiler/entry.vl` + `std/fmt.vl`, nothing else needed for
  * the marker check. */
@@ -43,10 +30,6 @@ test("vlRoot: a real checkout's own file resolves to its own root", async () => 
   if (!isVlCheckoutRoot(dir)) throw new Error(`want ${dir} to BE a checkout root`);
   const root = vlRootFor(`${dir}/compiler/lint.vl`);
   if (root !== dir) throw new Error(`want root ${dir}, got ${root}`);
-  const path = lintPathFor(`${dir}/compiler/lint.vl`);
-  if (path !== "compiler/lint.vl") {
-    throw new Error(`want "compiler/lint.vl", got ${JSON.stringify(path)}`);
-  }
 
   await rm(dir, { recursive: true, force: true });
 });
@@ -58,17 +41,14 @@ test("vlRoot: a file NESTED under a checkout still resolves to the checkout's ow
   await mkdir(`${dir}/scripts/sub`, { recursive: true });
   await writeFile(`${dir}/scripts/sub/x.vl`, "// ok\n");
 
-  const path = lintPathFor(`${dir}/scripts/sub/x.vl`);
-  if (path !== "scripts/sub/x.vl") {
-    throw new Error(`want "scripts/sub/x.vl", got ${JSON.stringify(path)}`);
-  }
+  const root = vlRootFor(`${dir}/scripts/sub/x.vl`);
+  if (root !== dir) throw new Error(`want root ${dir}, got ${JSON.stringify(root)}`);
 
   await rm(dir, { recursive: true, force: true });
 });
 
-// THE EXACT SHAPE THE REVIEW REPORTED: an unrelated project with its own nested
-// `src/compiler/` and `src/std/` directories, holding no VL checkout marker
-// anywhere up its tree.
+// An unrelated project with its own nested `src/compiler/` and `src/std/` directories,
+// holding no VL checkout marker anywhere up its tree.
 test("vlRoot: an UNRELATED project's own compiler/std directories resolve to no root", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vl_root_fake_game_"));
   resetVlRootCache();
@@ -82,10 +62,6 @@ test("vlRoot: an UNRELATED project's own compiler/std directories resolve to no 
     const root = vlRootFor(abs);
     if (root !== undefined) {
       throw new Error(`${rel}: want no checkout root, got ${JSON.stringify(root)}`);
-    }
-    const path = lintPathFor(abs);
-    if (path !== undefined) {
-      throw new Error(`${rel}: want no scoping path, got ${JSON.stringify(path)}`);
     }
   }
 
@@ -125,37 +101,6 @@ test("vlRoot: the NEAREST checkout root wins over an outer one", async () => {
   if (root !== inner) {
     throw new Error(`want the nearest (inner) root ${inner}, got ${JSON.stringify(root)}`);
   }
-  const path = lintPathFor(`${inner}/compiler/lint.vl`);
-  if (path !== "compiler/lint.vl") {
-    throw new Error(`want "compiler/lint.vl" relative to the inner root, got ${JSON.stringify(path)}`);
-  }
 
   await rm(outer, { recursive: true, force: true });
-});
-
-// END TO END, THROUGH THE REAL `wasmChecker.lint()`, exactly as the review asked:
-// `lintPathFor`'s answer for a fake project's own `src/compiler/x.vl` fed into the
-// same lint the editor calls on every keystroke — proving the WHOLE pipeline, not
-// just the path computation in isolation.
-test("vlRoot + wasmChecker.lint: an unrelated project's own compiler/ gets prefer-interpolation", { skip: !ENABLED }, async () => {
-    const dir = await mkdtemp(join(tmpdir(), "vl_root_e2e_fake_game_"));
-    resetVlRootCache();
-    await mkdir(`${dir}/src/compiler`, { recursive: true });
-    const target = `${dir}/src/compiler/x.vl`;
-    const source = 'export function f(x: i32): string {\n  return "n=\\{x}"\n}\n\n' +
-      'const chain = "a" + "b" + "c" + "d"\n';
-    await writeFile(target, source);
-
-    const path = lintPathFor(target);
-    if (path !== undefined) {
-      throw new Error(`want no scoping path for ${target}, got ${JSON.stringify(path)}`);
-    }
-    const checker = loadWasmChecker(COMPILER, () => {})!;
-    const diags = checker.lint(source, path);
-    const interp = diags.filter((d) => d.code === "prefer-interpolation");
-    if (interp.length !== 1) {
-      throw new Error(`want one prefer-interpolation finding (the \`+\` chain), got ${JSON.stringify(interp)}`);
-    }
-
-    await rm(dir, { recursive: true, force: true });
 });

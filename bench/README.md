@@ -8,6 +8,7 @@ finds every place VL is slower than it should be.
 | **Rust** (rustc 1.96, `-O`) | the native ceiling | the ratio is VL's **headroom**, not a loss. 2-3x off native is respectable for WasmGC; **10x+ is a finding** |
 | **node / V8** (24) | the closest peer — a JIT'd *dynamic* language | VL is statically typed and AOT-compiled. **VL losing to JS is a defect** |
 | **V8←VL** | VL's own `-O` module run under node through the shared host imports (`vl run --engine=node`) | beside the node column it separates the compiler from the engine: a gap V8←VL shares is the compiler's code, one only `vl` shows is wasmtime's |
+| **vl -O nochunk** | the `-O` module built with `VL_OPT_NO_CHUNK=1`, run under wasmtime | `vl build -O` splits long run-once loops into chunk functions so V8 tiers them up; wasmtime compiles ahead of time and only pays for the extra calls. Beside `vl -O` this column is the chunk step's cost on wasmtime, and it is the fair wasmtime number when comparing engines |
 | **V8 TF←VL** | the same module under node with `--no-liftoff` | V8 has no on-stack replacement for wasm: a hot loop in a function called once stays in Liftoff, the baseline tier, so `V8←VL` reads Liftoff for most benches; this column reads TurboFan, what a long-running program reaches |
 | **wat**, **wat V8**, **wat TF** | a hand-written WasmGC `main.wat` (assembled with `wasm-tools parse`) over VL's data representation, bounds checks kept, run under wasmtime, node and node `--no-liftoff` | `VL / wat` on the same engine is the compiler's share of a gap; only the benches that have a `main.wat` carry it (summary section "Hand-written WasmGC baseline") |
 | **VL** | the subject | idiomatic spelling first; a hand-optimized variant only where the idiom measured slow |
@@ -82,6 +83,23 @@ BENCH_REPORT_ONLY=1 bench/run.sh      # rebuild results.json/summary.md from raw
 The harness is **idempotent and cleanly re-runnable**: it rebuilds everything from source into
 `BENCH_WORK` and rewrites `bench/results/` in place. Nothing outside `bench/run.sh`,
 `bench/README.md` and `bench/results/` is written.
+
+## Findings: chess and rts
+
+Measured on `bc5a66ea` in one idle 4-core session, min of 5 interleaved runs, wasmtime 52.0.0-rc.1
+and node 22.23.5. Variant sources and raw timings are outside the repo, in the C16 diagnosis.
+
+- **games/chess**: the gap to node is wasmtime's. VL's `-O` module takes 2650 ms on wasmtime and
+  1540 ms on V8, against 1850 ms for node's JS, so VL's code beats JS on the same engine. Rust's
+  linear-memory wasm runs equally on both engines (1084 and 1067 ms), so the difference is WasmGC
+  specific: wasmtime lowers each `array.get` to about 22 instructions (null check, length load,
+  bounds compare, offset overflow checks) and hoists none of them out of loops. A 240M-read list
+  loop takes 373 ms on wasmtime and 168 ms on V8. Allocation, GC, collector choice, division,
+  inlining and chunking each cost under 5%.
+- **games/rts**: the gap is mostly the shape of VL's `-O` output under wasmtime. Of the 729 ms
+  between wasmtime (1491 ms) and V8 (762 ms), the V8-only chunk step costs 181 ms (the
+  `vl -O nochunk` column), the `dist` leaf that `-O` leaves un-inlined in the hot scans costs
+  273 ms, and wasmtime's WasmGC field and list access is the remaining 275 ms.
 
 ---
 
@@ -200,6 +218,28 @@ VL emits no SIMD. Read those with the audit note in hand.
 | `O3-REGRESSION-<n>x` | `-O3` made it n× **slower** |
 | `O3-NOOP` | the `-O3` module is byte-identical to `-O0` |
 | `STARTUP><n>%(<rt>)` | that runtime's empty-program time is >10% of its measurement |
+
+---
+
+## Whole-program findings
+
+Medians of 5 runs in ms, startup-subtracted, from one `bench/run.sh` sweep on a cloud VM
+(rustc 1.98, node 22). `V8←VL` is VL's `-O` module under node.
+
+| benchmark | rust | vl | node | V8←VL | vl/rust | vl/node | verdict |
+|---|--:|--:|--:|--:|--:|--:|---|
+| algorithms/lz77 | 283 | 685 | 712 | 502 | 2.42 | 0.96 | PAR |
+| apps/lru-cache | 385 | 652 | 1800 | 593 | 1.70 | 0.36 | WIN |
+| games/roguelike | 277 | 1749 | 1234 | 796 | 6.32 | 1.42 | LOSS |
+| games/tower-defense | 590 | 1284 | 1936 | 727 | 2.17 | 0.66 | WIN |
+
+- **games/roguelike, LOSS 1.42x node.** The same `-O` module under V8 runs at 0.65x node, so the
+  gap is wasmtime's, not the compiler's. The hot loops read `boolean[]` and `i32[]` cells (the
+  field-of-view lines and up to four breadth-first searches a turn), the array-read lowering where
+  wasmtime trails V8 on games/chess and games/rts too. Disabling the `-O` loop chunking
+  (`VL_OPT_NO_CHUNK=1`) leaves it unchanged.
+- **apps/lru-cache** spends its time in map lookups and pointer relinking; VL's integer-keyed map
+  beats JS's `Map` by 2.8x and sits 1.7x off Rust's slab.
 
 ---
 

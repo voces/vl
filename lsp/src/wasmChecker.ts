@@ -40,7 +40,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "impNameCharAt impNameLen inlayColAt inlayKindAt inlayLineAt inlayModuleAt inlayScan " +
   "inlayTypeCharAt inlayTypeLen irShadowRowAt irShadowRowCount irShadowRowLen lexClassAt " +
   "lexColAt lexLenAt lexLineAt lexScan lintCodeByte lintCodeLen lintCol lintEnd lintLine " +
-  "lintMsgByte lintMsgLen lintPathCommit lintPathPush lintPathReset lintSevByte lintSevLen " +
+  "lintMsgByte lintMsgLen lintSevByte lintSevLen " +
   "lintSrc memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
   "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
   "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
@@ -533,20 +533,14 @@ export type WasmChecker = {
   formatSrc: (source: string) => string | undefined;
   /**
    * The lint pass (`lint.vl`) over `source`, each finding with its `code` and severity.
-   * Parse-only. `path` (checkout-relative) feeds `lintSetPath`, so path-scoped rules see the
-   * tree the CLI does; without it every path-scoped rule declines.
+   * Parse-only.
    */
-  lint: (source: string, path?: string) => VLDiagnostic[];
+  lint: (source: string) => VLDiagnostic[];
   /**
    * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
    * module's declarations. Shares the staging `check` reuses.
    */
-  lintInGraph: (
-    source: string,
-    path: string | undefined,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<VLDiagnostic[]>;
+  lintInGraph: (source: string, entryKey: string, read: ModuleReader) => Promise<VLDiagnostic[]>;
   /**
    * Invalidate the staging memo because a reader answer may have moved: an entry's own
    * text is unchanged when a dependency changes. The host calls this on any buffer change,
@@ -1820,7 +1814,7 @@ export const createWasmChecker = (
   ]);
 
   // Like `formatSrc`: single-file, parse-only, no `prepare`.
-  const lint = (source: string, path?: string): VLDiagnostic[] => {
+  const lint = (source: string): VLDiagnostic[] => {
     const exp = usable();
     if (exp === undefined) {
       return [];
@@ -1828,11 +1822,6 @@ export const createWasmChecker = (
     restagedSource(exp, source);
     exp.srcReset();
     pushString(exp.srcPush, source);
-    // Always reset and commit the path: `scaPath` is a module global, so an unstaged lint
-    // would inherit the previous document's path.
-    exp.lintPathReset();
-    if (path !== undefined) pushString(exp.lintPathPush, path);
-    exp.lintPathCommit();
     const n = exp.lintSrc();
     if (n <= 0) return []; // -1 = parse error, 0 = no lint diagnostics
     const cols = columnMap(source);
@@ -1874,7 +1863,6 @@ export const createWasmChecker = (
   // is this same text, and of nothing else; staging first is what hands it those.
   const lintInGraph = async (
     source: string,
-    path: string | undefined,
     entryKey: string,
     read: ModuleReader,
   ): Promise<VLDiagnostic[]> => {
@@ -1882,7 +1870,7 @@ export const createWasmChecker = (
     if (exp !== undefined) {
       await ensureStaged(exp, source, entryKey, read);
     }
-    return lint(source, path);
+    return lint(source);
   };
 
   // Like `formatSrc`/`lint`: single-file, parse-free, no `prepare`.
