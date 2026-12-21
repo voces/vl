@@ -1953,8 +1953,9 @@ export class Interp {
     return r;
   }
 
-  // Integer literal `v` compared with `peer`, of a union type with an integer member: read at the
-  // member `is` would test, so `==` compares numbers of one type (E3.1, T3.3).
+  // Integer literal `v` compared with `peer`, of a number union: read at the member a delivery
+  // lands it in, so `==` compares numbers of one type (E3.1, T3.1): with an integer member the one
+  // `is` would test (T3.3), else `f64` over `f32` (T3.4).
   litAtUnion(v: Val, peer: Expr, env: Env): Val {
     if (!(v instanceof Lit) || v.i === null) return v;
     let arms: Ty[] = [];
@@ -1966,7 +1967,9 @@ export class Interp {
     const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
     if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
     if (has("i64") && litHolds(v, "i64")) return toKind(v, "i64");
-    return v;
+    if (has("i32") || has("i64") || arms.some((a) => a.k === "lit" && typeof a.v === "bigint")) return v;
+    if (has("f64")) return toKind(v, "f64");
+    return has("f32") ? toKind(v, "f32") : v;
   }
 
   // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
