@@ -90,17 +90,18 @@ re-pays for the std it imports.
 0. **The instrument**, `scripts/perf/mod-check-cost.vl`, prices each step: L2 self-compile fuel,
    the batch's peak live, and the std bodies an unused import keeps.
 1. **The uncached path: the closure checked first.**
-   - Built (`compiler/check_program.vl:ckRootsSet`): the merge gives two roots, the closure (every
-     `std:` module in the graph) and the rest. Each check pass partitions the program root's
-     statements between them, checks and settles the closure root, then the rest's.
+   - Built: when the graph has both, the merge (`compiler/driver.vl:modMergeRoots`) gives two
+     roots, the closure (every `std:` module in the graph) and the rest. Each check pass partitions
+     the program root's statements between them (`compiler/check_program.vl:ckRootsSplit`), checks
+     and settles the closure root, then the rest's.
    - The closure's held union arms wait for the rest's uses. The tables a root's check adds reset
      once per pass, before the first root; a root's pre-passes read only that root's declarations.
      A table holding type indices is valid only in the type arena that filled it, which every pass
      starts again.
    - Emit preparation reads and rewrites every node (canonical type names, synthesized
      declarations, init order, inferred-return records), so it runs once, after the last root.
-   - A statement is placed by the next original statement's root, until a node-to-root map
-     places it by position.
+   - A statement that lowering or a pin round inserted is placed by position through a node-to-root
+     map.
    - A closure body that demand reaches during the rest's run is checked alone, against the
      closure's settled declarations; it never reorders the rest's statements.
    - A pin restart checks both roots again, in the same order. A table holding a type index

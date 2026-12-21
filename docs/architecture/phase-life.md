@@ -21,9 +21,9 @@ table's emptiness for "no fact".
   `modCompile`, `checkSrc`, `checkSrcSym`, `lintSrc`, `lintGraph`, `formatSrc`) run the front end
   and `checkProgram`, then `elabPrepare`, `emitProgram`, `emitModule` and `buildCodePayload`,
   followed by post-compile queries (`sym*`, `defAt`, `docAt`, `diag*`, `emitFnSpan*`, `.d.ts`).
-- **Release at the next phase's entry.** A `[]` or `Map()` table that no later phase and no
-  post-build query reads is rebound to its initial value at the entry of the phase after its last
-  reader, so driver code between phases still reads it. Compile start resets every table.
+- **Release at the next phase's entry.** A table that no later phase and no post-build query
+  reads is rebound to a poisoned table at the entry of the phase after its last reader, so driver
+  code between phases still reads it. Compile start resets every table.
 - **Phases may re-enter.** A nested re-check stays inside its phase; release happens only at outer
   phase entries.
 - **Probes.** A probe setter arms a flag first, and a compile with the flag armed releases nothing.
@@ -43,8 +43,9 @@ table's emptiness for "no fact".
 - **Query surface:** every export of `compiler/entry.vl` carries a `// life: <class>` marker
   (`entry`, `post-build`, `lsp`, `setup`, `probe(<setter>)`). Only `post-build` exports keep a
   table alive past an entry; an unmarked export fails generation.
-- **Readers:** `compiler/emit_sections.vl` calls `compiler/phase_release.vl:phaseEnter` and the driver
-  calls `compiler/phase_release_top.vl:phaseEnterTop` at phase entry.
+- **Readers:** `compiler/emit_sections.vl:phaseAt` calls `compiler/phase_release.vl:phaseEnter`
+  and releases `emit_sections`' own tables; `compiler/driver.vl:phaseTop` calls
+  `compiler/phase_release_top.vl:phaseEnterTop` and the driver's own release.
 
 ## Entry points
 
@@ -66,9 +67,15 @@ table's emptiness for "no fact".
 
 ## Status and gaps
 
-- **No poisoning.** A read of a released table gives its initial value, not a trap.
+- **No poisoning.** A release rebinds a table to its initial value, so a read after release gives
+  that value, not a trap. Deleted when release rebinds to a poisoned table whose element read
+  traps (`poisonList`/`poisonMap`).
 - **Only `[]`/`Map()` tables release.** Tables of modules ahead of `emit_sections` release only at
-  `emitProgram` entry (`phase_release_top.vl`).
+  the `emitModule` rank (`phase_release_top.vl`). Deleted when the generator releases every
+  table kind at every phase entry.
+- **Release and reset are two writers.** Each module's generated `phaseRelease_<module>` sits
+  beside its hand-written `*StateReset`. Deleted when the generator emits the module's reset and
+  the release calls it.
 - **`P` struct fields** are read from the declaration until `--names` emits struct field names.
 - **`elabWorkRelease`** releases `ElabWork` by hand before prebuild, serving payload readers through
   `instDeliveredBank` and `elabValueSlotUncalled`; it moves into the registry once FNREP's early
