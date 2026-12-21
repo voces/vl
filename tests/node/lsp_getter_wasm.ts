@@ -1,4 +1,4 @@
-// Editor support for getters (`get x(self: T): R`, property-access-design.md §D3a), off the
+// Editor support for getters (`get x(self: T): R`, docs/guide/getters.md), off the
 // SELF-HOSTED checker: a getter read is a `property` token carrying the `readonly` modifier,
 // completion offers the getter with the `property` kind (and never as a UFCS method under its
 // minted name), and go-to-definition on `.x` lands on the `get x` declaration. Seed-gated like

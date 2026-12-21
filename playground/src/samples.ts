@@ -7,7 +7,7 @@
 // module (`main.vl`) — the one Run/WAT resolve the import graph from. Most
 // samples are a single file; the `project` sample demonstrates VL's real module
 // system (`export` / `import { … } from "./mathx"`, relative paths, no `.vl`
-// extension — see docs/modules-design.md), compiled whole-program to one wasm
+// extension; docs/spec/modules.md), compiled whole-program to one wasm
 // module by the self-hosted seed (`WasmChecker.compile` → the driver `compileSrc`).
 
 export type SampleFile = { name: string; source: string };
@@ -89,8 +89,7 @@ print(d)
     name: "project — multi-file modules (import / export)",
     // Whole-program compile: `main.vl` imports from `./mathx`; the resolver
     // walks the graph, type-checks both modules into one program, and emits ONE
-    // wasm module (compiler/compileProgram). Real VL module syntax — see
-    // docs/modules-design.md.
+    // wasm module (compiler/compileProgram). Real VL module syntax (docs/spec/modules.md).
     files: [
       {
         name: "main.vl",

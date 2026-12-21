@@ -114,9 +114,3 @@ involved and the delivery check does not ask them at all.
   closure that is not a callback, escaping or not; and
   `compiler/check_capture_widen.vl:crRootLoses` decides a module binding a top-level function
   reads without asking its entries. Each folds into the one rule, entries first.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- summaries: from `docs/internals/function-effects-design.md`
-- optimizer-consumers: from `docs/internals/effect-summaries-optimizer-design-2026-12.md`

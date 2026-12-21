@@ -1,4 +1,4 @@
-// The BULK SOURCE-INTAKE ABI (`docs/internals/perf-program.md` §6): the host may
+// The BULK SOURCE-INTAKE ABI: the host may
 // hand the compiler a whole string through the module's exported linear memory
 // (`<name>Load(count)` over UTF-32LE at byte 0) instead of calling
 // `<name>Push(cp)` once per code point. Staging the compiler's own module graph

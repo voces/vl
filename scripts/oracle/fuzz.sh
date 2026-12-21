@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Differential fuzz: generate programs, run them compiled (`vl run --batch`) and in the oracle,
-# and report every disagreement (docs/internals/refactor-notes/2026-11-14-oracle-design.md).
+# and report every disagreement.
 # Kind: fuzzer
 #
 #   scripts/oracle/fuzz.sh [--seeds N] [--count M] [--gen arith|data|rep|both|all] [--keep DIR]

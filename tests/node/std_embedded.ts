@@ -2,7 +2,7 @@
 // what `vl run scripts/gen-std.vl` writes from today's sources.
 //
 //   std/embedded.ts                      the LSP checkers (via `withStd`) and
-//                                        the playground (docs/std-design.md D3)
+//                                        the playground
 //   scripts/vl-host/src/std_embedded.rs  the `vl` binary's own std, so a pinned
 //                                        toolchain is ONE file (D1573)
 //   compiler/std_receivers.vl            std's receiver-style exports, which the

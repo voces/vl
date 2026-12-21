@@ -1810,10 +1810,3 @@ the substitution worklist.
 - A callee that only a parameter names (`function apply(k, v) { k(v) }`) resolves to no declaration,
   so its call keys no open entry. Removed by keying the declarations the parameter's function set
   holds.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- instance-keys: from `docs/internals/per-instance-identity-2026-11.md`, `docs/internals/nested-per-encloser-2026-11.md`
-- elaboration: from `docs/internals/per-instance-result-design.md`
-- mono-clone (legacy): from `docs/internals/monomorphization-design.md`

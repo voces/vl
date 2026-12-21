@@ -11,7 +11,7 @@
 //   * It is BOUNDED. The cache holds at most one slot per module key. Keyed on (key,
 //     source) and append-only, an editor banked a fresh source and token stream on every
 //     keystroke and none of them could ever be hit again — 100 keystrokes on a 26k-line
-//     entry took the process to 2.8 GB (`docs/internals/perf-opportunities-2026-09.md` C2c).
+//     entry would take the process to gigabytes.
 //
 // Correctness — a dependency edit must reach the importer, and reverting it must come
 // back — is graded in `tests/node/instance_state_leak.ts`, beside the other

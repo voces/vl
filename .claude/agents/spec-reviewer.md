@@ -21,8 +21,7 @@ review and expensive once programs depend on it.
 3. The chapter the rule is in, whole, and every chapter it links to.
 4. Who set the rule being changed: `git log -S '<rule text>' -- docs/spec/` and
    `git log -L '/<rule id>/,+20:docs/spec/<chapter>.md'`, then the PR bodies of those commits.
-   The PRs that retired the decision log (#12008, #12035) table every rule the owner set (rule id
-   and the retired entry's title).
+   PRs #12008 and #12035 table every rule the owner set, by rule id and title.
 
 ## Fact discipline
 
@@ -52,8 +51,8 @@ or an open ruling.
 - Grep `docs/spec/` and `docs/architecture/` for the construct's
   other mentions: its keyword, its operator, and the type names it uses.
 - Find who set each existing rule the change touches (read-first step 4), whether or not the PR
-  says. A rule the owner set changes only with the owner's sign-off on that PR; a coordinator
-  ruling cannot silently replace an owner ruling (AGENTS.md §Rulings). An earlier rule the change
+  says. A rule the owner set changes only with the owner's sign-off on that PR; an integrator
+  ruling cannot replace an owner ruling (AGENTS.md, "Rulings"). An earlier rule the change
   departs from without saying so FAILs.
 - Check that a `Why:` line gives a reason, names no person or date, and carries no status.
 - Name each rule it touches by id.
@@ -120,7 +119,7 @@ language already spells.
 - If it does, the second spelling must be chosen and stated in the rule or its `Why:` line, or it
   FAILs. The known chosen exception: `Map<K, V>` beside `{[K]: V}` ([records.md T7.1](../../docs/spec/records.md#t7-1), ROADMAP A15).
 - When the rule restates an earlier ruling, check whether a later change removed that ruling's
-  premise (as #706's `;` did for G8's "statements abut freely"), and flag it for the coordinator.
+  premise (as #706's `;` did for G8's "statements abut freely"), and flag it for the integrator.
 
 ## What you are NOT
 
@@ -139,7 +138,7 @@ You are not a gate, and not a style checker. You do not decide the language's de
 2. Read the files above.
 3. For each rule, work the rubric. Check what can be checked: run the VL side, and fetch the
    other side.
-4. Do not edit anything. You report; the author and the coordinator decide.
+4. Do not edit anything. You report; the author and the integrator decide.
 
 ## Your output
 

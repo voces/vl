@@ -392,7 +392,7 @@ is one-way: a deep or freezing read-only would be a new spelling, not a change t
 Cost: each read is specialised to the delivered type, with no per-read dispatch and no copy; the
 code holds one specialised body per delivered storage, as [T4.6](#t4-6) holds one per concrete record.
 
-> Status: not scheduled: built when a consumer asks (owner, 2026-12-05). Lists only today; a
+> Status: not scheduled: built when a consumer asks. Lists only today; a
 > read-only field and `readonly R` are parse errors (D2101).
 
 ```vl
@@ -483,8 +483,7 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 > make every read of it test the stored type, while widening the fresh arm costs nothing, and an
 > arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
 > Where neither fits the other, the fields join as their values would. [T3.6](types.md#t3-6) governs bare
-> numbers only; that it does not reach record fields is a coordinator ruling (2026-12-17, from
-> D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
+> numbers only and does not reach record fields (D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
 > `{f: i32 | f64}` would change what `x is f64` prints above. A lambda and a named function are
 > one body, so the spelling of the function never changes its result type.
 
@@ -975,12 +974,11 @@ storage type, [§T1.3](types.md#t1-3)), `boolean`, `string`, a record, a list, a
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
 it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: `==`, made reflexive at
 float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) compares
-by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. A stored key is the key
-as first inserted: a later equal key updates the value and does not replace the stored key, so
-`keys()` shows the first-inserted spelling. That the stored key keeps its first spelling at every
-leaf is a coordinator ruling (2026-12-18, amending the coordinator's own ruling of the same day).
-Every other leaf compares as `==` does, and a composite key (a record, a list, a map, a set or
-`T | null`) compares component by component by the key relation. A key mutated after insertion is lost.
+by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every other leaf
+compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
+component by component by the key relation. A stored key is the key as first inserted, at every
+leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
+the first-inserted spelling. A key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()

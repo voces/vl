@@ -1486,9 +1486,8 @@ It exists so that an accidental tail value cannot silently change a function's i
 cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
 would widen that result to `T | null` and run accepted code wrongly. In such bodies VL sides with
 Zig, which refuses a discarded non-void value and spells the discard `_ = e`, not with Rust,
-whose block's tail is its result, which VL's block bodies never are. The refusal in a body that
-returns a value is a coordinator ruling (2026-12-18) amending the owner's hybrid return rule for
-such bodies only; a purity test would split `h(k)` from `h(k) + 1` by spelling.
+whose block's tail is its result, which VL's block bodies never are. The refusal applies only in a
+body that returns a value; a purity test would split `h(k)` from `h(k) + 1` by spelling.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
 one-way: reading it as a block later would change what running programs return.
 

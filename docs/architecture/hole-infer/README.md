@@ -603,10 +603,3 @@ still answer part of a hole's type.
 - Where a failed bound is reported: at the call against the printed signature, or at the body
   operation with the call named (today: the body, with an "(in the call of `f`, at …)" note). No
   spec rule says which.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- demand-rows: from `docs/internals/l2-inferred-interfaces-design.md`
-- return-inference (the SCC fixpoint): from `docs/internals/return-context-inference-design.md`, `docs/internals/l2-inferred-interfaces-design.md`
-- uncalled-stubs: from `docs/internals/l2-inferred-interfaces-design.md`, `docs/internals/write-inference-through-narrowed-params.md`

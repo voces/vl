@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Obtain a `build/vl-compiler.wasm` seed by downloading the rolling `seed-latest`
-# release asset (a seed published by the previous master push; see
-# docs/genesis-design.md). The fetched seed need only be new enough to compile
+# release asset (a seed published by the previous master push). The fetched seed need only be new enough to compile
 # current compiler/*.vl — refresh-compiler.sh self-compiles current source with it
 # and native-fixpoint.sh re-proves it — so a one-push-stale `seed-latest` is fine.
 # Kind: seed

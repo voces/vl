@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nightly randomized-seed fuzz sweep (Phase 0 item 3, docs/internals/codebase-audit-2026-07.md):
+# Nightly randomized-seed fuzz sweep:
 # scripts/rep-fuzz-check.vl gates 16 FROZEN seeds only — proven three times now to under-sample
 # the ~10^5-shape space (fresh seeds keep finding unsound output at roughly 1 per ~200 programs).
 # This script runs a FRESH batch of random seeds each invocation, so coverage grows over time

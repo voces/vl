@@ -1,9 +1,7 @@
 # `buffer-view-bounds` — what the typed-view bounds check costs in a hot loop
 
-The measurement behind webcraft **P1.4** ("bounds-check ergonomics"). The full
-write-up, with the disassembly it rests on, is `docs/internals/buffer-design.md`
-**§M**; the answer in the consumer's own words is `docs/webcraft-requirements.md`
-under P1.4. This directory is the apparatus and the recorded numbers.
+The measurement behind webcraft **P1.4** ("bounds-check ergonomics"). This directory is the
+apparatus and the recorded numbers.
 
 Not a `bench/run.sh` benchmark: there are no Rust/JS/Python twins to compare
 against, because the question is not "how fast is VL" but "what does one VL
@@ -117,8 +115,7 @@ and the speed are not a trade.
 
 `scale-seedtwice` is `scale-view` with the idempotent seed helper called twice
 and no other difference. Its own interleaved run against `scale-view`, CPU-time
-median of 5 reps with the R=0 control subtracted (`scripts/p7-time.sh` (removed in #11798; in git history), which
-reports user+sys rather than wall because this box swings ~2.5x under
+median of 5 reps with the R=0 control subtracted, as user+sys rather than wall because this box swings ~2.5x under
 contention — the numbers below were taken at loadavg 5-27 and moved <3% across
 reps):
 
@@ -132,9 +129,8 @@ The two rows are within 1% at `(none)` and 9% at `-O`, and **3.05x apart at
 `struct.new` (the Buffer's) and the descriptor stops existing. So the cost is
 not "two views of one width": it is whether binaryen's inlining budget lets
 Heap2Local melt the descriptor, which an edit anywhere in the file can decide.
-`docs/internals/buffer-design.md` §M4 carries the disassembly and two further
-controls (two descriptors that AGREE on both fields stay fast; a second column
-the hot loop never touches goes slow).
+Two further controls agree: two descriptors that AGREE on both fields stay fast; a
+second column the hot loop never touches goes slow.
 
 **Noise floor:** a full independent re-run moved these by 1-14%, worst on the
 smallest numbers (`rows-view` `-O3` 0.508 -> 0.581). Do not read anything inside

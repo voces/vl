@@ -212,10 +212,3 @@ carried as data.
   mechanism rather than a contract.
 - The IR's decline channels let an unhandled case refuse instead of being unrepresentable
   ([`ir-closed`](ir-closed/README.md)).
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- wording: from `docs/internals/emit-refusal-wording-2026-09.md`
-- check-reject-grading: from `docs/internals/check-reject-audit-2026-09.md`
-- reachability: from `docs/internals/emit-refusal-reachability-2026-09.md`

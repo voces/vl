@@ -2086,7 +2086,7 @@ test("wasm-symbols: an imported std function hovers with parameter names (it fro
 test("wasm-symbols: a lambda-bound value reads with its lambda's names; a function-typed parameter keeps the bare type", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // A lambda binding's decl node is the LetStmt; its un-annotated initialiser's lambda names
-  // the parameters (docs/internals/type-rendering.md).
+  // the parameters.
   const lam = "const dbl = (x: i32) => x * 2\nprint(dbl(2))\n";
   const lamTy = await checker.hoverTypeAt(lam, "/tmp/x.vl", noSiblings, 0, 6);
   if (lamTy !== "(x: i32) => i32") {
@@ -2458,7 +2458,7 @@ test("wasm-checker: a keyword parameter name is one diagnostic at the declaratio
   }
 });
 
-// D3484 (owner ruling 2026-10-03) — a key given twice in an object literal is one editor
+// D3484 — a key given twice in an object literal is one editor
 // error per repeat, spanning the repeated key and naming the first one's position.
 test("wasm-checker: a repeated object key is an error at the repeat", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;

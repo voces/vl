@@ -36,7 +36,7 @@ export VL_STD="${VL_STD:-$PWD/std}"
 # An invalid IR-claimed module is a loud rc 70 in every row, never legacy's fallback bytes.
 export VL_IR_STRICT=1
 # Every row compiles cold: a compile-cache defect must not hide a compiler regression, nor a
-# regression be served from the cache (incremental-compilation-design.md §4.2, gate 4). The
+# regression be served from the cache. The
 # cache's own tests turn it back on per spawn.
 export VL_NO_CACHE=compile
 # scripts/compat/ stands in for a GNU tool a host lacks (macOS has no `timeout`). It goes LAST
@@ -273,7 +273,7 @@ run "lint-self + fmt"          bash scripts/lint-self.sh
 # --findings`) instead of walking its targets again. `arena-scan-outside-pass` is the
 # guard that stops a whole-program scan being added outside a pass (#2419's class).
 # The seed-size REPORT: the compiler's own bytes against a committed baseline, printed
-# so a PR can quote its delta. A signal, not a gate (owner, 2026-12-08). It reads the
+# so a PR can quote its delta. A signal, not a gate. It reads the
 # seed built above; ci-native's reading after `--prove-fixpoint` is the one to quote.
 run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,

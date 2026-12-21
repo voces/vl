@@ -20,8 +20,8 @@ maps the rest.
   [`../AGENTS.md`](../AGENTS.md).
 - `internals/`: evergreen contributor process, operational references, and open defect inventory:
   - [`internals/cleanup-master-plan.md`](internals/cleanup-master-plan.md) — active cleanup roadmap, spec refinements, and ordered work orders.
-  - [`internals/coordinator.md`](internals/coordinator.md) — Integrator procedure for assigning slices, verifying gates, and merging.
-  - [`internals/lane-brief.md`](internals/lane-brief.md) — Bounded-chapter worker procedure: setup, ownership, preflight, and handoff.
+  - [`internals/integrator.md`](internals/integrator.md) — integrator procedure: state, account handoff, starting chapters, and merging.
+  - [`internals/worker.md`](internals/worker.md) — worker procedure: chapter lifecycle, setup, ownership, verification, and READY.
   - [`internals/dev-reference.md`](internals/dev-reference.md) — pipeline layout, CLI commands, host build rules, disassembly/probes, ratchets, and corpus workflows.
   - [`internals/testing-strategy.md`](internals/testing-strategy.md) — merge-gate rules, CI tiers, kill matrix, and capability-matrix holdouts.
   - [`internals/profiling-the-compiler.md`](internals/profiling-the-compiler.md) — guest profiling, allocation/GC/fuel stats, interleaved CPU comparisons, and perf guards.

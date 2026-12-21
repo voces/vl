@@ -1,4 +1,4 @@
-// The BULK RESULT READ-BACK ABI (`docs/internals/perf-program.md` §7) — the OUT
+// The BULK RESULT READ-BACK ABI — the OUT
 // mirror of `selfhost_native_bulk_intake_test.ts`. The compiler may hand the host a
 // whole result through the module's exported linear memory
 // (`<name>Store(off, count)` at byte 0) instead of the host calling `<name>At(i)`

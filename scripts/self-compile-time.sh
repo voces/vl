@@ -4,7 +4,7 @@
 # cached, or $SELF_COMPILE_BASE_FUEL), past the committed baseline's factor (1.5x), and when the
 # live set nears the heap's cap. The rise on the ledgered baseline is printed as the cumulative
 # line and reds only at the factor; past +3% it is reported for the coordinator's next drift
-# refresh, which attributes it by measurement (docs/internals/rules-ratchets.md, Fuel drift). A rise a
+# refresh, which attributes it by measurement. A rise a
 # PR owns is accepted by `--write-baseline` in that PR with a line in
 # scripts/self-compile-ledger.txt naming the PR and the mechanism; the check refuses a baseline
 # whose fuel the ledger's last line does not name.
@@ -108,12 +108,12 @@ alloc_of() {
 ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
 CAND_ALLOC_PID=$!
 
-# THE BASE'S MEASUREMENT RUNS BESIDE THE CANDIDATE'S (coordinator ruling, 2026-12-15): when no
+# THE BASE'S MEASUREMENT RUNS BESIDE THE CANDIDATE'S: when no
 # reading of the base is to be had from its commit status, the base's three rebuilds are the last
 # job of the run, and they need nothing from the candidate. They are single-threaded after their
 # JIT, so they start here and are collected where the grade needs them; every reading is a count,
 # which load does not move.
-# PER-PR: against the base master this tree was built on (coordinator ruling, 2026-11-21), so a
+# PER-PR: against the base master this tree was built on, so a
 # batch reds on its own rise and never on master's drift. The base is $SELF_COMPILE_BASE_FUEL, or
 # the L2 fuel of $SELF_COMPILE_BASE (a commit; default: the merge-base of HEAD and origin/master)
 # compiling its own compiler/ from its fixpoint seed. With no base to be had, the per-PR tier is
@@ -331,7 +331,7 @@ fi
 PRBASE="${SELF_COMPILE_BASE_FUEL:-}"; PRFROM="base fuel given"
 PRLIVE="${SELF_COMPILE_BASE_LIVE_KIB:-}"
 PRALLOCS="${SELF_COMPILE_BASE_ALLOCS:-}"; PRALLOCB="${SELF_COMPILE_BASE_ALLOC_BYTES:-}"
-# A RISE THIS TREE ACCEPTS (coordinator ruling, 2026-11-29): its baseline is not its base's, and the
+# A RISE THIS TREE ACCEPTS: its baseline is not its base's, and the
 # ledger's last line (which names that fuel, checked above) is one this tree adds, naming this PR
 # when the PR is known ($SELF_COMPILE_PR, else a pull request's $GITHUB_REF). The per-PR tier then
 # grades the readings it accepted, ahead of any base reading; a changed baseline that fails this reds.

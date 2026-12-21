@@ -2,8 +2,7 @@
 //
 // The module merge renames every top-level declaration to `name$m<id>`. The id used to be the
 // module's discovery position, so adding an import above `lib.vl` renamed everything in it —
-// which is what stops a per-module check result from being reused across importers
-// (docs/internals/incremental-compilation-design.md §3.2). This suite builds one `lib.vl`
+// which is what stops a per-module check result from being reused across importers. This suite builds one `lib.vl`
 // inside three graphs that discover it at different positions and holds its function names,
 // read off the `--names` build's name section, to one spelling. A fourth arm builds one graph from
 // two working directories and compiles it through the editor's checker, and wants one suffix from
