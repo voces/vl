@@ -35,14 +35,15 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions.
+1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
 2. **Whole-file ownership**: two live workers never own the same file. A large file is owned by one chapter or its work is serialized.
 3. **The brief** names one work order and states:
    - **Goal**: one deliverable, and the legacy code or files it deletes.
    - **Owned paths**: the exact files or directories the worker may edit.
    - **Spec and architecture**: the `docs/spec/` rule and `docs/architecture/` page it cites.
    - **Done when**: the exact `vl test`, `bookkeeping-preflight.vl`, or `ready-check.vl` command.
-   - **Size**: 2 to 3 PRs on frontier models, 1 to 2 on lighter ones.
+   - **Step 0**: a read-only dependency probe that runs before any code is written. The worker traces where each target's witnesses fail and which files the change must edit. If any of those files is outside its owned paths, it asks for them at once rather than building inside its grant and stopping later.
+   - **Size**: one substantial PR that lands the chapter's real deletion. Intermediate and net-zero steps stay as commits on the branch. A second PR is fine only when it is a real deletion too.
 4. **Launch**:
    - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
    - **Other platforms**: start an isolated session or checkout, run the setup in [`worker.md`](worker.md), and paste the brief.
