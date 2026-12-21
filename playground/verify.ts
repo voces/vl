@@ -208,7 +208,7 @@ const verifyCacheBusting = async (): Promise<void> => {
       fail(`dist/ has no ${seed.name} — the seed's name does not match its content hash`);
     }
     if (seed.name === SEED_FALLBACK) fail("hashedSeed returned the un-hashed fallback name");
-    // …and the bundle must FETCH that name, not the old stable one.
+    // …and the bundle must fetch that hashed name.
     const bundle = refs.find((r) => r.endsWith(".js"));
     const js = await readFile(new URL(bundle!.replace(/^\.\//, ""), DIST), "utf8");
     if (js.length === 0) fail("the built entry bundle is empty");

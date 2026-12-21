@@ -1,23 +1,14 @@
-// Rename symbol (D9.7): planning and edit assembly behind `prepareRename` and `rename`, free
-// of `vscode-languageserver` and `node:fs` so tests drive it.
+// Rename symbol (D9.7): planning and edit assembly behind `prepareRename` and `rename`, free of
+// `vscode-languageserver` and `node:fs` so tests drive it. A local binding renames in its file;
+// an exported one (from its declaration, a use, or an import's source side) renames everywhere,
+// leaving aliases and their uses alone; an alias renames only itself and its file's uses.
 //
-// `referencesAt` reports occurrences in every committed module at module-local positions, so it
-// serves only bindings declared in the entry; everything else goes through the module-0
-// `referencesInEntry`. Import specifiers have no symbol occurrence, so an import-statement scan
-// finds and rewrites them, resolving specifiers with the compiler's resolver.
-//
-//   Cursor on…                              Renames…
-//   a local, non-exported binding           its same-file occurrences
-//   an exported declaration, a use, or      the exported name everywhere: the declaration,
-//     the source side of an import            plain importers' uses, and every specifier's
-//                                             source side (aliases and their uses stay)
-//   an alias `y` of `import { x as y }`     the alias token and this file's uses of `y`
-//
-// Refused, since a wrong rename is worse than none: a binding declared in std (`isStdKey`);
-// a file importing one export twice (plainly and aliased, or under two aliases), whose uses
-// share one binding id; a new name that is not an identifier or is a hard or soft keyword
-// (soft keywords re-parse as syntax in `for` headers, imports, `type N = new T`); and a
-// specifier whose statement does not resolve.
+// `referencesAt` reports positions per committed module, so it serves only entry-declared
+// bindings; the rest use the module-0 `referencesInEntry`. Import specifiers have no symbol
+// occurrence, so an import scan rewrites them. Refused, since a wrong rename is worse than none:
+// a std-declared binding (`isStdKey`); a file importing one export twice (plainly and aliased),
+// whose uses share one binding id; a new name that is not an identifier or is a hard or soft
+// keyword (soft keywords re-parse as syntax, as in `type N = new T`); an unresolved import.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { isStdKey as isStdKeyDefault } from "./editorText.ts";

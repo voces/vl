@@ -614,16 +614,9 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
 };
 
 /**
- * Build a checker over a seed instantiator, which returns the driver {@link Exports} or
- * undefined (every method then answers "no result") and owns its reload policy. Each query
- * calls it afresh, so a reloaded seed is picked up.
- *
- * - `wrapReader` wraps every check's {@link ModuleReader}; it is where `std:` resolves.
- * - `resolveVlRoot` gives the VL checkout root of an entry, staged as `vlCheckoutRoot` so a
- *   std file opened directly is recognised as the CLI does. The playground omits it.
- * - `resolveModuleRoot` gives a module's project root, so its stable id matches the CLI's (D5760).
- * - `checkSkip` arms the seed's per-module check skip for {@link WasmChecker.recheck}.
- * - `testUnsupported` arms the test-only capability refusal (`setTestUnsupported`).
+ * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
+ * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
+ * CLI would (D5760); `checkSkip` arms the check skip behind {@link WasmChecker.recheck}.
  */
 export const createWasmChecker = (
   instantiateSeed: () => Exports | undefined,

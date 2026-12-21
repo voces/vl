@@ -324,13 +324,9 @@ const toLsp = (pos: Position): { line: number; char: number } => ({
   char: pos.column,
 });
 
-// Every type string the editor shows comes from `tyToStr` (compiler/typecheck.vl), a
-// diagnostic renderer. Inlay hints (`: T`) and hover bodies (a `vl` fence) claim to be VL, so
-// a rendering the user could not write must not reach them. `<error>` (unresolved annotation)
-// and `<?>` (an unhandled arm) mark the absence of a type and are suppressed. `…` (the depth
-// cap) and `_` (an inference hole) still describe the type's shape and stay. No writable
-// rendering contains `<`, so a substring test is exact; `_` cannot join it because it occurs
-// inside identifiers.
+// Editor types come from `tyToStr` (compiler/typecheck.vl). Inlay hints and hover fences claim
+// to be VL, so `<error>` and `<?>`, which mark an absent type, are suppressed; `…` and `_` still
+// show the type's shape. No writable type contains `<`, so a substring test is exact.
 const ABSENT_TYPE_MARKERS = ["<error>", "<?>"];
 
 /**
@@ -1248,11 +1244,9 @@ export const UFCS_PROBE_PROP = "__vlUfcsProbe";
 export type UfcsProbeModule = { key: string; anyExport: string };
 
 /**
- * The source the UFCS candidate scan runs on, and how far the cursor line moved. Two
- * rewrites: a probe property at `insertPropAt` keeps a trailing `receiver.` a real member
- * access, including for a call receiver (`undefined` when the member is already written);
- * and one aliased import per probe module not yet imported, so its `self`-functions are
- * offered. The alias never collides with the author's names.
+ * The source the UFCS scan runs on and how far the cursor line moved: a probe property at
+ * `insertPropAt` keeps a trailing `receiver.` a member access (`undefined` when already
+ * written), and an aliased import per unimported probe module offers its `self`-functions.
  */
 export const ufcsProbeSource = (
   source: string,

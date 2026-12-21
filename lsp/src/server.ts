@@ -282,13 +282,8 @@ const checkDocument = async (uri: string): Promise<void> => {
     )
     : [];
 
-  // Diagnostics only: running a program is the explicit `vl.runFile` command. The document is
-  // the entry module, checked with its imports, so import errors land on its import
-  // statements. The error tier (`check`) and the lint tier (`lint`) are merged.
-  //
-  // `check` runs last: it is the only pass that leaves a checked graph behind, and `lint` and
-  // the hints' `moduleSurface` would discard it. The hover, token and inlay requests after an
-  // edit then reuse it.
+  // Diagnostics only (running is `vl.runFile`). `check` runs last: it alone leaves a checked
+  // graph, which `lint` and `moduleSurface` would discard and the next hover or tokens reuse.
   const version = doc.version;
   const stamp = editStamp;
   let diagnostics: VLDiagnostic[] = [];
