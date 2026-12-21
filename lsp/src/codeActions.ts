@@ -230,7 +230,7 @@ export type FixableDiagnostic = {
 // (spec E11.4), so `expect(1 + 2).toEqual(3)` needs `toEqual` imported. The diagnostic's
 // `data` names the modules the checker found to supply it.
 
-/** The stable code D1230's diagnostic carries (compile-goal track, vl-07). */
+/** The stable code the missing-import diagnostic carries. */
 export const UFCS_NOT_IMPORTED_CODE = "ufcs-not-imported";
 
 /**

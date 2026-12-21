@@ -1,0 +1,67 @@
+// scripts/lib/tidy.vl's defect-id rule: no code comment cites a defect id
+// (docs/internals/comment-style.md rule 4). The scanner is graded on accept/reject lines before it
+// is trusted on every tracked source file.
+// Preflight: yes
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import {
+  commentOf,
+  defectIdIn,
+  defectIdProblems,
+  idHits,
+  idSkipped,
+  trackedTree,
+} from "../../scripts/lib/tidy"
+import { root } from "./support/meta"
+
+it("no_defect_ids: the scanner reads both id forms and spares the look-alikes", () => {
+  for want in [
+    ["a constraint (D46).", "D46"],
+    ["see D18835 here", "D18835"],
+    ["`D20041` is open", "D20041"],
+    ["the D-ALIASARR arm", "D-ALIASARR"],
+  ] {
+    const got = defectIdIn(want[0])
+    if got != want[1] { fail("want \{want[1]} in `\{want[0]}`, got `\{got}`") }
+  }
+  for spared in [
+    "the surrogate range D800..DFFF",
+    "a D1 grade, a D1234567 count",
+    "HARD-FAILS and READ-BACK",
+    "UD18835 and D18835x",
+    "a D-AB pair",
+  ] {
+    const got = defectIdIn(spared)
+    if got != "" { fail("want no id in `\{spared}`, got `\{got}`") }
+  }
+})
+
+it("no_defect_ids: only comments are read, and directives keep their ids", () => {
+  if commentOf("a.vl", "// @known D20142 silent_wrong_value") != "" {
+    fail("a test directive is not a comment")
+  }
+  if commentOf("a.vl", "const s = \"D46\"") != "" { fail("a string is not a comment") }
+  if commentOf("a.vl", "f() /" + "/ D46") != "/" + "/ D46" { fail("a trailing comment is read") }
+  if commentOf("a.ts", " * the D46 rule") == "" { fail("a JSDoc line is read") }
+  if commentOf("a.sh", "# D46") == "" || commentOf("a.sh", "x=D46") != "" {
+    fail("a shell script's `#` lines, and only those, are read")
+  }
+  const n = idHits("a.vl", "// fine\n// cites D46\nconst x = 1 /" + "/ and D-FOO\n").length
+  if n != 2 { fail("want 2 hits, got \{n}") }
+  if !idSkipped("tests/cases/known/D1-x.vl") || !idSkipped("scripts/vl-host/src/main.rs")
+    || idSkipped("tests/cases/maps/a.vl") {
+    fail("skip rules wrong")
+  }
+})
+
+it("no tracked code comment cites a defect id", () => {
+  const hits = defectIdProblems(trackedTree(root()))
+  if hits.length > 0 {
+    fail(
+      "want no defect ids in code comments (state the constraint; the regression test is the "
+        + "record), got \{hits.length}:\n  "
+        + join(hits, "\n  "),
+    )
+  }
+})

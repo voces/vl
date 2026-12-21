@@ -100,8 +100,8 @@ with the copies inside it, so the current directory never decides which compiler
 prints one stderr line when `$VL_STD` or `$VL_COMPILER_WASM` overrides that. `vl std` says
 which std this run will use.
 
-Why: a `vl` on `PATH` can pair a master seed with a checkout far behind it (D1573), and a binary
-that resolved its seed by working directory would be two compilers depending on `cd` (D1574).
+Why: a `vl` on `PATH` can pair a master seed with a checkout far behind it, and a binary
+that resolved its seed by working directory would be two compilers depending on `cd`.
 
 ### Pinning `vl` in another project
 
