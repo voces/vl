@@ -1,5 +1,5 @@
 // Content-addressed asset naming, shared by build.ts, serve.ts and verify.ts. The deployed
-// site is GitHub Pages (.github/workflows/pages.yml), whose `Cache-Control` cannot be set, so
+// site is GitHub Pages (.github/workflows/master.yml), whose `Cache-Control` cannot be set, so
 // every asset but `index.html` is named by a hash of its bytes: its URL changes exactly when
 // its contents do, and returning visitors never get a stale seed or bundle.
 
