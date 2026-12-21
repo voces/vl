@@ -1,6 +1,6 @@
 // Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
 // master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
-// builds and keeps every distilled cell running (that build is also the merged tree's typecheck, so
+// builds and passes every tests/cases/distilled case (that build is also the merged tree's typecheck, so
 // `vl check` runs only where compiler/ did not move). Its last line is then the `READY #<pr> <sha>` a
 // lane sends the coordinator, who merges.
 // Kind: ci
@@ -37,7 +37,7 @@ type CheckRun = {
   completed: string | null,
 }
 
-// What this run made, removed on every way out: VL has no exit trap (D19614).
+// What this run made, removed on every way out: VL has no exit trap.
 let scratch = ""
 let worktree = ""
 // The checkout's root, every command's working directory.
@@ -478,7 +478,7 @@ function typecheck(d: string): string {
 }
 
 // The merged tree's compiler, built with the copied seed in a worktree of the merged commit and
-// graded on the distilled corpus.
+// graded by the corpus oracle on tests/cases/distilled.
 function buildAndGrade(d: string, tree: string, main: string, pr: string) {
   const t = d + "/tree"
   const c = must(
@@ -557,15 +557,22 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
       "timeout",
       "900",
       "scripts/vl-host/target/release/vl",
-      "run",
-      "scripts/silent-sweep/distilled/regress.vl",
+      "test",
+      "tests/vl-oracle",
       "--compiler",
-      "build/vl-compiler.wasm",
-      "--",
       "build/vl-compiler.wasm",
     ],
     t,
-    [{ name: "VL_STD", value: t + "/std" }],
+    [
+      { name: "VL_STD", value: t + "/std" },
+      { name: "VL_BIN", value: t + "/scripts/vl-host/target/release/vl" },
+      { name: "VL_COMPILER_WASM", value: t + "/build/vl-compiler.wasm" },
+      { name: "VL_TEST_TMP", value: d + "/oracle" },
+      { name: "VL_BINARYEN", value: t + "/node_modules/.bin" },
+      { name: "VL_WASM_TOOLS", value: "" },
+      { name: "VL_ORACLE_ONLY", value: "distilled/" },
+      { name: "NO_COLOR", value: "1" },
+    ],
     d + "/distilled.log",
   )
   const rc = g.code
@@ -578,19 +585,19 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
       )
       quit(1)
     }
-    // A run that printed no summary table (a timeout, a crash) graded nothing: the instrument
+    // A run that printed no summary line (a timeout, a crash) graded nothing: the instrument
     // failed, which says nothing of the PR.
-    if readText(d + "/distilled.log").indexOf("runs -> NOT-RUNS") < 0 {
+    if readText(d + "/distilled.log").indexOf(" passed · ") < 0 {
       let why = ""
       if rc == 124 { why = ", timed out after 900 s" }
       print(
-        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the distilled run printed no verdict (rc \{rc}\{why})",
+        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the distilled cases printed no verdict (rc \{rc}\{why})",
       )
       excerpt(["Error", "panicked", "error"], d + "/distilled.log")
       quit(1)
     }
-    print("LAND-NO: the merged tree's compiler loses a distilled run:")
-    excerpt(["REGRESSION", "->"], d + "/distilled.log")
+    print("LAND-NO: the merged tree's compiler fails a distilled case:")
+    excerpt(["FAIL", "expected", "actual"], d + "/distilled.log")
     quit(1)
   }
 }
@@ -688,7 +695,7 @@ function main() {
   must("cp", [vl, d + "/host/vl"])
   must("cp", [seed, d + "/host/seed.wasm"])
   // A copied host has no checkout to find its command-line seed in; `--compiler` does not reach
-  // it (D18409), so name it here.
+  // it, so name it here.
   childEnv = [{ name: "VL_COMPILER_WASM", value: d + "/host/seed.wasm" }]
   // GitHub answers `unknown` for a minute or two after master moves: ask again, 15 s apart.
   let sha = ""
@@ -865,7 +872,7 @@ function main() {
   if !moved && !checkedClean(out) { typecheckNo(d, out) }
   // Two PRs green against an older master can still meet in the merged compiler. Where master's
   // compiler/ moved after the PR's merge base, the merged tree's compiler is built with this seed
-  // and graded on the distilled corpus, which reds on a lost run.
+  // and graded by the corpus oracle on tests/cases/distilled, which reds on any moved verdict.
   if moved { buildAndGrade(d, tree, main, pr) }
   spawn("touch", [passed])
   print("LAND-OK " + sha)

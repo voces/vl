@@ -27,8 +27,7 @@ print(one() + helper()) // prints 11
 
 <a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
 
-> Why: Two levels are what a module needs to keep its internals its own. Finer levels, like Rust's
-> `pub(crate)`, sit on the same axis as read-only exports and belong with that design rather than
+> Why: Two levels are what a module needs to keep its internals its own. Finer levels sit on the same axis as read-only exports and belong with that design rather than
 > a separate mechanism.
 
 ## <a id="m2"></a>M2. Exports
@@ -50,8 +49,7 @@ print(first(["a", "b"])) // prints a
 ```
 
 > Why: A module's public surface is the declarations marked `export`, so it can be found by
-> search, rather than following capitalisation (Go) or exporting everything (Python). The keyword
-> is `export`, not `pub`, to match `import` and the ECMAScript family.
+> search. The keyword is `export` to match `import`.
 
 > Status: `export` on a declaration inside a function or a block is accepted and does
 > nothing; the declaration stays local (D4065).
@@ -107,7 +105,7 @@ cfg.n = 9
 print(cfg.n) // prints 9
 ```
 
-> Why: Exports are live references, as JavaScript's live bindings are, and modules routinely
+> Why: Exports are live references, and modules routinely
 > assign imported `let`s, the compiler's own included; a read-only rule would need a setter for
 > each. The price is that no analysis of a module's `let` may assume only its own module writes it.
 
@@ -223,7 +221,7 @@ print(__sqrt__(9.0)) // prints 3
 import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — the one `vl:` module is "vl:intrinsics"
 ```
 
-> Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
+> Why: A `scheme:` names where a module comes from, while
 > `./` names a file; `root:` names this project as the source, and the path after it is a file in
 > it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a
 > package registry would be another scheme. With one extension and no registry, appending `.vl` is
@@ -232,8 +230,7 @@ import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — t
 <a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
 Imports come before every other top-level statement and declaration; an import after
 one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
-placed lower would read as running where it does not. Allowing it later would break nothing.
-This is Go's and Kotlin's placement; JavaScript, Python and Rust accept an import lower down.
+placed lower would read as running where it does not.
 
 ```vl
 // file: c.vl
@@ -314,12 +311,8 @@ import { f } from "root:../x" // refused: a `root:` path is names separated by `
 ```
 
 > Why: A scratch script outside a tree, and a file deep inside one, name a module by where it sits
-> in the project, as Rust's `crate::` does, and Node likewise refuses `.` and `..` in its `#`
-> targets, so no path leaves the root or names a file whose meaning depends on where the checkout
-> sits. The marker set, the nearest marker winning, and a module keeping its own root under
-> `--root` (one root for its stable id and its `root:` imports) are one-way, since changing any of
-> them moves where existing `root:` imports resolve; the empty marker and the segment rule can be
-> relaxed later.
+> in the project, so no path leaves the root or names a file whose meaning depends on where the checkout
+> sits.
 
 ## <a id="m4"></a>M4. Re-exports
 
@@ -341,7 +334,7 @@ print(g() + h()) // prints 7
 ```
 
 > Why: Binding the re-exported name locally lets one line both use and publish a name, as
-> `std:fs` does with `Buf` in its signatures; JavaScript and TypeScript bind nothing locally here.
+> `std:fs` does with `Buf` in its signatures.
 
 <a id="m4-2"></a>**M4.2** Under an alias, the source name is not part of the module's surface.
 
@@ -443,8 +436,7 @@ A first parameter's kind is its class: `string`, a list, a map, a `Set`, `boolea
 has its members' classes, so two first parameters overlap when they share a class. A type
 parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
 A one-member alias has its member's class, and a function with no parameters has a class of its
-own. A method call on a union receiver whose members reach different candidates is refused. The
-door is one-way: overlapping unions again would refuse `show` beside `show(self: P)` below.
+own. A method call on a union receiver whose members reach different candidates is refused.
 
 ```vl
 type P = { n: i32 }
@@ -532,7 +524,7 @@ std is the supported way to reach what they do.
 - `print` stays as the bootstrap output, and is retired once a std io module exists. **[planned]** Step 2 of the io plan retires it: the functions row
   loses `print`, and a call of an unbound `print` is refused with the removal note of
   [STD2.3](std.md#std2-3). A program that declares its own `print` is unaffected, as for any
-  ambient name it binds. The removal is one-way, and the migration is mechanical
+  ambient name it binds. The migration is mechanical
 (a rewrite of each call to `stdout.writeLine`).
 
 Each move refuses a program that calls the name without the new import, so each lands with a
@@ -582,8 +574,7 @@ the ambient one again. Inside a `type` declaration's own body its name is the ty
 spelled `__name__` is a reserved spelling, not a scope: declaring one is refused, and an import
 may bind one only to the intrinsic of that name (`import { __sqrt__ } from "vl:intrinsics"`). An
 imported intrinsic is never captured by a binding of its plain name: that binding shadows only its
-own references, so the import still reaches the intrinsic. The door is
-one-way: refusing the shadowing again would refuse `type f64` below. A `self`-function shadows a
+own references, so the import still reaches the intrinsic. A `self`-function shadows a
 built-in method of its name in its scope too, though only on the receivers its `self` admits
 ([expressions.md §E11.6](expressions.md#e11-6)), where a lexical shadow is total.
 
@@ -616,8 +607,7 @@ function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot
 
 > Why: one scoping rule covers every name, and a program that declares a name keeps its own
 > meaning when a later release adds that name to the ambient set, so adding a primitive or an
-> ambient function never breaks a program. Go's universe block and Rust's prelude work this way;
-> TypeScript and Zig refuse the name.
+> ambient function never breaks a program.
 
 > Status: a type parameter named like a built-in type does not shadow it: in
 > `function g<i32>(v: i32)` the annotation is the primitive (D18678).
@@ -636,8 +626,7 @@ a string and a number have a std home module instead, searched the same way
 ([expressions.md §E11.4](expressions.md#e11-4)); booleans, maps and sets have none, so
 their std methods need their import.
 
-It exists so that a value's methods come with its type, with exactly one module to look in. The
-door is one-way: dropping the lookup later would refuse `p.twice()` and `" a ".trim()` below. A
+It exists so that a value's methods come with its type, with exactly one module to look in. A
 free call keeps its import, as the refused example shows.
 
 ```vl
@@ -732,9 +721,7 @@ followed. A `const` that [statements.md §S3.1](statements.md#s3-1) lets be read
 crosses the cycle freely. Any other initialiser makes a value
 binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
 not being run again, and since nothing at the top level reads across the cycle, only the order of
-their output can be observed. Widening the rule later to full initialisation-order analysis breaks
-nothing. The rule sits between Go, which refuses every import cycle, and JavaScript, which allows
-any cycle and fails at run time on a read too early.
+their output can be observed.
 
 ```vl
 // file: a.vl
@@ -776,8 +763,7 @@ function takes the type inferred from its own module; an importer's use is check
 type at the use and never changes it. No export needs an annotation.
 
 It exists so that a module has a meaning on its own, which separate compilation and editor queries
-need. The door is one-way: reading an export through its importers again later would change what
-`half()` returns in the program the Status line names.
+need.
 
 ```vl
 // file: lib.vl

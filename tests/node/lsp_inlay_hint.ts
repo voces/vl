@@ -96,7 +96,7 @@ export const TAU: f64 = 6.28318
   );
 });
 
-// A function whose every call is a statement lowers as `void` (D2631), which is an optimisation
+// A function whose every call is a statement lowers as `void`, which is an optimisation
 // the editor must not show: hover and the return inlay keep the type the body infers, so a read
 // added later is not a type error the hint itself put there.
 test("wasm-inlay: a function called only as a statement shows its inferred return, not void", { skip: ignore }, async () => {

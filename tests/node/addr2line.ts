@@ -1,5 +1,5 @@
 // `vl build --source-map` + `vl addr2line` against a JS engine's trap: a trap's byte offset maps
-// to the LINE that trapped, through -O/-O3 (D3561, sunpa SP-010).
+// to the LINE that trapped, through -O/-O3 (sunpa SP-010).
 //
 // A `--names` frame reads `pick@2`, the line `pick` is DECLARED on. The build writes a source map
 // v3 beside the module (one generated line, each column a MODULE byte offset), threads it through
@@ -116,7 +116,7 @@ const expectLine = (got: string, want: string, what: string) => {
 
 // A trap inside a producer whose record the caller only reads: at -O/-O3 the call goes to
 // the multi-value step's twin, and the step moved the code the map names, so the map was
-// made again from the moved rows (D3625). The step leaves its output only when it rewrote the
+// made again from the moved rows. The step leaves its output only when it rewrote the
 // module, so the dump's presence is what says there was a twin to trap in.
 for (const flags of [["-O"], ["-O3"], ["-O3", "--names"]]) {
     test(`vl addr2line: a trap in a multi-value twin keeps its line [${

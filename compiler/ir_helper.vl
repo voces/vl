@@ -65,6 +65,8 @@ import {
   KEY_OP_SAME,
   eqArmKind,
   eqAtomStrPair,
+  eqDeclaredMeet,
+  eqMemberPlan,
   eqPairPlan,
   eqParamHeap,
   eqRecCands,
@@ -82,18 +84,18 @@ import {
   eqRepSlot,
   eqRepWrapIdx,
   eqShapeIn,
-  eqShapeSame,
   eqSideIsAtom,
   eqUnionArms,
   eqUnionPairClaimed,
   eqUnionSide,
   gEqRepKey,
   gEqRepL,
+  gEqRepMem,
   gEqRepR,
   gKeyHelpArg,
   gKeyHelpOp,
   helpEqAtomStrFn,
-  helpEqRepFnAt,
+  helpEqRepFnMode,
   helpKeyFn,
   mapProbeFnOf,
   mapResizeFnOf,
@@ -1242,7 +1244,7 @@ function ifValue(c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
 }
 
 // The probe's back edge: the advanced slot, unless it wrapped to `start`, loops; a probe that
-// saw every slot traps, with a reason when the module reserves `__trap_flush__` (D2290).
+// saw every slot traps, with a reason when the module reserves `__trap_flush__`.
 function probeBackEdge(slot: OVar, mask: OVar, start: OVar, loopLabel: i32) {
   exitIf(
     test("ne", tee(slot, op(I32(), "and", add(slot, i32(1)), mask)), start),
@@ -2400,9 +2402,9 @@ export type ViewList = {
 }
 
 // One view row: its view type, source wrapper and backing; a scalar row's element convert; a record
-// row's box tag and nullability; a list of lists' inner view maker `vrMk` (D16950), whose view,
-// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag` (D18191); or a
-// source union's members reboxed into that box, one leaf of `vrRebox` each (D18194).
+// row's box tag and nullability; a list of lists' inner view maker `vrMk`, whose view,
+// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag`; or a
+// source union's members reboxed into that box, one leaf of `vrRebox` each.
 export type ViewRow = {
   vrVt: i32,
   vrSrcWrap: i32,
@@ -2503,7 +2505,7 @@ function viewFillBack(
 function tagOf(t: i32): Opnd { return def(I32(), { rlVal: t }) }
 
 // Element `ix` of row `r`'s source list `s` of union boxes: a box under a leaf's tag `rbFrom`
-// reboxed under its `rbTo` over the view its list makes, any other box as it stands (D18194).
+// reboxed under its `rbTo` over the view its list makes, any other box as it stands.
 function reboxedElem(
   l: ViewList,
   r: ViewRow,
@@ -2562,7 +2564,7 @@ function reboxFrom(
   return ifValue(isFrom, o, a, close())
 }
 
-// Row `r`'s inner list `ix` read as its view and boxed under the union arm tag `vrTag` (D18191).
+// Row `r`'s inner list `ix` read as its view and boxed under the union arm tag `vrTag`.
 function armBoxedView(
   l: ViewList,
   r: ViewRow,
@@ -2623,7 +2625,7 @@ function sourceElem(
   if r.vrMk >= 0 {
     if r.vrBox >= 0 && !r.vrNul { return armBoxedView(l, r, s, ix, guard) }
     if r.vrBox >= 0 {
-      // A `null` element is the union's `null` box (D18193).
+      // A `null` element is the union's `null` box.
       const isNulB = raw(
         BOOL(),
         "ref.is_null",
@@ -2883,26 +2885,40 @@ function eqParamRep(r: i32): i32 {
 // Both null is equal and one null is not; then the lengths, then each element pair
 // (`eqRepElemSame`). No reference shortcut: a NaN element is not equal to itself ([E3.2]).
 export function irEqRepFnCode(out: u8[], row: i32): i32 {
-  const saved = eqKeyMode
-  eqKeyMode = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
+  const saved = eqModes
+  const key = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
+  const mem = row >= 0 && row < gEqRepMem.length && gEqRepMem[row]
+  eqModes = (if key { EQ_MODE_KEY } else { 0 })
+    | (if mem { EQ_MODE_MEM } else { 0 })
   const r = eqRepFnBody(out, row)
-  eqKeyMode = saved
+  eqModes = saved
   return r
 }
 
-// Whether the `$eq` being written is a key-mode row (`gEqRepKey`): its float leaves compare as
-// SameValueZero.
-let eqKeyMode = false
+// The modes of the `$eq` being written: key mode (`gEqRepKey`), whose float leaves compare as
+// SameValueZero, and member mode (`gEqRepMem`), whose values are held below a union member.
+let eqModes = 0
+const EQ_MODE_KEY = 1
+const EQ_MODE_MEM = 2
 
-// The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current mode.
+function eqKeyMode(): boolean { return (eqModes & EQ_MODE_KEY) != 0 }
+
+function eqMemMode(): boolean { return (eqModes & EQ_MODE_MEM) != 0 }
+
+// The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current modes.
 function eqChildFn(l: i32, r: i32): i32 {
-  return helpEqRepFnAt(l, r, eqKeyMode)
+  return helpEqRepFnMode(l, r, eqKeyMode(), eqMemMode())
+}
+
+// `eqPairPlan` of `a` and `b` where the `$eq` being written compares them.
+function eqModePlan(a: i32, b: i32): i32 {
+  return if eqMemMode() { eqMemberPlan(a, b) } else { eqPairPlan(a, b) }
 }
 
 // Whether numbers `va` and `vb` read at kind `w` differ: by `!=`, or not SameValueZero for a float
 // in key mode.
 function eqNumDiffer(va: Opnd, vb: Opnd, w: i32): Opnd {
-  if eqKeyMode && (w == 4 || w == 5) {
+  if eqKeyMode() && (w == 4 || w == 5) {
     return eqz(raw(I32(), "call", -1, [va, vb], helpKeyFn(KEY_OP_FEQ, w)))
   }
   return test("ne", va, vb)
@@ -2978,10 +2994,12 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
   open()
   if sa == 1 { set(ta, field(a, uBoxIdx, 0, I32())) }
   if sb == 1 { set(tb, field(b, uBoxIdx, 0, I32())) }
+  const savedModes = eqModes
+  eqModes = eqModes | EQ_MODE_MEM
   for x in eqUnionArms(l) {
     for y in eqUnionArms(r) {
       const kx = eqArmKind(x)
-      if eqPairPlan(x, y) == 1 {
+      if eqMemberPlan(x, y) == 1 {
         const c = eqArmBoth(
           eqArmHolds(sa, a, ta, l, x),
           eqArmHolds(sb, b, tb, r, y),
@@ -2998,6 +3016,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
       }
     }
   }
+  eqModes = savedModes
   set(o, i32(0))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
   ret(o)
@@ -3088,7 +3107,7 @@ function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32, sa: i32, sb: i32): Opnd {
     const fi = if k == 7 { eqChildFn(eqRepList(x), eqRepList(y)) } else { eqChildFn(eqRepRec(x), eqRepRec(y)) }
     return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
-  if eqKeyMode && (k == 4 || k == 5) { return eqz(eqNumDiffer(va, vb, k)) }
+  if eqKeyMode() && (k == 4 || k == 5) { return eqz(eqNumDiffer(va, vb, k)) }
   return test("eq", va, vb)
 }
 
@@ -3156,7 +3175,7 @@ export function irAtomReadersRewrite(held: ByteChunk[]): i32 {
     const l = gEqRepL[row]
     const r = gEqRepR[row]
     if eqAtomStrPair(l, r) || eqAtomStrPair(r, l) {
-      const e = helpEqRepFnAt(l, r, gEqRepKey[row]) - gImports
+      const e = helpEqRepFnMode(l, r, gEqRepKey[row], gEqRepMem[row]) - gImports
       const rows = emitFnSpanStart.length
       const calls = dfeCallee.length
       const entry: u8[] = []
@@ -3237,7 +3256,7 @@ function eqPairSame(
   sa: OVar,
   sb: OVar,
 ) {
-  if eqPairPlan(ea, eb) == 0 {
+  if eqModePlan(ea, eb) == 0 {
     yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
     return 0
   }
@@ -3282,7 +3301,7 @@ function eqPairSame(
 
 // `$eq` over record reps `l` and `r` (`eqRepRecClaimed`, [T4.3]): 1 when the two hold one record
 // value: both null, else one concrete shape (`eqShapeSame`) whose fields are each equal. A side
-// read at a heap with sub heaps may be any of its concrete records (`eqRecCands`, D18209): its
+// read at a heap with sub heaps may be any of its concrete records (`eqRecCands`): its
 // shape is found by heap, and a shape other than the two declared ones compares by its own `$eq`.
 function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   const ra = eqRepRec(l)
@@ -3304,7 +3323,7 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   const ka = eqRecCands(ra)
   const kb = eqRecCands(rb)
-  const declared = eqShapeSame(ka[0], kb[0])
+  const declared = eqDeclaredMeet(ka, kb, !eqMemMode())
   if ka.length > 1 || kb.length > 1 {
     // Each side's shape, numbered by its index in `ka`, or `ka.length` for one `ka` lacks.
     const ca = local(I32(), 4)
@@ -3711,8 +3730,8 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   const sa = local(sn, 2)
   const sb = local(sn, 3)
   const o = local(I32(), -1)
-  const saved = eqKeyMode
-  eqKeyMode = true
+  const saved = eqModes
+  eqModes = eqModes | EQ_MODE_KEY
   open()
   eqPairSame(
     e,
@@ -3724,7 +3743,7 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   )
   set(o, i32(1))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
-  eqKeyMode = saved
+  eqModes = saved
   ret(o)
   return finish("__key_same__", out)
 }

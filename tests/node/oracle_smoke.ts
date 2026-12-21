@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertEq } from "./support/vl.ts";
-import { distilledExpectations, interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
+import { interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
 import { grid } from "../../scripts/oracle/join-grid.ts";
 import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
 
@@ -105,7 +105,7 @@ test("oracle: pinned regressions", () => {
     // D3053 ruling (A): `as% i64` reads a radix literal, and a negation chain over one, at its value
     ["print(0xFFFFFFFF as% i64)", "4294967295"],
     ["print((-(-(-0xFFFFFFFF))) as% i64)", "-4294967295"],
-    // D16494: a radix tree under `as% i64` is its exact value, as under `as i64`
+    // A radix tree under `as% i64` is its exact value, as under `as i64`
     ["print((0xFFFFFFFF * 2) as% i64)", "8589934590"],
     ["print((0xFFFFFFFF + 1) as% i64)", "4294967296"],
     ["print((0xFFFFFFFF / 1) as% i64)", "4294967295"],
@@ -124,7 +124,7 @@ test("oracle: pinned regressions", () => {
     ["print(0xFFFFFFFF / 2)", "0"], // no use: the 32-bit pattern
     // 4.3: a radix tree that is no constant, beside a typed i64 arm, runs at that arm's width
     ["let k: i32 = -5\nconst v2: i64 = 4294967296\nprint(if k > 0 { v2 } else { 0xFFFFFFFF << k })", "-576460752303423488"],
-    // D3043: a radix tree holding a decimal outside i32 is i64 beside an i32 arm
+    // A radix tree holding a decimal outside i32 is i64 beside an i32 arm
     ["function f(p: i32): i64 { return if p == 0 { p - 9 } else { 0xFFFFFFFF - 9223372036854775807 } }\nprint(f(3))", "-9223372032559808512"],
     // 4.3: a float join beside an `f32` argument of `min` adopts f32
     ["function g(p: f32): f32 { return p }\nlet c: f64 = 1e-7\nconst m: f32 = min(g(2.5), 0.1 % (if 0.0 < c { 3.0 } else { 0.5 }))\nprint(m)", "0.1"],
@@ -146,7 +146,7 @@ test("oracle: pinned regressions", () => {
     ["const f: f32 = 0.1\nconst c: boolean = false\nprint(if c { f } else { 16777217.0 % 1.5 })", "1"],
     // Q8: a constant count of 32 to 63 makes the radix left i64, beside an i32 peer too
     ["const v8: i32 = 5\nprint((-v8) * (0xFFFFFFFF >>> 51))", "0"],
-    // D3043: a constant that does not fit its `i32` peer is i64, and the peer widens
+    // A constant that does not fit its `i32` peer is i64, and the peer widens
     ["const a: i32 = 1\nprint(a + 0x1FFFFFFFF)", "8589934592"],
     ["const a: i32 = 1\nprint(a - (0x1FFFFFFFF & 0xF))", "-14"],
     // a store delivers to the element type a declared container was built at
@@ -157,7 +157,7 @@ test("oracle: pinned regressions", () => {
     ["let c = true\nprint((if c { 0xFFFFFFFF } else { 0xFFFFFFFF }) >>> 57)", "0"],
     ["let v1: i32 = 3\nprint((0xFFFFFFFF << v1) >> 56)", "0"],
     ["let v4: i32 = 1\nprint((0x7fffffff << v4) as i64)", "4294967294"],
-    // D16492: a pattern beside an i64 constant tree is zero-extended, through `~` and min/max
+    // A pattern beside an i64 constant tree is zero-extended, through `~` and min/max
     ["print(((0xFFFFFFFF & 0) | (~4294967296)) <= -2)", "true"],
     ["print(max(0 * (0xFFFFFFFF - 3000000000), 100 - 0xFFFFFFFF))", "0"],
     ["let v: i32 = 65535\nprint(3000000000 - (0xFFFFFFFF >>> v))", "3000000000"],
@@ -174,7 +174,7 @@ test("oracle: pinned regressions", () => {
     // Q9: a float constant beside an f32 folds at f32, in a comparison and as a join's arm
     ["const f: f32 = 0.1\nprint((16777217.0 - 1.5) < max(f, 16777217.0))", "true"],
     ["const a: f32 = 1.0\nlet c = true\nprint(a / (if c { (0.1 * 0.1) } else { 0.5 }))", "99.99999"],
-    // 4.1 / D1890: `as f32` rounds an integer constant once
+    // 4.1 / `as f32` rounds an integer constant once
     ["print(9000000003 as f32)", "9000001000"],
     // E8.3: a constant cast to `u8` is checked against 0..255; a radix one at its 32-bit pattern
     ["let v = 300\nprint(v as? u8)", "null"],
@@ -184,7 +184,7 @@ test("oracle: pinned regressions", () => {
     // a mutating built-in has the checker's type: `push` is the new length, `delete` a boolean
     ["const q: i32[] = []\nconst n = q.push(5)\nprint(n)\nprint(q.push(6, 7))", "1\n3"],
     ["const s = Set<i32>()\ns.add(1)\nprint(s.delete(1))\nconst p = [4]\nprint(p.pop())", "true\n4"],
-    // D18043: a write that never runs pins an unwritten container, as the checker reads the text
+    // A write that never runs pins an unwritten container, as the checker reads the text
     ["function f(v) {\n  if v is f64[] {\n    const k = () => { v.push(1.5) }\n  }\n  return v.length\n}\nconst o = []\nprint(f(o))\no.push(3)\nprint(o[0] / 2)", "0\n1.5"],
     ["const o = []\nlet c = false\nwhile c { o.push(1.5) }\no.push(3)\nprint(o[0] / 2)", "1.5"],
     ["const m = Map()\nconst k = () => { m.set(\"a\", 1.5) }\nm.set(\"b\", 3)\nprint((m.get(\"b\") ?? 0) / 2)", "1.5"],
@@ -221,15 +221,15 @@ test("oracle: the D16410 and T2.5 store ruling grid", () => {
   }
 });
 
-// A distilled cell the corpus already grades `runs but wrong value` is COMPILED-BAD in a sweep
-// recording, never a new disagreement: the oracle prints the manifest's expectation.
+// A case whose compiled stdout differs from its `@log` lines is COMPILED-BAD in a sweep recording,
+// never a new disagreement, when the oracle prints those lines.
 test("oracle: a known wrong-value cell in a recording is not a disagreement", async () => {
-  const cell = "scripts/silent-sweep/distilled/named/dord022.vl";
+  const cell = "tests/cases/distilled/dord022.vl";
   const dir = mkdtempSync(join(tmpdir(), "vl-"));
   try {
     const rec = `${dir}/rec.jsonl`;
     writeFileSync(rec, JSON.stringify({ cell, outcome: "runs", stdout: "0000000000000000" }) + "\n");
-    const rows = await judgeRecording(rec, "", 0, Date.now(), distilledExpectations());
+    const rows = await judgeRecording(rec, "", 0, Date.now());
     const got = rows?.map((r) => r.verdict).join(",");
     if (got !== "COMPILED-BAD") throw new Error(`want COMPILED-BAD, got ${got}`);
   } finally {

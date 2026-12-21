@@ -13,7 +13,7 @@
 // filed open row's, by known/'s `typed` rules. NAMED_SEED names a compiler trap's site. Needs a
 // fresh seed.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import process from "node:process";
@@ -241,15 +241,14 @@ export function familyOf(w: { failure: Failure; src: string }, rules: FamilyRule
   const key = `${w.failure.cls}${w.failure.msg ? " " + w.failure.msg : ""}`;
   return rules.find((r) => r.cls.test(w.failure.cls) && r.key.test(key) && (!r.src || r.src.test(w.src)))?.row ?? null;
 }
-// Whether a row is closed, by its status line; a fresh failure in a closed row's family is a regression.
+// Whether a row is closed: its known case (tests/cases/known/) files `runs`; a fresh failure in a
+// closed row's family is a regression.
 function rowClosed(row: string): boolean {
-  for (const dir of ["inventory", "inventory-2"]) {
-    try {
-      const t = readFileSync(new URL(`../../docs/internals/${dir}/${row}.md`, import.meta.url), "utf8");
-      return /^\*\*closed/m.test(t);
-    } catch { /* the other inventory */ }
-  }
-  return false;
+  const dir = new URL("../../tests/cases/known/", import.meta.url);
+  const name = readdirSync(dir).find((n) => n.startsWith(`${row}-`));
+  if (!name) return false;
+  const file = new URL(name.endsWith(".vl") ? name : `${name}/entry.vl`, dir);
+  return new RegExp(`^// @known ${row} runs$`, "m").test(readFileSync(file, "utf8"));
 }
 
 // A verdict the gate never baselines: a wrong value, a trap (the program's or the compiler's), an

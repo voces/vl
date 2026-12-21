@@ -1,20 +1,16 @@
-// The distilled corpus's files: the per-cell cellmap directories (`baseline.d/`, `expected.d/`,
-// one `<cell>.json` each), the index that gives every cell on disk a row, and the text,
+// Cellmap files (one JSON object per line, sorted by cell with `cell` first) and the text,
 // process and JSON helpers the corpus tools read and write them with.
 // Kind: lib
 //
-//     import { audit, complaint, dumpCells, loadCells } from "../../lib/corpus"
+//     import { dumpCells, loadCells } from "../../lib/corpus"
 //
 // Paths resolve against the working directory, so a caller runs from the checkout root.
-// A cellmap is a directory (a path ending `.d`, one `<cell>.json` per cell, so two PRs that touch
-// different cells touch different files) or one object per line in a file, sorted by cell with
-// `cell` first.
 
-import { IoError, ensureDir, listDir, readFile, writeTextFile } from "std:fs"
+import { IoError, listDir, readFile, writeTextFile } from "std:fs"
 import { runProgram } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
 import { toString } from "std:fmt"
-import { endsWith, join, split, startsWith } from "std:str"
+import { join, split, startsWith } from "std:str"
 import { Json, JsonError, parseJson } from "std:json"
 import {
   JsonMap,
@@ -30,13 +26,6 @@ import {
   univNl,
 } from "./common"
 
-const HERE = "scripts/silent-sweep/distilled"
-const INDEX_VL = "vl run scripts/silent-sweep/distilled/index.vl --"
-const REDISTIL_VL = "vl run scripts/silent-sweep/distilled/redistil.vl"
-
-// One `expected.d` row: the census block and how many census cells it stands for.
-export type Idx = { block: string, represents: i32 }
-
 // ── text helpers: the parts of Python's `str` this file reads with ──────────────────
 
 export function anyIn(s: string, needles: string[]): boolean {
@@ -47,7 +36,7 @@ export function anyIn(s: string, needles: string[]): boolean {
 }
 
 // `xs` in byte order, which for UTF-8 is Python's code-point order. A hand merge sort
-// rather than `std:array`'s `sort`, whose comparator lambda makes the compiler trap (D4290).
+// rather than `std:array`'s `sort`, whose comparator lambda makes the compiler trap.
 export function sortStrings(xs: string[]): string[] {
   if xs.length <= 1 { return xs }
   const mid = xs.length / 2
@@ -140,24 +129,6 @@ export function writeText(path: string, text: string) {
   if w != null { die("corpus: cannot write \{path} (\{w.msg})", 1) }
 }
 
-// The `*.vl` basenames of `dir`, without the extension, as `glob` lists them.
-export function cellsIn(dir: string): string[] {
-  const out: string[] = []
-  if !isDir(dir) { return out }
-  const names = listDir(dir)
-  if names is IoError { return out }
-  for n in names {
-    if (
-      n.length > 3
-      && !startsWith(n, ".")
-      && n.slice(n.length - 3, n.length) == ".vl"
-    ) {
-      out.push(n.slice(0, n.length - 3))
-    }
-  }
-  return out
-}
-
 export function parseOrDie(text: string, what: string): Json {
   const j = parseJson(text)
   if j is JsonError { die("corpus: \{what} is not JSON: \{j.msg}", 1) }
@@ -204,9 +175,6 @@ export function dumpJson(v: Json): string {
   return "[" + join(items, ", ") + "]"
 }
 
-// Whether `path` names a per-cell directory rather than a one-line-per-cell file.
-function isCellDir(path: string): boolean { return endsWith(path, ".d") }
-
 // One cell's row as a JSON object on one line: `cell` first, the other keys sorted.
 function cellLine(c: string, rec: JsonMap): string {
   const keys: string[] = []
@@ -220,128 +188,30 @@ function cellLine(c: string, rec: JsonMap): string {
   return "{" + join(parts, ", ") + "}\n"
 }
 
-// The `<cell>.json` names of cellmap directory `dir`, in cell order.
-export function cellFileNames(dir: string): string[] {
-  const names = listDir(dir)
-  if names is IoError { die("corpus: cannot list \{dir} (\{names.msg})", 1) }
-  const out: string[] = []
-  for n in names {
-    if n.length > 5 && !startsWith(n, ".") && endsWith(n, ".json") {
-      out.push(n.slice(0, n.length - 5))
-    }
-  }
-  const sorted: string[] = []
-  for c in sortStrings(out) { sorted.push(c + ".json") }
-  return sorted
-}
-
-// A cellmap read back: every object keyed by its `cell`, from each line of a file or each
-// `<cell>.json` of a directory.
+// A cellmap read back: every object keyed by its `cell`.
 export function loadCells(path: string): Map<string, JsonMap> {
   const out: Map<string, JsonMap> = Map()
-  const dir = isCellDir(path)
-  const srcs: string[] = []
-  if dir {
-    for n in cellFileNames(path) { srcs.push(path + "/" + n) }
-  } else {
-    srcs.push(path)
-  }
-  for src in srcs {
-    for line in readText(src).split("\n") {
-      if stripWs(line) == "" { continue }
-      const rec = parseOrDie(line, src)
-      if rec is JsonMap {
-        out[strField(rec, "cell")] = rec
-      } else {
-        die("corpus: a line of \{src} is not an object", 1)
-      }
+  for line in readText(path).split("\n") {
+    if stripWs(line) == "" { continue }
+    const rec = parseOrDie(line, path)
+    if rec is JsonMap {
+      out[strField(rec, "cell")] = rec
+    } else {
+      die("corpus: a line of \{path} is not an object", 1)
     }
   }
   return out
 }
 
-function removeFiles(files: string[]) {
-  const args = ["-f"]
-  for f in files { args.push(f) }
-  spawn("rm", args)
-}
-
-// A cellmap written: a file sorted by cell, or a directory with one `<cell>.json` per cell,
-// rewritten only where its text changed and with a stale file removed.
+// A cellmap written, sorted by cell.
 export function dumpCells(path: string, cells: Map<string, JsonMap>) {
-  if !isCellDir(path) {
-    const lines: string[] = []
-    for c in sortStrings(cells.keys()) {
-      const rec = cells[c]
-      if rec == null { continue }
-      lines.push(cellLine(c, rec))
-    }
-    writeText(path, join(lines, ""))
-    return
-  }
-  const mk = ensureDir(path)
-  if mk != null { die("corpus: cannot create \{path} (\{mk.msg})", 1) }
-  const want: Map<string, boolean> = Map()
-  for c in cells.keys() {
+  const lines: string[] = []
+  for c in sortStrings(cells.keys()) {
     const rec = cells[c]
     if rec == null { continue }
-    const f = path + "/" + c + ".json"
-    want[c + ".json"] = true
-    const line = cellLine(c, rec)
-    if exists(f) && readText(f) == line { continue }
-    writeText(f, line)
+    lines.push(cellLine(c, rec))
   }
-  let stale: string[] = []
-  for n in cellFileNames(path) {
-    if !want.has(n) { stale.push(path + "/" + n) }
-    if stale.length >= 500 {
-      removeFiles(stale)
-      stale = []
-    }
-  }
-  if stale.length > 0 { removeFiles(stale) }
-}
-
-export function idxOf(rec: JsonMap): Idx {
-  return {
-    block: strField(rec, "block"),
-    represents: numField(rec, "represents") as! i32,
-  }
-}
-
-// ── the corpus index: `expected.d`, one row per cell on disk ─────────────────────
-
-const DERIVED = ["A", "B", "C", "D", "E"]
-
-export function isDerived(block: string): boolean {
-  for d in DERIVED {
-    if d == block { return true }
-  }
-  return false
-}
-
-// The ways the index and the corpus can disagree, each sorted.
-export type Gaps = {
-  missing: string[],
-  orphan: string[],
-  unsourced: string[],
-  unexpected: string[],
-  unbacked: string[],
-}
-
-// The curated sets with provenance: one `named/sources.d/<set>.txt` each.
-function sourceNames(): Map<string, boolean> {
-  const out: Map<string, boolean> = Map()
-  const dir = HERE + "/named/sources.d"
-  if !isDir(dir) { return out }
-  const names = listDir(dir)
-  if names is IoError { return out }
-  for n in names {
-    if n.length > 4 && !startsWith(n, ".") && endsWith(n, ".txt") {
-      out[n.slice(0, n.length - 4)] = true
-    }
-  }
-  return out
+  writeText(path, join(lines, ""))
 }
 
 // Each cell's expected stdout in cell directory `dir`: the `expect` map of its `manifest.json`,
@@ -384,193 +254,6 @@ export function cellExpect(dir: string): Map<string, string> {
   return out
 }
 
-// Where directory `part`'s cells and its expectations (`cellExpect`) disagree: `noExpect` holds the
-// cells the grader never runs, and `noCell` the expectations it would grade with no program behind them.
-function manifestGaps(part: string): { noExpect: string[], noCell: string[] } {
-  const noExpect: string[] = []
-  const noCell: string[] = []
-  const cells = cellsIn(HERE + "/" + part)
-  const known: Map<string, boolean> = Map()
-  for k in cellExpect(HERE + "/" + part).keys() { known[k] = true }
-  const onDisk: Map<string, boolean> = Map()
-  for c in cells {
-    onDisk[c] = true
-    if !known.has(c) { noExpect.push(c) }
-  }
-  for k in known.keys() {
-    if !onDisk.has(k) { noCell.push(k) }
-  }
-  return { noExpect: noExpect, noCell: noCell }
-}
-
-export function diskCells(): Map<string, boolean> {
-  const out: Map<string, boolean> = Map()
-  for c in cellsIn(HERE + "/cells") { out[c] = true }
-  for c in cellsIn(HERE + "/named") { out[c] = true }
-  return out
-}
-
-export function audit(): Gaps {
-  const idx = loadCells(HERE + "/expected.jsonl")
-  const disk = diskCells()
-  const sources = sourceNames()
-  const cg = manifestGaps("cells")
-  const ng = manifestGaps("named")
-  const missing: string[] = []
-  for c in disk.keys() {
-    if !idx.has(c) { missing.push(c) }
-  }
-  const orphan: string[] = []
-  const blocks: Map<string, boolean> = Map()
-  for c, rec in idx {
-    if !disk.has(c) { orphan.push(c) }
-    const b = strField(rec, "block")
-    if !isDerived(b) && !sources.has(b) { blocks[b] = true }
-  }
-  return {
-    missing: sortStrings(missing),
-    orphan: sortStrings(orphan),
-    unsourced: sortStrings(blocks.keys()),
-    unexpected: sortStrings([...cg.noExpect, ...ng.noExpect]),
-    unbacked: sortStrings([...cg.noCell, ...ng.noCell]),
-  }
-}
-
-export function firstEight(xs: string[]): string {
-  const shown: string[] = []
-  for x in xs {
-    if shown.length < 8 { shown.push(x) }
-  }
-  let s = join(shown, ", ")
-  if xs.length > 8 { s = s + ", … and " + toString(xs.length - 8) + " more" }
-  return s
-}
-
-// The loud sentence for a failing audit, naming the cells and the fix, or "".
-export function complaint(a: Gaps): string {
-  if (
-    a.missing.length == 0
-    && a.orphan.length == 0
-    && a.unsourced.length == 0
-    && a.unexpected.length == 0
-    && a.unbacked.length == 0
-  ) {
-    return ""
-  }
-  const out = [
-    "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.jsonl does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.",
-  ]
-  if a.missing.length > 0 {
-    out.push(
-      "  \{toString(a.missing.length)} cell(s) on disk with NO row: "
-        + firstEight(a.missing),
-    )
-    out.push(
-      "    fix: \{INDEX_VL} --set <named-set> --missing   (a curated set),",
-    )
-    out.push(
-      "         or \{REDISTIL_VL}                        (a derived cell),",
-    )
-    out.push(
-      "         or regress.vl -- <seed.wasm> --write-baseline --set <named-set> in one move.",
-    )
-  }
-  if a.orphan.length > 0 {
-    out.push(
-      "  \{toString(a.orphan.length)} row(s) with NO cell: "
-        + firstEight(a.orphan),
-    )
-    out.push("    fix: \{INDEX_VL} --prune, or restore the missing `.vl`.")
-  }
-  if a.unsourced.length > 0 {
-    out.push(
-      "  \{toString(a.unsourced.length)} curated block(s) with no `named/sources.d/<set>.txt` entry: "
-        + join(a.unsourced, ", "),
-    )
-    out.push(
-      "    fix: add the set's provenance — what named it and what it cost.",
-    )
-  }
-  if a.unexpected.length > 0 {
-    out.push(
-      "  \{toString(a.unexpected.length)} cell(s) with no expectation, which the grader never runs: "
-        + firstEight(a.unexpected),
-    )
-    out.push(
-      "    fix: write each cell's correct stdout to `named/expect.jsonl`, or under `expect` in `cells/manifest.json`.",
-    )
-  }
-  if a.unbacked.length > 0 {
-    out.push(
-      "  \{toString(a.unbacked.length)} expectation(s) with NO cell: "
-        + firstEight(a.unbacked),
-    )
-    out.push(
-      "    fix: delete the `named/expect.jsonl` row or the `expect` entry, or restore the missing `.vl`.",
-    )
-  }
-  return join(out, "\n")
-}
-
-// Drop the rows whose `.vl` is gone; returns their cells, sorted.
-export function prune(): string[] {
-  const path = HERE + "/expected.jsonl"
-  const idx = loadCells(path)
-  const disk = diskCells()
-  const kept: Map<string, JsonMap> = Map()
-  const gone: string[] = []
-  for c, rec in idx {
-    if disk.has(c) { kept[c] = rec } else { gone.push(c) }
-  }
-  if gone.length > 0 { dumpCells(path, kept) }
-  return sortStrings(gone)
-}
-
-// A curated row for each named cell, at `block`; answers how many. Exits 1 on a set with
-// no `named/sources.d/<set>.txt` entry, a derived cell, or a cell that is not on disk.
-export function writeSet(block: string, names: string[]): i32 {
-  if !sourceNames().has(block) {
-    die(
-      "index: `\{block}` has no `named/sources.d/<set>.txt` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.",
-      1,
-    )
-  }
-  const derived: Map<string, boolean> = Map()
-  for c in cellsIn(HERE + "/cells") { derived[c] = true }
-  const bad: string[] = []
-  for n in names {
-    if derived.has(n) { bad.push(n) }
-  }
-  if bad.length > 0 {
-    die(
-      "index: \{join(sortStrings(bad), ", ")} live in cells/, the DERIVED half. Their rows come from redistil.vl, never from a named set.",
-      1,
-    )
-  }
-  const onDisk: Map<string, boolean> = Map()
-  for c in cellsIn(HERE + "/named") { onDisk[c] = true }
-  const gone: string[] = []
-  for n in names {
-    if !onDisk.has(n) { gone.push(n) }
-  }
-  if gone.length > 0 {
-    const g = sortStrings(gone)
-    die(
-      "index: no `named/\{g[0]}.vl` (and \{toString(g.length - 1)} more). A row for a cell that is not there is the orphan half of the same defect.",
-      1,
-    )
-  }
-  const path = HERE + "/expected.jsonl"
-  const idx = loadCells(path)
-  for n in names {
-    const rec: JsonMap = Map()
-    rec["block"] = block
-    rec["represents"] = 1.0
-    idx[n] = rec
-  }
-  dumpCells(path, idx)
-  return names.length
-}
 // ── the parent: stage chunks, fan them out, read the answers back ────────────────────
 
 export function makeTempDir(): string {

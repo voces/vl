@@ -4,9 +4,9 @@
 //   std/embedded.ts                      the LSP checkers (via `withStd`) and
 //                                        the playground
 //   scripts/vl-host/src/std_embedded.rs  the `vl` binary's own std, so a pinned
-//                                        toolchain is ONE file (D1573)
+//                                        toolchain is ONE file
 //   compiler/std_receivers.vl            std's receiver-style exports, which the
-//                                        missing-import hint names (D3122)
+//                                        missing-import hint names
 //
 // One generator writes all three, so staleness is one failure and the editor and the CLI
 // cannot end up disagreeing about std. It runs on the native `vl` and the seed, and skips

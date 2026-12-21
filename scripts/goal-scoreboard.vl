@@ -1,4 +1,4 @@
-// Measure the standing goal from the distilled corpus baseline, without compiling anything:
+// Measure the standing goal from the distilled cases' directives, without compiling anything:
 // `runs`, then clause 1 (check-clean but no correct run) and clause 2 (an emit reject after a
 // clean check, or a check reject whose own sentence concedes the program is type-valid).
 // Then the capability refusal sites by WORDING (a floor) and by WITNESS (`live-sites.json`).
@@ -6,8 +6,9 @@
 //
 //     vl run scripts/goal-scoreboard.vl -- [--baseline F] [--sites] [--top N] [--json OUT]
 //
-// Run it from the checkout root: paths resolve against the working directory. Run
-// `regress.vl <seed>` first if the numbers must describe a seed other than the baseline's.
+// Run it from the checkout root: paths resolve against the working directory. The baseline is a
+// directory of tests/cases programs, each graded by its directives, or a file of
+// `{"cell", "class", "msg"}` lines.
 
 import { floor } from "std:math"
 import { IoError, listDir, readFile, writeTextFile } from "std:fs"
@@ -27,10 +28,10 @@ import {
   stripWs,
   univNl,
 } from "./lib/common"
-import { cellFileNames, pyRepr } from "./lib/corpus"
+import { pyRepr } from "./lib/corpus"
 import { spawn } from "./lib/probe-grade"
 
-const DEFAULT_BASELINE = "scripts/silent-sweep/distilled/baseline.jsonl"
+const DEFAULT_BASELINE = "tests/cases/distilled"
 const LIVE_SITES = "scripts/capability-probes/live-sites.json"
 
 // The phrases a refusal uses to admit the refused program is type-valid, lower-cased. Bare
@@ -87,7 +88,7 @@ function fixed2(x: f64): string {
 }
 
 // `xs` in byte order, which for UTF-8 is Python's code-point order. A hand merge sort
-// rather than `std:array`'s `sort`, whose comparator lambda makes the compiler trap (D4290).
+// rather than `std:array`'s `sort`, whose comparator lambda makes the compiler trap.
 function sortStrings(xs: string[]): string[] {
   if xs.length <= 1 { return xs }
   const mid = xs.length / 2
@@ -133,18 +134,32 @@ function relPath(path: string): string {
 type Cell = { cls: string, msg: string }
 
 // The baseline's cells in file order, one JSON object per line; a repeated cell keeps
-// its first position and its last value, as a Python dict does.
+// its first position and its last value, as a Python dict does. A directory's cells are its
+// cases, by name: `@error` is a check reject, `@emit-error` an emit reject, else `runs`.
 type Cells = { order: string[], byId: Map<string, Cell> }
 
 function loadCells(path: string): Cells {
   const out: Cells = { order: [], byId: Map() }
-  const srcs: string[] = []
-  if endsWith(path, ".d") {
-    for n in cellFileNames(path) { srcs.push(path + "/" + n) }
-  } else {
-    srcs.push(path)
+  const names = listDir(path)
+  if names is IoError {
+    addCells(out, path)
+    return out
   }
-  for src in srcs { addCells(out, src) }
+  for n in sortStrings(names) {
+    if !endsWith(n, ".vl") { continue }
+    let cell: Cell = { cls: "runs", msg: "" }
+    for l in readText(path + "/" + n).split("\n") {
+      if cell.cls != "runs" { break }
+      if startsWith(l, "// @error ") {
+        cell = { cls: "loud check reject", msg: l.slice(10, l.length) }
+      } else if startsWith(l, "// @emit-error ") {
+        cell = { cls: "loud emit reject", msg: l.slice(15, l.length) }
+      }
+    }
+    const id = n.slice(0, n.length - 3)
+    out.order.push(id)
+    out.byId[id] = cell
+  }
   return out
 }
 

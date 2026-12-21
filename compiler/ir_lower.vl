@@ -196,7 +196,6 @@ import {
   sinkBoxNew,
   strBackSlot,
   strI32Slot,
-  structEqApartNulOpen,
   truncSatTail,
   uBoxNewIsLast,
   uBoxSinkToPair,
@@ -450,7 +449,6 @@ import {
   emitOptLeafTail,
   emitRecordFitPlaced,
   emitStrLitAt,
-  emitStructEqApart,
   emitUnionUnboxTail,
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
@@ -541,10 +539,7 @@ import {
   unionEqStagedPlanOf,
   unionEqStashPlanOf,
   unionLitPayloadTail,
-  unionNumCrossKindsOf,
-  unionNumCrossTail,
   unionUnionBoxesTail,
-  unionVariantEqTail,
   variantCopyEmit,
   variantCopyReReads,
   variantRowChainTail,
@@ -562,8 +557,6 @@ export {
   idxStoreTail,
   listCatOperandTail,
   listEqOperandTail,
-  listEqTail,
-  listEqXTail,
   listFitGrowLenClose,
   listOpRecvHeld,
   mapFilterPlanOf,
@@ -584,6 +577,7 @@ export {
   svSyncRecv,
 } from "./wasmEmit"
 import { irInlFnOf } from "./ir_inline"
+import { eqRepRecClaimed, eqRepUnionClaimed, helpEqRepFn } from "./ir_eq"
 import { instInlFrameSet } from "./inst_src"
 import {
   strViewCacheSlot,
@@ -615,7 +609,6 @@ import {
   fnMvValStashLocal,
   intMinMaxStashSlot,
   irOnceRefSlot,
-  irOnceRefSlotAt,
   irOnceSlot,
   irOnceSlotAt,
   lcatScr,
@@ -625,7 +618,6 @@ import {
   optRecvScr,
   sharedFieldRecvSlot,
   strScr,
-  unionAsBoxSlot,
 } from "./emit_union_casts"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
@@ -669,7 +661,6 @@ import {
   isRecvStashHolds,
   isRecvStashSlot,
   nulNicheBoxSlot,
-  numCrossEqSlot,
   objOrderStashSlot,
   spreadDstBackSlot,
   spreadDstIdSlot,
@@ -966,12 +957,9 @@ import {
   sharedReadStashes,
   strLexSameValue,
   strSiteArmMint,
-  structEqApartRowOf,
-  structEqApartTakes,
   structFieldAt,
   structFieldPlain,
   tagIsArmOf,
-  unionEqVariantRowOf,
   unionLitIsPlanOf,
   variantFieldPlain,
   variantMembershipSteps,
@@ -2127,7 +2115,7 @@ function tempGlobalValtype(v: i32, r: Rhs): u8[] {
     return dv
   }
   const ck = globalCellKind(st)
-  // A nullable record cell holds its row, which the rep's layout twin need not name (D18077).
+  // A nullable record cell holds its row, which the rep's layout twin need not name.
   const nulRow = ck == "nulstruct" || ck == "nulvariant"
   if !vkIsNonNullRef(ck) && !nulRow { return out }
   const p = wTarget(out)
@@ -2974,7 +2962,7 @@ function rhs(r: Rhs, tail: boolean) {
     RMemOp => memOp(r)
     RCallHost => hostCall(r)
     RCast => {
-      // `as!` over a nullable-ref niche: `ref.as_non_null` traps on the miss (D1812).
+      // `as!` over a nullable-ref niche: `ref.as_non_null` traps on the miss.
       if r.ctOnFail != "trap" { return irLMiss("cast to null") }
       irLOpnd(r.ctV)
       fbRefAsNonNull()
@@ -3404,7 +3392,7 @@ function makeCloEnv(r: RMakeClo) {
 export function irLMakeClo(r: RMakeClo) { return makeClo(r) }
 
 function makeClo(r: RMakeClo) {
-  // A function-value cell this frame fills from its own operands (D7700): the first read builds
+  // A function-value cell this frame fills from its own operands: the first read builds
   // the closure into the cell, as `emitClosureValueOf` does, and every read loads it.
   const viaCell = fnEnvIdxOf(r.mcFn) >= 0 && cloCellReaches(r.mcFn, lw.irAt)
   if viaCell && r.mcEnv.length > 0 { return makeCloCell(r) }
@@ -3412,7 +3400,7 @@ function makeClo(r: RMakeClo) {
     // A fresh environment: its captures, as `emitClosureEnvOf` reads them, then the closure. A
     // function-value cell capture has no operand: it is legacy's read of the cell this frame reaches.
     const envIdx = fnEnvIdxOf(r.mcFn)
-    // An environment this frame caches is built at its first read in an activation (D7480).
+    // An environment this frame caches is built at its first read in an activation.
     const ck = envCacheSlotOfFe(r.mcFn)
     if ck >= 0 { emitEnvCacheOpen(ck) }
     let k = 0
@@ -4073,7 +4061,7 @@ function irListGetIdxRead(idxIx: i32, _fnIx: i32): i32 {
 
 // The operands legacy fit writers' tails re-read through `fitRecvReadHook` while `irFitTail`
 // lowers them, innermost last, the receiver node the innermost stands for, and its reads so far.
-// A stack, not a `let` of `Opnd`: a mutable union-typed module cell is checked dearly (D17063).
+// A stack, not a `let` of `Opnd`: a mutable union-typed module cell is checked dearly.
 const fitRecvOs: Opnd[] = []
 let fitRecvIx = -1
 let fitRecvReads = 0
@@ -6559,10 +6547,26 @@ function parkedOr(parked: boolean, o: Opnd): i32 {
   return 0
 }
 
-// `RUnionEq`: both boxes, then legacy's compare over them (`unionUnionBoxesTail`).
+// `==`/`!=` over `l` and `r` by the `$eq` of their IR reps, where the union or record pair
+// relation claims it: both operands, the call, then `!=`'s `i32.eqz`. False, writing nothing,
+// where it does not.
+export function eqByRep(l: Opnd, r: Opnd, ne: boolean): boolean {
+  const a = opRepOf(l)
+  const b = opRepOf(r)
+  if !eqRepUnionClaimed(a, b) && !eqRepRecClaimed(a, b) { return false }
+  irLOpnd(l)
+  irLOpnd(r)
+  fbCall(helpEqRepFn(a, b))
+  if ne { fbI32Eqz() }
+  return true
+}
+
+// `RUnionEq`: the union `$eq` of both boxes, or legacy's compare over them
+// (`unionUnionBoxesTail`) for a pair no `$eq` claims.
 function unionEq(r: RUnionEq) {
   const n = nodeAt(r.ueAt)
   if !(n is BinExpr) { return irLMiss("union compare node") }
+  if eqByRep(r.ueL, r.ueR, r.ueNe) { return 0 }
   irLOpnd(r.ueL)
   irLOpnd(r.ueR)
   return unionUnionBoxesTail(n.binLeft, n.binRight, r.ueNe, lw.irAt)
@@ -6579,39 +6583,16 @@ function unionStagedEq(r: RUnionStagedEq) {
   return unionEqStagedTail(qp, r.uqsNe, lw.irAt)
 }
 
-// `RUnionVariantEq`: legacy's variant door (`emitUnionConcreteVariantEq`): its slots, the box, the
-// record, then the arm's tag and fields (`unionVariantEqTail`).
+// `RUnionVariantEq`: the union `$eq` of the box and the record.
 function unionVariantEq(r: RUnionVariantEq) {
-  const n = nodeAt(r.uvAt)
-  if !(n is BinExpr) { return irLMiss("union compare node") }
-  const boxIx = if r.uvSwap { n.binRight } else { n.binLeft }
-  const otherIx = if r.uvSwap { n.binLeft } else { n.binRight }
-  const vi = unionEqVariantRowOf(boxIx, otherIx, lw.irAt)
-  if vi < 0 { return irLMiss("union variant compare row") }
-  unionEqStashSlot()
-  unionEqStashSlot()
-  unionEqArmSlot(vi + 1024)
-  irLOpnd(r.uvBox)
-  irLOpnd(r.uvOther)
-  return unionVariantEqTail(vi, otherIx, r.uvNe, lw.irAt)
+  if eqByRep(r.uvBox, r.uvOther, r.uvNe) { return 0 }
+  return irLMiss("union variant compare")
 }
 
-// `RUnionNumCrossEq`: legacy's cross-width door (`emitUnionConcreteNumCross`): its slots, the box
-// parked, the number, then each number arm compared at the wider kind (`unionNumCrossTail`).
+// `RUnionNumCrossEq`: the union `$eq` of the box and the number.
 function unionNumCrossEq(r: RUnionNumCrossEq) {
-  const n = nodeAt(r.ncAt)
-  if !(n is BinExpr) { return irLMiss("union compare node") }
-  const boxIx = if r.ncSwap { n.binRight } else { n.binLeft }
-  const otherIx = if r.ncSwap { n.binLeft } else { n.binRight }
-  const kas = unionNumCrossKindsOf(boxIx, otherIx, lw.irAt)
-  if kas.length == 0 { return irLMiss("union cross-width compare arms") }
-  unionEqStashSlot()
-  unionAsBoxSlot()
-  numCrossEqSlot(r.ncKind)
-  irLOpnd(r.ncBox)
-  fbLocalSet(unionAsBoxSlot())
-  irLOpnd(r.ncOther)
-  return unionNumCrossTail(kas, r.ncKind, r.ncNe)
+  if eqByRep(r.ncBox, r.ncOther, r.ncNe) { return 0 }
+  return irLMiss("union cross-width compare")
 }
 
 // `RNumUnionBin`: legacy's `numUnion` dispatch in `emitNumUnionBin`'s order: each side's value
@@ -7150,7 +7131,7 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
     "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
     "rec" | "obj" => {
       if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
-      // A value typed at an arm some row subtypes may be that row's record (D17977).
+      // A value typed at an arm some row subtypes may be that row's record.
       if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
@@ -7733,7 +7714,7 @@ function callTemp(o: Opnd): i32 {
 
 // Writes body `b`; `tail` when its last node ends a void function, `out` the slotless variable
 // its valued `if`'s arm writes (-1 for none). An `else` is a frame, so an `else if` chain costs no
-// stack (D1990); one walk, not a wrapper, so nesting costs one frame per level. Returns the top
+// stack; one walk, not a wrapper, so nesting costs one frame per level. Returns the top
 // frame's stack temps, required consumed unless `keepTop` (a fragment's value reads them).
 function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
   const p0: i32[] = []
@@ -10247,36 +10228,10 @@ export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsU
 export let irLoopOpenHook: (at: i32) => LoopOpened = loopOpenNone
 export let irLoopCloseHook: (n: LoopOpened) => i32 = loopCloseNone
 
-// `RStructEq` across two rows (`seApart`): each side written once to a local of its own row's
-// heap, both null equal, one null unequal, else `emitStructEqApart`'s field-wise compare.
+// `RStructEq` across two rows (`seApart`): the record `$eq` of the two sides' reps.
 function structEqApart(r: RStructEq, n: BinExpr) {
-  // Each side is read at its type's row.
-  const rowL = structEqApartRowOf(n.binLeft, lw.irAt)
-  const rowR = structEqApartRowOf(n.binRight, lw.irAt)
-  if rowL < 0 || rowR < 0 || rowL == rowR {
-    return irLMiss("record compare fields")
-  }
-  const hl = if rowL < sHeapIdx.length { sHeapIdx[rowL] } else { -1 }
-  const hr = if rowR < sHeapIdx.length { sHeapIdx[rowR] } else { -1 }
-  if hl < 0 || hr < 0 || !structEqApartTakes(rowL, rowR, 0) {
-    return irLMiss("record compare fields")
-  }
-  const ls = irOnceRefSlotAt(hl, 62)
-  const rs = irOnceRefSlotAt(hr, 63)
-  // A side already on the stack leaves the left below the right, so the right is stored first.
-  irLOpnd(r.seL)
-  irLOpnd(r.seR)
-  fbLocalSet(rs)
-  fbLocalSet(ls)
-  if lwMiss != "" { return -1 }
-  structEqApartNulOpen(ls, rs)
-  if emitStructEqApart(ls, rs, rowL, rowR, 0, lw.irAt) < 0 {
-    return irLMiss("record compare fields")
-  }
-  fbEnd()
-  fbEnd()
-  if n.binOp == "!=" { fbI32Eqz() }
-  return 0
+  if eqByRep(r.seL, r.seR, n.binOp == "!=") { return 0 }
+  return irLMiss("record compare fields")
 }
 
 // List `+` at `binIx` once both operands are on the stack: one backing allocation sized
@@ -10475,7 +10430,7 @@ function unionEqStagedOperandSlot(k: i32, lvl: i32): i32 {
   return emitFail("emitProgram: union `==` atom has no value box")
 }
 
-// D1098 — the box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
+// The box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
 // except a bare closure. A closure arm's tag is keyed on its signature (`cloArmTagOfTy` through
 // `cloSigSlotTag`): the first signature a module interns keeps the flat kind-11 offset and each
 // further one claims the band above, so `scalarTagOfKind(11)` is right for only one of them.
@@ -10724,7 +10679,7 @@ function numUnionStashTail(isUnion: boolean, k: i32, key: i32): i32 {
   return slot
 }
 
-// After assignment `asgIx`'s re-read: the cast to the wider row its right side extends (D16105).
+// After assignment `asgIx`'s re-read: the cast to the wider row its right side extends.
 function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
   const si = asgNameWiderRow(asgIx, fnIx)
   if si < 0 {
@@ -10970,12 +10925,12 @@ function emitMapNew(slot: i32) {
   fbBacking(aTy(), 0)
   // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
   // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
-  // so every probe reaches a free slot under any mix of inserts and deletes (D2280).
+  // so every probe reaches a free slot under any mix of inserts and deletes.
   fbBacking(aTy(), 0)
   // count = 0, size = 0.
   fbI32Const(0)
   fbI32Const(0)
-  // seqs (empty) and the next sequence (0), in a module that deletes (D2315).
+  // seqs (empty) and the next sequence (0), in a module that deletes.
   if gMapDeletes {
     fbBacking(ia64Ty(), 0)
     fbI64Const(0, 0)
@@ -11111,7 +11066,7 @@ function emitForInStep(lp: ForInLoop) {
 function userGlobalWriteClass(gi: i32, c: GlobalCtx): GlobalWriteClass {
   if gi >= 0 && gi < gPromoOk.length && gPromoOk[gi] == 1 { return "promo" }
   if globalCellIsImmutable(gi) { return "immutable" }
-  // A write a function can make before the initializer ran would be overwritten by it (D2654);
+  // A write a function can make before the initializer ran would be overwritten by it;
   // the start function's own writes are its initializers and the checker orders the rest.
   if !c.gcInStart && initGuardNeeded(gi, true, c) { return "guard" }
   return "plain"
@@ -11229,7 +11184,7 @@ export function stageListRecvTail(objIx: i32, fnIx: i32, base: i32) {
       fbRefAsNonNull() // 0xd4
     }
   } else if nulRecvNeedsRecover(objIx, fnIx) {
-    // A narrowed nullable field/index/call receiver reads `(ref null $wrap)` (D2235).
+    // A narrowed nullable field/index/call receiver reads `(ref null $wrap)`.
     fbRefAsNonNull() // 0xd4
   }
   fbLocalSet(base + 3) // local.set recvRef

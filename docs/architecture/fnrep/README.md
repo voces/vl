@@ -255,8 +255,8 @@ A tag dispatch over a set that misses a member written into the place it is call
 
 Partial. The IR decision runs over whole-program IR, and the check-time tag decision
 (`compiler/check_fn_tag.vl:fnTagDecide`) decides storage for every held class before it, so
-a held class has two producers. The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism fnrep`.
+a held class has two producers. The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: fnrep$" tests/cases/known`.
 
 ## R4 invariants
 - **Single post-build decision:** every function-typed parameter, local, result, and container slot has one storage class decided by `compiler/ir_fnrep.vl` over the prebuilt IR, with touched units rebuilt once at their decided storage.
