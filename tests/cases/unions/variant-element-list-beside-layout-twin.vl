@@ -1,45 +1,36 @@
-// Regression (silent-class-inventory D32): a `Circle[]` ref list whose element is a
-// declared union MEMBER, in a module that also declares a standalone struct of the SAME
-// LAYOUT. `Dot` below is the whole trigger — delete it and every cell here already ran.
+// A `Circle[]` ref list whose element is a declared union member, in a module that also
+// declares a standalone struct of the same layout. `Dot` below is the whole trigger.
 //
-// The ref-list element's heap type is resolved by `rlElemStructRow`, a three-rung ladder:
-// the arena sidecar, the exact NAME (`structIndexByName`), then the CANON-KEY structural
-// bridge (`repRowOfTyStruct`). A variant arm has no `sNames` row — `collectS` skips a
-// `TypeDecl` that `variantIndexOf` claims — so rungs 1 and 2 decline and rung 3 answered,
-// bridging the arm's SHAPE onto `Dot`'s standalone row. Measured at the site on this file's
-// own witness: `arena=-1 byname=-1 canon=0 vi=0`.
+// The ref-list element's heap type is resolved by `rlElemStructRow`, a three-rung ladder: the
+// arena sidecar, the exact name (`structIndexByName`), then the canon-key structural bridge
+// (`repRowOfTyStruct`). A variant arm has no `sNames` row (`collectS` skips a `TypeDecl` that
+// `variantIndexOf` claims), so rungs 1 and 2 decline and rung 3 would bridge the arm's shape
+// onto `Dot`'s standalone row. Both passes of `mAssignTypeIndices` (the dedup signature pass
+// and the element-heap pass) ask that one function.
 //
-// Both passes of `mAssignTypeIndices` ask that one function — the dedup SIGNATURE pass and
-// the element-HEAP pass — so the backing array was emitted `(array (mut (ref null $Dot)))`
-// while the value stored was `(ref $uVarHeap[Circle])`. `vl check` rc 0 and the engine
-// refuses the module: "type mismatch: expected (ref null $type), found (ref $type)", the two
-// `$type`s being two DIFFERENT heap types behind one placeholder.
+// The producer and the consumer agree arm for arm. `exprVariantIndex`'s `Index` arm, the read
+// side, states the rule: `if structIndexByName(ren) < 0 { return variantIndexOf(ren) }`, i.e.
+// an element name that is not a registered plain struct reads through `uVarHeap`.
+// `rlElemStructRow` declines on exactly that predicate, so the array a `Cat[]` read unpacks
+// through the variant heap is the array this side types.
 //
-// THE PRODUCER AND THE CONSUMER DISAGREED ARM FOR ARM, which is what the fix restores.
-// `exprVariantIndex`'s `Index` arm — the READ side — already stated the rule from the other
-// end: `if structIndexByName(ren) < 0 { return variantIndexOf(ren) }`, i.e. an element name
-// that is not a registered plain struct reads through `uVarHeap`. `rlElemStructRow` now
-// declines on exactly that predicate, so the array a `Cat[]` read unpacks through the
-// variant heap is the array this side types.
+// Variants are nominal here: the two rows are distinct heap types and must not dedup. The gate
+// is keyed on the name, because `repRowOfTyStruct` is structural by construction and no
+// tightening of it could tell `Circle` from `Dot`.
 //
-// VARIANTS ARE NOMINAL HERE and the fix leans on it: the two rows are genuinely distinct
-// heap types and must NOT dedup. The gate is keyed on the NAME, because `repRowOfTyStruct`
-// is structural by construction and no tightening of it could tell `Circle` from `Dot`.
+// The reach is every `Circle[]` in the program: seven consumptions are below. An eighth, a map
+// value, is a loud checker reject.
 //
-// THE REACH IS EVERY `Circle[]` IN THE PROGRAM, not one spelling — a 480-cell grid moved
-// 140 cells here, 20 at each of seven consumptions and 0 at the eighth (a map VALUE, which
-// is a loud checker reject and stays one). The seven are below.
-//
-// THE TWIN NEED NOT BE THE CALLER'S OWN TYPE: ONE `std:array` `reduce` at a declared-UNION
+// The twin need not be the caller's own type: one `std:array` `reduce` at a declared-union
 // accumulator mints an anonymous `{r:i32}` row (the monomorphizer spells the union
-// structurally in `f: (A, T) => A` and `internFuncTypeShapesTy` interns each arm), and that
-// row is the same trigger. That spelling is pinned in
-// `std/array-reduce-narrowed-variant-init.vl`; this file needs no import and no generic.
+// structurally in `f: (A, T) => A` and `internFuncTypeShapesTy` interns each arm), and that row
+// is the same trigger. That spelling is pinned in `std/array-reduce-narrowed-variant-init.vl`;
+// this file needs no import and no generic.
 //
-// THE CONTROLS THAT ALREADY RAN, each one line different from the above: `Dot` deleted;
-// `type Dot = { q: i32 }` (same arity, different field NAME); `type Dot = { r: string }`
-// (same field name, different TYPE); and `Dot` promoted to an arm of a second union, which
-// removes its `sNames` row and so removes the bridge. All four are 0/96 on master.
+// The controls, each one line different from the above: `Dot` deleted; `type Dot = { q: i32 }`
+// (same arity, different field name); `type Dot = { r: string }` (same field name, different
+// type); and `Dot` promoted to an arm of a second union, which removes its `sNames` row and so
+// removes the bridge.
 // @run
 // @log 8
 // @log 8
