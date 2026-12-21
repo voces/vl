@@ -2,12 +2,12 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `fn-family`
 
-**Status:** planned
+**Status:** planned; the member rule (`compiler/inst_ty.vl:instFamilySlot`) and the bundle
+record from the elaboration are built.
 
 **Invariant.** A function value created in a keyed unit names its declaration and the creator's
 key (a *family*); [`fnrep`](../fnrep/README.md)'s creation resolver is the one producer of its unit
-at each decided signature. A value read under a header has no single key when its class is called
-at several signatures, so the slot waits for the class's decided signatures.
+at each decided signature.
 
 ## Prevents by construction
 
@@ -22,8 +22,10 @@ through a unit at a signature its class does not call it at.
   (`crFamily`). Its env layout is the creator frame's. The decision keys its site on the
   declaration, `mcAt` and the creator's unit (`crUnit`), never on `crSlot`, and the bundle record
   is keyed on that site at both `fnrepBundleSet` and `fnrepBundleAt`.
-- **Producer:** `compiler/ir_fnrep.vl:creationUnitAt`. A family's unit at signature `s` is the one
-  key in the creator's kids of the declaration (`ekKids` at `elabParentFor(decl, from)`, with
+- **Producer:** `compiler/ir_fnrep.vl:creationUnitAt`, reading the member rule
+  `compiler/inst_ty.vl:instFamilySlot`. A value read under a header has no single key when its
+  class is called at several signatures, so its slot waits for the class's decided signatures. A
+  family's unit at signature `s` is the one key in the creator's kids of the declaration (`ekKids` at `elabParentFor(decl, from)`, with
   `from = elabKeyAtPos(crUnit)`, -1 at the root) whose signature is `s` under `tySameSealed`.
   `elabKidsAt`'s every-kid fallback is not read. No reader outside the decision names a family
   member's slot. For a family creation, every read in the decision that names `crSlot` (site,
@@ -46,19 +48,24 @@ through a unit at a signature its class does not call it at.
 
 ## How it would be built
 
-1. The family path in `creationUnitAt` replaces its first resolution (`instOf` at frame -1 and the
+1. `instFamilySlot` gives the member rule, read by `instHeaderValueSlot` and by
+   `compiler/ir_build.vl:bundleRecBuild` for families a header keys; a keyed family with no member
+   at the signature declines there, and root families keep mono's row. The family path in
+   `creationUnitAt` then reads the same rule and replaces its first resolution (`instOf` at frame -1 and the
    root first-key fallback of `keyedUnitOf`) for a family creation, not only its refusal branch.
    The class demands cover a family's signatures under its creator, which closes fnrep's gap of a
    key under an instance other than the lambda's direct encloser's.
 2. `cloValueFeOf` records the family; `compiler/inst_ty.vl:instHeaderValueSlot` answers only for a
-   declaration with one instance under the creator.
+   declaration with one instance under the creator, so its multi-member answer and its open-read
+   branch (`instFamilySlot` at signature -1) leave the header path.
 3. A family is fnrep's Bundle or Closure member, so the elaboration's bundle record
    (`compiler/emit_elab.vl:bundleRecordTyOf`, read by `compiler/ir_build.vl:bundleRecBuild`) goes
-   with it, the bundle half of FNREP R2.
-4. Deleted in the same change: `compiler/inst_ty.vl:instKidSigSlot` and the destination-type
-   stand-in in `instHeaderValueSlot`; `compiler/emit_mono.vl:monoBundleFe`, `monoBundleReadFe`,
-   `monoLamRowFe`, and the bundle pins `monoBundlePin`, `monoBundlePinArg` and
-   `monoBundleHandOnPin` (FNREP R4-6). The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
+   with it, the bundle half of FNREP R2. Mono pins a bundle parameter at the record the
+   elaboration delivers (`compiler/emit_mono.vl:monoElabBundlePin`) and builds only its members.
+4. Deleted in the same change: the destination-type stand-in in
+   `compiler/inst_ty.vl:instHeaderValueSlot`; `compiler/emit_mono.vl:monoBundleFe`,
+   `monoBundleReadFe`, `monoLamRowFe`, mono's member builds for a bundle (`monoBundleMembers`,
+   FNREP R4-6), and `instFamilySlot`'s readers outside the decision. The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
 
 Done when `scripts/inst-header-census.vl`'s "open function value" and "bundle argument closure"
 bins are empty for declared generics and hole functions, and stay empty as each deletion lands.

@@ -1,11 +1,5 @@
-// Render a wasm module as WAT text for the playground's WAT pane — binaryen
-// disassembling the SEED's emitted bytes (binaryen no longer compiles VL; codegen
-// is on the seed). Lifted out of `compiler/compile.ts`'s `wasmToWat` so the
-// playground depends on nothing from the TS compiler.
-//
-// binaryen is imported here via a dynamic `import("binaryen")` so the build code-
-// splits it into a chunk fetched only when the WAT pane is first shown — keeping
-// the ~13 MB toolchain off the initial load (and off the Run path entirely).
+// The WAT pane's text: binaryen disassembling the seed's emitted bytes. binaryen loads by
+// dynamic import, so the build splits it into a chunk fetched when the WAT pane first shows.
 
 /** binaryen.js, loaded on first use (the WAT pane and an `-O` Run share the chunk). */
 export const loadBinaryen = async (): Promise<any> => {

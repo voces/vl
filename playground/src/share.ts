@@ -1,26 +1,13 @@
 /// <reference lib="dom" />
-// Shareable-link encoding/decoding for the VL playground (ROADMAP E4).
-//
-// The URL hash encodes the editor source so a link reproduces it exactly.
-// Format: `#v1:<base64>` where the base64 payload is the UTF-8 source
-// compressed with deflate-raw via the browser's CompressionStream API.
-// A plain-base64 fallback (`#v0:<base64>`) is written when CompressionStream
-// is unavailable (very old browsers). Both are decoded on load.
-//
-// CompressionStream is available in all modern browsers and in Deno ≥ 1.33.
-// The resulting URLs are substantially shorter than raw base64 for real source
-// (typical playground program ~500 bytes → ~200 bytes of compressed base64).
+// Share links (E4): the URL hash carries the entry source as `#v1:<base64>` of its UTF-8 bytes
+// deflate-raw compressed with CompressionStream, or `#v0:<base64>` uncompressed where
+// CompressionStream is missing. Both decode on load.
 
 const PREFIX_DEFLATE = "v1:";
 const PREFIX_PLAIN = "v0:";
 
-// ---------------------------------------------------------------------------
-// Encode
-// ---------------------------------------------------------------------------
 
-// TextEncoder.encode() returns `Uint8Array<ArrayBufferLike>` in Deno's types,
-// but WritableStreamDefaultWriter.write() expects `Uint8Array<ArrayBuffer>`.
-// Slicing produces a fresh Uint8Array with a plain ArrayBuffer.
+// A copy backed by a plain `ArrayBuffer`, the type `WritableStreamDefaultWriter.write()` takes.
 const textEncode = (s: string): Uint8Array<ArrayBuffer> =>
   new TextEncoder().encode(s).slice() as Uint8Array<ArrayBuffer>;
 
@@ -62,9 +49,6 @@ export const encodeSource = async (source: string): Promise<string> => {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Decode
-// ---------------------------------------------------------------------------
 
 const fromBase64 = (b64: string): Uint8Array<ArrayBuffer> => {
   const bin = atob(b64);
@@ -92,11 +76,7 @@ const decompress = async (data: Uint8Array<ArrayBuffer>): Promise<Uint8Array> =>
   return out;
 };
 
-/**
- * Attempt to decode a URL hash fragment into a source string.
- * Returns `null` if the hash is absent, unrecognised, or malformed — the
- * caller should fall back to the default sample.
- */
+/** The source a URL hash encodes, or `null` when it is absent or malformed. */
 export const decodeHash = async (hash: string): Promise<string | null> => {
   if (!hash || hash === "#") return null;
   const fragment = hash.startsWith("#") ? hash.slice(1) : hash;

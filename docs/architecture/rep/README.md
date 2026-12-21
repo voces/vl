@@ -98,58 +98,9 @@ A value written at one valtype and declared or read at another, which surfaces a
 module or a silent re-read on the way. A reader of a hash-consed record node answering another type's heap.
 A `null` unit written at another null than its destination's.
 
-## Status and gaps
+## Status
 
-Partial: the rep tree is the one producer for the IR, but a record rep names its heap except in the
-function-storage class below, a box rep does not, and several paths turn a value into a valtype.
-
-- Legacy: a reference rep's valtype comes from the `VKind` ladder with a slot, and readers that
-  speak `VKind` read a projected descriptor (`compiler/ir_verify_facts.vl:refRepValtype`,
-  `compiler/emit_bytes.vl:fbValtype`, `compiler/emit_rep.vl:repOfTy`); removed by B1b.
-- The heap facts (`compiler/emit_rep.vl:rtFieldHeapFacts`) are a second rendering of the canonical
-  identity's equivalence (`repIdGo`), kept alike by hand. A drift fails the compile only where a
-  program shares the node on two heaps outside the function-storage class
-  (`repRecordHeapCheck`), not when the arm is added; inside a record that holds a function, a drift
-  in a non-function field's literals or map key is not seen.
-- `repIdGo` folds a tagged set's function to its stored `i32` per storage key
-  (`repKeyStoresTaggedFn`), apart from the rep tree's fold (`rtGo`); its shadow string
-  (`repKeyGo`) does not fold it, and `canon`, which a struct slot's lookup still keys by, does not.
-- Legacy: the verifier compares valtypes only for the rep pairs the builder noted, not for every
-  move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
-- Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a
-  rep is taken from; removed by B1b.
-- Legacy: a value `if`'s blocktype is taken from the checker node's join plan
-  (`compiler/emit_plan_if_join.vl:ifRefJoinOf`, `ifJoinPlanOf`) before the out's rep, which decides
-  it (`compiler/ir_lower.vl:repLocalValtype`) only where the plan names none, and nothing checks
-  that the two agree off the plan path; removed when `valuedIfOpen` opens every join at its out's rep.
-- Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
-  predicates) answer for many sites and the IR builder asks them, measured by
-  `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
-- Record types apart only inside a function-typed field (how it is stored, the `i32` id the
-  check-time tag decision writes for a tagged set, FNREP R4's legacy, or a literal set or map key in
-  its signature) share a node and can sit on two heaps; the row beside the value names the heap
-  (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
-  (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
-- List types whose ref-list wrappers differ (a map element's key type, for one) share a list node;
-  the type beside the value names the wrapper (`compiler/ir_verify_facts.vl:rlSlotKeyed`, read by
-  `refRepValtypeAt`, `compiler/ir_lower.vl:repLocalValtype` and `lwRepHeap`), the node's own type
-  only where none is given: the verifier's noted valtype and `repStoresAs`
-  (`compiler/ir_verify_facts.vl:refRepValtype`), a module cell's decided valtype
-  (`compiler/ir_lower.vl:cellDecidedValtype`) and a helper local (`helperValtype`). Removed when
-  the list node names its wrapper.
-- A record with no row of its own that is stored at a declared record's struct row keeps a node of
-  its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
-  value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
-  rebuilds the tree when it moves, as the shape index's generation does for an arm.
-- A union arm folded onto a tag-mate's heap whose record type also has a struct row on another
-  heap is one type on two heaps; the row beside the value names the heap.
-- A box rep does not name its heap; the union row beside it does.
-- A list node does not name the element its backing stores where an instance's backing is
-  narrower than its type's (a hole list slot): `compiler/ir_build.vl:mfBackElemTy` re-derives it
-  from legacy predicates for `.map`/`.filter`, a `null[]` backing's `boolean | null` sentinel is
-  read as the bottom ref (`compiler/ir_lower_ref.vl:mfLoopTail`), and a kept `null` is written as
-  that sentinel beside `nulSentinelElem`. Removed when the list node names its backing element.
-- The lowering chooses a valtype per temporary through several arms (`tempRepValtype` and
-  siblings) rather than one function of the rep.
-- A declared slot's valtype is not compared with its variable's rep valtype; the lowering converts
-  or re-reads on the way.
+Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
+function-storage class, a box rep does not, and several paths turn a value into a valtype.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism rep`.

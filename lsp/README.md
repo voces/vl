@@ -196,4 +196,3 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/lsp_foldin
 | --- | --- | --- |
 | `vl.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed. Overrides every other source. Empty: resolved as in [Finding the compiler seed](#finding-the-compiler-seed). |
 | `vl.compilerPath` | `""` | The `vl` binary for **Run Current File** and tests. Empty: `vl` on `PATH`. |
-| `vl.lint.showHeld` | `false` | Also show, as greyed hints, the lint findings a committed per-file ratchet baseline already holds. |

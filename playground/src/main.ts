@@ -1,36 +1,15 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-// Wires the Monaco editor + the client-side "language server" to the DOM.
-// Bundled into dist/playground.js by build.ts.
+// Wires the Monaco editor and the in-browser language server to the DOM; bundled into
+// dist/playground.js by build.ts. `lspAdapter.ts` calls the same `lsp/src/features.ts`
+// functions as `lsp/src/server.ts`, against the wasm seed, and returns Monaco-free data that
+// this file maps onto Monaco providers and markers.
 //
-// VL's language server runs IN THE BROWSER: `lspAdapter.ts` calls the same
-// `lsp/src/features.ts` functions `lsp/src/server.ts` does, against the wasm
-// seed, and returns Monaco-free data; this file maps it onto Monaco's providers.
-// Diagnostics go to `monaco.editor.setModelMarkers` (debounced on edit, per file);
-// every other feature is a registered provider.
-//
-// The surface is a branded restyle (light/dark theme pair) with three structural
-// features layered on the existing real compiler/LSP/share/format:
-//   1. Results-as-tabs (Output / WAT / Diagnostics in one tabbed panel).
-//   2. Multi-file projects — one Monaco model per file (`inmemory://` URIs);
-//      per-file diagnostics aggregate; Run/WAT compile the whole graph to one
-//      wasm module (`runProject` → `compileProgram`), per VL's module model.
-//   3. Auto-run — always-on debounced diagnostics + WAT emit (pure analysis);
-//      execution on edit stays opt-in behind a toggle. Picking a sample and
-//      opening a shared link run the program once (see the execution note in
-//      `run()`).
-//
-// Loading binaryen runs a top-level await inside the bundle (this file →
-// playground.ts → compile.ts → toWasm.ts → binaryen), so the module finishes
-// evaluating only once the wasm toolchain is instantiated — the headline
-// client-side-binaryen risk. We surface that with a loading state.
-//
-// Workers: Monaco's optional language workers (TS/JSON/CSS/HTML) are off — we
-// register only a `vl` language with our own providers, so no built-in
-// worker is needed. `MonacoEnvironment.getWorker` returns a tiny inline no-op
-// worker (kept off the deno-loader bundling path, which doesn't handle Monaco's
-// `new Worker(new URL(...))` pattern). The editor + every VL provider run on the
-// main thread; the user's program runs in its own worker (`sandbox.ts`).
+// The page has results tabs (Output / WAT / Diagnostics), multi-file projects (one Monaco
+// model per file; Run and WAT compile the whole graph to one module), and auto-run:
+// diagnostics and WAT always follow edits, execution on edit is opt-in. Monaco's built-in
+// language workers are off (only `vl` is registered); the user's program runs in its own
+// worker (`sandbox.ts`).
 
 import * as monaco from "monaco-editor";
 import { runProgram, runProject, type VLDiagnostic } from "./playground.ts";
@@ -49,18 +28,13 @@ import { SEED_NAME } from "./generated/seedName.ts";
 const VL_LANGUAGE_ID = "vl";
 const ENTRY_FILE = "main.vl";
 
-// The active model's file key (`main.vl`, `mathx.vl`, …) — the entry module for an
-// LSP query, so the wasm checker resolves relative imports (`./mathx`) against the
-// right file and cross-file names (imported functions/consts) resolve. The
-// `inmemory://vl/<name>` URI's path is `/<name>`.
+// The model's file key (`main.vl`, …), used as the entry module so relative imports resolve
+// against the right file. The `inmemory://vl/<name>` URI's path is `/<name>`.
 const entryKeyOf = (model: monaco.editor.ITextModel): string =>
   model.uri.path.replace(/^\/+/, "") || ENTRY_FILE;
 
-// --- Monaco worker environment ---------------------------------------------
-//
-// Monaco asks for workers for its built-in languages. We register none of those
-// (only `vl`), but Monaco still consults this on init. Return a no-op inline
-// worker so it never tries to fetch a worker bundle the deno-loader can't make.
+// Monaco consults this on init even with no built-in languages registered; a no-op inline
+// worker keeps it from fetching a worker bundle.
 const noopWorker = () => {
   const blob = new Blob(["self.onmessage=()=>{};"], {
     type: "text/javascript",
@@ -114,21 +88,10 @@ monaco.languages.register({
   extensions: [".vl"],
 });
 
-// A minimal Monarch grammar as a fallback for strings/comments/numbers — the
-// semantic-token provider does the accurate identifier/member colouring, but
-// Monarch runs first and synchronously, so strings and comments are coloured
-// even before semantic tokens resolve (and inside an erroring document).
-//
-// `keywords` is one of FIVE keyword vocabularies in the tree, and it was the
-// worst of them: it carried `fn` and `elseif`, neither of which is VL syntax at
-// all (the parser's own comment: "there is no fused `elseif` keyword"), and it
-// lacked `match`. `tests/node/meta/keyword_vocabulary.ts` derives the hard set from
-// `compiler/lexer.vl`'s `keywordKind` and the soft set from `parser.vl`'s
-// contextual guards, and requires this array to be EXACTLY their union — so an
-// invented word fails as loudly as a missing one. Soft keywords are painted for
-// the same reason as in the TextMate grammar: they are real syntax where they
-// appear, and a same-spelled identifier is re-coloured by the semantic-token
-// provider, which keys off the lexer's actual token kind.
+// A Monarch grammar that colours strings, comments and numbers synchronously, before semantic
+// tokens arrive and inside an erroring document. `keywords` must equal the union of the
+// lexer's hard keywords and the parser's soft keywords (`tests/node/meta/keyword_vocabulary.ts`);
+// a same-spelled identifier is recoloured by the semantic tokens.
 monaco.languages.setMonarchTokensProvider(VL_LANGUAGE_ID, {
   defaultToken: "",
   keywords: [
@@ -142,18 +105,8 @@ monaco.languages.setMonarchTokensProvider(VL_LANGUAGE_ID, {
       [/\/\/.*$/, "comment"],
       [/"(?:[^"\\]|\\.)*"/, "string"],
       [/'(?:[^'\\]|\\.)*'/, "string"],
-      // A backtick TEMPLATE. Monarch is line-oriented, so this covers the
-      // single-line form; a multiline template falls back to no colour until the
-      // semantic-token provider answers, which is the same degradation every
-      // other construct here has.
-      //
-      // INTERPOLATION HOLES need no rule of their own in either literal: the
-      // trigger is `\{`, so the `\\.` alternative already carries it and the whole
-      // literal paints as one string. That is a deliberate degradation, not an
-      // omission — the semantic-token provider splits a holed literal into its
-      // parts (class 5) with the hole's own tokens keeping their real classes, and
-      // semantic tokens win over Monarch. Re-entering a hole here would need a
-      // brace-depth state machine to know which `}` closes it.
+      // A single-line template. Holes are not split here: semantic tokens (class 5) split a
+      // holed literal and win over Monarch, which would need a brace-depth state for it.
       [/`(?:[^`\\]|\\.)*`/, "string"],
       [/\.\.\./, "operator"],
       [/\b\d[\d_]*(?:\.\d[\d_]*)?\b/, "number"],
@@ -181,11 +134,7 @@ monaco.languages.setLanguageConfiguration(VL_LANGUAGE_ID, {
   ],
 });
 
-// --- themes -----------------------------------------------------------------
-//
-// The branded light/dark theme pair, pasted ~verbatim from the design handoff's
-// `vl-monaco.js`. Switched in lock-step with the `data-mode` attribute on
-// `.app` via `monaco.editor.setTheme(...)`.
+// The light and dark themes, switched with the `data-mode` attribute on `.app`.
 monaco.editor.defineTheme("vl-light", {
   base: "vs",
   inherit: true,
@@ -292,10 +241,8 @@ monaco.languages.registerDocumentSemanticTokensProvider(VL_LANGUAGE_ID, {
   releaseDocumentSemanticTokens: () => {},
 });
 
-// --- position features ---------------------------------------------------------
-//
-// The adapter answers in LSP form (0-based), files by project key; these convert
-// to Monaco's 1-based ranges and the `inmemory://vl/<key>` model URIs.
+// The adapter answers in 0-based LSP ranges keyed by project file; these convert to Monaco's
+// 1-based ranges and `inmemory://vl/<key>` URIs.
 const toMonacoRange = (r: lsp.LspRange): monaco.Range =>
   new monaco.Range(
     r.start.line + 1,
@@ -437,11 +384,8 @@ monaco.languages.registerRenameProvider(VL_LANGUAGE_ID, {
   },
 });
 
-// --- code action provider ----------------------------------------------------
-//
-// Quick fixes for the markers under the cursor (each marker carries its
-// diagnostic `code`, stashed in `toMarker`) and organize imports, filtered by the
-// request's kind.
+// Quick fixes for the markers under the cursor (each carries its `code`, set in `toMarker`) and
+// organize imports, filtered by the requested kind.
 monaco.languages.registerCodeActionProvider(VL_LANGUAGE_ID, {
   provideCodeActions: async (model, range, context) => {
     // Monaco stores `code` as a string or a `{ value }` object.
@@ -478,10 +422,7 @@ monaco.languages.registerCodeActionProvider(VL_LANGUAGE_ID, {
   },
 }, { providedCodeActionKinds: ["quickfix", "source.organizeImports"] });
 
-// --- completion provider -----------------------------------------------------
-//
-// `triggerCharacters: ["."]` re-fires completion right after a property access,
-// as the server's `completionProvider.triggerCharacters` does.
+// `.` re-triggers completion after a property access, as in the server.
 const COMPLETION_KIND: Record<lsp.CompletionItem["kind"], monaco.languages.CompletionItemKind> = {
   variable: monaco.languages.CompletionItemKind.Variable,
   parameter: monaco.languages.CompletionItemKind.Variable,
@@ -531,11 +472,8 @@ monaco.languages.registerCompletionItemProvider(VL_LANGUAGE_ID, {
   },
 });
 
-// --- folding range provider --------------------------------------------------
-//
-// Folding answers before the checker loads (the lexical scan) and adds the
-// declaration extents once it has. Monaco's `FoldingRange` is 1-based and
-// inclusive on both ends.
+// Folding answers before the checker loads (lexical scan) and adds declaration extents once it
+// has. Monaco's `FoldingRange` is 1-based and inclusive.
 const FOLDING_KIND: Record<string, monaco.languages.FoldingRangeKind> = {
   comment: monaco.languages.FoldingRangeKind.Comment,
   imports: monaco.languages.FoldingRangeKind.Imports,
@@ -550,10 +488,8 @@ monaco.languages.registerFoldingRangeProvider(VL_LANGUAGE_ID, {
     })),
 });
 
-// --- signature help provider -------------------------------------------------
-//
-// The server's trigger set: `(` and `,` open / advance the popup, `)` retriggers
-// so closing an inner call hands the session back to the outer one.
+// `(` and `,` open and advance the popup; `)` retriggers so closing an inner call hands the
+// session back to the outer one.
 monaco.languages.registerSignatureHelpProvider(VL_LANGUAGE_ID, {
   signatureHelpTriggerCharacters: ["(", ","],
   signatureHelpRetriggerCharacters: [")"],
@@ -580,14 +516,8 @@ monaco.languages.registerSignatureHelpProvider(VL_LANGUAGE_ID, {
   },
 });
 
-// --- theme management --------------------------------------------------------
-//
-// Tri-state: AUTO (follow OS) by default; clicking pins an explicit override;
-// a second click that would match the OS reverts back to AUTO.
-//
-// Storage key "vl-theme":
-//   absent / "system"  → AUTO (follow OS via matchMedia)
-//   "light" | "dark"   → explicit override
+// Theme: follows the OS by default. A click pins an override; a click that would match the OS
+// returns to following it. Stored under "vl-theme" as "light" or "dark" (absent: follow OS).
 
 const SUN =
   '<svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3.1"/><path d="M8 1v1.6M8 13.4V15M15 8h-1.6M2.6 8H1M12.95 3.05l-1.13 1.13M4.18 11.82l-1.13 1.13M12.95 12.95l-1.13-1.13M4.18 4.18L3.05 3.05"/></svg>';
@@ -609,13 +539,7 @@ export const storedOverride = (): Mode | null => {
 /** The mode that is actually rendered (override ?? OS). */
 export const effectiveMode = (): Mode => storedOverride() ?? systemMode();
 
-/**
- * Pure decision function for a toggle click.
- * Given the current effective mode and the current OS mode, returns what the
- * new state should be: an explicit override to store, or null to go AUTO.
- *
- * Exported for unit tests; DOM wiring happens below.
- */
+/** The state after a toggle click: an override to store, or null to follow the OS. */
 export const nextThemeState = (
   current: Mode,
   system: Mode,
@@ -630,10 +554,8 @@ export const nextThemeState = (
 
 const applyMode = (mode: Mode) => {
   appEl.dataset.mode = mode;
-  // Keep <html>'s data-mode (seeded synchronously by the inline head script to
-  // kill the load flash) in lock-step — the `html[data-mode] .app` flash-guard
-  // selector outranks `.app[data-mode]`, so a stale value here would override a
-  // toggle.
+  // Keep <html>'s data-mode (set by the inline head script to avoid a load flash) in step: its
+  // flash-guard selector outranks `.app[data-mode]`.
   document.documentElement.dataset.mode = mode;
   themeBtn.innerHTML = mode === "dark" ? SUN : MOON;
   monaco.editor.setTheme(mode === "dark" ? "vl-dark" : "vl-light");
@@ -659,14 +581,8 @@ themeBtn.addEventListener("click", () => {
   applyMode(mode);
 });
 
-// --- file models -------------------------------------------------------------
-//
-// One Monaco model per file, keyed by filename, with an `inmemory://` URI.
-// Switching files is `editor.setModel(models[name])`; each model keeps its own
-// cursor, scroll, and undo history. The first file is the (non-closable) entry
-// module. On Monaco 0.52.2 `setModel` repaints fine — the prototype's
-// `kickRender()` / `setModelLanguage` re-bind kludges (0.34.1 sandbox quirks)
-// are not needed here.
+// One Monaco model per file, keyed by filename, each with its own cursor, scroll and undo.
+// The first file is the entry module and cannot be closed.
 
 type FileState = { name: string };
 let files: FileState[] = [];
@@ -696,14 +612,8 @@ const makeModel = (name: string, source: string): monaco.editor.ITextModel => {
   return model;
 };
 
-// --- per-file + whole-program diagnostics -----------------------------------
-//
-// Squiggles are PER FILE (the same single-file `lsp.diagnostics` path the
-// playground always used, run independently on each model — diagnostics resolve
-// to that file's own line/col). The Diagnostics pane AGGREGATES across files,
-// each row labelled `mathx.vl [3:5]`; clicking switches file + jumps to the
-// line. Whole-program compile (Run/WAT, via `runProject`) is a separate concern
-// (it resolves the import graph to one module) — it is not what drives squiggles.
+// Squiggles are per file; the Diagnostics pane aggregates every file's rows (`mathx.vl
+// [3:5]`), and clicking one switches file and jumps to the line.
 
 const SEVERITY: Record<VLDiagnostic["severity"], monaco.MarkerSeverity> = {
   error: monaco.MarkerSeverity.Error,
@@ -745,25 +655,13 @@ const isLocationless = (d: VLDiagnostic): boolean => {
 
 type AggregatedDiag = { file: string; diag: VLDiagnostic };
 
-// Diagnostics from the last Run's CODEGEN pass (emit-stage failures + runtime
-// traps), overlaid on the per-keystroke `check` diagnostics. The squiggle pass
-// (`lsp.diagnostics` → the seed's `check`) runs parse + type only — it does NOT
-// run the emitter — so an emit-stage failure ("Cannot run — 1 error") would
-// otherwise leave the Diagnostics pane empty ("✓ No problems found"), the very
-// tab the Run verdict tells the user to consult. Set on a failed Run, cleared on
-// a clean Run or the next edit (a codegen result is stale once the source changes).
+// The last failed Run's codegen diagnostics (emit errors, runtime traps), overlaid on the
+// `check` diagnostics, which never run the emitter. Cleared by a clean Run or the next edit.
 let codegenDiags: AggregatedDiag[] = [];
 
-// Recompute per-file diagnostics, set Monaco markers on each model, and re-render
-// the aggregated Diagnostics pane.
-//
-// Each file runs `lsp.diagnostics` (the seed `check` + `lint`) as its OWN entry
-// module, with the workspace reader supplying siblings — so the check is
-// whole-program: an importer's resolved names don't read as "undeclared", and
-// real cross-module import errors (bad path, name not exported) surface on the
-// file that imports them. No separate whole-program pass / "undeclared import"
-// filtering is needed (the single-file TS path that required them is gone). Async,
-// so a monotonic generation guard drops stale results from earlier edits.
+// Recompute every file's diagnostics, set its markers and re-render the pane. Each file is
+// checked as its own entry with the workspace reader supplying siblings, so import errors land
+// on the importing file. A generation counter drops stale results.
 let diagGen = 0;
 
 const refreshDiagnostics = async (): Promise<void> => {
@@ -783,10 +681,7 @@ const refreshDiagnostics = async (): Promise<void> => {
     const model = models.get(f.name);
     if (!model) continue;
     const checkDiags = perFile.get(f.name) ?? [];
-    // Fold in the last Run's codegen diagnostics for this file (emit errors carry
-    // a source span from the seed now; a runtime trap is positionless). Deduped
-    // against the check diagnostics by (message, position) so a parse/type error
-    // reported by BOTH passes appears once.
+    // Fold in the last Run's codegen diagnostics for this file, deduped against the check's.
     const overlay = codegenDiags
       .filter((c) => c.file === f.name)
       .map((c) => c.diag)
@@ -798,9 +693,7 @@ const refreshDiagnostics = async (): Promise<void> => {
   renderDiagnostics(all);
 };
 
-// Two diagnostics are "the same" when their message and start position match —
-// used to dedupe the codegen overlay against the check pass (both report a
-// parse/type error, only codegen reports an emit error).
+// Same message and start position: the dedupe key between the codegen overlay and the check.
 const sameDiag = (a: VLDiagnostic, b: VLDiagnostic): boolean =>
   a.message === b.message &&
   a.range.start.line === b.range.start.line &&
@@ -1003,10 +896,7 @@ const renderWat = (wat: string | undefined, bytes: number | undefined) => {
   watCount.textContent = bytes !== undefined ? fmtBytes(bytes) : "—";
 };
 
-// --- the project model -------------------------------------------------------
-//
-// `runProject` (whole-program compile → one wasm module). Run/WAT thread the
-// entry module + the current contents of every file through it.
+// The project files Run and WAT pass to `runProject` (whole-program compile).
 
 const projectFiles = (): Record<string, string> => {
   const out: Record<string, string> = {};
@@ -1014,17 +904,11 @@ const projectFiles = (): Record<string, string> => {
   return out;
 };
 
-// Wire the live project files into the LSP adapter so cross-file analysis (an
-// imported name's type/hover, completion, go-to-definition across modules) sees
-// sibling buffers — the browser counterpart of the Node LSP's workspace reader.
+// The adapter's workspace reader reads these, so cross-file features see sibling buffers.
 lsp.setWorkspace(projectFiles);
 
-// --- last-session persistence ------------------------------------------------
-//
-// "Remember what we did last": persist the LIVE buffer(s) plus which sample they
-// were based on, under a single localStorage key. A refresh/return restores the
-// modified buffers (see the load precedence at the bottom of this file); SWITCHING
-// to another sample loads it FRESH (discarding edits) and overwrites this record.
+// The last session (live buffers and the sample they came from) in one localStorage key. A
+// reload restores it; picking another sample loads that sample fresh and overwrites it.
 
 const persistSession = (): void => {
   saveLastSession({
@@ -1036,15 +920,9 @@ const persistSession = (): void => {
   });
 };
 
-// --- run ---------------------------------------------------------------------
-//
-// EXECUTION NOTE (roadmap E3): each Run's module runs in a fresh Web Worker built
-// from `runWorker.ts` (bundled on its own by build.ts and started from a Blob URL),
-// never on the page's thread. Its prints stream back as they happen, and a run
-// that outlives `RUN_BUDGET_MS` is stopped by terminating the worker, leaving what
-// it printed and a "stopped after" line, so a `while true {}` cannot hang the tab.
-// The page runs a program on its own when a sample is picked or a shared link is
-// opened; running on each edit stays opt-in behind the auto-run toggle.
+// Each Run executes in a fresh Web Worker (`runWorker.ts`, started from a Blob URL). Prints
+// stream back, and a run past `RUN_BUDGET_MS` is stopped by terminating the worker, keeping
+// its output and a "stopped after" line. Picking a sample or opening a shared link runs once.
 
 let compilerReady = false;
 let running = false;
@@ -1145,9 +1023,7 @@ const run = async () => {
         "error",
       );
       tabMeta.textContent = "";
-      // Surface the codegen diagnostics (whole-program, so keyed to the entry) in
-      // the Diagnostics pane the verdict points at — the `check` pass alone never
-      // runs the emitter, so an emit-stage error has no other way to appear there.
+      // Show codegen diagnostics in the Diagnostics pane, which `check` alone cannot fill.
       codegenDiags = result.diagnostics.map((diag) => ({
         file: ENTRY_FILE,
         diag,
@@ -1201,13 +1077,8 @@ const run = async () => {
 
 runBtn.addEventListener("click", () => run());
 
-// --- auto-run ----------------------------------------------------------------
-//
-// Two halves, per the README split:
-//   - ALWAYS-ON, debounced (450ms) diagnostics + WAT emit — pure analysis,
-//     safe, gives the "alive" feeling (`onEdit` below).
-//   - EXECUTION — opt-in via the toggle (persisted). When on, edits also
-//     schedule a debounced `run()`; the Run button relabels to "Run now".
+// Auto-run: diagnostics and WAT always follow edits after a debounce. Execution on edit is an
+// opt-in, persisted toggle; when on, the Run button reads "Run now".
 
 let autoRun = localStorage.getItem("vl-autorun") === "1";
 let autoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1240,9 +1111,8 @@ const setOptimize = (on: boolean) => {
 optimizeBtn.setAttribute("aria-checked", optimize ? "true" : "false");
 optimizeBtn.addEventListener("click", () => setOptimize(!optimize));
 
-// Fired on every model edit (any file). Always: debounced diagnostics + WAT,
-// editor meta, the share-hash update. When auto-run execution is on: also a
-// debounced `run()`, with `Editing…` shown during the debounce.
+// On every model edit: debounced diagnostics and WAT, editor meta and the share hash; with
+// auto-run on, also a debounced `run()` showing `Editing…`.
 const onEdit = () => {
   updateEditorMeta();
 
@@ -1340,10 +1210,7 @@ const loadSample = (i: number) => {
   else runOnReady = true;
 };
 
-// --- share / copy-link -------------------------------------------------------
-//
-// Encodes the ENTRY module's source into the URL hash (the share format is
-// single-source today — E4), copies the full URL, and flashes a confirmation.
+// Share: encodes the entry module's source into the URL hash and copies the URL.
 
 let shareResetTimer: ReturnType<typeof setTimeout> | undefined;
 shareBtn.addEventListener("click", () => {
@@ -1365,12 +1232,8 @@ shareBtn.addEventListener("click", () => {
   }).catch(() => {/* encoding failure is silent */});
 });
 
-// --- format ------------------------------------------------------------------
-//
-// Wired to the REAL VL formatter — the self-hosted `format.vl` through the wasm
-// seed (`lspAdapter.format` → `wasmChecker.formatSrc`), applied to the active
-// file's model in place (preserving cursor where possible). A no-op before the
-// seed loads or on a parse error (`format` returns undefined).
+// Format the active file with the seed's `formatSrc`, keeping the cursor where possible. A
+// no-op before the seed loads or on a parse error.
 
 let formatResetTimer: ReturnType<typeof setTimeout> | undefined;
 formatBtn.addEventListener("click", () => {
@@ -1402,13 +1265,8 @@ formatBtn.addEventListener("click", () => {
 
 faddBtn.addEventListener("click", () => addFile());
 
-// --- initial buffers on load -------------------------------------------------
-//
-// Load precedence (`initialLoad`): URL share hash > last session > default
-// sample 0. A share hash reproduces a link's source as the entry buffer (the share
-// format is single-source), becomes the new last session, and runs once the
-// compiler is ready; a last session restores the modified buffers into the sample
-// context they were based on, so a refresh/return keeps your edits.
+// Load precedence: URL share hash, then last session, then sample 0. A shared source becomes
+// the entry buffer and the new last session, and runs once the compiler is ready.
 const sourceFromHash = await decodeHash(location.hash).catch(() => null);
 const initial = initialLoad(
   sourceFromHash,
@@ -1455,14 +1313,8 @@ const editor = monaco.editor.create(editorHost, {
   contextmenu: false,
 });
 
-// Monaco measures and CACHES the monospace glyph width at creation time. The
-// editor font (Geist Mono) is a Google web font loaded with `display=swap`, so
-// at creation the browser is still painting the FALLBACK face — Monaco captures
-// the fallback's char width, and once Geist Mono swaps in the glyphs no longer
-// line up with the cached metric, drifting the caret and selection box (visible
-// as the cursor sitting off from the text). Remeasure once the real face has
-// actually loaded so Monaco's metrics match what's painted. `remeasureFonts` is
-// idempotent, so firing on both the explicit face load and `fonts.ready` is safe.
+// Monaco caches the glyph width at creation, while the web font (Geist Mono, `display=swap`)
+// may still be the fallback face. Remeasure once the real face loads; it is idempotent.
 if (document.fonts) {
   Promise.all([
     document.fonts.load('400 14px "Geist Mono"'),
@@ -1485,21 +1337,14 @@ setCursor(1, 1);
 renderOutputEmpty();
 renderWat(undefined, undefined);
 
-// --- compiler readiness ------------------------------------------------------
-//
-// Reaching here means binaryen's TLA didn't throw during instantiation. Do a
-// tiny warm-up compile to confirm codegen instantiates before enabling Run, then
-// run the first diagnostics pass over the seeded files.
+// Load the seed, run a warm-up compile before enabling Run, then the first diagnostics pass.
 
 setStatus("Loading compiler…", "busy");
 runBtn.disabled = true;
 (async () => {
   try {
-    // Load the self-hosted seed — it backs BOTH the LSP features (hover/
-    // completion/semantic tokens/inlay/definition/format) and the Run path
-    // (codegen via `compileSrc`). Without it the editor features degrade to empty
-    // and Run is disabled (there's no TS-compiler fallback anymore).
-    // The seed sits beside the bundle; `std:` keys resolve from the embedded map.
+    // The seed backs both the editor features and Run; it sits beside the bundle, and `std:`
+    // keys resolve from the embedded map.
     checker = await loadBrowserChecker(() => fetch(new URL(SEED_NAME, import.meta.url)), wrapStdReader);
     lsp.initLsp(checker);
     if (checker === undefined) {

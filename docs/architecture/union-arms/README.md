@@ -139,8 +139,7 @@ member, and the union then never holds a value.
   `compiler/emit_bytes.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
   `compiler/const_init.vl:constBoxInitHeap` (whether a box's bytes are a box of constants: an
   `$uBoxP`, or a value box that carries its tag),
-  `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
-  `compiler/ir_union.vl:injectRecArm` for a record),
+  `compiler/ir_union.vl:injectRecArm` (the arm a record element enters),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Member choice** (which member a value lands in, spec T3.1): the checker's, recomputed by
   each reader over the delivered type. Every delivery into a union takes its member from the
@@ -206,8 +205,7 @@ member, and the union then never holds a value.
   `const` makes its literal (`compiler/check_num_lit_state.vl:lbiInlineLit`), so the pattern is the
   bare literal and reads the scrutinee's context; an annotated `const` is its binding's value.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
-  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
-  writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
+  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`.
 - **Box-to-number producer**: `compiler/ir_build.vl:convertKindOf` (`CONVERT_NUMBOX`,
   `numBoxSrcTy`: a numeric union, or an integer-literal union over two bases, each member of which
   the destination holds exactly), building `compiler/ir.vl:RNumUnionConvert` at that type's members;
@@ -257,135 +255,9 @@ one delivery site converts and another refuses. And a store and the narrowed rea
 member a written value landed in; and a value delivered as a join arm or a list element landing on
 another member than the same value delivered alone. And a member chosen by declaration order, by
 a widened type, or by a reader's own ranking.
+## Status
 
-## Status and gaps
-
-Partial: the layout is a function of the type, but how a site reads it is not yet a function of
-the rep, and several conversions between disciplines are missing.
-
-- Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`,
-  `writtenValueNarrowTy`), not read from a record. Removed when the check records the member on the
-  delivery node and every reader reads it.
-- Six readers of a union's function members still read its direct members, so they miss a
-  nested union's (`fvaUnionArm`, `ftFnUnion`, the two `compiler/check_identity.vl` loops,
-  `isFnArmNote`, `fvaFnArmsDiffer`). Removed when every reader enumerates function members
-  through `compiler/check_types.vl:unionFnMembers`.
-- A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
-  since `joinWidensAMember` compares arms with the join only where the join is one number; and the
-  float join's number is taken from a typed float tail before the join is typed
-  (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
-- A list literal's own element join reads its destination only when its typed elements do not
-  part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
-  (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
-  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one.
-  Removed when the destination read precedes every own-join step.
-- A bare radix literal element or field is pinned at its destination's width only where that
-  destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
-  delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
-  Removed when the element-wise delivery and `radixLitAdoptDst` are one pin.
-- A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
-  join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
-  nested join's leaves are read at their hoisted twin's width as one decision.
-- The plain-integer arm check and the prefer-match hint key a radix pattern by its digits' value
-  (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
-  `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read
-  `matchIntPatKey`.
-- A spread of a list whose elements are boxed at another union than the target's has no
-  element retag (`array spread boxed`). Removed when the spread copies each element through
-  `unionRetagOf`, as a list conversion does.
-- The scalar store reads `writeMemberTy` only where it names a number member; a retag between
-  union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
-  `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
-  member is built at that kind by its spelling (`holeBox("lit", …)`), a constant for a global.
-  Removed when the legacy plan ladder (U5–U9) goes and every store reads the member.
-- A write of an integer literal member beside a number member narrows the place to its declared
-  type past its null, not the literal member, since a narrowing to one literal refuses a
-  later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
-  with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
-  declared type.
-- A record arm's payload read is decided twice: `compiler/emit_bytes.vl:boxPayloadAs` (with the
-  `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
-  `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
-  A scalar arm's read is the same pair, and `compiler/ir_helper.vl:eqArmPayload` reads a scalar
-  arm's payload itself, the value box cast from the union value, past `uaRead`. Removed by one
-  `armPayloadRead(h)` that `boxPayloadAs`, `unionArmOf` and `eqArmPayload` all read, for every
-  arm heap.
-- A list-union walk's element box (`compiler/wasmEmit.vl:armRowBoxClose`) builds its value box
-  itself, its tag and box read by two classifiers that agree; removed by its row carrying the
-  element's kind to `atomArmBoxTail`.
-- A list or map arm stays in `$uBoxP`: one list or map heap can hold several arms' values (a ref
-  list per element row is shared across element types), so its id is not one tag. Removed by
-  keying a list or map heap by the arm's tag where a union holds it, a value of it delivered at
-  another arm's tag wrapped as a wider record keeps its own id.
-- A string boxing site `boxPlanSelf` does not reach still wraps the string in `$uBoxP`
-  (`boxNewDirect`) or hands it to `__box_new__`, so the string heap is marked split
-  (`compiler/emit_bytes.vl:vidHeapUnstatic`) and every string-arm read goes through
-  `__box_payload__`; removed when every string boxing site asks `boxPlanSelf`, and then
-  `vidHeapUnstatic(sTy())` is deleted.
-- A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
-  as the other scalar kinds have.
-- A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
-  arm reads off module-wide; removed by a const-expression site building an id-carrying heap
-  directly.
-- A union an instance mints where no key judgement closes its parameters reaches the emitter (the
-  [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
-  instance's template spells is reported at both calls; removed when the call-time and key-time
-  judgements are one.
-- The binding-and-tag-read judgement skips a clash another site already reported by matching the
-  reported message, not the clashing pair; it only ever suppresses a second report of a program
-  already refused. Removed when each decider records the pair it refused.
-
-- Legacy: a tag-tested cast to a target whose arms are several tags returns the box as it stands
-  (`compiler/wasmEmit.vl:emitAsUnionTail`), right only at a box rep. At a `T | null` niche the IR
-  reads the kept box out through the niche read narrowed locals take (`compiler/ir.vl:RNicheRead`,
-  kind `compiler/emit_classify.vl:nicheKindOfTy`), which has no record or list-of-records niche; `as?`
-  keeps its own per-kind ladder (`compiler/wasmEmit.vl:emitAsUnionOpt`). Removed when one
-  box-to-niche conversion in `compiler/ir_build.vl:irConvert` serves the cast, the narrowed read and
-  `as?`.
-- Legacy: `compiler/ir_build.vl:widenTo`'s box arm, `asNumUnion` and the literal-set negation build
-  `RNumUnionConvert` from the node's members (`njMembersOf`, `nuTy` -1); removed when they deliver
-  through `irConvert` and pass their type. A box of numbers delivered at a float whose union
-  registered no float value box is refused (`atomPayloadTail`, "union atom has no value box"), the
-  box-allocation gap below.
-- Legacy: a narrowed read of a nullable reference past its null is legacy's recover, counted per
-  read (`compiler/ir_build.vl:nullNarrowArmOf`'s "plain" and "held", a global's `ggNn`, a capture's
-  `captureRecover`); a scalar's box is `readNonNull`'s. Removed by the unboxing design's U5–U9
-  with the plan ladders below.
-- Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
-  the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
-  `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
-- Legacy: the union registry mints a row beside a name key, so the type key is not the only
-  identity; removed by the registry-by-type step that deletes the name-keyed readers.
-- Legacy: a value union's row is registered only where a collect site names it
-  (`compiler/emit_collect.vl:collectU`: a declaration, an annotation, an inferred binding, return
-  or join, an operator's or a call's minted union), and the union box is allocated only when a row
-  exists, so a box writer reached with none writes an unallocated index; removed when box
-  allocation is keyed by type.
-- Legacy: the IR builder's direct-call fallback hands back the callee's result at its own rep,
-  converting it only where the call is typed at a union the result is one member of
-  (`compiler/ir_build.vl`'s Call case); a scalar widening is left to the consumer.
-- Legacy: a list of union boxes delivered as a `readonly` list takes its element retag from the
-  checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
-  a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
-  removed by routing both through `unionRetagOf`.
-- The closure-argument delivery's destination is the parameter rep's own type
-  (`compiler/ir_build.vl:directCallAt`'s closure path, `repTyOf`), not the parameter's declared
-  type, one reader of `repTyOf`'s first-minter type (`ir-closed`); removed when the call
-  key's parameter type is read there.
-- A record arm whose row holds its ruled arm's fields alike but does not begin with them is
-  refused at the delivery, until the arm's
-  row leads with that arm; where storage differs the box keeps today's path.
-- Arms whose value sets overlap need a payload membership test, which each rung must carry for
-  itself.
-- Distinct arm types that resolve to one heap type collide inside one box.
-- No conversion rung exists between every pair of disciplines (an atom niche delivered into a box
-  that holds a string).
-- A temporary narrowed out of a box payload can lack the shape row its type names.
-- A wider record joined beside another arm's literal can name a heap type no row interned.
-- A member read or compare of a literal-set field takes its rep from the field's type, not from its
-  family's storage (`compiler/ir_build.vl:atomToStr`, and the string-operand coercion), so a
-  narrowed read of a field its family stores at the string is refused; removed by reading the
-  field's storage from its row.
-- A per-arm read over a union of lists re-reads its receiver after its index
-  (`compiler/emit_classify.vl:armSiteReads`), so an index that writes its own receiver has no order
-  the lowering keeps; removed when such a read reads its receiver once, ahead of the index.
+Partial. The layout is a function of the type; member choice is recomputed by its readers over the
+delivered type rather than read from a record, and some conversions between disciplines are
+refused. The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism union-arms`.

@@ -1,20 +1,8 @@
-// Tiny static file server for the playground (ROADMAP E: "a tiny static file
-// server is fine"). Serves playground/dist/ over HTTP so index.html can load the
-// ESM bundle with the right MIME type (a `file://` open won't run module scripts).
+// A static file server for playground/dist/, the deployable build output, so `index.html` can
+// load its ESM bundle (a `file://` page will not run module scripts). It sends the cache
+// headers assets.ts defines: hashed assets `immutable`, `index.html` `no-cache`.
 //
-// The web root is `playground/dist/` — the self-contained build output: the
-// resolved `index.html`, the content-hashed entry points, the code-split chunks
-// and the hashed compiler seed. That is exactly the directory a static host
-// deploys, so what you see locally is what ships.
-//
-// It also sends the cache headers the scheme depends on (see assets.ts):
-// content-hashed assets are `immutable` for a year, and `index.html` — the one
-// un-hashed file, which POINTS AT the hashed names — is `no-cache`. Get that
-// pairing backwards and a cached index.html pins a visitor to last week's
-// bundle no matter how many hashed assets you ship.
-//
-// Run via `npm run playground` (builds first, then serves) or directly:
-//   npm run playground:serve -- [--port 8000]
+// Run via `npm run playground` (build, then serve) or `npm run playground:serve -- [--port 8000]`.
 
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -57,9 +45,7 @@ const PLAIN = { "content-type": "text/plain; charset=utf-8" };
 
 const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
   const url = new URL(req.url ?? "/", "http://localhost");
-  // Normalize and confine to the dist dir: strip the leading slash, default to
-  // index.html, and resolve against ROOT. `new URL` collapses `..`, and we then
-  // verify the result is still under ROOT so a crafted path can't escape.
+  // Resolve against ROOT (index.html by default) and refuse a result outside it.
   let rel = decodeURIComponent(url.pathname).replace(/^\/+/, "");
   if (rel === "" || rel.endsWith("/")) rel += "index.html";
   const target = new URL(rel, ROOT);

@@ -1,48 +1,15 @@
-// VL's lexical grammar, as a host-side tokenizer — the ONE the editor surface
-// uses. Extracted from `testDiscovery.ts` (D9 slot 8) when folding (D9 slot 9)
-// became its second consumer: a third hand-rolled scanner is how three
-// different answers to "is this `{` real?" get shipped.
+// VL's lexical grammar as a host-side tokenizer, shared by test discovery (comments dropped),
+// folding (comments kept: a comment run folds and a `}` in one closes nothing) and signature
+// help (comments dropped; it also re-enters template holes through `scanTemplate`).
 //
-// It mirrors `compiler/lexer.vl` on exactly the parts a lexical feature needs:
+// It mirrors `compiler/lexer.vl` where a lexical feature needs it: `//` and `///` comments end
+// at the newline; `"…"` strings and `'…'` chars share one escape set, and a `"` string may
+// span lines; `\{…}` holes interpolate both `"…"` strings and backtick templates through one
+// state machine (`scanHole`), so a `"` inside a hole never ends the outer string; a template
+// is one `str` token whose value is its raw inner source. Holes nest.
 //
-//   • `//` line comments, and `///` doc comments — there is NO block comment,
-//     so a comment always ends at the newline. (`lexer.vl` retains both as
-//     trivia with a `doc` flag; here they are ordinary tokens, emitted only
-//     when the caller asks.)
-//   • `"…"` strings and `'…'` char literals sharing one escape set
-//     (`\n \t \r \\ \" \' \0 \b \f \v \xXX \uXXXX \u{…}`, plus
-//     backslash-newline line continuation, unknown escapes kept verbatim).
-//     A `"` string may span lines; a `'` literal ends at a newline.
-//   • INTERPOLATION HOLES `\{…}`, legal in a `"…"` string AND in a backtick
-//     template — one trigger, one state machine (`scanHole`), reached from both
-//     literal scanners. A `"` inside a hole is not the string's terminator, so
-//     `scanStringLiteral` HAS to know about holes: without it `"a\{f("x")}b"`
-//     ends its scan at the wrong quote and every later token in the file is
-//     misread.
-//   • backtick TEMPLATE literals, scanned WHOLE — delimiters, text parts, holes
-//     and all — and emitted as one `str` token. The whole point is that a brace,
-//     quote or backtick anywhere inside one is invisible to the consumers: a
-//     hole's `{ … }` is balanced by construction, so folding must not see it as
-//     a region, and a hole's `"…"` must not derail the string scan. Interpolated
-//     literals NEST (a hole may hold another), which is why the scan is a small
-//     state machine and not an `indexOf`.
-//   • no interpolation OF THE TEXT: a template's `str` value is its raw inner
-//     source, escapes undecoded, since no consumer reads a template's value for
-//     anything but a test name.
-//
-// Positions are 0-based LSP coordinates (`line` / `character`). A line break is
-// `\n`, `\r\n` or a lone `\r`, as in the lexer, so CRLF, LF and CR-only
-// documents tokenize alike. `tests/node/lsp_lex_agreement_wasm.ts` holds this
-// file to the seed's lexer over `tests/cases/`.
-//
-// Consumers: `testDiscovery.ts` (comments dropped — the `describe`/`it` scan
-// wants a token stream where "identifier immediately followed by `(`" means a
-// call), `folding.ts` (comments kept — a comment run is a foldable region and a
-// `}` inside one is not a closer), and `signatureHelp.ts` (comments dropped; it
-// counts the commas that separate ARGUMENTS, so a `,` in a string or a comment
-// must not be one — and it is the one consumer that looks INSIDE a template,
-// via `scanTemplate`'s optional hole spans, because a hole is expression source
-// and a call can be written in it).
+// Positions are 0-based LSP. `\n`, `\r\n` and a lone `\r` all break lines.
+// `tests/node/lsp_lex_agreement_wasm.ts` holds this file to the seed's lexer over `tests/cases/`.
 
 export interface LexPos {
   line: number;
@@ -50,14 +17,10 @@ export interface LexPos {
 }
 
 /**
- * `ident` — an identifier or keyword.
- * `str` — a TERMINATED double-quoted string (`s` is its DECODED value), or a
- *   TERMINATED backtick template (`s` is its raw inner source).
- * `comment` — a `//` or `///` line comment; `s` is the text as written,
- *   `//` included and any trailing `\r` excluded.
- * `punct` — everything else, one character at a time, EXCEPT a numeric run
- *   (kept whole so `1.0` emits no `.`) and an unterminated string/char
- *   literal (which emits its opening quote, so the scan makes progress).
+ * `ident`: identifier or keyword. `str`: a terminated `"` string (`s` decoded) or template
+ * (`s` raw). `comment`: a line comment as written, without a trailing `\r`. `punct`: any
+ * other single character, except a numeric run (one token, so `1.0` emits no `.`) and an
+ * unterminated literal's opening quote.
  */
 export type LexTokenKind = "ident" | "str" | "punct" | "comment";
 
@@ -69,11 +32,7 @@ export interface LexToken {
 }
 
 export interface TokenizeOptions {
-  /**
-   * Emit `comment` tokens. Off by default: a caller reasoning about token
-   * ADJACENCY (`it` then `(`) wants comments gone, and turning them on would
-   * silently change what "the next token" means for such a caller.
-   */
+  /** Emit `comment` tokens. Off by default, so "the next token" skips comments. */
   comments?: boolean;
 }
 
@@ -87,9 +46,8 @@ const isIdentStart = (c: number): boolean =>
   c === CH_UNDERSCORE || c === CH_DOLLAR;
 const isIdentPart = (c: number): boolean => isIdentStart(c) || isDigit(c);
 
-// The single-character escapes, exactly compiler/lexer.vl's set. An escape NOT
-// in here keeps the escaped character verbatim (the lexer warns and does the
-// same), so `\q` decodes to `q`.
+// compiler/lexer.vl's single-character escapes. Any other escaped character is kept verbatim
+// (`\q` is `q`), as the lexer does.
 const SIMPLE_ESCAPES: Record<string, string> = {
   n: "\n",
   t: "\t",
@@ -131,17 +89,9 @@ export interface StringScan {
 }
 
 /**
- * Scans the literal opening at `source[from]` (a `"` or `'`).
- *
- * A `"` literal INTERPOLATES: `\{` opens a hole, which is skipped whole via
- * {@link scanHole} and contributes its raw source to `value`. That is not a
- * nicety — a hole is expression context, so it can contain a `"`, and a scanner
- * that did not know about holes would take that quote as this literal's
- * terminator and misread the rest of the document. A `'` char literal does not
- * interpolate (one code point could not hold a hole), matching `compiler/lexer.vl`.
- *
- * `holes`, when given, collects this literal's OWN hole spans in source order —
- * see {@link scanTemplate} for what a consumer does with them.
+ * Scan the `"` or `'` literal opening at `source[from]`. A `"` literal interpolates: each
+ * `\{` hole is skipped by {@link scanHole} and its raw source joins `value`. A `'` literal
+ * does not. `holes` collects this literal's own hole spans in order (see {@link scanTemplate}).
  */
 export const scanStringLiteral = (
   source: string,
@@ -169,10 +119,8 @@ const scanQuoted = (
     const c = source[i];
     if (c === quote) return { value, next: i + 1, terminated: true };
     if (c === "\n" || c === "\r") {
-      // A raw newline ends a char literal (unterminated) and is CONTENT in a `"`
-      // literal, as in the lexer. An unterminated `"` gives up at its first raw
-      // newline instead of at EOF, so one quote typed mid-edit does not swallow
-      // the rest of the document.
+      // A raw newline ends a char literal and is content in a `"` literal. An unterminated `"`
+      // stops at its first raw newline, so one quote typed mid-edit does not swallow the file.
       if (!interpolates || stopAtNewline) {
         return { value, next: i, terminated: false };
       }
@@ -242,17 +190,9 @@ export interface TemplateHole {
 }
 
 /**
- * Scans the interpolation hole opening at `source[from]` (the backslash of a
- * `\{`), returning the index one past its closing `}`.
- *
- * ONE state machine for BOTH literal forms — a hole in `"…"` and a hole in
- * `` `…` `` are the same construct, so a second copy here would be a second
- * answer to "is this `}` the closer?". Braces nest; `"` / `'` literals are
- * skipped whole (a delimiter inside one is ordinary — the hole is expression
- * context, and a nested string may itself interpolate, which is why the string
- * scanner is the one called rather than an `indexOf`); a nested template
- * recurses. A newline is ordinary inside a hole, so the caller must count line
- * breaks from the consumed slice rather than assume there are none.
+ * Scan the hole opening at `source[from]` (the `\` of `\{`) to one past its closing `}`.
+ * Braces nest, `"`/`'` literals are skipped whole by the string scanner, and templates
+ * recurse. Newlines are ordinary inside, so callers count breaks in the consumed slice.
  */
 export const scanHole = (
   source: string,
@@ -281,21 +221,10 @@ export const scanHole = (
 };
 
 /**
- * Scans the backtick template opening at `source[from]`, returning the index one
- * past its closing backtick.
- *
- * The state machine is the lexer's (`compiler/lexer.vl`): in TEXT, a backslash
- * escapes the next character, `` ` `` closes and `\{` opens a hole. `${` is
- * ordinary text — the hole trigger moved into the escape namespace when plain
- * strings learned to interpolate, so that one spelling serves both forms.
- *
- * `holes`, when given, collects this template's OWN hole spans in source order —
- * the state machine already knows where each one begins and ends, and signature
- * help needs exactly that to re-enter a hole as expression source (an
- * interpolated literal is one opaque `str` token to `tokenize`, so a call written
- * inside one is invisible without it). A hole nested in an inner literal is NOT
- * collected: that literal is itself one token of the outer hole's source, so the
- * consumer recurses rather than flattening.
+ * Scan the template opening at `source[from]` to one past its closing backtick. In text a
+ * backslash escapes the next character, `` ` `` closes and `\{` opens a hole; `${` is plain
+ * text. `holes` collects this template's own hole spans (not those of nested literals), which
+ * signature help re-enters as expression source.
  */
 export const scanTemplate = (
   source: string,
@@ -321,11 +250,7 @@ export const scanTemplate = (
   return { next: source.length, terminated: false };
 };
 
-/**
- * The offset of each line's first character, line 0 first, breaking where
- * {@link tokenize} does — so a `LexPos` maps back to an offset as `starts[line]
- * + character`.
- */
+/** Each line's starting offset, breaking where {@link tokenize} does: offset = `starts[line] + character`. */
 export const lineStarts = (text: string): number[] => {
   const starts = [0];
   for (let i = 0; i < text.length; i++) {
@@ -337,12 +262,9 @@ export const lineStarts = (text: string): number[] => {
 };
 
 /**
- * Every token that matters, in order. Whitespace is dropped; comments are
- * dropped unless `opts.comments`. A TERMINATED char literal is dropped too (it
- * can never be a name and it can hold a `"` that would otherwise derail the
- * string scan). EVERY other character becomes a punct token — a cheap way to
- * guarantee that "identifier immediately followed by `(`" really means a call,
- * so `xs[it]("x")` cannot be mistaken for one.
+ * Every token in order, without whitespace, comments (unless `opts.comments`) or terminated
+ * char literals. Every other character is a punct token, so "identifier immediately followed
+ * by `(`" means a call and `xs[it]("x")` is not one.
  */
 export const tokenize = (
   source: string,
@@ -356,9 +278,7 @@ export const tokenize = (
     line,
     character: idx - lineStart,
   });
-  // Advances `line`/`lineStart` over the line breaks in `[from, to)`: `\n`,
-  // `\r\n`, or a lone `\r` — the lexer's three, so a literal spanning lines
-  // moves the cursor exactly as a newline outside one does.
+  // Advance `line`/`lineStart` over the breaks in `[from, to)`.
   const crossBreaks = (from: number, to: number): void => {
     for (let k = from; k < to; k++) {
       const ch = source[k];
@@ -439,9 +359,8 @@ export const tokenize = (
       continue;
     }
     if (isDigit(code)) {
-      // A numeric run is one opaque token — never a call target, and keeping it
-      // whole stops `1.0` from emitting a `.` that would gate a later ident. A
-      // decimal exponent's sign belongs to it (`1e-5`); in `0x1e-5` it does not.
+      // A numeric run is one token. A decimal exponent's sign belongs to it (`1e-5`); in
+      // `0x1e-5` it does not.
       const from = i;
       const radix = source[i] === "0" && /[xXbBoO]/.test(source[i + 1] ?? "");
       while (i < source.length) {

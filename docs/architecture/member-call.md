@@ -104,53 +104,12 @@ The same value calling different methods depending on its static type; an emitte
 lowers a call as the built-in while the checker typed it against a `self`-function (check-clean
 invalid wasm); a narrowing kept across a shadowing function that writes the narrowed place.
 
-## Status and gaps
+## Status
 
-Partial: the order is decided once and banked, and the readers above follow it.
-
-- The emitter's other spelling-keyed arms (`memProp ==` in `emit_elab.vl`, `emit_mono.vl`,
-  `emit_fn_scans.vl` and others) do not ask the rung. At a concrete site the rewrite has already
-  made a `self`-function call a direct call before they run; at a per-instance call each must be
-  routed through `memberCallTakesBuiltin` or, by construction, IR build must read the
-  per-instance rewrite's direct call so no spelling reader sees a `Member` callee whose rung is
-  not the built-in.
-- `memberCallTakesBuiltin` answers "built-in" when it cannot read the instance's receiver type
-  (`popRecvOf` passes no frame), deciding for itself instead of reading the bank.
-- A receiver whose type holds a type variable at template level (`U[]` in `f<U>(x: U[])`) is
-  resolved against the built-in in the template and refused where a generic `self` would take it.
-- An un-annotated `self` takes every receiver, so its body's demands are checked against a
-  receiver it was never meant for: `xs.pop()` with `function pop(self) { return self.x }` in scope
-  is refused.
-- A bound on the `self`-function's type parameters is not part of admission: a receiver the bound
-  excludes still reaches the function, and the call is then refused by the bound check both
-  spellings ask (`compiler/check_call_bounds.vl:checkBoundsAtCall`).
-- A method bound's satisfaction asks a field or a `self`-function in scope, never this order's
-  built-in rung, so a receiver's own built-in method does not meet a bound its call would.
-- An un-annotated lambda parameter's member call is banked unpinnable (`ufcsSitePinnable` finds no
-  constraint owner whose parameter it is), so it is not picked per instance as a declared
-  function's is.
-- A built-in method's result has two producers: the checker's `memberCall{Array,Map,String}Ty`
-  arms at a concrete receiver, and `compiler/check_builtin_methods.vl:builtinSigOf` at a hole's pin
-  (`memberCallRetAt`) and a pin's fit check. They agree on every method a hole reaches, and nothing
-  checks it; removed by folding the arms' results into `builtinSigOf`, so the checker returns what
-  the pin reads.
-- The array, map and string arms each end in the same `self`-function tail (`ufcsCallTy`, then
-  `ufcsMissRaise`, then the arm's own refusal): three copies a fourth receiver kind could miss;
-  removed by one shared tail the arms call.
-  A union of maps is the one receiver class whose result the two already share (`lmCallRetTy`).
-- A union of maps' rung is decided by each reader (`lmCallAt`, `memberCallRetOf`,
-  `monoPinMemberCall`), each asking `selfFnAdmitsAt` itself, and a pin's `keys` or `values` over
-  one has no instance reader; removed by `memberRungAt` answering the built-in rung for a union of
-  maps `lmCallRetTy` answers, so the rung-2 test is the bank's.
-- `selfFnAdmitsAt` asks nothing of a receiver that holds a hole, though admission reads only its
-  head's class: the checker takes the built-in there, and a hole's pin declines (leaves the result
-  open) wherever a `self`-function of that name is reachable; removed by asking admission of the
-  receiver's head.
-- A pin's refusal of a member-call callee that reaches no member is worded as a field read
-  ("no field"), where the body's own check says "no method".
-- The write-effect shape of a spelling (`builtinMethodShape`) is added for a member call even when
-  a `self`-function took it: an over-approximation, sound, that may end a narrowing the function
-  does not touch.
+Partial. The order is decided once and banked, and the readers above follow it; some emitter arms
+keyed on a member's spelling do not ask the rung.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism member-call`.
 
 ## Detail
 
