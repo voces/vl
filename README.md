@@ -142,3 +142,7 @@ Every flag, exit code, cache and environment variable is in [`docs/cli.md`](docs
 - [`lsp/`](lsp/README.md) is the VS Code extension and language server.
 - [`docs/building.md`](docs/building.md) covers building from source, self-contained binaries and
   the developer setup. Contributor rules are in [`AGENTS.md`](AGENTS.md) and [`docs/`](docs/README.md).
+
+## License
+
+VL is released under the [0BSD license](LICENSE).
