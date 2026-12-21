@@ -2579,9 +2579,11 @@ impl RootIn {
     }
 }
 
-/// Set while a `vl run` reads its entry, which may be a prebuilt module: one that is not UTF-8
-/// gets no note, since `CMD_RUN` loads it as it is.
-static QUIET_NOT_UTF8: AtomicBool = AtomicBool::new(false);
+// Set while a `vl run` reads its entry, which may be a prebuilt module: one that is not UTF-8
+// gets no note, since `CMD_RUN` loads it as it is.
+thread_local! {
+    static QUIET_NOT_UTF8: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Read a file as UTF-8, distinguishing "missing/unreadable" from "present but
 /// not UTF-8": the latter gets a stderr note naming the real cause — otherwise
@@ -2594,7 +2596,7 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
     };
     match String::from_utf8(bytes) {
         Ok(s) => Some(s),
-        Err(_) if QUIET_NOT_UTF8.load(Ordering::Relaxed) => None,
+        Err(_) if QUIET_NOT_UTF8.with(|q| q.get()) => None,
         Err(e) => {
             eprintln!(
                 "vl: `{}` is not valid UTF-8 (first invalid byte at offset {}) — treating it as unreadable",
@@ -7366,16 +7368,7 @@ fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
     let bytes = if req.path.is_empty() {
         req.bytes
     } else {
-        let f = &req.path;
-        let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
-        if !raw.starts_with(b"\0asm") {
-            let e = match String::from_utf8(raw) {
-                Err(e) => Error::from(e),
-                Ok(_) => Error::msg("it changed while `vl run` read it"),
-            };
-            return Err(e.context(format!("`{f}` is neither UTF-8 VL source nor a wasm module")));
-        }
-        raw
+        load_prebuilt(&req.path)?
     };
     if let Some(js) = &js {
         return js_engine::run(js, &bytes);
@@ -7391,51 +7384,75 @@ fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
     run_compiled(&engine, &bytes, module, sink, palette)
 }
 
-/// A `vl run --batch` case: its module or its `.err`, and how long its compile took.
-type BatchCase = (std::result::Result<Vec<u8>, String>, std::time::Duration);
-
-/// One `vl run --batch` case, as its `.err` reads on failure: a prebuilt module as it is, else
-/// the module `compile` makes of the source within the case's `--case-timeout` (`timeout`).
-fn batch_case(
-    f: &str,
-    timeout: Option<u64>,
-    compile: impl FnOnce() -> Result<std::result::Result<Vec<u8>, String>>,
-) -> BatchCase {
-    let start = std::time::Instant::now();
-    let case = (|| {
-        let raw = std::fs::read(f)
-            .map_err(|e| format!("{:?}\n", Error::from(e).context(format!("reading `{f}`"))))?;
-        if raw.starts_with(b"\0asm") {
-            return Ok(raw);
-        }
-        if let Err(e) = std::str::from_utf8(&raw) {
-            let e = Error::from(e)
-                .context(format!("`{f}` is neither UTF-8 VL source nor a wasm module"));
-            return Err(format!("{e:?}\n"));
-        }
-        let deadline = timeout.map(|t| start + std::time::Duration::from_secs(t));
-        CASE_DEADLINE.with(|c| c.set(deadline));
-        let compiled = compile();
-        CASE_DEADLINE.with(|c| c.set(None));
-        match compiled {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(text)) => Err(format!("{}\n", text.trim_end())),
-            Err(e) => Err(format!("{e:?}\n")),
-        }
-    })();
-    (case, start.elapsed())
+/// File `f`, which the seed could not read as source: a prebuilt module, or the read's failure.
+fn load_prebuilt(f: &str) -> Result<Vec<u8>> {
+    let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+    if raw.starts_with(b"\0asm") {
+        return Ok(raw);
+    }
+    let e = match String::from_utf8(raw) {
+        Err(e) => Error::from(e),
+        Ok(_) => Error::msg("it changed while `vl run` read it"),
+    };
+    Err(e.context(format!("`{f}` is neither UTF-8 VL source nor a wasm module")))
 }
 
-/// `vl run --batch`'s runs, as its session's `CMD_RUN_BATCH` asked: each case of `cases` (in the
-/// seed's order) writes `<name>.out`, its print output, always, and `<name>.err` on failure, the
-/// text a failing `vl run` prints. Cases stay isolated: a fresh store per program. A failing case
-/// never stops the batch; only a batch that cannot run exits non-zero.
-fn serve_batch(req: RunReq, cases: Vec<BatchCase>) -> Result<()> {
+/// How many `vl run --batch` cases compile before their programs run: what bounds the modules held.
+const BATCH_CHUNK: usize = 64;
+
+/// The module of one `vl run --batch` case, or its `.err`: the `vl run` session of `args`, up to
+/// its `CMD_RUN`, on the batch's loaded `seed`.
+fn batch_case(
+    args: &[String],
+    seed: &(Engine, Module),
+    compiler: &CompilerSource,
+    fault: Option<&str>,
+) -> std::result::Result<Vec<u8>, String> {
+    let shown = |e: Error| format!("{e:?}\n");
+    let (_, sink, _) =
+        session_result("run-case", args, compiler, "--color=never", fault, Some(seed))
+            .map_err(shown)?;
+    match sink.run {
+        Some(req) if req.path.is_empty() => return Ok(req.bytes),
+        Some(req) => return load_prebuilt(&req.path).map_err(shown),
+        None => {}
+    }
+    let lines: Vec<&str> = sink
+        .capture
+        .iter()
+        .flatten()
+        .filter_map(|e| match e {
+            Event::Err(l) => Some(l.as_str()),
+            _ => None,
+        })
+        .collect();
+    Err(lines.join("\n") + "\n")
+}
+
+/// `vl run --batch`, as its session's `CMD_RUN_BATCH` asked: each case is a `vl run` session of
+/// its own on `seed`, compiled `BATCH_CHUNK` at a time on worker threads, then run here in order.
+/// It writes `<name>.out`, its print output, always, and `<name>.err` on failure. Cases stay
+/// isolated: a fresh store per compile and per program. A failing case never stops the batch; only
+/// a batch that cannot run exits non-zero.
+fn serve_batch(
+    req: RunReq,
+    seed: &(Engine, Module),
+    compiler: &CompilerSource,
+    fault: Option<&str>,
+) -> Result<()> {
     let (externs, rest) = req.lists();
-    let (out_dir, timeout, names) = match rest.as_slice() {
-        [d, t, names @ ..] => (*d, t.parse::<u64>().ok(), names),
+    let (out_dir, timeout, concise, cases) = match rest.as_slice() {
+        [d, t, c, cases @ ..] => (*d, t.parse::<u64>().ok(), *c == "1", cases),
         _ => bail!("vl run --batch: the seed sent no out dir"),
     };
+    if timeout.is_some() && !matches!(compile_collector()?, Collector::Copying) {
+        bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
+    }
+    let flags: &[String] = if concise { &["--concise".to_string()] } else { &[] };
+    let mut argv = build_argv("run", flags)?;
+    argv[1] = "--color-stderr=never".to_string();
+    let cases: Vec<(&str, &str)> = cases.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let workers = if compile_pool_allowed() { test_compile_workers(0, cases.len()) } else { 1 };
     STRICT_DEFINES.store(false, Ordering::Relaxed);
     *GLOBAL_DEFINES.lock().unwrap() = externs
         .iter()
@@ -7458,7 +7475,19 @@ fn serve_batch(req: RunReq, cases: Vec<BatchCase>) -> Result<()> {
             }
         });
     }
-    for ((case, spent), name) in cases.into_iter().zip(names) {
+    let compile = |file: &str| {
+        let start = std::time::Instant::now();
+        CASE_DEADLINE.with(|c| c.set(timeout.map(|t| start + std::time::Duration::from_secs(t))));
+        let mut args = argv.clone();
+        args.push(file.to_string());
+        let case = batch_case(&args, seed, compiler, fault);
+        CASE_DEADLINE.with(|c| c.set(None));
+        (case, start.elapsed())
+    };
+    let compiled = cases.chunks(BATCH_CHUNK).flat_map(|chunk| {
+        parallel_map_stack(chunk.len(), workers, Some(MAIN_THREAD_STACK), |i| compile(chunk[i].1))
+    });
+    for ((case, spent), (name, _)) in compiled.zip(&cases) {
         let captured: Arc<Mutex<Vec<u8>>> = Arc::default();
         let sink = {
             let buf = captured.clone();
@@ -8231,8 +8260,8 @@ fn report_check_run(store: &mut Store<()>, inst: &Instance) {
 }
 
 /// One pool worker: a fresh compiler instance on `module`, driven through the same
-/// command loop in compile-one mode (`cliTestPoolStage(2)`, or 3 for a `--batch` run's
-/// program when `run`) over the single file `path`. `Ok(Ok(bytes))` is the emitted module; `Ok(Err(text))` is the file's
+/// command loop in compile-one mode (`cliTestPoolStage(2)`) over the single file
+/// `path`. `Ok(Ok(bytes))` is the emitted test module; `Ok(Err(text))` is the file's
 /// report entry when it did not compile; `Err` is the compiler itself failing.
 ///
 /// Each worker is a fresh instance, so it is one compile-cache action: keyed on the seed and
@@ -8244,9 +8273,7 @@ fn compile_test_file_pooled(
     source: &CompilerSource,
     path: &str,
     color_arg: &str,
-    run: bool,
 ) -> Result<std::result::Result<Vec<u8>, String>> {
-    let stage = 2 + i32::from(run);
     let action = compile_cache::Action::new("test-pool", || {
         let (root, cwd) = staged_root_and_cwd();
         Some(vec![
@@ -8254,13 +8281,13 @@ fn compile_test_file_pooled(
             ["test", path, color_arg].join("\0").into_bytes(),
             root.into_bytes(),
             cwd.into_bytes(),
-            format!("cliTestPoolStage={stage}").into_bytes(),
+            b"cliTestPoolStage=2".to_vec(),
         ])
     });
     compile_cache::serve(
         action.as_ref(),
         &read_module_key,
-        || compile_test_file_cold(engine, module, source, path, color_arg, stage),
+        || compile_test_file_cold(engine, module, source, path, color_arg),
         |r| match r.as_ref().ok()? {
             Ok(bytes) => Some([&[0u8][..], bytes].concat()),
             Err(text) => Some([&[1u8][..], text.as_bytes()].concat()),
@@ -8279,7 +8306,6 @@ fn compile_test_file_cold(
     source: &CompilerSource,
     path: &str,
     color_arg: &str,
-    stage: i32,
 ) -> Result<std::result::Result<Vec<u8>, String>> {
     let (mut store, inst) = instantiate_compiler(engine, module, source)?;
     let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
@@ -8294,17 +8320,8 @@ fn compile_test_file_cold(
         arg_commit.call(&mut store, ())?;
     }
     stage_vl_root_and_cwd(&mut store, &inst)?;
-    // Stage 3 compiles the file as `vl run` does: no test protocol, with the name section, and
-    // prints the compile's instruments as a run does.
-    let mut rep_shadow = false;
-    if stage == 3 {
-        rep_shadow = arm_compile(&mut store, &inst, Names::Full, LinkOpts::default())?;
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOneShot") {
-            set.call(&mut store, 1)?;
-        }
-    }
     inst.get_typed_func::<i32, i32>(&mut store, "cliTestPoolStage")?
-        .call(&mut store, stage)?;
+        .call(&mut store, 2)?;
     let next = inst.get_typed_func::<(), i32>(&mut store, "cliNext")?;
     let cmd_path = StrOut::probe(&mut store, &inst, "cliCmdPath")?;
     let cmd_data = StrOut::probe(&mut store, &inst, "cliCmdData")?;
@@ -8315,7 +8332,6 @@ fn compile_test_file_cold(
     let exit_code = inst.get_typed_func::<(), i32>(&mut store, "cliExitCode")?;
     let mut bytes: Option<Vec<u8>> = None;
     let mut printed = String::new();
-    let resident0 = resident_bytes();
     loop {
         match from_compiler(next.call(&mut store, ()))? {
             CMD_DONE => break,
@@ -8348,9 +8364,6 @@ fn compile_test_file_cold(
         }
     }
     let code = exit_code.call(&mut store, ())?;
-    if stage == 3 {
-        report_compiled(&mut store, &inst, path, resident0, rep_shadow && bytes.is_some())?;
-    }
     Ok(match (code, bytes) {
         (0, Some(b)) => Ok(b),
         (1, _) => Err(cmd_data.read(&mut store)?),
@@ -8757,8 +8770,8 @@ const CMD_ARM: i32 = 26;
 /// `vl run`: run `buildBytes` (or the file `cliCmdPath` as it is) as `cliCmdData` says
 /// (`RunReq`). The session ends after it; the program runs once the compiler is dropped.
 const CMD_RUN: i32 = 27;
-/// `vl run --batch`: run every case the compile pool compiled (`RunReq`, its fields followed by
-/// the out dir, `--case-timeout` and each case's output name).
+/// `vl run --batch`: run each case as a `vl run` session (`RunReq`, its fields followed by the out
+/// dir, `--case-timeout`, `1` under `--concise`, and each case's output name and file).
 const CMD_RUN_BATCH: i32 = 28;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
@@ -9042,15 +9055,15 @@ fn cli_pump(args: &[String]) -> Result<()> {
         }
         _ => pump_session(args, &compiler, color_arg, fault.as_deref(), &mut out).map(|c| (c, None)),
     })?;
+    if let (Some(r), Some(seed)) = (out.run.take(), out.seed.take()) {
+        serve_batch(r, &seed, &compiler, fault.as_deref())?;
+    }
     finish_guest_profile();
     if gc_stats {
         print_compile_gc_stats();
     }
     if let Some(r) = run {
         finish_gc_stats(gc_stats, serve_run(r, &after_dash))?;
-    }
-    if let Some(r) = out.run.take().filter(|_| batch) {
-        serve_batch(r, out.batch)?;
     }
     if let Some(msg) = unused_defines_error().filter(|_| args[0] == "test") {
         eprintln!("vl test: {msg}");
@@ -9084,9 +9097,9 @@ struct PumpOut {
     requests: usize,
     /// `vl run`'s program, from `CMD_RUN`; `vl run --batch`'s, from `CMD_RUN_BATCH`.
     run: Option<RunReq>,
-    /// `vl run --batch`'s cases in order, from the compile pool: a module, or the case's `.err`,
-    /// and the time its compile took of its `--case-timeout`.
-    batch: Vec<BatchCase>,
+    /// The loaded seed: `CMD_RUN_BATCH` leaves the batch's here, and a case's session starts with
+    /// it, instantiating that and leaving its module for the batch's engine to compile.
+    seed: Option<(Engine, Module)>,
 }
 
 /// A `vl run` session's `CMD_RUN`: the module `bytes`, or the file `path` to load as it is, and
@@ -9243,6 +9256,36 @@ fn session_cached(
     color_arg: &str,
     fault: Option<&str>,
 ) -> Result<(i32, Option<RunReq>)> {
+    let (code, sink, hit) = session_result(kind, args, compiler, color_arg, fault, None)?;
+    play(sink.capture.as_deref().unwrap_or_default(), hit)?;
+    Ok((code, sink.run))
+}
+
+/// `session_cached`'s session, its captured events unplayed, and whether it was a hit. A
+/// `vl run --batch` case passes the batch's loaded `seed`: it is always captured, and records
+/// its own thread's reads, since other cases run beside it.
+fn session_result(
+    kind: &str,
+    args: &[String],
+    compiler: &CompilerSource,
+    color_arg: &str,
+    fault: Option<&str>,
+    seed: Option<&(Engine, Module)>,
+) -> Result<(i32, PumpOut, bool)> {
+    let case = seed.is_some();
+    let session = |capture: bool| {
+        let capture = capture.then(Vec::new);
+        let mut sink = PumpOut { capture, seed: seed.cloned(), ..PumpOut::default() };
+        match pump_session(args, compiler, color_arg, fault, &mut sink) {
+            Ok(code) => Ok((code, sink)),
+            Err(e) => {
+                if !case {
+                    play(sink.capture.as_deref().unwrap_or_default(), false)?;
+                }
+                Err(e)
+            }
+        }
+    };
     let action = compile_cache::Action::new(kind, || {
         let (root, cwd) = staged_root_and_cwd();
         let keyed = match args.iter().position(|a| a == "--") {
@@ -9258,26 +9301,15 @@ fn session_cached(
             cwd.into_bytes(),
         ])
     })
-    .map(compile_cache::Action::process_wide);
+    .map(|a| if case { a } else { a.process_wide() });
     if action.is_none() {
-        let mut sink = PumpOut::default();
-        let code = pump_session(args, compiler, color_arg, fault, &mut sink)?;
-        return Ok((code, sink.run));
+        return session(case).map(|(code, sink)| (code, sink, false));
     }
     let mut hit = false;
-    let run = compile_cache::serve(
+    let (code, sink) = compile_cache::serve(
         action.as_ref(),
         &read_module_key,
-        || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), ..PumpOut::default() };
-            match pump_session(args, compiler, color_arg, fault, &mut sink) {
-                Ok(code) => Ok((code, sink)),
-                Err(e) => {
-                    play(sink.capture.as_deref().unwrap_or_default(), false)?;
-                    Err(e)
-                }
-            }
-        },
+        || session(true),
         |r| {
             let (code, sink) = r.as_ref().ok()?;
             (!sink.side_effect && *code != EXIT_COMPILER_BUG).then(|| pack_session(*code, sink))
@@ -9290,9 +9322,7 @@ fn session_cached(
             None => malformed_cached_result(),
         },
     )?;
-    let (code, sink) = run;
-    play(sink.capture.as_deref().unwrap_or_default(), hit)?;
-    Ok((code, sink.run))
+    Ok((code, sink, hit))
 }
 
 /// A session result as one stored blob: the exit code, then per event its tag (`0` stdout, `1`
@@ -9372,9 +9402,17 @@ fn pump_session(
     // A build (and a run's) is a one-shot compile, which `$VL_COMPILE_GC` may run under the null
     // collector.
     let build = matches!(args.first().map(String::as_str), Some("build" | "run"));
-    let engine = if build { one_shot_engine()? } else { copying_seed_engine()? };
+    let engine = match &sink.seed {
+        Some((engine, _)) => engine.clone(),
+        None if build => one_shot_engine()?,
+        None => copying_seed_engine()?,
+    };
     // The seed reads the command line, so one that does not load ends the run with the remedy.
-    let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
+    let loaded = match &sink.seed {
+        Some((engine, m)) => instantiate_compiler(engine, m, compiler).map(|pair| (pair, m.clone())),
+        None => load_compiler_keep(&engine, compiler),
+    };
+    let ((mut store, inst), compiler_module) = match loaded {
         Ok(loaded) => loaded,
         Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => return Err(e),
         Err(e) => seed_unloaded(e),
@@ -9506,9 +9544,9 @@ fn pump_session(
                 // A missing file commits `found = 0` (the VL program raises its own
                 // unresolvable-import / cannot-read diagnostic).
                 RootIn::note(&root_in, &mut store, &path)?;
-                QUIET_NOT_UTF8.store(!entry_read && args[0] == "run", Ordering::Relaxed);
+                QUIET_NOT_UTF8.with(|q| q.set(!entry_read && args[0] == "run"));
                 let data = read_module_key(&path);
-                QUIET_NOT_UTF8.store(false, Ordering::Relaxed);
+                QUIET_NOT_UTF8.with(|q| q.set(false));
                 // A build's entry read carries its parsed command line, which arms the compile.
                 if !entry_read {
                     entry_read = true;
@@ -9691,7 +9729,7 @@ fn pump_session(
                 // run phases attribute by. The first compiler failure, in queue order,
                 // fails the run as the serial compile would have.
                 let jobs = inst.get_typed_func::<(), i32>(&mut store, "cliTestJobsWanted")?;
-                let mut workers = test_compile_workers(jobs.call(&mut store, ())?, test_queue.len());
+                let workers = test_compile_workers(jobs.call(&mut store, ())?, test_queue.len());
                 if test_trace_on() {
                     eprintln!("vl-test-trace workers phase=compile n={workers}");
                 }
@@ -9702,43 +9740,19 @@ fn pump_session(
                 let queue = std::mem::take(&mut test_queue);
                 // The seed names the worker's flags, the colour it resolved last; an older seed
                 // leaves the colour to the host's.
-                // `vl run --batch` heads them with `run <--case-timeout>`.
-                let mut resolved = cmd_data.read(&mut store)?;
-                let timeout = match resolved.strip_prefix("run ") {
-                    Some(rest) => {
-                        let (t, flags) = rest.split_once('\n').unwrap_or((rest, ""));
-                        let t = t.parse::<u64>().ok();
-                        if t.is_some() && !matches!(compile_collector()?, Collector::Copying) {
-                            bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
-                        }
-                        resolved = flags.to_string();
-                        if !compile_pool_allowed() {
-                            workers = 1;
-                        }
-                        Some(t)
-                    }
-                    None => None,
-                };
+                let resolved = cmd_data.read(&mut store)?;
                 let last = resolved.rsplit('\n').next().unwrap_or_default();
                 let color_arg = if last.starts_with("--color=") { &resolved } else { color_arg };
-                let compile = |i: usize| {
-                    compile_test_file_pooled(&engine, &compiler_module, &compiler, &queue[i], color_arg, false)
-                };
-                if let Some(t) = timeout {
-                    sink.batch = parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
-                        batch_case(&queue[i], t, || {
-                            compile_test_file_pooled(&engine, &compiler_module, &compiler, &queue[i], color_arg, true)
-                        })
-                    });
-                    for case in &sink.batch {
-                        commit.call(&mut store, i32::from(case.0.is_err()))?;
-                    }
-                    continue;
-                }
                 let outcomes =
                     parallel_map_stack(queue.len(), workers, Some(MAIN_THREAD_STACK), |i| {
                         let start_us = epoch.elapsed().as_micros();
-                        let r = compile(i);
+                        let r = compile_test_file_pooled(
+                            &engine,
+                            &compiler_module,
+                            &compiler,
+                            &queue[i],
+                            color_arg,
+                        );
                         if trace {
                             test_trace_stamp("compile", i, start_us, epoch.elapsed().as_micros());
                         }
@@ -10017,7 +10031,15 @@ fn pump_session(
                 // The compile's instruments, as a one-shot compile prints them.
                 let rc = cmd_data.read(&mut store)?.parse::<i32>().unwrap_or(0);
                 let path = cmd_path.read(&mut store)?;
-                report_compiled(&mut store, &inst, &path, resident0, rc == 0 && rep_shadow)?;
+                report_guest_fuel(&store);
+                report_guest_alloc(resident0);
+                report_compile(&inst, &mut store, &path);
+                if rc == 0 && rep_shadow {
+                    report_rep_shadow(&inst, &mut store, &path)?;
+                }
+                if gc_stats_on() {
+                    compile_end_live(&mut store);
+                }
                 let mut bytes = Vec::new();
                 let mut verdict = Ok(());
                 if rc == 0 {
@@ -10044,7 +10066,7 @@ fn pump_session(
                 rep_shadow = arm_build(&mut store, &inst, &record)?;
             }
             CMD_RUN_BATCH => {
-                sink.side_effect = true;
+                sink.seed = Some((engine.clone(), compiler_module.clone()));
                 sink.run = Some(RunReq { fields: cmd_data.read(&mut store)?, ..RunReq::default() });
             }
             CMD_RUN => {
@@ -10058,7 +10080,9 @@ fn pump_session(
                     req.bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
                     // The module the program engine refuses is located while the compiler that
                     // emitted it is live; one it accepts is not compiled again for the run.
-                    if js_engine::resolve(js_engine::engine_named(req.field(0))).is_none() {
+                    if sink.seed.is_none()
+                        && js_engine::resolve(js_engine::engine_named(req.field(0))).is_none()
+                    {
                         let engine = program_engine(&req)?;
                         match from_user(user_module(&engine, &req.bytes)) {
                             Ok(m) => req.compiled = Some((engine, Some(m))),
@@ -10088,28 +10112,6 @@ fn pump_session(
         report_check_run(&mut store, &inst);
     }
     Ok(code)
-}
-
-/// The instruments a compile of `path` prints once it returns (`rep_shadow` when it emitted with
-/// the rep shadow armed): guest fuel and allocation since `resident0`, the per-compile reports,
-/// the rep shadow's disagreements and the live set at its end.
-fn report_compiled(
-    store: &mut Store<()>,
-    inst: &Instance,
-    path: &str,
-    resident0: u64,
-    rep_shadow: bool,
-) -> Result<()> {
-    report_guest_fuel(store);
-    report_guest_alloc(resident0);
-    report_compile(inst, store, path);
-    if rep_shadow {
-        report_rep_shadow(inst, store, path)?;
-    }
-    if gc_stats_on() {
-        compile_end_live(store);
-    }
-    Ok(())
 }
 
 /// The engine's verdict on module `bytes`, as a run would load it: its refusal with the heap
