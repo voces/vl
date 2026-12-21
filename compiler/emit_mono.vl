@@ -629,6 +629,7 @@ import {
 import { parseI32 } from "./emit_bignum"
 import { tyHasLitDeep } from "./emit_anon_fields"
 import {
+  fnHasUnannotatedParam,
   sFieldTypeAt,
   sIsAnonRow,
   sScanLim,
@@ -764,7 +765,6 @@ import {
   elabClosedSigAtPins,
   elabDeclOnePin,
   elabDeliveredBundleSigs,
-  elabDeliveredBundles,
   elabDeliveredSlotTy,
   elabDemand,
   elabFnUnionArmAt,
@@ -789,7 +789,6 @@ import {
   elabLamProducerSigs,
   elabListFnElemTyAt,
   elabMakerTwinHeld,
-  elabMemberKeyAt,
   elabMemberKeyAtTys,
   elabNodeRepAt,
   elabNodeTyAgreed,
@@ -6151,9 +6150,6 @@ function monoShAliasBind(origFe: i32, ns: string[], ts: i32[]) {
 // Callee identifiers resolved through a `let` alias chain: their calls are never re-spelled to
 // the lambda's instance, since the alias may hold another value at run time (D3849).
 let monoNoRename: i32[] = []
-// Reads a bundle hands whole: each signature instances the binding afresh, which no write
-// forces, so they are kept from rename without being taken as a reassigned binding's (D15597).
-let monoBundleReads: i32[] = []
 // Callee identifiers that read a `let`/`const`, keyed to that binding, once renamed to an instance.
 let monoAliasCallDecl: {[i32]: i32} = Map()
 
@@ -9249,8 +9245,7 @@ function monoMakeInstanceLater(
     const written = monoArmLamFe(calleeIx, cal3) < 0
       && !fnTagTyIsTagged(nodeTyIxOf(calleeIx))
       && (monoNameWrittenAt(cal3.identName, calleeIx)
-      || i32ListHas(monoNoRename, calleeIx)
-      && !i32ListHas(monoBundleReads, calleeIx))
+      || i32ListHas(monoNoRename, calleeIx))
     if (written && calleeIx != monoWriteCoercedCall) {
       // A frame-keyed instance differs by its enclosing instance, not its argument type.
       if callFrame >= 0 {
@@ -18252,32 +18247,6 @@ function monoAliasLetLamFe(ix: i32, ctx: i32): i32 {
   return identClosureFeOfRead(wl[0], wl[1])
 }
 
-// Coerces each function named as a positional argument of call `n`, where the callee's pinned
-// type takes a bundle there, at each of the bundle's signatures (D14841).
-function monoCoerceBundleArgs(n: Call, ctx: i32): i32 {
-  const an = monoCalleeAnnNode(n.callFn, ctx)
-  const at = if an >= 0 { nodeTyIxOf(an) } else { -1 }
-  if at < 0 || at >= T.tys.length || elabDeliveredBundles().length == 0 {
-    return 0
-  }
-  const f = tyAt(at)
-  if !(f is TyFunc) { return 0 }
-  let i = 0
-  while i < n.callArgs.length && i < f.fnParamTypes.length {
-    const bs = elabDeliveredBundleSigs(f.fnParamTypes[i])
-    if bs.length > 0 && nodeAt(unwrapParen(n.callArgs[i])) is Ident {
-      // The read stays the generic, so each signature instances it afresh.
-      monoNoRename.push(unwrapParen(n.callArgs[i]))
-      monoBundleReads.push(unwrapParen(n.callArgs[i]))
-      for sg in bs {
-        if (monoCoerceFnValueName(n.callArgs[i], ctx, sg) < 0) { return -1 }
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // Coerces each function named as a positional argument of call `n` at the parameter type the
 // callee value's concrete function type gives it, declared or as the elaboration types it in this
 // instance, where `dfe`, the callee's slot, declares none; a type naming a type variable or a hole
@@ -18286,7 +18255,6 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
   for nm in n.callArgNames {
     if nm != "" { return 0 }
   }
-  if monoCoerceBundleArgs(n, ctx) < 0 { return -1 }
   let ct = nodeTyIxOf(n.callFn)
   if ct < 0 || ct >= T.tys.length { return 0 }
   // An open callee reads the type the elaboration gives it in this instance, and spells its
@@ -21284,41 +21252,12 @@ function monoTwoListArgFail(
   return 0
 }
 
-// The slot built for bundle field `k` of `sigs` from the lambda literal `x` read in function
-// `fnIx`, as the row records it; -1 where the row holds none.
-export function monoBundleFe(x: i32, fnIx: i32, sigs: i32[], k: i32): i32 {
-  if k < 0 || k >= sigs.length { return -1 }
-  return monoCadRowFe(elabSrcDecl(unwrapParen(x)), monoCadInstOf(fnIx), sigs[k])
-}
-
-// The slot built for the function read `x` in function `fnIx` at signature `sig`, as the row
-// records it; -1 where the row holds none.
-export function monoBundleReadFe(x: i32, fnIx: i32, sig: i32): i32 {
-  const r = unwrapParen(x)
-  const fe = monoCadRowFe(r, monoCadInstOf(fnIx), sig)
-  if fe >= 0 || r < 0 || !(nodeAt(r) is Ident) { return fe }
-  // A `const` bound to a lambda reads the closure the row keeps at the lambda, under this
-  // instance or, for one lifted out of every instance, under none (D15597).
-  const d = identDeclOf(r)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(r) }
-  if !(dn is LetDecl) || dn.letKw != "const" { return -1 }
-  return monoLamRowFe(unwrapParen(dn.letInit), fnIx, sig)
-}
-
-// The closure the row keeps for lambda `v` read in `fnIx` at `sig`: under this instance, under
-// none for one lifted out of every instance (D15597), else, for a lambda no encloser instance
-// clones, the one instance per signature every encloser shares, kept under the instance its
-// slot's frame names (D15600). -1 where `v` is no lambda or the row holds none.
-export function monoLamRowFe(v: i32, fnIx: i32, sig: i32): i32 {
-  if v < 0 || !(nodeAt(v) is FuncDecl) { return -1 }
-  const own = monoCadRowFe(v, monoCadInstOf(fnIx), sig)
-  if own >= 0 { return own }
-  const free = monoCadRowFe(v, -1, sig)
-  if free >= 0 || cadCloneInst.has(v) { return free }
-  const slot = monoSlotOfLamNode(v)
-  const pf = if slot >= 0 && slot < fnParent.length { fnParent[slot] } else { -1 }
-  if pf < 0 || pf >= fnStmts.length { return -1 }
-  return monoCadRowFe(v, monoCadInstOf(fnStmts[pf]), sig)
+// The slot the closure row records for the lambda dispatch arm read `f` in function `fnIx` at
+// signature `sig`: at its lambda, else at the read; -1 where the row holds none.
+export function monoArmRowFe(f: i32, fnIx: i32, sig: i32): i32 {
+  const inst = monoCadInstOf(fnIx)
+  const own = monoCadRowFe(identDeclOf(f), inst, sig)
+  return if own >= 0 { own } else { monoCadRowFe(unwrapParen(f), inst, sig) }
 }
 
 // The delivery token for the function value read `read` in function `fnIx` returns: the closure
@@ -21356,13 +21295,12 @@ function monoCadRowFe(site: i32, inst: i32, sig: i32): i32 {
 }
 
 // Where the callee's instance calls its parameter `i` at two or more signatures, pins the parameter
-// at the bundle record the elaboration delivers call `callIx`'s argument `arg` at, and builds its
-// members. 0, -1 on a failure, or 1 where the argument is no bundle.
+// at the bundle record the elaboration delivers call `callIx`'s argument `arg` at, whose members the
+// elaboration's demands build. 0, -1 on a failure, or 1 where the argument is no bundle.
 function monoElabBundlePin(
   arg: i32,
   i: i32,
   callIx: i32,
-  ctx: i32,
   pinned: string[],
   pinTys: i32[],
 ): i32 {
@@ -21376,73 +21314,9 @@ function monoElabBundlePin(
     )
   }
   if !elabPinIsBundleOf(bt, sigs) { return 1 }
-  if monoBundleMembers(arg, sigs, bt, ctx) < 0 { return -1 }
+  if monoBundleRecordAt(bt, arg) < 0 { return -1 }
   pinned.push(sNames[bundleRecordRowOfTy(bt)])
   pinTys.push(bt)
-  return 0
-}
-
-// Instances each function value `arg` names at every one of `sigs`, in frame `ctx`, and gives
-// their bundle record `bt` its row: a hole lambda literal, a read of a generic or of a function
-// nested in this frame, or a choice of them (D15450). 0, or -1 on a failure.
-function monoBundleMembers(arg: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
-  const x = unwrapParen(arg)
-  const lv: i32[] = []
-  if x >= 0 && nodeAt(x) is IfStmt {
-    tailValueLeaves(x, lv)
-  } else {
-    lv.push(x)
-  }
-  for l in lv {
-    if l >= 0
-      && nodeAt(l) is Ident
-      && monoBundleNamedPin(l, sigs, bt, ctx) < 0 {
-      return -1
-    }
-    const lfe = if l >= 0 && nodeAt(l) is FuncDecl { monoLamValueFe(l, ctx) } else { -1 }
-    if lfe >= 0
-      && lfe < monoGen.length
-      && monoGen[lfe] == 1
-      && monoLamIsHole(lfe) {
-      for sg in sigs {
-        const f = tyAt(sg)
-        if !(f is TyFunc) { return -1 }
-        const pn: string[] = []
-        for pt in f.fnParamTypes { pn.push(monoPinOfClosedTy(pt)) }
-        if monoInstanceFor(lfe, pn, l, sg, f.fnParamTypes, f.fnParamTypes) < 0 {
-          return -1
-        }
-      }
-    }
-  }
-  return if monoBundleRecordAt(bt, arg) < 0 { -1 } else { 0 }
-}
-
-// `monoBundleMembers` for a generic named by read `x`, or a function nested in this frame, handed
-// to a parameter called at each of `sigs`: its instance at each is built. 0, -1 on a failure, or 1
-// where the read is neither.
-function monoBundleNamedPin(x: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
-  const nested = identClosureFeOfRead(x, ctx) >= 0
-  if !monoCalleeIsGeneric(x) && !nested { return 1 }
-  const d = identDeclOf(x)
-  for sg in sigs {
-    const sf = tyAt(sg)
-    if tyHasTyVar(sg) || !(sf is TyFunc) { return 1 }
-    if !nested && elabMemberKeyAt(d, sf.fnParamTypes, -1) < 0 {
-      return emitFailAt(
-        "emitProgram: monomorphize: a generic handed as a bundle has no instance at one of its "
-          + "signatures",
-        x,
-      )
-    }
-  }
-  if monoBundleRecordAt(bt, x) < 0 { return -1 }
-  // The read stays the generic, so each signature instances it afresh.
-  monoNoRename.push(x)
-  monoBundleReads.push(x)
-  for sg in sigs {
-    if monoCoerceFnValueName(x, ctx, sg) < 0 { return -1 }
-  }
   return 0
 }
 
@@ -21533,7 +21407,7 @@ function monoPinHoleParam(
   const hm = elabCallHandMember(monoCallTplOf(callIx), i)
   if hm >= -1 { bundleHandMemberNote(args[i], hm) }
   // A lambda the callee calls at two or more signatures is handed as a bundle (D14841).
-  const bun = monoElabBundlePin(args[i], i, callIx, ctx, pinned, pinTys)
+  const bun = monoElabBundlePin(args[i], i, callIx, pinned, pinTys)
   if bun != 1 { return bun }
   // A hole lambda that calls its own parameter at two or more signatures, handed to a parameter
   // the callee only calls, is a closure taking that parameter's bundle.
@@ -22140,7 +22014,7 @@ function monoPinAnnotatedParam(
     // A generic the instance calls at two or more signatures is handed as a bundle, as it is to a
     // hole (D15575).
     if tpBare {
-      const bun = monoElabBundlePin(args[i], i, callIx, ctx, pinned, pinTys)
+      const bun = monoElabBundlePin(args[i], i, callIx, pinned, pinTys)
       if bun != 1 {
         while pinOwn.length < pinned.length {
           pinOwn.push(pinTys[pinOwn.length])
@@ -27116,7 +26990,6 @@ export function monomorphize(stmts: i32[]) {
   monoProgNames = Map()
   monoProgNamesDeep = false
   monoNoRename = []
-  monoBundleReads = []
   monoArmCall = -1
   monoArmCtx = -1
   monoBakeSpecK = -1
@@ -27344,14 +27217,12 @@ export function monomorphize(stmts: i32[]) {
     }
     fe2 = fe2 + 1
   }
-  // A hole lambda written into a slot holding a record is instanced at each of its signatures, in
-  // its own frame (D17572).
+  // A hole lambda written into a slot holding a record gives that record its row (D17572).
   for pl in elabLamProducerList() {
     const ps = elabLamProducerSigs(pl)
-    const pbt = if ps.length >= 2 { bundleRecordTyOf(ps) } else { -1 }
-    const pf = monoTopFrameOf(pl)
-    // A read of a generic or hole-parameter function is instanced as a bundle read of it.
-    if pbt >= 0 && monoBundleMembers(pl, ps, pbt, pf) < 0 { return -1 }
+    if ps.length >= 2 && monoBundleRecordAt(bundleRecordTyOf(ps), pl) < 0 {
+      return -1
+    }
   }
   if monoCloCoerceBuild() < 0 { return -1 }
   // Lambdas the flow table pins come first: the table's classes already span every binding a
@@ -27382,9 +27253,14 @@ export function monomorphize(stmts: i32[]) {
     }
     fe3 = fe3 + 1
   }
+  // The keyless slots of each declaration the demands mint units of under an enclosing instance.
+  const served: i32[] = []
   for sd in instSigDemands(nDecl) {
     if monoPinLamAtTysKey(sd.sdFe, sd.sdTys, false, sd.sdFrame, sd.sdKey) < 0 {
       return -1
+    }
+    if sd.sdFrame >= 0 {
+      for q in sd.sdKeyless { served.push(q) }
     }
   }
   // Every element is instanced or rewritten: a stamped literal's open element no path instanced
@@ -27411,7 +27287,7 @@ export function monomorphize(stmts: i32[]) {
     }
     se = se + 1
   }
-  const prc = monoPruneTemplates(nDecl)
+  const prc = monoPruneTemplates(nDecl, served)
   if prc < 0 { return prc }
   monoCallReturnedRecReads()
   // Each un-annotated binding the walk left open takes the closed type the elaboration or its
@@ -27710,7 +27586,7 @@ function monoSameTyCtor(a: i32, b: i32): boolean {
 // `monomorphize`'s last stage, over the first `nDecl` slots: retypes the cells an instantiated
 // hole lambda seeds, then stubs every template no instance replaced and nothing reaches. Refuses
 // an exported generic and an unpinned lambda stored as an element; returns 0 or that failure.
-function monoPruneTemplates(nDecl: i32) {
+function monoPruneTemplates(nDecl: i32, served: i32[]) {
   // Prune the un-instantiated `<T>` generics into a concrete no-op stub (same name, no
   // params, void body). The first instance replaces the slot, so a slot still equal to its
   // captured original has no caller; importing a module for some of its generics pulls in
@@ -27869,25 +27745,34 @@ function monoPruneTemplates(nDecl: i32) {
             }
           }
         }
-        if prune {
-          const noTP: string[] = []
-          const noPs: i32[] = []
-          buildFnMapNoteFnSlotWrite()
-          monoStubSlots.push(gp)
-          fnStmts[gp] = mkFunc(
-            gfn.fnName,
-            noTP,
-            noPs,
-            -1,
-            mkBlock([], gfn.pos),
-            gfn.pos,
-          )
-        }
+        if prune { monoStubSlot(gp, gfn) }
       }
     }
     gp = gp + 1
   }
+  // A hole function's copy that resolves to no one key, where the demands mint its units, serves
+  // none.
+  for q in served {
+    const dfn = nodeAt(fnStmts[q])
+    if dfn is FuncDecl && fnHasUnannotatedParam(q) { monoStubSlot(q, dfn) }
+  }
   return monoInertArgsStubbed()
+}
+
+// Prunes slot `gp`, holding `gfn`, to a stub of its name with no parameters and an empty body.
+function monoStubSlot(gp: i32, gfn: FuncDecl) {
+  const noTP: string[] = []
+  const noPs: i32[] = []
+  buildFnMapNoteFnSlotWrite()
+  monoStubSlots.push(gp)
+  fnStmts[gp] = mkFunc(
+    gfn.fnName,
+    noTP,
+    noPs,
+    -1,
+    mkBlock([], gfn.pos),
+    gfn.pos,
+  )
 }
 
 // Whether the nested function or `const`-bound lambda in slot `gp` is never called: it, or a
@@ -28578,7 +28463,6 @@ export function phaseRelease_emit_mono(p: i32) {
     monoActiveDepth = []
     monoAliasCallDecl = Map()
     monoBindCalled = Map()
-    monoBundleReads = []
     monoCellCoercedSig = Map()
     monoCellWrites = Map()
     monoCgcAliasScope = []

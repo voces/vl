@@ -10,7 +10,13 @@ import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { tagSetAtPos } from "./tag_set_at"
 import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
-import { ekParent, elabKeyAt, elabLitElemSig, elabSrcDecl } from "./emit_elab"
+import {
+  ekParent,
+  elabDeliveredBundleSigs,
+  elabKeyAt,
+  elabLitElemSig,
+  elabSrcDecl,
+} from "./emit_elab"
 import { elabCopyEnter, elabCopyIn, elabCopyLeave } from "./elab_walk_keys"
 import {
   fnTagArmsAt as dispatchArmsAt,
@@ -70,21 +76,22 @@ import {
   fnrepParamDeclTy,
   fnrepTyIsId,
 } from "./fnrep_decided"
-import { fnPosHeader, fnPosHeaderOn } from "./inst_src"
+import { fnPosHeader, fnPosHeaderOn, instHeaderKey } from "./inst_src"
 import { instFitAt, instFitReadsAt } from "./inst_is"
 import {
   instCallSlotFrom,
   instDeclSlotsMany,
-  instFamilyKeyed,
-  instValueDeclOf,
   instFamilyAnySlot,
+  instFamilyKeyed,
   instFamilySlot,
+  instFamilySlotFrom,
   instHeaderCallSlot,
   instHeaderFnSlot,
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderValueSlot,
   instSlotAtSig,
+  instValueDeclOf,
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
@@ -224,11 +231,9 @@ import {
 } from "./emit_sig_tokens"
 import {
   litAliasTyOrSelf,
+  monoArmRowFe,
   monoBuiltSigOf,
-  monoBundleFe,
-  monoBundleReadFe,
   monoFnBuiltRetLitTy,
-  monoLamRowFe,
 } from "./emit_mono"
 import {
   boxTagOfTy,
@@ -496,6 +501,7 @@ import {
 import {
   BundlePick,
   CallRefArgArm,
+  CallRefBundleArg,
   CapturedArgArm,
   FieldStoreValArm,
   GlobalCtx,
@@ -9593,24 +9599,22 @@ function bundleWrapBuild(
   return irBLetTempTy(b, r, arg, rep, rty)
 }
 
-// The slot of bundle argument `arg`'s member at signature `sig`: under a header, the member there
-// (`instFamilySlot`, -1 for none) of the family the header keys of the lambda `arg` spells or a
-// function read names, through a `const` bound to a lambda; for a root family, the closure mono's
-// row keeps.
+// The slot of bundle argument `arg`'s member at signature `sig`: the member there
+// (`instFamilySlotFrom`, -1 for none) of the family of the lambda `arg` spells or a function read
+// names, through a `const` bound to a lambda, among the kids of the instance building this body.
 function bundleMemberFe(arg: i32, sig: i32, fnRead: boolean): i32 {
   const u = unwrapParen(arg)
   const d = if fnRead && u >= 0 && nodeAt(u) is Ident { identDeclOf(u) } else { u }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const decl = if dn is LetDecl && dn.letKw == "const" { unwrapParen(dn.letInit) } else { d }
-  if decl >= 0 && nodeAt(decl) is FuncDecl && instFamilyKeyed(decl) {
-    return instFamilySlot(decl, sig)
-  }
-  return if fnRead { monoBundleReadFe(arg, ibFnIx, sig) } else { monoBundleFe(arg, ibFnIx, [sig], 0) }
+  if decl < 0 || !(nodeAt(decl) is FuncDecl) { return -1 }
+  const from = if instHeaderKey >= 0 { instHeaderKey } else { elabKeyAt(ibFnIx) }
+  return instFamilySlotFrom(decl, sig, from)
 }
 
 // The record of closures at struct row `si`, of type `rty`, holding `sigs`, built from `arg`: the
-// closure of each signature's instance (`monoBundleFe`, or `monoBundleReadFe` for a function read)
-// in the row's field order, then the record, as `emitBundleArg` and `emitBundleReadArg` write it.
+// closure of each signature's member (`bundleMemberFe`) in the row's field order, then the record,
+// as `emitBundleArg` and `emitBundleReadArg` write it.
 function bundleRecBuild(
   b: i32[],
   arg: i32,
@@ -10415,6 +10419,18 @@ function resultMemberCallRhs(b: i32[], c: Call, ix: i32, rx: i32): Rhs {
   return closureCallAt(b, c, ix, key, f)
 }
 
+// The bundle record closure call `c` at key `key` hands its argument `i`: the callee read's own
+// parameter type in this instance where the elaboration delivers it as a bundle, since records of
+// closures share one row whatever their signatures; else `callRefBundleArgOf`'s.
+function closureBundleArgOf(c: Call, key: string, i: i32): CallRefBundleArg {
+  const ct = nodeTyAt(c.callFn, ibFnIx)
+  const f = if ct >= 0 && ct < T.tys.length { tyAt(ct) } else { null }
+  const pt = if f is TyFunc && i < f.fnParamTypes.length { f.fnParamTypes[i] } else { -1 }
+  const sigs = if pt >= 0 { elabDeliveredBundleSigs(pt) } else { [] }
+  if sigs.length > 0 { return { bbTy: pt, bbSigs: sigs } }
+  return callRefBundleArgOf(c, ibFnIx, key, i)
+}
+
 // Closure call `ix` of `f` at plain key `key`: each argument at its parameter, then the call.
 function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
   const args: Opnd[] = []
@@ -10428,7 +10444,7 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     const at = b.length
     starts.push(at)
     // A function handed as a bundle is the record of its closures, as `emitBundleReadArg` writes it.
-    const bb = callRefBundleArgOf(c, ibFnIx, key, i)
+    const bb = closureBundleArgOf(c, key, i)
     if bb.bbTy >= 0 {
       const si = repRowOfTyStruct(bb.bbTy, repScanLim())
       const ba = bundleRecBuild(b, c.callArgs[i], bb.bbSigs, si, bb.bbTy, true)
@@ -19822,9 +19838,7 @@ function lambdaArmFe(a: i32): i32 {
   if f < 0 { return -1 }
   // The closure row keys a lambda by its declaration and this instance (M3): a lambda cloned per
   // instance is that instance's own member (D15102).
-  const sig = elabArmSigAt(a, ibFnIx)
-  const own = monoLamRowFe(identDeclOf(f), ibFnIx, sig)
-  return if own >= 0 { own } else { monoBundleReadFe(f, ibFnIx, sig) }
+  return monoArmRowFe(f, ibFnIx, elabArmSigAt(a, ibFnIx))
 }
 
 // Dispatch arm call `a`, delivered at the call's rep `rep` (type `ty`) into body `b`. A lambda arm
@@ -26805,7 +26819,10 @@ function familyConstLam(ix: i32): i32 {
   const dn = if d >= 0 { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letKw != "const" { return -1 }
   const l = unwrapParen(dn.letInit)
-  if l < 0 || !(nodeAt(l) is FuncDecl) || !instFamilyKeyed(l) || instFamilySlot(l, -1) >= 0 {
+  if l < 0
+    || !(nodeAt(l) is FuncDecl)
+    || !instFamilyKeyed(l)
+    || instFamilySlot(l, -1) >= 0 {
     return -1
   }
   return l
