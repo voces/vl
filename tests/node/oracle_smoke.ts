@@ -102,7 +102,7 @@ test("oracle: pinned regressions", () => {
     ["print(0x1_0000_0001 as f32)", "4294967300"],
     ["print(1.5 + 0xFFFFFFFF)", "4294967296.5"],
     ["print(0xFFFFFFFF)", "-1"], // an integer context keeps the pattern
-    // D3053 ruling (A): `as% i64` reads a radix literal, and a negation chain over one, at its value
+    // `as% i64` reads a radix literal, and a negation chain over one, at its value
     ["print(0xFFFFFFFF as% i64)", "4294967295"],
     ["print((-(-(-0xFFFFFFFF))) as% i64)", "-4294967295"],
     // A radix tree under `as% i64` is its exact value, as under `as i64`
@@ -211,9 +211,9 @@ test("oracle: the T3.6 join grid", () => {
   }
 });
 
-// D16410 and T2.5 at stores: the oracle gives every case of the ruling grid what the ruling gives,
-// and a check refusal (`refused`) is the oracle's type fault.
-test("oracle: the D16410 and T2.5 store ruling grid", () => {
+// T2.5 at stores: the oracle gives every case of the ruling grid what the ruling gives, and a
+// check refusal (`refused`) is the oracle's type fault.
+test("oracle: the T2.5 store ruling grid", () => {
   for (const c of rulingGrid()) {
     const o = interpret(c.src);
     const got = o.kind === "fault" ? "refused" : o.kind === "ok" ? o.out.join("\n") : `${o.kind} ${o.msg}`;

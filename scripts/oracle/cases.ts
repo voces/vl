@@ -215,7 +215,7 @@ const FNTY_HEADER = `# The checker's type for each function with an unwritten pa
 # Checker-sourced fact 2 (interp.ts \`fnTys\`); written by \`oracle.ts cases --write-adoptions\`.
 `;
 
-const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (D2996: a fresh binding adopts its delivery's
+const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (a fresh binding adopts its delivery's
 # record type unless the re-check undoes it), one \`<case>\\t<line>\\t<name>\\tkept|undone[\\t<type>]\` line
 # each: a kept one names the delivery's type the binding adopted.
 # The one fact the oracle takes from the checker; written by \`oracle.ts cases --write-adoptions\`.

@@ -196,7 +196,7 @@ const MM_IMPORTING = [
   ...MM_BODY.slice(2),
 ].join("\n");
 
-test("hover docs: an `import` does not silence the docs (D1863)", { skip: ignore }, async () => {
+test("hover docs: an `import` does not silence the docs", { skip: ignore }, async () => {
   // A FRESH checker per arm. One checker asked both would let the single-module arm's rows
   // stay in the table and answer the multi-module arm's query — the very staleness this
   // defect is made of, and it made an earlier draft of this case pass on the broken seed.

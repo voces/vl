@@ -285,9 +285,8 @@ test("wasm-memo: the diagnostics are the plain check's, message for message", { 
   want("two errors", got.length, 2);
   want("same diagnostics as `checkSrc`", got.join("\n"), plainCheckDiags(twoErrors).join("\n"));
 
-  // A deep-`is` program runs a SECOND pass over its rewritten walkers, which only
-  // `checkSrc` used to run. The rewrite now raises no diagnostic of its own (D16477
-  // closed its last), so the symbol check must agree with the plain one on a clean file:
+  // A deep-`is` program runs a SECOND pass over its rewritten walkers, and the
+  // rewrite raises no diagnostic of its own, so the symbol check must agree with the plain one on a clean file:
   // none, both ways.
   const deepIs = `type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 type Cfg = { port: i32, host: string | null }

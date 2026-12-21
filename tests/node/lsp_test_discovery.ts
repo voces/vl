@@ -755,7 +755,7 @@ const WIDE_REPORT = [
   "",
 ].join("\n");
 
-test("anchor: a byte column past non-ASCII text lands on the matcher in UTF-16 (D4525)", () => {
+test("anchor: a byte column past non-ASCII text lands on the matcher in UTF-16", () => {
   const lines = WIDE_SRC.split("\n");
   const read = (file: string) => file === "/w/c.test.vl" ? WIDE_SRC : undefined;
   const got = parseTestReport(WIDE_REPORT).results.map((r) =>

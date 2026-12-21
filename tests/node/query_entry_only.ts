@@ -1,9 +1,8 @@
-// A cursor query (definition, hover type, effects) answers from the ENTRY file only. The
-// merged module graph records every module's identifier occurrences, and an imported
-// module's identifier at the same line and column as the cursor, with a narrower span,
-// used to win the lookup: definition jumped into the other module and effects went blank
-// (D3476's sibling, found when `std/math.vl` grew and an `ax` landed under a fixture's
-// cursor). Loads the real seed; self-ignores without one.
+// A cursor query (definition, hover type, effects) answers from the entry file only. The
+// merged module graph records every module's identifier occurrences, so an imported module's
+// identifier at the same line and column as the cursor, with a narrower span, must not win the
+// lookup (definition would jump into the other module and effects would go blank). Loads the
+// real seed; self-ignores without one.
 
 //
 // Run with:  node --test tests/node/query_entry_only.ts

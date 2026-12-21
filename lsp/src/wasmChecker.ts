@@ -610,7 +610,7 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
 /**
  * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
- * CLI would (D5760); `checkSkip` arms the check skip behind {@link WasmChecker.recheck}.
+ * CLI would; `checkSkip` arms the check skip behind {@link WasmChecker.recheck}.
  */
 export const createWasmChecker = (
   instantiateSeed: () => Exports | undefined,

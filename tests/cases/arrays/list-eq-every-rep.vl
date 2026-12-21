@@ -5,53 +5,29 @@
 // @hint redundant type annotation: `g_i64a` is inferred as `i64[]` — remove it to lean on inference
 // @hint redundant type annotation: `g_i64b` is inferred as `i64[]` — remove it to lean on inference
 // @hint redundant type annotation: `g_i64c` is inferred as `i64[]` — remove it to lean on inference
-// THE ACCEPT SET of `silent-class-inventory` D751/D752, READ BACK BY VALUE.
+// `a == b` over two lists, at every list rep, read back by value.
 //
-// `a == b` over two lists had exactly THREE cores — `emitListEqICore` (the i32/boolean
-// backing), `emitListEqSCore` (string elements) and `emitListEqRCore` (a ref list of
-// i32/boolean lists) — and `eqCmpKindOfArrayElem` was that closed list written down as a
-// TYPE rule. Every other rep was refused at `vl check` with `` `==` over X has no
-// lowering ``, a sentence that concedes the program is type-valid and is therefore a
-// clause-2 violation of the standing goal rather than a rule.
+// `==` is not `+`. A concat moves opaque storage with `array.copy` and never looks at an element;
+// a compare has to look, so it needs to know the element. `emitListEqGCore` is parameterised on
+// the (wrapper, backing) pair the concat side has, plus an element rung: one opcode for a scalar
+// leaf, the shared `__str_eq__` helper for a string leaf, a recursion into the element's own core
+// for a nested list, and a field-wise compare for a flat struct element.
 //
-// **`==` IS NOT `+`, AND THIS FIXTURE IS THE OTHER HALF OF THAT SENTENCE.** D721 gave every
-// list rep ONE concat lowering, because a concat moves opaque storage with `array.copy` and
-// never looks at an element. A compare has to look, so it needs to KNOW the element:
-// `emitListEqGCore` is parameterised on the (wrapper, backing) pair the concat side already
-// had, PLUS an element rung — one opcode for a scalar leaf, the shared `__str_eq__` helper
-// for a string leaf, a recursion into the element's own core for a nested list, and a
-// field-wise compare for a flat struct element.
+// Both directions: a compare that reads the wrong storage still answers true for two equal
+// lists. Every rep is asked three questions: an equal pair (true), an unequal pair (false), and
+// the same unequal pair through `!=` (true). The unequal pair differs in the last element, so a
+// length-only compare and a first-element-only compare both fail.
 //
-// WHY BOTH DIRECTIONS AND NOT JUST `==`. A compare that reads the wrong storage, or reads
-// the right storage with the wrong opcode, still answers TRUE for two equal lists — an
-// `i32.ne` over an `f64` backing does not validate, but an `i32.ne` over the low half of a
-// pair that happens to match does. Every rep below is asked THREE questions: an equal pair
-// (true), an unequal pair (false), and the same unequal pair through `!=` (true). The
-// unequal pair always differs in the LAST element, so a length-only compare and a
-// first-element-only compare both fail this fixture.
+// Every rep is asked at both scopes. `exprArray` declines an `i64[]` local (the declared kind
+// names the rep) and claims a module-scope global, so `listOpKindOf` must name every rep itself
+// (`i64` / `f32` / `u8` included) rather than fall through to the i32 core.
 //
-// **EVERY REP IS ASKED AT BOTH SCOPES, AND THE MODULE-SCOPE HALF IS HERE BECAUSE ITS
-// ABSENCE SHIPPED A CLAUSE-1 DEFECT.** The first cut of this fixture built every list
-// inside a function. `listOpKindOf` — the ladder that picks among the THREE OLD cores — had
-// an explicit `-1` for an f64 array and NOTHING for `i64` / `f32` / `u8`, so those three
-// fell through to `exprArray` at its bottom and answered `0`, the i32 core, whose
-// `$lTypeIdx`/`$aTypeIdx` are not their wrapper and backing. It is SCOPE-KEYED because
-// `exprArray` declines an `i64[]` LOCAL (the declared kind names the rep) and claims a
-// module-scope GLOBAL — so `const a: i64[] = [5]` at module scope was `vl check` rc 0 and a
-// module the engine refuses, while the identical comparison one indent in was correct.
-// Neither the corpus nor a function-scope fixture can see that: `regress.py` reported
-// `-> silent 0` truthfully, because no module-scope `i64[]` equality cell exists in it.
-// (`silent-class-inventory` D755.)
+// `f32[]` and `u8[]` are reps no corpus cell reaches; a rep called unreached needs a hand-written
+// probe, which is what `scripts/capability-probes/` is for.
 //
-// THE LESSON IS NARROWER THAN "TEST BOTH SCOPES". D751's own row named `f32[]` and `u8[]` as
-// reps NO CORPUS CELL REACHES, and those are exactly the two that then went untested here —
-// the blind spot was written down and then walked into. A rep called unreached is the rep
-// that needs a hand-written probe, which is the whole argument `scripts/capability-probes/`
-// exists for.
-//
-// THE NESTING LEVELS ARE THE SECOND CLAIM. A nested compare has two live loops at once, so
-// each level needs its own frame; `f64[][]` and `i32[][][]` are here because an outer level
-// writing into an inner level's counter is a wrong answer rather than a validation error.
+// The nesting levels: a nested compare has two live loops at once, so each level needs its own
+// frame; `f64[][]` and `i32[][][]` are here because an outer level writing into an inner level's
+// counter is a wrong answer rather than a validation error.
 
 type Circle = { r: i32 }
 type Sq = { s: i32 }
@@ -254,11 +230,10 @@ function structList() {
   print(a != c)
 }
 
-// THE UNION-ARM SPELLING OF THE SAME ELEMENT, and it is a separate case rather than a
-// duplicate: declaring `type Shape = Circle | Sq` moves `Circle` OUT of the struct table
-// (`collectS` skips an arm), so the element resolves a VARIANT row and a different heap
-// type. That is D57's shape reached through the list element, and the first build of this
-// rung read the variant eq row's negative ENCODING as "no row" and refused it.
+// The union-arm spelling of the same element, a separate case rather than a duplicate:
+// declaring `type Shape = Circle | Sq` moves `Circle` out of the struct table (`collectS` skips
+// an arm), so the element resolves a variant row and a different heap type, and the variant eq
+// row's negative encoding must not be read as "no row".
 // @log true
 // @log false
 // @log true
@@ -275,9 +250,8 @@ function unionArmElemList() {
 // @log false
 // @log true
 function nestedStructList() {
-  // ANNOTATED, and the annotation is load-bearing for a reason that is NOT this row: an
-  // un-annotated `[[mkc(1)]]` is `emitProgram: nested arrays are not supported`, the
-  // separate array-LITERAL gap D692 names. The compare is what this fixture pins.
+  // Annotated, and the annotation is load-bearing for another reason: an un-annotated
+  // `[[mkc(1)]]` is a separate array-literal question. The compare is what this fixture pins.
   const a: Circle[][] = [[mkc(1)], [mkc(2)]]
   const b: Circle[][] = [[mkc(1)], [mkc(2)]]
   const c: Circle[][] = [[mkc(1)], [mkc(3)]]
@@ -447,7 +421,7 @@ function moduleScopeI64() {
   print(g_i64a != g_i64c)
 }
 
-// THE SECOND WITNESS, and one of the two reps D751 called "unreached by any corpus cell".
+// The second witness, at a rep no corpus cell reaches.
 // @log true
 // @log false
 // @log true

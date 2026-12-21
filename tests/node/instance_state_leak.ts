@@ -1,56 +1,34 @@
-// THE STATE-LEAK HARNESS — one `WebAssembly.Instance` compiling many programs, graded
-// against a fresh-instance oracle.
+// The state-leak harness: one `WebAssembly.Instance` compiling many programs, graded against a
+// fresh-instance oracle.
 //
-// WHY IT EXISTS. Two real defects in one week shared one shape and neither had an
-// instrument:
+// Module-scope emitter state that one compile sets and the next does not reset makes the
+// emitted bytes depend on what the instance compiled before. Such a leak passes alone, passes
+// in every pair and every position, and fails only where one instance compiles many programs.
+// `vl` compiles once per process, so the CLI, the corpus sweep (one process per file) and
+// every native suite are blind to this class at any corpus size. The drivers that are not
+// blind are `cases_wasm_*_test.ts` (one instance over the corpus) and the LSP server (one
+// instance over every keystroke, `lsp/src/wasmCheckerNode.ts`).
 //
-//   * **D986** (#2218). The emitter's type-minting flags `ba8Used` / `fa32Used` /
-//     `fa64Used` / `ia64Used` say "this module mints these heap types". The INDICES they
-//     guard (`ba8TypeIdx`, `bl8TypeIdx`, …) are recomputed every compile; the flags were
-//     reset nowhere. A flag survived from an earlier compile while its indices did not, so
-//     the module believed types existed at indices that now meant something else. V8:
-//     `local.set[0] expected type (ref null 5), found ref.as_non_null of type (ref 9)`.
-//     The native host RAN the same module, `vl check --codegen` called it clean, and every
-//     delivery position passed `vl run` — three instruments agreed and the fourth was
-//     right. Its bisect signature is the whole reason for this file: **passes alone,
-//     passes in every pair and every position, fails ONLY in the full parallel suite.**
-//   * **D1003**. Stale `ufcsAlias` rows on a reused instance, live in the LSP server, found
-//     because one constraints fixture passed under `--filter` and failed beside its
-//     neighbours.
+// The invariant: compiling program P on an instance that has already compiled other
+// programs must produce byte-identical output to compiling P on a fresh instance. It encodes
+// no particular column, so it covers leaks nobody has thought of yet.
+// `tests/vl-instruments/checker_program_isolation.test.vl` pins the same invariant for one
+// hand-built A/B pair; this is the systematic version over the emitter's flag families, in
+// three orders, plus the LSP surface at the bottom.
 //
-// THE STRUCTURAL BLINDNESS. `vl` compiles once per process, so the CLI, the corpus sweep
-// (one process per file) and every native suite are blind
-// to this class **at any corpus size**. The two drivers that are not blind are the two that
-// found the bugs by accident: `cases_wasm_*_test.ts` (one instance over ~2,500 cases) and the
-// LSP server (one instance over every keystroke — `lsp/src/wasmCheckerNode.ts`: "one
-// instance is reused across keystrokes"). In both, a leak surfaces as a scatter of
-// unrelated failures with no common cause, which is what cost D986 a bisect. This file pins
-// the invariant directly and names the first divergent compile.
-//
-// THE INVARIANT, deliberately general: **compiling program P on an instance that has
-// already compiled other programs must produce byte-identical output to compiling P on a
-// fresh instance.** It encodes no particular column, so it keeps working for leaks nobody
-// has thought of yet. `tests/vl-instruments/checker_program_isolation.test.vl` pins the same invariant
-// for ONE hand-built A/B pair; this is the systematic version over the emitter's flag
-// families, in three orders, plus the LSP surface at the bottom.
-//
-// WHAT GRADES THE MODULES, stated because the reasoning is load-bearing. D986 was V8-only,
-// so `vl run` green was half-evidence. Two rungs:
-//   1. Every ORACLE module is instantiated AND RUN on V8, `vl run --engine=node` (a real
+// What grades the modules, in two rungs:
+//   1. Every oracle module is instantiated and run on V8, `vl run --engine=node` (a real
 //      `WebAssembly.instantiate`, the VL host-import ABI, start function executed). That
 //      proves the oracle is a module V8 accepts, not merely bytes.
-//   2. Every SHARED-instance emission is compared BYTE-FOR-BYTE against its oracle. Given
-//      rung 1, byte-identity implies instantiability — so the expensive instantiate is paid
-//      once per program, not once per program per sequence. **That is the reliance: rung 1
-//      for the oracle, byte-identity for the rest.**
-// Belt and braces on top: `WebAssembly.validate` runs over every emission from every
-// sequence. It is a pure function of the bytes and costs microseconds, and it means a leak
-// that produces invalid wasm is NAMED as invalid wasm rather than merely as a byte
-// difference — the sentence D986 needed and did not get.
+//   2. Every shared-instance emission is compared byte-for-byte against its oracle. Given
+//      rung 1, byte-identity implies instantiability, so the instantiate is paid once per
+//      program, not once per program per sequence.
+// On top, `WebAssembly.validate` runs over every emission from every sequence. It is a pure
+// function of the bytes and costs microseconds, and it names a leak that produces invalid
+// wasm as invalid wasm rather than merely as a byte difference.
 //
-// THE MODULE-SCOPE STATE AUDIT — which emitter state is reset, and where — is
-//  This file does NOT reset anything in the
-// compiler; it measures, and `OPEN_LEAKS` below is what it measured.
+// This file resets nothing in the compiler; it measures, and `OPEN_LEAKS` below is what it
+// measured.
 //
 // Run with:  node --test tests/node/instance_state_leak.ts
 
@@ -83,9 +61,9 @@ type Exports = Record<string, (...args: number[]) => number>;
 // `family` string is what a failure report names, so it is the emitter state the program is
 // here to exercise — not a topic label.
 //
-// The `NONE` family is the other half of D986's reachable shape and cannot come from the
-// corpus: a program that mints NOTHING, so a flag left set by its predecessor is the only
-// thing that could make its type section or its frame differ. Those are inline.
+// The `NONE` family cannot come from the corpus: a program that mints nothing, so a flag left
+// set by its predecessor is the only thing that could make its type section or its frame
+// differ. Those are inline.
 
 type Program = {
   id: string;
@@ -118,10 +96,10 @@ const fieldWriters = (main: string, set: string): string =>
   ].join("\n");
 
 const PROGRAMS: Program[] = [
-  // ── packed byte, `ba8Used` / `ba8TypeIdx` / `bl8TypeIdx` — D986's own family ──
+  // ── packed byte, `ba8Used` / `ba8TypeIdx` / `bl8TypeIdx` ──
   {
     id: "u8-nullable-literal-dest",
-    family: "ba8Used (D983 witness)",
+    family: "ba8Used",
     path: "arrays/u8-nullable-list-literal-dest.vl",
   },
   {
@@ -132,7 +110,7 @@ const PROGRAMS: Program[] = [
   { id: "u8-for-in", family: "ba8Used", path: "arrays/u8-for-in.vl" },
   {
     id: "u8-packed-list",
-    family: "fnUses.packedPush (D1006)",
+    family: "fnUses.packedPush",
     path: "arrays/u8-packed-list.vl",
   },
   {
@@ -237,7 +215,7 @@ const PROGRAMS: Program[] = [
   },
   {
     id: "map-values-forin",
-    family: "fnUses.mapVals (D1007)",
+    family: "fnUses.mapVals",
     path: "maps/forin-list-valued-values.vl",
   },
   {
@@ -280,12 +258,12 @@ const PROGRAMS: Program[] = [
   // table carried over from the other says this program's writers are never called.
   {
     id: "field-writers-main",
-    family: "mono program tables (D4942)",
+    family: "mono program tables",
     src: fieldWriters("main", "set"),
   },
   {
     id: "field-writers-mn",
-    family: "mono program tables (D4942)",
+    family: "mono program tables",
     src: fieldWriters("mn", "put"),
   },
 
@@ -303,7 +281,7 @@ const PROGRAMS: Program[] = [
     path: "closures/nul-scalar-list-arm-closure-result.vl",
   },
 
-  // ── the NON-MINTERS: the second half of D986's shape ────────────────────────────────
+  // ── the non-minters ───────────────────────────────────────────────────────────────────
   // A program whose own type section and start-function frame are decided entirely by what
   // it contains. If a predecessor's flag survives, these are where it shows: the flag mints
   // a heap type or reserves a scratch frame this program never asked for.
@@ -317,12 +295,12 @@ const PROGRAMS: Program[] = [
   // check: the first program's generics leave their annotations in it, keyed by node ──
   {
     id: "generic-annotations-banked",
-    family: "cgpFieldNodes (D15602)",
+    family: "cgpFieldNodes",
     path: "generics/capturing-hole-lambda-called-then-delivered-as-value.vl",
   },
   {
     id: "bare-only-type-parameters-read",
-    family: "tyParamBareOnly via cgpFieldNodes (D15602)",
+    family: "tyParamBareOnly via cgpFieldNodes",
     path: "generics/capturing-hole-to-two-params-of-one-type.vl",
   },
   {
@@ -343,25 +321,12 @@ const PROGRAMS: Program[] = [
   },
 ];
 
-// ── THE OPEN ROWS ──────────────────────────────────────────────────────────────────────
+// ── the open rows ──────────────────────────────────────────────────────────────────────
 //
-// Programs this harness found leaking on the day it was written. They are held OUT of the
-// three sequences and pinned by their own test instead, which asserts that each still leaks
-// EXACTLY as filed — so the day the compiler fix lands, that test reds and says so. Fixing
-// compiler state is not this file's job (the harness measures); the fix belongs to the row.
-//
-// Both are one mechanism: `startFnDetectScratch` (`emit_sections.vl`) is the start
-// function's analogue of `emitFuncCode`'s per-function frame detection, and it clears 20 of
-// the 24 `fnUses` frame fields. `fnUses.packedPush` and `fnUses.mapVals` are two of the four it
-// misses — and each is written TWICE IN A ROW inside `emitFuncCode` (lines 872/873 and
-// 904/905), which is what the second copy was for. So a program that pushes to a `u8[]`, or
-// reads `m.values()`, leaves its flag set, and the NEXT program's start function reserves a
-// scratch quad it never uses: four extra locals (+10 bytes) or six (+15).
-//
-// The phantom locals are DEAD and the module stays valid, which is why nothing caught it —
-// but the emitted bytes depend on what the instance compiled before, which is exactly the
-// D986 invariant. Measured over the corpus: **23 of 1,922 gradeable `tests/cases` programs**
-// leak into a following `print(1)` — 3 at +10 bytes, 20 at +15.
+// A program found leaking is held out of the three sequences and pinned by its own test,
+// which asserts that it still leaks exactly as filed, so the day the compiler fix lands that
+// test reds and says so. Fixing compiler state is not this file's job; the fix belongs to the
+// row.
 type OpenLeak = {
   row: string;
   id: string;
@@ -373,7 +338,7 @@ type OpenLeak = {
   delta: number;
 };
 
-// D1006 and D1007 closed 2026-11-09: `emitStateReset` clears both flags per compile.
+// No row is open: `emitStateReset` clears every flag this harness has found per compile.
 const OPEN_LEAKS: OpenLeak[] = [];
 
 const sourceOf = (p: Program): string =>
@@ -481,14 +446,14 @@ const reversed: Step[] = [...PROGRAMS].reverse().map((p) => ({
 }));
 
 /**
- * THE MINTING SANDWICH — D986's reachable shape, made deliberate.
+ * THE MINTING SANDWICH: the reachable shape of a leak, made deliberate.
  *
  * Every minter is followed by every non-minter. A flag the minter set and nothing cleared
  * is then read while the non-minter's indices and frame are being recomputed, which is
- * precisely the window D986 lived in. The pairing is what matters, not the length: a leak
+ * precisely the window a leak lives in. The pairing is what matters, not the length: a leak
  * is a function of what the PREVIOUS program armed, so a sequence that never puts a minter
- * immediately before a program of another family cannot see it. Both leaks this file found
- * were invisible to the listed and reversed orders and visible here on the first run.
+ * immediately before a program of another family cannot see it.
+ * The listed and reversed orders can miss a leak this order shows.
  */
 const minters = PROGRAMS.filter((p) => !p.family.startsWith("NONE"));
 const nonMinters = PROGRAMS.filter((p) => p.family.startsWith("NONE"));
@@ -535,8 +500,8 @@ const runSequence = (name: string, steps: Step[]): void => {
         record(`diagnostics differ\n      shared: ${a}\n      fresh : ${b}`);
       }
     } else if (!WebAssembly.validate(got.bytes!)) {
-      // Belt and braces: name invalid wasm AS invalid wasm, which is the sentence D986
-      // needed. `WebAssembly.validate` is a pure function of the bytes.
+      // Name invalid wasm as invalid wasm. `WebAssembly.validate` is a pure function of the
+      // bytes.
       record(
         `the shared instance emitted a module V8 REJECTS (${
           got.bytes!.length
@@ -660,17 +625,16 @@ test("instance-leak: the OPEN rows still leak exactly as filed", { skip: ignore 
 
 // ── the LSP server's own exposure ──────────────────────────────────────────────────────
 //
-// The server compiles per keystroke through exactly this shape — `loadWasmChecker` holds
-// ONE instance and every `check`/`compile` reuses it — and D1003 was a leak that reached it.
-// So the question is not "is the compiler clean" but "can the SERVER SURFACE see a leak",
-// which is a different question with a different answer per surface:
+// The server compiles per keystroke through exactly this shape (`loadWasmChecker` holds one
+// instance and every `check`/`compile` reuses it). So the question is "can the server surface
+// see a leak", which has a different answer per surface:
 //
-//   * `check()` returns DIAGNOSTICS. A leak is invisible here unless it changes what the
-//     checker says. D1003 did exactly that (an empty `[ERROR]:` at a member call).
-//   * `compile()` returns BYTES — the playground's Run path and `vl build`'s path. Every
-//     emitter-state leak is visible here, including both OPEN_LEAKS rows.
+//   * `check()` returns diagnostics. A leak is invisible here unless it changes what the
+//     checker says, such as an empty `[ERROR]:` at a member call.
+//   * `compile()` returns bytes: the playground's Run path and `vl build`'s path. Every
+//     emitter-state leak is visible here.
 //
-// Both are graded against a FRESH checker, which is the same oracle the sequences use.
+// Both are graded against a fresh checker, the same oracle the sequences use.
 test("instance-leak: the LSP checker surface is not contaminated by an earlier file", { skip: ignore }, async () => {
     const log = () => {};
     const noSiblings = () => undefined;
@@ -722,10 +686,9 @@ test("instance-leak: the LSP checker surface is not contaminated by an earlier f
     }
   });
 
-// A tripwire, not decoration: the sandwich is the sequence D986 needed, and it is only that
-// sequence while BOTH halves are non-empty. A refactor that renamed the `NONE` family, or a
-// program set that lost its non-minters, would leave a test that still passes and no longer
-// measures anything.
+// A tripwire: the sandwich is only the minter-then-non-minter sequence while both halves are
+// non-empty. A refactor that renamed the `NONE` family, or a program set that lost its
+// non-minters, would leave a test that still passes and no longer measures anything.
 test("instance-leak: the program set still covers both halves of the shape", () => {
     if (minters.length < 20) {
       throw new Error(

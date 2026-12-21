@@ -4,7 +4,7 @@
 // (a value reached a place its type forbids, so the checker accepted an unsound program
 // or this interpreter is wrong) and `Unsupported` (outside the subset: no verdict).
 // Two facts come from the checker, not this file. 1: whether a literal binding's adoption stood
-// (`undoneAdoptions`, `keptAdoptions`); D2996 makes that depend on whether the program checks again
+// (`undoneAdoptions`, `keptAdoptions`); that depends on whether the program checks again
 // under the adopted type, which an interpreter cannot decide. 2: the type a function with an
 // unwritten parameter or result checks at (`fnTys`), which is inference; it is read only to pick
 // such a function's arm in a union of function types. Every other type it reads is its own.
@@ -281,12 +281,12 @@ const deliveredFn = new WeakMap<object, string>();
 // was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling).
 const mapTy = new WeakMap<object, string>();
 const mapArm = new WeakMap<object, string>();
-// Checker-sourced fact 1: the literal bindings whose adoption D2996's re-check undid, as
+// Checker-sourced fact 1: the literal bindings whose adoption the re-check undid, as
 // `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts depends on whether the
 // rest of the program checks under the adopted type, which an interpreter cannot decide.
 export const undoneAdoptions = new Set<string>();
 // The kept ones, `<line>:<name>` to the delivery type the binding adopted, which is its type from
-// its declaration on, as if written as its annotation (D3339 (A): "before the delivery and after").
+// its declaration on, as if written as its annotation ("before the delivery and after").
 export const keptAdoptions = new Map<string, string>();
 // Checker-sourced fact 2: `<line>:<name>` (a lambda `<line>:<col>:<lambda>`) to the type the function
 // checked at (scripts/oracle/fntys.txt). A function the table does not name is not guessed at.
@@ -1196,7 +1196,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
 }
 
 // `expK` is the numeric destination, when there is one. A constant that does not fit its typed
-// peer computes at a wider destination instead, the peer widened (E9.1, D3043: an i64
+// peer computes at a wider destination instead, the peer widened (E9.1: an i64
 // binding, return, argument or operator peer adopts the literal tree).
 function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
   // A typed count never types the operand (Q8): an `i64` count shifts an `i32` value by
@@ -1444,7 +1444,7 @@ export class Interp {
           }
           const v = n ? env.lookup(n)?.v : undefined;
           // An element of the list written back into it, by a loop the run never entered: the list
-          // is written, at the read-only default element (D17968's ruling).
+          // is written, at the read-only default element.
           return v === undefined && w.self[i] ? 0 : v;
         });
         if (vals.some((v) => v === undefined || v === VOID)) continue;
@@ -1973,7 +1973,7 @@ export class Interp {
     return has("f32") ? toKind(v, "f32") : v;
   }
 
-  // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
+  // `v is t`: the value fits `t` exactly; a record that fits no arm of its
   // static union exactly takes the first arm it conforms to by width, so a value of static type
   // `U` always has an arm. The operand's static type is `staticTy`'s.
   isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
@@ -2496,7 +2496,7 @@ export class Interp {
         const x = v.f.get(f.name);
         if (held.has(v) && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt)) continue;
         // A held record's constant field was typed where the record was built, at its default; a
-        // later view reads it without re-typing it (D3339 (A): only a fresh literal adopts).
+        // later view reads it without re-typing it (only a fresh literal adopts).
         if (held.has(v) && x instanceof Lit) { v.f.set(f.name, litDefault(x)); continue; }
         if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion
@@ -2549,7 +2549,7 @@ export class Interp {
   }
 
   // A map delivered at a type other than the one its handle has gets a handle of its own on the
-  // same entries: the box the compiler hands a union (D2701 (B)), so a later delivery through
+  // same entries: the box the compiler hands a union, so a later delivery through
   // another handle cannot change the arm or type this one reads.
   mapHandle(v: VMap, arm: string | undefined, ty: string | undefined): VMap {
     const same = (arm === undefined || !mapArm.has(v) || mapArm.get(v) === arm) && (ty === undefined || !mapTy.has(v) || mapTy.get(v) === ty);
@@ -2761,11 +2761,11 @@ export class Interp {
         } else if (!s.ty) throw new Unsupported("let without type or initialiser");
         const tree = s.kind === "const" && !s.ty && s.e && isConstTree(s.e, env) && (treeHas(s.e, "float", env) || treeHas(s.e, "radix", env)) ? s.e : undefined;
         env.pending.delete(s.name);
-        // A binding that holds only a literal adopts its deliveries' record type (T4.5,
-        // D3339 (A)), so it is rebuilt in place, unless the
+        // A binding that holds only a literal adopts its deliveries' record type (T4.5),
+        // so it is rebuilt in place, unless the
         // checker undid the adoption (`undoneAdoptions`); any other record is held.
         if (v instanceof Rec && (!(s.e && s.e.k === "obj") || undoneAdoptions.has(`${s.line}:${s.name}`))) held.add(v);
-        // A list literal binding adopts as a record one does (D3339 (A) applied to lists): its records
+        // A list literal binding adopts as a record one does: its records
         // are held when the checker undid it.
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
@@ -3276,7 +3276,7 @@ export class Interp {
 
   // A type parameter no argument's parameter names is bound by the call's destination type;
   // with no destination the call is refused. A generic function passed bare still binds
-  // (D16411: a later call of the result binds it).
+  // (a later call of the result binds it).
   unboundTyParam(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, callee: Expr | null = null) {
     if (!d.tparams.length || (exp && !mentions(exp, "any"))) return;
     if (callee?.k === "id" && callee.targs?.length === d.tparams.length) return;
@@ -3290,7 +3290,7 @@ export class Interp {
       if (!p.ty || !got.length) continue;
       for (const t of d.tparams) if (mentions(p.ty, t)) bound.add(t);
     }
-    // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
+    // Otherwise it defaults at the call: only a declared result naming it needs
     // a binding.
     // A parameter whose every occurrence in the result is a list's element, through records and
     // unions, is held open as an empty `[]` is, and its uses decide it, so only
@@ -4055,7 +4055,7 @@ export class Interp {
       if (radixR && treeHas(e.l, "float") && !radixL) return arith(op, this.eval(e.l, env, null), this.eval(e.r, env, F64_TY));
       if (radixL && treeHas(e.r, "float") && !radixR) return arith(op, this.eval(e.l, env, F64_TY), this.eval(e.r, env, null));
     }
-    // A constant operand takes its typed peer's type as its context (E9.1, D3043: an operator
+    // A constant operand takes its typed peer's type as its context (E9.1: an operator
     // peer adopts the literal tree). A constant has no effects, so its side may run second.
     // A shift of a constant by a variable count takes a peer's type as a constant does (Q8).
     const peerTyped = (x: Expr) => isConstTree(x) || (x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l));
@@ -4284,7 +4284,7 @@ export class Interp {
     // constant the type cannot hold widens an `i32` to `i64`; one of the other
     // kind leaves `T` to the checker's join. A `T` only constants name stays unbound.
     // A `T` only constants name takes their one default type when every one is a `const`'s read
-    // (D3618: `N(2, x, x)` with `const x = 2.5` is `N<f64, f64>`).
+    // (`N(2, x, x)` with `const x = 2.5` is `N<f64, f64>`).
     for (const k of new Set(lits.map(([k]) => k))) {
       if (fromArgs.has(k) || clash.has(k)) continue;
       const ls = lits.filter(([j]) => j === k);
@@ -4477,7 +4477,7 @@ export class Interp {
       }
       return null;
     }
-    // A frozen element or map-value place delivers at its container's declared slot type (D3539
+    // A frozen element or map-value place delivers at its container's declared slot type (this
     // reaches a generic call stored there).
     if (t.k === "index" && t.e.k === "val") return this.slotTy(t.e, t.e.v as Val, env);
     return null;
@@ -4654,7 +4654,7 @@ export class Interp {
         return this.callFn(box.v, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
       // A std builtin imported beside local `self`-functions of its name takes the receivers none
-      // of them fits (D18336: `toString(self: P)` beside std:fmt's `toString`).
+      // of them fits (`toString(self: P)` beside std:fmt's `toString`).
       let selfFns = fns ? fns.filter((f) => f.decl.params[0]?.name === "self") : [];
       // E11.4 step 3: on a list or a string, a declared `self` class disjoint from the receiver's
       // steps aside to the home module, as an imported std builtin of that class does.
@@ -5071,7 +5071,7 @@ export class Interp {
       if (k === "u8" && ((r as number) < 0 || (r as number) > 255)) return never(`${String(r)} as u8`);
       return r;
     }
-    // D3053 ruling (A): under `as% i64` a radix literal, or a chain of negations over one, is the
+    // Under `as% i64` a radix literal, or a chain of negations over one, is the
     // constant its digits spell, and a radix tree is its exact value.
     if (v instanceof Lit && v.radix && e.mode === "as%" && k === "i64") {
       if (v.lone || negatedRadix(e.e)) return wrap64(v.i!);
