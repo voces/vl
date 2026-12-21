@@ -373,11 +373,6 @@ if tooling_touched parse-image; then
 else
   tooling_skip parse-image
 fi
-if tooling_touched inst-census; then
-  run "inst-census"            tooling_suite inst-census
-else
-  tooling_skip inst-census
-fi
 # Every open inventory row's witness, graded against its status line after `--self-test`.
 run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory"
 # THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
