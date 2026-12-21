@@ -10,8 +10,7 @@
 //   5. `lsp/syntaxes/vl.tmLanguage.json`       the VS Code TextMate grammar
 //   6. `playground/src/main.ts`                   the playground's Monarch table
 //
-// WHAT DRIFT COST, measured before this test existed
-// (`docs/internals/ladder-audit-2026-09.md` §3.2 A3 — filed "Guard: NONE"):
+// WHAT DRIFT COSTS:
 //
 //   • `match` was missing from THREE of the lists (`driver.vl` contained the
 //     string "MATCH" zero times). `VL_HARD_KEYWORDS` feeds `invalidNewNameReason`,

@@ -1499,7 +1499,7 @@ runBtn.disabled = true;
     // completion/semantic tokens/inlay/definition/format) and the Run path
     // (codegen via `compileSrc`). Without it the editor features degrade to empty
     // and Run is disabled (there's no TS-compiler fallback anymore).
-    // The seed sits beside the bundle; `std:` keys resolve from the embedded map (docs/std-design.md D3).
+    // The seed sits beside the bundle; `std:` keys resolve from the embedded map.
     checker = await loadBrowserChecker(() => fetch(new URL(SEED_NAME, import.meta.url)), wrapStdReader);
     lsp.initLsp(checker);
     if (checker === undefined) {

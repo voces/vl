@@ -4,7 +4,7 @@
 // export and shape the resulting parameter table onto the protocol.
 //
 // ── WHAT THE SURVEY SAID, AND WHAT SHIPPED ───────────────────────────────────
-// `docs/internals/editor-surface-survey.md` grades this row *Partial* and sketches
+// The editor-surface survey grades this row *Partial* and sketches
 // two grades: BRIDGE — "take the callee's rendered fn type from
 // `scopeAt`/`hoverTypeAt`/`memberCompletionsAt` and re-parse `(a: i32, b: string)
 // -> T` host-side" — and CLEAN, "one native export (§6) returning the param table

@@ -453,7 +453,7 @@ fi
 
 # WARM EVERY ENGINE TAG, not just the one this script happened to make: each keeps its own
 # sidecar, and a cold one at the start of a parallel suite has every worker re-JIT the seed
-# (docs/internals/perf-opportunities-2026-09.md §A5, item 3). scripts/warm-seed.sh owns the list.
+# scripts/warm-seed.sh owns the list.
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
 VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument

@@ -1,4 +1,4 @@
-// The seed compiler on a JS engine, for docs/internals/js-compiler-host-study.md: the host's half of
+// The seed compiler on a JS engine: the host's half of
 // `stage_program` (scripts/vl-host/src/main.rs) and a `compileSrc`, on `node:*`. Prints its phase
 // times and RSS to stderr; the module is byte-identical to `vl build`'s.
 //

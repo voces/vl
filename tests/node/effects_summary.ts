@@ -1,4 +1,4 @@
-// The per-function effects summary (function-effects-design.md §C1, D2135), read through its two
+// The per-function effects summary (docs/architecture/effects.md, D2135), read through its two
 // day-one readers: the dump (`effectsDump`, one line per function and pinned instance) and the
 // hover line (`effectsAt`, rendered by `withEffects`). A wrong fact fails here by name.
 //
