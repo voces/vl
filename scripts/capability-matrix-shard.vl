@@ -1,10 +1,12 @@
 // Grade one shard of every capability-matrix template (`scripts/capability-probes/matrix/`), split
 // by a stable hash of the template path, `--jobs` at a time, and hold its red cells (graded, not
-// RUNS or OWED) against `scripts/capability-probes/matrix-holdouts.jsonl`: one JSONL row per
-// `<template>/<position>.<face>` cell, holding its verdict and, for a clause-1 cell, a `row`
-// field naming its filed `D<id>`. Once that manifest exists the shard fails on a red cell it does
-// not hold, a held cell no longer red, a holdout whose template or cell is gone, a template that
-// did not grade, and a clause-1 holdout naming no filed row; before then it reports and passes.
+// RUNS or OWED). A template's `@@REFUSES@@` section holds the cells it refuses at check or emit;
+// `scripts/capability-probes/matrix-holdouts.jsonl` holds the rest: one JSONL row per
+// `<template>/<position>.<face>` cell, holding its verdict and, for a clause-1 cell or a refusal
+// tracked as a defect, a `row` field naming its filed `D<id>`. The shard fails on a red cell it
+// does not hold, a held cell no longer red, a `@@REFUSES@@` cell that grades another verdict, a
+// cell held twice, a holdout whose template or cell is gone, a template that did not grade, and a
+// clause-1 holdout naming no filed row.
 // Run from the checkout root. `--also a,b` adds those template stems to the shard (a pull request's
 // touched templates), with their holdouts; a stem with no template still has its holdouts checked.
 // Kind: grader
@@ -23,7 +25,6 @@ import {
   die,
   fanOutArgv,
   isDir,
-  isFile,
   mktempDirArgs,
   splitLines,
 } from "./lib/common"
@@ -122,6 +123,30 @@ function namesFiledRow(rec: JsonMap): boolean {
   if readOr("docs/internals/inventory/\{id}.md") != "" { return true }
   if readOr("docs/internals/inventory-2/\{id}.md") != "" { return true }
   return false
+}
+
+// The cells template `stem`'s `@@REFUSES@@` section holds, each mapped to its verdict. A line
+// reads `check: a b` or `emit ann: a b`: the stage that refuses, the face (both when absent),
+// then the positions.
+function templateHolds(stem: string): Map<string, string> {
+  const out: Map<string, string> = Map()
+  let open = false
+  for raw in splitLines(readOr(TEMPLATES + "/" + stem + SUFFIX)) {
+    const line = trim(raw)
+    if startsWith(line, "// @@") {
+      open = line == "// @@REFUSES@@"
+      continue
+    }
+    const colon = line.indexOf(":")
+    if !open || colon < 0 { continue }
+    const head = split(line.slice(0, colon), " ")
+    const faces = if head.length > 1 { [head[1]] } else { ["ann", "unann"] }
+    for p in split(line.slice(colon + 1, line.length), " ") {
+      if p == "" { continue }
+      for f in faces { out[stem + "/" + p + "." + f] = head[0] + " refuses" }
+    }
+  }
+  return out
 }
 
 // `s` quoted for `sh`.
@@ -247,13 +272,22 @@ function main(args: string[]): i32 {
   }
   const stems = shardStems(o.shard, o.of, o.also)
   gradeAll(o, stems)
-  const gate = isFile(HOLDOUTS)
-  const holdMap = if gate { loadCells(HOLDOUTS) } else { Map() }
+  const holdMap = loadCells(HOLDOUTS)
+  const refused: Map<string, string> = Map()
+  const twice: string[] = []
+  for s in stems {
+    const h = templateHolds(s)
+    for cell in h.keys() {
+      if holdMap[cell] != null { twice.push(cell) }
+      refused[cell] = h[cell] ?? ""
+    }
+  }
   const ungraded: string[] = []
   const fresh: string[] = []
   const nowRun: string[] = []
   const stale: string[] = []
   const unowned: string[] = []
+  const moved: string[] = []
   let held = 0
   let cells = 0
   let red = 0
@@ -274,7 +308,11 @@ function main(args: string[]): i32 {
       seen[cell] = verdict
       cells = cells + 1
       const holdRec = holdMap[cell]
-      const isHeld = holdRec != null
+      const want = refused[cell] ?? ""
+      const isHeld = holdRec != null || want != ""
+      if want != "" && isRed(verdict) && verdict != want {
+        moved.push(cell + "  " + verdict)
+      }
       if isRed(verdict) {
         red = red + 1
         if isHeld { held = held + 1 } else { fresh.push(cell + "  " + verdict) }
@@ -291,6 +329,9 @@ function main(args: string[]): i32 {
     }
   }
   // A holdout in this shard whose template or cell no longer exists.
+  for cell in sorted(refused.keys()) {
+    if seen[cell] == null { stale.push(cell) }
+  }
   for cell in sorted(holdMap.keys()) {
     const slash = cell.indexOf("/")
     if slash < 0 { continue }
@@ -306,6 +347,8 @@ function main(args: string[]): i32 {
   for f in fresh { print("red, not held  " + f) }
   for r in nowRun { print("held, now not red (delete its holdout)  " + r) }
   for t in stale { print("holdout with no such cell (delete it)  " + t) }
+  for m in moved { print("@@REFUSES@@ names another verdict (update it)  " + m) }
+  for t in twice { print("held in both @@REFUSES@@ and the jsonl  " + t) }
   for u in unowned {
     print("clause-1 holdout names no filed `row: D<id>`  " + u)
   }
@@ -314,9 +357,10 @@ function main(args: string[]): i32 {
     + nowRun.length
     + stale.length
     + unowned.length
-  const mode = if gate { "gating" } else { "report only: no holdout directory yet" }
-  const verdict = if !gate { "pass" } else if bad == 0 { "pass" } else { "FAIL" }
-  const line = "matrix shard \{k}: \{toString(stems.length)} templates, \{toString(stems.length - ungraded.length)} graded, \{toString(cells)} cells, \{toString(red)} red (\{toString(held)} held, \{toString(fresh.length)} not held), \{toString(nowRun.length)} held now not red, \{toString(stale.length)} stale holdouts, \{toString(unowned.length)} clause-1 holdouts with no row — \{mode} — \{verdict}"
+    + moved.length
+    + twice.length
+  const verdict = if bad == 0 { "pass" } else { "FAIL" }
+  const line = "matrix shard \{k}: \{toString(stems.length)} templates, \{toString(stems.length - ungraded.length)} graded, \{toString(cells)} cells, \{toString(red)} red (\{toString(held)} held, \{toString(fresh.length)} not held), \{toString(nowRun.length)} held now not red, \{toString(stale.length)} stale holdouts, \{toString(unowned.length)} clause-1 holdouts with no row, \{toString(moved.length + twice.length)} @@REFUSES@@ mismatches — \{verdict}"
   print(line)
   if o.summary != "" {
     writeOrDie(

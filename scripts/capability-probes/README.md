@@ -69,6 +69,9 @@ first marker is a free header.
     @@GUARD@@     a boolean; the delivery nests inside `if GUARD { ... }` (a NARROWED value)
     @@FALLBACK@@  an expression of TYPE for the paths a GUARD leaves un-taken
     @@SKIP@@      `position: reason` lines
+    @@REFUSES@@   the cells this template is held at, read by `capability-matrix-shard.vl`, not
+                  the grader: `check: a b` or `emit ann: a b`, the stage that refuses, the face
+                  (`ann` or `unann`, both when absent), then the positions
     @@VALUE2@@ @@TYPE2@@ @@PROOF2@@ @@WANT2@@   a second instance, for `two_instances`
     @@WANT2_UNANNOTATED@@  WANT2's stand-in where WANT_UNANNOTATED stands in for WANT
     @@CELL_<name>@@   a position of the template's own, graded in both faces after the built-in
