@@ -30,8 +30,8 @@ print(verts.length) // prints 12
 ```
 
 `f32bits` and `f64bits` (built in, no import) give a float's bit pattern as an `i32` or
-`i64`; `f32fromBits` and `f64fromBits` go back. Text goes in as UTF-8 with `encodeUtf8` from
-`std:utf8`. `std:bytes` has no multi-byte writes, so helpers like `put32le` live in your
+`i64`; `f32fromBits` and `f64fromBits` go back. Text goes in as UTF-8 with a string's own
+`bytes()`. `std:bytes` has no multi-byte writes, so helpers like `put32le` live in your
 program.
 
 ## Writing the file
@@ -54,7 +54,6 @@ hold its data in an uncompressed ("stored") block, so a small image needs no com
 
 ```vl
 import { IoError, writeFile } from "std:fs"
-import { encodeUtf8 } from "std:utf8"
 
 // Append one byte (the low 8 bits of `v`), or a 32-bit word high byte first.
 function put8(out: u8[], v: i32) { out.push(v as% u8) }
@@ -84,7 +83,7 @@ function crc32(b: u8[], from: i32) {
 function chunk(png: u8[], kind: string, data: u8[]) {
   put32be(png, data.length)
   const start = png.length
-  for b in encodeUtf8(kind) { png.push(b) }
+  for b in kind.bytes() { png.push(b) }
   for b in data { png.push(b) }
   put32be(png, crc32(png, start))
 }
