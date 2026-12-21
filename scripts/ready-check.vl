@@ -6,11 +6,12 @@
 //     vl run scripts/ready-check.vl [-- --sweep <path>...]
 //
 // It refuses a dirty tree and runs the preflight, about 9 min on 4 cores: refresh-compiler, the
-// corpus oracle (the known cases included), regress.vl, the TS oracle's case check and the
-// bookkeeping preflight. `--sweep` checks the armed position sweep (Q58). It
-// ends with a block to paste into the READY message and exits non-zero when any step failed. Run
-// it from the checkout root with a host that runs (scripts/fetch-host.sh): the host compiles it
-// before the first step rebuilds the seed, and a stale host reds the refresh-compiler step.
+// gate rows tagged `ready` in scripts/gate-rows.txt (the corpus oracle, the TS oracle's case check
+// and the distilled corpus) and the bookkeeping preflight.
+// `--sweep` checks the armed position sweep (Q58). It ends with a block to paste into the READY
+// message and exits non-zero when any step failed. Run it from the checkout root with a host that
+// runs (scripts/fetch-host.sh): the host compiles it before the first step rebuilds the seed, and a
+// stale host reds the refresh-compiler step.
 
 import { Utf8Error, programArgs } from "std:args"
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -33,7 +34,7 @@ const SEED = "build/vl-compiler.wasm"
 // A case the corpus oracle builds and runs, as grep -E reads it.
 const RUN_MODE = "^\\s*// @(run|trap|no-instantiate)\\b"
 
-// The exported variables every child sees: `VL_STD`, `VL_IR_STRICT` and `JOBS`.
+// The exported variables every child sees: `VL_STD`, `VL_IR_STRICT`, `JOBS` and `VL_NO_CACHE`.
 let childEnv: EnvOverride[] = []
 
 // `$NAME` when it is set and non-empty, else `dflt`: the shell's `${NAME:-dflt}`.
@@ -129,6 +130,7 @@ function main(args: string[]): i32 {
     { name: "VL_STD", value: envOrEmpty("VL_STD", pwd + "/std") },
     { name: "VL_IR_STRICT", value: "1" },
     { name: "JOBS", value: envOrEmpty("JOBS", "6") },
+    { name: "VL_NO_CACHE", value: envOrEmpty("VL_NO_CACHE", "") },
   ]
 
   const status = lines(git(["status", "--porcelain", "--untracked-files=no"]))
@@ -158,41 +160,26 @@ function main(args: string[]): i32 {
   let fail = 0
   const out: string[] = []
 
-  // 1. The preflight. The seed is rebuilt first, so no step grades a stale compiler.
+  // 1. The preflight: the seed is rebuilt first, so no step grades a stale compiler, then the
+  // gate rows tagged `ready` (scripts/gate-rows.txt), then the bookkeeping preflight.
   const stepLog = log + "/step"
   const codes = [
-    step(out, stepLog, "refresh-compiler", ["scripts/refresh-compiler.sh"]),
     step(
       out,
       stepLog,
-      "corpus oracle",
-      [
-        "env",
-        "VL_WASM_TOOLS=",
-        "bash",
-        "scripts/vl-test.sh",
-        vl,
-        SEED,
-        "tests/vl-oracle",
-      ],
+      "refresh-compiler",
+      ["scripts/refresh-compiler.sh"],
     ),
-    step(
-      out,
-      stepLog,
-      "regress.vl",
-      vlRun(
-        vl,
-        "scripts/silent-sweep/distilled/regress.vl --compiler \{SEED} -- \{SEED}",
-      ),
-    ),
-    // The TS oracle's case check, CI's `checks (oracle)` row, run earlier (coordinator ruling,
-    // 2026-12-16): it reds pull requests most often, for about 19 s.
-    step(
-      out,
-      stepLog,
-      "TS oracle cases",
-      ["node", "scripts/oracle/oracle.ts", "cases"],
-    ),
+  ]
+  for l in lines(text(spawn("bash", ["scripts/gate.sh", "--list"]).stdout)) {
+    const row = split(l, "\t")
+    if row.length == 2 && split(row[1], " ").some((t) => t == "ready") {
+      codes.push(
+        step(out, stepLog, row[0], ["bash", "scripts/gate.sh", "--row", row[0]]),
+      )
+    }
+  }
+  codes.push(
     step(
       out,
       stepLog,
@@ -202,7 +189,7 @@ function main(args: string[]): i32 {
         "scripts/bookkeeping-preflight.vl --compiler \{SEED} -- --compiler \{SEED}",
       ),
     ),
-  ]
+  )
   for c in codes {
     if c != 0 { fail = 1 }
   }

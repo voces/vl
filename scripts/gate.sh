@@ -1,46 +1,42 @@
 #!/usr/bin/env bash
-# The PR gate, as ONE command, fanned out.
+# The PR gate, as one command, fanned out. The rows and their commands are scripts/gate-rows.txt.
 # Kind: ci
 #
-# Every gate below is independent once the seed is built, so they run concurrently and the
-# wall clock is the slowest one rather than the sum. That matters: a merge gate that takes
-# longer than a coffee stops being run, and the census after-pass this replaces took ~35
-# MINUTES — it was re-deriving, on every merge, a population whose behavioural content
-# compresses 169x (250,238 cells -> 1,477 behavioural classes; see
-# scripts/silent-sweep/distilled/README.md). The distilled corpus asks the same question in
-# under ten seconds, so it is IN the gate rather than beside it.
+# Every row is independent once the seed is built, so the rows run concurrently and the wall clock
+# is the slowest row rather than the sum. Each row's exit code is captured and reported in a table:
+# a row is read by its exit code, never by its last line.
 #
-# Each gate's exit code is captured and reported in a table. That is deliberate: the rule
-# "read a gate by its exit code, never by `tail -1`" is a rule people forget, so this makes
-# it structural — `lint-self.sh` interleaves two halves and only its own summary line means
-# both passed, and a pipeline's rc is the LAST command's, which has silently masked a
-# failure in this repo before.
-#
-#   scripts/gate.sh              # everything
-#   scripts/gate.sh --no-build   # reuse build/vl-compiler.wasm as it stands
+#   scripts/gate.sh                      # build the seed, then every row
+#   scripts/gate.sh --no-build           # every row, on build/vl-compiler.wasm as it stands
+#   scripts/gate.sh --fast               # a local pre-push check, not the merge gate
+#   scripts/gate.sh --ci <part>          # the rows tagged ci:<part> at $GATE_TIER (CI's checks job)
+#   scripts/gate.sh --row <name> [arg...] # one row in the foreground, args appended (CI's other steps)
+#   scripts/gate.sh --list               # each row as `<name><TAB><tags>`, for scripts that read the table
 set -u
 # Everything this gate starts is a preferred OOM victim, ahead of the session that ran it.
 [ "$(cat /proc/self/oom_score_adj 2>/dev/null || echo 1000)" -lt 300 ] && echo 300 >/proc/self/oom_score_adj 2>/dev/null
 cd "$(dirname "$0")/.."
+MODE=all; SEL=""; FAST=0; BUILD=1
+case "${1:-}" in
+  --list) MODE=list; BUILD=0 ;;
+  --row|--ci) MODE=${1#--}; SEL=${2:?"usage: scripts/gate.sh $1 <name>"}; shift 2; BUILD=0 ;;
+  --no-build) BUILD=0 ;;
+esac
+[ "$MODE" = all ] && for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
 # A builder worktree runs `--fast`, not the full gate: the merge queue gates every PR on the
 # merged tree, so a builder's own full run is spent twice. GATE_IN_WORKTREE=1 overrides.
-case "$PWD" in */.claude/worktrees/*) [ "${GATE_IN_WORKTREE:-0}" = 1 ] || [[ " $* " == *" --fast "* ]] || {
+case "$PWD" in */.claude/worktrees/*) [ "${GATE_IN_WORKTREE:-0}" = 1 ] || [ "$FAST" = 1 ] || [ "$MODE" != all ] || {
   echo "gate.sh: refusing the full gate in a builder worktree ($PWD); run scripts/gate.sh --fast, or set GATE_IN_WORKTREE=1" >&2; exit 2; } ;; esac
-# Pin std: to THE TREE BEING GRADED. The host resolves std: from the BINARY's
-# checkout, and a worktree's binary is a symlink to the main repo's — so without
-# this, every gate that shells the CLI grades a std-touching branch against the
-# WRONG std (measured 2026-09-01: the toString rename's lint-self failed on
-# "toString is not exported" read from the main repo's pre-rename std, while the
-# same command with VL_STD pinned passed). Callers may still override.
+# Grade the tree's own std: the host resolves std: from the binary's checkout, which a worktree
+# shares with the main repo. Callers may still override.
 export VL_STD="${VL_STD:-$PWD/std}"
 # An invalid IR-claimed module is a loud rc 70 in every row, never legacy's fallback bytes.
 export VL_IR_STRICT=1
-# Every row compiles cold: a compile-cache defect must not hide a compiler regression, nor a
-# regression be served from the cache. The
-# cache's own tests turn it back on per spawn.
-export VL_NO_CACHE=compile
-# scripts/compat/ stands in for a GNU tool a host lacks (macOS has no `timeout`). It goes LAST
-# on PATH, so wherever the real tool exists (Linux, CI) it still wins and nothing changes.
+# Every row compiles cold, so a compile-cache defect cannot hide a compiler regression. A caller
+# that sets VL_NO_CACHE (empty included) keeps its own.
+export VL_NO_CACHE="${VL_NO_CACHE-compile}"
+# scripts/compat/ stands in for a GNU tool a host lacks (macOS has no `timeout`). It goes last
+# on PATH, so wherever the real tool exists it still wins.
 export PATH="$PATH:$PWD/scripts/compat"
 # $VL_TMP: put every row's temp files in one directory, e.g. one the virus scanner skips.
 if [ -n "${VL_TMP:-}" ]; then
@@ -57,16 +53,38 @@ if ! command -v cygpath >/dev/null && [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]; 
   TMPDIR="$(cd "$TMPDIR" && pwd -P)"; export TMPDIR
 fi
 LOGS="${TMPDIR:-/tmp}/vl-gate.$$"; mkdir -p "$LOGS"
-# The logs are removed when every row passed (177 dirs had piled up in a day). A failure keeps
-# them: callers copy the failed rows' logs out of $LOGS. GATE_PASSED is set only on the two
-# passing exits below; GATE_KEEP_LOGS=1 keeps them regardless.
+# The logs are removed when every row passed. A failure keeps them: callers copy the failed rows'
+# logs out of $LOGS. GATE_KEEP_LOGS=1 keeps them regardless.
 GATE_PASSED=0
 trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS"' EXIT
 : "${JOBS:=4}"; export JOBS
-# The native binary and the seed, for the rows written in VL. One row is today
-# (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
 SEED="${SEED:-$PWD/build/vl-compiler.wasm}"
+TOOLING=""
+export VL SEED LOGS TOOLING
+
+# THE ROW TABLE: R_NAME, R_MEM, R_TAGS and R_CMD by index, in the file's order.
+ROWS_FILE=scripts/gate-rows.txt
+R_NAME=(); R_MEM=(); R_TAGS=(); R_CMD=()
+trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+while IFS='|' read -r n m t c; do
+  case "$n" in ''|'#'*) continue ;; esac
+  R_NAME+=("$(trim "$n")"); R_MEM+=("$(trim "$m")"); R_TAGS+=(" $(trim "$t") "); R_CMD+=("$(trim "$c")")
+done < "$ROWS_FILE"
+has_tag() { [[ "${R_TAGS[$1]}" == *" $2 "* ]]; }
+row_index() { local i; for i in "${!R_NAME[@]}"; do [ "${R_NAME[$i]}" = "$1" ] && { echo "$i"; return 0; }; done
+              echo "gate.sh: no row \"$1\" in $ROWS_FILE" >&2; return 1; }
+
+if [ "$MODE" = list ]; then
+  for i in "${!R_NAME[@]}"; do printf "%s\t%s\n" "${R_NAME[$i]}" "$(trim "${R_TAGS[$i]}")"; done; GATE_PASSED=1; exit 0
+fi
+# --row: one row in the foreground, its exit code the gate's.
+if [ "$MODE" = row ]; then
+  i=$(row_index "$SEL") || exit 2
+  if [ $# -gt 0 ]; then ( eval "${R_CMD[$i]}"' "$@"' ); else ( eval "${R_CMD[$i]}" ); fi
+  rc=$?; GATE_PASSED=1; exit $rc
+fi
+
 # A stale host fails rows on a missing import, which would read as the change's fault.
 . scripts/lib/host-stamp.sh
 if stamps=$(host_stamp_mismatch "$VL" "$PWD"); then
@@ -74,8 +92,8 @@ if stamps=$(host_stamp_mismatch "$VL" "$PWD"); then
   exit 1
 fi
 # The suites' binaryen: the native release at package.json's version, which writes the same
-# bytes as npm's JS build at a fraction of the CPU (npm's was ~60% of ci-native's, 2026-10-17).
-# Where it cannot be fetched the suites fall back to npm's, slower and still correct.
+# bytes as npm's JS build at a fraction of the CPU. Where it cannot be fetched the suites fall
+# back to npm's, slower and still correct.
 if [ -z "${VL_BINARYEN:-}" ]; then
   if VL_BINARYEN=$(bash scripts/fetch-binaryen.sh); then export VL_BINARYEN
   else unset VL_BINARYEN; echo "gate.sh: no native binaryen; the suites use npm's (slower)" >&2; fi
@@ -85,9 +103,8 @@ fi
 # `names` (that seed's `--names` build of the source) and `stage4` (what `names` compiles).
 # When `stage4` equals `names`' plain bytes, the seed the source builds reproduces itself:
 # `stage4` ships, and the `self-compile pair` row grades this pair (SELF_COMPILE_PAIR) instead of
-# compiling two more. Two self-compiles in series, where refresh plus the row's pair was three.
-# Anything else (no seed, a build that fails, a codegen change that is not yet a fixpoint)
-# takes scripts/refresh-compiler.sh as before, and the row builds its own pair.
+# compiling two more. Anything else (no seed, a build that fails, a codegen change that is not
+# yet a fixpoint) takes scripts/refresh-compiler.sh, and the row builds its own pair.
 build_from_pair() {
   local pair="$LOGS/pair" s4
   [ -s "$SEED" ] || return 1
@@ -103,13 +120,10 @@ build_from_pair() {
   echo "built $SEED ($(wc -c < "$SEED") bytes) as the self-compile pair's stage 4"
 }
 # `--fast` skips the `self-compile pair` row, so the pair's two self-compiles buy it nothing: it
-# builds the seed with refresh-compiler.sh, whose compile cache (keyed on the seed, the sources and
-# every file the compile read) makes a rebuild of the seed a lane just refreshed one compile, not
-# two plus a cold warm-up. The rows below stay cold (VL_NO_CACHE above).
-GATE_SALT=$(sha256sum scripts/gate.sh scripts/row-cache.sh | sha256sum | cut -c1-16)
-FAST=0
-for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
-if [ "${1:-}" != "--no-build" ]; then
+# builds the seed with refresh-compiler.sh, whose compile cache makes a rebuild of the seed a lane
+# just refreshed one compile. The rows below stay cold (VL_NO_CACHE above).
+GATE_SALT=$(cat scripts/gate.sh scripts/row-cache.sh "$ROWS_FILE" | sha256sum | cut -c1-16)
+if [ "$BUILD" = 1 ]; then
   echo "== building the seed (everything below reads it) =="
   if [ "$FAST" = 1 ] && env -u VL_NO_CACHE bash scripts/refresh-compiler.sh > "$LOGS/build.log" 2>&1; then
     :
@@ -122,12 +136,14 @@ if [ "${1:-}" != "--no-build" ]; then
 fi
 
 # THE TOOLING COMPILER (compiler/entry_tooling.vl): the default seed leaves the tooling out, so a
-# row that grades a tool needs this build. It is built once, before any row, and only when some
-# family's surface is touched (scripts/tooling-surface.sh); every such row shares it.
-TOOLING=""; TOOLING_FAMILIES=()
-for fam in $(bash scripts/tooling-surface.sh --families); do
-  if bash scripts/tooling-surface.sh "$fam"; then TOOLING_FAMILIES+=("$fam"); fi
-done
+# row tagged tooling:<family> needs this build. It is built once, before any row, and only when
+# some family's surface is touched (scripts/tooling-surface.sh); every such row shares it.
+TOOLING_FAMILIES=()
+if [ "$MODE" = all ]; then
+  for fam in $(bash scripts/tooling-surface.sh --families); do
+    if bash scripts/tooling-surface.sh "$fam"; then TOOLING_FAMILIES+=("$fam"); fi
+  done
+fi
 if [ "${#TOOLING_FAMILIES[@]}" -gt 0 ]; then
   TOOLING="$LOGS/tooling-compiler.wasm"
   echo "== building the tooling compiler (surface: ${TOOLING_FAMILIES[*]}) =="
@@ -150,11 +166,10 @@ NAMES=(); PIDS=(); STARTS=(); MEMS=(); CMDS=()
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) : "${GATE_MAX_PAR:=6}" ;; esac
 NPROC=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
 GATE_MAX_PAR="${GATE_MAX_PAR:-$NPROC}"; GATE_MAX_PAR="${GATE_MAX_PAR//[!0-9]/}"; GATE_MAX_PAR="${GATE_MAX_PAR:-0}"
-# THE MEMORY BUDGET. Rows are admitted while the peak-RSS estimates (`row_mem`, MiB) of the
+# THE MEMORY BUDGET. Rows are admitted while the peak-RSS estimates (the table's MiB) of the
 # rows running fit in what the box had free at launch, less earlyoom's 10% and 1 GiB. A row
-# that alone exceeds the budget still runs once nothing else does. On a 15 GiB box all at
-# once peaked past 20 GiB in estimates and OOM-killed `self-compile pair` (2026-11-07); a
-# box with the memory for every row launches every row, as before. `GATE_MEM_BUDGET_MB`
+# that alone exceeds the budget still runs once nothing else does, and a box with the memory
+# for every row launches every row. `GATE_MEM_BUDGET_MB`
 # overrides the budget, and 0 turns it off. No reading (macOS, Windows) is no budget.
 mem_budget_mb() {
   local avail total cg
@@ -165,40 +180,14 @@ mem_budget_mb() {
     cg=$(( (cg - $(cat /sys/fs/cgroup/memory.current)) / 1048576 )); [ "$cg" -lt "$avail" ] && avail=$cg
   fi
   local b=$(( avail - total / 10 - 1024 )) cap=$(( total * 56 / 100 ))
-  # The row estimates (`row_mem`) are peaks of a row alone; rows launched together peak above their sum
+  # The row estimates (the table's MiB) are peaks of a row alone; rows launched together peak above their sum
   # (a 15 GiB box admitted 12.9 GiB of estimates and the kernel killed a row), so no more than 56% of RAM.
   [ "$b" -le "$cap" ] || b=$cap
   [ "$b" -gt 0 ] || b=1
   echo "$b"
 }
-# Peak RSS of each row's whole process tree with the row running alone, on 4 cores and 15 GiB,
-# rounded up (refactor-notes/2026-11-24-ir-claims-heavy-witnesses.md). `self-compile pair` builds
-# two self-compiles at ~4 GiB each unless the build handed it one.
-row_mem() {
-  case "$1" in
-    "ci-native") echo 4800 ;;
-    "self-compile pair") [ -n "${SELF_COMPILE_PAIR:-}" ] && echo 1400 || echo 4700 ;;
-    "lint-self + fmt") echo 3600 ;;
-    "distilled corpus") echo 4800 ;;
-    "rep-fuzz") echo 1600 ;;
-    "oracle cases") echo 1200 ;;
-    "typed generator") echo 1200 ;;
-    "corpus oracle") echo 4300 ;;
-    "plumb-shape cost") echo 1400 ;;
-    "scaling shape") echo 1000 ;;
-    "capability probes"|"kind-ladder sets") echo 800 ;;
-    "dead-export budget"|"render-parse budget") echo 600 ;;
-    "late demands"|"arch ratchets") echo 500 ;;
-    "tsc") echo 400 ;;
-    *) echo 200 ;;
-  esac
-}
 GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-$(mem_budget_mb)}"; GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB//[!0-9]/}"
 GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-0}"
-# `--fast`: a local pre-push check, NOT the merge gate. It skips the rows whose cost is the
-# slow tail of the gate (whole-corpus grades, timing measurements, the fixpoints, the full
-# native suite) and ends with a line no merge tooling reads as a pass.
-SLOW_ROWS="|ci-native|scaling shape|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
 SKIPPED=()
 # A queued row polls the finish stamps rather than `wait -n`, which bash 3.2 (macOS) lacks and
 # which, on bash 5.2, blocks for the NEXT exit when a row exited between the scan and the call.
@@ -206,16 +195,29 @@ wait_any() { sleep 0.5; }
 # A BSD `date` older than macOS 26 prints `%N` literally; perl's clock stands in there.
 if [ "$(date +%N)" != N ]; then now() { date +%s.%N; }
 else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
-# `--fast` only: a heavy row whose inputs the trace can name is replayed from scripts/row-cache.sh when none changed
-# (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
-# whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
-# rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|lint-self + fmt|typed generator|tsc|"
-run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
-        local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
-        if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
-          CMDS+=("$(printf '%q ' env ROW_CACHE_SALT="$GATE_SALT" bash scripts/row-cache.sh "$n" -- "$@")")
-        else CMDS+=("$(printf '%q ' "$@")"); fi; }
+# Queue row <i>. Under `--fast` a `cache` row goes through scripts/row-cache.sh, which replays it
+# when no input its trace named changed (ROW_CACHE=0 turns it off).
+queue() { local i=$1 n=${R_NAME[$1]} mem=${R_MEM[$1]}
+          [ "$n" = "self-compile pair" ] && [ -n "${SELF_COMPILE_PAIR:-}" ] && mem=1400
+          NAMES+=("$n"); MEMS+=("$mem")
+          if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && has_tag "$i" cache; then
+            CMDS+=("$(printf '%q ' env ROW_CACHE_SALT="$GATE_SALT" bash scripts/row-cache.sh "$n" -- bash -c "${R_CMD[$i]}")")
+          else CMDS+=("${R_CMD[$i]}"); fi; }
+tier_rank() { case "$1" in proof) echo 0 ;; fast) echo 1 ;; *) echo 2 ;; esac; }
+for i in "${!R_NAME[@]}"; do
+  if [ "$MODE" = ci ]; then
+    has_tag "$i" "ci:$SEL" || continue
+    t=$(tr ' ' '\n' <<< "${R_TAGS[$i]}" | sed -n 's/^tier://p')
+    [ "$(tier_rank "${GATE_TIER:-full}")" -ge "$(tier_rank "${t:-proof}")" ] || continue
+  elif [ "$FAST" = 1 ] && has_tag "$i" slow; then SKIPPED+=("${R_NAME[$i]}"); continue
+  fi
+  fam=$(tr ' ' '\n' <<< "${R_TAGS[$i]}" | sed -n 's/^tooling://p')
+  if [ -n "$fam" ] && ! tooling_touched "$fam"; then
+    echo "gate.sh: ${R_NAME[$i]} skipped (no $fam surface change)"; SKIPPED+=("${R_NAME[$i]} (no $fam surface change)"); continue
+  fi
+  queue "$i"
+done
+[ "${#CMDS[@]}" -gt 0 ] || { echo "gate.sh: no row is tagged ci:$SEL at tier ${GATE_TIER:-full}" >&2; exit 2; }
 # Launch the queued rows in order: the next one starts when a slot is free and its estimate
 # fits beside the running rows', so a large row waits for room rather than being passed.
 launch() { local i=$1
@@ -241,158 +243,6 @@ cpusec() { local tot=0 p m x
            for p in "$@"; do m=${p%%m*}; x=${p#*m}; x=${x%s}; tot=$(awk -v t="$tot" -v m="$m" -v x="$x" 'BEGIN { print t + m * 60 + x }'); done
            printf '%s' "$tot"; }
 
-# THE CORPUS ORACLE (`vl test` over tests/vl-oracle, scripts/lib/corpus-oracle.vl) grades the
-# ~11,000-case tests/cases corpus in full and carries its content: @error message text and spans,
-# @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither it nor
-# ci-native covers the other: tests/vl-align/native_align.test.vl alone grades the CLI's diagnostic
-# STAGE and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
-# GATE_V8_CORPUS=0 skips it (checks-suites runs it in CI).
-if [ "${GATE_V8_CORPUS:-1}" = 1 ]; then
-  run "corpus oracle"           env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-oracle
-fi
-# The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
-run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
-# tsc --noEmit over the root tree and lsp/. The suites run with types stripped and esbuild does
-# not check, so a type error is caught only here (testing-strategy.md, "deno lint removed").
-run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
-# THE SELF-COMPILE PAIR: the native fixpoint and the L2 fuel and heap tripwire, read off ONE
-# pair of self-compiles — the seed's `--names` build, then that build compiling the compiler under
-# fuel, GC stats and the guest profiler. Each verdict is still its own script's (`--pair`), and the
-# summary names which failed.
-#
-# NOT SKIPPED UNDER GATE_FIXPOINT_PROVEN. The fuel and the profile need the pair's builds
-# anyway, and the fixpoint is a `cmp` of two files they leave, so re-proving it costs nothing.
-# A caller that built the pair as its own fixpoint rungs passes `SELF_COMPILE_PAIR=<dir>`, and
-# the row grades that pair instead of compiling it again, when its stage 4 is this seed.
-run "self-compile pair"        "$VL" run scripts/self-compile-pair.vl --compiler "$SEED"
-run "lint-self + fmt"          bash scripts/lint-self.sh
-# The comment-budget, kind-ladder, sentinel-index, arena-scan and prefer-interpolation
-# RATCHETS are held inside "lint-self + fmt": each counts the findings that row's
-# compiler-graph, std/ and scripts/ lints already produced (`vl check --budget
-# --findings`) instead of walking its targets again. `arena-scan-outside-pass` is the
-# guard that stops a whole-program scan being added outside a pass (#2419's class).
-# The seed-size REPORT: the compiler's own bytes against a committed baseline, printed
-# so a PR can quote its delta. A signal, not a gate. It reads the
-# seed built above; ci-native's reading after `--prove-fixpoint` is the one to quote.
-run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
-# The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
-# against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
-run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
-# The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
-# retire, against the same counts at the merge-base; a rise fails unless this change's
-# scripts/ratchet-ledger.d/ entry names it.
-# The same row holds the phase-release drift check: the committed `phaseRelease_*` blocks against the
-# lifetime table of the pair's `--names` build (skipped, said so, when the pair was not built).
-run "arch ratchets"            bash -c 'env VL_BIN="$1" "$1" run scripts/arch-ratchets-check.vl --compiler "$2" -- --compiler "$2" || exit 1
-  [ -n "${SELF_COMPILE_PAIR:-}" ] || { echo "phase-release: no pair, drift check skipped"; exit 0; }
-  t=$(mktemp) && a=$(mktemp) && trap "rm -f $t $a" EXIT
-  "$1" run scripts/emitter-state-audit.vl -- --names >"$a" && "$1" run scripts/perf/phase-life.vl -- "$SELF_COMPILE_PAIR/names.wasm" --tsv "$t" >/dev/null && "$1" run scripts/perf/phase-release.vl -- "$t" --check "$a"' _ "$VL" "$SEED"
-# No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
-run "no-python"                "$VL" run scripts/no-python.vl
-# No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
-# is held by ci.yml's `checks` step running --check on the tree, and by
-# tests/vl-instruments/emitter_state_audit.test.vl, which reds when one reset's clears are ignored.
-# THE COST OF GENERATED CODE: guest fuel and live at compile end of one `-O` build of each of two 2 MB
-# plumb-shaped units (a median one, and a one-function tail one), against a committed
-# baseline, plus two exact facts about the rung input. Fuel, live set and the facts come from one
-# metered build per unit; fuel is a count, so the fan-out's contention cannot move it. CPU
-# is graded only from runs a control says were quiet, which inside this fan-out is usually
-# none, and a build after a loud control is not run at all: ~11 s and ~10 CPU-s busy, ~30
-# CPU-s quiet, plus ~25 CPU-s once per new seed while the sidecars compile. #3108, #3112,
-# D2335 and D2336 are what it holds.
-run "plumb-shape cost"         "$VL" run scripts/plumb-shape-cost.vl --compiler "$SEED" -- --check
-# THE SPEED OF GENERATED CODE: each benchmark's `main.vl` at the small sizes
-# scripts/bench-fuel-sizes.json substitutes, built by $SEED and run under VL_FUEL=1; its
-# `[fuel] program`, and the count and bytes of its allocations, against
-# scripts/bench-fuel-baseline.jsonl, each red past 5% either way per benchmark, its output exact (compiler review
-# 2026-11-29, item 1). Counts, so the fan-out cannot move them: ~15 CPU-s.
-run "bench fuel"               env VL="$VL" BENCH_FUEL_SEED="$SEED" "$VL" run scripts/bench-fuel.vl --compiler "$SEED" -- --check
-# The kind-ladder RATCHET rides "lint-self + fmt"; this row re-derives the lint's copy of
-# every closed set from the `export type` that declares it and FAILS on drift.
-run "kind-ladder sets"         "$VL" run scripts/ladder-sets.vl --compiler "$SEED"
-# The dead-export RATCHET, of the same shape: `unused-function` exempts an exported
-# declaration ("public surface"), so for a tree whose only consumer is itself the export
-# list is a blind spot — 19 exports were in it when this landed. Its baseline is at ZERO
-# because the tree reached zero in the PR that added it. No lint sees a reference from
-# another tree, so scripts/dead-exports.vl writes the report and
-# `vl check --budget --findings` counts it.
-dead_export_budget() {
-  "$VL" run scripts/dead-exports.vl --compiler "$SEED" -- --out "$LOGS/dead-exports.json" &&
-    "$VL" check --budget scripts/export-budget-baseline.json \
-      --findings "$LOGS/dead-exports.json" --compiler "$SEED"
-}
-run "dead-export budget"       dead_export_budget
-# The render-parse RATCHET, of the same shape: `tyToEmitName(` calls and the ten
-# type-string parsers in the emitter. A rep is decided from the checked type, not from
-# a rendered spelling parsed back (code-quality-2026-10.md L2). scripts/render-parse-census.vl
-# writes the report, `vl check --budget --findings` counts it.
-render_parse_budget() {
-  "$VL" run scripts/render-parse-census.vl --compiler "$SEED" -- --out "$LOGS/render-parse.json" &&
-    "$VL" check --budget scripts/render-parse-budget-baseline.json \
-      --findings "$LOGS/render-parse.json" --compiler "$SEED"
-}
-run "render-parse budget"      render_parse_budget
-# THE SHAPE FAMILY: pairs of the same work, one axis reshaped, graded on the ratio of
-# the compiler's guest FUEL (a count, so load cannot move it; the runtime pairs on CPU).
-# ~40 s, and it reds on the pre-#2419 compiler.
-# Its own row: the runtime pairs grade a CPU ratio, which measured beside itself grades the box.
-run "scaling shape"            env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "" "" tests/vl-scaling
-# The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
-run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
-# The seedless repo-meta checks under tests/node/meta/ (ci.yml's "Repo-meta tests" step).
-run "node meta tests"          npm run test:meta
-# The `vl test` suite, tests/vl/*.test.vl (ci.yml's "vl test suite" step in `checks`).
-run "vl tests"                 bash scripts/vl-test.sh "$VL" "$SEED"
-# tests/vl-scripts/*.test.vl: the repo's own scripts and ratchets (ci.yml's tests/vl-scripts step).
-run "vl scripts tests"         bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-scripts
-# tests/vl-opt/*.test.vl: the -O builds and costly per-PR files (ci.yml's tests/vl-opt step).
-run "vl opt tests"             bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
-# tests/vl-instruments/*.test.vl: the instruments' own suites (ci.yml's tests/vl-instruments step).
-run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-instruments
-# tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
-# surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
-run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
-run "rep-fuzz"                 "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
-# The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
-# the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
-# and fntys.txt against the compiler, over the @run cases that read them.
-run "oracle cases"             node scripts/oracle/oracle.ts cases
-# THE TYPED GENERATOR (review 2026-11-30 §4.5): `vl check` accepts ⇒ it builds and prints what the
-# oracle prints, over gen_typed.ts's 600 pinned programs, whose function values and generic instances
-# reach every holder by recursion (~18 CPU-s). rep-fuzz's contract by cell: only an emit refusal is
-# baselined (scripts/oracle/typed-baseline.txt); a wrong value is filed and listed in known/.
-run "typed generator"          bash scripts/oracle/typed-check.sh --gate
-# Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
-# alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
-# diff touches its family's surface; one literal row each, so tests/vl-scripts/ci_proof.test.vl sees them.
-tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
-tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
-if tooling_touched parse-image; then
-  run "parse-image"            tooling_suite parse-image
-else
-  tooling_skip parse-image
-fi
-# THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
-# and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
-# of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).
-# `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.
-# Both run on `scripts/capability-probes.vl`.
-run "capability probes"        bash -c "\"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --live-sites --compiler \"$SEED\" && \"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --floor --compiler \"$SEED\""
-# THE IR'S DEBT: the AST-backed `Rhs` kinds and the builder/lowering miss sites may only fall
-# (engineering review 2026-11-27); a fall passes and the PR that earned it runs --write-baseline.
-run "ir debt"                  "$VL" run scripts/ir-debt.vl --compiler "$SEED" -- --check
-# ON MASTER the same run also requires the committed baseline to describe the committed seed
-# exactly (`--verify-fresh`: exit 1 when any cell moved, after the runs-lost check). A branch
-# is SUPPOSED to disagree with it — that disagreement is the change being measured. On master
-# it is the check that a merge did not forget `--write-baseline`: six cells shipped
-# mis-recorded on 2026-08-31 and the scoreboard, which reads the baseline, under-reported
-# `runs` by six until an agent noticed while diffing its own corpus run. One run grades the
-# cells once for both questions.
-if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" = "master" ]; then
-  run "distilled corpus"       "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- build/vl-compiler.wasm --verify-fresh
-else
-  run "distilled corpus"       "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- build/vl-compiler.wasm
-fi
 
 # THE OOM WATCH. A kill the kernel made during the run fails the gate, whatever the rows read:
 # a test that expected a failure, or a grader that reads a refusal, takes a killed child for one.
@@ -428,6 +278,13 @@ for i in "${!PIDS[@]}"; do
     [ "$rc" -ge 128 ] && echo "                       ^ rc $rc is a death by signal (the OOM killer, earlyoom or a KILL): not a reading"
   fi
 done
+# CI reads the logs in the job output: a passing row folded, a failing one open.
+if [ "$MODE" = ci ]; then
+  for i in "${!PIDS[@]}"; do
+    if [ "$(cat "$LOGS/$i.rc" 2>/dev/null)" = 0 ]; then echo "::group::${NAMES[$i]}"; cat "$LOGS/$i.log"; echo "::endgroup::"
+    else echo "== ${NAMES[$i]} (failed) =="; cat "$LOGS/$i.log"; fi
+  done
+fi
 OOM1=$(oom_kills)
 if [ -n "$OOM0" ] && [ -n "$OOM1" ] && [ "$OOM1" -gt "$OOM0" ]; then
   FAIL=1

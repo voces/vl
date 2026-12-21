@@ -1,0 +1,98 @@
+# The gate's rows: the one place each row's command is spelled. scripts/gate.sh runs them,
+# .github/workflows/ci.yml runs each one through `scripts/gate.sh --row <name>` or `--ci <part>`,
+# and scripts/ready-check.vl runs the rows tagged `ready`.
+#
+#   name | MiB | tags | command
+#
+# MiB is the row's peak RSS alone on 4 cores and 15 GiB, rounded up: gate.sh admits rows while
+# their sum fits the box. The command is shell text run with $VL (the host), $SEED (the compiler)
+# and $LOGS (the run's scratch directory) set. Tags:
+#   slow        `gate.sh --fast` skips it.
+#   cache       `gate.sh --fast` replays it through scripts/row-cache.sh when its inputs did not change.
+#               A row that times, or writes a tracked file, is never tagged cache.
+#   ready       scripts/ready-check.vl runs it.
+#   local       CI does not run it; the comment above the row says why.
+#   ci:<part>   `gate.sh --ci <part>` runs it: the `checks` job's matrix part of that name.
+#   tier:<t>    CI runs it from tier <t> up: proof (master's fast proof) < fast (a PR) < full.
+#   tooling:<f> it needs the tooling compiler, so gate.sh runs it only when the diff touches family <f>.
+# tests/vl-scripts/ci_proof.test.vl holds every row not tagged `local` to a ci.yml step that runs it.
+
+# The ~11,000-case tests/cases corpus in full (scripts/lib/corpus-oracle.vl): @error text and spans,
+# @warning/@hint/@info, and an error-tier lint on a case that declares none. CI's checks-suites
+# shards it by $ORACLE_SHARD.
+corpus oracle        | 4300 | cache ready        | env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" "tests/vl-oracle${ORACLE_SHARD:+/shard$ORACLE_SHARD}"
+# The corpus alignment (scripts/lib/directives.vl): the CLI's diagnostic stage and the whole-graph
+# `vl check` of a multi-file case, which the corpus oracle does not grade.
+ci-native            | 4800 | slow               | env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-align
+# The suites run with types stripped and esbuild does not check, so a type error is caught only here.
+tsc                  |  400 | cache              | node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json
+# The native fixpoint and the L2 fuel and heap tripwire, read off one pair of self-compiles: the
+# seed's `--names` build, then that build compiling the compiler under fuel, GC stats and the guest
+# profiler. It grades $SELF_COMPILE_PAIR when the build handed it one (1.4 GiB, not 4.7).
+# Local: CI proves the fixpoint (seed-fixpoint) and the L2 tripwire (ci-cost 2) as jobs of their own.
+self-compile pair    | 4700 | slow local         | "$VL" run scripts/self-compile-pair.vl --compiler "$SEED"
+# Also holds the comment-budget, kind-ladder, sentinel-index, arena-scan and prefer-interpolation
+# ratchets, each counted from the findings its lints already produced (`vl check --budget --findings`).
+lint-self + fmt      | 3600 | cache ci:ratchets  | bash scripts/lint-self.sh
+# The compiler's own bytes against a committed baseline: a report to quote, not a gate.
+seed size            |  200 | ci:ratchets tier:fast | "$VL" run scripts/seed-size.vl --compiler "$SEED"
+# Elaboration keys minted after `elabRun` returned, per file, against scripts/late-demands-baseline.txt.
+late demands         |  500 | cache ci:ratchets tier:full | env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
+# Counts of code the lanes retire against the merge-base, plus the committed `phaseRelease_*` blocks
+# against the lifetime table of the pair's `--names` build when a pair was built.
+arch ratchets        |  500 | ci:ratchets        | env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED" && if [ -z "${SELF_COMPILE_PAIR:-}" ]; then echo "phase-release: no pair, drift check skipped"; else "$VL" run scripts/emitter-state-audit.vl -- --names > "$LOGS/phase-names.txt" && "$VL" run scripts/perf/phase-life.vl -- "$SELF_COMPILE_PAIR/names.wasm" --tsv "$LOGS/phase-life.tsv" > /dev/null && "$VL" run scripts/perf/phase-release.vl -- "$LOGS/phase-life.tsv" --check "$LOGS/phase-names.txt"; fi
+# Every emitter state reset clears what it owns (0 never-cleared).
+emitter state        |  200 | ci:ratchets tier:fast | "$VL" run scripts/emitter-state-audit.vl -- --check
+# No tracked .py file and no python invocation in a script.
+no-python            |  200 | ci:ratchets        | "$VL" run scripts/no-python.vl
+# The downward-only ceilings in scripts/health-caps.json.
+health caps          |  200 | ci:ratchets        | "$VL" run scripts/check-health-caps.vl
+# Guest fuel and live set at compile end of one `-O` build of each of two 2 MB plumb-shaped units
+# against a committed baseline, plus two exact facts about the rung input. CPU is graded only from
+# runs a quiet control vouches for. CI passes --require-fuel.
+plumb-shape cost     | 1400 | slow               | "$VL" run scripts/plumb-shape-cost.vl --compiler "$SEED" -- --check
+# Each benchmark's main.vl at the sizes scripts/bench-fuel-sizes.json gives, built by $SEED and run
+# under VL_FUEL=1: program fuel and allocation count and bytes against scripts/bench-fuel-baseline.jsonl,
+# red past 5% either way, output exact. About 25 s on 4 cores.
+bench fuel           |  400 | ci:ratchets tier:fast | env BENCH_FUEL_SEED="$SEED" "$VL" run scripts/bench-fuel.vl --compiler "$SEED" -- --check
+# The lint's copy of every closed set against the `export type` that declares it.
+kind-ladder sets     |  800 | ci:ratchets tier:fast | "$VL" run scripts/ladder-sets.vl --compiler "$SEED"
+# Exported declarations no other module reads (`unused-function` exempts exports), at a baseline of zero.
+dead-export budget   |  600 | ci:ratchets tier:fast | "$VL" run scripts/dead-exports.vl --compiler "$SEED" -- --out "$LOGS/dead-exports.json" && "$VL" check --budget scripts/export-budget-baseline.json --findings "$LOGS/dead-exports.json" --compiler "$SEED"
+# `tyToEmitName(` calls and the emitter's type-string parsers: a rep is decided from the checked
+# type, not from a rendered spelling parsed back.
+render-parse budget  |  600 | ci:ratchets tier:fast | "$VL" run scripts/render-parse-census.vl --compiler "$SEED" -- --out "$LOGS/render-parse.json" && "$VL" check --budget scripts/render-parse-budget-baseline.json --findings "$LOGS/render-parse.json" --compiler "$SEED"
+# Pairs of the same work with one axis reshaped, graded on the ratio of the compiler's guest fuel;
+# the runtime pairs grade a CPU ratio, so the row runs apart. CI shards it by $VL_SCALING_SHARD.
+scaling shape        | 1000 | slow               | env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-scaling
+# The `node --test` files under tests/node/.
+node tests           |  200 | cache              | env SELFHOST_NATIVE_ALIGN=1 npm run test:node
+# The seedless repo-meta checks under tests/node/meta/.
+node meta tests      |  200 | cache              | npm run test:meta
+vl tests             |  200 | cache ci:suites    | bash scripts/vl-test.sh "$VL" "$SEED"
+# The repo's own scripts and ratchets.
+vl scripts tests     |  200 | ci:scripts         | bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-scripts
+# The -O builds and costly per-PR files.
+vl opt tests         |  200 | cache ci:opt       | bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-opt
+vl instruments tests |  200 | slow ci:instruments | bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-instruments
+# The seed cache and seed recovery, when the change touches the seed surface (scripts/seed-surface.sh).
+vl seed tests        |  200 | slow               | if bash scripts/seed-surface.sh; then bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-seed; else echo "no seed surface change"; fi
+rep-fuzz             | 1600 | slow ci:oracle     | "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
+# The oracle's two checker-sourced facts (scripts/oracle/adoptions.txt and fntys.txt) against the
+# compiler, over the @run cases that read them.
+oracle cases         | 1200 | cache ready ci:oracle | node scripts/oracle/oracle.ts cases
+# `vl check` accepts => it builds and prints what the oracle prints, over gen_typed.ts's 600 pinned
+# programs. Only an emit refusal is baselined (scripts/oracle/typed-baseline.txt).
+typed generator      | 1200 | cache ci:oracle    | bash scripts/oracle/typed-check.sh --gate
+# The parse image (S5) on the tooling compiler. Local: the Sweep workflow's tooling-suites job builds
+# the tooling compiler and runs it.
+parse-image          |  200 | local tooling:parse-image | env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run parse-image
+# The probes' behavioural half: `--live-sites` compiles the list's sites, and `--floor` holds every
+# probe to clause 1 (a refusal passes, a trap or bad module does not).
+capability probes    |  800 | ci:oracle          | "$VL" run scripts/capability-probes.vl --compiler "$SEED" -- --live-sites --compiler "$SEED" && "$VL" run scripts/capability-probes.vl --compiler "$SEED" -- --floor --compiler "$SEED"
+# The AST-backed `Rhs` kinds and the builder/lowering miss sites may only fall; the PR that earns a
+# fall runs --write-baseline.
+ir debt              |  200 | ci:ratchets tier:fast | "$VL" run scripts/ir-debt.vl --compiler "$SEED" -- --check
+# The distilled corpus's runs-lost check. On master it also requires the committed baseline to
+# describe the committed seed exactly (`--verify-fresh`), the check that a merge ran --write-baseline.
+distilled corpus     | 4800 | slow ready ci:distilled | fresh=; [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != master ] || fresh=--verify-fresh; "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- build/vl-compiler.wasm $fresh
