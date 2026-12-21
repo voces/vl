@@ -23,12 +23,13 @@ import {
   elabBundleSigs,
   elabCallInstFrom,
   elabEmitNodeTy,
+  elabFamilyKids,
   elabKeyAt,
   elabKeyAtPos,
   elabKeySig,
-  elabKidsAt,
   elabLamPinsUnderWalk,
   elabNodeTy,
+  elabParentFor,
   elabReaches,
   elabSubstClosed,
   elabValueKeyFrom,
@@ -635,7 +636,6 @@ export function instHeaderValueSlot(
   const sig0 = tyAt(ix, instHeaderKey)
   const sig = if instTyOpen(sig0) && dstTy >= 0 && !instTyOpen(dstTy) { dstTy } else { sig0 }
   const closedFn = !instTyOpen(sig) && tyArenaAt(sig) is TyFunc
-  const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
   if decl >= 0 {
     const k0 = if u >= 0 { elabValueKeyFrom(u, instHeaderKey, decl) } else { -1 }
     const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
@@ -643,12 +643,7 @@ export function instHeaderValueSlot(
     const kAt = if k >= 0 && (!closedFn || ks < 0 || instSigSame(ks, sig)) { instSlotOfKey.get(k) ?? -1 } else { -1 }
     const at = instHeaderFnSlot(decl, kAt, fe, fnPos)
     if at >= 0 { return at }
-    const kid = instKidSigSlot(
-      decl,
-      fe,
-      if closedFn { sig } else { -1 },
-      hdrSlot,
-    )
+    const kid = instFamilySlot(decl, if closedFn { sig } else { -1 })
     if kid >= 0 { return kid }
   }
   if fe < 0 { return -1 }
@@ -690,17 +685,24 @@ function instParentFits(at: i32, fe: i32, hdrSlot: i32): boolean {
     || hdrSlot >= 0 && p == hdrSlot
 }
 
-// The unique emitted slot of the instances of `decl` the header's body reaches (`elabKidsAt`) at
-// closed signature `sig` (any, for -1), with a parent compatible with `fe` or `hdrSlot`; -1 when
-// none or several. Each must be reached: `elabKidsAt` keeps every kid when the header reaches none.
-function instKidSigSlot(decl: i32, fe: i32, sig: i32, hdrSlot: i32): i32 {
+// Whether declaration `decl` read under the header is a family its creator keys, not the root's.
+export function instFamilyKeyed(decl: i32): boolean {
+  return instHeaderKey >= 0
+    && decl >= 0
+    && elabParentFor(decl, instHeaderKey) >= 0
+}
+
+// Under a header, the slot of family member `decl` at closed signature `sig` (any, for -1): the one
+// key among the header's kids of `decl` (`elabFamilyKids`) at that signature; -1 for none or several.
+export function instFamilySlot(decl: i32, sig: i32): i32 {
+  if instHeaderKey < 0 || decl < 0 { return -1 }
   let hit = -1
-  for k in elabKidsAt(decl, instHeaderKey) {
+  for k in elabFamilyKids(decl, instHeaderKey) {
     const at = instSlotOfKey.get(k) ?? -1
+    // An open read's signature names its member by the header reaching it alone.
     if at >= 0
-      && elabReaches(instHeaderKey, k)
-      && (sig < 0 || instSigSame(elabKeySig(k), sig))
-      && instParentFits(at, fe, hdrSlot) {
+      && (sig < 0 && elabReaches(instHeaderKey, k)
+        || sig >= 0 && instSigSame(elabKeySig(k), sig)) {
       if hit >= 0 && hit != at { return -1 }
       hit = at
     }
@@ -719,7 +721,7 @@ function instSlotDecl(ci: i32): i32 {
 
 // Under a header at `fnPos`, the unique emitted slot of non-generic declaration `decl` nested on
 // `fnPos`'s parent chain, for a call and a value read alike, or -1. A generic declaration's slots
-// differ by signature, so only its key (`instKidSigSlot`) names one.
+// differ by signature, so only its key (`instFamilySlot`) names one.
 export function instHeaderDeclSlot(decl: i32, fnPos: i32): i32 {
   if instHeaderKey < 0 || decl < 0 { return -1 }
   const want = idCanon(decl)
