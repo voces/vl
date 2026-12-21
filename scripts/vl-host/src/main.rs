@@ -9732,6 +9732,13 @@ const CMD_DEFINE: i32 = 19;
 // module reads until CMD_CACHE_PUT hands over `cliCmdData` to store under them.
 const CMD_CACHE_GET: i32 = 20;
 const CMD_CACHE_PUT: i32 = 21;
+// `vl build`'s requests: run tool `cliCmdPath` with the `\n`-separated argv `cliCmdData`
+// (a bare `wasm-opt`/`wasm-dis` resolves through `binaryen_tool`) and commit its exit code,
+// or not-found; write `optOut`'s bytes to `cliCmdPath` (`-` is stdout); commit a fresh
+// scratch path the session removes when it ends.
+const CMD_SPAWN: i32 = 22;
+const CMD_WRITE_BYTES: i32 = 23;
+const CMD_SCRATCH: i32 = 24;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -10030,6 +10037,18 @@ impl PumpOut {
     }
 
     /// One stderr line (a newline is added).
+    /// Module bytes for stdout (`vl build -o -`), after any captured lines.
+    fn flush_out(&mut self, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        if let Some(lines) = self.capture.take() {
+            print_pump_lines(&lines);
+        }
+        let mut o = std::io::stdout().lock();
+        o.write_all(bytes)?;
+        o.flush()?;
+        Ok(())
+    }
+
     fn err(&mut self, line: String) -> Result<()> {
         match self.capture.as_mut() {
             Some(lines) => lines.push((true, line)),
@@ -10043,6 +10062,61 @@ impl PumpOut {
 }
 
 /// Print captured lines exactly as a streaming session would have.
+/// `CMD_SCRATCH`'s paths, removed when the session ends however it ends.
+#[derive(Default)]
+struct Scratch(Vec<String>);
+
+impl Scratch {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn push(&mut self, path: String) {
+        self.0.push(path);
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// `CMD_SPAWN`: run `tool` (a bare `wasm-opt`/`wasm-dis` resolves through `binaryen_tool` and
+/// its `$VL_WASM_OPT`/`$VL_WASM_DIS` override) with `argv`, and return its exit code and
+/// captured output; `None` when the tool is not found. Binaryen spins a worker per core by
+/// default; past a handful the extra threads buy little wall time and cost CPU and memory, so
+/// unless `$BINARYEN_CORES` is set the run gets `$VL_JOBS`, else at most
+/// `BINARYEN_CORES_DEFAULT`. The output does not depend on the thread count.
+fn spawn_tool<'a>(
+    tool: &str,
+    argv: impl Iterator<Item = &'a str>,
+) -> Result<Option<(i32, Vec<u8>, Vec<u8>)>> {
+    let exe = match tool {
+        "wasm-opt" => binaryen_tool(tool, "VL_WASM_OPT"),
+        "wasm-dis" => binaryen_tool(tool, "VL_WASM_DIS"),
+        _ => Some(tool.to_string()),
+    };
+    let Some(exe) = exe else { return Ok(None) };
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(argv);
+    if std::env::var_os("BINARYEN_CORES").is_none() {
+        let cores = match vl_jobs() {
+            Some(n) => n,
+            None => std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(BINARYEN_CORES_DEFAULT),
+        };
+        cmd.env("BINARYEN_CORES", cores.to_string());
+    }
+    let o = cmd
+        .output()
+        .map_err(|e| Error::from(e).context(format!("running {tool} `{exe}`")))?;
+    Ok(Some((o.status.code().unwrap_or(-1), o.stdout, o.stderr)))
+}
+
 fn print_pump_lines(lines: &[(bool, String)]) {
     use std::io::Write;
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
@@ -10238,6 +10312,7 @@ fn pump_session(
     // The open guest lookup, and whether the session had already done something a replay
     // cannot re-ask when it was opened: one done since then means its result is not stored.
     let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
+    let mut scratch = Scratch::default();
 
     loop {
         let step = next.call(&mut store, ());
@@ -10716,6 +10791,47 @@ fn pump_session(
                         validate_commit.call(&mut store, 0)?;
                     }
                 }
+            }
+            CMD_SPAWN => {
+                let tool = cmd_path.read(&mut store)?;
+                let argv = cmd_data.read(&mut store)?;
+                match spawn_tool(&tool, argv.split_terminator('\n'))? {
+                    Some((code, out, err)) => {
+                        if !out.is_empty() {
+                            sink.out(String::from_utf8_lossy(&out).into_owned())?;
+                        }
+                        for line in String::from_utf8_lossy(&err).lines() {
+                            sink.err(line.to_string())?;
+                        }
+                        result_in.send(&mut store, &code.to_string())?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_WRITE_BYTES => {
+                let path = cmd_path.read(&mut store)?;
+                let bytes = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
+                sink.side_effect = true;
+                if path == "-" {
+                    sink.flush_out(&bytes)?;
+                } else {
+                    std::fs::write(&path, &bytes)
+                        .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
+                }
+            }
+            CMD_SCRATCH => {
+                let path = std::env::temp_dir().join(format!(
+                    "vl-build-{}-{}.wasm",
+                    std::process::id(),
+                    scratch.len()
+                ));
+                let path = path.to_string_lossy().into_owned();
+                result_in.send(&mut store, &path)?;
+                file_commit.call(&mut store, 1)?;
+                scratch.push(path);
             }
             other => bail!("vl: unknown CLI command {other} from the wasm pump"),
         }
