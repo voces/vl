@@ -97,7 +97,6 @@ import {
   cloCellTarget,
   cloCellUsed,
   cmSlot,
-  coalLinkChainOf,
   emitPhaseReached,
   emitRootIx,
   fRecRetTy,
@@ -117,7 +116,6 @@ import {
   fnValUsed,
   gHeapGlobalIdx,
   gLowMemUnused,
-  globalIndexBySid,
   heldRepOf,
   lfBlockOf,
   localDeclIx,
@@ -363,7 +361,6 @@ import {
   tyPathWith,
   tyPrimNameIs,
   tyPrimNameOf,
-  tyScalarBaseIs,
   tyScalarBasePrim,
   tyValOf,
   unionAliasDeclNameOfTy,
@@ -526,7 +523,6 @@ import {
 } from "./ast"
 import { asgRhsBuiltAtPlace, asgStoreTyOf } from "./check_asg_rows"
 import { recBuildElemTyOf, recBuildTyOf } from "./check_rec_rows"
-import { canonRewroteNode, canonTyIxOf } from "./check_canon_raw"
 import { a20RetWalk } from "./check_nj_gate"
 import { letDeclFn } from "./check_decl_scan"
 import { nodeTyProvesNonNull, nodeUnionName } from "./check_emit_queries"
@@ -616,13 +612,10 @@ import {
   armRowIsNulAtom,
   armRowIsPlainI32,
   armRowIsRecordRef,
-  armRowIsStr,
-  armRowIsUnionBox,
   fieldKindWidens,
   fieldRowIsNulAtom,
   fieldRowIsPlainI32,
   fieldRowIsRecordRef,
-  fieldRowIsStr,
   fieldRowIsUnionBox,
   fieldRowNumKind,
   fieldRowPackedRow,
@@ -807,7 +800,6 @@ import {
   popUnionBoxElem,
 } from "./emit_fn_ret_kinds"
 import {
-  ifElseValueIx,
   ifJoinIsScalarPrim,
   ifRepArmValueIx,
   ifThenValueIx,
@@ -824,15 +816,11 @@ import {
   arrLitHasSpread,
   declaredMap,
   declaredNulMap,
-  declaredString,
   letMapKeyKind,
   listRepOfFieldCode,
   listRepOrNull,
   mapKeyListKind,
   nulListBase,
-  paramString,
-  popRecvOf,
-  popTakesElem,
   vkListClass,
   vkNonNullRefTwin,
   vkNonNullTwin,
@@ -901,10 +889,6 @@ import {
   gckHave,
   gckStale,
   gckVal,
-  grKnown,
-  grLet,
-  grStamp,
-  grVal,
   isNulScalarListKind,
   mapAnnShape,
   mapRecordedCallShape,
@@ -1041,7 +1025,6 @@ import {
 import {
   coalResultTyOf,
   coalesceNicheLhs,
-  coalesceRetypedAtomToStr,
   coalesceStaysNullable,
   elabClosedTyAt,
   fnInPinnedInstance,
@@ -8978,22 +8961,34 @@ function declLitUnionTyAt(
 export function exprIsLitAtom(exprIx: i32, fnIx: i32): boolean {
   if gLitUnionUsed == 0 { return false }
   const u = unwrapParen(exprIx)
-  if u < 0 { return false }
+  if u < 0 || u >= P.nodes.length { return false }
   const e = nodeAt(u)
-  if e is BinExpr && e.binOp == "=" {
-    const sar = asgReadNode(u, fnIx)
-    return sar != u && exprIsLitAtom(sar, fnIx)
+  match e {
+    BinExpr => {
+      if e.binOp == "=" {
+        const sar = asgReadNode(u, fnIx)
+        return sar != u && exprIsLitAtom(sar, fnIx)
+      }
+    }
+    Ident | Member | Index | Call => {
+      return readStoreHoldsAtom(u, fnIx)
+    }
+    // Any other node is the atom where its rep is.
+    IfStmt | AsExpr | NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
+  return repOfNode(u, fnIx).rdAtom == 1
+}
+
+// Whether the storage read or call `u` reads holds a literal-union atom: an atom store, or an
+// i32 cell under an atom or string type. A slotless name read is a capture, held as its binding is.
+function readStoreHoldsAtom(u: i32, fnIx: i32): boolean {
+  const st = readStoreOf(u, fnIx)
+  if st == "litatom" || st == "nullitatom" { return true }
+  const n = nodeAt(u)
+  if st == "type" && n is Ident { return capturedIsLitAtom(fnIx, n.identName) }
+  if st != "i32" { return false }
   const d = repOfNode(u, fnIx)
-  if e is Ident || e is Member || e is Index || e is Call {
-    const st = readStoreOf(u, fnIx)
-    if st == "litatom" || st == "nullitatom" { return true }
-    // A slotless name read is a capture, held as its binding is.
-    if st == "type" && e is Ident { return capturedIsLitAtom(fnIx, e.identName) }
-    if st != "i32" { return false }
-    return d.rdAtom == 1 || d.rdKind == "str" || d.rdKind == "nulstr"
-  }
-  return d.rdAtom == 1
+  return d.rdAtom == 1 || d.rdKind == "str" || d.rdKind == "nulstr"
 }
 
 // Whether `ix` is an `as` from a literal-union atom to a registered literal union (for `as?`,
@@ -13992,7 +13987,6 @@ const READ_NUL_NONE_KINDS: string[] = ["nulnone", "fc37"]
 // The read kinds that are a string ref, the one nullable string read that is (from its own
 // cell), and the literal-union atom stores whose reads keep `exprString`'s own arms.
 const READ_STR_KINDS: string[] = ["str", "fc3", "mv3", "atom2"]
-const READ_NUL_STR_KINDS: string[] = ["nulstr"]
 const READ_ATOM_STORES: string[] = ["litatom", "fc30"]
 
 // Whether `k` is one of `ks`.
@@ -14003,15 +13997,13 @@ function kindIn(k: string, ks: string[]): boolean {
   return false
 }
 
-// Whether read rep `rr` reads a string ref: 1 or 0, or -1 where it has no answer (no read rep,
-// or an atom store). A map read converted to a nullable string is `exprNullableString`'s.
-function readIsString(rr: ReadRep): i32 {
-  if rr.rrRead == "" || kindIn(rr.rrStore, READ_ATOM_STORES) { return -1 }
-  if kindIn(rr.rrRead, READ_STR_KINDS) { return 1 }
-  if rr.rrRead == rr.rrStore && kindIn(rr.rrRead, READ_NUL_STR_KINDS) {
-    return 1
-  }
-  return 0
+// Whether read rep `rr` reads a string ref: its storage is the string cell, or it reads as a
+// string kind there; an atom store holds the id. A map read converted to a nullable string is
+// `exprNullableString`'s.
+function readIsString(rr: ReadRep): boolean {
+  if kindIn(rr.rrStore, READ_ATOM_STORES) { return false }
+  if rr.rrStore == "str" || kindIn(rr.rrRead, READ_STR_KINDS) { return true }
+  return rr.rrRead == rr.rrStore && rr.rrRead == "nulstr"
 }
 
 // Whether `ix` is a string operation's operand: a string, or a literal union's atom, which the
@@ -14030,26 +14022,36 @@ export function exprString(exprIx: i32, fnIx: i32): boolean {
     return nodeRepIs(exprIx, "str", fnIx)
   }
   const u = unwrapParen(exprIx)
+  if u < 0 || u >= P.nodes.length { return false }
   // A per-arm element read of a union of lists is its element union's rep.
   if luArmIndexReads(u, fnIx) {
     return repSigKindOfTy(nodeTyAt(u, fnIx)) == "str"
   }
-  const e = nodeAt(u)
-  if e is BinExpr && e.binOp == "=" {
-    const sar = asgReadNode(u, fnIx)
-    return sar != u && exprString(sar, fnIx)
-  }
-  if e is Ident || e is Member || e is Index {
-    const rr = readRepOf(u, fnIx)
-    if rr.rrRead != "" { return readIsString(rr) == 1 }
-  }
-  // Under INST's header, a call the elaboration keyed returns its instance's result.
-  if e is Call && e.callFn >= 0 {
-    const hcs = instHeaderCalleeSlot(unwrapParen(e.callFn))
-    if hcs >= 0 { return repOfFnSlot(hcs).rdKind == "str" }
-  }
   const k = repOfNode(u, fnIx).rdKind
-  if (e is IfStmt || e is BinExpr) && k == "nulstr" { return true }
+  const e = nodeAt(u)
+  match e {
+    BinExpr => {
+      if e.binOp == "=" {
+        const sar = asgReadNode(u, fnIx)
+        return sar != u && exprString(sar, fnIx)
+      }
+      if e.binOp == "??" && k == "nulstr" { return true }
+    }
+    Ident | Member | Index => {
+      const rr = readRepOf(u, fnIx)
+      if rr.rrRead != "" { return readIsString(rr) }
+    }
+    // Under INST's header, a call the elaboration keyed returns its instance's result.
+    Call => {
+      const hcs = if e.callFn >= 0 { instHeaderCalleeSlot(unwrapParen(e.callFn)) } else { -1 }
+      if hcs >= 0 { return repOfFnSlot(hcs).rdKind == "str" }
+    }
+    IfStmt => {
+      if k == "nulstr" { return true }
+    }
+    // Any other node is a string where its rep is.
+    AsExpr | NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
   return k == "str"
 }
 
