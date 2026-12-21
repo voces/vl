@@ -19,6 +19,15 @@ import {
 } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
+  buildAfterCompile,
+  buildBegin,
+  buildData,
+  buildExit,
+  buildPath,
+  buildRefusalNotes,
+  buildResume,
+} from "./cli_build"
+import {
   typeAt,
   typeByNames,
   typeListing,
@@ -48,6 +57,7 @@ import {
   argsExitCode,
   argsExternErr,
   argsExternName,
+  argsGet,
   argsHelpTopic,
   argsRecord,
   argsReqPath,
@@ -258,6 +268,7 @@ const CMD_READ_STDIN_BYTES = 18 // read stdin into `cliBytesIn`; commit found
 const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME=VALUE` spec
 const CMD_CACHE_GET = 20        // look up the cache entry `cliCmdPath` (kind) + `cliCmdData` (key)
 const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss left open
+const CMD_COMPILED = 25         // `vl build`: the compile of `cliCmdPath` returned `cliCmdData`
 
 // The process exit codes (`docs/cli.md`). The host reports
 // the same table, and `tests/vl-scripts/cli_host_tables.test.vl` holds the two equal.
@@ -304,6 +315,8 @@ const ST_ARGS = 31            // got the answer to a command-line request (`cli_
 const ST_DEFINE = 32          // the host took one `--extern`; hand it the next
 const ST_TYPE_CACHED = 33     // got `vl type`'s cache lookup for its file's listing
 const ST_TYPE_STORED = 34     // the host took the listing a cold `vl type` computed
+const ST_BUILD_COMPILED = 35  // the host took `vl build`'s compile (`CMD_COMPILED`)
+const ST_BUILD = 36           // the host served a `cli_build.vl` request
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -321,7 +334,7 @@ let cliExit: CliExit = EXIT_OK  // the process exit code, read after CMD_DONE
 // A `--codegen` file whose emitted module the engine refused. `vl check` said rc 0 to
 // reach the emitter, so an invalid module is the compiler's fault by construction and
 // exits 70 (EX_SOFTWARE, the code `report` uses for a compiler trap) rather than 1: a
-// caller can tell a vl bug from a bad program without parsing stderr (D1578).
+// caller can tell a vl bug from a bad program without parsing stderr.
 let cliInvalidModule = 0
 // Whether the file currently being checked is the one that set it — the per-file half
 // of `cliInvalidModule`, which a `--batch` record reports as its own exit 70.
@@ -403,12 +416,13 @@ let cliErrors = 0
 let cliWarnings = 0
 let cliGating = 0
 // Roots whose graph held a `std:` module, or one under another scheme prefix, that this run
-// did not lint; the summary says so, since nothing is left out in silence (D1601).
+// did not lint; the summary says so, since nothing is left out in silence.
 let cliStdUnlinted = 0
 let cliPrefUnlinted = 0
 // fmt mode (A-impl 3): the walk + file collection are shared with `check`; only
 // the per-file action and the finish differ.
-let cliCmd = 0         // subcommand: 0 = check, 1 = fmt
+let cliCmd = 0         // subcommand: 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
+let cliBuildHost = ""  // `vl build`: the host's facts (`--build-host=`), until the parse is done
 let cliFmtWrite = 0    // -w / --write (rewrite in place)
 let cliFmtCheck = 0    // --check (CI gate: nonzero exit on any drift)
 let cliFmtDrift = 0    // count of not-already-formatted files (--check)
@@ -447,7 +461,7 @@ let cliSibExpKey: string[] = []            // one row per export: the file's pat
 let cliSibExpName: string[] = []           // and the exported name
 let cliSibSkipped: string[] = []           // candidates that do not lex, named once in the summary
 
-// ── verify-and-revert (D1091) ────────────────────────────────────────────────
+// ── verify-and-revert ────────────────────────────────────────────────
 
 // An autofix must never ship a program that stops working, so every candidate rewrite
 // is compiled (emit plus engine validation, not just `check`) before it reaches the
@@ -484,7 +498,7 @@ let cliFixKeep: i32[] = [] // 1 = this edit is in the current candidate
 type CliSiteCols = { line: i32[], col: i32[], text: string[] }
 // One row per edit verify-and-revert declined, with the fix's name as the text, drained into
 // an `info` diagnostic by the report pass. A declined edit is a site where the finding that
-// offered it is wrong, and a count alone cannot be worked on (D1091).
+// offered it is wrong, and a count alone cannot be worked on.
 const cliFixDecl: CliSiteCols = { line: [], col: [], text: [] }
 // The imports this file's own errors ask for, one exporter each (`cliNoteImportFix`): the
 // specifier text to add, the module to add it to, and whether a method call asked for it.
@@ -1138,8 +1152,8 @@ function cliDiagFile(d: i32) {
 }
 // Why diagnostic `d` is withheld from the report, or "shown". Errors and the entry's own
 // diagnostics are always shown; an import's non-error is withheld when its key matches
-// `--exclude`, when it is under a scheme prefix other than `std:` with `--include-std`
-// (D1601), and for a relative import under `--skip-imports`.
+// `--exclude`, when it is under a scheme prefix other than `std:` with `--include-std`,
+// and for a relative import under `--skip-imports`.
 type CliWithheld = "shown" | "std" | "prefixed" | "import" | "exclude"
 function cliDiagWithheld(d: i32): CliWithheld {
   if dgSev[d] == "error" { return "shown" }
@@ -1691,10 +1705,17 @@ function cliIngestEntries(base: string, relBase: string) {
 function cliCheckCurFile() {
   if cliModMode == 0 { cliStageEntry() }
   if cliCmd == 3 { return cliTypeAnswer() }
+  if cliCmd == 4 {
+    cliFixPassRc = compileSrc()
+    cliCmdPath = cliCurFile
+    cliCmdData = i32ToStr(cliFixPassRc)
+    cliState = ST_BUILD_COMPILED
+    return CMD_COMPILED
+  }
   cliFileInvalid = 0
   let rc = 0
   // A `--fix` verify pass compiles rather than checks: an annotation the hint calls
-  // redundant is load-bearing for the emitter far more often than for the checker (D1091).
+  // redundant is load-bearing for the emitter far more often than for the checker.
   setTestEmitRefusal(cliTestEmitRefusal)
   if cliCodegen != 0 || cliFixPhase != FIXP_OFF {
     rc = compileSrc()
@@ -2038,7 +2059,7 @@ function cliAddReportStreams() {
   }
   // `--fix` declined an edit here (an `info`): applying it stopped the file building,
   // so the diagnostic that offered it is wrong about this site. Reported per site and
-  // not as a count, because a count cannot be worked on (D1091).
+  // not as a count, because a count cannot be worked on.
   let fd = 0
   while fd < cliFixDecl.text.length {
     cliAddDiag(
@@ -2162,7 +2183,7 @@ function cliStreamRows(mod: i32): CliRows {
     }
     ci = ci + 1
   }
-  // An uncalled entry export's parameter the checker inferred from its body (a `hint`, D3817):
+  // An uncalled entry export's parameter the checker inferred from its body (a `hint`):
   // the program runs, and the advice is to freeze the host-facing signature.
   let ei = 0
   while ei < expInfCount() {
@@ -2304,7 +2325,7 @@ function cliBatchUnreadable() {
 
 // Say which imported modules this run did not lint, so a skipped module is never a silent
 // one. It rides `cliOut` (stderr) rather than the report, so a `--json` caller is told too
-// without a non-diagnostic entering the array on stdout (D1601).
+// without a non-diagnostic entering the array on stdout.
 function cliHiddenNotes() {
   for f in cliSibSkipped {
     cliOut.push(
@@ -2438,7 +2459,7 @@ function cliFinishSummary() {
   cliRepDedupe()
   // `--fix`: note how many safe fixes this run applied, of which kinds and over how many
   // rounds, ahead of the check report. A declined edit is one verify-and-revert threw
-  // away because the rewritten file stopped building (D1091).
+  // away because the rewritten file stopped building.
   if (
     cliFix != 0
     && (cliFixCount > 0 || cliFixDeclined > 0 || cliFixCapHit > 0)
@@ -3947,7 +3968,7 @@ function cliFetchOrCheckFile() {
 // imports, then run the fetch-or-check loop. Shared by the plain and `--fix` paths.
 function cliBeginCheck() {
   modReset()
-  // `checkMemSharedOrigin` (D2355) needs the RAW path even when this file has no imports.
+  // `checkMemSharedOrigin` needs the RAW path even when this file has no imports.
   checkEntryPathSet(cliCurFile)
   cliModKeys = []
   cliModSrcs = []
@@ -4198,7 +4219,7 @@ function cliCollectFixes(src: string) {
     }
     rk = rk + 1
   }
-  // An inferred export parameter: insert its annotation after the name (D3817).
+  // An inferred export parameter: insert its annotation after the name.
   let ek = 0
   while ek < expInfCount() {
     if expInfModuleAt(ek) == 0 {
@@ -4618,7 +4639,7 @@ function cliDecOf(s: string): i32 {
 }
 
 // Diagnostic `i` refuses a concrete function written to a `let` that keeps its generic type:
-// note where the annotation goes, once per binding (D3960).
+// note where the annotation goes, once per binding.
 function cliNoteGenBindFix(i: i32) {
   if vcDiagCode(i) != "generic-binding-concrete-write" { return 0 }
   const data = vcDiagData(i)
@@ -4672,7 +4693,7 @@ function cliGenBindEdits(starts: i32[], srcLen: i32) {
 }
 
 // Diagnostic `i` refuses a positional argument after a misplaced named one: note the name each
-// positional argument after it takes, once per argument (D4061).
+// positional argument after it takes, once per argument.
 function cliNoteNamedOrderFix(i: i32) {
   if vcDiagCode(i) != "named-arg-out-of-position" { return 0 }
   const data = vcDiagData(i)
@@ -5058,7 +5079,7 @@ function cliApplyFixEdits(src: string, keep: i32[]) {
   return fromCodePoints(buf)
 }
 
-// ── verify-and-revert: the trial ladder (D1091) ──────────────────────────────
+// ── verify-and-revert: the trial ladder ──────────────────────────────
 
 // `ok` is the verdict on the candidate `cliEntrySrc` just compiled. Advance the phase
 // and either start the next trial or commit: `ALL` ok commits everything, broken asks
@@ -5226,6 +5247,7 @@ function cliFmtFinish() {
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
   if cliArgs.length > 0 && cliArgs[0] == "args" { return cliArgsStart() }
+  if cliArgs.length > 4 && cliArgs[0] == "build" { return cliBuildParse() }
   if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
   // The caller's own argv is all but the host's trailing `--color=`.
   const n = cliArgs.length - 1
@@ -5635,6 +5657,8 @@ function cliArgsServe(req: i32) {
   if code == EXIT_USAGE { cliExit = EXIT_USAGE }
   if argsHelpTopic() != "" {
     cliJsonOut = helpCommand(argsHelpTopic(), cliColor != 0)
+  } else if code == 0 && cliBuildHost != "" {
+    return cliBuildStart()
   } else if code == 0 {
     cliJsonOut = "vl-args\n" + argsRecord()
   }
@@ -5722,6 +5746,61 @@ function cliA2lServe(req: i32) {
   return cliBeginPrint()
 }
 
+// ── `vl build` (`cli_build.vl`) ─────────────────────────────────────────────────
+
+// Parses `build`'s command line (`cliArgs`: `build`, the host's stderr colour, stdout terminal
+// and `--build-host=` facts, the caller's arguments, the pump's `--color=`) as `args` would.
+function cliBuildParse() {
+  const n = cliArgs.length - 1
+  cliColor = if cliArgs[n] == "--color=always" { 1 } else { 0 }
+  cliBuildHost = cliArgs[3].slice(13, cliArgs[3].length)
+  const a: string[] = ["args", cliArgs[1], cliArgs[2], "build"]
+  for x in cliArgs.slice(4, n) { a.push(x) }
+  return cliArgsServe(argsBegin(a))
+}
+
+// Reads the entry, which the check's module fetch loop compiles. The read carries the parsed
+// command line, by which the host arms the compile with the build's flags.
+function cliBuildStart() {
+  cliConcise = if argsGet("concise") != "" { 1 } else { 0 }
+  cliColor = if cliArgs[1] == "--color-stderr=always" { 1 } else { 0 }
+  cliCurFile = buildBegin(cliBuildHost)
+  cliCmdData = argsRecord()
+  cliCmd = 4
+  cliDirMode = 0
+  cliCmdPath = cliCurFile
+  cliState = ST_CHECK_READ
+  return CMD_READ_FILE
+}
+
+// The compile returned `cliFixPassRc`: its refusal, printed as `vl check` prints one, or the
+// module handed to `cli_build.vl`.
+function cliBuildCompiled() {
+  if cliFixPassRc != 0 {
+    const notes = buildRefusalNotes()
+    cliOut = if notes == "" { [] } else { cliSplitLines(notes) }
+    diagReportBuild(cliFixPassRc, cliConcise, cliColor)
+    let end = cliReportText.length
+    while end > 0
+      && (cliReportText[end - 1] == '\n' || cliReportText[end - 1] == ' ') {
+      end = end - 1
+    }
+    cliOut.push(cliReportText.slice(0, end))
+    cliExit = EXIT_FAILED
+    return cliBeginPrint()
+  }
+  return cliBuildServe(buildAfterCompile(cliBytesIn, cliValidateMsg))
+}
+
+// Hands one `cli_build.vl` request, a pump command, to the host; `CMD_DONE` ends with its exit code.
+function cliBuildServe(cmd: i32) {
+  cliCmdPath = buildPath()
+  cliCmdData = buildData()
+  cliExit = buildExit()
+  cliState = if cmd == CMD_DONE { ST_DONE } else { ST_BUILD }
+  return cmd
+}
+
 export function cliNext() {
   // Dispatch on a local copy of the state: `cliState == N` would narrow the global to
   // the literal `N`, and a later `cliState = …` write is then checked against that.
@@ -5765,6 +5844,17 @@ export function cliNext() {
       // that vanished mid-walk → skip it. Under `--batch` neither: the entry gets a
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
+      if cliCmd == 4 {
+        cliOut = [
+          "Error: reading `" + cliCurFile + "`",
+          "",
+          "Caused by:",
+          "    No such file or directory (os error 2)",
+          "",
+        ]
+        cliExit = EXIT_FAILED
+        return cliBeginPrint()
+      }
       if cliDirMode == 0 {
         const verb = if cliCmd == 3 { "type" } else { "check" }
         return cliUsageStop(verb + ": cannot read " + cliCurFile)
@@ -5857,6 +5947,12 @@ export function cliNext() {
     return cliA2lServe(a2lResume(cliFileFound, cliFileSrc, cliBytesIn))
   }
   if st == ST_ARGS { return cliArgsServe(argsResume(cliFileFound, cliBytesIn)) }
+  if st == ST_BUILD_COMPILED { return cliBuildCompiled() }
+  if st == ST_BUILD {
+    return cliBuildServe(
+      buildResume(cliFileFound, cliFileSrc, cliBytesIn, cliValidateMsg),
+    )
+  }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }
   if st == ST_TYPE_STORED { return cliTypeServe() }

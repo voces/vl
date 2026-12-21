@@ -35,7 +35,7 @@ common='compiler/entry_tooling\.vl|scripts/tooling-surface\.sh'
 case "$family" in
   # The FNREP files, the shadow's own and the libraries it imports, its runner, and the frozen
   # function-storage files (recFreshConvert* is in ir_build.vl), per
-  # CLAUDE.md's function-storage freeze (D18226).
+  # CLAUDE.md's function-storage freeze.
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
     files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;

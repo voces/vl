@@ -1,5 +1,5 @@
 // TWO PROGRAMS, ONE INSTANCE, BOTH ORDERS — the shared-instance leaks the corpus oracle found
-// only under a filtered run (D3995, D3996, D3997).
+// only under a filtered run.
 //
 // Each pair compiles program B after program A on one instance, and B before A, and requires
 // every emission to be byte-identical to that program's fresh-instance compile and to validate.

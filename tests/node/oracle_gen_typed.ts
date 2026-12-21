@@ -38,7 +38,7 @@ test("gen_typed gate: a filed family matches its row and an unfiled one matches 
   const rules = familyRules();
   const filed = { failure: { cls: "COMPILER-TRAP" as const, msg: "tyAt < tyIsOpenNullHole < noteIfHoleJoin" }, src: "const v = []\n" };
   const got = familyOf(filed, rules);
-  if (got !== "D18447") throw new Error(`gate control: want D18447 for the noteIfHoleJoin trap, got ${got}`);
+  if (got !== "hole-join-checker-trap") throw new Error(`gate control: want hole-join-checker-trap for the noteIfHoleJoin trap, got ${got}`);
   const fresh = { failure: { cls: "COMPILER-TRAP" as const, msg: "noSuchFunction < neverFiled" }, src: "print(1)\n" };
   const none = familyOf(fresh, rules);
   if (none !== null) throw new Error(`gate control: want no family for an unfiled trap site, got ${none}`);

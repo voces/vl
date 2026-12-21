@@ -6,7 +6,7 @@
 #
 # The suites read it as $VL_BINARYEN (tests/support/tree.ts). npm's binaryen is the same
 # release compiled to JS/wasm under node: it writes byte-identical modules, but each call pays
-# node's start-up and `-O` runs several times slower, which made it most of ci-native's CPU.
+# node's start-up and `-O` runs several times slower, which makes it most of a -O suite's CPU.
 #
 #   scripts/fetch-binaryen.sh            # the directory, fetched if needed
 #   VL_BINARYEN_CACHE=<dir>              # where versions are kept (default ~/.cache/vl)

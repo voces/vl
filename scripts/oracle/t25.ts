@@ -1,7 +1,7 @@
 // T2.5 read off the AST: an unannotated `let` bound to a literal takes the type of its deliveries
 // and stores (a typed parameter, binding, field, element or return it reaches, and every `x = e`
 // or `x += e`), joined within the literal's kind; operands do not retype it, and a use of the
-// other kind converts at the use (types.md T2.5, D3246, D3343). The pass adds no checking: a
+// other kind converts at the use (types.md T2.5). The pass adds no checking: a
 // binding no use constrains keeps the interpreter's default reading.
 // Kind: oracle
 
@@ -59,7 +59,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
   const candOf = (e: Expr): Cand | null => { if (e.k !== "id") return null; const x = look(e.name); return x && typeof x === "object" && "stmt" in x ? x : null; };
   const add = (c: Cand, t: Ty | null) => { if (!t) return; const k = r.kindOf(t); if (k) c.hi.add(k); };
   // The candidates a stored value carries through operators and integer or float intrinsics,
-  // which a store ties to its target (D3387); a call of any other function hides its operands.
+  // which a store ties to its target; a call of any other function hides its operands.
   const INTRINSIC = new Set(["abs", "min", "max", "floor", "ceil", "sqrt", "trunc", "round"]);
   const carried = (x: Expr, out: Cand[]): Cand[] => {
     const c = candOf(x);
@@ -147,7 +147,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
         const c = candOf(e.target);
         if (c && (e.op === "=" || e.op === "+=")) {
           const d = candOf(e.e);
-          // A literal binding stored into another takes that one's type, and widens it (D3343).
+          // A literal binding stored into another takes that one's type, and widens it.
           const via = carried(e.e, []);
           for (const x of via) if (x !== c) { c.ties.push(x); x.ties.push(c); }
           if (!d) {
@@ -229,7 +229,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
             sc.set(s.name, c);
           } else {
             expr(s.e, null);
-            // A literal `const`, or a copy of one, is its literal at every read (T2.4, D3246).
+            // A literal `const`, or a copy of one, is its literal at every read (T2.4).
             sc.set(s.name, s.kind === "const" && base && !src ? { lit: base } : "shadow");
           }
           break;

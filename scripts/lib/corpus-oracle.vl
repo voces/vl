@@ -3,9 +3,9 @@
 // `vl run`, the editor's inlay probe and the `[check-cost]` facts; a `@known` case (a filed defect,
 // `tests/cases/known/`) is held to its filed outcome instead. `tests/vl-oracle/` runs it.
 // Kind: lib
-// Siblings: scripts/lib/directives.vl (discovery and the batch legs this imports; it grades the native face) and corpus.vl (cellmaps, not directives)
+// Siblings: scripts/lib/directives.vl (the directive parser and the batch legs this imports) and corpus.vl (cellmaps, not directives)
 //
-//     import { assertCase, assertLint, oracleCases, parseCaseDirectives } from "../../scripts/lib/corpus-oracle"
+//     import { assertCase, assertLint, oracleCases } from "../../scripts/lib/corpus-oracle"
 //
 // Positions are 0-based here (the directives' and the LSP's convention); a record's are 1-based.
 
@@ -16,15 +16,19 @@ import {
   indexOfFrom,
   join,
   lastIndexOf,
-  replaceAll,
   split,
   startsWith,
   trim,
 } from "std:str"
-import { parseI32 } from "std:fmt"
 import { includes, sort } from "std:array"
 import { jsonStr, lstripWs } from "./common"
-import { Diag, foldMsg } from "./directives"
+import {
+  CaseDirectives,
+  Diag,
+  KNOWN_OUTCOMES,
+  digitsAt,
+  foldMsg,
+} from "./directives"
 
 function text(path: string): string {
   const b = readFile(path)
@@ -134,147 +138,6 @@ EXPECTED_DIVERGENCES["types/struct-union-same-shape.vl"] = "type-aware `unreacha
 EXPECTED_DIVERGENCES["lint/generic-intersection-no-warn.vl"] = "wasm CHECKER gap: a generic intersection `T & S` reports `unknown type 'T&S'` where the TS checker accepts it (not a lint divergence)"
 EXPECTED_DIVERGENCES["soundness/README.vl"] = "a prose line parses as @run; the wasm emitter rejects a statement-less program (TS emits an empty module)"
 
-// An `@error-at <line>:<col> <text>`, both numbers 0-based.
-export type ErrorAt = { line: i32, col: i32, text: string }
-
-// What a case declares. `malformed` names a directive that does not parse ("" when none);
-// `skip` is null unless `@skip` is present.
-export type CaseDirectives = {
-  run: boolean,
-  errors: string[],
-  errorsAt: ErrorAt[],
-  emitErrors: string[],
-  warnings: string[],
-  infos: string[],
-  hints: string[],
-  logs: string[],
-  trap: string[],
-  noInstantiate: string[],
-  known: string,
-  knownOutcome: string,
-  wants: string[],
-  unknown: string[],
-  skip: string | null,
-  malformed: string,
-}
-
-// The outcomes a `@known D<id> <outcome>` case files: what the compiler and host do with its
-// program today. `@want` lines hold the correct stdout, compared whenever the program runs.
-export const KNOWN_OUTCOMES = [
-  "check_reject", "emit_reject", "compiler_trap", "silent_invalid_wasm",
-  "trap_loads", "silent_wrong_value", "runs",
-]
-
-// The leading run of digits of `s` from `i`, as [value, end]; end == i when there is none.
-function digitsAt(s: string, i: i32): i32[] {
-  let j = i
-  while j < s.length && isDigitC(s[j]) { j = j + 1 }
-  if j == i { return [0, i] }
-  const v = parseI32(s.slice(i, j))
-  if v == null { return [0, i] }
-  return [v, j]
-}
-
-// `<line>:<col>` whitespace then a non-blank text, or null.
-function errorAt(rest: string): ErrorAt | null {
-  const a = digitsAt(rest, 0)
-  if a[1] == 0 || a[1] >= rest.length || rest[a[1]] != 58 { return null }
-  const b = digitsAt(rest, a[1] + 1)
-  if b[1] == a[1] + 1 { return null }
-  let i = b[1]
-  if i >= rest.length || !isWs(rest[i]) { return null }
-  while i < rest.length && isWs(rest[i]) { i = i + 1 }
-  if i >= rest.length { return null }
-  return { line: a[0], col: b[0], text: rest.slice(i, rest.length) }
-}
-
-// Every `// @name rest` line of `src`.
-export function parseCaseDirectives(src: string): CaseDirectives {
-  const d: CaseDirectives = {
-    run: false,
-    errors: [],
-    errorsAt: [],
-    emitErrors: [],
-    warnings: [],
-    infos: [],
-    hints: [],
-    logs: [],
-    trap: [],
-    noInstantiate: [],
-    known: "",
-    knownOutcome: "",
-    wants: [],
-    unknown: [],
-    skip: null,
-    malformed: "",
-  }
-  for raw in split(replaceAll(src, "\r\n", "\n"), "\n") {
-    const line = trim(raw)
-    if !startsWith(line, "//") { continue }
-    const body = trim(line.slice(2, line.length))
-    if body.length < 2 || body[0] != 64 || isWs(body[1]) { continue }
-    let i = 1
-    while i < body.length && !isWs(body[i]) { i = i + 1 }
-    const key = body.slice(1, i)
-    while i < body.length && isWs(body[i]) { i = i + 1 }
-    const rest = body.slice(i, body.length)
-    if key == "run" {
-      d.run = true
-    } else if key == "check" {
-      d.run = false
-    } else if key == "error" {
-      d.errors.push(rest)
-    } else if key == "emit-error" {
-      d.emitErrors.push(rest)
-    } else if key == "warning" {
-      d.warnings.push(rest)
-    } else if key == "info" {
-      d.infos.push(rest)
-    } else if key == "hint" {
-      d.hints.push(rest)
-    } else if key == "error-at" {
-      const at = errorAt(rest)
-      if at == null {
-        if d.malformed == "" {
-          d.malformed = "malformed @error-at: expected `<line>:<col> <text>` (both 0-based), got `@error-at "
-            + rest
-            + "`"
-        }
-      } else {
-        d.errorsAt.push(at)
-      }
-    } else if key == "log" {
-      d.logs.push(rest)
-    } else if key == "trap" {
-      d.run = true
-      d.trap.push(rest)
-    } else if key == "no-instantiate" {
-      d.run = true
-      d.noInstantiate.push(rest)
-    } else if key == "known" {
-      const ws = split(rest, " ")
-      if ws.length != 2
-        || !startsWith(ws[0], "D")
-        || !includes(KNOWN_OUTCOMES, ws[1]) {
-        if d.malformed == "" {
-          const outs = join(KNOWN_OUTCOMES, ", ")
-          d.malformed = "malformed @known: expected `D<id> <outcome>` with an outcome of \{outs}, got `@known \{rest}`"
-        }
-      } else {
-        d.known = ws[0]
-        d.knownOutcome = ws[1]
-      }
-    } else if key == "want" {
-      d.wants.push(rest)
-    } else if key == "skip" {
-      d.skip = if rest == "" { "no reason given" } else { rest }
-    } else {
-      d.unknown.push(key)
-    }
-  }
-  return d
-}
-
 // ── the native record, graded ─────────────────────────────────────────────────────────
 
 // An error-tier diagnostic at its 0-based start.
@@ -354,6 +217,9 @@ export function assertCase(
   if d.known != "" { return "a @known case is graded by assertKnown" }
   if d.wants.length > 0 {
     return "@want goes with @known; a passing case states its output with @log"
+  }
+  if d.logs.length > 0 && !d.run {
+    return "@log needs @run: a check-mode case never runs, so its @log lines are never read"
   }
   if d.unknown.length > 0 {
     const ks: string[] = []

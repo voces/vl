@@ -570,7 +570,7 @@ export class Parser {
     if (name === "null") return { k: "null" };
     if (name === "true" || name === "false") return { k: "lit", v: name === "true" };
     // A `readonly` type is its type, marked: a store of a typed list into a readonly list place
-    // converts a copy, and of a fresh literal makes a live view (D2398, D2411).
+    // converts a copy, and of a fresh literal makes a live view.
     // `readonly` is contextual: with no type after it, it is a type's name (`type readonly = ..`).
     const tyAfter = this.peek().k === "id" || this.at("(") || this.at("{") || this.at("[");
     if (name === "readonly" && tyAfter) { const t = this.tyPostfix(); return t.k === "list" ? { ...t, ro: true } : t; }
@@ -613,7 +613,7 @@ export class Parser {
     for (;;) {
       const t = this.peek();
       if (t.k !== "p" || !BIN[level].includes(t.v)) return l;
-      // A line-leading `-` with no space after it starts a statement; `- b` continues (D3698).
+      // A line-leading `-` with no space after it starts a statement; `- b` continues.
       const nx = this.peek(1);
       if (t.v === "-" && t.nl && nx && !nx.nl && nx.line === t.line && nx.col === (t.col ?? -2) + 1) return l;
       this.i++;
@@ -654,7 +654,7 @@ export class Parser {
     if (t.k === "p" && ["-", "!", "~", "+"].includes(t.v)) {
       this.i++;
       if (t.v !== "!") return { k: "un", op: t.v, e: this.unary() };
-      // E1.4: `!x is T` is `!(x is T)`; otherwise `!` binds tighter than `as` (D3629).
+      // E1.4: `!x is T` is `!(x is T)`; otherwise `!` binds tighter than `as`.
       const at = this.i, test = this.castChain();
       if (test.k === "is") return { k: "un", op: t.v, e: test };
       this.i = at;
@@ -745,7 +745,7 @@ export class Parser {
       else if (t.k === "p" && t.v === ">") depth--;
       // nested arguments close together: `f<Set<i32>>(x)`
       else if (t.k === "p" && (t.v === ">>" || t.v === ">>>")) { depth -= t.v.length; if (depth < 0) return false; }
-      // a function type (`(a: i32) => i32`) is a type argument too (D18032)
+      // a function type (`(a: i32) => i32`) is a type argument too
       else if (t.k === "p" && !["[", "]", "|", ",", "{", "}", ":", "(", ")", "=>"].includes(t.v)) return false;
       // A statement keyword is past the end of any type: `off < 0 { .. } if n > (..)` is a compare.
       else if (t.k === "id" && STMT_KEYWORDS.has(t.v)) return false;

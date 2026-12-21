@@ -41,7 +41,7 @@ The LSP, playground, and case suite compile multiple programs on one instance:
   - `tests/vl-scripts` — `scripts/` tools, lint/phase ratchets, queue/land-check tooling.
   - `tests/vl-instruments` — instrument controls (`emitter_state_audit`, `shared_instance_diff`).
   - `tests/vl-seed` — seed cache and recovery (runs on PRs touching `scripts/seed-surface.sh`, under `sweep`, and nightly).
-  - `tests/vl-oracle`, `tests/vl-align`, `tests/vl-scaling` — corpus oracle, alignment, and scaling-shape guards.
+  - `tests/vl-oracle`, `tests/vl-scaling` — corpus oracle and scaling-shape guards.
 - **Gate-only rows**: a check that catches real breakages runs in CI. A row CI does not run is tagged `local`, with the reason in its comment.
 
 ## 5. Capability-matrix templates & holdouts

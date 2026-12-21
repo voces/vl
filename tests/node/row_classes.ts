@@ -191,7 +191,7 @@ test("row classes: D15107's no-union control, C and D share one row", { skip: !a
     }
   });
 
-// D19760: a recursive record the union literal re-lay touches and a sibling holding it share one
+// A recursive record the union literal re-lay touches and a sibling holding it share one
 // heap row, so they share one class; its self-reference keys the record un-re-laid.
 const RELAID_REC =
   'type K = "circle" | "round"\ntype A = { kind: K, r: i32, next: A | null }\n' +
@@ -257,7 +257,7 @@ test("row classes: generic-identity-literal-into-union-beside-own-row keeps the 
   });
 
 // The record-row class (`recordRowClassOf`), computed before the elaboration: the classes must
-// agree with the rows wherever the rows say "one" or "two" (D15152).
+// agree with the rows wherever the rows say "one" or "two".
 const classOf = (d: Dump, name: string): string => {
   const c = d.types.get(name)?.cls ?? "";
   if (c === "") {
@@ -339,7 +339,7 @@ test("row classes: an inline union's layout family is one class (D15152)", { ski
   });
 
 test("row classes: two arms of one union whose literal discriminants differ are one class", { skip: !assertSeed() }, () => {
-    // The union literal re-lay (D1050): the two sets meet on the atom, so the arms build at one row.
+    // The union literal re-lay: the two sets meet on the atom, so the arms build at one row.
     const d = dump(
       'type A = { kind: "a", x: i32 }\ntype B = { kind: "b" | "c", x: i32 }\ntype U = A | B\n' +
         'const a: A = { kind: "a", x: 1 }\nconst u: U = a\nprint(u.x)\n',

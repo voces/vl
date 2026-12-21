@@ -27,7 +27,7 @@ MODES=${MODES:-inherit tree}
 INHERIT_EXEMPT="publish-seed"
 CI_YML=${CI_YML:-.github/workflows/ci.yml}
 # The jobs a `tree` verdict skips on master; each must have passed on the PR's run.
-TREE_SKIPS="ci-native ci-release-shape checks checks-suites seed-fixpoint ci-embed-seed vl-seed"
+TREE_SKIPS="ci-release-shape checks checks-suites seed-fixpoint ci-embed-seed vl-seed"
 WAIT=${VERDICT_WAIT:-180}
 POLL=${VERDICT_POLL:-15}
 

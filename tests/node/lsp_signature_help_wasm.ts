@@ -434,7 +434,7 @@ test("signature-help(wasm): defaults reach the label — literal, module const, 
 });
 
 test("signature-help(wasm): a function called only as a statement shows its inferred return", { skip: ignore }, async () => {
-  // Every call of `greet` is a statement, so it lowers as `void` (D2631); the signature the
+  // Every call of `greet` is a statement, so it lowers as `void`; the signature the
   // editor offers is still the one its body infers.
   const src = 'function greet(n: string) {\n  print(n)\n  return "hi " + n\n}\ngreet("a")\n';
   const got = await helpAt(src, 4, 7);

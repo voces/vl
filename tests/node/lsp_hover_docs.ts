@@ -164,7 +164,7 @@ test("hover docs: one space is stripped, further indent is kept", { skip: ignore
 });
 
 
-// ── the MULTI-MODULE face (D1863) ────────────────────────────────────────────
+// ── the MULTI-MODULE face ────────────────────────────────────────────
 // Every fixture above is a single file, and that is exactly what let a defect stand in the
 // merged feature: the module pipeline serves each module's tokens from a cache rather than
 // re-lexing, so a table filled only by the lex was EMPTY for every module — one `import`
