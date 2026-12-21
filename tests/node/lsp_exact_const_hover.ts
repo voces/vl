@@ -234,9 +234,9 @@ test("exact-const hover: another module's occurrence at the same position is not
   }
 });
 
-// D3324's own witness: references to the imported `L` from the entry list the entry's read
-// only, never `lib.vl`'s declaration or its read inside `lf` as ranges of the entry.
-test("references: an imported name lists no other module's ranges (D3324)", { skip: ignore }, async () => {
+// References to the imported `L` from the entry list the entry's read only, never `lib.vl`'s
+// declaration or its read inside `lf` as ranges of the entry.
+test("references: an imported name lists no other module's ranges", { skip: ignore }, async () => {
   const lib = "export const L = 0xFFFFFFFF\nexport function lf(x: i64): i64 { return x + L }\n";
   const entry = 'import { L, lf } from "./lib"\nprint(lf(L))\n';
   const read = (key: string) => (key.endsWith("lib.vl") ? lib : undefined);

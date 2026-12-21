@@ -44,21 +44,21 @@ const PAIRS: { row: string; a: string; b: string }[] = [
   {
     // A mints a union box and a record; B's `filled<Item | null>` instance spelled its element
     // by shape and took the union box's index as its heap.
-    row: "D3996",
+    row: "filled-nullable-record",
     a: 'type R = { K: string }\nconst u: i32 | string = 3\nprint(u)\n',
     b: 'import { filled } from "std:array"\ntype Item = { n: i32 }\n' +
       "const a = filled<Item | null>(2, null)\nprint(a.length)\n",
   },
   {
-    // D3996 at a record with a closure field, which that fix excluded.
-    row: "D3997",
+    // The same shape at a record with a closure field.
+    row: "filled-nullable-record-with-closure-field",
     a: 'type R = { K: string }\nconst u: i32 | string = 3\nprint(u)\n',
     b: 'import { filled } from "std:array"\ntype Item = { n: i32, f: (x: i32) => i32 }\n' +
       "const a = filled<Item | null>(2, null)\nprint(a.length)\n",
   },
   {
     // A mints a union box; B's call-LHS `??` stash reserved a slot of A's box type.
-    row: "D3995",
+    row: "call-lhs-coalesce-stash",
     a: "function rd() {}\nfunction rdJ() {}\nfunction bignum() {}\n" +
       "function foldF32Src(): {q: f32} | null { return { q: 2.5 } }\n" +
       "function foldF32() {\n  const g4 = foldF32Src() ?? { q: 7 }\n  print(g4.q)\n}\n" +

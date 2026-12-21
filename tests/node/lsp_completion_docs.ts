@@ -194,7 +194,7 @@ const MM_IMPORTING = [
 // The cursor: the last line, where both top-level bindings are in scope.
 const MM_CURSOR = { line: 4, character: 0 };
 
-test("completion docs: an `import` does not silence the panel (D1863)", { skip: ignore }, async () => {
+test("completion docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   // A FRESH checker per arm — see the hover suite's twin: one checker asked both would let
   // the single-module arm's rows answer the multi-module arm's query.
   const docsOf = async (src: string, r: (k: string) => string | undefined) => {

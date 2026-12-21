@@ -1,60 +1,36 @@
-// Regression (silent-class-inventory D33): a type parameter FIRST BOUND through a CALLBACK'S
-// ANNOTATION, bound to a declared union ARM, in a module that also declares a standalone
-// struct of that arm's EXACT layout. `Dot` below is the whole trigger and is never mentioned
-// again — delete it and every cell here already ran.
+// A type parameter first bound through a callback's annotation, bound to a declared union
+// arm, in a module that also declares a standalone struct of that arm's exact layout. `Dot`
+// below is the whole trigger and is never mentioned again.
 //
-// The monomorphizer binds a generic's function-type parameter by RENDERING the argument's
-// recorded type (`monoArgFnTypeName` → `nominalizeFnTypeOfTy` → `shapeNominalOfTy`), which
-// maps each part's structural shape back to a nominal NAME. That resolver had two ARENA
-// rungs' worth of nominal truth available and consulted only one of them: `structIndexOfTy`,
-// the struct-table sidecar. `Circle` is a union arm, so it has no struct row and the arena
-// rung declined — and the two rungs BELOW it are both STRUCTURAL, a field-set scan of the
-// struct table and then a field-set scan of the variant table. A layout twin is claimed by
-// both, so the ORDER was the whole answer. Measured at the site on this file's own witness:
+// The monomorphizer binds a generic's function-type parameter by rendering the argument's
+// recorded type (`monoArgFnTypeName` → `nominalizeFnTypeOfTy` → `shapeNominalOfTy`), which maps
+// each part's structural shape back to a nominal name. The resolver has two arena rungs:
+// `structIndexOfTy`, the struct-table sidecar, and `armRowOfRecordTyShim`, `Circle`'s own row
+// by declaration identity (`uVarTyIx[i] == ty`). The two rungs below them are structural (a
+// field-set scan of the struct table, then of the variant table), and a layout twin is claimed
+// by both, so `Dot` must not answer before the variant rung. At the site:
 //
 //   SHAPENOM ty=40 arenaS=-1 arenaV=0 fsS=0 fsV=0 render={r:i32}
 //
-// `arenaV=0` is `armRowOfRecordTyShim` — `Circle`'s own row, by DECLARATION IDENTITY
-// (`uVarTyIx[i] == ty`), correct and unconsulted. `fsS=0` is `Dot`, and `Dot` is what
-// answered. `mk` then rendered as `(i32,i32)=>Dot`, `U` bound to `Dot`, and `mapIndexed`'s
-// minted `const out: U[]` took `Dot`'s heap while the callback's functype result stayed
-// `(ref $uVarHeap[Circle])`. Disassembled, master vs branch, every other instruction equal:
+// `mk` renders as `(i32,i32)=>Circle`, so `mapIndexed`'s minted `const out: U[]` takes
+// `uVarHeap[Circle]`'s heap, matching the callback's functype result.
 //
-//   master   (type (;8;) (array (mut (ref null 0))))   ; 0 = Dot's standalone row
-//   branch   (type (;8;) (array (mut (ref null 1))))   ; 1 = uVarHeap[Circle]
+// The variant rung sits immediately after the arena struct rung: struct identity still wins
+// where it exists. Variants are nominal by ruling (docs/architecture/records/README.md), so the
+// answer comes from the table that owns the name; no tightening of a field-set scan can tell
+// `Circle` from `Dot`.
 //
-// with `mk` emitting `struct.new 1` and `(result (ref 1))` under BOTH — which is exactly the
-// engine's "type mismatch: expected (ref $type), found (ref $type)": two DIFFERENT heap types
-// behind one placeholder. `vl check` was rc 0 with NO diagnostics at all, not even a hint.
+// The deciding property is the binding column, and "first" is load-bearing. The receiver
+// cells at the foot of this file produce the same wrong structural render (`sorted`'s
+// comparator nominalizes to `(Dot[],Dot[])=>boolean` without the variant rung) and run anyway,
+// because `T` is already bound at `self: T[]` by the time the callback is matched. They are
+// controls with the trigger held constant.
 //
-// THE FIX IS THE ARENA'S VARIANT RUNG, AND IT IS THE EXACT COMPLEMENT OF THE STRUCT RUNG
-// ABOVE IT — `armRowOfRecordTyShim`, which had been written, documented as correct, and reachable
-// for three rungs of this family without this consumer. It is the same predicate D32 added to
-// `rlElemStructRow` (`if bn < 0 && variantIndexOf(ln) >= 0`) read through the ARENA instead of
-// through the NAME table, which is why it sits immediately AFTER the arena struct rung: struct
-// identity still wins where it exists, exactly as there. Variants are NOMINAL by ruling
-// (docs/architecture/records/README.md), so the answer had to come from the table that owns the name, not from a
-// better structural tiebreak — no tightening of a field-set scan can tell `Circle` from `Dot`.
+// It is not std's and not `mapIndexed`'s: the hand-written cells below import nothing and
+// carry the same two spellings.
 //
-// THE DECIDING PROPERTY IS THE BINDING COLUMN, NOT THE POSITION NAME, and the word FIRST in
-// it is load-bearing. The receiver cells at the foot of this file produce the SAME wrong
-// render — probed, `sorted`'s comparator nominalizes to `(Dot[],Dot[])=>boolean` on master —
-// and they RAN anyway, because `T` is already bound at `self: T[]` by the time the callback is
-// matched. A callback merely MENTIONING the type is not the trigger; being where the type
-// parameter is FIRST BOUND is. They are kept here as controls with the trigger HELD CONSTANT.
-//
-// IT IS NOT std'S AND NOT `mapIndexed`'S: the hand-written cells below import nothing and
-// carry the same two spellings. `std:array` is only where a caller meets both.
-//
-// THE PARAMETER-ORDER PAIR IS DELIBERATE. `std/array.vl`'s litunion-accumulator carve-out had
-// already found this column at a different rep ("the deciding property is PARAMETER ORDER —
-// `A` is first bound at the CALLBACK parameter; move `init: A` ahead of `f` and the identical
-// body runs"), so both orders are RUN here: pinning both running is what says the axis is gone
-// rather than merely quiet.
-//
-// 34 of a 360-cell grid moved, every one toward `runs` (28 from check-clean invalid wasm, 6
-// from a loud emit refusal) and 0 backward. Corpus byte-identity vs `235b365b`: 1,837 of 2,262
-// compile under both seeds, 2 byte-different and 1 gained — all three this row's own pins.
+// The parameter-order pair is deliberate: `A` first bound at the callback parameter, and
+// `init: A` moved ahead of `f`. Both orders run here.
 // @run
 // @log 1
 // @log 1
@@ -67,11 +43,10 @@
 // @log 1
 // @log 1
 // @log 1
-// THE `: Circle` / `Circle[]` ANNOTATIONS ARE LOAD-BEARING — they are what make the value a
-// union ARM rather than an inferred inline shape — so their hints are DECLARED rather than
-// silenced. The `Circle$m0` suffix that used to leak here (defect #1942, declared verbatim
-// until fixed) is gone: the finding renders through the user pathway (`tyToStrUser`, D9
-// slot 5), which strips the module-merge mangle.
+// The `: Circle` / `Circle[]` annotations are load-bearing (they make the value a union arm
+// rather than an inferred inline shape), so their hints are declared rather than silenced. The
+// finding renders through the user pathway (`tyToStrUser`), which strips the module-merge
+// mangle.
 // @hint redundant type annotation: `css` is inferred as `Circle[][]`
 // @hint redundant type annotation: `xss` is inferred as `Circle[][]`
 // @hint redundant type annotation: `xss` is inferred as `Circle[][]`
@@ -177,14 +152,10 @@ function handReduceCallbackFirst() {
   return rdList(out)
 }
 
-// THE INIT-FIRST CELL WAS SEEDED ON PURPOSE AND IS NOW UN-SEEDED, which is this paragraph's
-// own instruction for the day D37 closed. It used to read "an EMPTY `Circle[]` seed in the
-// INIT-FIRST order is check-clean invalid wasm on master AND on this branch … a different
-// root, filed as D37"; that root is closed by the LIST rung of `monoAnnPinName`'s union-arm
-// arm, and the cell now carries the spelling it was avoiding. The axis the row actually
-// turned on was not emptiness but the ANNOTATION on the argument — pinned across all five
-// seed spellings in `mono-initfirst-annotated-arm-list-pin.vl`; here the empty one stands
-// beside its CALLBACK-first twin below, which is what still separates the two orders.
+// The init-first cell carries an empty `Circle[]` seed; the annotation on the argument is the
+// axis, pinned across all five seed spellings in `mono-initfirst-annotated-arm-list-pin.vl`.
+// Here the empty one stands beside its callback-first twin below, which is what separates the
+// two orders.
 function handReduceInitFirst() {
   const hseed2: Circle[] = []
   const out = myReduceInit([1, 2], hseed2, addTo)

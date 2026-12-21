@@ -21,13 +21,10 @@
 # under `compiler/`, `std/`, `scripts/`, `tests/` and `bench/`, minus three named prunes.
 # Only `.vl` files are gathered, so the `.ts`/`.sh` alongside scripts/ are ignored.
 #
-# `tests/` and `bench/` joined the sweep in D1653's PR. They had been outside it —
-# `tests/` deliberately ("the fixture corpus is never fmt-clean"), `bench/` by omission —
-# and the claim was true of 58 files, not of the other 3,000: what the corpus really holds
-# is deliberately-INVALID fixtures, which `vl fmt --check` reports as rc 2, and rc 2 is
-# handled below as out of scope rather than as failure. The price of the exclusion was a
-# formatter defect nothing could see: `vl fmt` DELETED an `extern function` declaration,
-# and the fixtures that would have caught it were exactly the ones not swept.
+# `tests/` and `bench/` are swept although the corpus holds deliberately-invalid fixtures:
+# `vl fmt --check` reports those as rc 2, and rc 2 is handled below as out of scope rather
+# than as failure. Sweeping the fixtures is what lets a formatter defect that deletes a
+# declaration show.
 #
 # The three prunes, each for its own reason:
 #   * `tests/cases/distilled/` — census cells kept verbatim; being un-idiomatic is what

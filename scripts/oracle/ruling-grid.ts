@@ -1,4 +1,4 @@
-// The acceptance grid for two owner rulings: D16410 (a call's destination type binds a type
+// The acceptance grid for two spec rules: T9.6 at a call's destination (its type binds a type
 // parameter no argument binds) and T2.5 at stores (a literal's kind is its spelling's: a
 // float-spelled `let` takes the floats stored into it, an integer-spelled one is refused them).
 // Each case states what the ruling makes it print, or `refused` for a check refusal; the oracle
@@ -28,7 +28,7 @@ export type Case = { name: string; ruling: string; src: string; want: string };
 
 export function grid(): Case[] {
   const store = (name: string, body: string, want: string): Case => ({ name: `rg_store_${name}`, ruling: "T2.5", src: KIND + body, want });
-  const dest = (name: string, src: string, want: string): Case => ({ name: `rg_dest_${name}`, ruling: "D16410", src, want });
+  const dest = (name: string, src: string, want: string): Case => ({ name: `rg_dest_${name}`, ruling: "T9.6", src, want });
   return [
     store("witness", "function sum(xs) {\n  let t = 0.0\n  let i = 0\n  while i < xs.length { t = t + xs[i]; i = i + 1 }\n  return t\n}\nprint(sum([1.5, 2.5]))\nprint(sum([1, 2]))\n", "4\n3"),
     store("witness_int", "function sum(xs) {\n  let t = 0\n  let i = 0\n  while i < xs.length { t = t + xs[i]; i = i + 1 }\n  return t\n}\nprint(sum([1.5, 2.5]))\n", "refused"),

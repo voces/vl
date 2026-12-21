@@ -76,7 +76,7 @@ test("auto-import: a name already in scope is NOT re-offered as an import", { sk
 test("ufcs-fix: a missing UFCS import offers the module the checker named", { skip: ignore }, async () => {
   init();
   // `area` is an ORPHAN self-function: `Box`'s home ("./shapes") does not export it, so a
-  // type-bound `.area()` does not resolve and the import is still needed (D1230's domain).
+  // type-bound `.area()` does not resolve and the import is still needed.
   // An object receiver gives the diagnostic a member-exact range for the range-based fix.
   setWorkspace(() => ({
     "shapes.vl": "export type Box = { v: i32 }\nexport function box(v: i32): Box { return { v: v } }\n",

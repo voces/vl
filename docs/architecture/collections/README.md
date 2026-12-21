@@ -42,9 +42,13 @@ map-only rule beside a list rule would be two producers of one fact.
    A nullable scalar element is a union box. Every slot below a list's length holds a value of its
    element type; only the slots from the length to the capacity are default.
 2. Scalar and string lists have one fixed wrapper each (`lTy` and its siblings in
-   `emit_state.vl`). A list of references takes a ref-list slot keyed by its element type
-   (`rlSlotOfTyOrTwin`); slots whose element heaps share a layout share one backing and wrapper
-   pair.
+   `emit_state.vl`). A scalar or string list's read, `.length` and `get ?? d` take the wrapper and
+   backing from the receiver's list rep (`ir_eq.vl:listRepHeaps`, a narrowed nullable's inner rep);
+   its push, store and pop still take them from the per-storage tables (`scalarListWrap`). A list of
+   references takes a ref-list slot keyed by its element type (`rlSlotOfTyOrTwin`); slots whose
+   element heaps share a layout share one backing and wrapper pair. Ref-list access stays on that
+   storage slot, because a rep's slot can name a layout twin other than the one the list is stored
+   at.
 3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
    backing behind the same header with a larger one and copies the live prefix. A list built by a
    counted run of unconditional pushes is allocated at its final count up front, yet each push still
@@ -148,7 +152,7 @@ map-only rule beside a list rule would be two producers of one fact.
 
 - **Producers** (write the fact): `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
   `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
-  scalar list wrapper), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
+  scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
