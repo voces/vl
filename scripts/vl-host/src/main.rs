@@ -976,8 +976,8 @@ fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
-/// `compile_engine` before the entry file is known (a `vl build` pump session), which names the
-/// collector at the entry file's read.
+/// The seed engine of a one-shot compile (a `vl build` or `vl run` pump session), under
+/// `$VL_COMPILE_GC`'s collector; the entry file's read names the collector.
 fn one_shot_engine() -> Result<Engine> {
     let collector = compile_collector()?;
     COMPILE_UNDER_NULL.store(!matches!(collector, Collector::Copying), Ordering::Relaxed);
@@ -1086,7 +1086,7 @@ fn gc_config(collector: Collector) -> Config {
     cfg.wasm_gc(true);
     cfg.wasm_function_references(true);
     // `$VL_COMPILE_GC=null` (never frees) gets a large reservation to grow into;
-    // `compile_engine` owns the choice for a one-shot compile.
+    // `one_shot_engine` owns the choice for a one-shot compile.
     cfg.collector(collector);
     if matches!(collector, Collector::Null) {
         cfg.gc_heap_reservation(8 << 30); // 8 GiB virtual reservation (lazily committed)
@@ -1803,10 +1803,8 @@ fn instantiate_compiler(
     Ok((store, inst))
 }
 
-/// The module-loading half of `load_compiler` (the `.cwasm` sidecar dance), split
-/// out so `vl run --batch` can load + Cranelift-cache the compiler ONCE and then
-/// instantiate it freshly per case (a fresh Store per case keeps cases isolated;
-/// the Module — the expensive half — is engine-level and shareable).
+/// The module-loading half of `load_compiler` (the `.cwasm` sidecar dance), so a compile pool
+/// instantiates the one engine-level Module freshly per worker.
 /// The seed's module for `engine`, loaded once per process: the command-line parse loads it
 /// first, and the command it starts compiles with the same one.
 fn seed_module(engine: &Engine, source: &CompilerSource) -> Result<Module> {
@@ -3750,8 +3748,8 @@ struct ProgramRun {
     live0: u64,
 }
 
-/// `Some` while `vl run --profile` runs: `run_cmd` begins it, `run_compiled` marks the compile
-/// done, and `finish_program_profile` reports, from `__proc_exit__` too on its way out.
+/// `Some` while `vl run --profile` runs: `program_engine` begins it, `run_compiled` marks the
+/// compile done, and `finish_program_profile` reports, from `__proc_exit__` too on its way out.
 static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
 
 /// The user program's sampler (`start_sampler`) on the profiled engine.
@@ -3817,14 +3815,18 @@ static PROGRAM_TALLY: Mutex<Option<StackTally>> = Mutex::new(None);
 /// How many functions `vl run --profile`'s stderr summary lists.
 const PROFILE_TOP: usize = 10;
 
-/// Starts `vl run --profile`'s clock on `engine`, before the compile, so the compile is timed.
+/// When this process began: `vl run --profile`'s compile time runs from here.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Starts `vl run --profile`'s profile of `engine`, its clock at the process's start so the
+/// compile is timed.
 fn begin_program_profile(profile: ProgramProfile, engine: &Engine, copying: bool) {
     install_gc_log();
     *PROGRAM_RUN.lock().unwrap() = Some(ProgramRun {
         profile,
         engine: engine.weak(),
         copying,
-        start: std::time::Instant::now(),
+        start: *STARTED.get_or_init(std::time::Instant::now),
         compiled: None,
         collections0: 0,
         live0: 0,
@@ -4511,7 +4513,7 @@ fn run_program_with(
 }
 
 /// `run_program_with` over a module the caller may already have compiled from `bytes`
-/// (`compile_and_run`'s cache check compiles it once); `None` compiles it here.
+/// (`CMD_RUN` compiles it while the compiler is live); `None` compiles it here.
 fn run_compiled(
     engine: &Engine,
     bytes: &[u8],
@@ -7441,14 +7443,6 @@ fn serve_batch(req: RunReq, cases: Vec<BatchCase>) -> Result<()> {
         .map(|(n, v)| (n.to_string(), v.to_string()))
         .collect();
     let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
-    if timeout.is_some() {
-        if js.is_some() {
-            bail!("vl run --batch: `--case-timeout` runs on the wasmtime engine only");
-        }
-        if !matches!(compile_collector()?, Collector::Copying) {
-            bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
-        }
-    }
     std::fs::create_dir_all(out_dir)
         .map_err(|e| Error::from(e).context(format!("creating --out-dir `{out_dir}`")))?;
     let mut run_cfg = gc_engine_config(run_collector()?, gc_heap_initial(BATCH_GC_HEAP_INITIAL)?)?;
@@ -8300,9 +8294,11 @@ fn compile_test_file_cold(
         arg_commit.call(&mut store, ())?;
     }
     stage_vl_root_and_cwd(&mut store, &inst)?;
-    // Stage 3 compiles the file as `vl run` does: no test protocol, with the name section.
+    // Stage 3 compiles the file as `vl run` does: no test protocol, with the name section, and
+    // prints the compile's instruments as a run does.
+    let mut rep_shadow = false;
     if stage == 3 {
-        arm_compile(&mut store, &inst, Names::Full, LinkOpts::default())?;
+        rep_shadow = arm_compile(&mut store, &inst, Names::Full, LinkOpts::default())?;
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOneShot") {
             set.call(&mut store, 1)?;
         }
@@ -8319,6 +8315,7 @@ fn compile_test_file_cold(
     let exit_code = inst.get_typed_func::<(), i32>(&mut store, "cliExitCode")?;
     let mut bytes: Option<Vec<u8>> = None;
     let mut printed = String::new();
+    let resident0 = resident_bytes();
     loop {
         match from_compiler(next.call(&mut store, ()))? {
             CMD_DONE => break,
@@ -8351,6 +8348,9 @@ fn compile_test_file_cold(
         }
     }
     let code = exit_code.call(&mut store, ())?;
+    if stage == 3 {
+        report_compiled(&mut store, &inst, path, resident0, rep_shadow && bytes.is_some())?;
+    }
     Ok(match (code, bytes) {
         (0, Some(b)) => Ok(b),
         (1, _) => Err(cmd_data.read(&mut store)?),
@@ -9052,7 +9052,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     if let Some(r) = out.run.take().filter(|_| batch) {
         serve_batch(r, out.batch)?;
     }
-    if let Some(msg) = unused_defines_error() {
+    if let Some(msg) = unused_defines_error().filter(|_| args[0] == "test") {
         eprintln!("vl test: {msg}");
         code = code.max(EXIT_FAILED);
     }
@@ -9384,6 +9384,12 @@ fn pump_session(
     {
         bail!("this compiler seed predates the command-line parser (no `cliArgsParses` export)");
     }
+    if args[0] == "run" && inst.get_typed_func::<(), i32>(&mut store, "cliRuns").is_err() {
+        bail!(
+            "this compiler seed predates `vl run` on the command pump (no `cliRuns` export) — \
+             refresh it (`scripts/refresh-compiler.sh`) or pass a newer `--compiler`"
+        );
+    }
     let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
     let arg_push = inst.get_typed_func::<i32, i32>(&mut store, "cliArgPush")?;
     let arg_commit = inst.get_typed_func::<(), i32>(&mut store, "cliArgCommit")?;
@@ -9453,6 +9459,7 @@ fn pump_session(
     loop {
         let step = next.call(&mut store, ());
         if step.is_err() {
+            COMPILE_HEAP_AT_FAULT.store(store.gc_heap_capacity() as u64, Ordering::Relaxed);
             note_trap_site(&mut store, &inst);
         }
         let cmd = step?;
@@ -9701,6 +9708,9 @@ fn pump_session(
                     Some(rest) => {
                         let (t, flags) = rest.split_once('\n').unwrap_or((rest, ""));
                         let t = t.parse::<u64>().ok();
+                        if t.is_some() && !matches!(compile_collector()?, Collector::Copying) {
+                            bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
+                        }
                         resolved = flags.to_string();
                         if !compile_pool_allowed() {
                             workers = 1;
@@ -10007,15 +10017,7 @@ fn pump_session(
                 // The compile's instruments, as a one-shot compile prints them.
                 let rc = cmd_data.read(&mut store)?.parse::<i32>().unwrap_or(0);
                 let path = cmd_path.read(&mut store)?;
-                report_guest_fuel(&store);
-                report_guest_alloc(resident0);
-                report_compile(&inst, &mut store, &path);
-                if rc == 0 && rep_shadow {
-                    report_rep_shadow(&inst, &mut store, &path)?;
-                }
-                if gc_stats_on() {
-                    compile_end_live(&mut store);
-                }
+                report_compiled(&mut store, &inst, &path, resident0, rc == 0 && rep_shadow)?;
                 let mut bytes = Vec::new();
                 let mut verdict = Ok(());
                 if rc == 0 {
@@ -10037,6 +10039,7 @@ fn pump_session(
             }
             CMD_ARM => {
                 entry_read = true;
+                note_compile_collector(cmd_path.read(&mut store)?.parse().unwrap_or(0));
                 let record = cmd_data.read(&mut store)?;
                 rep_shadow = arm_build(&mut store, &inst, &record)?;
             }
@@ -10085,6 +10088,28 @@ fn pump_session(
         report_check_run(&mut store, &inst);
     }
     Ok(code)
+}
+
+/// The instruments a compile of `path` prints once it returns (`rep_shadow` when it emitted with
+/// the rep shadow armed): guest fuel and allocation since `resident0`, the per-compile reports,
+/// the rep shadow's disagreements and the live set at its end.
+fn report_compiled(
+    store: &mut Store<()>,
+    inst: &Instance,
+    path: &str,
+    resident0: u64,
+    rep_shadow: bool,
+) -> Result<()> {
+    report_guest_fuel(store);
+    report_guest_alloc(resident0);
+    report_compile(inst, store, path);
+    if rep_shadow {
+        report_rep_shadow(inst, store, path)?;
+    }
+    if gc_stats_on() {
+        compile_end_live(store);
+    }
+    Ok(())
 }
 
 /// The engine's verdict on module `bytes`, as a run would load it: its refusal with the heap
@@ -10247,7 +10272,7 @@ static COMPILE_HEAP_AT_FAULT: AtomicU64 = AtomicU64::new(0);
 /// null-collector compile that failed at this capacity failed by filling it.
 const NULL_HEAP_FULL: u64 = 1 << 32;
 
-/// Set by `compile_engine` when the one-shot compile runs under the null collector, so
+/// Set by `one_shot_engine` when the one-shot compile runs under the null collector, so
 /// a compiler trap on `allocation size too large` can name the collecting escape.
 static COMPILE_UNDER_NULL: AtomicBool = AtomicBool::new(false);
 
@@ -10496,6 +10521,7 @@ fn main() {
 }
 
 fn real_main() -> Result<()> {
+    STARTED.get_or_init(std::time::Instant::now);
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--version") | Some("-V") => {
