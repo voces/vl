@@ -50,7 +50,7 @@ break is in a dependency body the program cannot reach ([diagnostics.md D4.7](di
    permit share one example where they can, and an extra example shows a different boundary.
 4. `Why:`, `Cost:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
 
-A rule links a given rule id once, at its first mention. A rule whose prose passes about 40 lines
+A rule whose prose passes about 40 lines
 is split into lettered sub-rules (`T9.11a`, `T9.11b`) under one heading, each in this shape.
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
