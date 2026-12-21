@@ -30,21 +30,23 @@ element, a record field and a map or set key.
 **The checker's producer.** `check_operators.vl:eqApart` decides whether a pair is admitted. A
 bare number literal on either side takes the other side's type first ([T2](../spec/types.md#t2)),
 and a list or record literal whose every leaf is a literal is delivered at the other operand's type
-(`eqLitConst`, `eqLitDeliver`), so `[x] == [3]` with `x: i64` compares two `i64[]`. A pair the
+(`eqLitConst`, `eqLitDeliver`), so `[x] == [3]` with `x: i64` compares two `i64[]`; parentheses
+around it take its type (`tailParensSync`). A literal holding a name keeps its own type. A pair the
 relation refuses is reported once, with the message the same walk returns: the first number pair
 of two types and its path (`.f`, `[]`), with the `as` cast to write.
 
 **Declared record pairs.** `check_operators.vl:recEqFieldsAt` rewrites a pair of two record rows
-stored apart into a compare of its field pairs under the null guards a nullable side needs. Where
-the records share no value, the core is `false`, so `({x: i32} | null) == ({x: f64} | null)` is
-true only when both are `null`, as `({x: i32} | string) == ({x: f64} | string)` is true only for
-one string.
+stored apart into a compare of its field pairs under the null guards a nullable side needs.
+Records that share no value are left to the pair's `$eq`, so `({x: i32} | null) == ({x: f64} |
+null)` is true only when both are `null`, as `({x: i32} | string) == ({x: f64} | string)` is true
+only for one string.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 leaves the pair to the legacy lowering.
 Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair by member pair;
 records meet only at one concrete shape (`eqShapeSame`), each concrete record a side may hold
-(`eqRecCands`) meeting the other side's record of its shape.
+(`eqRecCands`) meeting the other side's record of its shape. The null arms of two nullable records
+meet whatever their record arms share, at an operand, a list element or a field alike.
 
 ## Key relation and hash
 
@@ -60,8 +62,6 @@ with its own model of the relation.
 
 ## Gaps
 
-- `eqRecPlan` answers 0 for two nullable record reps of two shapes, so a list element pair that is
-  `null` on both sides answers `false` where an operand pair answers `true`.
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
   `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`
   and `ir_build.vl:structEqApartOp` judge the declared types, not the concrete shapes.
