@@ -47,7 +47,8 @@ Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair
 records meet at one concrete shape (`eqShapeSame`), each concrete record a side may hold
 (`eqRecCands`) meeting the other side's record of its shape. Two records of one field-name set
 stored apart, neither with a sub heap, meet field pair by field pair (`eqDeclaredMeet`) at an
-operand, a list element or a field; as two union members (`eqMemberPlan`) they share no value.
+operand, a list element or a field not below a union member; as two union members, or below one
+(`eqMemberPlan`), they share no value.
 The null arms of two nullable records meet whatever their record arms share, at an operand, a list
 element or a field alike. Every `==` the IR lowers calls its pair's `$eq`.
 
