@@ -4,7 +4,6 @@
 import { sparseGet } from "./sparse_table"
 import {
   ArrayLit,
-  BinExpr,
   Call,
   FieldInit,
   ForIn,
@@ -49,7 +48,7 @@ import {
 import { shMemoForget } from "./check_subst"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { parenPeelIx } from "./check_places"
-import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
+import { identFnDeclOf } from "./check_scopes"
 import { i32ListHas, strListIndexOf } from "./listutil"
 import { ftApartHas } from "./check_core_state"
 import {
@@ -77,15 +76,10 @@ import {
 import {
   CW_OCC_USE,
   CW_UP_ARG,
-  CW_UP_ASG_LHS,
-  CW_UP_ASG_RHS,
-  CW_UP_CALLEE,
   CW_UP_ELEM,
   CW_UP_FIELD,
-  CW_UP_LETINIT,
   CW_UP_RET,
   CW_UP_TAIL,
-  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -1054,143 +1048,6 @@ export function ftSigsDiffer(ts: i32[][]): boolean {
     }
   }
   return false
-}
-
-// Whether parameter `par`'s value goes nowhere in `dn`'s body but calls: every read of it is a
-// callee, the initializer of a binding whose value goes nowhere but calls, or an argument to a
-// function by name at a parameter whose value goes nowhere but calls (`ftOnlyCalledIn`); or a
-// list of such values, read only to call or write its elements (`ftListOnlyCalledIn`).
-export function ftParamOnlyCalled(dn: FuncDecl, par: i32): boolean {
-  return ftOnlyCalledIn(dn.fnBody, par, [])
-    || ftListOnlyCalledIn(dn.fnBody, par, [])
-}
-
-// `ftParamOnlyCalled` for declaration `d` read in the tree at `root`; `seen` holds the
-// declarations already asked, each answering true, so a cycle of hand-offs closes.
-function ftOnlyCalledIn(root: i32, d: i32, seen: i32[]): boolean {
-  if i32ListHas(seen, d) { return true }
-  seen.push(d)
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-    if n is Call && n.callFn >= 0 {
-      const cf = parenPeelIx(n.callFn)
-      const fd0 = if ftIsIdentAt(cf) { calleeFnDeclOf(cf) } else { -1 }
-      const fd = if fd0 >= 0 { nodeAt(fd0) } else { null }
-      for a, ai in n.callArgs {
-        const ax = parenPeelIx(a)
-        if ftIsIdentAt(ax) && identDeclOf(ax) == d {
-          const fp = if fd is FuncDecl && ai < fd.fnParams.length { fd.fnParams[ai] } else { -1 }
-          const handed = fd is FuncDecl
-            && fp >= 0
-            && ftOnlyCalledIn(fd.fnBody, fp, seen)
-          if !handed && !ftListOnlyCalledIn(root, ftListHolderOf(ax), seen) {
-            return false
-          }
-        }
-      }
-    }
-    if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
-      const li = parenPeelIx(n.letInit)
-      if ftIsIdentAt(li)
-        && identDeclOf(li) == d
-        && !ftOnlyCalledIn(root, x, seen) {
-        return false
-      }
-    }
-    if n is Ident
-      && identDeclOf(x) == d
-      && !ftReadIsPassed(x)
-      && !ftListOnlyCalledIn(root, ftListHolderOf(x), seen) {
-      return false
-    }
-    for k in if n != null { nodeChildren(x) } else { [] } { todo.push(k) }
-  }
-  return true
-}
-
-// The un-annotated list binding read `r` is an element of (its initializer's literal), or is stored
-// into by a slot write `xs[i] = r` or `xs.push(r)`; -1 for none.
-function ftListHolderOf(r: i32): i32 {
-  if !cwIxCovers(r) || r < 0 || r >= cwIxUp.length || r >= cwIxUpKind.length {
-    return -1
-  }
-  const up = cwIxUp[r]
-  const kind = cwIxUpKind[r]
-  let ld = -1
-  if kind == CW_UP_ELEM && up >= 0 && nodeAt(up) is ArrayLit && cwIxCovers(up) {
-    const un = if cwIxUpKind[up] == CW_UP_LETINIT && cwIxUp[up] >= 0 { nodeAt(cwIxUp[up]) } else { null }
-    if un is LetDecl && parenPeelIx(un.letInit) == up { ld = cwIxUp[up] }
-  }
-  const asg = if kind == CW_UP_ASG_RHS && up >= 0 { nodeAt(up) } else { null }
-  const tgt = if asg is BinExpr { nodeAt(parenPeelIx(asg.binLeft)) } else { null }
-  if tgt is Index && ftIsIdentAt(parenPeelIx(tgt.idxArr)) {
-    ld = identDeclOf(parenPeelIx(tgt.idxArr))
-  }
-  const pc = if kind == CW_UP_ARG && up >= 0 { nodeAt(up) } else { null }
-  const pm = if pc is Call && pc.callFn >= 0 { nodeAt(parenPeelIx(pc.callFn)) } else { null }
-  if pm is Member
-    && pm.memProp == "push"
-    && ftIsIdentAt(parenPeelIx(pm.memObj)) {
-    ld = identDeclOf(parenPeelIx(pm.memObj))
-  }
-  // A list another function can read (a module or captured binding) is not this frame's alone.
-  const dn = if ld >= 0 && ld < P.nodes.length { nodeAt(ld) } else { null }
-  const own = dn is LetDecl && cwEnclosingFnOf(ld) == cwEnclosingFnOf(r)
-  return if own && dn is LetDecl && dn.letType < 0 { ld } else { -1 }
-}
-
-// Whether list binding `ld`'s value goes nowhere in the tree at `root` but its elements' calls:
-// every read is indexed and called or slot-written, its `.length` or `.push`, or an argument to a
-// function by name at a parameter whose value goes nowhere but those (`seen` as `ftOnlyCalledIn`).
-function ftListOnlyCalledIn(root: i32, ld: i32, seen: i32[]): boolean {
-  if ld < 0 { return false }
-  if i32ListHas(seen, ld) { return true }
-  seen.push(ld)
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-    if n is Ident && x != ld && identDeclOf(x) == ld && cwIxCovers(x) {
-      const up = cwIxUp[x]
-      const un = if up >= 0 { nodeAt(up) } else { null }
-      const idxUse = if un is Index && parenPeelIx(un.idxArr) == x && cwIxCovers(up) { cwIxUpKind[up] } else { -1 }
-      const len = un is Member
-        && parenPeelIx(un.memObj) == x
-        && (un.memProp == "length"
-        || un.memProp == "push"
-        && cwIxCovers(up)
-        && cwIxUpKind[up] == CW_UP_CALLEE)
-      if idxUse != CW_UP_CALLEE && idxUse != CW_UP_ASG_LHS && !len {
-        const c = if cwIxUpKind[x] == CW_UP_ARG && up >= 0 { nodeAt(up) } else { null }
-        const fd0 = if c is Call && c.callFn >= 0 && ftIsIdentAt(parenPeelIx(c.callFn)) { calleeFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
-        const fd = if fd0 >= 0 { nodeAt(fd0) } else { null }
-        const ai = sparseGet(cwIxUpAux, x)
-        const fp = if fd is FuncDecl && ai >= 0 && ai < fd.fnParams.length { fd.fnParams[ai] } else { -1 }
-        if !(fd is FuncDecl)
-          || fp < 0
-          || !ftListOnlyCalledIn(fd.fnBody, fp, seen) {
-          return false
-        }
-      }
-    }
-    for k in if n != null { nodeChildren(x) } else { [] } { todo.push(k) }
-  }
-  return true
-}
-
-// Whether read `r` is a call's callee, a call's argument or a binding's initializer: the places
-// `ftOnlyCalledIn` follows.
-function ftReadIsPassed(r: i32): boolean {
-  if !cwIxCovers(r) { return false }
-  const up = cwIxUp[r]
-  const un = if up >= 0 { nodeAt(up) } else { null }
-  if un is Call {
-    if un.callFn >= 0 && parenPeelIx(un.callFn) == r { return true }
-    return cwIxUpKind[r] == CW_UP_ARG
-  }
-  return un is LetDecl
 }
 
 // The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
