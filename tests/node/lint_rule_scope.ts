@@ -1,15 +1,10 @@
-// A lint rule that enforces the VL tree's own policy fires only inside that tree, seen from the
-// editor: `wasmChecker.lint` fed the path `lintPathFor` answers (undefined outside a checkout,
-// so "" in the seed). The CLI face is tests/vl/lint_rule_scope.test.vl; the rule classes are in
-//  One fixture trips every INTERNAL code at `compiler/x.vl`,
-// with `prefer-const` as the LANGUAGE control.
+// A lint rule that enforces the VL tree's own policy never fires in the editor's lint, seen
+// through `wasmChecker.lint`. The CLI face is tests/vl/lint_rule_scope.test.vl. One fixture trips
+// every INTERNAL code when self-lint grades it under `compiler/`, with `prefer-const` as the
+// LANGUAGE control.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-import { lintPathFor, resetVlRootCache } from "../../lsp/src/vlRoot.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
 /** The INTERNAL codes this fixture trips under `compiler/`. `comment-block-too-long`,
@@ -23,6 +18,7 @@ const INTERNAL = [
   "comment-history",
   "comment-measurement-uncited",
   "comment-shouting",
+  "compiler-interpolation",
   "kind-ladder-incomplete",
   "literal-byte-write",
   "sentinel-index-unguarded",
@@ -106,42 +102,13 @@ const wantConsumer = (where: string, codes: Codes) => {
   }
 };
 
-const withTree = (fn: (dir: string) => void) => {
-  const dir = mkdtempSync(join(tmpdir(), "vl_lint_rule_scope_"));
-  try {
-    mkdirSync(`${dir}/compiler`);
-    mkdirSync(`${dir}/src/compiler`, { recursive: true });
-    writeFileSync(`${dir}/compiler/x.vl`, FIXTURE);
-    writeFileSync(`${dir}/src/compiler/x.vl`, FIXTURE);
-    writeFileSync(`${dir}/main.vl`, FIXTURE);
-    fn(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-};
-
 // ── the editor face ─────────────────────────────────────────────────────────
 
 test(
-  "lint rule scope (editor): user-facing wasmChecker.lint never fires INTERNAL codes even on compiler/x.vl",
+  "lint rule scope (editor): user-facing wasmChecker.lint never fires INTERNAL codes",
   { skip: SEED_SKIP },
-  () =>
-    withTree((dir) => {
-      resetVlRootCache();
-      const checker = loadWasmChecker(COMPILER, () => {})!;
-      const codesAt = (path: string | undefined): Codes =>
-        new Set(checker.lint(FIXTURE, path).map((d) => String(d.code)));
-
-      // The temp root is no VL checkout, so the server stages nothing — "" in the seed.
-      const staged = lintPathFor(`${dir}/main.vl`);
-      if (staged !== undefined) {
-        throw new Error(
-          `lintPathFor outside a checkout: want undefined, got ${staged}`,
-        );
-      }
-      wantConsumer("editor, no checkout", codesAt(staged));
-      wantConsumer("editor, src/compiler/x.vl", codesAt("src/compiler/x.vl"));
-      wantConsumer("editor, compiler/x.vl", codesAt("compiler/x.vl"));
-      wantConsumer("editor, no checkout again", codesAt(undefined));
-    }),
+  () => {
+    const checker = loadWasmChecker(COMPILER, () => {})!;
+    wantConsumer("editor", new Set(checker.lint(FIXTURE).map((d) => String(d.code))));
+  },
 );

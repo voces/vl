@@ -1,19 +1,10 @@
-// Where a file's checkout root and module root are. The VL checkout root scopes the
-// path-scoped lint rules (`compiler/lint.vl`'s `scaIsCompiler`) and stages `vlRootPush`
-// the way the CLI host does (`scripts/vl-host/src/main.rs`'s `is_dev_tree`,
-// `lintScopeKeyOf`), so the editor and `vl check` report the same findings. Both roots
+// Where a file's checkout root and module root are. The VL checkout root is staged into
+// `vlRootPush` the way the CLI host does (`scripts/vl-host/src/main.rs`'s `is_dev_tree`), so the
+// editor and `vl check` agree on which entry is std's own (`checkMemSharedOrigin`). Both roots
 // are found by walking up from the file itself, never from an open workspace folder.
 
 import { existsSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
-
-/** `filePath` relative to `root` with forward slashes, or undefined when it lies outside `root`. */
-const relativeTo = (root: string, filePath: string): string | undefined => {
-  const rel = relative(root, filePath);
-  // On Windows a path on another drive has no relative form: `relative` returns it absolute.
-  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) return undefined;
-  return sep === "/" ? rel : rel.split(sep).join("/");
-};
+import { dirname, join } from "node:path";
 
 /**
  * Whether `dir` is a VL checkout root: `compiler/entry.vl` and `std/fmt.vl` both present,
@@ -55,15 +46,6 @@ export const vlRootFor = (filePath: string): string | undefined => {
     }
     dir = parent;
   }
-};
-
-/**
- * `filePath` relative to its VL checkout root, as `lint()`'s `path` (prefix-matched by
- * `scaIsCompiler`/`scaIsStd`). `undefined` outside a checkout, where path-scoped rules decline.
- */
-export const lintPathFor = (filePath: string): string | undefined => {
-  const root = vlRootFor(filePath);
-  return root === undefined ? undefined : relativeTo(root, filePath);
 };
 
 /**

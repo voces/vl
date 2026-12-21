@@ -97,7 +97,8 @@ join_reports() { # <out> <report>...
 #
 # `prefer-interpolation` is an `info` suggestion held the same way, by
 # `vl check --budget scripts/interp-budget-baseline.json`: std/'s and scripts/' standing
-# `+` chains are baselined rather than rewritten, and a new one fails this script.
+# `+` chains are baselined rather than rewritten, and a new one fails this script. Under
+# compiler/ it is not graded (`lint-filter.vl`); self-lint's `compiler-interpolation` refuses a hole there.
 lint_graded() { # <target> <json path>
   local rc=0 rrc=0
   "$VL" check "$1" --severity info --json > "$2.lang" 2> "$2.err" || rc=$?
@@ -135,7 +136,7 @@ echo "== self-lint: the compiler module graph (concurrent with fmt) =="
 lint_graded compiler/entry_tooling.vl "$WORK/graph.json" > "$WORK/graph.log" 2>&1 &
 GRAPH_PID=$!
 
-# scripts/ is linted for the interp ratchet only (its baseline's third target), with the
+# scripts/ is linted for the interp ratchet only (its baseline's second target), with the
 # baseline's own `exclude` globs; it is not graded at `info` like the two runs above.
 # The globs are read from the line `--write-baseline` writes, so a new one reaches here.
 SCRIPTS_EXCLUDES=()
@@ -243,11 +244,11 @@ wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 # The ratchets count the findings these runs already produced (`--findings`, the same
 # whole-graph reports), rather than each walking its targets again. The literal-byte,
 # arena-write and walk-limit baselines target `compiler/entry_tooling.vl`, whose import closure
-# is every compiler/*.vl; arena-scan's adds `std`, interp's `std` and `scripts`
+# is every compiler/*.vl; arena-scan's adds `std`; interp's are `std` and `scripts`
 # (tests/vl-scripts/budget_targets.test.vl holds both facts). `--findings` takes one report, so the
 # runs' arrays are joined; a position two reports share counts once.
 join_reports "$WORK/scan.json" "$WORK/graph.json" "$WORK/std.json"
-join_reports "$WORK/interp.json" "$WORK/graph.json" "$WORK/std.json" "$WORK/scripts.json"
+join_reports "$WORK/interp.json" "$WORK/std.json" "$WORK/scripts.json"
 # The report is a temp file gone at exit, and a lint report names no source lines, so the
 # printed remedy is the baseline's own walk (same population, same counts).
 budget_over() { # <budget> <report>

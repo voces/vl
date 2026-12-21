@@ -770,7 +770,6 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
   cached: () => D[],
   only: string[] | undefined,
   checker: Pick<WasmChecker, "lint" | "formatSrc"> | undefined,
-  lintPath: string | undefined,
 ): FeatureCodeAction<D>[] => {
   const formatImport = (stmt: string) => checker?.formatSrc?.(stmt);
   const actions: FeatureCodeAction<D>[] = [];
@@ -805,7 +804,7 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
     }
   }
   if (kindMatchesOnly(ORGANIZE_IMPORTS, only)) {
-    const redundant = (checker?.lint(text, lintPath) ?? [])
+    const redundant = (checker?.lint(text) ?? [])
       .filter((d) => d.code === "unused-import" || d.code === "duplicate-import")
       .map((d) => d.range);
     const edits = organizeImportEdits(text, redundant, formatImport);
