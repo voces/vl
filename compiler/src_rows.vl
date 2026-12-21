@@ -1,15 +1,14 @@
-// The `vl-src` rows of a module the emitter wrote, for the host's three readers: the source
-// map `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
-// fallback for a module with no map. The host stages the module with `srcInLoad` and calls
+// The `vl-src` rows of a module the emitter wrote, for three readers: the source map
+// `vl build --source-map` writes, the source frames under a trap, and `vl addr2line`'s
+// fallback for a module with no map. A reader stages the module with `srcInLoad` and calls
 // `srcRowsLoad`; `srcRowsMove` carries the rows through a `-O` step that moved code;
-// `srcLocateOut` and `srcMapJsonDirs` answer through `srcOut*`. A row is `(from, to, line, col,
-// file)` over module byte offsets; rows nest, a statement's range inside its function's.
-
-import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
-import { hostArg } from "./host_arg"
+// `srcLocateOut`, `srcFunctionNameOut` and `srcMapText` answer through `srcOutText`. A row is
+// `(from, to, line, col, file)` over module byte offsets; rows nest, a statement's range inside
+// its function's.
+import { u8ListLoadStaged } from "./listutil"
 import { i32ToStr } from "./ast"
 import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
-import { spFileName, spIsFile, spRelative } from "./src_paths"
+import { spIsFile } from "./src_paths"
 import { WasmFuncs, wfAt, wfEmpty, wfName, wfRead } from "./wasm_funcs"
 
 let srFiles: string[] = []
@@ -21,7 +20,7 @@ let srFile: i32[] = []
 let srcIn: u8[] = []
 // Whether the last `srReadName` fit before its end.
 let srNameOk = false
-// The answer `srcLocateOut` and `srcMapJsonDirs` are writing.
+// The answer `srcLocateOut`, `srcFunctionNameOut` or `srcMapText` is writing.
 let srOut: u8[] = []
 // The staged module's functions, read by the first `srcFunctionNameOut` after a stage.
 let srFuncs: WasmFuncs = wfEmpty()
@@ -41,21 +40,9 @@ export function srcInLoad(count: i32): i32 {
   return 0
 }
 
-export function srcOutLen(): i32 { return srOut.length }
-
 // The last answer as a string, for a reader inside the seed.
 export function srcOutText(): string {
   return __str_from_bytes__(srOut, 0, srOut.length)
-}
-
-export function srcOutAt(i: i32): i32 {
-  if i < 0 || i >= srOut.length { return 0 }
-  return srOut[i]
-}
-
-// The host's bulk read-back of the answer, as `u8ListStoreStaged` writes it.
-export function srcOutStore(off: i32, count: i32): i32 {
-  return u8ListStoreStaged(srOut, off, count)
 }
 
 // Reads the staged module's `vl-src` section into the rows. Returns 1, or 0 with no rows
@@ -174,41 +161,11 @@ export function srcFunctionNameOut(off: i32): i32 {
   return 1
 }
 
-// Writes the rows as a source map v3 JSON (the wasm convention: one generated line, each
-// segment's column a module byte offset) for `vl build --source-map`. The staged `hostArg` is
-// three NUL-separated fields: the real paths of the map's directory and of the input's (either
-// empty when it cannot be resolved), then the input. Returns 1.
-export function srcMapJsonDirs(): i32 {
-  const f = srArgFields(hostArg())
-  let root = ""
-  if f[0] != "" && f[1] != "" { root = spRelative(f[0], f[1]) }
-  let entry = spFileName(f[2])
-  if entry == "" { entry = f[2] }
-  srMapWrite(root, entry)
-  return 1
-}
-
 // The rows as a source map: a file spelled `""` is `entry`, and a file is named under `root`
 // when `root` is not empty.
 export function srcMapText(root: string, entry: string): string {
   srMapWrite(root, entry)
   return __str_from_bytes__(srOut, 0, srOut.length)
-}
-
-// `arg`'s first three NUL-separated fields, a missing one empty.
-function srArgFields(arg: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let i = 0
-  while i <= arg.length && out.length < 3 {
-    if i == arg.length || arg[i] == 0 {
-      out.push(arg.slice(start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  while out.length < 3 { out.push("") }
-  return out
 }
 
 function srMapWrite(root: string, entry: string) {

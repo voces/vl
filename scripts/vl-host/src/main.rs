@@ -10499,7 +10499,9 @@ fn pump_session(
             CMD_SPAWN => {
                 let tool = cmd_path.read(&mut store)?;
                 let argv = cmd_data.read(&mut store)?;
-                read_module_key(&format!("{SPAWN_QUERY}{tool}"));
+                if compile_cache::recording() {
+                    read_module_key(&format!("{SPAWN_QUERY}{tool}"));
+                }
                 match spawn_exe(&tool) {
                     Some(exe) => {
                         let (code, out, err) = spawn_tool(&tool, &exe, argv.split_terminator('\n'))?;

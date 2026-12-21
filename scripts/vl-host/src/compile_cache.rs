@@ -243,6 +243,11 @@ pub fn shared_reads() -> Option<Reads> {
     Some(reads)
 }
 
+/// Whether a read made now lands in some action's transcript.
+pub fn recording() -> bool {
+    RECORDING.with(|r| r.borrow().is_some()) || SHARED_ON.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Record one reply to a guest's module request: the key it asked for and the SHA-256 of
 /// what it was told, or `None` for absent, in this thread's recording and the process's. A
 /// no-op unless one of them is recording.
