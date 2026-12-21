@@ -206,7 +206,7 @@ const MM_IMPORTING = [
 ].join("\n");
 const MM_RECV = { line: 6, character: 6 };
 
-test("field docs: an `import` does not silence the panel (D1863)", { skip: ignore }, async () => {
+test("field docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   const docOfArm = async (src: string, r: (k: string) => string | undefined) => {
     const ms = await loadWasmChecker(SEED, () => {})!.memberCompletionsAt(
       src,

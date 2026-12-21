@@ -20,9 +20,8 @@ the thing you re-run to find out whether a fix moved anything the corpus was bli
 ## The position matrix — `capability-matrix.vl`, one template, every position, both faces
 
 A capability is enforced in ONE place and served in MANY, so a fix is graded at every
-delivery position in the ANNOTATED and UN-ANNOTATED face. Hand-writing those ~40 programs is
-where the misses come from — D965 lost global assignment, D1193 was silent at seven of nine,
-D1197 is red at exactly one. Write the template instead, and run from the checkout root:
+delivery position in the ANNOTATED and UN-ANNOTATED face. Hand-written sets of ~40 programs
+miss positions; write the template instead, and run from the checkout root:
 
     vl run scripts/capability-matrix.vl -- scripts/capability-probes/matrix/orerr-generic-pin.matrix.vl
     vl run scripts/capability-matrix.vl -- <t> --before old.wasm --after new.wasm
@@ -84,14 +83,9 @@ first marker is a free header.
                   as OWED, a refusal the design owes, outside the graded count; `// owed: X`
                   does so in both faces
 
-**The `block_*` six were added for D1244**, whose shape — a closure capturing a ref local
-declared in a MODULE-SCOPE block — none of the original twenty could reach, so
-`closure_capture` graded that capability green while the row was live. They deliver inside a
-module-scope `if true`, a one-iteration `while`, and a bare `{ }`, each with a capture and a
-plain-read variant. Every template is now red at `block_bare` (D1253's floor: a bare block is
-`unsupported statement in body` at every scope) and at `block_*_capture` for any ref rep, so
-those cells are D1244/D1253 speaking, not the template's own capability — read them as the
-harness reporting two standing rows rather than as a finding about the value under test.
+**The `block_*` six** deliver inside a module-scope `if true`, a one-iteration `while`, and a
+bare `{ }`, each with a capture and a plain-read variant, so a closure capturing a ref local
+declared in a module-scope block is graded like every other position.
 
 Grading is `scripts/lib/probe-grade.vl`'s, the same vocabulary as the probe runner: RUNS /
 WRONG / check refuses / emit refuses / SILENT / COMPILER TRAP / TRAP (program) / TIMEOUT. A

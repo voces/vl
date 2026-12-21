@@ -1,9 +1,9 @@
 // The tree's tidy rules, read over the tracked files: every relative markdown link and `#anchor`
 // resolves, every `scripts/<path>` a doc or script comment names exists, no merge conflict marker
 // survives, and docs/architecture/ names declarations that exist and stays a linked three-level
-// tree with no defect ids. Each rule returns its problems as `<path>[:<line>]: <what>`.
-// tests/vl-scripts/{md_links,doc_script_paths,no_conflict_markers,architecture_pages}.test.vl each
-// hold the tree to one rule and grade it on controls.
+// tree with no defect ids, and no code comment cites a defect id. Each rule returns its problems as
+// `<path>[:<line>]: <what>`. tests/vl-scripts/{md_links,doc_script_paths,no_conflict_markers,
+// architecture_pages,no_defect_ids}.test.vl each hold the tree to one rule and grade it on controls.
 // Kind: lib
 // Siblings: scripts/lib/spec_scan.vl holds the markdown link, anchor and slug scanners used here.
 //
@@ -573,6 +573,92 @@ export function archProblems(t: Tree): string[] {
         p + ": cites defect id " + row + "; a page names mechanisms, never rows",
       )
     }
+  }
+  return out
+}
+
+// ── defect ids: no comment cites one ─────────────────────────────────────────────────────────────
+// An id goes stale the day its row closes; the comment states the constraint and the regression
+// test is the record. An id is `D` and 2-6 digits, or `D-` and three or more capitals, as a whole
+// word. A range of code units (`D800..DFFF`) is not one. Read in comments only: an own-line `//`,
+// `/*` or ` *` line, a trailing ` // ` after code, and a `#` line of a shell script. A test
+// directive (`// @known D<id>`) and a known case keep theirs. The host sources are left out: the
+// host-source hash pins every byte, so their comments change only with the host itself.
+
+const ID_CODE = [".vl", ".ts", ".js", ".mjs", ".rs"]
+
+export function idSkipped(path: string): boolean {
+  return startsWith(path, "tests/cases/known/")
+    || startsWith(path, "scripts/silent-sweep/")
+    || startsWith(path, "scripts/vl-host/src/")
+}
+
+function isUpper(c: i32): boolean { return c >= 'A' && c <= 'Z' }
+
+// The first defect id in `text`, or "".
+export function defectIdIn(text: string): string {
+  let i = 0
+  while i < text.length {
+    const s = i
+    i = i + 1
+    if text[s] != 'D'
+      || (s > 0 && (isWordByte(text[s - 1]) || text[s - 1] == '-')) {
+      continue
+    }
+    let j = s + 1
+    if j < text.length && text[j] == '-' {
+      j = j + 1
+      while j < text.length && isUpper(text[j]) { j = j + 1 }
+      if j - s - 2 >= 3 && (j >= text.length || !isWordByte(text[j])) {
+        return text.slice(s, j)
+      }
+      continue
+    }
+    while j < text.length && isAsciiDigit(text[j]) { j = j + 1 }
+    const n = j - s - 1
+    if n < 2 || n > 6 || (j < text.length && isWordByte(text[j])) { continue }
+    if startsWithAt(text, "..", j) { continue }
+    return text.slice(s, j)
+  }
+  return ""
+}
+
+// The comment part of `line` in a file of `path`'s kind, or "" when it has none.
+export function commentOf(path: string, line: string): string {
+  const t = trim(line)
+  if endsWith(path, ".sh") { return if startsWith(t, "#") { t } else { "" } }
+  if startsWith(t, "// @") { return "" }
+  if startsWith(t, "//")
+    || startsWith(t, "/*")
+    || startsWith(t, "* ")
+    || t == "*" {
+    return t
+  }
+  const k = indexOfFrom(line, " // ", 0)
+  return if k < 0 { "" } else { line.slice(k + 1, line.length) }
+}
+
+export function idHits(path: string, text: string): string[] {
+  const hits: string[] = []
+  let n = 0
+  for l in split(text, "\n") {
+    n = n + 1
+    const id = defectIdIn(commentOf(path, l))
+    if id != "" { hits.push(path + ":\{n}: cites defect id " + id) }
+  }
+  return hits
+}
+
+export function defectIdProblems(t: Tree): string[] {
+  const out: string[] = []
+  for f in t.files {
+    if idSkipped(f) { continue }
+    let code = endsWith(f, ".sh")
+    for ext in ID_CODE {
+      if endsWith(f, ext) { code = true }
+    }
+    if !code { continue }
+    for h in idHits(f, textOf(t, f)) { out.push(h) }
   }
   return out
 }

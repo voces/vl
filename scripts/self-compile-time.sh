@@ -24,8 +24,8 @@
 # It is a tripwire, not a measurement. A cost regression does not slow the SOURCE, it
 # slows the compiler BUILT from it — stage 3 runs the old compiler and stays fast, so an
 # L1-only check is vacuous for this class (CLAUDE.md, "A COST REGRESSION SHOWS UP ONE
-# BOOTSTRAP STEP LATE"; D1090 measured 32 s at L1 against 321 s at L2 for one ungated
-# collect pass). The shape family in tests/vl-scaling/scaling_shape.test.vl is the instrument that
+# BOOTSTRAP STEP LATE"; one ungated collect pass can read 32 s at L1 against 321 s at L2).
+# The shape family in tests/vl-scaling/scaling_shape.test.vl is the instrument that
 # says WHICH axis; this one only says the bootstrap got dearer.
 #
 # FUEL, NOT CPU SECONDS. `$VL_FUEL=1` makes the host meter the guest in wasmtime fuel, about

@@ -97,7 +97,7 @@ test("row classes: two arms of one shape share one row", { skip: !assertSeed() }
   });
 
 test("row classes: a declared record and an arm holding a map each get a row, in both orders", { skip: !assertSeed() }, () => {
-    // D15098's witness with the record declared after the holder, then before it.
+    // The record declared after the holder, then before it.
     const tail = "type A = { n: i32, g: Map<string, R> }\n" +
       "type P = { m: i32 }\ntype U = A | P\nconst g: Map<string, R> = Map()\n" +
       'g.set("x", { r: 7 })\nconst q: Q = { o: { n: 1, g: g } }\nprint(q.o.g.get("x")?.r ?? 0)\n';
@@ -127,13 +127,13 @@ test("row classes: a declared record and an arm holding a map each get a row, in
   });
 
 test("row classes: arms whose direct record fields name different records of one shape share a row", { skip: !assertSeed() }, () => {
-    // D15150's witness: `R` and `S` are one record-row class, so `A` and `B` are one layout.
+    // `R` and `S` are one record-row class, so `A` and `B` are one layout.
     const d = dump(
       "type R = { r: i32 }\ntype S = { r: i32 }\ntype A = { n: i32, g: R }\n" +
         "type B = { n: i32, g: S }\ntype U = A | B\nconst b: B = { n: 4, g: { r: 1 } }\nprint(b.g.r)\n",
     );
     if (d.rc !== 0) {
-      throw new Error(`want the union built (D15150), got rc ${d.rc}`);
+      throw new Error(`want the union built, got rc ${d.rc}`);
     }
     const a = arm(d, "A");
     const b = arm(d, "B");
@@ -163,7 +163,7 @@ const rowOf = (d: Dump, name: string): number => {
   return d.rowHeaps.findIndex((h) => h === heap);
 };
 
-// D15107's class-A witness: `ap` elaborates once for `C` and `D`, which mono keeps apart as two
+// Class A: `ap` elaborates once for `C` and `D`, which mono keeps apart as two
 // instances. The collect tables give the two records ONE row in both spellings, with and without
 // the second union, so the row does not carry what separates the instances.
 const CLASS_A =
@@ -171,7 +171,7 @@ const CLASS_A =
   "type V = D | S\nfunction ap<T>(x: T): T { return x }\nconst c: C = { r: 1 }\nconst d: D = { r: 2 }\n" +
   "print(ap(c).r)\nprint(ap(d).r)\n";
 
-test("row classes: D15107's class-A witness, C and D in different unions, share one row", { skip: !assertSeed() }, () => {
+test("row classes: class A, C and D in different unions, share one row", { skip: !assertSeed() }, () => {
     const d = dump(CLASS_A);
     if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
     const c = rowOf(d, "C");
@@ -181,7 +181,7 @@ test("row classes: D15107's class-A witness, C and D in different unions, share 
     }
   });
 
-test("row classes: D15107's no-union control, C and D share one row", { skip: !assertSeed() }, () => {
+test("row classes: class A no-union control, C and D share one row", { skip: !assertSeed() }, () => {
     const d = dump(CLASS_A.replace("type V = D | S\n", ""));
     if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
     const c = rowOf(d, "C");
@@ -208,7 +208,7 @@ test("row classes: a re-laid recursive record and its sibling share one class", 
     }
   });
 
-// D15107's class-A soundness controls: each keeps two record representations apart that differ in
+// Class-A soundness controls: each keeps two record representations apart that differ in
 // SHAPE (a nullable field against a plain one), so the row class must keep them apart too, unlike
 // the C/D pair above, which differs only by name.
 const CASES = new URL("../cases/soundness/", import.meta.url);
@@ -320,7 +320,7 @@ test("row classes: a field-order pair is one class", { skip: !assertSeed() }, ()
     }
   });
 
-test("row classes: an inline union's layout family is one class (D15152)", { skip: !assertSeed() }, () => {
+test("row classes: an inline union's layout family is one class", { skip: !assertSeed() }, () => {
     // `A = {kind: K, r}` and `B = {kind: string, r}` meet only in a function's `A | B`; the
     // re-lay stores the field at the string for both.
     const d = dump(

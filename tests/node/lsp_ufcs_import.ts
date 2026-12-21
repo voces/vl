@@ -414,12 +414,12 @@ test("seed: completion after `expect(1).` offers toEqual from std:test with the 
 test("seed: applying the completion's import edit makes the file check CLEAN", { skip: ignore }, async () => {
   const { checker, read } = checkerAndReader();
   // A `u8[]`'s home module is `std:array`, which has no `encodeBase64`, so the call still needs
-  // its import from `std:base64` — D1230's remaining domain.
+  // its import from `std:base64`.
   const src = 'import { join } from "std:str"\n\nconst b: u8[] = [104]\nprint(b.encodeBase64())\n';
   const before = await checker.check(src, "/proj/main.vl", read);
   assert(
     before.some((d) => typeof d.code === "string" && d.code.startsWith("ufcs-not-imported")),
-    `the D1230 diagnostic must be present; got ${JSON.stringify(before.map((d) => d.message))}`,
+    `the ufcs-not-imported diagnostic must be present; got ${JSON.stringify(before.map((d) => d.message))}`,
   );
   const edit = importInsertionEdit(
     src,
@@ -499,9 +499,9 @@ test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: igno
 // returns the diagnostic; its `code` is the bare category and its `data` carries
 // the modules; `ufcsImportFixes` writes the import. That is the server's
 // `onCodeAction` arm, which is why it no longer awaits anything.
-test("seed: the quick-fix appears on the D1230 diagnostic and applying it fixes the file", { skip: ignore }, async () => {
+test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applying it fixes the file", { skip: ignore }, async () => {
   // `area` is an ORPHAN self-function — `Box`'s home ("./shapes") does not export it, so
-  // type-bound resolution does not fire and the import is still needed (D1230's domain).
+  // type-bound resolution does not fire and the import is still needed.
   // An object receiver gives the diagnostic a member-exact range, which the range-based
   // quick-fix reads.
   const shapes = "export type Box = { v: i32 }\nexport function box(v: i32): Box { return { v: v } }\n";
@@ -513,7 +513,7 @@ test("seed: the quick-fix appears on the D1230 diagnostic and applying it fixes 
   const diags = await checker.check(src, "/proj/main.vl", read);
   const d1230 = diags.find((d) => d.code === "ufcs-not-imported");
   if (d1230 === undefined) {
-    throw new Error(`expected the D1230 diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
+    throw new Error(`expected the ufcs-not-imported diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
   }
   assert(
     JSON.stringify(d1230.data) ===
@@ -564,7 +564,7 @@ test("seed: two candidate modules yield two actions, both from the payload", { s
   const diags = await checker.check(src, "/proj/main.vl", read);
   const d1230 = diags.find((d) => d.code === "ufcs-not-imported");
   if (d1230 === undefined) {
-    throw new Error(`expected the D1230 diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
+    throw new Error(`expected the ufcs-not-imported diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
   }
   const specs = ufcsImportModules(d1230);
   assert(
@@ -659,7 +659,7 @@ test("seed: a re-exported self-function is reachable through the re-exporter, of
   );
 });
 
-// D3122 (plumb PL-074): a program that imports NOTHING still gets the missing-import
+// A program that imports NOTHING still gets the missing-import
 // diagnostic for a std receiver-style export, in the editor as on the CLI — the candidate
 // comes from the checker's std catalog, not from the module graph — and its quick-fix
 // writes an import that makes the file check clean.
@@ -669,7 +669,7 @@ test("seed: an un-imported std method on a list names its module with no import 
   const diags = await checker.check(src, "/proj/main.vl", read);
   const d = diags.find((x) => x.code === "ufcs-not-imported");
   if (d === undefined) {
-    throw new Error(`expected the D1230 diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
+    throw new Error(`expected the ufcs-not-imported diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
   }
   assert(
     d.message.startsWith("'encodeBase64' is not imported") &&

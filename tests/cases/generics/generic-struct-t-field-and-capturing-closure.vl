@@ -3,37 +3,29 @@
 // @log s
 // @log 5
 // @log x
-// Regression (silent-class-inventory D943).
+// A generic struct holding BOTH a `T` field and a closure capturing the `T` value, at two ref
+// instantiations. Each `mk` instance builds its closure environment at its own layout; a
+// shared `struct.new` of the first instantiation's env would store a string ref into an i32
+// field.
 //
-// A generic struct holding BOTH a `T` field and a closure capturing the `T` value. The
-// SECOND ref instantiation emitted invalid wasm — `type mismatch: expected i32, found (ref
-// $type)` — and the disassembly named it exactly: both `mk` instances built their closure
-// environment with `struct.new $10`, where `$10` is `(struct (field i32))`, minted from the
-// FIRST instantiation. The `T := string` instance then stored a string ref into an i32 field.
+// THREE THINGS ARE NEEDED.
 //
-// THREE THINGS WERE MISSING, and only the first is where the row pointed.
-//
-// 1. THE CLONE GATE READ THE WRITTEN SIGNATURE, NOT THE CAPTURES. `monoLamNodeIsTemplate`
+// 1. THE CLONE GATE READS THE CAPTURES, NOT ONLY THE WRITTEN SIGNATURE. `monoLamNodeIsTemplate`
 //    asks whether a parameter or the return still names a type parameter. `show: () =>
-//    string` names none — it only CAPTURES a `T`. One lifted slot means one env struct
-//    (`fnEnvIdx` is parallel to `fnStmts`), so the shared lambda could only ever have one
-//    layout. A capture is part of a lambda's effective signature.
+//    string` names none; it only CAPTURES a `T`. One lifted slot means one env struct
+//    (`fnEnvIdx` is parallel to `fnStmts`), so a capture is part of a lambda's effective
+//    signature.
 //
-// 2. THE WALKER NEVER REACHED THIS LAMBDA. `monoPinBodyLambdas` documented its own bound —
-//    "only a `LetDecl` INITIALIZER is rewritten" — and this lambda is a FIELD VALUE in an
-//    object literal returned from the generic. That is the shape a generic BUILDER has, so
-//    the bound excluded the main case. An `ObjLit` arm was the fix, recursing as well as
-//    rewriting.
+// 2. THE WALKER REACHES THIS LAMBDA. It is a FIELD VALUE in an object literal returned from
+//    the generic, the shape a generic BUILDER has, so `monoPinBodyLambdas` has an `ObjLit`
+//    arm, recursing as well as rewriting.
 //
-// 3. THE CLONE INHERITED THE TEMPLATE'S FRAME. `fnParent` cannot be set at clone time: the
+// 3. THE CLONE GETS THE INSTANCE'S FRAME. `fnParent` cannot be set at clone time: the
 //    instance's own `FuncDecl` does not exist yet, because its body is what the walk is
-//    producing. So the clone pointed at the template, `captureValKind` resolved `value` to
-//    `value: T` there, and both instances minted the same env layout — the clone existed and
-//    changed nothing. The minted slots are now recorded and re-pointed at the instance the
-//    moment it is lifted.
+//    producing. So the minted slots are recorded and re-pointed at the instance the moment it
+//    is lifted, or `captureValKind` resolves `value` to the template's `value: T`.
 //
-// Any one of the three alone leaves the witness failing; the second and third each produce a
-// build that looks like progress and prints the same error.
+// Any one of the three missing leaves this file failing with the same error.
 type Box<T> = { actual: T, show: () => string }
 
 function mk<T>(value: T): Box<T> {

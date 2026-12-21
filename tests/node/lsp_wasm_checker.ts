@@ -141,7 +141,7 @@ test("wasm-checker: a multi-line node's range ends on its last line", { skip: ig
   }
 });
 
-// D1590 (glean VL-039) — THE SUGGESTION REACHES THE EDITOR, because it rides the message
+// The suggestion reaches the editor, because it rides the message
 // rather than a second channel. Same `unknown type` diagnostic the CLI prints, arriving
 // through the checker the LSP drives, so the assertion is on the exact text; the negative
 // control beside it is what keeps a wrong guess from being invisible here.
@@ -174,7 +174,7 @@ test("wasm-checker: `unknown type` carries the `did you mean` suffix", { skip: i
   }
 });
 
-// D2860 (plumb PL-052) — a mismatch whose value reads an un-annotated numeric literal names that
+// A mismatch whose value reads an un-annotated numeric literal names that
 // declaration and the annotation, on the same message the CLI prints. The control annotates the
 // declaration wrongly, so the mismatch stands and the note must not.
 test("wasm-checker: a defaulted numeric literal names its declaration", { skip: ignore }, async () => {
@@ -274,7 +274,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
   }
 });
 
-// D2966 (plumb PL-054) — a store the defaulted literal refuses names the declaration too. The
+// A store the defaulted literal refuses names the declaration too. The
 // misses pin the note's ABSENCE, which a fixture's substring directive cannot.
 test("wasm-checker: a store into a defaulted literal names its declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
@@ -344,7 +344,7 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
   }
 });
 
-// D2977 (plumb PL-056) — the refused value reads the literal binding as a first argument, an
+// The refused value reads the literal binding as a first argument, an
 // operand, or inside a record or list literal. The misses pin the note's ABSENCE when another read
 // wants the literal's own type: the suggestion would refuse that read.
 test("wasm-checker: a defaulted literal read inside a value names its declaration", { skip: ignore }, async () => {
@@ -405,7 +405,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
   }
 });
 
-// D3070 (plumb PL-070) — a function value whose un-annotated return defaulted from the numeric
+// A function value whose un-annotated return defaulted from the numeric
 // literals it returns names the function and the return annotation. The misses pin the note's
 // ABSENCE when no single annotation fixes every use.
 test("wasm-checker: a function value's defaulted literal return names the function", { skip: ignore }, async () => {
@@ -1407,7 +1407,7 @@ test("wasm-checker: a lint range covers what the message names", { skip: ignore 
   }
 });
 
-test("wasm-checker: shadowed-local warns on the inner binding's name (D3579)", { skip: ignore }, () => {
+test("wasm-checker: shadowed-local warns on the inner binding's name", { skip: ignore }, () => {
   const checker = loadWasmChecker(SEED, log)!;
   // sunpa SP-021: the loop's scalar `sheet` hides the function's array `sheet`.
   const src = "function f() {\n" +
@@ -1452,7 +1452,7 @@ test("wasm-checker: shadowed-local warns on the inner binding's name (D3579)", {
   }
 });
 
-test("wasm-checker: shadowed-function warns on a local hiding a function it calls above (D3599)", { skip: ignore }, () => {
+test("wasm-checker: shadowed-function warns on a local hiding a function it calls above", { skip: ignore }, () => {
   const checker = loadWasmChecker(SEED, log)!;
   // sunpa SP-029: `over` is called, then a `const over` hides the module's function.
   const src = "function over(x: i32) { return x + 1 }\n" +
@@ -1532,7 +1532,7 @@ test("wasm-checker: a lint range covers the whole read (not widened to one ident
   }
 });
 
-test("wasm-checker: byte-as-code-point shows in the editor, over the read (D3641)", { skip: ignore }, () => {
+test("wasm-checker: byte-as-code-point shows in the editor, over the read", { skip: ignore }, () => {
   const checker = loadWasmChecker(SEED, log)!;
   // sunpa SP-029: a glyph looked up per BYTE of a copied `string` parameter. The editor
   // lints before it checks, so this is the untyped face: the receiver is visibly a string.
@@ -1571,7 +1571,7 @@ test("wasm-checker: byte-as-code-point shows in the editor, over the read (D3641
   }
 });
 
-test("wasm-checker: a discarded line led by `-x` shows in the editor, over the statement, and `- x` continues (D3673, D3698)", { skip: ignore }, () => {
+test("wasm-checker: a discarded line led by `-x` shows in the editor, over the statement, and `- x` continues", { skip: ignore }, () => {
   const checker = loadWasmChecker(SEED, log)!;
   // sunpa SP-040: `-b` with no space after the minus is its own statement, while `- b`
   // continues `v`. The editor lints before it checks, so this is the untyped face: parameters
@@ -2153,7 +2153,7 @@ test("wasm-checker: the gate answers each file from its own staging, in either o
 
 // An export list with no `from` arms the loop (it is an `export {` line) and must
 // be refused for what it is, underlining the listed name, never as a re-export from "".
-test("wasm-checker: `export { x }` of an import names the re-export to write (D3559)", { skip: ignore }, async () => {
+test("wasm-checker: `export { x }` of an import names the re-export to write", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const lib = "export function sq(n: i32): i32 { return n * n }\n";
   const siblings = (p: string) => p === "/proj/lib.vl" ? lib : undefined;

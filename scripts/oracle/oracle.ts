@@ -69,7 +69,7 @@ export function interpret(src: string, fuel = 2_000_000, dir: string | null = nu
 
 // The text's writes, when one is news about a site the run tested or fed a literal: a written kind
 // no executed write into that site had, or any write into a site an `is` tested, which a later run
-// that skips the write's call would otherwise forget (D16047: a write fixes the element program-wide).
+// that skips the write's call would otherwise forget (a write fixes the element program-wide).
 function newPins(it: Interp): Map<object, Val[]> | null {
   const pins = it.textPins();
   for (const [site, xs] of pins) {

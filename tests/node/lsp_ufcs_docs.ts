@@ -201,7 +201,7 @@ const MM_IMPORTING = [
 // The receiver `p` in `p.x`, one line past the `twice` declaration in both.
 const MM_RECV = { line: 4, character: 6 };
 
-test("ufcs docs: an `import` does not silence the panel (D1863)", { skip: ignore }, async () => {
+test("ufcs docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   // A FRESH checker per arm: one asked both would let the single-module arm's rows answer
   // the multi-module arm's query — the very staleness this defect is made of.
   const docOf = async (src: string, r: (k: string) => string | undefined) => {
