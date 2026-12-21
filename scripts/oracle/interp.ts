@@ -1324,50 +1324,59 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
-// E3.1: `==` on lists and records compares contents.
-function equal(a: Val, b: Val): boolean {
+// E3.1: `==` on lists and records compares contents, records of one shape. A pattern (`wide`, S7.6) meets two numbers
+// of different types at the wider one.
+function equal(a: Val, b: Val, wide = false): boolean {
   if (a === null || b === null) return a === b;
   if (typeof a === "string" || typeof b === "string") return a === b;
   if (typeof a === "boolean" || typeof b === "boolean") return a === b;
   const na = a instanceof Lit || numKind(a), nb = b instanceof Lit || numKind(b);
   if (na && nb) {
-    if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a));
+    if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a), wide);
     // A float constant beside an integer meets it at the float (T2.5): it adopts no integer type.
     const floatLit = (l: Val, o: Val) => l instanceof Lit && l.i === null && (numKind(o) === "i32" || numKind(o) === "i64");
+    // Two numbers of different types are never equal (E3.1): the checker refuses a pair it sees.
+    if (!wide && !(a instanceof Lit) && !(b instanceof Lit) && numKind(a) !== numKind(b)) return false;
     const k = floatLit(a, b) || floatLit(b, a) ? "f64" : a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
     const p = toKind(a, k), q = toKind(b, k);
     return p instanceof Flt ? p.v === (q as Flt).v : p === q;
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide));
   if (a instanceof Rec && b instanceof Rec) {
+    // Records of two concrete shapes are unequal (T4.3): a record is built at one shape.
+    const sa = shapeOf(a), sb = shapeOf(b);
+    if (sa !== null && sb !== null && sa !== sb) return false;
     if (a.f.size !== b.f.size) return false;
-    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!)) return false; }
+    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide)) return false; }
     return true;
   }
   if (na || nb || Array.isArray(a) || Array.isArray(b) || a instanceof Rec || b instanceof Rec) return false;
-  // T8.4 refuses `==` on functions, but that is not built: today it compares references.
-  if (a instanceof Fn && b instanceof Fn) return sameRef(a, b);
+  // A function pair `==` refuses (T8.4), reached through a record's hidden field, is unequal (T4.3).
+  if (a instanceof Fn && b instanceof Fn) return false;
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
 
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
-// Keys equal by the key relation (T7.3) share one string: an integral float keys as the integer
-// it equals, so a union key's `{a: 1}` and `{a: 1.0}` are one entry, and `-0.0` is `0`'s.
+// Keys equal by the key relation (T7.3) share one string: `==`, so a number keys by its type
+// and value (`-0.0` is `0.0`'s, every NaN one key) and a record by its fields.
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
-  if (v instanceof Flt && Number.isInteger(v.v)) return "n" + v.v;
   if (typeof v === "string") return "s" + v;
-  if (typeof v === "number") return "n" + v;
-  if (typeof v === "bigint") return "n" + v;
+  if (typeof v === "number") return "i" + v;
+  if (typeof v === "bigint") return "l" + v;
   if (typeof v === "boolean") return "b" + v;
   if (v === null) return "null";
-  if (v instanceof Flt) return "f" + v.v;
+  if (v instanceof Flt) return (v.w === 64 ? "f" : "g") + (v.v === 0 ? 0 : v.v);
   if (Array.isArray(v)) return "[" + v.map(keyOf).join(",") + "]";
   if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
   throw new TypeFault("map key " + show(v));
 }
+
+// The canonical record type `o` was built at, or null where none or only a union was recorded; set
+// per interpreter.
+let shapeOf: (o: object) => string | null = () => null;
 
 const utf8 = new TextEncoder();
 const utf8d = new TextDecoder("utf-8", { fatal: true });
@@ -1396,7 +1405,10 @@ export class Interp {
   fuel: number;
   prior: Map<object, Val[]> | null;
   pins: Map<object, Val[]> | null;
-  constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) { this.fuel = fuel; this.prior = prior; this.pins = pins; }
+  constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) {
+    this.fuel = fuel; this.prior = prior; this.pins = pins;
+    shapeOf = (o) => { const b = builtAt.get(o); if (!b) return null; try { return b.t.k === "rec" || b.t.k === "name" ? this.canonTy(b.t, b.env) : null; } catch { return null; } };
+  }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
   // this run entered: a write in an arm not taken or a closure never called pins its list as an
@@ -1939,6 +1951,25 @@ export class Interp {
       }
     }
     return r;
+  }
+
+  // Integer literal `v` compared with `peer`, of a number union: read at the member a delivery
+  // lands it in, so `==` compares numbers of one type (E3.1, T3.1): with an integer member the one
+  // `is` would test (T3.3), else `f64` over `f32` (T3.4).
+  litAtUnion(v: Val, peer: Expr, env: Env): Val {
+    if (!(v instanceof Lit) || v.i === null) return v;
+    let arms: Ty[] = [];
+    try {
+      const st = this.staticTy(peer, env);
+      const rs = st ? this.resolve(st, env) : null;
+      arms = rs && rs.k === "union" ? this.unionArms(rs, env) : [];
+    } catch { return v; }
+    const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
+    if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
+    if (has("i64") && litHolds(v, "i64")) return toKind(v, "i64");
+    if (has("i32") || has("i64") || arms.some((a) => a.k === "lit" && typeof a.v === "bigint")) return v;
+    if (has("f64")) return toKind(v, "f64");
+    return has("f32") ? toKind(v, "f32") : v;
   }
 
   // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
@@ -3520,7 +3551,7 @@ export class Interp {
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
-          return num(o.m.get(keyOf(k))?.[1] ?? null);
+          return num(o.m.get(this.keyIn(o, k))?.[1] ?? null);
         }
         const i = this.asI32(this.eval(e.i, env, null), "index");
         if (Array.isArray(o)) {
@@ -4114,8 +4145,8 @@ export class Interp {
       // A15 (D15975): referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
-      case "==": return equal(l, r);
-      case "!=": return !equal(l, r);
+      case "==": return equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "!=": return !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
       case "+":
         if (typeof l === "string" && typeof r === "string") return l + r;
@@ -4510,7 +4541,7 @@ export class Interp {
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env, t.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
-        const key = keyOf(k);
+        const key = this.keyIn(o, k);
         const old = o.m.get(key);
         const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
         const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
@@ -4531,6 +4562,8 @@ export class Interp {
   // A value written into a container built at a declared type meets that type's element (or the
   // field's type), so an empty container written there is built at it (ruling 4.4).
   // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
+  // The key relation's string for key `k` of map or set `o`, read at `o`'s key type (T7.3).
+  keyIn(o: Val, k: Val, map = true): string { return keyOf(litDefault1(this.atElem(o, k, undefined, map))); }
   atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;
@@ -4808,16 +4841,16 @@ export class Interp {
     if (o instanceof VMap) {
       switch (name) {
         case "set": {
-          const key = keyOf(a[0]);
+          const key = this.keyIn(o, a[0]);
           const old = o.m.get(key);
           const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
         }
-        case "get": return o.m.get(keyOf(a[0]))?.[1] ?? null;
-        case "has": return o.m.has(keyOf(a[0]));
-        case "delete": return o.m.delete(keyOf(a[0]));
+        case "get": return o.m.get(this.keyIn(o, a[0]))?.[1] ?? null;
+        case "has": return o.m.has(this.keyIn(o, a[0]));
+        case "delete": return o.m.delete(this.keyIn(o, a[0]));
         case "keys": return [...o.m.values()].map((e) => e[0]);
         case "values": return [...o.m.values()].map((e) => e[1]);
         case "clear": o.m.clear(); return VOID;
@@ -4831,8 +4864,8 @@ export class Interp {
           if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), v);
           return VOID;
         }
-        case "has": return o.m.has(keyOf(a[0]));
-        case "delete": return o.m.delete(keyOf(a[0]));
+        case "has": return o.m.has(this.keyIn(o, a[0], false));
+        case "delete": return o.m.delete(this.keyIn(o, a[0], false));
         // A set's values (and keys) in insertion order (builtin-methods-to-std.md).
         case "values": case "keys": return [...o.m.values()];
         case "clear": o.m.clear(); return VOID;
@@ -5262,8 +5295,8 @@ export class Interp {
     // A value pattern fits only when it equals the value, by the arm loop's own equality.
     const valueHit = (p: (typeof e.arms)[number]["pats"][number]) => {
       if (p === "_") return true;
-      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
-      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v);
+      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null), true);
+      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v, true);
     };
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
     const fitsAny = e.arms.some((a) => a.pats.some((p) => isValuePat(p) ? valueHit(p) : this.isTest(v, p as Ty, env)));
@@ -5280,8 +5313,8 @@ export class Interp {
     for (const arm of widthArm ? [widthArm] : e.arms) {
       const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
-        if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
-        if ("k" in p && p.k === "name" && constPat(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
+        if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null), true);
+        if ("k" in p && p.k === "name" && constPat(p.name)) return equal(v, env.lookup(p.name)!.v, true); // S7.6
         return this.isTest(v, p as Ty, env);
       });
       // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads

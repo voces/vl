@@ -93,7 +93,8 @@ implicit widenings of [types.md §T2.6](types.md#t2-6):
   information. Write the cast you mean.
 
 An operand that is a union of numeric types computes at each member's own type ([types.md
-§T3.6](types.md#t3-6)).
+§T3.6](types.md#t3-6)). `==` and `!=` do not widen: they compare numbers of one type
+([E3.1](#e3-1)).
 
 ```vl
 const a: i32 = 3
@@ -182,7 +183,7 @@ compare as sets of key-value pairs, whatever their insertion order, and sets as 
 members, membership by the key relation ([records.md §T7.3](records.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
 overlap, judged at their declared types: two types overlap when some value belongs to both, judged
 per member pair and recursively through list elements and record fields, as for a union's members
-below. A number pair overlaps where [E2.2](#e2-2) lets it meet, and two record types overlap only
+below. Two numbers of different types share no value, and two record types overlap only
 when they have the same field names and each field pair overlaps; that is a chosen refusal, since
 a narrower record type may hold a wider record ([records.md §T4.6](records.md#t4-6)), and it keeps a
 compare to the fields both types show. A compare that only narrowing
@@ -190,26 +191,32 @@ makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
 type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
 and answers its constant, and in a generic instance it
-is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way. Two numbers of different types compare only where [E2.2](#e2-2) lets them meet: `i32`
-with `i64`, `i32` with `f64`, and `f32` with `f64` compare by value at the wider type.
-`i32` with `f32` and `i64` with `f64` are refused, for `==` and `!=` as for `<` and the
-other orderings. Over a numeric union, `==` compares per member pair at that pair's types, and a
-pair that cannot meet refuses the operator, naming it ([§E3.3](#e3-3)). Over any union, `==`
-compares per member pair: two values are equal when they are one value that fits both the left's
-member and the right's member. A number pair meets as [E2.2](#e2-2) says, and a number pair that
-cannot meet refuses the operator. List and record members are judged by their element and field
-pairs, recursively. In any compare, a number pair the declared types show that cannot meet, at
-any depth, refuses the operator; a pair a narrower record type hides is judged as
-[records.md §T4.3](records.md#t4-3) says. Where a
+is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way.
+`==` and `!=` compare numbers of one type. Two operands of different number types, or two lists or
+records whose declared types pair them at an element or field, at any depth, are refused, naming
+the two types and the `as` cast that converts one side. A number literal takes the other
+operand's type ([types.md §T2](types.md#t2)), so `x == 0` compares at `x`'s type; beside a number
+union it takes the member a delivery lands it in ([types.md §T3.1](types.md#t3-1)), which is the
+member `is` selects when the union has an integer member ([types.md §T3.3](types.md#t3-3)). Over any union,
+`==` compares per member pair: two values are equal when they are one value that fits both the
+left's member and the right's member, so number members of two types are never equal. List and
+record members are judged by their element and field pairs, recursively. A pair a narrower record
+type hides is judged as [records.md §T4.3](records.md#t4-3) says. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
+const a: i64 = 3
+print(a == 3) // prints true
+```
+
+```vl
 const a: i32 = 3
 const b: i64 = 3
-print(a == b) // prints true
+print(a == b) // refused: `==` compares numbers of one type, and this compares i32 with i64
+print(a as i64 == b) // prints true
 ```
 
 ```vl
@@ -237,7 +244,7 @@ print(a == b) // prints true
 ```vl
 const a: i64 = 3
 const b: f64 = 3.0
-print(a == b) // refused: cannot compare i64 with f64
+print(a == b) // refused: `==` compares numbers of one type, and this compares i64 with f64
 ```
 
 Two record types with different field names are refused, though a narrower one may hold a wider
@@ -265,23 +272,27 @@ print(u(0) == u(2)) // prints false
 ```
 
 Both lists in the first compare are empty, an `i32` never equals a string, and a list never
-equals a string.
+equals a string. Number members of two types are never equal either:
 
 ```vl
-// diverges: D18645
 function w(k: i32): i32[] | f32[] {
   if k == 0 { return [1] }
   const f: f32 = 1.0
   return [f]
 }
-print(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
+print(w(0) == w(1)) // prints false
+print(w(0) == w(0)) // prints true
 ```
+
+Comparing numbers of two types inside a union as unequal fixes a meaning: it is one-way.
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
 > Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
-> insertion order does not matter. Wrapping a number in a union never changes whether or how it
-> compares: only a pair that meets without loss compares, by value at the wider type. A union is a
+> insertion order does not matter. Numbers compare at one type, as in Rust, Go and OCaml:
+> the cast says which type the compare means, `==` stays transitive, and it agrees with the key
+> relation, under which an `i32` 5 and an `i64` 5 are two keys ([records.md §T7.3](records.md#t7-3)).
+> Wrapping a number in a union does not change that. A union is a
 > set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
 > member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
 > and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
@@ -293,13 +304,11 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
 > a map.
 >
-> Status: a union compare whose list members' elements pair `i32` with `f32` or `i64` with `f64`
-> passes `vl check` (D18645); record member pairs compare by member, not by value (D18647); list
+> Status: record member pairs compare by member, not by value (D18647); list
 > members that share a box tag with a `null[]` member compare by member (D18707); list members
 > whose elements meet only at `null`, or pair an atom with a string, compare unequal (D18708). The
-> checker refuses compares of types that overlap only at some
-> members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
-> whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
+> checker refuses compares of types that overlap only at the empty list: `i32[]` with
+> `string[]`, and records whose fields do (D18650).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
@@ -311,7 +320,9 @@ print(-0.0 == 0.0) // prints true
 ```
 
 <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
-of them included. Two numbers compare where [E2.2](#e2-2) lets them meet. Over a numeric union, the
+of them included. Two numbers compare where [E2.2](#e2-2) lets them meet: an ordering has no key
+relation or transitivity of equality to keep, so a lossless widening answers the order the values
+have. Over a numeric union, the
 operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
 refuses the operator, naming the pair. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a

@@ -677,7 +677,7 @@ type X = 1.5 // refused: a float literal cannot be a type
 only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
 an integer member, the test holds for a value of an integer member equal to 2, the literal
 converted to it, and that member keeps its type. When `x`'s type has no integer member, it
-compares by value, the literal converted to the float member holding the value as `==` does, and
+compares by value, the literal converted to a float member that holds the value, and
 `x` keeps its type.
 The same holds for a set of integer literals of one type.
 
@@ -736,14 +736,27 @@ print(z is 0) // prints true
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and
 over a type with integer and float members a numeric literal selects the member of its own kind
-first ([T3.3](#t3-3)). `==` compares by value per member pair instead
-([expressions.md §E3.1](expressions.md#e3-1)) and narrows nothing over such a union, so the two
-can differ: a float holding `2.0` is `== 2` but not `is 2`.
+first ([T3.3](#t3-3)). Over a type with an integer member, `==` reads a number literal at that
+member too, and compares numbers of one type ([expressions.md §E3.1](expressions.md#e3-1)), so the
+two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over float members only, `is`
+compares by value while `==` reads the literal at the member a delivery lands it in, `f64` here
+([T3.1](#t3-1)), so an `f32` holding `2.0` in an `f32 | f64` is `is 2` but not `== 2`. `==`
+narrows nothing.
+
+```vl
+function g(): f32 | f64 {
+  const f: f32 = 2.0
+  return f
+}
+print(g() == 2) // prints false
+print(g() is 2) // prints true
+```
 
 ```vl
 const y: i32 | f64 = 2.0
-print(y == 2) // prints true
+print(y == 2) // prints false
 print(y is 2) // prints false
+print(y == 2.0) // prints true
 ```
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 

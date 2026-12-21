@@ -51,7 +51,6 @@ import {
   TY_I64,
   TY_NEVER,
   TY_V128,
-  eqWideKind,
   mkArrayTy,
 } from "./check_types"
 import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
@@ -61,14 +60,11 @@ import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
-  KEY_OP_HASH_WIDE,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
   eqArmKind,
   eqAtomStrPair,
-  eqCandsCompare,
-  eqNamesSame,
   eqPairPlan,
   eqParamHeap,
   eqRecCands,
@@ -85,6 +81,8 @@ import {
   eqRepRecClaimed,
   eqRepSlot,
   eqRepWrapIdx,
+  eqShapeIn,
+  eqShapeSame,
   eqSideIsAtom,
   eqUnionArms,
   eqUnionPairClaimed,
@@ -2882,8 +2880,8 @@ function eqParamRep(r: i32): i32 {
 }
 
 // `$eq` for rep pair row `row` (`helpEqRepFn`): 1 when list `a` holds the elements list `b` holds.
-// The same ref (or both null) is equal and one null is not; then the lengths, then each element
-// pair (`eqRepElemSame`).
+// Both null is equal and one null is not; then the lengths, then each element pair
+// (`eqRepElemSame`). No reference shortcut: a NaN element is not equal to itself ([E3.2]).
 export function irEqRepFnCode(out: u8[], row: i32): i32 {
   const saved = eqKeyMode
   eqKeyMode = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
@@ -2893,7 +2891,7 @@ export function irEqRepFnCode(out: u8[], row: i32): i32 {
 }
 
 // Whether the `$eq` being written is a key-mode row (`gEqRepKey`): its float leaves compare as
-// SameValueZero and its children are key-mode rows too (T7.3).
+// SameValueZero.
 let eqKeyMode = false
 
 // The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current mode.
@@ -2944,7 +2942,7 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   const xb = local(arr(bb, true), 5)
   const o = local(I32(), -1)
   open()
-  yieldIf(raw(BOOL(), "ref.eq", -1, [a, b], 0), 0, i32(1))
+  yieldIf(test("and", isNull(a), isNull(b)), 0, i32(1))
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   set(n, field(a, wa, 1, I32()))
   yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
@@ -2965,8 +2963,8 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
 function isNull(x: Opnd): Opnd { return raw(BOOL(), "ref.is_null", -1, [x], 0) }
 
 // `$eq` over reps `l` and `r`, one a union ([E3.1]): 1 when some member pair that meets holds the
-// two values and they are equal at the pair's wider kind. Each side's member is read once, by its
-// tag, its null reference or its boolean's 2; the pair's payloads only inside that pair's arm.
+// two values and they are equal. Each side's member is read once, by its tag, its null reference
+// or its boolean's 2; the pair's payloads only inside that pair's arm.
 function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
   begin(I32())
   const a = param(eqParamRep(l))
@@ -2983,7 +2981,6 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
   for x in eqUnionArms(l) {
     for y in eqUnionArms(r) {
       const kx = eqArmKind(x)
-      const ky = eqArmKind(y)
       if eqPairPlan(x, y) == 1 {
         const c = eqArmBoth(
           eqArmHolds(sa, a, ta, l, x),
@@ -2993,9 +2990,8 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
           yieldIf(c, 0, i32(1))
         } else {
           open()
-          const w = eqArmWide(kx, ky)
-          const va = eqArmPayload(sa, a, l, x, w)
-          const vb = eqArmPayload(sb, b, r, y, w)
+          const va = eqArmPayload(sa, a, l, x)
+          const vb = eqArmPayload(sb, b, r, y)
           yieldIf(eqArmSame(va, vb, x, y, sa, sb), 0, i32(1))
           when(c, close())
         }
@@ -3035,10 +3031,9 @@ function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
   return op(BOOL(), "and", a, b)
 }
 
-// The payload of member `x` held by side `s`'s value `v`, of rep `r`, a number widened to kind
-// `w`: a box's, cast to its value box, string, list wrapper or record heap (read as its arm,
+// The payload of member `x` held by side `s`'s value `v`, of rep `r`: a box's, cast to its value box, string, list wrapper or record heap (read as its arm,
 // `unionArmOf`, says), a niche's non-null reference, else the value.
-function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32, w: i32): Opnd {
+function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32): Opnd {
   const k = eqArmKind(x)
   if s == 1 {
     // The payload as the arm reads it: its own box, or `$uBoxP`'s field.
@@ -3059,29 +3054,22 @@ function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32, w: i32): Opnd {
       return raw(arr(lw, false), "ref.cast", lw, [p], 0)
     }
     const vb = vbHeapIdxOfKind(k)
-    const nk = eqArmNum(k)
-    const n = field(
+    return field(
       raw(arr(vb, false), "ref.cast", vb, [p], 0),
       vb,
       0,
-      numRep(nk),
+      numRep(eqArmNum(k)),
     )
-    return widenTo(n, nk, w)
   }
   if k == 7 || k == 8 || eqSideIsAtom(s) { return v }
   if s == 2 || s == 0 && k == 2 {
     return raw(str(), "ref.as_non_null", -1, [v], 0)
   }
-  return if k == 2 { v } else { widenTo(v, eqArmNum(k), w) }
+  return v
 }
 
 // The number kind member kind `k` is read at: a boolean as its i32.
 function eqArmNum(k: i32): i32 { return if k == 1 { 0 } else { k } }
-
-// The kind two meeting member kinds compare at; a string, list or record pair's is its own kind.
-function eqArmWide(ka: i32, kb: i32): i32 {
-  return if ka == 2 || ka == 7 || ka == 8 { ka } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
-}
 
 // Whether payloads `va` and `vb` of meeting members `x` and `y`, read at one kind from sides `sa`
 // and `sb`, are equal: two strings by `__str_eq__`, an atom id beside a string by the atom-string
@@ -3100,8 +3088,7 @@ function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32, sa: i32, sb: i32): Opnd {
     const fi = if k == 7 { eqChildFn(eqRepList(x), eqRepList(y)) } else { eqChildFn(eqRepRec(x), eqRepRec(y)) }
     return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
-  const w = eqArmWide(k, eqArmKind(y))
-  if eqKeyMode && (w == 4 || w == 5) { return eqz(eqNumDiffer(va, vb, w)) }
+  if eqKeyMode && (k == 4 || k == 5) { return eqz(eqNumDiffer(va, vb, k)) }
   return test("eq", va, vb)
 }
 
@@ -3111,14 +3098,6 @@ function numRep(k: i32): i32 {
   if k == 4 { return F64() }
   if k == 5 { return F32() }
   return I32()
-}
-
-// Number `x` of kind `from` at the wider kind `to`: i32 to i64 or f64, f32 to f64.
-function widenTo(x: Opnd, from: i32, to: i32): Opnd {
-  if from == to { return x }
-  if from == 0 && to == 3 { return instr(I64(), 0xac, [x]) }
-  if from == 0 && to == 4 { return instr(F64(), 0xb7, [x]) }
-  return instr(F64(), 0xbb, [x])
 }
 
 // Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
@@ -3247,8 +3226,8 @@ function eqAtomStrFnCode(out: u8[], atomFirst: boolean): i32 {
 }
 
 // Whether the values `ra` and `rb` name, of reps `ea` and `eb`, are equal, leaving block 0 with 0
-// when not, by the pair's `eqPairPlan`: a pair that shares no value unread, two numbers at the
-// wider kind, two strings by `__str_eq__` (null only to null, through `sa` and `sb`), `null`
+// when not, by the pair's `eqPairPlan`: a pair that shares no value unread, two numbers of one
+// kind, two strings by `__str_eq__` (null only to null, through `sa` and `sb`), `null`
 // by the other side's null test, else the pair's own `$eq`, read at each side's storage.
 function eqPairSame(
   ea: i32,
@@ -3264,13 +3243,10 @@ function eqPairSame(
   }
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
-  if na >= 0 && nb >= 0 && eqWideKind(na, nb) >= 0 {
+  if na >= 0 && nb >= 0 && na == nb {
     // Two `null`s are equal whatever each stored as its sentinel.
     if na == 6 { return 0 }
-    const w = eqWideKind(na, nb)
-    const va = widenTo(eqReadAt(ra, ea), na, w)
-    const vb = widenTo(eqReadAt(rb, eb), nb, w)
-    yieldIf(eqNumDiffer(va, vb, w), 0, i32(0))
+    yieldIf(eqNumDiffer(eqReadAt(ra, ea), eqReadAt(rb, eb), na), 0, i32(0))
     return 0
   }
   if eqRepIsStr(ea) && eqRepIsStr(eb) {
@@ -3297,16 +3273,17 @@ function eqPairSame(
     }
     return 0
   }
-  const child = if eqRepList(ea) >= 0 && eqRepList(eb) >= 0 { eqChildFn(eqRepList(ea), eqRepList(eb)) } else if eqRepRec(ea) >= 0 && eqRepRec(eb) >= 0 { eqChildFn(eqRepRec(ea), eqRepRec(eb)) } else { eqChildFn(ea, eb) }
+  const child = if eqRepList(ea) >= 0 && eqRepList(eb) >= 0 { eqChildFn(eqRepList(ea), eqRepList(eb)) } else { eqChildFn(ea, eb) }
   const va = eqReadAt(ra, ea)
   const vb = eqReadAt(rb, eb)
   yieldIf(eqz(raw(I32(), "call", -1, [va, vb], child)), 0, i32(0))
   return 0
 }
 
-// `$eq` over record reps `l` and `r` (`eqRepRecClaimed`, [E3.1]): 1 when the two hold one record
-// value: both null, else one concrete record (D18209: a record read at a heap
-// with sub heaps is compared at its own row) whose fields are each equal, read by name.
+// `$eq` over record reps `l` and `r` (`eqRepRecClaimed`, [T4.3]): 1 when the two hold one record
+// value: both null, else one concrete shape (`eqShapeSame`) whose fields are each equal. A side
+// read at a heap with sub heaps may be any of its concrete records (`eqRecCands`, D18209): its
+// shape is found by heap, and a shape other than the two declared ones compares by its own `$eq`.
 function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   const ra = eqRepRec(l)
   const rb = eqRepRec(r)
@@ -3325,58 +3302,45 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   // to itself (E3.2).
   yieldIf(test("and", isNull(a), isNull(b)), 0, i32(1))
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
-  // The concrete record each side is (`eqRecCands`): a pair of one field-name set compares by its
-  // own `$eq`, any other pair is unequal; two of the declared heaps fall to the fields below.
   const ka = eqRecCands(ra)
   const kb = eqRecCands(rb)
+  const declared = eqShapeSame(ka[0], kb[0])
   if ka.length > 1 || kb.length > 1 {
+    // Each side's shape, numbered by its index in `ka`, or `ka.length` for one `ka` lacks.
     const ca = local(I32(), 4)
     const cb = local(I32(), 5)
+    set(ca, eqShapeIdx(a, ka, ka))
+    set(cb, eqShapeIdx(b, kb, ka))
+    yieldIf(test("ne", ca, cb), 0, i32(0))
+    yieldIf(test("eq", ca, i32(ka.length)), 0, i32(0))
     const sv = local(I32(), 6)
-    set(ca, eqConcreteIdx(a, ka))
-    set(cb, eqConcreteIdx(b, kb))
     let i = 0
     while i < ka.length {
-      let j = 0
-      while j < kb.length {
-        if i > 0 || j > 0 {
-          const c = op(
-            BOOL(),
-            "and",
-            test("eq", ca, i32(i)),
-            test("eq", cb, i32(j)),
+      if i > 0 || !declared {
+        const at = test("eq", ca, i32(i))
+        const h = ka[i].ecHeap
+        open()
+        // A shape whose own pair `$eq` refuses (a function or map field) is never equal (T4.3).
+        if eqPairPlan(ka[i].ecRep, ka[i].ecRep) != 1 {
+          yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+        } else {
+          const casts = [
+            raw(arr(h, false), "ref.cast", h, [a], 0),
+            raw(arr(h, false), "ref.cast", h, [b], 0),
+          ]
+          set(
+            sv,
+            raw(I32(), "call", -1, casts, eqChildFn(ka[i].ecRep, ka[i].ecRep)),
           )
-          open()
-          if eqCandsCompare(ka[i], kb[j]) == 1 {
-            const hi = ka[i].ecHeap
-            const hj = kb[j].ecHeap
-            set(
-              sv,
-              raw(
-                I32(),
-                "call",
-                -1,
-                [
-                  raw(arr(hi, false), "ref.cast", hi, [a], 0),
-                  raw(arr(hj, false), "ref.cast", hj, [b], 0),
-                ],
-                eqChildFn(ka[i].ecRep, kb[j].ecRep),
-              ),
-            )
-            yieldIf(eqz(sv), 0, i32(0))
-            yieldIf(test("ne", sv, i32(0)), 0, i32(1))
-          } else {
-            yieldIf(test("eq", ca, i32(i)), 0, i32(0))
-          }
-          when(c, close())
+          yieldIf(eqz(sv), 0, i32(0))
+          yieldIf(test("ne", sv, i32(0)), 0, i32(1))
         }
-        j = j + 1
+        when(at, close())
       }
       i = i + 1
     }
   }
-  // Two declared records of other field-name sets are unequal unless a sub heap pair matched.
-  if !eqNamesSame(repRecordFieldNames(ra), repRecordFieldNames(rb)) {
+  if !declared {
     yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
   } else {
     for nm in repRecordFieldNames(ra) {
@@ -3398,21 +3362,27 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   return finish("$eq", out)
 }
 
-// The index into `cands` (`eqRecCands`) of the deepest heap record `v` is, 0 for the declared
-// heap: a `select` chain over the sub heaps, the deepest test applied last.
-function eqConcreteIdx(v: OVar, cands: EqRecCand[]): Opnd {
-  let acc = i32(0)
+// The shape of record `v`, one of `cands` (`eqRecCands`), as its index in `shapes` (`eqShapeIn`),
+// or `shapes.length`: a `select` chain over the sub heaps, the deepest test applied last.
+function eqShapeIdx(v: OVar, cands: EqRecCand[], shapes: EqRecCand[]): Opnd {
+  let acc = i32(eqShapeIn(cands[0], shapes))
   let k = 1
   while k < cands.length {
     const t = raw(BOOL(), "ref.test", cands[k].ecHeap, [v], 0)
-    acc = raw(I32(), "select", -1, [i32(k), acc, t], 0)
+    acc = raw(
+      I32(),
+      "select",
+      -1,
+      [i32(eqShapeIn(cands[k], shapes)), acc, t],
+      0,
+    )
     k = k + 1
   }
   return acc
 }
 
 // A value key's hash, as `KEY_OP_HASH` writes it: keys the key relation (T7.3) calls equal hash
-// alike, so a number hashes its f64 value with -0 as 0, every NaN to one, and every null to one.
+// alike, so a number hashes at its own kind (`keyHashBare`), and every null to one.
 const KEY_NULL_HASH = 0x2545f491
 const KEY_NAN_HASH = 0x5bd1e995
 
@@ -3456,8 +3426,7 @@ function keyNumLocalsAt(e: i32, base: i32): i32 {
 }
 
 // The hash of bare number key `v` of kind `k`, inline: an integer's i64 value, a float's bits with
-// -0 as 0 and every NaN alike. It sets locals, so it is the right side of a statement. A union
-// member hashes at `KEY_OP_HASH_NUM` instead, whose f64 value agrees across kinds.
+// -0 as 0 and every NaN alike. It sets locals, so it is the right side of a statement.
 function keyHashBare(k: i32, v: Opnd, nl: KeyNumLocals): Opnd {
   if k < 4 {
     set(nl.kbits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
@@ -3502,9 +3471,7 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_HASH || op == KEY_OP_HASH_WIDE {
-    return keyHashFnCode(out, arg, op == KEY_OP_HASH_WIDE)
-  }
+  if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
   return irMapResizeIntFnCode(out, 3 + arg)
@@ -3564,19 +3531,17 @@ function keyFeq(a: Opnd, b: Opnd): Opnd {
   )
 }
 
-// The hash of a number of kind `k`: its f64 value's bits with -0 as 0, every NaN alike.
+// The hash of a number of kind `k`, as `keyHashBare` writes it inline.
 function keyHashNumFnCode(out: u8[], k: i32): i32 {
   begin(I32())
   const v = param(numRep(k))
-  const d = local(F64(), 1)
-  const bits = local(I64(), 2)
-  const f = if k == 0 { instr(F64(), 0xb7, [v]) } else if k == 3 { instr(F64(), 0xb9, [v]) } else if k == 5 { instr(F64(), 0xbb, [v]) } else { v }
-  set(d, op(F64(), "add", f, f64(0.0)))
-  const nan = test("ne", d, d)
-  open()
-  ret(i32(KEY_NAN_HASH))
-  when(nan, close())
-  ret(keyBitsTag(bits, d))
+  ret(
+    keyHashBare(
+      k,
+      v,
+      { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: ovOf(-1) },
+    ),
+  )
   return finish("__key_hash_num__", out)
 }
 
@@ -3589,17 +3554,16 @@ function keyMix(r: OVar, leaf: Opnd): Opnd {
   return op(I32(), "mul", op(I32(), "xor", r, leaf), i32(-1640531527))
 }
 
-// Whether a leaf of rep `e` in a record or list key hashes at its own integer kind: not `wide`,
-// where a union's other arms may equal it and every number hashes its f64 value.
-function keyLeafOwnInt(e: i32, wide: boolean): boolean {
+// Whether a leaf of rep `e` in a record or list key is an integer, hashed inline.
+function keyLeafOwnInt(e: i32): boolean {
   const k = eqRepNumKind(e)
-  return !wide && k >= 0 && k < 4
+  return k >= 0 && k < 4
 }
 
 // The hash of leaf `v` of rep `e` inside a record or list key; `bits` holds an own-kind integer.
-function keyLeafHash(e: i32, v: Opnd, wide: boolean, bits: OVar): Opnd {
+function keyLeafHash(e: i32, v: Opnd, bits: OVar): Opnd {
   const k = eqRepNumKind(e)
-  if keyLeafOwnInt(e, wide) {
+  if keyLeafOwnInt(e) {
     set(bits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
     return tagOfI64(bits)
   }
@@ -3612,13 +3576,12 @@ function keyLeafHash(e: i32, v: Opnd, wide: boolean, bits: OVar): Opnd {
       helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)),
     )
   }
-  const r = if wide && (eqRepList(e) >= 0 || eqRepRec(e) >= 0) { KEY_OP_HASH_WIDE } else { KEY_OP_HASH }
-  return raw(I32(), "call", -1, [v], helpKeyFn(r, e))
+  return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH, e))
 }
 
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
 // elements and fields (by field name), a union's its member's.
-function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
+function keyHashFnCode(out: u8[], e: i32): i32 {
   begin(I32())
   const v = param(eqReadRep(e))
   const k = eqRepNumKind(e)
@@ -3653,7 +3616,7 @@ function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
     const n = local(I32(), 2)
     const i = local(I32(), 3)
     const xs = local(arr(lb, true), 4)
-    const lbits = if keyLeafOwnInt(el, wide) { local(I64(), 5) } else { ovOf(-1) }
+    const lbits = if keyLeafOwnInt(el) { local(I64(), 5) } else { ovOf(-1) }
     set(n, field(v, lw, 1, I32()))
     set(xs, field(v, lw, 0, arr(lb, true)))
     set(h, n)
@@ -3662,7 +3625,7 @@ function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
     exitIf(test("ge", i, n), 0)
     set(h, keyRot(h))
     const x = eqReadAt({ erV: xs, erHeap: lb, erAt: i, erField: -1 }, el)
-    set(h, keyMix(h, keyLeafHash(el, x, wide, lbits)))
+    set(h, keyMix(h, keyLeafHash(el, x, lbits)))
     set(i, add(i, i32(1)))
     loopIn(0, close())
     ret(h)
@@ -3675,7 +3638,7 @@ function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
     set(h, i32(17))
     let own = false
     for nm in repRecordFieldNames(rc) {
-      if keyLeafOwnInt(eqRecField(rc, nm), wide) { own = true }
+      if keyLeafOwnInt(eqRecField(rc, nm)) { own = true }
     }
     const rbits = if own { local(I64(), 2) } else { ovOf(-1) }
     for nm in keyNamesSorted(repRecordFieldNames(rc)) {
@@ -3685,7 +3648,7 @@ function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
         { erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) },
         f,
       )
-      set(h, keyMix(h, keyLeafHash(f, x, wide, rbits)))
+      set(h, keyMix(h, keyLeafHash(f, x, rbits)))
     }
     ret(h)
     return finish("__key_hash__", out)
@@ -3705,12 +3668,12 @@ function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
     if kx == 6 {
       ret(i32(KEY_NULL_HASH))
     } else {
-      const p = eqArmPayload(s, v, e, x, eqArmNum(kx))
+      const p = eqArmPayload(s, v, e, x)
       if kx == 2 && !eqSideIsAtom(s) {
         ret(raw(I32(), "call", -1, [p], helpStrHashFn()))
       } else if kx == 7 || kx == 8 {
         const r = if kx == 7 { eqRepList(x) } else { eqRepRec(x) }
-        ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_WIDE, r)))
+        ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH, r)))
       } else {
         ret(
           raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(kx))),

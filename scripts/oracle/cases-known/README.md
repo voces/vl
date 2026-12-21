@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements, `spec:` the spec is silent, `D<id>`
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Eighteen families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Twenty-one families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -33,6 +33,8 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `generic-value-delivery` | a generic function read with no call and delivered to a function type, as a declared binding's initializer, a list literal's element read, or an argument at a parameter an earlier argument binds, is that type's instance (`const g: (t: i32) => string \| null = [nothing][0]`, `k(i, nothing)`); the oracle binds a generic's type parameters only from a call of it, so it refuses the parameter as unbound. Oracle gap, VL correct | T9.6 | `generics/generic-value-judged-after-call-bindings.vl` |
 | `instance-list-record-field` | a list a type parameter holds, built into a record field typed `readonly f64[]` in a generic body, holds the field's elements at each instance (`boxed<T>([2147483647]).items[0] + 1` is 2147483648); the oracle erases `T`, so the field keeps the argument's `i32` elements and the sum wraps, while it converts the hole spelling (`boxed(x)`). Oracle gap, VL correct | T9.1 | `lists/open-list-into-wider-list-dest.vl` |
 | `init-moves` | a top-level initializer a run point reads above its declaration moves above that run point where S3.6 allows it, so `function rn() { return n }; print(rn()); const n = 3 + four()` prints 7; the oracle runs declarations in source order and traps on the read. Oracle gap, VL correct | S3.6 | `globals/read-before-init-scalar-traps.vl` |
+| `readonly-view-element` | a `readonly` view of a list with a narrower element (`readonly f64[]` over `i32[]`) reads each element at the view's type, so `==` beside an `f64[]` compares at `f64`; the oracle keeps the source's elements, which strict `==` finds unequal. Oracle gap, VL correct | E3.1, D3028 | `arrays/readonly-scalar-view-reads-source.vl` |
+| `static-record-shape` | two records at declared types of two concrete shapes (`{f: i32}` beside `{f: i32 \| null}`) compare field by field and are equal where every field is; the oracle compares by concrete shape first, as T4.3 says. Wrong pin, VL to follow the oracle | T4.3 | `structs/eq-fields-stored-apart.vl` |
 
 ## Scope: what the oracle skips on purpose
 
