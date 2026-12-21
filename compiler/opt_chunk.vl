@@ -120,7 +120,7 @@ export function optChunk(): i32 {
   let changed = false
   d = 0
   while d < nOriginal {
-    if once[nImports + d] && rewriteBody(d, 0) { changed = true }
+    if once[nImports + d] && rewriteBody(d, 0, -1) { changed = true }
     d = d + 1
   }
   if !changed {
@@ -141,8 +141,10 @@ export function optChunk(): i32 {
   return 1
 }
 
-// Rewrites defined body `d`, moving each loop at loop depth `target`; true when one moved.
-function rewriteBody(d: i32, target: i32): boolean {
+// Rewrites defined body `d`, moving each loop at loop depth `target`; true when one moved. A
+// `limit` of 0 or more is where a chunk's copy with no counter starts: a loop past it that holds
+// no loop stays in place.
+function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   const body = mm.bodies[d]
   const ty = mm.types[mm.funcTypes[d]]
   const locals: i32[] = []
@@ -167,6 +169,7 @@ function rewriteBody(d: i32, target: i32): boolean {
   )
   let any = false
   for r in regions {
+    if limit >= 0 && r.at >= limit && !holdsLoop(body.src, r) { r.ok = false }
     if r.ok { any = true }
   }
   if !any { return false }
@@ -198,6 +201,12 @@ function rewriteBody(d: i32, target: i32): boolean {
   const ins: i32[] = []
   const outs: i32[] = []
   const b = body.src
+  // Per region before `limit`, its chunk (-1 for none). The copy past it holds the same loops in
+  // the same order, and a loop of it calls its twin's chunk when the two carry alike.
+  const first: i32[] = []
+  for r in regions {
+    if limit < 0 || r.at < limit { first.push(-1) }
+  }
   let ri = 0
   const c = wcNew(b, body.from, body.to)
   while c.pos < c.end && !c.failed {
@@ -206,7 +215,13 @@ function rewriteBody(d: i32, target: i32): boolean {
     pushPair(d, origin, at, out.length, ins, outs)
     if ri < regions.length && regions[ri].at == at && regions[ri].ok {
       const r = regions[ri]
-      const f = buildChunk(d, r, b, declared, locals, origin)
+      const twin = ri - first.length
+      let f = -1
+      if limit >= 0 && twin >= 0 && twin < first.length && first[twin] >= 0 {
+        if sameShape(regions[twin], r) { f = first[twin] }
+      }
+      if f < 0 { f = buildChunk(d, r, b, declared, locals, origin) }
+      if ri < first.length { first[ri] = f }
       writeDriver(r, f, locals, out)
       c.pos = r.end
       ri = ri + 1
@@ -220,6 +235,36 @@ function rewriteBody(d: i32, target: i32): boolean {
   pairOut[d] = outs
   rewritten[d] = true
   return true
+}
+
+// Whether regions `a` and `b` take, carry and leave alike, so one chunk serves both.
+function sameShape(a: Region, b: Region): boolean {
+  if !sameVals(a.params, b.params) || !sameVals(a.results, b.results) {
+    return false
+  }
+  if !sameVals(a.carried, b.carried) || !sameVals(a.carriedW, b.carriedW) {
+    return false
+  }
+  if !sameVals(a.exitJ, b.exitJ) || a.exitTypes.length != b.exitTypes.length {
+    return false
+  }
+  let e = 0
+  while e < a.exitTypes.length {
+    if !sameVals(a.exitTypes[e], b.exitTypes[e]) { return false }
+    e = e + 1
+  }
+  return a.ret == b.ret && sameVals(a.retTypes, b.retTypes)
+}
+
+// Whether loop region `r` holds another loop.
+function holdsLoop(b: u8[], r: Region): boolean {
+  const c = wcNew(b, r.at, r.end)
+  wcOp(c)
+  while c.pos < c.end && !c.failed {
+    if b[c.pos] == 0x03 { return true }
+    wcOp(c)
+  }
+  return false
 }
 
 // Records that the op at `at` of body `d`'s code is written at `o`, when it has an origin.
@@ -903,16 +948,18 @@ function buildChunk(
   rewritten.push(true)
   chunkFns.push(f)
   chunkParent.push(nImports + d)
-  // Its own loops one level in move first, once; then the loop is copied, so both copies call
-  // the same inner chunks and a nest of k loops makes k chunks.
+  // The loop is copied first. In the counted copy every loop one level in becomes a driver; the
+  // copy with no counter keeps its loop-free inner loops in place, so an engine that compiles each
+  // function once pays no call per inner loop, and calls the counted copy's chunk for the rest.
   const fi = mm.bodies.length - 1
-  rewriteBody(fi, 1)
-  twoCopies(fi, choiceAt, r, map, counter, head, slots)
+  const split = twoCopies(fi, choiceAt, r, map, counter, head, slots)
+  rewriteBody(fi, 1, split)
   return f
 }
 
 // Body `fi` with the block at `choiceAt` made an `if` on the copy parameter: the counted copy
 // of the loop it holds, with the counter after the loop's head, then the copy with none.
+// Answers the offset of the `else` between them.
 function twoCopies(
   fi: i32,
   choiceAt: i32,
@@ -921,7 +968,7 @@ function twoCopies(
   counter: i32,
   head: i32[],
   slots: i32[],
-) {
+): i32 {
   const body = mm.bodies[fi]
   const b = body.src
   const origin: {[i32]: i32} = Map()
@@ -958,6 +1005,7 @@ function twoCopies(
   copyOps(b, inner, afterHead, origin, out, ins, outs)
   writeCounter(r, map, counter, head, slots, out)
   copyOps(b, afterHead, loopEnd, origin, out, ins, outs)
+  const split = out.length
   out.push(0x05)
   copyOps(b, inner, loopEnd, origin, out, ins, outs)
   copyOps(b, loopEnd, body.to, origin, out, ins, outs)
@@ -970,6 +1018,7 @@ function twoCopies(
   }
   pairIn[fi] = ins
   pairOut[fi] = outs
+  return split
 }
 
 // Copies the ops `b[from, to)`, recording each one's input origin.

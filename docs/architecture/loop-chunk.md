@@ -10,8 +10,8 @@ traps; only which wasm function runs each trip changes.
 **Invariant.** Every loop of the input module that lies in run-once code, other than those
 "Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
 run a copy of the loop whose every trip passes one counter at the loop head, which returns at
-`CHUNK_TRIPS`; later calls run a copy with no counter, and every chunk carries a `--no-inline`
-mark.
+`CHUNK_TRIPS`; later calls run a copy with no counter, in which every inner loop that holds no
+loop runs in place, and every chunk carries a `--no-inline` mark.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -36,9 +36,10 @@ baseline tier for its whole life.
   closed under adding a function with at least one direct call site, not exported, not in a
   table, whose every direct call lies in the set outside any loop.
 - **Chunked loops:** every loop of the input module that lies in a run-once function, at any
-  depth, is one chunk. A chunk holds its loop, with a driver in place of each input loop it
-  immediately encloses; those drivers are written before the loop is copied, so both copies call
-  the same inner chunks and a nest of k loops makes k chunks. The step runs once and does not
+  depth, is one chunk. In a chunk's counted copy a driver stands in place of each input loop the
+  loop immediately encloses. Its copy with no counter keeps each such loop that holds no loop in
+  place, and a driver stands in place of each other one, calling the counted copy's chunk for the
+  same loop, so a nest of k loops makes k chunks. The step runs once and does not
   apply to its own output. A loop stays in place, with every loop it holds, when it lies inside a
   `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
   function holds a legacy `try`, when a slot type has no default (an exact reference), when it
@@ -67,7 +68,9 @@ baseline tier for its whole life.
   `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
   and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
   chunk, which takes effect at a call, so the later calls run the copy with no counter at
-  optimised speed. A counter on every trip would cost a tight loop about a third of its
+  optimised speed. That copy runs its innermost loops in place: by then the chunk's optimised code
+  covers them, and an engine that compiles each function once, as wasmtime does, pays no call
+  and no carried values per entry of an innermost loop. A counter on every trip would cost a tight loop about a third of its
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
@@ -86,9 +89,10 @@ baseline tier for its whole life.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
   the host's own wasmtime run. The host reports that as an engine fact, one option bit of
   `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
-  A built module's consumers are mostly JavaScript hosts, and wasmtime pays
-  the counter without having the class, so the one build whose engine is known to be wasmtime does
-  not chunk; no opt-out flag until a consumer of a built module on wasmtime asks for one.
+  A built module's consumers are mostly JavaScript hosts, and a built module on wasmtime runs its
+  innermost loops in place, so the one build whose engine is known to be wasmtime does not chunk
+  and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
+  below.
   `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.
 
 ## Entry points
@@ -126,6 +130,9 @@ chunk adds a function and carried values by design.
   `CMD_RUN_MODULE` engine argument), since the seed then reads its own choice.
 - A loop with an exact-reference slot, more values than V8 allows, or in a function with a
   legacy `try` stays in place with its nest, at baseline.
+- On wasmtime, a loop that reads a GC array allocated outside its chunk pays wasmtime's checks
+  on every element access, which the allocating function's own loop avoids; the step that
+  removes the gap is wasmtime keeping those checks out of the loop.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 
