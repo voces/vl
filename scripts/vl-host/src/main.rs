@@ -324,7 +324,7 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         action.as_ref(),
         &read_module_key,
         || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
+            let mut sink = PumpOut { capture: Some(Vec::new()), ..PumpOut::default() };
             Ok((from_compiler(pump_session(&args, &compiler, &color, None, &mut sink))?, sink))
         },
         |r| {
@@ -7614,9 +7614,13 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
 /// explicit env override first (`$VL_WASM_OPT` / `$VL_WASM_DIS`), else a PATH scan.
 /// `None` when none is found, so the optional passes degrade gracefully.
 fn binaryen_tool(tool: &str, env_override: &str) -> Option<String> {
-    if let Ok(p) = std::env::var(env_override) {
-        return Some(p);
-    }
+    // An override naming a path is used as given; a bare name is looked up on PATH like the
+    // default, so what runs is the file a cache identity hashes.
+    let name = match std::env::var(env_override) {
+        Ok(p) if p.contains(std::path::is_separator) => return Some(p),
+        Ok(p) => p,
+        Err(_) => tool.to_string(),
+    };
     // Windows: `;`-separated PATH, and the spawnable file carries an extension
     // (a native `.exe`, or npm's `.cmd` shim around the node script).
     let exts: &[&str] = if cfg!(windows) {
@@ -7627,13 +7631,13 @@ fn binaryen_tool(tool: &str, env_override: &str) -> Option<String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
         for ext in exts {
-            let cand = dir.join(format!("{tool}{ext}"));
+            let cand = dir.join(format!("{name}{ext}"));
             if cand.is_file() {
                 return Some(cand.to_string_lossy().into_owned());
             }
         }
     }
-    None
+    std::env::var(env_override).ok()
 }
 
 /// The low region binaryen's own `--low-memory-unused` assumes, fixed in binaryen 130.
@@ -9624,6 +9628,8 @@ enum Event {
 struct PumpOut {
     capture: Option<Vec<Event>>,
     side_effect: bool,
+    /// `CMD_SCRATCH`'s files: written and read freely, never replayed, removed with the sink.
+    scratch: Scratch,
     /// How many commands the guest issued other than printing and finishing.
     requests: usize,
 }
@@ -9637,13 +9643,13 @@ impl PumpOut {
         self.emit(Event::Err(line))
     }
 
-    /// `bytes` to file `path`, or to stdout for `-`; a replay repeats it when `keep`.
-    fn write(&mut self, path: String, bytes: Vec<u8>, keep: bool) -> Result<()> {
+    /// `bytes` to file `path`, or to stdout for `-`; a replay repeats it unless it is scratch.
+    fn write(&mut self, path: String, bytes: Vec<u8>) -> Result<()> {
         if path == "-" {
             return self.emit(Event::Out(bytes));
         }
         write_file(&path, &bytes)?;
-        if let (true, Some(events)) = (keep, self.capture.as_mut()) {
+        if let (false, Some(events)) = (self.scratch.0.contains(&path), self.capture.as_mut()) {
             events.push(Event::Write(path, bytes));
         }
         Ok(())
@@ -9688,6 +9694,14 @@ fn play(events: &[Event], writes: bool) -> Result<()> {
 /// `CMD_SCRATCH`'s paths, removed when the session ends however it ends.
 #[derive(Default)]
 struct Scratch(Vec<String>);
+
+/// A fresh, empty file of this process's own, so no other process can name it first.
+fn scratch_file(n: usize) -> Result<String> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_nanos();
+    let path = std::env::temp_dir().join(format!("vl-build-{}-{n}-{nanos:x}", std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    Ok(path.to_string_lossy().into_owned())
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -9751,9 +9765,9 @@ const BINARYEN_CORES_DEFAULT: usize = 4;
 /// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd;
 /// its transcript is every module read, root query, directory listing, resolved path and tool
 /// identity of the run and of its pool workers. The result is the session's events in order
-/// and the exit code. A run that read stdin, a check that wrote a file and a build that wrote
-/// an invalid module are never stored, so a hit never stands in for an effect it cannot
-/// repeat; a build's writes are part of its result.
+/// and the exit code; a build's writes other than scratch are part of it. A run with an effect
+/// a replay cannot repeat (it read stdin or a file outside its own scratch, a check wrote a
+/// file, a tool failed or printed) and a run that exits 70 are never stored.
 fn session_cached(
     kind: &str,
     args: &[String],
@@ -9955,7 +9969,6 @@ fn pump_session(
     // The open guest lookup, and whether the session had already done something a replay
     // cannot re-ask when it was opened: one done since then means its result is not stored.
     let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
-    let mut scratch = Scratch::default();
     // A build's entry file is its first read; the resident set its compile grows from.
     let mut entry_read = !build;
     let resident0 = resident_bytes();
@@ -10033,7 +10046,7 @@ fn pump_session(
                 let path = cmd_path.read(&mut store)?;
                 let data = cmd_data.read(&mut store)?;
                 sink.side_effect |= !build;
-                sink.write(path, data.into_bytes(), build)?;
+                sink.write(path, data.into_bytes())?;
             }
             CMD_READ_STDIN => {
                 // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
@@ -10134,10 +10147,11 @@ fn pump_session(
             CMD_READ_FILE_BYTES => {
                 // Raw bytes through the staging memory into `cliBytesIn`; a miss commits 0. Not a
                 // recorded read, so a run that issues it stores nothing, unless it reads back a
-                // scratch file of its own.
+                // scratch file of its own that is there.
                 let path = cmd_path.read(&mut store)?;
-                sink.side_effect |= !scratch.0.contains(&path);
-                match std::fs::read(&path) {
+                let read = std::fs::read(&path);
+                sink.side_effect |= !(read.is_ok() && sink.scratch.0.contains(&path));
+                match read {
                     Ok(bytes) => {
                         stage_bytes_in(&mut store, &inst, &bytes)?;
                         file_commit.call(&mut store, 1)?;
@@ -10473,6 +10487,8 @@ fn pump_session(
                 let exe = spawn_exe(&tool);
                 if let Some(exe) = &exe {
                     let (code, out, err) = spawn_tool(&tool, exe, argv.split_terminator('\n'))?;
+                    // A failing or talking tool is not replayed: a warm run must say what it said.
+                    sink.side_effect |= code != 0 || !out.is_empty() || !err.is_empty();
                     if !out.is_empty() {
                         sink.emit(Event::Out(out))?;
                     }
@@ -10486,16 +10502,13 @@ fn pump_session(
             CMD_WRITE_BYTES => {
                 let path = cmd_path.read(&mut store)?;
                 let bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
-                let keep = !scratch.0.contains(&path);
-                sink.write(path, bytes, keep)?;
+                sink.write(path, bytes)?;
             }
             CMD_SCRATCH => {
-                let n = scratch.0.len();
-                let path = std::env::temp_dir().join(format!("vl-build-{}-{n}", std::process::id()));
-                let path = path.to_string_lossy().into_owned();
+                let path = scratch_file(sink.scratch.0.len())?;
                 result_in.send(&mut store, &path)?;
                 file_commit.call(&mut store, 1)?;
-                scratch.0.push(path);
+                sink.scratch.0.push(path);
             }
             CMD_COMPILED => {
                 // The compile's instruments, as a one-shot compile prints them.

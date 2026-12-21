@@ -2,9 +2,9 @@
 // (§4.1, §4.2). On by default outside CI: `VL_NO_CACHE=compile` (or `1`) turns it off, `$CI` set
 // turns it off unless `VL_COMPILE_CACHE=1`.
 //
-// An ACTION is one compile in a fresh compiler instance (`vl build`, `vl run` of a source
-// file, one pooled `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows before
-// the guest runs: the action kind, the resolved seed's SHA-256, this host's build id, every
+// An ACTION is one compile in a fresh compiler instance (`vl run` of a source file, one pooled
+// `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows
+// before the guest runs: the action kind, the resolved seed's SHA-256, this host's build id, every
 // keyed environment variable, and the values the host stages (argv with the resolved colour,
 // the VL root, the cwd, the entry and its bytes). The manifest holds the last few
 // TRANSCRIPTS recorded under that key: every module the guest asked for, with the SHA-256 of
@@ -14,16 +14,14 @@
 //
 // A compile stores the guest's emitted bytes, or the text of a refusal the compiler reported,
 // which a hit prints again with the same exit code. A trap, an invalid module, and any run
-// under a bypass variable store nothing. Stage S2 adds one more action kind, `opt`: the host's `-O`
-// chain (its own steps and `wasm-opt`), keyed on the bytes it is given rather than on a
-// transcript, whose result is the final module and its source map. Kind `check` is one
-// whole `vl check` invocation: its transcript is every module read and directory listing of the
-// run and its pool workers, as a set, and its result is the printed text and the exit code. A
-// check that wrote a file or read stdin stores nothing. Kind `type` is the guest's own: `vl type`
-// asks for its file's listing (`CMD_CACHE_GET`, keyed on what the guest names), and on a miss the
-// host records the reads until the guest hands the listing back (`CMD_CACHE_PUT`). Kind `args` is
-// the seed's parse
-// of a `vl run`/`build`/`seed`/`std` command line, with the same result; one that asked the host
+// under a bypass variable store nothing. Kinds `check` and `build` are one whole command-pump
+// session: the transcript also holds every root query, directory listing, resolved path and
+// tool identity of the run and its pool workers, and the result is the session's output,
+// writes and exit code (see `session_cached`). The guest keys its own kinds: `type` (one
+// file's listing) and `opt` (a `-O` chain, keyed on the bytes it is given, whose result is the
+// final module and its source map) ask with `CMD_CACHE_GET`, and on a miss the host records the
+// reads until the guest hands the result back (`CMD_CACHE_PUT`). Kind `args` is the seed's
+// parse of a `vl run`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
 use std::cell::RefCell;
