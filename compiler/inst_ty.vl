@@ -619,10 +619,16 @@ export function instHeaderCallSlot(call: i32): i32 {
   return if k >= 0 { instSlotOfKey.get(k) ?? -1 } else { -1 }
 }
 
-// Under a header, the slot of `fe`'s declaration a function read as a value at `ix` names (at
-// destination type `dstTy`, or -1): the elaboration's value key under the header, else the unique
-// matching instance at the closed signature or under the header's frame; -1 where none matches.
-export function instHeaderValueSlot(fe: i32, ix: i32, dstTy: i32): i32 {
+// Under a header, the slot of `fe`'s declaration a function read as a value at `ix` in frame
+// `fnPos` names (at destination type `dstTy`, or -1): the nested slot a call there takes
+// (`instHeaderDeclSlot`), else the elaboration's value key under the header, else the unique
+// reached instance at the closed signature; -1 where none matches.
+export function instHeaderValueSlot(
+  fe: i32,
+  ix: i32,
+  dstTy: i32,
+  fnPos: i32,
+): i32 {
   if instHeaderKey < 0 { return fe }
   const u = unwrapParen(ix)
   const decl = instValueDeclOf(fe, u)
@@ -631,6 +637,9 @@ export function instHeaderValueSlot(fe: i32, ix: i32, dstTy: i32): i32 {
   const closedFn = !instTyOpen(sig) && tyArenaAt(sig) is TyFunc
   const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
   if decl >= 0 {
+    // The rung a call of `decl` takes first (`ir_build.vl:callRhs`), from the same frame.
+    const ds = instHeaderDeclSlot(decl, fnPos)
+    if ds >= 0 { return ds }
     const k0 = if u >= 0 { elabValueKeyFrom(u, instHeaderKey, decl) } else { -1 }
     const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
     if k >= 0 {
@@ -647,10 +656,6 @@ export function instHeaderValueSlot(fe: i32, ix: i32, dstTy: i32): i32 {
       hdrSlot,
     )
     if kid >= 0 { return kid }
-    if !closedFn && hdrSlot >= 0 {
-      const at = instHeaderDeclSlot(decl, hdrSlot)
-      if at >= 0 { return at }
-    }
   }
   if fe < 0 { return -1 }
   if instTyOpen(sig) { return -1 }
@@ -676,15 +681,16 @@ function instParentFits(at: i32, fe: i32, hdrSlot: i32): boolean {
 }
 
 // The unique emitted slot of the instances of `decl` the header's body reaches (`elabKidsAt`) at
-// closed signature `sig` (for -1, any the header's body reaches, since `elabKidsAt` keeps every
-// kid when it reaches none), with a parent compatible with `fe` or `hdrSlot`; -1 when none or
-// several.
+// closed signature `sig` (any, for -1), with a parent compatible with `fe` or `hdrSlot`; -1 when
+// none or several. Each must be reached: `elabKidsAt` keeps every kid when the header reaches none.
 function instKidSigSlot(decl: i32, fe: i32, sig: i32, hdrSlot: i32): i32 {
   let hit = -1
   for k in elabKidsAt(decl, instHeaderKey) {
     const at = instSlotOfKey.get(k) ?? -1
-    const fits = if sig < 0 { elabReaches(instHeaderKey, k) } else { instSigSame(elabKeySig(k), sig) }
-    if at >= 0 && fits && instParentFits(at, fe, hdrSlot) {
+    if at >= 0
+      && elabReaches(instHeaderKey, k)
+      && (sig < 0 || instSigSame(elabKeySig(k), sig))
+      && instParentFits(at, fe, hdrSlot) {
       if hit >= 0 && hit != at { return -1 }
       hit = at
     }
