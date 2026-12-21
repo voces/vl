@@ -261,7 +261,7 @@ export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
   block(body, false);
 
   // Each class of tied bindings takes one type within its kind: the narrowest every delivery
-  // takes, unless a store needs wider (D3343: a store widens the binding it writes).
+  // takes, unless a store needs wider (a store widens the binding it writes).
   const cls = new Map<Cand, Cand[]>();
   for (const c of cands) {
     if (cls.has(c)) continue;
