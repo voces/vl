@@ -1719,6 +1719,28 @@ function eqOperandIsLit(ix: i32): boolean {
   return n is ArrayLit || n is ObjLit
 }
 
+// Whether every leaf of operand `ix` is a literal, through parentheses and list and record
+// literals: a value with no type of its own, delivered at the other side's.
+function eqLitConst(ix: i32): boolean {
+  const x = parenPeelIx(ix)
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is ArrayLit {
+    for e in n.arrElems {
+      if !eqLitConst(e) { return false }
+    }
+    return true
+  }
+  if n is ObjLit {
+    for fi in n.objFields {
+      const f = nodeAt(fi)
+      if !(f is FieldInit) || !eqLitConst(f.fiValue) { return false }
+    }
+    return true
+  }
+  return cexLitPeel(x) >= 0 || n is StrLit || n is BoolLit || n is NullLit
+}
+
 // Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
 // The fit is asked quietly first, so a refused one leaves no element recorded at `other`.
 function eqLitDeliver(lit: i32, own: i32, other: i32): i32 {
@@ -1768,87 +1790,69 @@ function eqStrList(t: i32, nul: boolean): boolean {
   return en >= 0 && tySame(en, TY_STR)
 }
 
-// Whether records `lt` and `rt` (nullable or not) name one field set whose every pair is
-// mutually assignable or such records in turn: structural `==` compares field by field, so a
-// pair widening each way still compares (D16396).
-function eqFieldPairsMutual(lt: i32, rt: i32, depth: i32): boolean {
-  if (
-    depth <= 0
-    || lt < 0
-    || rt < 0
-    || lt >= T.tys.length
-    || rt >= T.tys.length
-  ) {
-    return false
+// "" when `a` and `b` share a value, the relation `==` admits a pair by (E3.1): two numbers at
+// one primitive, two unions where some member pair does (`null` with `null` included), two lists
+// where their elements do, two records of one field set where every field pair does, any other
+// pair where one is assignable to the other. Else the refusal naming its first number pair of
+// two types, at path `p`, or "!" where no number pair refuses it.
+function eqApart(op: string, a: i32, b: i32, p: string, depth: i32): string {
+  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length || depth <= 0 {
+    return "!"
   }
-  const ln = nonNullTy(lt)
-  const rn = nonNullTy(rt)
-  if ln < 0 || rn < 0 || ln >= T.tys.length || rn >= T.tys.length {
-    return false
-  }
-  const lo = tyAt(ln)
-  const ro = tyAt(rn)
-  if (
-    !(lo is TyObj)
-    || !(ro is TyObj)
-    || lo.objFieldNames.length != ro.objFieldNames.length
-  ) {
-    return false
-  }
-  let i = 0
-  while i < lo.objFieldNames.length {
-    const j = strListIndexOf(ro.objFieldNames, lo.objFieldNames[i])
-    if j < 0 { return false }
-    const a = lo.objFieldTypes[i]
-    const b = ro.objFieldTypes[j]
-    if (
-      !assignable(a, b)
-      && !assignable(b, a)
-      && !eqFieldPairsMutual(a, b, depth - 1)
-    ) {
-      return false
+  if a == b { return "" }
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  if at is TyUnion || bt is TyUnion || at is TyNullable || bt is TyNullable {
+    let m = "!"
+    for x in eqMembersOf(a) {
+      for y in eqMembersOf(b) {
+        const q = eqApart(op, x, y, p, depth - 1)
+        if q == "" { return "" }
+        if m == "!" { m = q }
+      }
     }
-    i = i + 1
+    return m
+  }
+  if isNumericPrimTy(a) && isNumericPrimTy(b) {
+    if primNameOf(a) == primNameOf(b) { return "" }
+    const w = if p == "" { "" } else { " at `" + p + "`" }
+    const what = tyToStr(a) + " with " + tyToStr(b) + w
+    const head = "` compares numbers of one type, and this compares "
+    const tail = " — convert one side with `as` (`x as "
+    return "`" + op + head + what + tail + tyToStr(widerNumeric(a, b)) + "`)"
+  }
+  if at is TyArray && bt is TyArray && !tyElemOpen(at) && !tyElemOpen(bt) {
+    return eqApart(op, tyElemOf(at), tyElemOf(bt), p + "[]", depth - 1)
+  }
+  if at is TyObj && bt is TyObj && eqFieldSetSame(at.objFieldNames, bt.objFieldNames) {
+    let i = 0
+    while i < at.objFieldNames.length {
+      const f = at.objFieldNames[i]
+      const j = strListIndexOf(bt.objFieldNames, f)
+      const q = eqApart(op, at.objFieldTypes[i], bt.objFieldTypes[j], p + "." + f, depth - 1)
+      if q != "" { return q }
+      i = i + 1
+    }
+    return ""
+  }
+  return if assignable(a, b) || assignable(b, a) { "" } else { "!" }
+}
+
+// Whether field-name lists `x` and `y` name one set.
+function eqFieldSetSame(x: string[], y: string[]): boolean {
+  if x.length != y.length { return false }
+  for f in x {
+    if strListIndexOf(y, f) < 0 { return false }
   }
   return true
 }
 
-// The refusal for two numbers of different concrete types that `a` and `b` hold at one place
-// (`p`, a field or element path), through nullables, list elements and record fields, or "".
-// `s` holds the pairs already walked, so each pair is walked once.
-function eqNumMix(op: string, a: i32, b: i32, p: string, s: i64[]): string {
-  const l = if a < 0 { -1 } else { nonNullTy(a) }
-  const r = if b < 0 { -1 } else { nonNullTy(b) }
-  if l < 0 || r < 0 { return "" }
-  if isNumericPrimTy(l) && isNumericPrimTy(r) {
-    if primNameOf(l) == primNameOf(r) { return "" }
-    const w = if p == "" { "" } else { " at `" + p + "`" }
-    const what = tyToStr(l) + " with " + tyToStr(r) + w
-    const head = "` compares numbers of one type, and this compares "
-    const tail = " — convert one side with `as` (`x as "
-    return "`" + op + head + what + tail + tyToStr(widerNumeric(l, r)) + "`)"
-  }
-  const key = ((l as i64) << (32 as i64)) | (r as i64)
-  for k in s {
-    if k == key { return "" }
-  }
-  s.push(key)
-  const lo = tyAt(l)
-  const ro = tyAt(r)
-  let m = ""
-  if lo is TyArray && ro is TyArray {
-    m = eqNumMix(op, tyElemOf(lo), tyElemOf(ro), p + "[]", s)
-  } else if lo is TyObj && ro is TyObj {
-    let i = 0
-    while i < lo.objFieldNames.length && m == "" {
-      const f = lo.objFieldNames[i]
-      const j = strListIndexOf(ro.objFieldNames, f)
-      const x = if j < 0 { -1 } else { ro.objFieldTypes[j] }
-      m = eqNumMix(op, lo.objFieldTypes[i], x, p + "." + f, s)
-      i = i + 1
-    }
-  }
-  return m
+// The members of `t` that `eqApart` pairs: a union's, a nullable's inner ones and `null`.
+function eqMembersOf(t: i32): i32[] {
+  const o = tyAt(t)
+  const ms: i32[] = if o is TyNullable { eqMembersOf(o.nInner) } else { [] }
+  if o is TyNullable { ms.push(TY_NULL) } else { flattenVariantsInto(t, ms) }
+  return ms
 }
 
 // `==` / `!=` over `lt` and `rt`: the operands must be mutually compatible and comparable.
@@ -1940,11 +1944,14 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // A literal operand is delivered at the other operand's type where it fits it, as any typed
   // delivery is: a record, a list (packed elements included) or a nesting of both (D15091).
   if lt != rt && !isNullTy(lt) && !isNullTy(rt) {
-    const litR = eqOperandIsLit(n.binRight) && !eqOperandIsLit(n.binLeft)
+    // Of two literals, the one whose every leaf is a literal takes the other's type.
+    const constR = eqLitConst(n.binRight) && !eqLitConst(n.binLeft)
+    const constL = eqLitConst(n.binLeft) && !eqLitConst(n.binRight)
+    const litR = eqOperandIsLit(n.binRight) && (!eqOperandIsLit(n.binLeft) || constR)
     if litR && eqLitDeliver(n.binRight, rt, lt) == 1 {
       return checkEqualityBinNode(n, ix, lt, lt)
     }
-    const litL = eqOperandIsLit(n.binLeft) && !eqOperandIsLit(n.binRight)
+    const litL = eqOperandIsLit(n.binLeft) && (!eqOperandIsLit(n.binRight) || constL)
     if litL && eqLitDeliver(n.binLeft, lt, rt) == 1 {
       return checkEqualityBinNode(n, ix, rt, rt)
     }
@@ -1953,32 +1960,23 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // the brand, as in every other position; the genuine-mix reject already fired above.
   const nomEqLit = brandsApart(nomNameOfTy(lt), nomNameOfTy(rt))
     && !nomBinMixes(lt, rt, n.binLeft, n.binRight)
-  const eqMutual = assignable(lt, rt)
-    || assignable(rt, lt)
-    || nomEqLit
-    || eqNonNullMutual(lt, rt)
-    || radixTreeF64Pair(n, lt, rt)
-    || cmpF32LitAdopts(n, lt, rt)
-    || eqFieldPairsMutual(lt, rt, 8)
+  // A bare number literal adopts the other side's type (T2), so only a pair without one is
+  // judged by the overlap relation.
+  const eqLitNum = cexLitPeel(n.binLeft) >= 0 || cexLitPeel(n.binRight) >= 0
+  const eqLitMutual = assignable(lt, rt) || assignable(rt, lt) || eqNonNullMutual(lt, rt)
+  const apart = if nomEqLit || radixTreeF64Pair(n, lt, rt) || cmpF32LitAdopts(n, lt, rt) { "" }
+    else if eqLitNum || n.binIdent != 0 { if eqLitMutual { "" } else { "!" } }
+    else { eqApart(op, lt, rt, "", 12) }
+  const eqMutual = apart == ""
+  const mix = if apart == "!" { "" } else { apart }
   // A literal no float side holds exactly is refused in the ordering operators' own sentence.
   const eqLitMis = intLitMisfitAtFloat(n.binRight, lt)
   const eqLitMisL = if eqLitMis == "" { intLitMisfitAtFloat(n.binLeft, rt) } else { eqLitMis }
   // So is any other numeric pair beside a bare number literal, which `<` adapts by the same rule.
-  const eqLitNum = (cexLitPeel(n.binLeft) >= 0 || cexLitPeel(n.binRight) >= 0)
-    && isNumeric(lt)
-    && isNumeric(rt)
-  const eqPlain = if eqLitNum { numScalarMixMsg("<", lt, rt) } else { "cannot compare " + tyToStr(lt) + " with " + tyToStr(rt) }
-  const eqMsg = if eqLitMisL != "" { eqLitMisL } else { eqPlain }
-  if !eqMutual && !eqDeadByFlow(n, ix, -1, -1, eqMsg) { tErr(eqMsg, ix) }
-  // Numbers compare at one concrete type ([E3.1]); a literal has adopted the other side's above.
-  const mix = if n.binIdent == 0
-    && eqMutual
-    && cexLitPeel(n.binLeft) < 0
-    && cexLitPeel(n.binRight) < 0 { eqNumMix(n.binOp, lt, rt, "", []) } else { "" }
-  if mix != "" {
-    tErr(mix, ix)
-    return TY_BOOL
-  }
+  const eqPlain = if eqLitNum && isNumeric(lt) && isNumeric(rt) { numScalarMixMsg("<", lt, rt) } else { "cannot compare " + tyToStr(lt) + " with " + tyToStr(rt) }
+  const eqMsg = if eqLitMisL != "" { eqLitMisL } else if mix != "" { mix } else { eqPlain }
+  if !eqMutual && (mix != "" || !eqDeadByFlow(n, ix, -1, -1, eqMsg)) { tErr(eqMsg, ix) }
+  if mix != "" { return TY_BOOL }
   // Both `==` gates share one home (`eqRefusals`): structural soundness (field-by-field
   // compare needs every component comparable) and emitter-capability (no compare core exists).
   const eqMsgs: string[] = []
@@ -2055,8 +2053,10 @@ function recEqFieldsAt(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // Unannotated, so an operand whose row is settled later (a literal-only binding) keeps it.
   const ld = luDecl("const", "$el" + i32ToStr(ix), -1, n.binLeft, ix, pos)
   const rd = luDecl("const", "$er" + i32ToStr(ix), -1, n.binRight, ix, pos)
-  let eq = -1
-  for f in names {
+  // Two records that share no value (`eqApart`) are equal only where both sides are null.
+  const meet = eqApart(n.binOp, lr, rr, "", 12) == ""
+  let eq = if meet { -1 } else { luAt(mkBool(0, pos), ix) }
+  for f in if meet { names } else { [] } {
     const lf = luAt(mkMember(luRef(ld, ix, pos), f, pos), ix)
     const rf = luAt(mkMember(luRef(rd, ix, pos), f, pos), ix)
     const c = luAt(mkBinary("==", lf, rf, pos), ix)

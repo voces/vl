@@ -243,7 +243,7 @@ print(a == b) // prints true
 ```vl
 const a: i64 = 3
 const b: f64 = 3.0
-print(a == b) // refused: cannot compare i64 with f64
+print(a == b) // refused: `==` compares numbers of one type, and this compares i64 with f64
 ```
 
 Two record types with different field names are refused, though a narrower one may hold a wider
@@ -283,10 +283,12 @@ print(w(0) == w(1)) // prints false
 print(w(0) == w(0)) // prints true
 ```
 
+Comparing numbers of two types inside a union as unequal fixes a meaning: it is one-way.
+
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 
 > Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
-> insertion order does not matter. Numbers compare at one type, as in Rust, Go, OCaml and Swift:
+> insertion order does not matter. Numbers compare at one type, as in Rust, Go and OCaml:
 > the cast says which type the compare means, `==` stays transitive, and it agrees with the key
 > relation, under which an `i32` 5 and an `i64` 5 are two keys ([records.md §T7.3](records.md#t7-3)).
 > Wrapping a number in a union does not change that. A union is a
@@ -318,7 +320,9 @@ print(-0.0 == 0.0) // prints true
 ```
 
 <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
-of them included. Two numbers compare where [E2.2](#e2-2) lets them meet. Over a numeric union, the
+of them included. Two numbers compare where [E2.2](#e2-2) lets them meet: an ordering has no key
+relation or transitivity of equality to keep, so a lossless widening answers the order the values
+have. Over a numeric union, the
 operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
 refuses the operator, naming the pair. Strings compare by
 code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
