@@ -1,0 +1,65 @@
+# The setup every job after `seed` shares: the host and seed that job cached, then the tools its
+# gate rows read. The job checks the repository out first.
+name: setup-vl
+description: Restore the seed job's host and seed, warm the seed, and fetch binaryen and wasm-tools
+inputs:
+  bin_key:
+    required: true
+  seed_key:
+    required: true
+  warm:
+    description: "plain: warm the seed; fuel: warm it with the fuel sidecars; none"
+    default: plain
+  binaryen:
+    default: "false"
+  wasm_tools:
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@v5
+      with:
+        path: scripts/vl-host/target/release/vl
+        key: ${{ inputs.bin_key }}
+        fail-on-cache-miss: true
+    - uses: actions/cache/restore@v5
+      with:
+        path: |
+          build/vl-compiler.wasm
+          build/vl-compiler.wasm.src
+          build/vl-compiler.wasm.optimized
+          build/vl-compiler.fixpoint.wasm
+          ${{ runner.temp }}/vl-seed-cache
+        key: ${{ inputs.seed_key }}
+        fail-on-cache-miss: true
+    - if: inputs.warm == 'fuel'
+      uses: actions/cache/restore@v5
+      with:
+        path: build/fuel-sidecars
+        key: vl-fuel-${{ inputs.seed_key }}
+    - if: inputs.warm == 'fuel'
+      shell: bash
+      run: bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
+    - if: inputs.warm == 'plain'
+      shell: bash
+      run: bash scripts/warm-seed.sh
+    - if: inputs.binaryen == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/vl/binaryen-*
+        key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
+    - if: inputs.binaryen == 'true'
+      shell: bash
+      run: if d=$(bash scripts/fetch-binaryen.sh); then echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"; fi
+    - if: inputs.wasm_tools == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/vl/wasm-tools-*
+        key: wasm-tools-${{ runner.os }}-${{ hashFiles('scripts/fetch-wasm-tools.sh') }}
+    - if: inputs.wasm_tools == 'true'
+      shell: bash
+      run: |
+        w=$(bash scripts/fetch-wasm-tools.sh)
+        echo "VL_WASM_TOOLS=$w" >> "$GITHUB_ENV"; dirname "$w" >> "$GITHUB_PATH"
