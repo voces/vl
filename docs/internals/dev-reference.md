@@ -44,6 +44,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Named seed for backtraces**: `vl build compiler/entry.vl --names -o /tmp/names.wasm`.
 - **Probes**: validate every `emitFail` probe against a failing control (`emitFail` records and continues; `tErr` does not surface in emit; never use `print` inside the seed).
 - **Seed poisoning**: an instrumented emitter propagates through `scripts/refresh-compiler.sh` into later seeds. Verify with `cmp`; recover by copying a pristine `build/vl-compiler.wasm` and re-running `scripts/refresh-compiler.sh`.
+- **Unreached files**: `vl run scripts/unreached.vl [-- <dir>]` lists tracked files no file outside their directory names (a lead for dead-file cleanups, not a proof).
 
 ## Ratchets & cost guards
 
