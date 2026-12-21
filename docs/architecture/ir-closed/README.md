@@ -175,8 +175,8 @@ so a body may add one.
 
 ## How it is checked
 
-- The form: `kind-ladder-incomplete` and `kind-ladder-split` in `compiler/lint.vl`, ratcheted by
-  `scripts/ladder-budget-baseline.json` and pinned by `tests/vl/kind_ladder.test.vl`.
+- The form: `kind-ladder-incomplete` and `kind-ladder-split` in `compiler/lint.vl`, gated at `info` by
+  `scripts/lint-self.sh` and pinned by `tests/vl/kind_ladder.test.vl`.
 - Module constants: `tests/vl/shared_constants.test.vl` pins each fixture's output and its
   allocation sites (`tests/fixtures/shared-constants/`).
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch

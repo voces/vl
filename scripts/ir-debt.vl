@@ -15,18 +15,14 @@ import { listDir } from "std:fs"
 import { programArgs } from "std:args"
 import { exit } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
-import { parseI32, toString } from "std:fmt"
-import { endsWith, join, split, startsWith, trim } from "std:str"
+import { toString } from "std:fmt"
+import { endsWith } from "std:str"
 import { die, findFrom, hasFlag } from "./lib/common"
-import {
-  padLeft,
-  padRight,
-  readText,
-  sortStrings,
-  writeText,
-} from "./lib/corpus"
+import { padLeft, padRight, readText, sortStrings } from "./lib/corpus"
+import { Count, compareCounts, readCounts, writeCounts } from "./lib/counts"
 
 const BASELINE = "scripts/ir-debt-baseline.txt"
+const WRITER = "vl run scripts/ir-debt.vl -- --write-baseline"
 const IR = "compiler/ir.vl"
 const MISS_FNS = ["irBMiss", "missRhs", "irLMiss"]
 
@@ -194,10 +190,10 @@ function measure(): Reading {
   return { kinds: kinds.length, backed, misses, perFile }
 }
 
-function rows(r: Reading) {
-  const out = ["rhs-ast-backed\t" + toString(r.backed.length)]
+function rows(r: Reading): Count[] {
+  const out: Count[] = [{ key: "rhs-ast-backed", n: r.backed.length }]
   for fn in MISS_FNS {
-    out.push("miss " + fn + "\t" + toString(r.misses.get(fn) ?? 0))
+    out.push({ key: "miss " + fn, n: r.misses.get(fn) ?? 0 })
   }
   return out
 }
@@ -207,38 +203,18 @@ const args = if got is Utf8Error { [] } else { got }
 const r = measure()
 print("ir-debt: \{r.backed.length} of \{r.kinds} Rhs kinds carry an AST node")
 for line in r.perFile { print("  " + line) }
-const cur = rows(r)
 if hasFlag(args, "--list") {
   for k in r.backed { print("  " + k) }
 }
 if hasFlag(args, "--write-baseline") {
-  writeText(
-    BASELINE,
-    "# scripts/ir-debt.vl --write-baseline: counts that may only fall (key<TAB>count).\n"
-      + cur.join("\n")
-      + "\n",
-  )
-  print("ir-debt: wrote " + BASELINE)
+  writeCounts(BASELINE, "IR debt counts that may only fall", WRITER, rows(r))
   exit(0)
 }
-const base: { [string]: i32 } = Map()
-for line in split(readText(BASELINE), "\n") {
-  if line == "" || startsWith(line, "#") { continue }
-  const f = split(line, "\t")
-  const n = parseI32(trim(f[1]))
-  base[f[0]] = if n is i32 { n } else { -1 }
+const d = compareCounts("ir debt", readCounts(BASELINE, WRITER), rows(r))
+if d.fell > 0 {
+  print("ir-debt: a count fell; lower the baseline:\n  \{WRITER}")
 }
-let rose = 0
-for line in cur {
-  const f = split(line, "\t")
-  const n = parseI32(f[1])
-  const now = if n is i32 { n } else { 0 }
-  const was = base.get(f[0]) ?? -1
-  const verdict = if was < 0 { "NEW (not in the baseline)" } else if now > was { "ROSE from " + toString(was) } else if now < was { "fell from " + toString(was) + ": run --write-baseline" } else { "as baseline" }
-  if was < 0 || now > was { rose = rose + 1 }
-  print(padRight(f[0], 16) + padLeft(f[1], 6) + "  " + verdict)
-}
-if hasFlag(args, "--check") && rose > 0 {
-  print("ir-debt: \{rose} count(s) above \{BASELINE}; these may only fall")
+if hasFlag(args, "--check") && d.rose > 0 {
+  print("ir-debt: \{d.rose} count(s) above \{BASELINE}; these may only fall")
   exit(1)
 }

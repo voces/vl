@@ -1,0 +1,86 @@
+// The count baselines of the text ratchets (late-demands.vl, ir-debt.vl): `<n>\t<key>` lines under
+// `#` comment lines. A count may only fall; the tool's `--write-baseline` records a fall.
+
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { split, startsWith } from "std:str"
+import { sort } from "std:array"
+import { die } from "./common"
+
+export type Count = { key: string, n: i32 }
+
+// The rows of `path`; a missing or malformed file dies naming `writer`, the command that writes it.
+export function readCounts(path: string, writer: string): Count[] {
+  const text = readTextFile(path)
+  if text is IoError {
+    die("cannot read \{path} (\{text.msg}). Write one with\n  \{writer}", 1)
+  }
+  const out: Count[] = []
+  for line in split(text, "\n") {
+    if line == "" || startsWith(line, "#") { continue }
+    const t = line.indexOf("\t")
+    const n = if t >= 0 { parseI32(line.slice(0, t)) } else { null }
+    if n == null { die("\{path}: no `<count>\\t<key>` in `\{line}`", 1) }
+    out.push({ key: line.slice(t + 1, line.length), n: n })
+  }
+  return out
+}
+
+// Writes the rows above zero, by key, under a `# <what>: <writer>` header.
+export function writeCounts(
+  path: string,
+  what: string,
+  writer: string,
+  rows: Count[],
+) {
+  const keep: Count[] = []
+  for r in rows {
+    if r.n > 0 { keep.push(r) }
+  }
+  sort(keep, (a: Count, b: Count) => a.key < b.key)
+  let text = "# \{what}: \{writer}\n"
+  for r in keep { text = text + "\{r.n}\t\{r.key}\n" }
+  const w = writeTextFile(path, text)
+  if w != null { die("cannot write \{path} (\{w.msg})", 1) }
+  print("wrote \{path}: \{total(keep)} in \{keep.length} rows")
+}
+
+export function countOf(rows: Count[], key: string): i32 {
+  for r in rows {
+    if r.key == key { return r.n }
+  }
+  return 0
+}
+
+export function total(rows: Count[]): i32 {
+  let t = 0
+  for r in rows { t = t + r.n }
+  return t
+}
+
+export type Delta = { rose: i32, fell: i32 }
+
+// Prints each key of `head` above `base` (a key `base` lacks stands at 0) and each key of `base`
+// that fell, then a `<what>: <head> in <rows>; baseline <base>` line.
+export function compareCounts(
+  what: string,
+  base: Count[],
+  head: Count[],
+): Delta {
+  let rose = 0
+  for r in head {
+    const b = countOf(base, r.key)
+    if r.n > b { rose = rose + 1; print("  ROSE \{r.key}: \{b} -> \{r.n}") }
+  }
+  let fell = 0
+  for b in base {
+    const n = countOf(head, b.key)
+    if n < b.n { fell = fell + 1; print("  fell \{b.key}: \{b.n} -> \{n}") }
+  }
+  let rows = 0
+  for r in head {
+    if r.n > 0 { rows = rows + 1 }
+  }
+  print("\{what}: \{total(head)} in \{rows} rows; baseline \{total(base)}")
+  return { rose, fell }
+}
