@@ -144,32 +144,24 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 > that leaves out every field while one leaving out all but one is legal. A key given twice would
 > let one value silently discard the other.
 
-<a id="t4-5"></a>**T4.5** A FRESH record is an object literal at the delivery, whatever expressions
-its fields hold, or a `const` or `let` binding that holds only one; an object literal nested in a
-fresh record is fresh too. A fresh record may be delivered to a record type whose fields are wider
-(an `i32` field into an `f64` field, a `T` field into `T | null`). What it becomes there depends on
-whether it is ever written: a field of it, or of a fresh record inside it, assigned or changed by a
-method, through any handle that holds it, including a parameter or a binding it was delivered to,
-and in any function it is passed to. Whether two handles of a never-written fresh record are `===`
-is unspecified, since a use may hold its own record.
+<a id="t4-5"></a>**T4.5** A record literal adapts to the record type it is delivered to, as a number
+literal does: its fields may be wider there (an `i32` field into an `f64` field, a `T` field into
+`T | null`). An existing record does not, because the destination could then write a value the
+source's type forbids.
 
-- **Never written**: each use takes the type it is used at. A use whose type stores a field
-  differently receives its own record of that type, made from the fresh record's field values at
-  the delivery. Reads of the binding see its own type.
-- **Written**: it has one type, the one its deliveries share (deliveries in another module do not
-  choose it, [M7.1](modules.md#m7-1)), and every read sees that type. A use
-  at a type that stores a field differently from that one, its own type included, is refused.
-  It is never copied.
+- A **fresh** record is an object literal, or a binding that holds only one. An object literal
+  inside a fresh record is fresh too. A parameter is never fresh, and neither is a binding that
+  holds one.
+- A fresh record that is never written takes the type of each place it is used.
+- A fresh record that is written (a field assigned, or changed by a method, through any binding,
+  parameter or function that holds it) has one type, the one its uses share; uses in another
+  module do not choose it ([M7.1](modules.md#m7-1)). A use that needs a different layout is
+  refused, asking for an annotation. It is never copied.
+- Whether two uses of a never-written fresh record are `===` is unspecified.
 
-So `const lit = { x: 1 }` delivered to `const n: N` with `x: i32` and to `const w: W` with
-`x: f64` gives `n` and `w` records of their own types while `lit` is never written, and refuses
-the use at `N` once `lit` is written through `w` ("`lit` is written on line 5, so it has one type,
-the W it is delivered as; annotate it, or give this use its own literal"). The door is one-way:
-refusing that unwritten two-type use again would break programs that rely on it.
-
-An existing record is not widened this way, because the destination could then write a value the
-source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
-binding that holds one.
+For example, `const lit = { x: 1 }` used as `{ x: i32 }` and as `{ x: f64 }` gives each use a
+record of its own type. Once something writes `lit`, the use whose layout differs is refused. The
+door is one-way: refusing the unwritten two-type use again would break programs that rely on it.
 
 ```vl
 type J = { f: i32 | null }
