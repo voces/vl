@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Hand a green master CI run's proven seed to publish-seed.yml, so the publish does not rebuild,
+# Hand a green master CI run's proven seed to release.yml, so the publish does not rebuild,
 # re-optimize and re-grade bytes that CI already proved and graded on the same commit.
 # Kind: ci
 #
 #   scripts/ci-published-seed.sh pack                    (ci.yml `seed`, master push, after the ladder)
-#   scripts/ci-published-seed.sh fetch <run id> <name>   (publish-seed.yml, the run that triggered it)
+#   scripts/ci-published-seed.sh fetch <run id> <name>   (release.yml, the run that triggered it)
 #   scripts/ci-published-seed.sh install <bundle>        (fetch's second half; the test drives it)
 #
 # `pack` writes build/published-seed.tar: the plain fixpoint (`fixpoint.wasm`), the working
