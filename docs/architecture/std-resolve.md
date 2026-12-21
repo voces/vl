@@ -154,44 +154,9 @@ std sources its seed never saw. An imported intrinsic that computes otherwise th
 the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
 binding it.
 
-## Status and gaps
+## Status
 
-Partial: every host serves one std root per compilation, chosen by a fixed ladder; the module-key
-and `vl:intrinsics` gaps below keep it partial.
-
-- Keys are lexical: a directory reached through a symlink is a second path, so its files key apart,
-  and a `root:` path through a symlink inside the root can name a file outside it.
-- The host and the LSP each keep the marker list (`ROOT_SENTINELS`, `ROOT_MARKERS`), held equal by
-  `tests/vl/root_imports.test.vl`; the LSP memoises its walk per directory, so a `vl.json` made
-  mid-session is seen after a restart, and it does not refuse a non-empty `vl.json`. A seed that
-  owned the walk over the hosts' directory listings would remove both.
-- The LSP has no `--root`, and the playground and the Deno runners stage no root, so a `root:`
-  import there is the no-root or no-staged-root refusal.
-- A non-empty `vl.json` is refused by the host's walk, a stop with no source position, not by a
-  reply the seed renders as a diagnostic, and the LSP does not refuse it; a root reply that carried
-  the refusal would make it one diagnostic on every surface.
-- The host knows the inline entry of `vl run -e` and standard input by its key, `source.vl`; staging
-  that entry's root at its commit site would remove the spelling test.
-- A host that stages no working directory keeps each key's normalised spelling, so two relative
-  spellings that climb above a key's first segment stay two keys there.
-- The key form is a per-compilation mode, and `modCommitCached` looks a key up before the entry
-  sets it (a cache miss at worst). Keys always absolute, with labels rendered relative at the
-  diagnostic edge (`cliDiagFile` keeps its own label table), would remove it.
-- `modOrderPathOf`, `compiler/cli.vl:cliPathKey` and `lintScopeKeyOf` still re-derive a file's
-  identity from a rendered key instead of reading `modAbsKey`.
-- On a development build the seed resolves from the working directory first while std resolves
-  from the executable's tree, so a probe run from a worktree can pair one tree's seed with
-  another tree's std unless `$VL_STD` pins it.
-- The Deno runners resolve std from the checkout independently of the native host, so the two
-  host families agree only while both run from one tree.
-- The skeleton check and check-within's `wiPrep` compose a target as `name + modSuffixOf`, which
-  for `vl:intrinsics` names nothing declared; both fall back to a whole check.
-- Go-to-definition, hover and references through an intrinsic's import find nothing; the
-  re-export line in `std:math` is not reached.
-- An import from `std:math` costs the module about 130 bytes over the same intrinsic imported from
-  `vl:intrinsics`, and the `__trap_flush__` host import, whatever it reaches.
-- The numeric-method hint (`x.sqrt()`) and the near-name suggestion still offer a plain intrinsic
-  name with no import named.
-- The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
-  the two agree only while the spelling's grammar mirrors assignability (exact list elements and
-  map keys and values, as both are invariant).
+Partial. Every host serves one std root per compilation, chosen by a fixed ladder; module keys are
+lexical, so a path through a symlink keys apart from its target.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism std-resolve`.

@@ -96,21 +96,9 @@ the capability probes (`scripts/capability-probes.vl`).
 A narrowing outliving a write that invalidates it (a wrong value), and a narrowing dying at a call
 that cannot touch it (a refusal of a correct program).
 
-## Status and gaps
+## Status
 
-Partial: summaries exist and the kill asks them, but they are coarse where function values are
-involved and the delivery check does not ask them at all.
-- A call through a function held in a list, field or call result is charged "writes anything"
-  whenever the stored set is not known, which kills every live narrowing. The set comes from
-  `compiler/check_callee.vl:callFnValueDecls`, a co-producer that
-  `place-sig`'s `setOf` replaces in its reader switch.
-- A narrowed or widened delivery is refused for fear of a later write even when no write can
-  reach it; there is no write-reachability fact to ask.
-- Three summaries answer "what may this call write" (the narrowing-kill summaries, the
-  per-instance effect rows and the IR's per-op class) and nothing ties them together.
-- The IR passes do not read callee summaries, so every call ends a cached fact.
-- Two capture rules decide names apart from `crPathCaptureLost`: the `crElemNarrowLive` arm of
-  `compiler/check_narrow_flow.vl:crCaptureWiden` widens a list name's element narrowing in any
-  closure that is not a callback, escaping or not; and
-  `compiler/check_capture_widen.vl:crRootLoses` decides a module binding a top-level function
-  reads without asking its entries. Each folds into the one rule, entries first.
+Partial. Summaries exist and the kill asks them; they are coarse where function values are
+involved, and the delivery check does not ask them.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism effects`.

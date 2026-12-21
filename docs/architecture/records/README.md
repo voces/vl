@@ -154,24 +154,10 @@ tagged set's `i32` id or a closure), at any depth, sharing one struct row or ref
 `flat` declarations of one field set taken for one type, so a layout constant read through a join
 names whichever declaration came first.
 
-## Status and gaps
+## Status
 
-Partial: every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies a record another name can reach, but two producers decide a fresh copy. The known holes are refusals of programs the design permits, not breaks of the
-invariant.
-
-- Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
-  read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
-  check-time freshness fact feeds both.
-- Legacy: the stored type of a tagged leaf (`check_elab_cap.vl:fnTagRepTyStep`) and a row's key of
-  it (`emit_rep.vl:repIdGo`) are decided apart, and so is a tagged literal's row in an instance:
-  `emit_collect.vl:mintPinnedObjLit` tests its checked type before the anonymous mint and its
-  stored form only after it, since a maker record's mint row is the row its readers read; removed
-  when the row key reads the stored type.
-- A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
-  capture) is refused until a view rep exists.
-- A wider record in a list element or map value position is not lifted into a union arm.
-- Legacy: a fresh record adopted at a destination row is built at a type stamped beside its checked
-  type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
-- The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
-  `assign` relation takes it over, and this page keeps the layout.
+Partial. Every record has one row, width is a prefix subtype or a per-row specialisation, and no
+delivery copies a record another name can reach; two producers decide a fresh copy
+(`recSitesLandAt` at check and `ftValueConvertKind`).
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism records`.
