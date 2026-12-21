@@ -1,7 +1,6 @@
 // Pure, runtime-agnostic ASSEMBLY helpers behind the type-aware editor features
-// (semantic tokens, inlay hints, completion, hover-doc rendering). As of the
-// kill-TS teardown these no longer run any TS compiler pass: the analysis is done
-// by the self-hosted wasm checker (`wasmChecker.ts`), and the helpers here turn
+// (semantic tokens, inlay hints, completion, hover-doc rendering). The analysis is
+// done by the self-hosted wasm checker (`wasmChecker.ts`), and the helpers here turn
 // its results into the LSP wire shapes — `semanticTokensDataFromWasm`,
 // `inlayHintsFromWasm`, `builtinCompletionsFromWasm`, `memberCompletionsFromWasm`,
 // `scopeCompletionsFromBindings`, the keyword/snippet completion lists, the
@@ -149,8 +148,7 @@ const identTokensByPos = (
 /**
  * One member-access property name from an EXTERNAL classifier (the wasm checker's
  * `memberTokensAt`), already classified `method` vs `property` from its resolved
- * type. Position is 0-based — the same shape the host's AST member walk produces,
- * so the two are interchangeable in {@link semanticTokensDataFromIdentifiers}.
+ * type. Position is 0-based.
  */
 export type ExtMemberToken = {
   line: number;
@@ -227,12 +225,10 @@ const lexicalTokensFromExternal = (
 };
 
 /**
- * Full-document semantic tokens sourced ENTIRELY from the wasm checker (kill-TS):
- * identifiers from `tokensAt`, the lexical layer (keywords/operators/literals/
- * comments) from `lexicalTokensAt`, and members from `memberTokensAt` — no TS
- * `tokenize`/`checkOnly`/AST. Merges with the same precedence as
- * {@link semanticTokensDataFromIdentifiers} (an identifier classification at a
- * position wins over a lexical/member one there).
+ * Full-document semantic tokens from the wasm checker: identifiers from `tokensAt`,
+ * the lexical layer (keywords/operators/literals/comments) from `lexicalTokensAt`, and
+ * members from `memberTokensAt`. An identifier classification at a position wins over
+ * a lexical/member one there.
  */
 /**
  * Fuse the lexer's two one-char operator tokens spelling `=>` into ONE
@@ -319,8 +315,7 @@ const posInRange = (line: number, char: number, range: LspRange): boolean => {
 
 /**
  * The source as a flat array of physical lines, for the by-character scanning the
- * annotation detection below needs. Lazily computed once per `deriveInlayHints`
- * call and threaded through the helpers. A VL `Position` is 1-based line /
+ * annotation detection below needs. Computed once per call and threaded through the helpers. A VL `Position` is 1-based line /
  * 0-based column; `lines[pos.line - 1][pos.column]` is the char at that position.
  */
 type SourceLines = string[];
@@ -484,12 +479,10 @@ export type ExtInlayCandidate = {
 };
 
 /**
- * Type inlay hints from external candidates (the wasm checker) instead of the TS
- * symbol-table walk — the kill-TS counterpart of {@link deriveInlayHints}. The
- * checker supplies the inferred types + name-end positions; the source-scan
- * filters that stay host-side — skip a declaration the user already annotated,
- * place a function's hint after its `)`, honor the request `range` — are applied
- * here, reusing the same helpers as the TS path.
+ * Type inlay hints from the wasm checker's candidates. The checker supplies the
+ * inferred types + name-end positions; the source-scan filters (skip a declaration
+ * the user already annotated, place a function's hint after its `)`, honor the
+ * request `range`) are applied here.
  */
 export const inlayHintsFromWasm = (
   candidates: ExtInlayCandidate[],
@@ -526,8 +519,7 @@ export const inlayHintsFromWasm = (
 //
 // `textDocument/documentHighlight`: every same-file occurrence of the symbol
 // under the cursor lights up on cursor rest. The occurrence set is
-// `referencesAt` verbatim (the survey's "cheapest genuine polish item"); the
-// only shaping is the per-occurrence KIND — the LSP distinguishes a Write
+// `referencesAt` verbatim; the only shaping is the per-occurrence KIND — the LSP distinguishes a Write
 // (the declaration) from a Read (a use). The checker's `referencesAt` returns
 // bare ranges without the decl flag, so the host pairs it with `definitionAt`
 // (one extra query at the same cursor) and marks the occurrence matching the
@@ -546,9 +538,9 @@ const sameLspRange = (a: LspRange, b: LspRange): boolean =>
 /**
  * Shape a reference set into document highlights: the occurrence whose span
  * equals `decl` (the binding's declaring span, from `definitionAt`) is a
- * `write`, every other a `read`. With no known declaration (`decl` undefined —
- * e.g. a seed predating `defAt`) every occurrence is a `read`: the kind is
- * decoration, and "all reads" renders correctly while "wrong write" would not.
+ * `write`, every other a `read`. With no known declaration (`decl` undefined)
+ * every occurrence is a `read`: "all reads" renders correctly while a wrong write
+ * would not.
  */
 export const documentHighlightsFromRefs = (
   refs: LspRange[],
@@ -561,9 +553,8 @@ export const documentHighlightsFromRefs = (
 
 // ---- document symbols: flat outline (D9.3) ----------------------------------
 //
-// `textDocument/documentSymbol` as a FLAT list — the survey's shipped grade
-// (nesting needs a declaration-body-extent export the seed doesn't have; do
-// not fake it with brace counting). Sources, per the survey's sketch:
+// `textDocument/documentSymbol` as a flat list, used when `declExtentsAt` returns no
+// extents (`features.ts:documentSymbolsAt`). Sources:
 //   - functions: every decl-flagged identifier of binding kind 2 (`tokensAt`);
 //   - module-level `let`/`const`: decl-flagged kind-0 identifiers whose line
 //     starts with the declaration itself (a fmt-indented local never does);
@@ -811,10 +802,8 @@ export const refCountLensTitle = (count: number): string =>
 
 // ---- status-bar seed indicator (D9.2) ---------------------------------------
 //
-// The seed ladder is the extension's number-one operational hazard: a stale or
-// missing seed degrades every feature to empty results, which renders exactly
-// like a clean file, and the answer ("which rung won?") used to live only in
-// the output channel. The server forwards `loadWasmChecker`'s origin callback
+// A missing or refused seed empties every feature, which renders like a clean file,
+// so the status bar names the rung that won. The server forwards `loadWasmChecker`'s origin callback
 // as a `vl/seedOrigin` notification; the extension renders it in one
 // status-bar item per window. This helper is the RENDERING — pure, so the
 // text/tooltip/degraded-state contract is testable without a VS Code host.
@@ -1224,16 +1213,14 @@ const scopeBindingKind = (kind: number): CompletionKind =>
   kind === 1 ? "parameter" : kind === 2 ? "function" : "variable";
 
 /**
- * Scope-aware identifier completions from an external binding set (the wasm
- * checker's `scopeAt`) instead of the TS symbol table — the kill-TS counterpart
- * of {@link identifierCompletions}'s user-binding half. Each binding maps to a
- * {@link Completion} tagged with its kind, carrying the rendered `type` as
- * `detail` (dropped to `undefined` when empty). De-duped by name (last wins),
- * mirroring {@link identifierCompletions}'s `byName` map.
+ * Scope-aware identifier completions from the wasm checker's `scopeAt` bindings.
+ * Each binding maps to a {@link Completion} tagged with its kind, carrying the
+ * rendered `type` as `detail` (dropped to `undefined` when empty). De-duped by name
+ * (last wins).
  *
  * `server.ts` merges these OVER the builtin-derived completions — the native
  * scope set covers only user var/param/fn bindings, not builtins/imports/types —
- * so a user binding shadows a same-named builtin, matching the TS path.
+ * so a user binding shadows a same-named builtin.
  */
 export const scopeCompletionsFromBindings = (
   bindings: ScopeBinding[],
@@ -1314,9 +1301,7 @@ export type ExtBuiltin = {
 };
 
 /**
- * Builtin completions from an external source (the wasm checker's
- * `builtinCompletions`) instead of the TS `defaultScope` — the kill-TS
- * counterpart of {@link identifierCompletions}'s builtin half. A function-kind
+ * Builtin completions from the wasm checker's `builtinCompletions`. A function-kind
  * builtin maps to the `function` completion kind, a type-kind to `type`; the
  * rendered `detail` is dropped to `undefined` when empty.
  */
@@ -1361,17 +1346,9 @@ export const memberCompletionsFromWasm = (
 // enumerate them statically rather than reaching into the compiler so this module
 // stays free of runtime dependencies on it.
 //
-// A DELIBERATE COPY IS STILL A COPY, and this one drifted: the list below is one
-// of FIVE keyword vocabularies in the tree (`keywordKind` in `compiler/lexer.vl`
-// — the AUTHORITY; `lexClassOf` in `compiler/driver.vl`; here; the TextMate
-// grammar `lsp/syntaxes/vl.tmLanguage.json`; the playground's Monarch table
-// `playground/src/main.ts`), and three of the five had never learned `match`.
-// The consequence was user-visible: `invalidNewNameReason` reads this list, so
-// the LSP ACCEPTED renaming a binding to `match` and produced a file that does
-// not parse. `tests/node/meta/keyword_vocabulary.ts` now DERIVES both sets from the
-// compiler's own source and fails on any disagreement — so this stays a copy,
-// but no longer an unchecked one. The old header cited `lexer.ts`'s `KEYWORDS`
-// map, a file kill-TS deleted; the authority is `compiler/lexer.vl`.
+// The authority is `keywordKind` in `compiler/lexer.vl`; `invalidNewNameReason` reads
+// this list to refuse renames to a keyword. `tests/node/meta/keyword_vocabulary.ts`
+// derives both sets from the compiler's source and fails on any disagreement.
 //
 // Hard keywords — reserved by the lexer, never an identifier (19):
 //   function if else while for const let return is await break continue match
@@ -1662,9 +1639,7 @@ export const UFCS_PROBE_PROP = "__vlUfcsProbe";
  * One module the UFCS probe may reach into: its key and ANY one of its exported
  * names. One named specifier is all it takes — importing a single name merges the
  * whole module into the checked program, so every `self`-function it declares
- * becomes visible to the scan (a BARE `import "std:str"` does NOT: measured
- * 2026-09-02, it resolves the specifier and merges nothing, and the scan comes
- * back empty).
+ * becomes visible to the scan (a bare `import "std:str"` merges nothing).
  */
 export type UfcsProbeModule = { key: string; anyExport: string };
 
