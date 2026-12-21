@@ -2863,99 +2863,6 @@ impl StrOut {
     }
 }
 
-/// Stage `source` (as `source_path`) into a freshly-loaded compiler instance: run
-/// the module fetch loop when it has imports, then `srcReset` + `srcPush`. Leaves
-/// the instance ready for a `checkSrc` / `compileSrc` / `lintSrc` call. Used by
-/// `compile_vl_located` (build/run); `check` drives its own module fetch from VL via the
-/// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
-/// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
-/// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
-/// mirror of `cliHasHomeMethod` (`compiler/cli_util.vl`); graded by
-/// `tests/vl/module_gate.test.vl`.
-fn has_home_method(source: &str) -> bool {
-    let b = source.as_bytes();
-    let n = b.len();
-    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut i = 0;
-    while i < n {
-        if b[i] == b'.' {
-            let mut j = i + 1;
-            while j < n && blank(b[j]) {
-                j += 1;
-            }
-            let st = j;
-            while j < n && ident(b[j]) {
-                j += 1;
-            }
-            if j > st {
-                let name = &source[st..j];
-                while j < n && blank(b[j]) {
-                    j += 1;
-                }
-                if j < n && b[j] == b'(' && std_embedded::HOME_METHODS.contains(&name) {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// True when `source` holds a backtick template literal that has a `${…}` hole.
-///
-/// Skips `//` comments and `"…"` / `'…'` literals so a backtick written in prose
-/// — the common case in this repo's own sources — never arms the module fetch
-/// loop. A hole-less `` `plain` `` needs no `std:fmt` renderer and is left on the
-/// single-source path. Byte-oriented: every character it tests is ASCII, and a
-/// multi-byte UTF-8 sequence's continuation bytes are all >= 0x80.
-fn has_template_hole(source: &str) -> bool {
-    let b = source.as_bytes();
-    let n = b.len();
-    let mut i = 0;
-    while i < n {
-        match b[i] {
-            b'/' if i + 1 < n && b[i + 1] == b'/' => {
-                while i < n && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            q @ (b'"' | b'\'') => {
-                // `"` interpolates, `'` does not: a char literal is one code
-                // point and could not hold a hole.
-                let holes = q == b'"';
-                i += 1;
-                while i < n && b[i] != q {
-                    if b[i] == b'\\' {
-                        if holes && i + 1 < n && b[i + 1] == b'{' {
-                            return true;
-                        }
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            b'`' => {
-                i += 1;
-                while i < n && b[i] != b'`' {
-                    if b[i] == b'\\' {
-                        if i + 1 < n && b[i + 1] == b'{' {
-                            return true;
-                        }
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
-}
-
 /// Stage the two process-wide facts `lintScopeKeyOf` (driver.vl) needs to judge a
 /// RELATIVE path safely: the VL checkout `std_source()` resolves `std:` from
 /// (`vlRootPush`/`vlRootCommit`), and this process's cwd (`cwdPush`/`cwdCommit`) —
@@ -3201,7 +3108,10 @@ fn write_seed_memo(path: &str, read: &SeedRead, key: &str) -> Option<[u8; 32]> {
     Some(sha)
 }
 
-/// command-queue pump.
+/// Stage `source` (as `source_path`) into a freshly loaded compiler instance, through the
+/// module fetch loop when the seed's gate arms it. Leaves the instance ready for a `checkSrc` /
+/// `compileSrc` / `lintSrc` call. Used by `compile_vl_located` (build/run); `check` drives its
+/// own module fetch from VL via the command-queue pump.
 fn stage_program(
     store: &mut Store<()>,
     inst: &Instance,
@@ -3233,105 +3143,52 @@ fn stage_program(
         cep_commit.call(&mut *store, ())?;
     }
 
-    // Multi-file module resolution (H3): when the source has a line-leading
-    // `import {` (the host CLI's cheap textual gate — an import-free file keeps
-    // the single-source path byte-identical) AND the compiler module exposes the
-    // module-table exports (older seeds: fall back to today's behavior), run the
-    // FETCH LOOP — commit the entry, then read + commit whatever resolved keys
-    // the compiler still needs, until the graph is closed. Module keys are
-    // `/`-separated paths relative to whatever the entry path was, so the host
-    // just reads them; a missing file commits `found = 0` (the unresolvable
-    // diagnostic fires inside the wasm instead of an infinite re-request).
-    // A re-export (`export { … } from "…"`) is a module dependency too, so it must
-    // also arm the fetch loop — gate on a leading `import {` OR `export {`.
-    // AN INTERPOLATION HOLE `\{…}` also arms it — in EITHER quoted form, a
-    // `"…"` string or a `` `…` `` template: the hole desugars to a call into
-    // `std:fmt`, which the compiler can only reach through this loop. Its scan
-    // is real rather than `contains('`')` because a backtick in a `//` comment
-    // is ordinary (2,409 corpus files carry one) and must not move a program off
-    // the single-source path.
-    //
-    // This gate, `has_template_hole` and `has_home_method` are a mirror of
-    // `cliNeedsModules` (compiler/cli_util.vl); graded by tests/vl/module_gate.test.vl.
-    // A host that does not arm the loop leaves the guest asking for a module nobody
-    // fetches, and the symptom is silence rather than an error.
-    let has_imports = source.lines().any(|l| {
-        let t = l.trim_start();
-        let imp = t
-            .strip_prefix("import")
-            .map(|rest| rest.trim_start().starts_with('{'))
-            .unwrap_or(false);
-        let reexp = t
-            .strip_prefix("export")
-            .map(|rest| rest.trim_start().starts_with('{'))
-            .unwrap_or(false);
-        imp || reexp
-    }) || has_template_hole(source)
-        || has_home_method(source);
-    // Set when the module fetch loop stages the program: `compileSrc`/`checkSrc`
-    // then run the module pipeline off the module table and never read the
-    // single-source buffer, so pushing the entry source AGAIN through the
-    // per-code-point boundary would only double the staging cost.
-    let mut staged_via_modules = false;
-    if has_imports {
-        if let (
-            Ok(mod_reset),
-            Ok(key_in),
-            Ok(msrc_in),
-            Ok(commit),
-            Ok(pend_n),
-            Ok(pend_len),
-            Ok(pend_at),
-        ) = (
-            inst.get_typed_func::<(), i32>(&mut *store, "modReset"),
-            StrIn::probe(&mut *store, inst, "modKey"),
-            StrIn::probe(&mut *store, inst, "modSrc"),
-            inst.get_typed_func::<i32, i32>(&mut *store, "modCommit"),
-            inst.get_typed_func::<(), i32>(&mut *store, "modPendingCount"),
-            inst.get_typed_func::<i32, i32>(&mut *store, "modPendingLen"),
-            inst.get_typed_func::<(i32, i32), i32>(&mut *store, "modPendingAt"),
-        ) {
-            let root_in = RootIn::probe(&mut *store, inst);
-            let commit_module =
-                |store: &mut Store<()>, key: &str, src: Option<&str>| -> Result<()> {
-                    RootIn::note(&root_in, store, key)?;
-                    key_in.send(store, key)?;
-                    if let Some(s) = src {
-                        msrc_in.send(store, s)?;
-                    }
-                    commit.call(&mut *store, if src.is_some() { 1 } else { 0 })?;
-                    Ok(())
-                };
-            mod_reset.call(&mut *store, ())?;
-            commit_module(store, source_path, Some(source))?;
-            loop {
-                let n = pend_n.call(&mut *store, ())?;
-                if n == 0 {
-                    break;
-                }
-                // Snapshot the pending keys first — committing mutates the list.
-                let mut keys = Vec::with_capacity(n as usize);
-                for i in 0..n {
-                    let len = pend_len.call(&mut *store, i)?;
-                    let key = read_guest_str(len, |j| Ok(pend_at.call(&mut *store, (i, j))?))?;
-                    keys.push(key);
-                }
-                for key in keys {
-                    // A missing file commits `found = 0` (the compiler's
-                    // Cannot-resolve diagnostic fires, never the host).
-                    let src = read_module_key(&key);
-                    commit_module(store, &key, src.as_deref())?;
-                }
-            }
-            staged_via_modules = true;
+    // The entry goes through `src` first: the seed's own module gate (`srcNeedsModules`,
+    // `cliNeedsModules` in compiler/cli_util.vl) reads it there, and a program it does not arm
+    // compiles from that buffer. An armed program runs the fetch loop: commit the entry, then
+    // read and commit every key the compiler still asks for until the graph closes. A missing
+    // file commits `found = 0`, so the compiler reports the unresolvable import.
+    src_reset.call(&mut *store, ())?;
+    src_in.send(store, source)?;
+    let needs_modules = inst.get_typed_func::<(), i32>(&mut *store, "srcNeedsModules")?;
+    if needs_modules.call(&mut *store, ())? == 0 {
+        return Ok(());
+    }
+    let mod_reset = inst.get_typed_func::<(), i32>(&mut *store, "modReset")?;
+    let key_in = StrIn::probe(&mut *store, inst, "modKey")?;
+    let msrc_in = StrIn::probe(&mut *store, inst, "modSrc")?;
+    let commit = inst.get_typed_func::<i32, i32>(&mut *store, "modCommit")?;
+    let pend_n = inst.get_typed_func::<(), i32>(&mut *store, "modPendingCount")?;
+    let pend_len = inst.get_typed_func::<i32, i32>(&mut *store, "modPendingLen")?;
+    let pend_at = inst.get_typed_func::<(i32, i32), i32>(&mut *store, "modPendingAt")?;
+    let root_in = RootIn::probe(&mut *store, inst);
+    let commit_module = |store: &mut Store<()>, key: &str, src: Option<&str>| -> Result<()> {
+        RootIn::note(&root_in, store, key)?;
+        key_in.send(store, key)?;
+        if let Some(s) = src {
+            msrc_in.send(store, s)?;
+        }
+        commit.call(&mut *store, if src.is_some() { 1 } else { 0 })?;
+        Ok(())
+    };
+    mod_reset.call(&mut *store, ())?;
+    commit_module(store, source_path, Some(source))?;
+    loop {
+        let n = pend_n.call(&mut *store, ())?;
+        if n == 0 {
+            return Ok(());
+        }
+        // Snapshot the pending keys first: committing mutates the list.
+        let mut keys = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let len = pend_len.call(&mut *store, i)?;
+            keys.push(read_guest_str(len, |j| pend_at.call(&mut *store, (i, j)))?);
+        }
+        for key in keys {
+            let src = read_module_key(&key);
+            commit_module(store, &key, src.as_deref())?;
         }
     }
-
-    if !staged_via_modules {
-        src_reset.call(&mut *store, ())?;
-        src_in.send(store, source)?;
-    }
-    Ok(())
 }
 
 /// Coarse phase timer, active only when `$VL_PROFILE` is set. Prints
