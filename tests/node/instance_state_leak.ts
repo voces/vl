@@ -56,7 +56,6 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
-import { holdoutTest } from "./support/holdouts.ts";
 import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
@@ -586,7 +585,7 @@ const runSequence = (name: string, steps: Step[]): void => {
 
 // ── the tests ──────────────────────────────────────────────────────────────────────────
 
-test("instance-leak oracle: every program compiles and its module instantiates under V8", { skip: ignore }, holdoutTest("tests/node/instance_state_leak.ts#instance-leak oracle: every program compiles and its module instantiates under V8", async () => {
+test("instance-leak oracle: every program compiles and its module instantiates under V8", { skip: ignore }, async () => {
     buildOracle();
     const bad: string[] = [];
     for (const p of PROGRAMS) {
@@ -610,7 +609,7 @@ test("instance-leak oracle: every program compiles and its module instantiates u
           bad.join("\n  "),
       );
     }
-  }));
+  });
 
 test("instance-leak: listed order matches the fresh-instance oracle", { skip: ignore }, () => runSequence("listed", listed));
 

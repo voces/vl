@@ -1,0 +1,226 @@
+// A real-time strategy match between two scripted AIs: the simulation loop of a small RTS.
+//
+// Two players start at opposite corners of a 128 x 128 tile map with a base, 4 workers and
+// mineral patches scattered from a MINSTD stream. Every tick each AI trains a worker while
+// it has fewer than 12, else a soldier, whenever its base is off cooldown and it can pay.
+// Workers walk to the nearest non-empty patch, mine 10, and carry it home. Soldiers rally
+// near home until the army reaches 10 or an enemy comes within 12 tiles, then attack-move
+// to the nearest enemy unit, or the enemy base when none is left. Units step one tile a
+// tick, x before y, and the dead are dropped in order after each tick. A game ends when a
+// base falls or at the tick cap. Prints the wins, draws, ticks, units trained, minerals
+// mined and a unit checksum.
+
+import { retain } from "std:array"
+
+const GAMES = 200
+const MAP = 128
+const MAX_TICKS = 5_000
+const PATCHES = 40
+
+type Kind = "worker" | "soldier"
+type Unit = {
+  kind: Kind,
+  owner: i32,
+  x: i32,
+  y: i32,
+  hp: i32,
+  carry: i32,
+  cooldown: i32,
+}
+type Patch = { x: i32, y: i32, amount: i32 }
+type Player = {
+  baseX: i32,
+  baseY: i32,
+  baseHp: i32,
+  minerals: i32,
+  cooldown: i32,
+}
+
+let seed: i64 = 777
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function abs(v: i32): i32 { return if v < 0 { -v } else { v } }
+
+function dist(ax: i32, ay: i32, bx: i32, by: i32): i32 {
+  return abs(ax - bx) + abs(ay - by)
+}
+
+function step(u: Unit, tx: i32, ty: i32) {
+  if u.x != tx { u.x = u.x + (if tx > u.x { 1 } else { -1 }) }
+  else if u.y != ty { u.y = u.y + (if ty > u.y { 1 } else { -1 }) }
+}
+
+function train(units: Unit[], p: Player, owner: i32, kind: Kind) {
+  units.push(
+    {
+      kind: kind,
+      owner: owner,
+      x: p.baseX,
+      y: p.baseY,
+      hp: if kind == "worker" { 40 } else { 80 },
+      carry: 0,
+      cooldown: 0,
+    },
+  )
+}
+
+function main() {
+  const wins = [0, 0]
+  let draws = 0
+  let ticks = 0
+  let trained = 0
+  let mined: i64 = 0
+  let check: i64 = 0
+
+  for game in 0 until GAMES {
+    const players: Player[] = [
+      {
+        baseX: 12,
+        baseY: 12,
+        baseHp: 3000,
+        minerals: 200,
+        cooldown: 0,
+      },
+      {
+        baseX: MAP - 13,
+        baseY: MAP - 13,
+        baseHp: 3000,
+        minerals: 200,
+        cooldown: 0,
+      },
+    ]
+    const patches: Patch[] = []
+    for i in 0 until PATCHES {
+      patches.push({ x: rand() % MAP, y: rand() % MAP, amount: 400 })
+    }
+    let units: Unit[] = []
+    for owner in 0 until 2 {
+      for k in 0 until 4 { train(units, players[owner], owner, "worker") }
+    }
+
+    let tick = 0
+    while tick < MAX_TICKS && players[0].baseHp > 0 && players[1].baseHp > 0 {
+      for p, owner in players {
+        if p.cooldown > 0 {
+          p.cooldown = p.cooldown - 1
+          continue
+        }
+        let workers = 0
+        for u in units {
+          if u.owner == owner && u.kind == "worker" { workers = workers + 1 }
+        }
+        if workers < 12 && p.minerals >= 50 {
+          p.minerals = p.minerals - 50
+          train(units, p, owner, "worker")
+          p.cooldown = 15
+          trained = trained + 1
+        } else if workers >= 12 && p.minerals >= 100 {
+          p.minerals = p.minerals - 100
+          train(units, p, owner, "soldier")
+          p.cooldown = 20
+          trained = trained + 1
+        }
+      }
+
+      const army = [0, 0]
+      for u in units {
+        if u.kind == "soldier" { army[u.owner] = army[u.owner] + 1 }
+      }
+
+      for u in units {
+        if u.hp <= 0 { continue }
+        const home = players[u.owner]
+        if u.kind == "worker" {
+          if u.carry > 0 {
+            if dist(u.x, u.y, home.baseX, home.baseY) <= 1 {
+              home.minerals = home.minerals + u.carry
+              mined = mined + (u.carry as i64)
+              u.carry = 0
+            } else {
+              step(u, home.baseX, home.baseY)
+            }
+            continue
+          }
+          let best: Patch | null = null
+          let bestD = 1 << 30
+          for m in patches {
+            if m.amount == 0 { continue }
+            const d = dist(u.x, u.y, m.x, m.y)
+            if d < bestD {
+              bestD = d
+              best = m
+            }
+          }
+          if best != null {
+            if bestD == 0 {
+              const take = if best.amount < 10 { best.amount } else { 10 }
+              best.amount = best.amount - take
+              u.carry = take
+            } else {
+              step(u, best.x, best.y)
+            }
+          }
+          continue
+        }
+
+        if u.cooldown > 0 { u.cooldown = u.cooldown - 1 }
+        let foe: Unit | null = null
+        let foeD = 1 << 30
+        for v in units {
+          if v.owner == u.owner || v.hp <= 0 { continue }
+          const d = dist(u.x, u.y, v.x, v.y)
+          if d < foeD {
+            foeD = d
+            foe = v
+          }
+        }
+        const enemy = players[1 - u.owner]
+        if foe != null && (foeD <= 12 || army[u.owner] >= 10) {
+          if foeD <= 1 {
+            if u.cooldown == 0 {
+              foe.hp = foe.hp - 6
+              u.cooldown = 3
+            }
+          } else {
+            step(u, foe.x, foe.y)
+          }
+        } else if army[u.owner] >= 10 || foe == null {
+          if dist(u.x, u.y, enemy.baseX, enemy.baseY) <= 1 {
+            if u.cooldown == 0 {
+              enemy.baseHp = enemy.baseHp - 6
+              u.cooldown = 3
+            }
+          } else if army[u.owner] >= 10 {
+            step(u, enemy.baseX, enemy.baseY)
+          }
+        } else {
+          const rally = if u.owner == 0 { 24 } else { MAP - 25 }
+          step(u, rally, rally)
+        }
+      }
+      units.retain((u) => u.hp > 0)
+      tick = tick + 1
+    }
+
+    ticks = ticks + tick
+    if players[0].baseHp <= 0 { wins[1] = wins[1] + 1 }
+    else if players[1].baseHp <= 0 { wins[0] = wins[0] + 1 }
+    else { draws = draws + 1 }
+    for u in units {
+      check = (check * 31 + (u.x * MAP + u.y) as i64 + (u.hp as i64) * 16384)
+        % 1_000_000_007
+    }
+  }
+  print(wins[0])
+  print(wins[1])
+  print(draws)
+  print(ticks)
+  print(trained)
+  print(mined)
+  print(check)
+}
+main()
