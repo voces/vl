@@ -1,13 +1,14 @@
 // `vl build`: the module a compile emitted, turned into the files the command line asks for. The
-// CLI pump (`cli.vl`) parses the command line, the host arms the compile with its flags, the
-// pump compiles the entry through its module fetch loop and hands the module to `buildAfterCompile`.
-// That and each `buildResume` return the next request (`BUILD_*`) for the host to serve, until
+// CLI pump (`cli.vl`) parses the command line, the host arms the compile with its flags, and the
+// pump compiles the entry and hands the module to `buildAfterCompile`. That and each
+// `buildResume` return the next request (`BUILD_*`) for the host to serve, until
 // `BUILD_DONE` leaves the exit code in `buildExit`. The host runs only what a guest cannot: a
 // tool (`wasm-opt`, `wasm-dis`), a file read or write, a real path, the engine's validator and
 // the compile cache. Everything else is here: the heap-window checks, `--dts`, the source map,
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
 import { argsGet, argsHex } from "./cli_args"
+import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
 import { heapWindowRead } from "./emit_sections"
 import { W } from "./emit_state"
@@ -63,10 +64,8 @@ const BINARYEN_FEATURES = [
   "--enable-nontrapping-float-to-int", "--enable-multivalue",
 ]
 
-// The default `std:buffer` window's base (`gHeapBase`), and the low region binaryen's own
-// `--low-memory-unused` assumes.
+// The default `std:buffer` window's base (`gHeapBase`).
 const HEAP_BASE_DEFAULT = 1024
-const LOW_MEMORY_BINARYEN = 1024
 
 // `optPipeStart`'s option bits for the build's own flags (`O_*` in `opt_pipe.vl`).
 const O_MAP = 1024
@@ -203,15 +202,15 @@ export function buildAfterCompile(faulted: u8[], invalid: string): i32 {
   // `--low-memory-unused` promise it is refused once the module is known to allocate.
   if bLow > HEAP_BASE_DEFAULT && !bHeap && heapWindowRead() != 0 {
     const at = argsHex(((bLow + 7) & -8) as i64)
-    bErr(
-      "vl build: `\{bInput}` allocates from std:buffer, whose default heap starts at 0x400, inside `--low-memory-unused=\{bLow}`'s region — give `--heap-base=` at least \{at}",
-    )
+    const low = "`--low-memory-unused=" + i32ToStr(bLow) + "`'s region"
+    const heap = "` allocates from std:buffer, whose default heap starts at 0x400, inside "
+    const give = " — give `--heap-base=` at least "
+    bErr("vl build: `" + bInput + heap + low + give + at)
     return bFail("    see `vl help build`", EXIT_USAGE)
   }
   if bImportMemory && !bHeap && bShared < 0 && heapWindowRead() != 0 {
-    bErr(
-      "vl build: warning: `\{bInput}` allocates from std:buffer under --import-memory with no --heap-base; its heap starts at 1024, the same address as every other such unit",
-    )
+    const tail = "` allocates from std:buffer under --import-memory with no --heap-base; its heap starts at 1024, the same address as every other such unit"
+    bErr("vl build: warning: `" + bInput + tail)
   }
   // `--dts`: the declaration of the tables this compile left.
   if bDts != "" {
@@ -273,9 +272,10 @@ export function buildResume(
   if k == K_STAGE {
     if found == 0 {
       const o = bFlag()
-      bErr(
-        "Error: \{o} requires `wasm-opt` and none was found on PATH — install binaryen (\{bInstall()}), or set $VL_WASM_OPT. (Build without \{o} to emit the unoptimized module.)",
-      )
+      const why = " requires `wasm-opt` and none was found on PATH — install binaryen ("
+      const alt = "), or set $VL_WASM_OPT. (Build without "
+      const end = " to emit the unoptimized module.)"
+      bErr("Error: " + o + why + bInstall() + alt + o + end)
       return bEnd(EXIT_FAILED)
     }
     const failed = bToolFailed("wasm-opt", text)
@@ -302,12 +302,13 @@ export function buildResume(
     for f in BINARYEN_FEATURES { argv.push(f) }
     argv.push("-o")
     argv.push(bWatScratch)
-    return bAsk(BUILD_SPAWN, "wasm-dis", bArgv(argv), [], K_WAT_SPAWNED)
+    return bAsk(BUILD_SPAWN, "wasm-dis", bJoin(argv, "\n"), [], K_WAT_SPAWNED)
   }
   if k == K_WAT_SPAWNED {
     if found == 0 {
+      const note = "note: --wat requested but no `wasm-dis` on PATH (skipped the .wat)"
       bErr(
-        "note: --wat requested but no `wasm-dis` on PATH (skipped the .wat) — install binaryen (\{bInstall()}), or set $VL_WASM_DIS",
+        note + " — install binaryen (" + bInstall() + "), or set $VL_WASM_DIS",
       )
       return bStdout()
     }
@@ -325,7 +326,7 @@ export function buildResume(
     }
     const path = bWatPath()
     bPut(BUILD_WRITE_BYTES, path, "", wat)
-    bPut(BUILD_PRINT_OUT, "", "wrote \{path}\n", [])
+    bPut(BUILD_PRINT_OUT, "", "wrote " + path + "\n", [])
     return bStdout()
   }
   if k == K_FINAL_VALID {
@@ -353,8 +354,9 @@ function bSections(): i32 {
   if bRung == 0 { return bAfterOpt() }
   // The chain is a function of the emitted bytes, the options and, under a map, the paths it
   // names; a hit skips it.
-  let key = "\{bRung}\0\{bOptions()}\0\{bLow}\0\{bFault()}"
-  if bMap { key = "\{key}\0\{bInput}\0\{bOut}\0\{bRealIn}\0\{bRealOut}" }
+  let key = bJoin([i32ToStr(bRung), i32ToStr(bOptions()), i32ToStr(bLow)], "\0")
+  key = key + "\0" + bFacts[1]
+  if bMap { key = bJoin([key, bInput, bOut, bRealIn, bRealOut], "\0") }
   return bAsk(BUILD_CACHE_GET, "opt", key, bEmitted, K_OPT_GOT)
 }
 
@@ -401,11 +403,10 @@ function bServe(rq: i32): i32 {
     return bNextStage()
   }
   if rq == 10 {
-    bErr("Error: \{__str_from_bytes__(data, 0, data.length)}")
+    bErr("Error: " + __str_from_bytes__(data, 0, data.length))
   } else {
-    bErr(
-      "Error: the compiler's -O pipeline made a request this host does not know: \{rq}",
-    )
+    const unknown = "Error: the compiler's -O pipeline made a request this host does not know: "
+    bErr(unknown + i32ToStr(rq))
   }
   return bEnd(EXIT_FAILED)
 }
@@ -425,7 +426,7 @@ function bNextStage(): i32 {
     argv.push("-o")
     argv.push(bSink)
     bStageAt = bStageAt + 1
-    return bAsk(BUILD_SPAWN, "wasm-opt", bArgv(argv), [], K_STAGE)
+    return bAsk(BUILD_SPAWN, "wasm-opt", bJoin(argv, "\n"), [], K_STAGE)
   }
   return bAsk(BUILD_READ_BYTES, bSink, "", [], bStageThen)
 }
@@ -441,11 +442,13 @@ function bAfterOpt(): i32 {
   }
   if bOut != "-" { bPut(BUILD_WRITE_BYTES, bOut, "", bModule) }
   // Stderr: stdout carries the module and nothing else.
-  if bFacts[2] != "1" { bErr("wrote \{bOutLabel()} (\{bModule.length} bytes)") }
-  if bMap { bErr("wrote \{bOut}.map") }
+  if bFacts[2] != "1" {
+    bErr("wrote " + bOutLabel() + " (" + i32ToStr(bModule.length) + " bytes)")
+  }
+  if bMap { bErr("wrote " + bOut + ".map") }
   if bDts != "" {
     bPut(BUILD_WRITE_FILE, bDts, bDtsText, [])
-    bErr("wrote \{bDts}")
+    bErr("wrote " + bDts)
   }
   if argsGet("wat") != "" {
     return bAsk(BUILD_SCRATCH, "", "", [], K_WAT_SCRATCH)
@@ -467,11 +470,11 @@ function bStdout(): i32 {
 function bInvalid(text: string, bytes: u8[], emitted: boolean): i32 {
   if bKeep != "" {
     bPut(BUILD_WRITE_BYTES, bKeep, "", bytes)
-    bErr("vl: kept the invalid module at \{bKeep}")
+    bErr("vl: kept the invalid module at " + bKeep)
   }
   hostArgReset()
   const by = if emitted { "" } else { "binaryen" }
-  for cp in "\{text}\0\{text}\0\{bInput}\0\{by}" { hostArgPush(cp) }
+  for cp in bJoin([text, text, bInput, by], "\0") { hostArgPush(cp) }
   invalidReportOut()
   return bFail("Error: " + bInvalidOut(), EXIT_COMPILER_BUG)
 }
@@ -490,7 +493,10 @@ function bEnd(code: BuildExit): i32 {
 function bErr(line: string) { bPut(BUILD_PRINT_ERR, "", line, []) }
 
 function bReadBack(p: string): i32 {
-  return bFail("Error: reading back the \{bFlag()}'d `\{p}`", EXIT_FAILED)
+  return bFail(
+    "Error: reading back the " + bFlag() + "'d `" + p + "`",
+    EXIT_FAILED,
+  )
 }
 
 // ── requests ─────────────────────────────────────────────────────────────────────────────────
@@ -557,9 +563,10 @@ function bArgvOut(): string[] {
   return cliSplitLines(__str_from_bytes__(b, 0, b.length))
 }
 
-function bArgv(argv: string[]): string {
-  let s = ""
-  for a in argv { s = s + a + "\n" }
+// `parts` joined by `sep`.
+function bJoin(parts: string[], sep: string): string {
+  let s = parts[0]
+  for p in parts.slice(1, parts.length) { s = s + sep + p }
   return s
 }
 
@@ -599,8 +606,9 @@ function bToolFailed(tool: string, text: string): string {
   const sp = text.indexOf(" ")
   const code = text.slice(0, sp)
   if code == "0" { return "" }
-  const exit = if code == "-1" { "None" } else { "Some(\{code})" }
-  return "Error: \{tool} `\{text.slice(sp + 1, text.length)}` failed (exit \{exit})"
+  const exit = if code == "-1" { "None" } else { "Some(" + code + ")" }
+  const exe = text.slice(sp + 1, text.length)
+  return "Error: " + tool + " `" + exe + "` failed (exit " + exit + ")"
 }
 
 function bInstall(): string {
@@ -619,9 +627,9 @@ function bOutLabel(): string {
 function bWatPath(): string {
   const n = bOut.length - 5
   if n > 0 && bOut.slice(n, bOut.length) == ".wasm" {
-    return "\{bOut.slice(0, n)}.wat"
+    return bOut.slice(0, n) + ".wat"
   }
-  return "\{bOut}.wat"
+  return bOut + ".wat"
 }
 
 // `p`'s directory, `.` for a bare name.
