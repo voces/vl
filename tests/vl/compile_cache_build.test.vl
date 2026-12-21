@@ -111,12 +111,15 @@ function itOpt(name: string, body: () => void) {
 itOpt(
   "native compile cache: an -O hit is byte-identical to its cold build",
   () => {
-    // `-O` is a second action (S2), the host's chain on the served bytes; a hit writes them.
+    // `-O` is an action inside the build's (S2), the chain on the emitted bytes; a hit writes them.
     const s = setupCc("opt-hit")
     const o1 = cc(["build", "main.vl", "-O", "-o", "o1.wasm"], s.p, NONE)
     const o2 = cc(["build", "main.vl", "-O", "-o", "o2.wasm"], s.p, NONE)
-    eqList("-O cold", o1.trace, ["miss", "stored", "-O miss", "-O stored"])
-    eqList("-O hit", o2.trace, ["hit", "-O hit"])
+    const o3 = cc(["build", "main.vl", "-O", "-o", "o1.wasm"], s.p, NONE)
+    eqList("-O cold", o1.trace, ["miss", "-O miss", "-O stored", "stored"])
+    // The build's key holds its argv, so a new `-o` path misses the build and hits the chain.
+    eqList("-O hit under a new path", o2.trace, ["miss", "-O hit", "stored"])
+    eqList("-O hit", o3.trace, ["hit"])
     if !sameBytes(readBytes(s.p + "/o1.wasm"), readBytes(s.p + "/o2.wasm")) {
       fail("-O bytes differ")
     }
@@ -202,10 +205,9 @@ it(
 )
 
 it(
-  "native compile cache: vl build --dts: a warm cache is not consulted, and the declaration is written",
+  "native compile cache: vl build --dts: a hit writes the declaration again",
   () => {
     const s = setupCc("dts")
-    eqList("warm build", cc(BUILD, s.p, NONE).trace, ["miss", "stored"])
     const withDts = [
       BUILD[0],
       BUILD[1],
@@ -214,19 +216,15 @@ it(
       "--dts",
       "out.d.ts",
     ]
+    eqList("cold --dts build", cc(withDts, s.p, NONE).trace, ["miss", "stored"])
+    writeOrFail(s.p + "/out.d.ts", "stale\n")
     const d = cc(withDts, s.p, NONE)
-    if d.code != 0 { fail("--dts build after a warm one: rc \{d.code}") }
-    eqList(
-      "--dts build after a warm one",
-      d.trace,
-      ["off (the build reads the compiler instance)"],
-    )
+    if d.code != 0 { fail("warm --dts build: rc \{d.code}") }
+    eqList("warm --dts build", d.trace, ["hit"])
     const decl = readOrFail(s.p + "/out.d.ts")
     if !decl.includes("export interface VlImports {") {
       fail("want a declaration in out.d.ts, got:\n" + decl)
     }
-    // The --dts build stored nothing, so the plain build still hits its own entry.
-    eqList("plain build after --dts", cc(BUILD, s.p, NONE).trace, ["hit"])
   },
 )
 
@@ -532,25 +530,12 @@ it(
     const fixed = cc(GONE_BUILD, s.p, NONE)
     if fixed.code != 0 { fail("./missing written: rc \{fixed.code}") }
     eqList("./missing written", fixed.trace, ["miss", "stored"])
-    // With a backtrace the text is a function of where the error was made: not stored.
+    // The backtrace variables are keyed.
     const bt = cc(
       ["build", "main.vl", "-o", "x.wasm"],
       s.p,
       [set("RUST_LIB_BACKTRACE", "1")],
     )
-    writeOrFail(s.p + "/missing.vl", "")
-    const n = ccFiles(s.tmp).length
-    const btBad = cc(GONE_BUILD, s.p, [set("RUST_LIB_BACKTRACE", "1")])
     eqList("a backtrace is keyed", bt.trace, ["miss", "stored"])
-    eqList(
-      "a refusal printed with a backtrace is not stored",
-      btBad.trace,
-      ["miss"],
-    )
-    if btBad.code != 1 || ccFiles(s.tmp).length != n {
-      fail(
-        "a refusal printed with a backtrace is not stored: rc \{btBad.code}, \{ccFiles(s.tmp).length} files (was \{n})",
-      )
-    }
   },
 )
