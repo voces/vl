@@ -35,7 +35,7 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter; there are no wave gates ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
+1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
 2. **Whole-file ownership**: two live workers never own the same file. A large file is owned by one chapter or its work is serialized.
 3. **The brief** names one work order and states:
    - **Goal**: one deliverable, and the legacy code or files it deletes.
