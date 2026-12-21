@@ -36,7 +36,7 @@ No agent changes these without explicit owner approval on the PR:
 
 ## The Deletion Gate and physical ceilings
 
-* **Downward-only ceilings**: `vl run scripts/check-health-caps.vl` caps tracked files, `compiler/` `.vl` lines, `.d/` shard files, `.github/workflows/` files and lines, and `docs/architecture/` page lengths. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
+* **Downward-only ceilings**: `vl run scripts/check-health-caps.vl` caps `compiler/` `.vl` lines, `.d/` shard files, `.github/workflows/` files and lines, and `docs/architecture/` page lengths. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
 * **No exemption ledgers or micro-file shards**: `check-health-caps.vl` refuses ratchet-ledger exemption entries and new `.d/` shard families.
 * **Net size is the measure**: a chapter is judged by net `compiler/` lines and by growth in files scheduled for deletion, not by how much one file shrank. A PR that splits or moves code needs no `architecture-reviewer` pass, but it is labeled a move, never a deletion.
 * **Families, not point fixes**: every compiler PR names the defect family and the one mechanism invariant (`docs/architecture/README.md` §1) it makes sound by construction, with `Spec:` and `Architecture:` lines in the PR body.
