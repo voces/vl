@@ -5870,8 +5870,9 @@ function modCompile(emit: i32): i32 {
 
 // The lazy check's starting set: a `std:` module's function body that a reach over the std
 // statements leaves out is pruned. It is rooted at each std statement that is not a function and
-// at each one another module reaches: by an import, or by a member or operator spelling its name
-// (a `self` function needs no import). A miss costs time: the check's demand unprunes it.
+// at each one another module reaches: by an imported name it spells, or by a member or operator
+// spelling its name (a `self` function needs no import). A miss costs time: the check's demand
+// unprunes it.
 function lazyStartSet(roots: i32[], merged: i32) {
   const m = nodeAt(merged)
   if !(m is Program) { return 0 }
@@ -5898,6 +5899,7 @@ function lazyStartSet(roots: i32[], merged: i32) {
   // renderer waits for the check's demand (`rfRenderWaits`). The merge may mint a statement in
   // place of a module's own (a renamed binding): its first token still names its module.
   const spelled: {[string]: boolean} = Map()
+  const used: {[string]: boolean} = Map()
   const todo: i32[] = []
   for st in m.progStmts {
     const mo = if isStd.has(st) { -1 } else { modOfTok(nodeStartTok(st)) }
@@ -5909,8 +5911,12 @@ function lazyStartSet(roots: i32[], merged: i32) {
   while todo.length > 0 {
     const at = todo.pop()
     const ok = at >= 0 && at < P.nodes.length
-    const sp = if ok && !(nodeAt(at) is Ident) { rfSpelled(at) } else { "" }
-    if sp != "" { spelled[rfStem(sp)] = true }
+    const sp = if ok { rfSpelled(at) } else { "" }
+    if sp != "" && nodeAt(at) is Ident {
+      if named.has(sp) { used[sp] = true }
+    } else if sp != "" {
+      spelled[rfStem(sp)] = true
+    }
     if ok { nodeChildrenPush(at, todo) }
   }
   const reachRoots: {[i32]: boolean} = Map()
@@ -5925,7 +5931,7 @@ function lazyStartSet(roots: i32[], merged: i32) {
     if isStd.has(st) {
       stdStmts.push(st)
       const nm = rfDeclName(st)
-      if !quiet || named.has(nm) || nd is FuncDecl && spelled.has(rfStem(nm)) {
+      if !quiet || used.has(nm) || nd is FuncDecl && spelled.has(rfStem(nm)) {
         reachRoots[st] = true
       }
     }
@@ -5942,7 +5948,7 @@ function lazyStartSet(roots: i32[], merged: i32) {
   rfHeldSet(held)
   unionBankArmsSet(unionArmsStoreMembers)
   const pruned: i32[] = []
-  reachFirstCompute(stdStmts, reachRoots)
+  reachFirstCompute(stdStmts, reachRoots, true)
   rfHeldSet(Map())
   rfPreCheckSet(false)
   const live: {[i32]: boolean} = Map()
