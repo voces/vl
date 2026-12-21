@@ -76,6 +76,8 @@ import {
   instCallSlotFrom,
   instDeclSlotsMany,
   instFamilyKeyed,
+  instValueDeclOf,
+  instFamilyAnySlot,
   instFamilySlot,
   instHeaderCallSlot,
   instHeaderFnSlot,
@@ -13828,6 +13830,11 @@ function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
 // at the destination record's struct row (`freshRowOf`), each field delivered at its kid. Null
 // where `ix` is not fresh, already at `dst`, or `dst` has no row.
 function deliverFresh(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
+  // A `const` bound to a lambda its creator keys at several signatures is that lambda made at the
+  // destination's signature.
+  const fl = if repNodeAt(dst) is RClosure { familyConstLam(ix) } else { -1 }
+  const fs = if fl >= 0 { familyConstSig(ix, fl, dstTy) } else { -1 }
+  if fs >= 0 { return cloValue(b, fl, dst, fs) }
   const row = freshRowOf(ix, dst, dstTy)
   if row < 0 { return null }
   return objLitAt(b, unwrapParen(ix), dst, dstTyAt(dst, dstTy), row, false)
@@ -14238,6 +14245,11 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const ty = if dstTy >= 0 && !(hole && repNodeOfTy(dstTy) != dst) { dstTy } else { repTyOf(dst) }
     return cloValue(b, unwrapParen(ix), dst, ty)
   }
+  const famL = if ibMiss == "" && dst >= 0 && repNodeAt(dst) is RClosure { familyConstLam(ix) } else { -1 }
+  const famS = if famL >= 0 { familyConstSig(ix, famL, dstTy) } else { -1 }
+  if famS >= 0 { return cloValue(b, famL, dst, famS) }
+  // Delivered whole at no signature, its members have no one closure.
+  if famL >= 0 { return irBMiss("open function value") }
   // A name the checker coerced to return `void` is its void twin's closure, whose own rep is the
   // destination's (`fnValueArmOf`'s `twin`).
   if (
@@ -26785,6 +26797,30 @@ function cloValueUnitAt(ix: i32, fe: i32): i32 {
   return if u >= 0 { u } else { fe }
 }
 
+// The lambda `const` read `ix` is bound to, where its creator keys it at several signatures; else -1.
+function familyConstLam(ix: i32): i32 {
+  const u = unwrapParen(ix)
+  const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  const d = if n is Ident { identDeclOf(u) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letKw != "const" { return -1 }
+  const l = unwrapParen(dn.letInit)
+  if l < 0 || !(nodeAt(l) is FuncDecl) || !instFamilyKeyed(l) || instFamilySlot(l, -1) >= 0 {
+    return -1
+  }
+  return l
+}
+
+// The signature family lambda `l` read at `ix` is made at: closed destination type `dstTy`, else the
+// one the calls through its list literal element give it (`elabLitElemSig`); -1 where `l` has no
+// member there.
+function familyConstSig(ix: i32, l: i32, dstTy: i32): i32 {
+  const src = nodeSrcOr(unwrapParen(ix))
+  const up = if src >= 0 && src < cwIxParent.length && cwIxReadCovered(src) { cwIxParent[src] } else { -1 }
+  const sig = if dstTy >= 0 && !irTyOpen(dstTy) { dstTy } else if up >= 0 { elabLitElemSig(up, src) } else { -1 }
+  return if sig >= 0 && instFamilySlot(l, sig) >= 0 { sig } else { -1 }
+}
+
 // Whether `ix` is spelled as a function value `cloValueFeOf` builds: a function literal, or a bare
 // name the read ladder sends to its non-local arm. The spelling only: its instance checks can
 // still decline the build.
@@ -26804,7 +26840,11 @@ function cloValueFeOf(ix: i32, dst: i32, dstTy: i32): i32 {
   const fe0 = if n is FuncDecl { fnStmtsPosOf(ix) } else if n is Ident { fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx) } else { -1 }
   const ty = if dst >= 0 { dstTyAt(dst, dstTy) } else { dstTy }
   const fe = instHeaderValueSlot(fe0, ix, ty, ibFnPos)
-  // A header's read that names no instance keeps the clone mono instanced by delivery.
+  // A header's open read of a family it keys is the family's creation; any other read that names
+  // no instance keeps the clone mono instanced by delivery.
+  const famD = if fe0 >= 0 && fe < 0 { instValueDeclOf(fe0, unwrapParen(ix)) } else { -1 }
+  const fam = if famD >= 0 && instFamilyKeyed(famD) { instFamilyAnySlot(famD) } else { -1 }
+  if fam >= 0 { return fam }
   if fe0 >= 0 && fe < 0 {
     irBMiss("open function value")
     return -1
