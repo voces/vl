@@ -97,12 +97,7 @@ export interface SigParam {
   /** "" when the name is not knowable (a function-typed value whose type named none). */
   name: string;
   type: string;
-  /**
-   * The parameter's DEFAULT VALUE as source text, "" when it has none.
-   *
-   * Optional on this interface because a seed predating parameter defaults
-   * cannot report it, and every such signature renders exactly as it did before.
-   */
+  /** The parameter's default value as source text; absent or "" when it has none. */
   dflt?: string;
 }
 

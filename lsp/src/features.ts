@@ -339,8 +339,7 @@ export const documentSymbolsAt = async (
   const exportedNames = new Set(
     checker.moduleSurface(text, entryKey).exports.map((e) => e.name),
   );
-  // No extents is an older seed or a file with no declarations; the flat path
-  // answers the second with nothing too.
+  // No extents: a file with no declarations, or one that does not parse.
   const extents = checker.declExtentsAt(text);
   if (extents.length > 0) return nestedDocumentSymbols(extents, exportedNames);
   const idents = await checker

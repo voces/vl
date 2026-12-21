@@ -716,8 +716,7 @@ const applyReport = (
     else {
       const message = new TestMessage(result.message ?? "test failed");
       // The `expect` site when the runner reported one; otherwise the `it` line,
-      // which is still the best answer for a `fail(msg)`, a raw trap, or an
-      // older runner whose report carries no location at all.
+      // which is the best answer for a `fail(msg)` or a raw trap.
       if (result.location !== undefined) {
         message.location = anchorLocation(paths, result.location);
       } else if (item.uri !== undefined && item.range !== undefined) {
