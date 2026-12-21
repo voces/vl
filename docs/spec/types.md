@@ -676,9 +676,9 @@ type X = 1.5 // refused: a float literal cannot be a type
 `x is 2` is a type test first. When `x`'s type has a member of the literal's type, the test holds
 only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
 an integer member, the test holds for a value of an integer member equal to 2, the literal
-converted to it, and that member keeps its type. When `x`'s type has no integer member, it
-compares by value, the literal converted to a float member that holds the value, and
-`x` keeps its type.
+converted to it, and that member keeps its type. When `x`'s type has no integer member, the test
+holds for a value of the float member a delivery lands the literal in (`f64` over `f32`,
+[T3.1](#t3-1)) equal to it, the literal converted to that member, and narrows to that member.
 The same holds for a set of integer literals of one type.
 
 ```vl
@@ -738,11 +738,11 @@ declaration the value was built from. When `T` is a literal type, `is` is a valu
 over a type with integer and float members a numeric literal selects the member of its own kind
 first ([T3.3](#t3-3)). Over a type with an integer member, `==` reads a number literal at that
 member too, and compares numbers of one type ([expressions.md §E3.1](expressions.md#e3-1)), so the
-two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over float members only, both read
+two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over a union of floats, both read
 the literal at the member a delivery lands it in, `f64` over `f32` ([T3.1](#t3-1)), and compare by
 value there, so an `f32` holding `2.0` in an `f32 | f64` is neither `== 2` nor `is 2`, and an
-`f64` holding `2.0` is both. A map key reads the literal at the same member
-([records.md §T7.3](records.md#t7-3)). `==` narrows nothing.
+`f64` holding `2.0` is both, and narrows to `f64` under `is`. A literal map key is delivered at
+the same member ([records.md §T7.3](records.md#t7-3)). `==` narrows nothing.
 
 ```vl
 function g(): f32 | f64 {
@@ -756,8 +756,17 @@ function h(): f32 | f64 {
 print(g() == 2) // prints false
 print(g() is 2) // prints false
 print(h() == 2) // prints true
-print(h() is 2) // prints true
+const x = h()
+if x is 2 {
+  const y: f64 = x
+  print(y) // prints 2
+}
 ```
+
+> Why: `==`, `is` and a map key read a number literal at one member, so the three agree wherever
+> the values are comparable. `==` does not compare by value, because a strict map key could not
+> agree with it: `i32` 2 and `f64` 2.0 are two keys. The door is one-way: by-value `is` would change
+> `g() is 2` to true.
 
 ```vl
 const y: i32 | f64 = 2.0
