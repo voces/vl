@@ -216,7 +216,7 @@ if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
 `std:process` and `std:args` re-export the error types of their results this way; the errno
-constants and `errnoName` stay `std:fs`'s alone.
+constants and `errnoName` are `std:fs`'s alone.
 
 ```vl
 import { IoError, getEnv } from "std:env"
@@ -232,8 +232,9 @@ if v is IoError {
 ```
 
 > Why: A caller narrows the result with `is`, which needs the error type's name; without the
-> re-export, handling one module's failure would take an import from a module the caller never
-> chose.
+> re-export, narrowing one module's failure would take an import from a module the caller never
+> chose. Comparing a `code` or rendering it with `errnoName` is `std:fs`'s vocabulary and takes
+> its import.
 
 <a id="std2-6"></a>**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
 check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
@@ -324,6 +325,9 @@ print(join(["a", "b"], " ").length) // prints 3
 
 A second name for one operation is not kept: `std:str`'s `padStart` has no other spelling, and a
 string's UTF-8 bytes and their count are its own `bytes()` and `length`.
+
+> Status: an import of `padLeft`, `utf8Length` or `encodeUtf8` is refused as an unknown export;
+> the message does not name the replacement yet ([STD2.3](#std2-3)).
 
 > Why: A second name or a second home for one operation is duplication a reader must learn is the
 > same thing. A type re-export saves the import that narrowing a result needs, and `join`'s puts a
