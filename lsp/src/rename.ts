@@ -1,52 +1,23 @@
-// Rename symbol (D9.7) — the planning + edit-assembly layer behind
-// `textDocument/prepareRename` and `textDocument/rename`.
+// Rename symbol (D9.7): planning and edit assembly behind `prepareRename` and `rename`, free
+// of `vscode-languageserver` and `node:fs` so tests drive it.
 //
-// Like `typeFeatures.ts`/`moduleGraph.ts`, this module is runtime-agnostic (no
-// `vscode-languageserver`, no `node:fs`) so unit tests can drive it; the
-// Node server (`server.ts`) wraps the results in the LSP wire shapes.
+// `referencesAt` reports occurrences in every committed module at module-local positions, so it
+// serves only bindings declared in the entry; everything else goes through the module-0
+// `referencesInEntry`. Import specifiers have no symbol occurrence, so an import-statement scan
+// finds and rewrites them, resolving specifiers with the compiler's resolver.
 //
-// The reference machinery this rides, and the two measured facts that shape it:
+//   Cursor on…                              Renames…
+//   a local, non-exported binding           its same-file occurrences
+//   an exported declaration, a use, or      the exported name everywhere: the declaration,
+//     the source side of an import            plain importers' uses, and every specifier's
+//                                             source side (aliases and their uses stay)
+//   an alias `y` of `import { x as y }`     the alias token and this file's uses of `y`
 //
-//   • `referencesAt` returns the binding's occurrences across EVERY committed
-//     module, each at its own module-local line/col — so for an IMPORTED name
-//     the dependency's decl occurrence arrives at coordinates that are wrong
-//     for the current document. Rename therefore uses `referencesAt` only for
-//     bindings DECLARED in the entry (all their occurrences are module 0 by
-//     construction) and `referencesInEntry` (module-0-filtered) everywhere else.
-//   • Import specifiers are parser-skipped: neither `import { add }`'s `add`
-//     nor an `x as y` alias token has a symbol occurrence. The host-side
-//     import-statement scan below is what finds and rewrites them, resolving
-//     each statement's specifier with the same pure string math as the
-//     compiler's `modResolveSpecifier` (`compiler/driver.vl`).
-//
-// ── Alias/import-edge semantics, as decided (D9.7) ─────────────────────────────
-//
-//   Cursor on…                          Renames…
-//   a local, non-exported binding       every same-file occurrence (single-file)
-//   an EXPORTED decl, or a use/import   the exported name everywhere: the decl,
-//     specifier of a PLAIN import       every plain importer's uses, and every
-//                                       import specifier's SOURCE side (aliased
-//                                       importers keep their alias + uses)
-//   the alias of `import { x as y }`    ONLY the local alias: the `y` token in
-//     (the `y` token, or a use of `y`)  the import + this file's uses of `y`
-//   the source side (`x`) of an         the exported name everywhere — same as
-//     `x as y` specifier                renaming at its decl
-//
-//   Refused for safety (a wrong rename is worse than no rename):
-//   • any binding whose declaration lives in a `std:` module (or, via the
-//     host's `isStdKey`, under the workspace's own `std/` dir) — std is
-//     version-locked to the compiler, so renaming it from a user project is
-//     corruption;
-//   • a file importing the SAME export both plainly and under an alias
-//     (`import { x, x as y }`): the checker rewrites both locals to one
-//     canonical binding id, so their uses cannot be attributed to either
-//     specifier; likewise two aliases of one export;
-//   • a new name that fails the identifier grammar or is a hard OR soft
-//     keyword (soft keywords are contextual, but a name spelled `in`/`to`/
-//     `step`/`as`/`from`/`new`/`flat` re-parses as syntax where the parser
-//     tests for it — `for` headers, imports, `type N = new T`, `flat type`);
-//   • an import specifier whose statement does not resolve (no references to
-//     track).
+// Refused, since a wrong rename is worse than none: a binding declared in std (`isStdKey`);
+// a file importing one export twice (plainly and aliased, or under two aliases), whose uses
+// share one binding id; a new name that is not an identifier or is a hard or soft keyword
+// (soft keywords re-parse as syntax in `for` headers, imports, `type N = new T`); and a
+// specifier whose statement does not resolve.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { isStdKey as isStdKeyDefault } from "./editorText.ts";
@@ -64,10 +35,8 @@ import { type OpenDocument, pathToUri, uriToPath } from "./moduleGraph.ts";
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Why `newName` cannot be a binding name, or `undefined` when it can. The
- * grammar is the identifier grammar (`[A-Za-z_][A-Za-z0-9_]*`); the refused
- * word list is the lexer's hard keywords PLUS the parser's contextual soft
- * keywords (see the module header for why soft keywords are refused too).
+ * Why `newName` cannot be a binding name, or `undefined`: it must match
+ * `[A-Za-z_][A-Za-z0-9_]*` and be neither a hard nor a soft keyword.
  */
 export const invalidNewNameReason = (newName: string): string | undefined => {
   if (!IDENT_RE.test(newName)) {
@@ -87,10 +56,8 @@ export const invalidNewNameReason = (newName: string): string | undefined => {
 // ---- cursor word extraction --------------------------------------------------
 
 /**
- * The identifier straddling `character` on the 0-based `line` of `source`, with
- * its exact range — the span `prepareRename` returns so the client shows the
- * right placeholder. `undefined` when the cursor is not on a word or the word
- * is number-shaped (a literal, not an identifier).
+ * The identifier straddling `character` on 0-based `line`, with its range (the
+ * `prepareRename` placeholder). `undefined` off a word or on a number.
  */
 export const wordRangeAt = (
   source: string,
@@ -120,12 +87,9 @@ export const wordRangeAt = (
 import type { SpecResolver } from "./typeFeatures.ts";
 
 /**
- * One specifier of an `import { … } from "…"` statement, located exactly:
- * `sourceName`/`sourceRange` are the exported-name token (`x` in `x` or
- * `x as y`); `localName` is the name the import binds here (`y` for an alias,
- * else `sourceName`), with `localRange` set only for an alias; `key` is the
- * statement's specifier resolved by `resolve`, the compiler's resolver (`""` when
- * unresolvable).
+ * One import specifier: `sourceName`/`sourceRange` are the exported name (`x` in `x as y`),
+ * `localName` the name bound here (with `localRange` only for an alias), and `key` the
+ * statement's resolved module (`""` when unresolvable).
  */
 export type ImportSpecifierToken = {
   sourceName: string;
@@ -136,12 +100,9 @@ export type ImportSpecifierToken = {
 };
 
 /**
- * Locate every import specifier token in `source` (the module at `entryKey`).
- * The statement scan is the same statement-spanning regex `organizeImportEdits`
- * walks (`[^}]*` crosses newlines, keeping a multi-line import whole), gated to
- * LINE-LEADING `import` — the compiler's own module gate — so a commented-out
- * or string-embedded lookalike is skipped. A specifier that isn't `name` /
- * `name as local` shaped is skipped (no edit is safer than a wrong one).
+ * Every import specifier in `source`, from statements starting a line (a commented or
+ * string-embedded lookalike is skipped). Multi-line statements stay whole. A specifier not
+ * shaped `name` or `name as local` is skipped.
  */
 export const scanImportSpecifiers = (
   source: string,
@@ -199,11 +160,7 @@ export const scanImportSpecifiers = (
 
 // ---- rename planning ---------------------------------------------------------
 
-/**
- * The canonical export a cross-module rename targets — the same shape
- * `WasmChecker.referencesInEntry` consumes (1-based native `declLine`,
- * 0-based `declCol`, both of the decl NAME in the declaring module).
- */
+/** The canonical export a cross-module rename targets, in `WasmChecker.referencesInEntry`'s `target` shape. */
 export type RenameTarget = {
   key: string;
   exportedName: string;
@@ -212,15 +169,9 @@ export type RenameTarget = {
 };
 
 /**
- * What renaming at a position would do (see the module-header semantics table):
- *   `local`       — a binding declared in the entry, not exported: rewrite its
- *                   same-file occurrences (already collected, all module 0).
- *   `export`      — the exported name everywhere (decl + plain importers' uses
- *                   + every specifier's source side).
- *   `alias-local` — only the local alias of an `x as y` import (the alias token
- *                   + this file's uses).
- *   `refused`     — a nameable symbol rename declines, with the reason (shown
- *                   to the user); distinct from `undefined` (not on a symbol).
+ * What renaming at a position does (see the module header): `local` rewrites a non-exported
+ * entry binding, `export` the exported name everywhere, `alias-local` only an import alias;
+ * `refused` carries the reason shown to the user.
  */
 export type RenamePlan =
   | { kind: "local"; word: string; range: LspRange; occurrences: LspRange[] }
@@ -258,14 +209,9 @@ const MIXED_IMPORT_REFUSAL =
   "one specifier";
 
 /**
- * Classify the rename at (`line`, `character`) (0-based LSP) in `source` (the
- * document at `entryKey`). `undefined` = the position names no renameable
- * symbol at all (keywords, literals, unresolved words — `prepareRename`
- * returns null); a `refused` plan carries a reason worth surfacing.
- *
- * `isStdKey` decides what counts as a std declaration (the hard refusal); the
- * default is the `std:` key scheme — the server additionally treats the
- * workspace's own `std/` dir as std (dogfooding in the compiler repo).
+ * Classify the rename at the 0-based (`line`, `character`). `undefined` when nothing
+ * renameable is there. `isStdKey` defaults to the `std:` scheme; the server adds the
+ * workspace's `std/` dir.
  */
 export const planRenameAt = async (
   source: string,
@@ -344,12 +290,9 @@ export const planRenameAt = async (
     return { kind: "export", word: spec.sourceName, range: spec.sourceRange, target };
   }
 
-  // ── Cursor on a use of an imported binding? ─────────────────────────────────
-  // The checker's site-resolved declaration decides, so a method call renames the
-  // candidate its receiver picked. Without one, `sources` keys by the LOCAL name,
-  // which is what a plain use spells but not what a member property names. Confirm
-  // the cursor really is on that binding's occurrence (not a same-named local that
-  // shadows the import) via the module-0 occurrence set.
+  // A use of an imported binding. The checker's site-resolved declaration decides, so a
+  // method call renames the candidate its receiver picked; otherwise `sources` (keyed by local
+  // name) does, confirmed against the module-0 occurrences so a shadowing local is not taken.
   const site = await checker.definitionSiteAt(source, entryKey, read, line, character);
   const before = (source.split("\n")[line] ?? "").slice(0, range.start.character);
   const importedTarget: RenameTarget | undefined = site !== undefined
@@ -388,10 +331,8 @@ export const planRenameAt = async (
     // import — a local rename below.
   }
 
-  // ── A binding declared in the entry module. ─────────────────────────────────
-  // All of a locally-declared binding's occurrences are module 0 by
-  // construction (the entry's compile spans its imports, never its importers),
-  // so `referencesAt`'s bare ranges are directly usable here.
+  // A binding declared in the entry: its occurrences are all module 0, so `referencesAt`'s
+  // ranges apply directly.
   const refs = await checker.referencesAt(source, entryKey, read, line, character, true);
   if (refs.length === 0) return undefined; // not a tracked binding (type/builtin/…)
 
@@ -451,18 +392,10 @@ const addEdits = (
 };
 
 /**
- * Assemble the workspace edits for a non-refused {@link RenamePlan}.
- *
- * `local` / `alias-local` touch only the entry document (`entryUri`). `export`
- * ranges over the entry + every open document + the capped disk crawl's files
- * (`diskFiles`, from `enumerateWorkspaceFiles` — the same machinery as
- * find-references), one `referencesInEntry` compile per candidate; per
- * candidate, an aliased importer contributes only its specifier's SOURCE-side
- * token (its alias and uses are kept), and a mixed plain+alias importer
- * refuses the whole rename (see the module header).
- *
- * Returns `{ error }` instead of edits when a candidate makes the rename
- * unsafe — the caller surfaces the message and applies nothing.
+ * The edits for a non-refused {@link RenamePlan}. `local` and `alias-local` edit the entry
+ * only. `export` checks the entry, open documents and `diskFiles` one candidate at a time: an
+ * aliased importer contributes only its specifier's source side. Returns `{ error }` when a
+ * candidate makes the rename unsafe.
  */
 export const renameEdits = async (
   plan: Exclude<RenamePlan, { kind: "refused" }>,
@@ -500,9 +433,7 @@ export const renameEdits = async (
   // ── kind === "export": the canonical export, everywhere. ────────────────────
   const target = plan.target;
 
-  // Candidate documents: the entry, every open doc, and the disk crawl's files
-  // not already covered — deduplicated by module key, open-buffer text winning
-  // (the same assembly as `crossFileReferences`).
+  // Candidates: the entry, open documents and crawled files, by module key, open text winning.
   const docsByKey = new Map<string, { uri: string; text: string }>();
   docsByKey.set(entryKey, { uri: entryUri, text: entrySource });
   for (const d of openDocs) {
@@ -528,15 +459,10 @@ export const renameEdits = async (
         error: `${MIXED_IMPORT_REFUSAL} (${doc.uri})`,
       };
     }
-    // Every specifier's SOURCE side spells the exported name — rewrite it
-    // whether plain (`{ x }` → `{ z }`, matching the uses below) or aliased
-    // (`{ x as y }` → `{ z as y }`, alias + uses untouched).
+    // Every specifier's source side spells the exported name; aliases stay.
     addEdits(changes, seen, doc.uri, specs.map((s) => s.sourceRange), newName);
 
-    // Occurrences: the declaring file's decl + same-file uses, and a PLAIN
-    // importer's uses. An aliased importer's occurrences are its ALIAS's uses
-    // (the checker rewrites the alias to the canonical binding id — measured),
-    // so they are excluded: the alias keeps its name.
+    // An aliased importer's occurrences are its alias's uses, which keep their name.
     if (docKey !== target.key && aliased.length > 0) continue;
     const occs = await checker.referencesInEntry(doc.text, docKey, read, target);
     addEdits(changes, seen, doc.uri, occs.map((o) => o.range), newName);

@@ -16,22 +16,17 @@ const relativeTo = (root: string, filePath: string): string | undefined => {
 };
 
 /**
- * Whether `dir` IS a VL checkout root: both `compiler/entry.vl` and `std/fmt.vl`
- * present as direct children. Two markers, not one, the same reason
- * `scripts/vl-host/src/main.rs`'s `is_dev_tree` uses two — `std/` alone is also
- * what an unrelated project's own top-level directory can be named.
+ * Whether `dir` is a VL checkout root: `compiler/entry.vl` and `std/fmt.vl` both present,
+ * as in the host's `is_dev_tree` (a `std/` alone is a common directory name).
  */
 export const isVlCheckoutRoot = (dir: string): boolean =>
   existsSync(join(dir, "compiler", "entry.vl")) &&
   existsSync(join(dir, "std", "fmt.vl"));
 
 /**
- * The nearest ancestor of `filePath` (its own directory, or one further up) that IS
- * a VL checkout root, or undefined when none is. Walked from the FILE, not from an
- * open workspace folder, so an unrelated project's own root never qualifies and a
- * worktree resolves to ITS OWN `compiler/`/`std/`, not a sibling checkout's.
- * Memoized per directory queried, since `lint()` runs on every keystroke and the
- * markers do not move mid-session; `resetVlRootCache` is for tests only.
+ * The nearest ancestor of `filePath` that is a VL checkout root, or undefined. Walked from the
+ * file, so a worktree resolves to its own checkout. Memoized per directory, since `lint()`
+ * runs per keystroke; `resetVlRootCache` is for tests.
  */
 const vlRootCache = new Map<string, string | undefined>();
 
@@ -63,10 +58,8 @@ export const vlRootFor = (filePath: string): string | undefined => {
 };
 
 /**
- * `filePath` as `lint()`'s `path` argument wants it: relative to the nearest VL
- * checkout root above it. `compiler/lint.vl`'s `scaIsCompiler`/`scaIsStd` then
- * prefix-match it, exactly as the CLI does for a target run from its own checkout
- * root. `undefined` outside any VL checkout, where the path-scoped rules decline.
+ * `filePath` relative to its VL checkout root, as `lint()`'s `path` (prefix-matched by
+ * `scaIsCompiler`/`scaIsStd`). `undefined` outside a checkout, where path-scoped rules decline.
  */
 export const lintPathFor = (filePath: string): string | undefined => {
   const root = vlRootFor(filePath);
