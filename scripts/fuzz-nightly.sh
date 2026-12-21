@@ -151,15 +151,15 @@ comm -23 "$OUT_DIR/cur.txt" "$OUT_DIR/base.txt" > "$OUT_DIR/new.txt" || : > "$OU
 
 unsound_new="$(grep -vP '^REJECT\t' "$OUT_DIR/new.txt" || true)"
 
-# Split off the unsound findings an OPEN inventory row already names (--filed). A filed line
-# whose row has closed stays in unsound_new: the closed row's defect is back.
+# Split off the unsound findings a known case (tests/cases/known/) already names (--filed). A
+# filed line whose case has closed stays in unsound_new: the closed case's defect is back.
 unsound_filed=""
 if [ -n "$FILED" ] && [ -n "$unsound_new" ]; then
-  "$VL" run scripts/inventory/ls.vl -- --status open | awk '{print $1}' | sort -u > "$OUT_DIR/open_ids.txt" \
-    || { echo "fuzz-nightly: cannot list open inventory rows for --filed"; exit 2; }
+  ls tests/cases/known | sed 's/-.*//' | sort -u > "$OUT_DIR/open_ids.txt" \
+    || { echo "fuzz-nightly: cannot list the known cases for --filed"; exit 2; }
   grep -P '^D[0-9]+\t' "$FILED" | sort -u > "$OUT_DIR/filed.txt" || : > "$OUT_DIR/filed.txt"
   printf '%s\n' "$unsound_new" > "$OUT_DIR/unsound_new.txt"
-  # Each unsound line -> "D<id>\tCLASS\tSHAPE" when an open row files it, else kept as new.
+  # Each unsound line -> "D<id>\tCLASS\tSHAPE" when a known case files it, else kept as new.
   awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] { open[$1] = 1; next }
     FILENAME == ARGV[2] { if (open[$1]) filed[$2 FS $3] = $1; next }
     $0 != "" { k = $1 FS $2; if (k in filed) print filed[k], $1, $2 > "/dev/stderr"; else print }' \

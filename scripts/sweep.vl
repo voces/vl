@@ -3,7 +3,7 @@
 // Kind: grader
 //
 //     vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl>
-//         [--shard K/N] [--population all|cases|inventory] [--std <dir>] [--vl <bin>]
+//         [--shard K/N] [--population all|cases] [--std <dir>] [--vl <bin>]
 //     vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...
 //     vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl>
 //
@@ -56,65 +56,26 @@ import {
   writeText,
 } from "./lib/corpus"
 import { jobsFromEnv, norm } from "./lib/census-grade"
-import {
-  contains,
-  isWordByte,
-  parseRows,
-  resolve,
-  splitFiles,
-} from "./lib/inventory"
+import { hasDirective, knownCaseOf } from "./lib/directives"
 
 const SELF = "scripts/sweep.vl"
 const CASES = "tests/cases"
-const INVENTORIES = ["docs/internals/inventory"]
 const CHUNK = 100
-// Where witnesses are written: a fixed path inside the checkout, because a module records
-// the path of a file outside any project root, and a temporary one differs every run.
-const WITNESSES = "build/sweep/witnesses"
 
 // ── the population ─────────────────────────────────────────────────────────────────
 
-// One program: its key in a recording, the file compiled, whether it is run or only
-// checked, and for a witness the source to write to `file` before it is graded.
-type Prog = { key: string, file: string, run: boolean, src: string }
-
-// The text after `//` and `@` of every directive-shaped line (`^\s*//\s*@`) of `src`.
-function directiveTails(src: string): string[] {
-  const out: string[] = []
-  for l in splitLines(src) {
-    const t = lstripWs(l)
-    if !startsWith(t, "//") { continue }
-    const u = lstripWs(t.slice(2, t.length))
-    if startsWith(u, "@") { out.push(u.slice(1, u.length)) }
-  }
-  return out
-}
-
-// Whether a directive tail is `name` followed by a regex word boundary.
-function names(tails: string[], name: string): boolean {
-  for t in tails {
-    if (
-      startsWith(t, name)
-      && (t.length == name.length || !isWordByte(t[name.length]))
-    ) {
-      return true
-    }
-  }
-  return false
-}
+// One program: its key in a recording, the file compiled, and whether it is run or only checked.
+type Prog = { key: string, file: string, run: boolean }
 
 // How a `tests/cases` file is graded, by the tiers `tests/vl-align/native_align.test.vl`
-// reads from its directives: "run" for the run and trap tiers, "check" for the reject,
-// emit-reject and accept tiers, "" for a file that claims none (a module part).
+// reads from its directives: "run" for the run and trap tiers and for a `@known` case, "check"
+// for the reject, emit-reject and accept tiers, "" for a file that claims none (a module part).
 function caseTier(src: string): string {
-  const ds = directiveTails(src)
-  let log = false
-  for t in ds {
-    if startsWith(t, "log ") { log = true }
+  for d in ["run", "log", "trap", "known"] {
+    if hasDirective(src, d) { return "run" }
   }
-  if names(ds, "run") || log || names(ds, "trap") { return "run" }
   for d in ["emit-error", "error", "no-instantiate", "check", "warning", "hint", "info"] {
-    if names(ds, d) { return "check" }
+    if hasDirective(src, d) { return "check" }
   }
   return ""
 }
@@ -128,42 +89,16 @@ function casesPop(out: Prog[]) {
   }
   for p in sortStrings(files) {
     const tier = caseTier(readText(p))
-    if tier != "" { out.push({ key: p, file: p, run: tier == "run", src: "" }) }
-  }
-}
-
-// Every row's witness that is one file naming no relative import and no `@@repeat`, keyed
-// `<row file>#<id>` and written to `<wdir>/<inventory>/<id>.vl` when graded. Witnesses are
-// run, as `scripts/check-filed-witnesses.vl` runs them.
-function inventoryPop(out: Prog[], wdir: string) {
-  for dir in INVENTORIES {
-    const inv = dir.slice(dir.lastIndexOf("/") + 1, dir.length)
-    for doc in resolve(dir) {
-      for r in parseRows(doc, splitLines(univNl(readText(doc)))) {
-        if r.repro == "" || contains(r.repro, "@@repeat(") { continue }
-        const fs = splitFiles(r.repro)
-        if fs.length != 2 { continue }
-        if contains(fs[1], "\"./") || contains(fs[1], "\"../") { continue }
-        out.push(
-          {
-            key: doc + "#" + r.id,
-            file: "\{wdir}/\{inv}/\{r.id}.vl",
-            run: true,
-            src: fs[1],
-          },
-        )
-      }
-    }
+    if tier != "" { out.push({ key: p, file: p, run: tier == "run" }) }
   }
 }
 
 // The population `name` names, sorted by key; exits 1 on a key that appears twice.
-function population(name: string, wdir: string): Prog[] {
+function population(name: string): Prog[] {
   const all: Prog[] = []
   if name == "all" || name == "cases" { casesPop(all) }
-  if name == "all" || name == "inventory" { inventoryPop(all, wdir) }
-  if (name != "all" && name != "cases" && name != "inventory") {
-    die("sweep: unknown population \{name} (all, cases, inventory)", 2)
+  if name != "all" && name != "cases" {
+    die("sweep: unknown population \{name} (all, cases)", 2)
   }
   const byKey: Map<string, Prog> = Map()
   for p in all {
@@ -340,7 +275,7 @@ function runFailed(
 ): Got {
   let outcome = "run_error"
   if code == 124 { outcome = "timeout" }
-  else if contains(text, COMPILER_TRAPPED) { outcome = "compiler_trap" }
+  else if text.includes(COMPILER_TRAPPED) { outcome = "compiler_trap" }
   else if anyIn(text, INVALID) { outcome = "invalid_wasm" }
   else if anyIn(text, TRAP) { outcome = "trap" }
   let said = ""
@@ -521,7 +456,7 @@ function gradeChunk(file: string) {
   while k < lines.length {
     if lines[k] != "" {
       const f = lines[k].split("\t")
-      progs.push({ key: f[0], file: f[1], run: f[2] == "1", src: "" })
+      progs.push({ key: f[0], file: f[1], run: f[2] == "1" })
     }
     k = k + 1
   }
@@ -637,15 +572,14 @@ function record(args: string[]): i32 {
   )
   const std = absolute(abs, flagArg(args, "--std", "std"))
   const root = makeTempDir()
-  const wdir = WITNESSES
-  const all = population(pop, wdir)
+  const all = population(pop)
   const mine: Prog[] = []
   let i = 0
   while i < all.length {
     if i % sh[1] == sh[0] - 1 { mine.push(all[i]) }
     i = i + 1
   }
-  const dirs: string[] = ["-p", wdir + "/inventory", wdir + "/inventory-2"]
+  const dirs: string[] = ["-p"]
   const chunks: string[] = []
   let at = 0
   while at < mine.length {
@@ -665,11 +599,6 @@ function record(args: string[]): i32 {
     chunks.push(join(body, "\n") + "\n")
   }
   spawn("mkdir", dirs)
-  for p in mine {
-    if p.src != "" && !(exists(p.file) && readText(p.file) == p.src) {
-      writeText(p.file, p.src)
-    }
-  }
   let k = 0
   const list: string[] = []
   while k < chunks.length {
@@ -735,16 +664,12 @@ function record(args: string[]): i32 {
 // with every witness written to its file, for a tool that grades the same population itself.
 function list(args: string[]): i32 {
   const sh = shardOf(flagArg(args, "--shard", "1/1"))
-  const all = population(flagArg(args, "--population", "all"), WITNESSES)
-  spawn("mkdir", ["-p", WITNESSES + "/inventory", WITNESSES + "/inventory-2"])
+  const all = population(flagArg(args, "--population", "all"))
   const out: string[] = []
   let i = 0
   while i < all.length {
     const p = all[i]
     if i % sh[1] == sh[0] - 1 {
-      if p.src != "" && !(exists(p.file) && readText(p.file) == p.src) {
-        writeText(p.file, p.src)
-      }
       let r = "0"
       if p.run { r = "1" }
       out.push("\{p.key}\t\{p.file}\t\{r}")
@@ -783,7 +708,7 @@ function merge(args: string[]): i32 {
       recs[c] = r
     }
   }
-  const want = population(pop, "")
+  const want = population(pop)
   let missing = 0
   for p in want {
     if recs[p.key] == null {
@@ -834,12 +759,6 @@ function jsonOf(s: string): string {
   return "\"" + s + "\""
 }
 
-// The population a key belongs to.
-function popOf(key: string): string {
-  if startsWith(key, CASES + "/") { return "cases" }
-  return "inventory"
-}
-
 function isTrap(r: JsonMap): boolean {
   return strField(r, "outcome") == "compiler_trap"
 }
@@ -860,24 +779,17 @@ function listFirst(title: string, keys: string[]) {
 }
 
 // The owed refusals a PR lists, `<cell key> <D-id>` per line, or `<cell key> <D-id> trap:
-// <sentence>` (scripts/sweep.md, "Owed refusals"): a clause-1 row's witness that ran wrong and
+// <sentence>` (scripts/sweep.md, "Owed refusals"): a known case's program that ran wrong and
 // is now refused at check, or stops at the `__trap__` that prints that sentence, by design.
 const OWED = "scripts/sweep-owed.txt"
 
-// The status line of inventory row `id` (its first `**` line), or "" when no row file exists.
-// Closed rows below the archived floor (D<20100) have no file after archive.md was retired.
-function rowStatus(id: string): string {
-  const p = "docs/internals/inventory/\{id}.md"
-  if exists(p) {
-    for l in splitLines(univNl(readText(p))) {
-      if startsWith(l, "**") { return l }
-    }
-  }
-  if startsWith(id, "D") && id.length >= 2 {
-    const n = parseI32(id.slice(1, id.length))
-    if n is i32 && n > 0 && n < 20100 { return "archived | clause 1 | loud" }
-  }
-  return ""
+// Whether `id` names a known case (`directives.vl:knownCaseOf`), or lies below the D20100 floor
+// of ids that have no case file.
+function rowFiled(id: string): boolean {
+  if knownCaseOf("", id) != "" { return true }
+  if !startsWith(id, "D") || id.length < 2 { return false }
+  const n = parseI32(id.slice(1, id.length))
+  return n is i32 && n > 0 && n < 20100
 }
 
 // Whether outcome `o` is what an owed entry lists: a check refusal; a trap where it names a
@@ -986,8 +898,8 @@ function diff(argsIn: string[]): i32 {
     print(USAGE)
     return 2
   }
-  // Each listed key with its row and, for a designed trap, the sentence it must print; refused
-  // when the row is missing or not clause 1.
+  // Each listed key with its id and, for a designed trap, the sentence it must print; refused
+  // when the id names no known case.
   const owedKey: string[] = []
   const owedRow: string[] = []
   const owedSays: string[] = []
@@ -1022,17 +934,8 @@ function diff(argsIn: string[]): i32 {
         )
         continue
       }
-      const st = rowStatus(parts[1])
-      if st == "" {
-        owedBad.push("    \{parts[0]}  (\{parts[1]} has no inventory row)")
-      } else if findFrom(st, "clause 1", 0) < 0 {
-        owedBad.push(
-          "    \{parts[0]}  (\{parts[1]}'s status line does not say clause 1)",
-        )
-      } else if rp >= 0 && findFrom(st, "loud", 0) < 0 {
-        owedBad.push(
-          "    \{parts[0]}  (\{parts[1]}'s status line does not name the refusal)",
-        )
+      if !rowFiled(parts[1]) {
+        owedBad.push("    \{parts[0]}  (\{parts[1]} names no known case)")
       } else {
         owedKey.push(parts[0])
         owedRow.push(parts[1])
@@ -1053,7 +956,6 @@ function diff(argsIn: string[]): i32 {
   const traps: string[] = []
   const onlyA: string[] = []
   const onlyB: string[] = []
-  const bytesBy: Map<string, i32> = Map()
   for c in sortStrings(a.keys()) {
     const x = a[c]
     const y = b[c]
@@ -1075,7 +977,7 @@ function diff(argsIn: string[]): i32 {
       owedLanded.push(c)
     }
     if xo == "runs" && yo != "runs" {
-      // A listed clause-1 witness may stop running only into a check refusal, or into the
+      // A listed program may stop running only into a check refusal, or into the
       // `__trap__` whose sentence it lists.
       if oi >= 0 && owedReached(owedSays[oi], x, y, c, oracleTraps, oracleOut) {
         owedUsed.push("    \{c}  (\{owedRow[oi]})  \{ch}")
@@ -1084,14 +986,9 @@ function diff(argsIn: string[]): i32 {
       }
     }
     if isTrap(y) && !isTrap(x) { traps.push("    \{c}  \{ch}") }
-    if ch != "" {
-      movers.push("    \{c}  \{ch}")
-    } else if strField(x, "module") != strField(y, "module") {
-      bytes.push(c)
-      bytesBy[popOf(c)] = (bytesBy[popOf(c)] ?? 0) + 1
-    } else {
-      same = same + 1
-    }
+    if ch != "" { movers.push("    \{c}  \{ch}") }
+    else if strField(x, "module") != strField(y, "module") { bytes.push(c) }
+    else { same = same + 1 }
   }
   for c in sortStrings(b.keys()) {
     if a[c] == null { onlyB.push(c) }
@@ -1101,10 +998,6 @@ function diff(argsIn: string[]): i32 {
   )
   count("same", same)
   count("bytes-only movers", bytes.length)
-  for p in ["cases", "inventory"] {
-    const n = bytesBy[p] ?? 0
-    if n > 0 { count("  of them " + p, n) }
-  }
   count("output movers", movers.length)
   count("runs -> not-runs  (blocking)", lost.length)
   count("owed refusals accepted", owedUsed.length)
@@ -1157,7 +1050,7 @@ function diff(argsIn: string[]): i32 {
   return 0
 }
 
-const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases|inventory] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>] [--oracle-traps <file>] [--oracle-out <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
+const USAGE = "usage: vl run scripts/sweep.vl -- record --compiler <seed> --out <file.jsonl> [--shard K/N]\n           [--population all|cases] [--std <dir>] [--vl <bin>]\n       vl run scripts/sweep.vl -- merge --out <file.jsonl> [--population P] <shard.jsonl>...\n       vl run scripts/sweep.vl -- diff <base.jsonl> <cand.jsonl> [--owed <file>] [--oracle-traps <file>] [--oracle-out <file>]\n       vl run scripts/sweep.vl -- list [--population P] [--shard K/N]\nRun from the checkout root (scripts/sweep.md)."
 
 function main(args: string[]): i32 {
   if args.length == 2 && args[0] == "--grade-chunk" {

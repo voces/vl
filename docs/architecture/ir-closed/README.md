@@ -198,5 +198,5 @@ could tell the two apart. An identity-free value of constants rebuilt at every e
 
 Partial. Every unit goes through the IR; the builder is not yet a closed language, and the
 lowering is exhaustive over ops only.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism ir-closed`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.

@@ -255,19 +255,13 @@ function half(): P {
 > and an alias sees it: reversing that, to a record built afresh each time it completes, changes
 > what the loop example prints from 220 to 110.
 
-> Cost: a record under construction is one local and one assigned bit per field until it is
-> complete, and the record is built once, at the store that completes it. A record that one path
-> reaches complete and another incomplete, as in a loop that completes it, keeps a built bit:
-> each field store tests it, and a store where it may be set also writes the record. A record
-> every path completes at the same store keeps no bit.
-
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524). A record under construction over a closed record type
 > runs as this rule says; it is built where a store completes it, so each field store before
 > that tests a built bit when the record has one, and a call that reads a top-level one before
 > it is complete is refused by [S3.2](#s3-2). A function that assigns a field of a
 > top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
-> `r.[f] = v`, are not built yet (D18835). No scaling case holds the Cost line yet. A `readonly` field does not
+> `r.[f] = v`, are not built yet (D18835). A `readonly` field does not
 > parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it

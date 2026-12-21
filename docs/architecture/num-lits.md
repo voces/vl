@@ -189,5 +189,5 @@ left operand's width, which the count's spelling does not choose.
 
 Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
 few that round or wrap a tree at the wrong width, and one store does not join the width solve.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism num-lits`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: num-lits$" tests/cases/known`.

@@ -244,5 +244,5 @@ optimisation level or call site: one find and one entry read answer each.
 
 Partial. The layouts hold for every collection; whether a list is written is approximated, and
 legacy writers emit part of the map walk.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism collections`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: collections$" tests/cases/known`.

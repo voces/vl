@@ -60,7 +60,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 ```markdown
 ## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> merges audited: <old_sha>..<new_sha>)
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
-- **Repo size**: <tracked_files> files (<delta> this window; target <6,000)
+- **Repo size**: <tracked_files> files (<delta> this window)
 - **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window; target <=220,000)
 - **Legacy files left**: `wasmEmit` <N>k | `emit_mono` <N>k | `emit_elab` <N>k | `check_fn_tag` <N>k | `check_write_scan` <N>k | `emit_classify` <N>k
 - **Speed and CI**: fast check <X.X>s | CI workflows <W> (<delta>) | oracle agreement: <clean / N issues>
