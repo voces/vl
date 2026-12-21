@@ -8,7 +8,8 @@
 // and subnormals, each at both signs. A double is spelled as its two 32-bit halves, so the
 // program has no negative literal.
 //
-// GATING: `SELFHOST_NATIVE_ALIGN=1` and the built binary + seed wasm, as the other `vl_` tests.
+// GATING: `SELFHOST_NATIVE_ALIGN=1` and the built binary + seed wasm, as the other gated tests
+// (`ci-release-shape`).
 // No assertion library, per CLAUDE.md.
 //
 // @test-timing native
