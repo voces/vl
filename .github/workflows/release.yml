@@ -4,11 +4,6 @@ name: Release
 on:
   push:
     tags: ["runtime-v*"]
-  # Twice daily 12h apart (06:17 and 18:17 PST), never per-commit: each run costs a full seed build.
-  # A scheduled run is skipped when seed-latest already names the head commit.
-  schedule:
-    - cron: "17 2 * * *"
-    - cron: "17 14 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -39,36 +34,24 @@ env:
 
 jobs:
   publish-seed:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.target == 'seed' || inputs.target == 'all'))
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'seed' || inputs.target == 'all')
     concurrency:
       group: publish-seed
       cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
-      - id: fresh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          have=$(gh release download seed-latest -R "$REPO" -p seed-fingerprint.txt -O - 2>/dev/null | sed -n 's/^commit: *//p')
-          if [ "$EVENT" = schedule ] && [ "$have" = "$PUBLISH_SHA" ]; then echo "go=false" >> "$GITHUB_OUTPUT"; else echo "go=true" >> "$GITHUB_OUTPUT"; fi
-      - if: steps.fresh.outputs.go == 'true'
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-      - if: steps.fresh.outputs.go == 'true'
-        uses: actions/checkout@v5
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.PUBLISH_SHA }}
       - id: rustc
-        if: steps.fresh.outputs.go == 'true'
         run: echo "v=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
       - id: vlbin
-        if: steps.fresh.outputs.go == 'true'
         uses: actions/cache@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: vl-bin-${{ runner.os }}-${{ steps.rustc.outputs.v }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}
-      - if: steps.fresh.outputs.go == 'true' && steps.vlbin.outputs.cache-hit != 'true'
+      - if: steps.vlbin.outputs.cache-hit != 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -79,11 +62,10 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ steps.rustc.outputs.v }}-
             cargo-${{ runner.os }}-
-      - if: steps.fresh.outputs.go == 'true' && steps.vlbin.outputs.cache-hit != 'true'
+      - if: steps.vlbin.outputs.cache-hit != 'true'
         run: cargo build --release
         working-directory: scripts/vl-host
       - id: reuse
-        if: steps.fresh.outputs.go == 'true'
         env:
           CI_RUN: ${{ inputs.ci_run }}
           GH_TOKEN: ${{ github.token }}
@@ -94,7 +76,7 @@ jobs:
           else
             echo "reused=false" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+      - if: steps.reuse.outputs.reused != 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -106,32 +88,28 @@ jobs:
           key: vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}
           restore-keys: |
             vl-seed4-${{ runner.os }}-
-      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+      - if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/fetch-seed.sh && ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint
         env:
           GH_TOKEN: ${{ github.token }}
-      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+      - if: steps.reuse.outputs.reused != 'true'
         run: scripts/vl-host/target/release/vl run scripts/native-fixpoint.vl --compiler build/vl-compiler.wasm
-      - if: steps.fresh.outputs.go == 'true'
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-      - if: steps.fresh.outputs.go == 'true'
-        run: npm ci
-      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+      - run: npm ci
+      - if: steps.reuse.outputs.reused != 'true'
         run: scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
-      - if: steps.fresh.outputs.go == 'true'
-        run: scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
+      - run: scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
       - name: Corpus oracle on published seed
-        if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           keep="$RUNNER_TEMP/fixpoint-build"; mkdir -p "$keep" && cp -a build/. "$keep/"
           trap 'rm -rf build && mkdir build && cp -a "$keep/." build/' EXIT
           cp "$RUNNER_TEMP/publish/vl-compiler.wasm" build/vl-compiler.wasm && rm -f build/vl-compiler.wasm.key
           VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle
       - name: Prove lineage, assemble, and upload seed-latest
-        if: steps.fresh.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
