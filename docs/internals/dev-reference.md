@@ -55,14 +55,14 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Late demands & re-type rows**: `vl run scripts/late-demands.vl -- --check` against `scripts/late-demands-baseline.txt` and `scripts/late-tags-baseline.txt` (`$VL_LATE_DEMANDS=1` prints keys; update baselines only from a fixpoint seed).
 - **Lint & structural budgets**:
   - `vl check --budget scripts/scan-budget-baseline.json` (`arena-scan-outside-pass`)
-  - `vl check --budget scripts/ladder-budget-baseline.json` (`kind-ladder-incomplete`/`kind-ladder-split`; `scripts/ladder-sets.vl`, `scripts/ladder-census.vl`)
+  - `vl check --budget scripts/ladder-budget-baseline.json` (`kind-ladder-incomplete`/`kind-ladder-split`; `scripts/ladder-sets.vl`)
   - `vl check --budget scripts/sentinel-budget-baseline.json` (`sentinel-index-unguarded`; `scripts/sentinel-census.vl`)
   - `vl check --budget scripts/comment-budget-baseline.json` (see [`comment-style.md`](comment-style.md))
 - **Cost bisects**: bisect at both L1 and L2 with fixpoint seeds under `timeout 300 <build>` (sweep surviving `vl build` processes before retrying). Grade cost by `$VL_FUEL=1` and `tests/vl-scaling/scaling_shape.test.vl`, not wall time.
 
 ## Corpus, census & capability matrices
 
-- **Distilled corpus**: `vl run scripts/silent-sweep/distilled/regress.vl -- <seed>` grades the distilled corpus (`redistil.vl` regenerates after a full census; read/write cell files via `loadCells`/`dumpCells` in `scripts/lib/corpus.vl`, materialize coordinate JSON via `scripts/silent-sweep/census/mkset.vl`, summarize via `scripts/goal-scoreboard.vl`).
+- **Distilled corpus**: `vl run scripts/silent-sweep/distilled/regress.vl -- <seed>` grades the distilled corpus (`redistil.vl` regenerates after a full census; read/write cell files via `loadCells`/`dumpCells` in `scripts/lib/corpus.vl`, summarize via `scripts/goal-scoreboard.vl`).
 - **Refusal criterion**: veto any `runs -> not-runs` regression, new compiler trap, or module build failure. Report `runs -> not-runs` and `-> silent` explicitly, never histogram deltas.
 - **Ablate before grouping**: delta-debug failing cells to minimal witnesses and ablate one ingredient at a time; never group silent cells by validator message alone. Write un-annotated spellings of witnesses before trusting a fix.
 - **Capability matrix**: build lowering, wire every delivery position, then narrow the gate. Grade templates with `vl run scripts/capability-matrix.vl -- <template>` (`--before`/`--after` for two seeds, `--keep` to inspect red cells).
