@@ -1324,7 +1324,7 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
-// E3.1: `==` on lists and records compares contents. A pattern (`wide`, S7.6) meets two numbers
+// E3.1: `==` on lists and records compares contents, records of one shape. A pattern (`wide`, S7.6) meets two numbers
 // of different types at the wider one.
 function equal(a: Val, b: Val, wide = false): boolean {
   if (a === null || b === null) return a === b;
@@ -1343,6 +1343,9 @@ function equal(a: Val, b: Val, wide = false): boolean {
   }
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide));
   if (a instanceof Rec && b instanceof Rec) {
+    // Records of two concrete shapes are unequal (T4.3): a record is built at one shape.
+    const sa = shapeOf(a), sb = shapeOf(b);
+    if (sa !== null && sb !== null && sa !== sb) return false;
     if (a.f.size !== b.f.size) return false;
     for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide)) return false; }
     return true;
@@ -1356,21 +1359,24 @@ function equal(a: Val, b: Val, wide = false): boolean {
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
-// Keys equal by the key relation (T7.3) share one string: an integral float keys as the integer
-// it equals, so a union key's `{a: 1}` and `{a: 1.0}` are one entry, and `-0.0` is `0`'s.
+// Keys equal by the key relation (T7.3) share one string: `==`, so a number keys by its type
+// and value (`-0.0` is `0.0`'s, every NaN one key) and a record by its fields.
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
-  if (v instanceof Flt && Number.isInteger(v.v)) return "n" + v.v;
   if (typeof v === "string") return "s" + v;
-  if (typeof v === "number") return "n" + v;
-  if (typeof v === "bigint") return "n" + v;
+  if (typeof v === "number") return "i" + v;
+  if (typeof v === "bigint") return "l" + v;
   if (typeof v === "boolean") return "b" + v;
   if (v === null) return "null";
-  if (v instanceof Flt) return "f" + v.v;
+  if (v instanceof Flt) return (v.w === 64 ? "f" : "g") + (v.v === 0 ? 0 : v.v);
   if (Array.isArray(v)) return "[" + v.map(keyOf).join(",") + "]";
   if (v instanceof Rec) return "{" + [...v.f].map(([k, x]) => k + ":" + keyOf(x)).join(",") + "}";
   throw new TypeFault("map key " + show(v));
 }
+
+// The canonical record type `o` was built at, or null where none or only a union was recorded; set
+// per interpreter.
+let shapeOf: (o: object) => string | null = () => null;
 
 const utf8 = new TextEncoder();
 const utf8d = new TextDecoder("utf-8", { fatal: true });
@@ -1399,7 +1405,10 @@ export class Interp {
   fuel: number;
   prior: Map<object, Val[]> | null;
   pins: Map<object, Val[]> | null;
-  constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) { this.fuel = fuel; this.prior = prior; this.pins = pins; }
+  constructor(fuel = 5_000_000, prior: Map<object, Val[]> | null = null, pins: Map<object, Val[]> | null = null) {
+    this.fuel = fuel; this.prior = prior; this.pins = pins;
+    shapeOf = (o) => { const b = builtAt.get(o); if (!b) return null; try { return b.t.k === "rec" || b.t.k === "name" ? this.canonTy(b.t, b.env) : null; } catch { return null; } };
+  }
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
   // this run entered: a write in an arm not taken or a closure never called pins its list as an
@@ -3523,7 +3532,7 @@ export class Interp {
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
           const k = this.eval(e.i, env, null);
-          return num(o.m.get(keyOf(k))?.[1] ?? null);
+          return num(o.m.get(this.keyIn(o, k))?.[1] ?? null);
         }
         const i = this.asI32(this.eval(e.i, env, null), "index");
         if (Array.isArray(o)) {
@@ -4513,7 +4522,7 @@ export class Interp {
       if (opFns) { this.callFn(this.pickOverload(opFns, o, env, t.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: t.i }, { name: null, v, e: null }], env, 0); return; }
       if (o instanceof VMap) {
         const k = this.eval(t.i, env, null);
-        const key = keyOf(k);
+        const key = this.keyIn(o, k);
         const old = o.m.get(key);
         const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
         const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
@@ -4534,6 +4543,8 @@ export class Interp {
   // A value written into a container built at a declared type meets that type's element (or the
   // field's type), so an empty container written there is built at it (ruling 4.4).
   // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
+  // The key relation's string for key `k` of map or set `o`, read at `o`'s key type (T7.3).
+  keyIn(o: Val, k: Val, map = true): string { return keyOf(litDefault1(this.atElem(o, k, undefined, map))); }
   atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;
@@ -4811,16 +4822,16 @@ export class Interp {
     if (o instanceof VMap) {
       switch (name) {
         case "set": {
-          const key = keyOf(a[0]);
+          const key = this.keyIn(o, a[0]);
           const old = o.m.get(key);
           const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
         }
-        case "get": return o.m.get(keyOf(a[0]))?.[1] ?? null;
-        case "has": return o.m.has(keyOf(a[0]));
-        case "delete": return o.m.delete(keyOf(a[0]));
+        case "get": return o.m.get(this.keyIn(o, a[0]))?.[1] ?? null;
+        case "has": return o.m.has(this.keyIn(o, a[0]));
+        case "delete": return o.m.delete(this.keyIn(o, a[0]));
         case "keys": return [...o.m.values()].map((e) => e[0]);
         case "values": return [...o.m.values()].map((e) => e[1]);
         case "clear": o.m.clear(); return VOID;
@@ -4834,8 +4845,8 @@ export class Interp {
           if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), v);
           return VOID;
         }
-        case "has": return o.m.has(keyOf(a[0]));
-        case "delete": return o.m.delete(keyOf(a[0]));
+        case "has": return o.m.has(this.keyIn(o, a[0], false));
+        case "delete": return o.m.delete(this.keyIn(o, a[0], false));
         // A set's values (and keys) in insertion order (builtin-methods-to-std.md).
         case "values": case "keys": return [...o.m.values()];
         case "clear": o.m.clear(); return VOID;

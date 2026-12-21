@@ -1826,8 +1826,9 @@ function eqNumRank(t: i32): i32 {
 
 // The refusal for two numbers of different concrete types that `lt` and `rt` hold at one place
 // (`at`, a field or element path), through nullables, list elements and record fields, or "".
-function eqNumMix(op: string, lt: i32, rt: i32, at: string, depth: i32): string {
-  if depth <= 0 || lt < 0 || rt < 0 { return "" }
+// `sl`/`sr` hold the pairs being walked, so a recursive type ends where its pair recurs.
+function eqNumMix(op: string, lt: i32, rt: i32, at: string, sl: i32[], sr: i32[]): string {
+  if lt < 0 || rt < 0 { return "" }
   const l = nonNullTy(lt)
   const r = nonNullTy(rt)
   if l < 0 || r < 0 { return "" }
@@ -1838,23 +1839,31 @@ function eqNumMix(op: string, lt: i32, rt: i32, at: string, depth: i32): string 
     return "`\{op}` compares numbers of one type, and this compares \{tyToStr(l)} with \{tyToStr(r)}\{where}"
       + " — convert one side with `as` (`x as \{to}`)"
   }
+  let k = 0
+  while k < sl.length {
+    if sl[k] == l && sr[k] == r { return "" }
+    k = k + 1
+  }
+  sl.push(l)
+  sr.push(r)
   const lo = tyAt(l)
   const ro = tyAt(r)
+  let m = ""
   if lo is TyArray && ro is TyArray {
-    return eqNumMix(op, lo.aElem, ro.aElem, at + "[]", depth - 1)
-  }
-  if lo is TyObj && ro is TyObj {
+    m = eqNumMix(op, tyElemOf(lo), tyElemOf(ro), at + "[]", sl, sr)
+  } else if lo is TyObj && ro is TyObj {
     let i = 0
-    while i < lo.objFieldNames.length {
+    while i < lo.objFieldNames.length && m == "" {
       const j = strListIndexOf(ro.objFieldNames, lo.objFieldNames[i])
       if j >= 0 {
-        const m = eqNumMix(op, lo.objFieldTypes[i], ro.objFieldTypes[j], at + "." + lo.objFieldNames[i], depth - 1)
-        if m != "" { return m }
+        m = eqNumMix(op, lo.objFieldTypes[i], ro.objFieldTypes[j], at + "." + lo.objFieldNames[i], sl, sr)
       }
       i = i + 1
     }
   }
-  return ""
+  sl.pop()
+  sr.pop()
+  return m
 }
 
 // `==` / `!=` over `lt` and `rt`: the operands must be mutually compatible and comparable.
@@ -1973,7 +1982,7 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   const eqMsg = if eqLitMisL != "" { eqLitMisL } else { eqPlain }
   if !eqMutual && !eqDeadByFlow(n, ix, -1, -1, eqMsg) { tErr(eqMsg, ix) }
   // Numbers compare at one concrete type ([E3.1]); a literal has adopted the other side's above.
-  const mix = if n.binIdent == 0 && eqMutual && cexLitPeel(n.binLeft) < 0 && cexLitPeel(n.binRight) < 0 { eqNumMix(n.binOp, lt, rt, "", 8) } else { "" }
+  const mix = if n.binIdent == 0 && eqMutual && cexLitPeel(n.binLeft) < 0 && cexLitPeel(n.binRight) < 0 { eqNumMix(n.binOp, lt, rt, "", [], []) } else { "" }
   if mix != "" {
     tErr(mix, ix)
     return TY_BOOL
