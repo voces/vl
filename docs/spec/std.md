@@ -80,11 +80,7 @@ print(xs.includes(2)) // prints true
 > Why: Only what VL cannot write itself is built in; everything else is ordinary std code, which
 > is read, reviewed and changed like any module.
 
-> Status: not yet in force. Lists still have built-in `map`, `filter`, `slice` and `get`,
-> and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and
-> `charCodeAt`, so `[1, 2, 3].filter((x: i32) => x > 1)` and `"abc".includes("b")` run
-> with no import. The move to std is sequenced behind six prerequisites
-> (`docs/internals/builtin-methods-to-std.md`).
+> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
 
 <a id="std1-4"></a>**STD1.4** `print` takes one value of a printable type. The printable types are `i32`, `i64`,
 `f32`, `f64`, `boolean`, `string` and `null`, and a union is printable when every member is. A
@@ -136,8 +132,7 @@ use, and `vl std --hash` names it.
 A `$VL_STD` that names no directory is an error when `vl` starts, naming the directory; it never
 stands for an empty std.
 
-> Status: a missing `$VL_STD` directory is accepted: `vl std` reports `0 modules`, and a program
-> fails only at its first `std:` import (D18603).
+> Status: partial: a missing `$VL_STD` directory is accepted: `vl std` reports `0 modules`, and a program fails at its first `std:` import.
 
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
@@ -188,7 +183,7 @@ print(parseI32("4x") ?? -1) // prints -1
 `value`. A std error type is a plain record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
 
 ```vl
-// diverges: D18835
+// diverges: see Status
 import { JsonError, fromJson } from "std:json"
 
 const r = fromJson<{ n: i32 }>("{\"n\": 3}")
@@ -203,11 +198,11 @@ if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
 > field, so `is` separates them at every `T` and no instance is refused. A bare `T | E` would make
 > a `T` that fits `E` by width answer as the error. A brand would not fix that: it is erased at
 > run time, so its exact base is refused at the instance, and a wider type of the same
-> representation reads as the brand (D18926). Keeping every std error a plain record lets one
+> representation reads as the brand. Keeping every std error a plain record lets one
 > `is` test serve every module. A union is untagged, so the
 > wrapper tags the side whose type the caller chooses.
 
-> Status: `fromJson<T>` is not in `std:json` yet; it is built with the shape functions (D18835).
+> Status: planned.
 
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
@@ -257,38 +252,39 @@ caller without running any of the program's exports, on every host, an embedder'
 
 ## <a id="std3"></a>STD3. The modules
 
-The modules `vl std --list` names, with the exports each declares in its source. A name
-marked *(type)* is a type; *(re)* means the module re-exports it from the module named.
+The modules `vl std --list` names. A module's exports are the `export` declarations of its
+source, which `vl std --dump <dir>` writes out.
 
-| module | for | exports |
-| --- | --- | --- |
-| `std:args` | the program's command-line arguments | `programArgs`; `Utf8Error` *(re, std:utf8)* |
-| `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted`; `join` *(re, std:str)* |
-| `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory | `atomicLoadI32`, `atomicStoreI32`, `atomicAddI32`, `atomicSubI32`, `atomicAndI32`, `atomicOrI32`, `atomicExchangeI32`, `atomicCompareExchangeI32`, `atomicWaitI32`, `atomicNotify` |
-| `std:base64` | RFC 4648 base64, standard alphabet, padded | `Base64Error` *(type)*, `encodeBase64`, `decodeBase64` |
-| `std:buffer` | byte buffers ([STD3.3](#std3-3)) | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |
-| `std:bytes` | a zeroed `u8[]`, integers read out of one, hex text, and bytes as text | `HexError` *(type)*; `zeroBytes`, `u16le`, `u16be`, `i16le`, `i16be`, `i32le`, `i32be`, `i64le`, `i64be`; `encodeHex`, `decodeHex`, `encodeHexI32`, `encodeHexI64`; `decodeUtf8Unchecked` |
-| `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text | `Instant`, `Duration` *(i64 nanosecond brands)*, `PlainDate`, `PlainTime`, `PlainDateTime`, `DateError` *(types)*; `plus`, `minus`, `since`, `instantFromEpochMillis`, `epochMillis`, `durationFromMillis`, `totalMillis`, `toPlainDateTimeUtc`, `toInstantUtc`, `toIso`, `toIsoUtc`, `parsePlainDate`, `parseInstant` |
-| `std:env` | the environment the program started with | `getEnv`; `EILSEQ`, `EINVAL`, `IoError`, `errnoName` *(re, std:fs)* |
-| `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
-| `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
-| `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
-| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) | `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`, `writeLine`, `flush`, `readAll`, `readLine` |
-| `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
-| `std:map` | updating a map entry in place | `update` |
-| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its plain name *(re, vl:intrinsics, from `__name__`)* |
-| `std:options` | long command-line options read out of an argument list | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `parseOptions` |
-| `std:panic` | stopping this program on a bug | `panic`, `PanicSite` *(type)* |
-| `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
-| `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source | `Rng` *(type and constructor)*, `nextI64`, `nextBelow`, `nextF64`, `randomBytes` |
-| `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes | `F32x4`, `U8x16`, `U16x8`, `I16x8`, `I32x4`, `Mask32x4`, `Mask8x16`, `Mask16x8`, `Lane4` *(types)*; shape-suffixed `splatF32`/`splatU8`/`splatU16`/`splatI16`/`splatI32`, `f32x4`, `load<Shape>`, `store<Shape>`; methods keyed on the receiver's shape (receiver overloading): `add`, `sub`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `select(m, other)`, `and`, `or`, `xor`, `andNot`, plus `addSat`/`subSat` on the integer shapes, `mul`, `div`, `abs`, `sqrt`, `reduceAdd`, `lane`, `withLane`, `dot`, `cross`, `normalize` on `F32x4`, `widenLow`/`widenHigh`, `narrowSatToU8x16`/`narrowSatToI16x8`/`narrowSatToU16x8`, and `not`, `anyTrue`, `allTrue`, `bitmask` on the masks; getters `x`, `y`, `z`, `w` |
-| `std:stats` | order statistics of an `f64` list | `median`, `percentile` |
-| `std:str` | string operations the core does not have | `startsWith`, `endsWith`, `lastIndexOf`, `split`, `join`, `replace`, `replaceAll`, `trimStart`, `trimEnd`, `trim`, `repeat`, `padStart`, `padEnd`, `toUpperAscii`, `toLowerAscii`, `toUpperLatin1`, `backwards`, `codePoints`, `indexOfFrom`, `startsWithAt`, `isAsciiSpace`, `isAsciiDigit`, `isAsciiAlpha`, `isAsciiAlnum`, `isAsciiHexDigit` |
-| `std:test` | the in-language test surface, driven by `vl test` | `CallerLoc` *(type)*, `describe`, `it`, `itSkip`, `beforeEach`, `afterEach`, `expect`, `not`, `toEqual`, `toBeCloseTo`, `toBeTrue`, `toBeFalse`, `fail`, `done`; `vltCount`, `vltNameLen`, `vltNameAt`, `vltSkipped`, `vltRun`, `vltFailLen`, `vltFailAt` |
-| `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant`, `Duration` *(re, std:date)* |
-| `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
-| `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
-| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `readWasmGlobal`, `wasmRecorded`, `wasmStdout`, `dropWasm` |
+| module | for |
+| --- | --- |
+| `std:args` | the program's command-line arguments |
+| `std:array` | list helpers, generic in the element type |
+| `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory |
+| `std:base64` | RFC 4648 base64, standard alphabet, padded |
+| `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
+| `std:bytes` | a zeroed `u8[]`, integers read out of one, hex text, and bytes as text |
+| `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text |
+| `std:env` | the environment the program started with |
+| `std:fmt` | numbers as text, and parsing them back |
+| `std:fs` | files and directories |
+| `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison |
+| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
+| `std:json` | RFC 8259 JSON as a VL value tree |
+| `std:map` | updating a map entry in place |
+| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
+| `std:options` | long command-line options read out of an argument list |
+| `std:panic` | stopping this program on a bug |
+| `std:path` | POSIX-style path text: the directory part, the file name, the extension, joining |
+| `std:process` | running another program, and ending this one |
+| `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source |
+| `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes; its methods are keyed on the receiver's shape |
+| `std:stats` | order statistics of an `f64` list |
+| `std:str` | string operations the core does not have |
+| `std:test` | the in-language test surface, driven by `vl test` |
+| `std:time` | the host's wall clock and monotonic clock |
+| `std:utf16` | strings as UTF-16 code units, and back |
+| `std:utf8` | strings as UTF-8 bytes, and back |
+| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) |
 
 <a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
 disjoint. A program may import both, and a method call picks by the receiver.
@@ -318,7 +314,7 @@ A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older sp
 `std:str`'s `padStart`, is retired, and an import of it is refused with a message naming
 `padStart` ([STD2.3](#std2-3)). A same-name re-export stays.
 
-> Status: not yet retired; `padLeft` still imports and runs.
+> Status: partial: `padLeft` still imports.
 
 > Why: A second name for one operation is duplication a reader must learn is the same thing; a
 > same-name re-export adds no second name, so it stays.
@@ -484,7 +480,7 @@ while i < 1000000 {
 `/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
 exits 1.
 
-> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671).
+> Status: partial: a forged `Stream` is admitted, and a write to it is dropped.
 
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
 > stream, and a stream as a value lets a function take its destination, while rendering through
@@ -684,10 +680,7 @@ function answer(i: WasmInstance): i32 {
 }
 ```
 
-> Status: until `print` is removed
-> (the `io` design's step 2), a module `vl build` writes still imports
-> `print`'s rows, and a guest's `__trap__` reason reaches the `msg` through them.
-> A forged handle is admitted today, as a forged `Stream` is (D19671).
+> Status: partial: a module `vl build` writes still imports `print`'s rows, through which a guest's `__trap__` reason reaches the `msg`, and a forged handle is admitted.
 
 > Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
 > value, and an instance stays usable after a trap, because a tool that drives a

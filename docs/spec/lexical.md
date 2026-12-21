@@ -26,10 +26,10 @@ print(inc(1)) // prints 2
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
 saying to start each line with `//`.
 
-> Status: the refusal reads "expected an expression but found SLASH" (D18504).
+> Status: partial: the refusal reads "expected an expression but found SLASH".
 
 ```vl
-// diverges: D18504
+// diverges: see Status
 /* block */ // refused: VL has no block comments; start each line with `//`
 ```
 

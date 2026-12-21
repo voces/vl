@@ -78,16 +78,15 @@ carry who decided it (`git log -S` on the rule).
 
 > Why: A `boolean` that is silently a number makes `flag + 1` and `count == true` legal, and both are mistakes.
 
-**Status.** A rule the compiler does not yet follow carries a `Status:` line. It says what
-happens today and cites the open inventory row or `ROADMAP.md` item. A std name a ruling retires
-is the one exception: its Status says only that it still imports, since the retirement is std
-work that goes through the std-api-reviewer agent ([std.md STD3.2](std.md#std3-2), [STD3.4](std.md#std3-4)). The rule is still the
-rule. The status line records the gap and does not relax the rule.
+**Status.** A rule the compiler does not fully follow ends with one `Status:` line:
+`Status: partial: <what differs, in words>`, or `Status: planned.` for a rule, or a part marked
+**[planned]**, that is ruled and not built. A rule with no `Status:` line is built. The line cites
+no defect id or date; a program the compiler gets wrong is a known case in `tests/cases/known/`.
+A std name a ruling retires says only that it still imports, since the retirement is std work
+that goes through the std-api-reviewer agent ([std.md STD3.2](std.md#std3-2), [STD3.4](std.md#std3-4)).
+The status line records the gap and does not relax the rule.
 
-> Status: `==` on two maps or two sets is refused today (D18495).
-
-A part of a rule marked **[planned]** is ruled and not built; the rule's `Status:` line says what
-happens today.
+> Status: partial: `==` on two maps or two sets is refused.
 
 **Open questions.** Where the sources are silent or disagree, the chapter writes
 `Open question:` and states what the compiler does today. The question is collected in
