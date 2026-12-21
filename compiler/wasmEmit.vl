@@ -532,6 +532,7 @@ import {
   curBuf,
   emitFailed,
   emitRootIx,
+  emitSoftFail,
   envCacheFes,
   externIdxAt,
   fRecRetTy,
@@ -559,9 +560,6 @@ import {
   fnStmts,
   fnTableSlot,
   fsIdxAt,
-  gEqHelpFn,
-  gEqHelpTy,
-  gEqHelpTyN,
   gHelpAsFail,
   gHelpInitFail,
   gHelpRvSync,
@@ -580,15 +578,12 @@ import {
   gInitReaders,
   gLitSegAt,
   gMapDeletes,
-  gMapSetFnBase,
   gPromoInStart,
-  gSawEqOp,
   gStrDataIx,
   gStrDataLen,
   gStrDataParts,
   gStrDataStart,
   gStrPoolIx,
-  gTailFnRows,
   globalStmts,
   helpUtf8DecFn,
   ia64Ty,
@@ -638,7 +633,6 @@ import {
   sFieldNames,
   sFieldStart,
   sHeapIdx,
-  sIsRefRow,
   sTy,
   svPairs,
   synthGlobalIdx,
@@ -1070,7 +1064,6 @@ import {
   fbF64Neg,
   fbF64PromoteF32,
   fbF64Trunc,
-  fbFuncTypeHead,
   fbGlobalGet,
   fbI32And,
   fbI32Bin,
@@ -1103,7 +1096,6 @@ import {
   fbRefNullNone,
   fbRefNullOfKind,
   fbRefNullStruct,
-  fbRefNullValtype,
   fbRefTest,
   fbReturn,
   fbSelect,
@@ -1242,12 +1234,10 @@ import {
   atomEqSlotOfKind,
   eqKindIsRecord,
   eqRowFieldCount,
-  eqRowFieldElemTyIx,
   eqRowFieldKind,
   eqRowHeapIdx,
   eqRowOfVariant,
   eqRowTgtStructIdx,
-  eqScalarListKind,
   eqVariantListKind,
   eqgCoreFeOfSlot,
   eqgElemClass,
@@ -7506,17 +7496,7 @@ function emitSubHeapRowEq(al: i32, ar: i32, heap: i32): i32 {
   const savedR = eqStashR
   eqStashL = nl
   eqStashR = nr
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  const res = emitStructEqRec(
-    -2,
-    -3,
-    row,
-    pathSi,
-    pathFi,
-    fnIxOfNothing(),
-    EQ_ROOTS_EXPR,
-  )
+  const res = emitStructEqRec(-2, -3, row, fnIxOfNothing(), EQ_ROOTS_EXPR)
   eqStashL = savedL
   eqStashR = savedR
   return res
@@ -7639,7 +7619,7 @@ function emitVariantFieldEqCoreAt(
   return emitFail("emitProgram: unsupported variant field type in equality")
 }
 
-// Compare two NESTED shape refs already on the stack, field-wise. Unlike the arms themselves,
+// Compare two NESTED shape refs already on the stack. Unlike the arms themselves,
 // a nested shape HAS an interned struct row, so `emitStructEqRec` is available — it just needs
 // its operands parked, which is what its `-2` / `-3` sentinels read.
 function emitNestedShapeEq(vi: i32, ufi: i32) {
@@ -7653,17 +7633,7 @@ function emitNestedShapeEq(vi: i32, ufi: i32) {
   const savedR = eqStashR
   eqStashL = nl
   eqStashR = nr
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  const r = emitStructEqRec(
-    -2,
-    -3,
-    row,
-    pathSi,
-    pathFi,
-    fnIxOfNothing(),
-    EQ_ROOTS_EXPR,
-  )
+  const r = emitStructEqRec(-2, -3, row, fnIxOfNothing(), EQ_ROOTS_EXPR)
   eqStashL = savedL
   eqStashR = savedR
   return r
@@ -10757,12 +10727,6 @@ function emitStrLitValue(litIx: i32, fnIx: i32) {
 export let eqStashL = -1
 export let eqStashR = -1
 
-// D1180 — TRUE while a ref-NICHE field's compare runs UNDER its null guard, so every chain
-// read of it recovers the non-null ref the leaf core wants. It rides here for the same reason
-// the stash pair does: `emitChainRead` is called from a dozen arms and threading a parameter
-// through all of them would put the flag at every call site instead of the one that sets it.
-let eqChainRecover = false
-
 // The `i32.ne`-class element opcode for a scalar-leaf list rep — the only byte that
 // differs between the four wide backings' element compares. Kind 0 covers every rep
 // that already is an i32 (boolean, an interned atom, an i32-based literal union) and
@@ -10785,18 +10749,6 @@ function eqgNeOpcode(kind: i32) {
 // the rep (the three pre-existing cores keep every shape they claim; everything else is
 // `emitListEqGCore`). A function, not an inline arm, so a nested compare's recursion has one place to go.
 function emitListEqAnyRep(kind: i32, slot: i32, fnIx: i32) {
-  // A list core starts a fresh chain, so the niche guard's recover must not survive into
-  // it (D1291): every read the core makes below is its own, and an `i32` leaf field with
-  // a stray `ref.as_non_null` appended is check-clean invalid wasm. The flag names the
-  // current chain, so it is cleared for the duration of any core that opens another one.
-  const savedRec = eqChainRecover
-  eqChainRecover = false
-  const r = emitListEqAnyRepAt(kind, slot, fnIx)
-  eqChainRecover = savedRec
-  return r
-}
-
-function emitListEqAnyRepAt(kind: i32, slot: i32, fnIx: i32) {
   if eqRepOfStorage(kind, slot) >= 0 { return emitListEqByRep(kind, slot) }
   return emitListEqGCore(kind, slot, fnIx)
 }
@@ -10831,7 +10783,7 @@ function emitEqGElemRead(
   return 0
 }
 
-// One element pair of a struct-element list, compared field-wise, leaving the 0/1
+// One element pair of a struct-element list, compared by its row's `$eq`, leaving the 0/1
 // equality: read `backing[i]` for each side into a fresh lazy-frame slot, then run the
 // ordinary struct compare with those slots as its two roots. The stash globals are saved
 // and restored rather than cleared, since a nested list of structs re-enters this from inside an outer `emitListEqGCore` whose own element rung may still be running.
@@ -10879,9 +10831,7 @@ function emitEqGStructElem(slot: i32, fnIx: i32) {
   const savedR = eqStashR
   eqStashL = sa
   eqStashR = sb
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  const r = emitStructEqRec(-2, -3, row, pathSi, pathFi, fnIx, EQ_ROOTS_EXPR)
+  const r = emitStructEqRec(-2, -3, row, fnIx, EQ_ROOTS_EXPR)
   eqStashL = savedL
   eqStashR = savedR
   if nul { fbEnd() }
@@ -11348,9 +11298,7 @@ function emitEqGStructElemX(fA: i32, fB: i32, sA: i32, sB: i32, fnIx: i32) {
   const savedR = eqStashR
   eqStashL = sa
   eqStashR = sb
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  const r = emitStructEqRec(-2, -3, row, pathSi, pathFi, fnIx, EQ_ROOTS_EXPR)
+  const r = emitStructEqRec(-2, -3, row, fnIx, EQ_ROOTS_EXPR)
   eqStashL = savedL
   eqStashR = savedR
   fbEnd()
@@ -11430,35 +11378,21 @@ export const EQ_ROOTS_EXPR: EqRootPlan = {
   erR: EQ_ROOT_EXPR,
 }
 
-// Re-evaluate the field access chain `root.f1.f2…` onto `body`: the root expression, then
-// one `struct.get` per (row, field) pair — a pure re-read, since the equality compare
-// re-walks chains per field. Root indices -2/-3 are sentinels naming the two locals
-// `emitListEqGCore` stashed a list element pair in, letting a struct compare run inside a list loop without threading that pair through every call site as a parameter.
-function emitChainRead(
-  rootIx: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  place: EqRootPlace,
-) {
+// Reads compare root `rootIx` onto the writer at `place`. Root indices -2/-3 are sentinels naming
+// the two locals `emitListEqGCore` stashed a list element pair in, letting a struct compare run
+// inside a list loop without threading that pair through every call site as a parameter.
+function emitChainRead(rootIx: i32, fnIx: i32, place: EqRootPlace) {
   if rootIx == -2 || rootIx == -3 {
-    let stash = eqStashL
-    if rootIx == -3 { stash = eqStashR }
+    const stash = if rootIx == -3 { eqStashR } else { eqStashL }
     if stash < 0 {
       return emitFail(
         "emitProgram: struct-element compare with no stashed root",
       )
     }
     fbLocalGet(stash)
-    let sk = 0
-    while sk < pathSi.length {
-      fbStructGet(eqRowHeapIdx(pathSi[sk]), pathFi[sk])
-      sk = sk + 1
-    }
-    if eqChainRecover { fbRefAsNonNull() }
     return 0
   }
-  const rd = match place.epKind {
+  return match place.epKind {
     "expr" => emitFail(
       "emitProgram: internal: emitChainRead reached emitExpr, which the IR never takes",
     )
@@ -11469,14 +11403,6 @@ function emitChainRead(
     "elem" => emitChainRootElem(rootIx, fnIx, place)
     "bytes" => wBytes(place.epBytes)
   }
-  if rd < 0 { return -1 }
-  let k = 0
-  while k < pathSi.length {
-    fbStructGet(eqRowHeapIdx(pathSi[k]), pathFi[k]) // 0xfb 0x02 <ht> <field>
-    k = k + 1
-  }
-  if eqChainRecover { fbRefAsNonNull() }
-  return 0
 }
 
 // The `elem` root of a field chain: compare operand `rootIx`, a ref list element read, over the
@@ -11641,9 +11567,7 @@ export function nulStructEqFieldsAt(
   fnIx: i32,
   rp: EqRootPlan,
 ): i32 {
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  return emitStructEqRec(lRoot, rRoot, si, pathSi, pathFi, fnIx, rp)
+  return emitStructEqRec(lRoot, rRoot, si, fnIx, rp)
 }
 
 // The eq row a `variantEq` compare at `binIx` reads its fields through: its variant's row.
@@ -11651,7 +11575,7 @@ export function variantEqRowOf(binIx: i32, fnIx: i32): i32 {
   return eqRowOfVariant(binEqVariantRow(binIx, fnIx))
 }
 
-// After the roots: the field-wise compare over `roots` (`[-1, -1]` fails), the stash slots
+// After the roots: the row's `$eq` over `roots` (`[-1, -1]` fails), the stash slots
 // restored from `saved`, and `i32.eqz` for `!=`. Answers -1 on failure.
 export function structEqTail(
   e: BinExpr,
@@ -11661,9 +11585,7 @@ export function structEqTail(
   fnIx: i32,
   rp: EqRootPlan,
 ): i32 {
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  const r = if roots[0] == -1 { -1 } else { emitStructEqRec(roots[0], roots[1], row, pathSi, pathFi, fnIx, rp) }
+  const r = if roots[0] == -1 { -1 } else { emitStructEqRec(roots[0], roots[1], row, fnIx, rp) }
   eqStashL = saved[0]
   eqStashR = saved[1]
   if r < 0 { return -1 }
@@ -12136,527 +12058,28 @@ function apartEqOp(w: i32): i32 {
   return 97 // f64.eq
 }
 
-// One shape's field-wise compare at path (`pathSi`/`pathFi` from the roots), leaving 0/1:
-// an and-chain of per-field compares lowered as nested value-typed `if`s, so a first
-// mismatch short-circuits. `si` is an eq row (`eqRowOfVariant`), so one core serves a
-// standalone struct and a union arm alike — the two differ only in which table holds the layout.
+// Struct row `si`'s compare of its two roots, leaving 0/1: a call to
+// the `$eq` that claims its concrete record (`eqRepOfRow`). A row `$eq` declines is an internal
+// error, raised past any claim scope.
 function emitStructEqRec(
   lRoot: i32,
   rRoot: i32,
   si: i32,
-  pathSi: i32[],
-  pathFi: i32[],
   fnIx: i32,
   rp: EqRootPlan,
 ) {
-  // A struct row `$eq` claims compares there, at its concrete record (`eqRepOfRow`).
   const rr = eqRepOfRow(si)
-  if rr >= 0 {
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    return fbCall(helpEqRepFn(rr, rr))
-  }
-  const cnt = eqRowFieldCount(si)
-  if cnt == 0 {
-    fbI32Const(1)
-    return 0
-  }
-  let fi = 0
-  while fi < cnt {
-    if (emitStructEqField(lRoot, rRoot, si, fi, pathSi, pathFi, fnIx, rp) < 0) {
-      return -1
-    }
-    if fi < cnt - 1 {
-      fbIf(127) // 0x04 if, 0x7f i32 blocktype — chain the next field
-    }
-    fi = fi + 1
-  }
-  // Close the chain: each opened `if` gets `else (i32.const 0) end`.
-  let k = cnt - 1
-  while k > 0 {
-    fbElse() // 0x05 else
-    fbI32Const(0)
-    fbEnd()  // 0x0b end
-    k = k - 1
-  }
-  return 0
-}
-
-// Compare ONE field at (si, fi) across the two chains, leaving 0/1. The path
-// push/pop frames the inner compare so chains rewind for the next sibling field.
-function emitStructEqField(
-  lRoot: i32,
-  rRoot: i32,
-  si: i32,
-  fi: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  rp: EqRootPlan,
-) {
-  pathSi.push(si)
-  pathFi.push(fi)
-  const r = emitStructEqFieldInner(
-    lRoot,
-    rRoot,
-    si,
-    fi,
-    pathSi,
-    pathFi,
-    fnIx,
-    rp,
-  )
-  pathSi.pop()
-  pathFi.pop()
-  return r
-}
-
-// `L.f == R.f` for a ref-niche field: `null == null` true, one side null false, else the
-// non-null code's own core. Two null tests rather than `br_on_null`, since every inner arm
-// re-reads its chain from the root. Opens the guard and leaves the both-non-null branch
-// open for the caller to fill; paired with `emitNulFieldGuardClose`, split so leaf cores and the code-15 recursion can share one guard while differing on chain-read recovery.
-function emitNulFieldGuardOpen(
-  lRoot: i32,
-  rRoot: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  rp: EqRootPlan,
-) {
-  if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-  fbRefIsNull()
-  fbIf(127)     // 0x04 if, 0x7f i32 blocktype — the left field was null
-  if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-  fbRefIsNull() // both null ⇒ equal
-  fbElse()
-  if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-  fbRefIsNull()
-  fbIf(127)
-  fbI32Const(0) // exactly one side null
-  fbElse()
-  return 0
-}
-
-function emitNulFieldGuardClose() {
-  fbEnd()
-  fbEnd()
-  return 0
-}
-
-function emitNulFieldEq(
-  lRoot: i32,
-  rRoot: i32,
-  si: i32,
-  fi: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  inner: VKind,
-  rp: EqRootPlan,
-) {
-  if emitNulFieldGuardOpen(lRoot, rRoot, pathSi, pathFi, fnIx, rp) < 0 {
-    return -1
-  }
-  // Both sides non-null: the leaf core wants `(ref $H)`, and only the guard knows that.
-  const savedRec = eqChainRecover
-  eqChainRecover = true
-  const ir = emitStructEqFieldAt(
-    lRoot,
-    rRoot,
-    si,
-    fi,
-    pathSi,
-    pathFi,
-    fnIx,
-    inner,
-    rp,
-  )
-  eqChainRecover = savedRec
-  if ir < 0 { return -1 }
-  return emitNulFieldGuardClose()
-}
-
-function emitStructEqFieldInner(
-  lRoot: i32,
-  rRoot: i32,
-  si: i32,
-  fi: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  rp: EqRootPlan,
-) {
-  const code = eqRowFieldKind(si, fi)
-  const nulInner = nulFieldInnerKind(code)
-  if nulInner != null {
-    return emitNulFieldEq(
-      lRoot,
-      rRoot,
-      si,
-      fi,
-      pathSi,
-      pathFi,
-      fnIx,
-      nulInner,
-      rp,
-    )
-  }
-  return emitStructEqFieldAt(
-    lRoot,
-    rRoot,
-    si,
-    fi,
-    pathSi,
-    pathFi,
-    fnIx,
-    code,
-    rp,
-  )
-}
-
-// The field-compare ladder, keyed by an EXPLICIT code so the null guard above can re-enter it
-// at the non-null twin of a niche field.
-function emitStructEqFieldAt(
-  lRoot: i32,
-  rRoot: i32,
-  si: i32,
-  fi: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  code: VKind | null,
-  rp: EqRootPlan,
-) {
-  // Codes 21 (`boolean | null`) and 30 (`K | null`) share the scalar arm (D101): their null
-  // rides in the value space rather than beside it, using the same `0x7f i32` storagetype
-  // code 0 does, so plain `i32.eq` already answers `null == null` true and `null == "a"`
-  // false with no guard needed.
-  if code == "nulnone" {
-    // A `null`-typed field holds only `null`, so the two sides always agree.
-    fbI32Const(1)
-    return 0
-  }
-  if code == "i32" || code == "nulbool" {
-    // Scalar (i32 / boolean), or an i32-sentinel niche field: a native compare.
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    fbI32Bin(70) // 0x46 i32.eq
-    return 0
-  }
-  if code == "f64" || code == "i64" || code == "f32" {
-    // A wide numeric scalar field: one native compare opcode, i32 0/1 result. The two
-    // ladders (this one and `emitVariantFieldEqCore`) must not disagree about a field rep
-    // — `{d: i64}` compared inside an `A | i32` union but refused outside it before this
-    // arm covered i64/f32 too (D1181); one arm now serves all three widths.
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    if code == "f64" {
-      fbI32Bin(97) // 0x61 f64.eq
-    } else if code == "i64" {
-      fbI32Bin(81) // 0x51 i64.eq
-    } else {
-      fbI32Bin(91) // 0x5b f32.eq
-    }
-    return 0
-  }
-  if code == "str" {
-    // String: the element-wise string-eq loop over the two field refs.
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    return emitStrEqCore()
-  }
-  if eqKindIsRecord(code) {
-    return emitStructEqNestedField(
-      lRoot,
-      rRoot,
-      si,
-      fi,
-      pathSi,
-      pathFi,
-      fnIx,
-      rp,
-    )
-  }
-  if code == "list" {
-    return emitStructEqI32ListField(lRoot, rRoot, pathSi, pathFi, fnIx, rp)
-  }
-  if code == "closure" {
-    // Function-valued field: identity compare (id + env) via the closure-eq frame.
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    return emitCloEqCore()
-  }
-  if code == "union" {
-    // A value-union / struct-union box field compares exactly as the box does at top
-    // level: tag first, then the arm the tag selects, reading the two boxes off a field
-    // path instead of off two operands. Columns are resolved first, so an arm set the
-    // core cannot serve declines before any byte is written and reaches the loud refusal below (D1290).
-    const bxTy = eqRowFieldElemTyIx(si, fi)
-    if bxTy >= 0 {
-      const bxArms: i32[] = []
-      const bxVis: i32[] = []
-      const bxAks: i32[] = []
-      if (unionBoxEqColumns(bxTy, bxArms, bxVis, bxAks)) {
-        if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-        if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-        return emitUnionBoxEqStaged(bxArms, bxVis, bxAks, false, fnIx)
-      }
-    }
-  }
-  if code == "reflist" {
-    // A ref-list field compares exactly as a ref list does at top level: push the two
-    // lists and hand them to the shared core, whose struct-element class already routes
-    // to the stash-based `emitStructEqRec(body, -2, -3, …)`. The only addition here is
-    // reading the two lists off a field path instead of off two operands (D1017).
-    if si >= 0 {
-      if sFieldElemTyIxAt(si, fi) >= 0 {
-        const d17s = sFieldRefSlot(si, fi)
-        if d17s >= 0 {
-          if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 {
-            return -1
-          }
-          if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 {
-            return -1
-          }
-          return emitListEqAnyRep(LBK_REF, d17s, fnIx)
-        }
-      }
-    }
-  }
-  // A scalar-backed list field compares exactly as that list does at top level: read the
-  // two lists off the field path and hand them to the generic core, whose frame
-  // `leqNoteBin` reserved from the same map (`i32[]`, code 4, keeps its own arm above);
-  // `f64[]`/`i64[]`/`string[]`/`f32[]`/`u8[]` fields get the same coverage here (D1020).
-  const eqSk = eqScalarListKind(code)
-  if eqSk >= 0 {
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    const pr = if eqSk == LBK_U8_LIST { fieldRowPackedRow(sFieldStart[si] + fi) } else { 0 }
-    return emitListEqAnyRep(eqSk, pr, fnIx)
-  }
-  return emitFail("emitProgram: unsupported struct field type in equality")
-}
-
-// `emitStructEqFieldAt`'s nested-struct field `fi` of row `si`: recurse one level deeper along
-// the chain under an unconditional null guard (D1180) — `next: Node` and `next: Node | null`
-// share code 15 over one `(ref null $S)` slot, so the guard always runs. Chain reads stay raw
-// inside it; a deeper field has its own guard. Returns 0, or -1 on failure.
-function emitStructEqNestedField(
-  lRoot: i32,
-  rRoot: i32,
-  si: i32,
-  fi: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  rp: EqRootPlan,
-) {
-  const nsi = eqRowTgtStructIdx(si, fi)
-  if nsi < 0 {
+  if rr < 0 {
+    emitSoftFail = false
     return emitFail(
-      "emitProgram: nested struct field equality with no interned shape",
+      "internal compiler error: a record compare `$eq` does not claim (row "
+        + i32ToStr(si)
+        + ")",
     )
   }
-  const hf = eqHelpFnOf(nsi)
-  if hf >= 0 {
-    if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-    if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-    fbCall(hf)
-    return 0
-  }
-  if emitNulFieldGuardOpen(lRoot, rRoot, pathSi, pathFi, fnIx, rp) < 0 {
-    return -1
-  }
-  if emitStructEqRec(lRoot, rRoot, nsi, pathSi, pathFi, fnIx, rp) < 0 {
-    return -1
-  }
-  return emitNulFieldGuardClose()
-}
-
-// A struct row whose compare is written as a helper once its inline compare would read more
-// than this many fields: the smallest a doubling record reaches at depth 5.
-const EQ_HELP_PATHS = 32
-
-// Reserve a compare helper functype for every struct row worth one: the program spells `==`
-// somewhere, and the row's compare is helper-safe and reads more than `EQ_HELP_PATHS` fields.
-export function eqHelpReserve() {
-  gEqHelpTy = []
-  gEqHelpFn = []
-  gEqHelpTyN = 0
-  // Per struct row, the leaf fields its inline compare reads, or -1 when a field has no compare;
-  // -2 marks a row being counted, -3 unvisited.
-  const paths: i32[] = []
-  let r = 0
-  while r < sFieldCount.length {
-    paths.push(-3)
-    r = r + 1
-  }
-  r = 0
-  while r < sFieldCount.length {
-    if gSawEqOp && !sIsRefRow(r) && eqHelpPathsOf(r, paths) > EQ_HELP_PATHS {
-      gEqHelpTy.push(gEqHelpTyN)
-      gEqHelpTyN = gEqHelpTyN + 1
-    } else {
-      gEqHelpTy.push(-1)
-    }
-    gEqHelpFn.push(-1)
-    r = r + 1
-  }
-  return 0
-}
-
-// The leaf fields struct row `si`'s compare reads, saturating at 2^20, or -1 when one of them
-// has no field compare or is a nested struct that is not itself helper-safe. A row reached
-// again while it is counted recurses, so its inline compare never ends: it saturates, and the
-// helper it then gets calls itself (D15636).
-function eqHelpPathsOf(si: i32, paths: i32[]): i32 {
-  if si < 0 || si >= paths.length { return -1 }
-  const memo = paths[si]
-  if memo == -2 { return 1048576 }
-  if memo != -3 { return memo }
-  paths[si] = -2
-  let total = 0
-  let fi = 0
-  while fi < sFieldCount[si] && total >= 0 {
-    const n = eqHelpFieldPaths(si, fi, paths)
-    if n < 0 { total = -1 } else { total = total + n }
-    if total > 1048576 { total = 1048576 }
-    fi = fi + 1
-  }
-  paths[si] = total
-  return total
-}
-
-// The leaf fields field `fi` of struct row `si` contributes to its compare, or -1. A list,
-// union box or function field counts as one: the helper's frame holds what it stages (D9962).
-function eqHelpFieldPaths(si: i32, fi: i32, paths: i32[]): i32 {
-  const code = eqRowFieldKind(si, fi)
-  if eqKindIsRecord(code) {
-    return eqHelpPathsOf(sFieldTgtStructIdx(si, fi), paths)
-  }
-  if code == "str" || code == "nulstr" { return 1 }
-  if code == "nulnone" || code == "i32" || code == "nulbool" { return 1 }
-  if code == "f64" || code == "i64" { return 1 }
-  if code == "f32" || code == "union" || code == "closure" { return 1 }
-  if code == "nulclosure" || code == "list" || code == "reflist" { return 1 }
-  // Every other list code, nullable or not; a map field has no compare.
-  const inner = nulFieldInnerKind(code)
-  if inner == "list" || inner == "reflist" { return 1 }
-  if eqScalarListKind(code) >= 0 || eqScalarListKind(inner) >= 0 { return 1 }
-  return -1
-}
-
-// The function a nested compare of struct row `si` calls: its helper, given the next tail
-// index the first time a compare asks, or -1 when the row has none and compares inline.
-function eqHelpFnOf(si: i32): i32 {
-  if si < 0 || si >= gEqHelpTy.length || gEqHelpTy[si] < 0 { return -1 }
-  if gEqHelpFn[si] < 0 {
-    gEqHelpFn[si] = gMapSetFnBase + gTailFnRows.length
-    gTailFnRows.push(-1 - si)
-  }
-  return gEqHelpFn[si]
-}
-
-// `__eq_<row>__(a, b)`'s functype: two nullable refs of struct row `si`, an i32 0/1 result.
-export function eqHelpFuncType(si: i32) {
-  fbFuncTypeHead(2)
-  fbRefNullValtype(sHeapIdx[si])
-  fbRefNullValtype(sHeapIdx[si])
-  wULEB(1)
-  fbValtype("i32", -1)
-  return 0
-}
-
-export function eqHelpFnName(si: i32): string {
-  return "__eq_" + i32ToStr(si) + "__"
-}
-
-// The compare of `__eq_<si>__`'s two parameters, at slots 0 and 1, onto the live writer: the null
-// guard, then the field-wise compare, leaving its i32.
-export function eqHelpTail(si: i32) {
-  const savedL = eqStashL
-  const savedR = eqStashR
-  const savedRec = eqChainRecover
-  eqStashL = 0
-  eqStashR = 1
-  eqChainRecover = false
-  const pathSi: i32[] = []
-  const pathFi: i32[] = []
-  if emitNulFieldGuardOpen(-2, -3, pathSi, pathFi, -1, EQ_ROOTS_EXPR) >= 0 {
-    if emitStructEqRec(-2, -3, si, pathSi, pathFi, -1, EQ_ROOTS_EXPR) >= 0 {
-      emitNulFieldGuardClose()
-    }
-  }
-  eqStashL = savedL
-  eqStashR = savedR
-  eqChainRecover = savedRec
-  return 0
-}
-
-// `emitStructEqFieldAt`'s `i32[]` field: lengths equal and element-wise equal — `len` from the
-// wrapper's field 1 (the backing may be longer), elements off backings stashed in two fresh
-// `listBackStashSlot` slots. The i32 counters ride the string-op frame: plain i32 slots
-// carrying no rep, safe to share. Returns 0, or -1 on failure.
-function emitStructEqI32ListField(
-  lRoot: i32,
-  rRoot: i32,
-  pathSi: i32[],
-  pathFi: i32[],
-  fnIx: i32,
-  rp: EqRootPlan,
-) {
-  // lenL != lenR → 0, else the element loop.
-  if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-  fbStructGet(lTy(), 1) // wrapper field 1: len
-  if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-  fbStructGet(lTy(), 1)
-  fbI32Bin(71)          // 0x47 i32.ne
-  fbIf(127)             // 0x04 if, 0x7f i32 blocktype
-  fbI32Const(0)         // length mismatch → 0
-  fbElse()              // 0x05 else — the element loop, like emitStrEqCore
-  // A = backing(L.f); B = backing(R.f); I0 = len; I1 = 0
-  const eqBkA = listBackStashSlot("list", 0)
-  const eqBkB = listBackStashSlot("list", 0)
-  if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-  fbStructGet(lTy(), 0) // backing
-  fbLocalSet(eqBkA)
-  if emitChainRead(rRoot, pathSi, pathFi, fnIx, rp.erR) < 0 { return -1 }
-  fbStructGet(lTy(), 0)
-  fbLocalSet(eqBkB)
-  if emitChainRead(lRoot, pathSi, pathFi, fnIx, rp.erL) < 0 { return -1 }
-  fbStructGet(lTy(), 1) // len
-  setStrScrI(0)
-  fbBlock(127)          // 0x02 block, 0x7f i32 — yields the 0/1 result
-  fbI32Const(0)
-  setStrScrI(1)         // I1 = 0
-  fbLoop(64)            // 0x03 loop, void
-  pushStrScrI(1)
-  pushStrScrI(0)
-  fbI32Bin(78)          // 0x4e i32.ge_s — done?
-  fbIf(64)              // then: fall through (all matched)
-  fbElse()
-  fbLocalGet(eqBkA)
-  pushStrScrI(1)
-  fbArrayGet(aTy())
-  fbLocalGet(eqBkB)
-  pushStrScrI(1)
-  fbArrayGet(aTy())
-  fbI32Bin(71)          // 0x47 i32.ne
-  fbIf(64)              // mismatch → 0, exit the result block
-  fbI32Const(0)
-  fbBr(3)               // depths: if(0)·else(1)·loop(2)·block(3)
-  fbEnd()
-  pushStrScrI(1)
-  fbI32Const(1)
-  fbI32Bin(106)         // i32.add
-  setStrScrI(1)
-  fbBr(1)               // continue the loop
-  fbEnd()               // end (else's if)
-  fbEnd()               // end (loop)
-  fbI32Const(1)         // every element matched
-  fbEnd()               // end (result block)
-  fbEnd()               // end (length if/else)
-  return 0
+  if emitChainRead(lRoot, fnIx, rp.erL) < 0 { return -1 }
+  if emitChainRead(rRoot, fnIx, rp.erR) < 0 { return -1 }
+  return fbCall(helpEqRepFn(rr, rr))
 }
 
 // Emit `clamp(idx, len)` where `idx` is in i32 temp `idxSlot` and `len` in temp
