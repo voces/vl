@@ -51,9 +51,8 @@ export const serveRun = async (
   request: RunRequest,
   post: (reply: RunReply) => void,
 ): Promise<void> => {
-  // A running module never yields to the worker's event loop, so each line leaves from inside
-  // the sink as it prints: a run the budget stops has already shown everything it printed.
-  // MAX_LINES bounds the messages one run can post.
+  // A running module never yields, so each line posts from the sink as it prints and a stopped
+  // run has shown all its output. MAX_LINES bounds the messages one run can post.
   let kept = 0;
   const sink: LineSink = {
     push: (line: string) => {

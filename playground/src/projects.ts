@@ -1,25 +1,12 @@
-// Last-session persistence for the playground ("remember what we did last").
-//
-// There is exactly ONE remembered session in `localStorage` — no named projects,
-// no list. On every (debounced) edit `main.ts` records the LIVE buffer contents
-// plus which built-in sample they were based on; on load it restores them so a
-// refresh or a return to the page brings back the in-progress edits.
-//
-// Switching to a different built-in sample loads it FRESH from `samples.ts`
-// (discarding the current edits) and that fresh sample becomes the new last
-// session — see `main.ts`'s `loadSample`.
-//
-// Pure / DOM-free apart from `localStorage` (present in the page and in Deno), so
-// the round-trip is unit-checkable from `verify.ts`.
+// Last-session persistence: one session in `localStorage`, the live buffers and the sample they
+// came from, recorded on each debounced edit and restored on load. Picking another sample loads
+// it fresh and makes it the session (`main.ts`'s `loadSample`). DOM-free apart from
+// `localStorage`, so `verify.ts` checks the round-trip.
 
 /** A single file's name + its current (possibly-modified) source. */
 export type SessionFile = { name: string; source: string };
 
-/**
- * The "what we did last" record: the LIVE buffer contents at the time of the
- * last edit, plus the index of the built-in sample they were based on (so the
- * selector can re-highlight it). `files` is the source of truth for what to show.
- */
+/** The live buffers at the last edit (`files`, what to show) and their sample's index. */
 export type LastSession = {
   sampleIndex: number;
   files: SessionFile[];
