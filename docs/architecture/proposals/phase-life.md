@@ -44,6 +44,11 @@ table's emptiness for "no fact".
   start.
 - **Per-function emit state** lives in one `FnCtx` created by `fnCtxFresh` per frame builder, never
   read across entries.
+- **Owner structs:** a module's table family lives in one unexported struct that the module replaces
+  whole, per program (`compiler/emit_rep.vl:msPoolReset`) or per function
+  (`compiler/emit_bytes.vl:fbResetLazyFrame`). Readers call the owner's functions, so a reset can't
+  miss a column and no other module writes the table. `LazyKeyed` sits outside `FnCtx` because a kept
+  unit carries it in its `LazyRows`.
 
 ## Entry points
 
