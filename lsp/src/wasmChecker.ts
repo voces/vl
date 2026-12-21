@@ -1,28 +1,14 @@
-// The wasm-backed checker — the LSP-on-wasm core (ROADMAP "Kill the TS host").
-// Drives the SELF-HOSTED compiler seed (`build/vl-compiler.wasm`, the same one
-// `vl check` runs) through its driver exports: per-keystroke diagnostics
-// (`srcReset`/`srcPush` + `checkSrc` + the structured `diagCount`/`diagMsg*`/
-// `diagLine`/`diagCol`/`diagEndLine`/`diagEndCol` reads), the H3 module-fetch protocol
-// (`modReset`/`modKeyPush`/`modSrcPush`/`modCommit`/`modPending*`) wired to a
-// workspace reader so sibling imports resolve against open buffers, plus the
-// Stage-2/3 symbol/token/scope/member/inlay + format + lint query families.
+// The wasm-backed checker. Drives the self-hosted compiler seed (`build/vl-compiler.wasm`,
+// the one `vl check` runs) through its driver exports: diagnostics (`srcReset`/`srcPush`,
+// `checkSrc`, the `diag*` reads), the module-fetch protocol (`modReset`/`modKeyPush`/
+// `modSrcPush`/`modCommit`/`modPending*`) wired to a workspace reader so imports resolve
+// against open buffers, and the symbol, token, scope, member, inlay, format and lint queries.
 //
-// This module is ENVIRONMENT-AGNOSTIC: {@link createWasmChecker} takes a seed
-// `instantiate`r and a reader wrapper, with no `node:fs`/DOM coupling, so the
-// same driver protocol backs both the Node LSP (`wasmCheckerNode.ts` loads the
-// seed off disk and re-reads on its mtime) and the browser playground (which
-// fetches the seed bytes once). Every method degrades to a "no result" when the
-// seed is unavailable or predates an export, so a host whose V8 lacks WasmGC, or
-// an older seed, never errors.
-//
-// Latency contract (measured in the spike): cold compile+instantiate ~2 ms,
-// steady-state `checkSrc` ~0.1–1.3 ms on editor-sized files, ~75 ms on the
-// full 31k-line compiler assembly — one instance is reused across keystrokes
-// (`checkSrc` resets all compiler state; `modReset` clears the module table,
-// which `checkSrc` does NOT reset, so a check that changes the graph calls it).
-// What the instance currently holds is memoised in ONE entry (`ensureStaged` /
-// `ensurePrepared`), so the several queries one editor request makes over the
-// same unchanged text share a single graph check.
+// Environment-agnostic: {@link createWasmChecker} takes a seed `instantiate`r and a reader
+// wrapper, so the Node LSP (`wasmCheckerNode.ts`) and the browser playground share it. Every
+// method answers "no result" when the seed is unavailable or fails the seed gate (`speaksAbi`).
+// One instance is reused across keystrokes; what it holds is memoised in one entry
+// (`ensureStaged`/`ensurePrepared`), so the queries of one editor request share a graph check.
 
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
@@ -103,7 +89,7 @@ export type WasmDefinitionSite = {
 };
 
 /**
- * One occurrence from the cross-file references pass (kill-TS step 3-C Stage 3):
+ * One occurrence from the cross-file references pass:
  * the occurrence's 0-based LSP span plus whether it is the binding's DECLARATION,
  * so the orchestrator can honor `includeDeclaration` (drop the decl when false).
  * Only the entry module's (table index 0) occurrences of the target binding are
@@ -116,7 +102,7 @@ export type WasmOccurrence = {
 };
 
 /**
- * One classified identifier from the wasm semantic-token pass (Stage 2). The
+ * One classified identifier from the wasm semantic-token pass. The
  * native checker records only IDENTIFIER occurrences with their binding kind, so
  * `bindKind` is 0=variable / 1=parameter / 2=function; `isDecl` marks the
  * declaring occurrence. Position is 0-based line, 0-based char (LSP). The host
@@ -161,13 +147,12 @@ export type WasmMemberToken = {
   char: number; // 0-based
   length: number;
   isMethod: boolean;
-  /** A getter read (`get x(self: T)`): a computed, read-only property. False on an older seed. */
+  /** A getter read (`get x(self: T)`): a computed, read-only property. */
   isGetter?: boolean;
 };
 
 /**
- * One classified lexical token from the wasm lexical pass (kill-TS) — the native
- * counterpart of the host's TS `tokenize` + `lexicalTokenType` + comment scan.
+ * One classified lexical token from the wasm lexical pass.
  * `tokenClass` is a stable small enum the host maps onto its semantic-token
  * legend: 0=keyword, 1=operator, 2=number, 3=boolean, 4=comment, 5=string.
  * Identifiers (owned by the symbol slice), `"` strings (left to the TextMate
@@ -255,14 +240,13 @@ export type WasmScopeBinding = {
   type: string; // rendered type, "" when none
   /**
    * The declaration's `///` block (D9.11), the same text `docAt` gives hover.
-   * Undefined when it carries none, or when the seed predates the export — so an
-   * old seed degrades to the type-only completion item it produced before.
+   * Undefined when it carries none.
    */
   doc?: string;
   /**
    * The binding's value when it is an exact constant (an un-annotated literal `const`,
    * typed at each use), so completion shows `= 192` rather than one type. Undefined for
-   * any other binding, or when the seed predates the export.
+   * any other binding.
    */
   exact?: WasmExactConst;
 };
@@ -297,9 +281,8 @@ export const parseExactConst = (fields: string): WasmExactConst | undefined => {
 };
 
 /**
- * One member-completion entry from the wasm member-completion pass (kill-TS) — a
- * field of a struct receiver, or a builtin method of a `string` receiver. The
- * native counterpart of the host's `receiverObjectType` + `memberCompletions`.
+ * One member-completion entry from the wasm member-completion pass: a
+ * field of a struct receiver, or a builtin method of a `string` receiver.
  * `name` is the member identifier; `detail` its rendered type; `isMethod` true for
  * a function-typed member (→ the `function` completion kind), else a plain field.
  */
@@ -307,13 +290,13 @@ export type WasmMemberCompletion = {
   name: string;
   detail: string;
   isMethod: boolean;
-  /** A getter (`get x(self: T)`), offered as a property. False on an older seed. */
+  /** A getter (`get x(self: T)`), offered as a property. */
   isGetter?: boolean;
   /**
    * The field's `///` block (D9.11) — the same text `docAt` gives hover for that
    * field's declaration. Undefined for a `string` builtin method (no source
    * declaration), when the receiver's `type` cannot be named (a `TyObj` is
-   * structural, so two identical `type`s are ambiguous), and on an older seed.
+   * structural, so two identical `type`s are ambiguous).
    */
   doc?: string;
 };
@@ -338,16 +321,14 @@ export type WasmUfcsCandidate = {
   moduleKey: string;
   /**
    * The declaring function's `///` block (D9.11) — the same text `docAt` gives
-   * hover for that declaration. Undefined when it carries none, or when the seed
-   * predates the export, so an old seed degrades to the item it produced before.
+   * hover for that declaration. Undefined when it carries none.
    */
   doc?: string;
 };
 
 /**
- * One inlay-hint candidate from the wasm inlay pass (kill-TS) — an unannotated
- * declaration with its inferred type, the native counterpart of the host's
- * `deriveInlayHints` symbol-table walk. `kind` 0 = a value binding (hint after the
+ * One inlay-hint candidate from the wasm inlay pass: an unannotated
+ * declaration with its inferred type. `kind` 0 = a value binding (hint after the
  * name), 1 = a function (RETURN type, hint after the `)`); `line`/`col` are the
  * NAME end (1-based line, 0-based UTF-16 col); `type` the rendered inferred type. The
  * host applies the source-scan annotation/range filters.
@@ -360,9 +341,8 @@ export type WasmInlayCandidate = {
 };
 
 /**
- * One builtin completion from the wasm builtin pass (kill-TS) — a numeric/string
- * TYPE name or a builtin FUNCTION (`print`/`Map`/`Set`/…), the native source for
- * the builtin half the host used to fold in from the TS `defaultScope`. `kind` is
+ * One builtin completion from the wasm builtin pass: a numeric/string
+ * type name or a builtin function (`print`/`Map`/`Set`/…). `kind` is
  * 0=type / 1=function; `detail` its rendered type. The set is fixed (the
  * compiler's builtin surface), so the host reads it once and reuses it.
  */
@@ -424,8 +404,7 @@ export type WasmModuleImport = { key: string; name: string };
  * A module's import/export surface, from the wasm import/export pass — the native
  * counterpart of the host's single-file symbol scan in the unused-export pass.
  * `exports` are the module's own `export`ed decls; `imports` are its resolved
- * cross-file references. Both are empty when the seed predates the import/export
- * exports (the caller then treats the module as having no surface).
+ * cross-file references.
  */
 export type WasmModuleSurface = {
   exports: WasmModuleExport[];
@@ -443,8 +422,7 @@ export type WasmChecker = {
    * Compile `source` (as the entry at `entryKey`) to a wasm module via the
    * self-hosted emitter (`compileSrc` — the same path `vl build` runs),
    * alongside its error-tier diagnostics. `bytes` is undefined when compilation
-   * didn't reach a module (a lex/parse/type/emit error — see `diagnostics`) or
-   * the seed predates `compileSrc`. The module uses the standard VL host-import
+   * didn't reach a module (a lex/parse/type/emit error — see `diagnostics`). The module uses the standard VL host-import
    * ABI, so the caller runs it by instantiating with the matching imports.
    */
   compile: (
@@ -457,8 +435,7 @@ export type WasmChecker = {
    * (`setEmitNames` on the seed — the section rides `--names`, docs/internals/cli-design.md).
    * Off by default so editor-keystroke compiles stay lean and every golden emit
    * is byte-identical; a caller that means to run the module and resolve a trap
-   * to its source line turns it on around that one compile. A no-op on a seed
-   * that predates the export, so the frames simply do not resolve.
+   * to its source line turns it on around that one compile.
    */
   setEmitNames: (on: boolean) => void;
   /**
@@ -471,13 +448,13 @@ export type WasmChecker = {
   /**
    * Compile the NEXT `compile` for `-O` (`setOptimized` on the seed): the emitter keeps map
    * probes and list growth inline for binaryen. Its bytes go on to `optimizeModule`
-   * (`compiler/optHost.ts`). A no-op on a seed that predates the export.
+   * (`compiler/optHost.ts`).
    */
   setOptimized: (on: boolean) => void;
   /**
-   * Go-to-definition (Stage 2): the declaring span for the binding under
+   * Go-to-definition: the declaring span for the binding under
    * (`line`, `character`) (both 0-based, LSP), or undefined when the cursor is
-   * off any tracked binding (or the seed predates the symbol exports).
+   * off any tracked binding.
    */
   definitionAt: (
     source: string,
@@ -498,7 +475,7 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmDefinitionSite | undefined>;
   /**
-   * Find-references (Stage 2): every occurrence span (declaration + uses) of the
+   * Find-references: every occurrence span (declaration + uses) of the
    * binding under the cursor. `includeDeclaration` drops the declaration's own
    * span when false. Empty when the cursor is off any tracked binding.
    */
@@ -513,7 +490,7 @@ export type WasmChecker = {
   /**
    * Hover-types: the seed's hover type text under the cursor (`hoverTypeStrAt`: a
    * binding's, else a member access's, else a `type` name's), the same text `vl type`
-   * prints. Undefined when no rung answers or the seed predates the exports.
+   * prints. Undefined when no rung answers.
    */
   hoverTypeAt: (
     source: string,
@@ -524,8 +501,8 @@ export type WasmChecker = {
   ) => Promise<string | undefined>;
   /**
    * Exact-constant hover: the value of the un-annotated literal `const` under the cursor
-   * and, at a use, the type it took there. Undefined off such a name, or when the seed
-   * predates the export — the hover then falls back to `hoverTypeAt`.
+   * and, at a use, the type it took there. Undefined off such a name; the hover then
+   * uses `hoverTypeAt`.
    */
   constAt: (
     source: string,
@@ -537,8 +514,8 @@ export type WasmChecker = {
   /**
    * Member hover: the rendered type string of the member access (`o.x` / `o?.y`)
    * whose PROPERTY NAME is under the cursor, or undefined when the cursor is off
-   * any recorded member / the seed predates the export. Lets the wasm path serve
-   * member hover that `hoverTypeAt` (binding-only) can't.
+   * any recorded member. Serves the member hover that `hoverTypeAt` (binding-only)
+   * can't.
    */
   memberTypeAt: (
     source: string,
@@ -549,10 +526,8 @@ export type WasmChecker = {
   ) => Promise<string | undefined>;
   /**
    * Signature help (D9.10): the parameter table of the function whose NAME is at
-   * (line, character) — the CLEAN grade the survey's §6 "Signature table" names,
-   * so the host never re-parses a rendered `(a: i32, b: string) => T` back into
-   * fields. undefined when nothing there is callable or the seed predates the
-   * export; a zero-parameter function returns `{ params: [], ret }`, which is a
+   * (line, character), as fields, so the host never re-parses a rendered
+   * `(a: i32, b: string) => T`. undefined when nothing there is callable; a zero-parameter function returns `{ params: [], ret }`, which is a
    * signature and not an absence.
    *
    * A UFCS member call (`x.f(a)` over a free `function f(self, a)`) comes back
@@ -567,11 +542,11 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmSignature | undefined>;
   /**
-   * Type-alias hover (kill-TS): the rendered type of the user `type` NAME (a
+   * Type-alias hover: the rendered type of the user `type` NAME (a
    * struct/union alias) under the cursor — its decl name or a use in an
    * annotation — which `hoverTypeAt` (value-binding only) can't serve. Resolves
    * the token at the position through the checker's declared-types map. undefined
-   * when the cursor is off a known user type / the seed predates the export.
+   * when the cursor is off a known user type.
    */
   typeAliasAt: (
     source: string,
@@ -585,7 +560,7 @@ export type WasmChecker = {
    * name under the cursor resolves to, joined with newlines — a use shows its
    * declaration's docs, not the docs above the use. undefined when the declaration
    * carries none, which is also the answer for a `//` comment and for a block a blank
-   * line separates from the declaration, and when the seed predates the export.
+   * line separates from the declaration.
    */
   docAt: (
     source: string,
@@ -597,7 +572,7 @@ export type WasmChecker = {
   /**
    * Hover EFFECTS (function-effects-design §D): the summary of the function the name
    * under the cursor resolves to, one line — "writes: none · reads: none · allocates: no ·
-   * cost: 3 steps · I/O: none". undefined off a function, and when the seed predates the export.
+   * cost: 3 steps · I/O: none". undefined off a function.
    */
   effectsAt: (
     source: string,
@@ -609,7 +584,7 @@ export type WasmChecker = {
   /**
    * The effects dump: one `name<bindings>: summary` line per top-level function and
    * getter of the entry module, each followed by the instances its calls pinned. The
-   * fixture reader for `tests/node/effects_summary.ts`. "" when the seed predates it.
+   * fixture reader for `tests/node/effects_summary.ts`.
    */
   effectsDump: (
     source: string,
@@ -617,9 +592,8 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<string>;
   /**
-   * Semantic tokens (Stage 2): every classified IDENTIFIER occurrence in the
-   * document (binding kind + declaration flag + span). Empty when the seed
-   * predates the token exports — the host then falls back to its TS pass.
+   * Semantic tokens: every classified identifier occurrence in the
+   * document (binding kind + declaration flag + span).
    */
   tokensAt: (
     source: string,
@@ -627,10 +601,9 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<WasmToken[]>;
   /**
-   * Semantic tokens, member slice (kill-TS): every member-access property name
+   * Semantic tokens, member slice: every member-access property name
    * the checker resolved, each classified `method`/`property` from its native
-   * type. Lets the wasm semantic-tokens path drop the TS AST member walk. Empty
-   * when the seed predates the member exports — the host then keeps its TS walk.
+   * type.
    */
   memberTokensAt: (
     source: string,
@@ -638,14 +611,10 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<WasmMemberToken[]>;
   /**
-   * Semantic tokens, lexical slice (kill-TS): every keyword / operator / numeric
+   * Semantic tokens, lexical slice: every keyword / operator / numeric
    * or boolean literal / comment in `source`, each tagged with its
-   * {@link WasmLexicalToken.tokenClass}. The native counterpart of the host's TS
-   * `tokenize` + `lexicalTokenType` + comment scan, letting the wasm
-   * semantic-tokens path drop the last TS lexer dependency. Synchronous +
-   * single-file: lexing resolves no imports, so the source is staged directly (no
-   * `prepare`). Empty when the seed predates the lexical exports — the host then
-   * keeps its TS lexical pass.
+   * {@link WasmLexicalToken.tokenClass}. Synchronous and single-file: lexing
+   * resolves no imports, so the source is staged directly (no `prepare`).
    */
   lexicalTokensAt: (source: string) => WasmLexicalToken[];
   /**
@@ -654,23 +623,18 @@ export type WasmChecker = {
    * the nested document-symbol tree and the body half of folding. Synchronous +
    * single-file and PARSE-ONLY — no typecheck, no import resolution — so a file
    * mid-edit still outlines, and a parse error yields the extents that closed.
-   * Empty when the seed predates the export; the host then keeps its flat outline
-   * and its purely lexical folding.
    */
   declExtentsAt: (source: string) => WasmExtent[];
   /**
-   * Builtin completions (kill-TS): the compiler's builtin surface — numeric/string
-   * type names + builtin functions — the host folds into identifier completion,
-   * replacing the TS `defaultScope`. A fixed set (no source / `prepare`); empty
-   * when the seed predates the export, so the host then keeps its TS builtins.
+   * Builtin completions: the compiler's builtin surface (numeric/string
+   * type names and builtin functions) the host folds into identifier completion.
+   * A fixed set (no source / `prepare`).
    */
   builtinCompletions: () => WasmBuiltin[];
   /**
-   * Inlay hints (kill-TS): the inferred type at each UNANNOTATED declaration —
-   * value bindings + function returns — the native counterpart of
-   * `deriveInlayHints`. The caller applies the source-scan annotation/range
-   * filters. Empty when the seed predates the export — the host then keeps its TS
-   * `deriveInlayHints`.
+   * Inlay hints: the inferred type at each unannotated declaration
+   * (value bindings and function returns). The caller applies the source-scan
+   * annotation/range filters.
    */
   inlayHintsAt: (
     source: string,
@@ -678,13 +642,10 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<WasmInlayCandidate[]>;
   /**
-   * Scope-at-position completions (kill-TS): every user binding
-   * (variable/parameter/function) visible at (`line`, `character`) — both
-   * 0-based, LSP — the native counterpart of the host's `bindingsInScopeAt`
-   * walk. The set excludes builtins/imports/types (the host folds those in), so
-   * the completion path merges these over the builtin-derived items. Empty when
-   * the seed predates the scope exports — the host then falls back to its TS
-   * `identifierCompletions`.
+   * Scope-at-position completions: every user binding
+   * (variable/parameter/function) visible at (`line`, `character`), both
+   * 0-based, LSP. The set excludes builtins/imports/types (the host folds those in), so
+   * the completion path merges these over the builtin-derived items.
    */
   scopeAt: (
     source: string,
@@ -694,8 +655,7 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmScopeBinding[]>;
   /**
-   * The `type` NAMES offerable at the cursor. Empty when the seed predates the export, so
-   * the host offers what it offered before this existed: nothing of the type namespace.
+   * The `type` names offerable at the cursor.
    */
   typeNamesAt: (
     source: string,
@@ -703,15 +663,13 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<WasmTypeName[]>;
   /**
-   * Member-completion (kill-TS): the members of the receiver whose binding is
-   * under (`line`, `character`) — both 0-based, LSP — a struct receiver's fields
-   * or a `string` receiver's builtin methods, the native counterpart of the
-   * host's `receiverObjectType` + `memberCompletions`. The caller passes the
+   * Member-completion: the members of the receiver whose binding is
+   * under (`line`, `character`), both 0-based, LSP: a struct receiver's fields
+   * or a `string` receiver's builtin methods. The caller passes the
    * source with the trailing `.` STRIPPED (so the receiver parses as a bare
    * expression — the native parser isn't error-tolerant for `receiver.`) and a
    * position on the receiver name. Empty when the cursor is off a typed binding,
-   * the receiver has no completable members (arrays/maps, like the host), or the
-   * seed predates the exports — the host then falls back to its TS member path.
+   * or the receiver has no completable members (arrays/maps).
    */
   memberCompletionsAt: (
     source: string,
@@ -731,8 +689,7 @@ export type WasmChecker = {
    * module reached only by a bare `import "std:str"` the caller prepended
    * contributes its functions while binding nothing, which is exactly the
    * "offer it, and write the import" shape (see `ufcsProbeSource`). Empty when
-   * the cursor is off a typed binding, nothing dispatches, or the seed predates
-   * the exports.
+   * the cursor is off a typed binding or nothing dispatches.
    */
   ufcsCandidatesAt: (
     source: string,
@@ -742,14 +699,12 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmUfcsCandidate[]>;
   /**
-   * Cross-file imported sources (kill-TS step 3-C): for each LOCAL imported name
+   * Cross-file imported sources: for each LOCAL imported name
    * in `source` (as the entry module at `entryKey`), the exporting sibling
-   * module's decl-name location — the native counterpart of the host's
-   * `importedNameSources`. Powers cross-file go-to-definition and doc-xref links
+   * module's decl-name location. Powers cross-file go-to-definition and doc-xref links
    * off the self-hosted checker. Names whose import is unresolvable (bad
    * specifier, missing module, not-exported) or that resolve to the entry itself
-   * are omitted; a bare `import "x"` is skipped. Empty when the seed predates the
-   * import/export exports — the host then falls back to its TS path.
+   * are omitted; a bare `import "x"` is skipped.
    */
   importedNameSources: (
     source: string,
@@ -757,13 +712,11 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<Record<string, WasmImportedSource>>;
   /**
-   * Module import/export surface (kill-TS step 3-C Stage 2): the ENTRY module's
+   * Module import/export surface: the ENTRY module's
    * own `export`ed decls (name + decl-name span + `export`-keyword span) and its
    * RESOLVED cross-file imports (sibling key + exported source name). Powers the
    * project-wide unused-export pass off the self-hosted checker. Bare imports and
-   * unresolved/unexported specifiers are omitted. `{exports:[],imports:[]}` when
-   * the seed predates the import/export exports — the caller then treats the
-   * module as surface-less.
+   * unresolved/unexported specifiers are omitted.
    */
   moduleSurface: (
     source: string,
@@ -776,12 +729,12 @@ export type WasmChecker = {
    */
   resolveSpecifier: (spec: string, fromKey: string) => string;
   /**
-   * Cross-file find-references, per-candidate slice (kill-TS step 3-C Stage 3):
+   * Cross-file find-references, per-candidate slice:
    * the occurrences IN `candidateSource` (committed as the entry, module 0) that
    * refer to the canonical export `target` (its declaring file `key` + exported
    * `name` + 1-based decl-name `declLine` / 0-based UTF-16 `declCol`). Empty when the
    * candidate doesn't reach the declaring module, the declaration isn't found at
-   * `target`'s position, or the seed predates the module-tag exports. The
+   * `target`'s position. The
    * orchestrator (`crossFileReferences`) compiles each candidate file as its own
    * entry — an entry's committed graph only spans modules it imports, so refs in
    * OTHER importers live in those importers' own compiles — and unions the
@@ -801,13 +754,12 @@ export type WasmChecker = {
   /**
    * Whole-document formatting: the canonical reprint of `source` via the
    * self-hosted formatter (`format.vl`'s `formatSrc`), or undefined when the
-   * source has a parse error (the driver returns -1) or the seed predates the
-   * format exports — the host then makes no edits. Synchronous: formatting is
+   * source has a parse error (the driver returns -1); the host then makes no edits. Synchronous: formatting is
    * single-file, so no module fetch / `prepare` is needed.
    */
   formatSrc: (source: string) => string | undefined;
   /**
-   * Lint diagnostics (Stage 3): the AST-derivable lint pass (`lint.vl`) over
+   * Lint diagnostics: the AST-derivable lint pass (`lint.vl`) over
    * `source` — `unused-variable`, `prefer-const`, `unused-import`, … — each with
    * its stable `code` (for quick-fixes), `severity` (warning/info/hint), and
    * position. The error tier (`check`) excludes these, so the diagnostics path
@@ -819,9 +771,7 @@ export type WasmChecker = {
    * the pass runs — checkout-root-relative, e.g. `compiler/typecheck.vl` — so a
    * path-scoped rule (`prefer-interpolation`'s `compiler/` scoping, `std-comment-audience`'s `std/` scoping) sees the same
    * tree the CLI does. Omitted, it is as if the file has no path: every such
-   * rule declines. An older seed without the staging exports is unaffected —
-   * the guard below just skips them, the same fallback the lint's other
-   * exports already use.
+   * rule declines.
    */
   lint: (source: string, path?: string) => VLDiagnostic[];
   /**
@@ -897,11 +847,8 @@ const pushString = (push: (cp: number) => number, text: string) => {
 };
 
 /**
- * STAGE 2c: the element is a UTF-8 BYTE. `TextDecoder` takes the whole buffer, so the
- * chunking this used to need is gone with the reason for it: `String.fromCodePoint(...cps)`
- * spread each element as a JS ARGUMENT and V8 caps a call's argument count at the stack
- * size, which made an MB-scale string (`formatSrc` returning a whole file) throw
- * RangeError. Nothing is spread now, so one call handles any length.
+ * Each element is a UTF-8 byte. `TextDecoder` takes the whole buffer, so any length
+ * decodes in one call.
  *
  * Lossy by design (`strings-design.md` §Validity): a guest string is bytes that are usually
  * UTF-8, and the editor must render a malformed one rather than throw inside a keystroke.
@@ -1070,9 +1017,8 @@ export const createWasmChecker = (
     pushString(exp.srcPush, source);
     if (exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper (the Node loader's
-      // `withStd`: workspace `std/` dir first, then the embedded map — same
-      // precedence as the TS checker's workspace reader, so the two agree about
-      // std). With no wrapper, the reader is used as-is.
+      // `withStd`: workspace `std/` dir first, then the embedded map). With no
+      // wrapper, the reader is used as-is.
       const readModule = wrapReader ? wrapReader(read) : read;
       const pushed = pushedFor(exp);
       const commit = (key: string, src: string | undefined) => {
@@ -2101,11 +2047,8 @@ export const createWasmChecker = (
     if (exp === undefined) {
       throw new Error("wasm checker became unavailable (seed removed?)");
     }
-    // The one surface that REPORTS the mismatch instead of degrading: an empty
-    // diagnostic list is indistinguishable from "your file is clean", which is the
-    // worst possible answer here. Everything else falls back to the TS path silently
-    // (correctly — it produces a right answer by another route); diagnostics cannot,
-    // because every message read from a mismatched seed would be mis-decoded.
+    // Diagnostics report a refused seed instead of answering nothing: an empty list
+    // reads as "your file is clean".
     if (!speaksAbi(exp)) return abiMismatchDiag(exp);
     // ONE check for the whole keystroke: `checkSrcSym` fills the SAME diagnostic
     // store and leaves the occurrence tables the hover / tokens / inlay that
@@ -2156,14 +2099,12 @@ export const createWasmChecker = (
   // module via the self-hosted emitter (`compileSrc` + the `rbyte*` reads — the
   // SAME path `vl build` runs), alongside the error-tier diagnostics. `bytes` is
   // undefined when compilation didn't reach a module (`compileSrc` returns a
-  // non-zero status: lex/parse, type, or emit error) or the seed predates
-  // `compileSrc`. The emitted module uses the standard VL host-import ABI
+  // non-zero status: lex/parse, type, or emit error). The emitted module uses the standard VL host-import ABI
   // (`imports.__print_*__`/`__log*__`/`memory`), so the caller instantiates it
   // with that import object to run it.
   // Turn the emitter's name + `vl-src` sections on/off for the next compile. The
   // driver leaves them off, so this is the ONLY way the browser Run path gets the
-  // section a trap-frame resolver needs. Gated: a seed without `setEmitNames` just
-  // ignores the request and the frames stay unresolved.
+  // section a trap-frame resolver needs.
   const setEmitNames = (on: boolean): void => {
     const exp = usable();
     if (exp === undefined) return;
@@ -2238,9 +2179,6 @@ export const createWasmChecker = (
     return bytes;
   };
 
-  // Formatting rides the same seed as the other Stage-1+ exports; an older seed
-  // (or a future one built without the formatter) lacks `formatSrc`/`fmtByteAt`,
-  // so the method yields undefined and the host makes no edits.
   const formatSrc = (source: string): string | undefined => {
     const exp = usable();
     if (exp === undefined) {
@@ -2263,11 +2201,9 @@ export const createWasmChecker = (
       ? s
       : "warning";
 
-  // A seed that predates `lintEnd` reports a start line/col and no end, so the host
-  // guesses: widen to the identifier (or one char) starting at `col` on `line`, so the
-  // squiggle is visible and a quick-fix range overlaps the cursor. A current seed
-  // carries each rule's own span and this is not consulted — the guess and the CLI's
-  // `col + 1` were two different answers, neither of them the rule's.
+  // The end column for a finding whose `lintEnd` does not pass its start: the identifier
+  // (or one char) starting at `col` on `line`, so the squiggle is visible and a quick-fix
+  // range overlaps the cursor.
   const wordEndCol = (source: string, line: number, col: number): number => {
     const lines = source.split("\n");
     const text = lines[line] ?? "";
@@ -2292,10 +2228,7 @@ export const createWasmChecker = (
     "unused-pure-expression",
   ]);
 
-  // Lint diagnostics ride the same seed as the Stage-1+ exports; an older seed
-  // (or one built before the lint code/pos exports) lacks them, so this yields []
-  // and the diagnostics path keeps its TS lint. Like `formatSrc`: single-file,
-  // parse-only, no `prepare`.
+  // Like `formatSrc`: single-file, parse-only, no `prepare`.
   const lint = (source: string, path?: string): VLDiagnostic[] => {
     const exp = usable();
     if (exp === undefined) {
@@ -2304,16 +2237,10 @@ export const createWasmChecker = (
     restagedSource(exp, source);
     exp.srcReset();
     pushString(exp.srcPush, source);
-    // Stage the path BEFORE `lintSrc` runs — `scaPath` (compiler/lint.vl) is read
-    // during the pass, not after — into its own accumulator (`lintPathPush` never
-    // touches `vcAcc`, so this cannot corrupt the source just staged). ALWAYS
-    // reset+commit, `path` given or not: this instance is REUSED across documents
-    // (one per keystroke, `wasmCheckerNode.ts`), and `scaPath` is a module global
-    // that otherwise carries the LAST staged path forward — an early return inside
-    // the seed (a parse error) never reaches the point that would clear it, so a
-    // conditional stage here left an unparseable "compiler/x.vl"'s path applied to
-    // the next, unrelated document's lint (review round 2). Committing with nothing
-    // pushed sets it to "", same as a caller that never staged one.
+    // Stage the path before `lintSrc` runs (`scaPath`, compiler/lint.vl, is read during
+    // the pass). Always reset and commit, `path` given or not: the instance is reused
+    // across documents and `scaPath` is a module global, so an unstaged check would
+    // inherit the last document's path. Committing with nothing pushed sets it to "".
     exp.lintPathReset();
     if (path !== undefined) pushString(exp.lintPathPush, path);
     exp.lintPathCommit();
@@ -2371,8 +2298,6 @@ export const createWasmChecker = (
     return lint(source, path);
   };
 
-  // The lexical-token exports ride the same seed as the Stage-1+ exports; an older
-  // seed lacks them, so this yields [] and the host keeps its TS lexical pass.
   // Like `formatSrc`/`lint`: single-file, parse-free, no `prepare`.
   const lexicalTokensAt = (source: string): WasmLexicalToken[] => {
     const exp = usable();
@@ -2405,9 +2330,7 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The extent exports ride the same seed as the Stage-1+ exports; an older seed
-  // lacks them, so this yields [] and the host keeps the flat outline and the
-  // lexical-only folding. Like `lexicalTokensAt`: single-file, no `prepare`.
+  // Like `lexicalTokensAt`: single-file, no `prepare`.
   const declExtentsAt = (source: string): WasmExtent[] => {
     const exp = usable();
     if (exp === undefined) {
@@ -2474,8 +2397,6 @@ export const createWasmChecker = (
     cached: cachedCommits,
   });
 
-  // The builtin-completion export rides the same seed as the Stage-2+ exports; an
-  // older seed lacks it, so this yields [] and the host keeps its TS builtins.
   // Static (no source / `prepare`) — the builtin surface is fixed.
   const builtinCompletions = (): WasmBuiltin[] => {
     const exp = usable();
