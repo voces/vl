@@ -207,9 +207,9 @@ export function identDeclOf(ix: i32) {
 }
 
 // The lazy check's mask (lazy-check.md, the mask): per node of the arena at prune time, 1 plus the
-// function whose pruned body holds it; at a declaration node outside every pruned body, PRUNE_DECL
-// for a function whose own body is pruned, PRUNE_ASKS for one a demand may read, else 0. A node
-// minted after the mask answers for the node it copies (`maskOrigin`).
+// function whose pruned body holds it; at a declaration outside every pruned body, PRUNE_DECL for
+// one whose own body is pruned, PRUNE_ASKS for one a demand may read, else 0, which a declaration
+// the lazy check holds state for never is. A minted node answers for the node it copies.
 const PRUNE_DECL = -2
 const PRUNE_ASKS = -1
 let astPruned: i32[] = []
@@ -219,8 +219,8 @@ let astPrunedAny = false
 // has read since (`pruneBodyRead`).
 let astPrunedDecls: i32[] = []
 let astPrunedRead: {[i32]: boolean} = Map()
-// Per node minted after the mask, the mask's answer for the node it copies (`maskAt`), or
-// MASK_UNSET; cleared by an unprune.
+// Per node minted after the mask, the live view's mask answer for the node it copies (`maskAt`),
+// or MASK_UNSET; fixed at its first read until an unprune clears it.
 const MASK_UNSET = -3
 let astMintMask: i32[] = []
 
@@ -309,7 +309,8 @@ function maskAt(ix: i32): i32 {
 // The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
 export function nodePrunedOwner(ix: i32): i32 {
   if !astPrunedAny || ix < 0 { return -1 }
-  const m = maskAt(ix)
+  const at = if ix < astPrunedLen { ix } else { maskOrigin(ix) }
+  const m = if at >= 0 { astPruned[at] } else { 0 }
   return if m > 0 { m - 1 } else { -1 }
 }
 
@@ -417,7 +418,8 @@ export function nodeUnprune(d: i32) {
   while todo.length > 0 {
     const at = todo.pop()
     if at >= 0 && at < astPruned.length && astPruned[at] > 0 {
-      astPruned[at] = 0
+      // A function nested in the body stays one a demand may read.
+      astPruned[at] = if nodeAt(at) is FuncDecl { PRUNE_ASKS } else { 0 }
       nodeChildrenPush(at, todo)
     }
   }

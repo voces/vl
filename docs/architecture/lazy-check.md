@@ -4,11 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** Pruning changes only what the check costs, never what it decides: every body a kept
-site can reach is checked before a pass reads its facts, because the one writer of a site's
-reference (`compiler/symbols.vl:siteDeclRecord`) unprunes a pruned body the moment a kept site
-refers to it. What the check pays for pruning is proportional to the pruned bodies, not to the
-program.
+**Invariant.** Pruning changes only the check's cost: every body a kept site's reference reaches is
+unpruned and checked before any pass reads its facts, at a cost proportional to the pruned bodies.
 
 Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check reads, of a dependency, at most
 the code the program can reach).
@@ -37,10 +34,11 @@ statement neither reached nor a root has its body or initialiser pruned (`nodesP
 
 **The mask.** `compiler/symbols.vl:astPruned` is one entry per node of the arena at prune time:
 1 plus the function whose pruned body holds the node, `PRUNE_DECL` at a pruned declaration,
-`PRUNE_ASKS` at a declaration a demand may read without its body being pruned (a held function,
-a top-level `let` whose type comes from its uses), else 0. A node minted later answers for the
-node it copies (`maskOrigin`, through `instTemplateOf` and `nodeSrcOf`), and that answer is cached
-per minted node until the next unprune.
+`PRUNE_ASKS` at a declaration a demand may read whose body is not pruned (a held function, a
+top-level `let` whose type comes from its uses, a pruned declaration or a function nested in a
+pruned body once unpruned), else 0. A declaration the lazy check holds any state for is never 0.
+A node minted later answers for the node it copies (`maskOrigin`, through `instTemplateOf` and
+`nodeSrcOf`); the live view fixes a minted node's answer at its first read until the next unprune.
 
 **Demand.** Every table that maps a site to a declaration records through `siteDeclRecord`, which
 calls the checker's `compiler/lazy_check.vl:lazyDemandAt`. A kept site's reference to a pruned
@@ -84,11 +82,11 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
 
 ## Interface
 
-- **Producers:** `compiler/driver.vl:lazyStartSet` (the starting set), `compiler/symbols.vl:nodesPrune`
-  and `nodesHold` (the mask), `compiler/lazy_check.vl:lazyDemand` (demand).
-- **Readers:** `nodePruned`, `nodePrunedOwner`, `declBodyPruned`, `prunedDecls` (the checker's
-  skips and the place sets), `liveNodeNext` (the elaboration's walks), `prunedKeptNames` (the
-  build guard).
+- **Producers:** `compiler/driver.vl:lazyStartSet` (the starting set), `compiler/symbols.vl:nodesPrune`,
+  `nodesHold` and `nodeUnprune` (the mask), `compiler/lazy_check.vl:lazyDemand` (demand).
+- **Readers:** `siteDeclRecord` (the demand gate), `nodePruned`, `nodePrunedOwner`,
+  `declBodyPruned`, `prunedDecls` (the checker's skips and the place sets), `liveNodeNext` (the
+  elaboration's walks), `prunedKeptNames` (the build guard).
 
 ## How it is checked
 
@@ -107,4 +105,4 @@ bodies the importer reaches.
 
 ## Status
 
-Partial. Built for std bodies; other dependencies are checked whole (D19774).
+Partial: built for std bodies; any other dependency is checked whole.
