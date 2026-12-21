@@ -1,22 +1,7 @@
-// Content-addressed asset naming, shared by build.ts / serve.ts / verify.ts.
-//
-// WHY (the DX problem this exists to solve): the page's entry points used to be
-// served under STABLE names — `dist/playground.js`, `dist/playground.css`, and
-// `dist/vl-compiler.wasm`. A browser that has any of them cached keeps serving
-// the cached copy, so shipping a change did not reliably reach a returning
-// visitor; you had to hard-reload. The seed (`vl-compiler.wasm`) is the sharp
-// edge, because it is rebuilt on every compiler merge.
-//
-// The fix is content hashing, not a `?v=<timestamp>` query: a timestamp changes
-// the URL on EVERY build, so it also throws away the cache for the (many) builds
-// where nothing the browser holds actually changed. A content hash changes the
-// URL exactly when the bytes change, which is the property we want in both
-// directions.
-//
-// Header-based cache control is NOT an alternative here: the deployed site is
-// GitHub Pages (.github/workflows/pages.yml), which serves its own
-// `Cache-Control` and offers no way to configure it. Renaming the file is the
-// only lever a static-host deploy actually has.
+// Content-addressed asset naming, shared by build.ts, serve.ts and verify.ts. The deployed
+// site is GitHub Pages (.github/workflows/pages.yml), whose `Cache-Control` cannot be set, so
+// every asset but `index.html` is named by a hash of its bytes: its URL changes exactly when
+// its contents do, and returning visitors never get a stale seed or bundle.
 
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -24,10 +9,8 @@ import { fileURLToPath } from "node:url";
 const HERE = new URL(".", import.meta.url);
 
 /**
- * 8 uppercase-hex characters of SHA-256 over the bytes. Short like esbuild's own
- * `[hash]` (and drawn from a subset of its alphabet, so `HASHED_ASSET` below
- * recognizes both), and far more than enough to separate the handful of assets
- * one build emits.
+ * 8 uppercase-hex characters of SHA-256 over the bytes, in esbuild's `[hash]` alphabet so
+ * `HASHED_ASSET` recognises both.
  */
 export const contentHash = async (bytes: Uint8Array): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
@@ -37,43 +20,30 @@ export const contentHash = async (bytes: Uint8Array): Promise<string> => {
     .toUpperCase();
 };
 
-// `<stem>-<HASH>.<ext>` (optionally `.map`). Matches esbuild's `chunk-2BRMWJCO.js`
-// and `playground-1A2B3C4D.css` as well as our `vl-compiler-1A2B3C4D.wasm`;
-// deliberately does NOT match `index.html` or any un-hashed leftover.
+// `<stem>-<HASH>.<ext>` (optionally `.map`): esbuild's chunks and CSS and our seed, never
+// `index.html`.
 const HASHED_ASSET = /-[0-9A-Z]{8}\.[a-z0-9]+(\.map)?$/;
 
 /** Is this output name content-addressed (and therefore safe to cache forever)? */
 export const isHashedAsset = (path: string): boolean => HASHED_ASSET.test(path);
 
 /**
- * The `Cache-Control` a static host should send. Hashed assets are immutable —
- * their URL changes when their bytes do — while `index.html` (the one un-hashed
- * document, which POINTS AT the hashed names) must be revalidated every load or
- * the whole scheme is defeated by a stale pointer.
+ * The `Cache-Control` for a path: hashed assets are immutable, and `index.html`, which points
+ * at them, revalidates on every load.
  */
 export const cacheControl = (path: string): string =>
   isHashedAsset(path)
     ? "public, max-age=31536000, immutable"
     : "no-cache, must-revalidate";
 
-// ---------------------------------------------------------------------------
-// index.html: template in, resolved page out
-// ---------------------------------------------------------------------------
 
 /**
- * `playground/index.html` is the hand-maintained TEMPLATE; the resolved page is
- * written to `playground/dist/index.html` by build.ts. It is deliberately not
- * rewritten in place: the hashed names change whenever the bundle's bytes do, so
- * an in-place rewrite would dirty a tracked file on every build and put a
- * meaningless, conflict-prone hash into git. `dist/` is already git-ignored.
+ * The hand-maintained template. build.ts writes the resolved page to
+ * `playground/dist/index.html` (git-ignored), so hashes never enter a tracked file.
  */
 export const TEMPLATE = new URL("index.html", HERE);
 
-/**
- * Substitute the asset placeholders. Throws — loudly, failing the build — if a
- * placeholder went missing (someone hand-edited the tag back to a literal name,
- * silently un-busting the cache) or if one was left unsubstituted.
- */
+/** Substitute the asset placeholders; throws if a placeholder is missing or left unsubstituted. */
 export const renderIndexHtml = (
   template: string,
   assets: { js: string; css: string },
@@ -98,9 +68,6 @@ export const renderIndexHtml = (
   return out;
 };
 
-// ---------------------------------------------------------------------------
-// The compiler seed's hashed name, handed to the bundle as a generated module
-// ---------------------------------------------------------------------------
 
 /** The generated module `main.ts` imports the seed's name from. */
 export const SEED_MODULE = new URL("src/generated/seedName.ts", HERE);
@@ -109,12 +76,9 @@ export const SEED_MODULE = new URL("src/generated/seedName.ts", HERE);
 export const SEED_FALLBACK = "vl-compiler.wasm";
 
 /**
- * Write the generated module that pins the seed's hashed filename into the
- * bundle. A generated module (rather than a string-replace over
- * `main.ts`, or an esbuild `define`) means a missing name is a
- * BUILD error — an unresolved import — instead of a runtime 404 discovered by a
- * visitor. It is git-ignored (see playground/.gitignore); build.ts and verify.ts
- * both call this before bundling so it always exists when esbuild needs it.
+ * Write the git-ignored module pinning the seed's hashed filename, so a missing name is an
+ * unresolved import at build time rather than a 404 in the browser. build.ts and verify.ts
+ * call this before bundling.
  */
 export const writeSeedModule = async (seedName: string): Promise<void> => {
   await mkdir(new URL(".", SEED_MODULE), { recursive: true });
@@ -126,18 +90,13 @@ export const writeSeedModule = async (seedName: string): Promise<void> => {
   );
 };
 
-// ---------------------------------------------------------------------------
-// The run worker's script, handed to the bundle as a generated module
-// ---------------------------------------------------------------------------
 
 /** The generated module `main.ts` imports the run worker's script from. */
 export const RUN_WORKER_MODULE = new URL("src/generated/runWorker.ts", HERE);
 
 /**
- * Bundle `src/runWorker.ts` into one classic script (an IIFE with no imports, so
- * the page can start it from a Blob URL), write it into the generated module as a
- * string, and return it. Inlined, it rides the entry's content hash. build.ts and
- * verify.ts both call this before bundling, like `writeSeedModule`.
+ * Bundle `src/runWorker.ts` into one import-free IIFE (started from a Blob URL), write it into
+ * a generated module as a string so it rides the entry's hash, and return it.
  */
 export const writeRunWorkerModule = async (): Promise<string> => {
   const esbuild = await import("esbuild");
@@ -161,10 +120,8 @@ export const writeRunWorkerModule = async (): Promise<string> => {
 };
 
 /**
- * Hash `build/vl-compiler.wasm` into its deployed filename. Returns the bytes so
- * the caller can write them under that name without re-reading. `undefined` when
- * the seed isn't built — the page then degrades its seed-backed features exactly
- * as it did before, rather than failing the build.
+ * `build/vl-compiler.wasm`'s hashed name and bytes, or `undefined` when the seed is not built
+ * (the page then disables seed-backed features).
  */
 export const hashedSeed = async (
   seed: URL,
@@ -179,10 +136,8 @@ export const hashedSeed = async (
 };
 
 /**
- * Empty `playground/dist/` (files only, one level) before a build. Without this,
- * hashed names ACCUMULATE: every past build's entry, chunks and seed pile up, so
- * `dist/` stops being a snapshot of the current build and the deploy step would
- * upload megabytes of dead assets. Confined to the given directory.
+ * Delete the files directly in `dist` before a build, so old hashed assets do not pile up and
+ * get deployed.
  */
 export const cleanDist = async (dist: URL): Promise<void> => {
   await mkdir(dist, { recursive: true });

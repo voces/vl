@@ -1,14 +1,6 @@
-// Seed programs for the playground, copied verbatim from the test corpus
-// (tests/cases/**). Each is a clean `@run` program that produces `log`/`print`
-// output, so "click Run" shows something immediately. Embedded as strings so the
-// bundle is self-contained (no runtime fetch of .vl files).
-//
-// A sample is a *project*: an ordered list of files. The first file is the entry
-// module (`main.vl`) — the one Run/WAT resolve the import graph from. Most
-// samples are a single file; the `project` sample demonstrates VL's real module
-// system (`export` / `import { … } from "./mathx"`, relative paths, no `.vl`
-// extension; docs/spec/modules.md), compiled whole-program to one wasm
-// module by the self-hosted seed (`WasmChecker.compile` → the driver `compileSrc`).
+// The playground's sample programs, copied from tests/cases/** and embedded as strings. Each is a
+// clean program that prints, and each is a project: an ordered file list whose first file is the
+// entry module (`main.vl`). The `project` sample shows the module system (docs/spec/modules.md).
 
 export type SampleFile = { name: string; source: string };
 export type Sample = { name: string; files: SampleFile[] };
@@ -87,9 +79,7 @@ print(d)
   },
   {
     name: "project — multi-file modules (import / export)",
-    // Whole-program compile: `main.vl` imports from `./mathx`; the resolver
-    // walks the graph, type-checks both modules into one program, and emits ONE
-    // wasm module (compiler/compileProgram). Real VL module syntax (docs/spec/modules.md).
+    // `main.vl` imports from `./mathx`; both compile into one wasm module.
     files: [
       {
         name: "main.vl",
