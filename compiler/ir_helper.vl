@@ -66,8 +66,6 @@ import {
   KEY_OP_SAME,
   eqArmKind,
   eqAtomStrPair,
-  eqShapeIn,
-  eqShapeSame,
   eqPairPlan,
   eqParamHeap,
   eqRecCands,
@@ -79,13 +77,13 @@ import {
   eqRepKind,
   eqRepList,
   eqRepNullSentinel,
-  eqPlanKey,
-  eqPlanKeySet,
   eqRepNumKind,
   eqRepRec,
   eqRepRecClaimed,
   eqRepSlot,
   eqRepWrapIdx,
+  eqShapeIn,
+  eqShapeSame,
   eqSideIsAtom,
   eqUnionArms,
   eqUnionPairClaimed,
@@ -2886,21 +2884,26 @@ function eqParamRep(r: i32): i32 {
 // Both null is equal and one null is not; then the lengths, then each element pair
 // (`eqRepElemSame`). No reference shortcut: a NaN element is not equal to itself ([E3.2]).
 export function irEqRepFnCode(out: u8[], row: i32): i32 {
-  const saved = eqPlanKeySet(row >= 0 && row < gEqRepKey.length && gEqRepKey[row])
+  const saved = eqKeyMode
+  eqKeyMode = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
   const r = eqRepFnBody(out, row)
-  eqPlanKeySet(saved)
+  eqKeyMode = saved
   return r
 }
 
+// Whether the `$eq` being written is a key-mode row (`gEqRepKey`): its float leaves compare as
+// SameValueZero.
+let eqKeyMode = false
+
 // The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current mode.
 function eqChildFn(l: i32, r: i32): i32 {
-  return helpEqRepFnAt(l, r, eqPlanKey)
+  return helpEqRepFnAt(l, r, eqKeyMode)
 }
 
 // Whether numbers `va` and `vb` read at kind `w` differ: by `!=`, or not SameValueZero for a float
 // in key mode.
 function eqNumDiffer(va: Opnd, vb: Opnd, w: i32): Opnd {
-  if eqPlanKey && (w == 4 || w == 5) {
+  if eqKeyMode && (w == 4 || w == 5) {
     return eqz(raw(I32(), "call", -1, [va, vb], helpKeyFn(KEY_OP_FEQ, w)))
   }
   return test("ne", va, vb)
@@ -3097,7 +3100,7 @@ function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32, sa: i32, sb: i32): Opnd {
     return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
   const w = eqArmWide(k, eqArmKind(y))
-  if eqPlanKey && (w == 4 || w == 5) { return eqz(eqNumDiffer(va, vb, w)) }
+  if eqKeyMode && (w == 4 || w == 5) { return eqz(eqNumDiffer(va, vb, w)) }
   return test("eq", va, vb)
 }
 
@@ -3341,8 +3344,14 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
         if eqPairPlan(ka[i].ecRep, ka[i].ecRep) != 1 {
           yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
         } else {
-          const casts = [raw(arr(h, false), "ref.cast", h, [a], 0), raw(arr(h, false), "ref.cast", h, [b], 0)]
-          set(sv, raw(I32(), "call", -1, casts, eqChildFn(ka[i].ecRep, ka[i].ecRep)))
+          const casts = [
+            raw(arr(h, false), "ref.cast", h, [a], 0),
+            raw(arr(h, false), "ref.cast", h, [b], 0),
+          ]
+          set(
+            sv,
+            raw(I32(), "call", -1, casts, eqChildFn(ka[i].ecRep, ka[i].ecRep)),
+          )
           yieldIf(eqz(sv), 0, i32(0))
           yieldIf(test("ne", sv, i32(0)), 0, i32(1))
         }
@@ -3382,7 +3391,13 @@ function eqShapeIdx(v: OVar, cands: EqRecCand[], shapes: EqRecCand[]): Opnd {
   while k < cands.length {
     const sk = eqShapeIn(cands[k], shapes)
     const t = raw(BOOL(), "ref.test", cands[k].ecHeap, [v], 0)
-    acc = raw(I32(), "select", -1, [i32(if sk < 0 { shapes.length } else { sk }), acc, t], 0)
+    acc = raw(
+      I32(),
+      "select",
+      -1,
+      [i32(if sk < 0 { shapes.length } else { sk }), acc, t],
+      0,
+    )
     k = k + 1
   }
   return acc
@@ -3725,7 +3740,8 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   const sa = local(sn, 2)
   const sb = local(sn, 3)
   const o = local(I32(), -1)
-  const saved = eqPlanKeySet(true)
+  const saved = eqKeyMode
+  eqKeyMode = true
   open()
   eqPairSame(
     e,
@@ -3737,7 +3753,7 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   )
   set(o, i32(1))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
-  eqPlanKeySet(saved)
+  eqKeyMode = saved
   ret(o)
   return finish("__key_same__", out)
 }
