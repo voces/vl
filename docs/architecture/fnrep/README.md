@@ -235,10 +235,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     join the slot is read at; a write beside an initializer does not widen it, while a container
     with no initializer types the slot at the join of its writes).
     Slots read through one slot hold one storage: slots of one name join where their containers
-    are held by one slot class, to a fixpoint (a nested slot joins as its holder does). The sets
-    stored at joined slots are one storage: one held as closures holds the others
-    (`fnTagSlotJoins`, closed in the final extern worklist), and a joined slot stored at no set
-    adds its members to each joined set's slot reach. A binding, parameter or result holding
+    are held by one slot class, to a fixpoint (a nested slot joins as its holder does). A whole
+    delivery's extern reach (`compiler/check_fn_tag_sig.vl:ftExternReach`) follows the joins
+    (`fnTagSlotJoins`), and a joined slot stored at no set adds its members to each joined set's
+    slot reach. A binding, parameter or result holding
     several containers joins none: a read through it is typed at its own set, and a container
     moved into a slot joins there.
   - A value call whose callee's type is closed and names no set (an instance's copy, read across
