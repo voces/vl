@@ -1566,8 +1566,8 @@ the substitution worklist.
   read the elaboration leaves open at the header takes its destination's type (`dstTy`,
   `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
   removed by [`fn-family`](../proposals/fn-family.md), since a value called at several signatures
-  has no single key. `mapFilterRhs` and
-  `tagSetCloKey` pass no destination, so an open callback or arm there declines. A value read no
+  has no single key. `mapFilterRhs` and `tagSetCloKey` pass no destination, so an open callback
+  or arm there declines. A value read no
   key names falls to the unique instance the header reaches among the declaration's kids
   (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by
   [`fn-family`](../proposals/fn-family.md). The IR's call and value builds

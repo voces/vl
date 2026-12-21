@@ -999,10 +999,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   resolves to none (`elabKeyAtPos` -3) and is typed at the template, so a capture two instances type
   apart misses its binding. Both instances' creations are recorded at the template's site, which
   holds one bundle, so classes sharing a site at different keys get none and are judged as kept at
-  today's storage. The step that removes these types a creation in its frame's
-  instance and demands every key a value call makes. A place's type pinned by its first call is
-  corrected only where the call's arguments contradict it (`sealedCallTy`); the producer keeping a
-  hole lambda's place at its open type removes that reading. A closure class kept at today's
+  the storage they hold. Removed by [`fn-family`](../proposals/fn-family.md), which types a
+  creation in its frame's instance and demands every key a value call makes. A place's type
+  pinned by its first call is corrected only where the call's arguments contradict it
+  (`sealedCallTy`); the producer keeping a hole lambda's place at its open type removes that
+  reading. A closure class kept at today's
   storage with no entry at a call's key (a call keyed at an open signature, or a place written with
   two different hole lambdas made in place), or whose creation has no unit built at the call's
   parameters at its `$fnsig` (`unitBuiltAt`), is refused at that call (`convRefuse`) rather than
