@@ -12,7 +12,7 @@
 # `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
 set -euo pipefail
 job=${1:?usage: scripts/ci-needs.sh <l2|engine> < changed-paths}
-shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|scripts/optimize-seed\.vl$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
+shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|scripts/optimize-seed\.vl$|\.github/workflows/ci\.yml$|\.github/actions/|package(-lock)?\.json$|tests/support/)'
 case "$job" in
   l2) own='^(scripts/self-compile|scripts/heap-headroom\.vl$|scripts/alloc-census\.ts$)' ;;
   engine) own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;

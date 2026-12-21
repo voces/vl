@@ -3,8 +3,8 @@
 # scripts/rep-fuzz-check.vl gates 16 FROZEN seeds only — proven three times now to under-sample
 # the ~10^5-shape space (fresh seeds keep finding unsound output at roughly 1 per ~200 programs).
 # This script runs a FRESH batch of random seeds each invocation, so coverage grows over time
-# instead of staying pinned to the same net. Driven nightly by .github/workflows/fuzz-nightly.yml;
-# fully runnable locally for triage.
+# instead of staying pinned to the same net. Driven nightly by scripts/fuzz-sweep.vl
+# (.github/workflows/nightly.yml); fully runnable locally for triage.
 # Kind: fuzzer
 #
 # Same baseline contract as scripts/fuzz-vl.vl / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
