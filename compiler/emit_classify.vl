@@ -510,7 +510,6 @@ import {
   i32ToStr,
   identNameAt,
   isExprKid,
-  listFitShadowKey,
   loopVarLoop,
   memberCallRungOf,
   nodeAt,
@@ -728,7 +727,6 @@ import {
   elabKeyAtPos,
   elabLetAssigned,
   elabLetAssignedValues,
-  elabLetHoleAnnTyAt,
   elabListFnElemTy,
   elabNarrowTermIn,
   elabNodeTyAt,
@@ -902,7 +900,6 @@ import {
 import {
   constFoldOfLet,
   firstValuedReturn,
-  globalHasTypeAnn,
   ifArmValueExpr,
   letIsSet,
   parTyNode,
@@ -916,7 +913,6 @@ import {
 } from "./emit_query"
 import {
   TK_STR,
-  letAnnVariantIdx,
   listBuildOfTy,
   listBuildOfTyHeld,
   rlSlotIsKindList,
@@ -3498,21 +3494,8 @@ function letCellKindGo(letIx: i32, fnIx: i32): VKind {
   if holderRecordTy(letIx, fnIx) >= 0 {
     return if holderHoldsNull(letIx, fnIx) { "nulstruct" } else { "struct" }
   }
-  // An un-annotated binding of a list read narrowed by `is K[]`, a name's or a field chain's, holds
-  // the narrowed list, as the annotation `K[]` would.
-  const d0 = nodeAt(letIx)
-  const ni = if d0 is LetDecl && d0.letType < 0 && d0.letInit >= 0 { unwrapParen(d0.letInit) } else { -1 }
-  const nt = if ni >= 0 && ni < P.nodes.length && listFitShadowKey(ni) != "" { nodeTyAt(ni, fnIx) } else { -1 }
-  const nk = if nt >= 0 && nt < T.tys.length && tyAt(nt) is TyArray { repSigKindOfTy(nt) } else { null }
-  const bk = if nk != null { letBindRepKind(letIx, fnIx) } else { null }
-  if nk != null && bk != null && nk != bk { return nk }
   const ck = if letBindRepClaims(letIx, fnIx) { letBindRep(letIx, fnIx).rdKind } else { null }
   if ck != null { return ck }
-  const ht = elabLetHoleAnnTyAt(letIx, fnIx)
-  if ht >= 0 { return repSigKindOfTy(ht) ?? "i32" }
-  if d0 is LetDecl && d0.letType >= 0 { return vtKindOfType(d0.letType) }
-  const ow = letOpenCallWidth(letIx, fnIx)
-  if ow != "" { return ow }
   return letBindRepKind(letIx, fnIx) ?? "i32"
 }
 
@@ -7297,40 +7280,9 @@ export function globalCellHeap(letIx: i32): i32 {
   return if si >= 0 && si < sHeapIdx.length { sHeapIdx[si] } else { -1 }
 }
 
-// The struct table index for a global cell of kind 1 (struct ref), else -1. When the
-// binding has a struct ANNOTATION the index comes from THAT annotation (`structIndexOfLet`,
-// which prefers the annotation over the init) — so a struct global agrees with a same-
-// typed local/param/field. An un-annotated const struct global infers from its literal.
+// The row module global `letIx`'s cell holds: its cell's slot (`letCellSlot`) at its kind.
 export function globalCellStructIdx(letIx: i32) {
-  const d = nodeAt(letIx)
-  if d is LetDecl {
-    letAnnMint(letIx)
-    if letBindRepClaims(letIx, -1) { return letBindRepSlot(letIx, -1) }
-    if globalHasTypeAnn(letIx) {
-      // The annotated twin of the variant leg below: a kind-8 slot IS the variant index,
-      // named directly by the annotation. Before `structIndexOfLet`, which answers -1 for
-      // a variant by construction (the struct table doesn't hold one).
-      const avi = letAnnVariantIdx(letIx)
-      if avi >= 0 { return avi }
-      return structIndexOfLet(letIx, -1)
-    }
-    // A kind-8 VARIANT cell's slot is the VARIANT index, not a struct row — paired with
-    // `globalKind`'s variant arm, which decides the kind this slot is read beside.
-    const gvi = exprVariantIndex(d.letInit, -1)
-    if gvi >= 0 { return gvi }
-    // The object-literal leg of the same pairing: the rung above carries no
-    // object-literal field-set arm by design, so `globalKind`'s `variant` arm and this slot
-    // must read the same helper (`objLitVariantIdxNoStructRow`) or they'd disagree.
-    const govi = letObjLitVariantIdx(letIx, -1)
-    if govi >= 0 { return govi }
-    // The UN-ANNOTATED nullable-variant cell (`const c = h(true)` where `h` returns
-    // `Circle | null`) — its slot comes from the callee's return, the same place its
-    // KIND does.
-    const gnvi = nulVariantIdxOfExpr(d.letInit, -1)
-    if gnvi >= 0 { return gnvi }
-    return structIndexOfExpr(d.letInit, -1)
-  }
-  return -1
+  return letCellSlot(letIx, -1, globalCellKind(letIx))
 }
 
 // The registered union the checker typed this array literal's element as, or "" — the one
