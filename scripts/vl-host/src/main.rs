@@ -329,9 +329,9 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         },
         |r| {
             let (code, sink) = r.as_ref().ok()?;
-            args_storable(sink).then(|| pack_check_result(*code, sink))
+            args_storable(sink).then(|| pack_session(*code, sink))
         },
-        |bytes| match unpack_check_result(&bytes) {
+        |bytes| match unpack_session(&bytes) {
             Some(r) => Ok(r),
             None => malformed_cached_result(),
         },
@@ -341,8 +341,14 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => report(e),
         Err(e) => seed_unloaded(e),
     };
-    let lines = sink.capture.unwrap_or_default();
-    let out: String = lines.iter().filter(|(to_err, _)| !to_err).map(|(_, t)| t.as_str()).collect();
+    let events = sink.capture.unwrap_or_default();
+    let out: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Out(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
     match out.strip_prefix("vl-args\n") {
         Some(record) if code == 0 => CommandLine(
             record
@@ -352,7 +358,7 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
                 .collect(),
         ),
         _ => {
-            print_pump_lines(&lines);
+            let _ = play(&events, false);
             std::process::exit(code);
         }
     }
@@ -975,20 +981,27 @@ fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
 /// allocated (2.4 GB for sunpa's `game.vl`), capped at the GC heap's 4 GiB. Copying holds
 /// that build to ~0.56 GB at no wall cost (docs/internals/profiling-the-compiler.md).
 fn compile_engine(source_len: usize) -> Result<Engine> {
+    let engine = one_shot_engine()?;
+    note_compile_collector(source_len);
+    Ok(engine)
+}
+
+/// `compile_engine` before the entry file is known (a `vl build` pump session), which names the
+/// collector at the entry file's read.
+fn one_shot_engine() -> Result<Engine> {
     let collector = compile_collector()?;
-    // `$VL_COMPILE_GC_TRACE=1` names the choice on stderr, so a test can see it.
-    if std::env::var("VL_COMPILE_GC_TRACE").is_ok_and(|v| v == "1") {
-        let name = if matches!(collector, Collector::Copying) {
-            "copying"
-        } else {
-            "null"
-        };
-        eprintln!("vl: compile collector: {name} (entry file {source_len} bytes)");
-    }
     COMPILE_UNDER_NULL.store(!matches!(collector, Collector::Copying), Ordering::Relaxed);
     match collector {
         Collector::Copying => copying_seed_engine(),
         _ => seed_engine(collector),
+    }
+}
+
+/// `$VL_COMPILE_GC_TRACE=1`: the compile's collector and its entry file's size, on stderr.
+fn note_compile_collector(source_len: usize) {
+    if std::env::var("VL_COMPILE_GC_TRACE").is_ok_and(|v| v == "1") {
+        let name = if COMPILE_UNDER_NULL.load(Ordering::Relaxed) { "null" } else { "copying" };
+        eprintln!("vl: compile collector: {name} (entry file {source_len} bytes)");
     }
 }
 
@@ -2445,7 +2458,8 @@ pub(crate) fn touch_lru(path: &std::path::Path) {
 
 /// The reply to a guest's request for module `key`: a `std:` key maps to `<stdDir>/<name>.vl`
 /// (slash segments are subdirectories), every other key is a filesystem path read as-is, and
-/// `None` is "not found". A [`ROOT_QUERY`] key is answered with that module's project root.
+/// `None` is "not found". A [`ROOT_QUERY`], [`DIR_QUERY`], [`REAL_QUERY`] or [`SPAWN_QUERY`] key
+/// is answered with the fact it names.
 /// Every module the compiler is told about comes through here, so a compile-cache recording
 /// on this thread sees each one (`compile_cache::record_read`), its root included.
 fn read_module_key(key: &str) -> Option<String> {
@@ -2453,6 +2467,10 @@ fn read_module_key(key: &str) -> Option<String> {
         Some(module_root_of(path))
     } else if let Some(path) = key.strip_prefix(DIR_QUERY) {
         dir_listing(path)
+    } else if let Some(path) = key.strip_prefix(REAL_QUERY) {
+        real_path(path)
+    } else if let Some(tool) = key.strip_prefix(SPAWN_QUERY) {
+        tool_identity(tool)
     } else {
         match key.strip_prefix("std:") {
             Some(name) => read_std_module(name),
@@ -2470,6 +2488,13 @@ const ROOT_QUERY: &str = "\0root:";
 /// The key prefix that asks [`read_module_key`] for a directory's listing, in the form
 /// [`dir_listing`] returns: `CMD_LIST_DIR` is served through it, so a recording sees it.
 const DIR_QUERY: &str = "\0dir:";
+
+/// The key prefix that asks [`read_module_key`] for a path's real path (`CMD_REALPATH`).
+const REAL_QUERY: &str = "\0real:";
+
+/// The key prefix that asks [`read_module_key`] for the identity of a tool `CMD_SPAWN` runs
+/// (`tool_identity`), so a session that ran it is keyed on the tool it ran.
+const SPAWN_QUERY: &str = "\0spawn:";
 
 /// The entries of directory `path` as `CMD_LIST_DIR` commits them, in `read_dir` order: per
 /// entry a `1` (a directory) or `0`, its name, and a NUL. `None` when `path` is not a
@@ -3255,16 +3280,6 @@ fn stale_seed_for(flag: &str, export: &str) -> Error {
         "this compiler seed predates `{flag}` (no `{export}` export) — refresh it \
          (`scripts/refresh-compiler.sh`) or drop the flag"
     ))
-}
-
-/// The default `std:buffer` window's base, as the compiler holds it (`gHeapBase`).
-const HEAP_BASE_DEFAULT: i64 = 1024;
-
-/// A `vl build` refusal that depends on the compiled module, exit 2.
-fn usage_exit(msg: &str) -> ! {
-    eprintln!("vl build: {msg}");
-    eprintln!("    see `vl help build`");
-    std::process::exit(EXIT_USAGE);
 }
 
 /// Which `--names` custom sections a compile asks the seed for.
@@ -7613,189 +7628,8 @@ fn binaryen_tool(tool: &str, env_override: &str) -> Option<String> {
     None
 }
 
-/// Platform-tailored note when a binaryen CLI tool isn't found, so `-O` / `--wat`
-/// degrade to a clear soft no-op rather than a silent one. macOS suggests Homebrew;
-/// other platforms point at the package manager / the prebuilt releases. The hint
-/// is compile-time `cfg!` (the binary is native per-platform), so it never suggests
-/// `brew` on Linux.
-fn binaryen_missing_note(flag: &str, tool: &str, env_override: &str, consequence: &str) {
-    let install = if cfg!(target_os = "macos") {
-        "`brew install binaryen`"
-    } else {
-        "your package manager, or https://github.com/WebAssembly/binaryen/releases"
-    };
-    eprintln!(
-        "note: {flag} requested but no `{tool}` on PATH ({consequence}) — install binaryen ({install}), or set ${env_override}"
-    );
-}
-
-/// The binaryen FEATURE enables, shared by both optimization rungs and by `--wat`.
-/// VL output is WasmGC, so the GC + reference-type features are REQUIRED for
-/// binaryen to even validate it; we enable EXACTLY those (plus bulk memory, below)
-/// — `-all` would turn on post-3.0 features that wasmtime then refuses to load.
-///
-/// `--enable-bulk-memory` is the linear-memory tier's flag. Binaryen 130 (the pinned
-/// version) HARD-FAILS validation on `memory.copy`/`memory.fill` without it — measured,
-/// `rc=1` and NO OUTPUT FILE WRITTEN, so a `vl build -O` would leave the unoptimized
-/// module on disk and `bail!` — and the flag is set here AHEAD of the emitter writing
-/// those opcodes so the day it does, `-O` does not break. Both engines VL targets
-/// (wasmtime 47, V8) have bulk memory on by default: it is wasm 2.0 core, so enabling
-/// it for binaryen costs nothing and closes a loud future failure.
-/// See `docs/internals/buffer-design.md` §B4.
-///
-/// `--enable-tail-call` is the same shape of flag for the same reason. Binaryen 130
-/// HARD-FAILS validation on `return_call`/`return_call_indirect` without it —
-/// measured: `rc=1`, "return_call* requires tail calls", and NO OUTPUT FILE
-/// WRITTEN, so `vl build -O` would `bail!` on every tail-recursive program, and the
-/// emitter writes `return_call` for a direct tail call (ROADMAP B18). Measured with
-/// it: `return_call` survives both `-O` and the full release profile intact, and
-/// wasmtime runs the result with no host change (the proposal is on by default).
-/// Because the enables are orthogonal to the optimization level, this belongs in the
-/// SHARED list — a rung that missed it would fail on exactly the programs the other rung optimizes fine.
-///
-/// `--enable-simd` is the same shape once more — the fixed-width 128-bit SIMD flag.
-/// Binaryen 130 rejects any `0xFD` opcode (`v128.*`, `f32x4.*`, …) without it, the
-/// same `rc=1`, no-output-file failure the two above have; it is enabled here AHEAD
-/// of the emitter writing a SIMD opcode so `-O` and `wasm-dis` accept it the day it
-/// does. Fixed SIMD is wasm baseline and wasmtime 47 runs it with no host change.
-/// Relaxed SIMD is a SEPARATE `--enable-relaxed-simd` flag, deliberately NOT enabled
-/// — its ops are non-deterministic (`simd-design.md` §A4/O6). See §G (S0).
-///
-/// `--enable-threads` is the atomics flag (`simd-design.md` §G1 "Atomics"). Binaryen 130
-/// rejects every `0xFE` opcode without it ("Atomic operations require threads"), the same
-/// no-output-file failure. It is on for every module, not only one that uses an atomic,
-/// because it is byte-neutral where no atomic appears (measured on the corpus at both rungs
-/// and on the compiler seed; see the PR that added it). It is independent of `shared`
-/// memory, and a `--shared-memory` build needs it for the same reason: binaryen refuses a
-/// shared memory without it, and it is already here.
-/// wasmtime needs no change: its `threads` feature is on by default and validates atomics
-/// on an ordinary (non-shared) memory.
-///
-/// `--enable-nontrapping-float-to-int` is the saturating-truncation flag (the eight
-/// `__trunc_sat_…__` intrinsics, `0xFC 0..7`). Binaryen 130 rejects `i32.trunc_sat_f32_s`
-/// and its siblings without it ("all used features should be allowed"), the same
-/// no-output-file failure. It is wasm 2.0 core, on by default in wasmtime and V8, and
-/// byte-neutral for a module that uses none (see the PR that added it).
-///
-/// `--enable-multivalue` is for the twins the multi-value step writes (D3625): a function
-/// with more than one result. Binaryen 130 refuses one without it. It is wasm 2.0 core, on
-/// by default in wasmtime and in V8 since 8.5, and byte-neutral where no twin was written:
-/// measured on the compiler seed at both rungs, the same bytes with the flag as without.
-const BINARYEN_FEATURES: &[&str] = &[
-    "--enable-reference-types",
-    "--enable-gc",
-    "--enable-bulk-memory",
-    "--enable-tail-call",
-    "--enable-simd",
-    "--enable-threads",
-    "--enable-nontrapping-float-to-int",
-    "--enable-multivalue",
-];
-
 /// The low region binaryen's own `--low-memory-unused` assumes, fixed in binaryen 130.
 const LOW_MEMORY_BINARYEN: i64 = 1024;
-
-/// The lowest heap base outside a `--low-memory-unused=<bytes>` promise: `bytes` rounded up to
-/// the multiple of 8 every base has to be.
-fn heap_base_above(bytes: i64) -> i64 {
-    (bytes + 7) & !7
-}
-
-/// Stages `bytes` as the compiler's `optIn`, through linear memory in chunks; the optimizer's
-/// exports (`compiler/opt_scan.vl`) read it. A seed without them cannot build `-O`.
-fn opt_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
-    let predates = |e: Error| {
-        e.context(
-            "`-O` stages the module through the compiler's `optInReset` and \
-             `optStripSrc`, which this seed predates",
-        )
-    };
-    inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")
-        .map_err(predates)?;
-    let reset = inst
-        .get_typed_func::<(), i32>(&mut *store, "optInReset")
-        .map_err(predates)?;
-    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optInLoad")?;
-    let mem = io_mem(&mut *store, inst)
-        .ok_or_else(|| Error::msg("the compiler exports no staging memory for optInLoad"))?;
-    reset.call(&mut *store, ())?;
-    let cap = mem.data_size(&*store).max(1);
-    for chunk in bytes.chunks(cap) {
-        mem.write(&mut *store, 0, chunk)?;
-        load.call(&mut *store, chunk.len() as i32)?;
-    }
-    Ok(())
-}
-
-/// `bytes` without its `vl-src` section (`None` when it has none), by the compiler's
-/// `optStripSrc`, on `session` when the build still holds one, else on a fresh instance.
-fn strip_src(
-    bytes: &[u8],
-    session: Option<&mut (Store<()>, Instance)>,
-    engine: &Engine,
-    compiler: &CompilerSource,
-) -> Result<Option<Vec<u8>>> {
-    section_op(bytes, session, engine, compiler, SectionOp::StripSrc, None)
-}
-
-/// The compiler's module-rewriting exports over the staged `optIn` (`compiler/opt_scan.vl`).
-#[derive(Clone, Copy)]
-enum SectionOp {
-    StripSrc,
-    StripCustom,
-    SetMapUrl,
-}
-
-/// `bytes` rewritten by the compiler's section export `op` with `arg` staged as its argument
-/// (`optArgLoad`); `None` when `op` answers 0.
-fn section_op(
-    bytes: &[u8],
-    session: Option<&mut (Store<()>, Instance)>,
-    engine: &Engine,
-    compiler: &CompilerSource,
-    op: SectionOp,
-    arg: Option<&str>,
-) -> Result<Option<Vec<u8>>> {
-    with_compiler(session, engine, compiler, |store, inst| {
-        opt_stage(store, inst, bytes)?;
-        if let Some(a) = arg {
-            opt_stage_arg(store, inst, a.as_bytes())?;
-        }
-        let f = match op {
-            SectionOp::StripSrc => inst.get_typed_func::<(), i32>(&mut *store, "optStripSrc")?,
-            SectionOp::StripCustom => {
-                inst.get_typed_func::<(), i32>(&mut *store, "optStripCustom")?
-            }
-            SectionOp::SetMapUrl => inst.get_typed_func::<(), i32>(&mut *store, "optSetMapUrl")?,
-        };
-        let done = f.call(&mut *store, ())? == 1;
-        let out = BytesOut::probe(store, inst, "optOut")?.read(store)?;
-        Ok(done.then_some(out))
-    })
-}
-
-/// `f` on `session` when the build still holds a compiler instance, else on a fresh one.
-fn with_compiler<T>(
-    session: Option<&mut (Store<()>, Instance)>,
-    engine: &Engine,
-    compiler: &CompilerSource,
-    f: impl FnOnce(&mut Store<()>, &Instance) -> Result<T>,
-) -> Result<T> {
-    let mut fresh = None;
-    let (store, inst) = match session {
-        Some(s) => s,
-        None => fresh.insert(load_compiler(engine, compiler)?),
-    };
-    f(store, inst)
-}
-
-/// Stage `arg` as the argument of the compiler's `optStripCustom` and `optSetMapUrl`.
-fn opt_stage_arg(store: &mut Store<()>, inst: &Instance, arg: &[u8]) -> Result<()> {
-    let reset = inst.get_typed_func::<(), i32>(&mut *store, "optArgReset")?;
-    let load = inst.get_typed_func::<i32, i32>(&mut *store, "optArgLoad")?;
-    reset.call(&mut *store, ())?;
-    load_staged(store, inst, &load, arg)
-}
 
 /// Stage `bytes` as the input of the compiler's `src_rows.vl` (`srcInLoad`).
 fn src_stage(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
@@ -7839,14 +7673,10 @@ fn inline_fault() -> u32 {
         .unwrap_or(0)
 }
 
-/// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`), from the build's flags and
-/// the variables the `-O` chain reads.
-fn opt_pipe_options(
-    names: bool,
-    stable_layout: bool,
-    map: bool,
-    engine_wasmtime: bool,
-) -> Result<i32> {
+/// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`) that come from the
+/// environment, and the one for a module this process runs on wasmtime; the seed adds those of
+/// the build's own flags.
+fn opt_pipe_options(engine_wasmtime: bool) -> Result<i32> {
     let set = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
     let on = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty() && v != "0");
     let roundtrip = match std::env::var("VL_OPT_ROUNDTRIP")
@@ -7867,9 +7697,6 @@ fn opt_pipe_options(
         (set("VL_OPT_NO_MULTIVALUE"), 32),
         (on("VL_MV_EXPLAIN"), 64),
         (on("VL_MV_FAULT"), 128),
-        (map, 1024),
-        (names, 2048),
-        (stable_layout, 4096),
         (set("VL_OPT_INLINE_DUMP"), 8192),
         (set("VL_OPT_FLAT_DUMP"), 16384),
         (set("VL_OPT_MV_DUMP"), 32768),
@@ -7883,268 +7710,37 @@ fn opt_pipe_options(
         .fold(roundtrip, |acc, (_, bit)| acc | bit))
 }
 
-/// The compiler's whole `-O` chain (`optPipeStart`, `compiler/opt_pipe.vl`) on `bytes`, on one
-/// instance: the host answers its requests — validating a module, printing, a source map's
-/// moves, a dump, the escape step's `wasm-opt` run — and writes the module it ends with to
-/// `sink`. Answers the rung's `wasm-opt` argv over it.
-#[allow(clippy::too_many_arguments)]
-fn opt_pipeline(
-    bytes: &[u8],
-    sink: &str,
-    flag: &str,
-    options: i32,
-    low_memory: Option<i64>,
-    map: Option<&str>,
-    moved: &mut dyn FnMut(&[u8]) -> Result<()>,
-    engine: &Engine,
-    compiler: &CompilerSource,
-) -> Result<Vec<String>> {
-    let validate = |b: &[u8]| {
-        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
-            .validate_all(b)
-            .map(|_| ())
-    };
-    // The input validates on another thread while the steps before its answer run.
-    std::thread::scope(|s| {
-        let mut check = Some(s.spawn(|| validate(bytes).is_ok()));
-        let mut input_valid = None;
-        let (mut store, inst) = load_compiler(engine, compiler)?;
-        opt_stage(&mut store, &inst, bytes)?;
-        let start = inst
-            .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "optPipeStart")
-            .map_err(|e| {
-                e.context(
-                    "`-O` runs through the compiler's `optPipeStart`, which this seed predates",
-                )
-            })?;
-        let resume = inst.get_typed_func::<i32, i32>(&mut store, "optPipeResume")?;
-        let argv_of = inst.get_typed_func::<(), i32>(&mut store, "optPipeArgv")?;
-        let rung = if flag == "-O3" { 3 } else { 1 };
-        let low = low_memory.map_or(0, |n| n as i32);
-        let fault = inline_fault() as i32;
-        let mut rq = start.call(&mut store, (rung, low, options, fault))?;
-        loop {
-            let data = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
-            let argv = |store: &mut Store<()>| -> Result<Vec<String>> {
-                argv_of.call(&mut *store, ())?;
-                let text = BytesOut::probe(&mut *store, &inst, "optOut")?.read(&mut *store)?;
-                Ok(String::from_utf8_lossy(&text)
-                    .split_terminator('\n')
-                    .map(String::from)
-                    .collect())
-            };
-            let answer = match rq {
-                0 => {
-                    std::fs::write(sink, &data)?;
-                    return argv(&mut store);
-                }
-                1 => {
-                    eprint!("{}", String::from_utf8_lossy(&data));
-                    0
-                }
-                2 => match validate(&data) {
-                    Ok(()) => 1,
-                    Err(e) => {
-                        opt_stage(&mut store, &inst, e.to_string().as_bytes())?;
-                        0
-                    }
-                },
-                3 => *input_valid
-                    .get_or_insert_with(|| check.take().is_some_and(|h| h.join().unwrap_or(false)))
-                    as i32,
-                4 => {
-                    moved(&data)?;
-                    0
-                }
-                5..=8 => {
-                    let var = [
-                        "VL_OPT_INLINE_DUMP",
-                        "VL_OPT_FLAT_DUMP",
-                        "VL_OPT_MV_DUMP",
-                        "VL_OPT_ESCAPE_DUMP",
-                    ][(rq - 5) as usize];
-                    if let Some(dump) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                        std::fs::write(dump, &data)?;
-                    }
-                    0
-                }
-                9 => {
-                    let passes = argv(&mut store)?;
-                    std::fs::write(sink, &data)?;
-                    optimize_in_place(sink, flag, &passes, map)?;
-                    let stepped = std::fs::read(sink).map_err(|e| {
-                        Error::from(e).context(format!("reading back the {flag}'d `{sink}`"))
-                    })?;
-                    opt_stage(&mut store, &inst, &stepped)?;
-                    1
-                }
-                10 => bail!("{}", String::from_utf8_lossy(&data)),
-                rc => {
-                    bail!("the compiler's -O pipeline made a request this host does not know: {rc}")
-                }
-            };
-            rq = resume.call(&mut store, answer)?;
-        }
-    })
+/// A `vl build` pump argv: `build`, the stderr colour and stdout-terminal facts the seed's parse
+/// reads, the host facts of the `-O` chain as one tab-separated `--build-host=` (its option bits,
+/// `$VL_INLINE_FAULT`, `1` for a `run` build, the four dump paths, and `macos` on macOS), then the caller's `rest`.
+/// A `run` build is one `vl run` makes for its build flags: its module runs on this process's
+/// wasmtime, and its `wrote` line is not printed.
+fn build_argv(rest: &[String], run: bool) -> Result<Vec<String>> {
+    use std::io::IsTerminal;
+    let when = |yes: bool| if yes { "always" } else { "never" };
+    let dump = |n: &str| std::env::var(n).unwrap_or_default();
+    let host = [
+        opt_pipe_options(run)?.to_string(),
+        inline_fault().to_string(),
+        u8::from(run).to_string(),
+        dump("VL_OPT_INLINE_DUMP"),
+        dump("VL_OPT_FLAT_DUMP"),
+        dump("VL_OPT_MV_DUMP"),
+        dump("VL_OPT_ESCAPE_DUMP"),
+        // The install hint a missing binaryen names.
+        if cfg!(target_os = "macos") { "macos" } else { "" }.to_string(),
+    ];
+    let out_tty = std::io::stdout().is_terminal();
+    let mut v = vec![
+        "build".to_string(),
+        format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
+        format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
+        format!("--build-host={}", host.join("\t")),
+    ];
+    v.extend(rest.iter().cloned());
+    Ok(v)
 }
 
-/// The `wasm-opt` worker count when `$BINARYEN_CORES` is unset. Measured on plumb units
-/// (docs/internals/optimizer-in-vl.md): four threads cost the CPU of
-/// one, while binaryen's default of one per core cost 1.2-1.7x that and 2.5x the memory.
-const BINARYEN_CORES_DEFAULT: usize = 4;
-
-/// Shell out to `wasm-opt` to rewrite the emitted module IN PLACE with one of the
-/// two rungs above (`passes` from `rung_argv`, its `--no-inline` marks first, since
-/// `--no-inline=` is itself a pass and must run before the inliner), or with the escape step
-/// (`ESCAPE_INLINE_PASSES`) that runs before them.
-///
-/// A missing `wasm-opt` is a HARD ERROR, not a soft no-op. `-O` / `-O3` are never
-/// implied — a build only reaches here because the caller typed the flag — and
-/// silently handing back an unoptimized module at exit 0 makes every downstream
-/// check believe it got an optimized one. That is not hypothetical: it has produced
-/// published `-O3` timings that were re-runs of the `-O0` module (byte-identical,
-/// md5 verified) more than once, and both `bench/run.sh` and the `selfhost_native_opt`
-/// tests carry hand-written guards that exist only to detect this. A plain
-/// `vl build` never calls this function, so a toolchain without binaryen keeps
-/// working for every build that did not ask to be optimized.
-///
-/// `map`, when given, is the module's source map: binaryen reads it and writes it back
-/// rewritten for the module it writes (`--source-map`, D3561).
-///
-/// Runs `wasm-opt` over `path` in place, once per `--then`-separated stage of `passes`, each
-/// stage on the one before's output; with no `--then` it is one run.
-fn optimize_in_place<S: AsRef<str>>(
-    path: &str,
-    flag: &str,
-    passes: &[S],
-    map: Option<&str>,
-) -> Result<()> {
-    let all: Vec<&str> = passes.iter().map(AsRef::as_ref).collect();
-    for stage in all.split(|p| *p == "--then") {
-        optimize_stage(path, flag, stage, map)?;
-    }
-    Ok(())
-}
-
-fn optimize_stage(path: &str, flag: &str, passes: &[&str], map: Option<&str>) -> Result<()> {
-    let Some(opt) = binaryen_tool("wasm-opt", "VL_WASM_OPT") else {
-        // The unoptimized module is already on disk at this point. Leaving it there
-        // would re-open the hole from the other side: a caller that ignores the exit
-        // status still finds a plausible artifact, and a previously-good output has
-        // just been overwritten by an unoptimized one. A failed build leaves nothing.
-        let _ = std::fs::remove_file(path);
-        let install = if cfg!(target_os = "macos") {
-            "`brew install binaryen`"
-        } else {
-            "your package manager, or https://github.com/WebAssembly/binaryen/releases"
-        };
-        bail!(
-            "{flag} requires `wasm-opt` and none was found on PATH — install binaryen ({install}), \
-             or set $VL_WASM_OPT. (Build without {flag} to emit the unoptimized module.)"
-        );
-    };
-    let mut argv: Vec<&str> = vec![path];
-    argv.extend_from_slice(passes);
-    argv.extend_from_slice(BINARYEN_FEATURES);
-    if let Some(m) = map {
-        argv.extend_from_slice(&["--input-source-map", m, "--output-source-map", m]);
-    }
-    argv.extend_from_slice(&["-o", path]);
-    let mut cmd = std::process::Command::new(&opt);
-    cmd.args(&argv);
-    // Binaryen spins a worker per core by default; past a handful the extra threads buy
-    // little wall time and cost CPU and memory, which is what a build farm pays for. An
-    // explicit `$BINARYEN_CORES` wins, then `$VL_JOBS`; only with neither set does the cap
-    // apply. The output does not depend on the thread count.
-    if std::env::var_os("BINARYEN_CORES").is_none() {
-        let cores = match vl_jobs() {
-            Some(n) => n,
-            None => std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(BINARYEN_CORES_DEFAULT),
-        };
-        cmd.env("BINARYEN_CORES", cores.to_string());
-    }
-    let status = cmd
-        .status()
-        .map_err(|e| Error::from(e).context(format!("running wasm-opt `{opt}`")))?;
-    if !status.success() {
-        bail!("wasm-opt `{opt}` failed (exit {:?})", status.code());
-    }
-    Ok(())
-}
-
-/// `vl build --wat`: shell out to `wasm-dis` to write a `.wat` text dump beside the
-/// emitted module. Like `-O`, WasmGC output needs the GC + reference-type features
-/// enabled for `wasm-dis` to parse it (NOT `-all` — see `optimize_in_place`), and
-/// carries `--enable-bulk-memory` for symmetry with `-O`. Measured: `wasm-dis`
-/// tolerates bulk-memory opcodes either way (rc=0 both), so this flag changes nothing
-/// today — the shared `BINARYEN_FEATURES` is what keeps the binaryen call sites from
-/// drifting apart. A missing `wasm-dis` is a soft no-op (the `.wasm` is already written).
-fn disassemble_to_wat(wasm_path: &str, wat_path: &str) -> Result<()> {
-    let Some(dis) = binaryen_tool("wasm-dis", "VL_WASM_DIS") else {
-        binaryen_missing_note("--wat", "wasm-dis", "VL_WASM_DIS", "skipped the .wat");
-        return Ok(());
-    };
-    let mut argv: Vec<&str> = vec![wasm_path];
-    argv.extend_from_slice(BINARYEN_FEATURES);
-    argv.extend_from_slice(&["-o", wat_path]);
-    let status = std::process::Command::new(&dis)
-        .args(&argv)
-        .status()
-        .map_err(|e| Error::from(e).context(format!("running wasm-dis `{dis}`")))?;
-    if !status.success() {
-        bail!("wasm-dis `{dis}` failed (exit {:?})", status.code());
-    }
-    // A native Windows `wasm-dis` writes `\r\n`; the dump is `\n` on every platform.
-    if cfg!(windows) {
-        if let Ok(text) = std::fs::read_to_string(wat_path) {
-            if text.contains('\r') {
-                std::fs::write(wat_path, text.replace("\r\n", "\n"))?;
-            }
-        }
-    }
-    println!("wrote {wat_path}");
-    Ok(())
-}
-
-/// `vl build`: prove the module we just wrote is one the engine will ACCEPT.
-///
-/// The compiler's `compileSrc` returning 0 means "the emitter ran to completion",
-/// NOT "the bytes are a valid module" — nothing in the guest can decide the latter,
-/// because the wasm validator lives in the engine and the guest is a VL program with
-/// no engine. So before this existed, an emitter bug that lowered the wrong type
-/// produced a module `vl build` wrote and reported `wrote x.wasm (92 bytes)` for,
-/// exiting 0, which `vl run` then rejected outright. Measured on master `08469b0`
-/// with `function mk<T>(_x: T): ((i32) => i32) | null { return null }` +
-/// `const a = mk(1)`: `vl run` exited 1 ("expected i32, found (ref null $type)")
-/// while `vl build -o x.wasm` exited 0, and `vl run x.wasm` on the artifact it
-/// blessed exited 1 with the same error.
-///
-/// `Module::validate` is EXACTLY the check `vl run` fails on — `Module::new`
-/// (`run_program_with`) validates before it translates — minus the Cranelift
-/// codegen `Module::new` also does. Measured (interleaved A/B, n=21, medians):
-/// the 1,031,680-byte compiler self-build pays +18.2 ms on 1,431 ms (+1.3%), a
-/// small corpus program +2.25 ms on 5.7 ms. So the cost is a scan, not a compile,
-/// and it is invisible on the build that dominates every gate.
-///
-/// Takes `bytes`, the module the caller already holds, rather than reading `path` back
-/// off disk, so an output that cannot be read back (`/dev/null`, a pipe, a write-only
-/// mount) still validates. The `-O`/`-O3` caller rewrites the file through `wasm-opt`,
-/// reads it back itself and passes those bytes; `path` only names the file in the error.
-///
-/// The file is left in place on failure, and this runs after `--wat`, because a
-/// module that fails to validate is precisely the one a compiler dev needs to
-/// disassemble. The exit code — not the artifact's absence — is what tells a
-/// caller not to use it. `--no-validate` writes the artifact without the gate.
-fn validate_written_module(engine: &Engine, bytes: &[u8], path: &str) -> Result<()> {
-    by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
-        Error::from(e).context(format!(
-            "`{path}` is not a valid WebAssembly module — it was written, but it cannot \
-             instantiate (this is a compiler emit bug; `--no-validate` skips this check)"
-        ))
-    })
-}
 
 /// Compile `source` through the seed (names enabled, for legible trap traces) and
 /// run the emitted module on the user-program engine.
@@ -8231,9 +7827,9 @@ fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
 }
 
 /// The module a `vl check --codegen <file>` validated (emitted with names, as `vl run` emits it)
-/// is stored under `vl run`'s key, and without its name sections under a plain `vl build`'s,
-/// each with the check's reads so far as the transcript: a superset of the compile's, so a hit
-/// is still a replay. Nothing is stored unless the recorded read of the entry is the file now.
+/// is stored under `vl run`'s key, with the check's reads so far as the transcript: a superset
+/// of the compile's, so a hit is still a replay. Nothing is stored unless the recorded read of
+/// the entry is the file now.
 fn codegen_check_stores(compiler: &CompilerSource, path: &str, bytes: &[u8]) {
     let Some(reads) = compile_cache::shared_reads() else {
         return;
@@ -8247,11 +7843,7 @@ fn codegen_check_stores(compiler: &CompilerSource, path: &str, bytes: &[u8]) {
     }
     let link = LinkOpts::default();
     if let Some(a) = run_cache_action(compiler, &source, path, link) {
-        a.store_for(reads.clone(), &[&[0u8][..], bytes].concat());
-    }
-    let staged = format!("{path}\0{:?}\0{link:?}\0false\0", Names::Off);
-    if let Some(a) = build_cache_action(&staged, &source, compiler, false, false) {
-        a.store_for(reads, &[&[0u8][..], &strip_name_sections(bytes)].concat());
+        a.store_for(reads, &[&[0u8][..], bytes].concat());
     }
 }
 
@@ -8274,51 +7866,6 @@ fn codegen_check_file(args: &[String]) -> Option<&str> {
     }
     let file = file.filter(|f| codegen && std::path::Path::new(f).is_file())?;
     Some(file)
-}
-
-/// `bytes` without the custom sections `--names` adds (`name`, `vl-src`): the module a build
-/// with names off emits, since the emitter keeps them a strippable tail of a plain build's bytes
-/// (`emitProgram`, compiler/emit_sections.vl). A malformed module comes back whole.
-fn strip_name_sections(bytes: &[u8]) -> Vec<u8> {
-    fn leb(b: &[u8], at: &mut usize) -> Option<usize> {
-        let (mut v, mut shift) = (0usize, 0);
-        loop {
-            let byte = *b.get(*at)?;
-            *at += 1;
-            v |= usize::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Some(v);
-            }
-            shift += 7;
-            if shift > 28 {
-                return None;
-            }
-        }
-    }
-    let strip = || -> Option<Vec<u8>> {
-        let mut out = bytes.get(..8)?.to_vec();
-        let mut at = 8;
-        while at < bytes.len() {
-            let start = at;
-            let id = bytes[at];
-            at += 1;
-            let size = leb(bytes, &mut at)?;
-            let end = at.checked_add(size).filter(|e| *e <= bytes.len())?;
-            if id == 0 {
-                let mut n = at;
-                let len = leb(bytes, &mut n)?;
-                let name = bytes.get(n..n.checked_add(len)?)?;
-                if name == b"name" || name == b"vl-src" {
-                    at = end;
-                    continue;
-                }
-            }
-            out.extend_from_slice(&bytes[start..end]);
-            at = end;
-        }
-        Some(out)
-    };
-    strip().unwrap_or_else(|| bytes.to_vec())
 }
 
 /// `vl run`'s compile-cache action: keyed on what `compile_vl_instance` stages (the entry
@@ -8357,12 +7904,9 @@ fn defines_of(cl: &CommandLine) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Set while `run_built`'s build runs, so the build's `wrote …` line stays off the run's stderr.
-static RUN_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
-/// `-O3`, `--names`, `--no-validate`) and its link flags, read back for the run. A build the
-/// compiler refuses fails here exactly as `vl build` does.
+/// `-O3`, `--names`, `--no-validate`) and its memory flags, read back for the run. A build the
+/// compiler refuses ends the run exactly as `vl build` does.
 fn run_built(file: &str, cl: &CommandLine, engine_wasmtime: bool) -> Result<Vec<u8>> {
     let out = std::env::temp_dir().join(format!(
         "vl-run-{}-{}.wasm",
@@ -8371,37 +7915,42 @@ fn run_built(file: &str, cl: &CommandLine, engine_wasmtime: bool) -> Result<Vec<
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    let builds: Vec<&str> = cl.all("build").collect();
-    let opt = if builds.contains(&"-O3") {
-        Some("-O3")
-    } else if builds.contains(&"-O") {
-        Some("-O")
+    let out_str = out.to_string_lossy().into_owned();
+    let mut rest: Vec<String> = vec![file.to_string(), "-o".to_string(), out_str];
+    rest.extend(cl.all("build").map(String::from));
+    for (key, flag) in [("compiler", "--compiler"), ("keep-invalid", "--keep-invalid")] {
+        if let Some(v) = cl.owned(key) {
+            rest.extend([flag.to_string(), v]);
+        }
+    }
+    if let Some(n) = cl.num::<i32>("shared") {
+        rest.push(format!("--shared-memory={n}"));
+    }
+    for (key, flag) in [("initial", "--initial-memory"), ("max", "--max-memory")] {
+        if let Some(n) = cl.num::<i64>(key) {
+            rest.push(format!("{flag}={}", n * 65536));
+        }
+    }
+    if cl.has("test-emit-refusal") {
+        rest.push("--test-emit-refusal".to_string());
+    }
+    if cl.has("concise") {
+        rest.push("--concise".to_string());
+    }
+    let argv = build_argv(&rest, engine_wasmtime)?;
+    let color = if color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
+        "--color=always"
     } else {
-        None
+        "--color=never"
     };
-    let mut link = LinkOpts::of(cl);
-    link.optimizing = opt.is_some();
-    let opts = BuildOpts {
-        input: file.to_string(),
-        out: out.to_string_lossy().into_owned(),
-        compiler: cl.owned("compiler"),
-        dts: None,
-        names: builds.contains(&"--names"),
-        wat: false,
-        no_validate: builds.contains(&"--no-validate"),
-        keep_invalid: cl.owned("keep-invalid"),
-        source_map: false,
-        stable_layout: false,
-        opt,
-        low_memory: None,
-        link,
-        engine_wasmtime,
-    };
-    RUN_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
-    let built = build_cmd(&opts).and_then(|()| {
-        std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"))
-    });
-    RUN_BUILD.store(false, std::sync::atomic::Ordering::Relaxed);
+    let compiler = resolve_compiler(cl.owned("compiler"));
+    let fault = fault_injection()?;
+    let code = pump_session(&argv, &compiler, color, fault.as_deref(), &mut PumpOut::default())?;
+    if code != 0 {
+        let _ = std::fs::remove_file(&out);
+        std::process::exit(code);
+    }
+    let built = std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"));
     let _ = std::fs::remove_file(&out);
     built
 }
@@ -9727,18 +9276,24 @@ const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
 const CMD_DEFINE: i32 = 19;
-// The guest's own cache lookup (`vl type`'s listing): `cliCmdPath` names the action kind and
-// `cliCmdData` its key; the reply is staged like a file read. On a miss the host records the
-// module reads until CMD_CACHE_PUT hands over `cliCmdData` to store under them.
+// The guest's own cache lookup: `cliCmdPath` names the action kind and `cliCmdData` its key;
+// the reply is staged like a file read. On a miss the host records the module reads until
+// CMD_CACHE_PUT hands over `cliCmdData` to store under them. Kind `opt` (`vl build`'s `-O`
+// chain) also keys on the bytes in `optOut`, and its value is bytes: a hit is staged in
+// `cliBytesIn`, and the PUT stores `optOut`.
 const CMD_CACHE_GET: i32 = 20;
 const CMD_CACHE_PUT: i32 = 21;
-// `vl build`'s requests: run tool `cliCmdPath` with the `\n`-separated argv `cliCmdData`
-// (a bare `wasm-opt`/`wasm-dis` resolves through `binaryen_tool`) and commit its exit code,
-// or not-found; write `optOut`'s bytes to `cliCmdPath` (`-` is stdout); commit a fresh
-// scratch path the session removes when it ends.
+// `vl build`'s requests. CMD_SPAWN runs tool `cliCmdPath` with the `\n`-separated argv
+// `cliCmdData` and commits `<exit code> <executable>`, or not-found. CMD_WRITE_BYTES writes
+// `optOut` to `cliCmdPath` (`-` is stdout). CMD_SCRATCH commits a fresh temporary path the
+// session removes when it ends. CMD_COMPILED follows each compile (`cliCmdData` its rc): the
+// host prints the compile's instruments, commits the engine's verdict on `rbyte` when the
+// compile took an IR claim (1 otherwise), and stages `$VL_FAULT_INJECT`'s corruption of the
+// module in `cliBytesIn` (empty without one).
 const CMD_SPAWN: i32 = 22;
 const CMD_WRITE_BYTES: i32 = 23;
 const CMD_SCRATCH: i32 = 24;
+const CMD_COMPILED: i32 = 25;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -9995,11 +9550,21 @@ fn cli_pump(args: &[String]) -> Result<()> {
         "--color=never"
     };
 
-    let gc_stats = maybe_install_gc_stats();
-    let mut code = if args.first().map(String::as_str) == Some("check") {
-        check_cached(args, &compiler, color_arg, fault.as_deref())?
+    // `vl build` hands the seed what only the host knows ahead of its own argv: the colour and
+    // terminal facts its parse reads, and the `-O` chain's variables (`build_host_arg`).
+    let built;
+    let args = if args.first().map(String::as_str) == Some("build") {
+        built = build_argv(&args[1..], false)?;
+        &built[..]
     } else {
-        pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
+        args
+    };
+    let gc_stats = maybe_install_gc_stats();
+    let mut code = match args.first().map(String::as_str) {
+        Some(kind @ ("check" | "build")) => {
+            session_cached(kind, args, &compiler, color_arg, fault.as_deref())?
+        }
+        _ => pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?,
     };
     finish_guest_profile();
     if gc_stats {
@@ -10012,69 +9577,127 @@ fn cli_pump(args: &[String]) -> Result<()> {
     std::process::exit(code);
 }
 
-/// What a pump session prints. By default each line goes straight to its stream; under the
-/// compile cache (`capture`) the lines are kept in order instead, as a `check` action's
-/// result, and `side_effect` notes a run that wrote a file or read stdin, which stores nothing.
+/// `vl build <input> -o <out>` on a seed without the pump's `build` (`cliBuilds`): the module
+/// the compile emits, written to `<out>` (default `<input>` with `.wasm` for `.vl`).
+fn seed_without_build(rest: &[String], engine: &Engine, compiler: &CompilerSource) -> Result<i32> {
+    let mut input = None;
+    let mut out = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "-o" | "--compiler" => {
+                if rest[i] == "-o" {
+                    out = rest.get(i + 1).cloned();
+                }
+                i += 1;
+            }
+            a if !a.starts_with('-') && input.is_none() => input = Some(a.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+    let input = input.unwrap_or_default();
+    let out = out.unwrap_or_else(|| format!("{}.wasm", input.strip_suffix(".vl").unwrap_or(&input)));
+    let source = std::fs::read_to_string(&input)
+        .map_err(|e| Error::from(e).context(format!("reading `{input}`")))?;
+    let no_host_imports = std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1");
+    let link = LinkOpts { no_host_imports, ..LinkOpts::default() };
+    let (bytes, _) =
+        compile_vl_located(engine, compiler, &source, &input, "compileSrc", Names::Off, link)?;
+    write_file(&out, &bytes)?;
+    eprintln!("wrote {out} ({} bytes)", bytes.len());
+    Ok(0)
+}
+
+/// One thing a pump session did that a replay repeats, in order.
+enum Event {
+    /// Raw stdout text (no added newline).
+    Out(String),
+    /// One stderr line (a newline is added).
+    Err(String),
+    /// Module bytes on stdout (`vl build -o -`).
+    Stdout(Vec<u8>),
+    /// A file a `vl build` session wrote, rewritten by a replay.
+    Write(String, Vec<u8>),
+}
+
+/// What a pump session prints and writes. By default each event happens at once; under the
+/// compile cache (`capture`) the events are kept in order instead, as the session action's
+/// result: lines and stdout bytes are played when the session ends, and a write happens at
+/// once and is kept for a replay. `side_effect` notes a run whose effects a replay cannot
+/// repeat, which stores nothing.
 #[derive(Default)]
 struct PumpOut {
-    capture: Option<Vec<(bool, String)>>,
+    capture: Option<Vec<Event>>,
     side_effect: bool,
     /// How many commands the guest issued other than printing and finishing.
     requests: usize,
 }
 
 impl PumpOut {
-    /// Raw stdout text (no added newline).
     fn out(&mut self, data: String) -> Result<()> {
-        match self.capture.as_mut() {
-            Some(lines) => lines.push((false, data)),
-            None => {
-                use std::io::Write;
-                write!(std::io::stdout(), "{data}")?;
-            }
-        }
-        Ok(())
-    }
-
-    /// One stderr line (a newline is added).
-    /// Module bytes for stdout (`vl build -o -`), after any captured lines.
-    fn flush_out(&mut self, bytes: &[u8]) -> Result<()> {
-        use std::io::Write;
-        if let Some(lines) = self.capture.take() {
-            print_pump_lines(&lines);
-        }
-        let mut o = std::io::stdout().lock();
-        o.write_all(bytes)?;
-        o.flush()?;
-        Ok(())
+        self.emit(Event::Out(data))
     }
 
     fn err(&mut self, line: String) -> Result<()> {
+        self.emit(Event::Err(line))
+    }
+
+    /// `bytes` to file `path`, or to stdout for `-`; a replay repeats it when `keep`.
+    fn write(&mut self, path: String, bytes: Vec<u8>, keep: bool) -> Result<()> {
+        if path == "-" {
+            return self.emit(Event::Stdout(bytes));
+        }
+        write_file(&path, &bytes)?;
+        if let (true, Some(events)) = (keep, self.capture.as_mut()) {
+            events.push(Event::Write(path, bytes));
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, e: Event) -> Result<()> {
         match self.capture.as_mut() {
-            Some(lines) => lines.push((true, line)),
-            None => {
-                use std::io::Write;
-                writeln!(std::io::stderr(), "{line}")?;
-            }
+            Some(events) => events.push(e),
+            None => play(std::slice::from_ref(&e), false)?,
         }
         Ok(())
     }
 }
 
-/// Print captured lines exactly as a streaming session would have.
+fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+    std::fs::write(path, bytes).map_err(|e| Error::from(e).context(format!("writing `{path}`")))
+}
+
+/// Play `events` exactly as a streaming session would have, rewriting the files when `writes`.
+fn play(events: &[Event], writes: bool) -> Result<()> {
+    use std::io::Write;
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    for e in events {
+        match e {
+            Event::Out(text) => {
+                err.flush()?;
+                write!(out, "{text}")?;
+            }
+            Event::Err(text) => {
+                out.flush()?;
+                writeln!(err, "{text}")?;
+            }
+            Event::Stdout(bytes) => {
+                err.flush()?;
+                out.write_all(bytes)?;
+            }
+            Event::Write(path, bytes) if writes => write_file(path, bytes)?,
+            Event::Write(..) => {}
+        }
+    }
+    out.flush()?;
+    err.flush()?;
+    Ok(())
+}
+
 /// `CMD_SCRATCH`'s paths, removed when the session ends however it ends.
 #[derive(Default)]
 struct Scratch(Vec<String>);
-
-impl Scratch {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn push(&mut self, path: String) {
-        self.0.push(path);
-    }
-}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -10084,23 +9707,37 @@ impl Drop for Scratch {
     }
 }
 
-/// `CMD_SPAWN`: run `tool` (a bare `wasm-opt`/`wasm-dis` resolves through `binaryen_tool` and
-/// its `$VL_WASM_OPT`/`$VL_WASM_DIS` override) with `argv`, and return its exit code and
-/// captured output; `None` when the tool is not found. Binaryen spins a worker per core by
-/// default; past a handful the extra threads buy little wall time and cost CPU and memory, so
-/// unless `$BINARYEN_CORES` is set the run gets `$VL_JOBS`, else at most
-/// `BINARYEN_CORES_DEFAULT`. The output does not depend on the thread count.
-fn spawn_tool<'a>(
-    tool: &str,
-    argv: impl Iterator<Item = &'a str>,
-) -> Result<Option<(i32, Vec<u8>, Vec<u8>)>> {
-    let exe = match tool {
+/// The identity of tool `tool` as `CMD_SPAWN` would run it, as a session transcript records it:
+/// the path as resolved, its canonical file, that file's SHA-256 and its `--version` output (a
+/// script launcher's bytes do not name the binaryen it loads); `None` when it is not found.
+fn tool_identity(tool: &str) -> Option<String> {
+    let p = spawn_exe(tool)?;
+    let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone().into());
+    let hash = std::fs::read(&real).map(|b| hex(&sha256(&b))).unwrap_or_default();
+    let version = std::process::Command::new(&p)
+        .arg("--version")
+        .output()
+        .map(|o| format!("{:?} {}", o.status.code(), String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    Some(format!("{p}\0{}\0{hash}\0{version}", real.display()))
+}
+
+/// The executable `CMD_SPAWN` runs for `tool`: a bare `wasm-opt`/`wasm-dis` resolves through
+/// `binaryen_tool` and its `$VL_WASM_OPT`/`$VL_WASM_DIS` override.
+fn spawn_exe(tool: &str) -> Option<String> {
+    match tool {
         "wasm-opt" => binaryen_tool(tool, "VL_WASM_OPT"),
         "wasm-dis" => binaryen_tool(tool, "VL_WASM_DIS"),
         _ => Some(tool.to_string()),
-    };
-    let Some(exe) = exe else { return Ok(None) };
-    let mut cmd = std::process::Command::new(&exe);
+    }
+}
+
+/// `CMD_SPAWN`: run `exe` with `argv`, and return its exit code (`-1` for a signal) and captured
+/// output. Binaryen spins a worker per core by default; past a handful the extra threads buy
+/// little wall time and cost CPU and memory, so unless `$BINARYEN_CORES` is set the run gets
+/// `$VL_JOBS`, else at most `BINARYEN_CORES_DEFAULT`. The output does not depend on the count.
+fn spawn_tool<'a>(exe: &str, argv: impl Iterator<Item = &'a str>) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+    let mut cmd = std::process::Command::new(exe);
     cmd.args(argv);
     if std::env::var_os("BINARYEN_CORES").is_none() {
         let cores = match vl_jobs() {
@@ -10111,39 +9748,30 @@ fn spawn_tool<'a>(
         };
         cmd.env("BINARYEN_CORES", cores.to_string());
     }
-    let o = cmd
-        .output()
-        .map_err(|e| Error::from(e).context(format!("running {tool} `{exe}`")))?;
-    Ok(Some((o.status.code().unwrap_or(-1), o.stdout, o.stderr)))
+    let o = cmd.output().map_err(|e| Error::from(e).context(format!("running `{exe}`")))?;
+    Ok((o.status.code().unwrap_or(-1), o.stdout, o.stderr))
 }
 
-fn print_pump_lines(lines: &[(bool, String)]) {
-    use std::io::Write;
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    for (to_err, text) in lines {
-        let _ = if *to_err {
-            out.flush().and_then(|_| writeln!(err, "{text}"))
-        } else {
-            err.flush().and_then(|_| write!(out, "{text}"))
-        };
-    }
-    let _ = out.flush();
-    let _ = err.flush();
-}
+/// The `wasm-opt` worker count when `$BINARYEN_CORES` is unset. Measured on plumb units
+/// (docs/internals/optimizer-in-vl.md): four threads cost the CPU of
+/// one, while binaryen's default of one per core cost 1.2-1.7x that and 2.5x the memory.
+const BINARYEN_CORES_DEFAULT: usize = 4;
 
-/// A whole `vl check` run as one compile-cache action (kind `check`): keyed on the
-/// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
-/// transcript is every module read, root query and directory listing of the run and of its
-/// pool workers. The result is the printed lines in order and the exit code. A run that wrote
-/// a file (`--fix`, `--write-baseline`) or read stdin is never stored, so a hit never stands in
-/// for a write: by the transcript argument a hit's run would have written nothing either.
-fn check_cached(
+/// A whole `vl check` or `vl build` run as one compile-cache action of that kind: keyed on the
+/// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd;
+/// its transcript is every module read, root query, directory listing, resolved path and tool
+/// identity of the run and of its pool workers. The result is the session's events in order
+/// and the exit code. A run that read stdin, a check that wrote a file and a build that wrote
+/// an invalid module are never stored, so a hit never stands in for an effect it cannot
+/// repeat; a build's writes are part of its result.
+fn session_cached(
+    kind: &str,
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
     fault: Option<&str>,
 ) -> Result<i32> {
-    let action = compile_cache::Action::new("check", || {
+    let action = compile_cache::Action::new(kind, || {
         let (root, cwd) = staged_root_and_cwd();
         let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
         argv.push(color_arg);
@@ -10158,64 +9786,92 @@ fn check_cached(
     if action.is_none() {
         return pump_session(args, compiler, color_arg, fault, &mut PumpOut::default());
     }
+    let mut hit = false;
     let run = compile_cache::serve(
         action.as_ref(),
         &read_module_key,
         || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), side_effect: false, requests: 0 };
+            let mut sink = PumpOut { capture: Some(Vec::new()), ..PumpOut::default() };
             match pump_session(args, compiler, color_arg, fault, &mut sink) {
                 Ok(code) => Ok((code, sink)),
                 Err(e) => {
-                    print_pump_lines(sink.capture.as_deref().unwrap_or_default());
+                    play(sink.capture.as_deref().unwrap_or_default(), false)?;
                     Err(e)
                 }
             }
         },
         |r| {
             let (code, sink) = r.as_ref().ok()?;
-            (!sink.side_effect).then(|| pack_check_result(*code, sink))
+            (!sink.side_effect && *code != EXIT_COMPILER_BUG).then(|| pack_session(*code, sink))
         },
-        |bytes| match unpack_check_result(&bytes) {
-            Some(r) => Ok(r),
-            None => {
-                eprintln!("vl: compile cache: a malformed cached check result");
-                std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
+        |bytes| match unpack_session(&bytes) {
+            Some(r) => {
+                hit = true;
+                Ok(r)
             }
+            None => malformed_cached_result(),
         },
     )?;
     let (code, sink) = run;
-    print_pump_lines(sink.capture.as_deref().unwrap_or_default());
+    play(sink.capture.as_deref().unwrap_or_default(), hit)?;
     Ok(code)
 }
 
-/// A `check` result as one stored blob: the exit code, then per printed line its stream
-/// (`0` stdout, `1` stderr), its length and its text.
-fn pack_check_result(code: i32, sink: &PumpOut) -> Vec<u8> {
+/// A session result as one stored blob: the exit code, then per event its tag (`0` stdout
+/// text, `1` a stderr line, `2` stdout bytes, `3` a write) and its length-prefixed fields.
+fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
     let mut v = code.to_le_bytes().to_vec();
-    for (to_err, text) in sink.capture.as_deref().unwrap_or_default() {
-        v.push(*to_err as u8);
-        v.extend_from_slice(&(text.len() as u64).to_le_bytes());
-        v.extend_from_slice(text.as_bytes());
+    let field = |v: &mut Vec<u8>, b: &[u8]| {
+        v.extend_from_slice(&(b.len() as u64).to_le_bytes());
+        v.extend_from_slice(b);
+    };
+    for e in sink.capture.as_deref().unwrap_or_default() {
+        match e {
+            Event::Out(t) => {
+                v.push(0);
+                field(&mut v, t.as_bytes());
+            }
+            Event::Err(t) => {
+                v.push(1);
+                field(&mut v, t.as_bytes());
+            }
+            Event::Stdout(b) => {
+                v.push(2);
+                field(&mut v, b);
+            }
+            Event::Write(p, b) => {
+                v.push(3);
+                field(&mut v, p.as_bytes());
+                field(&mut v, b);
+            }
+        }
     }
     v
 }
 
-fn unpack_check_result(b: &[u8]) -> Option<(i32, PumpOut)> {
+fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
     let code = i32::from_le_bytes(b.get(..4)?.try_into().ok()?);
-    let mut lines = Vec::new();
     let mut at = 4;
+    let field = |at: &mut usize| -> Option<Vec<u8>> {
+        let n = usize::try_from(u64::from_le_bytes(b.get(*at..*at + 8)?.try_into().ok()?)).ok()?;
+        let f = b.get(*at + 8..(*at + 8).checked_add(n)?)?.to_vec();
+        *at += 8 + n;
+        Some(f)
+    };
+    let text = |f: Vec<u8>| String::from_utf8(f).ok();
+    let mut events = Vec::new();
     while at < b.len() {
-        let to_err = match b[at] {
-            0 => false,
-            1 => true,
+        let tag = b[at];
+        at += 1;
+        events.push(match tag {
+            0 => Event::Out(text(field(&mut at)?)?),
+            1 => Event::Err(text(field(&mut at)?)?),
+            2 => Event::Stdout(field(&mut at)?),
+            3 => Event::Write(text(field(&mut at)?)?, field(&mut at)?),
             _ => return None,
-        };
-        let n = u64::from_le_bytes(b.get(at + 1..at + 9)?.try_into().ok()?) as usize;
-        let text = b.get(at + 9..(at + 9).checked_add(n)?)?;
-        lines.push((to_err, String::from_utf8(text.to_vec()).ok()?));
-        at += 9 + n;
+        });
     }
-    Some((code, PumpOut { capture: Some(lines), side_effect: false, requests: 0 }))
+    Some((code, PumpOut { capture: Some(events), ..PumpOut::default() }))
 }
 
 /// One pump session in a fresh compiler instance: load the compiler, stage argv (with
@@ -10235,7 +9891,9 @@ fn pump_session(
     // with the FILE COUNT; under the null collector the heap only ever grows and a walk
     // of a few dozen files dies with `wasm trap: allocation size too large`. Two copies
     // of this repo's own `compiler/` (54 files) were enough.
-    let engine = copying_seed_engine()?;
+    // A build is a one-shot compile, which `$VL_COMPILE_GC` may run under the null collector.
+    let build = args.first().map(String::as_str) == Some("build");
+    let engine = if build { one_shot_engine()? } else { copying_seed_engine()? };
     // The seed reads the command line, so one that does not load ends the run with the remedy.
     let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
         Ok(loaded) => loaded,
@@ -10246,6 +9904,12 @@ fn pump_session(
         && inst.get_typed_func::<(), i32>(&mut store, "cliArgsParses").is_err()
     {
         bail!("this compiler seed predates the command-line parser (no `cliArgsParses` export)");
+    }
+    // A seed that predates `vl build` on the pump still builds the compiler from source, so a
+    // refresh can start from it: a plain compile of the entry, written where `-o` names.
+    if build && inst.get_export(&mut store, "cliBuilds").is_none() {
+        sink.side_effect = true;
+        return seed_without_build(&args[4..], &engine, compiler);
     }
 
     let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
@@ -10268,11 +9932,17 @@ fn pump_session(
     // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's
     // whether or not the cache is on; names (a strippable tail) only when run reuses the module.
     let reuse_file = codegen_check_file(args);
+    let mut rep_shadow = false;
     let codegen = args.first().map(String::as_str) == Some("check")
         && args.iter().any(|a| a == "--codegen");
     if codegen {
         let names = if reuse_file.is_some() { Names::Full } else { Names::Off };
         arm_compile(&mut store, &inst, names, LinkOpts::default())?;
+    } else if build {
+        // The environment's switches; the seed sets those of the build's own flags.
+        let no_host_imports = std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1");
+        let link = LinkOpts { no_host_imports, ..LinkOpts::default() };
+        rep_shadow = arm_compile(&mut store, &inst, Names::Off, link)?;
     } else {
         arm_check(&mut store, &inst)?;
     }
@@ -10313,6 +9983,9 @@ fn pump_session(
     // cannot re-ask when it was opened: one done since then means its result is not stored.
     let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
     let mut scratch = Scratch::default();
+    // A build's entry file is its first read; the resident set its compile grows from.
+    let mut entry_read = !build;
+    let resident0 = resident_bytes();
 
     loop {
         let step = next.call(&mut store, ());
@@ -10364,6 +10037,14 @@ fn pump_session(
                 // unresolvable-import / cannot-read diagnostic).
                 RootIn::note(&root_in, &mut store, &path)?;
                 let data = read_module_key(&path);
+                if !entry_read {
+                    entry_read = true;
+                    note_compile_collector(data.as_ref().map_or(0, String::len));
+                }
+                if !entry_read {
+                    entry_read = true;
+                    note_compile_collector(data.as_ref().map_or(0, String::len));
+                }
                 match data {
                     Some(s) => {
                         result_in.send(&mut store, &s)?;
@@ -10379,9 +10060,8 @@ fn pump_session(
                 // data both ride the current-command payload.
                 let path = cmd_path.read(&mut store)?;
                 let data = cmd_data.read(&mut store)?;
-                sink.side_effect = true;
-                std::fs::write(&path, data.as_bytes())
-                    .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
+                sink.side_effect |= !build;
+                sink.write(path, data.into_bytes(), build)?;
             }
             CMD_READ_STDIN => {
                 // `… | vl fmt` — slurp stdin and commit it like a file read. A text read: stdin
@@ -10414,16 +10094,27 @@ fn pump_session(
                 if let Some((p, _)) = guest_pending.take() {
                     p.abandon();
                 }
+                let opt = kind == "opt";
+                let input = if opt {
+                    BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?
+                } else {
+                    Vec::new()
+                };
                 let action = compile_cache::Action::new(&kind, || {
                     let (root, cwd) = staged_root_and_cwd();
                     Some(vec![
                         compiler_hash(compiler)?.to_vec(),
                         key.clone().into_bytes(),
+                        sha256(&input).to_vec(),
                         root.into_bytes(),
                         cwd.into_bytes(),
                     ])
                 });
                 match action.map(|a| a.guest_get(&read_module_key)) {
+                    Some(compile_cache::GuestGet::Hit(bytes)) if opt => {
+                        stage_bytes_in(&mut store, &inst, &bytes)?;
+                        file_commit.call(&mut store, 1)?;
+                    }
                     Some(compile_cache::GuestGet::Hit(bytes)) => {
                         result_in.send(&mut store, &String::from_utf8_lossy(&bytes))?;
                         file_commit.call(&mut store, 1)?;
@@ -10438,12 +10129,16 @@ fn pump_session(
                 }
             }
             CMD_CACHE_PUT => {
-                let data = cmd_data.read(&mut store)?;
+                let data = if cmd_path.read(&mut store)? == "opt" {
+                    BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?
+                } else {
+                    cmd_data.read(&mut store)?.into_bytes()
+                };
                 if let Some((p, side_before)) = guest_pending.take() {
                     if sink.side_effect && !side_before {
                         p.abandon();
                     } else {
-                        p.put(data.as_bytes());
+                        p.put(&data);
                     }
                 }
             }
@@ -10461,23 +10156,18 @@ fn pump_session(
                 sink.side_effect = true;
                 let mut raw = Vec::new();
                 std::io::stdin().read_to_end(&mut raw)?;
-                let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
-                let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
-                reset.call(&mut store, ())?;
-                load_staged(&mut store, &inst, &load, &raw)?;
+                stage_bytes_in(&mut store, &inst, &raw)?;
                 file_commit.call(&mut store, 1)?;
             }
             CMD_READ_FILE_BYTES => {
                 // Raw bytes through the staging memory into `cliBytesIn`; a miss commits 0. Not a
-                // recorded read, so a run that issues it stores nothing.
-                sink.side_effect = true;
+                // recorded read, so a run that issues it stores nothing, unless it reads back a
+                // scratch file of its own.
                 let path = cmd_path.read(&mut store)?;
+                sink.side_effect |= !scratch.0.contains(&path);
                 match std::fs::read(&path) {
                     Ok(bytes) => {
-                        let reset = inst.get_typed_func::<(), i32>(&mut store, "cliBytesInReset")?;
-                        let load = inst.get_typed_func::<i32, i32>(&mut store, "cliBytesInLoad")?;
-                        reset.call(&mut store, ())?;
-                        load_staged(&mut store, &inst, &load, &bytes)?;
+                        stage_bytes_in(&mut store, &inst, &bytes)?;
                         file_commit.call(&mut store, 1)?;
                     }
                     Err(_) => {
@@ -10486,9 +10176,8 @@ fn pump_session(
                 }
             }
             CMD_REALPATH => {
-                sink.side_effect = true;
                 let path = cmd_path.read(&mut store)?;
-                match real_path(&path) {
+                match read_module_key(&format!("{REAL_QUERY}{path}")) {
                     Some(real) => {
                         result_in.send(&mut store, &real)?;
                         file_commit.call(&mut store, 1)?;
@@ -10748,8 +10437,23 @@ fn pump_session(
                 // The commit is probed HERE, not up front with the rest of the pump
                 // exports, so a seed that predates this command — and therefore
                 // never issues it — still runs under this host.
-                let validate_commit =
-                    inst.get_typed_func::<i32, i32>(&mut store, "cliValidateCommit")?;
+                let validate_commit = validate_commit_of(&mut store, &inst)?;
+                // `vl build` validates the module in `optOut`: `engine` as a run loads it, `parser`
+                // as its `-O` chain checks a step (every feature on).
+                let mode = cmd_data.read(&mut store)?;
+                if mode == "engine" || mode == "parser" {
+                    let bytes = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
+                    let verdict = if mode == "engine" {
+                        engine_verdict(&engine, &bytes, &mut store, &inst)
+                    } else {
+                        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+                            .validate_all(&bytes)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    };
+                    commit_verdict(&mut store, &result_in, &validate_commit, verdict)?;
+                    continue;
+                }
                 if reports_on() {
                     let p = cmd_path.read(&mut store)?;
                     report_compile(&inst, &mut store, &p);
@@ -10767,6 +10471,9 @@ fn pump_session(
                     None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
                         .map_err(|e| format!("{e}")),
                 };
+                let verdict = verdict.map_err(|text| {
+                    name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text)
+                });
                 match verdict {
                     Ok(()) => {
                         if let Some(dir) = &keep_dir {
@@ -10785,25 +10492,24 @@ fn pump_session(
                         validate_commit.call(&mut store, 1)?;
                     }
                     Err(text) => {
-                        let text =
-                            name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text);
-                        result_in.send(&mut store, &text)?;
-                        validate_commit.call(&mut store, 0)?;
+                        commit_verdict(&mut store, &result_in, &validate_commit, Err(text))?;
                     }
                 }
             }
             CMD_SPAWN => {
                 let tool = cmd_path.read(&mut store)?;
                 let argv = cmd_data.read(&mut store)?;
-                match spawn_tool(&tool, argv.split_terminator('\n'))? {
-                    Some((code, out, err)) => {
+                read_module_key(&format!("{SPAWN_QUERY}{tool}"));
+                match spawn_exe(&tool) {
+                    Some(exe) => {
+                        let (code, out, err) = spawn_tool(&exe, argv.split_terminator('\n'))?;
                         if !out.is_empty() {
                             sink.out(String::from_utf8_lossy(&out).into_owned())?;
                         }
                         for line in String::from_utf8_lossy(&err).lines() {
                             sink.err(line.to_string())?;
                         }
-                        result_in.send(&mut store, &code.to_string())?;
+                        result_in.send(&mut store, &format!("{code} {exe}"))?;
                         file_commit.call(&mut store, 1)?;
                     }
                     None => {
@@ -10814,24 +10520,48 @@ fn pump_session(
             CMD_WRITE_BYTES => {
                 let path = cmd_path.read(&mut store)?;
                 let bytes = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
-                sink.side_effect = true;
-                if path == "-" {
-                    sink.flush_out(&bytes)?;
-                } else {
-                    std::fs::write(&path, &bytes)
-                        .map_err(|e| Error::from(e).context(format!("writing `{path}`")))?;
-                }
+                let keep = !scratch.0.contains(&path);
+                sink.write(path, bytes, keep)?;
             }
             CMD_SCRATCH => {
-                let path = std::env::temp_dir().join(format!(
-                    "vl-build-{}-{}.wasm",
-                    std::process::id(),
-                    scratch.len()
-                ));
+                let n = scratch.0.len();
+                let path = std::env::temp_dir().join(format!("vl-build-{}-{n}", std::process::id()));
                 let path = path.to_string_lossy().into_owned();
                 result_in.send(&mut store, &path)?;
                 file_commit.call(&mut store, 1)?;
-                scratch.push(path);
+                scratch.0.push(path);
+            }
+            CMD_COMPILED => {
+                // The compile's instruments, as a one-shot compile prints them.
+                let rc = cmd_data.read(&mut store)?.parse::<i32>().unwrap_or(0);
+                let path = cmd_path.read(&mut store)?;
+                report_guest_fuel(&store);
+                report_guest_alloc(resident0);
+                report_compile(&inst, &mut store, &path);
+                if rc == 0 && rep_shadow {
+                    report_rep_shadow(&inst, &mut store, &path)?;
+                }
+                if gc_stats_on() {
+                    compile_end_live(&mut store);
+                }
+                let mut bytes = Vec::new();
+                let mut verdict = Ok(());
+                if rc == 0 {
+                    bytes = BytesOut::probe(&mut store, &inst, "rbyte")?.read(&mut store)?;
+                    // A module the engine refuses is the compiler's bug, located while the
+                    // emitter's spans still describe it.
+                    if claims_taken(&inst, &mut store) {
+                        verdict = engine_verdict(&engine, &bytes, &mut store, &inst);
+                    }
+                }
+                let mut faulted = Vec::new();
+                if let (Some(f), true) = (fault, rc == 0) {
+                    faulted = bytes;
+                    inject_fault(f, &mut faulted)?;
+                }
+                stage_bytes_in(&mut store, &inst, &faulted)?;
+                let commit = validate_commit_of(&mut store, &inst)?;
+                commit_verdict(&mut store, &result_in, &commit, verdict)?;
             }
             other => bail!("vl: unknown CLI command {other} from the wasm pump"),
         }
@@ -10853,6 +10583,46 @@ fn pump_session(
 
 /// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
 /// read is bounds-checked: this parses a section the host did not necessarily emit.
+/// The engine's verdict on module `bytes`, as a run would load it: its refusal with the heap
+/// types it elides named by the instance that emitted it.
+fn engine_verdict(
+    engine: &Engine,
+    bytes: &[u8],
+    store: &mut Store<()>,
+    inst: &Instance,
+) -> std::result::Result<(), String> {
+    by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
+        let text = format!("{e}");
+        name_heap_types(bytes, &text, store, inst).unwrap_or(text)
+    })
+}
+
+fn validate_commit_of(store: &mut Store<()>, inst: &Instance) -> Result<TypedFunc<i32, i32>> {
+    inst.get_typed_func::<i32, i32>(store, "cliValidateCommit")
+}
+
+/// Commits a validation verdict: 1, or 0 with the refusal's text staged as the result.
+fn commit_verdict(
+    store: &mut Store<()>,
+    result_in: &StrIn,
+    commit: &TypedFunc<i32, i32>,
+    verdict: std::result::Result<(), String>,
+) -> Result<()> {
+    if let Err(text) = &verdict {
+        result_in.send(&mut *store, text)?;
+    }
+    commit.call(store, i32::from(verdict.is_ok()))?;
+    Ok(())
+}
+
+/// Stages `bytes` in the guest's `cliBytesIn`, through the staging memory.
+fn stage_bytes_in(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result<()> {
+    let reset = inst.get_typed_func::<(), i32>(&mut *store, "cliBytesInReset")?;
+    let load = inst.get_typed_func::<i32, i32>(&mut *store, "cliBytesInLoad")?;
+    reset.call(&mut *store, ())?;
+    load_staged(store, inst, &load, bytes)
+}
+
 fn uleb(b: &[u8], i: &mut usize) -> Option<u32> {
     let (mut v, mut shift) = (0u32, 0u32);
     loop {
@@ -10909,16 +10679,6 @@ fn src_rows_load(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Result
     Ok(load.call(&mut *store, ())? == 1)
 }
 
-/// Moves the loaded rows through a `-O` step's moves stream (`srcRowsMove`).
-fn src_rows_move(store: &mut Store<()>, inst: &Instance, moves: &[u8]) -> Result<()> {
-    src_stage(store, inst, moves)?;
-    let mv = inst.get_typed_func::<(), i32>(&mut *store, "srcRowsMove")?;
-    if mv.call(&mut *store, ())? != 1 {
-        bail!("the compiler's -O pipeline wrote a moves stream it cannot read");
-    }
-    Ok(())
-}
-
 // ── `--source-map`: the `vl-src` rows as a wasm source map, through binaryen ─────────
 //
 // The `vl-src` rows describe the EMITTER's bytes, which `-O`/`-O3` rewrite. A standard source map
@@ -10939,38 +10699,6 @@ fn real_path(p: &str) -> Option<String> {
     } else {
         s.to_string()
     })
-}
-
-/// Writes the source map of the rows loaded in `inst` to `mp`. The seed names the sources
-/// relative to the map's directory from the real paths of it and the input's (`srcMapJsonDirs`).
-fn write_source_map(
-    store: &mut Store<()>,
-    inst: &Instance,
-    mp: &str,
-    input: &str,
-    out: &str,
-) -> Result<()> {
-    let real_dir = |p: &str| {
-        let d = std::path::Path::new(p)
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map_or_else(|| ".".to_string(), |d| d.to_string_lossy().into_owned());
-        real_path(&d).unwrap_or_default()
-    };
-    let input_arg = if cfg!(windows) {
-        input.replace('\\', "/")
-    } else {
-        input.to_string()
-    };
-    stage_host_arg(
-        store,
-        inst,
-        &format!("{}\0{}\0{input_arg}", real_dir(out), real_dir(input)),
-    )?;
-    let json = inst.get_typed_func::<(), i32>(&mut *store, "srcMapJsonDirs")?;
-    json.call(&mut *store, ())?;
-    let text = BytesOut::probe(store, inst, "srcOut")?.read(store)?;
-    std::fs::write(mp, text).map_err(|e| Error::from(e).context(format!("writing `{mp}`")))
 }
 
 // ── which module trapped ─────────────────────────────────────────────────────
@@ -11258,7 +10986,9 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         // The pump's own commands read their whole command line, `--help` included, in the seed.
-        Some("fmt" | "check" | "test" | "type" | "addr2line") => from_compiler(cli_pump(&args[1..])),
+        Some("fmt" | "check" | "test" | "type" | "addr2line" | "build") => {
+            from_compiler(cli_pump(&args[1..]))
+        }
         // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
         // and every usage error itself.
         _ => {
@@ -11271,7 +11001,6 @@ fn real_main() -> Result<()> {
             }
             match cl.get("cmd").unwrap_or_default() {
                 "run" => run_cmd(&cl),
-                "build" => build_cmd(&BuildOpts::of(&cl)),
                 "seed" => seed_cmd(&cl),
                 "std" => std_cmd(&cl),
                 other => bail!("the seed parsed a command this host does not run: `{other}`"),
@@ -11354,543 +11083,4 @@ fn push_json_str(out: &mut String, s: &str) {
         }
     }
     out.push('"');
-}
-
-/// `vl build`'s compile-cache action: keyed on `staged` (what `compile_vl_instance` stages:
-/// the entry path, the name sections, the link options; and the `-o` a source map names),
-/// the resolved colour, what `stage_program` stages (the VL root, the cwd, the entry's bytes),
-/// the seed bytes that compile and, under `-O`/`-O3`,
-/// the `wasm-opt` that would run. `None` when the cache is off, or when the build reads the
-/// compiler instance after the compile (`reads_session`, the heap-window checks), which a
-/// hit does not have.
-fn build_cache_action(
-    staged: &str,
-    source: &str,
-    compiler: &CompilerSource,
-    optimizing: bool,
-    reads_session: bool,
-) -> Option<compile_cache::Action> {
-    use std::io::IsTerminal;
-    if reads_session {
-        if compile_cache::mode().is_ok() {
-            compile_cache::trace("off (the build reads the compiler instance)");
-        }
-        return None;
-    }
-    compile_cache::Action::new("build", || {
-        let (root, cwd) = staged_root_and_cwd();
-        let color = if color_ok(std::io::stderr().is_terminal()) {
-            "color"
-        } else {
-            "plain"
-        };
-        let wasm_opt = if optimizing { wasm_opt_id() } else { "absent" };
-        Some(vec![
-            compiler_hash(compiler)?.to_vec(),
-            staged.as_bytes().to_vec(),
-            color.as_bytes().to_vec(),
-            DiagStyle::get().key().into_bytes(),
-            root.into_bytes(),
-            cwd.into_bytes(),
-            sha256(source.as_bytes()).to_vec(),
-            wasm_opt.as_bytes().to_vec(),
-        ])
-    })
-}
-
-/// The `wasm-opt` an `-O` build would run, as a compile-cache key part: the path as resolved,
-/// its canonical file, that file's SHA-256 and its `--version` output (a script launcher's
-/// bytes do not name the binaryen it loads), or `absent`. Computed once per process.
-fn wasm_opt_id() -> &'static str {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| {
-        let Some(p) = binaryen_tool("wasm-opt", "VL_WASM_OPT") else {
-            return "absent".to_string();
-        };
-        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone().into());
-        let hash = std::fs::read(&real)
-            .map(|b| hex(&sha256(&b)))
-            .unwrap_or_default();
-        let version = std::process::Command::new(&p)
-            .arg("--version")
-            .output()
-            .map(|o| {
-                format!(
-                    "{:?} {}",
-                    o.status.code(),
-                    String::from_utf8_lossy(&o.stdout)
-                )
-            })
-            .unwrap_or_default();
-        format!("{p}\0{}\0{hash}\0{version}", real.display())
-    })
-}
-
-/// The `-O` chain's compile-cache action (stage S2): keyed on the bytes the chain is given
-/// (`vl-src` already stripped), the rung, every option the chain reads, the `wasm-opt` that
-/// would run and, under `--source-map`, what the map is made from (the emitter's bytes with
-/// their rows, the input and output paths and the directories they resolve to).
-fn opt_cache_action(
-    input_bytes: &[u8],
-    options: String,
-    map_inputs: Option<(&[u8], &str, &str)>,
-) -> Option<compile_cache::Action> {
-    compile_cache::Action::new("opt", || {
-        let mut parts = vec![
-            wasm_opt_id().as_bytes().to_vec(),
-            options.into_bytes(),
-            sha256(input_bytes).to_vec(),
-        ];
-        if let Some((emitted, input, out)) = map_inputs {
-            let dir = |p: &str| {
-                let parent = std::path::Path::new(p)
-                    .parent()
-                    .filter(|d| !d.as_os_str().is_empty());
-                let d = parent.unwrap_or(std::path::Path::new("."));
-                std::fs::canonicalize(d)
-                    .map(|c| c.display().to_string())
-                    .unwrap_or_default()
-            };
-            let (_, cwd) = staged_root_and_cwd();
-            parts.push(sha256(emitted).to_vec());
-            parts.push(format!("{input}\0{out}\0{}\0{}\0{cwd}", dir(input), dir(out)).into_bytes());
-        }
-        Some(parts)
-    })
-}
-
-/// The `-O` chain's result as one stored blob: the module's length, the module, then the
-/// source map's text when there is one.
-fn pack_opt_result(module: &[u8], map: Option<&[u8]>) -> Vec<u8> {
-    let mut v = Vec::with_capacity(9 + module.len() + map.map_or(0, <[u8]>::len));
-    v.push(map.is_some() as u8);
-    v.extend_from_slice(&(module.len() as u64).to_le_bytes());
-    v.extend_from_slice(module);
-    v.extend_from_slice(map.unwrap_or_default());
-    v
-}
-
-/// `pack_opt_result`'s inverse: `None` for a blob it did not write.
-fn unpack_opt_result(blob: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    let len = usize::try_from(u64::from_le_bytes(blob.get(1..9)?.try_into().ok()?)).ok()?;
-    let module = blob.get(9..9usize.checked_add(len)?)?.to_vec();
-    let rest = blob[9 + len..].to_vec();
-    match blob[0] {
-        0 if rest.is_empty() => Some((module, None)),
-        1 => Some((module, Some(rest))),
-        _ => None,
-    }
-}
-
-/// The `--dts` declaration the compiler instance renders from its last compile
-/// (`compiler/emit_dts.vl`); the host only carries the text.
-fn read_dts(store: &mut Store<()>, inst: &Instance) -> Result<String> {
-    let build = inst
-        .get_typed_func::<(), i32>(&mut *store, "dtsBuild")
-        .map_err(|_| stale_seed_for("--dts", "dtsBuild"))?;
-    build.call(&mut *store, ())?;
-    StrOut::probe(store, inst, "dts")?.read(store)
-}
-
-/// What `vl build` was asked for, from the command line the seed parsed (`compiler/cli_args.vl`),
-/// or from `vl run`'s build flags (`run_built`).
-struct BuildOpts {
-    input: String,
-    /// The output path; `-` is stdout.
-    out: String,
-    compiler: Option<String>,
-    dts: Option<String>,
-    names: bool,
-    wat: bool,
-    no_validate: bool,
-    /// `--keep-invalid <path>`: where an engine-refused module's bytes are written.
-    keep_invalid: Option<String>,
-    source_map: bool,
-    stable_layout: bool,
-    /// `-O` or `-O3`.
-    opt: Option<&'static str>,
-    low_memory: Option<i64>,
-    link: LinkOpts,
-    /// The module is for this process's own wasmtime run, not a file another host reads.
-    engine_wasmtime: bool,
-}
-
-impl BuildOpts {
-    fn of(cl: &CommandLine) -> BuildOpts {
-        BuildOpts {
-            input: cl.owned("input").unwrap_or_default(),
-            out: cl.owned("out").unwrap_or_default(),
-            compiler: cl.owned("compiler"),
-            dts: cl.owned("dts"),
-            names: cl.has("names"),
-            wat: cl.has("wat"),
-            no_validate: cl.has("no-validate"),
-            keep_invalid: cl.owned("keep-invalid"),
-            source_map: cl.has("source-map"),
-            stable_layout: cl.has("stable-layout"),
-            opt: match cl.get("opt") {
-                Some("O3") => Some("-O3"),
-                Some(_) => Some("-O"),
-                None => None,
-            },
-            low_memory: cl.num("low-memory"),
-            link: LinkOpts::of(cl),
-            engine_wasmtime: false,
-        }
-    }
-}
-
-/// `vl build` — see the header comment and `vl help build`. The seed refused every flag
-/// combination it could judge from the command line alone.
-fn build_cmd(o: &BuildOpts) -> Result<()> {
-    if let Ok(mut g) = KEEP_INVALID.lock() {
-        *g = o.keep_invalid.clone();
-    }
-    let input = o.input.as_str();
-    let compiler = resolve_compiler(o.compiler.clone());
-
-    // `compile_engine` names the entry file's size under `$VL_COMPILE_GC_TRACE`, so the
-    // source is read before the engine is built.
-    let source = std::fs::read_to_string(input)
-        .map_err(|e| Error::from(e).context(format!("reading `{input}`")))?;
-    let gc_stats = maybe_install_gc_stats();
-    let compile_engine = compile_engine(source.len())?;
-
-    // `-o -` is the stdout spelling: the module BYTES go to stdout and no file is
-    // created. The default stays the `cc` one (`p.vl` → `p.wasm` beside the source) —
-    // docs/internals/cli-design.md §"The output channel is RULED" carries the decision
-    // and the alternative it declined.
-    // The seed refused `-o -` on a terminal, and with `--wat` or `--source-map`, which write
-    // beside a path.
-    let out = o.out.clone();
-    let to_stdout = out == "-";
-    // Everything below writes and optimizes a PATH, so stdout mode borrows a temporary
-    // and streams it at the end. `-O`/`-O3` therefore reach stdout optimized, which is
-    // what makes the stream worth having.
-    let sink = if to_stdout {
-        std::env::temp_dir().join(format!("vl-build-{}.wasm", std::process::id()))
-    } else {
-        std::path::PathBuf::from(&out)
-    };
-    let sink_str = sink.to_string_lossy().into_owned();
-    let out_label = if to_stdout { "<stdout>" } else { out.as_str() };
-    // `--names` embeds a wasm "name" custom section (legible trap backtraces).
-    let names = o.names;
-    let optimizing = o.opt.is_some();
-    let low_memory = o.low_memory;
-    let stable_layout = o.stable_layout;
-    // `--source-map` needs the `vl-src` rows the map is made from, so it asks the seed for the
-    // `--names` sections and drops whichever the build did not ask for (D3561).
-    let source_map = o.source_map;
-    let names_mode = match (names || source_map, optimizing) {
-        (false, _) => Names::Off,
-        (true, true) if !source_map => Names::NoSrcMap,
-        (true, _) => Names::Full,
-    };
-    // `--import-memory`: the module imports `env.memory` instead of defining and exporting
-    // it (docs/internals/cli-design.md).
-    let link = o.link;
-    // `_located`, so a written module the engine refuses names the function it came
-    // from (D1578). The instance is read only on that failure path, and a module the engine
-    // refuses is never stored in the compile cache, so a hit never needs one.
-    // `--dts` reads the declaration off the compiler instance, which a cache hit never has.
-    let dts_path = o.dts.clone();
-    let reads_session = (low_memory.is_some_and(|n| n > HEAP_BASE_DEFAULT) && link.heap.is_none())
-        || (link.import_memory && link.heap.is_none() && link.shared_pages.is_none())
-        || dts_path.is_some();
-    // Keyed on the values staged, never on a filtered argv: flags are scanned anywhere, so
-    // `-o --names` both names the output and turns names on.
-    let staged = format!(
-        "{input}\0{names_mode:?}\0{link:?}\0{optimizing}\0{}",
-        if source_map { out.as_str() } else { "" }
-    );
-    let action = build_cache_action(&staged, &source, &compiler, optimizing, reads_session);
-    let (mut bytes, mut session) = compile_cache::serve(
-        action.as_ref(),
-        &read_module_key,
-        || {
-            compile_vl_located(
-                &compile_engine,
-                &compiler,
-                &source,
-                input,
-                "compileSrc",
-                names_mode,
-                link,
-            )
-        },
-        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
-            pack_compile(r, |b| {
-                by_module_size(b.len(), || Module::validate(&compile_engine, b)).is_ok()
-            })
-        },
-        unpack_compile,
-    )?;
-    // A unit sharing a host's memory that allocates with no window of its own starts at
-    // the default base, as every other such unit does. Legal, so a warning, not a refusal.
-    // Over a SHARED memory there is nothing to warn about: std:buffer's allocator keeps its
-    // pointer in the memory itself, so instances and units sharing a window share it safely.
-    // The default window starts at 1 KiB, inside a larger promise: refused once the module is
-    // known to allocate, since a module that never allocates is unaffected by where it starts.
-    if let (Some(n), None) = (low_memory, link.heap) {
-        if n > HEAP_BASE_DEFAULT {
-            if let Some((store, inst)) = session.as_mut() {
-                if let Ok(read) = inst.get_typed_func::<(), i32>(&mut *store, "heapWindowRead") {
-                    if read.call(&mut *store, ())? != 0 {
-                        usage_exit(&format!(
-                            "`{input}` allocates from std:buffer, whose default heap starts at \
-                             {HEAP_BASE_DEFAULT:#x}, inside `--low-memory-unused={n}`'s region — \
-                             give `--heap-base=` at least {:#x}",
-                            heap_base_above(n)
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    if link.import_memory && link.heap.is_none() && link.shared_pages.is_none() {
-        if let Some((store, inst)) = session.as_mut() {
-            if let Ok(read) = inst.get_typed_func::<(), i32>(&mut *store, "heapWindowRead") {
-                if read.call(&mut *store, ())? != 0 {
-                    eprintln!(
-                        "vl build: warning: `{input}` allocates from std:buffer under \
-                         --import-memory with no --heap-base; its heap starts at 1024, the \
-                         same address as every other such unit"
-                    );
-                }
-            }
-        }
-    }
-    // THE SECOND SEAM (D1594). `None` on every real run — see the `$VL_FAULT_INJECT`
-    // block. `vl check --codegen` renders the engine's refusal through cli.vl and this
-    // path through `locate_invalid_module`, so a control that exercises only the other
-    // one proves nothing about this sentence. Between the emitter's bytes and the
-    // engine's verdict, and nowhere else.
-    if let Some(f) = fault_injection()? {
-        inject_fault(&f, &mut bytes)?;
-    }
-    if gc_stats {
-        if let Some((store, _)) = session.as_mut() {
-            compile_end_live(store);
-        }
-        print_compile_gc_stats();
-    }
-    // `--dts`: the compiler renders the declaration from the tables this compile left, so it is
-    // read now, before any later step reuses the instance; it is written beside the module below.
-    let dts_text = match (&dts_path, session.as_mut()) {
-        (Some(_), Some((store, inst))) => Some(read_dts(store, inst)?),
-        (Some(_), None) => {
-            bail!("vl build: `--dts` needs the compiler instance, and none was kept")
-        }
-        (None, _) => None,
-    };
-    // `--source-map`: the map is made from the rows here, while they still describe these
-    // bytes. Both sections it borrowed are appended after the code, so dropping them moves no
-    // byte the map names; `vl-src` stays only in an unoptimized `--names` build, as before.
-    let map_path = source_map.then(|| format!("{out}.map"));
-    // The emitter's bytes with their rows: what an `-O` build's map is made from, so its key.
-    let emitted_bytes = if source_map && optimizing {
-        bytes.clone()
-    } else {
-        Vec::new()
-    };
-    if let Some(mp) = &map_path {
-        with_compiler(session.as_mut(), &compile_engine, &compiler, |store, inst| {
-            src_rows_load(store, inst, &bytes)?;
-            write_source_map(store, inst, mp, input, &out)
-        })?;
-        // Under `-O` this is the build's only `vl-src` (the seed omits it otherwise, `--names`
-        // or not), and its rows describe the emitter's bytes, which binaryen rewrites: kept
-        // through `-g` they would name the wrong source line for a trap.
-        if optimizing || !names {
-            if let Some(b) = strip_src(&bytes, session.as_mut(), &compile_engine, &compiler)? {
-                bytes = b;
-            }
-        }
-        if !names {
-            let op = SectionOp::StripCustom;
-            let s = session.as_mut();
-            if let Some(b) = section_op(&bytes, s, &compile_engine, &compiler, op, Some("name"))? {
-                bytes = b;
-            }
-        }
-    }
-    // An optimized build never reads the compiler instance again (a refused module is
-    // binaryen's bytes, which the emitter's spans do not describe), so its GC heap is freed
-    // here rather than held for the whole of `wasm-opt` (D2311).
-    if optimizing {
-        drop(session.take());
-    }
-    std::fs::write(&sink, &bytes)?;
-    // Optimize the written module in place (wasm-opt, when present). Two
-    // rungs, and `-O3` WINS when both are given — it is a superset of `-O`'s
-    // effect on every measured shape, so running `-O` first would only cost a
-    // process spawn. `-O3` is the release profile (`RELEASE_PASSES` in
-    // `compiler/opt_scan.vl`), not a bare binaryen level. `wasm-opt` rewrites the
-    // sink itself (a subprocess, not this host), so `bytes` goes stale the moment
-    // either rung runs — `final_bytes` is Some(..) exactly when that happened, and
-    // is the one place left that still reads the sink back off disk, because it is
-    // the only source of the post-optimize bytes (D1678).
-    let opt_rung = o.opt;
-    let mut final_bytes: Option<Vec<u8>> = None;
-    if let Some(flag) = opt_rung {
-        let map = map_path.as_deref();
-        // The chain is a function of these and of `bytes` (stage S2's key); a hit skips it.
-        // The seed is one of them: its `optRungArgv` reads the rung's input (`opt_pipeline`).
-        let seed = compiler_hash(&compiler)
-            .map(|h| hex(&h))
-            .unwrap_or_default();
-        let engine_wasmtime = o.engine_wasmtime;
-        let options = format!(
-            "{flag}\0{names}\0{low_memory:?}\0{stable_layout}\0{engine_wasmtime}\0{seed}"
-        );
-        let action = opt_cache_action(
-            &bytes,
-            options,
-            map.map(|_| (emitted_bytes.as_slice(), input, out.as_str())),
-        );
-        let chain = || -> Result<Vec<u8>> {
-            // The rows the map is made from, on an instance of their own, moved with each step
-            // that moves code; a twin is a copy of its function, so it gets a copy of its rows.
-            let mut rows = match map {
-                Some(mp) => {
-                    let (mut store, inst) = load_compiler(&compile_engine, &compiler)?;
-                    src_rows_load(&mut store, &inst, &emitted_bytes)?;
-                    write_source_map(&mut store, &inst, mp, input, &out)?;
-                    Some((store, inst))
-                }
-                None => None,
-            };
-            std::fs::write(&sink, &bytes)?;
-            let mut remap = |moved: &[u8]| -> Result<()> {
-                let (Some(mp), Some((store, inst))) = (map, rows.as_mut()) else {
-                    return Ok(());
-                };
-                src_rows_move(store, inst, moved)?;
-                write_source_map(store, inst, mp, input, &out)
-            };
-            // The compiler runs the steps before the rung, in order: the inline-record step, the
-            // multi-value step and the escape step (docs/internals/optimizer-in-vl.md).
-            let options =
-                opt_pipe_options(names, stable_layout, map.is_some(), engine_wasmtime)?;
-            let argv = phase!(
-                "opt.pipeline",
-                opt_pipeline(
-                    &bytes,
-                    &sink_str,
-                    flag,
-                    options,
-                    low_memory,
-                    map,
-                    &mut remap,
-                    &compile_engine,
-                    &compiler
-                )
-            )?;
-            phase!("opt.rung", optimize_in_place(&sink_str, flag, &argv, map))?;
-            let module = std::fs::read(&sink).map_err(|e| {
-                Error::from(e).context(format!("reading back the {flag}'d `{out_label}`"))
-            })?;
-            let map_text = map
-                .map(|mp| {
-                    std::fs::read(mp)
-                        .map_err(|e| Error::from(e).context(format!("reading back `{mp}`")))
-                })
-                .transpose()?;
-            Ok(pack_opt_result(&module, map_text.as_deref()))
-        };
-        // Only a module the engine accepts is stored, as for the emitter's bytes.
-        let blob = compile_cache::serve(
-            action.as_ref(),
-            &|_| None,
-            chain,
-            |r: &Result<Vec<u8>>| {
-                let b = r.as_ref().ok()?;
-                let (m, _) = unpack_opt_result(b)?;
-                by_module_size(m.len(), || Module::validate(&compile_engine, &m))
-                    .is_ok()
-                    .then(|| b.clone())
-            },
-            Ok,
-        )?;
-        let (module, map_text) = unpack_opt_result(&blob)
-            .ok_or_else(|| Error::msg(format!("{flag}: a malformed cached result")))?;
-        // A hit ran nothing, so the module and its map are written here; after a run this
-        // rewrites the same bytes.
-        std::fs::write(&sink, &module)?;
-        if let (Some(mp), Some(text)) = (map, &map_text) {
-            std::fs::write(mp, text)
-                .map_err(|e| Error::from(e).context(format!("writing `{mp}`")))?;
-        }
-        final_bytes = Some(module);
-    }
-    let final_bytes: &[u8] = final_bytes.as_deref().unwrap_or(&bytes);
-    // The `sourceMappingURL` section goes on last, naming the map by its file name: the two
-    // are written side by side, and a module moved with its map still finds it.
-    let mapped = match map_path.as_deref() {
-        Some(mp) => {
-            let url = std::path::Path::new(mp)
-                .file_name()
-                .map_or_else(|| mp.to_string(), |n| n.to_string_lossy().into_owned());
-            let s = session.as_mut();
-            let op = SectionOp::SetMapUrl;
-            section_op(final_bytes, s, &compile_engine, &compiler, op, Some(&url))?
-        }
-        None => None,
-    };
-    if let Some(m) = &mapped {
-        std::fs::write(&sink, m)?;
-    }
-    let final_bytes: &[u8] = mapped.as_deref().unwrap_or(final_bytes);
-    // STDERR, not stdout: this sentence is chatter about the run, and stdout carries the
-    // artifact and nothing else (cli-design.md). On stdout it made `vl build p.vl >
-    // out.bin` leave `out.bin` holding the sentence instead of the module (ROADMAP row 9).
-    // The buffer's own length, not a filesystem stat of the sink — `-o /dev/null`
-    // (or any path that discards what it's given) reported "wrote ... (0 bytes)"
-    // for a build that had in fact produced a full module (D1678).
-    // A build `vl run` makes for its build flags writes a scratch module it then runs.
-    if !RUN_BUILD.load(std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("wrote {out_label} ({} bytes)", final_bytes.len());
-    }
-    if let Some(mp) = &map_path {
-        eprintln!("wrote {mp}");
-    }
-    if let (Some(dp), Some(text)) = (&dts_path, &dts_text) {
-        std::fs::write(dp, text).map_err(|e| Error::from(e).context(format!("writing `{dp}`")))?;
-        eprintln!("wrote {dp}");
-    }
-    // `--wat`: also write a `.wat` text dump beside the module (wasm-dis,
-    // when present). Reflects the `-O`-optimized module if both are given.
-    // Refused above under `-o -`, which has no path to write beside.
-    if o.wat {
-        let wat = format!("{}.wat", out.strip_suffix(".wasm").unwrap_or(&out));
-        disassemble_to_wat(&out, &wat)?;
-    }
-    // `-o -`: the module reaches stdout here and the borrowed temporary goes away.
-    // BEFORE validation, so the stream mirrors the file case exactly — a module the
-    // engine refuses is still delivered, and the refusal is still the exit code.
-    if to_stdout {
-        use std::io::Write;
-        let mut o = std::io::stdout().lock();
-        o.write_all(final_bytes)?;
-        o.flush()?;
-        let _ = std::fs::remove_file(&sink);
-    }
-    // The written module must be a module the engine will ACCEPT — see
-    // `validate_written_module`. Runs LAST so `--wat` still dumps a broken
-    // module (that dump is how an emit bug gets diagnosed). Validates
-    // `final_bytes` — the buffer already in hand — rather than re-reading the sink,
-    // so a write-only or unreadable `-o` target no longer fails a check-clean
-    // build (D1678).
-    if !o.no_validate {
-        if let Err(e) = phase!(
-            "validate",
-            validate_written_module(&compile_engine, final_bytes, out_label)
-        ) {
-            // An OPTIMIZED artifact is binaryen's bytes, not the emitter's, so the
-            // emitter's byte ranges do not describe it: the seed is told so.
-            return Err(locate_invalid_module(e, session, input, Some(final_bytes), !optimizing));
-        }
-    }
-    Ok(())
 }

@@ -19,6 +19,27 @@ import {
 } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
+  BUILD_CACHE_GET,
+  BUILD_CACHE_PUT,
+  BUILD_DONE,
+  BUILD_PRINT_OUT,
+  BUILD_READ_BYTES,
+  BUILD_REALPATH,
+  BUILD_SCRATCH,
+  BUILD_SPAWN,
+  BUILD_VALIDATE,
+  BUILD_WRITE_BYTES,
+  BUILD_WRITE_FILE,
+  buildAfterCompile,
+  buildArm,
+  buildBegin,
+  buildData,
+  buildExit,
+  buildPath,
+  buildRefusalNotes,
+  buildResume,
+} from "./cli_build"
+import {
   typeAt,
   typeByNames,
   typeListing,
@@ -48,6 +69,7 @@ import {
   argsExitCode,
   argsExternErr,
   argsExternName,
+  argsGet,
   argsHelpTopic,
   argsRecord,
   argsReqPath,
@@ -258,6 +280,10 @@ const CMD_READ_STDIN_BYTES = 18 // read stdin into `cliBytesIn`; commit found
 const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME=VALUE` spec
 const CMD_CACHE_GET = 20        // look up the cache entry `cliCmdPath` (kind) + `cliCmdData` (key)
 const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss left open
+const CMD_SPAWN = 22            // `vl build`: run tool `cliCmdPath`, argv `cliCmdData`; commit `<code> <exe>`
+const CMD_WRITE_BYTES = 23      // `vl build`: write `optOut` to `cliCmdPath` (`-` is stdout)
+const CMD_SCRATCH = 24          // `vl build`: commit a temporary path the session removes
+const CMD_COMPILED = 25         // `vl build`: the compile of `cliCmdPath` returned `cliCmdData`
 
 // The process exit codes (`docs/cli.md`). The host reports
 // the same table, and `tests/vl-scripts/cli_host_tables.test.vl` holds the two equal.
@@ -304,6 +330,8 @@ const ST_ARGS = 31            // got the answer to a command-line request (`cli_
 const ST_DEFINE = 32          // the host took one `--extern`; hand it the next
 const ST_TYPE_CACHED = 33     // got `vl type`'s cache lookup for its file's listing
 const ST_TYPE_STORED = 34     // the host took the listing a cold `vl type` computed
+const ST_BUILD_COMPILED = 35  // the host took `vl build`'s compile (`CMD_COMPILED`)
+const ST_BUILD = 36           // the host served a `cli_build.vl` request
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -408,7 +436,8 @@ let cliStdUnlinted = 0
 let cliPrefUnlinted = 0
 // fmt mode (A-impl 3): the walk + file collection are shared with `check`; only
 // the per-file action and the finish differ.
-let cliCmd = 0         // subcommand: 0 = check, 1 = fmt
+let cliCmd = 0         // subcommand: 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
+let cliBuildHost = ""  // `vl build`: the host's facts (`--build-host=`), until the parse is done
 let cliFmtWrite = 0    // -w / --write (rewrite in place)
 let cliFmtCheck = 0    // --check (CI gate: nonzero exit on any drift)
 let cliFmtDrift = 0    // count of not-already-formatted files (--check)
@@ -938,6 +967,8 @@ export function cliValidateNamesFile(): i32 { return 1 }
 export function cliCompileRc(): i32 { return cliFixPassRc }
 // 1: the pump serves the host-only `args` entry, which parses `vl`'s command line.
 export function cliArgsParses(): i32 { return 1 }
+// 1: the pump serves `vl build` (`cli_build.vl`).
+export function cliBuilds(): i32 { return 1 }
 
 // ── directory-listing intake (host commits one CMD_LIST_DIR result) ─────────────
 export function cliDirNamePush(c: i32) {
@@ -1691,6 +1722,13 @@ function cliIngestEntries(base: string, relBase: string) {
 function cliCheckCurFile() {
   if cliModMode == 0 { cliStageEntry() }
   if cliCmd == 3 { return cliTypeAnswer() }
+  if cliCmd == 4 {
+    cliFixPassRc = compileSrc()
+    cliCmdPath = cliCurFile
+    cliCmdData = i32ToStr(cliFixPassRc)
+    cliState = ST_BUILD_COMPILED
+    return CMD_COMPILED
+  }
   cliFileInvalid = 0
   let rc = 0
   // A `--fix` verify pass compiles rather than checks: an annotation the hint calls
@@ -5226,6 +5264,7 @@ function cliFmtFinish() {
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
   if cliArgs.length > 0 && cliArgs[0] == "args" { return cliArgsStart() }
+  if cliArgs.length > 4 && cliArgs[0] == "build" { return cliBuildParse() }
   if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
   // The caller's own argv is all but the host's trailing `--color=`.
   const n = cliArgs.length - 1
@@ -5635,6 +5674,8 @@ function cliArgsServe(req: i32) {
   if code == EXIT_USAGE { cliExit = EXIT_USAGE }
   if argsHelpTopic() != "" {
     cliJsonOut = helpCommand(argsHelpTopic(), cliColor != 0)
+  } else if code == 0 && cliBuildHost != "" {
+    return cliBuildStart()
   } else if code == 0 {
     cliJsonOut = "vl-args\n" + argsRecord()
   }
@@ -5722,6 +5763,83 @@ function cliA2lServe(req: i32) {
   return cliBeginPrint()
 }
 
+// ── `vl build` (`cli_build.vl`) ─────────────────────────────────────────────────
+
+// Parses `build`'s command line (`cliArgs`: `build`, the host's stderr colour, stdout terminal
+// and `--build-host=` facts, the caller's arguments, the pump's `--color=`) as `args` would.
+function cliBuildParse() {
+  const n = cliArgs.length - 1
+  cliColor = if cliArgs[n] == "--color=always" { 1 } else { 0 }
+  cliBuildHost = cliArgs[3].slice(13, cliArgs[3].length)
+  const a: string[] = ["args", cliArgs[1], cliArgs[2], "build"]
+  for x in cliArgs.slice(4, n) { a.push(x) }
+  return cliArgsServe(argsBegin(a))
+}
+
+// Arms the compile with the parsed flags and reads the entry, which the check's module fetch
+// loop compiles.
+function cliBuildStart() {
+  cliConcise = if argsGet("concise") != "" { 1 } else { 0 }
+  cliColor = if cliArgs[1] == "--color-stderr=always" { 1 } else { 0 }
+  cliCurFile = buildBegin(cliBuildHost, cliColor != 0)
+  const refused = buildArm()
+  if refused != "" {
+    cliOut = ["Error: " + refused]
+    cliExit = EXIT_FAILED
+    return cliBeginPrint()
+  }
+  cliCmd = 4
+  cliDirMode = 0
+  cliCmdPath = cliCurFile
+  cliState = ST_CHECK_READ
+  return CMD_READ_FILE
+}
+
+// The compile returned `cliFixPassRc`: its refusal, printed as `vl check` prints one, or the
+// module handed to `cli_build.vl`.
+function cliBuildCompiled() {
+  if cliFixPassRc != 0 {
+    const notes = buildRefusalNotes()
+    cliOut = if notes == "" { [] } else { cliSplitLines(notes) }
+    diagReportBuild(cliFixPassRc, cliConcise, cliColor)
+    let end = cliReportText.length
+    while end > 0 && (cliReportText[end - 1] == '\n' || cliReportText[end - 1] == ' ') {
+      end = end - 1
+    }
+    cliOut.push(cliReportText.slice(0, end))
+    cliExit = EXIT_FAILED
+    return cliBeginPrint()
+  }
+  return cliBuildServe(buildAfterCompile(cliBytesIn, cliValidateMsg))
+}
+
+// Serves one `cli_build.vl` request as its pump command, or ends with its exit code.
+function cliBuildServe(req: i32) {
+  cliCmdPath = buildPath()
+  cliCmdData = buildData()
+  cliState = ST_BUILD
+  if req == BUILD_DONE {
+    const code = buildExit()
+    cliExit = EXIT_OK
+    if code == EXIT_FAILED { cliExit = EXIT_FAILED }
+    if code == EXIT_USAGE { cliExit = EXIT_USAGE }
+    if code == EXIT_COMPILER_BUG { cliExit = EXIT_COMPILER_BUG }
+    cliState = ST_DONE
+    return CMD_DONE
+  }
+  if req == BUILD_PRINT_OUT { return CMD_PRINT_OUT }
+  if req == BUILD_WRITE_BYTES { return CMD_WRITE_BYTES }
+  if req == BUILD_WRITE_FILE { return CMD_WRITE_FILE }
+  if req == BUILD_SPAWN { return CMD_SPAWN }
+  if req == BUILD_READ_BYTES { return CMD_READ_FILE_BYTES }
+  if req == BUILD_SCRATCH { return CMD_SCRATCH }
+  if req == BUILD_REALPATH { return CMD_REALPATH }
+  if req == BUILD_VALIDATE { return CMD_VALIDATE }
+  if req == BUILD_CACHE_GET { return CMD_CACHE_GET }
+  if req == BUILD_CACHE_PUT { return CMD_CACHE_PUT }
+  return CMD_PRINT_ERR
+}
+
 export function cliNext() {
   // Dispatch on a local copy of the state: `cliState == N` would narrow the global to
   // the literal `N`, and a later `cliState = …` write is then checked against that.
@@ -5765,6 +5883,17 @@ export function cliNext() {
       // that vanished mid-walk → skip it. Under `--batch` neither: the entry gets a
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
+      if cliCmd == 4 {
+        cliOut = [
+          "Error: reading `" + cliCurFile + "`",
+          "",
+          "Caused by:",
+          "    No such file or directory (os error 2)",
+          "",
+        ]
+        cliExit = EXIT_FAILED
+        return cliBeginPrint()
+      }
       if cliDirMode == 0 {
         const verb = if cliCmd == 3 { "type" } else { "check" }
         return cliUsageStop(verb + ": cannot read " + cliCurFile)
@@ -5857,6 +5986,10 @@ export function cliNext() {
     return cliA2lServe(a2lResume(cliFileFound, cliFileSrc, cliBytesIn))
   }
   if st == ST_ARGS { return cliArgsServe(argsResume(cliFileFound, cliBytesIn)) }
+  if st == ST_BUILD_COMPILED { return cliBuildCompiled() }
+  if st == ST_BUILD {
+    return cliBuildServe(buildResume(cliFileFound, cliFileSrc, cliBytesIn, cliValidateMsg))
+  }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }
   if st == ST_TYPE_STORED { return cliTypeServe() }

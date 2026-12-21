@@ -244,18 +244,16 @@ pub fn shared_reads() -> Option<Reads> {
 }
 
 /// Record one reply to a guest's module request: the key it asked for and the SHA-256 of
-/// what it was told, or `None` for absent. A no-op unless this thread, or the process, is
-/// recording.
+/// what it was told, or `None` for absent, in this thread's recording and the process's. A
+/// no-op unless one of them is recording.
 pub fn record_read(key: &str, data: Option<&str>) {
     let row = || (key.to_string(), data.map(|d| sha256(d.as_bytes())));
-    let local = RECORDING.with(|r| match r.borrow_mut().as_mut() {
-        Some(reads) => {
+    RECORDING.with(|r| {
+        if let Some(reads) = r.borrow_mut().as_mut() {
             reads.push(row());
-            true
         }
-        None => false,
     });
-    if !local && SHARED_ON.load(std::sync::atomic::Ordering::Acquire) {
+    if SHARED_ON.load(std::sync::atomic::Ordering::Acquire) {
         if let Some(reads) = SHARED.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             reads.push(row());
         }
