@@ -49,9 +49,10 @@ The LSP, playground, and case suite compile multiple programs on one instance:
 Capability-matrix templates (`scripts/capability-probes/matrix/*.matrix.vl`) grade one capability across all delivery positions:
 
 - **CI**: `scripts/capability-matrix-shard.vl` splits templates into 8 hash shards, and nightly grades all 8.
-- **Holdouts** (`scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`): every non-`RUNS`, non-`OWED` cell must have a holdout file. A shard fails on:
+- **Holdouts**: every non-`RUNS`, non-`OWED` cell (`<template>/<position>.<face>`) is held. A template's `@@REFUSES@@` section holds the cells it refuses at check or emit; `scripts/capability-probes/matrix-holdouts.jsonl` holds the rest, with a `row: D<id>` for a clause-1 cell or a refusal tracked as a defect. A shard fails on:
   - an unheld red cell;
   - a held cell that is no longer red (delete the holdout so the list only shrinks);
+  - a `@@REFUSES@@` cell that grades another verdict, or a cell held in both places;
   - an orphaned holdout whose template or cell is gone;
-  - a clause-1 holdout (`SILENT`, `TRAP`, `WRONG`, `COMPILER FAULT`, `COMPILER TRAP`) missing a `row: D<id>` line.
+  - a clause-1 holdout (`SILENT`, `TRAP`, `WRONG`, `COMPILER FAULT`, `COMPILER TRAP`) missing a `row: D<id>`.
 - Refusals owed by design use `// owed:` in the template rather than a holdout.
