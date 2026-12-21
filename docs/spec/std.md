@@ -578,9 +578,9 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
 an instance with its own state and runs its start function, with its imports bound as the kind
 says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams and `print`: standard
-input is empty, standard output (`print`'s lines included) is kept, and standard error passes
-through to the program's; `"recorder"` binds every import, each an `(i32) -> ()` function, to
-record the value it is called with. An import the kind does not bind answers `link`, naming it,
+input is empty, standard output is kept (each `print` one line in it, as `vl run` prints it),
+and standard error passes through to the program's; `"recorder"` binds every import, each an
+`(i32) -> ()` function, to record the value it is called with. An import the kind does not bind answers `link`, naming it,
 at instantiation. A trap in the start function answers `trap`; no instance is made, and what it
 wrote to standard output is lost. `callWasm(i, name, args)`
 calls an export that takes only `i32`s and answers one `i32`; `callWasmVoid` calls one that
@@ -705,8 +705,7 @@ function answer(i: WasmInstance): i32 {
 
 > Status: until `print` is removed
 > (the `io` design's step 2), a module `vl build` writes still imports
-> `print`'s rows; `"program"` writes each print to the guest's standard output as `vl run`
-> prints it, and a guest's `__trap__` reason reaches the `msg` through them.
+> `print`'s rows, and a guest's `__trap__` reason reaches the `msg` through them.
 > A forged handle is admitted today, as a forged `Stream` is (D19671).
 
 > Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
@@ -720,4 +719,5 @@ function answer(i: WasmInstance): i32 {
 > that reads input, or a caller that drains output as it comes, needs a kind of its own. A trap in a start function
 > loses the instance, as it does under `vl run`, because deferring the start would add a second
 > producer of the loader's start rewrite (if it is ever deferred, the emitter writes the body as
-> an export).
+> an export). A guest's `print` joins its kept standard output, one-way, because `print` and
+> `stdout` are one stream ([STD3.6](#std3-6)); the binding goes when `print` does.
