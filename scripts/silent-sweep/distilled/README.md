@@ -170,7 +170,7 @@ vl run scripts/silent-sweep/distilled/redistil.vl
 ```
 
 Re-distil only with the covering snapshots the classes were formed from; a single new snapshot
-is graded by `regress.vl`, not re-distilled (coordinator ruling, 2026-11-30). More snapshots only
+is graded by `regress.vl`, not re-distilled. More snapshots only
 split classes, so a block's representatives never fall unless fewer were read: `redistil.vl`
 refuses such a block, and `--allow-fewer` is the deliberate override.
 
@@ -190,15 +190,12 @@ a conflict inside the cell it belongs to. `loadCells`/`dumpCells` in `scripts/li
 the only reader and writer; use them rather than a whole-file parse.
 
 The same rule applies to a named set's coordinate JSON under `census/`: one line per cell.
-Those seven files were 9,147 lines for 572 cells and are now 615.
 
 Nothing reads a cell's `coords` from this directory. `redistil.vl` sources coordinates from the
-census block manifests, and `gradecensus.vl` reads only `manifest.json`'s `expect` map — so the
-copies that used to sit in `expected.json` and in both `manifest.json` files were written and
-never read back, three times over. They are gone; the census manifests remain the one source.
+census block manifests, and `gradecensus.vl` reads only `manifest.json`'s `expect` map, so the
+census manifests are the one source of coordinates.
 
-Provenance for a curated set lives once in `named/sources.d/<set>.txt`, keyed by set name, instead of
-being repeated verbatim on all curated cells. A cell is curated exactly when its `block` is
+Provenance for a curated set lives once in `named/sources.d/<set>.txt`, keyed by set name. A cell is curated exactly when its `block` is
 not one of the five census blocks `A`–`E`.
 
 ## `expected.jsonl` carries only what is READ, because a stale field reads as live

@@ -55,7 +55,7 @@ loads. Checking one file with the compile cache on, the validated module is stor
 cache hit. Any flag but `--concise` and `--severity=` (`--compiler` included) stores nothing for
 them.
 
-> Why opt-in (owner ruling, 2026-12-16): every emit refusal is an open row, so what a codegen
+> Why opt-in: every emit refusal is an open row, so what a codegen
 > check catches beyond `vl check` should shrink to compiler bugs, which the corpus and CI test;
 > a default check 1.4 to 3.5 times slower does not pay for that.
 
@@ -100,8 +100,8 @@ with the copies inside it, so the current directory never decides which compiler
 prints one stderr line when `$VL_STD` or `$VL_COMPILER_WASM` overrides that. `vl std` says
 which std this run will use.
 
-Why: a `vl` on `PATH` once paired a master seed with a checkout 37 commits behind (D1573), and
-one binary was two compilers depending on `cd` (D1574).
+Why: a `vl` on `PATH` can pair a master seed with a checkout far behind it (D1573), and a binary
+that resolved its seed by working directory would be two compilers depending on `cd` (D1574).
 
 ### Pinning `vl` in another project
 

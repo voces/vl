@@ -2,9 +2,7 @@
 
 `scripts/goal-scoreboard.vl` measures the standing goal against the distilled corpus. The
 corpus is generated over a fixed set of axes, so **it can only score a gap it has a program
-for**, and `runs` can climb to 100% while a capability refusal stands untouched. Measured
-2026-08-30: **9 of the compiler's 14 capability message literals are reached by no corpus cell
-at all.**
+for**, and `runs` can climb to 100% while a capability refusal stands untouched.
 
 This directory is the answer to that. One `.vl` per gap, each a program the type system accepts
 and codegen refuses. Every probe here **must eventually run**; until it does it is a standing
@@ -13,116 +11,11 @@ clause-2 violation with a name.
     scripts/vl-host/target/release/vl run scripts/capability-probes.vl \
         --compiler build/vl-compiler.wasm --        # the gate rows run this
 
-It replaced `run.py` and prints its report byte for byte; the beside-run is pinned as
-goldens in `tests/vl-scripts/capability_probes_port.test.vl`.
+Its report is pinned as goldens in `tests/vl-scripts/capability_probes_port.test.vl`.
 
 Exit 0 when every probe runs and prints what its header says. Non-zero names the ones that
 still refuse — which today is the point of the directory, so **it is not a merge gate.** It is
 the thing you re-run to find out whether a fix moved anything the corpus was blind to.
-
-## THE 2026-09-02 AUDIT: most of the remaining literals are FLOORS, not gaps
-
-`--sites` reported **22** capability literals, every one reached by no corpus cell, and the
-temptation is to read that as 22 open gaps. It is not: D964's own note says the true site count
-sits in `[23, 405]` and **only a WITNESS settles which are reachable**. So fourteen were
-witnessed, one plainest-program each.
-
-**Thirteen of the fourteen already RUN** — the literal is live in the source and no
-`vl check`-clean program reaches it:
-
-| site | witness | verdict |
-| --- | --- | --- |
-| `typecheck.vl:18061` structural width subtyping | `Wide` into `Narrow` | RUNS |
-| `typecheck.vl:18028` element-converting copy | `i32[]` into `f64[]` | RUNS |
-| `typecheck.vl:25622` inferred union return | an `if`/tail union body | RUNS |
-| `typecheck.vl:27854` `print` of a union value | `print(v)` over `i32 \| string` | RUNS |
-| `typecheck.vl:16151` `==` with no lowering | struct `==` struct | RUNS |
-| `wasmEmit.vl:23671/23753/23896` `??` over `string \| null` | union, call result, field | RUNS |
-| `wasmEmit.vl:5699` `==` over a struct union | `mk() == mk()` | RUNS |
-| `wasmEmit.vl:5959` union `==`, non-binding operand | same | RUNS |
-| `wasmEmit.vl:6111` literal `is`, non-binding operand | `mk() is A` | RUNS |
-| `wasmEmit.vl:22385` struct equality | two-field struct `==` | RUNS |
-| `wasmEmit.vl:23088` `__array_new__` fill | `__array_new__(2, 1.5)` | RUNS |
-
-**One was live**, and it is the one this directory now has a probe for:
-`inferred-union-return-hole-param.vl` — `typecheck.vl:20084`, an inferred union return passed
-to an un-annotated parameter, which refused while the annotated twin ran. Fixed the same day.
-
-**What to take from the shape of that table.** A `--sites` count is a lower bound on SITES and
-says nothing about reachability, so a falling count is not progress and a flat one is not
-stagnation — the number stayed at 22 across the fix, because the literal is still in the source
-and still correct as a floor. Six of the twenty-two live in `typecheck.vl`, the direction
-CLAUDE.md warns hides, and five of those six turned out to be floors: the warning is right
-that a gap can hide there, and wrong as a presumption that one does. **Probe before
-scheduling.**
-
-## The 2026-12-01 audit: the 21 ZERO rows, witnessed
-
-`goal-scoreboard.vl -- --sites` listed 21 literals that no corpus cell reaches. Each got the
-plainest program its sentence forbids, on master `c62b6adbe` (lane COV-START). Witness programs
-are in the PR that added this section; rows and probes are named below.
-
-| site | witness | verdict |
-| --- | --- | --- |
-| `check_relate_core.vl:905` join read before the fill | `if c { {a: 1} } else { p }`, `p` filled wider later | **LIVE**: D18210 (a loop carries the fill back), probe `if-join-with-null-binding-filled-wider.vl`; D18127, the straight-line spelling, closed |
-| `check_leaf_steps.vl:1947` nested view not built | D16950's repro | LIVE, already filed (D16950). Its read face is new: D18125, probe `nested-readonly-converting-view-element-read.vl` |
-| `emit_sections.vl:8342` "cannot yet lower" + reason | the `ir-*` probes | LIVE, already in `live-sites.json` |
-| `wasmEmit.vl:2411` numeric intrinsic as a capture | `sqrt` read, passed and captured in a lambda | RUNS |
-| `check_leaf_steps.vl:2774` `print` of a union | every in-domain scalar union | RUNS. Out-of-domain arms get the design's `print expects one scalar` |
-| `check_fit_rules.vl:8796` width-subtyping drop | `{a, b}` into `{a}`: local, list, param, map, nested field, return | RUNS |
-| `wasmEmit.vl:31757` `__array_new__` fill | struct, string and list fills | RUNS |
-| `check_ty_relate.vl:807` `==` across storages | `L[]`/`string[]`, `i64[]`/`i32[]`, `(i32 \| null)[]`/`i32[]`, records | RUNS |
-| `check_bind_adopt.vl:1051` fresh call record into a list | `[mk()]` at a wider row | RUNS |
-| `check_store_rep.vl:701`, `:591` `??` defaults | D15318's and D15316's repros (closed) | RUNS |
-| `check_fit_rules.vl:2456` converting copy, nested field | D15247's repro (closed) | RUNS |
-| `check_demands.vl:2377` inferred union return, hole parameter | `show(pick(1))` | RUNS |
-| `wasmEmit.vl:2075` function-value signature | union, nullable-record and readonly-list parameters taken as values | RUNS |
-| `ir_build.vl:2841` record field holding a fresh `Map()` of functions | `{ m: Map() }` at a row of function values | RUNS |
-| `check_ty_relate.vl:779` `==` with no lowering | `==` over a record holding a function, a `Set`, a union list | the design's own refusals fire first |
-| `wasmEmit.vl:22061` SIMD operand shape | — | unreachable by construction: `ir_lower.vl` sends LOAD/STORE to `simdMemTail`, and `simdTail` handles every other signature |
-| `wasmEmit.vl:3918` internal null-test arm | — | unreachable by construction: all 12 arms `nulTestArmOf` returns are handled first |
-| `check_fit_rules.vl:5768` a container's built row handed on | two spellings tried, both RUN | not reached; open |
-| `emit_sections.vl:8339` "cannot yet lower this code" | — | not reached: needs a decline with no reason; open |
-
-The same session found the `let x = null` filled-after-read family: **D18126**, clause 1 (an
-alias read before the fill traps), and **D18128**, an emit refusal (`ref if arm recordCopy`).
-D18126's trap is graded by its row's witness, since a probe may refuse but must not break clause 1. Its record face and D18128 have probes, `alias-of-null-binding-filled-later-record.vl` and
-`if-join-with-null-binding-filled-narrower-number.vl`. D18126, D18127 and D18128 are closed; closing them
-filed the loop faces D18210 and D18213, D18211 (a null read at a wider number) and D18212 (a
-nullable record into a narrower nullable record, since closed). As in 2026-09, most ZERO rows are floors:
-a ZERO count says no corpus cell reaches the literal, not that the literal is live.
-
-## The 2026-12-04 audit: the 19 ZERO rows, each with a committed probe
-
-`goal-scoreboard.vl -- --sites` listed 19 ZERO literals on master `2533cc933` (lane ISSUES-8). Each
-got the plainest program its sentence forbids, one row per member of any list the sentence names.
-This time every covered site keeps its witness as a running probe, so the next audit re-grades
-it instead of re-deriving it.
-
-| site | probe | verdict |
-| --- | --- | --- |
-| `check_ty_relate.vl:778` `==` … has no lowering | `eq-list-of-records-non-flat-field.vl` | **LIVE**: D18415, a list of records with a nullable, list-of-lists or no field; the bare record compares |
-| `check_ty_relate.vl:806` `==` across element stores | `eq-nested-nullable-string-lists.vl` | **LIVE**: D18416, `(string \| null)[][]` against `string[][]`; one level down runs |
-| `check_leaf_steps.vl:2722` `print` of a union | `zero-print-boxed-scalar-union.vl` | RUNS |
-| `check_fit_rules.vl:9255` width-subtyping drop | `zero-record-width-subtyping-drop.vl` | RUNS |
-| `check_store_rep.vl:591`, `:701` `??` defaults in a literal | `zero-coalesce-default-in-literal-slot.vl` | RUNS |
-| `check_fit_rules.vl:2469` converting copy, nested field | `zero-converting-copy-nested-width.vl` | RUNS |
-| `check_fit_rules.vl:5804` a container's built row handed on | `zero-container-built-row-handed-on.vl` | RUNS |
-| `check_bind_adopt.vl:1051` fresh call record into a list | `zero-fresh-maker-record-in-list-literal.vl` | RUNS |
-| `check_relate_core.vl:7977` a choice whose results differ | `zero-hole-choice-results-differ.vl` | RUNS |
-| `check_relate_core.vl:1015` join read before the fill | `zero-if-join-filled-after.vl` | RUNS |
-| `wasmEmit.vl:23232` SIMD operand shape | `zero-simd-lane-ops.vl` | RUNS (a drift guard) |
-| `wasmEmit.vl:2456` numeric intrinsic as a capture | `zero-numeric-intrinsic-in-lambda.vl` | RUNS |
-| `wasmEmit.vl:2120` function-value signature | `zero-function-value-signatures.vl` | RUNS |
-| `ir_build.vl:3112` record field holding a fresh `Map()` of functions | `zero-record-field-fresh-map-of-functions.vl` | RUNS |
-| `wasmEmit.vl:33238` `__array_new__` fill | `zero-array-new-fill-kinds.vl` | RUNS |
-| `wasmEmit.vl:3963` internal null-test arm | `zero-null-test-kinds.vl` | RUNS (a drift guard) |
-| `emit_sections.vl:9154` "cannot yet lower" + reason | the `ir-*` probes | LIVE, already in `live-sites.json` |
-| `emit_sections.vl:9151` "cannot yet lower this code" | — | not reached by any plain program found: it needs an IR decline with an empty reason |
-
-Two neighbours refused at sites the audit did not list, both function storage (FNREP): `[inc,
-str]` read and called by index (`convert i32 -> str`), and a choice of a record field and a
-function (`no one signature`).
 
 ## The position matrix — `capability-matrix.vl`, one template, every position, both faces
 
@@ -228,12 +121,10 @@ named file cannot.
 
 ## `live-sites.json` — the witness-backed count, beside the wording one
 
-`goal-scoreboard.vl` has always counted the refusal literals whose SENTENCE concedes the
-refused program was legal. **A refusal is not obliged to concede.** `emitProgram:
-fromCodePoints argument must be a named i32[] binding` fired on a `vl check`-clean program
-the whole time and matched no phrase, and #2665 closed it without the count moving by one in
-either direction. Re-derived 2026-09-05: **517 of the compiler's 533 emit-side refusal sites
-(97%) say nothing about legality**, so the wording count is a floor and nothing more.
+`goal-scoreboard.vl` counts the refusal literals whose SENTENCE concedes the refused program
+was legal. **A refusal is not obliged to concede**: most emit-side refusal sites say nothing
+about legality, so a refusal can fire on a `vl check`-clean program and match no phrase. The
+wording count is a floor and nothing more.
 
 `live-sites.json` is the other count: refusal literals a WITNESS reaches. One row per
 literal, each naming a probe in this directory that reaches it, and the scoreboard prints
@@ -257,4 +148,4 @@ returns.
 
 `vl run scripts/emit-refusal-sites.vl` re-derives the population the list is a subset of:
 sites, templates, and which ones the wording predicate misses, grouped by the verb they reach
-for. `docs/internals/emit-refusal-wording-2026-09.md` is the measurement that built the list.
+for.

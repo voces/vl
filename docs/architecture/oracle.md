@@ -94,10 +94,3 @@ Built: the generators, the reference and the baseline gates run on every PR.
 - A program outside the interpreter's subset is skipped, not graded.
 - The comparison of the corpus's pinned output with the oracle is a command, not a gate row, so
   a fixture that ratifies a wrong value is caught only when someone runs it.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- oracle design: from `docs/internals/refactor-notes/2026-11-14-oracle-design.md`
-- corpus pins against the oracle: from `docs/internals/oracle-audit-2026-11-30.md`
-- the gate that replaces rows: from `docs/internals/soundness-architecture-review-2026-11-30.md` §4.5

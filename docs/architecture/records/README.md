@@ -175,9 +175,3 @@ invariant.
   type, so some readers see the checked row ([rep](../rep/README.md)); removed by B1b.
 - The admission judgement of step 6 (`recRunPending`) is a decider of its own; the planned
   `assign` relation takes it over, and this page keeps the layout.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- layout: from `docs/internals/inline-records-design.md` and `docs/internals/flat-records-design.md`
-- width-and-aliasing: from `docs/internals/record-spread-design.md` and `docs/internals/property-access-design.md`

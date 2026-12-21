@@ -195,9 +195,3 @@ and `vl:intrinsics` gaps below keep it partial.
 - The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
   the two agree only while the spelling's grammar mirrors assignability (exact list elements and
   map keys and values, as both are invariant).
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- module resolution: from `docs/internals/modules-design.md`
-- std as API surface: from `docs/internals/std-design.md` and `docs/internals/std-api-review.md`

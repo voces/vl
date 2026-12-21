@@ -101,7 +101,7 @@ narrows a destructured discriminant's siblings; VL does not.
 Parser and the driver's pre-parse export scan only. One-way once built (removing it refuses
 `const { dx } = DIRS[0]`); list patterns, nesting and parameter patterns stay openable.
 
-Tuples: backlogged (owner, 2026-12-15); record patterns cover the reported use.
+Tuples: backlogged; record patterns cover the reported use.
 
 ## Open questions
 
