@@ -4,7 +4,7 @@
 // claimed by one. The checker resets the memo tables and asks the questions, and keeps the
 // halves that read the type arena; nothing here reads a type or the scope chain.
 // This module imports `./ast`, `./symbols`, `./listutil` and `./check_suggest`.
-import { methodReturnsCell, methodWrites } from "./write_sites"
+import { methodWrites } from "./write_sites"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -1091,8 +1091,8 @@ let cwKids: i32[] = []
 
 // Size both frame columns, collect the roots, then walk them — several `Program` nodes stand
 // in one arena after a module merge (D661).
-// Memoised on `cwFramesBuilt`, which `covarValueWriteState` drops with the rest of the memo
-// when the monomorphizer has grown the arena under it.
+// Memoised on `cwFramesBuilt`, which `cwArenaSync` drops when the monomorphizer has grown the
+// arena under it.
 export function cwBuildFrames() {
   if cwFramesBuilt { return 0 }
   cwFrameReset()
@@ -1185,32 +1185,16 @@ function cwFrameOfOpen(ix: i32) {
 
 // The emitter rewrites and the monomorphizer add nodes to the arena after `check`, so an
 // answer computed over the smaller arena describes a program that has since changed: drop the
-// alias-closure memo and the frames, which read every `Ident` in the arena.
+// frames, which read every `Ident` in the arena.
 export function cwArenaSync() {
   if P.nodes.length != cwArenaLen {
-    cwRootKeys = []
-    cwAnswers = []
-    cwSplits = []
-    cwWriteAts = []
     cwFrameReset()
     cwArenaLen = P.nodes.length
   }
   return 0
 }
 
-// The alias-closure memo, keyed by the binding key (`cwKeyOfDecl`) of the root that seeded
-// the analysis, so two functions' same-named handles get two rows (D1610/D1611). The arena
-// does not change between `check` and `emit`; `cwArenaLen` drops the memo once it does.
-export let cwRootKeys: i32[] = []
-export let cwAnswers: i32[] = []
-// Parallel to `cwAnswers`: 1 where the alias set demands two element storages
-// (`cwSplitStorage`), 0 otherwise. Meaningful only where the closure actually ran.
-export let cwSplits: i32[] = []
-// Parallel to `cwAnswers`: the node of the write that decided a `1`, else -1, so a refusal
-// can name the line that forced it.
-export let cwWriteAts: i32[] = []
-// The write node the last `cwWrites` pass decided on, or -1.
-export let cwLastWriteAt = -1
+// The arena length the frames describe (`cwArenaSync`).
 export let cwArenaLen = -1
 
 // `cwPeel`, and through an assignment used as a value to its right side, the value it yields
@@ -4090,8 +4074,6 @@ export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
     }
     j = j + 1
   }
-  cwLastWriteAt = -1
-  if ans == 1 { cwLastWriteAt = at }
   return ans
 }
 
@@ -4104,53 +4086,6 @@ function cwWriteNodeOf(u: i32): i32 {
   if k == CW_UP_OBJ && w >= 0 && cwIxCovers(w) { w = cwIxUp[w] }
   else if k != CW_UP_ARG { return -1 }
   return if cwWriteSiteList(w) == u { w } else { -1 }
-}
-
-// Whether any of the carriers `uses` (`cwCarriers`) reads an element: iterated, indexed other
-// than as a write destination, or popped. Reading only `a.length` reads none, and refusing
-// that would be a clause-2 false reject (D381).
-export function cwElemRead(uses: i32[]): boolean {
-  let i = 0
-  while i < uses.length {
-    const u = uses[i]
-    if cwIxUpKind[u] == CW_UP_ITER { return true }
-    if cwIxUpKind[u] == CW_UP_OBJ {
-      const p = cwIxUp[u]
-      const pn = nodeAt(p)
-      match pn {
-        Index => {
-          // The destination of `xs[i] = v` is not a read; every other index is.
-          if cwIxUpKind[p] != CW_UP_ASG_LHS { return true }
-        }
-        Member => {
-          if methodReturnsCell(pn.memProp) {
-            if cwIxUpKind[p] == CW_UP_CALLEE { return true }
-          }
-        }
-        // no other parent reads an element
-        NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-      }
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// The type annotation a binding node carries, or -1 — the declared handle the two rules
-// above read the element storage off.
-export function cwBindAnnOf(ix: i32): i32 {
-  const n = nodeAt(ix)
-  match n {
-    LetDecl => {
-      return n.letType
-    }
-    Param => {
-      return n.parType
-    }
-    // no other node carries a binding annotation
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return -1
 }
 
 // The value statement a block ends with, or -1 when it ends in none (an empty block).
@@ -4550,4 +4485,29 @@ function bindingCallsInto(d: i32, out: i32[], seen: i32[]) {
 function cwAliasLet(b: i32): boolean {
   const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
   return bn is LetDecl && bn.letType < 0 && cwLetUnwritten(b)
+}
+
+// The `let` or `const` that alone binds the name the list `ix` delivers roots at, else -1.
+function cwRootLet(ix: i32): i32 {
+  const key = cwKeyOfRoot(ix)
+  if key == -1 { return -1 }
+  cwArenaSync()
+  const binds: i32[] = []
+  cwSetOccs([key], CW_OCC_BIND, binds)
+  if binds.length != 1 || !(nodeAt(binds[0]) is LetDecl) { return -1 }
+  return binds[0]
+}
+
+// Whether the list `ix` delivers is a `const` bound once to a list literal: a value no other
+// provenance can reach, so a copy of it taken where it is read once never goes stale.
+export function cwRootFreshLocal(ix: i32): boolean {
+  const d = cwRootLet(ix)
+  if d < 0 { return false }
+  const b = nodeAt(d)
+  if b is LetDecl {
+    if b.letKw == "const" && b.letInit >= 0 {
+      return nodeAt(cwPeel(b.letInit)) is ArrayLit
+    }
+  }
+  return false
 }

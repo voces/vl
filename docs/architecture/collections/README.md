@@ -6,8 +6,9 @@
 
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
-compare reads through to that list; a map or set is one struct per key code, with one value row
-per value storage, insertion-ordered; a map or set's shape (its struct and value row) is a
+compare reads through to that list, or is refused where no view serves it (the gaps list the
+deliveries not yet judged); a map or set is one struct per key code, with one value row per value
+storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
 
@@ -157,11 +158,13 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
-- `compiler/check_fit_rules.vl:deliveryFresh` and `compiler/check_fit_rules.vl:sourceSettled`
-  produce the copy decision (`copySafeAt`: 1 copies, 2 views a settled source, 0 views), which
-  `compiler/wasmEmit.vl:emitScalarListConvert` reads to pick the maker and
-  `compiler/check_fit_rules.vl:scalarViewPairsSettled` to note a pair live, and `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads
-  through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
+- `compiler/check_fit_rules.vl:listMemberViewArm` (through `listArmAt`) produces the `readonly`
+  list arm a list lands in and whether a view serves it; `unionListMemberViews`,
+  `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
+  refusal of a named list's delivery that would need a converting copy.
+- `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
+  0 views), which `compiler/wasmEmit.vl:emitRefListCopy` reads, and
+  `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
@@ -174,26 +177,20 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
 
-**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, or
-a record list as a list of a union holding it) is a view `{back, len, cap, src}`, a final subtype
+**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, a
+list into a `readonly` list arm of a union element, or a record list as a list of a union holding
+it) is a view `{back, len, cap, src}`, a final subtype
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
 any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
 the view only where no other handle holds the source and the delivery runs at most once per
 binding of it (`deliveryFresh`). Running once is decided syntactically: no loop and no function
 lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so a function called
 once or a labelled block still views, and adoption (`heldListElemAdopt`) shares the same gate to
-keep one producer. The scalar and record settle steps and the nested check each evaluate that
-predicate, and the root's write state, again
+keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
-length reads read `src`. `__sv_sync_d__` refills it before each whole read, except for a view of
-a source nothing changes (`sourceSettled`, recorded in `copySafeAt` as 2): its snapshot is taken
-once and marked `VIEW_SETTLED_CAP`, which `sync` skips; with no live pair of that destination
-(`scalarViewLive`) `sync` is the identity. The settled maker fills that snapshot itself, so such a
-view allocates one sized array and its wrapper, as the converting copy it replaces does. A write through any alias of the root (a view of a view,
-a parameter, a capture) sets its `covarValueWriteState`, so a snapshot is kept only where no handle
-can write its source.
+length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 
 ## Entry points
 
@@ -204,8 +201,8 @@ can write its source.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
+- `compiler/check_fit_rules.vl:listCopyRefused`: whether a named list's delivery would need a copy, and is refused.
 - `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
-- `compiler/check_fit_rules.vl:sourceSettled`: whether a view's snapshot can be taken once.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
@@ -250,11 +247,18 @@ and legacy writers still emit part of the map walk.
 
 - The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined, and `emitMapGetTail` and `mapGetOrI32Tail` still read a found entry's value beside `RMapEntryRead`; removed when they read the IR find node and the entry read takes every map read. `RMapEntryRead` covers a value held as an `i32` with a constant miss; a value-key map, an mv slot and a computed default keep the inline read. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
-- The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
-  `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
-  view tests), which agree only because a refused widening implies a written root; where they
-  disagree, a view the settle step did not note live reads a `sync` that is the identity and goes
-  stale; removed when one decision per node is recorded in `copySafeAt` and every reader takes it.
+- `listCopyRefused` judges a named list at a top-level delivery whose element is a record or a
+  list of `i32`, `f64`, `string`, `i64` or `f32`. A list with no name (a call result, a field
+  read, a branch), one inside a literal (`{ xs: a }`, `[a]`), and other element kinds pass check:
+  the emitter copies them where `rlWidenAllowed` (`rlSlotEverWritten`, by storage slot) finds
+  neither slot written, and refuses them otherwise (`emitRefListWidenDeclined`, or "convert list
+  -> list"). Scalar elements put into a union box are refused by a second producer,
+  `objShapeElemPairErr`, with its own message. Removed when the converting-copy decision is one
+  check-time producer over every delivery position and element kind.
+
+- A list delivered into a `readonly` list arm of its own element type is refused: `nestUnionArm`
+  requires the arm's element to differ, so no view serves it; removed when the union box carries
+  a same-element view.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks

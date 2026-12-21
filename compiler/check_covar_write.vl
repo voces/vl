@@ -1,10 +1,8 @@
-// The type half of the covariant write scan (D821, D793): the per-value `Writable` predicate
-// `covarValueWriteState` (0 = nothing writes this value, 1 = something does, 2 = unknown), the
-// alias closure it grows over bindings, assignments, arguments, receivers and container escapes,
-// the two-storage and two-union rules, and `covarWriteThrough`, which grades a covariant list
-// delivery by them. `check_write_scan.vl` holds the syntax half and the memo rows read here;
-// the checker resets them (`covarWriteReset`) and reports through `tErr`.
-// This module imports `./ast`, `./check_node_tys`, `./check_ty_relate`, `./check_types` and
+// The write predicate open list join rows settle by (D16047, D2209): `covarRowWriteState`, whether
+// a write reaches the value nodes of a row yield (0 none, 1 one does, 2 unknown), and the alias
+// closure it grows over bindings, assignments, arguments, receivers and container escapes.
+// `check_write_scan.vl` holds the syntax half.
+// This module imports `./ast`, `./check_node_tys`, `./check_types` and
 // `./check_write_scan`.
 import { sparseGet } from "./sparse_table"
 import { methodStores } from "./write_sites"
@@ -15,7 +13,6 @@ import {
   cwIxReadCovered,
 } from "./check_write_scan"
 import {
-  ArrayLit,
   BinExpr,
   Call,
   Index,
@@ -27,7 +24,6 @@ import {
   nodeAt,
 } from "./ast"
 import { nodeTyIxOf } from "./check_node_tys"
-import { covarNonNullArms } from "./check_ty_relate"
 import {
   T,
   TyArray,
@@ -44,13 +40,11 @@ import {
   objFieldType,
   tyAt,
   tyElemOf,
-  tyElemOpen,
   tySame,
   tyValOf,
 } from "./check_types"
 import {
   CW_ELEM_FLD,
-  CW_OCC_BIND,
   CW_OCC_USE,
   CW_UP_ARG,
   CW_UP_ASG_LHS,
@@ -68,18 +62,14 @@ import {
   CW_UP_TAIL,
   covarRootName,
   cwAdd,
-  cwAnswers,
-  cwArenaSync,
   cwArgParamKey,
   cwAsgRight,
-  cwBindAnnOf,
   cwCallResultNodes,
   cwCalleeArgOff,
   cwCalleeDeclOf,
   cwCarrierClimb,
   cwCarriers,
   cwClaimed,
-  cwElemRead,
   cwEscapeByLit,
   cwEscapeByStore,
   cwEscapeKey,
@@ -95,7 +85,6 @@ import {
   cwIxUpKind,
   cwKeyOfDecl,
   cwKeyOfRoot,
-  cwLastWriteAt,
   cwOccNext,
   cwOccWalk,
   cwParamAnnOfDecl,
@@ -105,13 +94,8 @@ import {
   cwRecvDeclOf,
   cwRecvUse,
   cwRetFrames,
-  cwRootKeys,
-  cwSetOccs,
-  cwSplits,
-  cwWriteAts,
   cwWrites,
 } from "./check_write_scan"
-import { primNameOf } from "./tyquery"
 
 // Does the callee EXPRESSION `callFnIx` declare position `argIx` as a read-only view?
 function cwParamIsView(callFnIx: i32, argIx: i32): boolean {
@@ -362,152 +346,9 @@ function cwGrowCall(ix: i32, set: i32[], fowners: i32[], flds: string[]): i32 {
   return 0
 }
 
-// The list an annotation type declares: the type itself, or a nullable's inner list.
-function cwListOfAnnTy(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return ty }
-  const t = tyAt(ty)
-  if t is TyNullable { return t.nInner }
-  return ty
-}
-
-// The element storage a declared list annotation fixes: 1 = a value union's `{tag,
-// payload}` box, 2 = a plain struct row, 0 = neither, or an annotation whose type the
-// checker has not recorded yet. A nullable list (`Circle[] | null`) fixes its list's storage.
-function cwElemKindOfAnn(annIx: i32): i32 {
-  if annIx < 0 { return 0 }
-  const ty = cwListOfAnnTy(cwNodeTy(annIx))
-  if ty < 0 || ty >= T.tys.length { return 0 }
-  const t = tyAt(ty)
-  if t is TyArray {
-    const e = tyElemOf(t)
-    if e < 0 || e >= T.tys.length { return 0 }
-    const et = tyAt(e)
-    match et {
-      TyUnion => {
-        if covarNonNullArms(et.uMembers) >= 2 { return 1 }
-        return 0
-      }
-      TyObj => {
-        return 2
-      }
-      // A scalar list is a row too: a union box holds it as a member (`rlWidenTagOf`).
-      TyArray => {
-        if covarScalarListElem(e) { return 2 }
-      }
-      // any other element is neither a value union nor a record
-      TyPrim | TyErr | TyFunc | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
-    }
-  }
-  return 0
-}
-
-// The element type index a declared list annotation fixes when that element is a value
-// union the emitter boxes, else -1 — the identity half of `cwElemKindOfAnn`.
-function cwUnionElemTyOfAnn(annIx: i32): i32 {
-  if annIx < 0 { return -1 }
-  const ty = cwListOfAnnTy(cwNodeTy(annIx))
-  if ty < 0 || ty >= T.tys.length { return -1 }
-  const t = tyAt(ty)
-  if t is TyArray {
-    const e = tyElemOf(t)
-    if e < 0 || e >= T.tys.length { return -1 }
-    const et = tyAt(e)
-    if et is TyUnion {
-      if covarNonNullArms(et.uMembers) >= 2 { return e }
-    }
-  }
-  return -1
-}
-
-// —— the two-different-unions rule (D853) ——
-// Do the declared handles on this value demand two different value unions, and is an
-// element read? Both want the program's one box, but a store through one puts an arm the
-// other's type does not name. Compared with `tySame`, so two aliases of one member set count as one union.
-function cwTwoUnions(set: i32[]): boolean {
-  const seen: i32[] = []
-  const binds: i32[] = []
-  cwSetOccs(set, CW_OCC_BIND, binds)
-  let i = 0
-  while i < binds.length {
-    const ue = cwUnionElemTyOfAnn(cwBindAnnOf(binds[i]))
-    if ue >= 0 {
-      let found = false
-      let k = 0
-      while k < seen.length {
-        if tySame(seen[k], ue) { found = true }
-        k = k + 1
-      }
-      if !found { seen.push(ue) }
-    }
-    i = i + 1
-  }
-  if seen.length < 2 { return false }
-  const carriers: i32[] = []
-  cwSetCarriers(set, carriers)
-  return cwElemRead(carriers)
-}
-
-function cwSplitStorage(set: i32[]): boolean {
-  let sawBox = false
-  let sawRow = false
-  const binds: i32[] = []
-  cwSetOccs(set, CW_OCC_BIND, binds)
-  let i = 0
-  while i < binds.length {
-    const k = cwElemKindOfAnn(cwBindAnnOf(binds[i]))
-    if k == 1 { sawBox = true }
-    if k == 2 { sawRow = true }
-    i = i + 1
-  }
-  if sawBox { return sawRow }
-  return false
-}
-
-// Does the alias set of `root` demand two element storages, or two different value unions
-// (and read an element)? Only meaningful once `covarValueWriteState` has run the closure.
-// Recomputed rather than memoised beside `cwSplits`: this runs mid-check, so the answer at
-// the first assignment cannot see a later handle's annotation — a memo would decide by check order.
-function covarValueTwoUnions(key: i32): boolean {
-  if key == -1 { return false }
-  const set: i32[] = [key]
-  cwGrow(set)
-  return cwTwoUnions(set)
-}
-
-function covarValueSplitStorage(key: i32): boolean {
-  let m = 0
-  while m < cwRootKeys.length {
-    if cwRootKeys[m] == key { return cwSplits[m] == 1 }
-    m = m + 1
-  }
-  return false
-}
-
-// The predicate. 0 = nothing writes this value, 1 = something does, 2 = unknown. `key` is the
-// binding the value roots at (`cwKeyOfRoot` for a use, -1 for none).
-export function covarValueWriteState(key: i32): i32 {
-  if key == -1 { return 2 }
-  cwArenaSync()
-  let m = 0
-  while m < cwRootKeys.length {
-    if cwRootKeys[m] == key { return cwAnswers[m] }
-    m = m + 1
-  }
-  const set: i32[] = [key]
-  const wAt: i32[] = [-1]
-  const ans = covarSetWriteState(set, wAt)
-  let split = 0
-  if ans != 2 && cwProgramHasWrite() && cwSplitStorage(set) { split = 1 }
-  cwRootKeys.push(key)
-  cwAnswers.push(ans)
-  cwSplits.push(split)
-  cwWriteAts.push(wAt[0])
-  return ans
-}
-
-// The predicate over alias set `set`, grown in place, unmemoised and on the index as built; the
-// write that decided a 1 goes in `wAt[0]`.
-function covarSetWriteState(set: i32[], wAt: i32[]): i32 {
+// Whether a write reaches the value alias set `set` holds, grown in place on the index as built:
+// 0 none, 1 one does, 2 unknown.
+function covarSetWriteState(set: i32[]): i32 {
   if !cwProgramHasWrite() { return 0 }
   let ans = cwGrow(set)
   // The write pass runs before the claim pass (D852): a write to a member of the closed set is a
@@ -516,26 +357,11 @@ function covarSetWriteState(set: i32[], wAt: i32[]): i32 {
   const wowners: i32[] = []
   const wflds: string[] = []
   cwEscapedFields(set, wowners, wflds)
-  if ans == 0 {
-    ans = cwWrites(set, wowners, wflds)
-    wAt[0] = cwLastWriteAt
-  }
+  if ans == 0 { ans = cwWrites(set, wowners, wflds) }
   if ans == 0 {
     if !cwClaimed(set, wowners, wflds) { ans = 2 }
   }
   return ans
-}
-
-// The node of the write that made `covarValueWriteState` answer 1 for this value, or -1
-// when it answered anything else. Asks the predicate first, so the memo row exists.
-export function covarValueWriteAt(key: i32): i32 {
-  if covarValueWriteState(key) != 1 { return -1 }
-  let m = 0
-  while m < cwRootKeys.length {
-    if cwRootKeys[m] == key { return cwWriteAts[m] }
-    m = m + 1
-  }
-  return -1
 }
 
 // Whether a write reaches the value the nodes `xs` of type `row` yield: 0 none, 1 one does, 2
@@ -683,12 +509,11 @@ function covarPlaceHolds(l: i32, row: i32): boolean {
   return false
 }
 
-// `covarValueWriteState` for a check-time reader: the index as the checker built it, no memo.
+// The write state of the value binding `key` holds, on the index as the checker built it.
 function covarKeyWriteState(key: i32, row: i32): i32 {
   if key == -1 { return 2 }
   const set: i32[] = [key]
-  const wAt: i32[] = [-1]
-  const st = covarSetWriteState(set, wAt)
+  const st = covarSetWriteState(set)
   // A value stored into a container that does not keep it at `row` takes that container's
   // element there, which no write shows.
   if st == 0 && cwSetStored(set, row) { return 2 }
@@ -738,74 +563,4 @@ function cwSetStored(set: i32[], row: i32): boolean {
     }
   }
   return false
-}
-
-// Whether the list `ix` delivers is a `const` bound once to a list literal, the one provenance
-// `covarValueWriteState` follows every alias of. Its 0 for any other root (a parameter, or a
-// binding of a call result) says nothing of the caller's handles, so a snapshot there is unsound.
-export function covarRootFreshLocal(ix: i32): boolean {
-  const key = cwKeyOfRoot(ix)
-  if key == -1 { return false }
-  cwArenaSync()
-  const set: i32[] = [key]
-  const binds: i32[] = []
-  cwSetOccs(set, CW_OCC_BIND, binds)
-  if binds.length != 1 { return false }
-  const b = nodeAt(binds[0])
-  if b is LetDecl {
-    if b.letKw == "const" && b.letInit >= 0 {
-      return nodeAt(cwPeel(b.letInit)) is ArrayLit
-    }
-  }
-  return false
-}
-
-// Whether `t` is a list of one scalar the box tags as a list: `i32`, `f64`, `string`, `i64`, `f32`.
-function covarScalarListElem(t: i32): boolean {
-  const a = tyAt(t)
-  if !(a is TyArray) || tyElemOpen(a) || tyElemOf(a) >= T.tys.length {
-    return false
-  }
-  const p = primNameOf(tyElemOf(a))
-  return p == "i32" || p == "f64" || p == "string" || p == "i64" || p == "f32"
-}
-
-// —— the checker's `Writable` rule (spec T6.2, D793) ——
-// A covariant list assignment is legal exactly where it is read-only: where the value is
-// written through, the two element storages cannot both be honoured, so the assignment
-// itself is illegal. A niche destination is out (D792); the source must be a named handle, since a fresh literal creates no alias.
-export function covarWriteThrough(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
-  if srcExpr < 0 { return 0 }
-  if srcTy < 0 || dstTy < 0 { return 0 }
-  if srcTy >= T.tys.length || dstTy >= T.tys.length { return 0 }
-  const s = tyAt(srcTy)
-  if s is TyArray {
-    const d = tyAt(dstTy)
-    if d is TyArray {
-      const se = tyElemOf(s)
-      const de = tyElemOf(d)
-      if se < 0 || de < 0 { return 0 }
-      if se >= T.tys.length || de >= T.tys.length { return 0 }
-      const st = tyAt(se)
-      // A readonly list of records is the view that reads through the source (D3041).
-      if d.aRead == 1 && st is TyObj { return 0 }
-      // A record row, or a scalar list the union holds as a member: the element kinds the
-      // widening copies from (`rlWidenTagOf`).
-      if st is TyObj || covarScalarListElem(se) {
-        const dt = tyAt(de)
-        if dt is TyUnion {
-          // A union the emitter boxes, not a nullable niche: one non-null member beside
-          // `null` reps as its base with a null slot (D771), not a `{tag, payload}`
-          // destination, so the widening declines it write or no write (D792).
-          if covarNonNullArms(dt.uMembers) < 2 { return 0 }
-          const key = cwKeyOfRoot(srcExpr)
-          if key == -1 { return 0 }
-          if covarValueWriteState(key) != 1 { return 0 }
-          if covarValueSplitStorage(key) { return 1 }
-          if covarValueTwoUnions(key) { return 2 }
-        }
-      }
-    }
-  }
-  return 0
 }

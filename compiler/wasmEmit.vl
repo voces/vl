@@ -566,7 +566,6 @@ import {
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvMk,
-  gHelpSvMkFrozen,
   gHelpSvSync,
   gHelpViewRoot,
   gImports,
@@ -767,7 +766,6 @@ import {
   nodeUnwidenedTyOf,
   nodeWideStrLitText,
 } from "./check_wide_lits"
-import { covarValueWriteState } from "./check_covar_write"
 import { REC_STORE_DEPTH } from "./check_ty_relate"
 import {
   T,
@@ -1436,7 +1434,7 @@ import { declSlotPinned, rvPairOf, spreadGroupSlotIdOf } from "./emit_collect"
 import { mkNullTestNe, voidTwinForNode, voidTwinTargetOf } from "./emit_rewrite"
 import { nameIsQuotedLeaf } from "./tyname"
 import { srcmapFileOfTok } from "./srcmap"
-import { covarRootName, cwKeyFrame, cwKeyOfRoot } from "./check_write_scan"
+import { cwKeyFrame, cwKeyOfRoot } from "./check_write_scan"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -16761,20 +16759,10 @@ function emitRefListWidenDeclined(
       + "[] cannot be delivered into a "
       + dn
       + "[] here. The two element storages differ, so the destination would have to hold an "
-      + "element-converting COPY, and that copy is a snapshot — legal only where nothing "
-      + "writes either list. This program writes through one of them, and the covariant-write "
-      + "analysis cannot reach every handle on this value: a container whose call result is "
-      + "delivered under no name, an intermediate container given a name of its own, and a "
-      + "callee whose parameter list this program does not spell (a function-typed parameter, "
-      + "a re-pointed function binding, a lambda held in a field) each end its walk, so it "
-      + "cannot tell whether that write reaches this list. Declare the receiving parameter "
-      + "`readonly "
+      + "element-converting copy, which a write through either list would not reach. Build the "
+      + "source as "
       + dn
-      + "[]` — a read-only view needs no such proof, since nothing may write through it — or "
-      + "give every container the value passes through a name, call only functions and "
-      + "lambdas bound once by name, or declare the source as "
-      + dn
-      + "[]",
+      + "[], or copy it with `.map`",
     srcIx,
   )
   return false
@@ -17179,15 +17167,14 @@ function listOfListsPair(st: i32, dt: i32): boolean {
 }
 
 // A list just emitted at ref-list slot `srcSlot`, delivered into a `dstSlot` destination: widened
-// when the pair is widenable and the whole-program write scan licenses it; a widenable pair the
-// scan declines is a loud refusal, since no other lowering exists. True when it converted.
+// when the pair is widenable and nothing writes either slot; a widenable pair otherwise declined
+// is a loud refusal, since no other lowering exists. True when it converted.
 function emitRefListCopy(srcIx: i32, srcSlot: i32, dstSlot: i32): boolean {
   const rtFrom: i32[] = []
   const rtTo: i32[] = []
   listWidenRetagRowsOf(srcIx, rtFrom, rtTo)
-  if rtFrom.length > 0 {
-    return emitRefListRetagSite(srcIx, srcSlot, dstSlot, rtFrom, rtTo)
-  }
+  // A box rebuilt under a widened member is a copy another handle's write would not reach (D3026).
+  if rtFrom.length > 0 { return false }
   // A list two unions alias is built at union boxes (D853), which no record list can hold.
   if rlBoxIntoRowList(srcSlot, dstSlot) && identBuiltAtUnionList(srcIx) {
     emitFailAt(
@@ -17202,7 +17189,7 @@ function emitRefListCopy(srcIx: i32, srcSlot: i32, dstSlot: i32): boolean {
   // Not a widenable pair: the same slot, or two element reps with no conversion between
   // them. The common case at every delivery, and nothing is owed.
   if rlWidenTagOf(srcSlot, dstSlot) < 0 { return false }
-  if (!rlWidenAllowed(cwKeyOfRoot(srcIx), srcSlot, dstSlot)) {
+  if !rlWidenAllowed(srcSlot, dstSlot) {
     // A `readonly` destination needs no write proof: a view reads the source as it is (D3041).
     if refViewReadonlyAt(srcIx) && rvMayView(dstSlot) {
       if rvEmitView(srcSlot) { return true }
@@ -17237,65 +17224,6 @@ function copyDecisionRead(ix: i32): i32 {
   // A node an emit rewrite minted answers with the checked node it stands for.
   const r = copySafeOf(u)
   return if r >= 0 { r } else { copySafeOf(nodeSrcOf(u)) }
-}
-
-// A list of union boxes delivered as a `readonly` list whose element holds member `from[k]` only
-// as `to[k]` (D2999): copied, each box rebuilt under the widened member, where nothing writes the
-// source and every handle on it is known. Otherwise it stays shared, which only a read of such a
-// member misreads (D3026): a trap, where a stale snapshot would print a wrong value.
-function emitRefListRetagSite(
-  srcIx: i32,
-  srcSlot: i32,
-  dstSlot: i32,
-  from: i32[],
-  to: i32[],
-): boolean {
-  if covarValueWriteState(cwKeyOfRoot(srcIx)) != 0 { return false }
-  if !copySafeRead(srcIx) { return false }
-  if (
-    srcSlot < 0
-    || dstSlot < 0
-    || srcSlot >= rlWrapIdx.length
-    || dstSlot >= rlWrapIdx.length
-    || srcSlot >= rlBackIdx.length
-    || dstSlot >= rlBackIdx.length
-  ) {
-    emitFailAt(
-      "emitProgram: a union list delivered widened has no interned list type",
-      srcIx,
-    )
-    return false
-  }
-  const srcWrap = rlWrapIdx[srcSlot]
-  const srcBack = rlBackIdx[srcSlot]
-  const dstWrap = rlWrapIdx[dstSlot]
-  const dstBack = rlBackIdx[dstSlot]
-  const sL = widenSrcWrapSlot(srcSlot)
-  const dL = widenDstBackSlot(dstSlot)
-  const iL = widenTmpSlot(0)
-  const nL = widenTmpSlot(1)
-  emitCopyLoopOpen(sL, srcWrap, nL, dstBack, dL, iL)
-  // block { loop { if i >= n br 1; back[i] = retag(src.back[i]); i++; br 0 } }
-  fbLocalGet(dL)
-  fbLocalGet(iL)
-  fbLocalGet(sL)
-  fbStructGet(srcWrap, 0)
-  fbLocalGet(iL)
-  fbArrayGet(srcBack)
-  // Below `len` every element is a box: a `null` member is boxed under its own tag.
-  fbRefAsNonNull()
-  const ft: i32[] = []
-  const tt: i32[] = []
-  let w = 0
-  while w < from.length && w < to.length {
-    ft.push(scalarTagOfKind(boxTagOfTy(from[w])))
-    tt.push(scalarTagOfKind(boxTagOfTy(to[w])))
-    w = w + 1
-  }
-  if boxRetagPairs(ft, tt) < 0 { return false }
-  fbArraySet(dstBack)
-  emitCopyLoopClose(iL, dL, nL, dstWrap)
-  return true
 }
 
 // A scalar list just emitted, delivered at element kind `de`: copied through the convert its pair
@@ -17356,32 +17284,18 @@ function emitScalarListConvert(
   if callIsMapFilter(fresh, fnIx) || callIsArrSlice(fresh, fnIx) {
     return emitScalarListWidenTop(sk, de) >= 0
   }
-  // A source other handles may write is delivered as a view that reads through it (D3028), as
-  // is one with no named root, a call's result or a branch (D18190). A literal is built at the
-  // destination's element already.
-  const wroot = covarRootName(srcIx)
-  const wst = covarValueWriteState(cwKeyOfRoot(srcIx))
-  if wroot == "" || wst != 0 || !copySafeRead(srcIx) {
-    const p = svPairOfKinds(sk, de)
-    if p >= 0 {
-      // A source nothing changes (`sourceSettled`) keeps the snapshot its view takes here.
-      if copyDecisionRead(srcIx) == 2 {
-        fbCall(gHelpSvMkFrozen[p])
-      } else {
-        fbCall(gHelpSvMk[p])
-      }
-      return true
-    }
+  // Any other source is delivered as a view that reads through it (D3028, D18190): another
+  // handle on it may write it.
+  const p = svPairOfKinds(sk, de)
+  if p >= 0 {
+    fbCall(gHelpSvMk[p])
+    return true
   }
-  if wst != 0 {
-    emitFailAt(
-      "emitProgram: list delivery: a list other handles write has no view of its pair",
-      srcIx,
-    )
-    return false
-  }
-  if emitScalarListWidenTop(sk, de) < 0 { return false }
-  return true
+  emitFailAt(
+    "emitProgram: list delivery: a shared list has no view of its pair",
+    srcIx,
+  )
+  return false
 }
 
 // Refresh the list just emitted for `recvIx` when it may be a view, before an operation reads
