@@ -33,9 +33,8 @@ program it checks.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
   injected edge to the `HOME_SPECS` module whose bit `modHomeMask` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
-  gate arms on the same spelling in both copies (`cliHasHomeMethod`, which the JS hosts reach
-  through the seed's `srcNeedsModules`, and the native host's `has_home_method`, names from
-  `scripts/gen-std.vl`). The host fetches the module, but the graph
+  gate arms on the same spelling (`cliHasHomeMethod`, which every host reaches through the seed's
+  `srcNeedsModules`). The host fetches the module, but the graph
   follows the edge only under `modHomeForce`: a compile first checks without it, and when a method
   call on a list or a string misses a name the held module exports (`homeModuleFor`, which sets
   `ufcsHomeMissed`), `modCompileHome` compiles again with the home modules merged. Re-exports of a
