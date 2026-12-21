@@ -76,7 +76,7 @@ import {
   instCallSlotFrom,
   instDeclSlotsMany,
   instHeaderCallSlot,
-  instHeaderDeclSlot,
+  instHeaderFnSlot,
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderValueSlot,
@@ -9264,17 +9264,17 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // In a header's build, a template hole's render call reaches the renderer its instance picked.
   const tp = if ibHeaderKey >= 0 { tplPickSlot(c) } else { -1 }
   if tp >= 0 { return directCallAt(b, c, ix, tp, -1) }
-  // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
-  const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
+  // In a header's build (INST B0/B1), a call reaches the slot the value-read ladder names for it
+  // (`instHeaderFnSlot`): a non-generic nested slot on the frame's chain, else its key's slot.
+  const hs = if lf < 0 && ibHeaderKey >= 0 { instHeaderFnSlot(d, headerCallSlot(ix), -1, ibFnPos) } else { -1 }
   if hs >= 0 { return directCallAt(b, c, ix, hs, -1) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
     return missRhs("call of a non-declaration")
   }
   // The function `emitCallCoreUserFn` calls, unless a binding of the name routes it to a closure.
-  const ds = if lf < 0 && ibHeaderKey >= 0 { instHeaderDeclSlot(d, ibFnPos) } else { -1 }
-  const unkeyed = lf < 0 && ds < 0 && headerUnkeyed(d)
-  const pos = if lf >= 0 { lf } else if ds >= 0 { ds } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
+  const unkeyed = lf < 0 && headerUnkeyed(d)
+  const pos = if lf >= 0 { lf } else if unkeyed { -1 } else { userFnCallTarget(c, cf, ibFnIx) }
   if lf < 0 && userFnCallRoutesRef(c, cf, ibFnIx, pos) {
     return missRhs("call routed through a closure")
   }
@@ -26146,7 +26146,7 @@ function thunkFellBack(why: string, owed: boolean): boolean {
 }
 
 // The compare helper `__eq_<si>__`: its two parameters, references to struct row `si`, compared
-// field-wise, as `eqHelpFnBody` writes it. "" or the miss.
+// field-wise (`REqHelp`). "" or the miss.
 function buildEqHelp(si: i32): string {
   ib = irFnNew(-1, "@eq")
   ib.irHelper = true
@@ -26185,7 +26185,7 @@ export function irClaimEqHelp(si: i32, out: u8[]): boolean {
 function claimEqHelp(si: i32, out: u8[]): boolean {
   const built = buildEqHelp(si)
   if softRefused("eq helper ") { return false }
-  if built != "" { return false }
+  if built != "" { return eqHelpFellBack(built) }
   claimIce = verifyIce("this compare helper")
   if claimIce != "" { return eqHelpFellBack("verifier") }
   const why = irLowerEqHelper(ib, out)
@@ -26194,8 +26194,12 @@ function claimEqHelp(si: i32, out: u8[]): boolean {
   return true
 }
 
+// The IR is the compare helper's only producer, so a miss is an internal error naming its why.
 function eqHelpFellBack(why: string): boolean {
   count("claim fell back: eq helper " + why)
+  if claimIce == "" {
+    claimIce = "internal compiler error: the IR did not build a compare helper (\{why})"
+  }
   return false
 }
 
@@ -26425,7 +26429,8 @@ function globalAliasCore(b: i32[], gst: i32, rep: i32): Opnd {
   if !(repNodeAt(rep) is RClosure) {
     return irBMiss("global initializer alias rep")
   }
-  if closureValueCoreWhy(fe) != "" { return irBMiss("closure value refused") }
+  const why = closureValueCoreWhy(fe)
+  if why != "" { return irBMiss(why) }
   const empty: Opnd[] = []
   return repTemp(b, { mcFn: fe, mcEnv: empty, mcAt: gst }, gst, rep)
 }
