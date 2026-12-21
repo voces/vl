@@ -243,10 +243,6 @@ export const MISSING_IMPORT_CODE = "missing-import";
 const isImportCode = (code: string | number | undefined): boolean =>
   code === UFCS_NOT_IMPORTED_CODE || code === MISSING_IMPORT_CODE;
 
-/** The category of a diagnostic code: everything before the first `;`. */
-export const diagCategory = (code: string | number | undefined): string =>
-  typeof code === "string" ? (code.split(";", 1)[0] ?? "") : "";
-
 /**
  * The member name a missing-import diagnostic is about, read from `source` at the
  * diagnostic's range (the property token), or undefined when `diag` is not one. The code is

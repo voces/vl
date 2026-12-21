@@ -1,0 +1,206 @@
+// The walk-limit lint, graded to the line. `walk-limit` names a walk counter compared with a fixed
+// bound in a compiler module, so the residue can be ratcheted down per file
+// (`scripts/walk-limit-budget-baseline.json`). It fires on a literal bound of 3 to 1000, a constant
+// bound, a depth countdown's `<= 0`, `< 0` or `< 1` on a parameter of the enclosing function, a
+// camel-case `…Depth` counter at a real bound and a walk list's length. A camel-case counter's
+// `<= 0` (a nesting test), a local holding a computed depth at its floor, a mode flag (a bound over
+// 1000), a bound arithmetic continues, a `while` whose counter the function sets to the bound (a
+// sentinel exit), a name that is no counter, a comment, a string and any file outside `compiler/`
+// are silent.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Json, parseJson } from "std:json"
+import { join, lastIndexOf, startsWith } from "std:str"
+import { env, makeDir, scratchDir, vlIn, writeIn } from "./support/harness"
+
+const CODE = "walk-limit"
+
+const SRC = join(
+  [
+    "const WALK_MAX = 8\n",
+    "let walkDepth = 0\n",
+    "function a(depth: i32, n: i32): i32 {\n",
+    "  if depth > 8 { return 0 }\n",
+    "  if depth <= 0 { return 0 }\n",
+    "  if depth < 0 { return 0 }\n",
+    "  if depth > WALK_MAX { return 0 }\n",
+    "  if depth > 19988 { return 1 }\n",
+    "  if depth > 1 { return 2 }\n",
+    "  if depth > 4 + n { return 3 }\n",
+    "  return a(depth + 1, n)\n",
+    "}\n",
+    "function b(path: i32[], hops: i32): i32 {\n",
+    "  if path.length >= 8 { return 0 }\n",
+    "  if hops > 1 { return 0 }\n",
+    "  const count = 9\n",
+    "  if count > 8 { return 1 }\n",
+    "  // depth > 8 in a comment\n",
+    "  const s = \"depth > 8 in a string\"\n",
+    "  return s.length\n",
+    "}\n",
+    "function c(x: i32): i32 {\n",
+    "  let hops = 0\n",
+    "  let cur = x\n",
+    "  while hops < 16 {\n",
+    "    if cur < 0 { hops = 16 } else { cur = cur - 1 }\n",
+    "    hops = hops + 1\n",
+    "  }\n",
+    "  return cur\n",
+    "}\n",
+    "function d(x: i32): i32 {\n",
+    "  let guard = 0\n",
+    "  while guard < 64 { guard = guard + 1 }\n",
+    "  if walkDepth > 8 { return 0 }\n",
+    "  if walkDepth <= 0 { return 1 }\n",
+    "  return x + guard\n",
+    "}\n",
+    "function e(r: i32): i32 {\n",
+    "  const depth = r * 2\n",
+    "  if depth < 1 { return 0 }\n",
+    "  return depth\n",
+    "}\n",
+    "print(a(0, 1) + b([], 0) + c(3) + d(1) + e(2))\n",
+  ],
+  "",
+)
+
+type Finding = {
+  line: i32,
+  col: i32,
+  endCol: i32,
+  severity: string,
+  message: string,
+}
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let selfLintWasm = ""
+function selfLint(): string {
+  if selfLintWasm != "" { return selfLintWasm }
+  const out = scratchDir("walk-limit-bin") + "/self-lint.wasm"
+  const r = vlIn(
+    root(),
+    [
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{r.code}: "
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  selfLintWasm = out
+  return out
+}
+
+function field(d: Json, key: string): Json {
+  if d is { [string]: Json } {
+    const v = d[key]
+    if v != null { return v }
+  }
+  return null
+}
+
+function num(d: Json, key: string): i32 {
+  const v = field(d, key)
+  return if v is f64 { v as! i32 } else { -1 }
+}
+
+function str(d: Json, key: string): string {
+  const v = field(d, key)
+  return if v is string { v } else { "" }
+}
+
+let scratches = 0
+
+// The walk-limit findings for SRC linted at `path` ("" for no path), in line order.
+function findingsAt(path: string): Finding[] {
+  scratches = scratches + 1
+  const dir = scratchDir("walk-limit-\{scratches}")
+  const rel = if path == "" { "root.vl" } else { path }
+  const slash = lastIndexOf(rel, "/")
+  if slash > 0 { makeDir(dir + "/" + rel.slice(0, slash)) }
+  writeIn(dir, rel, SRC)
+  const r = vlIn(dir, ["run", selfLint(), "--", rel])
+  if r.code > 1 {
+    fail("self-lint \{rel} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const all = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(all is Json[]) {
+    fail("self-lint printed no array: " + decodeUtf8Lossy(r.stdout))
+  }
+  const out: Finding[] = []
+  for d in all {
+    if str(d, "code") == CODE {
+      out.push(
+        {
+          line: num(d, "line"),
+          col: num(d, "col"),
+          endCol: num(d, "endCol"),
+          severity: str(d, "severity"),
+          message: str(d, "message"),
+        },
+      )
+    }
+  }
+  return out
+}
+
+function linesAt(path: string): string {
+  const ls: string[] = []
+  for f in findingsAt(path) { ls.push("\{f.line}") }
+  return "[" + join(ls, ",") + "]"
+}
+
+it(
+  "walk-limit: fires on literal, constant, countdown, camel-case and walk-length limits, not on a mode flag, an arithmetic bound, a sentinel exit, a computed local depth or a non-counter",
+  () => {
+    const got = linesAt("compiler/x.vl")
+    if got != "[4,5,6,7,14,33,34]" {
+      fail("compiler/x.vl: want lines [4,5,6,7,14,33,34], got \{got}")
+    }
+  },
+)
+
+it(
+  "walk-limit: the span covers the comparison and the message quotes it",
+  () => {
+    for f in findingsAt("compiler/x.vl") {
+      if f.line != 4 { continue }
+      if f.severity != "warning" {
+        fail("severity: want warning, got \{f.severity}")
+      }
+      if !startsWith(f.message, "`depth > 8` stops a walk") {
+        fail("message: got \{f.message}")
+      }
+      if f.col - 1 != 5 || f.endCol - 1 != 14 {
+        fail(
+          "span: want columns [5,14] (`depth > 8`), got [\{f.col - 1},\{f.endCol - 1}]",
+        )
+      }
+      return
+    }
+    fail("want a finding on line 4")
+  },
+)
+
+it("walk-limit: silent outside compiler/ and with no path", () => {
+  for path in ["scripts/x.vl", "src/compiler/x.vl", ""] {
+    const got = linesAt(path)
+    if got != "[]" {
+      fail(
+        "\{if path == "" { "(no path)" } else { path }}: want silent, got lines \{got}",
+      )
+    }
+  }
+})

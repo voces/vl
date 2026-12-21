@@ -1,338 +1,73 @@
-// The architecture spec names code that exists, and stays a three-level tree. docs/architecture/
-// is the compiler's implementation spec, one page per mechanism (its README §7). A page names its
-// entry points as `path:name`, so a rename that leaves the page behind fails here. Every page
-// links to its parent, nothing is deeper than <id>/<topic>/<page>.md, and a page carries no
-// inventory row id (bugs point at mechanisms; the spec never lists bugs).
+// scripts/lib/tidy.vl's architecture rule: docs/architecture/ is the compiler's implementation
+// spec, one page per mechanism (its README §7). A page names its entry points as `path:name`, so a
+// rename that leaves the page behind fails here. Every page links to its parent, nothing is deeper
+// than <id>/<topic>/<page>.md, and a page carries no inventory row id. That its links resolve is
+// tests/vl-scripts/md_links.test.vl's rule.
 // Preflight: yes
 
 import { fail, it } from "std:test"
-import {
-  endsWith,
-  indexOfFrom,
-  join,
-  lastIndexOf,
-  split,
-  startsWith,
-  startsWithAt,
-} from "std:str"
-import {
-  boundaryAt,
-  endsWithAny,
-  filesUnder,
-  isAlphaByte,
-  isDigitByte,
-  isFileRel,
-  isLowerByte,
-  isSpaceByte,
-  isWordByte,
-  readRel,
-} from "./support/meta"
-
-const DIR = "docs/architecture"
-
-type Entry = { path: string, name: string }
-
-function isPathByte(b: i32): boolean {
-  return isWordByte(b) || b == 46 || b == 47 || b == 45
-}
-
-function isNameHead(b: i32): boolean {
-  return isAlphaByte(b) || b == 95 || b == 36
-}
-
-function isNameByte(b: i32): boolean { return isWordByte(b) || b == 36 }
-
-// Each `` `compiler|std|scripts/<path>.(vl|ts|rs|sh|mjs):<name>` `` in `text`.
-function entries(text: string): Entry[] {
-  const out: Entry[] = []
-  let i = 0
-  while i < text.length {
-    if text[i] != 96 {
-      i = i + 1
-      continue
-    }
-    const s = i + 1
-    if !(startsWithAt(text, "compiler/", s)
-        || startsWithAt(text, "std/", s)
-        || startsWithAt(text, "scripts/", s)) {
-      i = i + 1
-      continue
-    }
-    let j = s
-    while j < text.length && isPathByte(text[j]) { j = j + 1 }
-    const path = text.slice(s, j)
-    if j >= text.length
-      || text[j] != 58
-      || !endsWithAny(path, [".vl", ".ts", ".rs", ".sh", ".mjs"]) {
-      i = i + 1
-      continue
-    }
-    let k = j + 1
-    if k >= text.length || !isNameHead(text[k]) {
-      i = i + 1
-      continue
-    }
-    k = k + 1
-    while k < text.length && isNameByte(text[k]) { k = k + 1 }
-    if k >= text.length || text[k] != 96 {
-      i = i + 1
-      continue
-    }
-    out.push({ path: path, name: text.slice(j + 1, k) })
-    i = k + 1
-  }
-  return out
-}
-
-// The text after `n` regex `\s+` bytes at `i` (at least one), or -1.
-function afterSpaces(s: string, i: i32): i32 {
-  let j = i
-  while j < s.length && isSpaceByte(s[j]) { j = j + 1 }
-  return if j > i { j } else { -1 }
-}
-
-// `i` past `word` and the whitespace after it, or -1.
-function pastWord(s: string, i: i32, word: string): i32 {
-  if !startsWithAt(s, word, i) { return -1 }
-  return afterSpaces(s, i + word.length)
-}
-
-// Whether one line declares `name`: VL `function|const|let|type`, optionally exported; TS/JS
-// `function|const|let|class`; Rust `fn`, optionally `pub` or `pub(crate)`; a shell `name()`.
-function lineDeclares(line: string, name: string): boolean {
-  if startsWith(line, name) {
-    let j = name.length
-    while j < line.length && isSpaceByte(line[j]) { j = j + 1 }
-    if startsWithAt(line, "()", j) { return true }
-  }
-  let i = 0
-  while i < line.length && isSpaceByte(line[i]) { i = i + 1 }
-  const ex = pastWord(line, i, "export")
-  if ex >= 0 { i = ex }
-  if startsWithAt(line, "pub", i) {
-    let j = i + 3
-    if j < line.length && line[j] == 40 {
-      let k = j + 1
-      while k < line.length && isLowerByte(line[k]) { k = k + 1 }
-      if k > j + 1 && k < line.length && line[k] == 41 { j = k + 1 }
-    }
-    const sp = afterSpaces(line, j)
-    if sp >= 0 { i = sp }
-  }
-  const asy = pastWord(line, i, "async")
-  if asy >= 0 { i = asy }
-  for kw in ["function", "const", "let", "type", "class", "fn"] {
-    const at = pastWord(line, i, kw)
-    if at >= 0
-      && startsWithAt(line, name, at)
-      && boundaryAt(line, at + name.length) {
-      return true
-    }
-  }
-  return false
-}
-
-// The run of `\w` bytes at `i` of `s`.
-function wordRun(s: string, i: i32): string {
-  let j = i
-  while j < s.length && isWordByte(s[j]) { j = j + 1 }
-  return s.slice(i, j)
-}
-
-// The `\w` names one line declares, as `lineDeclares` would accept them: the name after a
-// declaring keyword, and a shell `name()`'s name.
-function lineNames(line: string, out: Map<string, boolean>) {
-  const lead = wordRun(line, 0)
-  if lead != "" {
-    let j = lead.length
-    while j < line.length && isSpaceByte(line[j]) { j = j + 1 }
-    if startsWithAt(line, "()", j) { out.set(lead, true) }
-  }
-  let i = 0
-  while i < line.length && isSpaceByte(line[i]) { i = i + 1 }
-  const ex = pastWord(line, i, "export")
-  if ex >= 0 { i = ex }
-  if startsWithAt(line, "pub", i) {
-    let j = i + 3
-    if j < line.length && line[j] == 40 {
-      let k = j + 1
-      while k < line.length && isLowerByte(line[k]) { k = k + 1 }
-      if k > j + 1 && k < line.length && line[k] == 41 { j = k + 1 }
-    }
-    const sp = afterSpaces(line, j)
-    if sp >= 0 { i = sp }
-  }
-  const asy = pastWord(line, i, "async")
-  if asy >= 0 { i = asy }
-  for kw in ["function", "const", "let", "type", "class", "fn"] {
-    const at = pastWord(line, i, kw)
-    if at >= 0 {
-      const n = wordRun(line, at)
-      if n != "" { out.set(n, true) }
-    }
-  }
-}
-
-// Each source file's lines and declared names, read once per run.
-const linesOf: Map<string, string[]> = Map()
-const namesOf: Map<string, Map<string, boolean>> = Map()
-
-function sourceLines(path: string): string[] {
-  const got = linesOf.get(path)
-  if got is string[] { return got }
-  const ls = split(readRel(path), "\n")
-  linesOf.set(path, ls)
-  return ls
-}
-
-function declaredNames(path: string): Map<string, boolean> {
-  const got = namesOf.get(path)
-  if got is Map<string, boolean> { return got }
-  const m: Map<string, boolean> = Map()
-  for line in sourceLines(path) { lineNames(line, m) }
-  namesOf.set(path, m)
-  return m
-}
-
-// Whether `path` declares `name`. A `$` in a name is not a `\w` byte, so such a name is
-// matched line by line.
-function declares(path: string, name: string): boolean {
-  if name.indexOf("$") < 0 { return declaredNames(path).has(name) }
-  for line in sourceLines(path) {
-    if lineDeclares(line, name) { return true }
-  }
-  return false
-}
+import { join } from "std:str"
+import { archProblems, trackedTree, treeOf } from "../../scripts/lib/tidy"
+import { makeDir, scratchDir, writeIn } from "../vl/support/harness"
+import { root } from "./support/meta"
 
 it(
-  "every entry point an architecture page names is a declaration that exists",
+  "every architecture page names declarations that exist, links up, sits at most three deep and cites no row",
   () => {
-    const faults: string[] = []
-    for p in filesUnder(DIR, ".md") {
-      for e in entries(readRel(p)) {
-        if !isFileRel(e.path) {
-          faults.push(
-            p + ": " + e.path + " (named for " + e.name + ") does not exist",
-          )
-        } else if !declares(e.path, e.name) {
-          faults.push(p + ": " + e.path + " declares no `" + e.name + "`")
-        }
-      }
-    }
-    if faults.length > 0 {
-      fail(
-        "\{faults.length} stale entry point(s):\n  "
-          + join(faults, "\n  ")
-          + "\n  want: each `path:name` declared in path\n  got: as above",
-      )
+    const got = archProblems(trackedTree(root()))
+    if got.length > 0 {
+      fail("\{got.length} architecture fault(s):\n  " + join(got, "\n  "))
     }
   },
 )
 
-// Each relative `.md` link target in `text`: `](<target>.md)` or `](<target>.md#...)`.
-function mdLinks(text: string): string[] {
-  const out: string[] = []
-  let i = 0
-  while true {
-    const at = indexOfFrom(text, "](", i)
-    if at < 0 { return out }
-    const s = at + 2
-    let j = s
-    while j < text.length
-      && text[j] != 41
-      && text[j] != 35
-      && !isSpaceByte(text[j]) {
-      j = j + 1
-    }
-    const target = text.slice(s, j)
-    let ok = j > s && endsWith(target, ".md") && j < text.length
-    let end = j
-    if ok && text[j] == 35 {
-      while end < text.length && text[end] != 41 { end = end + 1 }
-      ok = end < text.length
-    } else if ok {
-      ok = text[j] == 41
-    }
-    if ok {
-      out.push(target)
-      i = end + 1
-    } else {
-      i = at + 1
-    }
-  }
-}
-
-// Whether `target` starts `[a-z]+:`, a scheme.
-function hasScheme(target: string): boolean {
-  let j = 0
-  while j < target.length && isLowerByte(target[j]) { j = j + 1 }
-  return j > 0 && j < target.length && target[j] == 58
-}
-
-// The first `D` and three to five digits standing alone in `text`, or "".
-function firstRowId(text: string): string {
-  let i = 0
-  while i < text.length {
-    if text[i] == 68 && (i == 0 || !isWordByte(text[i - 1])) {
-      let j = i + 1
-      while j < text.length && isDigitByte(text[j]) { j = j + 1 }
-      const n = j - i - 1
-      if n >= 3 && n <= 5 && (j >= text.length || !isWordByte(text[j])) {
-        return text.slice(i, j)
-      }
-    }
-    i = i + 1
-  }
-  return ""
-}
-
 it(
-  "the architecture tree is at most <id>/<topic>/<page>.md deep, every page links up, every link resolves, and no page cites a row",
+  "architecture pages: a stale entry point, a missing parent link, a deep page and a row id each fail",
   () => {
-    const faults: string[] = []
-    for p in filesUnder(DIR, ".md") {
-      const depth = split(p.slice(DIR.length + 1, p.length), "/").length
-      if depth > 3 {
-        faults.push(p + ": deeper than " + DIR + "/<id>/<topic>/<page>.md")
-      }
-      const text = readRel(p)
-      if p != DIR + "/README.md" {
-        const up = if endsWith(p, "/README.md") { "../README.md" } else { "README.md" }
-        if text.indexOf("](" + up + ")") < 0 {
-          faults.push(p + ": no link to its parent (" + up + ")")
-        }
-      }
-      for target in mdLinks(text) {
-        if hasScheme(target) { continue }
-        const from = p.slice(0, lastIndexOf(p, "/"))
-        const norm: string[] = []
-        for seg in split(from + "/" + target, "/") {
-          if seg == ".." {
-            if norm.length > 0 { norm.pop() }
-          } else if seg != "." && seg != "" {
-            norm.push(seg)
-          }
-        }
-        if !isFileRel(join(norm, "/")) {
-          faults.push(p + ": link to " + target + " resolves to nothing")
-        }
-      }
-      const row = firstRowId(text)
-      if row != "" {
-        faults.push(
-          p
-            + ": cites inventory row "
-            + row
-            + "; a page names mechanisms, never rows",
-        )
-      }
+    const dir = scratchDir("architecture-pages")
+    makeDir(dir + "/docs/architecture/m/t/x")
+    makeDir(dir + "/compiler")
+    writeIn(
+      dir,
+      "compiler/a.vl",
+      "export function live() {}\npub(crate) fn rs$x() {}\nsh() {\n",
+    )
+    writeIn(dir, "docs/architecture/README.md", "# Spec\n")
+    writeIn(
+      dir,
+      "docs/architecture/m/README.md",
+      "[up](../README.md) `compiler/a.vl:live` `compiler/a.vl:rs$x` `compiler/a.vl:sh`\n",
+    )
+    writeIn(
+      dir,
+      "docs/architecture/m/p.md",
+      "`compiler/a.vl:gone` `compiler/b.vl:x`\n",
+    )
+    writeIn(dir, "docs/architecture/m/t/x/deep.md", "[up](README.md) D1234\n")
+    const got = join(
+      archProblems(
+        treeOf(
+          dir,
+          [
+            "compiler/a.vl", "docs/architecture/README.md",
+            "docs/architecture/m/README.md", "docs/architecture/m/p.md",
+            "docs/architecture/m/t/x/deep.md",
+          ],
+        ),
+      ),
+      "\n",
+    )
+    for says in [
+      "m/p.md: compiler/a.vl declares no `gone`",
+      "m/p.md: compiler/b.vl (named for x) does not exist",
+      "m/p.md: no link to its parent (README.md)",
+      "deep.md: deeper than",
+      "deep.md: cites inventory row D1234",
+    ] {
+      if got.indexOf(says) < 0 { fail("want `\{says}`, got:\n\{got}") }
     }
-    if faults.length > 0 {
-      fail(
-        "\{faults.length} shape fault(s):\n  "
-          + join(faults, "\n  ")
-          + "\n  want: a three-level tree of linked pages with no row ids\n  got: as above",
-      )
+    if got.indexOf("m/README.md") >= 0 {
+      fail("m/README.md is clean, got:\n\{got}")
     }
   },
 )

@@ -7,7 +7,7 @@
 // xxHash specification below, which is itself pinned to the published vectors first.
 //
 // GATING: env-gated (`SELFHOST_NATIVE_ALIGN=1`) AND requires the built binary + seed
-// wasm, so it self-ignores on a fresh clone and runs in `ci-native` (the `vl_` prefix).
+// wasm, so it self-ignores on a fresh clone and runs in `ci-release-shape`, whose node step sets it.
 //
 // @test-timing native
 
