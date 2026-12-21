@@ -260,7 +260,7 @@ pub(crate) fn run(engine: &JsEngine, bytes: &[u8]) -> Result<()> {
     if let Some(t) = l.trap {
         eprint!("{t}");
         std::io::stdout().flush().ok();
-        std::process::exit(1);
+        std::process::exit(EXIT_FAILED);
     }
     if l.code != 0 {
         std::io::stdout().flush().ok();
