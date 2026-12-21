@@ -136,10 +136,6 @@ const createClient = (
     outputChannel: outputChannel,
     initializationOptions: {
       compilerWasm: config.get<string>("compilerWasm", ""),
-      // `vl.lint.showHeld` — show the lint findings a committed per-file ratchet
-      // already holds, as greyed hints. Off by default: a file at its baseline reads
-      // as clean, which is how the gate reads it.
-      lintShowHeld: config.get<boolean>("lint.showHeld", false),
     },
   };
   const client = new LanguageClient("VL", serverOptions, clientOptions);

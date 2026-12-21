@@ -46,10 +46,6 @@ import {
   unusedExportHints,
   uriToPath,
 } from "./moduleGraph.ts";
-import {
-  applyRatchetHold,
-  invalidateRatchetBaselines,
-} from "./ratchetHold.ts";
 import { lintPathFor as lintPathForFile } from "./vlRoot.ts";
 import { isCurrent, latestWins } from "./latestWins.ts";
 import { dirname, join } from "node:path";
@@ -161,26 +157,7 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
 // request — purely additive discoverability over the editor-supplied set.
 const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
 
-// `vl.lint.showHeld` — publish the findings a per-file ratchet already HOLDS, as
-// greyed hints, instead of dropping them. Off by default: the point of the hold is
-// that a file at its baseline reads as clean, the way the gate reads it.
-let showHeldLint = false;
-
-// Every ratcheted code's findings for `uri`, re-graded against the committed
-// baselines. One helper, because the diagnostics for an open document are published
-// from two places — the edit handler and the workspace pass — and only one of them
-// runs on a given keystroke.
-const heldFiltered = (uri: string, diagnostics: VLDiagnostic[]): VLDiagnostic[] =>
-  applyRatchetHold(
-    diagnostics,
-    uriToPath(uri),
-    workspaceFolder ? uriToPath(workspaceFolder) : undefined,
-    showHeldLint,
-  );
-
-// `uri`'s path as `lint()`'s `path` argument wants it — `vlRoot.ts`'s doc comment
-// has the full story (why it walks from the FILE, never from an open workspace
-// folder, and the false positives that cost it doing otherwise).
+// `uri`'s path as `lint()`'s `path` argument wants it (`vlRoot.ts`).
 const lintPathFor = (uri: string): string | undefined => lintPathForFile(uriToPath(uri));
 
 // A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
@@ -296,9 +273,6 @@ const runUnusedExportPass = async (): Promise<void> => {
   // another editor). Bump before it crawls: the memo must not outlive a graph
   // this pass is about to read differently.
   wasmChecker.bumpReaderGeneration();
-  // The pass reads the tree off disk, so it is also the moment a baseline JSON may
-  // have changed under an open buffer (a branch switch, another editor).
-  invalidateRatchetBaselines();
   await recheckImporters(wasmChecker);
   // Determine the project root (same logic as onReferences).
   const openUris = documents.all().map((d) => d.uri);
@@ -331,7 +305,7 @@ const runUnusedExportPass = async (): Promise<void> => {
     connection.sendDiagnostics({
       uri: doc.uri,
       version: doc.version,
-      diagnostics: [...heldFiltered(doc.uri, cached), ...hints]
+      diagnostics: [...cached, ...hints]
         .map(toLspDiagnostic(doc.uri)),
     });
   }
@@ -421,7 +395,7 @@ const checkDocument = async (uri: string): Promise<void> => {
   connection.sendDiagnostics({
     uri: doc.uri,
     version,
-    diagnostics: [...heldFiltered(doc.uri, diagnostics), ...hints]
+    diagnostics: [...diagnostics, ...hints]
       .map(toLspDiagnostic(doc.uri)),
   });
 };
@@ -918,9 +892,7 @@ connection.onInitialize((params) => {
   // there is no longer a TS checker to select.)
   const opts = (params.initializationOptions ?? {}) as {
     compilerWasm?: string;
-    lintShowHeld?: boolean;
   };
-  showHeldLint = opts.lintShowHeld === true;
   const root = params.rootUri ? uriToPath(params.rootUri) : "";
   // THE SEED LADDER — see `wasmCheckerNode.ts` for why this is a ladder and not a
   // path. In short: the old single default was `<workspace>/build/vl-compiler.wasm`,
