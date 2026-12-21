@@ -279,6 +279,7 @@ const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss le
 const CMD_COMPILED = 25         // `vl build`: the compile of `cliCmdPath` returned `cliCmdData`
 const CMD_ARM = 26              // `vl run`: arm the compile with the parsed build `cliCmdData`
 const CMD_RUN = 27              // `vl run`: run the module (`cliCmdPath`, or `buildBytes`)
+const CMD_RUN_BATCH = 28        // `vl run --batch`: run every pooled module as `cliCmdData` says
 
 // The process exit codes (`docs/cli.md`). The host reports
 // the same table, and `tests/vl-scripts/cli_host_tables.test.vl` holds the two equal.
@@ -964,9 +965,6 @@ export function cliExitCode() { return cliExit }
 // leaves an unrelated path there, so the host keeps no module it could misfile.
 export function cliValidateNamesFile(): i32 { return 1 }
 
-// The return code of the current file's compile under `--codegen` (0 when it emitted cleanly),
-// read by the host at CMD_VALIDATE.
-export function cliCompileRc(): i32 { return cliFixPassRc }
 // 1: the pump serves the host-only `args` entry, which parses `vl`'s command line.
 export function cliArgsParses(): i32 { return 1 }
 
@@ -2624,9 +2622,9 @@ function cliCompileReport(rc: i32): string {
 export function srcNeedsModules(): i32 { return cliNeedsModules(vcSource()) }
 
 let cliReportText = ""
-// `vl build` and `vl run`'s refusal: renders the compile the host staged, which returned `rc`,
-// into `diagReportLen`/`diagReportAt`; `concise` 1 is `--concise`, `color` 1 styles it.
-export function diagReportBuild(rc: i32, concise: i32, color: i32): i32 {
+// `vl build` and `vl run`'s refusal: renders the compile that returned `rc` into `cliReportText`;
+// `concise` 1 is `--concise`, `color` 1 styles it.
+function diagReportBuild(rc: i32, concise: i32, color: i32): i32 {
   cliConcise = concise
   cliColor = color
   cliCurFile = entryPathText()
@@ -2644,8 +2642,6 @@ export function diagReportBuild(rc: i32, concise: i32, color: i32): i32 {
   cliReportText = cliCompileReport(rc)
   return 0
 }
-export function diagReportLen() { return cliReportText.length }
-export function diagReportAt(j: i32) { return cliReportText[j] }
 
 // ── `vl test` — the runner brain ──────────
 
@@ -2659,6 +2655,7 @@ export function diagReportAt(j: i32) { return cliReportText[j] }
 // and never prepended, so every diagnostic position in the user's file is unchanged. A
 // file defining its own `vltCount` gets a duplicate-export error, reported as failure.
 function cliTestProtocol() {
+  if cliTestPoolMode == 3 { return "" }
   return "\nexport { vltCount, vltNameLen, vltNameAt, vltSkipped, vltRun, vltFailLen, vltFailAt } from \"std:test\"\n"
 }
 
@@ -2682,6 +2679,9 @@ function cliTestEnqueueNext() {
     cliCmdData = "--color=never"
     if cliColor != 0 { cliCmdData = "--color=always" }
     if cliConcise != 0 { cliCmdData = "--concise\n" + cliCmdData }
+    if cliRun != 0 {
+      cliCmdData = "run " + argsGet("case-timeout") + "\n" + cliCmdData
+    }
     cliState = ST_TEST_POOLED
     return CMD_TEST_COMPILE
   }
@@ -3094,7 +3094,7 @@ function cliStartTestFile() {
 // Record why the current file produced no tests and move to the next one. The message
 // is the file's report entry; the run never stops for it.
 function cliTestFileFailed(msg: string) {
-  if cliTestPoolMode == 2 { return cliTestWorkerDone(EXIT_FAILED, msg) }
+  if cliTestPoolMode >= 2 { return cliTestWorkerDone(EXIT_FAILED, msg) }
   cliTestFileErr[cliFileIdx] = msg
   cliFileIdx = cliFileIdx + 1
   return cliStartTestFile()
@@ -3105,6 +3105,19 @@ function cliTestFileFailed(msg: string) {
 // unconditional — no `cliHasImports` gate.
 function cliTestBeginCompile() {
   modReset()
+  // A `--batch` case (pool stage 3) compiles as `vl run` does: in module mode only when it
+  // needs modules.
+  if cliTestPoolMode == 3 {
+    checkEntryPathSet(cliCurFile)
+    if cliNeedsModules(cliEntrySrc) == 0 {
+      cliModMode = 0
+      cliModKeys = []
+      cliModSrcs = []
+      cliSrcLines = cliSplitLines(cliEntrySrc)
+      cliStageEntry()
+      return cliTestCompileNow()
+    }
+  }
   cliModMode = 1
   cliModKeys = [cliCurFile]
   cliModSrcs = [cliEntrySrc]
@@ -3442,7 +3455,9 @@ export function cliTestCompiledCommit(status: i32) {
     cliTestStashOf.push(f)
   } else {
     // A NAMED file that cannot be read is a usage error, as in the serial path.
-    if cliFileFromDir[f] == 0 && msg == "cannot read " + cliFiles[f] {
+    if cliRun == 0
+      && cliFileFromDir[f] == 0
+      && msg == "cannot read " + cliFiles[f] {
       cliTestUnreadable = msg
     }
     cliTestFileErr.push(msg)
@@ -5830,6 +5845,7 @@ function cliBuildServe(cmd: i32) {
 // `vl run`: the parsed run, compiled as the `vl build` of its source (`buildRunArgv`), whose
 // module `cli_build.vl` hands to the host to run.
 function cliRunStart() {
+  if argsGet("batch") != "" { return cliRunBatch() }
   const last = cliArgs.length - 2
   let i = 4
   while i <= last && cliArgs[i] != "--" { i = i + 1 }
@@ -5840,6 +5856,62 @@ function cliRunStart() {
   const a: string[] = ["args", cliArgs[1], "--stdout-tty=no", "build"]
   for x in buildRunArgv() { a.push(x) }
   return cliArgsServe(argsBegin(a))
+}
+
+// `vl run --batch`: every file compiled in the host's compile pool, each in a fresh instance of
+// its own, then run by the host into the out dir under its name: its file name, or under
+// `--key-by-path` its path with each `/` spelled `__`. Two files with one name are refused.
+function cliRunBatch() {
+  cliRun = 1
+  cliColor = 0
+  cliConcise = if argsGet("concise") != "" { 1 } else { 0 }
+  cliFiles = argsAll("file")
+  const byPath = argsGet("key-by-path") != ""
+  const names: string[] = []
+  for f in cliFiles {
+    const base = cliBaseName(f)
+    const n = if byPath { cliBatchPathKey(f) } else if base == "" || base == ".." { f } else { base }
+    let j = 0
+    while j < names.length && names[j] != n { j = j + 1 }
+    if j < names.length {
+      const hint = if byPath { "" } else { "; pass --key-by-path to name outputs by path" }
+      cliOut = [
+        "Error: vl run --batch: `"
+          + cliFiles[j]
+          + "` and `"
+          + f
+          + "` both write `"
+          + n
+          + ".out`, so one would overwrite the other"
+          + hint,
+      ]
+      cliExit = EXIT_FAILED
+      return cliBeginPrint()
+    }
+    names.push(n)
+  }
+  cliRunData = buildRunData(0)
+  const tail = [argsGet("out-dir"), argsGet("case-timeout")]
+  for n in names { tail.push(n) }
+  for x in tail { cliRunData = cliRunData + "\0" + x }
+  cliTestEnqIdx = 0
+  return cliTestEnqueueNext()
+}
+
+// `f` without its leading `./`s, each `/` spelled `__`.
+function cliBatchPathKey(f: string): string {
+  let i = 0
+  while i + 1 < f.length && f[i] == '.' && f[i + 1] == '/' { i = i + 2 }
+  let out = ""
+  let from = i
+  while i < f.length {
+    if f[i] == '/' {
+      out = out + f.slice(from, i) + "__"
+      from = i + 1
+    }
+    i = i + 1
+  }
+  return out + f.slice(from, f.length)
 }
 
 // `-e`'s or stdin's source, compiled as `source.vl` under the `--root` directory.
@@ -5979,7 +6051,7 @@ export function cliNext() {
     if cliFileFound == 0 {
       // A named target that does not exist is a usage error; a file that vanished
       // between the walk and the read is one failing entry.
-      if cliDirMode == 0 && cliTestPoolMode != 2 {
+      if cliDirMode == 0 && cliTestPoolMode < 2 {
         return cliUsageStop("test: cannot read " + cliCurFile)
       }
       return cliTestFileFailed("cannot read " + cliCurFile)
@@ -5997,7 +6069,7 @@ export function cliNext() {
   }
   if st == ST_CHECK_VALIDATE { return cliCheckCurFileRest() }
   if st == ST_TEST_STASH {
-    if cliTestPoolMode == 2 { return cliTestWorkerDone(EXIT_OK, "") }
+    if cliTestPoolMode >= 2 { return cliTestWorkerDone(EXIT_OK, "") }
     cliFileIdx = cliFileIdx + 1
     return cliStartTestFile()
   }
@@ -6014,6 +6086,11 @@ export function cliNext() {
     return cliStartFile()
   }
   if st == ST_TEST_POOLED {
+    if cliRun != 0 {
+      cliCmdData = cliRunData
+      cliState = ST_RUN_DONE
+      return CMD_RUN_BATCH
+    }
     if cliTestUnreadable != "" {
       return cliUsageStop("test: " + cliTestUnreadable)
     }

@@ -1,7 +1,7 @@
 // The whole-compile file cache, part 2: what its key is made of, and how it behaves under load.
 //
-//   * `vl run`, `vl build`, `vl seed` and `vl std` parse their command line in the seed; that parse
-//     is its own action (`args ...` in the trace), keyed on the cwd and the seed's bytes.
+//   * `vl seed`, `vl std` and `vl help` parse their command line in the seed; that parse is its own
+//     action (`args ...` in the trace), keyed on the cwd and the seed's bytes.
 //   * Each seed rung (`$VL_COMPILER_WASM`, `./build/vl-compiler.wasm`, `<tree>/build/...`) is keyed
 //     by the bytes it supplies, and `$VL_STD` by the variable and the std modules under it.
 //   * The host build id is the hash of every host source the binary was built from; the harness's
@@ -65,26 +65,16 @@ it(
   "native compile cache: args: the command-line parse is an action; each flag family misses, a hit replays it",
   () => {
     // Each row is a new key (a miss that stores) whose rerun hits and prints what the cold run
-    // printed with its exit code; a parse that asked the host about a file stores nothing.
+    // printed with its exit code; a parse that asked the host anything stores nothing.
     const s = setupCc("args")
     const alt = altSeed()
-    writeOrFail(s.p + "/built.wasm", "")
     const rows = [
-      ["run: a file", "run main.vl"],
-      ["run: a program argument", "run main.vl a"],
-      ["run: arguments after --", "run main.vl -- -x"],
-      ["run: -e", "run -e print(1)"],
-      ["run: --engine", "run main.vl --engine wasmtime"],
-      ["run: --color=", "run main.vl --color=never"],
-      ["run: --extern", "run main.vl --extern k=1"],
       ["std", "std --help"],
       ["help", "help run"],
       ["an unknown command", "frobnicate"],
     ]
     for row in rows {
-      const argv = split(row[1], " ")
-      // `-e`'s program is one argument with a space in it.
-      const a = if row[0] == "run: -e" { ["run", "-e", "print(1)"] } else { argv }
+      const a = split(row[1], " ")
       const cold = cc(a, s.p, NONE)
       eqList(row[0] + ": cold", cold.args, ["miss", "stored"])
       const warm = cc(a, s.p, NONE)
@@ -99,61 +89,31 @@ it(
     }
     // The cwd and the seed that parses (`$VL_COMPILER_WASM`'s bytes) are keyed.
     must1("mkdir", [s.p + "/sub"])
-    eqList(
-      "another cwd",
-      cc(["run", "../main.vl"], s.p + "/sub", NONE).args,
-      ["miss", "stored"],
-    )
+    eqList("another cwd", cc(HELP, s.p + "/sub", NONE).args, ["miss", "stored"])
     const seed = s.tmp + "/seed.wasm"
     must1("cp", [env("VL_COMPILER_WASM"), seed])
     const viaEnv = [set("VL_COMPILER_WASM", seed)]
-    eqList(
-      "a seed copy, cold",
-      cc(["run", "main.vl"], s.p, viaEnv).args,
-      ["miss", "stored"],
-    )
-    eqList(
-      "a seed copy, warm",
-      cc(["run", "main.vl"], s.p, viaEnv).args,
-      ["hit"],
-    )
+    eqList("a seed copy, cold", cc(HELP, s.p, viaEnv).args, ["miss", "stored"])
+    eqList("a seed copy, warm", cc(HELP, s.p, viaEnv).args, ["hit"])
     put(seed, alt.bytes)
     eqList(
       "the seed overwritten",
-      [first(cc(["run", "main.vl"], s.p, viaEnv).args)],
+      [first(cc(HELP, s.p, viaEnv).args)],
       ["miss"],
     )
-    // A parse that asked the host about a file stores nothing: an unknown flag (its realpath words
-    // the error) and a memory flag on a file (its bytes are read for the wasm magic).
     const refused = ["miss", "not stored (the parse asked the host)"]
-    const bad = [
-      ["run", "--bogus"],
-      ["run", "built.wasm", "--initial-memory=65536"],
-    ]
-    for argv in bad {
-      eqList(
-        join(argv, " ") + ": not stored",
-        cc(argv, s.p, NONE).args,
-        refused,
-      )
-      eqList(
-        join(argv, " ") + ": still a miss",
-        cc(argv, s.p, NONE).args,
-        refused,
-      )
-    }
-    // Any request at all refuses the store, so a host request a later seed's parse adds is refused
-    // too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
+    // A parse that asked the host anything is not stored, so a host request a later seed's parse
+    // adds is refused too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
     for i in 0 until 2 {
       eqList(
         "a faked request",
-        cc(["run", "main.vl"], s.p, [set("VL_TEST_ARGS_REQUEST", "1")]).args,
+        cc(HELP, s.p, [set("VL_TEST_ARGS_REQUEST", "1")]).args,
         refused,
       )
     }
     // Controls: an inert variable hits, a keyed one misses, a bypass one is off, and verify mode
     // covers the kind.
-    const argv = ["run", "main.vl"]
+    const argv = HELP
     eqList("inert", cc(argv, s.p, [set("VL_CACHE_MAX_MB", "64")]).args, ["hit"])
     eqList(
       "keyed",
@@ -173,6 +133,8 @@ it(
     dropAltSeed(alt)
   },
 )
+
+const HELP = ["help", "run"]
 
 function must1(prog: string, args: string[]) {
   const r = runProgram(prog, args)

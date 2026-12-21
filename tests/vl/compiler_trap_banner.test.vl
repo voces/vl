@@ -1,9 +1,9 @@
 // A compiler crash must not wear the program's error. The host knows which module trapped,
 // the seed or the program it instantiated, and a seed trap prints a banner and exits 70, keyed on
 // the instance and never on the message. The pin is both directions: a user's own trap keeps its
-// old output and exit 1. Fixtures are tiny VL programs built by the real seed and handed back as
-// `--compiler`, one trapping inside `compileSrc` (`run`, `build`, `check --codegen`) and one in
-// its start function (the command pump: `check`, `fmt`, `test`).
+// output and exit 1. A trap inside the compile (`run`, `build`, `check --codegen`) is the real seed
+// under `$VL_TEST_COMPILER_TRAP=1`; a seed trapping in its start function (the command pump:
+// `check`, `fmt`, `test`) is a tiny VL program built by the real seed and handed back as `--compiler`.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
@@ -15,10 +15,6 @@ import { env, hasNumbered, scratchDir, vlEnv, writeIn } from "./support/harness"
 // The exit code `report` uses for a crash inside the compiler (sysexits EX_SOFTWARE).
 const EXIT_COMPILER_BUG = 70
 const BANNER = "the compiler itself trapped"
-
-// A seed the host can load whose `compileSrc` then dies on an out-of-bounds index, D1500's trap.
-// `rbyteLen()` rather than a literal `0` so the index is not a constant the emitter could fold.
-const SEED_TRAPS_IN_COMPILE = "const empty: i32[] = []\n\nexport function hostAbi(): i32 { return 2 }\nexport function srcReset(): i32 { return 0 }\nexport function srcPush(c: i32): i32 { return c }\nexport function srcNeedsModules(): i32 { return 0 }\nexport function rbyteLen(): i32 { return 0 }\nexport function rbyteAt(i: i32): i32 { return i }\n\nexport function compileSrc(): i32 {\n  return empty[rbyteLen()]\n}\n"
 
 // A seed whose top level traps, so instantiation fails before the ABI handshake. No `print`:
 // an unknown-import failure is a link error rather than the trap under test.
@@ -105,76 +101,6 @@ function hasBoomAtLib(text: string): boolean {
     from = k + 1
   }
 }
-
-it(
-  "vl-compiler-trap-banner: a trap INSIDE compileSrc banners, names the file, and exits 70",
-  () => {
-    const dir = scratchDir("trap-banner-compile")
-    const seed = buildFixture(dir, "seed_compile_trap", SEED_TRAPS_IN_COMPILE)
-    const prog = writeIn(dir, "probe.vl", USER_FINE)
-    const cmds: string[][] = [
-      ["run", prog],
-      ["build", prog, "-o", dir + "/probe.wasm"],
-    ]
-    for cmd in cmds {
-      const args: string[] = []
-      for a in cmd { args.push(a) }
-      args.push("--compiler")
-      args.push(seed)
-      const r = vl(args)
-      if r.code != EXIT_COMPILER_BUG {
-        fail(
-          "vl "
-            + cmd[0]
-            + ": want exit \{EXIT_COMPILER_BUG} when the compiler traps, got \{r.code}\n"
-            + r.err,
-        )
-      }
-      const lines = banner(r)
-      if lines.length != 1 {
-        fail(
-          "vl "
-            + cmd[0]
-            + ": want exactly one banner line, got \{lines.length}\n"
-            + r.err,
-        )
-      }
-      // The banner has to read as "not your fault" and name the file.
-      if !lines[0].includes(prog) {
-        fail(
-          "vl "
-            + cmd[0]
-            + ": the banner does not name the source file\n"
-            + lines[0],
-        )
-      }
-      if !r.err.includes("bug in vl, not in your program") {
-        fail(
-          "vl " + cmd[0] + ": the banner does not say whose bug it is\n" + r.err,
-        )
-      }
-      // The seed's size identifies which compiler crashed in a report from an unseen checkout.
-      const size = fileSize(seed)
-      if size is IoError { fail("could not size " + seed + ": " + size.msg) }
-      if !r.err.includes("seed \{size} bytes") {
-        fail(
-          "vl "
-            + cmd[0]
-            + ": the banner should carry the resolved seed's size (\{size})\n"
-            + r.err,
-        )
-      }
-      // The underlying failure must still be printed, unchanged, below it.
-      if !r.err.includes("wasm trap: out of bounds array access") {
-        fail("vl " + cmd[0] + ": the original error was swallowed\n" + r.err)
-      }
-      // A seed with no `trapSiteBuild` names no declaration rather than failing the report.
-      if hasTrapSiteLine(r.err) {
-        fail("vl " + cmd[0] + ": a seed with no trap site named one\n" + r.err)
-      }
-    }
-  },
-)
 
 it(
   "vl-compiler-trap-banner: the command pump (check / fmt / test) banners on a seed that traps at start",
@@ -377,6 +303,28 @@ it(
       }
       if !r.err.includes(want) {
         fail("vl " + cmd[0] + ": want `" + want + "`\n" + r.err)
+      }
+      // The banner reads as "not your fault", names the file and the resolved seed's size (which
+      // identifies the compiler in a report from an unseen checkout), and the trap prints below it.
+      if !banner(r)[0].includes(prog)
+        || !r.err.includes("bug in vl, not in your program") {
+        fail(
+          "vl "
+            + cmd[0]
+            + ": the banner does not name the file and whose bug it is\n"
+            + r.err,
+        )
+      }
+      const size = fileSize(seedPath())
+      if size is IoError { fail("could not size the seed: " + size.msg) }
+      if !r.err.includes("seed \{size} bytes")
+        || !r.err.includes("wasm trap: ") {
+        fail(
+          "vl "
+            + cmd[0]
+            + ": want the seed's size (\{size}) and the trap itself\n"
+            + r.err,
+        )
       }
     }
     // The control: unarmed, the same program builds.
