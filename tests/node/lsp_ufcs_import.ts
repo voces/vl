@@ -501,7 +501,7 @@ test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: igno
 // `onCodeAction` arm, which is why it no longer awaits anything.
 test("seed: the quick-fix appears on the D1230 diagnostic and applying it fixes the file", { skip: ignore }, async () => {
   // `area` is an ORPHAN self-function — `Box`'s home ("./shapes") does not export it, so
-  // type-bound resolution does not fire and the import is still needed (D1230's domain).
+  // type-bound resolution does not fire and the import is still needed.
   // An object receiver gives the diagnostic a member-exact range, which the range-based
   // quick-fix reads.
   const shapes = "export type Box = { v: i32 }\nexport function box(v: i32): Box { return { v: v } }\n";
