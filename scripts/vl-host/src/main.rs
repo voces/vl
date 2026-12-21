@@ -9736,7 +9736,7 @@ fn spawn_exe(tool: &str) -> Option<String> {
 /// output. Binaryen spins a worker per core by default; past a handful the extra threads buy
 /// little wall time and cost CPU and memory, so unless `$BINARYEN_CORES` is set the run gets
 /// `$VL_JOBS`, else at most `BINARYEN_CORES_DEFAULT`. The output does not depend on the count.
-fn spawn_tool<'a>(exe: &str, argv: impl Iterator<Item = &'a str>) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+fn spawn_tool<'a>(tool: &str, exe: &str, argv: impl Iterator<Item = &'a str>) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(argv);
     if std::env::var_os("BINARYEN_CORES").is_none() {
@@ -9748,7 +9748,7 @@ fn spawn_tool<'a>(exe: &str, argv: impl Iterator<Item = &'a str>) -> Result<(i32
         };
         cmd.env("BINARYEN_CORES", cores.to_string());
     }
-    let o = cmd.output().map_err(|e| Error::from(e).context(format!("running `{exe}`")))?;
+    let o = cmd.output().map_err(|e| Error::from(e).context(format!("running {tool} `{exe}`")))?;
     Ok((o.status.code().unwrap_or(-1), o.stdout, o.stderr))
 }
 
@@ -10502,7 +10502,7 @@ fn pump_session(
                 read_module_key(&format!("{SPAWN_QUERY}{tool}"));
                 match spawn_exe(&tool) {
                     Some(exe) => {
-                        let (code, out, err) = spawn_tool(&exe, argv.split_terminator('\n'))?;
+                        let (code, out, err) = spawn_tool(&tool, &exe, argv.split_terminator('\n'))?;
                         if !out.is_empty() {
                             sink.out(String::from_utf8_lossy(&out).into_owned())?;
                         }
