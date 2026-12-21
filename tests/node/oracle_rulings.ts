@@ -26,7 +26,7 @@ test("oracle: a write in a loop body never entered pins the list (D18446)", () =
   ].join("\n"), ["other"]);
 });
 
-// Coordinator ruling 2026-12-04: an empty literal takes its destination's type. Called through a join
+// An empty literal takes its destination's type. Called through a join
 // with an annotated lambda, the hole function's parameter is the lambda's `string[]`.
 test("oracle: an empty literal handed through a join takes the join's parameter type", () => {
   want("join", [

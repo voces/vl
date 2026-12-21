@@ -21,7 +21,7 @@
 # STALE WARM SEED: a seed that cannot compile current source is a loud failure, exit 1, the
 # seed untouched. Only --allow-refetch (CI's restored caches, agent setup) replaces it with a
 # fetched `seed-latest` and retries once: a silent swap built the source with another compiler
-# and looked like a fixpoint (coordinator ruling, 2026-11-25).
+# and looked like a fixpoint.
 #
 # STALE-SEED FAILURE: a seed (cached or fetched) that predates a language
 # construct newly used BY THE COMPILER ITSELF cannot compile current source (e.g.
@@ -57,8 +57,7 @@
 # `compile(fixpoint) == fixpoint` beside the run (proof-latency-2026-12.md §7 item 5). A marker
 # `<seed>.optimized` names the fixpoint and its hash; every tool that measures the seed itself
 # reads the fixpoint through scripts/fixpoint-seed.sh. CI and the gate jobs refresh this way, where
-# many compiles follow one refresh; the local edit-refresh-run loop stays plain
-# (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
+# many compiles follow one refresh; the local edit-refresh-run loop stays plain. VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
 # --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the fixpoint the
@@ -474,8 +473,7 @@ if [ -n "$FUEL_STASH" ]; then
     echo "stashed $(basename "$side") in $FUEL_STASH"
   done < <(VL_SEED_CACHE_DIR="$WORK/fuel-$FUEL_RUNG" "$VL" seed --cache-files --compiler "$OUT")
 fi
-# Compiled forms live in the seed cache, keyed by content, never beside the seed
-# (docs/internals/cli-design.md); one left there by an older `vl`
+# Compiled forms live in the seed cache, keyed by content, never beside the seed; one left there by an older `vl`
 # is never read, so it is removed.
 rm -f "$OUT".cwasm "$OUT".*.cwasm
 # RECORD WHAT THIS SEED WAS BUILT FROM. A grade taken against `$OUT` is a grade of these

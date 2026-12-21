@@ -1,4 +1,4 @@
-// The acceptance grid for spec T3.6's literal-adoption rule (owner ruling 4.3): one program per
+// The acceptance grid for spec T3.6's literal-adoption rule: one program per
 // literal × typed member × join form, each printing the literal arm's runtime type. A `.want`
 // file beside each program holds the type the rule gives; the oracle agrees with every one.
 // Kind: oracle

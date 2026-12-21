@@ -32,8 +32,7 @@ test("shared-memory: a defined shared memory is exported backed by a SharedArray
 // One module, two instances, the reviewer's ordering: A writes and allocates, THEN B
 // instantiates. VL emits no data segment, so B's instantiation writes nothing and A's plain
 // stores survive; B reads them through its own instance. The `std:buffer` bump pointer lives in
-// the shared memory, so B's first `Buffer` lands after A's
-// (docs/internals/cli-design.md).
+// the shared memory, so B's first `Buffer` lands after A's.
 //
 // `fill` stamps every word of a new `Buf`; `stress` makes `count` of them back to back and
 // answers where its record of them starts (the bases, then the lengths, in a `Buf` of its own).

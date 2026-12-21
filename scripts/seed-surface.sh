@@ -3,7 +3,7 @@
 # not. The surface is everything those tests execute or read: the host, the seed scripts and what
 # they source, the seed's half of the host-ABI handshake (`hostAbi()` in compiler/driver.vl and
 # the two entries that export it), the suite, its harness, the std it imports, its runner and the
-# workflow (coordinator ruling, 2026-12-04). The change is the diff from the merge-base with
+# workflow. The change is the diff from the merge-base with
 # $SEED_SURFACE_BASE (default origin/master) plus the working tree; SEED_SURFACE_ALL=1 forces 0.
 # Kind: ci
 #
