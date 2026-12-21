@@ -787,7 +787,7 @@ except where that would promise what the type lacks.
 - **`new` types:** a `new` type ([T10.2](#t10-2)) as `T` itself fits only `_` and a pattern that names it.
   An `infer` name may be bound to one.
 - **Kinds:** `record` fits one record type, `function` fits one function type, and a list, map or
-  set pattern fits one list, map or set type, `readonly` or not (records.md [§T4.9](records.md#t4-9)). None of them
+  set pattern fits one list, map or set type, `readonly` or not ([records.md §T4.9](records.md#t4-9)). None of them
   fits a union of those types.
 - **`never`:** at `never`, no arm fits, `_` included, and the call is refused: "no arm of `f`'s
   match accepts `never`".
@@ -810,8 +810,9 @@ print(keep("a")) // prints a
 <a id="t9-11c"></a>**T9.11c** A type test, `if T is X { … } else if T is Y { … } else { … }`, asks the same fit
 as an arm, and each instance keeps the block of the first branch whose test holds.
 
-- `T is X` is only the whole condition of an `if` or an `else if`: not under `!`, `&&` or `||`,
-  not in a `while`, and not as a value. `T !is X` is refused.
+- A type test, `T is X` or `T !is X`, is the whole condition of an `if` or an `else if`, and is
+  refused anywhere else. `T !is X` puts the fit in its `else`, as `x !is O` does
+  ([narrowing.md §N2.5](narrowing.md#n2-5)).
 - `refuse "message"` may be the whole block of a branch.
 - Code after a branch that always exits is dead at the instances where its test holds.
 - An unbounded chain ends with an `else`.
@@ -895,10 +896,11 @@ print(names(["a"])[0]) // prints text
 > reaches the function while its own body is being checked, as a walk over a recursive type does,
 > needs the result first.
 
-<a id="t9-11e"></a>**T9.11e** Inside an arm or branch, `T` is bounded by the pattern for reads only. Outside its
-arms and branches, a type parameter the function matches, tests or walks has no bound.
+<a id="t9-11e"></a>**T9.11e** Inside an arm, or a branch where `T` fits `X`, `T` is bounded by `X` for
+reads only. Outside its arms and branches, a type parameter the function matches, tests or walks
+has no bound.
 
-- **Narrowing:** `T` gains the upper bound `X`, read-only where `X` has slots (records.md [§T4.9](records.md#t4-9)),
+- **Narrowing:** `T` gains the upper bound `X`, read-only where `X` has slots ([records.md §T4.9](records.md#t4-9)),
   as through a [T9.2](#t9-2) bound. A value `x: T` keeps the type `T`: a member, operator or call on it
   resolves through `X`, and `x` itself is returned or delivered as a `T`.
 - **Reads only:** a write through a value of `T` (a field, element or entry store, or a member
@@ -959,11 +961,11 @@ print(strings({ a: "x", b: 1, c: "y" })) // prints 2
 There are four, and `infer` binds nowhere else: not in a signature and not in a type alias.
 
 - `(infer E)[]`: `E` is the element type.
-- `{[infer K]: infer V}`: `K` is the key type and `V` the value type (records.md [§T7.1](records.md#t7-1)). `K` is a
-  key type by the map's own rule (records.md [§T7.3](records.md#t7-3)), so the pattern adds no bound.
+- `{[infer K]: infer V}`: `K` is the key type and `V` the value type ([records.md §T7.1](records.md#t7-1)). `K` is a
+  key type by the map's own rule ([records.md §T7.3](records.md#t7-3)), so the pattern adds no bound.
   `{[string]: infer V}` is the pattern with its key fixed: it fits only a map keyed by `string`.
   `Map<infer K, infer V>` is the same pattern in [T7.1](records.md#t7-1)'s longer spelling.
-- `Set<infer E>`: `E` is the element type (records.md [§T7.2](records.md#t7-2)).
+- `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
 - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
   `null`.
 
@@ -1052,8 +1054,8 @@ declaration. Any other is checked at each call that reaches it.
   The parts of a type are the type itself, a record's field types, a list's element type, a map's
   key and value types, a set's element type, a nullable's type without `null`, and the parts of
   each of these. A type has finitely many parts, since a generic type that uses itself at a larger
-  type argument is refused ([T9.8](#t9-8)). VL has no tuples (records.md [§T6.3](records.md#t6-3)), and an optional field is a
-  field of a nullable type (records.md [§T5.1](records.md#t5-1)), so the list is complete.
+  type argument is refused ([T9.8](#t9-8)). VL has no tuples ([records.md §T6.3](records.md#t6-3)), and an optional field is a
+  field of a nullable type ([records.md §T5.1](records.md#t5-1)), so the list is complete.
 - **Refusals:** a refusal at a call names the call chain that reached it and the step that produced
   it: the arm or branch taken and the field walked.
 - **As a value:** a shape function named where the expected type or explicit type arguments fix
@@ -1095,8 +1097,9 @@ const g = name // refused: a shape function is a value only where its type param
 > Status: partly built (D18835). A type match or type test over an unbounded type parameter is
 > built, with `refuse`, at a call and through a generic that passes its type parameter on, and a
 > match's `infer` patterns with it; in a list `infer` or `string` arm a value of `T` is read
-> through the pattern. A map or set arm's reads go through the instance only. Not built: an
-> `infer` pattern in a type test, an `infer` name as a value test's type (D19688), a list, map or set `infer` name bound to a sub-word integer (D19711), a
+> through the pattern. A map or set arm's reads go through the instance only. Not built: `T !is X`
+> (refused as a type test not in an `if` condition), an `infer` pattern in a type test, an
+> `infer` name as a value test's type (D19688), a list, map or set `infer` name bound to a sub-word integer (D19711), a
 > loop over `T` in an arm a call does not take (D19712), a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
 > open, and a shape function as a value at a reference where the check records no vector for it
