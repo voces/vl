@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whether a pull request's changed paths reach a CI job or the PR sweep: prints `true` or `false`.
+# Whether a pull request's changed paths reach a CI job: prints `true` or `false`.
 # Kind: ci
 #
 #   git diff --name-only <base>...<head> | scripts/ci-needs.sh <job>
@@ -11,12 +11,11 @@
 # outside every job's list (a doc, a tool no job runs) skips. ci.yml runs the job's steps only on
 # `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
 set -euo pipefail
-job=${1:?usage: scripts/ci-needs.sh <l2|engine|sweep> < changed-paths}
+job=${1:?usage: scripts/ci-needs.sh <l2|engine> < changed-paths}
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|scripts/optimize-seed\.vl$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
 case "$job" in
   l2) own='^(scripts/self-compile|scripts/heap-headroom\.vl$|scripts/alloc-census\.ts$)' ;;
   engine) own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
-  sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/vl/support/harness\.vl$|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|lib/shared-instance|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
 paths=$(cat)

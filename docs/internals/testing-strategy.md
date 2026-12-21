@@ -7,7 +7,7 @@ Rule for adding, keeping, and deleting checks in `scripts/gate.sh` and `.github/
 **A check earns its place by catching a breakage nothing else catches.** A redundant check (every breakage it catches also breaks at least one surviving check) is deleted; any unique intent is folded into the survivor as a case or assertion.
 
 - **Fast tier**: runs on every PR push — lint, ratchets, health caps, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
-- **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected (`ci-bisect`) and reverted.
+- **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected and reverted.
 - **Records are not just tests**: open inventory witnesses (`docs/internals/inventory/D*.md`, graded by `scripts/check-filed-witnesses.vl`) and corpus cells (`scripts/silent-sweep/`) record defects; deleting them requires measurement and owner sign-off.
 
 ## 2. Measuring redundancy: the kill matrix
@@ -48,7 +48,7 @@ The LSP, playground, and case suite compile multiple programs on one instance:
 
 Capability-matrix templates (`scripts/capability-probes/matrix/*.matrix.vl`) grade one capability across all delivery positions:
 
-- **CI**: `scripts/capability-matrix-shard.vl` splits templates into 8 hash shards. PRs grade touched templates plus a rotating 1/8th shard (all 8 if the grader itself changes). Master grades all 8 shards hourly (`master-gates.yml`) and nightly (`sweep.yml`).
+- **CI**: `scripts/capability-matrix-shard.vl` splits templates into 8 hash shards, and nightly grades all 8.
 - **Holdouts** (`scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`): every non-`RUNS`, non-`OWED` cell must have a holdout file. A shard fails on:
   - an unheld red cell;
   - a held cell that is no longer red (delete the holdout so the list only shrinks);

@@ -19,7 +19,6 @@ import { Utf8Error } from "std:utf8"
 import { toString } from "std:fmt"
 import { join, startsWith } from "std:str"
 import { JsonMap, die, envOr, hasFlag, isFile, jsonStr } from "../../lib/common"
-import { holdoutVerdict, holdouts } from "../../lib/holdouts"
 import {
   Idx,
   audit,
@@ -123,21 +122,12 @@ function isSilent(cls: string): boolean {
   return false
 }
 
-// The cells of `recs` (cell -> class) whose class is clause-1, holdouts aside: a baseline may
+// The cells of `recs` (cell -> class) whose class is clause-1: a baseline may
 // not accept a wrong value, a trap or an invalid module, so each one blocks until fixed or removed.
-function clause1Cells(
-  recs: Map<string, string>,
-  held: Map<string, string>,
-): string[] {
+function clause1Cells(recs: Map<string, string>): string[] {
   const out: string[] = []
   for c, cls in recs {
     if !isSilent(cls) { continue }
-    if (
-      held[HERE + "/cells/" + c + ".vl"] != null
-      || held[HERE + "/named/" + c + ".vl"] != null
-    ) {
-      continue
-    }
     out.push(c + " (" + cls + ")")
   }
   return sortStrings(out)
@@ -248,7 +238,7 @@ function mainReport(args: string[]): i32 {
   if !writing {
     const was: Map<string, string> = Map()
     for c, b in loadCells(baseline) { was[c] = strField(b, "class") }
-    const bad = clause1Cells(was, holdouts())
+    const bad = clause1Cells(was)
     if bad.length > 0 {
       sayClause1(bad, "BASELINE (\{baseline})")
       return 1
@@ -263,7 +253,7 @@ function mainReport(args: string[]): i32 {
   if writing {
     const classes: Map<string, string> = Map()
     for c in cells { classes[c] = (now[c] ?? { cls: "", msg: "" }).cls }
-    const bad = clause1Cells(classes, holdouts())
+    const bad = clause1Cells(classes)
     if bad.length > 0 {
       sayClause1(bad, "OUTCOME, baseline not written")
       return 1
@@ -296,20 +286,8 @@ function mainReport(args: string[]): i32 {
   const floored: Move[] = []
   const intoSilent: Move[] = []
   const other: Move[] = []
-  // A holdout is graded by its refusal alone, and its baseline row is not read.
-  const held = holdouts()
-  const heldBad: string[] = []
-  let nheld = 0
   for c in cells {
     const v = now[c] ?? { cls: "", msg: "" }
-    let hk = HERE + "/cells/" + c + ".vl"
-    if held[hk] == null { hk = HERE + "/named/" + c + ".vl" }
-    if held[hk] != null {
-      nheld = nheld + 1
-      const why = holdoutVerdict(hk, v.cls != "loud emit reject", v.msg)
-      if why != "" { heldBad.push(why + " (now " + v.cls + ")") }
-      continue
-    }
     const b = before[c]
     if b == null { continue }
     const bcls = strField(b, "class")
@@ -355,11 +333,7 @@ function mainReport(args: string[]): i32 {
       "\ndistilled: REGRESSION — \{toString(floored.length)} floor-set cell(s) went silent",
     )
   }
-  if nheld > 0 {
-    print("  holdouts: \{toString(nheld)} graded as an expected refusal")
-  }
-  for w in heldBad { print("distilled: HOLDOUT — " + w) }
-  if lost.length > 0 || floored.length > 0 || heldBad.length > 0 { return 1 }
+  if lost.length > 0 || floored.length > 0 { return 1 }
   if hasFlag(args, "--verify-fresh") {
     if moved > 0 {
       print(
