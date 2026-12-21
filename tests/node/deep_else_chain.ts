@@ -1,4 +1,4 @@
-// A LONG `else if` CHAIN COSTS NO COMPILER STACK (D1990): the editor half.
+// A LONG `else if` CHAIN COSTS NO COMPILER STACK: the editor half.
 //
 // A `match` desugars to an if/else chain whose `else` holds the next `if`, so an N-arm match
 // is an AST N levels deep, and a hand-written `else if` chain is the same shape. Every pass

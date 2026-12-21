@@ -1,4 +1,4 @@
-// A GLOBAL'S INITIALIZER IS TAKEN APART ONLY WHERE ITS RECORD OPERAND IS A `struct.new` (D3679).
+// A GLOBAL'S INITIALIZER IS TAKEN APART ONLY WHERE ITS RECORD OPERAND IS A `struct.new`.
 //
 // The inline-record step stores a never-written record's fields in a parent that a constant
 // expression builds by deleting the operand's `struct.new`. A `global.get` operand cannot be

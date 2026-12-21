@@ -17,7 +17,7 @@ import { treeKind, type T25Resolver, useJoin } from "./t25.ts";
 export class Trap extends Error {}
 export class TypeFault extends Error {}
 // A constant that cannot take the width the oracle gave it. The checker types a literal
-// from its later uses (T2.5, D3246), which a dynamic oracle cannot see, so this is no verdict.
+// from its later uses (T2.5), which a dynamic oracle cannot see, so this is no verdict.
 export class LitFault extends Unsupported {}
 
 // ── values ─────────────────────────────────────────────────────────────────────────
@@ -28,7 +28,7 @@ export class Flt { v: number; w: 32 | 64; constructor(v: number, w: 32 | 64) { t
 // `wideDec`: the tree holds a decimal literal outside i32, which makes a radix tree i64-wide.
 // `join`: the value of an `if` whose arms are constants. It adopts its use's type like a constant
 // but is no part of an exact tree, since E9.1 does not list `if`.
-// The value `if` and `match` nodes that are another join's arm value (D3657).
+// The value `if` and `match` nodes that are another join's arm value.
 const nestedJoins = new WeakSet<object>();
 export class Lit {
   wideDec = false;
@@ -70,7 +70,7 @@ function v64(l: Lit): bigint {
 function widthDep(l: Lit): boolean { return l.w64 !== null || l.trap64; }
 
 // A read of a decimal `const` is its value written in place (T2.4), so its width is the value's,
-// not its spelling's; a radix tree's read computes the tree at its own use (D14990), so it keeps it.
+// not its spelling's; a radix tree's read computes the tree at its own use, so it keeps it.
 function constRead(l: Lit): Lit {
   if (l.radix || l.i === null || !l.wideDec) return l;
   const c = new Lit(l.i, l.f, l.radix, l.q);
@@ -92,13 +92,13 @@ const namedAt = new WeakMap<Rec, { name: string; env: Env }>();
 // An imported type's declaring module.
 const tyDefHome = new WeakMap<TyDef, Env>();
 // The record type each record value was last delivered at: the static type a union it reaches
-// next was handed it at (D17977).
+// next was handed it at.
 const deliveredAt = new WeakMap<object, string>();
 // The union binding a record last entered, carried with the value: a function that hands it back
 // unannotated leaves its static type unknown, yet it holds the arm it took there.
 const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: Env }>();
 
-// Whether an `is` subject's static type has an integer arm, by subject node (D3689).
+// Whether an `is` subject's static type has an integer arm, by subject node.
 const intArmOf = new WeakMap<object, boolean>();
 // The `i32`, `i64` and `f64` types among an `is` subject's static arms, by subject node (T3.3).
 const intOwnArmsOf = new WeakMap<object, Set<string>>();
@@ -172,7 +172,7 @@ function scanIsFlow(body: Stmt[]): void {
   stmts(body, new Map());
 }
 
-// Whether an operand node's static type is a two-width integer literal set (D3512).
+// Whether an operand node's static type is a two-width integer literal set.
 const mixedSetOf = new WeakMap<object, boolean>();
 // The instance-typed oracle's recorder (design note 2026-11-30-oracle-instance-typing.md): off
 // unless `oracle.ts instances` asks, so the graded runs pay nothing.
@@ -273,12 +273,12 @@ const declaredFields = new WeakMap<object, Set<string>>();
 // Records a binding holds: shared, so a delivery into a wider record type cannot rebuild their
 // numbers in place; a read through each handle converts at that handle's type instead.
 const held = new WeakSet<object>();
-// Lists a binding holds: a `readonly` delivery of one is a view, not a rebuild (D18186).
+// Lists a binding holds: a `readonly` delivery of one is a view, not a rebuild.
 const boundList = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
 // A map's static type at its last delivery to a map type, and the arm of a union of map types it
-// was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling, D2701).
+// was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling).
 const mapTy = new WeakMap<object, string>();
 const mapArm = new WeakMap<object, string>();
 // Checker-sourced fact 1: the literal bindings whose adoption D2996's re-check undid, as
@@ -308,7 +308,7 @@ function adoptedTy(spelling: string): Ty | null {
   return adoptedTys.get(spelling)!;
 }
 // The empty `[]`, `Map()` or `Set()` a container was built from: the program's writes into it fix
-// its element (D18027). A map's write is its key and value, as a `KV`.
+// its element. A map's write is its key and value, as a `KV`.
 const siteOf = new WeakMap<object, object>();
 export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this.v = v; } }
 
@@ -316,15 +316,15 @@ export class KV { k: Val; v: Val; constructor(k: Val, v: Val) { this.k = k; this
 // `recv[k] = x`, whose receiver is a name the scanned body binds or sees. Each operand is a
 // literal (`args`) or an unshadowed name (`names`), else null in both. `at` is the write's node.
 // `self[i]`: operand `i` is the variable of an enclosing `for` over the receiver itself, an element of
-// the list written back into it (D18446).
+// the list written back into it.
 // `arms`: a written `if` value's arm values, for a join whose arms are literals, names or element reads.
 type TextWrite = { recv: string; op: "push" | "add" | "set" | "index"; args: (Expr | null)[]; names: (string | null)[]; self: boolean[]; arms: (Expr[] | null)[]; line: number; at: Expr };
 const textWrites = new WeakMap<Stmt[], TextWrite[]>();
 // The write nodes whose receiver an enclosing `if recv is T` of the same function body narrows: a
-// write at `T` (D16047), which a scan of a body enclosing that `if` marks.
+// write at `T`, which a scan of a body enclosing that `if` marks.
 const narrowedWrites = new WeakSet<Expr>();
 
-// The writes in `body` and everything nested in it, whether or not they run (D16047, D18043). A
+// The writes in `body` and everything nested in it, whether or not they run. A
 // name a nested scope declares (a parameter, a loop variable, a nested block's binding) shadows
 // the body's own for that scope. Receivers are bare names; a write through a field is not read.
 function writesIn(body: Stmt[]): TextWrite[] {
@@ -456,8 +456,8 @@ class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 // `tree`: an un-annotated `const`'s float constant tree, folded again at each read's use type (E9.1).
 // `init`: an un-annotated binding's initializer, which `staticTy` reads its static type through.
 // `arm`: the arm a record took where it was delivered into this union-typed binding, when that is
-// its static type there or a union binding's it was handed on from (D17977).
-// `unset`: a `let` with no initialiser not yet assigned, whose read traps (D14360, D16023); a
+// its static type there or a union binding's it was handed on from.
+// `unset`: a `let` with no initialiser not yet assigned, whose read traps; a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
 type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean; intSpelled?: boolean };
 type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
@@ -525,7 +525,7 @@ function optBelow(e: Expr): boolean {
   }
 }
 // The scope a function created in `env` closes over: a name a local further down will bind, but
-// that names a function now, stays the function inside it (D3604).
+// that names a function now, stays the function inside it.
 function fnFirstEnv(env: Env, below: ((n: string) => boolean) | null = null): Env {
   let w: Env | null = null;
   for (let e: Env | null = env; e; e = e.parent) {
@@ -567,13 +567,13 @@ export class Env {
     throw new Unsupported("relative import outside a multi-file case");
   }
   // The bindings this scope's body declares further down, not yet run: a read of one before its
-  // declaration traps, except a literal `const`, which is its value wherever it stands (D3246).
+  // declaration traps, except a literal `const`, which is its value wherever it stands.
   pending = new Map<string, Extract<Stmt, { k: "let" }>>();
-  // Block-local functions whose declaration has not run yet (D3608).
+  // Block-local functions whose declaration has not run yet.
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
   places = new Map<string, Val>();
-  // Names a function created here resolves to the function, though a local below takes them (D3604).
+  // Names a function created here resolves to the function, though a local below takes them.
   fnFirst: Set<string> | null = null;
   lookupPlace(k: string): Val | undefined {
     return this.places.has(k) ? this.places.get(k) : this.parent?.lookupPlace(k);
@@ -621,7 +621,7 @@ const BUILTIN_TY = new Set([...NUMERIC, "boolean", "string", "void", "never", "a
 const WIDENS: Record<string, string[]> = { i32: ["i64", "f64"], f32: ["f64"] };
 const ANY: Ty = { k: "name", name: "any", args: [] };
 
-// An f32 renders at its own width (lexical.md L7.3a; D18496): its exact decimal rounded
+// An f32 renders at its own width (lexical.md L7.3a): its exact decimal rounded
 // half-even to the fewest digits whose f32 rounding is the value, then a neighbour where the
 // rounded one falls in the narrower gap below a power of two. Independent of the hosts' test.
 const f32dv = new DataView(new ArrayBuffer(8));
@@ -736,7 +736,7 @@ function litTo(l: Lit, k: string, cast = false): Val {
     switch (k) {
       case "f64": return new Flt(f, 64);
       case "f32": return new Flt(f32Finite(f, l.q && l.q[0] !== 0n ? ratToF32(l.q[0], l.q[1]) : Math.fround(f)), 32);
-      // T2.5 (D18493): a float constant is a float wherever it goes, so outside a cast it
+      // T2.5: a float constant is a float wherever it goes, so outside a cast it
       // adopts no integer type (the checker refuses it at an integer slot; a comparison meets at the
       // float).
       case "i32": case "i64":
@@ -755,7 +755,7 @@ function radixValue(l: Lit): bigint {
 }
 
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
-// At a destination or a peer the float must hold it exactly, as a decimal literal must (D1890);
+// At a destination or a peer the float must hold it exactly, as a decimal literal must;
 // only `as f32` / `as f64` rounds. The bit-pattern reading is for integer contexts only.
 function radixFloat(u: bigint, w: 32 | 64, round: boolean): Flt {
   const v = w === 32 ? Math.fround(Number(u)) : Number(u);
@@ -898,7 +898,7 @@ function floatJoinTree(e: Expr): boolean {
 function isConstTree(e: Expr, env?: Env): boolean {
   if (isNumLit(e)) return true;
   // A name whose only declaration is a `const` of a constant tree is that constant (T2.4, Q8); a
-  // block-local one is, once declared, when `env` is given (D18473).
+  // block-local one is, once declared, when `env` is given.
   if (e.k === "id") return constNames.has(e.name) || !!env?.lookup(e.name)?.tree;
   if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e, env);
   return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l, env) && isConstTree(e.r, env);
@@ -1199,7 +1199,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
 // peer computes at a wider destination instead, the peer widened (E9.1, D3043: an i64
 // binding, return, argument or operator peer adopts the literal tree).
 function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
-  // A typed count never types the operand (Q8, D16378): an `i64` count shifts an `i32` value by
+  // A typed count never types the operand (Q8): an `i64` count shifts an `i32` value by
   // the count modulo 32, as the wasm shift takes it.
   if (["<<", ">>", ">>>"].includes(op) && typeof a === "number" && typeof b === "bigint") b = Number(BigInt.asUintN(5, b));
   if (a instanceof Lit && b instanceof Lit && (a.join || b.join)) {
@@ -1217,7 +1217,7 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
   }
   if (a instanceof Lit && b instanceof Lit) return litArith(op, a, b, expK);
   let ka = a instanceof Lit ? null : numKind(a), kb = b instanceof Lit ? null : numKind(b);
-  // D3043: with no destination, an integer constant that does not fit its `i32` peer is `i64`.
+  // With no destination, an integer constant that does not fit its `i32` peer is `i64`.
   if (!expK && (ka === null) !== (kb === null)) {
     const lit = (a instanceof Lit ? a : b) as Lit;
     // A tree over a literal join is typed by its arms, not its value (E9.1 does not list `if`).
@@ -1412,7 +1412,7 @@ export class Interp {
 
   // The writes the program text holds into each empty-literal site, resolved through the scopes
   // this run entered: a write in an arm not taken or a closure never called pins its list as an
-  // executed one does (T6.1, D16047). A body is resolved in
+  // executed one does (T6.1). A body is resolved in
   // at most its first 32 scopes; a written value that is neither a literal nor a name is not read.
   textPins(): Map<object, Val[]> {
     const found = new Map<object, { v: Val; line: number; key: string }[]>();
@@ -1444,7 +1444,7 @@ export class Interp {
           }
           const v = n ? env.lookup(n)?.v : undefined;
           // An element of the list written back into it, by a loop the run never entered: the list
-          // is written, at the read-only default element (D18446; D17968's ruling).
+          // is written, at the read-only default element (D17968's ruling).
           return v === undefined && w.self[i] ? 0 : v;
         });
         if (vals.some((v) => v === undefined || v === VOID)) continue;
@@ -1516,7 +1516,7 @@ export class Interp {
     }
     if (t.k === "typeof") return this.resolve(this.typeofTy(t.path, env), env, seen + 1);
     if (t.k !== "name") return t;
-    // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet (D18678).
+    // M5.3: a declared `type` shadows a built-in type of its name; a type parameter does not yet.
     const d = env.lookupTy(t.name);
     if (BUILTIN_TY.has(t.name) && (!d || d === "param")) return t;
     if (t.name === "Set" && !d) return t;
@@ -1586,7 +1586,7 @@ export class Interp {
           case "i64": return typeof v === "bigint" || (v instanceof Lit && v.i !== null);
           case "f64": return (v instanceof Flt && v.w === 64) || (v instanceof Lit && v.f !== null);
           case "f32": return v instanceof Flt && v.w === 32;
-          // A set's element type is read off its elements, as a list's is (D2519).
+          // A set's element type is read off its elements, as a list's is.
           case "Set": return v instanceof VSet && (t.args.length !== 1 || [...v.m.values()].every((x) => this.fits(x, t.args[0], env, memo, exact)));
         }
         throw new Unsupported("type " + t.name);
@@ -1598,7 +1598,7 @@ export class Interp {
       case "lit":
         if (typeof t.v === "bigint") {
           if ((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) {
-            // A subject with an arm of the literal's own type passes only that arm (T3.3, D19083).
+            // A subject with an arm of the literal's own type passes only that arm (T3.3).
             const base = t.v >= -2147483648n && t.v <= 2147483647n ? "i32" : "i64";
             const vk = typeof v === "number" ? "i32" : "i64";
             return !(exact && this.litOwnArms.has(base) && vk !== base);
@@ -1618,13 +1618,13 @@ export class Interp {
         if ([...memo].some((m) => (m as unknown[])[0] === v && (m as unknown[])[1] === t)) return true;
         memo.add(key);
         // An `is` over an empty list at any depth reads the type it was built at (ruling 4.4),
-        // passing where either element type holds the other's (D4771, D16989).
+        // passing where either element type holds the other's.
         const bl = exact && v.length === 0 ? builtAt.get(v) : undefined;
         if (bl) {
           const bt = this.resolve(bl.t, bl.env);
           if (bt.k === "list") return this.subTy(t.el, env, bt.el, bl.env) || this.subTy(bt.el, bl.env, t.el, env);
         }
-        // A `readonly` view reads each scalar element at its own element type (D2411).
+        // A `readonly` view reads each scalar element at its own element type.
         const el = t.el;
         const read = (x: Val) => t.ro && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Lit) ? this.convert(x, el, env) : x;
         // Each element walked costs fuel, scalars too, so a long buffer re-checked at every
@@ -1766,7 +1766,7 @@ export class Interp {
   }
 
   // Whether `e`'s static type names a type parameter. E6.2 refuses a constant shift count at or
-  // above the operand's width at each instantiation (D18107), so such a shift in a checked generic
+  // above the operand's width at each instantiation, so such a shift in a checked generic
   // body runs at a wider instance even where the oracle cannot see which one.
   paramTyped(e: Expr, env: Env): boolean {
     if (e.k === "bin") return this.paramTyped(e.l, env) || this.paramTyped(e.r, env);
@@ -1864,7 +1864,7 @@ export class Interp {
     }
   }
 
-  // Whether an `is` compares a float with an integer literal type by value (D3689).
+  // Whether an `is` compares a float with an integer literal type by value.
   litByValue = true;
   // The `i32`, `i64` and `f64` types among an `is` subject's arms, so an integer literal tests its
   // own type's arm only when the subject has one (T3.3), and an `f32` beside `f64` never (T3.4).
@@ -1894,7 +1894,7 @@ export class Interp {
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
   // A container never delivered at a declared type is open and matches vacuously, unless the
-  // program writes it: then it answers by what is written there (D16047). `exact` asks for the
+  // program writes it: then it answers by what is written there. `exact` asks for the
   // type's record shapes exactly; without it a record conforms by width.
   isTest(v: Val, t: Ty, env: Env, exact = true): boolean {
     // N2.7: `y is T` tests against the type `T` is instantiated at, read off a parameter declared
@@ -1914,7 +1914,7 @@ export class Interp {
       const want = this.canonTy(built.t, built.env);
       if (arms.some((a) => this.canonTy(a, env) === want)) return true;
       // `is K[]` tests every element, and an empty list has none, where every `K` could be an
-      // element of the list as built (D4771, D16970, D16989).
+      // element of the list as built.
       const bt = this.resolve(built.t, built.env);
       if (Array.isArray(v) && bt.k === "list") {
         return arms.some((a) => {
@@ -1978,7 +1978,7 @@ export class Interp {
   // `U` always has an arm. The operand's static type is `staticTy`'s.
   isArm(v: Val, opnd: Expr, t: Ty, env: Env): boolean {
     // A subject with an integer arm tests that arm against an integer literal; only one with no
-    // integer arm compares a float by value (D3689). The subject's type is read once per node.
+    // integer arm compares a float by value. The subject's type is read once per node.
     let intArm = intArmOf.get(opnd);
     let ownArms = intOwnArmsOf.get(opnd);
     if (intArm === undefined || ownArms === undefined) {
@@ -1989,7 +1989,7 @@ export class Interp {
         // The subject's type where it is tested: the arms flow removed before the test are gone.
         const gone = new Set((isExcludedOf.get(opnd) ?? []).flatMap((t) => this.unionArms(t, env).map((a) => this.canonTy(a, env))));
         const arms = (!rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs]).filter((a) => !gone.has(this.canonTy(a, env)));
-        // An integer literal arm owns its literal too (D2221).
+        // An integer literal arm owns its literal too.
         intArm = arms.some((a) => (a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name)) || (a.k === "lit" && typeof a.v === "bigint"));
         for (const a of arms) if (a.k === "name" && (a.name === "i32" || a.name === "i64" || a.name === "f64")) ownArms.add(a.name);
       } catch { intArm = false; }
@@ -2232,7 +2232,7 @@ export class Interp {
   }
 
   // `l + r`: a numeric element of one side widens to the element type the other side was built
-  // at, when that type holds every element so converted (D4858, D16880).
+  // at, when that type holds every element so converted.
   concatLists(l: Val[], r: Val[]): Val[] {
     const scalar = (x: Val) => typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Lit;
     const at = (into: Val[], from: Val[]): Val[] | null => {
@@ -2257,7 +2257,7 @@ export class Interp {
     let arms: Ty[];
     try { arms = t.k === "union" ? this.unionArms(t, env).map((a) => this.resolve(a, env)) : [t]; } catch { arms = t.k === "union" ? t.arms.map((a) => this.resolve(a, env)) : [t]; }
     const names = arms.filter((a) => a.k === "name" && NUMERIC.has(a.name)).map((a) => (a as { name: string }).name);
-    // An arm that is an erased type parameter binds to the value's own type (D16899): no conversion.
+    // An arm that is an erased type parameter binds to the value's own type: no conversion.
     if (t.k === "union" && arms.some((a) => a.k === "name" && a.name === "any")) return null;
     const k = v instanceof Lit ? null : numKind(v);
     if (k && names.includes(k)) return null;
@@ -2275,7 +2275,7 @@ export class Interp {
   }
 
   // The `readonly` list type expression `x` is read at, past `| null`, through a binding or an
-  // element of one, or null: a read through it converts to the view's element type (D18186).
+  // element of one, or null: a read through it converts to the view's element type.
   roListTyOf(x: Expr, env: Env): Extract<Ty, { k: "list" }> | null {
     let t: Ty | null | undefined = null;
     if (x.k === "id") t = env.lookup(x.name)?.ty;
@@ -2342,28 +2342,28 @@ export class Interp {
     // ends in the step budget rather than hanging the run.
     if (typeof v === "object" && v !== null) this.tick();
     // An existing list delivered to a `readonly` list type is a live view of it, read at the view's
-    // element type (D2411, D18186): it is not rebuilt, so the source keeps its own type.
+    // element type: it is not rebuilt, so the source keeps its own type.
     if (Array.isArray(v) && (builtAt.has(v) || boundList.has(v))) {
       const rt = this.resolve(t, env);
       if (rt.k === "list" && rt.ro) return v;
     }
     // the first declared type a container meets is the type it is built at (ruling 4.4)
     // A callee's type parameter is erased to `any` while an argument is built in the caller's scope:
-    // a type that mentions one fixes nothing (D18083).
+    // a type that mentions one fixes nothing.
     if ((Array.isArray(v) || v instanceof VMap || v instanceof VSet || v instanceof Rec) && !builtAt.has(v) && !mentionsParam(t, env) && !mentions(t, "any")) {
       const arm = this.containerArm(v, t, env);
       if (arm) builtAt.set(v, { t: arm, env });
     }
     const r = this.resolve(t, env);
-    // A computed value stored at a `u8` keeps its low 8 bits (D3428).
+    // A computed value stored at a `u8` keeps its low 8 bits.
     // A sub-word storage type (u8, i8, u16, i16) keeps a stored value's low bits, read back
     // zero- or sign-extended (T1.3).
     if (r.k === "name" && r.name in SUBWORD && typeof v === "number") {
       const [w, signed] = SUBWORD[r.name];
       return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
     }
-    // An integer constant delivered at a union holding its own literal type stays in that arm
-    // (D2221), not the union's float member, through a nested or alias union too (T3.1).
+    // An integer constant delivered at a union holding its own literal type stays in that arm,
+    // not the union's float member, through a nested or alias union too (T3.1).
     const lm = v instanceof Lit ? this.litMemberOf(v, r, env) : null;
     if (lm !== null && v instanceof Lit) {
       if (lm === v.i && !v.radix) return v;
@@ -2449,7 +2449,7 @@ export class Interp {
       const rf = rc0 && rc0.k === "fn" ? rc0 : r;
       let w: Fn = v;
       // A generic function delivered to a closed function type runs at the instance the
-      // destination binds (D16410): its type parameters are unified
+      // destination binds: its type parameters are unified
       // against the destination's parameter and result types and substituted.
       if (v.decl.tparams.length && !mentionsParam(rf, env)) {
         const m = new Map<string, Ty>();
@@ -2499,7 +2499,7 @@ export class Interp {
         // later view reads it without re-typing it (D3339 (A): only a fresh literal adopts).
         if (held.has(v) && x instanceof Lit) { v.f.set(f.name, litDefault(x)); continue; }
         if (v.f.has(f.name)) v.f.set(f.name, this.convert(v.f.get(f.name)!, f.ty, env, depth + 1));
-        else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion (D2223)
+        else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion
       }
     } else if (r.k === "map" && v instanceof VMap) {
       let c: string | undefined;
@@ -2580,16 +2580,16 @@ export class Interp {
   }
 
   // A name declared further down an enclosing scope, read before its declaration ran: a literal
-  // `const` (or a `const` copying one) is its value, anything else traps (D3246, D14360).
+  // `const` (or a `const` copying one) is its value, anything else traps.
   earlyRead(name: string, env: Env): Val | undefined {
     for (let e: Env | null = env; e; e = e.parent) {
       const s = e.pending.get(name);
       if (!s) continue;
-      // A `null` const has one value, so it is that value wherever it is read (D17160).
+      // A `null` const has one value, so it is that value wherever it is read.
       const lit = (x: Expr | null): boolean => !!x && (isConstTree(x) || x.k === "null" || (x.k === "id" && (
         e!.pending.has(x.name) ? lit(e!.pending.get(x.name)!.e) : (() => { const b = e!.lookup(x.name); return !!b && !b.mut && (b.v instanceof Lit || b.v === null); })()
       )));
-      // A copy of a constant is that constant as written, read at its use's width (D14990).
+      // A copy of a constant is that constant as written, read at its use's width.
       if (s.kind === "const" && !s.ty && lit(s.e)) return s.e!.k === "id" ? (e.pending.has(s.e!.name) ? this.earlyRead(s.e!.name, e)! : e.lookup(s.e!.name)!.v) : this.eval(s.e!, e, null);
       // A `const` whose initializer is a call of a function returning the `null` type holds that one
       // value too, so it reads null before its call has run.
@@ -2611,8 +2611,8 @@ export class Interp {
     body.forEach((s, i) => { if (s.k === "let") { env.pending.set(s.name, s); letAt.set(s.name, i); } });
     body.forEach((s, i) => {
       if (s.k === "type") env.types.set(s.name, { params: s.params, ty: s.ty, nominal: s.nominal });
-      // A block-local function is in scope throughout its block, above its declaration too
-      // (D18164). A hoisted function sees as later only the locals written below it (D3604).
+      // A block-local function is in scope throughout its block, above its declaration too.
+      // A hoisted function sees as later only the locals written below it.
       if (s.k === "fn") this.declareFn(s.fn, env, false, (n) => (letAt.get(n) ?? -1) > i);
       if (s.k === "import") this.importStd(s, env);
     });
@@ -2721,7 +2721,7 @@ export class Interp {
       const s = body[i];
       last = VOID;
       if (s.k === "expr") last = this.eval(s.e, env, i === body.length - 1 ? expLast : null);
-      // A loop ending a block is the block's value, as a loop expression is (S6.4, D3222).
+      // A loop ending a block is the block's value, as a loop expression is (S6.4).
       else if (i === body.length - 1 && (s.k === "while" || s.k === "forIn" || s.k === "forRange")) {
         brkVals.delete(s.body);
         this.exec(s, env);
@@ -2749,7 +2749,7 @@ export class Interp {
         if (s.e) {
           f32Fold = !!s.ty && this.foldsAt(s.e, env) && this.isF32(s.ty, env);
           // A radix-tree `const` computes nothing where it is declared: every read computes the
-          // tree at its own width and traps there if it must (D15001).
+          // tree at its own width and traps there if it must.
           const lazy = s.kind === "const" && !s.ty && isConstTree(s.e) && treeHas(s.e, "radix") && !treeHas(s.e, "float");
           try { v = this.eval(s.e, env, s.ty); } catch (x) {
             if (!lazy || !(x instanceof Trap)) throw x;
@@ -2820,7 +2820,7 @@ export class Interp {
           const elem: Expr = { k: "index", e: s.e, i: { k: "int", v: 0n, radix: false } };
           for (let i = 0; i < xs.length; i++) {
             // S5.5: `for x, i in xs` binds the element, then its index, a fresh binding per
-            // iteration that a write changes for that iteration only (D2342).
+            // iteration that a write changes for that iteration only.
             const ix: [string, Box] | null = s.v2 ? [s.v2, { v: i, ty: null, mut: true }] : null;
             if (this.loopBody(s.body, env, s.label, [s.v, { v: num(xs[i]), ty: null, mut: true, init: elem }], ix)) return;
           }
@@ -2907,8 +2907,7 @@ export class Interp {
     return null;
   }
   // A value whose static type is a set of integer literals, or a join that is i64 only because an
-  // integer literal outgrew i32, converts to a float destination when every member is exact there
-  // (D3516, D3530, D9492, D5712).
+  // integer literal outgrew i32, converts to a float destination when every member is exact there.
   litSetAtFloat(v: Val, src: Expr, t: Ty | null, env: Env): Val {
     if (!t || (typeof v !== "number" && typeof v !== "bigint")) return v;
     let k: string | null = null;
@@ -2937,7 +2936,7 @@ export class Interp {
         if (ints.length && arms.every((a) => a.k === "null" || (a.k === "lit" && typeof a.v === "bigint"))) return ints;
       } catch { /* not a set */ }
     }
-    // D5712: a join whose i64 comes only from an integer literal outgrowing i32.
+    // A join whose i64 comes only from an integer literal outgrowing i32.
     const tails: Expr[] = e.k === "bin" && e.op === "??" ? [e.l, e.r]
       : e.k === "if" ? [e.t, e.f].flatMap((b) => { const x = b && b.length ? b[b.length - 1] : null; return x && x.k === "expr" ? [x.e] : []; })
       : e.k === "match" ? e.arms.flatMap((a) => Array.isArray(a.body) ? [] : [a.body])
@@ -3129,7 +3128,7 @@ export class Interp {
     } catch { return null; }
   }
   // Whether two map types store their keys or values differently: a scalar beside a boxed
-  // (nullable or union) one, or two scalar widths (D2666).
+  // (nullable or union) one, or two scalar widths.
   mapRepsDiffer(a: Ty, b: Ty, env: Env): boolean {
     const ra = this.resolve(a, env) as Extract<Ty, { k: "map" }>, rb = this.resolve(b, env) as Extract<Ty, { k: "map" }>;
     const rep = (t: Ty): string => {
@@ -3152,7 +3151,7 @@ export class Interp {
     if (++this.depth > 400) throw new Unsupported("recursion depth (oracle)");
     try {
       const env = new Env(fn.env);
-      // A type parameter the destination binds (D3539) is that type in the body.
+      // A type parameter the destination binds is that type in the body.
       for (const p of d.tparams) env.types.set(p, bind?.has(p) ? { params: [], ty: bind.get(p)!, bound: true } : "param");
       // An argument is typed in the caller's scope, where the callee's type parameters are erased.
       const erased = new Map(d.tparams.map((p) => [p, bind?.get(p) ?? ANY]));
@@ -3207,7 +3206,7 @@ export class Interp {
           if (!p.ty && v instanceof Lit) holeLits.push([p.name, v]);
           v = this.deliver(a?.e ? this.litSetAtFloat(v, a.e, p.ty, callerEnv!) : v, p.ty, env, `argument '${p.name}' of ${d.name}`);
         }
-        // A parameter pinned at a never-null type makes a `??` over it dead (D9870, D9910, D9914).
+        // A parameter pinned at a never-null type makes a `??` over it dead.
         let neverNull = false;
         if (argSrc && callerEnv && v !== null) {
           try {
@@ -3220,7 +3219,7 @@ export class Interp {
         argSrc = null;
       }
       if (pi < pos.length) throw new TypeFault(`too many arguments to ${d.name}`);
-      // D3225, D3226: a literal handed to a hole parameter is built at the one parameter type it
+      // A literal handed to a hole parameter is built at the one parameter type it
       // reaches in the body, through the functions this call binds.
       for (const [name, lit] of holeLits) {
         const k = this.holeLitKind(d, name, env);
@@ -3243,7 +3242,7 @@ export class Interp {
         // spec gap (owner question): S8.1 says every path returns; the compiler lets a body whose
         // return type admits null fall off its end, and the result is null.
         else if (r === VOID && d.ret && this.fits(null, d.ret, env)) r = null;
-        // An un-annotated body with a value `return` that falls off its end returns `null` (D2499).
+        // An un-annotated body with a value `return` that falls off its end returns `null`.
         else if (r === VOID && !d.ret && Array.isArray(d.body) && returnsValue(d.body)) r = null;
       } catch (x) {
         if (x instanceof Ret) r = x.v;
@@ -3275,8 +3274,8 @@ export class Interp {
     }
   }
 
-  // A type parameter no argument's parameter names is bound by the call's destination type
-  // (D16410); with no destination the call is refused. A generic function passed bare still binds
+  // A type parameter no argument's parameter names is bound by the call's destination type;
+  // with no destination the call is refused. A generic function passed bare still binds
   // (D16411: a later call of the result binds it).
   unboundTyParam(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, callee: Expr | null = null) {
     if (!d.tparams.length || (exp && !mentions(exp, "any"))) return;
@@ -3294,11 +3293,11 @@ export class Interp {
     // Otherwise it defaults at the call (D4551 (b), D4961): only a declared result naming it needs
     // a binding.
     // A parameter whose every occurrence in the result is a list's element, through records and
-    // unions, is held open as an empty `[]` is, and its uses decide it (D18168, D18230), so only
+    // unions, is held open as an empty `[]` is, and its uses decide it, so only
     // another result shape needs a binding.
     const heldOpen = (t: string) => !!d.ret && listOnly(d.ret, t);
-    // One such parameter of a function-typed result is held open for the uses of that result
-    // (D16564); two are refused.
+    // One such parameter of a function-typed result is held open for the uses of that result;
+    // two are refused.
     const fnOpen = d.ret?.k === "fn" ? d.tparams.filter((t) => !bound.has(t) && mentions(d.ret!, t)) : [];
     const fnHeld = (t: string) => fnOpen.length === 1 && fnOpen[0] === t;
     const free = d.tparams.find((t) => !bound.has(t) && !!d.ret && mentions(d.ret, t) && !heldOpen(t) && !fnHeld(t));
@@ -3382,7 +3381,7 @@ export class Interp {
         const b = env.lookup(e.name);
         // T2.5: a `let` slot holding a constant takes its type from later stores; a read
         // until then sees the default. A `const` constant is the exact value (T2.4).
-        // D14990: a read of a radix tree `const` computes the tree at that read's own width.
+        // A read of a radix tree `const` computes the tree at that read's own width.
         if (b?.tree && b.v instanceof Lit && b.v.radix && !b.v.lone && !f32Fold && !(exp && this.isF32(exp, env))) return this.eval(b.tree, env, exp);
         if (b?.tree && !f32Fold && exp && this.isF32(exp, env)) {
           f32Fold = true;
@@ -3429,7 +3428,7 @@ export class Interp {
         }
         for (const it of e.items) {
           if (it.k === "spread") {
-            // A spread generic call delivers at the list being built (D3539).
+            // A spread generic call delivers at the list being built.
             const xs = this.eval(it.e, env, el && it.e.k === "call" ? { k: "list", el } : null);
             if (!Array.isArray(xs)) throw new TypeFault("spread of " + show(xs));
             // A spread source is a typed list: its elements are values of its element type, not
@@ -3524,7 +3523,7 @@ export class Interp {
         }
         if (activePlaces > 0) { const pk = placeKey(e); const pv = pk === null ? undefined : env.lookupPlace(pk); if (pv !== undefined) return pv; }
         const o = activePlaces > 0 ? this.placeRead(e.e, env) : this.eval(e.e, env, null);
-        // One `?.` guards the whole chain to its right (D1815): `o?.y.z` is null when `o` is.
+        // One `?.` guards the whole chain to its right: `o?.y.z` is null when `o` is.
         if (o === null && (e.opt || optBelow(e.e))) return null;
         // E11.5: a getter declared for the receiver is read as `v.x`; a record's own field wins.
         if (!(o instanceof Rec && o.f.has(e.name))) {
@@ -3533,7 +3532,7 @@ export class Interp {
         }
         const raw = this.member(o, e.name);
         // A record read through a static type reads its field at that type: a number another
-        // handle's delivery stored wider reads back at this handle's member (D3403, D3006).
+        // handle's delivery stored wider reads back at this handle's member.
         if (typeof raw === "number" || typeof raw === "bigint" || raw instanceof Flt) {
           const ft = this.staticTy(e, env);
           if (ft && !mentionsParam(ft, env)) { try { const c = this.convert(raw, ft, env); if (this.fits(c, ft, env)) return c; } catch { /* the raw value */ } }
@@ -3547,7 +3546,7 @@ export class Interp {
         if (o === null && optBelow(e.e)) return null;
         // A record carrying a `"[]"` field is indexed by calling it.
         if (o instanceof Rec && o.f.get("[]") instanceof Fn) return this.callValue(o.f.get("[]")!, [{ name: null, e: e.i }], env, 0);
-        // A list, string or map index never consults a declared `"[]"` (D5590).
+        // A list, string or map index never consults a declared `"[]"`.
         const opFns = builtinIndexable(o) ? null : this.opFnsFor("[]", o, env);
         if (opFns) return this.callFn(this.pickOverload(opFns, o, env, e.e), [{ name: null, v: o, e: null }, { name: null, v: null, e: e.i }], env, 0);
         if (o instanceof VMap) {
@@ -3557,7 +3556,7 @@ export class Interp {
         const i = this.asI32(this.eval(e.i, env, null), "index");
         if (Array.isArray(o)) {
           if (i < 0 || i >= o.length) throw new Trap(`index ${i} out of range for length ${o.length}`);
-          // A read through a `readonly` list view converts the element to the view's type (D2411).
+          // A read through a `readonly` list view converts the element to the view's type.
           const ro = this.roListTyOf(e.e, env);
           if (ro) return this.convert(num(o[i]), ro.el, env);
           return num(o[i]);
@@ -3632,7 +3631,7 @@ export class Interp {
         }
         if (placed) activePlaces++;
         let v: Val;
-        // D3657: a join that is this one's arm value is a join of its own, delivered as its twin.
+        // A join that is this one's arm value is a join of its own, delivered as its twin.
         if (tk?.k === "expr" && (tk.e.k === "if" || tk.e.k === "match")) nestedJoins.add(tk.e);
         const armCtx = this.radixArmCtx(tk, ok, env, exp);
         try { v = taken ? this.blockValue(taken, armEnv, armCtx) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
@@ -3641,7 +3640,7 @@ export class Interp {
         if (armCtx !== exp && armCtx && Array.isArray(v) && v.length === 0 && tk?.k === "expr" && tk.e.k === "list") {
           try { const r = this.resolve(armCtx, env); if (r.k === "list") builtAt.set(v, { t: r, env }); } catch { /* unwritten */ }
         }
-        // D2666: a join of two map types whose key or value reps differ is their union, so the
+        // A join of two map types whose key or value reps differ is their union, so the
         // value is tagged with the arm it came from and `is` answers by that arm.
         if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
           const a = this.mapArmTy(tk.e, env), b = this.mapArmTy(ok.e, env);
@@ -3777,7 +3776,7 @@ export class Interp {
         if (!["+", "-", "*", "/", "%", "&", "|", "^"].includes(e.op)) return null;
         const a = this.staticKind(e.l, env), b = this.staticKind(e.r, env);
         if (a && b) { try { return wider(a, b); } catch { return null; } }
-        // D3043: a constant that does not fit its typed i32 peer makes the operator i64
+        // A constant that does not fit its typed i32 peer makes the operator i64
         const k = a ?? b, cst = a ? e.r : e.l;
         if (k === "i32" && isConstTree(cst)) {
           try { const v = this.eval(cst, env, null); if (v instanceof Lit && v.i !== null && !litHolds(v, "i32")) return "i64"; } catch { /* the default */ }
@@ -3846,7 +3845,7 @@ export class Interp {
     if (r.k === "rec") return r;
     if (r.k !== "union") return null;
     let recs = r.arms.map((a) => this.resolve(a, env)).filter((a) => a.k === "rec") as Extract<Ty, { k: "rec" }>[];
-    // A literal field the literal spells picks the arm whose literal type it is: the tag (D14540).
+    // A literal field the literal spells picks the arm whose literal type it is: the tag.
     const tagged = recs.filter((a) => a.fields.every((f) => f.ty.k !== "lit" || this.tagFits(fields.find((x) => x.name === f.name), f.ty, env)));
     if (tagged.length) recs = tagged;
     const exact = recs.filter((a) => a.fields.length === names.length && a.fields.every((f) => names.includes(f.name)));
@@ -3939,7 +3938,7 @@ export class Interp {
       return this.asBool(this.eval(e.r, env, null), `right of ${op}`);
     }
     if (op === "??") {
-      // D9870: a `??` over a parameter pinned at a never-null number is that parameter; its
+      // A `??` over a parameter pinned at a never-null number is that parameter; its
       // default is dead, so it widens nothing.
       if (e.l.k === "id") { const b = env.lookup(e.l.name); if (b?.neverNull && b.v !== null) return this.eval(e.l, env, null); }
       // T3.6: a numeric literal on the right adapts to the left's type; one that cannot (2.5
@@ -4033,7 +4032,7 @@ export class Interp {
         : typeof left === "number" && typeof rv === "bigint" ? Number(BigInt.asIntN(32, rv)) : rv;
       return arith(op, left, count);
     }
-    // D16492: a shift of a constant by a run-time count, alone or in a tree of constants, beside a
+    // A shift of a constant by a run-time count, alone or in a tree of constants, beside a
     // constant outside i32 computes at i64, a radix left read at its pattern there.
     if (arithOp && !exp && !["<<", ">>", ">>>"].includes(op)) {
       // A tree of constants and such shifts, holding at least one shift.
@@ -4061,7 +4060,7 @@ export class Interp {
     // A shift of a constant by a variable count takes a peer's type as a constant does (Q8).
     const peerTyped = (x: Expr) => isConstTree(x) || (x.k === "bin" && ["<<", ">>", ">>>"].includes(x.op) && isConstTree(x.l));
     // Under an integer destination, a radix tree or a shifted constant beside a typed integer
-    // peer still takes the peer's width when its constant fits it (D3043); else the destination's.
+    // peer still takes the peer's width when its constant fits it; else the destination's.
     const intExp = exp && (() => { try { const x = this.resolve(exp, env); return x.k === "name" && (x.name === "i32" || x.name === "i64"); } catch { return false; } })();
     const atPeer = (x: Expr, k: string | null): boolean => {
       if (!intExp || (k !== "i32" && k !== "i64")) return false;
@@ -4073,14 +4072,14 @@ export class Interp {
       const v = this.eval(c, env, null);
       return v instanceof Lit && litHolds(v, k);
     };
-    // D3043: a constant takes its typed peer's type only if it fits; one that does not fit an
+    // A constant takes its typed peer's type only if it fits; one that does not fit an
     // `i32` peer is read with no context, and `arith` widens the peer to i64.
     const peerCtx = (x: Expr, kTy: Ty | null): Ty | null => {
       if (!kTy || kTy.k !== "name" || kTy.name !== "i32" || !isConstTree(x)) return kTy;
       const v = this.eval(x, env, null);
       return v instanceof Lit && v.i !== null && !litHolds(v, "i32") ? null : kTy;
     };
-    // A comparison of a radix tree with a float constant reads the tree at that f64 (D16390).
+    // A comparison of a radix tree with a float constant reads the tree at that f64.
     const cmpOp = ["<", "<=", ">", ">=", "==", "!="].includes(op);
     const cmpConst = cmpOp && isConstTree(e.l) && isConstTree(e.r);
     const lF64 = cmpConst && treeHas(e.l, "radix") && !treeHas(e.l, "float") && treeHas(e.r, "float");
@@ -4110,7 +4109,7 @@ export class Interp {
       const shiftOp = ["<<", ">>", ">>>"].includes(op);
       r = rF64 ? this.convert(this.eval(e.r, env, F64_TY), F64_TY, env) : this.eval(e.r, env, arithOp && !shiftOp && !(l instanceof Lit) && atPeer(e.r, k) ? kTy : rExp ?? (arithOp && !exp && k && peerTyped(e.r) && !shiftOp ? peerCtx(e.r, kTy) : null));
     }
-    // D3512: over a set of integer literals spanning i32 and i64, arithmetic computes at i64.
+    // Over a set of integer literals spanning i32 and i64, arithmetic computes at i64.
     if (arithOp && typeof l === "number" && this.mixedWidthSet(e.l, env)) l = BigInt(l);
     if (arithOp && typeof r === "number" && this.mixedWidthSet(e.r, env)) r = BigInt(r);
     if (constCount instanceof Lit && constCount.i !== null && constCount.i > 31n && !(l instanceof Lit) && numKind(l) === "i32" && !constShift(e.l) && !this.paramTyped(e.l, env)) {
@@ -4143,7 +4142,7 @@ export class Interp {
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
     }
     switch (op) {
-      // A15 (D15975): referential identity on reference values.
+      // A15: referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
       case "==": return equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
@@ -4180,7 +4179,7 @@ export class Interp {
       // E10.1: the place's own operands (object, index) are evaluated before the value
       const target = this.freeze(e.target, env);
       // A list stored into a `readonly` list binding is a live view of it, read at the binding's
-      // element type (D2411), and the assignment yields its right side (D2394).
+      // element type, and the assignment yields its right side.
       const roBox = target.k === "id" ? env.lookup(target.name) : null;
       const roTy = roBox?.ty?.k === "list" && roBox.ty.ro ? roBox.ty : null;
       if (roTy && roBox && roBox.mut && e.e.k !== "list") {
@@ -4225,10 +4224,10 @@ export class Interp {
       return v;
     }
   }
-  // D3539: a generic whose result is its bare type parameter `T`, every argument at a bare `T`
+  // A generic whose result is its bare type parameter `T`, every argument at a bare `T`
   // a constant tree of the destination's kind (a float tree at a float, an integer one at an
-  // integer, D4024), takes `T` from a numeric destination, as a literal written there would.
-  // A call's type-parameter bindings: the destination's (D3539), then explicit type arguments,
+  // integer), takes `T` from a numeric destination, as a literal written there would.
+  // A call's type-parameter bindings: the destination's, then explicit type arguments,
   // then each parameter annotation matched against its argument's static type, so an instance
   // types its body at its own arguments (`const q: V[] = []` in `g<P>` is a `P[]`).
   callBind(d: FnDecl, e: Extract<Expr, { k: "call" }>, exp: Ty | null, env: Env): Map<string, Ty> | null {
@@ -4242,7 +4241,7 @@ export class Interp {
     const pos = e.args.filter((a) => a.name === null);
     let pi = 0;
     const fromArgs = new Map<string, Ty>(), clash = new Set<string>();
-    // Constants at a bare `T`, joined after the typed arguments beside them (D3541).
+    // Constants at a bare `T`, joined after the typed arguments beside them.
     const lits: [string, Lit, boolean][] = [];
     for (const p of d.params) {
       const a = e.args.find((x) => x.name === p.name) ?? (p.rest ? null : pos[pi++] ?? null);
@@ -4282,7 +4281,7 @@ export class Interp {
       }
     }
     // A constant beside a typed argument of its own kind adopts that type, and an integer
-    // constant the type cannot hold widens an `i32` to `i64` (D3541, D16205); one of the other
+    // constant the type cannot hold widens an `i32` to `i64`; one of the other
     // kind leaves `T` to the checker's join. A `T` only constants name stays unbound.
     // A `T` only constants name takes their one default type when every one is a `const`'s read
     // (D3618: `N(2, x, x)` with `const x = 2.5` is `N<f64, f64>`).
@@ -4391,7 +4390,7 @@ export class Interp {
   dstBindLits(d: FnDecl, args: { name: string | null; e: Expr }[], exp: Ty | null, env: Env): Map<string, Ty> | null {
     if (!exp || !d.ret || !d.tparams.length) return null;
     // The result's `T` is matched against the destination structurally (`T[]` at `f32[]`), and
-    // binds to a numeric type, or to one numeric type beside `null` (D3539).
+    // binds to a numeric type, or to one numeric type beside `null`.
     const um = new Map<string, Ty>();
     this.unifyTy(d.ret, exp, d.tparams, um, env);
     if (um.size !== 1) return null;
@@ -4451,7 +4450,7 @@ export class Interp {
   }
   // Whether a slot of `o` (field `field`, else its element or map value) is built at a union
   // with two or more numeric arms: a constant written there takes the arm its own type names,
-  // not the width of the value it replaces (D2627, D2629).
+  // not the width of the value it replaces.
   numUnionSlot(o: Val, field?: string): boolean {
     const b = builtAt.get(o as object);
     if (!b) return false;
@@ -4530,7 +4529,7 @@ export class Interp {
       }
       const o = this.eval(t.e, env, null);
       if (!(o instanceof Rec)) throw new TypeFault("field store into " + show(o));
-      // A slot built at a union of numbers keeps the arm a value names, typed or constant (D2627).
+      // A slot built at a union of numbers keeps the arm a value names, typed or constant.
       const keep = (v instanceof Lit || numKind(v) !== null) && this.numUnionSlot(o, t.name);
       o.f.set(t.name, this.atElem(o, o.f.has(t.name) && !keep ? adopt(o.f.get(t.name)!, v) : (v instanceof Lit && !keep ? litDefault(v) : v), t.name));
       return;
@@ -4636,14 +4635,14 @@ export class Interp {
       const recv = this.eval(recvE, env, null);
       // The receiver's own calls take their sites; this call's is restored for its callee.
       this.pendingSite = site;
-      // A `?.` anywhere below short-circuits the whole chain, a call through it included (D16809).
+      // A `?.` anywhere below short-circuits the whole chain, a call through it included.
       if (recv === null && (e.f.opt || optBelow(recvE))) return null;
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
       if (recv instanceof StreamV && IO_FNS[name]) return IO_FNS[name]([recv, ...this.evalArgs(e.args, env)], this);
       // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
       // the receiver's built-in method of that name (the storage operations).
       if (builtinMethod(recv, name) && !(env.lookupFns(name) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
-        // A pushed generic call delivers at the list's element type (D3539).
+        // A pushed generic call delivers at the list's element type.
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
         return this.method(recv, name, this.evalArgs(e.args, env));
@@ -4738,7 +4737,7 @@ export class Interp {
     if (f instanceof Fn) this.unboundTyParam(f.decl, e.args, exp, e.f);
     const bind = f instanceof Fn ? this.callBind(f.decl, e, exp, env) : null;
     // std:array's `filled<T>(n, v): T[]` takes `T` from a list destination when `v` is a constant
-    // (D3539): `filled(4, 0.0)` into an `f32[]` is `filled<f32>(4, 0.0)`.
+    // : `filled(4, 0.0)` into an `f32[]` is `filled<f32>(4, 0.0)`.
     const genericStd = (x: Expr): boolean => this.foldsAt(x, env) || (x.k === "list" && x.items.every((y) => y.k !== "spread" && genericStd(y))) ||
       (x.k === "call" && x.f.k === "id" && (x.f.name === "filled" || x.f.name === "concat") && env.lookup(x.f.name)?.v instanceof Bi);
     // std:array's `concat<T>(a: T[], b: T[]): T[]` over constant lists takes `T` from the destination too.
@@ -4761,7 +4760,7 @@ export class Interp {
       // A shift of a constant takes a typed argument's width as a constant does (Q8), read from
       // the declarations so each argument still runs once, in order.
       // A shift of a constant, or a tree over one, takes a typed argument's width, or an i64
-      // constant argument's (D16492), as a constant does.
+      // constant argument's, as a constant does.
       const shifted = (x: Expr) => !isConstTree(x) && x.k !== "if" && constLike(x);
       const pk = e.args.map((a) => shifted(a.e) || isConstTree(a.e) ? null : this.staticKind(a.e, env)).find((k) => k === "i32" || k === "i64")
         ?? (e.args.some((a) => { if (!isConstTree(a.e)) return false; const v = this.eval(a.e, env, null); return v instanceof Lit && v.i !== null && numKind(litDefault(v)) === "i64"; }) ? "i64" : null);
@@ -4775,7 +4774,7 @@ export class Interp {
         ? e.args.map((a) => this.eval(a.e, env, floatJoinTree(a.e) ? { k: "name", name: "f32", args: [] } : null))
         : this.evalArgs(e.args, env);
       const typed = args.some((a) => !(a instanceof Lit) && numKind(a) !== null);
-      // D3043: a constant argument that does not fit the typed `i32` beside it makes the call i64.
+      // A constant argument that does not fit the typed `i32` beside it makes the call i64.
       if (typed && args.some((a) => numKind(a) === "i32" && !(a instanceof Lit)) && !args.some((a) => !(a instanceof Lit) && numKind(a) !== "i32")) {
         if (args.some((a) => a instanceof Lit && a.i !== null && !(a.join && a.derived && !a.wideDec) && !litHolds(a, "i32"))) {
           return f.call(args.map((a) => a instanceof Lit ? litTo(a, "i64") : typeof a === "number" ? BigInt(a) : a), this);
@@ -4821,7 +4820,7 @@ export class Interp {
           // (builtin-methods-to-std.md's `slice` row; strings/slice and arrays/array-slice pin it).
           return o.slice(s, t);
         }
-        // D3068: the length is fixed at entry; an index the callback has since cut off ends `map`
+        // The length is fixed at entry; an index the callback has since cut off ends `map`
         // with the out-of-range trap and is skipped by `filter`.
         case "map": case "filter": {
           const n = o.length, r: Val[] = [];
@@ -5015,10 +5014,10 @@ export class Interp {
     }
     // T2.4: a radix constant tree takes a 64-bit cast target as its width (ruling 4.2); an `i32`
     // target reads a wide tree at i64 before its range check, below. `as% i64` reads it at its
-    // exact value too (D16494).
+    // exact value too.
     const to64 = e.ty.k === "name" && (e.ty.name === "i64" || e.ty.name === "f64");
     const wide = to64 && (e.mode !== "as%" || (e.ty.k === "name" && e.ty.name === "i64"));
-    // `as%` to any integer target applies to a radix tree's exact value, computed at i64 (D16494).
+    // `as%` to any integer target applies to a radix tree's exact value, computed at i64.
     const wrapExact = e.mode === "as%" && e.ty.k === "name" && ["i32", "u8"].includes(e.ty.name) &&
       isConstTree(e.e) && treeHas(e.e, "radix");
     // E8.1: the operand is read at the cast's width, a `>>>` in it included.
@@ -5030,7 +5029,7 @@ export class Interp {
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
       // E8.6: a cast whose operand is a union selects a member.
-      // A function target tests the arm the value was delivered at, as `is` does (D4018).
+      // A function target tests the arm the value was delivered at, as `is` does.
       const ok = this.fits(v, t, env, new Set<unknown>(), t.k === "fn");
       if (ok) return v instanceof Lit ? this.deliver(v, t, env, "cast") : v;
       // The remainder propagates where the operand is a union; over a bare type parameter the
@@ -5057,7 +5056,7 @@ export class Interp {
     // `as` gives its operand no context: a float constant is its f64 default, which `as f32`
     // then converts, rounding twice (E8.1).
     if (v instanceof Lit && v.f !== null && k === "f32") return new Flt(f32Finite(v.f, Math.fround(v.f)), 32);
-    // 4.1 / D1890: `as f32` / `as f64` rounds an integer constant to the nearest float, once.
+    // 4.1 / `as f32` / `as f64` rounds an integer constant to the nearest float, once.
     if (v instanceof Lit && v.i !== null && !v.radix && (k === "f32" || k === "f64")) return k === "f64" ? new Flt(Number(v.i), 64) : new Flt(bigToF32(v.i), 32);
     if (v instanceof Lit && e.mode !== "as%") {
       let r: Val;
@@ -5073,7 +5072,7 @@ export class Interp {
       return r;
     }
     // D3053 ruling (A): under `as% i64` a radix literal, or a chain of negations over one, is the
-    // constant its digits spell, and a radix tree is its exact value (D16494).
+    // constant its digits spell, and a radix tree is its exact value.
     if (v instanceof Lit && v.radix && e.mode === "as%" && k === "i64") {
       if (v.lone || negatedRadix(e.e)) return wrap64(v.i!);
       return wrap64(v64(v));
@@ -5169,7 +5168,7 @@ export class Interp {
     if (
       exp && (kOther === "i32" || kOther === "i64") && tk && tk.k === "expr" && isConstTree(tk.e) &&
       treeHas(tk.e, "radix") &&
-      // D3043: a tree holding a decimal outside i32 is i64-wide, so an i32 arm widens to it instead
+      // A tree holding a decimal outside i32 is i64-wide, so an i32 arm widens to it instead
       !(kOther === "i32" && v instanceof Lit && v.wideDec)
     ) {
       let r: Val;
@@ -5197,12 +5196,12 @@ export class Interp {
         let o: Val;
         try { o = this.eval(t, env, null); } catch (x) { if (x instanceof Trap) return false; throw x; }
         if (!(o instanceof Lit) || o.i === null) return false;
-        // a radix tree is i64 when it holds a wider pattern or a decimal outside i32 (D16492)
+        // a radix tree is i64 when it holds a wider pattern or a decimal outside i32
         if (o.radix) return o.radix === 64 || o.wideDec;
         return (o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX)) && o.i >= I64_MIN && o.i <= I64_MAX;
       });
     };
-    // A nested join of constants is its hoisted twin, which has no destination (D3657).
+    // A nested join of constants is its hoisted twin, which has no destination.
     const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e);
     if (exp && !(exp.k === "name" && exp.name === "any") && !twin) {
       if (wideOther()) return litTo(v as Lit, "i64");
@@ -5250,7 +5249,7 @@ export class Interp {
       return this.joinRecWith(v, [ok.e], env);
     }
     // Two runtime numbers of different types join as their union, each keeping its own type
-    // (T3.6, D3345): no widening.
+    // (T3.6): no widening.
     return v;
   }
 
@@ -5282,7 +5281,7 @@ export class Interp {
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {
     const v = this.eval(e.e, env, null);
-    // D3271: over a value scrutinee (an integer or a literal union) no type but `null` is a
+    // Over a value scrutinee (an integer or a literal union) no type but `null` is a
     // pattern, so a name that is both a literal-valued constant and a type is the constant.
     const valueScrutinee = typeof v === "number" || typeof v === "bigint" || typeof v === "string" || v instanceof Lit;
     const constPat = (name: string) => {
@@ -5319,7 +5318,7 @@ export class Interp {
         return this.isTest(v, p as Ty, env);
       });
       // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads
-      // the subject through the converted copy (D16478).
+      // the subject through the converted copy.
       let armEnv = env;
       if (!hit && json) {
         const deep = arm.pats.map((p) => p === "_" || isValuePat(p) || this.isOwnArm(e.e, p as Ty, env) ? null : this.deepWalk(v, p as Ty, env, 0)).find((w) => w?.ok);

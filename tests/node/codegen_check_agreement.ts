@@ -1,10 +1,10 @@
 // `vl check --codegen` and `vl check --batch` agree with what `vl build`/`vl run` do on the same
 // program alone, graded through the seed's `compile` surface (the path `--codegen` takes).
 //
-//   * D11770: an emitter mark naming the right-hand side of the last assignment lowered
+//   * An emitter mark naming the right-hand side of the last assignment lowered
 //     survived into the next program on the same instance, where the same node index named an
 //     unrelated atom, and refused it. A batch's verdict on D3509 then hung on what came before.
-//   * D11771: emit passes re-enter the checker, and a diagnostic raised there never failed a
+//   * Emit passes re-enter the checker, and a diagnostic raised there never failed a
 //     build but was reported by `--codegen` (and the editor's compile) as a type error.
 //
 // Run with:  node --test tests/node/codegen_check_agreement.ts

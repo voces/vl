@@ -4,13 +4,13 @@
 // links and the native host's refusals are `tests/vl/extern.test.vl`,
 // `tests/vl/extern_global.test.vl` and `tests/vl/extern_link.test.vl`.
 //
-//   1. A `: void` extern is a result-less import (D1997): every call position reaches the
+//   1. A `: void` extern is a result-less import: every call position reaches the
 //      host's function in order, and links to another unit's `: void` export.
-//   2. A `: never` extern is result-less too, and a call that returns traps (D2027).
+//   2. A `: never` extern is result-less too, and a call that returns traps.
 //   3. A host `WebAssembly.Global` is the cell, not a snapshot, in both directions; an entry
 //      module's scalar `export let` is a live global and its `export const` is immutable.
-//   4. Separately built units link (D1999): a two-function unit, a four-unit chain over every
-//      extern scalar, and an extern taken as a value (D2618). Mutability is part of the link.
+//   4. Separately built units link: a two-function unit, a four-unit chain over every
+//      extern scalar, and an extern taken as a value. Mutability is part of the link.
 //
 // Run: node --test tests/node/
 import { readFileSync, writeFileSync } from "node:fs";
@@ -201,7 +201,7 @@ test("extern global: two separately built units share one global, and mutability
     assertEq(link([s, sl]), "31", "extern let of it");
   }));
 
-// ── separately built units (D1999) ──────────────────────────────────────────────────────────
+// ── separately built units ──────────────────────────────────────────────────────────
 
 test("extern link: a two-function unit's export satisfies another unit's import (D1999)", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => assertEq(link(buildUnits(dir, WITNESS)), WITNESS_LOGS, "logs")));

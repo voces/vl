@@ -44,7 +44,7 @@ first marker is a free header.
                   two, `X then Y` the lines in order; a line the PRELUDE or SETUP prints belongs
                   in it too
     @@WANT_UNANNOTATED@@  what the un-annotated face prints instead, when the design gives that
-                  face another answer (an open value, D16047); every other face, and the
+                  face another answer (an open value); every other face, and the
                   positions whose un-annotated face still delivers into TYPE, read WANT
     @@OPEN_POSITIONS@@  positions, one per line, whose ANNOTATED face leaves the value open too
                   (`return_inferred` computes inside a function with no declared result), so

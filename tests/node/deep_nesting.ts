@@ -1,10 +1,10 @@
-// A FUNCTION NESTED DEEP COMPILES AND RUNS IN THE EDITOR (D2182): the editor half.
+// A FUNCTION NESTED DEEP COMPILES AND RUNS IN THE EDITOR: the editor half.
 //
 // Generated code nests `{`, labelled loops and `if`s as deep as its control flow goes, and the
 // compiler recurses once per level. Each witness proves it ran the right code: an `if` level only
 // runs when `a != 0`, and the innermost statement breaks straight out of the outermost labelled
 // loop when `a < 0`. The editor half runs at 600 levels: V8's stack is fixed near 1 MiB, and a
-// cold start still caps nesting near 800 (D2189). Apple silicon frames are larger and overflow
+// cold start still caps nesting near 800. Apple silicon frames are larger and overflow
 // between 500 and 550, so darwin runs 500, loudly. Stays on Node: it drives the LSP's own
 // `createWasmChecker` over the seed in V8, and re-runs itself under a set V8 stack. The native
 // half is tests/vl-opt/deep_nesting.test.vl.
