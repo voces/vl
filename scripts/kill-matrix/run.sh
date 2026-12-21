@@ -2,6 +2,7 @@
 # The kill matrix: build broken compilers and record which gate checks catch each one.
 # docs/internals/testing-strategy.md is what it is for and how to read it.
 # Kind: harness
+# Run by hand: when deciding which gate checks to delete (docs/internals/testing-strategy.md).
 #
 #   scripts/kill-matrix/run.sh [--out DIR] [--first-red] [--rows 'row|row'] [MUTANT...]
 #
