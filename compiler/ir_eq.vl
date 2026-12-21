@@ -82,10 +82,13 @@ const EQ_REP_BASE = 1310720
 
 // The interned (left, right) rep pairs compared out of line, one row each in the order a compare
 // first asked, and each row's function index (`helpEqRepFn`). A key-mode row (`gEqRepKey`)
-// compares float leaves as SameValueZero (T7.3), for a map key.
+// compares float leaves as SameValueZero (T7.3), for a map key. A member-mode row (`gEqRepMem`)
+// compares values held below a union member, where records of two shapes are unequal
+// (`eqMemberPlan`).
 export let gEqRepL: i32[] = []
 export let gEqRepR: i32[] = []
 export let gEqRepKey: boolean[] = []
+export let gEqRepMem: boolean[] = []
 let gEqRepFn: i32[] = []
 
 // A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
@@ -107,6 +110,7 @@ export function eqRepRowsReset() {
   gEqRepL = []
   gEqRepR = []
   gEqRepKey = []
+  gEqRepMem = []
   gEqRepFn = []
   gKeyHelpOp = []
   gKeyHelpArg = []
@@ -124,9 +128,14 @@ export function helpEqRepFn(l: i32, r: i32): i32 {
 
 // `helpEqRepFn` in key mode (`gEqRepKey`) when `key`.
 export function helpEqRepFnAt(l: i32, r: i32, key: boolean): i32 {
+  return helpEqRepFnMode(l, r, key, false)
+}
+
+// `helpEqRepFnAt` in member mode (`gEqRepMem`) when `mem`.
+export function helpEqRepFnMode(l: i32, r: i32, key: boolean, mem: boolean): i32 {
   let k = 0
   while k < gEqRepFn.length {
-    if gEqRepL[k] == l && gEqRepR[k] == r && gEqRepKey[k] == key {
+    if gEqRepL[k] == l && gEqRepR[k] == r && gEqRepKey[k] == key && gEqRepMem[k] == mem {
       return gEqRepFn[k]
     }
     k = k + 1
@@ -134,6 +143,7 @@ export function helpEqRepFnAt(l: i32, r: i32, key: boolean): i32 {
   gEqRepL.push(l)
   gEqRepR.push(r)
   gEqRepKey.push(key)
+  gEqRepMem.push(mem)
   const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
   gEqRepFn.push(fi)
   return fi
@@ -734,8 +744,8 @@ function eqPackedTyOf(row: i32): i32 {
 }
 
 // How a union compare operand of rep `r` holds its value: 0 a plain number, boolean, string, list
-// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a string or list whose
-// null is the null reference, 3 a boolean or 4 an atom id at its null sentinel
+// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a string, list or record
+// whose null is the null reference, 3 a boolean or 4 an atom id at its null sentinel
 // (`eqRepNullSentinel`), 5 a plain atom id; -1 for a rep no union compare reads.
 export function eqUnionSide(r: i32): i32 {
   const n = repNodeAt(r)
@@ -743,7 +753,7 @@ export function eqUnionSide(r: i32): i32 {
   return match n {
     RPrim => if eqArmKind(r) >= 0 && n.rpK != "null" { 0 } else { -1 }
     RBox => 1
-    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1 && (eqRepIsStr(n.rnInner) || eqArmKind(n.rnInner) == 7) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
+    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1 && (eqRepIsStr(n.rnInner) || eqArmKind(n.rnInner) == 7 || eqRepRec(r) >= 0) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
     RList => if eqArmKind(r) == 7 { 0 } else { -1 }
     RRecord => if eqRepRec(r) == r { 0 } else { -1 }
     RAtom => 5
