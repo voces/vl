@@ -1813,36 +1813,42 @@ function eqFieldPairsMutual(lt: i32, rt: i32, depth: i32): boolean {
   return true
 }
 
+// A number type's place in the order `as` widens along, so a refusal suggests the wider type.
+function eqNumRank(t: i32): i32 {
+  return match primNameOf(t) {
+    "f64" => 4
+    "i64" => 3
+    "f32" => 2
+    "i32" => 1
+    _ => 0
+  }
+}
+
 // The refusal for two numbers of different concrete types that `lt` and `rt` hold at one place
 // (`at`, a field or element path), through nullables, list elements and record fields, or "".
-function eqNumMix(lt: i32, rt: i32, at: string, depth: i32): string {
+function eqNumMix(op: string, lt: i32, rt: i32, at: string, depth: i32): string {
   if depth <= 0 || lt < 0 || rt < 0 { return "" }
   const l = nonNullTy(lt)
   const r = nonNullTy(rt)
   if l < 0 || r < 0 { return "" }
   if isNumericPrimTy(l) && isNumericPrimTy(r) {
     if primNameOf(l) == primNameOf(r) { return "" }
-    const where = if at == "" { "" } else { " at " + at }
-    return "`==` compares numbers of one type, and this compares "
-      + tyToStr(l)
-      + " with "
-      + tyToStr(r)
-      + where
-      + " — convert one side with `as` (`x as "
-      + tyToStr(r)
-      + "`)"
+    const where = if at == "" { "" } else { " at `" + at + "`" }
+    const to = if eqNumRank(l) >= eqNumRank(r) { tyToStr(l) } else { tyToStr(r) }
+    return "`\{op}` compares numbers of one type, and this compares \{tyToStr(l)} with \{tyToStr(r)}\{where}"
+      + " — convert one side with `as` (`x as \{to}`)"
   }
   const lo = tyAt(l)
   const ro = tyAt(r)
   if lo is TyArray && ro is TyArray {
-    return eqNumMix(lo.aElem, ro.aElem, at + "[]", depth - 1)
+    return eqNumMix(op, lo.aElem, ro.aElem, at + "[]", depth - 1)
   }
   if lo is TyObj && ro is TyObj {
     let i = 0
     while i < lo.objFieldNames.length {
       const j = strListIndexOf(ro.objFieldNames, lo.objFieldNames[i])
       if j >= 0 {
-        const m = eqNumMix(lo.objFieldTypes[i], ro.objFieldTypes[j], at + "." + lo.objFieldNames[i], depth - 1)
+        const m = eqNumMix(op, lo.objFieldTypes[i], ro.objFieldTypes[j], at + "." + lo.objFieldNames[i], depth - 1)
         if m != "" { return m }
       }
       i = i + 1
@@ -1967,7 +1973,7 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   const eqMsg = if eqLitMisL != "" { eqLitMisL } else { eqPlain }
   if !eqMutual && !eqDeadByFlow(n, ix, -1, -1, eqMsg) { tErr(eqMsg, ix) }
   // Numbers compare at one concrete type ([E3.1]); a literal has adopted the other side's above.
-  const mix = if n.binIdent == 0 && eqMutual && cexLitPeel(n.binLeft) < 0 && cexLitPeel(n.binRight) < 0 { eqNumMix(lt, rt, "", 8) } else { "" }
+  const mix = if n.binIdent == 0 && eqMutual && cexLitPeel(n.binLeft) < 0 && cexLitPeel(n.binRight) < 0 { eqNumMix(n.binOp, lt, rt, "", 8) } else { "" }
   if mix != "" {
     tErr(mix, ix)
     return TY_BOOL
