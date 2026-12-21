@@ -92,7 +92,6 @@ import {
   callTyArgsOf,
   i32ToStr,
   joinTail,
-  letAnnAt,
   letInitAt,
   nodeAt,
   nodeToks,
@@ -729,7 +728,6 @@ import {
   cwPeel,
   cwPeelValue,
   cwRootFreshLocal,
-  cwRootLet,
   cwSetOccs,
   cwSlotPath,
   cwSlotWrittenValues,
@@ -1890,22 +1888,25 @@ export function listCopyRefused(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // One non-null member beside `null` reps as its base with a null slot (D771), not a box.
   if !(dt is TyUnion) || covarNonNullArms(dt.uMembers) < 2 { return false }
   // A readonly list arm whose elements widen is a view that reads through the source (D18140).
-  if d.aRead == 1 && st is TyArray {
-    for m in dt.uMembers {
-      const mt = tyAt(m)
-      if mt is TyArray {
-        if mt.aRead == 1 && scalarElemWidenServed(tyElemOf(st), tyElemOf(mt)) {
-          return false
-        }
-      }
-    }
+  if d.aRead == 1 && st is TyArray && listMemberViewArm(se, de) >= 0 {
+    return false
   }
   if cwKeyOfRoot(srcExpr) == -1 { return false }
-  // A mutable destination of a list whose type is declared is refused by invariance, which offers
-  // the readonly view; an unannotated binding's list could have been built at either element.
-  if d.aRead == 1 { return true }
-  const root = cwRootLet(srcExpr)
-  return root >= 0 && letAnnAt(root) < 0
+  // A mutable destination of a list that could not have been built at either element is refused by
+  // invariance, which offers the readonly view; a fresh literal binding's list could have been.
+  return d.aRead == 1 || recLitListBinding(srcExpr)
+}
+
+// Whether `x` reads an un-annotated binding of a list literal.
+export function recLitListBinding(x: i32): boolean {
+  const p = cwPeelValue(x)
+  if p < 0 || p >= P.nodes.length || !(nodeAt(p) is Ident) { return false }
+  const d = recLitOnlyDeclOf(p)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return dn is LetDecl
+    && dn.letType < 0
+    && dn.letInit >= 0
+    && nodeAt(parenPeelIx(dn.letInit)) is ArrayLit
 }
 
 // Whether `t` is a list of one scalar a union box tags as a list: `i32`, `f64`, `string`, `i64`, `f32`.
@@ -1925,15 +1926,18 @@ export function listCopyRefusedErr(srcExpr: i32, srcTy: i32, dstTy: i32) {
 // The same refusal reported at `at`, for a delivery checked away from its own node (a generic
 // body's receiver, re-asked at the call that pins it).
 export function listCopyRefusedErrAt(srcTy: i32, dstTy: i32, at: i32) {
+  // A fresh binding adopts one type (T4.5): declaring it at this one would refuse its other use.
+  const fix = if recLitListBinding(at) { " Annotate the source to keep its own type, and copy it for this use with " } else { " Declare the source as `"
+    + tyToStr(listMutableTwin(dstTy))
+    + "` so both handles share one "
+    + "element storage, or copy it with " }
   return tErr(
     tyToStr(srcTy)
       + " is not "
       + tyToStr(dstTy)
       + ": a container never widens implicitly. Its elements would be stored differently, so it "
-      + "would be a copy, and a write through either list would not reach the other. Declare the "
-      + "source as "
-      + tyToStr(listMutableTwin(dstTy))
-      + " so both handles share one element storage, or copy it with "
+      + "would be a copy, and a write through either list would not reach the other."
+      + fix
       + listCopyMapText(srcTy, dstTy),
     at,
   )
@@ -9094,27 +9098,42 @@ function nestUnionArm(s: i32, d: i32): i32 {
 // run-time conversion (D18140).
 function unionListMemberViews(m: i32, dst: i32): boolean {
   const dn = nonNulTyOf(dst)
-  if dn < 0 || dn >= T.tys.length || !(tyAt(dn) is TyUnion) { return false }
-  const mt = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
-  if !(mt is TyArray) { return false }
-  const arm = listArmAt(m, dst)
-  if arm == dst || arm < 0 || arm >= T.tys.length { return false }
-  const at = tyAt(arm)
-  if !(at is TyArray) || at.aRead != 1 || !listTysElemDiffer(m, arm) {
-    return false
-  }
-  const se = tyElemOf(mt)
-  const de = tyElemOf(at)
-  if se < 0 || de < 0 { return false }
-  const sIn = nonNullTy(se)
-  if sIn >= 0 && (tyAt(sIn) is TyArray || tyAt(sIn) is TyUnion) {
-    if !nestViewServes(m, arm) { return false }
+  if dn < 0 || dn >= T.tys.length { return false }
+  const arm = listMemberViewArm(m, dn)
+  if arm < 0 { return false }
+  if listElemNests(m) {
     nestViewNote(m, arm)
-    return true
+  } else {
+    noteScalarView(listElemAt(m), listElemAt(arm))
   }
-  if !scalarElemWidenServed(se, de) { return false }
-  noteScalarView(se, de)
   return true
+}
+
+// The `readonly` list arm of union `d` that list `m` lands in (`nestUnionArm`) when a view serves
+// it: its elements widen to the arm's (`scalarElemWidenServed`), or are lists such a view serves in
+// turn (`nestViewServes`); -1 otherwise.
+function listMemberViewArm(m: i32, d: i32): i32 {
+  const arm = nestUnionArm(m, d)
+  if arm < 0 { return -1 }
+  const se = listElemAt(m)
+  const de = listElemAt(arm)
+  if se < 0 || de < 0 { return -1 }
+  if listElemNests(m) { return if nestViewServes(m, arm) { arm } else { -1 } }
+  return if scalarElemWidenServed(se, de) { arm } else { -1 }
+}
+
+// Whether list `m`'s element, `null` aside, is a list or a union.
+function listElemNests(m: i32): boolean {
+  const se = listElemAt(m)
+  const sIn = if se >= 0 { nonNullTy(se) } else { -1 }
+  return sIn >= 0 && (tyAt(sIn) is TyArray || tyAt(sIn) is TyUnion)
+}
+
+// The element of list type `t`; -1 where `t` is no list.
+function listElemAt(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const a = tyAt(t)
+  return if a is TyArray { tyElemOf(a) } else { -1 }
 }
 
 // Whether node `cx`, a list of lists `src` delivered into `dst` (each maybe `| null`), is taken as

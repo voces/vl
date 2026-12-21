@@ -159,7 +159,7 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 <a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
 only one, may be delivered to a record type whose fields are wider (an `i32` field into an
 `f64` field, a `T` field into `T | null`). It adopts the destination type, and only one: delivered
-to two types that store it differently, it is refused at the one it does not adopt. An existing
+to two types that store it differently, it is built as the wider and refused at the narrower. An existing
 record is not widened this way, because the destination could then write a value the
 source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
 binding that holds one.
@@ -170,6 +170,14 @@ const lit = { x: 1 }
 const w: W = lit
 w.x = 0.5
 print(w.x) // prints 0.5
+```
+
+```vl
+type N = { x: i32 }
+type W = { x: f64 }
+const lit = { x: 1 }
+const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` holds only a literal, so it is built as the `W` it is delivered to; annotate it to keep its own type, and copy it for the other use)
+const w: W = lit
 ```
 
 ```vl
@@ -817,8 +825,8 @@ written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
 list arm whose elements widen. A delivery that would store each element differently, such as a
-string or a list put into a union, is refused, since a view never copies. Converting the list
-itself needs a copy, such as `.map`.
+string or any other list put into a union, is refused, since a view never copies. Converting the
+list itself needs a copy, such as `.map`.
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
@@ -844,6 +852,10 @@ const y: readonly (string | string[])[] = xs // refused: … a container never w
 const xs: string[] = ["a"]
 const y: readonly (string | i32)[] = xs // refused: … a container never widens implicitly
 ```
+
+> Status: a list into a `readonly` list arm of its own element type is refused (D20101). A list
+> with no name, or one inside a literal, delivered where its elements would be stored differently
+> is copied, or refused when the program is built (D20102).
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -922,8 +934,8 @@ const c: Circle[] = xs
 const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
 ```
 
-> Status: a literal-holding list binding takes its literal's type, so a delivery to a wider list
-> type is refused as an existing list's (D18612).
+> Status: a literal-holding list binding of numbers or of lists takes its literal's type, so a
+> delivery to a wider list type is refused as an existing list's (D18612). One of records adopts.
 
 ```vl
 const xs = [1, 2]
