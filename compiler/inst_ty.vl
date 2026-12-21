@@ -26,6 +26,7 @@ import {
   elabKeyAt,
   elabKeyAtPos,
   elabKeySig,
+  elabKidsAt,
   elabLamPinsUnderWalk,
   elabNodeTy,
   elabSubstClosed,
@@ -66,6 +67,7 @@ import {
 import { calleeCallOf } from "./check_cstr_rows"
 import {
   luAlikeMemberTyOf,
+  monoIsGenericDecl,
   optGuardCall,
   optGuardTest,
   unwrapParen,
@@ -637,10 +639,9 @@ export function instHeaderValueSlot(fe: i32, ix: i32, dstTy: i32): i32 {
         if at >= 0 && instParentFits(at, fe, hdrSlot) { return at }
       }
     }
-    if closedFn {
-      const at = instUniqueSigSlot(decl, fe, sig, hdrSlot)
-      if at >= 0 { return at }
-    } else if hdrSlot >= 0 {
+    const kid = instKidSigSlot(decl, fe, if closedFn { sig } else { -1 }, hdrSlot)
+    if kid >= 0 { return kid }
+    if !closedFn && hdrSlot >= 0 {
       const at = instHeaderDeclSlot(decl, hdrSlot, true)
       if at >= 0 { return at }
     }
@@ -677,20 +678,17 @@ function instOnChain(fnPos: i32, target: i32): boolean {
   return false
 }
 
-// The unique emitted slot of declaration `decl` matching closed signature `sig` with a parent
-// compatible with `fe` or `hdrSlot`; -1 when zero or more than one matches.
-function instUniqueSigSlot(decl: i32, fe: i32, sig: i32, hdrSlot: i32): i32 {
+// The unique emitted slot of the instances of `decl` the header's body reaches (`elabKidsAt`) at
+// closed signature `sig` (any, for -1), with a parent compatible with `fe` or `hdrSlot`; -1 when
+// none or several.
+function instKidSigSlot(decl: i32, fe: i32, sig: i32, hdrSlot: i32): i32 {
   let hit = -1
-  let k = 0
-  while k < ekDecl.length {
-    if ekDecl[k] == decl && instSlotOfKey.has(k) {
-      const at = instSlotOfKey.get(k) ?? -1
-      if at >= 0 && instSigSame(elabKeySig(k), sig) && instParentFits(at, fe, hdrSlot) {
-        if hit >= 0 && hit != at { return -1 }
-        hit = at
-      }
+  for k in elabKidsAt(decl, instHeaderKey) {
+    const at = instSlotOfKey.get(k) ?? -1
+    if at >= 0 && (sig < 0 || instSigSame(elabKeySig(k), sig)) && instParentFits(at, fe, hdrSlot) {
+      if hit >= 0 && hit != at { return -1 }
+      hit = at
     }
-    k = k + 1
   }
   return hit
 }
@@ -704,10 +702,11 @@ function instSlotDecl(ci: i32): i32 {
   return idCanon(if m >= 0 { m } else { b })
 }
 
-// Under a header at `fnPos`, the unique emitted slot of nested declaration `decl` (`direct` =
-// nested directly under `fnPos`, else on `fnPos`'s parent chain), or -1.
+// Under a header at `fnPos`, the unique emitted slot of non-generic nested declaration `decl`
+// (`direct` = nested directly under `fnPos`, else on `fnPos`'s parent chain), or -1. A generic
+// declaration's slots differ by signature, so only its key (`instKidSigSlot`) names one.
 export function instHeaderDeclSlot(decl: i32, fnPos: i32, direct: boolean): i32 {
-  if instHeaderKey < 0 || decl < 0 { return -1 }
+  if instHeaderKey < 0 || decl < 0 || monoIsGenericDecl(decl) { return -1 }
   const want = idCanon(decl)
   let hit = -1
   let ci = 0
