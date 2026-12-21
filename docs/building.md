@@ -10,7 +10,7 @@ seed, `build/vl-compiler.wasm`, which runs inside a thin Rust host
 ([`scripts/vl-host`](../scripts/vl-host)). The host is an OS and wasmtime shim that never parses
 or types VL itself; all CLI policy is VL. See [`internals/dev-reference.md`](internals/dev-reference.md).
 
-For a sandboxed environment with node, deno, rust and Claude behind a network firewall (safe for
+For a sandboxed environment with node, rust and Claude behind a network firewall (safe for
 `claude --dangerously-skip-permissions`), see the [Dev Container](../.devcontainer/README.md).
 
 ## Building from source
@@ -104,7 +104,7 @@ in-process.
 
 Everything above runs natively on Windows, with Git for Windows supplying the shell.
 
-- Install Git for Windows, Rust, Deno, and Node (for `npm ci`).
+- Install Git for Windows, Rust, and Node (for `npm ci`).
 - Put `C:\Program Files\Git\bin` on `PATH` ahead of `System32`. A bare `bash` otherwise
   starts WSL.
 - Run the `.sh` scripts under Git Bash: `bash scripts/gate.sh`, `bash scripts/refresh-compiler.sh`.
