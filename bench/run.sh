@@ -313,6 +313,13 @@ for meta in $metas; do
       [ "$have_node" = "1" ] && measure "$bench" "$cat_" "$nm" "v8-tf" "js" "$EX.main.expect" \
         env VL_NODE="$NODE_TF" "$VL" run --engine=node "$W/main.O.wasm"
     fi
+    # `vl build -O` chunks long run-once loops for V8, which tiers a function up only on its next
+    # call; wasmtime compiles everything ahead of time and pays the chunk's calls for nothing.
+    # `vl -O nochunk` is the -O module built without that step, the shape wasmtime should run.
+    if build_step "$bench" "$cat_" "$nm" "vl-build-O-nc" "vl" \
+         env VL_OPT_NO_CHUNK=1 "$VL" build "$d/main.vl" -O -o "$W/main.O.nc.wasm"; then
+      measure "$bench" "$cat_" "$nm" "vl-O-nc" "vl" "$EX.main.expect" "$VL" run "$W/main.O.nc.wasm"
+    fi
     if build_step "$bench" "$cat_" "$nm" "vl-build-O3" "vl" \
          "$VL" build "$d/main.vl" -O3 -o "$W/main.O3.wasm"; then
       # Guard: `vl build -O3` writes the UNOPTIMIZED module (with only a stderr
