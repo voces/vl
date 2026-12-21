@@ -156,7 +156,8 @@ record from the original.
 - **Never written**: each use takes the type it is used at. A use whose type stores a field
   differently receives its own record of that type, made from the fresh record's field values at
   the delivery. Reads of the binding see its own type.
-- **Written**: it has one type, the one its deliveries share, and every read sees that type. A use
+- **Written**: it has one type, the one its deliveries share (deliveries in another module do not
+  choose it, [M7.1](modules.md#m7-1)), and every read sees that type. A use
   at a type that stores a field differently from that one, its own type included, is refused.
   It is never copied.
 
