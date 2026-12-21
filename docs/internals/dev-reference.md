@@ -34,6 +34,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 
 - **Never build into the shared cargo target**: `scripts/vl-host/target` is symlinked across worktrees. Build with an isolated `--target-dir`, copy the binary over the worktree's own `scripts/vl-host/target/release/vl` (so `std:` resolves to the worktree), test, and restore the symlink when done.
 - Rebuild the shared binary only after merge (`rm target/release/vl && touch src/main.rs`) and verify behaviorally.
+- A seed sidecar (`seed-<key>-<tag>.cwasm`) ends in a SHA-256 trailer over its artifact. The host loads it only when the digest matches, else rebuilds it; a `.ok` memo beside it records the stamp of its last verification so warm runs skip the hash.
 
 ## Disassembly, probes & seed hygiene
 

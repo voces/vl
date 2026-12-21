@@ -36,14 +36,14 @@ No agent changes these without explicit owner approval on the PR:
 
 ## The Deletion Gate and physical ceilings
 
-* **Downward-only ceilings**: `vl run scripts/check-health-caps.vl` caps tracked files, `compiler/` `.vl` files and lines, `.d/` shard files, `.github/workflows/` files and lines, and `docs/architecture/` page lengths. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
+* **Downward-only ceilings**: `vl run scripts/check-health-caps.vl` caps tracked files, `compiler/` `.vl` lines, `.d/` shard files, `.github/workflows/` files and lines, and `docs/architecture/` page lengths. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
 * **No exemption ledgers or micro-file shards**: `check-health-caps.vl` refuses ratchet-ledger exemption entries and new `.d/` shard families.
 * **Net size is the measure**: a chapter is judged by net `compiler/` lines and by growth in files scheduled for deletion, not by how much one file shrank. A PR that splits or moves code needs no `architecture-reviewer` pass, but it is labeled a move, never a deletion.
 * **Families, not point fixes**: every compiler PR names the defect family and the one mechanism invariant (`docs/architecture/README.md` §1) it makes sound by construction, with `Spec:` and `Architecture:` lines in the PR body.
 * **No fixes on paths scheduled for deletion**: never add holder-position, delivery-position, or per-reader fallback arms to `check_fn_tag.vl`, `check_write_scan.vl`, `emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`, `emit_classify.vl`, or `recFreshConvert*`. Route through the target mechanism and delete the legacy arm.
 * **Target-agnostic mid-end**: WasmGC physical choices (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, so native codegen lowers directly from Logical IR (`docs/internals/native-backend-design.md`).
 * **All code that can be VL is VL**: scripts, harnesses, and tools are `.vl`. TypeScript is for Wasm, LSP, and playground host glue and the independent oracle (`scripts/oracle/`).
-* **Docs describe the present**: edit rules and architecture pages in place and delete superseded prose. History is git's job, so docs carry no "previously", "now", or "no longer", no dated notes, and no defense of rejected alternatives. Architecture pages stay at or under 350 lines and state invariants, not per-defect clauses.
+* **Docs describe the present**: edit rules and architecture pages in place and delete superseded prose. History is git's job, so docs carry no "previously", "now", or "no longer", no dated notes, and no defense of rejected alternatives. The PR description says what changed; the doc or comment says only what holds. To rewrite a section, draft it from the current code rather than by editing the old text, and drop any sentence that would puzzle a reader who never saw the old version. Architecture pages stay at or under 350 lines and state invariants, not per-defect clauses.
 
 ## Mandatory second-pass reviews
 

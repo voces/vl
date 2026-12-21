@@ -120,7 +120,6 @@ import {
   MF_SEQS,
   MF_SIZE,
   MF_VALS,
-  VIEW_SETTLED_CAP,
   aTy,
   asFailFiles,
   ba8Ty,
@@ -2452,15 +2451,12 @@ function viewElem(l: ViewList): i32 {
 }
 
 // `__sv_mk_p__(src)`: a view of `src` over destination wrapper `dstWrap`, its backing sized to the
-// source's length so `sync` fills it in place. `__sv_mkf_p__` is the view of a source nothing
-// changes: filled here once and marked settled (`VIEW_SETTLED_CAP`), so `sync` keeps its snapshot
-// and the view costs one sized array and its wrapper, as a converting copy does.
+// source's length so `sync` fills it in place.
 export function irSvMkFnCode(
   out: u8[],
   l: ViewList,
   r: ViewRow,
   sync: i32,
-  frozen: boolean,
 ): i32 {
   begin(arr(l.vlWrap, false))
   const src = param(arr(r.vrSrcWrap, true))
@@ -2469,34 +2465,19 @@ export function irSvMkFnCode(
   set(s, raw(arr(r.vrSrcWrap, false), "ref.as_non_null", r.vrSrcWrap, [src], 0))
   set(n, field(s, r.vrSrcWrap, 1, I32()))
   const sized = raw(arr(l.vlBack, false), "array.new_default", l.vlBack, [n], 0)
-  if !frozen {
-    const v = raw(
-      arr(r.vrVt, false),
-      "struct.new",
-      r.vrVt,
-      [sized, i32(0), n, s],
-      0,
-    )
-    ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
-    return finish("__sv_mk__", out)
-  }
-  const bk = local(arr(l.vlBack, false), 3)
-  const i = local(I32(), 4)
-  set(bk, sized)
-  viewFillBack(l, r, s, bk, n, i)
   const v = raw(
     arr(r.vrVt, false),
     "struct.new",
     r.vrVt,
-    [bk, n, i32(VIEW_SETTLED_CAP), s],
+    [sized, i32(0), n, s],
     0,
   )
-  ret(raw(arr(l.vlWrap, false), "ref.cast", l.vlWrap, [v], 0))
-  return finish("__sv_mkf__", out)
+  ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
+  return finish("__sv_mk__", out)
 }
 
 // Writes the first `n` elements of source `s` into backing `bk` at the view's element, `i` the
-// counter: the loop a view's sync and its settled maker share.
+// counter: a view's sync loop.
 function viewFillBack(
   l: ViewList,
   r: ViewRow,
@@ -2738,7 +2719,6 @@ function boxedRec(
 
 // `__sv_sync_d__(x)` / `__rv_sync__(x)` -> x: when `x` is a view, its snapshot refilled from its
 // source: the backing grown to the source's length when short, each element written, the length.
-// A settled view (`VIEW_SETTLED_CAP`, `__sv_mkf_p__`) keeps its snapshot.
 export function irViewSyncFnCode(
   out: u8[],
   l: ViewList,
@@ -2760,8 +2740,6 @@ export function irViewSyncFnCode(
     const c = isView(x, vt)
     open()
     set(v, viewOf(x, vt))
-    const frozen = test("eq", field(v, vt, 2, I32()), i32(VIEW_SETTLED_CAP))
-    open()
     set(s, field(v, vt, 3, arr(r.vrSrcWrap, true)))
     set(n, field(s, r.vrSrcWrap, 1, I32()))
     const short = test("lt", field(v, vt, 2, I32()), n)
@@ -2777,7 +2755,6 @@ export function irViewSyncFnCode(
     set(bk, field(v, vt, 0, arr(l.vlBack, true)))
     viewFillBack(l, r, s, bk, n, i)
     eff("struct.set", vt, [v, n], 1)
-    unless(frozen, close())
     when(c, close())
     j = j + 1
   }

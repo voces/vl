@@ -15,12 +15,8 @@
 // The wasm validator lives in wasmtime, and the compiler is a VL program inside the
 // guest with no engine of its own — so telling a valid module from an invalid one is
 // always the host's job. `build` validates the file it wrote, `run` validates before
-// it translates, and `check --codegen` now hands its bytes over too (CMD_VALIDATE),
-// so all three report module validity. (Before that it ran the emitter and never let
-// the bytes leave the guest, which made a clean `--codegen` compatible with a module
-// that could not load — the check-clean-invalid-wasm class. An older version of this
-// header claimed `check` did "emit-validate" when it did not; it does now, by the
-// mechanism named here.) `--no-validate` opts out on both commands.
+// it translates, and `check --codegen` hands its bytes over too (CMD_VALIDATE), so all
+// three report module validity. `--no-validate` opts out on both commands.
 //
 // This is a THIN host adapter: all compiler logic (lex/parse/typecheck/emit) lives
 // in the self-hosted compiler wasm (`build/vl-compiler.wasm`, self-compiled from
@@ -39,9 +35,7 @@
 // A DISTRIBUTION build (`--features embed-seed`, which bakes the seed in via
 // build.rs) takes NEITHER development rung and never consults the current
 // directory: it pairs only with the copies inside it, so a pin is one file. An
-// explicit override still wins, and a distribution binary announces it on stderr,
-// because the failure this replaces was silent — a released `vl` pairing a current
-// seed with a stale checkout's `std/`, and picking up whatever `./build/` held.
+// explicit override still wins, and a distribution binary announces it on stderr.
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::*;
@@ -83,8 +77,8 @@ mod wasm_embed;
 // Exit 2 is this CLI's usage-error code everywhere (`cliUsageErr` in
 // compiler/cli.vl, `argsFail2` in cli_args.vl); 1 means the program or its compilation
 // failed, and an unusable command line never got that far. 70 means THE COMPILER
-// ITSELF crashed (`EXIT_COMPILER_BUG`, and a banner saying so): a seed trap and a
-// program trap render the same, and D1500's reporter lost a session to that.
+// ITSELF crashed (`EXIT_COMPILER_BUG`, and a banner saying so), because a seed trap and
+// a program trap otherwise render the same.
 //
 // COLOR IS GATED PER STREAM, at the moment of printing: ANSI reaches a stream
 // only when that stream is a terminal, `NO_COLOR` is unset, and `TERM` is not
@@ -1969,12 +1963,10 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
 /// compiles under `seed_compile_lock`, so concurrent cold runs compile the seed once: whoever takes the lock second finds the first one's file and
 /// deserializes it. `announce` is printed only by the process that goes on to compile.
 ///
-/// SAFETY of `deserialize_file`: a forged or corrupt artifact is native code execution or UB,
-/// and nothing here reads the bytes before wasmtime does (a full digest would cost every warm
-/// run more than the run itself). Every `cache` a caller passes is a file this binary wrote in
-/// a directory `private_cache_dir` vouched for (`seed_cache_dir`, the embedded seed's cache
-/// root), never a path inside a checkout, so no repository can ship one
-/// (docs/internals/cli-design.md).
+/// Every `cache` a caller passes is a file this binary wrote in a directory `private_cache_dir`
+/// vouched for (`seed_cache_dir`, the embedded seed's cache root), never a path inside a
+/// checkout, so no repository can ship one (docs/internals/cli-design.md). `load_sidecar`
+/// checks its digest before wasmtime sees it.
 fn cached_module(
     engine: &Engine,
     cache: Option<&std::path::Path>,
@@ -1983,7 +1975,7 @@ fn cached_module(
     precompiled: Option<&[u8]>,
     compile: impl Fn() -> Result<Module>,
 ) -> Result<Module> {
-    let load = |path: &std::path::Path| unsafe { Module::deserialize_file(engine, path) }.ok();
+    let load = |path: &std::path::Path| load_sidecar(engine, path);
     if let (Some(path), true) = (cache, usable) {
         if let Some(m) = load(path) {
             touch_lru(path);
@@ -2014,21 +2006,82 @@ fn cached_module(
     let compile_and_cache = || -> Result<Module> {
         let m = compile()?;
         if let (Some(path), Ok(bytes)) = (cache, m.serialize()) {
-            // Atomic publish: write a unique temp then rename() into place. Parallel
-            // `vl` processes race otherwise — `fs::write` truncates-then-writes, and a
-            // concurrent `deserialize_file` MMAPS this file, so a torn read is UB (an
-            // intermittent hang/crash — surfaced as lint-self.sh's per-file `vl fmt`
-            // fan-out stalling in CI). rename(2) is atomic on POSIX: a reader sees
-            // either the whole old or whole new file, and an existing mmap keeps the
-            // old inode. Best-effort still.
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+            publish_sidecar(path, &bytes);
         }
         Ok(m)
     };
     compile_and_cache()
+}
+
+/// The trailer `publish_sidecar` appends to a seed sidecar: this magic, then the SHA-256 of the
+/// `Module::serialize` bytes before it. wasmtime reads only the extents the artifact's ELF headers
+/// name, so `deserialize_file` maps the trailer without reading it.
+const SIDECAR_MAGIC: &[u8; 8] = b"vlseedc1";
+const SIDECAR_TRAILER: usize = 40;
+
+/// The memo beside a seed sidecar: its stamp (`render_seed_stamp`) when a run last hashed it and
+/// found its trailer's digest.
+fn sidecar_memo(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("ok")
+}
+
+/// Write `bytes` to `path` through a temp file unique to this process and a rename, so a
+/// concurrent reader sees the whole old file or the whole new one, and an existing mmap keeps
+/// the old inode. Best-effort.
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) {
+    let tmp = std::path::PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Publish a `Module::serialize` output as the seed sidecar `path`, with its digest trailer.
+fn publish_sidecar(path: &std::path::Path, bytes: &[u8]) {
+    let mut file = Vec::with_capacity(bytes.len() + SIDECAR_TRAILER);
+    file.extend_from_slice(bytes);
+    file.extend_from_slice(SIDECAR_MAGIC);
+    file.extend_from_slice(&sha256(bytes));
+    write_atomic(path, &file);
+}
+
+/// Deserialize the seed sidecar `path` only when its bytes have the digest its trailer names,
+/// else `None`, which the caller rebuilds and republishes. A memo equal to the sidecar's stamp now
+/// vouches without a read: the run that wrote it hashed these bytes, and any write since moves
+/// ctime. Otherwise the sidecar is read and hashed, the memo written under `stamp_unchanged`'s
+/// rule, and the file mapped. `$VL_CACHE_TRACE=1` names a rejection.
+///
+/// SAFETY of `deserialize_file` and `deserialize`: wasmtime's header check is no defence against
+/// a corrupt artifact, so what reaches it matched the SHA-256 this host recorded when it
+/// serialized it. The digest is not a MAC; `private_cache_dir` makes the directory writable only
+/// by this user, who could replace the `vl` binary as well.
+fn load_sidecar(engine: &Engine, path: &std::path::Path) -> Option<Module> {
+    let before = seed_stamp(path);
+    let memo = std::fs::read_to_string(sidecar_memo(path)).ok();
+    if before.is_some_and(|s| memo.as_deref() == Some(&render_seed_stamp(&s))) {
+        return unsafe { Module::deserialize_file(engine, path) }.ok();
+    }
+    let at = std::time::SystemTime::now();
+    let file = std::fs::read(path).ok()?;
+    let (artifact, trailer) = file.split_at(file.len().saturating_sub(SIDECAR_TRAILER));
+    if trailer.len() != SIDECAR_TRAILER || trailer[..8] != SIDECAR_MAGIC[..] || trailer[8..] != sha256(artifact) {
+        if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+            eprintln!("vl: seed cache rejected (digest mismatch): {}", path.display());
+        }
+        return None;
+    }
+    // With no stamp to hold the file to, load the bytes that were hashed. Otherwise map the file
+    // as a vouched-for sidecar is mapped, so every load costs the process the same pages, once
+    // its stat shows no write since the read.
+    if before.is_none() {
+        return unsafe { Module::deserialize(engine, artifact) }.ok();
+    }
+    if seed_stamp(path) != before {
+        return None;
+    }
+    if let Some(stamp) = stamp_unchanged(path, before, at) {
+        write_atomic(&sidecar_memo(path), render_seed_stamp(&stamp).as_bytes());
+    }
+    unsafe { Module::deserialize_file(engine, path) }.ok()
 }
 
 /// Load the seed precompiled into this binary (`embedded_precompiled`) and publish it to
@@ -2054,10 +2107,7 @@ fn load_precompiled(
                 eprintln!("vl: seed cache precompiled: loaded");
             }
             if let Some(path) = cache {
-                let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-                if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
-                }
+                publish_sidecar(path, &bytes);
             }
             Some(m)
         }
@@ -2340,7 +2390,7 @@ fn write_module_cache(path: &std::path::Path, wasm_hash: &[u8; 32], tag: &str, a
 }
 
 /// Bring the whole user cache back under `cache_max_bytes` by deleting the least-recently-used
-/// entries (`*.cwasm`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
+/// entries (`*.cwasm` with a seed sidecar's `*.ok`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
 /// oldest mtime first (a hit makes its entry young through `touch_lru`; `ours`, just written, is
 /// never a candidate), plus temp files a killed process left more than an hour ago. Called only
 /// after a miss wrote an entry, so the warm path never lists a directory, and it passes unless
@@ -2378,6 +2428,8 @@ pub(crate) fn prune_user_cache(ours: &std::path::Path) {
                 if mtime.elapsed().is_ok_and(|a| a.as_secs() > 3600) {
                     let _ = std::fs::remove_file(&path);
                 }
+            } else if name.ends_with(".ok") && !path.with_extension("cwasm").exists() {
+                let _ = std::fs::remove_file(&path);
             } else if [".cwasm", ".m", ".r"].iter().any(|s| name.ends_with(s)) && path != ours {
                 live.push((mtime, meta.len(), path));
             }
@@ -2396,6 +2448,7 @@ pub(crate) fn prune_user_cache(ours: &std::path::Path) {
         }
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
+            let _ = std::fs::remove_file(sidecar_memo(&path));
         }
     }
 }
@@ -3088,7 +3141,7 @@ struct SeedStamp {
 }
 
 #[cfg(unix)]
-fn seed_stamp(path: &str) -> Option<SeedStamp> {
+fn seed_stamp(path: impl AsRef<std::path::Path>) -> Option<SeedStamp> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
     if !m.is_file() || m.ctime() <= 0 {
@@ -3104,7 +3157,7 @@ fn seed_stamp(path: &str) -> Option<SeedStamp> {
 }
 
 #[cfg(not(unix))]
-fn seed_stamp(_path: &str) -> Option<SeedStamp> {
+fn seed_stamp(_path: impl AsRef<std::path::Path>) -> Option<SeedStamp> {
     None
 }
 
@@ -3147,34 +3200,29 @@ fn read_seed_memo(path: &str) -> Option<SeedIds> {
     })
 }
 
-/// Record `key` and the bytes' SHA-256 against the stamp taken before `read`, and return
-/// that SHA-256 — only when the stat is unchanged after the read, and the read began at
-/// least two seconds after the seed's last change, so no write can have landed inside the
-/// same timestamp tick unseen. Otherwise `None` and no memo. Best-effort and atomic.
-fn write_seed_memo(path: &str, read: &SeedRead, key: &str) -> Option<[u8; 32]> {
-    let before = read.stamp?;
+/// `before`, the stamp taken at `at` before a read, when the file's stat is unchanged after the
+/// read and the read began at least two seconds after the file's last change, so no write can have landed inside
+/// the same timestamp tick unseen.
+fn stamp_unchanged(
+    path: impl AsRef<std::path::Path>,
+    before: Option<SeedStamp>,
+    at: std::time::SystemTime,
+) -> Option<SeedStamp> {
+    let before = before?;
     if seed_stamp(path)? != before {
         return None;
     }
-    let began = read
-        .at
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    if began < before.ctime.0 + 2 {
-        return None;
-    }
+    let began = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    (began >= before.ctime.0 + 2).then_some(before)
+}
+
+/// Record `key` and the bytes' SHA-256 against the stamp taken before `read`, and return that
+/// SHA-256, when `stamp_unchanged` vouches for the read. Otherwise `None` and no memo.
+fn write_seed_memo(path: &str, read: &SeedRead, key: &str) -> Option<[u8; 32]> {
+    let before = stamp_unchanged(path, read.stamp, read.at)?;
     let sha = sha256(&read.bytes);
-    let line = format!(
-        "{SEED_MEMO_FORMAT} {} {key} {}\n",
-        render_seed_stamp(&before),
-        hex(&sha)
-    );
-    let memo = format!("{path}.key");
-    let tmp = format!("{memo}.{}.tmp", std::process::id());
-    if std::fs::write(&tmp, line).is_ok() && std::fs::rename(&tmp, &memo).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let line = format!("{SEED_MEMO_FORMAT} {} {key} {}\n", render_seed_stamp(&before), hex(&sha));
+    write_atomic(std::path::Path::new(&format!("{path}.key")), line.as_bytes());
     Some(sha)
 }
 
@@ -4268,7 +4316,7 @@ fn arm_compile(
     inst: &Instance,
     emit_names: Names,
     link: LinkOpts,
-) -> Result<(bool, i32)> {
+) -> Result<bool> {
     let mut store = store;
     // Opt into the wasm "name" custom section so trap backtraces name functions.
     // The export is OFF by default (the compiler leaves goldens byte-identical);
@@ -4336,24 +4384,11 @@ fn arm_compile(
             set.call(&mut store, 1)?;
         }
     }
-    arm_place_sig(&inst, &mut store)?;
     // `$VL_IR_SHADOW`: the rows are collected, so lowering also computes the census rows only
     // their reader needs (`row fit`, D18077). A seed without the export ignores it.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
             set.call(&mut store, 1)?;
-        }
-    }
-    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
-    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
-    // `$VL_IR_SHADOW`). A seed without the export ignores it.
-    if let Some(k) = std::env::var("VL_INST_SHADOW")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .filter(|k| (1..=3).contains(k))
-    {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
-            set.call(&mut store, k)?;
         }
     }
     // `$VL_IR_REQUIRE_CLAIM=1`: a function or start body the IR does not claim fails instead of
@@ -4431,17 +4466,8 @@ fn arm_compile(
         }
     }
     arm_cls_census(inst, &mut store);
-    // Identity shadow ($VL_ID_SHADOW=1 records and reports, =2 also keys callback
-    // specialization by it): armed before the compile, read back after it. A seed
-    // without `setIdShadow` ignores it.
     arm_opaque_snames(inst, &mut store);
-    let id_shadow = id_shadow_mode();
-    if id_shadow > 0 {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIdShadow") {
-            set.call(&mut store, id_shadow)?;
-        }
-    }
-    Ok((rep_shadow, id_shadow))
+    Ok(rep_shadow)
 }
 
 /// The per-invocation body of a compile, over an already-instantiated compiler:
@@ -4463,7 +4489,7 @@ fn compile_vl_instance(
     let compile = from_compiler(inst.get_typed_func::<(), i32>(&mut store, entry))?;
     let result = from_compiler(BytesOut::probe(&mut store, inst, "rbyte"))?;
 
-    let (rep_shadow, id_shadow) = arm_compile(store, inst, emit_names, link)?;
+    let rep_shadow = arm_compile(store, inst, emit_names, link)?;
     // Every caller here compiles once on a fresh instance and drops it, so the compiler may
     // release what it keeps for a later compile (the module token cache) once it has served
     // this one (D2317). Optional, like `setEmitNames`: an older seed just keeps it.
@@ -4486,17 +4512,7 @@ fn compile_vl_instance(
     let rc = from_compiler(called)?;
     report_guest_fuel(store);
     report_guest_alloc(resident0);
-    report_late_demands(inst, store, source_path);
-    report_check_cost(inst, store, source_path);
-    report_inst_keys(inst, store, source_path);
-    report_place_sig(inst, store, source_path);
-    report_ty_census(inst, store, source_path);
-    report_touch_set(inst, store, source_path);
-    report_cls_census(inst, store, source_path);
-    report_ir_shadow(inst, store, source_path);
-    if id_shadow > 0 {
-        report_id_shadow(inst, store, source_path);
-    }
+    report_compile(inst, store, source_path);
     if rc != 0 {
         let text = from_compiler(diag_report(inst, store, rc))?;
         return Err(Error::new(Refused { text: text.trim_end().to_string(), notes: Vec::new() }));
@@ -4508,43 +4524,31 @@ fn compile_vl_instance(
     Ok(bytes)
 }
 
-/// The mode `$VL_ID_SHADOW` asks the identity shadow for: 0 off, 1 report, 2 report and key.
-fn id_shadow_mode() -> i32 {
-    match std::env::var("VL_ID_SHADOW").ok().as_deref() {
-        Some("1") => 1,
-        Some("2") => 2,
-        _ => 0,
-    }
-}
-
-/// Under `$VL_ID_SHADOW`, print one `[id-shadow] <path>: <row>` line to stderr per row the
-/// guest's identity shadow recorded. A seed without `idShadowCount` prints nothing.
-fn report_id_shadow(inst: &Instance, store: &mut Store<()>, path: &str) {
-    let (Ok(count), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "idShadowCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "idShadowLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "idShadowAt"),
-    ) else {
-        return;
-    };
-    let n = count.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[id-shadow] {path}: {row}\n"));
-    }
-    eprint!("{rows}");
-}
-
 /// Whether `$VL_IR_SHADOW` asks for the IR's per-function rows (any value but empty or `0`). The
 /// guest keeps them on every compile, so the switch only prints them.
 fn ir_shadow_on() -> bool {
     std::env::var("VL_IR_SHADOW").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Whether the measuring knob `name` is set to `1`.
+fn knob_on(name: &str) -> bool {
+    std::env::var(name).ok().as_deref() == Some("1")
+}
+
+/// The knobs that print a per-compile guest report (`report_compile`).
+const REPORT_KNOBS: [&str; 6] = [
+    "VL_LATE_DEMANDS",
+    "VL_CHECK_COST",
+    "VL_INST_KEYS",
+    "VL_TY_CENSUS",
+    "VL_TOUCH_SET",
+    "VL_CLS_CENSUS",
+];
+
+/// Whether any per-compile guest report is asked for.
+fn reports_on() -> bool {
+    REPORT_KNOBS.iter().any(|k| knob_on(k)) || ir_shadow_on()
+}
 
 /// Whether the compile that just ran on `inst` took an IR claim: the guest counts a
 /// `claimed …` row per claimed unit even unarmed. A seed without the rows answers false.
@@ -4563,185 +4567,113 @@ fn claims_taken(inst: &Instance, store: &mut Store<()>) -> bool {
     })
 }
 
-/// Under `$VL_IR_SHADOW`, print one `[ir] <path>: <n>\t<row>` line to stderr per row the
-/// shadow counted (a verifier failure's row carries the function's printed IR after it).
-fn report_ir_shadow(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !ir_shadow_on() {
-        return;
-    }
-    let (Ok(count), Ok(len), Ok(at), Ok(num)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "irShadowRowCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "irShadowRowAt"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowN"),
-    ) else {
-        return;
-    };
+/// The rows of a guest report whose exports are `[count, len, at]`: `count()` rows, row `i`
+/// `len(i)` code points long, each read by `at(i, j)`. `None` when the seed lacks an export.
+fn guest_rows(inst: &Instance, store: &mut Store<()>, [count, len, at]: [&str; 3]) -> Option<Vec<String>> {
+    let count = inst.get_typed_func::<(), i32>(&mut *store, count).ok()?;
+    let len = inst.get_typed_func::<i32, i32>(&mut *store, len).ok()?;
+    let at = inst.get_typed_func::<(i32, i32), i32>(&mut *store, at).ok()?;
     let n = count.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
+    let mut rows = Vec::new();
     for i in 0..n {
         let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        let k = num.call(&mut *store, i).unwrap_or(0);
-        rows.push_str(&format!("[ir] {path}: {k}\t{row}\n"));
+        let mut row = String::new();
+        for j in 0..l {
+            let c = at.call(&mut *store, (i, j)).unwrap_or(63) as u32;
+            row.push(char::from_u32(c).unwrap_or('?'));
+        }
+        rows.push(row);
     }
-    eprint!("{rows}");
+    Some(rows)
 }
 
-/// Whether `$VL_CLS_CENSUS=1` asked for each compile's classifier phase census.
-fn cls_census_on() -> bool {
-    std::env::var("VL_CLS_CENSUS").ok().as_deref() == Some("1")
+/// Print `[<tag>] <path>: <row>` to stderr for each row, in one write.
+fn print_rows<S: AsRef<str>>(tag: &str, path: &str, rows: impl IntoIterator<Item = S>) {
+    let text: String = rows
+        .into_iter()
+        .map(|r| format!("[{tag}] {path}: {}\n", r.as_ref()))
+        .collect();
+    eprint!("{text}");
 }
 
-/// Under `$VL_CLS_CENSUS=1`, arm the guest's classifier census. A seed without
-/// `setClsCensus` ignores it.
-/// Arms the opaque shape-row labels ($VL_OPAQUE_SNAMES=1, a measuring instrument) for the
-/// compiles this instance runs. A seed without `setOpaqueSNames` ignores it.
-fn arm_opaque_snames(inst: &Instance, store: &mut Store<()>) {
-    if std::env::var("VL_OPAQUE_SNAMES").ok().as_deref() != Some("1") {
-        return;
-    }
-    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOpaqueSNames") {
-        let _ = set.call(&mut *store, 1);
-    }
-}
-
-fn arm_cls_census(inst: &Instance, store: &mut Store<()>) {
-    if !cls_census_on() {
-        return;
-    }
-    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setClsCensus") {
-        let _ = set.call(&mut *store, 1);
+/// Under `knob=1`, print the guest report `exports` as `[<tag>] <path>: <row>` lines. A seed
+/// without the exports prints nothing.
+fn report_rows(inst: &Instance, store: &mut Store<()>, path: &str, knob: &str, tag: &str, exports: [&str; 3]) {
+    if knob_on(knob) {
+        if let Some(rows) = guest_rows(inst, store, exports) {
+            print_rows(tag, path, &rows);
+        }
     }
 }
 
-/// Under `$VL_CLS_CENSUS=1`, print one `[cls] <path>: <fn>\t<site>\t<phase>\t<n>` line to
-/// stderr per row the census counted. A seed without `clsCensusCount` prints nothing.
-fn report_cls_census(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !cls_census_on() {
-        return;
-    }
-    let (Ok(count), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "clsCensusCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "clsCensusLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "clsCensusAt"),
-    ) else {
-        return;
-    };
-    let n = count.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[cls] {path}: {row}\n"));
-    }
-    eprint!("{rows}");
+/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
+/// a compile whose seed lacks it: say so and exit, rather than print nothing.
+fn tooling_knob_missing(knob: &str) -> ! {
+    eprintln!(
+        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
+         then pass --compiler <tooling.wasm>"
+    );
+    std::process::exit(EXIT_USAGE);
 }
 
-/// Whether `$VL_LATE_DEMANDS=1` asked for each compile's late elaboration demands.
-fn late_demands_on() -> bool {
-    std::env::var("VL_LATE_DEMANDS").ok().as_deref() == Some("1")
-}
-
-/// Under `$VL_LATE_DEMANDS=1`, print `[late] <path>: <n>` to stderr, then one
-/// `[late] <path>: demand <name>` per key the elaboration minted after `elabRun` returned:
-/// work asked of it once it was done. A seed without `elabLateCount` prints nothing.
-fn report_late_demands(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !late_demands_on() {
-        return;
+/// Print the per-compile guest reports the knobs ask for, to stderr, in this order:
+/// - `$VL_LATE_DEMANDS=1`: `[late] <path>: <n>`, then `demand <name>` per key the elaboration
+///   minted after `elabRun` returned.
+/// - `$VL_CHECK_COST=1`: the checker's cost rows (full check passes by cause, type arena rows).
+/// - `$VL_INST_KEYS=1`: the instance-key shadow, a summary then each key only one side has.
+/// - `$VL_TY_CENSUS=1`: the substitution census per (node, instance). Only the tooling compiler
+///   carries it, so another seed is refused with `tooling_knob_missing`.
+/// - `$VL_TOUCH_SET=1`: per top-level function, the module globals it or its callees touch, with
+///   a trailing `lambda` / `unknown` where the set may be short (init-order-design-2026-11.md §2.1).
+/// - `$VL_CLS_CENSUS=1`: the classifier phase census, `<fn>\t<site>\t<phase>\t<n>` per row.
+/// - `$VL_IR_SHADOW`: the IR shadow's rows as `<n>\t<row>` (a verifier failure's row carries the
+///   function's printed IR).
+///
+/// A seed without a report's exports prints nothing for it.
+fn report_compile(inst: &Instance, store: &mut Store<()>, path: &str) {
+    if knob_on("VL_LATE_DEMANDS") {
+        if let Some(rows) = guest_rows(inst, store, ["elabLateCount", "elabLateLen", "elabLateAt"]) {
+            let head = format!("{}", rows.len());
+            print_rows("late", path, std::iter::once(head).chain(rows.iter().map(|r| format!("demand {r}"))));
+        }
     }
-    let (Ok(count), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "elabLateCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "elabLateLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "elabLateAt"),
-    ) else {
-        return;
-    };
-    let n = count.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = format!("[late] {path}: {n}\n");
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let name: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[late] {path}: demand {name}\n"));
+    report_rows(inst, store, path, "VL_CHECK_COST", "check-cost", ["checkStatsCount", "checkStatsLen", "checkStatsAt"]);
+    report_rows(inst, store, path, "VL_INST_KEYS", "inst", ["instKeysBuild", "instKeysLen", "instKeysAt"]);
+    if knob_on("VL_TY_CENSUS") {
+        match guest_rows(inst, store, ["tyCensusBuild", "tyCensusLen", "tyCensusAt"]) {
+            Some(rows) => print_rows("tyat", path, &rows),
+            None => tooling_knob_missing("$VL_TY_CENSUS"),
+        }
     }
-    eprint!("{rows}");
-}
-
-/// Whether `$VL_CHECK_COST=1` asked for each compile's checker cost facts.
-fn check_cost_on() -> bool {
-    std::env::var("VL_CHECK_COST").ok().as_deref() == Some("1")
-}
-
-/// Under `$VL_CHECK_COST=1`, print one `[check-cost] <path>: <row>` line per row of the guest's
-/// checker cost report (`checkStatsCount`): the full check passes, by cause, and the type arena's
-/// rows beside its structurally distinct ones. A seed without the report prints nothing.
-fn report_check_cost(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !check_cost_on() {
-        return;
+    if knob_on("VL_TOUCH_SET") {
+        if let (Ok(build), Ok(at)) = (
+            inst.get_typed_func::<(), i32>(&mut *store, "touchDumpBuild"),
+            inst.get_typed_func::<i32, i32>(&mut *store, "touchDumpAt"),
+        ) {
+            let n = build.call(&mut *store, ()).unwrap_or(0);
+            let text: String = (0..n)
+                .map(|j| char::from_u32(at.call(&mut *store, j).unwrap_or(63) as u32).unwrap_or('?'))
+                .collect();
+            print_rows("touch", path, text.lines());
+        }
     }
-    let (Ok(count), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "checkStatsCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "checkStatsLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "checkStatsAt"),
-    ) else {
-        return;
-    };
-    let n = count.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[check-cost] {path}: {row}\n"));
+    report_rows(inst, store, path, "VL_CLS_CENSUS", "cls", ["clsCensusCount", "clsCensusLen", "clsCensusAt"]);
+    if ir_shadow_on() {
+        let exports = ["irShadowRowCount", "irShadowRowLen", "irShadowRowAt"];
+        if let (Ok(num), Some(rows)) = (
+            inst.get_typed_func::<i32, i32>(&mut *store, "irShadowRowN"),
+            guest_rows(inst, store, exports),
+        ) {
+            let numbered = rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| format!("{}\t{r}", num.call(&mut *store, i as i32).unwrap_or(0)))
+                .collect::<Vec<_>>();
+            print_rows("ir", path, &numbered);
+        }
     }
-    eprint!("{rows}");
 }
 
-/// Whether `$VL_INST_KEYS=1` asked for each compile's instance-key shadow (STORE A0).
-fn inst_keys_on() -> bool {
-    std::env::var("VL_INST_KEYS").ok().as_deref() == Some("1")
-}
-
-/// Under `$VL_INST_KEYS=1`, print one `[inst] <path>: <row>` line to stderr per row of the
-/// guest's instance-key shadow: a summary, then each key only the check or only the elaboration
-/// has. A seed without `instKeysBuild` prints nothing.
-fn report_inst_keys(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !inst_keys_on() {
-        return;
-    }
-    let (Ok(build), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "instKeysBuild"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "instKeysLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "instKeysAt"),
-    ) else {
-        return;
-    };
-    let n = build.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[inst] {path}: {row}\n"));
-    }
-    eprint!("{rows}");
-}
-
-/// Whether `$VL_PLACE_SIG=1` asked for each compile's place-class audit (`place-sig`).
-fn place_sig_on() -> bool {
-    std::env::var("VL_PLACE_SIG").ok().as_deref() == Some("1")
-}
-
-/// Under `$VL_PLACE_SIG=1`, arm the guest's place-class audit, which the check builds at its last
-/// step while its callee facts stand. A seed without the export ignores it.
 /// `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`, `nofs`,
 /// `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`), armed on every
 /// compiler instance a command compiles through (a single compile and a batch session alike). The
@@ -4758,111 +4690,24 @@ fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()
     Ok(())
 }
 
-fn arm_place_sig(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
-    if place_sig_on() {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setPlaceSig") {
-            set.call(&mut *store, 1)?;
+/// Arms the opaque shape-row labels ($VL_OPAQUE_SNAMES=1, a measuring instrument) for the
+/// compiles this instance runs. A seed without `setOpaqueSNames` ignores it.
+fn arm_opaque_snames(inst: &Instance, store: &mut Store<()>) {
+    if knob_on("VL_OPAQUE_SNAMES") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOpaqueSNames") {
+            let _ = set.call(&mut *store, 1);
         }
     }
-    Ok(())
 }
 
-/// Under `$VL_PLACE_SIG=1`, print one `[place-sig] <path>: <row>` line to stderr per row of the
-/// guest's check-time place-class audit: a summary, then each value call whose `setOf` and
-/// today's set disagree. A seed without `placeSigBuild` prints nothing.
-fn report_place_sig(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !place_sig_on() {
-        return;
+/// Under `$VL_CLS_CENSUS=1`, arm the guest's classifier census. A seed without
+/// `setClsCensus` ignores it.
+fn arm_cls_census(inst: &Instance, store: &mut Store<()>) {
+    if knob_on("VL_CLS_CENSUS") {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setClsCensus") {
+            let _ = set.call(&mut *store, 1);
+        }
     }
-    let (Ok(build), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "placeSigCount"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "placeSigLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "placeSigAt"),
-    ) else {
-        return;
-    };
-    let n = build.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[place-sig] {path}: {row}\n"));
-    }
-    eprint!("{rows}");
-}
-
-/// Whether `$VL_TY_CENSUS=1` asked for each compile's substitution census (INST P4).
-fn ty_census_on() -> bool {
-    std::env::var("VL_TY_CENSUS").ok().as_deref() == Some("1")
-}
-
-/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
-/// a compile whose seed lacks it: say so and exit, rather than print nothing.
-fn tooling_knob_missing(knob: &str) -> ! {
-    eprintln!(
-        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
-         then pass --compiler <tooling.wasm>"
-    );
-    std::process::exit(EXIT_USAGE);
-}
-
-/// Under `$VL_TY_CENSUS=1`, print one `[tyat] <path>: <row>` line to stderr per row of the
-/// guest's substitution census: per (node, instance), the template's type substituted at the
-/// instance, the elaboration's record and mono's clone. A seed without `tyCensusBuild` (the default
-/// seed; the census is the tooling compiler's) is refused with `tooling_knob_missing`.
-fn report_ty_census(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !ty_census_on() {
-        return;
-    }
-    let (Ok(build), Ok(len), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "tyCensusBuild"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "tyCensusLen"),
-        inst.get_typed_func::<(i32, i32), i32>(&mut *store, "tyCensusAt"),
-    ) else {
-        tooling_knob_missing("$VL_TY_CENSUS");
-    };
-    let n = build.call(&mut *store, ()).unwrap_or(0);
-    let mut rows = String::new();
-    for i in 0..n {
-        let l = len.call(&mut *store, i).unwrap_or(0);
-        let row: String = (0..l)
-            .map(|j| char::from_u32(at.call(&mut *store, (i, j)).unwrap_or(63) as u32).unwrap_or('?'))
-            .collect();
-        rows.push_str(&format!("[tyat] {path}: {row}\n"));
-    }
-    eprint!("{rows}");
-}
-
-/// Whether `$VL_TOUCH_SET=1` asked for each compile's touch sets.
-fn touch_set_on() -> bool {
-    std::env::var("VL_TOUCH_SET").ok().as_deref() == Some("1")
-}
-
-/// Under `$VL_TOUCH_SET=1`, print `[touch] <path>: <line>` to stderr for each top-level function:
-/// its name, a tab, the module globals it or anything it calls reads or writes, and a trailing
-/// `lambda` / `unknown` where the set may be short (init-order-design-2026-11.md §2.1). A seed
-/// without `touchDumpBuild` prints nothing.
-fn report_touch_set(inst: &Instance, store: &mut Store<()>, path: &str) {
-    if !touch_set_on() {
-        return;
-    }
-    let (Ok(build), Ok(at)) = (
-        inst.get_typed_func::<(), i32>(&mut *store, "touchDumpBuild"),
-        inst.get_typed_func::<i32, i32>(&mut *store, "touchDumpAt"),
-    ) else {
-        return;
-    };
-    let n = build.call(&mut *store, ()).unwrap_or(0);
-    let text: String = (0..n)
-        .map(|j| char::from_u32(at.call(&mut *store, j).unwrap_or(63) as u32).unwrap_or('?'))
-        .collect();
-    let mut rows = String::new();
-    for line in text.lines() {
-        rows.push_str(&format!("[touch] {path}: {line}\n"));
-    }
-    eprint!("{rows}");
 }
 
 /// Stream the guest's rep-shadow report ($VL_REP_SHADOW mode) to stderr: one
@@ -7675,10 +7520,8 @@ fn instantiate_program(
     // exactly as it does in a pipe, and the renderer's output can therefore never
     // pick up an escape on its way through a template hole or a log file.
     let c = chars.clone();
-    // STAGE 2c: the argument is a UTF-8 **byte**, not a code point. The guest streams a
-    // string's storage bytes verbatim, so the host does no transcoding at all — where it
-    // used to run `char::from_u32` per element and rebuild a `String` from scratch, it now
-    // accumulates raw bytes and decodes ONCE per line.
+    // The argument is a UTF-8 **byte**, not a code point: the guest streams a string's
+    // storage bytes verbatim, and the host accumulates them and decodes once per line.
     linker.func_wrap("imports", "__print_char__", move |b: i32| {
         c.lock().unwrap().push(b as u8);
     })?;
@@ -8486,25 +8329,15 @@ fn disassemble_to_wat(wasm_path: &str, wat_path: &str) -> Result<()> {
 /// small corpus program +2.25 ms on 5.7 ms. So the cost is a scan, not a compile,
 /// and it is invisible on the build that dominates every gate.
 ///
-/// It does NOT over-reject: swept over all 1,411 tests/cases files, the 1,188 that
-/// build produced 0 validation failures, and the 12 that build-then-fail-to-run are
-/// all deliberate TRAP fixtures — a trap is a runtime failure of a VALID module.
-///
-/// Takes `bytes` — the module the caller already holds — rather than reading
-/// `path` back off disk (D1678). The write and the validation used to be coupled
-/// through the filesystem, so an output path that cannot be read back (`/dev/null`,
-/// a pipe, a write-only mount) made a check-clean program fail with "the emitted
-/// module failed to validate: unexpected end-of-file", rc 70 — the actual write had
-/// already succeeded. The one caller that still needs the disk copy (`-O`/`-O3`
-/// rewrites the file through the `wasm-opt` CLI, so the in-memory bytes go stale)
-/// reads it back itself and passes the fresh bytes in here; this function never
-/// touches `path` except to name it in the error.
+/// Takes `bytes`, the module the caller already holds, rather than reading `path` back
+/// off disk, so an output that cannot be read back (`/dev/null`, a pipe, a write-only
+/// mount) still validates. The `-O`/`-O3` caller rewrites the file through `wasm-opt`,
+/// reads it back itself and passes those bytes; `path` only names the file in the error.
 ///
 /// The file is left in place on failure, and this runs after `--wat`, because a
 /// module that fails to validate is precisely the one a compiler dev needs to
 /// disassemble. The exit code — not the artifact's absence — is what tells a
-/// caller not to use it. `--no-validate` restores the old write-and-bless path
-/// for anyone who wants the artifact without the gate.
+/// caller not to use it. `--no-validate` writes the artifact without the gate.
 fn validate_written_module(engine: &Engine, bytes: &[u8], path: &str) -> Result<()> {
     by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
         Error::from(e).context(format!(
@@ -8581,24 +8414,11 @@ fn compile_and_run(
 fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
     let mut store = store;
     arm_cls_census(inst, &mut store);
-    arm_place_sig(inst, &mut store)?;
     arm_test_fault(inst, &mut store)?;
     // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
             set.call(&mut store, 1)?;
-        }
-    }
-    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
-    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
-    // `$VL_IR_SHADOW`). A seed without the export ignores it.
-    if let Some(k) = std::env::var("VL_INST_SHADOW")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .filter(|k| (1..=3).contains(k))
-    {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
-            set.call(&mut store, k)?;
         }
     }
     arm_opaque_snames(inst, &mut store);
@@ -11050,54 +10870,20 @@ fn pump_session(
                 // Run the engine's validator over it and hand the verdict back.
                 //
                 // This is the SAME check `vl build` runs over the file it wrote
-                // (`validate_written_module`) and the one `vl run` fails on, and it
-                // closes the gap that header comment used to describe: `--codegen`
-                // ran the emitter and reported nothing about the module's validity,
-                // so a program that could not load passed the gate that promises it
-                // will lower. Nothing new crosses the boundary — the bytes come off
-                // the driver's own `rbyte` readback channel, exactly as
-                // CMD_TEST_STASH reads them.
-                //
-                // In memory, not off disk — same as `vl build`'s own unoptimized
-                // path since D1678. There is no artifact here and no `-O` rung to
-                // cover, so the emitter's own bytes ARE what a caller would run.
+                // (`validate_written_module`) and the one `vl run` fails on, so a
+                // program that could not load fails the gate that promises it will
+                // lower. The bytes come off the driver's own `rbyte` readback channel,
+                // exactly as CMD_TEST_STASH reads them, in memory: there is no artifact
+                // and no `-O` rung here, so the emitter's bytes are what a caller runs.
                 //
                 // The commit is probed HERE, not up front with the rest of the pump
                 // exports, so a seed that predates this command — and therefore
                 // never issues it — still runs under this host.
                 let validate_commit =
                     inst.get_typed_func::<i32, i32>(&mut store, "cliValidateCommit")?;
-                if late_demands_on() {
+                if reports_on() {
                     let p = cmd_path.read(&mut store)?;
-                    report_late_demands(&inst, &mut store, &p);
-                }
-                if check_cost_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_check_cost(&inst, &mut store, &p);
-                }
-                if inst_keys_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_inst_keys(&inst, &mut store, &p);
-                }
-                if place_sig_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_place_sig(&inst, &mut store, &p);
-                }
-                if ty_census_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_ty_census(&inst, &mut store, &p);
-                }
-                if touch_set_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_touch_set(&inst, &mut store, &p);
-                }
-                if cls_census_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_cls_census(&inst, &mut store, &p);
-                }
-                if ir_shadow_on() {
-                    let p = cmd_path.read(&mut store)?;
-                    report_ir_shadow(&inst, &mut store, &p);
+                    report_compile(&inst, &mut store, &p);
                 }
                 let mut bytes = BytesOut::probe(&mut store, &inst, "rbyte")?.read(&mut store)?;
                 // THE SEAM. Between the emitter's bytes and the engine's verdict,
