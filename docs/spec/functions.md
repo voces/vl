@@ -812,7 +812,7 @@ as an arm, and each instance keeps the block of the first branch whose test hold
 
 - A type test, `T is X` or `T !is X`, is the whole condition of an `if` or an `else if`, and is
   refused anywhere else. `T !is X` puts the fit in its `else`, as `x !is O` does
-  ([narrowing.md §N2.5](narrowing.md#n2-5)).
+  ([narrowing.md §N2.2](narrowing.md#n2-2)).
 - `refuse "message"` may be the whole block of a branch.
 - Code after a branch that always exits is dead at the instances where its test holds.
 - An unbounded chain ends with an `else`.
