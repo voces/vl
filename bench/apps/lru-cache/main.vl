@@ -1,0 +1,119 @@
+// A least-recently-used cache in front of a slow backing store, under a skewed key stream.
+//
+// The cache holds at most CAP entries: a map from key to node, and a doubly linked list of
+// the same nodes from most to least recently used. A lookup that hits moves its node to the
+// front; an insert into a full cache evicts the back. Keys come from a MINSTD stream skewed
+// toward small keys (uniform below a uniform bound below a uniform bound), the way a few hot
+// items dominate real traffic. 90% of requests read through the cache, filling it from the
+// store on a miss, and 10% write a new value. Prints the hits, misses, evictions, the final
+// size, a checksum of every value read and a checksum of the final recency order.
+
+const CAP = 4_096
+const KEYS = 50_000
+const N = 8_000_000
+const MOD: i64 = 1_000_000_007
+
+type Node = { key: i32, value: i32, prev: Node | null, next: Node | null }
+
+type Lru = {
+  cap: i32,
+  index: {[i32]: Node},
+  head: Node | null,
+  tail: Node | null,
+  evictions: i32,
+}
+
+let seed: i64 = 4242
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function newLru(cap: i32): Lru {
+  return { cap: cap, index: Map(), head: null, tail: null, evictions: 0 }
+}
+
+function unlink(self: Lru, n: Node) {
+  const p = n.prev
+  const q = n.next
+  if p == null { self.head = q } else { p.next = q }
+  if q == null { self.tail = p } else { q.prev = p }
+  n.prev = null
+  n.next = null
+}
+
+function pushFront(self: Lru, n: Node) {
+  const h = self.head
+  n.next = h
+  if h == null { self.tail = n } else { h.prev = n }
+  self.head = n
+}
+
+function get(self: Lru, key: i32): i32 | null {
+  const n = self.index.get(key)
+  if n == null { return null }
+  if self.head !== n {
+    self.unlink(n)
+    self.pushFront(n)
+  }
+  return n.value
+}
+
+function put(self: Lru, key: i32, value: i32) {
+  const n = self.index.get(key)
+  if n != null {
+    n.value = value
+    self.unlink(n)
+    self.pushFront(n)
+    return
+  }
+  if self.index.length == self.cap {
+    const old = self.tail!
+    self.unlink(old)
+    self.index.delete(old.key)
+    self.evictions = self.evictions + 1
+  }
+  const fresh: Node = { key: key, value: value, prev: null, next: null }
+  self.index.set(key, fresh)
+  self.pushFront(fresh)
+}
+
+function main() {
+  const cache = newLru(CAP)
+  let hits = 0
+  let misses = 0
+  let check: i64 = 0
+  for op in 0 until N {
+    const outer = 1 + rand() % KEYS
+    const key = rand() % (1 + rand() % outer)
+    if rand() % 10 == 9 {
+      cache.put(key, op)
+      continue
+    }
+    let v = cache.get(key)
+    if v == null {
+      misses = misses + 1
+      const stored = key * 7 + op % 1000
+      cache.put(key, stored)
+      v = stored
+    } else {
+      hits = hits + 1
+    }
+    check = (check * 31 + (v as i64)) % MOD
+  }
+
+  let order: i64 = 0
+  let n = cache.head
+  while n != null {
+    order = (order * 31 + (n.key as i64)) % MOD
+    n = n.next
+  }
+  print(hits)
+  print(misses)
+  print(cache.evictions)
+  print(cache.index.length)
+  print(check)
+  print(order)
+}
+main()
