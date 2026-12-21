@@ -100,5 +100,5 @@ that cannot touch it (a refusal of a correct program).
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism effects`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: effects$" tests/cases/known`.

@@ -1,7 +1,8 @@
 // One shard of the corpus oracle (`scripts/lib/corpus-oracle.vl`): a contiguous block of the
 // sorted case list, one `it` per case, graded off three native batches over the whole block (a
-// plain check, `--codegen` for run-mode and `@emit-error` cases, the inlay probe over the
-// accepted ones) and one `vl run --batch` of the modules the codegen check kept. Each batch runs on
+// plain check, `--codegen` for run-mode, `@emit-error` and `@known` cases, the inlay probe over the
+// accepted ones) and one `vl run --batch` of the modules the codegen check kept. A case filed as a
+// `compiler_trap` is checked alone. Each batch runs on
 // one instance in case order, which is what lets the oracle see a state leak. The first graded
 // case runs them; a failed test re-instantiates the file, so every result is read back from disk.
 
@@ -39,11 +40,13 @@ import {
   acceptedRc,
   adoptCount,
   assertCase,
+  assertKnown,
   assertLint,
   bindsLiteral,
   classifyRun,
   factLines,
   isDisplayableType,
+  knownOutcomeOf,
   nativeErrors,
   nativeLints,
   oracleCases,
@@ -262,8 +265,10 @@ export function registerShard(k: i32, n: i32) {
       const ed = EXPECTED_DIVERGENCES[c.name]
       if ed is string { skip = ed }
     }
-    const codegen = d.run || d.emitErrors.length > 0
-    if skip == "" {
+    const codegen = d.run || d.emitErrors.length > 0 || d.known != ""
+    // A compiler trap ends a batch, so a case filed as one is checked alone.
+    const alone = d.knownOutcome == "compiler_trap"
+    if skip == "" && !alone {
       if codegen {
         codegenPaths.push(c.entry)
       } else {
@@ -286,7 +291,7 @@ export function registerShard(k: i32, n: i32) {
   function runModules(records: Map<string, CheckRecord>): string[] {
     const out: string[] = []
     for p in plan {
-      if p.skip != "" || !p.d.run { continue }
+      if p.skip != "" || !(p.d.run || p.d.known != "") { continue }
       const rec = records[p.key]
       if rec == null { continue }
       if rcOf(nativeErrors(rec.diagnostics)) == 0 { out.push(kept(p.key)) }
@@ -340,7 +345,7 @@ export function registerShard(k: i32, n: i32) {
     }
     const accepted: string[] = []
     for p in plan {
-      if p.skip != "" { continue }
+      if p.skip != "" || p.d.known != "" { continue }
       const rec = recs[p.key]
       if rec == null { continue }
       if acceptedRc(rcOf(nativeErrors(rec.diagnostics))) {
@@ -446,9 +451,34 @@ export function registerShard(k: i32, n: i32) {
       itSkip(p.c.name, () => {})
       continue
     }
+    if p.d.knownOutcome == "compiler_trap" {
+      it(p.c.name, () => {
+        const r = runProgramWith(
+          VL,
+          ["check", p.key, "--codegen", "--compiler", SEED],
+          { cwd: null, stdin: null, env: checkEnv([]) },
+        )
+        if r is IoError { fail("could not start " + VL + ": " + r.msg) }
+        const said = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+        const got = if said.includes("the compiler itself trapped") { "compiler_trap" } else { "a compile that exits \{r.code}" }
+        const why = assertKnown(p.d, got)
+        if why != "" { fail(why) }
+      })
+      continue
+    }
     it(p.c.name, () => {
       const r = outcomeOf(p)
       const d = p.d
+      if d.known != "" {
+        const got = knownOutcomeOf(d, r, () => {
+          const res = runs()[r.module]
+          if res == null { fail("no run result for " + r.module) }
+          return classifyRun(REASONS, res.out, res.err).ran
+        })
+        const why = assertKnown(d, got)
+        if why != "" { fail(why) }
+        return
+      }
       const why = assertCase(d, r, () => {
         const res = runs()[r.module]
         if res == null { fail("no run result for " + r.module) }

@@ -17,7 +17,7 @@ consumer's own file is ever read against this page (D1601).
    leading `import` region may precede it).
 3. **No history.** No "was / used to / previously / no longer / landed / measured", no
    dates, no instrument output, no session or sweep ids, no "the first cut / a candidate
-   that …" narration. The inventory row holds it, `git log -S` finds the rest.
+   that …" narration. The known case holds the defect, `git log -S` finds the rest.
    `comment-history` matches those phrases and any `yyyy-mm-dd`, whole-word and
    case-folded, outside backticks.
 4. **At most one `D<id>` per block**, and only when the row is the evidence for a

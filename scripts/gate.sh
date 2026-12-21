@@ -172,11 +172,10 @@ mem_budget_mb() {
   echo "$b"
 }
 # Peak RSS of each row's whole process tree with the row running alone, on 4 cores and 15 GiB,
-# rounded up (refactor-notes/2026-11-24-ir-claims-heavy-witnesses.md). `filed witnesses` is a cold
-# run; `self-compile pair` builds two self-compiles at ~4 GiB each unless the build handed it one.
+# rounded up (refactor-notes/2026-11-24-ir-claims-heavy-witnesses.md). `self-compile pair` builds
+# two self-compiles at ~4 GiB each unless the build handed it one.
 row_mem() {
   case "$1" in
-    "filed witnesses") echo 9600 ;;
     "ci-native") echo 4800 ;;
     "self-compile pair") [ -n "${SELF_COMPILE_PAIR:-}" ] && echo 1400 || echo 4700 ;;
     "lint-self + fmt") echo 3600 ;;
@@ -190,7 +189,7 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"arch ratchets") echo 500 ;;
-    "tsc"|"inventory refs") echo 400 ;;
+    "tsc") echo 400 ;;
     *) echo 200 ;;
   esac
 }
@@ -199,7 +198,7 @@ GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-0}"
 # `--fast`: a local pre-push check, NOT the merge gate. It skips the rows whose cost is the
 # slow tail of the gate (whole-corpus grades, timing measurements, the fixpoints, the full
 # native suite) and ends with a line no merge tooling reads as a pass.
-SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
+SLOW_ROWS="|ci-native|scaling shape|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
 SKIPPED=()
 # A queued row polls the finish stamps rather than `wait -n`, which bash 3.2 (macOS) lacks and
 # which, on bash 5.2, blocks for the NEXT exit when a row exited between the scan and the call.
@@ -373,15 +372,12 @@ if tooling_touched parse-image; then
 else
   tooling_skip parse-image
 fi
-# Every open inventory row's witness, graded against its status line after `--self-test`.
-run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory"
 # THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).
 # `--floor` holds every probe to clause 1; a refusal passes, a trap or bad module does not.
 # Both run on `scripts/capability-probes.vl`.
 run "capability probes"        bash -c "\"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --live-sites --compiler \"$SEED\" && \"$VL\" run scripts/capability-probes.vl --compiler \"$SEED\" -- --floor --compiler \"$SEED\""
-run "splice scan"              bash -c "\"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/inventory/splice-scan.vl --compiler \"$SEED\""
 # THE IR'S DEBT: the AST-backed `Rhs` kinds and the builder/lowering miss sites may only fall
 # (engineering review 2026-11-27); a fall passes and the PR that earned it runs --write-baseline.
 run "ir debt"                  "$VL" run scripts/ir-debt.vl --compiler "$SEED" -- --check

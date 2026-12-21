@@ -1,12 +1,12 @@
-// Turn a fuzz sweep's unsound findings into ready-to-file inventory row drafts. For each
+// Turn a fuzz sweep's unsound findings into ready-to-file known-case drafts. For each
 // INVALID-WASM / TRAP / MISMATCH case kept by `fuzz-nightly.sh` (a `keep_<seed>/case_N.vl`), it
 // minimises the program by deleting lines while the outcome holds (a wrong-value case stays whole),
-// drops a program a previous case already minimised to, and writes `case_N.row.md` next to it: a
-// status line in the grader's outcome vocabulary, the `Repro:` block, a `Want:` block where the
-// program still prints the generator's payload, the seed's repro line, and a family guess (the open
-// inventory rows that quote the same validator or trap sentence). A draft is a draft.
+// drops a program a previous case already minimised to, and writes `case_N.known.vl` next to it: a
+// `tests/cases/known/` case with its `@known` outcome, `@want` lines where the program still prints
+// the generator's payload, the seed's repro line, and a family guess (the known cases that quote
+// the same validator or trap sentence). A draft is a draft.
 // Kind: report
-// Siblings: scripts/goal-scoreboard.vl reports program outcomes; this drafts inventory rows
+// Siblings: scripts/goal-scoreboard.vl reports program outcomes; this drafts known cases
 // from a fuzz sweep (scripts/fuzz-sweep.vl)
 //
 //     vl run scripts/fuzz-draft-rows.vl -- <sweep-or-leg-dir>...   (from the checkout root)
@@ -27,7 +27,7 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { endsWith, join, split, startsWith, trimEnd } from "std:str"
 import { die, envOr, isFile, mktempDirArgs } from "./lib/common"
 
-const USAGE = "Turn a fuzz sweep's unsound findings into ready-to-file inventory row drafts. For each\nINVALID-WASM / TRAP / MISMATCH case kept by `fuzz-nightly.sh` (a `keep_<seed>/case_N.vl` beside\nits `.err`), it minimises the program by deleting lines while the outcome holds (a wrong-value\ncase stays whole, see `minimise`), drops a\nprogram a previous case already minimised to, and writes `case_N.row.md` next to it: a status\nline in the grader's outcome vocabulary, the `Repro:` block, a `Want:` block where the minimised\nprogram still prints the generator's payload, the seed's repro line, and a family guess (the\nopen inventory rows whose text holds the same validator or trap sentence). A draft is a draft:\nthe mechanism and the ablation are a person's, and the guess is only where to look first.\nKind: report\n\nUSAGE: vl run scripts/fuzz-draft-rows.vl -- <sweep-or-leg-dir>...    (run from the checkout root)"
+const USAGE = "Turn a fuzz sweep's unsound findings into ready-to-file known-case drafts. For each\nINVALID-WASM / TRAP / MISMATCH case kept by `fuzz-nightly.sh` (a `keep_<seed>/case_N.vl` beside\nits `.err`), it minimises the program by deleting lines while the outcome holds (a wrong-value\ncase stays whole, see `minimise`), drops a\nprogram a previous case already minimised to, and writes `case_N.known.vl` next to it: a\n`tests/cases/known/` case with its `@known` outcome, `@want` lines where the minimised program\nstill prints the generator's payload, the seed's repro line, and a family guess (the known\ncases whose text holds the same validator or trap sentence). A draft is a draft: the mechanism\nand the ablation are a person's, and the guess is only where to look first.\nKind: report\n\nUSAGE: vl run scripts/fuzz-draft-rows.vl -- <sweep-or-leg-dir>...    (run from the checkout root)"
 
 // The last run's streams, as the shell version kept them in $WORK/out and $WORK/err.
 let lastOut = ""
@@ -261,11 +261,11 @@ function minimise(
   return subst(body(lines))
 }
 
-function statusOf(cls: string): string {
-  if cls == "INVALID-WASM" { return "check-clean invalid wasm" }
-  if cls == "TRAP" { return "loads then traps" }
-  if cls == "MISMATCH" { return "check-clean silently wrong" }
-  return ""
+// The `@known` outcome (scripts/lib/corpus-oracle.vl `KNOWN_OUTCOMES`) a finding's class files.
+function outcomeOf(cls: string): string {
+  if cls == "INVALID-WASM" { return "silent_invalid_wasm" }
+  if cls == "TRAP" { return "trap_loads" }
+  return "silent_wrong_value"
 }
 
 function byteLess(a: string, b: string): boolean {
@@ -426,37 +426,25 @@ function flagsOf(leg: string): string {
   return ""
 }
 
-// The open inventory rows (no `**closed` line) quoting `st`, at most five, each followed by a space.
+// The known cases (`tests/cases/known/`) quoting `st`, at most five, each followed by a space.
 function guessOf(st: string): string {
-  const dir = "docs/internals/inventory"
+  const dir = "tests/cases/known"
   const ls = listDir(dir)
   if ls is IoError { return "" }
-  const names: string[] = []
-  for n in ls {
-    if startsWith(n, "D") && endsWith(n, ".md") { names.push(n) }
-  }
   let out = ""
   let found = 0
-  for n in sortStrings(names) {
+  for n in sortStrings(ls) {
     if found == 5 { break }
-    const text = readOrEmpty(dir + "/" + n)
+    const path = if endsWith(n, ".vl") { dir + "/" + n } else { dir + "/" + n + "/entry.vl" }
     let hit = false
-    let closed = false
-    for ln in split(text, "\n") {
+    for ln in split(readOrEmpty(path), "\n") {
       if !hit && holdsStem(ln, st) { hit = true }
-      if startsWith(ln, "**closed") { closed = true }
     }
-    if hit && !closed {
-      out = out + n.slice(0, n.length - 3) + " "
+    if hit {
+      out = out + split(n, ".")[0] + " "
       found = found + 1
     }
   }
-  return out
-}
-
-function indented(text: string): string {
-  let out = ""
-  for l in split(text, "\n") { out = out + "    " + l + "\n" }
   return out
 }
 
@@ -473,11 +461,6 @@ function main() {
     if !isFile(seed) { die("fuzz-draft-rows: no seed at " + seed, 2) }
     const mk = run("mktemp", mktempDirArgs("fuzz-draft-rows."))
     const work = trimEnd(decodeUtf8Lossy(mk.stdout))
-    const head = subst(
-      decodeUtf8Lossy(
-        run("git", ["rev-parse", "--short", "HEAD"]).stdout,
-      ),
-    )
     const seen: { [string]: boolean } = Map()
     let drafts = 0
     for root in args {
@@ -518,36 +501,22 @@ function main() {
           const got = subst(lastOut)
           let guess = ""
           if st != "" { guess = guessOf(st) }
-          const out = f.slice(0, f.length - 3) + ".row.md"
-          let md = "### D<id> — (draft: take an id with inventory/ls.vl --next) name the MECHANISM once ablated, not the message\n\n"
-          const status = statusOf(cls)
-          md = md
-            + "**\{status} · clause 1 · found by fuzz-sweep, leg `\{leg}`, seed \{sd}, \{cn} · filed against master `\{head}`**\n\n"
-          md = md + "Repro:\n\n" + indented(prog)
-          if cls == "MISMATCH" {
-            let g = join(split(got, "\n"), " ")
-            if endsWith(g, " ") { g = g.slice(0, g.length - 1) }
-            md = md + "    // PRINTS " + g + "\n"
-          }
-          if mwant != "" { md = md + "\nWant:\n\n" + indented(mwant) }
+          const out = f.slice(0, f.length - 3) + ".known.vl"
           let err = st
           if err == "" { err = cls }
-          md = md
-            + "\n#### Mechanism\n\nNot ablated yet. Error: `"
-            + err
-            + "`.\n"
-          if cls == "MISMATCH" {
-            md = md
-              + "Unminimised: a deletion can change the right answer, and the payload is the only oracle.\n"
-          }
-          md = md
-            + "Found by `\{repro}\{flags}`; the unminimised case is `\{cn}` in `\{keep}`.\n"
           let g2 = guess
           if g2 == "" { g2 = "none" }
-          md = md
-            + "Family guess (open rows quoting the same sentence): "
-            + g2
-            + ".\n"
+          let md = "// D<id>: (draft) name the MECHANISM once ablated, not the message\n"
+            + "// \{cls}: \{err}\n"
+            + "// Found by `\{repro}\{flags}` (\{cn} in \{keep}); family guess: \{g2}\n"
+            + "// @known D<id> \{outcomeOf(cls)}\n"
+          if mwant != "" {
+            for w in split(mwant, "\n") { md = md + "// @want " + w + "\n" }
+          }
+          md = md + prog + "\n"
+          if cls == "MISMATCH" {
+            md = md + "// PRINTS " + join(split(trimEnd(got), "\n"), " ") + "\n"
+          }
           writeOrDie(out, md)
           drafts = drafts + 1
           let tail = ""

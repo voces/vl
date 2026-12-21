@@ -23,7 +23,7 @@ for f in check_fn_tag check_write_scan emit_elab emit_mono wasmEmit emit_classif
 done
 ```
 
-Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defect rows (`vl run scripts/inventory/ls.vl -- --status open`), and capability sites (`vl run scripts/capability-probes.vl -- --sites`).
+Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defects (the known cases in `tests/cases/known/`), and capability sites (`vl run scripts/capability-probes.vl -- --sites`).
 
 ## Accounts and handoff
 
@@ -48,7 +48,7 @@ The work moves between several Claude accounts during a week. Each account has i
    - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
    - **Other platforms**: start an isolated session or checkout, run the setup in [`worker.md`](worker.md), and paste the brief.
 5. Add the lane table row.
-6. **New defect ids**: only for a family no active step covers. `git fetch origin`, then `vl run scripts/inventory/ls.vl -- --next` and `--reserve D<lo>-D<hi> <lane>`, and push the reservation before filing.
+6. **New defect ids**: only for a family no active step covers. `git fetch origin`, then take the next id above the highest `D<id>` in master's `tests/cases/known/`; two lanes that take one id collide on the case's path at merge.
 
 ## Merging
 

@@ -241,13 +241,14 @@ export function familyOf(w: { failure: Failure; src: string }, rules: FamilyRule
   const key = `${w.failure.cls}${w.failure.msg ? " " + w.failure.msg : ""}`;
   return rules.find((r) => r.cls.test(w.failure.cls) && r.key.test(key) && (!r.src || r.src.test(w.src)))?.row ?? null;
 }
-// Whether a row is closed, by its status line; a fresh failure in a closed row's family is a regression.
+// Whether a row is closed: its known case (tests/cases/known/) files `runs`; a fresh failure in a
+// closed row's family is a regression.
 function rowClosed(row: string): boolean {
-  for (const dir of ["inventory", "inventory-2"]) {
+  for (const file of [`${row}.vl`, `${row}/entry.vl`]) {
     try {
-      const t = readFileSync(new URL(`../../docs/internals/${dir}/${row}.md`, import.meta.url), "utf8");
-      return /^\*\*closed/m.test(t);
-    } catch { /* the other inventory */ }
+      const t = readFileSync(new URL(`../../tests/cases/known/${file}`, import.meta.url), "utf8");
+      return new RegExp(`^// @known ${row} runs$`, "m").test(t);
+    } catch { /* the other layout */ }
   }
   return false;
 }
