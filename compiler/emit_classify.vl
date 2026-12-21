@@ -10668,7 +10668,6 @@ export function exprUnion(exprIx: i32, fnIx: i32) {
     // An element read with no storage is a per-arm read of a union of containers, or no box.
     if e is Index { return luArmIndexBoxes(exprIx, fnIx) }
   }
-  if e is Ident { return exprUnionIdent(e, exprIx, fnIx) }
   if e is IfStmt { return exprUnionIf(exprIx, fnIx) }
   // A `?.` over a scalar leaf, or over a leaf that is itself a box, is the box
   // `emitOptMemberValue` builds, whatever the chain's own rep says at a hole's instance.
@@ -10681,7 +10680,7 @@ export function exprUnion(exprIx: i32, fnIx: i32) {
     return exprUnion(asgReadNode(exprIx, fnIx), fnIx)
   }
   // A null literal is the null unit, and a declaration or statement is no value.
-  if !(e is OptMember || e is AsExpr || e is Call || e is Unary || e is BinExpr || e is Member) {
+  if !(e is Ident || e is OptMember || e is AsExpr || e is Call || e is Unary || e is BinExpr || e is Member) {
     return false
   }
   return nodeRepIs(exprIx, "union", fnIx)
@@ -10713,54 +10712,6 @@ export function asExprNumLitScalarCast(ix: i32, fnIx: i32): boolean {
   if n.asMode == "null" { tty = tyPeelNul(tty) }
   const tb = numLitUnionBaseTy(tty)
   return tb >= 0 && tb == numLitUnionBaseTy(nodeTyIxOf(n.asObj))
-}
-
-// True if a name read `e` is a union box: a union param, local, capture or global. False
-// under a narrow that unboxes it to a scalar atom, a niche, a ref array or a map.
-function exprUnionIdent(e: Ident, exprIx: i32, fnIx: i32): boolean {
-  // A value-union ident narrowed to one scalar atom (`if u is i32 { … u … }`) reads
-  // unboxed in this scope: the host's narrowing types it as the member, not the union.
-  // A sub-union narrowing (2+ atoms) keeps the box.
-  if identReadAtomKindAt(exprIx, fnIx) >= 0 { return false }
-  // …and one narrowed to a niche-repped `A | null`, which the read converts (D2590).
-  if nicheReadKindAt(exprIx, fnIx) >= 0 { return false }
-  // A union binding narrowed to a ref-element array arm reads unboxed to the reflist
-  // wrapper: in this scope it is a list, not a union value — the ref-array twin of the
-  // scalar-atom rule above. Without it a rebind under the narrow classified as a union
-  // box while the init emitted the unboxed wrapper ref — invalid wasm.
-  if identReadContainerAt(exprIx, fnIx) > 0 { return false }
-  // D1029 — and the map arm, the third member of the same rule: a map binding narrowed
-  // this way reads unboxed to the map struct, but `exprUnion` keeps answering true for it,
-  // so `emitUnionCoerce` hands the unboxed map to a destination typed at the union —
-  // invalid wasm at six delivery positions.
-  if paramUnion(fnIx, exprIx) { return true }
-  if declaredUnion(exprIx) { return true }
-  // A CAPTURED union box (`const a: C | D = …; () => … a is C …`): the env field is the union
-  // box (kind 4). `capturedUnionName` resolves its member set from the parent binding so `is`
-  // narrows; here we only need to know it IS a union value.
-  if capturedKindOf(fnIx, e.identName) == "union" { return true }
-  // A module GLOBAL union binding (a union annotation, or a union-returning
-  // init): top-level `const a = make(42)` / `let w: string | i32 = "a"`.
-  const gi = globalLetOfRead(fnIx, exprIx)
-  if gi >= 0 {
-    return letBindRepKind(gi, -1) == "union" || globalCellKind(gi) == "union"
-  }
-  // While a capture's env field is typed off its initializer from the capturing frame, a
-  // parent local with no loaded slot answers from its own declaration, so the field and the
-  // parent's cell agree. Only there: elsewhere an unloaded ident may be flow-narrowed (D5332).
-  if capInitAsk && declaredSlotOf(exprIx) < 0 {
-    const ud = identDeclOf(exprIx)
-    if ud >= 0 && nodeAt(ud) is LetDecl {
-      return letBindRepKind(ud, fnIx) == "union"
-    }
-  }
-  // A read asked outside the frame declaring it reads its binding's cell there, as converted.
-  if declaredSlotOf(exprIx) < 0 {
-    if readSlotlessOwnLet(exprIx, fnIx) >= 0 {
-      return readRepOf(exprIx, fnIx).rrRead == "union"
-    }
-  }
-  return false
 }
 
 // Whether the elements of the list `arr` (in frame `fnIx`) are value-union boxes, read from its
