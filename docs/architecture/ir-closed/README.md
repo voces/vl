@@ -194,77 +194,9 @@ written. An importer's emit depending on a body no reading of its interface hash
 reason mixed into the program's output: a pipe or a test would capture it as output, and no host
 could tell the two apart. An identity-free value of constants rebuilt at every evaluation.
 
-## Status and gaps
+## Status
 
-Partial: every unit goes through the IR, but the builder is not yet a closed language and the
+Partial. Every unit goes through the IR; the builder is not yet a closed language, and the
 lowering is exhaustive over ops only.
-- A box whose payload the builder does not hand over as an immediate (a constant local, a module
-  `const`, a cast of a literal such as `9 as i64`, a string-literal union's member read as its
-  string) is built at every evaluation; removed by folding a constant operand in the builder.
-- The map probe's full-table trap carries a reason only in a program that already reserves the
-  trap-reason import.
-- Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
-  inclusive tests, a list read through a field, an element bound to a name, a body with
-  `continue`, and loops that appear only after inlining; removed by deciding the loop shape after
-  the optimise passes.
-- The checked block copy is `RListCopy` with the sentinel `lcAt` -1, not an op of its own.
-- Legacy: the builder imports rep classifiers and planners from `wasmEmit.vl` and `emit_*.vl`;
-  removed by the TOTAL ratchets.
-- Legacy: the builder types a value by `compiler/emit_rep.vl:repTyOf`, the type that first minted
-  its hash-consed rep node, which is any type of that layout, or none where an untyped mint came
-  first (`compiler/emit_rep.vl:repAtomNode`, a literal-set field or nullable literal set's atom in
-  `compiler/emit_rep.vl:rtOfUnion`); removed by typing every value from its operand, its node's
-  instance type or its destination's declared type, after which no IR reader calls `repTyOf`.
-- Legacy: a field store whose place answers `PLACE_REP_UNDECIDED` (its value can hold a function
-  the FNREP decision does not serve yet) takes its value arm from
-  `compiler/wasmEmit.vl:fieldStoreValueArmOf`; removed by FNREP R4.
-- Legacy: an object-literal field whose place answers `PLACE_REP_UNDECIDED` takes its arm from
-  `compiler/wasmEmit.vl:structFieldArmOf` or `compiler/wasmEmit.vl:variantFieldArmOf` (the null owner,
-  the holder pick); removed by FNREP R4. A decided field the literal gives, struct or variant, is
-  delivered at `placeRepAt`'s rep.
-- Legacy: a decided object-literal struct field still asks
-  `compiler/emit_value_sites.vl:nulNicheRecoverOwed` of its row's store kind; a variant field asks
-  nothing, its delivery recovering a narrowed nullable record; removed by the TOTAL ratchets.
-- Legacy: an object-literal struct field the literal omits, where its place answers
-  `PLACE_REP_UNDECIDED`, takes its null from `compiler/ir_lower.vl:emitOmittedFieldNull` by row
-  (`RFieldNull`), and an undecided variant field takes `compiler/ir_build.vl:nullOwnOfRep` or its
-  check-minted `null` as written; removed by FNREP R4. A decided omitted field, struct or variant,
-  holds its rep's null from `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table
-  `nullOwnRepFits` and `deliver` read.
-- Legacy: the row an object literal is built at and the order its initialisers run in are picked
-  by legacy predicates over its spelling (`compiler/emit_classify.vl:objLitLayoutRowOf`,
-  `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/emit_classify.vl:objLitDropStashRowAt`,
-  `compiler/emit_classify.vl:objLitStashes`, `compiler/emit_classify.vl:objLitVariantLayoutOf`,
-  `compiler/emit_classify.vl:objLitVariantStashAt`, `compiler/wasmEmit.vl:objLitVariantDropStashAt`,
-  `compiler/wasmEmit.vl:objLitVariantOmitAt`) ahead of `compiler/ir_build.vl:objLitAt`'s step for a
-  literal that omits fields (its row from `compiler/ir_build.vl:objLitOmitRow`; its order from
-  `compiler/ir_build.vl:omittedLast`: source order, a dropped initialiser in place, then each
-  omitted null), and the lowering re-derives a row where none was built
-  (`compiler/ir_lower.vl:lwRowRecord`); removed by one built-row-and-order producer that `objLit`,
-  `objLitAt` and the lowering read.
-- Legacy: the builder's map iteration reads a map's shape through the AST-keyed
-  `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
-  type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
-- Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers; removed by
-  the TOTAL ratchets.
-- Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
-  unhandled combination is a refusal rather than an unrepresentable state.
-- Many ops carry an AST index the lowering re-reads instead of operands alone.
-- The IR is not strict ANF: the lowering reads [`stackify`](../proposals/stackify.md)'s marks,
-  but the builder still stages leads per construct.
-- Legacy: the inliner proves its own stack order (`compiler/ir_inline.vl:heldAcross`, argument
-  spills last first); removed by stackify.
-- Legacy: the function index a copied node lowers under has three maps (`irInlTemp` by temp,
-  `irInlEff` by effect, `irInlStmt` by node) with a fallback between them; removed by folding the
-  first two into `irInlStmt`, read by node everywhere.
-- The inliner admits right-hand-side kinds by list (the leaf's, a copy, a field read at a row),
-  not every kind. An open function's record parameter, which may hold a hole instance stored at a
-  wider row, takes its row from the frame's reads (`rowlessReadTyOfVar`), not a note, so a callee
-  that reads one stays a call, even beside a concrete record parameter; removed by a per-instance
-  parameter row both read.
-- The stack-order rule refuses a copy at a mid-expression call site with staged operands, so a
-  forwarder such as std:buffer's `"[]"` stays a call there and only its own callee is copied into
-  it; removed by stackify.
-- Legacy: under `--low-memory-unused` the leaf rule copies accessors across modules whatever
-  `bodyUnfolds` answers (PL-061), a second producer of cross-module copies the hash does not
-  cover; removed by routing it through `oneModule`.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism ir-closed`.

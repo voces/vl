@@ -73,23 +73,9 @@ A program paying at start for a table no reached code reads, a dependency's tabl
 dropped global's initialiser keeping a function alive; a global built twice or not at all where
 reached code reads it.
 
-## Status and gaps
+## Status
 
-Partial: built for functions and for pure globals at scalar and list-of-scalar types.
-
-- This page decides the top level only. Which of the final function slots, instances included,
-  are built and lowered is `built-reach`'s (partial).
-
-- A global whose type is not a scalar or a list of scalars is a root, because a whole-program
-  layout registry (the union-row registration, `registerReachRows` and `collectUnionAndHeldRows`;
-which of them reads the dropped global's type is not yet pinned down) reads past the live set; the step
-  that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
-  restriction.
-- A global with a call in its initialiser is always built.
-- A read under a generic or hole-typed function reaches by stem, every module's declarations of
-  that name, where the elaboration keeps only the instance's pick: a known over-approximation, in
-  the safe direction.
-- A member spelling reaches by stem even where the checker resolved it to a field, so `r.sorted`
-  keeps std:array's `sorted`.
-- An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
-  relies on it alone.
+Partial. Built for functions and for pure globals at scalar and list-of-scalar types, at the top
+level only.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism global-reach`.

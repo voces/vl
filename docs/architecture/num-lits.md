@@ -174,76 +174,9 @@ typed: each path is the straight-line tree.
 A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its
 left operand's width, which the count's spelling does not choose.
 
-## Status and gaps
+## Status
 
-Partial: literals and literal-spelled trees meet the invariant at every delivery position except
-the paths below, which still round or wrap a tree at the wrong width; one store does not join the
-width solve.
-
-- Two producers decide a range's constant bounds: `check_node_rules.vl:checkRangeNeverRuns` reads
-  `cexConstI32At`, while `check_range_var.vl:constRangeParts`, which types the loop variable and
-  drives unrolling, follows `const` declarations to literals on its own (`rvConstIs`), so
-  `0 until N + 0` is not a constant range to it. The step is for `constRangeParts` to read
-  `cexConstI32At` and for `rvConstIs` to be deleted.
-- An annotated literal `const` is no constant to `cexEvalName`, which resolves un-annotated ones
-  only, so the readers of `cexEvalAt` (a zero divisor, a range's direction) see a run-time value.
-- A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
-  re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
-  A kept tree's read is a copy, but the fold sees the name, not the copy, so a sibling beside it
-  (`(1.0e30 * 1.0e30) / INF`) is still folded as a double.
-- A whole store of a hole into an integer-literal `let` (`s = x`) takes no part in the width
-  solve, so the binding keeps its literal's default where `s = s + x` widens it.
-- A literal tree's width is fixed when a generic template is checked rather than per instance, so
-  an instance at another width reads the template's bit pattern. Beside a type parameter or hole
-  a kept `i64` tree is typed at the template's integer width: a float instance computes a tree
-  `compiler/check_num_lit_state.vl:radixSpelledI64Tree` names at 64 bits and converts it without the fold and admission, and
-  refuses any other wide tree (`x + (-3000000000 >>> 11)`) (where `num-lits` meets
-  [`inst`](inst/README.md)).
-- Beside a float, a join of lone literal tails is delivered by `numLitAdoptPeer`, which does not
-  read it at that float as `radixLitAdoptTails` does at a float destination, so a wide one is
-  refused as a mixed pair and an inexact one is refused with that message, not as inexact. The
-  step is for the operator's peer entry to send every value join beside a float through
-  `radixLitAdoptDst`.
-- The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
-  widening edge list instead of reading `numWidensName`, so the lattice has two producers.
-- Two producers choose the union member a numeric literal is stored at: the checker's
-  `compiler/check_relate_core.vl:writeMemberTy`, which the emitter's box and the flow narrowing
-  read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
-  because both read the literal's pinned value and take a past-`i64` constant's float member from
-  `cexFloatMemberIn`, each behind its own does-not-fit-`i64` test; the step is for `numLitDstTy` to
-  take its member from `writeMemberTy`, which deletes the `numLitDstTy` and `litTreeAdoptDst` copies.
-- `as f32` and `as f64` are not float contexts to `litTreeAdoptDst`, so a radix tree under them
-  computes at 32 or 64 bits and wraps, while a decimal tree under them is folded at `i64` and
-  refused past it.
-- A literal tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
-  over a labelled block's or loop's `break` join, or over tails of mixed literal kinds is not
-  pushed into the join's tails: it is typed at the join's type and wraps there, or traps where a
-  path divides by a constant zero, which the one-join spelling refuses. The step is for the
-  rewrite to distribute over the leftmost join and recurse, an exiting arm carrying no path.
-- Folds that still read a tree on their own path rather than through `litTreeValueAt`:
-  `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
-  `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,
-  `radixLitAdoptTails`' float loop, and `litTreeWideTy`'s `f64` arm. The step is for each to take
-  its value from the gate.
-- A pattern-context radix tree computes whole when written in place, but a decimal `const` it
-  reads is checked against the use's width on its own first, so the same tree held by a `const`
-  is refused where in place it wraps.
-- A list delivered to a union of float lists (`f32[] | f64[]`) does not reach
-  `unionMemberOfWrite`'s `f64` preference.
-- Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
-  and `compiler/check_fit_rules.vl:radixLitAdoptTails`, needed because the seam runs
-  `numLitAdoptDeep` before `litTreeAdoptDst` folds a value-context radix tree. The step is to
-  fold those trees first and delete the radix branch, and with it the emitter's `i64`-at-`f32`
-  widening (`compiler/emit_plan_union.vl:widenPlanOf`) of a tail the checker left at `i64`.
-- A past-`i64` literal `??` default reaching a number union with a float member is not delivered
-  when the `??` is typed at one integer type, so `cexCheckWideLits` refuses it; the step is for
-  `numLitAdoptDeep`'s `??` arm to deliver its default whenever the destination is a number union.
-- A `??` default and a compared literal are delivered at their peer's number union by calls in
-  `check_operators` (the equality arm's two and `numLitOperandAt`), not by the destination seam:
-  `litAtDstStorage` retypes no literal at a union, and the built-type flip
-  (`proposals/built-ty.md`) deletes the rep-stamp side table it feeds. The step is for that flip's
-  built-type producer to deliver at number unions and the calls to go.
-- `litTreeDeliverFn`'s default admits nothing and reports nothing, as its sibling late-bound
-  hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
-- A float division whose divisor is written `0` under a type parameter or a hole is not warned:
-  its kind is known only at the instance, and a finding raised there does not reach the report.
+Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
+few that round or wrap a tree at the wrong width, and one store does not join the width solve.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism num-lits`.
