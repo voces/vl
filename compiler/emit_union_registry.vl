@@ -34,14 +34,18 @@ import {
 import { emitFail } from "./emit_bytes"
 import { rlElemTyIxAt } from "./emit_struct_order"
 import {
+  MS_SLICE_UNBUILT,
   armDeclSame,
-  msFreeSlicePush,
+  msFreeSliceNote,
+  msFreeSliceOf,
   msMaskClear,
   msMaskFull,
   msMaskHas,
   msMaskIsEmpty,
   msSetHas,
+  msSetIntern,
   msSetMaskCopy,
+  msSetSlice,
   msSliceCount,
   msSliceKind,
   msSliceTy,
@@ -55,15 +59,6 @@ import {
 export { unRowOfCanonFolded } from "./emit_rep"
 export { unMemPeelAliasWrapper } from "./emit_union_tykey_text"
 import {
-  msFreeByTy,
-  msFreeChain,
-  msGen,
-  msRowChain,
-  msSetGen,
-  msSetNext,
-  msSetRow,
-  msSetWordAt,
-  msSetWords,
   rlElemName,
   uVarTyIx,
   unMemAtoms,
@@ -499,48 +494,6 @@ export function unionHasAtomOfTy(ty: i32, want: string, arr: boolean): boolean {
 // that writes the columns — this is its local spelling.
 function msRowStart(u: i32): i32 { return unMemRowStart(u) }
 
-// Does set `s` hold exactly the mask `mask`?
-function msSetMaskIs(s: i32, mask: i32[]): boolean {
-  const at = msSetWordAt[s]
-  let k = 0
-  while k < mask.length {
-    if at + k >= msSetWords.length { return false }
-    if msSetWords[at + k] != mask[k] { return false }
-    k = k + 1
-  }
-  return true
-}
-
-// The first set interned over slice `u` (-1 none), the head of its `msSetNext` chain.
-function msChainHead(u: i32): i32 {
-  if u >= 0 { return msRowChain[u] }
-  return msFreeChain[-2 - u]
-}
-
-// The interned set id for the subset `mask` of row `u` — one id per distinct
-// (row, mask), so a set's rendering is built once and every later operation on it is
-// a table read. `mask` is `msMaskWords` words of the row. Stamped with the pool generation (method note 7).
-function msSetIntern(u: i32, mask: i32[]): i32 {
-  while u >= 0 && msRowChain.length <= u { msRowChain.push(-1) }
-  let s = msChainHead(u)
-  while s >= 0 {
-    if msSetGen[s] == msGen.at && msSetMaskIs(s, mask) { return s }
-    s = msSetNext[s]
-  }
-  const id = msSetRow.length
-  msSetRow.push(u)
-  msSetWordAt.push(msSetWords.length)
-  let k = 0
-  while k < mask.length {
-    msSetWords.push(mask[k])
-    k = k + 1
-  }
-  msSetGen.push(msGen.at)
-  msSetNext.push(msChainHead(u))
-  if u >= 0 { msRowChain[u] = id } else { msFreeChain[-2 - u] = id }
-  return id
-}
-
 // The set id of union row `u`'s FULL member set, or -1 when the row is uncovered.
 export function msSetOfRow(u: i32): i32 {
   if u < 0 || u >= unMemTyCount.length { return -1 }
@@ -571,30 +524,23 @@ export function msSetOfTyAny(ty: i32): i32 {
 }
 
 // The row-less member slice of type `ty`, built once per type: its members as
-// `canonUnionMembersLitsInto` spells them, never reordered or deduplicated past that. -1 when a
+// `canonUnionMemberLitsOf` spells them, never reordered or deduplicated past that. -1 when a
 // member has no render.
 function msFreeSliceOfTy(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
-  while msFreeByTy.length <= ty { msFreeByTy.push(-1) }
-  const got = msFreeByTy[ty]
-  if got >= 0 { return -2 - got }
-  if got == -2 { return -1 }
+  const got = msFreeSliceOf(ty)
+  if got != MS_SLICE_UNBUILT { return got }
   const tys: i32[] = []
   const lits: boolean[] = []
-  if !canonUnionMemberLitsOf(ty, tys, lits) || tys.length < 1 {
-    msFreeByTy[ty] = -2
-    return -1
+  if !canonUnionMemberLitsOf(ty, tys, lits) {
+    return msFreeSliceNote(ty, [], lits)
   }
-  const u = msFreeSlicePush(tys, lits)
-  msFreeByTy[ty] = -2 - u
-  return u
+  return msFreeSliceNote(ty, tys, lits)
 }
 
 // `msMemberAtomsOfSet`'s twin over the member types, index-parallel to the atoms it appends.
 export function msMemberTysOfSet(s: i32, out: i32[]): boolean {
-  if s < 0 { return false }
-  if s >= msSetRow.length { return false }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return false }
   let i = 0
@@ -615,8 +561,7 @@ export function msMemberCount(s: i32): i32 {
 // MEMBERSHIP of the `null` keyword — a member-KIND test over the set's members, with
 // no string compare at all.
 export function msHasNull(s: i32): boolean {
-  if s < 0 || s >= msSetRow.length { return false }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return false }
   let i = 0
@@ -631,8 +576,7 @@ export function msHasNull(s: i32): boolean {
 
 // CARDINALITY of the non-`null` members — a bit count over the kind column.
 function msNonNullCount(s: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return 0 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return 0 }
   let c = 0
@@ -651,8 +595,7 @@ function msNonNullCount(s: i32): i32 {
 // narrowing subtracted down to one member (`i32 | null` minus `null`) binds that member's
 // type, so "what is this binding now" asks the type, not the rendered survivor.
 export function msSoleMemberTy(s: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return -1 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -1 }
   let found = -1
@@ -670,8 +613,7 @@ export function msSoleMemberTy(s: i32): i32 {
 
 // SUBTRACTION of the `null` keyword: clear every member whose KIND is the null token.
 export function msSubNull(s: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return -1 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -1 }
   const mask = msSetMaskCopy(s)
@@ -689,9 +631,8 @@ export function msSubNull(s: i32): i32 {
 // half of the reads-only rule needs a member the CHECKER named, and it names it by arena
 // index.
 export function msKeepTy(s: i32, ty: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return -1 }
   if ty < 0 { return -1 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -1 }
   const mask = msSetMaskCopy(s)
