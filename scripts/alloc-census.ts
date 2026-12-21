@@ -1,4 +1,4 @@
-// Allocation census (D17919): for each `.vl` program, builds it, instruments the module with
+// Allocation census: for each `.vl` program, builds it, instruments the module with
 // `scripts/alloc-census.vl`, runs both on V8, checks the outputs agree, and prints the
 // instrumented run's allocations by kind (count and field bytes; object headers excluded).
 // `--self` instead instruments a seed and compiles `entry` with it, checking the emitted bytes agree.

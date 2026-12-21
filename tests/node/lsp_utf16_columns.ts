@@ -1,4 +1,4 @@
-// D4490: the LSP speaks UTF-16 code units, the seed speaks UTF-8 bytes. Every
+// The LSP speaks UTF-16 code units, the seed speaks UTF-8 bytes. Every
 // column the wasm-backed checker hands the editor must be a UTF-16 column, and
 // every cursor the editor hands it must reach the seed as a byte column. Each
 // case puts a 2-byte (é), a 3-byte (—) and a 4-byte surrogate-pair (😀)

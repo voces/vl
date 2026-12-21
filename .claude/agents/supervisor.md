@@ -33,7 +33,9 @@ Scheduled runs can come from more than one account. If the last scorecard is und
    vl run scripts/check-health-caps.vl
    git log --oneline --shortstat <last>..origin/master
    git diff --shortstat <last>..origin/master -- compiler/ tests/ scripts/ docs/ .github/
+   TOOL_INDEX_BASE=<last> vl run scripts/tool-index.vl -- --check
    ```
+   A `tool-index` failure (a tool with no purpose, Kind or caller, or a new tool not naming its siblings) is a test and docs slop finding (4E).
 4. **The six failure modes**:
    - **A. Additive co-producers and half-migrations**: did `compiler/` grow without deleting superseded code in `check_fn_tag.vl`, `check_write_scan.vl`, `emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`, `emit_classify.vl`, or `opt_*.vl`? Were module-level `let` globals or fallback arms added? Judge by net `compiler/` lines and by growth in files scheduled for deletion. A move between files is neither a deletion nor growth; a move labeled as a deletion is a finding.
    - **B. Owner-locked surface edits**: did any merge change a path in `.github/CODEOWNERS` or raise a value in `scripts/health-caps.json` without the owner's approval on the PR?

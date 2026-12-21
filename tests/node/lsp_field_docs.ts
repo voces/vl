@@ -13,7 +13,7 @@
 // arena entries, so each receiver finds its own declaration, and an ALIAS resolves to the
 // declaration that carries the doc. Only an anonymous receiver has no declaration to read.
 //
-// The multi-module case is not optional (D1863): the doc table is filled by the lex and the
+// The multi-module case is not optional: the doc table is filled by the lex and the
 // module pipeline serves tokens from a cache, so a suite of single-file fixtures cannot see
 // a whole class of defect. Every new doc suite carries one from now on.
 
@@ -179,7 +179,7 @@ test("field docs: the rendered panel is prose above the fence, or the bare fence
   }
 });
 
-// ── the MULTI-MODULE face (D1863) ────────────────────────────────────────────
+// ── the MULTI-MODULE face ────────────────────────────────────────────
 // A suite of single-file fixtures could not see the defect where the doc table is empty for
 // every module the token cache serves. A FRESH checker per arm: one asked both would let the
 // single-module arm's rows answer the multi-module arm's query.

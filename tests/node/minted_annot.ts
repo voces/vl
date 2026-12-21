@@ -1,4 +1,4 @@
-// A REWRITE-MINTED ANNOTATION IS READ AT THE INSTANCE'S BINDINGS (D14080).
+// A REWRITE-MINTED ANNOTATION IS READ AT THE INSTANCE'S BINDINGS.
 //
 // `() => x` and `(): U | null => x` handed to `len<T>(f: () => T | null)` at `U = null` both
 // print `0`, so no `@log` fixture can tell them apart. What differs is the binding of `T`: before

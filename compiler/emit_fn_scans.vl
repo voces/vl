@@ -225,7 +225,7 @@ function pushKindBitsOf(objIx: i32, fnIx: i32) {
 
 // The receiver-kind bits of a `recv.push(x)` member call, or 0 when `callIx` is no such call.
 // Detects which inline-push scratch locals a function needs; the kinds get distinct scratch
-// frames so a function may push onto any mix. Asked at value positions too (D1592): `.push`
+// frames so a function may push onto any mix. Asked at value positions too: `.push`
 // yields the new length, so `const n = xs.push(2)` runs the same grow sequence.
 export function callPushBits(callIx: i32, fnIx: i32) {
   const s = nodeAt(callIx)
@@ -255,7 +255,7 @@ export function capturedNulListCellRead(fnIx: i32, name: string): boolean {
 // True if a list op on receiver `objIx` must materialize the wrapper ref into the frame's one
 // `recvRef` slot rather than referencing a local in place. A frame slot holding a union box
 // narrowed to a list arm stages too, and is asked of the slot because this walk runs with no
-// narrowing active. Two readers must agree: `callPopBits` and `emitPush` (D1280).
+// narrowing active. Two readers must agree: `callPopBits` and `emitPush`.
 function listOpRecvStages(objIx: i32, fnIx: i32): boolean {
   const recv = nodeAt(objIx)
   if recv is Ident {
@@ -277,7 +277,7 @@ function callPopBits(callIx: i32, fnIx: i32) {
     if c.callFn < 0 { return 0 }
     const callee = nodeAt(c.callFn)
     if callee is Member {
-      // `.clear()` resolves its receiver the way `.pop()` does, and since D1281 so does
+      // `.clear()` resolves its receiver the way `.pop()` does, and so does
       // `.get(i)`, which shares `.pop`'s body. `.get` is gated on the receiver being a list,
       // because a map `.get(k)` is a different lowering and `pushKindBitsOf`'s no-bits
       // fallback would hand it the i32-list quad it never uses.
@@ -291,7 +291,7 @@ function callPopBits(callIx: i32, fnIx: i32) {
       }
       if callee.memProp == "pop" || clearIsList || getIsList {
         // Bit 512 rides along: this op parks its receiver in the frame's one `recvRef` slot,
-        // which is what `emitPush` must know about its own pushed value (D1592).
+        // which is what `emitPush` must know about its own pushed value.
         if listOpRecvStages(callee.memObj, fnIx) {
           return pushKindBitsOf(callee.memObj, fnIx) | 512
         }
@@ -303,7 +303,7 @@ function callPopBits(callIx: i32, fnIx: i32) {
 
 // The pop and staging bits of every arm VALUE of the `if` chain at `ifIx`. The block walk asks
 // only of statement kinds that can hold a `.push`, and an arm's tail value can be any expression
-// that meets the join's destination (D2199).
+// that meets the join's destination.
 function ifChainArmValueBits(ifIx: i32, fnIx: i32) {
   let bits = 0
   let cur = ifIx
@@ -342,7 +342,7 @@ function exprPopBitsGo(exprIx: i32, fnIx: i32) {
   const e = nodeAt(exprIx)
   match e {
     Call => {
-      // A `.push` in value position (D1592) runs the same grow sequence a statement one does and
+      // A `.push` in value position runs the same grow sequence a statement one does and
       // needs the same scratch frame. This walk is the one that descends value positions, so it
       // asks for both here rather than growing a second walker whose node set could drift.
       let bits = callPopBits(exprIx, fnIx) | callPushBits(exprIx, fnIx)
@@ -360,7 +360,7 @@ function exprPopBitsGo(exprIx: i32, fnIx: i32) {
     Member => {
       return exprPopBits(e.memObj, fnIx)
     }
-    // The `?.` receiver, walked like the `.` one above (D1667).
+    // The `?.` receiver, walked like the `.` one above.
     OptMember => {
       const stage = if optLeafDecodesStr(exprIx, fnIx) { 256 } else { 0 }
       return stage | exprPopBits(e.omObj, fnIx)
@@ -375,7 +375,7 @@ function exprPopBitsGo(exprIx: i32, fnIx: i32) {
       return exprPopBits(e.parInner, fnIx)
     }
     // An if-EXPRESSION's arms are value positions too: `if c { xs.push(1) } else { 0 }` runs
-    // the grow sequence inside the arm and needs the frame reserved (D1992).
+    // the grow sequence inside the arm and needs the frame reserved.
     IfStmt => {
       return ifChainPushPopBits(exprIx, fnIx)
         | ifChainArmValueBits(exprIx, fnIx)
@@ -390,7 +390,7 @@ function exprPopBitsGo(exprIx: i32, fnIx: i32) {
     IsExpr => {
       return exprPopBits(isExprKid(e), fnIx)
     }
-    // A spread's source is an operand like any other (D2334).
+    // A spread's source is an operand like any other.
     Spread => {
       return exprPopBits(e.spdArg, fnIx)
     }
@@ -440,9 +440,9 @@ export function blockPushPopBits(blockIx: i32, fnIx: i32) {
       } else if s is BinExpr {
         bits = bits | exprPopBits(stmts[i], fnIx)
       } else if s is Call || s is Paren {
-        // `exprPopBits` asks `callPushBits` of every `Call` it reaches (D1592), so the
+        // `exprPopBits` asks `callPushBits` of every `Call` it reaches, so the
         // statement receiver is covered by the same descent as a value-position one; a
-        // parenthesized call statement is that call (D2637, D14793).
+        // parenthesized call statement is that call.
         bits = bits | exprPopBits(stmts[i], fnIx)
       } else if s is IfStmt {
         bits = bits | ifChainPushPopBits(stmts[i], fnIx)
@@ -472,7 +472,7 @@ export function blockPushPopBits(blockIx: i32, fnIx: i32) {
 // so a push buried under several arms is detected. The condition is walked too: `emitPop` and
 // `emitPopOr` test no push-kind flag, so a `.pop()` there needs the frame reserved.
 function ifChainPushPopBits(ifIx: i32, fnIx: i32) {
-  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
+  // An `else if` chain is walked along its spine, so its depth costs no stack.
   let bits = 0
   let cur = ifIx
   while cur >= 0 {
@@ -504,7 +504,7 @@ export function globalInitIsLitAtom(initIx: i32) {
   if e is Ident {
     const gli = globalLetOfDeclRead(unwrapParen(initIx))
     if gli >= 0 {
-      // A `K | null` niche global widens too, its `-1` to `null` (D3198).
+      // A `K | null` niche global widens too, its `-1` to `null`.
       if letBindIsAtom(gli, -1) { return true }
     }
   }
@@ -585,7 +585,7 @@ export function binEqStructRow(binIx: i32, fnIx: i32) {
       const lsi = binEqSideRow(e.binLeft, fnIx)
       const rsi = binEqSideRow(e.binRight, fnIx)
       if lsi >= 0 && lsi == rsi { return lsi }
-      // D959 — two different rows that share a heap type are one wasm type, and VL is
+      // Two different rows that share a heap type are one wasm type, and VL is
       // structurally typed, so they are one VL type too: two same-shaped declarations get two
       // struct-table rows and one emitted struct. The heap index is the test, not the field
       // lists, and both must be resolved — an unassigned row is not evidence of agreement.
@@ -603,11 +603,11 @@ export function binEqStructRow(binIx: i32, fnIx: i32) {
 }
 
 // One `==` operand's struct row: its own, else the struct row its arm's values are stored at,
-// so an arm and a same-shape record meet at the one heap type they share (D12465).
+// so an arm and a same-shape record meet at the one heap type they share.
 function binEqSideRow(exprIx: i32, fnIx: i32): i32 {
   const si = structIndexOfExpr(exprIx, fnIx)
   if si >= 0 { return si }
-  // A value `if` joined at a record's row is that record (D17026): its join's row.
+  // A value `if` joined at a record's row is that record: its join's row.
   if ifJoinsAtRecord(exprIx, fnIx) {
     const rj = ifRefJoinOf(unwrapParen(exprIx), fnIx)
     if rj.rjKind == "struct" || rj.rjKind == "nulstruct" { return rj.rjSlot }
@@ -620,7 +620,7 @@ function binEqSideRow(exprIx: i32, fnIx: i32): i32 {
 
 // The list-op operand core of an expression: `"i32list"`, `"strlist"` or `"reflist"` (an
 // `i32[][]`), or `"none"` for a non-list or an unsupported element kind. The four
-// distinct-backing scalar lists decline here; `eqgListKindOfBin` claims them (D755).
+// distinct-backing scalar lists decline here; `eqgListKindOfBin` claims them.
 function listOpKindOf(exprIx: i32, fnIx: i32): EqCore {
   const lr = listOpRepOf(exprIx, fnIx)
   if lr.lrRep == LR_STR { return "strlist" }
@@ -867,7 +867,7 @@ export function exprNulNicheKind(exprIx: i32, fnIx: i32): EqCmpKind {
 // ── one `==` operand's lowering token, across both channels ──────────────────
 // The checker's banked type first, the emitter's own `fnIx`-scoped rep classifiers when — and
 // only when — it still contains a type variable. Both consumers ask this, one deciding whether
-// the compare needs a null guard and the other which core goes under it (D421).
+// the compare needs a null guard and the other which core goes under it.
 export function eqCmpKindOfOperand(exprIx: i32, fnIx: i32): EqCmpKind {
   const k = nodeEqCmpKind(exprIx)
   if k != "" { return k }
@@ -929,7 +929,7 @@ function readsGlobalAtomCell(ix: i32, fnIx: i32): boolean {
 // Is the node at `ix` a builtin `fromCodePoints(e)` whose argument is not a bare name? Such
 // an argument is evaluated once into the spill slot, because the lowering wants the list's
 // backing AND its length and a second emission would re-run the argument's effects. One home
-// for the question, so the frame reserved and the code emitted cannot disagree (D1640).
+// for the question, so the frame reserved and the code emitted cannot disagree.
 export function callSpillsFcpArg(ix: i32): boolean {
   if ix < 0 { return false }
   const n = nodeAt(ix)
@@ -950,14 +950,14 @@ export function callSpillsFcpArg(ix: i32): boolean {
 }
 
 // True if `stmtIx` ends an arm of a valued join: a tail value, or a `never` call, whose
-// `unreachable` satisfies any destination (D1972). `stmtIsTailValue` alone declines the call,
+// `unreachable` satisfies any destination. `stmtIsTailValue` alone declines the call,
 // because it also decides whether a function yields a value at all.
 export function tailIsValueOrNever(stmtIx: i32, fnIx: i32) {
   return stmtIsTailValue(stmtIx, fnIx) || callIsNever(unwrapParen(stmtIx))
 }
 
 // True if `stmtIx` is usable as an if-expression arm value: a plain tail value, a member call
-// the checker typed non-void (`s.slice(a, b)`, D1992), or a nested if-expression. Kept apart
+// the checker typed non-void (`s.slice(a, b)`), or a nested if-expression. Kept apart
 // from `stmtIsTailValue`, whose lambda-return walk reads the last statement of ANY block and
 // must keep a non-tail `if c { xs.pop() }` a statement.
 export function ifArmIsValue(stmtIx: i32, fnIx: i32) {
@@ -1018,7 +1018,7 @@ function retExitCount(stmtIx: i32, fnIx: i32) {
       return n
     }
     IfStmt => {
-      // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
+      // An `else if` chain is walked along its spine, so its depth costs no stack.
       let total = 0
       let cur = stmtIx
       while cur >= 0 {
@@ -1414,7 +1414,7 @@ function printPlanArmTag(t: i32): i32 {
 
 function printUnionPlanCode(exprIx: i32, fnIx: i32, out: i32[]): i32 {
   // A read narrowed to `null` is printed from its box's tag, so the reservation scan and the
-  // handler both plan the whole box with the narrowing lifted (D2801).
+  // handler both plan the whole box with the narrowing lifted.
   if readNarrowedBoxToNull(exprIx, fnIx) {
     const nnMark = storageReadEnter(exprIx)
     const nnWas = printPlanPinNull(true)
@@ -1436,9 +1436,9 @@ function printUnionPlanCode(exprIx: i32, fnIx: i32, out: i32[]): i32 {
   if msMemberTysOfSet(sid, setTys) || msMemberTysOfSet(storeSet, setTys) {
     n = setTys.length
   }
-  // D16060: a field read through an un-annotated parameter is typed at the hole, so only the
+  // A field read through an un-annotated parameter is typed at the hole, so only the
   // name rung that read the arms knows the members. So does a field of a kept build read at its
-  // own one-member type, whose box is the build's union (D16132).
+  // own one-member type, whose box is the build's union.
   if n < 2 {
     const unr: i32[] = []
     if unionNameOfExprRow(exprIx, fnIx, unr) == "" { return 0 }
@@ -1535,7 +1535,7 @@ function printUnionPlanCode(exprIx: i32, fnIx: i32, out: i32[]): i32 {
   // The box test mirrors the checker's `valueUnionFromAtomKinds` gate: 2+ non-null atoms
   // box, and one numeric atom beside `null` boxes — `boolean|null`/`string|null` are niches.
   // A record arm skipped under a `null` pin still shares the box, so `Rec | string | null`
-  // is the box even though `string | null` alone is a niche (D3500).
+  // is the box even though `string | null` alone is a niche.
   let boxed = nonNull >= 2 || (nonNull == 1 && pinSkipped > 0)
   if nonNull == 1 && hasNull {
     if solo == 0 || solo == 3 || solo == 4 || solo == 5 || solo == 14 {
@@ -1688,10 +1688,10 @@ export function exprHasMapOp(exprIx: i32, fnIx: i32) {
   }
   // An if used as an EXPRESSION — the shape a binding, a `return`, an argument or a literal
   // element delivers. The chain walk owns it either way, so the statement and the expression
-  // spelling cannot reserve different frames (D1827).
+  // spelling cannot reserve different frames.
   if e is IfStmt { return ifChainHasMapOp(exprIx, fnIx) }
   if e is Member { return exprHasMapOp(e.memObj, fnIx) }
-  // The `?.` receiver, walked like the `.` one above (D1667).
+  // The `?.` receiver, walked like the `.` one above.
   if e is OptMember { return exprHasMapOp(e.omObj, fnIx) }
   if e is Unary { return exprHasMapOp(e.unArg, fnIx) }
   if e is Paren { return exprHasMapOp(e.parInner, fnIx) }
@@ -1709,7 +1709,7 @@ export function exprHasMapOp(exprIx: i32, fnIx: i32) {
     }
     return false
   }
-  // A spread's source is an operand like any other (D2334).
+  // A spread's source is an operand like any other.
   if e is Spread { return exprHasMapOp(e.spdArg, fnIx) }
   if e is ArrayLit {
     const elems = e.arrElems
@@ -1757,7 +1757,7 @@ export function blockHasMapOp(blockIx: i32, fnIx: i32) {
         if blockHasMapOp(stmts[i], fnIx) { return true }
       } else {
         // Every other statement is an expression statement: a tail `mk()["k"]` is an `Index`
-        // statement nothing else walked, so ask the widest form — it cannot over-reserve. D1101.
+        // statement nothing else walked, so ask the widest form — it cannot over-reserve.
         if exprHasMapOp(stmts[i], fnIx) { return true }
       }
       i = i + 1
@@ -1779,7 +1779,7 @@ function ifChainHasMapOp(ifIx: i32, fnIx: i32) {
     return ifChainHasMapOp(s.ifElse, fnIx)
   }
   // Anything handed to the chain walk that is not an `if` is an ordinary operand, and the
-  // expression half owns those — so no kind falls between the two halves (D1827).
+  // expression half owns those — so no kind falls between the two halves.
   return exprHasMapOp(ifIx, fnIx)
 }
 

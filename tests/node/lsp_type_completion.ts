@@ -10,7 +10,7 @@
 // out of its block), and an IMPORTED type carries its `///` but no rendered body, because the
 // merge renames the declaration and the checker has no entry under the local spelling.
 //
-// The multi-module case is not optional (D1863) — the doc table is filled by the lex and the
+// The multi-module case is not optional — the doc table is filled by the lex and the
 // module pipeline serves tokens from a cache, so single-file fixtures cannot see that class.
 
 import { readFileSync } from "node:fs";
@@ -114,7 +114,7 @@ test("type completion: a block-local type is not offered; its top-level sibling 
   if (one(ts, "Outer").doc !== "Top level.") throw new Error("the top-level sibling was lost");
 });
 
-// ── the multi-module face (D1863) ────────────────────────────────────────────
+// ── the multi-module face ────────────────────────────────────────────
 // A FRESH checker per arm: one asked both would let the single-module arm's doc rows answer
 // the multi-module arm's query.
 test("type completion: an `import` does not silence the docs (D1863)", { skip: ignore }, async () => {
