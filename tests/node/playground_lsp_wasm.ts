@@ -411,7 +411,9 @@ test("lsp-abi: a seed missing an export the checker calls is a mismatch", { skip
 });
 
 test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
-  const src = readFileSync(new URL("../../lsp/src/wasmChecker.ts", import.meta.url), "utf8");
+  const src = ["wasmChecker.ts", "claimFallback.ts"]
+    .map((f) => readFileSync(new URL(`../../lsp/src/${f}`, import.meta.url), "utf8"))
+    .join("\n");
   const called = new Set([...src.matchAll(/\bexp\.(\w+)/g)].map((m) => m[1]));
   called.delete("hostAbi");
   const listed = new Set(REQUIRED_EXPORTS);

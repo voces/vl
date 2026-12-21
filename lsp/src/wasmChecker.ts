@@ -49,16 +49,18 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "checkEntryPathCommit checkEntryPathPush checkSkipArm checkSkipStat checkSrc checkSrcSym " +
   "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
   "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
-  "docAt docCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt expCount expDeclColAt " +
-  "expDeclLineAt expKwColAt expKwLineAt expModAt expNameCharAt expNameLen extentEndColAt " +
-  "extentEndLineAt extentHdrColAt extentHdrLineAt extentKindAt extentNameCharAt extentNameLen " +
-  "extentParentAt extentScan extentStartColAt extentStartLineAt findingSevByte findingSevLen " +
-  "fmtByteAt formatSrc hoverTypeStrAt hoverTypeStrCharAt impCount impKeyCharAt impKeyLen " +
-  "impLocalCharAt impLocalLen impModAt impNameCharAt impNameLen inlayColAt inlayKindAt " +
-  "inlayLineAt inlayModuleAt inlayScan inlayTypeCharAt inlayTypeLen lexClassAt lexColAt " +
-  "lexLenAt lexLineAt lexScan lintCodeByte lintCodeLen lintCol lintEnd lintLine lintMsgByte " +
-  "lintMsgLen lintPathCommit lintPathPush lintPathReset lintSevByte lintSevLen lintSrc " +
-  "memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
+  "docAt docCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt emitFnSpanAt " +
+  "emitFnSpanCol emitFnSpanKindOf emitFnSpanLine emitFnSpanModule emitFnSpanNameAt " +
+  "emitFnSpanNameLen expCount expDeclColAt expDeclLineAt expKwColAt expKwLineAt expModAt " +
+  "expNameCharAt expNameLen extentEndColAt extentEndLineAt extentHdrColAt extentHdrLineAt " +
+  "extentKindAt extentNameCharAt extentNameLen extentParentAt extentScan extentStartColAt " +
+  "extentStartLineAt findingSevByte findingSevLen fmtByteAt formatSrc hoverTypeStrAt " +
+  "hoverTypeStrCharAt impCount impKeyCharAt impKeyLen impLocalCharAt impLocalLen impModAt " +
+  "impNameCharAt impNameLen inlayColAt inlayKindAt inlayLineAt inlayModuleAt inlayScan " +
+  "inlayTypeCharAt inlayTypeLen irShadowRowAt irShadowRowCount irShadowRowLen lexClassAt " +
+  "lexColAt lexLenAt lexLineAt lexScan lintCodeByte lintCodeLen lintCol lintEnd lintLine " +
+  "lintMsgByte lintMsgLen lintPathCommit lintPathPush lintPathReset lintSevByte lintSevLen " +
+  "lintSrc memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
   "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
   "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
   "memberTypeStrAt memberTypeStrCharAt modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
@@ -488,7 +490,7 @@ export type WasmChecker = {
    * `definitionAt` with the declaring module: the site-resolved declaration of the
    * binding under (`line`, `character`), or undefined off any tracked binding.
    */
-  definitionSiteAt?: (
+  definitionSiteAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
@@ -597,7 +599,7 @@ export type WasmChecker = {
    * under the cursor resolves to, one line — "writes: none · reads: none · allocates: no ·
    * cost: 3 steps · I/O: none". undefined off a function, and when the seed predates the export.
    */
-  effectsAt?: (
+  effectsAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
@@ -609,7 +611,7 @@ export type WasmChecker = {
    * getter of the entry module, each followed by the instances its calls pinned. The
    * fixture reader for `tests/node/effects_summary.ts`. "" when the seed predates it.
    */
-  effectsDump?: (
+  effectsDump: (
     source: string,
     entryKey: string,
     read: ModuleReader,
@@ -2535,121 +2537,4 @@ export const createWasmChecker = (
     recheck,
     lastGraph,
   };
-};
-
-/**
- * Divergence report between the TS checker's ERROR diagnostics and the wasm
- * checker's, for `"both"` mode logging. Lint warnings/hints are excluded — the
- * wasm side has no lint tier yet (Stage 3). Message TEXTS are expected to
- * differ in places (REJECT parity pins verdicts, not wording), so the
- * comparison is structural: error count and start positions.
- */
-export const diffDiagnostics = (
-  ts: VLDiagnostic[],
-  wasm: VLDiagnostic[],
-): string | undefined => {
-  const tsErrors = ts.filter((d) => d.severity === "error");
-  const fmt = (d: VLDiagnostic) =>
-    `${d.range.start.line + 1}:${d.range.start.character}: ${d.message}`;
-  const posKey = (d: VLDiagnostic) =>
-    `${d.range.start.line}:${d.range.start.character}`;
-  const tsPos = new Set(tsErrors.map(posKey));
-  const wasmPos = new Set(wasm.map(posKey));
-  const samePositions = tsErrors.length === wasm.length &&
-    tsErrors.every((d) => wasmPos.has(posKey(d))) &&
-    wasm.every((d) => tsPos.has(posKey(d)));
-  if (samePositions) return undefined;
-  return [
-    `ts errors (${tsErrors.length}):`,
-    ...tsErrors.map((d) => `  ${fmt(d)}`),
-    `wasm errors (${wasm.length}):`,
-    ...wasm.map((d) => `  ${fmt(d)}`),
-  ].join("\n");
-};
-
-const rangeKey = (r: WasmRange): string =>
-  `${r.start.line}:${r.start.character}-${r.end.line}:${r.end.character}`;
-
-/**
- * Divergence between the TS and wasm go-to-definition spans for `"both"` mode
- * logging. Compares only the start position (the span the editor jumps to), so a
- * difference in span WIDTH — the wasm side anchors to the name token, the TS side
- * may range the whole declaration — is not flagged. Undefined = agree (including
- * both-undefined).
- */
-export const diffDefinition = (
-  ts: WasmRange | undefined,
-  wasm: WasmRange | undefined,
-): string | undefined => {
-  const k = (r: WasmRange | undefined) =>
-    r ? `${r.start.line}:${r.start.character}` : "none";
-  if (k(ts) === k(wasm)) return undefined;
-  return `def: ts ${k(ts)} vs wasm ${k(wasm)}`;
-};
-
-/**
- * Divergence between the TS and wasm find-references span SETS (order-
- * independent), for `"both"` mode logging. Undefined = the two sets match.
- */
-export const diffReferences = (
-  ts: WasmRange[],
-  wasm: WasmRange[],
-): string | undefined => {
-  const tsSet = new Set(ts.map(rangeKey));
-  const wasmSet = new Set(wasm.map(rangeKey));
-  const same = tsSet.size === wasmSet.size &&
-    [...tsSet].every((k) => wasmSet.has(k));
-  if (same) return undefined;
-  return `refs: ts {${[...tsSet].sort().join(", ")}} vs wasm {${
-    [...wasmSet].sort().join(", ")
-  }}`;
-};
-
-/**
- * Divergence between the TS and wasm hover type STRINGS, for `"both"` mode
- * logging. Exact-string comparison (the native renderer's output is allowed to
- * differ from `stringifyType` — this is the instrument that surfaces where).
- * Undefined = identical (including both-empty).
- */
-export const diffHoverType = (
-  ts: string | undefined,
-  wasm: string | undefined,
-): string | undefined => {
-  const a = ts ?? "";
-  const b = wasm ?? "";
-  if (a === b) return undefined;
-  return `hover: ts ${JSON.stringify(a)} vs wasm ${JSON.stringify(b)}`;
-};
-
-/** One TS-side classified identifier token, for `diffSemanticTokens`. */
-export type TsIdentToken = {
-  line: number;
-  char: number;
-  length: number;
-  bindKind: number; // 0=variable 1=parameter 2=function (the legend's first 3)
-  isDecl: boolean;
-};
-
-const tokenKey = (t: WasmToken | TsIdentToken): string =>
-  `${t.line}:${t.char}+${t.length}/${t.bindKind}${t.isDecl ? "d" : ""}`;
-
-/**
- * Divergence between the TS and wasm SEMANTIC-TOKEN identifier sets (order-
- * independent), for `"both"` mode logging. This slice classifies identifiers
- * ONLY (variable/parameter/function); the caller filters the TS tokens to that
- * same subset before comparing, so keywords/operators/literals/comments/members
- * — which stay TS-only — never count as divergence. Undefined = the sets match.
- */
-export const diffSemanticTokens = (
-  ts: TsIdentToken[],
-  wasm: WasmToken[],
-): string | undefined => {
-  const tsSet = new Set(ts.map(tokenKey));
-  const wasmSet = new Set(wasm.map(tokenKey));
-  const same = tsSet.size === wasmSet.size &&
-    [...tsSet].every((k) => wasmSet.has(k));
-  if (same) return undefined;
-  return `semtok: ts {${[...tsSet].sort().join(", ")}} vs wasm {${
-    [...wasmSet].sort().join(", ")
-  }}`;
 };

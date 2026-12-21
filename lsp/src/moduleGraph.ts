@@ -439,7 +439,7 @@ const canonicalExportOf = async (
   wasmChecker: WasmChecker,
   at?: { line: number; character: number },
 ): Promise<CanonicalExport | undefined> => {
-  const site = at === undefined || wasmChecker.definitionSiteAt === undefined
+  const site = at === undefined
     ? undefined
     : await wasmChecker.definitionSiteAt(entrySource, entryKey, read, at.line, at.character);
   if (site !== undefined && site.key !== entryKey) {
