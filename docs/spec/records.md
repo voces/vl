@@ -144,14 +144,14 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 > that leaves out every field while one leaving out all but one is legal. A key given twice would
 > let one value silently discard the other.
 
-<a id="t4-5"></a>**T4.5** A FRESH record is an object literal at the delivery, or a binding that holds only
-one; an object literal nested in a fresh record is fresh too. A fresh record may be delivered to a
-record type whose fields are wider (an `i32` field into an `f64` field, a `T` field into
-`T | null`). What it becomes there depends on whether it is ever written: a field of it, or of a
-fresh record inside it, assigned or changed by a method, through any handle that holds it, including
-a parameter or a binding it was delivered to, and in any function it is passed to. An `===` through
-any handle that holds it counts as a write too, since only a write or identity can tell a use's own
-record from the original.
+<a id="t4-5"></a>**T4.5** A FRESH record is an object literal at the delivery, whatever expressions
+its fields hold, or a `const` or `let` binding that holds only one; an object literal nested in a
+fresh record is fresh too. A fresh record may be delivered to a record type whose fields are wider
+(an `i32` field into an `f64` field, a `T` field into `T | null`). What it becomes there depends on
+whether it is ever written: a field of it, or of a fresh record inside it, assigned or changed by a
+method, through any handle that holds it, including a parameter or a binding it was delivered to,
+and in any function it is passed to. Whether two handles of a never-written fresh record are `===`
+is unspecified, since a use may hold its own record.
 
 - **Never written**: each use takes the type it is used at. A use whose type stores a field
   differently receives its own record of that type, made from the fresh record's field values at
