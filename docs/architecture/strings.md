@@ -117,7 +117,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
 - `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
 - `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
-- `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer `toString` rendered in place.
+- `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer `toString` rendered in place. Every reference to `toString` spells its merged name, so a callee spelled otherwise is answered without a declaration lookup.
 - `compiler/emit_plan_union.vl:strAccScan`: the per-function accumulator proof.
 - `compiler/emit_plan_union.vl:strAccScanStart`: the same proof for a module-level accumulator.
 - `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
