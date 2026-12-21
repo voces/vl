@@ -676,9 +676,9 @@ type X = 1.5 // refused: a float literal cannot be a type
 `x is 2` is a type test first. When `x`'s type has a member of the literal's type, the test holds
 only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
 an integer member, the test holds for a value of an integer member equal to 2, the literal
-converted to it, and that member keeps its type. When `x`'s type has no integer member, it
-compares by value, the literal converted to the float member holding the value as `==` does, and
-`x` keeps its type.
+converted to it, and that member keeps its type. When `x`'s type has no integer member, the test
+holds for a value of the float member a delivery lands the literal in (`f64` over `f32`,
+[T3.1](#t3-1)) equal to it, the literal converted to that member, and narrows to that member.
 The same holds for a set of integer literals of one type.
 
 ```vl
@@ -736,14 +736,43 @@ print(z is 0) // prints true
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and
 over a type with integer and float members a numeric literal selects the member of its own kind
-first ([T3.3](#t3-3)). `==` compares by value per member pair instead
-([expressions.md §E3.1](expressions.md#e3-1)) and narrows nothing over such a union, so the two
-can differ: a float holding `2.0` is `== 2` but not `is 2`.
+first ([T3.3](#t3-3)). Over a type with an integer member, `==` reads a number literal at that
+member too, and compares numbers of one type ([expressions.md §E3.1](expressions.md#e3-1)), so the
+two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over a union of floats, both read
+the literal at the member a delivery lands it in, `f64` over `f32` ([T3.1](#t3-1)), and compare by
+value there, so an `f32` holding `2.0` in an `f32 | f64` is neither `== 2` nor `is 2`, and an
+`f64` holding `2.0` is both, and narrows to `f64` under `is`. A literal map key is delivered at
+the same member ([records.md §T7.3](records.md#t7-3)). `==` narrows nothing.
+
+```vl
+function g(): f32 | f64 {
+  const f: f32 = 2.0
+  return f
+}
+function h(): f32 | f64 {
+  const f: f64 = 2.0
+  return f
+}
+print(g() == 2) // prints false
+print(g() is 2) // prints false
+print(h() == 2) // prints true
+const x = h()
+if x is 2 {
+  const y: f64 = x
+  print(y) // prints 2
+}
+```
+
+> Why: `==`, `is` and a map key read a number literal at one member, so the three agree wherever
+> the values are comparable. `==` does not compare across number types, because a strict map key
+> could not agree with it: `i32` 2 and `f64` 2.0 are two keys. The door is one-way: by-value `is`
+> would change `g() is 2` to true, and the narrowing to `f64` would be lost.
 
 ```vl
 const y: i32 | f64 = 2.0
-print(y == 2) // prints true
+print(y == 2) // prints false
 print(y is 2) // prints false
+print(y == 2.0) // prints true
 ```
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 

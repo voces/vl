@@ -60,6 +60,7 @@ import {
   tyKeyOf,
   tyLitMemberTexts,
   tyMutEpoch,
+  tyPrimNameOf,
   tySame,
   tyUnionWalkEnter,
   tyValOf,
@@ -1167,45 +1168,58 @@ export function unionDropSubsumedArms(members: i32[], out: i32[]): boolean {
 // `nonNullTy` under the name fenced modules still import.
 export function nonNulTyOf(ty: i32): i32 { return nonNullTy(ty) }
 
-// The members of `obj` that test integer literal set `chk` by value, each literal converted to the
-// member, and keep their own type where it holds (T3.3, D3689): its integers of another type where
-// no member has `chk`'s base, its floats where it has no integer member; none otherwise.
-export function numLitByValueMembers(obj: i32, chk: i32): i32[] {
+// The member of `obj` testing integer literal set `chk` by value, the literal converted to it, and
+// keeping its own type where it holds (T3.3, D3689): its integer of another type where no member
+// has `chk`'s base, else the float a delivery lands it in (`numLandMember`, T3.4); -1 for none.
+export function numLitByValueMember(obj: i32, chk: i32): i32 {
+  if obj < 0 || obj >= T.tys.length { return -1 }
   const ms: i32[] = []
-  if obj < 0 || obj >= T.tys.length { return ms }
   flattenVariantsInto(obj, ms)
   return numLitByValueAmong(ms, chk)
 }
 
-// `numLitByValueMembers` over member types `ms`.
-export function numLitByValueAmong(ms: i32[], chk: i32): i32[] {
-  const out: i32[] = []
-  if chk < 0 || chk >= T.tys.length { return out }
+// `numLitByValueMember` over member types `ms`.
+export function numLitByValueAmong(ms: i32[], chk: i32): i32 {
+  if chk < 0 || chk >= T.tys.length { return -1 }
   const cb = litSetBaseTy(chk)
-  if !tyIsIntPrim(cb) { return out }
+  if !tyIsIntPrim(cb) { return -1 }
   // A set mixing integer widths has no one base to test against, whatever its order.
   const cs: i32[] = []
   flattenVariantsInto(chk, cs)
   for c in cs {
-    if !tySame(litSetBaseTy(c), cb) { return out }
-  }
-  let ints = false
-  for m in ms {
-    const lb = litSetBaseTy(m)
-    if tySame(m, cb) || tyIsIntPrim(lb) { return out }
-    if tyIsIntPrim(m) { ints = true }
+    if !tySame(litSetBaseTy(c), cb) { return -1 }
   }
   for m in ms {
-    if tyIsIntPrim(m) || !ints && tyIsFloatPrim(m) { out.push(m) }
+    if tySame(m, cb) || tyIsIntPrim(litSetBaseTy(m)) { return -1 }
   }
-  return out
+  for m in ms {
+    if tyIsIntPrim(m) { return m }
+  }
+  return numLandMember(ms, cb)
 }
 
-// Whether the members testing integer literal set `chk` by value are floats
-// (`numLitByValueMembers`): the literal is converted to the float.
+// The member of numeric members `ms`, none of type `own`, a literal of type `own` is delivered in
+// (T3.1), which `==`, `is` and a map key read it at: for an integer `i64`, else `f64`, else `f32`;
+// for a float `f32`; -1 for none.
+export function numLandMember(ms: i32[], own: i32): i32 {
+  let toI64 = -1
+  let toF64 = -1
+  let toF32 = -1
+  for m in ms {
+    const nm = primNameStr(tyPrimNameOf(m))
+    if nm == "i64" && toI64 < 0 { toI64 = m }
+    if nm == "f64" && toF64 < 0 { toF64 = m }
+    if nm == "f32" && toF32 < 0 { toF32 = m }
+  }
+  if own == TY_F64 { return toF32 }
+  if toI64 >= 0 { return toI64 }
+  return if toF64 >= 0 { toF64 } else { toF32 }
+}
+
+// Whether the member testing integer literal set `chk` by value is a float
+// (`numLitByValueMember`): the literal is converted to the float.
 export function tyFloatIntLitTest(obj: i32, chk: i32): boolean {
-  const ms = numLitByValueMembers(obj, chk)
-  return ms.length > 0 && tyIsFloatPrim(ms[0])
+  return tyIsFloatPrim(numLitByValueMember(obj, chk))
 }
 
 // Whether `t` is `i32` or `i64`.

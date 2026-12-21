@@ -436,6 +436,8 @@ import {
   reachFirstCompute,
   reachFirstLive,
   reachFirstReset,
+  rfSpelled,
+  rfStem,
 } from "./emit_reach_first"
 import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
 import { unionBankArmsSet, unionHoldsBody } from "./check_union_inst"
@@ -5866,10 +5868,10 @@ function modCompile(emit: i32): i32 {
   return 0
 }
 
-// The lazy check's starting set (lazy-check.md): a `std:` module's function body that a reach over
-// the parse tree, rooted at every other module's statements and every std statement that is not
-// a function, leaves out is pruned. A miss costs time: the checker's demand unprunes what a kept
-// site refers to.
+// The lazy check's starting set: a `std:` body the reach over std statements leaves out is pruned.
+// Roots: each std statement but a function, and each another module reaches by an imported name
+// it spells or a member or operator spelling it (a `self` function needs no import). A miss costs
+// time: the check's demand unprunes it.
 function lazyStartSet(roots: i32[], merged: i32) {
   const m = nodeAt(merged)
   if !(m is Program) { return 0 }
@@ -5885,23 +5887,55 @@ function lazyStartSet(roots: i32[], merged: i32) {
     o = o + 1
   }
   if isStd.length == 0 { return 0 }
+  const named: {[string]: boolean} = Map()
+  for imp, k in impKey {
+    const im = modIndexOfKey(imp)
+    if im >= 0 && impName[k] != "" && !modIsStdSpec(modKeys[impMod[k]]) {
+      for t in modImportTargets(im, impName[k]) { named[t] = true }
+    }
+  }
+  // Another module's nodes are read for spellings only, with no name resolved; a template hole's
+  // renderer waits for the check's demand (`rfRenderWaits`). The merge may mint a statement in
+  // place of a module's own (a renamed binding): its first token still names its module.
+  const spelled: {[string]: boolean} = Map()
+  const used: {[string]: boolean} = Map()
+  const todo: i32[] = []
+  for st in m.progStmts {
+    const mo = if isStd.has(st) { -1 } else { modOfTok(nodeStartTok(st)) }
+    if mo >= 0 && mo < modKeys.length && modIsStdSpec(modKeys[mo]) {
+      isStd[st] = true
+    }
+    if !isStd.has(st) { todo.push(st) }
+  }
+  while todo.length > 0 {
+    const at = todo.pop()
+    const ok = at >= 0 && at < P.nodes.length
+    const sp = if ok { rfSpelled(at) } else { "" }
+    if sp != "" && nodeAt(at) is Ident {
+      if named.has(sp) { used[sp] = true }
+    } else if sp != "" {
+      spelled[rfStem(sp)] = true
+    }
+    if ok { nodeChildrenPush(at, todo) }
+  }
   const reachRoots: {[i32]: boolean} = Map()
+  const stdStmts: i32[] = []
   rfPreCheckSet(true)
   const useLets: i32[] = []
   for st in m.progStmts {
     const nd = nodeAt(st)
-    // The merge may mint a statement in place of a module's own (a renamed binding): its first
-    // token still names the module it came from.
-    if !isStd.has(st) {
-      const mo = modOfTok(nodeStartTok(st))
-      if mo >= 0 && mo < modKeys.length && modIsStdSpec(modKeys[mo]) {
-        isStd[st] = true
-      }
-    }
     // A std global with a pure initialiser is reached by its readers alone (`rfDeclName`, the
     // global-reach page); any other std statement runs on import (modules.md M6.1), so is a root.
     const quiet = nd is FuncDecl || nd is LetDecl && rfDeclName(st) != ""
-    if !isStd.has(st) || !quiet { reachRoots[st] = true }
+    // Another module's imports stay in the list, which tells the reach the program is modular.
+    if nd is ImportDecl && !isStd.has(st) { stdStmts.push(st) }
+    if isStd.has(st) {
+      stdStmts.push(st)
+      const nm = rfDeclName(st)
+      if !quiet || used.has(nm) || nd is FuncDecl && spelled.has(rfStem(nm)) {
+        reachRoots[st] = true
+      }
+    }
     // A top-level binding is decided by its writes, a `let`'s own and any path under a `const`
     // (T2.5's width, adopted records, held functions), so every writer of a read one is checked.
     if nd is LetDecl { useLets.push(st) }
@@ -5915,11 +5949,11 @@ function lazyStartSet(roots: i32[], merged: i32) {
   rfHeldSet(held)
   unionBankArmsSet(unionArmsStoreMembers)
   const pruned: i32[] = []
-  reachFirstCompute(m.progStmts, reachRoots)
+  reachFirstCompute(stdStmts, reachRoots)
   rfHeldSet(Map())
   rfPreCheckSet(false)
   const live: {[i32]: boolean} = Map()
-  for st in reachFirstLive(m.progStmts) { live[st] = true }
+  for st in reachFirstLive(stdStmts) { live[st] = true }
   reachFirstReset()
   for st in m.progStmts {
     if isStd.has(st)

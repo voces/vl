@@ -8,7 +8,7 @@ The integrator keeps nothing that only its conversation knows. Everything anothe
 
 - **The `integrator-log` issue** (one open issue with that label). Its body is rewritten in place, never appended to, and holds:
   - `Active integrator`: the account label and the time it took over.
-  - The **lane table**: at most 3 rows of `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
+  - The **lane table**: at most 5 rows of `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
   - **Pending owner questions** and the **next chapters** in order.
 - **The month's `supervisor-log` issue**: the latest baseline, open watch items, and owner rulings. Read the body and the last comment, not the history.
 - **Each PR's description**: the chapter's proof, verdicts, and handoff card.
@@ -35,7 +35,7 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
+1. **Concurrency**: at most 5 workers: up to 3 on `compiler/` and 2 on cleanup outside it. Run fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
 2. **Whole-file ownership**: two live workers never own the same file. A large file is owned by one chapter or its work is serialized.
 3. **The brief** names one work order and states:
    - **Goal**: one deliverable, and the legacy code or files it deletes.

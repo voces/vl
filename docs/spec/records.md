@@ -59,12 +59,10 @@ print(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
-([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
-the same field names and every field is equal, whatever type either is read at. A field the read
-type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that
-[E3.1](expressions.md#e3-1) would refuse, or whose types share no value, makes the two records
-unequal.
+separate operator ([expressions.md](expressions.md)). Two records are equal only when they are
+one shape, the same field names with each field of the same type, and every field is equal. A
+record read at a narrower record type ([T4.6](#t4-6)) is compared as the record underneath,
+whatever type either is read at, so records of two shapes are unequal.
 
 ```vl
 type P = { x: i32 }
@@ -82,8 +80,9 @@ const q: P = { x: 7 }
 print(p == q) // prints false
 ```
 
-Two flat twins ([T4.8](#t4-8)) read at one narrower type, and two records whose hidden fields
-differ only in a number's width, are equal, as they are at their own types:
+Two flat twins ([T4.8](#t4-8)) are one shape, so read at one narrower type they are equal, as
+they are at their own types. Two records whose hidden fields differ only in a number's type are
+two shapes:
 
 ```vl
 flat type F = { x: i32, y: i32 }
@@ -104,19 +103,6 @@ const a: A = { x: 7, z: 9 }
 const b: B = { x: 7, z: 9 }
 const p: P = a
 const q: P = b
-print(p == q) // prints true
-```
-
-A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
-
-```vl
-type B = { x: i32, z: f32 }
-type A = { x: i32, z: i32 }
-type P = { x: i32 }
-const a: A = { x: 7, z: 9 }
-const b: B = { x: 7, z: 9.0 }
-const p: P = a
-const q: P = b
 print(p == q) // prints false
 ```
 
@@ -124,12 +110,14 @@ print(p == q) // prints false
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
 > on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
 > interface value or a data class by its runtime type and then its fields; VL, being structural
-> ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
+> ([T4.1](#t4-1)), compares the shape and then the field values, so two records that are
 > equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`. The declared type
-> of the record underneath does not enter: an `i32` 5 equals an `f64` 5, so records holding those
-> values are equal too, and the flat twins and the width pair above are equal at a narrower type
-> as they are at their own.
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. Records are one
+> value only at one shape, as numbers are only at one type ([E3.1](expressions.md#e3-1)), so `==`
+> stays transitive and a record shape has one equality and one key hash.
+
+> Status: two records whose declared types differ in a field's type (`{ f: i32 }` beside
+> `{ f: i32 | null }`) compare field by field (D20103).
 
 Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
 is that record's, not the read type's. No scaling-shape case holds it yet.
@@ -826,8 +814,8 @@ written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
 list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a string or any other list put into a
-union, is refused, since a view never copies. Converting the
+delivery that would store each element differently, such as a string, a map or any other list put
+into a union, is refused, since a view never copies. Converting the
 list itself needs a copy, such as `.map`.
 
 ```vl
@@ -862,10 +850,8 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: a list into a `readonly` list arm of its own element type is refused (D20101). A list
-> with no name, one inside a literal, or a named list of an element kind not yet judged (a list of
-> `boolean` or of records), delivered where its elements would be stored differently, is copied, or
-> refused when the program is built (D20102).
+> Status: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into
+> `readonly (readonly Shape[] | string)[]`) is refused.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -1028,7 +1014,10 @@ by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every 
 compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
 component by component by the key relation. A stored key is the key as first inserted, at every
 leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
-the first-inserted spelling. A key mutated after insertion is lost.
+the first-inserted spelling. A key mutated after insertion is lost. A number literal key at a
+number union key type is delivered at the member a delivery lands it in, the one `==` and `is`
+read it at ([types.md §T3.4](types.md#t3-4)), so with `Map<f32 | f64, i32>` holding the `f32` key
+`2.0`, `has(2)` is false.
 
 ```vl
 const m = Map<f64, i32>()

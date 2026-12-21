@@ -17,7 +17,6 @@ import {
   GlobalWriteClass,
   MISC_MEMORY_COPY,
   MISC_MEMORY_FILL,
-  OptBoxLeafPlan,
   PARTIAL_UNROLL_COPIES,
   PrintArm,
   SPREAD_ORDINAL_CAP,
@@ -44,11 +43,8 @@ import {
   catBackIdxOf,
   catWrapIdxOf,
   cmMapTy,
-  coalArmRecvCast,
-  coalFieldRead,
   coalNulRefBranch,
   coalNulRefOpen,
-  coalOptLeafOpen,
   coalWidenUnboxed,
   emitArmUnboxCast,
   emitEnvCacheClose,
@@ -99,7 +95,6 @@ import {
   fbI64Const,
   fbI64ReinterpretF64,
   fbIf,
-  fbIfForOptLeaf,
   fbIfForSharedField,
   fbIfRef,
   fbIfRefNul,
@@ -177,7 +172,6 @@ import {
   mvValElemHeapOf,
   mvValsBackOf,
   narrowedVariantTail,
-  njConvert,
   nulMapArmBoxHead,
   nulNoneBoxTail,
   nulTestAtomTail,
@@ -188,8 +182,6 @@ import {
   numLitOnceStash,
   numNarrowTail,
   objStructNewTail,
-  optBoxLeafOpen,
-  optBoxLeafRead,
   popOrOpen,
   printNulBoolOpen,
   printNulBoolTail,
@@ -265,8 +257,6 @@ import {
   RCellNew,
   RCloTag,
   RClosureEq,
-  RCoalAtomStr,
-  RCoalStr,
   RCoerce,
   RCopy,
   RDeadNever,
@@ -445,13 +435,6 @@ import {
   bundleResultPickOf,
   cloArmBoxHead,
   cloDeclOf,
-  coalAtomStrClose,
-  coalFieldPlanOf,
-  coalFieldPlanOfOpt,
-  coalNulAtomJoinPresent,
-  coalNulRefJoinTag,
-  coalNulRefPlanOf,
-  coalOptBoxLeafPlanAt,
   elseLessUnionIfWhy,
   emitAsUnionTagged,
   emitCapturedRead,
@@ -628,8 +611,6 @@ import { SOFT_REFUSAL_MARK } from "./claim_text"
 import {
   armIdxSlot,
   callRefNestSlot,
-  coalCallScr,
-  coalFieldRecvSlot,
   fnMvMapRefLocal,
   fnMvValStashLocal,
   intMinMaxStashSlot,
@@ -728,9 +709,7 @@ import {
   cloCellReaches,
   cloRetValSlot,
   cmKeysBack,
-  coalesceDefaultNullable,
   declaredIndexAt,
-  defExprNullable,
   exprMap,
   exprNullableMap,
   exprNullableRefNiche,
@@ -759,7 +738,6 @@ import {
   memOpPlanOf,
   memberBoxReadEnter,
   memberBoxReadLeave,
-  nulLitAtomTexts,
   nulVariantIdxOfExpr,
   numUnionSideLit,
   objLitBuildVariantRow,
@@ -866,7 +844,6 @@ import {
   isRecvStagedSlot,
   isTestsNull,
   quoteLex,
-  unionEqOperandOk,
   unwrapParen,
 } from "./emit_base"
 import {
@@ -932,15 +909,6 @@ import {
   atomIsRefKind,
   boxPayloadRowOf,
   chunkKindOf,
-  coalBoxAtomKind,
-  coalBoxFieldScalarPlanOf,
-  coalBoxRuntimeKind,
-  coalBoxSlot,
-  coalBoxStashes,
-  coalBoxValueKind,
-  coalOptArmOf,
-  coalOptLeafPlanOf,
-  coalOptRecLeafPlanAt,
   condFoldsTrue,
   eqElemNullTestOk,
   eqRouteOf,
@@ -985,7 +953,6 @@ import {
   numUnionIsUnionSide,
   numUnionSideKindOf,
   numUnionStashSlot,
-  optMapFieldPlanOf,
   scalarMapEqPlanOf,
   sharedArmModeOf,
   sharedArmNullOf,
@@ -1010,19 +977,13 @@ import {
   variantMembershipSteps,
 } from "./emit_plan_union"
 import {
-  CoalBoxArm,
   NULL_OWN_ATOM,
   NULL_OWN_BOOL,
   NULL_OWN_BOX,
   NULL_OWN_STR,
   NullRet,
   coalArmOf,
-  coalNulRefArmOf,
   coalResultKindOf,
-  coalValBoxArm,
-  coalesceNulStrStaysNullable,
-  isListGetCall,
-  nulBoxScalarValtype,
   nulStrReadRecovers,
   nulTestArmOf,
   nullRetPlanOf,
@@ -1044,7 +1005,6 @@ import { repSlotOfKind } from "./emit_rep_slot"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import {
   blockHasContinueFor,
-  coalLhsStashes,
   globalCellIsImmutable,
   globalIsNonConst,
 } from "./emit_query"
@@ -2794,25 +2754,6 @@ function rhs(r: Rhs, tail: boolean) {
       fbLocalGet(fnTagIdSlot())
       fbI32Const(r.tgiId)
       fbI32Bin(70)
-    }
-    RCoalAtomStr => {
-      const e = nodeAt(r.zaAt)
-      if !(e is BinExpr) { return irLMiss("atom coalesce node") }
-      widenTmpSlot(4001)
-      irLOpnd(r.zaL)
-      fbLocalTee(widenTmpSlot(4001))
-      fbI32Const(-1)
-      fbI32Bin(70)
-      fbIfRefNul(sTy(), defExprNullable(e.binRight))
-      irLOpnd(r.zaD)
-      coalAtomStrClose(e, lw.irAt)
-    }
-    RCoalStr => {
-      coalNulRefOpen(sTy(), coalesceNulStrStaysNullable(r.czAt, lw.irAt))
-      irLOpnd(r.czL)
-      coalNulRefBranch()
-      irLOpnd(r.czD)
-      fbEnd()
     }
     RCoerce |
       RListCat |
@@ -9024,30 +8965,12 @@ function coalBoxGo(n: SCoalBox, pending: i32[]): i32 {
   const e = nodeAt(n.cbAt)
   if e is AsExpr { return coalAsProp(n, e, pending) }
   if !(e is BinExpr) { return irLMiss("coalesce box node") }
-  const ba = coalValBoxArm(n.cbArm)
-  return if ba != null { coalBoxArm(n, ba, e, pending) } else { match n.cbArm {
+  return match n.cbArm {
     "popOr" => coalPopOr(n, e, pending)
     "listGetOr" => coalListGetOr(n, e, pending)
     "mapIndexGetOr" => coalMapGetOr(n, e, pending)
-    "nulRef" => coalNulRef(n, e, pending)
-    "litUnion" => coalNicheCell(n, e, -1, pending)
-    "nulBool" => coalNicheCell(n, e, 2, pending)
-    "fieldBox" | "fieldVal" => coalUnionField(n, e, pending)
-    "optLeaf" => coalOptLeaf(n, e, pending)
-    "optBoxLeaf" => coalOptBoxLeaf(n, e, pending)
-    "optRecLeaf" => coalOptRecLeaf(n, e, pending)
-    "optMapField" => coalOptMapField(n, e, pending)
-    "nulAtomJoin" => coalNulAtomJoin(n, e, pending)
-    "nulBoolJoin" => coalNulBoolJoin(n, pending)
-    "boxStash" => coalBoxStash(n, e, pending)
-    "boxRuntime" => coalBoxRuntime(n, pending)
-    "boxFieldScalar" => coalBoxFieldScalar(n, e, pending)
-    "nulStr" => coalNulStr(n, e, pending)
     "asProp" => irLMiss("propagating as over a `??`")
-    "boolPop" | "valBox" | "valScalar" | "valNoKind" | "elem" | "callBox" | "callScalar" | "callNoKind" | "next" => {
-      irLMiss("coalesce box arm")
-    }
-  } }
+  }
 }
 
 // A propagating `as` over a nullable-ref niche, as `emitAsNulNiche` writes it: the plain block at
@@ -9062,359 +8985,6 @@ function coalAsProp(n: SCoalBox, e: AsExpr, pending: i32[]): i32 {
   cond(n.cbL, body(n.cbLB, false, -1, true))
   coalNulRefBranch()
   return coalNulRefTail(n, -1)
-}
-
-// `l ?? d` along legacy's `boxStash` rung, as `emitCoalesceBoxStash` writes it: the operand box,
-// the shared slot, its tag tested present opening the box-typed `if`, the stash, the else, then
-// the default writing the slotless out.
-function coalBoxStash(n: SCoalBox, _e: BinExpr, pending: i32[]): i32 {
-  cond(n.cbL, pending)
-  const csSlot = sharedFieldRecvSlot()
-  fbLocalSet(csSlot)
-  fbLocalGet(csSlot)
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(nullBoxTag())
-  fbI32Bin(71)
-  fbIfRefNul(uBoxIdx, false)
-  fbLocalGet(csSlot)
-  fbRefAsNonNull()
-  fbElse()
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// `l ?? d` over a box read at its storage along legacy's `boxRuntime` rung, as
-// `emitCoalesceBoxRuntime` writes a scalar result: the box into the shared slot, its tag tested
-// present opening the scalar `if`, the payload unboxed, the else, the default writing the out.
-function coalBoxRuntime(n: SCoalBox, pending: i32[]): i32 {
-  const bk = coalBoxRuntimeKind(n.cbAt)
-  if bk < 0 { return irLMiss("coalesce box runtime kind") }
-  cond(n.cbL, pending)
-  const slot = sharedFieldRecvSlot()
-  const vb = vbHeapIdxOfKind(bk)
-  fbLocalSet(slot)
-  fbLocalGet(slot)
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(nullBoxTag())
-  fbI32Bin(71)
-  fbIf(nulBoxScalarValtype(bk))
-  fbLocalGet(slot)
-  boxPayloadAs(vb)
-  fbStructGet(vb, 0)
-  fbElse()
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// `l ?? d` over a `K | null` niche joined into a box, as `emitCoalesceNulAtomJoin` writes it: the
-// operand teed into its slot and tested null, the boxed default, then the member string boxed.
-function coalNulAtomJoin(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const texts = nulLitAtomTexts(unwrapParen(e.binLeft), lw.irAt)
-  if texts.length == 0 { return irLMiss("coalesce atom join member") }
-  const slot = widenTmpSlot(4001)
-  cond(n.cbL, pending)
-  fbLocalTee(slot)
-  fbI32Const(-1)
-  fbI32Bin(70)
-  fbIfRef(uBoxIdx)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  return coalNulAtomJoinPresent(texts, slot)
-}
-
-// `o.v ?? d` over a value-union record field along `coalFieldPlanOf`, as `emitCoalesceUnionField`
-// writes it: the record variable, the field's null test opening the `if`, the default writing the
-// slotless out, the else, the record again and the field's box or its unboxed payload, the end.
-function coalUnionField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 || lhsIx >= P.nodes.length {
-    return irLMiss("coalesce field node")
-  }
-  const m = nodeAt(lhsIx)
-  // A `p?.f` an instance holds over a non-null record takes that record's row (D17566).
-  const osi = if m is OptMember { lwRowStructOfRep(n.cbL) } else { -1 }
-  const p = if osi >= 0 { coalFieldPlanOfOpt(e, lhsIx, osi, n.cbAt, lw.irAt) } else { coalFieldPlanOf(e, lhsIx, n.cbAt, lw.irAt) }
-  const boxed = n.cbArm == "fieldBox"
-  if p.cfArm != (if boxed { "boxed" } else { "unbox" }) {
-    return irLMiss("coalesce field plan")
-  }
-  const recvIx = if m is Member { m.memObj } else if m is OptMember && osi >= 0 { m.omObj } else { -1 }
-  if recvIx < 0 { return irLMiss("coalesce field node") }
-  const st = if unionEqOperandOk(recvIx) || p.cfHeap < 0 { -1 } else { coalFieldRecvSlot(p.cfHeap) }
-  cond(n.cbL, pending)
-  coalArmRecvCast(p.cfCast)
-  if st >= 0 { fbLocalTee(st) }
-  coalFieldRead(p)
-  coalTagIsNull()
-  if boxed { fbIfRef(uBoxIdx) } else { fbIf(valBlockTypeOfKind(p.cfRk)) }
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if st >= 0 {
-    fbLocalGet(st)
-  } else {
-    if opndAgain(n.cbL, recvIx) < 0 { return -1 }
-    coalArmRecvCast(p.cfCast)
-  }
-  if boxed {
-    coalFieldRead(p)
-  } else {
-    coalFieldRead(p)
-    boxPayload(BOX_ARM_ANY)
-    const mvb = vbHeapIdxOfKind(p.cfMak)
-    if mvb < 0 {
-      return emitFail("emitProgram: union field atom has no value box")
-    }
-    fbRefCast(mvb)
-    fbStructGet(mvb, 0)
-    if coalWidenUnboxed(p.cfMak, p.cfRk) < 0 { return -1 }
-  }
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// `p?.f ?? d` over a nullable record's scalar or string field along `coalOptLeafPlanOf`, as
-// `emitCoalesceOptNulRecord` writes it: the receiver variable, its null test opening the leaf's
-// `if`, the default writing the slotless out, the else, the receiver read again, and its field.
-function coalOptLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const m = nodeAt(unwrapParen(e.binLeft))
-  if (
-    !(m is OptMember)
-    || coalOptArmOf(unwrapParen(e.binLeft), lw.irAt) != "nulRecord"
-  ) {
-    return irLMiss("coalesce optional field plan")
-  }
-  const lp = coalOptLeafPlanOf(m, lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL))
-  if lp.olLeaf == null { return irLMiss("coalesce optional field plan") }
-  // A staged receiver (`optChainStagesRecv`) is teed into its stash, then read back from it cast to
-  // its record, as `emitOptRecvBase` writes it.
-  const staged = optChainStagesRecv(unwrapParen(e.binLeft))
-  cond(n.cbL, pending)
-  if staged { fbLocalTee(optRecvScr()) }
-  coalOptLeafOpen(lp)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if staged {
-    if optRecvStashGet(m.omObj, lw.irAt, true) < 0 { return -1 }
-  } else if opndAgain(n.cbL, m.omObj) < 0 {
-    return -1
-  }
-  lwFrames.pop()
-  fbStructGet(lp.olHeap, lp.olFi)
-  fbEnd()
-  return 0
-}
-
-// `m[k]?.f ?? d` as `emitCoalesceOptMapField` writes it: the probe, the hit's field off the
-// entry's value (`optMapFieldHit`), then the default writing the slotless out, and the `end`.
-function coalOptMapField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const mp = n.cbMap
-  if mp == null { return irLMiss("coalesce optional map probe") }
-  const fnIx = lw.irAt
-  const lhsIx = unwrapParen(e.binLeft)
-  const m = if lhsIx >= 0 { nodeAt(lhsIx) } else { null }
-  if !(m is OptMember) || coalOptArmOf(lhsIx, fnIx) != "mapField" {
-    return irLMiss("coalesce optional map field plan")
-  }
-  const rd = nodeAt(m.omObj)
-  if !(rd is Index) { return irLMiss("coalesce optional map field plan") }
-  const p = optMapFieldPlanOf(m.omProp, mapShapeAt(rd.idxArr, fnIx))
-  const leaf = p.ofLeaf
-  if leaf == null { return irLMiss("coalesce optional map field plan") }
-  lwSeq = []
-  mapProbeHead(rd.idxArr, n.cbL, mp.prKey)
-  irLSettle(pending)
-  fbLocalGet(mapScr() + 5)
-  fbIfForOptLeaf(leaf)
-  lwMapHitVal(mvValsBackOf(cmSlot))
-  fbRefAsNonNull()
-  fbStructGet(p.ofHeap, p.ofFi)
-  fbElse()
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// `p?.f ?? d` over a union box field, as `emitOptCoalesceBoxLeaf` writes it over an unstaged base
-// that is no link itself: the chain's null test (the base's, then the field's), the plan's `if`, the
-// default, then the base again and the field's box at the result's rep.
-function coalOptBoxLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 || lhsIx >= P.nodes.length {
-    return irLMiss("coalesce optional box field node")
-  }
-  const m = nodeAt(lhsIx)
-  if !(m is OptMember) { return irLMiss("coalesce optional box field node") }
-  // A staged base is teed into its stash and read back from it, as the chain walk writes it.
-  const staged = optChainStagesRecv(lhsIx)
-  const p = coalOptBoxLeafPlanAt(
-    e,
-    m,
-    lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL),
-    n.cbAt,
-    lw.irAt,
-  )
-  if p.obFail != "" { return irLMiss("coalesce optional box field plan") }
-  if staged || nodeAt(unwrapParen(m.omObj)) is OptMember {
-    return coalOptBoxChain(n, lhsIx, m, p, pending)
-  }
-  const niche = exprNullableRefNiche(m.omObj, lw.irAt)
-  cond(n.cbL, pending)
-  fbRefIsNull()
-  if lwOptLinkNullOpen(lhsIx, lw.irAt) {
-    if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
-    if niche { fbRefAsNonNull() }
-  }
-  lwOptLinkNullClose(lhsIx, lw.irAt)
-  optBoxLeafOpen(p)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
-  if niche { fbRefAsNonNull() }
-  lwFrames.pop()
-  return optBoxLeafRead(p)
-}
-
-// `a?.b?.f ?? d` over a union box field, as `emitOptCoalesceBoxLeaf` writes a chain: the chain's
-// null test from its root `cbL` (`emitOptChainIsNull`), the plan's `if`, the default, then the
-// chain's value (`emitOptChainValue`) and the field's box at the result's rep.
-function coalOptBoxChain(
-  n: SCoalBox,
-  lhsIx: i32,
-  m: OptMember,
-  p: OptBoxLeafPlan,
-  pending: i32[],
-): i32 {
-  const r: ROptRead = { orV: n.cbL, orAt: lhsIx, orTag: -1 }
-  const read: boolean[] = [false]
-  lwSeq = []
-  if optChainIsNullAt(r, lhsIx, read) < 0 { return -1 }
-  irLSettle(pending)
-  optBoxLeafOpen(p)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if optChainValueAt(r, m.omObj, read) < 0 { return -1 }
-  lwFrames.pop()
-  return optBoxLeafRead(p)
-}
-
-// `p?.f ?? d` over a record field, as `emitCoalesceOptNulRecord` writes it over an unstaged base:
-// the base and its null test, the base again and the field slot's, the default, then the base a
-// third time and the field.
-function coalOptRecLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const m = nodeAt(unwrapParen(e.binLeft))
-  if !(m is OptMember) { return irLMiss("coalesce optional record field node") }
-  const p = coalOptRecLeafPlanAt(
-    e,
-    m,
-    lwRowStructOfExpr(m.omObj, lw.irAt, n.cbL),
-    lw.irAt,
-  )
-  if p.orTgtHeap < 0 { return irLMiss("coalesce optional record field plan") }
-  cond(n.cbL, pending)
-  fbRefIsNull()
-  fbIf(127)
-  fbI32Const(1)
-  fbElse()
-  if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
-  fbStructGet(p.orHeap, p.orFi)
-  fbRefIsNull()
-  fbEnd()
-  fbIfRefNul(p.orTgtHeap, p.orDefNul)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
-  lwFrames.pop()
-  fbStructGet(p.orHeap, p.orFi)
-  if !p.orDefNul { fbRefAsNonNull() }
-  fbEnd()
-  return 0
-}
-
-// A `boolean | null` niche joining a box, as `emitCoalesceNulBoolJoin` writes it: the slot taken,
-// the operand kept in it, the null test's box `if` the default fills, then the present arm.
-function coalNulBoolJoin(n: SCoalBox, pending: i32[]): i32 {
-  widenTmpSlot(4000)
-  cond(n.cbL, pending)
-  fbLocalTee(widenTmpSlot(4000))
-  fbI32Const(2)
-  fbI32Bin(70)
-  fbIfRef(uBoxIdx)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbElse()
-  fbI32Const(scalarTagOfKind(1))
-  fbLocalGet(widenTmpSlot(4000))
-  atomArmBoxTail(1, true)
-  fbEnd()
-  return 0
-}
-
-// A shared `scalar | null` field's `??` along its plan: the box, the stash and tag test whose
-// present arm unboxes, the default writing the slotless out in the `else`, and the end.
-function coalBoxFieldScalar(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const p = coalBoxFieldScalarPlanOf(e, n.cbAt, lw.irAt)
-  if p.bfKind < 0 { return irLMiss("coalesce box field plan") }
-  cond(n.cbL, pending)
-  const slot = sharedFieldRecvSlot()
-  fbLocalSet(slot)
-  fbLocalGet(slot)
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(nullBoxTag())
-  fbI32Bin(71)
-  fbIf(nulBoxScalarValtype(p.bfRes))
-  fbLocalGet(slot)
-  boxPayload(BOX_ARM_ANY)
-  const vb = vbHeapIdxOfKind(p.bfKind)
-  fbRefCast(vb)
-  fbStructGet(vb, 0)
-  if coalWidenUnboxed(p.bfKind, p.bfRes) < 0 { return -1 }
-  fbElse()
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// A boxed operand's arm: the stash slot taken before the box, the box, the open, the default
-// writing the slotless out, the else, a binding's re-read box, and the end.
-function coalBoxArm(
-  n: SCoalBox,
-  arm: CoalBoxArm,
-  e: BinExpr,
-  pending: i32[],
-): i32 {
-  const lhsIx = unwrapParen(e.binLeft)
-  const fnIx = lw.irAt
-  const slot = coalBoxSlot(arm)
-  cond(n.cbL, pending)
-  if coalBoxOpen(arm, slot, e, lhsIx, n.cbAt, fnIx) < 0 { return -1 }
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  if coalBoxElse(arm, slot, e, lhsIx, n.cbAt, fnIx) < 0 { return -1 }
-  const reread = match arm {
-    "valBox" | "valScalar" => true
-    "elem" | "callBox" | "callScalar" | "boolPop" | "valNoKind" | "callNoKind" | "next" => false
-  }
-  if reread && opndAgain(n.cbL, e.binLeft) < 0 { return -1 }
-  lwFrames.pop()
-  return coalBoxEnd(arm, e, lhsIx, n.cbAt, fnIx)
 }
 
 // The fused `xs.pop() ?? d`: the receiver held in its local or staged as legacy stages it, the
@@ -9473,70 +9043,6 @@ function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   return 0
 }
 
-// A `string | null` `??` whose default computes: the plain block at the string heap, nullable as
-// `coalesceNulStrStaysNullable`, the operand inside it, the branch out on non-null, then the tail.
-function coalNulStr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  // A join stages the operand ahead of its `if` and boxes it on the present path.
-  if coalNulRefArmOf(e, n.cbAt, lw.irAt) == "join" {
-    cond(n.cbL, pending)
-    coalNulRefJoinOpen()
-    return coalNulRefTail(n, coalNulRefJoinTag(e, sTy(), lw.irAt))
-  }
-  if pending.length > 0 { return irLRetry("coalesce string below a temp") }
-  coalNulRefOpen(sTy(), coalesceNulStrStaysNullable(n.cbAt, lw.irAt))
-  cond(n.cbL, body(n.cbLB, false, -1, true))
-  coalNulRefBranch()
-  return coalNulRefTail(n, -1)
-}
-
-// A nullable reference's `??` along its plan: the plain block (the operand inside it, the branch
-// out on non-null) or a join's staged `if` (the operand ahead of it), then the shared tail.
-function coalNulRef(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const fnIx = lw.irAt
-  const p = coalNulRefPlanOf(e, unwrapParen(e.binLeft), n.cbAt, fnIx)
-  if p == null { return irLMiss("coalesce nulRef heap") }
-  return match p.nrArm {
-    "plain" => {
-      if pending.length > 0 { return irLRetry("coalesce nulRef below a temp") }
-      coalNulRefOpen(p.nrHeap, coalesceDefaultNullable(e.binRight, fnIx))
-      cond(n.cbL, body(n.cbLB, false, -1, true))
-      coalNulRefBranch()
-      coalNulRefTail(n, -1)
-    }
-    "join" => {
-      cond(n.cbL, pending)
-      coalNulRefJoinOpen()
-      coalNulRefTail(n, p.nrTag)
-    }
-    "noBox" | "listClash" | "litAtom" => irLMiss("coalesce nulRef " + p.nrArm)
-  }
-}
-
-// An i32 niche cell's `??` whose null is `sent`: the operand, the shared open, the default writing
-// the slotless out, then the stash or, where legacy re-reads the operand, the operand again.
-function coalNicheCell(
-  n: SCoalBox,
-  e: BinExpr,
-  sent: i32,
-  pending: i32[],
-): i32 {
-  const reEval = !coalLhsStashes(unwrapParen(e.binLeft))
-  cond(n.cbL, pending)
-  if !reEval { fbLocalSet(coalCallScr() + 2); fbLocalGet(coalCallScr() + 2) }
-  fbI32Const(sent)
-  fbI32Bin(70)
-  fbIf(127)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  fbElse()
-  if !reEval { fbLocalGet(coalCallScr() + 2) }
-  if reEval && opndAgain(n.cbL, e.binLeft) < 0 { return -1 }
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// The default of a nullable reference's `??` writing the slotless out, then, for a join, the
 // present arm boxing the staged reference under `tag`, and the end.
 function coalNulRefTail(n: SCoalBox, tag: i32): i32 {
   lwFrames.push(-1)
@@ -11228,14 +10734,6 @@ function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-// The head of a joining `l ?? d` once the operand is on the stack: staged in the `?.` receiver
-// slot, which the box arm reads back (D1714), its null test, and the `if` at the box.
-function coalNulRefJoinOpen() {
-  fbLocalTee(optRecvScr())
-  fbRefIsNull()
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the result's rep
-}
-
 // The null value of an omitted nullable field (`si`/`fi`) in a struct literal: `fieldNullOwnOf`'s
 // null, else `ref.null` of the field's own backing for the typed ref codes. -1 when not nullable.
 function emitOmittedFieldNull(si: i32, fi: i32) {
@@ -11719,135 +11217,6 @@ function armSiteArmCast(m: i32): i32 {
 // member it holds, the dispatch `emitNumUnionConvert` and the IR's conversion both write.
 function numUnionConvertTail(ix: i32, to: i32, fnIx: i32, bs: i32): i32 {
   return njConvertArm(njMembersOf(ix, fnIx), 0, bs, to)
-}
-
-// The null test on the box on the stack: its tag is the null tag.
-function coalTagIsNull() {
-  fbStructGet(uBoxIdx, 0) // field 0: tag
-  fbI32Const(nullBoxTag())
-  fbI32Bin(70) // 0x46 i32.eq → null?
-}
-
-// The open of boxed `??` arm `arm` once its operand's box is on the stack: the stash into `slot`,
-// the tag test and the `if` at the result's block type. A list element tests presence and writes
-// its unboxed present arm first, then the `else`. Returns 0, or -1.
-function coalBoxOpen(
-  arm: CoalBoxArm,
-  slot: i32,
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  if arm == "elem" { return coalElemOpen(slot, e, lhsIx, exprIx, fnIx) }
-  if coalBoxStashes(arm) {
-    fbLocalSet(slot)
-    fbLocalGet(slot)
-  }
-  coalTagIsNull()
-  if arm == "valBox" || arm == "callBox" {
-    fbIfRef(uBoxIdx) // 0x04 if, (ref $uBoxIdx) blocktype
-    return 0
-  }
-  const k = coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx)
-  if k < 0 {
-    return emitFail("coalBoxOpen: `??` arm " + arm + " has no result kind")
-  }
-  fbIf(valBlockTypeOfKind(k)) // 0x04 if, value blocktype
-  return 0
-}
-
-// A list element's open: stash the box, then present is a box there whose tag is not the null
-// tag. A `.get` miss yields no box at all, so its test short-circuits on `ref.is_null`; a
-// subscript traps out of range and keeps the one test. The present arm unboxes the element's
-// own atom and widens it to the result's, which a wider default makes wider (D3795).
-function coalElemOpen(
-  slot: i32,
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  fbLocalSet(slot)
-  if isListGetCall(e.binLeft, fnIx) {
-    fbLocalGet(slot)
-    fbRefIsNull()
-    fbIf(127)
-    fbI32Const(0)
-    fbElse()
-    fbLocalGet(slot)
-    fbStructGet(uBoxIdx, 0) // field 0: tag
-    fbI32Const(nullBoxTag())
-    fbI32Bin(71) // 0x47 i32.ne
-    fbEnd()
-  } else {
-    fbLocalGet(slot)
-    fbStructGet(uBoxIdx, 0) // field 0: tag
-    fbI32Const(nullBoxTag())
-    fbI32Bin(71) // 0x47 i32.ne — present?
-  }
-  // The result is read at the instance's pin, since a generic body records its `??` at the hole
-  // (D3744).
-  const k = coalBoxValueKind("elem", e, lhsIx, exprIx, fnIx)
-  const ak = coalBoxAtomKind("elem", e, lhsIx, fnIx)
-  const vb = vbHeapIdxOfKind(ak)
-  fbIf(nulBoxScalarValtype(k))
-  fbLocalGet(slot)
-  boxPayloadAs(vb) // field 1: the payload anyref
-  fbStructGet(vb, 0)
-  njConvert(ak, k)
-  fbElse()
-  return 0
-}
-
-// The `else` of boxed `??` arm `arm` after its default: the stashed box, or for a scalar result
-// the stash unboxed and widened. A binding re-reads its box after this; a list element's present
-// arm came first. Returns 0, or -1.
-function coalBoxElse(
-  arm: CoalBoxArm,
-  slot: i32,
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  if arm == "elem" { return 0 }
-  fbElse() // 0x05 else — present
-  if arm == "callBox" {
-    fbLocalGet(slot)
-    return 0
-  }
-  if arm != "callScalar" { return 0 }
-  fbLocalGet(slot)
-  boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
-  const ak = coalBoxAtomKind(arm, e, lhsIx, fnIx)
-  const kvb = vbHeapIdxOfKind(ak)
-  if kvb < 0 {
-    return emitFail("emitProgram: union call atom has no value box")
-  }
-  fbRefCast(kvb)
-  fbStructGet(kvb, 0) // the scalar payload
-  return coalWidenUnboxed(ak, coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx))
-}
-
-// The end of boxed `??` arm `arm`: a binding's re-read box unboxed at its residual atom and
-// widened to the result's kind when the result is a scalar, then the `if`'s end. Returns 0, or -1.
-function coalBoxEnd(
-  arm: CoalBoxArm,
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  if arm == "valScalar" {
-    const ak = coalBoxAtomKind(arm, e, lhsIx, fnIx)
-    if emitUnionUnboxTail(ak) < 0 { return -1 }
-    if coalWidenUnboxed(ak, coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx)) < 0 {
-      return -1
-    }
-  }
-  fbEnd() // 0x0b end
-  return 0
 }
 
 // After a staged list-op receiver's read: its recover where owed, then the frame's `recvRef`.
