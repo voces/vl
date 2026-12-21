@@ -60,8 +60,7 @@ const clients: Map<string, LanguageClient> = new Map();
 // (one per outermost workspace folder, plus the untitled default) sends
 // `vl/seedOrigin` with the seed-ladder rung it loaded, or null when NO seed
 // loaded. The degraded state gets the warning background: every LSP feature is
-// silently empty without a seed, and that used to be invisible outside the
-// output channel (the survey's "a glance beats a debugging session").
+// empty without a seed.
 let seedStatusItem: StatusBarItem | undefined;
 
 const updateSeedStatus = (origin: SeedOriginInfo | null): void => {
@@ -123,8 +122,7 @@ const createClient = (
   };
   // `vl.compilerWasm` rides initializationOptions (read once at client start —
   // change requires a reload): an override path for the self-hosted compiler seed
-  // the LSP runs on. The TS checker is gone (kill-TS) — the server runs entirely
-  // on the wasm seed; see lsp/src/wasmChecker.ts.
+  // the LSP runs on (lsp/src/wasmChecker.ts).
   const config = Workspace.getConfiguration("vl", folder?.uri);
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{
@@ -140,8 +138,6 @@ const createClient = (
   };
   const client = new LanguageClient("VL", serverOptions, clientOptions);
   client.start();
-  // (A `registerProposedFeatures()` call used to sit AFTER `start()` — dead by
-  // ordering, and no proposed LSP feature is in use; removed rather than moved.)
   // The seed-origin status item (D9.2). Registered after `start()` — the v9
   // client queues handler registrations until the connection is live.
   client.onNotification("vl/seedOrigin", updateSeedStatus);
@@ -179,12 +175,8 @@ interface VlInvocation {
 // any temp mirroring (a temp file under os.tmpdir() has no compiler repo above it).
 // A compiler-repo ancestor (the compiler repo's own dev loop, where `vl` defaults
 // its seed to <cwd>/build/) wins; every other project runs from its WORKSPACE
-// FOLDER, then from the file's own directory, then $HOME. NEVER the extension
-// install path: the old last rung was `dirname(context.extensionPath)`, written
-// for an in-tree dev-host install — under a symlinked install it opened the
-// terminal in `~/.vscode-server/extensions`, a directory that means nothing to
-// the user. (Re-landed: #2078 shipped this and #2079 unknowingly reverted it via
-// a stale-base file carry — see that PR's postmortem note.)
+// FOLDER, then from the file's own directory, then $HOME, never the extension's
+// install path.
 const resolveVl = (uri: Uri): VlInvocation => {
   const docDir = uri.scheme === "file" ? path.dirname(uri.fsPath) : undefined;
   const folder = Workspace.getWorkspaceFolder(uri)?.uri.fsPath;
@@ -341,15 +333,14 @@ const registerShowReferences = (context: ExtensionContext) => {
   );
 };
 
-// ---- Testing API: per-test click-to-run (D9 slot 8) --------------------------
+// ---- Testing API: per-test click-to-run -------------------------------------
 //
 // A `TestController` over `*.test.vl`, which buys the gutter run icon on each
-// `it(...)`, the Test Explorer tree, and pass/fail state rendered AT the test
-// (the survey's §4 verdict over CodeLens, which has no gutter icon at all).
+// `it(...)`, the Test Explorer tree, and pass/fail state rendered at the test.
 // Everything decidable without VS Code lives in `testDiscovery.ts` and is unit
 // tested; this is the wiring.
 //
-// The CLI needed no change: `vl test <file>` accepts a single file (any
+// `vl test <file>` accepts a single file (any
 // suffix — a non-directory path short-circuits the `*.test.vl` walk) and `-t`
 // filters by SUBSTRING over the `describe > it` path. So one child process per
 // clicked root, and the report is read back onto items by that same path.
@@ -627,11 +618,9 @@ interface RunPaths {
 }
 
 /**
- * A reported `expect` location as an editor Location — the anchor that
- * SUPERSEDES the `it`-line heuristic (D9 slot 12).
+ * A reported `expect` location as an editor Location, preferred over the `it` line.
  *
- * Two cases, and the second is the one the heuristic could never have served: a
- * location in the file under test resolves to the test document, and a location
+ * Two cases: a location in the file under test resolves to the test document, and a location
  * in ANOTHER file — a helper that called `expect` without forwarding its own
  * `caller` — resolves to that file and anchors there. The deciding is in
  * `testDiscovery.ts` so it is unit-testable; only the vscode types are here.

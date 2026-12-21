@@ -1,26 +1,14 @@
-// Signature help (D9 slot 10) — the pure half: WHICH function is being called at
-// the cursor, and WHICH of its arguments the cursor is in. `server.ts` and the
-// playground adapter hand the answer's callee position to the checker's `sigAt`
-// export and shape the resulting parameter table onto the protocol.
-//
-// ── WHAT THE SURVEY SAID, AND WHAT SHIPPED ───────────────────────────────────
-// The editor-surface survey grades this row *Partial* and sketches
-// two grades: BRIDGE — "take the callee's rendered fn type from
-// `scopeAt`/`hoverTypeAt`/`memberCompletionsAt` and re-parse `(a: i32, b: string)
-// -> T` host-side" — and CLEAN, "one native export (§6) returning the param table
-// structurally". The clean grade shipped, so the re-parse the survey called "the
-// acknowledged debt" was never incurred: `sigAt` returns the parameters as data.
-// This module is only the half the checker cannot answer — the checker is asked
-// about a POSITION, and finding the callee's position from a cursor sitting three
-// commas deep inside a half-typed argument list is a lexical question.
+// Signature help, the pure half: which function is being called at the cursor, and
+// which of its arguments the cursor is in. `server.ts` and the playground adapter hand
+// the callee position to the checker's `sigAt` export, which returns the parameters as
+// data, and shape that table onto the protocol. Finding the callee's position from a
+// cursor three commas deep inside a half-typed argument list is a lexical question.
 //
 // ── WHY IT IS A TOKEN SCAN AND NOT A REGEX ───────────────────────────────────
 // The counter has to be wrong about NOTHING that separates arguments, and the
 // separators are the easy part: `f(a, "x, y", 'z', g(1, 2), [3, 4])` has one
-// comma at depth 0 and five that are text, nesting, or brackets. `vlLex.ts` — the
-// tokenizer `testDiscovery.ts` (slot 8) and `folding.ts` (slot 9) already share —
-// decides all of it, so this is the third consumer of ONE answer to "is this `,`
-// real?" rather than a third scanner with its own opinion.
+// comma at depth 0 and five that are text, nesting, or brackets. `vlLex.ts`, the
+// tokenizer `testDiscovery.ts` and `folding.ts` share, decides all of it.
 //
 // ── THE CURSOR IS NOT ALWAYS BETWEEN TOKENS ──────────────────────────────────
 // Signature help fires while typing, so the cursor lands INSIDE tokens, and what
@@ -287,14 +275,11 @@ export const callSiteAt = (
  * `source` with `site.missingClosers` inserted at the cursor, or undefined when
  * there is nothing to close.
  *
- * WHY A REPAIR EXISTS AT ALL. The counter above answers from tokens and does not
- * care that the `)` has not been typed yet; the CHECKER does — it needs a
- * parseable program to have a symbol table at all, so `greet("a", |` yields no
- * signature however well the counter reads it. Measured 2026-09-01: every
- * BALANCED mid-edit shape already worked (an empty argument list, a trailing
- * comma, a wrong-arity call — a check error does not stop the symbol pass), and
- * VS Code auto-closes `(`, so this only bites when auto-close is off or the user
- * deleted the closer. Try it only AFTER the buffer as written came back empty:
+ * The counter answers from tokens and does not care that the `)` has not been typed
+ * yet; the checker needs a parseable program to have a symbol table, so
+ * `greet("a", |` yields no signature without the repair. Balanced mid-edit shapes
+ * (an empty argument list, a trailing comma, a wrong-arity call) check as written.
+ * Try it only after the buffer as written came back empty:
  * the closers say nothing about whether the document needs them.
  *
  * The repair only ADDS closers at the cursor, so it cannot move the callee's

@@ -487,8 +487,8 @@ export const inlayHintsAt = async (
 
 /**
  * The whole document's delta-encoded semantic-token data: identifiers by resolved
- * binding kind, member names, and the lexical layer. A slice whose query fails or
- * predates the seed contributes nothing.
+ * binding kind, member names, and the lexical layer. A slice whose query fails
+ * contributes nothing.
  */
 export const semanticTokensAt = async (
   text: string,
@@ -604,7 +604,7 @@ const ufcsProbeModules = (
  * functions it dispatches to, an unimported one carrying its import edit. Elsewhere,
  * builtins under the scope's bindings under the type names, then std exports not in
  * scope (with their import edit), keywords and snippets. `stdCache` memoises the std
- * export surfaces across requests. Empty on a seed predating the scope queries.
+ * export surfaces across requests.
  */
 export const completionsAt = async (
   text: string,
@@ -702,7 +702,7 @@ export const completionPresentation = (
 };
 
 // The UFCS functions the receiver before the cursor's `.` dispatches to, over the
-// file's graph plus `modules`. Empty on a seed predating the query.
+// file's graph plus `modules`.
 const ufcsCandidatesAt = async (
   text: string,
   pos: FeaturePosition,
