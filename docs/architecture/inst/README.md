@@ -1560,6 +1560,11 @@ the substitution worklist.
   test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
+- Legacy: a non-generic nested declaration's slot under a header, called or read as a value, is
+  its frame-local clone on mono's parent chain (`compiler/inst_ty.vl:instHeaderDeclSlot`); removed
+  by INST I2 when headers build nested slots. Until the elaboration closes a function value's read
+  at the header, its destination's type (`dstTy`, `compiler/ir_build.vl:dstTyAt`) stands in for
+  the read's signature in `compiler/inst_ty.vl:instHeaderValueSlot`.
 - Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
   (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
   stamp.
