@@ -1,6 +1,6 @@
 # VL Repository Cleanup, Soundness & Native-Readiness Master Plan
 
-This document is the authoritative in-repo execution plan for reducing repository bloat (`102k -> <6k` tracked files), shrinking the compiler (`576k -> ~180k-220k` LOC), eliminating multi-producer soundness bugs, and establishing a target-agnostic Logical IR ready for direct native machine-code generation (`docs/internals/native-backend-design.md` Option `(c)`).
+This document is the authoritative in-repo execution plan for reducing repository bloat (`102k -> <6k` tracked files), shrinking the compiler (`576k -> ~180k-220k` LOC), eliminating multi-producer soundness bugs, and establishing a target-agnostic Logical IR ready for direct native machine-code generation (`docs/internals/native-backend-design.md`).
 
 It is **owner-locked** under `.github/CODEOWNERS`. Workers and the Integrator execute the work orders below under [`AGENTS.md`](../../AGENTS.md), [`integrator.md`](integrator.md), and [`worker.md`](worker.md).
 

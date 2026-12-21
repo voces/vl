@@ -124,6 +124,7 @@ line says how much.
 | [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never makes an observable copy | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
+| [`eq-plan`](eq-plan.md) | `==` admits a pair by one overlap relation, and every position compares an admitted pair by the same relation over reps | partial |
 | [`num-lits`](num-lits.md) | a numeric literal or constant tree is evaluated exactly and rounded once, at its use's width | partial |
 | [`effects`](effects.md) | a call's write effect summarises what it may run; a narrowing dies only by a write that reaches it | partial |
 | [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
