@@ -3,14 +3,14 @@
 // Kind: report
 //
 //   node scripts/oracle/typed_report.ts <out> <verdicts.jsonl> [--classes FILE]
-// `--classes` writes `CLASS<TAB>cell` per failing cell `known/` does not list, sorted, in
+// `--classes` writes `CLASS<TAB>cell` per failing cell `known.txt` does not list, sorted, in
 // rep-fuzz-check.vl's classes: REJECT (an emit refusal, or the IR verifier's), INVALID-WASM, TRAP,
 // MISMATCH (a wrong value), CHECK (a check refusal of a program the oracle runs), PARSE (a cell
 // that does not parse) and GENERATOR (a cell both sides refuse): the last two are generator faults.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import process from "node:process";
-import { KNOWN_DIR, listLines } from "./lists.ts";
+import { KNOWN, listLines } from "./lists.ts";
 
 const [out, verdicts] = process.argv.slice(2);
 const flag = (n: string) => { const a = process.argv.slice(2), i = a.indexOf(n); return i >= 0 ? a[i + 1] : ""; };
@@ -68,9 +68,9 @@ for (const r of rows) console.log(`  ${r.verdict.padEnd(13)} ${r.cell}\n    ${r.
 
 const classes = flag("--classes");
 if (classes) {
-  // The cells `known/` files: tracked by their rows, not baselined.
-  const known = new Set(listLines(KNOWN_DIR).map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("gt_")));
+  // The cells `known.txt` files: tracked by their rows, not baselined.
+  const known = new Set(listLines(KNOWN).map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("gt_")));
   const lines = rows.filter((r) => !known.has(r.cell)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell}`);
-  console.log(`typed: ${rows.length - lines.length} failing cell(s) known/ tracks`);
+  console.log(`typed: ${rows.length - lines.length} failing cell(s) known.txt tracks`);
   writeFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }

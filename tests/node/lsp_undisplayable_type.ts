@@ -355,7 +355,7 @@ test("control: an all-hole union offers no hint, but a hole-BEARING type still d
 });
 
 // A hint must not vanish on healthy code: the corpus oracle holds that, for every
-// `tests/cases` program the checker accepts (tests/vl-oracle/support/shard.vl).
+// `tests/cases` program the checker accepts (tests/vl-oracle/oracle.test.vl).
 // It walked the corpus here once more, re-checking each file, until the kill matrix measured
 // the walk as the oracle's own (docs/internals/testing-strategy.md).
 

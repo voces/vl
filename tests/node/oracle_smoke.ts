@@ -237,9 +237,9 @@ test("oracle: a known wrong-value cell in a recording is not a disagreement", as
   }
 });
 
-test("oracle: a known/ row line files a refusal; a cell line does not", () => {
-  const got = JSON.stringify(knownRefusals(["ar_s1_0001", "D16412  monomorphize: unsupported argument type for `", "D1  x  y"]));
-  const want = JSON.stringify([{ row: "D16412", fragment: "monomorphize: unsupported argument type for `" }, { row: "D1", fragment: "x  y" }]);
+test("oracle: a known.txt refused line files a refusal; a cell line does not", () => {
+  const got = JSON.stringify(knownRefusals(["ar_s1_0001", "refused mono-args monomorphize: unsupported argument type for `", "refused r1 x  y"]));
+  const want = JSON.stringify([{ row: "mono-args", fragment: "monomorphize: unsupported argument type for `" }, { row: "r1", fragment: "x  y" }]);
   if (got !== want) throw new Error(`want ${want}, got ${got}`);
 });
 

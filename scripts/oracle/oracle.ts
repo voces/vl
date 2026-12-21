@@ -9,14 +9,14 @@
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
 // `diff` exits 1 when any DISAGREE or UNSOUND verdict is not in
-// scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
-// and filed refusals as `D<id>  <message fragment>`, one file per row.
+// scripts/oracle/known.txt, 2 on a usage or budget failure, else 0. known.txt lists cells one per line,
+// and filed refusals as `refused <row> <message fragment>`, one block per row.
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import { instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
-import { KNOWN_DIR, listLines } from "./lists.ts";
+import { KNOWN, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
 import { fileURLToPath } from "node:url";
 
@@ -100,7 +100,7 @@ function rerun(it: Interp, prior: Map<object, Val[]> | null, sig: (xs: Val[] | u
 //   ORACLE-RUNS-REJECTED  `vl check` refused it, the oracle ran it to the expected output (clause-2 evidence)
 //   REFUSED      `vl check` refused it and the oracle ran it (no expectation to compare): counted,
 //                never agreement; fuzz.sh bounds a generator's share of these
-//   REFUSED-FILED the compile failed with a refusal a known/ row names (`diff` only): loud, filed,
+//   REFUSED-FILED the compile failed with a refusal a known.txt row names (`diff` only): loud, filed,
 //                 counted per row, not a miscompile
 //   SKIP         outside the oracle subset
 export type Verdict = "AGREE" | "DISAGREE" | "UNSOUND" | "COMPILED-BAD" | "REFUSED-FILED" | "REFUSED" | "ORACLE-RUNS-REJECTED" | "SKIP";
@@ -146,9 +146,9 @@ function loadJsonl(path: string): Record<string, unknown>[] {
   return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
 }
 function knownLines(): string[] {
-  return listLines(KNOWN_DIR).map((l) => l.split("#")[0].trim()).filter((l) => l);
+  return listLines(KNOWN).map((l) => l.split("#")[0].trim()).filter((l) => l);
 }
-const ROW_LINE = /^(D\d+)\s+(.+)$/;
+const ROW_LINE = /^refused\s+(\S+)\s+(.+)$/;
 function known(): Set<string> {
   return new Set(knownLines().filter((l) => !ROW_LINE.test(l)));
 }
