@@ -166,7 +166,7 @@ test("completion docs: the rendered panel is prose above the fence, or the bare 
 });
 
 
-// ── the MULTI-MODULE face (D1863) ────────────────────────────────────────────
+// ── the MULTI-MODULE face ────────────────────────────────────────────
 // Every fixture above is a single file, which is what let the defect stand: the module
 // pipeline serves each module's tokens from a cache rather than re-lexing, so the doc table
 // was EMPTY for every module and one `import` silenced the panel. The assertion is that the

@@ -128,5 +128,5 @@ warm, and about 100 s when it is cold. Each base seed costs about 70 s more.
 one instance (two that declare the most of its type and field names, one seeded random) and compares
 rc, every diagnostic and module bytes with its compile on a fresh instance. The LSP, the playground
 and the case suite reuse one instance, so a checker global no per-compile reset reaches is a defect
-there (D18108). The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`);
+there. The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`);
 run the whole corpus by hand with `vl run scripts/shared-instance-diff.vl -- --jobs 4`.

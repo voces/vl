@@ -782,7 +782,7 @@ connection.onInitialize((params) => {
   return {
     capabilities: {
       // The protocol's default, said out loud: the checker converts the seed's
-      // UTF-8 byte columns at its boundary (`utf16Columns.ts`, D4490).
+      // UTF-8 byte columns at its boundary (`utf16Columns.ts`).
       positionEncoding: "utf-16",
       textDocumentSync: {
         openClose: true,

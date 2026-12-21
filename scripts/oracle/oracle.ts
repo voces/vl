@@ -32,9 +32,9 @@ export function interpret(src: string, fuel = 2_000_000, dir: string | null = nu
     // A site whose writes that answer takes away (a write in the arm it chose) stays open.
     const prog = parse(src);
     const sig = (xs: Val[] | undefined) => (xs ?? []).map((w: Val | KV) => w instanceof KV ? show(w.k) + "=>" + show(w.v) : show(w)).join(",");
-    // A write the run did not execute pins its list too (D18043). The first run, where every
+    // A write the run did not execute pins its list too. The first run, where every
     // unwritten list is open, reads the text's writes; a site they say something new about that
-    // the run tested or fed a literal runs again. A later run never re-reads them (D17951).
+    // the run tested or fed a literal runs again. A later run never re-reads them.
     let prior: Map<object, Val[]> | null = null;
     let pins: Map<object, Val[]> | null = null;
     for (let pass = 0; pass < 3; pass++) {

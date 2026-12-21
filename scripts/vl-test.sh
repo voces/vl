@@ -18,7 +18,7 @@
 # node_modules/.bin, which writes the same bytes at several times the CPU) and `$VL_WASM_TOOLS`
 # (a `wasm-tools` binary: the one set, else the one on PATH, else scripts/fetch-wasm-tools.sh's;
 # set it empty for a root that needs none). The exit code is `vl test`'s, except that an empty
-# walk, a missing summary line or zero passing tests is a failure here (D18367).
+# walk, a missing summary line or zero passing tests is a failure here.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VL="${1:-scripts/vl-host/target/release/vl}"

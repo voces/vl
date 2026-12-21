@@ -14,7 +14,7 @@
 # bindings are exempt (another module may rebind them). `std/` is linted as
 # ordinary modules EXCEPT for the four comment codes, which implement the
 # compiler's rubric and skip a std module — `std-comment-audience` grades std's
-# comments instead (D1601). `tests/` — the corpus of deliberately-malformed
+# comments instead. `tests/` — the corpus of deliberately-malformed
 # fixtures — is excluded by construction (never passed in).
 #
 # fmt IS gated here too (below), and its scope is STATED, not inherited: every `.vl`
@@ -26,8 +26,8 @@
 # and the claim was true of 58 files, not of the other 3,000: what the corpus really holds
 # is deliberately-INVALID fixtures, which `vl fmt --check` reports as rc 2, and rc 2 is
 # handled below as out of scope rather than as failure. The price of the exclusion was a
-# formatter defect nothing could see: `vl fmt` DELETED an `extern function` declaration
-# (D1653), and the fixtures that would have caught it were exactly the ones not swept.
+# formatter defect nothing could see: `vl fmt` DELETED an `extern function` declaration,
+# and the fixtures that would have caught it were exactly the ones not swept.
 #
 # The three prunes, each for its own reason:
 #   * `tests/cases/distilled/` — census cells kept verbatim; being un-idiomatic is what

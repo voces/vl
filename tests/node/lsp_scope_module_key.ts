@@ -1,4 +1,4 @@
-// D18252: the editor's scope-at-position query keys a binding's scope by its own module.
+// The editor's scope-at-position query keys a binding's scope by its own module.
 // Two readers once took a module-local position as global: the scope span's start was found
 // by searching every module's tokens for a byte offset, and the query tested every module's
 // spans against the entry's line and column. Either let a std binding of the same name

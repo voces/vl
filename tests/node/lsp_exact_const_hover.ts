@@ -215,7 +215,7 @@ test("exact-const hover: an exported const used from another module", { skip: ig
   await want(1, 15, "SIZE: i64 = 192", INT, "imported SIZE at i64", main, read);
 });
 
-// D3324: a position names the ENTRY document's token. `util`'s `BIG` sits at the same line and
+// A position names the ENTRY document's token. `util`'s `BIG` sits at the same line and
 // column as `main`'s import specifier `BIG`; the hover there must not answer with util's value,
 // and references must not list util's occurrences as main's.
 test("exact-const hover: another module's occurrence at the same position is not this one", { skip: ignore }, async () => {
