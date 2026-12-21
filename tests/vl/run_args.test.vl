@@ -9,7 +9,7 @@ import { pathExists, readTextFile } from "std:fs"
 import { endsWith, split, trim } from "std:str"
 import { toString } from "std:fmt"
 import { decodeUtf8Lossy } from "std:utf8"
-import { binaryen, env, scratchDir, writeIn } from "./support/harness"
+import { binaryen, env, runIn, scratchDir, writeIn } from "./support/harness"
 import { has, want } from "./support/fmtcli"
 
 // An optimizer flag builds through `wasm-opt`; on a host without it `vl run -O` refuses exactly
@@ -355,6 +355,40 @@ it("run: `-e` keeps every positional as a program argument", () => {
   // `-e` with no positionals is still an empty list.
   const none = run(["-e", src], null)
   want(lines(none.out)[0] == "0", "expected 0 args, got: " + none.out.trim())
+})
+
+it("run: a prebuilt module runs from a pipe, which is read once", () => {
+  const dir = scratchDir("run_args_pipe")
+  build([writeIn(dir, "a.vl", "print(\"piped\")\n"), "-o", dir + "/a.wasm"])
+  const sh = "cat a.wasm | \"$0\" run /dev/stdin --compiler \"$1\""
+  const r = runIn(dir, ["sh", "-c", sh, env("VL_BIN"), env("VL_COMPILER_WASM")])
+  want(
+    decodeUtf8Lossy(r.stdout) == "piped\n",
+    "want the piped module's output, got: " + decodeUtf8Lossy(r.stderr),
+  )
+})
+
+it("run: source from stdin never runs a file named source.vl", () => {
+  const dir = scratchDir("run_args_inline")
+  build(
+    [writeIn(dir, "a.vl", "print(\"on disk\")\n"), "-o", dir + "/source.vl"],
+  )
+  const sh = "printf '\\0asm' | \"$0\" run --compiler \"$1\""
+  const r = runIn(dir, ["sh", "-c", sh, env("VL_BIN"), env("VL_COMPILER_WASM")])
+  want(
+    r.code == 1 && decodeUtf8Lossy(r.stdout) == "",
+    "want a refusal, got exit \{r.code}: " + decodeUtf8Lossy(r.stdout),
+  )
+})
+
+it("run --batch: a `--` ends the arguments, whatever flag precedes it", () => {
+  for flag in ["--out-dir", "--concise"] {
+    const r = run(["a.vl", "--batch", flag, "--", "b.vl"], null)
+    want(
+      r.code == 1 && r.err.includes("unknown flag `--`"),
+      flag + " --: want the `--` refused, got: " + r.err,
+    )
+  }
 })
 
 it("run: --batch and the stdin path are untouched", () => {

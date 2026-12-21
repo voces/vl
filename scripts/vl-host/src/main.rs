@@ -2579,10 +2579,12 @@ impl RootIn {
     }
 }
 
-// Set while a `vl run` reads its entry, which may be a prebuilt module: one that is not UTF-8
-// gets no note, since `CMD_RUN` loads it as it is.
-thread_local! {
-    static QUIET_NOT_UTF8: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// The bytes of file `path`; a pipe's are read once (`read_once`).
+fn read_raw(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    match path.metadata() {
+        Ok(m) if !m.is_file() && !m.is_dir() => read_once(path).map_or_else(|| std::fs::read(path), Ok),
+        _ => std::fs::read(path),
+    }
 }
 
 /// Read a file as UTF-8, distinguishing "missing/unreadable" from "present but
@@ -2590,13 +2592,8 @@ thread_local! {
 /// it surfaces downstream as a generic "cannot read" / "cannot resolve import"
 /// diagnostic pointing the user at the wrong problem.
 fn read_utf8(path: &std::path::Path) -> Option<String> {
-    let bytes = match path.metadata() {
-        Ok(m) if !m.is_file() && !m.is_dir() => read_once(path)?,
-        _ => std::fs::read(path).ok()?,
-    };
-    match String::from_utf8(bytes) {
+    match String::from_utf8(read_raw(path).ok()?) {
         Ok(s) => Some(s),
-        Err(_) if QUIET_NOT_UTF8.with(|q| q.get()) => None,
         Err(e) => {
             eprintln!(
                 "vl: `{}` is not valid UTF-8 (first invalid byte at offset {}) — treating it as unreadable",
@@ -7349,8 +7346,7 @@ fn program_engine(req: &RunReq) -> Result<Engine> {
 }
 
 /// `vl run`'s program, as its session's `CMD_RUN` asked, with the arguments after `--`
-/// (`after_dash`) appended to the parse's. A file the seed could not read as source is loaded as
-/// it is: a prebuilt module runs, anything else is refused as the read's failure. The program's
+/// (`after_dash`) appended to the parse's. The program's
 /// print output goes to this process's stdout, so stdout is what `--color=auto` asks about.
 fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
     use std::io::IsTerminal;
@@ -7365,13 +7361,8 @@ fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
         _ => color_ok(std::io::stdout().is_terminal()),
     });
     let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
-    let bytes = if req.path.is_empty() {
-        req.bytes
-    } else {
-        load_prebuilt(&req.path)?
-    };
     if let Some(js) = &js {
-        return js_engine::run(js, &bytes);
+        return js_engine::run(js, &req.bytes);
     }
     let (engine, module) = match req.compiled {
         Some(c) => c,
@@ -7381,20 +7372,21 @@ fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
         use std::io::Write;
         stdout_or_stop(std::io::stdout().write_all(bytes));
     };
-    run_compiled(&engine, &bytes, module, sink, palette)
+    run_compiled(&engine, &req.bytes, module, sink, palette)
 }
 
-/// File `f`, which the seed could not read as source: a prebuilt module, or the read's failure.
-fn load_prebuilt(f: &str) -> Result<Vec<u8>> {
-    let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+/// The prebuilt module a `vl run`'s entry `f` holds, from `raw`, the read the seed was answered
+/// from, or why the entry is neither that nor source.
+fn prebuilt(f: &str, raw: std::io::Result<Vec<u8>>) -> Result<Vec<u8>> {
+    let raw = raw.map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
     if raw.starts_with(b"\0asm") {
         return Ok(raw);
     }
-    let e = match String::from_utf8(raw) {
-        Err(e) => Error::from(e),
-        Ok(_) => Error::msg("it changed while `vl run` read it"),
-    };
-    Err(e.context(format!("`{f}` is neither UTF-8 VL source nor a wasm module")))
+    let not_source = format!("`{f}` is neither UTF-8 VL source nor a wasm module");
+    Err(match String::from_utf8(raw) {
+        Err(e) => Error::from(e).context(not_source),
+        Ok(_) => Error::msg(not_source),
+    })
 }
 
 /// How many `vl run --batch` cases compile before their programs run: what bounds the modules held.
@@ -7412,10 +7404,8 @@ fn batch_case(
     let (_, sink, _) =
         session_result("run-case", args, compiler, "--color=never", fault, Some(seed))
             .map_err(shown)?;
-    match sink.run {
-        Some(req) if req.path.is_empty() => return Ok(req.bytes),
-        Some(req) => return load_prebuilt(&req.path).map_err(shown),
-        None => {}
+    if let Some(req) = sink.run {
+        return Ok(req.bytes);
     }
     let lines: Vec<&str> = sink
         .capture
@@ -8764,7 +8754,7 @@ const CMD_SCRATCH: i32 = 24;
 const CMD_COMPILED: i32 = 25;
 /// `vl run`: arm the compile of `-e` or stdin, which reads no entry file, with record `cliCmdData`.
 const CMD_ARM: i32 = 26;
-/// `vl run`: run `buildBytes` (or the file `cliCmdPath` as it is) as `cliCmdData` says
+/// `vl run`: run `buildBytes` (or, under a `cliCmdPath`, the entry as read) as `cliCmdData` says
 /// (`RunReq`). The session ends after it; the program runs once the compiler is dropped.
 const CMD_RUN: i32 = 27;
 /// `vl run --batch`: run each case as a `vl run` session (`RunReq`, its fields followed by the out
@@ -9102,12 +9092,11 @@ struct PumpOut {
     seed: Option<(Engine, Module)>,
 }
 
-/// A `vl run` session's `CMD_RUN`: the module `bytes`, or the file `path` to load as it is, and
-/// `fields`, `buildRunData`'s NUL-separated fields after the entry's name. A miss also keeps the
-/// program engine and the module it compiled there, so the run compiles nothing again.
+/// A `vl run` session's `CMD_RUN`: the module `bytes` and `fields`, `buildRunData`'s
+/// NUL-separated fields after the entry's name. A miss also keeps the program engine and the
+/// module it compiled there, so the run compiles nothing again.
 #[derive(Default)]
 struct RunReq {
-    path: String,
     bytes: Vec<u8>,
     fields: String,
     compiled: Option<(Engine, Option<Module>)>,
@@ -9345,7 +9334,7 @@ fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
     }
     if let Some(r) = &sink.run {
         v.push(3);
-        for f in [r.path.as_bytes(), &r.bytes, r.fields.as_bytes()] {
+        for f in [&r.bytes[..], r.fields.as_bytes()] {
             field(&mut v, f);
         }
     }
@@ -9368,8 +9357,8 @@ fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
         let tag = b[at];
         at += 1;
         if tag == 3 {
-            let (path, bytes, fields) = (text(field(&mut at)?)?, field(&mut at)?, text(field(&mut at)?)?);
-            run = Some(RunReq { path, bytes, fields, compiled: None });
+            let (bytes, fields) = (field(&mut at)?, text(field(&mut at)?)?);
+            run = Some(RunReq { bytes, fields, compiled: None });
             continue;
         }
         events.push(match tag {
@@ -9492,6 +9481,8 @@ fn pump_session(
     let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
     // A build's entry file is its first read; the resident set its compile grows from.
     let mut entry_read = !build;
+    // A `vl run`'s entry as read: source, a prebuilt module, or neither (`prebuilt`).
+    let mut run_entry = None;
     let resident0 = resident_bytes();
 
     loop {
@@ -9544,9 +9535,16 @@ fn pump_session(
                 // A missing file commits `found = 0` (the VL program raises its own
                 // unresolvable-import / cannot-read diagnostic).
                 RootIn::note(&root_in, &mut store, &path)?;
-                QUIET_NOT_UTF8.with(|q| q.set(!entry_read && args[0] == "run"));
-                let data = read_module_key(&path);
-                QUIET_NOT_UTF8.with(|q| q.set(false));
+                let data = if !entry_read && args[0] == "run" {
+                    let raw = read_raw(std::path::Path::new(&path));
+                    let text = raw.as_ref().ok().and_then(|b| std::str::from_utf8(b).ok());
+                    let text = text.map(str::to_string);
+                    compile_cache::record_read(&path, text.as_deref());
+                    run_entry = Some(raw);
+                    text
+                } else {
+                    read_module_key(&path)
+                };
                 // A build's entry read carries its parsed command line, which arms the compile.
                 if !entry_read {
                     entry_read = true;
@@ -10076,10 +10074,12 @@ fn pump_session(
                 let path = cmd_path.read(&mut store)?;
                 let data = cmd_data.read(&mut store)?;
                 let (entry, fields) = data.split_once('\0').unwrap_or((&data, ""));
-                let mut req = RunReq { path, bytes: Vec::new(), fields: fields.to_string(), compiled: None };
-                // A file loaded as it is reads nothing a replay could repeat.
-                sink.side_effect |= !req.path.is_empty();
-                if req.path.is_empty() {
+                let mut req = RunReq { fields: fields.to_string(), ..RunReq::default() };
+                if let (false, Some(raw)) = (path.is_empty(), run_entry.take()) {
+                    // The transcript holds no bytes that are not text.
+                    sink.side_effect = true;
+                    req.bytes = prebuilt(&path, raw)?;
+                } else {
                     req.bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
                     // The module the program engine refuses is located while the compiler that
                     // emitted it is live; one it accepts is not compiled again for the run.

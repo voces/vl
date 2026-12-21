@@ -87,8 +87,8 @@ baseline tier for its whole life.
   map follows a chunked loop to its line. An output that does not validate is dropped and the
   chain continues on the input, as for the multi-value step.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
-  the host's own wasmtime run. The host reports that as an engine fact, one option bit of
-  `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
+  the host's own wasmtime run. `compiler/cli_build.vl:bOptions` says so from the parsed `--engine`,
+  in one option bit of `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key.
   A built module's consumers are mostly JavaScript hosts, and a chunk's copy with no counter runs
   its innermost loops in place on every engine, so the one build whose engine is known to be wasmtime does not chunk
   and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
@@ -109,7 +109,7 @@ baseline tier for its whole life.
    bytes with locals renumbered and exits rewritten to its wrapper blocks), the chunk's own inner
    loops made drivers, then the two copies with the counter in one, and the driver in its place.
 2. `optRungArgv` reads the staged chunk set for its marks.
-3. The host sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
+3. `bOptions` sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
    it.
 
 ## How it is checked
@@ -126,8 +126,8 @@ chunk adds a function and carried values by design.
 - Built only at the `-O` and `-O3` rungs, since a default build has no step after emit. The step
   that removes the gap: once every local the lowering addresses is the IR's own, a chunk is an IR
   unit emitted at every rung, and this step is deleted.
-- `O_ENGINE_WASMTIME` is deleted when engine choice is the seed's own policy (thin-host's
-  `CMD_RUN_MODULE` engine argument), since the seed then reads its own choice.
+- `compiler/cli_build.vl` and `compiler/opt_pipe.vl` each declare the option bits,
+  `O_ENGINE_WASMTIME` among them; exporting one table removes the second.
 - A loop with an exact-reference slot, more values than V8 allows, or in a function with a
   legacy `try` stays in place with its nest, at baseline.
 - On wasmtime, a loop that reads a GC array allocated outside its chunk pays wasmtime's checks
