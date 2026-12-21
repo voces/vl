@@ -77,7 +77,7 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    ```sh
    vl run scripts/ready-check.vl
    ```
-   When touching `scripts/silent-sweep/distilled/` or checker or codegen soundness, also run `node scripts/oracle/oracle.ts cases` and `distilled` on the affected slices.
+   When touching checker or codegen soundness, also run `node scripts/oracle/oracle.ts cases`.
 4. **Submit**:
    - The PR body is at most 25 lines: summary, `Spec:`, `Architecture:`, net `+A/-D` lines and files, required verdicts, and one proof line. A split or move says so and is not called a deletion.
    - On the final planned push, apply the `full` label (and `sweep` when touching codegen or checker coverage), confirm `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the integrator.

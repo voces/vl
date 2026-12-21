@@ -259,5 +259,5 @@ a widened type, or by a reader's own ranking.
 
 Partial. The layout is a function of the type; member choice is recomputed by its readers over the
 delivered type rather than read from a record, and some conversions between disciplines are
-refused. The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism union-arms`.
+refused. The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: union-arms$" tests/cases/known`.

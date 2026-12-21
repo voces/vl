@@ -174,5 +174,5 @@ answered with that name, never an edit-distance neighbour.
 
 Partial. Checker and emitter refusals are separated; the wording, origin and reason are not
 carried as data.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism refusals`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: refusals$" tests/cases/known`.

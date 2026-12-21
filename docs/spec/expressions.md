@@ -18,7 +18,7 @@ print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
 
-`&`, `|` and `^` bind looser than `==`, as in C. So `6 & 3 == 2` is `6 & (3 == 2)`, and that
+`&`, `|` and `^` bind looser than `==`. So `6 & 3 == 2` is `6 & (3 == 2)`, and that
 is refused.
 
 ```vl
@@ -46,8 +46,7 @@ print(-(m as i64)) // prints 2147483648
 In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 
 > Why: Binding the prefix operator first lets the cast see the value the source spells: `-1 as u8`
-> is the constant -1, which no byte holds, and `-2147483648 as i32` is `i32`'s minimum. It is Rust's
-> order, the reading a Rust or C programmer expects.
+> is the constant -1, which no byte holds, and `-2147483648 as i32` is `i32`'s minimum.
 
 <a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
@@ -131,7 +130,7 @@ print(0.0 / z) // prints NaN
 ```
 
 <a id="e2-5"></a>**E2.5** `a % b` is the truncated remainder, `a - b * trunc(a / b)`. Its sign is the sign of
-the dividend. On floats it is C's `fmod`.
+the dividend, on floats too.
 
 ```vl
 print(-7 % 2) // prints -1
@@ -141,8 +140,7 @@ print(-7.5 % 2.0) // prints -1.5
 
 > Why: Integer `/` truncates toward zero, and a truncated `%` keeps `a == b * (a / b) + a % b` true
 > for a negative dividend, which a floored `%` would break. The floored result is recoverable as
-> `((a % b) + b) % b`, while the truncated one has no such rewrite, so truncation is the primitive,
-> as in Rust, JavaScript and C's `fmod`.
+> `((a % b) + b) % b`, while the truncated one has no such rewrite, so truncation is the primitive.
 
 <a id="e2-6"></a>**E2.6** `+` also joins two strings, and joins two lists of the same type into a new list.
 Neither operand is changed. `+` between a string and a number is refused. String
@@ -191,7 +189,7 @@ makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics
 `null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
 type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
 and answers its constant, and in a generic instance it
-is silent. Admitting types that overlap only at the empty list fixes a meaning: it is one-way.
+is silent.
 `==` and `!=` compare numbers of one type. Two operands of different number types, or two lists or
 records whose declared types pair them at an element or field, at any depth, are refused, naming
 the two types and the `as` cast that converts one side. A number literal takes the other
@@ -204,7 +202,6 @@ record members are judged by their element and field pairs, recursively. A pair 
 type hides is judged as [records.md §T4.3](records.md#t4-3) says. Where a
 pair can share no value, only values without that component remain: the empty list, and no
 record. So two lists whose elements can share no value are equal only when both are empty.
-Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
@@ -284,21 +281,16 @@ print(w(0) == w(1)) // prints false
 print(w(0) == w(0)) // prints true
 ```
 
-Comparing numbers of two types inside a union as unequal fixes a meaning: it is one-way.
-
-Comparing maps and sets regardless of order fixes a meaning: it is one-way.
-
 > Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
-> insertion order does not matter. Numbers compare at one type, as in Rust, Go and OCaml:
+> insertion order does not matter. Numbers compare at one type:
 > the cast says which type the compare means, `==` stays transitive, and it agrees with the key
 > relation, under which an `i32` 5 and an `i64` 5 are two keys ([records.md §T7.3](records.md#t7-3)).
 > Wrapping a number in a union does not change that. A union is a
 > set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
-> member carried them; the empty list is a value of every list type, as `is` treats it. Rust, OCaml
-> and Swift compare a variant's tag first; VL follows the set-theoretic reading Elixir takes. A
-> compare of types that share no value is always false, so it is refused, as TypeScript's TS2367
-> is; VL judges overlap by value, so `i32[]` and `string[]` compare, equal only when both are
-> empty, where TypeScript refuses them, and the plain and union spellings agree. A null test whose
+> member carried them; the empty list is a value of every list type, as `is` treats it. A
+> compare of types that share no value is always false, so it is refused. Overlap is judged by
+> value, so `i32[]` and `string[]` compare, equal only when both are empty, and the plain and
+> union spellings agree. A null test whose
 > answer is already known is dead code, warned and never refused, as a dead `??` default is.
 
 > Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
@@ -430,7 +422,7 @@ print(p?.name ?? "none") // prints none
 
 When the left side of `??` contributes no literal of its own (it is `null`, or an open hole), a
 literal default is checked against the destination, as a valued `if`'s literal arms are
-([E13.2](#e13-2)). The door is one-way: refusing it again would refuse `n ?? "m"` below.
+([E13.2](#e13-2)).
 
 ```vl
 const n: null = null
@@ -476,8 +468,7 @@ print(x << 32) // refused: shift count 32 is out of range for an i32 operand (0 
 A constant count from 32 to 63 is accepted on an untyped literal operand: the tree is exact
 ([E9.1](#e9-1)), and with no destination `1 << 40` is the `i64` 1099511627776. A count of 64
 or more is refused for every operand. An operand whose type is already fixed, a typed binding
-or a literal at an `i32` destination, keeps the refusal above. The door is one-way: refusing
-again would refuse `print(1 << 40)`.
+or a literal at an `i32` destination, keeps the refusal above.
 
 ```vl
 print(1 << 40) // prints 1099511627776
@@ -488,10 +479,9 @@ print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 
 ```
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
-> would silently mean a different shift, and Rust refuses it too. An untyped literal has no width
+> would silently mean a different shift. An untyped literal has no width
 > until its use gives one, so the check runs after the tree takes its destination's width, and
-> with no destination a count of 32 to 63 can mean only a 64-bit shift: Go's exact constants,
-> bounded at 64 bits.
+> with no destination a count of 32 to 63 can mean only a 64-bit shift.
 
 ## <a id="e7"></a>E7. Assignment
 
@@ -507,7 +497,7 @@ print(b) // prints 5
 ```
 
 > Why: Assignment yields its value so a loop can assign and test in one condition, as in `while (line = next()) != ""`.
-> The C mistake `if (x = 5)` is mostly prevented because a condition must be a `boolean`.
+> The mistake `if (x = 5)` is mostly prevented because a condition must be a `boolean`.
 
 <a id="e7-2"></a>**E7.2** Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
 `&= |= ^=`, `<<= >>= >>>=`. `x op= e` means `x = x op (e)`, with the same operand rules.
@@ -551,8 +541,7 @@ past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its
 width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
 `(-1 >>> 10) as i64` is 18014398509481983. A lone radix literal under a float cast is the value its digits spell, rounded
 once ([T2.3](types.md#t2-3)). Under `as%` a tree is exact and only its `>>>` takes the target's
-width ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below, and
-computing a radix tree at 32 bits would change `print(w)`.
+width ([E8.4](#e8-4)).
 
 ```vl
 import { f32bits } from "std:math"
@@ -575,8 +564,7 @@ print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 > Why: `as` converts a value; it does not annotate a literal. If the target were the operand's
 > context, `300 as% u8` would make `300` an out-of-range `u8` literal, a check error, where it is a
 > conversion to 44, and one rule must hold for every cast. A radix tree is bits, so it wraps at the
-> one width the cast names, where Go and Zig compute every literal tree exactly and Rust computes it
-> at `i32` whatever the cast; a decimal tree states a value, so it stays exact as Go's does.
+> one width the cast names; a decimal tree states a value, so it stays exact.
 
 > Status: under `as f32` a radix tree is not always read at 32 bits: `(0x7FFFFFFF + 1) as f32`
 > prints 2147483600 and `(0x7FFFFFFF * 2) as f32` 4294967300, where `(0xFFFFFFFF + 1) as f32`
@@ -671,8 +659,7 @@ A literal tree under `as% T` (literals, radix literals included, joined by opera
 of such trees, one value per path as [E9.1](#e9-1) reads them) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
-`(0xFFFFFFFF / 2) as% i32` below.
+pattern at that width, and its result continues exactly.
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
@@ -727,8 +714,7 @@ print(f("x")) // prints -1
 
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
-It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
-as Zig's `try` does. Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
+It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller. Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
 
 ```vl
 type ParseError = { msg: string }
@@ -763,8 +749,7 @@ function g(a: i32): i32 {
 }
 ```
 
-> Why: Errors are values: a result `T | E` unwraps to its `T` and hands an `E` to the caller, as
-> Zig's `try` does, with no separate exception mechanism. A numeric miss propagates `null` from the
+> Why: Errors are values: a result `T | E` unwraps to its `T` and hands an `E` to the caller, with no separate exception mechanism. A numeric miss propagates `null` from the
 > same place, so one spelling covers both.
 
 A cast's record target must be within an arm its operand is known to be in, as a record `is`
@@ -819,15 +804,13 @@ print(p.x) // prints 1
 
 > Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
 > checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
-> typed as its wider target would skip that check. TypeScript's, Swift's and Flow's `as` upcast is
-> written here as an annotated binding. A cast that does nothing is refused rather than warned,
+> typed as its wider target would skip that check, so an upcast is an annotated binding. A cast that does nothing is refused rather than warned,
 > unlike a dead `!`, because its target names a type the reader would assume the value now has.
 
 A cast whose operand is a type parameter is checked once, against the function, except for the
 known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
-refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says. The door
-is one-way: refusing such an instance would refuse `size<string>` below.
+refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says.
 
 ```vl
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
@@ -914,17 +897,12 @@ function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` 
 print(null!) // refused: this value is always `null` here
 ```
 
-The door is one-way: making `!` unchecked, or a dead `!` an error, would change or refuse the
-programs above.
-
 > Why: A failed assertion is a bug the program owns, so it traps as `as!` does ([E8.2](#e8-2)),
-> and the check is one compare against `null`. There is no unchecked form, as TypeScript's `x!` and
-> Zig's `.?` in a release build are: a wrong unchecked assertion surfaces far from where it was
-> made. After `?.`, `!` ends the guarded chain and asserts its result, as Kotlin's `!!` does;
-> TypeScript instead lets `!` vanish inside the chain, which would leave `a?.b!.c` nullable and
-> the assertion empty. `x!` does not narrow `x`, which leaves Kotlin's camp (`!!` smart-casts the variable):
+> and the check is one compare against `null`. There is no unchecked form: a wrong unchecked assertion surfaces far from where it was
+> made. After `?.`, `!` ends the guarded chain and asserts its result; letting `!` vanish inside the chain
+> would leave `a?.b!.c` nullable and the assertion empty. `x!` does not narrow `x`:
 > narrowing comes only from tests ([narrowing.md §N2](narrowing.md#n2)), an assertion is a value
-> as `as!`'s is, and a later read that needs non-null says so again. Unlike Swift's, VL's `x!` is
+> as `as!`'s is, and a later read that needs non-null says so again. `x!` is
 > not a place, since writing through an assertion would make it a second way to write `x`. A dead
 > `!` is a warning, not an error, because narrowing grows as inference improves, and an error
 > would refuse a program that was legal when it was written.
@@ -993,9 +971,6 @@ const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
 print(y) // prints 2147483648
 ```
 
-Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
-would change what `print(b)` prints above.
-
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
@@ -1006,14 +981,11 @@ is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
-> same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
-> constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
+> same whether written in place or held by a `const`. Integer constants are exact, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
 > that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
 > checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
-> [T2.3](types.md#t2-3) reads the whole join at its widest arm. No reference language has a constant
-> chosen by a run-time condition: Go and Kotlin admit only constant operands, Rust only a constant
-> condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
-> straight-line spelling of each path is already judged. Float constants
+> [T2.3](types.md#t2-3) reads the whole join at its widest arm. Each path is judged because its
+> straight-line spelling is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
 > Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
@@ -1099,24 +1071,18 @@ print(old.length) // prints 2
 print(xs.length) // prints 1
 ```
 
-> Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust and Kotlin, so
+> Why: Order is guaranteed rather than unspecified, so
 > `{ a: c.readU8(), b: c.readU8() }` reads as written. It is stated for every expression list,
 > because any lowering that sorts or fuses operands could break it; such a lowering evaluates into
 > scratch locals first. A trap is not an effect here, since an order for trap messages would force
 > every literal through scratch locals.
 
-> Why: [E7.2](#e7-2) already reads the place first, and D3756, D18088 and D18090 took receiver-first as
-> their target, so one rule states the order for every target. Narrowing relies on it:
+> Why: [E7.2](#e7-2) already reads the place first, so one rule states the order for every target. Narrowing relies on it:
 > [N5.1](narrowing.md#n5-1) ends a fact only for reads after a call, so a narrowed `x.push(f())` or
-> `x[0] = f()` acts on the receiver as it stood before `f` ran. Rust, Kotlin, JavaScript and Python
-> read the receiver and callee first; Go leaves a variable read unordered against calls and OCaml
-> leaves application order unspecified; Swift's mutating method takes `self` after the arguments.
-> For the place, JavaScript and Kotlin evaluate it first (Go orders the place's calls before the
-> value's), while Rust and Python evaluate the assigned value first. VL reads every target first,
-> as JavaScript and Kotlin do, because its lists and records are references: a call or store acts
+> `x[0] = f()` acts on the receiver as it stood before `f` ran. Every target is
+> read first because lists and records are references: a call or store acts
 > on the value the target denoted when it was read, and a place read late would let `xs[0] = f()`
-> write a list `f` stored. The door is one-way: reading a target after the operands that follow it
-> would change what `xs.push(f())` or `xs[0] = f()` acts on when `f` writes `xs`.
+> write a list `f` stored.
 
 <a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
 effects can both trap, either one may be the one that traps.
@@ -1146,9 +1112,7 @@ print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 ```
 
 > Why: A function type has no rest form, so a value's type names the list it receives, as it names
-> every defaulted parameter. This is Kotlin's choice, not Swift's, whose function types keep
-> `Int...`. It is one-way: a later rest form in function types must leave `const s = sum` typed as
-> taking a list, or `s([1, 2, 3])` above stops compiling.
+> every defaulted parameter.
 
 ```vl
 function f(a: i32): i32 { return a }
@@ -1169,9 +1133,8 @@ print(box(w: 3, 2)) // prints 32
 ```
 
 > Why: A positional argument always lands at its written index, so it never silently moves to a
-> later parameter. Python's rule (positional arguments first) is not taken: a label on an argument
-> already in its own position documents it, and this rule, Kotlin's, keeps such calls and checks the
-> label.
+> later parameter. A label on an argument already in its own position documents it, so such
+> calls are kept and the label checked.
 
 <a id="e11-3"></a>**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
 resolve where the function is declared, and it is evaluated at each call.
@@ -1194,10 +1157,8 @@ A function used as a value keeps its optional, defaulted and rest parameters: it
 one `b?: T` ([functions.md §T8.1](functions.md#t8-1)), and a call through the value may leave it out. The
 value's own function fills an omitted parameter with its default, so a default means the same
 through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
-the value's type, and so does every parameter before it; that can be relaxed later, since a value
-call that may leave it out accepts more programs. A lambda may declare optional and defaulted
-parameters, as a declared function does. The door is one-way: reverting would refuse `f(1)` and
-`const g: (a: i32) => i32 = add` below.
+the value's type, and so does every parameter before it. A lambda may declare optional and defaulted
+parameters, as a declared function does.
 
 > Status: not built (D18761). A call through a function value passes every argument today, a
 > function type cannot mark a parameter `b?: T`, and a lambda's default is never used.
@@ -1238,8 +1199,7 @@ const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i
 > call's position, and only literals, module-level `const`s and `__callsite__` are admitted
 > because they read the same at every call, which is also why a default filled in the callee
 > through a value equals the one a direct call fills. A function passed as a value keeps the
-> contract it has when called by name, as OCaml's optional arguments and Kotlin's adapted function
-> references do; Swift's function types carry no defaults.
+> contract it has when called by name.
 
 <a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, or a numeric
 intrinsic that step 3 finds, with `x` as that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
@@ -1267,8 +1227,7 @@ shadows the storage operation of its name on every receiver its `self` admits; o
 3 never does.
 
 It exists so that a list's, a string's or a number's operations are at hand on the value, as a named type's
-are, while a free name stays imported. The door is one-way: dropping step 3 once built would
-refuse `xs.includes(2)` written with no import.
+are, while a free name stays imported.
 
 ```vl
 function double(self: i32): i32 { return self * 2 }
@@ -1398,8 +1357,6 @@ s.push("a") // refused: no method 'push' for string[] — the free function `pus
 In a module where a function shadows a built-in method, that built-in is not reachable by the
 member spelling on the receivers the function admits, its own body included: `self.push(x)` inside
 `push(self: i32[], x: i32)` calls itself. A wrapper over a built-in is declared under another name.
-The door is one-way: another order would change which `tag` `show(r)` calls, and which `slice`
-`s.slice(0, 2)` calls.
 
 > Why: One order everywhere means a member call has one answer a reader can find, and a generic
 > body means at each instance what the same call means written at that instance's types. A
@@ -1411,10 +1368,8 @@ The door is one-way: another order would change which `tag` `show(r)` calls, and
 > home module never shadows one, so no function a file did not bring into reach, by an import or
 > a named type, changes a built-in. Admission is by declared class, never by assignability or the
 > body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
-> changes one ([functions.md §T9.5](functions.md#t9-5)). Rust, Kotlin and Swift put a type's own methods
-> ahead of extensions; VL's built-in methods are ambient, not members a type declares, so a
-> function in reach shadows them, as Kotlin's local and imported extensions outrank its implicitly
-> imported ones. Fields are not shadowed: a field is part of the receiver's own type, and
+> changes one ([functions.md §T9.5](functions.md#t9-5)). Built-in methods are ambient, not members a type
+> declares, so a function in reach shadows them. Fields are not shadowed: a field is part of the receiver's own type, and
 > [E11.7](#e11-7) refuses a function no call could reach past one.
 
 <a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
@@ -1472,8 +1427,6 @@ const xs = [1, 2]
 const n: i32 = xs.get(0) // refused: `n`: expected i32, got i32 | null
 ```
 
-The door is one-way: a trapping `get` would turn `?? -1` above into a trap.
-
 > Why: An index out of range is a bug, so it traps; a map lookup can miss in a correct program, so
 > its absence is the value `null`. A read that may be out of range in a correct program says so with
 > `get`, and an empty list is an ordinary state for `pop` to meet.
@@ -1495,12 +1448,9 @@ is a statement whose arm's last expression is the body's tail in turn; `const _ 
 
 It exists so that an accidental tail value cannot silently change a function's inferred type: it
 cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
-would widen that result to `T | null` and run accepted code wrongly. In such bodies VL sides with
-Zig, which refuses a discarded non-void value and spells the discard `_ = e`, not with Rust,
-whose block's tail is its result, which VL's block bodies never are. The refusal applies only in a
+would widen that result to `T | null` and run accepted code wrongly. The refusal applies only in a
 body that returns a value; a purity test would split `h(k)` from `h(k) + 1` by spelling.
-`(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
-one-way: reading it as a block later would change what running programs return.
+`(x) => { x }` builds a record, not a block.
 
 ```vl
 const mk = (x: i32) => { x } // an object: { x: x }
@@ -1574,7 +1524,7 @@ print(f(false)) // prints null
 
 > Why: An `if` with no `else` is `null` when its condition fails, so used as a value it is `T | null`
 > wherever the value is consumed, including as the tail of an outer `if` or `match` arm. Requiring
-> an `else`, as Kotlin does, would refuse a useful spelling; in statement position the `if` is
+> an `else` would refuse a useful spelling; in statement position the `if` is
 > `void`.
 
 At a destination, each arm is checked against it, so a literal arm may take a literal type the
@@ -1589,8 +1539,7 @@ With no destination, a join whose arms are a value of a string-literal union `U`
 literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`.
 **[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)); today it makes the join
 `string` (D18711). The same holds for `match` arms, `else if` chains and `??`
-([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)). The door is one-way:
-widening to `string` again would refuse `pick`'s `return look` below.
+([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)).
 
 ```vl
 type Look = "knife" | "none"
@@ -1653,8 +1602,7 @@ print(v) // prints 1
 may any parameter's type. An unannotated parameter takes its type from the function type the
 lambda is delivered to; otherwise it is an open hole ([functions.md §T9.5](functions.md#t9-5)).
 
-It exists so that a short lambda needs no annotation. The door is one-way: making an undelivered
-parameter an error later would refuse `const g = (x) => x + 1` called at two types.
+It exists so that a short lambda needs no annotation.
 
 ```vl
 function apply(f: (x: i32) => i32, v: i32): i32 { return f(v) }
@@ -1680,8 +1628,7 @@ k = 5
 print(g()) // prints 5
 ```
 
-> Why: Capture by reference is what JavaScript, Swift, Kotlin, C#, Go and Python do, and it is the
-> only rule under which a closure's view of a variable does not depend on unrelated code, such as
+> Why: Capture by reference is the only rule under which a closure's view of a variable does not depend on unrelated code, such as
 > whether some other closure writes it. A binding nothing reassigns after capture is copied, which
 > no program can tell apart, so only real sharing costs a cell.
 
@@ -1777,8 +1724,7 @@ exported by the module that declares the named type `a`'s type was written throu
 ([functions.md §T10.1](functions.md#t10-1)). A value typed only structurally finds only the declarations
 in scope. Inside a
 generic body, an operator on a type parameter is checked at each call's own type
-([functions.md §T9.1](functions.md#t9-1)). The door is one-way: withdrawing a declared operator would
-refuse every use of it.
+([functions.md §T9.1](functions.md#t9-1)).
 
 It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's
 `+` or a view's `[]`.

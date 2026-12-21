@@ -314,8 +314,8 @@ spelling of its `null`.
 ## Status
 
 Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism hole-infer`.
+answer part of a hole's type. The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions
 

@@ -34,7 +34,7 @@ saying to start each line with `//`.
 ```
 
 > Why: One comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
-> line tokenises out of context, as in Zig.
+> line tokenises out of context.
 
 ## 3. Identifiers and keywords
 
@@ -107,9 +107,7 @@ print(a) // prints -1
 ```
 
 > Why: two statements with nothing between them read as one, and VL ships wasm, not source, so
-> leaving the separator out saves nothing. Go, Swift and Python refuse it everywhere; TypeScript,
-> Rust and Zig refuse it only after a statement that does not end in `}`, and VL makes no such
-> exception. `vl fmt`'s `;` is the wrong fix where an operator was dropped (`price tax()`), which
+> leaving the separator out saves nothing. There is no exception after a statement that ends in `}`. `vl fmt`'s `;` is the wrong fix where an operator was dropped (`price tax()`), which
 > the refusal shows before the formatter runs.
 
 <a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
@@ -158,8 +156,7 @@ print(f()) // prints 30
 
 > Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
 > every leading `-` would silently turn `f()` then `-x` into a subtraction. Spacing tells the two
-> apart: nobody writes a negation as `- x`, and nobody writes a broken subtraction as `-x`, and
-> Swift and Scala 3 decide the same way.
+> apart: nobody writes a negation as `- x`, and nobody writes a broken subtraction as `-x`.
 
 <a id="l4-4"></a>**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
 is whitespace.
@@ -222,7 +219,7 @@ const t = "joined \
 print(t) // prints joined here
 ```
 
-> Why: The line-continuation rule is Rust's: a long literal can be laid out with the code that holds
+> Why: A long literal can be laid out with the code that holds
 > it without the layout becoming part of the string.
 
 <a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
@@ -241,7 +238,7 @@ print("a\{x}b") // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
 ```
 
-> Why: The hole trigger lives in the escape namespace, as Swift's does: `\{` is otherwise an invalid
+> Why: The hole trigger lives in the escape namespace: `\{` is otherwise an invalid
 > escape, so holes change the meaning of no other string, and `{` and `$` stay ordinary characters
 > that no JSON or format literal has to escape.
 
@@ -267,8 +264,7 @@ print("x=\{x}") // prints x=2.5
 > calls, never a hole, so an import or a local function cannot change a message.
 
 <a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print` (**[planned]** in a hole alone), as the shortest decimal that reads back
-as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
-observable output, so this rule is one-way.
+as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
 
 ```vl
 print(0.1 as f32) // prints 0.1
@@ -332,4 +328,4 @@ print(a === a) // prints true
 ```
 
 > Why: `==` compares values, so asking whether two names hold the same object needs its own
-> operator, and `===` is the spelling JavaScript and Kotlin readers already know.
+> operator, and `===` is the spelling readers already know.
