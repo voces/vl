@@ -189,8 +189,6 @@ One JSON object per line, sorted by cell, makes a changed cell exactly one chang
 a conflict inside the cell it belongs to. `loadCells`/`dumpCells` in `scripts/lib/corpus.vl` are
 the only reader and writer; use them rather than a whole-file parse.
 
-The same rule applies to a named set's coordinate JSON under `census/`: one line per cell.
-
 Nothing reads a cell's `coords` from this directory. `redistil.vl` sources coordinates from the
 census block manifests, and `gradecensus.vl` reads only `manifest.json`'s `expect` map, so the
 census manifests are the one source of coordinates.
