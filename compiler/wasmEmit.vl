@@ -165,7 +165,6 @@ import {
   EQ_ROOT_EXPR,
   EqRootPlace,
   EqRootPlan,
-  GET_IDX_LEGACY,
   HoleBox,
   IsArm,
   LIST_ARM_NONNULL,
@@ -218,7 +217,6 @@ import {
   listArmHeapOf,
   listFitShadowLocalOf,
   listFitShadowRead,
-  listGetIdxLegacy,
   listIsAcrossRepsPlan,
   listIsArmTag,
   listLeafTyOf,
@@ -334,6 +332,7 @@ import {
   fnMvMapRefLocal,
   fnMvValStashLocal,
   fnMvValsBkLocal,
+  irOnceRefSlot,
   leqgScr,
   listIdxKindOf,
   listIdxWrapSlot,
@@ -5968,39 +5967,6 @@ function optChainLeafBoxable(k: VKind | null): boolean {
     || k == "nulstr"
     || k == "nulbool"
     || k == "union"
-}
-
-// Push a `.get` index through the IR's hook (`irListGetIdxRead`).
-function emitListGetIdx(idxIx: i32, fnIx: i32) {
-  const r = listGetIdxHook(idxIx, fnIx)
-  if r != GET_IDX_LEGACY { return r }
-  return emitFail(
-    "emitProgram: internal: emitListGetIdx reached emitExpr, which the IR never takes",
-  )
-}
-
-// How an un-staged `.get` index is read: its expression, or the operand the IR's lowering of a
-// fused `xs.get(i) ?? d` holds for it (`irListGetIdxRead`).
-export let listGetIdxHook: (idxIx: i32, fnIx: i32) => i32 = listGetIdxLegacy
-
-// How an un-staged `.get` receiver is read: its expression, or the operand the IR's lowering of a
-// fused `xs.get(i) ?? d` holds for it (`irListGetRecvRead`).
-export let listGetRecvHook: (objIx: i32, fnIx: i32) => i32 = listGetIdxLegacy
-
-// Push a `.get` receiver through the IR's hook (`irListGetRecvRead`).
-function emitListGetRecv(objIx: i32, fnIx: i32, _heap: i32) {
-  const r = listGetRecvHook(objIx, fnIx)
-  if r < 0 && r != GET_IDX_LEGACY { return -1 }
-  if (
-    r == GET_IDX_LEGACY
-    && emitFail(
-      "emitProgram: internal: emitListGetRecv reached emitExpr, which the IR never takes",
-    )
-      < 0
-  ) {
-    return -1
-  }
-  return svSyncRecv(objIx, fnIx)
 }
 
 // After a `?.` ref leaf: a read typed without `null` here, its receiver present (an instance's
@@ -15181,30 +15147,29 @@ function emitPopNulBox(
 }
 
 // the checked-read condition, one home for `.pop()` and `.get(i)`: `idxIx < 0` is `.pop`
-// and asks `len != 0`; `idxIx >= 0` is `.get` and asks `i u< len`, covering the negative
-// and past-len cases together. Both faces deliver the same `T | null` at the same four reps.
-function pushTakeCond(lIdx: i32, lTy: i32, idxIx: i32, fnIx: i32): i32 {
+// and asks `len != 0`; `idxIx >= 0` is `.get`, its index in local `idxIx`, and asks `i u< len`,
+// covering the negative and past-len cases together. Both faces deliver the same `T | null` at
+// the same four reps.
+function pushTakeCond(lIdx: i32, lTy: i32, idxIx: i32, _fnIx: i32): i32 {
   if idxIx < 0 { return pushListLen(lIdx, lTy) }
-  if emitListGetIdx(idxIx, fnIx) < 0 { return -1 }
+  fbLocalGet(idxIx)
   pushListLen(lIdx, lTy)
   fbI32Bin(73) // 0x49 i32.lt_u
   return 0
 }
 
-// the element read under that condition. `.pop` DECREMENTS the length first, so the new
-// `len` IS the removed element's index; `.get` reads at `idxIx` and never mutates. The
-// index expression is emitted a SECOND time here (the condition emitted it once), which
-// is what makes the caller's literal-or-name purity gate load-bearing.
+// the element read under that condition. `.pop` decrements the length first, so the new
+// `len` is the removed element's index; `.get` reads at its index local `idxIx` and never mutates.
 function pushTakeElem(
   lIdx: i32,
   lTy: i32,
   aTy: i32,
   idxIx: i32,
-  fnIx: i32,
+  _fnIx: i32,
 ): i32 {
   if idxIx < 0 { return pushPopElem(lIdx, lTy, aTy) }
   pushListBacking(lIdx, lTy)
-  if emitListGetIdx(idxIx, fnIx) < 0 { return -1 }
+  fbLocalGet(idxIx)
   fbArrayGet(aTy) // backing[i] — the read element
   return 0
 }
@@ -15368,52 +15333,40 @@ function emitPopRefChecked(
   return 0
 }
 
-// The head of a fused `xs.get(i) ?? d` over a scalar list: one unsigned bounds compare opens an
+// The head of a fused `xs.get(i) ?? d` over a scalar list, its receiver on the stack and its index
+// in local `iS`: the receiver synced and held in a local, then one unsigned bounds compare opens an
 // `if` at the element's rep whose arm reads the element, then the `else` the default fills. The
 // element kind, or null after a named failure for no `.get` on a collected scalar list.
-export function listGetOrOpen(getIx: i32, fnIx: i32): VKind | null {
+export function listGetOrOpen(getIx: i32, fnIx: i32, iS: i32): VKind | null {
   const c = nodeAt(getIx)
-  if c is Call {
-    if c.callFn < 0 { return null }
-    const callee = nodeAt(c.callFn)
-    if callee is Member {
-      if c.callArgs.length != 1 {
-        emitFail(
-          "emitProgram: internal: .get reached with the wrong argument count — the checker's arity rule refuses it",
-        )
-        return null
-      }
-      // The scalar element kind (i32 / f64) selects the list types + read rep. The caller
-      // gates on `exprF64Array || exprArray`, so a string list, whose element may be null,
-      // takes the generic nullable read instead.
-      const ek = scalarListElemKind(callee.memObj, fnIx)
-      if ek == null {
-        emitFail("emitProgram: .get receiver is not a scalar list")
-        return null
-      }
-      if !scalarListUsed(ek) {
-        emitFail("emitProgram: .get but list type not collected")
-        return null
-      }
-      const lTy = scalarListWrap(ek, exprPackedRow(callee.memObj, fnIx))
-      const aTy = scalarListBack(ek, exprPackedRow(callee.memObj, fnIx))
-      // cond: len u> idx  (one unsigned compare covers negative + past-len). The receiver
-      // is evaluated before the index, as every other `.get` spelling does.
-      if emitListGetRecv(callee.memObj, fnIx, lTy) < 0 { return null }
-      fbStructGet(lTy, 1)       // field 1: len
-      if emitListGetIdx(c.callArgs[0], fnIx) < 0 { return null }
-      fbI32Bin(75)              // 0x4b i32.gt_u
-      fbIfForScalarListElem(ek) // 0x04 if, the element's own result rep
-      if emitListGetRecv(callee.memObj, fnIx, lTy) < 0 { return null }
-      fbStructGet(lTy, 0)       // field 0: backing
-      if emitListGetIdx(c.callArgs[0], fnIx) < 0 { return null }
-      fbArrayGet(aTy)           // 0xfb 0x0b array.get — the element
-      fbElse()                  // 0x05 else
-      return ek
-    }
+  const callee = if c is Call && c.callFn >= 0 { nodeAt(c.callFn) } else { null }
+  if !(callee is Member) {
+    emitFail("emitProgram: expected a list .get call")
+    return null
   }
-  emitFail("emitProgram: expected a list .get call")
-  return null
+  // The scalar element kind selects the list types and the read rep; a string list, whose element
+  // may be null, takes the generic nullable read instead.
+  const ek = scalarListElemKind(callee.memObj, fnIx)
+  if ek == null || !scalarListUsed(ek) {
+    emitFail("emitProgram: .get receiver is not a collected scalar list")
+    return null
+  }
+  const lTy = scalarListWrap(ek, exprPackedRow(callee.memObj, fnIx))
+  const aTy = scalarListBack(ek, exprPackedRow(callee.memObj, fnIx))
+  svSyncRecv(callee.memObj, fnIx)
+  const rS = irOnceRefSlot(lTy)
+  fbLocalSet(rS)
+  fbLocalGet(rS)
+  fbStructGet(lTy, 1)       // field 1: len
+  fbLocalGet(iS)
+  fbI32Bin(75)              // 0x4b i32.gt_u
+  fbIfForScalarListElem(ek) // 0x04 if, the element's own result rep
+  fbLocalGet(rS)
+  fbStructGet(lTy, 0)       // field 0: backing
+  fbLocalGet(iS)
+  fbArrayGet(aTy)           // 0xfb 0x0b array.get, the element
+  fbElse()                  // 0x05 else
+  return ek
 }
 
 // The list a fused `xs.pop() ?? d` reads: its element kind, wrapper and backing heap types, and

@@ -114,8 +114,7 @@ print(p == q) // prints false
 > value only at one shape, as numbers are only at one type ([E3.1](expressions.md#e3-1)), so `==`
 > stays transitive and a record shape has one equality and one key hash.
 
-> Status: two records whose declared types differ in a field's type (`{ f: i32 }` beside
-> `{ f: i32 | null }`) compare field by field (D20103).
+> Status: partial: two records whose declared types differ in a field's type (`{ f: i32 }` beside `{ f: i32 | null }`) compare field by field.
 
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
@@ -250,12 +249,10 @@ declared record parameter is instantiated per concrete record. A slot given reco
 layouts holds both: it becomes a view, with no spelling, and `is` may narrow it back to its
 concrete record.
 
-> Status: only option A is built: a slot given records of two layouts is refused with "an
-> existing record keeps its own record layout where it is delivered (no copy is made), and `j` is
-> given records of two layouts" (D18544).
+> Status: partial: only option A is built: a slot given records of two layouts is refused.
 
 ```vl
-// diverges: D18544
+// diverges: see Status
 type K = { b: i32 }
 type W = { a: i32, b: i32 }
 const w: W = { a: 1, b: 2 }
@@ -377,11 +374,10 @@ built, and a position that cannot be specialised (a mixed list, a function-typed
 record field) is refused. A write through a read-only field is refused at the write. This gives
 [T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
 
-> Status: not scheduled: built when a consumer asks. Lists only today; a
-> read-only field and `readonly R` are parse errors (D2101).
+> Status: partial: `readonly` applies only to lists; a read-only field and `readonly R` are parse errors.
 
 ```vl
-// diverges: D2101
+// diverges: see Status
 type R = { readonly foo: i32 | string }
 type S = { foo: string }
 function show(r: R) { print(r.foo) }
@@ -390,29 +386,26 @@ show(s) // prints ok
 ```
 
 ```vl
-// diverges: D2101
+// diverges: see Status
 type R = { readonly foo: i32 }
 function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this function may not write it
 ```
 
 ```vl
-// diverges: D2101
+// diverges: see Status
 type R = { foo: i32 }
 function f(r: readonly R) { print(r.foo) }
 f({ foo: 1 }) // prints 1
 ```
 
 ```vl
-// diverges: D2101
+// diverges: see Status
 type W = { foo: i32 }
 function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only `foo` cannot be delivered where `foo` is writable
 ```
 
-> The last example's refusal reads today "it reaches the call to `ks[…]`, a function value this
-> check cannot see the body of" (D2101); after the build it names the contract.
-
 ```vl
-// diverges: D2101
+// diverges: see Status
 const q = { x: 1 }
 const ks = [
   (p: { x: i32 | string }) => {
@@ -468,7 +461,7 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 > make every read of it test the stored type, while widening the fresh arm costs nothing, and an
 > arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
 > Where neither fits the other, the fields join as their values would. [T3.6](types.md#t3-6) governs bare
-> numbers only and does not reach record fields (D18985). A lambda and a named function are
+> numbers only and does not reach record fields. A lambda and a named function are
 > one body, so the spelling of the function never changes its result type.
 
 ## <a id="t5"></a>T5. Nullability
@@ -497,8 +490,7 @@ print(f({ x: 3 })) // prints 3
 function len(s: string | null): i32 { return s.length } // refused: member access '.length' on non-object string | null
 ```
 
-> Status: the refusal names neither `null` nor the fix (narrow with `!= null`, or use `?.` or
-> `??`) (D18545).
+> Status: partial: the refusal names neither `null` nor the fix.
 
 <a id="t5-2"></a>**T5.2** `a?.f` is `null` when `a` is `null` and `a.f` otherwise. `a ?? b` is `a` when `a`
 is not `null` and `b` otherwise. `?.` guards `null` only, not other union members. The type of
@@ -635,9 +627,7 @@ print(g(null)) // prints 0
 print(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
-> Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
-> second step (D18799), and a method step in an un-annotated or generic body is refused at a
-> nullable instance (D18802).
+> Status: partial: at a generic instance a chain whose first receiver is only ever `null` is refused at its second step, and a method step in an un-annotated or generic body is refused at a nullable instance.
 
 > Why: one `?.` answers one question, whether its receiver is there, so the steps written after it
 > belong to the same answer; a guard that stopped after one step would make `p?.xs.length` read
@@ -696,10 +686,7 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 > `never` fits every element type, so its `is T[]` answer can never be observed wrong.
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
-> `null` has no element type; annotate it" (D1832).
-
-> Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
-> is refused at build, since its instance has no element type to key on (D18604).
+> `null` has no element type; annotate it".
 
 An unwritten list, or an empty `Map()` or `Set()` nothing annotates ([T7.2](#t7-2)), fits every
 test of its kind. In the then arm of a test it passes this way, it is read at the tested type. A
@@ -749,9 +736,7 @@ print(xs.length) // prints 1
 > when it is made, so it is a demand even where nothing reads it, an exception to an arm that
 > contributes nothing.
 
-> Status: a write outside an arm after an arm's demand of another type is refused (D19888). A user
-> function called as `x.f()` on a narrowed unwritten collection is taken as a look-in, so it makes
-> no demand where `f(x)` does, and a later test's arm that only calls it is not refused (D19888).
+> Status: partial: a write outside an arm after an arm's demand of another type is refused, and a user function called as `x.f()` on a narrowed unwritten collection makes no demand.
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
@@ -829,8 +814,7 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into
-> `readonly (readonly Shape[] | string)[]`) is refused.
+> Status: partial: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`) is refused.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -863,10 +847,10 @@ xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a rea
 const xs: (readonly i32)[] = [1] // refused: `readonly` describes a list — write `readonly T[]`
 ```
 
-> Status: `readonly` before an alias of a list type is refused (D18512).
+> Status: partial: `readonly` before an alias of a list type is refused.
 
 ```vl
-// diverges: D18512
+// diverges: see Status
 type L = i32[]
 function f(xs: readonly L): i32 { return xs[0] }
 print(f([1])) // prints 1
@@ -909,15 +893,14 @@ const c: Circle[] = xs
 const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
 ```
 
-> Status: a literal-holding list binding of numbers or of lists takes its literal's type, so a
-> delivery to a wider list type is refused as an existing list's (D18612). One of records adopts.
+> Status: partial: a literal-holding list binding of numbers or of lists takes its literal's type, so its delivery to a wider list type is refused; one of records adopts.
 
 ```vl
 const xs = [1, 2]
 const ys: i64[] = xs
 ys.push(5000000000)
 print(ys.length) // prints 3
-// diverges: D18612
+// diverges: see Status
 ```
 
 When a list fits more than one list member of a destination union, it lands in the member its
@@ -942,8 +925,7 @@ as a record, which a record pattern may unpack ([statements.md §S2.6](statement
 
 <a id="t6-4"></a>**T6.4** There is no fixed-length array type. `i32[3]` is a parse error.
 
-> Status: a fixed-length array type `T[N]`, an immutable value, is the chosen direction. It is not
-> built, and is held until a consumer needs it (D3804).
+> Status: planned: a fixed-length array type `T[N]`, an immutable value, once a consumer needs it.
 
 ## <a id="t7"></a>T7. Maps and sets
 
@@ -1018,17 +1000,17 @@ print(m.length) // prints 1
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
 
-> Status: every key type this rule admits is built except one holding a map or a set, which is
-> refused with "A {[i32]: i32}-keyed Map isn't supported yet" or the same sentence for its type
-> (ROADMAP A15, item 2). A key type the rule does not admit is refused with "… is refused — a
-> `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
-> each call ([functions.md §T9.1](functions.md#t9-1)).
+A key type this rule does not admit is refused ("… is refused — a `Map`/`Set` key must be a value
+type `==` compares"). A key that is a type parameter is decided at each call
+([functions.md §T9.1](functions.md#t9-1)).
 
 > Why: the key relation is `==` with one chosen change, reflexivity at float leaves: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
 > set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
 > `0` is worse for numeric and JSON keys. A stored key is never copied
 > or rewritten, so one rule holds at every leaf, a
 > key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
+
+> Status: partial: a key type holding a map or a set is refused ("A {[i32]: i32}-keyed Map isn't supported yet").
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.

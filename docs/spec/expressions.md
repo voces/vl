@@ -232,7 +232,7 @@ f(3)
 An `i32[]` and a `string[]` overlap at the empty list, so they compare:
 
 ```vl
-// diverges: D18650
+// diverges: see Status
 const a: i32[] = []
 const b: string[] = []
 print(a == b) // prints true
@@ -293,14 +293,7 @@ print(w(0) == w(0)) // prints true
 > union spellings agree. A null test whose
 > answer is already known is dead code, warned and never refused, as a dead `??` default is.
 
-> Status: `==` on two maps or two sets is refused today (D18495); for a set the message calls it
-> a map.
->
-> Status: record member pairs compare by member, not by value (D18647); list
-> members that share a box tag with a `null[]` member compare by member (D18707); list members
-> whose elements meet only at `null`, or pair an atom with a string, compare unequal (D18708). The
-> checker refuses compares of types that overlap only at the empty list: `i32[]` with
-> `string[]`, and records whose fields do (D18650).
+> Status: partial: `==` is refused on two maps, two sets, some lists of unions, and types that overlap only at the empty list (`i32[]` with `string[]`).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
@@ -566,10 +559,7 @@ print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 > conversion to 44, and one rule must hold for every cast. A radix tree is bits, so it wraps at the
 > one width the cast names; a decimal tree states a value, so it stays exact.
 
-> Status: under `as f32` a radix tree is not always read at 32 bits: `(0x7FFFFFFF + 1) as f32`
-> prints 2147483600 and `(0x7FFFFFFF * 2) as f32` 4294967300, where `(0xFFFFFFFF + 1) as f32`
-> prints 0. Whether a radix tree under a float cast should read its exact value, as the leaf does, is
-> an open question (D19908).
+> Status: partial: under `as f32` a radix tree is not always read at 32 bits: `(0x7FFFFFFF + 1) as f32` prints 2147483600.
 
 <a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
 where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
@@ -679,9 +669,6 @@ print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 > one width the target names; reading it at the widest literal of the tree would let a literal in
 > an untaken branch change the value of the taken one.
 
-> Status: a radix tree under `as%` computes at 64 bits before it wraps, so
-> `((0x7FFFFFFFFFFFFFFF + 1) / 2) as% i64` prints -4611686018427387904 (D19932).
-
 <a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
 mean ([types.md §T1.6](types.md#t1-6)).
@@ -707,10 +694,7 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
-> Status: a cast to a set of integer literals over an operand none of whose members has the
-> literals' type (`u as? (1 | 2)` with `u: i64 | null`) is refused today, though `u is (1 | 2)`
-> holds for a `2`: the cast hands its hit back as the set, which an `i64` is not without a
-> conversion (D19081).
+> Status: partial: a cast to a set of integer literals over an operand none of whose members has the literals' type (`u as? (1 | 2)` with `u: i64 | null`) is refused.
 
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
@@ -797,10 +781,7 @@ const p: P = r
 print(p.x) // prints 1
 ```
 
-> Status: a union operand whose every member fits the target is accepted and typed as the operand
-> (D19663), and an `as!` of a union to a target that covers it is refused at emit (D19664). A
-> contained record that does not deliver as written is accepted and typed as the operand (D19666),
-> and at a generic instance it is refused at emit (D19665).
+> Status: partial: a union operand whose every member fits the target is accepted and typed as the operand, an `as!` of a union to a target that covers it is refused at build, and so is a contained record that does not deliver as written at a generic instance.
 
 > Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
 > checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
@@ -879,8 +860,6 @@ away, and the `!` is the operand itself. An operand whose type is only `null` is
 that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
 against the type parameter, and at each instance it traps whenever the value is `null`
 ([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
-
-> Status: an operand typed only `null` checks clean and traps (D18724).
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -965,7 +944,7 @@ const fl: f64 = b // refused: `fl`: expected f64, got i64
 ```
 
 ```vl
-// diverges: D20013
+// diverges: see Status
 function c(): boolean { return true }
 const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
 print(y) // prints 2147483648
@@ -988,9 +967,7 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > straight-line spelling is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
-> Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
-> or over a loop's or labelled block's `break` join is not read per path: it is computed at its
-> type and wraps, so `y` above prints -2147483648 (D20013).
+> Status: partial: a tree over two or more joins, over a join with an arm that exits, or over a loop's or labelled block's `break` join is computed at its type and wraps, so `y` above prints -2147483648.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.
@@ -1095,8 +1072,7 @@ must match, except that a call may leave out parameters that are optional or hav
 number of arguments to a rest parameter. Through a function value, a rest parameter is one list
 argument, which may be left out, and is then the empty list.
 
-> Status: not built. A call through a function value passes every argument today: it cannot leave
-> out an optional, defaulted or rest parameter (D18761).
+> Status: partial: a call through a function value passes every argument; it cannot leave out an optional, defaulted or rest parameter.
 
 ```vl
 function sum(...xs: i32[]): i32 { return xs.length }
@@ -1160,11 +1136,10 @@ through a value as in a direct call. A parameter whose default is `__callsite__`
 the value's type, and so does every parameter before it. A lambda may declare optional and defaulted
 parameters, as a declared function does.
 
-> Status: not built (D18761). A call through a function value passes every argument today, a
-> function type cannot mark a parameter `b?: T`, and a lambda's default is never used.
+> Status: planned.
 
 ```vl
-// diverges: D18761
+// diverges: see Status
 function add(a: i32, b: i32 = 10): i32 { return a + b }
 const f = add
 print(f(1)) // prints 11
@@ -1176,20 +1151,20 @@ print(h(1)) // prints 6
 ```
 
 ```vl
-// diverges: D18761
+// diverges: see Status
 function sum(...xs: i32[]): i32 { return xs.length }
 const s = sum
 print(s()) // prints 0
 ```
 
 ```vl
-// diverges: D18761
+// diverges: see Status
 function one(a: i32): i32 { return a }
 const f: (a: i32, b?: i32) => i32 = one // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32) => i32
 ```
 
 ```vl
-// diverges: D18761
+// diverges: see Status
 function two(a: i32, b: i32): i32 { return a + b }
 const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32, i32) => i32
 ```
@@ -1216,7 +1191,7 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
    …) take no `self` and are not methods. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
-   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call, as under D1984.
+   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call.
 
 A function whose first parameter has another name is not a method, step 3's numeric
 intrinsics aside. Booleans, maps and
@@ -1309,12 +1284,7 @@ about a built-in method (the element type of a first `pop()` where its list is k
 `<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
 included ([functions.md §T9.2](functions.md#t9-2)).
 
-> Status: a built-in method does not yet satisfy a method bound: `<T: { slice(i32, i32): string }>`
-> refuses a `string` (D18692).
-
-> Status: an un-annotated lambda parameter's member call is not yet resolved per instance as a
-> declared function's is: `const g = (x) => x.show()` refuses `g(q)` where `q`'s field takes the
-> call (D18693).
+> Status: partial: a built-in method does not satisfy a method bound, and an un-annotated lambda parameter's member call is not resolved per instance.
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1537,8 +1507,8 @@ print(f(false)) // prints b
 
 With no destination, a join whose arms are a value of a string-literal union `U` and string
 literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`.
-**[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)); today it makes the join
-`string` (D18711). The same holds for `match` arms, `else if` chains and `??`
+**[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)). The same holds
+for `match` arms, `else if` chains and `??`
 ([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)).
 
 ```vl
@@ -1551,7 +1521,7 @@ print(pick(false, "knife")) // prints none
 ```
 
 ```vl
-// diverges: D18711
+// diverges: see Status
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
@@ -1565,6 +1535,8 @@ A binding that must hold a wider string is annotated: `let s: string = …`.
 
 > Why: The same join already has type `U` at a destination of `U`, so the un-annotated spelling
 > agrees with its annotated twin, and a literal is typed by its uses ([types.md §T2.5](types.md#t2-5)).
+
+> Status: partial: a literal outside `U` makes the join `string`.
 
 <a id="e13-3"></a>**E13.3** `match` is an expression. Its arms and exhaustiveness are in
 [statements.md](statements.md).
@@ -1704,8 +1676,7 @@ const await = 1 // refused: `await` is a keyword and can't name a constant — r
 > colour and no call needs a marker. `await` stays reserved so a program written with it out of
 > habit is refused instead of read as a name.
 
-> Status: `await f()` is refused as a plain parse error, "expected an expression but found
-> AWAIT", which does not say that `await` is reserved.
+> Status: partial: `await f()` is refused as a plain parse error that does not say `await` is reserved.
 
 ## <a id="e17"></a>E17. Operator declarations
 
@@ -1809,11 +1780,7 @@ print(1 + 2)
 > order. A declared operator is a direct call, not an indirect call through a function stored in
 > each value.
 
-> Status: an un-annotated `self` is accepted and its receiver inferred from the calls (D18611).
-> In a lambda inside a generic body, or a generic that only calls the function holding the
-> operator, two `new` types of one layout run the first call's operator (D18659).
-> The refusals name dispatch ("can never dispatch", "is not defined for") rather than the
-> contract.
+> Status: partial: the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
 
 Open question: whether a `new` type over a number keeps its base's arithmetic
 ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator
@@ -1839,4 +1806,4 @@ function "=="(self: V, o: V): boolean { return true } // refused: `==` is not ov
 > the top level and ignored one container deep would give two answers to one comparison. Structural
 > equality everywhere gives one.
 
-> Status: the refusal says the declaration "would be ignored", though it is refused.
+> Status: partial: the refusal says the declaration "would be ignored", though it is refused.

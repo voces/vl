@@ -79,7 +79,7 @@ const x // refused: 'x' needs a type annotation or initializer
 ```
 
 ```vl
-// diverges: D18607
+// diverges: see Status
 function g(xs: f64[]): i32 { return xs.length }
 const xs = []
 xs.push(1)
@@ -94,8 +94,7 @@ print(g(xs))
 print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
 
-> Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
-> `g(xs)` with `g(xs: f64[])` is refused, while the other order runs (D18607).
+> Status: partial: such a binding takes the type of its first write or delivery, so `xs.push(1)` before `g(xs)` with `g(xs: f64[])` is refused.
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read. A closure may capture it before it is assigned; a
@@ -128,7 +127,7 @@ function f(c: boolean): i32 {
 ```
 
 ```vl
-// diverges: D18524
+// diverges: see Status
 function g(c: boolean): i32 {
   let x
   if c { x = 1 } else { x = 2 }
@@ -246,14 +245,7 @@ function half(): P {
 > and an alias sees it: reversing that, to a record built afresh each time it completes, changes
 > what the loop example prints from 220 to 110.
 
-> Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
-> annotation or initializer" (D18524). A record under construction over a closed record type
-> runs as this rule says; it is built where a store completes it, so each field store before
-> that tests a built bit when the record has one, and a call that reads a top-level one before
-> it is complete is refused by [S3.2](#s3-2). A function that assigns a field of a
-> top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
-> `r.[f] = v`, are not built yet (D18835). A `readonly` field does not
-> parse yet (D2101).
+> Status: partial: an un-annotated `let` with no initialiser is refused, `r.[f] = v` on a record under construction is not built, and a `readonly` field does not parse.
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
@@ -446,9 +438,7 @@ print(g.length)
 > bug the check exists to prevent. A function stored only in `x` can run only after `x` exists,
 > so it does not make `x` a cycle.
 
-> Status: a call through a field (`x.g()`) is not a run point yet, so a function stored in its
-> own binding's literal has the other bindings it reaches graded where it is stored, which
-> refuses some programs that would run (D19951).
+> Status: partial: a call through a field (`x.g()`) is not a run point, so some programs that would run are refused.
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding until its block ends.
@@ -948,10 +938,10 @@ function f(x: f64): i32 {
 }
 ```
 
-> Status: a `boolean` scrutinee is refused; `true` and `false` are not patterns today (D18502).
+> Status: partial: a `boolean` scrutinee is refused; `true` and `false` are not patterns.
 
 ```vl
-// diverges: D18502
+// diverges: see Status
 function f(b: boolean): i32 {
   return match b {
     true => 1,
@@ -1191,7 +1181,7 @@ print(f({ x: 1, y: 2 })) // prints 2
 function f(n: i32): i32 {
   return match n {
     _ => 0
-    // diverges: D18491
+    // diverges: see Status
     1 => 1 // warns: redundant match arm
   }
 }
@@ -1204,15 +1194,14 @@ function f(d: D): i32 {
   return match d {
     "a" => 1
     "b" => 2
-    // diverges: D18509
+    // diverges: see Status
     _ => 3 // warns: unreachable
   }
 }
 print(f("a")) // prints 1
 ```
 
-> Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
-> arm" (D18491); a `_` after full coverage is silent (D18509).
+> Status: partial: an arm after `_` is refused as unreachable, and a `_` after full coverage is silent.
 
 ## <a id="s8"></a>S8. `return` and `never`
 

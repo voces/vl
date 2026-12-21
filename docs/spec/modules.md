@@ -51,8 +51,7 @@ print(first(["a", "b"])) // prints a
 > Why: A module's public surface is the declarations marked `export`, so it can be found by
 > search. The keyword is `export` to match `import`.
 
-> Status: `export` on a declaration inside a function or a block is accepted and does
-> nothing; the declaration stays local (D4065).
+> Status: partial: `export` on a declaration inside a function or a block is accepted and does nothing.
 
 <a id="m2-2"></a>**M2.2** An exported binding is shared, not copied. An importer reads the exporter's
 binding as it is at the moment of the read, so a write the exporter makes to an exported
@@ -352,7 +351,7 @@ redundant, and is reported with the duplicate-import warning.
 
 > Why: The re-export already binds the name locally ([M4.1](#m4-1)), so the import adds nothing.
 
-> Status: no warning is given (D4064).
+> Status: partial: no warning is given.
 
 <a id="m4-4"></a>**M4.4** An export list without `from` is refused, whether it names an import or a local
 declaration. A local declaration is exported by writing `export` on it; an import is
@@ -556,11 +555,7 @@ print(trim(" a ")) // prints a
 > dispatch; tooling carries the typing cost instead, adding the import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
 > later std-only restriction has one surface to close.
 
-> Status: the numeric half is built. `vl:intrinsics` exports each of the 24 numeric names as
-> `__name__`, `std:math` re-exports each under its plain name, and an import of either binds the
-> intrinsic itself; none of the 24 is ambient. The compiler intrinsics are not in `vl:intrinsics`
-> yet, and the other moves are not built. An import from `std:math` costs a module about 130 bytes
-> and the `__trap_flush__` host import over the same intrinsic imported from `vl:intrinsics`.
+> Status: partial: only the 24 numeric intrinsics are in `vl:intrinsics`; the compiler intrinsics and the other moves are not built.
 
 The ambient names, values and types alike, form the outermost scope, outside every module's
 top level. A binding at any scope (a declaration, a parameter or an import), a module's top level
@@ -609,11 +604,7 @@ function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot
 > meaning when a later release adds that name to the ambient set, so adding a primitive or an
 > ambient function never breaks a program.
 
-> Status: a type parameter named like a built-in type does not shadow it: in
-> `function g<i32>(v: i32)` the annotation is the primitive (D18678).
-
-> Status: an import renamed to a built-in type name, `import { Circle as f64 }`, does not shadow
-> it, while `import { f64 }` does (D18681).
+> Status: partial: a type parameter named like a built-in type, and an import renamed to one (`import { Circle as f64 }`), do not shadow it.
 
 <a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
 named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)); such a
@@ -713,8 +704,8 @@ reach a value binding of another member of the same cycle, directly or through a
 calls; such a read is refused, naming the cycle. Naming a declared function is
 not a read; a function value escaping is a run point as in [statements.md §S3.2](statements.md#s3-2). A call whose callee cannot be resolved statically counts as a read. This is the same
 check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
-function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check; the cycle feature is not built yet
-(D18542), and once it is, a read across a cycle is refused exactly as a within-module read is. A top-level `const`
+function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check.
+A read across a cycle is refused exactly as a within-module read is. A top-level `const`
 initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
 calling it across the cycle is treated as for a `function`, and what its body reads is still
 followed. A `const` that [statements.md §S3.1](statements.md#s3-1) lets be read above its declaration
@@ -731,7 +722,7 @@ export function isEven(n: i32): boolean {
   return if n == 0 { true } else { isOdd(n - 1) }
 }
 // file: main.vl
-// diverges: D18542
+// diverges: see Status
 import { isEven } from "./a"
 
 export function isOdd(n: i32): boolean {
@@ -746,15 +737,14 @@ import { base } from "./main"
 
 export const k = base + 1 // refused: a top-level initializer reads `base` across an import cycle
 // file: main.vl
-// diverges: D18542
+// diverges: see Status
 import { k } from "./a"
 
 export const base = [1].length
 print(k)
 ```
 
-> Status: every import cycle is refused today, "Import cycle detected", at the import that closes
-> the cycle (D18542).
+> Status: partial: every import cycle is refused ("Import cycle detected").
 
 ## <a id="m7"></a>M7. Inference across modules
 
@@ -775,5 +765,4 @@ import { half } from "./lib"
 print(half()) // prints 0
 ```
 
-> Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also
-> passes `origin` to a `{ x: f64, y: f64 }` parameter, `half()` prints `0.5`.
+> Status: planned.

@@ -253,7 +253,7 @@ put for one; nothing here changes a rule.
 **Today.** A test narrows the place it tests. After an `if`, each place reads at the join of its
 paths ([N4.2](narrowing.md#n4-2)), so a flag set beside a value carries nothing about it. A union
 of records with a `true`/`false` field carries the fact in one value
-([N2.4](narrowing.md#n2-4)); it waits on `true` and `false` as types (D18502).
+([N2.4](narrowing.md#n2-4)); it waits on `true` and `false` as types.
 
 ```vl
 let witness = false
