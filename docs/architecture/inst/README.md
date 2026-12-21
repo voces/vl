@@ -1566,7 +1566,13 @@ the substitution worklist.
   read the elaboration leaves open at the header takes its destination's type (`dstTy`,
   `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
   removed by INST I2 when `elabValueKeyFrom` keys open reads at the header. `mapFilterRhs` and
-  `tagSetCloKey` pass no destination, so an open callback or arm there declines.
+  `tagSetCloKey` pass no destination, so an open callback or arm there declines. A value read no
+  key names falls to the unique instance the header reaches among the declaration's kids
+  (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by INST I2
+  when `elabValueKeyFrom` keys every value read at the header. The IR's call and value builds
+  share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
+  emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
+  removed by INST I2.
 - Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
   (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
   stamp.
