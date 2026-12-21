@@ -108,8 +108,8 @@ invalid wasm); a narrowing kept across a shadowing function that writes the narr
 
 Partial. The order is decided once and banked, and the readers above follow it; some emitter arms
 keyed on a member's spelling do not ask the rung.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism member-call`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: member-call$" tests/cases/known`.
 
 ## Detail
 

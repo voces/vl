@@ -252,7 +252,7 @@ print(same) // prints true
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
 > `deep-record-compare` names a compare that is structural ([expressions.md §E3.1](expressions.md#e3-1))
-> where a reader from TypeScript expects identity, and a list field makes it cost every element.
+> where a reader may expect identity, and a list field makes it cost every element.
 
 The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
@@ -499,9 +499,8 @@ print(p.show())
 > runs nor types a declaration the program reads cannot change what the program does, so passing
 > it costs no soundness ([D2.4](#d2-4) holds). Every imported module's top-level code runs
 > ([modules.md M6.1](modules.md#m6-1)), so every dependency module is read; only bodies that
-> neither run nor type a declaration the program reads are lazy. As Zig analyses only the
-> declarations a program references, but only across the project boundary: a project's own code is
-> checked whole, as a Rust crate is. Whether an unreached body's error is reported depends on how
+> neither run nor type a declaration the program reads are lazy. Laziness stops at the project boundary: a project's own
+> code is checked whole. Whether an unreached body's error is reported depends on how
 > precisely the compiler finds what is reached, so the rule promises only that it need not be; a
 > later compiler may read less, never more, so a program that checks keeps checking; for the same
 > reason the project boundary may only move toward fewer project modules, since joining roots into
@@ -568,9 +567,7 @@ a module's imports itself provides it for such a module, and a module without on
 > Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
 > pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
 > import of its own is how a module tells its host anything, so every host, an embedder included,
-> receives it apart. The stream is a one-way door: moving the reason back to stdout would
-> change what a pipe or a pinned output of a failing program sees. The import is not: a host may
-> supply an import a module does not declare.
+> receives it apart. A host may supply an import a module does not declare.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).

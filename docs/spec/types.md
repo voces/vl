@@ -34,7 +34,7 @@ in [functions.md](functions.md).
 
 > Why: Consumers built unsigned arithmetic by hand, and a type that picks the unsigned operation
 > removes that class of bug. Only lossless conversions are implicit and mixed signed and unsigned
-> operands are refused, as in Rust, Go and Zig, since `i32` and `u32` have no lossless edge.
+> operands are refused, since `i32` and `u32` have no lossless edge.
 
 <a id="t1-2"></a>**T1.2** Integer arithmetic wraps on overflow. `MIN / -1` and division by zero trap. The
 operators are specified in [expressions.md](expressions.md).
@@ -186,8 +186,6 @@ const s = "abc"
 print(s[5]) // traps
 ```
 
-Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
-
 > Why: Strings are byte-indexed because programs read strings sequentially or relative to their
 > length, almost never by character position; code-point indexing would cost an ASCII fast path
 > and make an indexed loop over non-ASCII text quadratic.
@@ -248,10 +246,8 @@ literal of 32 bits or fewer as the value its digits spell, which lands at `i64` 
 hold it ([T3.1](#t3-1)), and a wider one standing alone as the `i64` with those bits, even beside a
 float member; a constant tree's leaves there are values (below). A negated radix literal is that
 value negated; a negated wider leaf at a union with both an `i32` and an `i64` member negates its
-`i64` at 64 bits, as at `i64`, so `-0x8000000000000000` there is the `i64` minimum. The door is one-way: reading `0xFFFFFFFF` at the literal member
-would change what `print(a)` prints below, reading a float-context union's radix literal as a
-pattern would change what `print(d)` prints, and reading a wider leaf at a union with both integer
-members as its value would change what `print(z)` prints. At a float destination or beside a float the float
+`i64` at 64 bits, as at `i64`, so `-0x8000000000000000` there is the `i64` minimum.
+At a float destination or beside a float the float
 must hold that value exactly, as it must a decimal integer literal, and a value it does not hold
 is refused (`not exact at f64`, or `at f32`); only `as f32` / `as f64` rounds it. A radix
 constant tree in a context that reads a radix literal as the value its digits spell (a float
@@ -269,11 +265,7 @@ folds, or is refused, on its own, so `(1 << 31) - 0x1` at `i32` is 2147483647, n
 2147483648 less one. A radix literal that is only a shift's count makes no tree a radix tree, since
 a count chooses no width ([E6.1](expressions.md#e6-1)), so `1 << 0x1F` at `i32` is refused as
 `1 << 31` is; and a decimal leaf `i32` does not hold makes the tree `i64`, as a wider pattern is,
-so an `i32` context refuses it whatever its value: `2147483648 - 0x1` at `i32` is refused. That door is one-way too:
-computing at 32 bits would change what `print(e)` and `print(p)` print, and computing at 64 bits
-what `print(s)` and `print(v)` print; giving a decimal left operand of `>>>` 64 bits, or a radix
-one 32, would change what `print(q)` and `print(n)` print; and folding a decimal part on its own
-would refuse `i` and `j`.
+so an `i32` context refuses it whatever its value: `2147483648 - 0x1` at `i32` is refused.
 
 ```vl
 const a: 4294967295 | i32 = 0xFFFFFFFF
@@ -354,27 +346,23 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 ```
 
 > Why: A radix literal is where a programmer writes bits, so it is read as a pattern at its
-> destination's width, as in Java, and `const k: i32 = 0xb81a1aaa` needs no cast; a decimal
+> destination's width, and `const k: i32 = 0xb81a1aaa` needs no cast; a decimal
 > literal states a value and must fit the range. A union holding both a 32-bit integer and a
 > wider literal reads the pattern at `i32`, as the integer member the programmer named, since a
-> literal member is a value the programmer may also have meant as the bits; no reference
-> language has such a union. Beside both integer widths only a pattern of 32 bits or fewer is
+> literal member is a value the programmer may also have meant as the bits. Beside both integer widths only a pattern of 32 bits or fewer is
 > ambiguous between the members, so a wider literal standing alone is a pattern there, as
 > everywhere; a tree over it computes exactly, so its leaves are values, and the two differ only
 > for literals from 2^63. Hex is used for integer bits, not float
-> arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do. A
+> arithmetic, so a float context reads the value its digits spell. A
 > union's typed members decide its context; a literal member decides only when the union has no
 > `i32`, `i64` or float member. A radix tree computes at a fixed width (32 or 64 bits) in a
-> pattern context, whole, as Java computes an `int` expression: the programmer who writes
+> pattern context, whole: the programmer who writes
 > `(1 << 31) - 0x1` has written bits that wrap, and checking its decimal part alone would refuse
 > them. A count's spelling chooses no width, so a radix count makes no pattern. A decimal leaf
 > states a value, and one `i32` cannot hold chooses the wider type, so it never wraps silently.
-> In a value context a radix tree is a value, exact with integer division, as Go's untyped
-> constants and Zig's `comptime_int` are, and refused where its use cannot hold it exactly, as
-> VL's decimal trees and single radix leaves are ([T2.2](#t2-2)); C# refuses an overflowing
-> constant rather than wrapping it. Wrapping at 2^64 would give a float context a pattern meaning
-> it does not have. Java wraps here but wraps a decimal tree alike; Swift and JavaScript
-> compute in the float; Rust refuses an integer literal at a float.
+> In a value context a radix tree is a value, exact with integer division, and refused where its
+> use cannot hold it exactly, as decimal trees and single radix leaves are ([T2.2](#t2-2)).
+> Wrapping at 2^64 would give a float context a pattern meaning it does not have.
 
 > Status: a negated radix literal wider than 32 bits at a union with both an `i32` and an `i64`
 > member is read as its value and refused (`-0xFFFFFFFFFFFFFFFF` there, D19942).
@@ -420,7 +408,7 @@ const k: i32 = c // refused: constant 2.5 is a float, so i32 cannot hold it
 
 > Why: A constant is its literal written in place at every read, so it takes whatever type the use
 > asks for. Its kind still comes from its spelling, as a binding's does ([T2.5](#t2-5)), so one
-> rule covers both with no exception that depends on the value, as in Rust.
+> rule covers both with no exception that depends on the value.
 
 <a id="t2-5"></a>**T2.5** A `let` bound to a literal takes the type of its deliveries and stores: a typed
 parameter, binding, field, element or return it is passed to, and every `x = e` or
@@ -491,7 +479,7 @@ refused ([T6.2](records.md#t6-2), [T4.5](records.md#t4-5)) unless the return say
 `: string` keeps a binding or a signature at `string`. So [T3.7](#t3-7)'s refusal of a compare with
 a literal the type cannot hold reaches every inferred string literal, not only a `const`. A
 string literal type has `string`'s representation: inferring one creates no instance or layout of
-its own. The door is one-way: widening again would refuse `const r: "m" | "n" = k()` below.
+its own.
 
 ```vl
 // diverges: D18711
@@ -514,8 +502,7 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 > Why: A literal widened to `string` accepts any string, so a typo that the literal type would
 > refuse goes through; a program's hard-coded strings lose little by keeping their literal types,
 > since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
-> stay `string` says so with `: string`. TypeScript and Flow widen at a `let`, a single-literal
-> return and inside containers; VL keeps the literal and lets the destination decide.
+> stay `string` says so with `: string`.
 
 > Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
 > widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
@@ -528,9 +515,7 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 
 <a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
 number of members. One that would have more is refused, and the refusal offers two fixes, spell
-the union as a `type` or annotate `string`, and a third if a marker passes the cap. No
-reference language caps an inferred literal union; OCaml's open tag unions have none. Raising
-the cap later is a relaxation, and lowering it is not.
+the union as a `type` or annotate `string`, and a third if a marker passes the cap.
 
 Open question: the cap, and whether a marker passes it and its spelling
 ([OPEN-QUESTIONS.md Q24](OPEN-QUESTIONS.md#q24)).
@@ -571,8 +556,7 @@ none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,
-and so does a join whose other arm fixes the element. The door is one-way: another choice would
-change what `v is i64`, `x is 1` and `w is f64` print below.
+and so does a join whose other arm fixes the element.
 
 ```vl
 const x: i32 = 3
@@ -616,8 +600,7 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > value, as it is at a destination that names only the literal ([expressions.md §E13.2](expressions.md#e13-2));
 > landing it at a wider member would make `x = 1; x is 1` false in `1 | 2 | f64` though it is true
 > in `1 | 2`. A typed `i32` holding 1 still widens to the `f64` member, because its type, not its
-> value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
-> it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
+> value, chose it ([T3.6](#t3-6)).
 > An integer constant that both floats hold lands in `f64`, the default float, which loses nothing,
 > is where a float constant delivered alone lands, and is where [T2.6](#t2-6) widens an `i32`;
 > `f32` is a storage choice the program names.
@@ -643,7 +626,7 @@ go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 A `true`/`false` field discriminates a union of records, as a literal field does
 ([narrowing.md §N2.4](narrowing.md#n2-4)), and `match` takes `true` and `false` as patterns, exhaustive over
 `boolean` ([statements.md §S7.2](statements.md#s7-2)). Outside a literal-type context `true` and `false` keep type
-`boolean`, so no program that compiles today changes meaning; once used, the rule is one-way.
+`boolean`, so no program that compiles today changes meaning.
 
 > Status: not built. `true`, `false` and a negated integer literal are parse errors as types
 > (D18502), queued behind the generalisation work.
@@ -670,8 +653,7 @@ type X = 1.5 // refused: a float literal cannot be a type
 
 > Why: A literal type is a set whose membership is decided by equality, and float equality is not
 > an equivalence on spellings: `-0.0 == 0.0`, NaN equals nothing, and `1e0` and `1.0` are one
-> value. No `is` or `==` could test such a set honestly, which is also why Python's `Literal`
-> excludes floats.
+> value. No `is` or `==` could test such a set honestly.
 
 `x is 2` is a type test first. When `x`'s type has a member of the literal's type, the test holds
 only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
@@ -730,8 +712,7 @@ print(z is 0) // prints true
 > Why: A pattern that matched a float and narrowed it to an integer member would be unsound. The
 > pattern selects the member of its own kind when one exists, which is the one reading consistent
 > with distinct integer and float members. A number of another type than the literal holds its
-> value but is not of the literal's type, so it keeps its own. The door is one-way: answering
-> `false` for an `i64` holding `2` would change what `f(2)` prints.
+> value but is not of the literal's type, so it keeps its own.
 
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and
@@ -765,8 +746,7 @@ if x is 2 {
 
 > Why: `==`, `is` and a map key read a number literal at one member, so the three agree wherever
 > the values are comparable. `==` does not compare across number types, because a strict map key
-> could not agree with it: `i32` 2 and `f64` 2.0 are two keys. The door is one-way: by-value `is`
-> would change `g() is 2` to true, and the narrowing to `f64` would be lost.
+> could not agree with it: `i32` 2 and `f64` 2.0 are two keys.
 
 ```vl
 const y: i32 | f64 = 2.0
@@ -794,8 +774,7 @@ print(f("ab")) // prints 2
 removes every arm assignable to `A`, so a union of `{ x }` and `{ x, y }` is told apart by testing
 the record with more fields first. An arm an earlier test already covers is never reached, and draws
 the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)). It exists so that every value
-entering a union answers at least one test. The door is one-way: reversing it would change what
-`g(a1)` returns.
+entering a union answers at least one test.
 
 ```vl
 type A = { x: i32 }
@@ -829,44 +808,48 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 ```
 
 > Why: VL negates with one token everywhere: values (`!b`), types (`!A`) and type tests
-> (`x !is T`, after Kotlin). A negation constrains a type and has no run-time shape, so it is legal only
+> (`x !is T`). A negation constrains a type and has no run-time shape, so it is legal only
 > where it is subtracted from a known set; a slot holding many values would need a box with every
 > other representation as an arm.
 
-<a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
-`match` arms, `??`, list literal elements, `break` values
-([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
-the results of the functions a call through a function value may run, as
-[functions.md §T9.14](functions.md#t9-14) combines them)
-have the union of their types; two records join by [records.md §T4.10](records.md#t4-10). Each function's result at that call is a typed value, so a literal one
-function returns does not adopt another's type there: `[one, two]` with `one(a)` returning `a + 1`
-and `two(a)` returning `2.5` is called at `i32 | f64`, as `if k { one(a) } else { two(a) }` is. A numeric literal joined with a typed numeric value adopts that
-value's type when it fits: an integer literal when the type holds it exactly, a float literal at
-`f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
-`let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
-[T2.2](#t2-2)), and the join widens to that type where [T2.6](#t2-6) converts the typed value's type
-to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no such conversion
-exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
-each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
-apply where there is none. The door is one-way: a member join would change what `k` below prints.
-At a destination, one numeric type included, a numeric literal arm is delivered alone only onto a
-member that is its literal type (a literal member, [T3.1](#t3-1); a float literal never is one,
-[T3.3](#t3-3)); beside a typed arm it otherwise takes the join's number, as the same join bound to a
-`const` first does: `if c { 0.1 } else { x32() }` and `[0.1, x32()]` into `1 | f64 | f32` land
-`0.1` at `f32`, and into `f64` are `0.1` rounded to `f32`. The door is one-way: landing `0.1` at
-`f64` would change what `a is f32` prints below. A typed arm, and an arm of a join whose arms are
-all literals, is delivered at the member its own type selects ([T3.1](#t3-1)): `if c { 3 } else
-{ 2.5 }` into `i32 | f64` lands `3` at `i32`, and landing it at the join's `f64` would change what
-`w is i32` prints below. A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
-value, is a join of its own: it has the type it would have bound to a `const` first, and that
-value is delivered as one. This door is one-way: landing a literal arm at its own number would
-change what `y is f64` prints below.
-The rule is the same in every join form. A numeric union is delivered to one numeric type only when
-the conversion is exact for every member. Arithmetic on a numeric union is specified in
-[expressions.md](expressions.md).
+<a id="t3-6"></a>**T3.6** When numeric values of different types meet at a join, typed values keep their own
+types and the join is their union. A literal takes a typed value's type when it fits.
 
-> Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
+The joins are `if` and `match` arms, `??`, list literal elements, `break` values
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type, and the results of
+the functions a call through a function value may run ([functions.md §T9.14](functions.md#t9-14)). Records join by
+[records.md §T4.10](records.md#t4-10). The rule is the same in every join form.
+
+**Without a destination**, the join's type is:
+
+| arms | join | because |
+| --- | --- | --- |
+| `i32`, `f64` | `i32 \| f64` | typed values keep their types |
+| `f32`, `5` | `f32` | `f32` holds `5` exactly |
+| `f32`, `0.1` | `f32` | `f32` holds `0.1`'s nearest value ([T2.2](#t2-2)); it rounds as `let x: f32 = 0.1` does |
+| `i32`, `2.5` | `f64` | `2.5` keeps its default type, and `i32` converts to it ([T2.6](#t2-6)) |
+| `i32`, `3000000000` | `i64` | the literal keeps its default type, and `i32` converts to it |
+| `i64`, `2.5` | `i64 \| f64` | neither converts to the other exactly |
+| `f32`, `9000000000` | `i64 \| f32` | neither converts to the other exactly |
+
+A literal that does not fit keeps its default type ([T2.1](#t2-1), [T2.2](#t2-2)). A function's result is a typed
+value, so at a call through several functions a literal one of them returns does not adopt
+another's type: `[one, two]` with `one(a)` returning `a + 1` and `two(a)` returning `2.5` is
+called at `i32 | f64`.
+
+**At a destination**, each arm is delivered to it on its own ([expressions.md §E13.2](expressions.md#e13-2)):
+
+- **Typed arms** land at the member their own type selects ([T3.1](#t3-1)). So does each arm of a join
+  whose arms are all literals: `if c { 3 } else { 2.5 }` into `i32 | f64` lands `3` at `i32`.
+- **A literal beside a typed arm** lands at a literal member that is its literal type, if the
+  destination has one ([T3.1](#t3-1); a float literal never is one, [T3.3](#t3-3)). Otherwise it lands as the
+  join's type above, as the join bound to a `const` first does: `0.1` beside an `f32` arm is an
+  `f32`, also into `f64`. Write `0.1 as f64` to keep it exact.
+- **A nested join**, a numeric `else if` link or a numeric `if` or `match` that is an arm's value,
+  is joined first, has the type it would have bound to a `const`, and is delivered as one value.
+
+A numeric union is delivered to one numeric type only when the conversion is exact for every
+member. Arithmetic on a numeric union is specified in [expressions.md](expressions.md).
 
 ```vl
 function run(r: f64 | null, k: i32) {
@@ -896,35 +879,21 @@ run(true)
 ```
 
 ```vl
-function f(c: boolean, x: f32): f32 {
-  const v = if c { 5 } else { x } // f32: 5 fits f32 exactly
-  return v
+function show(c: boolean, i: i32, s: f32, l: i64) {
+  const a = if c { 5 } else { s }
+  print(a is f32) // prints true
+  const h = [0.1, s]
+  print(h[0] is f32) // prints true
+  const b = if c { i } else { 2.5 }
+  print(b is f64) // prints true
+  const d = if c { i } else { 3000000000 }
+  print(d is i64) // prints true
+  const e = if c { l } else { 2.5 }
+  print(e is i64) // prints true
+  const g = if c { 9000000000 } else { s }
+  print(g is i64) // prints true
 }
-print(f(true, 1.5)) // prints 5
-```
-
-```vl
-function g(x: f32): f32 {
-  const v = [0.1, x] // f32[]: 0.1 adopts f32, rounding once to the nearest f32
-  return v[1]
-}
-print(g(2.5)) // prints 2.5
-```
-
-```vl
-function h(c: boolean, x: f32) {
-  const v = if c { 9000000000 } else { x } // i64 | f32: f32 does not hold 9000000000 exactly
-  print(v)
-}
-h(true, 1.5) // prints 9000000000
-```
-
-```vl
-function k(c: boolean, x: i32) {
-  const v = if c { x } else { 2.5 } // f64: 2.5 does not fit i32, and i32 converts to f64
-  print(v is f64)
-}
-k(true, 3) // prints true
+show(true, 3, 1.5, 7)
 ```
 
 ```vl
@@ -975,37 +944,18 @@ function g() {
 }
 ```
 
-The door is one-way for a call through several functions too: widening the call would change what
-the first `g` above prints.
+> Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
 
 > Status: a set of un-annotated functions one of which returns a nullable is refused at build
 > (D19064). A call followed by a write into its set of a function with a wider
 > result is refused ("write the lambda before this call"), though
 > [functions.md §T9.14](functions.md#t9-14) counts it (D18931).
 
-> Why: No annotation should be required, and two typed values keep apart because each carries a type
-> an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
-> [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
-> `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
-> stays exact and `is` still answers after arithmetic. With no typed arm a literal adopts nothing,
-> so each arm of an all-literal join keeps its own type and lands at its member; only a literal
-> that adopted a typed arm's number is its hoisted twin. Swift instead infers `Double` for `3`
-> beside `0.14159`. Every join form follows one rule, so
-> rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
-> Beside a typed `f32`, a float literal rounds to `f32` even at an `f64` destination, because its
-> hoisted twin does; write `0.1 as f64`, or make the typed arm `f64`, to keep the literal exact.
-> Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
-> representability test, though Go refuses a misfit), Swift's literal typing and Rust's, where an
-> unsuffixed integer or float literal takes the type its context uniquely determines (the Rust
-> reference, "Literal expressions"). Widening two typed numbers at a join is Java's and C#'s numeric
-> promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
-> A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
-> branches keep their own types and arithmetic dispatches on the member.
-> A call through several functions has the union of their results, as TypeScript types a call
-> through a union of function types and Crystal a call on a union receiver; Rust, OCaml, Go and
-> Zig refuse a list of functions whose results differ.
-
-> The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
+> Why: No annotation should be required. Two typed values each carry a type an annotation chose,
+> so they keep apart; a literal chose only its kind, so the join meets it as [expressions.md §E2.2](expressions.md#e2-2)
+> meets two operands, and `x ?? 0.5` divides as `x + 0.5` does. Every join form follows one rule,
+> so rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
@@ -1028,5 +978,4 @@ print(k == "z") // refused: cannot compare K with "z" — not a member of the un
 ```
 
 > Why: A literal type's values are known, so a compare against a literal it cannot hold has a
-> known answer and is almost always a typo or a stale branch; TypeScript refuses it for the same
-> reason.
+> known answer and is almost always a typo or a stale branch.

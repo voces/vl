@@ -5,18 +5,13 @@ every program of a fixed population, then compares two recordings program by pro
 
 ## The population
 
-About 23,600 programs, all read from the working tree:
+About 13,900 programs, all read from the working tree:
 
 * **`cases`**: every `tests/cases/**/*.vl` that claims a tier. The tiers are the ones
-  `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log` or `@trap`
-  means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
+  `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log`, `@trap`
+  or `@known` means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
   `@warning`, `@hint` or `@info` means it is only checked, with `--codegen`. A file with no
   directive is a module part and is skipped.
-* **`distilled`**: every cell of `scripts/silent-sweep/distilled/cells/` and `named/`. Each one is run.
-* **`inventory`**: the witness of every row in `docs/internals/inventory/` and
-  `docs/internals/inventory-2/`, when it is one file that names no relative import and no
-  `@@repeat`. Each one is run, as `check-filed-witnesses.vl` runs it. The row grammar is the
-  shared one in `scripts/lib/inventory.vl`. A witness's key is `<row file>#<id>`.
 
 ## A recording
 
@@ -28,7 +23,7 @@ these fields:
 | `outcome` | one of `runs`, `check_clean` (a check-only program that compiled), `check_reject`, `emit_reject`, `invalid_wasm`, `trap`, `run_error`, `compiler_trap`, `timeout` |
 | `exit` | the exit code of the last stage that ran. A failed case in a batch run reads 1. |
 | `stdout` | the first 16 hex digits of the sha256 of what the program printed, or `""` when it did not run |
-| `msg` | the first error, normalised as `regress.vl` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
+| `msg` | the first error, normalised as `scripts/lib/census-grade.vl`'s `norm` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
 | `module` | the first 16 hex digits of the sha256 of the module `vl check --codegen` kept, or `""` |
 | `said` | on a `trap` line only: the last line the program printed, where a `__trap__` puts its sentence. Only the owed check reads it. |
 
@@ -42,7 +37,7 @@ alone, for example one that calls `exit`.
 Run every command from the checkout root:
 
 ```sh
-# one seed, the whole population (or --population cases|distilled|inventory)
+# one seed, the whole population (or --population cases)
 vl run scripts/sweep.vl -- record --compiler <seed.wasm> --out base.jsonl [--std <dir>] [--vl <bin>]
 
 # a deterministic shard: n shards cover the population exactly once
@@ -51,7 +46,7 @@ vl run scripts/sweep.vl -- merge --out base.jsonl base-*.jsonl   # refuses a gap
 
 vl run scripts/sweep.vl -- diff base.jsonl cand.jsonl
 
-# the population itself, `<key>\t<file>\t<run>` per program, witnesses written (for another grader)
+# the population itself, `<key>\t<file>\t<run>` per program (for another grader)
 vl run scripts/sweep.vl -- list [--population P] [--shard K/N]
 ```
 
@@ -68,17 +63,17 @@ compiler trap, and exits 0 otherwise. Every other movement is printed for a pers
 
 ## Owed refusals
 
-A clause-1 fix can turn a program that ran WRONG into an outcome the design owes: its witness
+A clause-1 fix can turn a program that ran WRONG into an outcome the design owes: its known case
 was check-clean and printed a wrong answer, and the fix refuses it at check, or makes it stop at
 the run-time error the design gives it (a read before the first write traps and names the
 binding, spec S3.2). That is a `runs → not-runs`, and the one the veto allows. The PR that earns
 it lists the cell in `scripts/sweep-owed.txt`, one line each, naming the outcome:
 
 ```text
-docs/internals/inventory/D16044.md#D16044 D16044
-docs/internals/inventory/D16023.md#D16023 D16023 trap: read before it is assigned
+tests/cases/known/D16044-<slug>.vl D16044
+tests/cases/known/D16023-<slug>.vl D16023 trap: read before it is assigned
 tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
-docs/internals/inventory/D18103.md#D18103 D18103 refused-wrong: emitProgram: a value delivered at
+tests/cases/known/D18103-<slug>.vl D18103 refused-wrong: emitProgram: a value delivered at
 ```
 
 `diff` then accepts that cell's `runs → not-runs` only when **all** of these hold:
@@ -96,12 +91,11 @@ docs/internals/inventory/D18103.md#D18103 D18103 refused-wrong: emitProgram: a v
 * a `refused-wrong: <message prefix>` entry is for a clause-1 close made loud: the base ran and
   printed a wrong answer, and the fix refuses the program. It allows only an emit or check refusal
   whose message starts with the prefix, **and** only where the oracle ran the program and printed
-  other than the base: CI writes the oracle's stdout per listed key before the diff (an inventory
-  witness's `Repro:` block, for a `#` key), and `diff --oracle-out <file>` reads `key<TAB>file`
-  lines, hashed as a recording hashes stdout. A refusal of a program whose base printed the
-  oracle's answer still blocks, and so does a row whose status names no loud refusal;
-* the cited row exists in `docs/internals/inventory/` or `inventory-2/`, and its status line says
-  `clause 1`;
+  other than the base: CI writes the oracle's stdout per listed key before the diff, and
+  `diff --oracle-out <file>` reads `key<TAB>file` lines, hashed as a recording hashes stdout. A
+  refusal of a program whose base printed the oracle's answer still blocks;
+* the cited id names a known case (`tests/cases/known/D<id>-<slug>.vl` or `D<id>-<slug>/entry.vl`), or lies
+  below the D20100 floor of ids that have no case file;
 * the entry is used. A listed key that did not move from `runs` to its listed outcome fails as
   stale, so the list cannot rot. A key the base already has at that outcome is inert: the fix has
   merged, and the entry waits for the fold without failing other PRs' diffs.
@@ -127,10 +121,7 @@ git worktree remove --force "$b"
 
 Use fixpoint seeds on both sides (CLAUDE.md, "A cost regression shows up one bootstrap step
 late"). On a 4-core box, the whole population takes about 60 s per side when the module cache is
-warm, and about 100 s when it is cold. Each base seed costs about 70 s more. Witnesses are
-written to `build/sweep/witnesses/`, a fixed path inside the checkout. A module records the path
-of a source file that lies outside any project root, so a temporary directory would give the
-same program different bytes on every run.
+warm, and about 100 s when it is cold. Each base seed costs about 70 s more.
 
 ## The shared-instance differential
 

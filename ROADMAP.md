@@ -12,8 +12,8 @@ native `vl` CLI, and an in-browser playground.
 - **Compiler architecture & mechanism invariants:** [`docs/architecture/README.md`](docs/architecture/README.md).
 - **Language specification:** [`docs/spec/README.md`](docs/spec/README.md) (open questions in
   [`docs/spec/OPEN-QUESTIONS.md`](docs/spec/OPEN-QUESTIONS.md)).
-- **Open defects:** [`docs/internals/inventory/`](docs/internals/inventory/)
-  (`vl run scripts/inventory/ls.vl -- --status open`).
+- **Open defects:** the known cases in [`tests/cases/known/`](tests/cases/known/), one program
+  per defect, each filing today's outcome with `// @known D<id> <outcome>`.
 
 ## Current priorities
 

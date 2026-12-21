@@ -14,7 +14,7 @@ This directory is normative for the implementation. When the code and a page dis
 is a defect: either the code breaks the invariant (the page's status and gaps say so), or the page
 is wrong and changes in the same PR as the code. A mechanism's reason lives in its page; a
 language rule's in the spec rule's `Why:` line. The order of work is `ROADMAP.md`; defects are
-rows in `docs/internals/inventory/`.
+known cases in `tests/cases/known/`.
 
 ## 1. What the compiler guarantees
 
@@ -28,10 +28,10 @@ two clauses:
    refusal raised after `vl check` returned 0 violates clause 2 by construction.
 
 Each mechanism below holds part of that goal as an invariant. **Every defect is a hole in a
-mechanism's invariant; its inventory row names the primary one** (its `Mechanism:` line). A defect
+mechanism's invariant; its known case names the primary one** (its `Mechanism:` line). A defect
 that fits no mechanism proposes one in [`proposals/`](proposals/README.md). The right behaviour
 comes from the language spec first: a defect the spec does not decide gets its rule there before
-the page is widened, and the fix follows the page, not the row. A page is widened only where a
+the page is widened, and the fix follows the page, not the case. A page is widened only where a
 plain reading of its invariant does not already cover the defect; a defect the invariant covers
 is cited, not written in. Why: a page that grows a precise clause per defect
 stops being readable as the mechanism's contract.
@@ -212,6 +212,6 @@ program compiled by the previous seed.
 - **Spec coverage.** [`spec-coverage.md`](spec-coverage.md) maps every spec rule to the mechanism
   that implements it, and names the mechanism each unowned rule should belong to. It is an index
   page, not a mechanism page, so the list of what a page holds does not apply to it.
-- **Rows.** An inventory row's `Mechanism:` line names one id from the table above (or proposes
-  one), so `vl run scripts/inventory/ls.vl -- --status open --by-mechanism` counts the open defects against each
-  mechanism. Owners and order are in `ROADMAP.md`.
+- **Known cases.** A known case's `// Mechanism:` header line names one id from the table above
+  (or `none` with a proposal), so `grep -rh "^// Mechanism:" tests/cases/known | sort | uniq -c`
+  counts the open defects against each mechanism. Owners and order are in `ROADMAP.md`.

@@ -3,13 +3,12 @@
 //
 //   node scripts/oracle/oracle.ts run <file.vl>
 //   node scripts/oracle/oracle.ts instances <file.vl>   (the per-instance built-at table)
-//   node scripts/oracle/oracle.ts distilled [--grades <regress.json>] [--json OUT] [--budget-ms N]
 //   node scripts/oracle/oracle.ts diff <cases-dir> <vl-batch-out-dir> [--json OUT]
 //   node scripts/oracle/oracle.ts recording <head.jsonl> [--base <base.jsonl>] [--population P] [--budget-ms N]
 //   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]   (cases.ts)
 //
 // `run` exits 0 on a clean run, 3 on a trap, 4 on a type fault and 5 outside the subset.
-// `distilled` and `diff` exit 1 when any DISAGREE or UNSOUND verdict is not in
+// `diff` exits 1 when any DISAGREE or UNSOUND verdict is not in
 // scripts/oracle/known/, 2 on a usage or budget failure, else 0. known/ lists cells one per line,
 // and filed refusals as `D<id>  <message fragment>`, one file per row.
 
@@ -144,20 +143,7 @@ export function judge(o: Outcome, c: Compiled, expect: string[] | null): { v: Ve
 }
 
 function loadJsonl(path: string): Record<string, unknown>[] {
-  // A `.d` path is a cellmap directory: one `<cell>.json` per cell.
-  if (path.endsWith(".d")) {
-    return readdirSync(path).filter((n) => n.endsWith(".json")).sort()
-      .map((n) => JSON.parse(readFileSync(`${path}/${n}`, "utf8")));
-  }
   return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-}
-function classOf(s: string): Compiled["cls"] {
-  if (s === "runs") return "runs";
-  if (s === "runs but wrong value") return "wrong";
-  if (s === "trap_loads") return "trap";
-  if (s === "check-clean invalid wasm") return "invalid";
-  if (s.startsWith("loud")) return "rejected";
-  return "invalid"; // compiler trap
 }
 function knownLines(): string[] {
   return listLines(KNOWN_DIR).map((l) => l.split("#")[0].trim()).filter((l) => l);
@@ -210,46 +196,6 @@ function skipReasons(rows: Row[]) {
   for (const [k, n] of [...c].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log(`  ${String(n).padStart(6)}  ${k}`);
 }
 
-// A manifest expectation is the cell's stdout with leading and trailing whitespace stripped, the
-// form the corpus grader compares (`stripWs`, scripts/lib/common.vl: Python's `isspace` set); the
-// oracle's lines are put in that form before they meet it, so a final `print("")` is not a
-// difference the expectation could have recorded.
-const WS = "[\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
-const EDGE_WS = new RegExp(`^${WS}|${WS}$`, "g");
-export function asExpectation(out: string[]): string[] {
-  const text = (out.length ? out.join("\n") + "\n" : "").replace(EDGE_WS, "");
-  return text === "" ? [] : text.split("\n");
-}
-function distilled(args: string[]): number {
-  const root = "scripts/silent-sweep/distilled";
-  const gradesPath = flag(args, "--grades") ?? root + "/baseline.jsonl";
-  const budget = Number(flag(args, "--budget-ms") ?? "0");
-  const only = flag(args, "--only");
-  const grades = new Map<string, string>();
-  for (const r of loadJsonl(gradesPath)) grades.set(String(r.cell), String(r.class));
-  const t0 = Date.now();
-  const rows: Row[] = [];
-  for (const sub of ["cells", "named"]) {
-    const man = cellExpect(`${root}/${sub}`);
-    for (const cell of Object.keys(man).sort()) {
-      if (only && !cell.startsWith(only)) continue;
-      if (budget && Date.now() - t0 > budget) {
-        console.log(`oracle: wall-clock budget ${budget} ms exhausted after ${rows.length} cells`);
-        return 2;
-      }
-      const src = readFileSync(`${root}/${sub}/${cell}.vl`, "utf8");
-      const expect = man[cell] === "" ? [] : man[cell].split("\n");
-      const cls = grades.get(cell);
-      const o = interpret(src);
-      if (!cls) { rows.push({ cell, verdict: "SKIP", why: "no grade" }); continue; }
-      const j = judge(o.kind === "ok" ? { ...o, out: asExpectation(o.out) } : o, { cls: classOf(cls), out: null }, expect);
-      rows.push({ cell, verdict: j.v, why: j.why });
-    }
-  }
-  if (args.includes("--skips")) skipReasons(rows);
-  return report(rows, flag(args, "--json"), Date.now() - t0);
-}
-
 // `vl run --batch` wrote <name>.out for every case and <name>.err for a failing one.
 function diff(args: string[]): number {
   const [cases, outDir] = args;
@@ -293,21 +239,20 @@ function diff(args: string[]): number {
 // A scripts/sweep.vl recording: `stdout` is the first 16 hex digits of the sha256 of what the
 // compiled program printed, so the oracle compares hashes and compiles nothing itself.
 //
-// A distilled cell's manifest expectation is a third opinion. When the oracle prints it and the
-// compiled program does not, the corpus already grades the cell `runs but wrong value`, so it is
-// COMPILED-BAD, not a new disagreement. `--base <base.jsonl>` judges the base recording the same
+// A recorded case's `@log` lines are a third opinion. When the oracle prints them and the
+// compiled program does not, the corpus oracle already reds the case, so it is COMPILED-BAD,
+// not a new disagreement. `--base <base.jsonl>` judges the base recording the same
 // way, and a disagreement the base already had (same cell, verdict and compiled stdout) is not new.
 async function recording(args: string[]): Promise<number> {
   const t0 = Date.now();
   const budget = Number(flag(args, "--budget-ms") ?? "0");
   const only = flag(args, "--population") ?? "";
-  const expects = distilledExpectations();
-  const head = await judgeRecording(args[0], only, budget, t0, expects);
+  const head = await judgeRecording(args[0], only, budget, t0);
   if (!head) return 2;
   let base: Set<string> | null = null;
   const basePath = flag(args, "--base");
   if (basePath) {
-    const b = await judgeRecording(basePath, only, budget, t0, expects);
+    const b = await judgeRecording(basePath, only, budget, t0);
     if (!b) return 2;
     base = new Set(b.map(sigOf));
   }
@@ -317,39 +262,13 @@ async function recording(args: string[]): Promise<number> {
 
 function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}`; }
 
-// Each cell's expected stdout in a distilled directory, as scripts/lib/corpus.vl's `cellExpect`
-// reads it: `manifest.json`'s `expect` map, `expect.jsonl`, and any legacy `<cell>.out`.
-function cellExpect(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  try {
-    Object.assign(out, JSON.parse(readFileSync(`${dir}/manifest.json`, "utf8")).expect ?? {});
-  } catch { /* no manifest */ }
-  try {
-    for (const r of loadJsonl(`${dir}/expect.jsonl`)) {
-      if (typeof r.cell === "string" && typeof r.expect === "string") out[r.cell] = r.expect;
-    }
-  } catch { /* no expect.jsonl */ }
-  try {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (!e.isFile() || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
-      const t = readFileSync(`${dir}/${e.name}`, "utf8").replace(/\r\n/g, "\n");
-      out[e.name.slice(0, -4)] = t.endsWith("\n") ? t.slice(0, -1) : t;
-    }
-  } catch { /* no directory */ }
-  return out;
+// A case's expected stdout: its `// @log` lines, or undefined when it has none.
+export function logExpectation(src: string): string | undefined {
+  const logs = [...src.matchAll(/^[ \t]*\/\/[ \t]*@log(?: (.*))?$/gm)].map((m) => m[1] ?? "");
+  return logs.length ? logs.join("\n") : undefined;
 }
 
-// Every distilled cell's expected stdout, keyed by its path from the checkout root.
-export function distilledExpectations(): Map<string, string> {
-  const m = new Map<string, string>();
-  const root = "scripts/silent-sweep/distilled";
-  for (const sub of ["cells", "named"]) {
-    for (const [cell, want] of Object.entries(cellExpect(`${root}/${sub}`))) m.set(`${root}/${sub}/${cell}.vl`, want);
-  }
-  return m;
-}
-
-export async function judgeRecording(path: string, only: string, budget: number, t0: number, expects: Map<string, string>): Promise<Row[] | null> {
+export async function judgeRecording(path: string, only: string, budget: number, t0: number): Promise<Row[] | null> {
   const rows: Row[] = [];
   const enc = new TextEncoder();
   for (const rec of loadJsonl(path)) {
@@ -366,7 +285,7 @@ export async function judgeRecording(path: string, only: string, budget: number,
     if (o.kind === "ok" && cls === "runs") {
       const text = o.out.length ? o.out.join("\n") + "\n" : "";
       const h = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)))).map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
-      const want = expects.get(key);
+      const want = logExpectation(src);
       if (h === String(rec.stdout)) j = { v: "AGREE", why: "" };
       else if (want !== undefined && o.out.join("\n") === want) j = { v: "COMPILED-BAD", why: "compiled a wrong value; the oracle prints the corpus expectation" };
       else j = { v: "DISAGREE", why: `oracle printed ${JSON.stringify(o.out).slice(0, 200)}, a different stdout hash` };
@@ -396,12 +315,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (o.kind !== "ok" || !lastInterp) { console.error(`oracle: ${o.kind}: ${o.msg}`); process.exit(1); }
     for (const l of lastInterp.instTable()) console.log(l);
     process.exit(0);
-  } else if (cmd === "distilled") process.exit(distilled(rest));
-  else if (cmd === "diff") process.exit(diff(rest));
+  } else if (cmd === "diff") process.exit(diff(rest));
   else if (cmd === "recording") process.exit(await recording(rest));
   else if (cmd === "cases") process.exit(await cases(rest));
   else {
-    console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
+    console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | diff <cases> <outdir> | cases [--write-baseline]");
     process.exit(2);
   }
 }

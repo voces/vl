@@ -40,9 +40,22 @@ A change to a rule here is reviewed against the languages in
 rule is refused by `vl check` with an error, unless the rule says it traps at run time, or the
 break is in a dependency body the program cannot reach ([diagnostics.md D4.7](diagnostics.md#d4-7)).
 
+**Rule shape.** A rule reads in this order:
+
+1. A lead sentence that states what the rule allows or refuses, in plain words, readable alone.
+2. Bullets for the conditions that change the outcome, one condition each, with a bold label
+   when there are more than two. A term is set in italics where it is defined. A list of cases
+   that map inputs to results is a table.
+3. Examples: at least one the rule permits and one it refuses, at its boundary. Programs that
+   permit share one example where they can, and an extra example shows a different boundary.
+4. `Why:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
+
+A rule whose prose passes about 40 lines
+is split into lettered sub-rules (`T9.11a`, `T9.11b`) under one heading, each in this shape.
+
 **Examples.** Every example in these chapters runs against the current compiler in CI
 (`tests/vl-scripts/spec_examples.test.vl`). `// prints` gives the program's whole output. `// refused:` quotes the
-start of the check error. A runnable example is in `vl fmt`'s form, except one fenced
+start of the check error, enough to tell it from other refusals, about 60 characters at most. A runnable example is in `vl fmt`'s form, except one fenced
 ` ```vl layout `: its line breaks, spacing or comments are what it shows, so the formatter would
 erase its point. Its `// prints` claims still run.
 
@@ -58,8 +71,10 @@ print(x) // prints 17
 ```
 
 **Why.** A rule whose reason is not evident from its text carries a `Why:` line: the reason in
-one to three sentences, why this rule and not another. It names no person, date or record; git
-history and the PR that set the rule carry who decided it (`git log -S` on the rule).
+one to three sentences, why this rule and not another. A rule has at most one. It gives VL's own
+reason: what other languages do, and whether a later reversal would break programs, go in the PR
+that sets the rule. It names no person, date or record; git history and the PR that set the rule
+carry who decided it (`git log -S` on the rule).
 
 > Why: A `boolean` that is silently a number makes `flag + 1` and `count == true` legal, and both are mistakes.
 
