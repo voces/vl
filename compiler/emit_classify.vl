@@ -1997,12 +1997,18 @@ export function letIsNulString(letIx: i32, fnIx: i32) {
 
 // The nullable rep kind of the value at `exprIx` (`nulstr`, `nulbool`, …), or null for a value
 // that is not a nullable niche or a node the checker recorded no type for. A read the checker
-// narrowed to `null` still holds its cell, so the cell's kind answers for it.
+// narrowed to `null` still holds its storage, so the storage type's kind answers for it, else
+// the storage's own; a value that names no storage is the `null` unit.
 export function exprNulKind(exprIx: i32, fnIx: i32): VKind | null {
   if exprIx < 0 { return null }
   const d = repOfNode(exprIx, fnIx)
   if d.rdKind == null { return null }
-  if d.rdKind == "nulnone" { return nulNoneReadCellKind(exprIx, fnIx) }
+  if d.rdKind == "nulnone" {
+    const rx = unwrapParen(exprIx)
+    const sk = repOfTy(readStoreTyAt(rx, fnIx)).rdKind
+    if sk != null && sk != "nulnone" { return sk }
+    return readStoreAt(rx, fnIx).rsKind ?? "nulnone"
+  }
   // A name, field or element read whose type is nullable is what its storage reads as there. A
   // union-box cell read as the box is `exprUnion`'s alone; one narrowed to a nullable member is
   // what that member reads as.
@@ -2018,26 +2024,6 @@ export function exprNulKind(exprIx: i32, fnIx: i32): VKind | null {
     }
   }
   return tk
-}
-
-// The kind of the cell a `null` read names: for a narrowed read, the rep of the storage type it
-// narrows; else a name's cell, or a field's by its code. `nulnone` when the read names no cell,
-// since the value is then the `null` unit itself.
-function nulNoneReadCellKind(exprIx: i32, fnIx: i32): VKind {
-  const st = readNarrowedStoreAt(unwrapParen(exprIx), fnIx)
-  if st >= 0 {
-    const d = repOfTy(st)
-    if d.rdKind != null { return d.rdKind }
-  }
-  const ck = readCellKind(exprIx, fnIx)
-  if ck != null { return ck }
-  // A read that names no cell is the `null` unit itself, as its own rep says.
-  const nk = repOfNode(exprIx, fnIx).rdKind
-  if nk == null {
-    emitFail("emitProgram: a `null` read that names no cell has no rep")
-    return "i32"
-  }
-  return nk
 }
 
 // The kind of the cell a read takes its value from: a name's cell, or the rep of a field's storage
@@ -10662,7 +10648,9 @@ export function exprUnion(exprIx: i32, fnIx: i32) {
     const rr = readRepOf(exprIx, fnIx)
     // A `litatom` store can hold a narrowed union box, which the rules below answer.
     if rr.rrStore != "" && rr.rrStore != "litatom" {
-      if isStorageRead(exprIx) && rr.rrConv >= 4 { return rr.rrStore == "union" }
+      if isStorageRead(exprIx) && rr.rrConv >= 4 {
+        return rr.rrStore == "union"
+      }
       if rr.rrRead != "" { return rr.rrRead == "union" }
     }
     // An element read with no storage is a per-arm read of a union of containers, or no box.
@@ -10680,10 +10668,10 @@ export function exprUnion(exprIx: i32, fnIx: i32) {
     return exprUnion(asgReadNode(exprIx, fnIx), fnIx)
   }
   // A null literal is the null unit, and a declaration or statement is no value.
-  if !(e is Ident || e is OptMember || e is AsExpr || e is Call || e is Unary || e is BinExpr || e is Member) {
-    return false
+  return match e {
+    Ident | Member | OptMember | AsExpr | Call | Unary | BinExpr => nodeRepIs(exprIx, "union", fnIx)
+    _ => false
   }
-  return nodeRepIs(exprIx, "union", fnIx)
 }
 
 // Whether `as` node `ix` casts a union box to a literal-union target or one string literal, whose
