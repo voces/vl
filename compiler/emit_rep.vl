@@ -158,7 +158,7 @@ import {
 import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
-import { boxRowMembersInto, canonUnionMemberLitsOf } from "./check_program"
+import { boxRowMembersInto } from "./check_program"
 import { fnSetGroupRep, fnTagHoldsTy, fnTagSetOfTy } from "./check_elab_cap"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { recNarrowArmOf } from "./check_bind_adopt"
@@ -2270,7 +2270,7 @@ export function unMemRowStart(u: i32): i32 {
 // recorded order (read through `msSetHas`). `next` chains the sets of one slice from its head,
 // `rowChain[u]` for a registered row and `freeChain[k]` for row-less slice `k`.
 // A row-less slice holds the members of a type that has no registered row (one member for a type
-// that is no union), built from the type (`msFreeSliceOfTy`). Its `free*` columns mirror the
+// that is no union), built from the type (`msFreeSliceNote`). Its `free*` columns mirror the
 // `unMem*` member columns, `unMemLitArm` included. `freeByTy[ty]` is the slice built for arena type
 // `ty`, -1 none yet, -2 none possible. `msPoolReset` replaces the pool for each program.
 type MsPool = {
@@ -2386,10 +2386,25 @@ function msFreeKindOfTy(t: i32): i32 {
   return if tyAt(t) is TyPrim { 2 } else { 3 }
 }
 
-// The row-less slice holding member types `tys` (-1 for `null`), as row id `-2 - k`; banked like
-// `recordUnMemTys` banks a row's members. Its kind column answers only whether a member is `null`.
-export function msFreeSlicePush(tys: i32[], lits: boolean[]): i32 {
+// The row-less slice built for arena type `ty` (`msFreeSliceNote`): its row id `-2 - k`, -1 when
+// the type has none, 0 before it is built.
+export function msFreeSliceOf(ty: i32): i32 {
+  const got = if ty < msp.freeByTy.length { msp.freeByTy[ty] } else { -1 }
+  if got >= 0 { return -2 - got }
+  return if got == -2 { -1 } else { 0 }
+}
+
+// Banks member types `tys` (-1 for `null`) as type `ty`'s row-less slice and returns its row id
+// `-2 - k`, like `recordUnMemTys` banks a row's members; -1, noting that `ty` has none, when `tys`
+// is empty. Its kind column answers only whether a member is `null`.
+export function msFreeSliceNote(ty: i32, tys: i32[], lits: boolean[]): i32 {
+  while msp.freeByTy.length <= ty { msp.freeByTy.push(-1) }
+  if tys.length < 1 {
+    msp.freeByTy[ty] = -2
+    return -1
+  }
   const k = msp.freeStart.length
+  msp.freeByTy[ty] = k
   msp.freeStart.push(msp.freeTys.length)
   msp.freeCount.push(tys.length)
   msp.freeChain.push(-1)
@@ -2472,26 +2487,6 @@ export function msSetIntern(u: i32, mask: i32[]): i32 {
   msp.next.push(msChainHead(u))
   if u >= 0 { msp.rowChain[u] = id } else { msp.freeChain[-2 - u] = id }
   return id
-}
-
-// The row-less member slice of type `ty`, built once per type: its members as
-// `canonUnionMembersLitsInto` spells them, never reordered or deduplicated past that. -1 when a
-// member has no render.
-export function msFreeSliceOfTy(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return -1 }
-  while msp.freeByTy.length <= ty { msp.freeByTy.push(-1) }
-  const got = msp.freeByTy[ty]
-  if got >= 0 { return -2 - got }
-  if got == -2 { return -1 }
-  const tys: i32[] = []
-  const lits: boolean[] = []
-  if !canonUnionMemberLitsOf(ty, tys, lits) || tys.length < 1 {
-    msp.freeByTy[ty] = -2
-    return -1
-  }
-  const u = msFreeSlicePush(tys, lits)
-  msp.freeByTy[ty] = -2 - u
-  return u
 }
 
 // The mask holding every one of `n` members.
