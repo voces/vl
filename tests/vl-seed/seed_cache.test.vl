@@ -5,7 +5,8 @@
 //
 // Every directory here is inside the harness's scratch dir, and the four concurrent runs are
 // the test's own `bash -c '… & … & wait'`, each child writing its output to files of its own
-// there. Evidence is the `VL_CACHE_TRACE=1` line, never timing.
+// there. Evidence is the `VL_CACHE_TRACE=1` line, never timing. A sidecar whose bytes do not
+// match its trailer's digest is rebuilt, not loaded.
 //
 // The group-writable case was once filed as failing when run as root (refactor note
 // 2026-11-14-slot-store-stage-2a); the host's `private_cache_dir` refuses mode `go+w` for every
@@ -52,7 +53,10 @@ function ls(dir: string): string {
   const names = listDir(dir)
   if names is IoError { fail("could not list " + dir) }
   const out: string[] = []
-  for n in names { out.push(n) }
+  // A `.ok` memo records that a run verified a sidecar's digest; it is not a cache entry.
+  for n in names {
+    if !endsWith(n, ".ok") { out.push(n) }
+  }
   sort(out, (a: string, b: string) => a < b)
   return join(out, ", ")
 }
@@ -375,3 +379,67 @@ it(
     )
   },
 )
+
+const REJECTED = "vl: seed cache rejected (digest mismatch):"
+
+it("seed cache: a corrupt sidecar is rebuilt, not loaded", () => {
+  const dir = scratchDir("seed-cache-digest")
+  const cache = dir + "/cache"
+  must(dir, ["mkdir", "-m", "700", cache])
+  writeIn(dir, "main.vl", "print(\"whole\")\n")
+  // Copies of the user cache's forms of this seed, each with 64 bytes in its middle overwritten.
+  const listed = sh(
+    dir,
+    [
+      env("VL_BIN"),
+      "seed",
+      "--cache-files",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  let copied = 0
+  for l in split(listed.out, "\n") {
+    const path = trim(l)
+    if path == "" { continue }
+    const b = readFile(path)
+    if b is IoError { continue }
+    let i = b.length / 2
+    while i < b.length / 2 + 64 {
+      b[i] = b[i] ^ 0xff
+      i = i + 1
+    }
+    const name = path.slice(lastIndexOf(path, "/") + 1, path.length)
+    if writeFile(cache + "/" + name, b) is IoError {
+      fail("could not write " + name)
+    }
+    copied = copied + 1
+  }
+  if copied == 0 {
+    fail(
+      "no seed cache entry for "
+        + env("VL_COMPILER_WASM")
+        + ": run the seed once first",
+    )
+  }
+  const vars = ["VL_CACHE_TRACE=1", "VL_SEED_CACHE_DIR=" + cache]
+  const main = dir + "/main.vl"
+  const cold = vlRun(dir, vars, env("VL_COMPILER_WASM"), main)
+  want(
+    cold.code == 0
+      && cold.out == "whole\n"
+      && cold.err.includes(REJECTED)
+      && count(cold.err).compiles == 1,
+    "1: want \"whole\", the rejection and one seed compile",
+    cold,
+  )
+  const warm = vlRun(dir, vars, env("VL_COMPILER_WASM"), main)
+  want(
+    warm.code == 0
+      && warm.out == "whole\n"
+      && !warm.err.includes(REJECTED)
+      && count(warm.err).compiles == 0,
+    "2: want the rebuilt sidecar loaded with no rejection and no compile",
+    warm,
+  )
+})
