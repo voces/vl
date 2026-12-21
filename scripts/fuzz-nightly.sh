@@ -155,7 +155,7 @@ unsound_new="$(grep -vP '^REJECT\t' "$OUT_DIR/new.txt" || true)"
 # filed line whose case has closed stays in unsound_new: the closed case's defect is back.
 unsound_filed=""
 if [ -n "$FILED" ] && [ -n "$unsound_new" ]; then
-  ls tests/cases/known | sed 's/\.vl$//' | sort -u > "$OUT_DIR/open_ids.txt" \
+  ls tests/cases/known | sed 's/-.*//' | sort -u > "$OUT_DIR/open_ids.txt" \
     || { echo "fuzz-nightly: cannot list the known cases for --filed"; exit 2; }
   grep -P '^D[0-9]+\t' "$FILED" | sort -u > "$OUT_DIR/filed.txt" || : > "$OUT_DIR/filed.txt"
   printf '%s\n' "$unsound_new" > "$OUT_DIR/unsound_new.txt"

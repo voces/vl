@@ -48,7 +48,7 @@ The work moves between several Claude accounts during a week. Each account has i
    - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
    - **Other platforms**: start an isolated session or checkout, run the setup in [`worker.md`](worker.md), and paste the brief.
 5. Add the lane table row.
-6. **New defect ids**: only for a family no active step covers. `git fetch origin`, then take the next id above the highest `D<id>` in master's `tests/cases/known/`; two lanes that take one id collide on the case's path at merge.
+6. **New defect ids**: only for a family no active step covers. `git fetch origin`, then take the next id above the highest `D<id>` in master's `tests/cases/known/`; the corpus oracle fails when two cases file one id.
 
 ## Merging
 

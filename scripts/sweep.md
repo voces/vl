@@ -71,10 +71,10 @@ binding, spec S3.2). That is a `runs → not-runs`, and the one the veto allows.
 it lists the cell in `scripts/sweep-owed.txt`, one line each, naming the outcome:
 
 ```text
-tests/cases/known/D16044.vl D16044
-tests/cases/known/D16023.vl D16023 trap: read before it is assigned
+tests/cases/known/D16044-<slug>.vl D16044
+tests/cases/known/D16023-<slug>.vl D16023 trap: read before it is assigned
 tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
-tests/cases/known/D18103.vl D18103 refused-wrong: emitProgram: a value delivered at
+tests/cases/known/D18103-<slug>.vl D18103 refused-wrong: emitProgram: a value delivered at
 ```
 
 `diff` then accepts that cell's `runs → not-runs` only when **all** of these hold:
@@ -95,7 +95,7 @@ tests/cases/known/D18103.vl D18103 refused-wrong: emitProgram: a value delivered
   other than the base: CI writes the oracle's stdout per listed key before the diff, and
   `diff --oracle-out <file>` reads `key<TAB>file` lines, hashed as a recording hashes stdout. A
   refusal of a program whose base printed the oracle's answer still blocks;
-* the cited id names a known case (`tests/cases/known/D<id>.vl` or `D<id>/entry.vl`), or lies
+* the cited id names a known case (`tests/cases/known/D<id>-<slug>.vl` or `D<id>-<slug>/entry.vl`), or lies
   below the D20100 floor of ids that have no case file;
 * the entry is used. A listed key that did not move from `runs` to its listed outcome fails as
   stale, so the list cannot rot. A key the base already has at that outcome is inert: the fix has
