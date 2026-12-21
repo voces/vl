@@ -144,29 +144,57 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 > that leaves out every field while one leaving out all but one is legal. A key given twice would
 > let one value silently discard the other.
 
-<a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
-only one, may be delivered to a record type whose fields are wider (an `i32` field into an
-`f64` field, a `T` field into `T | null`). It adopts the destination type, and only one: delivered
-to two types that store it differently, it is built as the wider and refused at the narrower;
-where neither is wider, it is refused at both. An existing
-record is not widened this way, because the destination could then write a value the
+<a id="t4-5"></a>**T4.5** A FRESH record is an object literal at the delivery, or a binding that holds only
+one; an object literal nested in a fresh record is fresh too. A fresh record may be delivered to a
+record type whose fields are wider (an `i32` field into an `f64` field, a `T` field into
+`T | null`). What it becomes there depends on whether it is ever written: a field of it, or of a
+fresh record inside it, assigned or changed by a method, through any handle that holds it,
+including a parameter or a binding it was delivered to. An `===` on it counts as a write.
+
+- **Never written**: each use takes the type it is used at. A use whose type stores a field
+  differently receives its own record of that type, made from the fresh record's field values at
+  the delivery. Reads of the binding see its own type.
+- **Written**: it has one type, the one its deliveries share, and every read sees that type. A use
+  at a type that stores a field differently from that one, its own type included, is refused.
+  It is never copied.
+
+An existing record is not widened this way, because the destination could then write a value the
 source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
 binding that holds one.
 
 ```vl
-type W = { x: f64 }
-const lit = { x: 1 }
-const w: W = lit
-w.x = 0.5
-print(w.x) // prints 0.5
+type J = { f: i32 | null }
+function show(j: J) { print(j.f ?? 0) }
+const r = { f: 7 }
+show(r) // prints 7
+print(r.f + 1) // prints 8
 ```
 
 ```vl
 type N = { x: i32 }
 type W = { x: f64 }
 const lit = { x: 1 }
-const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` holds only a literal, so it is built as the `W` it is delivered to; annotate it to keep its own type, and copy it for the other use)
+const n: N = lit
 const w: W = lit
+print(n.x) // prints 1
+print(w.x / 2) // prints 0.5
+```
+
+```vl
+type W = { x: f64 }
+const lit = { x: 1 }
+const w: W = lit
+w.x = 0.5
+print(lit.x) // prints 0.5
+```
+
+```vl
+type N = { x: i32 }
+type W = { x: f64 }
+const lit = { x: 1 }
+const w: W = lit
+w.x = 0.5
+const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` is written on line 5, so it has one type, the W it is delivered as on line 4; annotate it, or give this use its own literal)
 ```
 
 ```vl
@@ -175,6 +203,10 @@ type W = { x: f64 }
 const n: N = { x: 1 }
 const w: W = n // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
+
+> Status: a never-written fresh record used at two types that store a field differently is still
+> built as the wider and refused at the narrower, and a written one may still be built wider
+> underneath (WO-3.1e).
 
 ```vl
 type W = { x: f64 }
