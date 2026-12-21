@@ -250,26 +250,15 @@ impl Recorder {
 }
 
 /// A "program" guest's side of `std:io`, shared by its import closures: the standard output it
-/// wrote, a trap reason being streamed, and its IO window once a host call has shown it. Only the
-/// embed thread touches it; the locks are for the closures' `Send + Sync`.
+/// wrote, the text being streamed through `__print_char__` (a print's string or a trap's reason),
+/// and its IO window once a host call has shown it. Only the embed thread touches it; the locks
+/// are for the closures' `Send + Sync`.
 #[derive(Default)]
 struct GuestIo {
     out: Mutex<Vec<u8>>,
     reason: Mutex<Vec<u8>>,
     win: Mutex<Option<crate::IoWin>>,
 }
-
-/// A guest's call of an import the kind leaves unbound: answered as `link`, naming it.
-#[derive(Debug)]
-struct Unbound(String);
-
-impl std::fmt::Display for Unbound {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unbound {}
 
 /// One program's guests. Handles come from one counter that starts at 1 and never reuses a value.
 #[derive(Default)]
@@ -329,12 +318,9 @@ fn none_of(req: &Req) -> Out {
     }
 }
 
-/// A failed guest call's reply: `link` for an unbound import it called, else `trap`, whose message
-/// is the reason the guest streamed before trapping when it streamed one.
+/// A failed guest call's reply: a `trap`, whose message is the reason the guest streamed before
+/// trapping when it streamed one.
 fn guest_fail(g: &Guest, e: &Error, out: Out) -> Reply {
-    if e.downcast_ref::<Unbound>().is_some() {
-        return fail(LINK, &first_line(e), out);
-    }
     fail(TRAP, &trap_msg(g.io.as_deref(), e), out)
 }
 
@@ -891,7 +877,7 @@ fn global(g: &mut Guest, name: &[u8]) -> Reply {
 }
 
 /// `f` on `g`, then what a "program" guest left in its IO window sent on. A trap reason a
-/// previous call streamed but never flushed (its print answered `link`) is dropped first.
+/// previous call streamed but never flushed is dropped first.
 fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
     if let Some(io) = &g.io {
         io.reason.lock().unwrap().clear();
@@ -901,8 +887,7 @@ fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
     r
 }
 
-/// The imports a "program" guest may declare. The `__print_*` and `__trap_flush__` rows are
-/// bound only until io's step 2 deletes them (`bind_print_until_io_step2`).
+/// The imports a "program" guest may declare.
 const PROGRAM_IMPORTS: &[&str] = &[
     "__io_write__",
     "__io_read__",
@@ -954,37 +939,45 @@ fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
             0
         },
     )?;
-    bind_print_until_io_step2(&mut l, io)?;
+    bind_print(&mut l, io)?;
     Ok(l)
 }
 
-/// The print family a module `vl build` writes still imports (io's step 2 deletes it, and
-/// this arm with it): a trap's reason streams through `__print_char__` to `__trap_flush__` and
-/// becomes the `trap`'s message, nothing written; a print answers `link`, naming its row.
-fn bind_print_until_io_step2(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
-    fn unbound(name: &str) -> Error {
-        Error::new(Unbound(format!(
-            "the guest called `imports.{name}`, which the \"program\" kind does not bind: \
-             a guest writes through std:io"
-        )))
+/// The print family a module `vl build` writes, on the guest's standard output as `vl run` prints
+/// it: one line per value. A string streams through `__print_char__` and ends at
+/// `__print_str_flush__`; a trap's reason streams the same way to `__trap_flush__` and becomes the
+/// `trap`'s message, nothing written.
+fn bind_print(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
+    fn line(c: &mut Caller<'_, ()>, io: &GuestIo, text: &str) {
+        drain_caller(c, io);
+        let _ = send(io, 1, format!("{text}\n").as_bytes());
     }
-    l.func_wrap("imports", "__print_i32__", |_: i32| -> Result<()> {
-        Err(unbound("__print_i32__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_i32__", move |mut c: Caller<'_, ()>, v: i32| {
+        line(&mut c, &s, &v.to_string())
     })?;
-    l.func_wrap("imports", "__print_i64__", |_: i64| -> Result<()> {
-        Err(unbound("__print_i64__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_i64__", move |mut c: Caller<'_, ()>, v: i64| {
+        line(&mut c, &s, &v.to_string())
     })?;
-    l.func_wrap("imports", "__print_f32__", |_: f32| -> Result<()> {
-        Err(unbound("__print_f32__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_f32__", move |mut c: Caller<'_, ()>, v: f32| {
+        line(&mut c, &s, &crate::js_f32_to_string(v))
     })?;
-    l.func_wrap("imports", "__print_f64__", |_: f64| -> Result<()> {
-        Err(unbound("__print_f64__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_f64__", move |mut c: Caller<'_, ()>, v: f64| {
+        line(&mut c, &s, &crate::js_number_to_string(v))
     })?;
-    l.func_wrap("imports", "__print_bool__", |_: i32| -> Result<()> {
-        Err(unbound("__print_bool__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_bool__", move |mut c: Caller<'_, ()>, v: i32| {
+        line(&mut c, &s, if v != 0 { "true" } else { "false" })
     })?;
-    l.func_wrap("imports", "__print_str_flush__", || -> Result<()> {
-        Err(unbound("__print_str_flush__"))
+    let s = io.clone();
+    l.func_wrap("imports", "__print_str_flush__", move |mut c: Caller<'_, ()>| {
+        drain_caller(&mut c, &s);
+        let mut text = std::mem::take(&mut *s.reason.lock().unwrap());
+        text.push(b'\n');
+        let _ = send(&s, 1, &text);
     })?;
     let s = io.clone();
     l.func_wrap("imports", "__print_char__", move |b: i32| {
