@@ -330,7 +330,6 @@ const ST_BUILD_COMPILED = 35  // the host took `vl build`'s compile (`CMD_COMPIL
 const ST_BUILD = 36           // the host served a `cli_build.vl` request
 const ST_RUN_STDIN = 37       // got `vl run`'s source from stdin
 const ST_RUN_ARMED = 38       // the host armed `vl run`'s compile of `-e` or stdin
-const ST_RUN_DONE = 39        // the host ran `vl run`'s module
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -2622,11 +2621,8 @@ function cliCompileReport(rc: i32): string {
 export function srcNeedsModules(): i32 { return cliNeedsModules(vcSource()) }
 
 let cliReportText = ""
-// `vl build` and `vl run`'s refusal: renders the compile that returned `rc` into `cliReportText`;
-// `concise` 1 is `--concise`, `color` 1 styles it.
-function diagReportBuild(rc: i32, concise: i32, color: i32): i32 {
-  cliConcise = concise
-  cliColor = color
+// `vl build` and `vl run`'s refusal: renders the compile that returned `rc` into `cliReportText`.
+function diagReportBuild(rc: i32): i32 {
   cliCurFile = entryPathText()
   cliModKeys = []
   cliModSrcs = []
@@ -5820,7 +5816,7 @@ function cliBuildCompiled() {
   if cliFixPassRc != 0 {
     const notes = buildRefusalNotes()
     cliOut = if notes == "" { [] } else { cliSplitLines(notes) }
-    diagReportBuild(cliFixPassRc, cliConcise, cliColor)
+    diagReportBuild(cliFixPassRc)
     let end = cliReportText.length
     while end > 0
       && (cliReportText[end - 1] == '\n' || cliReportText[end - 1] == ' ') {
@@ -5898,6 +5894,21 @@ function cliRunBatch() {
   return cliTestEnqueueNext()
 }
 
+// Every case compiled: the host runs them.
+function cliRunBatchServe() {
+  cliCmdData = cliRunData
+  cliState = ST_DONE
+  return CMD_RUN_BATCH
+}
+
+// `-e`'s or stdin's source, armed: compiled as the file the run reads.
+function cliRunArmed() {
+  cliFileSrc = cliRunSrc
+  cliFileFound = 1
+  cliState = ST_CHECK_READ
+  return cliNext()
+}
+
 // `f` without its leading `./`s, each `/` spelled `__`.
 function cliBatchPathKey(f: string): string {
   let i = 0
@@ -5942,7 +5953,7 @@ function cliRunUsage() {
 function cliRunFile() {
   cliCmdPath = cliCurFile
   cliCmdData = cliCurFile + "\0" + cliRunData
-  cliState = ST_RUN_DONE
+  cliState = ST_DONE
   return CMD_RUN
 }
 
@@ -6086,11 +6097,7 @@ export function cliNext() {
     return cliStartFile()
   }
   if st == ST_TEST_POOLED {
-    if cliRun != 0 {
-      cliCmdData = cliRunData
-      cliState = ST_RUN_DONE
-      return CMD_RUN_BATCH
-    }
+    if cliRun != 0 { return cliRunBatchServe() }
     if cliTestUnreadable != "" {
       return cliUsageStop("test: " + cliTestUnreadable)
     }
@@ -6113,16 +6120,7 @@ export function cliNext() {
     cliRunSrc = cliFileSrc
     return cliRunSource()
   }
-  if st == ST_RUN_ARMED {
-    cliFileSrc = cliRunSrc
-    cliFileFound = 1
-    cliState = ST_CHECK_READ
-    return cliNext()
-  }
-  if st == ST_RUN_DONE {
-    cliState = ST_DONE
-    return CMD_DONE
-  }
+  if st == ST_RUN_ARMED { return cliRunArmed() }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }
   if st == ST_TYPE_STORED { return cliTypeServe() }
