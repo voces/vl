@@ -289,9 +289,3 @@ and legacy writers still emit part of the map walk.
   `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
   string-keyed mono shape, so the two agree only where the built and checked value types share a
   slot; removed by the built-type step of TOTAL.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- lists: from `docs/internals/collections-representation-design.md`, `docs/internals/fixed-arrays-design.md` and `docs/internals/bulk-copy-design.md`
-- maps-and-sets: from `docs/internals/collections-representation-design.md`

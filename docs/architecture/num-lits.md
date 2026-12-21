@@ -247,10 +247,3 @@ width solve.
   hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- f32 literals: from `docs/internals/contextual-f32-literals-design.md`
-- determinism: from `docs/internals/numeric-determinism-rulings.md`
-- numeric types: from `docs/internals/selfhost-numeric-types-design.md`

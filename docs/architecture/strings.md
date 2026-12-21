@@ -133,8 +133,8 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   `tests/cases/traps/split-string-view-index-past-len-traps.vl` their bound.
 - `scripts/oracle/gen_data.ts` generates programs over strings and evaluation order, graded
   against the oracle (see [`oracle`](oracle.md)).
-- A cost regression in building shows in the seed-size and self-compile fuel ratchets
-  (`docs/internals/rules-ratchets.md`), since the compiler builds its own output with these
+- A cost regression in building shows in the seed-size and self-compile fuel ratchets, since
+  the compiler builds its own output with these
   lowerings.
 
 ## Prevents by construction
@@ -163,7 +163,7 @@ Built: the representation, all three lowerings and split views hold today.
 ## Open questions
 
 String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
-(64.9M calls) and the benches (ruled by the coordinator, 2026-12-06). Of the self-compile's calls, 26.4%
+(64.9M calls) and the benches. Of the self-compile's calls, 26.4%
 are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
 equal-length and unequal. None of the candidates below is built:
 
@@ -183,10 +183,3 @@ equal-length and unequal. None of the candidates below is built:
   It is also the only candidate that reaches the benches' losses: their compares are map probes
   after a hash match (`word-freq`, `map-string`, `set-ops`: all equal but not identical, run-time
   strings), which no literal scheme touches.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- representation: from `docs/internals/string-rep-measurements.md`
-- building: from `docs/internals/perf-opportunities-2026-09.md` (the inline-or-helper section)
-- utf8: from `docs/internals/str-byte-semantics.md` and `docs/internals/utf8-byte-ready.md`

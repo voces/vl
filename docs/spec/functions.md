@@ -312,7 +312,7 @@ two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 > generic function takes them. TypeScript takes them after any callee expression; Rust only on a
 > path or a method name, and Rust, Kotlin and Swift have no generic function values, so VL follows
 > TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a call's
-> arguments now reads as type arguments and is refused where it was two comparisons; parenthesise a
+> arguments reads as type arguments and is refused, not read as two comparisons; parenthesise a
 > comparison, `(o.n < b)`. The type arguments name the parameters of the function that runs, so the
 > order check follows flow narrowing like any narrowing, and moving a write can change whether it
 > passes; the result's type, which must hold for every function the callee may run, does not

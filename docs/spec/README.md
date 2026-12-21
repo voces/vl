@@ -100,6 +100,6 @@ reference left unlinked.
 Behaviour that contradicts a rule is a defect, and is filed as an inventory row.
 A defect whose right behaviour a plain reading of an existing rule already decides cites that rule
 and adds no text to it; a rule is written for the class, not grown a clause or example per defect.
-Why (owner, 2026-12-06): a rule that collects every case found stops being readable as the rule.
+Why: a rule that collects every case found stops being readable as the rule.
 Behaviour that no rule or document covers is described as it is, and is marked as an
 open question if it matters.

@@ -146,7 +146,7 @@ as `empty<i32>()`.
 cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
 does not prove.
 
-**Ruled (owner, 2026-12-16): not `as`.** `as` stays a conversion, including on a bare literal;
+**Decided: not `as`.** `as` stays a conversion, including on a bare literal;
 if (a) is taken it gets its own keyword.
 
 ### <a id="q22"></a>Q22. A block as an expression
@@ -313,10 +313,8 @@ parameter list, so a call's arguments can be stored and applied later; compare T
 - A spread into a fixed-arity call. It is refused because "VL has no tuple type, so a list's
   length is never known at the call" (`docs/guide/collections.md`, "A spread only ever
   fills a rest parameter"). The owner's note is the same gap seen from the other side.
-- Composite map keys, where a tuple is one option beside a struct key
-  (`docs/internals/collections-representation-design.md`, Q8 (b)).
-- List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
-  ruling bounds. Record patterns are ruled ([S2.6](statements.md#s2-6)); parameter patterns stay
+- Composite map keys, where a tuple is one option beside a struct key.
+- List destructuring, which the no-tuples ruling bounds. Record patterns are ruled ([S2.6](statements.md#s2-6)); parameter patterns stay
   open there.
 
 ### <a id="q18"></a>Q18. Delivering a value narrowed by `is`

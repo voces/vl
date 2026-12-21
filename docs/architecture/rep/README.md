@@ -153,9 +153,3 @@ function-storage class below, a box rep does not, and several paths turn a value
   siblings) rather than one function of the rep.
 - A declared slot's valtype is not compared with its variable's rep valtype; the lowering converts
   or re-reads on the way.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- rep-nodes: from `docs/internals/rep-descriptor-campaign.md`
-- classifiers-legacy: from `docs/internals/per-rep-ladder-audit.md` and `docs/internals/registry-by-type-id.md`

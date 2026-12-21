@@ -3,8 +3,7 @@
 Every other instrument in this repo samples a population somebody already named. A
 capability probe is one hand-written program per KNOWN gap. The distilled corpus is
 generated over FIXED axes. The position matrix takes a template. **None of them can find a
-shape nobody thought of** — and on 2026-09-03 twenty ordinary hand-written "day-one"
-programs found one in the first ten (D1473).
+shape nobody thought of**, and ordinary hand-written "day-one" programs do (D1473).
 
 This directory generates that population instead of writing it.
 
@@ -15,9 +14,6 @@ This directory generates that population instead of writing it.
     vl run scripts/day-one/sample.vl -- --replay run.jsonl     # the regression half
     vl run scripts/day-one/sample.vl -- --imports-report run.jsonl   # D1514's timing shape
     vl run scripts/day-one/sample.vl -- --control              # the controls
-
-Full rationale, the axes, what it cannot sample, and the first sample's numbers:
-**`docs/internals/day-one-sampler.md`**.
 
 ## The unit of generation is a PAIR
 

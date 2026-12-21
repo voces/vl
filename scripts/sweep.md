@@ -92,16 +92,14 @@ docs/internals/inventory/D18103.md#D18103 D18103 refused-wrong: emitProgram: a v
   sentence by design. It allows only a `trap` whose message is the wasm `unreachable`, where line
   `<line>` of the program (the cell key is its path) holds an `as!`, **and** the oracle traps on
   the same program: CI writes the cells it traps on to `out/oracle-traps.txt` before the diff, and
-  `diff --oracle-traps <file>` reads them. A bare trap the oracle does not trap still blocks
-  (coordinator ruled 2026-11-30);
+  `diff --oracle-traps <file>` reads them. A bare trap the oracle does not trap still blocks;
 * a `refused-wrong: <message prefix>` entry is for a clause-1 close made loud: the base ran and
   printed a wrong answer, and the fix refuses the program. It allows only an emit or check refusal
   whose message starts with the prefix, **and** only where the oracle ran the program and printed
   other than the base: CI writes the oracle's stdout per listed key before the diff (an inventory
   witness's `Repro:` block, for a `#` key), and `diff --oracle-out <file>` reads `key<TAB>file`
   lines, hashed as a recording hashes stdout. A refusal of a program whose base printed the
-  oracle's answer still blocks, and so does a row whose status names no loud refusal
-  (coordinator ruled 2026-11-30);
+  oracle's answer still blocks, and so does a row whose status names no loud refusal;
 * the cited row exists in `docs/internals/inventory/` or `inventory-2/`, and its status line says
   `clause 1`;
 * the entry is used. A listed key that did not move from `runs` to its listed outcome fails as
@@ -152,14 +150,14 @@ when `diff` does. The population and the tool come from the head commit.
 
 Every pull_request run ends in `sweep-gate`, the status branch protection requires. Without the
 label it passes at once; with it, it passes only if `diff` succeeded. A run a newer one supersedes
-reports its gates cancelled, not failed (coordinator ruling, 2026-12-03); a failed or timed-out job
+reports its gates cancelled, not failed; a failed or timed-out job
 still reds them.
 Adding the label re-runs the workflow (`labeled`), and removing it re-runs it green.
 
 The registration census (`scripts/registration-census.vl --check`, red when a program registers a
 union, struct or variant row once `registerReachRows` has made the rows final) runs in
-master-gates.yml after merge, not here (coordinator ruling, 2026-12-05: master-gates grades hourly
-and a squash that reds master is reverted at once). Every compile still refuses a late union row
+master-gates.yml after merge, not here: master-gates grades hourly and a squash that reds master
+is reverted at once. Every compile still refuses a late union row
 (`unTyKeyPushRow`).
 
 A `shared-instance` job runs `scripts/shared-instance-diff.vl` on the head seed: every import-free
@@ -195,26 +193,21 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
   a template stem glob; either trigger adds the templates. The first rule maps the function-storage
   modules, and any compiler change naming `fnrep`, `FNREP` or `fnTag`, to `fn-value-*`.
   `tests/vl-scripts/ci_sweep_matrix_select.test.vl` holds that rule: a diff flipping `FNREP_FLIP` must
-  select the two templates #11583 broke.
+  select the `fn-value-*` templates it can move.
 
-Why (coordinator ruling, 2026-12-03): #11583 flipped `FNREP_FLIP` and edited no template, so its
-sweep graded shard 2 of 8 and merged ten compiler faults in shard 6 (`fn-value-lambda-result-null`,
-`fn-value-null-result-into-generic-nullable`), which master-gates found after the merge and #11628
-fixed. A shard costs about 5 runner-minutes and all eight 40 to 70, so the map adds only the
-templates a change can reach, and the label pays for the whole matrix only where a switch can move
-any cell. Rotating the shard by head commit instead of day was ruled out: it still grades one
-eighth and catches nothing deterministically. The day rotation stays as baseline coverage.
+Why: a change can move cells in a shard the day's rotation does not grade. A shard costs about 5
+runner-minutes and all eight 40 to 70, so the map adds only the templates a change can reach, and
+the label pays for the whole matrix only where a switch can move any cell. A rotation keyed by head
+commit would still grade one eighth and catch nothing deterministically, so the day rotation is the
+baseline coverage.
 
-Why the label grades one head (CI lane, 2026-12-05; the coordinator rules on it at merge): in the
-8.9 h from 11:30Z, 16 pull request sweeps graded all eight shards, 10 of them later heads of four
-PRs that kept the label through repeated red heads, about 900 runner job-minutes a day. The failed
-shards are still re-graded before merge; a shard that passed on an earlier head is graded after
-merge by master-gates, as the ruling below already accepts for every PR.
+Why the label grades one head: a PR that keeps the label through repeated red heads would pay for
+the whole matrix on every push. The failed shards are still re-graded before merge; a shard that
+passed on an earlier head is graded after merge by master-gates.
 
-Why the label is not routine (coordinator ruling, 2026-12-05, on PERF-6's 24-hour measurement): 78
-of 138 pull request sweeps carried `matrix-full`, and the 70 eight-shard sweeps of compiler PRs
-cost 2,648 runner job-minutes a day under a saturated 20-job cap. Master-gates grades all eight
-shards on master every hour, and a squash that reds it is reverted at once (`docs/internals/integrator.md`,
+Why the label is not routine: eight-shard sweeps on every compiler PR cost thousands of runner
+job-minutes a day under a saturated 20-job cap. Master-gates grades all eight shards on master
+every hour, and a squash that reds it is reverted at once (`docs/internals/integrator.md`,
 "Merging"), so the whole matrix is graded after merge.
 
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
@@ -226,17 +219,14 @@ and D17948.
 
 ### Trains
 
-Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
-of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
+Trains run Sweep once per train of READY pull requests rather than once per PR. `scripts/sweep-train.sh` is the decider, tested by
 `tests/vl-scripts/sweep_train.test.vl`. **In shadow:** `.github/workflows/sweep-train.yml` runs
 `scripts/sweep-train-run.vl`, which builds each train as branch `vl-train/<run id>` (a half adds
 `-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
 `sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
-forms at most one train every 30 minutes, for about 24 hours of comparison data (coordinator
-ruling, 2026-12-05: it had settled about six trains at a two-hour gap; about 350 job-minutes a
-day while in shadow). It deletes a `vl-train/*` branch only when the name has
-the train shape and the tip is the bot's commit titled with that name, whichever run of the
-workflow made it (coordinator ruling, 2026-12-05).
+forms at most one train every 30 minutes, for comparison data. It deletes a `vl-train/*` branch
+only when the name has the train shape and the tip is the bot's commit titled with that name,
+whichever run of the workflow made it.
 
 * **Admission.** A train takes up to 6 open PRs carrying `sweep`, in PR-number order. Each must
   have its own CI green on its head and reach the Sweep (`ci-needs.sh sweep`). A PR that reaches
@@ -246,13 +236,13 @@ workflow made it (coordinator ruling, 2026-12-05).
   * **Base probe first.** A red train first runs one probe: the Sweep on its base alone, built as
     branch `vl-train/<id>-p`, the bot's empty commit, with the `probe` input. If the base fails
     every job the train failed, the train is graded `base-red: not attributable`: each member gets
-    an `error` status, which does not block admission, and re-queues (coordinator ruling,
-    2026-12-05). The ruling followed a red train whose base predated a baseline refresh.
-  * **Otherwise, as before.** A red train of one fails that PR. A red train of more is split into
+    an `error` status, which does not block admission, and re-queues, so a base that predates a
+    baseline refresh fails no member.
+  * **Otherwise.** A red train of one fails that PR. A red train of more is split into
     halves, each run on the same base. A red whole whose halves both pass is an interaction: every
     member fails and re-queues alone.
-* **Flipping trains to required** (coordinator ruling, 2026-12-05), replacing the per-PR Sweep,
-  needs the shadow's comparison over about 24 hours: (1) every per-PR Sweep red in the window that
+* **Making trains required**, in place of the per-PR Sweep, needs the shadow's comparison over
+  about 24 hours: (1) every per-PR Sweep red in the window that
   was the PR's fault is caught by its train, with any miss listed with its cause; (2) a red
   train's time to name the guilty PR, p50 and p90, and the merge latency that adds; (3) the net
   job-minutes a day. The numbers are recorded here with the flip.

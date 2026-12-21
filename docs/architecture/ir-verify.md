@@ -137,8 +137,3 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   test's arm, and the recovered read's destination on the reference/scalar axis only (a
   heap-type mismatch between reference reps passes). `ir_lower.vl:recoverRead` itself still asks
   `identListOverrideOf` at `lw.irAt`. Removed by carrying each such decision on its node.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- rules: from `docs/internals/ir-design-2026-11.md` (§2, the verifier)
