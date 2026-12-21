@@ -582,7 +582,6 @@ import {
   lintLineAt,
   lintMsgAt,
   lintReset,
-  lintSetPath,
   lintSetPlusLinks,
   lintSetScalarReads,
   lintSetSource,
@@ -1703,28 +1702,10 @@ function plusLinksFor(m: i32, src: string): i32 {
   return 0
 }
 
-// The current document's path, staged one code point at a time — the same protocol
-// `srcPush`/`srcReset` uses for source text, since a JS host cannot construct a VL
-// `string` argument directly (only another VL caller can, via `srcSetStr`). A
-// caller that never stages one leaves `scaPath` at "" — every path-scoped rule declines.
-const lpAcc = cpAccNew()
-export function lintPathReset(): i32 {
-  cpAccReset(lpAcc)
-  return 0
-}
-export function lintPathPush(c: i32): i32 {
-  cpAccPush(lpAcc, c)
-  return 0
-}
-export function lintPathCommit(): i32 {
-  lintSetPath(cpAccTake(lpAcc))
-  return 0
-}
-
 // The VL checkout this process resolves `std:` from — the same tree `std_source()`
 // (scripts/vl-host/src/main.rs) picks, so a worktree pinned by `$VL_STD` scopes to
 // itself. Staged once, at startup; "" on a distribution binary (embedded std has no
-// directory) — the CLI then declines every path-scoped rule for an absolute target.
+// directory), where no entry path counts as std's (`checkOriginKeyOf`).
 const vrAcc = cpAccNew()
 export function vlRootPush(c: i32): i32 {
   cpAccPush(vrAcc, c)
@@ -1737,7 +1718,7 @@ export function vlRootCommit(): i32 {
 let vlCheckoutRoot = ""
 
 // This process's current working directory, staged once at startup like `vlCheckoutRoot`
-// — what a relative CLI argument resolves against, so `lintScopeKeyOf` (D2355) judges
+// — what a relative CLI argument resolves against, so `checkOriginKeyOf` (D2355) judges
 // it by where it actually is rather than trusting its spelling. "" on a caller (a test
 // harness, an older seed) that never stages it.
 const cwAcc = cpAccNew()
@@ -1782,7 +1763,7 @@ export function modRootCommit(): i32 {
 
 // The file being checked, RAW (not relativized) — a bare compile with no imports never
 // populates `modKeys`, so this is the only way `checkMemSharedOrigin` (D2355) learns
-// which file it is in. `cli.vl` stages it beside `lintSetPath`; the LSP beside
+// which file it is in. `cli.vl` stages it before each check; the LSP beside
 // `vlRootPush`. Committed on every check, so a stale value cannot outlive its file.
 const cepAcc = cpAccNew()
 export function checkEntryPathPush(c: i32): i32 {
@@ -1801,22 +1782,9 @@ export function checkEntryPathSet(p: string): i32 {
 }
 let checkEntryPath = ""
 
-// `rawKey` as `lintSetPath` wants it. Relative (a module-graph key, or a CLI argument
-// run the documented way) — unchanged, trusting a lint finding is not a capability.
-// Absolute and inside the staged checkout root — stripped to the relative remainder;
-// outside it, or with no root staged, "".
-export function lintScopeKeyOf(rawKey: string): string {
-  if rawKey.length == 0 || !modSpecAbsolute(rawKey) { return rawKey }
-  if vlCheckoutRoot.length == 0 { return "" }
-  const p = vlCheckoutRoot + "/"
-  if rawKey.length <= p.length || rawKey.slice(0, p.length) != p { return "" }
-  return rawKey.slice(p.length, rawKey.length)
-}
-
-// `rawKey` as `checkMemSharedOrigin` (D2355) wants it — like `lintScopeKeyOf` above,
-// but a relative key is joined with the staged cwd and normalized rather than trusted
-// by spelling, since this decides a real capability rather than a lint finding: a
-// folder merely named `std/` outside the real checkout must not pass.
+// `rawKey` as `checkMemSharedOrigin` (D2355) wants it: relative to the staged checkout root,
+// a relative key joined with the staged cwd and normalized rather than trusted by spelling,
+// so a folder merely named `std/` outside the real checkout does not pass; "" outside it.
 export function checkOriginKeyOf(rawKey: string): string {
   if rawKey.length == 0 { return rawKey }
   let abs = rawKey
@@ -1863,11 +1831,9 @@ function lintSrcRun(): i32 {
   // diagnostics are not lost — every caller reads them from the error stream before
   // or beside this call.
   if vcParseBlocked() {
-    // `lint(root)` is what normally clears the sink AND consumes a staged path into
-    // `scaRunPath`; neither runs here, so both must be done by hand, or a caller
-    // reading regardless is handed the PREVIOUS source's findings — or its PATH.
+    // `lint(root)` is what normally clears the sink; it does not run here, so a caller
+    // reading regardless would be handed the PREVIOUS source's findings.
     lintReset()
-    lintSetPath("")
     return -1
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
@@ -1984,7 +1950,6 @@ function lintGraphRun(): i32 {
       if !vcParseBlocked() {
         markNeverCallsByDecl()
         lintSetSource(modSrcs[m])
-        lintSetPath(lintScopeKeyOf(modKeys[m]))
         plusLinksFor(m, modSrcs[m])
         lint(root)
         lgCopySink(m)
@@ -2172,7 +2137,7 @@ function entryIsStdModule(): boolean {
 // `__memory_shared__()` is std-internal (D2355): a call outside std is refused, once
 // `checkProgram` fills `memSharedCalls` with every call it resolved to the intrinsic.
 // Origin is the call's module key (`std:` only from a real specifier) OR, for the
-// entry, `checkEntryPath` relativized against the checkout root (`lintScopeKeyOf`).
+// entry, `checkEntryPath` relativized against the checkout root (`checkOriginKeyOf`).
 function checkMemSharedOrigin(): i32 {
   let i = 0
   while i < memSharedCalls.length {

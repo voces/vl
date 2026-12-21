@@ -200,7 +200,7 @@ test("organize imports: codeActionsAt drops a duplicate specifier", { skip: igno
   const uri = "file:///t.vl";
   const at = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
   const only = ["source.organizeImports"];
-  const actions = codeActionsAt(DUP, uri, at, [], () => [], only, checker, undefined);
+  const actions = codeActionsAt(DUP, uri, at, [], () => [], only, checker);
   const want = JSON.stringify([organize(DUP, REDUNDANT)]);
   const got = JSON.stringify(actions.map((a) => a.edit.changes[uri]));
   if (want === "[[]]" || got !== want) {

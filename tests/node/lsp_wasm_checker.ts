@@ -1510,7 +1510,7 @@ test("wasm-checker: a lint range covers the whole read (not widened to one ident
     "  glyphOf(text[n.nKid]) + kid.nKid\n" +
     "}\n" +
     'print(holeOf({ nKid: 1 }) + readIt("ab", { nKid: 0 }))\n';
-  const diags = checker.lint(src, "compiler/probe.vl");
+  const diags = checker.lint(src);
   if (diags.some((x) => x.code === "sentinel-index-unguarded")) {
     throw new Error("repo-internal sentinel-index-unguarded must not fire in user-facing lint");
   }

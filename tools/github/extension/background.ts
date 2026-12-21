@@ -212,7 +212,7 @@ const analyze = async (ctx: Ctx, text: string): Promise<Analysis> => {
   return serial(async () => {
     const fc = featureCtx(ctx, checker, info);
     const diagnostics = shown
-      ? [...await checker.check(text, fc.entryKey, fc.reader), ...checker.lint(text, fc.entryKey)]
+      ? [...await checker.check(text, fc.entryKey, fc.reader), ...checker.lint(text)]
       : [];
     const all = { start: { line: 0, character: 0 }, end: { line: 1 << 30, character: 0 } };
     const inlays = await inlayHintsAt(text, all, fc);

@@ -46,7 +46,6 @@ import {
   unusedExportHints,
   uriToPath,
 } from "./moduleGraph.ts";
-import { lintPathFor as lintPathForFile } from "./vlRoot.ts";
 import { isCurrent, latestWins } from "./latestWins.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,9 +139,6 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
 // overlapping the request range, so it also offers fixes for cached ones on overlapping lines.
 const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
 
-// `uri`'s path as `lint()`'s `path` argument wants it (`vlRoot.ts`).
-const lintPathFor = (uri: string): string | undefined => lintPathForFile(uriToPath(uri));
-
 // A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
 // the declaration its closing note line names. `defPath` is spelled relative to the entry's
 // directory, a `std:` key, or "" for the document itself.
@@ -209,7 +205,7 @@ const recheckImporters = async (checker: WasmChecker): Promise<void> => {
     const stamp = editStamp;
     try {
       const text = doc.getText();
-      const lintDiags = await checker.lintInGraph(text, lintPathFor(doc.uri), key, workspaceReader);
+      const lintDiags = await checker.lintInGraph(text, key, workspaceReader);
       const got = await checker.recheck(text, key, workspaceReader);
       diagnosticsByUri.set(doc.uri, [...got.diagnostics, ...lintDiags]);
       checkedOver.set(doc.uri, { stamp, graph: got.graph });
@@ -294,7 +290,6 @@ const checkDocument = async (uri: string): Promise<void> => {
       // declaration agrees with `vl check`; the staging is the one `check` reuses.
       const lintDiags = await wasmChecker.lintInGraph(
         text,
-        lintPathFor(doc.uri),
         entryKeyOf(doc.uri),
         workspaceReader,
       );
@@ -655,7 +650,6 @@ connection.onCodeAction((params): CodeAction[] => {
     () => (diagnosticsByUri.get(uri) ?? []).map(toLspDiagnostic(uri)),
     params.context.only,
     wasmChecker,
-    lintPathFor(uri),
   );
 });
 
