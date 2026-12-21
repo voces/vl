@@ -13,7 +13,12 @@
 // Run: node --test tests/node/
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import {
+  createWasmChecker,
+  type Exports,
+  REQUIRED_EXPORTS,
+  type WasmChecker,
+} from "../../lsp/src/wasmChecker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
@@ -344,32 +349,25 @@ test("playground-lsp: features degrade to empty before a seed is wired", async (
   assertEquals(lsp.foldingRanges("function f() {\n  return\n}\n"), [{ startLine: 0, endLine: 1 }]);
 });
 
-// ── THE HOST↔SEED ABI GATE (webcraft A2, the LSP half) ──────────────────────
+// ── The seed gate ──────────────────────────────────────────────────────────
 //
-// The extension is pinned independently of the workspace's seed — it updates from
-// the marketplace, the seed from the repo — so the pair really does drift. When it
-// does, the failure is NOT a missing result: #1848 changed a string's element unit
-// from a UTF-32 code point to a UTF-8 byte while adding, removing and re-typing
-// NOTHING, so every `typeof exp.foo === "function"` probe still passes and the
-// reader quietly returns mojibake. The CLI's version of this printed raw UTF-32 at
-// exit 0 for two days.
-//
-// `speaksAbi` refuses the seed instead. Every query degrades to "no result" (the
-// existing safe idiom — the LSP falls back to its TS path), EXCEPT diagnostics and
-// compile, which report the mismatch: an empty diagnostic list is indistinguishable
-// from "your file is clean", which is the one answer worse than saying nothing.
+// The extension can run a workspace seed built from another compiler. `speaksAbi`
+// refuses a seed with another host ABI (strings would be mis-decoded) or one missing
+// any export the checker calls. Every query then answers "no result", except
+// diagnostics and compile, which report the mismatch: an empty diagnostic list reads
+// as "your file is clean".
 
-// A checker over a seed whose `hostAbi` is overridden — the drift, without needing
-// a genuinely old artifact on disk. `undefined` removes the export entirely, which
-// is what any pre-stamp seed looks like.
-const checkerAtAbi = (abi: number | undefined): WasmChecker => {
+// A checker over a seed whose `hostAbi` is overridden. `undefined` removes the export
+// entirely, which is what a pre-stamp seed looks like.
+const checkerAtAbi = (abi: number | undefined, drop?: string): WasmChecker => {
   const instance = seedInstance();
-  // A PLAIN COPY, not a Proxy: a wasm export is a non-configurable own data
-  // property, so a `get` trap that returns anything else throws a TypeError.
+  // A plain copy, not a Proxy: a wasm export is a non-configurable own data property,
+  // so a `get` trap that returns anything else throws a TypeError.
   const real = instance.exports as unknown as Exports;
   const patched: Exports = { ...real };
   if (abi === undefined) delete patched.hostAbi;
   else patched.hostAbi = () => abi;
+  if (drop !== undefined) delete patched[drop];
   return createWasmChecker(() => patched);
 };
 
@@ -389,16 +387,13 @@ test("lsp-abi: a MISMATCHED seed reports, and names both generations", { skip: S
   }
   const d = diags[0];
   if (d.code !== "seed-abi-mismatch") throw new Error(`wrong code: ${d.code}`);
-  // Both numbers must appear: the whole cost of the CLI bug this comes from was a
-  // re-grade that could not tell WHICH of the two artifacts was wrong.
+  // Both numbers appear, so the reader can tell which of the two artifacts is stale.
   if (!d.message.includes("host ABI 2") || !d.message.includes("host ABI 1")) {
     throw new Error(`message names only one generation: ${d.message}`);
   }
 });
 
 test("lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch too", { skip: SKIP }, async () => {
-  // Absent is not a pass: a seed exporting nothing here predates the stamp, which is
-  // exactly the vintage that produces the bug.
   const diags = await checkerAtAbi(undefined).check("print(1 + 2)\n", "main.vl", noSiblings);
   if (diags.length !== 1 || diags[0].code !== "seed-abi-mismatch") {
     throw new Error(`expected the mismatch diagnostic, got: ${JSON.stringify(diags)}`);
@@ -406,6 +401,22 @@ test("lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch too", { skip: 
   if (!diags[0].message.includes("predates ABI versioning")) {
     throw new Error(`should name the pre-stamp case: ${diags[0].message}`);
   }
+});
+
+test("lsp-abi: a seed missing an export the checker calls is a mismatch", { skip: SKIP }, async () => {
+  const diags = await checkerAtAbi(2, "diagOrderKey").check("print(1 + 2)\n", "main.vl", noSiblings);
+  if (diags.length !== 1 || !diags[0].message.includes("diagOrderKey")) {
+    throw new Error(`expected the mismatch naming diagOrderKey, got: ${JSON.stringify(diags)}`);
+  }
+});
+
+test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
+  const src = readFileSync(new URL("../../lsp/src/wasmChecker.ts", import.meta.url), "utf8");
+  const called = new Set([...src.matchAll(/\bexp\.(\w+)/g)].map((m) => m[1]));
+  called.delete("hostAbi");
+  const listed = new Set(REQUIRED_EXPORTS);
+  const missing = [...called].filter((n) => !listed.has(n));
+  if (missing.length > 0) throw new Error(`add to REQUIRED_EXPORTS: ${missing.join(", ")}`);
 });
 
 test("lsp-abi: a mismatched seed emits NO wasm from the Run path", { skip: SKIP }, async () => {
@@ -417,9 +428,6 @@ test("lsp-abi: a mismatched seed emits NO wasm from the Run path", { skip: SKIP 
 });
 
 test("lsp-abi: a mismatched seed degrades the QUERY paths to no result", { skip: SKIP }, async () => {
-  // The other surfaces stay silent on purpose — the LSP falls back to its TS path
-  // and produces a right answer by another route, so a diagnostic there would be
-  // noise rather than news.
   const c = checkerAtAbi(1);
   const def = await c.definitionAt("const x = 1\nprint(x)\n", "main.vl", noSiblings, 1, 6);
   if (def !== undefined) throw new Error("definitionAt should degrade to undefined");

@@ -39,6 +39,47 @@ import { columnMap } from "./utf16Columns.ts";
  */
 export type Exports = Record<string, (...args: number[]) => number>;
 
+/**
+ * Every seed export this checker calls. A seed must export all of them: the checker
+ * targets the compiler it ships with, and a stale workspace seed is refused whole
+ * rather than answering some queries and not others.
+ */
+export const REQUIRED_EXPORTS: readonly string[] = (
+  "builtinKindAt builtinNameCharAt builtinNameLen builtinScan builtinTypeCharAt builtinTypeLen " +
+  "checkEntryPathCommit checkEntryPathPush checkSkipArm checkSkipStat checkSrc checkSrcSym " +
+  "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
+  "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
+  "docAt docCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt expCount expDeclColAt " +
+  "expDeclLineAt expKwColAt expKwLineAt expModAt expNameCharAt expNameLen extentEndColAt " +
+  "extentEndLineAt extentHdrColAt extentHdrLineAt extentKindAt extentNameCharAt extentNameLen " +
+  "extentParentAt extentScan extentStartColAt extentStartLineAt findingSevByte findingSevLen " +
+  "fmtByteAt formatSrc hoverTypeStrAt hoverTypeStrCharAt impCount impKeyCharAt impKeyLen " +
+  "impLocalCharAt impLocalLen impModAt impNameCharAt impNameLen inlayColAt inlayKindAt " +
+  "inlayLineAt inlayModuleAt inlayScan inlayTypeCharAt inlayTypeLen lexClassAt lexColAt " +
+  "lexLenAt lexLineAt lexScan lintCodeByte lintCodeLen lintCol lintEnd lintLine lintMsgByte " +
+  "lintMsgLen lintPathCommit lintPathPush lintPathReset lintSevByte lintSevLen lintSrc " +
+  "memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
+  "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
+  "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
+  "memberTypeStrAt memberTypeStrCharAt modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
+  "modKeyCount modKeyPush modPendingAt modPendingCount modPendingLen modReset modRootCommit " +
+  "modRootDirPush modRootKeyPush modSrcPush rbyteAt rbyteLen rcoalCodeByte rcoalCodeLen " +
+  "rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
+  "reExpCount reExpDeclColAt reExpDeclLineAt reExpKeyCharAt reExpKeyLen reExpKwColAt " +
+  "reExpKwLineAt reExpModAt reExpNameCharAt reExpNameLen refAt refsCountAt resolveFromPush " +
+  "resolveKeyAt resolveRun resolveSpecPush scopeAt scopeConstCharAt scopeConstLen " +
+  "scopeDocCharAt scopeDocLen scopeKindAt scopeNameCharAt scopeNameLen scopeTypeCharAt " +
+  "scopeTypeLen setEmitNames setLazyCheck setOptimized setTestEmitRefusal setTestUnsupported " +
+  "sigAt sigParamDefaultCharAt sigParamDefaultLen sigParamNameCharAt sigParamNameLen " +
+  "sigParamTypeCharAt sigParamTypeLen sigRetCharAt sigRetLen srcNeedsModules srcPush srcReset " +
+  "symBindingId symCount symIsDecl symOccModuleAt symSpanEndCol symSpanEndLine symSpanStartCol " +
+  "symSpanStartLine tokBindKindAt tokCount tokSpanEndCol tokSpanStartCol tokSpanStartLine " +
+  "typeAliasAt typeAliasCharAt typeScan typeScanDetailCharAt typeScanDetailLen " +
+  "typeScanDocCharAt typeScanDocLen typeScanNameCharAt typeScanNameLen ufcsScanAt " +
+  "ufcsScanDetailCharAt ufcsScanDetailLen ufcsScanDocCharAt ufcsScanDocLen ufcsScanExportedAt " +
+  "ufcsScanModuleAt ufcsScanNameCharAt ufcsScanNameLen vlRootCommit vlRootPush"
+).split(" ");
+
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
 export type WasmRange = {
   start: { line: number; character: number };
@@ -940,11 +981,16 @@ export const createWasmChecker = (
   let lazyOffFor: Exports | undefined;
   const instantiate = (): Exports | undefined => {
     const exp = instantiateSeed();
-    if (exp !== undefined && exp !== lazyOffFor) {
-      if (typeof exp.setLazyCheck === "function") exp.setLazyCheck(0);
+    if (exp !== undefined && exp !== lazyOffFor && speaksAbi(exp)) {
+      exp.setLazyCheck(0);
       lazyOffFor = exp;
     }
     return exp;
+  };
+  // The current instance when it can serve this checker (`speaksAbi`), else undefined.
+  const usable = (): Exports | undefined => {
+    const exp = instantiate();
+    return exp !== undefined && speaksAbi(exp) ? exp : undefined;
   };
   // The instance the skip was last armed on: a replaced seed starts unarmed.
   let armedExp: Exports | undefined;
@@ -974,8 +1020,7 @@ export const createWasmChecker = (
   // reads, so its stable id and its `root:` imports read one root.
   const stageRoot = (exp: Exports, key: string) => {
     if (
-      resolveModuleRoot !== undefined && !key.startsWith("std:") &&
-      typeof exp.modRootCommit === "function"
+      resolveModuleRoot !== undefined && !key.startsWith("std:")
     ) {
       pushString(exp.modRootKeyPush, key);
       pushString(exp.modRootDirPush, resolveModuleRoot(key));
@@ -1001,45 +1046,26 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<void> => {
-    if (checkSkip && armedExp !== exp && typeof exp.checkSkipArm === "function") {
+    if (checkSkip && armedExp !== exp) {
       exp.checkSkipArm(1);
       armedExp = exp;
     }
-    if (testUnsupported && typeof exp.setTestUnsupported === "function") {
+    if (testUnsupported) {
       exp.setTestUnsupported(1);
     }
     exp.modReset();
-    // Re-staged every call (cheap, and memoized in `vlRootFor` itself): an older
-    // seed lacks the two exports and every path-scoped rule just declines, as
-    // it did before this channel existed.
-    if (
-      typeof exp.vlRootPush === "function" &&
-      typeof exp.vlRootCommit === "function"
-    ) {
-      const root = resolveVlRoot?.(entryKey);
-      if (root !== undefined) pushString(exp.vlRootPush, root);
-      exp.vlRootCommit();
-    }
+    // Re-staged every call (cheap, and memoized in `vlRootFor` itself).
+    const root = resolveVlRoot?.(entryKey);
+    if (root !== undefined) pushString(exp.vlRootPush, root);
+    exp.vlRootCommit();
     // `checkMemSharedOrigin` (D2355) needs the RAW entry path even when `source` has
     // no imports at all, in which case `modKeyPush`/`modCommit` below never run.
-    if (
-      typeof exp.checkEntryPathPush === "function" &&
-      typeof exp.checkEntryPathCommit === "function"
-    ) {
-      pushString(exp.checkEntryPathPush, entryKey);
-      exp.checkEntryPathCommit();
-    }
+    pushString(exp.checkEntryPathPush, entryKey);
+    exp.checkEntryPathCommit();
     // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
-    // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST. A seed
-    // without it is refused by name: a gate that declines does not arm the fetch loop, and an
-    // unresolved import would then report nothing.
+    // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST.
     exp.srcReset();
     pushString(exp.srcPush, source);
-    if (typeof exp.srcNeedsModules !== "function") {
-      throw new Error(
-        "this seed exports no `srcNeedsModules` (the module gate); rebuild it from a current compiler",
-      );
-    }
     if (exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper (the Node loader's
       // `withStd`: workspace `std/` dir first, then the embedded map — same
@@ -1061,7 +1087,6 @@ export const createWasmChecker = (
         const held = pushed.get(key);
         if (
           held !== undefined && held.text === src &&
-          typeof exp.modCommitCached === "function" &&
           exp.modCommitCached(held.bytes) === 1
         ) {
           cachedCommits++;
@@ -1215,65 +1240,50 @@ export const createWasmChecker = (
   const LSP_ABI = 2;
 
   /**
-   * Whether this checker can talk to `exp` at all.
-   *
-   * NOT A CAPABILITY GATE, unlike `hasSymbols` below, and the difference is why this
-   * is separate. A capability gate asks "is this seed OLDER than the feature" and
-   * degrading is the right answer. This asks "do we disagree about what a string IS",
-   * where the failure is not a missing result — it is a WRONG one. #1848 changed a
-   * string's element unit from a UTF-32 code point to a UTF-8 byte while adding,
-   * removing and re-typing NOTHING, so every `typeof exp.foo === "function"` probe
-   * still passes on a mismatched seed and the reader quietly returns mojibake.
-   *
-   * A VS Code extension is pinned independently of the workspace's seed, so this pair
-   * really does drift: the extension updates from the marketplace and the seed from
-   * the repo. That is the same shape as the CLI bug this comes from, where a
-   * four-month-old binary printed raw UTF-32 at exit 0.
-   *
-   * A seed exporting nothing here predates the stamp, which is exactly the vintage
-   * that produces the bug — so absent is a mismatch, not a pass.
+   * Why `exp` cannot serve this checker, or undefined when it can. Two ways to fail: a
+   * different host ABI (the two sides disagree about how strings cross the boundary, so
+   * every string read would be mis-decoded), or missing exports (a seed older than this
+   * checker). Memoized per instance.
    */
-  const speaksAbi = (exp: Exports): boolean =>
-    typeof exp.hostAbi === "function" && exp.hostAbi() === LSP_ABI;
+  let gatedExp: Exports | undefined;
+  let gateReason: string | undefined;
+  const seedProblem = (exp: Exports): string | undefined => {
+    if (gatedExp === exp) return gateReason;
+    gatedExp = exp;
+    if (typeof exp.hostAbi !== "function") {
+      gateReason = "predates ABI versioning (host ABI 1 or older)";
+    } else if (exp.hostAbi() !== LSP_ABI) {
+      gateReason = `speaks host ABI ${exp.hostAbi()}`;
+    } else {
+      const missing = REQUIRED_EXPORTS.filter((n) => typeof exp[n] !== "function");
+      gateReason = missing.length === 0
+        ? undefined
+        : `lacks ${missing.length} export(s) this extension calls (${missing.slice(0, 3).join(", ")})`;
+    }
+    return gateReason;
+  };
+  const speaksAbi = (exp: Exports): boolean => seedProblem(exp) === undefined;
 
   /**
    * The single diagnostic an incompatible seed produces, in place of the check it
-   * cannot safely run. Positionless (line 0, zero-width) because it is about the
-   * TOOLCHAIN rather than about the file.
-   *
-   * Every other query degrades to "no result" on a mismatch — the existing safe
-   * idiom, which drops the LSP back to its TS path. That is right for them and wrong
-   * here alone: diagnostics are the one surface where silence is indistinguishable
-   * from "your file is clean", so this says why out loud instead.
+   * cannot run. Positionless because it is about the toolchain rather than the file.
+   * Every other query answers "no result"; diagnostics and compile say why, since an
+   * empty diagnostic list reads as "your file is clean".
    */
-  const abiMismatchDiag = (exp: Exports): VLDiagnostic[] => {
-    const seed = typeof exp.hostAbi === "function"
-      ? `speaks host ABI ${exp.hostAbi()}`
-      : "predates ABI versioning (host ABI 1 or older)";
-    return [{
-      message:
-        `VL seed is incompatible with this extension — the extension speaks host ` +
-        `ABI ${LSP_ABI}, the seed ${seed}. Diagnostics are disabled rather than ` +
-        `shown wrong: the two disagree about how strings cross the boundary, so ` +
-        `every message read from this seed would be mis-decoded. Update the ` +
-        `extension, or rebuild the workspace seed with scripts/refresh-compiler.sh.`,
-      severity: "error",
-      source: "vl",
-      code: "seed-abi-mismatch",
-      range: {
-        start: { line: 0, character: 0 },
-        end: { line: 0, character: 0 },
-      },
-    }];
-  };
-
-  // The symbol-query exports land in a single Stage-2 seed. An older Stage-1 seed
-  // (diagnostics only) lacks them; the methods degrade to "no result" so the LSP
-  // falls back to its TS path rather than crashing on a missing export.
-  const hasSymbols = (exp: Exports): boolean =>
-    typeof exp.checkSrcSym === "function" &&
-    typeof exp.defAt === "function" &&
-    typeof exp.symSpanStartLine === "function";
+  const abiMismatchDiag = (exp: Exports): VLDiagnostic[] => [{
+    message:
+      `VL seed is incompatible with this extension: the extension speaks host ABI ` +
+      `${LSP_ABI}, and the seed ${seedProblem(exp)}. Diagnostics are disabled rather ` +
+      `than shown wrong. Update the extension, or rebuild the workspace seed with ` +
+      `scripts/refresh-compiler.sh.`,
+    severity: "error",
+    source: "vl",
+    code: "seed-abi-mismatch",
+    range: {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 0 },
+    },
+  }];
 
   // THE COLUMN BOUNDARY (D4490). Every column the seed reports is a UTF-8 byte
   // offset into the line of the module that owns it, and every column it takes
@@ -1282,7 +1292,7 @@ export const createWasmChecker = (
   // `seedCol`. Module 0, and a single-file compile, is the entry; a dependency's
   // text is what `prepare` last pushed under its key (unknown → identity).
   const moduleText = (exp: Exports, entry: string, m: number): string | undefined => {
-    if (m <= 0 || typeof exp.modKeyCount !== "function") return entry;
+    if (m <= 0) return entry;
     if (m >= exp.modKeyCount()) return undefined;
     const key = readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
     return pushedFor(exp).get(key)?.text;
@@ -1293,7 +1303,7 @@ export const createWasmChecker = (
   // The k-th coordinate-set of occurrence `occ`, as a 0-based LSP range. The
   // native spans are 1-based line / 0-based byte column, in the occurrence's module.
   const occRange = (exp: Exports, occ: number, entry: string): WasmRange => {
-    const m = hasModuleTags(exp) ? exp.symOccModuleAt(occ) : 0;
+    const m = exp.symOccModuleAt(occ);
     const cols = columnMap(moduleText(exp, entry, m));
     const sl = lspLineOf(exp.symSpanStartLine(occ));
     const el = lspLineOf(exp.symSpanEndLine(occ));
@@ -1310,8 +1320,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmRange | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp)) return undefined;
+    const exp = usable();
+    if (exp === undefined) return undefined;
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const occ = exp.defAt(line + 1, seedCol(source, line, character));
@@ -1325,12 +1335,12 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmDefinitionSite | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp)) return undefined;
+    const exp = usable();
+    if (exp === undefined) return undefined;
     await ensurePrepared(exp, source, entryKey, read);
     const occ = exp.defAt(line + 1, seedCol(source, line, character));
     if (occ < 0) return undefined;
-    const m = hasModuleTags(exp) ? exp.symOccModuleAt(occ) : 0;
+    const m = exp.symOccModuleAt(occ);
     const key = m <= 0 || m >= exp.modKeyCount()
       ? entryKey
       : readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
@@ -1348,8 +1358,8 @@ export const createWasmChecker = (
     character: number,
     includeDeclaration: boolean,
   ): Promise<WasmRange[]> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp)) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const nativeLine = line + 1;
     const col = seedCol(source, line, character);
@@ -1364,13 +1374,6 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The per-occurrence module-tag exports (`symOccModuleAt`/`modKeyCount`) ride a
-  // Stage-3 seed; an older Stage-2 seed has the occurrence spans but no module
-  // tag, so cross-file references degrades to [] (the host keeps its TS crawl).
-  const hasModuleTags = (exp: Exports): boolean =>
-    typeof exp.symOccModuleAt === "function" &&
-    typeof exp.modKeyCount === "function";
-
   const referencesInEntry = async (
     candidateSource: string,
     candidateKey: string,
@@ -1382,11 +1385,8 @@ export const createWasmChecker = (
       declCol: number;
     },
   ): Promise<WasmOccurrence[]> => {
-    const exp = instantiate();
-    if (
-      exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      !hasModuleTags(exp)
-    ) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     // Compile this candidate as its own entry (module 0) + its transitive deps,
     // so its committed graph includes the declaring module IFF the candidate
     // reaches it via imports.
@@ -1448,9 +1448,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<string | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.hoverTypeStrAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1467,9 +1466,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmExactConstAt | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.constAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1488,9 +1486,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<string | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.memberTypeStrAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1506,9 +1503,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmSignature | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.sigAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1521,15 +1517,7 @@ export const createWasmChecker = (
       params.push({
         name: readString(exp.sigParamNameLen(i), (j) => exp.sigParamNameCharAt(i, j)),
         type: readString(exp.sigParamTypeLen(i), (j) => exp.sigParamTypeCharAt(i, j)),
-        // Feature-detected, like every other export this bridge grew: a seed
-        // predating parameter defaults has no such export, and "" is precisely
-        // the render that seed's signatures had.
-        dflt: typeof exp.sigParamDefaultLen === "function"
-          ? readString(
-            exp.sigParamDefaultLen(i),
-            (j) => exp.sigParamDefaultCharAt(i, j),
-          )
-          : "",
+        dflt: readString(exp.sigParamDefaultLen(i), (j) => exp.sigParamDefaultCharAt(i, j)),
       });
     }
     return {
@@ -1545,9 +1533,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<string | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.typeAliasAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1563,9 +1550,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<string | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.docAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1581,9 +1567,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<string | undefined> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.effectsAt !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1597,9 +1582,8 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<string> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.effectsDump !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       return "";
     }
     await ensurePrepared(exp, source, entryKey, read);
@@ -1608,20 +1592,13 @@ export const createWasmChecker = (
     return readString(len, (j) => exp.effectsDumpCharAt(j));
   };
 
-  // The token exports ride the same Stage-2 seed as the symbol exports; an older
-  // seed lacks them, so the method yields [] (the host falls back to TS).
-  const hasTokens = (exp: Exports): boolean =>
-    typeof exp.tokCount === "function" &&
-    typeof exp.tokBindKindAt === "function" &&
-    typeof exp.tokSpanStartLine === "function";
-
   const tokensAt = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<WasmToken[]> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) || !hasTokens(exp)) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.tokCount();
     // In a multi-module compile the occurrence table spans EVERY committed module,
@@ -1630,11 +1607,10 @@ export const createWasmChecker = (
     // their own line/col against THIS document, corrupting an importer's
     // highlighting (`./mathx`'s decls bleeding onto the `import` line). Single-file
     // mode has no module table, so `symOccModuleAt` returns 0 for all (no filter).
-    const byModule = hasModuleTags(exp);
     const cols = columnMap(source);
     const out: WasmToken[] = [];
     for (let i = 0; i < count; i++) {
-      if (byModule && exp.symOccModuleAt(i) !== 0) continue;
+      if (exp.symOccModuleAt(i) !== 0) continue;
       const bindKind = exp.tokBindKindAt(i);
       // Only identifiers with a known binding kind are coloured by this slice;
       // a -1 (not a tracked binding) is skipped (the host's lexical pass owns it).
@@ -1654,20 +1630,13 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The member exports ride the same seed as the symbol exports; an older seed
-  // lacks them, so the member slice yields [] (the host keeps its TS walk).
-  const hasMembers = (exp: Exports): boolean =>
-    typeof exp.memberCount === "function" &&
-    typeof exp.memberLineAt === "function" &&
-    typeof exp.memberIsMethodAt === "function";
-
   const memberTokensAt = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<WasmMemberToken[]> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) || !hasMembers(exp)) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.memberCount();
     const cols = columnMap(source);
@@ -1684,19 +1653,11 @@ export const createWasmChecker = (
         length: cols.toUtf16(line, col + bytes) - char,
         isMethod: exp.memberIsMethodAt(i) === 1,
         // Younger than the rest of the member ABI, so probed per call.
-        isGetter: typeof exp.memberIsGetterAt === "function" && exp.memberIsGetterAt(i) === 1,
+        isGetter: exp.memberIsGetterAt(i) === 1,
       });
     }
     return out;
   };
-
-  // The scope exports ride the same Stage-2 seed as the symbol exports; an older
-  // seed lacks them, so the method yields [] (the host falls back to its TS
-  // `identifierCompletions`).
-  const hasScope = (exp: Exports): boolean =>
-    typeof exp.scopeAt === "function" &&
-    typeof exp.scopeNameLen === "function" &&
-    typeof exp.scopeKindAt === "function";
 
   const scopeAt = async (
     source: string,
@@ -1705,8 +1666,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmScopeBinding[]> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) || !hasScope(exp)) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const count = exp.scopeAt(line + 1, seedCol(source, line, character));
@@ -1725,12 +1686,12 @@ export const createWasmChecker = (
       // The doc pair is younger than the rest of the scope ABI, so it is probed
       // per call rather than folded into `hasScope`: a seed that speaks scope but
       // not docs must still answer with the bindings it does have.
-      const docLen = typeof exp.scopeDocLen === "function" ? exp.scopeDocLen(i) : 0;
+      const docLen = exp.scopeDocLen(i);
       const doc = docLen <= 0
         ? undefined
         : readString(docLen, (j) => exp.scopeDocCharAt(i, j));
       // Probed per call like the doc pair: a seed older than exact constants has no such export.
-      const constLen = typeof exp.scopeConstLen === "function" ? exp.scopeConstLen(i) : 0;
+      const constLen = exp.scopeConstLen(i);
       const exact = constLen <= 0
         ? undefined
         : parseExactConst(readString(constLen, (j) => exp.scopeConstCharAt(i, j)));
@@ -1739,30 +1700,14 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The member-completion exports ride the same Stage-2+ seed as the symbol
-  // exports; an older seed lacks them, so the method yields [] (the host falls
-  // back to its TS `memberCompletions`).
-  const hasMemberScan = (exp: Exports): boolean =>
-    typeof exp.memberScanAt === "function" &&
-    typeof exp.memberScanNameLen === "function" &&
-    typeof exp.memberScanIsFn === "function";
-
-  // The type-name exports are newer than the scope ones, so a seed can speak scope and not
-  // this; the method then yields [] and the host offers no type items.
-  const hasTypeScan = (exp: Exports): boolean =>
-    typeof exp.typeScan === "function" &&
-    typeof exp.typeScanNameLen === "function";
-
   // No position: every name this answers is in scope for the whole file (see `symTypeScan`).
   const typeNamesAt = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<WasmTypeName[]> => {
-    const exp = instantiate();
-    if (
-      exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) || !hasTypeScan(exp)
-    ) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.typeScan();
     const out: WasmTypeName[] = [];
@@ -1787,11 +1732,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmMemberCompletion[]> => {
-    const exp = instantiate();
-    if (
-      exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      !hasMemberScan(exp)
-    ) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const count = exp.memberScanAt(line + 1, seedCol(source, line, character));
@@ -1808,31 +1750,15 @@ export const createWasmChecker = (
       const detail = detailLen <= 0
         ? ""
         : readString(detailLen, (j) => exp.memberScanTypeCharAt(i, j));
-      // The doc pair is younger than the rest of the member-scan ABI, so it is probed
-      // per call rather than folded into `hasMemberScan`: a seed that speaks the scan
-      // but not docs must still answer with the members it does have.
-      const docLen = typeof exp.memberScanDocLen === "function"
-        ? exp.memberScanDocLen(i)
-        : 0;
+      const docLen = exp.memberScanDocLen(i);
       const doc = docLen <= 0
         ? undefined
         : readString(docLen, (j) => exp.memberScanDocCharAt(i, j));
-      const isGetter = typeof exp.memberScanIsGetter === "function" &&
-        exp.memberScanIsGetter(i) === 1;
+      const isGetter = exp.memberScanIsGetter(i) === 1;
       out.push({ name, detail, isMethod: exp.memberScanIsFn(i) === 1, isGetter, doc });
     }
     return out;
   };
-
-  // The UFCS-candidate exports are newer than the member-scan ones, so a seed can
-  // speak member completion and not this; the method then yields [] and the host
-  // offers fields alone (what it offered before this existed).
-  const hasUfcsScan = (exp: Exports): boolean =>
-    typeof exp.ufcsScanAt === "function" &&
-    typeof exp.ufcsScanNameLen === "function" &&
-    typeof exp.ufcsScanModuleAt === "function" &&
-    typeof exp.ufcsScanExportedAt === "function" &&
-    typeof exp.modKeyAtLen === "function";
 
   const ufcsCandidatesAt = async (
     source: string,
@@ -1841,11 +1767,8 @@ export const createWasmChecker = (
     line: number,
     character: number,
   ): Promise<WasmUfcsCandidate[]> => {
-    const exp = instantiate();
-    if (
-      exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      !hasUfcsScan(exp)
-    ) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const count = exp.ufcsScanAt(line + 1, seedCol(source, line, character));
@@ -1878,7 +1801,7 @@ export const createWasmChecker = (
       // The doc pair is younger than the rest of the UFCS ABI, so it is probed per
       // call rather than folded into `hasUfcsScan`: a seed that speaks the scan but
       // not docs must still answer with the candidates it does have.
-      const docLen = typeof exp.ufcsScanDocLen === "function" ? exp.ufcsScanDocLen(i) : 0;
+      const docLen = exp.ufcsScanDocLen(i);
       const doc = docLen <= 0
         ? undefined
         : readString(docLen, (j) => exp.ufcsScanDocCharAt(i, j));
@@ -1887,19 +1810,13 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The inlay exports ride the same Stage-2+ seed as the symbol exports; an older
-  // seed lacks them, so this yields [] (the host keeps its TS `deriveInlayHints`).
-  const hasInlay = (exp: Exports): boolean =>
-    typeof exp.inlayScan === "function" &&
-    typeof exp.inlayKindAt === "function";
-
   const inlayHintsAt = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<WasmInlayCandidate[]> => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) || !hasInlay(exp)) return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.inlayScan();
     // A whole-program compile records a hint for EVERY committed module's
@@ -1907,13 +1824,11 @@ export const createWasmChecker = (
     // the entry module's (table index 0) — a dependency's hints would otherwise
     // render at their own line/col against THIS document (`./mathx`'s
     // function-return hints bleeding onto the `import` line, into a string
-    // literal, …). Mirrors `tokensAt`'s module-0 filter; an older seed without
-    // `inlayModuleAt` keeps every hint (single-file mode is module 0 throughout).
-    const byModule = typeof exp.inlayModuleAt === "function";
+    // literal, …). Mirrors `tokensAt`'s module-0 filter.
     const cols = columnMap(source);
     const out: WasmInlayCandidate[] = [];
     for (let i = 0; i < count; i++) {
-      if (byModule && exp.inlayModuleAt(i) !== 0) continue;
+      if (exp.inlayModuleAt(i) !== 0) continue;
       const typeLen = exp.inlayTypeLen(i);
       if (typeLen <= 0) continue; // no renderable type — nothing to hint
       const type = readString(typeLen, (j) => exp.inlayTypeCharAt(i, j));
@@ -1927,25 +1842,13 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The import/export tables ride the same Stage-2+ seed as the symbol exports;
-  // an older seed lacks them, so the method yields {} (the host falls back to its
-  // TS `importedNameSources`).
-  const hasCrossFile = (exp: Exports): boolean =>
-    typeof exp.impCount === "function" &&
-    typeof exp.expCount === "function" &&
-    typeof exp.modKeyCount === "function" &&
-    typeof exp.expDeclLineAt === "function";
-
   const importedNameSources = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<Record<string, WasmImportedSource>> => {
-    const exp = instantiate();
-    if (
-      exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      !hasCrossFile(exp)
-    ) return {};
+    const exp = usable();
+    if (exp === undefined) return {};
     // Staging commits the entry (table index 0) plus its transitive deps, so
     // the import/export tables below cover every committed module. No
     // `checkSrcSym`: the tables are filled by the COMMIT (`modScan`), and the
@@ -2007,30 +1910,9 @@ export const createWasmChecker = (
     return out;
   };
 
-  // The `export`-keyword span exports ride the same Stage-2+ seed as the rest of
-  // the import/export table; an older seed has the decl-name span (`hasCrossFile`)
-  // but not the keyword span, so the surface query degrades to an empty result.
-  const hasExportKw = (exp: Exports): boolean =>
-    typeof exp.expKwLineAt === "function" &&
-    typeof exp.expKwColAt === "function";
-
-  // The RE-export table (`export { a } from "spec"`) rides a later seed than the
-  // declaration table. An older seed reports declarations only — the surface a
-  // reader gets is then narrower, never wrong.
-  const hasReExports = (exp: Exports): boolean =>
-    typeof exp.reExpCount === "function" &&
-    typeof exp.reExpNameLen === "function" &&
-    typeof exp.reExpKeyLen === "function";
-
   const resolveSpecifier = (spec: string, fromKey: string): string => {
-    const exp = instantiate();
-    if (
-      exp === undefined ||
-      typeof exp.resolveSpecPush !== "function" ||
-      typeof exp.resolveFromPush !== "function" ||
-      typeof exp.resolveRun !== "function" ||
-      typeof exp.resolveKeyAt !== "function"
-    ) return "";
+    const exp = usable();
+    if (exp === undefined) return "";
     stageRoot(exp, fromKey);
     pushString(exp.resolveSpecPush, spec);
     pushString(exp.resolveFromPush, fromKey);
@@ -2041,8 +1923,8 @@ export const createWasmChecker = (
     source: string,
     entryKey: string,
   ): WasmModuleSurface => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || !hasCrossFile(exp) || !hasExportKw(exp)) {
+    const exp = usable();
+    if (exp === undefined) {
       return { exports: [], imports: [] };
     }
     // Commit the entry (table index 0) so `modScan` fills the import/export tables
@@ -2083,31 +1965,29 @@ export const createWasmChecker = (
     // Re-exports, appended after the declarations so a name this module both
     // declares and re-exports keeps its DECLARATION entry (the readers here all
     // take the first entry for a name).
-    if (hasReExports(exp)) {
-      const declared = new Set(exports.map((e) => e.name));
-      const reCount = exp.reExpCount();
-      for (let i = 0; i < reCount; i++) {
-        if (exp.reExpModAt(i) !== 0) continue; // entry module only
-        const name = readString(
-          exp.reExpNameLen(i),
-          (j) => exp.reExpNameCharAt(i, j),
-        );
-        if (name.length === 0 || declared.has(name)) continue;
-        declared.add(name);
-        const origin = readString(
-          exp.reExpKeyLen(i),
-          (j) => exp.reExpKeyCharAt(i, j),
-        );
-        if (origin.length === 0) continue; // unresolved specifier — no origin to name
-        exports.push({
-          name,
-          declLine: exp.reExpDeclLineAt(i),
-          declCol: at(exp.reExpDeclLineAt(i), exp.reExpDeclColAt(i)),
-          kwLine: exp.reExpKwLineAt(i),
-          kwCol: at(exp.reExpKwLineAt(i), exp.reExpKwColAt(i)),
-          origin,
-        });
-      }
+    const declared = new Set(exports.map((e) => e.name));
+    const reCount = exp.reExpCount();
+    for (let i = 0; i < reCount; i++) {
+      if (exp.reExpModAt(i) !== 0) continue; // entry module only
+      const name = readString(
+        exp.reExpNameLen(i),
+        (j) => exp.reExpNameCharAt(i, j),
+      );
+      if (name.length === 0 || declared.has(name)) continue;
+      declared.add(name);
+      const origin = readString(
+        exp.reExpKeyLen(i),
+        (j) => exp.reExpKeyCharAt(i, j),
+      );
+      if (origin.length === 0) continue; // unresolved specifier — no origin to name
+      exports.push({
+        name,
+        declLine: exp.reExpDeclLineAt(i),
+        declCol: at(exp.reExpDeclLineAt(i), exp.reExpDeclColAt(i)),
+        kwLine: exp.reExpKwLineAt(i),
+        kwCol: at(exp.reExpKwLineAt(i), exp.reExpKwColAt(i)),
+        origin,
+      });
     }
 
     const imports: WasmModuleImport[] = [];
@@ -2131,64 +2011,38 @@ export const createWasmChecker = (
   const readDiags = (exp: Exports, source: string): VLDiagnostic[] => {
     const count = exp.diagCount();
     const diags: VLDiagnostic[] = [];
-    // An older seed predates `diagEndCol`; degrade to zero-width ranges.
-    const endColOf = typeof exp.diagEndCol === "function"
-      ? (i: number) => exp.diagEndCol(i)
-      : (i: number) => exp.diagCol(i);
-    // `diagEndCol` is a column on `diagEndLine`, not on `diagLine`. A seed predating the
-    // end line reports every span on one line, which is what this fallback says.
-    const endLineOf = typeof exp.diagEndLine === "function"
-      ? (i: number) => exp.diagEndLine(i)
-      : (i: number) => exp.diagLine(i);
-    // The stable per-diagnostic category code (`unsupported-lowering`, …) rides
-    // the `diagCodeLen`/`diagCodeByte` exports; an older seed lacks them, so the
-    // code is simply absent (editors show the bare message).
-    const hasCodes = typeof exp.diagCodeLen === "function" &&
-      typeof exp.diagCodeByte === "function";
-    // The code's STRUCTURED PAYLOAD rides the parallel `diagDataLen`/
-    // `diagDataByte` pair. A seed predating it degrades to no data — which is
-    // also what a seed WITH the pair says for every diagnostic that has none, so
-    // there is one absent-payload path and not two.
-    const hasData = typeof exp.diagDataLen === "function" &&
-      typeof exp.diagDataByte === "function";
     // Type diagnostics in module order, each module's in the order raised: the order a
     // check that served some modules lists them in, so an armed and an unarmed check of
-    // one program publish the same list. A seed without `diagOrderKey` keeps its own.
-    // A row with no key (-1, not a type diagnostic) keeps its place.
+    // one program publish the same list. A row with no key (-1, not a type diagnostic)
+    // keeps its place.
     const rows = [...Array(count).keys()];
-    if (typeof exp.diagOrderKey === "function") {
-      const key = rows.map((i) => exp.diagOrderKey(i));
-      for (let lo = 0; lo < count;) {
-        let hi = lo;
-        while (hi < count && key[hi] >= 0) hi++;
-        const run = rows.slice(lo, hi).sort((a, b) => key[a] - key[b] || a - b);
-        rows.splice(lo, run.length, ...run);
-        lo = hi + 1;
-      }
+    const key = rows.map((i) => exp.diagOrderKey(i));
+    for (let lo = 0; lo < count;) {
+      let hi = lo;
+      while (hi < count && key[hi] >= 0) hi++;
+      const run = rows.slice(lo, hi).sort((a, b) => key[a] - key[b] || a - b);
+      rows.splice(lo, run.length, ...run);
+      lo = hi + 1;
     }
     for (const i of rows) {
       const message = readString(exp.diagMsgLen(i), (j) => exp.diagMsgAt(i, j));
       const line = exp.diagLine(i); // 1-based; 0 = positionless
       const col = exp.diagCol(i); // 0-based
-      const endLine = Math.max(endLineOf(i), line);
+      const endLine = Math.max(exp.diagEndLine(i), line);
       const lspLine = line > 0 ? line - 1 : 0;
       const lspEndLine = line > 0 ? endLine - 1 : 0;
       // The `col` floor holds only within one line: a span ending on a LATER line ends at
       // a column of that line, which may sit anywhere, `0` included.
-      const rawEnd = endColOf(i);
+      const rawEnd = exp.diagEndCol(i);
       const byteEnd = line > 0
         ? (endLine > line ? rawEnd : Math.max(rawEnd, col))
         : 0;
       // A dependency's diagnostic carries ITS module's columns.
-      const cols = columnMap(
-        moduleText(exp, source, typeof exp.diagModule === "function" ? exp.diagModule(i) : 0),
-      );
+      const cols = columnMap(moduleText(exp, source, exp.diagModule(i)));
       const startChar = line > 0 ? cols.toUtf16(lspLine, col) : 0;
       const endChar = line > 0 ? cols.toUtf16(lspEndLine, byteEnd) : 0;
-      const code = hasCodes
-        ? readString(exp.diagCodeLen(i), (j) => exp.diagCodeByte(i, j))
-        : "";
-      const dataLen = hasData ? exp.diagDataLen(i) : 0;
+      const code = readString(exp.diagCodeLen(i), (j) => exp.diagCodeByte(i, j));
+      const dataLen = exp.diagDataLen(i);
       const data = dataLen > 0
         ? decodeDiagData(readBytes(dataLen, (j) => exp.diagDataByte(i, j)))
         : undefined;
@@ -2209,16 +2063,8 @@ export const createWasmChecker = (
 
   // Read the checker's finding table (`rcoalCount`/`rcoal*`/`findingSev*`): the entry module's
   // warnings, infos and hints whose condition reads a checked fact, each with the severity its
-  // code gives in the seed. An older seed lacks the table and yields none.
+  // code gives in the seed.
   const readFindings = (exp: Exports, source: string): VLDiagnostic[] => {
-    if (
-      typeof exp.rcoalCount !== "function" ||
-      typeof exp.findingSevLen !== "function" ||
-      typeof exp.rcoalCodeLen !== "function" ||
-      typeof exp.rcoalModuleAt !== "function"
-    ) {
-      return [];
-    }
     const cols = columnMap(source);
     const out: VLDiagnostic[] = [];
     const n = exp.rcoalCount();
@@ -2262,17 +2108,7 @@ export const createWasmChecker = (
     // ONE check for the whole keystroke: `checkSrcSym` fills the SAME diagnostic
     // store and leaves the occurrence tables the hover / tokens / inlay that
     // follow would otherwise pay a second graph check to rebuild.
-    if (hasSymbols(exp) && typeof exp.checkSymDiagsComplete === "function") {
-      await ensurePrepared(exp, source, entryKey, read);
-      return readDiags(exp, source);
-    }
-    // A seed whose `checkSrcSym` skips the deep-`is` second pass reports FEWER
-    // diagnostics than `checkSrc`, and this is the one surface that may not
-    // degrade silently — so it runs the plain check, as every seed used to.
-    const s = await ensureStaged(exp, source, entryKey, read);
-    graphChecks++;
-    exp.checkSrc();
-    s.checked = false; // ran with the symbol table off — the sym tables are gone
+    await ensurePrepared(exp, source, entryKey, read);
     return readDiags(exp, source);
   };
 
@@ -2290,15 +2126,18 @@ export const createWasmChecker = (
     graphChecks++;
     exp.checkSrc();
     s.checked = false;
-    const served = typeof exp.checkSkipStat === "function" ? exp.checkSkipStat(1) : 0;
-    const reason = typeof exp.checkSkipStat === "function" ? exp.checkSkipStat(0) : -1;
-    return { diagnostics: readDiags(exp, source), served, reason, graph: graphOf(exp) };
+    return {
+      diagnostics: readDiags(exp, source),
+      served: exp.checkSkipStat(1),
+      reason: exp.checkSkipStat(0),
+      graph: graphOf(exp),
+    };
   };
 
   // The module keys the instance holds, entry first; none for a single-source check.
   const graphOf = (exp: Exports): string[] => {
     const graph: string[] = [];
-    const n = typeof exp.modKeyCount === "function" ? exp.modKeyCount() : 0;
+    const n = exp.modKeyCount();
     for (let m = 0; m < n; m++) {
       graph.push(readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j)));
     }
@@ -2306,7 +2145,7 @@ export const createWasmChecker = (
   };
 
   const lastGraph = (): string[] => {
-    const exp = instantiate();
+    const exp = usable();
     return exp === undefined || staged?.exp !== exp ? [] : graphOf(exp);
   };
 
@@ -2324,14 +2163,14 @@ export const createWasmChecker = (
   // section a trap-frame resolver needs. Gated: a seed without `setEmitNames` just
   // ignores the request and the frames stay unresolved.
   const setEmitNames = (on: boolean): void => {
-    const exp = instantiate();
-    if (exp === undefined || typeof exp.setEmitNames !== "function") return;
+    const exp = usable();
+    if (exp === undefined) return;
     exp.setEmitNames(on ? 1 : 0);
   };
 
   const setTestEmitRefusal = (on: boolean): void => {
-    const exp = instantiate();
-    if (exp === undefined || typeof exp.setTestEmitRefusal !== "function") {
+    const exp = usable();
+    if (exp === undefined) {
       if (on) throw new Error("setTestEmitRefusal: the seed exports no `setTestEmitRefusal`");
       return;
     }
@@ -2339,8 +2178,8 @@ export const createWasmChecker = (
   };
 
   const setOptimized = (on: boolean): void => {
-    const exp = instantiate();
-    if (exp === undefined || typeof exp.setOptimized !== "function") return;
+    const exp = usable();
+    if (exp === undefined) return;
     exp.setOptimized(on ? 1 : 0);
   };
 
@@ -2350,7 +2189,7 @@ export const createWasmChecker = (
     read: ModuleReader,
   ): Promise<{ bytes: Uint8Array | undefined; diagnostics: VLDiagnostic[] }> => {
     const exp = instantiate();
-    if (exp === undefined || typeof exp.compileSrc !== "function") {
+    if (exp === undefined) {
       return { bytes: undefined, diagnostics: [] };
     }
     // This path RETURNS diagnostics alongside its bytes, so it can say why rather
@@ -2401,12 +2240,8 @@ export const createWasmChecker = (
   // (or a future one built without the formatter) lacks `formatSrc`/`fmtByteAt`,
   // so the method yields undefined and the host makes no edits.
   const formatSrc = (source: string): string | undefined => {
-    const exp = instantiate();
-    if (
-      exp === undefined ||
-      typeof exp.formatSrc !== "function" ||
-      typeof exp.fmtByteAt !== "function"
-    ) {
+    const exp = usable();
+    if (exp === undefined) {
       return undefined;
     }
     // No `prepare`: the formatter is purely syntactic (lex → parse → print) and
@@ -2460,12 +2295,8 @@ export const createWasmChecker = (
   // and the diagnostics path keeps its TS lint. Like `formatSrc`: single-file,
   // parse-only, no `prepare`.
   const lint = (source: string, path?: string): VLDiagnostic[] => {
-    const exp = instantiate();
-    if (
-      exp === undefined ||
-      typeof exp.lintSrc !== "function" ||
-      typeof exp.lintCodeLen !== "function"
-    ) {
+    const exp = usable();
+    if (exp === undefined) {
       return [];
     }
     restagedSource(exp, source);
@@ -2481,15 +2312,9 @@ export const createWasmChecker = (
     // conditional stage here left an unparseable "compiler/x.vl"'s path applied to
     // the next, unrelated document's lint (review round 2). Committing with nothing
     // pushed sets it to "", same as a caller that never staged one.
-    if (
-      typeof exp.lintPathReset === "function" &&
-      typeof exp.lintPathPush === "function" &&
-      typeof exp.lintPathCommit === "function"
-    ) {
-      exp.lintPathReset();
-      if (path !== undefined) pushString(exp.lintPathPush, path);
-      exp.lintPathCommit();
-    }
+    exp.lintPathReset();
+    if (path !== undefined) pushString(exp.lintPathPush, path);
+    exp.lintPathCommit();
     const n = exp.lintSrc();
     if (n <= 0) return []; // -1 = parse error, 0 = no lint diagnostics
     const cols = columnMap(source);
@@ -2502,14 +2327,11 @@ export const createWasmChecker = (
       const col = exp.lintCol(i); // 0-based
       const lspLine = line > 0 ? line - 1 : 0;
       const startChar = line > 0 ? cols.toUtf16(lspLine, col) : 0;
-      // The rule's own span, exclusive, when the seed carries one (`lintEnd`); an
-      // older seed falls back to the identifier guess above.
-      const ruleEnd = typeof exp.lintEnd === "function"
-        ? exp.lintEnd(i)
-        : undefined;
+      // The rule's own span, exclusive (`lintEnd`), or the identifier guess above.
+      const ruleEnd = exp.lintEnd(i);
       const endChar = line <= 0
         ? 0
-        : ruleEnd !== undefined && ruleEnd > col
+        : ruleEnd > col
         ? cols.toUtf16(lspLine, ruleEnd)
         : wordEndCol(source, lspLine, startChar);
       out.push({
@@ -2540,8 +2362,8 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<VLDiagnostic[]> => {
-    const exp = instantiate();
-    if (exp !== undefined && speaksAbi(exp)) {
+    const exp = usable();
+    if (exp !== undefined) {
       await ensureStaged(exp, source, entryKey, read);
     }
     return lint(source, path);
@@ -2551,12 +2373,8 @@ export const createWasmChecker = (
   // seed lacks them, so this yields [] and the host keeps its TS lexical pass.
   // Like `formatSrc`/`lint`: single-file, parse-free, no `prepare`.
   const lexicalTokensAt = (source: string): WasmLexicalToken[] => {
-    const exp = instantiate();
-    if (
-      exp === undefined ||
-      typeof exp.lexScan !== "function" ||
-      typeof exp.lexClassAt !== "function"
-    ) {
+    const exp = usable();
+    if (exp === undefined) {
       return [];
     }
     // `restagedFor`, not `restagedSource`: `lexScan` writes only its own four span
@@ -2589,12 +2407,8 @@ export const createWasmChecker = (
   // lacks them, so this yields [] and the host keeps the flat outline and the
   // lexical-only folding. Like `lexicalTokensAt`: single-file, no `prepare`.
   const declExtentsAt = (source: string): WasmExtent[] => {
-    const exp = instantiate();
-    if (
-      exp === undefined ||
-      typeof exp.extentScan !== "function" ||
-      typeof exp.extentKindAt !== "function"
-    ) {
+    const exp = usable();
+    if (exp === undefined) {
       return [];
     }
     restagedSource(exp, source);
@@ -2662,8 +2476,8 @@ export const createWasmChecker = (
   // older seed lacks it, so this yields [] and the host keeps its TS builtins.
   // Static (no source / `prepare`) — the builtin surface is fixed.
   const builtinCompletions = (): WasmBuiltin[] => {
-    const exp = instantiate();
-    if (exp === undefined || !speaksAbi(exp) || typeof exp.builtinScan !== "function") return [];
+    const exp = usable();
+    if (exp === undefined) return [];
     const n = exp.builtinScan();
     const out: WasmBuiltin[] = [];
     for (let i = 0; i < n; i++) {
