@@ -149,7 +149,7 @@ so a body may add one.
   `compiler/ir_build.vl:trapMessage` and `compiler/ir_helper.vl` (`irAsFailFnCode`,
   `irInitFailFnCode`, `probeBackEdge`) end their streams there; `trapFlushImport`, `trapFlushName`
   and `trapFlushDts` declare it; `runtime/loader.js:printImports`
-  and `scripts/vl-host/src/main.rs` provide it.
+  and `scripts/vl-host/src/program.rs` provide it.
 - **Producers** (write the IR): `compiler/ir_build.vl:irPrebuildFn` builds and passes a unit;
   `compiler/ir.vl:irNodeNew` and `compiler/ir.vl:irVarNew` append nodes and variables with their
   reps; the passes above rewrite a unit in place.

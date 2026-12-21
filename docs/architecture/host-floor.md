@@ -22,7 +22,7 @@ program declares exactly the rows its reachable code calls, never a row of an im
 unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same table into
 `FLOOR_SIGS` for the native host.
 
-**The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
+**The readers.** `HOST_FLOOR` in `scripts/vl-host/src/floor.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but

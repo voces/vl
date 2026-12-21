@@ -27,9 +27,13 @@
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use wasmtime::{Engine, Module};
 use std::path::{Path, PathBuf};
 
-use super::{cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, user_cache_root};
+use crate::seed::{
+    engine_cache_tag, private_cache_dir, seed_cache_dir, sidecar_memo, user_cache_root,
+};
 
 /// The exit code of a `VL_COMPILE_CACHE_VERIFY=1` mismatch: a cache defect, not a compiler
 /// crash (70), so the two stay separable in a report.
@@ -640,7 +644,7 @@ pub fn backtraces_on() -> bool {
 mod tests {
     #[test]
     fn no_cache_scopes() {
-        use crate::no_cache_names;
+        use super::no_cache_names;
         for v in ["1", "all", "compile", "modules,compile", " compile "] {
             assert!(no_cache_names(v, "compile"), "{v}");
         }
@@ -648,5 +652,329 @@ mod tests {
             assert!(!no_cache_names(v, "compile"), "{v}");
         }
         assert!(no_cache_names("modules", "modules"));
+    }
+}
+
+// ── the user-module compilation cache ───────────────────────────────────────
+// `vl run x.wasm`, `vl run x.vl`, `--batch` and `vl test` all hand the engine a
+// module to Cranelift-compile, and on a 100 KB–MB module that compile is the whole
+// fixed cost of a short run (0.3–0.5 s). The seed has had a cache for that since the
+// start; this is the same idea for the modules the seed EMITS, with two differences
+// forced by where the files live and how many there are:
+//
+// * the directory is shared by every module the user ever runs, so it is BOUNDED
+//   (`cache_max_bytes`, least-recently-used first, with every other cache); and
+// * an entry is wrapped in an ENVELOPE that names the wasm it came from (SHA-256),
+//   the engine configuration it was compiled under, and the SHA-256 of the artifact
+//   itself, all verified before `Module::deserialize` sees a byte. The seed's sidecar
+//   relies on the path alone; a cache dir holding thousands of entries written by
+//   interrupted, concurrent and differently-versioned processes earns the check.
+//   docs/internals/cli-design.md.
+
+/// The soft size of the whole user cache (`modules/`, `compile/`, `args/` and the seed caches):
+/// `$VL_CACHE_MAX_MB` MiB, default 2048. Soft, because a prune pass runs at most once per
+/// `CACHE_PRUNE_EVERY`, so a burst of misses can overshoot it until the next pass.
+fn cache_max_bytes() -> u64 {
+    let mb = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
+    mb("VL_CACHE_MAX_MB")
+        .or_else(|| mb("VL_COMPILE_CACHE_MAX_MB").inspect(|_| renamed_env("VL_COMPILE_CACHE_MAX_MB", "VL_CACHE_MAX_MB")))
+        .unwrap_or(2048)
+        .saturating_mul(1 << 20)
+}
+
+/// The minimum interval between two prune passes over the user cache. A pass stats every
+/// entry, and a corpus run misses thousands of times a minute; once a minute keeps the
+/// scan off the per-miss path while still bounding the directory.
+const CACHE_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The envelope's first bytes. Bump the digit when the layout changes; an old entry
+/// then fails the magic check and is recompiled over.
+const MODULE_CACHE_MAGIC: &[u8; 8] = b"VLMODC01";
+
+/// Envelope layout: magic · SHA-256(wasm) · engine tag (16 ASCII hex) ·
+/// SHA-256(artifact) · artifact length (u64 LE) · artifact.
+const MODULE_CACHE_HEADER: usize = 8 + 32 + 16 + 32 + 8;
+
+/// Whether `$VL_NO_CACHE` turns off the cache `scope` names: `modules` (compiled user modules) or
+/// `compile` (whole-compile results). Its value is `1` or `all` for every cache, or a comma list
+/// of scopes; empty or `0` is none. The seed's own cache is never off: without it every `vl`
+/// invocation would recompile the compiler. `VL_NO_COMPILE_CACHE=1` and `VL_COMPILE_CACHE=0`
+/// still mean `compile`, with a warning.
+pub(crate) fn cache_off(scope: &str) -> bool {
+    let named = std::env::var("VL_NO_CACHE").is_ok_and(|v| no_cache_names(&v, scope));
+    if named || scope != "compile" {
+        return named;
+    }
+    if std::env::var_os("VL_NO_COMPILE_CACHE").is_some_and(|v| !v.is_empty() && v != "0") {
+        renamed_env("VL_NO_COMPILE_CACHE=1", "VL_NO_CACHE=compile");
+        return true;
+    }
+    if std::env::var_os("VL_COMPILE_CACHE").is_some_and(|v| v == "0") {
+        renamed_env("VL_COMPILE_CACHE=0", "VL_NO_CACHE=compile");
+        return true;
+    }
+    false
+}
+
+/// Whether a `$VL_NO_CACHE` value names `scope` (`cache_off`).
+pub(crate) fn no_cache_names(v: &str, scope: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty() && v != "0" && (v == "1" || v == "all" || v.split(',').any(|s| s.trim() == scope))
+}
+
+/// One stderr line per process for each renamed cache variable still in use.
+fn renamed_env(old: &str, new: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == old) {
+        said.push(old.to_string());
+        eprintln!("vl: `{old}` is renamed `{new}`; the old name will be removed");
+    }
+}
+
+/// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
+/// `rejected (<why>)` or `off` — for tests and for diagnosing a cache that is not
+/// paying off, and `vl: seed cache compile: <path>` when this process compiles the seed
+/// for its cache (`cached_module`). Silent otherwise.
+fn module_cache_trace(what: &str, path: Option<&std::path::Path>) {
+    if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
+        match path {
+            Some(p) => eprintln!("vl: module cache {what}: {}", p.display()),
+            None => eprintln!("vl: module cache {what}"),
+        }
+    }
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Modules up to this many bytes validate and compile on a one-thread rayon pool of the
+/// calling thread's own: wasmtime fans functions out over the global pool, whose woken
+/// threads only spin for a module of a few functions. Larger modules keep the fan-out.
+/// docs/internals/cli-design.md.
+const SERIAL_COMPILE_MAX_BYTES: usize = 64 << 10;
+
+/// Run `f`, a validation or compile of a `len`-byte module, on the pool its size calls for.
+/// An explicit `$RAYON_NUM_THREADS` sizes the global pool and is used for every module.
+pub(crate) fn by_module_size<R: Send>(len: usize, f: impl FnOnce() -> R + Send) -> R {
+    thread_local! {
+        static SERIAL: Option<rayon::ThreadPool> =
+            rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
+    }
+    let explicit = std::env::var_os("RAYON_NUM_THREADS").is_some_and(|v| !v.is_empty());
+    if len > SERIAL_COMPILE_MAX_BYTES || explicit {
+        return f();
+    }
+    SERIAL.with(|pool| match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
+    })
+}
+
+/// Compile a USER module (`Module::new`), through the on-disk cache when one is
+/// available. A module the engine refuses returns `Module::new`'s own error, exactly
+/// as uncached; every cache failure is silent and falls back to compiling.
+pub(crate) fn user_module(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Module> {
+    cached_user_module(engine, bytes, || Module::new(engine, bytes))
+}
+
+/// `user_module`'s cache around `compile`, which builds the module from `bytes`: a
+/// `std:wasm` guest passes `Module::from_binary`, which takes no text.
+pub(crate) fn cached_user_module(
+    engine: &Engine,
+    bytes: &[u8],
+    compile: impl Fn() -> wasmtime::Result<Module> + Sync,
+) -> wasmtime::Result<Module> {
+    if cache_off("modules") {
+        module_cache_trace("off", None);
+        return by_module_size(bytes.len(), || compile());
+    }
+    let Some(root) = user_cache_root() else {
+        return by_module_size(bytes.len(), || compile());
+    };
+    // Both levels: files live in `modules/`, and whoever controls `root` can swap it.
+    let dir = root.join("modules");
+    if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
+        module_cache_trace("rejected (unsafe dir)", Some(&dir));
+        return by_module_size(bytes.len(), || compile());
+    }
+    let wasm_hash = sha256(bytes);
+    let tag = engine_cache_tag(engine);
+    let path = dir.join(format!("{}-{tag}.cwasm", hex(&wasm_hash)));
+    match read_module_cache(engine, &path, &wasm_hash, &tag) {
+        Ok(module) => {
+            module_cache_trace("hit", Some(&path));
+            touch_lru(&path);
+            return Ok(module);
+        }
+        Err(Some(why)) => module_cache_trace(&format!("rejected ({why})"), Some(&path)),
+        Err(None) => module_cache_trace("miss", Some(&path)),
+    }
+    let module = by_module_size(bytes.len(), || compile())?;
+    if let Ok(artifact) = module.serialize() {
+        write_module_cache(&path, &wasm_hash, &tag, &artifact);
+        prune_user_cache(&path);
+    }
+    Ok(module)
+}
+
+/// Load a cache entry, or say why not: `Err(None)` is an ordinary miss (no file),
+/// `Err(Some(why))` an entry that exists and failed a check — it is then recompiled
+/// and overwritten.
+///
+/// SAFETY of the `deserialize` below: wasmtime documents that deserializing bytes it
+/// did not produce is undefined behaviour, and that its own header check (version,
+/// target, engine configuration) is NOT a defence against corruption. Every byte
+/// handed to it here has passed an exact SHA-256 comparison against the digest this
+/// host stored when it serialized that artifact under this engine tag for this wasm,
+/// so what reaches wasmtime is byte-for-byte what `Module::serialize` produced. The
+/// digest is not a MAC: a writer that recomputes it can forge an entry. Precondition,
+/// checked by the caller (`private_cache_dir`): only this user can write the directory,
+/// so such a writer already had the power to replace the `vl` binary.
+fn read_module_cache(
+    engine: &Engine,
+    path: &std::path::Path,
+    wasm_hash: &[u8; 32],
+    tag: &str,
+) -> std::result::Result<Module, Option<&'static str>> {
+    let file = std::fs::read(path).map_err(|_| None)?;
+    if file.len() < MODULE_CACHE_HEADER || &file[..8] != MODULE_CACHE_MAGIC {
+        return Err(Some("bad header"));
+    }
+    if &file[8..40] != wasm_hash || &file[40..56] != tag.as_bytes() {
+        return Err(Some("key mismatch"));
+    }
+    let len = u64::from_le_bytes(file[88..96].try_into().unwrap());
+    let artifact = &file[MODULE_CACHE_HEADER..];
+    if len != artifact.len() as u64 {
+        return Err(Some("truncated"));
+    }
+    if file[56..88] != sha256(artifact) {
+        return Err(Some("digest mismatch"));
+    }
+    let module =
+        unsafe { Module::deserialize(engine, artifact) }.map_err(|_| Some("incompatible"))?;
+    // LRU: a hit makes the entry young again. Throttled to once a minute so a hot
+    // entry costs no write per run; best-effort (a read-only dir just ages).
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= 60);
+    if stale {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
+    Ok(module)
+}
+
+/// Publish an entry atomically: write a temp file unique to this process AND thread
+/// (`vl test` compiles on several), then rename it into place, so a concurrent reader
+/// sees the whole old file or the whole new one. Best-effort.
+fn write_module_cache(path: &std::path::Path, wasm_hash: &[u8; 32], tag: &str, artifact: &[u8]) {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let mut file = Vec::with_capacity(MODULE_CACHE_HEADER + artifact.len());
+    file.extend_from_slice(MODULE_CACHE_MAGIC);
+    file.extend_from_slice(wasm_hash);
+    file.extend_from_slice(tag.as_bytes());
+    file.extend_from_slice(&sha256(artifact));
+    file.extend_from_slice(&(artifact.len() as u64).to_le_bytes());
+    file.extend_from_slice(artifact);
+    if file.len() != MODULE_CACHE_HEADER + artifact.len() {
+        return; // a tag that is not 16 bytes would misplace every field after it
+    }
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::write(&tmp, &file).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// Bring the whole user cache back under `cache_max_bytes` by deleting the least-recently-used
+/// entries (`*.cwasm` with a seed sidecar's `*.ok`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
+/// oldest mtime first (a hit makes its entry young through `touch_lru`; `ours`, just written, is
+/// never a candidate), plus temp files a killed process left more than an hour ago. Called only
+/// after a miss wrote an entry, so the warm path never lists a directory, and it passes unless
+/// the root's `.last-prune` stamp is missing or older than `CACHE_PRUNE_EVERY`. Two processes
+/// pruning at once is harmless.
+pub(crate) fn prune_user_cache(ours: &std::path::Path) {
+    let Some(root) = user_cache_root() else { return };
+    let stamp = root.join(".last-prune");
+    let recent = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < CACHE_PRUNE_EVERY);
+    if recent || std::fs::write(&stamp, b"").is_err() {
+        return;
+    }
+    let mut dirs = vec![root.clone(), root.join("modules"), root.join("compile"), root.join("args"), root.join("seed")];
+    // An explicit `$VL_SEED_CACHE_DIR` outside the root is its owner's to bound (CI's is per job).
+    if let Some(d) = seed_cache_dir().filter(|d| d.starts_with(&root) && !dirs.contains(d)) {
+        dirs.push(d);
+    }
+    let mut live: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for dir in &dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".tmp") {
+                if mtime.elapsed().is_ok_and(|a| a.as_secs() > 3600) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            } else if name.ends_with(".ok") && !path.with_extension("cwasm").exists() {
+                let _ = std::fs::remove_file(&path);
+            } else if [".cwasm", ".m", ".r"].iter().any(|s| name.ends_with(s)) && path != ours {
+                live.push((mtime, meta.len(), path));
+            }
+        }
+    }
+    let max = cache_max_bytes();
+    let ours_len = std::fs::metadata(ours).map_or(0, |m| m.len());
+    let mut total: u64 = ours_len + live.iter().map(|e| e.1).sum::<u64>();
+    if total <= max {
+        return;
+    }
+    live.sort_by(|a, b| a.0.cmp(&b.0)); // oldest first
+    for (_, len, path) in live {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            let _ = std::fs::remove_file(sidecar_memo(&path));
+        }
+    }
+}
+
+/// Make a cache entry young again for `prune_user_cache`, at most once a minute: an entry in
+/// daily use is only read, so without this its mtime would stay its write time.
+pub(crate) fn touch_lru(path: &std::path::Path) {
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= 60);
+    if stale {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
     }
 }

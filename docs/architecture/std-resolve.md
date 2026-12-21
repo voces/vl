@@ -37,7 +37,7 @@ and auto-import's specifier choice read the compiler's keys, not a copy of its a
 
 **`root:` resolves against one root per file.** A module's root is the nearest ancestor of its file
 holding a `vl.json` file or a `.git` entry ([modules.md M3.7](../spec/modules.md#m3-7)). The host
-owns the walk, as it owns every read: `scripts/vl-host/src/main.rs:module_root_of` answers a root
+owns the walk, as it owns every read: `scripts/vl-host/src/compile.rs:module_root_of` answers a root
 query, and with no marker above the file it answers `--root`, which the host reads from its own
 command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. Every
 compile asks its entry's root as a recorded read (`note_compiling`), which a cache hit replays, so a
@@ -95,27 +95,27 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 ## Interface
 
-- **Producers** (write the fact): `scripts/vl-host/src/main.rs:std_source` (the root),
+- **Producers** (write the fact): `scripts/vl-host/src/seed.rs:std_source` (the root),
   `scripts/gen-std.vl:collectStdSources` (the embedded copies), `compiler/driver.vl:modAbsKey`
   (a file's identity) and `compiler/driver.vl:modPathKey` (its key), read by
   `modResolveSpecifier`, `modCommitStr`, `modCommitCached`, `modRootCommit` and `modIdKeyOf`;
-  `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor` (a file's
+  `scripts/vl-host/src/compile.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor` (a file's
   root), read through the staged root map by `modIdKeyOf` and `modResolve`;
   `compiler/driver.vl:modResolve` (a specifier's key or refusal), read by the import scan, the
   import diagnostic and the LSP's `WasmChecker.resolveSpecifier`.
-- **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
-  `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
+- **Readers** (consume it): `scripts/vl-host/src/compile.rs:read_module_key` and
+  `scripts/vl-host/src/seed.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
-  `scripts/vl-host/src/main.rs:resolved_std_modules`; the missing-import hint's receiver fit,
+  `scripts/vl-host/src/seed.rs:resolved_std_modules`; the missing-import hint's receiver fit,
   `compiler/check_demands.vl:stdRecvFits`, over the generated table's spelling (builtin leaves,
   type parameters, `[]`, `{[K]:V}`, a leading `readonly`, `|`).
 
 ## Entry points
 
-- `scripts/vl-host/src/main.rs:std_source`: the one root, decided once per process.
-- `scripts/vl-host/src/main.rs:dev_tree`: the development checkout the executable sits in, if any.
-- `scripts/vl-host/src/main.rs:read_module_key`: the single host reply to every module read.
-- `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
+- `scripts/vl-host/src/seed.rs:std_source`: the one root, decided once per process.
+- `scripts/vl-host/src/seed.rs:dev_tree`: the development checkout the executable sits in, if any.
+- `scripts/vl-host/src/compile.rs:read_module_key`: the single host reply to every module read.
+- `scripts/vl-host/src/seed.rs:read_std_module`: a `std:` key to source, with the miss explanation.
 - `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
   `vl:intrinsics` pass verbatim.
 - `compiler/driver.vl:modPathKey`: a file's key in the compilation's form, read by the resolver,

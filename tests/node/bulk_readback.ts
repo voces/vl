@@ -78,7 +78,7 @@ const compiled = seedExists ? new WebAssembly.Module(moduleBytes) : undefined;
 const instantiate = (): Exports =>
   new WebAssembly.Instance(compiled!, {}).exports as unknown as Exports;
 
-/** The host's probe order (`io_mem` in `scripts/vl-host/src/main.rs`). */
+/** The host's probe order (`io_mem` in `scripts/vl-host/src/compile.rs`). */
 const stagingMemory = (exp: Exports): WebAssembly.Memory => {
   const mem = exp.ioMem ?? exp.memory;
   if (!mem) throw new Error("no staging memory exported");

@@ -93,7 +93,7 @@ test("vlRoot: an UNRELATED project's own compiler/std directories resolve to no 
 });
 
 // A directory named `compiler` or `std` alone is NOT the marker — both must be
-// present, the same two `is_dev_tree` (scripts/vl-host/src/main.rs) checks.
+// present, the same two `is_dev_tree` (scripts/vl-host/src/seed.rs) checks.
 test("vlRoot: one marker alone (compiler/ without std/, or the reverse) is not a root", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vl_root_half_"));
   resetVlRootCache();

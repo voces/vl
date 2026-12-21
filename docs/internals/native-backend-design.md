@@ -468,7 +468,7 @@ under every long-range answer, including "use an existing backend" (§2.7), and 
 - **Helps every option:** (a) must have it, because a WASI `vl` contains its own tool logic. (b)
   and (c) must have it to delete Rust. An external backend (§2.7) also needs it unless Rust stays.
   It also shrinks `main.rs` regardless of whether any backend is ever built.
-- **Collisions:** it touches `scripts/vl-host/src/main.rs`, `compiler/cli*.vl`, `std/fs.vl` and
+- **Collisions:** it touches `scripts/vl-host/src/`, `compiler/cli*.vl`, `std/fs.vl` and
   `std/process.vl`. STD-1 owns `std/*.vl`, so the floor rows wait for STD-1 or go through it.
 
 **I-2. N0, the input census.** It is cheap. This document's census took three commands and about
@@ -692,7 +692,7 @@ Run from the checkout root at `d3b50926`. `$S` is a scratch directory.
     #   |compile_vl|run_program|cli_pump → embedding;  everything else → CLI
 
     # 1.2 wasmtime API use
-    grep -noE '(cfg|config)\.[a-z_]+\(' scripts/vl-host/src/main.rs | sort | uniq -c
+    grep -noE '(cfg|config)\.[a-z_]+\(' scripts/vl-host/src/*.rs | sort | uniq -c
     grep -c 'Trap::\|WasmBacktrace\|GuestProfiler\|set_fuel' scripts/vl-host/src/*.rs
 
     # 1.3 the seed's wasm

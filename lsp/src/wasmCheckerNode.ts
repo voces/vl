@@ -12,7 +12,7 @@
 // hover, no inlay hints, and no way to tell that apart from a clean file. The
 // only symptom was one line in the server log.
 //
-// The CLI had already solved this. `scripts/vl-host/src/main.rs` resolves
+// The CLI had already solved this. `scripts/vl-host/src/seed.rs` resolves
 // `--compiler → $VL_COMPILER_WASM → ./build/vl-compiler.wasm → embedded`, the last
 // rung being a seed baked into a release binary so a distributed `vl` runs
 // anywhere. This mirrors that ladder and adds the rung an editor needs: a copy shipped inside
