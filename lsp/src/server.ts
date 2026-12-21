@@ -97,19 +97,12 @@ const connection = createConnection(ProposedFeatures.all);
 // Create a manager for open text documents
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
 
-// The workspace's `std/` source dir, when the workspace root is known — feeds
-// the `withStd` std-module precedence (workspace files win over the embedded
-// map, so dogfooding in the compiler repo sees `std/` edits live). A thunk
-// because readers are built at module load while the root arrives in
-// `onInitialize`; a workspace without a `std/` dir simply never satisfies a
-// read there and falls through to the embedded map.
+// The workspace's `std/` dir, which `withStd` reads before the embedded map. Set in
+// `onInitialize`; a workspace without one falls through to the embedded map.
 let workspaceStdDir: string | undefined;
 const getStdDir = (): string | undefined => workspaceStdDir;
 
-// Module-aware analysis reads sibling `.vl` files: it prefers the open document
-// buffers (so unsaved edits are seen) and falls back to disk; `std:` keys are
-// served via `withStd`. Keyed on the open-document URIs the manager tracks
-// (see `makeWorkspaceReader`).
+// Reads sibling `.vl` files from open buffers, then disk; `std:` keys go through `withStd`.
 const workspaceReader = makeWorkspaceReader(
   {
     get: (uri: string) => documents.get(uri),
@@ -118,18 +111,15 @@ const workspaceReader = makeWorkspaceReader(
   getStdDir,
 );
 
-// The current document's module key: its filesystem path (modResolveSpecifier
-// resolves relative imports against this). Falls back to a synthetic key for a
-// non-`file:` URI (e.g. untitled buffers) — such a doc has no resolvable
-// relative imports, so analysis degrades to single-file, which is correct.
+// A document's module key: its filesystem path. A non-`file:` URI (an untitled buffer) has no
+// resolvable relative imports, so it checks single-file.
 const entryKeyOf = (uri: string): string => uriToPath(uri);
 
 // The workspace folder this server is operating on
 let workspaceFolder: string | null;
 
-// The self-hosted compiler, loaded from the wasm seed in `onInitialize`. `undefined`
-// when the seed is absent or this host can't instantiate it (no WasmGC); every
-// handler then returns an empty/no-op result.
+// The seed-backed checker, loaded in `onInitialize`; undefined without a usable seed, and every
+// handler then answers empty.
 let wasmChecker: WasmChecker | undefined;
 
 const severityMap: Record<VLSeverity, DiagnosticSeverity> = {
@@ -146,14 +136,8 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
   deprecated: DiagnosticTag.Deprecated,
 };
 
-// Most-recently-computed VL lint diagnostics per document URI. `onCodeAction`
-// only receives the diagnostics VS Code pre-filtered to the requested range in
-// `params.context.diagnostics`; when the cursor sits off a diagnostic's exact
-// range (e.g. on the variable name while the `prefer-const` range is on the `let`
-// keyword) that diagnostic is absent and no fix would be offered. We cache the
-// diagnostics here as they're published so `onCodeAction` can additionally
-// surface fixes for any cached `vl` diagnostic on a line overlapping the
-// request — purely additive discoverability over the editor-supplied set.
+// The last published `vl` diagnostics per URI. `onCodeAction` receives only the diagnostics
+// overlapping the request range, so it also offers fixes for cached ones on overlapping lines.
 const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
 
 // `uri`'s path as `lint()`'s `path` argument wants it (`vlRoot.ts`).
@@ -185,9 +169,8 @@ const toLspDiagnostic = (uri: string) => (d: VLDiagnostic): Diagnostic => ({
   severity: severityMap[d.severity],
   range: d.range,
   code: d.code,
-  // The code's structured payload (LSP 3.16 `Diagnostic.data`) — a client that
-  // round-trips it hands the quick-fix its answer with no second query. One that
-  // does not is covered by `ufcsImportModules`' fall back to the server's cache.
+  // The code's payload (LSP `Diagnostic.data`), so a quick-fix needs no second query. A client
+  // that drops it is covered by `ufcsImportModules`' cache lookup.
   data: d.data,
   source: d.source,
   // `unnecessary` → VS Code dims/greys the span (unused/unreachable code).
@@ -196,51 +179,26 @@ const toLspDiagnostic = (uri: string) => (d: VLDiagnostic): Diagnostic => ({
   relatedInformation: relatedOf(uri, d),
 });
 
-// ---- Project-wide unused-export hints (debounced workspace pass) ------------
-//
-// A debounced workspace crawl runs on document SAVE (and on a 3-second idle
-// after edits). The crawl is NOT per-keystroke — it enumerates up to 500 .vl
-// files, parses each to build a project-wide USE-MAP, and publishes `hint`
-// diagnostics for exported symbols that have zero references anywhere in the
-// project. These hints are merged with the file's regular lint/type diagnostics
-// when the workspace pass completes.
-//
-// Cost profile: the pass runs only on save (or after a 3-second idle timer
-// fires). Each file is parsed once (via `parseSymbols`, not full graph-seeded
-// `checkDocument`), so the crawl is lightweight. The 500-file cap from
-// `crossFileReferences` / `MAX_DISK_FILES` is reused.
-//
-// The most-recent use-map is stored here; open documents are re-published
-// whenever a new map is computed (so their hints update after every save).
+// Unused-export hints: a workspace pass on save, or after UNUSED_EXPORT_DEBOUNCE_MS idle,
+// builds the use-map over the capped crawl and re-publishes every open document with its
+// hints merged into the cached lint and type diagnostics.
 
 let lastUseMap: UnusedExportUseMap = new Map();
 
 // Debounce timer handle (Node-style number; cleared on each new edit or save).
 let useMapDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 
-// Delay (ms) between the last edit and a debounced workspace pass. A save
-// triggers the pass immediately (the timer is cleared); idling for 3 seconds
-// after the last keystroke also triggers it.
+// Idle time after the last edit before the workspace pass runs; a save runs it at once.
 const UNUSED_EXPORT_DEBOUNCE_MS = 3000;
 
-/**
- * Run the project-wide unused-export workspace pass: enumerate all .vl files,
- * build the use-map, re-publish diagnostics for every open document (merging
- * the updated hints with the cached lint/type diagnostics).
- *
- * Called on document SAVE (immediate) and by the idle debounce timer.
- */
-// Which open buffer changed when, and which module graph each document's published
-// diagnostics were checked over: a document whose graph holds a module edited since
-// is re-checked by the workspace pass, so an importer stops showing what its
-// dependency's previous text implied.
+// Which open buffer changed when, and which module graph each document's diagnostics were
+// checked over, so the workspace pass re-checks importers of a module edited since.
 let editStamp = 0;
 const editedAt = new Map<string, number>();
 const checkedOver = new Map<string, { stamp: number; graph: string[] }>();
 
-// Re-check every open document whose graph holds a module edited after its own last
-// check. The checker banks each check, so a re-check after a body-only edit serves
-// every module the edit did not reach.
+// Re-check every open document whose graph holds a module edited after its last check. The
+// checker banks each check, so modules an edit did not reach are served.
 const recheckImporters = async (checker: WasmChecker): Promise<void> => {
   for (const doc of documents.all()) {
     const key = entryKeyOf(doc.uri);
@@ -263,14 +221,10 @@ const recheckImporters = async (checker: WasmChecker): Promise<void> => {
 };
 
 const runUnusedExportPass = async (): Promise<void> => {
-  // The pass is driven entirely off the self-hosted checker (the surface scan
-  // and local-use counts). A host that couldn't instantiate the seed has no
-  // checker, so it skips the pass rather than crawling the workspace for nothing.
+  // The pass runs on the checker; without one there is nothing to grade.
   if (wasmChecker === undefined) return;
-  // The pass reads the workspace off DISK, so it is the one place that sees a
-  // dependency changed by something other than an open buffer (a branch switch,
-  // another editor). Bump before it crawls: the memo must not outlive a graph
-  // this pass is about to read differently.
+  // The pass reads disk, so it sees changes made outside open buffers (a branch switch, another
+  // editor); the memo must not outlive them.
   wasmChecker.bumpReaderGeneration();
   await recheckImporters(wasmChecker);
   // Determine the project root (same logic as onReferences).
@@ -309,10 +263,7 @@ const runUnusedExportPass = async (): Promise<void> => {
     });
   }
 
-  // The export-reference-count lenses (D9.4) read this map, so a fresh map
-  // means every visible lens count may have moved — ask the client to re-query
-  // them. Best-effort: a client without `workspace/codeLens/refresh` support
-  // still re-queries on its own edit/save heuristics.
+  // The export-count lenses (D9.4) read this map, so ask the client to re-query them.
   connection.sendRequest(CodeLensRefreshRequest.type).catch(() => {});
 };
 
@@ -321,10 +272,7 @@ const runUnusedExportPass = async (): Promise<void> => {
 const checkDocument = async (uri: string): Promise<void> => {
   const doc = documents.get(uri);
   if (doc === undefined) return;
-  // The most-recently-computed unused-export hints (from the last workspace
-  // pass). Stale relative to this edit — the debounce timer below refreshes
-  // them after idle; publishing the stale set avoids losing them on every
-  // keystroke.
+  // The last pass's hints, republished on every keystroke until the next pass refreshes them.
   const hints = wasmChecker !== undefined
     ? unusedExportHints(
       doc.getText(),
@@ -334,28 +282,13 @@ const checkDocument = async (uri: string): Promise<void> => {
     )
     : [];
 
-  // Diagnostics only — running a program is explicit (the `vl.runFile`
-  // command / Ctrl+F5), never a side effect of editing. (Auto-running on every
-  // change executed arbitrary program logic on each keystroke — e.g. an infinite
-  // loop would hang the server.)
+  // Diagnostics only: running a program is the explicit `vl.runFile` command. The document is
+  // the entry module, checked with its imports, so import errors land on its import
+  // statements. The error tier (`check`) and the lint tier (`lint`) are merged.
   //
-  // Module-aware: the current file is the ENTRY module, parsed against a scope
-  // seeded with its imports' resolved types, so `import { foo } from "./x"`
-  // resolves (no spurious "undeclared") and genuine import errors (bad path,
-  // not-exported, cycle) surface, attributed to the current file's import
-  // statements. Codegen-only diagnostics (the rare `Codegen error:`)
-  // aren't produced here, same trade-off as `vl check`.
-  //
-  // Diagnostics from the self-hosted compiler: the error tier (`check`) plus the
-  // lint tier (`lint`, which `check` excludes). No checker (no seed / no WasmGC in
-  // this host) → no diagnostics.
-  //
-  // `check` RUNS LAST of the three, and that ordering is the keystroke's cost:
-  // it is the only one that leaves a checked module graph behind, and both
-  // `lint` (a parse-only pass over the same instance) and the hints'
-  // `moduleSurface` (which resets the module table) would discard it. The hover
-  // / semantic-tokens / inlay requests that follow an edit then answer off the
-  // staging this leaves, for no second whole-graph check.
+  // `check` runs last: it is the only pass that leaves a checked graph behind, and `lint` and
+  // the hints' `moduleSurface` would discard it. The hover, token and inlay requests after an
+  // edit then reuse it.
   const version = doc.version;
   const stamp = editStamp;
   let diagnostics: VLDiagnostic[] = [];
@@ -385,9 +318,7 @@ const checkDocument = async (uri: string): Promise<void> => {
   // A newer edit superseded this check while it ran: its own check publishes.
   if (!isCurrent(version, documents.get(uri)?.version)) return;
 
-  // Cache the raw VL diagnostics (which carry `code`/`range`/`source`) so
-  // `onCodeAction` can offer fixes by line overlap, not just for the exact
-  // diagnostics VS Code passes back.
+  // Cache the raw diagnostics for `onCodeAction`'s line-overlap fixes.
   diagnosticsByUri.set(doc.uri, diagnostics);
 
   connection.sendDiagnostics({
@@ -405,11 +336,8 @@ documents.onDidChangeContent((event) => {
     `[Server(${process.pid}) ${workspaceFolder}] Document changed: ${event.document.uri}`,
   );
 
-  // ANY open buffer changing moves what `workspaceReader` answers, including
-  // for the OTHER documents that import this one — and their own text is
-  // unchanged, so the checker's prepared-state memo cannot see it. This is the
-  // bump that keeps a hover in an importer from answering with the pre-edit
-  // types of the module just edited.
+  // Any buffer change moves what `workspaceReader` answers for the documents importing this
+  // one, whose own text is unchanged, so the memo must be told.
   wasmChecker?.bumpReaderGeneration();
   editedAt.set(entryKeyOf(event.document.uri), ++editStamp);
   checks.schedule(event.document.uri);
@@ -423,9 +351,7 @@ documents.onDidChangeContent((event) => {
   }, UNUSED_EXPORT_DEBOUNCE_MS);
 });
 
-// A closed document's reader answer changes from its BUFFER to what is on disk
-// — the two differ whenever the buffer was dirty. Nothing else here notices, so
-// the memo is retired the same way an edit retires it.
+// Closing a document switches its reader answer from the buffer to disk, so the memo is retired.
 documents.onDidClose((event) => {
   checks.cancel(event.document.uri);
   connection.console.log(
@@ -434,10 +360,7 @@ documents.onDidClose((event) => {
   wasmChecker?.bumpReaderGeneration();
 });
 
-// On document SAVE: trigger the workspace pass immediately (clear the debounce
-// timer so the idle pass doesn't duplicate work). This is the primary trigger —
-// saves are intentional "I'm done with this file" signals, a natural point to
-// pay the crawl cost. NOT every keystroke.
+// A save runs the workspace pass at once and clears the idle timer.
 documents.onDidSave(async (_event) => {
   if (useMapDebounceTimer !== undefined) {
     clearTimeout(useMapDebounceTimer);
@@ -447,9 +370,7 @@ documents.onDidSave(async (_event) => {
 });
 
 
-// The request context every seed-backed feature in `features.ts` takes: the
-// checker, the document's module key, the workspace reader and this connection's
-// log. Undefined when no seed loaded, and every handler then answers empty.
+// The context every seed-backed feature in `features.ts` takes; undefined without a seed.
 const featureContext = (uri: string): FeatureContext | undefined =>
   wasmChecker === undefined ? undefined : {
     checker: wasmChecker,
@@ -458,9 +379,8 @@ const featureContext = (uri: string): FeatureContext | undefined =>
     log: (msg) => connection.console.log(msg),
   };
 
-// The workspace a cross-module feature crawls: the open buffers and the capped
-// disk crawl under the workspace folder, or under the project root detected from
-// the document when no folder is open.
+// The open buffers and the capped disk crawl under the workspace folder, or under the root
+// detected from the document.
 const featureWorkspace = (uri: string): FeatureWorkspace => ({
   uri,
   openDocs: () => documents.all().map((d) => ({ uri: d.uri, text: d.getText() })),
@@ -472,9 +392,8 @@ const featureWorkspace = (uri: string): FeatureWorkspace => ({
     ),
 });
 
-// Go-to-definition (D2): an imported name jumps to the exporting module's
-// declaration, whose key maps to a `file://` URI or, for `std:`, to the
-// workspace's own `std/` file or the extension's `vl-std:` scheme.
+// Go-to-definition (D2): a `std:` declaration opens the workspace's `std/` file or a
+// `vl-std:` URI (see `crossFileUriOf`).
 connection.onDefinition(async (params): Promise<Location | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
@@ -487,9 +406,7 @@ connection.onDefinition(async (params): Promise<Location | null> => {
   return Location.create(uri, target.range);
 });
 
-// Find-references: single-file first, then the open buffers and the capped disk
-// crawl for a cross-module symbol (see `crossFileReferences` for the root
-// detection, the file cap and the excluded dirs).
+// Find-references: single-file, then open buffers and the crawl for a cross-module symbol.
 connection.onReferences(async (params): Promise<Location[] | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
@@ -522,9 +439,8 @@ connection.onDocumentHighlight(
   },
 );
 
-// Document symbols (D9.3): the nested outline that the Outline view, breadcrumbs,
-// Ctrl+Shift+O and sticky scroll (`editor.stickyScroll.defaultModel` =
-// `outlineModel`) read.
+// Document symbols (D9.3): the nested outline behind the Outline view, breadcrumbs and
+// sticky scroll.
 const outlineKindMap: Record<OutlineSymbolKind, SymbolKind> = {
   function: SymbolKind.Function,
   variable: SymbolKind.Variable,
@@ -556,26 +472,18 @@ connection.onDocumentSymbol(
   },
 );
 
-// Folding ranges (D9.9): bracketed blocks, multi-line paren/bracket groups,
-// `//` comment runs and the leading import block — computed by `foldingRanges`
-// over the shared host tokenizer, so a brace inside a string or a comment never
-// opens a region — plus one region per declaration and block from the seed's
-// extents, which start at the HEADER line rather than at the brace.
-//
-// STILL THE ONE HANDLER THAT WORKS WITH NO SEED. The extents are an argument, not
-// a requirement: with none the lexical scan alone folds every brace, so an editor
-// with a missing or broken seed keeps folding while every other handler above
-// returns null. That is also what `editor.stickyScroll.defaultModel` =
-// `foldingProviderModel` reads, which is how an `if` or a `for` gets to stick.
+// Folding ranges (D9.9): `foldingRanges` over the host tokenizer (braces, multi-line groups,
+// comment runs, the import block) plus one region per seed extent, starting at its header
+// line. This is the one handler that works without a seed: the lexical scan alone still
+// folds every brace, and sticky scroll's `foldingProviderModel` reads it.
 connection.onFoldingRanges((params): FoldingRange[] | null => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
   return foldingRangesAt(doc.getText(), wasmChecker);
 });
 
-// Signature help (D9.10): the callee's parameters while typing a call, the
-// argument under the cursor highlighted. The protocol addresses a parameter by
-// its offset pair into the label, since one substring can occur twice.
+// Signature help (D9.10). Parameters are addressed by offset pairs into the label, since a
+// substring can occur twice.
 connection.onSignatureHelp(async (params): Promise<SignatureHelp | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
@@ -592,18 +500,11 @@ connection.onSignatureHelp(async (params): Promise<SignatureHelp | null> => {
   };
 });
 
-// ---- rename symbol (+prepare) (D9.7) ----------------------------------------
-//
-// `prepareRenameAt` and `renameAt` answer; a deliberate refusal (a std-declared
-// binding, an unattributable alias mix, an invalid new name) becomes a
-// ResponseError carrying the reason, which VS Code shows inline. `rename`
-// re-plans against the request-time text, since prepare and rename are separate
-// requests. Semantics table and safety refusals: `rename.ts`.
+// Rename (D9.7): a refusal (a std binding, an unattributable alias mix, an invalid name)
+// becomes a ResponseError VS Code shows inline. `rename` re-plans against the request-time
+// text. Semantics and refusals: `rename.ts`.
 
-// What counts as a std declaration for rename's hard refusal: the `std:` key
-// scheme, plus the workspace's own `std/` dir (dogfooding in the compiler repo
-// resolves std keys to real files there — renaming those from an editor would
-// corrupt the version-locked std surface just the same).
+// Std declarations, which rename refuses: `std:` keys and files in the workspace's `std/`.
 const isStdKeyForRename = (key: string): boolean => {
   if (isStdKey(key)) return true;
   const stdDir = getStdDir();
@@ -650,13 +551,6 @@ connection.onRenameRequest(async (params) => {
 });
 
 // Hover: the ladder in `hoverAt`, rendered as markdown.
-//
-// D8 stepwise alias expansion (hover verbosity): the renderer (`stringifyType`'s
-// `maxDepth`) supports peeling one alias layer per step. The interactive +/-
-// controls need the proposed LSP 3.18 hover-verbosity API
-// (`HoverParams.context.verbosityLevel` + `Hover.canIncrease`/`canDecrease`),
-// which `vscode-languageserver@9` / protocol 3.17.5 does not have. Once it lands,
-// map the requested level to `maxDepth` and set the two flags; no renderer change.
 connection.onHover(async (params): Promise<Hover | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
@@ -691,11 +585,7 @@ connection.languages.semanticTokens.on(
   },
 );
 
-// Map a neutral completion kind (from `typeFeatures.ts`) to the LSP enum. A VL
-// `type` alias / builtin type maps to `Struct` (VL types are structural objects,
-// not nominal classes) — the closest fit and what semantic tokens treat as a
-// "type". Locals/params are `Variable`; callables are `Function`. `keyword`
-// maps to `Keyword`; `snippet` maps to `Snippet`.
+// Neutral completion kinds to the LSP enum. VL types are structural, so a type maps to `Struct`.
 const completionKind: Record<CompletionKind, CompletionItemKind> = {
   variable: CompletionItemKind.Variable,
   parameter: CompletionItemKind.Variable,
@@ -706,11 +596,9 @@ const completionKind: Record<CompletionKind, CompletionItemKind> = {
   property: CompletionItemKind.Property,
 };
 
-// `completionPresentation` (shared with the playground) puts a typed item's type
-// inline (`labelDetails.detail`) and highlighted in the markdown `documentation`.
-// The top-level `detail` stays unset on purpose: VS Code echoes it on the label row
-// AND in the panel header, so beside `documentation` the type would show twice.
-// `resolve` (D7) turns `[Name]` spans in the doc into links to the definition.
+// `completionPresentation` (shared with the playground) puts the type inline and in the
+// highlighted `documentation`; `detail` stays unset, since VS Code would show it twice.
+// `resolve` (D7) links `[Name]` spans in the doc.
 const toCompletionItem = (
   c: Completion,
   resolve?: DocRefResolver,
@@ -726,11 +614,8 @@ const toCompletionItem = (
     item.insertText = c.insertText;
     item.insertTextFormat = InsertTextFormat.Snippet;
   }
-  // Auto-import items: the providing module on the label row and the import
-  // rewrite on accept. NO sortText demotion: an auto-import name is by
-  // construction not in scope, so its only same-label competitor is the
-  // editor's word-based suggestion, and a demoted item loses that race whenever
-  // the name already appears in the buffer.
+  // Auto-import items show their module and add the import on accept. They are not demoted by
+  // `sortText`, which would lose to the editor's word suggestion for names already in the buffer.
   if (c.description !== undefined) {
     item.labelDetails = { ...item.labelDetails, description: c.description };
   }
@@ -754,23 +639,15 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   return items.map((c) => toCompletionItem(c));
 });
 
-// Document formatting (D4): rewrite the whole document through the self-hosted
-// formatter (`format.vl` via the seed's `wasmChecker.formatSrc`). Returned as a
-// single full-range TextEdit — the formatter is whole-document and idempotent, so
-// a full replace is correct and lets the editor compute a minimal on-disk diff. A
-// parse error / no seed yields `undefined` → no edits (rather than a corrupting
-// partial result).
+// Formatting (D4): one full-document edit from `formatSrc`; a parse error or no seed gives no edits.
 connection.onDocumentFormatting((params): TextEdit[] => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
   return formattingEditsAt(doc.getText(), wasmChecker);
 });
 
-// Quick-fixes (code actions) for lint diagnostics (B17) + organize imports (D9),
-// computed by `codeActionsAt`. The cached `vl` diagnostics are folded in, so a
-// fix is still offered when the cursor sits off the diagnostic's exact range, and
-// `context.only` is honoured per the protocol's kind hierarchy, so a
-// `source.organizeImports` on-save request gets exactly that action.
+// Code actions: lint quick-fixes and organize imports from `codeActionsAt`, with cached
+// diagnostics folded in and `context.only` honoured by kind hierarchy.
 connection.onCodeAction((params): CodeAction[] => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
@@ -787,24 +664,10 @@ connection.onCodeAction((params): CodeAction[] => {
   );
 });
 
-// ---- code lens: export reference counts (D9.4) -------------------------------
-//
-// One lens per EXPORT declaration in the open file: "N refs" (cross-module +
-// same-file), read from `lastUseMap` — the use-map the unused-export workspace
-// pass ALREADY computes on every save. Rendering a lens therefore costs one
-// `moduleSurface` + a map lookup, no crawl; before the first pass has run (or
-// for an export added since it ran) there is simply no lens yet rather than an
-// invented count, and `runUnusedExportPass` requests a client-side lens
-// refresh whenever the map is rebuilt.
-//
-// The click-through is wired in `codeLens/resolve` — the expensive part
-// (reference LOCATIONS, via the same capped cross-file crawl find-references
-// uses) is paid on click, not on render. The resolved command is the
-// extension-side `vl.showReferences`, which revives the JSON-serialized
-// arguments into real `Uri`/`Position`/`Location` values and forwards to
-// `editor.action.showReferences` (the LSP wire strips classes, so the built-in
-// command can't be targeted directly — the standard shim, same as
-// rust-analyzer's).
+// Code lens (D9.4): "N refs" per export from `lastUseMap`, so rendering costs a
+// `moduleSurface` and a lookup; no lens appears before the first pass. Locations are resolved
+// on click in `codeLens/resolve` through the extension's `vl.showReferences`, which revives
+// the serialized arguments for `editor.action.showReferences`.
 
 connection.onCodeLens((params): CodeLens[] => {
   const doc = documents.get(params.textDocument.uri);
@@ -836,19 +699,10 @@ connection.onCodeLensResolve(async (lens): Promise<CodeLens> => {
 
 documents.listen(connection);
 
-// ---- status-bar seed indicator (D9.2) ---------------------------------------
-//
-// Which seed-ladder rung won is the first question when the extension seems to do
-// nothing. Forward `loadWasmChecker`'s origin callback to the client as a
-// custom notification; `extension.ts` renders it in a status-bar item (see
-// `seedStatusView` in typeFeatures.ts). Payload: `SeedOrigin` (label + detail
-// path/command + byte count), or `null` when no seed loaded.
-//
-// Timing: the origin callback fires inside `onInitialize` (the ladder resolves
-// synchronously), but a server may not send notifications before the client's
-// `initialized` handshake — so the latest origin is cached and flushed on
-// `onInitialized`. A later re-fire (the winning rung's mtime moved and the
-// lazy reload picked a rung, possibly the same one) sends immediately.
+// Seed indicator (D9.2): the winning seed rung is sent as `vl/seedOrigin` (null when none
+// loaded) and `extension.ts` shows it in the status bar. The origin fires during
+// `onInitialize`, before notifications are allowed, so it is cached and flushed in
+// `onInitialized`; a later reload sends at once.
 const SEED_ORIGIN_NOTIFICATION = "vl/seedOrigin";
 let clientInitialized = false;
 let seedOriginKnown = false;
@@ -868,29 +722,20 @@ connection.onInitialized(() => {
 
 connection.onInitialize((params) => {
   workspaceFolder = params.rootUri;
-  // The workspace's `std/` dir (for the withStd precedence). No existence
-  // check needed: a missing `<root>/std/NAME.vl` read just falls through to
-  // the embedded map.
+  // A missing `<root>/std/NAME.vl` falls through to the embedded map.
   workspaceStdDir = params.rootUri
     ? join(uriToPath(params.rootUri), "std")
     : undefined;
   connection.console.log(
     `[Server(${process.pid}) ${workspaceFolder}] Started and initialize received`,
   );
-  // Load the self-hosted compiler from the wasm seed. `compilerWasm` overrides the seed path; otherwise it's the
-  // workspace's `build/vl-compiler.wasm`. A seed that can't load (absent, or no
-  // WasmGC in this host) leaves `wasmChecker` undefined — every handler then
-  // returns an empty/no-op result.
+  // Load the seed; `compilerWasm` overrides the ladder below.
   const opts = (params.initializationOptions ?? {}) as {
     compilerWasm?: string;
   };
   const root = params.rootUri ? uriToPath(params.rootUri) : "";
-  // THE SEED LADDER — see `wasmCheckerNode.ts` for why this is a ladder and not a
-  // path. In short: the old single default was `<workspace>/build/vl-compiler.wasm`,
-  // a gitignored artifact of the compiler repo, so the extension silently did
-  // nothing in every project that is not this one. These rungs mirror the CLI's own
-  // `--compiler → $VL_COMPILER_WASM → ./build/… → embedded` resolution and add the
-  // two an editor needs.
+  // The seed ladder (see `wasmCheckerNode.ts`), following the CLI's `--compiler →
+  // $VL_COMPILER_WASM → ./build/… → embedded` order plus the rungs an editor needs.
   const seedSources: SeedSource[] = [];
   if (opts.compilerWasm) {
     seedSources.push({
@@ -915,9 +760,8 @@ connection.onInitialize((params) => {
       path: join(root, "build", "vl-compiler.wasm"),
     });
   }
-  // Shipped beside the server bundle, the last rung, built from the same tree as this server:
-  // an installed CLI is no rung, since a released `vl` embeds the native compiler form, which
-  // V8 cannot run (docs/architecture/README.md §6).
+  // The last rung: the seed shipped beside the server bundle. An installed `vl` is no rung,
+  // since it embeds the native compiler form, which V8 cannot run (docs/architecture/README.md §6).
   seedSources.push({
     kind: "path",
     label: "bundled seed",
@@ -934,9 +778,7 @@ connection.onInitialize((params) => {
       lastSeedOrigin = origin;
       seedOriginKnown = true;
       sendSeedOrigin();
-      // SAY SO WHEN THERE IS NO CHECKER. Every handler returns an empty result
-      // without one, which renders identically to a clean file — that is what made
-      // the missing-seed case cost a debugging session rather than a glance.
+      // No checker means every handler answers empty, which looks like a clean file, so say so.
       if (origin !== undefined) return;
       connection.window.showWarningMessage(
         "VL: no compiler seed found, so diagnostics, go-to-definition and hover " +
@@ -985,9 +827,8 @@ connection.onInitialize((params) => {
       // and refuses non-renameable positions before the client opens the box.
       renameProvider: { prepareProvider: true },
       hoverProvider: true,
-      // Signature help (D9.10). `(` opens the popup and `,` moves the active
-      // parameter; `)` RETRIGGERS rather than triggers, so closing an inner call
-      // hands the popup back to the outer one instead of opening a new session.
+      // `(` opens the popup, `,` moves the active parameter, and `)` retriggers so closing an
+      // inner call hands the popup back to the outer one.
       signatureHelpProvider: {
         triggerCharacters: ["(", ","],
         retriggerCharacters: [")"],

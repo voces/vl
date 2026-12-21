@@ -1,19 +1,8 @@
-// The LSP's view of the workspace as a module graph. The wasm checker resolves
-// and checks imports itself; this file supplies what it reads and turns its
-// module-level answers into editor locations:
-//
-//   • the MODULE READER (`makeWorkspaceReader`): keys are filesystem paths or
-//     `std:` keys; open document buffers win over disk (unsaved edits are seen),
-//     and `std:` is served by `withStd` — the workspace's own `std/` when it has
-//     one, else the embedded `STD_SOURCES` — so the editor agrees with the CLI;
-//   • `file://` URI ↔ path conversion, and the `vl-std:` scheme that opens an
-//     embedded std module read-only;
-//   • the workspace `.vl` crawl (`detectProjectRoot`, `enumerateWorkspaceFiles`);
-//   • cross-file find-references and the unused-export hints, both built on the
-//     checker's `moduleSurface` / `referencesInEntry` / `importedNameSources`.
-//
-// Runtime: the bundled server is node/esbuild, so disk reads use `node:fs`,
-// loaded lazily so the tests can inject their own reader.
+// The LSP's view of the workspace as a module graph. The wasm checker resolves and checks
+// imports itself; this file supplies what it reads and maps its answers to editor locations:
+// the module reader (open buffers over disk, `std:` via `withStd`), `file://` and `vl-std:`
+// URIs, the workspace `.vl` crawl, cross-file find-references and the unused-export hints.
+// `node:fs` loads lazily so tests can inject a reader.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
@@ -21,9 +10,8 @@ import { isStdKey } from "./editorText.ts";
 import type { VLDiagnostic, VLRange } from "../../compiler/diagnostics.ts";
 import type { WasmChecker, WasmModuleSurface } from "./wasmChecker.ts";
 
-// A minimal view of the LSP `TextDocuments` manager — just what the reader needs
-// to consult open buffers. Kept structural so tests can pass a tiny stand-in and
-// so we don't import the Node-only `vscode-languageserver` here.
+// The part of the LSP `TextDocuments` manager the reader needs; structural so tests can pass
+// a stand-in without `vscode-languageserver`.
 export type OpenDocuments = {
   get(uri: string): { getText(): string } | undefined;
 };
@@ -31,10 +19,8 @@ export type OpenDocuments = {
 // ---- file:// URI ↔ filesystem path -----------------------------------------
 
 /**
- * Convert a `file://` URI to a filesystem path. Handles the `file:///abs/path`
- * form (three slashes → leading `/`) and percent-decoding. Non-`file:` URIs are
- * returned unchanged (callers treat them as opaque keys). Mirrors the subset of
- * `vscode-uri`'s `fsPath` we need without the dependency.
+ * A `file://` URI as a filesystem path, percent-decoded. Other URIs are returned unchanged
+ * as opaque keys.
  */
 export const uriToPath = (uri: string): string => {
   if (!uri.startsWith("file://")) return uri;
@@ -61,21 +47,10 @@ export const pathToUri = (path: string): string => {
 // ---- std: module reads -------------------------------------------------------
 
 /**
- * Wrap a {@link ModuleReader} so `std:` module keys resolve (docs/std-design.md
- * D3). A `std:` key is served from, first hit wins:
- *   1. the workspace's own `std/` dir when one is known (`getStdDir`) — read
- *      through the INNER reader so open-buffer edits to std sources win over
- *      disk, and a workspace WITHOUT the file falls through; this is what lets
- *      dogfooding in this repo see `std/` edits live, ahead of the embedded
- *      map bundled with the extension;
- *   2. the GENERATED embedded map (`std/embedded.ts`, `vl run scripts/gen-std.vl`) —
- *      the no-filesystem path the bundled LSP and the playground rely on.
- * Every other key passes through unchanged. Used by {@link makeWorkspaceReader}
- * and by the wasm checker's fetch loop (`wasmCheckerNode.ts`), so the editor
- * agrees with the CLI about std.
- *
- * `getStdDir` is a thunk because the workspace root is only known after
- * `onInitialize`, while readers are constructed at module load.
+ * Wrap a {@link ModuleReader} so `std:` keys resolve as the CLI resolves them: first the
+ * workspace's own `std/` (`getStdDir`, read through the inner reader so open buffers win),
+ * then the generated embedded map (`std/embedded.ts`). Other keys pass through. `getStdDir`
+ * is a thunk because the workspace root is known only after `onInitialize`.
  */
 export const withStd = (
   read: ModuleReader,
@@ -92,16 +67,9 @@ async (key: string): Promise<string | undefined> => {
   return STD_SOURCES[key];
 };
 
-// ---- vl-std: URIs for embedded std sources -----------------------------------
-//
-// A `std:` module key names no filesystem path, so a cross-file location into a
-// std module (go-to-definition on a std export) can't be a `file://` URI — the
-// old `pathToUri("std:test")` produced a bogus `file://std%3Atest` the editor
-// errored on. Instead, std locations use a dedicated `vl-std:` scheme whose
-// content the EXTENSION serves from the same generated embedded map the checker
-// reads (`std/embedded.ts`, via a TextDocumentContentProvider in
-// `extension.ts`): a read-only tab with the real std source, at ranges that
-// can't drift because both bundles are generated from the same tree.
+// A `std:` key names no file, so a location in a std module uses the `vl-std:` scheme. The
+// extension serves it read-only from the same embedded map the checker reads
+// (`extension.ts`), so ranges match the source.
 
 /** URI scheme for embedded std sources (`extension.ts` registers the provider). */
 export const VL_STD_SCHEME = "vl-std";
@@ -115,15 +83,9 @@ export const stdUriPathToKey = (path: string): string =>
   `std:${path.replace(/^\//, "").replace(/\.vl$/, "")}`;
 
 /**
- * The URI a cross-file location at module `key` should open.
- *
- * A non-`std:` key IS a filesystem path → `file://`. A `std:` key's source came
- * from {@link withStd}'s read precedence, and the URI mirrors it exactly so the
- * document a jump opens is byte-for-byte the source the checker resolved the
- * position against: the workspace's own `std/NAME.vl` when it exists
- * (dogfooding in the compiler repo — the real, editable file), else a
- * `vl-std:` URI served read-only from the embedded map. `exists` is injectable
- * so tests can avoid the real filesystem.
+ * The URI a location in module `key` opens, mirroring {@link withStd}'s precedence so the
+ * opened text is the text the checker resolved against: a path key is `file://`; a `std:`
+ * key is the workspace's `std/NAME.vl` when it exists, else a `vl-std:` URI.
  */
 export const crossFileUriOf = (
   key: string,
@@ -142,17 +104,9 @@ export const crossFileUriOf = (
 // ---- workspace ModuleReader -------------------------------------------------
 
 /**
- * Build a {@link ModuleReader} keyed on FILESYSTEM PATHS that prefers the LSP's
- * open document buffers (so unsaved edits are analyzed) and falls back to reading
- * the `.vl` file from disk. `documents` is the LSP `TextDocuments` manager (or a
- * test stand-in); `readDisk` is injectable so tests can avoid touching the real
- * filesystem (defaults to `node:fs`'s `readFileSync`).
- *
- * Keys are plain filesystem paths (what `modResolveSpecifier` produces for relative
- * specifiers resolved from a path-shaped `fromKey`) or `std:` module keys,
- * served via {@link withStd} (workspace `std/` dir when `getStdDir` yields one,
- * else the embedded map). Open buffers are keyed by `file://` URI, so the
- * reader converts the path key back to a URI to consult them.
+ * A {@link ModuleReader} over filesystem-path keys that prefers open document buffers
+ * (looked up by `file://` URI) and falls back to disk. `std:` keys go through
+ * {@link withStd}. `readDisk` is injectable for tests.
  */
 export const makeWorkspaceReader = (
   documents: OpenDocuments,
@@ -167,25 +121,18 @@ export const makeWorkspaceReader = (
     return readDisk(key);
   }, getStdDir);
 
-// `node:fs` is loaded via `createRequire` rather than a static `import … from
-// "node:fs"`: this module is also bundled for the browser (the playground), where no
-// `node:fs` exists, and `createRequire` keeps the type surface to our own minimal
-// `FsModule` shape. esbuild (`--platform=node`) bundles this fine — `node:fs` is a
-// runtime built-in. The result is cached after first load.
+// `node:fs` loads through `require` at runtime, because this module is also bundled for the
+// browser, where there is no `node:fs`. The result is cached.
 type FsModule = { readFileSync(path: string, encoding: string): string };
-// The server bundle's banner (`lsp/scripts/build.ts`) defines a `require` from
-// `createRequire(import.meta.url)`, available at runtime in the bundled Node server,
-// where `require("node:fs")` resolves the built-in. Elsewhere (the browser bundle,
-// tests that inject a reader) `require` is absent and the injected reader is used.
+// The server bundle's banner (`lsp/scripts/build.ts`) defines `require`. Elsewhere it is
+// absent and the injected reader is used.
 declare const require: ((id: string) => unknown) | undefined;
 let fsModule: FsModule | undefined;
 const loadFs = (): FsModule | undefined => {
   if (fsModule) return fsModule;
   if (typeof require !== "function") return undefined;
   try {
-    // The specifier is assembled at runtime so a bundler can't treat it as a static
-    // module reference for the browser build. esbuild still bundles `node:fs` as the
-    // runtime built-in it is for the server.
+    // Assembled at runtime so the browser bundle does not see a static `node:fs` reference.
     const spec = "node:" + "fs";
     fsModule = require(spec) as FsModule;
     return fsModule;
@@ -203,13 +150,8 @@ const defaultReadDisk = (path: string): string | undefined => {
   }
 };
 
-// ---- cross-file source location ---------------------------------------------
-//
-// The resolved location of an imported name's declaration in its exporting
-// sibling — produced by the self-hosted checker's import/export pass
-// (`wasmChecker.importedNameSources`, shaped onto this by `server.ts`'s
-// `toCrossFileSource`) and consumed by cross-file go-to-definition + the
-// canonical-export resolver below.
+// Where an imported name is declared in its exporting module (from
+// `importedNameSources`, shaped by `server.ts`'s `toCrossFileSource`).
 
 /** A resolved cross-file source location: the exporting module + decl range. */
 export type CrossFileSource = {
@@ -221,25 +163,10 @@ export type CrossFileSource = {
   range: VLRange;
 };
 
-// ---- workspace .vl file enumeration ----------------------------------------
-//
-// Supports the on-disk sibling crawl in `crossFileReferences`.
-//
-// Cap: at most MAX_DISK_FILES `.vl` files are read per request. This bounds
-// memory and parse time for very large repos while still covering all realistic
-// VL projects. The cap is documented in ROADMAP (cross-file refs / H0 phase 3).
-//
-// Excluded dirs (never descended): `.git`, `node_modules`, `dist`, `.claude`,
-// `reference`. These directories are always irrelevant to VL source search and
-// can be large or contain generated code.
-//
-// Project-root detection: the LSP server passes its workspace root when
-// available (the `rootUri` from `onInitialize`). When the caller passes no root,
-// `detectProjectRoot` walks UP from `fromPath` (the key of the symbol's defining
-// module) looking for the nearest ancestor that contains `deno.json`,
-// `package.json`, or `.git`; it stops after at most ROOT_WALK_LIMIT levels to
-// avoid climbing out of the project in monorepo structures. Falls back to the
-// immediate parent directory of `fromPath` if no sentinel is found.
+// The workspace `.vl` crawl behind `crossFileReferences` and the unused-export pass. It reads
+// at most MAX_DISK_FILES files and never descends SKIP_DIRS. Without a workspace root,
+// `detectProjectRoot` walks up from the defining module to the nearest directory holding a
+// WORKSPACE_SENTINELS entry, at most ROOT_WALK_LIMIT levels, else the module's own directory.
 
 /** Maximum `.vl` files read in a single on-disk crawl (cost bound). */
 export const MAX_DISK_FILES = 500;
@@ -249,9 +176,8 @@ export const MAX_DISK_FILES = 500;
 const SKIP_DIRS = new Set([".git", "node_modules", ".claude"]);
 
 /**
- * The file names whose presence in a directory marks it as the workspace the crawl starts
- * from, in the upward walk of {@link detectProjectRoot}. Not a module's root, which
- * `projectRootFor` (vlRoot.ts) finds by the language's markers.
+ * Files marking the workspace the crawl starts from. A module's own root is `projectRootFor`
+ * (vlRoot.ts), found by the language's markers.
  */
 export const WORKSPACE_SENTINELS = ["deno.json", "package.json", ".git"];
 
@@ -259,12 +185,8 @@ export const WORKSPACE_SENTINELS = ["deno.json", "package.json", ".git"];
 const ROOT_WALK_LIMIT = 6;
 
 /**
- * Walk up from the directory containing `fromPath` until a directory that
- * contains one of the {@link WORKSPACE_SENTINELS} is found, or {@link ROOT_WALK_LIMIT}
- * levels are exhausted. Returns that directory's path (no trailing slash).
- *
- * `listDir` is injectable so tests can supply a synthetic directory listing
- * without touching the real filesystem.
+ * The nearest ancestor of `fromPath` holding a {@link WORKSPACE_SENTINELS} entry, within
+ * {@link ROOT_WALK_LIMIT} levels, else `fromPath`'s directory. No trailing slash.
  */
 export const detectProjectRoot = (
   fromPath: string,
@@ -284,14 +206,7 @@ export const detectProjectRoot = (
   return fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : fromPath;
 };
 
-/**
- * Enumerate all `.vl` files under `root` (recursive), skipping
- * {@link SKIP_DIRS}, and returning at most {@link MAX_DISK_FILES} paths.
- *
- * `listDir` and `isDir` are injectable so tests can avoid touching the real
- * filesystem. Both default to the `node:fs`-based implementations used in
- * production.
- */
+/** Every `.vl` file under `root` outside {@link SKIP_DIRS}, at most {@link MAX_DISK_FILES}. */
 export const enumerateWorkspaceFiles = (
   root: string,
   listDir: (dir: string) => string[] = defaultListDir,
@@ -370,31 +285,11 @@ const defaultExists = (path: string): boolean => {
   }
 };
 
-// ---- cross-file find-references --------------------------------------------
-//
-// Scope: references to a symbol are searched in the CURRENT file, every OTHER
-// OPEN document, AND every `.vl` file reachable from the project root that is
-// NOT already in the open-documents set (the on-disk sibling crawl).
-//
-// The crawl is bounded:
-//   • Root detection: use the LSP workspace-folder root when available; otherwise
-//     walk up from the symbol's defining-module path to the nearest ancestor that
-//     contains `deno.json`, `package.json`, or `.git` (at most ROOT_WALK_LIMIT
-//     levels); falls back to the immediate parent directory.
-//   • File cap: at most MAX_DISK_FILES `.vl` files are read per request.
-//   • Excluded dirs: `.git`, `node_modules`, `dist`, `.claude`, `reference`.
-//   • The crawl is only triggered when the symbol has cross-module identity
-//     (same gate as the open-docs path) — purely-local symbols short-circuit
-//     before any disk I/O.
-//   • Open-document text takes priority over disk (unsaved edits win); on-disk
-//     results are deduplicated against already-found open-doc refs by URI.
-//
-// A symbol's identity across files is its CANONICAL export: the
-// `(exportingKey, exportedName)` pair. Within the exporting module the symbol is
-// the local declaration of `exportedName`; in an importing module it's whatever
-// LOCAL name aliases that export (`import { exportedName as local }`). So we
-// resolve the cursor to a canonical export, then, per open document, find the
-// local name that denotes it and collect that binding's occurrences.
+// Cross-file find-references searches the current file, other open documents and the crawled
+// files that are not open (open text wins). A symbol's identity across files is its canonical
+// export, `(exportingKey, exportedName)`: the cursor resolves to it, then each file's
+// occurrences of whatever local name denotes it are collected. Purely local symbols skip the
+// crawl.
 
 /** A located reference: the document URI + the occurrence's 0-based range. */
 export type CrossFileReference = { uri: string; range: VLRange };
@@ -403,11 +298,8 @@ export type CrossFileReference = { uri: string; range: VLRange };
 export type OpenDocument = { uri: string; text: string };
 
 /**
- * The canonical export a symbol denotes: the module that DECLARES it, the name
- * it's exported under, and the 1-based line / 0-based col of that export's
- * declaring name (the `target` shape `WasmChecker.referencesInEntry` consumes).
- * `undefined` when the symbol isn't a cross-module symbol (a purely-local
- * binding, or an unresolvable import) — the caller then stays single-file.
+ * The canonical export a symbol denotes: declaring module, exported name, and the name's
+ * 1-based line and col (the `target` of `WasmChecker.referencesInEntry`).
  */
 type CanonicalExport = {
   key: string;
@@ -417,19 +309,10 @@ type CanonicalExport = {
 };
 
 /**
- * Resolve the symbol named `name` (used in the document at `entryKey`) to its
- * canonical export, off the SELF-HOSTED checker, or `undefined`. With `at`, the
- * checker's site-resolved declaration under that cursor decides: declared in another
- * module → that module's declaration; declared here → this module's export of it, if
- * exported. Only that answer tells apart two same-named `self`-functions a method call
- * picks between. Without `at`, or off any binding the checker tracks (an import
- * specifier), the name decides:
- *   - `name` is IMPORTED here → the sibling's `(key, exportedName, decl pos)`,
- *     recovered directly from `importedNameSources`.
- *   - `name` is a local binding declared+EXPORTED here → `(entryKey, name, decl
- *     pos)` from the entry's own `moduleSurface` export entry.
- * A purely-local (non-exported) binding has no cross-module identity → undefined
- * (the caller reports only same-file references for it).
+ * The canonical export of `name` in `entryKey`, or `undefined` for a non-exported local or an
+ * unresolvable import. With `at`, the checker's site-resolved declaration decides, which
+ * tells apart same-named `self`-functions. Otherwise an imported name maps through
+ * `importedNameSources`, and an exported local through the entry's `moduleSurface`.
  */
 const canonicalExportOf = async (
   name: string,
@@ -488,28 +371,10 @@ const canonicalExportOf = async (
 };
 
 /**
- * Cross-file find-references (H0 phase 3, extended). Given the cursor on a name
- * in the current file, return every reference to that symbol's canonical export
- * across:
- *   1. The current file.
- *   2. Every other OPEN document (`openDocs`).
- *   3. Every `.vl` file discovered by the on-disk sibling crawl (`diskFiles`)
- *      that is NOT already covered by the open-documents set.
- *
- * Returns `undefined` when the symbol has no cross-module identity (a purely
- * local binding); the caller then falls back to the single-file references path.
- *
- * `name` is the identifier under the cursor; `entrySource`/`entryKey` the current
- * document; `openDocs` the other open documents (the current file may be included
- * or not — it's de-duplicated by key); `diskFiles` is the pre-enumerated list of
- * on-disk `.vl` paths (from {@link enumerateWorkspaceFiles} or an injected list in
- * tests — empty for single-file / no-crawl callers); `includeDeclaration` mirrors
- * the LSP flag; `at` is the cursor in `entrySource`, which resolves the symbol by the
- * checker's answer at that site rather than by `name` (see `canonicalExportOf`).
- *
- * De-duplication: a file that appears in BOTH `openDocs` and `diskFiles` is
- * searched exactly once (the open-buffer text wins, so the user's unsaved edits
- * are seen). Locations are not duplicated.
+ * Every reference to the canonical export of the symbol at the cursor, across the current
+ * file, `openDocs` and `diskFiles`; a file in both is searched once, with its open text.
+ * `undefined` when the symbol has no cross-module identity, so the caller stays single-file.
+ * `at` resolves the symbol by the checker's answer at that site (see `canonicalExportOf`).
  */
 export const crossFileReferences = async (
   name: string,
@@ -540,11 +405,7 @@ export const crossFileReferences = async (
     if (!docsByKey.has(key)) docsByKey.set(key, d);
   }
 
-  // Add on-disk files that are NOT already in the open-documents set.
-  // The workspace reader (`read`) is used to fetch their text — it will return
-  // the open-buffer text if the file happens to be open (consistent view), or
-  // fall back to disk. We only skip keys already in `docsByKey` to avoid
-  // double-counting a file that is both listed in `diskFiles` and in `openDocs`.
+  // Crawled files not already open. `read` returns open-buffer text when a file is open.
   for (const diskPath of diskFiles) {
     if (docsByKey.has(diskPath)) continue; // already covered by an open buffer
     const text = await read(diskPath);
@@ -554,16 +415,11 @@ export const crossFileReferences = async (
 
   const refs: CrossFileReference[] = [];
   for (const [docKey, doc] of docsByKey) {
-    // Compile each candidate as its OWN entry off the self-hosted checker: an
-    // entry's committed graph only spans modules it imports, so a reference that
-    // lives in another importer surfaces only in that importer's own compile —
-    // which is exactly why we drive one compile per candidate file and union the
-    // per-candidate (module 0) occurrences here.
+    // Each candidate checks as its own entry: a graph spans only what the entry imports, so a
+    // reference in another importer shows only in that importer's check.
     const occs = await wasmChecker.referencesInEntry(doc.text, docKey, read, target);
     for (const occ of occs) {
-      // An importer has no synthesized declaration occurrence (imports are
-      // parser-skipped), so a decl only appears in the declaring module; drop it
-      // when the client excludes declarations.
+      // Only the declaring module has a declaration occurrence.
       if (occ.isDecl && !includeDeclaration) continue;
       refs.push({ uri: doc.uri, range: occ.range });
     }
@@ -571,74 +427,24 @@ export const crossFileReferences = async (
   return refs;
 };
 
-// ---- project-wide unused-export hints ---------------------------------------
-//
-// A debounced workspace pass (triggered on document save, NOT per-keystroke)
-// builds a global USE-MAP in one crawl: enumerate every .vl file under the
-// project root, parse each, and record every REFERENCE to every exported symbol
-// `(exportingModuleKey, exportedName)`.
-//
-// For each exported symbol in the document being checked: if it has ZERO
-// references anywhere in the project (local uses + cross-module uses), emit a
-// `hint`-severity diagnostic tagged `unnecessary` on the export's name — VS Code
-// will grey/fade it without a squiggle.
-//
-// Design decisions:
-//   • "Used locally but not imported" = NOT unused. An export that the exporting
-//     module itself references (e.g. a recursive function, or a value used in the
-//     same file) is not dead code — only flag exports with zero references
-//     ANYWHERE (local + cross-module). The goal is "never imported or used", not
-//     "never imported".
-//   • Struct FIELDS are out of scope. VL's structural typing makes field-level
-//     usage analysis fuzzy (a type `{x: i32}` matches ANY struct with an `x`
-//     field, so a field could be "used" via a widened receiver without an explicit
-//     import). Field-level unused hints are deferred.
-//   • Exports are already exempt from the normal unused-variable lint (`b.exported`
-//     check in `lint.ts`). These hints are purely additive and do not double-warn.
-//   • The 500-file cap (`MAX_DISK_FILES`) is reused from `crossFileReferences`.
+// Unused-export hints: a debounced pass on save builds one use-map over the crawl, counting
+// for each export `(moduleKey, name)` the importing modules and the same-file uses. An export
+// with neither is dead; one used only in its own module has a redundant `export`. Struct
+// fields are not graded, since structural typing lets any matching receiver use one.
 
 /**
- * Reference counts for a single exported symbol, split by origin:
- *   `cross` — how many OTHER modules import this symbol (cross-module count).
- *   `local` — how many non-declaration occurrences appear within the exporting
- *              module itself (same-file local uses, e.g. a recursive call).
- *
- * Decision matrix in `unusedExportHints`:
- *   cross == 0 && local == 0  → fully dead   → grey the export NAME (existing hint)
- *   cross == 0 && local  > 0  → redundant    → grey the `export` KEYWORD (new hint)
- *   cross  > 0               → real export  → no hint
+ * An export's reference counts: `cross` is the number of importing modules, `local` the
+ * non-declaration uses in its own module.
  */
 export type ExportRefCounts = { cross: number; local: number };
 
-/**
- * The use-map produced by a single project-wide pass: for each
- * `(exportingModuleKey, exportedName)` pair, the split reference counts
- * (`cross` = cross-module imports, `local` = same-file uses).
- * Both counts zero means the export is never referenced anywhere.
- */
+/** Per `(exportingModuleKey, exportedName)`, the reference counts from one project-wide pass. */
 export type UnusedExportUseMap = Map<string, Map<string, ExportRefCounts>>;
 
 /**
- * Build a project-wide use-map in ONE pass over every `.vl` file in `allFiles`.
- *
- * Two kinds of references are counted:
- *
- * 1. CROSS-MODULE: Any `import { name } from "./sibling"` statement is a
- *    reference to `sibling.vl`'s `name` export. We do NOT require that the
- *    importer actually USES the name after importing it (if it doesn't, the
- *    existing `unused-import` lint flags the importer). Counting the import
- *    statement itself avoids needing graph-seeded parsing just to resolve uses of
- *    imported bindings (which `parseSymbols` alone can't do — an unresolved
- *    import binding has no symbol-table occurrences in the single-file parse).
- *
- * 2. SAME-FILE: An exported binding that the exporting module itself references
- *    (e.g. a recursive function, or a `const` exported AND used in the same file)
- *    is NOT dead — the symbol table non-decl occurrences of that binding name
- *    in the same file count as local uses (no seeding needed; the binding is
- *    declared locally and resolves fine in a single-file parse).
- *
- * `read` is the workspace reader (open buffers + disk). `allFiles` is the
- * pre-enumerated list of `.vl` paths to scan (from `enumerateWorkspaceFiles`).
+ * Build the use-map in one pass over `allFiles`. An `import { name }` counts as a cross
+ * reference whether or not the importer uses it (`unused-import` covers that). Same-file
+ * uses are the binding's references minus its declaration.
  */
 export const buildUnusedExportUseMap = async (
   allFiles: string[],
@@ -675,9 +481,7 @@ export const buildUnusedExportUseMap = async (
     inner.set(exportName, { cross: counts.cross, local: counts.local + 1 });
   };
 
-  // Read all sources up front (one async pass over the file list), and resolve
-  // each file's import/export surface off the self-hosted checker. A file the
-  // reader can't serve is skipped.
+  // Read every source and its import/export surface up front; unreadable files are skipped.
   const sources = new Map<string, string>();
   const surfaces = new Map<string, WasmModuleSurface>();
   for (const filePath of allFiles) {
@@ -692,26 +496,16 @@ export const buildUnusedExportUseMap = async (
     for (const exp of surface.exports) ensureEntry(filePath, exp.name);
   }
 
-  // ── PASS 2a: cross-module refs via resolved imports. ───────────────────────
-  // Each resolved `import { name } from "./sibling"` is a reference to
-  // `sibling.vl`'s `name` export, regardless of whether the local binding is
-  // later used (unused-import lint handles "imported but never used"). The
-  // surface already carries the resolved sibling key + exported source name.
+  // Cross-module references: one per resolved import of the export.
   for (const surface of surfaces.values()) {
     for (const imp of surface.imports) addCrossRef(imp.key, imp.name);
   }
 
-  // ── PASS 2b: same-file refs via the checker's reference set. ───────────────
-  // An exported binding used WITHIN the same file (e.g. a recursive exported
-  // function, or a value the file also consumes) is not dead. Find-references on
-  // the export's decl name yields the declaration plus every use; the local-use
-  // count is the reference total minus the declaration occurrence itself.
+  // Same-file references: find-references on the declaration, minus the declaration itself.
   for (const [filePath, surface] of surfaces) {
     const source = sources.get(filePath)!;
     for (const exp of surface.exports) {
-      // A RE-EXPORT declares nothing here, so "same-file uses of the declaration"
-      // is not a question this file can answer — the origin module's own row
-      // carries it. Its cross count (pass 2a) is the one that means something.
+      // A re-export declares nothing here; the declaring module's row carries its uses.
       if (exp.origin !== "") continue;
       const refs = await wasmChecker.referencesAt(
         source,
@@ -730,35 +524,10 @@ export const buildUnusedExportUseMap = async (
 };
 
 /**
- * Produce hint diagnostics for every exported symbol in `entrySource` (at
- * `entryKey`) whose reference counts indicate it is dead or redundant, per
- * `useMap`.
- *
- * Two distinct hint kinds:
- *
- * 1. **Fully dead** (`cross == 0 && local == 0`): the export is never
- *    referenced anywhere — not imported by any other module, and not used
- *    within the exporting file itself. Hints on the export **NAME**.
- *    Code: `unused-export`. Message: "Exported `foo` is never used in the project".
- *
- * 2. **Redundant export** (`cross == 0 && local > 0`): the symbol IS used
- *    within its own module (e.g. a recursive function, or a value also consumed
- *    locally) but no other module ever imports it — so the `export` modifier
- *    is superfluous. Hints on the **`export` keyword** token.
- *    Code: `redundant-export`. Message: "`export` is redundant — `foo` is only
- *    used within this module, never imported".
- *
- * 3. **Real export** (`cross > 0`): used by at least one other module — no hint.
- *
- * Severity: `hint` (no squiggle). Tag: `unnecessary` (VS Code greys the span).
- * Source: `"vl"`.
- *
- * Struct fields are NOT checked here (structural typing makes field-level
- * usage analysis too fuzzy). Only function and value
- * exports are flagged.
- *
- * These hints are designed to be MERGED with the file's regular diagnostics
- * (e.g. lint/type diagnostics from `checkDocument`); they do not replace them.
+ * Hints for the exports of `entrySource` that `useMap` grades dead or redundant, to merge with
+ * its other diagnostics. Dead (`cross == 0 && local == 0`) is `unused-export` on the name;
+ * redundant (`cross == 0 && local > 0`) is `redundant-export` on the `export` keyword. Both are
+ * `hint` severity tagged `unnecessary`.
  */
 export const unusedExportHints = (
   entrySource: string,
@@ -770,16 +539,11 @@ export const unusedExportHints = (
   const fileExports = useMap.get(entryKey);
   if (fileExports === undefined || fileExports.size === 0) return hints;
 
-  // Build a map from exported name → { nameRange, exportKwRange } off the
-  // self-hosted checker's surface. Native spans are 1-based line / 0-based col;
-  // the LSP range is 0-based line / 0-based char. The decl-name range spans the
-  // name; the keyword range spans the literal `export` (6 chars).
+  // Exported name → its name range and its `export` keyword range, in LSP coordinates.
   const declRanges = new Map<string, VLRange>();
   const exportKwRanges = new Map<string, VLRange>();
-  // A RE-EXPORT (`export { a } from "dep"`) is never hinted: neither fix applies
-  // to it — there is no declaration here to delete, and dropping the `export`
-  // keyword alone would leave `{ a } from "dep"`, which is not a statement. The
-  // question "is `a` used anywhere" belongs to the module that declares it.
+  // A re-export is never hinted: there is no declaration to delete, and dropping `export`
+  // would leave `{ a } from "dep"`, which is not a statement.
   const reExported = new Set<string>();
   const surface = wasmChecker.moduleSurface(entrySource, entryKey);
   for (const exp of surface.exports) {
