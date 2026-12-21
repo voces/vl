@@ -250,8 +250,9 @@ impl Recorder {
 }
 
 /// A "program" guest's side of `std:io`, shared by its import closures: the standard output it
-/// wrote, a trap reason being streamed, and its IO window once a host call has shown it. Only the
-/// embed thread touches it; the locks are for the closures' `Send + Sync`.
+/// wrote, the text being streamed through `__print_char__` (a print's string or a trap's reason),
+/// and its IO window once a host call has shown it. Only the embed thread touches it; the locks
+/// are for the closures' `Send + Sync`.
 #[derive(Default)]
 struct GuestIo {
     out: Mutex<Vec<u8>>,
@@ -876,7 +877,7 @@ fn global(g: &mut Guest, name: &[u8]) -> Reply {
 }
 
 /// `f` on `g`, then what a "program" guest left in its IO window sent on. A trap reason a
-/// previous call streamed but never flushed (its print answered `link`) is dropped first.
+/// previous call streamed but never flushed is dropped first.
 fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
     if let Some(io) = &g.io {
         io.reason.lock().unwrap().clear();

@@ -577,12 +577,12 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 <a id="std3-8"></a>**STD3.8** `std:wasm` loads a WebAssembly module into the running program and calls its
 exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
 an instance with its own state and runs its start function, with its imports bound as the kind
-says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams: standard input is
-empty, standard output is kept, and standard error passes through to the program's; `"recorder"`
-binds every import, each an `(i32) -> ()` function, to record the value it is called with. An
-import the kind does not bind answers `link`, naming it, at instantiation or, for
-one the kind links but refuses, at its first call. A trap in the start function answers `trap`;
-no instance is made, and what it wrote to standard output is lost. `callWasm(i, name, args)`
+says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams and `print`: standard
+input is empty, standard output (`print`'s lines included) is kept, and standard error passes
+through to the program's; `"recorder"` binds every import, each an `(i32) -> ()` function, to
+record the value it is called with. An import the kind does not bind answers `link`, naming it,
+at instantiation. A trap in the start function answers `trap`; no instance is made, and what it
+wrote to standard output is lost. `callWasm(i, name, args)`
 calls an export that takes only `i32`s and answers one `i32`; `callWasmVoid` calls one that
 answers nothing. `pushWasmCodePoints(i, name, text)` calls a one-`i32` export once per code point
 of `text`. `readWasmBytes(i, len, at, args)` collects the bytes that a length export and a
@@ -705,9 +705,9 @@ function answer(i: WasmInstance): i32 {
 
 > Status: until `print` is removed
 > (the `io` design's step 2), a module `vl build` writes still imports
-> `print`'s rows; `"program"` links them so the module links, a guest's `print` answers `link` at
-> its first call, not at instantiation, and a guest's `__trap__` reason reaches the `msg` through
-> them. A forged handle is admitted today, as a forged `Stream` is (D19671).
+> `print`'s rows; `"program"` writes each print to the guest's standard output as `vl run`
+> prints it, and a guest's `__trap__` reason reaches the `msg` through them.
+> A forged handle is admitted today, as a forged `Stream` is (D19671).
 
 > Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
 > value, one-way for an instance that stays usable after a trap, because a tool that drives a
