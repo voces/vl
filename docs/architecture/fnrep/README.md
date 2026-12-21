@@ -826,7 +826,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   instead (inst gaps); removed by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
   bundle parameter's (`compiler/emit_elab.vl:bundleRecordTyOf`); a decided Closure class's is
-  `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.
+  `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads, its
+  bundle half by [`fn-family`](../proposals/fn-family.md).
 - Legacy: mono's callback bake and the builder's constant-lambda call path choose Direct from the
   AST; removed by FNREP R2a.
 - Legacy: a Tag arm is a call node of its own beside its dispatching call, sharing its argument

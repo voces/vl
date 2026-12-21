@@ -144,6 +144,7 @@ line says how much.
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`mod-check`](proposals/mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again | planned |
+| [`fn-family`](proposals/fn-family.md) | a function value created in a keyed unit names its declaration and the creator's key; fnrep resolves its unit at each decided signature | planned |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's, a string's or a number's method call nothing in scope takes finds its std export with no import | built |
