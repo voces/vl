@@ -931,6 +931,9 @@ let monoLamMintedSlots: i32[] = []
 // Every lifted slot a lambda clone took for the instance being built, nested clones included.
 // Never retired, since the instance walks each clone's body once it is registered (D2553).
 let monoLamCloneSlots: i32[] = []
+// The source declarations handed as bundle arguments (`monoElabBundlePin`): their members are the
+// demands' units, so a keyless copy of one serves no read.
+let monoBundleArgDecls: i32[] = []
 
 // `monoProgStmts` indexed by the interned name of each module-scope `LetDecl`, first
 // occurrence winning — `monoModuleLetOf`'s answer whenever the name is one of them. A miss
@@ -21253,11 +21256,34 @@ function monoTwoListArgFail(
 }
 
 // The slot the closure row records for the lambda dispatch arm read `f` in function `fnIx` at
-// signature `sig`: at its lambda, else at the read; -1 where the row holds none.
+// signature `sig`: at its lambda (`monoLamRowFe`), else at the read, else at the lambda a `const`
+// read is bound to; -1 where the row holds none.
 export function monoArmRowFe(f: i32, fnIx: i32, sig: i32): i32 {
-  const inst = monoCadInstOf(fnIx)
-  const own = monoCadRowFe(identDeclOf(f), inst, sig)
-  return if own >= 0 { own } else { monoCadRowFe(unwrapParen(f), inst, sig) }
+  const own = monoLamRowFe(identDeclOf(f), fnIx, sig)
+  if own >= 0 { return own }
+  const r = unwrapParen(f)
+  const fe = monoCadRowFe(r, monoCadInstOf(fnIx), sig)
+  if fe >= 0 || r < 0 || !(nodeAt(r) is Ident) { return fe }
+  const d = identDeclOf(r)
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letKw != "const" { return -1 }
+  return monoLamRowFe(unwrapParen(dn.letInit), fnIx, sig)
+}
+
+// The closure the row keeps for lambda `v` read in `fnIx` at `sig`: under this instance, under
+// none for one lifted out of every instance (D15597), else, for a lambda no encloser instance
+// clones, the one instance per signature every encloser shares, kept under the instance its
+// slot's frame names (D15600). -1 where `v` is no lambda or the row holds none.
+function monoLamRowFe(v: i32, fnIx: i32, sig: i32): i32 {
+  if v < 0 || !(nodeAt(v) is FuncDecl) { return -1 }
+  const own = monoCadRowFe(v, monoCadInstOf(fnIx), sig)
+  if own >= 0 { return own }
+  const free = monoCadRowFe(v, -1, sig)
+  if free >= 0 || cadCloneInst.has(v) { return free }
+  const slot = monoSlotOfLamNode(v)
+  const pf = if slot >= 0 && slot < fnParent.length { fnParent[slot] } else { -1 }
+  if pf < 0 || pf >= fnStmts.length { return -1 }
+  return monoCadRowFe(v, monoCadInstOf(fnStmts[pf]), sig)
 }
 
 // The delivery token for the function value read `read` in function `fnIx` returns: the closure
@@ -21315,9 +21341,22 @@ function monoElabBundlePin(
   }
   if !elabPinIsBundleOf(bt, sigs) { return 1 }
   if monoBundleRecordAt(bt, arg) < 0 { return -1 }
+  monoBundleArgDecls.push(monoValueSrcDecl(arg))
   pinned.push(sNames[bundleRecordRowOfTy(bt)])
   pinTys.push(bt)
   return 0
+}
+
+// The source declaration value `x` names: a function literal, or a name read through `const`
+// aliases; -1 for any other spelling.
+function monoValueSrcDecl(x: i32): i32 {
+  const u = unwrapParen(x)
+  const n = if u >= 0 { nodeAt(u) } else { null }
+  if n is FuncDecl { return elabSrcDecl(u) }
+  const d = if n is Ident { identDeclOf(u) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if dn is FuncDecl { return elabSrcDecl(d) }
+  return if dn is LetDecl && dn.letKw == "const" { monoValueSrcDecl(dn.letInit) } else { -1 }
 }
 
 // Gives bundle record `bt` its row; `bt`, or -1 where no row is minted for it.
@@ -26959,6 +26998,7 @@ export function monomorphize(stmts: i32[]) {
   monoBuiltinCbLamsBuilt = false
   monoDeliveredArgs = []
   monoStubSlots = []
+  monoBundleArgDecls = []
   monoRetCopyReads = []
   mfrInertValues = []
   monoHeldInert = []
@@ -27750,11 +27790,15 @@ function monoPruneTemplates(nDecl: i32, served: i32[]) {
     }
     gp = gp + 1
   }
-  // A hole function's copy that resolves to no one key, where the demands mint its units, serves
-  // none.
+  // A hole function's copy that resolves to no one key, where the demands mint the units of the
+  // bundle it is handed as, serves none.
   for q in served {
     const dfn = nodeAt(fnStmts[q])
-    if dfn is FuncDecl && fnHasUnannotatedParam(q) { monoStubSlot(q, dfn) }
+    if dfn is FuncDecl
+      && fnHasUnannotatedParam(q)
+      && i32ListHas(monoBundleArgDecls, elabSrcDecl(fnStmts[q])) {
+      monoStubSlot(q, dfn)
+    }
   }
   return monoInertArgsStubbed()
 }

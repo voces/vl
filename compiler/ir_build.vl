@@ -9,10 +9,12 @@ import { exprListRep, mfResultKindOf } from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { tagSetAtPos } from "./tag_set_at"
+import { tySameSealed } from "./emit_ty_seal"
 import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
 import {
   ekParent,
   elabDeliveredBundleSigs,
+  elabDeliveredBundles,
   elabKeyAt,
   elabLitElemSig,
   elabSrcDecl,
@@ -81,7 +83,6 @@ import { instFitAt, instFitReadsAt } from "./inst_is"
 import {
   instCallSlotFrom,
   instDeclSlotsMany,
-  instFamilyAnySlot,
   instFamilyKeyed,
   instFamilySlot,
   instFamilySlotFrom,
@@ -91,7 +92,6 @@ import {
   instHeaderOn,
   instHeaderValueSlot,
   instSlotAtSig,
-  instValueDeclOf,
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
@@ -10420,15 +10420,26 @@ function resultMemberCallRhs(b: i32[], c: Call, ix: i32, rx: i32): Rhs {
 }
 
 // The bundle record closure call `c` at key `key` hands its argument `i`: the callee read's own
-// parameter type in this instance where the elaboration delivers it as a bundle, since records of
-// closures share one row whatever their signatures; else `callRefBundleArgOf`'s.
+// parameter type in this instance where the elaboration delivers it as a bundle, else
+// `callRefBundleArgOf`'s. Records of closures share one row whatever their signatures, so a bundle
+// named by its row is refused where another delivered bundle at that row has other signatures.
 function closureBundleArgOf(c: Call, key: string, i: i32): CallRefBundleArg {
   const ct = nodeTyAt(c.callFn, ibFnIx)
   const f = if ct >= 0 && ct < T.tys.length { tyAt(ct) } else { null }
   const pt = if f is TyFunc && i < f.fnParamTypes.length { f.fnParamTypes[i] } else { -1 }
   const sigs = if pt >= 0 { elabDeliveredBundleSigs(pt) } else { [] }
   if sigs.length > 0 { return { bbTy: pt, bbSigs: sigs } }
-  return callRefBundleArgOf(c, ibFnIx, key, i)
+  const bb = callRefBundleArgOf(c, ibFnIx, key, i)
+  const si = if bb.bbTy >= 0 { repRowOfTyStruct(bb.bbTy, repScanLim()) } else { -1 }
+  for t in if si >= 0 { elabDeliveredBundles() } else { [] } {
+    const ts = elabDeliveredBundleSigs(t)
+    let j = 0
+    while j < ts.length && j < bb.bbSigs.length && tySameSealed(ts[j], bb.bbSigs[j]) { j = j + 1 }
+    if (j < ts.length || j < bb.bbSigs.length) && repRowOfTyStruct(t, repScanLim()) == si {
+      irBMiss("bundle argument closure")
+    }
+  }
+  return bb
 }
 
 // Closure call `ix` of `f` at plain key `key`: each argument at its parameter, then the call.
@@ -10445,6 +10456,7 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     starts.push(at)
     // A function handed as a bundle is the record of its closures, as `emitBundleReadArg` writes it.
     const bb = closureBundleArgOf(c, key, i)
+    if ibMiss != "" { return missRhs(ibMiss) }
     if bb.bbTy >= 0 {
       const si = repRowOfTyStruct(bb.bbTy, repScanLim())
       const ba = bundleRecBuild(b, c.callArgs[i], bb.bbSigs, si, bb.bbTy, true)
@@ -26857,11 +26869,7 @@ function cloValueFeOf(ix: i32, dst: i32, dstTy: i32): i32 {
   const fe0 = if n is FuncDecl { fnStmtsPosOf(ix) } else if n is Ident { fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx) } else { -1 }
   const ty = if dst >= 0 { dstTyAt(dst, dstTy) } else { dstTy }
   const fe = instHeaderValueSlot(fe0, ix, ty, ibFnPos)
-  // A header's open read of a family it keys is the family's creation; any other read that names
-  // no instance keeps the clone mono instanced by delivery.
-  const famD = if fe0 >= 0 && fe < 0 { instValueDeclOf(fe0, unwrapParen(ix)) } else { -1 }
-  const fam = if famD >= 0 && instFamilyKeyed(famD) { instFamilyAnySlot(famD) } else { -1 }
-  if fam >= 0 { return fam }
+  // A header's read that names no instance keeps the clone mono instanced by delivery.
   if fe0 >= 0 && fe < 0 {
     irBMiss("open function value")
     return -1
