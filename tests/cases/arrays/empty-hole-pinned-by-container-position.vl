@@ -21,43 +21,32 @@
 // write on the next line pins the hole from, which is the whole point of the leg. The hint is
 // right that inference reaches the same type from the seed literal — and removing the
 // annotation would make the leg a different program.
-// AN EMPTY `[]` REACHING A CONTAINER SLOT, through a producer with no annotation of its own.
-// The D16 companion: that row closed the positions where the CHECKER had already unified the
-// hole with the consuming slot and only the two emit-side readers disagreed. These positions
-// never reached the checker's pin at all — `constrainEmpty` walked an ARRAY destination's
-// element (`const xss: string[][] = [fq()]` has always lowered) but stopped at a STRUCT field,
-// a MAP value and every WRITE spelling. `vl check` exited 0 with no diagnostic, the module was
-// written, and the engine refused it: `type mismatch: expected (ref $type), found (ref $type)`.
-// Filed as D17 and D18 in docs/internals/silent-class-inventory.md; measured over a 231-cell
-// grid (21 positions x 11 element reps), 111 SILENT before, 0 after.
+// An empty `[]` reaching a container slot, through a producer with no annotation of its own.
+// `constrainEmpty` walks an array destination's element (`const xss: string[][] = [fq()]`), a
+// struct field, a map value and every write spelling, through the object/map-value recursion,
+// so the checker pins the hole. The emit side then lowers it from the seed
+// (`emptyArrHoleKind`, read off the literal node). The grid is 21 positions x 11 element reps.
 //
-// The two rows are ONE root, not two: the container differs but the missing walk is the same
-// one, and both close on the object/map-value recursion inside `constrainEmpty`. Nothing on the
-// emit side moved — the D16 seed (`emptyArrHoleKind`, read off the literal node) is what lowers
-// them once the checker pins.
+// Every leg uses an element rep with its own list backing (`string`, `f64`, a struct, a nested
+// list, a closure). The i32/boolean shared backing is the unpinned default, so an i32-only file
+// would pin nothing.
 //
-// Every leg uses an element rep with its OWN list backing (`string`, `f64`, a struct, a nested
-// list, a closure). The i32/boolean shared backing was never red here — the default the
-// unpinned hole fell to happened to be right for it — so an i32-only file would pass on master
-// and pin nothing.
-//
-// ONE PRODUCER PER ELEMENT REP, and that is the rule this change chose, not an accident of
-// the fixture: a hole pins from the FIRST consumer that reaches it and a conflicting second use
-// is then a loud reject. Reusing a single `fq()` across the `string[]` and `f64[]` legs here
-// is a type error, pinned as such in
+// One producer per element rep: a hole pins from the first consumer that reaches it and a
+// conflicting second use is then a loud reject. Reusing a single `fq()` across the `string[]`
+// and `f64[]` legs here is a type error, pinned as such in
 // `tests/cases/arrays/empty-hole-container-conflict-rejected.vl`.
 //
 // The legs:
-//   L1  a STRUCT-FIELD initializer (D17's own repro shape), over five element backings.
-//   L2  a MAP-VALUE index write (D18's own repro shape).
+//   L1  a struct-field initializer, over five element backings.
+//   L2  a map-value index write.
 //   L3  the write spellings that are not a container at all: a plain reassignment, a member
-//       store, `m.set(k, v)` and `xs.push(v)` — each was silent for the same missing pin.
-//   L4  the field of a NESTED object literal, and a struct literal in an ARRAY element and in a
-//       MAP value — the recursion has to descend, not just look one level.
-//   L5  a struct literal as a call ARGUMENT and as a typed RETURN.
-//   L6  a NULLABLE destination (`string[] | null`), which pins through the wrapper.
-//   L7  a DIRECT `[]` in the same slots — the control that already lowered, because the field
-//       annotation seeds the build (`seedFieldListBuild`). It must keep lowering.
+//       store, `m.set(k, v)` and `xs.push(v)`.
+//   L4  the field of a nested object literal, and a struct literal in an array element and in a
+//       map value: the recursion has to descend, not just look one level.
+//   L5  a struct literal as a call argument and as a typed return.
+//   L6  a nullable destination (`string[] | null`), which pins through the wrapper.
+//   L7  a direct `[]` in the same slots, the control: the field annotation seeds the build
+//       (`seedFieldListBuild`).
 
 type W = { xs: string[] }
 type D = { ds: f64[] }
@@ -105,7 +94,7 @@ function sinkW(w: W) { print(w.xs.length) }
 
 function mkW(): W { return { xs: fret() } }
 
-// L1 — the struct-field initializer, the filed D17 program.
+// L1: the struct-field initializer.
 const w: W = { xs: fq() }
 print(w.xs.length)
 
@@ -119,7 +108,7 @@ print(wn.xss.length)
 const wc: WC = { fs: fc() }
 print(wc.fs.length)
 
-// L2 — the map-value index write, the filed D18 program.
+// L2: the map-value index write.
 const m: {[string]: f64[]} = Map()
 m["a"] = fm()
 print((m["a"] ?? [1.0]).length)
