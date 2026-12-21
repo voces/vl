@@ -67,11 +67,9 @@ import {
   fieldRowPackedRow,
   fieldRowSlotTable,
   fieldRowStorageKind,
-  sFieldFlatRow,
   sFieldRowTyAt,
   sFieldTgtStructIdx,
   structIndexOfTy,
-  variantFieldNumKind,
   variantFieldTypeAt,
 } from "./emit_atom_kinds"
 import {
@@ -89,7 +87,6 @@ import {
   capturedKindOf,
   catListKindOfExpr,
   catWidenSideOfBin,
-  coalesceDefaultNullable,
   coalesceNulRefNicheOperand,
   defExprNullable,
   eqConcreteVariantRow,
@@ -160,7 +157,6 @@ import {
   sharedFieldTysIdentical,
   sharedUnionFieldPlan,
   structIndexOfExpr,
-  structListPopGetElem,
   unionBoxStoreTyOf,
   unionBoxTyIxOfExpr,
   unionEqArmPresent,
@@ -239,7 +235,6 @@ import {
 } from "./emit_plan_coerce"
 import {
   BinNulTest,
-  CoalBoxArm,
   NULL_OWN_ATOM,
   NULL_OWN_BOOL,
   NULL_OWN_BOX,
@@ -247,18 +242,13 @@ import {
   NULL_OWN_STR,
   binNulNameTestOf,
   binNulTestOf,
-  coalResultKindOf,
-  coalStashResidualKind,
-  coalValUnionResidualKind,
   deadNullTestOperand,
   isValueUnionOfSet,
-  nulBoxScalarValtype,
   nulCollWrapHeap,
   nulNoneEqRoute,
   nulStrReadRecovers,
   nulTestArmOf,
   nullOwnOfTy,
-  setHasNullAtom,
   unionResidualSoloKindOfSet,
 } from "./emit_plan_null"
 import {
@@ -291,8 +281,6 @@ import {
   vbHeapIdxOfKind,
 } from "./emit_rep"
 import {
-  mvValStructIdxOf,
-  mvValVariantOf,
   narrowedNulStructArm,
   repStructRowOfTy,
   rlElemInnerSlot,
@@ -380,7 +368,6 @@ import {
   mkArrTy,
   mkListTy,
   monoOrigNode,
-  mvValIsRecord,
   mvValKindAt,
   nvDstIdx,
   nvDsts,
@@ -426,7 +413,6 @@ import {
   vbU8ArmUsed,
 } from "./emit_state"
 import {
-  coalResultTyOf,
   fnInPinnedInstance,
   holeOperandTyOf,
   instancePinnedMaps,
@@ -444,7 +430,6 @@ import {
 } from "./emit_ty_canon"
 import {
   SCRATCH_BY_BOTH,
-  coalCallScr,
   i32PushScr,
   listIdxKindOf,
   memReadCheckerAtomKind,
@@ -453,7 +438,6 @@ import {
   nulRefNichePayloadTy,
   refPushScr,
   scratchSlot,
-  sharedFieldRecvSlot,
   strPushScr,
   unionHasAtomK,
   unionHasAtomKindArm,
@@ -576,7 +560,6 @@ import {
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import {
   ArrChunkPlan,
-  CoalOptLeafPlan,
   emitFail,
   emitFailAt,
   lhKind,
@@ -7115,19 +7098,6 @@ export function boxPayloadRowOf(exprIx: i32, fnIx: i32): i32 {
   return rcRowOfTy(nodeTyAt(exprIx, fnIx))
 }
 
-// The kind a `?.` … `??` leaf carries through its `if`, from the field's numeric kind
-// (`fieldRowNumKind`) and whether it is a non-null string: a plain `i32`, `i64`, `f64`, `f32` or
-// `str`; null for a leaf with no `if` blocktype here. A string leaf is claimed earlier by
-// `emitCoalesce`'s string-niche arm (D802), and a box leaf by `emitOptCoalesceBoxLeaf`.
-export function optLeafKindOf(numKind: i32, str: boolean): VKind | null {
-  if numKind == 0 { return "i32" }
-  if numKind == 3 { return "i64" }
-  if numKind == 4 { return "f64" }
-  if numKind == 5 { return "f32" }
-  if str { return "str" }
-  return null
-}
-
 // The form member `vi`'s arm of shared plan `code` takes: a constant `null` arm or a lone
 // literal's atom, reading nothing; a literal set widened to the string, a string narrowed to its
 // atoms, a `null`-beside-set niche boxed; else the field's read (`read`), boxed where the plan boxes.
@@ -7369,17 +7339,6 @@ export function coalWidens(from: i32, to: i32): boolean {
   return false
 }
 
-// The local boxed `??` arm `arm` stashes its operand's box in, taken before the box is written,
-// as legacy takes it: the shared field-receiver slot for a list element, the coalesce-call slot
-// for an operand that cannot be re-read, and -1 for a binding, re-read in place.
-export function coalBoxSlot(arm: CoalBoxArm): i32 {
-  if arm == "elem" { return sharedFieldRecvSlot() }
-  if arm == "callBox" || arm == "callScalar" { return coalCallScr() }
-  if arm == "valBox" || arm == "valScalar" { return -1 }
-  // `boolPop`, `valNoKind`, `callNoKind` and `next` are no boxed arm.
-  return emitFail("coalBoxSlot: `??` arm " + arm + " reads no box")
-}
-
 // How `emitCoalesceOptNulRecord` writes `p?.f ?? d` over a record field `orFi` of struct heap
 // `orHeap`: the field's own row's heap `orTgtHeap` (-1 for none) blocks the `if`, nullable when the
 // default is (`orDefNul`), else the field is recovered non-null.
@@ -7388,206 +7347,6 @@ type OptRecLeafPlan = {
   orFi: i32,
   orTgtHeap: i32,
   orDefNul: boolean,
-}
-
-function optRecLeafPlanOf(
-  e: BinExpr,
-  nsi: i32,
-  nfi: i32,
-  fnIx: i32,
-): OptRecLeafPlan {
-  const ntg = sFieldTgtStructIdx(nsi, nfi)
-  const p: OptRecLeafPlan = {
-    orHeap: sHeapIdx[nsi],
-    orFi: nfi,
-    orTgtHeap: if ntg >= 0 && ntg < sHeapIdx.length { sHeapIdx[ntg] } else { -1 },
-    orDefNul: coalesceDefaultNullable(e.binRight, fnIx),
-  }
-  return p
-}
-
-// The record-field plan over nullable struct row `nsi`, or one whose `orTgtHeap` is -1 where the
-// field is no record.
-export function coalOptRecLeafPlanAt(
-  e: BinExpr,
-  lhs: OptMember,
-  nsi: i32,
-  fnIx: i32,
-): OptRecLeafPlan {
-  const nfi = if nsi >= 0 && nsi < sHeapIdx.length { sFieldIndex(nsi, lhs.omProp) } else { -1 }
-  if nfi < 0 || !eqKindIsRecord(fieldRowKind(sFieldFlatRow(nsi, nfi))) {
-    const no: OptRecLeafPlan = {
-      orHeap: -1,
-      orFi: -1,
-      orTgtHeap: -1,
-      orDefNul: false,
-    }
-    return no
-  }
-  return optRecLeafPlanOf(e, nsi, nfi, fnIx)
-}
-
-// `m[k]?.f ?? d`'s read of field `prop` off map value row `omSl`: the value's heap and the
-// field's index, and the leaf kind its `if` carries; `ofFail` names why legacy refuses, else "".
-export type OptMapFieldPlan = {
-  ofHeap: i32,
-  ofFi: i32,
-  ofLeaf: VKind | null,
-  ofFail: string,
-}
-
-export function optMapFieldPlanOf(prop: string, omSl: i32): OptMapFieldPlan {
-  if !mvValIsRecord(omSl) {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` needs a struct-valued map",
-    }
-  }
-  // An arm-valued map's row is its variant's (`mvValStructIdx` is -1 there), read through the
-  // layout identity the store and `??` default seeds take.
-  let omHeap = -1
-  let omFi = -1
-  let omNum = -1
-  const omVi = mvValVariantOf(omSl)
-  if omVi >= 0 {
-    omFi = variantFieldIndex(omVi, prop)
-    if omFi >= 0 {
-      omHeap = variantHeap(omVi)
-      omNum = variantFieldNumKind(omVi, omFi)
-    }
-  } else {
-    const omSi = mvValStructIdxOf(omSl)
-    const fi = sFieldIndex(omSi, prop)
-    if fi >= 0 && omSi >= 0 && omSi < sHeapIdx.length {
-      omFi = fi
-      omHeap = sHeapIdx[omSi]
-      omNum = fieldRowNumKind(sFieldStart[omSi] + fi)
-    }
-  }
-  if omFi < 0 {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` field is not on the map's value struct",
-    }
-  }
-  const omLeaf = optLeafKindOf(omNum, false)
-  if omLeaf == null {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` over a map read has no `if` blocktype for this field's rep",
-    }
-  }
-  return { ofHeap: omHeap, ofFi: omFi, ofLeaf: omLeaf, ofFail: "" }
-}
-
-// Which arm `emitCoalesceOptMember` writes `p?.f ?? d` (`lhsIx`) along, in its order: a struct-
-// valued map's fused field read, a nullable record's or union arm's field, a nested chain's
-// leaf, a ref list's fused `.get` field, a call with no callee (`badCall`), else the next rungs.
-type CoalOptArm = "mapField"
-  | "nulRecord"
-  | "nulVariant"
-  | "deep"
-  | "badCall"
-  | "listGet"
-  | "next"
-
-export function coalOptArmOf(lhsIx: i32, fnIx: i32): CoalOptArm {
-  const lhs = nodeAt(lhsIx)
-  if !(lhs is OptMember) { return "next" }
-  const omInner = nodeAt(lhs.omObj)
-  if (
-    omInner is Index
-    && exprMap(omInner.idxArr, fnIx)
-    && mapShapeAt(omInner.idxArr, fnIx) >= 0
-  ) {
-    return "mapField"
-  }
-  if exprNullableStruct(lhs.omObj, fnIx) {
-    const nsi = structIndexOfExpr(lhs.omObj, fnIx)
-    if nsi >= 0 && nsi < sHeapIdx.length { return "nulRecord" }
-  }
-  if nulVariantIdxOfExpr(lhs.omObj, fnIx) >= 0 { return "nulVariant" }
-  if coalOptDeepOk(lhs, fnIx) { return "deep" }
-  return coalOptCallArmOf(lhs, fnIx)
-}
-
-// Whether `p?.f`'s receiver is itself a `?.` link whose chain names a struct holding `f`.
-function coalOptDeepOk(lhs: OptMember, fnIx: i32): boolean {
-  if !(nodeAt(unwrapParen(lhs.omObj)) is OptMember) { return false }
-  const dsi = optChainStructIdxOf(lhs.omObj, fnIx)
-  return dsi >= 0 && sFieldIndex(dsi, lhs.omProp) >= 0
-}
-
-// `p?.f ?? d`'s arm over a call receiver: no callee, a ref list's fused `.get`, else the next.
-function coalOptCallArmOf(lhs: OptMember, fnIx: i32): CoalOptArm {
-  const c = nodeAt(unwrapParen(lhs.omObj))
-  if !(c is Call) { return "next" }
-  if c.callFn < 0 { return "badCall" }
-  if c.callFn >= P.nodes.length { return "next" }
-  const gCallee = nodeAt(c.callFn)
-  if !(gCallee is Member) || gCallee.memProp != "get" { return "next" }
-  const gSi = structListPopGetElem(unwrapParen(lhs.omObj), fnIx)
-  return if gSi >= 0 && gSi < sHeapIdx.length && rlRowsMinted() { "listGet" } else { "next" }
-}
-
-// The scalar box kind `??` node `exprIx` unboxes its operand's payload at, or -1 where its result
-// has no scalar rep and is the box itself.
-export function coalBoxRuntimeKind(exprIx: i32): i32 {
-  const bk = boxTagOfTy(nodeTyIxOf(exprIx))
-  if nulBoxScalarValtype(bk) < 0 || vbHeapIdxOfKind(bk) < 0 { return -1 }
-  return bk
-}
-
-// The scalar atom kind of the `scalar | null` box the field read `lhsIx` yields, read off the
-// box's own member set so a hole instance answers too; -1 for any other operand.
-export function coalBoxFieldScalarKind(lhsIx: i32, fnIx: i32): i32 {
-  if lhsIx < 0 || !(nodeAt(lhsIx) is Member) || !exprUnion(lhsIx, fnIx) {
-    return -1
-  }
-  const un = memberUnionFieldNameRead(lhsIx, fnIx)
-  if un == "" && !sharedReadDeliversBox(lhsIx, fnIx) { return -1 }
-  const sid = msSetOfTy(nodeTyAt(lhsIx, fnIx))
-  if !setHasNullAtom(sid) { return -1 }
-  const k = unionResidualSoloKindOfSet(sid)
-  if nulBoxScalarValtype(k) < 0 || vbHeapIdxOfKind(k) < 0 { return -1 }
-  return k
-}
-
-// Whether member read `memIx` is a shared-field dispatch whose arms each deliver their stored
-// value-union box, so the read is a box although no one field row names its union.
-function sharedReadDeliversBox(memIx: i32, fnIx: i32): boolean {
-  const m = nodeAt(memIx)
-  if !(m is Member) { return false }
-  const vis: i32[] = []
-  const fis: i32[] = []
-  const code = sharedUnionFieldPlan(m.memObj, m.memProp, memIx, fnIx, vis, fis)
-  return code == FC_UNION
-    && !sharedFieldAnyArmBoxes(code, vis, fis)
-    && sharedFieldPlanDispatchable(code, vis, fis)
-}
-
-// The plan of `f ?? d` over a field read yielding a `scalar | null` box: the box's atom kind and
-// the `??`'s own scalar kind it widens to, both -1 where no conversion joins them.
-export type BoxFieldPlan = { bfKind: i32, bfRes: i32 }
-
-export function coalBoxFieldScalarPlanOf(
-  e: BinExpr,
-  exprIx: i32,
-  fnIx: i32,
-): BoxFieldPlan {
-  const fk = coalBoxFieldScalarKind(unwrapParen(e.binLeft), fnIx)
-  let rk = coalResultKindOf(exprIx, fnIx)
-  if rk < 0 { rk = fk }
-  if fk < 0 || rk != fk && !coalWidens(fk, rk) {
-    return { bfKind: -1, bfRes: -1 }
-  }
-  return { bfKind: fk, bfRes: rk }
 }
 
 // The null an omitted or explicit-`null` field `fi` of struct row `si` takes, where it is one
@@ -8030,69 +7789,4 @@ export function armWrapLocal(m: i32): i32 {
 // Whether side `ix` of a numeric-union operator is a union (`njMembersOf`), stashed as its box.
 export function numUnionIsUnionSide(ix: i32, fnIx: i32): boolean {
   return njMembersOf(ix, fnIx).length > 0
-}
-
-// Whether boxed `??` arm `arm` reads its operand once into `coalBoxSlot`.
-export function coalBoxStashes(arm: CoalBoxArm): boolean {
-  return arm == "elem" || arm == "callBox" || arm == "callScalar"
-}
-
-// The atom kind boxed `??` arm `arm` reads its default and its unboxed result at: the checker's
-// result kind, or the operand's residual atom where the result names no other. -1 for a box arm,
-// whose default is the result union's box.
-export function coalBoxValueKind(
-  arm: CoalBoxArm,
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  if arm == "elem" { return boxTagOfTy(coalResultTyOf(exprIx, fnIx)) }
-  const ak = coalBoxAtomKind(arm, e, lhsIx, fnIx)
-  if !(arm == "valScalar" || arm == "callScalar") { return -1 }
-  let rk = ak
-  const rn = boxTagOfTy(coalResultTyOf(exprIx, fnIx))
-  if rn >= 0 && rn != nullValKind() { rk = rn }
-  return rk
-}
-
-// The atom kind the box of boxed `??` arm `arm` holds: the element's own, or the operand's one
-// residual member. -1 for an arm that does not unbox.
-export function coalBoxAtomKind(
-  arm: CoalBoxArm,
-  e: BinExpr,
-  lhsIx: i32,
-  fnIx: i32,
-): i32 {
-  return match arm {
-    "elem" => boxTagOfTy(nonNullTy(nodeTyIxOf(e.binLeft)))
-    "valScalar" => coalValUnionResidualKind(lhsIx, fnIx)
-    "callScalar" => coalStashResidualKind(lhsIx, fnIx)
-    "valBox" | "callBox" | "boolPop" | "valNoKind" | "callNoKind" | "next" => -1
-  }
-}
-
-export function coalOptLeafPlanOf(lhs: OptMember, nsi: i32): CoalOptLeafPlan {
-  const no: CoalOptLeafPlan = { olHeap: -1, olFi: -1, olLeaf: null }
-  if nsi < 0 || nsi >= sHeapIdx.length { return no }
-  const nfi = sFieldIndex(nsi, lhs.omProp)
-  if nfi < 0 { return no }
-  const nfRow = sFieldFlatRow(nsi, nfi)
-  const k = fieldRowKind(nfRow)
-  if (
-    eqKindIsRecord(k)
-    || k == "union"
-    || k == "closure"
-    || k == "nulclosure"
-    || k == "map"
-    || k == "nulmap"
-  ) {
-    return no
-  }
-  const leaf = optLeafKindOf(
-    fieldRowNumKind(nfRow),
-    fieldRowIsStr(nfRow, false),
-  )
-  const p: CoalOptLeafPlan = { olHeap: sHeapIdx[nsi], olFi: nfi, olLeaf: leaf }
-  return p
 }

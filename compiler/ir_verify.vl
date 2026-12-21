@@ -56,8 +56,6 @@ import {
   RCellNew,
   RCloTag,
   RClosureEq,
-  RCoalAtomStr,
-  RCoalStr,
   RCoerce,
   RCopy,
   RDeadNever,
@@ -677,8 +675,6 @@ function rhsResultRep(r: Rhs): i32 {
       RCellNew |
       RCloTag |
       RClosureEq |
-      RCoalAtomStr |
-      RCoalStr |
       RCoerce |
       RDeadNever |
       RDeadNullTest |
@@ -1895,50 +1891,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RCoalAtomStr => {
-      use(r.zaL, at)
-      use(r.zaD, at)
-      const l = repNodeAt(opRep(r.zaL))
-      if (
-        !(l is RNullable)
-        || l.rnDisc != 3
-        || !(repNodeAt(l.rnInner) is RAtom)
-      ) {
-        return fail(2, at, "an atom coalesce of a non-`K | null`")
-      }
-      if opRep(r.zaD) != vfStr || dst != vfStr {
-        return fail(
-          2,
-          at,
-          "an atom coalesce's default and result are not strings",
-        )
-      }
-      0
-    }
-    RCoalStr => {
-      use(r.czL, at)
-      use(r.czD, at)
-      const l = repNodeAt(opRep(r.czL))
-      if (!(l is RNullable) || l.rnDisc != 1 || repPrim(l.rnInner) != "str") {
-        return fail(2, at, "a string coalesce of a non-string | null")
-      }
-      // The default is written in the block in place: a literal, or a value at the result's rep.
-      if !(r.czD is OStr) && (dst < 0 || opRep(r.czD) != dst) {
-        return fail(
-          2,
-          at,
-          "a string coalesce's default is neither a string literal nor at its rep",
-        )
-      }
-      if dst >= 0 && dst != l.rnInner && dst != opRep(r.czL) {
-        return fail(
-          2,
-          at,
-          "a string coalesce yields a string or a string | null",
-        )
-      }
-      0
-    }
     RNumCast => {
       use(r.ncV, at)
       if !(r.ncMiss is OVar && r.ncMiss.ov < 0) { use(r.ncMiss, at) }
@@ -2570,184 +2522,6 @@ function endsWriting(body: i32[], out: i32, at: i32) {
   return fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
 }
 
-// Walks a nested body: the temps it defines are out of scope after it.
-// Why a boxed operand's `??` is ill-formed, or "": it reads a union box, or a nullable boxed as a
-// union is (discipline 4).
-function coalBoxWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if nodeIsBoxShaped(lr) { return "" }
-  return "a boxed `??` reads no box"
-}
-
-// Why a nullable reference's `??` is ill-formed, or "": it reads a nullable reference, and its out
-// is that reference, its non-null inner, or a join's box.
-// A niche cell's `??` reads its niche (an atom's, or `boolean | null`'s) and writes the niche or
-// its present value.
-function coalNicheWhy(n: SCoalBox): string {
-  const lr = opRep(n.cbL)
-  const ln = repNodeAt(lr)
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "a niche cell's `??` writes no variable"
-  }
-  const or = vf.irVars[o].vRep
-  if n.cbArm == "litUnion" {
-    if !(ln is RNullable) || ln.rnDisc != 3 {
-      return "an atom niche's `??` reads no atom niche"
-    }
-    if or != lr && or != ln.rnInner {
-      return "an atom niche's `??` yields neither the niche nor its atom"
-    }
-    return ""
-  }
-  if !repBoolNiche(lr) {
-    return "a `boolean | null` `??` reads no boolean niche"
-  }
-  if or != lr && repPrim(or) != "bool" {
-    return "a `boolean | null` `??` yields neither the niche nor a boolean"
-  }
-  return ""
-}
-
-// A `p?.f ?? d` over a nullable record re-reads its receiver, a variable, and yields a scalar.
-function coalOptLeafWhy(n: SCoalBox): string {
-  if !(n.cbL is OVar) { return "an optional field `??` re-reads no variable" }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "an optional field `??` writes no variable"
-  }
-  if repPrim(vf.irVars[o].vRep) == null {
-    return "an optional field `??` yields no scalar"
-  }
-  return ""
-}
-
-// An optional box field's `??` re-reads its receiver and yields a scalar or the union's box.
-function coalOptBoxLeafWhy(n: SCoalBox): string {
-  if !(n.cbL is OVar) {
-    return "an optional box field `??` re-reads no variable"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "an optional box field `??` writes no variable"
-  }
-  const r = vf.irVars[o].vRep
-  if repPrim(r) == null && !(repNodeAt(r) is RBox) {
-    return "an optional box field `??` yields no scalar or box"
-  }
-  return ""
-}
-
-// An optional record field's `??` re-reads its receiver and yields a record or its nullable.
-function coalOptRecLeafWhy(n: SCoalBox): string {
-  if !(n.cbL is OVar) {
-    return "an optional record field `??` re-reads no variable"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "an optional record field `??` writes no variable"
-  }
-  const r = repNodeAt(vf.irVars[o].vRep)
-  if !(r is RRecord || r is RNullable && repNodeAt(r.rnInner) is RRecord) {
-    return "an optional record field `??` yields no record"
-  }
-  return ""
-}
-
-// A `K | null` niche's join `??` reads the atom niche and yields the union's box.
-function coalNulAtomJoinWhy(n: SCoalBox): string {
-  const r = repNodeAt(opRep(n.cbL))
-  if !(r is RNullable) || r.rnDisc != 3 {
-    return "an atom join `??` reads no atom niche"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "an atom join `??` writes no variable"
-  }
-  if !(repNodeAt(vf.irVars[o].vRep) is RBox) {
-    return "an atom join `??` yields no box"
-  }
-  return ""
-}
-
-// A fused `m[k]?.f ?? d` reads its map and key through its probe and yields the field's scalar.
-function coalOptMapFieldWhy(n: SCoalBox, id: i32): string {
-  const mp = n.cbMap
-  if mp == null { return "an optional map field `??` holds no probe" }
-  use(mp.prKey, id)
-  if !mapOperandOk(n.cbL, id) {
-    return "an optional map field `??` reads a receiver that is no map"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "an optional map field `??` writes no variable"
-  }
-  if repPrim(vf.irVars[o].vRep) == null {
-    return "an optional map field `??` yields no scalar"
-  }
-  return ""
-}
-
-// A `boolean | null` niche's join `??` reads the niche and yields the union's box.
-function coalNulBoolJoinWhy(n: SCoalBox): string {
-  if !repBoolNiche(opRep(n.cbL)) {
-    return "a boolean join `??` reads no boolean niche"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "a boolean join `??` writes no variable"
-  }
-  const on = repNodeAt(vf.irVars[o].vRep)
-  const box = nodeIsBoxShaped(on)
-  return if box { "" } else { "a boolean join `??` yields no box" }
-}
-
-// A record field's `??` re-reads its record, a variable, and yields the field's box or its scalar.
-function coalFieldWhy(n: SCoalBox): string {
-  if !(n.cbL is OVar) { return "a field `??` re-reads no variable" }
-  // The record, or a box or nullable record the lowering unwraps to it.
-  const lr = repNodeAt(opRep(n.cbL))
-  const recv = lr is RRecord
-    || lr is RBox
-    || lr is RNullable
-    && (lr.rnDisc == 4 || repNodeAt(lr.rnInner) is RRecord)
-  if !recv { return "a field `??` reads no record" }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length { return "a field `??` writes no variable" }
-  const or = vf.irVars[o].vRep
-  if n.cbArm == "fieldBox" {
-    return if repNodeAt(or) is RBox { "" } else { "a field `??` keeps no box" }
-  }
-  return if repPrim(or) != null { "" } else { "a field `??` unboxes to no scalar" }
-}
-
-function coalNulRefWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if !(lr is RNullable) || lr.rnDisc == 4 || lr.rnInner < 0 {
-    return "a nullable-reference `??` reads no nullable reference"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "a nullable-reference `??` writes no variable"
-  }
-  const or = vf.irVars[o].vRep
-  const on = repNodeAt(or)
-  const boxed = nodeIsBoxShaped(on)
-  // A nullable map's `??` may yield its default's wider map, stored alike (D15050).
-  const ir = repNodeAt(lr.rnInner)
-  const wv = if on is RMap { repNodeAt(on.rmVal) } else { null }
-  const maps = on is RMap
-    && ir is RMap
-    && (on.rmVal == ir.rmVal
-    || wv is RNullable && wv.rnInner == ir.rmVal)
-  // Its inner may be the result's twin as it stands: a list's, or a closure's apart in openness.
-  const twin = listRetag(lr.rnInner, or) || cloHoleRetag(vf, lr.rnInner, or)
-  if !boxed && !maps && !twin && or != opRep(n.cbL) && or != lr.rnInner {
-    return "a nullable-reference `??` yields neither the reference, its inner, its inner's twin, a map whose value widens the inner's, nor a box"
-  }
-  return ""
-}
-
 // Why a `string | null` `??` whose default computes is ill-formed, or "": it reads a nullable
 // string and yields that string or its non-null inner.
 // A propagating `as`'s block reads a nullable reference or string and yields its non-null inner;
@@ -2763,38 +2537,6 @@ function coalAsPropWhy(n: SCoalBox): string {
   }
   if n.cbNull.length == 0 || !exits(n.cbNull[n.cbNull.length - 1]) {
     return "a propagating `as`'s null path does not leave"
-  }
-  return ""
-}
-
-function coalNulStrWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if !(lr is RNullable) || lr.rnDisc != 1 || repPrim(lr.rnInner) != "str" {
-    return "a string `??` reads no nullable string"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "a string `??` writes no variable"
-  }
-  const or = vf.irVars[o].vRep
-  const on = repNodeAt(or)
-  const boxed = nodeIsBoxShaped(on)
-  if !boxed && or != opRep(n.cbL) && or != lr.rnInner {
-    return "a string `??` yields neither the string, its inner, nor a box"
-  }
-  return ""
-}
-
-// Why a shared `scalar | null` field's `??` is ill-formed, or "": it reads a boxed nullable and
-// yields a scalar.
-function coalBoxFieldScalarWhy(n: SCoalBox): string {
-  const ln = repNodeAt(opRep(n.cbL))
-  if !(ln is RNullable) || ln.rnDisc != 4 {
-    return "a box field's `??` reads no boxed nullable"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length || repPrim(vf.irVars[o].vRep) == null {
-    return "a box field's `??` yields no scalar"
   }
   return ""
 }
@@ -3055,28 +2797,15 @@ function labelled(label: i32, out: i32, body: i32[]) {
   return 0
 }
 
-// Why a box stash `??` is malformed, or "": its operand is the box the shared slot holds, a null
-// one's null its tag.
-function coalBoxStashWhy(n: SCoalBox): string {
-  const r = repNodeAt(opRep(n.cbL))
-  if !nodeIsBoxShaped(r) { return "a box stash `??` reads a box" }
-  return ""
-}
-
 // A `??`'s checks: its operand block, operand, out, arm and default. Its own frame, so `stmt`'s
 // per-level frame stays as small as its other arms need.
 function coalBoxCheck(n: SCoalBox, id: i32) {
   // A fused map read's receiver is read by its probe, which may name a global instead.
-  const mapArm = n.cbArm == "mapIndexGetOr" || n.cbArm == "optMapField"
+  const mapArm = n.cbArm == "mapIndexGetOr"
   if (n.cbMap != null) != mapArm {
     return fail(2, id, "a `??` holds a map probe off the map-read arm")
   }
-  if (
-    n.cbLB.length > 0
-    && n.cbArm != "nulRef"
-    && n.cbArm != "nulStr"
-    && n.cbArm != "asProp"
-  ) {
+  if n.cbLB.length > 0 && n.cbArm != "asProp" {
     return fail(
       2,
       id,
@@ -3105,20 +2834,7 @@ function coalBoxCheck(n: SCoalBox, id: i32) {
     "popOr" => coalPopOrWhy(n)
     "listGetOr" => coalListGetOrWhy(n)
     "mapIndexGetOr" => coalMapGetOrWhy(n, id)
-    "nulRef" => coalNulRefWhy(n)
-    "litUnion" | "nulBool" => coalNicheWhy(n)
-    "fieldBox" | "fieldVal" => coalFieldWhy(n)
-    "optLeaf" => coalOptLeafWhy(n)
-    "optBoxLeaf" => coalOptBoxLeafWhy(n)
-    "optRecLeaf" => coalOptRecLeafWhy(n)
-    "optMapField" => coalOptMapFieldWhy(n, id)
-    "nulAtomJoin" => coalNulAtomJoinWhy(n)
-    "nulBoolJoin" => coalNulBoolJoinWhy(n)
-    "boxStash" | "boxRuntime" => coalBoxStashWhy(n)
-    "boxFieldScalar" => coalBoxFieldScalarWhy(n)
-    "nulStr" => coalNulStrWhy(n)
     "asProp" => coalAsPropWhy(n)
-    "boolPop" | "valBox" | "valScalar" | "valNoKind" | "elem" | "callBox" | "callScalar" | "callNoKind" | "next" => coalBoxWhy(n)
   }
   if why != "" { return fail(2, id, why) }
   nested(n.cbNull)
@@ -3759,8 +3475,6 @@ function rhsReadsList(r: Rhs): boolean {
       RCellNew |
       RCloTag |
       RClosureEq |
-      RCoalAtomStr |
-      RCoalStr |
       RCoerce |
       RCopy |
       RDeadNever |
