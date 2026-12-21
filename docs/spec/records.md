@@ -119,9 +119,6 @@ print(p == q) // prints false
 > Status: two records whose declared types differ in a field's type (`{ f: i32 }` beside
 > `{ f: i32 | null }`) compare field by field (D20103).
 
-Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
-is that record's, not the read type's. No scaling-shape case holds it yet.
-
 <a id="t4-4"></a>**T4.4** An object literal must give every field whose type does not admit `null`. A field
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
 
@@ -255,8 +252,6 @@ declared record parameter is instantiated per concrete record. A slot given reco
 layouts holds both: it becomes a view, with no spelling, and `is` may narrow it back to its
 concrete record.
 
-Cost: one instance of a function per concrete record type delivered to its record parameter.
-
 > Status: only option A is built: a slot given records of two layouts is refused with "an
 > existing record keeps its own record layout where it is delivered (no copy is made), and `j` is
 > given records of two layouts" (D18544).
@@ -386,9 +381,6 @@ record field) is refused. A write through a read-only field is refused at the wr
 
 Once built, the permitted deliveries, the shallowness and "not a freeze" fix meanings, so the rule
 is one-way: a deep or freezing read-only would be a new spelling, not a change to this one.
-
-Cost: each read is specialised to the delivered type, with no per-read dispatch and no copy; the
-code holds one specialised body per delivered storage, as [T4.6](#t4-6) holds one per concrete record.
 
 > Status: not scheduled: built when a consumer asks. Lists only today; a
 > read-only field and `readonly R` are parse errors (D2101).

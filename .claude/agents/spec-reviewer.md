@@ -107,13 +107,11 @@ fix, rather than a mechanism ("not supported by codegen").
 **(g) Cost.** Graded on every rule.
 - Check whether the rule forces a run-time cost on programs that do not use the feature: a
   hidden copy, an allocation, boxing, run-time type information, or a check. Zero cost for
-  non-users is the default. A deviation must be chosen and stated.
+  non-users is the default. A deviation must be chosen and stated in the PR body; the spec
+  carries no cost lines.
 - Check whether the rule makes a cost invisible at the spelling: two spellings that read alike
   but differ in complexity or allocation. Examples: `"\{acc}x"` against `acc + "x"`; a
   conversion that copies where a reader expects a view.
-- If the construct has a `Cost:` line, check that the line is testable and names the
-  scaling-shape test that holds it as a code span: `tests/vl-scaling/scaling_shape.test.vl` plus the
-  case name. It names the test and does not link it, because spec links go only to the spec. Check that the named case exists.
 
 Name the program that pays the cost, and run it where the cost is observable (a later write
 that a copy does not see, or a size that scales).

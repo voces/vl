@@ -186,8 +186,6 @@ const s = "abc"
 print(s[5]) // traps
 ```
 
-Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
-
 > Why: Strings are byte-indexed because programs read strings sequentially or relative to their
 > length, almost never by character position; code-point indexing would cost an ASCII fast path
 > and make an indexed loop over non-ASCII text quadratic.

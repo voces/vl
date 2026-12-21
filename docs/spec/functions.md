@@ -1109,12 +1109,6 @@ const g = name // refused: a shape function is a value only where its type param
 > A match whose value is returned takes the instance's arm, and `std:math` is written so; one bound
 > to a local, passed as an argument or under `??` still joins its arms (D19647).
 
-> Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
-> members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
-> the union at every instance, so it computes at the union even where `T` is `i32`; one arm per
-> type computes at that type. Once built, `tests/vl-scaling/scaling_shape.test.vl` case "type match: an
-> untaken arm emits nothing" holds it.
-
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
 `T`, where `T` is a type parameter or an `infer` name that is a record at the instance. Fields
 come in ascending byte order of their names (so `B` before `a`), or, for a flat record
@@ -1222,13 +1216,6 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 > Status: partly built (D18835): field walks, a match or test on `F`, `r.[f] = v` and the record
 > walk literal run; a walk body that uses `F` with no match is refused per field, not at its
 > template.
-
-> Cost: a walk costs nothing at run time: each copy reads its field at a static position. A
-> record under construction is one local and one assigned bit per field until it is finished,
-> and `finish r` tests the bits and builds the record once. The code grows with the fields walked,
-> at each instance. A walk over a walk name is refused, so nesting goes through a call, which the
-> instances share. Once built, `tests/vl-scaling/scaling_shape.test.vl`
-> case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type
 > ([records.md §T4.1](records.md#t4-1)), so the walk takes the one order that does not depend on

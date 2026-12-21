@@ -48,7 +48,7 @@ break is in a dependency body the program cannot reach ([diagnostics.md D4.7](di
    that map inputs to results is a table.
 3. Examples: at least one the rule permits and one it refuses, at its boundary. Programs that
    permit share one example where they can, and an extra example shows a different boundary.
-4. `Why:`, `Cost:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
+4. `Why:` and `Status:`, each only where it applies. A rule whose reason is evident from its text has no `Why:`.
 
 A rule whose prose passes about 40 lines
 is split into lettered sub-rules (`T9.11a`, `T9.11b`) under one heading, each in this shape.
