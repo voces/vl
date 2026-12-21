@@ -79,7 +79,6 @@ an index, never by a spelling.
   `scripts/render-parse-floors.txt` counts renders and type-string parses in the emitter, a
   count that may only fall; `tests/vl-scripts/render_parse_budget.test.vl` validates the ratchet
   against controls.
-- `scripts/registry-census.vl` (removed in #11801; in git history) lists every spelling-keyed registry in the emitter.
 - The corpus pins field-order and alias independence by output, for example
   `tests/cases/types/permuted-named-alias-shares-row.vl`.
 
@@ -103,10 +102,3 @@ not an identity.
   compares it, so a row decision must compare the sets beside the id; removed by FNREP R4.
 - A few emitter sites still parse a rendered spelling back, each a carried floor where no closed
   type exists to read.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- registries keyed by type: from `docs/internals/registry-by-type-id.md` and
-  `docs/internals/union-registry-by-type.md`
-- symbol ids under the keys: from `docs/internals/identifier-interning-design.md`

@@ -1211,7 +1211,7 @@ export const createWasmChecker = (
   // THE HOST<->SEED ABI GENERATION this checker speaks. Kept in step with the Rust
   // host's `HOST_ABI` and the seed's `hostAbi()` — bump all three in the same commit
   // that changes the contract (the guest->host string element unit, the bulk
-  // Load/Store packing, or the CMD_* table). `docs/internals/cli-design.md`.
+  // Load/Store packing, or the CMD_* table).
   const LSP_ABI = 2;
 
   /**

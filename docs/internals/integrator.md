@@ -1,0 +1,73 @@
+# Integrator procedure
+
+The integrator is the owner's main contact. It turns the master plan into chapters, starts a worker for each, checks each PR against the gates, and merges. It executes the plan and does not legislate: the limits are in [`AGENTS.md`](../../AGENTS.md#roles). Workers follow [`worker.md`](worker.md); the supervisor follows [`.claude/agents/supervisor.md`](../../.claude/agents/supervisor.md).
+
+## Where the state is
+
+The integrator keeps nothing that only its conversation knows. Everything another integrator needs is on GitHub:
+
+- **The `integrator-log` issue** (one open issue with that label). Its body is rewritten in place, never appended to, and holds:
+  - `Active integrator`: the account label and the time it took over.
+  - The **lane table**: at most 3 rows of `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
+  - **Pending owner questions** and the **next chapters** in order.
+- **The month's `supervisor-log` issue**: the latest baseline, open watch items, and owner rulings. Read the body and the last comment, not the history.
+- **Each PR's description**: the chapter's proof, verdicts, and handoff card.
+- **The plan**: [`cleanup-master-plan.md`](cleanup-master-plan.md) and `ROADMAP.md`. Only the integrator and owner edit `ROADMAP.md`.
+
+Health at a glance:
+
+```sh
+vl run scripts/check-health-caps.vl
+for f in check_fn_tag check_write_scan emit_elab emit_mono wasmEmit emit_classify; do
+  [ -f "compiler/$f.vl" ] && wc -l "compiler/$f.vl"
+done
+```
+
+Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defect rows (`vl run scripts/inventory/ls.vl -- --status open`), and capability sites (`vl run scripts/capability-probes.vl -- --sites`).
+
+## Accounts and handoff
+
+The work moves between several Claude accounts during a week. Each account has its own project, and so its own integrator; only one is active at a time.
+
+- **Taking over**: read the `integrator-log` body, then the open PRs it lists. Rewrite the `Active integrator` line. Do not re-run finished checks; the PR descriptions carry their results.
+- **Handing off** (usage running low, or the owner says so): update the lane table and pending questions, then stop. A worker started on another account keeps running; its `READY` goes in its PR, so the next active integrator merges it.
+- **Scheduled tasks** belong to one account. If that account cannot run them, the next run on any account audits from the last audited commit, so a missed run leaves no gap.
+
+## Starting a chapter
+
+1. **Concurrency**: at most 3 workers, fewer on lighter models or during repo-wide deletions.
+2. **Whole-file ownership**: two live workers never own the same file. A large file is owned by one chapter or its work is serialized.
+3. **The brief** names one work order and states:
+   - **Goal**: one deliverable, and the legacy code or files it deletes.
+   - **Owned paths**: the exact files or directories the worker may edit.
+   - **Spec and architecture**: the `docs/spec/` rule and `docs/architecture/` page it cites.
+   - **Done when**: the exact `vl test`, `bookkeeping-preflight.vl`, or `ready-check.vl` command.
+   - **Size**: 2 to 3 PRs on frontier models, 1 to 2 on lighter ones.
+4. **Launch**:
+   - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
+   - **Other platforms**: start an isolated session or checkout, run the setup in [`worker.md`](worker.md), and paste the brief.
+5. Add the lane table row.
+6. **New defect ids**: only for a family no active step covers. `git fetch origin`, then `vl run scripts/inventory/ls.vl -- --next` and `--reserve D<lo>-D<hi> <lane>`, and push the reservation before filing.
+
+## Merging
+
+1. The worker reports `READY #<pr> <sha>` with a one-line proof and the net `+A/-D` lines and files.
+2. Check, each as its own command:
+   - The head is still `<sha>`, the PR is mergeable, and required CI on `<sha>` is green.
+   - `vl run scripts/check-health-caps.vl` passes.
+   - Required verdicts are quoted in the PR body and passing (`AGENTS.md`, "Mandatory second-pass reviews"). `PER-ROW` and `UNSOUND` are refusals.
+   - Net size: growth in `compiler/` lines, file count, or any file scheduled for deletion is called out in the PR body, and a move is not labeled a deletion.
+   - `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>` (grep for it, never `tail -1`).
+3. Squash-merge `<sha>` in a separate command. When the merge deletes a large batch (more than 500 files or 2,000 compiler lines), lower the matching ceiling in `scripts/health-caps.json`.
+4. **Revert discipline**: a merge that turns `master` red is reverted, not fixed forward, unless the fix is a verified one-line typo. Do not force catch-up merges on `READY` PRs unless GitHub reports a conflict.
+5. Owner-locked PRs (`AGENTS.md`, "Owner-locked surfaces") wait for the owner's approval on the PR.
+
+## Supervisor findings
+
+The supervisor runs on its schedule; the integrator does not pause for it. After each run, read its scorecard comment on the `supervisor-log` issue.
+- `WATCH`: fold the watch items into the next briefs.
+- `STOP-THE-LINE`: stop merging, carry out the revert or fix it names (or put its yes/no question to the owner), and resume only once the finding is cleared.
+
+## Corpus cell merges
+
+Corpus manifests listed in `.gitattributes` merge by cell key through `scripts/merge-cells.vl`. Each clone opts in once with the `git config merge.vlcells.driver` line in [`worker.md`](worker.md#setup).

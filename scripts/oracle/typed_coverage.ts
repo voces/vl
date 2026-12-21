@@ -1,7 +1,7 @@
 // How often gen_typed's pinned set reaches each axis value of the generators it replaced (the
 // retired gen_fnval.ts and gen_inst.ts; their axes are the tables below, every value kept). A value
 // is reached by a program when its predicate over the program's productions (gen_typed's tags) or
-// its text holds. Every value stays reached at least 5 times (coordinator ruling, 2026-12-04).
+// its text holds. Every value stays reached at least 5 times.
 // Kind: report
 //
 //   node scripts/oracle/typed_coverage.ts [--seeds "1 2 3"] [--count 200] [--check]

@@ -65,8 +65,7 @@ scripts/build-binary.sh         # → dist/vl (host); --target <T> or --all to c
 workflow builds every target this way. The two linux-gnu targets link with `cargo zigbuild`
 against glibc 2.17, so they need `zig` and `cargo-zigbuild`, and they run on Ubuntu 20.04 and
 older. Each binary also carries the seed precompiled for its target's baseline CPU, so a first
-run starts in well under a second instead of compiling the compiler. `deno task compile` is an
-alias for the host build. How a release binary finds its std and seed is in
+run starts in well under a second instead of compiling the compiler. How a release binary finds its std and seed is in
 [`cli.md`](cli.md#where-vl-finds-std-and-its-compiler-seed).
 
 ## binaryen
@@ -79,13 +78,12 @@ byte-identical, `-O` is about 5x faster, and each call skips node's start-up. On
 `gate.sh` sets it itself from `scripts/fetch-binaryen.sh`, which downloads the pinned release
 once into `~/.cache/vl`; Windows has no pinned build there.
 
-## Developer tooling (deno and npm)
+## Developer tooling (npm)
 
-The test suite, the LSP and the playground run on deno and npm. Install the pinned dependencies
-once, then use the tasks:
+The LSP and the playground run on npm. Install the pinned dependencies once, then use the tasks:
 
 ```sh
-deno task install               # = npm ci
+npm ci
 ```
 
 | Task | What it does |

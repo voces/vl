@@ -389,11 +389,3 @@ the rep, and several conversions between disciplines are missing.
 - A per-arm read over a union of lists re-reads its receiver after its index
   (`compiler/emit_classify.vl:armSiteReads`), so an index that writes its own receiver has no order
   the lowering keeps; removed when such a read reads its receiver once, ahead of the index.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- niches: from `docs/internals/unboxed-union-rep-design.md` and `docs/internals/overlapping-arm-defects.md`
-- literal-atoms: from `docs/internals/litunion-compact-rep-design.md`
-- record-arms: from `docs/internals/union-registry-by-type.md` and `docs/internals/tagged-variants-study-2026-11.md`
-- unboxing: from `docs/internals/union-unboxing-design-2026-11.md`

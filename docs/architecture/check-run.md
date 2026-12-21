@@ -45,7 +45,7 @@ drops.
 **Site sets name what a site drops.** A site rolls back a union of family bits (`RB_RETURNS`,
 `RB_GLOBAL_INIT`, `RB_MONO`, `RB_CALL_REJOIN`, `RB_ALL`); a family outside the set keeps what the
 probe wrote. The design's `KEEP_*` lists, each a complement naming what a site keeps, are not
-used. Why (coordinator ruling): under a complement a new family is dropped by default, and at the
+used. Why: under a complement a new family is dropped by default, and at the
 sites that keep most families (lint notes, pinned rows) that drop would silently lose the new
 family's rows; under a drop set it is kept by default, and the armed assertion names every site
 that leaves it behind, over the programs its test reaches.

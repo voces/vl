@@ -138,7 +138,7 @@ re-pays for the std it imports.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
    - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
-     test file is a fresh instance (the test-isolation ruling), and separate runs are most of the
+     test file is a fresh instance, and separate runs are most of the
      cost. The seed keeps its GC objects in a wasmtime GC heap, so a host-side memory snapshot cannot
      stand in for a codec.
    - The codec's record list is the same registry: a registered record with no encoding fails to

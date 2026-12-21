@@ -355,7 +355,7 @@ export class Gen {
       case "i32": case "f64": case "str": case "bool": return this.lit(t);
       case "var": if (v.length) return v[0].name; throw new NoGen();
       case "union":
-        // An empty list into a union holding two lists has no type (coordinator ruling 2026-12-04),
+        // An empty list into a union holding two lists has no type,
         // so a list member is filled with one element there.
         if (expect) {
           const m = t.ts[0];

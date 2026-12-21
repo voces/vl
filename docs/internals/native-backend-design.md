@@ -1,10 +1,9 @@
 # Native code: off wasmtime, off Rust, and as little JS as a browser allows
 
-Design for the owner's long-term goals as stated to the coordinator on 2026-12-03: limit Rust and
-ultimately remove it, with VL compiling its own machine code for the architectures we care about,
-and drop JavaScript as far as possible. Deno is already removed; this document covers the Rust host, the runtime it
-embeds, and the JS that ships to users. It is a design, not a ruling: §5 lists what the owner
-decides.
+Design for the owner's long-term goals: limit Rust and ultimately remove it, with VL compiling
+its own machine code for the architectures we care about, and drop JavaScript as far as possible.
+This document covers the Rust host, the runtime it embeds, and the JS that ships to users. It is a
+design: §5 lists what the owner decides.
 
 Measured at master `d3b50926` (2026-12-03). Each number is **[ran]** (a command in §A, run here),
 **[read]** (a doc or source in the tree) or **[cited]** (an external source, linked). Size
@@ -46,7 +45,7 @@ in §2.5.
 - **Intermediate steps worth doing now** (§4.0): move about 7,000 of the Rust host's lines (CLI,
   test runner, caches, source maps) into VL, which every long-range option needs. Separately, N0
   (`native/census.vl`), a one-PR census of the wasm VL emits. Neither waits on #11060.
-- **The owner's comments of 2026-12-03** are recorded in §5 as statements: no decision is needed
+- **The owner's comments** are recorded in §5 as statements: no decision is needed
   now; the 1.25× bar is a guide, not a cutoff; wasmtime's remaining roles are broader targeting
   and the CI oracle; the LSP should be VL compiled to wasm and run in Node. The tree's numbers
   support Node: V8 runs VL modules about 2× faster than wasmtime.
@@ -99,9 +98,9 @@ the table as ±10%.
 | (file header) | 112 | |
 
 **What this says.** A runtime swap deletes the first row and rewrites the host floor's ABI, about
-4,400 lines. The other ~8,600 lines are tool logic written in Rust because the host was the only
-place that could do I/O. The `-O` port already moved one such block into VL rung by rung,
-and the same method applies to the rest (§4.1, H).
+4,400 lines. The other ~8,600 lines are tool logic in Rust only because the host does the I/O.
+The `-O` optimizer is tool logic of the same kind written in VL, and the same method applies to
+the rest (§4.1, H).
 
 ### 1.2 What we take from wasmtime
 
@@ -170,7 +169,7 @@ count over each module **[ran]**:
 | playground: `playground/**` (ts, html) | 3,973 | browser, plus `build.ts`, `serve.ts` and `verify.ts` at build time | the DOM glue and the wasm loader, **yes**; the checker and LSP logic it calls, **no** (it can be the VL LSP core compiled to wasm) |
 | `compiler/optHost.ts`, `runtime/loader.js` | 346 | bundled into the LSP and playground | the browser half of the host floor, **yes**, as a loader |
 | `std/embedded.ts` | 29 | generated; embeds `std/` for the LSP and playground | **no.** It is data; it dies with the TS server |
-| `scripts/vl-host/src/engine_shim.mjs` | 528 | inside `vl`, for `--engine=node\|bun\|deno` | **yes**, by the owner's 2026-11-29 ruling that JS-engine executors are product |
+| `scripts/vl-host/src/engine_shim.mjs` | 528 | inside `vl`, for `--engine=node\|bun\|deno` | **yes**: JS-engine executors are product |
 | JS embedding loaders (#11295) | 0 in the tree | users' own code; the issue counts eight hand-written copies | **yes**: `WebAssembly.instantiate`, print sinks and memory views. `vl build --js` would generate one, so it is emitted output rather than maintained source |
 
 **The browser's floor.** A page reaches wasm only through JS: compile and instantiate, imports,
@@ -535,8 +534,8 @@ function, graded against wasmtime in one `tests/vl_*` file.
 
 ## 5. Open questions for the owner
 
-None is ruled. Each has a recommendation. The owner commented on the first draft (2026-12-03,
-relayed by the coordinator). Those comments are recorded below as statements, not rulings.
+None is decided. Each has a recommendation. The owner's comments are recorded below as
+statements, not decisions.
 
 | # | question | options | recommendation |
 |---|---|---|---|
@@ -551,12 +550,12 @@ relayed by the coordinator). Those comments are recorded below as statements, no
 | Q9 | How does tool logic in VL (§4.0 I-1) reach the host without giving the seed imports? | the seed imports the floor, and the browser hosts stub it; two artifacts from one source: an import-free compiler and a driver that imports the floor | **Two artifacts.** The editors and the playground keep loading an import-free compiler |
 | Q10 | How is a native-only (class C, §6.1) API gated so the browser build refuses it? | a `std:native` module a wasm-target build refuses, like Rust's `cfg`; a per-module target annotation; a runtime capability check | **none yet.** §6.1 states the question |
 
-**The owner's statements, 2026-12-03.**
+**The owner's statements.**
 - **Q1:** "This is ultra long range. I don't think we need to decide now. If we want to do
   something intermediate, I'm fine with that." The owner asked two questions: over a very long
   horizon, does (b) make sense compared with (c) (answered in §2.6), and should we use existing
   tooling or write everything ourselves (answered in §2.7). The intermediate steps are §4.0.
-- **Q2:** "1.25×" read as ambiguous. It is now defined above. The owner does not want a strict
+- **Q2:** "1.25×" read as ambiguous. It is defined above. The owner does not want a strict
   cutoff.
 - **Q4 and Q5:** "What's the point of keeping it around if we don't need it? I guess it might
   give us broader targeting for architectures we don't support?" The remaining reasons to keep
