@@ -37,6 +37,12 @@
 # trees: rename detection would fetch both blobs of every candidate pair, and it
 # would list a file moved INTO docs/ only by its new path, hiding the source
 # file the move deleted.
+#
+# `comments_only` marks a pull request whose non-docs lines, added or removed, are all blank or
+# comments (`//` in .vl/.ts/.js/.rs, `#` but not `#!` in .sh/.yml/.toml), in files that are no
+# seed or host-build input, probe, bench or workflow, and no test input outside tests/node and
+# tests/vl-scripts (both tiers run those). Such a change cannot alter the compiler or what a
+# full-tier-only job grades, so ci.yml runs it on the fast tier even with the `full` label.
 name: docs-only
 description: Detect whether the triggering change touches only docs (docs/** or *.md)
 
@@ -47,6 +53,9 @@ outputs:
   base:
     description: 'the commit the change is measured from (empty for an event that is never docs-only)'
     value: ${{ steps.detect.outputs.base }}
+  comments_only:
+    description: '"true" when a pull request changes only docs, blank lines and comments outside compiler inputs'
+    value: ${{ steps.detect.outputs.comments_only }}
 
 runs:
   using: composite
@@ -101,6 +110,27 @@ runs:
           | awk '/^docs\/spec\// || (!/^docs\// && !/\.md$/)' || true)
 
         echo "base=$BASE" >> "$GITHUB_OUTPUT"
+        HEAVY='^(compiler/|std/|runtime/|scripts/vl-host/|scripts/capability-probes/|scripts/oracle/|scripts/silent-sweep/|tests/|bench/|docs/spec/|\.github/)'
+        COMMENTS=false
+        if [ "${{ github.event_name }}" = pull_request ] && [ -n "$NON_DOCS" ] && ! grep -Ev '^tests/(node|vl-scripts)/' <<< "$NON_DOCS" | grep -Eq "$HEAVY"; then
+          # shellcheck disable=SC2086
+          git diff -U0 --no-renames $RANGE -- $NON_DOCS | awk '
+            /^diff --git / { hdr = 1; next }
+            hdr && /^(Binary files|old mode|new mode|new file|deleted file)/ { bad = 1; exit }
+            hdr && /^\+\+\+ / { f = substr($0, 7); next }
+            hdr && /^@@/ { hdr = 0; next }
+            hdr { next }
+            /^@@/ { next }
+            /^[-+]/ {
+              t = substr($0, 2); sub(/^[ \t]+/, "", t)
+              if (t == "") next
+              if (f ~ /\.(vl|ts|js|mjs|rs)$/ && t ~ /^\/\//) next
+              if (f ~ /\.(sh|ya?ml|toml)$/ && t ~ /^#/ && t !~ /^#!/) next
+              bad = 1; exit
+            }
+            END { exit bad }' && COMMENTS=true
+        fi
+        echo "comments_only=$COMMENTS" >> "$GITHUB_OUTPUT"
         if [ -z "$NON_DOCS" ]; then
           echo "docs_only=true" >> "$GITHUB_OUTPUT"
           echo "Docs-only change detected — heavy steps will be skipped."
