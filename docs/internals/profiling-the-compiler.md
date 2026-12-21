@@ -42,7 +42,7 @@ Read the output as coverage, not proof of dead code (CLI/lint/fmt/LSP/opt entrie
 
 ## Performance guards
 
-- **Every per-PR gate is deterministic**: guest fuel plus allocation counts/field bytes (`scripts/alloc-census.ts`). Wall time is never a per-PR gate; paired interleaved wall runs decide whether an optimization is kept.
+- **Every per-PR gate is deterministic**: guest fuel plus allocation counts/field bytes (`scripts/alloc-census.vl`). Wall time is never a per-PR gate; paired interleaved wall runs decide whether an optimization is kept.
 - **`tests/vl-scaling/scaling_shape.test.vl`**: doubling-ratio pairs along compiler axes (functions, types, unions, call sites, closures, callback slots, modules, generic pins, covariant bindings), graded by `$VL_FUEL=1` ratio (runtime string-append pairs stay on CPU).
 - **`arena-scan-outside-pass`** (`compiler/lint.vl`): `vl check --budget scripts/scan-budget-baseline.json` ratchets whole-arena scans outside pass functions (downward only).
 - **`scripts/self-compile-time.sh`**: gates L2 self-compile fuel at `+1%` over base master's L2 and `1.5x` over `scripts/self-compile-baseline.json` (plus allocation tier). Accepted rises update the baseline from a fixpoint seed and append a line to `scripts/self-compile-ledger.txt`. Note: a `Map.delete` anywhere in `compiler/*.vl` reserves the map-delete family program-wide (~+0.5% fuel); prefer a stack or tombstone.

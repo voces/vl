@@ -1,65 +1,381 @@
-// The allocation census's module rewrite as a command (D17919): `in.wasm` instrumented by
-// `scripts/lib/alloc-rewrite.vl`, whose header says what it counts, written to `out.wasm`.
-// `scripts/alloc-census.ts` runs it.
-// Kind: instrument
+// Allocation census (D17919): each program built, instrumented by `scripts/lib/alloc-rewrite.vl`
+// (its header says what it counts) and run beside the plain module as `std:wasm` "program"
+// guests; prints the output agreement and the allocations by kind (count, field bytes). `--self`
+// instruments a seed and compiles `entry` on it. `--sites` adds list backings per allocating
+// function and calls to the `__grow_*` helpers; `--by-fn` (with `--self`) each function's list
+// headers and backings ($AC_ALL: all rows). Names come from the name section. `--wasm` takes
+// built modules; `--no-same-output` skips the reference run. `$VL` names the building host.
+// Kind: census
+// Run by hand: to find where a change allocates; self-compile-time.sh and bench-fuel.vl run it.
 //
-//     vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>
+//     vl run scripts/alloc-census.vl -- [--json] [--sites] [--no-same-output] [--wasm] <program>...
+//     vl run scripts/alloc-census.vl -- [--sites] [--by-fn] [--no-same-output] --self <seed> <entry>
 
-import { readFile, writeFile } from "std:fs"
+import {
+  WasmError,
+  WasmInstance,
+  compileWasm,
+  dropWasm,
+  instantiateWasm,
+  readWasmBytes,
+  readWasmGlobal,
+  wasmStdout,
+} from "std:wasm"
+import { IoError, readFile } from "std:fs"
 import { programArgs } from "std:args"
-import { exit } from "std:process"
-import { parseI32 } from "std:fmt"
-import { split } from "std:str"
+import { exit, runProgram } from "std:process"
+import { getEnv } from "std:env"
+import { parseI32, toFixed, toString } from "std:fmt"
+import { endsWith, padStart, startsWith } from "std:str"
+import { sorted } from "std:array"
+import { decodeUtf8Lossy } from "std:utf8"
+import { encodeBase64 } from "std:base64"
+import { die, envOr, jsonStr, mktempDirArgs } from "./lib/common"
+import { spawn } from "./lib/corpus"
+import { compileEntry, readSource } from "./lib/seed-guest"
+import { u32At } from "./lib/wasm-rewrite"
 import { instrument } from "./lib/alloc-rewrite"
 
-function main(argv: string[]): i32 {
-  const rest: string[] = []
-  let sites = false
-  let byFn = false
-  let callsOn = false
-  const callsTo: i32[] = []
-  let i = 0
-  while i < argv.length {
-    const a = argv[i]
-    if a == "--sites" {
-      sites = true
-    } else if a == "--by-fn" {
-      byFn = true
-    } else if a == "--calls-to" && i + 1 < argv.length {
-      callsOn = true
-      for t in split(argv[i + 1], ",") {
-        const v = parseI32(t)
-        if v is i32 { callsTo.push(v) }
+const KINDS = [
+  "union_box", "value_box", "string", "string_bytes", "list", "list_backing",
+  "map", "closure", "record", "other",
+]
+
+let json = false
+let sites = false
+let byFn = false
+let noSame = false
+let prebuilt = false
+
+type Site = { fn: string, n: i64, bytes: i64, small: i64, smallBytes: i64 }
+type Row = { fn: string, n: i64, k: i64 }
+
+// The LEB128 `u32` at `at[0]`, which moves past it.
+function u32(b: u8[], at: i32[]): i32 {
+  const v: i32[] = []
+  at[0] = u32At(b, at[0], v)
+  return v[0]
+}
+
+// The name (a length, then bytes) at `at[0]`, which moves past it.
+function name(b: u8[], at: i32[]): string {
+  const n = u32(b, at)
+  at[0] = at[0] + n
+  return decodeUtf8Lossy(b.slice(at[0] - n, at[0]))
+}
+
+// The body start and end of each section `id` of module `b`.
+function sectionsOf(b: u8[], id: i32): i32[][] {
+  const out: i32[][] = []
+  const at = [8]
+  while at[0] < b.length {
+    const sid = b[at[0]] as i32
+    at[0] = at[0] + 1
+    const n = u32(b, at)
+    if sid == id { out.push([at[0], at[0] + n]) }
+    at[0] = at[0] + n
+  }
+  return out
+}
+
+// Function index to name, from the `name` section's function-name subsection.
+function funcNames(b: u8[]): Map<i32, string> {
+  const names: Map<i32, string> = Map()
+  for s in sectionsOf(b, 0) {
+    const at = [s[0]]
+    if name(b, at) != "name" { continue }
+    while at[0] < s[1] {
+      const sub = b[at[0]] as i32
+      at[0] = at[0] + 1
+      const stop = u32(b, at) + at[0]
+      if sub == 1 {
+        let k = u32(b, at)
+        while k > 0 {
+          const idx = u32(b, at)
+          names[idx] = name(b, at)
+          k = k - 1
+        }
       }
-      i = i + 1
-    } else {
-      rest.push(a)
+      at[0] = stop
     }
-    i = i + 1
   }
-  if rest.length != 2 {
-    print(
-      "usage: vl run scripts/alloc-census.vl -- [--sites] [--calls-to <i,j,...>] [--by-fn] <in.wasm> <out.wasm>",
+  return names
+}
+
+// The names of the module's exports that start with `prefix`.
+function exportsWith(b: u8[], prefix: string): string[] {
+  const out: string[] = []
+  for s in sectionsOf(b, 7) {
+    const at = [s[0]]
+    let k = u32(b, at)
+    while k > 0 {
+      const nm = name(b, at)
+      at[0] = at[0] + 1
+      const _ = u32(b, at)
+      if startsWith(nm, prefix) { out.push(nm) }
+      k = k - 1
+    }
+  }
+  return out
+}
+
+// The function an `__ac_<x>_<index>` export counts for, by name, or `#<index>`.
+function fnOf(names: Map<i32, string>, ex: string): string {
+  const idx = parseI32(ex.slice(8, ex.length)) ?? -1
+  return names[idx] ?? "#" + toString(idx)
+}
+
+function global(i: WasmInstance, name: string): i64 {
+  const v = i.readWasmGlobal(name)
+  if v is WasmError { die("alloc-census: global \{name}: \{v.msg}", 1) }
+  return v
+}
+
+// `inp` instrumented; with `--sites`, counting calls to the `__grow_*` helpers.
+function instrumented(
+  inp: u8[],
+  names: Map<i32, string>,
+  perFn: boolean,
+): u8[] {
+  const callsTo: i32[] = []
+  if sites {
+    for idx in names.keys() {
+      const n = names[idx] ?? ""
+      if startsWith(n, "__grow_") && endsWith(n, "__") { callsTo.push(idx) }
+    }
+    if callsTo.length == 0 { callsTo.push(-1) }
+  }
+  return instrument(inp, { sites: sites, callsTo: callsTo, byFn: perFn })
+}
+
+function instance(
+  bytes: u8[],
+  kind: "none" | "program",
+  what: string,
+): WasmInstance {
+  const m = compileWasm(bytes)
+  if m is WasmError { die("alloc-census: \{what}: \{m.msg}", 1) }
+  const i = m.instantiateWasm(kind)
+  if i is WasmError { die("alloc-census: \{what}: \{i.kind}: \{i.msg}", 1) }
+  return i
+}
+
+// The kinds' counts and bytes: one JSON row with their totals, or one text line.
+function report(
+  name: string,
+  same: boolean | null,
+  i: WasmInstance,
+  asJson: boolean,
+): string {
+  const s = if same is boolean { if same { "true" } else { "false" } } else { "null" }
+  let out = "{\"program\":\{jsonStr(name)},\"sameOutput\":\{s}"
+  let text = name
+    + ": "
+    + if same is boolean { if same { "same output" } else { "OUTPUT DIFFERS" } } else { "output not compared" }
+  let tc: i64 = 0
+  let tb: i64 = 0
+  for k in KINDS {
+    const c = global(i, "__ac_c_" + k)
+    const b = global(i, "__ac_b_" + k)
+    out = out + ",\"\{k}_count\":\{toString(c)},\"\{k}_bytes\":\{toString(b)}"
+    text = text + " · \{k} \{toString(c)}/\{toString(b)}B"
+    tc = tc + c
+    tb = tb + b
+  }
+  if !asJson { return text }
+  return out
+    + ",\"total_count\":\{toString(tc)},\"total_bytes\":\{toString(tb)}}"
+}
+
+function share(part: i64, whole: i64): string {
+  const s = if whole > 0 { toFixed(100.0 * (part as f64) / (whole as f64), 1) } else { "0.0" }
+  return padStart(s, 5, " ")
+}
+
+function pad(v: i64, w: i32): string { return padStart(toString(v), w, " ") }
+
+function printSites(
+  label: string,
+  b: u8[],
+  i: WasmInstance,
+  names: Map<i32, string>,
+) {
+  const rows: Site[] = []
+  const callers: Row[] = []
+  let tc: i64 = 0
+  let tb: i64 = 0
+  for e in exportsWith(b, "__ac_") {
+    const n = global(i, e)
+    if n <= 0 { continue }
+    if startsWith(e, "__ac_sc_") {
+      const idx = e.slice(8, e.length)
+      const bytes = global(i, "__ac_sb_" + idx)
+      const small = global(i, "__ac_ss_" + idx)
+      const smallBytes = global(i, "__ac_st_" + idx)
+      rows.push(
+        {
+          fn: fnOf(names, e),
+          n: n,
+          bytes: bytes,
+          small: small,
+          smallBytes: smallBytes,
+        },
+      )
+      tc = tc + n
+      tb = tb + bytes
+    } else if startsWith(e, "__ac_cc_") {
+      callers.push({ fn: fnOf(names, e), n: n, k: 0 })
+    }
+  }
+  // Every backing is allocated in some function, so the sites must sum to the kind's total.
+  const kc = global(i, "__ac_c_list_backing")
+  const kb = global(i, "__ac_b_list_backing")
+  if tc != kc || tb != kb {
+    die(
+      "\{label}: the sites sum to \{toString(tc)} backings and \{toString(tb)} B; the kind total is \{toString(kc)} and \{toString(kb)} B",
+      1,
     )
-    return 2
   }
-  const inp = readFile(rest[0])
-  if !(inp is u8[]) {
-    print("alloc-census: cannot read " + rest[0])
-    return 1
+  const bySize = sorted(rows, (a: Site, c: Site) => a.bytes > c.bytes)
+  const byCalls = sorted(callers, (a: Row, c: Row) => a.n > c.n)
+  const p = jsonStr(label)
+  if json {
+    for r in bySize {
+      print(
+        "{\"program\":\{p},\"fn\":\{jsonStr(r.fn)},\"count\":\{toString(r.n)},\"bytes\":\{toString(r.bytes)},\"smallCount\":\{toString(r.small)},\"smallBytes\":\{toString(r.smallBytes)}}",
+      )
+    }
+    for r in byCalls {
+      print(
+        "{\"program\":\{p},\"growCaller\":\{jsonStr(r.fn)},\"calls\":\{toString(r.n)}}",
+      )
+    }
+    return
   }
-  // A `--calls-to` that parses to nothing still counts calls, to no function.
-  if callsOn && callsTo.length == 0 { callsTo.push(-1) }
-  const w = writeFile(
-    rest[1],
-    instrument(inp, { sites: sites, callsTo: callsTo, byFn: byFn }),
+  print(
+    "\{label}: list backings by allocating function (\{toString(tc)} allocations, \{toString(tb)} B); \"first\" is the under-8-element share",
   )
-  if w != null {
-    print("alloc-census: cannot write " + rest[1])
-    return 1
+  for r in bySize {
+    print(
+      "  \{share(r.bytes, tb)}%  \{pad(r.bytes, 13)} B  \{pad(r.n, 11)}  first \{pad(r.small, 10)} / \{pad(r.smallBytes, 11)} B  \{r.fn}",
+    )
   }
-  return 0
+  let calls: i64 = 0
+  for r in byCalls { calls = calls + r.n }
+  print(
+    "\{label}: calls to __grow_* by calling function (\{toString(calls)} calls)",
+  )
+  for r in byCalls.slice(0, 40) {
+    print("  \{share(r.n, calls)}%  \{pad(r.n, 11)}  \{r.fn}")
+  }
+}
+
+function printByFn(b: u8[], i: WasmInstance, names: Map<i32, string>) {
+  const rows: Row[] = []
+  let th: i64 = 0
+  let tk: i64 = 0
+  for e in exportsWith(b, "__ac_fh_") {
+    const h = global(i, e)
+    const k = global(i, "__ac_fk_" + e.slice(8, e.length))
+    if h > 0 || k > 0 { rows.push({ fn: fnOf(names, e), n: h, k: k }) }
+    th = th + h
+    tk = tk + k
+  }
+  print(
+    "by function: headers \{toString(th)}, backings \{toString(tk)}, surplus \{toString(th - tk)}",
+  )
+  const ranked = sorted(rows, (a: Row, c: Row) => a.n > c.n)
+  const shown = if getEnv("AC_ALL") is null { ranked.slice(0, 60) } else { ranked }
+  for r in shown {
+    print("\{toString(r.n)}\t\{toString(r.k)}\t\{toString(r.n - r.k)}\t\{r.fn}")
+  }
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { die("alloc-census: cannot read \{path} (\{b.msg})", 1) }
+  return b
+}
+
+// `entry` compiled on seed instance `i`: the emitted module's bytes, as base64.
+function compileWith(i: WasmInstance, entry: string): string {
+  const rc = compileEntry(i, entry, readSource(entry), "std/").rc
+  if rc != 0 { die("alloc-census: compileSrc on \{entry}: \{rc}", 1) }
+  const r = i.readWasmBytes("rbyteLen", "rbyteAt", [])
+  if r is WasmError { die("alloc-census: the emitted bytes: \{r.msg}", 1) }
+  return encodeBase64(r)
+}
+
+function runSelf(seedPath: string, entry: string) {
+  const seed = bytesOf(seedPath)
+  const names = funcNames(seed)
+  const inst = instrumented(seed, names, byFn)
+  const ins = instance(inst, "none", "the instrumented seed")
+  const out = compileWith(ins, entry)
+  let same: boolean | null = null
+  if !noSame {
+    const plain = instance(seed, "none", "the seed")
+    same = compileWith(plain, entry) == out
+    plain.dropWasm()
+  }
+  print(report("self:" + entry, same, ins, true))
+  if sites { printSites("self:" + entry, inst, ins, names) }
+  if byFn { printByFn(inst, ins, names) }
+  ins.dropWasm()
+}
+
+function runFile(f: string, tmp: string) {
+  let path = f
+  if !prebuilt {
+    path = tmp + "/p.wasm"
+    const args = ["build", f, "-o", path]
+    if sites { args.push("--names") }
+    const r = spawn(envOr("VL", "./scripts/vl-host/target/release/vl"), args)
+    if r.code != 0 { die("alloc-census: vl build \{f}: \{r.err}", 1) }
+  }
+  const plain = bytesOf(path)
+  const names = funcNames(plain)
+  const inst = instrumented(plain, names, false)
+  const ins = instance(inst, "program", f + ", instrumented")
+  let same: boolean | null = null
+  if !noSame {
+    const ref = instance(plain, "program", f)
+    same = encodeBase64(ref.wasmStdout()) == encodeBase64(ins.wasmStdout())
+    ref.dropWasm()
+  }
+  print(report(f, same, ins, json))
+  if sites { printSites(f, inst, ins, names) }
+  ins.dropWasm()
 }
 
 const argv = programArgs()
-if argv is string[] { exit(main(argv)) }
+if argv is string[] {
+  const files: string[] = []
+  let self: string[] = []
+  let k = 0
+  while k < argv.length {
+    match argv[k] {
+      "--json" => json = true
+      "--sites" => sites = true
+      "--by-fn" => byFn = true
+      "--no-same-output" => noSame = true
+      "--wasm" => prebuilt = true
+      "--self" => {
+        self = argv.slice(k + 1, k + 3)
+        k = k + 2
+      }
+      _ => files.push(argv[k])
+    }
+    k = k + 1
+  }
+  if self.length == 1 || (self.length == 0 && files.length == 0) {
+    die("usage: see the header of scripts/alloc-census.vl", 2)
+  }
+  if self.length == 2 { runSelf(self[0], self[1]) }
+  if files.length > 0 {
+    const tmp = spawn("mktemp", mktempDirArgs("vl-alloc-")).out.trim()
+    for f in files { runFile(f, tmp) }
+    const _ = runProgram("rm", ["-rf", tmp])
+  }
+  exit(0)
+}
