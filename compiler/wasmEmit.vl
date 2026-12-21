@@ -10222,19 +10222,6 @@ function rangeTopLenOf(s: ForRange) {
   return 0 - 1
 }
 
-// The half after the operands: the `i u< len` guard and the backing's `array.get`, then the
-// element recovered non-null when `nonNull`.
-export function strListGetTail(slHz: i32, nonNull: boolean): i32 {
-  if slHz >= 0 {
-    emitListIdxGuardHoisted(slHz)
-  } else {
-    emitListIdxGuard(listIdxWrapSlot("strlist", 0), mkListTy())
-  }
-  fbArrayGet(mkArrTy()) // 0xfb 0x0b <string backing array type index>
-  if nonNull { fbRefAsNonNull() }
-  return 0
-}
-
 // A ref list read whose receiver and index are written as `place` says: the operand nodes
 // (`expr`), or a receiver local and an index local or immediate (`elem`).
 function refListReadAt(
@@ -10325,31 +10312,6 @@ export function refListGetTail(
     return iCon - 1
   }
   if u >= 0 { return emitUnionUnboxTail(u) }
-  return 0
-}
-
-// The half after the receiver and index (`hz` from `scalarListHoistOf`): the guard, over the
-// hoisted header or the wrapper, then the backing's `array.get`; a possible view reads through its
-// source.
-export function scalarListGetTail(
-  nd: Index,
-  ek: VKind,
-  fnIx: i32,
-  hz: i32,
-): i32 {
-  const row = exprPackedRow(nd.idxArr, fnIx)
-  // A list that may be a view reads its element through the view's source.
-  const ixSv = svDstOfKind(ek)
-  if ixSv >= 0 && hz < 0 { return emitSvIndexRead(ek, ixSv) }
-  if hz >= 0 {
-    emitListIdxGuardHoisted(hz)
-  } else {
-    emitListIdxGuard(
-      listIdxWrapSlot(listIdxKindOf(ek), row),
-      scalarListWrap(ek, row),
-    )
-  }
-  fbArrayGet(scalarListBack(ek, row)) // yields the element in its rep
   return 0
 }
 
@@ -15333,42 +15295,6 @@ function emitPopRefChecked(
   return 0
 }
 
-// The head of a fused `xs.get(i) ?? d` over a scalar list, its receiver on the stack and its index
-// in local `iS`: the receiver synced and held in a local, then one unsigned bounds compare opens an
-// `if` at the element's rep whose arm reads the element, then the `else` the default fills. The
-// element kind, or null after a named failure for no `.get` on a collected scalar list.
-export function listGetOrOpen(getIx: i32, fnIx: i32, iS: i32): VKind | null {
-  const c = nodeAt(getIx)
-  const callee = if c is Call && c.callFn >= 0 { nodeAt(c.callFn) } else { null }
-  if !(callee is Member) {
-    emitFail("emitProgram: expected a list .get call")
-    return null
-  }
-  // The scalar element kind selects the list types and the read rep; a string list, whose element
-  // may be null, takes the generic nullable read instead.
-  const ek = scalarListElemKind(callee.memObj, fnIx)
-  if ek == null || !scalarListUsed(ek) {
-    emitFail("emitProgram: .get receiver is not a collected scalar list")
-    return null
-  }
-  const lTy = scalarListWrap(ek, exprPackedRow(callee.memObj, fnIx))
-  const aTy = scalarListBack(ek, exprPackedRow(callee.memObj, fnIx))
-  svSyncRecv(callee.memObj, fnIx)
-  const rS = irOnceRefSlot(lTy)
-  fbLocalSet(rS)
-  fbLocalGet(rS)
-  fbStructGet(lTy, 1)       // field 1: len
-  fbLocalGet(iS)
-  fbI32Bin(75)              // 0x4b i32.gt_u
-  fbIfForScalarListElem(ek) // 0x04 if, the element's own result rep
-  fbLocalGet(rS)
-  fbStructGet(lTy, 0)       // field 0: backing
-  fbLocalGet(iS)
-  fbArrayGet(aTy)           // 0xfb 0x0b array.get, the element
-  fbElse()                  // 0x05 else
-  return ek
-}
-
 // The list a fused `xs.pop() ?? d` reads: its element kind, wrapper and backing heap types, and
 // the scratch base a staged receiver parks in. Null when `popIx` is no zero-argument `.pop` on a
 // collected i32, f64, i64 or f32 list, which `emitPopOr` refuses by name.
@@ -16362,26 +16288,6 @@ export function svSyncRecv(recvIx: i32, fnIx: i32) {
   if svPairs == 0 { return 0 }
   const d = svDstOfKind(scalarListElemKind(recvIx, fnIx))
   if d >= 0 { fbCall(gHelpSvSync[d]) }
-  return 0
-}
-
-// The element read of a list of element `ek` that may be a view read as `d`, with the list and
-// the index on the stack: a view reads through its source, any other list reads its backing.
-function emitSvIndexRead(ek: VKind, d: i32) {
-  const wL = listIdxWrapSlot(listIdxKindOf(ek), 0)
-  fbLocalSet(listIdxScratchBase)
-  fbLocalSet(wL)
-  svTestView(wL, d)
-  fbIfForScalarListElem(ek)
-  fbLocalGet(wL)
-  fbLocalGet(listIdxScratchBase)
-  fbCall(gHelpSvGet[d])
-  fbElse()
-  fbLocalGet(wL)
-  fbLocalGet(listIdxScratchBase)
-  emitListIdxGuard(wL, scalarListWrap(ek, 0))
-  fbArrayGet(scalarListBack(ek, 0))
-  fbEnd()
   return 0
 }
 

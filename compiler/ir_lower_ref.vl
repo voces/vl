@@ -2,6 +2,7 @@ import {
   emitArrLenHeld,
   emitFail,
   emitFailAt,
+  emitListIdxGuard,
   emitListIdxTrapOf,
   fbArrayCopy,
   fbArrayGet,
@@ -19,6 +20,7 @@ import {
   fbI32Const,
   fbI32Eqz,
   fbIf,
+  fbIfForScalarListElem,
   fbLocalGet,
   fbLocalSet,
   fbLocalTee,
@@ -78,10 +80,10 @@ import {
 } from "./emit_str_parts"
 
 // `ir_lower_ref.vl` — the IR lowering of reference values and list reads (ir-design-2026-11.md
-// §5.3, I2's list half). A list read writes its operands, then legacy's own guard and
-// `array.get`, through the read arm and the arm decision legacy shares (`scalarListGetTail`,
-// `idxArmOf`); a bounds check lowers as nothing, fused into the read after it (rule 8). Scratch
-// slots come from the shared lazy list frame, and a loop opens legacy's header hoists.
+// §5.3, I2's list half). A list read writes its operands, then the guard and `array.get` at the
+// receiver's list rep, through the arm decision legacy shares (`idxArmOf`); a bounds check lowers
+// as nothing, fused into the read after it (rule 8). Scratch slots come from the shared lazy list
+// frame, and a loop opens legacy's header hoists.
 
 import { cpsToUtf8, decodeStr, strToCps, unwrapParen } from "./emit_base"
 import {
@@ -139,7 +141,9 @@ import {
   eqRepList,
   eqRepRecClaimed,
   eqRepUnionClaimed,
+  eqRepSlot,
   helpEqRepFn,
+  listRepHeaps,
 } from "./ir_eq"
 import {
   LoopOpened,
@@ -182,6 +186,7 @@ import {
   lwRowRecvHeap,
   mapFilterPlanOf,
   opRepOf,
+  emitListIdxGuardHoisted,
   popRefTail,
   popScalarTail,
   pushManyOpen,
@@ -191,14 +196,12 @@ import {
   refListHoistOf,
   saAccGet,
   saAccSet,
-  scalarListGetTail,
   scalarListHoistOf,
   stageListRecvTail,
   stagedLive,
   strCpAtTail,
   strEqLitHead,
   strIsCharBoundaryTail,
-  strListGetTail,
   strListHoistOf,
   strOrderTail,
   strSliceTail,
@@ -263,6 +266,7 @@ import {
   gOptimized,
   helpListGrowFn,
   lTy,
+  listIdxScratchBase,
   mkListTy,
   nvDstIdx,
   rlRowsMinted,
@@ -399,7 +403,9 @@ function lowerGet(r: RListGet): i32 {
     irLRecvOpnd(r.lgV, nd.idxArr, lz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
     provenArm(r)
-    return strListGetTail(lz, strListReadsNonNull(r.lgAt, arm == "nulstr"))
+    if repListGetTail(r.lgV, null, lz) < 0 { return -1 }
+    if strListReadsNonNull(r.lgAt, arm == "nulstr") { fbRefAsNonNull() }
+    return 0
   }
   if arm == "ref" {
     const rslot = lwRowRefListSlot(nd.idxArr, fnIx, r.lgV)
@@ -415,7 +421,53 @@ function lowerGet(r: RListGet): i32 {
   irLRecvOpnd(r.lgV, nd.idxArr, hz >= 0, r.lgAgain)
   irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
   provenArm(r)
-  return scalarListGetTail(nd, ek, fnIx, hz)
+  return repListGetTail(r.lgV, ek, hz)
+}
+
+// Scalar or string list operand `o`'s list rep, a narrowed nullable list's inner rep included.
+function listRepOf(o: Opnd): i32 {
+  const n = repNodeAt(opRepOf(o))
+  return if n is RNullable { n.rnInner } else { opRepOf(o) }
+}
+
+// The scratch local a list of element `ek` (null for a string list) at list rep `l` is held in
+// across its guard.
+function listWrapLocal(ek: VKind | null, l: i32): i32 {
+  return listIdxWrapSlot(if ek == null { "strlist" } else { listIdxKindOf(ek) }, eqRepSlot(l))
+}
+
+// A scalar or string list read after its receiver and index: the guard, over live hoist `hz`'s
+// header or the wrapper `o`'s rep is stored at, then the backing's `array.get`. A list of element
+// `ek` that may be a view reads through its source.
+function repListGetTail(o: Opnd, ek: VKind | null, hz: i32): i32 {
+  const h = listRepHeaps(listRepOf(o))
+  if h.length != 2 { return irLMiss("list read rep") }
+  if hz >= 0 {
+    emitListIdxGuardHoisted(hz)
+    fbArrayGet(h[1])
+    return 0
+  }
+  const wL = listWrapLocal(ek, listRepOf(o))
+  const d = svDstOfKind(ek)
+  if d < 0 {
+    emitListIdxGuard(wL, h[0])
+    fbArrayGet(h[1])
+    return 0
+  }
+  fbLocalSet(listIdxScratchBase)
+  fbLocalSet(wL)
+  svTestView(wL, d)
+  fbIfForScalarListElem(ek ?? "i32")
+  fbLocalGet(wL)
+  fbLocalGet(listIdxScratchBase)
+  fbCall(gHelpSvGet[d])
+  fbElse()
+  fbLocalGet(wL)
+  fbLocalGet(listIdxScratchBase)
+  emitListIdxGuard(wL, h[0])
+  fbArrayGet(h[1])
+  fbEnd()
+  return 0
 }
 
 // `RListPush`: the receiver held in its local, staged as legacy stages it, or already staged by
@@ -1233,7 +1285,7 @@ function lowerLenOf(r: RListLen, m: Member): i32 {
     fbStrLen()
     return 0
   }
-  return arrLenTail(m, irLFn().irAt)
+  return arrLenTail(m, r.llV, irLFn().irAt)
 }
 
 // The list-header hoists of the loop statement at `at`, opened as legacy's loop opens them. A
@@ -1463,7 +1515,7 @@ function strEqNegTail(e: BinExpr): i32 {
 }
 
 // The half after the receiver: its `len` field, through the view helper where it may be a view.
-function arrLenTail(m: Member, fnIx: i32): i32 {
+function arrLenTail(m: Member, o: Opnd, fnIx: i32): i32 {
   // A REF list's `.length` is its wrapper's `len` field (`struct.get $wrap 1`).
   if exprRefArray(m.memObj, fnIx) {
     const rslot = lwRowRefListSlot(m.memObj, fnIx, null)
@@ -1489,37 +1541,26 @@ function arrLenTail(m: Member, fnIx: i32): i32 {
     fbStructGet(rlWrapIdx[rslot], 1) // 0xfb 0x02 <ref-list wrapper> field 1: len
     return 0
   }
-  // A STRING list's `.length` is its wrapper's `len` field (`struct.get $mkListIdx 1`).
-  if exprStringArray(m.memObj, fnIx) {
-    fbStructGet(mkListTy(), 1) // 0xfb 0x02 <string-list wrapper> field 1: len
-    return 0
-  }
-  // A SCALAR list's `.length` is its wrapper's `len` field — an i32, the same shape for every
-  // element kind over that kind's wrapper.
-  const lek = arrLenWideKind(m, fnIx)
-  if lek != null {
-    const lenSv = svDstOfKind(lek)
-    if lenSv >= 0 {
-      const lwL = listIdxWrapSlot(
-        listIdxKindOf(lek),
-        exprPackedRow(m.memObj, fnIx),
-      )
-      fbLocalSet(lwL)
-      svTestView(lwL, lenSv)
-      fbIf(127) // i32
-      fbLocalGet(lwL)
-      fbCall(gHelpSvLen[lenSv])
-      fbElse()
-      fbLocalGet(lwL)
-      fbStructGet(scalarListWrap(lek, exprPackedRow(m.memObj, fnIx)), 1)
-      fbEnd()
+  // A scalar or string list's `.length` is its wrapper's `len` field at its rep; one that may be a
+  // view asks its source.
+  const h = listRepHeaps(listRepOf(o))
+  if h.length == 2 {
+    const lek = arrLenWideKind(m, fnIx)
+    const d = svDstOfKind(lek)
+    if d < 0 {
+      fbStructGet(h[0], 1)
       return 0
     }
-    fbStructGet(scalarListWrap(lek, exprPackedRow(m.memObj, fnIx)), 1) // field 1: len
-    return 0
-  }
-  if exprArray(m.memObj, fnIx) {
-    fbStructGet(lTy(), 1) // 0xfb 0x02 <list wrapper struct type index> field 1: len
+    const wL = listWrapLocal(lek, listRepOf(o))
+    fbLocalSet(wL)
+    svTestView(wL, d)
+    fbIf(127) // i32
+    fbLocalGet(wL)
+    fbCall(gHelpSvLen[d])
+    fbElse()
+    fbLocalGet(wL)
+    fbStructGet(h[0], 1)
+    fbEnd()
     return 0
   }
   // A raw string's `.length` is the header's `len` field (`fbStrLen()`), not `array.len`. The

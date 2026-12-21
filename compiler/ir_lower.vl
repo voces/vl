@@ -95,6 +95,7 @@ import {
   fbI64Const,
   fbI64ReinterpretF64,
   fbIf,
+  fbIfForScalarListElem,
   fbIfForSharedField,
   fbIfRef,
   fbIfRefNul,
@@ -470,7 +471,6 @@ import {
   listFitIsPlanOf,
   listFitShadowSet,
   listFitTail,
-  listGetOrOpen,
   listIsAcrossTail,
   listOpRecvHeld,
   listReserveOpen,
@@ -550,6 +550,7 @@ export {
   coerceTail,
   emitClosureValue,
   emitEqNonNullCore,
+  emitListIdxGuardHoisted,
   emitStaleBoxRetag,
   idxStoreHoistOf,
   idxStoreTail,
@@ -565,10 +566,8 @@ export {
   refListGetTail,
   refListHoistOf,
   saAccGet,
-  scalarListGetTail,
   scalarListHoistOf,
   strEqLitHead,
-  strListGetTail,
   strListHoistOf,
   strOrderTail,
   strSliceTail,
@@ -853,6 +852,7 @@ import {
   forInU8Src,
   globalNulListCellRead,
   nulNicheRecoverOwed,
+  scalarListElemKind,
 } from "./emit_value_sites"
 import { scopeBind, scopeUnbind } from "./emit_mv_slots"
 import { RC_MAP } from "./emit_start_block"
@@ -8909,9 +8909,10 @@ function coalPopOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   return 0
 }
 
-// The fused `xs.get(i) ?? d`: the index in a local of its own (a temp's ahead of the pending
-// temps), the receiver read again where the builder found it re-readable, then legacy's head over
-// the two, the default and the end.
+// The fused `xs.get(i) ?? d`: the receiver read again where the builder found it re-readable and
+// the index in a local of its own, in source order (a temp index runs after the receiver is held,
+// ahead of the pending temps), then the bound test at the receiver's list rep, the element, the
+// default and the end.
 function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   lwSeq = []
   irLSkip(n.cbL)
@@ -8923,20 +8924,44 @@ function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   if ci == null || recvIx < 0 || !recvReadAgainOk(n.cbL, recvIx) {
     return irLMiss("listGetOr operands")
   }
+  const ek = scalarListElemKind(recvIx, lw.irAt)
+  const ln = repNodeAt(opRepOf(n.cbL))
+  const h = listRepHeaps(if ln is RNullable { ln.rnInner } else { opRepOf(n.cbL) })
+  if ek == null || h.length != 2 { return irLMiss("listGetOr head") }
   const iS = irOnceSlot([127])
-  const early = ci is OVar && isTemp(ci.ov)
-  if early {
+  if ci is OVar && isTemp(ci.ov) {
+    const vt: u8[] = []
+    const prev = wTarget(vt)
+    fbRefNullValtype(h[0])
+    wTarget(prev)
+    const tag = tempTagFor(vt)
+    if opndAgain(n.cbL, recvIx) < 0 { return -1 }
+    fbLocalSet(irOnceSlotAt(vt, tag))
+    irLOpnd(ci)
+    fbLocalSet(iS)
+    irLSettle(pending)
+    fbLocalGet(irOnceSlotAt(vt, tag))
+    lwFreeTag.push(tag)
+    lwFreeVt.push(vt)
+  } else {
+    irLSettle(pending)
+    if opndAgain(n.cbL, recvIx) < 0 { return -1 }
     irLOpnd(ci)
     fbLocalSet(iS)
   }
-  irLSettle(pending)
-  if opndAgain(n.cbL, recvIx) < 0 { return -1 }
-  if !early {
-    irLOpnd(ci)
-    fbLocalSet(iS)
-  }
-  const ek = listGetOrOpen(unwrapParen(e.binLeft), lw.irAt, iS)
-  if ek == null { return irLMiss("listGetOr head") }
+  svSyncRecv(recvIx, lw.irAt)
+  const rS = irOnceRefSlot(h[0])
+  fbLocalSet(rS)
+  fbLocalGet(rS)
+  fbStructGet(h[0], 1)
+  fbLocalGet(iS)
+  fbI32Bin(75) // i32.gt_u
+  fbIfForScalarListElem(ek)
+  fbLocalGet(rS)
+  fbStructGet(h[0], 0)
+  fbLocalGet(iS)
+  fbArrayGet(h[1])
+  fbElse()
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
   lwFrames.pop()
