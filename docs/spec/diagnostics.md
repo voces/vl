@@ -77,8 +77,7 @@ rule of the language: either the program is legal and must build, or it is illeg
 > type at run time and is never refused for something the compiler cannot yet do. A refusal at
 > build time would break the second half, so it is a defect to fix, not a rule.
 
-> Status: the compiler has known build-time refusals of check-clean programs, each filed
-> as an inventory row. `vl check --codegen` also runs the build and reports these.
+> Status: partial: some programs `vl check` accepts are refused at build; `vl check --codegen` runs the build and reports them.
 
 <a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
 form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
@@ -137,8 +136,7 @@ literal, or a value `if`, `match` or block that yields only such literals), whos
 it delivered as written, is told that the literal takes its type from where it is delivered, since
 a cast gives its operand no context ([expressions.md §E8.1](expressions.md#e8-1)).
 
-> Status: a record literal that omits a nullable field its target declares (`{ x: 1 } as R`, `R`
-> with `y: i32 | null`) gets no note today (D19626).
+> Status: partial: a cast of a record literal that omits a nullable field its target declares gets no note.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -196,7 +194,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose value as written in the module, never through a call, may hold a `/` or `%` (below); the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
-| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
+| `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
@@ -307,8 +305,7 @@ print(maybe(40.0)) // prints null
 > every assignment to hold a quotient because which assignment reaches the cast is a flow fact the
 > finding does not track, and a warning on a quotient since overwritten would be false.
 
-> Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
-> `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
+> Status: partial: a write of `null` does not narrow `x` to `null`, so `dead-coalesce-left` and `dead-optional-chain` are silent there.
 
 The set of findings may grow. A new finding is never an error, so it never refuses a
 program that was legal.
@@ -388,9 +385,7 @@ print(x) // prints 3
 `vl check` on this program shows one info and exits 0. `vl check --severity info` exits 1.
 `vl check --severity warning` shows nothing and exits 0.
 
-> Status: at `--severity info` or `hint` the summary of a failing file reads "Checked 1
-> file, no errors." and does not name the gate it failed (D4068). At `--severity warning`
-> it reads "Found 0 errors, 1 warning. (failing at severity warning)".
+> Status: partial: at `--severity info` or `hint` the summary of a failing file reads "Checked 1 file, no errors." and does not name the gate.
 
 <a id="d4-2"></a>**D4.2** A file named on the command line reports the errors in the code its check
 reads ([D4.7](#d4-7)), each labelled with the module it sits in. The findings of the modules of
@@ -403,8 +398,7 @@ the check reads. An error in any code the check reads is shown, whether or not i
 > The flag keeps its `std` name, which every dependency was before roots, so no script that passes
 > it breaks; a second spelling for the same switch would be one too many.
 
-> Status: a module under another root is linted, the note reads "(std: modules not linted —
-> --include-std lints them)", and `--include-std` lints whole std modules (D19774).
+> Status: partial: a module under another root is linted, the note names "std: modules", and `--include-std` lints whole std modules.
 
 <a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
@@ -465,7 +459,7 @@ export function used(): i32 { return 1 }
 export function unused(): i32 { return "not a number" }
 // file: app/vl.json
 // file: app/main.vl
-// diverges: D19774
+// diverges: see Status
 import { used } from "../lib/lib"
 
 print(used()) // prints 1
@@ -510,9 +504,7 @@ print(p.show())
 imports are only of modules this rule also leaves unread, and whose exports only unreached bodies
 use, is not read.
 
-> Status: not built; every module of the graph is read whole, and every body is checked (D19774).
-> It also needs [modules.md M7.1](modules.md#m7-1), not built: until then a body that passes an
-> imported export to a function can type that export.
+> Status: planned.
 
 ## <a id="d5"></a>D5. Exit codes
 
@@ -530,13 +522,7 @@ Every command exits 70 when the compiler itself trapped, emitted a module the en
 refuses as invalid, or refused a program after `vl check` accepted it ([D2.4](#d2-4)). Each is a
 compiler defect.
 
-> Status: a refusal after `vl check` accepted the program exits 1 under `vl run`, `vl build` and
-> `vl check --codegen` (D18605).
-
-> Status: `vl build` ignores an unknown flag and exits 0, though it exits 2 with no input
-> file (D4100); `vl check` and `vl run`
-> exit 2. A file that cannot be read exits 2 under `vl check` and 1 under `vl run` and
-> `vl build`.
+> Status: partial: a refusal after `vl check` accepted the program exits 1, not 70.
 
 <a id="d5-2"></a>**D5.2** A program that calls `exit(code)` from `std:process` ends at once, and `vl run`
 exits with `code`. Output printed before the call is kept. When sending its held output fails,
@@ -569,8 +555,7 @@ a module's imports itself provides it for such a module, and a module without on
 > import of its own is how a module tells its host anything, so every host, an embedder included,
 > receives it apart. A host may supply an import a module does not declare.
 
-> Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
-> still trap with no reason (D18727).
+> Status: partial: the range checks of `std:buffer`'s views and two of `std:test`'s trap with no reason.
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
@@ -628,6 +613,3 @@ function f(a: i32): i32 { return a / 0 } // refused: division by zero
 
 <a id="d7-1"></a>**D7.1** No comment silences a finding. The `_` prefix ([D3.2](#d3-2)) is the only way to mark one
 as intended, and it covers only unused names.
-
-> Status: ROADMAP B17 plans `// vl-ignore <code>` for a line and `// vl-ignore-file
-> <code>` for a file, at low priority.

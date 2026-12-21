@@ -29,12 +29,13 @@ in [functions.md](functions.md).
 | `u8`, `i8`, `u16`, `i16` | an 8- or 16-bit integer, unsigned or signed; storage types only ([T1.3](#t1-3)) |
 | `v128` | a 128-bit SIMD vector, built through `std:simd` |
 
-> Status: **[planned]** VL gets the unsigned value types `u32` and `u64`. They are not built:
-> `const a: u32 = 3` is refused with "unknown type 'u32'".
+**[planned]** VL gets the unsigned value types `u32` and `u64`.
 
 > Why: Consumers built unsigned arithmetic by hand, and a type that picks the unsigned operation
 > removes that class of bug. Only lossless conversions are implicit and mixed signed and unsigned
 > operands are refused, since `i32` and `u32` have no lossless edge.
+
+> Status: planned.
 
 <a id="t1-2"></a>**T1.2** Integer arithmetic wraps on overflow. `MIN / -1` and division by zero trap. The
 operators are specified in [expressions.md](expressions.md).
@@ -364,18 +365,7 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > use cannot hold it exactly, as decimal trees and single radix leaves are ([T2.2](#t2-2)).
 > Wrapping at 2^64 would give a float context a pattern meaning it does not have.
 
-> Status: a negated radix literal wider than 32 bits at a union with both an `i32` and an `i64`
-> member is read as its value and refused (`-0xFFFFFFFFFFFFFFFF` there, D19942).
-
-> Status: a pattern-context radix tree over a decimal `const` checks the `const` against the
-> use's width first, so `const K = 2147483647 + 1; const x: i32 = K | 0x0` is refused where the
-> tree written in place wraps (D19986); and a radix count still changes what a float context
-> admits, `-3000000000 >>> 0xB` at `f64` folding where `-3000000000 >>> 11` is refused (D19989).
-
-> Status: a radix constant tree beside a float operand is
-> rounded where the float does not hold its value, rather than refused (D19907); and one holding
-> `>>>` in a float context is not folded, so it is rounded at `f64` and refused as `i64` at `f32`
-> (D19928). The acceptance grid is `scripts/oracle/radix-float-grid.ts`.
+> Status: partial: a pattern-context radix tree over a decimal `const` checks the `const` at the use's width first, so `const K = 2147483647 + 1; const x: i32 = K | 0x0` is refused.
 
 <a id="t2-4"></a>**T2.4** An unannotated `const` whose initialiser is a literal, or arithmetic over
 literals and such `const`s, is an exact constant with no single type. Every read of it is
@@ -482,14 +472,14 @@ string literal type has `string`'s representation: inferring one creates no inst
 its own.
 
 ```vl
-// diverges: D18711
+// diverges: see Status
 function k() { return "m" }
 const r: "m" | "n" = k()
 print(r) // prints m
 ```
 
 ```vl
-// diverges: D18711
+// diverges: see Status
 function mode() { return "debug" }
 if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
 ```
@@ -504,14 +494,7 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 > since a literal (not inside a container) is delivered to `string` wherever one is asked for, and a signature that must
 > stay `string` says so with `: string`.
 
-> Status: a `const` bound to a string literal keeps it, and a `let` adopts its first delivery and
-> widens on a store. A binding of a join (`??`, `if`), an unannotated return, and a join with a
-> literal outside its union widen to `string` (D18711). Building this refuses programs accepted
-> today: a returned literal compared with one it cannot equal, and an unannotated returned list
-> or record of literals delivered to `string[]` or a `string` field; each takes a `string`
-> annotation (`: string`, `: string[]` or the record's type). An explicit literal type argument
-> mints its own instance today (`id<"a">`), and whether a type argument inferred from a literal
-> keeps it is not yet ruled. The change depends on place-solve ([statements.md §S2.2](statements.md#s2-2)).
+> Status: partial: a binding of a join (`??`, `if`), an un-annotated return, and a join with a literal outside its union widen to `string`.
 
 <a id="t2-8"></a>**T2.8** **[planned]** An inferred union of string literal types has at most a fixed
 number of members. One that would have more is refused, and the refusal offers two fixes, spell
@@ -524,7 +507,7 @@ Open question: the cap, and whether a marker passes it and its spelling
 > it is neither readable in a message nor what the author meant; the cap turns that point into
 > a decision.
 
-> Status: no cap exists; an inferred position widens to `string` first (D18711).
+> Status: partial: no cap exists; an inferred position widens to `string` first.
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -605,8 +588,7 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > is where a float constant delivered alone lands, and is where [T2.6](#t2-6) widens an `i32`;
 > `f32` is a storage choice the program names.
 
-> Status: an integer constant past `i32` that both floats hold, in a list delivered to
-> `f32[] | f64[]`, is refused (D19923).
+> Status: partial: an integer constant past `i32` that both floats hold, in a list delivered to `f32[] | f64[]`, is refused.
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
@@ -628,11 +610,10 @@ A `true`/`false` field discriminates a union of records, as a literal field does
 `boolean` ([statements.md §S7.2](statements.md#s7-2)). Outside a literal-type context `true` and `false` keep type
 `boolean`, so no program that compiles today changes meaning.
 
-> Status: not built. `true`, `false` and a negated integer literal are parse errors as types
-> (D18502), queued behind the generalisation work.
+> Status: planned.
 
 ```vl
-// diverges: D18502
+// diverges: see Status
 type Sign = -1 | 0 | 1
 type Ok = { ok: true, v: i32 }
 type Err = { ok: false, e: string }
@@ -697,8 +678,8 @@ h(d) // prints miss
 h(2) // prints hit
 ```
 
-> Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
-> test of it over an integer is a loud emit refusal (D19079).
+> Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. A
+> test of it over an integer is refused at build.
 
 ```vl
 const x: f64 = 2.0
@@ -944,13 +925,7 @@ function g() {
 }
 ```
 
-> Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
-
-> Status: a set of un-annotated functions one of which returns a nullable is refused at build
-> (D19064). A call followed by a write into its set of a function with a wider
-> result is refused ("write the lambda before this call"), though
-> [functions.md §T9.14](functions.md#t9-14) counts it (D18931).
+> Status: partial: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call before a write into its set of a function with a wider result is refused.
 
 > Why: No annotation should be required. Two typed values each carry a type an annotation chose,
 > so they keep apart; a literal chose only its kind, so the join meets it as [expressions.md §E2.2](expressions.md#e2-2)

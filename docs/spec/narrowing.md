@@ -44,7 +44,7 @@ write it; `m[k]` on a map follows the same rule.
 > to the container at any index, a rebinding of the container, and a call that may write it.
 > Narrowing an element without all three would let a checked program read a stale value.
 
-> Status: not built (D18526); the refused example above is today's behaviour.
+> Status: planned.
 
 <a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
 accepts: a write is checked against the declared type ([N4.1](#n4-1)).
@@ -101,9 +101,6 @@ function len(s: string | null): i32 {
 }
 print(len("abc")) // prints 3
 ```
-
-> Status: the failing side does not yet narrow to `null`; `x` reads at its declared type there
-> (D18722).
 
 <a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
 and to the members left over where it fails. `x !is T` is the same test reversed.
@@ -167,11 +164,7 @@ function f(a: A): boolean {
 > value is known to carry, so the test would widen the record to a field its type does not
 > promise.
 
-> Status: only a target that has every field of some arm and more is refused today. An `is` whose
-> target contains no arm's fields checks clean, and a cast to a target that shares an arm's field
-> names but no value with it is refused as not a member (D19101). Over a type parameter or a
-> parameter with no annotation, `is` is not refused at the instance and answers `false`, where a
-> cast is refused (D19099).
+> Status: partial: an `is` whose target contains no arm's fields checks clean, and a cast to a target that shares an arm's field names but no value with it is refused as not a member.
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements. An empty list fits `K[]` unless an annotation or a write fixed its
@@ -231,12 +224,7 @@ answer it.
 > become a `K[]` it shares no value with, and an unwritten one holds no type, so every test passes. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
 
-> Status: over a union of map types whose member holding the narrower values stores them apart
-> from `V2` other than by a null in the same slot (`{[string]: i32} | {[string]: i32 | string}`),
-> `is` reads the member the value was delivered as (D19969). Over a union member stored apart from
-> the pattern, the then arm reads at the member's own type, not at `V2` (D19955). A Json value's
-> narrowing ends at every write that may reach it, one whose value lies within the pattern
-> included (D19971).
+> Status: partial: over a union of map types `is` reads the member the value was delivered as, over a member stored apart from the pattern the then arm reads at the member's type, and a Json value's narrowing ends at every write that may reach it.
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
@@ -432,7 +420,7 @@ the last test explicitly, rather than a bare `else`, is the exhaustive spelling:
 the union makes the chain fail to compile wherever its value has a declared type, or where it ends a
 function in statement position; with an inferred result the type silently gains `| null`. An `else`
 would silently take the new member. No lint discourages it, and a test that narrowing has already
-decided costs nothing at run time (**[planned]**, D18527).
+decided costs nothing at run time (**[planned]**).
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -441,7 +429,7 @@ function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
 
-> Status: the decided test is still emitted as a tag compare and branch (D18527).
+> Status: planned.
 
 <a id="n3-5"></a>**N3.5** A list or set place `k` is known non-empty inside `if k.length > 0` or
 `while k.length > 0` (also `!= 0`, `>= 1` and `0 < k.length`), and after a statement `k.push(…)`
@@ -486,8 +474,7 @@ function h(k: i32[], v: i32): i32 {
 > one pop. The fact is consumed by a pop rather than joined, so it does not meet at joins as
 > [N4.2](#n4-2)'s types do.
 
-> Status: any call ends the fact today, including one that cannot change `k` (D18718), and a
-> push at a module's top level does not yet open it (D18717).
+> Status: partial: any call ends the fact, including one that cannot change `k`, and a push at a module's top level does not open it.
 
 ## <a id="n4"></a>N4. Writes
 
@@ -518,9 +505,7 @@ if x is i64 {
 > the most recent write's type, not the join of all writes, so
 > `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
 
-> Status: a write of `null` does not yet narrow the place to `null` (D18722).
-> Status: a write of an integer literal that is a member of a union beside a number member
-> narrows the place to its declared type past its null, not to the literal member (D19703).
+> Status: partial: a write of `null` does not narrow the place to `null`, and a write of an integer literal that is a member of a union beside a number member narrows to the declared type past its null.
 
 <a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
 each path through it left it at. Such a construct is any that may choose or skip code: an `if`;
@@ -729,5 +714,4 @@ function f(u: A): () => string {
 > that `u.n` holds a string, which a write through another reference to `u` undoes, so the name
 > is lost as the path `u.n` is.
 
-> Status: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two
-> more errors, which name `<error>` and `''` (D4060).
+> Status: partial: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two more errors, naming `<error>` and `''`.
