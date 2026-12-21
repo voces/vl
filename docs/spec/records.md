@@ -1014,7 +1014,10 @@ by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. Every 
 compares as `==` does, and a composite key (a record, a list, a map, a set or `T | null`) compares
 component by component by the key relation. A stored key is the key as first inserted, at every
 leaf: a later equal key updates the value and does not replace the stored key, so `keys()` shows
-the first-inserted spelling. A key mutated after insertion is lost.
+the first-inserted spelling. A key mutated after insertion is lost. A number literal key at a
+number union key type is delivered at the member a delivery lands it in, the one `==` and `is`
+read it at ([types.md §T3.4](types.md#t3-4)), so with `Map<f32 | f64, i32>` holding the `f32` key
+`2.0`, `has(2)` is false.
 
 ```vl
 const m = Map<f64, i32>()

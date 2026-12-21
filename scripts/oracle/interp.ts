@@ -100,7 +100,7 @@ const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: En
 
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
-// The integer types (`i32`, `i64`) among an `is` subject's static arms, by subject node (T3.3).
+// The `i32`, `i64` and `f64` types among an `is` subject's static arms, by subject node (T3.3).
 const intOwnArmsOf = new WeakMap<object, Set<string>>();
 // The types flow has removed from a bare-name `is` subject before its test, by subject node: a
 // statement `if x is T { … }` whose block always leaves removes `T` for the statements after it,
@@ -1604,8 +1604,9 @@ export class Interp {
             return !(exact && this.litOwnArms.has(base) && vk !== base);
           }
           if (v instanceof Lit && v.i === t.v) return true;
-          // `is` tests an integer literal type by value, so a float holding it fits.
-          const f = v instanceof Flt ? v.v : v instanceof Lit && v.f !== null ? v.f : null;
+          // `is` tests an integer literal type by value, so a float holding it fits: an `f32` only
+          // where no `f64` arm is the member `==` reads the literal at (T3.4).
+          const f = v instanceof Flt ? (v.w === 32 && this.litOwnArms.has("f64") ? null : v.v) : v instanceof Lit && v.f !== null ? v.f : null;
           return exact && this.litByValue && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
         }
         if (typeof t.v === "string" && t.v.startsWith("\u0000float:")) return v instanceof Flt && v.v === Number(t.v.slice(7));
@@ -1865,8 +1866,8 @@ export class Interp {
 
   // Whether an `is` compares a float with an integer literal type by value (D3689).
   litByValue = true;
-  // The integer types among an `is` subject's arms, so an integer literal tests its own type's
-  // arm only when the subject has one (T3.3).
+  // The `i32`, `i64` and `f64` types among an `is` subject's arms, so an integer literal tests its
+  // own type's arm only when the subject has one (T3.3), and an `f32` beside `f64` never (T3.4).
   litOwnArms: Set<string> = new Set();
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
@@ -1990,7 +1991,7 @@ export class Interp {
         const arms = (!rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs]).filter((a) => !gone.has(this.canonTy(a, env)));
         // An integer literal arm owns its literal too (D2221).
         intArm = arms.some((a) => (a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name)) || (a.k === "lit" && typeof a.v === "bigint"));
-        for (const a of arms) if (a.k === "name" && (a.name === "i32" || a.name === "i64")) ownArms.add(a.name);
+        for (const a of arms) if (a.k === "name" && (a.name === "i32" || a.name === "i64" || a.name === "f64")) ownArms.add(a.name);
       } catch { intArm = false; }
       intArmOf.set(opnd, intArm);
       intOwnArmsOf.set(opnd, ownArms);

@@ -107,6 +107,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   nothing);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read);
+  `compiler/tyquery.vl:numLandMember` (the member of a number union a literal of no member's type
+  is delivered in, `i64`, else `f64`, else `f32` for an integer: `numDstPrim` reads it for `==`
+  and a map key, and `numLitByValueMember` for `is <literal>` over a union with no integer
+  member, so the three read a literal at one member, T3.4);
   `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
   constant no integer member holds lands on, which `writeMemberTy`, `numLitDstTy` and
   `litTreeAdoptDst` all take);
@@ -174,6 +178,8 @@ same evaluator as the fold. The same holds for a range's direction and zero step
 and a folded one meet through the same admission.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
+`==`, `is` and a map key answering differently for one literal over one union value with no
+integer member: each reads the member `numLandMember` chooses.
 A constant over one `if` or `match` join whose value or admission depends on the path the compiler
 typed: each path is the straight-line tree.
 A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its

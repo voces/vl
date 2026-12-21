@@ -197,7 +197,7 @@ records whose declared types pair them at an element or field, at any depth, are
 the two types and the `as` cast that converts one side. A number literal takes the other
 operand's type ([types.md §T2](types.md#t2)), so `x == 0` compares at `x`'s type; beside a number
 union it takes the member a delivery lands it in ([types.md §T3.1](types.md#t3-1)), which is the
-member `is` selects when the union has an integer member ([types.md §T3.3](types.md#t3-3)). Over any union,
+member `is` selects ([types.md §T3.3](types.md#t3-3)). Over any union,
 `==` compares per member pair: two values are equal when they are one value that fits both the
 left's member and the right's member, so number members of two types are never equal. List and
 record members are judged by their element and field pairs, recursively. A pair a narrower record
