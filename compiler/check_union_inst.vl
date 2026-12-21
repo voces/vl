@@ -43,7 +43,7 @@ const UNION_INST_CAP = 200
 
 // The parameters some call instances at a member.
 let unionInstParams: {[i32]: i32} = Map()
-// Their names, which a copy's own parameter is told by.
+// Their names, which a copy's own parameter is told by, each with a bit per position it holds.
 let unionInstNames: {[string]: i32} = Map()
 // Whether any call is noted, so the retype hooks answer at once when none is.
 let unionInstAny = false
@@ -65,6 +65,7 @@ export function unionBankArmsSet(f: ArmsTest) { bankArmsFn = f }
 export function unionInstNote(on: boolean, armsStoreMembers: ArmsTest) {
   unionInstParams = Map()
   unionInstNames = Map()
+  unionPinFrames = []
   unionInstAny = false
   if !on { return 0 }
   // The tag-tested declarations, and the tag tests' operand reads.
@@ -203,7 +204,9 @@ function noteCall(
       unionInstAny = true
       unionInstParams[par] = i
       const pn = nodeAt(par)
-      if pn is Param { unionInstNames[pn.parName] = 1 }
+      if pn is Param {
+        unionInstNames[pn.parName] = (unionInstNames[pn.parName] ?? 0) | (1 << (i & 31))
+      }
     } else if m >= 0 {
       marks[par] = 1
       candFns[fd] = 1
@@ -255,10 +258,7 @@ export function unionInstNotedAt(k: i32): i32 {
 }
 
 export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
-  if !unionInstAny { return -1 }
-  if ix < 0 || ix >= P.nodes.length || fnIx < 0 || fnIx >= P.nodes.length {
-    return -1
-  }
+  if !unionInstAny || !unionPinFrame(fnIx) || ix < 0 || ix >= P.nodes.length { return -1 }
   const f = nodeAt(fnIx)
   if !(f is FuncDecl) { return -1 }
   const n = nodeAt(ix)
@@ -288,6 +288,29 @@ export function unionPinReadTy(ix: i32, raw: i32, fnIx: i32): i32 {
   // the member (a literal set of it) keeps its type.
   if read && primsWithout(t, pin) { return TY_NEVER }
   return -1
+}
+
+// Per function node, whether a parameter of it carries a noted parameter's name at that
+// parameter's position, as a copy's do: the only frames `unionPinReadTy` pins in. 0 unasked,
+// 1 yes, 2 no.
+let unionPinFrames: i32[] = []
+
+function unionPinFrame(fnIx: i32): boolean {
+  if fnIx < 0 || fnIx >= P.nodes.length { return false }
+  while unionPinFrames.length <= fnIx { unionPinFrames.push(0) }
+  if unionPinFrames[fnIx] == 0 {
+    unionPinFrames[fnIx] = 2
+    const f = nodeAt(fnIx)
+    if f is FuncDecl {
+      for par, i in f.fnParams {
+        const p = nodeAt(par)
+        if p is Param && ((unionInstNames[p.parName] ?? 0) & (1 << (i & 31))) != 0 {
+          unionPinFrames[fnIx] = 1
+        }
+      }
+    }
+  }
+  return unionPinFrames[fnIx] == 1
 }
 
 // Whether `t` is a primitive other than `pin`, or a union of primitives none of which is `pin`.
