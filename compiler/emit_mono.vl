@@ -23481,58 +23481,31 @@ function monoFrameOfNode(ix: i32, root: i32): i32 {
   return best
 }
 
-// `monoProgTop` (mono_cols.vl) is banked on the arena stamp and the statement count: one walk
-// answers every query between two edits (D4942). Where the arena only grew and its statements
-// were only appended, under the same arena epoch, the walk marks just the new statements, and
-// stands where they reach every new node.
+// `monoProgTop` (mono_cols.vl) is banked on the arena's length and epoch and the statement count:
+// one walk answers every query between two edits (D4942). An edge write that bumps no epoch
+// (`monoHoleLamArgAgain`'s repoint) comes with the clone it points at, so the length moves.
 // Whether that walk marked a node more than `MONO_PROG_DEPTH` below its statement.
 let monoProgTopDeep = false
 const MONO_PROG_DEPTH = 400
-let monoProgTopEpoch = -1
-let monoProgTopStmts = 0
-let monoProgTopNodes = 0
 
 // Per node: the first module-scope function statement whose subtree holds it, -1 when only
-// another statement does, -2 when none does; rebuilt when the arena stamp moves.
+// another statement does, -2 when none does; rebuilt when the stamp moves.
 function monoProgTopOf(ix: i32): i32 {
-  const stamp = monoArenaStamp() + monoProgStmts.length
+  const stamp = P.nodes.length + monoProgStmts.length + arenaEpochNow()
   if stamp != monoProgHeldStamp {
-    const grown = monoProgHeldStamp >= 0
-      && monoProgTopEpoch == arenaEpochNow()
-      && monoProgTop.length == monoProgTopNodes
-      && monoProgTopNodes <= P.nodes.length
-      && monoProgTopStmts <= monoProgStmts.length
-    const top: i32[] = if grown { monoProgTop } else { __array_new__(P.nodes.length, -2) }
-    while top.length < P.nodes.length { top.push(-2) }
-    let deep = grown && monoProgTopDeep
-    const from = if grown { monoProgTopStmts } else { 0 }
-    let i = from
-    while i < monoProgStmts.length {
-      const st = monoProgStmts[i]
+    const top: i32[] = __array_new__(P.nodes.length, -2)
+    let deep = false
+    for st in monoProgStmts {
       if nodeAt(st) is FuncDecl {
         if monoProgTopMark(top, st, st) { deep = true }
       }
-      i = i + 1
     }
-    i = from
-    while i < monoProgStmts.length {
-      if monoProgTopMark(top, monoProgStmts[i], -1) { deep = true }
-      i = i + 1
-    }
-    // A new node no new statement reached hangs off an earlier one (a call argument repointed
-    // in place): only the whole walk files it.
-    let n = if grown { monoProgTopNodes } else { top.length }
-    while n < top.length && top[n] != -2 { n = n + 1 }
-    if n < top.length {
-      monoProgHeldStamp = 0 - 1
-      return monoProgTopOf(ix)
+    for st in monoProgStmts {
+      if monoProgTopMark(top, st, -1) { deep = true }
     }
     monoProgTop = top
     monoProgTopDeep = deep
     monoProgHeldStamp = stamp
-    monoProgTopEpoch = arenaEpochNow()
-    monoProgTopStmts = monoProgStmts.length
-    monoProgTopNodes = top.length
   }
   if ix < 0 || ix >= monoProgTop.length { return -2 }
   return monoProgTop[ix]
