@@ -43,6 +43,8 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
   // is its declaration's slot there, and a nested key is demanded in the encloser's slot there.
   const slotAt: {[string]: i32} = Map()
   const keyless: {[i32]: i32[]} = Map()
+  const keySlot: {[i32]: i32} = Map()
+  const tmplUnder: {[i32]: i32[]} = Map()
   let q = 0
   while q < fnStmts.length {
     // A generic's template slot no instance has replaced serves no key: it is pruned to a stub.
@@ -53,6 +55,13 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
     const qd = elabSrcDecl(fnStmts[q])
     const at = i32ToStr(qd) + "@" + i32ToStr(kq)
     if kq >= 0 && !slotAt.has(at) { slotAt[at] = q }
+    if kq >= 0 && !keySlot.has(kq) { keySlot[kq] = q }
+    // A template lifted under an instance a copy of its encloser builds.
+    if tmpl && q < fnParent.length && fnParent[q] >= 0 {
+      const ts = tmplUnder[fnParent[q]] ?? []
+      ts.push(q)
+      tmplUnder[fnParent[q]] = ts
+    }
     if kq < 0 {
       const ks = keyless[qd] ?? []
       ks.push(q)
@@ -77,13 +86,18 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
           continue
         }
         const pk = ekParent[k]
-        const frame = if pk >= 0 { slotAt[i32ToStr(enclDecl(fe)) + "@" + i32ToStr(pk)] ?? -1 } else { -1 }
+        const own = if pk >= 0 { slotAt[i32ToStr(enclDecl(fe)) + "@" + i32ToStr(pk)] ?? -1 } else { -1 }
+        // Under an encloser's copy, whose declaration differs, the unit is built from the
+        // template lifted under that copy.
+        const cp = if pk >= 0 && own < 0 { keySlot[pk] ?? -1 } else { -1 }
+        const tf = if cp >= 0 { tmplAt(tmplUnder[cp] ?? [], fe) } else { fe }
+        const frame = if own >= 0 { own } else if tf >= 0 { cp } else { -1 }
         // A lambda's units share its one environment layout; a declaration's unit takes its frame's.
         const keyed = if !lam { pk < 0 || frame >= 0 } else if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) }
         if keyed {
           out.push(
             {
-              sdFe: fe,
+              sdFe: tf,
               sdTys: elabKeyCheckParamTys(k),
               sdFrame: frame,
               sdKey: k,
@@ -171,6 +185,14 @@ function tysSame(a: i32[], b: i32[]): boolean {
 function enclDecl(fe: i32): i32 {
   const p = if fe < fnParent.length { fnParent[fe] } else { -1 }
   return if p >= 0 && p < fnStmts.length { elabSrcDecl(fnStmts[p]) } else { -1 }
+}
+
+// The template among `ts` of slot `fe`'s declaration; -1 for none.
+function tmplAt(ts: i32[], fe: i32): i32 {
+  for t in ts {
+    if elabSrcDecl(fnStmts[t]) == elabSrcDecl(fnStmts[fe]) { return t }
+  }
+  return -1
 }
 
 // Whether key `k` binds only its lambda's own parameter holes, beside what its enclosing key binds:
