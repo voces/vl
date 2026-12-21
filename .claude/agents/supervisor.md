@@ -61,7 +61,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
 ## VL Supervisor Scorecard (<YYYY-MM-DD HH:MM PT>, <N> merges audited: <old_sha>..<new_sha>)
 - **Verdict**: <HEALTHY | WATCH | STOP-THE-LINE>
 - **Repo size**: <tracked_files> files (<delta> this window; target <6,000)
-- **Compiler size**: <compiler_loc> lines across <compiler_files> files (<delta> this window; target <=220,000)
+- **Compiler size**: <compiler_loc> lines across <compiler_files> files, shape score <compiler_shape> (<deltas> this window; target <=220,000 lines)
 - **Legacy files left**: `wasmEmit` <N>k | `emit_mono` <N>k | `emit_elab` <N>k | `check_fn_tag` <N>k | `check_write_scan` <N>k | `emit_classify` <N>k
 - **Speed and CI**: fast check <X.X>s | CI workflows <W> (<delta>) | oracle agreement: <clean / N issues>
 - **Governance and reviews**: locked surfaces <clean / BREACH> | reviewer verdicts <all valid / MISSING or PER-ROW>
