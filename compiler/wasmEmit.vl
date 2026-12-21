@@ -986,13 +986,11 @@ import {
   ArrNewPlan,
   BOX_ARM_ANY,
   BundlePick,
-  CoalFieldPlan,
   EmptyFitArmRow,
   EmptyFitArmsPlan,
   ForInCopies,
   LIST_FIXED_CAP,
   LuForPlan,
-  OptBoxLeafPlan,
   PrintArm,
   SPREAD_ORDINAL_CAP,
   UnionEqPlan,
@@ -1194,7 +1192,6 @@ import {
   sFieldTgtStructIdx,
   structIndexOfTy,
   uFieldElemTyIxAt,
-  variantFieldElemName,
   variantFieldIsLitUnionArray,
   variantFieldIsNulStr,
   variantFieldIsRecordRef,
@@ -1523,15 +1520,11 @@ import {
   unionBoxTyOfRead,
 } from "./emit_plan_coerce"
 import {
-  CoalNulRefArm,
   NULL_OWN_BOX,
   NULL_OWN_NONE,
   coalArmOf,
   coalHoleMapReadValTy,
-  coalNicheArmOf,
-  coalNulRefArmOf,
   coalNullArmShaped,
-  coalResultBoxName,
   coalRetypedDeadJoinTy,
   coalSoleStmt,
   isValueUnionOfSet,
@@ -1541,7 +1534,6 @@ import {
   nulTestArmOf,
   nullOwnAt,
   nullOwnOfTy,
-  scalarKindWidens,
   setHasNullAtom,
   unionResidualSoloKindOfSet,
 } from "./emit_plan_null"
@@ -20810,108 +20802,10 @@ export function nulNicheBoxTagOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   return if w >= 0 && w < uTags.length { uTags[w] } else { -1 }
 }
 
-// The tag the present arm of a joining `l ?? d` boxes the operand of heap `heapIx` under.
-export function coalNulRefJoinTag(e: BinExpr, heapIx: i32, fnIx: i32): i32 {
-  return coalNicheBoxTag(
-    boxDstTyOf(e.binRight, fnIx),
-    unwrapParen(e.binLeft),
-    heapIx,
-    fnIx,
-  )
-}
-
-// After the default: the present branch, the kept id's member string at `l`'s members.
-export function coalAtomStrClose(e: BinExpr, fnIx: i32): i32 {
-  fbElse()
-  fbLocalGet(widenTmpSlot(4001))
-  setStrScrI(0)
-  if (
-    emitAtomToStrChain(nulLitAtomTexts(e.binLeft, fnIx), 0, strScr() + 3)
-    < 0
-  ) {
-    return -1
-  }
-  fbEnd()
-  return 0
-}
-
 // The `br_on_non_null` core every nullable-ref-niche `??` shares, with both contexts and the
 // block's null-ness spelled out by the caller. `heapIx` is the cell's own heap type,
 // `nulBlock` whether the result may still be null, `lhsCtx` the context the one lhs evaluation
 // runs under and `defCtx` the context the default arm emits under.
-
-// The heap the `br_on_non_null` core of `l ?? d` carries, -1 when `l` reaches none: a nullable
-// collection's wrapper or the closure struct at their niche arms, else, past every boxed and fused
-// arm, the nullable reference's own heap (`nulNicheValueHeap`).
-export function coalNulRefHeapOf(
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  return match coalNicheArmOf(e, lhsIx, exprIx, fnIx) {
-    "coll" => nulCollWrapHeap(e.binLeft, fnIx)
-    "clo" => cloStructIdx
-    "identBox" => nulNicheValueHeap(e.binLeft, fnIx)
-    // Their own lowerings: the `boolean | null` and atom niches, and the string core at `sTy()`.
-    "nulBoolJoin" | "nulBool" | "litUnion" | "nulAtomStr" | "str" => -1
-  }
-}
-
-// The `br_on_non_null` core of `l ?? d` along `coalNulRefHeapOf`'s heap `nrHeap`, its block shape
-// `nrArm`, and, for a default that joins into a union, the tag `nrTag` the present arm boxes under.
-export type CoalNulRefPlan = { nrHeap: i32, nrArm: CoalNulRefArm, nrTag: i32 }
-
-// The nullable-reference plan of `l ?? d`, or null when `l` reaches no such core.
-export function coalNulRefPlanOf(
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): CoalNulRefPlan | null {
-  const h = if lhsIx == unwrapParen(e.binLeft) { coalNulRefsHeapOf(e, exprIx, fnIx) } else { coalNulRefHeapOf(e, lhsIx, exprIx, fnIx) }
-  if h < 0 { return null }
-  const a = coalNulRefArmOf(e, exprIx, fnIx)
-  const tag = match a {
-    "join" => coalNulRefJoinTag(e, h, fnIx)
-    "noBox" | "listClash" | "litAtom" | "plain" => -1
-  }
-  const p: CoalNulRefPlan = { nrHeap: h, nrArm: a, nrTag: tag }
-  return p
-}
-
-export function optBoxLeafPlanOf(
-  e: BinExpr,
-  heap: i32,
-  fi: i32,
-  exprIx: i32,
-  fnIx: i32,
-): OptBoxLeafPlan {
-  const lhsIx = unwrapParen(e.binLeft)
-  const bNm = if exprUnion(exprIx, fnIx) { boxTyName(nodeTyIxOf(exprIx)) } else { "" }
-  // A link `emitCoalesceGo` re-associated out of a chain carries no type of its own; its
-  // result is then the leaf's `T | null` with the null removed.
-  const rTy = if nodeTyIxOf(exprIx) < 0 { tyPeelNul(nodeTyIxOf(lhsIx)) } else { nodeTyIxOf(exprIx) }
-  const bk = boxTagOfTy(rTy)
-  const bVt = nulBoxScalarValtype(bk)
-  // The box holds the FIELD's scalar; a default that widens the result (`?? 2.5` over an
-  // `i32 | null` field) converts it after the unbox.
-  const fk = boxTagOfTy(tyPeelNul(nodeTyIxOf(lhsIx)))
-  const fVb = vbHeapIdxOfKind(fk)
-  const fail = if bNm == "" && bVt < 0 { "emitProgram: `?.` … `??` over a nullable value-box field has no rep for its result" } else if bNm == "" && (fVb < 0 || !scalarKindWidens(fk, bk)) { "emitProgram: `?.` … `??` over a nullable value-box field has no conversion to its result" } else { "" }
-  const p: OptBoxLeafPlan = {
-    obBox: bNm,
-    obTy: nodeTyIxOf(exprIx),
-    obBk: bk,
-    obVt: bVt,
-    obFk: fk,
-    obFvb: fVb,
-    obHeap: heap,
-    obFi: fi,
-    obFail: fail,
-  }
-  return p
-}
 
 // The `holeMap` arm's null-test `if` for `e` at `??` `exprIx`, which legacy and the IR builder
 // both write (`coalHoleMapReadNullTest`).
@@ -21111,296 +21005,6 @@ function coalChainsWalk(ix: i32, fnIx: i32) {
 // Which rung `l ?? d` takes past the boxed arms (`coalBoxArmOf`'s `next`), in legacy's order: a
 // name's or a plain call's nullable-reference cores, a call's `boolean | null` or `string | null`
 // stash, a record field's union box (`coalFieldPlanOf`), else the optional chains and the rest.
-
-// The variant row the receiver of the field read `memIx` is narrowed to when that receiver is
-// a union box, or -1: the pairing `emitMem` reads through `emitNarrowedMem`.
-function coalNarrowedBoxArm(memIx: i32, fnIx: i32): i32 {
-  const m = nodeAt(memIx)
-  if !(m is Member) { return -1 }
-  const vi = memNarrowVariantIndex(memIx, fnIx)
-  if vi < 0 || !exprUnion(m.memObj, fnIx) { return -1 }
-  return vi
-}
-
-export function coalFieldPlanOf(
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): CoalFieldPlan {
-  const lhs = nodeAt(lhsIx)
-  if !(lhs is Member) { return coalFieldPlanNone() }
-  // A box receiver narrowed to one arm is unwrapped to that arm, asked ahead of the row as
-  // `emitMem` asks it: an index place is typed at the arm, so `structIndexOfExpr` answers
-  // for a ref it does not hold (D8145).
-  const mvi = coalNarrowedBoxArm(lhsIx, fnIx)
-  const msi = if mvi >= 0 { -1 } else { structIndexOfExpr(lhs.memObj, fnIx) }
-  return coalFieldPlanAt(
-    e,
-    lhsIx,
-    lhs.memObj,
-    lhs.memProp,
-    mvi,
-    msi,
-    exprIx,
-    fnIx,
-  )
-}
-
-// `coalFieldPlanOf` for `p?.f ?? d` whose receiver an instance holds as a non-null record of
-// struct row `si` (the template typed it a hole): the plan of that row's field `f`.
-export function coalFieldPlanOfOpt(
-  e: BinExpr,
-  lhsIx: i32,
-  si: i32,
-  exprIx: i32,
-  fnIx: i32,
-): CoalFieldPlan {
-  const lhs = nodeAt(lhsIx)
-  if !(lhs is OptMember) || si < 0 { return coalFieldPlanNone() }
-  return coalFieldPlanAt(e, lhsIx, lhs.omObj, lhs.omProp, -1, si, exprIx, fnIx)
-}
-
-function coalFieldPlanNone(): CoalFieldPlan {
-  return {
-    cfArm: "none",
-    cfHeap: -1,
-    cfFi: -1,
-    cfCast: -1,
-    cfCoerceN: "",
-    cfCoerceTy: -1,
-    cfRk: -1,
-    cfMak: -1,
-  }
-}
-
-// The plan of `recv.prop ?? d` (node `lhsIx`) over a receiver narrowed to variant `mvi0`, else of
-// struct row `msi`, else of the receiver's own variant: the field's box heap and index, then
-// the arm its union and the result take.
-function coalFieldPlanAt(
-  e: BinExpr,
-  lhsIx: i32,
-  recv: i32,
-  prop: string,
-  mvi0: i32,
-  msi: i32,
-  exprIx: i32,
-  fnIx: i32,
-): CoalFieldPlan {
-  const none = coalFieldPlanNone()
-  // The receiver is a struct row or a union arm; an arm's field reads off its own heap
-  // type exactly as a row's does (D4667). A null-tested nullable arm is asserted non-null.
-  let mHeap = -1
-  let mfi = -1
-  let mphys = ""
-  let mphysTy = -1
-  let mCast = -1
-  let mvi = mvi0
-  if mvi >= 0 { mCast = variantHeap(mvi) }
-  if msi >= 0 {
-    mfi = sFieldIndex(msi, prop)
-    if mfi >= 0 && sFieldIsUnionBox(msi, mfi) {
-      mHeap = sHeapIdx[msi]
-      mphys = sFieldElemNameAt(msi, mfi)
-      mphysTy = sFieldElemTyIxAt(msi, mfi)
-    }
-  } else {
-    if mvi < 0 { mvi = exprVariantIndex(recv, fnIx) }
-    if mvi < 0 {
-      mvi = nulVariantIdxOfExpr(recv, fnIx)
-      if mvi >= 0 { mCast = -2 }
-    }
-    if mvi >= 0 {
-      mfi = variantFieldIndex(mvi, prop)
-      if mfi >= 0 && fieldRowIsUnionBox(uFieldStart[mvi] + mfi) {
-        mHeap = variantHeap(mvi)
-        mphys = variantFieldElemName(mvi, mfi)
-        mphysTy = uFieldElemTyIxAt(mvi, mfi)
-      }
-    }
-  }
-  if mHeap < 0 { return none }
-  const at: CoalFieldPlan = {
-    cfArm: "none",
-    cfHeap: mHeap,
-    cfFi: mfi,
-    cfCast: mCast,
-    cfCoerceN: "",
-    cfCoerceTy: -1,
-    cfRk: -1,
-    cfMak: -1,
-  }
-  // A wider record's box is read at the receiver's own member set (D3006).
-  if memReadBoxAmbiguous(lhsIx, fnIx) {
-    at.cfArm = "ambiguous"
-    return at
-  }
-  // A box rebuilt at a narrower union has no `??` lowering; the field's own box is read.
-  if memReadBoxNarrowTy(lhsIx, fnIx) >= 0 {
-    at.cfArm = "narrowed"
-    return at
-  }
-  // D-VALUNION + D-SETONCE — see the call arm above.
-  const msid = msSetOfTy(mphysTy)
-  if !isValueUnionOfSet(msid, mphysTy) || !setHasNullAtom(msid) { return none }
-  // D-union-atom-kind — see `unionResidualSoloKindOfSet`.
-  const mak = unionResidualSoloKindOfSet(msid)
-  if mak == -2 {
-    at.cfArm = "noKind"
-    return at
-  }
-  if mak < 0 || mak == nullValKind() { return none }
-  at.cfMak = mak
-  // A union result or a NULLABLE default keeps the result boxed — the SAME decision the ident
-  // and call arms make; the default is coerced into the result's union.
-  const mResN = coalResultBoxName(exprIx, fnIx)
-  if mResN != "" || coalesceDefaultNullable(e.binRight, fnIx) {
-    at.cfArm = "boxed"
-    at.cfCoerceN = if mResN != "" { mResN } else { mphys }
-    at.cfCoerceTy = if mResN != "" { coalResultTyOf(exprIx, fnIx) } else { nodeTyIxOf(lhsIx) }
-    return at
-  }
-  // The result kind is the checker's, as at the ident and call arms: a wider default
-  // widens the whole `??` (D1699, D10060).
-  let mRk = mak
-  const mRkN = boxTagOfTy(coalResultTyOf(exprIx, fnIx))
-  if mRkN >= 0 && mRkN != nullValKind() { mRk = mRkN }
-  at.cfArm = "unbox"
-  at.cfRk = mRk
-  return at
-}
-
-// The box-field plan `emitCoalesceOptNulRecord` writes `p?.f ?? d` at (`e`, node `exprIx`) over
-// nullable struct row `nsi`, or one whose `obFail` names why the field is no union box.
-export function coalOptBoxLeafPlanAt(
-  e: BinExpr,
-  lhs: OptMember,
-  nsi: i32,
-  exprIx: i32,
-  fnIx: i32,
-): OptBoxLeafPlan {
-  const nfi = if nsi >= 0 && nsi < sHeapIdx.length { sFieldIndex(nsi, lhs.omProp) } else { -1 }
-  if nfi < 0 || fieldRowKind(sFieldFlatRow(nsi, nfi)) != "union" {
-    const no: OptBoxLeafPlan = {
-      obBox: "",
-      obTy: -1,
-      obBk: -1,
-      obVt: -1,
-      obFk: -1,
-      obFvb: -1,
-      obHeap: -1,
-      obFi: -1,
-      obFail: "no union box field",
-    }
-    return no
-  }
-  return optBoxLeafPlanOf(e, sHeapIdx[nsi], nfi, exprIx, fnIx)
-}
-
-// How `emitCoalesceNullableRefs` writes `l ?? d`, in its order: a nullable reference's core
-// (`heap`), a value-union box stashed once (`boxStash`), the null test `coalNullTestIf` spells
-// (`pinnedCellIf`, `atomJoinIf`, `numJoinIf`, `cellIf`), a nullable map's core (`mapHeap`), the
-// `??` moved onto an `if`'s other arm (`armIf`), a shared `scalar | null` field (`boxFieldScalar`).
-export type CoalNulRefsArm = "heap"
-  | "boxStash"
-  | "pinnedCellIf"
-  | "mapHeap"
-  | "atomJoinIf"
-  | "numJoinIf"
-  | "armIf"
-  | "boxFieldScalar"
-  | "cellIf"
-  | "atomJoinStash"
-  | "none"
-
-export function coalNulRefsArmOf(
-  e: BinExpr,
-  exprIx: i32,
-  fnIx: i32,
-): CoalNulRefsArm {
-  if coalNulRefHeapOf(e, unwrapParen(e.binLeft), exprIx, fnIx) >= 0 {
-    return "heap"
-  }
-  if tyIsNulValueUnionBox(nodeTyAt(e.binLeft, fnIx)) {
-    if boxTyName(nodeTyIxOf(exprIx)) != "" { return "boxStash" }
-    // An instance's re-readable list cell, typed at the box only at its pin (D8820).
-    const coLhs = unwrapParen(e.binLeft)
-    if coLhs >= 0 && fnInPinnedInstance(fnIx) && exprReReadable(coLhs) {
-      const coCell = nodeAt(coLhs)
-      if coCell is Index && !exprMap(coCell.idxArr, fnIx) {
-        return "pinnedCellIf"
-      }
-    }
-  }
-  if exprNullableMap(e.binLeft, fnIx) && mapShapeAt(e.binLeft, fnIx) != -3 {
-    return "mapHeap"
-  }
-  const lhsIx = unwrapParen(e.binLeft)
-  if (
-    lhsIx >= 0
-    && exprReReadable(lhsIx)
-    && exprNulLitUnion(lhsIx, fnIx)
-    && coalesceResultIsBox(exprIx, fnIx)
-  ) {
-    return "atomJoinIf"
-  }
-  // A re-readable cell joining numbers of different types apart (D9701).
-  if (
-    lhsIx >= 0
-    && exprReReadable(lhsIx)
-    && numUnionMinted
-    && tyHoldsNumbersApart(coalResultTyOf(exprIx, fnIx))
-  ) {
-    return "numJoinIf"
-  }
-  if coalNullArmIfFits(e) { return "armIf" }
-  if coalBoxFieldScalarKind(lhsIx, fnIx) >= 0 { return "boxFieldScalar" }
-  // A re-readable list cell (D16483).
-  const cell = if lhsIx >= 0 { nodeAt(lhsIx) } else { null }
-  if cell is Index && exprReReadable(lhsIx) && !exprMap(cell.idxArr, fnIx) {
-    return "cellIf"
-  }
-  // A `K | null` niche a call yields, joined into a box, is held once in a slot (D17182).
-  if (
-    lhsIx >= 0
-    && exprNulLitUnion(lhsIx, fnIx)
-    && coalesceResultIsBox(exprIx, fnIx)
-  ) {
-    return "atomJoinStash"
-  }
-  return "none"
-}
-
-// The heap `emitCoalesceNulRef` writes `l ?? d`'s core at, on the `heap` and `mapHeap` arms (a
-// nullable map's cell takes the same `br_on_non_null` core, its `Map()` default building that
-// shape, D3257); -1 on any other arm.
-export function coalNulRefsHeapOf(e: BinExpr, exprIx: i32, fnIx: i32): i32 {
-  return match coalNulRefsArmOf(e, exprIx, fnIx) {
-    "heap" => coalNulRefHeapOf(e, unwrapParen(e.binLeft), exprIx, fnIx)
-    "mapHeap" => mapTypeIdxOf(mapShapeAt(e.binLeft, fnIx))
-    "boxStash" | "pinnedCellIf" | "atomJoinIf" | "numJoinIf" | "armIf" | "boxFieldScalar" | "cellIf" | "atomJoinStash" | "none" => -1
-  }
-}
-
-// After the boxed default: the `else` boxing the atom in `slot` as its member string, one of
-// `texts`, under the union's string arm, then the `end`.
-export function coalNulAtomJoinPresent(texts: string[], slot: i32) {
-  fbElse()
-  fbI32Const(scalarTagOfKind(2))
-  if emitAtomToStrChain(texts, 0, slot) < 0 { return -1 }
-  boxNewDirect()
-  fbEnd()
-  return 0
-}
-
-// Whether `coalNullArmIf` moves `l ?? d` onto an `if`'s other arm: a desugared `if` with a `null`
-// arm, each arm one statement.
-function coalNullArmIfFits(e: BinExpr): boolean {
-  if !coalNullArmShaped(e) { return false }
-  const n = nodeAt(unwrapParen(e.binLeft))
-  if !(n is IfStmt) { return false }
-  return coalSoleStmt(n.ifThen) >= 0 && coalSoleStmt(n.ifElse) >= 0
-}
 
 // How the write at `asgIx` of a record into an `R` or `R | null` place yields its value, where `R`
 // is the record the value is built at: 1 by a re-read of the place (a field of a name), 2 by the

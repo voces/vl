@@ -566,79 +566,6 @@ export function coalesceNulStrStaysNullable(exprIx: i32, fnIx: i32) {
   return exprNullableString(exprIx, fnIx)
 }
 
-// Which block a nullable ref `l ?? d` takes (`emitCoalesceNulRefCtx`): `join` where a default of
-// another type makes the result a union box, `noBox` and `listClash` for a refused join, `litAtom`
-// for a literal-union atom default, which a `string | null` block widens to its member string,
-// else the `plain` block over its two operands.
-export type CoalNulRefArm = "join" | "noBox" | "listClash" | "litAtom" | "plain"
-
-// The block `l ?? d` at `exprIx` takes over its nullable ref operand.
-export function coalNulRefArmOf(
-  e: BinExpr,
-  exprIx: i32,
-  fnIx: i32,
-): CoalNulRefArm {
-  if coalesceNicheJoinsToBox(exprIx, fnIx) { return "join" }
-  // A union of records with no row, as two instances of one generic record make, has no box.
-  if (
-    tyIsStructBearingUnion(nodeTyIxOf(exprIx))
-    && !coalesceResultIsBox(exprIx, fnIx)
-  ) {
-    return "noBox"
-  }
-  if coalListDefaultClash(e, fnIx) { return "listClash" }
-  return if exprIsLitAtom(e.binRight, fnIx) { "litAtom" } else { "plain" }
-}
-
-// Whether a `??` typed as its operand's one list has a default stored as another list at this
-// instance. A list literal default is built at the operand's element when it is numeric and
-// fits (`[1]` into `f64[]`); anything else has no converting copy. D2799 is the generic case.
-export function coalListDefaultClash(e: BinExpr, fnIx: i32): boolean {
-  let lit = false
-  const d = nodeAt(unwrapParen(e.binRight))
-  if d is ArrayLit {
-    if d.arrElems.length == 0 { return false }
-    lit = true
-  }
-  // A literal is built at the type the checker delivered it to, not at its own.
-  const dk = if lit { tyListRep(arrLitTyAt(unwrapParen(e.binRight), fnIx)) } else { exprListRep(e.binRight, fnIx) }
-  if dk == null { return false }
-  const lk = coalOperandListRep(e.binLeft, fnIx)
-  if lk == "" || lk == dk { return false }
-  if (
-    !lit
-    || dk == "strlist"
-    || dk == "reflist"
-    || lk == "strlist"
-    || lk == "reflist"
-  ) {
-    return true
-  }
-  if lk == "f64list" || lk == "f32list" { return false }
-  if lk == "i64list" { return dk == "f64list" }
-  return dk == "f64list" || dk == "i64list"
-}
-
-// The list rep a nullable-list `??` operand holds at this instance, named as `exprListRep`
-// names a default's; "" when the operand is no nullable list this path lowers.
-function coalOperandListRep(exprIx: i32, fnIx: i32): string {
-  if exprNullableList(exprIx, fnIx) { return "list" }
-  const nsk = exprNulScalarListKind(exprIx, fnIx)
-  if nsk == "nulstrlist" { return "strlist" }
-  if nsk == "nulf64list" { return "f64list" }
-  if nsk == "nuli64list" { return "i64list" }
-  if nsk == "nulf32list" { return "f32list" }
-  if nsk == "nulv128list" { return "v128list" }
-  if nsk == "nulu8list" { return "u8list" }
-  return coalOperandRefListRep(exprIx, fnIx)
-}
-
-// The rest of `coalOperandListRep`: "reflist" for a nullable record or nested list, else "".
-function coalOperandRefListRep(exprIx: i32, fnIx: i32): string {
-  if exprNullableRefArray(exprIx, fnIx) { return "reflist" }
-  return ""
-}
-
 // The checker's atom kind for the `??` at `exprIx`, -1 when it is not a value atom or is null.
 export function coalResultKindOf(exprIx: i32, fnIx: i32): i32 {
   const k = boxTagOfTy(coalResultTyOf(exprIx, fnIx))
@@ -847,42 +774,6 @@ function coalPopOrFits(recvIx: i32, exprIx: i32, fnIx: i32): boolean {
     && !exprUnion(exprIx, fnIx)
 }
 
-// The nullable-rep arm of `l ?? d` once `coalArmOf` names `niche`, in `emitCoalesceNiche`'s
-// order: the `boolean | null` select (boxed when the default joins), the `K | null` sentinel,
-// its widening to a string, a nullable collection, a nullable closure, `string | null`, and the
-// boxed operands (`identBox`).
-export type CoalNicheArm = "nulBoolJoin"
-  | "nulBool"
-  | "litUnion"
-  | "nulAtomStr"
-  | "coll"
-  | "clo"
-  | "str"
-  | "identBox"
-
-export function coalNicheArmOf(
-  e: BinExpr,
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-): CoalNicheArm {
-  const nb = exprNulBool(e.binLeft, fnIx)
-  if nb && coalesceNicheJoinsToBox(exprIx, fnIx) { return "nulBoolJoin" }
-  // A call operand of `boolean | null` cannot be re-read; it takes a later arm.
-  if nb && !coalLhsIsCall(lhsIx) { return "nulBool" }
-  if coalesceLitUnionFits(exprIx, fnIx) { return "litUnion" }
-  if coalesceNulAtomToStr(exprIx, fnIx) { return "nulAtomStr" }
-  if nulCollWrapHeap(e.binLeft, fnIx) >= 0 { return "coll" }
-  if exprNulClosure(e.binLeft, fnIx) { return "clo" }
-  if exprNullableString(e.binLeft, fnIx) { return "str" }
-  return "identBox"
-}
-
-// Whether node `ix` is a call.
-function coalLhsIsCall(ix: i32): boolean {
-  return ix >= 0 && nodeAt(ix) is Call
-}
-
 // The boxed-operand arm of `l ?? d` once `coalNicheArmOf` names `identBox`, in legacy's order: a
 // boolean-pop binding, a nullable value-union binding kept as a box or unboxed, a nullable
 // value-union list element, a call, `as?` or `if` operand's box stashed once (kept or unboxed),
@@ -897,55 +788,10 @@ export type CoalBoxArm = "boolPop"
   | "callNoKind"
   | "next"
 
-// A valued `??` whose head and present arm are legacy's shared tails, its default lazy: a boxed
-// operand's arm (`coalBoxArmOf`), the fused `xs.pop() ?? d` over a scalar list, or a nullable
-// reference's `br_on_non_null` block (`coalNulRefHeapOf`), or an i32 niche cell's `if` on its
-// sentinel (`litUnion`, `nulBool`).
-export type CoalValArm = "boolPop"
-  | "valBox"
-  | "valScalar"
-  | "valNoKind"
-  | "elem"
-  | "callBox"
-  | "callScalar"
-  | "callNoKind"
-  | "next"
-  | "popOr"
-  | "listGetOr"
-  | "mapIndexGetOr"
-  | "nulRef"
-  | "litUnion"
-  | "nulBool"
-  | "fieldBox"
-  | "fieldVal"
-  | "optLeaf"
-  | "optBoxLeaf"
-  | "optRecLeaf"
-  | "optMapField"
-  | "nulAtomJoin"
-  | "nulBoolJoin"
-  | "boxStash"
-  | "boxRuntime"
-  | "boxFieldScalar"
-  | "nulStr"
-  | "asProp"
-
-// The boxed-operand arm `a` names, or null for the fused pop, the fused map read, the nullable
-// reference's block (and a propagating `as`'s, `asProp`) and a niche cell's `if`.
-export function coalValBoxArm(a: CoalValArm): CoalBoxArm | null {
-  return match a {
-    "boolPop" => "boolPop"
-    "valBox" => "valBox"
-    "valScalar" => "valScalar"
-    "valNoKind" => "valNoKind"
-    "elem" => "elem"
-    "callBox" => "callBox"
-    "callScalar" => "callScalar"
-    "callNoKind" => "callNoKind"
-    "next" => "next"
-    "popOr" | "listGetOr" | "mapIndexGetOr" | "nulRef" | "litUnion" | "nulBool" | "fieldBox" | "fieldVal" | "optLeaf" | "optBoxLeaf" | "optRecLeaf" | "optMapField" | "nulAtomJoin" | "nulBoolJoin" | "boxStash" | "boxRuntime" | "boxFieldScalar" | "nulStr" | "asProp" => null
-  }
-}
+// A valued `??` whose head and present arm are legacy's shared tails, its default lazy: the fused
+// `xs.pop() ?? d` over a scalar list, the fused `xs.get(i) ?? d` and `m[k] ?? d` reads, and a
+// propagating `as` over a nullable reference's block (`asProp`).
+export type CoalValArm = "popOr" | "listGetOr" | "mapIndexGetOr" | "asProp"
 
 // The box type of an operand of `??` that cannot be re-read, a tagged set's nullable id read as
 // the `i32 | null` box it is stored as.
@@ -1012,19 +858,6 @@ export function coalValUnionResidualKind(lhsIx: i32, fnIx: i32): i32 {
   return unionResidualSoloKindOfSet(msSetOfTy(unionDeclTyIxOfExpr(lhsIx, fnIx)))
 }
 
-// The union the `??` at `exprIx` boxes its result as, or "" when the checker typed it a scalar.
-// A MIXED union (`i32 | A`) and a scalar joined to a literal union (`i32 | "a" | "b"`) are boxes
-// too, named off the registry since their render is no value-union name. Tags are
-// program-global, so a box operand stands in the join unchanged (D1703).
-export function coalResultBoxName(exprIx: i32, fnIx: i32): string {
-  const rt = coalResultTyOf(exprIx, fnIx)
-  const rn = valueUnionNameOfTy(rt)
-  if rn != "" { return rn }
-  const mn = nodeMixedUnionName(exprIx, fnIx)
-  if mn != "" { return mn }
-  return nodeJoinRowName(exprIx, fnIx)
-}
-
 // The `.get(i)` half of `isListElementRead`, asked on its own because a `.get` is the CHECKED
 // read: an out-of-range index yields NO box, where a subscript traps. That is a second null
 // channel the present-test has to cover, and only for this spelling.
@@ -1059,14 +892,6 @@ export function nulBoxScalarValtype(kind: i32) {
     return 125 // f32
   }
   return -1
-}
-
-// Whether a scalar of value-atom kind `from` (0 i32, 3 i64, 4 f64, 5 f32) widens losslessly
-// to kind `to`: itself, i32 to i64 or f64, or f32 to f64.
-export function scalarKindWidens(from: i32, to: i32): boolean {
-  if from == to { return true }
-  if from == 0 { return to == 3 || to == 4 }
-  return from == 5 && to == 4
 }
 
 // Whether `??` operand `e.binLeft` is an `if` with an `else` whose arms are each one value,

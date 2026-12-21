@@ -7486,55 +7486,6 @@ export function optMapFieldPlanOf(prop: string, omSl: i32): OptMapFieldPlan {
   return { ofHeap: omHeap, ofFi: omFi, ofLeaf: omLeaf, ofFail: "" }
 }
 
-// Which arm `emitCoalesceOptMember` writes `p?.f ?? d` (`lhsIx`) along, in its order: a struct-
-// valued map's fused field read, a nullable record's or union arm's field, a nested chain's
-// leaf, a ref list's fused `.get` field, a call with no callee (`badCall`), else the next rungs.
-type CoalOptArm = "mapField"
-  | "nulRecord"
-  | "nulVariant"
-  | "deep"
-  | "badCall"
-  | "listGet"
-  | "next"
-
-export function coalOptArmOf(lhsIx: i32, fnIx: i32): CoalOptArm {
-  const lhs = nodeAt(lhsIx)
-  if !(lhs is OptMember) { return "next" }
-  const omInner = nodeAt(lhs.omObj)
-  if (
-    omInner is Index
-    && exprMap(omInner.idxArr, fnIx)
-    && mapShapeAt(omInner.idxArr, fnIx) >= 0
-  ) {
-    return "mapField"
-  }
-  if exprNullableStruct(lhs.omObj, fnIx) {
-    const nsi = structIndexOfExpr(lhs.omObj, fnIx)
-    if nsi >= 0 && nsi < sHeapIdx.length { return "nulRecord" }
-  }
-  if nulVariantIdxOfExpr(lhs.omObj, fnIx) >= 0 { return "nulVariant" }
-  if coalOptDeepOk(lhs, fnIx) { return "deep" }
-  return coalOptCallArmOf(lhs, fnIx)
-}
-
-// Whether `p?.f`'s receiver is itself a `?.` link whose chain names a struct holding `f`.
-function coalOptDeepOk(lhs: OptMember, fnIx: i32): boolean {
-  if !(nodeAt(unwrapParen(lhs.omObj)) is OptMember) { return false }
-  const dsi = optChainStructIdxOf(lhs.omObj, fnIx)
-  return dsi >= 0 && sFieldIndex(dsi, lhs.omProp) >= 0
-}
-
-// `p?.f ?? d`'s arm over a call receiver: no callee, a ref list's fused `.get`, else the next.
-function coalOptCallArmOf(lhs: OptMember, fnIx: i32): CoalOptArm {
-  const c = nodeAt(unwrapParen(lhs.omObj))
-  if !(c is Call) { return "next" }
-  if c.callFn < 0 { return "badCall" }
-  if c.callFn >= P.nodes.length { return "next" }
-  const gCallee = nodeAt(c.callFn)
-  if !(gCallee is Member) || gCallee.memProp != "get" { return "next" }
-  const gSi = structListPopGetElem(unwrapParen(lhs.omObj), fnIx)
-  return if gSi >= 0 && gSi < sHeapIdx.length && rlRowsMinted() { "listGet" } else { "next" }
-}
 
 // The scalar box kind `??` node `exprIx` unboxes its operand's payload at, or -1 where its result
 // has no scalar rep and is the box itself.
