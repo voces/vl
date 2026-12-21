@@ -313,9 +313,10 @@ print([1, 2, 1].lastIndexOf(1)) // prints 2
 > ([modules.md §M5.1](modules.md#m5-1)).
 
 <a id="std3-2"></a>**STD3.2** A re-export is the same function or type, not a copy ([modules.md §M4.5](modules.md#m4-5)).
-A std module re-exports from another std module only the types its own signatures carry
-([STD2.5](#std2-5)), plus `std:array`'s `join`, which makes `std:str`'s `join` a method of every
-list of strings with no import ([expressions.md §E11.4](expressions.md#e11-4)). Every other std name has one home module.
+A std name has one home module by default. A module re-exports another std module's name where
+that serves its callers: a type its own signatures carry ([STD2.5](#std2-5)), or `std:array`'s
+`join`, which makes `std:str`'s `join` a method of every list of strings with no import
+([expressions.md §E11.4](expressions.md#e11-4)).
 
 ```vl
 import { join } from "std:array"
@@ -330,8 +331,8 @@ string's UTF-8 bytes and their count are its own `bytes()` and `length`.
 > the message does not name the replacement yet ([STD2.3](#std2-3)).
 
 > Why: A second name or a second home for one operation is duplication a reader must learn is the
-> same thing. A type re-export saves the import that narrowing a result needs, and `join`'s puts a
-> list operation where a list's methods are found.
+> same thing, so a re-export needs a caller it helps. A type re-export saves the import that
+> narrowing a result needs, and `join`'s puts a list operation where a list's methods are found.
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
