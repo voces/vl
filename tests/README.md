@@ -10,7 +10,7 @@ an assertion library**; a failure is `fail` (VL) or a `throw new Error` (TS) wit
 
 Run one root: `bash scripts/vl-test.sh "" "" tests/<root>` (it needs a seed:
 `scripts/refresh-compiler.sh`), or one node file: `node --test tests/node/<file>`. The whole ladder
-is `scripts/gate.sh`.
+is `scripts/gate.sh`, which runs the rows in `scripts/gate-rows.txt`.
 `tests/README.md` is held to the tree by `tests/vl-scripts/tests_readme.test.vl`.
 
 ## Families
@@ -20,15 +20,15 @@ of each row, backticked, `*` = any run of characters).
 
 | Files | What it grades | `gate.sh` row | `ci.yml` job |
 | --- | --- | --- | --- |
-| `vl-align/*.test.vl` | The corpus alignment: every `tests/cases/` case graded end to end by the native `vl` on the seed, through `scripts/lib/directives.vl`. Run: `bash scripts/vl-test.sh "" "" tests/vl-align` | `ci-native` | `ci-native` shards |
-| `vl-oracle/**/*.test.vl` | The corpus oracle: every `tests/cases/` case adjudicated against its directives by the seed on the native host (`scripts/lib/corpus-oracle.vl`; six shard files, two per `shard<k>/`). Run: `bash scripts/vl-test.sh "" "" tests/vl-oracle` | `corpus oracle` | `checks-suites`, "Corpus oracle on the wasm compiler" |
+| `vl-align/*.test.vl` | The corpus alignment: every `tests/cases/` case graded end to end by the native `vl` on the seed, through `scripts/lib/directives.vl`. Run: `bash scripts/vl-test.sh "" "" tests/vl-align` | `ci-native` | `ci-native` |
+| `vl-oracle/**/*.test.vl` | The corpus oracle: every `tests/cases/` case adjudicated against its directives by the seed on the native host (`scripts/lib/corpus-oracle.vl`; six shard files, two per `shard<k>/`). Run: `bash scripts/vl-test.sh "" "" tests/vl-oracle` | `corpus oracle` | `checks-suites` |
 | `node/oracle_*.ts` | The independent oracle (`scripts/oracle/`, which runs under Node): every `docs/spec/` example that says what it prints, run in the definitional interpreter and compared, plus its verdict table. Reads files only | `node tests` | `ci-release-shape`, and `ci`'s docs-only step (`oracle_smoke`) |
 | `node/meta/*.ts` | The repo's own wiring and indexes, seedless, under `node --test` (`npm run test:meta`): the keyword vocabulary against the LSP's (`keyword_vocabulary`) | `node meta tests` | `ci` |
-| `vl-scaling/*.test.vl` | The scaling-shape pairs: same work, one axis reshaped, graded on a guest-fuel, allocation or CPU ratio. Run: `bash scripts/vl-test.sh "" "" tests/vl-scaling`, alone | `scaling shape` | `ci-cost`, "Cost ratchets (scaling shape …)" |
-| `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks`, "vl test suite (tests/vl)" |
-| `vl-scripts/*.test.vl` | The repo's own scripts, ratchets and instruments' inputs (`scripts/*.vl`, `scripts/lib/`), each driven over fixtures, the budget targets (`budget_*`), the IR kind lists, lowering imports, compaction and lazy-frame guards (`ir_*`), the docs' named scripts and architecture entry points (`doc_script_paths`, `architecture_pages`), the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), gate.sh's OOM watch (`oom_kills`), this index (`tests_readme`), and CI wiring (`ci_*`: which gate rows CI proves, the docs-only doc-reader list, the run verdict, refresh-compiler's refetch refusal) | `vl scripts tests` | `checks`, "vl test suite (tests/vl-scripts)" |
-| `vl-opt/*.test.vl` | `-O` builds and the costlier per-PR files (`$VL_REP_SHADOW` sweeps included; the self-compile fuel grade, `budget_fuel_grade`) | `vl opt tests` | `checks`, "vl test suite (tests/vl-opt)" |
-| `vl-instruments/*.test.vl` | The instruments' own suites (`check_filed_witnesses`, `emitter_state_audit`) | `vl instruments tests` | `checks`, "vl test suite (tests/vl-instruments)" |
+| `vl-scaling/*.test.vl` | The scaling-shape pairs: same work, one axis reshaped, graded on a guest-fuel, allocation or CPU ratio. Run: `bash scripts/vl-test.sh "" "" tests/vl-scaling`, alone | `scaling shape` | `ci-cost` |
+| `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks (suites)` |
+| `vl-scripts/*.test.vl` | The repo's own scripts, ratchets and instruments' inputs (`scripts/*.vl`, `scripts/lib/`), each driven over fixtures, the budget targets (`budget_*`), the IR kind lists, lowering imports, compaction and lazy-frame guards (`ir_*`), the docs' named scripts and architecture entry points (`doc_script_paths`, `architecture_pages`), the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), gate.sh's OOM watch (`oom_kills`), this index (`tests_readme`), and CI wiring (`ci_*`: which gate rows CI proves, the docs-only doc-reader list, the run verdict, refresh-compiler's refetch refusal) | `vl scripts tests` | `checks (scripts)` |
+| `vl-opt/*.test.vl` | `-O` builds and the costlier per-PR files (`$VL_REP_SHADOW` sweeps included; the self-compile fuel grade, `budget_fuel_grade`) | `vl opt tests` | `checks (opt)` |
+| `vl-instruments/*.test.vl` | The instruments' own suites (`check_filed_witnesses`, `emitter_state_audit`) | `vl instruments tests` | `checks (instruments)` |
 | `vl-seed/*.test.vl` | The seed cache and recovery, each file with a private seed cache | `vl seed tests` (when `scripts/seed-surface.sh` reports a change) | `vl-seed` |
 
 `ci-native` is `vl test` over `tests/vl-align`, which self-shards on `$VL_CI_SHARD`.
@@ -63,8 +63,8 @@ The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.v
 
 | What | Where | How to run | `gate.sh` row | `ci.yml` |
 | --- | --- | --- | --- | --- |
-| Capability probes: one program per capability gap | `scripts/capability-probes/*.vl` | `vl run scripts/capability-probes.vl -- --live-sites` or `--floor` | `capability probes` | `checks`, "Capability probes (live sites + clause-1 floor)" |
+| Capability probes: one program per capability gap | `scripts/capability-probes/*.vl` | `vl run scripts/capability-probes.vl -- --live-sites` or `--floor` | `capability probes` | `checks (oracle)` |
 | Matrix templates: one template becomes a position x face grid | `scripts/capability-probes/matrix/*.matrix.vl` | `vl run scripts/capability-matrix.vl -- <template>` | none (graded by `tests/vl-scripts/capability_matrix.test.vl`) | none |
-| Inventory witnesses: each row's `Repro:` program | `docs/internals/inventory/`, `inventory-2/` | `vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` | `filed witnesses`, `inventory refs` | `inventory refs` only, inside `ci-native` |
-| Distilled corpus | `scripts/silent-sweep/distilled/` | `vl run scripts/silent-sweep/distilled/regress.vl -- build/vl-compiler.wasm` | `distilled corpus` | none |
+| Inventory witnesses: each row's `Repro:` program | `docs/internals/inventory/`, `inventory-2/` | `vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` | `filed witnesses` | `ci-native` (full tier) |
+| Distilled corpus | `scripts/silent-sweep/distilled/` | `vl run scripts/silent-sweep/distilled/regress.vl -- build/vl-compiler.wasm` | `distilled corpus` | `checks (distilled)` |
 | `.vl` test files for `vl test` | `*.test.vl` | `vl test <path>` | none | none |

@@ -1,12 +1,12 @@
 # Testing strategy — what earns a place in the merge gate
 
-Rule for adding, keeping, and deleting checks in `scripts/gate.sh` and `.github/workflows/ci.yml`.
+Rule for adding, keeping, and deleting gate rows. Each row is one line of `scripts/gate-rows.txt`, which `scripts/gate.sh`, `.github/workflows/ci.yml` (`gate.sh --row` and `--ci`) and `scripts/ready-check.vl` all run.
 
 ## 1. The rule & CI tiers
 
 **A check earns its place by catching a breakage nothing else catches.** A redundant check (every breakage it catches also breaks at least one surviving check) is deleted; any unique intent is folded into the survivor as a case or assertion.
 
-- **Fast tier**: runs on every PR push — lint, ratchets, health caps, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
+- **Fast tier**: runs on every PR push — lint, ratchets, health caps, bench fuel, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
 - **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected and reverted.
 - **Records are not just tests**: open inventory witnesses (`docs/internals/inventory/D*.md`, graded by `scripts/check-filed-witnesses.vl`) and corpus cells (`scripts/silent-sweep/`) record defects; deleting them requires measurement and owner sign-off.
 
@@ -42,7 +42,7 @@ The LSP, playground, and case suite compile multiple programs on one instance:
   - `tests/vl-instruments` — instrument controls (`check_filed_witnesses`, `emitter_state_audit`, `shared_instance_diff`).
   - `tests/vl-seed` — seed cache and recovery (runs on PRs touching `scripts/seed-surface.sh`, under `sweep`, and nightly).
   - `tests/vl-oracle`, `tests/vl-align`, `tests/vl-scaling` — corpus oracle, alignment, and scaling-shape guards.
-- **Gate-only rows**: new checks that catch real breakages belong in CI, not only `gate.sh`.
+- **Gate-only rows**: a check that catches real breakages runs in CI. A row CI does not run is tagged `local`, with the reason in its comment.
 
 ## 5. Capability-matrix templates & holdouts
 

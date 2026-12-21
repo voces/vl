@@ -94,10 +94,10 @@ jobs:
         run: npm ci
       - name: Type-check (tsc)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
-        run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json
+        run: scripts/gate.sh --row "tsc"
       - name: Repo-meta tests (node --test)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
-        run: npm run test:meta
+        run: scripts/gate.sh --row "node meta tests"
       - name: Build LSP bundle
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: npm run lsp:build
@@ -278,28 +278,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         if: needs.seed.outputs.reused != 'true'
         with:
           ref: ${{ inputs.sha }}
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/setup-vl
         if: needs.seed.outputs.reused != 'true'
         with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        if: needs.seed.outputs.reused != 'true'
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          warm: none
       - name: Plain fixpoint check
         if: needs.seed.outputs.reused != 'true'
         run: |
@@ -312,40 +300,17 @@ jobs:
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1]
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/setup-vl
         with:
-          path: ~/.cache/vl/binaryen-*
-          key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-      - run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@v5
-        with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - run: bash scripts/warm-seed.sh
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          binaryen: "true"
       - name: Corpus alignment (tests/vl-align)
-        run: VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align
-        env:
-          VL_CI_SHARD: ${{ matrix.shard }}/1
+        run: scripts/gate.sh --row "ci-native"
       - uses: actions/cache@v5
         if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
         with:
@@ -355,12 +320,7 @@ jobs:
             vl-witnesses-${{ runner.os }}-
       - name: Filed witnesses
         if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
-        run: |
-          vl=scripts/vl-host/target/release/vl
-          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
-          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory
-        env:
-          JOBS: "4"
+        run: scripts/gate.sh --row "filed witnesses"
 
   checks:
     needs: seed
@@ -372,139 +332,43 @@ jobs:
       matrix:
         part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || '["suites","opt","instruments","scripts","oracle","distilled","ratchets"]') }}
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/setup-vl
         with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        with:
-          path: build/fuel-sidecars
-          key: vl-fuel-${{ needs.seed.outputs.seed_key }}
-      - run: bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/vl/binaryen-*
-          key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-      - run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
-      - id: wasmtools
-        uses: actions/cache@v5
-        with:
-          path: ~/.local/bin/wasm-tools
-          key: wasm-tools-${{ runner.os }}-1.258.0
-      - name: Install wasm-tools
-        if: steps.wasmtools.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/.local/bin; work="$(mktemp -d)"; asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
-          gh release download v1.258.0 --repo bytecodealliance/wasm-tools --pattern "$asset" --dir "$work" --clobber 2>/dev/null || curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
-          tar xzf "$work/$asset" -C "$work" && mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools && chmod +x ~/.local/bin/wasm-tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - id: ready
-        run: echo "VL_WASM_TOOLS=$HOME/.local/bin/wasm-tools" >> "$GITHUB_ENV"
-      - name: vl test suite (tests/vl)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'suites' }}
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          warm: fuel
+          binaryen: "true"
+          wasm_tools: "true"
       - name: Fetch PR base for tool-index
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' && matrix.part == 'scripts' }}
+        if: github.event_name == 'pull_request' && matrix.part == 'scripts'
         run: |
           git fetch -q --depth=1 origin "${{ github.event.pull_request.base.sha }}"
           echo "TOOL_INDEX_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
-      - name: vl test suite (tests/vl-scripts)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'scripts' }}
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts
-      - name: vl test suite (tests/vl-opt)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'opt' }}
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt
-      - name: vl test suite (tests/vl-instruments)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'instruments' }}
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
-      - name: Self-lint (background)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
-        run: |
-          rm -f /tmp/lint-self.rc /tmp/lint-self.log
-          ( set +e; timeout 420 ./scripts/lint-self.sh > /tmp/lint-self.log 2>&1; echo $? > /tmp/lint-self.rc ) < /dev/null > /dev/null 2>&1 &
-      - name: Ratchets and budgets
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
-        env:
-          RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
-        run: |
-          vl=scripts/vl-host/target/release/vl
-          if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
-          $vl run scripts/arch-ratchets-check.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm
-          $vl run scripts/no-python.vl
-          $vl run scripts/check-health-caps.vl
-          if [ "${{ inputs.fast }}" != true ]; then
-            $vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm
-            if [ "${{ needs.seed.outputs.tier }}" = full ]; then
-              $vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
-            fi
-            $vl run scripts/emitter-state-audit.vl -- --check
-            $vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm
-            $vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/dead-exports.json"
-            $vl check --budget scripts/export-budget-baseline.json --findings "$RUNNER_TEMP/dead-exports.json" --compiler build/vl-compiler.wasm
-            $vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/render-parse.json"
-            $vl check --budget scripts/render-parse-budget-baseline.json --findings "$RUNNER_TEMP/render-parse.json" --compiler build/vl-compiler.wasm
-            $vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
-            $vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm
-            $vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check
-          fi
-      - name: Capability probes
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
-        run: |
-          scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --live-sites --compiler build/vl-compiler.wasm
-          scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --floor --compiler build/vl-compiler.wasm
-      - name: Rep-composition fuzz
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
-        run: scripts/vl-host/target/release/vl run scripts/rep-fuzz-check.vl --compiler build/vl-compiler.wasm
-      - name: Oracle cases
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
-        run: node scripts/oracle/oracle.ts cases
-      - name: Typed generator
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
-        run: bash scripts/oracle/typed-check.sh --gate
       - uses: actions/cache@v5
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
+        if: matrix.part == 'distilled'
         with:
           path: ~/.cache/vl-distilled
           key: vl-distilled-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
           restore-keys: |
             vl-distilled-${{ runner.os }}-
-      - name: Distilled corpus
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
-        run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
+      - name: Gate rows (${{ matrix.part }})
+        run: scripts/gate.sh --ci "${{ matrix.part }}"
         env:
-          JOBS: "4"
-      - name: Self-lint (result)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
-        run: |
-          for _ in $(seq 1 450); do [ -f /tmp/lint-self.rc ] && break; sleep 1; done
-          [ -f /tmp/lint-self.rc ] || { cat /tmp/lint-self.log >&2 || true; exit 1; }
-          cat /tmp/lint-self.log; exit "$(cat /tmp/lint-self.rc)"
+          GATE_TIER: ${{ inputs.fast && 'proof' || needs.seed.outputs.tier }}
+          RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
+          RATCHET_BASE: ${{ github.event_name != 'pull_request' && 'HEAD^1' || '' }}
 
   vl-seed:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
@@ -521,30 +385,19 @@ jobs:
           else
             echo "run=0" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/setup-vl
         if: steps.surface.outputs.run == '1'
         with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        if: steps.surface.outputs.run == '1'
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - if: steps.surface.outputs.run == '1'
-        run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          warm: none
+          binaryen: "true"
       - name: vl test suite (tests/vl-seed)
         if: steps.surface.outputs.run == '1'
+        run: scripts/gate.sh --row "vl seed tests"
         env:
+          SEED_SURFACE_ALL: "1"
           VL_WASM_TOOLS: ""
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-seed
 
   checks-suites:
     needs: seed
@@ -555,39 +408,23 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/setup-vl
         with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - run: bash scripts/warm-seed.sh
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
       - name: Corpus oracle
-        run: VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle/shard${{ matrix.shard }}
+        run: scripts/gate.sh --row "corpus oracle"
+        env:
+          ORACLE_SHARD: ${{ matrix.shard }}
 
   ci-release-shape:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1]
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
@@ -603,44 +440,14 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - id: wasmtools
-        uses: actions/cache@v5
+      - uses: ./.github/actions/setup-vl
         with:
-          path: ~/.local/bin/wasm-tools
-          key: wasm-tools-${{ runner.os }}-1.258.0
-      - if: steps.wasmtools.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/.local/bin; work="$(mktemp -d)"; asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
-          gh release download v1.258.0 --repo bytecodealliance/wasm-tools --pattern "$asset" --dir "$work" --clobber 2>/dev/null || curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
-          tar xzf "$work/$asset" -C "$work" && mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools && chmod +x ~/.local/bin/wasm-tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/vl/binaryen-*
-          key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-      - run: if d=$(bash scripts/fetch-binaryen.sh); then echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"; fi
-      - uses: actions/cache/restore@v5
-        with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - run: bash scripts/warm-seed.sh
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          binaryen: "true"
+          wasm_tools: "true"
       - name: JS-side tests (node --test)
-        run: npm run test:node
-        env:
-          SELFHOST_NATIVE_ALIGN: "1"
+        run: scripts/gate.sh --row "node tests"
       - uses: oven-sh/setup-bun@v2
         if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
         with:
@@ -674,7 +481,6 @@ jobs:
       RUN: ${{ (matrix.part == '1' && ((needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full') || needs.seed.outputs.l2 == 'true')) || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
       COST: ${{ matrix.part == '1' && needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full' }}
     steps:
-      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         if: env.RUN == 'true'
         with:
@@ -683,43 +489,25 @@ jobs:
         if: env.RUN == 'true'
         with:
           node-version: 24
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/setup-vl
         if: env.RUN == 'true'
         with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        if: env.RUN == 'true'
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v5
-        if: env.RUN == 'true'
-        with:
-          path: build/fuel-sidecars
-          key: vl-fuel-${{ needs.seed.outputs.seed_key }}
-      - if: env.RUN == 'true'
-        run: bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
+          bin_key: ${{ needs.seed.outputs.bin_key }}
+          seed_key: ${{ needs.seed.outputs.seed_key }}
+          warm: fuel
       - name: Plumb-shape cost
         if: env.COST == 'true'
         run: |
           test -x /usr/bin/time || (sudo apt-get update -q && sudo apt-get install -y -q time)
-          scripts/vl-host/target/release/vl run scripts/plumb-shape-cost.vl --compiler build/vl-compiler.wasm -- --check --require-fuel
+          scripts/gate.sh --row "plumb-shape cost" --require-fuel
       - name: Scaling shape (shard 1 of 2)
         if: env.COST == 'true'
-        run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling
+        run: scripts/gate.sh --row "scaling shape"
         env:
           VL_SCALING_SHARD: 1/2
       - name: Scaling shape (shard 2 of 2)
         if: matrix.part == '1' && needs.seed.outputs.l2 == 'true'
-        run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling
+        run: scripts/gate.sh --row "scaling shape"
         env:
           VL_SCALING_SHARD: 2/2
       - id: l2base
