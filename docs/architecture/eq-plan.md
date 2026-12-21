@@ -13,6 +13,18 @@ shares no value answers `false` (`true` for `!=`) wherever it sits: an operand, 
 list element or a record field. Map and set keys are equal by the same relation
 ([T7.3](../spec/records.md#t7-3)).
 
+## Prevents by construction
+
+A pair the relation admits answers the same at every position: an operand, a union member, a list
+element, a record field and a map or set key.
+
+## Interface
+
+- Producers: `check_operators.vl:eqApart` (admission and the refusal message) and
+  `ir_eq.vl:eqPairPlan` (the compare plan over reps).
+- Readers: `checkEqualityBinNode`, `recEqFieldsAt`, the union and record `$eq` builders, and the
+  key helpers in `ir_helper.vl`.
+
 ## How it works
 
 **The checker's producer.** `check_operators.vl:eqApart` decides whether a pair is admitted. A
@@ -34,13 +46,24 @@ Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair
 records meet only at one concrete shape (`eqShapeSame`), each concrete record a side may hold
 (`eqRecCands`) meeting the other side's record of its shape.
 
-**Keys.** `ir_helper.vl:keyHashBare` hashes a number key at its own kind, so an `i32` 5 and an
-`i64` 5 are two keys, as `==` makes them two values.
+## Key relation and hash
+
+`ir_helper.vl:keyHashBare` hashes a number key at its own kind, so an `i32` 5 and an
+`i64` 5 are two keys, as `==` makes them two values. A bare float key is stored in its canonical
+spelling, so `-0.0` and `0.0` are one key and every NaN hashes alike.
+
+## How it is checked
+
+`tests/cases/equality/` holds a case per position (operand, union holder, list element, record
+field, literal side); the oracle (`node scripts/oracle/oracle.ts cases`) compares every `@run` case
+with its own model of the relation.
 
 ## Gaps
 
+- `eqRecPlan` answers 0 for two nullable record reps of two shapes, so a list element pair that is
+  `null` on both sides answers `false` where an operand pair answers `true`.
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
-  `{f: i32 | null}`) compares field by field (D20103): `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`
+  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`
   and `ir_build.vl:structEqApartOp` judge the declared types, not the concrete shapes.
 - `ir_build.vl:unionNumCrossEq` and `wasmEmit.vl:unionNumCrossTail` lower a union compare across
   number widths that the relation no longer admits; they go with the legacy union lowering.

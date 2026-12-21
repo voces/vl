@@ -276,7 +276,7 @@ and legacy writers still emit part of the map walk.
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
   them.
 - Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
-  meeting number members at `eqWideKind`) and the emitter claims by rep (`eqPairPlan`), checked
+  each number member at its own kind) and the emitter claims by rep (`eqPairPlan`), checked
   for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.
   A brand or `readonly` view gives a key type a second code over one rep, since `tyEq` tells a
   brand apart.

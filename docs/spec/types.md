@@ -739,8 +739,18 @@ over a type with integer and float members a numeric literal selects the member 
 first ([T3.3](#t3-3)). Over a type with an integer member, `==` reads a number literal at that
 member too, and compares numbers of one type ([expressions.md §E3.1](expressions.md#e3-1)), so the
 two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over float members only, `is`
-compares by value while `==` reads the literal at one member, so an `f32` holding `2.0` in an
-`f32 | f64` is `is 2` but not `== 2`. `==` narrows nothing.
+compares by value while `==` reads the literal at the member a delivery lands it in, `f64` here
+([T3.1](#t3-1)), so an `f32` holding `2.0` in an `f32 | f64` is `is 2` but not `== 2`. `==`
+narrows nothing.
+
+```vl
+function g(): f32 | f64 {
+  const f: f32 = 2.0
+  return f
+}
+print(g() == 2) // prints false
+print(g() is 2) // prints true
+```
 
 ```vl
 const y: i32 | f64 = 2.0
