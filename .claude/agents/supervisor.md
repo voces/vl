@@ -40,7 +40,7 @@ Scheduled runs can come from more than one account. If the last scorecard is und
    - **C. Skipped or overruled reviews**: did a compiler PR adding a producer, mechanism, or arm skip `architecture-reviewer` or merge on `PER-ROW`? Did a `std/*.vl` export change skip `std-api-reviewer`, or a `docs/spec/` change skip `spec-reviewer`?
    - **D. Goodharting and silent-to-loud dodges**: were defects closed by emitting *"not yet supported by codegen"*, by `_ => {}` arms that silence exhaustiveness lints, or by de-idiomizing VL to game guest fuel?
    - **E. Test and docs slop**: vacuous `@run` tests (no `@log` or `@trap`), copy-paste `@warning Unused` stubs, new `.d/` shards, dated `docs/internals/` dumps, architecture pages over their cap, or docs that narrate history instead of describing the present.
-   - **F. Speed and oracle soundness**: time `vl check` on a `std:io`-importing sample, and run `node scripts/oracle/oracle.ts cases` and a `distilled` sample, to confirm compile speed and oracle agreement have not regressed.
+   - **F. Speed and oracle soundness**: time `vl check` on a `std:io`-importing sample, and run `node scripts/oracle/oracle.ts cases`, to confirm compile speed and oracle agreement have not regressed.
 5. **Verdict**:
    - **`HEALTHY`**: caps clean, net deletion or tightly bounded approved progress, no unapproved locked-surface edits, reviews honored, speed stable.
    - **`WATCH`**: minor drift, such as temporary growth inside a multi-PR migration whose deletion PR is next, or a cap more than 500 files or 2,000 lines above its actual value and ready to lower.

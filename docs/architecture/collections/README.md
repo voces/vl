@@ -222,7 +222,7 @@ length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
 - `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
-- The `value-key-grid` floor set (`scripts/silent-sweep/distilled/regress.vl`): each T7.3 key
+- The `value-key-grid` named set (`tests/cases/distilled/`): each T7.3 key
   constructor at each map position, the checker's admission against the emitter's claim; and
   `tests/cases/maps/value-key-*.vl`.
 - Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
