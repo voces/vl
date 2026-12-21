@@ -1824,35 +1824,36 @@ function eqApart(op: string, a: i32, b: i32, p: string, depth: i32): string {
     const what = tyToStr(a) + " with " + tyToStr(b) + w
     const head = "` compares numbers of one type, and this compares "
     const tail = " — convert one side with `as` (`x as "
-    // The cast named widens losslessly; with no such direction, both, and why.
+    // The cast named widens losslessly; with no such direction, both.
     const to = if numWidens(b, a) { a } else if numWidens(a, b) { b } else { -1 }
-    const cast = if to >= 0 { tyToStr(to) + "`)" } else {
-      tyToStr(a) + "` or `x as " + tyToStr(b) + "`; neither holds every value of the other)"
-    }
+    const or = "` or `x as "
+      + tyToStr(b)
+      + "`; neither holds the other's values)"
+    const cast = if to >= 0 { tyToStr(to) + "`)" } else { tyToStr(a) + or }
     return "`" + op + head + what + tail + cast
   }
   if at is TyArray && bt is TyArray && !tyElemOpen(at) && !tyElemOpen(bt) {
     return eqApart(op, tyElemOf(at), tyElemOf(bt), p + "[]", depth - 1)
   }
-  if at is TyObj && bt is TyObj && eqFieldSetSame(at.objFieldNames, bt.objFieldNames) {
-    let i = 0
-    while i < at.objFieldNames.length {
-      const f = at.objFieldNames[i]
-      const j = strListIndexOf(bt.objFieldNames, f)
-      const q = eqApart(op, at.objFieldTypes[i], bt.objFieldTypes[j], p + "." + f, depth - 1)
+  if at is TyObj && bt is TyObj && eqFieldSetSame(a, b) {
+    for f in at.objFieldNames {
+      const fb = objFieldType(bt, f)
+      const q = eqApart(op, objFieldType(at, f), fb, p + "." + f, depth - 1)
       if q != "" { return q }
-      i = i + 1
     }
     return ""
   }
   return if assignable(a, b) || assignable(b, a) { "" } else { "!" }
 }
 
-// Whether field-name lists `x` and `y` name one set.
-function eqFieldSetSame(x: string[], y: string[]): boolean {
-  if x.length != y.length { return false }
-  for f in x {
-    if strListIndexOf(y, f) < 0 { return false }
+// Whether records `a` and `b` name one field set.
+function eqFieldSetSame(a: i32, b: i32): boolean {
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if !(x is TyObj) || !(y is TyObj) { return false }
+  if x.objFieldNames.length != y.objFieldNames.length { return false }
+  for f in x.objFieldNames {
+    if strListIndexOf(y.objFieldNames, f) < 0 { return false }
   }
   return true
 }
@@ -1956,11 +1957,13 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if lt != rt && !isNullTy(lt) && !isNullTy(rt) {
     // Only a literal whose every leaf is a literal takes the other side's type; one holding a
     // name keeps its own, which the relation judges.
-    const litR = eqOperandIsLit(n.binRight) && eqLitConst(n.binRight) && !eqLitConst(n.binLeft)
+    const cl = eqLitConst(n.binLeft)
+    const cr = eqLitConst(n.binRight)
+    const litR = cr && !cl && eqOperandIsLit(n.binRight)
     if litR && eqLitDeliver(n.binRight, rt, lt) == 1 {
       return checkEqualityBinNode(n, ix, lt, lt)
     }
-    const litL = eqOperandIsLit(n.binLeft) && eqLitConst(n.binLeft) && !eqLitConst(n.binRight)
+    const litL = cl && !cr && eqOperandIsLit(n.binLeft)
     if litL && eqLitDeliver(n.binLeft, lt, rt) == 1 {
       return checkEqualityBinNode(n, ix, rt, rt)
     }
@@ -1972,10 +1975,16 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // A bare number literal adopts the other side's type (T2), so only a pair without one is
   // judged by the overlap relation.
   const eqLitNum = cexLitPeel(n.binLeft) >= 0 || cexLitPeel(n.binRight) >= 0
-  const eqLitMutual = assignable(lt, rt) || assignable(rt, lt) || eqNonNullMutual(lt, rt)
-  const apart = if nomEqLit || radixTreeF64Pair(n, lt, rt) || cmpF32LitAdopts(n, lt, rt) { "" }
-    else if eqLitNum || n.binIdent != 0 { if eqLitMutual { "" } else { "!" } }
-    else { eqApart(op, lt, rt, "", 12) }
+  const eqLitMutual = assignable(lt, rt)
+    || assignable(rt, lt)
+    || eqNonNullMutual(lt, rt)
+  const apart = if nomEqLit || radixTreeF64Pair(n, lt, rt) || cmpF32LitAdopts(n, lt, rt) {
+    ""
+  } else if eqLitNum || n.binIdent != 0 {
+    if eqLitMutual { "" } else { "!" }
+  } else {
+    eqApart(op, lt, rt, "", 12)
+  }
   const eqMutual = apart == ""
   const mix = if apart == "!" { "" } else { apart }
   // A literal no float side holds exactly is refused in the ordering operators' own sentence.
@@ -1984,7 +1993,8 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // So is any other numeric pair beside a bare number literal, which `<` adapts by the same rule.
   const eqPlain = if eqLitNum && isNumeric(lt) && isNumeric(rt) { numScalarMixMsg("<", lt, rt) } else { "cannot compare " + tyToStr(lt) + " with " + tyToStr(rt) }
   const eqMsg = if eqLitMisL != "" { eqLitMisL } else if mix != "" { mix } else { eqPlain }
-  if !eqMutual && (mix != "" || !eqDeadByFlow(n, ix, -1, -1, eqMsg)) { tErr(eqMsg, ix) }
+  const dead = !eqMutual && mix == "" && eqDeadByFlow(n, ix, -1, -1, eqMsg)
+  if !eqMutual && !dead { tErr(eqMsg, ix) }
   if mix != "" { return TY_BOOL }
   // Both `==` gates share one home (`eqRefusals`): structural soundness (field-by-field
   // compare needs every component comparable) and emitter-capability (no compare core exists).
@@ -2007,8 +2017,10 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   if eqMsgs.length == 0 && !isNullTy(lt) && !isNullTy(rt) {
     // A literal of literals compared with a value is built at the value's type, as one
     // delivered; one holding a name keeps its own type, which the relation judged.
-    if eqLitConst(n.binRight) && assignable(rt, lt) { adoptLitAt(n.binRight, lt) }
-    else if eqLitConst(n.binLeft) && assignable(lt, rt) { adoptLitAt(n.binLeft, rt) }
+    const ar = eqLitConst(n.binRight) && assignable(rt, lt)
+    const al = !ar && eqLitConst(n.binLeft) && assignable(lt, rt)
+    if ar { adoptLitAt(n.binRight, lt) }
+    if al { adoptLitAt(n.binLeft, rt) }
     // A number literal compared with a value is read at the value's width (`u == 5` over `i64 | string`).
     if cexLitPeel(n.binRight) >= 0 { numLitAdoptDeep(n.binRight, lt) }
     if cexLitPeel(n.binLeft) >= 0 { numLitAdoptDeep(n.binLeft, rt) }
