@@ -127,6 +127,13 @@ By rule, in spec order.
 | [T9.9](../spec/functions.md#t9-9) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.10](../spec/functions.md#t9-10) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.11](../spec/functions.md#t9-11) | [`inst`](inst/README.md) | unowned |
+| [T9.11a](../spec/functions.md#t9-11a) | [`inst`](inst/README.md) | unowned |
+| [T9.11b](../spec/functions.md#t9-11b) | [`inst`](inst/README.md) | unowned |
+| [T9.11c](../spec/functions.md#t9-11c) | [`inst`](inst/README.md) | unowned |
+| [T9.11d](../spec/functions.md#t9-11d) | [`inst`](inst/README.md) | unowned |
+| [T9.11e](../spec/functions.md#t9-11e) | [`inst`](inst/README.md) | unowned |
+| [T9.11f](../spec/functions.md#t9-11f) | [`inst`](inst/README.md) | unowned |
+| [T9.11g](../spec/functions.md#t9-11g) | [`inst`](inst/README.md) | unowned |
 | [T9.12](../spec/functions.md#t9-12) | [`inst`](inst/README.md) | unowned |
 | [T9.13](../spec/functions.md#t9-13) | [`inst`](inst/README.md) | unowned |
 | [T9.14](../spec/functions.md#t9-14) | [`fnrep`](fnrep/README.md) | unowned |
