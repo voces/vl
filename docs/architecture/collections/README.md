@@ -158,6 +158,10 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
+- `compiler/check_fit_rules.vl:listMemberViewArm` (through `listArmAt`) produces the `readonly`
+  list arm a list lands in and whether a view serves it; `unionListMemberViews`,
+  `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
+  refusal of a named list's delivery that would need a converting copy.
 - `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
   0 views), which `compiler/wasmEmit.vl:emitRefListCopy` reads, and
   `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
@@ -173,8 +177,9 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
 
-**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, or
-a record list as a list of a union holding it) is a view `{back, len, cap, src}`, a final subtype
+**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, a
+list into a `readonly` list arm of a union element, or a record list as a list of a union holding
+it) is a view `{back, len, cap, src}`, a final subtype
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
 any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
 the view only where no other handle holds the source and the delivery runs at most once per
@@ -250,6 +255,10 @@ and legacy writers still emit part of the map walk.
   -> list"). Scalar elements put into a union box are refused by a second producer,
   `objShapeElemPairErr`, with its own message. Removed when the converting-copy decision is one
   check-time producer over every delivery position and element kind.
+
+- A list delivered into a `readonly` list arm of its own element type is refused: `nestUnionArm`
+  requires the arm's element to differ, so no view serves it; removed when the union box carries
+  a same-element view.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks
