@@ -59,12 +59,10 @@ print(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
-separate operator ([expressions.md](expressions.md)). A record read at a narrower record type
-([T4.6](#t4-6)) is compared as the record underneath: two records are equal only when they have
-the same field names and every field is equal, whatever type either is read at. A field the read
-type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that
-[E3.1](expressions.md#e3-1) would refuse, or whose types share no value, makes the two records
-unequal.
+separate operator ([expressions.md](expressions.md)). Two records are equal only when they are
+one shape, the same field names with each field of the same type, and every field is equal. A
+record read at a narrower record type ([T4.6](#t4-6)) is compared as the record underneath,
+whatever type either is read at, so records of two shapes are unequal.
 
 ```vl
 type P = { x: i32 }
@@ -82,8 +80,9 @@ const q: P = { x: 7 }
 print(p == q) // prints false
 ```
 
-Two flat twins ([T4.8](#t4-8)) read at one narrower type, and two records whose hidden fields
-differ only in a number's width, are equal, as they are at their own types:
+Two flat twins ([T4.8](#t4-8)) are one shape, so read at one narrower type they are equal, as
+they are at their own types. Two records whose hidden fields differ only in a number's type are
+two shapes:
 
 ```vl
 flat type F = { x: i32, y: i32 }
@@ -104,19 +103,6 @@ const a: A = { x: 7, z: 9 }
 const b: B = { x: 7, z: 9 }
 const p: P = a
 const q: P = b
-print(p == q) // prints true
-```
-
-A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
-
-```vl
-type B = { x: i32, z: f32 }
-type A = { x: i32, z: i32 }
-type P = { x: i32 }
-const a: A = { x: 7, z: 9 }
-const b: B = { x: 7, z: 9.0 }
-const p: P = a
-const q: P = b
 print(p == q) // prints false
 ```
 
@@ -124,12 +110,14 @@ print(p == q) // prints false
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
 > on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
 > interface value or a data class by its runtime type and then its fields; VL, being structural
-> ([T4.1](#t4-1)), compares the field names and then the field values, so two records that are
+> ([T4.1](#t4-1)), compares the shape and then the field values, so two records that are
 > equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`. The declared type
-> of the record underneath does not enter: an `i32` 5 equals an `f64` 5, so records holding those
-> values are equal too, and the flat twins and the width pair above are equal at a narrower type
-> as they are at their own.
+> meaning: it is one-way; reversing it would make `p == q` above print `true`. Records are one
+> value only at one shape, as numbers are only at one type ([E3.1](expressions.md#e3-1)), so `==`
+> stays transitive and a record shape has one equality and one key hash.
+
+> Status: two records whose declared types differ in a field's type (`{ f: i32 }` beside
+> `{ f: i32 | null }`) compare field by field (D20103).
 
 Cost: `==` at a narrower record type compares every field of the record underneath, so its cost
 is that record's, not the read type's. No scaling-shape case holds it yet.

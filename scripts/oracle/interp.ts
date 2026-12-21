@@ -1953,6 +1953,22 @@ export class Interp {
     return r;
   }
 
+  // Integer literal `v` compared with `peer`, of a union type with an integer member: read at the
+  // member `is` would test, so `==` compares numbers of one type (E3.1, T3.3).
+  litAtUnion(v: Val, peer: Expr, env: Env): Val {
+    if (!(v instanceof Lit) || v.i === null) return v;
+    let arms: Ty[] = [];
+    try {
+      const st = this.staticTy(peer, env);
+      const rs = st ? this.resolve(st, env) : null;
+      arms = rs && rs.k === "union" ? this.unionArms(rs, env) : [];
+    } catch { return v; }
+    const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
+    if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
+    if (has("i64") && litHolds(v, "i64")) return toKind(v, "i64");
+    return v;
+  }
+
   // `v is t`: the value fits `t` exactly (owner ruling D3885); a record that fits no arm of its
   // static union exactly takes the first arm it conforms to by width, so a value of static type
   // `U` always has an arm. The operand's static type is `staticTy`'s.
@@ -4126,8 +4142,8 @@ export class Interp {
       // A15 (D15975): referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
-      case "==": return equal(l, r);
-      case "!=": return !equal(l, r);
+      case "==": return equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
+      case "!=": return !equal(this.litAtUnion(l, e.r, env), this.litAtUnion(r, e.l, env));
       case "<": case "<=": case ">": case ">=": return compare(op, l, r);
       case "+":
         if (typeof l === "string" && typeof r === "string") return l + r;
