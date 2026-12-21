@@ -6,7 +6,7 @@
 
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
-compare reads through to that list; a map or set is one struct per key code, with one value row
+compare reads through to that list, or is refused where no view serves it; a map or set is one struct per key code, with one value row
 per value storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
@@ -195,6 +195,7 @@ length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
+- `compiler/check_fit_rules.vl:listCopyRefused`: whether a named list's delivery would need a copy, and is refused.
 - `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
@@ -240,11 +241,10 @@ and legacy writers still emit part of the map walk.
 
 - The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined, and `emitMapGetTail` and `mapGetOrI32Tail` still read a found entry's value beside `RMapEntryRead`; removed when they read the IR find node and the entry read takes every map read. `RMapEntryRead` covers a value held as an `i32` with a constant miss; a value-key map, an mv slot and a computed default keep the inline read. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
-- The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
-  `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
-  view tests), which agree only because a refused widening implies a written root; where they
-  disagree, a view the settle step did not note live reads a `sync` that is the identity and goes
-  stale; removed when one decision per node is recorded in `copySafeAt` and every reader takes it.
+- A named list delivered where a converting copy would be needed is refused at check
+  (`listCopyRefused`), but an unnamed one (a call result, a branch) into a list of a boxed union
+  passes check and is refused at emit (`emitRefListWidenDeclined`); removed when
+  `listCopyRefused` judges every source.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks

@@ -158,7 +158,8 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 
 <a id="t4-5"></a>**T4.5** A FRESH record, meaning an object literal at the delivery or a binding that holds
 only one, may be delivered to a record type whose fields are wider (an `i32` field into an
-`f64` field, a `T` field into `T | null`). It adopts the destination type. An existing
+`f64` field, a `T` field into `T | null`). It adopts the destination type, and only one: delivered
+to two types that store it differently, it is refused at the one it does not adopt. An existing
 record is not widened this way, because the destination could then write a value the
 source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
 binding that holds one.
@@ -813,8 +814,11 @@ record ([T4.6](#t4-6)): it is shared, and a write that would store another layou
 `readonly T[]` is a read-only view of a list. It exists so a function that only reads a list can
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
-be delivered where `readonly T[]` is expected when an `S` converts to a `T`. Converting
-the list itself needs a copy, such as `.map`.
+be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
+that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
+list arm whose elements widen. A delivery that would store each element differently, such as a
+string or a list put into a union, is refused, since a view never copies. Converting the list
+itself needs a copy, such as `.map`.
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
@@ -831,13 +835,14 @@ const fs: f64[] = ns // refused: … a container never widens implicitly, and on
 function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
-A `readonly` list is a view of its source, never a copy, so a delivery no view serves is refused:
-a list of lists delivered where a union holds the inner list as a member would box each inner list
-into a new list.
-
 ```vl
 const xs: string[][] = [["a"]]
 const y: readonly (string | string[])[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
+```
+
+```vl
+const xs: string[] = ["a"]
+const y: readonly (string | i32)[] = xs // refused: … a container never widens implicitly
 ```
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
@@ -904,8 +909,9 @@ the other kind is refused, since a binding never changes kind ([T2.5](types.md#t
 existing list. This is Rust's camp: a literal's width comes from its uses, its kind from its
 spelling.
 
-A fresh binding adopts one type. Delivered to two list types whose elements are stored
-differently, it is refused where it would need a copy, as an existing list is.
+A fresh list binding adopts one type, as a fresh record does ([T4.5](#t4-5)). Delivered to two
+list types whose elements are stored differently, it is refused where it would need a copy, as an
+existing list is.
 
 ```vl
 type Circle = { r: i32 }
