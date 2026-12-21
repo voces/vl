@@ -4,7 +4,7 @@ One `<case>\t<verdict>\t<family>` line each, in one file per family (`scripts/or
 so two changes filing different families never edit one file. `oracle.ts cases` fails on a
 divergence not listed here and on a line that no longer diverges, so the list only shrinks;
 `oracle.ts cases --write-baseline` rewrites the files. A family names the mechanism (`oracle:` the
-oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is silent, `D<id>` a
+oracle lacks a rule the compiler implements, `spec:` the spec is silent, `D<id>` a
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
@@ -18,10 +18,10 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `instance-newtype-render` | a hole over a type parameter at a newtype instance calls the newtype's home renderer (D18343); the oracle erases `T`, and a newtype value is its base number with no brand, so it renders the base | L7.3a, D18343 | `templates/home-renderer-newtype-in-generic-body.vl`, `templates/home-renderer-in-nested-open-function.vl` |
 | `instance-union-members-render` | a hole over a type parameter at an undeclared union instance renders member by member through each member's home renderer (D18363); the oracle erases `T` and finds no renderer for the union, so it faults printing the record | L7.3a, D18363 | `templates/home-renderer-union-members-in-generic-body.vl` |
 | `instance-brand-is` | `x is T` at an instance whose `T` is a `new` type tests the brand, not its erased base, so `x is T` at `T = Meters` over an `f64` is false (D18840); the oracle erases `T`, so it tests the base and answers true | T10.2, T9.1 | `generics/is-type-param-at-brand-keeps-brand.vl` |
-| `list-test-before-write` | a list returned through a call and written only after a test is empty at the test, so `is string[]` is true; the oracle types it by the later write and answers `other`. Oracle gap, VL correct (coordinator ruling, 2026-12-17) | N2.2 | `lists/is-list-empty-returned-through-a-join-then-written.vl` |
-| `holder-push-element` | a list pushed into an un-annotated list of lists takes the holder's element type (`keep = [[1]]; keep.push(x)` makes `x` an `i32[]`), so `x is string[]` is false while `x` is empty; the oracle has no rule unifying an un-annotated list's element with a holder it is pushed into, and answers an empty list's `is` by its emptiness. Oracle gap, VL correct (coordinator ruling, 2026-12-04) | D18413, coordinator ruling 2026-12-04 | `lists/unannotated-holder-push-fixes-the-pushed-list.vl` |
+| `list-test-before-write` | a list returned through a call and written only after a test is empty at the test, so `is string[]` is true; the oracle types it by the later write and answers `other`. Oracle gap, VL correct | N2.2 | `lists/is-list-empty-returned-through-a-join-then-written.vl` |
+| `holder-push-element` | a list pushed into an un-annotated list of lists takes the holder's element type (`keep = [[1]]; keep.push(x)` makes `x` an `i32[]`), so `x is string[]` is false while `x` is empty; the oracle has no rule unifying an un-annotated list's element with a holder it is pushed into, and answers an empty list's `is` by its emptiness. Oracle gap, VL correct | D18413 | `lists/unannotated-holder-push-fixes-the-pushed-list.vl` |
 | `value-if-empty-join` | an unwritten `[]` arm of a value `if` beside a fixed list keeps its own element until a write reaches the join, so `is string[]` of the bound value is true (`const xs = if c { [] } else { [1] }`); the oracle pins the literal at the join and answers `other`, while it agrees on the function spelling (`either(c, [], [1])`). Oracle gap, VL correct | T6.1 | `lists/is-list-value-if-join-beside-literal.vl` |
-| `map-arm-storage-twin` | a map member delivered into a union that holds it only as another map takes the destination map stored as it (`A = {[string]: string}` into `C \| B \| i32` with `B = {[string]: string \| null}` is `B`), so `is B` holds; the oracle's `is` falls back to a conforming arm only for records, so the map matches no arm. Oracle gap, VL correct (coordinator ruling, 2026-12-05) | `union-arms` step 7, D18550, coordinator ruling 2026-12-05 | `maps/union-map-member-retag-picks-storage-twin.vl` |
+| `map-arm-storage-twin` | a map member delivered into a union that holds it only as another map takes the destination map stored as it (`A = {[string]: string}` into `C \| B \| i32` with `B = {[string]: string \| null}` is `B`), so `is B` holds; the oracle's `is` falls back to a conforming arm only for records, so the map matches no arm. Oracle gap, VL correct | `union-arms` step 7, D18550 | `maps/union-map-member-retag-picks-storage-twin.vl` |
 | `map-union-by-values` | over a union of map types, `is` reads the values where one member is covered by the pattern and another partly fits it stored alike or apart only by a null (narrowing.md N2.2), so `{[string]: string} \| {[string]: string \| null}` holding only strings is `is {[string]: string}`; the oracle answers by the arm the map was delivered at |
 | `fn-union-arm-conversion` | a function delivered into a union lands in the one function arm it converts to (`t: (k: K) => K` into `((k: K) => string) \| i32`), so `is` that arm holds; the oracle tags only an arm the signature matches exactly, so the value stays untagged and `is` answers false. Oracle gap, VL correct | T8.3 | `closures/litunion-result-as-string-fn.vl` |
 | `shape-type-match` | a type match or type test over a type parameter (`match T { string => …, _ => … }`, `if T is string`) takes, at each instance, the first arm its type argument fits; the oracle erases `T` and has no type match, so it refuses `T` as undeclared. Oracle gap, VL correct | T9.11 | `generics/shape-type-match-runs.vl` |
@@ -36,30 +36,28 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 
 ## Scope: what the oracle skips on purpose
 
-Coordinator ruling, 2026-11-30: the low-level intrinsics (`__load_*`, `__store_*`, `__splat_*`,
+The low-level intrinsics (`__load_*`, `__store_*`, `__splat_*`,
 `__array_new_default__` and their kin), `flat`, and atomics are out of the oracle's scope. They
 spell wasm-level memory and lane semantics, and the oracle exists to state the language's meaning
 above that level; a case that needs them stays SKIP. Every other SKIP reason is coverage still to
-add, in the coordinator's order: builtin methods and parser gaps, then the language features
-(intersection types, labelled blocks, `is` on a type parameter, `break` with a value), then the
-std modules (`interp.ts` `STD_SOURCE` names those read off their own source), then multi-file
-cases, which run from their `entry.vl`.
+add. The std modules the oracle reads off their own source are named by `interp.ts`
+`STD_SOURCE`, and multi-file cases run from their `entry.vl`.
 
-Coordinator ruling, 2026-12-01: `std:buffer`'s meaning is linear memory, so the oracle reads it
+`std:buffer`'s meaning is linear memory, so the oracle reads it
 off its source over a memory substrate (`interp.ts` `installMemIntrinsics`) that only a std module
 read off its source can reach. A program's own intrinsic call still SKIPs, and user intrinsics,
 `flat` and atomics stay out of scope. An atomic inside std takes its single-threaded meaning (a
 plain load, a plain compare-and-swap); there is no concurrency model. An address matches the
 compiler's only as far as std's own code computes it, over the default heap window
 `[1024, 2^31 - 8)`; a case printing an address std's code does not fix would compare it by shape,
-not value. No running case needs that today: the nine that print an address print std's bump
-allocator's, and agree by value.
+not value. The running cases that print an address print std's bump allocator's, and agree by
+value.
 
-Coordinator ruling, 2026-12-01: `std:simd` is out of scope for the same reason as user
+`std:simd` is out of scope for the same reason as user
 intrinsics: its meaning is its lane intrinsics, so the oracle does not read it, and a case that
 imports it stays SKIP.
 
-Coordinator ruling, 2026-12-01, extending T2.3: `f32` is a VL type and T2.3's `f64` rule extends
+`f32` is a VL type and T2.3's `f64` rule extends
 to it. A radix constant tree read at `f32` computes at 64 bits and rounds through `Math.fround`,
 as every `f32` result and store does. A string slice that cuts a code point stays SKIP: modelling
 strings as UTF-8 bytes is a representation change not worth its three cases.
@@ -67,24 +65,22 @@ strings as UTF-8 bytes is a representation change not worth its three cases.
 A newly run case that disagrees is triaged; where the compiler is wrong it is a clause-1 row, and
 its pin is never moved to fit.
 
-## Status, 2026-12-01: the coverage lane is paused
+## Coverage
 
-The coordinator's tiers are done (builtin methods and parser gaps; the language features;
-`std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`, `std:utf8`, `std:utf16`
-and `std:bytes` read off their source; multi-file cases with per-module checker facts; the last
-parser and type-form gaps; then the filed DISAGREEs and the in-scope SKIP buckets).
-`oracle.ts cases` over the 8,536 `@run` cases in tests/cases, 2026-12-01:
+The oracle reads `std:array`, `std:str`, `std:math`, `std:buffer`, `std:fmt`, `std:json`,
+`std:utf8`, `std:utf16` and `std:bytes` off their source, and runs multi-file cases with
+per-module checker facts. `oracle.ts cases` over the 8,536 `@run` cases in tests/cases:
 
 | population | cases | what moving it would need |
 |---|---|---|
 | AGREE | 8,304 | — |
 | DISAGREE, filed | 1 | the oracle-side family above: a function's returns joined at the instance |
 | UNSOUND | 0 | — |
-| SKIP, out of scope by ruling | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
-| SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left as ruled |
-| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's; left as ruled |
+| SKIP, out of scope | 184 | nothing: user intrinsics 114, `std:simd` 36, `flat` 26, atomics 6, `std:atomic` 2 |
+| SKIP, oracle step budget | 15 | a cheaper walk or a larger budget (fuel, recursion depth, host stack); left out of scope |
+| SKIP, `extern` | 8 | a host model; an extern's meaning is the host's; left out of scope |
 | SKIP, T2.5 literal typing | 6 | the use-join's remaining forms: an empty list widened by its own writes after a pushing hole callee (D2218), a constant overflowing `i32`, an annotated join at a pin |
-| SKIP, spec gap | 3 | a string slice that cuts a code point (legal VL; the oracle's strings are text), left as ruled |
+| SKIP, spec gap | 3 | a string slice that cuts a code point (legal VL; the oracle's strings are text), left out of scope |
 | SKIP, `is` on a type parameter | 5 | the instance-typed `is T` the oracle does not model (I3) |
 | SKIP, other | 10 | a relative import from a single-file case 5, `std:fs` 2 and `std:process` 1 (a host I/O model), a nested match pattern 1, `v128` 1 |
 

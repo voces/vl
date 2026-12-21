@@ -27,7 +27,7 @@ baseline tier for its whole life.
 
 - [`ir-closed`](ir-closed/README.md): the IR emits the module the step rewrites; the step
   reads no IR table.
-- The `-O` chain (`docs/internals/optimizer-in-vl.md`): the step is one step of it, over the
+- The `-O` chain (`compiler/opt_pipe.vl`): the step is one step of it, over the
   decoded module the multi-value step already edits.
 
 ## Interface
@@ -86,7 +86,7 @@ baseline tier for its whole life.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
   the host's own wasmtime run. The host reports that as an engine fact, one option bit of
   `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
-  Coordinator's ruling: a built module's consumers are mostly JavaScript hosts, and wasmtime pays
+  A built module's consumers are mostly JavaScript hosts, and wasmtime pays
   the counter without having the class, so the one build whose engine is known to be wasmtime does
   not chunk; no opt-out flag until a consumer of a built module on wasmtime asks for one.
   `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.

@@ -105,8 +105,7 @@ order:
    source tokens, read from tokens no pass rewrites); two readers agree on it, the inliner's
    `oneModule`, which also refuses a callee whose IR holds a copy of a body that does not unfold,
    and the hash (`compiler/iface_hash.vl`, which hashes the same token span). It prevents an
-   importer's emit depending on a body no reading of its interface hash covers; the emit promise
-   it gives an artifact cache is in `docs/internals/s5-per-module-artifacts.md` §6. A callee's
+   importer's emit depending on a body no reading of its interface hash covers. A callee's
    field reads copy only at a noted row, so a closed function's record parameter is noted at the
    row its slot is declared at (`compiler/ir_build.vl:buildParams`).
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
@@ -246,8 +245,8 @@ lowering is exhaustive over ops only.
 - Legacy: the builder's map iteration reads a map's shape through the AST-keyed
   `compiler/emit_classify.vl:mapShapeOfExpr` (`compiler/ir_build.vl:mapIterRhs`), not the
   type-keyed `compiler/emit_plan_map.vl:mapShapeAt`; removed by TOTAL step 2.
-- Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers (work list
-  derived in `docs/internals/ir-legacy-tails.md`); removed by the TOTAL ratchets.
+- Legacy: per-rep cases in the lowering are `is` tests and calls into legacy writers; removed by
+  the TOTAL ratchets.
 - Both the builder and the lowering keep a decline channel (`compiler/ir_lower.vl:irLMiss`), so an
   unhandled combination is a refusal rather than an unrepresentable state.
 - Many ops carry an AST index the lowering re-reads instead of operands alone.
@@ -269,11 +268,3 @@ lowering is exhaustive over ops only.
 - Legacy: under `--low-memory-unused` the leaf rule copies accessors across modules whatever
   `bodyUnfolds` answers (PL-061), a second producer of cross-module copies the hash does not
   cover; removed by routing it through `oneModule`.
-
-## Detail
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- ir-language: from `docs/internals/ir-design-2026-11.md`
-- lowering: from `docs/internals/ir-design-2026-11.md` and `docs/internals/codegen-architecture.md`
-- optimisation-passes: from `docs/internals/ir-design-2026-11.md`
-- legacy-tails: from `docs/internals/ir-legacy-tails.md` and `docs/internals/ir-i8-cutover-2026-11.md`
