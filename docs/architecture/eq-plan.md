@@ -16,7 +16,7 @@ list element or a record field. Map and set keys are equal by the same relation
 ## Prevents by construction
 
 A pair the relation admits answers the same at every position: an operand, a union member, a list
-element, a record field and a map or set key.
+element, a record field and a map or set key, except for records stored apart (Gaps).
 
 ## Interface
 
@@ -66,8 +66,11 @@ with its own model of the relation.
 ## Gaps
 
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
-  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`
-  and `ir_build.vl:structEqApartOp` judge the declared types, not the concrete shapes.
+  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`,
+  `ir_build.vl:structEqApartOp` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
+  concrete shapes. Below a union member the same two records are unequal (`eqMemberPlan`, a
+  member-mode `$eq` row), so `a == b` and `(a as A | X) == b` answer differently; the split goes
+  when the declared pair is judged at its concrete shapes.
 - `ir_build.vl:unionNumCrossEq` builds a union compare across number widths that the relation no
   longer admits; its lowering calls the union `$eq`.
 - The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
