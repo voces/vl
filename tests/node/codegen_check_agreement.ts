@@ -1,11 +1,11 @@
 // `vl check --codegen` and `vl check --batch` agree with what `vl build`/`vl run` do on the same
 // program alone, graded through the seed's `compile` surface (the path `--codegen` takes).
 //
-//   * An emitter mark naming the right-hand side of the last assignment lowered
-//     survived into the next program on the same instance, where the same node index named an
-//     unrelated atom, and refused it. A batch's verdict on D3509 then hung on what came before.
-//   * Emit passes re-enter the checker, and a diagnostic raised there never failed a
-//     build but was reported by `--codegen` (and the editor's compile) as a type error.
+//   * An emitter mark naming the right-hand side of the last assignment lowered must not
+//     survive into the next program on the same instance, where the same node index names an
+//     unrelated atom; otherwise a batch's verdict on a program depends on what came before.
+//   * Emit passes re-enter the checker, and a diagnostic raised there, which never fails a
+//     build, must not be reported by `--codegen` (or the editor's compile) as a type error.
 //
 // Run with:  node --test tests/node/codegen_check_agreement.ts
 
@@ -26,19 +26,19 @@ const ignore = (() => {
 })();
 const noSiblings = () => undefined;
 
-// The witnesses of D3507, D3419 and D3423: each lowers an assignment before D3509 is compiled.
+// Each lowers an assignment before `VICTIM` is compiled.
 const BEFORE: Record<string, string> = {
-  D3507: `type Rec = { x: i32 }
+  "union-with-record": `type Rec = { x: i32 }
 let v: Rec | string | null = null
 v = "s"
 if v is Rec { print(v.x) } else { print(v) }
 `,
-  D3419: `const g: (i32 | null)[] = [null]
+  "nullable-list-slot": `const g: (i32 | null)[] = [null]
 g[0] = 7
 const h = () => g[0] ?? 0
 print(h())
 `,
-  D3423: `type K = "a" | "b"
+  "litunion-in-generic": `type K = "a" | "b"
 function g<T>(x: T) {
   let s: K | null = null
   s = x
@@ -49,7 +49,7 @@ g(v)
 `,
 };
 
-const D3509 = `type K = "a" | "b"
+const VICTIM = `type K = "a" | "b"
 type L = "c" | "d"
 function F<A, B>(a: A, b: B): A | B { return a }
 function g(kl: K | L | null) {
@@ -63,12 +63,12 @@ g(null)
 const errors = (ds: { severity: string; message: string }[]) =>
   ds.filter((d) => d.severity === "error").map((d) => d.message).join(" | ");
 
-test("codegen agreement: D3509 compiles the same after an earlier program's assignment (D11770)", { skip: ignore }, async () => {
+test("codegen agreement: a program compiles the same after an earlier program's assignment", { skip: ignore }, async () => {
     const fresh = loadWasmChecker(SEED, () => {})!;
-    const want = await fresh.compile(D3509, "/tmp/d3509.vl", noSiblings);
+    const want = await fresh.compile(VICTIM, "/tmp/victim.vl", noSiblings);
     if (want.bytes === undefined || errors(want.diagnostics) !== "") {
       throw new Error(
-        `D3509 alone: want a module and no error, got ${
+        `VICTIM alone: want a module and no error, got ${
           errors(want.diagnostics)
         }`,
       );
@@ -76,13 +76,13 @@ test("codegen agreement: D3509 compiles the same after an earlier program's assi
     for (const [row, src] of Object.entries(BEFORE)) {
       const shared = loadWasmChecker(SEED, () => {})!;
       await shared.compile(src, "/tmp/before.vl", noSiblings);
-      const got = await shared.compile(D3509, "/tmp/d3509.vl", noSiblings);
+      const got = await shared.compile(VICTIM, "/tmp/victim.vl", noSiblings);
       const same = got.bytes !== undefined &&
         got.bytes.length === want.bytes.length &&
         got.bytes.every((b, i) => b === want.bytes![i]);
       if (!same || errors(got.diagnostics) !== "") {
         throw new Error(
-          `D3509 after ${row} on one instance: want the module it emits alone ` +
+          `VICTIM after ${row} on one instance: want the module it emits alone ` +
             `(${want.bytes.length} bytes, no error), got ` +
             `${
               got.bytes === undefined
@@ -98,7 +98,7 @@ test("codegen agreement: D3509 compiles the same after an earlier program's assi
 // Programs `vl check` accepts and `vl run` runs, whose emit re-enters the checker.
 const RUNS: { row: string; src: string; want: string[] }[] = [
   {
-    row: "D1441",
+    row: "generic-method-on-record",
     src: `type Circle = { r: f64 }
 type Showable = { toString(): string }
 function toString(self: Circle) {
@@ -111,7 +111,7 @@ print(describe({ r: 1.0 }))
     want: ["<C>"],
   },
   {
-    row: "D10271",
+    row: "nullable-closure-result-in-generic",
     src: `function len<T>(f: () => T | null) {
   const t = f()
   return if t == null { 0 } else { 1 }
@@ -125,7 +125,7 @@ outer(null)
   },
 ];
 
-test("codegen agreement: an emit pass's checker re-entry reports nothing a build ignores (D11771)", { skip: ignore }, async () => {
+test("codegen agreement: an emit pass's checker re-entry reports nothing a build ignores", { skip: ignore }, async () => {
     for (const { row, src, want } of RUNS) {
       const c = loadWasmChecker(SEED, () => {})!;
       const checked = errors(await c.check(src, "/tmp/p.vl", noSiblings));

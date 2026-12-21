@@ -80,7 +80,7 @@ test("extern: a `: void` extern is called in every statement position, in order"
 
 test("extern: a `: void` extern links to another unit's `: void` export", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => {
-    // Unit A holds TWO functions, so the link also covers D1999: each functype is its own
+    // Unit A holds TWO functions, so each functype in the link is its own
     // rectype, the same type the import declares, which is what lets the engine match them.
     const units = buildUnits(dir, [
       {
@@ -94,7 +94,7 @@ test("extern: a `: void` extern links to another unit's `: void` export", { skip
     assertEq(link(units), "42,10", "logs");
   }));
 
-test("extern: a `: never` extern is a result-less import, and a call that returns traps (D2027)", { skip: SKIP }, () =>
+test("extern: a `: never` extern is a result-less import, and a call that returns traps", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => {
     const [a] = buildUnits(dir, [
       { name: "a", src: "export function exit(code: i32): void {\n  print(code * 10)\n}\n" },
@@ -203,7 +203,7 @@ test("extern global: two separately built units share one global, and mutability
 
 // ── separately built units ──────────────────────────────────────────────────────────
 
-test("extern link: a two-function unit's export satisfies another unit's import (D1999)", { skip: SKIP }, () =>
+test("extern link: a two-function unit's export satisfies another unit's import", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => assertEq(link(buildUnits(dir, WITNESS)), WITNESS_LOGS, "logs")));
 
 test("extern link: a four-unit chain over every extern scalar and a closure unit", { skip: SKIP }, () =>
@@ -211,7 +211,7 @@ test("extern link: a four-unit chain over every extern scalar and a closure unit
     assertEq(link(buildUnits(dir, CHAIN)), CHAIN_LOGS, "logs");
   }));
 
-test("extern link: an extern taken as a value is callable in every position (D2618)", { skip: SKIP }, () =>
+test("extern link: an extern taken as a value is callable in every position", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => {
     assertEq(link(buildUnits(dir, VALUES)), VALUES_LOGS, "logs");
   }));

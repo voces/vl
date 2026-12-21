@@ -117,7 +117,7 @@ test("type completion: a block-local type is not offered; its top-level sibling 
 // ── the multi-module face ────────────────────────────────────────────
 // A FRESH checker per arm: one asked both would let the single-module arm's doc rows answer
 // the multi-module arm's query.
-test("type completion: an `import` does not silence the docs (D1863)", { skip: ignore }, async () => {
+test("type completion: an `import` does not silence the docs", { skip: ignore }, async () => {
   const body = [
     "/// A local point.",
     "type Pt = { x: i32, y: i32 }",

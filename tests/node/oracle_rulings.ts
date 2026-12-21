@@ -11,10 +11,10 @@ function want(name: string, src: string, out: string[]) {
   }
 }
 
-// D18446: a write pins an unwritten list's element whether or not the code holding
-// it runs, a loop body over the empty list included.
-test("oracle: a write in a loop body never entered pins the list (D18446)", () => {
-  want("D18446", [
+// A write pins an unwritten list's element whether or not the code holding it runs, a loop
+// body over the empty list included.
+test("oracle: a write in a loop body never entered pins the list", () => {
+  want("write-pins-unentered-loop-list", [
     "function t(x) {",
     '  if x is string[] { print("collection") } else { print("other") }',
     "  for s in x { x.push(s) }",
@@ -63,7 +63,7 @@ test("oracle: an empty literal handed through a nullable function binding takes 
   ].join("\n"), ["other"]);
 });
 
-// D17977's arm order holds for a record a union holds through a function that hands it back
+// The arm order holds for a record a union holds through a function that hands it back
 // unannotated: a `C` in `P | W` takes `P` (first width-conforming arm) on both sides of the call.
 test("oracle: a record keeps its union arm through an unannotated function", () => {
   want("arm", [

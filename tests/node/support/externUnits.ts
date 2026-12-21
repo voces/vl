@@ -17,12 +17,12 @@ const units = (set: string): Unit[] =>
 
 const logs = (set: string): string => readFileSync(new URL(`${set}/logs.txt`, DIR), "utf8").trim();
 
-// The D1999 witness: unit A exports TWO functions, which is what put `f` in a rec group.
+// Unit A exports two functions, so `f` sits in a rec group with another functype.
 export const WITNESS: Unit[] = units("witness");
 export const WITNESS_LOGS: string = logs("witness");
 // A four-unit chain over every extern scalar, a struct, a closure and a re-export.
 export const CHAIN: Unit[] = units("chain");
 export const CHAIN_LOGS: string = logs("chain");
-// D2618 (plumb PL-042): an extern taken as a VALUE in every delivery position.
+// An extern taken as a VALUE in every delivery position.
 export const VALUES: Unit[] = units("values");
 export const VALUES_LOGS: string = logs("values");
