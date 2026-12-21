@@ -714,10 +714,8 @@ pub(crate) fn instantiate_program(
     // exactly as it does in a pipe, and the renderer's output can therefore never
     // pick up an escape on its way through a template hole or a log file.
     let c = chars.clone();
-    // STAGE 2c: the argument is a UTF-8 **byte**, not a code point. The guest streams a
-    // string's storage bytes verbatim, so the host does no transcoding at all — where it
-    // used to run `char::from_u32` per element and rebuild a `String` from scratch, it now
-    // accumulates raw bytes and decodes ONCE per line.
+    // The argument is a UTF-8 **byte**, not a code point: the guest streams a string's
+    // storage bytes verbatim, and the host accumulates them and decodes once per line.
     linker.func_wrap("imports", "__print_char__", move |b: i32| {
         c.lock().unwrap().push(b as u8);
     })?;

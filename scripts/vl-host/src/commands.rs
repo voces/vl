@@ -247,25 +247,15 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
 /// small corpus program +2.25 ms on 5.7 ms. So the cost is a scan, not a compile,
 /// and it is invisible on the build that dominates every gate.
 ///
-/// It does NOT over-reject: swept over all 1,411 tests/cases files, the 1,188 that
-/// build produced 0 validation failures, and the 12 that build-then-fail-to-run are
-/// all deliberate TRAP fixtures — a trap is a runtime failure of a VALID module.
-///
-/// Takes `bytes` — the module the caller already holds — rather than reading
-/// `path` back off disk (D1678). The write and the validation used to be coupled
-/// through the filesystem, so an output path that cannot be read back (`/dev/null`,
-/// a pipe, a write-only mount) made a check-clean program fail with "the emitted
-/// module failed to validate: unexpected end-of-file", rc 70 — the actual write had
-/// already succeeded. The one caller that still needs the disk copy (`-O`/`-O3`
-/// rewrites the file through the `wasm-opt` CLI, so the in-memory bytes go stale)
-/// reads it back itself and passes the fresh bytes in here; this function never
-/// touches `path` except to name it in the error.
+/// Takes `bytes`, the module the caller already holds, rather than reading `path` back
+/// off disk, so an output that cannot be read back (`/dev/null`, a pipe, a write-only
+/// mount) still validates. The `-O`/`-O3` caller rewrites the file through `wasm-opt`,
+/// reads it back itself and passes those bytes; `path` only names the file in the error.
 ///
 /// The file is left in place on failure, and this runs after `--wat`, because a
 /// module that fails to validate is precisely the one a compiler dev needs to
 /// disassemble. The exit code — not the artifact's absence — is what tells a
-/// caller not to use it. `--no-validate` restores the old write-and-bless path
-/// for anyone who wants the artifact without the gate.
+/// caller not to use it. `--no-validate` writes the artifact without the gate.
 fn validate_written_module(engine: &Engine, bytes: &[u8], path: &str) -> Result<()> {
     by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
         Error::from(e).context(format!(

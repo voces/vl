@@ -15,12 +15,8 @@
 // The wasm validator lives in wasmtime, and the compiler is a VL program inside the
 // guest with no engine of its own — so telling a valid module from an invalid one is
 // always the host's job. `build` validates the file it wrote, `run` validates before
-// it translates, and `check --codegen` now hands its bytes over too (CMD_VALIDATE),
-// so all three report module validity. (Before that it ran the emitter and never let
-// the bytes leave the guest, which made a clean `--codegen` compatible with a module
-// that could not load — the check-clean-invalid-wasm class. An older version of this
-// header claimed `check` did "emit-validate" when it did not; it does now, by the
-// mechanism named here.) `--no-validate` opts out on both commands.
+// it translates, and `check --codegen` hands its bytes over too (CMD_VALIDATE), so all
+// three report module validity. `--no-validate` opts out on both commands.
 //
 // This is a THIN host adapter: all compiler logic (lex/parse/typecheck/emit) lives
 // in the self-hosted compiler wasm (`build/vl-compiler.wasm`, self-compiled from
@@ -39,9 +35,7 @@
 // A DISTRIBUTION build (`--features embed-seed`, which bakes the seed in via
 // build.rs) takes NEITHER development rung and never consults the current
 // directory: it pairs only with the copies inside it, so a pin is one file. An
-// explicit override still wins, and a distribution binary announces it on stderr,
-// because the failure this replaces was silent — a released `vl` pairing a current
-// seed with a stale checkout's `std/`, and picking up whatever `./build/` held.
+// explicit override still wins, and a distribution binary announces it on stderr.
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use crate::commands::{build_cmd, BuildOpts, run_cmd};
@@ -110,8 +104,8 @@ mod test_runner;
 // Exit 2 is this CLI's usage-error code everywhere (`cliUsageErr` in
 // compiler/cli.vl, `argsFail2` in cli_args.vl); 1 means the program or its compilation
 // failed, and an unusable command line never got that far. 70 means THE COMPILER
-// ITSELF crashed (`EXIT_COMPILER_BUG`, and a banner saying so): a seed trap and a
-// program trap render the same, and D1500's reporter lost a session to that.
+// ITSELF crashed (`EXIT_COMPILER_BUG`, and a banner saying so), because a seed trap and
+// a program trap otherwise render the same.
 //
 // COLOR IS GATED PER STREAM, at the moment of printing: ANSI reaches a stream
 // only when that stream is a terminal, `NO_COLOR` is unset, and `TERM` is not

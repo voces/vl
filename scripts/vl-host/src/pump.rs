@@ -998,17 +998,11 @@ pub(crate) fn pump_session(
                 // Run the engine's validator over it and hand the verdict back.
                 //
                 // This is the SAME check `vl build` runs over the file it wrote
-                // (`validate_written_module`) and the one `vl run` fails on, and it
-                // closes the gap that header comment used to describe: `--codegen`
-                // ran the emitter and reported nothing about the module's validity,
-                // so a program that could not load passed the gate that promises it
-                // will lower. Nothing new crosses the boundary — the bytes come off
-                // the driver's own `rbyte` readback channel, exactly as
-                // CMD_TEST_STASH reads them.
-                //
-                // In memory, not off disk — same as `vl build`'s own unoptimized
-                // path since D1678. There is no artifact here and no `-O` rung to
-                // cover, so the emitter's own bytes ARE what a caller would run.
+                // (`validate_written_module`) and the one `vl run` fails on, so a
+                // program that could not load fails the gate that promises it will
+                // lower. The bytes come off the driver's own `rbyte` readback channel,
+                // exactly as CMD_TEST_STASH reads them, in memory: there is no artifact
+                // and no `-O` rung here, so the emitter's bytes are what a caller runs.
                 //
                 // The commit is probed HERE, not up front with the rest of the pump
                 // exports, so a seed that predates this command — and therefore
