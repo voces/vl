@@ -47,7 +47,6 @@ const INERT: &[&str] = &[
     "VL_CACHE_DIR",
     "VL_CACHE_MAX_MB",
     "VL_COMPILE_CACHE",
-    "VL_COMPILE_CACHE_MAX_MB",
     "VL_COMPILE_CACHE_TRACE",
     "VL_COMPILE_CACHE_VERIFY",
     "VL_JOBS",
@@ -64,7 +63,6 @@ const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 /// computes during the compile, so it is one too, as is `VL_CHECK_STATS` (read off the
 /// instances after a check). `VL_CHECK_KEEP_MODULES` writes files a hit would not write, and
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
-/// `VL_INST_KEYS` the instance-key shadow, `VL_TY_CENSUS` the substitution census,
 /// `VL_TOUCH_SET` each function's touch set, `VL_CHECK_COST` the checker's passes and arena size,
 /// `VL_CLS_CENSUS` the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
 /// `VL_IR_GRAPH` adds the IR analyses' rows to them, as `VL_FNREP_SHADOW` adds FNREP R1's.
@@ -81,8 +79,6 @@ fn is_bypass(k: &str) -> bool {
             | "VL_CHECK_COST"
             | "VL_CHECK_KEEP_MODULES"
             | "VL_LATE_DEMANDS"
-            | "VL_INST_KEYS"
-            | "VL_TY_CENSUS"
             | "VL_TOUCH_SET"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"

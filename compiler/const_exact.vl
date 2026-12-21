@@ -4,7 +4,26 @@
 // trimmed, zero written `[0]`. An integer is capped at `CEX_INT_BITS` and a fraction's numerator
 // and denominator at `CEX_FRAC_BITS`. A leaf.
 
-import { bigBitLen, bigCmp, bigIsZero, numLexBaseAt } from "./emit_bignum"
+import {
+  CxRound,
+  bigBitLen,
+  bigCmp,
+  bigIsZero,
+  cxRoundFloat,
+  cxmAdd,
+  cxmDivmod,
+  cxmDivmodSmall,
+  cxmExactAt,
+  cxmIsOne,
+  cxmMul,
+  cxmOne,
+  cxmPow10,
+  cxmShl,
+  cxmShr,
+  cxmSub,
+  cxmTrim,
+  numLexParse,
+} from "./emit_bignum"
 
 // One constant value. `cxErr` non-empty: the expression is a check error saying so. `cxNo`: not
 // a constant this fold computes, left to the ordinary check. `cxPat`: a radix literal, or a
@@ -25,277 +44,6 @@ export const CEX_FRAC_BITS = 4096
 // A float's exact decimal spelling longest kept, and the significant digits written otherwise.
 const CEX_DEC_MAX = 400
 const CEX_SIG = 800
-
-// ── magnitudes ──────────────────────────────────────────────────────────────
-
-function cxmOne(): i32[] { return [1] }
-
-function cxmTrim(a: i32[]): i32[] {
-  while a.length > 1 && a[a.length - 1] == 0 { a.pop() }
-  if a.length == 0 { a.push(0) }
-  return a
-}
-
-function cxmIsOne(a: i32[]): boolean { return a.length == 1 && a[0] == 1 }
-
-function cxmAdd(a: i32[], b: i32[]): i32[] {
-  const out: i32[] = []
-  let n = a.length
-  if b.length > n { n = b.length }
-  let carry = 0
-  let i = 0
-  while i < n {
-    let s = carry
-    if i < a.length { s = s + a[i] }
-    if i < b.length { s = s + b[i] }
-    out.push(s & 0xffff)
-    carry = s >>> 16
-    i = i + 1
-  }
-  if carry != 0 { out.push(carry) }
-  return cxmTrim(out)
-}
-
-// `a - b`; the caller guarantees `a >= b`.
-function cxmSub(a: i32[], b: i32[]): i32[] {
-  const out: i32[] = []
-  let borrow = 0
-  let i = 0
-  while i < a.length {
-    let d = a[i] - borrow
-    if i < b.length { d = d - b[i] }
-    if d < 0 {
-      d = d + 0x10000
-      borrow = 1
-    } else {
-      borrow = 0
-    }
-    out.push(d)
-    i = i + 1
-  }
-  return cxmTrim(out)
-}
-
-// Each partial sum stays below 2^32, so it is read unsigned through `&` and `>>>`.
-function cxmMul(a: i32[], b: i32[]): i32[] {
-  if bigIsZero(a) || bigIsZero(b) { return [0] }
-  const out: i32[] = []
-  let k = 0
-  while k < a.length + b.length {
-    out.push(0)
-    k = k + 1
-  }
-  let i = 0
-  while i < a.length {
-    let carry = 0
-    let j = 0
-    while j < b.length {
-      const t = out[i + j] + a[i] * b[j] + carry
-      out[i + j] = t & 0xffff
-      carry = t >>> 16
-      j = j + 1
-    }
-    let at = i + b.length
-    while carry != 0 {
-      const t = out[at] + carry
-      out[at] = t & 0xffff
-      carry = t >>> 16
-      at = at + 1
-    }
-    i = i + 1
-  }
-  return cxmTrim(out)
-}
-
-function cxmShl(a: i32[], k: i32): i32[] {
-  if bigIsZero(a) { return [0] }
-  const out: i32[] = []
-  let z = 0
-  while z < (k >>> 4) {
-    out.push(0)
-    z = z + 1
-  }
-  const bits = k & 15
-  let carry = 0
-  let i = 0
-  while i < a.length {
-    const v = (a[i] << bits) | carry
-    out.push(v & 0xffff)
-    carry = v >>> 16
-    i = i + 1
-  }
-  if carry != 0 { out.push(carry) }
-  return cxmTrim(out)
-}
-
-function cxmShr(a: i32[], k: i32): i32[] {
-  const limbs = k >>> 4
-  const bits = k & 15
-  if limbs >= a.length { return [0] }
-  const out: i32[] = []
-  let i = limbs
-  while i < a.length {
-    let v = a[i] >>> bits
-    if bits > 0 && i + 1 < a.length {
-      v = v | ((a[i + 1] << (16 - bits)) & 0xffff)
-    }
-    out.push(v)
-    i = i + 1
-  }
-  return cxmTrim(out)
-}
-
-// Quotient and remainder of `n / d` for `d` nonzero, as `[q, r]`.
-function cxmDivmod(n: i32[], d: i32[]): i32[][] {
-  if d.length == 1 && d[0] < 0x8000 { return cxmDivmodSmall(n, d[0]) }
-  if bigCmp(n, d) < 0 { return [[0], n] }
-  return cxmDivmodLong(n, d)
-}
-
-// Long division a limb at a time (Knuth's algorithm D). Both operands are first shifted so the
-// divisor's top limb has its high bit set, which keeps each estimated quotient limb at most one
-// above the true one after the two-limb test; `d` is at least 0x8000.
-function cxmDivmodLong(n: i32[], d: i32[]): i32[][] {
-  let s = 0
-  let top = d[d.length - 1]
-  while top < 0x8000 {
-    top = top << 1
-    s = s + 1
-  }
-  const v = cxmShl(d, s)
-  const u = cxmShl(n, s)
-  u.push(0)
-  const m = v.length
-  const q: i32[] = []
-  let k = 0
-  while k < u.length - m {
-    q.push(0)
-    k = k + 1
-  }
-  const vt = v[m - 1] as i64
-  let vs = 0 as i64
-  if m > 1 { vs = v[m - 2] as i64 }
-  let j = u.length - m - 1
-  while j >= 0 {
-    const num = (u[j + m] as i64) * 65536 + (u[j + m - 1] as i64)
-    let qhat = num / vt
-    let rhat = num - qhat * vt
-    let u2 = 0 as i64
-    if m > 1 { u2 = u[j + m - 2] as i64 }
-    while rhat < 65536 && (qhat >= 65536 || qhat * vs > rhat * 65536 + u2) {
-      qhat = qhat - 1
-      rhat = rhat + vt
-    }
-    let carry = 0 as i64
-    let borrow = 0 as i64
-    let i = 0
-    while i < m {
-      const p = qhat * (v[i] as i64) + carry
-      carry = p >> 16
-      const t = (u[i + j] as i64) - (p & 0xffff) - borrow
-      if t < 0 {
-        u[i + j] = (t + 65536) as% i32
-        borrow = 1 as i64
-      } else {
-        u[i + j] = t as% i32
-        borrow = 0 as i64
-      }
-      i = i + 1
-    }
-    const t = (u[j + m] as i64) - carry - borrow
-    if t < 0 {
-      // A negative top limb means the estimate is one too large: add the divisor back once.
-      u[j + m] = (t + 65536) as% i32
-      qhat = qhat - 1
-      let c = 0
-      let a = 0
-      while a < m {
-        const w = u[a + j] + v[a] + c
-        u[a + j] = w & 0xffff
-        c = w >>> 16
-        a = a + 1
-      }
-      u[j + m] = (u[j + m] + c) & 0xffff
-    } else {
-      u[j + m] = t as% i32
-    }
-    q[j] = qhat as% i32
-    j = j - 1
-  }
-  const r: i32[] = []
-  k = 0
-  while k < m {
-    r.push(u[k])
-    k = k + 1
-  }
-  return [cxmTrim(q), cxmShr(cxmTrim(r), s)]
-}
-
-// A divisor below 2^15 keeps every running remainder times 2^16 inside the signed range.
-function cxmDivmodSmall(n: i32[], d: i32): i32[][] {
-  const q: i32[] = []
-  let k = 0
-  while k < n.length {
-    q.push(0)
-    k = k + 1
-  }
-  let rem = 0
-  let i = n.length - 1
-  while i >= 0 {
-    const cur = rem * 65536 + n[i]
-    q[i] = cur / d
-    rem = cur % d
-    i = i - 1
-  }
-  return [cxmTrim(q), [rem]]
-}
-
-function cxmGcd(a: i32[], b: i32[]): i32[] {
-  let x = a
-  let y = b
-  while !bigIsZero(y) {
-    const r = cxmDivmod(x, y)[1]
-    x = y
-    y = r
-  }
-  return x
-}
-
-// `a * m + add` for `m` in [1, 10^9] and `add` below 2^31: each partial product stays below 2^47,
-// so it is taken in `i64`.
-function cxmMulWide(a: i32[], m: i64, add: i64): i32[] {
-  const out: i32[] = []
-  let carry = add
-  let i = 0
-  while i < a.length {
-    const t = (a[i] as i64) * m + carry
-    out.push((t & 0xffff) as% i32)
-    carry = t >> 16
-    i = i + 1
-  }
-  while carry != 0 {
-    out.push((carry & 0xffff) as% i32)
-    carry = carry >> 16
-  }
-  return cxmTrim(out)
-}
-
-// Nine decimal digits a step, the most whose power stays below 2^31.
-function cxmPow10(e: i32): i32[] {
-  let r: i32[] = [1]
-  let i = 0
-  while i + 9 <= e {
-    r = cxmMulWide(r, 1000000000 as i64, 0 as i64)
-    i = i + 9
-  }
-  let m = 1 as i64
-  while i < e {
-    m = m * 10
-    i = i + 1
-  }
-  if m > 1 { r = cxmMulWide(r, m, 0 as i64) }
-  return r
-}
 
 // Nine digits a pass, dividing a working copy in place and dropping its zero top limbs.
 function cxmToDec(a: i32[]): string {
@@ -424,8 +172,8 @@ export function cexShortest(v: Cex): string {
     if s < 0 {
       back = cxRoundFloat(cxmMul(q, cxmPow10(0 - s)), cxmOne(), 53, 1074, 1024)
     }
-    if back.length == 2 {
-      const b = cexFracExact(false, back[0], back[1])
+    if back.q.length > 0 {
+      const b = cxRounded(false, back)
       if bigCmp(b.cxNum, v.cxNum) == 0 && bigCmp(b.cxDen, v.cxDen) == 0 {
         return sign + cxDecLayout(cxmToDec(q), s)
       }
@@ -551,46 +299,25 @@ export function cexRadixLeaf(v: Cex): Cex {
 function cexFrac(neg: boolean, num: i32[], den: i32[]): Cex {
   if bigIsZero(num) { return cexFracExact(neg, num, den) }
   const r = if cexF32 { cxRoundFloat(num, den, 24, 149, 128) } else { cxRoundFloat(num, den, 53, 1074, 1024) }
-  if r.length == 0 { return cexNotConst() }
-  return cexFracExact(neg, r[0], r[1])
+  if r.q.length == 0 { return cexNotConst() }
+  return cxRounded(neg, r)
 }
 
-// `num * 2^s / den` truncated, and the remainder, with the divisor the remainder is against.
-function cxScaledDivmod(num: i32[], den: i32[], s: i32): i32[][] {
-  if s >= 0 {
-    const qr = cxmDivmod(cxmShl(num, s), den)
-    return [qr[0], qr[1], den]
-  }
-  const d = cxmShl(den, 0 - s)
-  const qr = cxmDivmod(num, d)
-  return [qr[0], qr[1], d]
+// The exact value of the rounded float `r`.
+function cxRounded(neg: boolean, r: CxRound): Cex {
+  if r.s >= 0 { return cexFracExact(neg, r.q, cxmShl(cxmOne(), r.s)) }
+  return cexFracExact(neg, cxmShl(r.q, 0 - r.s), cxmOne())
 }
 
-// The float nearest the positive `num / den` as an exact pair: `sig` significant bits, fewer near
-// the least step `2^-minStep`, or `[]` past `2^maxExp` (53, 1074, 1024 for f64; 24, 149, 128 f32).
-function cxRoundFloat(
-  num: i32[],
-  den: i32[],
-  sig: i32,
-  minStep: i32,
-  maxExp: i32,
-): i32[][] {
-  let s = sig - (bigBitLen(num) - bigBitLen(den))
-  let qr = cxScaledDivmod(num, den, s)
-  if bigBitLen(qr[0]) > sig {
-    s = s - 1
-    qr = cxScaledDivmod(num, den, s)
+function cxmGcd(a: i32[], b: i32[]): i32[] {
+  let x = a
+  let y = b
+  while !bigIsZero(y) {
+    const r = cxmDivmod(x, y)[1]
+    x = y
+    y = r
   }
-  if s > minStep {
-    s = minStep
-    qr = cxScaledDivmod(num, den, s)
-  }
-  let q = qr[0]
-  const c = bigCmp(cxmShl(qr[1], 1), qr[2])
-  if c > 0 || (c == 0 && (q[0] & 1) == 1) { q = cxmAdd(q, cxmOne()) }
-  if bigBitLen(q) - s > maxExp { return [] }
-  if s >= 0 { return [q, cxmShl(cxmOne(), s)] }
-  return [cxmShl(q, 0 - s), cxmOne()]
+  return x
 }
 
 function cexFracExact(neg: boolean, num: i32[], den: i32[]): Cex {
@@ -618,69 +345,10 @@ function cexFracExact(neg: boolean, num: i32[], den: i32[]): Cex {
 // The value of numeric-literal lexeme `t` (no sign): a radix or decimal integer, or a decimal
 // float. A float whose exponent is far outside every float's range is left to the literal check.
 export function cexOfLexeme(t: string): Cex {
-  const base = numLexBaseAt(t, 0)
-  let i = 0
-  if base != 10 { i = 2 }
-  let mag: i32[] = [0]
-  // Digits gather in `chunk` (scale `mult`) and fold into `mag` once `mult` would pass 10^9.
-  let chunk = 0 as i64
-  let mult = 1 as i64
-  const b = base as i64
-  let frac = 0
-  let inFrac = false
-  let isFloat = false
-  while i < t.length {
-    const c = t[i]
-    if c == '_' {
-      i = i + 1
-    } else if base == 10 && c == '.' {
-      inFrac = true
-      isFloat = true
-      i = i + 1
-    } else if base == 10 && (c == 'e' || c == 'E') {
-      isFloat = true
-      const ex = cxParseExp(t, i + 1)
-      if ex < -1400 || ex > 1400 { return cexNotConst() }
-      if mult > 1 { mag = cxmMulWide(mag, mult, chunk) }
-      return cexScale10(mag, ex - frac)
-    } else {
-      let d = 0
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else if c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
-      else { return cexNotConst() }
-      if mult * b > 1000000000 {
-        mag = cxmMulWide(mag, mult, chunk)
-        chunk = 0 as i64
-        mult = 1 as i64
-      }
-      chunk = chunk * b + (d as i64)
-      mult = mult * b
-      if inFrac { frac = frac + 1 }
-      i = i + 1
-    }
-  }
-  if mult > 1 { mag = cxmMulWide(mag, mult, chunk) }
-  if isFloat { return cexScale10(mag, 0 - frac) }
-  return cexInt(false, mag, base != 10)
-}
-
-// The exponent written from `at` in `t` (an optional sign, then digits), clamped far out.
-function cxParseExp(t: string, at: i32): i32 {
-  let i = at
-  let neg = false
-  if i < t.length && (t[i] == '+' || t[i] == '-') {
-    neg = t[i] == '-'
-    i = i + 1
-  }
-  let v = 0
-  while i < t.length {
-    const c = t[i]
-    if c != '_' && v < 100000 { v = v * 10 + (c - '0') }
-    i = i + 1
-  }
-  if neg { return 0 - v }
-  return v
+  const p = numLexParse(t)
+  if p.bad || p.neg || p.exp < -1400 || p.exp > 1400 { return cexNotConst() }
+  if p.float { return cexScale10(p.mag, p.exp - p.frac) }
+  return cexInt(false, p.mag, p.base != 10)
 }
 
 function cexScale10(mag: i32[], e: i32): Cex {
@@ -1013,13 +681,8 @@ export function cexScaleBits(v: Cex): i32 {
 // Whether the integer `v` is exact in a binary float of `sigBits` significand bits whose
 // magnitude stays below 2^`maxWidth`.
 export function cexIntExactAt(v: Cex, sigBits: i32, maxWidth: i32): boolean {
-  if bigIsZero(v.cxNum) { return true }
-  if bigBitLen(v.cxNum) > maxWidth { return false }
-  let tz = 0
-  while ((v.cxNum[tz >>> 4] >>> (tz & 15)) & 1) == 0 { tz = tz + 1 }
-  return bigBitLen(v.cxNum) - tz <= sigBits
+  return cxmExactAt(v.cxNum, sigBits, maxWidth)
 }
-
 // Whether the fraction `v` is a whole number.
 export function cexIsWhole(v: Cex): boolean { return cxmIsOne(v.cxDen) }
 

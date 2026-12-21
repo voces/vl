@@ -741,16 +741,6 @@ export function elabKeyStrFor(
   return elabKeyOf(decl, names, tys)
 }
 
-// Every key the elaboration minted, without its parent.
-export function elabKeyStrs(): string[] {
-  const out: string[] = []
-  for k in ekIndex.keys() {
-    const c = k.indexOf("^")
-    out.push(if c >= 0 { k.slice(c + 1, k.length) } else { k })
-  }
-  return out
-}
-
 // The member binding `t` of `decl` holds, as a key prefix, where it is a closed value of one member
 // and the body calls through a value: that call's dispatch is baked into the
 // instance, so two members key apart (#12791 §1). A body that only hands values on keys by
@@ -3129,6 +3119,14 @@ export function elabKidsAt(d: i32, k: i32): i32[] {
   }
   if out.length == 0 { return ks }
   return out
+}
+
+// The instances of nested declaration `d` keyed under the parent key a call from instance `from`
+// gives it (`elabParentFor`): a family's members, every signature its creator demands.
+export function elabFamilyKids(d: i32, from: i32): i32[] {
+  const parent = elabParentFor(d, from)
+  if parent < -1 { return [] }
+  return ekKids[i32ToStr(parent) + "^" + i32ToStr(d)] ?? []
 }
 
 // The result nested declaration `d`'s instances under the instance being walked agree on; -1
@@ -5704,7 +5702,6 @@ export function elabCallFacts(): i32 {
   elabBundleSigs = Map()
   elabBundleJoinRoot = Map()
   elabHandMembers = Map()
-  elabHandOwners = Map()
   elabLamSigs = Map()
   elabLamSigInst = Map()
   elabCallInstSets = Map()
@@ -6225,7 +6222,6 @@ function elabResultScanReset() {
   elabFnWraps = Map()
   elabResPlainCalls = Map()
   elabAnyRetRecord = false
-  elabArgRecs = Map()
   elabResMembers = Map()
   elabResHolderTys = Map()
   elabResTys = Map()
@@ -6988,7 +6984,6 @@ function elabSlotRecordNote(c: i32) {
   let hj = 0
   while hj + 1 < hands.length {
     elabHandTakesRecord(hands[hj], hands[hj + 1], -1, rec)
-    elabTriplePut(elabArgRecs, hands[hj] * 64 + hands[hj + 1], -1, at)
     hj = hj + 2
   }
   elabSlotRecDecl.push(d)
@@ -7961,8 +7956,6 @@ function elabHolderRecordWith(h: i32, from: i32, rec: i32[], c: i32) {
         row.push(wh[wj + 1])
         row.push(whm)
         elabHandMembers[wh[wj]] = row
-      } else {
-        elabTriplePut(elabArgRecs, wh[wj] * 64 + wh[wj + 1], from, at)
       }
       wj = wj + 2
     }
@@ -7981,8 +7974,6 @@ function elabHolderRecordWith(h: i32, from: i32, rec: i32[], c: i32) {
       row.push(hands[j + 1])
       row.push(hm)
       elabHandMembers[hands[j]] = row
-    } else {
-      elabTriplePut(elabArgRecs, hands[j] * 64 + hands[j + 1], from, at)
     }
     j = j + 2
   }
@@ -8344,7 +8335,6 @@ function elabArgRecordWith(c: i32, from: i32, rec: i32[]) {
   elabRecParams[elabBundleKey(ko, ai)] = true
   elabRecTable.push(rec)
   elabTriplePut(elabResKeeps, c, from, 1)
-  elabTriplePut(elabArgRecs, packed, from, elabRecTable.length - 1)
   return 0
 }
 
@@ -8359,18 +8349,6 @@ function elabSigsPermute(a: i32[], b: i32[]): boolean {
     if !have { return false }
   }
   return true
-}
-
-// Per (call, argument) key `call * 64 + i`, pairs of the instance and the record the argument
-// delivers whole.
-let elabArgRecs: {[i32]: i32[]} = Map()
-
-// The record signatures call `ix`'s argument `i` delivers whole under the instance being
-// walked; none where it delivers no record.
-export function elabCallArgRecordSigs(ix: i32, i: i32): i32[] {
-  const from = elabWalkTop()
-  const at = if i >= 0 && i < 64 { elabPairUnder(elabArgRecs, ix * 64 + i, from) } else { -1 }
-  return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
 }
 
 // Each holder's record (an index into `elabRecTable`), each call whose value a holder keeps
@@ -9258,16 +9236,10 @@ function elabParamOwnerKey(d: i32, k: i32): i32 {
 }
 
 // For each hand of a record to a parameter bound to one closed function type, the record member
-// whose signature that type is, or -1 where none is; for every hand, the key of the parameter it
-// reads.
+// whose signature that type is, or -1 where none is.
 function elabHandMembersNote(hands: i32[]) {
   let h = 0
   while h + 4 < hands.length {
-    const orow = elabHandOwners.get(hands[h]) ?? []
-    orow.push(hands[h + 1])
-    orow.push(hands[h + 2])
-    orow.push(hands[h + 3])
-    elabHandOwners[hands[h]] = orow
     const rec = elabBundleSigs.get(hands[h + 3]) ?? []
     const t = elabBundleKeyClosedFn(hands[h + 4])
     if rec.length >= 2 && t >= 0 {
@@ -9290,14 +9262,6 @@ function elabHandMembersNote(hands: i32[]) {
 
 // Per call, triples of the instance, the argument and the member `elabHandMembersNote` chose.
 let elabHandMembers: {[i32]: i32[]} = Map()
-// Per call, triples of the instance, the argument and the key of the parameter it hands.
-let elabHandOwners: {[i32]: i32[]} = Map()
-
-// The key of the parameter call `ix`'s argument `i` hands whole, under the instance being walked:
-// the caller's own parameter or a captured one; -1 where the argument hands none.
-export function elabCallHandOwner(ix: i32, i: i32): i32 {
-  return elabTripleUnderWalk(elabHandOwners.get(ix) ?? [], i, -1)
-}
 
 // The key the instance being walked passes to call `ix`'s argument `i` as the callee's
 // parameter, or -1.
@@ -17154,20 +17118,8 @@ export function luOvTyOf(ix: i32): i32 {
 // elaboration took) under that instance's binding, or the template's own type at the root; -1
 // where that does not close. A missing template fact reads -1, never another source's answer.
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
-  const t = elabTplTyAtIn(ix, elabFrameKeyOf(ix, fnIx))
-  if elabReadHookOn { elabReadHook(ix, fnIx, elabFrameKeyOf(ix, fnIx), t) }
-  return t
+  return elabTplTyAtIn(ix, elabFrameKeyOf(ix, fnIx))
 }
-
-// The tooling census's hook on each read `elabNodeTyAt` answers (node, frame, the frame's key then,
-// answer), and on each compile's reset. Installed only by the tooling compiler (`inst_ty_census.vl`).
-export let elabReadHookOn = false
-export let elabReadHook: (ix: i32, fnIx: i32, k: i32, t: i32) => i32 = elabReadNone
-export let elabReadResetHook: () => i32 = elabReadResetNone
-
-function elabReadNone(_ix: i32, _fnIx: i32, _k: i32, _t: i32): i32 { return 0 }
-
-function elabReadResetNone(): i32 { return 0 }
 
 // The type of binding `letIx` under frame `fnIx`'s key where the literal solve wrote its annotation
 // as a hole (`let t = 0` beside a hole); -1 for no annotation or a closed one.
@@ -17416,7 +17368,6 @@ export function elabCallOwnersReset() {
   elabCallOwner = []
   elabSettledLen = 0
   elabCallParent = Map()
-  if elabReadHookOn { elabReadResetHook() }
   return 0
 }
 
@@ -18940,10 +18891,6 @@ export function elabNestedCopyOnChain(decl: i32, fnIx: i32): i32 {
 // The instances each instance's body reached, by its calls and its hole pins.
 export let ekReach: i32[][] = []
 
-// The instances instance `k`'s body reached (`ekReach`); none for a bad key.
-export function elabKeyReachOf(k: i32): i32[] {
-  return if k >= 0 && k < ekReach.length { ekReach[k] } else { [] }
-}
 // Each function value argument or callback the elaboration instanced: node → [from, key, ...],
 // held at the first source node its copies descend from (`idCanon`), so a clone reads its template.
 let elabValueKeys: {[i32]: i32[]} = Map()
@@ -19485,11 +19432,6 @@ function elabValueInstReach(from: i32, ix: i32, k: i32) {
 // those of them whose body does not check.
 let elabUnboundOnly: {[i32]: boolean} = Map()
 let elabUnboundFailed: {[i32]: boolean} = Map()
-
-// Whether instance `k` is a default only unbound calls key.
-export function elabKeyUnboundOnly(k: i32): boolean {
-  return elabUnboundOnly.get(k) ?? false
-}
 
 // Whether call `ix`'s one instance key is its rep row's delivered closure (`cbaRowDelivered`):
 // the decision every writer of the call's key reads.

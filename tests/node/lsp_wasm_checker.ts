@@ -9,13 +9,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP, ROOT } from "./support/vl.ts";
 import {
-  diffDefinition,
-  diffDiagnostics,
-  diffHoverType,
-  diffReferences,
   loadWasmChecker,
 } from "../../lsp/src/wasmCheckerNode.ts";
-import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -1240,73 +1235,6 @@ test("wasm-symbols: an imported name resolves through the reader", { skip: ignor
   }
 });
 
-const at = (line: number, ch: number, message: string): VLDiagnostic => ({
-  message,
-  severity: "error",
-  source: "vl",
-  range: { start: { line, character: ch }, end: { line, character: ch + 1 } },
-});
-
-const rng = (sl: number, sc: number, el: number, ec: number) => ({
-  start: { line: sl, character: sc },
-  end: { line: el, character: ec },
-});
-
-test("wasm-parity diff: definition agreement (same start) is no divergence", () => {
-  const d = diffDefinition(rng(5, 6, 5, 11), rng(5, 6, 5, 99));
-  if (d !== undefined) throw new Error(`expected no divergence, got: ${d}`);
-});
-
-test("wasm-parity diff: definition start mismatch reports", () => {
-  const d = diffDefinition(rng(5, 6, 5, 11), rng(7, 0, 7, 4));
-  if (d === undefined || !d.includes("5:6") || !d.includes("7:0")) {
-    throw new Error(`bad definition divergence: ${d}`);
-  }
-});
-
-test("wasm-parity diff: reference sets match order-independently", () => {
-  const a = [rng(5, 6, 5, 11), rng(6, 8, 6, 13)];
-  const b = [rng(6, 8, 6, 13), rng(5, 6, 5, 11)];
-  if (diffReferences(a, b) !== undefined) {
-    throw new Error(
-      "expected no divergence for the same set in a different order",
-    );
-  }
-});
-
-test("wasm-parity diff: hover type wording is compared exactly", () => {
-  if (diffHoverType("i32", "i32") !== undefined) {
-    throw new Error("expected no divergence for identical types");
-  }
-  const d = diffHoverType("i32", "I32");
-  if (d === undefined || !d.includes("i32") || !d.includes("I32")) {
-    throw new Error(`bad hover divergence: ${d}`);
-  }
-});
-
-test("wasm-parity diff: same positions (different wording) is no divergence", () => {
-  const d = diffDiagnostics([at(2, 4, "expected i32")], [
-    at(2, 4, "type mismatch"),
-  ]);
-  if (d !== undefined) throw new Error(`expected no divergence, got:\n${d}`);
-});
-
-test("wasm-parity diff: lint warnings on the TS side are excluded", () => {
-  const warn: VLDiagnostic = { ...at(1, 0, "unused"), severity: "warning" };
-  const d = diffDiagnostics([warn], []);
-  if (d !== undefined) throw new Error(`expected no divergence, got:\n${d}`);
-});
-
-test("wasm-parity diff: a missing error reports both lists", () => {
-  const d = diffDiagnostics([at(2, 4, "expected i32")], []);
-  if (
-    d === undefined || !d.includes("ts errors (1)") ||
-    !d.includes("wasm errors (0)")
-  ) {
-    throw new Error(`bad divergence report: ${d}`);
-  }
-});
-
 // ── formatting (kill-TS step 1: the `format.vl` consumer) ────────────────────
 // `formatSrc` drives the self-hosted formatter (`format.vl`) through the seed.
 // Here we assert the wasm path reflows to a canonical, idempotent form, is stable
@@ -1582,7 +1510,7 @@ test("wasm-checker: a lint range covers the whole read (not widened to one ident
     "  glyphOf(text[n.nKid]) + kid.nKid\n" +
     "}\n" +
     'print(holeOf({ nKid: 1 }) + readIt("ab", { nKid: 0 }))\n';
-  const diags = checker.lint(src, "compiler/probe.vl");
+  const diags = checker.lint(src);
   if (diags.some((x) => x.code === "sentinel-index-unguarded")) {
     throw new Error("repo-internal sentinel-index-unguarded must not fire in user-facing lint");
   }

@@ -1,247 +1,26 @@
-// `emit_bignum.vl` — arbitrary-precision integer math and numeric-literal helpers used
-// by the emitter. A `bignum` is a little-endian `i32[]` of base-2^16 limbs, powering the
-// i64 and `2^31` literal range checks. A self-contained leaf: no emitter state beyond its
-// own `gDivRemNonzero` flag, and no cross-module calls.
+// The exact-number kernel: magnitudes as little-endian base-2^16 `i32[]` limbs, trimmed, zero
+// written `[0]`; numeric-literal lexemes (`numLexParse` and the per-literal predicates); float
+// rounding, nearest with ties to even (`cxRoundFloat`); and a float literal's IEEE bytes. A leaf:
+// the checker's constant fold (`const_exact.vl`) builds on it.
 import { __f64bits__ as f64bits } from "vl:intrinsics"
 
-// Scratch out-param for `bigDivmod`: set to `true` when the division left a nonzero
-// remainder (the IEEE-754 "sticky" bit). The decimal→double encoder reads it right
-// after the divide, to decide round-to-nearest-ties-to-even.
-let gDivRemNonzero = false
+// ── magnitudes ──────────────────────────────────────────────────────────────
 
-// Clears the out-param at compile start; `bigDivmod` writes it before every read.
-export function bignumReset() {
-  gDivRemNonzero = false
-  return 0
-}
+export function cxmOne(): i32[] { return [1] }
 
-// Whether lexeme `t` is plain decimal — no `0x`/`0X`, `0b`/`0B`, `0o`/`0O` prefix.
-// Answers whether a literal can re-encode directly as an `f64.const`/`f32.const`,
-// and whether an `e`/`E` in it is an exponent marker or a hex digit. Lives here
-// rather than `emit_base` so this file's reader needs no upward import.
-export function numLexIsDecimal(t: string) { return numLexBaseAt(t, 0) == 10 }
-// The base the radix prefix at `at` in lexeme `t` names (`0x` 16, `0b` 2, `0o` 8, either
-// case), or 10 when there is none there.
-export function numLexBaseAt(t: string, at: i32): i32 {
-  if t.length >= at + 2 && t[at] == '0' {
-    const p = t[at + 1]
-    if p == 'x' || p == 'X' { return 16 }
-    if p == 'b' || p == 'B' { return 2 }
-    if p == 'o' || p == 'O' { return 8 }
-  }
-  return 10
-}
-// Whether `NumLit` lexeme `t` denotes a float — it carries a `.` (`1.5`) or a
-// scientific exponent (`1e3`, `1.5e-7`); both default to `f64` and encode through
-// `f64Bytes`/`f32Bytes`. A radix lexeme (`0x1e5`) is excluded: its `e` is a hex digit.
-// The checker keeps an independent copy; disagreement produces check-clean invalid wasm.
-export function numLexIsFloat(t: string) {
-  if !numLexIsDecimal(t) { return false }
-  let i = 0
-  while i < t.length {
-    const c = t[i]
-    if c == '.' || c == 'e' || c == 'E' { return true }
-    i = i + 1
-  }
-  return false
-}
-// How many significant bits a radix lexeme (`0x…` / `0b…` / `0o…`) spans, or -1 when `t` is
-// plain decimal. Leading zeros and `_` separators contribute nothing and the leading digit
-// contributes only the bits it needs, so `0xFFFFFFFF` is 32 and `0x1_0000_0000` is 33.
-// A radix literal denotes a bit pattern, so this width is what a destination must hold.
-export function numLexRadixBits(t: string) {
-  const base = numLexBaseAt(t, 0)
-  if base == 10 { return -1 }
-  let per = 4
-  if base == 2 { per = 1 }
-  else if base == 8 { per = 3 }
-  let bits = -1
-  let i = 2
-  while i < t.length {
-    const c = t[i]
-    if c != '_' {
-      let d = 0
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else if c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
-      if bits < 0 {
-        if d > 0 {
-          let w = 0
-          let v = d
-          while v > 0 {
-            w = w + 1
-            v = v >>> 1
-          }
-          bits = w
-        }
-      } else {
-        bits = bits + per
-      }
-    }
-    i = i + 1
-  }
-  if bits < 0 { return 0 }
-  return bits
-}
-// Whether non-negative integer lexeme `t` (a `NumLit.numText`: decimal / hex / binary
-// / octal, `_` separators skipped) defaults to i32 — the one answer the checker and the
-// emitter both read. A radix lexeme is a bit pattern and defaults by its width
-// (`numLexRadixBits`); a decimal one is a value and defaults by its magnitude.
-export function numLexFitsI32(t: string) {
-  const rb = numLexRadixBits(t)
-  if rb >= 0 { return rb <= 32 }
-  let v = 0
-  let i = 0
-  const base = 10
-  while i < t.length {
-    const c = t[i]
-    if c == '_' {
-      i = i + 1
-    } else {
-      const d = c - '0'
-      if v > (2147483647 - d) / base { return false }
-      v = v * base + d
-      i = i + 1
-    }
-  }
-  return true
-}
-// Whether integer lexeme `t`'s magnitude is exactly 2^31 (2147483648). A negated
-// literal folds to a signed one before defaulting, so `-2147483648` types i32 even though
-// its bare magnitude is one past i32's max; the checker's and the emitter's unary `-` arms
-// both ask it. Compares significant digits against 2^31 written in the lexeme's own base.
-export function numLexIs2Pow31(t: string) {
-  let digits = "2147483648"
-  let i = 0
-  if t.length >= 2 && t[0] == '0' {
-    const p = t[1]
-    if p == 'x' || p == 'X' {
-      digits = "80000000"
-      i = 2
-    } else if p == 'b' || p == 'B' {
-      digits = "10000000000000000000000000000000"
-      i = 2
-    } else if p == 'o' || p == 'O' {
-      digits = "20000000000"
-      i = 2
-    }
-  }
-  let started = false
-  let j = 0
-  while i < t.length {
-    const c = t[i]
-    if c == '_' {
-      i = i + 1
-    } else if !started && c == '0' {
-      i = i + 1
-    } else {
-      started = true
-      if j >= digits.length { return false }
-      if c != digits[j] { return false }
-      i = i + 1
-      j = j + 1
-    }
-  }
-  return j == digits.length
-}
-// Folds non-negative integer lexeme `text` (possibly past the i32 range) into a
-// 64-bit `(hi, lo)` i32 pair `[hi, lo]`. Mirrors `parseI32`'s base detection but
-// accumulates via `mulAdd64`'s 64-bit multiply-add, so a value like `0xFFFFFFFFFF`
-// survives intact instead of overflowing a 32-bit fold.
-export function parseI64Pair(text: string) {
-  let hi = 0
-  let lo = 0
-  let i = 0
-  const base = numLexBaseAt(text, 0)
-  if base != 10 { i = 2 }
-  while i < text.length {
-    const c = text[i]
-    if c == '_' {
-      i = i + 1
-    } else {
-      let d = 0
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else { d = c - 'A' + 10 }
-      const r = mulAdd64(hi, lo, base, d)
-      hi = r[0]
-      lo = r[1]
-      i = i + 1
-    }
-  }
-  const out: i32[] = []
-  out.push(hi)
-  out.push(lo)
-  return out
-}
-// 64-bit `(hi, lo) * m + add`, returned as `[hi, lo]`. `m` and `add` are small enough
-// (base ≤ 16, digit ≤ 15) that the multiply fits without a full 64×64: the low lane
-// splits into two 16-bit halves so each partial product stays within i32, and carries
-// propagate into the high lane. All lanes are unsigned 32-bit.
-function mulAdd64(hi: i32, lo: i32, m: i32, add: i32) {
-  const loLow = lo & 0xffff
-  const loHigh = (lo >>> 16) & 0xffff
-  const p0 = loLow * m + add
-  const p1 = loHigh * m + (p0 >>> 16)
-  const newLo = (p0 & 0xffff) | ((p1 & 0xffff) << 16)
-  const carry = p1 >>> 16
-  // High lane: hi * m + carry, low 32 bits kept — overflow past 64 bits drops, as
-  // the host's `i64.const` wraps mod 2^64.
-  const hiLow = hi & 0xffff
-  const hiHigh = (hi >>> 16) & 0xffff
-  const q0 = hiLow * m + carry
-  const q1 = hiHigh * m + (q0 >>> 16)
-  const newHi = (q0 & 0xffff) | ((q1 & 0xffff) << 16)
-  const out: i32[] = []
-  out.push(newHi)
-  out.push(newLo)
-  return out
-}
-// Drops leading-zero limbs, keeping at least one — a bignum is never empty.
-function bigTrim(a: i32[]) {
+export function cxmTrim(a: i32[]): i32[] {
   while a.length > 1 && a[a.length - 1] == 0 { a.pop() }
+  if a.length == 0 { a.push(0) }
   return a
 }
-// True when the bignum is exactly zero.
+
+export function cxmIsOne(a: i32[]): boolean {
+  return a.length == 1 && a[0] == 1
+}
+
 export function bigIsZero(a: i32[]) { return a.length == 1 && a[0] == 0 }
-// `a * m` for a small (<= 0xffff) multiplier. Each limb×m fits in i32; carry rolls up.
-function bigMulSmall(a: i32[], m: i32) {
-  const out: i32[] = []
-  let carry = 0
-  let i = 0
-  while i < a.length {
-    const p = a[i] * m + carry
-    out.push(p & 0xffff)
-    carry = (p >>> 16) & 0xffff
-    i = i + 1
-  }
-  while carry != 0 {
-    out.push(carry & 0xffff)
-    carry = (carry >>> 16) & 0xffff
-  }
-  if out.length == 0 { out.push(0) }
-  return bigTrim(out)
-}
-// `a + v` for a small (<= 0xffff) addend.
-function bigAddSmall(a: i32[], v: i32) {
-  const out: i32[] = []
-  let i = 0
-  while i < a.length {
-    out.push(a[i])
-    i = i + 1
-  }
-  let carry = v
-  let j = 0
-  while carry != 0 {
-    if j >= out.length { out.push(0) }
-    const s = out[j] + carry
-    out[j] = s & 0xffff
-    carry = (s >>> 16) & 0xffff
-    j = j + 1
-  }
-  return bigTrim(out)
-}
-// Compare two bignums: -1 if a<b, 0 if equal, 1 if a>b.
+
+// -1, 0 or 1 as `a` is below, equal to or above `b`.
 export function bigCmp(a: i32[], b: i32[]) {
   if a.length != b.length {
     if a.length < b.length { return -1 }
@@ -257,110 +36,8 @@ export function bigCmp(a: i32[], b: i32[]) {
   }
   return 0
 }
-// `a * 2` (left shift by one bit).
-function bigShl1(a: i32[]) {
-  const out: i32[] = []
-  let carry = 0
-  let i = 0
-  while i < a.length {
-    const v = (a[i] << 1) | carry
-    out.push(v & 0xffff)
-    carry = (v >>> 16) & 1
-    i = i + 1
-  }
-  if carry != 0 { out.push(1) }
-  return bigTrim(out)
-}
-// `a >> 1` (floor divide by two). Walk limbs high→low, threading the dropped bit.
-function bigShr1(a: i32[]) {
-  const out: i32[] = []
-  let i = 0
-  while i < a.length {
-    out.push(0)
-    i = i + 1
-  }
-  let carry = 0
-  let k = a.length - 1
-  while k >= 0 {
-    const v = a[k] | (carry << 16)
-    out[k] = (v >>> 1) & 0xffff
-    carry = v & 1
-    k = k - 1
-  }
-  return bigTrim(out)
-}
-// `a << bits` (multiply by 2^bits): whole limbs by prepending zeros, the rest bit by bit.
-function bigShlK(a: i32[], bits: i32) {
-  if bits <= 0 || bigIsZero(a) { return a }
-  let r: i32[] = []
-  let z = 0
-  while z < (bits >>> 4) {
-    r.push(0)
-    z = z + 1
-  }
-  let i = 0
-  while i < a.length {
-    r.push(a[i])
-    i = i + 1
-  }
-  let k = 0
-  while k < (bits & 15) {
-    r = bigShl1(r)
-    k = k + 1
-  }
-  return r
-}
-// `a >> bits` (floor divide by 2^bits) as a fresh trimmed bignum; `a` itself when `bits <= 0`
-// is copied, so the caller may mutate the result.
-function bigShrK(a: i32[], bits: i32) {
-  const sh = if bits < 0 { 0 } else { bits }
-  const ls = sh >>> 4
-  const bs = sh & 15
-  const out: i32[] = []
-  let i = ls
-  while i < a.length {
-    let v = a[i] >>> bs
-    if bs > 0 && i + 1 < a.length { v = v | (a[i + 1] << (16 - bs)) }
-    out.push(v & 0xffff)
-    i = i + 1
-  }
-  if out.length == 0 { out.push(0) }
-  return bigTrim(out)
-}
-// `a * 2` in place, for a trimmed `a`, which stays trimmed.
-function bigShl1Into(a: i32[]) {
-  let carry = 0
-  let i = 0
-  while i < a.length {
-    const v = (a[i] << 1) | carry
-    a[i] = v & 0xffff
-    carry = (v >>> 16) & 1
-    i = i + 1
-  }
-  if carry != 0 { a.push(1) }
-  return 0
-}
-// `a - b` in place, requiring a >= b, trimmed after.
-function bigSubInto(a: i32[], b: i32[]) {
-  let borrow = 0
-  let i = 0
-  while i < a.length {
-    let bv = 0
-    if i < b.length { bv = b[i] }
-    let d = a[i] - bv - borrow
-    if d < 0 {
-      d = d + 0x10000
-      borrow = 1
-    } else {
-      borrow = 0
-    }
-    a[i] = d
-    i = i + 1
-  }
-  bigTrim(a)
-  return 0
-}
-// Number of significant bits in `a` (0 for zero).
+
+// The significant bits of `a`, 0 for zero.
 export function bigBitLen(a: i32[]) {
   if bigIsZero(a) { return 0 }
   let top = a[a.length - 1]
@@ -371,495 +48,601 @@ export function bigBitLen(a: i32[]) {
   }
   return bits
 }
-// Bit `idx` (0 = least significant) of `a`.
-function bigGetBit(a: i32[], idx: i32) {
-  const limb = idx >>> 4
-  const off = idx & 15
-  if limb >= a.length { return 0 }
-  return (a[limb] >>> off) & 1
-}
-// floor(n / d) by bitwise long division. The remainder's nonzero-ness (the sticky
-// bit) is returned via the `gDivRemNonzero` module global — the only thing the
-// encoder needs from the remainder, so no second array comes back.
-function bigDivmod(n: i32[], d: i32[]) {
-  const nb = bigBitLen(n)
-  // The remainder is shifted and reduced in place: one array for the whole division, where a
-  // fresh one per bit made a 1,000-bit literal cost megabytes of never-freed heap (D3480).
-  // Bits above `nb - bitlen(d)` can only shift into a remainder still below `d`, so the walk
-  // starts there with those bits already in the remainder, and their zero quotient bits dropped.
-  let b = nb - bigBitLen(d)
-  const rem = bigShrK(n, b + 1)
-  const qbits: i32[] = []
-  while b >= 0 {
-    bigShl1Into(rem)
-    if bigGetBit(n, b) == 1 {
-      rem[0] = rem[0] | 1 // bit 0 is clear after the shift
-    }
-    if bigCmp(rem, d) >= 0 {
-      bigSubInto(rem, d)
-      qbits.push(1)
-    } else {
-      qbits.push(0)
-    }
-    b = b - 1
-  }
-  // qbits are MSB-first; fold into a bignum.
-  const q: i32[] = [0]
+
+export function cxmAdd(a: i32[], b: i32[]): i32[] {
+  const out: i32[] = []
+  let n = a.length
+  if b.length > n { n = b.length }
+  let carry = 0
   let i = 0
-  while i < qbits.length {
-    bigShl1Into(q)
-    if qbits[i] == 1 { q[0] = q[0] | 1 }
+  while i < n {
+    let s = carry
+    if i < a.length { s = s + a[i] }
+    if i < b.length { s = s + b[i] }
+    out.push(s & 0xffff)
+    carry = s >>> 16
     i = i + 1
   }
-  gDivRemNonzero = !bigIsZero(rem)
-  return bigTrim(q)
+  if carry != 0 { out.push(carry) }
+  return cxmTrim(out)
 }
-// Parses non-negative integer lexeme `text` (a `NumLit.numText`) into its i32 value.
-// The lexer keeps the raw spelling un-normalized — decimal, `0x`/`0X` hex, `0b`/`0B`
-// binary, or `0o`/`0O` octal — so the base is detected from the first two chars and
-// folded here, at value time, rather than earlier by the lexer.
-export function parseI32(text: string) {
-  let v = 0
+
+// `a - b`; the caller guarantees `a >= b`.
+export function cxmSub(a: i32[], b: i32[]): i32[] {
+  const out: i32[] = []
+  let borrow = 0
   let i = 0
-  // Hex `0x…` / binary `0b…` / octal `0o…` — skip the two-char prefix, then fold
-  // base 16 / 2 / 8. A `_` digit separator (legal in every base) is skipped.
-  if text.length >= 2 && text[0] == '0' {
-    const p = text[1]
-    if p == 'x' || p == 'X' {
-      i = 2
-      while i < text.length {
-        const c = text[i]
-        if c == '_' {
-          i = i + 1
-        } else {
-          let d = 0
-          if c >= '0' && c <= '9' { d = c - '0' }
-          else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-          else { d = c - 'A' + 10 }
-          v = v * 16 + d
-          i = i + 1
-        }
-      }
-      return v
-    }
-    if p == 'b' || p == 'B' {
-      i = 2
-      while i < text.length {
-        if text[i] == '_' {
-          i = i + 1
-        } else {
-          v = v * 2 + (text[i] - '0')
-          i = i + 1
-        }
-      }
-      return v
-    }
-    if p == 'o' || p == 'O' {
-      i = 2
-      while i < text.length {
-        if text[i] == '_' {
-          i = i + 1
-        } else {
-          v = v * 8 + (text[i] - '0')
-          i = i + 1
-        }
-      }
-      return v
-    }
-  }
-  while i < text.length {
-    if text[i] == '_' {
-      i = i + 1
+  while i < a.length {
+    let d = a[i] - borrow
+    if i < b.length { d = d - b[i] }
+    if d < 0 {
+      d = d + 0x10000
+      borrow = 1
     } else {
-      v = v * 10 + (text[i] - '0')
+      borrow = 0
+    }
+    out.push(d)
+    i = i + 1
+  }
+  return cxmTrim(out)
+}
+
+// Each partial sum stays below 2^32, so it is read unsigned through `&` and `>>>`.
+export function cxmMul(a: i32[], b: i32[]): i32[] {
+  if bigIsZero(a) || bigIsZero(b) { return [0] }
+  const out: i32[] = []
+  let k = 0
+  while k < a.length + b.length {
+    out.push(0)
+    k = k + 1
+  }
+  let i = 0
+  while i < a.length {
+    let carry = 0
+    let j = 0
+    while j < b.length {
+      const t = out[i + j] + a[i] * b[j] + carry
+      out[i + j] = t & 0xffff
+      carry = t >>> 16
+      j = j + 1
+    }
+    let at = i + b.length
+    while carry != 0 {
+      const t = out[at] + carry
+      out[at] = t & 0xffff
+      carry = t >>> 16
+      at = at + 1
+    }
+    i = i + 1
+  }
+  return cxmTrim(out)
+}
+
+export function cxmShl(a: i32[], k: i32): i32[] {
+  if bigIsZero(a) { return [0] }
+  const out: i32[] = []
+  let z = 0
+  while z < (k >>> 4) {
+    out.push(0)
+    z = z + 1
+  }
+  const bits = k & 15
+  let carry = 0
+  let i = 0
+  while i < a.length {
+    const v = (a[i] << bits) | carry
+    out.push(v & 0xffff)
+    carry = v >>> 16
+    i = i + 1
+  }
+  if carry != 0 { out.push(carry) }
+  return cxmTrim(out)
+}
+
+export function cxmShr(a: i32[], k: i32): i32[] {
+  const limbs = k >>> 4
+  const bits = k & 15
+  if limbs >= a.length { return [0] }
+  const out: i32[] = []
+  let i = limbs
+  while i < a.length {
+    let v = a[i] >>> bits
+    if bits > 0 && i + 1 < a.length {
+      v = v | ((a[i + 1] << (16 - bits)) & 0xffff)
+    }
+    out.push(v)
+    i = i + 1
+  }
+  return cxmTrim(out)
+}
+
+// Quotient and remainder of `n / d` for `d` nonzero, as `[q, r]`.
+export function cxmDivmod(n: i32[], d: i32[]): i32[][] {
+  if d.length == 1 && d[0] < 0x8000 { return cxmDivmodSmall(n, d[0]) }
+  if bigCmp(n, d) < 0 { return [[0], n] }
+  return cxmDivmodLong(n, d)
+}
+
+// Long division a limb at a time (Knuth's algorithm D). Both operands are first shifted so the
+// divisor's top limb has its high bit set, which keeps each estimated quotient limb at most one
+// above the true one after the two-limb test; `d` is at least 0x8000.
+function cxmDivmodLong(n: i32[], d: i32[]): i32[][] {
+  let s = 0
+  let top = d[d.length - 1]
+  while top < 0x8000 {
+    top = top << 1
+    s = s + 1
+  }
+  const v = cxmShl(d, s)
+  const u = cxmShl(n, s)
+  u.push(0)
+  const m = v.length
+  const q: i32[] = []
+  let k = 0
+  while k < u.length - m {
+    q.push(0)
+    k = k + 1
+  }
+  const vt = v[m - 1] as i64
+  let vs = 0 as i64
+  if m > 1 { vs = v[m - 2] as i64 }
+  let j = u.length - m - 1
+  while j >= 0 {
+    const num = (u[j + m] as i64) * 65536 + (u[j + m - 1] as i64)
+    let qhat = num / vt
+    let rhat = num - qhat * vt
+    let u2 = 0 as i64
+    if m > 1 { u2 = u[j + m - 2] as i64 }
+    while rhat < 65536 && (qhat >= 65536 || qhat * vs > rhat * 65536 + u2) {
+      qhat = qhat - 1
+      rhat = rhat + vt
+    }
+    let carry = 0 as i64
+    let borrow = 0 as i64
+    let i = 0
+    while i < m {
+      const p = qhat * (v[i] as i64) + carry
+      carry = p >> 16
+      const t = (u[i + j] as i64) - (p & 0xffff) - borrow
+      if t < 0 {
+        u[i + j] = (t + 65536) as% i32
+        borrow = 1 as i64
+      } else {
+        u[i + j] = t as% i32
+        borrow = 0 as i64
+      }
       i = i + 1
     }
+    const t = (u[j + m] as i64) - carry - borrow
+    if t < 0 {
+      // A negative top limb means the estimate is one too large: add the divisor back once.
+      u[j + m] = (t + 65536) as% i32
+      qhat = qhat - 1
+      let c = 0
+      let a = 0
+      while a < m {
+        const w = u[a + j] + v[a] + c
+        u[a + j] = w & 0xffff
+        c = w >>> 16
+        a = a + 1
+      }
+      u[j + m] = (u[j + m] + c) & 0xffff
+    } else {
+      u[j + m] = t as% i32
+    }
+    q[j] = qhat as% i32
+    j = j - 1
+  }
+  const r: i32[] = []
+  k = 0
+  while k < m {
+    r.push(u[k])
+    k = k + 1
+  }
+  return [cxmTrim(q), cxmShr(cxmTrim(r), s)]
+}
+
+// A divisor below 2^15 keeps every running remainder times 2^16 inside the signed range.
+export function cxmDivmodSmall(n: i32[], d: i32): i32[][] {
+  const q: i32[] = []
+  let k = 0
+  while k < n.length {
+    q.push(0)
+    k = k + 1
+  }
+  let rem = 0
+  let i = n.length - 1
+  while i >= 0 {
+    const cur = rem * 65536 + n[i]
+    q[i] = cur / d
+    rem = cur % d
+    i = i - 1
+  }
+  return [cxmTrim(q), [rem]]
+}
+
+// `a * m + add` for `m` in [1, 10^9] and `add` below 2^31: each partial product stays below 2^47,
+// so it is taken in `i64`.
+function cxmMulWide(a: i32[], m: i64, add: i64): i32[] {
+  const out: i32[] = []
+  let carry = add
+  let i = 0
+  while i < a.length {
+    const t = (a[i] as i64) * m + carry
+    out.push((t & 0xffff) as% i32)
+    carry = t >> 16
+    i = i + 1
+  }
+  while carry != 0 {
+    out.push((carry & 0xffff) as% i32)
+    carry = carry >> 16
+  }
+  return cxmTrim(out)
+}
+
+// Nine decimal digits a step, the most whose power stays below 2^31.
+export function cxmPow10(e: i32): i32[] {
+  let r: i32[] = [1]
+  let i = 0
+  while i + 9 <= e {
+    r = cxmMulWide(r, 1000000000 as i64, 0 as i64)
+    i = i + 9
+  }
+  let m = 1 as i64
+  while i < e {
+    m = m * 10
+    i = i + 1
+  }
+  if m > 1 { r = cxmMulWide(r, m, 0 as i64) }
+  return r
+}
+
+// `num * 2^s / den` truncated, and the remainder, with the divisor the remainder is against.
+function cxScaledDivmod(num: i32[], den: i32[], s: i32): i32[][] {
+  if s >= 0 {
+    const qr = cxmDivmod(cxmShl(num, s), den)
+    return [qr[0], qr[1], den]
+  }
+  const d = cxmShl(den, 0 - s)
+  const qr = cxmDivmod(num, d)
+  return [qr[0], qr[1], d]
+}
+
+// A rounded float `q * 2^-s`; `q` is `[]` past the format's range.
+export type CxRound = { q: i32[], s: i32 }
+
+// The float nearest the positive `num / den`, ties to even: `sig` significant bits, fewer near the
+// least step `2^-minStep`, and none past `2^maxExp` (53, 1074, 1024 for f64; 24, 149, 128 f32).
+export function cxRoundFloat(
+  num: i32[],
+  den: i32[],
+  sig: i32,
+  minStep: i32,
+  maxExp: i32,
+): CxRound {
+  let s = sig - (bigBitLen(num) - bigBitLen(den))
+  let qr = cxScaledDivmod(num, den, s)
+  if bigBitLen(qr[0]) > sig {
+    s = s - 1
+    qr = cxScaledDivmod(num, den, s)
+  }
+  if s > minStep {
+    s = minStep
+    qr = cxScaledDivmod(num, den, s)
+  }
+  let q = qr[0]
+  const c = bigCmp(cxmShl(qr[1], 1), qr[2])
+  if c > 0 || (c == 0 && (q[0] & 1) == 1) { q = cxmAdd(q, cxmOne()) }
+  if bigBitLen(q) - s > maxExp { return { q: [], s: s } }
+  return { q: q, s: s }
+}
+
+// Whether magnitude `m` is exact in a binary float of `sigBits` significand bits whose magnitude
+// stays below 2^`maxWidth`.
+export function cxmExactAt(m: i32[], sigBits: i32, maxWidth: i32): boolean {
+  if bigIsZero(m) { return true }
+  if bigBitLen(m) > maxWidth { return false }
+  let tz = 0
+  while ((m[tz >>> 4] >>> (tz & 15)) & 1) == 0 { tz = tz + 1 }
+  return bigBitLen(m) - tz <= sigBits
+}
+
+// ── literal lexemes ─────────────────────────────────────────────────────────
+
+// Whether lexeme `t` is plain decimal, with no `0x`, `0b` or `0o` prefix in either case: whether
+// it re-encodes directly as a float constant, and whether an `e` in it is an exponent or a digit.
+export function numLexIsDecimal(t: string) { return numLexBaseAt(t, 0) == 10 }
+
+// The base the radix prefix at `at` in lexeme `t` names (`0x` 16, `0b` 2, `0o` 8, either
+// case), or 10 when there is none there.
+export function numLexBaseAt(t: string, at: i32): i32 {
+  if t.length >= at + 2 && t[at] == '0' {
+    const p = t[at + 1]
+    if p == 'x' || p == 'X' { return 16 }
+    if p == 'b' || p == 'B' { return 2 }
+    if p == 'o' || p == 'O' { return 8 }
+  }
+  return 10
+}
+
+// Whether `NumLit` lexeme `t` denotes a float: a decimal carrying a `.` or an exponent. A radix
+// lexeme (`0x1e5`) is excluded, its `e` a hex digit. The checker keeps an independent copy;
+// disagreement produces check-clean invalid wasm.
+export function numLexIsFloat(t: string) {
+  if !numLexIsDecimal(t) { return false }
+  let i = 0
+  while i < t.length {
+    const c = t[i]
+    if c == '.' || c == 'e' || c == 'E' { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// A numeric lexeme read as `mag * 10^(exp - frac)`: its optional sign, its digits in its radix
+// (`_` skipped), how many follow a decimal `.`, and its written exponent, clamped far out. `bad`
+// when a character is no digit of the radix.
+type NumLex = {
+  neg: boolean,
+  base: i32,
+  mag: i32[],
+  frac: i32,
+  exp: i32,
+  float: boolean,
+  bad: boolean,
+}
+
+export function numLexParse(t: string): NumLex {
+  let i = 0
+  let neg = false
+  if t.length > 0 && (t[0] == '-' || t[0] == '+') {
+    neg = t[0] == '-'
+    i = 1
+  }
+  const base = numLexBaseAt(t, i)
+  if base != 10 { i = i + 2 }
+  let mag: i32[] = [0]
+  // Digits gather in `chunk` (scale `mult`) and fold into `mag` once `mult` would pass 10^9.
+  let chunk = 0 as i64
+  let mult = 1 as i64
+  const b = base as i64
+  let frac = 0
+  let exp = 0
+  let float = false
+  let bad = false
+  let inFrac = false
+  let expAt = -1
+  let expNeg = false
+  while i < t.length && !bad {
+    const c = t[i]
+    if c == '_' {
+      i = i + 1
+      continue
+    }
+    if expAt >= 0 {
+      if i == expAt && (c == '-' || c == '+') { expNeg = c == '-' }
+      else if c < '0' || c > '9' { bad = true }
+      else if exp <= 100000000 { exp = exp * 10 + (c - '0') }
+    } else if base == 10 && c == '.' {
+      float = true
+      inFrac = true
+    } else if base == 10 && (c == 'e' || c == 'E') {
+      float = true
+      expAt = i + 1
+    } else {
+      let d = 16
+      if c >= '0' && c <= '9' { d = c - '0' }
+      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
+      else if c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
+      if d >= base {
+        bad = true
+      } else {
+        if mult * b > 1000000000 {
+          mag = cxmMulWide(mag, mult, chunk)
+          chunk = 0 as i64
+          mult = 1 as i64
+        }
+        chunk = chunk * b + (d as i64)
+        mult = mult * b
+        if inFrac { frac = frac + 1 }
+      }
+    }
+    i = i + 1
+  }
+  if mult > 1 { mag = cxmMulWide(mag, mult, chunk) }
+  if expNeg { exp = 0 - exp }
+  return {
+    neg: neg,
+    base: base,
+    mag: mag,
+    frac: frac,
+    exp: exp,
+    float: float,
+    bad: bad,
+  }
+}
+
+// Integer lexeme `t`'s value when it is below 2^53, else -1 (a float, a stray character, or more
+// digits): the allocation-free reading the per-literal predicates take before `numLexParse`.
+function numLexSmall(t: string): i64 {
+  const base = numLexBaseAt(t, 0)
+  let i = if base == 10 { 0 } else { 2 }
+  let v = 0 as i64
+  while i < t.length {
+    const c = t[i]
+    if c != '_' {
+      let d = 99
+      if c >= '0' && c <= '9' { d = c - '0' }
+      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
+      else if c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
+      if d >= base || v >= 562949953421312 { return -1 }
+      v = v * (base as i64) + (d as i64)
+    }
+    i = i + 1
   }
   return v
 }
 
-// Set by `ieeeBytes` when the literal's magnitude rounds at or past the format's
-// all-ones exponent — a value f64/f32 cannot represent finitely. `f64LitOverflows`/
-// `f32LitOverflows` and the `fbF64Const`/`fbF32Const` backstop both read it, so the
-// overflow judgement has one implementation and cannot drift between them.
+// How many significant bits radix lexeme `t` spans, or -1 when it is plain decimal: `0xFFFFFFFF`
+// is 32 and `0x1_0000_0000` is 33. A radix literal denotes a bit pattern, so this width is what a
+// destination must hold.
+export function numLexRadixBits(t: string) {
+  if numLexIsDecimal(t) { return -1 }
+  let v = numLexSmall(t)
+  if v < 0 { return bigBitLen(numLexParse(t).mag) }
+  let bits = 0
+  while v > 0 {
+    bits = bits + 1
+    v = v >> 1
+  }
+  return bits
+}
+
+// Whether non-negative integer lexeme `t` defaults to i32, the one answer the checker and the
+// emitter both read: a radix lexeme by its pattern's width, a decimal one by its magnitude.
+export function numLexFitsI32(t: string) {
+  const v = numLexSmall(t)
+  if numLexIsDecimal(t) { return v >= 0 && v <= 2147483647 }
+  return v >= 0 && v <= 4294967295
+}
+
+// Whether integer lexeme `t`'s magnitude is exactly 2^31. A negated literal folds to a signed one
+// before defaulting, so `-2147483648` types i32; the checker's and the emitter's unary `-` ask it.
+export function numLexIs2Pow31(t: string) {
+  return numLexSmall(t) == 2147483648
+}
+
+// Integer lexeme `t`'s value modulo 2^32, as an i32.
+export function parseI32(t: string) {
+  const v = numLexSmall(t)
+  if v >= 0 { return v as% i32 }
+  const m = numLexParse(t).mag
+  return cxLimb(m, 0) | (cxLimb(m, 1) << 16)
+}
+
+// Integer lexeme `t`'s value modulo 2^64, as `[hi, lo]`, as the host's `i64.const` wraps it.
+export function parseI64Pair(t: string) {
+  const v = numLexSmall(t)
+  if v >= 0 { return [(v >> 32) as% i32, v as% i32] }
+  const m = numLexParse(t).mag
+  return [
+    cxLimb(m, 2) | (cxLimb(m, 3) << 16),
+    cxLimb(m, 0) | (cxLimb(m, 1) << 16),
+  ]
+}
+
+function cxLimb(m: i32[], k: i32): i32 {
+  if k < m.length { return m[k] }
+  return 0
+}
+
+// Whether non-negative integer lexeme `t` is exact in an f32: significand within 24 bits and
+// magnitude within 128. An integer literal enters a float context only where it stays exact.
+export function intLexemeIsExactF32(t: string) {
+  return cxmExactAt(numLexParse(t).mag, 24, 128)
+}
+
+// The f64 flavour: `9007199254740993` (2^53+1) is the first integer it rejects.
+export function intLexemeIsExactF64(t: string) {
+  return cxmExactAt(numLexParse(t).mag, 53, 1024)
+}
+
+// ── IEEE-754 encoding ───────────────────────────────────────────────────────
+
+// Set by `f64Bytes`/`f32Bytes` when the literal rounds at or past the format's all-ones exponent,
+// a value it cannot hold finitely; `f64LitOverflows`/`f32LitOverflows` answer it.
 export let gIeeeOverflow = false
-// The ±0 encoding of a format `nbytes` wide: every byte zero except the sign bit
-// (bit 7 of the high byte). Used by the mantissa-is-zero arm and the underflow clamp.
-function ieeeZeroBytes(neg: boolean, nbytes: i32) {
-  const z: i32[] = []
-  let zi = 0
-  while zi < nbytes {
-    z.push(0)
-    zi = zi + 1
-  }
-  if neg { z[nbytes - 1] = 0x80 }
-  return z
-}
-// The ±infinity encoding: exponent all ones, fraction 0 — byte-for-byte what the
-// packer at the bottom of `ieeeBytes` produces from `qs = []`, `biased = 2*bias + 1`.
-// The clamp arm exists so a magnitude beyond any format's reach (`1e400`, `1e1000000`)
-// never builds the 10^exp bignum just to discard it.
-function ieeeInfBytes(neg: boolean, nbytes: i32) {
-  const z = ieeeZeroBytes(neg, nbytes)
-  if nbytes == 8 {
-    z[6] = 0xf0 // biased 2047: low 4 exponent bits in the high nibble
-    z[7] = z[7] | 0x7f
-  } else {
-    z[2] = 0x80 // biased 255: the low exponent bit
-    z[3] = z[3] | 0x7f
-  }
-  return z
-}
-// A float lexeme as an exact decimal: value = `mant * 10^dexp` with sign `neg`, and `sig`
-// significant digits counted from the first nonzero one.
-type IeeeDecimal = {
-  neg: boolean,
-  mant: i32[],
-  sig: i32,
-  dexp: i32,
-}
 
-// Parses the sign, radix prefix, digits and exponent of float lexeme `text`.
-function ieeeParseDecimal(text: string): IeeeDecimal {
-  let neg = false
-  let i = 0
-  if text.length > 0 {
-    if text[0] == '-' {
-      neg = true
-      i = 1
-    } else if text[0] == '+' {
-      i = 1
-    }
-  }
-  // Radix prefix (`0x1f` / `0b101` / `0o17`) on a `NumLit` lexeme reaching a float
-  // constexpr context: skip it here, or the digit fold below reads it as decimal digits.
-  const base = numLexBaseAt(text, i)
-  if base != 10 { i = i + 2 }
-  // Parses mantissa digits (ignoring `.`/`_`), counting fractional and significant
-  // digits (from the first nonzero) so `mant` sits in `[10^(sig-1), 10^sig)` below.
-  let mant: i32[] = []
-  mant.push(0)
-  let frac = 0
-  let dot = false
-  let sig = 0
-  let seenNz = false
-  let expv = 0
-  let expNeg = false
-  while i < text.length {
-    const c = text[i]
-    if c == '_' {
-      i = i + 1
-    } else if c == '.' {
-      dot = true
-      i = i + 1
-    } else if base == 10 && (c == 'e' || c == 'E') {
-      // Scientific exponent (`1e3`, `2E+10`) scales the same exact rational the plain
-      // spelling builds, so the rounding below happens once — never `mantissa * 10^exp`
-      // in f64, which drifts a ULP. Guarded on `base == 10` (hex's `e` is a digit, not
-      // an exponent marker); `expv` saturates at 10^8, compared only to a digit count.
-      i = i + 1
-      if i < text.length {
-        if text[i] == '-' {
-          expNeg = true
-          i = i + 1
-        } else if text[i] == '+' {
-          i = i + 1
-        }
-      }
-      while i < text.length {
-        const ec = text[i]
-        if ec != '_' {
-          if expv <= 100000000 { expv = expv * 10 + (ec - '0') }
-        }
-        i = i + 1
-      }
-    } else {
-      let d = 0
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else { d = c - 'A' + 10 }
-      mant = bigMulSmall(mant, base)
-      mant = bigAddSmall(mant, d)
-      if d != 0 { seenNz = true }
-      if seenNz { sig = sig + 1 }
-      if dot { frac = frac + 1 }
-      i = i + 1
-    }
-  }
-  // The literal's decimal exponent: value = `mant * 10^dexp`, `mant` an integer. The
-  // plain spelling is the `expv == 0` case (`dexp = -frac`), so both spellings reach
-  // the same num/den.
-  let dexp = 0 - frac
-  if expNeg { dexp = dexp - expv } else { dexp = dexp + expv }
-  const r: IeeeDecimal = { neg: neg, mant: mant, sig: sig, dexp: dexp }
-  return r
-}
-
-// Encodes decimal literal `text` into IEEE-754 form, little-endian, as an `i32[]`.
-// Shared by `f64Bytes`/`f32Bytes` via `sigBits`/`bias`/`nbytes` (53/1023/8 for f64,
-// 24/127/4 for f32): the parse, align, divmod and round live once here, and only
-// the final byte packing branches on width, so the value rounds exactly once.
-function ieeeBytes(text: string, sigBits: i32, bias: i32, nbytes: i32) {
+// Decimal literal `text` (an optional sign, a radix prefix allowed) as little-endian IEEE-754
+// bytes of a format with `sigBits` significand bits, exponent `bias` and `nbytes` bytes: the exact
+// value rounded once, by `cxRoundFloat`.
+function ieeeBytes(text: string, sigBits: i32, bias: i32, nbytes: i32): i32[] {
+  const inf = bias + bias + 1
+  let biased = inf
+  let q: i32[] = []
+  const p = numLexParse(text)
+  const dexp = p.exp - p.frac
+  // Past 10^400 every format overflows and below 10^-400 every format rounds to zero, decided
+  // without building `10^|dexp|`; everything between is decided exactly.
+  const bits = bigBitLen(p.mag)
   gIeeeOverflow = false
-  const lit = ieeeParseDecimal(text)
-  const neg = lit.neg
-  const mant = lit.mant
-  const sig = lit.sig
-  const dexp = lit.dexp
-  // +/- zero: `0`, `0.000`, and `0e999999` alike — the exponent cannot rescue a zero
-  // mantissa, so this stays ahead of the range clamp.
-  if bigIsZero(mant) { return ieeeZeroBytes(neg, nbytes) }
-  // Range clamp: a magnitude no format can reach, decided without building `10^|dexp|`.
-  // At or past `10^400` every format overflows; at or below `10^-400` every format
-  // rounds to zero. Deliberately slack — everything between is decided exactly by the
-  // encoder — so this only stops `1e1000000` from allocating a giant denominator.
-  if sig + dexp - 1 >= 400 {
-    gIeeeOverflow = true
-    return ieeeInfBytes(neg, nbytes)
+  if nbytes == 8 && bits > 0 && bits <= 53 && dexp >= -22 && dexp <= 22 {
+    return ieeeFastF64(p.mag, dexp, p.neg)
   }
-  if sig + dexp <= -400 { return ieeeZeroBytes(neg, nbytes) }
-  // value = `mant * 10^dexp`, as an exact num/den pair: a negative `dexp` scales the
-  // denominator, a positive one the numerator.
-  let num = mant
-  let den: i32[] = []
-  den.push(1)
-  if dexp < 0 {
-    den = ieeeMulPow10(den, 0 - dexp)
-  } else {
-    num = ieeeMulPow10(num, dexp)
-  }
-  // value = `(num/den) * 2^exp`. Aligns so `floor(num/den)` has exactly `sigBits + 1`
-  // bits, then rounds the guard bit plus the sticky remainder to `sigBits` bits.
-  const alignW = sigBits + 1
-  let exp = 0
-  const diff = bigBitLen(num) - bigBitLen(den)
-  if diff < alignW {
-    num = bigShlK(num, alignW - diff)
-    exp = exp - (alignW - diff)
-  } else if diff > alignW {
-    den = bigShlK(den, diff - alignW)
-    exp = exp + (diff - alignW)
-  }
-  let q = bigDivmod(num, den)
-  // The bit-length estimate can be one off; correct to exactly `alignW` bits.
-  while bigBitLen(q) < alignW {
-    num = bigShl1(num)
-    exp = exp - 1
-    q = bigDivmod(num, den)
-  }
-  while bigBitLen(q) > alignW {
-    den = bigShl1(den)
-    exp = exp + 1
-    q = bigDivmod(num, den)
-  }
-  // ── exponent-range clamp (overflow / gradual underflow) ──────────────────
-  // `q` is `alignW` bits, so value = `q * 2^exp`, carrying biased exponent
-  // `exp + sigBits + bias` if encoded normal. Outside `[1, 2*bias]` the packing
-  // below would encode an arbitrary wrong value — clamp to ±infinity or underflow.
-  const preBiased = exp + sigBits + bias
-  let qs: i32[] = []
-  let biased = 0
-  if preBiased <= 0 {
-    qs = ieeeRoundSubnormal(num, den, preBiased)
-    // `biased` stays 0 (subnormal) unless rounding carries all the way up to
-    // `1.0 * 2^Emin`, the smallest normal value (fraction 0, biased exponent 1).
-    // The shared packing below masks off the implicit-1 bit either way.
-    if bigBitLen(qs) >= sigBits { biased = 1 }
-  } else {
-    // `q` is `alignW` bits; reduce to `sigBits`: guard = dropped low bit, sticky =
-    // nonzero remainder.
-    const guard = q[0] & 1
-    let sticky = 0
-    if gDivRemNonzero { sticky = 1 }
-    qs = bigShr1(q)
-    let es = exp + 1
-    // Round-to-nearest, ties-to-even: round up on guard=1 with sticky, or an exact tie
-    // (guard=1, sticky=0) when the kept LSB is odd.
-    let roundUp = false
-    if guard == 1 {
-      if sticky == 1 { roundUp = true }
-      else if (qs[0] & 1) == 1 { roundUp = true }
+  if bits == 0 || (bits * 302) / 1000 + 1 + dexp <= -400 {
+    biased = 0
+  } else if ((bits - 1) * 301) / 1000 + dexp < 400 {
+    let num = p.mag
+    let den = cxmOne()
+    if dexp < 0 {
+      den = cxmPow10(0 - dexp)
+    } else {
+      num = cxmMul(num, cxmPow10(dexp))
     }
-    if roundUp {
-      qs = bigAddSmall(qs, 1)
-      if bigBitLen(qs) > sigBits {
-        qs = bigShr1(qs)
-        es = es + 1
+    const r = cxRoundFloat(num, den, sigBits, bias + sigBits - 2, bias + 1)
+    if r.q.length > 0 {
+      q = r.q
+      let s = r.s
+      // Rounding up to `2^sigBits` carries into the exponent.
+      if bigBitLen(q) > sigBits {
+        q = cxmShr(q, 1)
+        s = s - 1
       }
-    }
-    // `qs` is exactly `sigBits` bits in `[2^(sigBits-1), 2^sigBits)`: `qs = 1.f *
-    // 2^(sigBits-1)`, so value = `1.f * 2^(es + sigBits - 1)`.
-    const bigE = es + (sigBits - 1)
-    biased = bigE + bias
-    // Overflow: at or past the all-ones exponent (rounding included). An out-of-range
-    // literal is a compile error — the checker's `f64LitOverflows`/`f32LitOverflows`
-    // and the emitter's `fbF64Const`/`fbF32Const` `emitFail` backstop both read this
-    // flag — the ±infinity encoding below is the defensive value behind those gates.
-    const maxBiased = bias + bias + 1
-    if biased >= maxBiased {
-      gIeeeOverflow = true
-      qs = []
-      biased = maxBiased
+      biased = if bigBitLen(q) < sigBits { 0 } else { sigBits - 1 - s + bias }
     }
   }
-  return ieeePack(qs, biased, neg, nbytes)
+  gIeeeOverflow = biased == inf
+  return ieeePack(q, sigBits, biased, p.neg, nbytes)
 }
-// Clinger's fast path for a decimal f64 lexeme: digits forming an integer below 2^53 and a
-// decimal exponent within 22 are both exact doubles, so one IEEE multiply or divide rounds
-// the exact value once, bit for bit what `ieeeBytes` computes. Returns `[]` for anything
-// else (a radix prefix, a zero mantissa, more digits, a wider exponent).
-function ieeeFastF64(text: string): i32[] {
-  const none: i32[] = []
-  let i = 0
-  let neg = false
-  if text.length > 0 {
-    if text[0] == '-' {
-      neg = true
-      i = 1
-    } else if text[0] == '+' {
-      i = 1
-    }
-  }
+// Clinger's fast path: an f64 whose digits form an integer below 2^53 and whose decimal exponent
+// is within 22 is one IEEE multiply or divide of two exact doubles, rounded once as `ieeeBytes`
+// rounds it.
+function ieeeFastF64(mag: i32[], dexp: i32, neg: boolean): i32[] {
   let m = 0.0
-  let frac = 0
-  let dot = false
-  let dexp = 0
-  while i < text.length {
-    const c = text[i]
-    if c >= '0' && c <= '9' {
-      m = m * 10.0 + ((c - '0') as f64)
-      if m >= 9007199254740992.0 { return none }
-      if dot { frac = frac + 1 }
-    } else if c == '.' {
-      dot = true
-    } else if c == 'e' || c == 'E' {
-      i = i + 1
-      let expNeg = false
-      if i < text.length && text[i] == '-' {
-        expNeg = true
-        i = i + 1
-      } else if i < text.length && text[i] == '+' {
-        i = i + 1
-      }
-      let expv = 0
-      while i < text.length {
-        const ec = text[i]
-        if ec >= '0' && ec <= '9' {
-          expv = expv * 10 + (ec - '0')
-          if expv > 400 { return none }
-        } else if ec != '_' {
-          return none
-        }
-        i = i + 1
-      }
-      if expNeg { dexp = 0 - expv } else { dexp = expv }
-    } else if c != '_' {
-      return none
-    }
-    i = i + 1
+  let k = mag.length - 1
+  while k >= 0 {
+    m = m * 65536.0 + (mag[k] as f64)
+    k = k - 1
   }
-  if m == 0.0 { return none }
-  dexp = dexp - frac
-  if dexp < -22 || dexp > 22 { return none }
-  let ak = dexp
-  if ak < 0 { ak = 0 - ak }
   let p = 1.0
-  let k = 0
-  while k < ak {
+  let e = if dexp < 0 { 0 - dexp } else { dexp }
+  while e > 0 {
     p = p * 10.0
-    k = k + 1
+    e = e - 1
   }
-  let v = m * p
-  if dexp < 0 { v = m / p }
-  let bits = f64bits(v)
+  let bits = f64bits(if dexp < 0 { m / p } else { m * p })
   const out: i32[] = []
-  let b = 0
-  while b < 8 {
+  while out.length < 8 {
     out.push((bits & 255) as! i32)
     bits = bits >>> 8
-    b = b + 1
   }
   if neg { out[7] = out[7] | 0x80 }
   return out
 }
-// `x * 10^k` for `k >= 0`, four decimal digits a step where they remain: `limb * 10^4`
-// still fits an i32.
-function ieeeMulPow10(x: i32[], k: i32): i32[] {
-  let r = x
-  let fk = 0
-  while fk < k {
-    if fk + 4 <= k {
-      r = bigMulSmall(r, 10000)
-      fk = fk + 4
-    } else {
-      r = bigMulSmall(r, 10)
-      fk = fk + 1
-    }
-  }
-  return r
-}
-// Gradual underflow: too small for a normal, so round at the subnormal precision
-// (fixed exponent `Emin = 1 - bias`). Computes `floor(2f)` from the num/den ratio
-// (extra low bit = round guard, remainder = sticky) and rounds once at the target
-// precision — a value below half the smallest subnormal yields `qs = 0`, packing as ±0.
-function ieeeRoundSubnormal(num: i32[], den0: i32[], preBiased: i32): i32[] {
-  const den = bigShlK(den0, 1 - preBiased)
-  const q2 = bigDivmod(num, den) // floor(2f)
-  const sGuard = q2[0] & 1
-  let sSticky = 0
-  if gDivRemNonzero { sSticky = 1 }
-  let qs = bigShr1(q2) // floor(f)
-  let sRoundUp = false
-  if sGuard == 1 {
-    if sSticky == 1 { sRoundUp = true }
-    else if (qs[0] & 1) == 1 { sRoundUp = true }
-  }
-  if sRoundUp { qs = bigAddSmall(qs, 1) }
-  return qs
-}
-// Packs the rounded significand `qs`, the biased exponent and the sign from `neg` into
-// `nbytes` little-endian IEEE bytes, a double or a float.
-function ieeePack(qs: i32[], biased: i32, neg: boolean, nbytes: i32): i32[] {
-  // Read the low 16-bit limbs of the significand.
-  let m0 = 0
-  let m1 = 0
-  let m2 = 0
-  let m3 = 0
-  if qs.length > 0 { m0 = qs[0] }
-  if qs.length > 1 { m1 = qs[1] }
-  if qs.length > 2 { m2 = qs[2] }
-  if qs.length > 3 { m3 = qs[3] }
+
+// The `nbytes` little-endian IEEE bytes of significand `q` (`[]` for infinity), biased exponent
+// `biased` (0 for a subnormal) and sign `neg`: the fraction's `sigBits - 1` bits, the exponent
+// above them, the sign on top. A normal `q`'s implicit leading bit is the exponent's lowest.
+function ieeePack(
+  q: i32[],
+  sigBits: i32,
+  biased: i32,
+  neg: boolean,
+  nbytes: i32,
+): i32[] {
+  let top = biased
+  if neg { top = top + (1 << (nbytes * 8 - sigBits)) }
+  let w = cxmAdd(cxmShl([top], sigBits - 1), q)
+  if biased > 0 && q.length > 0 { w = cxmSub(w, cxmShl(cxmOne(), sigBits - 1)) }
   const out: i32[] = []
-  if nbytes == 8 {
-    // 52-bit fraction in bytes 0..6 (low nibble of byte 6), 11-bit biased exponent straddling
-    // byte 6 (high nibble) and byte 7, sign in bit 7 of byte 7. m3 bit 52 is the implicit 1.
-    out.push(m0 & 0xff)
-    out.push((m0 >>> 8) & 0xff)
-    out.push(m1 & 0xff)
-    out.push((m1 >>> 8) & 0xff)
-    out.push(m2 & 0xff)
-    out.push((m2 >>> 8) & 0xff)
-    const fracHi = m3 & 0xf // frac bits 48..51 (bit 52 implicit-1 dropped)
-    out.push(fracHi | ((biased & 0xf) << 4)) // byte 6: frac 48..51 | exp low 4 bits
-    let signTop = 0
-    if neg { signTop = 0x80 }
-    out.push(((biased >>> 4) & 0x7f) | signTop) // byte 7: exp high 7 bits | sign
-  } else {
-    // 23-bit fraction in bytes 0..2 (low 7 bits of byte 2), 8-bit biased exponent straddling
-    // byte 2 (high bit) and byte 3, sign in bit 7 of byte 3. Bit 23 of `mant24` is the implicit 1.
-    const mant24 = (m0 & 0xffff) | ((m1 & 0xff) << 16)
-    out.push(mant24 & 0xff)
-    out.push((mant24 >>> 8) & 0xff)
-    const fracHi = (mant24 >>> 16) & 0x7f // frac bits 16..22 (bit 23 implicit-1 dropped)
-    out.push(fracHi | ((biased & 1) << 7)) // byte 2: frac 16..22 | exp low bit
-    let signTop = 0
-    if neg { signTop = 0x80 }
-    out.push(((biased >>> 1) & 0x7f) | signTop) // byte 3: exp high 7 bits | sign
+  while out.length < nbytes {
+    const k = out.length
+    out.push((cxLimb(w, k >>> 1) >>> ((k & 1) * 8)) & 255)
   }
   return out
 }
-// The 8-byte little-endian IEEE-754 double for decimal literal `text`. Sign is parsed too
-// (a leading `-`/`+`), though the NumLit site never carries one (unary minus is a separate node).
+
+// The 8-byte little-endian IEEE-754 double for decimal literal `text`.
 export function f64Bytes(text: string) {
   return ieeeBytesMemo(text, 53, 1023, 8)
 }
@@ -875,15 +658,7 @@ const ieeeMemoBytes: {[string]: i32[]} = Map()
 const ieeeMemoOver: {[string]: boolean} = Map()
 
 function ieeeBytesMemo(text: string, sigBits: i32, bias: i32, nbytes: i32) {
-  if nbytes == 8 {
-    const fast = ieeeFastF64(text)
-    if fast.length == 8 {
-      gIeeeOverflow = false
-      return fast
-    }
-  }
-  let key = "8:" + text
-  if nbytes != 8 { key = "4:" + text }
+  const key = if nbytes == 8 { "8:" + text } else { "4:" + text }
   const hit = ieeeMemoBytes[key]
   if hit != null {
     gIeeeOverflow = ieeeMemoOver[key] ?? false
@@ -895,133 +670,17 @@ function ieeeBytesMemo(text: string, sigBits: i32, bias: i32, nbytes: i32) {
   return out
 }
 
-// The count of significant integer digits a decimal literal's magnitude needs — digits
-// before the `.` (separators and leading zeros skipped), shifted by the exponent when
-// the lexeme carries one. Without the shift `1e400` would report one digit, sail past
-// the f64 boundary, and let `f64LitOverflows` miss a literal that is actually infinite.
-function decIntDigits(t: string) {
-  let i = 0
-  if t.length > 0 {
-    if t[0] == '-' || t[0] == '+' { i = 1 }
-  }
-  let n = 0
-  let seen = false
-  let dot = false
-  while i < t.length {
-    const c = t[i]
-    if c == 'e' || c == 'E' {
-      const shifted = n + decExpValue(t, i + 1)
-      if shifted < 0 { return 0 }
-      return shifted
-    }
-    if c == '.' {
-      dot = true
-    } else if c != '_' {
-      // A non-decimal lexeme (`0x…` hex/binary/octal) never reaches the decimal
-      // encoder's range: report 0 digits so the overflow predicates pass it through.
-      if c < '0' || c > '9' { return 0 }
-      if !dot {
-        if c != '0' { seen = true }
-        if seen { n = n + 1 }
-      }
-    }
-    i = i + 1
-  }
-  return n
-}
-
-// The signed value of the exponent digits of `t` starting at `at` (just past the
-// `e`/`E`): an optional `+`/`-`, then a `_`-separated digit run. Saturates at 10^8,
-// safe because callers only ever compare it against a digit count. Shares the
-// lexer's exponent grammar with `ieeeBytes`.
-function decExpValue(t: string, at: i32) {
-  let i = at
-  let eneg = false
-  if i < t.length {
-    if t[i] == '-' {
-      eneg = true
-      i = i + 1
-    } else if t[i] == '+' {
-      i = i + 1
-    }
-  }
-  let v = 0
-  while i < t.length {
-    const c = t[i]
-    if c != '_' {
-      if c < '0' || c > '9' { return 0 }
-      if v <= 100000000 { v = v * 10 + (c - '0') }
-    }
-    i = i + 1
-  }
-  if eneg { return 0 - v }
-  return v
-}
-
-// Whether decimal literal `text` rounds to ±infinity as an f64 and must be rejected.
-// Exact at the boundary: away from it the digit-count prescreen decides (fewer than
-// 309 integer digits can never overflow), at it the real encoder runs and its own
-// rounding decides — one implementation, so the boundary cannot drift out of step.
+// Whether decimal literal `text` rounds to ±infinity as an f64 and must be rejected: the encoder's
+// own rounding decides. A radix lexeme is a bit pattern, never rejected here.
 export function f64LitOverflows(text: string) {
-  if decIntDigits(text) < 309 { return false }
+  if !numLexIsDecimal(text) { return false }
   f64Bytes(text)
   return gIeeeOverflow
 }
 
-// The f32 flavor: overflow needs >= 39 integer digits (the f32 max is ~3.403e38).
+// The f32 flavour.
 export function f32LitOverflows(text: string) {
-  if decIntDigits(text) < 39 { return false }
+  if !numLexIsDecimal(text) { return false }
   f32Bytes(text)
   return gIeeeOverflow
-}
-
-// Whether non-negative integer lexeme `t` (decimal / hex / binary / octal) is exactly
-// representable as a finite f32 — significand fits 24 bits, magnitude fits 128.
-export function intLexemeIsExactF32(t: string) {
-  return intLexemeIsExactFloat(t, 24, 128)
-}
-
-// The f64 flavour: 53 significand bits and a 1024-bit magnitude. `9007199254740993` (2^53+1)
-// is the first integer it rejects, which is what keeps the contextual grant lossless.
-export function intLexemeIsExactF64(t: string) {
-  return intLexemeIsExactFloat(t, 53, 1024)
-}
-
-// Is `t` exactly representable in a binary float with `sigBits` significand bits and a
-// magnitude under 2^`maxWidth`? An integer literal enters a float context only when that
-// float keeps it exactly (unlike a `.`-literal, which rounds once). A closed-form bit test,
-// not a re-encode through `ieeeBytes`.
-function intLexemeIsExactFloat(t: string, sigBits: i32, maxWidth: i32) {
-  const base = numLexBaseAt(t, 0)
-  let i = 0
-  if base != 10 { i = 2 }
-  let v: i32[] = []
-  v.push(0)
-  while i < t.length {
-    const c = t[i]
-    if c == '_' {
-      i = i + 1
-    } else {
-      let d = 0
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else { d = c - 'A' + 10 }
-      v = bigMulSmall(v, base)
-      v = bigAddSmall(v, d)
-      i = i + 1
-    }
-  }
-  // Zero is exact in every format (and has no significant bits to strip).
-  if bigIsZero(v) { return true }
-  const width = bigBitLen(v)
-  if width > maxWidth { return false }
-  // Strips trailing zero bits: they are carried by the exponent, not the significand,
-  // so `2^100` needs one significand bit, not 101.
-  let sig = v
-  let low = bigGetBit(sig, 0)
-  while low == 0 {
-    sig = bigShr1(sig)
-    low = bigGetBit(sig, 0)
-  }
-  return bigBitLen(sig) <= sigBits
 }

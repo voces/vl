@@ -170,45 +170,9 @@ twice, by the parser and by a later pass, with the two disagreeing. A note that 
 function than the one meant: a name one width suffix away from a name in scope or an export is
 answered with that name, never an edit-distance neighbour.
 
-## Status and gaps
+## Status
 
-Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
+Partial. Checker and emitter refusals are separated; the wording, origin and reason are not
 carried as data.
-- `voidConstAliasFn` is a second answer to which function a name runs, beside `calleeFnOfDecl`;
-  removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
-- A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
-  provenance, so another language's string method on it gets the `std:fmt` import note.
-- A contained record the redundant-cast rule leaves (an instance, or one whose field storage keeps
-  it from delivering as written) is handed back typed as itself, not as the target; removed when
-  `castRecordFitAt` answers the target there.
-- `fitsExprAsWritten` judges a literal's own type before a binding adopts it, so a record literal
-  omitting a nullable field (`{ x: 1 } as R`, `R` with `y: i32 | null`) gets no literal-cast note
-  though the annotation takes it; removed when the shape-adapter judgement reads the adopted type.
-- The statement-separator refusal is withheld where another error lies on its line, and compares
-  that error's line without its module, so in a module graph an error in another module on the
-  same line number withholds it; the program is refused by that error all the same.
-- Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
-  names the types, not the rule.
-- Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
-  `mismatchData`, so the payload is per site, not by construction. The member-argument
-  (`memberArgErr`) and argument (`argMismatchErr`) raises attach it.
-- Refusals that keep a sentence of their own, as separate contracts: `print`'s domain
-  (`compiler/check_diag_text.vl:printRefRefusal`), a function delivered where its parameters'
-  container operations are not met (`compiler/check_demands.vl`, "cannot be delivered as"), a
-  store through a union whose member stores it differently (`compiler/check_operators.vl`), and
-  the container-variance refusals in `compiler/check_fit_rules.vl`; each takes the renderer's
-  type spelling.
-- Deferred re-checks (`binCstrRefusalText`, `argFlowErr`, the hole-link and null-started `let`
-  deliveries) have no source node, so ACT is the type, not the literal, and some have no position.
-- Remedies appended after the renderer (`tErrWant`'s constant and brace notes, `tErrPush`'s
-  narrowing and adoption notes, the literal-default notes) are outside its two-part cap.
-- A design refusal whose answer depends on a generic's pin (a stored record a template's join
-  widens in place at one pin) has no deferred row the call asks, so the emitter refuses it; removed
-  by a bound row carrying the arm's delivery to the call ([`hole-infer`](hole-infer/README.md)).
-- Error types do not record whether they were diagnosed, so a cascade can re-report.
-- Some relation judgements are boolean, so the reason a relation failed is lost before the
-  sentence is written.
-- The checker still has a capability channel (the `unsupported-lowering` code) that names a
-  mechanism rather than a contract.
-- The IR's decline channels let an unhandled case refuse instead of being unrepresentable
-  ([`ir-closed`](ir-closed/README.md)).
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism refusals`.

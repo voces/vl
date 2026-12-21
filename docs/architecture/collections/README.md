@@ -240,56 +240,9 @@ shape writes every append. A find, or a keys or values copy, that differs by opt
 call site: one operation helper per shape answers each. A map read's value that differs by
 optimisation level or call site: one find and one entry read answer each.
 
-## Status and gaps
+## Status
 
-Partial: the layouts hold for every collection, but whether a list is written is approximated,
-and legacy writers still emit part of the map walk.
-
-- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined, and `emitMapGetTail` and `mapGetOrI32Tail` still read a found entry's value beside `RMapEntryRead`; removed when they read the IR find node and the entry read takes every map read. `RMapEntryRead` covers a value held as an `i32` with a constant miss; a value-key map, an mv slot and a computed default keep the inline read. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
-
-- `listCopyRefused` judges a named list at a top-level delivery whose element is a record or a
-  list of `i32`, `f64`, `string`, `i64` or `f32`. A list with no name (a call result, a field
-  read, a branch), one inside a literal (`{ xs: a }`, `[a]`), and other element kinds pass check:
-  the emitter copies them where `rlWidenAllowed` (`rlSlotEverWritten`, by storage slot) finds
-  neither slot written, and refuses them otherwise (`emitRefListWidenDeclined`, or "convert list
-  -> list"). Scalar elements put into a union box are refused by a second producer,
-  `objShapeElemPairErr`, with its own message. Removed when the converting-copy decision is one
-  check-time producer over every delivery position and element kind.
-
-- A list delivered into a `readonly` list arm of its own element type is refused: `nestUnionArm`
-  requires the arm's element to differ, so no view serves it; removed when the union box carries
-  a same-element view.
-
-- Whether a list allocation is ever written is approximated per site (the open mark and its
-  read and escape whitelists), not decided once over the program's list flows. Both marks
-  under-approximate: an empty literal carries the fixed mark (capacity -1) only when a write or
-  annotation provably fixes its element, and the open mark (capacity -2) only when every place its
-  value reaches only reads it, and anything unproven answers by the static type, because a wrong
-  mark turns a correct `is` answer into a wrong value while a missing one only keeps the old answer.
-- Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
-  (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/emit_bytes.vl:emitForInMapResync`);
-  removed by the TOTAL ratchets.
-- Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
-  IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail` and
-  `compiler/wasmEmit.vl:forInMapStash`),
-  and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
-  functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
-  them.
-- Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
-  each number member at its own kind) and the emitter claims by rep (`eqPairPlan`), checked
-  for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.
-  A brand or `readonly` view gives a key type a second code over one rep, since `tyEq` tells a
-  brand apart.
-- The key code still falls back to the string kind for an undecided key (`mapKeyKindOfTy`) and
-  in the readers that test `!= MAP_KEY_STR` or index by code (`compiler/map_shapes.vl:mapMonoShapeOfKey`,
-  `compiler/emit_map_twins.vl:mapSlotTag`, `compiler/emit_list_rep.vl:letMapKeyKind`,
-  `compiler/emit_map_value_slots.vl:rlElemMapKeyKind`, `compiler/emit_collect.vl`'s map sigs);
-  each becomes an exhaustive switch that fails on an unknown code as the value-key kind reaches it.
-- Legacy: `compiler/emit_classify.vl:mapShapeOfExpr` is a second, AST-keyed producer of a map's
-  shape for the readers it still serves (function-valued maps held at a bundle or closure slot,
-  and maps whose values are held at a built row); removed by FNREP R4 and the built-type step of
-  TOTAL.
-- Legacy: a map is built at its built type (`compiler/emit_classify.vl:mapNewShapeOf`) while
-  `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
-  string-keyed mono shape, so the two agree only where the built and checked value types share a
-  slot; removed by the built-type step of TOTAL.
+Partial. The layouts hold for every collection; whether a list is written is approximated, and
+legacy writers emit part of the map walk.
+The open defects are the inventory rows that name this mechanism:
+`vl run scripts/inventory/ls.vl -- --mechanism collections`.

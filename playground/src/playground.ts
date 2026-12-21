@@ -1,15 +1,7 @@
-// The playground's Run path (DOM-free): compile -> collect diagnostics -> (when
-// clean) instantiate + capture `log` output -> (optionally) emit WAT.
-//
-// CODEGEN runs on the self-hosted compiler seed (the SAME `build/vl-compiler.wasm`
-// the editor features and `vl build` run): the injected `WasmChecker.compile`
-// turns source into wasm bytes via the driver's `compileSrc`. Execution is the
-// caller's `execute`: the page's runs each module in a worker under a wall-time
-// budget (`sandbox.ts`), never on the page's thread. WAT is `watFromBytes`
-// (`wat.ts` — binaryen disassembling those bytes, lazily code-split).
-//
-// This module imports NOTHING from the TS compiler (only the `VLDiagnostic` type
-// leaf) — the whole playground now runs on the self-hosted seed.
+// The playground's Run path, DOM-free: compile with the seed's `compileSrc` (the injected
+// `WasmChecker.compile`), and when clean run it through the caller's `execute` (a worker with
+// a wall-time budget, `sandbox.ts`) capturing its output, and optionally render WAT
+// (`watFromBytes`, binaryen loaded lazily).
 
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
@@ -25,9 +17,9 @@ export type { VLDiagnostic };
 const NO_SIBLINGS = () => undefined;
 
 /**
- * What a Run asks for beyond the module itself. `optimize` builds it as `vl build -O --names`
- * (`-O3` with `release`) does: the compiler's own `-O` chain on `freshSeed()`, a seed
- * instance the step owns, with binaryen.js answering its requests (`compiler/optHost.ts`).
+ * What a Run asks for beyond the module. `optimize` builds as `vl build -O --names` does
+ * (`-O3` with `release`): the compiler's `-O` chain on a `freshSeed()` instance, with
+ * binaryen.js answering its requests (`compiler/optHost.ts`).
  */
 export type RunOptions = {
   /** Runs the emitted module: `workerExecutor` over the page's worker or node's. */
@@ -43,10 +35,7 @@ export type RunOptions = {
 
 export type PlaygroundResult = {
   diagnostics: VLDiagnostic[];
-  /**
-   * Captured `log`/`print` output, one entry per line: what printed before a trap or a stop
-   * too, such as an `as!` failure's reason. Empty if not run.
-   */
+  /** Captured output lines, including what printed before a trap or stop. Empty if not run. */
   logs: string[];
   /** True when the run printed more lines than `MAX_LINES` (`sandbox.ts`) and the rest were cut. */
   truncated?: boolean;
@@ -59,29 +48,23 @@ export type PlaygroundResult = {
   /** Size in bytes of the emitted wasm module, when one was produced. */
   wasmBytes?: number;
   /**
-   * A runtime trap's report, as `vl run --engine=node` prints it: rendered by the seed
-   * (`compiler/trapHost.ts`) from the engine's message and the trap's frames, which it joins
-   * against the module's `vl-src` section (the Run path enables it via `setEmitNames`). Only
-   * present when a run trapped and `RunOptions.seed` gave a seed.
+   * A runtime trap's report as `vl run --engine=node` prints it, rendered by the seed
+   * (`compiler/trapHost.ts`) against the module's `vl-src` section. Present only when a run
+   * trapped and `RunOptions.seed` gave a seed.
    */
   trapReport?: string;
 };
 
 /**
- * Compile `source`, and — when it compiles cleanly — run it, capturing `log`
- * output. Optionally also emit the WAT text. Never throws: a thrown codegen
- * value is already folded into `diagnostics` by `compile`, and a runtime trap is
- * surfaced as a synthetic error diagnostic so the UI always has something to
- * show.
+ * Compile `source` and, when clean, run it; optionally emit WAT. Never throws: codegen errors
+ * are in `diagnostics`, and a trap becomes an error diagnostic.
  */
 export const runProgram = async (
   source: string,
   checker: WasmChecker,
   opts: RunOptions,
 ): Promise<PlaygroundResult> => {
-  // Names ON only around the RUN-path compile, so a trap resolves to its source
-  // line; restored immediately so an editor-keystroke `check`/`compile` on the
-  // same seed stays lean and byte-standard.
+  // Names on for the Run compile only, so traps resolve to source lines while keystroke compiles stay lean.
   checker.setEmitNames(true);
   checker.setOptimized(opts.optimize !== undefined);
   let compiled;
@@ -95,13 +78,8 @@ export const runProgram = async (
 };
 
 /**
- * Multi-file (whole-program) variant of {@link runProgram}. `files` is the
- * project: filename → source. `entry` is the entry module (the first file,
- * `main.vl`), from which the import graph is resolved. `checker.compile` threads
- * the `read` over the file map (the seed's module pipeline resolves the graph to
- * ONE wasm module), matching VL's model: `N files → 1 module`. A single-file
- * project is just this with a one-entry graph — but `runProgram` stays the path
- * for the no-import case so existing callers/tests are untouched.
+ * {@link runProgram} over a project (`files`: filename → source), compiled from `entry` into
+ * one wasm module with `read` serving the file map.
  */
 export const runProject = async (
   files: Record<string, string>,
@@ -188,9 +166,7 @@ const finishRun = async (
   };
   if (outcome.stoppedAfterMs !== undefined) return { ...ran, stoppedAfterMs: outcome.stoppedAfterMs };
   if (outcome.trap === undefined) return ran;
-  // A runtime trap (e.g. an out-of-bounds access) escapes WebAssembly
-  // instantiation. Surface it as an error diagnostic with no source span so
-  // the UI renders a clear message beside what the run printed first.
+  // A trap escapes instantiation; report it as a positionless error beside the run's output.
   diagnostics.push(runError(`Runtime error: ${outcome.trap.message}`));
   // The report `vl run` prints, rendered by the seed: the stack is the worker's engine's (the
   // browser's, or Node's in tests).

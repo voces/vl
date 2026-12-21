@@ -1,16 +1,9 @@
-// Headless verification that the BROWSER bundle actually works — most importantly
-// that binaryen instantiates client-side (the ROADMAP E key risk).
+// Headless check that the browser bundle works. The DOM-free core (`src/playground.ts`) and
+// the LSP adapter are bundled with the real build's esbuild settings and evaluated: a clean
+// program gives diagnostics and captured output, a broken one a positioned error, and WAT is
+// emitted on request. The full Monaco bundle is built but not evaluated.
 //
-// Strategy: bundle the DOM-free core (`src/playground.ts`) with the exact same
-// esbuild settings as the real build (platform: browser, format: esm,
-// conditions: browser, node: builtins external), then import that bundle and run
-// it. The bundle is the browser artifact — no Node imports, only the inlined
-// binaryen wasm + the compiler — so if its TLA-driven binaryen init and codegen
-// run here, they run in a page too. We assert: clean program -> diagnostics +
-// captured `log`; broken program -> an error diagnostic with a position; WAT is
-// emitted on request.
-//
-// Run via `npm run playground:verify`. Exits non-zero on any failure.
+// Run via `npm run playground:verify`; exits non-zero on any failure.
 
 import * as esbuild from "esbuild";
 import { readFileSync, rmSync } from "node:fs";
@@ -37,10 +30,8 @@ const HERE = new URL(".", import.meta.url);
 const ROOT = new URL("../", HERE);
 const DIST = new URL("dist/", HERE);
 
-// The self-hosted seed the playground's LSP features run on. Built by
-// `./scripts/refresh-compiler.sh`; absent on a fresh clone, in which case the
-// seed-backed feature checks self-skip (the same convention as the wasm test
-// suites), and the page would likewise disable those features.
+// The seed the LSP features run on, built by `./scripts/refresh-compiler.sh`. Without it the
+// seed-backed checks skip, as the page would disable those features.
 const SEED = fileURLToPath(new URL("build/vl-compiler.wasm", ROOT));
 
 // Build a checker over the on-disk seed (the headless analogue of
@@ -60,10 +51,7 @@ const loadSeedChecker = () => {
   return createWasmChecker(() => exports);
 };
 
-// Bundle a single DOM-free browser entry with the real build's settings and
-// return its JS text (no `write`). Used for the modules we can evaluate headless
-// (the compiler core and the pure LSP adapter); the full DOM bundle (main.ts +
-// Monaco) is only *built*, not evaluated (see `verifyFullBundleBuilds`).
+// Bundle one DOM-free entry with the real build's settings and return its JS text.
 const bundleCore = async (entry: string): Promise<string> => {
   const out = await esbuild.build({
     external: ["node:*"],
@@ -79,11 +67,8 @@ const bundleCore = async (entry: string): Promise<string> => {
   return out.outputFiles[0].text;
 };
 
-// Build the FULL playground bundle the page loads (main.ts → Monaco + the
-// compiler + the LSP adapter). We don't evaluate it (Monaco needs the DOM), but
-// building it confirms Monaco bundles through the real build pipeline with the
-// CSS/`.ttf` loaders — the headline E/Monaco integration risk. Asserts the JS +
-// the sibling CSS (Monaco's styles) are both emitted.
+// Build the full page bundle (main.ts with Monaco) through the real pipeline and its CSS and
+// `.ttf` loaders, asserting the JS and Monaco's CSS are emitted.
 const verifyFullBundleBuilds = async (): Promise<void> => {
   const out = await esbuild.build({
     external: ["node:*"],
@@ -139,10 +124,8 @@ const exists = async (u: URL): Promise<boolean> => {
   }
 };
 
-// Cache busting (the DX fix): assert the page cannot reference a URL a browser
-// could serve from cache after a ship. Split in two — the template/classifier
-// half runs ALWAYS (it needs no build), the on-disk half needs `dist/` and says
-// loudly when it is skipped, so a green run can't be mistaken for a full one.
+// The page must not reference a URL a browser could serve stale after a deploy. The template
+// half always runs; the `dist/` half needs a build and says when it is skipped.
 const verifyCacheBusting = async (): Promise<void> => {
   // --- always-on: the template still has its placeholders --------------------
   const template = await readFile(TEMPLATE, "utf8");
@@ -202,10 +185,8 @@ const verifyCacheBusting = async (): Promise<void> => {
   const page = await readFile(builtIndex, "utf8");
   if (page.length === 0) fail("playground/dist/index.html is empty");
 
-  // Every LOCAL reference the page makes must be content-addressed and present.
-  // A data: URI is not a fetchable asset — its bytes ARE the reference, so
-  // hashing is meaningless for it (the inline SVG favicon, #2171, is the case
-  // that surfaced this: the classifier predates data: URIs, #1162).
+  // Every local reference must be content-addressed and present. A data: URI carries its bytes,
+  // so it is exempt.
   const refs = [...page.matchAll(/(?:src|href)="([^"]+)"/g)]
     .map((m) => m[1])
     .filter((r) => !/^https?:/.test(r) && !/^data:/.test(r));
@@ -227,7 +208,7 @@ const verifyCacheBusting = async (): Promise<void> => {
       fail(`dist/ has no ${seed.name} — the seed's name does not match its content hash`);
     }
     if (seed.name === SEED_FALLBACK) fail("hashedSeed returned the un-hashed fallback name");
-    // …and the bundle must FETCH that name, not the old stable one.
+    // …and the bundle must fetch that hashed name.
     const bundle = refs.find((r) => r.endsWith(".js"));
     const js = await readFile(new URL(bundle!.replace(/^\.\//, ""), DIST), "utf8");
     if (js.length === 0) fail("the built entry bundle is empty");
@@ -266,11 +247,8 @@ const installMemoryStorage = (): void => {
 };
 
 const main = async (): Promise<void> => {
-  // `main.ts` imports the git-ignored, build-generated module that
-  // pins the seed's hashed name. Regenerate it here so `verify` works on a fresh
-  // clone that has never run `playground:build` — otherwise the full-bundle build
-  // below would fail on an unresolved import. Uses the real seed's hash when one
-  // is on disk, so the assertions downstream check the true name.
+  // Regenerate the git-ignored seed-name module `main.ts` imports, so `verify` works on a clean
+  // clone, using the real seed's hash when one is built.
   const seedNow = await hashedSeed(new URL("build/vl-compiler.wasm", ROOT));
   await writeSeedModule(seedNow?.name ?? SEED_FALLBACK);
   // The run worker's script, exactly as the page inlines it; the Run checks below
@@ -281,11 +259,8 @@ const main = async (): Promise<void> => {
   console.error("bundling DOM-free core (browser settings)…");
   const code = await bundleCore("src/playground.ts");
 
-  // Import the freshly built browser bundle. Write it to a real temp file rather
-  // than a data: URL so `import.meta.url` is a file URL: under Node, binaryen's
-  // Emscripten glue (lazily imported by `wasmToWat`) takes its node branch
-  // (`createRequire(import.meta.url)`), which rejects data: URLs. In a browser
-  // that branch is skipped; either way the SAME bundled binaryen renders the WAT.
+  // Import the bundle from a temp file, not a data: URL: under Node, binaryen's Emscripten glue
+  // (lazily imported by `wasmToWat`) needs `import.meta.url` to be a file URL.
   const mod = await importBundle(code) as typeof import("./src/playground.ts");
   console.error("bundle evaluated");
 
@@ -368,18 +343,15 @@ const main = async (): Promise<void> => {
     console.error("OK: while true -> stopped after 300 ms with its output; the next run is fresh");
   }
 
-  // 3. The browser-side LSP adapter (pure, DOM-free) — bundle + evaluate it the
-  // same way, then exercise the providers the page wires onto Monaco. This is the
-  // "language server" running client-side: diagnostics, semantic tokens, hover.
+  // 3. The browser LSP adapter, bundled and evaluated, exercising the providers Monaco wires.
   console.error("\nbundling the browser LSP adapter (DOM-free)…");
   const lspCode = await bundleCore("src/lspAdapter.ts");
   const lsp = await importBundle(lspCode) as typeof import("./src/lspAdapter.ts");
 
   const src = `let x = 41\nlet unused = 1\nprint(x + 1)\n`;
 
-  // Every LSP feature now runs on the wasm checker the page injects via `initLsp`
-  // — diagnostics included (seed `check` + `lint`). Headless we build the checker
-  // from the on-disk seed; absent, the whole block self-skips.
+  // Every LSP feature runs on the checker the page passes to `initLsp`; here it is built from
+  // the on-disk seed, and the block skips without one.
   const checker = loadSeedChecker();
   if (checker === undefined) {
     console.error(
@@ -429,9 +401,7 @@ const main = async (): Promise<void> => {
       `OK: inlay hints -> ${hints.length}, definition -> line ${def!.start.line + 1}`,
     );
 
-    // Completion (D3): scope-aware identifiers at a non-member position, and
-    // structural member completion after a `.` receiver — the two halves the Monaco
-    // `CompletionItemProvider` (`.`-triggered) wires.
+    // Completion (D3): identifiers at a plain position and members after a `.` receiver.
     const idItems = await lsp.completion(src, { line: 2, character: 9 }); // inside print(x + |)
     if (!idItems.some((c) => c.label === "x")) {
       fail(`identifier completion missing in-scope \`x\`: ${JSON.stringify(idItems.map((c) => c.label))}`);
@@ -453,9 +423,8 @@ const main = async (): Promise<void> => {
     }
     console.error(`OK: format -> reprinted via the self-hosted formatter`);
 
-    // Quick-fixes (code actions / B17): the unused `x` binding on line 0 offers the
-    // `_`-prefix (preferred) + remove-binding fixes; an unused import offers a
-    // remove-import fix. Mirrors the editor's "Auto Fix" lightbulb.
+    // Quick-fixes (B17): an unused binding offers the `_` prefix (preferred) and removal; an
+    // unused import offers removal.
     const unusedSrc = `let x = 1\nprint(1)\n`;
     const varFixes = await lsp.codeActions(unusedSrc, {
       start: { line: 0, character: 4 },
@@ -509,9 +478,8 @@ const main = async (): Promise<void> => {
     );
   }
 
-  // 4. The shareable-link encode/decode round-trip (E4).
-  // `share.ts` uses only built-in browser APIs (CompressionStream / btoa / atob)
-  // that Node also exposes natively — no bundling needed; import it directly.
+  // 4. The share-link round-trip (E4). `share.ts` uses only APIs Node also has, so it is
+  // imported directly.
   console.error("\nchecking shareable-link round-trip…");
   const share = await import("./src/share.ts");
   const testSrc = `print(42)\nlet x = 1\nprint(x)\n`;
@@ -534,9 +502,8 @@ const main = async (): Promise<void> => {
     `OK: share round-trip -> hash length ${hash.length}, decoded matches source`,
   );
 
-  // 5. Last-session persistence ("remember what we did last"). `projects.ts`
-  // touches only `localStorage`, which Node lacks without a backing file, so it
-  // gets an in-memory Storage. There is ONE remembered session, not a list.
+  // 5. Last-session persistence. `projects.ts` uses `localStorage`, given an in-memory Storage
+  // here. There is one remembered session.
   console.error("\nchecking last-session persistence…");
   installMemoryStorage();
   const proj = await import("./src/projects.ts");
@@ -557,9 +524,7 @@ const main = async (): Promise<void> => {
     fail("loadLastSession did not restore the live (modified) buffer");
   }
 
-  // Switching to another sample loads it FRESH and OVERWRITES the last session —
-  // the previous edits are gone forever. There is no list: a second save replaces
-  // the first.
+  // Switching to another sample loads it fresh and replaces the last session.
   proj.saveLastSession({
     sampleIndex: 2,
     files: [{ name: "main.vl", source: "print(2) // a fresh, different sample\n" }],
