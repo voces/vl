@@ -4,7 +4,7 @@
 # cached, or $SELF_COMPILE_BASE_FUEL), past the committed baseline's factor (1.5x), and when the
 # live set nears the heap's cap. The rise on the ledgered baseline is printed as the cumulative
 # line and reds only at the factor; past +3% it is reported for the coordinator's next drift
-# refresh, which attributes it by measurement (docs/internals/rules-ratchets.md, Fuel drift). A rise a
+# refresh, which attributes it by measurement. A rise a
 # PR owns is accepted by `--write-baseline` in that PR with a line in
 # scripts/self-compile-ledger.txt naming the PR and the mechanism; the check refuses a baseline
 # whose fuel the ledger's last line does not name.
