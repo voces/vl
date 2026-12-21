@@ -979,21 +979,6 @@ fn pin_seed_isa(cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
-/// The engine for a ONE-SHOT compile (`vl build`, `vl run`) whose ENTRY FILE is
-/// `source_len` bytes (named on stderr under `$VL_COMPILE_GC_TRACE=1`). `$VL_COMPILE_GC`
-/// picks the collector: `auto` (the default) and `copying` are the copying collector from a
-/// `COPYING_COMPILE_HEAP_INITIAL` first heap, `null` the null collector. An unknown value is
-/// a hard error, as `$VL_GC`'s is.
-///
-/// The null collector never frees, so a compile's peak memory is everything it ever
-/// allocated (2.4 GB for sunpa's `game.vl`), capped at the GC heap's 4 GiB. Copying holds
-/// that build to ~0.56 GB at no wall cost (docs/internals/profiling-the-compiler.md).
-fn compile_engine(source_len: usize) -> Result<Engine> {
-    let engine = one_shot_engine()?;
-    note_compile_collector(source_len);
-    Ok(engine)
-}
-
 /// `compile_engine` before the entry file is known (a `vl build` pump session), which names the
 /// collector at the entry file's read.
 fn one_shot_engine() -> Result<Engine> {
@@ -1183,9 +1168,6 @@ impl DiagStyle {
         if let Ok(mut s) = DIAG_STYLE.lock() {
             *s = style;
         }
-    }
-    fn key(self) -> String {
-        format!("{}{}", if self.concise { "concise" } else { "pretty" }, if self.color { "+color" } else { "" })
     }
 }
 
@@ -2548,10 +2530,6 @@ fn root_flag() -> &'static str {
     })
 }
 
-/// Set while `vl run` compiles `-e` or standard input, whose `source.vl` key names no file and
-/// so has no root of its own (modules.md M3.7).
-static INLINE_ENTRY: AtomicBool = AtomicBool::new(false);
-
 /// `path` with `.` dropped and each `..` taking the segment before it, without touching disk.
 fn lexical_normalise(path: &std::path::Path) -> std::path::PathBuf {
     let mut norm = std::path::PathBuf::new();
@@ -2588,11 +2566,8 @@ fn marks_root(dir: &std::path::Path) -> bool {
 /// The root of module path `key` (modules.md M3.7): the nearest ancestor of its directory that
 /// [`marks_root`], else `--root` ([`root_flag`]), absolute, lexically normalised and
 /// `/`-separated, or "" when neither gives one. A relative key is taken against the cwd, which
-/// the guest is staged with too. The inline source has no ancestor of its own.
+/// the guest is staged with too.
 fn module_root_of(key: &str) -> String {
-    if INLINE_ENTRY.load(Ordering::Relaxed) && key == "source.vl" {
-        return root_flag().to_string();
-    }
     let path = std::path::Path::new(key);
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -2645,6 +2620,10 @@ impl RootIn {
     }
 }
 
+/// Set while a `vl run` reads its entry, which may be a prebuilt module: one that is not UTF-8
+/// gets no note, since `CMD_RUN` loads it as it is.
+static QUIET_NOT_UTF8: AtomicBool = AtomicBool::new(false);
+
 /// Read a file as UTF-8, distinguishing "missing/unreadable" from "present but
 /// not UTF-8": the latter gets a stderr note naming the real cause — otherwise
 /// it surfaces downstream as a generic "cannot read" / "cannot resolve import"
@@ -2656,6 +2635,7 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
     };
     match String::from_utf8(bytes) {
         Ok(s) => Some(s),
+        Err(_) if QUIET_NOT_UTF8.load(Ordering::Relaxed) => None,
         Err(e) => {
             eprintln!(
                 "vl: `{}` is not valid UTF-8 (first invalid byte at offset {}) — treating it as unreadable",
@@ -3318,22 +3298,9 @@ enum Names {
     NoSrcMap,
 }
 
-/// Load the seed, stage `source`, call `entry`, and hand the emitted bytes back
-/// ALONGSIDE the live compiler instance, so a failure that happens after the compile
-/// - the engine refusing the emitted module - can still ask it where the offending
-/// bytes came from (`locate_invalid_module`, D1578).
-///
-/// ZERO COST ON THE HAPPY PATH, which is why it exists rather than a pre-validate:
-/// nothing is read out of the guest unless the module is already known not to load.
-///
-/// `$VL_PROFILE_GUEST` rides in `load_compiler`, which arms the store this call runs
-/// on; `engine` has to have come from `seed_engine` or the sampler never fires.
-/// A program the compiler refused: the parse, type or emit error it reported, and the notes
-/// printed before it. Both are functions of the compile's inputs, so the compile cache stores
-/// them (`pack_compile`) and a hit prints them again and exits as the cold run did.
+/// A program the compiler refused: the parse, type or emit error it reported.
 struct Refused {
     text: String,
-    notes: Vec<String>,
 }
 
 impl std::fmt::Display for Refused {
@@ -3350,62 +3317,9 @@ impl std::fmt::Debug for Refused {
 
 impl std::error::Error for Refused {}
 
-/// The refusal `e` is when nothing wraps it: printed as its report, stored by the compile cache.
+/// The refusal `e` is when nothing wraps it: printed as its report.
 fn bare_refusal(e: &Error) -> Option<&Refused> {
     (e.chain().count() == 1).then(|| e.downcast_ref::<Refused>()).flatten()
-}
-
-/// A compile's result as a compile-cache blob: `0` and the module when `valid` accepts it,
-/// or `1`, the notes and the text of a bare `Refused`. Anything else is `None`: a trap, an
-/// invalid module, a refusal with context around it, or one printed with a backtrace.
-fn pack_compile<X>(r: &Result<(Vec<u8>, X)>, valid: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
-    match r {
-        Ok((bytes, _)) => valid(bytes).then(|| [&[0u8][..], bytes].concat()),
-        Err(e) => {
-            if compile_cache::backtraces_on() {
-                return None;
-            }
-            let refused = bare_refusal(e)?;
-            let mut v = vec![1u8];
-            v.extend_from_slice(&(refused.notes.len() as u64).to_le_bytes());
-            for s in refused.notes.iter().chain([&refused.text]) {
-                v.extend_from_slice(&(s.len() as u64).to_le_bytes());
-                v.extend_from_slice(s.as_bytes());
-            }
-            Some(v)
-        }
-    }
-}
-
-/// `pack_compile`'s inverse, as a hit's result: a refusal prints its notes, as the cold
-/// compile did, and returns the same error. A blob it did not write exits 71.
-fn unpack_compile<X>(blob: Vec<u8>) -> Result<(Vec<u8>, Option<X>)> {
-    fn strings(b: &[u8]) -> Option<Vec<String>> {
-        let n = usize::try_from(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)).ok()?;
-        let mut at = 8;
-        let mut out = Vec::new();
-        for _ in 0..=n {
-            let len = usize::try_from(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?)).ok()?;
-            let s = b.get(at + 8..(at + 8).checked_add(len)?)?;
-            out.push(String::from_utf8(s.to_vec()).ok()?);
-            at += 8 + len;
-        }
-        (at == b.len()).then_some(out)
-    }
-    match blob.first() {
-        Some(0) => Ok((blob[1..].to_vec(), None)),
-        Some(1) => match strings(&blob[1..]) {
-            Some(mut notes) => {
-                let text = notes.pop().unwrap_or_default();
-                for note in &notes {
-                    eprintln!("{note}");
-                }
-                Err(Error::new(Refused { text, notes }))
-            }
-            None => malformed_cached_result(),
-        },
-        _ => malformed_cached_result(),
-    }
 }
 
 fn malformed_cached_result() -> ! {
@@ -3413,6 +3327,16 @@ fn malformed_cached_result() -> ! {
     std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
 }
 
+/// Load the seed, stage `source`, call `entry`, and hand the emitted bytes back
+/// ALONGSIDE the live compiler instance, so a failure that happens after the compile
+/// - the engine refusing the emitted module - can still ask it where the offending
+/// bytes came from (`locate_invalid_module`, D1578).
+///
+/// ZERO COST ON THE HAPPY PATH, which is why it exists rather than a pre-validate:
+/// nothing is read out of the guest unless the module is already known not to load.
+///
+/// `$VL_PROFILE_GUEST` rides in `load_compiler`, which arms the store this call runs
+/// on; `engine` has to have come from `seed_engine` or the sampler never fires.
 fn compile_vl_located(
     engine: &Engine,
     compiler: &CompilerSource,
@@ -3436,16 +3360,10 @@ fn compile_vl_located(
     // names the claim beside the refusal.
     let bytes = match compiled {
         Err(refusal) => {
-            let notes: Vec<String> = invalid_claims(&mut store, &inst, 0)
-                .map(|t| t.lines().map(str::to_string).collect())
-                .unwrap_or_default();
-            for note in &notes {
+            for note in invalid_claims(&mut store, &inst, 0).unwrap_or_default().lines() {
                 eprintln!("{note}");
             }
-            return Err(match refusal.downcast::<Refused>() {
-                Ok(r) => Error::new(Refused { notes, ..r }),
-                Err(e) => e,
-            });
+            return Err(refusal);
         }
         Ok(b) => b,
     };
@@ -3967,16 +3885,6 @@ enum ProgramProfile {
     Perf(ProfilingStrategy),
 }
 
-impl ProgramProfile {
-    fn of(cl: &CommandLine) -> Option<ProgramProfile> {
-        Some(match cl.get("profile-kind")? {
-            "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
-            "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
-            _ => ProgramProfile::Json(cl.owned("profile").unwrap_or_default()),
-        })
-    }
-}
-
 /// The profiled run in progress: what it writes, the engine it profiles, when it began and the
 /// GC readings it started from, so the summary is the program's alone and not its compile's.
 struct ProgramRun {
@@ -4386,7 +4294,7 @@ fn compile_vl_instance(
     report_compile(inst, store, source_path);
     if rc != 0 {
         let text = from_compiler(diag_report(inst, store, rc))?;
-        return Err(Error::new(Refused { text: text.trim_end().to_string(), notes: Vec::new() }));
+        return Err(Error::new(Refused { text: text.trim_end().to_string() }));
     }
     let bytes = from_compiler(phase!("readback", result.read(&mut store)))?;
     if rep_shadow {
@@ -4764,22 +4672,6 @@ fn trap_report(
     frames: &[u32],
 ) -> Option<String> {
     trap_render("trapReportBuild", module, head, "", engine, message, frames)
-}
-
-/// Instantiate an emitted VL program with the host print-import family and run it
-/// (top-level statements run via the wasm start function). Print output streams to
-/// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
-/// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
-fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
-    run_program_with(
-        engine,
-        bytes,
-        |bytes: &[u8]| {
-            use std::io::Write;
-            stdout_or_stop(std::io::stdout().write_all(bytes));
-        },
-        palette,
-    )
 }
 
 /// A program's stdout write or flush that failed ends the program (STD3.6, D5.1): quietly with
@@ -7703,9 +7595,8 @@ fn inline_fault() -> u32 {
 }
 
 /// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`) that come from the
-/// environment, and the one for a module this process runs on wasmtime; the seed adds those of
-/// the build's own flags.
-fn opt_pipe_options(engine_wasmtime: bool) -> Result<i32> {
+/// environment; the seed adds those of the build's own flags and its run's engine.
+fn opt_pipe_options() -> Result<i32> {
     let set = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
     let on = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty() && v != "0");
     let roundtrip = match std::env::var("VL_OPT_ROUNDTRIP")
@@ -7730,7 +7621,6 @@ fn opt_pipe_options(engine_wasmtime: bool) -> Result<i32> {
         (set("VL_OPT_FLAT_DUMP"), 16384),
         (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
-        (engine_wasmtime, 131072),
         (set("VL_OPT_NO_CHUNK"), 262144),
     ];
     Ok(bits
@@ -7739,18 +7629,17 @@ fn opt_pipe_options(engine_wasmtime: bool) -> Result<i32> {
         .fold(roundtrip, |acc, (_, bit)| acc | bit))
 }
 
-/// A `vl build` pump argv: `build`, the stderr colour and stdout-terminal facts the seed's parse
-/// reads, the host facts of the `-O` chain as one newline-separated `--build-host=` (its option
-/// bits, `$VL_INLINE_FAULT`, `1` for a `run` build, the four dump paths, and `macos` on macOS),
-/// then the caller's `rest`.
-/// A `run` build is one `vl run` makes for its build flags: its module runs on this process's
-/// wasmtime, and its `wrote` line is not printed.
-fn build_argv(rest: &[String], run: bool) -> Result<Vec<String>> {
+/// A `vl build` or `vl run` pump argv: `cmd`, the stderr colour and stdout-terminal facts the
+/// seed's parse reads, the host facts as one newline-separated `--build-host=` (the `-O` chain's
+/// option bits, `$VL_INLINE_FAULT`, `1` for `run`, the four dump paths, `macos` on macOS, and for
+/// `run` its `--root` and `1` when stdin is a terminal), then the caller's `rest`.
+fn build_argv(cmd: &str, rest: &[String]) -> Result<Vec<String>> {
     use std::io::IsTerminal;
+    let run = cmd == "run";
     let when = |yes: bool| if yes { "always" } else { "never" };
     let dump = |n: &str| std::env::var(n).unwrap_or_default();
-    let host = [
-        opt_pipe_options(run)?.to_string(),
+    let mut host = vec![
+        opt_pipe_options()?.to_string(),
         inline_fault().to_string(),
         u8::from(run).to_string(),
         dump("VL_OPT_INLINE_DUMP"),
@@ -7760,77 +7649,19 @@ fn build_argv(rest: &[String], run: bool) -> Result<Vec<String>> {
         // The install hint a missing binaryen names.
         if cfg!(target_os = "macos") { "macos" } else { "" }.to_string(),
     ];
+    if run {
+        host.push(root_flag().to_string());
+        host.push(u8::from(std::io::stdin().is_terminal()).to_string());
+    }
     let out_tty = std::io::stdout().is_terminal();
     let mut v = vec![
-        "build".to_string(),
+        cmd.to_string(),
         format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
         format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
         format!("--build-host={}", host.join("\n")),
     ];
     v.extend(rest.iter().cloned());
     Ok(v)
-}
-
-/// Compile `source` through the seed (names enabled, for legible trap traces) and
-/// run the emitted module on the user-program engine.
-fn compile_and_run(
-    compiler: &CompilerSource,
-    source: &str,
-    source_path: &str,
-    run_engine: &Engine,
-    palette: Palette,
-    link: LinkOpts,
-    js: Option<&js_engine::JsEngine>,
-) -> Result<()> {
-    let compile_engine = compile_engine(source.len())?;
-    // The module a miss compiles to decide whether its bytes may be stored, kept so the
-    // run does not compile it a second time.
-    let compiled: std::cell::RefCell<Option<Module>> = std::cell::RefCell::new(None);
-    // `_located`, so a module the engine refuses can still be traced back to the
-    // function that emitted it (D1578). The instance is read only on that failure path,
-    // and a module the engine refuses is never stored, so a hit never needs one.
-    let (mut bytes, session) = compile_cache::serve(
-        run_cache_action(compiler, source, source_path, link).as_ref(),
-        &read_module_key,
-        || {
-            compile_vl_located(
-                &compile_engine,
-                compiler,
-                source,
-                source_path,
-                "compileSrc",
-                Names::Full,
-                link,
-            )
-        },
-        |r: &Result<(Vec<u8>, Option<(Store<()>, Instance)>)>| {
-            pack_compile(r, |b| match user_module(run_engine, b) {
-                Ok(m) => {
-                    *compiled.borrow_mut() = Some(m);
-                    true
-                }
-                Err(_) => false,
-            })
-        },
-        unpack_compile,
-    )?;
-    // The third seam, like the other two: `None` on every real run. A bypass variable, so
-    // the cache is off and `compiled` is empty whenever it fires.
-    if let Some(f) = fault_injection()? {
-        inject_fault(&f, &mut bytes)?;
-    }
-    if let Some(js) = js {
-        return js_engine::run(js, &bytes);
-    }
-    let module = compiled.into_inner();
-    let sink = |bytes: &[u8]| {
-        use std::io::Write;
-        stdout_or_stop(std::io::stdout().write_all(bytes));
-    };
-    match run_compiled(run_engine, &bytes, module, sink, palette) {
-        Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
-        ok => ok,
-    }
 }
 
 /// The switches every pump but a `--codegen` check's arms on its instance (`vl check`, `vl test`,
@@ -7855,76 +7686,6 @@ fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
     Ok(())
 }
 
-/// The module a `vl check --codegen <file>` validated (emitted with names, as `vl run` emits it)
-/// is stored under `vl run`'s key, with the check's reads so far as the transcript: a superset
-/// of the compile's, so a hit is still a replay. Nothing is stored unless the recorded read of
-/// the entry is the file now.
-fn codegen_check_stores(compiler: &CompilerSource, path: &str, bytes: &[u8]) {
-    let Some(reads) = compile_cache::shared_reads() else {
-        return;
-    };
-    let Some(source) = read_utf8(std::path::Path::new(path)) else {
-        return;
-    };
-    let entry = Some(sha256(source.as_bytes()));
-    if !reads.iter().any(|(k, h)| k == path && *h == entry) {
-        return;
-    }
-    let link = LinkOpts::default();
-    if let Some(a) = run_cache_action(compiler, &source, path, link) {
-        a.store_for(reads, &[&[0u8][..], bytes].concat());
-    }
-}
-
-/// The file of a `vl check` whose emitted module `vl run` can reuse: one file argument, a
-/// `--codegen`, no other flag but `--concise` and `--severity=`, and the compile cache on.
-fn codegen_check_file(args: &[String]) -> Option<&str> {
-    if args.first().map(String::as_str) != Some("check") || compile_cache::mode().is_err() {
-        return None;
-    }
-    let mut codegen = false;
-    let mut file = None;
-    for a in args.iter().skip(1) {
-        match a.as_str() {
-            "--codegen" => codegen = true,
-            "--concise" => {}
-            s if s.starts_with("--severity=") => {}
-            s if s.starts_with('-') || file.is_some() => return None,
-            s => file = Some(s),
-        }
-    }
-    let file = file.filter(|f| codegen && std::path::Path::new(f).is_file())?;
-    Some(file)
-}
-
-/// `vl run`'s compile-cache action: keyed on what `compile_vl_instance` stages (the entry
-/// path, the name sections, the link options), what `stage_program` stages (the VL root,
-/// the cwd, the entry's bytes), the seed bytes that compile and, as `vl build` does, the
-/// resolved colour of stderr, where a refusal prints. The run engine is not a part: the
-/// stored result is the emitted wasm or a refusal, and the module cache keys its compile apart.
-fn run_cache_action(
-    compiler: &CompilerSource,
-    source: &str,
-    source_path: &str,
-    link: LinkOpts,
-) -> Option<compile_cache::Action> {
-    use std::io::IsTerminal;
-    compile_cache::Action::new("run", || {
-        let (root, cwd) = staged_root_and_cwd();
-        let staged = format!("{source_path}\0{:?}\0{link:?}", Names::Full);
-        let color = if color_ok(std::io::stderr().is_terminal()) { "color" } else { "plain" };
-        Some(vec![
-            compiler_hash(compiler)?.to_vec(),
-            staged.into_bytes(),
-            color.as_bytes().to_vec(),
-            DiagStyle::get().key().into_bytes(),
-            root.into_bytes(),
-            cwd.into_bytes(),
-            sha256(source.as_bytes()).to_vec(),
-        ])
-    })
-}
-
 /// The `--extern NAME=VALUE` fields of a parsed command line, each checked there.
 fn defines_of(cl: &CommandLine) -> Vec<(String, String)> {
     cl.all("extern")
@@ -7933,163 +7694,101 @@ fn defines_of(cl: &CommandLine) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
-/// `-O3`, `--names`, `--no-validate`) and its memory flags, read back for the run. A build the
-/// compiler refuses ends the run exactly as `vl build` does.
-fn run_built(file: &str, cl: &CommandLine, engine_wasmtime: bool) -> Result<Vec<u8>> {
-    let out = std::env::temp_dir().join(format!(
-        "vl-run-{}-{}.wasm",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let out_str = out.to_string_lossy().into_owned();
-    let mut rest: Vec<String> = vec![file.to_string(), "-o".to_string(), out_str];
-    rest.extend(cl.all("build").map(String::from));
-    for (key, flag) in [("compiler", "--compiler"), ("keep-invalid", "--keep-invalid")] {
-        if let Some(v) = cl.owned(key) {
-            rest.extend([flag.to_string(), v]);
-        }
+impl RunReq {
+    /// Field `i` of `buildRunData`: engine, colour, profile kind, profile path, `--extern` count.
+    fn field(&self, i: usize) -> &str {
+        self.fields.split('\0').nth(i).unwrap_or_default()
     }
-    if let Some(n) = cl.num::<i32>("shared") {
-        rest.push(format!("--shared-memory={n}"));
+
+    /// The `--extern` specs, then the program's arguments before `--`.
+    fn lists(&self) -> (Vec<&str>, Vec<&str>) {
+        let n = self.field(4).parse::<usize>().unwrap_or(0);
+        let rest: Vec<&str> = self.fields.split('\0').skip(5).collect();
+        let (ext, args) = rest.split_at(n.min(rest.len()));
+        (ext.to_vec(), args.to_vec())
     }
-    for (key, flag) in [("initial", "--initial-memory"), ("max", "--max-memory")] {
-        if let Some(n) = cl.num::<i64>(key) {
-            rest.push(format!("{flag}={}", n * 65536));
-        }
+
+    fn profile(&self) -> Option<ProgramProfile> {
+        Some(match self.field(2) {
+            "" => return None,
+            "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
+            "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
+            _ => ProgramProfile::Json(self.field(3).to_string()),
+        })
     }
-    if cl.has("test-emit-refusal") {
-        rest.push("--test-emit-refusal".to_string());
-    }
-    if cl.has("concise") {
-        rest.push("--concise".to_string());
-    }
-    let argv = build_argv(&rest, engine_wasmtime)?;
-    let color = if color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
-        "--color=always"
-    } else {
-        "--color=never"
-    };
-    let compiler = resolve_compiler(cl.owned("compiler"));
-    let fault = fault_injection()?;
-    let code = pump_session(&argv, &compiler, color, fault.as_deref(), &mut PumpOut::default())?;
-    if code != 0 {
-        let _ = std::fs::remove_file(&out);
-        std::process::exit(code);
-    }
-    let built = std::fs::read(&out).map_err(|e| Error::from(e).context("reading the built module"));
-    let _ = std::fs::remove_file(&out);
-    built
 }
 
-/// `vl run` — compile + run a VL program, matching the TS CLI's `run`. Source comes
-/// from (in priority) `-e "<snippet>"`, a file argument, or stdin (when piped). A
-/// file whose bytes start with the wasm magic runs straight through wasmtime (a
-/// prebuilt module — lets `vl build`/`-O` output be run end to end); otherwise the
-/// source is compiled through the seed and the emitted module is run. The seed parsed
-/// the command line and refused what it could (`compiler/cli_args.vl`).
-fn run_cmd(cl: &CommandLine) -> Result<()> {
-    use std::io::{IsTerminal, Read};
-    if cl.has("batch") {
-        return run_batch(cl);
-    }
-    PROGRAM_STDIN.store(true, std::sync::atomic::Ordering::Relaxed);
-    let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
-    let link = LinkOpts::of(cl);
-    let inline = cl.owned("inline");
-    let file = cl.owned("file");
-    // The PROGRAM's own arguments — what `__args_count__` / `__args_get__` answer for: the
-    // positionals after the source file, then everything after `--` verbatim.
-    set_program_args(&cl.all("arg").map(String::from).collect::<Vec<_>>());
-    *GLOBAL_DEFINES.lock().unwrap() = defines_of(cl);
-    let compiler = resolve_compiler(cl.owned("compiler"));
-    let js = js_engine::resolve(engine);
-
-    const USAGE: &str = concat!(
-        "usage: vl run <file.vl> [args...] [-- args...] | -e <source> | < stdin\n",
-        "       a program argument that looks like a flag goes after `--`: ",
-        "vl run <file.vl> -- -v\n",
-        "       `vl help run` shows the full flag list",
-    );
-    let profile = ProgramProfile::of(cl);
+/// The engine `vl run`'s program runs on, its profile begun: the run collector, an epoch for
+/// `--profile`'s sampler or the profiler `perf` reads.
+fn program_engine(req: &RunReq) -> Result<Engine> {
+    let profile = req.profile();
     let collector = run_collector()?;
-    let mut run_cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    let mut cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
     match &profile {
         Some(ProgramProfile::Json(_)) => {
-            run_cfg.epoch_interruption(true);
+            cfg.epoch_interruption(true);
         }
         Some(ProgramProfile::Perf(strategy)) => {
-            run_cfg.profiler(*strategy);
+            cfg.profiler(*strategy);
         }
         None => {}
     }
-    let run_engine = Engine::new(&run_cfg)?;
+    let engine = Engine::new(&cfg)?;
     if let Some(p) = profile {
         let copying = matches!(collector, Collector::Auto | Collector::Copying);
-        begin_program_profile(p, &run_engine, copying);
+        begin_program_profile(p, &engine, copying);
     }
-    let gc_stats = maybe_install_gc_stats();
-    // The program's print output goes to THIS process's stdout, so stdout is the
-    // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even
-    // when stderr is still a terminal.
-    let palette = Palette::of(match cl.get("color") {
-        Some("always") => true,
-        Some("never") => false,
+    Ok(engine)
+}
+
+/// `vl run`'s program, as its session's `CMD_RUN` asked, with the arguments after `--`
+/// (`after_dash`) appended to the parse's. A file the seed could not read as source is loaded as
+/// it is: a prebuilt module runs, anything else is refused as the read's failure. The program's
+/// print output goes to this process's stdout, so stdout is what `--color=auto` asks about.
+fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
+    use std::io::IsTerminal;
+    PROGRAM_STDIN.store(true, Ordering::Relaxed);
+    let (externs, args) = req.lists();
+    let mut program_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    program_args.extend(after_dash.iter().cloned());
+    set_program_args(&program_args);
+    *GLOBAL_DEFINES.lock().unwrap() = externs
+        .iter()
+        .filter_map(|spec| spec.split_once('='))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+    let palette = Palette::of(match req.field(1) {
+        "always" => true,
+        "never" => false,
         _ => color_ok(std::io::stdout().is_terminal()),
     });
-
-    // A build flag runs the module `vl build` writes; the seed refused one without a source
-    // file to build.
-    if let (true, Some(f)) = (cl.has("build"), &file) {
-        let built = run_built(f, cl, js.is_none())?;
-        if let Some(js) = &js {
-            return js_engine::run(js, &built);
-        }
-        return finish_gc_stats(gc_stats, run_program(&run_engine, &built, palette));
-    }
-
-    // A file argument (no `-e`): a prebuilt wasm runs directly; else it's source.
-    if let (None, Some(f)) = (&inline, &file) {
-        let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
-        if raw.starts_with(b"\0asm") {
-            if let Some(js) = &js {
-                return js_engine::run(js, &raw);
-            }
-            return finish_gc_stats(gc_stats, run_program(&run_engine, &raw, palette));
-        }
-        let source = String::from_utf8(raw).map_err(|e| {
-            Error::from(e).context(format!("`{f}` is neither UTF-8 VL source nor a wasm module"))
-        })?;
-        return finish_gc_stats(
-            gc_stats,
-            compile_and_run(&compiler, &source, f, &run_engine, palette, link, js.as_ref()),
-        );
-    }
-
-    // `-e` snippet, else stdin — but only when piped: an interactive TTY has
-    // nothing to read, so blocking on stdin would hang forever; show usage.
-    let source = if let Some(src) = inline {
-        src
+    let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
+    let bytes = if req.path.is_empty() {
+        req.bytes
     } else {
-        if std::io::stdin().is_terminal() {
-            eprintln!("{USAGE}");
-            std::process::exit(EXIT_USAGE);
+        let f = &req.path;
+        let raw = std::fs::read(f).map_err(|e| Error::from(e).context(format!("reading `{f}`")))?;
+        if !raw.starts_with(b"\0asm") {
+            let e = match String::from_utf8(raw) {
+                Err(e) => Error::from(e),
+                Ok(_) => Error::msg("it changed while `vl run` read it"),
+            };
+            return Err(e.context(format!("`{f}` is neither UTF-8 VL source nor a wasm module")));
         }
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s)?;
-        s
+        raw
     };
-    if source.trim().is_empty() {
-        eprintln!("{USAGE}");
-        std::process::exit(EXIT_USAGE);
+    if let Some(js) = &js {
+        return js_engine::run(js, &bytes);
     }
-    INLINE_ENTRY.store(true, Ordering::Relaxed);
-    finish_gc_stats(
-        gc_stats,
-        compile_and_run(&compiler, &source, "source.vl", &run_engine, palette, link, js.as_ref()),
-    )
+    let (engine, module) = match req.compiled {
+        Some(c) => c,
+        None => (program_engine(&RunReq { fields: req.fields, ..RunReq::default() })?, None),
+    };
+    let sink = |bytes: &[u8]| {
+        use std::io::Write;
+        stdout_or_stop(std::io::stdout().write_all(bytes));
+    };
+    run_compiled(&engine, &bytes, module, sink, palette)
 }
 
 // ── `vl test` — the runner's MECHANISM half (docs/internals/vl-test-design.md) ──
@@ -9323,6 +9022,11 @@ const CMD_SPAWN: i32 = 22;
 const CMD_WRITE_BYTES: i32 = 23;
 const CMD_SCRATCH: i32 = 24;
 const CMD_COMPILED: i32 = 25;
+/// `vl run`: arm the compile of `-e` or stdin, which reads no entry file, with record `cliCmdData`.
+const CMD_ARM: i32 = 26;
+/// `vl run`: run `buildBytes` (or the file `cliCmdPath` as it is) as `cliCmdData` says
+/// (`RunReq`). The session ends after it; the program runs once the compiler is dropped.
+const CMD_RUN: i32 = 27;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -9547,10 +9251,13 @@ fn cli_pump(args: &[String]) -> Result<()> {
         STRICT_DEFINES.store(false, Ordering::Relaxed);
         STUB_EXTERNS.store(true, Ordering::Relaxed);
     }
-    // The seed to load is the one `--compiler` names: the one flag the host reads.
+    // The seed to load is the one `--compiler` names: the one flag the host reads. A run's
+    // arguments after `--` are its program's.
+    let run = args.first().map(String::as_str) == Some("run");
+    let dash = args.iter().position(|a| a == "--").filter(|_| run).unwrap_or(args.len());
     let mut compiler: Option<String> = None;
     let mut i = 0;
-    while i < args.len() {
+    while i < dash {
         if args[i] == "--compiler" {
             compiler = args.get(i + 1).cloned();
             i += 1;
@@ -9581,23 +9288,29 @@ fn cli_pump(args: &[String]) -> Result<()> {
 
     // `vl build` hands the seed what only the host knows ahead of its own argv: the colour and
     // terminal facts its parse reads, and the `-O` chain's variables (`build_host_arg`).
+    // `vl run` too, with its `--root` and whether stdin is a terminal.
+    let after_dash = args.get(dash + 1..).unwrap_or_default().to_vec();
     let built;
-    let args = if args.first().map(String::as_str) == Some("build") {
-        built = build_argv(&args[1..], false)?;
-        &built[..]
-    } else {
-        args
+    let args = match args.first().map(String::as_str) {
+        Some(cmd @ ("build" | "run")) => {
+            built = build_argv(cmd, &args[1..])?;
+            &built[..]
+        }
+        _ => args,
     };
     let gc_stats = maybe_install_gc_stats();
-    let mut code = match args.first().map(String::as_str) {
-        Some(kind @ ("check" | "build")) => {
+    let (mut code, run) = match args.first().map(String::as_str) {
+        Some(kind @ ("check" | "build" | "run")) => {
             session_cached(kind, args, &compiler, color_arg, fault.as_deref())?
         }
-        _ => pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?,
+        _ => (pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?, None),
     };
     finish_guest_profile();
     if gc_stats {
         print_compile_gc_stats();
+    }
+    if let Some(r) = run {
+        finish_gc_stats(gc_stats, serve_run(r, &after_dash))?;
     }
     if let Some(msg) = unused_defines_error() {
         eprintln!("vl test: {msg}");
@@ -9649,6 +9362,19 @@ struct PumpOut {
     scratch: Scratch,
     /// How many commands the guest issued other than printing and finishing.
     requests: usize,
+    /// `vl run`'s program, from `CMD_RUN`.
+    run: Option<RunReq>,
+}
+
+/// A `vl run` session's `CMD_RUN`: the module `bytes`, or the file `path` to load as it is, and
+/// `fields`, `buildRunData`'s NUL-separated fields after the entry's name. A miss also keeps the
+/// program engine and the module it compiled there, so the run compiles nothing again.
+#[derive(Default)]
+struct RunReq {
+    path: String,
+    bytes: Vec<u8>,
+    fields: String,
+    compiled: Option<(Engine, Option<Module>)>,
 }
 
 impl PumpOut {
@@ -9778,23 +9504,29 @@ fn spawn_tool<'a>(tool: &str, exe: &str, argv: impl Iterator<Item = &'a str>) ->
 /// one, while binaryen's default of one per core cost 1.2-1.7x that and 2.5x the memory.
 const BINARYEN_CORES_DEFAULT: usize = 4;
 
-/// A whole `vl check` or `vl build` run as one compile-cache action of that kind: keyed on the
-/// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd;
+/// A whole `vl check`, `vl build` or `vl run` as one compile-cache action of that kind: keyed on
+/// the seed, the argv the guest is given (with the synthetic `--color=`; a run's only up to its
+/// `--`, after which every argument is the program's), the VL root and the cwd;
 /// its transcript is every module read, root query, directory listing, resolved path and tool
 /// identity of the run and of its pool workers. The result is the session's events in order
 /// and the exit code; a build's writes other than scratch are part of it. A run with an effect
 /// a replay cannot repeat (it read stdin or a file outside its own scratch, a check wrote a
-/// file, a tool failed or printed) and a run that exits 70 are never stored.
+/// file, a tool failed or printed) and a run that exits 70 are never stored. A run's `CMD_RUN` is
+/// part of its result, so a hit runs the program with no seed loaded.
 fn session_cached(
     kind: &str,
     args: &[String],
     compiler: &CompilerSource,
     color_arg: &str,
     fault: Option<&str>,
-) -> Result<i32> {
+) -> Result<(i32, Option<RunReq>)> {
     let action = compile_cache::Action::new(kind, || {
         let (root, cwd) = staged_root_and_cwd();
-        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let keyed = match args.iter().position(|a| a == "--") {
+            Some(d) if kind == "run" => &args[..=d],
+            _ => args,
+        };
+        let mut argv: Vec<&str> = keyed.iter().map(String::as_str).collect();
         argv.push(color_arg);
         Some(vec![
             compiler_hash(compiler)?.to_vec(),
@@ -9805,7 +9537,9 @@ fn session_cached(
     })
     .map(compile_cache::Action::process_wide);
     if action.is_none() {
-        return pump_session(args, compiler, color_arg, fault, &mut PumpOut::default());
+        let mut sink = PumpOut::default();
+        let code = pump_session(args, compiler, color_arg, fault, &mut sink)?;
+        return Ok((code, sink.run));
     }
     let mut hit = false;
     let run = compile_cache::serve(
@@ -9835,7 +9569,7 @@ fn session_cached(
     )?;
     let (code, sink) = run;
     play(sink.capture.as_deref().unwrap_or_default(), hit)?;
-    Ok(code)
+    Ok((code, sink.run))
 }
 
 /// A session result as one stored blob: the exit code, then per event its tag (`0` stdout, `1`
@@ -9856,6 +9590,12 @@ fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
         field(&mut v, a);
         b.into_iter().for_each(|b| field(&mut v, b));
     }
+    if let Some(r) = &sink.run {
+        v.push(3);
+        for f in [r.path.as_bytes(), &r.bytes, r.fields.as_bytes()] {
+            field(&mut v, f);
+        }
+    }
     v
 }
 
@@ -9870,9 +9610,15 @@ fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
     };
     let text = |f: Vec<u8>| String::from_utf8(f).ok();
     let mut events = Vec::new();
+    let mut run = None;
     while at < b.len() {
         let tag = b[at];
         at += 1;
+        if tag == 3 {
+            let (path, bytes, fields) = (text(field(&mut at)?)?, field(&mut at)?, text(field(&mut at)?)?);
+            run = Some(RunReq { path, bytes, fields, compiled: None });
+            continue;
+        }
         events.push(match tag {
             0 => Event::Out(field(&mut at)?),
             1 => Event::Err(text(field(&mut at)?)?),
@@ -9880,7 +9626,7 @@ fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
             _ => return None,
         });
     }
-    Some((code, PumpOut { capture: Some(events), ..PumpOut::default() }))
+    Some((code, PumpOut { capture: Some(events), run, ..PumpOut::default() }))
 }
 
 /// One pump session in a fresh compiler instance: load the compiler, stage argv (with
@@ -9900,8 +9646,9 @@ fn pump_session(
     // with the FILE COUNT; under the null collector the heap only ever grows and a walk
     // of a few dozen files dies with `wasm trap: allocation size too large`. Two copies
     // of this repo's own `compiler/` (54 files) were enough.
-    // A build is a one-shot compile, which `$VL_COMPILE_GC` may run under the null collector.
-    let build = args.first().map(String::as_str) == Some("build");
+    // A build (and a run's) is a one-shot compile, which `$VL_COMPILE_GC` may run under the null
+    // collector.
+    let build = matches!(args.first().map(String::as_str), Some("build" | "run"));
     let engine = if build { one_shot_engine()? } else { copying_seed_engine()? };
     // The seed reads the command line, so one that does not load ends the run with the remedy.
     let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
@@ -9916,7 +9663,7 @@ fn pump_session(
     }
     // A seed that predates `vl build` on the pump still builds the compiler from source, so a
     // refresh can start from it: a plain compile of the entry, written where `-o` names.
-    if build && inst.get_export(&mut store, "buildBytesLen").is_none() {
+    if args[0] == "build" && inst.get_export(&mut store, "buildBytesLen").is_none() {
         sink.side_effect = true;
         return seed_without_build(&args[4..], &engine, compiler);
     }
@@ -9938,15 +9685,12 @@ fn pump_session(
 
     stage_vl_root_and_cwd(&mut store, &inst)?;
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
-    // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's
-    // whether or not the cache is on; names (a strippable tail) only when run reuses the module.
-    let reuse_file = codegen_check_file(args);
+    // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's.
     let mut rep_shadow = false;
     let codegen = args.first().map(String::as_str) == Some("check")
         && args.iter().any(|a| a == "--codegen");
     if codegen {
-        let names = if reuse_file.is_some() { Names::Full } else { Names::Off };
-        arm_compile(&mut store, &inst, names, LinkOpts::default())?;
+        arm_compile(&mut store, &inst, Names::Off, LinkOpts::default())?;
     } else if !build {
         arm_check(&mut store, &inst)?;
     }
@@ -10039,7 +9783,9 @@ fn pump_session(
                 // A missing file commits `found = 0` (the VL program raises its own
                 // unresolvable-import / cannot-read diagnostic).
                 RootIn::note(&root_in, &mut store, &path)?;
+                QUIET_NOT_UTF8.store(!entry_read && args[0] == "run", Ordering::Relaxed);
                 let data = read_module_key(&path);
+                QUIET_NOT_UTF8.store(false, Ordering::Relaxed);
                 // A build's entry read carries its parsed command line, which arms the compile.
                 if !entry_read {
                     entry_read = true;
@@ -10481,16 +10227,6 @@ fn pump_session(
                         if let Some(dir) = &keep_dir {
                             keep_module(dir, &cmd_path.read(&mut store)?, &bytes)?;
                         }
-                        // Only a compile that returned 0: a late emit refusal can leave a
-                        // module that validates. A seed without `cliCompileRc` stores nothing.
-                        let compiled_clean = inst
-                            .get_typed_func::<(), i32>(&mut store, "cliCompileRc")
-                            .is_ok_and(|f| f.call(&mut store, ()).is_ok_and(|rc| rc == 0));
-                        if let (Some(f), None, true) = (reuse_file, fault, compiled_clean) {
-                            if cmd_path.read(&mut store)? == f {
-                                codegen_check_stores(compiler, f, &bytes);
-                            }
-                        }
                         validate_commit.call(&mut store, 1)?;
                     }
                     Err(text) => {
@@ -10561,6 +10297,35 @@ fn pump_session(
                 stage_bytes_in(&mut store, &inst, &faulted)?;
                 let commit = validate_commit_of(&mut store, &inst)?;
                 commit_verdict(&mut store, &result_in, &commit, verdict)?;
+            }
+            CMD_ARM => {
+                entry_read = true;
+                let record = cmd_data.read(&mut store)?;
+                rep_shadow = arm_build(&mut store, &inst, &record)?;
+            }
+            CMD_RUN => {
+                let path = cmd_path.read(&mut store)?;
+                let data = cmd_data.read(&mut store)?;
+                let (entry, fields) = data.split_once('\0').unwrap_or((&data, ""));
+                let mut req = RunReq { path, bytes: Vec::new(), fields: fields.to_string(), compiled: None };
+                // A file loaded as it is reads nothing a replay could repeat.
+                sink.side_effect |= !req.path.is_empty();
+                if req.path.is_empty() {
+                    req.bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
+                    // The module the program engine refuses is located while the compiler that
+                    // emitted it is live; one it accepts is not compiled again for the run.
+                    if js_engine::resolve(js_engine::engine_named(req.field(0))).is_none() {
+                        let engine = program_engine(&req)?;
+                        match from_user(user_module(&engine, &req.bytes)) {
+                            Ok(m) => req.compiled = Some((engine, Some(m))),
+                            Err(e) => {
+                                let e = locate_invalid_module(e, Some((store, inst)), entry, Some(&req.bytes), true);
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                sink.run = Some(req);
             }
             other => bail!("vl: unknown CLI command {other} from the wasm pump"),
         }
@@ -11005,6 +10770,9 @@ fn real_main() -> Result<()> {
         Some("fmt" | "check" | "test" | "type" | "addr2line" | "build") => {
             from_compiler(cli_pump(&args[1..]))
         }
+        Some("run") if !args.iter().skip(2).take_while(|a| *a != "--").any(|a| a == "--batch") => {
+            cli_pump(&args[1..])
+        }
         // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
         // and every usage error itself.
         _ => {
@@ -11016,7 +10784,7 @@ fn real_main() -> Result<()> {
                 DiagStyle::set(DiagStyle { concise: cl.has("concise"), color });
             }
             match cl.get("cmd").unwrap_or_default() {
-                "run" => run_cmd(&cl),
+                "run" => run_batch(&cl),
                 "seed" => seed_cmd(&cl),
                 "std" => std_cmd(&cl),
                 other => bail!("the seed parsed a command this host does not run: `{other}`"),

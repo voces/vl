@@ -26,6 +26,10 @@ import {
   buildPath,
   buildRefusalNotes,
   buildResume,
+  buildRunArgv,
+  buildRunData,
+  buildRunRoot,
+  buildStdinTty,
 } from "./cli_build"
 import {
   typeAt,
@@ -52,6 +56,7 @@ import {
   ARGS_READ_BYTES,
   ARGS_REALPATH,
   ROOT_EMPTY,
+  argsAll,
   argsBegin,
   argsColorErr,
   argsExitCode,
@@ -140,6 +145,9 @@ import {
   modKeyScheme,
   modPendingCount,
   modReset,
+  modRootCommit,
+  modRootDirPush,
+  modRootKeyPush,
   modSrcOf,
   rcoalModuleAt,
   redunModuleAt,
@@ -269,6 +277,8 @@ const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME
 const CMD_CACHE_GET = 20        // look up the cache entry `cliCmdPath` (kind) + `cliCmdData` (key)
 const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss left open
 const CMD_COMPILED = 25         // `vl build`: the compile of `cliCmdPath` returned `cliCmdData`
+const CMD_ARM = 26              // `vl run`: arm the compile with the parsed build `cliCmdData`
+const CMD_RUN = 27              // `vl run`: run the module (`cliCmdPath`, or `buildBytes`)
 
 // The process exit codes (`docs/cli.md`). The host reports
 // the same table, and `tests/vl-scripts/cli_host_tables.test.vl` holds the two equal.
@@ -317,6 +327,9 @@ const ST_TYPE_CACHED = 33     // got `vl type`'s cache lookup for its file's lis
 const ST_TYPE_STORED = 34     // the host took the listing a cold `vl type` computed
 const ST_BUILD_COMPILED = 35  // the host took `vl build`'s compile (`CMD_COMPILED`)
 const ST_BUILD = 36           // the host served a `cli_build.vl` request
+const ST_RUN_STDIN = 37       // got `vl run`'s source from stdin
+const ST_RUN_ARMED = 38       // the host armed `vl run`'s compile of `-e` or stdin
+const ST_RUN_DONE = 39        // the host ran `vl run`'s module
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -423,6 +436,10 @@ let cliPrefUnlinted = 0
 // the per-file action and the finish differ.
 let cliCmd = 0         // subcommand: 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
 let cliBuildHost = ""  // `vl build`: the host's facts (`--build-host=`), until the parse is done
+let cliRun = 0         // 1 under `vl run`
+let cliRunData = ""    // `vl run`: `CMD_RUN`'s fields (`buildRunData`)
+let cliRunSrc = ""     // `vl run`: the source of `-e` or stdin
+let cliRunInline = 0   // `vl run`: the source is 0 a file, 1 `-e`, 2 stdin
 let cliFmtWrite = 0    // -w / --write (rewrite in place)
 let cliFmtCheck = 0    // --check (CI gate: nonzero exit on any drift)
 let cliFmtDrift = 0    // count of not-already-formatted files (--check)
@@ -5247,7 +5264,9 @@ function cliFmtFinish() {
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
   if cliArgs.length > 0 && cliArgs[0] == "args" { return cliArgsStart() }
-  if cliArgs.length > 4 && cliArgs[0] == "build" { return cliBuildParse() }
+  if cliArgs.length > 4 && (cliArgs[0] == "build" || cliArgs[0] == "run") {
+    return cliBuildParse()
+  }
   if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
   // The caller's own argv is all but the host's trailing `--color=`.
   const n = cliArgs.length - 1
@@ -5658,6 +5677,7 @@ function cliArgsServe(req: i32) {
   if argsHelpTopic() != "" {
     cliJsonOut = helpCommand(argsHelpTopic(), cliColor != 0)
   } else if code == 0 && cliBuildHost != "" {
+    if argsGet("cmd") == "run" { return cliRunStart() }
     return cliBuildStart()
   } else if code == 0 {
     cliJsonOut = "vl-args\n" + argsRecord()
@@ -5754,7 +5774,7 @@ function cliBuildParse() {
   const n = cliArgs.length - 1
   cliColor = if cliArgs[n] == "--color=always" { 1 } else { 0 }
   cliBuildHost = cliArgs[3].slice(13, cliArgs[3].length)
-  const a: string[] = ["args", cliArgs[1], cliArgs[2], "build"]
+  const a: string[] = ["args", cliArgs[1], cliArgs[2], cliArgs[0]]
   for x in cliArgs.slice(4, n) { a.push(x) }
   return cliArgsServe(argsBegin(a))
 }
@@ -5768,6 +5788,12 @@ function cliBuildStart() {
   cliCmdData = argsRecord()
   cliCmd = 4
   cliDirMode = 0
+  if cliRunInline != 0 {
+    if cliRunInline == 1 { return cliRunSource() }
+    if buildStdinTty() { return cliRunUsage() }
+    cliState = ST_RUN_STDIN
+    return CMD_READ_STDIN
+  }
   cliCmdPath = cliCurFile
   cliState = ST_CHECK_READ
   return CMD_READ_FILE
@@ -5795,10 +5821,57 @@ function cliBuildCompiled() {
 // Hands one `cli_build.vl` request, a pump command, to the host; `CMD_DONE` ends with its exit code.
 function cliBuildServe(cmd: i32) {
   cliCmdPath = buildPath()
-  cliCmdData = buildData()
+  cliCmdData = if cmd == CMD_RUN { cliCurFile + "\0" + cliRunData } else { buildData() }
   cliExit = buildExit()
   cliState = if cmd == CMD_DONE { ST_DONE } else { ST_BUILD }
   return cmd
+}
+
+// `vl run`: the parsed run, compiled as the `vl build` of its source (`buildRunArgv`), whose
+// module `cli_build.vl` hands to the host to run.
+function cliRunStart() {
+  const last = cliArgs.length - 2
+  let i = 4
+  while i <= last && cliArgs[i] != "--" { i = i + 1 }
+  cliRun = 1
+  cliRunData = buildRunData(if i <= last { last - i } else { 0 })
+  cliRunSrc = argsGet("inline")
+  cliRunInline = if argsAll("inline").length > 0 { 1 } else if argsGet("file") == "" { 2 } else { 0 }
+  const a: string[] = ["args", cliArgs[1], "--stdout-tty=no", "build"]
+  for x in buildRunArgv() { a.push(x) }
+  return cliArgsServe(argsBegin(a))
+}
+
+// `-e`'s or stdin's source, compiled as `source.vl` under the `--root` directory.
+function cliRunSource() {
+  let blank = true
+  for c in cliRunSrc {
+    if c != ' ' && c != '\t' && c != '\n' && c != '\r' { blank = false }
+  }
+  if blank { return cliRunUsage() }
+  for c in "source.vl" { modRootKeyPush(c) }
+  for c in buildRunRoot() { modRootDirPush(c) }
+  modRootCommit()
+  cliState = ST_RUN_ARMED
+  return CMD_ARM
+}
+
+function cliRunUsage() {
+  cliOut = [
+    "usage: vl run <file.vl> [args...] [-- args...] | -e <source> | < stdin",
+    "       a program argument that looks like a flag goes after `--`: vl run <file.vl> -- -v",
+    "       `vl help run` shows the full flag list",
+  ]
+  cliExit = EXIT_USAGE
+  return cliBeginPrint()
+}
+
+// A file the host runs as it finds it: a prebuilt module, or one it cannot read as source.
+function cliRunFile() {
+  cliCmdPath = cliCurFile
+  cliCmdData = cliCurFile + "\0" + cliRunData
+  cliState = ST_RUN_DONE
+  return CMD_RUN
 }
 
 export function cliNext() {
@@ -5844,6 +5917,7 @@ export function cliNext() {
       // that vanished mid-walk → skip it. Under `--batch` neither: the entry gets a
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
+      if cliRun != 0 { return cliRunFile() }
       if cliCmd == 4 {
         cliOut = [
           "Error: reading `" + cliCurFile + "`",
@@ -5865,6 +5939,11 @@ export function cliNext() {
     // Check the file module-aware, resolving its imports. For `--fix`,
     // `cliCheckCurFile` applies the safe edits after the resolved check, writes the
     // source, and re-enters here via `ST_FIX_WROTE`.
+    if cliRun != 0
+      && cliFileSrc.length >= 4
+      && cliFileSrc.slice(0, 4) == "\0asm" {
+      return cliRunFile()
+    }
     cliEntrySrc = cliFileSrc
     cliSrcCachePut(cliCurFile, cliFileSrc, 1)
     return cliBeginCheck()
@@ -5952,6 +6031,20 @@ export function cliNext() {
     return cliBuildServe(
       buildResume(cliFileFound, cliFileSrc, cliBytesIn, cliValidateMsg),
     )
+  }
+  if st == ST_RUN_STDIN {
+    cliRunSrc = cliFileSrc
+    return cliRunSource()
+  }
+  if st == ST_RUN_ARMED {
+    cliFileSrc = cliRunSrc
+    cliFileFound = 1
+    cliState = ST_CHECK_READ
+    return cliNext()
+  }
+  if st == ST_RUN_DONE {
+    cliState = ST_DONE
+    return CMD_DONE
   }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }

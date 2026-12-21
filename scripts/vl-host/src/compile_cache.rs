@@ -229,18 +229,6 @@ thread_local! {
 static SHARED: std::sync::Mutex<Option<Reads>> = std::sync::Mutex::new(None);
 static SHARED_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The reads the running process-wide action has recorded so far, sorted and deduplicated as
-/// its store takes them; `None` while none records (the cache off, or a bypass variable set).
-pub fn shared_reads() -> Option<Reads> {
-    if !SHARED_ON.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
-    }
-    let mut reads = SHARED.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.clone();
-    reads.sort();
-    reads.dedup();
-    Some(reads)
-}
-
 /// Mark this process's runs unstorable: it read something a replay cannot read again.
 pub fn unrepeatable() {
     UNREPEATABLE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -472,13 +460,6 @@ impl Action {
         None
     }
 
-    /// Store `bytes` under this action with `reads` as the transcript a lookup replays, for a
-    /// result another action computed: `vl check --codegen` stores the module `vl run` and
-    /// `vl build` would emit, under their keys.
-    pub fn store_for(&self, reads: Reads, bytes: &[u8]) {
-        self.store(reads, bytes);
-    }
-
     fn store(&self, reads: Reads, bytes: &[u8]) {
         if UNREPEATABLE.load(std::sync::atomic::Ordering::Relaxed) {
             return self.trace("not stored (unrepeatable read)");
@@ -628,17 +609,6 @@ impl GuestPending {
 impl Drop for GuestPending {
     fn drop(&mut self) {
         RECORDING.with(|r| r.borrow_mut().take());
-    }
-}
-
-/// Whether an error made now carries a captured backtrace in its printed form
-/// (`RUST_LIB_BACKTRACE`, else `RUST_BACKTRACE`, not `0`). A refusal's text is then a
-/// function of where it was made, so a refusal is not stored.
-pub fn backtraces_on() -> bool {
-    let on = |v: std::ffi::OsString| !v.is_empty() && v != "0";
-    match std::env::var_os("RUST_LIB_BACKTRACE") {
-        Some(v) => on(v),
-        None => std::env::var_os("RUST_BACKTRACE").is_some_and(on),
     }
 }
 
