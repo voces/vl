@@ -108,11 +108,9 @@ print(p == q) // prints false
 
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
 > question with its own operator. Comparing only the narrower type's fields would make `==` depend
-> on the type a value is read at, which a delivery that drops fields hides. Go and Kotlin compare an
-> interface value or a data class by its runtime type and then its fields; VL, being structural
-> ([T4.1](#t4-1)), compares the shape and then the field values, so two records that are
-> equal at their own types are equal at a narrower one. Comparing the record underneath fixes a
-> meaning: it is one-way; reversing it would make `p == q` above print `true`. Records are one
+> on the type a value is read at, which a delivery that drops fields hides. Being structural
+> ([T4.1](#t4-1)), `==` compares the shape and then the field values, so two records that are
+> equal at their own types are equal at a narrower one. Records are one
 > value only at one shape, as numbers are only at one type ([E3.1](expressions.md#e3-1)), so `==`
 > stays transitive and a record shape has one equality and one key hash.
 
@@ -379,9 +377,6 @@ built, and a position that cannot be specialised (a mixed list, a function-typed
 record field) is refused. A write through a read-only field is refused at the write. This gives
 [T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
 
-Once built, the permitted deliveries, the shallowness and "not a freeze" fix meanings, so the rule
-is one-way: a deep or freezing read-only would be a new spelling, not a change to this one.
-
 > Status: not scheduled: built when a consumer asks. Lists only today; a
 > read-only field and `readonly R` are parse errors (D2101).
 
@@ -473,8 +468,7 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 > make every read of it test the stored type, while widening the fresh arm costs nothing, and an
 > arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
 > Where neither fits the other, the fields join as their values would. [T3.6](types.md#t3-6) governs bare
-> numbers only and does not reach record fields (D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
-> `{f: i32 | f64}` would change what `x is f64` prints above. A lambda and a named function are
+> numbers only and does not reach record fields (D18985). A lambda and a named function are
 > one body, so the spelling of the function never changes its result type.
 
 ## <a id="t5"></a>T5. Nullability
@@ -539,7 +533,7 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 `x?.f` is `null` whenever `x` is `null`, also when `x`'s type is only `null`: a binding of
 `null`, or a hole or type parameter handed `null`. Outside a generic instance this is the
 `dead-optional-chain` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)): the expression is
-always `null`. The door is one-way: refusing it would refuse `n(null)` below.
+always `null`.
 
 ```vl
 type P = { n: i32 }
@@ -568,8 +562,7 @@ skipped step's arguments and subscripts are not evaluated. Otherwise each step r
 chain has reached as the same step written without the guard would. The chain's type is its last
 step's type joined with `null` ([T3.6](types.md#t3-6)), so `?.` itself reads any member a `.` reads.
 When the receiver of the first `?.` is only ever `null` ([T5.2](#t5-2)), the whole chain is `null`
-however many steps follow. A `?.` whose receiver cannot be `null` reads as `.` does, as in
-TypeScript.
+however many steps follow. A `?.` whose receiver cannot be `null` reads as `.` does.
 
 ```vl
 type P = { xs: i32[], name: string }
@@ -646,17 +639,13 @@ print(g({ xs: [4, 5, 6] })) // prints 3
 > second step (D18799), and a method step in an un-annotated or generic body is refused at a
 > nullable instance (D18802).
 
-The door is one-way: guarding only the next step would refuse `p?.xs.length` above, and would
-evaluate `arg()` in `run(null)`.
-
 > Why: one `?.` answers one question, whether its receiver is there, so the steps written after it
 > belong to the same answer; a guard that stopped after one step would make `p?.xs.length` read
-> `.length` off `null`. TypeScript, JavaScript, C# and Swift short-circuit the whole chain the same
-> way, and Kotlin's per-step `?.` would add a `?.` to every later step. A step's own `null` is not
-> absorbed, so a nullable field read without `?.` stays an error, as in TypeScript, rather than
-> silently turning into the chain's `null`. A write through a chain is refused, as in JavaScript
-> and TypeScript: Swift and C# allow it and skip the right side when the chain meets `null`, which
-> would make one `=` a conditional write whose right side may not run.
+> `.length` off `null`. A per-step `?.`
+> would add a `?.` to every later step. A step's own `null` is not absorbed, so a nullable field
+> read without `?.` stays an error rather than silently turning into the chain's `null`. A write
+> through a chain is refused: skipping the right side when the chain meets `null` would make one
+> `=` a conditional write whose right side may not run.
 
 <a id="t5-3"></a>**T5.3** `let x = null` declares a binding whose type is `T | null`, where `T` comes from
 its later stores. `let x: T` with no initialiser is not nullable. It must be assigned on
@@ -683,8 +672,7 @@ print(x) // refused: `x` is used before it is assigned
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
 neither takes its element type from what is written to it. While nothing written to it fixes
-one, its element type is open (shown `never[]`), and it fits every `is T[]`. Accepting the
-unwritten empty literal is one-way: refusing it later would break `const xs = []`.
+one, its element type is open (shown `never[]`), and it fits every `is T[]`.
 
 ```vl
 const xs = [1, 2]
@@ -759,8 +747,7 @@ print(xs.length) // prints 1
 > writes keeps the answer independent of statement order; a pin by the first demand would make a
 > later test of another type silently false. A binding of the narrowed read takes the tested type
 > when it is made, so it is a demand even where nothing reads it, an exception to an arm that
-> contributes nothing. That a narrowed read fixes the type is one-way: reversing it changes what a
-> later `is` prints.
+> contributes nothing.
 
 > Status: a write outside an arm after an arm's demand of another type is refused (D19888). A user
 > function called as `x.f()` on a narrowed unwritten collection is taken as a look-in, so it makes
@@ -793,8 +780,8 @@ print(xs.length) // prints 4
 ```
 
 > Why: An arm that contributes nothing must not change what a program's `is` answers. A callback
-> that pushes on every call must still end, and fixing the length at entry is JavaScript's rule;
-> `map` traps where JavaScript would leave a hole, since a list has no hole.
+> that pushes on every call must still end, so the length is fixed at entry;
+> `map` traps rather than leave a hole, since a list has no hole.
 
 <a id="t6-2"></a>**T6.2** A list is a shared reference. A mutable `S[]` is not a `T[]` for any `S` other than `T`,
 whether or not the element's storage changes, because a write through the `T[]` could store a `T`
@@ -906,8 +893,7 @@ A list binding that holds only literals, which nothing else holds, is fresh, as 
 is ([T4.5](#t4-5)): delivered to a wider list type of its own kind (`i32[]` to `i64[]`, `f32[]`
 to `f64[]`), it adopts that type at every read, before the delivery and after it. A delivery of
 the other kind is refused, since a binding never changes kind ([T2.5](types.md#t2-5)), and so is an
-existing list. This is Rust's camp: a literal's width comes from its uses, its kind from its
-spelling.
+existing list. A literal's width comes from its uses, its kind from its spelling.
 
 A fresh list binding adopts its destination's type when it has one destination, or destinations
 that differ only by wider record fields, where it is built as the wider ([T4.5](#t4-5)). Otherwise
@@ -1038,16 +1024,11 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
 > each call ([functions.md §T9.1](functions.md#t9-1)).
 
-> Why: the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
-> SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
+> Why: the key relation is `==` with one chosen change, reflexivity at float leaves: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
 > set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
-> `0`, as Java's `equals` does, is worse for numeric and JSON keys. A stored key is never copied
-> or rewritten, as Python's `dict` and Java's and Rust's `HashMap` keep the first-inserted key
-> (JS rewrites only a bare `-0`, for its number-key history), so one rule holds at every leaf, a
-> key aliases the caller's value for every key type, and no key type pays for the rule. The choice is one-way,
-> since an IEEE rule would change the second example's `2` then `1`; keeping the first spelling is
-> one-way too, since a canonical store would change the first example's `-Infinity` to
-> `Infinity`. A key mutated after insertion is lost rather than re-hashed, as in Java.
+> `0` is worse for numeric and JSON keys. A stored key is never copied
+> or rewritten, so one rule holds at every leaf, a
+> key aliases the caller's value for every key type, and no key type pays for the rule. A key mutated after insertion is lost rather than re-hashed.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
