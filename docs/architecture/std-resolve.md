@@ -39,7 +39,7 @@ and auto-import's specifier choice read the compiler's keys, not a copy of its a
 holding a `vl.json` file or a `.git` entry ([modules.md M3.7](../spec/modules.md#m3-7)). The host
 owns the walk, as it owns every read: `scripts/vl-host/src/main.rs:module_root_of` answers a root
 query, and with no marker above the file it answers `--root`, which the host reads from its own
-command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. Every
+command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone, which the seed commits (`cliRunSource`). Every
 compile asks its entry's root as a recorded read (`note_compiling`), which a cache hit replays, so a
 `vl.json` holding more than whitespace stops every compiling command with exit 1. The answer is staged beside the module's source
 (`RootIn`, `modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every

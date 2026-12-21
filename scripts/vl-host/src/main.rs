@@ -2859,8 +2859,8 @@ impl StrOut {
 /// (`vlRootPush`/`vlRootCommit`), and this process's cwd (`cwdPush`/`cwdCommit`) —
 /// what a relative CLI argument resolves against, without which `cd /tmp/proj &&
 /// vl check std/evil.vl` passed as std by spelling alone (D2355 review round 2).
-/// Shared by `cli_pump` (fmt/check/test) and `stage_program` (build/run), so the
-/// three commands agree. An older seed lacks these exports; `.ok()` then leaves
+/// Every pump session and `stage_program` (`inlay_probe`) stage them here, so all
+/// commands agree. An older seed lacks these exports; `.ok()` then leaves
 /// every such rule declining, same as before them.
 fn stage_vl_root_and_cwd(store: &mut Store<()>, inst: &Instance) -> Result<()> {
     let (root, cwd) = staged_root_and_cwd();
@@ -2896,7 +2896,7 @@ fn staged_root_and_cwd() -> (String, String) {
         .ok()
         .map(|c| c.to_string_lossy().into_owned());
     // The guest compares `/`-separated keys (`checkOriginKeyOf`), so Windows paths are
-    // staged with forward slashes, as `stage_program` stages the entry path.
+    // staged with forward slashes.
     let slash = |s: String| {
         if cfg!(windows) {
             s.replace('\\', "/")
@@ -7302,12 +7302,17 @@ impl RunReq {
         self.fields.split('\0').nth(i).unwrap_or_default()
     }
 
-    /// The `--extern` specs, then the program's arguments before `--`.
-    fn lists(&self) -> (Vec<&str>, Vec<&str>) {
+    /// Stages the `--extern` specs for the program and returns the fields after them.
+    fn stage_externs(&self) -> Vec<&str> {
         let n = self.field(4).parse::<usize>().unwrap_or(0);
-        let rest: Vec<&str> = self.fields.split('\0').skip(5).collect();
-        let (ext, args) = rest.split_at(n.min(rest.len()));
-        (ext.to_vec(), args.to_vec())
+        let mut rest = self.fields.split('\0').skip(5);
+        *GLOBAL_DEFINES.lock().unwrap() = rest
+            .by_ref()
+            .take(n)
+            .filter_map(|spec| spec.split_once('='))
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        rest.collect()
     }
 
     fn profile(&self) -> Option<ProgramProfile> {
@@ -7350,15 +7355,10 @@ fn program_engine(req: &RunReq) -> Result<Engine> {
 fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
     use std::io::IsTerminal;
     PROGRAM_STDIN.store(true, Ordering::Relaxed);
-    let (externs, args) = req.lists();
+    let args = req.stage_externs();
     let mut program_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     program_args.extend(after_dash.iter().cloned());
     set_program_args(&program_args);
-    *GLOBAL_DEFINES.lock().unwrap() = externs
-        .iter()
-        .filter_map(|spec| spec.split_once('='))
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-        .collect();
     let palette = Palette::of(match req.field(1) {
         "always" => true,
         "never" => false,
@@ -7440,25 +7440,22 @@ fn serve_batch(
     compiler: &CompilerSource,
     fault: Option<&str>,
 ) -> Result<()> {
-    let (externs, rest) = req.lists();
-    let (out_dir, timeout, concise, cases) = match rest.as_slice() {
-        [d, t, c, cases @ ..] => (*d, t.parse::<u64>().ok(), *c == "1", cases),
+    let rest = req.stage_externs();
+    let (out_dir, timeout, flags, cases) = match rest.as_slice() {
+        [d, t, f, cases @ ..] => (*d, t.parse::<u64>().ok(), *f, cases),
         _ => bail!("vl run --batch: the seed sent no out dir"),
     };
     if timeout.is_some() && !matches!(compile_collector()?, Collector::Copying) {
         bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
     }
-    let flags: &[String] = if concise { &["--concise".to_string()] } else { &[] };
-    let mut argv = build_argv("run", flags)?;
+    let flags: Vec<String> = flags.split('\n').map(str::to_string).collect();
+    let mut argv = build_argv("run", &flags)?;
     argv[1] = "--color-stderr=never".to_string();
     let cases: Vec<(&str, &str)> = cases.chunks_exact(2).map(|c| (c[0], c[1])).collect();
-    let workers = if compile_pool_allowed() { test_compile_workers(0, cases.len()) } else { 1 };
+    // `--case-timeout` is wall time, so a timed case compiles alone.
+    let pooled = timeout.is_none() && compile_pool_allowed();
+    let workers = if pooled { test_compile_workers(0, cases.len()) } else { 1 };
     STRICT_DEFINES.store(false, Ordering::Relaxed);
-    *GLOBAL_DEFINES.lock().unwrap() = externs
-        .iter()
-        .filter_map(|spec| spec.split_once('='))
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-        .collect();
     let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
     std::fs::create_dir_all(out_dir)
         .map_err(|e| Error::from(e).context(format!("creating --out-dir `{out_dir}`")))?;
@@ -8771,7 +8768,7 @@ const CMD_ARM: i32 = 26;
 /// (`RunReq`). The session ends after it; the program runs once the compiler is dropped.
 const CMD_RUN: i32 = 27;
 /// `vl run --batch`: run each case as a `vl run` session (`RunReq`, its fields followed by the out
-/// dir, `--case-timeout`, `1` under `--concise`, and each case's output name and file).
+/// dir, `--case-timeout`, the flags of every case one per line, and each case's name and file).
 const CMD_RUN_BATCH: i32 = 28;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
@@ -8997,12 +8994,11 @@ fn cli_pump(args: &[String]) -> Result<()> {
         STRICT_DEFINES.store(false, Ordering::Relaxed);
         STUB_EXTERNS.store(true, Ordering::Relaxed);
     }
-    // The seed to load is the one `--compiler` names: the one flag the host reads. A run's
-    // arguments after `--` are its program's; every argument of a `--batch` is the batch's.
+    // The seed alone parses a command line. The host reads what it needs before a seed is loaded,
+    // or on a cache hit, which loads none: `--compiler`, `--root` (`root_flag`), and a run's `--`,
+    // after which every argument is its program's.
     let run = args.first().map(String::as_str) == Some("run");
     let dash = args.iter().position(|a| a == "--").filter(|_| run).unwrap_or(args.len());
-    let batch = run && args[..dash].iter().any(|a| a == "--batch");
-    let dash = if batch { args.len() } else { dash };
     let mut compiler: Option<String> = None;
     let mut i = 0;
     while i < dash {
@@ -9048,21 +9044,23 @@ fn cli_pump(args: &[String]) -> Result<()> {
     };
     let gc_stats = maybe_install_gc_stats();
     // The session is the compiler's; a run's program runs after it.
-    let mut out = PumpOut::default();
-    let (mut code, run) = from_compiler(match args.first().map(String::as_str) {
-        Some(kind @ ("check" | "build" | "run")) if !batch => {
+    let (mut code, out) = from_compiler(match args.first().map(String::as_str) {
+        Some(kind @ ("check" | "build" | "run")) => {
             session_cached(kind, args, &compiler, color_arg, fault.as_deref())
         }
-        _ => pump_session(args, &compiler, color_arg, fault.as_deref(), &mut out).map(|c| (c, None)),
+        _ => {
+            let mut out = PumpOut::default();
+            pump_session(args, &compiler, color_arg, fault.as_deref(), &mut out).map(|c| (c, out))
+        }
     })?;
-    if let (Some(r), Some(seed)) = (out.run.take(), out.seed.take()) {
+    if let Some((r, seed)) = out.batch {
         serve_batch(r, &seed, &compiler, fault.as_deref())?;
     }
     finish_guest_profile();
     if gc_stats {
         print_compile_gc_stats();
     }
-    if let Some(r) = run {
+    if let Some(r) = out.run {
         finish_gc_stats(gc_stats, serve_run(r, &after_dash))?;
     }
     if let Some(msg) = unused_defines_error().filter(|_| args[0] == "test") {
@@ -9095,10 +9093,12 @@ struct PumpOut {
     scratch: Scratch,
     /// How many commands the guest issued other than printing and finishing.
     requests: usize,
-    /// `vl run`'s program, from `CMD_RUN`; `vl run --batch`'s, from `CMD_RUN_BATCH`.
+    /// `vl run`'s program, from `CMD_RUN`.
     run: Option<RunReq>,
-    /// The loaded seed: `CMD_RUN_BATCH` leaves the batch's here, and a case's session starts with
-    /// it, instantiating that and leaving its module for the batch's engine to compile.
+    /// `vl run --batch`'s cases, from `CMD_RUN_BATCH`, and the loaded seed they compile on.
+    batch: Option<(RunReq, (Engine, Module))>,
+    /// A batch case's session starts with the batch's seed here, instantiates that and leaves its
+    /// module for the batch's engine to compile.
     seed: Option<(Engine, Module)>,
 }
 
@@ -9255,10 +9255,10 @@ fn session_cached(
     compiler: &CompilerSource,
     color_arg: &str,
     fault: Option<&str>,
-) -> Result<(i32, Option<RunReq>)> {
+) -> Result<(i32, PumpOut)> {
     let (code, sink, hit) = session_result(kind, args, compiler, color_arg, fault, None)?;
     play(sink.capture.as_deref().unwrap_or_default(), hit)?;
-    Ok((code, sink.run))
+    Ok((code, sink))
 }
 
 /// `session_cached`'s session, its captured events unplayed, and whether it was a hit. A
@@ -10061,13 +10061,16 @@ fn pump_session(
             }
             CMD_ARM => {
                 entry_read = true;
+                *COMPILING.lock().unwrap() = Some("source.vl".to_string());
                 note_compile_collector(cmd_path.read(&mut store)?.parse().unwrap_or(0));
                 let record = cmd_data.read(&mut store)?;
                 rep_shadow = arm_build(&mut store, &inst, &record)?;
             }
             CMD_RUN_BATCH => {
-                sink.seed = Some((engine.clone(), compiler_module.clone()));
-                sink.run = Some(RunReq { fields: cmd_data.read(&mut store)?, ..RunReq::default() });
+                // The cases are cached one by one.
+                sink.side_effect = true;
+                let req = RunReq { fields: cmd_data.read(&mut store)?, ..RunReq::default() };
+                sink.batch = Some((req, (engine.clone(), compiler_module.clone())));
             }
             CMD_RUN => {
                 let path = cmd_path.read(&mut store)?;

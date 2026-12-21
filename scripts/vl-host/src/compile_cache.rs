@@ -2,7 +2,7 @@
 // (§4.1, §4.2). On by default outside CI: `VL_NO_CACHE=compile` (or `1`) turns it off, `$CI` set
 // turns it off unless `VL_COMPILE_CACHE=1`.
 //
-// An ACTION is one compile in a fresh compiler instance (`vl run` of a source file, one pooled
+// An ACTION is one compile in a fresh compiler instance (one `vl run`, one pooled
 // `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows
 // before the guest runs: the action kind, the resolved seed's SHA-256, this host's build id, every
 // keyed environment variable, and the values the host stages (argv with the resolved colour,
@@ -13,15 +13,15 @@
 // told the same things, so it would have emitted the same bytes, and the result is served.
 //
 // A compile stores the guest's emitted bytes, or the text of a refusal the compiler reported,
-// which a hit prints again with the same exit code. A trap, an invalid module, and any run
-// under a bypass variable store nothing. Kinds `check` and `build` are one whole command-pump
-// session: the transcript also holds every root query, directory listing, resolved path and
+// which a hit prints again with the same exit code. A trap, a module the compile's engine refuses,
+// and any run under a bypass variable store nothing. Kinds `check`, `build`, `run` and `run-case`
+// (a `vl run --batch` case) are one whole command-pump session: the transcript also holds every root query, directory listing, resolved path and
 // tool identity of the run and its pool workers, and the result is the session's output,
 // writes and exit code (see `session_cached`). The guest keys its own kinds: `type` (one
 // file's listing) and `opt` (a `-O` chain, keyed on the bytes it is given, whose result is the
 // final module and its source map) ask with `CMD_CACHE_GET`, and on a miss the host records the
 // reads until the guest hands the result back (`CMD_CACHE_PUT`). Kind `args` is the seed's
-// parse of a `vl run`/`seed`/`std` command line, with the same result; one that asked the host
+// parse of a `vl help`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
 use std::cell::RefCell;
