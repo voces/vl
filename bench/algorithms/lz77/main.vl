@@ -1,0 +1,175 @@
+// LZ77 compression of generated text: a hash-chain match finder, a byte-level token format
+// and the decoder that inverts it.
+//
+// Each round builds a SIZE-byte corpus of words drawn from a random vocabulary, skewed toward
+// the first words, with spaces, commas and line breaks between them. The compressor walks it
+// greedily: a hash of the next 3 bytes heads a chain of earlier positions, and it follows up to
+// CHAIN links within a WINDOW-byte window for the longest match of MIN_MATCH to MAX_MATCH
+// bytes. Tokens are grouped by eight behind a flag byte: a literal is its byte, a match is
+// 2 bytes of distance and 1 of length. The decoder rebuilds the corpus and the round checks it
+// byte for byte. Prints the input and compressed bytes, the literal and match counts, the
+// rounds that survived the round trip and a checksum of the compressed streams.
+
+import { filled } from "std:array"
+import { zeroBytes } from "std:bytes"
+
+const ROUNDS = 12
+const SIZE = 1 << 20
+const VOCAB = 2_000
+const WINDOW = 1 << 15
+const MIN_MATCH = 3
+const MAX_MATCH = 258
+const CHAIN = 24
+const HASH_BITS = 15
+const MOD: i64 = 1_000_000_007
+
+type Stats = { literals: i32, matches: i32 }
+
+let seed: i64 = 1977
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function corpus(size: i32): u8[] {
+  const words: u8[][] = []
+  for w in 0 until VOCAB {
+    const word: u8[] = []
+    for c in 0 until 2 + rand() % 8 { word.push(97 + rand() % 26) }
+    words.push(word)
+  }
+  const text: u8[] = []
+  while text.length < size {
+    for c in words[rand() % (1 + rand() % VOCAB)] {
+      if text.length < size { text.push(c) }
+    }
+    const r = rand() % 16
+    const sep = if r == 0 { 10 } else if r == 1 { 44 } else { 32 }
+    if text.length < size { text.push(sep) }
+  }
+  return text
+}
+
+function hash3(b: u8[], i: i32): i32 {
+  return ((b[i] << 10) ^ (b[i + 1] << 5) ^ b[i + 2]) & ((1 << HASH_BITS) - 1)
+}
+
+function compress(src: u8[], stats: Stats): u8[] {
+  const n = src.length
+  const head = filled(1 << HASH_BITS, -1)
+  const prev = filled(n, -1)
+  const out: u8[] = []
+  let flagAt = 0
+  let tokens = 0
+
+  function insert(i: i32) {
+    if i + 2 < n {
+      const h = hash3(src, i)
+      prev[i] = head[h]
+      head[h] = i
+    }
+  }
+
+  let i = 0
+  while i < n {
+    if tokens % 8 == 0 {
+      flagAt = out.length
+      out.push(0)
+    }
+    let bestLen = 0
+    let bestDist = 0
+    if i + 2 < n {
+      const limit = if n - i < MAX_MATCH { n - i } else { MAX_MATCH }
+      let cand = head[hash3(src, i)]
+      let chain = CHAIN
+      while cand >= 0 && i - cand <= WINDOW && chain > 0 {
+        let len = 0
+        while len < limit && src[cand + len] == src[i + len] { len = len + 1 }
+        if len > bestLen {
+          bestLen = len
+          bestDist = i - cand
+          if len == limit { break }
+        }
+        cand = prev[cand]
+        chain = chain - 1
+      }
+    }
+    if bestLen >= MIN_MATCH {
+      out[flagAt] = out[flagAt] | (1 << (tokens % 8))
+      const d = bestDist - 1
+      out.push(d >> 8)
+      out.push(d & 255)
+      out.push(bestLen - MIN_MATCH)
+      stats.matches = stats.matches + 1
+      for j in i until i + bestLen { insert(j) }
+      i = i + bestLen
+    } else {
+      out.push(src[i])
+      stats.literals = stats.literals + 1
+      insert(i)
+      i = i + 1
+    }
+    tokens = tokens + 1
+  }
+  return out
+}
+
+function decompress(packed: u8[], size: i32): u8[] {
+  const out = zeroBytes(size)
+  let o = 0
+  let p = 0
+  while p < packed.length {
+    const flags = packed[p]
+    p = p + 1
+    for bit in 0 until 8 {
+      if p >= packed.length { break }
+      if ((flags >> bit) & 1) == 0 {
+        out[o] = packed[p]
+        o = o + 1
+        p = p + 1
+      } else {
+        const dist = (packed[p] << 8 | packed[p + 1]) + 1
+        const len = packed[p + 2] + MIN_MATCH
+        p = p + 3
+        for k in 0 until len { out[o + k] = out[o + k - dist] }
+        o = o + len
+      }
+    }
+  }
+  return out
+}
+
+function adler32(b: u8[]): i64 {
+  let lo: i64 = 1
+  let hi: i64 = 0
+  for c in b {
+    lo = (lo + (c as i64)) % 65521
+    hi = (hi + lo) % 65521
+  }
+  return hi * 65536 + lo
+}
+
+function main() {
+  const stats: Stats = { literals: 0, matches: 0 }
+  let input: i64 = 0
+  let packedBytes: i64 = 0
+  let intact = 0
+  let check: i64 = 0
+  for round in 0 until ROUNDS {
+    const text = corpus(SIZE)
+    const packed = compress(text, stats)
+    const back = decompress(packed, text.length)
+    if back == text { intact = intact + 1 }
+    input = input + (text.length as i64)
+    packedBytes = packedBytes + (packed.length as i64)
+    check = (check * 31 + adler32(packed)) % MOD
+  }
+  print(input)
+  print(packedBytes)
+  print(stats.literals)
+  print(stats.matches)
+  print(intact)
+  print(check)
+}
+main()

@@ -203,6 +203,28 @@ VL emits no SIMD. Read those with the audit note in hand.
 
 ---
 
+## Whole-program findings
+
+Medians of 5 runs in ms, startup-subtracted, from one `bench/run.sh` sweep on a cloud VM
+(rustc 1.98, node 22). `V8←VL` is VL's `-O` module under node.
+
+| benchmark | rust | vl | node | V8←VL | vl/rust | vl/node | verdict |
+|---|--:|--:|--:|--:|--:|--:|---|
+| algorithms/lz77 | 283 | 685 | 712 | 502 | 2.42 | 0.96 | PAR |
+| apps/lru-cache | 385 | 652 | 1800 | 593 | 1.70 | 0.36 | WIN |
+| games/roguelike | 277 | 1749 | 1234 | 796 | 6.32 | 1.42 | LOSS |
+| games/tower-defense | 590 | 1284 | 1936 | 727 | 2.17 | 0.66 | WIN |
+
+- **games/roguelike, LOSS 1.42x node.** The same `-O` module under V8 runs at 0.65x node, so the
+  gap is wasmtime's, not the compiler's. The hot loops read `boolean[]` and `i32[]` cells (the
+  field-of-view lines and up to four breadth-first searches a turn), the array-read lowering where
+  wasmtime trails V8 on games/chess and games/rts too. Disabling the `-O` loop chunking
+  (`VL_OPT_NO_CHUNK=1`) leaves it unchanged.
+- **apps/lru-cache** spends its time in map lookups and pointer relinking; VL's integer-keyed map
+  beats JS's `Map` by 2.8x and sits 1.7x off Rust's slab.
+
+---
+
 ## Known limits of these numbers
 
 - **The sweep is PRELIMINARY.** It was taken on a shared box (loadavg ~3.8 from unrelated work).

@@ -1,0 +1,343 @@
+// A roguelike run played by a scripted hero against scripted monsters: dungeon generation,
+// field of view, breadth-first pathing and the turn loop of a small roguelike.
+//
+// Each level places up to ROOMS non-touching rooms from a MINSTD stream and joins each to the
+// one before with an L-shaped corridor. The hero starts in the first room, the stairs sit in
+// the last, and the other rooms hold rats, goblins and orcs that grow with depth. Every turn
+// the hero computes its field of view (a Bresenham line to each cell within RADIUS), then
+// attacks an adjacent visible monster, else walks toward the nearest visible one, else
+// explores toward the nearest seen floor cell next to an unseen one, else heads for the
+// stairs, each step taken by a breadth-first search over the cells it has seen. A monster
+// wakes once it is in view and then follows a breadth-first distance field from the hero, or
+// attacks when adjacent. The hero regains 1 hp every 6 turns and grows stronger every 4
+// kills. A game ends when the hero dies or clears LEVELS levels. Prints the games won, the
+// deaths, the levels cleared, the turns, the kills, the cells explored and a checksum.
+
+import { filled, retain } from "std:array"
+
+const GAMES = 30
+const LEVELS = 6
+const MAP_W = 64
+const MAP_H = 40
+const ROOMS = 12
+const RADIUS = 7
+const MAX_TURNS = 3_000
+const MOD: i64 = 1_000_000_007
+
+type Room = { x: i32, y: i32, w: i32, h: i32 }
+type Monster = { pos: i32, hp: i32, atk: i32, awake: boolean }
+type Hero = { pos: i32, hp: i32, maxHp: i32, atk: i32, kills: i32 }
+type Level = {
+  floor: boolean[],
+  seen: boolean[],
+  visible: boolean[],
+  occupied: boolean[],
+  monsters: Monster[],
+  entry: i32,
+  stairs: i32,
+}
+type Search = {
+  mark: i32[],
+  first: i32[],
+  dist: i32[],
+  queue: i32[],
+  stamp: i32,
+}
+
+const STEPS = [1, -1, MAP_W, -MAP_W]
+
+let seed: i64 = 8086
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function abs(v: i32): i32 { return if v < 0 { -v } else { v } }
+
+function adjacent(a: i32, b: i32): boolean {
+  return abs(a % MAP_W - b % MAP_W) + abs(a / MAP_W - b / MAP_W) == 1
+}
+
+function carve(floor: boolean[], x0: i32, y0: i32, x1: i32, y1: i32) {
+  for y in (if y0 < y1 { y0 } else { y1 }) to (if y0 < y1 { y1 } else { y0 }) {
+    for x in (if x0 < x1 { x0 } else { x1 }) to (if x0 < x1 { x1 } else { x0 }) {
+      floor[y * MAP_W + x] = true
+    }
+  }
+}
+
+function generate(depth: i32): Level {
+  const floor = filled(MAP_W * MAP_H, false)
+  const rooms: Room[] = []
+  for attempt in 0 until 60 {
+    if rooms.length == ROOMS { break }
+    const w = 4 + rand() % 8
+    const h = 3 + rand() % 6
+    const r: Room = {
+      x: 1 + rand() % (MAP_W - w - 2),
+      y: 1 + rand() % (MAP_H - h - 2),
+      w: w,
+      h: h,
+    }
+    let clash = false
+    for o in rooms {
+      if r.x <= o.x + o.w
+        && r.x + r.w >= o.x
+        && r.y <= o.y + o.h
+        && r.y + r.h >= o.y {
+        clash = true
+      }
+    }
+    if clash { continue }
+    carve(floor, r.x, r.y, r.x + r.w - 1, r.y + r.h - 1)
+    if rooms.length > 0 {
+      const p = rooms[rooms.length - 1]
+      const ax = p.x + p.w / 2
+      const ay = p.y + p.h / 2
+      const bx = r.x + r.w / 2
+      const by = r.y + r.h / 2
+      if rand() % 2 == 0 {
+        carve(floor, ax, ay, bx, ay)
+        carve(floor, bx, ay, bx, by)
+      } else {
+        carve(floor, ax, ay, ax, by)
+        carve(floor, ax, by, bx, by)
+      }
+    }
+    rooms.push(r)
+  }
+
+  const last = rooms[rooms.length - 1]
+  const level: Level = {
+    floor: floor,
+    seen: filled(MAP_W * MAP_H, false),
+    visible: filled(MAP_W * MAP_H, false),
+    occupied: filled(MAP_W * MAP_H, false),
+    monsters: [],
+    entry: (rooms[0].y + rooms[0].h / 2) * MAP_W
+      + rooms[0].x
+      + rooms[0].w / 2,
+    stairs: (last.y + last.h / 2) * MAP_W + last.x + last.w / 2,
+  }
+  for i in 1 until rooms.length {
+    const r = rooms[i]
+    for k in 0 until rand() % 3 {
+      const pos = (r.y + rand() % r.h) * MAP_W + r.x + rand() % r.w
+      const roll = rand() % 10
+      if level.occupied[pos] { continue }
+      level.occupied[pos] = true
+      const hp = if roll < 5 { 6 } else if roll < 8 { 12 } else { 20 }
+      const atk = if roll < 5 { 2 } else if roll < 8 { 4 } else { 6 }
+      level.monsters.push(
+        { pos: pos, hp: hp + depth * 2, atk: atk, awake: false },
+      )
+    }
+  }
+  return level
+}
+
+// Whether no wall stands strictly between two cells on the Bresenham line joining them.
+function lineOfSight(
+  floor: boolean[],
+  x0: i32,
+  y0: i32,
+  x1: i32,
+  y1: i32,
+): boolean {
+  const dx = abs(x1 - x0)
+  const dy = -abs(y1 - y0)
+  const sx = if x0 < x1 { 1 } else { -1 }
+  const sy = if y0 < y1 { 1 } else { -1 }
+  let err = dx + dy
+  let x = x0
+  let y = y0
+  while true {
+    const e2 = 2 * err
+    if e2 >= dy {
+      err = err + dy
+      x = x + sx
+    }
+    if e2 <= dx {
+      err = err + dx
+      y = y + sy
+    }
+    if x == x1 && y == y1 { return true }
+    if !floor[y * MAP_W + x] { return false }
+  }
+}
+
+function look(level: Level, from: i32): i32 {
+  level.visible.fill(false)
+  const hx = from % MAP_W
+  const hy = from / MAP_W
+  let fresh = 0
+  for y in hy - RADIUS to hy + RADIUS {
+    if y < 0 || y >= MAP_H { continue }
+    for x in hx - RADIUS to hx + RADIUS {
+      if x < 0 || x >= MAP_W { continue }
+      if (x - hx) * (x - hx) + (y - hy) * (y - hy) > RADIUS * RADIUS {
+        continue
+      }
+      const c = y * MAP_W + x
+      if c != from && !lineOfSight(level.floor, hx, hy, x, y) { continue }
+      level.visible[c] = true
+      if !level.seen[c] {
+        level.seen[c] = true
+        fresh = fresh + 1
+      }
+    }
+  }
+  return fresh
+}
+
+// Breadth-first search from `from` through the cells `open` admits. Fills `dist` and returns
+// the first step toward the nearest cell `goal` accepts, -1 when none is reachable; with no
+// goal it maps every reachable cell.
+function bfs(
+  s: Search,
+  from: i32,
+  open: (i32) => boolean,
+  goal: ((i32) => boolean) | null,
+): i32 {
+  s.stamp = s.stamp + 1
+  s.queue.clear()
+  s.queue.push(from)
+  s.mark[from] = s.stamp
+  s.dist[from] = 0
+  s.first[from] = -1
+  let head = 0
+  while head < s.queue.length {
+    const c = s.queue[head]
+    head = head + 1
+    for d in STEPS {
+      const n = c + d
+      if s.mark[n] == s.stamp { continue }
+      const isGoal = goal != null && goal(n)
+      if !isGoal && !open(n) { continue }
+      s.mark[n] = s.stamp
+      s.dist[n] = s.dist[c] + 1
+      s.first[n] = if c == from { n } else { s.first[c] }
+      if isGoal { return s.first[n] }
+      s.queue.push(n)
+    }
+  }
+  return -1
+}
+
+function strike(atk: i32): i32 { return atk + rand() % 3 - 1 }
+
+function main() {
+  let won = 0
+  let deaths = 0
+  let cleared = 0
+  let turns = 0
+  let kills = 0
+  let explored = 0
+  let check: i64 = 0
+  const search: Search = {
+    mark: filled(MAP_W * MAP_H, 0),
+    first: filled(MAP_W * MAP_H, -1),
+    dist: filled(MAP_W * MAP_H, 0),
+    queue: [],
+    stamp: 0,
+  }
+
+  for game in 0 until GAMES {
+    const hero: Hero = { pos: 0, hp: 40, maxHp: 40, atk: 5, kills: 0 }
+    for depth in 0 until LEVELS {
+      const level = generate(depth)
+      const start = level.monsters.length
+      hero.pos = level.entry
+      let turn = 0
+      while turn < MAX_TURNS && hero.hp > 0 {
+        turn = turn + 1
+        explored = explored + look(level, hero.pos)
+        for m in level.monsters {
+          if level.visible[m.pos] { m.awake = true }
+        }
+
+        let foe: Monster | null = null
+        for m in level.monsters {
+          if foe == null && adjacent(m.pos, hero.pos) { foe = m }
+        }
+        if foe != null {
+          foe.hp = foe.hp - strike(hero.atk)
+          if foe.hp <= 0 {
+            level.occupied[foe.pos] = false
+            hero.kills = hero.kills + 1
+            if hero.kills % 4 == 0 {
+              hero.atk = hero.atk + 1
+              hero.maxHp = hero.maxHp + 3
+            }
+          }
+          level.monsters.retain((m) => m.hp > 0)
+        } else {
+          const known = (c: i32) => level.seen[c] && level.floor[c] && !level.occupied[c]
+          let step = bfs(
+            search,
+            hero.pos,
+            known,
+            (c) => level.occupied[c] && level.visible[c],
+          )
+          if step < 0 {
+            step = bfs(search, hero.pos, known, (c) => {
+              if !known(c) { return false }
+              for d in STEPS {
+                if !level.seen[c + d] { return true }
+              }
+              return false
+            })
+          }
+          if step < 0 {
+            if hero.pos == level.stairs { break }
+            step = bfs(search, hero.pos, known, (c) => c == level.stairs)
+          }
+          if step < 0 { break }
+          hero.pos = step
+        }
+        if turn % 6 == 0 && hero.hp < hero.maxHp { hero.hp = hero.hp + 1 }
+
+        if level.monsters.length > 0 {
+          bfs(search, hero.pos, (c) => level.floor[c], null)
+        }
+        for m in level.monsters {
+          if !m.awake { continue }
+          if adjacent(m.pos, hero.pos) {
+            hero.hp = hero.hp - strike(m.atk)
+            if hero.hp <= 0 { break }
+            continue
+          }
+          for d in STEPS {
+            const n = m.pos + d
+            if level.floor[n]
+              && !level.occupied[n]
+              && n != hero.pos
+              && search.dist[n] < search.dist[m.pos] {
+              level.occupied[m.pos] = false
+              level.occupied[n] = true
+              m.pos = n
+              break
+            }
+          }
+        }
+      }
+      turns = turns + turn
+      kills = kills + start - level.monsters.length
+      check = (check * 31 + (turn * 7 + hero.kills * 1000 + hero.pos) as i64)
+        % MOD
+      if hero.hp <= 0 { break }
+      cleared = cleared + 1
+      hero.hp = hero.hp + (hero.maxHp - hero.hp) / 2
+    }
+    if hero.hp <= 0 { deaths = deaths + 1 } else { won = won + 1 }
+  }
+  print(won)
+  print(deaths)
+  print(cleared)
+  print(turns)
+  print(kills)
+  print(explored)
+  print(check)
+}
+main()
