@@ -307,9 +307,8 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 > Status: record member pairs compare by member, not by value (D18647); list
 > members that share a box tag with a `null[]` member compare by member (D18707); list members
 > whose elements meet only at `null`, or pair an atom with a string, compare unequal (D18708). The
-> checker refuses compares of types that overlap only at some
-> members or values: `i32 | string` with `string | boolean`, `i32[]` with `string[]`, records
-> whose fields overlap only at the empty list, `i32 | null` with `string | null` (D18650).
+> checker refuses compares of types that overlap only at the empty list: `i32[]` with
+> `string[]`, and records whose fields do (D18650).
 
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
