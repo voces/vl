@@ -1324,29 +1324,32 @@ function cmpCodePoints(a: string, b: string): number {
   return x.length - y.length;
 }
 
-// E3.1: `==` on lists and records compares contents.
-function equal(a: Val, b: Val): boolean {
+// E3.1: `==` on lists and records compares contents. A pattern (`wide`, S7.6) meets two numbers
+// of different types at the wider one.
+function equal(a: Val, b: Val, wide = false): boolean {
   if (a === null || b === null) return a === b;
   if (typeof a === "string" || typeof b === "string") return a === b;
   if (typeof a === "boolean" || typeof b === "boolean") return a === b;
   const na = a instanceof Lit || numKind(a), nb = b instanceof Lit || numKind(b);
   if (na && nb) {
-    if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a));
+    if (a instanceof Lit && b instanceof Lit) return equal(pairDefault(a, b), pairDefault(b, a), wide);
     // A float constant beside an integer meets it at the float (T2.5): it adopts no integer type.
     const floatLit = (l: Val, o: Val) => l instanceof Lit && l.i === null && (numKind(o) === "i32" || numKind(o) === "i64");
+    // Two numbers of different types are never equal (E3.1): the checker refuses a pair it sees.
+    if (!wide && !(a instanceof Lit) && !(b instanceof Lit) && numKind(a) !== numKind(b)) return false;
     const k = floatLit(a, b) || floatLit(b, a) ? "f64" : a instanceof Lit ? numKind(b)! : b instanceof Lit ? numKind(a)! : wider(numKind(a)!, numKind(b)!);
     const p = toKind(a, k), q = toKind(b, k);
     return p instanceof Flt ? p.v === (q as Flt).v : p === q;
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide));
   if (a instanceof Rec && b instanceof Rec) {
     if (a.f.size !== b.f.size) return false;
-    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!)) return false; }
+    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide)) return false; }
     return true;
   }
   if (na || nb || Array.isArray(a) || Array.isArray(b) || a instanceof Rec || b instanceof Rec) return false;
-  // T8.4 refuses `==` on functions, but that is not built: today it compares references.
-  if (a instanceof Fn && b instanceof Fn) return sameRef(a, b);
+  // A function pair `==` refuses (T8.4), reached through a record's hidden field, is unequal (T4.3).
+  if (a instanceof Fn && b instanceof Fn) return false;
   throw new TypeFault(`== on ${show(a)} and ${show(b)}`);
 }
 
@@ -5262,8 +5265,8 @@ export class Interp {
     // A value pattern fits only when it equals the value, by the arm loop's own equality.
     const valueHit = (p: (typeof e.arms)[number]["pats"][number]) => {
       if (p === "_") return true;
-      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
-      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v);
+      if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null), true);
+      return "k" in p && p.k === "name" && equal(v, env.lookup(p.name)!.v, true);
     };
     // A record no arm fits exactly takes its delivered arm, else its first width-conforming one.
     const fitsAny = e.arms.some((a) => a.pats.some((p) => isValuePat(p) ? valueHit(p) : this.isTest(v, p as Ty, env)));
@@ -5280,8 +5283,8 @@ export class Interp {
     for (const arm of widthArm ? [widthArm] : e.arms) {
       const hit = arm === widthArm || arm.pats.some((p) => {
         if (p === "_") return true;
-        if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null));
-        if ("k" in p && p.k === "name" && constPat(p.name)) return equal(v, env.lookup(p.name)!.v); // S7.6
+        if ("k" in p && ["int", "str", "bool", "null", "un", "float"].includes(p.k)) return equal(v, this.eval(p as Expr, env, null), true);
+        if ("k" in p && p.k === "name" && constPat(p.name)) return equal(v, env.lookup(p.name)!.v, true); // S7.6
         return this.isTest(v, p as Ty, env);
       });
       // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads
