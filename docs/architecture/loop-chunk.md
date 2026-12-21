@@ -39,7 +39,7 @@ baseline tier for its whole life.
   depth, is one chunk. In a chunk's counted copy a driver stands in place of each input loop the
   loop immediately encloses. Its copy with no counter keeps each such loop that holds no loop in
   place, and a driver stands in place of each other one, calling the counted copy's chunk for the
-  same loop, so a nest of k loops makes k chunks. The step runs once and does not
+  same loop with what that chunk carries, so a nest of k loops makes k chunks. The step runs once and does not
   apply to its own output. A loop stays in place, with every loop it holds, when it lies inside a
   `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
   function holds a legacy `try`, when a slot type has no default (an exact reference), when it
@@ -89,8 +89,8 @@ baseline tier for its whole life.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
   the host's own wasmtime run. The host reports that as an engine fact, one option bit of
   `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
-  A built module's consumers are mostly JavaScript hosts, and a built module on wasmtime runs its
-  innermost loops in place, so the one build whose engine is known to be wasmtime does not chunk
+  A built module's consumers are mostly JavaScript hosts, and a chunk's copy with no counter runs
+  its innermost loops in place on every engine, so the one build whose engine is known to be wasmtime does not chunk
   and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
   below.
   `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.
@@ -131,8 +131,9 @@ chunk adds a function and carried values by design.
 - A loop with an exact-reference slot, more values than V8 allows, or in a function with a
   legacy `try` stays in place with its nest, at baseline.
 - On wasmtime, a loop that reads a GC array allocated outside its chunk pays wasmtime's checks
-  on every element access, which the allocating function's own loop avoids; the step that
-  removes the gap is wasmtime keeping those checks out of the loop.
+  on every element access, which the allocating function's own loop avoids, and an innermost loop
+  that reads a non-null local some inner chunk carries pays a cast per read. Both go when a chunk
+  is an IR unit (below), which carries a melted record's fields and keeps each local's type.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 

@@ -167,10 +167,24 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
     ty.results,
     target,
   )
-  let any = false
+  // The regions before `limit`, in the counted copy. The copy past it holds the same loops in the
+  // same order, and a loop of it that holds a loop calls its twin's chunk, carrying what the twin
+  // carries: the counter adds reads only, so the twin's carried locals cover its own.
+  let nFirst = 0
   for r in regions {
-    if limit >= 0 && r.at >= limit && !holdsLoop(body.src, r) { r.ok = false }
+    if limit < 0 || r.at < limit { nFirst = nFirst + 1 }
+  }
+  let any = false
+  let i = 0
+  for r in regions {
+    if i >= nFirst {
+      const twin = i - nFirst
+      if twin >= nFirst || !regions[twin].ok || !holdsLoop(body.src, r) {
+        r.ok = false
+      }
+    }
     if r.ok { any = true }
+    i = i + 1
   }
   if !any { return false }
   const declared = locals.slice(0, locals.length)
@@ -201,12 +215,7 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   const ins: i32[] = []
   const outs: i32[] = []
   const b = body.src
-  // Per region before `limit`, its chunk (-1 for none). The copy past it holds the same loops in
-  // the same order, and a loop of it calls its twin's chunk when the two carry alike.
   const first: i32[] = []
-  for r in regions {
-    if limit < 0 || r.at < limit { first.push(-1) }
-  }
   let ri = 0
   const c = wcNew(b, body.from, body.to)
   while c.pos < c.end && !c.failed {
@@ -215,14 +224,14 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
     pushPair(d, origin, at, out.length, ins, outs)
     if ri < regions.length && regions[ri].at == at && regions[ri].ok {
       const r = regions[ri]
-      const twin = ri - first.length
-      let f = -1
-      if limit >= 0 && twin >= 0 && twin < first.length && first[twin] >= 0 {
-        if sameShape(regions[twin], r) { f = first[twin] }
+      if ri < nFirst {
+        while first.length < ri { first.push(-1) }
+        const f = buildChunk(d, r, b, declared, locals, origin)
+        first.push(f)
+        writeDriver(r, f, locals, out)
+      } else {
+        writeDriver(regions[ri - nFirst], first[ri - nFirst], locals, out)
       }
-      if f < 0 { f = buildChunk(d, r, b, declared, locals, origin) }
-      if ri < first.length { first[ri] = f }
-      writeDriver(r, f, locals, out)
       c.pos = r.end
       ri = ri + 1
     } else {
@@ -235,25 +244,6 @@ function rewriteBody(d: i32, target: i32, limit: i32): boolean {
   pairOut[d] = outs
   rewritten[d] = true
   return true
-}
-
-// Whether regions `a` and `b` take, carry and leave alike, so one chunk serves both.
-function sameShape(a: Region, b: Region): boolean {
-  if !sameVals(a.params, b.params) || !sameVals(a.results, b.results) {
-    return false
-  }
-  if !sameVals(a.carried, b.carried) || !sameVals(a.carriedW, b.carriedW) {
-    return false
-  }
-  if !sameVals(a.exitJ, b.exitJ) || a.exitTypes.length != b.exitTypes.length {
-    return false
-  }
-  let e = 0
-  while e < a.exitTypes.length {
-    if !sameVals(a.exitTypes[e], b.exitTypes[e]) { return false }
-    e = e + 1
-  }
-  return a.ret == b.ret && sameVals(a.retTypes, b.retTypes)
 }
 
 // Whether loop region `r` holds another loop.
