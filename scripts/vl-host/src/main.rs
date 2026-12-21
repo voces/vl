@@ -342,13 +342,16 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         Err(e) => seed_unloaded(e),
     };
     let events = sink.capture.unwrap_or_default();
-    let out: String = events
+    let out: Vec<u8> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Out(t) => Some(t.as_str()),
+            Event::Out(t) => Some(&t[..]),
             _ => None,
         })
+        .flatten()
+        .copied()
         .collect();
+    let out = String::from_utf8_lossy(&out);
     match out.strip_prefix("vl-args\n") {
         Some(record) if code == 0 => CommandLine(
             record
@@ -3246,9 +3249,6 @@ struct LinkOpts {
     heap: Option<(i32, i32)>,
     /// `--low-memory-unused[=<bytes>]`: no access reaches below this address (`None`: no promise).
     low_memory: Option<i32>,
-    /// `-O` / `-O3`: the seed emits the shapes binaryen scalarises (an inline map store) rather
-    /// than the smaller out-of-line ones a plain build gets.
-    optimizing: bool,
     /// `--test-emit-refusal`: test harness only, the seed refuses a call to its test hooks.
     test_emit_refusal: bool,
     /// `$VL_NO_HOST_IMPORTS=1`: the module may import nothing (the compiler seed's own build), and
@@ -3267,7 +3267,6 @@ impl LinkOpts {
             max_pages: cl.num("max"),
             heap,
             low_memory: cl.num("low-memory"),
-            optimizing: cl.has("opt"),
             test_emit_refusal: cl.has("test-emit-refusal"),
             no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
         }
@@ -3288,9 +3287,6 @@ enum Names {
     Off,
     /// The name section and `vl-src`.
     Full,
-    /// The name section alone: an `-O`/`-O3` build strips `vl-src` before binaryen, so
-    /// the seed need not build it (D2311).
-    NoSrcMap,
 }
 
 /// Load the seed, stage `source`, call `entry`, and hand the emitted bytes back
@@ -4172,20 +4168,6 @@ fn arm_compile(
     if emit_names != Names::Off {
         if let Ok(set_names) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitNames") {
             set_names.call(&mut store, 1)?;
-        }
-    }
-    // Dropping `vl-src` is an optimisation only: a seed without the export writes the
-    // section, and the `-O` path strips it before binaryen runs either way.
-    if emit_names == Names::NoSrcMap {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitSrcMap") {
-            set.call(&mut store, 0)?;
-        }
-    }
-    // `-O` / `-O3` next: the seed keeps a map store inline, where binaryen can scalarise the map.
-    // Optional, like `setEmitNames`: an older seed has no out-of-line store to withhold.
-    if link.optimizing {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOptimized") {
-            set.call(&mut store, 1)?;
         }
     }
     // `vl build --import-memory`. Unlike the name section this changes what the module
@@ -7711,8 +7693,9 @@ fn opt_pipe_options(engine_wasmtime: bool) -> Result<i32> {
 }
 
 /// A `vl build` pump argv: `build`, the stderr colour and stdout-terminal facts the seed's parse
-/// reads, the host facts of the `-O` chain as one tab-separated `--build-host=` (its option bits,
-/// `$VL_INLINE_FAULT`, `1` for a `run` build, the four dump paths, and `macos` on macOS), then the caller's `rest`.
+/// reads, the host facts of the `-O` chain as one newline-separated `--build-host=` (its option
+/// bits, `$VL_INLINE_FAULT`, `1` for a `run` build, the four dump paths, and `macos` on macOS),
+/// then the caller's `rest`.
 /// A `run` build is one `vl run` makes for its build flags: its module runs on this process's
 /// wasmtime, and its `wrote` line is not printed.
 fn build_argv(rest: &[String], run: bool) -> Result<Vec<String>> {
@@ -7735,12 +7718,11 @@ fn build_argv(rest: &[String], run: bool) -> Result<Vec<String>> {
         "build".to_string(),
         format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
         format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
-        format!("--build-host={}", host.join("\t")),
+        format!("--build-host={}", host.join("\n")),
     ];
     v.extend(rest.iter().cloned());
     Ok(v)
 }
-
 
 /// Compile `source` through the seed (names enabled, for legible trap traces) and
 /// run the emitted module on the user-program engine.
@@ -9578,26 +9560,14 @@ fn cli_pump(args: &[String]) -> Result<()> {
 }
 
 /// `vl build <input> -o <out>` on a seed without the pump's `build` (`cliBuilds`): the module
-/// the compile emits, written to `<out>` (default `<input>` with `.wasm` for `.vl`).
+/// the compile emits, written to `<out>` (default `<input>` with `.wasm` for `.vl`). Every other
+/// flag is ignored.
 fn seed_without_build(rest: &[String], engine: &Engine, compiler: &CompilerSource) -> Result<i32> {
-    let mut input = None;
-    let mut out = None;
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "-o" | "--compiler" => {
-                if rest[i] == "-o" {
-                    out = rest.get(i + 1).cloned();
-                }
-                i += 1;
-            }
-            a if !a.starts_with('-') && input.is_none() => input = Some(a.to_string()),
-            _ => {}
-        }
-        i += 1;
-    }
-    let input = input.unwrap_or_default();
-    let out = out.unwrap_or_else(|| format!("{}.wasm", input.strip_suffix(".vl").unwrap_or(&input)));
+    let input = rest.first().cloned().unwrap_or_default();
+    let out = match rest.iter().position(|a| a == "-o") {
+        Some(i) => rest.get(i + 1).cloned().unwrap_or_default(),
+        None => format!("{}.wasm", input.strip_suffix(".vl").unwrap_or(&input)),
+    };
     let source = std::fs::read_to_string(&input)
         .map_err(|e| Error::from(e).context(format!("reading `{input}`")))?;
     let no_host_imports = std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1");
@@ -9611,12 +9581,10 @@ fn seed_without_build(rest: &[String], engine: &Engine, compiler: &CompilerSourc
 
 /// One thing a pump session did that a replay repeats, in order.
 enum Event {
-    /// Raw stdout text (no added newline).
-    Out(String),
+    /// Raw stdout bytes: text with no added newline, or `vl build -o -`'s module.
+    Out(Vec<u8>),
     /// One stderr line (a newline is added).
     Err(String),
-    /// Module bytes on stdout (`vl build -o -`).
-    Stdout(Vec<u8>),
     /// A file a `vl build` session wrote, rewritten by a replay.
     Write(String, Vec<u8>),
 }
@@ -9636,7 +9604,7 @@ struct PumpOut {
 
 impl PumpOut {
     fn out(&mut self, data: String) -> Result<()> {
-        self.emit(Event::Out(data))
+        self.emit(Event::Out(data.into_bytes()))
     }
 
     fn err(&mut self, line: String) -> Result<()> {
@@ -9646,7 +9614,7 @@ impl PumpOut {
     /// `bytes` to file `path`, or to stdout for `-`; a replay repeats it when `keep`.
     fn write(&mut self, path: String, bytes: Vec<u8>, keep: bool) -> Result<()> {
         if path == "-" {
-            return self.emit(Event::Stdout(bytes));
+            return self.emit(Event::Out(bytes));
         }
         write_file(&path, &bytes)?;
         if let (true, Some(events)) = (keep, self.capture.as_mut()) {
@@ -9674,17 +9642,13 @@ fn play(events: &[Event], writes: bool) -> Result<()> {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     for e in events {
         match e {
-            Event::Out(text) => {
+            Event::Out(bytes) => {
                 err.flush()?;
-                write!(out, "{text}")?;
+                out.write_all(bytes)?;
             }
             Event::Err(text) => {
                 out.flush()?;
                 writeln!(err, "{text}")?;
-            }
-            Event::Stdout(bytes) => {
-                err.flush()?;
-                out.write_all(bytes)?;
             }
             Event::Write(path, bytes) if writes => write_file(path, bytes)?,
             Event::Write(..) => {}
@@ -9817,8 +9781,8 @@ fn session_cached(
     Ok(code)
 }
 
-/// A session result as one stored blob: the exit code, then per event its tag (`0` stdout
-/// text, `1` a stderr line, `2` stdout bytes, `3` a write) and its length-prefixed fields.
+/// A session result as one stored blob: the exit code, then per event its tag (`0` stdout, `1`
+/// a stderr line, `2` a write) and its length-prefixed fields.
 fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
     let mut v = code.to_le_bytes().to_vec();
     let field = |v: &mut Vec<u8>, b: &[u8]| {
@@ -9826,25 +9790,14 @@ fn pack_session(code: i32, sink: &PumpOut) -> Vec<u8> {
         v.extend_from_slice(b);
     };
     for e in sink.capture.as_deref().unwrap_or_default() {
-        match e {
-            Event::Out(t) => {
-                v.push(0);
-                field(&mut v, t.as_bytes());
-            }
-            Event::Err(t) => {
-                v.push(1);
-                field(&mut v, t.as_bytes());
-            }
-            Event::Stdout(b) => {
-                v.push(2);
-                field(&mut v, b);
-            }
-            Event::Write(p, b) => {
-                v.push(3);
-                field(&mut v, p.as_bytes());
-                field(&mut v, b);
-            }
-        }
+        let (tag, a, b): (u8, &[u8], Option<&[u8]>) = match e {
+            Event::Out(t) => (0, t, None),
+            Event::Err(t) => (1, t.as_bytes(), None),
+            Event::Write(p, b) => (2, p.as_bytes(), Some(b)),
+        };
+        v.push(tag);
+        field(&mut v, a);
+        b.into_iter().for_each(|b| field(&mut v, b));
     }
     v
 }
@@ -9864,10 +9817,9 @@ fn unpack_session(b: &[u8]) -> Option<(i32, PumpOut)> {
         let tag = b[at];
         at += 1;
         events.push(match tag {
-            0 => Event::Out(text(field(&mut at)?)?),
+            0 => Event::Out(field(&mut at)?),
             1 => Event::Err(text(field(&mut at)?)?),
-            2 => Event::Stdout(field(&mut at)?),
-            3 => Event::Write(text(field(&mut at)?)?, field(&mut at)?),
+            2 => Event::Write(text(field(&mut at)?)?, field(&mut at)?),
             _ => return None,
         });
     }
@@ -10468,12 +10420,8 @@ fn pump_session(
                 // As `vl build` refuses it: a claim that recorded a refusal beside a written module.
                 let verdict = match invalid_claims(&mut store, &inst, 2) {
                     Some(bug) => Err(bug),
-                    None => by_module_size(bytes.len(), || Module::validate(&engine, &bytes))
-                        .map_err(|e| format!("{e}")),
+                    None => engine_verdict(&engine, &bytes, &mut store, &inst),
                 };
-                let verdict = verdict.map_err(|text| {
-                    name_heap_types(&bytes, &text, &mut store, &inst).unwrap_or(text)
-                });
                 match verdict {
                     Ok(()) => {
                         if let Some(dir) = &keep_dir {
@@ -10502,22 +10450,18 @@ fn pump_session(
                 if compile_cache::recording() {
                     read_module_key(&format!("{SPAWN_QUERY}{tool}"));
                 }
-                match spawn_exe(&tool) {
-                    Some(exe) => {
-                        let (code, out, err) = spawn_tool(&tool, &exe, argv.split_terminator('\n'))?;
-                        if !out.is_empty() {
-                            sink.out(String::from_utf8_lossy(&out).into_owned())?;
-                        }
-                        for line in String::from_utf8_lossy(&err).lines() {
-                            sink.err(line.to_string())?;
-                        }
-                        result_in.send(&mut store, &format!("{code} {exe}"))?;
-                        file_commit.call(&mut store, 1)?;
+                let exe = spawn_exe(&tool);
+                if let Some(exe) = &exe {
+                    let (code, out, err) = spawn_tool(&tool, exe, argv.split_terminator('\n'))?;
+                    if !out.is_empty() {
+                        sink.emit(Event::Out(out))?;
                     }
-                    None => {
-                        file_commit.call(&mut store, 0)?;
+                    for line in String::from_utf8_lossy(&err).lines() {
+                        sink.err(line.to_string())?;
                     }
+                    result_in.send(&mut store, &format!("{code} {exe}"))?;
                 }
+                file_commit.call(&mut store, i32::from(exe.is_some()))?;
             }
             CMD_WRITE_BYTES => {
                 let path = cmd_path.read(&mut store)?;
@@ -10583,8 +10527,6 @@ fn pump_session(
     Ok(code)
 }
 
-/// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
-/// read is bounds-checked: this parses a section the host did not necessarily emit.
 /// The engine's verdict on module `bytes`, as a run would load it: its refusal with the heap
 /// types it elides named by the instance that emitted it.
 fn engine_verdict(
@@ -10625,6 +10567,8 @@ fn stage_bytes_in(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Resul
     load_staged(store, inst, &load, bytes)
 }
 
+/// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
+/// read is bounds-checked: this parses a section the host did not necessarily emit.
 fn uleb(b: &[u8], i: &mut usize) -> Option<u32> {
     let (mut v, mut shift) = (0u32, 0u32);
     loop {
