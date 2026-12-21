@@ -1568,9 +1568,9 @@ the substitution worklist.
   removed by [`fn-family`](../proposals/fn-family.md), since a value called at several signatures
   has no single key. `mapFilterRhs` and `tagSetCloKey` pass no destination, so an open callback
   or arm there declines. A value read no
-  key names falls to the unique instance the header reaches among the declaration's kids
-  (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by
-  [`fn-family`](../proposals/fn-family.md). The IR's call and value builds
+  key names is the family member the header keys at the read's signature
+  (`compiler/inst_ty.vl:instFamilySlot`, over `elabFamilyKids` and `elabReaches`), or for an open
+  read the one member the header reaches. The IR's call and value builds
   share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
   emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
   removed by INST I2.

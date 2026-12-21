@@ -55,10 +55,10 @@ through a unit at a signature its class does not call it at.
 3. A family is fnrep's Bundle or Closure member, so the elaboration's bundle record
    (`compiler/emit_elab.vl:bundleRecordTyOf`, read by `compiler/ir_build.vl:bundleRecBuild`) goes
    with it, the bundle half of FNREP R2.
-4. Deleted in the same change: `compiler/inst_ty.vl:instKidSigSlot` and the destination-type
-   stand-in in `instHeaderValueSlot`; `compiler/emit_mono.vl:monoBundleFe`, `monoBundleReadFe`,
-   `monoLamRowFe`, and the bundle pins `monoBundlePin`, `monoBundlePinArg` and
-   `monoBundleHandOnPin` (FNREP R4-6). The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
+4. Deleted in the same change: the destination-type stand-in in
+   `compiler/inst_ty.vl:instHeaderValueSlot`; `compiler/emit_mono.vl:monoBundleFe`,
+   `monoBundleReadFe`, `monoLamRowFe`, and mono's member builds for a bundle
+   (`monoBundleMembers`, FNREP R4-6). The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
 
 Done when `scripts/inst-header-census.vl`'s "open function value" and "bundle argument closure"
 bins are empty for declared generics and hole functions, and stay empty as each deletion lands.
