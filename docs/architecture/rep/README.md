@@ -71,9 +71,14 @@ and read everywhere a value is built, moved or declared.
 - **Read rep** (the emitter's kind facts for a read): `compiler/emit_classify.vl:readRepOf`
   answers a name, field or element read as its storage kind (`readStoreAt`, `readStoreTyAt`)
   and the one conversion the checker's narrowing applies there (`readRepKinds`);
-  `readHeldKind` names what a read holds where it is asked. `exprUnion` and `exprNulKind`
-  project it; `exprUnionIf` (joins), two `?.` rules, `luArmIndexBoxes` (per-arm element reads)
-  and `nodeRepIs` for computed values still answer beside it, and `structIndexOfExpr` and
+  `readHeldKind` names what a read holds where it is asked. A read's kind answer is its read
+  rep's store and read halves, never a reader's own walk of the read's AST. `exprUnion`,
+  `exprNulKind`, `exprString` and `exprIsLitAtom` project it. A name's store half is a `VKind`,
+  which has no atom, so a name in an `i32` cell takes its atom bit from the checked rep
+  (`readStoreHoldsAtom`). Beside it still answer: a slotless capture's binding
+  (`capturedIsLitAtom`), `exprUnionIf` (joins), two `?.` rules, per-arm element reads
+  (`luArmIndexBoxes`, `luArmIndexReads`), a value `if` or `??` whose join reps `nulstr`, which
+  `exprString` counts as a string, and `nodeRepIs` for computed values. `structIndexOfExpr` and
   `exprVariantIndex` do not project it yet: function values have no read rep.
 - **Row identity readers**: `compiler/record_rows.vl:recordRowClassOf` answers a record's class
   as its interned row id (`repRowId`, or `compiler/emit_rep.vl:repRowIdRelaid` for a record the
@@ -103,7 +108,8 @@ and read everywhere a value is built, moved or declared.
 
 A value written at one valtype and declared or read at another, which surfaces as an invalid
 module or a silent re-read on the way. A reader of a hash-consed record node answering another type's heap.
-A `null` unit written at another null than its destination's.
+A `null` unit written at another null than its destination's. A classifier answering a read's
+kind differently from the storage it reads: a string or atom routed at the other's valtype.
 
 ## Status
 
