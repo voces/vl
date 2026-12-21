@@ -32,6 +32,7 @@ import {
   eqRepRec,
   eqRepRecClaimed,
   eqRepUnionClaimed,
+  eqRepValClaimed,
   listRepHeaps,
 } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
@@ -13259,6 +13260,8 @@ function identityOperand(b: i32[], x: i32): Opnd {
 // (`structEqStagesLeft`/`Right`) must be a variable, read from its local. A field or index place
 // re-read is a named miss.
 function structEqOp(b: i32[], n: BinExpr, ix: i32, rep: i32, row: i32): Opnd {
+  const bv = builtValEq(b, n, ix, rep)
+  if bv != null { return bv }
   return structEqOpAt(b, n, ix, rep, row, false)
 }
 
@@ -13461,6 +13464,8 @@ function structEqVarOpnd(o: Opnd): boolean {
 // `emitEqOperandRaw` writes it, the right twice, a variable read again and another pure operand
 // built again, as legacy writes it again. A nullable record's compare is a named miss.
 function nulNicheEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const bv = builtValEq(b, n, ix, rep)
+  if bv != null { return bv }
   const why = nulNicheEqWhy(ix, ibFnIx)
   // Two nullable records compare field-wise under a nullness guard (`emitNulStructEq`).
   if why == "nullable record eq" {
@@ -13502,6 +13507,8 @@ function callOfPureArgs(ix: i32): boolean {
 // A scalar map read against a plain operand (`eqRouteOf`'s `scalarMap`, its `read` arm), as
 // `emitScalarMapReadOtherEq` writes it: the operand and the probe in source order.
 function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const bv = builtValEq(b, n, ix, rep)
+  if bv != null { return bv }
   const p = scalarMapEqPlanOf(n, ibFnIx)
   if p.smArm == "pair" || p.smArm == "box" { return nulScalarEq(b, n, ix, rep) }
   if p.smArm != "read" { return irBMiss("scalar map compare " + p.smArm) }
@@ -15450,6 +15457,25 @@ function recValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd | null {
   return null
 }
 
+// A compare whose operands, built in written order ([E10.1]), one `$eq` claims at their built reps
+// ([E3.1]); null, with their nodes dropped, where it does not.
+function builtValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd | null {
+  const ls = b.length
+  const l0 = irBExpr(b, n.binLeft)
+  if ibMiss != "" { return l0 }
+  const at = b.length
+  const r = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r }
+  const lead = [l0]
+  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
+  const l = lead[0]
+  if eqRepValClaimed(irBOpRep(l), irBOpRep(r)) {
+    return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+  }
+  while b.length > ls { b.pop() }
+  return null
+}
+
 // Whether record compare operand `x` is stored at the row its checked rep reads back at, under
 // the heap this function notes for that rep, if any.
 function recValEqAt(x: i32): boolean {
@@ -15470,6 +15496,8 @@ function eqBuiltRepFault(): Opnd {
 
 // Two union boxes, each built at its own box rep, compared by legacy's staged compare.
 function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const bv = builtValEq(b, n, ix, rep)
+  if bv != null { return bv }
   const ls = b.length
   const l0 = unionEqSide(b, n.binLeft)
   if ibMiss != "" { return l0 }
@@ -15862,6 +15890,8 @@ function unionConcreteEq(
   rep: i32,
   swap: boolean,
 ): Opnd {
+  const bv = builtValEq(b, n, ix, rep)
+  if bv != null { return bv }
   const boxIx = if swap { n.binRight } else { n.binLeft }
   const otherIx = if swap { n.binLeft } else { n.binRight }
   // An operand with effects, or left of a box with effects: both sides parked once each, in source
