@@ -814,8 +814,8 @@ written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
 list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a string or any other list put into a
-union, is refused, since a view never copies. Converting the
+delivery that would store each element differently, such as a string, a map or any other list put
+into a union, is refused, since a view never copies. Converting the
 list itself needs a copy, such as `.map`.
 
 ```vl
@@ -850,10 +850,8 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: a list into a `readonly` list arm of its own element type is refused (D20101). A list
-> with no name, one inside a literal, or a named list of an element kind not yet judged (a list of
-> `boolean` or of records), delivered where its elements would be stored differently, is copied, or
-> refused when the program is built (D20102).
+> Status: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into
+> `readonly (readonly Shape[] | string)[]`) is refused.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
