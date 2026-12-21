@@ -139,8 +139,7 @@ or narrowed type has each of `T`'s fields. `T` may be narrower than that arm wit
 member, and the test checks the value. A target with a field no such arm has makes the test a
 type error. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the
 same rule. Over a type parameter or a parameter with no annotation, the rule applies at each
-instance, and the refusal names the call. Admitting a refused test later is a widening, but the
-door is one-way for a narrower target: refusing it would refuse `g` below.
+instance, and the refusal names the call.
 
 ```vl
 type A = { n: i32 | string }
@@ -184,7 +183,7 @@ whatever map type stores the values, a union of map types included; an empty map
 the test holds, elements and values read at the narrowed type until a write that may store a
 value outside it: a write through the place or any alias of it, or a call that may write it
 ([N5.1](#n5-1)). A write of a value that fits keeps the narrowing. A key read still answers
-`V2 | null`. The door is one-way: reversing it would change what `q is K[]` prints below.
+`V2 | null`.
 
 ```vl
 type K = 0 | 1
@@ -402,8 +401,7 @@ print(k(1, "ab")) // prints 3
 ```
 
 > Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
-> arm as the `if` does past an exiting branch. The door is one-way: `g` above compiles, and would
-> be refused if an exiting arm stopped dropping out of the join.
+> arm as the `if` does past an exiting branch.
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]
@@ -454,9 +452,8 @@ pop, a write to `k`, or any call that may change `k` ends that fact. The fact en
 the push or add stands in, so one in a branch, a loop body, a nested block or a function value
 proves nothing after that block. It holds only where the built-in `push`, `add` and `pop` take the
 calls: a `self`-function that shadows one ([expressions.md §E11.6](expressions.md#e11-6)) has its
-own result type. The door is one-way: `k.push(v); return k.pop() + 1` compiles, and would break if
-a push stopped proving the fact. No set read is typed `T | null` today, so a set's fact changes no
-type yet; it binds any such read the language adds, and the door becomes one-way when one exists.
+own result type. No set read is typed `T | null` today, so a set's fact changes no
+type yet; it binds any such read the language adds.
 
 ```vl
 function f(k: i32[]): i32 {
@@ -575,8 +572,7 @@ print(g(1, false)) // prints -1
 > through the construct carries its own facts and the place reads at their meet afterwards. A
 > `match` is an `if` chain over its arms and a short circuit an `if` with no `else`, so a rule
 > for `if` alone would leave a write in either reading as if it had run on every path, or on none.
-> The door is one-way: a `match` whose every arm writes `t` an `i32` lets `t + 1` compile below
-> it, which would break if a path's write stopped reaching the join. A fact a
+> A fact a
 > call or alias write may have ended on any path stays ended after the join, which is sound and
 > deliberately imprecise.
 
@@ -652,8 +648,7 @@ print(f()) // prints 2
 A read later in the same statement as such a call is refused.
 
 > Why: A narrowed read is a representation decision (the value is read unboxed as the narrowed
-> member), so keeping a narrowing across a call that may reassign the binding would trap rather
-> than throw as TypeScript's unsound rule does. Only a call that may reach a writer ends it, so
+> member), so keeping a narrowing across a call that may reassign the binding would trap. Only a call that may reach a writer ends it, so
 > an unrelated callback such as `xs.map((x) => x + 1)` keeps the narrowing.
 
 <a id="n5-2"></a>**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
