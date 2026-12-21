@@ -1,4 +1,4 @@
-// Receiver overloading (owner ruling O1, docs/internals/receiver-overloading.md) in
+// Receiver overloading in
 // the editor: two modules each export a `self`-function `describe`, and a method call
 // picks one by its receiver's type. Go-to-definition, find-references, rename and
 // hover must follow the checker's per-call-site pick, never a table keyed by the

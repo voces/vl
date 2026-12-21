@@ -1777,7 +1777,7 @@ export class Interp {
     } catch { return false; }
   }
   // Whether `x`'s static type is a `Json`-shaped union: a string-keyed map arm, a list arm and a
-  // float arm (serde-design.md, "Deep `is` / `as` over a `Json` value").
+  // float arm.
   jsonSubject(x: Expr, env: Env): boolean {
     let st: Ty | null;
     try { st = this.staticTy(x, env); } catch { return false; }
@@ -3550,7 +3550,7 @@ export class Interp {
         const v = v0 instanceof Lit && e.e.k === "id" ? litDefault(v0) : v0;
         deepCopies.delete(e);
         let r = this.isArm(v, e.e, e.ty, env);
-        // Deep `is` over a `Json` value: a runtime shape walk (serde-design.md, S1-S3).
+        // Deep `is` over a `Json` value: a runtime shape walk.
         if (!r && this.jsonSubject(e.e, env) && !this.isOwnArm(e.e, e.ty, env)) {
           const w = this.deepWalk(v, e.ty, env, 0);
           if (w.ok) { r = true; deepCopies.set(e, { v: w.v }); }
@@ -3582,7 +3582,7 @@ export class Interp {
         const other = c ? e.f : e.t;
         const ok = other && other.length ? other[other.length - 1] : null;
         const taken = c ? e.t : e.f, tk = taken && taken.length ? taken[taken.length - 1] : null;
-        // S1 (serde-design.md, deep `is` over a `Json` value): a matched deep `is` rebinds its
+        // A matched deep `is` rebinds its
         // subject, in the then-branch only, to the copy the walk built.
         // Each `is` the condition's `&&` chain holds rebinds, as a lone `is` does.
         let armEnv = env;
@@ -5285,7 +5285,7 @@ export class Interp {
         return this.isTest(v, p as Ty, env);
       });
       // A type arm over a `Json` value walks the shape as a deep `is` does, and its body reads
-      // the subject through the converted copy (D16478, serde-design.md S1-S3).
+      // the subject through the converted copy (D16478).
       let armEnv = env;
       if (!hit && json) {
         const deep = arm.pats.map((p) => p === "_" || isValuePat(p) || this.isOwnArm(e.e, p as Ty, env) ? null : this.deepWalk(v, p as Ty, env, 0)).find((w) => w?.ok);
