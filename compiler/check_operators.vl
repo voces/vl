@@ -457,6 +457,7 @@ import {
   shiftKeepsLeft,
   shiftLitAdopt,
   shiftWidensLit,
+  tailParensSync,
   valueJoinAt,
   valueTailLeaves,
   valueTailSplit,
@@ -1741,13 +1742,16 @@ function eqLitConst(ix: i32): boolean {
   return cexLitPeel(x) >= 0 || n is StrLit || n is BoolLit || n is NullLit
 }
 
-// Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`.
-// The fit is asked quietly first, so a refused one leaves no element recorded at `other`.
+// Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`, and
+// each parenthesis around it as the literal it wraps. The fit is asked quietly first, so a
+// refused one leaves no element recorded at `other`.
 function eqLitDeliver(lit: i32, own: i32, other: i32): i32 {
   if fitsExpr(lit, own, other) && assignableExpr(lit, own, other) {
-    adoptLitAt(lit, other)
-    nodeTyRecord(lit, other)
-    recordCtxTy(lit, other)
+    const x = parenPeelIx(lit)
+    adoptLitAt(x, other)
+    nodeTyRecord(x, other)
+    recordCtxTy(x, other)
+    tailParensSync(lit)
     return 1
   }
   recordCtxTy(lit, own)
@@ -2048,15 +2052,15 @@ function recEqFieldsAt(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     )
     return TY_BOOL
   }
+  // Two records that share no value (`eqApart`) are left to the pair's `$eq`.
+  if eqApart(n.binOp, lr, rr, "", 12) != "" { return -1 }
   if inferQuiet { return TY_BOOL }
   const pos = n.pos
   // Unannotated, so an operand whose row is settled later (a literal-only binding) keeps it.
   const ld = luDecl("const", "$el" + i32ToStr(ix), -1, n.binLeft, ix, pos)
   const rd = luDecl("const", "$er" + i32ToStr(ix), -1, n.binRight, ix, pos)
-  // Two records that share no value (`eqApart`) are equal only where both sides are null.
-  const meet = eqApart(n.binOp, lr, rr, "", 12) == ""
-  let eq = if meet { -1 } else { luAt(mkBool(0, pos), ix) }
-  for f in if meet { names } else { [] } {
+  let eq = -1
+  for f in names {
     const lf = luAt(mkMember(luRef(ld, ix, pos), f, pos), ix)
     const rf = luAt(mkMember(luRef(rd, ix, pos), f, pos), ix)
     const c = luAt(mkBinary("==", lf, rf, pos), ix)
