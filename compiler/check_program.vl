@@ -213,6 +213,7 @@ import {
   gaParamNames,
   gaParamStart,
   inferJoinListIdx,
+  isEmptyArrayLitNode,
   listCopyTyOf,
   narIfEndsSet,
   narListDeclReadsSet,
@@ -799,8 +800,22 @@ import {
   rcwBlockTail,
 } from "./check_write_scan"
 import { numLexFitsI32 } from "./emit_bignum"
-import { identDeclOf, sidOfNode } from "./symbols"
-import { openJoinCount, openJoinSettle } from "./check_open_join"
+import { identDeclOf, listIsOpenOnly, sidOfNode } from "./symbols"
+import {
+  openJoinCount,
+  openJoinNodeNote,
+  openJoinNodesAt,
+  openJoinRowAt,
+  openJoinSettle,
+  openJoinTagTestsInto,
+  openSoloCount,
+  openSoloNodesAt,
+  openSoloNote,
+  openSoloRowAt,
+  openSoloTag,
+  openSoloWanted,
+} from "./check_open_join"
+import { covarRowWriteState } from "./check_covar_write"
 import {
   callBuiltRowsNote,
   callBuiltTy,
@@ -4880,19 +4895,36 @@ function checkExternGlobals() {
   return 0
 }
 
-// Pins each join row's open members to its element, before the flush reads a member still open.
+// One walk of the program; `initChecker()` must have run first. Every module table this walk
+// fills is emptied there, so a walk over a stale one reads another program's rows.
+// Settles each join row by the write predicate over the nodes of its type, before the flush reads
+// a member still open; a written row pins its members first, so no unwritten row tags them.
 function settleOpenJoins() {
+  const n = openJoinCount()
+  const written: boolean[] = []
   let i = 0
-  while i < openJoinCount() {
-    openJoinSettle(i)
+  while i < n {
+    written.push(covarRowWriteState(openJoinNodesAt(i), openJoinRowAt(i)) != 0)
+    if written[i] { openJoinSettle(i, true) }
     i = i + 1
   }
+  i = 0
+  while i < n {
+    if !written[i] { openJoinSettle(i, false) }
+    i = i + 1
+  }
+  let k = 0
+  while k < openSoloCount() {
+    if covarRowWriteState(openSoloNodesAt(k), openSoloRowAt(k)) == 0 {
+      openSoloTag(k)
+    }
+    k = k + 1
+  }
+  openJoinTagTestsInto(listIsOpenOnly)
   tyMintStop()
   return 0
 }
 
-// One walk of the program; `initChecker()` must have run first. Every module table this walk
-// fills is emptied there, so a walk over a stale one reads another program's rows.
 export function checkProgramPass(rootIx: i32) {
   lazyHeldSettleFn = unionBankSettle
   ckPassNote()
@@ -5076,8 +5108,21 @@ function checkSettle(rootIx: i32): i32 {
   holeSetEarlyCallsJudge()
   // Each type parameter a named function names only as whole parameter annotations, which a
   // generic handed to two of them may pin apart (D6090); read once every body is checked.
+  // A lone empty literal is settled as a join member is, where some list test reads the open tag.
+  // Each list-typed node is noted once every lone literal's row is known.
+  const solos = openSoloWanted()
+  const joins = openJoinCount() > 0
+  const listAt: i32[] = []
   let bo = 0
   while bo < P.nodes.length {
+    if joins || solos {
+      const bt = nodeTyIxOf(bo)
+      if solos && isEmptyArrayLitNode(bo) { openSoloNote(bt) }
+      if bt >= 0 && bt < T.tys.length && tyAt(bt) is TyArray {
+        listAt.push(bo)
+        listAt.push(bt)
+      }
+    }
     const bn = nodeAt(bo)
     // The closure's settle reads only its own checked declarations: the rest's are not yet in.
     const later = rootIx == ckClosureRoot && nodeTyIxOf(bo) < 0
@@ -5090,6 +5135,11 @@ function checkSettle(rootIx: i32): i32 {
   }
   // Every root write is in and nothing is defaulted yet.
   adoptRootReplay()
+  let la = 0
+  while la < listAt.length {
+    openJoinNodeNote(listAt[la], listAt[la + 1])
+    la = la + 2
+  }
   cwPicksFinalSet(true)
   settleOpenJoins()
   // The global scope (depth 0) is never popped, so flush its un-annotated

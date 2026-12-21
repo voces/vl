@@ -831,6 +831,15 @@ const fs: f64[] = ns // refused: … a container never widens implicitly, and on
 function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` writes the list, and readonly i32[] is a read-only view
 ```
 
+A `readonly` list is a view of its source, never a copy, so a delivery no view serves is refused:
+a list of lists delivered where a union holds the inner list as a member would box each inner list
+into a new list.
+
+```vl
+const xs: string[][] = [["a"]]
+const y: readonly (string | string[])[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
+```
+
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
 mutable list of read-only lists. `readonly` on a type with no slots (a primitive, a function) is
@@ -894,6 +903,18 @@ to `f64[]`), it adopts that type at every read, before the delivery and after it
 the other kind is refused, since a binding never changes kind ([T2.5](types.md#t2-5)), and so is an
 existing list. This is Rust's camp: a literal's width comes from its uses, its kind from its
 spelling.
+
+A fresh binding adopts one type. Delivered to two list types whose elements are stored
+differently, it is refused where it would need a copy, as an existing list is.
+
+```vl
+type Circle = { r: i32 }
+type Sq = { s: i32 }
+type Shape = Circle | Sq
+const xs = [{ r: 7 }]
+const c: Circle[] = xs
+const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
+```
 
 > Status: a literal-holding list binding takes its literal's type, so a delivery to a wider list
 > type is refused as an existing list's (D18612).
