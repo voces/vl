@@ -113,9 +113,7 @@ print([1]) // refused: print expects one scalar or string value
 ```
 
 > Why: The language fixes no output format for a container or a function value, so a print of one
-> would be a format the compiler invents; the caller writes the one it wants. Rust draws the same
-> line: `{}` needs `Display`, which `Vec` does not implement, while Swift and Kotlin print any value
-> through a derived description.
+> would be a format the compiler invents; the caller writes the one it wants.
 
 ## <a id="std2"></a>STD2. What std promises
 
@@ -206,10 +204,8 @@ if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
 > a `T` that fits `E` by width answer as the error. A brand would not fix that: it is erased at
 > run time, so its exact base is refused at the instance, and a wider type of the same
 > representation reads as the brand (D18926). Keeping every std error a plain record lets one
-> `is` test serve every module. Rust and OCaml tag both sides of a result; VL's union is
-> untagged, so the wrapper tags the side whose type the caller chooses. The door is one-way once
-> a wrapped export ships: dropping the wrapper breaks every `r.value`, and making a std error a
-> `new` type breaks a program that builds one as a record literal.
+> `is` test serve every module. A union is untagged, so the
+> wrapper tags the side whose type the caller chooses.
 
 > Status: `fromJson<T>` is not in `std:json` yet; it is built with the shape functions (D18835).
 
@@ -254,8 +250,7 @@ caller without running any of the program's exports, on every host, an embedder'
 > Why: A program that needs a file system or a process can do nothing useful without one, and a
 > refusal before it runs names the module the program asked for, not a host import it never
 > wrote. A program that calls none of a module's host functions runs on any host, and declaring
-> only what it can call keeps its module small and its host requirements exact, as Zig analyses
-> only the declarations a program uses and TypeScript drops a type-only import. The reachable set
+> only what it can call keeps its module small and its host requirements exact. The reachable set
 > may only shrink, so a program that loads on a host keeps loading there. A host function that never
 > calls back lets start-up code call it before every binding an export reads is initialised
 > ([statements.md S3.2](statements.md#s3-2)).
@@ -353,11 +348,9 @@ const n = 0 - 1
 print(Buffer(n).length) // traps
 ```
 
-> Why: Running out of the memory a build allows is a bug, as Rust and Swift treat it, not a result
-> to narrow, as Zig's `error.OutOfMemory` is: a buffer is scratch that a correct program releases
+> Why: Running out of the memory a build allows is a bug, not a result to narrow: a buffer is scratch that a correct program releases
 > with `bufferMark`/`bufferRelease`, and a fallible `Buffer` would make every caller handle a case
-> a correct program never reaches. The door is one-way: a fallible `Buffer` would break every
-> caller, though a fallible variant can be added beside it.
+> a correct program never reaches.
 
 <a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
 import them, but they are outside std's contract: they may change or go without the refusal
@@ -494,27 +487,20 @@ exits 1.
 > Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671).
 
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
-> stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's
-> `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
+> stream, and a stream as a value lets a function take its destination, while rendering through
 > the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
-> error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
-> Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
-> stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
+> error, because a failed report must not become a failure of its own. A producer whose reader has gone
+> stops, so `vl run gen.vl | head` ends; 141 is the code a shell
 > reports for a process that signal ends, and `vl run` exits with it rather than dying of the
-> signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
-> script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
-> depends on them.
+> signal so every engine, a JS one included, reports one code.
 >
-> Output is held by default because one host call per line is the cost of opt-in buffering, Rust's
-> `BufWriter` and Go's `bufio.Writer`: measured, a held write is about seven times faster per line.
-> Unlike Rust's `Stdout`, a `LineWriter` even into a pipe, a pipe's output is held until a send, as
-> Python's block-buffered `stdout` does, and a terminal's is sent at each line, as Python does.
+> Output is held by default because one host call per line is the cost of opt-in buffering: measured, a held write is about seven times faster per line.
+> A pipe's output is held until a send, and a terminal's is sent at each line.
 > Sending before every other hand-off to the host keeps everything the host does in the program's
 > order, an extern's own logging and a file write to `/dev/stdout` included, and one held run for
 > both streams keeps the interleaving an unbuffered pair would give. The 141 of a failed send at
 > `exit` outranks `exit`'s code because the program would have stopped at the write had the bytes
-> not been held; a trap's report outranks it because a bug must not be hidden. The sending points
-> are one-way: a program that calls `exit` after a write depends on them.
+> not been held; a trap's report outranks it because a bug must not be hidden.
 
 <a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: its standard input, whether
 a pipe, a redirect or a terminal; a read waits until input or its end arrives. `s.readAll()`
@@ -531,10 +517,7 @@ exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
 [diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as
 already at their end, and a write to `stdin` is dropped. Under `vl test` and `vl run --batch`,
 and under `vl run` when the program's own source came on standard input, every read is at the
-end; the JS loader reads its `stdin` option, empty unless given. The signatures, the line ending,
-the kept bytes and one `Stream` type for both directions are one-way: an error arm breaks
-`const l: string | null = stdin.readLine()`, and a reader type of its own breaks
-`stdout.readAll()`.
+end; the JS loader reads its `stdin` option, empty unless given.
 
 ```vl
 import { readAll, readLine, stdin, stdout } from "std:io"
@@ -564,13 +547,11 @@ import { readLine, stdin } from "std:io"
 const t: string = stdin.readLine() // refused: `t`: expected string, got string | null
 ```
 
-> Why: A script that consumes a pipe needs its input as text, by line or whole, as Rust's
-> `read_line` and `read_to_string`, Go's `bufio.Scanner` and Python's `sys.stdin` give it, and the
-> line form answers `null` at the end and strips `\n` or `\r\n`, as Swift's `readLine` and Kotlin's
-> `readlnOrNull` do, so an empty line is a line and a file written on Windows reads the same. Bytes
-> are kept rather than checked, as Go's `Scanner` and OCaml's `input_line` keep them, so a filter
+> Why: A script that consumes a pipe needs its input as text, by line or whole, and the
+> line form answers `null` at the end and strips `\n` or `\r\n`, so an empty line is a line and a file written on Windows reads the same. Bytes
+> are kept rather than checked, so a filter
 > passes through text it does not decode, unlike `std:fs`'s `readTextFile`, which answers
-> `EILSEQ`. A failed read is reported, as Rust, Go, OCaml and Zig report it, but by stopping, as a
+> `EILSEQ`. A failed read is reported, by stopping, as a
 > failed `stdout` write is: folded into the end of input it would be lost, and an error arm on
 > every read would be handled alike by every caller.
 
@@ -710,14 +691,13 @@ function answer(i: WasmInstance): i32 {
 > them. A forged handle is admitted today, as a forged `Stream` is (D19671).
 
 > Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
-> value, one-way for an instance that stays usable after a trap, because a tool that drives a
+> value, and an instance stays usable after a trap, because a tool that drives a
 > compiler over a corpus records a trap and goes on. `pushWasmCodePoints`, `readWasmBytes` and
 > "program" do what `callWasm` and `runProgram` cannot do in one step: move a whole text or
 > module across, and read a built program's globals after its run. A recorder keeps a set, not a
 > log, because the tool it serves asks which values arrived; a set is bounded by the values seen,
-> a log by every call. A "program" guest's empty
-> standard input and its standard output kept from its start function on are one-way: a guest
-> that reads input, or a caller that drains output as it comes, needs a kind of its own. A trap in a start function
+> a log by every call. A "program" guest that reads input, or a caller that drains output as
+> it comes, needs a kind of its own. A trap in a start function
 > loses the instance, as it does under `vl run`, because deferring the start would add a second
 > producer of the loader's start rewrite (if it is ever deferred, the emitter writes the body as
 > an export).
