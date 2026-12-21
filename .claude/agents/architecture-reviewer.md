@@ -1,6 +1,6 @@
 ---
 name: architecture-reviewer
-description: Reviews a compiler change, or a change to docs/architecture/, against the mechanism it claims to make correct by construction. Use it on any PR that names a mechanism, adds or edits an architecture page or proposal, or fixes a family of inventory rows. Takes the PR diff or branch; returns ranked findings and a verdict.
+description: Reviews a compiler change, or a change to docs/architecture/, against the mechanism it claims to make correct by construction. Use it on any PR that names a mechanism, adds or edits an architecture page or proposal, or fixes a family of known cases. Takes the PR diff or branch; returns ranked findings and a verdict.
 tools: Bash, Read, Grep, Glob
 ---
 
@@ -66,14 +66,13 @@ command you ran and its output.
    Run `vl test tests/vl-scripts/architecture_pages.test.vl` and quote the result. Then read the
    page for the parts the test cannot check: an invariant that is not one sentence, or a
    prevents-by-construction line that names a row.
-7. **The acceptance set moved.** The rows the change claims are those with `Mechanism: <id>`
-   (`vl run scripts/inventory/ls.vl -- --status open --mechanism <id>`). For a compiler PR:
-   - the claimed rows now run;
-   - no row naming another mechanism regressed;
-   - a row it closes is closed in the same PR.
+7. **The acceptance set moved.** The known cases the change claims are those with
+   `// Mechanism: <id>` (`grep -rl "^// Mechanism: <id>$" tests/cases/known`). For a compiler PR:
+   - the claimed cases now run;
+   - no case naming another mechanism regressed;
+   - a case it closes becomes a regression case in the same PR.
 
-   Run the strict witness check on the claimed rows (`vl run scripts/check-filed-witnesses.vl --
-   --strict <rows>`) only if the PR body does not already quote it.
+   The corpus oracle grades every known case; read its result on the PR's CI.
 
 ## What you are NOT
 

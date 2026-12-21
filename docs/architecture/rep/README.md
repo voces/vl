@@ -102,5 +102,5 @@ A `null` unit written at another null than its destination's.
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism rep`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: rep$" tests/cases/known`.

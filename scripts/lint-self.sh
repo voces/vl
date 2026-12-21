@@ -18,7 +18,7 @@
 # fixtures — is excluded by construction (never passed in).
 #
 # fmt IS gated here too (below), and its scope is STATED, not inherited: every `.vl`
-# under `compiler/`, `std/`, `scripts/`, `tests/` and `bench/`, minus two named prunes.
+# under `compiler/`, `std/`, `scripts/`, `tests/` and `bench/`, minus three named prunes.
 # Only `.vl` files are gathered, so the `.ts`/`.sh` alongside scripts/ are ignored.
 #
 # `tests/` and `bench/` joined the sweep in D1653's PR. They had been outside it —
@@ -29,7 +29,7 @@
 # formatter defect nothing could see: `vl fmt` DELETED an `extern function` declaration
 # (D1653), and the fixtures that would have caught it were exactly the ones not swept.
 #
-# The two prunes, each for its own reason:
+# The three prunes, each for its own reason:
 #   * `scripts/silent-sweep/distilled/` — a corpus of deliberately odd programs; being
 #     un-idiomatic is what each cell is FOR. Graded by `distilled/regress.vl`, not shipped.
 #     The prune covers the whole directory, not just `cells/`, because `named/` holds
@@ -39,6 +39,8 @@
 #     `// @@SECTION@@` blocks holding a prelude, a bare type spelling and free-text reasons,
 #     from which `capability-matrix.vl` GENERATES the programs a compiler sees. The hand-written probes
 #     beside it are still checked.
+#   * `tests/cases/known/` — each case is a defect's witness, filed with today's outcome; its
+#     spelling is part of the defect (a layout can decide a parse), so a reformat could hide it.
 #
 # Unlike the lint above, fmt is PER-FILE (it needs no cross-file resolution), so the files
 # fan out over the cores (`xargs -P`) — the formatter is the dominant cost of this gate and
@@ -179,6 +181,7 @@ mkdir -p "$FMT_PARTS"
 find compiler std scripts tests bench \
     -path scripts/silent-sweep/distilled -prune -o \
     -path scripts/capability-probes/matrix -prune -o \
+    -path tests/cases/known -prune -o \
     -name '*.vl' -print0 \
   | xargs -0 -n 200 -P "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" bash -c '
       # One `vl fmt --check` per 200 files: it names each drifting file

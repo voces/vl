@@ -28,7 +28,7 @@ of each row, backticked, `*` = any run of characters).
 | `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks (suites)` |
 | `vl-scripts/*.test.vl` | The repo's own scripts, ratchets and instruments' inputs (`scripts/*.vl`, `scripts/lib/`), each driven over fixtures, the budget targets (`budget_*`), the IR kind lists, lowering imports, compaction and lazy-frame guards (`ir_*`), the docs' named scripts and architecture entry points (`doc_script_paths`, `architecture_pages`), the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), gate.sh's OOM watch (`oom_kills`), this index (`tests_readme`), and CI wiring (`ci_*`: which gate rows CI proves, the docs-only doc-reader list, the run verdict, refresh-compiler's refetch refusal) | `vl scripts tests` | `checks (scripts)` |
 | `vl-opt/*.test.vl` | `-O` builds and the costlier per-PR files (`$VL_REP_SHADOW` sweeps included; the self-compile fuel grade, `budget_fuel_grade`) | `vl opt tests` | `checks (opt)` |
-| `vl-instruments/*.test.vl` | The instruments' own suites (`check_filed_witnesses`, `emitter_state_audit`) | `vl instruments tests` | `checks (instruments)` |
+| `vl-instruments/*.test.vl` | The instruments' own suites (`emitter_state_audit`) | `vl instruments tests` | `checks (instruments)` |
 | `vl-seed/*.test.vl` | The seed cache and recovery, each file with a private seed cache | `vl seed tests` (when `scripts/seed-surface.sh` reports a change) | `vl-seed` |
 
 `ci-native` is `vl test` over `tests/vl-align`, which self-shards on `$VL_CI_SHARD`.
@@ -55,6 +55,7 @@ pull requests in `ci-cost`.
 | `// @trap` | Runs and must trap |
 | `// @emit-error <text>` | Passes `check`, refused at emit |
 | `// @skip` | Not graded |
+| `// @known D<id> <outcome>`, `// @want <line>` | A known defect (`tests/cases/known/`): the corpus oracle grades today's outcome (`check_reject`, `emit_reject`, `compiler_trap`, `silent_invalid_wasm`, `trap_loads`, `silent_wrong_value`, `runs`) and fails when it moves. `@want` lines are the correct stdout: a run that prints them is `runs`, and the case becomes a regression case. The other graders skip it |
 
 The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.vl` and
 `tests/vl-align/native_align.test.vl`.
@@ -65,6 +66,5 @@ The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.v
 | --- | --- | --- | --- | --- |
 | Capability probes: one program per capability gap | `scripts/capability-probes/*.vl` | `vl run scripts/capability-probes.vl -- --live-sites` or `--floor` | `capability probes` | `checks (oracle)` |
 | Matrix templates: one template becomes a position x face grid | `scripts/capability-probes/matrix/*.matrix.vl` | `vl run scripts/capability-matrix.vl -- <template>` | none (graded by `tests/vl-scripts/capability_matrix.test.vl`) | none |
-| Inventory witnesses: each row's `Repro:` program | `docs/internals/inventory/`, `inventory-2/` | `vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` | `filed witnesses` | `ci-native` (full tier) |
 | Distilled corpus | `scripts/silent-sweep/distilled/` | `vl run scripts/silent-sweep/distilled/regress.vl -- build/vl-compiler.wasm` | `distilled corpus` | `checks (distilled)` |
 | `.vl` test files for `vl test` | `*.test.vl` | `vl test <path>` | none | none |
