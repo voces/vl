@@ -1561,10 +1561,12 @@ the substitution worklist.
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
 - Legacy: a non-generic nested declaration's slot under a header, called or read as a value, is
-  its frame-local clone on mono's parent chain (`compiler/inst_ty.vl:instHeaderDeclSlot`); removed
-  by INST I2 when headers build nested slots. Until the elaboration closes a function value's read
-  at the header, its destination's type (`dstTy`, `compiler/ir_build.vl:dstTyAt`) stands in for
-  the read's signature in `compiler/inst_ty.vl:instHeaderValueSlot`.
+  its frame-local clone on mono's parent chain (`compiler/inst_ty.vl:instHeaderFnSlot` /
+  `instHeaderDeclSlot`); removed by INST I2 when headers build nested slots. A function value's
+  read the elaboration leaves open at the header takes its destination's type (`dstTy`,
+  `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
+  removed by INST I2 when `elabValueKeyFrom` keys open reads at the header. `mapFilterRhs` and
+  `tagSetCloKey` pass no destination, so an open callback or arm there declines.
 - Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
   (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
   stamp.

@@ -620,8 +620,8 @@ export function instHeaderCallSlot(call: i32): i32 {
 }
 
 // Under a header, the slot of `fe`'s declaration a function read as a value at `ix` in frame
-// `fnPos` names (at destination type `dstTy`, or -1): the nested slot a call there takes
-// (`instHeaderDeclSlot`), else the elaboration's value key under the header, else the unique
+// `fnPos` names (at destination type `dstTy`, or -1): the ladder a call there takes
+// (`instHeaderFnSlot`, over the elaboration's value key under the header), else the unique
 // reached instance at the closed signature; -1 where none matches.
 export function instHeaderValueSlot(
   fe: i32,
@@ -637,18 +637,12 @@ export function instHeaderValueSlot(
   const closedFn = !instTyOpen(sig) && tyArenaAt(sig) is TyFunc
   const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
   if decl >= 0 {
-    // The rung a call of `decl` takes first (`ir_build.vl:callRhs`), from the same frame.
-    const ds = instHeaderDeclSlot(decl, fnPos)
-    if ds >= 0 { return ds }
     const k0 = if u >= 0 { elabValueKeyFrom(u, instHeaderKey, decl) } else { -1 }
     const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
-    if k >= 0 {
-      const ks = elabKeySig(k)
-      if !closedFn || ks < 0 || instSigSame(ks, sig) {
-        const at = instSlotOfKey.get(k) ?? -1
-        if at >= 0 && instParentFits(at, fe, hdrSlot) { return at }
-      }
-    }
+    const ks = elabKeySig(k)
+    const kAt = if k >= 0 && (!closedFn || ks < 0 || instSigSame(ks, sig)) { instSlotOfKey.get(k) ?? -1 } else { -1 }
+    const at = instHeaderFnSlot(decl, kAt, fe, fnPos)
+    if at >= 0 { return at }
     const kid = instKidSigSlot(
       decl,
       fe,
@@ -669,6 +663,22 @@ export function instHeaderValueSlot(
   const generic = fe < fnStmts.length && instTemplateOf(fnStmts[fe]) >= 0
   if generic && !(tyArenaAt(sig) is TyFunc) { return -1 }
   return instSlotAtSig(fe, sig, ix, instHeaderKey)
+}
+
+// The slot an INST header's call or value read of declaration `decl` in frame `fnPos` names, one
+// ladder for both: the unique nested slot on the frame's parent chain (`instHeaderDeclSlot`), else
+// `keyed`, the slot of the elaboration's key for it, where its frame fits mono's slot `fe` (-1 for
+// a call, which names none); -1 for neither.
+export function instHeaderFnSlot(
+  decl: i32,
+  keyed: i32,
+  fe: i32,
+  fnPos: i32,
+): i32 {
+  const ds = instHeaderDeclSlot(decl, fnPos)
+  if ds >= 0 { return ds }
+  const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
+  return if keyed >= 0 && instParentFits(keyed, fe, hdrSlot) { keyed } else { -1 }
 }
 
 // Whether slot `at`'s enclosing frame fits `fe` or header slot `hdrSlot`.
@@ -711,7 +721,12 @@ function instSlotDecl(ci: i32): i32 {
 // `fnPos`'s parent chain, for a call and a value read alike, or -1. A generic declaration's slots
 // differ by signature, so only its key (`instKidSigSlot`) names one.
 export function instHeaderDeclSlot(decl: i32, fnPos: i32): i32 {
-  if instHeaderKey < 0 || decl < 0 || monoIsGenericDecl(decl) { return -1 }
+  if instHeaderKey < 0
+    || decl < 0
+    || !(nodeAt(decl) is FuncDecl)
+    || monoIsGenericDecl(decl) {
+    return -1
+  }
   const want = idCanon(decl)
   let hit = -1
   let p = fnPos
