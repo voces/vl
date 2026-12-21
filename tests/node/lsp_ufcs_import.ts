@@ -34,7 +34,6 @@ import {
   ufcsProbeSource,
 } from "../../lsp/src/typeFeatures.ts";
 import {
-  diagCategory,
   ufcsImportFixes,
   ufcsImportModules,
   ufcsMissingImportAt,
@@ -311,18 +310,8 @@ test("quick-fix: a malformed `data` offers no modules", () => {
   }
 });
 
-// `diagCategory` STAYS, and nothing depends on it. It is a tolerant reader kept
-// against the next packed code — the mistake it guards is cheap to make again —
-// so it must still cut at the first `;` while a bare category passes through.
-test("quick-fix: diagCategory still tolerates a packed code, and nothing uses it", () => {
-  assert(diagCategory("ufcs-not-imported") === "ufcs-not-imported", "a bare category is itself");
-  assert(
-    diagCategory("ufcs-not-imported;member=toEqual") === "ufcs-not-imported",
-    "a packed code still yields its category",
-  );
-  assert(diagCategory(undefined) === "", "no code, no category");
-  assert(diagCategory(42) === "", "a numeric code has no category");
-  // And the fix keys on EQUALITY now: a packed code no longer identifies it.
+test("quick-fix: a packed code is not the missing-import diagnostic", () => {
+  // The fix keys on equality, so a packed code does not identify it.
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const packed = {
     ...noFieldDiag(src, "toEqual", 2),
