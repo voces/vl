@@ -2047,8 +2047,8 @@ fn publish_sidecar(path: &std::path::Path, bytes: &[u8]) {
 /// Deserialize the seed sidecar `path` only when its bytes have the digest its trailer names,
 /// else `None`, which the caller rebuilds and republishes. A memo equal to the sidecar's stamp now
 /// vouches without a read: the run that wrote it hashed these bytes, and any write since moves
-/// ctime. Otherwise the sidecar is read and hashed, deserialized from those bytes, and the memo
-/// written under `stamp_unchanged`'s rule. `$VL_CACHE_TRACE=1` names a rejection.
+/// ctime. Otherwise the sidecar is read and hashed, the memo written under `stamp_unchanged`'s
+/// rule, and the file mapped. `$VL_CACHE_TRACE=1` names a rejection.
 ///
 /// SAFETY of `deserialize_file` and `deserialize`: wasmtime's header check is no defence against
 /// a corrupt artifact, so what reaches it matched the SHA-256 this host recorded when it
@@ -2069,11 +2069,19 @@ fn load_sidecar(engine: &Engine, path: &std::path::Path) -> Option<Module> {
         }
         return None;
     }
-    let module = unsafe { Module::deserialize(engine, artifact) }.ok()?;
+    // With no stamp to hold the file to, load the bytes that were hashed. Otherwise map the file
+    // as a vouched-for sidecar is mapped, so every load costs the process the same pages, once
+    // its stat shows no write since the read.
+    if before.is_none() {
+        return unsafe { Module::deserialize(engine, artifact) }.ok();
+    }
+    if seed_stamp(path) != before {
+        return None;
+    }
     if let Some(stamp) = stamp_unchanged(path, before, at) {
         write_atomic(&sidecar_memo(path), render_seed_stamp(&stamp).as_bytes());
     }
-    Some(module)
+    unsafe { Module::deserialize_file(engine, path) }.ok()
 }
 
 /// Load the seed precompiled into this binary (`embedded_precompiled`) and publish it to
