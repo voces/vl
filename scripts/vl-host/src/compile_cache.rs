@@ -241,13 +241,13 @@ pub fn shared_reads() -> Option<Reads> {
     Some(reads)
 }
 
-/// Whether a read made now lands in some action's transcript.
 /// Mark this process's runs unstorable: it read something a replay cannot read again.
 pub fn unrepeatable() {
     UNREPEATABLE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 static UNREPEATABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a read made now lands in some action's transcript.
 pub fn recording() -> bool {
     RECORDING.with(|r| r.borrow().is_some()) || SHARED_ON.load(std::sync::atomic::Ordering::Acquire)
 }
