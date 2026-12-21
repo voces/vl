@@ -826,8 +826,8 @@ written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
 list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a string or any other list put into a
-union, is refused, since a view never copies. Converting the
+delivery that would store each element differently, such as a string, a map or any other list put
+into a union, is refused, since a view never copies. Converting the
 list itself needs a copy, such as `.map`.
 
 ```vl
