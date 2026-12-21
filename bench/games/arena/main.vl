@@ -1,0 +1,144 @@
+// A headless two-team arena game: the per-tick loop of a small real-time game.
+//
+// A agents on two teams move in a 1024 x 1024 world for T ticks. Each tick rebuilds a
+// uniform grid of 32 x 32 cells as per-cell linked lists, then updates every agent in
+// order: it scans the 3 x 3 cells around it for the nearest enemy within 32 units, hits it
+// when within 8 units, steers toward it (or toward the enemy base when none is near), caps
+// its speed at 2, moves, and bounces off the walls. A kill respawns the victim at a random
+// spot. Prints each team's kills, a position checksum and the total hit points.
+
+const A = 2_000
+const T = 500
+const SIZE = 1024.0
+const CELL = 32.0
+const CELLS = 32
+
+type Agent = { x: f64, y: f64, vx: f64, vy: f64, hp: i32, team: i32 }
+
+let seed: i64 = 99
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function randCoord(): f64 {
+  return (rand() % 1_000_000) as f64 * (SIZE / 1_000_000.0)
+}
+
+function cellOf(v: f64): i32 {
+  const c = (v / CELL).trunc() as! i32
+  return if c >= CELLS { CELLS - 1 } else { c }
+}
+
+function main() {
+  const agents: Agent[] = []
+  for i in 0 until A {
+    agents.push(
+      { x: randCoord(), y: randCoord(), vx: 0.0, vy: 0.0, hp: 10, team: i % 2 },
+    )
+  }
+  const head: i32[] = []
+  for c in 0 until CELLS * CELLS { head.push(-1) }
+  const next: i32[] = []
+  for i in 0 until A { next.push(-1) }
+  const kills = [0, 0]
+
+  for tick in 0 until T {
+    for c in 0 until CELLS * CELLS { head[c] = -1 }
+    for a, i in agents {
+      const c = cellOf(a.y) * CELLS + cellOf(a.x)
+      next[i] = head[c]
+      head[c] = i
+    }
+
+    for a in agents {
+      const cx = cellOf(a.x)
+      const cy = cellOf(a.y)
+      let best = -1
+      let bestD = 32.0 * 32.0
+      for gy in cy - 1 to cy + 1 {
+        if gy < 0 || gy >= CELLS { continue }
+        for gx in cx - 1 to cx + 1 {
+          if gx < 0 || gx >= CELLS { continue }
+          let j = head[gy * CELLS + gx]
+          while j >= 0 {
+            const b = agents[j]
+            if b.team != a.team {
+              const dx = b.x - a.x
+              const dy = b.y - a.y
+              const d = dx * dx + dy * dy
+              if d < bestD {
+                bestD = d
+                best = j
+              }
+            }
+            j = next[j]
+          }
+        }
+      }
+
+      let tx = if a.team == 0 { SIZE - 64.0 } else { 64.0 }
+      let ty = SIZE * 0.5
+      if best >= 0 {
+        const b = agents[best]
+        tx = b.x
+        ty = b.y
+        if bestD < 64.0 {
+          b.hp = b.hp - 1
+          if b.hp == 0 {
+            kills[a.team] = kills[a.team] + 1
+            b.x = randCoord()
+            b.y = randCoord()
+            b.vx = 0.0
+            b.vy = 0.0
+            b.hp = 10
+          }
+        }
+      }
+      const dx = tx - a.x
+      const dy = ty - a.y
+      const d = (dx * dx + dy * dy).sqrt()
+      if d > 0.0 {
+        a.vx = a.vx + dx / d * 0.25
+        a.vy = a.vy + dy / d * 0.25
+      }
+      const sp = (a.vx * a.vx + a.vy * a.vy).sqrt()
+      if sp > 2.0 {
+        a.vx = a.vx / sp * 2.0
+        a.vy = a.vy / sp * 2.0
+      }
+      a.x = a.x + a.vx
+      a.y = a.y + a.vy
+      if a.x < 0.0 {
+        a.x = -a.x
+        a.vx = -a.vx
+      } else if a.x >= SIZE {
+        a.x = 2.0 * SIZE - a.x - 0.001
+        a.vx = -a.vx
+      }
+      if a.y < 0.0 {
+        a.y = -a.y
+        a.vy = -a.vy
+      } else if a.y >= SIZE {
+        a.y = 2.0 * SIZE - a.y - 0.001
+        a.vy = -a.vy
+      }
+    }
+  }
+
+  let check: i64 = 0
+  let hp = 0
+  for a in agents {
+    check = (check * 31
+      + ((a.x * 16.0).trunc() as! i64) * 1024
+      + ((a.y * 16.0).trunc() as! i64))
+      % 1_000_000_007
+    hp = hp + a.hp
+  }
+  print(kills[0])
+  print(kills[1])
+  print(check)
+  print(hp)
+}
+main()
