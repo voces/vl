@@ -1570,7 +1570,8 @@ the substitution worklist.
   or arm there declines. A value read no
   key names is the family member the header keys at the read's signature
   (`compiler/inst_ty.vl:instFamilySlot`, over `elabFamilyKids` and `elabReaches`), or for an open
-  read the one member the header reaches. The IR's call and value builds
+  read the one member the header reaches; both removed by [`fn-family`](../proposals/fn-family.md)
+  step 2. The IR's call and value builds
   share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
   emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
   removed by INST I2.
