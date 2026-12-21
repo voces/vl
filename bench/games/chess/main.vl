@@ -1,0 +1,253 @@
+// Two alpha-beta chess engines play each other: the AI-vs-AI core of a small chess game.
+//
+// The board is a 10 x 12 mailbox of signed piece codes (white positive), with a sentinel
+// border. Moves are pseudo-legal from the piece tables, made and unmade in place, and kept
+// only if they leave the mover's king safe; pawns promote to queens, and there is no
+// castling or en passant. Each side searches a fixed depth of plain negamax alpha-beta in
+// generation order over a material plus placement evaluation, taking the first best move.
+// Each game opens with two random plies per side from a MINSTD stream and stops at
+// checkmate, stalemate or the ply cap. Prints the results, the nodes searched and a board
+// checksum.
+
+const GAMES = 12
+const DEPTH = 3
+const MAX_PLIES = 120
+const OFF = 99
+const MATE = 100_000
+
+type Move = { from: i32, to: i32, promo: boolean }
+
+let seed: i64 = 31337
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+const VALUE = [0, 100, 320, 330, 500, 900, 0]
+const KNIGHT = [-21, -19, -12, -8, 8, 12, 19, 21]
+const DIAG = [-11, -9, 9, 11]
+const ORTHO = [-10, -1, 1, 10]
+const ALL = [-11, -10, -9, -1, 1, 9, 10, 11]
+
+type Game = { board: i32[], kings: i32[] }
+
+let nodes: i64 = 0
+
+function newGame(): Game {
+  const board: i32[] = []
+  for i in 0 until 120 { board.push(OFF) }
+  const back = [4, 2, 3, 5, 6, 3, 2, 4]
+  for f in 0 until 8 {
+    board[21 + f] = back[f]
+    board[31 + f] = 1
+    for r in 2 until 6 { board[21 + r * 10 + f] = 0 }
+    board[81 + f] = -1
+    board[91 + f] = -back[f]
+  }
+  return { board: board, kings: [25, 95] }
+}
+
+function attacked(self: Game, sq: i32, by: i32): boolean {
+  const b = self.board
+  const fwd = if by > 0 { -10 } else { 10 }
+  if b[sq + fwd - 1] == by || b[sq + fwd + 1] == by { return true }
+  for d in KNIGHT {
+    if b[sq + d] == 2 * by { return true }
+  }
+  for d in ALL {
+    if b[sq + d] == 6 * by { return true }
+  }
+  for d in DIAG {
+    let t = sq + d
+    while b[t] == 0 { t = t + d }
+    if b[t] == 3 * by || b[t] == 5 * by { return true }
+  }
+  for d in ORTHO {
+    let t = sq + d
+    while b[t] == 0 { t = t + d }
+    if b[t] == 4 * by || b[t] == 5 * by { return true }
+  }
+  return false
+}
+
+function slide(
+  self: Game,
+  out: Move[],
+  from: i32,
+  side: i32,
+  dirs: i32[],
+  far: boolean,
+) {
+  for d in dirs {
+    let t = from + d
+    while true {
+      const p = self.board[t]
+      if p == OFF || p * side > 0 { break }
+      out.push({ from: from, to: t, promo: false })
+      if p != 0 || !far { break }
+      t = t + d
+    }
+  }
+}
+
+function moves(self: Game, side: i32): Move[] {
+  const out: Move[] = []
+  const b = self.board
+  for sq in 21 until 99 {
+    const p = b[sq] * side
+    if p <= 0 || p == OFF { continue }
+    match p {
+      1 => {
+        const fwd = 10 * side
+        const last = if side > 0 { sq >= 81 } else { sq < 39 }
+        if b[sq + fwd] == 0 {
+          out.push({ from: sq, to: sq + fwd, promo: last })
+          const home = if side > 0 { sq < 39 } else { sq >= 81 }
+          if home && b[sq + 2 * fwd] == 0 {
+            out.push({ from: sq, to: sq + 2 * fwd, promo: false })
+          }
+        }
+        for t in [sq + fwd - 1, sq + fwd + 1] {
+          if b[t] != OFF && b[t] * side < 0 {
+            out.push({ from: sq, to: t, promo: last })
+          }
+        }
+      }
+      2 => self.slide(out, sq, side, KNIGHT, false)
+      3 => self.slide(out, sq, side, DIAG, true)
+      4 => self.slide(out, sq, side, ORTHO, true)
+      5 => self.slide(out, sq, side, ALL, true)
+      _ => self.slide(out, sq, side, ALL, false)
+    }
+  }
+  return out
+}
+
+function make(self: Game, m: Move): i32 {
+  const b = self.board
+  const p = b[m.from]
+  const taken = b[m.to]
+  b[m.to] = if m.promo { 5 * (if p > 0 { 1 } else { -1 }) } else { p }
+  b[m.from] = 0
+  if p == 6 { self.kings[0] = m.to }
+  if p == -6 { self.kings[1] = m.to }
+  return taken
+}
+
+function unmake(self: Game, m: Move, taken: i32) {
+  const b = self.board
+  const p = b[m.to]
+  b[m.from] = if m.promo { if p > 0 { 1 } else { -1 } } else { p }
+  b[m.to] = taken
+  if p == 6 { self.kings[0] = m.from }
+  if p == -6 { self.kings[1] = m.from }
+}
+
+function inCheck(self: Game, side: i32): boolean {
+  return self.attacked(self.kings[if side > 0 { 0 } else { 1 }], -side)
+}
+
+function evaluate(self: Game, side: i32): i32 {
+  let score = 0
+  for sq in 21 until 99 {
+    const p = self.board[sq]
+    if p == 0 || p == OFF { continue }
+    const kind = if p > 0 { p } else { -p }
+    const f = sq % 10 - 1
+    const r = sq / 10 - 2
+    let v = VALUE[kind]
+    if kind == 2 || kind == 3 { v = v + 4 * (min(f, 7 - f) + min(r, 7 - r)) }
+    else if kind == 1 { v = v + 6 * (if p > 0 { r - 1 } else { 6 - r }) }
+    score = score + (if p > 0 { v } else { -v })
+  }
+  return score * side
+}
+
+function search(
+  self: Game,
+  side: i32,
+  depth: i32,
+  alpha0: i32,
+  beta: i32,
+  ply: i32,
+): i32 {
+  nodes = nodes + 1
+  if depth == 0 { return self.evaluate(side) }
+  let alpha = alpha0
+  let legal = 0
+  for m in self.moves(side) {
+    const taken = self.make(m)
+    if !self.inCheck(side) {
+      legal = legal + 1
+      const s = -self.search(-side, depth - 1, -beta, -alpha, ply + 1)
+      if s > alpha { alpha = s }
+    }
+    self.unmake(m, taken)
+    if alpha >= beta { return alpha }
+  }
+  if legal == 0 { return if self.inCheck(side) { -MATE + ply } else { 0 } }
+  return alpha
+}
+
+function legalMoves(self: Game, side: i32): Move[] {
+  const out: Move[] = []
+  for m in self.moves(side) {
+    const taken = self.make(m)
+    if !self.inCheck(side) { out.push(m) }
+    self.unmake(m, taken)
+  }
+  return out
+}
+
+function bestMove(self: Game, side: i32): Move {
+  let best = -MATE - 1
+  let pick: Move | null = null
+  for m in self.legalMoves(side) {
+    const taken = self.make(m)
+    const s = -self.search(-side, DEPTH - 1, -MATE - 1, -best, 1)
+    self.unmake(m, taken)
+    if s > best {
+      best = s
+      pick = m
+    }
+  }
+  return pick!
+}
+function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
+
+function main() {
+  const results = [0, 0, 0]
+  let plies = 0
+  let check: i64 = 0
+  for game in 0 until GAMES {
+    const g = newGame()
+    let side = 1
+    let ply = 0
+    let outcome = 1
+    while true {
+      const legal = g.legalMoves(side)
+      if legal.length == 0 {
+        outcome = if g.inCheck(side) { 1 + side } else { 1 }
+        break
+      }
+      if ply >= MAX_PLIES { break }
+      const m = if ply < 4 { legal[rand() % legal.length] } else { g.bestMove(side) }
+      g.make(m)
+      side = -side
+      ply = ply + 1
+    }
+    results[outcome] = results[outcome] + 1
+    plies = plies + ply
+    for sq in 21 until 99 {
+      check = (check * 31 + (g.board[sq] as i64) + 7) % 1_000_000_007
+    }
+  }
+  print(results[0])
+  print(results[1])
+  print(results[2])
+  print(plies)
+  print(nodes)
+  print(check)
+}
+main()
