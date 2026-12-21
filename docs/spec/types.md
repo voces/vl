@@ -738,18 +738,25 @@ declaration the value was built from. When `T` is a literal type, `is` is a valu
 over a type with integer and float members a numeric literal selects the member of its own kind
 first ([T3.3](#t3-3)). Over a type with an integer member, `==` reads a number literal at that
 member too, and compares numbers of one type ([expressions.md §E3.1](expressions.md#e3-1)), so the
-two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over float members only, `is`
-compares by value while `==` reads the literal at the member a delivery lands it in, `f64` here
-([T3.1](#t3-1)), so an `f32` holding `2.0` in an `f32 | f64` is `is 2` but not `== 2`. `==`
-narrows nothing.
+two agree: a float holding `2.0` is neither `== 2` nor `is 2`. Over float members only, both read
+the literal at the member a delivery lands it in, `f64` over `f32` ([T3.1](#t3-1)), and compare by
+value there, so an `f32` holding `2.0` in an `f32 | f64` is neither `== 2` nor `is 2`, and an
+`f64` holding `2.0` is both. A map key reads the literal at the same member
+([records.md §T7.3](records.md#t7-3)). `==` narrows nothing.
 
 ```vl
 function g(): f32 | f64 {
   const f: f32 = 2.0
   return f
 }
+function h(): f32 | f64 {
+  const f: f64 = 2.0
+  return f
+}
 print(g() == 2) // prints false
-print(g() is 2) // prints true
+print(g() is 2) // prints false
+print(h() == 2) // prints true
+print(h() is 2) // prints true
 ```
 
 ```vl
