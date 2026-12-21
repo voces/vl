@@ -81,18 +81,13 @@ join_reports() { # <out> <report>...
   } > "$out"
 }
 
-# THE RATCHET EXEMPTIONS. The four comment codes (`comment-block-too-long`,
-# `comment-measurement-uncited`, `comment-shouting`, `comment-history`),
-# `arena-scan-outside-pass`, `kind-ladder-incomplete` / `kind-ladder-split`,
-# `sentinel-index-unguarded` / `sentinel-index-strict-untested` and
-# `literal-byte-write` are `warning`s this tree
-# still violates in bulk, so they are held out of the `info` gate — but ONLY while their
-# baselines still owe them. Each allow-list is READ FROM its own baseline, so it empties
-# itself the day a trim, a banked scan, a named default or a bound test reaches zero;
-# meanwhile the ratchet rows block any file going UP. (`comment-measurement-uncited`
-# and `sentinel-index-strict-untested` are already at zero and so are already gated, which
-# is the exemption's whole design working one code at a time.) `vl check` has no per-code
-# gate, hence `--json` graded through one filter carrying every list.
+# THE RATCHET EXEMPTIONS. `arena-scan-outside-pass`, `literal-byte-write`, `walk-limit` and
+# `arena-write-after-lower` are `warning`s this tree still violates in bulk, so they are held
+# out of the `info` gate while their baselines still owe them. Each allow-list is READ FROM
+# its own baseline (`--exempt-codes`), so a code leaves it the day its count reaches zero;
+# meanwhile the ratchet rows block any file going UP. A code with no baseline (the comment,
+# kind-ladder, sentinel-index and unused-state codes among them) is gated outright. `vl check`
+# has no per-code gate, hence `--json` graded through one filter carrying every list.
 #
 # `std-comment-audience` is deliberately NOT on that list. It is the std half of the
 # comment rules (std-api-review.md §4) and it landed at zero, so it has no baseline to
@@ -114,15 +109,11 @@ lint_graded() { # <target> <json path>
   join_reports "$2" "$2.lang" "$2.repo"
   # shellcheck disable=SC2046  # the word split is the point: zero or more codes
   "$VL" run scripts/lint-filter.vl -- "$2" \
-    $("$VL" check --budget scripts/comment-budget-baseline.json --exempt-codes) \
     $("$VL" check --budget scripts/interp-budget-baseline.json --exempt-codes) \
     $("$VL" check --budget scripts/scan-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/ladder-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/sentinel-budget-baseline.json --exempt-codes) \
     $("$VL" check --budget scripts/byte-budget-baseline.json --exempt-codes) \
     $("$VL" check --budget scripts/arena-write-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/walk-limit-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/unused-budget-baseline.json --exempt-codes)
+    $("$VL" check --budget scripts/walk-limit-budget-baseline.json --exempt-codes)
 }
 
 # std/ goes first: it is near-instant AND its module load warms the seed's
@@ -250,9 +241,9 @@ SCRIPTS_RC=0
 wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 [ "$SCRIPTS_RC" = 0 ] || exit "$SCRIPTS_RC"
 # The ratchets count the findings these runs already produced (`--findings`, the same
-# whole-graph reports), rather than each walking its targets again. The comment,
-# kind-ladder, sentinel-index and literal-byte baselines target `compiler/entry_tooling.vl`, whose import closure
-# is every compiler/*.vl; arena-scan's and unused-state's add `std`, interp's `std` and `scripts`
+# whole-graph reports), rather than each walking its targets again. The literal-byte,
+# arena-write and walk-limit baselines target `compiler/entry_tooling.vl`, whose import closure
+# is every compiler/*.vl; arena-scan's adds `std`, interp's `std` and `scripts`
 # (tests/vl-scripts/budget_targets.test.vl holds both facts). `--findings` takes one report, so the
 # runs' arrays are joined; a position two reports share counts once.
 join_reports "$WORK/scan.json" "$WORK/graph.json" "$WORK/std.json"
@@ -266,11 +257,10 @@ budget_over() { # <budget> <report>
   return "$rc"
 }
 BUDGET_RC=0
-for budget in comment ladder sentinel byte arena-write walk-limit; do
+for budget in byte arena-write walk-limit; do
   budget_over "$budget" "$WORK/graph.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
 done
 budget_over scan "$WORK/scan.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
-budget_over unused "$WORK/scan.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
 budget_over interp "$WORK/interp.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
 for rc in "$STD_RC" "$GRAPH_RC" "$BUDGET_RC" "$FMT_RC"; do
   [ "$rc" = 0 ] || exit "$rc"
