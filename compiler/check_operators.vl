@@ -1795,23 +1795,23 @@ function eqStrList(t: i32, nul: boolean): boolean {
   return en >= 0 && tySame(en, TY_STR)
 }
 
-// "" when `a` and `b` share a value, the relation `==` admits a pair by (E3.1): two numbers at
-// one primitive, two unions where some member pair does (`null` with `null` included), two lists
-// where their elements do, two records of one field set where every field pair does, any other
-// pair where one is assignable to the other. Else the refusal naming its first number pair of
-// two types, at path `p`, or "!" where no number pair refuses it.
+// "" when `a` and `b` share a value (E3.1): numbers at one primitive, unions at some member pair
+// (`null` with `null`), lists at their elements, records of one field set at every field, any
+// other pair where one is assignable to the other. Else the refusal naming its first number pair
+// of two types at path `p`, or "!" where no number pair refuses it.
 function eqApart(op: string, a: i32, b: i32, p: string, depth: i32): string {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length || depth <= 0 {
     return "!"
   }
   if a == b { return "" }
+  const d = depth - 1
   const at = tyAt(a)
   const bt = tyAt(b)
   if at is TyUnion || bt is TyUnion || at is TyNullable || bt is TyNullable {
     let m = "!"
     for x in eqMembersOf(a) {
       for y in eqMembersOf(b) {
-        const q = eqApart(op, x, y, p, depth - 1)
+        const q = eqApart(op, x, y, p, d)
         if q == "" { return "" }
         if m == "!" { m = q }
       }
@@ -1833,33 +1833,26 @@ function eqApart(op: string, a: i32, b: i32, p: string, depth: i32): string {
     return "`" + op + head + what + tail + cast
   }
   if at is TyArray && bt is TyArray && !tyElemOpen(at) && !tyElemOpen(bt) {
-    return eqApart(op, tyElemOf(at), tyElemOf(bt), p + "[]", depth - 1)
+    return eqApart(op, tyElemOf(at), tyElemOf(bt), p + "[]", d)
   }
-  if at is TyObj && bt is TyObj && eqFieldSetSame(a, b) {
-    for f in at.objFieldNames {
-      const fb = objFieldType(bt, f)
-      const q = eqApart(op, objFieldType(at, f), fb, p + "." + f, depth - 1)
-      if q != "" { return q }
-    }
-    return ""
+  const ns = if at is TyObj { at.objFieldNames } else { [] }
+  const ms = if bt is TyObj { bt.objFieldNames } else { [] }
+  let i = 0
+  while at is TyObj && bt is TyObj && ns.length == ms.length {
+    if i == ns.length { return "" }
+    const j = strListIndexOf(ms, ns[i])
+    if j < 0 { break }
+    const fb = bt.objFieldTypes[j]
+    const q = eqApart(op, at.objFieldTypes[i], fb, p + "." + ns[i], d)
+    if q != "" { return q }
+    i = i + 1
   }
   return if assignable(a, b) || assignable(b, a) { "" } else { "!" }
 }
 
-// Whether records `a` and `b` name one field set.
-function eqFieldSetSame(a: i32, b: i32): boolean {
-  const x = tyAt(a)
-  const y = tyAt(b)
-  if !(x is TyObj) || !(y is TyObj) { return false }
-  if x.objFieldNames.length != y.objFieldNames.length { return false }
-  for f in x.objFieldNames {
-    if strListIndexOf(y.objFieldNames, f) < 0 { return false }
-  }
-  return true
-}
-
 // The members of `t` that `eqApart` pairs: a union's, a nullable's inner ones and `null`.
 function eqMembersOf(t: i32): i32[] {
+  if t < 0 || t >= T.tys.length { return [t] }
   const o = tyAt(t)
   const ms: i32[] = if o is TyNullable { eqMembersOf(o.nInner) } else { [] }
   if o is TyNullable { ms.push(TY_NULL) } else { flattenVariantsInto(t, ms) }
@@ -1975,16 +1968,11 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // A bare number literal adopts the other side's type (T2), so only a pair without one is
   // judged by the overlap relation.
   const eqLitNum = cexLitPeel(n.binLeft) >= 0 || cexLitPeel(n.binRight) >= 0
-  const eqLitMutual = assignable(lt, rt)
-    || assignable(rt, lt)
-    || eqNonNullMutual(lt, rt)
-  const apart = if nomEqLit || radixTreeF64Pair(n, lt, rt) || cmpF32LitAdopts(n, lt, rt) {
-    ""
-  } else if eqLitNum || n.binIdent != 0 {
-    if eqLitMutual { "" } else { "!" }
-  } else {
-    eqApart(op, lt, rt, "", 12)
-  }
+  const lit = eqLitNum || n.binIdent != 0
+  const asg = assignable(lt, rt) || assignable(rt, lt)
+  const litOk = lit && (asg || eqNonNullMutual(lt, rt))
+  const adopt = radixTreeF64Pair(n, lt, rt) || cmpF32LitAdopts(n, lt, rt)
+  const apart = if nomEqLit || adopt || litOk { "" } else if lit { "!" } else { eqApart(op, lt, rt, "", 12) }
   const eqMutual = apart == ""
   const mix = if apart == "!" { "" } else { apart }
   // A literal no float side holds exactly is refused in the ordering operators' own sentence.
