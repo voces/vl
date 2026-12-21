@@ -934,11 +934,10 @@ the other kind is refused, since a binding never changes kind ([T2.5](types.md#t
 existing list. This is Rust's camp: a literal's width comes from its uses, its kind from its
 spelling.
 
-A fresh list binding adopts its destination's type when it has one destination, or destinations
-that differ only by wider record fields, where it is built as the wider: a list takes one type,
-unlike a never-written fresh record, which takes each use's ([T4.5](#t4-5)). Otherwise
-it keeps its literal's element type, and each delivery that would need a copy is refused, as an
-existing list's is.
+A fresh list follows [T4.5](#t4-5) as a fresh record does. While it is never written (no element
+assigned, nothing pushed, popped or otherwise changed, through any binding, parameter or function
+that holds it), each use takes its own type. Once written, it has one type, the one its uses share,
+and a use that needs a different layout is refused. It is never copied.
 
 ```vl
 type Circle = { r: i32 }
@@ -946,11 +945,13 @@ type Sq = { s: i32 }
 type Shape = Circle | Sq
 const xs = [{ r: 7 }]
 const c: Circle[] = xs
+c.push({ r: 8 })
 const a: Shape[] = xs // refused: … a container never widens implicitly. Its elements would be stored differently
 ```
 
 > Status: a literal-holding list binding of numbers or of lists takes its literal's type, so a
-> delivery to a wider list type is refused as an existing list's (D18612). One of records adopts.
+> delivery to a wider list type is refused as an existing list's (D18612). One of records adopts
+> one type even while it is never written (WO-3.1e).
 
 ```vl
 const xs = [1, 2]
