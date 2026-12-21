@@ -1,0 +1,130 @@
+// A bullet-hell boss fight played by a dodging bot: the per-frame loop of a small shmup.
+//
+// A boss sweeps along the top of a 640 x 480 field firing three patterns: a ring every
+// 4 frames, a two-armed spiral every frame, and a 5-way fan aimed at the player every 20
+// frames. Directions come from a 64-entry unit-vector table built by repeated rotation.
+// Each frame every bullet moves and off-field bullets are dropped in order. The player bot
+// scores 9 candidate moves by the danger of every bullet's position 4 frames ahead, plus a
+// pull toward its home row and toward the boss, takes the safest, then takes hits from
+// bullets within 4 units and fires at the boss when under it. Prints hits, bullets fired,
+// the peak bullet count, damage dealt and a position checksum.
+
+import { retain } from "std:array"
+
+const FRAMES = 30_000
+const W = 640.0
+const H = 480.0
+const COS = 0.9951847266721969
+const SIN = 0.0980171403295606
+
+type Bullet = { x: f64, y: f64, vx: f64, vy: f64 }
+type Vec2 = { x: f64, y: f64 }
+
+function main() {
+  const dirs: Vec2[] = [{ x: 1.0, y: 0.0 }]
+  for i in 1 until 64 {
+    const p = dirs[i - 1]
+    dirs.push({ x: p.x * COS - p.y * SIN, y: p.x * SIN + p.y * COS })
+  }
+
+  const bullets: Bullet[] = []
+  let bossX = W * 0.5
+  let bossV = 1.5
+  const bossY = 60.0
+  let px = W * 0.5
+  let py = H - 40.0
+  let hits = 0
+  let fired = 0
+  let peak = 0
+  let damage = 0
+
+  for frame in 0 until FRAMES {
+    bossX = bossX + bossV
+    if bossX < 80.0 || bossX > W - 80.0 { bossV = -bossV }
+
+    if frame % 4 == 0 {
+      for k in 0 until 32 {
+        const d = dirs[(2 * k + frame / 4) % 64]
+        bullets.push({ x: bossX, y: bossY, vx: d.x * 2.0, vy: d.y * 2.0 })
+      }
+      fired = fired + 32
+    }
+    for arm in [0, 32] {
+      const d = dirs[(frame * 3 + arm) % 64]
+      bullets.push({ x: bossX, y: bossY, vx: d.x * 3.0, vy: d.y * 3.0 })
+      fired = fired + 1
+    }
+    if frame % 20 == 0 {
+      const ax = px - bossX
+      const ay = py - bossY
+      const len = (ax * ax + ay * ay).sqrt()
+      const ux = ax / len
+      const uy = ay / len
+      for k in -2 to 2 {
+        const r = dirs[(k + 64) % 64]
+        const vx = ux * r.x - uy * r.y
+        const vy = ux * r.y + uy * r.x
+        bullets.push({ x: bossX, y: bossY, vx: vx * 4.0, vy: vy * 4.0 })
+      }
+      fired = fired + 5
+    }
+
+    for b in bullets {
+      b.x = b.x + b.vx
+      b.y = b.y + b.vy
+    }
+    bullets.retain((b) => b.x >= 0.0 && b.x <= W && b.y >= 0.0 && b.y <= H)
+    if bullets.length > peak { peak = bullets.length }
+
+    let bestX = px
+    let bestY = py
+    let best = 1.0e300
+    for my in -1 to 1 {
+      for mx in -1 to 1 {
+        const cx = px + (mx as f64) * 3.0
+        const cy = py + (my as f64) * 3.0
+        if cx < 8.0 || cx > W - 8.0 || cy < H * 0.5 || cy > H - 8.0 { continue }
+        const home = cy - (H - 40.0)
+        const chase = cx - bossX
+        let danger = 0.0001 * home * home + 0.00002 * chase * chase
+        for b in bullets {
+          const dx = b.x + 4.0 * b.vx - cx
+          const dy = b.y + 4.0 * b.vy - cy
+          const d2 = dx * dx + dy * dy
+          if d2 < 2304.0 { danger = danger + 1.0 / (d2 + 16.0) }
+        }
+        if danger < best {
+          best = danger
+          bestX = cx
+          bestY = cy
+        }
+      }
+    }
+    px = bestX
+    py = bestY
+
+    const before = bullets.length
+    bullets.retain((b) => {
+      const dx = b.x - px
+      const dy = b.y - py
+      return dx * dx + dy * dy >= 16.0
+    })
+    hits = hits + before - bullets.length
+    const off = px - bossX
+    if frame % 4 == 0 && off * off < 1600.0 { damage = damage + 1 }
+  }
+
+  let check: i64 = 0
+  for b in bullets {
+    check = (check * 31
+      + ((b.x * 16.0).trunc() as! i64) * 8192
+      + ((b.y * 16.0).trunc() as! i64))
+      % 1_000_000_007
+  }
+  print(hits)
+  print(fired)
+  print(peak)
+  print(damage)
+  print(check)
+}
+main()

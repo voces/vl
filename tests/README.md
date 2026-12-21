@@ -1,7 +1,7 @@
 # tests/ — what each kind of test is for and how to run it
 
 Each test root is a directory under `tests/`: the `vl test` roots (`vl/`, `vl-scripts/`, `vl-opt/`,
-`vl-instruments/`, `vl-seed/`, `vl-heavy/`, `vl-align/`, `vl-oracle/`, `vl-scaling/`), each a gate.sh
+`vl-instruments/`, `vl-seed/`, `vl-align/`, `vl-oracle/`, `vl-scaling/`), each a gate.sh
 row and a CI step, and `tests/node/<topic>.ts`, the JS-side tests run by `npm run test:node`
 (`node --test`; gate.sh's `node tests` row, ci.yml's "JS-side tests" step in `ci-release-shape`):
 the editor features (`node/lsp_*.ts`), the playground's runtime and LSP, and the JS-embedder claims
@@ -26,11 +26,10 @@ of each row, backticked, `*` = any run of characters).
 | `node/meta/*.ts` | The repo's own wiring and indexes, seedless, under `node --test` (`npm run test:meta`): the keyword vocabulary against the LSP's (`keyword_vocabulary`) | `node meta tests` | `ci` |
 | `vl-scaling/*.test.vl` | The scaling-shape pairs: same work, one axis reshaped, graded on a guest-fuel, allocation or CPU ratio. Run: `bash scripts/vl-test.sh "" "" tests/vl-scaling`, alone | `scaling shape` | `ci-cost`, "Cost ratchets (scaling shape …)" |
 | `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks`, "vl test suite (tests/vl)" |
-| `vl-scripts/*.test.vl` | The repo's own scripts, ratchets and instruments' inputs (`scripts/*.vl`, `scripts/lib/`), each driven over fixtures, the budget targets (`budget_*`), the IR kind lists, lowering imports, I8 holdouts and compaction and lazy-frame guards (`ir_*`), the docs' named scripts and architecture entry points (`doc_script_paths`, `architecture_pages`), the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), gate.sh's OOM watch (`oom_kills`), this index (`tests_readme`), and CI wiring (`ci_*`: which gate rows CI proves, the docs-only doc-reader list, the run verdict, which matrix templates a PR's sweep grades, refresh-compiler's refetch refusal) | `vl scripts tests` | `checks`, "vl test suite (tests/vl-scripts)" |
+| `vl-scripts/*.test.vl` | The repo's own scripts, ratchets and instruments' inputs (`scripts/*.vl`, `scripts/lib/`), each driven over fixtures, the budget targets (`budget_*`), the IR kind lists, lowering imports, compaction and lazy-frame guards (`ir_*`), the docs' named scripts and architecture entry points (`doc_script_paths`, `architecture_pages`), the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), gate.sh's OOM watch (`oom_kills`), this index (`tests_readme`), and CI wiring (`ci_*`: which gate rows CI proves, the docs-only doc-reader list, the run verdict, refresh-compiler's refetch refusal) | `vl scripts tests` | `checks`, "vl test suite (tests/vl-scripts)" |
 | `vl-opt/*.test.vl` | `-O` builds and the costlier per-PR files (`$VL_REP_SHADOW` sweeps included; the self-compile fuel grade, `budget_fuel_grade`) | `vl opt tests` | `checks`, "vl test suite (tests/vl-opt)" |
 | `vl-instruments/*.test.vl` | The instruments' own suites (`check_filed_witnesses`, `emitter_state_audit`) | `vl instruments tests` | `checks`, "vl test suite (tests/vl-instruments)" |
 | `vl-seed/*.test.vl` | The seed cache and recovery, each file with a private seed cache | `vl seed tests` (when `scripts/seed-surface.sh` reports a change) | `vl-seed` |
-| `vl-heavy/*.test.vl` | Files too costly for `checks` | none | `sweep.yml`'s fnrep-shadow job, and nightly |
 
 `ci-native` is `vl test` over `tests/vl-align`, which self-shards on `$VL_CI_SHARD`.
 `tests/vl-scaling/` is its own row (`scaling shape`) and, with the cost ratchets, runs only off

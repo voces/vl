@@ -1,6 +1,6 @@
 // One shard of the corpus oracle (`scripts/lib/corpus-oracle.vl`): a contiguous block of the
 // sorted case list, one `it` per case, graded off three native batches over the whole block (a
-// plain check, `--codegen` for run-mode, `@emit-error` and holdout cases, the inlay probe over the
+// plain check, `--codegen` for run-mode and `@emit-error` cases, the inlay probe over the
 // accepted ones) and one `vl run --batch` of the modules the codegen check kept. Each batch runs on
 // one instance in case order, which is what lets the oracle see a state leak. The first graded
 // case runs them; a failed test re-instantiates the file, so every result is read back from disk.
@@ -21,7 +21,6 @@ import {
   trim,
 } from "std:str"
 import { parseI32 } from "std:fmt"
-import { holdoutVerdict, holdouts } from "../../../scripts/lib/holdouts"
 import {
   CheckRecord,
   RunResult,
@@ -237,7 +236,6 @@ type Planned = {
   src: string,
   d: CaseDirectives,
   skip: string,
-  holdout: boolean,
   codegen: boolean,
 }
 
@@ -249,7 +247,6 @@ export function registerShard(k: i32, n: i32) {
   const SEED = env("VL_COMPILER_WASM")
   const DIR = env("VL_TEST_TMP") + "/oracle-\{k}"
   const KEEP = DIR + "/keep"
-  const HOLD = holdouts()
   const all = oracleCases(CASES)
   const plan: Planned[] = []
   const checkPaths: string[] = []
@@ -265,8 +262,7 @@ export function registerShard(k: i32, n: i32) {
       const ed = EXPECTED_DIVERGENCES[c.name]
       if ed is string { skip = ed }
     }
-    const holdout = HOLD.has("tests/cases/" + c.name)
-    const codegen = holdout || d.run || d.emitErrors.length > 0
+    const codegen = d.run || d.emitErrors.length > 0
     if skip == "" {
       if codegen {
         codegenPaths.push(c.entry)
@@ -275,15 +271,7 @@ export function registerShard(k: i32, n: i32) {
       }
     }
     plan.push(
-      {
-        c: c,
-        key: c.entry,
-        src: src,
-        d: d,
-        skip: skip,
-        holdout: holdout,
-        codegen: codegen,
-      },
+      { c: c, key: c.entry, src: src, d: d, skip: skip, codegen: codegen },
     )
   }
 
@@ -298,7 +286,7 @@ export function registerShard(k: i32, n: i32) {
   function runModules(records: Map<string, CheckRecord>): string[] {
     const out: string[] = []
     for p in plan {
-      if p.skip != "" || p.holdout || !p.d.run { continue }
+      if p.skip != "" || !p.d.run { continue }
       const rec = records[p.key]
       if rec == null { continue }
       if rcOf(nativeErrors(rec.diagnostics)) == 0 { out.push(kept(p.key)) }
@@ -352,7 +340,7 @@ export function registerShard(k: i32, n: i32) {
     }
     const accepted: string[] = []
     for p in plan {
-      if p.skip != "" || p.holdout { continue }
+      if p.skip != "" { continue }
       const rec = recs[p.key]
       if rec == null { continue }
       if acceptedRc(rcOf(nativeErrors(rec.diagnostics))) {
@@ -459,16 +447,6 @@ export function registerShard(k: i32, n: i32) {
       continue
     }
     it(p.c.name, () => {
-      const prog = "tests/cases/" + p.c.name
-      if p.holdout {
-        const h = outcomeOf(p)
-        const msgs: string[] = []
-        for x in h.diags { msgs.push(x.message) }
-        const why = holdoutVerdict(prog, h.rc != 3, join(msgs, "\n"))
-        if why != "" { fail(why) }
-        appendLine(COUNTS, "c")
-        return
-      }
       const r = outcomeOf(p)
       const d = p.d
       const why = assertCase(d, r, () => {

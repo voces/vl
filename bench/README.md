@@ -27,7 +27,7 @@ bench/
   meta.vl                    reads one meta.json for run.sh (expect files, void, axis, variants)
   report.vl                  writes results.json and summary.md from raw.ndjson
   README.md                  this file
-  results/
+  results/                   run output, untracked
     results.json             one record per benchmark per configuration
     summary.md               the human table
     raw.ndjson               every individual measurement, unaggregated

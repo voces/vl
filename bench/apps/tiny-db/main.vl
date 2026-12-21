@@ -1,0 +1,157 @@
+// A tiny in-memory table with three indexes, queried by a random workload.
+//
+// N player rows {id, name, city, level, score, alive} load from a MINSTD stream. A hash
+// index maps id to row, a hash index maps city to its rows, and a sorted index orders rows
+// by (level, id). Q queries follow:
+//   40%  point lookup by id (ids are sparse, so some miss)
+//   20%  update a row's score by id
+//   15%  count and sum the scores of one city's live rows at or above a level
+//   15%  count and take the top score of live rows in a 2-level band, by binary search
+//   10%  toggle a row's alive flag by id
+// Finally a GROUP BY city over the live rows. Prints the query checksums and the groups.
+
+import { toString } from "std:fmt"
+import { sort } from "std:array"
+
+const N = 200_000
+const Q = 400_000
+const CITIES = 500
+
+type Row = {
+  id: i32,
+  name: string,
+  city: string,
+  level: i32,
+  score: i64,
+  alive: boolean,
+}
+type Group = { count: i32, sum: i64 }
+
+let seed: i64 = 1234
+
+function rand(): i32 {
+  seed = (seed * 48271) % 2147483647
+  return seed as% i32
+}
+
+function lowerBound(order: i32[], rows: Row[], level: i32): i32 {
+  let lo = 0
+  let hi = order.length
+  while lo < hi {
+    const mid = (lo + hi) >> 1
+    if rows[order[mid]].level < level { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+function main() {
+  const cities: string[] = []
+  for i in 0 until CITIES { cities.push("city-" + toString(i)) }
+
+  const rows: Row[] = []
+  const byId: {[i32]: i32} = Map()
+  const byCity: {[string]: i32[]} = Map()
+  for i in 0 until N {
+    const city = cities[rand() % CITIES]
+    const row: Row = {
+      id: i * 7 + 3,
+      name: "player" + toString(i),
+      city: city,
+      level: rand() % 1000,
+      score: (rand() % 100_000) as i64,
+      alive: true,
+    }
+    rows.push(row)
+    byId.set(row.id, i)
+    const list = byCity.get(city)
+    if list == null { byCity.set(city, [i]) } else { list.push(i) }
+  }
+  const byLevel: i32[] = []
+  for i in 0 until N { byLevel.push(i) }
+  byLevel.sort((a, b) => {
+    const ra = rows[a]
+    const rb = rows[b]
+    return ra.level < rb.level || (ra.level == rb.level && ra.id < rb.id)
+  })
+
+  let found = 0
+  let missing = 0
+  let checksum: i64 = 0
+  for q in 0 until Q {
+    const r = rand() % 100
+    if r < 40 {
+      const at = byId.get(rand() % (N * 7))
+      if at == null {
+        missing = missing + 1
+      } else {
+        found = found + 1
+        checksum = checksum + rows[at].score + (rows[at].name.length as i64)
+      }
+    } else if r < 60 {
+      const at = byId.get(rand() % (N * 7))
+      if at != null {
+        rows[at].score = rows[at].score + ((rand() % 201 - 100) as i64)
+      }
+    } else if r < 75 {
+      const minLevel = rand() % 1000
+      let count = 0
+      let sum: i64 = 0
+      for i in byCity.get(cities[rand() % CITIES])! {
+        const row = rows[i]
+        if row.alive && row.level >= minLevel {
+          count = count + 1
+          sum = sum + row.score
+        }
+      }
+      checksum = checksum + (count as i64) + sum
+    } else if r < 90 {
+      const lo = rand() % 999
+      let count = 0
+      let top: i64 = -1
+      let j = lowerBound(byLevel, rows, lo)
+      while j < N && rows[byLevel[j]].level <= lo + 1 {
+        const row = rows[byLevel[j]]
+        if row.alive {
+          count = count + 1
+          if row.score > top { top = row.score }
+        }
+        j = j + 1
+      }
+      checksum = checksum + (count as i64) + top
+    } else {
+      const at = byId.get(rand() % (N * 7))
+      if at != null { rows[at].alive = !rows[at].alive }
+    }
+  }
+
+  const groups: {[string]: Group} = Map()
+  for row in rows {
+    if !row.alive { continue }
+    const g = groups.get(row.city)
+    if g == null {
+      groups.set(row.city, { count: 1, sum: row.score })
+    } else {
+      g.count = g.count + 1
+      g.sum = g.sum + row.score
+    }
+  }
+  let live = 0
+  let total: i64 = 0
+  let weighted: i64 = 0
+  for i in 0 until CITIES {
+    const g = groups.get(cities[i])
+    if g != null {
+      live = live + g.count
+      total = total + g.sum
+      weighted = (weighted * 31 + g.sum) % 1_000_000_007
+    }
+  }
+  print(found)
+  print(missing)
+  print(checksum)
+  print(groups.length)
+  print(live)
+  print(total)
+  print(weighted)
+}
+main()
