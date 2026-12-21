@@ -66,5 +66,4 @@ The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.v
 | --- | --- | --- | --- | --- |
 | Capability probes: one program per capability gap | `scripts/capability-probes/*.vl` | `vl run scripts/capability-probes.vl -- --live-sites` or `--floor` | `capability probes` | `checks (oracle)` |
 | Matrix templates: one template becomes a position x face grid | `scripts/capability-probes/matrix/*.matrix.vl` | `vl run scripts/capability-matrix.vl -- <template>` | none (graded by `tests/vl-scripts/capability_matrix.test.vl`) | none |
-| Distilled corpus | `scripts/silent-sweep/distilled/` | `vl run scripts/silent-sweep/distilled/regress.vl -- build/vl-compiler.wasm` | `distilled corpus` | `checks (distilled)` |
 | `.vl` test files for `vl test` | `*.test.vl` | `vl test <path>` | none | none |

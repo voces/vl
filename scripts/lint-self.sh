@@ -30,11 +30,8 @@
 # (D1653), and the fixtures that would have caught it were exactly the ones not swept.
 #
 # The three prunes, each for its own reason:
-#   * `scripts/silent-sweep/distilled/` — a corpus of deliberately odd programs; being
-#     un-idiomatic is what each cell is FOR. Graded by `distilled/regress.vl`, not shipped.
-#     The prune covers the whole directory, not just `cells/`, because `named/` holds
-#     curated cells of the same kind and a per-subdirectory prune silently stops covering
-#     the next one added.
+#   * `tests/cases/distilled/` — census cells kept verbatim; being un-idiomatic is what
+#     each cell is FOR, and a reformat would change the program the census measured.
 #   * `scripts/capability-probes/matrix/` — a `*.matrix.vl` is a TEMPLATE, not a program:
 #     `// @@SECTION@@` blocks holding a prelude, a bare type spelling and free-text reasons,
 #     from which `capability-matrix.vl` GENERATES the programs a compiler sees. The hand-written probes
@@ -179,7 +176,7 @@ mkdir -p "$FMT_PARTS"
 # formatter crash and fails outright. Each worker prints one short line, which is under
 # PIPE_BUF and so lands whole under `-P`.
 find compiler std scripts tests bench \
-    -path scripts/silent-sweep/distilled -prune -o \
+    -path tests/cases/distilled -prune -o \
     -path scripts/capability-probes/matrix -prune -o \
     -path tests/cases/known -prune -o \
     -name '*.vl' -print0 \
