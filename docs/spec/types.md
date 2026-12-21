@@ -29,8 +29,7 @@ in [functions.md](functions.md).
 | `u8`, `i8`, `u16`, `i16` | an 8- or 16-bit integer, unsigned or signed; storage types only ([T1.3](#t1-3)) |
 | `v128` | a 128-bit SIMD vector, built through `std:simd` |
 
-> Status: the owner ruled that VL gets the unsigned value types `u32` and `u64` (2026-10-03,
-> U1 = A). They are not built:
+> Status: **[planned]** VL gets the unsigned value types `u32` and `u64`. They are not built:
 > `const a: u32 = 3` is refused with "unknown type 'u32'".
 
 > Why: Consumers built unsigned arithmetic by hand, and a type that picks the unsigned operation
