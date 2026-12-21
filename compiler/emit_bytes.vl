@@ -12,7 +12,7 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, u8ListEq } from "./listutil"
 import {
   ForIn,
   LetDecl,
@@ -210,10 +210,7 @@ import {
   lTy,
   liBack,
   liFieldKind,
-  liFrameRowAt,
   liKinds,
-  liOnceTags,
-  liOnceVts,
   liSlots,
   listFitStoodIn,
   listFitStoodTy,
@@ -226,10 +223,6 @@ import {
   mapI32Ty,
   mapScratchBase,
   mapTy,
-  mfDstKinds,
-  mfDstSlots,
-  mfSrcKinds,
-  mfSrcSlots,
   mkArrTy,
   mkListTy,
   mvMapTypeIdx,
@@ -2191,6 +2184,111 @@ function fbReserveStashSlots() {
   envCacheBase = fbScratchCur
   if envCacheFes.length > 0 { fbReserve(envCacheFes.length) }
 }
+// The lazy frame's keyed rows, per function: the `.map`/`.filter` frame's source wrapper of each
+// distinct (receiver kind, ref-list slot) and destination backing of each distinct (result kind,
+// slot), a slot -1 for a non-ref kind; the row each `(code, key)` lazy frame sits at; and the
+// valtype bytes and holder tag of each `irOnceSlot` row (code 56). `fbResetLazyFrame` replaces them.
+type LazyKeyed = {
+  mfSrcKinds: ListKind[],
+  mfSrcSlots: i32[],
+  mfDstKinds: ListKind[],
+  mfDstSlots: i32[],
+  rowAt: Map<i32, i32>,
+  onceVts: u8[][],
+  onceTags: i32[],
+}
+function lazyKeyedFresh(): LazyKeyed {
+  return {
+    mfSrcKinds: [],
+    mfSrcSlots: [],
+    mfDstKinds: [],
+    mfDstSlots: [],
+    rowAt: Map(),
+    onceVts: [],
+    onceTags: [],
+  }
+}
+let lzk: LazyKeyed = lazyKeyedFresh()
+
+// The row of the (kind, ref-list slot) pair in the parallel frame tables `kinds`/`slots`, or
+// -1 when no frame requirement records it.
+function mfFrameIndex(
+  kinds: ListKind[],
+  slots: i32[],
+  kind: ListKind,
+  slot: i32,
+) {
+  let i = 0
+  while i < kinds.length {
+    if kinds[i] == kind && slots[i] == slot { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The `.map`/`.filter` source (`src`) or destination row of (kind, ref-list slot), added on first use.
+export function mfRowFor(src: boolean, kind: ListKind, slot: i32): i32 {
+  if src {
+    const i = mfFrameIndex(lzk.mfSrcKinds, lzk.mfSrcSlots, kind, slot)
+    if i >= 0 { return i }
+    lzk.mfSrcKinds.push(kind)
+    lzk.mfSrcSlots.push(slot)
+    return lzk.mfSrcKinds.length - 1
+  }
+  const i = mfFrameIndex(lzk.mfDstKinds, lzk.mfDstSlots, kind, slot)
+  if i >= 0 { return i }
+  lzk.mfDstKinds.push(kind)
+  lzk.mfDstSlots.push(slot)
+  return lzk.mfDstKinds.length - 1
+}
+
+// The `irOnceSlot` row of valtype `vt` for holder `tag`, added on first use.
+export function onceRowFor(vt: u8[], tag: i32): i32 {
+  let k = 0
+  while k < lzk.onceVts.length
+    && !(u8ListEq(lzk.onceVts[k], vt) && lzk.onceTags[k] == tag) {
+    k = k + 1
+  }
+  if k == lzk.onceVts.length {
+    lzk.onceVts.push(vt)
+    lzk.onceTags.push(tag)
+  }
+  return k
+}
+
+// `lazyFrameBase` for frame `code` keyed by `key`: one frame of `n` rows per key, each row
+// carrying the key so the frame's slot types read it.
+export function lazyFrameBaseKeyed(code: i32, key: i32, n: i32): i32 {
+  const ck = key * 64 + (code - 1000) / 10
+  const seen = lzk.rowAt.get(ck)
+  if (
+    seen != null
+    && seen < liBack.length
+    && liBack[seen] == code
+    && liSlots[seen] == key
+  ) {
+    return listIdxScratchBase + 1 + seen
+  }
+  let k = 0
+  while k < liBack.length {
+    if liBack[k] == code && liSlots[k] == key {
+      lzk.rowAt.set(ck, k)
+      return listIdxScratchBase + 1 + k
+    }
+    k = k + 1
+  }
+  lzk.rowAt.set(ck, liKinds.length)
+  const base = listIdxScratchBase + 1 + liKinds.length
+  let j = 0
+  while j < n {
+    liKinds.push("list")
+    liSlots.push(key)
+    liBack.push(code + j)
+    j = j + 1
+  }
+  return base
+}
+
 // `fbBeginFunc`'s lazy frames: their base fixed at the cursor, and every row table they
 // grow during lowering emptied for this function.
 export function fbResetLazyFrame() {
@@ -2202,14 +2300,8 @@ export function fbResetLazyFrame() {
   liKinds = []
   liSlots = []
   liBack = []
-  liFrameRowAt = Map()
-  mfSrcKinds = []
-  mfSrcSlots = []
-  mfDstKinds = []
-  mfDstSlots = []
+  lzk = lazyKeyedFresh()
   liFieldKind = []
-  liOnceVts = []
-  liOnceTags = []
   fitShName = []
   fitShTy = []
   fitShLocal = []
@@ -2252,20 +2344,14 @@ export type LazyRows = {
   lrKinds: ListKind[],
   lrSlots: i32[],
   lrBack: i32[],
-  lrRowAt: Map<i32, i32>,
   lrFieldKind: VKind[],
-  lrOnceVts: u8[][],
-  lrOnceTags: i32[],
+  lrKeyed: LazyKeyed,
   lrRest: LazyRest | null,
 }
 
 // The rest of that frame, null when its build opened none of it: the planners' rows that name
 // those slots (`fitGrow*` from `listFitGrowScan`, the stand-ins, hoists and builds).
 type LazyRest = {
-  lzMfSrcKinds: ListKind[],
-  lzMfSrcSlots: i32[],
-  lzMfDstKinds: ListKind[],
-  lzMfDstSlots: i32[],
   lzFitShName: string[],
   lzFitShTy: i32[],
   lzFitShLocal: i32[],
@@ -2311,10 +2397,11 @@ export function fbLazyRowsTake(): LazyRows | null {
     && liKinds.length == 0
     && liSlots.length == 0
     && liBack.length == 0
-    && liFrameRowAt.length == 0
+    && lzk.rowAt.length == 0
+    && lzk.mfSrcKinds.length == 0
+    && lzk.mfDstKinds.length == 0
     && liFieldKind.length == 0
-    && liOnceVts.length == 0
-    && liOnceTags.length == 0
+    && lzk.onceVts.length == 0
   ) {
     return null
   }
@@ -2322,10 +2409,8 @@ export function fbLazyRowsTake(): LazyRows | null {
     lrKinds: liKinds,
     lrSlots: liSlots,
     lrBack: liBack,
-    lrRowAt: liFrameRowAt,
     lrFieldKind: liFieldKind,
-    lrOnceVts: liOnceVts,
-    lrOnceTags: liOnceTags,
+    lrKeyed: lzk,
     lrRest: rest,
   }
   return r
@@ -2335,11 +2420,7 @@ export function fbLazyRowsTake(): LazyRows | null {
 // `fitGrowFn` that found no row is not kept: its scan opens nothing when the lowering asks again.
 function lazyRestTake(): LazyRest | null {
   if (
-    mfSrcKinds.length == 0
-    && mfSrcSlots.length == 0
-    && mfDstKinds.length == 0
-    && mfDstSlots.length == 0
-    && fitShName.length == 0
+    fitShName.length == 0
     && fitShTy.length == 0
     && fitShLocal.length == 0
     && fitShRecv.length == 0
@@ -2376,10 +2457,6 @@ function lazyRestTake(): LazyRest | null {
     return null
   }
   const z: LazyRest = {
-    lzMfSrcKinds: mfSrcKinds,
-    lzMfSrcSlots: mfSrcSlots,
-    lzMfDstKinds: mfDstKinds,
-    lzMfDstSlots: mfDstSlots,
     lzFitShName: fitShName,
     lzFitShTy: fitShTy,
     lzFitShLocal: fitShLocal,
@@ -2424,16 +2501,10 @@ export function fbLazyRowsPut(r: LazyRows) {
   liKinds = r.lrKinds
   liSlots = r.lrSlots
   liBack = r.lrBack
-  liFrameRowAt = r.lrRowAt
   liFieldKind = r.lrFieldKind
-  liOnceVts = r.lrOnceVts
-  liOnceTags = r.lrOnceTags
+  lzk = r.lrKeyed
   const z = r.lrRest
   if z != null {
-    mfSrcKinds = z.lzMfSrcKinds
-    mfSrcSlots = z.lzMfSrcSlots
-    mfDstKinds = z.lzMfDstKinds
-    mfDstSlots = z.lzMfDstSlots
     fitShName = z.lzFitShName
     fitShTy = z.lzFitShTy
     fitShLocal = z.lzFitShLocal
@@ -2622,11 +2693,11 @@ function fbStructNullRun() {
 // One run of the valtype `irOnceSlot` row `k` holds; an `i32` where the row is missing.
 function fbOnceRun(k: i32) {
   fbRun()
-  if k < 0 || k >= liOnceVts.length {
+  if k < 0 || k >= lzk.onceVts.length {
     wU8(VT_I32)
     return emitFail("emitProgram: a once-slot row with no valtype")
   }
-  for x in liOnceVts[k] { wU8(x) }
+  for x in lzk.onceVts[k] { wU8(x) }
   return 0
 }
 // One (count=1) run header, and the only place the vector's run tally moves — every
@@ -2772,8 +2843,8 @@ function fbPushSlotRun(code: i32, j: i32, key: i32) {
 
 // A `.map`/`.filter` source wrapper (`src`) or destination backing slot, typed by its table row.
 function fbMapFilterSlotRun(src: boolean, k: i32) {
-  const lk = if src { mfSrcKinds[k] } else { mfDstKinds[k] }
-  const slot = if src { mfSrcSlots[k] } else { mfDstSlots[k] }
+  const lk = if src { lzk.mfSrcKinds[k] } else { lzk.mfDstKinds[k] }
+  const slot = if src { lzk.mfSrcSlots[k] } else { lzk.mfDstSlots[k] }
   if src {
     match lk {
       "f64list" => fbRefRun(fl64Ty())

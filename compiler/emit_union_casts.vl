@@ -1,4 +1,11 @@
-import { emitFail, fbRefNullValtype, wTarget } from "./emit_bytes"
+import {
+  emitFail,
+  fbRefNullValtype,
+  lazyFrameBaseKeyed,
+  mfRowFor,
+  onceRowFor,
+  wTarget,
+} from "./emit_bytes"
 
 // `emit_union_casts.vl` — whether a module casts unions or numbers, the niche casts
 // it wires, and which functions use a map.
@@ -59,22 +66,14 @@ import {
   VKind,
   fc,
   liBack,
-  liFrameRowAt,
   liKinds,
-  liOnceTags,
-  liOnceVts,
   liSlots,
   listIdxScratchBase,
   mapScratchBase,
-  mfDstKinds,
-  mfDstSlots,
-  mfSrcKinds,
-  mfSrcSlots,
   monoGradualAsScalar,
 } from "./emit_state"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
 import { isNullTy, primNameOf, tyPeelNul } from "./tyquery"
-import { u8ListEq } from "./listutil"
 
 // The struct row an `x as! S` yields over a nullable-ref `S | null` operand, where `S` is a
 // standalone struct; else -1 — the first row denoting `S`, as an annotated binding resolves it.
@@ -189,43 +188,15 @@ export function unionStoreNumKind(s: i32, src: string): i32 {
 const NUM_ATOM_NAMES = ["i32", "i64", "f64", "f32"]
 const NUM_ATOM_KINDS = [0, 3, 4, 5]
 
-// The row of the (kind, ref-list slot) pair in the parallel frame tables `kinds`/`slots`, or
-// -1 when no frame requirement records it.
-function mfFrameIndex(
-  kinds: ListKind[],
-  slots: i32[],
-  kind: ListKind,
-  slot: i32,
-) {
-  let i = 0
-  while i < kinds.length {
-    if kinds[i] == kind && slots[i] == slot { return i }
-    i = i + 1
-  }
-  return -1
-}
-
 // The local holding the `.map`/`.filter` source wrapper of receiver (kind, ref-list slot), on
 // first use.
 export function mfSrcLocalFor(kind: ListKind, slot: i32) {
-  let i = mfFrameIndex(mfSrcKinds, mfSrcSlots, kind, slot)
-  if i < 0 {
-    i = mfSrcKinds.length
-    mfSrcKinds.push(kind)
-    mfSrcSlots.push(slot)
-  }
-  return lazyFrameBaseKeyed(MFSRC_FRAME, i, 1)
+  return lazyFrameBaseKeyed(MFSRC_FRAME, mfRowFor(true, kind, slot), 1)
 }
 
 // The local holding the `.map`/`.filter` destination backing of result (kind, slot), on first use.
 export function mfDstLocalFor(kind: ListKind, slot: i32) {
-  let i = mfFrameIndex(mfDstKinds, mfDstSlots, kind, slot)
-  if i < 0 {
-    i = mfDstKinds.length
-    mfDstKinds.push(kind)
-    mfDstSlots.push(slot)
-  }
-  return lazyFrameBaseKeyed(MFDST_FRAME, i, 1)
+  return lazyFrameBaseKeyed(MFDST_FRAME, mfRowFor(false, kind, slot), 1)
 }
 
 // The `.map`/`.filter` and `.slice` loop counters (i, n, j), on first use.
@@ -524,39 +495,6 @@ export function lazyFrameBase(code: i32, n: i32): i32 {
   return lazyFrameBaseKeyed(code, 0, n)
 }
 
-// `lazyFrameBase` for frame `code` keyed by `key`: one frame of `n` rows per key, each row
-// carrying the key so the frame's slot types read it.
-export function lazyFrameBaseKeyed(code: i32, key: i32, n: i32): i32 {
-  const ck = key * 64 + (code - 1000) / 10
-  const seen = liFrameRowAt.get(ck)
-  if (
-    seen != null
-    && seen < liBack.length
-    && liBack[seen] == code
-    && liSlots[seen] == key
-  ) {
-    return listIdxScratchBase + 1 + seen
-  }
-  let k = 0
-  while k < liBack.length {
-    if liBack[k] == code && liSlots[k] == key {
-      liFrameRowAt.set(ck, k)
-      return listIdxScratchBase + 1 + k
-    }
-    k = k + 1
-  }
-  liFrameRowAt.set(ck, liKinds.length)
-  const base = listIdxScratchBase + 1 + liKinds.length
-  let j = 0
-  while j < n {
-    liKinds.push("list")
-    liSlots.push(key)
-    liBack.push(code + j)
-    j = j + 1
-  }
-  return base
-}
-
 // A list rep `(kind, slot)` as one lazy-row key.
 export function repFrameKey(kind: i32, slot: i32): i32 {
   return kind * 65536 + slot
@@ -637,18 +575,7 @@ export function irOnceSlot(vt: u8[]) { return irOnceSlotAt(vt, 0) }
 // `irOnceSlot` for holder `tag`: a holder nested in another's evaluation takes its own tag, so the
 // two never share a local.
 export function irOnceSlotAt(vt: u8[], tag: i32) {
-  let k = 0
-  while (
-    k < liOnceVts.length
-    && !(u8ListEq(liOnceVts[k], vt) && (liOnceTags[k] ?? 0) == tag)
-  ) {
-    k = k + 1
-  }
-  if k == liOnceVts.length {
-    liOnceVts.push(vt)
-    liOnceTags.push(tag)
-  }
-  return scratchSlot(56, "list", k, SCRATCH_BY_KEY)
+  return scratchSlot(56, "list", onceRowFor(vt, tag), SCRATCH_BY_KEY)
 }
 
 // `irOnceRefSlotAt` holder tag 0.
