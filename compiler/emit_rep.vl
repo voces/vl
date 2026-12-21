@@ -104,21 +104,7 @@ import {
   emitSoftFail,
   fc,
   gConstExprEmit,
-  msFreeByTy,
-  msFreeChain,
-  msFreeCount,
-  msFreeKinds,
-  msFreeLitArm,
-  msFreeStart,
-  msFreeTys,
-  msFreeValKind,
   msGen,
-  msRowChain,
-  msSetGen,
-  msSetNext,
-  msSetRow,
-  msSetWordAt,
-  msSetWords,
   mvKeyKind,
   mvValArmSig,
   mvValName,
@@ -2279,8 +2265,56 @@ export function unMemRowStart(u: i32): i32 {
   return st
 }
 
+// The member-set pool: a member set is a subset of one slice's members, a registered union row
+// `u >= 0` or row-less slice `-2 - k`. `msPoolReset` replaces the pool for each program.
+type MsPool = {
+  // Set `s`'s slice, and its mask: `msMaskWords(n)` words of `words` from `wordAt[s]`, bit `i`
+  // member `i` in recorded order (read through `msSetHas`).
+  row: i32[],
+  wordAt: i32[],
+  words: i32[],
+  // The sets of one slice, chained from its head: `rowChain[u]` for a row, `freeChain[k]` else.
+  next: i32[],
+  rowChain: i32[],
+  // A row-less slice holds the members of a type with no registered row (one member for a type
+  // that is no union), built by `msFreeSliceNote`. Its columns mirror the `unMem*` member columns.
+  freeStart: i32[],
+  freeCount: i32[],
+  freeChain: i32[],
+  freeTys: i32[],
+  freeKinds: i32[],
+  freeValKind: i32[],
+  freeLitArm: boolean[],
+  // The slice `k` built for arena type `ty`, -1 none yet, -2 none possible.
+  freeByTy: i32[],
+}
+function msPoolFresh(): MsPool {
+  return {
+    row: [],
+    wordAt: [],
+    words: [],
+    next: [],
+    rowChain: [],
+    freeStart: [],
+    freeCount: [],
+    freeChain: [],
+    freeTys: [],
+    freeKinds: [],
+    freeValKind: [],
+    freeLitArm: [],
+    freeByTy: [],
+  }
+}
+let msp: MsPool = msPoolFresh()
+
+// The slice set `s` is over, or -1 when `s` is no set of this program's pool.
+export function msSetSlice(s: i32): i32 {
+  if s < 0 || s >= msp.row.length { return -1 }
+  return msp.row[s]
+}
+
 // A set's row `u` names a member slice: a registered union row when `u >= 0`, row-less slice
-// `-2 - u` (`msFreeStart`) when `u <= -2`. The readers below take either, so a set answers the
+// `-2 - u` (`MsPool`) when `u <= -2`. The readers below take either, so a set answers the
 // same questions whether or not its members have a row; only a registered row has box tags.
 // The member count of slice `u`, or -1 when it is not covered.
 export function msSliceCount(u: i32): i32 {
@@ -2289,10 +2323,10 @@ export function msSliceCount(u: i32): i32 {
     return unMemTyCount[u]
   }
   const k = -2 - u
-  if k < 0 || k >= msFreeStart.length { return -1 }
-  const st = msFreeStart[k]
-  const n = msFreeCount[k]
-  if st < 0 || n < 1 || st + n > msFreeTys.length { return -1 }
+  if k < 0 || k >= msp.freeStart.length { return -1 }
+  const st = msp.freeStart[k]
+  const n = msp.freeCount[k]
+  if st < 0 || n < 1 || st + n > msp.freeTys.length { return -1 }
   return n
 }
 
@@ -2300,7 +2334,7 @@ export function msSliceCount(u: i32): i32 {
 // member kind (`unMemKindOf`) and value-atom kind (-2 when the bank does not cover it).
 export function msSliceTy(u: i32, i: i32): i32 {
   if u >= 0 { return unMemTys[unMemRowStart(u) + i] }
-  return msFreeTys[msFreeStart[-2 - u] + i]
+  return msp.freeTys[msp.freeStart[-2 - u] + i]
 }
 
 // Whether members `i` and `j` of slice `u` are one member: a literal arm reads as its base, so
@@ -2322,7 +2356,7 @@ function litArmBaseTy(t: i32): i32 {
 
 export function msSliceKind(u: i32, i: i32): i32 {
   if u >= 0 { return unMemKinds[unMemRowStart(u) + i] }
-  return msFreeKinds[msFreeStart[-2 - u] + i]
+  return msp.freeKinds[msp.freeStart[-2 - u] + i]
 }
 
 // 1 where member `i` of slice `u` is a literal arm at its base scalar, 0 where it is not, -1 where
@@ -2335,12 +2369,12 @@ export function msSliceLitArm(u: i32, i: i32): i32 {
     }
     return if unMemLitArm[m] { 1 } else { 0 }
   }
-  return if msFreeLitArm[msFreeStart[-2 - u] + i] { 1 } else { 0 }
+  return if msp.freeLitArm[msp.freeStart[-2 - u] + i] { 1 } else { 0 }
 }
 
 export function msSliceValKind(u: i32, i: i32): i32 {
   if u >= 0 { return unMemValKindAt(unMemRowStart(u) + i) }
-  return msFreeValKind[msFreeStart[-2 - u] + i]
+  return msp.freeValKind[msp.freeStart[-2 - u] + i]
 }
 
 // The member kind a row-less slice records for member type `t`: 0 for `null`, 2 a primitive, 3
@@ -2350,19 +2384,35 @@ function msFreeKindOfTy(t: i32): i32 {
   return if tyAt(t) is TyPrim { 2 } else { 3 }
 }
 
-// The row-less slice holding member types `tys` (-1 for `null`), as row id `-2 - k`; banked like
-// `recordUnMemTys` banks a row's members. Its kind column answers only whether a member is `null`.
-export function msFreeSlicePush(tys: i32[], lits: boolean[]): i32 {
-  const k = msFreeStart.length
-  msFreeStart.push(msFreeTys.length)
-  msFreeCount.push(tys.length)
-  msFreeChain.push(-1)
+// The row-less slice built for arena type `ty` (`msFreeSliceNote`): its row id `-2 - k`, -1 when
+// the type has none, `MS_SLICE_UNBUILT` before it is built.
+export const MS_SLICE_UNBUILT = -2147483648
+export function msFreeSliceOf(ty: i32): i32 {
+  const got = if ty < msp.freeByTy.length { msp.freeByTy[ty] } else { -1 }
+  if got >= 0 { return -2 - got }
+  return if got == -2 { -1 } else { MS_SLICE_UNBUILT }
+}
+
+// Banks member types `tys` (-1 for `null`) as type `ty`'s row-less slice and returns its row id
+// `-2 - k`, like `recordUnMemTys` banks a row's members; -1, noting that `ty` has none, when `tys`
+// is empty. Its kind column answers only whether a member is `null`.
+export function msFreeSliceNote(ty: i32, tys: i32[], lits: boolean[]): i32 {
+  while msp.freeByTy.length <= ty { msp.freeByTy.push(-1) }
+  if tys.length < 1 {
+    msp.freeByTy[ty] = -2
+    return -1
+  }
+  const k = msp.freeStart.length
+  msp.freeByTy[ty] = k
+  msp.freeStart.push(msp.freeTys.length)
+  msp.freeCount.push(tys.length)
+  msp.freeChain.push(-1)
   let i = 0
   while i < tys.length {
-    msFreeTys.push(tys[i])
-    msFreeKinds.push(msFreeKindOfTy(tys[i]))
-    msFreeValKind.push(if tys[i] < 0 { 6 } else { boxTagOfTy(tys[i]) })
-    msFreeLitArm.push(i < lits.length && lits[i])
+    msp.freeTys.push(tys[i])
+    msp.freeKinds.push(msFreeKindOfTy(tys[i]))
+    msp.freeValKind.push(if tys[i] < 0 { 6 } else { boxTagOfTy(tys[i]) })
+    msp.freeLitArm.push(i < lits.length && lits[i])
     i = i + 1
   }
   return -2 - k
@@ -2374,27 +2424,68 @@ function msMaskWords(n: i32): i32 { return (n + 31) >>> 5 }
 // Is member `i` of its row in set `s`? The one reader of a stored mask; `s` is a set id the
 // caller bounded and `i` below its row's member count. False past the stored words.
 export function msSetHas(s: i32, i: i32): boolean {
-  const ix = msSetWordAt[s] + (i >>> 5)
-  if ix < 0 || ix >= msSetWords.length { return false }
-  return ((msSetWords[ix] >>> (i & 31)) & 1) == 1
+  const ix = msp.wordAt[s] + (i >>> 5)
+  if ix < 0 || ix >= msp.words.length { return false }
+  return ((msp.words[ix] >>> (i & 31)) & 1) == 1
 }
 
 // A fresh copy of set `s`'s mask words, for a subtraction to clear bits in before it interns
 // the result (`msSetIntern`). `s` is a set id the caller bounded.
 export function msSetMaskCopy(s: i32): i32[] {
-  const n = msMaskWords(msSliceCount(msSetRow[s]))
-  const at = msSetWordAt[s]
+  const n = msMaskWords(msSliceCount(msp.row[s]))
+  const at = msp.wordAt[s]
   const out: i32[] = []
   let k = 0
   while k < n {
-    if at + k < msSetWords.length {
-      out.push(msSetWords[at + k])
+    if at + k < msp.words.length {
+      out.push(msp.words[at + k])
     } else {
       out.push(0)
     }
     k = k + 1
   }
   return out
+}
+
+// Does set `s` hold exactly the mask `mask`?
+function msSetMaskIs(s: i32, mask: i32[]): boolean {
+  const at = msp.wordAt[s]
+  let k = 0
+  while k < mask.length {
+    if at + k >= msp.words.length { return false }
+    if msp.words[at + k] != mask[k] { return false }
+    k = k + 1
+  }
+  return true
+}
+
+// The first set interned over slice `u` (-1 none), the head of its `msp.next` chain.
+function msChainHead(u: i32): i32 {
+  if u >= 0 { return msp.rowChain[u] }
+  return msp.freeChain[-2 - u]
+}
+
+// The interned set id for the subset `mask` of row `u` — one id per distinct
+// (row, mask), so a set's rendering is built once and every later operation on it is
+// a table read. `mask` is `msMaskWords` words of the row.
+export function msSetIntern(u: i32, mask: i32[]): i32 {
+  while u >= 0 && msp.rowChain.length <= u { msp.rowChain.push(-1) }
+  let s = msChainHead(u)
+  while s >= 0 {
+    if msSetMaskIs(s, mask) { return s }
+    s = msp.next[s]
+  }
+  const id = msp.row.length
+  msp.row.push(u)
+  msp.wordAt.push(msp.words.length)
+  let k = 0
+  while k < mask.length {
+    msp.words.push(mask[k])
+    k = k + 1
+  }
+  msp.next.push(msChainHead(u))
+  if u >= 0 { msp.rowChain[u] = id } else { msp.freeChain[-2 - u] = id }
+  return id
 }
 
 // The mask holding every one of `n` members.
@@ -2432,9 +2523,7 @@ export function msMaskIsEmpty(m: i32[]): boolean {
 // The banked value-atom kind of the single member of interned member set `s`. -1 for a
 // non-singleton set; -2 only when the pool or bank does not cover the set.
 export function msSoloValKind(s: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return -2 }
-  if msSetGen[s] != msGen.at { return -2 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -2 }
   let solo = -1
@@ -2456,9 +2545,7 @@ export function msSoloValKind(s: i32): i32 {
 // ABI) order, so a consumer can carry the code alongside the spelling instead of
 // re-deriving it per member. False leaves `out` untouched.
 export function msMemberValKindsOf(s: i32, out: i32[]): boolean {
-  if s < 0 || s >= msSetRow.length { return false }
-  if msSetGen[s] != msGen.at { return false }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return false }
   if u >= 0 && unMemValKind.length != unMemAtoms.length { return false }
@@ -2474,8 +2561,7 @@ export function msMemberValKindsOf(s: i32, out: i32[]): boolean {
 // literal or literal union riding the same tag (a string literal union boxes as its member
 // string, kind 2) is not one. False where the pool does not cover `s`.
 export function msHasPlainValKind(s: i32, k: i32): boolean {
-  if s < 0 || s >= msSetRow.length || msSetGen[s] != msGen.at { return false }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   let i = 0
   while i < n {
@@ -2494,9 +2580,7 @@ export function msHasPlainValKind(s: i32, k: i32): boolean {
 // across those is the kind map a bijection (kind 7 folds several list shapes into one code, where an exact `TyPrim` test would disagree).
 export function msHasValKind(s: i32, k: i32): i32 {
   if k < 0 || k > 6 { return -1 }
-  if s < 0 || s >= msSetRow.length { return -1 }
-  if msSetGen[s] != msGen.at { return -1 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -1 }
   if u >= 0 && unMemValKind.length != unMemAtoms.length { return -1 }
@@ -2527,9 +2611,7 @@ export function msHasValKind(s: i32, k: i32): i32 {
 // literal union is 2+ literal arms on one base; a lone literal arm is its base. -1 as
 // `msIsValueUnion`, and where a plain member repeats.
 export function msSetCarriesLitUnionArm(s: i32): i32 {
-  if s < 0 || s >= msSetRow.length { return -1 }
-  if msSetGen[s] != msGen.at { return -1 }
-  const u = msSetRow[s]
+  const u = msSetSlice(s)
   const n = msSliceCount(u)
   if n < 0 { return -1 }
   if u >= 0 && unMemValKind.length != unMemAtoms.length { return -1 }
@@ -2769,25 +2851,10 @@ export function valBlockTypeOfKind(k: i32): i32 {
   return 127 // 0x7f i32 (boolean shares it)
 }
 
-// Drop every interned member set (the D-UNION set ADT, see `msSetRow` in
-// `emit_state`) and bump the pool generation. A set id is a (union row, member mask)
-// pair, both per-program, so the generation stamp makes a missed reset site read as
-// uncovered rather than answering from the previous program's rows.
+// A fresh member-set pool (`MsPool`) for a new program, and a moved `msGen`. A set id names a
+// slice and mask of one program, so no set outlives it.
 export function msPoolReset() {
-  msSetRow = []
-  msSetWordAt = []
-  msSetWords = []
-  msSetNext = []
-  msSetGen = []
-  msRowChain = []
-  msFreeStart = []
-  msFreeCount = []
-  msFreeChain = []
-  msFreeTys = []
-  msFreeKinds = []
-  msFreeValKind = []
-  msFreeLitArm = []
-  msFreeByTy = []
+  msp = msPoolFresh()
   memoGenAdvance(msGen)
   return 0
 }
