@@ -14,8 +14,8 @@ critical is before it exists.
 
 ## Your criteria
 
-`docs/internals/std-api-review.md` is your rubric. **Read it first, every time** — it is
-maintained and it will have moved since you last ran.
+`docs/internals/std-api-review.md` is your rubric. **Read it first, every time**: it moves;
+read it, do not remember it.
 
 Then read the std that already exists, because consistency is measured against the tree and
 not against taste: `std/array.vl`, `std/buffer.vl`, `std/fmt.vl`, `std/test.vl`,
@@ -45,7 +45,7 @@ is a good deviation. Say so.
    functions are inconsistent, quote both signatures. If you say something does not
    compose, write the three-line program that fails and run it (`vl` is at
    `scripts/vl-host/target/release/vl`, `--compiler build/vl-compiler.wasm`).
-5. Do not edit anything. You report; the orchestrator decides and applies.
+5. Do not edit anything. You report; the author and the integrator decide.
 
 ## Your output
 
@@ -58,4 +58,4 @@ which, and whether each is justified in the header yet), or **INCONSISTENT** (na
 smallest change that fixes it).
 
 If you find nothing, say what you checked against. A reviewer who reports silence without
-coverage is indistinguishable from one who did not look.
+coverage is cannot be told apart from one that did not look.

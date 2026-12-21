@@ -207,8 +207,8 @@ passed on an earlier head is graded after merge by master-gates.
 
 Why the label is not routine: eight-shard sweeps on every compiler PR cost thousands of runner
 job-minutes a day under a saturated 20-job cap. Master-gates grades all eight shards on master
-every hour, and a squash that reds it is reverted at once (coordinator.md, "Master CI and the
-revert discipline"), so the whole matrix is graded after merge.
+every hour, and a squash that reds it is reverted at once (`docs/internals/integrator.md`,
+"Merging"), so the whole matrix is graded after merge.
 
 Another job, `drain-order`, reports and gates nothing, so it runs nightly and on a dispatch, not on a
 pull request. It builds the head compiler with
@@ -248,4 +248,4 @@ whichever run of the workflow made it.
   job-minutes a day. The numbers are recorded here with the flip.
 * **Base drift is a chosen price.** A train proves against its base B. Members may land after
   master has moved past B through other merges. Master's push CI and the hourly master-gates are
-  the backstop, under the revert discipline (`docs/internals/coordinator.md`).
+  the backstop, under the revert discipline (`docs/internals/integrator.md`).
