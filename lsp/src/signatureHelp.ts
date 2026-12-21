@@ -1,42 +1,12 @@
-// Signature help, the pure half: which function is being called at the cursor, and
-// which of its arguments the cursor is in. `server.ts` and the playground adapter hand
-// the callee position to the checker's `sigAt` export, which returns the parameters as
-// data, and shape that table onto the protocol. Finding the callee's position from a
-// cursor three commas deep inside a half-typed argument list is a lexical question.
+// Signature help's pure half: which call the cursor is in and which argument. The hosts ask
+// the checker's `sigAt` about the callee position found here.
 //
-// ── WHY IT IS A TOKEN SCAN AND NOT A REGEX ───────────────────────────────────
-// The counter has to be wrong about NOTHING that separates arguments, and the
-// separators are the easy part: `f(a, "x, y", 'z', g(1, 2), [3, 4])` has one
-// comma at depth 0 and five that are text, nesting, or brackets. `vlLex.ts`, the
-// tokenizer `testDiscovery.ts` and `folding.ts` share, decides all of it.
-//
-// ── THE CURSOR IS NOT ALWAYS BETWEEN TOKENS ──────────────────────────────────
-// Signature help fires while typing, so the cursor lands INSIDE tokens, and what
-// it is inside decides the answer:
-//
-//   f("a, b|c")        cursor in a STRING → the string is one token, its commas
-//                      are not separators: argument 0.
-//   f(`v=\{g(1, |2)}`) cursor in an interpolation HOLE → the literal is ALSO one
-//                      token, but a hole is expression source. The scan re-enters
-//                      the hole (the scanners' hole spans) and answers about `g`,
-//                      argument 1 — the call the user is actually inside. BOTH
-//                      quoted forms interpolate, so `f("v=\{g(1, |2)}")` answers
-//                      identically; the literal's opening delimiter picks the
-//                      scanner and nothing else here changes.
-//   f(`text \{x}|`)    cursor in literal TEXT, not a hole → nothing is being
-//                      called there; the literal is argument 0 of `f`.
-//
-// ── MID-EDIT INPUT IS THE NORMAL CASE ────────────────────────────────────────
-// The scan stops AT the cursor and reads the group stack it has open, rather
-// than trying to match brackets across the whole file: text after the cursor
-// cannot change which call the cursor is in, and an unclosed `(` is the
-// question, not an error. A stray closer with no opener is dropped rather than
-// popping something it never opened.
-//
-// The CHECKER is less forgiving — it needs a parseable program to have a symbol
-// table at all — so `repairedSource` offers the closers as a second attempt.
-// That is a repair for the checker's benefit, not the counter's; the counter
-// never needed one.
+// It scans `vlLex.ts` tokens, so commas in strings, nested calls and brackets are not
+// separators. A cursor inside a string or template text is in that literal; a cursor inside a
+// `\{…}` hole (in either quoted form) re-enters the hole as expression source and answers
+// about the call written there. The scan stops at the cursor and reads the groups still
+// open, so an unclosed `(` is the question rather than an error, and a stray closer is
+// dropped. `repairedSource` adds the missing closers for the checker, which needs a parse.
 
 import {
   type LexPos,
@@ -59,23 +29,16 @@ export interface SigPosition {
 export interface CallSite {
   /** The callee identifier as written (`greet`, or the property of `x.greet(…)`). */
   name: string;
-  /**
-   * 0-based position of the callee name's FIRST character — what the checker's
-   * `sigAt(line, col)` is asked about (it takes 1-based lines, so `server.ts`
-   * adds the one).
-   */
+  /** 0-based position of the callee name's first character; `sigAt` takes 1-based lines. */
   callee: SigPosition;
   /** 0-based index of the argument the cursor is in (`f(a, |b)` → 1). */
   activeArgument: number;
   /** True for a member spelling `recv.name(…)` — the UFCS/method form. */
   member: boolean;
   /**
-   * The closers that would balance the groups open at the cursor, innermost
-   * first — "" when the scan opened none it must close. This is NOT a claim that
-   * the document is unbalanced: in `f("a"|, 1)` the `)` exists three characters
-   * to the right, and the scan stops at the cursor so it cannot see it. It is the
-   * repair to try ONLY when the checker refused the buffer as written; see
-   * {@link repairedSource}.
+   * Closers balancing the groups open at the cursor, innermost first ("" for none). The scan
+   * stops at the cursor, so this does not say the document is unbalanced; use it only after
+   * the checker refused the buffer as written ({@link repairedSource}).
    */
   missingClosers: string;
 }
@@ -125,14 +88,9 @@ interface RawSite {
 const CLOSER_OF: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
 
 /**
- * The closers that would balance the stack, innermost first, given that the call
- * is the group at index `callAt`.
- *
- * A `{` OUTSIDE the call is left alone, and that asymmetry is the whole rule: it
- * is the enclosing function body, whose `}` is sitting further down the file
- * where the scan — which stops at the cursor — never reached. A `{` at or inside
- * the call is an object literal or a lambda body the user is in the middle of,
- * and it genuinely has no closer yet.
+ * Closers for the stack, innermost first, when the call is the group at `callAt`. A `{`
+ * outside the call is the enclosing body, closed further down, and is left alone; one at or
+ * inside the call is a literal or lambda still being typed.
  */
 const closersFor = (stack: Group[], callAt: number): string => {
   let out = "";
@@ -144,12 +102,8 @@ const closersFor = (stack: Group[], callAt: number): string => {
 };
 
 /**
- * The `\{…}` hole of the interpolated literal at `litStart` that contains
- * `offset`, or undefined when the offset is in the literal's TEXT. Containment is
- * inclusive at both ends: `\{|x}` and `\{x|}` are both inside the hole.
- *
- * The opening delimiter picks the scanner: a `"` string and a `` ` `` template
- * hold the same holes, and both scanners collect the same spans.
+ * The hole of the literal at `litStart` containing `offset` (inclusive at both ends), or
+ * undefined when the offset is in the literal's text.
  */
 const holeAround = (
   text: string,
@@ -163,11 +117,8 @@ const holeAround = (
 };
 
 /**
- * The innermost `(`-group on `stack` that is a CALL — its opener preceded by a
- * plain identifier. A grouping paren (`f(a, (b + |c))`) is not a call, so the
- * walk continues outward and reports the enclosing call instead, which is what
- * every mainstream editor shows there. A keyword before the paren is never a
- * callee: `if (x|)` is syntax, not a call.
+ * The innermost `(`-group that is a call (its opener follows a plain identifier, not a
+ * keyword). A grouping paren reports the enclosing call.
  */
 const innermostCall = (
   stack: Group[],
@@ -207,11 +158,8 @@ const callSiteInSlice = (
     // Everything from the cursor rightward is the user's future, not their call.
     if (start >= offset) break;
     if (offsetOf(t.end) > offset) {
-      // The cursor is strictly INSIDE this token. An interpolated literal's holes
-      // are real expression source, so re-enter the one the cursor is in — in
-      // EITHER quoted form, since both interpolate. Every other token (a char
-      // literal, a comment, a number) is opaque and the answer is whatever group
-      // stack was open when it started.
+      // Inside this token. A `"` or template literal's holes are expression source, so
+      // re-enter the one holding the cursor; any other token is opaque.
       if (t.kind === "str" && (text[start] === "`" || text[start] === '"')) {
         const hole = holeAround(text, start, offset);
         if (hole !== undefined) {
@@ -244,10 +192,7 @@ const callSiteInSlice = (
   return innermostCall(stack, toks, offsetOf);
 };
 
-/**
- * The call `(line, character)` sits inside, or undefined when the cursor is not
- * within any argument list. Positions are 0-based (LSP).
- */
+/** The call the 0-based (`line`, `character`) is inside, or undefined. */
 export const callSiteAt = (
   source: string,
   line: number,
@@ -272,19 +217,9 @@ export const callSiteAt = (
 };
 
 /**
- * `source` with `site.missingClosers` inserted at the cursor, or undefined when
- * there is nothing to close.
- *
- * The counter answers from tokens and does not care that the `)` has not been typed
- * yet; the checker needs a parseable program to have a symbol table, so
- * `greet("a", |` yields no signature without the repair. Balanced mid-edit shapes
- * (an empty argument list, a trailing comma, a wrong-arity call) check as written.
- * Try it only after the buffer as written came back empty:
- * the closers say nothing about whether the document needs them.
- *
- * The repair only ADDS closers at the cursor, so it cannot move the callee's
- * position or change which binding the name resolves to — the worst case is a
- * buffer that still does not parse, and one more empty answer.
+ * `source` with `site.missingClosers` inserted at the cursor, or undefined when there is
+ * nothing to close. Try it only after the buffer as written gave no signature. It only adds
+ * closers at the cursor, so the callee position and its binding do not move.
  */
 export const repairedSource = (
   source: string,
@@ -301,16 +236,9 @@ export const repairedSource = (
 };
 
 /**
- * Render `name(p, …) => ret` and the label offsets of each parameter, which is
- * how the protocol wants a `ParameterInformation` addressed (an offset pair into
- * the signature label, not a repeat of the text). A parameter whose name the
- * checker could not supply renders as its type alone.
- *
- * A DEFAULTED parameter renders `b: i32 = 10`, and the default is INSIDE that
- * parameter's offset pair — the client highlights the whole `b: i32 = 10` when
- * the cursor is on argument 1, which is what the reader needs to see: the value
- * that lands if they stop typing. There is no per-parameter "optional" flag in
- * the protocol, so the rendered default IS how optionality is communicated.
+ * Render `name(p, …) => ret` with each parameter's offset pair into the label. A parameter
+ * without a name renders as its type. A default renders inside its pair (`b: i32 = 10`),
+ * which is how the protocol shows optionality.
  */
 export const signatureLabel = (name: string, sig: SigParts): SigLabel => {
   const parameters: [number, number][] = [];

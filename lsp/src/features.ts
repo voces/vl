@@ -183,11 +183,9 @@ export const wordRangeAt = (text: string, pos: FeaturePosition): LspRange | null
 export type DefinitionTarget = { key?: string; range: LspRange };
 
 /**
- * The declaration the name at `pos` resolves to, as the checker resolved that site:
- * a method call names the candidate its receiver picked, never the last import of
- * its spelling. Off any tracked binding (an import specifier, which the parser skips)
- * an imported name answers with the exporting module's declaration; a member
- * property names no lexical binding, so it never takes that name-keyed answer.
+ * The declaration the name at `pos` resolves to, as the checker resolved that site (a method
+ * call names its receiver's candidate). Off a tracked binding, such as an import specifier, an
+ * imported name answers with the exporting module's declaration; member properties never do.
  */
 export const definitionAt = async (
   text: string,
@@ -600,11 +598,9 @@ const ufcsProbeModules = (
 };
 
 /**
- * Completions at `pos`. After a `.`, the receiver's fields and then the UFCS
- * functions it dispatches to, an unimported one carrying its import edit. Elsewhere,
- * builtins under the scope's bindings under the type names, then std exports not in
- * scope (with their import edit), keywords and snippets. `stdCache` memoises the std
- * export surfaces across requests.
+ * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
+ * dispatches to (with an import edit when unimported). Elsewhere: builtins, scope bindings,
+ * type names, unimported std exports, keywords and snippets. `stdCache` memoises std surfaces.
  */
 export const completionsAt = async (
   text: string,
@@ -762,11 +758,9 @@ const kindMatchesOnly = (kind: string, only: string[] | undefined): boolean =>
   only.some((k) => kind === k || kind.startsWith(k + "."));
 
 /**
- * Quick fixes for the lint diagnostics over `range`, then organize imports.
- * `contextDiagnostics` are the client's; `cached` are this host's published ones,
- * so a fix is offered with the cursor off the exact range. Organize imports drops
- * unused and duplicate specifiers, re-linted from `text`, and is absent when it
- * would change nothing. `only` is the request's kind filter.
+ * Quick fixes for the diagnostics over `range` (the client's, plus this host's `cached` ones
+ * so the cursor need not sit on the exact range), then organize imports when it would change
+ * something. `only` is the request's kind filter.
  */
 export const codeActionsAt = <D extends FixableDiagnostic>(
   text: string,

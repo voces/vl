@@ -1,14 +1,6 @@
-// LSP quick-fix (code action) computation for VL lint diagnostics (B17).
-//
-// PURE logic only — no `vscode-languageserver` runtime types. Each fix is
-// derived from a lint diagnostic's stable `code` plus its precise `range`
-// (identifier span) and the document text, producing plain `{ range, newText }`
-// text edits. `server.ts` wraps these in `CodeAction`/`WorkspaceEdit` envelopes;
-// keeping the edit math here makes it type-checked and unit-testable without
-// standing up an LSP connection.
-//
-// LSP ranges are 0-based line / 0-based character (the shape the lint pass
-// already emits, via `rangeFromCtx`).
+// Quick-fix edits for VL lint diagnostics (B17), computed from a diagnostic's `code`, its
+// `range` and the document text as plain `{ range, newText }` edits; `server.ts` wraps them
+// in `CodeAction`s. Ranges are 0-based LSP.
 
 export type LspPosition = { line: number; character: number };
 export type LspRange = { start: LspPosition; end: LspPosition };
@@ -28,13 +20,8 @@ export type QuickFix = {
 const splitLines = (source: string): string[] => source.split("\n");
 
 /**
- * Quick-fix for an `unused-variable` diagnostic: insert a leading `_` at the
- * identifier start, marking it intentionally unused. The diagnostic `range`
- * starts at the identifier, so a zero-width insert there is exact and robust.
- *
- * This is the SAFE default for an unused binding (it never deletes code), so it
- * is the `isPreferred` fix — the one VS Code's "Auto Fix" command applies — while
- * `removeBindingFix` stays a non-preferred, manually-chosen alternative.
+ * `unused-variable`: insert `_` at the identifier start. It never deletes code, so it is the
+ * preferred fix that Auto Fix applies; `removeBindingFix` is the manual alternative.
  */
 export const prefixWithUnderscoreFix = (range: LspRange): QuickFix => ({
   title: "Prefix with `_`",
@@ -47,10 +34,8 @@ export const prefixWithUnderscoreFix = (range: LspRange): QuickFix => ({
 });
 
 /**
- * Quick-fix for an `unused-variable` diagnostic: remove the binding's whole
- * declaration line. The diagnostic range covers only the identifier, so we
- * delete the entire physical line it sits on (`let x = …` is a single-line
- * statement in idiomatic VL). Returns `null` when the line is out of range.
+ * `unused-variable`: delete the binding's whole physical line (a VL `let` is one line).
+ * `null` when the line is out of range.
  */
 export const removeBindingFix = (
   source: string,
@@ -78,22 +63,16 @@ export const removeBindingFix = (
 type ImportSpecifierSpan = { contentStart: number; contentEnd: number };
 
 /**
- * Parse the specifier list of an `import { … } from "…"` line into the content
- * span (leading/trailing whitespace trimmed) of each comma-separated specifier.
- * Returns `null` if the line has no `{ … }` clause. A trailing comma yields no
- * extra (empty) specifier. Columns are 0-based offsets into `line`.
- *
- * Specifiers are simple (`name` or `name as local`) with no nesting, so a flat
- * comma split is exact — there are no commas inside a specifier to escape.
+ * The trimmed span of each specifier in an `import { … }` line, or `null` without a `{ … }`
+ * clause. Specifiers are flat (`name` or `name as local`), so a comma split is exact; a
+ * trailing comma adds none.
  */
 const importSpecifierSpans = (line: string): ImportSpecifierSpan[] | null => {
   const lbrace = line.indexOf("{");
   const rbrace = line.indexOf("}", lbrace + 1);
   if (lbrace < 0 || rbrace < 0) return null;
   const spans: ImportSpecifierSpan[] = [];
-  // Walk each comma-delimited segment in (lbrace, rbrace), trimming whitespace to
-  // get the actual content span. An all-whitespace segment (e.g. after a trailing
-  // comma) is skipped so it never becomes a phantom specifier.
+  // Each comma-delimited segment, trimmed; an all-whitespace segment is skipped.
   let segStart = lbrace + 1;
   const pushSeg = (from: number, to: number): void => {
     let s = from;
@@ -113,29 +92,10 @@ const importSpecifierSpans = (line: string): ImportSpecifierSpan[] | null => {
 };
 
 /**
- * Quick-fix for an `unused-import` diagnostic: remove the unused import. The
- * diagnostic range starts at the imported LOCAL name (`a`, or the `as`-alias `y`
- * in `{ x as y }`), which sits inside exactly one specifier of the `import { … }`
- * clause on that line.
- *
- *   - Only specifier (`import { a } from "./x"`) → delete the ENTIRE import line,
- *     including its trailing newline (nothing is left to import).
- *   - Otherwise delete just that specifier and one adjacent comma so no dangling
- *     or leading comma remains:
- *       · not the last specifier → delete from its content start up to the next
- *         specifier's content start (drops `a, ` → `{ b }` from `{ a, b }`).
- *       · the last specifier      → delete from the previous specifier's content
- *         end through this one's end (drops `, b` → `{ a }` from `{ a, b }`).
- *     For `{ x as y }` the whole `x as y` specifier is the content span, so the
- *     entire alias clause is removed.
- *
- * Returns `null` when the line is out of range or has no `{ … }` clause / no
- * specifier under the diagnostic range (defensive — the lint always points at a
- * real import local).
- *
- * Like `removeBindingFix` this DELETES code, so it is not `isPreferred` (Auto Fix
- * never silently removes an import); but it is the ONLY fix offered for an unused
- * import — there is no `_`-prefix alternative (prefixing would require aliasing).
+ * `unused-import`: remove the specifier holding the diagnostic's start (the local name or
+ * alias). The only specifier takes its whole line with it; otherwise one adjacent comma goes
+ * too, the following one or, for the last specifier, the preceding one. `null` when no
+ * specifier is under the range. Not preferred, since it deletes code.
  */
 export const removeImportFix = (
   source: string,
@@ -200,13 +160,8 @@ export const removeImportFix = (
 };
 
 /**
- * Quick-fix for an `unused-pure-expression` diagnostic: remove the no-effect
- * expression statement's whole physical line. Same single-line model as
- * `removeBindingFix` (an idiomatic VL expression statement is one line); the
- * diagnostic is anchored on the expression's line, so deleting that line —
- * including its trailing newline — removes the statement. Returns `null` when
- * the line is out of range. Like the other deleting fixes it is NOT
- * `isPreferred`: Auto Fix never silently removes code.
+ * `unused-pure-expression`: delete the statement's physical line, newline included. `null`
+ * when the line is out of range. Not preferred, since it deletes code.
  */
 export const removeExpressionFix = (
   source: string,
@@ -229,13 +184,8 @@ export const removeExpressionFix = (
 };
 
 /**
- * Quick-fix for a `prefer-const` diagnostic: a never-reassigned `let` should be
- * `const`. We find the `let` keyword on the diagnostic's line and replace it with
- * `const`. This works regardless of whether the diagnostic range points at the
- * `let` keyword itself (the lint's current behaviour — the actionable token) or
- * at the variable identifier (its historical position): in both cases the first
- * `let` word on the line is the declaration keyword. Returns `null` if no `let`
- * keyword is found at/before the diagnostic range start.
+ * `prefer-const`: replace the first `let` at or before the diagnostic start on its line with
+ * `const`. `null` when there is none.
  */
 export const letToConstFix = (
   source: string,
@@ -245,9 +195,7 @@ export const letToConstFix = (
   const line = range.start.line;
   if (line < 0 || line >= lines.length) return null;
   const text = lines[line];
-  // Match `let` as a whole word at/before the diagnostic start — the first `let`
-  // word on the line is the declaration keyword. `>` (not `>=`) so a range that
-  // starts exactly ON the `let` keyword (the lint's current range) is accepted.
+  // `>` rather than `>=`, so a range starting on the `let` itself is accepted.
   const m = /\blet\b/.exec(text);
   if (!m || m.index > range.start.character) return null;
   return {
@@ -264,48 +212,30 @@ export const letToConstFix = (
   };
 };
 
-/**
- * A lint diagnostic reduced to the fields code-action discovery needs: its
- * stable `code`, `source`, and `range`. Both the editor-supplied diagnostics and
- * the server's cached `VLDiagnostic`s structurally satisfy this shape.
- */
+/** The fields code-action discovery reads; editor-supplied and cached diagnostics both fit. */
 export type FixableDiagnostic = {
   code?: string | number;
   source?: string;
   range: LspRange;
   /**
-   * The code's structured payload (`compiler/diagnostics.ts`
-   * {@link VLDiagnosticData} — every value a list of strings), when the
-   * diagnostic carries one. TYPED `unknown` ON PURPOSE: an editor-supplied
-   * diagnostic has been through the client's JSON and back, so this is a real
-   * untrusted boundary and the reader validates rather than asserts.
+   * The code's payload ({@link VLDiagnosticData}, every value a list of strings). Typed
+   * `unknown` because it has crossed the client's JSON, so readers validate it.
    */
   data?: unknown;
-  /**
-   * The diagnostic's text. Read ONLY by {@link ufcsMissingImportAt}, and only
-   * while the missing-UFCS-import diagnostic has no code of its own — every other
-   * fix here dispatches on `code`, which is the design and stays it.
-   */
+  /** The diagnostic's text. */
   message?: string;
 };
 
-// ---- missing UFCS import ------------------------------------------------------
-//
-// `expect(1 + 2).toEqual(3)` needs `toEqual` imported, because VL resolves a UFCS
-// call against names IN SCOPE and never by looking into the receiver's module
-// (spec E11.4). The compiler USED to report `no field 'toEqual'
-// on Expectation<i32>` — true, and useless to someone who has not met the rule.
-// The fix that helps is the import, and the CHECKER already decided which modules
-// could supply it: the diagnostic's `data` carries them, so this file needs no
-// second opinion about types.
+// Missing UFCS import: VL resolves `x.f()` against names in scope, never the receiver's module
+// (spec E11.4), so `expect(1 + 2).toEqual(3)` needs `toEqual` imported. The diagnostic's
+// `data` names the modules the checker found to supply it.
 
 /** The stable code D1230's diagnostic carries (compile-goal track, vl-07). */
 export const UFCS_NOT_IMPORTED_CODE = "ufcs-not-imported";
 
 /**
- * The code of an undeclared name some module exports (`undeclared identifier 'X' — `X`
- * is exported by …`). Same payload as {@link UFCS_NOT_IMPORTED_CODE} — `member` and one
- * `modules` field per exporter — and the same fix, so the readers below take either.
+ * An undeclared name some module exports. Same payload as {@link UFCS_NOT_IMPORTED_CODE}
+ * (`member` and one `modules` field per exporter) and the same fix.
  */
 export const MISSING_IMPORT_CODE = "missing-import";
 
@@ -314,31 +244,9 @@ const isImportCode = (code: string | number | undefined): boolean =>
   code === UFCS_NOT_IMPORTED_CODE || code === MISSING_IMPORT_CODE;
 
 /**
- * The CATEGORY of a diagnostic code — everything before the first `;`.
- *
- * KEPT AS A TOLERANT READER, DEPENDED ON BY NOTHING. A code is a bare category
- * now and the payload rides `data`, so `===` is the comparison every consumer
- * here makes. This survives because the mistake it guards against is cheap to
- * make again: a code that quietly grows a `;payload` suffix would silently stop
- * matching an equality test, which is exactly what happened once (D1230).
- */
-export const diagCategory = (code: string | number | undefined): string =>
-  typeof code === "string" ? (code.split(";", 1)[0] ?? "") : "";
-
-/**
- * The member NAME a missing-UFCS-import diagnostic is about, or undefined when
- * `diag` is not one.
- *
- * THE CODE IS THE ONLY ROUTE, compared with `===`. The message-shape fallback was
- * retired when the compiler half landed and the sentence stopped being
- * `no field '<name>' on <Type>`. The NAME comes from neither the code nor the
- * message — it is read out of `source` at the diagnostic's own range, which is the
- * property token — so a future rewording needs no re-teaching here, and a
- * diagnostic whose range does not sit on an identifier is not this one.
- *
- * `data.member` says the same thing and is not used: the range read works against
- * a seed too old to carry `data` at all, and the two must agree or the range is
- * wrong, which is a bug the edit would land in the wrong place for anyway.
+ * The member name a missing-import diagnostic is about, read from `source` at the
+ * diagnostic's range (the property token), or undefined when `diag` is not one. The code is
+ * compared with `===`.
  */
 export const ufcsMissingImportAt = (
   source: string,
@@ -356,15 +264,9 @@ export const ufcsMissingImportAt = (
 };
 
 /**
- * The module SPECIFIERS a missing-UFCS-import diagnostic offers, straight from the
- * checker's own answer — `data.modules`, one field per candidate, already spelled
- * the way this file can write it (its own import text, or a `std:` key).
- *
- * `cached` IS THE SERVER'S COPY OF THE SAME DIAGNOSTIC, and it is here because
- * `data` is an LSP 3.16 field a client is not obliged to round-trip. When the
- * editor-supplied diagnostic lost it, the identically-coded, identically-ranged
- * cached one still has it. Empty means "offer nothing" — the diagnostic is
- * unchanged and the reader keeps the sentence, which is the right failure.
+ * The module specifiers a missing-import diagnostic offers (`data.modules`, already spelled
+ * as an import writes them). `cached` is the server's copy of the same diagnostic, for a
+ * client that dropped `data`. Empty means offer nothing.
  */
 export const ufcsImportModules = (
   diag: FixableDiagnostic,
@@ -393,21 +295,9 @@ const dataModules = (data: unknown): string[] | undefined => {
 };
 
 /**
- * One `` Import `name` from "M" `` action per candidate module — several modules
- * may export a `self`-function of the same name, and each import is a different
- * program, so the author picks rather than the editor guessing. The candidates are
- * the diagnostic's own `data.modules` ({@link ufcsImportModules}), so every one of
- * them really does export a function this receiver dispatches to: the checker
- * decided that, not this file.
- *
- * `moduleSpecs` are SPECIFIERS, the thing an import statement spells (`./shapes`),
- * not module keys (`/proj/shapes.vl`) — the payload already carries them that way.
- * The title shows the same string, so what the action promises is what lands in
- * the file.
- *
- * A module whose import already binds the name yields no action (`importEdit`
- * returns undefined) — that diagnostic is about something else, and offering a
- * no-op edit would be worse than offering nothing.
+ * One `` Import `name` from "M" `` action per candidate specifier; several modules can export
+ * the same `self`-function, so the author picks. A module whose import already binds the name
+ * yields no action.
  */
 export const ufcsImportFixes = (
   source: string,
@@ -443,15 +333,9 @@ const rangeLinesOverlap = (a: LspRange, b: LspRange): boolean =>
   a.start.line <= b.end.line && a.end.line >= b.start.line;
 
 /**
- * The set of `vl` lint diagnostics to offer fixes for in `onCodeAction`,
- * given the editor-supplied diagnostics (pre-filtered to the requested range)
- * and the server's most-recently-cached diagnostics for the document.
- *
- * The editor-supplied set is primary; we additionally surface any cached `vl`
- * diagnostic whose range line overlaps `requestRange`, so a fix is still offered
- * when the cursor sits on the binding's line but off the diagnostic's exact range
- * (e.g. on the variable name while `prefer-const` points at the `let` keyword).
- * De-duplicated by `code` + range so a diagnostic in both sources is offered once.
+ * The `vl` diagnostics to offer fixes for: the editor-supplied ones (already filtered to the
+ * range) plus cached ones on a line overlapping `requestRange`, so a fix still shows when the
+ * cursor is off the exact range. De-duplicated by code and range.
  */
 export const fixableDiagnosticsForRange = <D extends FixableDiagnostic>(
   contextDiagnostics: D[],
@@ -488,12 +372,9 @@ const dataOne = (data: unknown, key: string): string | undefined => {
 };
 
 /**
- * Quick-fix for `empty-container-contradicted`: a store contradicted the type an
- * empty `Map()` or `[]` inferred from its first use, and the checker's payload is
- * the one edit that writes the union type — `Map()` replaced by
- * `Map<string, i32 | string>()`, or `: (i32 | string)[]` inserted after a list
- * binding's name. `line`/`endLine` are 1-based, `col`/`endCol` 0-based. Absent
- * when the checker found no single edit (a map built away from its binding).
+ * `empty-container-contradicted`: the checker's payload is the edit that writes the union
+ * type (`Map()` to `Map<string, i32 | string>()`, or `: (i32 | string)[]` after a list
+ * binding). `line`/`endLine` are 1-based, `col`/`endCol` 0-based. `null` without one.
  */
 export const emptyContainerFix = (data: unknown): QuickFix | null => {
   const text = dataOne(data, "text");
@@ -519,11 +400,7 @@ export const emptyContainerFix = (data: unknown): QuickFix | null => {
   };
 };
 
-/**
- * All quick-fixes offered for one lint diagnostic, dispatched on its `code`.
- * `code`/`range` come straight from the `VLDiagnostic`. Unknown codes yield no
- * fixes (the caller simply offers nothing).
- */
+/** Every quick-fix for one lint diagnostic, by `code`; unknown codes get none. */
 export const quickFixesForDiagnostic = (
   source: string,
   code: string | number | undefined,
@@ -543,27 +420,13 @@ export const quickFixesForDiagnostic = (
       return fixes;
     }
     case "unused-function": {
-      // A clean mirror of the unused-variable underscore fix: insert a leading
-      // `_` at the function name to mark it intentionally unused (the rule then
-      // downgrades it to a hint). The diagnostic range starts at the identifier,
-      // so a zero-width insert there is exact. We do NOT offer a "remove" fix:
-      // `removeBindingFix` deletes a single physical line, but a function spans
-      // multiple lines, so a clean removal would need the full declaration span
-      // (not tracked here) — the safe, never-deletes underscore fix is the only
-      // one offered (also the `export it` alternative is a manual edit, not a
-      // mechanical fix).
+      // Only the `_` prefix: a function spans several lines, so there is no line-delete fix.
       return [prefixWithUnderscoreFix(range)];
     }
     case "unused-import":
     case "duplicate-import": {
-      // Imports get ONLY the remove-import fix — no `_`-prefix (that would need
-      // aliasing, not a bare `_`-insert). Removes the specifier, or the whole
-      // `import` line when it was the only one.
-      //
-      // `duplicate-import` shares the arm because it shares everything the fix
-      // reads: the same anchor (the specifier's NAME token) and the same repair
-      // (delete that specifier). Its diagnostic points at the SECOND, redundant
-      // occurrence, so removing it is exactly "remove one".
+      // Remove the specifier, or the whole line when it is the only one. `duplicate-import`
+      // points at the redundant second occurrence, so the same repair applies.
       const remove = removeImportFix(source, range);
       return remove ? [remove] : [];
     }

@@ -9,8 +9,8 @@
 // file, the keys minted late. `--check` exits 1 when any file's count is above the committed
 // `scripts/late-demands-baseline.txt` or a file the baseline does not list has one;
 // `--write-baseline` records the current counts. A count that FELL prints and passes.
-// The same run holds the function sets FNREP's re-type tagged, one `fnrep <class> {members}
-// why=<gate>` row each, against `scripts/late-tags-baseline.txt`: their count may only fall.
+// The same run fails on any function set FNREP's re-type tagged (a `fnrep <class> {members}
+// why=<gate>` row): the check decides every set.
 // A `setgap` row, an instance whose record of the function set a value holds has a gap, is counted
 // per file against `scripts/set-gaps-baseline.txt`, which may only fall (`elabSetGapRows`).
 //
@@ -27,6 +27,14 @@ import { parseI32, toString } from "std:fmt"
 import { join, split, startsWith, trim } from "std:str"
 import { sort } from "std:array"
 import { die, fanOutArgv, fixpointSeed } from "./lib/common"
+import {
+  Count,
+  compareCounts,
+  countOf,
+  readCounts,
+  total,
+  writeCounts,
+} from "./lib/counts"
 
 // The host that measures: `$VL_BIN` when set, for a host built to an isolated target.
 function vlBin(): string {
@@ -38,8 +46,8 @@ function vlBin(): string {
 const VL = vlBin()
 const CHECKOUT_SEED = "build/vl-compiler.wasm"
 const BASELINE = "scripts/late-demands-baseline.txt"
-const TAG_BASELINE = "scripts/late-tags-baseline.txt"
 const GAP_BASELINE = "scripts/set-gaps-baseline.txt"
+const WRITER = "vl run scripts/late-demands.vl -- --write-baseline"
 const PREFIX = "[late] "
 
 // One file's late count, the declarations it minted late and its fnrep re-type rows.
@@ -150,91 +158,18 @@ function measure(paths: string[], seed: string): Row[] {
   return rows
 }
 
-// The committed counts, one `<n>\t<path>` line per file with a late demand.
-function loadBaseline(): Row[] {
-  const text = readTextFile(BASELINE)
-  if text is IoError {
-    die(
-      "late-demands: cannot read \{BASELINE} (\{text.msg}). Write one with\n  vl run scripts/late-demands.vl -- --write-baseline",
-      1,
-    )
-  }
-  const rows: Row[] = []
-  for line in split(text, "\n") {
-    if line == "" || startsWith(line, "#") { continue }
-    const t = line.indexOf("\t")
-    if t < 0 { die("late-demands: \{BASELINE}: no tab in `\{line}`", 1) }
-    const n = parseI32(line.slice(0, t))
-    if n == null { die("late-demands: \{BASELINE}: no count in `\{line}`", 1) }
-    rows.push(
-      {
-        path: line.slice(t + 1, line.length),
-        n: n ?? 0,
-        names: [],
-        tags: [],
-        gaps: 0,
-      },
-    )
-  }
-  return rows
+// Each file's late count as baseline rows.
+function lateCounts(rows: Row[]): Count[] {
+  const out: Count[] = []
+  for r in rows { out.push({ key: r.path, n: r.n }) }
+  return out
 }
 
-// The committed gap counts, one `<n>\t<path>` line per file with a gap; [] for none.
-function loadGapBaseline(): Row[] {
-  const text = readTextFile(GAP_BASELINE)
-  if text is IoError {
-    die(
-      "late-demands: cannot read \{GAP_BASELINE} (\{text.msg}). Write one with\n  vl run scripts/late-demands.vl -- --write-baseline",
-      1,
-    )
-  }
-  const rows: Row[] = []
-  for line in split(text, "\n") {
-    if line == "" || startsWith(line, "#") { continue }
-    const t = line.indexOf("\t")
-    const n = if t >= 0 { parseI32(line.slice(0, t)) } else { null }
-    if n == null {
-      die("late-demands: \{GAP_BASELINE}: no count in `\{line}`", 1)
-    }
-    rows.push(
-      {
-        path: line.slice(t + 1, line.length),
-        n: 0,
-        names: [],
-        tags: [],
-        gaps: n ?? 0,
-      },
-    )
-  }
-  return rows
-}
-
-function gapsOf(rows: Row[], path: string): i32 {
-  for r in rows {
-    if r.path == path { return r.gaps }
-  }
-  return 0
-}
-
-function gapTotal(rows: Row[]): i32 {
-  let t = 0
-  for r in rows { t = t + r.gaps }
-  return t
-}
-
-function gapFiles(rows: Row[]): i32 {
-  let t = 0
-  for r in rows {
-    if r.gaps > 0 { t = t + 1 }
-  }
-  return t
-}
-
-function countOf(rows: Row[], path: string): i32 {
-  for r in rows {
-    if r.path == path { return r.n }
-  }
-  return 0
+// Each file's set-identity gap count as baseline rows.
+function gapCounts(rows: Row[]): Count[] {
+  const out: Count[] = []
+  for r in rows { out.push({ key: r.path, n: r.gaps }) }
+  return out
 }
 
 // The files with a late demand, by path.
@@ -247,31 +182,11 @@ function late(rows: Row[]): Row[] {
   return out
 }
 
-function total(rows: Row[]): i32 {
-  let t = 0
-  for r in rows { t = t + r.n }
-  return t
-}
-
 function summary(rows: Row[]): string {
-  const l = late(rows)
-  return "late demands: \{total(l)} in \{l.length} files, of \{rows.length} built"
+  return "late demands: \{total(lateCounts(rows))} in \{late(rows).length} files, of \{rows.length} built"
 }
 
-// A tag row without its ` why=<gate>` suffix: the ratchet keys on the set, so a row whose gate
-// moves is neither new nor gone.
-function tagKey(l: string): string {
-  const i = l.indexOf(" why=")
-  return if i >= 0 { l.slice(0, i) } else { l }
-}
-
-function keysOf(ls: string[]): string[] {
-  const out: string[] = []
-  for l in ls { out.push(tagKey(l)) }
-  return out
-}
-
-// Each late tag row as `<path>\t<row>`, sorted.
+// Each fnrep re-type row as `<path>\t<row>`, sorted.
 function tagLines(rows: Row[]): string[] {
   const out: string[] = []
   for r in rows {
@@ -281,135 +196,52 @@ function tagLines(rows: Row[]): string[] {
   return out
 }
 
-// The committed tag rows; [] when there is no file yet.
-function loadTagBaseline(): string[] {
-  const text = readTextFile(TAG_BASELINE)
-  if text is IoError {
-    die(
-      "late-demands: cannot read \{TAG_BASELINE} (\{text.msg}). Write one with\n  vl run scripts/late-demands.vl -- --write-baseline",
-      1,
-    )
-  }
-  const out: string[] = []
-  for line in split(text, "\n") {
-    if line == "" || startsWith(line, "#") { continue }
-    out.push(line)
-  }
-  return out
-}
-
-function has(xs: string[], x: string): boolean {
-  for y in xs {
-    if y == x { return true }
-  }
-  return false
-}
-
 function writeBaseline(rows: Row[]) {
-  let text = "# late demands per file: vl run scripts/late-demands.vl -- --write-baseline\n"
-  for r in late(rows) { text = text + "\{r.n}\t\{r.path}\n" }
-  const w = writeTextFile(BASELINE, text)
-  if w != null { die("late-demands: cannot write \{BASELINE} (\{w.msg})", 1) }
-  print("wrote \{BASELINE}: \{summary(rows)}")
-  const tags = tagLines(rows)
-  let tt = "# fnrep re-type rows per file: vl run scripts/late-demands.vl -- --write-baseline\n"
-  for l in tags { tt = tt + l + "\n" }
-  const wt = writeTextFile(TAG_BASELINE, tt)
-  if wt != null {
-    die("late-demands: cannot write \{TAG_BASELINE} (\{wt.msg})", 1)
-  }
-  print("wrote \{TAG_BASELINE}: \{tags.length} fnrep re-type rows")
-  const gs: Row[] = []
-  for r in rows {
-    if r.gaps > 0 { gs.push(r) }
-  }
-  sort(gs, (a: Row, b: Row) => a.path < b.path)
-  let gt = "# set-identity gap instances per file: vl run scripts/late-demands.vl -- --write-baseline\n"
-  for r in gs { gt = gt + "\{r.gaps}\t\{r.path}\n" }
-  const wg = writeTextFile(GAP_BASELINE, gt)
-  if wg != null {
-    die("late-demands: cannot write \{GAP_BASELINE} (\{wg.msg})", 1)
-  }
-  print(
-    "wrote \{GAP_BASELINE}: \{gapTotal(rows)} gap instances in \{gapFiles(rows)} files",
+  writeCounts(BASELINE, "late demands per file", WRITER, lateCounts(rows))
+  writeCounts(
+    GAP_BASELINE,
+    "set-identity gap instances per file",
+    WRITER,
+    gapCounts(rows),
   )
   return 0
 }
 
 function check(rows: Row[]) {
-  const base = loadBaseline()
-  let rose = 0
+  const base = readCounts(BASELINE, WRITER)
+  const d = compareCounts("late demands", base, lateCounts(rows))
   for r in late(rows) {
-    const b = countOf(base, r.path)
-    if r.n > b {
-      rose = rose + 1
-      print("  ROSE \{r.path}: \{b} -> \{r.n}")
-      for name in r.names { print("    demand \{name}") }
+    if r.n > countOf(base, r.path) {
+      for name in r.names { print("    demand \{r.path}: \{name}") }
     }
   }
-  let fell = 0
-  for b in base {
-    const n = countOf(rows, b.path)
-    if n < b.n { fell = fell + 1; print("  fell \{b.path}: \{b.n} -> \{n}") }
-  }
-  print("\{summary(rows)}; baseline \{total(base)}")
-  const allTags = tagLines(rows)
-  const allBase = loadTagBaseline()
-  // The sets FNREP's re-type tagged are its own decision; their count may only fall, except by
-  // a hold lift's `fnTagMarkSwap` lambda-leaf rows (fnrep-design §2.7, coordinator ruling).
-  const fnrepRows = allTags
-  const fnrepBase = allBase
-  const fnrepKeys = keysOf(fnrepRows)
-  const fnrepBaseKeys = keysOf(fnrepBase)
-  for l in fnrepRows {
-    if !has(fnrepBaseKeys, tagKey(l)) { print("  new fnrep row \{l}") }
-  }
-  for l in fnrepBase {
-    if !has(fnrepKeys, tagKey(l)) { print("  gone fnrep row \{l}") }
-  }
-  print("fnrep re-type rows: \{fnrepRows.length}; baseline \{fnrepBase.length}")
-  const fnrepRose = fnrepRows.length > fnrepBase.length
-  if fell > 0 {
-    print(
-      "\{fell} file(s) fell below the baseline; lower it in the PR that earned the fall:\n  vl run scripts/late-demands.vl -- --write-baseline",
-    )
-  }
-  const gapBase = loadGapBaseline()
-  let gapRose = 0
-  for r in rows {
-    const b = gapsOf(gapBase, r.path)
-    if r.gaps > b {
-      gapRose = gapRose + 1
-      print("  GAPS ROSE \{r.path}: \{b} -> \{r.gaps}")
-    }
-  }
-  let gapFell = 0
-  for b in gapBase {
-    if gapsOf(rows, b.path) < b.gaps { gapFell = gapFell + 1 }
-  }
-  print(
-    "set-identity gaps: \{gapTotal(rows)} instances in \{gapFiles(rows)} files; baseline \{gapTotal(gapBase)} in \{gapBase.length}",
+  const g = compareCounts(
+    "set-identity gaps",
+    readCounts(GAP_BASELINE, WRITER),
+    gapCounts(rows),
   )
-  if gapFell > 0 && gapRose == 0 {
+  const tags = tagLines(rows)
+  for l in tags { print("  fnrep row \{l}") }
+  if d.fell + g.fell > 0 {
     print(
-      "\{gapFell} file(s) fell below \{GAP_BASELINE}; lower it in the PR that earned the fall",
+      "a count fell below its baseline; lower it in the PR that earned the fall:\n  \{WRITER}",
     )
   }
-  if gapRose > 0 && rose == 0 {
+  if d.rose > 0 {
     die(
-      "set-identity gaps ROSE in \{gapRose} file(s): a producer mints an instance without stating its set;\npass the set at its `elabEnqueue` `setSrc`, or record the price with -- --write-baseline",
+      "late demands ROSE in \{d.rose} file(s). Make the run foresee them, or record the price with\n  \{WRITER}",
       1,
     )
   }
-  if fnrepRose && rose == 0 {
+  if g.rose > 0 {
     die(
-      "fnrep re-type rows ROSE: a set FNREP's re-type tagged beyond the check's; name each set and its\nmechanism in the PR body and record it with -- --write-baseline",
+      "set-identity gaps ROSE in \{g.rose} file(s): a producer mints an instance without stating its set;\npass the set at its `elabEnqueue` `setSrc`, or record the price with\n  \{WRITER}",
       1,
     )
   }
-  if rose > 0 {
+  if tags.length > 0 {
     die(
-      "late demands ROSE in \{rose} file(s). Make the run foresee them, or record the price with\n  vl run scripts/late-demands.vl -- --write-baseline",
+      "fnrep re-type rows: \{tags.length}. FNREP's re-type tags no function set; make the check decide each one",
       1,
     )
   }

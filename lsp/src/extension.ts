@@ -54,13 +54,8 @@ import {
 let defaultClient: LanguageClient;
 const clients: Map<string, LanguageClient> = new Map();
 
-// ---- status-bar seed indicator (D9.2) ---------------------------------------
-//
-// ONE item per window, updated by whichever client last reported — each server
-// (one per outermost workspace folder, plus the untitled default) sends
-// `vl/seedOrigin` with the seed-ladder rung it loaded, or null when NO seed
-// loaded. The degraded state gets the warning background: every LSP feature is
-// empty without a seed.
+// Seed indicator (D9.2): one status-bar item per window, set by whichever server last sent
+// `vl/seedOrigin` (its seed rung, or null when none loaded).
 let seedStatusItem: StatusBarItem | undefined;
 
 const updateSeedStatus = (origin: SeedOriginInfo | null): void => {
@@ -120,9 +115,7 @@ const createClient = (
       options: { execArgv: ["--nolazy", "--inspect=6012"] },
     },
   };
-  // `vl.compilerWasm` rides initializationOptions (read once at client start —
-  // change requires a reload): an override path for the self-hosted compiler seed
-  // the LSP runs on (lsp/src/wasmChecker.ts).
+  // `vl.compilerWasm` overrides the seed path; it is read at client start, so a change needs a reload.
   const config = Workspace.getConfiguration("vl", folder?.uri);
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{
@@ -144,9 +137,8 @@ const createClient = (
   return client;
 };
 
-// Walks up from `startDir` to the nearest ancestor holding `compiler/entry.vl` (the
-// compiler repo's root, where `vl` defaults its seed to <cwd>/build/).
-// Returns undefined if none is found before the filesystem root.
+// The nearest ancestor of `startDir` holding `compiler/entry.vl` (the compiler repo, where `vl`
+// defaults its seed to <cwd>/build/), or undefined.
 const findProjectRoot = (startDir: string): string | undefined => {
   let dir = startDir;
   for (;;) {
@@ -157,9 +149,7 @@ const findProjectRoot = (startDir: string): string | undefined => {
   }
 };
 
-// How a `.vl` document reaches the native `vl` binary — resolved identically by
-// the Run command (Ctrl+F5) and the test controller, which is why it lives here
-// rather than inside either one.
+// How a `.vl` document reaches the native `vl` binary, shared by the Run command and the test controller.
 interface VlInvocation {
   /** The binary to spawn: `vl.compilerPath`, else `vl` from the PATH. */
   bin: string;
@@ -171,12 +161,8 @@ interface VlInvocation {
   compilerWasm: string;
 }
 
-// Resolve the terminal's/child's cwd from the document's real location *before*
-// any temp mirroring (a temp file under os.tmpdir() has no compiler repo above it).
-// A compiler-repo ancestor (the compiler repo's own dev loop, where `vl` defaults
-// its seed to <cwd>/build/) wins; every other project runs from its WORKSPACE
-// FOLDER, then from the file's own directory, then $HOME, never the extension's
-// install path.
+// The cwd comes from the document's real location, before any temp mirroring: a compiler-repo
+// ancestor first, then the workspace folder, the file's directory, and $HOME.
 const resolveVl = (uri: Uri): VlInvocation => {
   const docDir = uri.scheme === "file" ? path.dirname(uri.fsPath) : undefined;
   const folder = Workspace.getWorkspaceFolder(uri)?.uri.fsPath;
@@ -198,11 +184,8 @@ const resolveVl = (uri: Uri): VlInvocation => {
   };
 };
 
-// Probe the binary BEFORE committing to a terminal or a test run: a missing
-// (`ENOENT`) or wrong-platform (`exec format error`) binary fails to spawn.
-// Returns an actionable message, or undefined when the binary executes. `vl`
-// with no args prints usage and exits non-zero, but it EXECUTES — `error` is set
-// only when the OS can't run it at all, so a non-zero status is fine.
+// Spawn `vl` once to catch a missing or wrong-platform binary; an actionable message, or
+// undefined. A non-zero exit (usage) is fine, since only a failed spawn sets `error`.
 const probeVl = (vl: VlInvocation): string | undefined => {
   const probe = spawnSync(vl.bin, [], { stdio: "ignore" });
   if (!probe.error) return undefined;
@@ -214,15 +197,10 @@ const probeVl = (vl: VlInvocation): string | undefined => {
     "set `vl.compilerPath` to it (or put `vl` on your PATH).";
 };
 
-// Runs the active `.vl` file in an integrated terminal via the native `vl`
-// binary (`vl run` — compile + run, streaming diagnostics and program output).
-// The terminal is reused across runs; binary and cwd come from `resolveVl`.
+// Runs the active `.vl` file with `vl run` in a reused integrated terminal.
 const registerRunCommand = (context: ExtensionContext) => {
   let terminal: Terminal | undefined;
-  // Track the cwd the terminal was opened in: the terminal's working directory
-  // is fixed at creation time, so if the resolved project root changes (e.g.
-  // the user switches to a file from a different vl repo), we must dispose and
-  // recreate the terminal rather than reusing one anchored to the wrong root.
+  // A terminal's cwd is fixed at creation, so a different resolved root recreates it.
   let terminalCwd: string | undefined;
   Window.onDidCloseTerminal((closed) => {
     if (closed === terminal) {
@@ -240,24 +218,15 @@ const registerRunCommand = (context: ExtensionContext) => {
     const doc = editor.document;
     const vl = resolveVl(doc.uri);
     const cwd = vl.cwd;
-    // If the resolved root changed, the existing terminal is anchored to the
-    // wrong directory — dispose it so the recreate branch below runs with the
-    // correct cwd.
     if (terminal && terminalCwd !== cwd) {
       terminal.dispose();
       terminal = undefined;
       terminalCwd = undefined;
     }
-    // A `*.test.vl` file goes through the TEST RUNNER (`vl test <file>`) —
-    // `vl run` on a test module executes only its registration pass, which
-    // "succeeds" without running a single test. Decided on the DOCUMENT's own
-    // name (an untitled buffer can't be a test file).
+    // A `*.test.vl` file runs under `vl test`; `vl run` would only execute its registration pass.
     const isTest = !doc.isUntitled && doc.uri.path.endsWith(".test.vl");
-    // Run the buffer as-is, with no save side effect: an untitled or unsaved
-    // (dirty) document has no usable on-disk path, so mirror its current text to
-    // a reused temp file — keeping the `.test.vl` suffix when the source is a
-    // test file, since the runner discovers by that suffix. A clean, saved file
-    // runs by its real path (accurate error paths, no temp clutter).
+    // An untitled or dirty document runs from its text mirrored to a reused temp file (keeping
+    // the `.test.vl` suffix); a saved one runs by its real path.
     let file: string;
     if (doc.isUntitled || doc.isDirty) {
       file = path.join(os.tmpdir(), isTest ? "vl-run.test.vl" : "vl-run.vl");
@@ -299,11 +268,8 @@ type WireLocation = {
   };
 };
 
-// The click-through behind the export reference-count code lens (D9.4). The
-// server can't target `editor.action.showReferences` directly — its arguments
-// must be real `Uri`/`Position`/`Location` instances, and the LSP wire delivers
-// plain JSON — so the lens command points here and this shim revives the values
-// (the standard pattern; rust-analyzer ships the same shim).
+// The code lens click-through (D9.4): the LSP wire delivers plain JSON, so this revives the
+// arguments into `Uri`/`Position`/`Location` for `editor.action.showReferences`.
 const registerShowReferences = (context: ExtensionContext) => {
   context.subscriptions.push(
     Commands.registerCommand(
@@ -333,23 +299,10 @@ const registerShowReferences = (context: ExtensionContext) => {
   );
 };
 
-// ---- Testing API: per-test click-to-run -------------------------------------
-//
-// A `TestController` over `*.test.vl`, which buys the gutter run icon on each
-// `it(...)`, the Test Explorer tree, and pass/fail state rendered at the test.
-// Everything decidable without VS Code lives in `testDiscovery.ts` and is unit
-// tested; this is the wiring.
-//
-// `vl test <file>` accepts a single file (any
-// suffix — a non-directory path short-circuits the `*.test.vl` walk) and `-t`
-// filters by SUBSTRING over the `describe > it` path. So one child process per
-// clicked root, and the report is read back onto items by that same path.
-//
-// ONE RUN PROFILE, no debug: VL has no DAP adapter, and a Debug profile that
-// silently behaves like Run is worse than an absent one.
-//
-// A `describe` item is a SCOPE, not a test — the runner registers only leaves —
-// so it takes no state of its own; its children carry the results.
+// Testing API: a `TestController` over `*.test.vl` (gutter run icons, the Test Explorer, and
+// results at each test); the logic lives in `testDiscovery.ts`. One child process per clicked
+// root (`vl test <file> -t <path>`), with the report mapped back by path. There is only a Run
+// profile, since VL has no debug adapter. A `describe` is a scope and takes no state.
 
 /** `<file uri>#<kind>:<ordinal>:<path>` — the ordinal keeps duplicate names distinct. */
 const testItemId = (uri: Uri, node: DiscoveredTest, ordinal: number): string =>
@@ -518,11 +471,8 @@ const registerTestController = (context: ExtensionContext) => {
     watcher.onDidDelete((uri) => ctrl.items.delete(uri.toString())),
   );
 
-  // A file item can reach the run handler still unresolved (Run All, or a click
-  // on a collapsed file). Without its children the run would have no items to
-  // report onto and would look like a silent no-op — so fill it in first. Only
-  // when EMPTY: a reload recreates every item, which would invalidate the very
-  // items the request is holding.
+  // Run All or a collapsed file can reach the handler unresolved, so load its children first;
+  // only when empty, since a reload would invalidate the requested items.
   const ensureLoaded = async (item: TestItem): Promise<void> => {
     if (item.children.size === 0) await load(item);
   };
@@ -536,10 +486,8 @@ const registerTestController = (context: ExtensionContext) => {
 };
 
 /**
- * One `vl test` child, its whole report collected. Rejects only when the process
- * cannot be spawned at all — a failing test is an exit code, not an error.
- * Cancellation KILLS the child; the report collected so far is still returned,
- * so the tests that did finish keep their real results.
+ * One `vl test` child and its report. Rejects only when it cannot spawn. Cancellation kills
+ * the child and returns the report so far.
  */
 const spawnVlTest = (
   vl: VlInvocation,
@@ -602,12 +550,7 @@ const runTests = async (
   }
 };
 
-/**
- * What a `std:test` failure location has to be resolved AGAINST. The module key
- * `std:test` reports is spelled exactly as the `vl test` target was, so it is
- * resolved the way the child would have resolved it: against the cwd the child
- * was spawned in.
- */
+/** What a failure location resolves against: the cwd the child ran in (see `failureAnchor`). */
 interface RunPaths {
   /** The cwd `vl test` ran in. */
   cwd: string;
@@ -618,12 +561,8 @@ interface RunPaths {
 }
 
 /**
- * A reported `expect` location as an editor Location, preferred over the `it` line.
- *
- * Two cases: a location in the file under test resolves to the test document, and a location
- * in ANOTHER file — a helper that called `expect` without forwarding its own
- * `caller` — resolves to that file and anchors there. The deciding is in
- * `testDiscovery.ts` so it is unit-testable; only the vscode types are here.
+ * A reported `expect` location as an editor Location: in the file under test it maps to the
+ * test document, otherwise to the helper file that called `expect`.
  */
 const anchorLocation = (paths: RunPaths, loc: FailureLocation): Location => {
   // The report's column is in bytes; the file as `vl test` read it (the mirror,
@@ -643,11 +582,8 @@ const anchorLocation = (paths: RunPaths, loc: FailureLocation): Location => {
 };
 
 /**
- * The runner's report onto the item tree. Results are matched by the
- * scope-qualified path — the one string `vltRegister`, the report and `-t` all
- * agree on — so a result for a test OUTSIDE the request (a substring filter is
- * generous) still lands on its own item instead of being dropped. Ids of the
- * items that got a state go into `reported`.
+ * Map the report onto the item tree by scope-qualified path, so results for tests outside the
+ * request still land on their items. Ids of items that got a state go into `reported`.
  */
 const applyReport = (
   run: TestRun,
@@ -758,12 +694,8 @@ const runOneFile = async (
     return;
   }
 
-  // An unsaved buffer runs as typed, mirrored to a temp file BESIDE the original
-  // rather than under os.tmpdir() as the Run command does: a test module almost
-  // always imports its subject by a relative path, and those resolve from the
-  // file's own directory. The mirror is a dotfile (invisible to a `*.test.vl`
-  // directory walk) and is removed when the run finishes; its only visible trace
-  // is the path a COMPILE error would print.
+  // An unsaved buffer runs from a dotfile mirror beside the original, so relative imports
+  // resolve; it is removed when the run ends.
   const doc = Workspace.textDocuments.find(
     (d) => d.uri.toString() === uri.toString(),
   );
@@ -836,9 +768,8 @@ const runOneFile = async (
     if (mirror !== undefined) await unlink(mirror).catch(() => {});
   }
 
-  // Anything asked for that the report never mentioned. Cancelled runs mark them
-  // skipped; otherwise the scan saw a registration the runner did not make —
-  // a conditional `it`, or one written inside a helper.
+  // Items the report never mentioned: skipped on cancel, otherwise registrations the scan saw
+  // but the runner did not make (conditional, or inside a helper).
   for (const item of enqueued) {
     if (reported.has(item.id)) continue;
     if (token.isCancellationRequested) run.skipped(item);
@@ -863,13 +794,8 @@ export const activate = (context: ExtensionContext) => {
   registerShowReferences(context);
   registerTestController(context);
 
-  // Serve `vl-std:/NAME.vl` documents from the generated embedded std map, so a
-  // cross-file location into a `std:` module (go-to-definition / peek on a std
-  // export) opens a read-only tab holding the real std source. The server emits
-  // these URIs (`crossFileUriOf`) whenever the workspace has no `std/NAME.vl`
-  // of its own; extension and server are bundled from the same tree, so this
-  // map is byte-for-byte the source the checker resolved the range against.
-  // The `.vl` suffix keys the tab to the `vl` language for highlighting.
+  // Serve `vl-std:/NAME.vl` from the embedded std map, read-only, for locations in `std:`
+  // modules (`crossFileUriOf`). The `.vl` suffix gives the tab `vl` highlighting.
   context.subscriptions.push(
     Workspace.registerTextDocumentContentProvider(VL_STD_SCHEME, {
       provideTextDocumentContent: (uri: Uri): string =>

@@ -1,14 +1,13 @@
-// The wasm-backed checker. Drives the self-hosted compiler seed (`build/vl-compiler.wasm`,
-// the one `vl check` runs) through its driver exports: diagnostics (`srcReset`/`srcPush`,
-// `checkSrc`, the `diag*` reads), the module-fetch protocol (`modReset`/`modKeyPush`/
-// `modSrcPush`/`modCommit`/`modPending*`) wired to a workspace reader so imports resolve
-// against open buffers, and the symbol, token, scope, member, inlay, format and lint queries.
+// The wasm-backed checker: drives the compiler seed (`build/vl-compiler.wasm`, the one `vl
+// check` runs) through its driver exports for diagnostics, the module-fetch protocol (wired to
+// a workspace reader so imports resolve against open buffers), and the symbol, token, scope,
+// member, inlay, format and lint queries.
 //
-// Environment-agnostic: {@link createWasmChecker} takes a seed `instantiate`r and a reader
-// wrapper, so the Node LSP (`wasmCheckerNode.ts`) and the browser playground share it. Every
-// method answers "no result" when the seed is unavailable or fails the seed gate (`speaksAbi`).
-// One instance is reused across keystrokes; what it holds is memoised in one entry
-// (`ensureStaged`/`ensurePrepared`), so the queries of one editor request share a graph check.
+// {@link createWasmChecker} takes a seed instantiator and a reader wrapper, so the Node LSP
+// (`wasmCheckerNode.ts`) and the playground share it. Every method answers "no result" when
+// the seed is missing or fails the seed gate (`speaksAbi`). One instance serves every
+// keystroke; the staged program is memoised (`ensureStaged`/`ensurePrepared`) so one editor
+// request's queries share a graph check.
 
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
@@ -17,18 +16,14 @@ import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRef
 import { columnMap } from "./utf16Columns.ts";
 
 /**
- * The seed's driver exports, as a flat numeric ABI (every arg/return is an
- * `i32`; strings cross the boundary code-point-by-code-point via the
- * `*Len`/`*CharAt` accessor pattern). Supplied to {@link createWasmChecker} by
- * the host — `wasmCheckerNode.ts` instantiates from a file path (`node:fs`), the
- * playground from fetched bytes — so this module stays environment-agnostic.
+ * The seed's driver exports: every argument and result is an `i32`, and strings cross one
+ * element at a time through `*Len`/`*CharAt` pairs.
  */
 export type Exports = Record<string, (...args: number[]) => number>;
 
 /**
- * Every seed export this checker calls. A seed must export all of them: the checker
- * targets the compiler it ships with, and a stale workspace seed is refused whole
- * rather than answering some queries and not others.
+ * Every seed export this checker calls. A seed missing any of them is refused whole, so no
+ * query half-answers.
  */
 export const REQUIRED_EXPORTS: readonly string[] = (
   "builtinKindAt builtinNameCharAt builtinNameLen builtinScan builtinTypeCharAt builtinTypeLen " +
@@ -75,11 +70,9 @@ export type WasmRange = {
 };
 
 /**
- * Where the binding under a cursor is declared, as the checker resolved it at that
- * site: `key` is the declaring module (the entry's own key for a local binding),
- * `range` the declaration name's span in that module, `line` its 1-based native line,
- * and `name` the declared spelling. A method call answers the candidate its receiver
- * picked, so two same-named `self`-functions are told apart.
+ * The declaration of the binding under a cursor as resolved at that site: `key` is the
+ * declaring module, `range` the name's span there, `line` its 1-based line. A method call
+ * answers the candidate its receiver picked.
  */
 export type WasmDefinitionSite = {
   key: string;
@@ -89,12 +82,8 @@ export type WasmDefinitionSite = {
 };
 
 /**
- * One occurrence from the cross-file references pass:
- * the occurrence's 0-based LSP span plus whether it is the binding's DECLARATION,
- * so the orchestrator can honor `includeDeclaration` (drop the decl when false).
- * Only the entry module's (table index 0) occurrences of the target binding are
- * returned — the per-candidate compile model means each candidate file surfaces
- * just its own references (see {@link WasmChecker.referencesInEntry}).
+ * One occurrence from {@link WasmChecker.referencesInEntry}: its 0-based span and whether it
+ * is the declaration, so the caller can honour `includeDeclaration`.
  */
 export type WasmOccurrence = {
   range: WasmRange;
@@ -102,31 +91,16 @@ export type WasmOccurrence = {
 };
 
 /**
- * One classified identifier from the wasm semantic-token pass. The
- * native checker records only IDENTIFIER occurrences with their binding kind, so
- * `bindKind` is 0=variable / 1=parameter / 2=function; `isDecl` marks the
- * declaring occurrence. Position is 0-based line, 0-based char (LSP). The host
- * maps `bindKind` onto its semantic-token legend and keeps its own lexical pass
- * for keywords/operators/literals/comments + member walk for properties.
- */
-/**
- * One resolved callee signature from the native `sig*` family (D9.10): the
- * parameters as DATA, plus the rendered return type. `name` is "" when the
- * checker has no declaration to take it from — a function-typed value's `TyFunc`
- * carries parameter types but no names, by design.
+ * One callee signature from the `sig*` exports (D9.10): parameters as data and the rendered
+ * return type. `name` is "" for a function-typed value, whose type carries no parameter names.
  */
 export type WasmSignature = {
-  /**
-   * `dflt` is the parameter's default value as source text, `""` when it has
-   * none — so a signature renders as `b: i32 = 10` and a defaulted parameter
-   * reads as optional, which the protocol has no flag for. It is `""` for every
-   * parameter against a seed older than the `sigParamDefault*` exports, which is
-   * exactly the pre-defaults render.
-   */
+  /** `dflt` is the default value's source text, `""` for none, so `b: i32 = 10` reads as optional. */
   params: { name: string; type: string; dflt: string }[];
   ret: string;
 };
 
+/** One identifier from `tokensAt`: `bindKind` 0=variable 1=parameter 2=function, 0-based position. */
 export type WasmToken = {
   line: number; // 0-based
   char: number; // 0-based
@@ -135,13 +109,7 @@ export type WasmToken = {
   isDecl: boolean;
 };
 
-/**
- * One member-access property name from the wasm semantic-token pass — the native
- * equivalent of the host's AST member walk. `isMethod` is true for a
- * function-typed member (`xs.get`, `s.slice`), false for an object field (`o.x`);
- * the host maps these onto its `method`/`property` legend entries. Position is
- * 0-based line, 0-based char (LSP).
- */
+/** One member-access name from `memberTokensAt`; `isMethod` marks a function-typed member. 0-based. */
 export type WasmMemberToken = {
   line: number; // 0-based
   char: number; // 0-based
@@ -152,18 +120,10 @@ export type WasmMemberToken = {
 };
 
 /**
- * One classified lexical token from the wasm lexical pass.
- * `tokenClass` is a stable small enum the host maps onto its semantic-token
- * legend: 0=keyword, 1=operator, 2=number, 3=boolean, 4=comment, 5=string.
- * Identifiers (owned by the symbol slice), `"` strings (left to the TextMate
- * grammar, whose finer escape scopes survive) and structural punctuation carry no
- * class and are not emitted. Position is 0-based line, 0-based char (LSP).
- *
- * Class 5 is emitted for TEMPLATE literals only, and the reason is that a
- * template is not one token: its text runs arrive as four kinds with the hole
- * EXPRESSIONS lexed in between, so a grammar rule spanning `` ` `` to `` ` ``
- * would paint a hole's identifiers as string content. Class 5 covers exactly the
- * text parts and the `${` / `}` delimiters riding on them.
+ * One lexical token from `lexScan`: `tokenClass` is 0=keyword 1=operator 2=number 3=boolean
+ * 4=comment 5=string. Identifiers, `"` strings (left to the TextMate grammar) and structural
+ * punctuation are not emitted. Class 5 is template text only: a template's holes are lexed
+ * as expressions, so one grammar rule from `` ` `` to `` ` `` would paint them as string.
  */
 export type WasmLexicalToken = {
   line: number; // 0-based
@@ -172,11 +132,7 @@ export type WasmLexicalToken = {
   tokenClass: number; // 0=keyword 1=operator 2=number 3=boolean 4=comment 5=string
 };
 
-/**
- * What a {@link WasmExtent} describes. The order IS the wire encoding — the
- * compiler's `extents.vl` pushes these indices — so entries may be appended but
- * never reordered or removed.
- */
+/** What a {@link WasmExtent} describes. The order is the wire encoding (`extents.vl`): append only. */
 export const EXTENT_KINDS = [
   "function",
   "lambda",
@@ -194,17 +150,10 @@ export const EXTENT_KINDS = [
 export type WasmExtentKind = typeof EXTENT_KINDS[number];
 
 /**
- * One declaration or block extent from the wasm AST walk (`extents.vl`), the
- * source of both the NESTED document-symbol tree and body folding.
- *
- * Three positions, all 0-based LSP. `header` is the declared name, or the leading
- * keyword for a block — a document symbol's `selectionRange` and a folding range's
- * start line. `range` spans the whole construct, from its `export` keyword (or its
- * own first token) to just past its closing brace.
- *
- * `parent` indexes the same array and is -1 at module level. A row always precedes
- * the rows it encloses, so `parent < i` for every row: one forward pass builds the
- * tree. `name` is empty for a block and for a lambda.
+ * One declaration or block extent from `extents.vl`, feeding nested document symbols and
+ * folding. All positions 0-based: `header` is the name (or a block's keyword), `range` the
+ * whole construct including `export`. `parent` is -1 at module level and always less than
+ * the row's own index. `name` is empty for blocks and lambdas.
  */
 export type WasmExtent = {
   kind: WasmExtentKind;
@@ -215,18 +164,9 @@ export type WasmExtent = {
 };
 
 /**
- * One in-scope binding from the wasm scope-at-position pass — a
- * variable/parameter/function visible at the cursor, the native counterpart of
- * the host's `bindingsInScopeAt` walk. `kind` is 0=variable / 1=parameter /
- * 2=function (the same convention as {@link WasmToken}'s `bindKind`); `type` is
- * the rendered type string, empty when the binding has no retained type. The
- * native set covers only USER bindings — builtins/imports/types stay host-side.
- */
-/**
- * One `type` NAME the cursor may complete to — this file's own top-level declarations plus
- * the ones it imports. `detail` is the rendered body, EMPTY for an imported type (the merge
- * renames the declaration, so the checker has no entry under the local spelling); `doc` is
- * the declaration's `///` block (D9.11), which reaches an imported type all the same.
+ * A `type` name the cursor may complete to: this file's top-level declarations and its
+ * imports. `detail` is the rendered body, empty for an imported type (the merge renames the
+ * declaration); `doc` is the `///` block (D9.11).
  */
 export type WasmTypeName = {
   name: string;
@@ -234,28 +174,23 @@ export type WasmTypeName = {
   doc?: string;
 };
 
+/**
+ * A user binding visible at the cursor, from `scopeAt`: `kind` 0=variable 1=parameter
+ * 2=function, `type` rendered or "". Builtins, imports and types come from elsewhere.
+ */
 export type WasmScopeBinding = {
   name: string;
   kind: number; // 0=variable 1=parameter 2=function
   type: string; // rendered type, "" when none
-  /**
-   * The declaration's `///` block (D9.11), the same text `docAt` gives hover.
-   * Undefined when it carries none.
-   */
+  /** The declaration's `///` block (D9.11), the text `docAt` gives hover. */
   doc?: string;
-  /**
-   * The binding's value when it is an exact constant (an un-annotated literal `const`,
-   * typed at each use), so completion shows `= 192` rather than one type. Undefined for
-   * any other binding.
-   */
+  /** The value of an exact constant (an unannotated literal `const`), so completion shows `= 192`. */
   exact?: WasmExactConst;
 };
 
 /**
- * An exact constant's value (an un-annotated literal `const`): `kind` is `int`, `float` or
- * `pattern` (a radix literal, a bit pattern of its use's width); `shown` is the exact value
- * (a pattern as written, a float as its exact decimal or a long scientific form); `mag` is a
- * pattern's signed value in decimal, "" otherwise.
+ * An exact constant's value: `kind` is `int`, `float` or `pattern` (a radix literal, read at
+ * its use's width); `shown` is the exact value; `mag` is a pattern's signed decimal value.
  */
 export type WasmExactConst = {
   kind: "int" | "float" | "pattern";
@@ -263,10 +198,7 @@ export type WasmExactConst = {
   mag: string;
 };
 
-/**
- * An exact constant under the cursor: its value, whether the name is its declaration or a
- * use, and the type the use took there ("" at the declaration).
- */
+/** An exact constant under the cursor: its value, whether this is the declaration, and the use's type ("" at it). */
 export type WasmExactConstAt = WasmExactConst & {
   role: "decl" | "use";
   type: string;
@@ -281,10 +213,8 @@ export const parseExactConst = (fields: string): WasmExactConst | undefined => {
 };
 
 /**
- * One member-completion entry from the wasm member-completion pass: a
- * field of a struct receiver, or a builtin method of a `string` receiver.
- * `name` is the member identifier; `detail` its rendered type; `isMethod` true for
- * a function-typed member (→ the `function` completion kind), else a plain field.
+ * One member completion: a struct receiver's field or a `string` receiver's builtin method.
+ * `isMethod` marks a function-typed member.
  */
 export type WasmMemberCompletion = {
   name: string;
@@ -293,45 +223,29 @@ export type WasmMemberCompletion = {
   /** A getter (`get x(self: T)`), offered as a property. */
   isGetter?: boolean;
   /**
-   * The field's `///` block (D9.11) — the same text `docAt` gives hover for that
-   * field's declaration. Undefined for a `string` builtin method (no source
-   * declaration), when the receiver's `type` cannot be named (a `TyObj` is
-   * structural, so two identical `type`s are ambiguous).
+   * The field's `///` block (D9.11). Undefined for a builtin method, and when the receiver's
+   * type cannot be named (a structural `TyObj` is ambiguous).
    */
   doc?: string;
 };
 
 /**
- * One UFCS candidate from the wasm UFCS pass — a free `function f(self: T, …)`
- * the receiver under the cursor DISPATCHES to (`x.f(a)` is `f(x, a)`), which the
- * field-set scan behind {@link WasmMemberCompletion} structurally cannot see.
- * `detail` is the rendered signature with the receiver row dropped (argument N is
- * parameter N, the same convention {@link WasmSignature} keeps); `moduleKey` is
- * the resolved key of the module that DECLARES it, `""` for a single-file check
- * with no module table.
- *
- * The candidate's name is NOT necessarily in scope — that is the point. VL never
- * resolves UFCS implicitly (spec E11.4), so a `self`-function
- * whose module the entry merely reaches is a call the author must import first,
- * and `moduleKey` is what lets the editor write that import.
+ * A free `function f(self: T, …)` the receiver under the cursor dispatches to (`x.f(a)` is
+ * `f(x, a)`). `detail` is the signature without the receiver row; `moduleKey` is the declaring
+ * module (`""` for a single-file check). The name need not be in scope: UFCS is never
+ * implicit (spec E11.4), and `moduleKey` lets the editor write the import.
  */
 export type WasmUfcsCandidate = {
   name: string;
   detail: string;
   moduleKey: string;
-  /**
-   * The declaring function's `///` block (D9.11) — the same text `docAt` gives
-   * hover for that declaration. Undefined when it carries none.
-   */
+  /** The declaring function's `///` block (D9.11). */
   doc?: string;
 };
 
 /**
- * One inlay-hint candidate from the wasm inlay pass: an unannotated
- * declaration with its inferred type. `kind` 0 = a value binding (hint after the
- * name), 1 = a function (RETURN type, hint after the `)`); `line`/`col` are the
- * NAME end (1-based line, 0-based UTF-16 col); `type` the rendered inferred type. The
- * host applies the source-scan annotation/range filters.
+ * An unannotated declaration and its inferred type. `kind` 0 is a value binding, 1 a
+ * function's return; `line`/`col` are the name end (1-based line, UTF-16 col).
  */
 export type WasmInlayCandidate = {
   kind: number; // 0=value 1=function-return
@@ -340,12 +254,7 @@ export type WasmInlayCandidate = {
   type: string;
 };
 
-/**
- * One builtin completion from the wasm builtin pass: a numeric/string
- * type name or a builtin function (`print`/`Map`/`Set`/…). `kind` is
- * 0=type / 1=function; `detail` its rendered type. The set is fixed (the
- * compiler's builtin surface), so the host reads it once and reuses it.
- */
+/** A builtin type name or function (`kind` 0=type 1=function). The set is fixed, so it is read once. */
 export type WasmBuiltin = {
   name: string;
   kind: number; // 0=type 1=function
@@ -353,15 +262,9 @@ export type WasmBuiltin = {
 };
 
 /**
- * One resolved cross-file imported source, from the wasm import/export pass — the
- * native counterpart of the host's `importedNameSources`. Keyed (in the returned
- * record) by the LOCAL binding name; `key` is the exporting sibling module's
- * resolved KEY, `exportedName` the name the sibling declares it under (the `name`
- * side of a `{ name as local }` specifier), `line`/`col` the export decl-name
- * token (1-based native line, 0-based UTF-16 col of the SIBLING's text), `length` the
- * exported name's length so the host can shape the decl-name end column. The host
- * maps these onto its `CrossFileSource` (0-based LSP range + `file://` URI); the
- * canonical-export resolver in `crossFileReferences` uses `exportedName`.
+ * Where an imported local name is exported, keyed by the local name: the exporting module's
+ * `key`, its `exportedName`, and the declaration name's `line`/`col` (1-based line, UTF-16
+ * col of that module's text) and `length`.
  */
 export type WasmImportedSource = {
   key: string;
@@ -372,16 +275,9 @@ export type WasmImportedSource = {
 };
 
 /**
- * One export of a module's surface, from the wasm import/export pass — the native
- * counterpart of the host's `exportedDeclRanges` plus the `export`-keyword span.
- * `name` is the exported name; `declLine`/`declCol` locate the decl NAME (1-based
- * line, 0-based UTF-16 col), `kwLine`/`kwCol` the `export`
- * KEYWORD. Used by the project-wide unused-export pass to place its hints.
- *
- * `origin` is `""` for a name this module DECLARES and the resolved key of the
- * declaring module for a RE-EXPORT (`export { a } from "std:str"`) — the two are
- * one surface to an importer and two different things to a reader that wants to
- * edit the declaration, so every reader must decide which it means.
+ * One export of a module: `declLine`/`declCol` locate the name and `kwLine`/`kwCol` the
+ * `export` keyword (1-based line, UTF-16 col). `origin` is `""` for a declared name and the
+ * declaring module's key for a re-export; readers must pick which one they mean.
  */
 export type WasmModuleExport = {
   name: string;
@@ -392,20 +288,10 @@ export type WasmModuleExport = {
   origin: string; // "" when declared here; else the re-export's source module key
 };
 
-/**
- * One resolved import of a module's surface, from the wasm import/export pass:
- * the exporting sibling module's resolved `key` plus the exported source `name`.
- * Bare imports (`import "x"`) and unresolved/unexported specifiers are omitted by
- * {@link WasmChecker.moduleSurface}.
- */
+/** One resolved import: the exporting module's `key` and the exported `name`. */
 export type WasmModuleImport = { key: string; name: string };
 
-/**
- * A module's import/export surface, from the wasm import/export pass — the native
- * counterpart of the host's single-file symbol scan in the unused-export pass.
- * `exports` are the module's own `export`ed decls; `imports` are its resolved
- * cross-file references.
- */
+/** A module's own exports and its resolved imports; bare and unresolved imports are omitted. */
 export type WasmModuleSurface = {
   exports: WasmModuleExport[];
   imports: WasmModuleImport[];
@@ -419,11 +305,9 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<VLDiagnostic[]>;
   /**
-   * Compile `source` (as the entry at `entryKey`) to a wasm module via the
-   * self-hosted emitter (`compileSrc` — the same path `vl build` runs),
-   * alongside its error-tier diagnostics. `bytes` is undefined when compilation
-   * didn't reach a module (a lex/parse/type/emit error — see `diagnostics`). The module uses the standard VL host-import
-   * ABI, so the caller runs it by instantiating with the matching imports.
+   * Compile `source` as the entry at `entryKey` with `compileSrc` (the `vl build` path),
+   * plus its error-tier diagnostics. `bytes` is undefined when no module was produced.
+   * The module uses the standard VL host-import ABI.
    */
   compile: (
     source: string,
@@ -431,31 +315,18 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<{ bytes: Uint8Array | undefined; diagnostics: VLDiagnostic[] }>;
   /**
-   * Toggle the emitter's name + `vl-src` sections for the NEXT `compile`
-   * (`setEmitNames` on the seed — the section rides `--names`, docs/internals/cli-design.md).
-   * Off by default so editor-keystroke compiles stay lean and every golden emit
-   * is byte-identical; a caller that means to run the module and resolve a trap
-   * to its source line turns it on around that one compile.
+   * Emit the name and `vl-src` sections in the next `compile` (`--names`). Off by default so
+   * keystroke compiles stay lean; a caller resolving traps to source lines turns it on.
    */
   setEmitNames: (on: boolean) => void;
   /**
-   * Test harness only: refuse a call to `__vl_test_emit_refusal__` (node-anchored) or
-   * `__vl_test_emit_refusal_decl__` (declaration-anchored) at emit in the NEXT `compile`
-   * (`setTestEmitRefusal` on the seed, `vl check --test-emit-refusal`). Throws when asked to
-   * turn it on over a seed without the export, so a test cannot pass measuring nothing.
+   * Test only: refuse `__vl_test_emit_refusal__` / `__vl_test_emit_refusal_decl__` at emit
+   * in the next `compile` (`vl check --test-emit-refusal`).
    */
   setTestEmitRefusal: (on: boolean) => void;
-  /**
-   * Compile the NEXT `compile` for `-O` (`setOptimized` on the seed): the emitter keeps map
-   * probes and list growth inline for binaryen. Its bytes go on to `optimizeModule`
-   * (`compiler/optHost.ts`).
-   */
+  /** Compile the next `compile` for `-O`; its bytes go on to `optimizeModule` (`compiler/optHost.ts`). */
   setOptimized: (on: boolean) => void;
-  /**
-   * Go-to-definition: the declaring span for the binding under
-   * (`line`, `character`) (both 0-based, LSP), or undefined when the cursor is
-   * off any tracked binding.
-   */
+  /** The declaring span of the binding at (`line`, `character`), 0-based, or undefined. */
   definitionAt: (
     source: string,
     entryKey: string,
@@ -463,10 +334,7 @@ export type WasmChecker = {
     line: number,
     character: number,
   ) => Promise<WasmRange | undefined>;
-  /**
-   * `definitionAt` with the declaring module: the site-resolved declaration of the
-   * binding under (`line`, `character`), or undefined off any tracked binding.
-   */
+  /** `definitionAt` with the declaring module, as resolved at that site. */
   definitionSiteAt: (
     source: string,
     entryKey: string,
@@ -475,9 +343,8 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmDefinitionSite | undefined>;
   /**
-   * Find-references: every occurrence span (declaration + uses) of the
-   * binding under the cursor. `includeDeclaration` drops the declaration's own
-   * span when false. Empty when the cursor is off any tracked binding.
+   * Every occurrence (declaration and uses) of the binding under the cursor; without
+   * `includeDeclaration` the declaration is dropped.
    */
   referencesAt: (
     source: string,
@@ -487,11 +354,7 @@ export type WasmChecker = {
     character: number,
     includeDeclaration: boolean,
   ) => Promise<WasmRange[]>;
-  /**
-   * Hover-types: the seed's hover type text under the cursor (`hoverTypeStrAt`: a
-   * binding's, else a member access's, else a `type` name's), the same text `vl type`
-   * prints. Undefined when no rung answers.
-   */
+  /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
   hoverTypeAt: (
     source: string,
     entryKey: string,
@@ -499,11 +362,7 @@ export type WasmChecker = {
     line: number,
     character: number,
   ) => Promise<string | undefined>;
-  /**
-   * Exact-constant hover: the value of the un-annotated literal `const` under the cursor
-   * and, at a use, the type it took there. Undefined off such a name; the hover then
-   * uses `hoverTypeAt`.
-   */
+  /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
   constAt: (
     source: string,
     entryKey: string,
@@ -511,12 +370,7 @@ export type WasmChecker = {
     line: number,
     character: number,
   ) => Promise<WasmExactConstAt | undefined>;
-  /**
-   * Member hover: the rendered type string of the member access (`o.x` / `o?.y`)
-   * whose PROPERTY NAME is under the cursor, or undefined when the cursor is off
-   * any recorded member. Serves the member hover that `hoverTypeAt` (binding-only)
-   * can't.
-   */
+  /** The type of the member access whose property name is under the cursor. */
   memberTypeAt: (
     source: string,
     entryKey: string,
@@ -525,14 +379,9 @@ export type WasmChecker = {
     character: number,
   ) => Promise<string | undefined>;
   /**
-   * Signature help (D9.10): the parameter table of the function whose NAME is at
-   * (line, character), as fields, so the host never re-parses a rendered
-   * `(a: i32, b: string) => T`. undefined when nothing there is callable; a zero-parameter function returns `{ params: [], ret }`, which is a
-   * signature and not an absence.
-   *
-   * A UFCS member call (`x.f(a)` over a free `function f(self, a)`) comes back
-   * with its `self` row already dropped, so argument index N is `params[N]` at
-   * both spellings and no caller applies an offset.
+   * The parameter table of the callable whose name is at the cursor (D9.10), or undefined.
+   * A zero-parameter function gives `{ params: [], ret }`. A UFCS call drops its `self` row,
+   * so argument N is `params[N]` in both spellings.
    */
   signatureAt: (
     source: string,
@@ -541,13 +390,7 @@ export type WasmChecker = {
     line: number,
     character: number,
   ) => Promise<WasmSignature | undefined>;
-  /**
-   * Type-alias hover: the rendered type of the user `type` NAME (a
-   * struct/union alias) under the cursor — its decl name or a use in an
-   * annotation — which `hoverTypeAt` (value-binding only) can't serve. Resolves
-   * the token at the position through the checker's declared-types map. undefined
-   * when the cursor is off a known user type.
-   */
+  /** The rendered type of the user `type` name under the cursor (declaration or use). */
   typeAliasAt: (
     source: string,
     entryKey: string,
@@ -556,11 +399,8 @@ export type WasmChecker = {
     character: number,
   ) => Promise<string | undefined>;
   /**
-   * Hover DOCS (D9.11): the `///` block written directly above the declaration the
-   * name under the cursor resolves to, joined with newlines — a use shows its
-   * declaration's docs, not the docs above the use. undefined when the declaration
-   * carries none, which is also the answer for a `//` comment and for a block a blank
-   * line separates from the declaration.
+   * The `///` block directly above the declaration the name under the cursor resolves to
+   * (D9.11). A `//` comment or a block separated by a blank line is not a doc.
    */
   docAt: (
     source: string,
@@ -570,9 +410,8 @@ export type WasmChecker = {
     character: number,
   ) => Promise<string | undefined>;
   /**
-   * Hover EFFECTS (function-effects-design §D): the summary of the function the name
-   * under the cursor resolves to, one line — "writes: none · reads: none · allocates: no ·
-   * cost: 3 steps · I/O: none". undefined off a function.
+   * The one-line effects summary of the function under the cursor ("writes: none · reads:
+   * none · allocates: no · cost: 3 steps · I/O: none"), or undefined.
    */
   effectsAt: (
     source: string,
@@ -582,71 +421,42 @@ export type WasmChecker = {
     character: number,
   ) => Promise<string | undefined>;
   /**
-   * The effects dump: one `name<bindings>: summary` line per top-level function and
-   * getter of the entry module, each followed by the instances its calls pinned. The
-   * fixture reader for `tests/node/effects_summary.ts`.
+   * One `name<bindings>: summary` line per top-level function and getter of the entry, each
+   * followed by the instances its calls pinned. Read by `tests/node/effects_summary.ts`.
    */
   effectsDump: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<string>;
-  /**
-   * Semantic tokens: every classified identifier occurrence in the
-   * document (binding kind + declaration flag + span).
-   */
+  /** Every classified identifier occurrence (binding kind, declaration flag, span). */
   tokensAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<WasmToken[]>;
-  /**
-   * Semantic tokens, member slice: every member-access property name
-   * the checker resolved, each classified `method`/`property` from its native
-   * type.
-   */
+  /** Every member-access property name, classified `method` or `property` from its type. */
   memberTokensAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<WasmMemberToken[]>;
-  /**
-   * Semantic tokens, lexical slice: every keyword / operator / numeric
-   * or boolean literal / comment in `source`, each tagged with its
-   * {@link WasmLexicalToken.tokenClass}. Synchronous and single-file: lexing
-   * resolves no imports, so the source is staged directly (no `prepare`).
-   */
+  /** Every keyword, operator, literal and comment in `source`. Lexing only, so synchronous. */
   lexicalTokensAt: (source: string) => WasmLexicalToken[];
   /**
-   * Declaration and block extents: every function, type, module-level binding,
-   * lambda and braced control-flow block, with the row that encloses each. Feeds
-   * the nested document-symbol tree and the body half of folding. Synchronous +
-   * single-file and PARSE-ONLY — no typecheck, no import resolution — so a file
-   * mid-edit still outlines, and a parse error yields the extents that closed.
+   * Declaration and block extents with their enclosing rows, for nested symbols and folding.
+   * Parse-only, so a file mid-edit still outlines up to the parse error.
    */
   declExtentsAt: (source: string) => WasmExtent[];
-  /**
-   * Builtin completions: the compiler's builtin surface (numeric/string
-   * type names and builtin functions) the host folds into identifier completion.
-   * A fixed set (no source / `prepare`).
-   */
+  /** The compiler's builtin type names and functions, a fixed set. */
   builtinCompletions: () => WasmBuiltin[];
-  /**
-   * Inlay hints: the inferred type at each unannotated declaration
-   * (value bindings and function returns). The caller applies the source-scan
-   * annotation/range filters.
-   */
+  /** The inferred type at each unannotated declaration; the caller filters annotated ones and the range. */
   inlayHintsAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<WasmInlayCandidate[]>;
-  /**
-   * Scope-at-position completions: every user binding
-   * (variable/parameter/function) visible at (`line`, `character`), both
-   * 0-based, LSP. The set excludes builtins/imports/types (the host folds those in), so
-   * the completion path merges these over the builtin-derived items.
-   */
+  /** The user bindings visible at the 0-based cursor; builtins, imports and types are not included. */
   scopeAt: (
     source: string,
     entryKey: string,
@@ -654,22 +464,16 @@ export type WasmChecker = {
     line: number,
     character: number,
   ) => Promise<WasmScopeBinding[]>;
-  /**
-   * The `type` names offerable at the cursor.
-   */
+  /** The `type` names offerable at the cursor. */
   typeNamesAt: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<WasmTypeName[]>;
   /**
-   * Member-completion: the members of the receiver whose binding is
-   * under (`line`, `character`), both 0-based, LSP: a struct receiver's fields
-   * or a `string` receiver's builtin methods. The caller passes the
-   * source with the trailing `.` STRIPPED (so the receiver parses as a bare
-   * expression — the native parser isn't error-tolerant for `receiver.`) and a
-   * position on the receiver name. Empty when the cursor is off a typed binding,
-   * or the receiver has no completable members (arrays/maps).
+   * The fields or `string` methods of the receiver at the cursor. The caller strips the
+   * trailing `.` (the parser is not error-tolerant there) and points at the receiver name.
+   * Empty off a typed binding or for receivers without members.
    */
   memberCompletionsAt: (
     source: string,
@@ -679,17 +483,9 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmMemberCompletion[]>;
   /**
-   * UFCS candidates (the LSP's half of "UFCS is never implicit"): the free
-   * `self`-functions the receiver under (`line`, `character`) — both 0-based,
-   * LSP — dispatches to, each with the module that declares it. The caller
-   * passes the same `.`-STRIPPED source `memberCompletionsAt` takes and a
-   * position on the receiver name, so one repaired source serves both queries.
-   *
-   * The set spans EVERY module in the checked graph, imported names or not — a
-   * module reached only by a bare `import "std:str"` the caller prepended
-   * contributes its functions while binding nothing, which is exactly the
-   * "offer it, and write the import" shape (see `ufcsProbeSource`). Empty when
-   * the cursor is off a typed binding or nothing dispatches.
+   * The `self`-functions the receiver at the cursor dispatches to, with their declaring
+   * modules, from every module in the checked graph whether imported or not. Takes the same
+   * `.`-stripped source as `memberCompletionsAt` (see `ufcsProbeSource`).
    */
   ufcsCandidatesAt: (
     source: string,
@@ -699,46 +495,28 @@ export type WasmChecker = {
     character: number,
   ) => Promise<WasmUfcsCandidate[]>;
   /**
-   * Cross-file imported sources: for each LOCAL imported name
-   * in `source` (as the entry module at `entryKey`), the exporting sibling
-   * module's decl-name location. Powers cross-file go-to-definition and doc-xref links
-   * off the self-hosted checker. Names whose import is unresolvable (bad
-   * specifier, missing module, not-exported) or that resolve to the entry itself
-   * are omitted; a bare `import "x"` is skipped.
+   * For each local imported name in `source`, where its module declares it. Unresolvable
+   * imports, imports of the entry itself and bare `import "x"` are omitted.
    */
   importedNameSources: (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ) => Promise<Record<string, WasmImportedSource>>;
-  /**
-   * Module import/export surface: the ENTRY module's
-   * own `export`ed decls (name + decl-name span + `export`-keyword span) and its
-   * RESOLVED cross-file imports (sibling key + exported source name). Powers the
-   * project-wide unused-export pass off the self-hosted checker. Bare imports and
-   * unresolved/unexported specifiers are omitted.
-   */
+  /** The entry's exports and resolved imports, for the unused-export pass. */
   moduleSurface: (
     source: string,
     entryKey: string,
   ) => WasmModuleSurface;
   /**
-   * The module key `spec` names when written in the module at `fromKey`, resolved by the
-   * compiler's own resolver (`modResolveSpecifier`), or `""` for a refused specifier, a
-   * `root:` path whose importer has no staged root, or a seed without the resolver channel.
+   * The module key `spec` names from `fromKey` per the compiler's resolver, or `""` for a
+   * refused specifier or a `root:` path whose importer has no staged root.
    */
   resolveSpecifier: (spec: string, fromKey: string) => string;
   /**
-   * Cross-file find-references, per-candidate slice:
-   * the occurrences IN `candidateSource` (committed as the entry, module 0) that
-   * refer to the canonical export `target` (its declaring file `key` + exported
-   * `name` + 1-based decl-name `declLine` / 0-based UTF-16 `declCol`). Empty when the
-   * candidate doesn't reach the declaring module, the declaration isn't found at
-   * `target`'s position. The
-   * orchestrator (`crossFileReferences`) compiles each candidate file as its own
-   * entry — an entry's committed graph only spans modules it imports, so refs in
-   * OTHER importers live in those importers' own compiles — and unions the
-   * results, honoring `includeDeclaration` via each occurrence's `isDecl`.
+   * The occurrences in `candidateSource` (staged as the entry) of the export `target`.
+   * Empty when the candidate does not reach the declaring module. The caller
+   * (`crossFileReferences`) checks each candidate as its own entry and unions the results.
    */
   referencesInEntry: (
     candidateSource: string,
@@ -751,35 +529,17 @@ export type WasmChecker = {
       declCol: number; // 0-based UTF-16 column of the decl name
     },
   ) => Promise<WasmOccurrence[]>;
-  /**
-   * Whole-document formatting: the canonical reprint of `source` via the
-   * self-hosted formatter (`format.vl`'s `formatSrc`), or undefined when the
-   * source has a parse error (the driver returns -1); the host then makes no edits. Synchronous: formatting is
-   * single-file, so no module fetch / `prepare` is needed.
-   */
+  /** `source` reprinted by `formatSrc`, or undefined on a parse error. */
   formatSrc: (source: string) => string | undefined;
   /**
-   * Lint diagnostics: the AST-derivable lint pass (`lint.vl`) over
-   * `source` — `unused-variable`, `prefer-const`, `unused-import`, … — each with
-   * its stable `code` (for quick-fixes), `severity` (warning/info/hint), and
-   * position. The error tier (`check`) excludes these, so the diagnostics path
-   * merges both. Empty on a parse error or a seed without the lint exports.
-   * Synchronous + single-file: the lint pass is parse-only and resolves no
-   * imports, so the source is staged directly (no `prepare`).
-   *
-   * `path`, when given, is staged into the seed's `lintSetPath` channel before
-   * the pass runs — checkout-root-relative, e.g. `compiler/typecheck.vl` — so a
-   * path-scoped rule (`prefer-interpolation`'s `compiler/` scoping, `std-comment-audience`'s `std/` scoping) sees the same
-   * tree the CLI does. Omitted, it is as if the file has no path: every such
-   * rule declines.
+   * The lint pass (`lint.vl`) over `source`, each finding with its `code` and severity.
+   * Parse-only. `path` (checkout-relative) feeds `lintSetPath`, so path-scoped rules see the
+   * tree the CLI does; without it every path-scoped rule declines.
    */
   lint: (source: string, path?: string) => VLDiagnostic[];
   /**
-   * `lint` over `source` staged as the entry of its module graph (`entryKey`, with
-   * `read` resolving its imports), so a rule that needs a sibling module's
-   * declarations sees them — `sentinel-index-unguarded` exempts a subscript of a
-   * map global the file IMPORTS. The staging is the one `check` reuses, so a
-   * caller that lints and then checks one document still stages it once.
+   * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
+   * module's declarations. Shares the staging `check` reuses.
    */
   lintInGraph: (
     source: string,
@@ -788,46 +548,23 @@ export type WasmChecker = {
     read: ModuleReader,
   ) => Promise<VLDiagnostic[]>;
   /**
-   * Tell the checker a READER ANSWER may have moved, so the prepared-state memo
-   * stops being reusable.
-   *
-   * The memo is keyed on (source, entryKey, reader, generation), and an entry
-   * file's own text does not change when a module it IMPORTS does — so without
-   * this a hover in A would keep answering with the types A's dependency B had
-   * before B was edited. A DIFFERENT reader is caught by identity; one reader
-   * whose answers move needs telling. The host bumps from
-   * `documents.onDidChangeContent` (any open buffer, not just this entry), from
-   * the workspace pass, and when a document closes and the reader falls back to
-   * disk.
+   * Invalidate the staging memo because a reader answer may have moved: an entry's own
+   * text is unchanged when a dependency changes. The host calls this on any buffer change,
+   * after the workspace pass, and when a closed document falls back to disk.
    */
   bumpReaderGeneration: () => void;
-  /**
-   * How many whole-module-graph checks this checker has run since it was built.
-   *
-   * An INSTRUMENT, not a feature — nothing user-visible reads it. It is what
-   * distinguishes a memo that is present from one that is live: a hover on an
-   * unchanged document must cost exactly one, and the next query over that same
-   * document zero.
-   */
+  /** Whole-graph checks run so far; tests use it to prove the memo is live. */
   graphCheckCount: () => number;
   /**
-   * How many module commits this checker has made, split by whether the module's
-   * SOURCE had to cross the boundary (`pushed`) or the seed already held it under
-   * that key (`cached`).
-   *
-   * The same kind of instrument as {@link graphCheckCount}: it distinguishes a
-   * staging cache that is present from one that is live. Re-staging a 30-module
-   * graph after an edit to the entry must push exactly one module.
+   * Module commits so far, split by whether the source crossed the boundary (`pushed`) or the
+   * seed already held it (`cached`). Re-staging after an entry edit pushes one module.
    */
   stagingCounts: () => { pushed: number; cached: number };
   /**
-   * Diagnostics for `source` as the entry at `entryKey` from a plain module check,
-   * which a checker built with `checkSkip` serves from the entry's last check for
-   * every module an edit did not reach. The rows are `check`'s; `served` is how many
-   * modules came from that bank (0 on a seed or a checker without the skip), `reason`
-   * the seed's `checkSkipStat(0)` (-1 without one), and
-   * `graph` the module keys of the checked program, entry first. Leaves no symbol
-   * tables behind, so the next symbol query on any document re-checks.
+   * Diagnostics from a plain module check; with `checkSkip`, modules an edit did not reach
+   * are served from the entry's last check. `served` counts them, `reason` is
+   * `checkSkipStat(0)`, and `graph` lists the checked modules, entry first. Leaves no symbol
+   * tables, so the next symbol query re-checks.
    */
   recheck: (
     source: string,
@@ -847,18 +584,13 @@ const pushString = (push: (cp: number) => number, text: string) => {
 };
 
 /**
- * Each element is a UTF-8 byte. `TextDecoder` takes the whole buffer, so any length
- * decodes in one call.
- *
- * Lossy by design (`strings-design.md` §Validity): a guest string is bytes that are usually
- * UTF-8, and the editor must render a malformed one rather than throw inside a keystroke.
+ * Decode guest bytes as UTF-8, lossily: a malformed guest string renders rather than throwing
+ * mid-keystroke (`strings-design.md` §Validity).
  */
 const readString = (len: number, at: (j: number) => number): string =>
   new TextDecoder().decode(readBytes(len, at));
 
-/** A string's UTF-8 byte length — the unit a VL string's own `.length` counts, and
- *  what the seed compares a cached module's source against. Counted rather than
- *  encoded: the caller holds megabytes of module text per keystroke. */
+/** A string's UTF-8 byte length (a VL string's `.length`), counted without encoding. */
 const utf8Length = (text: string): number => {
   let n = 0;
   for (let i = 0; i < text.length; i++) {
@@ -882,40 +614,9 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
 };
 
 /**
- * Build a checker over a seed `instantiate`r — the environment-agnostic core of
- * the LSP-on-wasm path. `instantiate` returns the live driver {@link Exports}
- * (or undefined when the seed is unavailable — every method then degrades to a
- * "no result"); it owns whatever caching/reload policy fits the host
- * (`wasmCheckerNode.ts` re-reads on the seed file's mtime, the browser caches
- * the fetched bytes once). Each query method calls it afresh so a mid-session
- * reload is picked up transparently.
- *
- * `wrapReader` wraps every check's {@link ModuleReader} before the import-fetch
- * loop — the std-resolution layer. The Node loader passes `withStd` (workspace
- * `std/` dir over the embedded map); the browser passes an embedded-map reader.
- * Omitted, the reader is used as-is (no std overlay).
- *
- * `resolveVlRoot` answers the VL checkout root an `entryKey` (a document's path)
- * sits under, or undefined outside any — staged into the seed's `vlCheckoutRoot`
- * (`vlRootPush`/`vlRootCommit`, driver.vl) so `checkMemSharedOrigin` can recognize
- * a std file opened DIRECTLY (its own module key is a bare path, never `std:`) the
- * same way the CLI does for `vl check std/…`. The Node loader passes `vlRootFor`
- * (`vlRoot.ts`, filesystem-based); the browser has no checkout to find and omits
- * it, so a playground snippet is never std — correctly, since it never is one.
- * `node:fs`/`node:path` stay out of this module either way.
- *
- * `resolveModuleRoot` answers a module key's project root ("" for none), staged per
- * module (`modRootKeyPush`/`modRootDirPush`/`modRootCommit`) so its stable id is the
- * one the CLI gives it (D5760). The Node loader passes `projectRootFor` (`vlRoot.ts`).
- *
- * `checkSkip` arms the seed's module-check skip (`checkSkipArm`) on every instance
- * this checker stages into, so each check banks its result per entry and a
- * {@link WasmChecker.recheck} serves the modules an edit did not reach. Only a
- * long-lived host passes it (the Node server); the playground does not.
- *
- * `testUnsupported` is a test harness's opt-in only: it arms the seed's test-only capability
- * refusal (`setTestUnsupported`), so a test pins the `unsupported-lowering` channel without
- * leaning on an open gap. No host passes it.
+ * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
+ * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
+ * CLI would (D5760); `checkSkip` arms the check skip behind {@link WasmChecker.recheck}.
  */
 export const createWasmChecker = (
   instantiateSeed: () => Exports | undefined,
@@ -944,25 +645,14 @@ export const createWasmChecker = (
   // The instance the skip was last armed on: a replaced seed starts unarmed.
   let armedExp: Exports | undefined;
   /**
-   * What the instance's per-module scan cache holds, AS THE HOST LAST WROTE IT:
-   * module key → the exact source pushed for it, and that source's UTF-8 length.
-   *
-   * This is the staging half of the per-module cache. A whole-graph check re-commits
-   * every module on every keystroke, and all but the edited one are byte-identical
-   * to what the seed already holds — so the entry alone need cross the boundary, and
-   * `modCommitCached` commits the rest by key.
-   *
-   * The SEED is the authority, not this map: `modCommitCached` answers 0 whenever its
-   * own slot is gone (evicted) or disagrees about the length, and the host then pushes.
-   * So a stale entry here costs a push, never a wrong answer. It is dropped whole when
-   * the instance is replaced (a mid-session `refresh-compiler.sh`), since a fresh
-   * instance holds no cache at all.
+   * The source last pushed per module key, with its UTF-8 length. Unchanged dependencies are
+   * committed by key (`modCommitCached`) so only the entry crosses the boundary. The seed is
+   * the authority: a 0 from `modCommitCached` means push, so a stale entry costs a push.
    */
   type PushedSource = { text: string; bytes: number };
   let pushedExp: Exports | undefined;
   let pushedByKey = new Map<string, PushedSource>();
-  // Module commits since this checker was built, by route. An instrument, not a
-  // feature — `stagingCounts` is what proves the cache is live.
+  // Module commits since construction, by route (see `stagingCounts`).
   let pushedCommits = 0;
   let cachedCommits = 0;
   // Stages `key`'s root (`resolveModuleRoot`) in the seed, as the host stages each module it
@@ -985,10 +675,8 @@ export const createWasmChecker = (
     return pushedByKey;
   };
 
-  // Shared setup for every query: reset the module table (it persists across
-  // checks by design — an LSP check is a fresh program every time), run the
-  // import fetch loop against the workspace reader, then stage the entry source.
-  // Leaves the instance ready for a `checkSrc`/`checkSrcSym` call by the caller.
+  // Reset the module table, run the import-fetch loop against the reader, then stage the
+  // entry source, ready for `checkSrc`/`checkSrcSym`.
   const prepare = async (
     exp: Exports,
     source: string,
@@ -1016,9 +704,7 @@ export const createWasmChecker = (
     exp.srcReset();
     pushString(exp.srcPush, source);
     if (exp.srcNeedsModules() !== 0) {
-      // `std:` keys resolve through the host's reader wrapper (the Node loader's
-      // `withStd`: workspace `std/` dir first, then the embedded map). With no
-      // wrapper, the reader is used as-is.
+      // `std:` keys resolve through the host's reader wrapper.
       const readModule = wrapReader ? wrapReader(read) : read;
       const pushed = pushedFor(exp);
       const commit = (key: string, src: string | undefined) => {
@@ -1028,10 +714,8 @@ export const createWasmChecker = (
           exp.modCommit(0);
           return;
         }
-        // An UNCHANGED dependency: the seed still holds this key's source, so commit
-        // it by key and its text never crosses the boundary. A 0 leaves the key
-        // staged (the seed has no such slot, or disagrees about its length), and the
-        // push below finishes the same commit.
+      // An unchanged dependency commits by key. A 0 leaves the key staged and the push below
+      // finishes the commit.
         const held = pushed.get(key);
         if (
           held !== undefined && held.text === src &&
@@ -1062,20 +746,10 @@ export const createWasmChecker = (
   };
 
   /**
-   * What the seed instance currently HOLDS: the (source, entryKey, reader,
-   * generation) `prepare` staged into it, and whether `checkSrcSym` has since
-   * run over that staging. One entry, because an editor request asks about one
-   * document.
-   *
-   * The last two components are both about the READER, and they answer
-   * different questions — an entry's own text is unchanged when a DEPENDENCY
-   * moves, so the first two components cannot see a cross-file edit at all.
-   * `read` is WHICH reader (two callers with different sibling sources are two
-   * different programs, and a test that swaps the reader between two checks of
-   * one entry is the case that found this); `generation` is WHEN, for the one
-   * reader whose own answers move under it — the workspace reader, bumped by
-   * the host whenever an open buffer, the disk or the document set changed
-   * (`bumpReaderGeneration`).
+   * The (source, entryKey, reader, generation) staged in the instance and whether
+   * `checkSrcSym` has run over it. `read` and `generation` catch dependency edits, which
+   * the entry text cannot: a different reader by identity, a moved answer by
+   * `bumpReaderGeneration`.
    */
   type Staged = {
     exp: Exports;
@@ -1089,19 +763,12 @@ export const createWasmChecker = (
   let readerGeneration = 0;
   // Monotonic id of the last staging STARTED — the publish guard below.
   let stagingEpoch = 0;
-  // Whole-module-graph checks run since this checker was built. An instrument,
-  // not a feature: it is what proves the memo is live (a second query over an
-  // unchanged document must cost zero) rather than merely present.
+  // Whole-graph checks run since construction (see `graphCheckCount`).
   let graphChecks = 0;
 
   /**
-   * `prepare`, unless the instance already holds exactly this staging.
-   *
-   * Publishes the new entry only when no OTHER staging started while this one
-   * awaited its module fetches. Two in-flight requests already clobber each
-   * other's module table (`prepare` calls `modReset`) and always have; the guard
-   * keeps that transient rather than letting the loser record a claim about an
-   * instance the winner has since re-staged.
+   * `prepare`, unless the instance already holds this staging. Records the new staging only
+   * when no other one started while this one awaited its fetches.
    */
   const ensureStaged = async (
     exp: Exports,
@@ -1131,12 +798,8 @@ export const createWasmChecker = (
   };
 
   /**
-   * `ensureStaged` + `checkSrcSym` — the whole-module-graph check every symbol
-   * query needs, run once per staging.
-   *
-   * This is the memo's point: `onHover` is a three-rung ladder (`hoverTypeAt` →
-   * `memberTypeAt` → `typeAliasAt`) over one unchanged document, and a graph
-   * check on `compiler/entry.vl` (26 modules) is seconds, not milliseconds.
+   * `ensureStaged` plus `checkSrcSym`, once per staging, so a hover's three-rung ladder pays
+   * for one graph check.
    */
   const ensurePrepared = async (
     exp: Exports,
@@ -1157,11 +820,8 @@ export const createWasmChecker = (
     staged = undefined;
   };
 
-  // What survives a pass that pushes the ENTRY SOURCE again: the same entry when
-  // the text being pushed is the text the instance already held, and nothing
-  // otherwise — a different source makes the instance hold a program the memo does
-  // not describe. The module table is untouched either way, so this never
-  // re-commits the graph. Returns the surviving entry, for a caller to downgrade.
+  // The staging that survives pushing the entry source again: the same one when the text is
+  // unchanged, else none. Never re-commits the graph.
   const restagedFor = (exp: Exports, source: string): Staged | undefined => {
     const held = staged;
     if (held === undefined) return undefined;
@@ -1172,26 +832,20 @@ export const createWasmChecker = (
     return held;
   };
 
-  // A parse-only pass (`lint` / `formatSrc` / `declExtentsAt`) additionally
-  // DESTROYS the checked tables — it re-lexes into `P.toks` and re-parses the
-  // shared node arena — so the staging it leaves behind owes a check again.
-  // `lexicalTokensAt` is NOT one of these and calls `restagedFor` itself.
+  // A parse-only pass (`lint`, `formatSrc`, `declExtentsAt`) re-parses into the shared
+  // arena, so the staging it leaves owes a check again.
   const restagedSource = (exp: Exports, source: string): void => {
     const held = restagedFor(exp, source);
     if (held !== undefined) held.checked = false;
   };
 
-  // THE HOST<->SEED ABI GENERATION this checker speaks. Kept in step with the Rust
-  // host's `HOST_ABI` and the seed's `hostAbi()` — bump all three in the same commit
-  // that changes the contract (the guest->host string element unit, the bulk
-  // Load/Store packing, or the CMD_* table).
+  // The host-seed ABI generation. It matches the Rust host's `HOST_ABI` and the seed's
+  // `hostAbi()`; all three change together.
   const LSP_ABI = 2;
 
   /**
-   * Why `exp` cannot serve this checker, or undefined when it can. Two ways to fail: a
-   * different host ABI (the two sides disagree about how strings cross the boundary, so
-   * every string read would be mis-decoded), or missing exports (a seed older than this
-   * checker). Memoized per instance.
+   * Why `exp` cannot serve this checker (a different host ABI, or missing exports), or
+   * undefined. Memoized per instance.
    */
   let gatedExp: Exports | undefined;
   let gateReason: string | undefined;
@@ -1213,10 +867,8 @@ export const createWasmChecker = (
   const speaksAbi = (exp: Exports): boolean => seedProblem(exp) === undefined;
 
   /**
-   * The single diagnostic an incompatible seed produces, in place of the check it
-   * cannot run. Positionless because it is about the toolchain rather than the file.
-   * Every other query answers "no result"; diagnostics and compile say why, since an
-   * empty diagnostic list reads as "your file is clean".
+   * The positionless diagnostic an incompatible seed gives instead of a check, so an empty
+   * list never reads as a clean file.
    */
   const abiMismatchDiag = (exp: Exports): VLDiagnostic[] => [{
     message:
@@ -1233,12 +885,9 @@ export const createWasmChecker = (
     },
   }];
 
-  // THE COLUMN BOUNDARY (D4490). Every column the seed reports is a UTF-8 byte
-  // offset into the line of the module that owns it, and every column it takes
-  // is one too; the LSP's are UTF-16. So a column leaving the seed goes through
-  // `columnMap(<owning module's text>).toUtf16`, and a cursor entering it through
-  // `seedCol`. Module 0, and a single-file compile, is the entry; a dependency's
-  // text is what `prepare` last pushed under its key (unknown → identity).
+  // Columns (D4490): the seed's columns are UTF-8 byte offsets in the owning module's line,
+  // the LSP's are UTF-16. Outgoing columns go through `columnMap(text).toUtf16`, incoming
+  // through `seedCol`. Module 0 is the entry; a dependency's text is what `prepare` pushed.
   const moduleText = (exp: Exports, entry: string, m: number): string | undefined => {
     if (m <= 0) return entry;
     if (m >= exp.modKeyCount()) return undefined;
@@ -1335,16 +984,11 @@ export const createWasmChecker = (
   ): Promise<WasmOccurrence[]> => {
     const exp = usable();
     if (exp === undefined) return [];
-    // Compile this candidate as its own entry (module 0) + its transitive deps,
-    // so its committed graph includes the declaring module IFF the candidate
-    // reaches it via imports.
+    // The candidate as its own entry: its graph includes the declaring module iff it imports it.
     await ensurePrepared(exp, candidateSource, candidateKey, read);
 
-    // The declaring module's table index — the candidate may not reach it (then
-    // it holds no occurrence of the target binding) → no refs here. An import-free
-    // candidate compiles single-file (no module table, `modKeyCount() === 0`): it
-    // is its own module 0, so it reaches the declaration IFF it IS the declaring
-    // file (e.g. the exporting module with no imports of its own).
+    // The declaring module's table index. An import-free candidate has no module table and
+    // reaches the declaration only if it is the declaring file.
     const modCount = exp.modKeyCount();
     let declModuleIndex = -1;
     if (modCount === 0) {
@@ -1360,11 +1004,8 @@ export const createWasmChecker = (
     }
     if (declModuleIndex < 0) return [];
 
-    // The canonical binding id: the declaration occurrence in the declaring
-    // module at `target`'s decl-name position. Every other occurrence of this
-    // binding — including an importer's uses, which the merge rewrites to the
-    // canonical symbol — shares this id.
-    // `target.declCol` is a UTF-16 column of the DECLARING module's text.
+    // The canonical binding id is the declaration occurrence in the declaring module; an
+    // importer's uses share it. `target.declCol` is UTF-16 in the declaring module's text.
     const declCol = columnMap(moduleText(exp, candidateSource, declModuleIndex))
       .toByte(lspLineOf(target.declLine), target.declCol);
     const count = exp.symCount();
@@ -1549,12 +1190,8 @@ export const createWasmChecker = (
     if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.tokCount();
-    // In a multi-module compile the occurrence table spans EVERY committed module,
-    // each carrying its own module-local line/col. Keep only the entry module's
-    // (table index 0) occurrences — a dependency's tokens would otherwise render at
-    // their own line/col against THIS document, corrupting an importer's
-    // highlighting (`./mathx`'s decls bleeding onto the `import` line). Single-file
-    // mode has no module table, so `symOccModuleAt` returns 0 for all (no filter).
+    // The occurrence table spans every committed module; keep module 0's so a dependency's
+    // tokens don't render against this document. Single-file mode reports 0 for all.
     const cols = columnMap(source);
     const out: WasmToken[] = [];
     for (let i = 0; i < count; i++) {
@@ -1621,24 +1258,18 @@ export const createWasmChecker = (
     const count = exp.scopeAt(line + 1, seedCol(source, line, character));
     const out: WasmScopeBinding[] = [];
     for (let i = 0; i < count; i++) {
-      // The native side rebuilds the per-index NAME buffer on each
-      // `scopeNameLen(i)`/`scopeNameCharAt(i, j)` call keyed by `i`, then the
-      // TYPE buffer likewise — so read all of one name, then all of one type,
-      // for a given `i` before moving on (nothing interleaves another index).
+      // The seed rebuilds its name and type buffers per index, so read one string fully
+      // before the next.
       const name = readString(exp.scopeNameLen(i), (j) => exp.scopeNameCharAt(i, j));
       if (name.length === 0) continue; // defensive: a binding always has a name
       const typeLen = exp.scopeTypeLen(i);
       const type = typeLen <= 0
         ? ""
         : readString(typeLen, (j) => exp.scopeTypeCharAt(i, j));
-      // The doc pair is younger than the rest of the scope ABI, so it is probed
-      // per call rather than folded into `hasScope`: a seed that speaks scope but
-      // not docs must still answer with the bindings it does have.
       const docLen = exp.scopeDocLen(i);
       const doc = docLen <= 0
         ? undefined
         : readString(docLen, (j) => exp.scopeDocCharAt(i, j));
-      // Probed per call like the doc pair: a seed older than exact constants has no such export.
       const constLen = exp.scopeConstLen(i);
       const exact = constLen <= 0
         ? undefined
@@ -1720,9 +1351,7 @@ export const createWasmChecker = (
     await ensurePrepared(exp, source, entryKey, read);
     // Native lines are 1-based; the LSP cursor line is 0-based.
     const count = exp.ufcsScanAt(line + 1, seedCol(source, line, character));
-    // The module table is read ONCE and indexed — a candidate names its module by
-    // table index, and re-reading the key per candidate would be O(candidates ×
-    // key length) wasm calls for a table of at most a dozen entries.
+    // Read the module table once; candidates name their module by index.
     const modCount = exp.modKeyCount();
     const keyOf: string[] = [];
     for (let m = 0; m < modCount; m++) {
@@ -1730,11 +1359,8 @@ export const createWasmChecker = (
     }
     const out: WasmUfcsCandidate[] = [];
     for (let i = 0; i < count; i++) {
-      // Module 0 is the ENTRY: its own `self`-functions are in scope already and
-      // need no `export` to be callable. Everything else is reached by an import,
-      // so a candidate that is not exported is not offerable — `std:str`'s private
-      // `mapAsciiCase` fits `self: string` exactly like `trim` does, and offering
-      // it would write an import the checker then refuses.
+      // Module 0's `self`-functions are in scope already; any other module's must be exported,
+      // or the import written for it would be refused.
       const mod = exp.ufcsScanModuleAt(i);
       if (mod !== 0 && exp.ufcsScanExportedAt(i) !== 1) continue;
       const name = readString(
@@ -1746,9 +1372,6 @@ export const createWasmChecker = (
       const detail = detailLen <= 0
         ? ""
         : readString(detailLen, (j) => exp.ufcsScanDetailCharAt(i, j));
-      // The doc pair is younger than the rest of the UFCS ABI, so it is probed per
-      // call rather than folded into `hasUfcsScan`: a seed that speaks the scan but
-      // not docs must still answer with the candidates it does have.
       const docLen = exp.ufcsScanDocLen(i);
       const doc = docLen <= 0
         ? undefined
@@ -1767,12 +1390,7 @@ export const createWasmChecker = (
     if (exp === undefined) return [];
     await ensurePrepared(exp, source, entryKey, read);
     const count = exp.inlayScan();
-    // A whole-program compile records a hint for EVERY committed module's
-    // unannotated decls, each carrying its own module-local line/col. Keep only
-    // the entry module's (table index 0) — a dependency's hints would otherwise
-    // render at their own line/col against THIS document (`./mathx`'s
-    // function-return hints bleeding onto the `import` line, into a string
-    // literal, …). Mirrors `tokensAt`'s module-0 filter.
+    // Keep module 0's hints; a dependency's would render at its own positions in this document.
     const cols = columnMap(source);
     const out: WasmInlayCandidate[] = [];
     for (let i = 0; i < count; i++) {
@@ -1797,11 +1415,8 @@ export const createWasmChecker = (
   ): Promise<Record<string, WasmImportedSource>> => {
     const exp = usable();
     if (exp === undefined) return {};
-    // Staging commits the entry (table index 0) plus its transitive deps, so
-    // the import/export tables below cover every committed module. No
-    // `checkSrcSym`: the tables are filled by the COMMIT (`modScan`), and the
-    // check never rewrites them — so this query reads a staging a symbol query
-    // left behind, and leaves one a symbol query can finish.
+    // The import/export tables are filled at commit (`modScan`), so no check is needed and the
+    // staging stays reusable by a symbol query.
     await ensureStaged(exp, source, entryKey, read);
 
     // Module KEY by table index — the bridge between an import's resolved key and
@@ -1875,14 +1490,8 @@ export const createWasmChecker = (
     if (exp === undefined) {
       return { exports: [], imports: [] };
     }
-    // Commit the entry (table index 0) so `modScan` fills the import/export tables
-    // for it. Unlike `prepare` — whose graph commit is import-gated (a single-file
-    // check needs no module table) — the entry must be committed here even when it
-    // has no imports, since we read its EXPORTS. A module's own surface (its
-    // exports + its imports' resolved keys) comes from its own tokens, so no
-    // dependency fetch is needed; key resolution is pure string math. The
-    // one-module table this leaves is not a staging any query could reuse, so
-    // the memo's entry goes with it.
+    // Commit the entry alone so `modScan` fills its tables, even with no imports. No
+    // dependency fetch is needed. The one-module table is not a reusable staging.
     dropStaging();
     exp.modReset();
     pushString(exp.modKeyPush, entryKey);
@@ -1910,9 +1519,8 @@ export const createWasmChecker = (
       });
     }
 
-    // Re-exports, appended after the declarations so a name this module both
-    // declares and re-exports keeps its DECLARATION entry (the readers here all
-    // take the first entry for a name).
+    // Re-exports come after declarations, so a name both declared and re-exported keeps its
+    // declaration entry.
     const declared = new Set(exports.map((e) => e.name));
     const reCount = exp.reExpCount();
     for (let i = 0; i < reCount; i++) {
@@ -1952,17 +1560,13 @@ export const createWasmChecker = (
     return { exports, imports };
   };
 
-  // Read the error-tier diagnostic store (`diagCount`/`diagMsg*`/`diagLine`/
-  // `diagCol`/`diagEndLine`/`diagEndCol`) — shared by `checkSrc` AND `compileSrc`,
-  // which write the same store — into LSP-shaped diagnostics. Native line is 1-based
-  // (0 = positionless); col 0-based, and the end column counts from `diagEndLine`.
+  // Read the error-tier diagnostic store that `checkSrc` and `compileSrc` share. Lines are
+  // 1-based (0 is positionless), columns 0-based; the end column counts from `diagEndLine`.
   const readDiags = (exp: Exports, source: string): VLDiagnostic[] => {
     const count = exp.diagCount();
     const diags: VLDiagnostic[] = [];
-    // Type diagnostics in module order, each module's in the order raised: the order a
-    // check that served some modules lists them in, so an armed and an unarmed check of
-    // one program publish the same list. A row with no key (-1, not a type diagnostic)
-    // keeps its place.
+    // Type diagnostics in module order, each module's in raise order, so armed and unarmed
+    // checks publish the same list. A row with no key keeps its place.
     const rows = [...Array(count).keys()];
     const key = rows.map((i) => exp.diagOrderKey(i));
     for (let lo = 0; lo < count;) {
@@ -2050,9 +1654,8 @@ export const createWasmChecker = (
     // Diagnostics report a refused seed instead of answering nothing: an empty list
     // reads as "your file is clean".
     if (!speaksAbi(exp)) return abiMismatchDiag(exp);
-    // ONE check for the whole keystroke: `checkSrcSym` fills the SAME diagnostic
-    // store and leaves the occurrence tables the hover / tokens / inlay that
-    // follow would otherwise pay a second graph check to rebuild.
+    // One `checkSrcSym` per keystroke fills the diagnostics and leaves the tables that hover,
+    // tokens and inlays reuse.
     await ensurePrepared(exp, source, entryKey, read);
     return readDiags(exp, source);
   };
@@ -2094,17 +1697,8 @@ export const createWasmChecker = (
     return exp === undefined || staged?.exp !== exp ? [] : graphOf(exp);
   };
 
-  // Whole-program codegen (the playground's Run path): compile `source` (as the
-  // entry at `entryKey`, with `read` resolving sibling/`std:` imports) to a wasm
-  // module via the self-hosted emitter (`compileSrc` + the `rbyte*` reads — the
-  // SAME path `vl build` runs), alongside the error-tier diagnostics. `bytes` is
-  // undefined when compilation didn't reach a module (`compileSrc` returns a
-  // non-zero status: lex/parse, type, or emit error). The emitted module uses the standard VL host-import ABI
-  // (`imports.__print_*__`/`__log*__`/`memory`), so the caller instantiates it
-  // with that import object to run it.
-  // Turn the emitter's name + `vl-src` sections on/off for the next compile. The
-  // driver leaves them off, so this is the ONLY way the browser Run path gets the
-  // section a trap-frame resolver needs.
+  // Emit the name and `vl-src` sections in the next compile; the browser Run path needs
+  // them to resolve traps to source.
   const setEmitNames = (on: boolean): void => {
     const exp = usable();
     if (exp === undefined) return;
@@ -2212,11 +1806,8 @@ export const createWasmChecker = (
     return end > col ? end : col + 1;
   };
 
-  // Lint codes whose span is DEAD (unused / unreachable / always-the-same) and so
-  // carries the `unnecessary` tag — editors grey/fade it. Mirrors the set the TS
-  // lint (`compiler/lint.ts`) tagged; the driver's lint store has no tag field, so
-  // the host reconstructs it from the code. (`prefer-const`/`empty-intersection`
-  // are advisories, not dead code — not tagged.)
+  // Lint codes whose span is dead code, tagged `unnecessary` so editors fade it. The lint
+  // store has no tag field.
   const UNNECESSARY_CODES = new Set([
     "unused-import",
     // A repeated specifier binds nothing new — dead in the same sense.
@@ -2237,10 +1828,8 @@ export const createWasmChecker = (
     restagedSource(exp, source);
     exp.srcReset();
     pushString(exp.srcPush, source);
-    // Stage the path before `lintSrc` runs (`scaPath`, compiler/lint.vl, is read during
-    // the pass). Always reset and commit, `path` given or not: the instance is reused
-    // across documents and `scaPath` is a module global, so an unstaged check would
-    // inherit the last document's path. Committing with nothing pushed sets it to "".
+    // Always reset and commit the path: `scaPath` is a module global, so an unstaged lint
+    // would inherit the previous document's path.
     exp.lintPathReset();
     if (path !== undefined) pushString(exp.lintPathPush, path);
     exp.lintPathCommit();
@@ -2268,9 +1857,7 @@ export const createWasmChecker = (
         severity: asSeverity(sev),
         source: "vl",
         code: code.length > 0 ? code : undefined,
-        // The driver's lint store carries no tags; reconstruct the `unnecessary`
-        // tag from the code so editors GREY/FADE dead spans (unused bindings,
-        // unreachable/constant-condition code) — the same set the TS lint tagged.
+        // Reconstruct the `unnecessary` tag from the code.
         tags: code.length > 0 && UNNECESSARY_CODES.has(code)
           ? ["unnecessary"]
           : undefined,
@@ -2304,10 +1891,7 @@ export const createWasmChecker = (
     if (exp === undefined) {
       return [];
     }
-    // `restagedFor`, not `restagedSource`: `lexScan` writes only its own four span
-    // tables and calls `tokenize`, whose state is the lexer's own scanner globals —
-    // it never touches `P.toks`, the node arena or the occurrence tables. So over
-    // the text already staged the CHECK survives, and the query after it is free.
+    // `lexScan` touches only its own tables and the lexer, so the check over this text survives.
     restagedFor(exp, source);
     exp.srcReset();
     pushString(exp.srcPush, source);
@@ -2346,10 +1930,8 @@ export const createWasmChecker = (
       return { line: l, character: cols.toUtf16(l, col) };
     };
     const out: WasmExtent[] = [];
-    // Native row index → its index in `out`, or the nearest ANCESTOR that survived.
-    // A seed one kind ahead of this extension emits rows this build cannot name;
-    // dropping one must re-parent its children rather than leave them pointing at a
-    // shifted index. Every parent precedes its children, so this is filled in time.
+    // Native row → index in `out`, or its nearest surviving ancestor, so dropping a row of an
+    // unknown kind re-parents its children. Parents precede children.
     const mapped: number[] = [];
     for (let i = 0; i < n; i++) {
       const nativeParent = exp.extentParentAt(i);
@@ -2379,9 +1961,7 @@ export const createWasmChecker = (
     return out;
   };
 
-  // A reader answer may have moved (an open buffer changed, the workspace pass
-  // ran, a document closed): this is the key component that carries that — see
-  // `WasmChecker.bumpReaderGeneration`.
+  // Called when a reader answer may have moved (see `WasmChecker.bumpReaderGeneration`).
   const bumpReaderGeneration = (): void => {
     readerGeneration++;
   };

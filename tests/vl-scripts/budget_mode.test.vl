@@ -13,7 +13,6 @@
 // here is the only one a planted defect in the budget mode reds.
 
 import { fail, it } from "std:test"
-import { IoError, readTextFile, writeTextFile } from "std:fs"
 import { Json, parseJson, toJson } from "std:json"
 import { decodeUtf8Lossy } from "std:utf8"
 import { dirname } from "std:path"
@@ -32,11 +31,12 @@ type Obj = { [string]: Json }
 const CODE = "prefer-interpolation"
 const NARROW = ["std", "scripts/seed-size.vl"]
 const DOCTORED_FILE = "std/fs.vl"
-// The sentinel write's population: one fixture file in a temp tree, since the committed baseline is
-// at zero. The committed baseline over the whole tree is lint-self.sh's hold; this test owns the
+// The sentinel write's population: one fixture file in a temp tree. This test owns the budget
 // writer's layout and sentences.
 const SENTINEL_FIXTURE = "compiler/holes.vl"
 const SENTINEL_FIXTURE_SRC = "let tys: i32[] = []\n\ntype Row = { inner: i32 }\n\nfunction ok(t: Row): i32 {\n  if t.inner < 0 { return 0 }\n  return tys[t.inner]\n}\n\nfunction bad(t: Row): i32 {\n  return tys[t.inner]\n}\n\nfunction worse(t: Row): i32 {\n  return tys[t.inner] + 1\n}\n"
+// A budget baseline at zero, whose header carries the JSON escapes a write keeps byte for byte.
+const SENTINEL_BASELINE = "{\n\"label\": \"sentinel-index\",\n\"ok\": \"{sentinel-index-unguarded} unguarded reads, {sentinel-index-strict-untested} untested strict reads (baseline or below)\",\n\"remedy\": \"Bound-test the read \\u2014 or take a reader whose miss cannot be a real row.\\nAfter a real fix, lower the baseline with\",\n\"targets\": [\"compiler/entry_tooling.vl\"],\n\"codes\": [\"sentinel-index-unguarded\", \"sentinel-index-strict-untested\"],\n\"files\": {\n},\n\"entries\": [\n]\n}\n"
 
 type Run = { code: i32, out: string, err: string }
 
@@ -209,15 +209,16 @@ it("vl check --budget writes, holds and explains the interp baseline", () => {
   }
 })
 
-// THE SENTINEL RATCHET RIDES THE SAME MODE, WITH ITS OWN SENTENCES. Its baseline names an `ok`
-// template and a `remedy` paragraph. The committed baseline is at zero, so the write's population is
-// a fixture tree of its own: two unguarded reads in one `compiler/` file.
+// A SENTINEL-INDEX BASELINE RIDES THE SAME MODE, WITH ITS OWN SENTENCES: an `ok` template and a
+// `remedy` paragraph. The write's population is a fixture tree of its own: two unguarded reads in
+// one `compiler/` file.
 it(
   "vl check --budget holds the sentinel-index baseline with its own sentences",
   () => {
-    const path = root() + "/scripts/sentinel-budget-baseline.json"
-    const committed = obj(parsed(path))
     const dir = scratchDir("budget-sentinel")
+    const path = dir + "/committed.json"
+    writeOrFail(path, SENTINEL_BASELINE)
+    const committed = obj(parsed(path))
     makeDir(dir + "/compiler")
     writeOrFail(dir + "/" + SENTINEL_FIXTURE, SENTINEL_FIXTURE_SRC)
     const full = dir + "/full.json"
@@ -254,7 +255,7 @@ it(
       ["--budget", full, "--findings", slFindings, "--write-baseline"],
       dir,
     )
-    const ex = vlCheck(["--budget", path, "--exempt-codes"], root())
+    const ex = vlCheck(["--budget", path, "--exempt-codes"], dir)
     eqNum("--write-baseline: exit", 0, w.code)
     const u = "sentinel-index-unguarded"
     const s = "sentinel-index-strict-untested"
@@ -346,8 +347,9 @@ function finding(file: string, code: string, line: i32): string {
 it("vl check --budget --findings counts a report, not a walk", () => {
   const code = "sentinel-index-unguarded"
   const dir = scratchDir("budget-findings")
-  // The committed baseline is at zero; a copy owing three reads in one file is the hold.
-  const base = obj(parsed(root() + "/scripts/sentinel-budget-baseline.json"))
+  // A copy of the zero baseline owing three reads in one file is the hold.
+  writeOrFail(dir + "/zero.json", SENTINEL_BASELINE)
+  const base = obj(parsed(dir + "/zero.json"))
   const file = "compiler/emit_mono.vl"
   const was = 3
   const row: Obj = Map()

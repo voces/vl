@@ -1,218 +1,34 @@
-// A doc that names a script names one that exists. This reads every Markdown file and fails on a
-// `scripts/<path>` mention that resolves to no file or directory. A mention of a tool that is gone
-// is fine when the line says so (`deleted`, `retired`, `removed`, `replaced`, `ported`, `never
-// committed`, or `binaryen`, whose own `scripts/fuzz_opt.py` is not ours). A dated snapshot whose
-// command blocks record what was run carries `<!-- paths-as-of: <date> -->` instead.
+// scripts/lib/tidy.vl's script-path rule: a doc or a script comment that names `scripts/<path>`
+// names one that exists. A mention of a tool that is gone is fine when its line says so
+// (`deleted`, `retired`, `removed`, `replaced`, `ported`, `never committed`, or `binaryen`, whose
+// own `scripts/fuzz_opt.py` is not ours). A dated snapshot whose command blocks record what was run
+// carries `<!-- paths-as-of: <date> -->` instead.
 // Preflight: yes
 
 import { fail, it } from "std:test"
+import { join } from "std:str"
 import {
-  endsWith,
-  indexOfFrom,
-  join,
-  split,
-  startsWith,
-  toLowerAscii,
-} from "std:str"
-import {
-  existsRel,
-  hasWord,
-  isAlnumByte,
-  isDigitByte,
-  isDirRel,
-  isFileRel,
-  isSpaceByte,
-  namesIn,
-  readRel,
-} from "./support/meta"
-
-// History by construction: the one-file-per-row open inventory and the cleanup master plan
-// (which names files scheduled for deletion).
-function skipFile(p: string): boolean {
-  if p == "docs/internals/cleanup-master-plan.md" { return true }
-  const inv = "docs/internals/inventory/"
-  if startsWith(p, inv) {
-    const rest = p.slice(inv.length, p.length)
-    return startsWith(rest, "D")
-      && rest.indexOf("/") < 0
-      && endsWith(rest, ".md")
-  }
-  return false
-}
-
-const SKIP_DIR = [
-  ".git", ".claude", "node_modules", "target", "build", "reference", "cells",
-  "named",
-]
-
-function markdownFiles(): string[] {
-  const out: string[] = []
-  walk("", out)
-  return out
-}
-
-function walk(dir: string, out: string[]) {
-  for n in namesIn(dir) {
-    const p = if dir == "" { n } else { dir + "/" + n }
-    if isDirRel(p) {
-      if !SKIP_DIR.includes(n) { walk(p, out) }
-    } else if endsWith(p, ".md") && isFileRel(p) && !skipFile(p) {
-      out.push(p)
-    }
-  }
-}
-
-// A byte of a mention's body: `[A-Za-z0-9_./*{},<>-]`.
-function isBodyByte(b: i32): boolean {
-  return isAlnumByte(b)
-    || b == 95
-    || b == 46
-    || b == 47
-    || b == 42
-    || b == 123
-    || b == 125
-    || b == 44
-    || b == 60
-    || b == 62
-    || b == 45
-}
-
-// A byte a mention may end on: `[A-Za-z0-9_*}>]`.
-function isTailByte(b: i32): boolean {
-  return isAlnumByte(b) || b == 95 || b == 42 || b == 125 || b == 62
-}
-
-// Every `scripts/...` mention in `line` not preceded by `[A-Za-z0-9_./-]`, each running to the
-// last body byte that may end one.
-function mentions(line: string): string[] {
-  const out: string[] = []
-  let from = 0
-  while true {
-    const at = indexOfFrom(line, "scripts/", from)
-    if at < 0 { return out }
-    const prev = if at > 0 { line[at - 1] } else { 32 }
-    if at > 0
-      && (isAlnumByte(prev) || prev == 95 || prev == 46 || prev == 47 || prev == 45) {
-      from = at + 1
-      continue
-    }
-    let j = at + 8
-    let last = -1
-    while j < line.length && isBodyByte(line[j]) {
-      if isTailByte(line[j]) { last = j }
-      j = j + 1
-    }
-    if last < 0 {
-      from = at + 1
-      continue
-    }
-    out.push(line.slice(at, last + 1))
-    from = last + 1
-  }
-}
-
-// A glob or a placeholder (`scripts/p7-*`, `<name>`) names a family, not a file.
-function isPattern(m: string): boolean {
-  return m.indexOf("*") >= 0 || m.indexOf("{") >= 0 || m.indexOf("<") >= 0
-}
-
-const HISTORICAL = [
-  "deleted",
-  "retire",
-  "retired",
-  "removed",
-  "replaced",
-  "ported",
-  "never committed",
-  "binaryen",
-]
-
-function historical(line: string): boolean {
-  const low = toLowerAscii(line)
-  for w in HISTORICAL {
-    if hasWord(low, w) { return true }
-  }
-  return false
-}
-
-// Whether `text` carries `<!-- paths-as-of: YYYY-MM-DD -->`, spaces optional.
-function dated(text: string): boolean {
-  let from = 0
-  while true {
-    const at = indexOfFrom(text, "<!--", from)
-    if at < 0 { return false }
-    let i = at + 4
-    while i < text.length && isSpaceByte(text[i]) { i = i + 1 }
-    if startsWith(text.slice(i, text.length), "paths-as-of:") {
-      i = i + 12
-      while i < text.length && isSpaceByte(text[i]) { i = i + 1 }
-      let ok = i + 10 <= text.length
-      if ok {
-        let k = 0
-        while k < 10 {
-          const b = text[i + k]
-          const want = if k == 4 || k == 7 { b == 45 } else { isDigitByte(b) }
-          if !want { ok = false }
-          k = k + 1
-        }
-      }
-      if ok {
-        i = i + 10
-        while i < text.length && isSpaceByte(text[i]) { i = i + 1 }
-        if startsWith(text.slice(i, text.length), "-->") { return true }
-      }
-    }
-    from = at + 1
-  }
-}
-
-// A cargo build output (`scripts/vl-host/target/release/vl`) names a real path when its crate
-// exists: a fresh checkout such as CI's has not built it.
-function exists(p: string): boolean {
-  let from = 0
-  while true {
-    const at = indexOfFrom(p, "/target", from)
-    if at < 0 { break }
-    const end = at + 7
-    if end == p.length || p[end] == 47 {
-      return exists(p.slice(0, at) + "/Cargo.toml")
-    }
-    from = at + 1
-  }
-  return existsRel(p)
-}
+  historical,
+  pathProblems,
+  scriptMentions,
+  trackedTree,
+} from "../../scripts/lib/tidy"
+import { existsRel, root } from "./support/meta"
 
 it(
   "every scripts/ path a doc names exists, or the line says it is gone",
   () => {
-    const dangling: string[] = []
-    let count = 0
-    for f in markdownFiles() {
-      const text = readRel(f)
-      if dated(text) { continue }
-      const lines = split(text, "\n")
-      let i = 0
-      while i < lines.length {
-        const line = lines[i]
-        for m in mentions(line) {
-          count = count + 1
-          if !isPattern(m) && !exists(m) && !historical(line) {
-            dangling.push(f + ":\{i + 1}: " + m)
-          }
-        }
-        i = i + 1
-      }
-    }
-    if count < 250 {
+    const got = pathProblems(trackedTree(root()))
+    if got.mentions < 250 {
       fail(
-        "want at least 250 scripts/ mentions scanned (the walk found the docs), got \{count}",
+        "want at least 250 scripts/ mentions scanned (the walk found the docs), got \{got.mentions}",
       )
     }
-    if dangling.length > 0 {
+    if got.problems.length > 0 {
       fail(
-        "want every scripts/ path named in a doc to exist, got \{dangling.length} that do not — "
+        "want every scripts/ path named in a doc to exist, got \{got.problems.length} that do not — "
           + "repoint each to the current tool, or say on its line that it was deleted/retired/replaced:\n  "
-          + join(dangling, "\n  "),
+          + join(got.problems, "\n  "),
       )
     }
   },
@@ -222,14 +38,13 @@ it(
 it(
   "the scripts/ path matcher sees a dangling path and honours the historical words",
   () => {
-    const got = mentions("run `scripts/no-such-tool.py --check` now")
-    if join(got, ",") != "scripts/no-such-tool.py" {
-      fail("want [scripts/no-such-tool.py], got [" + join(got, ",") + "]")
+    const line = "run `scripts/no-such-tool.py --check` now"
+    const got = join(scriptMentions(line), ",")
+    if got != "scripts/no-such-tool.py" {
+      fail("want [scripts/no-such-tool.py], got [\{got}]")
     }
-    if exists(got[0]) { fail("want " + got[0] + " absent, got present") }
-    if historical("run `scripts/no-such-tool.py --check` now") {
-      fail("want a live line, got historical")
-    }
+    if existsRel(got) { fail("want \{got} absent, got present") }
+    if historical(line) { fail("want a live line, got historical") }
     if !historical("the retired `scripts/ratchet.py`") {
       fail("want historical, got live")
     }

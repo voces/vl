@@ -1,0 +1,587 @@
+// The tree's tidy rules, read over the tracked files: every relative markdown link and `#anchor`
+// resolves, every `scripts/<path>` a doc or script comment names exists, no merge conflict marker
+// survives, and docs/architecture/ names declarations that exist and stays a linked three-level
+// tree with no inventory row ids. Each rule returns its problems as `<path>[:<line>]: <what>`.
+// tests/vl-scripts/{md_links,doc_script_paths,no_conflict_markers,architecture_pages}.test.vl each
+// hold the tree to one rule and grade it on controls.
+// Kind: lib
+// Siblings: scripts/lib/spec_scan.vl holds the markdown link, anchor and slug scanners used here.
+//
+//     import { linkProblems, trackedTree } from "../../scripts/lib/tidy"
+
+import { pathKind, readTextFile } from "std:fs"
+import { ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  isAsciiAlnum,
+  isAsciiAlpha,
+  isAsciiDigit,
+  isAsciiSpace,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+  startsWithAt,
+  toLowerAscii,
+  trim,
+} from "std:str"
+import { die } from "./common"
+import { anchorNames, keepLen, linkTarget, mapProse } from "./spec_scan"
+
+// `known` maps each tracked file to true and each directory above one to false.
+export type Tree = {
+  root: string,
+  files: string[],
+  known: { [string]: boolean },
+  texts: { [string]: string },
+  anchors: { [string]: string[] },
+}
+
+export function treeOf(root: string, files: string[]): Tree {
+  const known: { [string]: boolean } = Map()
+  for f in files {
+    known[f] = true
+    let d = dirOf(f)
+    while d != "" {
+      if known[d] == null { known[d] = false }
+      d = dirOf(d)
+    }
+  }
+  return {
+    root: root,
+    files: files,
+    known: known,
+    texts: Map(),
+    anchors: Map(),
+  }
+}
+
+// The files `git ls-files` tracks under `root`.
+export function trackedTree(root: string): Tree {
+  const r = runProgram("git", ["-C", root, "ls-files", "-z"])
+  if !(r is ProcessOutput) { die("tidy: cannot run git: " + r.msg, 1) }
+  if r.code != 0 {
+    die("tidy: git ls-files failed: " + decodeUtf8Lossy(r.stderr), 1)
+  }
+  const files: string[] = []
+  for p in split(decodeUtf8Lossy(r.stdout), fromCodePoints([0])) {
+    if p != "" { files.push(p) }
+  }
+  return treeOf(root, files)
+}
+
+// The text of tracked `file`, read once; "" for a submodule, a path the checkout lacks or bytes
+// that are not UTF-8.
+function textOf(t: Tree, file: string): string {
+  const have = t.texts[file]
+  if have != null { return have }
+  const got = readTextFile(t.root + "/" + file)
+  const text = if got is string { got } else { "" }
+  t.texts[file] = text
+  return text
+}
+
+function kindOf(t: Tree, rel: string): string {
+  const k = pathKind(t.root + "/" + rel)
+  return if k is string { k } else { "" }
+}
+
+function dirOf(file: string): string {
+  const s = lastIndexOf(file, "/")
+  return if s < 0 { "" } else { file.slice(0, s) }
+}
+
+function isWordByte(b: i32): boolean { return isAsciiAlnum(b) || b == '_' }
+
+// ── links: every relative link in markdown resolves, and so does its `#anchor` ─────────────────────
+// An anchor is an explicit `<a id>` or a GitHub heading slug (lowercased, punctuation dropped but
+// `-` and `_`, spaces to `-`, `-1`/`-2` on a repeat). Links in code fences and spans are not links.
+
+// Extensions a bare target (no `/`) may carry and still be read as a path, not as prose after `]`.
+const EXTS = [
+  ".md", ".vl", ".ts", ".js", ".mjs", ".cjs", ".json", ".jsonl", ".txt", ".sh",
+  ".yml", ".yaml", ".tsv", ".patch", ".html", ".css", ".rs", ".toml", ".jq",
+  ".wasm", ".png", ".svg", ".lock",
+]
+
+function pathShaped(path: string): boolean {
+  if path.length == 0 { return false }
+  if indexOfFrom(path, "/", 0) >= 0 { return true }
+  for e in EXTS {
+    if endsWith(path, e) { return true }
+  }
+  return false
+}
+
+// `dir/path` with `.` and `..` segments folded; null when it climbs out of the repository.
+function resolve(dir: string, path: string): string | null {
+  const parts: string[] = []
+  for seg in split(if dir == "" { path } else { dir + "/" + path }, "/") {
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if parts.length == 0 { return null }
+      parts.pop()
+    } else {
+      parts.push(seg)
+    }
+  }
+  return join(parts, "/")
+}
+
+function anchorsOf(t: Tree, file: string): string[] {
+  const have = t.anchors[file]
+  if have != null { return have }
+  const names = anchorNames(textOf(t, file))
+  t.anchors[file] = names
+  return names
+}
+
+// The problem with the link `target` in `file`, or "" when it resolves.
+function judgeLink(t: Tree, file: string, target: string): string {
+  if startsWith(target, "http://")
+    || startsWith(target, "https://")
+    || startsWith(target, "mailto:")
+    || indexOfFrom(target, "$", 0) >= 0
+    || indexOfFrom(target, "{", 0) >= 0
+    || startsWith(target, "<") {
+    return ""
+  }
+  const hash = indexOfFrom(target, "#", 0)
+  let path = if hash >= 0 { target.slice(0, hash) } else { target }
+  const frag = if hash >= 0 { target.slice(hash + 1, target.length) } else { "" }
+  const q = indexOfFrom(path, "?", 0)
+  if q >= 0 { path = path.slice(0, q) }
+  if path == "" && frag == "" { return "" }
+  if path != "" && !pathShaped(path) { return "" }
+  if startsWith(path, "/") { return "" }
+  const resolved = if path == "" { file } else { resolve(dirOf(file), path) }
+  if resolved == null {
+    return "link to " + target + ": climbs out of the repository"
+  }
+  const hit = t.known[resolved]
+  if hit == null { return "link to " + target + ": no such file or directory" }
+  if frag != "" && endsWith(resolved, ".md") && hit {
+    if anchorsOf(t, resolved).indexOf(frag) < 0 {
+      return "link to " + target + ": no such anchor"
+    }
+  }
+  return ""
+}
+
+export function linkProblems(t: Tree): string[] {
+  const out: string[] = []
+  for f in t.files {
+    if !endsWith(f, ".md") { continue }
+    mapProse(textOf(t, f), (prose: string) => {
+      let i = 0
+      while i < prose.length {
+        const b = prose[i]
+        const keep = if b == '[' || b == '`' || b == '<' { keepLen(prose, i) } else { 0 }
+        if keep == 0 {
+          i = i + 1
+          continue
+        }
+        const target = linkTarget(prose, i)
+        if target is string {
+          const why = judgeLink(t, f, target)
+          if why != "" { out.push(f + ": " + why) }
+        }
+        i = i + keep
+      }
+      return prose
+    })
+  }
+  return out
+}
+
+// ── script paths: a doc or a script comment that names `scripts/<path>` names one that exists ──────
+// A mention of a tool that is gone is fine when its line says so (HISTORICAL). A dated snapshot
+// whose command blocks record what was run carries `<!-- paths-as-of: <date> -->` instead.
+
+// A byte of a mention's body: `[A-Za-z0-9_./*{},<>-]`.
+function isBodyByte(b: i32): boolean {
+  return isWordByte(b)
+    || b == '.'
+    || b == '/'
+    || b == '*'
+    || b == '{'
+    || b == '}'
+    || b == ','
+    || b == '<'
+    || b == '>'
+    || b == '-'
+}
+
+// A byte a mention may end on: `[A-Za-z0-9_*}>]`.
+function isTailByte(b: i32): boolean {
+  return isWordByte(b) || b == '*' || b == '}' || b == '>'
+}
+
+// Every `scripts/...` mention in `line` not preceded by `[A-Za-z0-9_./-]`, each running to the
+// last body byte that may end one.
+export function scriptMentions(line: string): string[] {
+  const out: string[] = []
+  let from = 0
+  while true {
+    const at = indexOfFrom(line, "scripts/", from)
+    if at < 0 { return out }
+    const prev = if at > 0 { line[at - 1] } else { ' ' }
+    if isWordByte(prev) || prev == '.' || prev == '/' || prev == '-' {
+      from = at + 1
+      continue
+    }
+    let j = at + 8
+    let last = -1
+    while j < line.length && isBodyByte(line[j]) {
+      if isTailByte(line[j]) { last = j }
+      j = j + 1
+    }
+    if last < 0 {
+      from = at + 1
+      continue
+    }
+    out.push(line.slice(at, last + 1))
+    from = last + 1
+  }
+}
+
+const HISTORICAL = [
+  "deleted", "retire", "retired", "removed", "replaced", "ported",
+  "never committed", "binaryen",
+]
+
+// Whether `line` says its mention is gone: one of HISTORICAL as a whole word.
+export function historical(line: string): boolean {
+  const low = toLowerAscii(line)
+  for w in HISTORICAL {
+    let from = 0
+    while true {
+      const at = indexOfFrom(low, w, from)
+      if at < 0 { break }
+      const end = at + w.length
+      if (at == 0 || !isWordByte(low[at - 1]))
+        && (end == low.length || !isWordByte(low[end])) {
+        return true
+      }
+      from = at + 1
+    }
+  }
+  return false
+}
+
+// Whether `text` carries `<!-- paths-as-of: YYYY-MM-DD -->`, spaces optional.
+function dated(text: string): boolean {
+  let from = 0
+  while true {
+    const at = indexOfFrom(text, "<!--", from)
+    if at < 0 { return false }
+    from = at + 1
+    let i = at + 4
+    while i < text.length && isAsciiSpace(text[i]) { i = i + 1 }
+    if !startsWithAt(text, "paths-as-of:", i) { continue }
+    i = i + 12
+    while i < text.length && isAsciiSpace(text[i]) { i = i + 1 }
+    if i + 10 > text.length { continue }
+    let ok = true
+    let k = 0
+    while k < 10 {
+      const b = text[i + k]
+      if !(if k == 4 || k == 7 { b == '-' } else { isAsciiDigit(b) }) {
+        ok = false
+      }
+      k = k + 1
+    }
+    i = i + 10
+    while i < text.length && isAsciiSpace(text[i]) { i = i + 1 }
+    if ok && startsWithAt(text, "-->", i) { return true }
+  }
+}
+
+// Inputs a tool reads only when present: a missing one is an empty list.
+const READ_IF_PRESENT = [
+  "scripts/ratchet-ledger.d", "scripts/key-sink-allow.txt",
+]
+
+// Whether mention `p` names something. A cargo build output (`scripts/vl-host/target/release/vl`)
+// does when its crate exists: a fresh checkout such as CI's has not built it.
+function mentionExists(t: Tree, p: string): boolean {
+  let from = 0
+  while true {
+    const at = indexOfFrom(p, "/target", from)
+    if at < 0 { break }
+    const end = at + 7
+    if end == p.length || p[end] == '/' {
+      return mentionExists(t, p.slice(0, at) + "/Cargo.toml")
+    }
+    from = at + 1
+  }
+  return kindOf(t, p) != "" || READ_IF_PRESENT.includes(p)
+}
+
+// The files whose mentions are read: Markdown, and the comment lines of scripts/'s `.vl`, `.sh` and
+// `.ts`. The cleanup master plan and the one-file-per-row inventory are history by construction.
+function readsMentions(p: string): boolean {
+  if startsWith(p, ".claude/") || p == "docs/internals/cleanup-master-plan.md" {
+    return false
+  }
+  const inv = "docs/internals/inventory/D"
+  if startsWith(p, inv)
+    && endsWith(p, ".md")
+    && indexOfFrom(p, "/", inv.length) < 0 {
+    return false
+  }
+  return endsWith(p, ".md") || isScript(p)
+}
+
+function isScript(p: string): boolean {
+  return startsWith(p, "scripts/")
+    && (endsWith(p, ".vl") || endsWith(p, ".sh") || endsWith(p, ".ts"))
+}
+
+export type PathScan = { problems: string[], mentions: i32 }
+
+export function pathProblems(t: Tree): PathScan {
+  const out: string[] = []
+  let count = 0
+  for f in t.files {
+    if !readsMentions(f) { continue }
+    const text = textOf(t, f)
+    if dated(text) { continue }
+    const md = endsWith(f, ".md")
+    const lines = split(text, "\n")
+    let i = 0
+    while i < lines.length {
+      const line = lines[i]
+      i = i + 1
+      if !md {
+        const tl = trim(line)
+        if !startsWith(tl, "//") && !startsWith(tl, "#") { continue }
+      }
+      for m in scriptMentions(line) {
+        count = count + 1
+        const pattern = m.indexOf("*") >= 0
+          || m.indexOf("{") >= 0
+          || m.indexOf("<") >= 0
+        if !pattern && !mentionExists(t, m) && !historical(line) {
+          out.push(f + ":\{i}: " + m)
+        }
+      }
+    }
+  }
+  return { problems: out, mentions: count }
+}
+
+// ── conflict markers: none survives a resolution ─────────────────────────────────────────────────
+// `<<<<<<< ` and `>>>>>>> ` at line start, and `=======` inside an open `<<<<<<<` block; a bare
+// `=======` is a setext underline. The generated corpora under scripts/silent-sweep/ fail to load
+// on a conflict, so they are skipped for speed.
+
+const BINARY = [
+  ".wasm", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf",
+  ".pdf", ".zip", ".gz", ".cwasm",
+]
+
+export function markerSkipped(path: string): boolean {
+  if startsWith(path, "scripts/silent-sweep/") { return true }
+  const p = toLowerAscii(path)
+  for ext in BINARY {
+    if endsWith(p, ext) { return true }
+  }
+  return false
+}
+
+export function markerHits(path: string, text: string): string[] {
+  const hits: string[] = []
+  let open = false
+  let n = 0
+  for l in split(text, "\n") {
+    n = n + 1
+    if startsWith(l, "<<<<<<< ") {
+      hits.push(path + ":\{n}: " + l.slice(0, 60))
+      open = true
+    } else if startsWith(l, ">>>>>>> ") {
+      hits.push(path + ":\{n}: " + l.slice(0, 60))
+      open = false
+    } else if l == "=======" && open {
+      hits.push(path + ":\{n}: ======= (inside an open <<<<<<< block)")
+    }
+  }
+  return hits
+}
+
+export function conflictProblems(t: Tree): string[] {
+  const out: string[] = []
+  for f in t.files {
+    if markerSkipped(f) { continue }
+    for h in markerHits(f, textOf(t, f)) { out.push(h) }
+  }
+  return out
+}
+
+// ── architecture: docs/architecture/ is one page per mechanism, in a linked three-level tree ──────
+// A page names its entry points as `` `path:name` ``, each a declaration in that file; every page
+// links to its parent, nothing is deeper than <id>/<topic>/<page>.md, and no page cites an
+// inventory row id (bugs point at mechanisms).
+
+const ARCH = "docs/architecture/"
+
+function isNameByte(b: i32): boolean { return isWordByte(b) || b == '$' }
+
+// Each `` `compiler|std|scripts/<path>.(vl|ts|rs|sh|mjs):<name>` `` in `text`, as `path:name`.
+function entries(text: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < text.length {
+    const s = i + 1
+    i = s
+    if text[s - 1] != '`' { continue }
+    if !(startsWithAt(text, "compiler/", s)
+        || startsWithAt(text, "std/", s)
+        || startsWithAt(text, "scripts/", s)) {
+      continue
+    }
+    let j = s
+    while j < text.length
+      && (isWordByte(text[j]) || text[j] == '.' || text[j] == '/' || text[j] == '-') {
+      j = j + 1
+    }
+    const path = text.slice(s, j)
+    const ext = lastIndexOf(path, ".")
+    if j >= text.length
+      || text[j] != ':'
+      || ext < 0
+      || ![".vl", ".ts", ".rs", ".sh", ".mjs"].includes(
+        path.slice(ext, path.length),
+      ) {
+      continue
+    }
+    let k = j + 1
+    if k >= text.length
+      || !(isAsciiAlpha(text[k]) || text[k] == '_' || text[k] == '$') {
+      continue
+    }
+    while k < text.length && isNameByte(text[k]) { k = k + 1 }
+    if k >= text.length || text[k] != '`' { continue }
+    out.push(text.slice(s, k))
+    i = k + 1
+  }
+  return out
+}
+
+function nameRun(s: string, i: i32): string {
+  let j = i
+  while j < s.length && isNameByte(s[j]) { j = j + 1 }
+  return s.slice(i, j)
+}
+
+// `i` past `word` and at least one space after it, or -1.
+function pastWord(s: string, i: i32, word: string): i32 {
+  if !startsWithAt(s, word, i) { return -1 }
+  let j = i + word.length
+  while j < s.length && isAsciiSpace(s[j]) { j = j + 1 }
+  return if j > i + word.length { j } else { -1 }
+}
+
+// The names one line declares: VL `function|const|let|type`, optionally exported; TS/JS
+// `function|const|let|class`, optionally `async`; Rust `fn`, optionally `pub` or `pub(crate)`; a
+// shell `name()`.
+function lineNames(line: string, out: { [string]: boolean }) {
+  const lead = nameRun(line, 0)
+  if lead != ""
+    && startsWith(trim(line.slice(lead.length, line.length)), "()") {
+    out[lead] = true
+  }
+  let i = 0
+  while i < line.length && isAsciiSpace(line[i]) { i = i + 1 }
+  const ex = pastWord(line, i, "export")
+  if ex >= 0 { i = ex }
+  if startsWithAt(line, "pub", i) {
+    let j = i + 3
+    if j < line.length && line[j] == '(' {
+      const close = indexOfFrom(line, ")", j)
+      if close > j + 1 { j = close + 1 }
+    }
+    let k = j
+    while k < line.length && isAsciiSpace(line[k]) { k = k + 1 }
+    if k > j { i = k }
+  }
+  const asy = pastWord(line, i, "async")
+  if asy >= 0 { i = asy }
+  for kw in ["function", "const", "let", "type", "class", "fn"] {
+    const at = pastWord(line, i, kw)
+    if at >= 0 {
+      const n = nameRun(line, at)
+      if n != "" { out[n] = true }
+    }
+  }
+}
+
+const declared: { [string]: { [string]: boolean } } = Map()
+
+function declares(t: Tree, path: string, name: string): boolean {
+  const key = t.root + "/" + path
+  let names = declared[key]
+  if names == null {
+    const m: { [string]: boolean } = Map()
+    for line in split(textOf(t, path), "\n") { lineNames(line, m) }
+    declared[key] = m
+    names = m
+  }
+  return names[name] != null
+}
+
+// The first `D` and three to five digits standing alone in `text`, or "".
+function firstRowId(text: string): string {
+  let i = 0
+  while i < text.length {
+    if text[i] == 'D' && (i == 0 || !isWordByte(text[i - 1])) {
+      let j = i + 1
+      while j < text.length && isAsciiDigit(text[j]) { j = j + 1 }
+      const n = j - i - 1
+      if n >= 3 && n <= 5 && (j >= text.length || !isWordByte(text[j])) {
+        return text.slice(i, j)
+      }
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+export function archProblems(t: Tree): string[] {
+  const out: string[] = []
+  for p in t.files {
+    if !startsWith(p, ARCH) || !endsWith(p, ".md") { continue }
+    const text = textOf(t, p)
+    for e in entries(text) {
+      const colon = lastIndexOf(e, ":")
+      const path = e.slice(0, colon)
+      const name = e.slice(colon + 1, e.length)
+      if kindOf(t, path) != "file" {
+        out.push("\{p}: \{path} (named for \{name}) does not exist")
+      } else if !declares(t, path, name) {
+        out.push("\{p}: \{path} declares no `\{name}`")
+      }
+    }
+    if split(p.slice(ARCH.length, p.length), "/").length > 3 {
+      out.push(p + ": deeper than " + ARCH + "<id>/<topic>/<page>.md")
+    }
+    if p != ARCH + "README.md" {
+      const up = if endsWith(p, "/README.md") { "../README.md" } else { "README.md" }
+      if text.indexOf("](" + up + ")") < 0 {
+        out.push(p + ": no link to its parent (" + up + ")")
+      }
+    }
+    const row = firstRowId(text)
+    if row != "" {
+      out.push(
+        p
+          + ": cites inventory row "
+          + row
+          + "; a page names mechanisms, never rows",
+      )
+    }
+  }
+  return out
+}
