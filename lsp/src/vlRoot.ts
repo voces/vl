@@ -1,23 +1,19 @@
-// Detecting which files ARE the VL checkout, so a path-scoped compiler/lint.vl rule
-// (`prefer-interpolation`'s `compiler/` exclusion, `std-comment-audience`) fires only for
-// that tree's own `compiler/`/`std/`, never for an unrelated project's directory of the
-// same name.
-//
-// THE BUG THIS FIXES (review round 2). The editor used to relativize a document's
-// path against whatever WORKSPACE FOLDER the editor had open, then had
-// `compiler/lint.vl`'s `scaIsCompiler`/`scaIsStd` widened to match `/compiler/` or
-// `/std/` as a path SEGMENT anywhere, to cover an absolute CLI target too. Together
-// these fired on `src/compiler/parse.vl` and `/home/u/game/src/std/util.vl` in an
-// UNRELATED user project — the workspace root was never the VL checkout, and the
-// segment match could not tell the two apart. The fix drops the segment match
-// (`compiler/lint.vl` is prefix-only again) and instead walks UP from the FILE
-// ITSELF, independent of any open workspace, looking for the checkout's own markers
-// — the same shape `scripts/vl-host/src/main.rs`'s `is_dev_tree`/`lintScopeKeyOf`
-// give the CLI, so the editor and the CLI agree on the same tree.
+// Where a file's checkout root and module root are. The VL checkout root scopes the
+// path-scoped lint rules (`compiler/lint.vl`'s `scaIsCompiler`) and stages `vlRootPush`
+// the way the CLI host does (`scripts/vl-host/src/main.rs`'s `is_dev_tree`,
+// `lintScopeKeyOf`), so the editor and `vl check` report the same findings. Both roots
+// are found by walking up from the file itself, never from an open workspace folder.
 
 import { existsSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { workspaceRelative } from "./ratchetHold.ts";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+
+/** `filePath` relative to `root` with forward slashes, or undefined when it lies outside `root`. */
+const relativeTo = (root: string, filePath: string): string | undefined => {
+  const rel = relative(root, filePath);
+  // On Windows a path on another drive has no relative form: `relative` returns it absolute.
+  if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+  return sep === "/" ? rel : rel.split(sep).join("/");
+};
 
 /**
  * Whether `dir` IS a VL checkout root: both `compiler/entry.vl` and `std/fmt.vl`
@@ -70,12 +66,11 @@ export const vlRootFor = (filePath: string): string | undefined => {
  * `filePath` as `lint()`'s `path` argument wants it: relative to the nearest VL
  * checkout root above it. `compiler/lint.vl`'s `scaIsCompiler`/`scaIsStd` then
  * prefix-match it, exactly as the CLI does for a target run from its own checkout
- * root. `undefined` outside any VL checkout: the rules that read it just decline,
- * the same as before this channel existed.
+ * root. `undefined` outside any VL checkout, where the path-scoped rules decline.
  */
 export const lintPathFor = (filePath: string): string | undefined => {
   const root = vlRootFor(filePath);
-  return root === undefined ? undefined : workspaceRelative(root, filePath);
+  return root === undefined ? undefined : relativeTo(root, filePath);
 };
 
 /**

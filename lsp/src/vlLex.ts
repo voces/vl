@@ -1,7 +1,5 @@
 // VL's lexical grammar, as a host-side tokenizer — the ONE the editor surface
-// uses. Extracted from `testDiscovery.ts` (D9 slot 8) when folding (D9 slot 9)
-// became its second consumer: a third hand-rolled scanner is how three
-// different answers to "is this `{` real?" get shipped.
+// uses: test discovery, folding and signature help share it.
 //
 // It mirrors `compiler/lexer.vl` on exactly the parts a lexical feature needs:
 //

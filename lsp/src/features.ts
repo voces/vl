@@ -198,7 +198,7 @@ export const definitionAt = async (
   const site = await siteAt(text, pos, ctx);
   if (site) return site.key === entryKey ? { range: site.range } : { key: site.key, range: site.range };
   const word = wordAt(lineAt(text, pos.line), pos.character);
-  if (word && !onMemberProperty(text, pos) && checker.importedNameSources !== undefined) {
+  if (word && !onMemberProperty(text, pos)) {
     const sources = await checker
       .importedNameSources(text, entryKey, reader)
       .catch((err) => {
@@ -217,7 +217,6 @@ export const definitionAt = async (
       };
     }
   }
-  if (checker.definitionAt === undefined) return null;
   const decl = await checker
     .definitionAt(text, entryKey, reader, pos.line, pos.character)
     .catch((err) => {
@@ -234,7 +233,6 @@ const siteAt = async (
   ctx: FeatureContext,
 ): Promise<WasmDefinitionSite | undefined> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.definitionSiteAt === undefined) return undefined;
   return await checker
     .definitionSiteAt(text, entryKey, reader, pos.line, pos.character)
     .catch((err) => {
@@ -270,21 +268,19 @@ export const referencesAt = async (
   workspace: FeatureWorkspace,
 ): Promise<FeatureLocation[] | null> => {
   const { checker, entryKey, reader, log } = ctx;
-  const localRefs = checker.referencesAt !== undefined
-    ? await checker
-      .referencesAt(
-        text,
-        entryKey,
-        reader,
-        pos.line,
-        pos.character,
-        includeDeclaration,
-      )
-      .catch((err) => {
-        log(`[wasm-symbols] referencesAt failed: ${err}`);
-        return [] as WasmRange[];
-      })
-    : [];
+  const localRefs = await checker
+    .referencesAt(
+      text,
+      entryKey,
+      reader,
+      pos.line,
+      pos.character,
+      includeDeclaration,
+    )
+    .catch((err) => {
+      log(`[wasm-symbols] referencesAt failed: ${err}`);
+      return [] as WasmRange[];
+    });
   if (localRefs.length > 0) {
     return localRefs.map((range) => ({ uri: workspace.uri, range }));
   }
@@ -316,7 +312,6 @@ export const documentHighlightsAt = async (
   ctx: FeatureContext,
 ): Promise<DocumentHighlightSpan[] | null> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.referencesAt === undefined) return null;
   const refs = await checker
     .referencesAt(text, entryKey, reader, pos.line, pos.character, true)
     .catch((err) => {
@@ -324,11 +319,9 @@ export const documentHighlightsAt = async (
       return [] as WasmRange[];
     });
   if (refs.length === 0) return null;
-  const decl = checker.definitionAt !== undefined
-    ? await checker
-      .definitionAt(text, entryKey, reader, pos.line, pos.character)
-      .catch(() => undefined)
-    : undefined;
+  const decl = await checker
+    .definitionAt(text, entryKey, reader, pos.line, pos.character)
+    .catch(() => undefined);
   return documentHighlightsFromRefs(refs, decl);
 };
 
@@ -343,12 +336,10 @@ export const documentSymbolsAt = async (
   ctx: FeatureContext,
 ): Promise<OutlineNode[] | null> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.tokensAt === undefined) return null;
   const exportedNames = new Set(
     checker.moduleSurface(text, entryKey).exports.map((e) => e.name),
   );
-  // No extents is an older seed or a file with no declarations; the flat path
-  // answers the second with nothing too.
+  // No extents: a file with no declarations, or one that does not parse.
   const extents = checker.declExtentsAt(text);
   if (extents.length > 0) return nestedDocumentSymbols(extents, exportedNames);
   const idents = await checker
@@ -396,7 +387,6 @@ export const signatureHelpAt = async (
   ctx: FeatureContext,
 ): Promise<FeatureSignature | null> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.signatureAt === undefined) return null;
   const site = callSiteAt(text, pos.line, pos.character);
   if (site === undefined) return null;
   const ask = (source: string) =>
@@ -484,7 +474,6 @@ export const inlayHintsAt = async (
   ctx: FeatureContext,
 ): Promise<TypeInlayHint[]> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.inlayHintsAt === undefined) return [];
   const candidates = await checker
     .inlayHintsAt(text, entryKey, reader)
     .catch((err) => {
@@ -498,28 +487,24 @@ export const inlayHintsAt = async (
 
 /**
  * The whole document's delta-encoded semantic-token data: identifiers by resolved
- * binding kind, member names, and the lexical layer. A slice whose query fails or
- * predates the seed contributes nothing.
+ * binding kind, member names, and the lexical layer. A slice whose query fails
+ * contributes nothing.
  */
 export const semanticTokensAt = async (
   text: string,
   ctx: FeatureContext,
 ): Promise<number[]> => {
   const { checker, entryKey, reader, log } = ctx;
-  const idents = checker.tokensAt !== undefined
-    ? await checker.tokensAt(text, entryKey, reader)
-      .catch((err) => {
-        log(`[wasm-symbols] tokensAt failed: ${err}`);
-        return [] as WasmToken[];
-      })
-    : [];
-  const members = checker.memberTokensAt !== undefined
-    ? await checker.memberTokensAt(text, entryKey, reader)
-      .catch((err) => {
-        log(`[wasm-symbols] memberTokensAt failed: ${err}`);
-        return [] as WasmMemberToken[];
-      })
-    : [];
+  const idents = await checker.tokensAt(text, entryKey, reader)
+    .catch((err) => {
+      log(`[wasm-symbols] tokensAt failed: ${err}`);
+      return [] as WasmToken[];
+    });
+  const members = await checker.memberTokensAt(text, entryKey, reader)
+    .catch((err) => {
+      log(`[wasm-symbols] memberTokensAt failed: ${err}`);
+      return [] as WasmMemberToken[];
+    });
   const lexical = checker.lexicalTokensAt(text);
   return semanticTokensDataFromWasm(idents, lexical, members, text);
 };
@@ -619,7 +604,7 @@ const ufcsProbeModules = (
  * functions it dispatches to, an unimported one carrying its import edit. Elsewhere,
  * builtins under the scope's bindings under the type names, then std exports not in
  * scope (with their import edit), keywords and snippets. `stdCache` memoises the std
- * export surfaces across requests. Empty on a seed predating the scope queries.
+ * export surfaces across requests.
  */
 export const completionsAt = async (
   text: string,
@@ -628,14 +613,7 @@ export const completionsAt = async (
   stdCache: StdSurfaceCache,
 ): Promise<Completion[]> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (
-    checker.scopeAt === undefined ||
-    checker.builtinCompletions === undefined ||
-    checker.memberCompletionsAt === undefined
-  ) {
-    return [];
-  }
-  const formatImport = (stmt: string) => checker.formatSrc?.(stmt);
+  const formatImport = (stmt: string) => checker.formatSrc(stmt);
   const stdExports = () => stdExportSurfaces(checker, reader, reader, stdCache);
   const linePrefix = lineAt(text, pos.line).slice(0, pos.character);
 
@@ -724,7 +702,7 @@ export const completionPresentation = (
 };
 
 // The UFCS functions the receiver before the cursor's `.` dispatches to, over the
-// file's graph plus `modules`. Empty on a seed predating the query.
+// file's graph plus `modules`.
 const ufcsCandidatesAt = async (
   text: string,
   pos: FeaturePosition,
@@ -732,7 +710,6 @@ const ufcsCandidatesAt = async (
   modules: () => Promise<UfcsProbeModule[]>,
 ): Promise<{ name: string; detail: string; moduleKey: string }[]> => {
   const { checker, entryKey, reader, log } = ctx;
-  if (checker.ufcsCandidatesAt === undefined) return [];
   const probe = ufcsProbeSource(text, await modules(), pos);
   return await checker
     .ufcsCandidatesAt(

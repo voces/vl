@@ -5,18 +5,10 @@
 // browser playground has its own loader (fetched bytes) and never imports this
 // module — keeping `node:fs` out of the browser bundle.
 //
-// THE LADDER, AND WHY IT IS A LADDER. This used to resolve exactly one path,
-// `<workspace>/build/vl-compiler.wasm`, and that path is a GITIGNORED ARTIFACT OF
-// THE COMPILER REPO. So the extension worked inside the vl checkout and silently
-// did nothing in every other project — no diagnostics, no go-to-definition, no
-// hover, no inlay hints, and no way to tell that apart from a clean file. The
-// only symptom was one line in the server log.
-//
-// The CLI had already solved this. `scripts/vl-host/src/main.rs` resolves
-// `--compiler → $VL_COMPILER_WASM → ./build/vl-compiler.wasm → embedded`, the last
-// rung being a seed baked into a release binary so a distributed `vl` runs
-// anywhere. This mirrors that ladder and adds the rung an editor needs: a copy shipped inside
-// the extension.
+// The seed ladder. `<workspace>/build/vl-compiler.wasm` exists only in the vl checkout,
+// so the ladder mirrors the CLI's (`scripts/vl-host/src/main.rs`:
+// `--compiler → $VL_COMPILER_WASM → ./build/vl-compiler.wasm → embedded`) and ends in a
+// copy shipped inside the extension.
 //
 // Order is deliberate — most specific first, most portable last:
 //

@@ -1,21 +1,15 @@
-// Folding ranges (D9 slot 9) — the pure half. `foldingRanges(source)` is the
+// Folding ranges, the pure half. `foldingRanges(source)` is the
 // whole feature; `server.ts` only maps the result onto the protocol's
 // `FoldingRange`.
 //
 // ── WHY THIS NEEDS NO CHECKER ────────────────────────────────────────────────
-// The survey (editor-surface-survey.md, "Folding ranges") grades this
-// "Syntactic: brace scan + `lexicalTokensAt` comment spans, host-side". The
-// comment half needs no seed either: comments are LEXICAL, and `vlLex.ts`
-// already reads them from the same grammar `compiler/lexer.vl` does. So folding
-// is the one editor surface that keeps working with NO compiler seed loaded —
-// which matters, because the no-seed state is this extension's recurring
-// operational hazard and every other handler goes silent in it.
+// Braces and comments are lexical, and `vlLex.ts` reads them from the same grammar
+// `compiler/lexer.vl` does, so folding keeps working with no compiler seed loaded.
 //
 // ── WHY IT IS A TOKEN SCAN AND NOT A LINE SCAN ───────────────────────────────
 // A line scan counting braces opens a region on `let s = "{"` and closes one on
 // `// }`. Regions come from the token stream instead, so a brace inside a
-// string or a comment is text. (`vlLex.ts` is the same tokenizer the test
-// discovery scan uses — one answer to "is this `{` real?", not three.)
+// string or a comment is text. (`vlLex.ts` is the tokenizer test discovery uses too.)
 //
 // ── WHAT A RANGE MEANS ───────────────────────────────────────────────────────
 // A client folds lines `startLine + 1 … endLine` inclusive, so a bracketed

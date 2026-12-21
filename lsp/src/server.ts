@@ -46,10 +46,6 @@ import {
   unusedExportHints,
   uriToPath,
 } from "./moduleGraph.ts";
-import {
-  applyRatchetHold,
-  invalidateRatchetBaselines,
-} from "./ratchetHold.ts";
 import { lintPathFor as lintPathForFile } from "./vlRoot.ts";
 import { isCurrent, latestWins } from "./latestWins.ts";
 import { dirname, join } from "node:path";
@@ -131,10 +127,9 @@ const entryKeyOf = (uri: string): string => uriToPath(uri);
 // The workspace folder this server is operating on
 let workspaceFolder: string | null;
 
-// The self-hosted compiler, loaded from the wasm seed in `onInitialize` (kill-TS:
-// the LSP runs ENTIRELY on this — no TS checker). `undefined` when the seed is
-// absent or this host can't instantiate it (no WasmGC); every handler then
-// degrades to an empty/no-op result rather than a TS fallback.
+// The self-hosted compiler, loaded from the wasm seed in `onInitialize`. `undefined`
+// when the seed is absent or this host can't instantiate it (no WasmGC); every
+// handler then returns an empty/no-op result.
 let wasmChecker: WasmChecker | undefined;
 
 const severityMap: Record<VLSeverity, DiagnosticSeverity> = {
@@ -161,26 +156,7 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
 // request — purely additive discoverability over the editor-supplied set.
 const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
 
-// `vl.lint.showHeld` — publish the findings a per-file ratchet already HOLDS, as
-// greyed hints, instead of dropping them. Off by default: the point of the hold is
-// that a file at its baseline reads as clean, the way the gate reads it.
-let showHeldLint = false;
-
-// Every ratcheted code's findings for `uri`, re-graded against the committed
-// baselines. One helper, because the diagnostics for an open document are published
-// from two places — the edit handler and the workspace pass — and only one of them
-// runs on a given keystroke.
-const heldFiltered = (uri: string, diagnostics: VLDiagnostic[]): VLDiagnostic[] =>
-  applyRatchetHold(
-    diagnostics,
-    uriToPath(uri),
-    workspaceFolder ? uriToPath(workspaceFolder) : undefined,
-    showHeldLint,
-  );
-
-// `uri`'s path as `lint()`'s `path` argument wants it — `vlRoot.ts`'s doc comment
-// has the full story (why it walks from the FILE, never from an open workspace
-// folder, and the false positives that cost it doing otherwise).
+// `uri`'s path as `lint()`'s `path` argument wants it (`vlRoot.ts`).
 const lintPathFor = (uri: string): string | undefined => lintPathForFile(uriToPath(uri));
 
 // A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
@@ -296,9 +272,6 @@ const runUnusedExportPass = async (): Promise<void> => {
   // another editor). Bump before it crawls: the memo must not outlive a graph
   // this pass is about to read differently.
   wasmChecker.bumpReaderGeneration();
-  // The pass reads the tree off disk, so it is also the moment a baseline JSON may
-  // have changed under an open buffer (a branch switch, another editor).
-  invalidateRatchetBaselines();
   await recheckImporters(wasmChecker);
   // Determine the project root (same logic as onReferences).
   const openUris = documents.all().map((d) => d.uri);
@@ -331,7 +304,7 @@ const runUnusedExportPass = async (): Promise<void> => {
     connection.sendDiagnostics({
       uri: doc.uri,
       version: doc.version,
-      diagnostics: [...heldFiltered(doc.uri, cached), ...hints]
+      diagnostics: [...cached, ...hints]
         .map(toLspDiagnostic(doc.uri)),
     });
   }
@@ -370,13 +343,12 @@ const checkDocument = async (uri: string): Promise<void> => {
   // seeded with its imports' resolved types, so `import { foo } from "./x"`
   // resolves (no spurious "undeclared") and genuine import errors (bad path,
   // not-exported, cycle) surface, attributed to the current file's import
-  // statements. A file with no imports analyzes exactly as the single-file
-  // `checkOnly` path did. Codegen-only diagnostics (the rare `Codegen error:`)
+  // statements. Codegen-only diagnostics (the rare `Codegen error:`)
   // aren't produced here, same trade-off as `vl check`.
   //
-  // Diagnostics from the self-hosted compiler: the error tier (`check`) PLUS the
-  // Stage-3 lint tier (`lint`, which `check` excludes). No checker (no seed / no
-  // WasmGC in this host) → no diagnostics, rather than a TS fallback.
+  // Diagnostics from the self-hosted compiler: the error tier (`check`) plus the
+  // lint tier (`lint`, which `check` excludes). No checker (no seed / no WasmGC in
+  // this host) → no diagnostics.
   //
   // `check` RUNS LAST of the three, and that ordering is the keystroke's cost:
   // it is the only one that leaves a checked module graph behind, and both
@@ -421,7 +393,7 @@ const checkDocument = async (uri: string): Promise<void> => {
   connection.sendDiagnostics({
     uri: doc.uri,
     version,
-    diagnostics: [...heldFiltered(doc.uri, diagnostics), ...hints]
+    diagnostics: [...diagnostics, ...hints]
       .map(toLspDiagnostic(doc.uri)),
   });
 };
@@ -757,11 +729,8 @@ const toCompletionItem = (
   // Auto-import items: the providing module on the label row and the import
   // rewrite on accept. NO sortText demotion: an auto-import name is by
   // construction not in scope, so its only same-label competitor is the
-  // editor's word-based suggestion — and a demoted item loses that race, so
-  // Tab accepted the word (no edits) whenever the name already appeared
-  // anywhere in the buffer. Measured live 2026-08-31: merge-into-existing-
-  // import "never worked" while fresh-module imports did, purely because the
-  // tested buffer already contained the word.
+  // editor's word-based suggestion, and a demoted item loses that race whenever
+  // the name already appears in the buffer.
   if (c.description !== undefined) {
     item.labelDetails = { ...item.labelDetails, description: c.description };
   }
@@ -790,7 +759,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
 // single full-range TextEdit — the formatter is whole-document and idempotent, so
 // a full replace is correct and lets the editor compute a minimal on-disk diff. A
 // parse error / no seed yields `undefined` → no edits (rather than a corrupting
-// partial result); there is no TS-formatter fallback (kill-TS).
+// partial result).
 connection.onDocumentFormatting((params): TextEdit[] => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
@@ -869,13 +838,11 @@ documents.listen(connection);
 
 // ---- status-bar seed indicator (D9.2) ---------------------------------------
 //
-// Which seed-ladder rung won is the first question of every "the extension is
-// doing nothing" debugging session, and it used to live only in the output
-// channel. Forward `loadWasmChecker`'s origin callback to the client as a
+// Which seed-ladder rung won is the first question when the extension seems to do
+// nothing. Forward `loadWasmChecker`'s origin callback to the client as a
 // custom notification; `extension.ts` renders it in a status-bar item (see
 // `seedStatusView` in typeFeatures.ts). Payload: `SeedOrigin` (label + detail
-// path/command + byte count), or `null` when NO seed loaded — the degraded
-// state the survey calls out as previously invisible.
+// path/command + byte count), or `null` when no seed loaded.
 //
 // Timing: the origin callback fires inside `onInitialize` (the ladder resolves
 // synchronously), but a server may not send notifications before the client's
@@ -910,17 +877,13 @@ connection.onInitialize((params) => {
   connection.console.log(
     `[Server(${process.pid}) ${workspaceFolder}] Started and initialize received`,
   );
-  // Load the self-hosted compiler from the wasm seed (kill-TS: the LSP runs
-  // entirely on it). `compilerWasm` overrides the seed path; otherwise it's the
+  // Load the self-hosted compiler from the wasm seed. `compilerWasm` overrides the seed path; otherwise it's the
   // workspace's `build/vl-compiler.wasm`. A seed that can't load (absent, or no
   // WasmGC in this host) leaves `wasmChecker` undefined — every handler then
-  // returns an empty/no-op result. (The legacy `vl.checker` option is ignored:
-  // there is no longer a TS checker to select.)
+  // returns an empty/no-op result.
   const opts = (params.initializationOptions ?? {}) as {
     compilerWasm?: string;
-    lintShowHeld?: boolean;
   };
-  showHeldLint = opts.lintShowHeld === true;
   const root = params.rootUri ? uriToPath(params.rootUri) : "";
   // THE SEED LADDER — see `wasmCheckerNode.ts` for why this is a ladder and not a
   // path. In short: the old single default was `<workspace>/build/vl-compiler.wasm`,

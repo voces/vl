@@ -350,9 +350,7 @@ export const planRenameAt = async (
   // which is what a plain use spells but not what a member property names. Confirm
   // the cursor really is on that binding's occurrence (not a same-named local that
   // shadows the import) via the module-0 occurrence set.
-  const site = checker.definitionSiteAt === undefined
-    ? undefined
-    : await checker.definitionSiteAt(source, entryKey, read, line, character);
+  const site = await checker.definitionSiteAt(source, entryKey, read, line, character);
   const before = (source.split("\n")[line] ?? "").slice(0, range.start.character);
   const importedTarget: RenameTarget | undefined = site !== undefined
     ? (site.key === entryKey ? undefined : {
