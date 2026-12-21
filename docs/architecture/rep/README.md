@@ -68,6 +68,13 @@ and read everywhere a value is built, moved or declared.
   `compiler/ir_lower.vl:repLocalValtype` (a declared local), `compiler/ir_verify.vl:irVerify` (the
   checks), `compiler/ir_rep.vl:placeRepAt` (a destination's rep: the row's field kid, deferred to
   [`fnrep`](../fnrep/README.md) where the place can hold a function).
+- **Read rep** (the emitter's kind facts for a read): `compiler/emit_classify.vl:readRepOf`
+  answers a name, field or element read as its storage kind (`readStoreAt`, `readStoreTyAt`)
+  and the one conversion the checker's narrowing applies there (`readRepKinds`);
+  `readHeldKind` names what a read holds where it is asked. `exprUnion` and `exprNulKind`
+  project it; `exprUnionIf` (joins), two `?.` rules, `luArmIndexBoxes` (per-arm element reads)
+  and `nodeRepIs` for computed values still answer beside it, and `structIndexOfExpr` and
+  `exprVariantIndex` do not project it yet: function values have no read rep.
 - **Row identity readers**: `compiler/record_rows.vl:recordRowClassOf` answers a record's class
   as its interned row id (`repRowId`, or `compiler/emit_rep.vl:repRowIdRelaid` for a record the
   union literal re-lay touches), never a spelling.
@@ -102,5 +109,5 @@ A `null` unit written at another null than its destination's.
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism rep`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: rep$" tests/cases/known`.

@@ -158,5 +158,5 @@ binding it.
 
 Partial. Every host serves one std root per compilation, chosen by a fixed ladder; module keys are
 lexical, so a path through a symlink keys apart from its target.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism std-resolve`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: std-resolve$" tests/cases/known`.

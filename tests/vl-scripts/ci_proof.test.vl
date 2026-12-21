@@ -1,8 +1,7 @@
-// The gate rows CI already runs (scripts/ci-proof.vl rows). `ci-proof.vl rows` lists the gate.sh
-// rows a pull request's CI runs with the same command on the same seed, so a lane does not re-run
-// them (docs/internals/worker.md). This holds that list to ci.yml: every gate.sh row is either covered or
-// named local here, every covered row's command is one ci.yml runs, and the one setup-deno (the
-// engine suite's) pins an exact version.
+// CI runs every gate row (scripts/gate-rows.txt, read through `scripts/gate.sh --list`) that is not
+// tagged `local`: a `ci:<part>` row in a part the checks job's matrix names, any other row through a
+// ci.yml `scripts/gate.sh --row "<name>"` step. Every such step names a row, the checks-suites
+// matrix names every tests/vl-oracle shard, and the engine suite's setup-deno pins an exact version.
 // Preflight: yes
 
 import { fail, it } from "std:test"
@@ -10,8 +9,7 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { indexOfFrom, join, split, startsWith, trim, trimStart } from "std:str"
 import { env, readOrFail, runIn } from "../vl/support/harness"
 
-type Pair = { key: string, text: string }
-type Frags = { key: string, frags: string[] }
+type Row = { name: string, tags: string[] }
 type Job = { name: string, body: string }
 
 function root(): string {
@@ -23,26 +21,6 @@ function sh(cmd: string): string {
   const r = runIn(root(), ["bash", "-c", cmd])
   if r.code != 0 {
     fail("command failed: " + cmd + "\n" + decodeUtf8Lossy(r.stderr))
-  }
-  return trim(decodeUtf8Lossy(r.stdout))
-}
-
-// What `vl run scripts/ci-proof.vl -- rows` prints, on the seed under test.
-function ciProofRows(): string {
-  const r = runIn(
-    root(),
-    [
-      env("VL_BIN"),
-      "run",
-      "scripts/ci-proof.vl",
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-      "--",
-      "rows",
-    ],
-  )
-  if r.code != 0 {
-    fail("ci-proof.vl rows exited \{r.code}\n" + decodeUtf8Lossy(r.stderr))
   }
   return trim(decodeUtf8Lossy(r.stdout))
 }
@@ -62,205 +40,30 @@ function has(xs: string[], x: string): boolean {
   return false
 }
 
-// The gate rows a proof does not cover, each with what CI lacks for it.
-const LOCAL: Pair[] = [
-  {
-    key: "self-compile pair",
-    text: "CI proves the fixpoint (seed) and the L2 fuel and heap tripwire (ci-cost 2), not the survey rows; gate.sh builds its seed from the pair",
-  },
-  {
-    key: "plumb-shape cost",
-    text: "ci-cost runs it with --require-fuel and no native binaryen",
-  },
-  {
-    key: "distilled corpus",
-    text: "checks (oracle) runs its runs-lost check; on master gate.sh adds --verify-fresh",
-  },
-  {
-    key: "bench fuel",
-    text: "ci.yml does not run it: the merge queue's gate.sh does, on the host that prints `[fuel] program`",
-  },
-  {
-    key: "parse-image",
-    text: "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's tooling-suites job builds; gate.sh runs it on a parse-surface diff",
-  },
-]
-
-// What ci.yml must run for each covered row: fragments of the same command, on the seed.
-const CI_RUNS: Frags[] = [
-  {
-    key: "ci-native",
-    frags: [
-      "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align",
-    ],
-  },
-  {
-    key: "filed witnesses",
-    frags: [
-      "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test",
-      "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory",
-    ],
-  },
-  {
-    key: "tsc",
-    frags: [
-      "run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json",
-    ],
-  },
-  {
-    key: "lint-self + fmt",
-    frags: ["./scripts/lint-self.sh"],
-  },
-  {
-    key: "seed size",
-    frags: [
-      "vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "late demands",
-    frags: [
-      "vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed \"$(scripts/fixpoint-seed.sh)\"",
-    ],
-  },
-  {
-    key: "arch ratchets",
-    frags: [
-      "vl run scripts/arch-ratchets-check.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "no-python",
-    frags: ["vl run scripts/no-python.vl"],
-  },
-  {
-    key: "kind-ladder sets",
-    frags: [
-      "vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "dead-export budget",
-    frags: [
-      "vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm",
-      "check --budget scripts/export-budget-baseline.json --findings",
-    ],
-  },
-  {
-    key: "render-parse budget",
-    frags: [
-      "vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm",
-      "check --budget scripts/render-parse-budget-baseline.json --findings",
-    ],
-  },
-  {
-    key: "scaling shape",
-    frags: [
-      "run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling",
-    ],
-  },
-  {
-    key: "node tests",
-    frags: [
-      "- name: JS-side tests (node --test)", "run: npm run test:node",
-    ],
-  },
-  {
-    key: "node meta tests",
-    frags: [
-      "- name: Repo-meta tests (node --test)", "run: npm run test:meta",
-    ],
-  },
-  {
-    key: "vl tests",
-    frags: [
-      "- name: vl test suite (tests/vl)",
-      "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "vl scripts tests",
-    frags: [
-      "- name: vl test suite (tests/vl-scripts)",
-      "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts",
-    ],
-  },
-  {
-    key: "vl opt tests",
-    frags: [
-      "- name: vl test suite (tests/vl-opt)",
-      "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt",
-    ],
-  },
-  {
-    key: "vl instruments tests",
-    frags: [
-      "- name: vl test suite (tests/vl-instruments)",
-      "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments",
-    ],
-  },
-  {
-    key: "vl seed tests",
-    frags: [
-      "- name: vl test suite (tests/vl-seed)",
-      "run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-seed",
-      "bash scripts/seed-surface.sh",
-    ],
-  },
-  { key: "inventory refs", frags: [] },
-  {
-    key: "capability probes",
-    frags: [
-      "-- --live-sites --compiler build/vl-compiler.wasm",
-      "-- --floor --compiler build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "corpus oracle",
-    frags: [
-      "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle/shard${{ matrix.shard }}",
-    ],
-  },
-  {
-    key: "rep-fuzz",
-    frags: [
-      "run: scripts/vl-host/target/release/vl run scripts/rep-fuzz-check.vl --compiler build/vl-compiler.wasm",
-    ],
-  },
-  {
-    key: "oracle cases",
-    frags: ["run: node scripts/oracle/oracle.ts cases"],
-  },
-  {
-    key: "typed generator",
-    frags: ["run: bash scripts/oracle/typed-check.sh --gate"],
-  },
-  {
-    key: "ir debt",
-    frags: [
-      "vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check",
-    ],
-  },
-  {
-    key: "splice scan",
-    frags: [
-      "vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test",
-    ],
-  },
-]
-
-function isLocal(r: string): boolean {
-  for p in LOCAL {
-    if p.key == r { return true }
+function gateRows(): Row[] {
+  const out: Row[] = []
+  for l in lines(sh("bash scripts/gate.sh --list")) {
+    const f = split(l, "\t")
+    if f.length != 2 {
+      fail("gate.sh --list printed \"\{l}\", want <name><TAB><tags>")
+    }
+    out.push({ name: f[0], tags: split(f[1], " ") })
   }
-  return false
+  return out
 }
 
-function hasRuns(r: string): boolean {
-  for f in CI_RUNS {
-    if f.key == r { return true }
+// The names ci.yml passes to `scripts/gate.sh --row "<name>"`.
+function rowSteps(ci: string): string[] {
+  const out: string[] = []
+  const key = "scripts/gate.sh --row \""
+  let at = indexOfFrom(ci, key, 0)
+  while at >= 0 {
+    const s = at + key.length
+    const e = indexOfFrom(ci, "\"", s)
+    if e > s { out.push(ci.slice(s, e)) }
+    at = indexOfFrom(ci, key, s)
   }
-  return false
+  return out
 }
 
 function isJobHead(l: string): boolean {
@@ -304,22 +107,6 @@ function jobBody(all: Job[], name: string): string {
     if j.name == name { return j.body }
   }
   return ""
-}
-
-// The gate.sh rows: each line `\s*run "<name>"`.
-function gateRows(gate: string): string[] {
-  const out: string[] = []
-  for l in split(gate, "\n") {
-    const t = trimStart(l)
-    if startsWith(t, "run \"") {
-      const end = indexOfFrom(t, "\"", 5)
-      if end > 5 {
-        const r = t.slice(5, end)
-        if !has(out, r) { out.push(r) }
-      }
-    }
-  }
-  return out
 }
 
 function isWordChar(c: i32): boolean {
@@ -370,81 +157,54 @@ function isExactVersion(v: string): boolean {
 }
 
 it(
-  "ci-proof: every gate row is covered or local, and nothing else is either",
-  () => {
-    const gate = readOrFail(root() + "/scripts/gate.sh")
-    const covered = lines(ciProofRows())
-    const uniq = gateRows(gate)
-    for r in uniq {
-      const cov = has(covered, r)
-      const loc = isLocal(r)
-      if cov == loc {
-        let which = "neither"
-        if cov { which = "both" }
-        fail(
-          "gate row \""
-            + r
-            + "\": want it in exactly one of ci-proof.vl's rows and LOCAL, got "
-            + which,
-        )
-      }
-    }
-    for r in covered {
-      if !has(uniq, r) {
-        fail(
-          "ci-proof.vl covers \""
-            + r
-            + "\", want a gate.sh row of that name, got none",
-        )
-      }
-      if !hasRuns(r) {
-        fail(
-          "ci-proof.vl covers \""
-            + r
-            + "\", want its ci.yml command in CI_RUNS, got none",
-        )
-      }
-    }
-    for p in LOCAL {
-      if !has(uniq, p.key) {
-        fail("LOCAL names \"" + p.key + "\", want a gate.sh row, got none")
-      }
-    }
-  },
-)
-
-it(
-  "ci-proof: each covered row's command is one ci.yml runs on the restored seed",
+  "ci-proof: CI runs every gate row not tagged local, and each --row step names a row",
   () => {
     const ci = readOrFail(root() + "/.github/workflows/ci.yml")
-    for row in CI_RUNS {
-      for f in row.frags {
-        if !ci.includes(f) {
+    const checks = jobBody(jobs(ci), "checks")
+    const steps = rowSteps(ci)
+    const names: string[] = []
+    for r in gateRows() {
+      names.push(r.name)
+      let part = ""
+      for t in r.tags {
+        if startsWith(t, "ci:") { part = t.slice(3, t.length) }
+      }
+      const stepped = has(steps, r.name)
+      if has(r.tags, "local") {
+        if part != "" || stepped {
           fail(
-            "row \"" + row.key + "\": want ci.yml to run \"" + f + "\", got none",
+            "row \"\{r.name}\" is tagged local, want no CI step for it, got one",
           )
         }
+      } else if part != "" {
+        if !checks.includes("\"\{part}\"") {
+          fail(
+            "row \"\{r.name}\" runs in checks part \"\{part}\", want the checks matrix to name it, got none",
+          )
+        }
+        if stepped {
+          fail(
+            "row \"\{r.name}\" runs in checks part \"\{part}\" and in a --row step, want one",
+          )
+        }
+      } else if !stepped {
+        fail(
+          "row \"\{r.name}\": want a ci:<part> tag, a ci.yml --row step, or the local tag, got none",
+        )
       }
     }
-    const all = jobs(ci)
-    for j in ["ci-release-shape"] {
-      if !jobBody(all, j).includes("SELFHOST_NATIVE_ALIGN: \"1\"") {
+    for s in steps {
+      if !has(names, s) {
         fail(
-          "want "
-            + j
-            + " to run with SELFHOST_NATIVE_ALIGN=1 as gate.sh's row does, got none",
+          "ci.yml runs --row \"\{s}\", want a gate row of that name, got none",
         )
       }
     }
     for d in lines(sh("ls -d tests/vl-oracle/shard*")) {
       const k = d.slice("tests/vl-oracle/shard".length, d.length)
-      if !namesShard(jobBody(all, "checks-suites"), k) {
+      if !namesShard(jobBody(jobs(ci), "checks-suites"), k) {
         fail(
-          "want checks-suites' matrix to name shard "
-            + k
-            + ", so "
-            + d
-            + " (the corpus oracle) runs, got none",
+          "want checks-suites' matrix to name shard \{k}, so \{d} (the corpus oracle) runs, got none",
         )
       }
     }

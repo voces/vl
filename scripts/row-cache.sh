@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one gate row through a read-set cache; used by `gate.sh --fast` only (the full gate and CI run cold).
 # Kind: ci
-# Siblings: scripts/ci-proof.vl lists the rows CI proves, and scripts/compile-cache-stats.vl reads the compile cache; this
+# Siblings: scripts/compile-cache-stats.vl reads the compile cache; this
 # one caches a gate row's whole result, keyed on the files its trace read, and only for `gate.sh --fast`.
 #
 #   scripts/row-cache.sh <row name> -- <command...>

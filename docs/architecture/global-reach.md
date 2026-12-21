@@ -77,5 +77,5 @@ reached code reads it.
 
 Partial. Built for functions and for pure globals at scalar and list-of-scalar types, at the top
 level only.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism global-reach`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: global-reach$" tests/cases/known`.

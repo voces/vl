@@ -644,8 +644,8 @@ test("instance-leak: the OPEN rows still leak exactly as filed", { skip: ignore 
           `${leak.row} appears FIXED: after ${leak.path}, \`print(1)\` is now ` +
             `byte-length-identical to the fresh-instance answer. ${leak.state} is no longer ` +
             `leaking. DELETE the ${leak.row} entry from OPEN_LEAKS and put ` +
-            `\`${leak.id}\` back into PROGRAMS, then close the row in ` +
-            `docs/internals/silent-class-inventory.md.`,
+            `\`${leak.id}\` back into PROGRAMS, then close its known case in ` +
+            `tests/cases/known/.`,
         );
       } else if (delta !== leak.delta) {
         wrong.push(

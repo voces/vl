@@ -18,7 +18,8 @@ maps the rest.
   keeps.
 - [`../ROADMAP.md`](../ROADMAP.md) is the roadmap. Agent instructions are
   [`../AGENTS.md`](../AGENTS.md).
-- `internals/`: evergreen contributor process, operational references, and open defect inventory:
+- `internals/`: evergreen contributor process and operational references (open defects are the
+  known cases in [`../tests/cases/known/`](../tests/cases/known/)):
   - [`internals/cleanup-master-plan.md`](internals/cleanup-master-plan.md) — active cleanup roadmap, spec refinements, and ordered work orders.
   - [`internals/integrator.md`](internals/integrator.md) — integrator procedure: state, account handoff, starting chapters, and merging.
   - [`internals/worker.md`](internals/worker.md) — worker procedure: chapter lifecycle, setup, ownership, verification, and READY.
@@ -28,4 +29,3 @@ maps the rest.
   - [`internals/std-api-review.md`](internals/std-api-review.md) — `std:*` API review rubric and consumer documentation rules.
   - [`internals/comment-style.md`](internals/comment-style.md) — `compiler/*.vl` comment style and ratchet.
   - [`internals/native-backend-design.md`](internals/native-backend-design.md) — target-agnostic mid-end IR and native codegen boundary.
-  - [`internals/inventory/README.md`](internals/inventory/README.md) — open defect inventory.

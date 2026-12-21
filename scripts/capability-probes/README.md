@@ -1,6 +1,6 @@
 # Capability probes — the gaps the corpus cannot see
 
-`scripts/goal-scoreboard.vl` measures the standing goal against the distilled corpus. The
+`scripts/goal-scoreboard.vl` measures the standing goal against the distilled cases. The
 corpus is generated over a fixed set of axes, so **it can only score a gap it has a program
 for**, and `runs` can climb to 100% while a capability refusal stands untouched.
 

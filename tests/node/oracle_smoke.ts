@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertEq } from "./support/vl.ts";
-import { distilledExpectations, interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
+import { interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
 import { grid } from "../../scripts/oracle/join-grid.ts";
 import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
 
@@ -221,15 +221,15 @@ test("oracle: the D16410 and T2.5 store ruling grid", () => {
   }
 });
 
-// A distilled cell the corpus already grades `runs but wrong value` is COMPILED-BAD in a sweep
-// recording, never a new disagreement: the oracle prints the manifest's expectation.
+// A case whose compiled stdout differs from its `@log` lines is COMPILED-BAD in a sweep recording,
+// never a new disagreement, when the oracle prints those lines.
 test("oracle: a known wrong-value cell in a recording is not a disagreement", async () => {
-  const cell = "scripts/silent-sweep/distilled/named/dord022.vl";
+  const cell = "tests/cases/distilled/dord022.vl";
   const dir = mkdtempSync(join(tmpdir(), "vl-"));
   try {
     const rec = `${dir}/rec.jsonl`;
     writeFileSync(rec, JSON.stringify({ cell, outcome: "runs", stdout: "0000000000000000" }) + "\n");
-    const rows = await judgeRecording(rec, "", 0, Date.now(), distilledExpectations());
+    const rows = await judgeRecording(rec, "", 0, Date.now());
     const got = rows?.map((r) => r.verdict).join(",");
     if (got !== "COMPILED-BAD") throw new Error(`want COMPILED-BAD, got ${got}`);
   } finally {

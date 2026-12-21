@@ -34,7 +34,7 @@ const n = 3
 if n > 0 { return } // refused: `return` is only valid inside a function
 ```
 
-> Why: `return` names a function's exit and a module has none, as in JavaScript modules and Python.
+> Why: `return` names a function's exit and a module has none.
 > `exit(code)` from `std:process` already ends the program early, and reading the rest of the file
 > as unreachable would be a second, silent meaning.
 
@@ -65,8 +65,7 @@ function f(n: i32): i32 {
 print(f(4)) // prints 8
 ```
 
-> Why: `const` and `let` mean what they mean in JavaScript and TypeScript. Rebinding a name and
-> writing data are separate: `const` fixes only the name, and read-only data is `readonly`.
+> Why: Rebinding a name and writing data are separate: `const` fixes only the name, and read-only data is `readonly`.
 
 <a id="s2-2"></a>**S2.2** A binding's type is its annotation when it has one, and otherwise its initialiser's
 type. A `const` with neither is refused; a `let` with neither is typed by its assignments
@@ -101,8 +100,6 @@ print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
 every path before it is read. A closure may capture it before it is assigned; a
 run point of the closure where it may still be unassigned is refused, as at the top level ([S3.2](#s3-2)).
-Rust and Swift refuse the capture itself, which would refuse the closure example below that
-prints 7, so refusing it later is a one-way door.
 
 **[planned]** So may a `let` with no annotation. Its type comes from its assignments by the rule a
 reassignment follows ([S2.4](#s2-4)): a literal adapts, widening as a literal-born `let` does
@@ -111,7 +108,7 @@ integer and a literal float, two typed values of different types (an `i32` then 
 and `string`, are refused. It is nullable only when `null` is assigned: a `let` is never implicitly
 `null`. A closure that captures it before it is definitely assigned is refused, since the closure
 would read it before its type is known. It exists so that a value chosen by branches needs no
-annotation written ahead of it. The door is one-way: reversing it would refuse the example below.
+annotation written ahead of it.
 
 ```vl
 function f(c: boolean): i32 {
@@ -237,29 +234,17 @@ function half(): P {
 ```
 
 > Why: The assignments type the binding by the rule that types a reassignment, so one rule covers a
-> binding wherever its first value comes from. Refusing a join across kinds is the reversible
-> choice: a cross-kind union can be admitted later without breaking a program.
+> binding wherever its first value comes from.
 >
 > A record under construction is per-field state with no partial record a program can see, which
-> is what a decoder that reads keys in any order needs: serde keeps one typed local per field for
-> the same reason, and Swift lets no initialiser use `self` until every stored property is set.
-> Since it is not a value until finished, it is one local and one assigned bit per field, and the
+> is what a decoder that reads keys in any order needs. Since it is not a value until finished, it is one local and one assigned bit per field, and the
 > record is built once. Finishing has its own word because `as?` converts a value
-> ([expressions.md §E8](expressions.md#e8)) and a record under construction is not one. Unlike Swift, which initialises a constant
-> property once, a field here, `readonly` included, may be assigned again: a loop cannot show a
+> ([expressions.md §E8](expressions.md#e8)) and a record under construction is not one. A field here, `readonly` included, may be assigned again: a loop cannot show a
 > field is assigned once, and a run-time refusal would need an error channel of its own. A
-> reader that refuses a repeat, as `JSON.parse` does not, keeps its own record of what it has
-> seen. The door is one-way: reversing it would refuse the first example, and write-once would
-> refuse a program that assigns a field twice. Refusing a function-typed field is reversible.
+> reader that refuses a repeat keeps its own record of what it has seen.
 > Once complete it is one record, so a later store, on a loop's later pass too, writes that record
 > and an alias sees it: reversing that, to a record built afresh each time it completes, changes
 > what the loop example prints from 220 to 110.
-
-> Cost: a record under construction is one local and one assigned bit per field until it is
-> complete, and the record is built once, at the store that completes it. A record that one path
-> reaches complete and another incomplete, as in a loop that completes it, keeps a built bit:
-> each field store tests it, and a store where it may be set also writes the record. A record
-> every path completes at the same store keeps no bit.
 
 > Status: an unannotated `let` with no initialiser is refused today, "'x' needs a type
 > annotation or initializer" (D18524). A record under construction over a closed record type
@@ -267,7 +252,7 @@ function half(): P {
 > that tests a built bit when the record has one, and a call that reads a top-level one before
 > it is complete is refused by [S3.2](#s3-2). A function that assigns a field of a
 > top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
-> `r.[f] = v`, are not built yet (D18835). No scaling case holds the Cost line yet. A `readonly` field does not
+> `r.[f] = v`, are not built yet (D18835). A `readonly` field does not
 > parse yet (D2101).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
@@ -306,7 +291,7 @@ k = cI32 // refused: cannot assign (i32) => void to `k`: it keeps the generic ty
 ```
 
 > Why: A type parameter accepts any argument, so a concrete function stored in a generic binding
-> would then be called at types it cannot take. Keeping the generic type, as TypeScript does,
+> would then be called at types it cannot take. Keeping the generic type
 > refuses the mistake at the write, and the fix is an annotation.
 
 <a id="s2-6"></a>**S2.6** A record pattern `{ a, b: n }` may stand where `const` or `let` binds a name, and
@@ -341,12 +326,9 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 
 > Why: a loop over small records reads the same fields on every line, and naming them once at
 > the loop head says so; the pattern adds no meaning, so it is read as the member reads it spells.
-> Unlike TypeScript (4.6 on), a bound discriminant does not narrow its siblings: the name is a
-> member read, and a member read does not narrow the value it came from.
-> Binding by name with no test is TypeScript's object destructuring and Rust's and OCaml's
-> irrefutable record patterns; positional and tuple patterns (Kotlin, Swift, Zig) are left out
-> with tuples ([records.md §T6.3](records.md#t6-3)). The door is one-way: removing patterns would
-> refuse `const { dx } = DIRS[0]`.
+> A bound discriminant does not narrow its siblings: the name is a member read, and a member read
+> does not narrow the value it came from. Positional patterns are left out with tuples
+> ([records.md §T6.3](records.md#t6-3)).
 
 ## <a id="s3"></a>S3. Scope
 
@@ -376,9 +358,7 @@ const b = 2 * 3
 
 > Why: such a `const` has no run-time initialisation, so no order can observe it. An annotated
 > `const` is one value of its annotation rather than a literal typed at each read ([E9.1](expressions.md#e9-1)), so it is
-> initialised where it stands; unlike Go's and Rust's typed constants, it is not order-free. A
-> local `const` keeps source order, as Go's does. The door is one-way: reversing it would refuse
-> the examples above that print.
+> initialised where it stands, not order-free. A local `const` keeps source order.
 
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
@@ -461,16 +441,10 @@ print(g.length)
 
 > Why: Acceptance is decided from the text a reader sees: which bindings a function reaches and
 > where top-level code calls it, with no condition evaluated and no other function's assignments
-> counted, as definite assignment within one body already decides. Go orders package
-> initialisers by dependency and refuses only a cycle; Swift initialises a global lazily on first
-> access; TypeScript does not report a call before the declaration, which throws at run time. VL
-> refuses at check, then rescues by [S3.6](#s3-6). A trap on a read that only a rare path reaches
-> is the bug the check exists to prevent. Unlike Go, which counts a function named in `x`'s
-> initialiser as reading what its body reads and refuses `x` as a cycle, a function stored only in
-> `x` can run only after `x` exists, so VL accepts it. The own-literal, std-host and
-> in-function-assignment clauses are one-way doors: reversing any would refuse a program that
-> runs, such as the example that prints 6, or `const t0 = nowMillis()` above a binding an export
-> reads.
+> counted, as definite assignment within one body already decides. A read-before-write is refused
+> at check, then rescued by [S3.6](#s3-6): a trap on a read that only a rare path reaches is the
+> bug the check exists to prevent. A function stored only in `x` can run only after `x` exists,
+> so it does not make `x` a cycle.
 
 > Status: a call through a field (`x.g()`) is not a run point yet, so a function stored in its
 > own binding's literal has the other bindings it reaches graded where it is stored, which
@@ -592,9 +566,7 @@ print(k) // prints start, 4
 > refuses keeps every accepted program's order its text,
 > and accepts the program its author evidently meant; an initialiser with no effect has no
 > observable time, so running it early changes no output. Moving a write's target would change
-> the value the program prints, so a write stays refused. Go orders every package initialiser by
-> dependency; this rule moves only what would otherwise be refused. The door is one-way: reversing
-> it would refuse both examples above.
+> the value the program prints, so a write stays refused.
 
 ## <a id="s4"></a>S4. `if`
 
@@ -617,7 +589,7 @@ if false { print(1) } else print(2) // refused: an `else` body requires braces: 
 
 > Why: Braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
 > refused also holds for the `else` on the next line, and no branch keyword doubles as an
-> identifier. A chain is `else` followed by another `if`, as in C, Rust and JavaScript; a fused
+> identifier. A chain is `else` followed by another `if`; a fused
 > `elseif` keyword would be a second spelling of the same tree.
 
 ## <a id="s5"></a>S5. Loops
@@ -647,14 +619,13 @@ for i in 0 to n { print(i) } // refused: for-range end: expected i32, got i64
 ```
 
 > Why: `to` stays inclusive because the word reads inclusive in English, but index iteration wants
-> the half-open span, so the exclusive form is a second keyword, `until`, as Kotlin spells it,
+> the half-open span, so the exclusive form is a second keyword, `until`,
 > rather than a new meaning for `to`.
 
 <a id="s5-3"></a>**S5.3** A range whose bounds and step are all constants ([expressions.md §E9.1](expressions.md#e9-1)), and whose direction contradicts
 its step, is refused, and so is a constant step of 0. Nothing else about a range's emptiness is refused:
 `a to a` runs once, and an empty constant range such as `a until a` runs zero times. A range
-computed at run time that cannot run runs zero times. Accepting an empty constant range is
-one-way: refusing it later would break the `2 until 2` example below.
+computed at run time that cannot run runs zero times.
 
 ```vl
 for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
@@ -720,9 +691,9 @@ for x in xs {
 ```
 
 <a id="s5-6"></a>**S5.6** `for k in m` walks a map's keys in insertion order, and `for k, v in m` its keys and
-values. `for v in s` walks a `Set` in insertion order. A walk whose body deletes from or
-inserts into the collection it walks behaves like a JavaScript `Map` walk: an entry deleted
-before the walk reaches it is skipped, and an entry inserted during the walk is visited.
+values. `for v in s` walks a `Set` in insertion order. In a walk whose body deletes from or
+inserts into the collection it walks, an entry deleted before the walk reaches it is skipped, and
+an entry inserted during the walk is visited.
 
 ```vl
 const m = Map<string, i32>()
@@ -732,15 +703,13 @@ for k in m { m.delete(k) }
 print(m.length) // prints 0
 ```
 
-> Why: Mutating a map during its own walk is common, and JavaScript `Map` already defines the answer
-> users expect: every live entry is visited once, a deleted one is skipped, an inserted one is
+> Why: Mutating a map during its own walk is common, and the answer users expect is that every live entry is visited once, a deleted one is skipped, an inserted one is
 > visited. Left undefined, a delete could compact entries under the walk's cursor and skip live
 > keys.
 
 `m.keys()` and `m.values()` return a new list of the map's keys or values at the call. A walk
 over one is a list walk ([S5.5](#s5-5)) and does not see a later insert into the map; to see
-inserts, walk the map itself. The rule is one-way: making the walk live later would change
-the example below to print `a` and `b`.
+inserts, walk the map itself.
 
 ```vl
 const m = Map<string, i32>()
@@ -770,7 +739,7 @@ for c in "ab".codePoints() {
 }
 ```
 
-> Why: Go makes the same split: `range` yields code points and `s[i]` a byte. Removing the loop
+> Why: Removing the loop
 > would break existing programs, std included, and a future character type can replace the bare
 > `i32` element without touching the loop.
 
@@ -784,9 +753,9 @@ print(fs[0]()) // prints 0
 print(fs[2]()) // prints 2
 ```
 
-> Why: Closures capture variables by reference, as in JavaScript, Swift and Go, so one loop variable
-> shared by every iteration would leave every closure seeing its last value. A fresh binding per
-> iteration, as JavaScript's `let` in a `for` gives, keeps each closure's own value.
+> Why: Closures capture variables by reference, so one loop variable shared by every iteration
+> would leave every closure seeing its last value. A fresh binding per iteration keeps each
+> closure's own value.
 
 ## <a id="s6"></a>S6. Labels, `break` and `continue`
 
@@ -851,8 +820,7 @@ The spellings `B: { … }`, `L: while`, `break :B` and `continue :L` are refused
 spelling to write instead.
 
 > Why: A label and a value share the operand slot after `break`, so the label carries its own mark
-> and `break v` stays the short form. A bare jump never targets a block, as Rust's E0695 also
-> refuses, so a block cannot silently capture a `break` meant for the loop around it.
+> and `break v` stays the short form. A bare jump never targets a block, so a block cannot silently capture a `break` meant for the loop around it.
 
 <a id="s6-4"></a>**S6.4** `break v` leaves a loop with the value `v`, and the loop is then an
 expression. The type is the join of its `break` values. A `while` or `for` that can end without a
@@ -951,8 +919,7 @@ function f(c: M | Q | R): i32 {
 ```
 
 > Why: a `match` is an `if` chain over its arms ([narrowing.md §N4.2](narrowing.md#n4-2)), so an
-> arm reads what the matching `if` branch would. The door is one-way: the example above the refused one compiles,
-> and would be refused if an arm stopped reading the earlier arms' failing.
+> arm reads what the matching `if` branch would.
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
 float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
@@ -1052,8 +1019,7 @@ member types. Over any narrowed scrutinee, in every vocabulary, a pattern that o
 narrowing excluded could match (a type, a literal, a `const` or `null`) is accepted and never
 matches: the `dead-test` warning ([narrowing.md §N2.3](narrowing.md#n2-3),
 [diagnostics.md §D3.1](diagnostics.md#d3-1)). A pattern no member of the declared union could
-match is refused as it is without the narrowing. Accepting such a pattern is one-way: refusing it
-later would break the third example below.
+match is refused as it is without the narrowing.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -1099,8 +1065,6 @@ function k(x: "a" | "b" | null): i32 {
 
 > Why: an impossibility only a narrowing proves is dead code, not a program the design forbids, so
 > a refusal reads the declared type alone and a guard added above a `match` never breaks its arms.
-> TypeScript refuses such a case at the narrowed type; VL warns, as Rust and OCaml do for an
-> unreachable pattern.
 
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
@@ -1135,8 +1099,6 @@ other bare name that is not a type is refused. An unannotated such `const` reads
 wherever it is used ([S2.4](#s2-4)), so as a pattern it is read in the scrutinee's context exactly
 as the literal written there is ([T2.3](types.md#t2-3)), and is refused where that literal would be
 ([S7.4](#s7-4)). An annotated one is its value at its annotation ([E9.1](expressions.md#e9-1)).
-The door is one-way: reading `W` below at its default width would refuse the second example and
-change which `i64` value `W` matches.
 
 ```vl
 const MAGIC = 7
@@ -1177,11 +1139,10 @@ function f(n: i32): string {
 ```
 
 > Why: VL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
-> constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
+> constant. Refusing any other name closes the hazard where renaming a constant silently turns
 > its arm into a catch-all binding. A literal `const` reads as its literal in a pattern as it does
 > at a typed destination (`const z: i64 = W` is 4294967295), so naming a literal never changes what
-> it matches; Go's untyped constants read the same way, where Rust, Kotlin and Swift fix a
-> constant's type where it is declared, as an annotation does here. With no context, `print(W)`, it
+> it matches. With no context, `print(W)`, it
 > keeps its default width.
 
 <a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members that fit its type, so a
@@ -1190,8 +1151,6 @@ record arm after the arm of a record type it is assignable to; a literal arm by 
 arm after `_`, and so does a `_` after arms that already cover every member: each is dead code,
 not a program the design forbids. The last of these matters most: such a `_` would silently
 absorb a member added to the type later, which the exhaustiveness check would otherwise report.
-Accepting a dead arm is one-way: refusing it later would break a program such as the first
-example below.
 
 ```vl
 function f(n: i32): i32 {
@@ -1331,17 +1290,14 @@ function fail(): never { print("x") } // refused: `fail` is declared `never` but
 ```
 
 > Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
-> function whose body happens to trap, and an exported function's return type is API surface;
-> TypeScript draws the same line for function declarations. A bug stops through a std name rather
-> than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly; Zig
-> layers `std.debug.panic` over its `@panic` builtin the same way. The message names its call site
+> function whose body happens to trap, and an exported function's return type is API surface. A bug stops through a std name rather
+> than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly. The message names its call site
 > as `x!`'s does ([expressions.md §E8.8](expressions.md#e8-8)), because a bug report without a
 > place sends the reader to the frames, which a host may not print.
 
 > Why: Its message is a trap's reason, not output: `panic` is a reasoned trap, and every reasoned
 > trap's reason takes the host's trap-reason import ([diagnostics.md §D6.1](diagnostics.md#d6-1)),
-> since two channels for one event would be a second error channel. Rust's and Go's panics write
-> to stderr.
+> since two channels for one event would be a second error channel.
 
 ## <a id="s9"></a>S9. Declarations in a body
 
@@ -1350,8 +1306,7 @@ function is throughout its module: it may be called above its declaration, and t
 functions may call each other. It may read the bindings around it and may call itself. A call
 that can read a captured binding before that binding's initializer ran is refused at the call
 ([S3.2](#s3-2)), unless [S3.6](#s3-6) moves the initializer above it. A call
-from outside the block does not see the function. Visibility above the declaration is one-way:
-narrowing it later would break a program such as the second example below.
+from outside the block does not see the function.
 
 ```vl
 function outer(n: i32): i32 {

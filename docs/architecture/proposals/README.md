@@ -25,6 +25,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 
 ## Convention
 
-An inventory row whose defect no mechanism owns proposes one here: the row names the missing
+A known case whose defect no mechanism owns proposes one here: the case names the missing
 fact, and the proposal states it as an invariant with its producers, readers and what it
 replaces. Bugs point at mechanisms; a proposal never lists bugs.

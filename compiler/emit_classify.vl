@@ -390,7 +390,6 @@ import {
   coalesceChainLeftmost,
   coalesceResultIsBox,
   coalesceResultUnionName,
-  declaredUnion,
   ifJoinUnionNameIn,
   letUnionTyIxOf,
   nodeJoinRowName,
@@ -398,7 +397,6 @@ import {
   nodeRegisteredUnionName,
   nodeTyIsNumLitUnion,
   nodeVariantUnionName,
-  paramUnion,
   readAtomKindOfTy,
   readContainerKindOfTy,
   registeredUnionRowOfTy,
@@ -530,7 +528,7 @@ import { asgRhsBuiltAtPlace, asgStoreTyOf } from "./check_asg_rows"
 import { recBuildElemTyOf, recBuildTyOf } from "./check_rec_rows"
 import { canonRewroteNode, canonTyIxOf } from "./check_canon_raw"
 import { a20RetWalk } from "./check_nj_gate"
-import { letDeclFn, nodeTyIsUnionAlias } from "./check_decl_scan"
+import { letDeclFn } from "./check_decl_scan"
 import { nodeTyProvesNonNull, nodeUnionName } from "./check_emit_queries"
 import { isNumIntrinsicName } from "./check_getter_effects"
 import {
@@ -1042,7 +1040,6 @@ import {
 } from "./emit_struct_order"
 import {
   coalResultTyOf,
-  coalesceKeepsScalarBox,
   coalesceNicheLhs,
   coalesceRetypedAtomToStr,
   coalesceStaysNullable,
@@ -1084,10 +1081,8 @@ import {
 } from "./emit_union_atoms"
 import {
   SCRATCH_BY_BOTH,
-  asExprHoleNumOpt,
   asExprIsUnionCast,
   asExprNumCastDomain,
-  asExprNumFallible,
   asExprNumTgtName,
   asExprOperandIsHole,
   asTrapStructRow,
@@ -2000,12 +1995,18 @@ export function letIsNulString(letIx: i32, fnIx: i32) {
 
 // The nullable rep kind of the value at `exprIx` (`nulstr`, `nulbool`, …), or null for a value
 // that is not a nullable niche or a node the checker recorded no type for. A read the checker
-// narrowed to `null` still holds its cell, so the cell's kind answers for it.
+// narrowed to `null` still holds its storage, so the storage type's kind answers for it, else
+// the storage's own; a value that names no storage is the `null` unit.
 export function exprNulKind(exprIx: i32, fnIx: i32): VKind | null {
   if exprIx < 0 { return null }
   const d = repOfNode(exprIx, fnIx)
   if d.rdKind == null { return null }
-  if d.rdKind == "nulnone" { return nulNoneReadCellKind(exprIx, fnIx) }
+  if d.rdKind == "nulnone" {
+    const rx = unwrapParen(exprIx)
+    const sk = repOfTy(readStoreTyAt(rx, fnIx)).rdKind
+    if sk != null && sk != "nulnone" { return sk }
+    return readStoreAt(rx, fnIx).rsKind ?? "nulnone"
+  }
   // A name, field or element read whose type is nullable is what its storage reads as there. A
   // union-box cell read as the box is `exprUnion`'s alone; one narrowed to a nullable member is
   // what that member reads as.
@@ -2021,26 +2022,6 @@ export function exprNulKind(exprIx: i32, fnIx: i32): VKind | null {
     }
   }
   return tk
-}
-
-// The kind of the cell a `null` read names: for a narrowed read, the rep of the storage type it
-// narrows; else a name's cell, or a field's by its code. `nulnone` when the read names no cell,
-// since the value is then the `null` unit itself.
-function nulNoneReadCellKind(exprIx: i32, fnIx: i32): VKind {
-  const st = readNarrowedStoreAt(unwrapParen(exprIx), fnIx)
-  if st >= 0 {
-    const d = repOfTy(st)
-    if d.rdKind != null { return d.rdKind }
-  }
-  const ck = readCellKind(exprIx, fnIx)
-  if ck != null { return ck }
-  // A read that names no cell is the `null` unit itself, as its own rep says.
-  const nk = repOfNode(exprIx, fnIx).rdKind
-  if nk == null {
-    emitFail("emitProgram: a `null` read that names no cell has no rep")
-    return "i32"
-  }
-  return nk
 }
 
 // The kind of the cell a read takes its value from: a name's cell, or the rep of a field's storage
@@ -10647,124 +10628,46 @@ function opNumUnionTyIn(exprIx: i32, fnIx: i32, l: i32, r: i32): i32 {
   return -1
 }
 
-// True if evaluating the expression at `exprIx` yields the union box: a union-returning
-// call, a union param/local reference, or a parenthesized union expression. A bare object
-// literal is not a union here.
+// True if evaluating the expression at `exprIx` yields the union box. A name, field or element
+// read answers from its read rep: the read half, or the store half where a storage read keeps the
+// box a nullable or narrowed conversion would peel. Every other value answers from its own rep,
+// past the rules named below.
 export function exprUnion(exprIx: i32, fnIx: i32) {
   if exprIx < 0 { return false }
-  // Before mono, the checked rep (the arms below read the generic template).
+  // Before mono, the checked rep (the template is read generically).
   if !emitPhaseReached("monomorphized") {
     return nodeRepIs(exprIx, "union", fnIx)
   }
   const e = nodeAt(exprIx)
+  if e is Paren { return exprUnion(e.parInner, fnIx) }
   // A record read out of the union of records it is built into is emitted as the member's record.
   if e is Member && boxedArmOfMember(exprIx, fnIx) >= 0 { return false }
-  // A name, field or element read is the box when what the emitted code holds there is: its read
-  // rep's read half. A storage read asks the store half, which the arms below answer, as they do
-  // a read with no read rep and a `litatom` store, which can hold a narrowed union box.
-  if (e is Ident || e is Member || e is Index) && !isStorageRead(exprIx) {
+  if e is Ident || e is Member || e is Index {
     const rr = readRepOf(exprIx, fnIx)
-    if rr.rrRead != "" && rr.rrStore != "litatom" {
-      return rr.rrRead == "union"
+    // A `litatom` store can hold a narrowed union box, which the rules below answer.
+    if rr.rrStore != "" && rr.rrStore != "litatom" {
+      const hk = readHeldKind(rr, exprIx)
+      if hk != "" { return hk == "union" }
     }
+    // An element read with no storage is a per-arm read of a union of containers, or no box.
+    if e is Index { return luArmIndexBoxes(exprIx, fnIx) }
   }
-  match e {
-    Paren => {
-      return exprUnion(e.parInner, fnIx)
-    }
-    // A standalone `?.` whose leaf is a scalar yields `<scalar> | null`, which has no spare
-    // value to niche into and so reps as the value-union box, exactly what
-    // `emitOptMemberValue` builds. Without this arm, boxing happened twice — `struct.new
-    // $vbI32` applied to a `(ref $uBox)` — invalid wasm. The niche nullables a `?.` can also produce are structurally excluded.
-    OptMember => {
-      if tyIsNulScalarBox(nodeTyAt(exprIx, fnIx)) { return true }
-      // A value-union leaf (code 16) is already the box, and the chain only adds `null` to
-      // its member set, so the whole `?.` is a box value too (D803): without this arm the
-      // chain classified as a scalar while `emitOptMemberValue` built the box.
-      return fieldRowIsUnionBox(optChainLeafFieldRow(exprIx, fnIx))
-    }
-    // `x as Shape` over a wider union yields the BOX at a narrower type — the sub-union cast
-    // does not unbox, so its result is a union value like any other. Answered from the cast's
-    // own recorded type: a SINGLE-arm target is not a union and correctly answers false here,
-    // which is what keeps `const c = mk(a) as Circle` a variant binding rather than a box one.
-    AsExpr => {
-      return exprUnionAs(e, exprIx, fnIx)
-    }
-    Call => {
-      return exprUnionCall(exprIx, fnIx)
-    }
-    Ident => {
-      return exprUnionIdent(e, exprIx, fnIx)
-    }
-    // Every other expression is resolved by the rungs below.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  if e is IfStmt { return exprUnionIf(exprIx, fnIx) }
+  // A `?.` over a scalar leaf, or over a leaf that is itself a box, is the box
+  // `emitOptMemberValue` builds, whatever the chain's own rep says at a hole's instance.
+  if e is OptMember {
+    if tyIsNulScalarBox(nodeTyAt(exprIx, fnIx)) { return true }
+    if fieldRowIsUnionBox(optChainLeafFieldRow(exprIx, fnIx)) { return true }
   }
-  match e {
-    Member => {
-      // A field read is a union box when its recorded rep is one.
-      const urd = repOfNode(exprIx, fnIx)
-      if urd.rdKind == "union" { return true }
-      // A field or cell narrowed to a niche-repped `A | null` reads as that niche (D2590).
-      if nicheReadKindAt(exprIx, fnIx) >= 0 { return false }
-      // A plain read of a value-union struct field (code 16) yields the field's union box, a
-      // value usable wherever a union is expected. A read narrowed to one scalar atom unboxes
-      // (mirrors the code-16 read path in emitMem), so the union box is not the value here — same
-      // as the narrowed Ident case above; a sub-union narrowing keeps the box.
-      if memberUnionFieldNameRead(exprIx, fnIx) == "" { return false }
-      if memNarrowAtomKind(exprIx, fnIx) >= 0 { return false }
-      // The container arms of the same narrowing (D1014), as the Index arm above.
-      if placeReadContainerAt(exprIx, fnIx) > 0 { return false }
-      // D209 — the other end of the read: an un-narrowed read the read site unboxes is not a
-      // union value here either, asked with the same predicate that site uses, so the consumer
-      // boxes exactly what the read delivered.
-      if memReadUnboxAtomKind(exprIx, fnIx) >= 0 { return false }
-      return true
-    }
-    Index => {
-      // A field or cell narrowed to a niche-repped `A | null` reads as that niche (D2590).
-      if nicheReadKindAt(exprIx, fnIx) >= 0 { return false }
-      // `ns[i]` over a UNION-element ref list yields the union box (G7-ref) — so the value
-      // is usable with `is`-narrowing (a `let n0 = ns[i]` is a union local). Per-slot: the
-      // element kind comes from the receiver's distinct ref-list slot (2 = union box).
-      return exprUnionIndex(e, exprIx, fnIx)
-    }
-    Unary => {
-      // An operator over a numeric union whose member results differ yields their union's box.
-      if numUnionMinted && opNumUnionTyIn(exprIx, fnIx, e.unArg, -1) >= 0 {
-        if e.unOp == "-" { return true }
-      }
-      // A postfix step's value is its place's old value, held as its increment assignment is.
-      if e.unOp == "p+" || e.unOp == "p-" { return exprUnion(e.unArg, fnIx) }
-    }
-    BinExpr => {
-      if (
-        numUnionMinted
-        && opNumUnionTyIn(exprIx, fnIx, e.binLeft, e.binRight) >= 0
-      ) {
-        if e.binOp != "=" && e.binOp != "??" { return true }
-      }
-      // `m[k] ?? d` over a UNION-valued map yields the value union box — EXCEPT a `scalar | null`
-      // value, which `??` peels to the raw unboxed scalar (classified by `exprIsI64`/`exprIsF64`/… ).
-      return exprUnionBin(e, exprIx, fnIx)
-    }
-    IfStmt => {
-      // D969 — an if-expression is its then arm's union-ness. The `??` desugaring turns `x ?? d`
-      // over a nullable value-union box into an if-expression, and with an un-annotated
-      // destination the binding took a scalar cell and the box went into it — invalid wasm. The
-      // arms share the checker's join type, so the then arm classifies the whole if-expression.
-      return exprUnionIf(exprIx, fnIx)
-    }
-    // No other expression is a union value.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  // An assignment's value is the node `asgReadNode` names, which `emitExpr` leaves on the stack.
+  if e is BinExpr && e.binOp == "=" && asgLitWidth(exprIx, fnIx) == "" {
+    return exprUnion(asgReadNode(exprIx, fnIx), fnIx)
   }
-  return false
-}
-
-// Whether `ty` is a literal union of one base, which reps as an interned atom (string members)
-// or as that base scalar (numeric members), never as a box.
-export function litUnionAtomTy(ty: i32): boolean {
-  if ty < 0 { return false }
-  return tyIsLitUnion(ty) || numLitUnionBaseTy(ty) >= 0
+  // A null literal is the null unit, and a declaration or statement is no value.
+  return match e {
+    Ident | Member | OptMember | AsExpr | Call | Unary | BinExpr => nodeRepIs(exprIx, "union", fnIx)
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Paren | Index | IfStmt | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => false
+  }
 }
 
 // Whether `as` node `ix` casts a union box to a literal-union target or one string literal, whose
@@ -10794,97 +10697,6 @@ export function asExprNumLitScalarCast(ix: i32, fnIx: i32): boolean {
   const tb = numLitUnionBaseTy(tty)
   return tb >= 0 && tb == numLitUnionBaseTy(nodeTyIxOf(n.asObj))
 }
-
-// True if a cast `e` yields the union box: a sub-union cast, or a numeric `as?` that
-// can fail. A single-arm target and a numeric `as!` or `as` are not.
-function exprUnionAs(e: AsExpr, exprIx: i32, fnIx: i32): boolean {
-  // D1041 — a numeric `as?` that can fail yields `T | null`, and for the four numeric
-  // atoms that is the value-union box, exactly as the union arm's `as? i32` is. Every box
-  // consumer keys on this predicate, so without it the box lands in a scalar slot —
-  // `vl check` rc 0, invalid wasm.
-  if asExprHoleNumOpt(exprIx) && !asExprIsUnionCastIn(exprIx, fnIx) {
-    return true
-  }
-  // A scalar member test's `as?` yields `N | null`, the base-tagged box (D11221).
-  if e.asMode == "null" && asExprNumLitScalarCast(exprIx, fnIx) { return true }
-  if asExprNumFallible(exprIx) {
-    if e.asMode == "null" { return true }
-    // `as!` and a bare `as` yield `T` itself — a plain scalar, never a box.
-    return false
-  }
-  if asExprIsUnionCastIn(exprIx, fnIx) {
-    const cty = nodeTyIxOf(exprIx)
-    // A literal-union target reps as one atom or its base scalar, so `as!` and `as` unbox (D11220).
-    if e.asMode != "null" && litUnionAtomTy(cty) { return false }
-    if cty >= 0 {
-      const ct = tyAt(cty)
-      if ct is TyUnion { return true }
-      // `x as? T` records `T | null`, and for a sub-union or a numeric arm that is still a
-      // box — a non-null box carrying `nullBoxTag()` for the absent case. Reading only the
-      // bare `TyUnion` left the coalescing forms classified as "not a union" and emitted an
-      // untyped `null`. `nodeTyIsUnionAlias`'s third arm already asks exactly this question.
-      if nodeTyIsUnionAlias(exprIx) { return true }
-    }
-  }
-  return false
-}
-
-// True if a call yields the union box: its recorded type's rep is the union kind. The call
-// store's `union` answer and `exprUnion`'s Call arm are this one decision.
-function exprUnionCall(exprIx: i32, fnIx: i32): boolean {
-  return nodeRepIs(exprIx, "union", fnIx)
-}
-
-// True if a name read `e` is a union box: a union param, local, capture or global. False
-// under a narrow that unboxes it to a scalar atom, a niche, a ref array or a map.
-function exprUnionIdent(e: Ident, exprIx: i32, fnIx: i32): boolean {
-  // A value-union ident narrowed to one scalar atom (`if u is i32 { … u … }`) reads
-  // unboxed in this scope: the host's narrowing types it as the member, not the union.
-  // A sub-union narrowing (2+ atoms) keeps the box.
-  if identReadAtomKindAt(exprIx, fnIx) >= 0 { return false }
-  // …and one narrowed to a niche-repped `A | null`, which the read converts (D2590).
-  if nicheReadKindAt(exprIx, fnIx) >= 0 { return false }
-  // A union binding narrowed to a ref-element array arm reads unboxed to the reflist
-  // wrapper: in this scope it is a list, not a union value — the ref-array twin of the
-  // scalar-atom rule above. Without it a rebind under the narrow classified as a union
-  // box while the init emitted the unboxed wrapper ref — invalid wasm.
-  if identReadContainerAt(exprIx, fnIx) > 0 { return false }
-  // D1029 — and the map arm, the third member of the same rule: a map binding narrowed
-  // this way reads unboxed to the map struct, but `exprUnion` keeps answering true for it,
-  // so `emitUnionCoerce` hands the unboxed map to a destination typed at the union —
-  // invalid wasm at six delivery positions.
-  if paramUnion(fnIx, exprIx) { return true }
-  if declaredUnion(exprIx) { return true }
-  // A CAPTURED union box (`const a: C | D = …; () => … a is C …`): the env field is the union
-  // box (kind 4). `capturedUnionName` resolves its member set from the parent binding so `is`
-  // narrows; here we only need to know it IS a union value.
-  if capturedKindOf(fnIx, e.identName) == "union" { return true }
-  // A module GLOBAL union binding (a union annotation, or a union-returning
-  // init): top-level `const a = make(42)` / `let w: string | i32 = "a"`.
-  const gi = globalLetOfRead(fnIx, exprIx)
-  if gi >= 0 {
-    return letBindRepKind(gi, -1) == "union" || globalCellKind(gi) == "union"
-  }
-  // While a capture's env field is typed off its initializer from the capturing frame, a
-  // parent local with no loaded slot answers from its own declaration, so the field and the
-  // parent's cell agree. Only there: elsewhere an unloaded ident may be flow-narrowed (D5332).
-  if capInitAsk && declaredSlotOf(exprIx) < 0 {
-    const ud = identDeclOf(exprIx)
-    if ud >= 0 && nodeAt(ud) is LetDecl {
-      return letBindRepKind(ud, fnIx) == "union"
-    }
-  }
-  // A read asked outside the frame declaring it reads its binding's cell there, as converted.
-  if declaredSlotOf(exprIx) < 0 {
-    if readSlotlessOwnLet(exprIx, fnIx) >= 0 {
-      return readRepOf(exprIx, fnIx).rrRead == "union"
-    }
-  }
-  return false
-}
-
-// True if an index read `e` yields the union box: a union-element ref list's cell or a
-// union-valued map's value. False when the read unboxes a narrowed atom or container.
 
 // Whether the elements of the list `arr` (in frame `fnIx`) are value-union boxes, read from its
 // type at this instance.
@@ -11022,39 +10834,6 @@ export function luArmIndexBoxes(ix: i32, fnIx: i32): boolean {
     && repSigKindOfTy(nodeTyAt(ix, fnIx)) == "union"
 }
 
-function exprUnionIndex(e: Index, exprIx: i32, fnIx: i32): boolean {
-  if luArmIndexBoxes(exprIx, fnIx) { return true }
-  if exprRefArray(e.idxArr, fnIx) {
-    // GUARD the slot (same discipline as the struct-element arm — a narrowed
-    // union-arm rebind receiver resolves no slot; OOB otherwise).
-    const slot = refListSlotOfExpr(e.idxArr, fnIx)
-    if slot < 0 || slot >= rlElemTyIx.length { return false }
-    // A cell narrowed to one scalar atom unboxes at the read (D451), exactly as the
-    // Member arm below declines a narrowed field read — the union box is not the value in
-    // this scope. A sub-union narrowing (kind 6 = `null`, or no atom kind at all) keeps the box.
-    if idxNarrowAtomKind(exprIx, fnIx) >= 0 { return false }
-    // The container arms of the same narrowing (D1014): the Ident arm declines a narrowed
-    // ref-array or map for the same reason the atom rule above exists, since the read
-    // unboxes. Without them an un-annotated rebind under the narrow took the union-box
-    // cell while the init emitted the unboxed wrapper — invalid wasm.
-    if placeReadContainerAt(exprIx, fnIx) > 0 { return false }
-    return refListElemIsUnion(e.idxArr, fnIx)
-  }
-  // A bare `m[k]` over a union-valued map yields the value union box — unless the cell is
-  // narrowed to one scalar atom, which the read unboxes (D1025), exactly as the ref-list
-  // arm above declines its narrowed cell. The two index receivers must answer alike, or the
-  // binding claims a box the read does not deliver.
-  const mri = mapReadMvSlot(exprIx, fnIx)
-  if mri >= 0 {
-    if mapReadNarrowedAtomKind(exprIx, fnIx) >= 0 { return false }
-    // The container arms of the same narrowing, exactly as the ref-list arm above declines
-    // them — the read delivers the map or list wrapper, not the box (D1866).
-    if mapReadNarrowedContainer(exprIx, fnIx) { return false }
-    return mvValKindAt(mri) == "union"
-  }
-  return false
-}
-
 // True for `m[k] ?? d` in an instance whose map `m` is a hole read there as holding a nullable
 // number, beside a default that is `null` or that same nullable number: the result is that
 // number's box and the read is its arm.
@@ -11104,8 +10883,6 @@ export function coalHoleNulNumTy(e: BinExpr, fnIx: i32): i32 {
   return vt
 }
 
-// True if a binary `e` (other than an operator over a numeric union) yields the union box:
-// a `??` over a union-valued map or a nullable box, or an assignment whose target is one.
 // Whether `??` node `e`'s operand is a map read the checker narrowed out of a union value.
 export function coalLeftNarrowedFromUnion(e: BinExpr, fnIx: i32): boolean {
   const l = unwrapParen(e.binLeft)
@@ -11113,45 +10890,6 @@ export function coalLeftNarrowedFromUnion(e: BinExpr, fnIx: i32): boolean {
   const st = readNarrowedStoreAt(l, fnIx)
   const su = if st >= 0 { nonNullTy(st) } else { -1 }
   return su >= 0 && su < T.tys.length && tyAt(su) is TyUnion
-}
-
-function exprUnionBin(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
-  // A hole's map read of a nullable number beside a nullable default stays that number's box.
-  if e.binOp == "??" && coalHoleNulNumRead(e, fnIx) { return true }
-  // A map read narrowed out of a union value is no slot's box: the `??` is its checked type.
-  if e.binOp == "??" && coalLeftNarrowedFromUnion(e, fnIx) {
-    const nt = nodeTyAt(exprIx, fnIx)
-    return nt >= 0 && repOfTy(nt).rdKind == "union"
-  }
-  const cmu = coalesceMvSlot(exprIx, fnIx)
-  if cmu >= 0 {
-    if mvValKindAt(cmu) == "union" && !mvUnionIsScalarNull(cmu) { return true }
-    // A nullable default keeps a scalar read `S | null`, which is the box (D2253).
-    return coalesceKeepsScalarBox(exprIx, cmu, fnIx)
-  }
-  // A non-map `p ?? q` over a nullable value-union box keeps the box when the default is
-  // itself nullable, since the result is still `T | null`, with no unboxed rep. The `??`
-  // node's own type answers: its rep is the box exactly when the result is one.
-  if e.binOp == "??" {
-    // Before monomorphize a closed `??` is the union its checked type names.
-    if !emitPhaseReached("monomorphized") && callTyClosedIn(exprIx, fnIx) {
-      return coalesceResultUnionName(exprIx, fnIx) != ""
-    }
-    // Over a `null`-typed LHS the value is the default, at the default's rep (D4550).
-    const cnnU = coalesceNulNoneDefaultIx(exprIx, fnIx)
-    if cnnU >= 0 { return exprUnion(cnnU, fnIx) }
-    const cTy = nodeTyAt(exprIx, fnIx)
-    if cTy >= 0 && repOfTy(cTy).rdKind == "union" { return true }
-    // A niche joined to a default of another type is the box the lowering builds (D2373).
-    if coalesceNicheJoinsToBox(exprIx, fnIx) { return true }
-  }
-  // D1589 — an assignment's value is the node `asgReadNode` names, since the value this node
-  // leaves on the stack is `emitExpr` of it. Without it a tail assignment over a nullable box
-  // cell struct.new'd the box as a scalar payload — invalid wasm.
-  if e.binOp == "=" && asgLitWidth(exprIx, fnIx) == "" {
-    return exprUnion(asgReadNode(exprIx, fnIx), fnIx)
-  }
-  return false
 }
 
 // Whether join `ix`, whose checked type is a union, is built as one record or list: it is stamped
@@ -16095,6 +15833,17 @@ export function readRepGen(): i32 {
   return rrGen.at
 }
 
+// What read `rx` holds where it is asked: its read half, or its store half at a storage read,
+// which re-tests the narrowing a map-value, de-nulled, `nulbool` or list-arm conversion (codes
+// 4, 5, 6 and 8) applies.
+function readHeldKind(rr: ReadRep, rx: i32): string {
+  const c = rr.rrConv
+  if isStorageRead(rx) && (c == 4 || c == 5 || c == 6 || c == 8) {
+    return rr.rrStore
+  }
+  return rr.rrRead
+}
+
 // What a read's storage holds: `rsTag` names it and `rsKind` is its cell's rep kind, null for a
 // storage that is no rep kind (`litatom`, `nullitatom`, `type`, an unlowered code, or "").
 type ReadStore = { rsTag: string, rsKind: VKind | null }
@@ -16689,7 +16438,7 @@ function readCallStoreKind(e: Call, rx: i32, fnIx: i32): ReadStore {
     return rsOfKind(ld.rdKind)
   }
   if callIsNulNone(e, rx, fnIx) { return rsOfKind("nulnone") }
-  if exprUnionCall(rx, fnIx) { return rsOfKind("union") }
+  if nodeRepIs(rx, "union", fnIx) { return rsOfKind("union") }
   return rsOfTag("")
 }
 

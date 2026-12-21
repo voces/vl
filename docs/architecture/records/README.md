@@ -159,5 +159,5 @@ names whichever declaration came first.
 Partial. Every record has one row, width is a prefix subtype or a per-row specialisation, and no
 delivery copies a record another name can reach; two producers decide a fresh copy
 (`recSitesLandAt` at check and `ftValueConvertKind`).
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism records`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: records$" tests/cases/known`.
