@@ -2650,7 +2650,10 @@ impl RootIn {
 /// it surfaces downstream as a generic "cannot read" / "cannot resolve import"
 /// diagnostic pointing the user at the wrong problem.
 fn read_utf8(path: &std::path::Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = match path.metadata() {
+        Ok(m) if !m.is_file() && !m.is_dir() => read_once(path)?,
+        _ => std::fs::read(path).ok()?,
+    };
     match String::from_utf8(bytes) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -2662,6 +2665,20 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
             None
         }
     }
+}
+
+/// A pipe, device or other non-regular file, read once per process: a cache lookup's replay and
+/// the compile see the same bytes, and the run is not stored, since a replay cannot repeat it.
+fn read_once(path: &std::path::Path) -> Option<Vec<u8>> {
+    static ONCE: Mutex<Vec<(std::path::PathBuf, Option<Vec<u8>>)>> = Mutex::new(Vec::new());
+    compile_cache::unrepeatable();
+    let mut once = ONCE.lock().unwrap();
+    if let Some((_, bytes)) = once.iter().find(|(p, _)| p == path) {
+        return bytes.clone();
+    }
+    let bytes = std::fs::read(path).ok();
+    once.push((path.to_path_buf(), bytes.clone()));
+    bytes
 }
 
 /// One string-INPUT channel into the compiler module (`src`, `modKey`, `modSrc`,
@@ -10076,7 +10093,8 @@ fn pump_session(
                 // and the cwd, and serves the cache (thin-host: it decides nothing).
                 let kind = cmd_path.read(&mut store)?;
                 let key = cmd_data.read(&mut store)?;
-                if let Some((p, _)) = guest_pending.take() {
+                if let Some((p, before)) = guest_pending.take() {
+                    sink.side_effect |= before;
                     p.abandon();
                 }
                 let opt = kind == "opt";
@@ -10105,7 +10123,8 @@ fn pump_session(
                         file_commit.call(&mut store, 1)?;
                     }
                     Some(compile_cache::GuestGet::Miss(p)) => {
-                        guest_pending = Some((p, sink.side_effect));
+                        // The flag restarts so the entry sees only the effects after its lookup.
+                        guest_pending = Some((p, std::mem::take(&mut sink.side_effect)));
                         file_commit.call(&mut store, 0)?;
                     }
                     None => {
@@ -10119,12 +10138,13 @@ fn pump_session(
                 } else {
                     cmd_data.read(&mut store)?.into_bytes()
                 };
-                if let Some((p, side_before)) = guest_pending.take() {
-                    if sink.side_effect && !side_before {
+                if let Some((p, before)) = guest_pending.take() {
+                    if sink.side_effect {
                         p.abandon();
                     } else {
                         p.put(&data);
                     }
+                    sink.side_effect |= before;
                 }
             }
             CMD_DEFINE => {
@@ -10546,7 +10566,8 @@ fn pump_session(
         }
     }
     // A guest that stopped between its lookup and its result (an unreadable file) stores nothing.
-    if let Some((p, _)) = guest_pending.take() {
+    if let Some((p, before)) = guest_pending.take() {
+        sink.side_effect |= before;
         p.abandon();
     }
     std::io::stdout().flush().ok();

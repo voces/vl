@@ -242,6 +242,12 @@ pub fn shared_reads() -> Option<Reads> {
 }
 
 /// Whether a read made now lands in some action's transcript.
+/// Mark this process's runs unstorable: it read something a replay cannot read again.
+pub fn unrepeatable() {
+    UNREPEATABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+static UNREPEATABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn recording() -> bool {
     RECORDING.with(|r| r.borrow().is_some()) || SHARED_ON.load(std::sync::atomic::Ordering::Acquire)
 }
@@ -474,6 +480,9 @@ impl Action {
     }
 
     fn store(&self, reads: Reads, bytes: &[u8]) {
+        if UNREPEATABLE.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.trace("not stored (unrepeatable read)");
+        }
         let rkey = self.result_key(&reads);
         let rpath = self.result_path(&rkey);
         let mut file = Vec::with_capacity(40 + bytes.len());
