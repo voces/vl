@@ -46,6 +46,7 @@ import {
   valueBoxOfTy,
 } from "./emit_rep"
 import {
+  CapList,
   FC_CLOSURE,
   FC_F32,
   FC_F64,
@@ -89,9 +90,8 @@ import {
   armFieldNames,
   armFieldStoreTy,
   arrLitMint,
-  capCountTbl,
-  capNamesFlat,
-  capStartTbl,
+  capLists,
+  capMemoArmed,
   cboxReadsCell,
   cboxStoreCells,
   cloCellTarget,
@@ -108,7 +108,6 @@ import {
   fRetVoid,
   fc,
   fnIndexBySid,
-  fnInstOrigin,
   fnNestUsed,
   fnParent,
   fnStmts,
@@ -171,7 +170,6 @@ import {
 import { unwrittenMapReadTy } from "./unwritten_read"
 import {
   adoptedTyAt,
-  externValueSeen,
   litRetUnionIx,
   mapUnboxTyOf,
   nodeRepStamped,
@@ -184,6 +182,8 @@ import {
   fnrepResultTyOf,
 } from "./fnrep_state"
 import {
+  declKeyOf,
+  declMovedOf,
   declOrigOf,
   idCanon,
   identDeclOf,
@@ -515,6 +515,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  nodeChildrenPushRev,
   nodeSpineChildren,
   shapeTyTestAt,
   spreadArgOf,
@@ -525,7 +526,6 @@ import { recBuildElemTyOf, recBuildTyOf } from "./check_rec_rows"
 import { a20RetWalk } from "./check_nj_gate"
 import { letDeclFn } from "./check_decl_scan"
 import { nodeTyProvesNonNull, nodeUnionName } from "./check_emit_queries"
-import { isNumIntrinsicName } from "./check_getter_effects"
 import {
   mapPinReadTy,
   nodeTyMapValIsLitUnion,
@@ -538,7 +538,6 @@ import {
   atomicIntrinsicIsVoid,
   fsIntrinsicSlot,
   fsRetIsVoid,
-  nameIsEmitterIntrinsic,
   nameIsMemBulkIntrinsic,
   nameIsMemStoreIntrinsic,
 } from "./check_intrinsics"
@@ -648,8 +647,7 @@ import {
   bodyLetOfRead,
   callMemProp,
   callOriginOf,
-  capIsBound,
-  isBuiltinFnName,
+  fnLetOfRead,
   listIsTestedIdent,
   litLexIsMember,
   moduleLocalLetOfRead,
@@ -657,6 +655,7 @@ import {
   objFieldVal,
   objLitDropsField,
   objLitNeedsOrderStash,
+  parentLetOf,
   parentLetOwnedBy,
   parentLetReadAt,
   parentLoopOfDecl,
@@ -670,32 +669,15 @@ import {
 } from "./emit_base"
 import {
   atomSrcTyAt,
-  capBind,
   capMemoEdits,
   capMemoGenKey,
-  capMemoUsable,
-  capSibStack,
-  capTrailName,
-  capTrim,
-  captureLoopNodeOf,
-  captureLoopVarDeclOf,
-  captureLoopVarIsPair,
-  capturedBindingFrameOf,
   copyReadIsUnnarrowed,
   fnStmtsPosOf,
   frameElemLoopOfRead,
-  moduleLoopEnclosing,
-  nestedFnDeclaredIn,
-  nfdWalkEnter,
-  nfdWalkLeave,
   nodeRepTyAt,
   nodeTyAt,
   numLitTyWidth,
   numLitWidth,
-  parentBindingFrameArenaOf,
-  parentBindingFrameAt,
-  parentBindingFrameOf,
-  parentBindingOf,
   readNarrowedTyAt,
   scopeTyAt,
 } from "./emit_capture_frames"
@@ -830,7 +812,6 @@ import {
   variantFieldMayOmit,
 } from "./emit_lit_atoms"
 import {
-  LF_UNPLACED,
   asgReadNarrowSet,
   asgUnwidenPrim,
   criFnIsAnonLambda,
@@ -841,7 +822,6 @@ import {
   letInitTyVariantRow,
   lfCloneOnChain,
   lfFlatAt,
-  lfFnAt,
   lfResolveAt,
   memNarrowVariantIndex,
   narrowedFnTyOf,
@@ -989,13 +969,11 @@ import {
   cloNameSigKeyTy,
   declaredStructIndex,
   drwFieldClosure,
-  enclosingLoopVarBinds,
   fnBlockShadowsAt,
   frameBodyEnd,
   identBindingOfRead,
   identFnTypeAnnNodeOfRead,
   letAnnIsUnion,
-  outerFrameBinds,
   paramStructIndex,
   readPosIn,
   sigKeyOfTy,
@@ -1073,7 +1051,7 @@ import {
   unionStoreAtomKind,
 } from "./emit_union_casts"
 import { variantFieldIndex, variantRowFieldTysSame } from "./emit_variant_sig"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   emitPassGen,
   memoGenAdvance,
@@ -1084,7 +1062,6 @@ import {
   memoPassMoved,
   tyRegWrites,
 } from "./memo"
-import { lazyUnkept } from "./lazy_check"
 import { recNarrowRecordOf, recRepWidens } from "./check_bind_adopt"
 import {
   recEnclosingFn,
@@ -3827,17 +3804,6 @@ function repABNoteNameResult(sid: i32, scoped: i32) {
 }
 
 // ── capture analysis (closures) ───────────────────────────────────────────────
-// The `fnStmts` position of the lifted function whose capture list is being computed, so
-// `capRecord` can ask whether an enclosing frame binds a name without threading it through
-// `capScan`'s recursion. Sound because `capComputeNamesOf` is the only entry point.
-let capFrame: i32 = -1
-// Set by `capScan`'s `Ident` arm for the one `capRecord` it makes: the identifier is read as a
-// value rather than named as a call's callee (`capCalleeIx`), so a function it names needs a cell.
-let capValueRead = false
-let capCalleeIx: i32 = -1
-// Set when the frame being computed reads itself as a value; `capComputeNamesOf` answers it.
-let capSelfCell = false
-
 // The capture name standing for the cell of function `fe`, which no source identifier can spell.
 export function capCellName(fe: i32): string { return "#cell:" + i32ToStr(fe) }
 
@@ -3855,535 +3821,255 @@ export function capCellTargetOf(name: string): i32 {
   return v
 }
 
+// Whether `d` is a module global's declaration, addressable from every frame.
+function declIsGlobal(d: i32): boolean {
+  if !(nodeAt(d) is LetDecl) { return false }
+  const g = globalLetOfSid(sidOfNode(d))
+  return g >= 0 && (g == d || declKeyOf(g) == declKeyOf(d))
+}
+
+// What a function's body reads and declares: its identifiers in source order, a call's
+// callee as `-1 - ix`, and the key of each declaration it makes, nested functions' included.
+type BodyReads = { brReads: i32[], brDecls: {[i32]: boolean} }
+
+function bodyReadsOf(fn: FuncDecl): BodyReads {
+  const out: BodyReads = { brReads: [], brDecls: Map() }
+  const own = (d: i32) => {
+    if d >= 0 { out.brDecls[declKeyOf(d)] = true }
+  }
+  for p in fn.fnParams { own(p) }
+  const work: i32[] = [fn.fnBody]
+  let callee = -1
+  while work.length > 0 {
+    const ix = work.pop() ?? -1
+    if ix < 0 || ix >= P.nodes.length { continue }
+    const n = nodeAt(ix)
+    if n is Ident {
+      out.brReads.push(if ix == callee { -1 - ix } else { ix })
+    } else if n is FuncDecl {
+      own(ix)
+      for p in n.fnParams { own(p) }
+      work.push(n.fnBody)
+    } else if n is IsExpr {
+      if !shapeTyTestAt(ix) { work.push(isExprKid(n)) }
+    } else {
+      if n is LetDecl || n is ForRange { own(ix) }
+      if n is ForIn {
+        own(n.fiDecl1)
+        own(n.fiDecl2)
+      }
+      if n is Call { callee = n.callFn }
+      nodeChildrenPushRev(ix, work)
+    }
+  }
+  return out
+}
+
+// The functions whose captures are being computed, so two that call each other do not recur.
+const capStack: i32[] = []
+
+// The captures of the lifted function at `fnStmts[fe]`, in encounter order, which is env-field
+// order: each declaration its body reads that neither it nor the module makes. A nested function
+// it names adds that function's own captures, since the function's env is built in this frame.
+function capWalk(fe: i32): CapList {
+  const out: CapList = { cpNames: [], cpDecls: [] }
+  const fn = nodeAt(fnStmts[fe])
+  if !(fn is FuncDecl) { return out }
+  const body = bodyReadsOf(fn)
+  const take = (name: string, d: i32) => {
+    if !body.brDecls.has(declKeyOf(d)) && !strListHas(out.cpNames, name) {
+      out.cpNames.push(name)
+      out.cpDecls.push(d)
+    }
+  }
+  let selfCell = false
+  capStack.push(fe)
+  for r in body.brReads {
+    const ix = if r < 0 { -1 - r } else { r }
+    const d = declMovedOf(identDeclOf(ix))
+    if d < 0 || declIsGlobal(d) { continue }
+    const dn = nodeAt(d)
+    if dn is FuncDecl {
+      const pos = nestedFnPosOf(d, fe)
+      if pos < 0 { continue }
+      const cell = r >= 0 && capCellEligible(pos)
+      if pos == fe {
+        selfCell = selfCell || cell
+      } else if !i32ListHas(capStack, pos) {
+        const sub = capWalk(pos)
+        let i = 0
+        while i < sub.cpNames.length {
+          const t = capCellTargetOf(sub.cpNames[i])
+          if t < 0 || fnParent[t] != fe { take(sub.cpNames[i], sub.cpDecls[i]) }
+          i = i + 1
+        }
+        // A value read outside the declaring frame reaches the env that frame keeps through the
+        // function's cell. One capturing nothing is a constant closure and needs none.
+        if cell && fnParent[pos] != fe && sub.cpNames.length > 0 {
+          take(capCellName(pos), d)
+        }
+      }
+    } else if dn is LetDecl || dn is Param || dn is LoopVar || dn is ForRange {
+      take(identNameAt(ix), d)
+    }
+  }
+  capStack.pop()
+  // A function that reads itself as a value takes its own cell only beside another capture.
+  if selfCell
+    && out.cpNames.length > 0
+    && !strListHas(out.cpNames, capCellName(fe)) {
+    out.cpNames.push(capCellName(fe))
+    out.cpDecls.push(fnStmts[fe])
+  }
+  return out
+}
+
+// The `fnStmts` position of the nested or block-local function `d` as frame `fe` reads it, an
+// instance's per-pin clone included; -1 for a module function or one no longer lifted.
+function nestedFnPosOf(d: i32, fe: i32): i32 {
+  const p = fnStmtsPosOf(d)
+  const c = lfCloneOnChain(p, fe)
+  const pos = if c >= 0 { c } else { p }
+  if pos < 0 || fnParent[pos] < 0 && lfBlockOf(pos) < 0 { return -1 }
+  return pos
+}
+
 // Whether a value read of function `fe` from another frame goes through `fe`'s cell: a nested
 // function declared by statement, since a lambda's every evaluation is a new value.
 function capCellEligible(fe: i32): boolean {
-  if fe < 0 || fe >= fnParent.length || fe >= fnStmts.length { return false }
   return fnParent[fe] >= 0 && !criFnIsAnonLambda(fe)
 }
 
-// The captured-variable names of the lifted function at `fnStmts[fe]`, in encounter order,
-// which is env-field order, by direct walk. A capture is a free variable: read in the body,
-// and not a param, a body `let`, a module global or a lifted function name — the last two
-// unless an enclosing frame binds it (`capRecord`). Callers go through `captureNamesOf`.
-export function capComputeNamesOf(fe: i32) {
-  const caps: string[] = []
-  if fe < 0 || fe >= fnStmts.length { return caps }
-  capFrame = fe
-  const fn = nodeAt(fnStmts[fe])
-  if fn is FuncDecl {
-    const bound: {[string]: i32} = Map()
-    const params = fn.fnParams
-    let pi = 0
-    while pi < params.length {
-      const p = nodeAt(params[pi])
-      if p is Param { bound[p.parName] = 1 }
-      pi = pi + 1
-    }
-    const savedSelf = capSelfCell
-    capSelfCell = false
-    capCalleeIx = -1
-    nfdWalkEnter()
-    capScan(fn.fnBody, bound, caps)
-    nfdWalkLeave()
-    // A function that reads itself as a value takes its own cell, but only when it captures
-    // something else: with nothing captured its one constant closure is already one value.
-    const self = capCellName(fe)
-    if capSelfCell && caps.length > 0 && !strListHas(caps, self) {
-      caps.push(self)
-    }
-    capSelfCell = savedSelf
-  }
-  return caps
-}
+const capNone: CapList = { cpNames: [], cpDecls: [] }
+let capMemo: {[i32]: CapList} = Map()
 
-// The captured-variable names of the lifted function at `fnStmts[fe]` — from the capture
-// cache when it is valid (the emission phases), else from the pass memo, else by direct walk
-// (the rewrite and monomorphize phases, which still mutate bodies). A fresh small array
-// either way, since a `string[][]` cache row is not self-host-emittable.
-export function captureNamesOf(fe: i32) {
-  if !fnNestUsed {
-    const none: string[] = []
-    return none
+// The captures of the lifted function at `fnStmts[fe]`: the capture cache's once it is built,
+// else the pass memo's, else a walk. The memo lives within one armed pass and is dropped when a
+// node is minted or the pass reports an edit that mints none.
+function capsOf(fe: i32): CapList {
+  if !fnNestUsed || fe < 0 || fe >= fnStmts.length { return capNone }
+  if emitPhaseReached("capsCached") && fe < capLists.length {
+    return capLists[fe]
   }
-  if emitPhaseReached("capsCached") && fe >= 0 && fe < capStartTbl.length {
-    const caps: string[] = []
-    const start = capStartTbl[fe]
-    const cnt = capCountTbl[fe]
-    let ci = 0
-    while ci < cnt {
-      caps.push(capNamesFlat[start + ci])
-      ci = ci + 1
-    }
-    return caps
-  }
-  if capMemoUsable(fe) { return capMemoNamesOf(fe) }
-  return capComputeNamesOf(fe)
-}
-
-// The number of captured variables of the lifted function at `fnStmts[fe]` —
-// O(1) from the cache when valid, else the memo's or the direct walk's length.
-export function captureCountOf(fe: i32) {
-  if emitPhaseReached("capsCached") && fe >= 0 && fe < capCountTbl.length {
-    return capCountTbl[fe]
-  }
-  const caps = captureNamesOf(fe)
-  return caps.length
-}
-
-// The pass memo: `captureNamesOf`'s walk kept within one armed pass, laid out as the capture
-// cache is. The memo is dropped when the pass ends, when a node is minted, or when the pass
-// reports an edit that mints nothing, so no answer outlives the tree it describes.
-// `capMemoStamp[fe]` is 1 where the memo holds `fe`'s answer, -1 where it does not.
-let capMemoStamp: i32[] = []
-let capMemoStart: i32[] = []
-let capMemoCount: i32[] = []
-let capMemoFlat: string[] = []
-
-// `capComputeNamesOf(fe)` through the pass memo; the caller has checked `capMemoUsable`.
-function capMemoNamesOf(fe: i32): string[] {
+  if !capMemoArmed { return capWalk(fe) }
   let moved = memoPassMoved(capMemoGenKey, 0)
   moved = memoMoved(capMemoGenKey, 1, P.nodes.length) || moved
   moved = memoMoved(capMemoGenKey, 2, capMemoEdits) || moved
   moved = memoMoved(capMemoGenKey, 3, arenaEpochNow()) || moved
   moved = memoMoved(capMemoGenKey, 4, arenaRefWritesNow()) || moved
   moved = memoMoved(capMemoGenKey, 5, fnStmts.length) || moved
-  if moved {
-    capMemoStamp = []
-    capMemoStart = []
-    capMemoCount = []
-    capMemoFlat = []
-  }
-  if fe < 0 { return capComputeNamesOf(fe) }
-  while capMemoStamp.length <= fe {
-    capMemoStamp.push(0 - 1)
-    capMemoStart.push(0)
-    capMemoCount.push(0)
-  }
-  if capMemoStamp[fe] == 1 {
-    // A hit leaves `capFrame` where the walk it stands for would have left it.
-    capFrame = fe
-    const hit: string[] = []
-    const start = capMemoStart[fe]
-    let ci = 0
-    while ci < capMemoCount[fe] {
-      hit.push(capMemoFlat[start + ci])
-      ci = ci + 1
-    }
-    return hit
-  }
-  const caps = capComputeNamesOf(fe)
-  capMemoStamp[fe] = 1
-  capMemoStart[fe] = capMemoFlat.length
-  capMemoCount[fe] = caps.length
-  let ci = 0
-  while ci < caps.length {
-    capMemoFlat.push(caps[ci])
-    ci = ci + 1
-  }
+  if moved { capMemo = Map() }
+  const hit = capMemo.get(fe)
+  if hit != null { return hit }
+  const caps = capWalk(fe)
+  capMemo[fe] = caps
   return caps
 }
 
-// A module global and a lifted function name are addressable directly from inside a lifted
-// function, so neither is a capture — unless an enclosing frame binds the same name, when
-// the identifier denotes that binding and dropping it leaves the body reading `global.get`.
-// It deliberately binds the local: a closure written before a shadowing `let` captures it.
-function capRecord(
-  name: string,
-  bound: {[string]: i32},
-  caps: string[],
-  atIx: i32,
-) {
-  const valueRead = capValueRead
-  capValueRead = false
-  // A cell rides every env between its function's declaring frame, which owns it, and a reader.
-  // A nested body is scanned inline, so the owner is also the scope binding the function's name.
-  const cellOf = capCellTargetOf(name)
-  if cellOf >= 0 {
-    if cellOf < fnParent.length && fnParent[cellOf] == capFrame { return 0 }
-    if cellOf < fnStmts.length {
-      const decl = nodeAt(fnStmts[cellOf])
-      if decl is FuncDecl && capIsBound(bound, decl.fnName) { return 0 }
-    }
-    if !strListHas(caps, name) { caps.push(name) }
-    return 0
+// Fills the capture cache, one row per lifted function. Only a nested function or a lambda can
+// capture, so a module's own functions are never walked.
+export function capListsBuild(roots: {[i32]: boolean}) {
+  const lists: CapList[] = []
+  let fe = 0
+  while fe < fnStmts.length {
+    lists.push(
+      if fnNestUsed && !(roots[fnStmts[fe]] ?? false) { capWalk(fe) } else { capNone },
+    )
+    fe = fe + 1
   }
-  if capIsBound(bound, name) { return 0 }
-  // An extern is a module-level import, addressable from any frame like a function; only a
-  // program that reads one as a value can meet it here.
-  if (
-    globalIndexOf(name) >= 0
-    || fnIndexOfAt(sidOf(name), -1, atIx) >= 0
-    || (externValueSeen() && externLinkOf(name) >= 0)
-  ) {
-    if parentBindingFrameAt(capFrame, name, atIx) < 0 {
-      // The module scope is the one enclosing scope the frame walk cannot reach, and it has
-      // a binding form that is not a global: a top-level `for` variable. Without it a closure
-      // in a top-level loop body addresses the module function instead of the loop variable.
-      if moduleLoopEnclosing(capFrame, name) < 0 {
-        const sib = capSiblingFe(name, atIx)
-        const nsub = capSiblingFold(sib, bound, caps)
-        if valueRead { capCellNote(sib, nsub, caps) }
-        return 0
-      }
-    }
-  }
-  // A top-level function the lazy check did not keep is module scope as well; a site that reaches
-  // its body is the pruned-body error, not a capture.
-  if lazyUnkept(identDeclOf(atIx)) { return 0 }
-  // The builtin-name exemption is positional and lives in `capScan`'s `Call` arm, not here:
-  // a builtin name denotes instructions where it is called and nowhere else, so filtering it
-  // at every identifier would suppress a genuine capture of a local sharing the name.
-  if strListHas(caps, name) { return 0 }
-  caps.push(name)
-  return 0
+  capLists = lists
 }
 
-// The nested function `name` denotes at `atIx` from the frame being computed, or -1.
-function capSiblingFe(name: string, atIx: i32): i32 {
-  if capFrame < 0 || capFrame >= fnStmts.length { return -1 }
-  // The same outward walk `fnIndexOfInScopeSid` takes, and for the same reason: only a
-  // NESTED function is found, so a module-level callee resolves to -1 and folds in nothing.
-  let pp = capFrame
-  let fe = 0 - 1
-  let steps = 0
-  while pp >= 0 && steps <= fnStmts.length {
-    const hit = nestedFnDeclaredIn(name, pp)
-    if hit >= 0 {
-      fe = hit
-      pp = 0 - 1
-    } else {
-      if pp < fnParent.length { pp = fnParent[pp] } else { pp = 0 - 1 }
-    }
-    steps = steps + 1
-  }
-  // A placed read takes the block-local scopes' answer instead, so a function declared later
-  // or in a closed block is not it; a per-pin clone stands in, as in `lfResolveAt`.
-  // A later instance's minted name has no lexical row, so the frame chain's answer stands.
-  const lf = lfFnAt(sidOf(name), atIx)
-  const inst = fe >= 0 && fe < fnInstOrigin.length && fnInstOrigin[fe] >= 0
-  if (
-    lf != LF_UNPLACED
-    && !(lf >= 0 && fe >= 0 && lfBlockOf(fe) < 0)
-    && !(lf < 0 && inst)
-  ) {
-    fe = 0 - 1
-    // A module-scope block's local function has no parent frame, yet captures that block.
-    if (
-      lf >= 0
-      && lf < fnParent.length
-      && (fnParent[lf] >= 0 || lfBlockOf(lf) >= 0)
-    ) {
-      fe = lf
-    }
-    if lf >= 0 {
-      const lc = lfCloneOnChain(lf, capFrame)
-      if lc >= 0 { fe = lc }
-    }
-  }
-  return fe
+export function captureNamesOf(fe: i32): string[] { return capsOf(fe).cpNames }
+
+export function captureCountOf(fe: i32): i32 {
+  return capsOf(fe).cpNames.length
 }
 
-// A SIBLING's free names are the caller's captures too: `j` calling `k` builds `k`'s env
-// inside `j`, so every name `k` needs from an outer frame rides `j`'s env. Returns how
-// many `fe` has, or -1 when `fe` is none, the frame itself, or a sibling already being walked.
-function capSiblingFold(fe: i32, bound: {[string]: i32}, caps: string[]): i32 {
-  if fe < 0 || fe == capFrame { return -1 }
-  let si = 0
-  while si < capSibStack.length {
-    if capSibStack[si] == fe { return -1 }
-    si = si + 1
-  }
-  capSibStack.push(fe)
-  const savedFrame = capFrame
-  const sub = capComputeNamesOf(fe)
-  capFrame = savedFrame
-  capSibStack.pop()
-  let ci = 0
-  while ci < sub.length {
-    capRecord(sub[ci], bound, caps, -1)
-    ci = ci + 1
-  }
-  return sub.length
-}
+// A capture's declaration in the frame that owns it: `crDecl` a `Param`, `LetDecl`, `LoopVar` or
+// `ForRange`, -1 for none, `crFn` the owning function's node, -1 for the module's, and `crLoop`
+// the frame's own copy of the loop declaring a loop variable, else -1.
+type CapRef = { crDecl: i32, crFn: i32, crLoop: i32 }
+const capRefNone: CapRef = { crDecl: -1, crFn: -1, crLoop: -1 }
 
-// A value read of nested function `fe` outside its declaring frame takes `fe`'s cell, so the
-// read reaches the env that frame keeps. `nsub` is `fe`'s capture count from the fold; with
-// none, `fe` is one constant closure and needs no cell. A read in the frame itself asks
-// `capComputeNamesOf`, which alone knows the frame's own count once its walk ends.
-function capCellNote(fe: i32, nsub: i32, caps: string[]) {
-  if !capCellEligible(fe) || fnParent[fe] == capFrame { return 0 }
-  if fe == capFrame {
-    capSelfCell = true
-    return 0
+// Declaration `d` as the frame at `fnStmts` position `pos`, or the nearest one enclosing it,
+// declares it under `name`; an instance's frame answers its own copy.
+function declOnChain(pos: i32, d: i32, name: string): CapRef {
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if dn == null || dn is FuncDecl || declIsGlobal(d) { return capRefNone }
+  const inLoop = dn is LoopVar || dn is ForRange
+  const sid = sidOf(name)
+  let p = pos
+  while p >= 0 && p < fnStmts.length {
+    const fn = nodeAt(fnStmts[p])
+    if fn is FuncDecl {
+      const lp = if inLoop { parentLoopOfDecl(fn.fnBody, sid, d) } else { -1 }
+      const own = if lp >= 0 { if dn is ForRange { lp } else { d } } else if inLoop { -1 } else { fnDeclOf(fn, d, name) }
+      if own >= 0 { return { crDecl: own, crFn: fnStmts[p], crLoop: lp } }
+    }
+    p = fnParent[p]
   }
-  if nsub <= 0 { return 0 }
-  const name = capCellName(fe)
-  if !strListHas(caps, name) { caps.push(name) }
-  return 0
-}
-
-// Walk a statement or expression subtree collecting free-variable captures. `bound` holds
-// the names the scopes open at this point bind: a `let` binds to the end of its block and a
-// loop variable to the end of its loop, as the checker scopes them. A nested `FuncDecl` is
-// scanned against its own bound set and folds only its free names into this one.
-export function capScan(ix: i32, bound: {[string]: i32}, caps: string[]) {
-  if ix < 0 { return 0 }
-  const n = nodeAt(ix)
-  match n {
-    FuncDecl => {
-      capScanFunc(n, bound, caps)
-      return 0
-    }
-    Block => {
-      const stmts = n.blkStmts
-      let i = 0
-      const mark = capTrailName.length
-      while i < stmts.length {
-        capScan(stmts[i], bound, caps)
-        i = i + 1
-      }
-      if capTrailName.length > mark { capTrim(bound, mark) }
-      return 0
-    }
-    LetDecl => {
-      if n.letInit >= 0 { capScan(n.letInit, bound, caps) }
-      capBind(bound, n.letName)
-      return 0
-    }
-    RetStmt => {
-      if n.retArg >= 0 { capScan(n.retArg, bound, caps) }
-      return 0
-    }
-    IfStmt => {
-      capScanIf(ix, bound, caps)
-      return 0
-    }
-    WhileStmt => {
-      capScan(n.whileCond, bound, caps)
-      capScan(n.whileBody, bound, caps)
-      return 0
-    }
-    ForRange => {
-      capScan(n.frFrom, bound, caps)
-      capScan(n.frTo, bound, caps)
-      if n.frStep >= 0 { capScan(n.frStep, bound, caps) }
-      const rmark = capTrailName.length
-      capBind(bound, n.frVar)
-      capScan(n.frBody, bound, caps)
-      capTrim(bound, rmark)
-      return 0
-    }
-    ForIn => {
-      capScanForIn(n, bound, caps)
-      return 0
-    }
-    Ident => {
-      capValueRead = ix != capCalleeIx
-      capRecord(n.identName, bound, caps, ix)
-      return 0
-    }
-    Call => {
-      capCalleeIx = n.callFn
-      if !capCalleeExempt(ix, n, bound) { capScan(n.callFn, bound, caps) }
-      capScanEach(n.callArgs, bound, caps)
-      return 0
-    }
-    BinExpr => {
-      capScan(n.binLeft, bound, caps)
-      capScan(n.binRight, bound, caps)
-      return 0
-    }
-    Unary => {
-      capScan(n.unArg, bound, caps)
-      return 0
-    }
-    Paren => {
-      capScan(n.parInner, bound, caps)
-      return 0
-    }
-    Member => {
-      capScan(n.memObj, bound, caps)
-      return 0
-    }
-    OptMember => {
-      capScan(n.omObj, bound, caps)
-      return 0
-    }
-    Index => {
-      capScan(n.idxArr, bound, caps)
-      capScan(n.idxIndex, bound, caps)
-      return 0
-    }
-    IsExpr => {
-      if !shapeTyTestAt(ix) { capScan(isExprKid(n), bound, caps) }
-      return 0
-    }
-    AsExpr => {
-      capScan(n.asObj, bound, caps)
-      return 0
-    }
-    ObjLit => {
-      capScanFields(n.objFields, bound, caps)
-      return 0
-    }
-    ArrayLit => {
-      capScanEach(n.arrElems, bound, caps)
-      return 0
-    }
-    Spread => {
-      capScan(n.spdArg, bound, caps)
-      return 0
-    }
-    // Literals, declarations and a match (lowered to an if before emit) reach no capture.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | MatchExpr | ImportDecl | LoopVar | ShapeForm => {}
-  }
-  return 0
-}
-
-function capScanEach(xs: i32[], bound: {[string]: i32}, caps: string[]) {
-  let i = 0
-  while i < xs.length {
-    capScan(xs[i], bound, caps)
-    i = i + 1
+  // The module's own, or one whose function an instance or an uncalled function's stub replaced.
+  return {
+    crDecl: d,
+    crFn: -1,
+    crLoop: if dn is ForRange { d } else { loopVarLoop(d) },
   }
 }
 
-function capScanFields(fields: i32[], bound: {[string]: i32}, caps: string[]) {
-  let i = 0
-  while i < fields.length {
-    const f = nodeAt(fields[i])
-    if f is FieldInit { capScan(f.fiValue, bound, caps) }
-    i = i + 1
+// The `Param` or `LetDecl` of function `fn` that `d` is or copies, or -1. A parameter a rewrite
+// moved to a `let` of its own (a respelled shadow's seed) is that `let` under its name.
+function fnDeclOf(fn: FuncDecl, d: i32, name: string): i32 {
+  const key = declKeyOf(d)
+  const li = parentLetOf(fn.fnBody, name)
+  if li >= 0 && declKeyOf(li) == key { return li }
+  if nodeAt(d) is LetDecl { return bodyLetOfDecl(fn.fnBody, d) }
+  for p in fn.fnParams {
+    if declKeyOf(p) == key { return p }
   }
+  return -1
 }
 
-// The arms below are kept out of `capScan`'s frame: it recurses once per level of nesting, so
-// every local an arm declares is paid at every level of a deep body.
-function capScanFunc(n: FuncDecl, bound: {[string]: i32}, caps: string[]) {
-  if !fnNameIsLambda(n.fnName) { capBind(bound, n.fnName) }
-  // A nested function's free variables that this scope does not bind are transitive
-  // captures: the nested closure's env is built inside this lifted function, so a name the
-  // nested body needs from an outer frame must ride this env too. Scan the nested body
-  // against its own bound set, then filter the frees through `capRecord`.
-  const ibound: {[string]: i32} = Map()
-  const iparams = n.fnParams
-  let ipi = 0
-  while ipi < iparams.length {
-    const ip = nodeAt(iparams[ipi])
-    if ip is Param { ibound[ip.parName] = 1 }
-    ipi = ipi + 1
-  }
-  if !fnNameIsLambda(n.fnName) { ibound[n.fnName] = 1 }
-  const ifree: string[] = []
-  capScan(n.fnBody, ibound, ifree)
-  let ifi = 0
-  while ifi < ifree.length {
-    capRecord(ifree[ifi], bound, caps, -1)
-    ifi = ifi + 1
-  }
+// Capture `name` of lifted function `fe`.
+function capRefOf(fe: i32, name: string): CapRef {
+  const caps = capsOf(fe)
+  const i = strListIndexOf(caps.cpNames, name)
+  return if i >= 0 { declOnChain(fnParent[fe], caps.cpDecls[i], name) } else { capRefNone }
 }
 
-function capScanIf(ix: i32, bound: {[string]: i32}, caps: string[]) {
-  // An `else if` chain is walked along its spine.
-  let cur = ix
-  while cur >= 0 {
-    const c = nodeAt(cur)
-    cur = -1
-    if c is IfStmt {
-      capScan(c.ifCond, bound, caps)
-      capScan(c.ifThen, bound, caps)
-      if c.ifElse >= 0 {
-        if nodeAt(c.ifElse) is IfStmt {
-          cur = c.ifElse
-        } else {
-          capScan(c.ifElse, bound, caps)
-        }
-      }
-    }
-  }
+// The `Param` or `LetDecl` capture `name` of lifted function `fe` reads; -1 for a loop variable.
+export function parentBindingOf(fe: i32, name: string): i32 {
+  const d = capRefOf(fe, name).crDecl
+  return if d >= 0 && (nodeAt(d) is Param || nodeAt(d) is LetDecl) { d } else { -1 }
 }
 
-function capScanForIn(n: ForIn, bound: {[string]: i32}, caps: string[]) {
-  capScan(n.fiIter, bound, caps)
-  const imark = capTrailName.length
-  capBind(bound, n.fiVar)
-  if n.fiVar2 != "" { capBind(bound, n.fiVar2) }
-  capScan(n.fiBody, bound, caps)
-  capTrim(bound, imark)
+// The node of the function owning capture `name` of lifted function `fe`; -1 for the module.
+export function parentBindingFrameArenaOf(fe: i32, name: string): i32 {
+  return capRefOf(fe, name).crFn
 }
 
-// Whether a call's callee name is exempt from capture: a builtin or intrinsic in callee position.
-function capCalleeExempt(ix: i32, n: Call, bound: {[string]: i32}): boolean {
-  // The one place a builtin or intrinsic name is exempt from capture, and it is a position,
-  // not a name filter: in callee position `print` or `Map` denote instructions the emitter
-  // lowers inline, and anywhere else the same spelling is an ordinary identifier that must
-  // be captured. Three lists partition the exempt names; the third needs the guard below.
-  let skipCallee = false
-  const cal = nodeAt(unwrapParen(n.callFn))
-  if cal is Ident {
-    if isBuiltinFnName(cal.identName) { skipCallee = true }
-    // The dunder family, the numeric one and the `extern` imports take one shadowing guard
-    // : `emitCall`'s arms for them are gated on `identNameIsUserBound`, so a call whose
-    // name the frame binds routes to the value, and the closure's env must carry it for the
-    // gate to find. The condition is the one under which the emitter writes the call.
-    if (
-      nameIsEmitterIntrinsic(cal.identName)
-      || isNumIntrinsicName(cal.identName)
-      || externLinkOf(cal.identName) >= 0
-    ) {
-      let shadowed = capIsBound(bound, cal.identName)
-      if fnIndexOfNode(unwrapParen(n.callFn)) >= 0 { shadowed = true }
-      if globalIndexOf(cal.identName) >= 0 { shadowed = true }
-      if (
-        externLinkOf(cal.identName) >= 0
-        && capFrame >= 0
-        && capFrame < fnStmts.length
-      ) {
-        // An outer frame's loop variable binds only inside its own loop.
-        if outerFrameBinds(capFrame, fnStmts[capFrame], cal.identName) {
-          shadowed = true
-        } else if moduleLoopEnclosing(capFrame, cal.identName) >= 0 {
-          shadowed = true
-        }
-      } else if parentBindingFrameAt(capFrame, cal.identName, ix) >= 0 {
-        shadowed = true
-      } else if moduleLoopEnclosing(capFrame, cal.identName) >= 0 {
-        // The frame walk stops short of the module scope, whose `for` variable is a
-        // start-function local: `capRecord` reads the same table for the same reason.
-        shadowed = true
-      }
-      if !shadowed { skipCallee = true }
-    }
-  }
-  return skipCallee
+// The loop whose variable capture `name` of lifted function `fe` reads, or -1.
+export function captureLoopNodeOf(fe: i32, name: string): i32 {
+  return capRefOf(fe, name).crLoop
 }
 
-// The `fnStmts` position of the lifted function `fnIx` when `name` is one of its captures, or
-// -1. The capture channel for the expression classifiers, which resolve the capture through
-// `parentBindingOf(fe, name)`, the binding `captureValKind` types the env field off.
-function capturedFrameOf(fnIx: i32, name: string): i32 {
-  if fnIx < 0 || !fnNestUsed { return -1 }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return -1 }
-  if !strListHas(captureNamesOf(fe), name) { return -1 }
-  return fe
+// The loop variable capture `name` of lifted function `fe` reads, a range loop its own; or -1.
+export function captureLoopVarDeclOf(fe: i32, name: string): i32 {
+  const c = capRefOf(fe, name)
+  return if c.crLoop >= 0 { c.crDecl } else { -1 }
 }
 
-// The iterable of the `for-in` whose loop variable binds a captured `name` of lifted frame
-// `fe`, or -1 — the third storage class of a capture, and the one with no declaration
-// node, so `captureValKind` would fall to its i32 default whatever the iterated element is.
-// Asked only where `parentBindingOf` declines, which is the right precedence by construction.
-export function captureLoopVarIterOf(fe: i32, name: string): i32 {
-  const lp = captureLoopNodeOf(fe, name)
-  if lp < 0 { return -1 }
-  const ln = nodeAt(lp)
+// The iterable of the `for-in` declaring `c`, or -1.
+function capIterOf(c: CapRef): i32 {
+  const ln = if c.crLoop >= 0 { nodeAt(c.crLoop) } else { null }
   if !(ln is ForIn) { return -1 }
-  // A module-scope `for` variable is a start-function local, typed with the frame -1 its own
-  // `declareForInLocals` call passes, which is what the callers' frame reads answer.
-  const par = parentBindingFrameOf(fe, name)
-  if par < 0 { return ln.fiIter }
-  return frameBlindIter(ln.fiIter, fnStmts[par])
+  return if c.crFn < 0 { ln.fiIter } else { frameBlindIter(ln.fiIter, c.crFn) }
+}
+
+// Whether `c` is a `for-in`'s second name: a map's value or a sequence's index.
+function capIsPair(c: CapRef): boolean {
+  const ln = if c.crLoop >= 0 { nodeAt(c.crLoop) } else { null }
+  return ln is ForIn && ln.fiDecl2 == c.crDecl
 }
 
 // The node to classify iterable `it` of frame `fnIx` by outside that frame's emission. A bare
@@ -4393,74 +4079,42 @@ export function captureLoopVarIterOf(fe: i32, name: string): i32 {
 function frameBlindIter(it: i32, fnIx: i32): i32 {
   const ek = forInElemKind(it, fnIx)
   if ek != null && ek != "i32" { return it }
-  if fnIx < 0 { return it }
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return it }
-  const itx = unwrapParen(it)
-  if itx < 0 { return it }
-  const itn = nodeAt(itx)
-  if !(itn is Ident) { return it }
-  const li = bodyLetReadAtSid(fn.fnBody, sidOfNode(itx), itx)
-  if li < 0 { return it }
-  const ld = nodeAt(li)
-  if ld is LetDecl {
-    if ld.letInit >= 0 {
-      const iek = forInElemKind(ld.letInit, fnIx)
-      if iek != null && iek != "i32" { return ld.letInit }
-    }
+  const li = fnLetOfRead(fnIx, unwrapParen(it))
+  const ld = if li >= 0 { nodeAt(li) } else { null }
+  if ld is LetDecl && ld.letInit >= 0 {
+    const iek = forInElemKind(ld.letInit, fnIx)
+    if iek != null && iek != "i32" { return ld.letInit }
   }
   return it
 }
 
-// The `for-in` variable an un-annotated captured binding `name` of lifted frame `fe` is a bare
-// copy of, or "". The copy's own cell is typed with the frame's locals in force, which the env
-// field is not, so the field takes the loop variable's type as a direct capture of it does.
-export function captureLoopCopySrc(fe: i32, name: string): string {
-  return captureLoopCopySrcAt(fe, name, 0)
-}
-
-// `captureLoopCopySrc` `depth` copies down the chain, bounded against a shadowing cycle.
-function captureLoopCopySrcAt(fe: i32, name: string, depth: i32): string {
-  if depth > 8 { return "" }
-  const b = parentBindingOf(fe, name)
-  if b < 0 { return "" }
-  const bn = nodeAt(b)
-  if bn is LetDecl {
-    if bn.letType >= 0 || bn.letInit < 0 { return "" }
-    // A binding of a tagged set holds its own id, not a copy of the closure it starts from.
-    if fnTagBindHolds(b) { return "" }
-    const src = nodeAt(unwrapParen(bn.letInit))
-    if src is Ident {
-      const sn = src.identName
-      if sn == name { return "" }
-      // A copy of a copy is typed as the loop variable at the end of the chain, and an
-      // un-narrowed copy of a `let` as that `let`, whose cell only the frame's locals know.
-      const sb = parentBindingOf(fe, sn)
-      if sb >= 0 {
-        const deeper = captureLoopCopySrcAt(fe, sn, depth + 1)
-        if deeper != "" { return deeper }
-        if copyReadIsUnnarrowed(unwrapParen(bn.letInit), sb) { return sn }
-        return ""
-      }
-      // A boxed element is not redirected: the closure's narrowed reads of the copy resolve
-      // its union through the copy's own binding, which has no loop in scope.
-      if (
-        captureLoopVarIterOf(fe, sn) >= 0
-        && captureValKind(fe, sn) != "union"
-      ) {
-        return sn
-      }
-    }
+// The `for-in` variable, or un-narrowed `let`, an un-annotated captured `let` `c` is a bare copy
+// of, at the end of a chain of copies. The copy's own cell is typed with the frame's locals in
+// force, which the env field is not, so the field takes the source's type.
+function capCopySrc(c: CapRef): CapRef {
+  const bn = if c.crDecl >= 0 { nodeAt(c.crDecl) } else { null }
+  if !(bn is LetDecl) || bn.letType >= 0 || bn.letInit < 0 { return capRefNone }
+  // A binding of a tagged set holds its own id, not a copy of the closure it starts from.
+  if fnTagBindHolds(c.crDecl) { return capRefNone }
+  const init = unwrapParen(bn.letInit)
+  if !(nodeAt(init) is Ident) { return capRefNone }
+  const at = if c.crFn >= 0 { fnStmtsPosOf(c.crFn) } else { -1 }
+  const src = declOnChain(at, declMovedOf(identDeclOf(init)), identNameAt(init))
+  if src.crDecl < 0 { return capRefNone }
+  const sn = nodeAt(src.crDecl)
+  // A boxed element is not redirected: the closure's narrowed reads of the copy resolve
+  // its union through the copy's own binding, which has no loop in scope.
+  if sn is LoopVar {
+    return if capKindOf(src) != "union" { src } else { capRefNone }
   }
-  return ""
+  const deeper = capCopySrc(src)
+  if deeper.crDecl >= 0 { return deeper }
+  return if copyReadIsUnnarrowed(init, src.crDecl) { src } else { capRefNone }
 }
 
 // Set only while `captureValKind` types an un-annotated env field off its initializer.
 let capInitAsk = false
 
-// The `fbValtype` kind for a captured variable `name` of lifted function `fe`, resolved
-// against the parent frame's binding — a param's annotation, or a local `let`'s cell in the
-// frame declaring it. Defaults to i32.
 // The kind FNREP decided for parameter `b` of frame `fx`, or null where it decided none.
 function capParamDecidedKind(b: i32, fx: i32): VKind | null {
   const pos = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
@@ -4477,101 +4131,84 @@ function capParamDecidedKind(b: i32, fx: i32): VKind | null {
   return null
 }
 
+// The `fbValtype` kind of capture `name` of lifted function `fe`, read from its declaration: a
+// parameter's annotation, a `let`'s cell in the frame declaring it, a loop variable's element;
+// `i32` for none.
 export function captureValKind(fe: i32, name: string): VKind {
-  const cps = captureLoopCopySrc(fe, name)
-  if cps != "" { return captureValKind(fe, cps) }
-  const b = parentBindingOf(fe, name)
-  if b < 0 {
-    // A captured `for-in` loop variable — typed off the very ladder
-    // `declareForInLocals` types the loop-var local with, resolved in the owning frame, so
-    // the env field and the local it is built from cannot disagree.
-    const lvIter = captureLoopVarIterOf(fe, name)
-    if lvIter >= 0 {
-      const lvf = parentBindingFrameArenaOf(fe, name)
-      if captureLoopVarIsPair(fe, name) {
-        const lpk = forInPairElemKind(lvIter, lvf)
-        if lpk != null { return lpk }
-        return "i32"
-      }
-      const lvk = forInElemKind(lvIter, lvf)
-      if lvk != null { return lvk }
-    }
-    return "i32"
-  }
-  const bn = nodeAt(b)
-  match bn {
-    Param => {
-      // The env field is the parameter as its declaring unit holds it: FNREP's decided storage,
-      // else its annotation's kind.
-      const pd = capParamDecidedKind(b, parentBindingFrameArenaOf(fe, name))
-      return pd ?? vtKindOfType(parTyNode(b))
-    }
-    LetDecl => {
-      // The env field is the local's own cell, read in the frame declaring it. An un-annotated
-      // initializer is asked from that frame (`capInitAsk`), so field and cell agree.
-      const askWas = capInitAsk
-      capInitAsk = true
-      const ck = letCellKindGo(b, parentBindingFrameArenaOf(fe, name))
-      capInitAsk = askWas
-      return ck
-    }
-    // No other binding has a captured kind.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return "i32"
+  return capKindOf(capRefOf(fe, name))
 }
 
-// The second `fbValtype` argument, the table index, for a captured ref variable. An
-// annotated binding resolves it through `annValtypeSlotOf`, the one home for which interned
-// slot an annotation selects, and `captureValKind` hands the same annotation node to
-// `vtKindOfType`, so kind and index cannot come from different ladders.
-export function captureValStructIdx(fe: i32, name: string) {
-  const cps = captureLoopCopySrc(fe, name)
-  if cps != "" { return captureValStructIdx(fe, cps) }
-  const b = parentBindingOf(fe, name)
-  if b < 0 {
-    // The loop-variable pair's second half — `captureValKind`'s companion, from the
-    // same home `declareForInLocals` reads. A kind without its slot is a loud reject and not
-    // a fallback, so the two arms land together.
-    const lvIter = captureLoopVarIterOf(fe, name)
-    if lvIter >= 0 {
-      const lvf = parentBindingFrameArenaOf(fe, name)
-      if captureLoopVarIsPair(fe, name) {
-        return forInPairStructIdx(lvIter, lvf)
-      }
-      return forInVarStructIdx(lvIter, lvf)
-    }
-    return -1
+function capKindOf(c0: CapRef): VKind {
+  const s = capCopySrc(c0)
+  const c = if s.crDecl >= 0 { s } else { c0 }
+  const bn = if c.crDecl >= 0 { nodeAt(c.crDecl) } else { null }
+  // The env field is the parameter as its declaring unit holds it: FNREP's decided storage,
+  // else its annotation's kind.
+  if bn is Param {
+    return capParamDecidedKind(c.crDecl, c.crFn)
+      ?? vtKindOfType(parTyNode(c.crDecl))
   }
-  const bn = nodeAt(b)
-  match bn {
-    Param => {
-      return annValtypeSlotOf(parTyNode(b))
-    }
-    LetDecl => {
-      // The env field takes the local's own slot, read in the frame declaring it, its node types
-      // that frame's, beside the kind `captureValKind` gives it. A map's shape can be negative and
-      // is a real answer.
-      const pf = parentBindingFrameArenaOf(fe, name)
-      const was = nodeTyInstEnter(pf)
-      const sl = letCellSlot(b, pf, captureValKind(fe, name))
-      nodeTyInstEnter(was)
-      return sl
-    }
-    // No other binding has a captured slot.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  if bn is LetDecl {
+    // The env field is the local's own cell, read in the frame declaring it. An un-annotated
+    // initializer is asked from that frame (`capInitAsk`), so field and cell agree.
+    const askWas = capInitAsk
+    capInitAsk = true
+    const ck = letCellKindGo(c.crDecl, c.crFn)
+    capInitAsk = askWas
+    return ck
   }
-  return -1
+  // A loop variable is typed off the ladder `declareForInLocals` types its local with.
+  const it = capIterOf(c)
+  if it < 0 { return "i32" }
+  return (if capIsPair(c) { forInPairElemKind(it, c.crFn) } else { forInElemKind(it, c.crFn) })
+    ?? "i32"
+}
+
+// The second `fbValtype` argument, the table index, for a captured ref variable, from the
+// declaration `captureValKind` reads; -1 for none.
+export function captureValStructIdx(fe: i32, name: string): i32 {
+  return capSlotOf(capRefOf(fe, name))
+}
+
+function capSlotOf(c0: CapRef): i32 {
+  const s = capCopySrc(c0)
+  const c = if s.crDecl >= 0 { s } else { c0 }
+  const bn = if c.crDecl >= 0 { nodeAt(c.crDecl) } else { null }
+  if bn is Param { return annValtypeSlotOf(parTyNode(c.crDecl)) }
+  if bn is LetDecl {
+    // The local's own slot, its node types those of the frame declaring it. A map's shape can be
+    // negative and is a real answer.
+    const was = nodeTyInstEnter(c.crFn)
+    const sl = letCellSlot(c.crDecl, c.crFn, capKindOf(c))
+    nodeTyInstEnter(was)
+    return sl
+  }
+  const it = capIterOf(c)
+  if it < 0 { return -1 }
+  return if capIsPair(c) { forInPairStructIdx(it, c.crFn) } else { forInVarStructIdx(it, c.crFn) }
+}
+
+// What capture `name` of lifted function `fe` keys an env layout by (`envShareKey`): the
+// declaration its field's kind and slot are read from, and the frame; "" for none.
+export function captureShareKey(fe: i32, name: string): string {
+  const c0 = capRefOf(fe, name)
+  const s = capCopySrc(c0)
+  const c = if s.crDecl >= 0 { s } else { c0 }
+  if c.crDecl < 0 || nodeAt(c.crDecl) is ForRange { return "" }
+  return i32ToStr(c.crDecl) + "@" + i32ToStr(c.crFn)
 }
 
 // True when `name` read in lifted frame `fnIx` is one of its captures, so the read is an env
-// field rather than a local. The list-op receiver stages such a name; the scratch
-// collector and the emitter both ask this one predicate.
+// field rather than a local.
 export function identIsEnvCapture(fnIx: i32, name: string): boolean {
-  if fnIx < 0 || !fnNestUsed { return false }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return false }
-  return strListHas(captureNamesOf(fe), name)
+  return fnIx >= 0
+    && fnNestUsed
+    && strListHas(captureNamesOf(fnStmtsPosOf(fnIx)), name)
+}
+
+// Capture `name` of the function `fnIx`.
+function capturedRef(fnIx: i32, name: string): CapRef {
+  return if fnIx >= 0 && fnNestUsed { capRefOf(fnStmtsPosOf(fnIx), name) } else { capRefNone }
 }
 
 // ── string-op detection: which functions need the string scratch frame ────────
@@ -4797,19 +4434,8 @@ export function identNameIsUserBound(ix: i32, fnIx: i32): boolean {
   const n = nodeAt(ix)
   const name = if n is Ident { n.identName } else { "" }
   if paramPosOfRead(fnIx, ix) >= 0 { return true }
-  if !emitPhaseReached("monomorphized") { return fnCapturesName(fnIx, name) }
+  if !emitPhaseReached("monomorphized") { return identIsEnvCapture(fnIx, name) }
   return capturedKindOf(fnIx, name) != null
-}
-
-// Whether the lifted function `fnIx` captures `name`.
-function fnCapturesName(fnIx: i32, name: string): boolean {
-  if fnIx < 0 || !fnNestUsed { return false }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return false }
-  for c in captureNamesOf(fe) {
-    if c == name { return true }
-  }
-  return false
 }
 
 // `identNameIsUserBound` asked of the read at node `atIx`, from the arena rather than the emit
@@ -4823,7 +4449,7 @@ export function identNameIsBoundAt(
   if !identNameIsUserBound(atIx, fnIx) { return false }
   if paramIndexOf(fnIx, name) >= 0 { return true }
   if !emitPhaseReached("monomorphized") {
-    if fnCapturesName(fnIx, name) { return true }
+    if identIsEnvCapture(fnIx, name) { return true }
   } else if capturedKindOf(fnIx, name) != null {
     return true
   }
@@ -8536,35 +8162,27 @@ function bindingIsNulLitUnion(bindIx: i32, ownerFnIx: i32) {
 // binding holds an i32 atom — the capture channel of `exprIsLitAtom`, which otherwise
 // resolves an identifier through the reader's own locals, params, and module globals, none
 // of which a capture is. Without it a captured atom read as a string, `print` printing the raw id.
-function capturedIsLitAtom(fnIx: i32, name: string) {
-  const fe = capturedFrameOf(fnIx, name)
-  if fe < 0 { return false }
-  const b = parentBindingOf(fe, name)
-  if b >= 0 {
-    // Asked off the initializer from the capturing frame, as `captureValKind` sizes the env
-    // field, so a parent local the read names answers from its own declaration.
-    const askWas = capInitAsk
-    capInitAsk = true
-    const at = bindingIsLitAtom(b, parentBindingFrameArenaOf(fe, name))
-    capInitAsk = askWas
-    if at { return true }
-  }
-  const lv = capturedLoopVarName(fe, name, b)
-  if lv == "" { return false }
-  const lvd = captureLoopVarDeclOf(fe, lv)
-  if lvd < 0 { return false }
-  return bindingIsLitAtom(lvd, parentBindingFrameArenaOf(fe, lv))
+function capturedIsLitAtom(fnIx: i32, name: string): boolean {
+  return capturedAtomIs(capturedRef(fnIx, name), bindingIsLitAtom)
 }
 
-// The loop variable a capture `name` of lifted frame `fe` reads, whose binding is `b`: itself
-// when it has no binding, the variable a bare un-annotated copy names, or "".
-function capturedLoopVarName(fe: i32, name: string, b: i32): string {
-  if b < 0 { return name }
-  const bn = nodeAt(b)
-  if !(bn is LetDecl) { return "" }
-  if bn.letType >= 0 || bn.letInit < 0 { return "" }
-  if !(nodeAt(unwrapParen(bn.letInit)) is Ident) { return "" }
-  return captureLoopCopySrc(fe, name)
+// Whether `holds` is true of capture `c`, or of the loop variable it copies. Asked off the initializer
+// from the capturing frame, as `captureValKind` sizes the env field, so a parent local the read
+// names answers from its own declaration.
+function capturedAtomIs(
+  c: CapRef,
+  holds: (d: i32, fnIx: i32) => boolean,
+): boolean {
+  if c.crDecl < 0 || nodeAt(c.crDecl) is ForRange { return false }
+  const askWas = capInitAsk
+  capInitAsk = !(nodeAt(c.crDecl) is LoopVar)
+  const at = holds(c.crDecl, c.crFn)
+  capInitAsk = askWas
+  if at { return true }
+  const src = capCopySrc(c)
+  return src.crDecl >= 0
+    && nodeAt(src.crDecl) is LoopVar
+    && holds(src.crDecl, src.crFn)
 }
 
 // Whether a `for-in` variable over iterable `iterIx` holds a literal-union atom, its niche included:
@@ -8592,23 +8210,8 @@ function forInPairVarIsLitAtom(iterIx: i32, fnIx: i32): boolean {
 // The niche dual of `capturedIsLitAtom` — `exprNulLitUnion`'s capture channel. A `K | null`
 // capture rides the same i32 env field (`vtKindOfType` answers "i32" for both spellings), so
 // both classifiers need the channel or the two spellings disagree about one field.
-function capturedIsNulLitUnion(fnIx: i32, name: string) {
-  const fe = capturedFrameOf(fnIx, name)
-  if fe < 0 { return false }
-  const b = parentBindingOf(fe, name)
-  if b >= 0 {
-    // From the capturing frame, as `capturedIsLitAtom` asks.
-    const askWas = capInitAsk
-    capInitAsk = true
-    const at = bindingIsNulLitUnion(b, parentBindingFrameArenaOf(fe, name))
-    capInitAsk = askWas
-    if at { return true }
-  }
-  const lv = capturedLoopVarName(fe, name, b)
-  if lv == "" { return false }
-  const lvd = captureLoopVarDeclOf(fe, lv)
-  if lvd < 0 { return false }
-  return bindingIsNulLitUnion(lvd, parentBindingFrameArenaOf(fe, lv))
+function capturedIsNulLitUnion(fnIx: i32, name: string): boolean {
+  return capturedAtomIs(capturedRef(fnIx, name), bindingIsNulLitUnion)
 }
 
 // The element arena type of the array expression `arrIx` when that element is a literal
@@ -8695,15 +8298,13 @@ function nulLitAtomTextsAt(ix: i32, fnIx: i32, depth: i32): string[] {
     }
     // A capture's declaration is in the frame that owns it, and classifies there.
     if d < 0 {
-      const fe = capturedFrameOf(fnIx, e.identName)
-      const b = if fe >= 0 { parentBindingOf(fe, e.identName) } else { -1 }
-      if b >= 0 {
-        const bn = nodeAt(b)
+      const c = capturedRef(fnIx, e.identName)
+      if c.crDecl >= 0 {
+        const bn = nodeAt(c.crDecl)
         if bn is LetDecl && bn.letType < 0 && bn.letInit >= 0 {
-          const pfn = parentBindingFrameArenaOf(fe, e.identName)
           const askWas = capInitAsk
           capInitAsk = true
-          const ct = nulLitAtomTextsAt(bn.letInit, pfn, depth + 1)
+          const ct = nulLitAtomTextsAt(bn.letInit, c.crFn, depth + 1)
           capInitAsk = askWas
           return ct
         }
@@ -9899,18 +9500,14 @@ function capturedStructIndex(fnIx: i32, name: string) {
 // included, read off the type its parent frame's binding holds, else the env field's own slot
 // where that type keys no row; -1 for any other capture and for a captured loop variable.
 export function capturedRefListSlot(fnIx: i32, name: string) {
-  if fnIx < 0 { return -1 }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return -1 }
-  const b = parentBindingOf(fe, name)
-  if b < 0 { return -1 }
-  const pf = parentBindingFrameArenaOf(fe, name)
-  const bn = nodeAt(b)
+  const c = capturedRef(fnIx, name)
+  if c.crDecl < 0 { return -1 }
+  const bn = nodeAt(c.crDecl)
   let ty = -1
   if bn is Param {
-    if bn.parType >= 0 { ty = nodeTyInOf(bn.parType, pf) }
+    if bn.parType >= 0 { ty = nodeTyInOf(bn.parType, c.crFn) }
   } else if bn is LetDecl {
-    ty = letBindTy(b, pf)
+    ty = letBindTy(c.crDecl, c.crFn)
   }
   const k = repSigKindOfTy(ty)
   if k != "reflist" && k != "nulreflist" { return -1 }
@@ -9934,18 +9531,8 @@ function capturedNulMapShape(fnIx: i32, name: string) {
 // not a capture. Polymorphic in the kind — the number lives in whichever index space
 // `capturedKindOf` names, so every consumer goes through a kind-gated reader above and never
 // calls this directly.
-function capturedCompanionSlot(fnIx: i32, name: string) {
-  if fnIx < 0 { return -1 }
-  if !fnNestUsed { return -1 }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return -1 }
-  const caps = captureNamesOf(fe)
-  let ci = 0
-  while ci < caps.length {
-    if caps[ci] == name { return captureValStructIdx(fe, name) }
-    ci = ci + 1
-  }
-  return -1
+function capturedCompanionSlot(fnIx: i32, name: string): i32 {
+  return capSlotOf(capturedRef(fnIx, name))
 }
 
 // The value kind of a captured variable `name` of the capturing lifted function `fnIx`, or
@@ -9953,17 +9540,7 @@ function capturedCompanionSlot(fnIx: i32, name: string) {
 // `fnEnvIdxOf` guard, since that index is minted after every classification pass and gating
 // on it silently answered `null` for the whole of `computeRetInference` — invalid wasm.
 export function capturedKindOf(fnIx: i32, name: string): VKind | null {
-  if fnIx < 0 { return null }
-  if !fnNestUsed { return null }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return null }
-  const caps = captureNamesOf(fe)
-  let ci = 0
-  while ci < caps.length {
-    if caps[ci] == name { return captureValKind(fe, name) }
-    ci = ci + 1
-  }
-  return null
+  return if identIsEnvCapture(fnIx, name) { capKindOf(capturedRef(fnIx, name)) } else { null }
 }
 
 // The union member-set NAME of a CAPTURED union-box variable `name` (kind 4) of the capturing
@@ -9972,19 +9549,12 @@ export function capturedKindOf(fnIx: i32, name: string): VKind | null {
 // dual of `capturedStructIndex`.
 function capturedUnionName(fnIx: i32, name: string) {
   if capturedKindOf(fnIx, name) != "union" { return "" }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return "" }
-  const b = parentBindingOf(fe, name)
-  if b < 0 {
-    // A captured loop variable has no declaration: its member set comes from the iterable,
-    // through the rung `forInLoopVarUnionName` asks for the uncaptured read.
-    const lvIter = captureLoopVarIterOf(fe, name)
-    if lvIter < 0 { return "" }
-    const lvf = parentBindingFrameArenaOf(fe, name)
-    if captureLoopVarIsPair(fe, name) {
-      return forInPairUnionElemName(lvIter, lvf)
-    }
-    return forInIterUnionElemName(lvIter, lvf)
+  // A captured loop variable's member set comes from the iterable, through the rung
+  // `forInLoopVarUnionName` asks for the uncaptured read.
+  const c = capturedRef(fnIx, name)
+  const it = capIterOf(c)
+  if it >= 0 {
+    return if capIsPair(c) { forInPairUnionElemName(it, c.crFn) } else { forInIterUnionElemName(it, c.crFn) }
   }
   // The capture's cell holds its binding's union type: the row that type keys names it.
   const ct = capturedUnionTyIx(fnIx, name)
@@ -9998,15 +9568,10 @@ function capturedUnionName(fnIx: i32, name: string) {
 // has no declaration to read one from).
 function capturedUnionTyIx(fnIx: i32, name: string): i32 {
   if capturedKindOf(fnIx, name) != "union" { return -1 }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return -1 }
-  const b = parentBindingOf(fe, name)
-  if b < 0 { return -1 }
-  const bn = nodeAt(b)
+  const c = capturedRef(fnIx, name)
+  const bn = if c.crDecl >= 0 { nodeAt(c.crDecl) } else { null }
   if bn is Param { return annRowOfNode(bn.parType) }
-  const par = fnParent[fe]
-  if par < 0 { return -1 }
-  return letUnionTyIxOf(b, fnStmts[par])
+  return if bn is LetDecl && c.crFn >= 0 { letUnionTyIxOf(c.crDecl, c.crFn) } else { -1 }
 }
 
 // The union type the ident `sid` read at `atIx` is declared or inferred at — the binding
@@ -13697,24 +13262,13 @@ export function mapShapeOfExpr(exprIx: i32, fnIx: i32) {
     // A captured map variable resolves its shape from the parent frame's binding — both a
     // `Param` and a `LetDecl`, else a captured map param reads mono `-1` against a typed field.
     if capturedKindOf(fnIx, e.identName) == "map" {
-      const cfe = fnStmtsPosOf(fnIx)
-      if cfe >= 0 {
-        const cb = parentBindingOf(cfe, e.identName)
-        if cb >= 0 {
-          const cbn = nodeAt(cb)
-          if cbn is Param { return mapAnnShape(parTyNode(cb)) }
-          if cbn is LetDecl {
-            // The annotation first, then the owning frame as an ARENA index — the same two
-            // rungs, in the same order, the env field's own resolver uses. A module-frame
-            // block binding's arena frame is -1, which `letMapShapeOf` reads, while the
-            // `fnStmts` position it has none of would answer the mono map.
-            if cbn.letType >= 0 { return mapAnnShape(cbn.letType) }
-            return letMapShapeOf(
-              cb,
-              parentBindingFrameArenaOf(cfe, e.identName),
-            )
-          }
-        }
+      const c = capturedRef(fnIx, e.identName)
+      const cbn = if c.crDecl >= 0 { nodeAt(c.crDecl) } else { null }
+      if cbn is Param { return mapAnnShape(parTyNode(c.crDecl)) }
+      // The annotation first, then the owning frame: the rungs, in order, of the env field's own
+      // resolver.
+      if cbn is LetDecl {
+        return if cbn.letType >= 0 { mapAnnShape(cbn.letType) } else { letMapShapeOf(c.crDecl, c.crFn) }
       }
       return -1
     }
@@ -14492,7 +14046,7 @@ function calleeCloSigKeyOfRead(atIx: i32, fnIx: i32): string {
   // none of the rungs above asks about — they read `fnIx`'s own params and body, the globals
   // registry and the module frame. Re-asked against the frame that owns the binding, so a
   // captured void closure resolves its `>v` sig and its call stays a statement.
-  const cowner = capturedBindingFrameOf(fnIx, name)
+  const cowner = capturedRef(fnIx, name).crFn
   if cowner >= 0 && cowner != fnIx {
     const ok = calleeCloSigKeyOfRead(atIx, cowner)
     if ok != "" { return ok }
@@ -14511,20 +14065,6 @@ export function calleeReturnsVoidOfRead(atIx: i32, fnIx: i32) {
   return sigKeyRetIsVoid(calleeCloSigKeyOfRead(atIx, fnIx))
 }
 
-// Whether the lifted frame `fnIx` captures `name`: a free variable of its body, not one of
-// its own params, locals or globals.
-function frameCapturesName(fnIx: i32, name: string): boolean {
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return false }
-  const caps = captureNamesOf(fe)
-  let i = 0
-  while i < caps.length {
-    if caps[i] == name { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // The `$fnsig` key a for-in loop variable `name` calls through, or "" when `name` is no
 // closure-element loop variable of frame `fnIx`, keyed as `fs[i]` is so the two agree. The slot
 // of the read at `atIx` (a minted read: the live scope's) answers a loop the frame owns.
@@ -14536,16 +14076,10 @@ function loopVarCloSigKey(name: string, fnIx: i32, atIx: i32) {
     if slot >= localLoopIter.length { return "" }
     iter = localLoopIter[slot]
   } else {
-    // The capture set walks the frame's whole body, so it is asked only once an enclosing
-    // frame is known to bind `name` as a loop variable; asked first, it made every call
-    // site of a large function a walk of that function.
-    const fe = fnStmtsPosOf(fnIx)
-    if (
-      fe >= 0
-      && enclosingLoopVarBinds(fe, name)
-      && frameCapturesName(fnIx, name)
-    ) {
-      iter = captureLoopVarIterOf(fe, name)
+    // The capture set walks the frame's whole body, so only a loop variable's read asks for it.
+    const d = identDeclOf(un)
+    if d >= 0 && nodeAt(d) is LoopVar {
+      iter = capIterOf(capturedRef(fnIx, name))
     }
   }
   if iter < 0 { return "" }
@@ -15136,8 +14670,6 @@ export function mfCallbackFe(cbIx: i32, fnIx: i32) {
 // every path that returns; a trap inside a query leaves a depth above 0 and stales its memo.
 export function classifyStateReset() {
   clsCensusReset()
-  capCalleeIx = -1
-  capFrame = -1
   capInitAsk = false
   gckDepth = 0
   bcDepth = 0
