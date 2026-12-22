@@ -100,6 +100,10 @@ test("oracle: pinned regressions", () => {
     ["print(0xFFFFFFFF as f64)", "4294967295"],
     ["print(0xFFFFFFFFFFFFFFFF as f64)", "18446744073709552000"],
     ["print(0x1_0000_0001 as f32)", "4294967300"],
+    // E8.1: a radix tree under a float cast computes at 32 bits for `f32` and at 64 for `f64`.
+    ["print((0x7FFFFFFF + 1) as f32)", "-2147483600"],
+    ["print((0xFFFFFFFF << 44) as f64)", "-17592186044416"],
+    ["print(-0xFFFFFFFF as f32)", "-4294967300"],
     ["print(1.5 + 0xFFFFFFFF)", "4294967296.5"],
     ["print(0xFFFFFFFF)", "-1"], // an integer context keeps the pattern
     // `as% i64` reads a radix literal, and a negation chain over one, at its value
