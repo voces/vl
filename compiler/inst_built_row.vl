@@ -4,9 +4,9 @@
 // binding replaces is never read at its default. The elaboration asks through the hooks in
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
+import { unwrittenMark } from "./check_hole_links"
 import { elabCallKeys, elabKeyCalls } from "./elab_reach_state"
 import { inferCycleShared } from "./check_infer_groups"
-import { listElemUnbound } from "./check_leaf_steps"
 import {
   instAllocSolvedAt,
   instChainAllocEntries,
@@ -74,6 +74,7 @@ import {
   elabBindSetOf,
   elabDeclaresTyVar,
   elabEnclosingFn,
+  elabHoleContainerClosed,
   elabKeyAt,
   elabKeyStrUnder,
   elabSetWithin,
@@ -81,6 +82,7 @@ import {
   elabSubstClosed,
   elabTySetIn,
 } from "./emit_elab"
+import { nodeTyAt } from "./emit_capture_frames"
 import { tySameSealed } from "./emit_ty_seal"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { elabTyHoldsFn } from "./fn_param_key"
@@ -289,10 +291,23 @@ function instKeySrcOwn(
   return out
 }
 
+// Whether node `x` of function `fnIx` reads a collection nothing writes there.
+export function instReadsUnwritten(x: i32, fnIx: i32): boolean {
+  return unwrittenMark(nodeTyAt(x, fnIx)) == "~"
+}
+
+// Whether node `x` of function `fnIx` reads a list holding a collection nothing writes there. The
+// instance's function may serve a caller that wrote it (`elabKeyServesOver`), so only its contents
+// answer a test of it.
+export function instReadsHeldUnwritten(x: i32, fnIx: i32): boolean {
+  const t = nodeTyAt(x, fnIx)
+  return t >= 0 && tyAt(t) is TyArray && unwrittenMark(t).length > 1
+}
+
 // Whether a key takes binding `nm` at `t` ahead of its own solve: any but an allocation entry
 // whose copy no write closed (still open, or closed by the unbound default).
 function instKeyTakesAlloc(nm: string, t: i32): boolean {
-  return !allocEntryName(nm) || !listElemUnbound(t)
+  return !allocEntryName(nm) || unwrittenMark(t) != "~"
 }
 
 // Whether `t` reaches a type variable outside every function type it holds: a function value's
@@ -336,10 +351,12 @@ function instRunEntries(k: i32): i32 {
   const ts: i32[] = []
   i = 0
   while i < cn.length {
-    const t = ct[i]
+    // One nothing writes in the run is closed by the default, at the row that says so.
+    const shut = elabHoleContainerClosed(ct[i])
+    const t = if shut >= 0 { shut } else { ct[i] }
     if !strListHas(ekNames[k], cn[i])
       && t >= 0
-      && instKeyTakesAlloc(cn[i], t)
+      && (instKeyTakesAlloc(cn[i], t) || shut >= 0)
       && elabTyClosed(t)
       && !tyHasHole(t)
       && instRunAnswers(instRunTplOf(own.names, own.tys, cn[i]), t) {

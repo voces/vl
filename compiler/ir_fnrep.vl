@@ -16,7 +16,6 @@ import { testFault } from "./test_fault"
 import { cloLifted } from "./ir_lift"
 import { envShareKey, envShareable } from "./env_share"
 import {
-  PC_KID,
   PlaceClasses,
   pcCount,
   pcFind,
@@ -29,8 +28,6 @@ import {
   pcKids,
   pcNew,
   pcNewPlace,
-  pcPtee,
-  pcPteeSet,
 } from "./place_class"
 import {
   PLAN_BUNDLE,
@@ -89,8 +86,6 @@ import {
   RCallRef,
   RCallRefHead,
   RCast,
-  RCellGet,
-  RCellNew,
   RCloTag,
   RCoerce,
   RCopy,
@@ -100,7 +95,6 @@ import {
   REnvDrop,
   REnvGet,
   RFieldNull,
-  RFnId,
   RFreshEmpty,
   RGetField,
   RGlobalGet,
@@ -169,7 +163,6 @@ import {
   RStrOp,
   RTagClo,
   RTagIs,
-  RTagOf,
   RTagStash,
   RTest,
   RTruncSat,
@@ -183,7 +176,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCellSet,
   SCoalBox,
   SDrop,
   SEffect,
@@ -197,7 +189,6 @@ import {
   SRawOp,
   SReturn,
   SSetField,
-  SSwitch,
   STrap,
   irGlobalRepOf,
   irOpndRep,
@@ -302,6 +293,7 @@ import {
   elabKeyAtPins,
   elabKeyAtPos,
   elabKeyCheckParamTys,
+  elabKeyServesOver,
   elabKeySig,
   elabMemberKeyAt,
   elabSrcDecl,
@@ -381,8 +373,7 @@ export function setFnrepShadow(k: i32) {
   return 0
 }
 
-// Places by key, and the union-find over them: a place is a node, a root is a class. A class's
-// pointee (`pcPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
+// Places by key, and the union-find over them: a place is a node, a root is a class.
 // Directed edges beside the classes: a value at place `eFrom[i]` reaches place `eTo[i]` (a move,
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 let eFrom: i32[] = []
@@ -696,8 +687,8 @@ function placeOf(key: i64): i32 {
 // The root of place `p`'s class, halving the path on the way.
 function find(p: i32): i32 { return pcFind(PC, p) }
 
-// Merges the classes of `a` and `b`, and then their slots and pointees; each pair merged on the
-// way gets its edges both ways, a slot pair's as one storage (`kidMerging`).
+// Merges the classes of `a` and `b`, and then their slots; each pair merged on the way
+// gets its edges both ways, as one storage (`kidMerging`).
 function join(a: i32, b: i32) {
   if a < 0 || b < 0 { return 0 }
   if !kidMerging {
@@ -707,19 +698,18 @@ function join(a: i32, b: i32) {
   const m: i32[] = []
   pcJoin(PC, a, b, m)
   let i = 0
-  while i + 2 < m.length {
-    const kid = m[i] == PC_KID
-    if kid { kidMerging = true }
-    edge(m[i + 1], m[i + 2])
-    edge(m[i + 2], m[i + 1])
-    if kid { kidMerging = false }
-    i = i + 3
+  while i + 1 < m.length {
+    kidMerging = true
+    edge(m[i], m[i + 1])
+    edge(m[i + 1], m[i])
+    kidMerging = false
+    i = i + 2
   }
   return 0
 }
 
 // Unifies equality operands' storage classes symmetrically in `PC` after directional reachability
-// closes, without emitting value-flow or bidirectional `PC_KID` edges into `eFrom`/`eTo`.
+// closes, without emitting value-flow or bidirectional slot edges into `eFrom`/`eTo`.
 function applyEqJoins() {
   const m: i32[] = []
   let i = 0
@@ -844,14 +834,6 @@ function alias(a: i32, b: i32) {
   edge(b, a)
   join(a, b)
   return 0
-}
-
-// The place of the content of the cell whose reference is in place `p`'s class.
-function pointeeOf(p: i32): i32 {
-  const r = find(p)
-  if r < 0 || r >= pcCount(PC) { return -1 }
-  if pcPtee(PC, r) < 0 { pcPteeSet(PC, r, newPlace()) }
-  return pcPtee(PC, r)
 }
 
 // A `?.` chain's value (`ROptRead`): the leaf field of its root `orV` (`optChainRootOf`, below the
@@ -2169,7 +2151,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RAsgParked => flow(dRep, dP, parkRep, parkPlace)
     // Creations.
-    RFnId => creation(dP, r.fiMember, false)
     RMakeClo => cloCreation(fnPos, f, dP, r.mcFn, r.mcEnv, r.mcAt)
     REnvGet => readSlot(dRep, dP, keyNN("s", fnPos, r.evSlot), dRep, varTy(f, dst))
     // Calls.
@@ -2184,7 +2165,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     }
     RMapFilter => mapFilterMoves(fnPos, f, id, dst, r, dRep, dP)
     // Equality unifies storage layout symmetrically after directional reachability closes,
-    // without creating value-flow or bidirectional `PC_KID` edges in `dirReach`.
+    // without creating value-flow or bidirectional slot edges in `dirReach`.
     RIdentityEq => {
       const a = opPlace(fnPos, f, r.ieL)
       const b = opPlace(fnPos, f, r.ieR)
@@ -2193,15 +2174,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
         eqJoinB.push(b)
         eqPlaces.push(a)
       }
-    }
-    // Cells.
-    RCellNew => {
-      const s = opPlace(fnPos, f, r.cnInit)
-      if dP >= 0 && s >= 0 { move(s, pointeeOf(dP)) }
-    }
-    RCellGet => {
-      const c = opPlace(fnPos, f, r.cgCell)
-      if dP >= 0 && c >= 0 { move(pointeeOf(c), dP) }
     }
     RGlobalGet => {
       const g = globalRep(f, r.ggSym)
@@ -2517,7 +2489,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RSimd |
       RStrOp |
       RTagIs |
-      RTagOf |
       RTest |
       RTruncSat |
       RValEq |
@@ -2581,11 +2552,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
         n.lsSrc,
       )
       park(fnPos, f, n.lsSrc)
-    }
-    SCellSet => {
-      const c = opPlace(fnPos, f, n.csCell)
-      const s = opPlace(fnPos, f, n.csSrc)
-      if c >= 0 && s >= 0 { move(s, pointeeOf(c)) }
     }
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
@@ -2658,7 +2624,7 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
       for v in n.awVars { flowVO(fnPos, f, v, n.awV) }
     }
     // Control and effects that move no function value; their bodies are walked as nodes.
-    SBoundsCheck | SDrop | SIf | SIntSwitch | SLoop | SRawOp | SSwitch | STrap => {}
+    SBoundsCheck | SDrop | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
   }
   return 0
 }
@@ -3001,10 +2967,26 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   return if sigRefuses(own, sg) { 0 } else { 1 }
 }
 
+// The unit of member `d` at slot `fe`'s parameter types that serves its calls and `fe`'s
+// (`elabKeyServesOver`), one entry answering both; negative for none.
+function unitServingToo(d: i32, fe: i32): i32 {
+  const own = if fe >= 0 { elabKeyAtPos(fe) } else { -1 }
+  if own < 0 { return -1 }
+  const ps = elabKeyCheckParamTys(own)
+  for k in ekByDecl[elabSrcDecl(d)] ?? [] {
+    if ekParent[k] == ekParent[own]
+      && elabKeyServesOver(k, own)
+      && sameTys(elabKeyCheckParamTys(k), ps) {
+      return unitAtKey(d, slotOfDecl(d, -1), k)
+    }
+  }
+  return -1
+}
+
 // The unit a creation of member declaration `d` (-1 none; slot `fe`, own type `own`) is called
-// through at closed key type `t`, as a conversion entry: its own where it fits at a key other than
-// its own (`ownKey`), else, for a member with no environment, its declaration's unit keyed at `t`
-// (`memberUnitAtTy`); -1 for its own entry, or none.
+// through at closed key type `t`: its own where it fits at a key other than its own (`ownKey`), else
+// its declaration's unit at `t` (`memberUnitAtTy`), or one that serves that one's calls too
+// (`unitServingToo`); -1 for its own entry, or none.
 function keyUnitIn(
   d: i32,
   capturing: boolean,
@@ -3013,9 +2995,12 @@ function keyUnitIn(
   t: i32,
   ownKey: boolean,
 ): i32 {
-  if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
+  const fits = ownFits(own, t) == 1
+  if fits && !ownKey { return fe }
   if d < 0 { return -1 }
-  const u = memberUnitAtTyIn(d, t, frameOf(fe))
+  const at = if fits { fe } else { memberUnitAtTyIn(d, t, frameOf(fe)) }
+  const both = unitServingToo(d, at)
+  const u = if both >= 0 { both } else { at }
   if u < 0 || u == fe { return -1 }
   if !capturing && nodeAt(d) is FuncDecl {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }

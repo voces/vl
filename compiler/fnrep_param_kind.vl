@@ -2,7 +2,7 @@
 // (`emit_sections.vl:emitOneFuncType`) and by lowering (`ir_lower.vl:lwCalleeParamHeap`), and the
 // kind a generic instance holds a decided `let` at (the locals layout): FNREP's decided storage
 // where it fixed one, else the declaration's own.
-import { FuncDecl, nodeAt } from "./ast"
+import { FuncDecl, P, Param, nodeAt } from "./ast"
 import {
   fnrepLocalTyOf,
   fnrepParamTyOf,
@@ -10,11 +10,24 @@ import {
   unitParamTyOf,
   unitResultRepOf,
 } from "./fnrep_state"
-import { RClosure, repNodeAt, repSigKindOfTy } from "./emit_rep"
+import {
+  RClosure,
+  repNodeAt,
+  repSigKindOfTy,
+  repSigSlotTokOfKind,
+  repSigTokOfKind,
+} from "./emit_rep"
 import { TyObj, tyAt } from "./check_types"
 import { idCanon } from "./symbols"
 import { VKind, fnStmts } from "./emit_state"
-import { vtKindOfParam } from "./emit_nullable_rets"
+import { mapShapeFoldSet } from "./map_shapes"
+import { paramStructIdxOf, vtKindOfParam } from "./emit_nullable_rets"
+import { repSlotIsRow, repSlotOfKind } from "./emit_rep_slot"
+import {
+  repSigNulVariantTok,
+  repSigVariantTok,
+  structRowOfValueTy,
+} from "./emit_shape_rows"
 
 // The kind `fnStmts` slot `ti` declares its parameter `pi` at.
 export function fnOwnParamKind(ti: i32, pi: i32): VKind {
@@ -22,6 +35,69 @@ export function fnOwnParamKind(ti: i32, pi: i32): VKind {
   const kt = unitParamTyOf(ti, pi)
   const k = if kt >= 0 { repSigKindOfTy(kt) } else { null }
   return k ?? fnDecidedParamKind(ti, pi)
+}
+
+// The table slot `fnStmts` slot `ti` declares its parameter `pi` (node `p`) at: a record FNREP decided
+// at its decided type's row, and an un-annotated list or map at the row of the type its kind is read
+// from (`fnOwnParamKind`), else its annotation's (`paramStructIdxOf`).
+export function fnOwnParamSlot(ti: i32, pi: i32, p: i32): i32 {
+  if p < 0 || p >= P.nodes.length { return -1 }
+  const dt = fnrepParamTyOf(ti, pi)
+  const k = fnOwnParamKind(ti, pi)
+  if dt >= 0 && (k == "struct" || k == "nulstruct") {
+    const dr = structRowOfValueTy(dt)
+    if dr >= 0 { return dr }
+  }
+  const pn = nodeAt(p)
+  if (
+    pn is Param
+    && pn.parType < 0
+    && (k == "reflist" || k == "nulreflist" || k == "map" || k == "nulmap")
+  ) {
+    const kt = unitParamTyOf(ti, pi)
+    const s = repSlotOfKind(k, if kt >= 0 { kt } else { dt })
+    if repSlotIsRow(k, s) { return s }
+  }
+  return paramStructIdxOf(p)
+}
+
+// The `$fnsig` param-spine token for parameter node `paramIx`, declared parameter `i` of `fnStmts`
+// slot `pos`, at its kind there (`fnOwnParamKind`, the kind its own functype declares): a char for a
+// fixed-valtype kind, a `;`-delimited table index for a per-shape one, "" outside the call ABI.
+export function cloParamTok(pos: i32, i: i32, paramIx: i32) {
+  const k = fnOwnParamKind(pos, i)
+  // Slot-carrying kinds append their interned table slot, so two sigs share a `$fnsig`
+  // only when the param shapes match.
+  if k == "variant" { return repSigVariantTok(paramStructIdxOf(paramIx)) }
+  if k == "nulvariant" {
+    const nvi = paramStructIdxOf(paramIx)
+    if nvi < 0 { return "" }
+    return repSigNulVariantTok(nvi)
+  }
+  if k == "struct" || k == "reflist" || k == "nulstruct" {
+    return repSigSlotTokOfKind(k, fnOwnParamSlot(pos, i, paramIx))
+  }
+  if k == "nulreflist" {
+    const nrs = fnOwnParamSlot(pos, i, paramIx)
+    if nrs < 0 { return "" }
+    return repSigSlotTokOfKind(k, nrs)
+  }
+  // A map param keyed by its map shape, as the map result already is. The slot is what
+  // makes it sound: the digit minted here is the heap slot the callee's own functype
+  // declares — the interlock a `call_ref` through the interned sig has to pass.
+  if k == "map" || k == "nulmap" {
+    const ms = fnOwnParamSlot(pos, i, paramIx)
+    // A set is spelled as its map, as `repSigTokOfTy` spells it.
+    return repSigSlotTokOfKind(
+      k,
+      if repSlotIsRow(k, ms) { mapShapeFoldSet(ms) } else { ms },
+    )
+  }
+  // Every slot-free kind reads the shared canonical token table in `emit_rep`, and "" for a
+  // kind with no token at all keeps its signature un-interned so `emitClosureValue`'s
+  // soundness floor rejects the value loudly. The nullable-ref niches that do have a token
+  // are in the ABI at the param position too: one `fbValtype` table serves both functypes.
+  return repSigTokOfKind(k)
 }
 
 // The kind declared parameter `pi` of `fnStmts` slot `ti` is stored at: the decided parameter

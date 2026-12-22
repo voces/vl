@@ -17,14 +17,14 @@ import {
 } from "./check_mismatch"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
-import { unresolvedHole } from "./check_leaf_steps"
+import { instKeyArgTy } from "./check_leaf_steps"
 import { a20RetWalk } from "./check_nj_gate"
 
 // The type of a call: a built-in identifier call, a memory-offset or numeric intrinsic, an
 // optional call, or a call through a function type with its bounds, constraints and rest
 // parameter.
 
-import { BND_ARG, bndAt, bndCount } from "./check_iface"
+import { BND_ARG, BND_BM, bndAt, bndCount, bndOwnRows } from "./check_iface"
 import { rowParamIsSlot, rowSlotBound } from "./check_row_param"
 import { decDigitsOf } from "./strutil"
 import { declTyOf, identTyOf } from "./check_nar_store"
@@ -222,6 +222,9 @@ import {
   fnTagChoiceOfTy,
   fnTagMembers,
   fnTagSetOfTy,
+  instPlaceWritten,
+  instReadTy,
+  instWriteSiteNote,
   stampsHeld,
   stampsHeldSet,
 } from "./check_elab_cap"
@@ -356,6 +359,9 @@ import {
   instAllocSlotEntry,
   linkedRowElem,
   noteOpenUnionRows,
+  tyAsWritten,
+  unresolvedHole,
+  unwrittenMark,
 } from "./check_hole_links"
 import {
   HD_ELEM,
@@ -627,6 +633,7 @@ import {
   tyIsDeclaredParam,
   tyIsHole,
   tyIsParamHole,
+  tyIsPrimUnion,
   tyKeyOf,
   tyMayHoldFn,
   tyMentionsTyVarNamed,
@@ -2507,6 +2514,105 @@ function argFnValueJudge(
   return 0
 }
 
+// The type an instance key of `d` binds its type variable `name` to for argument type `t0`: an
+// unwritten collection a write reached, or that `d` stores in a collection of its own type, is a
+// written one.
+export function instArgKeyTy(d: i32, name: string, t0: i32): i32 {
+  const t = instKeyArgTy(t0)
+  for k in bndOwnRows(BND_BM, d) {
+    const b = bndAt(BND_BM, k)
+    if b.on < 0 || b.a < 0 { continue }
+    const v = tyAt(b.on)
+    if v is TyVar && v.tvName == name && tySame(b.a, t) {
+      return tyAsWritten(t)
+    }
+  }
+  return t
+}
+
+// Rebinds each type variable of `params[i]` that the template's row bound apart from argument `arg`'s
+// type `at` only in whether a write reached the collection: the instance is keyed by the argument,
+// and by the written one of two at one variable. A written place whose type is still a hole holds no
+// unwritten collection.
+function instRebindOpen(
+  params: i32[],
+  i: i32,
+  arg: i32,
+  at: i32,
+  bNames: string[],
+  bTys: i32[],
+) {
+  const ns: string[] = []
+  const ts: i32[] = []
+  bindGenWalk(params[i], at, ns, ts)
+  for nm, j in ns {
+    const k = strListIndexOf(bNames, nm)
+    if k < 0 || bTys[k] == ts[j] { continue }
+    let first = true
+    for p, pi in params {
+      if pi < i && tyMentionsTyVarNamed(p, nm) { first = false }
+    }
+    if tyHasHole(ts[j]) {
+      if instPlaceWritten(arg) { bTys[k] = tyAsWritten(bTys[k]) }
+    } else if (
+      tySame(bTys[k], ts[j])
+      && (first || unwrittenMark(ts[j]) == "" && unwrittenMark(bTys[k]) != "")
+    ) {
+      bTys[k] = ts[j]
+    }
+  }
+  return 0
+}
+
+// Rebinds in `names`/`tys`, the binding of a call `ix` to `d` outside every instance, what an argument
+// read from a written place binds (`instReadTy`).
+export function instArgPlaces(ix: i32, d: i32, names: string[], tys: i32[]) {
+  const c = nodeAt(ix)
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if !(c is Call) || !(f is FuncDecl) || hasNamedArgs(c.callArgNames) {
+    return 0
+  }
+  const params: i32[] = []
+  for p in f.fnParams { params.push(nodeTyIxOf(p)) }
+  for a, i in c.callArgs {
+    if i < params.length {
+      instRebindOpen(params, i, a, instReadTy(a, nodeTyIxOf(a)), names, tys)
+    }
+  }
+  return 0
+}
+
+// Whether declaration `d`, bound at `names`/`tys`, stores a list of one of its type variables in a
+// collection of another fixed list: an unwritten argument is stored as a fresh list of that type.
+export function instStoresOpenList(
+  d: i32,
+  names: string[],
+  tys: i32[],
+): boolean {
+  for k in bndOwnRows(BND_BM, d) {
+    const b = bndAt(BND_BM, k)
+    if b.on < 0 || b.a < 0 || tyHasTyVar(b.a) || tyHasHole(b.a) { continue }
+    if (
+      tyAt(b.on) is TyArray
+      && tyHasTyVar(b.on)
+      && !tySame(substTyDeep(b.on, names, tys), b.a)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether the checker's type of callee `callFn` fixes its parameter `i`: closed outside any instance.
+function calleeParamFixed(callFn: i32, i: i32): boolean {
+  const t = nodeTyIxOf(parenPeelIx(callFn))
+  const f = if t >= 0 { tyAt(t) } else { null }
+  return f is TyFunc
+    && i < f.fnParamTypes.length
+    && !tyHasTyVar(f.fnParamTypes[i])
+    && !tyHasHole(f.fnParamTypes[i])
+}
+
 // Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
 // one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
 // and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
@@ -2534,7 +2640,9 @@ function callFtyCheckArg(
   const seedTy = callFtyArgSeedTy(cfn, n.callFn, params, args, i, bNames, bTys)
   const guess = i < params.length && tyHasTyVar(params[i])
   if guess { cbSeedGuessingAdd(1) }
-  seedExpected(args[i], seedTy)
+  // A string hole gives its value no destination: it is seeded from none, and is rendered at
+  // its own type (`callFtyArgAssign`).
+  if !nodeIsTplHole(args[i]) { seedExpected(args[i], seedTy) }
   if guess { cbSeedGuessingAdd(-1) }
   let at = checkNodeHook(args[i])
   // A parameter holding a type parameter inside a list, function or record binds it at a key.
@@ -2626,6 +2734,7 @@ function callFtyCheckArg(
   const joinsWas = bgArgJoinsOf()
   const argWas = bgArgSet(args[i])
   bindGenWalk(params[i], at, bNames, bTys)
+  if elabCapLive() { instRebindOpen(params, i, args[i], at, bNames, bTys) }
   const argJoins = bgArgJoinsOf()
   const argKept = bgArgKeptHole()
   bgArgRestore(argWas, joinsWas)
@@ -2643,6 +2752,19 @@ function callFtyCheckArg(
   if tyHasTyVar(params[i]) || tyIsHole(params[i]) { argAt[i] = at }
   const expected = substTyDeep(params[i], bNames, bTys)
   argExp[i] = expected
+  // An annotated parameter fixes the type of the unwritten collection its argument names. One the
+  // checker left open has here only the type another call gave it.
+  if (
+    elabCapLive()
+    && calleeParamFixed(n.callFn, i)
+    && unwrittenMark(at) != ""
+    && !tyHasTyVar(params[i])
+    && !tyIsHole(params[i])
+    && unwrittenMark(params[i]) == ""
+    && !(nodeAt(parenPeelIx(args[i])) is Call)
+  ) {
+    instWriteSiteNote(args[i])
+  }
   // An open element read handed to a closed parameter takes the parameter's type.
   if (
     at < 0
@@ -3310,6 +3432,10 @@ function callFtyArgAssign(
   at: i32,
   expected: i32,
 ) {
+  if nodeIsTplHole(args[i]) && !tyIsPrimUnion(at) && assignable(at, expected) {
+    recordCtxTy(args[i], expected)
+    return
+  }
   const savedLbiGen = lbiNoDest
   lbiNoDest = tyHasTyVar(params[i])
   // A wider record into a declared record parameter: a parameter already made generic is
@@ -4014,6 +4140,7 @@ function callFtyPinCstrs(
   const liveSet = if namedFn < 0 && elabCapLive() { fnTagSetOfTy(elabCapTy[parenPeelIx(n.callFn)] ?? -1) } else { -1 }
   // A call of a call result, a list element or a record field runs what that call, element or
   // field may hold.
+  const calleeSet = fnTagSetOfTy(nodeTyIxOf(n.callFn))
   if (
     cfn is Call
     || cfn is Index
@@ -4021,11 +4148,11 @@ function callFtyPinCstrs(
     || cfn is OptMember
     || (cfn is Ident && holeFnArgDecls(n.callFn).length > 1)
     || (cfn is Ident && holeLetHoldsGenerics(n.callFn))
-    || (namedFn < 0 && fnTagSetOfTy(nodeTyIxOf(n.callFn)) >= 0)
+    || (namedFn < 0 && calleeSet >= 0)
     || holeAliasHandsSet(n.callFn, args)
     || liveSet >= 0
-    || (fnTagSetOfTy(nodeTyIxOf(n.callFn)) >= 0 && cwReadsWrittenLet(n.callFn))
-    || fnTagMembers(fnTagSetOfTy(nodeTyIxOf(n.callFn))).length > 1
+    || (calleeSet >= 0 && cwReadsWrittenLet(n.callFn))
+    || fnTagMembers(calleeSet).length > 1
     || holeFnReadsSlot(n.callFn)
   ) {
     const pts: i32[] = []

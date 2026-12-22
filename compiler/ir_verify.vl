@@ -55,8 +55,6 @@ import {
   RCallRef,
   RCallRefHead,
   RCast,
-  RCellGet,
-  RCellNew,
   RCloTag,
   RCoerce,
   RCopy,
@@ -66,7 +64,6 @@ import {
   REnvDrop,
   REnvGet,
   RFieldNull,
-  RFnId,
   RFreshEmpty,
   RGetField,
   RGlobalGet,
@@ -135,7 +132,6 @@ import {
   RStrOp,
   RTagClo,
   RTagIs,
-  RTagOf,
   RTagStash,
   RTest,
   RTruncSat,
@@ -149,7 +145,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCellSet,
   SCoalBox,
   SDrop,
   SEffect,
@@ -163,7 +158,6 @@ import {
   SRawOp,
   SReturn,
   SSetField,
-  SSwitch,
   STrap,
   irBodyLeaves,
   irCloFieldRetagAt,
@@ -624,8 +618,6 @@ function rhsResultRep(r: Rhs): i32 {
       RCallHost |
       RCallRef |
       RCast |
-      RCellGet |
-      RCellNew |
       RCloTag |
       RCoerce |
       RDeadNever |
@@ -634,7 +626,6 @@ function rhsResultRep(r: Rhs): i32 {
       REnvDrop |
       REnvGet |
       RFieldNull |
-      RFnId |
       RFreshEmpty |
       RGetField |
       RGlobalGet |
@@ -703,7 +694,6 @@ function rhsResultRep(r: Rhs): i32 {
       RStrOp |
       RTagClo |
       RTagIs |
-      RTagOf |
       RTagStash |
       RTest |
       RTruncSat |
@@ -1005,14 +995,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !ok { return fail(2, at, "a cast's result is not its target's rep") }
       0
     }
-    RTagOf => {
-      use(r.tgV, at)
-      if !(repNodeAt(opRep(r.tgV)) is RBox) {
-        return fail(2, at, "a tag of a non-box")
-      }
-      if dst >= 0 && dst != vfI32 { return fail(2, at, "a tag is an i32") }
-      0
-    }
     RMakeRec => {
       uses(r.mrFields, at)
       if dst < 0 { return 0 }
@@ -1067,7 +1049,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !(repNodeAt(v) is RRecord) {
         return fail(2, at, "a field read of a non-record")
       }
-      // A union-box field's read unboxes to the read's own rep (`structUnionBoxTail`).
+      // A union-box field's read unboxes to the read's own rep (`fieldUnbox`).
       const k = kidAt(v, r.gfIx)
       // A literal-union member is boxed as its string, which the unbox `gfStr` names leaves.
       const tr = repNodeOfTy(irFactTyOf(vf, at))
@@ -1904,7 +1886,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RFnId => if dst >= 0 && dst != vfI32 { fail(2, at, "a function id is an i32") } else { 0 }
     RAtomSole => if dst >= 0 && !(repNodeAt(dst) is RAtom) { fail(2, at, "a sole atom is an atom") } else { 0 }
     RDeadNullTest => {
       use(r.dnV, at)
@@ -1914,8 +1895,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         0
       }
     }
-    RCellNew => use(r.cnInit, at)
-    RCellGet => use(r.cgCell, at)
     REnvGet => 0
     REnvDrop => 0
     // The progress store is a statement's effect: it yields nothing.
@@ -2612,10 +2591,6 @@ function stmt(id: i32, prev: i32) {
       }
       0
     }
-    SCellSet => {
-      use(n.csCell, id)
-      use(n.csSrc, id)
-    }
     SGlobalSet => {
       use(n.gsSrc, id)
       const g = irGlobalRepOf(vf, n.gsSym)
@@ -2711,7 +2686,6 @@ function stmt(id: i32, prev: i32) {
     SCoalBox => coalBoxCheck(n, id)
     SArmSite => armSiteCheck(n, id)
     SArmWrite => armWriteCheck(n, id)
-    SSwitch => switchCheck(n, id)
     SIntSwitch => intSwitchCheck(n, id)
     SBr => {
       if (
@@ -2807,44 +2781,6 @@ function intSwitchCheck(n: SIntSwitch, id: i32) {
   return 0
 }
 
-// Rule 7: each arm of the scrutinee's box is covered once, or a default names what it excludes.
-function switchCheck(n: SSwitch, id: i32) {
-  const on = varRep(n.swOn)
-  if !(repNodeAt(on) is RBox) { return fail(7, id, "a switch over a non-box") }
-  const nArms = repNodeKids(on).length
-  const seen: boolean[] = []
-  let i = 0
-  while i < nArms {
-    seen.push(false)
-    i = i + 1
-  }
-  let dflt = false
-  for a in n.swArms {
-    if a.swArm < 0 {
-      if a.swWhy == "" {
-        return fail(7, id, "a default arm names nothing it excludes")
-      }
-      if dflt { return fail(7, id, "a second default arm") }
-      dflt = true
-    } else if a.swArm >= nArms || seen[a.swArm] {
-      return fail(
-        7,
-        id,
-        "arm " + i32ToStr(a.swArm) + " is out of range or repeated",
-      )
-    } else {
-      seen[a.swArm] = true
-    }
-    nested(a.swBody)
-    endsWriting(a.swBody, n.swOut, id)
-  }
-  if dflt { return 0 }
-  for s in seen {
-    if !s { return fail(7, id, "an arm of the scrutinee is not covered") }
-  }
-  return 0
-}
-
 // Rule 1: whether `r` is a node of the tree and not an unsupported one.
 function closedRep(r: i32): boolean {
   const n = repNodeAt(r)
@@ -2880,7 +2816,6 @@ function touchesList(n: IrNode): boolean {
       SAssign |
       SBlock |
       SBr |
-      SCellSet |
       SCoalBox |
       SDrop |
       SForIn |
@@ -2891,7 +2826,6 @@ function touchesList(n: IrNode): boolean {
       SRawOp |
       SReturn |
       SSetField |
-      SSwitch |
       STrap => false
   }
 }
@@ -3158,8 +3092,6 @@ function rhsReadsList(r: Rhs): boolean {
       RCallRef |
       RCallRefHead |
       RCast |
-      RCellGet |
-      RCellNew |
       RCloTag |
       RCoerce |
       RCopy |
@@ -3169,7 +3101,6 @@ function rhsReadsList(r: Rhs): boolean {
       REnvDrop |
       REnvGet |
       RFieldNull |
-      RFnId |
       RFreshEmpty |
       RGetField |
       RGlobalGet |
@@ -3237,7 +3168,6 @@ function rhsReadsList(r: Rhs): boolean {
       RStrOp |
       RTagClo |
       RTagIs |
-      RTagOf |
       RTagStash |
       RTest |
       RTruncSat |

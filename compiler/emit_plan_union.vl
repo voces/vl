@@ -3,6 +3,7 @@
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import { instReadsHeldUnwritten } from "./inst_built_row"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { repSlotOfKind } from "./emit_rep_slot"
 import { strReppedLitUnionAt } from "./emit_plan_if_join"
@@ -57,6 +58,7 @@ import {
   listFitShadowRootOf,
   nodeAt,
   nodeChildren,
+  nodeIsTplHole,
   nodeSpineChildren,
 } from "./ast"
 import {
@@ -490,7 +492,7 @@ import {
   tyIsNulLitUnionNiche,
   valueRowKind,
 } from "./check_ty_rep"
-import { listFitLitLeafOf } from "./check_type_shape"
+import { listDisjointDepth, listFitLitLeafOf } from "./check_type_shape"
 import {
   PrimName,
   T,
@@ -673,7 +675,6 @@ import {
   tyAdmitsNull,
   tyEmitPrimOf,
   tyFloatIntLitTest,
-  tyHasNullMember,
   tyHasTyVar,
   tyIntLitWideTexts,
   tyIsNumericBox,
@@ -721,7 +722,7 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
     // all answer alike answers that; one whose members differ answers member by member, at run time.
     const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
     if fsTy >= 0 {
-      if nodeTyIsNullable(nd.isObj) || tyHasNullMember(fsTy) { return -1 }
+      if nodeTyIsNullable(nd.isObj) || tyAdmitsNull(fsTy) { return -1 }
       if isTestsNull(isIx) { return 0 }
       return fnSetAlikeAnswer(fsTy, isVarTyIxOf(isIx))
     }
@@ -1981,8 +1982,7 @@ export function memReadArmOf(memIx: i32, fnIx: i32): MemReadArm {
 
 // The variant field `emitExpr` reads off a narrowed box local, field or element in
 // `emitNarrowedMem`'s plain form, or -1: no null-unit or niche read, no `length`, a box receiver
-// read raw. A union-box field's unbox is `narrowedMemTail`'s, at the rep
-// `unionFieldNarrowUnboxOf` decides.
+// read raw. A union-box field unboxes to the read's rep.
 export function narrowedFieldPlain(memIx: i32, fnIx: i32): i32 {
   const m = nodeAt(memIx)
   if !memberReadPlain(memIx, fnIx) || !(m is Member) { return -1 }
@@ -3206,7 +3206,11 @@ export function widenPlanOf(ix: i32, dst: i32, fnIx: i32): WidenPlan {
     if nw == "f64" { return widenPlan("plain", 4, "") }
     if nw == "f32" { return widenPlan("plain", 5, "") }
   }
-  const instLit = cexLitPeel(ix) >= 0 && fnInPinnedInstance(fnIx)
+  // A literal in an instance is built at `dst`; in a string hole, which has no destination, at its
+  // own type.
+  const instLit = cexLitPeel(ix) >= 0
+    && fnInPinnedInstance(fnIx)
+    && !nodeIsTplHole(ix)
   if instLit && dst != 4 { return widenPlan("instLit", -1, "") }
   if dst == 5 && cexLitPeel(ix) >= 0 && isFloatLitExpr(inner) {
     return widenPlan("floatLit", -1, "")
@@ -3519,6 +3523,7 @@ export function njMembersOf(ix: i32, fnIx: i32): i32[] {
 // Whether `e` is an operator over a numeric union and a number: not a `null` test, an
 // assignment or a short-circuit.
 export function njDispatches(e: BinExpr, fnIx: i32): boolean {
+  if !numUnionMinted { return false }
   // Two primitive operands, nearly every operator, answer without a call each.
   if (
     tyIsPrimIx(nodeTyAt(e.binLeft, fnIx))
@@ -4020,6 +4025,12 @@ export function isPreArmOf(isIx: i32, fnIx: i32): IsPreArm {
   if tested == TY_NEVER && !listTestOpenAt(isIx)
     || isTestBrandApart(covOp, tested) {
     return "apart"
+  }
+  // The held list's contents answer where the tested type parts from it at a list's element; its
+  // type answers any other test.
+  if instReadsHeldUnwritten(nd0.isObj, fnIx)
+    && listDisjointDepth(covOp, isPatTyIxOf(isIx)) > 0 {
+    return "test"
   }
   const union = exprUnion(nd0.isObj, fnIx)
   const tl = nodeAt(unwrapParen(nd0.isObj))
@@ -4693,7 +4704,7 @@ export function sharedReadStashes(memIx: i32): boolean {
 }
 
 // Whether `emitMemSharedRead` writes read `memIx` as the dispatch the IR writes: a plan over at
-// least one member, each arm in its form (`sharedArmModeOf`), then `sharedReadTail`.
+// least one member, each arm in its form (`sharedArmModeOf`), then `sharedReadTailOf`'s tail.
 export function sharedReadPlainOf(memIx: i32, fnIx: i32): boolean {
   if memReadArmOf(memIx, fnIx) != "shared" { return false }
   const vis: i32[] = []
@@ -4702,7 +4713,7 @@ export function sharedReadPlainOf(memIx: i32, fnIx: i32): boolean {
   return code >= 0 && vis.length >= 1 && fis.length == vis.length
 }
 
-// What `emitUnionFieldNarrowUnbox` writes for read `memIx`: a container narrow's cast,
+// What follows union-box field read `memIx`: a container narrow's cast,
 // the checker-typed atom's unbox (a litunion-alias narrow unboxes as the stored string ref), the
 // unbox to the atom an un-narrowed read is typed as, or nothing (the box unchanged).
 export type NarrowUnboxArm = "container" | "atom" | "unbox" | "none"
@@ -4724,7 +4735,7 @@ export function unionFieldUnboxKindOf(memIx: i32, fnIx: i32): i32 {
   }
 }
 
-// Whether `structUnionBoxTail` leaves member read `memIx`'s union box as it stands: no arm record,
+// Whether member read `memIx` leaves its union box as it stands: no arm record,
 // no narrowed scalar and no narrowing unbox follows the field read.
 export function unionBoxTailLeavesBox(memIx: i32, fnIx: i32): boolean {
   return boxedArmOfMember(memIx, fnIx) < 0
@@ -5882,7 +5893,7 @@ export function eqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): EqRoute {
   const r = e.binRight
   if e.binIdent != 0 && identityBinIsMixed(e, fnIx) { return "identMixed" }
   if e.binIdent != 0 && emitIdentityIsRefEq(e, fnIx) { return "identRef" }
-  if numUnionMinted && njDispatches(e, fnIx) { return "numUnion" }
+  if njDispatches(e, fnIx) { return "numUnion" }
   if deadNullTestOperand(e, fnIx) >= 0 { return "deadNull" }
   const lNull = nodeAt(unwrapParen(l)) is NullLit
   const rNull = nodeAt(unwrapParen(r)) is NullLit
@@ -6824,16 +6835,6 @@ export function coalWidens(from: i32, to: i32): boolean {
   return false
 }
 
-// How `emitCoalesceOptNulRecord` writes `p?.f ?? d` over a record field `orFi` of struct heap
-// `orHeap`: the field's own row's heap `orTgtHeap` (-1 for none) blocks the `if`, nullable when the
-// default is (`orDefNul`), else the field is recovered non-null.
-type OptRecLeafPlan = {
-  orHeap: i32,
-  orFi: i32,
-  orTgtHeap: i32,
-  orDefNul: boolean,
-}
-
 // The null an omitted or explicit-`null` field `fi` of struct row `si` takes, where it is one
 // `emitNullOwn` writes (`NULL_OWN_*`): the `boolean | null`, `K | null` or `string | null` niche,
 // the `null` unit, or the null-tagged box of a union with a `null` member. -1 for a typed ref's
@@ -7205,7 +7206,11 @@ export function armWrapLocal(m: i32): i32 {
   return luArmWrapLocal(m)
 }
 
-// Whether side `ix` of a numeric-union operator is a union (`njMembersOf`), stashed as its box.
-export function numUnionIsUnionSide(ix: i32, fnIx: i32): boolean {
-  return njMembersOf(ix, fnIx).length > 0
+// The box tag of each member of union `t`, -1 for one with none.
+export function unionMemberTags(t: i32): i32[] {
+  const ms: i32[] = []
+  canonUnionMemberTysOf(t, ms)
+  const out: i32[] = []
+  for m in ms { out.push(if m >= 0 { boxTagOfTy(m) } else { -1 }) }
+  return out
 }
