@@ -228,7 +228,7 @@ of its holes.
    the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
-mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
+mechanism's; its **storage** (tag or closure) is not, and belongs to
 [`fnrep`](../fnrep/README.md).
 
 ## Interface

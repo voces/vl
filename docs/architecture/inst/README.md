@@ -498,7 +498,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), and `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -567,6 +567,6 @@ the ladder keeps).
 ## Status
 
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and
-a test's check, a function value's instance and a callee's bundle parameter are decided in
+a test's check, a function value's instance and a callee's parameter called at several signatures are decided in
 part outside the key at some sites. The open defects are the known cases that name this
 mechanism: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
