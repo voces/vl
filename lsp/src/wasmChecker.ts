@@ -556,7 +556,7 @@ export type WasmChecker = {
   stagingCounts: () => { pushed: number; cached: number };
   /**
    * Diagnostics from a plain module check that reuses what earlier rechecks found in modules an
-   * edit did not reach (`compiler/check_reuse.vl`). `served` counts those, and `graph` lists the
+   * edit did not reach (`compiler/module_reuse.vl`). `served` counts those, and `graph` lists the
    * program's modules, entry first. Leaves no symbol tables, so the next symbol query re-checks.
    */
   recheck: (

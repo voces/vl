@@ -1,10 +1,10 @@
-// Checking a program module by module (docs/architecture/check-reuse.md): each project module is
-// checked as its own root against its imports' interfaces (`iface_store.vl`), and a module whose
+// Checking a program module by module (docs/architecture/module-reuse.md): each project module is
+// checked as its own root against its imports' interfaces (`check_module_iface.vl`), and a module whose
 // source and imports' interfaces are unchanged is not checked again. Only a clean result is ever
 // reused: an error anywhere, or a module with no interface, checks the whole program.
 import {
-  checkSrc,
   LintRows,
+  checkSrc,
   ifaceArm,
   ifaceDisarm,
   ifaceKept,
@@ -23,9 +23,9 @@ import {
 } from "./driver"
 import { P, i32ToStr } from "./ast"
 import { T } from "./check_types"
-import { Iface, digestStr, digestText } from "./iface_store"
+import { Iface, digestStr, digestText } from "./check_module_iface"
 
-// What a reuse step asks of its caller: the whole check, nothing more (the entry was just checked
+// What a reuse step asks of its caller: the whole check, nothing more (the entry is checked
 // alone and the program is clean), or a stored interface.
 export type ReuseStep = "whole" | "served" | "lookup"
 
@@ -51,7 +51,7 @@ let ruNext = 0
 // The interfaces known, by module key.
 let ruFaces: {[string]: Iface} = Map()
 // How many modules this run looked up and how many it had to check; past `RU_MISSES` checked and
-// half of what was looked up, the whole check is the cheaper one.
+// half of those looked up, the whole check is the cheaper one.
 let ruLooked = 0
 let ruChecked = 0
 const RU_MISSES = 4
@@ -86,22 +86,26 @@ export function reuseBegin(): boolean {
     const key = modKeyOf(m)
     if !modWasFound(m) && !ruBuiltin(key) { return false }
     ruAt[key] = m
-    ruMods.push({
-      key,
-      src: modSrcOf(m),
-      project: modIsProject(m),
-      deps: deps[m],
-      ask: "",
-      face: null,
-      lint: null,
-      deep: "",
-    })
+    ruMods.push(
+      {
+        key,
+        src: modSrcOf(m),
+        project: modIsProject(m),
+        deps: deps[m],
+        ask: "",
+        face: null,
+        lint: null,
+        deep: "",
+      },
+    )
   }
   const state: i32[] = []
   for _ in ruMods { state.push(0) }
   if ruMods.length < 2 || !ruVisit(0, state) { return false }
   ruOrder.pop()
-  for m in ruOrder { if ruMods[m].project { return true } }
+  for m in ruOrder {
+    if ruMods[m].project { return true }
+  }
   return false
 }
 
@@ -163,7 +167,9 @@ export function reuseAnswer(text: string): ReuseStep {
     return reuseStep()
   }
   ruChecked = ruChecked + 1
-  if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked { return ruStop("changed") }
+  if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked {
+    return ruStop("changed")
+  }
   if !ruAlone(m) { return ruStop(ruMods[m].key) }
   const got = ifaceKept(ruMods[m].key)
   if got == null { return ruStop(ruMods[m].key) }
@@ -258,7 +264,9 @@ export function checkReuse(): i32 {
     return rc
   }
   ruStands = true
-  for m in ruOrder { if ruMods[m].project { ruServed = ruServed + 1 } }
+  for m in ruOrder {
+    if ruMods[m].project { ruServed = ruServed + 1 }
+  }
   ruServed = ruServed - ruChecked
   return 0
 }
@@ -270,7 +278,9 @@ export function reuseRestore() { return if ruStands { ruLoadAll() } else { 0 } }
 function ruLoadAll() {
   ruStands = false
   modReset()
-  for u in ruMods { if !ruBuiltin(u.key) { modCommitStr(u.key, u.src, 1) } }
+  for u in ruMods {
+    if !ruBuiltin(u.key) { modCommitStr(u.key, u.src, 1) }
+  }
   return 0
 }
 
@@ -279,7 +289,9 @@ function ruLoadAll() {
 export function reuseWhole(): i32 {
   ruLoadAll()
   const want: {[string]: boolean} = Map()
-  for u in ruMods { if u.project { want[u.key] = true } }
+  for u in ruMods {
+    if u.project { want[u.key] = true }
+  }
   ifaceArm(want, Map(), false)
   const rc = checkSrc()
   ifaceDisarm()
@@ -315,7 +327,7 @@ function ruAllKnown(deps: string[]): boolean {
 }
 
 // The findings of the program this run checked clean, as `lintGraphOf` lists them, the imports' own
-// when `rel`; false when an import's were never read, which leaves the lint to the caller.
+// when `rel`; false when nothing read an import's, which leaves the lint to the caller.
 export function reuseLint(rel: boolean): boolean {
   if ruMods.length == 0 { return false }
   const held: (LintRows | null)[] = []
@@ -349,7 +361,14 @@ function faceText(f: Iface, l: LintRows): string {
   facePuts(out, l.msg)
   facePuts(out, l.sev)
   for i in 0 until l.line.length {
-    out.push(i32ToStr(l.line[i]) + ":" + i32ToStr(l.col[i]) + ":" + i32ToStr(l.end[i]) + ":")
+    out.push(
+      i32ToStr(l.line[i])
+        + ":"
+        + i32ToStr(l.col[i])
+        + ":"
+        + i32ToStr(l.end[i])
+        + ":",
+    )
   }
   return out.join("")
 }

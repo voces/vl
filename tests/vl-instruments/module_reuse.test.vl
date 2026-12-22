@@ -1,4 +1,4 @@
-// A check that reuses stored interfaces (`compiler/check_reuse.vl`) reports what a check of the
+// A check that reuses stored interfaces (`compiler/module_reuse.vl`) reports what a check of the
 // whole program does: the same errors and hints, in the same order, at the same places. Each program
 // is edited over and over; one long-lived instance runs `checkReuse` and another `checkSrc`.
 // PROGRAMS name what an importer's check reads of a function body or of an open type. The rest are
@@ -8,7 +8,15 @@ import { fail, it } from "std:test"
 import { WasmError, WasmInstance, callWasm, dropWasm } from "std:wasm"
 import { IoError, readTextFile } from "std:fs"
 import { indexOfFrom, join, split, startsWith } from "std:str"
-import { Mod, call, freshSeed, loadGraph, modSrc, stdText, str } from "../vl/support/seed"
+import {
+  Mod,
+  call,
+  freshSeed,
+  loadGraph,
+  modSrc,
+  stdText,
+  str,
+} from "../vl/support/seed"
 
 // A program's files, entry first, and edits as [file, text there, text instead].
 type Program = {
@@ -21,52 +29,108 @@ const PROGRAMS: Program[] = [
   {
     name: "a call's writes through a parameter end a narrowing",
     files: [
-      { key: "main.vl", src: "import { Box, clear } from \"./lib\"\nfunction f(b: Box): i32 {\n  if b.v != null {\n    clear(b)\n    return b.v + 1\n  }\n  return 0\n}\nprint(f({ v: 1 }))\n" },
-      { key: "lib.vl", src: "export type Box = { v: i32 | null }\nexport function clear(b: Box): void { print(1) }\n" },
+      {
+        key: "main.vl",
+        src: "import { Box, clear } from \"./lib\"\nfunction f(b: Box): i32 {\n  if b.v != null {\n    clear(b)\n    return b.v + 1\n  }\n  return 0\n}\nprint(f({ v: 1 }))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type Box = { v: i32 | null }\nexport function clear(b: Box): void { print(1) }\n",
+      },
     ],
-    edits: [["lib.vl", "print(1)", "b.v = null"], ["lib.vl", "print(1)", "print(2)"]],
+    edits: [
+      ["lib.vl", "print(1)", "b.v = null"],
+      ["lib.vl", "print(1)", "print(2)"],
+    ],
   },
   {
     name: "a call's writes to a module binding end a narrowing, two modules away",
     files: [
-      { key: "main.vl", src: "import { cur, step } from \"./mid\"\nfunction f(): i32 {\n  if cur.v != null {\n    step()\n    return cur.v + 1\n  }\n  return 0\n}\nprint(f())\n" },
-      { key: "mid.vl", src: "import { cur, wipe } from \"./low\"\nexport { cur } from \"./low\"\nexport function step(): void { wipe() }\n" },
-      { key: "low.vl", src: "export const cur: { v: i32 | null } = { v: 1 }\nexport function wipe(): void { print(1) }\n" },
+      {
+        key: "main.vl",
+        src: "import { cur, step } from \"./mid\"\nfunction f(): i32 {\n  if cur.v != null {\n    step()\n    return cur.v + 1\n  }\n  return 0\n}\nprint(f())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { cur, wipe } from \"./low\"\nexport { cur } from \"./low\"\nexport function step(): void { wipe() }\n",
+      },
+      {
+        key: "low.vl",
+        src: "export const cur: { v: i32 | null } = { v: 1 }\nexport function wipe(): void { print(1) }\n",
+      },
     ],
-    edits: [["low.vl", "print(1)", "cur.v = null"], ["low.vl", "print(1)", "print(2)"]],
+    edits: [
+      ["low.vl", "print(1)", "cur.v = null"],
+      ["low.vl", "print(1)", "print(2)"],
+    ],
   },
   {
     name: "a one-statement test guards its argument",
     files: [
-      { key: "main.vl", src: "import { has } from \"./lib\"\nfunction f(x: i32 | null): i32 { return if has(x) { x + 1 } else { 0 } }\nprint(f(1))\n" },
-      { key: "lib.vl", src: "export function has(x: i32 | null): boolean { return x != null }\n" },
+      {
+        key: "main.vl",
+        src: "import { has } from \"./lib\"\nfunction f(x: i32 | null): i32 { return if has(x) { x + 1 } else { 0 } }\nprint(f(1))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function has(x: i32 | null): boolean { return x != null }\n",
+      },
     ],
-    edits: [["lib.vl", "x != null", "x == null"], ["lib.vl", "x != null", "true"]],
+    edits: [
+      ["lib.vl", "x != null", "x == null"],
+      ["lib.vl", "x != null", "true"],
+    ],
   },
   {
     name: "an importer settles an exported empty list",
     files: [
-      { key: "main.vl", src: "import { add, xs } from \"./lib\"\nxs.push(1)\nadd()\nprint(xs.length)\n" },
-      { key: "lib.vl", src: "export const xs = []\nexport function add(): void { print(1) }\n" },
+      {
+        key: "main.vl",
+        src: "import { add, xs } from \"./lib\"\nxs.push(1)\nadd()\nprint(xs.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export const xs = []\nexport function add(): void { print(1) }\n",
+      },
     ],
-    edits: [["lib.vl", "print(1)", "xs.push(\"a\")"], ["main.vl", "push(1)", "push(\"a\")"]],
+    edits: [
+      ["lib.vl", "print(1)", "xs.push(\"a\")"],
+      ["main.vl", "push(1)", "push(\"a\")"],
+    ],
   },
   {
     name: "an inferred result follows the body",
     files: [
-      { key: "main.vl", src: "import { size } from \"./lib\"\nconst n: i32 = size(2)\nprint(n)\n" },
-      { key: "lib.vl", src: "export function size(n: i32) { return n * 2 }\n" },
+      {
+        key: "main.vl",
+        src: "import { size } from \"./lib\"\nconst n: i32 = size(2)\nprint(n)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function size(n: i32) { return n * 2 }\n",
+      },
     ],
-    edits: [["lib.vl", "n * 2", "\"\\{n}\""], ["lib.vl", "n * 2", "n * 3"]],
+    edits: [
+      ["lib.vl", "n * 2", "\"\\{n}\""],
+      ["lib.vl", "n * 2", "n * 3"],
+    ],
   },
   {
     name: "a declaration nothing imports",
     files: [
-      { key: "main.vl", src: "import { a } from \"./lib\"\nprint(a(1))\n" },
-      { key: "lib.vl", src: "export function a(n: i32): i32 { return n }\n" },
+      {
+        key: "main.vl",
+        src: "import { a } from \"./lib\"\nprint(a(1))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function a(n: i32): i32 { return n }\n",
+      },
     ],
     edits: [
-      ["lib.vl", "export", "function spare(): i32 { return 1 }\nexport"],
+      [
+        "lib.vl", "export", "function spare(): i32 { return 1 }\nexport",
+      ],
       ["lib.vl", "export", "type a = i32\nexport"],
     ],
   },
@@ -97,7 +161,11 @@ function rows(i: WasmInstance, keys: string[], rc: i32): string {
   for s in STREAMS {
     for k in 0 until call(i, s + "Count", []) {
       if call(i, s + "ModuleAt", [k]) != 0 { continue }
-      const line = call(i, s + (if s == "redun" { "SLineAt" } else { "LineAt" }), [k])
+      const line = call(
+        i,
+        s + (if s == "redun" { "SLineAt" } else { "LineAt" }),
+        [k],
+      )
       o.push("\{s} \{line} " + str(i, s + "MsgLen", s + "MsgByte", [k]))
     }
   }
@@ -107,7 +175,13 @@ function rows(i: WasmInstance, keys: string[], rc: i32): string {
 type Side = { i: WasmInstance }
 
 // Checks `entry` both ways and fails on any difference. Returns how many modules were reused.
-function compare(whole: Side, reuse: Side, entry: string, name: string, read: (string) => string | null): i32 {
+function compare(
+  whole: Side,
+  reuse: Side,
+  entry: string,
+  name: string,
+  read: (string) => string | null,
+): i32 {
   const src = read(entry) ?? ""
   const kw = loadGraph(whole.i, entry, src, read)
   const a = whole.i.callWasm("checkSrc", [])
@@ -144,7 +218,9 @@ for p in PROGRAMS {
       const was = modSrc(p.files, e[0]) ?? ""
       const at = was.indexOfFrom(e[1], 0)
       if at < 0 { fail("no " + e[1]) }
-      const now = was.slice(0, at) + e[2] + was.slice(at + e[1].length, was.length)
+      const now = was.slice(0, at)
+        + e[2]
+        + was.slice(at + e[1].length, was.length)
       const get = (k: string) => if k == "/proj/" + e[0] { now } else { read(k) }
       compare(whole, reuse, "/proj/main.vl", e[0] + ": " + e[2], get)
       compare(whole, reuse, "/proj/main.vl", "undone " + e[2], read)
@@ -155,8 +231,14 @@ for p in PROGRAMS {
 }
 
 const SWAPS = [
-  ["i32", "string"], ["string", "i32"], ["export ", ""], ["const ", "let "], [" 1", " \"s\""],
-  [" | null", ""], ["true", "0"], ["i32", "i64"],
+  ["i32", "string"],
+  ["string", "i32"],
+  ["export ", ""],
+  ["const ", "let "],
+  [" 1", " \"s\""],
+  [" | null", ""],
+  ["true", "0"],
+  ["i32", "i64"],
 ]
 
 function withLine(ls: string[], n: i32, t: string): string {
@@ -174,7 +256,15 @@ function edited(src: string): string[] {
     out.push(withLine(ls, n, ""))
     for w in SWAPS {
       const at = l.indexOfFrom(w[0], 0)
-      if at >= 0 { out.push(withLine(ls, n, l.slice(0, at) + w[1] + l.slice(at + w[0].length, l.length))) }
+      if at >= 0 {
+        out.push(
+          withLine(
+            ls,
+            n,
+            l.slice(0, at) + w[1] + l.slice(at + w[0].length, l.length),
+          ),
+        )
+      }
     }
   }
   return out
@@ -196,11 +286,19 @@ for c in SAMPLE {
     const reuse: Side = { i: freshSeed() }
     compare(whole, reuse, entry, "unedited", read)
     const all: string[][] = []
-    for k in held.keys() { for t in edited(held[k] ?? "") { all.push([k, t]) } }
+    for k in held.keys() {
+      for t in edited(held[k] ?? "") { all.push([k, t]) }
+    }
     let n = 0
     while n < EDITS_EACH {
       const e = all[n * all.length / EDITS_EACH]
-      compare(whole, reuse, entry, e[0] + "\n" + e[1], (k: string) => if k == e[0] { e[1] } else { read(k) })
+      compare(
+        whole,
+        reuse,
+        entry,
+        e[0] + "\n" + e[1],
+        (k: string) => if k == e[0] { e[1] } else { read(k) },
+      )
       n = n + 1
     }
     whole.i.dropWasm()

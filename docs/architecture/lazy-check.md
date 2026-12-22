@@ -16,9 +16,8 @@ A dependency is a std module or a module under another root than the entry's
 (`compiler/driver.vl:modIsDep`, diagnostics.md D4.7). The driver leaves dependency functions out of
 the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies
 (`lazyStartSet`). It does neither when the program holds no dependency, when std is the
-entry, for an editor host (`setLazyCheck`, whose completion reads every std declaration's checked
-facts), and for a module check that banks modules (`skArmed`, `wiLiveNow`), since a banked module
-holds no pruned body. A module checked with a pruned body is not banked (`wiBankWhole`). An error
+entry, and for an editor host (`setLazyCheck`, whose completion reads every std declaration's
+checked facts). An error
 inside a dependency function the program does not reach is reported only where the dependency is
 checked whole, as when its own module is the entry. A module of the entry's own project is always
 read whole, and so is every module but std's on a host that stages no root.

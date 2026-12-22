@@ -134,6 +134,7 @@ line says how much.
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |
 | [`lazy-check`](lazy-check.md) | leaving a dependency's function out of the parse or the check changes a compile's cost, and never what the program does or what a diagnostic about the program says | partial |
+| [`module-reuse`](module-reuse.md) | a check that reuses stored modules reports what a check of the whole program reports | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from one root per compilation; each source file has one module key and one root; one resolver decides every specifier | partial |
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
