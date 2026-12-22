@@ -202,7 +202,9 @@ class Gen {
     const ns = 4 + r.int(8);
     for (let i = 0; i < ns; i++) this.stmt(3);
     for (const v of this.vars) this.out.push(`print(${v.name})`);
-    return [...head, ...this.out].join("\n") + "\n";
+    // The oracle has these built in, so the constant probes of `legal` run without the import.
+    const math = 'import { abs, ceil, floor, max, min, nearest, trunc } from "std:math"';
+    return [math, ...head, ...this.out].join("\n") + "\n";
   }
 }
 

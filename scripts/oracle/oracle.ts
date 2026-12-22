@@ -219,7 +219,7 @@ function diff(args: string[]): number {
       // fuzz-vl.vl's classes: a check or parse refusal, then a module that does not build
       // (an emit refusal counts here: the checker accepted the program), then a trap.
       if (/type error|parse error/.test(err)) cls = "rejected";
-      else if (/emit error|failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly/.test(err)) cls = "invalid";
+      else if (/emit error|failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly|invalid module/.test(err)) cls = "invalid";
       else cls = "trap";
     }
     const j = judge(o, { cls, out }, null);
@@ -230,7 +230,7 @@ function diff(args: string[]): number {
       rows.push({ cell: ent.replace(/\.vl$/, ""), verdict: "REFUSED-FILED", why: filed.row + " | " + err.split("\n")[0].slice(0, 160) });
       continue;
     }
-    rows.push({ cell: ent.replace(/\.vl$/, ""), verdict: j.v, why: j.why + (cls !== "runs" && cls !== "rejected" ? " | " + err.split("\n")[0].slice(0, 160) : "") });
+    rows.push({ cell: ent.replace(/\.vl$/, ""), verdict: j.v, why: j.why + (cls !== "runs" && cls !== "rejected" ? " | " + (/emit error/.test(err) ? "emit error: " : "") + err.split("\n")[0].slice(0, 160) : "") });
   }
   if (args.includes("--skips")) skipReasons(rows);
   return report(rows, flag(args, "--json"), Date.now() - t0);
