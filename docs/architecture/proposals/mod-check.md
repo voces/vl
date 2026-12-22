@@ -3,8 +3,7 @@
 [Architecture](../README.md) › [Proposals](README.md) › `mod-check`
 
 **Status:** step 1 in part: the two roots are built; the seal, the closure's own lazy-check
-starting set and the node-to-root map are not. [`module-reuse`](../module-reuse.md) reuses a user
-module's findings, for a clean `vl check` alone, from an interface written as source.
+starting set and the node-to-root map are not.
 
 **Spec it rests on:** [modules.md M7.1](../../spec/modules.md#m7-1): a module's declarations are
 typed from that module alone, and an importer's use never changes them. Step 1 builds it for the
@@ -75,8 +74,8 @@ re-pays for the std it imports.
 - **Readers:** the importer's check and elaboration, and each whole-program join, through the
   restore (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
 - **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
-- **Co-producer until step 3:** [`module-reuse`](../module-reuse.md), which stores no node facts and so
-  saves a build nothing. Step 3's `ModIface(m)` replaces its interface text.
+- **Co-producer until step 3:** S5's `checkSkipArm` bank (serves edited dependents from banked
+  diagnostics/lint/scalar rows). Step 2 does not arm while the bank is armed; step 3 deletes it.
 
 ## Fit with what exists
 

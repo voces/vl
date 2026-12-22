@@ -1,0 +1,2190 @@
+// An unchanged interface hash leaves every dependent unchanged (S5's interface hash,
+// `compiler/iface_hash.vl`). Each case is a module graph and one edit to one module. Both sides
+// compile on one instance with the hash armed. Sound: when the edited module's hash holds, every
+// other module's diagnostics hold, and when its unfolding reading (9) holds too, its wasm
+// functions (compared up to index assignment, `@file:line` dropped); when its declaration
+// positions hold, the cited line numbers too. Controls: a `hit` edit must keep the hash and a
+// `miss` must change it. Mutation: each ingredient dropped (`ifaceHashDrop`) turns its witness
+// unsound. `$VL_IFACE_HASH_PROBE=<mask>` prints each case's verdict with that mask dropped
+// (`$VL_IFACE_HASH_ONLY=<text>` filters by name), `$VL_IFACE_HASH_RATE=<n>` the hit rate over n
+// single-function edits from a program's history (`$VL_IFACE_HASH_REPO`, `_ENTRY`, `_REV`,
+// `_RATE_DROP`); read them with `vl test --show-output`. `$VL_IFACE_HASH_COMPILER` grades
+// another seed. Needs binaryen's wasm-dis (`$VL_BINARYEN`).
+
+import { fail, it, itSkip } from "std:test"
+import { WasmInstance, WasmModule } from "std:wasm"
+import { getEnv } from "std:env"
+import { parseI32 } from "std:fmt"
+import { sort } from "std:array"
+import { IoError, readTextFile, writeFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  repeat,
+  replace,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import {
+  binaryen,
+  env,
+  mustRun,
+  runIn,
+  scratchDir,
+} from "../vl/support/harness"
+import {
+  Mod,
+  bytes,
+  call,
+  freshOf,
+  loadGraph,
+  modSrc,
+  moduleAt,
+  root,
+  seedModule,
+  str,
+  withMod,
+} from "../vl/support/seed"
+
+// `$name`, or null when it is unset or unreadable.
+function envOr(name: string): string | null {
+  const v = getEnv(name)
+  if v is string { return v }
+  return null
+}
+
+let compiled: WasmModule | null = null
+
+// The seed under test, or `$VL_IFACE_HASH_COMPILER`.
+function compiler(): WasmModule {
+  const have = compiled
+  if have is WasmModule { return have }
+  const p = envOr("VL_IFACE_HASH_COMPILER")
+  const m = if p is string { moduleAt(p) } else { seedModule() }
+  compiled = m
+  return m
+}
+
+function instance(): WasmInstance {
+  const i = freshOf(compiler())
+  const _a = call(i, "ifaceHashArm", [1])
+  const _n = call(i, "setEmitNames", [1])
+  return i
+}
+
+// `unf` is reading 9, the unfolding bodies deep over imports: an emit is unchanged only when it
+// holds as well as `own` and `deep`.
+type Hash = { key: string, own: i32, deep: i32, span: i32, unf: i32 }
+type Rows = { key: string, rows: string[] }
+
+type Result = {
+  rc: i32,
+  // In module-table order.
+  hash: Hash[],
+  // Per module key: its diagnostics, and (emit only) its wasm functions, normalised.
+  diags: Rows[],
+  fns: Rows[],
+}
+
+function hashOf(hs: Hash[], k: string): Hash | null {
+  for h in hs {
+    if h.key == k { return h }
+  }
+  return null
+}
+
+function rowsOf(rs: Rows[], k: string): string[] {
+  for r in rs {
+    if r.key == k { return r.rows }
+  }
+  return []
+}
+
+// `rs` with `row` appended under `k`.
+function addRow(rs: Rows[], k: string, row: string) {
+  for r in rs {
+    if r.key == k {
+      r.rows.push(row)
+      return
+    }
+  }
+  rs.push({ key: k, rows: [row] })
+}
+
+function isSpace(c: i32): boolean { return c == 32 || (c >= 9 && c <= 13) }
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+
+function isWord(c: i32): boolean {
+  return isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// The end of the digit run at `i`, or `i` when there is none.
+function digitsEnd(s: string, i: i32): i32 {
+  let j = i
+  while j < s.length && isDigit(s[j]) { j = j + 1 }
+  return j
+}
+
+// One top-level `(...)` form per entry of the module text.
+function topForms(text: string): string[] {
+  const forms: string[] = []
+  let depth = 0
+  let start = -1
+  let inStr = false
+  let i = 0
+  while i < text.length {
+    const c = text[i]
+    if inStr {
+      if c == 92 { i = i + 1 } else if c == 34 { inStr = false }
+    } else if c == 34 {
+      inStr = true
+    } else if c == 40 {
+      depth = depth + 1
+      if depth == 2 { start = i }
+    } else if c == 41 {
+      if depth == 2 { forms.push(text.slice(start, i + 1)) }
+      depth = depth - 1
+    }
+    i = i + 1
+  }
+  return forms
+}
+
+// `s` without its `@file:line` tags (`@[^:@\s()]+:\d+`).
+function strip(s: string): string {
+  let out = ""
+  let from = 0
+  let i = 0
+  while i < s.length {
+    if s[i] == 64 {
+      let j = i + 1
+      while j < s.length
+        && s[j] != 58
+        && s[j] != 64
+        && !isSpace(s[j])
+        && s[j] != 40
+        && s[j] != 41 {
+        j = j + 1
+      }
+      if j > i + 1 && j < s.length && s[j] == 58 {
+        const e = digitsEnd(s, j + 1)
+        if e > j + 1 {
+          out = out + s.slice(from, i)
+          from = e
+          i = e
+          continue
+        }
+      }
+    }
+    i = i + 1
+  }
+  return out + s.slice(from, s.length)
+}
+
+// The file a function name's tag names (`@lib.vl:3`), or "".
+function fileOf(name: string): string {
+  let i = 0
+  while i < name.length {
+    if name[i] == 64 {
+      let j = i + 1
+      while j < name.length && name[j] != 58 && name[j] != 64 { j = j + 1 }
+      if j > i + 1
+        && j < name.length
+        && name[j] == 58
+        && digitsEnd(name, j + 1) > j + 1 {
+        return name.slice(i + 1, j)
+      }
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+// The end of the `$name` at `i` (`\$[^\s()"]+`), or `i` when there is none.
+function nameEnd(s: string, i: i32): i32 {
+  if i >= s.length || s[i] != 36 { return i }
+  let j = i + 1
+  while j < s.length
+    && !isSpace(s[j])
+    && s[j] != 40
+    && s[j] != 41
+    && s[j] != 34 {
+    j = j + 1
+  }
+  if j == i + 1 { return i }
+  return j
+}
+
+// Whether `form` opens `(<head>` then whitespace then a `$name`; the prefix's end, else -1.
+function headEnd(form: string, head: string): i32 {
+  if !startsWith(form, "(" + head) { return -1 }
+  let j = head.length + 1
+  if j >= form.length || !isSpace(form[j]) { return -1 }
+  while j < form.length && isSpace(form[j]) { j = j + 1 }
+  if j < form.length && (form[j] == 40 || form[j] == 41) { return -1 }
+  let e = j
+  while e < form.length && !isSpace(form[e]) && form[e] != 40 && form[e] != 41 {
+    e = e + 1
+  }
+  if e == j || form[j] != 36 { return -1 }
+  return e
+}
+
+type Def = { name: string, body: string }
+
+function defOf(defs: Def[], n: string): string | null {
+  for d in defs {
+    if d.name == n { return d.body }
+  }
+  return null
+}
+
+// A local shares the `$<n>` spelling with a type; the word before it says which it is.
+function localBefore(w: string): boolean {
+  let e = w.length
+  while e > 0 && isSpace(w[e - 1]) { e = e - 1 }
+  if e == w.length { return false }
+  const h = w.slice(0, e)
+  return endsWith(h, "local.get")
+    || endsWith(h, "local.set")
+    || endsWith(h, "local.tee")
+    || endsWith(h, "param")
+    || endsWith(h, "local")
+}
+
+function allDigits(n: string): boolean {
+  if n.length < 2 { return false }
+  return digitsEnd(n, 1) == n.length
+}
+
+// `s` with every type, global and function reference read as what it defines.
+function resolve(defs: Def[], s0: string, seen: string[]): string {
+  const s = strip(s0)
+  let out = ""
+  let from = 0
+  let i = 0
+  while i < s.length {
+    const e = nameEnd(s, i)
+    if e == i {
+      i = i + 1
+      continue
+    }
+    const n = s.slice(i, e)
+    const lo = if i > 12 { i - 12 } else { 0 }
+    let rep = n
+    if !(allDigits(n) && localBefore(s.slice(lo, i))) {
+      const d = defOf(defs, n)
+      if d == null || seen.includes(n) {
+        rep = strip(n)
+      } else {
+        const more: string[] = []
+        for x in seen { more.push(x) }
+        more.push(n)
+        rep = "<" + resolve(defs, d, more) + ">"
+      }
+    }
+    out = out + s.slice(from, i) + rep
+    from = e
+    i = e
+  }
+  return out + s.slice(from, s.length)
+}
+
+function splitFunctions(text: string): Rows[] {
+  const forms = topForms(text)
+  // What each type, global and function index defines, so a reference reads as its target.
+  const defs: Def[] = []
+  const named: string[] = []
+  for f in forms {
+    if startsWith(f, "(rec") {
+      for g in topForms(f) { named.push(g) }
+    } else {
+      named.push(f)
+    }
+  }
+  for f in named {
+    let e = headEnd(f, "type")
+    if e < 0 { e = headEnd(f, "global") }
+    if e >= 0 {
+      let j = 1
+      while !isSpace(f[j]) { j = j + 1 }
+      while isSpace(f[j]) { j = j + 1 }
+      const n = f.slice(j, e)
+      let hit = false
+      let k = 0
+      while k < defs.length {
+        if defs[k].name == n {
+          defs[k] = { name: n, body: f.slice(e, f.length) }
+          hit = true
+        }
+        k = k + 1
+      }
+      if !hit { defs.push({ name: n, body: f.slice(e, f.length) }) }
+    }
+  }
+  const out: Rows[] = []
+  for f in forms {
+    const e = headEnd(f, "func")
+    if e < 0 { continue }
+    let j = 5
+    while isSpace(f[j]) { j = j + 1 }
+    addRow(out, fileOf(f.slice(j, e)), resolve(defs, f, []))
+  }
+  for r in out { sort(r.rows, (a: string, b: string): boolean => a < b) }
+  return out
+}
+
+let disCount = 0
+
+// The wasm text of `b`, every function keyed by the file its name tags, normalised up to index
+// assignment.
+function disFunctions(b: u8[]): Rows[] {
+  disCount = disCount + 1
+  const dir = scratchDir("iface-hash-\{disCount}")
+  const tmp = dir + "/m.wasm"
+  const w = writeFile(tmp, b)
+  if w is IoError { fail("could not write " + tmp + ": " + w.msg) }
+  return splitFunctions(mustRun(binaryen("wasm-dis"), [tmp]))
+}
+
+function base(k: string): string {
+  return k.slice(lastIndexOf(k, "/") + 1, k.length)
+}
+
+type Graph = { entry: string, mods: Mod[] }
+
+// The last armed check's hashes, keyed by `name` of the module key, in module-table order.
+function hashesOf(i: WasmInstance, name: (string) => string): Hash[] {
+  const out: Hash[] = []
+  const n = call(i, "ifaceHashCount", [])
+  let k = 0
+  while k < n {
+    out.push(
+      {
+        key: name(str(i, "ifaceHashKeyLen", "ifaceHashKeyAt", [k])),
+        own: call(i, "ifaceHashOf", [k, 0]),
+        deep: call(i, "ifaceHashOf", [k, 1]),
+        span: call(i, "ifaceHashOf", [k, 2]),
+        unf: call(i, "ifaceHashOf", [k, 9]),
+      },
+    )
+    k = k + 1
+  }
+  return out
+}
+
+// Loads the graph rooted at `entryKey` through `dep`, checks or builds it, and keys every table
+// by `name` of the module key.
+function runKeys(
+  i: WasmInstance,
+  entryKey: string,
+  entry: string,
+  dep: (string) => string | null,
+  emit: boolean,
+  name: (string) => string,
+): Result {
+  const _k = loadGraph(i, entryKey, entry, (k) => {
+    const s = dep(k)
+    if s == null { fail("no source for " + k) }
+    return s
+  })
+  const rc = if emit { call(i, "compileSrc", []) } else { call(i, "checkSrc", []) }
+  const hash = hashesOf(i, name)
+  const diags: Rows[] = []
+  const n = call(i, "diagCount", [])
+  let k = 0
+  while k < n {
+    const m = call(i, "diagModule", [k])
+    const mk = if m >= 0 && m < hash.length { hash[m].key } else { "?" }
+    const l = call(i, "diagLine", [k])
+    const c = call(i, "diagCol", [k])
+    addRow(diags, mk, "\{l}:\{c} " + str(i, "diagMsgLen", "diagMsgAt", [k]))
+    k = k + 1
+  }
+  let fns: Rows[] = []
+  if emit && rc == 0 { fns = disFunctions(bytes(i, "rbyteLen", "rbyteAt", [])) }
+  return { rc: rc, hash: hash, diags: diags, fns: fns }
+}
+
+function run(i: WasmInstance, g: Graph, emit: boolean): Result {
+  return runKeys(
+    i,
+    "/proj/main.vl",
+    g.entry,
+    (k) => modSrc(g.mods, base(k)),
+    emit,
+    base,
+  )
+}
+
+// ── the cases ────────────────────────────────────────────────────────────────
+
+// `hit` when the edited module's hash must stay, `miss` when it must change, `free` when either
+// answer is sound.
+type Want = "hit" | "miss" | "free"
+
+type Case = {
+  name: string,
+  want: Want,
+  entry: string,
+  mods: Mod[],
+  // The module edited (default lib.vl) and the one replacement made in it.
+  at: string | null,
+  from: string,
+  to: string,
+}
+
+const LIB = "export let pt = { x: 1, y: 2 }\n"
+  + "export let g: i32 | null = 1\n"
+  + "export let counter = 0\n"
+  + "export let s = 0\n"
+  + "export let mode = \"a\"\n"
+  + "export type Shape = { w: i32, h: i32 }\n"
+  + "function sink(v: i64): void { print(1) }\n"
+  + "function take(w: { x: i64, y: i64 }): void { print(2) }\n"
+  + "function clear(): void { g = null }\n"
+  + "function helper<T>(a: T): T { return a }\n"
+  + "function quiet(): void { print(3) }\n"
+  + "let pv = area(1)\n"
+  + "type Inner = { q: i32 }\n"
+  + "type Unused = { z: i32 }\n"
+  + "function spare(n: i32): i32 { return n }\n"
+  + "export function inner(): Inner { return { q: 1 } }\n"
+  + "export function area(n: i32): i32 {\n"
+  + "  return n * 2\n"
+  + "}\n"
+  + "export function bump(): void {\n"
+  + "  print(0)\n"
+  + "  quiet()\n"
+  + "}\n"
+  + "export function use(): void {\n"
+  + "  sink(5)\n"
+  + "  print(s)\n"
+  + "}\n"
+  + "export function go(): void {\n"
+  + "  take({ x: 1, y: 1 })\n"
+  + "  print(pt.x)\n"
+  + "}\n"
+  + "export function head(xs: i32[]): i32 {\n"
+  + "  return xs[0]\n"
+  + "}\n"
+  + "export function half(n: i32) { return n / 2 }\n"
+  + "export function twice(x) { return x * 2 }\n"
+  + "export function pick<T>(a: T, b: T): T { return a }\n"
+  + "export function size(sh: Shape): i32 { return sh.w * sh.h }\n"
+
+const MAIN = "import { area, pt, g, bump, counter, s, use, go, head, half, twice, pick, size, mode, inner } from \"./lib\"\n"
+  + "print(area(pt.x))\n"
+  + "if g != null {\n"
+  + "  bump()\n"
+  + "  print(g + 1)\n"
+  + "}\n"
+  + "print(counter)\n"
+  + "use()\n"
+  + "print(s + 1)\n"
+  + "go()\n"
+  + "const xs = [1, 2]\n"
+  + "print(head(xs))\n"
+  + "print(xs[0])\n"
+  + "print(half(7))\n"
+  + "print(twice(3))\n"
+  + "print(pick(1, 2))\n"
+  + "print(size({ w: 2, h: 3 }))\n"
+  + "print(mode == \"a\")\n"
+  + "print(inner().q)\n"
+
+// main → mid → lib: only mid reads lib, so main sees lib through mid's deep hash alone.
+function lib(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: MAIN,
+    mods: [{ key: "lib.vl", src: LIB }],
+    from: from,
+    to: to,
+  }
+}
+
+// main → mid → lib: only mid reads lib, so main sees lib through mid's deep hash alone.
+const MID = "import { area, k } from \"./lib\"\n"
+  + "export function scaled(n: i32): f64 { return area(n) + k }\n"
+
+const CHAIN_LIB = "export let k = 1\n"
+  + "export function area(n: i32): i32 {\n"
+  + "  return n * 2\n"
+  + "}\n"
+
+// main → mid → lib, mid's loop calling lib's one-return function: whether a loop hoists its list
+// header across a call reads the callee's body, so it may do so only for its own module's callee.
+function chain(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: "import { scaled } from \"./mid\"\nprint(scaled(2))\n",
+    mods: [{ key: "lib.vl", src: CHAIN_LIB }, { key: "mid.vl", src: MID }],
+    from: from,
+    to: to,
+  }
+}
+
+// main → mid → lib, mid's loop calling lib's one-return function: whether a loop hoists its list
+// header across a call reads the callee's body, so it may do so only for its own module's callee.
+const HOIST_MID = "import { mix } from \"./lib\"\n"
+  + "export function total(xs: i32[]): i32 {\n"
+  + "  let s = 0\n"
+  + "  let i = 0\n"
+  + "  while i < xs.length {\n"
+  + "    s = s + mix(xs[i])\n"
+  + "    i = i + 1\n"
+  + "  }\n"
+  + "  return s\n"
+  + "}\n"
+
+const HOIST_LIB = "export function mix(x: i32): i32 {\n"
+  + "  return x + 1\n"
+  + "}\n"
+
+// Bodies a dependent's own check reads: an explicit generic is checked at its call's types, and
+// an untyped parameter takes its type from the body.
+function hoist(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: "import { total } from \"./mid\"\nprint(total([1, 2, 3]))\n",
+    mods: [{ key: "lib.vl", src: HOIST_LIB }, { key: "mid.vl", src: HOIST_MID }],
+    from: from,
+    to: to,
+  }
+}
+
+// Bodies a dependent's own check reads: an explicit generic is checked at its call's types, and
+// an untyped parameter takes its type from the body.
+const BODY_LIB = "export function pick<T>(a: T, b: T): T { return a }\n"
+  + "export function twice(x): i32 {\n"
+  + "  const y = x\n"
+  + "  return 2\n"
+  + "}\n"
+  + "export function half(n: i32) { return n }\n"
+
+// main → mid → lib where mid's own hash cannot change: mid re-exports lib's function, and
+// mid's signature names lib's record type, whose fields only lib spells.
+function body(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: "import { pick, twice, half } from \"./lib\"\nprint(pick(\"x\", \"y\"))\nprint(twice(\"s\"))\n"
+      + "print(half(1))\n",
+    mods: [{ key: "lib.vl", src: BODY_LIB }],
+    from: from,
+    to: to,
+  }
+}
+
+// main → mid → lib where mid's own hash cannot change: mid re-exports lib's function, and mid's
+// signature names lib's record type, whose fields only lib spells.
+const RE_LIB = "export type Shape = { w: i32, h: i32 }\n"
+  + "export function area(n: i32): i32 {\n"
+  + "  return n * 2\n"
+  + "}\n"
+
+const RE_MID = "import { Shape } from \"./lib\"\n"
+  + "export { area } from \"./lib\"\n"
+  + "function pad(n: i32): i32 { return n }\n"
+  + "export function mk(): Shape { return { w: 2, h: 3 } }\n"
+
+// Inferred-return bodies a dependent consumes only through their checked type.
+function reexp(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: "import { area, mk } from \"./mid\"\nprint(area(2))\nprint(mk().w)\n",
+    mods: [{ key: "lib.vl", src: RE_LIB }, { key: "mid.vl", src: RE_MID }],
+    from: from,
+    to: to,
+  }
+}
+
+// `c` edited in mid.vl instead.
+function atMid(c: Case): Case {
+  return {
+    name: c.name,
+    want: c.want,
+    entry: c.entry,
+    mods: c.mods,
+    at: "mid.vl",
+    from: c.from,
+    to: c.to,
+  }
+}
+
+// Inferred-return bodies a dependent consumes only through their checked type.
+const INF_LIB = "export let s = 0\n"
+  + "let hidden = { x: 1, y: 2 }\n"
+  + "type Box = { w: i32 }\n"
+  + "export function u(b: boolean) { if b { return 1 }; return \"x\" }\n"
+  + "export function k() { return 1 }\n"
+  + "export function mk() { return [] }\n"
+  + "export function rec() { return { x: 1 } }\n"
+  + "export function md() { return \"a\" }\n"
+  + "export function nul(b: boolean) { if b { return null }; return 1 }\n"
+  + "export function gs() { return s }\n"
+  + "export function hid() { return hidden }\n"
+  + "export function bx() {\n"
+  + "  const b: Box = { w: 1 }\n"
+  + "  return b\n"
+  + "}\n"
+
+const INF_MAIN = "import { u, k, mk, rec, md, nul, gs, hid, bx } from \"./lib\"\n"
+  + "const v = u(true)\n"
+  + "if v is i32 { print(v) } else { print(v) }\n"
+  + "const y: f64 = k()\n"
+  + "print(y)\n"
+  + "const xs = mk()\n"
+  + "xs.push(1)\n"
+  + "print(xs[0])\n"
+  + "function take(p: { x: i64 }): void { print(p.x) }\n"
+  + "take(rec())\n"
+  + "const m = md()\n"
+  + "print(m == \"a\")\n"
+  + "const n = nul(false)\n"
+  + "if n != null { print(n + 1) }\n"
+  + "function sink(q: i64): void { print(q) }\n"
+  + "sink(gs())\n"
+  + "print(hid().x)\n"
+  + "print(bx().w)\n"
+
+// Lib bodies under a small exported `area` that mid copies: what reading 9 must cover, or the
+// inliner must not copy across the module boundary.
+function inf(name: string, want: Want, from: string, to: string): Case {
+  return {
+    name: name,
+    want: want,
+    entry: INF_MAIN,
+    mods: [{ key: "lib.vl", src: INF_LIB }],
+    from: from,
+    to: to,
+  }
+}
+
+// Deeper than a rendered type shows; `tyToStr` elides past 64 levels.
+const DEEP = 70
+
+// One inferred-return function `f` in lib and a main that uses its result.
+function one(
+  name: string,
+  want: Want,
+  libSrc: string,
+  use: string,
+  from: string,
+  to: string,
+): Case {
+  return {
+    name: name,
+    want: want,
+    entry: "import { f } from \"./lib\"\n" + use + "\n",
+    mods: [{ key: "lib.vl", src: libSrc }],
+    from: from,
+    to: to,
+  }
+}
+
+// Lib bodies under a small exported `area` that mid copies: what reading 9 must cover, or the
+// inliner must not copy across the module boundary.
+const UNF_MID = "import { area } from \"./lib\"\n"
+  + "export function scaled(n: i32): i32 { return area(n) + 1 }\n"
+
+function unf(name: string, libSrc: string, from: string, to: string): Case {
+  return {
+    name: name,
+    want: "hit",
+    entry: "import { scaled } from \"./mid\"\nprint(scaled(2))\n",
+    mods: [{ key: "lib.vl", src: libSrc }, { key: "mid.vl", src: UNF_MID }],
+    from: from,
+    to: to,
+  }
+}
+
+// `1 + 2 + … + n`.
+function sumTo(n: i32): string {
+  const parts: string[] = []
+  let i = 1
+  while i <= n {
+    parts.push("\{i}")
+    i = i + 1
+  }
+  return join(parts, " + ")
+}
+
+const SUM60 = sumTo(60)
+const SUM49 = sumTo(49)
+
+function bigNames(): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < 400 {
+    out.push("f\{i}")
+    i = i + 1
+  }
+  return out
+}
+
+const BIG_NAMES = bigNames()
+
+function bigSums(): string {
+  let out = ""
+  for f in BIG_NAMES { out = out + "t = t + " + f + "(t)\n" }
+  return out
+}
+
+function bigLib(): string {
+  let out = ""
+  let i = 0
+  for f in BIG_NAMES {
+    out = out
+      + "export function "
+      + f
+      + "(n: i32): i32 {\n  return n + \{i}\n}\n"
+    i = i + 1
+  }
+  return out
+}
+
+const BIG_SUMS = bigSums()
+const BIG_LIB = bigLib()
+
+const CASES: Case[] = [
+  // A body whose arena a fold shrinks: the hash and the inliner decide on the same tokens.
+  unf(
+    "unfold: a constant tree the check folds",
+    "export function area(n: i32): i32 {\n"
+      + "  return n * ("
+      + (SUM60)
+      + ")\n"
+      + "}\n",
+    "+ 60)",
+    "+ 61)",
+  ),
+  // A copy carries only unfolding bodies, so a private helper keeps the copy out of mid.
+  unf(
+    "unfold: a private helper under an unfolding body",
+    "function sc(n: i32): i32 {\n"
+      + "  return n * 2\n"
+      + "}\n"
+      + "export function area(n: i32): i32 {\n"
+      + "  return sc(n)\n"
+      + "}\n",
+    "return n * 2",
+    "return n * 3",
+  ),
+  // A copy's origins are declaration indices: in a graph whose function table is longer than
+  // lib's declaration index, a misread origin would admit the private helper's copy.
+  {
+    name: "unfold: a private helper copy in a large program",
+    want: "hit",
+    entry: "import { area } from \"./lib\"\n"
+      + "import { "
+      + join(BIG_NAMES, ", ")
+      + " } from \"./big\"\n"
+      + "export function scaled(n: i32): i32 { return area(n) + 1 }\n"
+      + "print(scaled(2))\n"
+      + "let t = 0\n"
+      + BIG_SUMS
+      + "print(t)\n",
+    mods: [
+      {
+        key: "lib.vl",
+        src: "function sc(n: i32): i32 {\n"
+          + "  return n * 2\n"
+          + "}\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  return sc(n) + 3\n"
+          + "}\n",
+      },
+      { key: "big.vl", src: BIG_LIB },
+    ],
+    from: "return n * 2",
+    to: "return n * 3",
+  },
+  unf(
+    "unfold: an exported helper too large to unfold",
+    "export function sc(n: i32): i32 {\n"
+      + "  const a = n + "
+      + (SUM49)
+      + "\n"
+      + "  return a * 2\n"
+      + "}\n"
+      + "export function area(n: i32): i32 {\n"
+      + "  return sc(n)\n"
+      + "}\n",
+    "return a * 2",
+    "return a * 3",
+  ),
+  one(
+    "rep: value union through an annotated local",
+    "hit",
+    "export function f(b: boolean) {\n"
+      + "  if b { return 1 }\n"
+      + "  return \"x\"\n"
+      + "}\n",
+    "const v = f(true)\n" + "if v is i32 { print(v + 1) } else { print(v) }",
+    "  if b { return 1 }\n" + "  return \"x\"",
+    "  const r: i32 | string = 1\n" + "  if b { return r }\n" + "  return \"x\"",
+  ),
+  one(
+    "rep: nullable through an annotated local",
+    "hit",
+    "export function f(b: boolean) {\n"
+      + "  if b { return null }\n"
+      + "  return 1\n"
+      + "}\n",
+    "const v = f(false)\n" + "if v != null { print(v + 1) }",
+    "  if b { return null }\n" + "  return 1",
+    "  const r: i32 | null = 1\n" + "  if b { return null }\n" + "  return r",
+  ),
+  one(
+    "rep: nullable list elements",
+    "hit",
+    "export function f() { return [1, null] }\n",
+    "const v = f()\n" + "const e = v[0]\n" + "if e != null { print(e + 1) }",
+    "{ return [1, null] }",
+    "{\n" + "  const a: (i32 | null)[] = [1, null]\n" + "  return a\n" + "}",
+  ),
+  one(
+    "rep: literal union return",
+    "hit",
+    "export function f(b: boolean) {\n"
+      + "  if b { return \"a\" }\n"
+      + "  return \"b\"\n"
+      + "}\n",
+    "const v = f(true)\n"
+      + "print(v == \"a\")\n"
+      + "const w: string = v\n"
+      + "print(w)",
+    "  if b { return \"a\" }\n" + "  return \"b\"",
+    "  const r: \"a\" | \"b\" = \"a\"\n"
+      + "  if b { return r }\n"
+      + "  return \"b\"",
+  ),
+  one(
+    "rep: literal union vs string",
+    "hit",
+    "export function f(b: boolean) {\n"
+      + "  if b { return \"a\" }\n"
+      + "  return \"b\"\n"
+      + "}\n",
+    "const v = f(true)\n"
+      + "print(v == \"a\")\n"
+      + "const w: string = v\n"
+      + "print(w)",
+    "  if b { return \"a\" }\n" + "  return \"b\"",
+    "  const r: string = \"a\"\n" + "  if b { return r }\n" + "  return \"b\"",
+  ),
+  one(
+    "rep: record union",
+    "miss",
+    "type A = { k: \"a\", n: i32 }\n"
+      + "type B = { k: \"b\", s: string }\n"
+      + "export function f(b: boolean) {\n"
+      + "  if b { return { k: \"a\", n: 1 } }\n"
+      + "  return { k: \"b\", s: \"x\" }\n"
+      + "}\n",
+    "const v = f(true)\n" + "if v.k == \"a\" { print(1) }",
+    "  if b { return { k: \"a\", n: 1 } }",
+    "  const r: A | B = { k: \"a\", n: 1 }\n" + "  if b { return r }",
+  ),
+  // A returned hole lambda is checked at each call through the result, so its body is interface.
+  one(
+    "rep: lambda with an untyped parameter",
+    "miss",
+    "export function f() { return (x) => x + 1 }\n",
+    "print(f()(2))",
+    "(x) => x + 1",
+    "(x) => x",
+  ),
+  one(
+    "rep: lambda with an untyped parameter, string",
+    "miss",
+    "export function f() { return (x) => x }\n",
+    "print(f()(\"s\"))",
+    "(x) => x",
+    "(x) => x + x",
+  ),
+  one(
+    "rep: lambda body refused at the dependent's argument",
+    "miss",
+    "export function f() { return (x) => x }\n",
+    "print(f()(\"s\"))",
+    "(x) => x",
+    "(x) => x * 2",
+  ),
+  one(
+    "rep: lambda body member at the dependent's argument",
+    "miss",
+    "export function f() { return (x) => x }\n",
+    "print(f()(1))",
+    "(x) => x",
+    "(x) => x.length",
+  ),
+  one(
+    "rep: lambda result type from the dependent's argument",
+    "miss",
+    "export function f() { return (x) => x }\n",
+    "const r = f()(1.5)\n" + "print(r / 2.0)",
+    "(x) => x",
+    "(x) => 1",
+  ),
+  one(
+    "rep: an empty map",
+    "hit",
+    "export function f() { return Map() }\n",
+    "const m = f()\n" + "m[\"a\"] = 1\n" + "print(m[\"a\"] ?? 0)",
+    "{ return Map() }",
+    "{\n" + "  const a = Map()\n" + "  return a\n" + "}",
+  ),
+  one(
+    "rep: f64 from a literal",
+    "hit",
+    "export function f() { return 1 }\n",
+    "const y: f64 = f()\n" + "print(y / 2.0)",
+    "{ return 1 }",
+    "{ return 1 + 1 - 1 }",
+  ),
+  one(
+    "rep: i64 from a literal",
+    "hit",
+    "export function f() { return 1 }\n",
+    "const y: i64 = f()\n" + "print(y)",
+    "{ return 1 }",
+    "{\n" + "  const a = 1\n" + "  return a\n" + "}",
+  ),
+  inf(
+    "inferred: union return order",
+    "miss",
+    "if b { return 1 }; return \"x\"",
+    "if !b { return \"x\" }; return 1",
+  ),
+  // An empty body is a cut of no tokens; hashing one once looped forever.
+  one(
+    "annotated: a module holding an empty body",
+    "hit",
+    "function g() {}\n"
+      + "export function f(): i32 {\n"
+      + "  g()\n"
+      + "  return 1\n"
+      + "}\n",
+    "print(f())",
+    "return 1",
+    "return 2",
+  ),
+  inf("inferred: literal return value", "hit", "{ return 1 }", "{ return 2 }"),
+  inf(
+    "inferred: literal return through a local",
+    "hit",
+    "{ return 1 }",
+    "{ const a = 1\n" + "  return a }",
+  ),
+  inf(
+    "inferred: empty list through a local",
+    "hit",
+    "return []",
+    "const a = []\n" + "  return a",
+  ),
+  inf(
+    "inferred: record through a local",
+    "hit",
+    "{ return { x: 1 } }",
+    "{ const r = { x: 1 }\n" + "  return r }",
+  ),
+  inf(
+    "inferred: literal string return",
+    "hit",
+    "{ return \"a\" }",
+    "{ return \"b\" }",
+  ),
+  inf(
+    "inferred: nullable return order",
+    "hit",
+    "if b { return null }; return 1",
+    "if !b { return 1 }; return null",
+  ),
+  inf("inferred: literal let returned", "miss", "{ return s }", "{ return 0 }"),
+  inf(
+    "inferred: private let returned",
+    "miss",
+    "{ return hidden }",
+    "{ return { x: 1, y: 2 } }",
+  ),
+  inf(
+    "inferred: private type field",
+    "miss",
+    "type Box = { w: i32 }",
+    "type Box = { w: i64 }",
+  ),
+  inf(
+    "inferred: private let initialiser",
+    "miss",
+    "let hidden = { x: 1, y: 2 }",
+    "let hidden = { x: 1, y: 2.5 }",
+  ),
+  one(
+    "inferred: a type elided past its render depth",
+    "miss",
+    "export function f() { return "
+      + ("{ a: ".repeat(DEEP))
+      + "1"
+      + (" }".repeat(DEEP))
+      + " }\n",
+    "const r = f()\n" + "print(r" + (".a".repeat(DEEP)) + " / 2)",
+    "{ a: 1 }",
+    "{ a: 1.5 }",
+  ),
+  // What no dependent can name.
+  lib(
+    "private function signature edit",
+    "hit",
+    "spare(n: i32): i32",
+    "spare(n: i64): i64",
+  ),
+  lib(
+    "private type nobody names",
+    "hit",
+    "type Unused = { z: i32 }",
+    "type Unused = { z: f64 }",
+  ),
+  lib(
+    "private generic body edit",
+    "hit",
+    "helper<T>(a: T): T { return a }",
+    "helper<T>(a: T): T { const b = a\n" + "  return b }",
+  ),
+  lib(
+    "private type in an exported signature",
+    "miss",
+    "type Inner = { q: i32 }",
+    "type Inner = { q: i64 }",
+  ),
+  lib(
+    "private let initialiser edit",
+    "miss",
+    "let pv = area(1)",
+    "let pv = area(2)",
+  ),
+  lib(
+    "private callee writes a narrowed global",
+    "miss",
+    "{ print(3) }",
+    "{ g = null }",
+  ),
+  lib("private callee body edit", "hit", "{ print(3) }", "{ print(30) }"),
+  one(
+    "a private function a generic body calls",
+    "miss",
+    "function pf(y: i32): i32 { return y }\n"
+      + "export function f<T>(a: T): T {\n"
+      + "  pf(a)\n"
+      + "  return a\n"
+      + "}\n",
+    "print(f(3))",
+    "pf(y: i32): i32",
+    "pf(y: string): string",
+  ),
+  // Bodies no dependent sees.
+  lib(
+    "annotated export, body edit",
+    "hit",
+    "return n * 2",
+    "const m = 3\n" + "  return n * m",
+  ),
+  lib(
+    "annotated export, body gains lines",
+    "hit",
+    "return n * 2",
+    "\n" + "\n" + "\n" + "  return n * 2",
+  ),
+  lib("annotated body adds a string", "hit", "print(0)", "print(\"zero\")"),
+  lib(
+    "annotated body adds a lambda",
+    "hit",
+    "return n * 2",
+    "const f = (k: i32): i32 => k + 1\n" + "  return f(n)",
+  ),
+  lib(
+    "annotated body calls a generic",
+    "free",
+    "return n * 2",
+    "return helper(n) * 2",
+  ),
+  lib("private annotated body edit", "hit", "print(1) }", "print(10) }"),
+  // A global read only by `__start__` becomes a local of it, so a read elsewhere is seen.
+  lib("annotated body reads a global", "miss", "print(0)", "print(counter)"),
+  // What dependents do see.
+  lib(
+    "annotated signature edit",
+    "miss",
+    "area(n: i32): i32",
+    "area(n: i32): i64",
+  ),
+  lib(
+    "inferred-return body edit",
+    "miss",
+    "{ return n / 2 }",
+    "{ return n / 2.0 }",
+  ),
+  lib(
+    "generic body edit",
+    "miss",
+    "b: T): T { return a }",
+    "b: T): T { return b }",
+  ),
+  lib(
+    "untyped-param body edit",
+    "miss",
+    "{ return x * 2 }",
+    "{ return x * 2 + 1 }",
+  ),
+  lib("type decl edit", "miss", "h: i32 }", "h: i32, d: i32 }"),
+  lib("global initialiser edit", "miss", "let counter = 0", "let counter = 5"),
+  lib("annotated body writes a narrowed global", "miss", "print(0)", "g = null"),
+  lib("annotated body calls a writer of it", "miss", "print(0)", "clear()"),
+  lib(
+    "annotated body writes a global",
+    "miss",
+    "print(0)",
+    "counter = counter + 1",
+  ),
+  lib(
+    "annotated body writes through a param",
+    "miss",
+    "return xs[0]",
+    "xs[0] = 9\n" + "  return xs[0]",
+  ),
+  lib(
+    "annotated body delivers a literal let",
+    "miss",
+    "sink(5)\n" + "  print(s)",
+    "sink(s)\n" + "  print(5)",
+  ),
+  lib(
+    "annotated body adopts a record",
+    "miss",
+    "take({ x: 1, y: 1 })\n" + "  print(pt.x)",
+    "take(pt)\n" + "  print(1)",
+  ),
+  lib(
+    "annotated body stores a literal-union let",
+    "miss",
+    "print(0)",
+    "mode = \"b\"",
+  ),
+  lib("body edit with a type error", "free", "return n * 2", "return n * \"2\""),
+  // The chain.
+  chain("chain: lib body edit", "hit", "return n * 2", "return n * 3"),
+  chain("chain: lib global type edit", "miss", "let k = 1", "let k = 1.5"),
+  hoist(
+    "hoist: a lib leaf's body stops being one return",
+    "hit",
+    "  return x + 1\n",
+    "  const y = x + 1\n" + "  return y\n",
+  ),
+  chain(
+    "chain: lib signature edit",
+    "miss",
+    "area(n: i32): i32",
+    "area(n: i32): f64",
+  ),
+  // Bodies the dependent's check reads.
+  body(
+    "generic body edit refused at the call",
+    "miss",
+    "{ return a }",
+    "{ return a - a }",
+  ),
+  body(
+    "untyped-param body edit refused at the call",
+    "miss",
+    "const y = x",
+    "const y = x * 2",
+  ),
+  body(
+    "inferred-return body edit, a new return type",
+    "miss",
+    "{ return n }",
+    "{ return n > 0 }",
+  ),
+  // Through a module whose own hash stays.
+  reexp(
+    "re-export: lib signature edit",
+    "miss",
+    "area(n: i32): i32",
+    "area(n: i32): f64",
+  ),
+  reexp("re-export: lib body edit", "hit", "return n * 2", "return n * 3"),
+  atMid(
+    reexp(
+      "re-export: mid's list grows",
+      "miss",
+      "export { area }",
+      "export { area, Shape }",
+    ),
+  ),
+  atMid(
+    reexp(
+      "re-export: mid's private helper edit",
+      "hit",
+      "pad(n: i32): i32",
+      "pad(n: i64): i64",
+    ),
+  ),
+  reexp(
+    "record through mid: field edit",
+    "miss",
+    "{ w: i32, h: i32 }",
+    "{ h: i32, w: i32 }",
+  ),
+]
+
+// The modules `src` imports by `from "./<name>"`, as `<name>.vl`.
+function importsOf(src: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(src, "from", 0)
+  while at >= 0 {
+    let j = at + 4
+    const ws = j
+    while j < src.length && isSpace(src[j]) { j = j + 1 }
+    if j > ws && startsWith(src.slice(j, src.length), "\"./") {
+      let e = j + 3
+      while e < src.length
+        && ((src[e] >= 65 && src[e] <= 90)
+          || (src[e] >= 97 && src[e] <= 122)
+          || src[e] == 95) {
+        e = e + 1
+      }
+      if e > j + 3 && e < src.length && src[e] == 34 {
+        out.push(src.slice(j + 3, e) + ".vl")
+        at = indexOfFrom(src, "from", e + 1)
+        continue
+      }
+    }
+    at = indexOfFrom(src, "from", at + 1)
+  }
+  return out
+}
+
+type Sides = { before: Graph, after: Graph }
+
+function edited(c: Case): Sides {
+  const at = c.at ?? "lib.vl"
+  const src = modSrc(c.mods, at) ?? ""
+  if !src.includes(c.from) { fail(c.name + ": no `" + c.from + "` in " + at) }
+  return {
+    before: { entry: c.entry, mods: c.mods },
+    after: {
+      entry: c.entry,
+      mods: withMod(c.mods, at, replace(src, c.from, c.to)),
+    },
+  }
+}
+
+// `s` with each `<head><digits>` read as `<head>N`.
+function numbersOut(s: string, head: string): string {
+  let out = ""
+  let from = 0
+  let at = indexOfFrom(s, head, 0)
+  while at >= 0 {
+    const e = digitsEnd(s, at + head.length)
+    if e > at + head.length {
+      out = out + s.slice(from, at) + head + "N"
+      from = e
+      at = indexOfFrom(s, head, e)
+    } else {
+      at = indexOfFrom(s, head, at + 1)
+    }
+  }
+  return out + s.slice(from, s.length)
+}
+
+function normLines(ds: string[]): string[] {
+  const out: string[] = []
+  for d in ds { out.push(numbersOut(numbersOut(d, "line "), ".vl:")) }
+  return out
+}
+
+function linesAround(ls: string[], l: i32): string {
+  const lo = if l - 3 > 0 { l - 3 } else { 0 }
+  let hi = l + 3
+  if hi < 0 { hi = ls.length + hi }
+  if hi > ls.length { hi = ls.length }
+  if hi < lo { return "" }
+  return join(ls.slice(lo, hi), "\n")
+}
+
+// Module `k`'s diagnostics, and under `wasm` its functions, on the two sides; how they differ,
+// or [] when they do not.
+function differs(
+  k: string,
+  a: Result,
+  b: Result,
+  exact: boolean,
+  wasm: boolean,
+): string[] {
+  const out: string[] = []
+  const da = rowsOf(a.diags, k)
+  const db = rowsOf(b.diags, k)
+  const sa = if exact { da } else { normLines(da) }
+  const sb = if exact { db } else { normLines(db) }
+  if join(sa, "\n") != join(sb, "\n") {
+    out.push(
+      k + " diagnostics: [" + join(da, " | ") + "] → [" + join(db, " | ") + "]",
+    )
+  }
+  if wasm && a.rc == 0 && b.rc == 0 {
+    const fa = rowsOf(a.fns, k)
+    const fb = rowsOf(b.fns, k)
+    if join(fa, "\n") != join(fb, "\n") {
+      let i = 0
+      while i < fa.length && i < fb.length && fa[i] == fb[i] { i = i + 1 }
+      if i >= fa.length { i = -1 }
+      const la = split(if i >= 0 { fa[i] } else { "" }, "\n")
+      const lb = split(if i >= 0 && i < fb.length { fb[i] } else { "" }, "\n")
+      let l = 0
+      while l < la.length && l < lb.length && la[l] == lb[l] { l = l + 1 }
+      if l >= la.length { l = -1 }
+      out.push(
+        k
+          + " wasm function \{i} (\{fa.length} → \{fb.length}), line \{l}:\n"
+          + linesAround(la, l)
+          + "\n→\n"
+          + linesAround(lb, l),
+      )
+    }
+  }
+  return out
+}
+
+type Verdict = { hit: boolean, unsound: string[], compared: i32 }
+
+// The base side of a fixture is shared by its cases, so it is built once per dropped mask.
+let baseRuns: {[string]: Result} = Map()
+
+function runBase(i: WasmInstance, mask: i32, g: Graph): Result {
+  const parts: string[] = ["\{mask}", g.entry]
+  for m in g.mods {
+    parts.push(m.key)
+    parts.push(m.src)
+  }
+  const key = join(parts, "\u{0}")
+  const have = baseRuns[key]
+  if have is Result { return have }
+  const r = run(i, g, true)
+  baseRuns[key] = r
+  return r
+}
+
+// Whether `d`'s reading `w` (0 deep, 1 unf, 2 span) agrees across the two sides; both absent
+// agree.
+function held(a: Result, b: Result, d: string, w: i32): boolean {
+  const x = hashOf(a.hash, d)
+  const y = hashOf(b.hash, d)
+  if x is Hash && y is Hash {
+    if w == 0 { return x.deep == y.deep }
+    if w == 1 { return x.unf == y.unf }
+    return x.span == y.span
+  }
+  return x == null && y == null
+}
+
+function allHeld(a: Result, b: Result, deps: string[], w: i32): boolean {
+  for d in deps {
+    if !held(a, b, d, w) { return false }
+  }
+  return true
+}
+
+// Every module other than the edited one whose imports all kept their deep hash must come out
+// the same; that is the decision a build skipping its re-check would make.
+function grade(i: WasmInstance, mask: i32, c: Case): Verdict {
+  const at = c.at ?? "lib.vl"
+  const s = edited(c)
+  const a = runBase(i, mask, s.before)
+  const b = run(i, s.after, true)
+  const ha = hashOf(a.hash, at)
+  const hb = hashOf(b.hash, at)
+  if ha == null || hb == null {
+    fail(c.name + ": no hash for " + at + " (rc \{a.rc}/\{b.rc})")
+  }
+  const unsound: string[] = []
+  let compared = 0
+  for h in a.hash {
+    const k = h.key
+    const src = if k == "main.vl" { c.entry } else { modSrc(c.mods, k) ?? "" }
+    if k == at || src == "" { continue }
+    const deps = importsOf(src)
+    if !allHeld(a, b, deps, 0) { continue }
+    compared = compared + 1
+    for d in differs(k, a, b, allHeld(a, b, deps, 2), allHeld(a, b, deps, 1)) {
+      unsound.push(d)
+    }
+  }
+  return { hit: ha.own == hb.own, unsound: unsound, compared: compared }
+}
+
+function gradeOne(i: WasmInstance, mask: i32, c: Case): Verdict {
+  const _d = call(i, "ifaceHashDrop", [mask])
+  const v = grade(i, mask, c)
+  const _z = call(i, "ifaceHashDrop", [0])
+  return v
+}
+
+function probeMask(): string | null { return envOr("VL_IFACE_HASH_PROBE") }
+
+const PROBE_NAME = "iface-hash: PROBE"
+
+function probe() {
+  const i = instance()
+  const p = probeMask() ?? "0"
+  const mask = p.parseI32() ?? 0
+  const only = envOr("VL_IFACE_HASH_ONLY") ?? ""
+  for c in CASES {
+    if only != "" && !c.name.includes(only) { continue }
+    const v = gradeOne(i, mask, c)
+    const un = if v.unsound.length > 0 { "\n  UNSOUND " + join(v.unsound, "\n  ") } else { "" }
+    print(
+      "[probe \{mask}] "
+        + c.name
+        + ": "
+        + (if v.hit { "HIT" } else { "miss" })
+        + " ("
+        + c.want
+        + ") cmp \{v.compared}"
+        + un,
+    )
+  }
+  i.dropWasm()
+}
+
+if probeMask() == null {
+  itSkip(PROBE_NAME, probe)
+} else {
+  it(PROBE_NAME, probe)
+}
+
+it(
+  "iface-hash: an unchanged interface hash leaves every dependent unchanged",
+  () => {
+    const i = instance()
+    const fails: string[] = []
+    const first = runBase(i, 0, edited(CASES[0]).before)
+    if first.rc != 0 || rowsOf(first.fns, "main.vl").length == 0 {
+      const all: string[] = []
+      for r in first.diags {
+        for d in r.rows { all.push(d) }
+      }
+      fail(
+        "CONTROL — the base graph must build with main.vl functions / rc \{first.rc}:\n"
+          + join(all, "\n"),
+      )
+    }
+    let hits = 0
+    for c in CASES {
+      const v = grade(i, 0, c)
+      if v.hit { hits = hits + 1 }
+      if v.unsound.length > 0 {
+        fails.push("UNSOUND — " + c.name + ":\n  " + join(v.unsound, "\n  "))
+      }
+      if c.want == "hit" && !v.hit {
+        fails.push("CONTROL — " + c.name + ": want a hit")
+      }
+      if c.want == "miss" && v.hit {
+        fails.push("CONTROL — " + c.name + ": want a miss")
+      }
+      if v.hit && v.compared == 0 {
+        fails.push("CONTROL — " + c.name + ": compared nothing")
+      }
+    }
+    i.dropWasm()
+    if fails.length > 0 { fail(join(fails, "\n")) }
+    print("[iface-hash] \{CASES.length} edits, \{hits} hits, 0 unsound")
+  },
+)
+
+// Each ingredient is load-bearing: dropping it turns its witness case unsound, and the witness
+// is sound with nothing dropped. Every other ingredient is graded with the unfolding reading
+// dropped on both sides, so wasm is compared wherever the deep reading holds. Top-level lets as
+// exposed (1024) has no witness: each module's top level is its own init function, so no
+// dependent's code holds a private let's initialiser (s5 doc §21). `IH_NO_UNFOLD` in
+// `compiler/iface_hash.vl`.
+const NO_UNFOLD = 134217728
+
+type Ingredient = { what: string, mask: i32, witness: string }
+
+const INGREDIENTS: Ingredient[] = [
+  {
+    what: "explicit generic bodies",
+    mask: 1,
+    witness: "generic body edit refused at the call",
+  },
+  {
+    what: "untyped-parameter bodies",
+    mask: 2,
+    witness: "untyped-param body edit refused at the call",
+  },
+  {
+    what: "the checked type of a cut inferred return",
+    mask: 64,
+    witness: "inferred-return body edit, a new return type",
+  },
+  {
+    what: "the body of a cut inferred return whose type renders elided",
+    mask: 128,
+    witness: "inferred: a type elided past its render depth",
+  },
+  {
+    what: "exposure through the names a checked type spells",
+    mask: 512,
+    witness: "inferred: private type field",
+  },
+  {
+    what: "the mentions of a function a cut body calls",
+    mask: 2048,
+    witness: "private callee writes a narrowed global",
+  },
+  {
+    what: "exposure through the names exposed tokens spell",
+    mask: 4096,
+    witness: "a private function a generic body calls",
+  },
+  {
+    what: "checked binding types",
+    mask: 8,
+    witness: "annotated body delivers a literal let",
+  },
+  {
+    what: "mentions in cut bodies",
+    mask: 16,
+    witness: "annotated body writes a narrowed global",
+  },
+  {
+    what: "deep hashes",
+    mask: 32,
+    witness: "re-export: lib signature edit",
+  },
+  {
+    what: "unfolding bodies",
+    mask: NO_UNFOLD,
+    witness: "chain: lib body edit",
+  },
+]
+
+it(
+  "iface-hash: dropping any one ingredient makes its witness edit unsound",
+  () => {
+    const i = instance()
+    const fails: string[] = []
+    for g in INGREDIENTS {
+      let found: Case | null = null
+      for k in CASES {
+        if k.name == g.witness { found = k }
+      }
+      if found == null { fail("no case " + g.witness) }
+      const hold = if g.mask == NO_UNFOLD { 0 } else { NO_UNFOLD }
+      if gradeOne(i, hold, found).unsound.length > 0 {
+        fails.push(
+          "CONTROL — "
+            + g.witness
+            + " is unsound before "
+            + g.what
+            + " is dropped",
+        )
+      }
+      if gradeOne(i, hold | g.mask, found).unsound.length == 0 {
+        fails.push(
+          "MUTANT SURVIVED — without "
+            + g.what
+            + ", "
+            + g.witness
+            + " stays sound",
+        )
+      }
+    }
+    i.dropWasm()
+    if fails.length > 0 { fail(join(fails, "\n")) }
+  },
+)
+
+// ── the hit rate over a program's own history ───────────────────────────────────────────────
+//
+// Each edit is one top-level function of a module under the entry's directory (`compiler/*.vl`
+// by default) as a first-parent commit changed it, applied alone to that commit's parent tree;
+// it is a hit when the edited module's hash stays. An edit that does not check on its own (it
+// used something its commit added), or whose module the entry does not reach, is left out.
+
+function rateN(): i32 {
+  const r = envOr("VL_IFACE_HASH_RATE")
+  if r is string { return r.parseI32() ?? 0 }
+  return 0
+}
+
+type RateMask = { name: string, mask: i32 }
+
+// The masks the rate is read under, each from the same check: the hash as it stands, and the one
+// before the cut of inferred-return bodies and the exposure closure, plus
+// `$VL_IFACE_HASH_RATE_DROP=<mask>`, as `ifaceHashDrop` takes.
+function rateMasks(): RateMask[] {
+  const out: RateMask[] = [
+    { name: "now", mask: 0 },
+    { name: "before", mask: 260 },
+  ]
+  const d = envOr("VL_IFACE_HASH_RATE_DROP")
+  if d is string { out.push({ name: "drop " + d, mask: d.parseI32() ?? 0 }) }
+  return out
+}
+
+// Another VL program's history instead, read only: `$VL_IFACE_HASH_REPO=<checkout>` with
+// `$VL_IFACE_HASH_ENTRY=<entry, relative to it>`; edits come from the entry's directory down.
+function repo(): string { return envOr("VL_IFACE_HASH_REPO") ?? root() }
+
+function entryPath(): string {
+  return envOr("VL_IFACE_HASH_ENTRY") ?? "compiler/entry.vl"
+}
+
+function entryDir(): string {
+  const e = entryPath()
+  if e.includes("/") { return e.slice(0, lastIndexOf(e, "/") + 1) }
+  return ""
+}
+
+function rev(): string {
+  const r = envOr("VL_IFACE_HASH_REV")
+  if r is string { return r }
+  return if repo() == root() { "origin/master" } else { "HEAD" }
+}
+
+// The repository-relative modules a module imports, `std:` ones left out.
+function importsAt(file: string, src: string): string[] {
+  const dir = if file.includes("/") { file.slice(0, lastIndexOf(file, "/")) } else { "" }
+  const out: string[] = []
+  let at = indexOfFrom(src, "from", 0)
+  while at >= 0 {
+    let j = at + 4
+    const ws = j
+    while j < src.length && isSpace(src[j]) { j = j + 1 }
+    const rest = src.slice(j, src.length)
+    if j > ws && (startsWith(rest, "\"./") || startsWith(rest, "\"../")) {
+      const close = indexOfFrom(src, "\"", j + 1)
+      if close > j + 1 {
+        const parts = if dir == "" { [] } else { split(dir, "/") }
+        for p in split(src.slice(j + 1, close), "/") {
+          if p == ".." {
+            if parts.length > 0 { const _p = parts.pop() }
+          } else if p != "." {
+            parts.push(p)
+          }
+        }
+        const f = join(parts, "/")
+        out.push(if endsWith(f, ".vl") { f } else { f + ".vl" })
+        at = indexOfFrom(src, "from", close + 1)
+        continue
+      }
+    }
+    at = indexOfFrom(src, "from", at + 1)
+  }
+  return out
+}
+
+// `git` with `args` in the repository; its stdout, or null when it fails.
+function gitOr(args: string[]): string | null {
+  const argv = ["git"]
+  for a in args { argv.push(a) }
+  const r = runIn(repo(), argv)
+  if r.code != 0 { return null }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+function git(args: string[]): string {
+  const argv = ["git"]
+  for a in args { argv.push(a) }
+  const r = runIn(repo(), argv)
+  if r.code != 0 {
+    fail("git " + join(args, " ") + ": " + decodeUtf8Lossy(r.stderr))
+  }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+type Decl = { name: string, kind: string, lo: i32, hi: i32, text: string }
+
+// The kind and name a top-level declaration line opens with
+// (`^(?:export\s+)?(function|let|const|type)\s+<ident>`), or null.
+function topDecl(l: string): { kind: string, name: string } | null {
+  let j = 0
+  if startsWith(l, "export") && l.length > 6 && isSpace(l[6]) {
+    j = 6
+    while j < l.length && isSpace(l[j]) { j = j + 1 }
+  }
+  for kind in ["function", "let", "const", "type"] {
+    const rest = l.slice(j, l.length)
+    if startsWith(rest, kind)
+      && rest.length > kind.length
+      && isSpace(rest[kind.length]) {
+      let s = j + kind.length
+      while s < l.length && isSpace(l[s]) { s = s + 1 }
+      if s < l.length && !isDigit(l[s]) && isWord(l[s]) {
+        let e = s
+        while e < l.length && isWord(l[e]) { e = e + 1 }
+        return { kind: kind, name: l.slice(s, e) }
+      }
+    }
+  }
+  // `export` may itself be a word the first form needs whole.
+  return null
+}
+
+// The lines after a declaration that belong to the next one: blanks and its leading comment.
+function isGap(l: string): boolean {
+  return trim(l) == "" || startsWith(trim(l), "//")
+}
+
+function declOf(ds: Decl[], name: string): Decl | null {
+  for d in ds {
+    if d.name == name { return d }
+  }
+  return null
+}
+
+// A module's top-level declarations by name, each its lines up to the next one's, without the
+// next one's leading comment; a name declared twice (an overload) is left out.
+function declsOf(src: string): Decl[] {
+  const lines = split(src, "\n")
+  const starts: Decl[] = []
+  let i = 0
+  while i < lines.length {
+    const m = topDecl(lines[i])
+    if m != null {
+      starts.push({ name: m.name, kind: m.kind, lo: i, hi: 0, text: "" })
+    }
+    i = i + 1
+  }
+  const out: Decl[] = []
+  const twice: string[] = []
+  let j = 0
+  while j < starts.length {
+    const lo = starts[j].lo
+    let hi = if j + 1 < starts.length { starts[j + 1].lo } else { lines.length }
+    while hi > lo + 1 && isGap(lines[hi - 1]) { hi = hi - 1 }
+    const d: Decl = {
+      name: starts[j].name,
+      kind: starts[j].kind,
+      lo: lo,
+      hi: hi,
+      text: join(lines.slice(lo, hi), "\n"),
+    }
+    let k = 0
+    let had = false
+    while k < out.length {
+      if out[k].name == d.name {
+        out[k] = d
+        had = true
+      }
+      k = k + 1
+    }
+    if had { twice.push(d.name) } else { out.push(d) }
+    j = j + 1
+  }
+  const kept: Decl[] = []
+  for d in out {
+    if !twice.includes(d.name) { kept.push(d) }
+  }
+  return kept
+}
+
+// A declaration without its comment lines: an edit to comments alone is not counted.
+function codeOf(text: string): string {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    if !startsWith(trim(l), "//") { out.push(l) }
+  }
+  return join(out, "\n")
+}
+
+// What keeps a changed function's body in the hash is read off its header: the text before the
+// first `{` whose following whitespace reaches a newline or the end.
+function headerOf(text: string): string {
+  let i = 0
+  while i < text.length {
+    if text[i] == 123 {
+      let j = i + 1
+      let nl = false
+      while j < text.length && isSpace(text[j]) {
+        if text[j] == 10 { nl = true }
+        j = j + 1
+      }
+      if nl || j == text.length { return text.slice(0, i) }
+    }
+    i = i + 1
+  }
+  return text
+}
+
+// Whether `h` names a generic function (`function\s+\w+\s*<`).
+function genericHeader(h: string): boolean {
+  let at = indexOfFrom(h, "function", 0)
+  while at >= 0 {
+    let j = at + 8
+    const ws = j
+    while j < h.length && isSpace(h[j]) { j = j + 1 }
+    const w = j
+    while j < h.length && isWord(h[j]) { j = j + 1 }
+    if ws < w && w < j {
+      while j < h.length && isSpace(h[j]) { j = j + 1 }
+      if j < h.length && h[j] == 60 { return true }
+    }
+    at = indexOfFrom(h, "function", at + 1)
+  }
+  return false
+}
+
+function opens(c: i32): boolean {
+  return c == 40 || c == 91 || c == 123 || c == 60
+}
+
+function closes(c: i32): boolean {
+  return c == 41 || c == 93 || c == 125 || c == 62
+}
+
+function visibleWhy(text: string): string {
+  const h = headerOf(text)
+  if genericHeader(h) { return "generic" }
+  const open = h.indexOf("(")
+  let depth = 0
+  let close = h.length
+  let i = if open < 0 { h.length - 1 } else { open }
+  while i < h.length {
+    if i >= 0 && opens(h[i]) { depth = depth + 1 }
+    if i >= 0 && closes(h[i]) { depth = depth - 1 }
+    if depth == 0 {
+      close = i
+      break
+    }
+    i = i + 1
+  }
+  const params = h.slice(
+    open + 1,
+    if close > open + 1 { close } else { open + 1 },
+  )
+    + ","
+  let piece = ""
+  depth = 0
+  let k = 0
+  while k < params.length {
+    const c = params[k]
+    if opens(c) { depth = depth + 1 }
+    if closes(c) { depth = depth - 1 }
+    if c == 44 && depth == 0 {
+      if trim(piece) != "" && !piece.includes(":") { return "untyped param" }
+      piece = ""
+    } else {
+      piece = piece + params.slice(k, k + 1)
+    }
+    k = k + 1
+  }
+  const after = trim(
+    h.slice(
+      if close + 1 < h.length { close + 1 } else { h.length },
+      h.length,
+    ),
+  )
+  if !startsWith(after, ":") { return "inferred return" }
+  return ""
+}
+
+// Whether `text` holds `w` as a whole word.
+function hasWord(text: string, w: string): boolean {
+  let at = indexOfFrom(text, w, 0)
+  while at >= 0 {
+    const before = at == 0 || !isWord(text[at - 1])
+    const e = at + w.length
+    const after = e >= text.length || !isWord(text[e])
+    if before && after { return true }
+    at = indexOfFrom(text, w, at + 1)
+  }
+  return false
+}
+
+type HistEdit = { file: string, fn: string, src: string, why: string }
+type RevEdits = { rev: string, edits: HistEdit[] }
+
+function historyEdits(n: i32): RevEdits[] {
+  const byRev: RevEdits[] = []
+  let total = 0
+  const dir = entryDir()
+  const scope = if dir == "" { "." } else { dir }
+  const revs = split(
+    trim(
+      git(
+        [
+          "log",
+          "--first-parent",
+          "--format=%H",
+          "-n",
+          "400",
+          rev(),
+          "--",
+          scope,
+        ],
+      ),
+    ),
+    "\n",
+  )
+  for r in revs {
+    if total >= n { break }
+    const changed = gitOr(["diff", "--name-only", r + "^", r, "--", scope])
+    if changed == null { continue }
+    for file in split(trim(changed), "\n") {
+      if !(startsWith(file, dir)
+          && endsWith(file, ".vl")
+          && !endsWith(file, ".test.vl")) {
+        continue
+      }
+      const before = gitOr(["show", r + "^:" + file])
+      const after = gitOr(["show", r + ":" + file])
+      if before == null || after == null { continue }
+      const da = declsOf(before)
+      const db = declsOf(after)
+      const lines = split(before, "\n")
+      // A name the commit added to the file: an edit that uses one cannot check alone.
+      const added: string[] = []
+      for d in db {
+        if declOf(da, d.name) == null { added.push(d.name) }
+      }
+      for a in da {
+        const b = declOf(db, a.name)
+        if b == null
+          || a.kind != "function"
+          || b.kind != "function"
+          || codeOf(a.text) == codeOf(b.text) {
+          continue
+        }
+        let uses = false
+        for k in added {
+          if hasWord(b.text, k) { uses = true }
+        }
+        if uses { continue }
+        if total >= n { break }
+        const parts: string[] = []
+        for l in lines.slice(0, a.lo) { parts.push(l) }
+        parts.push(b.text)
+        for l in lines.slice(a.hi, lines.length) { parts.push(l) }
+        const why = if headerOf(a.text) != headerOf(b.text) { "header" } else { visibleWhy(a.text) }
+        const e: HistEdit = {
+          file: file,
+          fn: a.name,
+          src: join(parts, "\n"),
+          why: why,
+        }
+        let found = false
+        for re in byRev {
+          if re.rev == r {
+            re.edits.push(e)
+            found = true
+          }
+        }
+        if !found { byRev.push({ rev: r, edits: [e] }) }
+        total = total + 1
+      }
+    }
+  }
+  return byRev
+}
+
+type Count = { why: string, n: i32 }
+
+function bump(cs: Count[], why: string) {
+  let k = 0
+  while k < cs.length {
+    if cs[k].why == why {
+      cs[k] = { why: why, n: cs[k].n + 1 }
+      return
+    }
+    k = k + 1
+  }
+  cs.push({ why: why, n: 1 })
+}
+
+function rate() {
+  const i = instance()
+  const _z = call(i, "ifaceHashDrop", [0])
+  const REPO = repo()
+  const ENTRY = entryPath()
+  const masks = rateMasks()
+  const std = envOr("VL_STD") ?? REPO + "/std"
+  const rel = (k: string): string => {
+    if startsWith(k, REPO + "/") { return k.slice(REPO.length + 1, k.length) }
+    return k
+  }
+  const entryKey = REPO + "/" + ENTRY
+  // Every mask's hashes of the check just run, folded again from its rows.
+  const folds = (r: Result): Hash[][] => {
+    const out: Hash[][] = []
+    for m in masks {
+      const _f = call(i, "ifaceHashRefold", [m.mask])
+      out.push(hashesOf(i, rel))
+    }
+    const _d = call(i, "ifaceHashDrop", [0])
+    // CONTROL: a refold under the check's own mask reproduces its hashes.
+    for h in r.hash {
+      const f = hashOf(out[0], h.key)
+      if f == null || f.own != h.own || f.deep != h.deep {
+        fail("CONTROL — a refold changed " + h.key + "'s hash")
+      }
+    }
+    return out
+  }
+  let edits = 0
+  let alone = 0
+  let outside = 0
+  let commits = 0
+  const hits: i32[] = []
+  const missWhy: Count[][] = []
+  const unsound: string[][] = []
+  for _m in masks {
+    hits.push(0)
+    missWhy.push([])
+    unsound.push([])
+  }
+  const stdSrc: {[string]: string} = Map()
+  for re in historyEdits(rateN()) {
+    const tree: {[string]: string} = Map()
+    const missing: {[string]: boolean} = Map()
+    const at = (k: string): string | null => {
+      if startsWith(k, "std:") {
+        const have = stdSrc[k]
+        if have is string { return have }
+        const t = readTextFile(std + "/" + k.slice(4, k.length) + ".vl")
+        if t is IoError { fail("could not read std " + k + ": " + t.msg) }
+        stdSrc[k] = t
+        return t
+      }
+      const f = rel(k)
+      const have = tree[f]
+      if have is string { return have }
+      if missing[f] != null { return null }
+      const s = gitOr(["show", re.rev + "^:" + f])
+      if s is string { tree[f] = s } else { missing[f] = true }
+      return s
+    }
+    const baseSrc = at(entryKey)
+    if baseSrc == null { continue }
+    const a = runKeys(i, entryKey, baseSrc, at, false, rel)
+    if a.rc != 0 {
+      const first = if a.diags.length > 0 { a.diags[0].key + " " + a.diags[0].rows[0] } else { "undefined" }
+      print(
+        "[iface-hash base] " + re.rev.slice(0, 9) + " does not check: " + first,
+      )
+      continue
+    }
+    const fa = folds(a)
+    commits = commits + 1
+    for e in re.edits {
+      // A module the entry does not reach has no hash to keep.
+      if hashOf(a.hash, e.file) == null {
+        outside = outside + 1
+        continue
+      }
+      const dep = (k: string): string | null => if rel(k) == e.file { e.src } else { at(k) }
+      const b = runKeys(i, entryKey, baseSrc, dep, false, rel)
+      if b.rc != 0 {
+        alone = alone + 1
+        continue
+      }
+      const fb = folds(b)
+      edits = edits + 1
+      const verdicts: string[] = []
+      let mi = 0
+      while mi < masks.length {
+        const x = hashOf(fa[mi], e.file)
+        const y = hashOf(fb[mi], e.file)
+        const hit = x is Hash && y is Hash && x.own == y.own
+        if !hit {
+          bump(missWhy[mi], if e.why == "" { "annotated" } else { e.why })
+          verdicts.push(masks[mi].name + " miss")
+        } else {
+          hits[mi] = hits[mi] + 1
+          const fra: Result = {
+            rc: a.rc,
+            hash: fa[mi],
+            diags: a.diags,
+            fns: a.fns,
+          }
+          const frb: Result = {
+            rc: b.rc,
+            hash: fb[mi],
+            diags: b.diags,
+            fns: b.fns,
+          }
+          for h in a.hash {
+            const k = h.key
+            if k == e.file || startsWith(k, "std:") { continue }
+            const deps = importsAt(k, at(REPO + "/" + k) ?? "")
+            if !allHeld(fra, frb, deps, 0) { continue }
+            for d in differs(k, a, b, false, allHeld(fra, frb, deps, 1)) {
+              unsound[mi].push(e.fn + ": " + d)
+            }
+          }
+          verdicts.push(masks[mi].name + " hit")
+        }
+        mi = mi + 1
+      }
+      print(
+        "[iface-hash edit] "
+          + re.rev.slice(0, 9)
+          + " "
+          + e.file
+          + " "
+          + e.fn
+          + " ("
+          + (if e.why == "" { "annotated" } else { e.why })
+          + "): "
+          + join(verdicts, ", "),
+      )
+    }
+  }
+  i.dropWasm()
+  let mi = 0
+  while mi < masks.length {
+    const pct = if edits == 0 { "0" } else { pctOf(hits[mi], edits) }
+    const whys: string[] = []
+    for c in missWhy[mi] { whys.push(c.why + " \{c.n}") }
+    print(
+      "[iface-hash rate] "
+        + ENTRY
+        + ", "
+        + masks[mi].name
+        + " (mask \{masks[mi].mask}): "
+        + "\{edits} edits from \{commits} commits: \{hits[mi]} hits ("
+        + pct
+        + "%); misses by the "
+        + "edited function's header: "
+        + join(whys, ", ")
+        + "; left out: \{alone} that do not "
+        + "check alone, \{outside} outside the entry's graph; \{unsound[mi].length} unsound",
+    )
+    mi = mi + 1
+  }
+  // Only the hash as it stands is held sound; a dropped mask may be unsound by design.
+  if unsound[0].length > 0 { fail("UNSOUND —\n  " + join(unsound[0], "\n  ")) }
+  if edits == 0 { fail("CONTROL — no edit checked") }
+}
+
+// `100 * h / n` to one decimal.
+function pctOf(h: i32, n: i32): string {
+  const t = (h * 1000 + n / 2) / n
+  return "\{t / 10}.\{t % 10}"
+}
+
+const RATE_NAME = "iface-hash: the hit rate over single-function edits from a program's history"
+
+if rateN() <= 0 { itSkip(RATE_NAME, rate) } else { it(RATE_NAME, rate) }

@@ -1,0 +1,2035 @@
+// A target served from an importer's check in the same invocation is its own check (S5, `wiArm`
+// in `compiler/driver.vl`). Each case is a small graph whose every module is a target, checked
+// importers first on one instance armed with all of them, as a multi-target `vl check` runs; each
+// target is also checked alone on a fresh instance. Sound: a served target's diagnostics (none),
+// report-stream rows and lint rows equal its own check's, and an unserved target's equal them
+// too. Controls: each case names one target that must be served, or declined for one guard's
+// reason. Mask: a declined case run with that guard's mask bit is served and differs from the
+// target's own check, so each guard stands between a serve and a wrong answer.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { sort } from "std:array"
+import { join, lastIndexOf, startsWith } from "std:str"
+import {
+  Mod,
+  call,
+  freshSeed,
+  loadGraph,
+  modSrc,
+  push,
+  stdText,
+  str,
+} from "../vl/support/seed"
+
+function key(f: string): string { return "/proj/" + f }
+
+function base(k: string): string {
+  return k.slice(lastIndexOf(k, "/") + 1, k.length)
+}
+
+// Load the graph rooted at `entry`; the module keys in commit order (module index).
+function load(i: WasmInstance, g: Mod[], entry: string): string[] {
+  return loadGraph(i, key(entry), modSrc(g, entry) ?? "", (k) => {
+    const s = if startsWith(k, "std:") { stdText(k.slice(4, k.length)) } else { modSrc(g, base(k)) }
+    if s == null { fail("no source for " + k) }
+    return s
+  })
+}
+
+const STREAMS = ["redun", "rcoal", "isval", "expInf"]
+
+// Module `mod`'s report-stream rows, by stream, position and message.
+function streamRows(i: WasmInstance, mod: i32): string[] {
+  const o: string[] = []
+  for s in STREAMS {
+    const n = call(i, s + "Count", [])
+    let k = 0
+    while k < n {
+      if call(i, s + "ModuleAt", [k]) == mod {
+        const line = if s == "redun" { call(i, "redunSLineAt", [k]) } else { call(i, s + "LineAt", [k]) }
+        const col = if s == "redun" { call(i, "redunSColAt", [k]) } else { call(i, s + "ColAt", [k]) }
+        o.push(
+          s + " \{line}:\{col} " + str(i, s + "MsgLen", s + "MsgByte", [k]),
+        )
+      }
+      k = k + 1
+    }
+  }
+  return o
+}
+
+function modName(keys: string[], m: i32): string {
+  if m >= 0 && m < keys.length { return keys[m] }
+  return "?"
+}
+
+function diagRows(i: WasmInstance, keys: string[]): string[] {
+  const o: string[] = []
+  const n = call(i, "diagCount", [])
+  let k = 0
+  while k < n {
+    const msg = str(i, "diagMsgLen", "diagMsgAt", [k])
+    const l = call(i, "diagLine", [k])
+    const c = call(i, "diagCol", [k])
+    const el = call(i, "diagEndLine", [k])
+    const ec = call(i, "diagEndCol", [k])
+    o.push(
+      modName(keys, call(i, "diagModule", [k])) + " \{l}:\{c}-\{el}:\{ec} " + msg,
+    )
+    k = k + 1
+  }
+  return o
+}
+
+// A served check's banked type diagnostics, in the same form.
+function servedDiagRows(i: WasmInstance, keys: string[]): string[] {
+  const o: string[] = []
+  const n = call(i, "wiDiagCount", [])
+  let k = 0
+  while k < n {
+    const msg = str(i, "wiDiagMsgLen", "wiDiagMsgAt", [k])
+    const l = call(i, "wiDiagLine", [k])
+    const c = call(i, "wiDiagCol", [k])
+    const el = call(i, "wiDiagEndLine", [k])
+    const ec = call(i, "wiDiagEndCol", [k])
+    o.push(
+      modName(keys, call(i, "wiDiagMod", [k])) + " \{l}:\{c}-\{el}:\{ec} " + msg,
+    )
+    k = k + 1
+  }
+  return o
+}
+
+function lintRows(i: WasmInstance): string[] {
+  const _u = call(i, "lintUseCheck", [call(i, "checkGen", [])])
+  const _l = call(i, "lintSrc", [])
+  const o: string[] = []
+  const n = call(i, "lintCount", [])
+  let k = 0
+  while k < n {
+    const l = call(i, "lintLine", [k])
+    const c = call(i, "lintCol", [k])
+    o.push("\{l}:\{c} " + str(i, "lintMsgLen", "lintMsgByte", [k]))
+    k = k + 1
+  }
+  return o
+}
+
+type Reach = { f: string, i: i32, r: i32 }
+
+// The targets most-reaching first, as the CLI queues them; ties keep the graph's order.
+function order(g: Mod[]): string[] {
+  const scan = freshSeed()
+  const imps: string[][] = []
+  for m in g {
+    const _r = call(scan, "modReset", [])
+    push(scan, "modKeyPush", key(m.key))
+    push(scan, "modSrcPush", m.src)
+    const _c = call(scan, "modCommit", [1])
+    const mine: string[] = []
+    const n = call(scan, "modPendingCount", [])
+    let k = 0
+    while k < n {
+      const b = base(str(scan, "modPendingLen", "modPendingAt", [k]))
+      if modSrc(g, b) != null { mine.push(b) }
+      k = k + 1
+    }
+    imps.push(mine)
+  }
+  scan.dropWasm()
+  const rows: Reach[] = []
+  let ix = 0
+  for m in g {
+    const seen: string[] = [m.key]
+    const work: string[] = [m.key]
+    while work.length > 0 {
+      const w = work.pop()
+      let j = 0
+      while j < g.length {
+        if g[j].key == w {
+          for d in imps[j] {
+            if !seen.includes(d) {
+              seen.push(d)
+              work.push(d)
+            }
+          }
+        }
+        j = j + 1
+      }
+    }
+    rows.push({ f: m.key, i: ix, r: seen.length })
+    ix = ix + 1
+  }
+  sort(
+    rows,
+    (a: Reach, b: Reach): boolean => a.r > b.r || (a.r == b.r && a.i < b.i),
+  )
+  const out: string[] = []
+  for r in rows { out.push(r.f) }
+  return out
+}
+
+// `wiStat`'s reasons, by index.
+const REASON = [
+  "served",
+  "unseen",
+  "dirty",
+  "entry",
+  "demand",
+  "fresh",
+  "writer",
+  "ambient",
+  "asks",
+  "graph",
+]
+
+type Verdict = { target: string, reason: string, sound: boolean, why: string }
+type Banked = { key: string, rows: string[] }
+
+// One check's rows, as one comparable text.
+function shown(
+  rc: i32,
+  diags: string[],
+  streams: string[],
+  lint: string[],
+): string {
+  return "{rc "
+    + "\{rc}"
+    + ", diags ["
+    + join(diags, " | ")
+    + "], streams ["
+    + join(streams, " | ")
+    + "], lint ["
+    + join(lint, " | ")
+    + "]}"
+}
+
+// Check every target of `g` on one armed instance (guard mask `mask`); each target's verdict.
+function run(g: Mod[], mask: i32): Verdict[] {
+  const sh = freshSeed()
+  const _a = call(sh, "wiArm", [1, mask])
+  for m in g {
+    push(sh, "wiTargetPush", key(m.key))
+    const _c = call(sh, "wiTargetCommit", [])
+  }
+  const banked: Banked[] = []
+  const out: Verdict[] = []
+  for t in order(g) {
+    const before: i32[] = []
+    let r = 0
+    while r < REASON.length {
+      before.push(call(sh, "wiStat", [r]))
+      r = r + 1
+    }
+    const keys = load(sh, g, t)
+    const rc = call(sh, "checkSrc", [])
+    const served = call(sh, "wiServed", []) != 0
+    let reason = "?"
+    r = 0
+    while r < REASON.length {
+      if reason == "?" && call(sh, "wiStat", [r]) != before[r] {
+        reason = REASON[r]
+      }
+      r = r + 1
+    }
+    const diags = if served { servedDiagRows(sh, keys) } else { diagRows(sh, keys) }
+    let streams: string[] = ["<no rows banked>"]
+    if served {
+      for b in banked {
+        if b.key == key(t) { streams = b.rows }
+      }
+    } else {
+      streams = streamRows(sh, 0)
+    }
+    const nb = call(sh, "wiBankedCount", [])
+    let k = 0
+    while k < nb {
+      // As the CLI reads them: a target banked clean from a check with errors swaps in the
+      // redundant-annotation rows that check withheld.
+      const held = call(sh, "wiBankedHeld", [k]) != 0
+      if held { const _s = call(sh, "wiHeldSwap", []) }
+      const bm = call(sh, "wiBankedMod", [k])
+      const rows = streamRows(sh, bm)
+      const bk = keys[bm]
+      let set = false
+      let bi = 0
+      while bi < banked.length {
+        if banked[bi].key == bk {
+          banked[bi] = { key: bk, rows: rows }
+          set = true
+        }
+        bi = bi + 1
+      }
+      if !set { banked.push({ key: bk, rows: rows }) }
+      if held { const _s = call(sh, "wiHeldSwap", []) }
+      k = k + 1
+    }
+    const lint = lintRows(sh)
+    const mine = shown(rc, diags, streams, lint)
+    const f = freshSeed()
+    const fk = load(f, g, t)
+    const frc = call(f, "checkSrc", [])
+    const fd = diagRows(f, fk)
+    const fs = streamRows(f, 0)
+    const own = shown(frc, fd, fs, lintRows(f))
+    f.dropWasm()
+    out.push(
+      {
+        target: t,
+        reason: reason,
+        sound: mine == own,
+        why: if mine == own { "" } else { "served " + mine + "\nown    " + own },
+      },
+    )
+  }
+  sh.dropWasm()
+  return out
+}
+
+type Case = {
+  name: string,
+  graph: Mod[],
+  target: string,
+  // `served`, or the reason the target must be declined for.
+  want: string,
+  // For a decline: the guard's mask bit, under which the target is served unsoundly.
+  mask: i32 | null,
+}
+
+const ST = "export let g: i32 | null = 1\n"
+  + "let hh: () => void = () => { print(0) }\n"
+  + "export function reg(h: () => void): void { hh = h }\n"
+  + "export function poke(): void { hh() }\n"
+
+// G holds the hook itself, so the call inside the narrowing asks nothing of a declaration
+// outside G: only the writer closure sees the importer's writer.
+const NARROW_HOOK = "import { g } from \"./st\"\n"
+  + "let hk: () => void = () => { print(0) }\n"
+  + "export function setHk(h: () => void): void { hk = h }\n"
+  + "export function f(): i32 {\n"
+  + "  if g != null {\n"
+  + "    hk()\n"
+  + "    const k = g\n"
+  + "    const j = k ?? 0\n"
+  + "    return j\n"
+  + "  }\n"
+  + "  return 0\n"
+  + "}\n"
+
+const NARROW = "import { g, poke } from \"./st\"\n"
+  + "export function f(): i32 {\n"
+  + "  if g != null {\n"
+  + "    poke()\n"
+  + "    const k = g\n"
+  + "    const j = k ?? 0\n"
+  + "    return j\n"
+  + "  }\n"
+  + "  return 0\n"
+  + "}\n"
+
+// `Q` declared beside the importer, with `x` of type `xTy`; G declares `P = { x: i32, tag }`.
+function TWIN_MAIN(xTy: string): string {
+  return "import { mk } from \"./lib\"\nexport type Q = { x: "
+    + xTy
+    + ", tag: string }\n"
+    + "const q: Q = { x: 3, tag: \"b\" }\nprint(mk())\nprint(q.tag)\n"
+}
+
+function TWIN_LIB(read: string): string {
+  return "export type P = { x: i32, tag: string }\nexport function mk(): i32 {\n"
+    + "  const p: P = { x: 1, tag: \"a\" }\n  "
+    + read
+    + "\n}\n"
+}
+
+const WRAP = "export function wrap<T>(v: T): T[] { return [v] }\n"
+
+const FILL = "export function fill<T>(n: i32, v: T): T[] {\n"
+  + "  const o: T[] = []\n"
+  + "  let i = 0\n"
+  + "  while i < n {\n"
+  + "    o.push(v)\n"
+  + "    i = i + 1\n"
+  + "  }\n"
+  + "  return o\n"
+  + "}\n"
+
+const WRAP_MID = "import { wrap } from \"./lib\"\n"
+  + "export function m(): i32 { return wrap(1)[0] }\n"
+
+// Mask bits, as `WI_NO_*` in `compiler/driver.vl` numbers them.
+const NO_ENTRY = 1
+const NO_DEMAND = 2
+const NO_WRITER = 8
+const NO_AMBIENT = 16
+const NO_RENDER = 128
+const NO_ADOPTED = 256
+const NO_DIAG_NAMES = 4096
+const NO_INERT_OUT = 16384
+const NO_LIT_ORDER = 32768
+const NO_ARENA = 64
+const NO_ASKS = 32
+const LOOSE_ARGS = 65536
+const LOOSE_GETTER = 131072
+const LOOSE_SETTLED = 262144
+const LOOSE_CALLS = 524288
+
+// G builds a `J` from an inferred builder; main declares a record of the literal's own storage.
+function BUILT_LIB(body: string): string {
+  return "type J = { f: i32 | null }\nfunction id<T>(v: T): T { return v }\nfunction mk() { return "
+    + body
+    + " }\n"
+    + "export function jj(): void {\n  const xj: J = mk()\n  const kk = mk()\n"
+    + "  print(xj.f ?? 0)\n  print([kk][0].f)\n}\n"
+}
+
+const BUILT_MAIN = "import { jj } from \"./lib\"\n"
+  + "type II = { f: i32 }\n"
+  + "jj()\n"
+
+// The fresh guard, the asks guard and the ambient guard's operator half have no mask witness: no
+// graph found shows a served answer that differs once they are dropped, so they are defensive. An
+// operator reaches a use only from its module or the receiver type's (spec E17.1).
+// The ambient guard's arena half is witnessed only beside a dropped literal filter.
+// The twin, called-generic and narrowed ambient keys carry must-serve and must-decline controls.
+const CASES: Case[] = [
+  {
+    name: "a closed function import is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n" + "print(area(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 { return n * 2 }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "an uncalled untyped export is inferred only when its module is the entry",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f } from \"./lib\"\n" + "print(f(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(n: i32): i32 { return n * 2 }\n"
+          + "export function g(x) { return x + 1 }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "entry",
+    mask: NO_ENTRY,
+  },
+  {
+    name: "an importer's push decides an empty list binding's element type",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs.push(\"a\")\n"
+          + "print(xs.length)\n",
+      },
+      // The read keeps lib's own check refusing the open element, so a check of lib alone
+      // differs from the graph's, where main's push fixes it.
+      {
+        key: "lib.vl",
+        src: "export let xs = []\n" + "export function first() { return xs[0] }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "demand",
+    mask: NO_DEMAND,
+  },
+  {
+    name: "an importer's annotation adopts a record binding into a type of G",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { P, pt, px } from \"./lib\"\n"
+          + "const w: P = pt\n"
+          + "print(w.x / 8 + px())\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type P = { x: f64, y: f64 }\n"
+          + "export let pt = { x: 1, y: 2 }\n"
+          + "export function px(): f64 {\n"
+          + "  const q = pt ?? pt\n"
+          + "  return q.x\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "demand",
+    mask: NO_ADOPTED,
+  },
+  {
+    name: "a literal union declared outside G renders G's message",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: \"a\" | \"b\" = \"a\"\n"
+          + "  const t = k ?? \"b\"\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_AMBIENT,
+  },
+  {
+    name: "the ambient guard's render half alone stands between the serve and the message",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: \"a\" | \"b\" = \"a\"\n"
+          + "  const t = k ?? \"b\"\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_RENDER,
+  },
+  {
+    // The merged check renders `q`'s redundant annotation as main's `AB`, G's own as the union.
+    name: "a redundant annotation G renders by an outside union's name is not served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: \"a\" | \"b\" = \"a\"\n"
+          + "  const q: \"a\" | \"b\" = k\n"
+          + "  print(q)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_INERT_OUT,
+  },
+  {
+    // The merged render is `{[string]: AB}`: past one word and its `[]`s, any part may name.
+    name: "a redundant annotation G renders with an outside union inside a map is not served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: Map<string, \"a\" | \"b\"> = Map()\n"
+          + "  const q: Map<string, \"a\" | \"b\"> = k\n"
+          + "  print(q.length)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_INERT_OUT,
+  },
+  {
+    // A string literal set renders in the order its first-interned spelling gave it.
+    name: "a row G renders as a string literal union is not served beside another member order",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "const z: \"b\" | \"a\" = \"b\"\n"
+          + "print(z)\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: \"a\" | \"b\" = \"a\"\n"
+          + "  const t = k ?? \"b\"\n"
+          + "  print(t)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_LIT_ORDER,
+  },
+  {
+    name: "an error G renders as a string literal union is not served beside a sibling's order",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { two } from \"./g2\"\n"
+          + "import { area } from \"./lib\"\n"
+          + "print(two())\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "g1.vl",
+        src: "export function one(): \"a\" | \"b\" { return \"a\" }\n",
+      },
+      {
+        key: "g2.vl",
+        src: "export function two(): \"b\" | \"a\" { return \"b\" }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { one } from \"./g1\"\n"
+          + "import { two } from \"./g2\"\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  const k = one()\n"
+          + "  const j: i32 = k\n"
+          + "  print(two())\n"
+          + "  return n + j\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_LIT_ORDER,
+  },
+  {
+    name: "an error G renders by a literal union alias is not served beside a sibling's alias",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { two } from \"./g2\"\n"
+          + "import { area } from \"./lib\"\n"
+          + "print(two())\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "g1.vl",
+        src: "export type L1 = \"p\" | \"q\"\n"
+          + "export function one(): i32 { return 1 }\n",
+      },
+      {
+        key: "g2.vl",
+        src: "export type L2 = \"q\" | \"p\"\n"
+          + "export function two(): i32 { return 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { one } from \"./g1\"\n"
+          + "import { two } from \"./g2\"\n"
+          + "function lit(c: boolean): \"p\" | \"q\" {\n"
+          + "  if c { return \"p\" }\n"
+          + "  return \"q\"\n"
+          + "}\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  const j: i32 = lit(n > 1)\n"
+          + "  return n + j + one() + two()\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_LIT_ORDER,
+  },
+  {
+    name: "a row G renders by a literal union alias is not served beside a sibling's alias",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { two } from \"./g2\"\n"
+          + "import { area } from \"./lib\"\n"
+          + "print(two())\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "g1.vl",
+        src: "export type L1 = \"p\" | \"q\"\n"
+          + "export function one(): i32 { return 1 }\n",
+      },
+      {
+        key: "g2.vl",
+        src: "export type L2 = \"q\" | \"p\"\n"
+          + "export function two(): i32 { return 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { one } from \"./g1\"\n"
+          + "import { two } from \"./g2\"\n"
+          + "function lit(c: boolean): \"p\" | \"q\" {\n"
+          + "  if c { return \"p\" }\n"
+          + "  return \"q\"\n"
+          + "}\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  const k = lit(n > 1)\n"
+          + "  return if k != null { n + one() + two() } else { 0 }\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_LIT_ORDER,
+  },
+  {
+    name: "a row G renders by the one alias of its literal union is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type L2 = \"q\" | \"r\"\n"
+          + "const y: L2 = \"q\"\n"
+          + "print(y)\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type L1 = \"p\" | \"q\"\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  const z: L1 = \"p\"\n"
+          + "  return if z != null { n } else { 0 }\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a row G renders as a numeric literal union is served beside another member order",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "const z: 2 | 1 = 2\n"
+          + "print(z)\n"
+          + "print(area(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: 1 | 2 = 1\n"
+          + "  const t = k ?? 2\n"
+          + "  print(t)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a row that renders no type is served beside an outside union",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "const stack: i32[] = [1, 2]\n"
+          + "export function area(n: i32): i32 {\n"
+          + "  let s = n\n"
+          + "  if stack.length > 0 { s = s + (stack.pop() ?? 0) }\n"
+          + "  return s\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a redundant annotation that renders a map of a primitive is served beside one",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const k: Map<string, i32> = Map()\n"
+          + "  const q: Map<string, i32> = k\n"
+          + "  print(q.length)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a redundant annotation that renders a primitive is served beside an outside union",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const b: boolean = n > 1\n"
+          + "  print(b)\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a redundant annotation that renders an array of a primitive is served beside one",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { area } from \"./lib\"\n"
+          + "type AB = \"a\" | \"b\"\n"
+          + "const x: AB = \"a\"\n"
+          + "print(area(2))\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function area(n: i32): i32 {\n"
+          + "  const o: string[] = [\"x\"]\n"
+          + "  print(o[0])\n"
+          + "  return n\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a callback an importer registers writes a global G narrows across a call",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f, setHk } from \"./lib\"\n"
+          + "import { g } from \"./st\"\n"
+          + "function w9(): void { g = null }\n"
+          + "setHk(w9)\n"
+          + "print(f())\n",
+      },
+      { key: "lib.vl", src: NARROW_HOOK },
+      { key: "st.vl", src: ST },
+    ],
+    target: "lib.vl",
+    want: "writer",
+    // The hook's targets include main's writer, so reading its summary also asks about a
+    // declaration outside G: the asks guard declines it too.
+    mask: NO_WRITER | NO_ASKS,
+  },
+  {
+    name: "a callback that writes nothing G asked about is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "import { reg } from \"./st\"\n"
+          + "function w9(): void { print(2) }\n"
+          + "reg(w9)\n"
+          + "print(f())\n",
+      },
+      { key: "lib.vl", src: NARROW },
+      { key: "st.vl", src: ST },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a same-shape record declared outside G is one type with G's own",
+    graph: [
+      { key: "main.vl", src: TWIN_MAIN("i32") },
+      { key: "lib.vl", src: TWIN_LIB("return p.x") },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    // Each record renders by its own name, so a row naming G's `P` is served beside `Q`.
+    name: "a same-shape record outside G is served beside a row that renders G's record",
+    graph: [
+      { key: "main.vl", src: TWIN_MAIN("i32") },
+      { key: "lib.vl", src: TWIN_LIB("return (p ?? p).x") },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a same-shape record outside G is one type with G's beside a row that renders a primitive",
+    graph: [
+      { key: "main.vl", src: TWIN_MAIN("i32") },
+      {
+        key: "lib.vl",
+        src: TWIN_LIB(
+          "const b: boolean = p.x > 0\n"
+            + "  return if b { p.x } else { 0 }",
+        ),
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a same-shape record checked before G is served beside a row that renders G's record",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { q } from \"./oth\"\n"
+          + "import { mk } from \"./lib\"\n"
+          + "print(mk())\n"
+          + "print(q.tag)\n",
+      },
+      {
+        key: "oth.vl",
+        src: "export type Q = { x: i32, tag: string }\n"
+          + "export const q: Q = { x: 3, tag: \"b\" }\n",
+      },
+      {
+        key: "lib.vl",
+        src: TWIN_LIB("const q: P = p\n" + "  return q.x"),
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    // `r,g,b` and `w,h,d` once shared a field-set key.
+    name: "a record outside G whose field set no G literal spells is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Col = { r: i32, g: i32, b: i32 }\n"
+          + "const c: Col = { r: 1, g: 2, b: 3 }\n"
+          + "print(mk() + c.g)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "function box() { return { w: 1, h: 2, d: 3 } }\n"
+          + "export function mk(): i32 { return box().h }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a record outside G that differs in one field type is not a twin",
+    graph: [
+      { key: "main.vl", src: TWIN_MAIN("f64") },
+      { key: "lib.vl", src: TWIN_LIB("return p.x") },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+  },
+  {
+    name: "a record outside G whose field G spells only on its own other-shaped record is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Rng = { s: i32 }\n"
+          + "const r: Rng = { s: 1 }\n"
+          + "print(mk())\n"
+          + "print(r.s)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type W = { s: f64, t: i32 }\n"
+          + "export function mk(): i32 {\n"
+          + "  const w: W = { s: 0.5, t: 2 }\n"
+          + "  return w.t\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a private type outside G named like G's own is a different type",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Key = { k: i32 }\n"
+          + "const q: Key = { k: 1 }\n"
+          + "print(mk())\n"
+          + "print(q.k)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type Key = { a: string }\n"
+          + "export function mk(): i32 {\n"
+          + "  const q: Key = { a: \"x\" }\n"
+          + "  return q.a.length\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "an operator outside G on a `new` type G never names is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./lib\"\n"
+          + "import { mkV } from \"./v\"\n"
+          + "print(g() + mkV()[1])\n",
+      },
+      {
+        key: "v.vl",
+        src: "export type V = new { base: i32, length: i32 }\n"
+          + "export function \"[]\"(self: V, i: i32): i32 { return self.base + i }\n"
+          + "export function mkV(): V { return { base: 1, length: 2 } }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function g(): i32 {\n"
+          + "  const r = { base: 1, size: 2 }\n"
+          + "  return r.base\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "an operator outside G on a structural type declines G",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./lib\"\n"
+          + "import { mk } from \"./v\"\n"
+          + "print(mk() + g())\n",
+      },
+      {
+        key: "v.vl",
+        src: "export type V = { base: i32, length: i32 }\n"
+          + "export function \"[]\"(self: V, i: i32): i32 { return self.base + i }\n"
+          + "export function mk(): i32 { return 1 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type W = { base: i32, length: i32 }\n"
+          + "export function g(): i32 {\n"
+          + "  const r: W = { base: 1, length: 2 }\n"
+          + "  return r[0]\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+  },
+  {
+    name: "a push G makes on a list an outside body types declines its target on demand",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { add, xs } from \"./lib\"\n"
+          + "import { u } from \"./use\"\n"
+          + "print(add(\"a\") + u())\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export let xs = []\n"
+          + "export function add(s: string): i32 {\n"
+          + "  xs.push(s)\n"
+          + "  return 0\n"
+          + "}\n",
+      },
+      {
+        key: "use.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "export function u(): i32 {\n"
+          + "  xs.push(1)\n"
+          + "  return 0\n"
+          + "}\n",
+      },
+    ],
+    target: "use.vl",
+    want: "demand",
+  },
+  {
+    name: "a closed generic an importer only calls is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { wrap } from \"./lib\"\n"
+          + "import { m } from \"./mid\"\n"
+          + "print(wrap(\"s\")[0])\n"
+          + "print(m())\n",
+      },
+      { key: "mid.vl", src: WRAP_MID },
+      { key: "lib.vl", src: WRAP },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "a closed generic an importer takes as a value declines its callers",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { wrap } from \"./lib\"\n"
+          + "import { m } from \"./mid\"\n"
+          + "const f = wrap\n"
+          + "print(f(\"s\")[0])\n"
+          + "print(m())\n",
+      },
+      { key: "mid.vl", src: WRAP_MID },
+      { key: "lib.vl", src: WRAP },
+    ],
+    target: "mid.vl",
+    want: "demand",
+  },
+  {
+    name: "a signed literal binding an importer delivers into a wider number is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { NONE } from \"./lib\"\n"
+          + "const x: i64 = NONE\n"
+          + "const y: f64 = NONE\n"
+          + "print(x)\n"
+          + "print(y / 8)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export const NONE = -1\n"
+          + "export function f(): i32 { return NONE }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a list of scalar literals and primitive names an importer pushes to is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { ks, ns, ws } from \"./lib\"\n"
+          + "ks.push(2.0)\n"
+          + "ws.push(\"c\")\n"
+          + "ns.push(3)\n"
+          + "print(ks[2] / 8)\n"
+          + "print(ws.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "let B = 2\n"
+          + "export let ks = [0.5, -0.25]\n"
+          + "export let ws = [\"a\", \"b\"]\n"
+          + "export let ns = [1, B]\n"
+          + "export function f(): f64 { return ks[0] }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a closed call's result an importer delivers onward is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { C } from \"./lib\"\n"
+          + "const x: i32 | null = C\n"
+          + "print(x ?? 0)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function mk(a: f64): i32 { return 1 }\n"
+          + "export const C = mk(0.5)\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a call of a function with no declared return still declines its binding",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs.push(\"a\")\n"
+          + "print(xs.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "function mk() { return [] }\n" + "export let xs = mk()\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "demand",
+  },
+  {
+    name: "a list holding a name of a non-primitive type still declines its binding",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs[0].push(\"a\")\n"
+          + "print(xs.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "const e = []\n" + "export let xs = [e]\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "demand",
+  },
+  {
+    name: "a generic call whose scalar literal argument binds its type parameter is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs.push(4)\n"
+          + "print(xs[3])\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { fill } from \"./gen\"\n"
+          + "export let xs = fill(3, -1)\n",
+      },
+      { key: "gen.vl", src: FILL },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a generic call whose argument an importer can still retype declines its binding",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs[0].push(\"a\")\n"
+          + "print(xs.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { fill } from \"./gen\"\n"
+          + "export let xs = fill(2, [])\n",
+      },
+      { key: "gen.vl", src: FILL },
+    ],
+    target: "lib.vl",
+    want: "demand",
+  },
+  {
+    name: "a generic call binding its type parameter through a wider annotation declines",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { xs } from \"./lib\"\n"
+          + "xs.push(\"a\")\n"
+          + "print(xs.length)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "import { same } from \"./gen\"\n"
+          + "export let xs = same(1, [])\n",
+      },
+      {
+        key: "gen.vl",
+        src: "export function same<T>(n: i32, v: T[]): T[] { return v }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "demand",
+  },
+  {
+    name: "a call of a function with a call-site default is closed",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { C } from \"./lib\"\n"
+          + "const x: i64 = C\n"
+          + "print(x)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type Loc = { file: string, line: i32, col: i32 }\n"
+          + "function mk(n: i32, at: Loc = __callsite__): i32 { return n + at.line }\n"
+          + "export const C = mk(1)\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a self-function outside G whose name G spells only as a plain word is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "type Rq = { zzt: i32 }\n"
+          + "function zzn(self: Rq): i32 { return self.zzt }\n"
+          + "const r: Rq = { zzt: 1 }\n"
+          + "print(r.zzn() + f(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(n: i32): i32 {\n"
+          + "  const zzn = n * 2\n"
+          + "  return zzn\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a record outside G whose field G spells only as a parameter is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "type Rq = { zzs: i32 }\n"
+          + "const r: Rq = { zzs: 1 }\n"
+          + "print(r.zzs + f(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(zzs: i32): i32 { return zzs * 2 }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a record outside G whose field G spells as a literal key declines",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "type Rq = { zzs: i32 }\n"
+          + "const r: Rq = { zzs: 1 }\n"
+          + "print(r.zzs + f(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(n: i32): i32 {\n"
+          + "  const q = { zzs: n }\n"
+          + "  return q.zzs\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+  },
+  {
+    // Both checks now build the binding at the wider record, so the mask's witness is the
+    // `J | string` case below.
+    name: "a literal an inferred builder returns declines beside a record of its storage",
+    graph: [
+      { key: "main.vl", src: BUILT_MAIN },
+      { key: "lib.vl", src: BUILT_LIB("{ f: 4 }") },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+  },
+  {
+    name: "a literal a builder hands to a generic call declines beside a record of its storage",
+    graph: [
+      { key: "main.vl", src: BUILT_MAIN },
+      {
+        key: "lib.vl",
+        src: "type J = { f: f64 }\n"
+          + "function id<T>(v: T): T { return v }\n"
+          + "function mk() { return id({ f: 4 }) }\n"
+          + "export function jj(): void {\n"
+          + "  const xj: J | string = mk()\n"
+          + "  const kk = mk()\n"
+          + "  if xj is J { print(xj.f) }\n"
+          + "  print([kk][0].f)\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_ARENA | LOOSE_ARGS,
+  },
+  {
+    name: "a literal a declared result settles is served beside a record of other storage",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Ct = { x: i32, y: i32 }\n"
+          + "const c: Ct = { x: 1, y: 2 }\n"
+          + "print(mk() + c.y)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type Pt = { x: f64, y: f64 }\n"
+          + "function pt(x: f64, y: f64): Pt { return { x, y } }\n"
+          + "export function mk(): i32 {\n"
+          + "  const p = pt(1.5, 2.5)\n"
+          + "  return if p.x > 1.0 { 1 } else { 0 }\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a record G holds only at an outside record's storage is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Ct = { x: i32, y: i32 }\n"
+          + "const c: Ct = { x: 1, y: 2 }\n"
+          + "print(mk() + c.y)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "function pt(x: i32, y: i32): { x: i32, y: i32 } { return { x, y } }\n"
+          + "export function mk(): i32 { return pt(1, 2).y }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a built literal G delivers to a record stored apart from an outside one declines",
+    graph: [
+      { key: "main.vl", src: BUILT_MAIN },
+      {
+        key: "lib.vl",
+        src: "type J = { f: f64 }\n"
+          + "function mk() { return { f: 4 } }\n"
+          + "export function jj(): void {\n"
+          + "  const xj: J | string = mk()\n"
+          + "  const kk = mk()\n"
+          + "  if xj is J { print(xj.f) }\n"
+          + "  print([kk][0].f)\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: NO_ARENA | LOOSE_SETTLED,
+  },
+  {
+    name: "a method call a dirty G makes declines beside an outside import of the name",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { toFixed } from \"std:fmt\"\n"
+          + "import { at } from \"./lib\"\n"
+          + "print(at() + (2.5).toFixed(1))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function at(): string {\n"
+          + "  const x: f64 = 4.25\n"
+          + "  return x.toFixed(1)\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: LOOSE_CALLS,
+  },
+  {
+    name: "a method call a clean G resolves is served beside an outside one of the name",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { indexOf } from \"std:array\"\n"
+          + "import { at } from \"./lib\"\n"
+          + "print(at() + [1, 2].indexOf(2))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type W = { s: string }\n"
+          + "function indexOf(self: W, c: string): i32 { return 1 }\n"
+          + "export function at(): i32 {\n"
+          + "  const w: W = { s: \"ab\" }\n"
+          + "  return w.indexOf(\"b\")\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a built literal G delivers only at an outside record's storage is served",
+    graph: [
+      { key: "main.vl", src: BUILT_MAIN },
+      {
+        key: "lib.vl",
+        src: "type J = { f: i32 }\n"
+          + "function mk() { return { f: 4 } }\n"
+          + "export function jj(): void {\n"
+          + "  const xj: J | string = mk()\n"
+          + "  const kk = mk()\n"
+          + "  if xj is J { print(xj.f) }\n"
+          + "  print([kk][0].f)\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a literal G pushes onto its own list is served beside a record of its fields",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "type Ct = { x: f64, y: i32 }\n"
+          + "const c: Ct = { x: 1.5, y: 2 }\n"
+          + "print(mk() + c.y)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "type Pt = { x: i32, y: i32 }\n"
+          + "export function mk(): i32 {\n"
+          + "  const xs: Pt[] = []\n"
+          + "  xs.push({ x: 1, y: 2 })\n"
+          + "  return xs[0].y\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a self-function outside G whose name G reads only as a field is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { Gr, at } from \"./lib\"\n"
+          + "function next(self: Gr): i32 { return 0 }\n"
+          + "const g: Gr = { next: [4] }\n"
+          + "print(at(g, 0) + g.next())\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type Gr = { next: i32[] }\n"
+          + "export function at(g: Gr, i: i32): i32 { return g.next[i] }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "served",
+  },
+  {
+    name: "a self-function outside G that G calls declines",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { Gr, at } from \"./lib\"\n"
+          + "function zzn(self: Gr): i32 { return 1 }\n"
+          + "const g: Gr = { n: 4 }\n"
+          + "print(at(g))\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type Gr = { n: i32 }\n"
+          + "export function at(g: Gr): i32 { return g.zzn() }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+  },
+  {
+    name: "a getter outside G that G reads without a call declines",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { Cq, qv } from \"./lib\"\n"
+          + "get zzg(self: Cq): i32 { 1 }\n"
+          + "qv()\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export type Cq = new i32\n"
+          + "export function qv(): void {\n"
+          + "  const c = 3 as! Cq\n"
+          + "  print(c.zzg)\n"
+          + "}\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "ambient",
+    mask: LOOSE_GETTER,
+  },
+  {
+    name: "an error in a function body of G is served with the error",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "print(g(1))\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 {\n"
+          + "  const s: string = x\n"
+          + "  return f(x) * 2\n"
+          + "}\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32): i32 { return x + 1 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an error in an imported body is served to every target whose G holds it",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "print(g(1))\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 { return f(x) * 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32): i32 {\n"
+          + "  const s: string = x\n"
+          + "  return x + 1\n"
+          + "}\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an error that changes an exported type is served with the error",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "print(g(1))\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 { return f(x) * 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32) { return x * \"a\" }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an unknown type name an importer's sibling might declare is not banked",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "print(g(1))\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 { return f(x) * 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32): Strng { return x + 1 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "dirty",
+  },
+  {
+    name: "an error outside G is not the target's and is served without it",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n"
+          + "const s: string = g(1)\n"
+          + "print(s)\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 { return f(x) * 2 }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32): i32 { return x + 1 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "a redundant annotation in G beside an error outside it is served with its hint",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n"
+          + "const s: string = g(1)\n"
+          + "print(s)\n",
+      },
+      {
+        key: "mid.vl",
+        src: "export function g(x: i32): i32 {\n"
+          + "  const k: i32 = 2\n"
+          + "  return x * k\n"
+          + "}\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "a generic instance G shares with an erroring call outside it is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "import { m } from \"./mid\"\n"
+          + "print(dbl(\"s\"))\n"
+          + "print(m())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "export function m(): i32 { return dbl(\"t\") }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function dbl<T>(v: T): i32 { return v * 2 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    // An outside error that undoes G's adoption leaves G at the unadopted type, which G's own
+    // check adopts: a served result would not equal the target's own check (S5), so it declines.
+    name: "an adoption an outside error undoes is declined: G's types are not its own",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "const s: string = g()\n" + "print(s)\n",
+      },
+      {
+        key: "mid.vl",
+        src: "type B = { r: i32 | null }\n"
+          + "const q = { r: 7 }\n"
+          + "const d: B | string = q\n"
+          + "export function g(): i32 { return q.r ?? 0 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "demand",
+    mask: NO_ADOPTED,
+  },
+  {
+    name: "a deep-is site in a clean G beside an error outside it is served: the rewrite's pass adds nothing",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { d } from \"./mid\"\n"
+          + "const s: string = d(null)\n"
+          + "print(s)\n",
+      },
+      {
+        key: "mid.vl",
+        src: "type Json = null | boolean | f64 | string | Json[] | { [string]: Json }\n"
+          + "export function d(r: Json): i32 {\n"
+          + "  if !(r is string[]) { return 0 }\n"
+          + "  return r.length\n"
+          + "}\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "a warning-only target is served with its rows",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n" + "print(g(1))\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { f } from \"./lib\"\n"
+          + "export function g(x: i32): i32 {\n"
+          + "  const k: i32 = 2\n"
+          + "  const u = 3\n"
+          + "  return f(x) * k\n"
+          + "}\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function f(x: i32): i32 { return x + 1 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an importer's instance of a generic reports its error at the importer's call",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "import { m } from \"./mid\"\n"
+          + "print(dbl(\"s\"))\n"
+          + "print(m())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "export function m(): i32 { return dbl(1) }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function dbl<T>(v: T): i32 { return v * 2 }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an error in G that renders a union by an outside declaration's name is not banked",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n"
+          + "type U = \"a\" | \"b\"\n"
+          + "const u: U = \"a\"\n"
+          + "print(g())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "export function g(): i32 {\n"
+          + "  const v: \"a\" | \"b\" = \"a\"\n"
+          + "  const t: i32 = v\n"
+          + "  return 0\n"
+          + "}\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "ambient",
+    mask: NO_DIAG_NAMES,
+  },
+  {
+    name: "an error in G whose message names no outside type is banked beside one",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { g } from \"./mid\"\n"
+          + "type U = \"a\" | \"b\"\n"
+          + "const u: U = \"a\"\n"
+          + "print(g())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "export function g(): i32 {\n"
+          + "  const t: i32 = \"s\"\n"
+          + "  return 0\n"
+          + "}\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "an instance made through a generic in G reports at the importer's outermost call",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { w } from \"./mid\"\n"
+          + "import { m } from \"./mid2\"\n"
+          + "print(w(\"s\"))\n"
+          + "print(m())\n",
+      },
+      {
+        key: "mid2.vl",
+        src: "import { w } from \"./mid\"\n"
+          + "export function m(): i32 { return w(1) }\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "export function w<T>(v: T): i32 { return dbl(v) }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function dbl<T>(v: T): i32 { return v * 2 }\n",
+      },
+    ],
+    target: "mid2.vl",
+    want: "served",
+  },
+  {
+    name: "an instance error at a call inside G is G's own and is served",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "import { m } from \"./mid\"\n"
+          + "print(dbl(\"s\"))\n"
+          + "print(m())\n",
+      },
+      {
+        key: "mid.vl",
+        src: "import { dbl } from \"./lib\"\n"
+          + "export function m(): i32 { return dbl(1) }\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function dbl<T>(v: T): i32 { return v.length }\n",
+      },
+    ],
+    target: "mid.vl",
+    want: "served",
+  },
+  {
+    name: "a fresh record G builds is delivered into a wider type outside G",
+    graph: [
+      {
+        key: "main.vl",
+        src: "import { mk } from \"./lib\"\n"
+          + "const ys: { f: f64 } = mk()\n"
+          + "print(ys.f / 8)\n",
+      },
+      {
+        key: "lib.vl",
+        src: "export function mk() { return { f: 1 } }\n",
+      },
+    ],
+    target: "lib.vl",
+    want: "fresh",
+  },
+]
+
+function verdictOf(vs: Verdict[], t: string): Verdict | null {
+  for v in vs {
+    if v.target == t { return v }
+  }
+  return null
+}
+
+function grade(c: Case, failures: string[]) {
+  const v = run(c.graph, 0)
+  for x in v {
+    if !x.sound {
+      failures.push(
+        c.name + ": " + x.target + " (" + x.reason + ") unsound\n" + x.why,
+      )
+    }
+  }
+  const tv = verdictOf(v, c.target)
+  const got = if tv is Verdict { tv.reason } else { "undefined" }
+  if got != c.want {
+    failures.push(c.name + ": " + c.target + " want " + c.want + ", got " + got)
+  }
+  const mask = c.mask
+  if mask is i32 {
+    const m = verdictOf(run(c.graph, mask), c.target)
+    if m == null || m.reason != "served" || m.sound {
+      const r = if m is Verdict { m.reason } else { "undefined" }
+      const s = if m is Verdict { "\{m.sound}" } else { "undefined" }
+      failures.push(
+        c.name + " mask \{mask}: want an unsound serve, got " + r + " sound=" + s,
+      )
+    }
+  }
+}
+
+it(
+  "check-within: every target's check equals its own, and each guard is load-bearing",
+  () => {
+    const failures: string[] = []
+    for c in CASES { grade(c, failures) }
+    if failures.length > 0 { fail(join(failures, "\n\n")) }
+  },
+)
+
+// A root with no imports checks as a single source, which never consults the banks; it must
+// still read as unserved and unbanked after a served root, or the CLI prints the served root's
+// rows (none) in place of its own.
+it("check-within: an import-free check after a served one is its own", () => {
+  const g: Mod[] = [
+    { key: "main.vl", src: TWIN_MAIN("i32") },
+    { key: "lib.vl", src: TWIN_LIB("return p.x") },
+  ]
+  const sh = freshSeed()
+  const _a = call(sh, "wiArm", [1, 0])
+  for f in ["main.vl", "lib.vl", "leaf.vl"] {
+    push(sh, "wiTargetPush", key(f))
+    const _c = call(sh, "wiTargetCommit", [])
+  }
+  for t in order(g) {
+    const _k = load(sh, g, t)
+    const _c = call(sh, "checkSrc", [])
+  }
+  if call(sh, "wiServed", []) == 0 {
+    fail("want lib.vl served, got its own check")
+  }
+  const _m = call(sh, "modReset", [])
+  const _s = call(sh, "srcReset", [])
+  push(
+    sh,
+    "srcPush",
+    "export function f(): i32 { const n: i32 = 1\n  return n }\n",
+  )
+  const _c = call(sh, "checkSrc", [])
+  const got = "served=\{call(sh, "wiServed", [])} banked=\{call(sh, "wiBankedCount", [])}"
+  sh.dropWasm()
+  if got != "served=0 banked=0" { fail("want served=0 banked=0, got " + got) }
+})

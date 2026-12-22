@@ -530,6 +530,7 @@ test("wasm-checker: an emitter-capability rejection surfaces its stable code", {
     log,
     undefined,
     undefined,
+    false,
     true,
   )!;
   // A test-only capability refusal (the checker's `testUnsupported` opt-in, unreachable from a

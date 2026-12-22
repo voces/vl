@@ -1,14 +1,4 @@
 import {
-  ReuseStep,
-  reuseAnswer,
-  reuseAskKey,
-  reuseBegin,
-  reuseLint,
-  reuseNew,
-  reuseStep,
-  reuseWhole,
-} from "./module_reuse"
-import {
   cpAccLoad,
   cpAccNew,
   cpAccPush,
@@ -154,7 +144,6 @@ import {
   modKeyCount,
   modKeyOf,
   modKeyScheme,
-  modNormalize,
   modPendingCount,
   modReset,
   modRootCommit,
@@ -173,6 +162,22 @@ import {
   vcDiagMsg,
   vcFmtOut,
   vcSource,
+  wiArm,
+  wiBankedCount,
+  wiBankedHeld,
+  wiBankedKey,
+  wiBankedMod,
+  wiDiagCol,
+  wiDiagCount,
+  wiDiagEndCol,
+  wiDiagEndLine,
+  wiDiagLine,
+  wiDiagMod,
+  wiDiagMsg,
+  wiHeldSwap,
+  wiKeyOf,
+  wiServed,
+  wiTargetAdd,
 } from "./driver"
 import {
   mimpExtraSet,
@@ -299,14 +304,11 @@ const ST_VALIDATE_READ = 21  // got a named file's source while checking every p
 const ST_CHECK_ENQUEUED = 26 // the host queued one root for the root pool
 const ST_CHECK_POOLED = 27   // the host committed every queued root's outcome
 const ST_CHECK_NEXT = 28     // a worker awaits its next root (`cliCheckNextRoot`)
-const ST_ORD_READ = 29       // got a root's source, read for its imports before the pool
+const ST_WI_READ = 29        // got a root's source, read for its imports before the pool
 const ST_A2L = 30            // got the answer to a `vl addr2line` request (`addr2line.vl`)
 const ST_ARGS = 31           // got the answer to a command-line request (`cli_args.vl`)
 const ST_DEFINE = 32         // the host took one `--extern`; hand it the next
 const ST_TYPE_CACHED = 33    // got `vl type`'s cache lookup for its file's listing
-const ST_IFACE_ASKED = 90    // got the cache lookup of a module's interface
-const ST_IFACE_OPENED = 91   // opened the cache entry of an interface to file
-const ST_IFACE_FILED = 92    // the host took it
 const ST_TYPE_STORED = 34    // the host took the listing a cold `vl type` computed
 const ST_BUILD_COMPILED = 35 // the host took `vl build`'s compile (`CMD_COMPILED`)
 const ST_BUILD = 36          // the host served a `cli_build.vl` request
@@ -1674,72 +1676,18 @@ function cliCheckCurFile() {
     return CMD_COMPILED
   }
   cliFileInvalid = 0
-  cliReused = false
   let rc = 0
   // A `--fix` verify pass compiles rather than checks: an annotation the hint calls
   // redundant is load-bearing for the emitter far more often than for the checker.
   setTestEmitRefusal(cliTestEmitRefusal)
   if cliCodegen != 0 || cliFixPhase != FIXP_OFF {
     rc = compileSrc()
-  } else if cliModMode != 0 && cliIncludeStd == 0 && reuseBegin() {
-    cliModSyncDriver()
-    return cliReuseGo(reuseStep())
   } else {
     rc = checkSrc()
+    cliWiBankRows()
   }
   setTestEmitRefusal(0)
   cliModSyncDriver()
-  return cliCheckedCurFile(rc)
-}
-
-// Whether `module_reuse.vl` found the current file clean, and so holds its findings.
-let cliReused = false
-
-// Goes on with a check that reuses stored interfaces: asks the host's cache for one, files the ones
-// this run computed, or, everything answered, reports the file.
-function cliReuseGo(step: ReuseStep) {
-  cliCmdPath = "iface"
-  if step == "lookup" {
-    cliCmdData = reuseAskKey()
-    cliState = ST_IFACE_ASKED
-    return CMD_CACHE_GET
-  }
-  cliReuseRc = 0
-  cliReused = true
-  if step == "whole" {
-    cliReuseRc = reuseWhole()
-    cliReused = cliReuseRc == 0
-    cliModSyncDriver()
-  }
-  return cliReuseFile()
-}
-let cliReuseRc = 0
-let cliReusePut = ""
-
-// Files the next interface: a lookup opens its entry, and the put fills it.
-function cliReuseFile() {
-  const n = reuseNew()
-  if n == null {
-    setTestEmitRefusal(0)
-    return cliCheckedCurFile(cliReuseRc)
-  }
-  cliReusePut = n.text
-  cliCmdPath = "iface"
-  cliCmdData = n.key
-  cliState = ST_IFACE_OPENED
-  return CMD_CACHE_GET
-}
-
-function cliReuseOpened() {
-  if cliFileFound != 0 { return cliReuseFile() }
-  cliCmdPath = "iface"
-  cliCmdData = cliReusePut
-  cliState = ST_IFACE_FILED
-  return CMD_CACHE_PUT
-}
-
-// The current file's check is done with `rc`: on to its report, by way of the engine if asked.
-function cliCheckedCurFile(rc: i32) {
   cliFixPassRc = rc
   cliLastStage = cliStageOf(rc)
 
@@ -1828,9 +1776,7 @@ function cliCheckCurFileRest() {
   cliLintGraphed = 0
   if cliModMode != 0 && cliDirMode == 0 {
     cliLintGraphed = 1
-    if !cliReused || !reuseLint(cliSkipImports == 0) {
-      lintGraphOf(cliSkipImports == 0, cliIncludeStd != 0)
-    }
+    lintGraphOf(cliSkipImports == 0, cliIncludeStd != 0)
   } else {
     lintSrc()
   }
@@ -2031,7 +1977,22 @@ function cliCaptureErrorDiags() {
     }
     i = i + 1
   }
-  return 0
+  // A served check's type errors are the ones its importer's check banked for it.
+  let w = 0
+  while w < wiDiagCount() {
+    cliAddDiagSpan(
+      "error",
+      "type",
+      "",
+      wiDiagLine(w),
+      wiDiagCol(w),
+      wiDiagEndLine(w),
+      wiDiagEndCol(w),
+      wiDiagMsg(w),
+      wiDiagMod(w),
+    )
+    w = w + 1
+  }
 }
 
 // `cliCheckCurFileRest`'s report streams after the lint run: the lint findings, the sites
@@ -2076,8 +2037,10 @@ function cliAddReportStreams() {
     )
     fd = fd + 1
   }
-  // The checker's hints and warnings for the entry module.
-  const rows = cliStreamRows()
+  // The checker's hints and warnings for the entry module: an importer's when a bank served
+  // this check, else this check's own (`cliStreamRows`).
+  let rows = cliStreamRows(0)
+  if wiServed() { rows = cliWiRows[wiKeyOf(cliCurFile)] ?? cliRowsNew() }
   let ri = 0
   while ri < rows.sev.length {
     cliAddDiagSpan(
@@ -2105,6 +2068,8 @@ type CliRows = {
   endc: i32[],
   msg: string[],
 }
+// Per target key, the rows an importer's check read for it (`cliWiBankRows`).
+let cliWiRows: {[string]: CliRows} = Map()
 
 function cliRowsNew(): CliRows {
   return {
@@ -2138,15 +2103,15 @@ function cliRowAdd(
   return 0
 }
 
-// The entry's rows of the checker's report streams. Only the entry's are reported, since a
+// Module `mod`'s rows of the checker's report streams. Only the entry's are reported, since a
 // graph check merges every module and only the entry's positions map onto the reported file.
-function cliStreamRows(): CliRows {
+function cliStreamRows(mod: i32): CliRows {
   const r = cliRowsNew()
   // Redundant explicit type annotations (a `hint`): `let x: T = e` where the initializer
   // already infers to exactly `T`. The span is `cliRedunEndCol`'s.
   let ri = 0
   while ri < redunCount() {
-    if redunModuleAt(ri) == 0 {
+    if redunModuleAt(ri) == mod {
       cliRowAdd(
         r,
         "hint",
@@ -2164,7 +2129,7 @@ function cliStreamRows(): CliRows {
   // matches the lint pass's `constant-condition`, the same family of a branch never taken.
   let ci = 0
   while ci < rcoalCount() {
-    if rcoalModuleAt(ci) == 0 {
+    if rcoalModuleAt(ci) == mod {
       const ln = rcoalLineAt(ci)
       cliRowAdd(
         r,
@@ -2183,7 +2148,7 @@ function cliStreamRows(): CliRows {
   // the program runs, and the advice is to freeze the host-facing signature.
   let ei = 0
   while ei < expInfCount() {
-    if expInfModuleAt(ei) == 0 {
+    if expInfModuleAt(ei) == mod {
       const ln = expInfLineAt(ei)
       cliRowAdd(
         r,
@@ -2203,7 +2168,7 @@ function cliStreamRows(): CliRows {
   // the program is correct and the advice is about the author's error channel.
   let vi = 0
   while vi < isvalCount() {
-    if isvalModuleAt(vi) == 0 {
+    if isvalModuleAt(vi) == mod {
       const ln = isvalLineAt(vi)
       cliRowAdd(
         r,
@@ -2219,6 +2184,21 @@ function cliStreamRows(): CliRows {
     vi = vi + 1
   }
   return r
+}
+
+// After a check that banked targets for serving (`wiBankedCount`), read each one's rows now,
+// while the check's streams still name its modules.
+function cliWiBankRows() {
+  let i = 0
+  while i < wiBankedCount() {
+    // A target banked clean from a check with errors reports the rows that check withheld.
+    const held = wiBankedHeld(i)
+    if held { wiHeldSwap() }
+    cliWiRows[wiBankedKey(i)] = cliStreamRows(wiBankedMod(i))
+    if held { wiHeldSwap() }
+    i = i + 1
+  }
+  return 0
 }
 
 // A `--batch` entry the host could not read. It gets its OWN record — exit 2, the code
@@ -2610,7 +2590,7 @@ function cliTestWorkerDone(code: CliExit, msg: string) {
 // pool first. `--fix` writes files and `--codegen` hands each module to the engine, so
 // both keep every root in this instance. A worker checks each root the host hands it.
 function cliCheckStart() {
-  cliOrdStart()
+  cliWiStart()
   if cliCheckPoolMode == 2 { return cliCheckWorkerBegin() }
   if (
     cliCheckPoolMode == 1
@@ -2619,59 +2599,66 @@ function cliCheckStart() {
     && cliCodegen == 0
   ) {
     cliCheckEnqIdx = 0
-    if cliOrdOn {
-      cliOrdReadIdx = 0
-      cliOrdImports = []
-      return cliOrdReadNext()
+    if cliWiOn {
+      cliWiReadIdx = 0
+      cliWiImports = []
+      return cliWiReadNext()
     }
     return cliCheckEnqueueNext()
   }
   return cliStartFile()
 }
 
-// ── the order roots are checked in ──────────────────────────────────────────
-// A plain check of two or more roots takes importers first: an importer's check leaves the
-// interface of every module it holds (`module_reuse.vl`), so a later root checks itself alone.
-// The report keeps the walk's order either way.
-let cliOrdOn = false
-let cliOrdReadIdx = 0
+// ── serving a root from an importer's check (`wiArm`) ─────────────────────────
+// A plain check of two or more roots arms the driver to serve a root whose whole check an
+// earlier root's check already holds. The pool queues importers first, so a worker meets a
+// root's importer before the root; the report keeps the walk's order either way.
+let cliWiOn = false
+let cliWiReadIdx = 0
 // Per root, the module keys its source imports directly.
-let cliOrdImports: string[][] = []
+let cliWiImports: string[][] = []
 // The queue order, as indices into `cliFiles`, and how many outcomes the pool has committed.
-let cliOrdPerm: i32[] = []
-// Per queue slot, the slot whose check covers it (`cliCheckParentOf`).
-let cliOrdParent: i32[] = []
-let cliOrdCommits = 0
+let cliWiPerm: i32[] = []
+// Per queue slot, the slot whose check can serve it (`cliCheckParentOf`).
+let cliWiParent: i32[] = []
+let cliWiCommits = 0
 
-function cliOrdStart() {
-  cliOrdOn = cliFiles.length >= 2 && cliFix == 0 && cliCodegen == 0
-  cliOrdPerm = []
-  cliOrdCommits = 0
-  cliOrdParent = []
+function cliWiStart() {
+  cliWiOn = cliFiles.length >= 2 && cliFix == 0 && cliCodegen == 0
+  cliWiPerm = []
+  cliWiCommits = 0
+  cliWiParent = []
+  cliWiRows = Map()
+  if !cliWiOn {
+    wiArm(0, 0)
+    return 0
+  }
+  wiArm(1, 0)
+  for f in cliFiles { wiTargetAdd(f) }
   return 0
 }
 
 // Read the next root for its imports, or — all read — queue the roots importers first.
-function cliOrdReadNext() {
-  while cliOrdReadIdx < cliFiles.length {
-    const path = cliFiles[cliOrdReadIdx]
+function cliWiReadNext() {
+  while cliWiReadIdx < cliFiles.length {
+    const path = cliFiles[cliWiReadIdx]
     const ci = cliSrcCacheGet(path)
     if ci < 0 {
       cliCmdPath = path
-      cliState = ST_ORD_READ
+      cliState = ST_WI_READ
       return CMD_READ_FILE
     }
-    cliOrdImports.push(
-      cliOrdImportsOf(path, cliSrcCacheSrcs[ci], cliSrcCacheFound[ci]),
+    cliWiImports.push(
+      cliWiImportsOf(path, cliSrcCacheSrcs[ci], cliSrcCacheFound[ci]),
     )
-    cliOrdReadIdx = cliOrdReadIdx + 1
+    cliWiReadIdx = cliWiReadIdx + 1
   }
-  cliOrdPerm = cliOrdOrder()
+  cliWiPerm = cliWiOrder()
   return cliCheckEnqueueNext()
 }
 
 // The module keys source `src` of root `path` imports, as its own check resolves them.
-function cliOrdImportsOf(path: string, src: string, found: i32): string[] {
+function cliWiImportsOf(path: string, src: string, found: i32): string[] {
   const out: string[] = []
   if found == 0 || cliNeedsModules(src) == 0 { return out }
   modReset()
@@ -2687,11 +2674,11 @@ function cliOrdImportsOf(path: string, src: string, found: i32): string[] {
 
 // The roots ordered by how many other roots each reaches through roots' imports, most
 // first, the walk's order breaking ties.
-function cliOrdOrder(): i32[] {
+function cliWiOrder(): i32[] {
   const ix: {[string]: i32} = Map()
   let f = 0
   while f < cliFiles.length {
-    ix[modNormalize(cliFiles[f])] = f
+    ix[wiKeyOf(cliFiles[f])] = f
     f = f + 1
   }
   const reach: i32[] = []
@@ -2704,7 +2691,7 @@ function cliOrdOrder(): i32[] {
     const work: i32[] = [f]
     let w = 0
     while w < work.length {
-      const row = if work[w] < cliOrdImports.length { cliOrdImports[work[w]] } else { [] }
+      const row = if work[w] < cliWiImports.length { cliWiImports[work[w]] } else { [] }
       for key in row {
         const d = ix[key] ?? -1
         if d >= 0 && !seen[d] {
@@ -2750,22 +2737,22 @@ function cliOrdOrder(): i32[] {
     }
     i = i + 1
   }
-  cliOrdParent = []
-  for r in perm { cliOrdParent.push(last[r]) }
+  cliWiParent = []
+  for r in perm { cliWiParent.push(last[r]) }
   return perm
 }
 
 // The latest queue slot before `j` whose root reaches slot `j`'s through roots' imports, or
-// -1. A pool that checks that slot and then `j` on one instance lets `j` reuse what it kept, so
-// the slots form a forest the pool keeps together.
+// -1. A pool that checks that slot and then `j` on one instance lets `j` meet the importer
+// check that holds it, so the slots form a forest the pool keeps together.
 export function cliCheckParentOf(j: i32): i32 {
-  if j < 0 || j >= cliOrdParent.length { return -1 }
-  return cliOrdParent[j]
+  if j < 0 || j >= cliWiParent.length { return -1 }
+  return cliWiParent[j]
 }
 
 // The root the pool's `j`th queue slot holds.
-function cliOrdSlot(j: i32): i32 {
-  if j < cliOrdPerm.length { return cliOrdPerm[j] }
+function cliWiSlot(j: i32): i32 {
+  if j < cliWiPerm.length { return cliWiPerm[j] }
   return j
 }
 
@@ -2804,7 +2791,7 @@ function cliCheckEnqueueNext() {
     cliState = ST_CHECK_POOLED
     return CMD_CHECK_POOL
   }
-  const root = cliOrdSlot(cliCheckEnqIdx)
+  const root = cliWiSlot(cliCheckEnqIdx)
   if root < 0 || root >= cliFiles.length || root >= cliFileFromDir.length {
     cliState = ST_CHECK_POOLED
     return CMD_CHECK_POOL
@@ -3348,15 +3335,15 @@ export function cliCheckPooledCommit(status: i32) {
   const payload = cpAccTake(cliResultAcc)
   // Queued importers first, the slots name roots out of order: every root starts as
   // checked here, and each outcome fills its own.
-  if cliOrdCommits == 0 {
+  if cliWiCommits == 0 {
     while cliPoolStatus.length < cliFiles.length {
       cliPoolStatus.push(1)
       cliPoolPayload.push("")
     }
   }
-  const j = cliOrdCommits
-  cliOrdCommits = cliOrdCommits + 1
-  const f = cliOrdSlot(j)
+  const j = cliWiCommits
+  cliWiCommits = cliWiCommits + 1
+  const f = cliWiSlot(j)
   if (
     f < 0
     || f >= cliFiles.length
@@ -3378,14 +3365,14 @@ export function cliCheckPooledCommit(status: i32) {
 }
 
 // When the pool handed every root back (one worker), check them here in queue order, importers
-// first, so a root still reuses what an importer check kept. The walk's order of the
+// first, so a root still meets the importer check that can serve it. The walk's order of the
 // paths is restored and each root's report lines moved back to it by `cliSelfOrderEnd`.
 function cliSelfOrderBegin() {
   cliSelfPerm = []
   cliSelfSegs = []
   if (
-    !cliOrdOn
-    || cliOrdPerm.length != cliFiles.length
+    !cliWiOn
+    || cliWiPerm.length != cliFiles.length
     || cliPoolStatus.length != cliFiles.length
   ) {
     return 0
@@ -3395,11 +3382,11 @@ function cliSelfOrderBegin() {
   }
   const files: string[] = []
   const fromDir: i32[] = []
-  for f in cliOrdPerm {
+  for f in cliWiPerm {
     files.push(cliFiles[f])
     fromDir.push(cliFileFromDir[f])
   }
-  cliSelfPerm = cliOrdPerm
+  cliSelfPerm = cliWiPerm
   cliFiles = files
   cliFileFromDir = fromDir
   return 0
@@ -5895,9 +5882,9 @@ export function cliNext() {
   }
   if st == ST_TEST_ENQUEUED { return cliTestEnqueueNext() }
   if st == ST_CHECK_ENQUEUED { return cliCheckEnqueueNext() }
-  if st == ST_ORD_READ {
-    cliSrcCachePut(cliFiles[cliOrdReadIdx], cliFileSrc, cliFileFound)
-    return cliOrdReadNext()
+  if st == ST_WI_READ {
+    cliSrcCachePut(cliFiles[cliWiReadIdx], cliFileSrc, cliFileFound)
+    return cliWiReadNext()
   }
   if st == ST_CHECK_NEXT { return cliCheckWorkerBegin() }
   if st == ST_CHECK_POOLED {
@@ -5931,13 +5918,6 @@ export function cliNext() {
   if st == ST_RUN_ARMED { return cliRunArmed() }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }
-  if st == ST_IFACE_ASKED {
-    return cliReuseGo(
-      reuseAnswer(if cliFileFound != 0 { cliFileSrc } else { "" }),
-    )
-  }
-  if st == ST_IFACE_OPENED { return cliReuseOpened() }
-  if st == ST_IFACE_FILED { return cliReuseFile() }
   if st == ST_TYPE_STORED { return cliTypeServe() }
   return CMD_DONE
 }

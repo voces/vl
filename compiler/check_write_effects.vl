@@ -47,19 +47,21 @@ import {
   nodeSpineChildren,
   unwrapParen,
 } from "./ast"
-import {} from "./check_capture_rows"
+import {
+  CR_ASK_EFFECTS,
+  CR_ASK_FREE,
+  CR_ASK_SHAPES,
+  crAskDecl,
+  crAskPop,
+  crAskPush,
+} from "./check_capture_rows"
 import { crNoNames } from "./check_capture_walks"
 import { nodeTyOf } from "./check_node_tys"
 import { identDeclOf, memberDeclOf } from "./symbols"
 import { crTyHasFn, crTyIsScalar } from "./tyquery"
 import { tyIsHole } from "./check_types"
 import { intrinsicWrittenArg } from "./check_intrinsics"
-import {
-  i32ListHas,
-  strListHas,
-  strListIndexOf,
-  strListSorted,
-} from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { lazyHeldAt } from "./lazy_check"
 import {
   builtinMethodOn,
@@ -389,6 +391,7 @@ let weUnresAny = false
 // component is widened to that path itself, which covers every depth the recursion can reach and
 // keeps the summary independent of which member is asked first.
 export function fnWriteEffects(fnIx: i32, paramIx: i32): WeSet {
+  crAskDecl(CR_ASK_EFFECTS, fnIx, paramIx)
   const key = i32ToStr(fnIx) + "#" + i32ToStr(paramIx)
   // One probe, not two — see `fnWriteFreePaths` for the note.
   const weHit = weSums[key]
@@ -400,7 +403,9 @@ export function fnWriteEffects(fnIx: i32, paramIx: i32): WeSet {
   const provMark = weProvKeys.length
   weLow = WE_NO_LOW
   weOpen.push(key)
+  crAskPush(fnIx)
   const acc = weEffectsWalk(fnIx, paramIx)
+  crAskPop()
   weOpen.pop()
   const low = weLow
   weLow = lowBefore
@@ -594,6 +599,7 @@ const weNoNames: string[] = []
 // arguments, so a callee that takes none is invisible to it: `function zap() { o.v = null }` inside
 // a guard is exactly as falsifying as `clr(o)`.
 export function fnWriteFreePaths(fnIx: i32): WeSet {
+  crAskDecl(CR_ASK_FREE, fnIx, -1)
   const key = i32ToStr(fnIx) + "#free"
   // One probe, not two: a `.has` guard does not narrow a later `m[k]`, since `m[k]` is not a stable
   // place, so the guarded form probes the map twice. Binding once and narrowing the binding is the
@@ -614,11 +620,13 @@ export function fnWriteFreePaths(fnIx: i32): WeSet {
     const provMark = weProvKeys.length
     weLow = WE_NO_LOW
     weOpen.push(key)
+    crAskPush(fnIx)
     weRoots.push(fd.fnBody)
     const into = weAccNew(true)
     let acc = weOpaqueSet
     if weScanFree(into, fd.fnBody, bound, own) { acc = weSetOf(into) }
     weRoots.pop()
+    crAskPop()
     weOpen.pop()
     const low = weLow
     weLow = lowBefore
@@ -756,6 +764,7 @@ function weAccOpen(acc: WeAcc, s: WeSet): boolean {
 // a set of those, or opaque. Keyed on the shape, it sees a write through any alias, argument or
 // receiver.
 export function fnWriteShapes(fnIx: i32): WeSet {
+  crAskDecl(CR_ASK_SHAPES, fnIx, -1)
   if weProbeHit { return weOpaqueSet }
   const key = i32ToStr(fnIx) + "#shape"
   const hit = weShapeSums[key]
@@ -785,7 +794,9 @@ export function fnWriteShapes(fnIx: i32): WeSet {
   weUnresWitMax = -1
   weLow = WE_NO_LOW
   weOpen.push(key)
+  crAskPush(fnIx)
   let acc = weShapesWalk(fnIx, weEmptySet)
+  crAskPop()
   weOpen.pop()
   const low = weLow
   weLow = lowBefore
@@ -863,8 +874,10 @@ function weRoundsReachOut(mark: i32, depth: i32): boolean {
     while j < weProvKeys.length {
       const old = weProvSums[j]
       let s = old
+      crAskPush(weProvFn[j])
       if weProvArg[j] == WE_SHAPE_ARG { s = weShapesWalk(weProvFn[j], old) }
       else if weProvArg[j] >= 0 { s = weEffectsWalk(weProvFn[j], weProvArg[j]) }
+      crAskPop()
       if s.opaque != old.opaque || s.parts.length != old.parts.length {
         weProvSums[j] = s
         changed = true
@@ -1084,8 +1097,7 @@ function weCellTag(ix: i32): string {
     weUnresAt(ix * 2)
     return ""
   }
-  // A type index names nothing in another check.
-  return if weStoring { "" } else { cellTagOfTy(t) }
+  return cellTagOfTy(t)
 }
 
 // The write shapes the call at `callIx` contributes at a narrowing's own call site, where a
@@ -1385,7 +1397,6 @@ export function weMemoDrop() {
 }
 
 export function weReset() {
-  weStoring = false
   weSums = Map()
   weShapeSums = Map()
   wePartIx = Map()
@@ -1405,107 +1416,5 @@ export function weReset() {
   weProvArg = []
   weLow = WE_NO_LOW
   weOpen = []
-  weCutLoad()
-  return 0
-}
-
-function weCutLoad() {
-  for fnIx, k in weCutFns { weStoredLoad(fnIx, weCutSums[k]) }
-  return 0
-}
-
-// Between `weStoringSet(true)` and `(false)`, every summary is one a check of other modules may
-// read: apart from the ones this check settled for itself.
-let weStoring = false
-export function weStoringSet(on: boolean) {
-  weStoring = on
-  weSums = Map()
-  weShapeSums = Map()
-  weUnresSums = Map()
-  weCutLoad()
-  return 0
-}
-
-// The functions whose body the program holds cut (`check_module_iface.vl`) and the text of their
-// summaries, which every `weReset` files as settled. Any other fact of a cut body reads as unknown and
-// unbounded for the reason `WE_CUT_MARK`, so what comes of it is an error that spells the mark, never
-// a missing one.
-export const WE_CUT_MARK = "<cut>"
-let weCutFns: i32[] = []
-let weCutSums: string[] = []
-
-export function weCutSet(fns: i32[], sums: string[]) {
-  weCutFns = fns
-  weCutSums = sums
-  weCutLoad()
-  return 0
-}
-
-export function weIsCut(fnIx: i32): boolean {
-  return weCutFns.length > 0 && i32ListHas(weCutFns, fnIx)
-}
-
-// Function `fnIx`'s write summaries as text: its parameters' in order, then the free paths, then
-// the shapes. Each is `!` when opaque, else its part count, and each part is its parameter,
-// its length and its spelling.
-export function weStoredText(fnIx: i32, params: i32): string {
-  const out: string[] = []
-  for i in 0 until params { weStoredPut(out, fnWriteEffects(fnIx, i)) }
-  weStoredPut(out, fnWriteFreePaths(fnIx))
-  weStoredPut(out, fnWriteShapes(fnIx))
-  return out.join("")
-}
-
-function weStoredPut(out: string[], s: WeSet) {
-  if s.opaque {
-    out.push("!")
-    return 0
-  }
-  const parts: string[] = []
-  for id in s.parts {
-    const text = wePartText[id]
-    parts.push(
-      i32ToStr(wePartParam[id] + 1) + ":" + i32ToStr(text.length) + ":" + text,
-    )
-  }
-  // A set, whose order follows the check that built it.
-  out.push(i32ToStr(parts.length) + ":" + strListSorted(parts).join(""))
-  return 0
-}
-
-// Files the summaries `text` holds for function `fnIx`, as `weStoredText` wrote them.
-function weStoredLoad(fnIx: i32, text: string) {
-  const all: WeSet[] = []
-  let i = 0
-  function num(): i32 {
-    let n = 0
-    while text[i] != ':' {
-      n = n * 10 + (text[i] - '0')
-      i = i + 1
-    }
-    i = i + 1
-    return n
-  }
-  while i < text.length {
-    if text[i] == '!' {
-      all.push(weOpaqueSet)
-      i = i + 1
-      continue
-    }
-    const acc = weAccNew(true)
-    const parts = num()
-    for _ in 0 until parts {
-      const param = num() - 1
-      const len = num()
-      weAccId(acc, wePartOf(text.slice(i, i + len), param))
-      i = i + len
-    }
-    all.push(weSetOf(acc))
-  }
-  const key = i32ToStr(fnIx) + "#"
-  const n = all.length - 2
-  for s, k in all.slice(0, n) { weSums[key + i32ToStr(k)] = s }
-  weSums[key + "free"] = all[n]
-  weShapeSums[key + "shape"] = all[n + 1]
   return 0
 }

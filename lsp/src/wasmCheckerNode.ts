@@ -65,7 +65,7 @@ export const seedModule = (bytes: Uint8Array): WebAssembly.Module => {
 /**
  * Load the checker from the first rung of `sources` yielding a usable seed, or log every rung
  * tried and return undefined. `onOrigin` reports the winning rung. Rungs are re-read when
- * their mtime changes. `testUnsupported` passes to `createWasmChecker`.
+ * their mtime changes. `checkSkip` and `testUnsupported` pass to `createWasmChecker`.
  */
 export const loadWasmChecker = (
   /** One path, or a ladder tried in order. */
@@ -73,6 +73,7 @@ export const loadWasmChecker = (
   log: (msg: string) => void,
   getStdDir?: () => string | undefined,
   onOrigin?: (origin: SeedOrigin | undefined) => void,
+  checkSkip = false,
   testUnsupported = false,
 ): WasmChecker | undefined => {
   const ladder: SeedSource[] = typeof sources === "string"
@@ -133,6 +134,7 @@ export const loadWasmChecker = (
     (read: ModuleReader) => withStd(read, getStdDir),
     vlRootFor,
     projectRootFor,
+    checkSkip,
     testUnsupported,
   );
 };

@@ -1,5 +1,4 @@
 import { sparseGet } from "./sparse_table"
-import { WE_CUT_MARK, weIsCut } from "./check_write_effects"
 import { joinIsVerdictFn } from "./check_relate_core"
 import { symNameIsMinted } from "./check_sym_occ"
 import { isVerdictAt } from "./check_operators"
@@ -141,7 +140,6 @@ import {
   ufcsModOfNode,
 } from "./ast"
 import { declIsExportedFn } from "./check_exp_obs"
-import { declIsShared } from "./check_shared"
 import {
   IO_EXTERN,
   ioBound,
@@ -542,6 +540,8 @@ import {
   recOriginExpr,
 } from "./check_rec_fresh"
 import {
+  REC_DELIV_KEPT,
+  REC_DELIV_OWN,
   recAdApartAtPin,
   recAdOpen,
   recApartAt,
@@ -553,6 +553,8 @@ import {
   recBuildHoldsElems,
   recBuildNote,
   recBuildPassAt,
+  recDelivOn,
+  recDelivPush,
   recKeptAt,
   recKeptAtSet,
   recKeptDecl,
@@ -3277,9 +3279,7 @@ function rcwParamWrites(
 ): boolean {
   const fd = nodeAt(d)
   if fd is FuncDecl {
-    if paramIx < 0 || paramIx >= fd.fnParams.length || weIsCut(d) {
-      return rcwFound(d)
-    }
+    if paramIx < 0 || paramIx >= fd.fnParams.length { return rcwFound(d) }
     const pn = nodeAt(fd.fnParams[paramIx])
     if pn is Param {
       rcwCtxPush(d, paramIx, covs)
@@ -3411,7 +3411,6 @@ function rcwNameKey(k: i32, covs: string[]): string {
 // written at one of them? Every read of the binding, a captured one included, is a handle.
 function rcwNameWrites(k: i32, covs: string[], depth: i32): boolean {
   if covs.length == 0 || k == -1 { return false }
-  if k >= 0 && declIsShared(k) { return rcwFound(k) }
   const key = rcwNameKey(k, covs)
   const m = rcwMemoGet(key)
   if m != 0 { return m == 2 }
@@ -4063,6 +4062,7 @@ function recRunPending() {
   paramCopyBuild()
   recBuildNote()
   callBuiltRowsNote()
+  if recDelivOn { recDelivRecord() }
   recAnnObjsSet([])
   recPendReset()
   recPassQueuesReset()
@@ -4113,6 +4113,21 @@ function recBuiltStoresRefuse() {
       u,
     )
     recAdRaising = false
+  }
+}
+
+// The deliveries `recKeptConflicts` judged, for the check skip: every kept one, and every
+// own-storage one that names a fresh value.
+function recDelivRecord() {
+  cwIxBuild()
+  let k = 0
+  while k < recKeptDecl.length {
+    recDelivPush(recKeptDecl[k], recKeptAt[k], REC_DELIV_KEPT)
+    k = k + 1
+  }
+  for u in recOwnSrc {
+    const d = if recOwnPinSkip(u) { -1 } else { recFreshOriginDecl(u, 6) }
+    if d >= 0 { recDelivPush(d, u, REC_DELIV_OWN) }
   }
 }
 
@@ -5980,12 +5995,7 @@ function esWalkRow(r: i32) {
       if p is Param { esScopePush(p.parName, 0) }
       i = i + 1
     }
-    if weIsCut(esRows.decl[r]) {
-      esSetUnknown(r, WE_CUT_MARK, r)
-      c = esUnbound(r, WE_CUT_MARK, -1)
-    } else {
-      c = gcNode(r, d.fnBody)
-    }
+    c = gcNode(r, d.fnBody)
   } else if d is LetDecl {
     // A declaration's row is its initialiser's, which the start order may run earlier.
     if d.letInit >= 0 { c = gcNode(r, d.letInit) }
