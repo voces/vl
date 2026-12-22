@@ -67,7 +67,7 @@ order:
    holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
    step, and unrolling a call in run-once code would make the callee run-once and stop it being
    inlined. A walk over a module `const` list of 1 to 16 `i32` constants, with no index name, is
-   unrolled the same way (`compiler/ir_build.vl:forInConstVals`) within a 160-node budget, since
+   unrolled the same way (`compiler/const_walk.vl:forInConstList`) within a 160-node budget, since
    such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
    list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
    read, a `length`, or an argument whose parameter is used only so. An argument is followed through
@@ -86,9 +86,8 @@ order:
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
    (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a remainder of the
    same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
-   (`compiler/ir_dce.vl:irDce`) and
-   bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
-   come from the per-op effect class ([`effects`](../effects.md)).
+   (`compiler/ir_dce.vl:irDce`) and bounds-check elimination (`compiler/ir_bce.vl:irBce`). The
+   deletable and movable classes come from the per-op effect class ([`effects`](../effects.md)).
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
@@ -206,7 +205,7 @@ so a body may add one.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
-  `compiler/ir_build.vl:forInConstVals`.
+  `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
