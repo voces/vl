@@ -1,3 +1,4 @@
+import { instReadsHeldUnwritten } from "./inst_built_row"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
@@ -44,6 +45,7 @@ import {
   armRecordHeapAt,
   armUnboxNullable,
   exprRecordArmsAt,
+  isTestedTyAt,
   njMembersOf,
   njMembersOfTy,
   variantRowArmOf,
@@ -153,7 +155,7 @@ import {
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { testsNonNull } from "./nul_fn_test"
 import { msSetOfRow } from "./emit_union_registry"
-import { cloParamTok } from "./emit_fn_ret_kinds"
+import { cloParamTok } from "./fnrep_param_kind"
 import { repSigTokOfTy } from "./emit_rep_slot"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
@@ -2498,6 +2500,15 @@ function isEmptyFit(
   p: EmptyFitPlan,
 ): Opnd {
   if p.efArm == "union" { return isEmptyFitArms(b, n, ix, rep, p) }
+  // A list no `K[]` can stand in for is read as it is stored, so its type answers.
+  if (
+    p.efArm == "shadow"
+    && instReadsHeldUnwritten(n.isObj, ibFnIx)
+    && isTestedTyAt(ix, ibFnIx) == nodeTyAt(n.isObj, ibFnIx)
+    && listFitShadowPlanOf(ix, p.efRecvTy, p.efDepth, ibFnIx) < 0
+  ) {
+    return isConstTest(b, n, 1, ix, rep)
+  }
   const fit = if p.efArm == "shadow" { fitShadowVar(n, ix, p.efRecvTy, p.efDepth) } else { -1 }
   if ibMiss != "" { return irBMiss(ibMiss) }
   if p.efArm != "loop" && fit < 0 { return irBMiss("is empty fit " + p.efArm) }
@@ -18788,9 +18799,22 @@ function lambdaArmUnbuilt(a: i32): boolean {
   return f >= 0 && lambdaArmFe(a) < 0 && monoIsGenericDecl(identDeclOf(f))
 }
 
+// The instance of the declaration `f` names that the elaboration keyed dispatch arm `a` at, which
+// tells apart two of one signature, or -1.
+function keyedArmFe(a: i32, f: i32): i32 {
+  const at = instCallSlotFrom(
+    a,
+    if ibHeaderKey >= 0 { ibHeaderKey } else { elabKeyOfFn(ibFnIx) },
+  )
+  if at < 0 || at >= fnStmts.length { return -1 }
+  return if instTemplateOf(fnStmts[at]) == identDeclOf(f) { at } else { -1 }
+}
+
 function lambdaArmFe(a: i32): i32 {
   const f = tagArmLambdaCallee(a)
   if f < 0 { return -1 }
+  const at = keyedArmFe(a, f)
+  if at >= 0 { return at }
   // The closure row keys a lambda by its declaration and this instance (M3): a lambda cloned per
   // instance is that instance's own member.
   const sig = elabArmSigAt(a, ibFnIx)
@@ -18855,6 +18879,8 @@ function namedArmFe(a: i32): i32 {
   const hs = if ibHeaderKey >= 0 { instHeaderFnSlot(identDeclOf(ac.callFn), headerCallSlot(a), -1, ibFnPos) } else { -1 }
   if hs >= 0 { return hs }
   if headerUnkeyed(identDeclOf(ac.callFn)) { return -1 }
+  const at = keyedArmFe(a, ac.callFn)
+  if at >= 0 { return at }
   const t = userFnCallTarget(ac, cf, ibFnIx)
   return if t >= 0 && t < fnStmts.length { t } else { -1 }
 }

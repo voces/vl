@@ -207,20 +207,30 @@ define an instance.
   `instValueSiteKey`). `compiler/check_relate_core.vl:substTyDeep` carries a function type's set
   to a newly minted result whose parameters still name a call's hole copy; a result that binds the
   copy away, or one already in the arena, carries none.
-- **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
-  parameter a collection nothing writes, still open or closed only by the default, keys the
-  callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
-  whether the call names a declared function, a nested one or a lambda (its hole named by
-  `paramHoleName`, the one spelling), at a root call and at an instance's call alike, unless the
-  callee never reads that parameter nor hands it to one it reads
-  (`compiler/check_capture_walks.vl:holeParamUnreadIn`), where no test can observe it; an instance's call also forwards one its own key
-  holds (`elabForwardOpenEntries`). At an instance's call a frame allocation is read at the key's
-  copy (`compiler/check_hole_links.vl:argOpenAt`), which is unwritten only where the default closed
-  it; a key that binds no copy holds no open one. A write is any that reaches the row, a callee's
-  replayed one included (`bmRule`). The key's open positions are derived from its names
-  (`openArgEntryPos`), their one source. The template's unwritten collection passes a test
-  that names its kind as a member (`Set<string> | null`, `isOpenMemberOf`), and so does a keyed
-  map or Set argument.
+- **An unwritten collection's type keys its instance.** A list, map or set nothing writes has a
+  type of its own: it lays out and prints as the default (`i32[]`) and is a row apart from the
+  written one, one per closed type (`compiler/check_hole_links.vl:instOpenTy`) and told apart
+  through `rowSettled`. A key spells it with a mark (`compiler/check_hole_links.vl:unwrittenMark`),
+  so an unwritten list and a written `i32[]` key two instances at a call, through a function value
+  and in a closure. Where two instances sit in one closure entry one answers for both
+  (`compiler/emit_elab.vl:elabKeyServesOver`, `elabKeyServingAll`): the unwritten list's, whose
+  list test reads the list's run-time mark, and the written map's, as maps carry no mark. Where
+  neither serves at every binding, the elaboration keys one that does (`elabCrossedKeysEnqueue`). A
+  list holding an unwritten one answers a list test by its contents
+  (`compiler/inst_built_row.vl:instReadsHeldUnwritten`), or its type where the arm reads it as
+  stored. In an instance a join or literal beside a written value has the written type
+  (`compiler/check_elab_cap.vl:instReadTy`); a call binds the mark its argument's own type has, and
+  the written type where two arguments meet at one variable
+  (`compiler/check_calls.vl:instRebindOpen`). An argument whose mark differs from its type
+  parameter's binding is a `$rep.<i>` storage entry.
+- **A write in an instance reaches the bindings it writes through.** After an elaboration round,
+  each write an instance's check made, and each delivery at a parameter the checker itself typed,
+  is carried through the calls that reached it to every binding it writes
+  (`compiler/check_elab_cap.vl:instWrittenTake`), and a new one runs the next round with that
+  binding's reads at the written type (a test that runs above the write: see [Status](#status)).
+- **A lambda has an instance per frame that wrote it.** A call that reaches a lambda from another
+  function's instance keys it under each frame traced to create the value, beside the caller's own
+  key (`compiler/emit_elab.vl:elabLamMadeNote`, `compiler/inst_made.vl`).
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
   parameters at `k`, so the flow in force at a read is the units' own. A nested declaration's free
@@ -477,10 +487,12 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
   - `compiler/check_elab_cap.vl:isTestedTyRecord` and `compiler/inst_is.vl:instTestVerdictAt`: a
     test decided per instance, and its verdict at a key; `compiler/inst_is.vl:instFitAt` the content
     check minted at the key.
+  - `compiler/check_hole_links.vl:instOpenTy`: an unwritten collection's type.
   - `compiler/check_relate_core.vl:bindExplicitTyArgs` and `compiler/check_call_bounds.vl:tyArgsInstTy`:
     explicit type arguments.
 - **Readers** (consume it):
-  - `compiler/inst_ty.vl:tyAt` and `tyAtIn`: a node's type at an instance, bare or in a frame.
+  - `compiler/inst_ty.vl:tyAt` and `tyAtIn`: a node's type at an instance, bare or in a frame;
+    `compiler/check_hole_links.vl:unwrittenMark` whether it is an unwritten collection's.
   - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current one.
   - `compiler/check_relate_core.vl:substTyDeep` and `substUnionTy`: a type and a union's members at a key.
   - `compiler/check_relate_core.vl:tySubstOpen` and `compiler/inst_tpl_answers.vl:tplTyAnswers`:
@@ -547,11 +559,12 @@ walk's flow supplied, or at a binding declared outside the frame's units answere
 declaring frame's key; a nested declaration's free name typed at the encloser's view where the
 declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
-a test anywhere in it) and not from the condition's value; an instance's call handed its
-frame's unwritten collection keyed as handed a written one at the default; and a generic function
-value a call hands back typed at the call's binding of its maker's same-named parameter; and
-explicit type arguments read from a callee's spelling, bound in one of two orders a callee's
-functions declare, or dropped by a call path that binds none.
+a test anywhere in it) and not from the condition's value; an instance handed a collection nothing
+wrote keyed as one handed a written collection of the default type, or the reverse, after a write
+to the binding itself, through a call's parameter or through what a literal, a `let` or a join
+holds; and a generic function value a call hands back typed at the call's binding of its maker's
+same-named parameter; and explicit type arguments read from a callee's spelling, bound in one of
+two orders a callee's functions declare, or dropped by a call path that binds none.
 
 An `is` test that the contents, fields or record arm decide at an instance, answered by its types
 there, or read through a check other than the one the template's chain mints for the same types.
@@ -566,7 +579,12 @@ the ladder keeps).
 
 ## Status
 
-Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and
-a test's check, a function value's instance and a callee's bundle parameter are decided in
-part outside the key at some sites. The open defects are the known cases that name this
-mechanism: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
+Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and a
+test's check, a function value's instance and a callee's bundle parameter are decided in part
+outside the key at some sites. A list tested above a write that reaches it through a holder, a join
+or a function's result passes a test its type fails. A returned lambda first called with a written
+list, or a map entry a written map shares, fails an unwritten one a test it passes alone; an entry
+per instance removes both. A written list can fail a wider element's test its elements fit, and an
+unwritten one fails it where the arm reads the list. A write in an arm an earlier vacuous test
+skips fixes nothing, and a callback's arm cannot read a list that holds an unwritten one.
+Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
