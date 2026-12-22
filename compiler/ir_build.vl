@@ -136,6 +136,8 @@ import {
   startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
+import { forInConstVals } from "./const_walk"
+import { irDivRem } from "./ir_divrem"
 import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
@@ -1512,6 +1514,7 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
     irMemFoldAdds(ib)
     for r in irRecSroa(ib, ibNoValue) { count(r) }
     for r in irStrViewSplit(ib) { count(r) }
+    irDivRem(ib, ibNoValue)
     dceNoted(irDce(ib))
     irBce(ib)
     const ice = verifyIce("this function")
@@ -1551,6 +1554,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     irMemFoldAdds(ib)
     for r in irRecSroa(ib, ibNoValue) { count(r) }
     for r in irStrViewSplit(ib) { count(r) }
+    irDivRem(ib, ibNoValue)
     dceNoted(irDce(ib))
     irBce(ib)
     ice = verifyIce("this function")
@@ -1900,6 +1904,7 @@ function claimStart(
   if built != "" || repNodeGen() != gen { return false }
   for r in irRecSroa(ib, ibNoValue) { count(r) }
   for r in irStrViewSplit(ib) { count(r) }
+  irDivRem(ib, ibNoValue)
   dceNoted(irDce(ib))
   irBce(ib)
   return claimStartLower(out)
@@ -1980,6 +1985,7 @@ export function irPrebuildStart(
   if ok {
     const rows = irRecSroa(ib, ibNoValue)
     for r in irStrViewSplit(ib) { rows.push(r) }
+    irDivRem(ib, ibNoValue)
     const gone = irDce(ib)
     irBce(ib)
     if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
@@ -7182,7 +7188,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   // A range loop's variable is the one its loop made, read as its copy's constant inside a full
   // unroll, and as its trip's base plus the copy's offset inside a partial one; a range loop it
   // did not build is legacy's.
-  const ri = if dn is ForRange || dn is LetDecl { rangeImmAt(d) } else { -1 }
+  const ri = if dn is ForRange || dn is LetDecl || dn is LoopVar { rangeImmAt(d) } else { -1 }
   if ri >= 0 {
     if rep != repNodeOfTy(TY_I32) { return irBMiss("range constant coercion") }
     const base = ibRangeImmBase[ri]
@@ -22000,6 +22006,11 @@ function forInStmtAt(
     && declSlotPinned(ix) == declaredSlotOfDecl(n.fiDecl1)
   if why == "list union" { return forInListUnion(b, n, ix) }
   if why != "" && why != "hoisted" && !pinned { return skip("for in " + why) }
+  // Inside a full unroll's copy the walk stays rolled, so nested unrolls do not multiply.
+  if ibRangeImmAt.length == 0 {
+    const ks = forInConstVals(n, ibFnIx)
+    if ks.length > 0 { return forInConst(b, n, ix, ks) }
+  }
   // A map walk's operand is its receiver, whose keys or values list the lowering reads.
   const mr = forInMapRecv(n.fiIter, ibFnIx)
   const g = if mr >= 0 { mapGlobalOf(mr) } else { -1 }
@@ -22189,7 +22200,7 @@ function rangeMayWrap(n: ForRange, k: i32): boolean {
 // A range loop: the loop var, then the bound unless it is constant, each at the slot its collect
 // pass declared. Rolled, `while`'s block and loop around the body, a `continue` landing at the end
 // of an inner block, and the step before the back edge; unrolled (`forRangeUnrollPlan`), a block
-// of `forRangeUnrolled`'s copies.
+// of `loopUnrolled`'s copies.
 function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   const plan = forRangeUnrollPlan(n, ix, ibFnIx)
   // A dynamic step's test picks its direction by the step's sign, and a step that can leave the
@@ -22248,7 +22259,11 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
     const so: Opnd = ovOf(sv)
     stepO = so
   }
-  if plan.length == 3 { return forRangeUnrolled(b, n, ix, v, plan) }
+  if plan.length == 3 {
+    const vals: i32[] = []
+    while vals.length < plan[2] { vals.push(plan[0] + vals.length * plan[1]) }
+    return loopUnrolled(b, n.frBody, n.frLabel, ix, ix, v, vals)
+  }
   const brk = labelNew()
   const top = labelNew()
   const hasCont = blockHasContinueFor(n.frBody, n.frLabel, false)
@@ -22747,39 +22762,48 @@ function rangeWrapTemp(b: i32[], ix: i32, v: Opnd, step: Opnd, k: i32): Opnd {
   return irBLetTempTy(b, { poOp: "or", poArgs: [a, d] }, ix, ibBool, TY_BOOL)
 }
 
-// The full unroll of range loop `n` into variable `v` along `plan` (`forRangeUnrollPlan`): in a
-// block, each copy sets `v` to its constant and runs the body reading that constant, in an inner block
-// when a `continue` lands at the copy's end.
-function forRangeUnrolled(
+// The walk `n` over a list that only ever holds the constants `vals`, unrolled (`loopUnrolled`).
+function forInConst(b: i32[], n: ForIn, ix: i32, vals: i32[]) {
+  const v = irBLoopVar(n.fiDecl1, repNodeOfTy(TY_I32), TY_I32)
+  if v < 0 { return skip("for in variable rep") }
+  return loopUnrolled(b, n.fiBody, n.fiLabel, n.fiDecl1, ix, v, vals)
+}
+
+// The full unroll of the loop at `ix` over the constants `vals` (`forRangeUnrollPlan`,
+// `forInConstVals`), its variable `v` declared at `decl`: in a block, each copy sets `v` to its
+// constant and runs `body` reading that constant, in an inner block when a `continue` lands at the
+// copy's end.
+function loopUnrolled(
   b: i32[],
-  n: ForRange,
+  body: i32,
+  label: string,
+  decl: i32,
   ix: i32,
   v: i32,
-  plan: i32[],
+  vals: i32[],
 ): i32 {
   const ri = repNodeOfTy(TY_I32)
   const brk = labelNew()
-  const hasCont = blockHasContinueFor(n.frBody, n.frLabel, false)
+  const hasCont = blockHasContinueFor(body, label, false)
   const blockBody: i32[] = []
-  ibLoopName.push(n.frLabel)
+  ibLoopName.push(label)
   ibLoopBrk.push(brk)
-  let val = plan[0]
-  let k = 0
-  while k < plan[2] && ibMiss == "" {
+  for val in vals {
+    if ibMiss != "" { break }
     const c: Opnd = oiOf(ri, val as i64)
     irBNode(blockBody, { asDst: v, asSrc: c }, -1, ibNoValue, ix)
     const cont = if hasCont { labelNew() } else { brk }
     ibLoopCont.push(cont)
-    ibRangeImmAt.push(ix)
+    ibRangeImmAt.push(decl)
     ibRangeImmVal.push(val)
     ibRangeImmBase.push(-1)
     ibRangeImmLoop.push(ibLoopBrk.length - 1)
     const fb: i32[] = []
-    const body = nodeAt(n.frBody)
-    if body is Block {
-      stmtRun(fb, body.blkStmts)
+    const bn = nodeAt(body)
+    if bn is Block {
+      stmtRun(fb, bn.blkStmts)
     } else {
-      stmt(fb, n.frBody, NO_SIBS, -1)
+      stmt(fb, body, NO_SIBS, -1)
     }
     ibRangeImmAt.pop()
     ibRangeImmVal.pop()
@@ -22792,13 +22816,11 @@ function forRangeUnrolled(
         { bkLabel: cont, bkBody: fb, bkOut: -1 },
         -1,
         ibNoValue,
-        n.frBody,
+        body,
       )
     } else {
       for x in fb { blockBody.push(x) }
     }
-    val = val + plan[1]
-    k = k + 1
   }
   ibLoopName.pop()
   ibLoopBrk.pop()

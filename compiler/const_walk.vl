@@ -1,0 +1,37 @@
+// The constant elements of a list walk: a `for` over an un-spread literal of `i32` constants, bound
+// to a module `const` that every use only reads (`check_write_scan.vl:cwBindingOnlyReadInCalls`),
+// visits the same values on every run, so the builder unrolls it as it does a constant range.
+import { ArrayLit, ForIn, LetDecl, nodeAt, unwrapParen } from "./ast"
+import { cwBindingOnlyReadInCalls } from "./check_write_scan"
+import { TY_I32 } from "./check_types"
+import { globalLetOfRead, stmtAssignsName } from "./emit_classify"
+import { rangeConstIs, rangeConstVal } from "./emit_plan_list"
+import { elemOfIterableTyAt } from "./ir_rep"
+import { UNROLL_MAX_TRIPS, unrollCost } from "./wasmEmit"
+
+// The most body nodes summed over every copy: tighter than a constant range's, since these walks
+// sit in ordinary code, where size costs more than the list reads saved.
+const WALK_MAX_NODES = 160
+
+// The values walk `n` in function `fnIx` binds in order; none for a walk that is not unrolled: one
+// over any other list or with an index name, a body that assigns the variable, or one past the
+// limits (`UNROLL_MAX_TRIPS`, `WALK_MAX_NODES`).
+export function forInConstVals(n: ForIn, fnIx: i32): i32[] {
+  const li = if n.fiVar2 == "" { globalLetOfRead(fnIx, unwrapParen(n.fiIter)) } else { -1 }
+  const d = if li >= 0 { nodeAt(li) } else { null }
+  if !(d is LetDecl) || d.letKw != "const" || d.letInit < 0 { return [] }
+  const lit = nodeAt(unwrapParen(d.letInit))
+  if !(lit is ArrayLit) || lit.arrElems.length > UNROLL_MAX_TRIPS { return [] }
+  const vals: i32[] = []
+  for e in lit.arrElems {
+    if !rangeConstIs(e, -1) { return [] }
+    vals.push(rangeConstVal(e, -1))
+  }
+  if vals.length == 0 || elemOfIterableTyAt(n.fiIter, fnIx) != TY_I32 {
+    return []
+  }
+  if stmtAssignsName(n.fiBody, n.fiVar) { return [] }
+  const cost = unrollCost(n.fiBody, fnIx, WALK_MAX_NODES)
+  if cost < 0 || cost * vals.length > WALK_MAX_NODES { return [] }
+  return if cwBindingOnlyReadInCalls(li) { vals } else { [] }
+}

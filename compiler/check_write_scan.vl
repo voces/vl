@@ -4151,18 +4151,52 @@ export function declFirstParamIsSelf(name: string) {
 // or `size`, a `get`/`has`/`keys`/`values`/`includes`/`indexOf` call, an index read, or a
 // `for … in` over it. A write, a re-point, an argument, a return or any other use is false.
 export function cwBindingOnlyRead(bd: i32): boolean {
+  return cwOnlyRead(bd, false)
+}
+
+// `cwBindingOnlyRead`, where a use handed to a call only reads too when the parameter it binds does.
+export function cwBindingOnlyReadInCalls(bd: i32): boolean {
+  return cwOnlyRead(bd, true)
+}
+
+function cwOnlyRead(bd: i32, calls: boolean): boolean {
   if bd < 0 || bd >= P.nodes.length || !(nodeAt(bd) is LetDecl) { return false }
-  const ow = cwOccWalk(bd)
-  while cwOccNext(ow) {
-    const r = ow.row
-    const u = cwIxNode[r]
-    if cwIxKind[r] == CW_OCC_BIND {
-      if u != bd { return false }
-    } else if cwIxKind[r] != CW_OCC_USE || !cwUseOnlyReads(u) {
-      return false
+  const ks: i32[] = [bd]
+  let i = 0
+  while i < ks.length {
+    const ow = cwOccWalk(ks[i])
+    while cwOccNext(ow) {
+      const u = cwIxNode[ow.row]
+      if cwIxKind[ow.row] == CW_OCC_BIND {
+        if u != ks[i] { return false }
+      } else if cwIxKind[ow.row] != CW_OCC_USE || !cwUseOnlyReads(u) {
+        const p = if calls && cwIxKind[ow.row] == CW_OCC_USE { cwParamNowOf(u) } else { -1 }
+        if p < 0 { return false }
+        if !i32ListHas(ks, p) { ks.push(p) }
+      }
     }
+    i = i + 1
   }
   return true
+}
+
+// The parameter use `u` binds as an argument or receiver, or -1. Read off the call as it stands:
+// the elaboration may have moved a receiver into the arguments, or named a clone, whose parameter
+// has its source's rows.
+function cwParamNowOf(u: i32): i32 {
+  if !cwIxReadCovered(u) { return -1 }
+  const m = cwIxUp[u]
+  const c = if cwIxUpKind[u] == CW_UP_OBJ && cwIxReadCovered(m) { cwIxUp[m] } else { m }
+  const n = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(n is Call) { return -1 }
+  for a, i in cwCallArgsOf(c) {
+    if unwrapParen(a) == u {
+      let p = cwParamOfDecl(cwCalleeDeclOf(n.callFn), i)
+      while p >= 0 && !cwIxReadCovered(p) { p = nodeSrcOf(p) }
+      return cwKeyOfDecl(p)
+    }
+  }
+  return -1
 }
 
 // Whether a read of binding `bd`'s elements is delivered whole to a typed destination: an element

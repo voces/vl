@@ -66,7 +66,12 @@ order:
    and index arithmetic folds to fixed addresses. It stays rolled when the body writes the variable,
    holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
    step, and unrolling a call in run-once code would make the callee run-once and stop it being
-   inlined. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   inlined. A walk over a module `const` list of `i32` constants is unrolled the same way
+   (`compiler/const_walk.vl:forInConstVals`) within a 160-node budget, since such walks sit in
+   ordinary code: the list must be only read, in its own uses and through every parameter it is
+   handed to (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`), so each trip's value is the
+   literal's. A walk inside another unroll's copy stays rolled, which keeps the two budgets from
+   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -76,7 +81,8 @@ order:
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
-   (`compiler/ir_str_view.vl:irStrViewSplit`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
+   (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a later remainder of
+   the same variables (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
    come from the per-op effect class ([`effects`](../effects.md)).
 
