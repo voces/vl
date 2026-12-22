@@ -292,6 +292,7 @@ import {
 } from "./emit_bundle"
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
+import { cloCopyHolds, cloCopyPlan, cloCopyReset } from "./ir_clo_copy"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -1468,6 +1469,7 @@ export function irPrebuildReset() {
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
+  cloCopyReset()
   unitParamsReset()
   startKept = Map()
   startPos = 0
@@ -1764,6 +1766,9 @@ export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
   return ""
 }
 
+// Finds the functions closure copies are made of (`ir_clo_copy.vl`), once no unit is built again.
+export function irCloCopyPlan() { cloCopyPlan(preKept) }
+
 // The claim of the function at `fnIx` (slot `fnPos`): its kept IR lowered, or its prebuild's
 // decline replayed in the order the claim checks them.
 function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
@@ -1791,10 +1796,11 @@ function claimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
 }
 
 // The claim of slot `fnPos` from the IR its prebuild kept, in the frame rows its build opened
-// (`emitFuncCode` reopens them); the claim is the IR's last reader, so the table lets go of it.
+// (`emitFuncCode` reopens them); the claim is the IR's last reader, so the table lets go of it,
+// but for a slot closure copies are made of.
 function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   ib = kept
-  preKept.delete(fnPos)
+  if !cloCopyHolds(fnPos) { preKept.delete(fnPos) }
   declinePending(fnIx, "", "this function")
   const cv = irVerifyCallPlans(ib)
   if cv.vfRule != 0 {
@@ -10403,6 +10409,11 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
   const fEnd = b.length
   const starts: i32[] = []
   let head: Opnd = f
+  const sig = cloSigTypeIdxAt(cloSigPosOfKey(key))
+  const plan = fnrepCallPlan(
+    if ibFnIx >= 0 { ibFnPos } else { startPos },
+    idCanon(unwrapParen(ix)),
+  )
   let staged = false
   let i = 0
   while i < c.callArgs.length {
@@ -10474,7 +10485,8 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     if ifBelowLeadHas(b, at, b.length) {
       if !staged {
         staged = true
-        head = closureHeadStage(b, fEnd, f, ix)
+        const bundled = fnrepPlanKind(plan) == PLAN_BUNDLE
+        head = closureHeadStage(b, fEnd, f, if bundled { -1 } else { sig }, ix)
         if ibMiss != "" { return missRhsKept() }
         let k = 0
         while k < starts.length {
@@ -10512,16 +10524,13 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
   }
   const r: Rhs = {
     crFn: head,
-    crSig: cloSigTypeIdxAt(cloSigPosOfKey(key)),
+    crSig: sig,
     crArgs: args,
     crVoid: sigKeyRetIsVoid(key),
     crDrop: closureCallDrops(c, ix),
     crNever: callEndsNeverHere(ix),
     crHead: staged,
-    crPlan: fnrepCallPlan(
-      if ibFnIx >= 0 { ibFnPos } else { startPos },
-      idCanon(unwrapParen(ix)),
-    ),
+    crPlan: plan,
   }
   return r
 }
@@ -10534,14 +10543,15 @@ function holeSlotTakes(p: i32, v: i32, k: VKind | null): boolean {
   return k == "i32" && n is RAtom || k == "union" && n is RBox
 }
 
-// Closure `f`'s call head (`RCallRefHead`) at the callee's own type, inserted into `b` at `at`,
-// where the callee ends.
-function closureHeadStage(b: i32[], at: i32, f: Opnd, ix: i32): Opnd {
+// Closure `f`'s call head (`RCallRefHead`) for a call at `$fnsig` `sig`, at the callee's own type,
+// inserted into `b` at `at`, where the callee ends.
+function closureHeadStage(b: i32[], at: i32, f: Opnd, sig: i32, ix: i32): Opnd {
   if !(f is OVar) || f.ov < 0 || f.ov >= ib.irVars.length {
     return irBMiss("call_ref head callee")
   }
   const one: i32[] = []
-  const h = irBLetTempTy(one, { chFn: f }, ix, irBOpRep(f), ib.irVars[f.ov].vTy)
+  const r: Rhs = { chFn: f, chSig: sig }
+  const h = irBLetTempTy(one, r, ix, irBOpRep(f), ib.irVars[f.ov].vTy)
   if ibMiss != "" || one.length != 1 { return irBMiss("call_ref head") }
   insertAt(b, at, one[0])
   return h
