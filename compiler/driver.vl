@@ -482,6 +482,7 @@ import { declNameRefusal } from "./check_core_state"
 import { isAmbientTyName, tErr } from "./check_relate_core"
 import { jwSiteNode } from "./check_side_rows"
 import { declIsExportedFn } from "./check_exp_obs"
+import { entryIsSharedSet } from "./check_shared"
 import { ovHoleSites } from "./check_call_resolve"
 import { canonRestoreSpellings } from "./check_canon_raw"
 import {
@@ -1432,6 +1433,8 @@ function pipelineReset(): i32 {
   // The lazy check's mask is this program's alone; `modCompile` builds it after the merge.
   nodePruneReset()
   ckRootsReset()
+  // The cut functions are this program's alone too; `modCompile` names them.
+  weCutSet([], [])
   initChecker()
   return 0
 }
@@ -1950,25 +1953,82 @@ function lintGraphRun(): i32 {
   symSetEnabled(0)
   let m = 0
   while m < modKeys.length {
-    if modFound[m] != 0 && lgWants(m) {
-      // Each module lints a fresh arena, so the reset is per iteration. The check banked
-      // each clean module parse before it touched the tree, so that copy is replayed.
-      parseStateReset()
-      const pbo = parseBankOpen(modOneShot)
-      vcLoadToksMod(m)
-      let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
-      if root < 0 { root = parseProgram() }
-      // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
-      if !vcParseBlocked() {
-        markNeverCallsByDecl()
-        lintSetSource(modSrcs[m])
-        plusLinksFor(m, modSrcs[m])
-        lint(root)
-        lgCopySink(m)
-      }
-    }
+    if modFound[m] != 0 && lgWants(m) && lgModule(m) { lgCopySink(m) }
     m = m + 1
   }
+  return lgCodes.length
+}
+
+// Lints module `m` alone into the lint sink; false when its parse is one no lint reads.
+function lgModule(m: i32): boolean {
+  // Each module lints a fresh arena. The check banked each clean module parse before it touched
+  // the tree, so that copy is replayed.
+  parseStateReset()
+  const pbo = parseBankOpen(modOneShot)
+  vcLoadToksMod(m)
+  let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
+  if root < 0 { root = parseProgram() }
+  // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
+  if vcParseBlocked() { return false }
+  markNeverCallsByDecl()
+  lintSetSource(modSrcs[m])
+  plusLinksFor(m, modSrcs[m])
+  lint(root)
+  return true
+}
+
+// One module's findings: per finding its code, message, severity, line, column and end column.
+export type LintRows = {
+  code: string[],
+  msg: string[],
+  sev: string[],
+  line: i32[],
+  col: i32[],
+  end: i32[],
+}
+
+// The findings of module `m` of the program just checked, linted alone.
+export function lintRowsOf(m: i32): LintRows {
+  const r: LintRows = { code: [], msg: [], sev: [], line: [], col: [], end: [] }
+  lintUseCheck(checkGen())
+  symSetEnabled(0)
+  if !lgModule(m) { return r }
+  for i in 0 until lintCount() {
+    r.code.push(lintCodeAt(i))
+    r.msg.push(lintMsgAt(i))
+    r.sev.push(lintSevAt(i))
+    r.line.push(lintLineAt(i))
+    r.col.push(lintColAt(i))
+    r.end.push(lintEndAt(i))
+  }
+  return r
+}
+
+// `lintGraphOf` over a program whose modules after the entry were linted already: `held[m]` holds
+// module `m`'s findings, null for a module out of scope. The entry is linted now.
+export function lintGraphHeld(held: (LintRows | null)[]): i32 {
+  lgCodes = []
+  lgMsgs = []
+  lgSevs = []
+  lgLines = []
+  lgCols = []
+  lgEnds = []
+  lgMods = []
+  symSetEnabled(0)
+  if lgModule(0) { lgCopySink(0) }
+  for r, m in held {
+    if r == null { continue }
+    for i in 0 until r.code.length {
+      lgCodes.push(r.code[i])
+      lgMsgs.push(r.msg[i])
+      lgSevs.push(r.sev[i])
+      lgLines.push(r.line[i])
+      lgCols.push(r.col[i])
+      lgEnds.push(r.end[i])
+      lgMods.push(m)
+    }
+  }
+  plArmed = false
   return lgCodes.length
 }
 
@@ -5825,7 +5885,8 @@ function modCompile(emit: i32): i32 {
   nodePruneReset()
   if lazyCheckNow() { lazyStartSet(roots, merged) }
   csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
+  expInfSetEntryStd(entryIsStdModule() || ifaceLibrary)
+  entryIsSharedSet(ifaceLibrary)
   expInfSetReExports(reExpTarget, reExpName)
   recDelivArm(banking || wiLiveNow)
   crAskArm(banking || wiLiveNow)
@@ -5904,11 +5965,21 @@ function modCompile(emit: i32): i32 {
 let ifaceWant: {[string]: boolean} = Map()
 let ifaceGot: {[string]: Iface} = Map()
 let ifaceHeld: {[string]: Iface} = Map()
+// Whether the graph's entry is a module of a larger program, whose exports have callers there.
+let ifaceLibrary = false
 
-export function ifaceArm(want: {[string]: boolean}, held: {[string]: Iface}) {
+export function ifaceArm(want: {[string]: boolean}, held: {[string]: Iface}, library: boolean) {
   ifaceWant = want
   ifaceGot = Map()
   ifaceHeld = held
+  ifaceLibrary = library
+  return 0
+}
+// The checks that follow are ordinary ones; what the last one kept stays readable.
+export function ifaceDisarm() {
+  ifaceWant = Map()
+  ifaceHeld = Map()
+  ifaceLibrary = false
   return 0
 }
 // The interface the last clean check kept for module `key`, or null: that check failed, or an

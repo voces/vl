@@ -4,8 +4,12 @@
 // reused: an error anywhere, or a module with no interface, checks the whole program.
 import {
   checkSrc,
+  LintRows,
   ifaceArm,
+  ifaceDisarm,
   ifaceKept,
+  lintGraphHeld,
+  lintRowsOf,
   modCommitStr,
   modImportKeyOf,
   modImportTable,
@@ -28,7 +32,7 @@ export type ReuseStep = "whole" | "served" | "lookup"
 
 // A module of the program being checked: `deps` its project imports by index, `ask` everything its
 // own check reads, `face` its interface once known, and `deep` a digest of that and of every
-// interface it can reach.
+// interface it can reach. `lint` is its own findings.
 type ReuseMod = {
   key: string,
   src: string,
@@ -36,6 +40,7 @@ type ReuseMod = {
   deps: string[],
   ask: string,
   face: Iface | null,
+  lint: LintRows | null,
   deep: string,
 }
 
@@ -57,7 +62,7 @@ let ruNew: i32[] = []
 let ruWhy = ""
 
 // Kept from one run to the next on this instance, by module key.
-type Kept = { ask: string, face: Iface }
+type Kept = { ask: string, face: Iface, lint: LintRows }
 let ruKept: {[string]: Kept} = Map()
 
 // Forgets what earlier runs kept.
@@ -89,6 +94,7 @@ export function reuseBegin(): boolean {
       deps: deps[m],
       ask: "",
       face: null,
+      lint: null,
       deep: "",
     })
   }
@@ -126,7 +132,7 @@ export function reuseStep(): ReuseStep {
     ruAsk(u)
     const kept = ruKept[u.key]
     if kept != null && kept.ask == u.ask {
-      ruTake(m, kept.face)
+      ruTake(m, kept.face, kept.lint)
       continue
     }
     return "lookup"
@@ -153,7 +159,7 @@ export function reuseAnswer(text: string): ReuseStep {
   const f = faceOfText(text)
   ruLooked = ruLooked + 1
   if f != null {
-    ruTake(m, f)
+    ruTake(m, f.face, f.lint)
     return reuseStep()
   }
   ruChecked = ruChecked + 1
@@ -162,15 +168,16 @@ export function reuseAnswer(text: string): ReuseStep {
   const got = ifaceKept(ruMods[m].key)
   if got == null { return ruStop(ruMods[m].key) }
   ruNew.push(m)
-  ruTake(m, got)
+  ruTake(m, got, lintRowsOf(0))
   return reuseStep()
 }
 
-function ruTake(m: i32, f: Iface) {
+function ruTake(m: i32, f: Iface, lint: LintRows) {
   const u = ruMods[m]
   u.face = f
+  u.lint = lint
   ruFaces[u.key] = f
-  ruKept[u.key] = { ask: u.ask, face: f }
+  ruKept[u.key] = { ask: u.ask, face: f, lint }
   u.deep = ruDeep(f.digest, f.deps)
   ruNext = ruNext + 1
   return 0
@@ -206,7 +213,7 @@ function ruOne(key: string): {[string]: boolean} {
 // Checks module `m` as its own root against the interfaces known. True when it is clean.
 function ruAlone(m: i32): boolean {
   const u = ruMods[m]
-  ifaceArm(ruOne(u.key), ruFaces)
+  ifaceArm(ruOne(u.key), ruFaces, m != 0)
   modReset()
   modCommitStr(u.key, u.src, 1)
   while modPendingCount() > 0 {
@@ -218,10 +225,13 @@ function ruAlone(m: i32): boolean {
     } else if d != null && !ruMods[d].project {
       modCommitStr(key, ruMods[d].src, 1)
     } else {
+      ifaceDisarm()
       return false
     }
   }
-  return checkSrc() == 0
+  const rc = checkSrc()
+  ifaceDisarm()
+  return rc == 0
 }
 
 // The loaded graph's check with nothing but this instance's memory to reuse: `checkSrc`'s answer.
@@ -246,8 +256,9 @@ export function reuseWhole(): i32 {
     if u.project { want[u.key] = true }
     if !ruBuiltin(u.key) { modCommitStr(u.key, u.src, 1) }
   }
-  ifaceArm(want, Map())
+  ifaceArm(want, Map(), false)
   const rc = checkSrc()
+  ifaceDisarm()
   if rc != 0 { return rc }
   // Imports first, so each module's `ask` reads its imports' new digests.
   for m in ruOrder {
@@ -261,8 +272,12 @@ export function reuseWhole(): i32 {
     if f == null || !ruAllKnown(u.deps) { continue }
     ruAsk(u)
     const kept = ruKept[u.key]
-    if kept == null || kept.ask != u.ask { ruNew.push(m) }
-    ruTake(m, f)
+    if kept != null && kept.ask == u.ask {
+      ruTake(m, f, kept.lint)
+    } else {
+      ruNew.push(m)
+      ruTake(m, f, lintRowsOf(m))
+    }
   }
   return rc
 }
@@ -275,16 +290,30 @@ function ruAllKnown(deps: string[]): boolean {
   return true
 }
 
+// The findings of the program this run checked clean, as `lintGraphOf` lists them, the imports' own
+// when `rel`; false when an import's were never read, which leaves the lint to the caller.
+export function reuseLint(rel: boolean): boolean {
+  if ruMods.length == 0 { return false }
+  const held: (LintRows | null)[] = []
+  for u, m in ruMods {
+    if rel && m > 0 && u.project && u.lint == null { return false }
+    held.push(if rel && m > 0 { u.lint } else { null })
+  }
+  lintGraphHeld(held)
+  return true
+}
+
 // The next interface to file, as its key and text, or null when none is left.
 export function reuseNew(): { key: string, text: string } | null {
   const m = ruNew.pop()
   if m == null { return null }
   const f = ruMods[m].face
-  return if f == null { null } else { { key: ruMods[m].ask, text: faceText(f) } }
+  const l = ruMods[m].lint
+  return if f == null || l == null { null } else { { key: ruMods[m].ask, text: faceText(f, l) } }
 }
 
 // ── an interface as text: each part's length and the part ──────────────────────────────────
-function faceText(f: Iface): string {
+function faceText(f: Iface, l: LintRows): string {
   const out: string[] = []
   facePut(out, f.text)
   facePut(out, f.digest)
@@ -292,6 +321,12 @@ function faceText(f: Iface): string {
   facePuts(out, f.deps)
   facePuts(out, f.fns)
   facePuts(out, f.sums)
+  facePuts(out, l.code)
+  facePuts(out, l.msg)
+  facePuts(out, l.sev)
+  for i in 0 until l.line.length {
+    out.push(i32ToStr(l.line[i]) + ":" + i32ToStr(l.col[i]) + ":" + i32ToStr(l.end[i]) + ":")
+  }
   return out.join("")
 }
 
@@ -309,7 +344,7 @@ function facePuts(out: string[], ss: string[]) {
 
 type FaceCur = { s: string, at: i32 }
 
-function faceOfText(s: string): Iface | null {
+function faceOfText(s: string): { face: Iface, lint: LintRows } | null {
   if s == "" { return null }
   const c: FaceCur = { s, at: 0 }
   const text = facePart(c)
@@ -318,7 +353,20 @@ function faceOfText(s: string): Iface | null {
   const deps = faceParts(c)
   const fns = faceParts(c)
   const sums = faceParts(c)
-  return { text, digest, lets, deps, fns, sums }
+  const lint: LintRows = {
+    code: faceParts(c),
+    msg: faceParts(c),
+    sev: faceParts(c),
+    line: [],
+    col: [],
+    end: [],
+  }
+  for _ in lint.code {
+    lint.line.push(faceNum(c))
+    lint.col.push(faceNum(c))
+    lint.end.push(faceNum(c))
+  }
+  return { face: { text, digest, lets, deps, fns, sums }, lint }
 }
 
 function faceNum(c: FaceCur): i32 {
