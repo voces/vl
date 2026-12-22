@@ -1,18 +1,14 @@
 // `elab_facts.vl` — the elaboration's per-call facts: the calls an instance makes through a
 // set-typed value. One fact per such call: the set, and what each member returns at the call's
 // argument types. Scopes are rows by instance key; facts are rows by scope and call node,
-// a later note of one replacing the earlier, and both are cleared before each elaboration run.
+// a later note of one replacing the earlier. The sets a round finds are carried to the next.
 import { i32ToStr } from "./ast"
 import { i32ListHas } from "./listutil"
 
 // The check's generation: a restart re-mints every type, so no row of an earlier one is read.
 let efGen = 0
 
-// One row per instance: its declared function, the key spelling its bindings, those bindings,
-// its generation.
-let efScopeFn: i32[] = []
-let efScopeNames: string[][] = []
-let efScopeTys: i32[][] = []
+// One row per instance: the generation that made it, found by the key spelling it.
 let efScopeGen: i32[] = []
 let efScopeOf: {[string]: i32} = Map()
 // By scope row: its call nodes' fact rows.
@@ -29,9 +25,6 @@ let efFactPrev: i32[] = []
 // Forgets every row; once per check, and again on each restart of it.
 export function elabFactsReset() {
   efGen = efGen + 1
-  efScopeFn = []
-  efScopeNames = []
-  efScopeTys = []
   efScopeGen = []
   efScopeOf = Map()
   efScopeFacts = []
@@ -43,23 +36,14 @@ export function elabFactsReset() {
   return 0
 }
 
-// The scope row of the instance of function `fn` binding `names` to `tys`, spelled `key`, made
-// on first ask.
-export function elabScopeAt(
-  fn: i32,
-  key: string,
-  names: string[],
-  tys: i32[],
-): i32 {
+// The scope row of the instance of function `fn` spelled `key`, made on first ask.
+export function elabScopeAt(fn: i32, key: string): i32 {
   const sk = key + "@" + i32ToStr(fn)
   const had = efScopeOf[sk] ?? -1
   if had >= 0 && had < efScopeGen.length && efScopeGen[had] == efGen {
     return had
   }
-  const r = efScopeFn.length
-  efScopeFn.push(fn)
-  efScopeNames.push(names.slice(0, names.length))
-  efScopeTys.push(tys.slice(0, tys.length))
+  const r = efScopeGen.length
   efScopeGen.push(efGen)
   efScopeOf[sk] = r
   efScopeFacts.push(Map())
@@ -176,37 +160,6 @@ export function elabFactSoleSet(call: i32): i32 {
   return s
 }
 
-// The scope rows some standing fact row is in, each once, in the order first noted.
-export function elabScopeRows(): i32[] {
-  const out: i32[] = []
-  const seen: boolean[] = []
-  while seen.length < efScopeFn.length { seen.push(false) }
-  for r in elabFactRows() {
-    const sc = efFactScope[r]
-    if sc >= 0 && sc < seen.length && !seen[sc] {
-      seen[sc] = true
-      out.push(sc)
-    }
-  }
-  return out
-}
-
-// Scope row `sc`'s declared function, and the names and types its bindings pair.
-export function elabScopeFnOf(sc: i32): i32 {
-  if sc < 0 || sc >= efScopeFn.length { return -1 }
-  return efScopeFn[sc]
-}
-export function elabScopeNamesOf(sc: i32): string[] {
-  const none: string[] = []
-  if sc < 0 || sc >= efScopeNames.length { return none }
-  return efScopeNames[sc]
-}
-export function elabScopeTysOf(sc: i32): i32[] {
-  const none: i32[] = []
-  if sc < 0 || sc >= efScopeTys.length { return none }
-  return efScopeTys[sc]
-}
-
 // A set a standing fact for call `call` goes through where its members return different types at
 // the call's argument types, or -1.
 export function elabFactSplitSet(call: i32): i32 {
@@ -227,11 +180,34 @@ export function phaseRelease_elab_facts(p: i32) {
   if p == 5 { efMultiSigCarried = [] }
   if p == 6 {
     efMultiSigNew = []
-    efScopeFn = []
     efScopeGen = []
-    efScopeNames = []
     efScopeOf = Map()
-    efScopeTys = []
   }
 }
 // phase-life:end
+
+// Whether a collection's binding (`list` for a list's), marked `m` (`unwrittenMark`), serves one that
+// differs only in its mark, `o`. Nothing tells a map's marks apart at run time, nor those of what a
+// list holds, so the written one does; else the unwritten list, whose test reads the list's
+// run-time mark.
+export function markServes(list: boolean, m: string, o: string): boolean {
+  return if list && (m == "~" || o == "~") { m == "~" } else { m == "" }
+}
+
+// Onto `outN`/`outT`, call row `names`/`tys` without the allocation entries whose type is not
+// `shut`, which the instance's own body closes, so the call has an instance.
+export function rowOpenAllocsDropped(
+  names: string[],
+  tys: i32[],
+  shut: boolean[],
+  outN: string[],
+  outT: i32[],
+) {
+  for nm, i in names {
+    if nm.slice(0, 4) != "$al." || shut[i] {
+      outN.push(nm)
+      outT.push(tys[i])
+    }
+  }
+  return 0
+}

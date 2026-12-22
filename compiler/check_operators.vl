@@ -28,12 +28,12 @@ import {
   strLitRecvTy,
 } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
+import { isOpenMemberOf, openMemberRows } from "./check_leaf_steps"
 import {
-  isOpenMemberOf,
+  arrDefRowServed,
   listElemUnbound,
-  openMemberRows,
-} from "./check_leaf_steps"
-import { arrDefRowServed, noteVacuousIs } from "./check_hole_links"
+  noteVacuousIs,
+} from "./check_hole_links"
 import {
   contentFitBuild,
   isFitDecides,
@@ -135,15 +135,12 @@ import {
   TEST_ALWAYS,
   TEST_MAYBE,
   TEST_NEVER,
-  elabBareTyParamOf,
   elabCallDeclNote,
   elabCapEntryParamIs,
   elabCapKey,
   elabCapLive,
   elabFnListWidened,
   elabFnRecJoin,
-  elabKeyAtDefault,
-  elabKeyParamOpen,
   elabLayoutOpenAt,
   elabLiveTyOf,
   elabSlotLitsRegrow,
@@ -4114,7 +4111,7 @@ function isAlwaysAt(obj: i32, cur: i32, chk: i32): boolean {
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
 }
 
-// Whether list test `ix` at instance key `k` of `decl` tests `obj`, a parameter's read typed `ot`
+// Whether list test `ix` at instance key `k` tests `obj`, a parameter's read typed `ot`
 // whose element is fixed, against list type `chk` it can never match. An empty literal handed to an
 // un-annotated parameter shares its binding, so no instance tells it apart.
 function isFixedListApartAt(
@@ -4122,7 +4119,6 @@ function isFixedListApartAt(
   ot: i32,
   chk: i32,
   ix: i32,
-  decl: i32,
   k: i32,
 ): boolean {
   if (k < 0 || ot < 0 || chk < 0 || ot >= T.tys.length || chk >= T.tys.length) {
@@ -4131,27 +4127,18 @@ function isFixedListApartAt(
   if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
     return false
   }
-  if paramKeyOpenAt(obj, decl, k) == 1 { return false }
-  const keyed = keyedParamOf(obj, ot, k)
-  if tyHasHole(ot) || tyHasTyVar(ot) || keyed == 0 { return false }
+  if tyHasHole(ot) || tyHasTyVar(ot) || !readsKeyedParam(obj) { return false }
   // An empty literal's call answers its test at run time, at the copy it is built at.
   if listTestOwnerEmptyLitArg(ix) >= 0 { return false }
   return tyTestApart(ot, chk)
 }
 
-// How `x` reads a parameter whose instance `k` is keyed by the list `ot` it is handed: 1 an
-// un-annotated one, 2 one a type parameter types at an instance no call reaches at its default,
-// else 0. A list nothing writes keys its own instance at its row (`elabOpenArgEntries`).
-function keyedParamOf(x: i32, ot: i32, k: i32): i32 {
-  const r = parenPeelIx(x)
-  if r < 0 || r >= P.nodes.length || !(nodeAt(r) is Ident) { return 0 }
-  const d = identDeclOf(r)
-  if d < 0 || d >= P.nodes.length { return 0 }
-  const dn = nodeAt(d)
-  if !(dn is Param) { return 0 }
-  if dn.parType < 0 { return 1 }
-  const o = tyAt(ot)
-  return if o is TyArray && tyHasTyVar(nodeTyIxOf(d)) && !elabKeyAtDefault(k) { 2 } else { 0 }
+// Whether `x` reads a parameter whose instance is keyed by the list it is handed: an un-annotated
+// one, or one a type parameter types.
+function readsKeyedParam(x: i32): boolean {
+  const d = identDeclOf(parenPeelIx(x))
+  const p = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return p is Param && (p.parType < 0 || tyHasTyVar(nodeTyIxOf(d)))
 }
 
 // The storage of `x`, a read an enclosing test narrowed, where it is an unwritten list, or a
@@ -4172,76 +4159,6 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   if st < 0 || st >= T.tys.length { return -1 }
   if tyIsParamHole(st) || tyListOfTyVar(st) { return st }
   return if tyAt(st) is TyArray && listElemUnbound(st) { st } else { -1 }
-}
-
-// Whether list `ot`'s element fits the element of list type `chk` only through an unwritten
-// collection it holds (`isOpenMemberOf`).
-function listElemOpenFits(ot: i32, chk: i32): boolean {
-  const o = tyAt(ot)
-  const c = tyAt(chk)
-  if !(o is TyArray) || !(c is TyArray) { return false }
-  return isOpenMemberOf(tyElemOf(o), tyElemOf(c)) >= 0
-}
-
-// What instance key `k` of `decl` says of the un-annotated parameter operand `x` reads: 1 it holds
-// an unwritten collection, 0 it does not, -1 for the template, an annotated parameter or a read of
-// none, whose instance the key does not speak for. One typed exactly as a type parameter
-// answers 1 where a forward keyed its position open, else -1: no bind row decides it.
-function paramKeyOpenAt(x: i32, decl: i32, k: i32): i32 {
-  const pos = if k >= 0 { testParamPos(x, decl) } else { -1 }
-  if pos < 0 || decl < 0 || decl >= P.nodes.length { return -1 }
-  const f = nodeAt(decl)
-  if !(f is FuncDecl) || pos >= f.fnParams.length { return -1 }
-  const p = nodeAt(f.fnParams[pos])
-  if !(p is Param) { return -1 }
-  if p.parType < 0 { return elabKeyParamOpen(k, pos) }
-  if elabBareTyParamOf(f, pos) == "" || elabKeyParamOpen(k, pos) != 1 {
-    return -1
-  }
-  return 1
-}
-
-// The member of `cur` the key's unwritten value is for a test of `chk`: `sameKindMemberOf`, and for
-// a `cur` that is one map or Set, the key's value itself, also against `chk`'s nullable or union
-// members. A union `cur` keeps its arms' guards (a written arm passes no member's test), and a list
-// keeps the list arms, which test a list type only.
-function keyedOpenMemberOf(cur: i32, chk: i32): i32 {
-  if cur < 0 || cur >= T.tys.length || chk < 0 || chk >= T.tys.length {
-    return -1
-  }
-  const c = tyAt(cur)
-  const k = tyAt(chk)
-  if !(c is TyMap) { return sameKindMemberOf(cur, chk) }
-  const ms: i32[] = if k is TyNullable { [k.nInner] } else if k is TyUnion { k.uMembers } else { [chk] }
-  let r = -1
-  for m in ms {
-    if r < 0 { r = sameKindMemberOf(cur, m) }
-  }
-  return r
-}
-
-// The member of `cur` (itself, a nullable's inner, or a union arm) that is a collection of `chk`'s
-// kind: a list for a list, a map for a map, a Set for a Set; -1 for none.
-function sameKindMemberOf(cur: i32, chk: i32): i32 {
-  if cur < 0 || cur >= T.tys.length || chk < 0 || chk >= T.tys.length {
-    return -1
-  }
-  const c = tyAt(cur)
-  const k = tyAt(chk)
-  return match c {
-    TyNullable => sameKindMemberOf(c.nInner, chk)
-    TyUnion => {
-      let r = -1
-      for m in c.uMembers {
-        if r < 0 { r = sameKindMemberOf(m, chk) }
-      }
-      r
-    }
-    TyArray => if k is TyArray { cur } else { -1 }
-    TyMap => if k is TyMap && c.mSet == k.mSet { cur } else { -1 }
-    // No other kind is a collection a test of one can name.
-    TyPrim | TyErr | TyObj | TyFunc | TyVar | TyLit | TyNeg => -1
-  }
 }
 
 // Tests `is` node `ix` over the narrowed read `x` of unwritten storage `st` as the storage itself:
@@ -4654,7 +4571,11 @@ export function settleListIsPins(rootIx: i32) {
     // return, stays a runtime one, which only a list carrying the open mark passes.
     const viaReturn = listTestReturnOpen(ix, lc)
     if viaReturn && !i32ListHas(listIsOpenOnly, ix) { listIsOpenOnly.push(ix) }
-    if allApart && noOpen && !i32ListHas(listIsOpenOnly, ix) {
+    // A test that guards no arm is left to each instance's own list.
+    if allApart
+      && noOpen
+      && !i32ListHas(listIsOpenOnly, ix)
+      && i32ListHas(neverIsArmTest, ix) {
       listIsNeverSet.push(ix)
       settleIsNever(ix)
     }
@@ -4687,10 +4608,9 @@ function listFixedApartAt(
   obj: i32,
   objTy: i32,
   chkTy: i32,
-  decl: i32,
   k: i32,
 ): boolean {
-  if isFixedListApartAt(obj, objTy, chkTy, ix, decl, k) { return true }
+  if isFixedListApartAt(obj, objTy, chkTy, ix, k) { return true }
   if listTestOpenAt(ix) { return false }
   return listIsPinNever(ix)
     || listIsFixedReached(ix) && listApartAt(objTy, chkTy)
@@ -4964,8 +4884,7 @@ export function isVerdictAt(
   if base < 0 { return TEST_MAYBE }
   // At a key an unwritten collection fits every test of its kind, as `isTestedAt` reads it, and a
   // function place's type names one member, not the choice it holds (F1c).
-  if k >= 0
-    && (tyAt(chkTy) is TyFunc || testOpenMemberAt(obj, objTy, chkTy, decl, k) >= 0) {
+  if k >= 0 && (tyAt(chkTy) is TyFunc || isOpenMemberOf(objTy, chkTy) >= 0) {
     return TEST_MAYBE
   }
   if tyTestApart(objTy, chkTy) {
@@ -4974,8 +4893,8 @@ export function isVerdictAt(
     const pinned = isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant)
     const own = if k >= 0 { tySoleListMember(objTy) } else { base }
     if isListFitsWhenEmpty(chkTy, own)
-      && (pinned && !isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
-        || k >= 0 && !listFixedApartAt(ix, obj, objTy, chkTy, decl, k)) {
+      && (pinned && !isFixedListApartAt(obj, objTy, chkTy, ix, k)
+        || k >= 0 && !listFixedApartAt(ix, obj, objTy, chkTy, k)) {
       return TEST_MAYBE
     }
     return TEST_NEVER
@@ -4989,60 +4908,32 @@ function fnDeclTyParamNamed(d: i32, name: string): boolean {
   return n is FuncDecl && strListIndexOf(n.fnTyParams, name) >= 0
 }
 
-// The operand's unwritten collection the test reads as fitting, or -1: the key's own
-// answer where the key says the read holds one or none, else the operand type's.
-function testOpenMemberAt(
-  obj: i32,
-  objTy: i32,
-  chkTy: i32,
-  decl: i32,
-  k: i32,
-): i32 {
-  const keyOpen = paramKeyOpenAt(obj, decl, k)
-  return if keyOpen == 1 { keyedOpenMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
-}
-
-// The type `is` test `ix` over `obj`, typed `objTy`, tests against `chkTy` (meet `meet`) at
-// instance key `k` of `decl`, -1 the template's own check: the test's one rule, which an
+// The type `is` test `ix` over an operand typed `objTy` tests against `chkTy` (meet `meet`) at
+// instance key `k`, -1 the template's own check: the test's one rule, which an
 // instance's evaluation asks at its key (`compiler/inst_is.vl:instIsTestAt`).
 export function isTestedAt(
   ix: i32,
-  obj: i32,
   objTy: i32,
   chkTy: i32,
   meet: i32,
-  decl: i32,
   k: i32,
 ): i32 {
   const tested = if meet >= 0 { meet } else { chkTy }
-  // An unwritten collection fits every test of its kind: one the default already
-  // settled tests its own arm now, an open one once the program's end settles it. A key that
-  // says the parameter read holds one tests its member of the tested kind vacuously, and outranks
-  // a fixed list another instance's call handed the test.
-  const keyOpen = paramKeyOpenAt(obj, decl, k)
-  const om = testOpenMemberAt(obj, objTy, chkTy, decl, k)
+  // An unwritten collection fits every test of its kind: a closed one tests its own arm now, an
+  // open one once the program's end settles it.
+  const om = isOpenMemberOf(objTy, chkTy)
   const omRows: i32[] = []
   if om >= 0 { openMemberRows(om, omRows) }
-  const keyedOpen = k >= 0 && keyOpen == 1 && om >= 0
   // An instance handed a list nothing writes tests it vacuously, as the program's end does.
   const unwritten = k >= 0
     && tyAt(chkTy) is TyArray
     && tyAt(objTy) is TyArray
-    && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
+    && listElemUnbound(objTy)
   // Without a key, a fixed list every pin settled apart answers `never`; at a key
   // the verdict decides (`listFixedApartAt`).
   if k < 0 && listIsPinNever(ix) { return TY_NEVER }
-  // A keyed-open read that is itself the list narrows to the tested list, as the template's open
-  // row does; a union's list arm is tested by its arm. A list whose element fits only through an
-  // unwritten collection is not that list: it passes by that element, at any depth.
-  if (
-    keyedOpen
-    && om == objTy
-    && tyAt(om) is TyArray
-    && !listElemOpenFits(objTy, chkTy)
-  ) {
-    return isRecvMemberOf(objTy, tested)
-  }
+  // At a key the list's own run-time mark answers, as a written list may share the instance.
+  if unwritten && om == objTy { return isRecvMemberOf(objTy, tested) }
   if om >= 0 && omRows.length == 0 { return om }
   if unwritten { return objTy }
   // A float tested against integer literals compares each by value.
@@ -5142,7 +5033,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   if chkTy >= 0 {
     if ix >= 0 {
       if ix < isVarTyIxCap {
-        const rt = isTestedAt(ix, n.isObj, objTy, chkTy, meet, curFnDeclIx, -1)
+        const rt = isTestedAt(ix, objTy, chkTy, meet, -1)
         // A list test every pin settled as `never` stays so through an instance's recheck.
         if rt != TY_NEVER {
           isVarTyIxSetAt(ix, isTestedTyRecord(ix, objTy, chkTy, rt))
@@ -5234,7 +5125,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
           objTy,
           chkTy,
           ix,
-          curFnDeclIx,
           if elabCapLive() { elabCapKey } else { -1 },
         )
         && isListFitsWhenEmpty(chkTy, baseTy) {
