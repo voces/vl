@@ -721,6 +721,7 @@ import {
   tyIsParamHole,
   tyKeyOf,
   tyKeyOpen,
+  tyKeyRaw,
   tyMemberWithin,
   tyMentionsTyVarNamed,
   tyPathCycles,
@@ -733,6 +734,7 @@ import {
   tyToStrUser,
   tyValOf,
   tyValOpen,
+  tyValRaw,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import {
@@ -1729,9 +1731,10 @@ export function arrDefPinHoleElem(ty: i32) {
       if el >= 0 {
         tyPinElem(t, el)
       } else if !openSlotsToVars(ty) {
-        tyPinElem(t, TY_I32)
         // The intrinsic's list holds values; any other is one nothing wrote.
-        if !arrDefRowIsCall(ty) { noteSettledRow(ty) }
+        const held = arrDefRowIsCall(ty)
+        tyPinElem(t, if held { TY_I32 } else { openElemTy() })
+        if !held { noteSettledRow(ty) }
       }
     }
     return tyElemOf(t)
@@ -1800,8 +1803,8 @@ function calleeWritePinCopy(c: i32): boolean {
     }
     TyMap => {
       if !(wt is TyMap) { return false }
-      if tyKeyOpen(ct) { tyPinKey(ct, tyKeyOf(wt)) }
-      if tyValOpen(ct) { tyPinVal(ct, tyValOf(wt)) }
+      if tyKeyOpen(ct) { tyPinKey(ct, tyKeyRaw(wt)) }
+      if tyValOpen(ct) { tyPinVal(ct, tyValRaw(wt)) }
       true
     }
     // No other kind is a copy a write settles.
@@ -1859,11 +1862,7 @@ export function settleOpenUnionRows() {
       vacStayedRows.push(vacIsRow[i])
     }
     const chk = isPatTyIxOf(vacIsNode[i])
-    // A write fixed the row (`rowWritten`, recorded at the write, so an `i32` write the default's
-    // own element cannot hide), or a delivery settled it apart from the default.
-    const fixed = rowWritten(vacIsRow[i])
-      || writtenApartFromDefault(vacIsRow[i])
-    const apart = chk >= 0 && fixed && tyTestApart(vacIsRow[i], chk)
+    const apart = chk >= 0 && !vac && tyTestApart(vacIsRow[i], chk)
     vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
   }
@@ -1875,16 +1874,6 @@ export function settleOpenUnionRows() {
     k = k + 3
   }
   return 0
-}
-
-// Whether list row `r` settled at an element other than the unbound default: only a write fixes a
-// row there, so its `is` answers by it. A row at the default may be one the default settled through
-// a link (`const u = v`), which `listElemUnbound` can read as written; it stays vacuous.
-function writtenApartFromDefault(r: i32): boolean {
-  if r < 0 || r >= T.tys.length { return false }
-  const t = tyAt(r)
-  if !(t is TyArray) { return false }
-  return !tySame(tyElemOf(t), unboundDefaultTy())
 }
 
 // Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
@@ -2072,10 +2061,10 @@ export function defaultReadOnlyContainer(ty: i32): boolean {
   const t = tyAt(ty)
   if t is TyArray {
     if !tyElemOpen(t) { return false }
-    tyPinElem(t, TY_I32)
+    tyPinElem(t, openElemTy())
   } else if t is TyMap {
     if !tyKeyOpen(t) && !tyValOpen(t) { return false }
-    if tyValOpen(t) { tyPinVal(t, TY_I32) }
+    if tyValOpen(t) { tyPinVal(t, openElemTy()) }
     if tyKeyOpen(t) { readOnlyKeyRows.push(ty) }
   } else {
     return false
@@ -6047,8 +6036,7 @@ export function unwrittenCollReadRow(ix: i32, unitSt: i32): i32 {
   // test that narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that
   // copy, or by a later copy's read, with no write.
   for o in narPinOpensOf(cur) {
-    const never = vacRowStayedUnwritten(o)
-      || !rowWritten(o) && !writtenApartFromDefault(o)
+    const never = vacRowStayedUnwritten(o) || listElemUnbound(o)
     if never && tySame(o, st) { return st }
   }
   return -1

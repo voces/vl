@@ -58,9 +58,13 @@ export function elabDeadAt(ix: i32, k: i32): boolean {
   return d[ix] ?? false
 }
 
-// Banks key `k`'s liveness over declaration `decl` from each test's verdict at the key.
-export function instLiveBank(k: i32, decl: i32) {
+// Banks key `k`'s liveness over declaration `decl` from each test's verdict at the key; all of it is
+// dead where the keys `ups` around it never run `decl`.
+export function instLiveBank(k: i32, decl: i32, ups: i32[]) {
   const dead = liveDeadOf(decl, k, LIVE_AT_KEY)
+  for up in ups {
+    if elabDeadAt(decl, up) { armDead(dead, decl) }
+  }
   if dead.keys().length > 0 { liveDeadNodes[k] = dead }
   const shapeDead = liveDeadOf(decl, k, LIVE_SHAPE)
   if shapeDead.keys().length > 0 { liveShapeDeadNodes[k] = shapeDead }
@@ -86,12 +90,21 @@ let liveFnKeys: {[i32]: i32} = Map()
 // Whether node `ix` of function `fnIx`'s body, a clone's or the template's, sits in an arm a type
 // test never takes at the key that body is built under.
 export function elabShapeDeadInFn(ix: i32, fnIx: i32): boolean {
+  return elabShapeDeadAt(nodeSrcOr(ix), liveKeyOfFn(fnIx))
+}
+
+// Whether node `ix` of function `fnIx`'s body never runs at the key that body is built under.
+export function elabDeadInFn(ix: i32, fnIx: i32): boolean {
+  return elabDeadAt(nodeSrcOr(ix), liveKeyOfFn(fnIx))
+}
+
+function liveKeyOfFn(fnIx: i32): i32 {
   let k = liveFnKeys.get(fnIx) ?? -2
   if k == 0 - 2 {
     k = liveFnKeyFn(fnIx)
     liveFnKeys[fnIx] = k
   }
-  return k >= 0 && elabShapeDeadAt(nodeSrcOr(ix), k)
+  return k
 }
 
 // Whether node `ix` sits, at instance `k`, in an arm a type test or type match never takes there.
@@ -110,9 +123,19 @@ export function liveDeadOf(root: i32, k: i32, rule: i32): {[i32]: boolean} {
     const ix = work.pop()
     if ix < 0 || ix >= P.nodes.length { continue }
     const n = nodeAt(ix)
-    if n is Block { liveBlock(n.blkStmts, k, rule, dead, work) }
-    else if n is IfStmt { liveChain(ix, k, rule, dead, work) }
-    else { nodeChildrenPush(ix, work) }
+    if n is Block {
+      liveBlock(n.blkStmts, k, rule, dead, work)
+    } else if n is IfStmt {
+      liveChain(ix, k, rule, dead, work)
+    } else if n is BinExpr
+      && n.binOp == "&&"
+      && rule == LIVE_AT_KEY
+      && liveVerdict(n.binLeft, k, rule) == TEST_NEVER {
+      work.push(n.binLeft)
+      armDead(dead, n.binRight)
+    } else {
+      nodeChildrenPush(ix, work)
+    }
   }
   return dead
 }
@@ -121,8 +144,7 @@ export function liveDeadOf(root: i32, k: i32, rule: i32): {[i32]: boolean} {
 // term's pin (`livePinVerdictFn`). A rule is named, not passed, so the walk takes no function value.
 const LIVE_AT_KEY = 0
 export const LIVE_AT_PIN = 1
-// A type test or type match decides by its verdict at the key, and any other condition where it
-// never holds.
+// Only a type test or type match decides, each by its verdict at the key.
 const LIVE_SHAPE = 2
 
 // Test `ix`'s verdict at a join term's pin, which the pin sets around its walk.
@@ -215,8 +237,7 @@ function liveChain(
 function liveVerdict(c: i32, k: i32, rule: i32): i32 {
   if rule == LIVE_SHAPE {
     const u = unwrapParen(c)
-    if shapeTyTestAt(u) { return instLiveVerdictFn(u, k) }
-    return if liveVerdict(c, k, LIVE_AT_KEY) == TEST_NEVER { TEST_NEVER } else { TEST_MAYBE }
+    return if shapeTyTestAt(u) { instLiveVerdictFn(u, k) } else { TEST_MAYBE }
   }
   const own = if rule == LIVE_AT_PIN { livePinVerdictFn(c, k) } else { instLiveVerdictFn(c, k) }
   if own != TEST_MAYBE { return own }

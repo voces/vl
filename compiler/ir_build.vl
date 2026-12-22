@@ -1,5 +1,5 @@
+import { elabDeadInFn } from "./inst_live"
 import { instReadsHeldUnwritten } from "./inst_built_row"
-import { elabShapeDeadInFn } from "./inst_live"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
@@ -7746,7 +7746,8 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
         rep,
       )
     }
-    return irBMiss("capture binding")
+    return neverValueInto(b, oiOf(ibBool, 0), ix, rep)
+      ?? irBMiss("capture binding")
   }
   const listHeld = cr != rep
     && !narrowed
@@ -8364,7 +8365,9 @@ function narrowedLocalRead(
   }
   if ba == "atom" {
     const ak = identUnboxAtomOf(ix, ibFnIx)
-    if ak < 0 { return irBMiss("narrowed read dead") }
+    if ak < 0 {
+      return neverValueInto(b, o, ix, rep) ?? irBMiss("narrowed read dead")
+    }
     // A loop's hoisted receiver reads it the same way again, where the unbox leaves `rep`.
     if irBUnboxKindRep(ak, rep) == rep {
       ib.irReadAgain[ix] = deliverRhs(o, unboxAtom(ak))
@@ -8454,7 +8457,8 @@ function narrowedLocalRead(
   ) {
     return irDeliver(b, o, "retag", ix, rep, -1)
   }
-  return irBMiss("narrowed read")
+  // A read in an arm this instance never takes is `unreachable`.
+  return neverValueInto(b, o, ix, rep) ?? irBMiss("narrowed read")
 }
 
 // Notes node `ix` as a plain field read, kid `k`, the loop prologue may write again
@@ -23086,7 +23090,6 @@ function ifChain(b: i32[], ix: i32) {
     // A decided `is` guard: legacy reads its constant back and writes no then arm. A
     // tag the box lacks is never a covering test, so the arm is not one legacy writes dead.
     const decided = isDecidedFalse(n.ifCond, ibFnIx)
-      || ibFnIx >= 0 && elabShapeDeadInFn(n.ifThen, ibFnIx)
     const no: Opnd = oiOf(ibBool, 0)
     const cat = out.length
     const c = if decided { no } else { irBExpr(out, n.ifCond) }
@@ -24166,7 +24169,10 @@ function build(fnIx: i32, fnPos: i32): string {
   const body = nodeAt(fn.fnBody)
   if !(body is Block) { return "body" }
   const top: i32[] = []
-  if none {
+  // A function made only in an arm its instance never takes has a body no run reaches.
+  if elabDeadInFn(fn.fnBody, fnIx) {
+    irBNode(top, { tpWhy: 0 }, -1, ibNoValue, fn.fnBody)
+  } else if none {
     stmtRun(top, body.blkStmts)
   } else {
     tailReturn(top, body.blkStmts, fn.fnBody)
@@ -26084,13 +26090,18 @@ export function unwrittenCollFresh(
   return irBLetTempTy(b, { lfrTy: dstTy, lfrRead: read }, at, dst, dstTy)
 }
 
-// Value `v` of node `at` at rep `dst` where `at` is typed `never`, else null. No value of it exists:
+// Value `v` of node `at` at rep `dst` where `at` is typed `never` or never runs, else null. No value of it exists:
 // its source, built as `v`, traps (an element read of an empty `never[]` at its bounds check, a
 // call that never returns), so it is `unreachable` at any rep, after `v` is read and dropped.
 function neverValueInto(b: i32[], v: Opnd, at: i32, dst: i32): Opnd | null {
   const u = unwrapParen(at)
   if u < 0 || u >= P.nodes.length { return null }
-  if instTyOrSelf(exprTyOf(u), ibFnIx) != TY_NEVER { return null }
+  if (
+    instTyOrSelf(exprTyOf(u), ibFnIx) != TY_NEVER
+    && !(ibFnIx >= 0 && elabDeadInFn(u, ibFnIx))
+  ) {
+    return null
+  }
   if irBOpRep(v) == dst { return v }
   const rep = if repIsNoValue(dst) { repNodeOfTy(TY_I32) } else { dst }
   return irBLetTempTy(
