@@ -1,0 +1,188 @@
+// A checked module's interface as VL source (docs/architecture/check-reuse.md): the module's own
+// text with each function body no importer's check reads replaced by `while true {}`, and beside it
+// what each such function may write. An importer checked against it takes the ordinary pipeline.
+import {
+  FuncDecl,
+  LetDecl,
+  P,
+  Param,
+  Program,
+  RetStmt,
+  Block,
+  nodeAt,
+  nodeToks,
+  tokKind,
+  tokText,
+} from "./ast"
+import { isIdPart } from "./lexer"
+import { TyFunc, tyAt, tyMayHoldFn, tyToStrUser } from "./check_types"
+import { tyHasTyVar, tyHoldsHole } from "./tyquery"
+import { declTyOf } from "./check_nar_store"
+import { getDecls } from "./check_getter_effects"
+import { inferRetWritten } from "./check_infer_ret"
+import { i32ListHas } from "./listutil"
+import { weStoredText } from "./check_write_effects"
+
+// The interface text, a digest of its tokens (no line or comment moves it), and per cut function
+// its name and its write summaries.
+export type Iface = { text: string, digest: i32, fns: string[], sums: string[] }
+
+const CUT_BODY = " while true {} "
+
+// The names a rendered type may spell with no declaration behind them.
+const PRIMS = [
+  "i8", "u8", "i16", "u16", "i32", "i64", "u32", "u64", "f32", "f64", "v128",
+  "boolean", "string", "null", "void", "never", "true", "false", "Map", "Set",
+]
+
+// The interface of the module parsed at `root` from `src` over tokens `[lo, hi)`; `names` holds what
+// its imports bind. Read once the check has run, while its types are live.
+export function ifaceOf(
+  root: i32,
+  src: string,
+  lo: i32,
+  hi: i32,
+  names: {[string]: boolean},
+): Iface {
+  const fns: string[] = []
+  const sums: string[] = []
+  const out: string[] = []
+  let from = 0
+  let digest = 0x811c9dc5 as i32
+  let at = lo
+  const r = nodeAt(root)
+  if r is Program {
+    const count: {[string]: i32} = Map()
+    for sx in r.progStmts {
+      const nm = declSource(sx)
+      if nm != "" {
+        names[nm] = true
+        count[nm] = (count[nm] ?? 0) + 1
+      }
+    }
+    for sx in r.progStmts {
+      const st = nodeAt(sx)
+      if !(st is FuncDecl) || st.fnBody < 0 || st.fnBody >= nodeToks.length { continue }
+      const close = nodeToks[st.fnBody]
+      const open = openOf(close, lo)
+      const nm = declSource(sx)
+      if open < at || close >= hi || nm == "" || (count[nm] ?? 0) != 1 { continue }
+      const ret = cutRet(st, sx, names)
+      if ret == null { continue }
+      out.push(src.slice(from, P.toks[open].start))
+      out.push(ret)
+      out.push("{" + CUT_BODY + lineBreaks(P.toks[close].line - P.toks[open].line))
+      from = P.toks[close].start
+      digest = digestToks(digest, at, open)
+      digest = digestStr(digest, ret + "{}")
+      at = close
+      fns.push(nm)
+      const sum = weStoredText(sx, st.fnParams.length)
+      sums.push(sum)
+      digest = digestStr(digest, sum)
+    }
+  }
+  digest = digestToks(digest, at, hi)
+  out.push(src.slice(from, src.length))
+  return { text: out.join(""), digest, fns, sums }
+}
+
+// The source name statement `sx` declares as a function or binding, or "".
+function declSource(sx: i32): string {
+  const st = nodeAt(sx)
+  if st is FuncDecl { return sourceName(st.fnName) }
+  if st is LetDecl { return sourceName(st.letName) }
+  return ""
+}
+
+// `name` without the suffix the merge gives a module's declarations.
+export function sourceName(name: string): string {
+  const at = name.lastIndexOf("$m")
+  return if at > 0 { name.slice(0, at) } else { name }
+}
+
+// What to write between a cut function's parameters and its body: "" for a written result, the
+// inferred one's text, or null when an importer's check may read the body. It may for a type
+// parameter, a parameter or result that is open or can hold a function, a getter (its body is held
+// to the getter rules at the declaration), and a one-statement test, which guards its argument.
+function cutRet(st: FuncDecl, sx: i32, names: {[string]: boolean}): string | null {
+  if st.fnTyParams.length > 0 || i32ListHas(getDecls, sx) { return null }
+  for p in st.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 { return null }
+  }
+  const ty = declTyOf(sx)
+  if ty < 0 { return null }
+  const t = tyAt(ty)
+  if !(t is TyFunc) || t.fnRet < 0 { return null }
+  for p in t.fnParamTypes { if !closed(p) { return null } }
+  if !closed(t.fnRet) { return null }
+  const shown = tyToStrUser(t.fnRet)
+  if shown == "boolean" {
+    const b = nodeAt(st.fnBody)
+    if b is Block && b.blkStmts.length == 1 && nodeAt(b.blkStmts[0]) is RetStmt { return null }
+  }
+  if st.fnRet >= 0 && !inferRetWritten(sx) { return "" }
+  return if spelled(shown, names) { ": " + shown + " " } else { null }
+}
+
+function closed(ty: i32): boolean {
+  return ty >= 0 && !tyHoldsHole(ty) && !tyHasTyVar(ty) && !tyMayHoldFn(ty)
+}
+
+// Whether the module can write the rendered type `s`: each word names a primitive, one of `names`
+// or a field.
+function spelled(s: string, names: {[string]: boolean}): boolean {
+  let i = 0
+  while i < s.length {
+    if s[i] == '<' && i + 1 < s.length && s[i + 1] == '?' { return false }
+    if s[i] == '"' {
+      i = i + 1
+      while i < s.length && s[i] != '"' { i = if s[i] == '\\' { i + 2 } else { i + 1 } }
+    }
+    const b = i
+    while i < s.length && isIdPart(s[i]) { i = i + 1 }
+    if i == b { i = i + 1; continue }
+    const w = s.slice(b, i)
+    const field = i < s.length && s[i] == ':'
+    const digit = w[0] >= '0' && w[0] <= '9'
+    if !field && !digit && !names.has(w) && PRIMS.indexOf(w) < 0 { return false }
+  }
+  return true
+}
+
+// The `{` token that `close` ends, or -1.
+function openOf(close: i32, lo: i32): i32 {
+  let depth = 0
+  let i = close
+  while i >= lo {
+    const k = tokKind(i)
+    if k == "RBRACE" { depth = depth + 1 }
+    if k == "LBRACE" { depth = depth - 1 }
+    if depth == 0 { return if i < close { i } else { -1 } }
+    i = i - 1
+  }
+  return -1
+}
+
+function lineBreaks(n: i32): string {
+  let s = ""
+  for _ in 0 until n { s = s + "\n" }
+  return s
+}
+
+function digestStr(h: i32, s: string): i32 {
+  let out = h
+  for c in s { out = (out ^ c) * 16777619 }
+  return (out ^ 255) * 16777619
+}
+
+function digestToks(h: i32, a: i32, b: i32): i32 {
+  let out = h
+  let i = a
+  while i < b {
+    if tokKind(i) != "NEWLINE" { out = digestStr(out, tokText(i)) }
+    i = i + 1
+  }
+  return out
+}

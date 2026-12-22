@@ -1,4 +1,6 @@
 import { initMovesApply } from "./check_init_order"
+import { Iface, ifaceOf, sourceName } from "./iface_store"
+import { weCutSet, weStoringSet } from "./check_write_effects"
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
 import { findingSeverity } from "./finding_sev"
 import { vrIndexReset } from "./value_reach"
@@ -5829,6 +5831,7 @@ function modCompile(emit: i32): i32 {
   crAskArm(banking || wiLiveNow)
   // A bank-served check settles only without deep `is` sites, so a walker expansion would be spent.
   if keep.length > 0 { pinDeepIsHold() }
+  ifaceCutsFile(roots)
   checkProgram(merged)
   if ufcsHomeMissed && !modHomeForce && modHomeHeld() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
@@ -5849,6 +5852,7 @@ function modCompile(emit: i32): i32 {
     }
     return 2
   }
+  if ifaceOn && emit == 0 { ifaceKeep(roots, parsedToks) }
   // The elaboration is the last step of check; emit builds from it. From here a demand is late.
   liveFreeze()
   initMovesApply()
@@ -5891,6 +5895,96 @@ function modCompile(emit: i32): i32 {
     emitNameSection()
     emitSrcSection()
   }
+  return 0
+}
+
+// ── module interfaces (`iface_store.vl`) ──────────────────────────────────────────────────
+// Armed, a clean check keeps every module's interface, by module index.
+let ifaceOn = false
+let ifaces: (Iface | null)[] = []
+// Per module key, the cut functions of the text staged for it, and their summaries.
+let ifaceCuts: {[string]: Iface} = Map()
+
+export function ifaceArm(on: i32): i32 {
+  ifaceOn = on != 0
+  ifaces = []
+  ifaceCuts = Map()
+  return 0
+}
+
+function ifaceKeep(roots: i32[], tokEnd: i32) {
+  ifaces = []
+  for _ in modKeys { ifaces.push(null) }
+  weStoringSet(true)
+  for m, o in modOrder {
+    const names: {[string]: boolean} = Map()
+    for ii in modImpRowsOf(m) { names[impLocal[ii]] = true }
+    for st in progStmtsOf(roots[o]) {
+      const n = nodeAt(st)
+      if n is TypeDecl { names[sourceName(n.tdName)] = true }
+      if n is UnionDecl { names[sourceName(n.udName)] = true }
+    }
+    const hi = if o + 1 < modLoadStart.length { modLoadStart[o + 1] } else { tokEnd }
+    ifaces[m] = ifaceOf(roots[o], modSrcs[m], modLoadStart[o], hi, names)
+  }
+  weStoringSet(false)
+  return 0
+}
+
+function progStmtsOf(root: i32): i32[] {
+  const r = nodeAt(root)
+  return if r is Program { r.progStmts } else { [] }
+}
+
+// Hands the checker the summaries of every cut function this graph holds.
+function ifaceCutsFile(roots: i32[]) {
+  const fns: i32[] = []
+  const sums: string[] = []
+  for m, o in modOrder {
+    const c = ifaceCuts[modKeys[m]]
+    if c != null && c.text == modSrcs[m] {
+      const at: {[string]: i32} = Map()
+      for name, k in c.fns { at[name] = k }
+      for st in progStmtsOf(roots[o]) {
+        const n = nodeAt(st)
+        if n is FuncDecl {
+          const k = at[sourceName(n.fnName)]
+          if k != null {
+            fns.push(st)
+            sums.push(c.sums[k])
+          }
+        }
+      }
+    }
+  }
+  weCutSet(fns, sums)
+  return 0
+}
+
+// Module `m`'s interface text for `which` 0, else its cut functions, one per line, for 1.
+function ifacePart(m: i32, which: i32): string {
+  const f = if m < ifaces.length { ifaces[m] } else { null }
+  if f == null { return "" }
+  if which == 0 { return f.text }
+  return f.fns.join("\n") + "\n" + f.sums.join("\n")
+}
+let ifacePartS = ""
+export function ifacePartLen(m: i32, which: i32): i32 {
+  ifacePartS = ifacePart(m, which)
+  return ifacePartS.length
+}
+export function ifacePartAt(m: i32, which: i32, j: i32): i32 {
+  const c = ifacePartS[j]
+  return c
+}
+export function ifaceDigest(m: i32): i32 {
+  const f = if m < ifaces.length { ifaces[m] } else { null }
+  return if f == null { 0 } else { f.digest }
+}
+// Stages the interface kept for module `m` of the last whole check under its key.
+export function ifaceCutUse(m: i32): i32 {
+  const f = if m < ifaces.length { ifaces[m] } else { null }
+  if f != null { ifaceCuts[modKeys[m]] = f }
   return 0
 }
 

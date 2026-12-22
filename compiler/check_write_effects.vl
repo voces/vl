@@ -513,7 +513,7 @@ function callEffectsOnReal(
   if declIx == -2 { return true }
   const args = callArgPlaces(cn, callIx)
   if declIx == -1 {
-    const ts = callFnValueDecls(cn)
+    const ts = weValueDecls(cn)
     if ts.length > 0 {
       let i = 0
       while i < ts.length {
@@ -717,6 +717,12 @@ export function weCallDeclFnIx(cn: Call, callIx: i32): i32 {
   return d
 }
 
+// The functions a call of a function value may run. A stored summary may not say: a module that is
+// not in this check can store another one.
+function weValueDecls(cn: Call): i32[] {
+  return if weStoring { [] } else { callFnValueDecls(cn) }
+}
+
 // Add the free-variable writes a nested call contributes. An intrinsic contributes none; an opaque
 // callee answers false.
 function callFreeEffects(acc: WeAcc, callIx: i32): boolean {
@@ -725,7 +731,7 @@ function callFreeEffects(acc: WeAcc, callIx: i32): boolean {
     const d = weCallDeclFnIx(cn, callIx)
     if d == -2 { return true }
     if d == -1 {
-      const ts = callFnValueDecls(cn)
+      const ts = weValueDecls(cn)
       if ts.length == 0 { return false }
       let i = 0
       while i < ts.length {
@@ -1097,7 +1103,8 @@ function weCellTag(ix: i32): string {
     weUnresAt(ix * 2)
     return ""
   }
-  return cellTagOfTy(t)
+  // A type index names nothing in another check.
+  return if weStoring { "" } else { cellTagOfTy(t) }
 }
 
 // The write shapes the call at `callIx` contributes at a narrowing's own call site, where a
@@ -1154,7 +1161,7 @@ function weCallShapes(
   }
   if d == -1 && cf is Ident {
     // A binding whose every stored function is known runs one of them.
-    const ts = callFnValueDecls(cn)
+    const ts = weValueDecls(cn)
     if ts.length > 0 {
       const args = callArgPlaces(cn, callIx)
       weAccPart(acc, own)
@@ -1416,5 +1423,102 @@ export function weReset() {
   weProvArg = []
   weLow = WE_NO_LOW
   weOpen = []
+  weCutLoad()
+  return 0
+}
+
+function weCutLoad() {
+  for fnIx, k in weCutFns { weStoredLoad(fnIx, weCutSums[k]) }
+  return 0
+}
+
+// Between `weStoringSet(true)` and `(false)`, every summary is one a check of other modules may
+// read: apart from the ones this check settled for itself.
+let weStoring = false
+export function weStoringSet(on: boolean) {
+  weStoring = on
+  weSums = Map()
+  weShapeSums = Map()
+  weUnresSums = Map()
+  weCutLoad()
+  return 0
+}
+
+// The functions whose body the program holds cut (`iface_store.vl`) and the text of their
+// summaries, which every `weReset` files as settled. Any other fact of a cut body reads as unknown and
+// unbounded for the reason `WE_CUT_MARK`, so what comes of it is an error that spells the mark, never
+// a missing one.
+export const WE_CUT_MARK = "<cut>"
+let weCutFns: i32[] = []
+let weCutSums: string[] = []
+
+export function weCutSet(fns: i32[], sums: string[]) {
+  weCutFns = fns
+  weCutSums = sums
+  return 0
+}
+
+export function weIsCut(fnIx: i32): boolean {
+  return weCutFns.length > 0 && i32ListHas(weCutFns, fnIx)
+}
+
+// Function `fnIx`'s write summaries as text: its parameters' in order, then the free paths, then
+// the shapes. Each is `!` when opaque, else its part count, and each part is its parameter,
+// its length and its spelling.
+export function weStoredText(fnIx: i32, params: i32): string {
+  const out: string[] = []
+  for i in 0 until params { weStoredPut(out, fnWriteEffects(fnIx, i)) }
+  weStoredPut(out, fnWriteFreePaths(fnIx))
+  weStoredPut(out, fnWriteShapes(fnIx))
+  return out.join("")
+}
+
+function weStoredPut(out: string[], s: WeSet) {
+  if s.opaque {
+    out.push("!")
+    return 0
+  }
+  out.push(i32ToStr(s.parts.length) + ":")
+  for id in s.parts {
+    const text = wePartText[id]
+    out.push(i32ToStr(wePartParam[id] + 1) + ":" + i32ToStr(text.length) + ":" + text)
+  }
+  return 0
+}
+
+// Files the summaries `text` holds for function `fnIx`, as `weStoredText` wrote them.
+function weStoredLoad(fnIx: i32, text: string) {
+  const all: WeSet[] = []
+  let i = 0
+  function num(): i32 {
+    let n = 0
+    while text[i] != ':' {
+      n = n * 10 + (text[i] - '0')
+      i = i + 1
+    }
+    i = i + 1
+    return n
+  }
+  while i < text.length {
+    if text[i] == '!' {
+      all.push(weOpaqueSet)
+      i = i + 1
+      continue
+    }
+    const acc = weAccNew(true)
+    const parts = num()
+    for _ in 0 until parts {
+      const param = num() - 1
+      const len = num()
+      weAccId(acc, wePartOf(text.slice(i, i + len), param))
+      i = i + len
+    }
+    all.push(weSetOf(acc))
+  }
+  const key = i32ToStr(fnIx) + "#"
+  const n = all.length - 2
+  for s, k in all.slice(0, n) { weSums[key + i32ToStr(k)] = s }
+  weSums[key + "free"] = all[n]
+  weShapeSums[key + "shape"] = all[n + 1]
   return 0
 }
