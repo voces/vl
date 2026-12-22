@@ -411,7 +411,7 @@ import {
 import { checkNotIntrinsicName } from "./check_node_rules"
 import { declNameRefusal } from "./check_core_state"
 import { isAmbientTyName, tErr } from "./check_relate_core"
-import { entryIsSharedSet } from "./check_shared"
+import { sharedSet } from "./check_shared"
 import { canonRestoreSpellings } from "./check_canon_raw"
 import {
   discLeafCollect,
@@ -5715,7 +5715,7 @@ function modCompile(emit: i32): i32 {
   if lazyCheckNow() { lazyStartSet(roots, merged) }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule() || ifaceLibrary)
-  entryIsSharedSet(ifaceLibrary)
+  ifaceSharedStage(parsedToks)
   expInfSetReExports(reExpTarget, reExpName)
   ifaceCutsFile(roots)
   checkProgram(merged)
@@ -5811,12 +5811,18 @@ function ifaceKeep(roots: i32[], tokEnd: i32) {
   weStoringSet(true)
   for m, o in modOrder {
     if !ifaceWant.has(modKeys[m]) { continue }
-    const names: {[string]: boolean} = Map()
-    for ii in modImpRowsOf(m) { names[impLocal[ii]] = true }
+    const names: {[string]: string} = Map()
+    for ii in modImpRowsOf(m) {
+      const d = if impName[ii] != "" { modIndexOfKey(impKey[ii]) } else { -1 }
+      if d >= 0 {
+        const from = modExportOrigin(d, impName[ii])
+        names[from.oName + modSuffixOf(from.oMod)] = impLocal[ii]
+      }
+    }
     for st in progStmtsOf(roots[o]) {
       const n = nodeAt(st)
-      if n is TypeDecl { names[sourceName(n.tdName)] = true }
-      if n is UnionDecl { names[sourceName(n.udName)] = true }
+      if n is TypeDecl { names[n.tdName] = sourceName(n.tdName) }
+      if n is UnionDecl { names[n.udName] = sourceName(n.udName) }
     }
     const hi = if o + 1 < modLoadStart.length { modLoadStart[o + 1] } else { tokEnd }
     const f = ifaceOf(roots[o], modSrcs[m], modLoadStart[o], hi, names)
@@ -5831,6 +5837,19 @@ function ifaceKeep(roots: i32[], tokEnd: i32) {
   }
   weStoringSet(false)
   return 0
+}
+
+// Tells the checker what of the program this check lacks: nothing, unless it keeps interfaces.
+function ifaceSharedStage(tokEnd: i32) {
+  let lo = 0
+  let hi = 0
+  for m, o in modOrder {
+    if m == 0 && !ifaceLibrary {
+      lo = modLoadStart[o]
+      hi = if o + 1 < modLoadStart.length { modLoadStart[o + 1] } else { tokEnd }
+    }
+  }
+  return sharedSet(ifaceWant.length > 0, lo, hi)
 }
 
 function progStmtsOf(root: i32): i32[] {
@@ -5861,14 +5880,15 @@ function ifaceCutsFile(roots: i32[]) {
   return 0
 }
 
-// Per module, the keys its source imports, each once.
+// Per module, the keys its source imports, each once, and for a project module those of the loaded
+// std modules a method call of it may reach with no import.
 export function modImportTable(): string[][] {
   const out: string[][] = []
   for _ in modKeys { out.push([]) }
   for m, ii in impMod {
-    if impSpecLine[ii] != HOME_EDGE_LINE && !strListHas(out[m], impKey[ii]) {
-      out[m].push(impKey[ii])
-    }
+    const stands = impSpecLine[ii] != HOME_EDGE_LINE
+      || modIsProject(m) && modIndexOfKey(impKey[ii]) >= 0
+    if stands && !strListHas(out[m], impKey[ii]) { out[m].push(impKey[ii]) }
   }
   return out
 }

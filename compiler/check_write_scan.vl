@@ -4,6 +4,7 @@
 // claimed by one. The checker resets the memo tables and asks the questions, and keeps the
 // halves that read the type arena; nothing here reads a type or the scope chain.
 // This module imports `./ast`, `./symbols`, `./listutil` and `./check_suggest`.
+import { checkIsPartial, declIsShared } from "./check_shared"
 import { methodWrites } from "./write_sites"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -1446,7 +1447,7 @@ function cwDeclKeyOf(d: i32): i32 {
 // The initialiser, parens peeled, of the binding `b` (`cwBindingOf`) when it is bound exactly
 // once and never re-pointed, or -1.
 export function cwBoundInitOf(b: i32): i32 {
-  if b < 0 { return -1 }
+  if b < 0 || declIsShared(b) { return -1 }
   cwIxBuild()
   const m = cwBiSlot.get(b)
   if m != null { return m }
@@ -1497,7 +1498,7 @@ export function cwFnValueTargets(b: i32): i32[] {
 
 // `cwFnValueTargets` with [-1] for a set not known, so a binding no call fills is the empty set.
 function cwFvTargetsOf(b: i32): i32[] {
-  if b < 0 { return [-1] }
+  if b < 0 || declIsShared(b) { return [-1] }
   cwIxBuild()
   const s = cwFvSlot[b] ?? -1
   if s >= 0 && s < cwFvSets.length { return cwFvSets[s] }
@@ -1668,9 +1669,16 @@ export function cwSpreadPeers(d: i32): i32[] {
   return out
 }
 
+// Whether a module this check does not hold may re-point the binding declared at `d`: an exported `let`.
+function cwRepointedElsewhere(d: i32): boolean {
+  const n = nodeAt(d)
+  return n is LetDecl && n.letKw != "const" && declIsShared(d)
+}
+
 // Whether an `nm = v` writes the binding declared at `d`.
 export function cwDeclAssigned(d: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
+  if cwRepointedElsewhere(d) { return true }
   cwIxWant()
   const ow = cwOccWalk(d)
   while cwOccNext(ow) {
@@ -1689,6 +1697,7 @@ export function cwDeclAssigned(d: i32): boolean {
 // The functions every `nm = v` writing the binding declared at `d` stores; [] when none writes
 // it, [-1] when one stores a value that is not a function.
 export function cwDeclFnWrites(d: i32): i32[] {
+  if d >= 0 && d < P.nodes.length && cwRepointedElsewhere(d) { return [-1] }
   const out: i32[] = []
   for v in cwDeclWriteValues(d) {
     if !cwFvAddValue(v, out) {
@@ -1762,6 +1771,7 @@ export function cwDeclWriteValues(d: i32): i32[] {
 // Whether no `nm = v` re-points the `let` node `bd`: its initialiser is every value it holds.
 export function cwLetUnwritten(bd: i32): boolean {
   if bd < 0 || bd >= P.nodes.length || !(nodeAt(bd) is LetDecl) { return false }
+  if cwRepointedElsewhere(bd) { return false }
   cwIxWant()
   cwIxBuild()
   const m = cwLuSlot.get(bd)
@@ -1979,11 +1989,13 @@ export function cwListElemFnTargets(bd: i32): i32[] {
 }
 
 // The functions stored at slot `path` under the `let` node `bd`: a field name for a record field,
-// `"[]"` for a list element or a map slot, through any alias; [-1] when one is not a function.
+// `"[]"` for a list element or a map slot, through any alias; [-1] when one is not a function, or when
+// code this check does not hold may store one.
 export function cwPathFnTargets(bd: i32, path: string[]): i32[] {
   const bad: i32[] = [-1]
   const vals: i32[] = []
   const ats: i32[] = []
+  if checkIsPartial() { return bad }
   if cwSlotWrittenValues(cwDeclKeyOf(bd), path, vals, ats) < 0 { return bad }
   const out: i32[] = []
   for v in vals {
@@ -2002,7 +2014,7 @@ export function cwPathFnTargetsFrom(
   const bad: i32[] = [-1]
   const vals: i32[] = []
   const ats: i32[] = []
-  if bd < 0 || bd >= P.nodes.length { return bad }
+  if checkIsPartial() || bd < 0 || bd >= P.nodes.length { return bad }
   const bn = nodeAt(bd)
   if !(bn is LetDecl) { return bad }
   if cwSlotValuesFrom(cwDeclKeyOf(bd), bn.letInit, inits, path, vals, ats) < 0 {
@@ -2021,6 +2033,7 @@ export function cwListElemWriteFnTargets(bd: i32): i32[] {
   const bad: i32[] = [-1]
   const vals: i32[] = []
   const ats: i32[] = []
+  if checkIsPartial() { return bad }
   const n = cwSlotWrittenValues(cwDeclKeyOf(bd), ["[]"], vals, ats)
   if n < 0 { return bad }
   const out: i32[] = []
@@ -2054,7 +2067,7 @@ export function cwLetRepointFnTargets(bd: i32): i32[] {
 // index build reads the binding.
 function cwLexScopeOk(bd: i32): boolean {
   const n = nodeAt(bd)
-  if !(n is LetDecl) || n.letInit < 0 { return false }
+  if !(n is LetDecl) || n.letInit < 0 || declIsShared(bd) { return false }
   if cwFrameOfDecl(bd) == CW_FR_UNKNOWN || cwDeclKeyOf(bd) < 0 { return false }
   cwIxBuild()
   if cwLexTailReads(bd) { return false }
@@ -3006,7 +3019,7 @@ function cwParamArgCalls(pIx: i32, out: i32[], calls: i32[]): boolean {
   if !(pn is Param) { return false }
   if pn.parRest == 1 { return false }
   const f = cwFrameOfDecl(pIx)
-  if f < 0 || f >= P.nodes.length { return false }
+  if f < 0 || f >= P.nodes.length || declIsShared(f) { return false }
   const fd = nodeAt(f)
   if !(fd is FuncDecl) { return false }
   const called = cwLambdaConstOf(f)

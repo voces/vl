@@ -2,22 +2,64 @@
 // text with each function body no importer's check reads replaced by `while true {}`, and beside it
 // what each such function may write. An importer checked against it takes the ordinary pipeline.
 import {
+  ArrayLit,
+  BinExpr,
   Block,
+  Call,
+  FieldInit,
   FuncDecl,
+  Ident,
   LetDecl,
+  NullLit,
+  ObjLit,
   P,
   Param,
   Program,
   RetStmt,
+  Spread,
   i32ToStr,
   nodeAt,
   nodeToks,
   tokKind,
   tokText,
+  unwrapParen,
 } from "./ast"
 import { isIdPart } from "./lexer"
-import { TyFunc, tyAt, tyMayHoldFn, tyToStrUser } from "./check_types"
-import { tyHasTyVar, tyHoldsHole } from "./tyquery"
+import {
+  TyArray,
+  TyFunc,
+  TyMap,
+  TyObj,
+  tyAt,
+  tyElemOf,
+  tyMayHoldFn,
+  tyToStr,
+  tyToStrUser,
+  tyValOf,
+} from "./check_types"
+import { crTyIsScalar, nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
+import { collectRetValues } from "./check_nj_join"
+import { nodeTyOf } from "./check_node_tys"
+import { callDeclFnIx } from "./check_callee"
+import { identDeclOf } from "./symbols"
+import {
+  CW_OCC_ASG,
+  CW_OCC_USE,
+  CW_UP_CALLEE,
+  CW_UP_CMP,
+  CW_UP_ITER,
+  CW_UP_OBJ,
+  CW_UP_RET,
+  CW_UP_TAIL,
+  cwEnclosingFnOf,
+  cwIxCovers,
+  cwIxKind,
+  cwIxNode,
+  cwIxUp,
+  cwIxUpKind,
+  cwOccNext,
+  cwOccWalk,
+} from "./check_write_scan"
 import { declTyOf } from "./check_nar_store"
 import { getDecls } from "./check_getter_effects"
 import { inferRetWritten } from "./check_infer_ret"
@@ -61,14 +103,15 @@ type Cut = {
 }
 
 // The interface of the module parsed at `root` from `src` over tokens `[lo, hi)`, or null when an
-// importer decides the type of something it exports. `names` holds what its imports bind. Read once
+// importer decides the type of something it exports. `names` gives
+// each declared type the module can write its name there. Read once
 // the check has run, while its types are live.
 export function ifaceOf(
   root: i32,
   src: string,
   lo: i32,
   hi: i32,
-  names: {[string]: boolean},
+  names: {[string]: string},
 ): Iface | null {
   const r = nodeAt(root)
   if !(r is Program) { return null }
@@ -77,10 +120,7 @@ export function ifaceOf(
   const count: {[string]: i32} = Map()
   for sx in r.progStmts {
     const nm = declSource(sx)
-    if nm != "" {
-      names[nm] = true
-      count[nm] = (count[nm] ?? 0) + 1
-    }
+    if nm != "" { count[nm] = (count[nm] ?? 0) + 1 }
   }
   const cuts: Cut[] = []
   const words: {[string]: boolean} = Map()
@@ -374,12 +414,13 @@ export function sourceName(name: string): string {
 
 // What to write between a cut function's parameters and its body: "" for a written result, the
 // inferred one's text, or null when an importer's check may read the body. It may for a type
-// parameter, a parameter or result that is open or can hold a function, a getter (its body is held
-// to the getter rules at the declaration), and a one-statement test, which guards its argument.
+// parameter, a parameter or result that is open or can hold a function, a result that may be an
+// object something else holds, a getter (its body is held to the getter rules at the declaration),
+// and a one-statement test, which guards its argument.
 function cutRet(
   st: FuncDecl,
   sx: i32,
-  names: {[string]: boolean},
+  names: {[string]: string},
 ): string | null {
   if st.fnTyParams.length > 0 || i32ListHas(getDecls, sx) { return null }
   for p in st.fnParams {
@@ -393,8 +434,10 @@ function cutRet(
   for p in t.fnParamTypes {
     if !closed(p) { return null }
   }
-  if !closed(t.fnRet) { return null }
-  const shown = tyToStrUser(t.fnRet)
+  if !closed(t.fnRet) || !(crTyIsScalar(t.fnRet) || returnsNew(st.fnBody)) {
+    return null
+  }
+  const shown = tyToStr(t.fnRet)
   if shown == "boolean" && st.fnBody >= 0 && st.fnBody < P.nodes.length {
     const b = nodeAt(st.fnBody)
     if b is Block
@@ -404,36 +447,135 @@ function cutRet(
     }
   }
   if st.fnRet >= 0 && !inferRetWritten(sx) { return "" }
-  return if spelled(shown, names) { ": " + shown + " " } else { null }
+  const own = spelledRet(shown, names)
+  return if own == null { null } else { ": " + own + " " }
+}
+
+// Whether each value body `b` returns is one it makes there, so no name an importer knows holds it.
+function returnsNew(b: i32): boolean {
+  const vs: i32[] = []
+  collectRetValues(b, vs)
+  for v in vs {
+    if !madeHere(v) && !heldOnlyHere(v) { return false }
+  }
+  return vs.length > 0
+}
+
+// Whether `v` reads a binding of its own function that holds what the function makes and nothing
+// else is handed: a container of scalars, or a record of them, that is only read, filled and returned.
+function heldOnlyHere(v: i32): boolean {
+  const x = unwrapParen(v)
+  if x < 0 || x >= P.nodes.length || !flat(nodeTyOf(x)) { return false }
+  const d = identDeclOf(x)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || !madeHere(dn.letInit) { return false }
+  const f = cwEnclosingFnOf(d)
+  if f < 0 { return false }
+  const ow = cwOccWalk(d)
+  while cwOccNext(ow) {
+    const u = cwIxNode[ow.row]
+    if cwIxKind[ow.row] == CW_OCC_ASG {
+      const n = nodeAt(u)
+      const whole = n is BinExpr && nodeAt(unwrapParen(n.binLeft)) is Ident
+      if whole && n is BinExpr && !madeHere(n.binRight) { return false }
+    }
+    if cwIxKind[ow.row] == CW_OCC_USE
+      && (cwEnclosingFnOf(u) != f || !readsOnly(u)) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the read `u` of a binding hands what it holds to nothing but its function's caller.
+function readsOnly(u: i32): boolean {
+  if !cwIxCovers(u) { return false }
+  const k = cwIxUpKind[u]
+  if k == CW_UP_OBJ {
+    // A method the program declares is handed its receiver.
+    const up = cwIxUp[u]
+    if !cwIxCovers(up) || cwIxUpKind[up] != CW_UP_CALLEE { return true }
+    const c = cwIxUp[up]
+    const cn = nodeAt(c)
+    return cn is Call && callDeclFnIx(cn, c) == -2
+  }
+  return k == CW_UP_RET || k == CW_UP_TAIL || k == CW_UP_ITER || k == CW_UP_CMP
+}
+
+function flat(t: i32): boolean {
+  if t < 0 { return false }
+  if crTyIsScalar(t) { return true }
+  const n = tyAt(nonNullTy(t))
+  if n is TyArray { return crTyIsScalar(tyElemOf(n)) }
+  if n is TyMap { return crTyIsScalar(tyValOf(n)) }
+  if !(n is TyObj) { return false }
+  for f in n.objFieldTypes {
+    if !crTyIsScalar(f) { return false }
+  }
+  return true
+}
+
+// Whether `v` refers to no object, or is a literal holding only such values.
+function madeHere(v: i32): boolean {
+  const x = unwrapParen(v)
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is NullLit { return true }
+  if n is ArrayLit { return allMadeHere(n.arrElems) }
+  if n is ObjLit { return allMadeHere(n.objFields) }
+  if n is FieldInit { return madeHere(n.fiValue) }
+  if n is Call && n.callArgs.length == 0 {
+    const f = nodeAt(n.callFn)
+    if f is Ident && (f.identName == "Map" || f.identName == "Set") {
+      return true
+    }
+  }
+  return !(n is Spread) && crTyIsScalar(nodeTyOf(x))
+}
+
+function allMadeHere(vs: i32[]): boolean {
+  for v in vs {
+    if !madeHere(v) { return false }
+  }
+  return true
 }
 
 function closed(ty: i32): boolean {
   return ty >= 0 && !tyHoldsHole(ty) && !tyHasTyVar(ty) && !tyMayHoldFn(ty)
 }
 
-// Whether the module can write the rendered type `s`: each word names a primitive, one of `names`
-// or a field.
-function spelled(s: string, names: {[string]: boolean}): boolean {
+// The rendered type `s` (`tyToStr`) as the module writes it, each declared type by the name `names`
+// gives its declaration here; null when it spells one the module has no name for.
+function spelledRet(s: string, names: {[string]: string}): string | null {
+  let out = ""
   let i = 0
   while i < s.length {
-    if s[i] == '<' && i + 1 < s.length && s[i + 1] == '?' { return false }
+    if s[i] == '#' || s[i] == '<' && i + 1 < s.length && s[i + 1] == '?' {
+      return null
+    }
+    const q = i
     if s[i] == '"' {
       i = i + 1
       while i < s.length && s[i] != '"' {
         i = if s[i] == '\\' { i + 2 } else { i + 1 }
       }
     }
-    const b = i
-    while i < s.length && isIdPart(s[i]) { i = i + 1 }
-    if i == b { i = i + 1; continue }
-    const w = s.slice(b, i)
+    if i == q {
+      while i < s.length && (isIdPart(s[i]) || s[i] == '$') { i = i + 1 }
+    }
+    if i == q || s[q] == '"' {
+      i = i + 1
+      out = out + s.slice(q, i)
+      continue
+    }
+    const w = s.slice(q, i)
+    const own = names[w]
     const field = i < s.length && s[i] == ':'
     const digit = w[0] >= '0' && w[0] <= '9'
-    if !field && !digit && !names.has(w) && PRIMS.indexOf(w) < 0 {
-      return false
-    }
+    if own == null && !field && !digit && PRIMS.indexOf(w) < 0 { return null }
+    out = out + (own ?? w)
   }
-  return true
+  return out
 }
 
 // The `{` token that `close` ends, or -1.
@@ -471,7 +613,9 @@ function digestToks(h: i64, a: i32, b: i32): i64 {
   let out = h
   let i = a
   while i < b {
+    // A run of line breaks reads as one, which may end a statement.
     if tokKind(i) != "NEWLINE" { out = digestStr(out, tokText(i)) }
+    else if i > a && tokKind(i - 1) != "NEWLINE" { out = digestStr(out, "\n") }
     i = i + 1
   }
   return out

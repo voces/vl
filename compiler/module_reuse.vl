@@ -57,8 +57,9 @@ let ruChecked = 0
 const RU_MISSES = 4
 // The interfaces this run computed that the caller's store does not hold.
 let ruNew: i32[] = []
-// Why the last run checked the whole program, or "".
+// Why the last run checked the whole program, or "", and whether that was an error in one module.
 let ruWhy = ""
+let ruFound = false
 
 // Kept from one run to the next on this instance, by module key.
 type Kept = { ask: string, face: Iface, lint: LintRows }
@@ -81,6 +82,7 @@ export function reuseBegin(): boolean {
   ruChecked = 0
   ruNew = []
   ruWhy = ""
+  ruFound = false
   const deps = modImportTable()
   for m in 0 until modKeyCount() {
     const key = modKeyOf(m)
@@ -141,9 +143,14 @@ export function reuseStep(): ReuseStep {
     return "lookup"
   }
   // An entry with no interface moved the type of something it imports, or leaves one open.
-  return if ruAlone(0) && ifaceKept(ruMods[0].key) != null { "served" } else { ruStop("entry") }
+  if !ruAlone(0) { return ruError("entry") }
+  return if ifaceKept(ruMods[0].key) != null { "served" } else { ruStop("entry") }
 }
 
+function ruError(why: string): ReuseStep {
+  ruFound = true
+  return ruStop(why)
+}
 function ruStop(why: string): ReuseStep {
   ruWhy = why
   if T.diags.length > 0 { ruWhy = why + ": " + T.diags[0].tmsg }
@@ -170,7 +177,7 @@ export function reuseAnswer(text: string): ReuseStep {
   if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked {
     return ruStop("changed")
   }
-  if !ruAlone(m) { return ruStop(ruMods[m].key) }
+  if !ruAlone(m) { return ruError(ruMods[m].key) }
   const got = ifaceKept(ruMods[m].key)
   if got == null { return ruStop(ruMods[m].key) }
   ruNew.push(m)
@@ -284,9 +291,19 @@ function ruLoadAll() {
   return 0
 }
 
-// Loads the whole program back for a whole check, which keeps every module's interface. The ones
-// computed before it stay to be filed.
+// The program's whole check: first as if unknown code could reach whatever a module exports, which
+// when clean says of each module what checking it alone says, so every interface is kept; then, where
+// that reports a type error or one module already did, as the program stands. The interfaces computed
+// before it stay to be filed.
 export function reuseWhole(): i32 {
+  const rc = if ruFound { 2 } else { ruWholeOpen() }
+  // A program that does not parse or link reads the same either way.
+  if rc < 2 { return rc }
+  ruLoadAll()
+  return checkSrc()
+}
+
+function ruWholeOpen(): i32 {
   ruLoadAll()
   const want: {[string]: boolean} = Map()
   for u in ruMods {

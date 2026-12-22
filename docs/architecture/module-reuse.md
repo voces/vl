@@ -64,7 +64,7 @@ then `reuseRestore`, which loads the program's own sources back.
 ## Gaps
 
 - A type declared outside a module's imports can still change what the whole check says of a
-  literal with the same fields (known case D20173). The module alone is clean, as M7.1 has it.
+  literal with the same fields (known case D20201). The module alone is clean, as M7.1 has it.
 - An export added to a module moves its digest for every importer, one that does not name it included.
 - An error anywhere costs the whole check.
 
