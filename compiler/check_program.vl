@@ -141,6 +141,7 @@ import {
 } from "./ast"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
+  IO_EXTERN,
   ioBound,
   ioDecl,
   ioLive,
@@ -177,7 +178,6 @@ import {
 import {
   calleeNameOf,
   memberObjOf,
-  memberPropOf,
   opDeclAtNode,
   selfFnOpenSet,
 } from "./check_callee"
@@ -264,7 +264,6 @@ import {
   esScopeBase,
 } from "./check_effect_rows"
 import {
-  ES_EXTERN,
   esBinOverTyVar,
   esBindText,
   esCallArgs,
@@ -274,12 +273,10 @@ import {
   esIsBareName,
   esIsBuiltLiteral,
   esIsTyVar,
-  esMethodDeclOf,
   esRunTarget,
   esScopePush,
   esScopeTruncate,
   esSiteCallee,
-  esUfcsCallee,
 } from "./check_escape_parts"
 import {
   builtinCollNorm,
@@ -416,7 +413,6 @@ import {
   shapeAdaptRecStorageSet,
   sourceBuildTy,
 } from "./check_leaf_steps"
-import { isLitNode } from "./check_literals"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   isTyColCapSet,
@@ -6083,11 +6079,12 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is BoolLit { return 0 }
   if n is NullLit { return 0 }
   if n is Ident {
-    if esLocalKind(n.identName) < 0 {
-      const d = identDeclOf(ix)
-      const fd = esRunTarget(d)
-      if fd >= 0 && fd == d { esTouchEdgeTo(r, fd) }
-      if fd == ES_EXTERN { esRows.ext[r] = true }
+    const fd = identDeclOf(ix)
+    if esLocalKind(n.identName) < 0
+      && fd >= 0
+      && fd < P.nodes.length
+      && nodeAt(fd) is FuncDecl {
+      esTouchEdgeTo(r, fd)
     }
     return gcIdent(r, n, ix)
   }
@@ -6337,7 +6334,6 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   const local = kind >= 0
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
   if d >= 0 { return gcAdd(c, gcCallDecl(r, d, esCallArgs(n), ix)) }
-  if d == ES_EXTERN { esRows.ext[r] = true }
   if callee is Ident {
     const nm = callee.identName
     if !local && !(moduleGlobals[nm] ?? false) {
@@ -6722,12 +6718,10 @@ function checkInitOrder(root: i32) {
   }
   let i = 0
   while i < ioSite.length {
-    const fn = ioRuns(i)
-    const graded = ioGraded(mv, i, fn)
-    if graded && ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
-    // Naming a function runs nothing, but its value captures a local literal `const` by value.
-    if graded || fn >= 0 && ioBound.has(ioSite[i]) {
-      ioDemandBody(mv, fn, ioSite[i], !graded)
+    const fn = esRunTarget(ioDecl[i])
+    if ioGraded(mv, i, fn) {
+      if ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
+      ioDemandBody(mv, fn, ioSite[i])
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       for x in ioReentered(i, fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
@@ -6737,7 +6731,7 @@ function checkInitOrder(root: i32) {
   ioPlanSave(mv)
   i = 0
   while i < ioSite.length {
-    const fn = ioRuns(i)
+    const fn = esRunTarget(ioDecl[i])
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       mv.own = ioOwnBinding(i)
@@ -6778,26 +6772,10 @@ function ioEndOpen(stmts: i32[]): boolean {
   return false
 }
 
-// What run point `i` runs, asked once every type is known: a member call its receiver's member
-// (`esUfcsCallee`), any other site what its declaration does (`esRunTarget`).
-function ioRuns(i: i32): i32 {
-  const decl = ioDecl[i]
-  if decl == ES_EXTERN { return decl }
-  const site = ioSite[i]
-  // A member call is recorded at the call and at its callee.
-  const callee = memberPropOf(site) != "" && site < cwIxParent.length
-  const call = if callee { cwIxParent[site] } else { site }
-  const c = if call >= 0 { nodeAt(call) } else { nodeAt(site) }
-  if c is Call && memberPropOf(c.callFn) != "" && esMethodDeclOf(call) == decl {
-    if !callee || c.callFn == site { return esUfcsCallee(c.callFn, call) }
-  }
-  return esRunTarget(decl)
-}
-
 // The entry-module exports run point `i`, running `fn`, may re-enter: every one when it calls
 // an `extern` or `fn` reaches such a call, since the host may call any of them back (S3.2).
 function ioReentered(i: i32, fn: i32, exports: i32[]): i32[] {
-  if fn == ES_EXTERN { return exports }
+  if ioDecl[i] == IO_EXTERN { return exports }
   if fn < 0 { return [] }
   const r = esDeclRow(fn)
   if r < 0 || r >= esRows.ext.length || !esRows.ext[r] { return [] }
@@ -6921,14 +6899,12 @@ function ioDemandTop(mv: IoMoves, fn: i32, t: i32) {
 }
 
 // Site `site` in a body runs `fn`: each local of that body `fn` reads that is declared after it
-// moves above the statement of its block holding `site`, where it can; only a literal `const`
-// when `lits`, a move no run can observe.
-function ioDemandBody(mv: IoMoves, fn: i32, site: i32, lits: boolean) {
+// moves above the statement of its block holding `site`, where it can.
+function ioDemandBody(mv: IoMoves, fn: i32, site: i32) {
   const r = esDeclRow(fn)
   if r < 0 || r >= esRows.touchRd.length { return 0 }
   for d in esRows.touchRd[r].keys() {
     if ioMayMove(d)
-      && (!lits || ioLitConst(d))
       && !esRows.touchWr[r].has(d)
       && !mv.top.at.has(d)
       && cwEnclosingFnOf(d) == cwEnclosingFnOf(site)
@@ -6943,13 +6919,6 @@ function ioDemandBody(mv: IoMoves, fn: i32, site: i32, lits: boolean) {
     }
   }
   return 0
-}
-
-// Whether `d` is a `const` of a literal, a folded constant included.
-function ioLitConst(d: i32): boolean {
-  const ld = nodeAt(d)
-  if !(ld is LetDecl) || ld.letKw != "const" || ld.letInit < 0 { return false }
-  return isLitNode(ld.letInit)
 }
 
 // The statement of container `box` that holds node `x`, or -1.

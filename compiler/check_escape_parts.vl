@@ -14,19 +14,18 @@ import {
   OptMember,
   P,
   externLinkOf,
-  externMayCallBack,
   getDeclPropOf,
   nodeAt,
   opDeclLabel,
   opDeclOpOf,
+  ufcsAliasAtSite,
 } from "./ast"
 import { TyLit, TyPrim, TyVar, tyAt, tyToStr } from "./check_types"
-import { cwPeel, fnDeclIx } from "./check_write_scan"
+import { cwPeel, declFirstParamIsSelf, fnDeclIx } from "./check_write_scan"
 import { nomErasedTyIx } from "./check_ty_rep"
 import { nodeTyIxOf } from "./check_node_tys"
 import { esRows } from "./check_effect_rows"
 import {
-  memberCalleeFn,
   memberObjOf,
   memberPropOf,
   opDeclAtNode,
@@ -122,13 +121,9 @@ export function esIsTyVar(ty: i32): boolean {
   return t is TyVar
 }
 
-// What a name that runs an `extern` function the host may call back from runs (`esRunTarget`).
-export const ES_EXTERN = -3
-
-// The `FuncDecl` call `n` at `ix` inside `owner` reaches statically, `ES_EXTERN` through a
-// `const` that names one, or -1 (an extern called by its own name included).
+// The `FuncDecl` call `n` at `ix` inside `owner` reaches statically, or -1 (an extern is none).
 // `kind` binds the callee name in the owner's scope (`esLocalKind`): 3 a local function, -1 a
-// binding outside the owner, which runs what its declaration does (`esRunTarget`);
+// binding outside the owner, which runs the function its declaration does (`esRunTarget`);
 // another local runs a value. A member call resolves to its `self`-function (`esUfcsCallee`).
 export function esCalleeDecl(owner: i32, n: Call, ix: i32, kind: i32): i32 {
   if owner < 0 || owner >= P.nodes.length { return -1 }
@@ -143,8 +138,7 @@ export function esCalleeDecl(owner: i32, n: Call, ix: i32, kind: i32): i32 {
 }
 
 // The function a binding `decl` runs when called or named: the function itself, or the one a
-// `const` holds by name or as a lambda, through any chain of names; `ES_EXTERN` when the chain
-// ends at an `extern` the host may call back from; -1 for any other binding.
+// `const` holds by name or as a lambda, through any chain of names; -1 for any other binding.
 export function esRunTarget(decl: i32): i32 {
   let d = decl
   const seen: {[i32]: boolean} = Map()
@@ -158,7 +152,6 @@ export function esRunTarget(decl: i32): i32 {
     if init is FuncDecl { return n.letInit }
     if !(init is Ident) { return -1 }
     d = identDeclOf(n.letInit)
-    if d < 0 && externMayCallBack(init.identName) { return ES_EXTERN }
   }
   return -1
 }
@@ -171,12 +164,17 @@ export function esLocalFn(d: i32): boolean {
   return false
 }
 
-// The `self`-function the member callee at node `calleeIx` (`.` or `?.`) of call `ix` runs
-// (`memberCalleeFn`), or -1 when it is not a member or runs a value or a built-in method.
+// The `self`-function the member callee at node `calleeIx` (`.` or `?.`) of UFCS call `ix`
+// resolves to, or -1 when the callee is not a member, is a field holding a function, or names a
+// built-in method.
 export function esUfcsCallee(calleeIx: i32, ix: i32): i32 {
-  if memberPropOf(calleeIx) == "" { return -1 }
-  const d = memberCalleeFn(calleeIx, ix)
-  return if d >= 0 { d } else { -1 }
+  const prop = memberPropOf(calleeIx)
+  if prop == "" || esCalleeIsField(calleeIx) { return -1 }
+  if memberDeclOf(ix) >= 0 { return esMethodDeclOf(ix) }
+  const name = ufcsAliasAtSite(ix, prop)
+  const u = fnDeclIx[name] ?? -1
+  if u >= 0 && declFirstParamIsSelf(name) { return u }
+  return -1
 }
 
 // The `self`-function the binder recorded for member call `ix`, or -1 when it recorded none or

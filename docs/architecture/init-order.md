@@ -70,31 +70,20 @@ run-time guard deciding by spelling what the checker resolved.
 2. **The check (partial).** Run points come from the one site table: the listener
    (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
    call, which the binder records before the walk, is recorded again from its record
-   (`memberDeclOf`) when the walk reaches it. What a site runs is asked when the rows are graded,
-   once every type is known, and the effect walk's edges read the same two answers. A name runs
-   what `compiler/check_escape_parts.vl:esRunTarget` follows its `const`s to, a function or an
-   `extern` that may call back; a member call runs what
-   `compiler/check_callee.vl:memberCalleeFn` ([`member-call`](member-call.md)) picks for its
-   receiver's type. A `const` that names a local function is no run point and refuses nothing. The
-   function's value captures a local literal `const` by value, so the move plan places such a
-   `const` above the name; a body's other late local is a cell the closure shares. A top-level
-   run point grades the locals of its own statement's blocks by source order, as a body's run
-   point grades its body's. Open:
+   (`memberDeclOf`) when the walk reaches it. A called name resolves through
+   `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
+   point and the effect walk's call edge. A top-level run point grades the locals of its own
+   statement's blocks by source order, as a body's run point grades its body's. Open:
    - a call through a field holding a function is graded where the function escapes, not where
      it runs;
-   - a top-level block's local that is not a literal `const` is captured by a function named above
-     it before the value is written, since a top-level block has no shared cells;
-   - a method call of a `const` lambda with a `self` parameter is no run point, nor is one at an
-     open receiver that several `self`-functions admit;
-   - a body that passes or returns a `const` naming a function is not charged with what the function
-     reads;
-   - a function stored in its own binding's literal is let through at the top level only, where
-     S3.2 lets it through in a body too;
+   - creating a function value that reads a never-written local is not a run point;
+   - a member call is charged to the `self`-function the binder named by spelling, even when a
+     built-in method takes the call;
+   - a `const` naming an `extern` is not a host re-entry, since the re-entry is decided from the
+     spelled name;
    - only a top-level statement that names a function is known to run nothing;
    - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
-3. **The move plan (partial).** A program's bytes change only when a move fires. Open: a write
-   between through a `const` list, a parameter or an alias (`xs.pop()`), or to a parameter
-   itself, does not stop a move.
+3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.

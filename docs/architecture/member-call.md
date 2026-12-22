@@ -64,10 +64,11 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   `compiler/check_annot_resolve.vl:lmCallRetTy` (a union of maps' rung-3 result, which the
   checker and a pin share).
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
-  `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:memberCalleeFn` (the callee the
-  write effects and the start order both take; at an open receiver
+  `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:memberCalleeFn` (the callee
+  whose writes a call is charged with; at an open receiver whose type has a built-in of the name,
   `compiler/check_demands.vl:selfFnOpenAt` picks from every `self`-function that admits its class:
-  one stands for each instance's pick, and several, or a `self` lambda, are an unknown callee),
+  one stands for each instance's pick, and several, or a binding assigned again, are an unknown callee; for any other name the
+  binder's one recorded declaration stands, so another overload's writes are missed),
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
   read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
   `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through
