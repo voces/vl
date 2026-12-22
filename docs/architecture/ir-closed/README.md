@@ -146,32 +146,33 @@ value at the tested type and a member that may pass is stored apart (`IS_ARM`,
 `compiler/ir_eq.vl:isRootMode`), a value stored apart from that type never passes; the checker's own
 test of the one arm it then reads (a node marked `IS_FIT_ARM`) is lowered the same way.
 
-The builder hands the plan the value, its type and the tested type
-(`compiler/ir_build.vl:planTest`, one `RIs`). Before that it picks only what is no question of
-type fit: the open-mark or emptiness test of an empty list, and a constant where the checker's flow
-never reaches the read or a brand is tested against another or its base
+The builder hands the plan the value, its type and the tested type (`compiler/ir_build.vl:planTest`,
+one `RIs`). Before that it picks only what is no question of type fit: the open-mark or emptiness
+test of an empty list, and a constant where the tested type is the one the checker reads the operand
+at, the checker's flow never reaches the read or a brand is tested against another or its base
 (`compiler/emit_plan_union.vl:isUnmet`). The value's type is its storage's where the checker
 narrowed a boxed read, since the box keeps its arms, and the declared type where the test names a
 number literal, which lands on a declared member whichever one an instance holds
 (`compiler/emit_plan_union.vl:isOperandTyAt`). A value an instance holds as a scalar is judged at
-that scalar, though a passed test of a wider union types its reads there. What the types alone settle
-(`compiler/ir_eq.vl:isStaticAns`) is written as a constant, so an arm no value reaches is not
+that scalar, though a passed test of a wider union types its reads there. What the types alone
+settle (`compiler/ir_eq.vl:isStaticAns`) is written as a constant, so an arm no value reaches is not
 lowered. A function choice held as one tag is asked member by member (`isFnFit`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
 depth, and the `else` cannot take that member either, the test is refused by name
-(`compiler/ir_eq.vl:isRootMode`). So is a test of a union of maps stored alike that differ in key
-or in being a set (`compiler/check_type_test.vl:testWhy`). The arm counts as reading it
-where the function, or the module's top level, names the value, except in the `else` the test alone
-decides, or where the variable or a field of its record is itself a type test's or null compare's
-operand or a write's target (`compiler/check_type_test.vl:asksOnly`): a longer place, such as
-`x.w[0]`, loads what holds it. A read that keeps the operand's type converts a field out
-of a box and reads a nested record a field at a time, so neither is apart. A list or
-map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
-followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
-returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
-apart from its result, or, in a union, from the member it belongs to there.
+(`compiler/ir_eq.vl:isRootMode`). So is a test of a union of maps stored alike that differ in key or
+in being a set (`compiler/check_type_test.vl:testWhy`). The arm counts as reading it where the
+function, or the module's top level, reads the variable or a place in it at a type the checker
+narrowed (`compiler/check_type_test.vl:readsName`), except in the `else` the test alone decides. A
+place that is itself a type test's operand, a variable compared with `null` and a write's target
+load what is stored (`compiler/check_type_test.vl:asksOnly`), so they read nothing apart. A read
+that keeps the operand's type converts a field out of a box and reads a nested record a field at a
+time, so neither is apart. A list or map field below the operand is still refused where it is stored
+apart from the pattern's. A cast is the same test followed by the member's payload
+(`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the returned miss or the trap. It is
+refused likewise (`isCastWhy`) where a passing member is stored apart from its result, or, in a
+union, from the member it belongs to there.
 
 A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
 member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
@@ -281,7 +282,12 @@ until a read of the arm converts it, the test of one program may flip as its arm
 Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
 `RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
 the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
-`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function.
+`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
+`RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
+(`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
+delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
+(`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
+tag where the wide field has a member the read's type lacks.
 
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.

@@ -25,6 +25,7 @@ import {
   objFieldType,
   tyArrayElemIx,
   tyAt,
+  tyHasHole,
   tyKeyOf,
   tySame,
   tyToStrUser,
@@ -38,6 +39,7 @@ import {
   primNameOf,
   subWordHi,
   subWordLo,
+  tyHasTyVar,
   tyMapValOf,
 } from "./tyquery"
 import {
@@ -46,6 +48,7 @@ import {
   parseI64Pair,
 } from "./emit_bignum"
 import { listElemUnbound } from "./check_hole_links"
+import { narrowedFromTyOf, nodeTyIxOf } from "./check_node_tys"
 import { isThenCase, isThenTy } from "./check_narrow_flow"
 import {
   BinExpr,
@@ -341,16 +344,20 @@ function rootNameOf(ix: i32): string {
   return ""
 }
 
-// Whether the subtree at `ix` reads a variable named `nm` where test `at` may have passed: elsewhere
-// than where the place alone is asked about (`asksOnly`), and in no `else` of an `if` only `at`
-// passing would skip.
+// Whether the subtree at `ix` reads a place in variable `nm` at a narrowed type (`loadsNarrowed`) where
+// test `at` may have passed: not its own operand nor one loaded as it is stored (`asksOnly`), and in
+// no `else` of an `if` only `at` passing would skip.
 function readsName(ix: i32, nm: string, at: i32): boolean {
   let cur = ix
   while cur >= 0 {
     const n = nodeAt(cur)
-    if n is Ident { return n.identName == nm }
+    if n is Ident { return n.identName == nm && loadsNarrowed(cur) }
+    // A place is read whole: what holds it is loaded as it is stored unless the read is narrowed.
+    if (n is Member || n is Index) && rootNameOf(cur) == nm {
+      return loadsNarrowed(cur) || n is Index && readsName(n.idxIndex, nm, at)
+    }
     for k in nodeSpineChildren(cur) {
-      const own = rootNameOf(k) == nm && asksOnly(cur, k)
+      const own = cur == at || rootNameOf(k) == nm && asksOnly(cur, k)
       const missed = n is IfStmt && k == n.ifElse && unwrapParen(n.ifCond) == at
       if !own && !missed && readsName(k, nm, at) { return true }
     }
@@ -360,17 +367,31 @@ function readsName(ix: i32, nm: string, at: i32): boolean {
   return false
 }
 
-// Whether node `ix` reads nothing out of its operand `k`, a variable or a field of its own record: a
-// type test's or null compare's operand, or a write's target. A longer place loads what holds it.
+// Whether place `ix`, or a place holding it, is a read the checker narrowed out of its storage, or its
+// root's type is open, which an instance may narrow.
+function loadsNarrowed(ix: i32): boolean {
+  let x = ix
+  while x >= 0 {
+    if narrowedFromTyOf(x) >= 0 { return true }
+    const n = nodeAt(x)
+    const t = nodeTyIxOf(x)
+    if n is Ident { return t < 0 || tyHasTyVar(t) || tyHasHole(t) }
+    const kids = nodeSpineChildren(x)
+    x = if kids.length > 0 { kids[0] } else { -1 }
+  }
+  return false
+}
+
+// Whether node `ix` loads its operand `k` as it is stored: a type test's variable or field of its own
+// record, a null compare's variable, or a write's target. Any other operand is loaded at its type.
 function asksOnly(ix: i32, k: i32): boolean {
   const n = nodeAt(ix)
   const p = nodeAt(unwrapParen(k))
-  if !(p is Ident) && !(p is Member && nodeAt(unwrapParen(p.memObj)) is Ident) {
-    return false
-  }
+  const field = p is Member && nodeAt(unwrapParen(p.memObj)) is Ident
+  if !(p is Ident) && !field { return false }
   if !(n is BinExpr) { return n is IsExpr }
   if n.binOp == "=" { return n.binCompound == "" && k == n.binLeft }
-  if n.binOp != "==" && n.binOp != "!=" { return false }
+  if field || n.binOp != "==" && n.binOp != "!=" { return false }
   return nodeAt(n.binLeft) is NullLit || nodeAt(n.binRight) is NullLit
 }
 

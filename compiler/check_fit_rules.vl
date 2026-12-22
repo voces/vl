@@ -760,6 +760,7 @@ import {
   nulLitUnionPeelTy,
   nullableInnerOrNone,
   numLitByValueMember,
+  numericRepsApart,
   primIsSubWord,
   primNameOf,
   tyAdmitsNull,
@@ -13570,6 +13571,8 @@ export function litSetMeetTy(obj: i32, chk: i32): i32 {
   flattenLits(base, own)
   if own.length == 0 { return -1 }
   if assignable(chk, base) { return -1 }
+  // A number literal set is tested by value at the member it lands on (T3.3).
+  if numLitByValueMember(base, chk) >= 0 { return -1 }
   // Membership compares lexemes, so `"\u{e9}"` and `"é"` would look disjoint: an escape on
   // either side keeps the tested set as written, refused unless it fits.
   if litSetHasEscape(base) || litSetHasEscape(chk) { return -1 }
@@ -13606,15 +13609,18 @@ export function litBaseMeetTy(obj: i32, chk: i32): i32 {
   const vs: i32[] = []
   flattenVariantsInto(base, vs)
   const keep: i32[] = []
+  let own = false
   for v in vs {
     if v >= 0 {
       const vt = tyAt(v)
       if vt is TyLit {
         if tySame(litBaseTy(vt), chk) { keep.push(v) }
+      } else if assignable(chk, v) && !numericRepsApart(v, chk) {
+        own = true
       }
     }
   }
-  if keep.length == 0 || assignable(chk, base) { return -1 }
+  if keep.length == 0 || own { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -13668,6 +13674,7 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
         && (tyTestIsMember(m, c)
         || tySame(m, c)
         || f == TT_COVERED && assignable(c, m))
+        && tyTestKeepsAll(m, c)
     }
     if own { selves = selves + 1 }
   }
@@ -13675,6 +13682,14 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
   if keep.length == 0 || selves == keep.length { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
+}
+
+// Whether every value of record `c` is one of record `m` with no number widened; any other pair is
+// left to the caller's assignability.
+function tyTestKeepsAll(m: i32, c: i32): boolean {
+  return !(tyAt(m) is TyObj)
+    || !(tyAt(c) is TyObj)
+    || isArmSetFit(m, c) == TT_COVERED
 }
 
 // Whether `t`, a union or nullable read member-wise, has a record or list of records among its
