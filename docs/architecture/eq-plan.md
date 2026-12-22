@@ -60,8 +60,9 @@ element or a field alike.
 **One builder.** A compare of two numbers, booleans, atoms or strings, and a null test, is the
 operator's own. For any other pair `ir_build.vl:valEq` builds both operands in written order, a union held at its box,
 and hands them to one node (`RValEq`). The lowering calls the `$eq` of the two reps. Two operands that read
-back as one scalar primitive compare inline. A box member that is a function or a map meets no
-other class (`eqPlanClass`), and a record member answers for every box tag its rows ride
+back as one scalar primitive compare inline. A function, map or vector meets no value of
+another class (`eqPlanClass`), a nullable function or map is compared by its null alone
+(`eqRepNullTested`), and a record member answers for every box tag its rows ride
 (`eqRecTags`).
 
 **Identity.** `===` and `!==` ([E3.4](../spec/expressions.md#e3-4)) build as `RIdentityEq`: each
@@ -97,5 +98,9 @@ with its own model of the relation.
   relation.
 - `ir_lower_ref.vl:lowerValEqWrite` recovers two list operands by their nodes
   (`wasmEmit.vl:listEqOperandTail`) before their `$eq`. It goes when `valEq` delivers them recovered.
+- A nested or nullable list of number literals (`(1 | 2)[][]`) shares its rep with its base's list
+  but not its box tag, and `unionArmOf` finds a tag through the rep's one recorded type, so in a
+  program with both, a union holding either reads as holding neither (known D20112). It goes when
+  the two lists share a tag.
 - The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
   `eqApart`; a body's `==` is refused at the instance by re-checking the body.

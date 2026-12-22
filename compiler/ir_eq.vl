@@ -103,6 +103,11 @@ export function eqRepRowsReset() {
   gKeyHelpOp = []
   gKeyHelpArg = []
   gKeyHelpFn = []
+  return 0
+}
+
+// Forgets the answers held by rep, which names another type in the next program.
+export function eqPlanReset() {
   eqPlanMemo = Map()
   eqPlanSeenHits = 0
   eqBoxRecsOf = Map()
@@ -328,15 +333,13 @@ export function eqMemberPlan(a: i32, b: i32): i32 {
 // `eqPairPlan` of `a` and `b` judged where `at` says (`EQ_AT_*`), `sl`/`sr` the pairs already
 // being judged (a recursive type meets where its own pair does).
 function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  // Storage is judged before the seen set: a pair being judged meets again only where it is read.
-  if eqAtHas(at, EQ_AT_NESTED) && (!eqNestedSide(a) || !eqNestedSide(b)) {
-    return -1
-  }
+  // A pair that shares no value is never read, so only one that meets asks for its storage.
+  const held = !eqAtHas(at, EQ_AT_NESTED) || eqNestedSide(a) && eqNestedSide(b)
   let k = 0
   while k < sl.length {
     if sl[k] == a && sr[k] == b {
       eqPlanSeenHits = eqPlanSeenHits + 1
-      return 1
+      return if held { 1 } else { -1 }
     }
     k = k + 1
   }
@@ -346,11 +349,13 @@ function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   const hits = eqPlanSeenHits
   sl.push(a)
   sr.push(b)
-  const p = eqPlanCore(a, b, at, sl, sr)
+  const q = eqPlanCore(a, b, at, sl, sr)
+  const p = if q == 1 && !held { -1 } else { q }
   sl.pop()
   sr.pop()
-  // A pair judged without leaning on a pair still being judged is final for the compilation.
-  if eqPlanSeenHits == hits { eqPlanMemo.set(key, p) }
+  // A pair judged without leaning on a pair still being judged is final for the compilation, but
+  // one that declines may be waiting for a layout row.
+  if p >= 0 && eqPlanSeenHits == hits { eqPlanMemo.set(key, p) }
   return p
 }
 
@@ -407,11 +412,9 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
 function eqAtHas(at: i32, bit: i32): boolean { return (at & bit) != 0 }
 
 // Whether rep `r` is read at a list element's or record field's storage: a plain value, a box, a
-// nullable boolean or atom at its sentinel, or a string, list or record at its null reference.
+// nullable boolean or atom at its sentinel, or a reference at its null.
 function eqNestedSide(r: i32): boolean {
-  const n = repNodeAt(r)
-  if !(n is RNullable) { return true }
-  return eqUnionSide(r) >= 0 || n.rnDisc == 1 && eqRepRec(r) >= 0
+  return !(repNodeAt(r) is RNullable) || eqUnionSide(r) >= 0
 }
 
 // Two single values that no storage reads alike: 1 for an atom beside a string (the atom read as
@@ -458,8 +461,8 @@ function eqListPlan(la: i32, lb: i32, at: i32, sl: i32[], sr: i32[]): i32 {
 
 // Whether list rep `l` is stored at the list kind its element is read at: a number, boolean, atom
 // or `null` (a nullable one at its sentinel) at its number kind, a string at the string list, a
-// list at a filed ref slot, a record or a box at a ref slot whose backing holds the reference its
-// pair's `$eq` takes (`eqParamRep`).
+// nullable function or map at a filed ref slot, a list, record or box at a ref slot whose backing
+// holds the reference its pair's `$eq` takes (`eqParamRep`).
 function eqListHeld(l: i32): boolean {
   const k = eqRepKind(l)
   if k < 0 { return false }
@@ -469,8 +472,8 @@ function eqListHeld(l: i32): boolean {
   if eqRepIsStr(e) { return k == LBK_STR_LIST }
   const s = eqRepSlot(l)
   if k != LBK_REF || s < 0 { return false }
-  if eqRepList(e) >= 0 { return true }
-  const h = eqParamHeap(e)
+  if eqRepNullTested(e) { return true }
+  const h = if eqRepList(e) >= 0 { eqRepWrapIdx(eqRepList(e)) } else { eqParamHeap(e) }
   return h >= 0 && s < rlElemHeap.length && rlElemHeap[s] == h
 }
 
@@ -732,8 +735,8 @@ export function listRepHeaps(l: i32): i32[] {
 }
 
 // How a union compare operand of rep `r` holds its value: 0 a plain number, boolean, string, list
-// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a string, list or record
-// whose null is the null reference, 3 a boolean or 4 an atom id at its null sentinel
+// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a reference whose null is
+// the null reference, 3 a boolean or 4 an atom id at its null sentinel
 // (`eqRepNullSentinel`), 5 a plain atom id; -1 for a rep no union compare reads.
 export function eqUnionSide(r: i32): i32 {
   const n = repNodeAt(r)
@@ -742,12 +745,24 @@ export function eqUnionSide(r: i32): i32 {
     RPrim => if eqArmKind(r) >= 0 && n.rpK != "null" { 0 } else { -1 }
     RBox => 1
     RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1
-      && (eqRepIsStr(n.rnInner) || eqArmKind(n.rnInner) == 7 || eqRepRec(r) >= 0) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
+      && (eqRepIsStr(n.rnInner)
+      || eqArmKind(n.rnInner) == 7
+      || eqRepRec(r) >= 0
+      || eqRepNullTested(r)) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
     RList => if eqArmKind(r) == 7 { 0 } else { -1 }
     RRecord => if eqRepRec(r) == r { 0 } else { -1 }
     RAtom => 5
     RMap | RClosure | RUnsup | RNoValue | RRaw => -1
   }
+}
+
+// Whether rep `r` is a nullable function or map, compared only by its null: its value meets no
+// value of another class.
+export function eqRepNullTested(r: i32): boolean {
+  const n = repNodeAt(r)
+  if !(n is RNullable) || n.rnDisc != 1 { return false }
+  const i = repNodeAt(n.rnInner)
+  return i is RClosure || i is RMap
 }
 
 // Whether side `s` (`eqUnionSide`) holds an atom by its interned id.
@@ -1003,9 +1018,10 @@ function eqMemberHeld(r: i32, x: i32): boolean {
 }
 
 // Whether element reps `a` and `b` are read alike from one storage: one number kind other than
-// `null`'s, or two strings.
+// `null`'s, two strings, or two boxes, whose tags say what they hold.
 function eqElemsReadAlike(a: i32, b: i32): boolean {
   const k = eqRepNumKind(a)
   if k >= 0 { return k != 6 && k == eqRepNumKind(b) }
   return eqRepIsStr(a) && eqRepIsStr(b)
+    || eqUnionSide(a) == 1 && eqUnionSide(b) == 1
 }
