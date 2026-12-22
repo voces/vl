@@ -1,8 +1,7 @@
 # Capability probes — the gaps the corpus cannot see
 
-`scripts/goal-scoreboard.vl` measures the standing goal against the distilled cases. The
-corpus is generated over a fixed set of axes, so **it can only score a gap it has a program
-for**, and `runs` can climb to 100% while a capability refusal stands untouched.
+`tests/cases/distilled/` holds programs generated over a fixed set of axes, so **it can only show a
+gap it has a program for**: every one can run while a capability refusal stands untouched.
 
 This directory is the answer to that. One `.vl` per gap, each a program the type system accepts
 and codegen refuses. Every probe here **must eventually run**; until it does it is a standing
@@ -102,7 +101,7 @@ never descends into it.
 
 A probe earns its place by being reached by NO corpus cell. Check before adding:
 
-    vl run scripts/goal-scoreboard.vl -- --sites | grep ZERO
+    grep -rF '<the literal it refuses with>' tests/cases   # no hit
 
 Write the smallest program that reaches the refusal, put the expected output in a header
 comment, and name the file after the capability rather than after a row id — rows close, and
@@ -116,16 +115,11 @@ be large enough to deserve an axis, that is a good reason to add the axis and re
 the probe stays either way, because a distilled representative can be collapsed away and a
 named file cannot.
 
-## `live-sites.json` — the witness-backed count, beside the wording one
+## `live-sites.json` — the refusals a witness reaches
 
-`goal-scoreboard.vl` counts the refusal literals whose SENTENCE concedes the refused program
-was legal. **A refusal is not obliged to concede**: most emit-side refusal sites say nothing
-about legality, so a refusal can fire on a `vl check`-clean program and match no phrase. The
-wording count is a floor and nothing more.
-
-`live-sites.json` is the other count: refusal literals a WITNESS reaches. One row per
-literal, each naming a probe in this directory that reaches it, and the scoreboard prints
-both numbers with the wording one labelled as the lower bound it is.
+One row per refusal literal, each naming a probe in this directory that reaches it from a
+`vl check`-clean program. A refusal need not say the program was legal (most emit-side refusal
+sites do not), so its wording proves nothing; a witness does.
 
     vl run scripts/capability-probes.vl -- --live-sites # re-grade every row
     bash scripts/vl-test.sh "" "" tests/vl-scripts   # the structural half is tests/vl-scripts/live_sites.test.vl
@@ -143,6 +137,5 @@ refuses a note whose GAP count disagrees with passed/total, names a missing prob
 GAP at `emit`: that is a live site, and its row goes back in `sites`. Delete the note when a row
 returns.
 
-`vl run scripts/emit-refusal-sites.vl` re-derives the population the list is a subset of:
-sites, templates, and which ones the wording predicate misses, grouped by the verb they reach
-for.
+`vl run scripts/emit-refusal-sites.vl` counts the population the list is a subset of: sites and
+templates.

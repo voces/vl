@@ -1,13 +1,9 @@
-// Re-derive the emit-side refusal-site population, and say which sites the wording misses.
+// Counts the emitter's and the IR's refusal sites and their distinct message templates; the
+// IR template count is an architecture ratchet (scripts/arch-ratchets.vl).
 // Kind: census
 //
-//     vl run scripts/emit-refusal-sites.vl                # the population, re-derived
-//     vl run scripts/emit-refusal-sites.vl -- --groups    # unmatched sites by the verb they use
-//     vl run scripts/emit-refusal-sites.vl -- --full      # every unmatched template, grouped
-//     vl run scripts/emit-refusal-sites.vl -- --sample N  # the seeded draw (`--seed S`)
-//     vl run scripts/emit-refusal-sites.vl -- --json OUT  # the sites, machine-readable
-//
-//     vl run scripts/emit-refusal-sites.vl -- --ir      # every IR decline site, by template
+//     vl run scripts/emit-refusal-sites.vl            # the counts
+//     vl run scripts/emit-refusal-sites.vl -- --ir    # and every IR decline site, by template
 //
 // The unit is the call site of `emitFail` / `emitFailAt`, found by balancing parentheses across
 // lines; its first argument becomes a template, literal chunks kept and every other chunk `{}`.
@@ -15,191 +11,17 @@
 // refusal) is counted beside it, the same way. Run from the checkout root.
 
 import { IoError, listDir } from "std:fs"
-import { exit } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
-import { parseI32, parseI64, toString } from "std:fmt"
-import {
-  join,
-  padEnd,
-  padStart,
-  repeat,
-  startsWith,
-  toLowerAscii,
-} from "std:str"
-import { cpAt, cpPrefix, die, findFrom, jsonStr, stripWs } from "./lib/common"
-import { readText, sortStrings, writeText } from "./lib/corpus"
-import { byCountDesc, pyFixed, tally } from "./lib/census-read"
-import { Rng, below, newRng } from "./lib/rng"
+import { toString } from "std:fmt"
+import { join, padEnd } from "std:str"
+import { cpAt, die, findFrom, stripWs } from "./lib/common"
+import { readText, sortStrings } from "./lib/corpus"
 
 const SRC = "compiler"
-const PROG = "emit-refusal-sites.vl"
-const USAGE = "usage: emit-refusal-sites.vl [-h] [--groups] [--full] [--ir] [--sample N]\n                             [--seed SEED] [--json OUT]"
 
-// One alternative of a pattern: a case-folded literal, `\b` on either side optional.
-type Alt = { lit: string, lb: boolean, rb: boolean }
-
-type Site = {
-  file: string,
-  line: i32,
-  loc: string,
-  fn: string,
-  arg: string,
-  template: string,
-  group: string,
-  concedes: boolean,
-  lits: string[],
-}
-
-type Opts = {
-  ir: boolean,
-  groups: boolean,
-  full: boolean,
-  sample: i32,
-  seed: i64,
-  json: string,
-}
-
-// A pattern written as `goal-scoreboard.vl`'s regex alternatives: `\b` at either end of an
-// alternative is a word boundary, everything else is literal and matched case-folded.
-function alts(spec: string[]): Alt[] {
-  const out: Alt[] = []
-  for s in spec {
-    let lit = s
-    const lb = startsWith(lit, "\\b")
-    if lb { lit = lit.slice(2, lit.length) }
-    const rb = lit.length >= 2 && lit.slice(lit.length - 2, lit.length) == "\\b"
-    if rb { lit = lit.slice(0, lit.length - 2) }
-    out.push({ lit: toLowerAscii(lit), lb: lb, rb: rb })
-  }
-  return out
-}
-
-// The predicate a refusal concedes type-validity by. It is kept beside, not imported from,
-// `goal-scoreboard.vl`: this tool reports what that predicate misses, so the two must not
-// agree by construction.
-const CONCEDES: Alt[] = alts(
-  [
-    "no lowering", "not yet supported", "not supported by codegen",
-    "type-valid but cannot build", "not supported yet", "not yet implemented",
-    "not yet callable", "not yet built", "cannot yet lower", "not built yet",
-    "not done yet",
-  ],
-)
-
-type Group = { name: string, alts: Alt[] }
-
-// The verb or noun a refusal reaches for, most specific first; a template is filed under
-// the first that matches. These are strata for aiming effort, not reachability verdicts.
-const GROUPS: Group[] = [
-  {
-    name: "supports only / is supported as",
-    alts: alts(
-      [
-        "supports only", "\\bis supported as\\b", "\\bsupported for\\b",
-      ],
-    ),
-  },
-  {
-    name: "has no rep / no representation",
-    alts: alts(
-      [
-        "has no rep\\b", "no representation", "has no value rep",
-      ],
-    ),
-  },
-  {
-    name: "has no <thing>",
-    alts: alts(["\\bhas no \\b"]),
-  },
-  {
-    name: "must be / must have",
-    alts: alts(
-      [
-        "\\bmust be\\b", "\\bmust have\\b", "\\bmust carry\\b",
-        "\\bmust name\\b", "\\bmust match\\b", "\\bmust resolve\\b",
-        "\\bmust not\\b",
-      ],
-    ),
-  },
-  { name: "only … supported / allowed", alts: [] },
-  {
-    name: "unsupported <noun>",
-    alts: alts(["\\bunsupported\\b"]),
-  },
-  {
-    name: "not supported / not a supported",
-    alts: alts(["\\bnot supported\\b", "\\bnot a supported\\b"]),
-  },
-  {
-    name: "cannot",
-    alts: alts(["\\bcannot\\b", "\\bcan not\\b", "\\bcan't\\b"]),
-  },
-  {
-    name: "unknown / unresolved / not found",
-    alts: alts(
-      [
-        "\\bunknown\\b", "\\bunresolved\\b", "\\bnot found\\b",
-        "\\bnot registered\\b",
-      ],
-    ),
-  },
-  {
-    name: "not interned / no slot / no index",
-    alts: alts(
-      [
-        "\\bnot interned\\b", "\\bno slot\\b", "\\bno index\\b",
-        "\\bno such\\b",
-      ],
-    ),
-  },
-  {
-    name: "out of range / overflow / too long",
-    alts: alts(
-      [
-        "out of range", "out of bounds", "overflow", "too many", "too large",
-        "too long",
-      ],
-    ),
-  },
-  {
-    name: "expected <x>",
-    alts: alts(["\\bexpected\\b", "\\bexpects\\b"]),
-  },
-  {
-    name: "missing / empty",
-    alts: alts(
-      [
-        "\\bmissing\\b", "\\babsent\\b", "\\bis empty\\b", "\\bwas empty\\b",
-        "\\bempty \\b",
-      ],
-    ),
-  },
-  {
-    name: "requires / needs / takes",
-    alts: alts(
-      [
-        "\\brequires\\b", "\\bneeds\\b", "\\btakes exactly\\b",
-        "\\btakes at least\\b", "\\btakes an\\b", "\\bwrong number\\b",
-      ],
-    ),
-  },
-  {
-    name: "is not / are not / does not",
-    alts: alts(
-      [
-        "\\bis not\\b", "\\baren't\\b", "\\bare not\\b", "\\bwas not\\b",
-        "\\bdoes not\\b", "\\bdid not\\b", "\\bnot a \\b", "\\bnot an \\b",
-      ],
-    ),
-  },
-  {
-    name: "… but <state> (internal invariant)",
-    alts: alts(["\\bbut\\b"]),
-  },
-  { name: "bare `no <noun>`", alts: alts(["\\bno \\b"]) },
-  { name: "whole message from a helper", alts: [] },
-]
+// One IR decline site: the function called there, `<file>:<line>` and its message template.
+type Site = { fn: string, loc: string, template: string }
 
 // A word character as Python's `re` reads one: ASCII letters, digits and `_`, and a
 // non-ASCII code point unless it is Latin-1 punctuation or in the symbol blocks.
@@ -218,64 +40,6 @@ function wordAt(s: string, i: i32): boolean {
   if cp <= 0xBF { return cp == 0xAA || cp == 0xB5 || cp == 0xBA }
   if cp == 0xD7 || cp == 0xF7 { return false }
   return !((cp >= 0x2000 && cp <= 0x2BFF) || (cp >= 0x3000 && cp <= 0x303F))
-}
-
-function boundary(s: string, i: i32): boolean {
-  return wordAt(s, i - 1) != wordAt(s, i)
-}
-
-// Whether `lower`, a case-folded template, matches one of `as`.
-function anyAlt(lower: string, as: Alt[]): boolean {
-  for a in as {
-    let i = findFrom(lower, a.lit, 0)
-    while i >= 0 {
-      if (
-        (!a.lb || boundary(lower, i))
-        && (!a.rb || boundary(lower, i + a.lit.length))
-      ) {
-        return true
-      }
-      i = findFrom(lower, a.lit, i + 1)
-    }
-  }
-  return false
-}
-
-// `\bonly\b.{0,60}(supported|allowed|permitted|is a value)`: a target starting within 60
-// code points of a whole-word `only`, with no line break between.
-function onlySupported(lower: string): boolean {
-  const targets = ["supported", "allowed", "permitted", "is a value"]
-  let i = findFrom(lower, "only", 0)
-  while i >= 0 {
-    if boundary(lower, i) && boundary(lower, i + 4) {
-      let p = i + 4
-      let seen = 0
-      while p <= lower.length && seen <= 60 {
-        for t in targets {
-          if lower.slice(p, p + t.length) == t { return true }
-        }
-        if p == lower.length || lower[p] == 10 { break }
-        p = p + cpAt(lower, p).n
-        seen = seen + 1
-      }
-    }
-    i = findFrom(lower, "only", i + 1)
-  }
-  return false
-}
-
-function groupOf(t: string): string {
-  const lower = toLowerAscii(t)
-  for g in GROUPS {
-    if g.name == "only … supported / allowed" {
-      if onlySupported(lower) { return g.name }
-    } else if g.name == "whole message from a helper" {
-      if t == "{}" { return g.name }
-    } else if anyAlt(lower, g.alts) {
-      return g.name
-    }
-  }
-  return "other"
 }
 
 // The end of the string literal opening at `i`, past its closing quote; a backslash
@@ -431,28 +195,23 @@ function countNl(s: string, end: i32): i32 {
 
 function isSpace(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
 
-// Every `emitFail` / `emitFailAt` call site in `compiler/*.vl`, by file then line.
-function sites(): Site[] {
+// The message template of every `emitFail` / `emitFailAt` call site in `compiler/*.vl`.
+function emitTemplates(): string[] {
   const names = listDir(SRC)
   if names is IoError {
     die("emit-refusal-sites: cannot list \{SRC} (\{names.msg})", 1)
   }
-  const found: Site[] = []
+  const found: string[] = []
   for fn in sortStrings(names) {
     if fn.length < 3 || fn.slice(fn.length - 3, fn.length) != ".vl" { continue }
-    const raw = readText(SRC + "/" + fn)
-    const text = blankComments(raw)
+    const text = blankComments(readText(SRC + "/" + fn))
     let p = findFrom(text, "emitFail", 0)
     while p >= 0 {
       const here = p
       p = findFrom(text, "emitFail", here + 1)
       if wordAt(text, here - 1) { continue }
       let k = here + 8
-      let at = false
-      if text.slice(k, k + 2) == "At" {
-        at = true
-        k = k + 2
-      }
+      if text.slice(k, k + 2) == "At" { k = k + 2 }
       while k < text.length && isSpace(text[k]) { k = k + 1 }
       if k >= text.length || text[k] != 40 { continue }
       let bol = here
@@ -462,24 +221,7 @@ function sites(): Site[] {
       if arg == "msg" { continue }
       // The harness's `--test-emit-refusal` hook is a refusal by construction, never a gap.
       if arg == "TEST_EMIT_REFUSAL_MSG" { continue }
-      const lits = litsOf(arg)
-      const t = template(arg, lits)
-      const line = countNl(raw, here) + 1
-      const bodies: string[] = []
-      for l in lits { bodies.push(l.body) }
-      found.push(
-        {
-          file: fn,
-          line: line,
-          loc: fn + ":" + toString(line),
-          fn: if at { "emitFailAt" } else { "emitFail" },
-          arg: arg,
-          template: t,
-          group: groupOf(t),
-          concedes: anyAlt(toLowerAscii(t), CONCEDES),
-          lits: bodies,
-        },
-      )
+      found.push(template(arg, litsOf(arg)))
     }
   }
   return found
@@ -627,21 +369,11 @@ function irSites(): Site[] {
       const arg = stripWs(argAt(text, k + 1, argOf[j]))
       const lits = litsOf(arg)
       if lits.length == 0 { continue }
-      const t = template(arg, lits)
-      const line = countNl(raw, at) + 1
-      const bodies: string[] = []
-      for l in lits { bodies.push(l.body) }
       found.push(
         {
-          file: fn,
-          line: line,
-          loc: fn + ":" + toString(line),
           fn: which[j],
-          arg: arg,
-          template: t,
-          group: groupOf(t),
-          concedes: anyAlt(toLowerAscii(t), CONCEDES),
-          lits: bodies,
+          loc: "\{fn}:\{countNl(raw, at) + 1}",
+          template: template(arg, lits),
         },
       )
     }
@@ -655,263 +387,17 @@ function distinctCount(xs: string[]): i32 {
   return seen.length
 }
 
-function templatesOf(ss: Site[]): string[] {
-  const out: string[] = []
-  for s in ss { out.push(s.template) }
-  return out
+function row(label: string, n: i32) {
+  print(padEnd(label, 46, " ") + toString(n))
 }
 
-function hasHole(t: string): boolean { return findFrom(t, "{}", 0) >= 0 }
-
-// `random.Random(seed).sample(xs, k)`, CPython's pool path for a small population and
-// its set-of-indices path for a large one.
-function sampleOf(r: Rng, xs: Site[], k: i32): Site[] {
-  const n = xs.length
-  const out: Site[] = []
-  let setsize = 21
-  if k > 5 {
-    let p = 1
-    while p < k * 3 { p = p * 4 }
-    setsize = setsize + p
-  }
-  if n <= setsize {
-    const pool: Site[] = xs.slice(0, n)
-    let i = 0
-    while i < k {
-      const j = below(r, n - i)
-      out.push(pool[j])
-      pool[j] = pool[n - i - 1]
-      i = i + 1
-    }
-    return out
-  }
-  const taken: Set<i32> = Set()
-  let i = 0
-  while i < k {
-    let j = below(r, n)
-    while taken.has(j) { j = below(r, n) }
-    taken.add(j)
-    out.push(xs[j])
-    i = i + 1
-  }
-  return out
-}
-
-function byLoc(xs: Site[]): Site[] {
-  if xs.length <= 1 { return xs }
-  const mid = xs.length / 2
-  const a = byLoc(xs.slice(0, mid))
-  const b = byLoc(xs.slice(mid, xs.length))
-  const out: Site[] = []
-  let i = 0
-  let j = 0
-  while i < a.length || j < b.length {
-    const takeA = j >= b.length
-      || (i < a.length
-      && (a[i].file < b[j].file
-      || (a[i].file == b[j].file && a[i].line <= b[j].line)))
-    if takeA {
-      out.push(a[i])
-      i = i + 1
-    } else {
-      out.push(b[j])
-      j = j + 1
-    }
-  }
-  return out
-}
-
-// `json.dump(sites, indent=1)`.
-function dumpSites(ss: Site[]): string {
-  if ss.length == 0 { return "[]" }
-  const rows: string[] = []
-  for s in ss {
-    let lits = "[]"
-    if s.lits.length > 0 {
-      const ls: string[] = []
-      for l in s.lits { ls.push("   " + jsonStr(l)) }
-      lits = "[\n" + join(ls, ",\n") + "\n  ]"
-    }
-    const fields = [
-      "  \"file\": " + jsonStr(s.file),
-      "  \"line\": " + toString(s.line),
-      "  \"loc\": " + jsonStr(s.loc),
-      "  \"fn\": " + jsonStr(s.fn),
-      "  \"arg\": " + jsonStr(s.arg),
-      "  \"template\": " + jsonStr(s.template),
-      "  \"group\": " + jsonStr(s.group),
-      "  \"concedes\": "
-        + (if s.concedes { "true" } else { "false" }),
-      "  \"lits\": " + lits,
-    ]
-    rows.push(" {\n" + join(fields, ",\n") + "\n }")
-  }
-  return "[\n" + join(rows, ",\n") + "\n]"
-}
-
-function usageError(msg: string) {
-  print(USAGE)
-  die(PROG + ": error: " + msg, 2)
-}
-
-const LONG = [
-  "--help", "--groups", "--full", "--ir", "--sample", "--seed", "--json",
-]
-
-// The long option `a` names, as argparse resolves a unique prefix; "" with the error said.
-function resolve(a: string): string {
-  if a == "-h" { return "--help" }
-  const hits: string[] = []
-  for o in LONG {
-    if o == a { return o }
-    if startsWith(o, a) { hits.push(o) }
-  }
-  if hits.length == 1 { return hits[0] }
-  if hits.length > 1 {
-    usageError("ambiguous option: " + a + " could match " + join(hits, ", "))
-  }
-  return ""
-}
-
-function parse(args: readonly string[]): Opts {
-  const o: Opts = {
-    ir: false,
-    groups: false,
-    full: false,
-    sample: 0,
-    seed: 20260905,
-    json: "",
-  }
-  const extra: string[] = []
-  let i = 0
-  while i < args.length {
-    let a = args[i]
-    i = i + 1
-    let value: string | null = null
-    if startsWith(a, "--") {
-      const eq = findFrom(a, "=", 0)
-      if eq > 0 {
-        value = a.slice(eq + 1, a.length)
-        a = a.slice(0, eq)
-      }
-    }
-    const opt = if startsWith(a, "-") && a.length > 1 { resolve(a) } else { "" }
-    if opt == "" {
-      extra.push(args[i - 1])
-      continue
-    }
-    if opt == "--help" {
-      print(
-        USAGE
-          + "\n\noptions:\n  -h, --help   show this help message and exit\n  --groups\n  --full\n  --ir\n  --sample N\n  --seed SEED\n  --json OUT",
-      )
-      exit(0)
-    }
-    if opt == "--groups" { o.groups = true }
-    if opt == "--full" { o.full = true }
-    if opt == "--ir" { o.ir = true }
-    if opt == "--groups" || opt == "--full" || opt == "--ir" {
-      if value != null {
-        usageError(
-          "argument \{opt}: ignored explicit argument '\{value ?? ""}'",
-        )
-      }
-      continue
-    }
-    if value == null {
-      if (
-        i >= args.length
-        || (startsWith(args[i], "-") && parseI64(args[i]) == null)
-      ) {
-        usageError("argument " + opt + ": expected one argument")
-      }
-      value = args[i]
-      i = i + 1
-    }
-    const v = value ?? ""
-    if opt == "--json" {
-      o.json = v
-    } else if opt == "--sample" {
-      const n = parseI32(v)
-      if n == null {
-        usageError("argument --sample: invalid int value: '" + v + "'")
-      }
-      o.sample = n ?? 0
-    } else {
-      const n = parseI64(v)
-      if n == null {
-        usageError("argument --seed: invalid int value: '" + v + "'")
-      }
-      o.seed = n ?? 0
-    }
-  }
-  if extra.length > 0 {
-    usageError("unrecognized arguments: " + join(extra, " "))
-  }
-  return o
-}
-
-function row(label: string, n: i32): string {
-  return padEnd(label, 46, " ") + toString(n)
-}
-
-function main(args: readonly string[]): i32 {
-  const a = parse(args)
-  const ss = sites()
-  const un: Site[] = []
-  for s in ss {
-    if !s.concedes { un.push(s) }
-  }
-  const tpl: string[] = []
-  const tseen: Set<string> = Set()
-  for s in ss {
-    if !tseen.has(s.template) {
-      tseen.add(s.template)
-      tpl.push(s.template)
-    }
-  }
-  let whole = 0
-  for t in tpl {
-    if !hasHole(t) { whole = whole + 1 }
-  }
-  const longLits: string[] = []
-  for s in ss {
-    for l in s.lits {
-      if stripWs(l).cpLen() >= 12 { longLits.push(l) }
-    }
-  }
-  print(row("emitFail / emitFailAt CALL SITES", ss.length))
-  print(row("distinct MESSAGE TEMPLATES", tpl.length))
-  print(row("  no hole — a whole message, verbatim", whole))
-  print(
-    padEnd("  at least one {} hole", 45, " ") + toString(tpl.length - whole),
-  )
-  print(
-    row("distinct >=12-char literals in an argument", distinctCount(longLits)),
-  )
-  const per: Map<string, i32> = Map()
-  const order: string[] = []
-  for s in ss { tally(per, order, s.file, 1) }
-  const perParts: string[] = []
-  for f in byCountDesc(order, per) {
-    perParts.push(f + " " + toString(per[f] ?? 0))
-  }
-  print("per file: " + join(perParts, ", "))
-  print("")
-  print(
-    row("sites whose template CONCEDES type-validity", ss.length - un.length),
-  )
-  const pct = pyFixed(100.0 * (un.length as f64) / (ss.length as f64), 1)
-  print(
-    row("sites the wording predicate does NOT match", un.length)
-      + "   ("
-      + pct
-      + "%)",
-  )
-  print(row("  their distinct templates", distinctCount(templatesOf(un))))
+function report(listIr: boolean) {
+  const emit = emitTemplates()
+  row("emitFail / emitFailAt CALL SITES", emit.length)
+  row("  their distinct templates", distinctCount(emit))
   const ir = irSites()
   print("")
-  print(row("IR DECLINE SITES (`cannot yet lower`)", ir.length))
+  row("IR DECLINE SITES (`cannot yet lower`)", ir.length)
   let direct = 0
   for name in IR_MISS_FNS {
     let n = 0
@@ -919,96 +405,33 @@ function main(args: readonly string[]): i32 {
       if s.fn == name { n = n + 1 }
     }
     direct = direct + n
-    print(row("  " + name, n))
+    row("  " + name, n)
   }
-  print(row("  through a wrapper (skip, repMissAt, …)", ir.length - direct))
-  print(row("  their distinct templates", distinctCount(templatesOf(ir))))
-  if a.ir {
-    print("")
-    const by: Map<string, string[]> = Map()
-    for s in ir {
-      const xs = by[s.template] ?? []
-      xs.push(s.loc)
-      by[s.template] = xs
-    }
-    for t in sortStrings(by.keys()) {
-      const xs = by[t] ?? []
-      print("* `\{t}` — \{toString(xs.length)}: \{join(xs, ", ")}")
-    }
+  row("  through a wrapper (skip, repMissAt, …)", ir.length - direct)
+  const by: Map<string, string[]> = Map()
+  for s in ir {
+    const xs = by[s.template] ?? []
+    xs.push(s.loc)
+    by[s.template] = xs
   }
-
-  if a.groups || a.full {
-    print("")
-    print(
-      "| group (the verb/noun the refusal reaches for) | sites | templates |",
-    )
-    print("| --- | ---: | ---: |")
-    const by: Map<string, Site[]> = Map()
-    for s in un {
-      const xs = by[s.group] ?? []
-      xs.push(s)
-      by[s.group] = xs
-    }
-    const names: string[] = []
-    for g in GROUPS { names.push(g.name) }
-    names.push("other")
-    for g in names {
-      const xs = by[g]
-      if xs != null {
-        print(
-          "| \{g} | \{toString(xs.length)} | \{toString(distinctCount(templatesOf(xs)))} |",
-        )
-      }
-    }
-    print(
-      "| **total** | **\{toString(un.length)}** | **\{toString(distinctCount(templatesOf(un)))}** |",
-    )
-    if a.full {
-      for g in names {
-        const xs = by[g]
-        if xs == null { continue }
-        print("\n### \{g} — \{toString(xs.length)} sites")
-        const ts: string[] = []
-        const seen: Set<string> = Set()
-        for x in xs {
-          if !seen.has(x.template) {
-            seen.add(x.template)
-            ts.push(x.template)
-          }
-        }
-        for t in sortStrings(ts) { print("* `\{t}`") }
-      }
-    }
+  const templates = sortStrings(by.keys())
+  row("  their distinct templates", templates.length)
+  if !listIr { return }
+  print("")
+  for t in templates {
+    const xs = by[t] ?? []
+    print("* `\{t}` — \{xs.length}: \{join(xs, ", ")}")
   }
-
-  if a.sample != 0 {
-    if a.sample < 0 || a.sample > un.length {
-      die("ValueError: Sample larger than population or is negative", 1)
-    }
-    const draw = byLoc(sampleOf(newRng(a.seed), un, a.sample))
-    print(
-      "\nseeded draw: random.Random(\{toString(a.seed)}).sample(frame, \{toString(a.sample)}) over the \{toString(un.length)} unmatched sites sorted by (file, line)",
-    )
-    let i = 1
-    for s in draw {
-      const t = cpPrefix(s.template, 88)
-      print(
-        "\{padStart(toString(i), 3, " ")}. \{padEnd(s.loc, 24, " ")} \{padEnd(s.group, 34, " ")} \{t}",
-      )
-      i = i + 1
-    }
-  }
-
-  if a.json != "" {
-    writeText(a.json, dumpSites(ss))
-    print("\nwrote \{a.json}")
-  }
-  return 0
 }
 
 const argv = programArgs()
 if argv is Utf8Error {
   die("emit-refusal-sites: an argument is not UTF-8: " + argv.msg, 2)
 } else {
-  exit(main(argv))
+  for a in argv {
+    if a != "--ir" {
+      die("usage: vl run scripts/emit-refusal-sites.vl -- [--ir]", 2)
+    }
+  }
+  report(argv.length > 0)
 }

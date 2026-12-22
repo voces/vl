@@ -8,7 +8,7 @@ Rule for adding, keeping, and deleting gate rows. Each row is one line of `scrip
 
 - **Fast tier**: runs on every PR push — lint, ratchets, health caps, bench fuel, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
 - **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected and reverted.
-- **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) and corpus cells (`scripts/silent-sweep/`) record defects; deleting them requires measurement and owner sign-off. A known case whose outcome moves fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other move is re-filed or fixed.
+- **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) record defects; deleting one requires measurement and owner sign-off. A known case whose outcome moves fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other move is re-filed or fixed.
 
 ## 2. Measuring redundancy: the kill matrix
 
