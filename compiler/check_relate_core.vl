@@ -928,6 +928,7 @@ import {
   isStringTy,
   isVoidTy,
   litPeekBaseTy,
+  litSetBaseTy,
   nhOpen,
   nonNullTy,
   nulFoldMemberTy,
@@ -5150,13 +5151,36 @@ export function tyTestMemberFit(m: i32, chk: i32): i32 {
   if some >= 0 && all >= 0 {
     return if all == 1 { TT_COVERED } else if some == 1 { TT_PARTLY } else { TT_NONE }
   }
+  // A recursive type meets its own pair inside a list or map: the pair being judged is assumed.
+  const at = ttfOpen.length
+  let k = 0
+  while k + 1 < at {
+    if ttfOpen[k] == m && ttfOpen[k + 1] == chk {
+      if k < ttfLow { ttfLow = k }
+      return TT_COVERED
+    }
+    k = k + 2
+  }
+  const low = ttfLow
+  ttfLow = at
+  ttfOpen.push(m)
+  ttfOpen.push(chk)
   const f = tyTestMemberFitGo(m, chk)
-  if ttfEpoch == tyMutEpoch {
+  ttfOpen.pop()
+  ttfOpen.pop()
+  // An answer that rests on a pair still being judged is not final, unless it is none.
+  if ttfEpoch == tyMutEpoch && (ttfLow >= at || f == TT_NONE) {
     pairMemoPut(ttfSome, m, chk, nomLitRelax, f >= TT_PARTLY)
     pairMemoPut(ttfAll, m, chk, nomLitRelax, f == TT_COVERED)
   }
+  if low < ttfLow { ttfLow = low }
   return f
 }
+
+// The (member, tested type) pairs `tyTestMemberFit` is judging, outermost first, and the
+// outermost of them an answer in progress rests on.
+const ttfOpen: i32[] = []
+let ttfLow = 0
 
 // `tyTestMemberFit`'s answers per type pair and literal relaxation, as two bits (some values fit,
 // every value does), forgotten whenever an in-place pin moves `tyMutEpoch`.
@@ -5200,6 +5224,7 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return best
   }
   if tyTestIsMember(m, chk) { return TT_COVERED }
+  if tyAt(m) is TyLit && tySame(litSetBaseTy(m), chk) { return TT_COVERED }
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
     const f = isArmSetFit(chk, m)
     // A `chk` wider than `m` is a downward test: the stored tag decides it until the emitter reads
@@ -5266,8 +5291,11 @@ export function isArmSetFit(chk: i32, m: i32): i32 {
     const fm = objFieldType(mt, ct.objFieldNames[i])
     if fm < 0 { return TT_NONE }
     const k = tyFitKind(fm, ct.objFieldTypes[i])
-    if k == 0 { return TT_NONE }
-    if k == 2 { all = false }
+    // A field of another number type tests an integer literal by value (T3.3).
+    if k == 0 && numLitByValueMember(fm, ct.objFieldTypes[i]) < 0 {
+      return TT_NONE
+    }
+    if k != 1 { all = false }
     i = i + 1
   }
   if !all { return TT_PARTLY }
