@@ -274,6 +274,30 @@ family). A test stored in a `const` narrows where the `const` is tested (TypeScr
 through writes and joins, the owner's example, is relational, path-sensitive narrowing, which no
 mainstream language does for plain bindings.
 
+### <a id="q27"></a>Q27. An empty list joined with lists of two element types
+
+Raised by [records.md §T6.1](records.md#t6-1).
+
+**Today.** The list takes the type of the first one it is joined with, so its answer depends on
+the order of the joins.
+
+```vl
+function isInts(x) { return x is i32[] }
+const yes = true
+const e = []
+const a = if yes { e } else { ["x"] }
+const b = if yes { e } else { [1] }
+print(isInts(b)) // prints false
+```
+
+**Options.**
+(a) Refuse the program, as [S2.2](statements.md#s2-2) plans for writes and deliveries of two
+types. It breaks programs that run today.
+(b) Today's behaviour: the first join decides.
+
+**Recommendation: (a), built with S2.2's rule.** The list has no one type that fits both, and an
+answer that depends on statement order is what S2.2 removes.
+
 ### <a id="q16"></a>Q16. Tuple types
 
 Raised by [records.md §T6.3](records.md#t6-3).

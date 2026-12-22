@@ -661,16 +661,11 @@ print(x) // refused: `x` is used before it is assigned
 
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither has one element type, which its uses fix, wherever they stand:
-
-- **Written.** A value written to it.
-- **Delivered.** A place it is delivered to, where that place's type is known without it.
-- **Joined.** A list it meets at a join ([T3.6](types.md#t3-6)), in one variable, at one type
-  parameter, or across `==` or `+`.
-
-Another name for it, an un-annotated parameter included, fixes nothing; a use through that name
-does. With no such use its element type is open (shown `never[]`), and it fits every `is T[]`
-however it is handed on, through a function value too.
+neither takes its element type from what it meets: a value written to it, a typed place it is
+passed to or stored in, or a typed list it is joined or compared with, wherever in the program
+that happens. Until something does, its type is open (shown `never[]`) and it fits every
+`is T[]`. Another name for it, an un-annotated parameter included, fixes nothing, but a use
+through that name does.
 
 ```vl
 const xs = [1, 2]
@@ -707,20 +702,15 @@ print(isStrings(pick(true))) // prints false
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it".
 
-An unwritten list, or an empty `Map()` or `Set()` nothing annotates ([T7.2](#t7-2)), fits every
-test of its kind. In the then arm of a test it passes this way, it is read at the tested type. A
-write through that read, or a use of it that hands the collection on (binding it, passing it,
-returning it, storing it or comparing it), is a demand: it fixes the collection's type to the
-tested one, as a direct write does. A demand joins the writes and deliveries
-[S2.2](statements.md#s2-2) solves. Writes, deliveries and joins outside such an arm fix the
-type first, and then a test of another type can never match and its arm demands nothing. A
-collection they leave open takes its type from the arms' demands, and two that need different types
-are refused. A read that only looks into a collection that is itself unwritten (`.length`, an
-index, a `for`, the receiver of a storage operation that does not write it) is no demand: the
-collection is empty forever and reads the same at every type. A function called as `x.f()` is
-handed `x`, as `f(x)` is ([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter makes
-its demands, at each call, on the unwritten collection that call hands it, directly or inside a
-list.
+An open list, or an open `Map()` or `Set()` ([T7.2](#t7-2)), is read at the tested type in the
+then arm of a test it passes. A write there, or a use that hands it on (binding, passing,
+returning, storing or comparing it), fixes its type to the tested one. Uses outside such arms
+decide first, and then a test of another type never matches and its arm fixes nothing. Two arms
+that need different types are refused. Only looking into it (`.length`, an index, a `for`, the
+receiver of a storage operation that does not write it) fixes nothing, since an empty collection
+reads the same at every type. A function called as `x.f()` is handed `x`, as `f(x)` is
+([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter does this at each call, to
+the collection that call hands it, directly or inside a list.
 
 ```vl
 const s = Set()
@@ -749,13 +739,14 @@ print(xs.length) // prints 1
 ```
 
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
-> that type, and the collection has one type. Solving the demands with the collection's other
-> writes keeps the answer independent of statement order; a pin by the first demand would make a
-> later test of another type silently false. A binding of the narrowed read takes the tested type
-> when it is made, so it is a demand even where nothing reads it, an exception to an arm that
-> contributes nothing.
+> that type, and the collection has one type. Deciding them with its other uses keeps the answer
+> independent of statement order. A binding made in the arm takes the tested type when it is made,
+> so it fixes the type even where nothing reads it.
 
-> Status: partial: a write outside an arm after an arm's demand of another type is refused, and a user function called as `x.f()` on a narrowed unwritten collection makes no demand; an empty list joined with lists of two element types takes the first one's type; one a function returns is still open where a reassigned function variable could have called another that returns a typed list; and a second name that is only read (`const copy = xs`) is refused where a later write to `xs` is not of an `i32`, for a `Map()` too.
+> Status: partial: a write outside an arm, of another type than an earlier arm's, is refused, and a user function called as `x.f()` on an open collection in such an arm fixes nothing; an empty list a function returns is still open where a reassigned function variable could have called another that returns a typed list; and a second name that is only read (`const copy = xs`) is refused where a later write to `xs` is not of an `i32`, for a `Map()` too.
+
+> Open question: the type of an empty list joined with lists of two element types
+> ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
