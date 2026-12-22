@@ -2636,6 +2636,8 @@ export class Interp {
       if (hb && fm?.fns.has(hb.name)) { env.vars.delete(n.as); env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...fm.fns.get(hb.name)!]); }
       const fdOf = s.from === "std:io" ? { stdin: 0, stdout: 1, stderr: 2 }[n.name as "stdin"] : undefined;
       if (fdOf !== undefined) { env.vars.set(n.as, { v: new StreamV(fdOf), ty: null, mut: false }); continue; }
+      // std:math re-exports its intrinsics, which installBuiltins binds under the same names.
+      if (s.from === "std:math" && n.as === n.name && NUM_HOME.has(n.name)) continue;
       const f = lib?.[n.name];
       if (f && !fm && !env.fns.has(n.as)) { const b = new Bi(n.name, f); stdBiFrom.set(b, s.from); env.vars.set(n.as, { v: b, ty: null, mut: false }); continue; }
       // A std name the table does not hold is read off the module's own source: its meaning is
@@ -5049,7 +5051,14 @@ export class Interp {
     // T2.4: a constant operand takes the cast's target as its context, so `0xFFFFFFFF as i64`
     // is 4294967295; one the target cannot hold is a failed cast.
     if (v instanceof Lit && v.radix && v.lone && (k === "f64" || k === "f32")) return radixFloat(v.i!, k === "f64" ? 64 : 32, true);
-    if (v instanceof Lit && v.radix && !v.lone && k === "f32") return new Flt(Math.fround(Number(wrap64(v64(v)))), 32);
+    // E8.1: a radix tree computes at 64 bits under `as f64` or where a leaf makes it i64, and at 32
+    // under `as f32`. A negated literal is no tree: it is its value negated (T2.3). A radix
+    // shift count makes no tree a radix tree.
+    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && valueHasRadix(e.e)) {
+      const w64 = k === "f64" || v.radix === 64 || v.wideDec;
+      const n = negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
+      return radixFloat(n, k === "f64" ? 64 : 32, true);
+    }
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");
