@@ -4765,6 +4765,7 @@ function elabOneAt(k: i32) {
   const nest = elabIsNested(decl)
   if nest {
     pushScope(-1)
+    eplCapReading = true
     instNestDeclareHook(k, decl)
   }
   const savedKey = elabCapKey
@@ -4783,6 +4784,7 @@ function elabOneAt(k: i32) {
   )
   // The body's calls by name are keyed by their own check at the key, not the body's.
   if sv != null { instFrameCheckHook(k, decl) }
+  eplCapReading = false
   // The generic functions the instance returns are built at its closed result type; its returned
   // literals are the template's adoption terms at the key (`ADOPT_RET`).
   if sv != null && ret != TY_ERR { fvaRetRowsNote(dn.fnBody, ret) }
@@ -6624,6 +6626,7 @@ let elabStoredSigs: {[string]: i32} = Map()
 // The signature call `ix` in instance `k` takes of the stored class it calls; -1 where that class
 // is called at one signature.
 export function elabStoredCallSig(ix: i32, k: i32): i32 {
+  if elabStoredSigs.length == 0 { return -1 }
   const src = nodeSrcOf(ix)
   let at = k
   while true {
@@ -6633,7 +6636,6 @@ export function elabStoredCallSig(ix: i32, k: i32): i32 {
     if own >= 0 || at < 0 { return own }
     at = ekParent[at]
   }
-  return -1
 }
 
 // Every signature a class called at several is called at.
@@ -11033,7 +11035,8 @@ function elabRegionTys(d: i32, rss: i32[], ft0: i32): i32[] {
 
 // Builds each call of a maker, pinned by its call, whose binding or argument slot hands its value
 // on, so that no call banked its result, at the closed type that slot holds: the maker instance
-// twinned there builds its lambda at the parameter its deliveries call it at.
+// twinned there builds its lambda at the parameter its deliveries call it at. A value called at
+// several signatures is no one closed type, so its maker keeps the instance its call pins.
 function elabSlotMakerTwins() {
   for h in elabSlotHolders {
     const hn = nodeAt(h)
@@ -11049,6 +11052,7 @@ function elabSlotMakerTwins() {
       && tyAt(w) is TyFunc
       && !tyHoldsHole(w)
       && !tyHasTyVar(w)
+      && !eplHoldsSeveral(eplRoot(h), ft)
       && ekDecl.length < ELAB_MAX_KEYS
       && elabMakerTwinNote(c, w)
     ) {
@@ -19245,6 +19249,27 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   return eplLeafAt(p, t, path, ps, eplMembersStar(p))
 }
 
+// Whether member `d` has instances at `ps` with different results, under different instances of
+// its maker, and neither the holder nor the frame being read says which one the class holds.
+function eplMakerUnsaid(d: i32, ps: i32[]): boolean {
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is FuncDecl)
+    || elabTopFn(d)
+    || eplHolderCallMember(d, ps) >= 0
+    || eplUnderFrame(d, ps) >= 0 {
+    return false
+  }
+  let one = -1
+  for k in ekByDecl[d] ?? [] {
+    if !elabTysSame(elabKeyCheckParamTys(k), ps) { continue }
+    const rt = elabResultOf(k)
+    if rt < 0 { continue }
+    if one >= 0 && !tySameSealed(one, rt) { return true }
+    one = rt
+  }
+  return false
+}
+
 // A stored class called at several signatures is one closure, typed at the first of them; each call
 // is at its own (`elabStoredCallSig`). -1 where a member has no instance at one.
 function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
@@ -19285,13 +19310,18 @@ function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
   const at: i32[] = []
   const sigs: i32[] = []
   for ps, j in args {
+    for m in mss[j] {
+      if eplMakerUnsaid(elabSrcDecl(m), ps) { return -1 }
+    }
     const sg = eplLeafAt(p, t, path, ps, mss[j])
     if sg < 0 { return -1 }
     at.push(sg)
     classSigAdd(sigs, sg)
   }
-  for k, j in keys { elabStoredSigs[k] = at[j] }
-  return sigs[0]
+  if sigs.length > 1 {
+    for k, j in keys { elabStoredSigs[k] = at[j] }
+  }
+  return if sigs.length > 0 { sigs[0] } else { -1 }
 }
 
 // The signature function leaf `t` of class `p`, at slot `path`, has at argument types `ps`: that of
@@ -20278,6 +20308,10 @@ function eplSlotPlace(holder0: i32, path: string[], k: i32): i32 {
   return p
 }
 
+// Whether a nested declaration's captured names are being typed for its re-check: one whose class
+// is called at several signatures stays open there, each call typing it at its own.
+let eplCapReading = false
+
 // The closed type value node `v` is built at in instance `k`: its checked type with each open
 // function leaf closed by the class of the place it yields; -1 where a leaf stays open.
 export function eplValueTy(v: i32, k: i32): i32 {
@@ -20285,11 +20319,11 @@ export function eplValueTy(v: i32, k: i32): i32 {
   const k0 = eplLive().k
   const h0 = eplLive().holder
   const root = eplSlotPlaceOwn(v, [], k)
-  if root < 0 {
+  eplLive().k = k
+  if root < 0 || eplCapReading && eplHoldsSeveral(root, nodeTyIxOf(v)) {
     eplLive().k = k0
     return -1
   }
-  eplLive().k = k
   eplLive().holder = -1
   const none: string[] = []
   const r = eplRebuild(root, nodeTyIxOf(v), [], none)

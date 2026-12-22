@@ -42,7 +42,7 @@ lowered:
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
    signatures is one closure with one entry per signature, never a widened join, whether or not a
    member captures. Every place holding such a class is typed at the class's first signature in
-   text order (`compiler/emit_elab.vl:classSigAdd`), so all of them share one storage, and each
+   the order of their text (`compiler/emit_elab.vl:classSigAdd`), so all of them share one storage, and each
    call is keyed at its own signature (`compiler/emit_elab.vl:elabStoredCallSig`). A closure with
    an entry per signature is correct for any class, so every other choice is an optimisation,
    never a capability. A nullable place (`F | null`) is decided as
@@ -172,6 +172,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
+  - `compiler/emit_elab.vl:elabClassSigs` and `elabStoredSigs`: the signatures a class called at
+    several is called at, by the instance's parameter that holds it and by each call of a stored
+    one; `classSigAdd` orders both, so the first is the type the class is held at.
   - `compiler/check_elab_cap.vl:elabFnValNote`: each declaration a standing pass reads as a
     function value, the source `compiler/emit_collect.vl:collectCloSigs` reads for a declared
     function's own `$fnsig`.
@@ -187,6 +190,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
     builder's result, parameter and node types.
+  - `compiler/emit_capture_frames.vl:classCallSig`: the signature one call reads of such a class.
   - `compiler/emit_capture_frames.vl:scopeTyAt`: the one node-type reader the IR builder takes.
   - `compiler/fnrep_decided.vl:fnrepTyIsId`, `fnrepStoredTyAt` and `fnrepLeafIdAt`: whether a type
     is stored as a member id, a node's decided type, and the id a creation is built as.
@@ -226,7 +230,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   call-plan sealing, and this assert must refuse.
 - `compiler/ir_fnrep.vl:convRefuse`: a call of a closure class at a signature its storage does not
   hold, list storage included (a declared member at its place's element type), with no conversion
-  entry there, fails the build at the call.
+  entry there, fails the build at the call. A maker's closure called at a closed type the check
+  adapts it to is not judged, so one with no entry there traps instead: a gap.
 - A call whose function set misses a member it receives prints a wrong value or traps, so each
   `@run` case's pinned output gates it (the corpus oracle, `regress.vl`); no shadow count does.
 - `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header

@@ -567,6 +567,6 @@ the ladder keeps).
 ## Status
 
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and
-a test's check, a function value's instance and a callee's parameter called at several signatures are decided in
-part outside the key at some sites. The open defects are the known cases that name this
+a test's check, a function value's instance and a callee's parameter called at several signatures are
+decided in part outside the key at some sites. The open defects are the known cases that name this
 mechanism: `grep -rl "^// Mechanism: inst$" tests/cases/known`.

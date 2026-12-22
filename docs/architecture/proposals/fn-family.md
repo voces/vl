@@ -56,7 +56,9 @@ through a unit at a signature its class does not call it at.
    declaration with one instance under the creator, so its multi-member answer and its open-read
    branch (`instFamilySlot` at signature -1) leave the header path.
 3. Deleted in the same change: the destination-type stand-in in
-   `compiler/inst_ty.vl:instHeaderValueSlot`; `compiler/emit_mono.vl:monoReadFeAt`, `monoLamRowFe`, and `instFamilySlot`'s readers outside the decision. The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
+   `compiler/inst_ty.vl:instHeaderValueSlot`; `compiler/emit_mono.vl:monoReadFeAt`,
+   `monoLamRowFe`, `monoBundleMembers`, and `instFamilySlot`'s readers outside the decision. The
+   `monoCadRowFe` rows stay while `monoTokenFe` reads them.
 
 Done when `scripts/inst-header-census.vl`'s "open function value" and "bundle argument closure"
 bins are empty for declared generics and hole functions, and stay empty as each deletion lands.
