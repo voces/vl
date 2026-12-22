@@ -6,7 +6,7 @@
 #   scripts/oracle/typed-check.sh [--seed S] [--count N] [--keep DIR] [--gate] [--write-baseline]
 #
 # The pinned set is `--count` cells (default 200) of each seed in TYPED_SEEDS (default "1 2 3");
-# `--seed S` writes `--count` cells of that seed alone (the nightly's fresh seed). A failing cell
+# `--seed S` writes `--count` cells of that seed alone (the nightly passes a frozen one). A failing cell
 # reduces with scripts/oracle/minimise_typed.ts, which also gates the nightly by family (`--gate`).
 #
 # Without `--gate` it reports and exits 0. `--gate` is the gate.sh row, rep-fuzz-check.vl's
