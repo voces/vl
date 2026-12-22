@@ -102,13 +102,11 @@ order:
    builds get the same proofs.
 
    **Unfoldings.** Invariant: every IR node a caller holds from another module's body lies in an
-   unfolding of that module, which the interface hash's reading 9 covers. One producer decides
-   it, `compiler/unfold.vl:bodyUnfolds` (an exported function whose braced body is at most 96
-   source tokens, read from tokens no pass rewrites); two readers agree on it, the inliner's
-   `oneModule`, which also refuses a callee whose IR holds a copy of a body that does not unfold,
-   and the hash (`compiler/iface_hash.vl`, which hashes the same token span). It prevents an
-   importer's emit depending on a body no reading of its interface hash covers. A callee's
-   field reads copy only at a noted row, so a closed function's record parameter is noted at the
+   unfolding of that module. One producer decides it, `compiler/unfold.vl:bodyUnfolds` (an
+   exported function whose braced body is at most 96 source tokens, read from tokens no pass
+   rewrites); its reader is the inliner's `oneModule`, which also refuses a callee whose IR holds
+   a copy of a body that does not unfold. It prevents an importer's emit depending on any other
+   body of the module. A callee's field reads copy only at a noted row, so a closed function's record parameter is noted at the
    row its slot is declared at (`compiler/ir_build.vl:buildParams`).
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
 4. **Decide function storage** over every kept unit ([`fnrep`](../fnrep/README.md)) and rebuild

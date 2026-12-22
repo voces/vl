@@ -194,7 +194,7 @@ const editedAt = new Map<string, number>();
 const checkedOver = new Map<string, { stamp: number; graph: string[] }>();
 
 // Re-check every open document whose graph holds a module edited after its last check. The
-// checker banks each check, so modules an edit did not reach are served.
+// checker keeps what a re-check found, so the next one checks only what an edit reached.
 const recheckImporters = async (checker: WasmChecker): Promise<void> => {
   for (const doc of documents.all()) {
     const key = entryKeyOf(doc.uri);
@@ -209,7 +209,7 @@ const recheckImporters = async (checker: WasmChecker): Promise<void> => {
       const got = await checker.recheck(text, key, workspaceReader);
       diagnosticsByUri.set(doc.uri, [...got.diagnostics, ...lintDiags]);
       checkedOver.set(doc.uri, { stamp, graph: got.graph });
-      connection.console.log(`[wasm-checker] re-checked ${key}: ${got.served} modules served`);
+      connection.console.log(`[wasm-checker] re-checked ${key}: ${got.served} modules reused`);
     } catch (err) {
       connection.console.log(`[wasm-checker] re-check failed: ${err}`);
     }
@@ -775,9 +775,6 @@ connection.onInitialize((params) => {
           "(The server log lists every location tried.)",
       );
     },
-    // A long-lived instance: its checks bank, so an importer re-checked after a
-    // dependency's body edit is served (`recheckImporters`).
-    true,
   );
   return {
     capabilities: {
