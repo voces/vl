@@ -7,8 +7,8 @@
 **Invariant.** Leaving a dependency's function out of the parse or the check changes a compile's
 cost, and never what the program does or what a diagnostic about the program says.
 
-Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check need not read a
-dependency's function the program cannot reach).
+Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (an error in a
+dependency's function the program cannot reach is not reported).
 
 ## Scope
 
