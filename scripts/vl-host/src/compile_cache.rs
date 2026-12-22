@@ -2,7 +2,7 @@
 // (§4.1, §4.2). On by default outside CI: `VL_NO_CACHE=compile` (or `1`) turns it off, `$CI` set
 // turns it off unless `VL_COMPILE_CACHE=1`.
 //
-// An ACTION is one compile in a fresh compiler instance (`vl run` of a source file, one pooled
+// An ACTION is one compile in a fresh compiler instance (one `vl run`, one pooled
 // `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows
 // before the guest runs: the action kind, the resolved seed's SHA-256, this host's build id, every
 // keyed environment variable, and the values the host stages (argv with the resolved colour,
@@ -13,18 +13,18 @@
 // told the same things, so it would have emitted the same bytes, and the result is served.
 //
 // A compile stores the guest's emitted bytes, or the text of a refusal the compiler reported,
-// which a hit prints again with the same exit code. A trap, an invalid module, and any run
-// under a bypass variable store nothing. Kinds `check` and `build` are one whole command-pump
-// session: the transcript also holds every root query, directory listing, resolved path and
+// which a hit prints again with the same exit code. A trap, a module the compile's engine refuses,
+// and any run under a bypass variable store nothing. Kinds `check`, `build`, `run` and `run-case`
+// (a `vl run --batch` case) are one whole command-pump session: the transcript also holds every root query, directory listing, resolved path and
 // tool identity of the run and its pool workers, and the result is the session's output,
 // writes and exit code (see `session_cached`). The guest keys its own kinds: `type` (one
 // file's listing) and `opt` (a `-O` chain, keyed on the bytes it is given, whose result is the
 // final module and its source map) ask with `CMD_CACHE_GET`, and on a miss the host records the
 // reads until the guest hands the result back (`CMD_CACHE_PUT`). Kind `args` is the seed's
-// parse of a `vl run`/`seed`/`std` command line, with the same result; one that asked the host
+// parse of a `vl help`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use super::{cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, user_cache_root};
@@ -229,23 +229,21 @@ thread_local! {
 static SHARED: std::sync::Mutex<Option<Reads>> = std::sync::Mutex::new(None);
 static SHARED_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The reads the running process-wide action has recorded so far, sorted and deduplicated as
-/// its store takes them; `None` while none records (the cache off, or a bypass variable set).
-pub fn shared_reads() -> Option<Reads> {
-    if !SHARED_ON.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
-    }
-    let mut reads = SHARED.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.clone();
-    reads.sort();
-    reads.dedup();
-    Some(reads)
-}
-
 /// Mark this process's runs unstorable: it read something a replay cannot read again.
 pub fn unrepeatable() {
     UNREPEATABLE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 static UNREPEATABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    static EXPECTS_TEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a lookup is re-reading a file its transcript holds as text: one that is not text now
+/// is a miss, which reports nothing.
+pub fn expects_text() -> bool {
+    EXPECTS_TEXT.with(Cell::get)
+}
 
 /// Whether a read made now lands in some action's transcript.
 pub fn recording() -> bool {
@@ -449,9 +447,11 @@ impl Action {
             std::collections::HashMap::new();
         for reads in parse_manifest(&manifest) {
             let matches = reads.iter().all(|(key, want)| {
+                EXPECTS_TEXT.with(|c| c.set(want.is_some()));
                 let got = *seen
                     .entry(key.clone())
                     .or_insert_with(|| read(key).map(|d| sha256(d.as_bytes())));
+                EXPECTS_TEXT.with(|c| c.set(false));
                 got == *want
             });
             if !matches {
@@ -470,13 +470,6 @@ impl Action {
             return Some((file[40..].to_vec(), rkey));
         }
         None
-    }
-
-    /// Store `bytes` under this action with `reads` as the transcript a lookup replays, for a
-    /// result another action computed: `vl check --codegen` stores the module `vl run` and
-    /// `vl build` would emit, under their keys.
-    pub fn store_for(&self, reads: Reads, bytes: &[u8]) {
-        self.store(reads, bytes);
     }
 
     fn store(&self, reads: Reads, bytes: &[u8]) {
@@ -628,17 +621,6 @@ impl GuestPending {
 impl Drop for GuestPending {
     fn drop(&mut self) {
         RECORDING.with(|r| r.borrow_mut().take());
-    }
-}
-
-/// Whether an error made now carries a captured backtrace in its printed form
-/// (`RUST_LIB_BACKTRACE`, else `RUST_BACKTRACE`, not `0`). A refusal's text is then a
-/// function of where it was made, so a refusal is not stored.
-pub fn backtraces_on() -> bool {
-    let on = |v: std::ffi::OsString| !v.is_empty() && v != "0";
-    match std::env::var_os("RUST_LIB_BACKTRACE") {
-        Some(v) => on(v),
-        None => std::env::var_os("RUST_BACKTRACE").is_some_and(on),
     }
 }
 
