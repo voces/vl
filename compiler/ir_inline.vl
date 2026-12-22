@@ -63,18 +63,13 @@ import {
   irVarRowNote,
   repPrim,
 } from "./ir"
-import { Call, Member, nodeAt, ufcsModOfNode } from "./ast"
+import { Member, nodeAt, ufcsModOfNode } from "./ast"
 import { emitFail } from "./emit_bytes"
 import { RClosure, repNodeAt } from "./emit_rep"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
 import { bodyUnfolds } from "./unfold"
-import {
-  memAccessPlanOf,
-  memAddrPlanWith,
-  memLowFoldFits,
-  memLowWrapped,
-} from "./emit_classify"
+import { memLowFoldFits, memLowWrapped } from "./emit_classify"
 
 // The most nodes a leaf may hold.
 const IL_MAX_NODES = 12
@@ -159,6 +154,18 @@ function leafOpnds(r: Rhs): Opnd[] | null {
   return irRhsOpnds(r)
 }
 
+// Memory access `r` over operands `args` at offset `off`.
+function memAccessAt(r: RMemAccess, args: Opnd[], off: i64): Rhs {
+  return {
+    mmArgs: args,
+    mmOp: r.mmOp,
+    mmAlign: r.mmAlign,
+    mmPrim: r.mmPrim,
+    mmSlot: r.mmSlot,
+    mmOff: off,
+  }
+}
+
 // Right side `r` with operand `k` of `leafOpnds` replaced by `ops[k]`.
 function leafRebuild(r: Rhs, ops: Opnd[]): Rhs {
   if r is RNumCast {
@@ -173,17 +180,7 @@ function leafRebuild(r: Rhs, ops: Opnd[]): Rhs {
     const p: Rhs = { poOp: r.poOp, poArgs: ops }
     return p
   }
-  if r is RMemAccess {
-    const m: Rhs = {
-      mmArgs: ops,
-      mmAt: r.mmAt,
-      mmBase: r.mmBase,
-      mmPrim: r.mmPrim,
-      mmName: r.mmName,
-      mmOffAdd: r.mmOffAdd,
-    }
-    return m
-  }
+  if r is RMemAccess { return memAccessAt(r, ops, r.mmOff) }
   emitFail(
     "emitProgram: internal: the inliner copied a right side outside its whitelist",
   )
@@ -1000,17 +997,7 @@ function foldAt(f: IrFn, bd: IlBody, j: i32, drop: {[i32]: boolean}): boolean {
     rest = addRest(ar)
     at = if rest is OVar { addImmAt(f, bd, rest.ov, at - 1) } else { -1 }
   }
-  // The planned offset, as the access's lowering will take it.
-  const c = nodeAt(r.mmAt)
-  if !(c is Call) { return false }
-  const ap = memAddrPlanWith(
-    c,
-    memAccessPlanOf(r.mmName).mxBase,
-    tempAt(f, a0.ov),
-    { mfDecl: [], mfSlot: [], mfK: [] },
-  )
-  if ap.maArm != "rest" && ap.maArm != "wide" { return false }
-  if !memLowFoldFits(ap.maOff + r.mmOffAdd + k) { return false }
+  if r.mmSlot >= 0 || !memLowFoldFits(r.mmOff + k) { return false }
   for m in marks { drop[m] = true }
   if castJ >= 0 {
     const cn = f.irNodes[b[castJ]]
@@ -1027,14 +1014,7 @@ function foldAt(f: IrFn, bd: IlBody, j: i32, drop: {[i32]: boolean}): boolean {
   const args: Opnd[] = []
   for x in r.mmArgs { args.push(x) }
   if castJ < 0 { args[0] = rest }
-  const nr: Rhs = {
-    mmArgs: args,
-    mmAt: r.mmAt,
-    mmBase: r.mmBase,
-    mmPrim: r.mmPrim,
-    mmName: r.mmName,
-    mmOffAdd: r.mmOffAdd + k,
-  }
+  const nr = memAccessAt(r, args, r.mmOff + k)
   const n = f.irNodes[id]
   if n is SLet {
     f.irNodes[id] = { lDst: n.lDst, lRhs: nr }
