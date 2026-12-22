@@ -459,7 +459,9 @@ test("parse-replay: programs reaching different std functions compile to the sam
 // A dependency binding with no annotation is typed by its uses, and the function holding the deciding
 // one may be a function the parse leaves out. Each program reads such a binding, never names its
 // writer, and must check as it does with std whole.
-const PROBE = `let seen = []
+const PROBE = `print("row"); export const rowed = []
+export function rowPush(s: string) { rowed.push(s) }
+let seen = []
 export function seenPush(s: string) { seen.push(s) }
 export function seenAll() { return seen }
 let total = 0
@@ -484,6 +486,7 @@ export function lentPush(s: string) { mine.push(s) }
 export function five() { return total }
 `;
 const PROBES: [string, string, string][] = [
+  ["rowed", "rowed.push(1)", "expected string"],
   ["seenAll", "seenAll().push(1)", "expected string"],
   ["totalGet", "const n: i32 = totalGet()\nprint(n)", "expected i32, got i64"],
   ["heldGet", "heldGet().f.push(1)", "expected string"],
