@@ -167,10 +167,10 @@ function f(a: A): boolean {
 > Status: partial: an `is` whose target contains no arm's fields checks clean, and a cast to a target that shares an arm's field names but no value with it is refused as not a member.
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
-list type stores the elements. An empty list fits `K[]` unless an annotation, a write or a join fixed its
-element to a type that shares no value with `K`: an unwritten one fits every list type
-([records.md §T6.1](records.md#t6-1)), and one whose element is fixed is `K[]` by that element,
-not by the declared type of the place that holds it. Over a map typed
+list type stores the elements. An empty list fits `K[]` unless its element is fixed
+([records.md §T6.1](records.md#t6-1)) to a type that shares no value with `K`: an open one fits
+every list type, and one whose element is fixed is `K[]` by that element, not by the declared type
+of the place that holds it. Over a map typed
 `{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
 whatever map type stores the values, a union of map types included; an empty map passes. Where
 the test holds, elements and values read at the narrowed type until a write that may store a
@@ -220,8 +220,8 @@ answer it.
 
 > Why: A list or map fits a type when its contents do, as a record fits when its fields do. The
 > elements decide, not how they are stored. An empty list has no elements, so its element type is
-> the only evidence: one an annotation or write fixed holds only that type's values and cannot
-> become a `K[]` it shares no value with, and an unwritten one holds no type, so every test passes. The narrowing ends at the first write that might add
+> the only evidence: a fixed one holds only that type's values and cannot
+> become a `K[]` it shares no value with, and an open one holds no type, so every test passes. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
 
 > Status: partial: over a union of map types `is` reads the member the value was delivered as, over a member stored apart from the pattern the then arm reads at the member's type, and a Json value's narrowing ends at every write that may reach it.
