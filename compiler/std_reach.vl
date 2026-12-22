@@ -113,16 +113,41 @@ export function stdUnreached(
       }
     }
   }
-  writersNote(streams, stm, lo, hi, byName)
+  // What reads a use-typed binding reaches every function that mentions it: one may type it.
+  const typed = useTyped(streams, stm, lo, hi)
+  for m, row in stm {
+    const toks = streams[m].toks
+    if !reached[row] {
+      for i in lo[row] until hi[row] {
+        const name = toks[i].text
+        if toks[i].kind == "IDENT" && typed.has(name) {
+          const fns = byName[name] ?? []
+          if fns.length == 0 || fns[fns.length - 1] != row { fns.push(row) }
+          byName[name] = fns
+        }
+      }
+    }
+  }
   if hole { reachName(TPL_RENDER_EXPORT, byName, reached, work) }
   for name in spelled.keys() { reachName(name, byName, reached, work) }
   while work.length > 0 {
     const row = work.pop()
     const toks = streams[stm[row]].toks
     if !plainList(toks, lo[row], hi[row]) {
-      for i in boundEnd(toks, lo[row]) until hi[row] {
+      const end = boundEnd(toks, lo[row], hi[row])
+      let holds = false
+      for i in end until hi[row] {
         const name = calledBy(toks[i])
-        if name != "" { reachName(name, byName, reached, work) }
+        if name != "" {
+          reachName(name, byName, reached, work)
+          if typed.has(name) { holds = true }
+        }
+      }
+      // A binding that holds a use-typed one lets its own uses type that one.
+      if holds {
+        for i in lo[row] until end {
+          reachName(toks[i].text, byName, reached, work)
+        }
       }
     }
   }
@@ -137,59 +162,65 @@ export function stdUnreached(
   return out
 }
 
-// Where the binding statement at `at` stops naming what it declares: at its `=`, or at its
-// annotation's `:`. `at` itself for any other statement.
-function boundEnd(toks: Tok[], at: i32): i32 {
+// Where the binding statement `[at, hi)` stops naming what it declares: at its annotation's `:`,
+// else its `=`, else `hi`. `at` itself for any other statement.
+function boundEnd(toks: Tok[], at: i32, hi: i32): i32 {
   const kw = if kindIn(toks, at) == "EXPORT" { at + 1 } else { at }
   if kindIn(toks, kw) != "LET" && kindIn(toks, kw) != "CONST" { return at }
   if kindIn(toks, kw + 2) == "COLON" { return kw + 2 }
   let i = kw + 1
-  while i < toks.length && toks[i].text != "=" { i = i + 1 }
+  while i < hi && toks[i].text != "=" { i = i + 1 }
   return i
 }
 
-// A top-level binding with no annotation is typed by its uses (statements.md S2.2), so what reads
-// it reaches each function that can write it: files those under the binding's name in `byName`.
-// Any mention of a `let` may write it, and a member or index path of a `const`.
-function writersNote(
+// Whether the `const` whose `=` stands at `eq` holds one literal, which no use can retype.
+function literalConst(toks: Tok[], lo: i32, eq: i32, hi: i32): boolean {
+  const k = kindIn(toks, eq + 1)
+  return (kindIn(toks, lo) == "CONST" || kindIn(toks, lo + 1) == "CONST")
+    && (k == "NUMBER" || k == "STRING" || k == "CHAR")
+    && (eq + 2 >= hi || toks[eq + 2].kind == "NEWLINE")
+}
+
+// The names the uses of a top-level binding can type it through (statements.md S2.2): each
+// binding's with no annotation, and each alias an import or export list gives one of them.
+function useTyped(
   streams: StdStream[],
   stm: i32[],
   lo: i32[],
   hi: i32[],
-  byName: {[string]: i32[]},
-) {
-  const isLet: {[string]: boolean} = Map()
+): NameSet {
+  const names: NameSet = Map()
+  const lists: i32[] = []
   for m, row in stm {
     const toks = streams[m].toks
-    const end = boundEnd(toks, lo[row])
-    if end > lo[row] && toks[end].text == "=" {
-      for i in lo[row] until end {
-        if toks[i].kind == "IDENT" {
-          isLet[toks[i].text] = toks[lo[row]].kind == "LET"
-            || toks[lo[row] + 1].kind == "LET"
+    const end = boundEnd(toks, lo[row], hi[row])
+    if end > lo[row] {
+      if kindIn(toks, end) != "COLON"
+        && !literalConst(toks, lo[row], end, hi[row]) {
+        for i in lo[row] until end {
+          if toks[i].kind == "IDENT" { names[toks[i].text] = true }
+        }
+      }
+    } else if statementFn(toks, lo[row]) == "" {
+      lists.push(row)
+    }
+  }
+  let grew = true
+  while grew {
+    grew = false
+    for row in lists {
+      const toks = streams[stm[row]].toks
+      for i in lo[row] + 1 until hi[row] - 1 {
+        if toks[i].text == "as"
+          && names.has(toks[i - 1].text)
+          && !names.has(toks[i + 1].text) {
+          names[toks[i + 1].text] = true
+          grew = true
         }
       }
     }
   }
-  for m, row in stm {
-    const toks = streams[m].toks
-    if statementFn(toks, lo[row]) != "" {
-      for i in lo[row] until hi[row] {
-        const t = toks[i]
-        if t.kind == "IDENT" && isLet.has(t.text) {
-          const next = kindIn(toks, i + 1)
-          if (isLet[t.text] ?? false)
-            || next == "DOT"
-            || next == "QUESTION_DOT"
-            || next == "LBRACK" {
-            const fns = byName[t.text] ?? []
-            if fns.length == 0 || fns[fns.length - 1] != row { fns.push(row) }
-            byName[t.text] = fns
-          }
-        }
-      }
-    }
-  }
+  return names
 }
 
 // The function name token `t` may call: an identifier's own, or a template hole's renderer.

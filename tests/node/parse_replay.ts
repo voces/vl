@@ -468,17 +468,32 @@ export function totalGet() { return total }
 const held = { f: [] }
 export function heldPush(s: string) { held.f.push(s) }
 export function heldGet() { return held }
+const sent = []
+function sendTo(xs: string[], s: string) { xs.push(s) }
+export function sentPush(s: string) { sendTo(sent, s) }
+export function sentGet() { return sent }
+export const lent = []
+export function lentGet() { return lent }
+`;
+const PROBE_ALIAS = `import { lent as mine } from "std:probe"
+export { lentGet } from "std:probe"
+const total = 5
+export function lentPush(s: string) { mine.push(s) }
+export function five() { return total }
 `;
 const PROBES: [string, string, string][] = [
   ["seenAll", "seenAll().push(1)", "expected string"],
   ["totalGet", "const n: i32 = totalGet()\nprint(n)", "expected i32, got i64"],
   ["heldGet", "heldGet().f.push(1)", "expected string"],
+  ["sentGet", "sentGet().push(1)", "expected string"],
+  ["lentGet", "lentGet().push(1)", "expected string"],
 ];
 
 test("std reach: a binding an unreached function types keeps that type", { skip: !ENABLED }, () => {
     for (const [name, body, want] of PROBES) {
-      const g = fixed(name, `import { ${name} } from "std:probe"\n${body}\n`, {
+      const g = fixed(name, `import { ${name} } from "std:probe"\nimport { five } from "std:alias"\nprint(five())\n${body}\n`, {
         "std:probe": PROBE,
+        "std:alias": PROBE_ALIAS,
       });
       const [lazy, whole] = [1, 0].map((on) => {
         const exp = instance(0);

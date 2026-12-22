@@ -33,13 +33,14 @@ out as `vl fmt` prints it), and drops each named function no reached statement s
 statement stays, so everything that runs on import does. Names match by spelling alone across all of
 std, a superset of what binding can resolve: a method bound's member is matched by the call that
 uses it, and is satisfied only from names in scope. A top-level binding with no annotation is typed
-by its uses, so a statement that reads one also reaches each function that can write it under its
-own name (`writersNote`): any that spells a `let`, or a member or index path of a `const`. The two
-calls no token spells are added: a template hole reaches `TPL_RENDER_EXPORT`, and that reaches
-`TPL_INTO_EXPORT`; the driver's renames read the same two constants. `vcLoadToksMod` skips the
-dropped token ranges, so no node, type or name of a dropped function exists. An instance that keeps
-parses for a later compile (`parse_bank.vl`) banks a module with the ranges left out of it and
-replays it only for the same ranges, so a reused instance builds the module a fresh one does.
+by its uses, so a statement that reads one also reaches each function that mentions it, whether to
+write it or to deliver it, by its own name, by an import's alias or by another binding that holds it
+(`useTyped`). The two calls no token spells are added: a template hole reaches `TPL_RENDER_EXPORT`,
+and that reaches `TPL_INTO_EXPORT`; the driver's renames read the same two constants.
+`vcLoadToksMod` skips the dropped token ranges, so no node, type or name of a dropped function
+exists. An instance that keeps parses for a later compile (`parse_bank.vl`) banks a module with the
+ranges left out of it and replays it only for the same ranges, so a reused instance builds the
+module a fresh one does.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
 spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
