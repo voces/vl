@@ -51,7 +51,7 @@ first, are delivered as the direct call's.
 first `pop`, a `push`'s or `clear`'s effect on narrowings, the string or list result of `slice`)
 belongs to the built-in, not to the spelling. Each reader that keys a fact on a spelling first asks
 whether the built-in took the call: the checker's write and narrowing effects through
-`callDeclFnIx` (a call the checker resolved to a `self`-function is that function's call, never
+`memberCalleeFn` (a call the checker resolved to a `self`-function is that function's call, never
 the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnIx)`
 (`compiler/ir_member_rung.vl`), which reads the banked rung and, for a per-instance call,
 `memberRungAt` at the instance's receiver type.
@@ -64,7 +64,9 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   `compiler/check_annot_resolve.vl:lmCallRetTy` (a union of maps' rung-3 result, which the
   checker and a pin share).
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
-  `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:callDeclFnIx`,
+  `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:memberCalleeFn` (the callee the
+  write effects and the start order both take; at an open receiver a recorded `self`-function
+  stands for every instance's pick),
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
   read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
   `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through

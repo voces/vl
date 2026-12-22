@@ -70,17 +70,16 @@ run-time guard deciding by spelling what the checker resolved.
 2. **The check (partial).** Run points come from the one site table: the listener
    (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
    call, which the binder records before the walk, is recorded again from its record
-   (`memberDeclOf`) when the walk reaches it. A called name resolves through
-   `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
-   point and the effect walk's call edge. A top-level run point grades the locals of its own
+   (`memberDeclOf`) when the walk reaches it. What a site runs is asked when the rows are graded,
+   once every type is known, and the effect walk's edges read the same two answers. A name runs
+   what `compiler/check_escape_parts.vl:esRunTarget` follows its `const`s to, a function or an
+   `extern` that may call back; a member call runs what
+   `compiler/check_callee.vl:memberCalleeFn` ([`member-call`](member-call.md)) picks for its
+   receiver's type. A `const` that names a local function is no run point, but the move plan
+   places the locals the function reads above it, since the value captures them there. A top-level run point grades the locals of its own
    statement's blocks by source order, as a body's run point grades its body's. Open:
    - a call through a field holding a function is graded where the function escapes, not where
      it runs;
-   - creating a function value that reads a never-written local is not a run point;
-   - a member call is charged to the `self`-function the binder named by spelling, even when a
-     built-in method takes the call;
-   - a `const` naming an `extern` is not a host re-entry, since the re-entry is decided from the
-     spelled name;
    - only a top-level statement that names a function is known to run nothing;
    - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
 3. **The move plan (built).** A program's bytes change only when a move fires.

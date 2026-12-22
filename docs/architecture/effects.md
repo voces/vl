@@ -18,7 +18,9 @@ graph, from the function's body and the summaries of what that body calls
 `compiler/check_write_effects.vl:fnWriteShapes`). A summary is a set of written parts, or
 `opaque` ("writes anything") when it reaches something it cannot resolve.
 
-**Which functions a call may run.** A call naming a declaration runs that declaration. A call
+**Which functions a call may run.** A call naming a declaration runs that declaration. A member
+call runs what `compiler/check_callee.vl:memberCalleeFn` picks from its receiver's type: a
+`self`-function, a built-in method, or the value a field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
@@ -78,6 +80,8 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 
 - `compiler/check_write_effects.vl:fnWriteEffects`: what a call may write through a parameter.
 - `compiler/check_write_effects.vl:fnWriteFreePaths`: the free names a function may assign.
+- `compiler/check_callee.vl:memberCalleeFn`: what a member call runs, for this page and
+  [`init-order`](init-order.md).
 - `compiler/check_callee.vl:callFnValueDecls`: the functions a call through a held value may run.
 - `compiler/check_narrow_flow.vl:callMayWrite`: whether a call ends a narrowing.
 - `compiler/check_narrow_paths.vl:crCallReaches`: the bare-name half of that question.
