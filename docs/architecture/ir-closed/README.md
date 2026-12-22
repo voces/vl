@@ -68,10 +68,12 @@ order:
    step, and unrolling a call in run-once code would make the callee run-once and stop it being
    inlined. A walk over a module `const` list of `i32` constants is unrolled the same way
    (`compiler/const_walk.vl:forInConstVals`) within a 160-node budget, since such walks sit in
-   ordinary code: the list must be only read, in its own uses and through every parameter it is
-   handed to (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`), so each trip's value is the
-   literal's. A walk inside another unroll's copy stays rolled, which keeps the two budgets from
-   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   ordinary code. Each trip's value is the literal's because nothing writes the list
+   (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index read, a
+   `length`, or an argument whose parameter is used only so. A call is followed only where it names
+   one declared function at every instance; any other call, one in a generic body or through a
+   member the elaboration left unsettled included, keeps the walk rolled. A walk inside another unroll's
+   copy stays rolled, which keeps the two budgets from multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -202,6 +204,8 @@ so a body may add one.
   reps; the passes above rewrite a unit in place.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
+- **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
+  `compiler/const_walk.vl:forInConstVals`.
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.

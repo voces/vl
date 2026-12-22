@@ -4154,7 +4154,8 @@ export function cwBindingOnlyRead(bd: i32): boolean {
   return cwOnlyRead(bd, false)
 }
 
-// `cwBindingOnlyRead`, where a use handed to a call only reads too when the parameter it binds does.
+// `cwBindingOnlyRead`, where a use handed to a call only reads too when the parameter it binds does,
+// and a method of the container, which may be a declared function, is such a call.
 export function cwBindingOnlyReadInCalls(bd: i32): boolean {
   return cwOnlyRead(bd, true)
 }
@@ -4169,8 +4170,11 @@ function cwOnlyRead(bd: i32, calls: boolean): boolean {
       const u = cwIxNode[ow.row]
       if cwIxKind[ow.row] == CW_OCC_BIND {
         if u != ks[i] { return false }
-      } else if cwIxKind[ow.row] != CW_OCC_USE || !cwUseOnlyReads(u) {
-        const p = if calls && cwIxKind[ow.row] == CW_OCC_USE { cwParamNowOf(u) } else { -1 }
+      } else if cwIxKind[ow.row] != CW_OCC_USE {
+        return false
+      } else if !cwUseOnlyReads(u)
+        || calls && cwIxUpKind[cwIxParent[u]] == CW_UP_CALLEE {
+        const p = if calls { cwParamNowOf(u) } else { -1 }
         if p < 0 { return false }
         if !i32ListHas(ks, p) { ks.push(p) }
       }
@@ -4180,10 +4184,16 @@ function cwOnlyRead(bd: i32, calls: boolean): boolean {
   return true
 }
 
-// The parameter use `u` binds as an argument or receiver, or -1. Read off the call as it stands:
-// the elaboration may have moved a receiver into the arguments, or named a clone, whose parameter
-// has its source's rows.
+// The parameter use `u` binds as an argument, or -1 unless its call names one declared function at
+// every instance: a member callee may be a field's value, and an open function's call is each
+// instance's own. Read off the call as it stands: the elaboration has moved a settled method's
+// receiver into the arguments, or named a clone, whose parameter has its source's rows.
 function cwParamNowOf(u: i32): i32 {
+  let e = cwEnclosingFnOf(u)
+  while e >= 0 {
+    if fnDeclIsOpenAt(e) { return -1 }
+    e = cwEnclosingFnOf(e)
+  }
   if !cwIxReadCovered(u) { return -1 }
   const m = cwIxUp[u]
   const c = if cwIxUpKind[u] == CW_UP_OBJ && cwIxReadCovered(m) { cwIxUp[m] } else { m }
@@ -4191,7 +4201,7 @@ function cwParamNowOf(u: i32): i32 {
   if !(n is Call) { return -1 }
   for a, i in cwCallArgsOf(c) {
     if unwrapParen(a) == u {
-      let p = cwParamOfDecl(cwCalleeDeclOf(n.callFn), i)
+      let p = cwParamOfDecl(cwFnDeclAt(n.callFn), i)
       while p >= 0 && !cwIxReadCovered(p) { p = nodeSrcOf(p) }
       return cwKeyOfDecl(p)
     }
