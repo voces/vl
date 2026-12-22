@@ -74,8 +74,6 @@ re-pays for the std it imports.
 - **Readers:** the importer's check and elaboration, and each whole-program join, through the
   restore (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
 - **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
-- **Co-producer:** the many-target bank (`wiArm` in `compiler/driver.vl`), which serves a target of
-  one `vl check` from an importer's error-free check when the target's own could not differ.
 
 ## Fit with what exists
 

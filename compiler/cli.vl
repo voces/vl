@@ -162,13 +162,6 @@ import {
   vcDiagMsg,
   vcFmtOut,
   vcSource,
-  wiArm,
-  wiBankedCount,
-  wiBankedKey,
-  wiBankedMod,
-  wiKeyOf,
-  wiServed,
-  wiTargetAdd,
 } from "./driver"
 import {
   mimpExtraSet,
@@ -295,7 +288,6 @@ const ST_VALIDATE_READ = 21  // got a named file's source while checking every p
 const ST_CHECK_ENQUEUED = 26 // the host queued one root for the root pool
 const ST_CHECK_POOLED = 27   // the host committed every queued root's outcome
 const ST_CHECK_NEXT = 28     // a worker awaits its next root (`cliCheckNextRoot`)
-const ST_WI_READ = 29        // got a root's source, read for its imports before the pool
 const ST_A2L = 30            // got the answer to a `vl addr2line` request (`addr2line.vl`)
 const ST_ARGS = 31           // got the answer to a command-line request (`cli_args.vl`)
 const ST_DEFINE = 32         // the host took one `--extern`; hand it the next
@@ -567,10 +559,6 @@ let cliRepIx: i32[] = []
 // By rep, the key of the error the diagnostic explains (`dgCause`), or "": the report prints it just
 // before the first kept entry of that error (diagnostics.md D4.6).
 let cliRepLeads: string[] = []
-// When this instance checks every root itself, the walk index of each root in the queue
-// order it checks them in, and per checked root the report lengths it started at.
-let cliSelfPerm: i32[] = []
-let cliSelfSegs: i32[][] = []
 // A worker's report baselines (what its own walk left).
 let cliPwBase: i32[] = []
 let cliPpSrc = "" // the payload being applied, and the read cursor into it
@@ -800,8 +788,6 @@ export function cliArgReset() {
   cliPresetFromDir = []
   cliPoolStatus = []
   cliPoolPayload = []
-  cliSelfPerm = []
-  cliSelfSegs = []
   cliPwBase = []
   cliTestFileErr = []
   cliTestStash = []
@@ -1675,7 +1661,6 @@ function cliCheckCurFile() {
     rc = compileSrc()
   } else {
     rc = checkSrc()
-    cliWiBankRows()
   }
   setTestEmitRefusal(0)
   cliModSyncDriver()
@@ -2012,10 +1997,8 @@ function cliAddReportStreams() {
     )
     fd = fd + 1
   }
-  // The checker's hints and warnings for the entry module: an importer's when a bank served
-  // this check, else this check's own (`cliStreamRows`).
-  let rows = cliStreamRows(0)
-  if wiServed() { rows = cliWiRows[wiKeyOf(cliCurFile)] ?? cliRowsNew() }
+  // The checker's hints and warnings for the entry module.
+  const rows = cliStreamRows(0)
   let ri = 0
   while ri < rows.sev.length {
     cliAddDiagSpan(
@@ -2043,8 +2026,6 @@ type CliRows = {
   endc: i32[],
   msg: string[],
 }
-// Per target key, the rows an importer's check read for it (`cliWiBankRows`).
-let cliWiRows: {[string]: CliRows} = Map()
 
 function cliRowsNew(): CliRows {
   return {
@@ -2159,17 +2140,6 @@ function cliStreamRows(mod: i32): CliRows {
     vi = vi + 1
   }
   return r
-}
-
-// After a check that banked targets for serving (`wiBankedCount`), read each one's rows now,
-// while the check's streams still name its modules.
-function cliWiBankRows() {
-  let i = 0
-  while i < wiBankedCount() {
-    cliWiRows[wiBankedKey(i)] = cliStreamRows(wiBankedMod(i))
-    i = i + 1
-  }
-  return 0
 }
 
 // A `--batch` entry the host could not read. It gets its OWN record — exit 2, the code
@@ -2561,7 +2531,6 @@ function cliTestWorkerDone(code: CliExit, msg: string) {
 // pool first. `--fix` writes files and `--codegen` hands each module to the engine, so
 // both keep every root in this instance. A worker checks each root the host hands it.
 function cliCheckStart() {
-  cliWiStart()
   if cliCheckPoolMode == 2 { return cliCheckWorkerBegin() }
   if (
     cliCheckPoolMode == 1
@@ -2570,161 +2539,9 @@ function cliCheckStart() {
     && cliCodegen == 0
   ) {
     cliCheckEnqIdx = 0
-    if cliWiOn {
-      cliWiReadIdx = 0
-      cliWiImports = []
-      return cliWiReadNext()
-    }
     return cliCheckEnqueueNext()
   }
   return cliStartFile()
-}
-
-// ── serving a root from an importer's check (`wiArm`) ─────────────────────────
-// A plain check of two or more roots arms the driver to serve a root whose whole check an
-// earlier root's check already holds. The pool queues importers first, so a worker meets a
-// root's importer before the root; the report keeps the walk's order either way.
-let cliWiOn = false
-let cliWiReadIdx = 0
-// Per root, the module keys its source imports directly.
-let cliWiImports: string[][] = []
-// The queue order, as indices into `cliFiles`, and how many outcomes the pool has committed.
-let cliWiPerm: i32[] = []
-// Per queue slot, the slot whose check can serve it (`cliCheckParentOf`).
-let cliWiParent: i32[] = []
-let cliWiCommits = 0
-
-function cliWiStart() {
-  cliWiOn = cliFiles.length >= 2 && cliFix == 0 && cliCodegen == 0
-  cliWiPerm = []
-  cliWiCommits = 0
-  cliWiParent = []
-  cliWiRows = Map()
-  if !cliWiOn {
-    wiArm(0, 0)
-    return 0
-  }
-  wiArm(1, 0)
-  for f in cliFiles { wiTargetAdd(f) }
-  return 0
-}
-
-// Read the next root for its imports, or — all read — queue the roots importers first.
-function cliWiReadNext() {
-  while cliWiReadIdx < cliFiles.length {
-    const path = cliFiles[cliWiReadIdx]
-    const ci = cliSrcCacheGet(path)
-    if ci < 0 {
-      cliCmdPath = path
-      cliState = ST_WI_READ
-      return CMD_READ_FILE
-    }
-    cliWiImports.push(
-      cliWiImportsOf(path, cliSrcCacheSrcs[ci], cliSrcCacheFound[ci]),
-    )
-    cliWiReadIdx = cliWiReadIdx + 1
-  }
-  cliWiPerm = cliWiOrder()
-  return cliCheckEnqueueNext()
-}
-
-// The module keys source `src` of root `path` imports, as its own check resolves them.
-function cliWiImportsOf(path: string, src: string, found: i32): string[] {
-  const out: string[] = []
-  if found == 0 || cliNeedsModules(src) == 0 { return out }
-  modReset()
-  cliModCommitOne(path, src, 1)
-  let k = 0
-  while k < modPendingCount() {
-    out.push(cliPendingKey(k))
-    k = k + 1
-  }
-  modReset()
-  return out
-}
-
-// The roots ordered by how many other roots each reaches through roots' imports, most
-// first, the walk's order breaking ties.
-function cliWiOrder(): i32[] {
-  const ix: {[string]: i32} = Map()
-  let f = 0
-  while f < cliFiles.length {
-    ix[wiKeyOf(cliFiles[f])] = f
-    f = f + 1
-  }
-  const reach: i32[] = []
-  const reaches: i32[][] = []
-  f = 0
-  while f < cliFiles.length {
-    const seen: boolean[] = []
-    for _ in cliFiles { seen.push(false) }
-    seen[f] = true
-    const work: i32[] = [f]
-    let w = 0
-    while w < work.length {
-      const row = if work[w] < cliWiImports.length { cliWiImports[work[w]] } else { [] }
-      for key in row {
-        const d = ix[key] ?? -1
-        if d >= 0 && !seen[d] {
-          seen[d] = true
-          work.push(d)
-        }
-      }
-      w = w + 1
-    }
-    reach.push(work.length - 1)
-    reaches.push(work)
-    f = f + 1
-  }
-  const perm: i32[] = []
-  const done: boolean[] = []
-  for _ in cliFiles { done.push(false) }
-  while perm.length < cliFiles.length {
-    let best = -1
-    let g = 0
-    while g < cliFiles.length {
-      if !done[g] && (best < 0 || reach[g] > reach[best]) { best = g }
-      g = g + 1
-    }
-    done[best] = true
-    perm.push(best)
-  }
-  // Each root's latest earlier reacher, in one pass over the reach lists.
-  const pos: i32[] = []
-  const last: i32[] = []
-  for _ in cliFiles {
-    pos.push(0)
-    last.push(-1)
-  }
-  let i = 0
-  while i < perm.length {
-    pos[perm[i]] = i
-    i = i + 1
-  }
-  i = 0
-  while i < perm.length {
-    for d in reaches[perm[i]] {
-      if pos[d] > i { last[d] = i }
-    }
-    i = i + 1
-  }
-  cliWiParent = []
-  for r in perm { cliWiParent.push(last[r]) }
-  return perm
-}
-
-// The latest queue slot before `j` whose root reaches slot `j`'s through roots' imports, or
-// -1. A pool that checks that slot and then `j` on one instance lets `j` meet the importer
-// check that holds it, so the slots form a forest the pool keeps together.
-export function cliCheckParentOf(j: i32): i32 {
-  if j < 0 || j >= cliWiParent.length { return -1 }
-  return cliWiParent[j]
-}
-
-// The root the pool's `j`th queue slot holds.
-function cliWiSlot(j: i32): i32 {
-  if j < cliWiPerm.length { return cliWiPerm[j] }
-  return j
 }
 
 // A worker begins root `cliCheckPick`, baselining the report so its payload is that
@@ -2762,8 +2579,8 @@ function cliCheckEnqueueNext() {
     cliState = ST_CHECK_POOLED
     return CMD_CHECK_POOL
   }
-  const root = cliWiSlot(cliCheckEnqIdx)
-  if root < 0 || root >= cliFiles.length || root >= cliFileFromDir.length {
+  const root = cliCheckEnqIdx
+  if root >= cliFileFromDir.length {
     cliState = ST_CHECK_POOLED
     return CMD_CHECK_POOL
   }
@@ -3304,25 +3121,8 @@ export function cliCheckNextRoot(pick: i32) {
 // different root (the tree changed under the walk) is checked here too.
 export function cliCheckPooledCommit(status: i32) {
   const payload = cpAccTake(cliResultAcc)
-  // Queued importers first, the slots name roots out of order: every root starts as
-  // checked here, and each outcome fills its own.
-  if cliWiCommits == 0 {
-    while cliPoolStatus.length < cliFiles.length {
-      cliPoolStatus.push(1)
-      cliPoolPayload.push("")
-    }
-  }
-  const j = cliWiCommits
-  cliWiCommits = cliWiCommits + 1
-  const f = cliWiSlot(j)
-  if (
-    f < 0
-    || f >= cliFiles.length
-    || f >= cliPoolStatus.length
-    || f >= cliPoolPayload.length
-  ) {
-    return 0
-  }
+  const f = cliPoolStatus.length
+  if f >= cliFiles.length { return 0 }
   let st = 1
   if status == 0 {
     cliPpSrc = payload
@@ -3330,141 +3130,9 @@ export function cliCheckPooledCommit(status: i32) {
     if cliPpStr() == cliFiles[f] { st = 0 }
     cliPpSrc = ""
   }
-  cliPoolStatus[f] = st
-  if st == 0 { cliPoolPayload[f] = payload }
+  cliPoolStatus.push(st)
+  cliPoolPayload.push(if st == 0 { payload } else { "" })
   return 0
-}
-
-// When the pool handed every root back (one worker), check them here in queue order, importers
-// first, so a root still meets the importer check that can serve it. The walk's order of the
-// paths is restored and each root's report lines moved back to it by `cliSelfOrderEnd`.
-function cliSelfOrderBegin() {
-  cliSelfPerm = []
-  cliSelfSegs = []
-  if (
-    !cliWiOn
-    || cliWiPerm.length != cliFiles.length
-    || cliPoolStatus.length != cliFiles.length
-  ) {
-    return 0
-  }
-  for st in cliPoolStatus {
-    if st == 0 { return 0 }
-  }
-  const files: string[] = []
-  const fromDir: i32[] = []
-  for f in cliWiPerm {
-    files.push(cliFiles[f])
-    fromDir.push(cliFileFromDir[f])
-  }
-  cliSelfPerm = cliWiPerm
-  cliFiles = files
-  cliFileFromDir = fromDir
-  return 0
-}
-
-// Undo `cliSelfOrderBegin` once every root is checked: the paths in walk order, and the
-// report lines, `--json` items and `--batch` records each root appended, in walk order.
-function cliSelfOrderEnd() {
-  const n = cliSelfPerm.length
-  if n == 0 || cliSelfSegs.length != n + 1 { return 0 }
-  const at: i32[] = []
-  for _ in cliSelfPerm { at.push(0) }
-  let j = 0
-  while j < n {
-    at[cliSelfPerm[j]] = j
-    j = j + 1
-  }
-  const files: string[] = []
-  const fromDir: i32[] = []
-  for _ in cliSelfPerm {
-    files.push("")
-    fromDir.push(0)
-  }
-  j = 0
-  while j < n {
-    files[cliSelfPerm[j]] = cliFiles[j]
-    fromDir[cliSelfPerm[j]] = cliFileFromDir[j]
-    j = j + 1
-  }
-  cliFiles = files
-  cliFileFromDir = fromDir
-  // `cliRepDedupe` runs after this and keeps a key's first entry, dropping its repeats' rows by
-  // index: the entries move to walk order and their row indices follow their rows.
-  const rowCol = if cliJson != 0 { 1 } else { 0 }
-  const rowsLen = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
-  const rowTo = cliSelfMoved(cliSelfOrder(rowsLen, at, rowCol))
-  const reps = cliSelfOrder(cliRepKey.length, at, 3)
-  const key: string[] = []
-  const sev: string[] = []
-  const gate: i32[] = []
-  const leads: string[] = []
-  const ix: i32[] = []
-  for r in reps {
-    key.push(cliRepKey[r])
-    sev.push(cliRepSev[r])
-    gate.push(cliRepGate[r])
-    leads.push(cliRepLeads[r])
-    ix.push(
-      if cliRepIx[r] >= 0 && cliRepIx[r] < rowTo.length { rowTo[cliRepIx[r]] } else { -1 },
-    )
-  }
-  cliRepKey = key
-  cliRepSev = sev
-  cliRepGate = gate
-  cliRepLeads = leads
-  cliRepIx = ix
-  cliOut = cliSelfRestore(cliOut, at, 0)
-  cliJsonItems = cliSelfRestore(cliJsonItems, at, 1)
-  cliBatchOut = cliSelfRestore(cliBatchOut, at, 2)
-  cliSelfPerm = []
-  cliSelfSegs = []
-  return 0
-}
-
-// `xs` with the rows each root appended (column `c` of `cliSelfSegs`) in walk order.
-function cliSelfRestore(xs: string[], at: i32[], c: i32): string[] {
-  const out: string[] = []
-  for i in cliSelfOrder(xs.length, at, c) { out.push(xs[i]) }
-  return out
-}
-
-// The indices `0..len` of a stream in walk order: those before the first root, each root's
-// (column `c` of `cliSelfSegs`) by walk position, then the rest; `at[f]` is the queue position
-// of walk root `f`.
-function cliSelfOrder(len: i32, at: i32[], c: i32): i32[] {
-  const n = at.length
-  const out: i32[] = []
-  let i = 0
-  while i < cliSelfSegs[0][c] {
-    out.push(i)
-    i = i + 1
-  }
-  for j in at {
-    let k = cliSelfSegs[j][c]
-    while k < cliSelfSegs[j + 1][c] {
-      out.push(k)
-      k = k + 1
-    }
-  }
-  i = cliSelfSegs[n][c]
-  while i < len {
-    out.push(i)
-    i = i + 1
-  }
-  return out
-}
-
-// Where each index of `order` (old indices in their new order) moved to.
-function cliSelfMoved(order: i32[]): i32[] {
-  const to: i32[] = []
-  for _ in order { to.push(-1) }
-  let k = 0
-  while k < order.length {
-    if order[k] >= 0 && order[k] < to.length { to[order[k]] = k }
-    k = k + 1
-  }
-  return to
 }
 
 // A test name, one code point at a time (the `cliDirNamePush` idiom).
@@ -3738,13 +3406,7 @@ function cliStartFile() {
     cliPoolApply(cliFileIdx)
     cliFileIdx = cliFileIdx + 1
   }
-  if cliSelfPerm.length > 0 && cliSelfSegs.length == cliFileIdx {
-    cliSelfSegs.push(
-      [cliOut.length, cliJsonItems.length, cliBatchOut.length, cliRepKey.length],
-    )
-  }
   if cliFileIdx >= cliFiles.length {
-    cliSelfOrderEnd()
     cliFinishSummary()
     if cliStdExports != "" { cliJsonOut = cliStdExportsText }
     return cliBeginPrint()
@@ -5853,14 +5515,9 @@ export function cliNext() {
   }
   if st == ST_TEST_ENQUEUED { return cliTestEnqueueNext() }
   if st == ST_CHECK_ENQUEUED { return cliCheckEnqueueNext() }
-  if st == ST_WI_READ {
-    cliSrcCachePut(cliFiles[cliWiReadIdx], cliFileSrc, cliFileFound)
-    return cliWiReadNext()
-  }
   if st == ST_CHECK_NEXT { return cliCheckWorkerBegin() }
   if st == ST_CHECK_POOLED {
     cliFileIdx = 0
-    cliSelfOrderBegin()
     return cliStartFile()
   }
   if st == ST_TEST_POOLED {

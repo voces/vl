@@ -1,6 +1,5 @@
-// `vl check` with one worker checks its roots in the instance, importers first, then moves each
-// root's report back to walk order before the repeats of an import's errors are dropped.
-// The report must equal the pooled one, whatever order the roots are named in.
+// `vl check` with one worker checks its roots in one instance. The report must equal the pooled
+// one, whatever order the roots are named in.
 
 import { expect, fail, it } from "std:test"
 import { split } from "std:str"
@@ -90,7 +89,7 @@ it(
   },
 )
 
-// A target served from its importer's check still reports what only the entry's own check does:
+// A target its importer reaches too reports what only the entry's own check does:
 // a generic function it passes on to the host, and an export the host may call before a `let`
 // it reads is assigned.
 it(
@@ -116,6 +115,41 @@ it(
     const four = check(dir, "4", targets)
     if one != four { fail("one worker:\n" + one + "\nfour workers:\n" + four) }
     for want in ["exported function `id` is generic over `T`", "`later` may be read before"] {
+      if one.indexOf(want) < 0 { fail("missing `" + want + "` in:\n" + one) }
+    }
+  },
+)
+
+// main.vl's check walks the program again, because of what oth.vl pushes; lib.vl's own warning
+// and hint are its own check's.
+it(
+  "vl check: one worker reports a target's rows as four do, whatever a sibling holds",
+  () => {
+    const dir = scratchDir("check-one-worker-sibling")
+    writeIn(dir, "base.vl", "export const z0: i32 = 1\n")
+    writeIn(
+      dir,
+      "oth.vl",
+      "export function g(): i32 {\n  const m = []\n  m.push({ r: null })\n"
+        + "  const c: { r: i32 | null }[] = m\n  return c.length\n}\n",
+    )
+    writeIn(
+      dir,
+      "lib.vl",
+      "import { z0 } from \"./base\"\ntype A = { n: i32 | string }\ntype B = { n: string }\n"
+        + "export function f(u: A | B): string {\n"
+        + "  return match u {\n    A => \"A\"\n    B => \"B\"\n  }\n}\n"
+        + "export function k(): i32 {\n  const m = Map()\n  m[\"k\"] = z0\n"
+        + "  const c: {[string]: i32}[] = [m]\n  return c.length\n}\n",
+    )
+    writeIn(
+      dir,
+      "main.vl",
+      "import { g } from \"./oth\"\nimport { k } from \"./lib\"\nprint(g() + k())\n",
+    )
+    const one = check(dir, "1", ["main.vl", "lib.vl"])
+    expect(one).toEqual(check(dir, "4", ["main.vl", "lib.vl"]))
+    for want in ["lib.vl: warning [7:5]", "lib.vl: hint [13:10]"] {
       if one.indexOf(want) < 0 { fail("missing `" + want + "` in:\n" + one) }
     }
   },
