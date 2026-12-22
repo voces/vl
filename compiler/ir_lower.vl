@@ -665,6 +665,7 @@ import {
   fieldStoreStructAt,
   fieldStoreVariantAt,
   fieldTypedNullWrites,
+  fnHasEnvParam,
   fnReturnsClosure,
   forInElemKind,
   globalCellKind,
@@ -708,6 +709,7 @@ import {
   tyIsNonNull,
 } from "./emit_classify"
 import { fnSigIsClosure } from "./emit_closure_sites"
+import { cloCopyCallee, cloCopyTarget } from "./ir_clo_copy"
 import { memberCallYieldsValue, paramStructIdxOf } from "./emit_nullable_rets"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { cloLiftWriteCount, cloLifted } from "./ir_lift"
@@ -2508,12 +2510,13 @@ function call(c: RCall, tail: boolean) {
   for a in c.caCaps { irLOpnd(a) }
   for a in c.caArgs { irLOpnd(a) }
   lwRowCallArgs(c)
+  const callee = cloCopyCallee(lw, c)
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
   if tail && !c.caNever && (c.caWb.length == 0 || liftSelfTail(c)) {
-    fbReturnCall(fnIdx(c.caCallee))
+    fbReturnCall(callee)
   } else {
-    fbCall(fnIdx(c.caCallee))
+    fbCall(callee)
     let j = c.caWb.length - 1
     while j >= 0 {
       const w = varSlot(c.caWb[j])
@@ -2526,10 +2529,11 @@ function call(c: RCall, tail: boolean) {
   return 0
 }
 
-// The slot and depth each `RCallRefHead` written and not yet read left for its `RCallRef`, by the
-// head's temp: a call's arguments may hold calls whose heads are written after its own.
+// The slot, depth and named target each `RCallRefHead` written and not yet read left for its
+// `RCallRef`, by the head's temp: a call's arguments may hold calls whose heads are written after it.
 let lwHeadSlot: i32[] = []
 let lwHeadDepth: i32[] = []
+let lwHeadTarget: i32[] = []
 
 // `RCallRefHead`: the closure, its stash and its env, as `callRef` writes them before its arguments.
 function callRefHead(r: RCallRefHead) {
@@ -2539,20 +2543,33 @@ function callRefHead(r: RCallRefHead) {
   irLOpnd(r.chFn)
   const d = callRefDepth
   const s = callRefStash()
-  callRefEnvOpen(s, d)
+  const target = cloCopyTarget(lw, r.chFn, r.chSig)
+  callRefEnv(s, d, target)
   while lwHeadSlot.length <= v {
     lwHeadSlot.push(-1)
     lwHeadDepth.push(-1)
+    lwHeadTarget.push(-1)
   }
   lwHeadSlot[v] = s
   lwHeadDepth[v] = d
+  lwHeadTarget[v] = target
   return 0
+}
+
+// The environment argument of a closure call of slot `target`, or of whichever the closure names
+// at -1. A target with no environment parameter takes none; the read stays for its null trap.
+function callRefEnv(s: i32, d: i32, target: i32) {
+  callRefEnvOpen(s, d)
+  if target >= 0 && !fnHasEnvParam(target) { fbDrop() }
 }
 
 // `RCallRef`: the closure, then legacy's shared head and tail around the arguments
 // (`callRefStash`, `callRefEnvOpen`, `callRefBundleTail`); a never call has no tail form and is
 // followed by `unreachable`, as `emitCall` writes it.
 function callRef(r: RCallRef, tail: boolean) {
+  // A bundle plan's key is this call's `$fnsig` type; another is a broken plan, not a plain closure.
+  const bundle = fnrepPlanKind(r.crPlan) == PLAN_BUNDLE
+  if bundle && fnrepPlanSig(r.crPlan) != r.crSig { return callPlanFault() }
   irLOpnd(r.crFn)
   // A staged head wrote the callee, stash and env already, and left its slot and depth.
   const h = if r.crHead && r.crFn is OVar { r.crFn.ov } else { -1 }
@@ -2560,15 +2577,16 @@ function callRef(r: RCallRef, tail: boolean) {
   const d = if !r.crHead { callRefDepth } else if known { lwHeadDepth[h] } else { -1 }
   const s = if !r.crHead { callRefStash() } else if known { lwHeadSlot[h] } else { -1 }
   if s < 0 || d < 0 { return irLMiss("call_ref head") }
-  if !r.crHead { callRefEnvOpen(s, d) }
+  const target = if bundle { -1 } else if r.crHead { lwHeadTarget[h] } else { cloCopyTarget(lw, r.crFn, r.crSig) }
+  if !r.crHead { callRefEnv(s, d, target) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
-  // A bundle plan's key is this call's `$fnsig` type; another is a broken plan, not a plain closure.
-  const bundle = fnrepPlanKind(r.crPlan) == PLAN_BUNDLE
-  if bundle && fnrepPlanSig(r.crPlan) != r.crSig { return callPlanFault() }
+  const ends = tail && !r.crNever
   const bf = if bundle { fnrepPlanField(r.crPlan) } else { -1 }
   const bun = if bundle { fnrepBundleTy(fnrepPlanK(r.crPlan)) } else { -1 }
-  callRefBundleTail(s, bun, bf, r.crSig, tail && !r.crNever)
+  if target < 0 { callRefBundleTail(s, bun, bf, r.crSig, ends) }
+  else if ends { fbReturnCall(fnIdx(target)) }
+  else { fbCall(fnIdx(target)) }
   if r.crNever { fbUnreachable() }
   return 0
 }
@@ -8733,6 +8751,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwFrames = []
   lwHeadSlot = []
   lwHeadDepth = []
+  lwHeadTarget = []
   lwLvLabels = []
   lwSpanOpen = []
   lwSpanAt = []

@@ -119,6 +119,7 @@ line says how much.
 | [`hole-infer`](hole-infer/README.md) | an un-annotated parameter's type is solved from one constraint scheme over its body's demands and its call sites | partial |
 | [`inst`](inst/README.md) | a node's type at an instance is the template's type under the instance's substitution | partial |
 | [`fnrep`](fnrep/README.md) | every class of function-holding places joined by moves has exactly one representation | partial |
+| [`clo-copy`](clo-copy.md) | a lowering names a closure call's function directly only where the closure is traced to the one place that made it; every other operand, value and trap is unchanged | partial |
 | [`union-arms`](union-arms/README.md) | a union value's layout is a pure function of its type, and `is` reads its tag, then content where members share one | partial |
 | [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
 | [`records`](records/README.md) | a record's layout is its name-sorted row; a wider record stands in by prefix subtype or a reader specialised to its row; a delivery never makes an observable copy | partial |
