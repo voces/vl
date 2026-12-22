@@ -140,7 +140,8 @@ A test that needs more than one null, tag or scalar compare is a call of the hel
 key like `$eq` ([`eq-plan`](../eq-plan.md)): its function index is reserved before its body, so a
 recursive type calls itself, and the value is its one argument, evaluated once. A cast is the same
 test followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`,
-the returned miss or the trap. A key the plan has no answer for is an internal error naming it.
+the returned miss or the trap. A cast whose passing member is stored apart from its result, which
+the payload read would trap on, is refused by name. A key the plan has no answer for is an internal error naming it.
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
@@ -226,8 +227,10 @@ lowering is exhaustive over ops only.
 
 Three type tests are decided without the plan. The builder's ladder of rungs and its decided answers
 (`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`)
-go when the builder dispatches on the plan; until then a list, map or record test it settles by a tag
-may miss a value whose content passes. The checker's content tests
+go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
+value whose content does not fit, or miss one whose content does. A test's own operand passes a
+member stored apart from the tested type only where the relation, which the narrowed read follows,
+passes it; a field, element or map value passes by content alone. The checker's content tests
 (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.

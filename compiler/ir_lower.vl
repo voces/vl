@@ -4,6 +4,7 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { keyHasPrefix } from "./check_places"
 import { isObjTyAtClosedOf } from "./check_list_union"
 import { nodeTyIxOf } from "./check_node_tys"
 import { isArmSetKind } from "./check_relate_core"
@@ -20,20 +21,27 @@ import {
 } from "./check_types"
 import {
   IS_ALWAYS,
+  IS_ARM,
+  IS_NEVER,
   IS_NULL,
+  IS_PART,
+  IS_ROOT,
   IS_TEST,
   IsClass,
   helpIsFn,
   isBoxed,
+  isClassesOf,
   isFieldRep,
   isFieldTys,
   isInnerRep,
   isLitImm,
+  isMapHeap,
   isMembers,
   isOneClass,
   isOneField,
   isOnlyClass,
   isPlan,
+  isStoredAs,
 } from "./ir_is"
 import {
   capturedNulListCellRead,
@@ -245,7 +253,7 @@ import {
   wULEB,
 } from "./emit_bytes"
 import { constBoxInitHeap, isOneConstIns } from "./const_init"
-import { mapShapeFoldSet, mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
+import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
 import { emitCurSrcIx } from "./src_cursor"
 import {
   IrFn,
@@ -752,7 +760,6 @@ import {
 } from "./ir_verify_facts"
 import { printPlanPinNull } from "./emit_union_registry"
 import {
-  mapArmShapeOfTy,
   mapRecvScalarBoxKindIn,
   mapRecvScalarKindInst,
   mapRecvTyIn,
@@ -2801,7 +2808,7 @@ function rhs(r: Rhs, tail: boolean) {
       }
       if !staged { irLOpnd(v) }
     }
-    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyIxOf(r.akAt)) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
+    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyIxOf(r.akAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
     RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
     RRetag => irLOpnd(r.rgV)
     RCopy => irLOpnd(r.cpV)
@@ -2862,7 +2869,7 @@ function rhs(r: Rhs, tail: boolean) {
       leaf()
       emitNullRetTail(plan)
     }
-    RAsHit => isLowerTys(r.ahV, r.ahRecvTy, r.ahTy)
+    RAsHit => isLowerTys(r.ahV, r.ahRecvTy, r.ahTy, IS_ROOT)
     RTest => {
       irLOpnd(r.teV)
       boxTagIsTail(r.teTag)
@@ -3742,7 +3749,11 @@ function isLower(o: Opnd, at: i32): i32 {
   // An instance holds a number at its argument's type, yet tests it at the declared one (T3.3).
   const d = isObjTyAtClosedOf(at)
   const v = if d >= 0 && tyIsNumericBox(d) { d } else { nodeTyAt(unwrapParen(n.isObj), lw.irAt) }
-  return isLowerTys(o, v, isTestedTyAt(at, lw.irAt))
+  const t = isTestedTyAt(at, lw.irAt)
+  // The checker's test for the one arm whose fields it then reads (`recPartFitBuild`).
+  const x = nodeAt(unwrapParen(n.isObj))
+  const arm = x is Ident && keyHasPrefix(x.identName, "$rf")
+  return isLowerTys(o, v, t, if arm { IS_ARM } else { IS_ROOT })
 }
 
 // The type of the operand cast `at` reads.
@@ -3752,32 +3763,32 @@ function castObjTy(at: i32): i32 {
 }
 
 // Whether operand `o`, of type `v`, belongs to type `t`, as a bool; the operand is read once.
-function isLowerTys(o: Opnd, v: i32, t: i32): i32 {
+function isLowerTys(o: Opnd, v: i32, t: i32, mode: i32): i32 {
   if v < 0 || t < 0 { return irLMiss("type test type") }
   irLOpnd(o)
-  return isTail(isMembers([v]), opRepOf(o), isMembers([t]), o)
+  return isTail(isMembers([v]), opRepOf(o), isMembers([t]), o, mode)
 }
 
 // The test of the value on the stack, of members `ms` at rep `r`, against `ts`: a constant, one
 // null, tag or scalar compare, a tag and one such compare of a record field, or a call of the triple's
-// `$is`. `o`, where given, is the operand the value was read from.
-function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null): i32 {
-  const p = isPlan(ms, r, ts)
+// `$is`. `o`, where given, is the operand that value reads; `mode` is `IS_PART` or one of its peers.
+function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
+  const p = isPlan(ms, r, ts, mode)
   if p < 0 { return -1 }
   if p != IS_TEST {
     fbDrop()
     fbI32Const(p)
     return 0
   }
-  const c = isOneClass(ms, r, ts)
+  const c = isOneClass(ms, r, ts, mode)
   if c != null { return isOneTail(c, r) }
-  const b = if isBoxed(r) { isOnlyClass(ms, r, ts) } else { null }
+  const b = if isBoxed(r) { isOnlyClass(ms, r, ts, mode) } else { null }
   const nm = if b != null { isOneField(b) } else { "" }
   const vt = if nm != "" { repLocalValtype(r, repTyOf(r)) } else { [] }
   const tt = if b != null { tyAt(b.icTs[0]) } else { null }
   const fi = if b != null && nm != "" { sFieldIndex(eqRecRow(b.icRep), nm) } else { -1 }
   if b == null || vt.length == 0 || !(tt is TyObj) || fi < 0 {
-    fbCall(helpIsFn(ms, r, ts))
+    fbCall(helpIsFn(ms, r, ts, mode))
     return 0
   }
   // A tag that one field of the record settles is tested where it stands.
@@ -3790,7 +3801,13 @@ function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null): i32 {
   boxPayloadAs(recHeapOf(b.icRep))
   fbStructGet(recHeapOf(b.icRep), fi)
   const ft = isMembers([objFieldType(tt, nm)])
-  const rc = isTail(isFieldTys(b.icMs, nm), isFieldRep(b.icRep, nm), ft, null)
+  const rc = isTail(
+    isFieldTys(b.icMs, nm),
+    isFieldRep(b.icRep, nm),
+    ft,
+    null,
+    IS_PART,
+  )
   fbElse()
   fbI32Const(0)
   fbEnd()
@@ -3816,7 +3833,7 @@ function isOneTail(c: IsClass, r: i32): i32 {
   }
   const lt = tyAt(c.icTs[0])
   if !(lt is TyLit) {
-    fbCall(helpIsFn(c.icMs, r, c.icTs))
+    fbCall(helpIsFn(c.icMs, r, c.icTs, IS_PART))
     return 0
   }
   irLOpnd(isLitImm(c.icRep, lt))
@@ -3842,13 +3859,29 @@ function isCast(o: Opnd, at: i32, tested: boolean): i32 {
   const out = if d >= 0 { lw.irVars[d].vRep } else { repNodeOfTy(nt) }
   const vt = repValueValtype(r, v)
   if v < 0 || t < 0 || vt.length == 0 { return irLMiss("cast type") }
+  if isBoxed(r) && !isBoxed(out) {
+    for c in isClassesOf(isMembers([v]), r, isMembers([t]), IS_ROOT) {
+      if c.icAns != IS_NEVER
+        && c.icTag != nullBoxTag()
+        && !isStoredAs(c.icRep, c.icMs[0], out, t) {
+        return emitFailAt(
+          "emitProgram: `as "
+            + tyToStrUser(t)
+            + "` cannot yield member "
+            + tyToStrUser(c.icMs[0])
+            + " here: it is stored apart from the target; test the value with `is` and convert it",
+          at,
+        )
+      }
+    }
+  }
   irLOpnd(o)
   if tested && out == r { return 0 }
   const slot = irOnceSlot(vt)
   fbLocalSet(slot)
   if tested { return isDeliver(slot, r, v, t, out, at) }
   fbLocalGet(slot)
-  if isTail(isMembers([v]), r, isMembers([t]), null) < 0 { return -1 }
+  if isTail(isMembers([v]), r, isMembers([t]), null, IS_ROOT) < 0 { return -1 }
   if n.asMode == "null" {
     const ov = repLocalValtype(out, nt)
     if ov.length == 0 { return irLMiss("cast result valtype") }
@@ -3881,7 +3914,7 @@ function isRefHeap(r: i32, t: i32): i32 {
   const n = repNodeAt(r)
   if n is RRecord { return recHeapOf(r) }
   if n is RList { return eqRepWrapIdx(r) }
-  if n is RMap { return mapTypeIdxOf(mapShapeFoldSet(mapArmShapeOfTy(t))) }
+  if n is RMap { return isMapHeap([t]) }
   return if n is RClosure { cloStructIdx } else { sTy() }
 }
 
@@ -7628,6 +7661,7 @@ function optFieldIs(r: ROptRead) {
     eqRecField(eqRowRepFn(si), m.omProp),
     isMembers([isTestedTyAt(r.orAt, lw.irAt)]),
     null,
+    IS_ROOT,
   )
   fbEnd()
   return rc

@@ -29,7 +29,6 @@ import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
   catBackIdxOf,
   emitFail,
-  mapTypeIdxOf,
   mvValsBackOf,
   vidHeapIs,
   vidHeapStatic,
@@ -50,7 +49,6 @@ import {
   repNodeOfTy,
   repRawOf,
   repRecordFieldNames,
-  repTyOf,
   vbHeapIdxOfKind,
 } from "./emit_rep"
 import {
@@ -171,8 +169,10 @@ import {
   IS_ALWAYS,
   IS_NEVER,
   IS_NULL,
+  IS_PART,
   IS_TEST,
   IsClass,
+  gIsMode,
   gIsMs,
   gIsRep,
   gIsTs,
@@ -186,13 +186,13 @@ import {
   isKidRep,
   isKidTys,
   isLitImm,
+  isMapHeap,
+  isMapShape,
   isMembers,
   isOneClass,
   isPlan,
 } from "./ir_is"
 import { elabFnSetIsPassing } from "./emit_elab"
-import { mapArmShapeOfTy } from "./emit_ty_canon"
-import { mapShapeFoldSet } from "./map_shapes"
 import { tyMapValOf } from "./tyquery"
 import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 
@@ -3232,32 +3232,26 @@ function eqReadRep(e: i32): i32 {
 export function irIsFuncType(row: i32) {
   wFuncTypeTag()
   wULEB(1)
-  wParamValtype(isReadRep(gIsRep[row]))
+  wParamValtype(isReadRep(gIsRep[row], gIsMs[row]))
   wULEB(1)
   wValI32()
   return 0
 }
 
-// The rep a type test reads a value of rep `r` at: a map as its struct, a function, which holds
+// The rep a type test reads a value of members `ms` at rep `r` at: a map as its struct, a function, which holds
 // nothing to test, as an `anyref`, else as `$eq` reads it.
-function isReadRep(r: i32): i32 {
+function isReadRep(r: i32, ms: i32[]): i32 {
   const n = repNodeAt(isInnerRep(r))
-  if n is RMap { return arr(isMapHeap(isInnerRep(r)), true) }
+  if n is RMap { return arr(isMapHeap(ms), true) }
   return if n is RClosure { arr(-18, true) } else { eqReadRep(r) }
 }
 
-function isMapHeap(r: i32): i32 { return mapTypeIdxOf(isMapShape(r)) }
-
-function isMapShape(r: i32): i32 {
-  return mapShapeFoldSet(mapArmShapeOfTy(repTyOf(r)))
-}
-
-function isReadAt(rd: EqRead, e: i32): Opnd {
+function isReadAt(rd: EqRead, e: i32, ms: i32[]): Opnd {
   if rd.erField == EQ_READ_SELF { return rd.erV }
   if rd.erField >= 0 {
-    return field(rd.erV, rd.erHeap, rd.erField, isReadRep(e))
+    return field(rd.erV, rd.erHeap, rd.erField, isReadRep(e, ms))
   }
-  return raw(isReadRep(e), "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
+  return raw(isReadRep(e, ms), "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
 }
 
 // `$is` for row `row`: 1 when the value belongs to one of the row's tested members, by the plan
@@ -3267,9 +3261,9 @@ export function irIsFnCode(out: u8[], row: i32): i32 {
   const r = gIsRep[row]
   const ts = gIsTs[row]
   begin(I32())
-  const v = param(isReadRep(r))
+  const v = param(isReadRep(r, gIsMs[row]))
   const boxed = isBoxed(r)
-  const classes = isClassesOf(gIsMs[row], r, ts)
+  const classes = isClassesOf(gIsMs[row], r, ts, gIsMode[row])
   isSlots = 1
   const t = if boxed { isLocal(I32()) } else { ovOf(-1) }
   if boxed { set(t, field(v, uBoxIdx, 0, I32())) }
@@ -3284,8 +3278,11 @@ export function irIsFnCode(out: u8[], row: i32): i32 {
       // The one tested member decides the class, so a part that does not belong ends the test.
       let p = v
       if boxed {
-        const x = isPayload(v, r, c.icRep)
-        p = isLocal(if x is OVar { hf.irVars[x.ov].vRep } else { -1 })
+        const x = isPayload(v, r, c)
+        const at = if x is OVar { x.ov } else { -1 }
+        p = isLocal(
+          if at >= 0 && at < hf.irVars.length { hf.irVars[at].vRep } else { -1 },
+        )
         set(p, x)
       }
       if isContentBody(c, p) < 0 { return -1 }
@@ -3293,7 +3290,7 @@ export function irIsFnCode(out: u8[], row: i32): i32 {
     } else {
       for x in c.icTs {
         if isContentPlan(c.icMs, c.icRep, x) != IS_NEVER {
-          const p = if boxed { isPayload(v, r, c.icRep) } else { v }
+          const p = if boxed { isPayload(v, r, c) } else { v }
           returnIf(isContentTest(c.icMs, c.icRep, x, p), i32(1))
         }
       }
@@ -3322,11 +3319,12 @@ function isClassHeld(c: IsClass, r: i32, v: Opnd, t: Opnd): Opnd | null {
   return if c.icTag == IS_NULL { nul } else { eqz(nul) }
 }
 
-// The payload, read at rep `x`, of box `v` of rep `r`.
-function isPayload(v: Opnd, r: i32, x: i32): Opnd {
+// The payload of box `v` of rep `r`, whose tag is class `c`'s.
+function isPayload(v: Opnd, r: i32, c: IsClass): Opnd {
+  const x = c.icRep
   const rec = repNodeAt(x) is RRecord
   if !rec && !(repNodeAt(x) is RMap) { return eqArmPayload(1, v, r, x) }
-  const h = if rec { recHeapOf(x) } else { isMapHeap(x) }
+  const h = if rec { recHeapOf(x) } else { isMapHeap(c.icMs) }
   if rec && vidHeapStatic(h) {
     return raw(arr(h, false), "ref.cast", h, [v], 0)
   }
@@ -3359,28 +3357,28 @@ function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd): Opnd {
     }
     return c
   }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, r, [t])))
+  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, r, [t], IS_PART)))
 }
 
 // Leaves the helper with 0 unless `rd`, a value of members `ms` at rep `e`, belongs to type `t`.
 function isNeed(ms: i32[], e: i32, t: i32, rd: EqRead): i32 {
   const ts = isMembers([t])
-  const p = isPlan(ms, e, ts)
+  const p = isPlan(ms, e, ts, IS_PART)
   if p != IS_TEST { return p }
-  returnIf(eqz(isValueTest(ms, e, ts, isReadAt(rd, e))), i32(0))
+  returnIf(eqz(isValueTest(ms, e, ts, isReadAt(rd, e, ms))), i32(0))
   return p
 }
 
 // Whether value `v` of members `ms` at rep `e` belongs to one of `ts`, whose plan is a test: one
 // null, tag or scalar compare in place, else a call.
 function isValueTest(ms: i32[], e: i32, ts: i32[], v: Opnd): Opnd {
-  const c = isOneClass(ms, e, ts)
+  const c = isOneClass(ms, e, ts, IS_PART)
   if c != null && c.icAns == IS_ALWAYS {
     const t = if isBoxed(e) { field(v, uBoxIdx, 0, I32()) } else { v }
     return isClassHeld(c, e, v, t) ?? i32(1)
   }
   if c != null { return isContentTest(c.icMs, c.icRep, c.icTs[0], v) }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, e, ts)))
+  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, e, ts, IS_PART)))
 }
 
 // The body of class `c`'s content test against its one tested member, over value `v` with no box:
@@ -3414,9 +3412,8 @@ function isContentBody(c: IsClass, v: OVar): i32 {
   const i = isLocal(I32())
   const es = isMembers(isKidTys(c.icMs, t))
   const map = n is RMap
-  const l = if map { arr(isMapHeap(r), true) } else { arr(eqRepWrapIdx(r), true) }
-  const h = if map { isMapHeap(r) } else { eqRepWrapIdx(r) }
-  const bk = if map { mvValsBackOf(isMapShape(r)) } else { catBackIdxOf(eqRepKind(r), eqRepSlot(r)) }
+  const h = if map { isMapHeap(c.icMs) } else { eqRepWrapIdx(r) }
+  const bk = if map { mvValsBackOf(isMapShape(c.icMs)) } else { catBackIdxOf(eqRepKind(r), eqRepSlot(r)) }
   const xs = isLocal(arr(bk, true))
   set(count, field(v, h, if map { MF_COUNT } else { 1 }, I32()))
   set(xs, field(v, h, if map { MF_VALS } else { 0 }, arr(bk, true)))
