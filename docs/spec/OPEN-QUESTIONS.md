@@ -292,7 +292,7 @@ print(isInts(b)) // prints false
 
 **Options.**
 (a) Refuse the program, as [S2.2](statements.md#s2-2) plans for writes and deliveries of two
-types. It breaks programs that run today.
+types. It would refuse programs that T6.1 accepts today.
 (b) Today's behaviour: the first join decides.
 
 **Recommendation: (a), built with S2.2's rule.** The list has no one type that fits both, and an

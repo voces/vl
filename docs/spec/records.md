@@ -660,12 +660,12 @@ print(x) // refused: `x` is used before it is assigned
 ## <a id="t6"></a>T6. Lists
 
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
-literal takes its element type from its elements or its context. An empty literal with
-neither takes its element type from what it meets: a value written to it, a typed place it is
-passed to or stored in, or a typed list it is joined or compared with, wherever in the program
-that happens. Until something does, its type is open (shown `never[]`) and it fits every
-`is T[]`. Another name for it, an un-annotated parameter included, fixes nothing, but a use
-through that name does.
+literal takes its element type from its elements or its context. An empty literal with neither
+takes it from its uses, wherever in the program they are: a value written to it, a typed place
+it goes to, or a typed list it is joined with, added to (`+`) or compared with (`==`). Uses that
+disagree follow [S2.2](statements.md#s2-2). Until a use fixes it, its type is open (shown
+`never[]`) and it fits every `is T[]`. Giving it another name, such as an un-annotated
+parameter, fixes nothing; a use through that name does.
 
 ```vl
 const xs = [1, 2]
@@ -694,23 +694,21 @@ print(isStrings([])) // prints true
 print(isStrings(pick(true))) // prints false
 ```
 
-> Why: No storage type is guessed for an empty container, so nothing later contradicts a guess:
-> its element is whatever its uses make it. It shows as `never[]` because it holds no value and
-> `never` fits every element type, so its `is T[]` answer can never be observed wrong. A join has
-> one type, so a list out of it answers a test the same way at the join and through a call.
+> Why: No element type is guessed for an empty list, so nothing later contradicts a guess. An open
+> list holds no value and `never` fits every type, so its `is T[]` answer is never observed wrong.
+> A join has one type, so every test of a list out of it agrees.
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it".
 
-An open list, or an open `Map()` or `Set()` ([T7.2](#t7-2)), is read at the tested type in the
-then arm of a test it passes. A write there, or a use that hands it on (binding, passing,
-returning, storing or comparing it), fixes its type to the tested one. Uses outside such arms
-decide first, and then a test of another type never matches and its arm fixes nothing. Two arms
-that need different types are refused. Only looking into it (`.length`, an index, a `for`, the
-receiver of a storage operation that does not write it) fixes nothing, since an empty collection
-reads the same at every type. A function called as `x.f()` is handed `x`, as `f(x)` is
-([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter does this at each call, to
-the collection that call hands it, directly or inside a list.
+In the then arm of a test it passes, an open list, `Map()` or `Set()` ([T7.2](#t7-2)) is read at
+the tested type. There, even giving it another name fixes its type to the tested one, as does a
+write, or passing, returning, storing or comparing it. Uses outside such arms decide first: a
+test of another type then never matches, and its arm fixes nothing. Two arms that need different
+types are refused. Only looking into it (`.length`, an index, a `for`, a built-in method that
+does not write it) fixes nothing. `x.f()` hands `x` to `f` as `f(x)` does
+([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter does all this at each call,
+to the collection that call hands it, directly or inside a list.
 
 ```vl
 const s = Set()
@@ -739,17 +737,15 @@ print(xs.length) // prints 1
 ```
 
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
-> that type, and the collection has one type. Deciding them with its other uses keeps the answer
-> independent of statement order. A binding made in the arm takes the tested type when it is made,
-> so it fixes the type even where nothing reads it.
+> that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: a write outside an arm, of another type than an earlier arm's, is refused, and a user function called as `x.f()` on an open collection in such an arm fixes nothing; an empty list a function returns is still open where a reassigned function variable could have called another that returns a typed list; and a second name that is only read (`const copy = xs`) is refused where a later write to `xs` is not of an `i32`, for a `Map()` too.
+> Status: partial: after an arm fixes a type, a later write, `+` or `==` of another type is refused, and a later join of another type leaves the arm's type; in such an arm a user function called as `x.f()` fixes nothing and a spread fixes the type; an empty list from a reassigned function variable stays open where another function it could hold returns a typed list, and one stored in a map stays open where a typed list is stored later; an open `Map()` or `Set()` returned beside `null` can fail a test; and once a second name (`const copy = xs`) is read, a later write to `xs` that is not of an `i32` is refused, for a `Map()` too.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
 
 A read of an element nothing has written puts no constraint on a join that types a list:
-`xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
+`xs[0] = if c { ys[0] } else { x }`, with `ys` an open list, types `xs` as `xs[0] = x` does.
 
 ```vl
 const ys = []
