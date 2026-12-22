@@ -4,6 +4,7 @@
 // use. It reads/writes the shared `emit_state` and calls the pure lower modules, but
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
+import { LazyKeyed, lazyKeyedCopy, lazyKeyedFresh } from "./ir_lazy_keyed"
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
@@ -915,11 +916,22 @@ export function wNegateConstFrom(mark: i32): boolean {
   if nlo == 0 { nhi = nhi + 1 }
   return fbI64Const(nhi, nlo) == 0
 }
+// The vector instruction `0xFD <sub>`, before its immediates.
+export function fbVecOp(sub: i32) {
+  wU8(0xfd)
+  return wULEB(sub)
+}
+
+// The atomic instruction `0xFE <sub>`, before its immediates.
+export function fbAtomicOp(sub: i32) {
+  wU8(0xfe)
+  return wULEB(sub)
+}
+
 // `v128.const` of sixteen zero bytes (`0xFD 0x0C` + the immediate) — the zero of a v128 cell,
 // a valid constant expression for a global's init.
 export function fbV128ConstZero() {
-  wU8(0xfd)
-  wULEB(0x0c)
+  fbVecOp(0x0c)
   let i = 0
   while i < 16 {
     wU8(0)
@@ -2110,30 +2122,6 @@ function fbReserveStashSlots() {
   envCacheBase = fbScratchCur
   if envCacheFes.length > 0 { fbReserve(envCacheFes.length) }
 }
-// The lazy frame's keyed rows, per function: the `.map`/`.filter` frame's source wrapper of each
-// distinct (receiver kind, ref-list slot) and destination backing of each distinct (result kind,
-// slot), a slot -1 for a non-ref kind; the row each `(code, key)` lazy frame sits at; and the
-// valtype bytes and holder tag of each `irOnceSlot` row (code 56). `fbResetLazyFrame` replaces them.
-type LazyKeyed = {
-  mfSrcKinds: ListKind[],
-  mfSrcSlots: i32[],
-  mfDstKinds: ListKind[],
-  mfDstSlots: i32[],
-  rowAt: Map<i32, i32>,
-  onceVts: u8[][],
-  onceTags: i32[],
-}
-function lazyKeyedFresh(): LazyKeyed {
-  return {
-    mfSrcKinds: [],
-    mfSrcSlots: [],
-    mfDstKinds: [],
-    mfDstSlots: [],
-    rowAt: Map(),
-    onceVts: [],
-    onceTags: [],
-  }
-}
 let lzk: LazyKeyed = lazyKeyedFresh()
 
 // The row of the (kind, ref-list slot) pair in the parallel frame tables `kinds`/`slots`, or
@@ -2424,47 +2412,47 @@ function lazyRestTake(): LazyRest | null {
 // Reopens frame `r` in the frame `fbBeginFunc` just laid out, for the lowering of the unit that
 // opened it.
 export function fbLazyRowsPut(r: LazyRows) {
-  liKinds = r.lrKinds
-  liSlots = r.lrSlots
-  liBack = r.lrBack
-  liFieldKind = r.lrFieldKind
-  lzk = r.lrKeyed
+  liKinds = [...r.lrKinds]
+  liSlots = [...r.lrSlots]
+  liBack = [...r.lrBack]
+  liFieldKind = [...r.lrFieldKind]
+  lzk = lazyKeyedCopy(r.lrKeyed)
   const z = r.lrRest
   if z != null {
-    fitShName = z.lzFitShName
-    fitShTy = z.lzFitShTy
-    fitShLocal = z.lzFitShLocal
-    fitShRecv = z.lzFitShRecv
-    fitShSlot = z.lzFitShSlot
+    fitShName = [...z.lzFitShName]
+    fitShTy = [...z.lzFitShTy]
+    fitShLocal = [...z.lzFitShLocal]
+    fitShRecv = [...z.lzFitShRecv]
+    fitShSlot = [...z.lzFitShSlot]
     fitGrowFn = z.lzFitGrowFn
-    fitGrowName = z.lzFitGrowName
-    fitGrowTy = z.lzFitGrowTy
-    fitGrowLocal = z.lzFitGrowLocal
+    fitGrowName = [...z.lzFitGrowName]
+    fitGrowTy = [...z.lzFitGrowTy]
+    fitGrowLocal = [...z.lzFitGrowLocal]
     listFitStoodIn = z.lzListFitStoodIn
     listFitStoodTy = z.lzListFitStoodTy
-    strCatSlotIx = z.lzStrCatSlotIx
-    lhRoot = z.lzLhRoot
-    lhProp = z.lzLhProp
-    lhKind = z.lzLhKind
-    lhSlot = z.lzLhSlot
-    lhBack = z.lzLhBack
-    lhLen = z.lzLhLen
-    lhStart = z.lzLhStart
-    lhLive = z.lzLhLive
-    lhOpen = z.lzLhOpen
-    lhScanRoot = z.lzLhScanRoot
-    lhScanProp = z.lzLhScanProp
-    lhScanRep = z.lzLhScanRep
-    lbList = z.lzLbList
-    lbEnd = z.lzLbEnd
-    lbBack = z.lzLbBack
-    lbCnt = z.lzLbCnt
-    lbCap = z.lzLbCap
-    lbWrap = z.lzLbWrap
-    lbBackTy = z.lzLbBackTy
-    lbPush = z.lzLbPush
-    lbPushOf = z.lzLbPushOf
-    lbPlanned = z.lzLbPlanned
+    strCatSlotIx = [...z.lzStrCatSlotIx]
+    lhRoot = [...z.lzLhRoot]
+    lhProp = [...z.lzLhProp]
+    lhKind = [...z.lzLhKind]
+    lhSlot = [...z.lzLhSlot]
+    lhBack = [...z.lzLhBack]
+    lhLen = [...z.lzLhLen]
+    lhStart = [...z.lzLhStart]
+    lhLive = [...z.lzLhLive]
+    lhOpen = [...z.lzLhOpen]
+    lhScanRoot = [...z.lzLhScanRoot]
+    lhScanProp = [...z.lzLhScanProp]
+    lhScanRep = [...z.lzLhScanRep]
+    lbList = [...z.lzLbList]
+    lbEnd = [...z.lzLbEnd]
+    lbBack = [...z.lzLbBack]
+    lbCnt = [...z.lzLbCnt]
+    lbCap = [...z.lzLbCap]
+    lbWrap = [...z.lzLbWrap]
+    lbBackTy = [...z.lzLbBackTy]
+    lbPush = [...z.lzLbPush]
+    lbPushOf = [...z.lzLbPushOf]
+    lbPlanned = [...z.lzLbPlanned]
   }
   return 0
 }

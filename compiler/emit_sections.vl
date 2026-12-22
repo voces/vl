@@ -1,4 +1,5 @@
 import { isRowOfKind, isRowsReset } from "./ir_eq"
+import { cloCopyFe, cloCopyHolds, cloCopyOpen } from "./ir_clo_copy"
 import { instDeliveredBank } from "./inst_delivered"
 import { fnrepEarlyDecideWithSlots } from "./fnrep_early_slots"
 import {
@@ -127,6 +128,7 @@ import {
   irClaimStart,
   irClaimThunk,
   irClaimsSealed,
+  irCloCopyPlan,
   irDeclineAt,
   irDeclineRefusalFor,
   irDeclinedFor,
@@ -931,13 +933,7 @@ import {
   variantFieldTypeAt,
 } from "./emit_atom_kinds"
 import { regUnionNameReset } from "./emit_anon_fields"
-import {
-  capMemoEditsReset,
-  fnEnvIdxOf,
-  nfdReset,
-  nodeTyAt,
-} from "./emit_capture_frames"
-import { bcReset } from "./emit_closure_callee"
+import { capMemoEditsReset, fnEnvIdxOf, nodeTyAt } from "./emit_capture_frames"
 import {
   capCellTargetOf,
   captureNamesOf,
@@ -1509,7 +1505,7 @@ function fnFrameLayout(
 // itself (`fnFrameLayout`), so the audit reads its register clears as the builder's.
 function slotFrameOpen(lf: LocalFrame | null, fnIx: i32, fnPos: i32): i32 {
   if lf == null { return fnFrameFirst(fnIx, fnPos) }
-  preFrames.delete(fnPos)
+  if !cloCopyHolds(fnPos) { preFrames.delete(fnPos) }
   fc = fnCtxFresh(fnIx, fnPos)
   fnFrameCursor(fnIx, fnPos)
   localFramePut(lf)
@@ -3261,6 +3257,9 @@ function nameHelpers() {
     if row >= TAIL_HELP {
       wULEB(gMapSetFnBase + tfi)
       wName(tailHelpName(row - TAIL_HELP))
+    } else if row < 0 {
+      wULEB(gMapSetFnBase + tfi)
+      wName(fnSymName(cloCopyFe(-1 - row)))
     } else {
       wULEB(gMapSetFn[row])
       wName(mapSetFnName(row))
@@ -4853,12 +4852,12 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32, at: i32) {
 }
 
 // The passes that may memoise `captureNamesOf`'s walk: each either leaves the arena and
-// the tables `capScan` reads alone, or reports every edit that mints no node through
+// the tables `capWalk` reads alone, or reports every edit that mints no node through
 // `capMemoNoteEdit`. A pass joins only once that is true of everything it calls.
 function passKeepsCaptures(name: string): boolean {
   if name == "dispatchRewrite" { return true }
   if name == "monomorphize" { return true }
-  // Writes only `fRetVoid` and the return columns, which no `capScan` path reads.
+  // Writes only `fRetVoid` and the return columns, which no `capWalk` path reads.
   return name == "recordedVoidFns" || name == "recordedVoidFns#2"
 }
 
@@ -5021,9 +5020,7 @@ function emitProgramReset(rootIx: i32) {
   instFitReset()
   instAdoptStateReset()
   fpkReset()
-  bcReset()
   capMemoEditsReset()
-  nfdReset()
   declStructIndexReset()
   isRecvStageReset()
   monoIsCopyReset()
@@ -7202,6 +7199,16 @@ function tableEntryFnIdx(fe: i32): i32 {
   return fnIdx(fe)
 }
 
+// The functype of slot `fi`'s function: `typeOffset + fi`, or its `$fnsig` when a closure call
+// reaches it.
+function slotFuncType(fi: i32, typeOffset: i32) {
+  if fnHasEnvParam(fi) && fnSigIsClosure(fi) && !cloLifted(fi) {
+    wULEB(fnSigIdxOfFn(fi))
+  } else {
+    wULEB(typeOffset + fi)
+  }
+}
+
 // Function section (id 3): function `fi` uses functype `typeOffset + fi`, or its `$fnsig` when
 // a closure call reaches it. The start, init, `__log__` and helper functions follow on the tail
 // functypes, then the tail rows and the thunks the bodies decided.
@@ -7225,11 +7232,7 @@ function frameFunctionSection(
       fi = fi + 1
       continue
     }
-    if fnHasEnvParam(fi) && fnSigIsClosure(fi) && !cloLifted(fi) {
-      wULEB(fnSigIdxOfFn(fi))
-    } else {
-      wULEB(typeOffset + fi)
-    }
+    slotFuncType(fi, typeOffset)
     fi = fi + 1
   }
   // The start and each init function share the `()->()` functype.
@@ -7254,6 +7257,8 @@ function frameFunctionSection(
     if row >= TAIL_HELP {
       wULEB(helpTy)
       helpTy = helpTy + 1
+    } else if row < 0 {
+      slotFuncType(cloCopyFe(-1 - row), typeOffset)
     } else {
       wULEB(gMapSetTyBase + gMapSetTy[row])
     }
@@ -8240,6 +8245,7 @@ function buildCodePayload(
     emitSoftFail = false
     emitFail(ice)
   }
+  irCloCopyPlan()
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function. `rows` marks the span rows the entry is
   // about to bank, entry-relative until `placeCodeEntry` moves them onto the payload.
@@ -8353,6 +8359,13 @@ function buildCodePayload(
         3,
         tailHelpName(row - TAIL_HELP),
       )
+    } else if row < 0 {
+      const cf = cloCopyFe(-1 - row)
+      if cf < 0 || cf >= fnStmts.length { return -1 }
+      cloCopyOpen(-1 - row)
+      if emitSlotCode(entry, cf) < 0 { return -1 }
+      cloCopyOpen(-1)
+      placeCodeEntry(codePayload, entry, rows, fnStmts[cf], cf, 0, "")
     } else {
       const sh = mapRowShape(row, mvMapTypeIdx.length)
       const cmp = helpMapCompactFn(row)

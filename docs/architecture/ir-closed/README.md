@@ -102,12 +102,11 @@ order:
    builds get the same proofs.
 
    **Unfoldings.** Invariant: every IR node a caller holds from another module's body lies in an
-   unfolding of that module, which the interface hash's reading 9 covers. One producer decides
-   it, `compiler/unfold.vl:bodyUnfolds` (an exported function whose braced body is at most 96
-   source tokens, read from tokens no pass rewrites); two readers agree on it, the inliner's
-   `oneModule`, which also refuses a callee whose IR holds a copy of a body that does not unfold,
-   and the hash (`compiler/iface_hash.vl`, which hashes the same token span). It prevents an
-   importer's emit depending on a body no reading of its interface hash covers. A callee's
+   unfolding of that module. One producer decides it, `compiler/unfold.vl:bodyUnfolds` (an
+   exported function whose braced body is at most 96 source tokens, read from tokens no pass
+   rewrites); its reader is the inliner's `oneModule`, which also refuses a callee whose IR holds
+   a copy of a body that does not unfold. It prevents an importer's emit depending on a body
+   outside the module's emit interface. A callee's
    field reads copy only at a noted row, so a closed function's record parameter is noted at the
    row its slot is declared at (`compiler/ir_build.vl:buildParams`).
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
@@ -202,6 +201,11 @@ so a body may add one.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
   `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
   `compiler/ir_lower.vl:deliverWrite`; check `compiler/ir_verify.vl:deliverCheck`.
+- **Intrinsics:** `compiler/check_intrinsics.vl:intrinsicOf` gives the builder each memory, atomic,
+  vector and numeric intrinsic its opcode, alignment and operand and result prims, and
+  `compiler/wasmEmit.vl:hostCallPlan` a host call its import and prims. `compiler/ir_build.vl`
+  writes them on the node with the address plan: `primOperands` delivers each operand at its prim
+  before the next runs. Readers `compiler/ir_lower.vl` and `compiler/ir_verify.vl`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
   `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
@@ -238,8 +242,8 @@ read back from its rep, which names whichever type laid out alike first. A block
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body no reading
-of its interface hash covers. A trap reason mixed into the program's output: a pipe or a test would
+atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
+its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation.
 
@@ -267,6 +271,15 @@ the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms 
 delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
 (`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
 tag where the wide field has a member the read's type lacks.
+
+Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
+decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
+on a local `const` and on one naming another `const`, until the rolled loop reads the first. A
+vector lane's immediate reads `rangeConstIs` too.
+
+The checker's signature of a vector, atomic or truncation intrinsic
+(`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second
+producer of its prims, until it is built from `intrinsicOf`'s row.
 
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.

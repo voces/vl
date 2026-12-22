@@ -25,18 +25,11 @@ import { fieldRowIsClosure, sFieldFlatRow } from "./emit_atom_kinds"
 import {
   callOriginOf,
   parentLetCoversAt,
-  parentLetOf,
-  parentLoopVarOf,
   tyIsBool,
   tyIsFuncType,
   unwrapParen,
 } from "./emit_base"
-import {
-  captureLoopNodeOf,
-  fnStmtsPosOf,
-  nodeSubtreeHas,
-  nodeTyAt,
-} from "./emit_capture_frames"
+import { fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
 import { bodyLetReadAtSid } from "./emit_fn_ret_kinds"
 import { bodyLetOfDecl } from "./emit_base"
 import {
@@ -375,13 +368,6 @@ export function calleeNodeSigKey(atIx: i32, fnIx: i32): string {
   return ""
 }
 
-// Whether the frame binding a capture `name` of lifted frame `fe` binds it as a loop variable:
-// the table lookups `captureLoopVarIterOf` starts with, without its element-kind reads. False
-// means that function answers -1.
-export function enclosingLoopVarBinds(fe: i32, name: string): boolean {
-  return captureLoopNodeOf(fe, name) >= 0
-}
-
 // The position of a `$fnsig` key's result token char — just past the last `>` (params never
 // contain one) — or -1 for an empty/result-less key. The one last-`>` scan every result-side
 // reader (`sigKeyRetKind`/`sigKeyRetIsVoid`/`sigKeyRetSlot`) decodes through, instead of
@@ -459,30 +445,6 @@ export function sigSlotAtTok(k: string, ti: i32): i32 {
   return acc
 }
 
-// `exprIsClosure` restricted to forms safe to query during return-kind classification
-// (avoids recursion through `declaredSlotOf`, which needs the local registry built): a
-// function name, a `function(...)` literal, or an object field — the arm this ladder
-// lacked, a closure-typed param or local returned by name.
-function frameBindingNode(fnIx: i32, name: string): i32 {
-  if fnIx < 0 { return -1 }
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    const params = fn.fnParams
-    let i = 0
-    while i < params.length {
-      const p = nodeAt(params[i])
-      if p is Param {
-        if p.parName == name { return params[i] }
-      }
-      i = i + 1
-    }
-    const li = parentLetOf(fn.fnBody, name)
-    if li >= 0 { return li }
-    return parentLoopVarOf(fn.fnBody, name)
-  }
-  return -1
-}
-
 // The binding the name read at `atIx` denotes as seen from frame `fnIx` or a frame around it:
 // that frame's copy of the read's parameter or `let`, or the loop of a loop variable. -1 when
 // none is, the only case where the name can denote a module-level global or function.
@@ -529,26 +491,6 @@ function frameCopyOfDecl(fnIx: i32, d: i32): i32 {
     return -1
   }
   return bodyLetOfDecl(fn.fnBody, d)
-}
-
-// Whether a frame enclosing the lifted function at position `fe` (node `fnIx`) binds `name`
-// where `fnIx` reads it: any binding but a loop variable, and a loop variable only when `fnIx`
-// sits inside that loop.
-export function outerFrameBinds(fe: i32, fnIx: i32, name: string): boolean {
-  let pp = fe
-  let steps = 0
-  while pp >= 0 && pp < fnParent.length && steps <= fnStmts.length {
-    pp = fnParent[pp]
-    if pp < 0 || pp >= fnStmts.length { return false }
-    const hit = frameBindingNode(fnStmts[pp], name)
-    if hit >= 0 {
-      const hn = nodeAt(hit)
-      if !(hn is ForRange || hn is ForIn) { return true }
-      if nodeSubtreeHas(hit, fnIx) { return true }
-    }
-    steps = steps + 1
-  }
-  return false
 }
 
 // True if field `prop` of struct table index `si` is a function-valued field — a bare

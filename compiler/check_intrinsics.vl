@@ -16,7 +16,7 @@ export function nameIsDunder(name: string) {
 // The intrinsic names the emitter dispatches on at the call site, by name, before it looks up a
 // declaration: each lowers to instructions inline. A user function of one of these names never
 // runs — the call site is rewritten and the body silently discarded — so the rule is the name:
-// reject the definition, where the author can see it. Exported because `capScan` needs the set.
+// reject the definition, where the author can see it.
 export function nameIsEmitterIntrinsic(name: string) {
   if !nameIsDunder(name) { return false }
   if name == "__store_i32__" { return true }
@@ -114,10 +114,43 @@ export function simdRow(name: string): i32 {
   if simdNames.length == 0 { simdTableBuild() }
   return simdRowOf[name] ?? -1
 }
-export function simdRowOp(row: i32): i32 { return simdOps[row] }
 export function simdRowSig(row: i32): i32 { return simdSigs[row] }
 // The highest index a lane row's immediate may name; for a shuffle row, each lane literal's.
 export function simdRowLaneMax(row: i32): i32 { return simdLaneMax[row] }
+
+// The prims a SIMD row of shape `sig` pushes its arguments at, "" for a lane or shuffle index, an
+// immediate.
+function simdPrims(sig: i32): string[] {
+  const v = "v128"
+  if sig == SIMD_SIG_LOAD || sig == SIMD_SIG_I_V { return ["i32"] }
+  if sig == SIMD_SIG_STORE { return ["i32", v] }
+  if sig == SIMD_SIG_L_V { return ["i64"] }
+  if sig == SIMD_SIG_F_V { return ["f32"] }
+  if sig == SIMD_SIG_VV_V { return [v, v] }
+  if sig == SIMD_SIG_VVV_V { return [v, v, v] }
+  if sig == SIMD_SIG_VI_V { return [v, "i32"] }
+  if sig == SIMD_SIG_REPL_I { return [v, "", "i32"] }
+  if sig == SIMD_SIG_REPL_L { return [v, "", "i64"] }
+  if sig == SIMD_SIG_REPL_F { return [v, "", "f32"] }
+  if sig == SIMD_SIG_LANE_I
+    || sig == SIMD_SIG_LANE_L
+    || sig == SIMD_SIG_LANE_F {
+    return [v, ""]
+  }
+  if sig != SIMD_SIG_SHUF4 && sig != SIMD_SIG_SHUF16 { return [v] }
+  const out = [v, v]
+  for i in 0 until (if sig == SIMD_SIG_SHUF4 { 4 } else { 16 }) { out.push("") }
+  return out
+}
+
+// The prim a SIMD row of shape `sig` leaves; "" for a store, which leaves nothing.
+function simdRes(sig: i32): string {
+  if sig == SIMD_SIG_STORE { return "" }
+  if sig == SIMD_SIG_V_I || sig == SIMD_SIG_LANE_I { return "i32" }
+  if sig == SIMD_SIG_LANE_L { return "i64" }
+  if sig == SIMD_SIG_LANE_F { return "f32" }
+  return "v128"
+}
 
 function simdAdd(name: string, op: i32, sig: i32, laneMax: i32) {
   simdRowOf[name] = simdNames.length
@@ -352,7 +385,7 @@ export function nameIsAtomicIntrinsic(name: string) {
 }
 
 // The operand shape of an atomic row, over an i32 address and `v`, the row's value width
-// (`atomicRowIsI64`): load (addr) → v; store (addr, v); rmw (addr, v) → v; cmpxchg (addr,
+// (`atomicI64`): load (addr) → v; store (addr, v); rmw (addr, v) → v; cmpxchg (addr,
 // expected, replacement) → v; wait (addr, v, i64 timeout) → i32; notify (addr, i32 count) →
 // i32; fence (), with no memory operand.
 export const ATOMIC_SIG_LOAD = 1
@@ -376,11 +409,7 @@ export function atomicRow(name: string): i32 {
   if atomicNames.length == 0 { atomicTableBuild() }
   return atomicRowOf[name] ?? -1
 }
-export function atomicRowOp(row: i32): i32 { return atomicOps[row] }
 export function atomicRowSig(row: i32): i32 { return atomicSigs[row] }
-export function atomicRowIsI64(row: i32): boolean { return atomicI64[row] }
-// The memarg alignment exponent: the access's natural alignment, which an atomic must name.
-export function atomicRowAlign(row: i32): i32 { return atomicAlign[row] }
 
 function atomicAdd(
   name: string,
@@ -452,43 +481,155 @@ export function atomicIntrinsicIsVoid(name: string): boolean {
   return sig == ATOMIC_SIG_STORE || sig == ATOMIC_SIG_FENCE
 }
 
-// The ten other load widths. `__load_i32__` predates them and keeps its own arm at every call
-// site, so it is deliberately not in this set. One list, consulted by the checker's definition
-// reservation, the emitter's dispatch and the import scan, so the three cannot drift: a width
-// missing from any one of them is a silent wrong answer.
+// The instruction of an intrinsic call.
+export type Intrinsic = {
+  // Its opcode, a prefixed one as `prefix << 8 | sub` (0xFD vector, 0xFE atomic).
+  inOp: i32,
+  // Whether it takes a memarg, at alignment exponent `inAlign`.
+  inMem: boolean,
+  inAlign: i32,
+  // The prim each argument is pushed at, leaving out a memarg's offset; "" for a lane or shuffle
+  // index, an immediate.
+  inPrims: string[],
+  // The prim it leaves, "" for none.
+  inRes: string,
+  // A numeric intrinsic's opcodes instead, over operands of i32, i64, f32 and f64 in that order: -1
+  // at a width it does not take, 0 for an integer `abs`/`min`/`max`, which no one opcode computes.
+  inOps: i32[],
+}
+
+// The instruction of intrinsic `name`, or null when it is none of these: a scalar, vector or atomic
+// memory access, a vector op, or a numeric intrinsic. The one producer the builder reads.
+export function intrinsicOf(name: string): Intrinsic | null {
+  if !nameIsDunder(name) { return numIntrOf(name) }
+  const mem = memRowOf(name)
+  if mem != null { return mem }
+  const srow = simdRow(name)
+  if srow >= 0 {
+    const sig = simdSigs[srow]
+    const isMem = sig == SIMD_SIG_LOAD || sig == SIMD_SIG_STORE
+    return intrinsic(
+      0xfd00 | simdOps[srow],
+      isMem,
+      0,
+      simdPrims(sig),
+      simdRes(sig),
+    )
+  }
+  const arow = atomicRow(name)
+  if arow >= 0 {
+    const op = 0xfe00 | atomicOps[arow]
+    const res = atomicRes(arow)
+    return intrinsic(
+      op,
+      memOffsetBaseArity(name) > 0,
+      atomicAlign[arow],
+      atomicPrims(arow),
+      res,
+    )
+  }
+  const sat = truncSatOp(name)
+  if sat < 0 { return null }
+  const op = 0xfc00 | sat
+  return numIntr(
+    if truncSatFromF64(sat) { [-1, -1, -1, op] } else { [-1, -1, op, -1] },
+  )
+}
+
+function intrinsic(
+  op: i32,
+  isMem: boolean,
+  align: i32,
+  prims: string[],
+  res: string,
+): Intrinsic {
+  return {
+    inOp: op,
+    inMem: isMem,
+    inAlign: align,
+    inPrims: prims,
+    inRes: res,
+    inOps: [],
+  }
+}
+
+function numIntr(ops: i32[]): Intrinsic {
+  return {
+    inOp: 0,
+    inMem: false,
+    inAlign: 0,
+    inPrims: [],
+    inRes: "",
+    inOps: ops,
+  }
+}
+
+// The prims atomic row `row` pushes: the address, then a wait's timeout and an i64 row's values at
+// i64 (a notify's count stays i32), the rest at i32.
+function atomicPrims(row: i32): string[] {
+  const sig = atomicSigs[row]
+  if sig == ATOMIC_SIG_FENCE { return [] }
+  if sig == ATOMIC_SIG_LOAD { return ["i32"] }
+  if sig == ATOMIC_SIG_NOTIFY { return ["i32", "i32"] }
+  const v = if atomicI64[row] { "i64" } else { "i32" }
+  if sig == ATOMIC_SIG_WAIT { return ["i32", v, "i64"] }
+  return if sig == ATOMIC_SIG_CMPXCHG { ["i32", v, v] } else { ["i32", v] }
+}
+
+// The prim atomic row `row` leaves, or "" for a store and a fence, which leave nothing.
+function atomicRes(row: i32): string {
+  const sig = atomicSigs[row]
+  if sig == ATOMIC_SIG_STORE || sig == ATOMIC_SIG_FENCE { return "" }
+  if sig == ATOMIC_SIG_WAIT || sig == ATOMIC_SIG_NOTIFY { return "i32" }
+  return if atomicI64[row] { "i64" } else { "i32" }
+}
+
+// A scalar linear-memory load or store, or null for any other name.
+function memRowOf(name: string): Intrinsic | null {
+  if !nameIsDunder(name) { return null }
+  return match name {
+    "__load_i32__" => intrinsic(0x28, true, 2, ["i32"], "i32")
+    "__load_i64__" => intrinsic(0x29, true, 3, ["i32"], "i64")
+    "__load_f32__" => intrinsic(0x2a, true, 2, ["i32"], "f32")
+    "__load_f64__" => intrinsic(0x2b, true, 3, ["i32"], "f64")
+    "__load_i8__" => intrinsic(0x2c, true, 0, ["i32"], "i32")
+    "__load_u8__" => intrinsic(0x2d, true, 0, ["i32"], "i32")
+    "__load_i16__" => intrinsic(0x2e, true, 1, ["i32"], "i32")
+    "__load_u16__" => intrinsic(0x2f, true, 1, ["i32"], "i32")
+    "__load_u8_i64__" => intrinsic(0x31, true, 0, ["i32"], "i64")
+    "__load_u16_i64__" => intrinsic(0x33, true, 1, ["i32"], "i64")
+    "__load_u32_i64__" => intrinsic(0x35, true, 2, ["i32"], "i64")
+    "__store_i32__" => intrinsic(0x36, true, 2, ["i32", "i32"], "")
+    "__store_i64__" => intrinsic(0x37, true, 3, ["i32", "i64"], "")
+    "__store_f32__" => intrinsic(0x38, true, 2, ["i32", "f32"], "")
+    "__store_f64__" => intrinsic(0x39, true, 3, ["i32", "f64"], "")
+    "__store_i8__" => intrinsic(0x3a, true, 0, ["i32", "i32"], "")
+    "__store_i16__" => intrinsic(0x3b, true, 1, ["i32", "i32"], "")
+    _ => null
+  }
+}
+
+// The ten load widths other than `__load_i32__`, which has its own arm at every call site.
 export function nameIsMemLoadIntrinsic(name: string) {
-  if name == "__load_i8__" { return true }
-  if name == "__load_u8__" { return true }
-  if name == "__load_i16__" { return true }
-  if name == "__load_u16__" { return true }
-  if name == "__load_i64__" { return true }
-  if name == "__load_f32__" { return true }
-  if name == "__load_f64__" { return true }
-  if name == "__load_u8_i64__" { return true }
-  if name == "__load_u16_i64__" { return true }
-  if name == "__load_u32_i64__" { return true }
-  return false
+  const r = memRowOf(name)
+  return r != null && r.inPrims.length == 1 && name != "__load_i32__"
 }
 
 // The five store widths that are not `__store_i32__` — the three wide duals of
 // `__load_i64__`/`__load_f32__`/`__load_f64__`, and the two narrow ones, which truncate and so
 // have no signed/unsigned split. Their value operand is an i32, unlike the wide three, so it
-// takes the ordinary argument path. One list, so its five consumers cannot drift.
+// takes the ordinary argument path.
 export function nameIsMemStoreIntrinsic(name: string) {
-  if name == "__store_i64__" { return true }
-  if name == "__store_f32__" { return true }
-  if name == "__store_f64__" { return true }
-  if name == "__store_i8__" { return true }
-  if name == "__store_i16__" { return true }
-  return false
+  const r = memRowOf(name)
+  return r != null && r.inPrims.length == 2 && name != "__store_i32__"
 }
 
 // The operand count of a linear-memory intrinsic that carries a memarg, WITHOUT the optional
 // offset, or -1 for a name that has none. The offset form takes one more argument, the
 // offset, always second: `__load_i64__(p, 16)`, `__store_i32__(p, 8, v)`. The fence has no memarg.
 export function memOffsetBaseArity(name: string): i32 {
-  if name == "__load_i32__" || nameIsMemLoadIntrinsic(name) { return 1 }
-  if name == "__store_i32__" || nameIsMemStoreIntrinsic(name) { return 2 }
+  const mrow = memRowOf(name)
+  if mrow != null { return mrow.inPrims.length }
   const srow = simdRow(name)
   if srow >= 0 {
     const ssig = simdRowSig(srow)
@@ -753,6 +894,37 @@ export function reservedSpellingRefusal(name: string): string {
       + "' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it"
   }
   return ""
+}
+
+// Numeric intrinsic `name`, or null for any other name.
+function numIntrOf(name: string): Intrinsic | null {
+  return match name {
+    "abs" => numIntr([0, 0, 0x8b, 0x99])
+    "ceil" => numIntr([-1, -1, 0x8d, 0x9b])
+    "floor" => numIntr([-1, -1, 0x8e, 0x9c])
+    "trunc" => numIntr([-1, -1, 0x8f, 0x9d])
+    "nearest" => numIntr([-1, -1, 0x90, 0x9e])
+    "sqrt" => numIntr([-1, -1, 0x91, 0x9f])
+    "min" => numIntr([0, 0, 0x96, 0xa4])
+    "max" => numIntr([0, 0, 0x97, 0xa5])
+    "copysign" => numIntr([-1, -1, 0x98, 0xa6])
+    "clz" => numIntr([0x67, 0x79, -1, -1])
+    "ctz" => numIntr([0x68, 0x7a, -1, -1])
+    "popcnt" => numIntr([0x69, 0x7b, -1, -1])
+    "divU" => numIntr([0x6e, 0x80, -1, -1])
+    "remU" => numIntr([0x70, 0x82, -1, -1])
+    "rotl" => numIntr([0x77, 0x89, -1, -1])
+    "rotr" => numIntr([0x78, 0x8a, -1, -1])
+    "ltU" => numIntr([0x49, 0x54, -1, -1])
+    "gtU" => numIntr([0x4b, 0x56, -1, -1])
+    "leU" => numIntr([0x4d, 0x58, -1, -1])
+    "geU" => numIntr([0x4f, 0x5a, -1, -1])
+    "f32bits" => numIntr([-1, -1, 0xbc, -1])
+    "f64bits" => numIntr([-1, -1, -1, 0xbd])
+    "f32fromBits" => numIntr([0xbe, -1, -1, -1])
+    "f64fromBits" => numIntr([-1, 0xbf, -1, -1])
+    _ => null
+  }
 }
 
 // How many arguments the FLOAT intrinsic `name` takes, or 0 when it is not one.
