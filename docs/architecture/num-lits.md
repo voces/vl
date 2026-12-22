@@ -50,7 +50,7 @@ values of one float type, a radix tree folds to its exact value where that float
 union with an `i64` and no `i32` member a tree is its `i64` pattern at a delivery, a `??` default and an arm alike
 (T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`); an arm beside literals alone is delivered as the tree alone is. An arithmetic or ordering operand beside
 a union with an `i64` and a float member has one lexeme for each: its exact value at the float and its pattern at the
-`i64` (`cexI64LexNote`), and a value the float does not hold is refused (`radixTreeAtF64`). An equality beside a union
+`i64` (`cexI64LexNote`), and a value within `i64` that the float does not hold is refused (`radixTreeAtF64`). An equality beside a union
 with an `i64` and no `i32` member reads the pattern. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
