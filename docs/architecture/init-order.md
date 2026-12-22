@@ -86,6 +86,8 @@ run-time guard deciding by spelling what the checker resolved.
      it before the value is written, since a top-level block has no shared cells;
    - a method call of a `const` lambda with a `self` parameter is no run point, nor is one at an
      open receiver that several `self`-functions admit;
+   - a body that passes or returns a `const` naming a function is not charged with what the function
+     reads;
    - a function stored in its own binding's literal is let through at the top level only, where
      S3.2 lets it through in a body too;
    - only a top-level statement that names a function is known to run nothing;
