@@ -16,7 +16,8 @@ list element or a record field. Map and set keys are equal by the same relation
 ## Prevents by construction
 
 A pair the relation admits answers the same at every position: an operand, a union member, a list
-element, a record field and a map or set key, except for records stored apart (Gaps).
+element, a record field and a map or set key, except for records stored apart (Gaps). An identity
+compare is never a value compare in an instance of its function.
 
 ## Interface
 
@@ -65,7 +66,9 @@ another class (`eqPlanClass`), a nullable function or map is compared by its nul
 (`eqRepNullTested`), and a record member answers for every box tag its rows ride
 (`eqRecTags`).
 
-**Identity.** `===` and `!==` ([E3.4](../spec/expressions.md#e3-4)) build as `RIdentityEq`: each
+**Identity.** The parser's `===` and `!==` become a compare marked `binIdent`, the one record that it
+is an identity. A pass that rebuilds a compare over new operands uses `ast.vl:mkBinaryOver`, which
+keeps the mark. They ([E3.4](../spec/expressions.md#e3-4)) build as `RIdentityEq`: each
 operand's reference, a box by its payload. Where one side holds a record or map it is `ref.eq`;
 otherwise `ir_helper.vl:identFnCode` compares two functions by declaration and environment and a
 list by the list it views.
