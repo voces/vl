@@ -121,7 +121,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   (`litTreeI64ReadAt`) reads too; a negation over one leaf wider than 32
   bits at a union with both integer members is no such tree, but that leaf's `i64` negated, as at `i64`;
   beside a float operand a literal tree is read as at that float destination by
-  `compiler/check_fit_rules.vl:radixLitAdoptPeer`, a join's through `radixLitAdoptTails`, the
+  `compiler/check_fit_rules.vl:radixLitAdoptPeer` (which notes a second lexeme with
+  `cexI64LexNote` for a union's `i64` member), a join's through `radixLitAdoptTails`, the
   join entry a float destination takes, and answers the operand's new type to the operator;
   `litTreeAdoptPeer` reads a tree the operator still holds at an integer, which is a speculative
   check where `radixLitAdoptDst` records nothing, or a tree it refused, never a join);
@@ -218,7 +219,8 @@ few that round or wrap a tree at the wrong width (a `const` over arithmetic on a
 width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one). A tree past the `i64` range beside an `i64 | f64`
 operand wraps, a tree equal to a stored one at `i32 | i64` compares unequal, and one store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
-An assignment in a string hole gives a radix literal 64 bits. `castConstDecide` still picks
+An assignment in a string hole gives a radix literal 64 bits. A join nested in
+another is read with the outer join's arms, and a join in a string hole keeps a radix tree's exact value. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and
 `immFold` computes a kept tree in the IR; each goes when the
 fold rewrites every kept tree at its settled width.
