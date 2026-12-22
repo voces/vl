@@ -1359,6 +1359,7 @@ function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
         // holds its own (per-instance-identity-2026-11.md, M3 step 2).
         if (
           elabReadsChainOf(d, a)
+          || elabReadsHeldFn(d)
           || anyOpen
           || (lam && elabLamPerEncl(d) && declOpen(e))
         ) {
@@ -1369,7 +1370,7 @@ function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
       a = ekParent[a]
       g2 = g2 + 1
     }
-    if declOpen(e) && elabReadsOpenOf(d, e) { anyOpen = true }
+    if declOpen(e) && (elabReadsOpenOf(d, e) || elabReadsHeldFn(d)) { anyOpen = true }
     e = elabEnclOf(e)
     guard = guard + 1
   }
@@ -1415,6 +1416,31 @@ function elabReadsChainOf(d: i32, a: i32): boolean {
   }
   for al in elabAliases {
     if elabDeclReads(d, al) { return true }
+  }
+  return false
+}
+
+// Whether nested declaration `d` reads a `let` of an open encloser holding an open function: the
+// value is that encloser's instance's, so its calls in `d` are too, though its type names no
+// variable.
+function elabReadsHeldFn(d: i32): boolean {
+  const key = "\{d}~"
+  const have = elabReadsMemo.get(key)
+  if have != null { return have }
+  const r = elabSubtreeReadsHeld(d, d)
+  elabReadsMemo[key] = r
+  return r
+}
+
+function elabSubtreeReadsHeld(d: i32, ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const b = if nodeAt(ix) is Ident { identDeclOf(ix) } else { -1 }
+  if b >= 0 && nodeAt(b) is LetDecl && declOpen(cwFrameOfDecl(b)) && !nodeContains(d, b) {
+    const t = nodeTyIxOf(b)
+    if t >= 0 && tyAt(t) is TyFunc && tyHoldsHole(t) { return true }
+  }
+  for ch in nodeChildren(ix) {
+    if elabSubtreeReadsHeld(d, ch) { return true }
   }
   return false
 }
@@ -6620,28 +6646,56 @@ export function elabCallClassSigs(ix: i32, i: i32): i32[] {
   return elabClassSigsAt(elabCallInstFrom(ix, elabWalkTop()), i)
 }
 
-// The signature of each call of a stored class called at several, by the call and its instance.
-let elabStoredSigs: {[string]: i32} = Map()
+// The signatures of each call of a stored class called at several, by the call: its instance and
+// signature there, in pairs.
+let elabStoredSigs: {[i32]: i32[]} = Map()
 
-// The signature call `ix` in instance `k` takes of the stored class it calls; -1 where that class
-// is called at one signature.
+function elabStoredSigNote(ix: i32, k: i32, sig: i32) {
+  const row = elabStoredSigs[ix] ?? []
+  let i = 0
+  while i < row.length && row[i] != k { i = i + 2 }
+  if i < row.length { row[i + 1] = sig } else { row.push(k, sig) }
+  elabStoredSigs[ix] = row
+  return 0
+}
+
+// The signature call `ix` read at instance `k` takes of the stored class it calls: its own
+// instance's or its nearest encloser's, else the one those `k` encloses agree on (each instance's,
+// where `k` names none); -1 where that class is called at one signature.
 export function elabStoredCallSig(ix: i32, k: i32): i32 {
-  if elabStoredSigs.length == 0 { return -1 }
-  const src = nodeSrcOf(ix)
+  const row = elabStoredSigs.get(ix) ?? elabStoredSigs.get(nodeSrcOf(ix))
+  if row == null { return -1 }
   let at = k
-  while true {
-    const own = elabStoredSigs[elabSlotKey(ix, at)]
-      ?? elabStoredSigs[elabSlotKey(src, at)]
-      ?? -1
-    if own >= 0 || at < 0 { return own }
-    at = ekParent[at]
+  while at >= -1 {
+    let i = 0
+    while i < row.length {
+      if row[i] == at { return row[i + 1] }
+      i = i + 2
+    }
+    at = if at >= 0 { ekParent[at] } else { -2 }
   }
+  let one = -1
+  let i = 0
+  while i < row.length {
+    let up = row[i]
+    while up >= 0 && k >= 0 && up != k { up = ekParent[up] }
+    if up >= 0 || k < 0 {
+      if one >= 0 && !tySameSealed(one, row[i + 1]) { return -1 }
+      one = row[i + 1]
+    }
+    i = i + 2
+  }
+  return one
 }
 
 // Every signature a class called at several is called at.
 export function elabClassSigTys(): i32[] {
   const out: i32[] = []
-  for _k, t in elabStoredSigs { out.push(t) }
+  for _x, row in elabStoredSigs {
+    for t, i in row {
+      if i % 2 == 1 { out.push(t) }
+    }
+  }
   for key in elabClassSigs.keys() {
     for t in elabClassSigsAt(key / 64, key % 64) { out.push(t) }
   }
@@ -10983,6 +11037,18 @@ function elabSlotFacts() {
   }
   eplDemand = false
   if ekDecl.length > n0 { elabSettle(0) }
+  const n1 = ekDecl.length
+  eplDemandSeveral = true
+  eplStaleAt()
+  for h, i in inst {
+    let k = 0
+    while k < n1 {
+      if ekDecl[k] == instFn[i] && !(elabGuessKeys.get(k) ?? false) { eplHolderTy(h, k) }
+      k = k + 1
+    }
+  }
+  eplDemandSeveral = false
+  if ekDecl.length > n1 { elabSettle(n1) }
   eplLate = true
   // The instances the classes demanded add edges; a holder they left open is asked again.
   eplStaleAt()
@@ -17727,18 +17793,25 @@ export function elabWorkRelease() {
   return 0
 }
 
-// Demand mode: a closed leaf's top-level members are demanded at its parameters. Late mode: after
+// Demand mode: a closed leaf's members are demanded at its parameters, a nested one under the
+// instance of its maker the holder's value runs. Late mode: after
 // the demands settle, an uncalled class closes at its members' one agreed instance.
 let eplDemand = false
 let eplLate = false
+// In an instance's frame, only a class called at several signatures demands its members.
+let eplDemandSeveral = false
 
 function eplDemandAt(m: i32, ps: i32[], ret: i32) {
   const d = elabSrcDecl(m)
-  if !eplDemand || d < 0 || !elabTopFn(d) || !eplInstanced(d) { return 0 }
+  if !eplDemand && !eplDemandSeveral || d < 0 || !eplInstanced(d) || !tysClosed(ps) { return 0 }
   const noNames: string[] = []
   const noTys: i32[] = []
-  if elabKeyAtPins(d, noNames, noTys, ps, ret, -1) >= 0 { return 0 }
-  elabResultAtParams(d, ps, ret)
+  const from = eplHolderCallKey(d)
+  if elabParentFor(d, from) == -2
+    || elabKeyAtPins(d, noNames, noTys, ps, ret, from) >= 0 {
+    return 0
+  }
+  elabResultOf(elabDemandFrom(d, noNames, noTys, ps, ret, from, -1))
   return 0
 }
 
@@ -19188,6 +19261,15 @@ function eplPathPlus(path: string[], step: string): string[] {
 // sibling call's instance is not this holder's. The holder is a binding of the call or the
 // call itself, an argument. -1 when the holder holds no such call.
 function eplHolderCallMember(d: i32, ps: i32[]): i32 {
+  const ct = eplHolderCallKey(d)
+  if ct < 0 { return -1 }
+  const noNames: string[] = []
+  const noTys: i32[] = []
+  return elabKeyAtPins(d, noNames, noTys, ps, -1, ct)
+}
+
+// The instance of member `d`'s enclosing function the holder's value is a call of; -1 for none.
+function eplHolderCallKey(d: i32): i32 {
   const h = eplLive().holder
   const hn = if h >= 0 && h < P.nodes.length { nodeAt(h) } else { null }
   const c = if hn is LetDecl { parenPeelIx(hn.letInit) } else if hn is Call { h } else { -1 }
@@ -19198,10 +19280,7 @@ function eplHolderCallMember(d: i32, ps: i32[]): i32 {
   const md = if fnode is Ident { identDeclOf(f) } else { -1 }
   if md < 0 || recEnclosingFn(d) != md || !eplInstanced(md) { return -1 }
   const ct = eplCallTarget(c, md, eplLive().k)
-  if ct < 0 { return -1 }
-  const noNames: string[] = []
-  const noTys: i32[] = []
-  return elabKeyAtPins(d, noNames, noTys, ps, -1, ct)
+  return if ct < 0 { -1 } else { ct }
 }
 
 // Function leaf type `t` at place `p`, slot `path` of the holder, closed by its class; -1 where it
@@ -19246,7 +19325,7 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
     }
     if !eplSigIs(oc, ps) { return -1 }
   }
-  return eplLeafAt(p, t, path, ps, eplMembersStar(p))
+  return eplLeafAt(p, t, path, ps, eplMembersStar(p), false)
 }
 
 // Whether member `d` has instances at `ps` with different results, under different instances of
@@ -19273,7 +19352,7 @@ function eplMakerUnsaid(d: i32, ps: i32[]): boolean {
 // A stored class called at several signatures is one closure, typed at the first of them; each call
 // is at its own (`elabStoredCallSig`). -1 where a member has no instance at one.
 function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
-  const keys: string[] = []
+  const keys: i32[] = []
   const nodes: i32[] = []
   const args: i32[][] = []
   const mss: i32[][] = []
@@ -19302,7 +19381,7 @@ function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
         if y == x && !elabTysSame(args[j], ps) { return -1 }
       }
       nodes.push(x)
-      keys.push(elabSlotKey(x, eplLive().callKey[ci]))
+      keys.push(eplLive().callKey[ci])
       args.push(ps)
       mss.push(eplMembersStar(c))
     }
@@ -19313,20 +19392,27 @@ function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
     for m in mss[j] {
       if eplMakerUnsaid(elabSrcDecl(m), ps) { return -1 }
     }
-    const sg = eplLeafAt(p, t, path, ps, mss[j])
+    const sg = eplLeafAt(p, t, path, ps, mss[j], true)
     if sg < 0 { return -1 }
     at.push(sg)
     classSigAdd(sigs, sg)
   }
   if sigs.length > 1 {
-    for k, j in keys { elabStoredSigs[k] = at[j] }
+    for k, j in keys { elabStoredSigNote(nodes[j], k, at[j]) }
   }
   return if sigs.length > 0 { sigs[0] } else { -1 }
 }
 
 // The signature function leaf `t` of class `p`, at slot `path`, has at argument types `ps`: that of
 // its members `ms`' instances there; -1 where one has none, or they disagree.
-function eplLeafAt(p: i32, t: i32, path: string[], ps: i32[], ms: i32[]): i32 {
+function eplLeafAt(
+  p: i32,
+  t: i32,
+  path: string[],
+  ps: i32[],
+  ms: i32[],
+  several: boolean,
+): i32 {
   if ms.length == 0 { return -1 }
   const live = eplLive()
   const noNames: string[] = []
@@ -19338,7 +19424,7 @@ function eplLeafAt(p: i32, t: i32, path: string[], ps: i32[], ms: i32[]): i32 {
   let pin: i32[] = ps
   let pinSet = false
   for m in ms {
-    eplDemandAt(m, ps, -1)
+    if eplDemand || several { eplDemandAt(m, ps, -1) }
     // A demand that built the classes again leaves `p` naming none of them (`eplHolderTy` rereads).
     if eplLive() !== live { return -1 }
     // A member copied in from an upstream class may answer by its instance under the frame.

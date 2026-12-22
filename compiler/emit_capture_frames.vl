@@ -797,7 +797,8 @@ export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
 // The function type of the binding read `ix` reads where the read has none in frame `fnIx` (a
 // callee its call typed by its own hole), else -1; `raw0` is the read's type in the frame.
 function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return -1 }
+  const rn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(rn is Ident) { return -1 }
   const raw = if raw0 >= 0 { raw0 } else { elabCheckedTyOf(ix) }
   // A callee its call typed at the call's own signature holds its binding's function.
   if raw >= 0
@@ -806,7 +807,9 @@ function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
     && tyHasTyVar(raw)
     && !fnTagTyIsTagged(raw) {
     const ld = identDeclOf(ix)
-    const lt = if ld >= 0 && ld != ix && nodeAt(ld) is LetDecl { scopeTyAt(ld, fnIx) } else { -1 }
+    // A capture's binding is typed in the frame that declares it.
+    const cf = capturedBindingFrameOf(fnIx, rn.identName)
+    const lt = if ld >= 0 && ld != ix && nodeAt(ld) is LetDecl { scopeTyAt(ld, if cf >= 0 { cf } else { fnIx }) } else { -1 }
     if lt >= 0 && lt < T.tys.length && !tyHasTyVar(lt) && tyAt(lt) is TyFunc {
       return lt
     }
@@ -831,10 +834,10 @@ function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
 export function classCallSig(ix: i32, fnIx: i32): i32 {
   const cn = if ix >= 0 { nodeAt(ix) } else { null }
   if !(cn is Call) || cn.callFn < 0 { return -1 }
-  const st = elabStoredCallSig(
-    ix,
-    if fnIx >= 0 { elabKeyAtPos(fnStmtsPosOf(fnIx)) } else { -1 },
-  )
+  // A function emitted once for several instances reads at its encloser's.
+  let at = if fnIx >= 0 { fnStmtsPosOf(fnIx) } else { -1 }
+  while at >= 0 && at < fnParent.length && elabKeyAtPos(at) == -3 { at = fnParent[at] }
+  const st = elabStoredCallSig(ix, elabKeyAtPos(at))
   if st >= 0 { return st }
   const args = cn.callArgs
   const cfx = parenPeelIx(cn.callFn)
