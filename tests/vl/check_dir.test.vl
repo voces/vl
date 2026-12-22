@@ -97,28 +97,6 @@ function poolOfTwoPlus(trace: string): boolean {
   }
 }
 
-// Whether `err` holds `/check root=1 ms=\d+ \w+ stolen/`.
-function rootStolen(err: string): boolean {
-  const head = "check root=1 ms="
-  let from = 0
-  while true {
-    const k = indexOfFrom(err, head, from)
-    if k < 0 { return false }
-    let i = k + head.length
-    const d = i
-    while i < err.length && isDigit(err[i]) { i = i + 1 }
-    if i > d && i < err.length && err[i] == 32 {
-      i = i + 1
-      const w = i
-      while i < err.length && isWord(err[i]) { i = i + 1 }
-      if i > w && startsWith(err.slice(i, err.length), " stolen") {
-        return true
-      }
-    }
-    from = k + 1
-  }
-}
-
 function sameLines(a: string[], b: string[]): boolean {
   if a.length != b.length { return false }
   let i = 0
@@ -176,25 +154,6 @@ const POOL: Src[] = [
   {
     name: "j2.vl",
     text: "export const w = 1\n" + "let unused = 2\n",
-  },
-]
-
-const TREE: Src[] = [
-  {
-    name: "a.vl",
-    text: "import { g } from \"./b\"\n"
-      + "export function f(): i32 { return g() }\n",
-  },
-  {
-    name: "b.vl",
-    text: "export function g(): i32 { return 1 }\n",
-  },
-  { name: "m1.vl", text: "print(1)\n" },
-  { name: "m2.vl", text: "print(2)\n" },
-  { name: "m3.vl", text: "print(3)\n" },
-  {
-    name: "z.vl",
-    text: "import { f } from \"./a\"\n" + "print(f())\n",
   },
 ]
 
@@ -450,89 +409,25 @@ it(
   },
 )
 
-// The report without the trace and stats lines.
-function report(s: string): string {
-  const out: string[] = []
-  for l in split(s, "\n") {
-    if !startsWith(l, "vl-test-trace") && !startsWith(l, "[check]") {
-      out.push(l)
-    }
-  }
-  return join(out, "\n")
-}
-
-// The pool keeps a root with the roots its check can serve: z.vl reaches a.vl, which reaches
-// b.vl, so the three form one tree a worker checks in order. An idle worker may steal a.vl's
-// subtree instead, which the trace marks; either way the report is the in-process one.
-it(
-  "vl-check-dir: the root pool checks an importee after its importer, on one worker",
-  () => {
-    const dir = scratchDir("check-dir-tree")
-    writeAll(dir, TREE)
-    const runs: Run[] = []
-    for jobs in ["2", "1"] {
-      runs.push(
-        vlRun(
-          "",
-          ["check", dir, "--compiler", env("VL_COMPILER_WASM")],
-          [
-            { name: "VL_JOBS", value: jobs },
-            { name: "VL_TEST_TRACE", value: "1" },
-            { name: "VL_CHECK_STATS", value: "1" },
-            { name: "VL_TEST_HEADROOM_GIB", value: "16" },
-          ],
-        ),
-      )
-    }
-    const pooled = runs[0]
-    const serial = runs[1]
-    const err = pooled.err
-    if !err.includes("vl-test-trace check trees=4 sizes=3,1,1,1") {
-      fail("want z.vl, a.vl and b.vl in one tree of four, got:\n" + err)
-    }
-    if !err.includes("[check] served: roots=1 ") && !rootStolen(err) {
-      fail("want a.vl served from z.vl's check, or stolen, got:\n" + err)
-    }
-    if pooled.code != serial.code || report(pooled.err) != report(serial.err) {
-      fail(
-        "want the in-process report, got:\n"
-          + pooled.err
-          + "\nwant:\n"
-          + serial.err,
-      )
-    }
-    if pooled.code != 0 || !err.includes("Checked 6 files, no errors.") {
-      fail("want a clean check of 6 files, got \{pooled.code}:\n" + err)
-    }
-  },
-)
-
-const STATS: Edit[] = [
-  { name: "VL_JOBS", value: "1" },
-  { name: "VL_CHECK_STATS", value: "1" },
-]
+const ONE: Edit[] = [{ name: "VL_JOBS", value: "1" }]
 
 // A root walked from `.` is spelled `./b.vl`, while a.vl's check keys the module it imports
-// `b.vl`. Serving compares the two in one spelling, so `vl check .` and a bare `vl check`
-// reuse a.vl's check for b.vl, and still print b.vl's own report as checking it alone does.
+// `b.vl`: `vl check .` and a bare `vl check` print b.vl's report once, as checking it alone does.
 it(
-  "vl-check-dir: `vl check .` and a bare `vl check` serve a root from its importer's check",
+  "vl-check-dir: `vl check .` and a bare `vl check` report an imported root once",
   () => {
     const dir = scratchDir("check-dir-dot")
     writeAll(dir, DOT)
-    const alone = checkIn(dir, ["./b.vl"], STATS)
+    const alone = checkIn(dir, ["./b.vl"], ONE)
     const own = linesOf(alone.err, ["./b.vl"], ": ")
     if alone.code != 1 || own.length != 2 {
       fail("want ./b.vl's error and warning, got \{alone.code}:\n" + alone.err)
     }
     const shapes: string[][] = [["."], []]
     for args in shapes {
-      const r = checkIn(dir, args, STATS)
+      const r = checkIn(dir, args, ONE)
       let shape = "bare"
       if args.length > 0 { shape = join(args, " ") }
-      if !r.err.includes("[check] served: roots=1 ") {
-        fail(shape + ": want b.vl served from a.vl's check, got:\n" + r.err)
-      }
       // b.vl's own diagnostics, reached from a.vl's check and as a root, are each reported
       // once, under either path spelling, and counted once (#11289).
       const lines = split(r.err, "\n")
@@ -553,30 +448,26 @@ it(
   },
 )
 
-// With one worker the parent checks every root itself, importers first: b.vl is named before
-// a.vl, its importer, and is still served from a.vl's check. The report keeps the named
-// order, so b.vl's diagnostics print before a.vl's, as when each root is checked alone.
+// The report keeps the named order, so b.vl's diagnostics print before those of a.vl, its
+// importer, as when each root is checked alone.
 it(
-  "vl-check-dir: one worker serves a root named before its importer, in the named order",
+  "vl-check-dir: one worker reports a root named before its importer first",
   () => {
     const dir = scratchDir("check-dir-order")
     writeAll(dir, ORDER)
     // b.vl's report, then a.vl's own: b.vl's warning, which a.vl's check reaches too, is
     // reported once (#11289).
     const bOwn = linesOf(
-      checkIn(dir, ["b.vl"], STATS).err,
+      checkIn(dir, ["b.vl"], ONE).err,
       ["a.vl", "b.vl"],
       ": ",
     )
     const want: string[] = []
     for l in bOwn { want.push(l) }
-    for l in linesOf(checkIn(dir, ["a.vl"], STATS).err, ["a.vl", "b.vl"], ": ") {
+    for l in linesOf(checkIn(dir, ["a.vl"], ONE).err, ["a.vl", "b.vl"], ": ") {
       if !bOwn.includes(l) { want.push(l) }
     }
-    const r = checkIn(dir, ["b.vl", "a.vl"], STATS)
-    if !r.err.includes("[check] served: roots=1 ") {
-      fail("want b.vl served from a.vl's check, got:\n" + r.err)
-    }
+    const r = checkIn(dir, ["b.vl", "a.vl"], ONE)
     const got = linesOf(r.err, ["a.vl", "b.vl"], ": ")
     if want.length != 2 || !sameLines(got, want) || r.code != 0 {
       fail(
@@ -590,10 +481,10 @@ it(
 )
 
 // Whether `st.v` stays narrowed across `q.v = null` depends on whether the program
-// hands `st` on, so r.vl alone is clean and a.vl's check reports r.vl's error. Served from
-// a.vl's check, r.vl must still report what its own check reports, at one worker and at six.
+// hands `st` on, so r.vl alone is clean and a.vl's check reports r.vl's error. Each root
+// reports what its own check reports, at one worker and at six.
 it(
-  "vl-check-dir: a root is not served an importer's use of a sole-reference record",
+  "vl-check-dir: a root's check does not see an importer's use of a sole-reference record",
   () => {
     const dir = scratchDir("check-dir-sole")
     writeAll(dir, SOLE)
