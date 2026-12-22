@@ -214,6 +214,8 @@ import {
   unionResidualSoloKindOfSet,
 } from "./emit_plan_null"
 import {
+  RBox,
+  RRecord,
   RpPrim,
   boxNarrowAtomFor,
   boxTagOfPrim,
@@ -397,7 +399,8 @@ import {
 } from "./emit_value_sites"
 import { declOrigOf, identDeclOf, nodeSrcOf, sidOfNode } from "./symbols"
 import { litTyOfExpr } from "./check_match_desugar"
-import { tyFitKind, writeMemberTy } from "./check_relate_core"
+import { assignable, tyFitKind, writeMemberTy } from "./check_relate_core"
+import { typeAskOfField, typeLandsApart } from "./check_type_test"
 import { instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
@@ -437,6 +440,7 @@ import {
   nhInnerOpen,
   numLitUnionBaseName,
   numLitUnionBaseTy,
+  objFieldType,
   oneListUnionRender,
   softenLitTy,
   tyArrayElemIx,
@@ -792,6 +796,56 @@ export function isTestsStorage(recvIx: i32, fnIx: i32): boolean {
     if capturedKindOf(fnIx, r.identName) != null {
       return capturedIsUnionBox(fnIx, r.identName)
     }
+  }
+  return true
+}
+
+// The holder a test of a field below it is asked of: the node, its type as stored, the type asked of it
+// (`typeAskOfField`), the records between, and whether it is read at its storage.
+export type IsHolder = {
+  ihAt: i32,
+  ihTy: i32,
+  ihAsk: i32,
+  ihDepth: i32,
+  ihStored: boolean,
+}
+
+// The outermost record of operand `obj`'s field path that is a union, or that a test narrowed, for a
+// test at `t`; null where there is none or the records cannot be asked apart.
+export function isHolderOf(obj: i32, t: i32, fnIx: i32): IsHolder | null {
+  let ask = t
+  let depth = 0
+  let out: IsHolder | null = null
+  let m = nodeAt(unwrapParen(obj))
+  while m is Member {
+    const r = unwrapParen(m.memObj)
+    const stored = isTestsStorage(r, fnIx)
+    const v = if stored { readNarrowedStoreAt(r, fnIx) } else { nodeTyAt(r, fnIx) }
+    if v < 0 || tyHasTyVar(v) { break }
+    ask = typeAskOfField(m.memProp, ask)
+    depth = depth + 1
+    const h = repNodeAt(repNodeOfTy(v))
+    if h is RBox || stored && h is RRecord {
+      out = { ihAt: r, ihTy: v, ihAsk: ask, ihDepth: depth, ihStored: stored }
+    }
+    m = nodeAt(r)
+  }
+  if out == null || typeLandsApart(out.ihTy, out.ihAsk, out.ihDepth) {
+    return null
+  }
+  return out
+}
+
+// Whether a read of field `nm` keeps the type its member of union `ms` declares under a passed test
+// of the field at `ts`: no member's field holds every value of `ts`, which would narrow the read to
+// them.
+export function typeKeepsField(ms: i32[], nm: string, ts: i32[]): boolean {
+  for m in ms {
+    const n = tyAt(m)
+    const f = if n is TyObj { objFieldType(n, nm) } else { -1 }
+    let holds = f >= 0 && ts.length > 0
+    for t in ts { holds = holds && assignable(t, f) }
+    if holds { return false }
   }
   return true
 }

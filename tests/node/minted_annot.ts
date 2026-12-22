@@ -51,6 +51,8 @@ const namesOf = (bytes: Uint8Array): string[] => {
   return out;
 };
 
+// The `len` instances of `src`. A copy made for a closure (`compiler/ir_clo_copy.vl`) keeps its
+// instance's name, so a name counts once.
 const lenInstances = (src: string): string[] => {
   const e = seedExports();
   e.modReset();
@@ -61,7 +63,7 @@ const lenInstances = (src: string): string[] => {
   if (rc !== 0) throw new Error(`compile rc ${rc}, want 0`);
   const bytes = new Uint8Array(e.rbyteLen());
   for (let i = 0; i < bytes.length; i++) bytes[i] = e.rbyteAt(i);
-  return namesOf(bytes).filter((n) => /^len(\$\d+)?$/.test(n));
+  return [...new Set(namesOf(bytes).filter((n) => /^len(\$\d+)?$/.test(n)))];
 };
 
 const LEN = `function len<T>(f: () => T | null) {

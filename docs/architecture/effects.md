@@ -18,7 +18,10 @@ graph, from the function's body and the summaries of what that body calls
 `compiler/check_write_effects.vl:fnWriteShapes`). A summary is a set of written parts, or
 `opaque` ("writes anything") when it reaches something it cannot resolve.
 
-**Which functions a call may run.** A call naming a declaration runs that declaration. A call
+**Which functions a call may run.** A call naming a declaration runs that declaration. A `.`
+call in a checked body runs what the checker recorded for it (`compiler/check_callee.vl:memberCalleeFn`, over
+[`member-call`](member-call.md)'s rung): a `self`-function, a built-in method, or the value a
+field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
@@ -78,6 +81,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 
 - `compiler/check_write_effects.vl:fnWriteEffects`: what a call may write through a parameter.
 - `compiler/check_write_effects.vl:fnWriteFreePaths`: the free names a function may assign.
+- `compiler/check_callee.vl:memberCalleeFn`: what a member call runs ([`member-call`](member-call.md)).
 - `compiler/check_callee.vl:callFnValueDecls`: the functions a call through a held value may run.
 - `compiler/check_narrow_flow.vl:callMayWrite`: whether a call ends a narrowing.
 - `compiler/check_narrow_paths.vl:crCallReaches`: the bare-name half of that question.
@@ -99,6 +103,10 @@ that cannot touch it (a refusal of a correct program).
 ## Status
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
-involved, and the delivery check does not ask them.
+involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
+every narrowing of a path. Two `.` calls have no recorded rung to read, and are charged with the one
+declaration the binder recorded for the name, or with nothing where there is none, so a field's or
+another overload's writes are missed: a call in a body not yet checked when its caller is, and,
+for a name that is no built-in, a call on an un-annotated or type-parameter receiver.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.

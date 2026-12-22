@@ -6,7 +6,6 @@ import {
   TT_COVERED,
   TT_NONE,
   TT_PARTLY,
-  assignable,
   numLands,
   recLands,
   sameVariantTy,
@@ -288,9 +287,9 @@ export function typeAskOfField(nm: string, t: i32): i32 {
 
 // The field a test of holder type `v` at `t` asks of, `depth` records down: its type over every member
 // of `v`, that type's members, and the type it is tested at.
-export type AskedField = { taOwn: i32, taFrom: i32[], taInto: i32 }
+type AskedField = { taOwn: i32, taFrom: i32[], taInto: i32 }
 
-export function typeAsked(v: i32, t: i32, depth: i32): AskedField {
+function typeAsked(v: i32, t: i32, depth: i32): AskedField {
   let from = typeMembers([v])
   let into = t
   let i = 0
@@ -302,7 +301,7 @@ export function typeAsked(v: i32, t: i32, depth: i32): AskedField {
     i = i + 1
   }
   const ms = typeMembers(from)
-  const own = if ms.length == 1 { ms[0] } else { mkUnionTy(from) }
+  const own = if depth == 0 { v } else if ms.length == 1 { ms[0] } else { mkUnionTy(from) }
   return { taOwn: own, taFrom: ms, taInto: into }
 }
 
@@ -329,20 +328,6 @@ function typeFieldsOf(ms: i32[], nm: string): i32[] {
     if f >= 0 { out.push(f) }
   }
   return out
-}
-
-// Whether a read of field `nm` keeps the type its member of union `ms` declares under a passed test
-// of the field at `ts`: no member's field holds every value of `ts`, which would narrow the read to
-// them.
-export function typeKeepsField(ms: i32[], nm: string, ts: i32[]): boolean {
-  for m in ms {
-    const n = tyAt(m)
-    const f = if n is TyObj { objFieldType(n, nm) } else { -1 }
-    let holds = f >= 0 && ts.length > 0
-    for t in ts { holds = holds && assignable(t, f) }
-    if holds { return false }
-  }
-  return true
 }
 
 // Whether number type `m` holds the integer `text` exactly.
@@ -395,9 +380,43 @@ function typePart(q: TypeTest, nm: string, from: i32[], to: i32) {
   return 0
 }
 
+// How the arm of test `at` reads the field it asks of (`typeAsked`): `arTy` the type, -1 where nothing
+// does; `arFrom` that field's members and `arAs` the type each is read at after the test; `arInto` the
+// tested type; `arIdle` no read of the whole field follows it, `arNever` one the checker leaves no value.
+export type ArmReads = {
+  arTy: i32,
+  arFrom: i32[],
+  arAs: i32[],
+  arInto: i32,
+  arIdle: boolean,
+  arNever: boolean,
+}
+
+export function typeArmReads(
+  at: i32,
+  v: i32,
+  t: i32,
+  depth: i32,
+  within: i32[],
+): ArmReads {
+  const f = typeAsked(v, t, depth)
+  const arm = typeArmTy(at, f.taOwn, f.taInto, within)
+  const to = if arm >= 0 { typeReadAfter(at, arm, within) } else { READ_NONE }
+  const as: i32[] = []
+  for m in f.taFrom { as.push(if to < 0 || to == f.taOwn { m } else { to }) }
+  return {
+    arTy: arm,
+    arFrom: f.taFrom,
+    arAs: as,
+    arInto: f.taInto,
+    arIdle: to == READ_NONE,
+    arNever: to == READ_NEVER,
+  }
+}
+
 // The type the arm of a passed test `at` of `t` reads its operand, of type `v`, at: `v` itself where
 // the test narrows its fields alone, -1 where nothing in the body `within` reads it.
-export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
+function typeArmTy(at: i32, v: i32, t: i32, within: i32[]): i32 {
   const n = nodeAt(at)
   if !(n is IsExpr) || v < 0 || t < 0 { return -1 }
   const nm = rootNameOf(n.isObj)
@@ -413,10 +432,10 @@ export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
 // The type the first whole read after field test `at` loads its place at, where the test narrowed it:
 // `arm` where that is open, `READ_NONE` where only its fields are read or tested, and `READ_NEVER`
 // where the checker leaves it no value.
-export const READ_NONE = -1
-export const READ_NEVER = -2
+const READ_NONE = -1
+const READ_NEVER = -2
 
-export function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
+function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
   const n = nodeAt(at)
   if !(n is IsExpr) { return READ_NONE }
   let past = false
@@ -427,9 +446,9 @@ export function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
       if ix == at {
         past = true
       } else if past && isSamePlace(ix, n.isObj) && loadsNarrowed(ix) {
-        const t = nodeTyIxOf(ix)
+        const t = closedTyAt(ix)
         if t == TY_NEVER { return READ_NEVER }
-        return if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) { t } else { arm }
+        return if t >= 0 { t } else { arm }
       } else if ix >= 0 && !(past && readsInPlace(ix, n.isObj)) {
         nodeChildrenPushRev(ix, open)
       }
@@ -442,9 +461,15 @@ export function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
 function readsInPlace(ix: i32, at: i32): boolean {
   const m = nodeAt(ix)
   if m is IsExpr { return isSamePlace(m.isObj, at) }
-  return m is Member
-    && isSamePlace(m.memObj, at)
-    && !(tyAt(nodeTyIxOf(m.memObj)) is TyArray)
+  if !(m is Member) || !isSamePlace(m.memObj, at) { return false }
+  const t = closedTyAt(m.memObj)
+  return t >= 0 && !(tyAt(t) is TyArray)
+}
+
+// The type the checker reads node `ix` at, or -1 where an instance decides it.
+function closedTyAt(ix: i32): i32 {
+  const t = nodeTyIxOf(ix)
+  return if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) { t } else { -1 }
 }
 
 // Whether `a` and `b` name one field of one variable.
@@ -522,8 +547,7 @@ function loadsNarrowed(ix: i32): boolean {
   while x >= 0 {
     if narrowedFromTyOf(x) >= 0 { return true }
     const n = nodeAt(x)
-    const t = nodeTyIxOf(x)
-    if n is Ident { return t < 0 || tyHasTyVar(t) || tyHasHole(t) }
+    if n is Ident { return closedTyAt(x) < 0 }
     const kids = nodeSpineChildren(x)
     x = if kids.length > 0 { kids[0] } else { -1 }
   }

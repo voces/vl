@@ -1,0 +1,218 @@
+// One copy of a function per closure passed to it. A parameter a function never writes and calls
+// is a taker; a call handing a taker a closure its caller makes, or one its own copy knows, calls
+// a copy of the callee instead, in which a call through that parameter is a direct call. A copy
+// takes the callee's signature and every argument, the closure included, so no value, capture or
+// identity differs: only the last instruction of such a call does. A closure this cannot name
+// calls the original. A copy is a tail row (`gTailFnRows`, `-1 - copy`), its body its callee's
+// kept IR lowered again.
+import {
+  IrFn,
+  OVar,
+  Opnd,
+  RCall,
+  RCallRef,
+  RCallRefHead,
+  RCopy,
+  RDeliver,
+  RMakeClo,
+  RRecover,
+  SAssign,
+  SEffect,
+  SLet,
+} from "./ir"
+import { RClosure, RNullable, repNodeAt } from "./emit_rep"
+import { IrDu, irDuDefKinds, irDuDefs, irDuOf } from "./ir_defuse"
+import { fnIdx, tailCopyPush } from "./emit_state"
+import { fnHasEnvParam } from "./emit_classify"
+import { fnSigIdxOfFn } from "./emit_closure_sites"
+import { fnrepResultTyOf } from "./fnrep_state"
+import { cloLifted } from "./ir_lift"
+import { i32ToStr } from "./ast"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+
+// The most copies one callee takes; a further site calls the original.
+const COPIES_MAX = 4
+// The parameters of a slot that can be takers; one past them is never known.
+const PARAMS = 256
+
+// Each taker, `slot * PARAMS + parameter`, at the `$fnsig` it is called at, -1 where it is only
+// handed on; and each hand-on, a caller's parameter to a callee's, flat in turn.
+let takers: {[i32]: i32} = Map()
+let handOns: i32[] = []
+let takes: {[i32]: boolean} = Map()
+// Per copy: its callee, its function index, and the slot of the closure each parameter holds or -1.
+type Copy = { cyFe: i32, cyFn: i32, cyKnown: i32[] }
+let copies: Copy[] = []
+let copyAt: {[string]: i32} = Map()
+let copyN: {[i32]: i32} = Map()
+// The function last asked about and its def-use, and the copy being lowered or -1.
+let nowFn: IrFn | null = null
+let nowDu: IrDu | null = null
+let nowCopy = -1
+
+export function cloCopyReset() {
+  takers = Map()
+  handOns = []
+  takes = Map()
+  copies = []
+  copyAt = Map()
+  copyN = Map()
+  nowFn = null
+  nowDu = null
+  nowCopy = -1
+}
+
+function isClosure(rep: i32): boolean {
+  const n = if rep >= 0 { repNodeAt(rep) } else { null }
+  return n is RClosure || n is RNullable && repNodeAt(n.rnInner) is RClosure
+}
+
+function hasClosureParam(f: IrFn): boolean {
+  for p in f.irParams {
+    if isClosure(f.irVars[p].vRep) { return true }
+  }
+  return false
+}
+
+// The position in `f.irParams` of the parameter `o` holds through copies, `f` never writing it,
+// or -1; where it holds a closure `f` makes, `-2 - ` that closure's slot. One write in the whole
+// body is enough: a read ahead of it holds null, which traps in a copy as in the callee.
+function source(f: IrFn, d: IrDu, o: Opnd): i32 {
+  let at = o
+  const seen: i32[] = []
+  while at is OVar && at.ov >= 0 && !i32ListHas(seen, at.ov) {
+    const v = at.ov
+    seen.push(v)
+    const ks = irDuDefKinds(d, v)
+    if ks.length != 1 { return -1 }
+    if ks[0] == "param" { return i32ListIndexOf(f.irParams, v) }
+    const n = f.irNodes[irDuDefs(d, v)[0]]
+    if n is SAssign && ks[0] == "assign" {
+      at = n.asSrc
+    } else if n is SLet && ks[0] == "let" {
+      const r = n.lRhs
+      if r is RMakeClo { return -2 - r.mcFn }
+      if r is RCopy { at = r.cpV }
+      else if r is RCallRefHead { at = r.chFn }
+      else if r is RRecover { at = r.rcV }
+      else if r is RDeliver && r.dvOp == "retag" { at = r.dvV }
+      else { return -1 }
+    } else {
+      return -1
+    }
+    // Every step hands the same closure on, at its own rep or the nullable of it.
+    if !(at is OVar) || at.ov < 0 || !isClosure(f.irVars[at.ov].vRep) {
+      return -1
+    }
+  }
+  return -1
+}
+
+// Notes what slot `pos`, built as `f`, does with its closure parameters.
+function scan(pos: i32, f: IrFn) {
+  if f.irRetExtra.length > 0 || !hasClosureParam(f) { return }
+  const d = irDuOf(f)
+  for id in 0 until f.irNodes.length {
+    if d.duParent[id] == -2 { continue }
+    const n = f.irNodes[id]
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r is RCallRef {
+      const p = source(f, d, r.crFn)
+      if p >= 0 && p < PARAMS { takers[pos * PARAMS + p] = r.crSig }
+    } else if r is RCall {
+      for a, i in r.caArgs {
+        const p = source(f, d, a)
+        if p >= 0 && p < PARAMS && i < PARAMS {
+          handOns.push(pos * PARAMS + p)
+          handOns.push(r.caCallee * PARAMS + i)
+        }
+      }
+    }
+  }
+}
+
+// Finds the takers among the units `kept`, closed over the hand-ons: a parameter handed to a taker
+// is one.
+export function cloCopyPlan(kept: {[i32]: IrFn}) {
+  for pos, f in kept { scan(pos, f) }
+  let more = true
+  while more {
+    more = false
+    let i = 0
+    while i + 1 < handOns.length {
+      if takers.has(handOns[i + 1]) && !takers.has(handOns[i]) {
+        takers[handOns[i]] = -1
+        more = true
+      }
+      i = i + 2
+    }
+  }
+  for k in takers.keys() { takes[k / PARAMS] = true }
+}
+
+// Whether slot `pos` may be lowered again as a copy, so its kept IR and frame stay.
+export function cloCopyHolds(pos: i32): boolean { return takes.has(pos) }
+
+// Every lowering until the next call is copy `copy` of its slot or, at -1, a function as itself.
+export function cloCopyOpen(copy: i32) { nowCopy = copy }
+
+export function cloCopyFe(copy: i32): i32 { return copies[copy].cyFe }
+
+// The slot of the closure operand `o` of the function `f` being lowered holds, or -1.
+function knownAt(f: IrFn, o: Opnd): i32 {
+  if !(o is OVar) || o.ov < 0 || !isClosure(f.irVars[o.ov].vRep) { return -1 }
+  const d = if nowFn === f && nowDu != null { nowDu } else { irDuOf(f) }
+  nowFn = f
+  nowDu = d
+  const s = source(f, d, o)
+  if s >= 0 {
+    return if nowCopy >= 0 { copies[nowCopy].cyKnown.get(s) ?? -1 } else { -1 }
+  }
+  return -2 - s
+}
+
+// Whether slot `fe` can be called directly where its closure is called at `$fnsig` `sig` (-1 for
+// any): it is not lifted, and its table entry is itself or a thunk that converts nothing, which
+// one with no decided result (`fnrepResultTyOf`) never does.
+function callable(fe: i32, sig: i32): boolean {
+  if cloLifted(fe) || !fnHasEnvParam(fe) && fnrepResultTyOf(fe) >= 0 {
+    return false
+  }
+  const own = fnSigIdxOfFn(fe)
+  return own >= 0 && (sig < 0 || own == sig)
+}
+
+// The function call `c` of the function `f` being lowered calls: a copy of its callee, minted
+// now where it is the first call of it, or the callee.
+export function cloCopyCallee(f: IrFn, c: RCall): i32 {
+  if !takes.has(c.caCallee) { return fnIdx(c.caCallee) }
+  const known: i32[] = []
+  let key = i32ToStr(c.caCallee)
+  let any = false
+  for a, i in c.caArgs {
+    if i >= PARAMS { break }
+    const sig = takers[c.caCallee * PARAMS + i]
+    let fe = if sig == null { -1 } else { knownAt(f, a) }
+    if fe >= 0 && sig != null && !callable(fe, sig) { fe = -1 }
+    if fe >= 0 { any = true }
+    known.push(fe)
+    key = key + "," + i32ToStr(fe)
+  }
+  if !any { return fnIdx(c.caCallee) }
+  const have = copyAt[key]
+  if have != null { return copies[have].cyFn }
+  const n = copyN[c.caCallee] ?? 0
+  if n >= COPIES_MAX { return fnIdx(c.caCallee) }
+  copyN[c.caCallee] = n + 1
+  const k = copies.length
+  copyAt[key] = k
+  copies.push({ cyFe: c.caCallee, cyFn: tailCopyPush(k), cyKnown: known })
+  return copies[k].cyFn
+}
+
+// The slot of the function a call of the closure `o` at `$fnsig` `sig` reaches in the function `f`
+// being lowered, or -1 where only the closure names it.
+export function cloCopyTarget(f: IrFn, o: Opnd, sig: i32): i32 {
+  const fe = if sig >= 0 { knownAt(f, o) } else { -1 }
+  return if fe >= 0 && callable(fe, sig) { fe } else { -1 }
+}

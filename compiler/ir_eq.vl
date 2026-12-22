@@ -10,16 +10,7 @@ import { fieldRowIsStr } from "./emit_atom_kinds"
 import { mapShapeFoldSet } from "./map_shapes"
 import { mapArmShapeOfTy } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
-import {
-  READ_NEVER,
-  READ_NONE,
-  testWhy,
-  typeArmReads,
-  typeAsked,
-  typeKeepsField,
-  typeReadAfter,
-  typeTest,
-} from "./check_type_test"
+import { testWhy, typeArmReads, typeTest } from "./check_type_test"
 import { quoteLex } from "./emit_base"
 import { internAtom } from "./emit_lit_atoms"
 import { i32ToStr } from "./ast"
@@ -28,6 +19,7 @@ import {
   listArmHeapOf,
   listIsArmTag,
   listLeafTyOf,
+  typeKeepsField,
   unionArmRowsOfTy,
 } from "./emit_plan_union"
 import { i32ListHas } from "./listutil"
@@ -1731,7 +1723,13 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
 // `r`, is lowered: `IS_ROOT`, or `IS_ARM` where its arm reads a value a member stored apart may hold.
 // -1, the refusal recorded, where that value cannot be left to the `else`.
 export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
-  const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
+  const to = typeArmReads(
+    at,
+    v,
+    t,
+    0,
+    if fnIx >= 0 { [fnIx] } else { startStmts },
+  ).arTy
   const m = isApart(v, r, t, to, true, IS_ROOT)
   if m >= 0 { return emitFailAt(testWhy("is", t, [m]), at) }
   return if isApart(v, r, t, to, false, IS_ROOT) >= 0 { IS_ARM } else { IS_ROOT }
@@ -1740,26 +1738,32 @@ export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
 // `isRootMode` of test `at` of the field `depth` records below its holder, of type `v`, asked as
 // `t`: by its contents where every value that passes can then be read, else as an operand.
 export function isAskMode(at: i32, v: i32, t: i32, depth: i32, fnIx: i32): i32 {
-  const f = typeAsked(v, t, depth)
-  const within = if fnIx >= 0 { [fnIx] } else { startStmts }
-  const arm = typeArmReads(at, f.taOwn, f.taInto, within)
-  if arm < 0 { return IS_PART + depth * IS_BELOW }
-  const to = typeReadAfter(at, arm, within)
+  const a = typeArmReads(
+    at,
+    v,
+    t,
+    depth,
+    if fnIx >= 0 { [fnIx] } else { startStmts },
+  )
+  if a.arTy < 0 { return IS_PART + depth * IS_BELOW }
   // An arm the checker lets no value reach takes what the relation passes.
-  if to == READ_NEVER { return IS_ROOT + depth * IS_BELOW }
+  if a.arNever { return IS_ROOT + depth * IS_BELOW }
   let mode = IS_PART
-  for m in f.taFrom {
-    const as = if to == READ_NONE || to == f.taOwn { m } else { to }
+  let i = 0
+  while i < a.arFrom.length {
+    const m = a.arFrom[i]
+    const as = a.arAs[i]
     const r = repNodeOfTy(m)
-    if isApart(m, r, f.taInto, as, true, IS_ROOT) >= 0 {
-      return emitFailAt(testWhy("is", f.taInto, [m]), at)
+    if isApart(m, r, a.arInto, as, true, IS_ROOT) >= 0 {
+      return emitFailAt(testWhy("is", a.arInto, [m]), at)
     }
-    if isApart(m, r, f.taInto, as, false, IS_ROOT) >= 0 {
+    if isApart(m, r, a.arInto, as, false, IS_ROOT) >= 0 {
       mode = IS_ARM
     } else if mode == IS_PART
-      && isApart(m, r, f.taInto, as, false, IS_PART) >= 0 {
+      && isApart(m, r, a.arInto, as, false, IS_PART) >= 0 {
       mode = IS_ROOT
     }
+    i = i + 1
   }
   return mode + depth * IS_BELOW
 }
@@ -1769,9 +1773,14 @@ export function isAskMode(at: i32, v: i32, t: i32, depth: i32, fnIx: i32): i32 {
 export function isAskStatic(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
   const p = isStaticAns(v, r, t)
   if p != IS_NEVER { return p }
-  const within = if fnIx >= 0 { [fnIx] } else { startStmts }
-  const arm = typeArmReads(at, v, t, within)
-  return if arm >= 0 && typeReadAfter(at, arm, within) != READ_NONE { p } else { IS_TEST }
+  const a = typeArmReads(
+    at,
+    v,
+    t,
+    0,
+    if fnIx >= 0 { [fnIx] } else { startStmts },
+  )
+  return if a.arIdle { IS_TEST } else { p }
 }
 
 // Why the cast of a value of type `v` at rep `r` to `t`, yielded at rep `out`, cannot yield every
