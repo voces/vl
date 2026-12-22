@@ -438,7 +438,7 @@ print(a)
 > keeps position order.
 
 <a id="d4-7"></a>**D4.7** A check reads all of its project, and need not read a function of a
-dependency that the program cannot reach.
+dependency that the program cannot reach and that types no binding it reads.
 
 - **Project.** Every module of the program (the entry and what it imports), other than a module of
   std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root. A module with no root
@@ -446,15 +446,16 @@ dependency that the program cannot reach.
 - **Dependency.** Every other module of the program, so adding a `vl.json` or a `.git` entry to a
   directory makes its modules a dependency of a project above it.
 - **Reached function.** One that reached code names, and one the compiler may choose for it by type
-  (a method, an operator, a getter, a template hole's renderer, a generic bound's witness). A
-  dependency's top-level statements, types and bindings are always read, and reach what they name.
+  (a method, an operator, a getter, a template hole's renderer, a generic bound's witness). The
+  project's code, and a dependency's top-level statements, types and bindings, are always read, and
+  reach what they name.
 - **Function that types a binding.** A function that writes or delivers a top-level binding whose
-  type comes from what it is given ([statements.md S2.2](statements.md#s2-2)) is read when that
-  binding is, so a declaration's type never depends on what its importer reaches
-  ([modules.md M7.1](modules.md#m7-1)).
-- **Unreached function.** An error in the declaration of a dependency function the program cannot
-  reach, in its name, its signature or its body, need not be reported. When it is not, the program
-  builds and runs.
+  type comes from what it is given ([statements.md S2.2](statements.md#s2-2)) is read, with the
+  functions it names, when that binding is, so a declaration's type never depends on what its
+  importer reaches ([modules.md M7.1](modules.md#m7-1)).
+- **Unreached function.** An error in the declaration of a dependency function the check need not
+  read, in its name, its signature or its body, need not be reported. When it is not, it does not
+  stop the program building and running.
 - **std entry.** A module of std named as the entry is read whole.
 
 ```vl

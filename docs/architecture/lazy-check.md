@@ -49,9 +49,9 @@ left out can change a binding's type; otherwise it is read whole, and so is ever
 imports it, directly or not (`depOpenDrop`). The proof is per binding: it is annotated, it is a
 `const` of a literal or of arithmetic on numbers, or it is such a `let` that is not exported. Only
 its own module can name that `let`, so a reached mention of it reaches every function that names it,
-each of which must annotate its parameters and hold no lambda. A spelling the proof does not know
-makes the module whole, so it costs time and never an answer. A project module that a dependency
-imports is held to the same proof.
+each of which must annotate its parameters and hold no lambda or nested function. A spelling the
+proof does not know makes the module whole, so it costs time and never an answer. Nothing in such a
+module is pruned either. A project module that a dependency imports is held to the same proof.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
 spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
@@ -60,12 +60,11 @@ whole (`DEP_RERUN`), so a diagnostic reads the same either way.
 
 **The starting set.** `lazyStartSet` decides which parsed dependency statements stay unpruned before
 the check. Its roots are every dependency statement but a function, and each function whose stem
-(`rfStem`) is a spelled name.
-`reachFirstCompute` then reaches over the dependency statements alone, with the check's operator
-picks and layouts unknown (`rfPreCheckSet`: only a literal global is filed). The other modules'
-`ImportDecl`s stay in its list, which tells the reach the program is modular (it is not `single`),
-so an import-free dependency keeps only what is reached. Every dependency statement neither reached
-nor a root has its body pruned (`nodesPrune`).
+(`rfStem`) is a spelled name. `reachFirstCompute` then reaches over the dependency statements alone,
+with the check's operator picks and layouts unknown (`rfPreCheckSet`: only a literal global is
+filed). The other modules' `ImportDecl`s stay in its list, which tells the reach the program is
+modular (it is not `single`), so an import-free dependency keeps only what is reached. Every
+dependency statement neither reached nor a root has its body pruned (`nodesPrune`).
 
 **The mask.** `compiler/symbols.vl:astPruned` is one entry per node of the arena at prune time: 1
 plus the function whose pruned body holds the node, `PRUNE_DECL` at a pruned declaration,
@@ -109,7 +108,7 @@ by them, so the driver reports the first such demand as an internal error. The b
 - The spelled names cost one pass over the project's tokens and one over the import rows, and the
   parse filter a fixed number of passes over the dependencies' tokens. The
   starting set walks the parsed dependency statements once.
-- A dependency function nothing spells costs its lexing and nothing after it. A compile with a
+- In a dependency `depFixed` proves, a function nothing spells costs its lexing and nothing after it. A compile with a
   near-name diagnostic pays its check twice.
 - Pruning fills the mask once and walks each pruned body once.
 - A demand walks the one body it unprunes, plus its recorded references.
@@ -148,10 +147,13 @@ by them, so the driver reports the first such demand as an internal error. The b
 
 ## Prevents by construction
 
-An unreached dependency body costing the check its bodies' work or refusing the program; a reached
+In a dependency `depFixed` proves, an unreached body costing the check its work or refusing the
+program; a reached
 body going unchecked because no pass happened to read it; a declaration's type depending on which
 bodies the importer reaches.
 
 ## Status
 
-Partial: a dependency module nothing reaches is still read (D4.7's planned part).
+Partial: a dependency module nothing reaches is still read (D4.7's planned part), and a dependency
+with a binding `depFixed` does not prove is read and checked whole, with every module that imports
+it.
