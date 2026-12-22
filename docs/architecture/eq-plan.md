@@ -98,7 +98,7 @@ with its own model of the relation.
   relation.
 - `ir_lower_ref.vl:lowerValEqWrite` recovers two list operands by their nodes
   (`wasmEmit.vl:listEqOperandTail`) before their `$eq`. It goes when `valEq` delivers them recovered.
-- A nested or nullable list of number literals (`(1 | 2)[][]`) shares its rep with its base's list
+- A nested or nullable list of number literals (`(1 | 2)[][]`, `(1 | 2 | null)[]`) shares its rep with its base's list
   but not its box tag, and `unionArmOf` finds a tag through the rep's one recorded type, so in a
   program with both, a union holding either reads as holding neither. It goes when
   the two lists share a tag.

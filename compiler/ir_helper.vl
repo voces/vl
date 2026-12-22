@@ -37,6 +37,7 @@ import {
 } from "./emit_bytes"
 import {
   RRaw,
+  nullBoxTag,
   repNodeAt,
   repNodeOfTy,
   repRawOf,
@@ -3306,7 +3307,11 @@ function eqPairSame(
     // `null` beside a nullable: equal where that side is its null.
     const e = if na == 6 { eb } else { ea }
     const at = if na == 6 { eqReadAt(rb, eb) } else { eqReadAt(ra, ea) }
-    if eqUnionSide(e) == 2 {
+    const s = eqUnionSide(e)
+    if s == 1 {
+      const t = field(at, uBoxIdx, 0, I32())
+      yieldIf(test("ne", t, i32(nullBoxTag())), 0, i32(0))
+    } else if s == 2 {
       yieldIf(eqz(isNull(at)), 0, i32(0))
     } else {
       yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
@@ -3653,14 +3658,16 @@ function keyLeafOwnInt(e: i32): boolean {
   return k >= 0 && k < 4
 }
 
-// The hash of leaf `v` of rep `e` inside a record or list key; `bits` holds an own-kind integer.
-function keyLeafHash(e: i32, v: Opnd, bits: OVar): Opnd {
+// The hash of leaf `rd`, of rep `e`, inside a record or list key; `bits` holds an own-kind integer.
+function keyLeafHash(e: i32, rd: EqRead, bits: OVar): Opnd {
   const k = eqRepNumKind(e)
+  if k == 6 { return i32(KEY_NULL_HASH) }
+  const v = eqReadAt(rd, e)
   if keyLeafOwnInt(e) {
     set(bits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
     return tagOfI64(bits)
   }
-  if k >= 0 && k != 6 {
+  if k >= 0 {
     return raw(
       I32(),
       "call",
@@ -3717,7 +3724,7 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     open()
     exitIf(test("ge", i, n), 0)
     set(h, keyRot(h))
-    const x = eqReadAt({ erV: xs, erHeap: lb, erAt: i, erField: -1 }, el)
+    const x: EqRead = { erV: xs, erHeap: lb, erAt: i, erField: -1 }
     set(h, keyMix(h, keyLeafHash(el, x, lbits)))
     set(i, add(i, i32(1)))
     loopIn(0, close())
@@ -3737,10 +3744,12 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     for nm in keyNamesSorted(repRecordFieldNames(rc)) {
       const f = eqRecField(rc, nm)
       set(h, keyRot(h))
-      const x = eqReadAt(
-        { erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) },
-        f,
-      )
+      const x: EqRead = {
+        erV: v,
+        erHeap: hp,
+        erAt: v,
+        erField: sFieldIndex(row, nm),
+      }
       set(h, keyMix(h, keyLeafHash(f, x, rbits)))
     }
     ret(h)
