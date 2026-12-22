@@ -18,7 +18,7 @@ graph, from the function's body and the summaries of what that body calls
 `compiler/check_write_effects.vl:fnWriteShapes`). A summary is a set of written parts, or
 `opaque` ("writes anything") when it reaches something it cannot resolve.
 
-**Which functions a call may run.** A call naming a declaration runs that declaration. A member
+**Which functions a call may run.** A call naming a declaration runs that declaration. A `.`
 call runs what `compiler/check_callee.vl:memberCalleeFn` picks from its receiver's type: a
 `self`-function, a built-in method, or the value a field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
@@ -102,6 +102,9 @@ that cannot touch it (a refusal of a correct program).
 ## Status
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
-involved, and the delivery check does not ask them.
+involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
+every narrowing of a path. An un-annotated receiver, or a type parameter with a method that is no
+built-in, is charged with the one declaration the binder recorded, so a field's or another
+overload's writes are missed.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.
