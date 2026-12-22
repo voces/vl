@@ -262,8 +262,11 @@ Conversions outside `RDeliver`: a list or record copied at another layout (`RCoe
 `RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
 the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
-`RNumCast`, `RNumUnionBin` and a union field's unbox (`compiler/ir_lower.vl:fieldUnbox`), which
-convert at lowering by the kinds of their two reps, until the builder writes each as a delivery.
+`RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
+(`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
+delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
+(`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
+tag where the wide field has a member the read's type lacks.
 
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.
