@@ -750,7 +750,7 @@ import {
   elabCallArgRep,
   elabCallArgTysAgreed,
   elabCallBindTy,
-  elabCallBundleSigs,
+  elabCallClassSigs,
   elabCallHandMember,
   elabCallKeyBinding,
   elabCallParamRowTy,
@@ -21361,19 +21361,23 @@ function monoElabBundlePin(
   pinned: string[],
   pinTys: i32[],
 ): i32 {
-  const sigs = elabCallBundleSigs(monoCallTplOf(callIx), i)
+  const sigs = elabCallClassSigs(monoCallTplOf(callIx), i)
   if sigs.length < 2 { return 1 }
-  const bt = elabCallArgRep(monoCallTplOf(callIx), -1, elabWalkTop(), i)
-  if bt == ELAB_REP_NO_ROW {
-    return emitFailAt(
-      "emitProgram: monomorphize: a bundle argument's call has no delivered rep",
-      arg,
-    )
+  if monoBundleMembers(arg, sigs, sigs[0], ctx) < 0 { return -1 }
+  const nm = monoConcreteFnTyName(sigs[0])
+  if nm == "" { return 1 }
+  // The other signatures name the class beside the pin.
+  for sg, j in sigs {
+    if j > 0 {
+      const kx = "~class" + i32ToStr(i) + "=" + monoConcreteFnTyName(sg) + ";"
+      monoKeyExtra = monoKeyExtra + kx
+      monoKeyExtraN.push("~class")
+      monoKeyExtraT.push(sg)
+      monoKeyExtraS.push(kx)
+    }
   }
-  if !elabPinIsBundleOf(bt, sigs) { return 1 }
-  if monoBundleMembers(arg, sigs, bt, ctx) < 0 { return -1 }
-  pinned.push(sNames[bundleRecordRowOfTy(bt)])
-  pinTys.push(bt)
+  pinned.push(nm)
+  pinTys.push(sigs[0])
   return 0
 }
 
@@ -21394,23 +21398,12 @@ function monoBundleMembers(arg: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
       && monoBundleNamedPin(l, sigs, bt, ctx) < 0 {
       return -1
     }
-    const lfe = if l >= 0 && nodeAt(l) is FuncDecl { monoLamValueFe(l, ctx) } else { -1 }
-    if lfe >= 0
-      && lfe < monoGen.length
-      && monoGen[lfe] == 1
-      && monoLamIsHole(lfe) {
-      for sg in sigs {
-        const f = tyAt(sg)
-        if !(f is TyFunc) { return -1 }
-        const pn: string[] = []
-        for pt in f.fnParamTypes { pn.push(monoPinOfClosedTy(pt)) }
-        if monoInstanceFor(lfe, pn, l, sg, f.fnParamTypes, f.fnParamTypes) < 0 {
-          return -1
-        }
-      }
+    if l >= 0 && nodeAt(l) is FuncDecl {
+      const tyOut: i32[] = [0 - 1]
+      if monoFnPinAt(l, ctx, sigs[0], -1, tyOut) == "" { return -1 }
     }
   }
-  return if monoBundleRecordAt(bt, arg) < 0 { -1 } else { 0 }
+  return 0
 }
 
 // `monoBundleMembers` for a generic named by read `x`, or a function nested in this frame, handed
@@ -21431,11 +21424,11 @@ function monoBundleNamedPin(x: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
       )
     }
   }
-  if monoBundleRecordAt(bt, x) < 0 { return -1 }
   // The read stays the generic, so each signature instances it afresh.
   monoNoRename.push(x)
   monoBundleReads.push(x)
-  for sg in sigs {
+  // A capturing member's other signatures are demanded in its own frame, sharing its environment.
+  for sg in if nested { sigs.slice(0, 1) } else { sigs } {
     if monoCoerceFnValueName(x, ctx, sg) < 0 { return -1 }
   }
   return 0
@@ -21493,7 +21486,6 @@ function monoClosureBundlePin(
   const ft = elabCallArgRep(monoCallTplOf(callIx), -1, elabWalkTop(), i)
   const f = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
   if !(f is TyFunc) || f.fnParamTypes.length != 1 { return 1 }
-  if monoBundleRecordAt(f.fnParamTypes[0], arg) < 0 { return -1 }
   const tyOut: i32[] = [0 - 1]
   const an = monoFnPinAt(arg, ctx, ft, -1, tyOut)
   if an == "" {

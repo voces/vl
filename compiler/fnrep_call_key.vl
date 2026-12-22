@@ -5,9 +5,9 @@
 // checked type, T9.14's join.
 import { Call, nodeAt } from "./ast"
 import { fnTagCallSetOf, fnTagCallSplits, ikSlotArgs } from "./check_elab_cap"
-import { mkFuncTy } from "./check_types"
+import { TyFunc, mkFuncTy, tyAt } from "./check_types"
 import { unwrapParen } from "./emit_base"
-import { nodeTyAt } from "./emit_capture_frames"
+import { classCallSig, nodeTyAt } from "./emit_capture_frames"
 import { repSigRetTokOfTy, repSigTokOfTy } from "./emit_rep_slot"
 import { callDispatchesTag } from "./tag_set_at"
 import { tyHoldsHole } from "./tyquery"
@@ -19,6 +19,7 @@ import { nodeSrcOf } from "./symbols"
 // members' results split there (the check's note, or an instance's fact for it or its template
 // call) or the check left that type open where the call's own signature has a key.
 export function callKeyedOwn(callIx: i32, fnIx: i32): boolean {
+  if callClassSig(callIx, fnIx) >= 0 { return true }
   const s = fnTagCallSetOf(callIx)
   const c = if s >= 0 { nodeAt(callIx) } else { null }
   const open = c is Call
@@ -31,6 +32,12 @@ export function callKeyedOwn(callIx: i32, fnIx: i32): boolean {
   const fo = elabFactSplitSet(callIx)
   const fs = if fo >= 0 { fo } else { elabFactSplitSet(nodeSrcOf(callIx)) }
   return fs >= 0 && !callDispatchesTag(callIx, fnIx, fs)
+}
+
+// The signature call `callIx` takes of its callee's class where that is called at several; else -1.
+export function callClassSig(callIx: i32, fnIx: i32): i32 {
+  const c = if callIx >= 0 { nodeAt(callIx) } else { null }
+  return if c is Call && c.callFn >= 0 { classCallSig(c.callFn, c.callArgs, fnIx) } else { -1 }
 }
 
 // Call `callIx`'s own key in unit `fnIx`, or "" where a part has no token.
@@ -64,6 +71,13 @@ function callOwnParts(callIx: i32, fnIx: i32): i32[] {
   const c = if callIx >= 0 { nodeAt(callIx) } else { null }
   const out: i32[] = []
   if !(c is Call) || c.callFn < 0 { return out }
+  const cs = callClassSig(callIx, fnIx)
+  const cf = if cs >= 0 { tyAt(cs) } else { null }
+  if cf is TyFunc {
+    for t in cf.fnParamTypes { out.push(t) }
+    out.push(cf.fnRet)
+    return out
+  }
   const args: i32[] = []
   for a in c.callArgs { args.push(nodeTyAt(a, fnIx)) }
   for t in ikSlotArgs(nodeTyAt(unwrapParen(c.callFn), fnIx), args) {

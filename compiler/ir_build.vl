@@ -1,3 +1,4 @@
+import { callClassSig } from "./fnrep_call_key"
 import { buildTimeValue } from "./mem_layout"
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
@@ -10452,14 +10453,14 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
       && callRefArmUnboxPlan(key, i, c.callArgs[i], ibFnIx) == "asIs"
     // A nullable arm parameter takes its record ref, a narrowed box unboxed to it (`armOpen`).
     const atRep = arm == "box" || arm == "armUnbox" || arm == "nulArm" || asIs
-    const bx = if atRep { closureParamRep(f, i) } else { -1 }
+    const bx = if atRep { closureParamRep(f, i, ix) } else { -1 }
     if atRep && bx < 0 { return missRhs("closure box parameter rep") }
     // A `null` literal on the general arm is built at the parameter's rep, the null `nullOwnAt`
     // names there, as legacy's `emitNullLitNode` writes it.
     const nl = if wt < 0
       && bx < 0
       && arm == "general"
-      && nodeAt(unwrapParen(c.callArgs[i])) is NullLit { closureParamRep(f, i) } else { -1 }
+      && nodeAt(unwrapParen(c.callArgs[i])) is NullLit { closureParamRep(f, i, ix) } else { -1 }
     // On the general arm a value the atom hook converts is built at its atom parameter's rep by
     // the hook's arm, as `emitExpr` writes it there.
     const ah = if wt < 0
@@ -10467,17 +10468,17 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
       && nl < 0
       && arm == "general"
       && exprPrePathWhy(c.callArgs[i], ibFnIx) == "pre-path atom hook"
-      && closureParamRep(f, i) >= 0
-      && repNodeAt(closureParamRep(f, i)) is RAtom { closureParamRep(f, i) } else { -1 }
+      && closureParamRep(f, i, ix) >= 0
+      && repNodeAt(closureParamRep(f, i, ix)) is RAtom { closureParamRep(f, i, ix) } else { -1 }
     const a0 = if wt >= 0 { deliver(b, c.callArgs[i], repNodeOfTy(wt), wt) } else if bx >= 0
-      && (!asIs || nodeAt(unwrapParen(c.callArgs[i])) is NullLit || arm == "atom") { deliver(b, c.callArgs[i], bx, repTyOf(bx)) } else if arm == "atomToStr" { closureArgAtomStr(b, c.callArgs[i], f, i) } else if nl >= 0 { deliver(b, c.callArgs[i], nl, -1) } else if ah >= 0 { deliver(b, c.callArgs[i], ah, -1) } else { builtAt(b, c.callArgs[i], closureParamRep(f, i), -1) }
+      && (!asIs || nodeAt(unwrapParen(c.callArgs[i])) is NullLit || arm == "atom") { deliver(b, c.callArgs[i], bx, repTyOf(bx)) } else if arm == "atomToStr" { closureArgAtomStr(b, c.callArgs[i], f, i, ix) } else if nl >= 0 { deliver(b, c.callArgs[i], nl, -1) } else if ah >= 0 { deliver(b, c.callArgs[i], ah, -1) } else { builtAt(b, c.callArgs[i], closureParamRep(f, i, ix), -1) }
     if ibMiss != "" { return missRhsKept() }
     // A hole-typed argument (a captured un-annotated parameter) is written as its slot holds it,
     // converted to the scalar the key's parameter names, as legacy's general arm writes it.
     const hp = if arm == "general" && exprHoleTyped(c.callArgs[i], ibFnIx) { keyScalarRep(sigParamKindAt(key, i)) } else { -1 }
     const a1 = if hp >= 0 { irConvert(b, a0, hp, -1, c.callArgs[i]) } else { a0 }
     // A function value at another rep than the closure parameter crosses into it.
-    const cpr = closureParamRep(f, i)
+    const cpr = closureParamRep(f, i, ix)
     const a = if (ibMiss == ""
       && wt < 0
       && bx < 0
@@ -10573,8 +10574,9 @@ function closureCallDrops(c: Call, ix: i32): boolean {
 }
 
 // The rep closure `f` takes its parameter `i` at, or -1.
-function closureParamRep(f: Opnd, i: i32): i32 {
-  const n = repNodeAt(irBOpRep(f))
+function closureParamRep(f: Opnd, i: i32, ix: i32): i32 {
+  const cs = callClassSig(ix, ibFnIx)
+  const n = repNodeAt(if cs >= 0 { repNodeOfTy(cs) } else { irBOpRep(f) })
   if !(n is RClosure) || i < 0 || i >= n.rcParams.length { return -1 }
   return n.rcParams[i]
 }
@@ -10592,8 +10594,8 @@ function closureArgWidenTy(arm: CallRefArgArm): i32 {
 // Whether an argument built at rep `r` is what a closure parameter of kind `k` takes as it stands.
 // Atom argument `ix` of a function-value call, at parameter `i` of callee `f`, decoded at the
 // parameter's string rep as `emitCallRefArg`'s `atomToStr` arm writes it (`emitAtomToStr`).
-function closureArgAtomStr(b: i32[], ix: i32, f: Opnd, i: i32): Opnd {
-  const dst = closureParamRep(f, i)
+function closureArgAtomStr(b: i32[], ix: i32, f: Opnd, i: i32, call: i32): Opnd {
+  const dst = closureParamRep(f, i, call)
   if dst < 0 || !(repPrim(dst) == "str" || strNullable(dst)) {
     return irBMiss("closure atom argument rep")
   }

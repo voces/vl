@@ -1,3 +1,4 @@
+import { widenLitTy } from "./check_relate_core"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
 import { fnrepLocSome, fnrepParSome } from "./fnrep_state"
 import { tplTyAnswers } from "./inst_tpl_answers"
@@ -61,6 +62,8 @@ import {
   luOvOn,
   luOvTyOf,
   readNarrowedStoreAt,
+  elabClassSigsAt,
+  elabKeyAtPos,
 } from "./emit_elab"
 import {
   moduleBindsLoopVar,
@@ -91,7 +94,7 @@ import { builtAtKeyOf } from "./check_bind_rows"
 import { instTyOpenAt } from "./inst_alloc_open"
 import { instBoxAt, instCtxAt } from "./inst_delivery"
 import { isNullTy, nhOpen, nonNullTy, primNameOf, tyHasTyVar } from "./tyquery"
-import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
+import { declOrigOf, identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 
 // The `fnStmts` position of a lifted function named `name` whose parent frame is the `fnStmts`
 // position `pp`, or -1 when that frame declares no such function. Visits `pp`'s children in
@@ -637,6 +640,11 @@ export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   // A read of a function-typed binding that has no function type of its own (a callee its call
   // typed by its own hole) holds the binding's type there.
   const raw = nodeTyIxAtFrame(ix, fnIx)
+  // A call through a class called at several signatures is of its own signature's result.
+  const cn = if ix >= 0 { nodeAt(ix) } else { null }
+  const cs = if cn is Call && cn.callFn >= 0 { classCallSig(cn.callFn, cn.callArgs, fnIx) } else { -1 }
+  const cf = if cs >= 0 { tyAt(cs) } else { null }
+  if cf is TyFunc { return cf.fnRet }
   const bt = scopeHoleReadTy(ix, fnIx, raw)
   if bt >= 0 { return bt }
   if luOvOn != 0 {
@@ -796,4 +804,60 @@ function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
   }
   const dt = scopeTyAt(d, fnIx)
   return if dt >= 0 && dt < T.tys.length && tyAt(dt) is TyFunc { dt } else { -1 }
+}
+
+// The signature call `callFn(args)` in function `fnIx` reads of the class its parameter holds: the
+// first taking the arguments' types; -1 where the parameter's class is called at one.
+export function classCallSig(callFn: i32, args: i32[], fnIx: i32): i32 {
+  const cfx = parenPeelIx(callFn)
+  const r = if cfx >= 0 && fnIx >= 0 { nodeAt(cfx) } else { null }
+  const d = if r is Ident { identDeclOf(cfx) } else { -1 }
+  if d < 0 || !(nodeAt(d) is Param) { return -1 }
+  let fx = fnIx
+  let pos = paramPosOfDecl(fx, d)
+  if pos < 0 && r is Ident {
+    const bf = parentBindingFrameOf(fnStmtsPosOf(fnIx), r.identName)
+    if bf < 0 || bf >= fnStmts.length { return -1 }
+    fx = fnStmts[bf]
+    pos = paramPosOfDecl(fx, d)
+  }
+  const fn = nodeAt(fx)
+  if pos < 0 || !(fn is FuncDecl) { return -1 }
+  for sg in elabClassSigsAt(elabKeyAtPos(fnStmtsPosOf(fx)), pos) {
+    const f = tyAt(sg)
+    if f is TyFunc && f.fnParamTypes.length == args.length {
+      let ok = true
+      for a, j in args {
+        const at = nodeTyAt(a, fnIx)
+        if at < 0 || at >= T.tys.length || !tySameSealed(widenLitTy(at), f.fnParamTypes[j]) {
+          ok = false
+        }
+      }
+      if ok { return sg }
+    }
+  }
+  return -1
+}
+
+// The position of `fnIx`'s parameter that declaration `d` is, or -1. An instance's parameter
+// is the copy minted from the template's, so it matches through its original or its position.
+export function paramPosOfDecl(fnIx: i32, d: i32): i32 {
+  if fnIx < 0 || d < 0 || d >= P.nodes.length { return -1 }
+  const dn = nodeAt(d)
+  if !(dn is Param) { return -1 }
+  const fn = nodeAt(fnIx)
+  if fn is FuncDecl {
+    const params = fn.fnParams
+    let i = 0
+    while i < params.length {
+      const pi = params[i]
+      const p = nodeAt(pi)
+      if p is Param {
+        if pi == d || declOrigOf(pi) == d || declOrigOf(d) == pi { return i }
+        if p.pos >= 0 && p.pos == dn.pos && p.parName == dn.parName { return i }
+      }
+      i = i + 1
+    }
+  }
+  return -1
 }

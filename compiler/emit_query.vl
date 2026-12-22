@@ -3,6 +3,7 @@
 // arr-new scans (`if*`/`block*`/`expr*`/`nli*`). State-free, depending only on
 // `emit_base` and the lower modules.
 
+import { paramPosOfDecl } from "./emit_capture_frames"
 import { nodeTyIsMap, nodeTyIxOf, nodeTyPrimName } from "./check_node_tys"
 import { tyHasTyVar } from "./tyquery"
 import {
@@ -78,7 +79,7 @@ import {
 import { nodeTyAt, numLitWidth } from "./emit_capture_frames"
 import { VKind, globalIndexBySid, globalStmts } from "./emit_state"
 import { declOrigOf, identDeclOf, sidArrGet, sidOfNode } from "./symbols"
-import { nodeRepIs, nodeTyIsNulScalarBox } from "./emit_rep"
+import { nodeRepIs } from "./emit_rep"
 import { tyClosedGivenTags } from "./check_fn_tag_facts"
 
 // True if the read `readIx` is of a parameter of `fnIx` that is a nullable function value
@@ -163,64 +164,6 @@ export function paramIndexOf(fnIx: i32, name: string) {
     }
   }
   return -1
-}
-// `f(x) ?? d` scratch slot: a `??` whose left operand is a call cannot re-evaluate its
-// lhs like `x ?? d` can, so it stashes the call's result in a 1-slot `(ref $uBoxIdx)`
-// frame. `coalChainHasCallLhs` walks the left spine of a `??` chain (excluding the
-// outermost `binRight`) since `emitCoalesce` re-associates `a ?? b ?? d` before this runs.
-function coalChainHasCallLhs(binIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    const lIx = unwrapParen(e.binLeft)
-    if lIx < 0 || lIx >= P.nodes.length { return false }
-    if coalLhsStashes(lIx) { return true }
-    const l = nodeAt(lIx)
-    match l {
-      Call => {
-        return true
-      }
-      // Two more non-re-readable lhs shapes need this slot reserved too: an if-expression
-      // operand — any rep stashes once, so a side-effecting condition is not evaluated
-      // twice — and an `as?` yielding a box, which cannot re-run the exactness
-      // test on `(d as? i32) ?? 0` and so stashes like a call.
-      IfStmt => {
-        return true
-      }
-      AsExpr => {
-        if tyIsNulValueUnionBox(nodeTyIxOf(lIx)) { return true }
-        // A solo numeric nullable (`i32 | null`) is a box too, but `tyIsNulValueUnionBox`
-        // answers false for it (it counts two-or-more members; a lone nullable is a niche).
-        if nodeTyIsNulScalarBox(lIx) { return true }
-      }
-      BinExpr => {
-        if l.binOp == "??" {
-          const m = nodeAt(unwrapParen(l.binRight))
-          if m is Call { return true }
-          return coalChainHasCallLhs(lIx)
-        }
-      }
-      // every other lhs can be re-read
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-    }
-  }
-  return false
-}
-
-// Whether `??` left operand `lIx` is written once into the coalesce stash rather than re-read: a
-// call, an `if`, or a field read whose receiver is no re-readable place (`unionEqOperandOk`).
-export function coalLhsStashes(lIx: i32): boolean {
-  if lIx < 0 || lIx >= P.nodes.length { return false }
-  const l = nodeAt(lIx)
-  match l {
-    Call | IfStmt => {
-      return true
-    }
-    Member => {
-      return !unionEqOperandOk(l.memObj)
-    }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
 }
 
 // The bits a scratch-frame scan looks for: `scrArrNew` is an intrinsic allocator call
@@ -638,29 +581,6 @@ export function closedLetOfRead(atIx: i32): i32 {
   if d < 0 || d >= P.nodes.length || !(nodeAt(d) is LetDecl) { return -1 }
   const t = nodeTyIxOf(d)
   return if t >= 0 && !tyHasTyVar(t) { d } else { -1 }
-}
-
-// The position of `fnIx`'s parameter that declaration `d` is, or -1. An instance's parameter
-// is the copy minted from the template's, so it matches through its original or its position.
-export function paramPosOfDecl(fnIx: i32, d: i32): i32 {
-  if fnIx < 0 || d < 0 || d >= P.nodes.length { return -1 }
-  const dn = nodeAt(d)
-  if !(dn is Param) { return -1 }
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    const params = fn.fnParams
-    let i = 0
-    while i < params.length {
-      const pi = params[i]
-      const p = nodeAt(pi)
-      if p is Param {
-        if pi == d || declOrigOf(pi) == d || declOrigOf(d) == pi { return i }
-        if p.pos >= 0 && p.pos == dn.pos && p.parName == dn.parName { return i }
-      }
-      i = i + 1
-    }
-  }
-  return -1
 }
 
 // The position of `fnIx`'s parameter that the read `atIx` resolves to, or -1 for a `let` that
