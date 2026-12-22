@@ -5161,6 +5161,17 @@ export class Interp {
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
   }
+  // T2.3: whether `e`'s type is a union with an `i64` and a float member and no `i32`, which is an
+  // `i64` context for a radix tree beside it.
+  wideFloatUnion(e: Expr, env: Env): boolean {
+    try {
+      const t = this.staticTy(e, env);
+      const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
+      if (r?.k !== "union") return false;
+      const ns = this.unionArms(r, env).map((x) => this.resolve(x, env)).map((x) => x.k === "name" ? x.name : "");
+      return ns.includes("i64") && !ns.includes("i32") && (ns.includes("f64") || ns.includes("f32"));
+    } catch { return false; }
+  }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
@@ -5172,6 +5183,10 @@ export class Interp {
       try { r = this.eval(tk.e, env, null); } finally { f32Fold = false; }
       return r instanceof Lit ? litTo(r, "f32") : r;
     }
+    if (
+      v instanceof Lit && tk?.k === "expr" && isConstTree(tk.e) && treeHas(tk.e, "radix") && !treeHas(tk.e, "float") &&
+      ok?.k === "expr" && this.wideFloatUnion(ok.e, env)
+    ) return litTo(this.eval(tk.e, env, { k: "name", name: "i64", args: [] }), "i64");
     // 4.3: the join decides a radix tree's context before its destination does, so beside a typed
     // integer arm the tree runs at that arm's width (`0xFFFFFFFF << 26` beside an i32 is the i32
     // pattern), and only then is the join widened. A constant tree is pure, so it runs again.

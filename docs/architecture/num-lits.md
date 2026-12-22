@@ -48,9 +48,10 @@ two apart, and a name reads as the constant it holds. A cast settles a join's ar
 is an integer constant; any other arm fixes the join's type, which the cast converts. Joined with
 values of one float type, a radix tree folds to its exact value where that float holds it (`radixLeavesAtFloat`). At a
 union with an `i64` and no `i32` member a tree is its `i64` pattern at a delivery, a `??` default and an arm alike
-(T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`). An arithmetic or ordering operand beside
-a union with an integer and a float member has one lexeme for each: its exact value at the float and its pattern at the
-`i64` (`cexI64LexNote`); an equality matches the integer alone, so it reads the pattern. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+(T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`); an arm beside literals alone is delivered as the tree alone is. An arithmetic or ordering operand beside
+a union with an `i64` and a float member has one lexeme for each: its exact value at the float and its pattern at the
+`i64` (`cexI64LexNote`), and a value the float does not hold is refused (`radixTreeAtF64`). An equality beside a union
+with an `i64` and no `i32` member reads the pattern. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
@@ -214,7 +215,8 @@ left operand's width, which the count's spelling does not choose.
 
 Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
 few that round or wrap a tree at the wrong width (a `const` over arithmetic on a kept `const`, a parameter default naming one, an un-annotated `let` over a tree whose value differs by
-width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one), and one store does not join the width solve.
+width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one). A tree past the `i64` range beside an `i64 | f64`
+operand wraps, a tree equal to a stored one at `i32 | i64` compares unequal, and one store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
 An assignment in a string hole gives a radix literal 64 bits. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and
