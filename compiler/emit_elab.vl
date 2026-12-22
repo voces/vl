@@ -183,7 +183,8 @@ import {
   fnTagCallSetOf,
   fnTagCalls,
   fnTagHoldsTy,
-  instWrittenTake,
+  instWrites,
+  instWrittenNews,
 } from "./check_elab_cap"
 import {
   elabCallDemandFn,
@@ -570,7 +571,6 @@ import {
   elabMultiSigTake,
   elabScopeAt,
   markServes,
-  rowOpenAllocsDropped,
 } from "./elab_facts"
 import {
   T,
@@ -3007,6 +3007,16 @@ export function elabWalkNarrowedTy(ix: i32): i32 {
   return elabEmitNodeTy(ix, top)
 }
 
+// Whether key `p` is of key `k`'s declaration and binds every name the two share alike.
+function elabKeysAgree(k: i32, p: i32): boolean {
+  if p < 0 || ekDecl[p] != ekDecl[k] { return false }
+  for nm, i in ekNames[k] {
+    const j = strListIndexOf(ekNames[p], nm)
+    if j >= 0 && !tySameSealed(ekTys[k][i], ekTys[p][j]) { return false }
+  }
+  return true
+}
+
 // The instances of nested declaration `d` under instance `k`: those under the parent key
 // `elabParentFor` names, narrowed to the ones `k`'s body reaches when that key holds several.
 export function elabKidsAt(d: i32, k: i32): i32[] {
@@ -3018,17 +3028,11 @@ export function elabKidsAt(d: i32, k: i32): i32[] {
   if ks.length == 0 && parent >= 0 {
     // A key that gains a result binding once the lambda is demanded holds none: they are under the
     // keys of its declaration that bind every name the two share alike.
-    return (ekByDecl[d] ?? []).filter((kd) => {
-      const p = ekParent[kd]
-      if p < 0 || ekDecl[p] != ekDecl[parent] { return false }
-      for nm, i in ekNames[parent] {
-        const j = strListIndexOf(ekNames[p], nm)
-        if j >= 0 && !tySameSealed(ekTys[parent][i], ekTys[p][j]) {
-          return false
-        }
-      }
-      return true
-    })
+    const out: i32[] = []
+    for kd in ekByDecl[d] ?? [] {
+      if elabKeysAgree(parent, ekParent[kd]) { out.push(kd) }
+    }
+    return out
   }
   if ks.length < 2 || k < 0 { return ks }
   const out: i32[] = []
@@ -4836,7 +4840,13 @@ export function elabBankCap(k: i32, decl: i32) {
     const cn: string[] = []
     const ct: i32[] = []
     const ct1 = elabSetArgBind(call, cn0, ct0, k)
-    rowOpenAllocsDropped(cn0, ct1, elabTyClosed, cn, ct)
+    // An allocation entry still open is the instance's own body to close, so the call has an instance.
+    for nm, i in cn0 {
+      if nm.slice(0, 4) != "$al." || elabTyClosed(ct1[i]) {
+        cn.push(nm)
+        ct.push(ct1[i])
+      }
+    }
     let row = -1
     // A plain function's call binds nothing unless a storage entry keys it: the root's own.
     const plainRoot = cn.length == 0 && target >= 0 && elabBindsNothing(target)
@@ -9054,7 +9064,7 @@ function elabHoleRowSite(r: i32): boolean {
 }
 
 // After a round: takes every carried fact, each whatever another found; true when any is new. A write
-// is carried (`instWrittenTake`) over every parameter an instance's call fills and the argument
+// is carried (`instWrittenNews`) over every parameter an instance's call fills and the argument
 // handed to it, through a function value as through a name.
 export function elabRoundFactsTake(): boolean {
   const r = elabRealReachTake()
@@ -9075,7 +9085,17 @@ export function elabRoundFactsTake(): boolean {
       }
     }
   }
-  return instWrittenTake(params, args, elabHoldsUnwritten) || r || s || m
+  const news: i32[] = []
+  const levels: i32[] = []
+  instWrittenNews(params, args, news, levels)
+  let w = false
+  for d, i in news {
+    if elabHoldsUnwritten(d) {
+      instWrites[d] = levels[i]
+      w = true
+    }
+  }
+  return w || r || s || m
 }
 
 // Whether binding `d` holds an unwritten collection in the check or at one of its keys.

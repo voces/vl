@@ -226,7 +226,7 @@ define an instance.
 - **A write in an instance reaches the bindings it writes through.** After an elaboration round,
   each write an instance's check made, and each delivery at a parameter the checker itself typed,
   is carried through the calls that reached it to every binding it writes
-  (`compiler/check_elab_cap.vl:instWrittenTake`), and a new one runs the next round with that
+  (`compiler/check_elab_cap.vl:instWrittenNews`), and a new one runs the next round with that
   binding's reads at the written type (a test that runs above the write: see [Status](#status)).
 - **A lambda has an instance per frame that wrote it.** A call that reaches a lambda from another
   function's instance keys it under each frame traced to create the value, beside the caller's own
