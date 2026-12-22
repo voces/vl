@@ -45,7 +45,6 @@ import {
 } from "./emit_fn_scans"
 import {
   BOX_ARM_ANY,
-  BundlePick,
   EmptyFitArmsPlan,
   GlobalCtx,
   GlobalWriteClass,
@@ -273,7 +272,6 @@ import {
   RBoxField,
   RBoxNarrow,
   RBoxRetag,
-  RBundlePick,
   RCall,
   RCallHost,
   RCallRef,
@@ -293,8 +291,6 @@ import {
   RFreshEmpty,
   RGetField,
   RGlobalGet,
-  RHandPick,
-  RHolderPick,
   RHoleOptBox,
   RIdentityEq,
   RInitProgress,
@@ -352,7 +348,6 @@ import {
   RRecordFitIs,
   RRecover,
   RRel,
-  RResultPick,
   RRetNull,
   RRetag,
   RSharedFieldSet,
@@ -444,8 +439,6 @@ import {
   atomicResultPrim,
   atomicTail,
   boxRetagPairs,
-  bundlePickOf,
-  bundleResultPickOf,
   cloArmBoxHead,
   cloDeclOf,
   elseLessUnionIfWhy,
@@ -672,7 +665,6 @@ import {
   asExprNumTgtKind,
   asgNameWiderRow,
   asgParkFieldList,
-  bundleHandMemberAt,
   capCellTargetOf,
   captureNamesOf,
   cloCellReaches,
@@ -689,7 +681,6 @@ import {
   fnReturnsClosure,
   forInElemKind,
   globalCellKind,
-  holderRecordRow,
   letCellSlot,
   lmForUnionArms,
   localIndexOf,
@@ -799,7 +790,6 @@ import {
   UnionDecl,
   WhileStmt,
   externGlobalLinkOfNode,
-  i32ToStr,
   mkStr,
   nodeAt,
   nodeChildren,
@@ -1039,7 +1029,6 @@ import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { i32ListHas } from "./listutil"
-import { bundleParamOfRead } from "./emit_bundle"
 import { spreadSlotIdOf } from "./emit_collect"
 import { fieldRowKind } from "./emit_eq_rows"
 import {
@@ -2929,10 +2918,6 @@ function rhs(r: Rhs, tail: boolean) {
     REnvGet => envGet(r)
     REnvDrop => irLMiss("env drop as a value")
     RInitProgress => irLMiss("init progress as a value")
-    RBundlePick => bundlePick(r)
-    RResultPick => resultPick(r)
-    RHandPick => handPick(r)
-    RHolderPick => holderPick(r)
     RRecMember => recMember(r)
     RMakeList => makeList(r)
     RSpread => spreadList(r)
@@ -3489,50 +3474,10 @@ function tagChainEnd(n: i32) {
   return 0
 }
 
-// `RBundlePick`: the bundle parameter, then its member's field, as `emitBundleCall` reads it.
-function bundlePick(r: RBundlePick) {
-  const pk = bundlePickOf(r.bpAt, lw.irAt)
-  if pk.bpField < 0 { return irLMiss("bundle pick") }
-  irLOpnd(r.bpV)
-  fbStructGet(pk.bpHeap, pk.bpField)
-  return 0
-}
-
-// `RHandPick`: the bundle record read, then the member legacy's `emitBundleMemberPick` picks.
-function handPick(r: RHandPick) {
-  const pk = bundleMemberPickOf(
-    r.hpArg,
-    bundleHandMemberAt(r.hpAt, r.hpI, r.hpArg, lw.irAt),
-    lw.irAt,
-  )
-  if pk.bpHeap < 0 { return irLMiss("hand pick") }
-  irLOpnd(r.hpV)
-  fbStructGet(pk.bpHeap, pk.bpField)
-  return 0
-}
-
 // `RRecMember`: the record read, then its field at the row's heap.
 function recMember(r: RRecMember) {
   irLOpnd(r.rmbV)
   fbStructGet(r.rmbHeap, r.rmbField)
-  return 0
-}
-
-// `RHolderPick`: the holder's record read, then the member legacy's `emitTypedHolderInit` picks.
-function holderPick(r: RHolderPick) {
-  const pk = bundleMemberPickOf(r.hkArg, r.hkM, lw.irAt)
-  if pk.bpHeap < 0 { return irLMiss("holder pick") }
-  irLOpnd(r.hkV)
-  fbStructGet(pk.bpHeap, pk.bpField)
-  return 0
-}
-
-// `RResultPick`: the returned record, then the member legacy's `emitBundleResultPick` picks.
-function resultPick(r: RResultPick) {
-  const pk = bundleResultPickOf(r.rkAt, r.rkFe, lw.irAt)
-  if pk.bpField < 0 { return irLMiss("result pick") }
-  irLOpnd(r.rkV)
-  fbStructGet(pk.bpHeap, pk.bpField)
   return 0
 }
 
@@ -10058,26 +10003,6 @@ export function saAccSet(slot: i32, gIx: i32) {
     return 0
   }
   return emitUserGlobalSet(gIx)
-}
-
-// The heap and field of bundle read `arg`'s member `m` (`emitBundleMemberPick`'s pick); heap -2
-// where the record holds no such member, which legacy refuses.
-function bundleMemberPickOf(arg: i32, m: i32, fnIx: i32): BundlePick {
-  const rp = bundleParamOfRead(unwrapParen(arg), fnIx)
-  const ua = unwrapParen(arg)
-  const si = if rp >= 0 { paramStructIdxOf(rp) } else if ua >= 0 && nodeAt(ua) is Ident { holderRecordRow(identDeclOf(ua), fnIx) } else { -1 }
-  const fi = if m >= 0 { sFieldIndex(si, "c" + i32ToStr(m)) } else { -1 }
-  if fi < 0 || si < 0 || si >= sHeapIdx.length {
-    const bad: BundlePick = { bpHeap: -2, bpField: -1, bpTy: -1, bpKey: "" }
-    return bad
-  }
-  const pk: BundlePick = {
-    bpHeap: sHeapIdx[si],
-    bpField: fi,
-    bpTy: -1,
-    bpKey: "",
-  }
-  return pk
 }
 
 // The walk's cursor start into `lp.iIdx`: 0, or for a string source its start in backing
