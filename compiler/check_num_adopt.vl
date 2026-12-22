@@ -19,6 +19,7 @@ import {
   BinExpr,
   Block,
   FieldInit,
+  FuncDecl,
   IfStmt,
   JT_JOIN,
   JT_LEAF,
@@ -27,6 +28,7 @@ import {
   NumLit,
   ObjLit,
   P,
+  Param,
   Paren,
   Spread,
   Unary,
@@ -37,7 +39,7 @@ import {
   nodeAt,
   tailValueLeaves,
 } from "./ast"
-import { inferQuiet } from "./check_cursor"
+import { curFnDeclIx, inferQuiet } from "./check_cursor"
 import { joinNumOf, tpGradualMember, tyDeliveryHole } from "./check_tp_join"
 import {
   adoptTyNote,
@@ -127,6 +129,7 @@ import {
   tyAt,
   tyBearsNull,
   tyElemOf,
+  tyHasHole,
   tyIsDeclaredParam,
   tyJoinMarked,
   tyMapMinted,
@@ -325,28 +328,51 @@ export function litTailsTakeFloat(ix: i32, ft: i32): boolean {
   return true
 }
 
-// Folds each radix tree among the joined values `leaves` that the one `f32` or `f64` type of the
-// typed values holds exactly into that value's literal, which joins as the literal it is (T3.6).
+// Folds each radix tree among the joined values `leaves` that the one type of the typed values, a
+// float or a number union with one, holds exactly into that value's literal, which joins as the
+// literal it is (T3.6). In an open body a tree whose integer type holds its value joins at that
+// type, folded at the union: an outer join an instance types reads the inner one's type.
 export function radixLeavesAtFloat(leaves: i32[]) {
+  if adoptUnrecorded() { return }
   let ft = -1
   let trees = 0
   for lf in leaves {
-    const t = nodeTyOf(lf)
     if radixOpTree(lf) {
       trees = trees + 1
     } else if numLitOwnTy(lf) < 0 {
-      if !tyIsFloatPrim(t) || ft >= 0 && !tySame(ft, t) { return }
+      const t = nodeTyOf(lf)
+      if ft >= 0 && !tySame(ft, t) { return }
       ft = t
     }
   }
   if ft < 0 || trees == 0 { return }
+  const open = fnOwnTyOpen(curFnDeclIx)
   for lf in leaves {
-    const v = if radixOpTree(lf) { radixTreeExact(lf, 32) } else { null }
-    if v != null && cexFitsAt(v, "", ft) {
-      cexRewrite(parenPeelIx(lf), v)
-      cexRetype(parenPeelIx(lf), numLitOwnTy(lf))
+    if radixOpTree(lf) {
+      const v = if tyIsFloatPrim(ft) { radixTreeExact(lf, 32) } else { null }
+      const bits = if nodeTyOf(lf) == TY_I64 { 64 } else { 32 }
+      if v != null && open && cexFitsSigned(v, bits) { continue }
+      if v != null && cexFitsAt(v, "", ft) {
+        cexRewrite(parenPeelIx(lf), v)
+        cexRetype(parenPeelIx(lf), numLitOwnTy(lf))
+      } else if numUnionMembersOf(ft).length > 0 {
+        radixTreeAtFloatMember(lf, ft)
+      }
     }
   }
+}
+
+// Whether function `fd` has a type parameter or an un-annotated parameter.
+export function fnOwnTyOpen(fd: i32): boolean {
+  if fd < 0 { return false }
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for q in f.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
 }
 
 // Whether the bare literal at `ix` is one the float `ft` takes, as `litTailsTakeFloat` reads it.
@@ -535,8 +561,10 @@ function litTreeValueAt(ix: i32, dstTy: i32): Cex | null {
     if !radixOpTree(ix) && litTreeOps(ix) < 1 { return null }
   } else if radixOpTree(ix) && !radixIntValueCtx(dstTy) {
     if radixCtxWidth(dstTy) != 64 { return null }
-    // A tree that wraps is kept: a use that reads it as a value may still take it.
     const v = radixTreeExact(ix, 64)
+    // Beside a hole, which a pin may make a float, it is its value.
+    if v != null && cexFitsSigned(v, 64) && tyHasHole(dstTy) { return v }
+    // A tree that wraps is kept: a use that reads it as a value may still take it.
     const w = cexEvalWide(ix, 64, false)
     if v == null || !cexOk(w) || v.cxNeg != w.cxNeg { return null }
     if cexDecText(v) != cexDecText(w) { return null }
@@ -815,11 +843,15 @@ function joinTreeTailAdopt(lf: i32, t: i32) {
   return litTreeAdoptDst(lf, t)
 }
 
-// Folds the radix or `i64` literal tree `ix`, beside a value of union `t` with a float member that holds its exact
-// value, into that value's `i64` literal: beside a float it is its value, not its 64-bit pattern
-// (T2.3). Answers whether it did.
+// Folds the literal tree `ix`, a radix one or one typed `i64`, beside a value of union `t` with a
+// float member that holds its exact value, into that value's `i64` literal: there it is its value,
+// not its pattern. A tree of the 32-bit context `t` keeps its pattern (T2.3). Whether it folded.
 export function radixTreeAtFloatMember(ix: i32, t: i32): boolean {
   if adoptUnrecorded() { return false }
+  // An `i64` operand is no pattern of 32 bits, but a `??` default delivered to one is.
+  if radixCtxWidth(t) != 64 && (nodeTyOf(ix) != TY_I64 || nonNullTy(t) != t) {
+    return false
+  }
   // A tree over a folded radix operand is typed `i64` and spells no radix literal.
   if !radixOpTree(ix) && (nodeTyOf(ix) != TY_I64 || litTreeOps(ix) < 1) {
     return false
