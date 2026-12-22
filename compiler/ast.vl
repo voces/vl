@@ -44,7 +44,6 @@ export type BinExpr = {
   pos: i32,
   binCompound: string,
   binTpl: i32,
-  binRegion: i32, // 1 on a long arithmetic chain's root, where the classifier memo starts
   // 1 on an `==`/`!=` spelled `===`/`!==`, reference identity: every pass reading an equality
   // reads it, and only the identity rule, its lowering and the printer differ.
   binIdent: i32,
@@ -441,65 +440,6 @@ export function labelBlockValue(x: i32): i32 {
   return b.blkStmts[0]
 }
 
-// The operator count from which a chain's root is marked `binRegion`. A chain the mark misses
-// costs the emitter time, never an answer.
-export const ARITH_CHAIN_MIN = 16
-
-// The operators whose result width follows their operands', which an arithmetic chain joins.
-export function opIsArith(op: string) {
-  return op == "+"
-    || op == "-"
-    || op == "*"
-    || op == "/"
-    || op == "%"
-    || op == "&"
-    || op == "|"
-    || op == "^"
-    || op == "<<"
-    || op == ">>"
-    || op == ">>>"
-}
-
-// Whether any node carries `binRegion`, so a program with none tests one flag, not a field.
-export let arithRegionSeen = false
-
-// Mark the root of every run of `ARITH_CHAIN_MIN` or more arithmetic operators along the left
-// spine under `root` (a loop of the precedence climber), so a chain an operator outside the
-// arithmetic tiers wraps (`a + … + a == 0`) is marked at its own root.
-export function markArithRuns(root: i32) {
-  let cur = root
-  let top = -1
-  let n = 0
-  while cur >= 0 {
-    const e = nodeAt(cur)
-    if e is BinExpr {
-      if opIsArith(e.binOp) {
-        if n == 0 { top = cur }
-        n = n + 1
-      } else {
-        if n >= ARITH_CHAIN_MIN { markArithRegion(top) }
-        n = 0
-      }
-      cur = e.binLeft
-    } else {
-      cur = -1
-    }
-  }
-  if n >= ARITH_CHAIN_MIN { markArithRegion(top) }
-  return 0
-}
-
-// Mark node `ix`, when it is a binary operator, as the root of a long arithmetic chain.
-export function markArithRegion(ix: i32) {
-  if ix < 0 { return 0 }
-  const n = nodeAt(ix)
-  if n is BinExpr {
-    n.binRegion = 1
-    arithRegionSeen = true
-  }
-  return 0
-}
-
 // The `P.diags` indices whose diagnostic came from a recovery that provably preserved the
 // program the author wrote: no token dropped, none invented. The driver lets the checker
 // run past parse diagnostics only when every one is in here. Sparse and index-keyed, since
@@ -683,17 +623,6 @@ const SYN_SLOT = "syn"
 export function synReset() {
   synRecs = []
   synSlots = []
-  synArithRoots = []
-  return 0
-}
-
-// Operator chains long enough for `markArithRuns`, marked by `lowerSyntax` once the slots hold
-// records: a chain's left spine may run through a construct still in its written shape.
-export let synArithRoots: i32[] = []
-
-// Drop the recorded chains once `lowerSyntax` has marked them.
-export function synArithClear() {
-  synArithRoots = []
   return 0
 }
 
@@ -2431,7 +2360,6 @@ function binMarked(
     pos: pos,
     binCompound: "",
     binTpl: 0,
-    binRegion: 0,
     binIdent: ident,
   }
   return n
@@ -2451,7 +2379,6 @@ export function assignRecord(
     pos: pos,
     binCompound: compound,
     binTpl: 0,
-    binRegion: 0,
     binIdent: 0,
   }
   return n
@@ -2482,7 +2409,6 @@ export function tplConcatRecord(left: i32, right: i32, pos: i32): Node {
     pos: pos,
     binCompound: "",
     binTpl: 1,
-    binRegion: 0,
     binIdent: 0,
   }
   return n
@@ -2965,10 +2891,10 @@ let ufcsScopeTo: string[] = []
 let ufcsScopeExp: boolean[] = []
 let ufcsModBound: i32[] = []
 let ufcsModIx: i32[] = []
-// The rung member call `callIx` resolved through: the checker banks `MC_RUNG_BUILTIN` or
-// `MC_RUNG_SELF_FN` (0 for none) so the emitter's rewrite cannot pick the other; the
-// rewrite's `MC_RUNG_PER_INSTANCE` leaves a type-parameter receiver's call to each instance.
-// `MC_RUNG_FIELD` is never banked: only `memberRungOnTy` answers it.
+// The rung member call `callIx` resolved through: the checker banks `MC_RUNG_BUILTIN`,
+// `MC_RUNG_SELF_FN` or `MC_RUNG_FIELD` (0 for none), so the emitter's rewrite and the write
+// effects cannot pick another; the rewrite's `MC_RUNG_PER_INSTANCE` leaves a type-parameter
+// receiver's call to each instance.
 export const MC_RUNG_BUILTIN = 1
 export const MC_RUNG_SELF_FN = 2
 export const MC_RUNG_FIELD = 3
@@ -4304,22 +4230,20 @@ export let brkValSeen = false
 // Whether this parse holds a labelled block, whose tail can make it carry a value.
 export let lblBlkSeen = false
 
-// The four whole-graph parse flags as bits: arith region 1, `break v` 2, labelled block 4,
-// fn-type parameter names 8. The driver takes them before each module's parse and merges the
-// earlier modules' bits back after, so between the two they are what that one module saw.
+// The whole-graph parse flags as bits: `break v` 1, labelled block 2, fn-type parameter
+// names 4. The driver takes them before each module's parse and merges the earlier modules'
+// bits back after, so between the two they are what that one module saw.
 export function parseFlagsNow(): i32 {
   let b = 0
-  if arithRegionSeen { b = b + 1 }
-  if brkValSeen { b = b + 2 }
-  if lblBlkSeen { b = b + 4 }
-  if tsAnyParamNames { b = b + 8 }
+  if brkValSeen { b = b + 1 }
+  if lblBlkSeen { b = b + 2 }
+  if tsAnyParamNames { b = b + 4 }
   return b
 }
 
-// `parseFlagsNow`, clearing all four.
+// `parseFlagsNow`, clearing them all.
 export function parseFlagsTake(): i32 {
   const b = parseFlagsNow()
-  arithRegionSeen = false
   brkValSeen = false
   lblBlkSeen = false
   tsAnyParamNames = false
@@ -4328,10 +4252,9 @@ export function parseFlagsTake(): i32 {
 
 // Set every flag whose bit is in `bits`; never clears one.
 export function parseFlagsMerge(bits: i32) {
-  if (bits & 1) != 0 { arithRegionSeen = true }
-  if (bits & 2) != 0 { brkValSeen = true }
-  if (bits & 4) != 0 { lblBlkSeen = true }
-  if (bits & 8) != 0 { tsAnyParamNames = true }
+  if (bits & 1) != 0 { brkValSeen = true }
+  if (bits & 2) != 0 { lblBlkSeen = true }
+  if (bits & 4) != 0 { tsAnyParamNames = true }
   return 0
 }
 
