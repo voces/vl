@@ -1,3 +1,4 @@
+import { openElemTy, tyElemRaw } from "./check_types"
 import { tyUnscopedVarFrom } from "./check_statements"
 import { floatOnlyIntr } from "./check_union_mint"
 import { demangleName } from "./check_suggest"
@@ -267,7 +268,6 @@ import {
 import { rcwPendDrop, rcwPinSrc, rcwPinsFill } from "./check_covar_pins"
 import {
   compArgCstrOk,
-  listCallNote,
   memCalleeMark,
   noteArgCstr,
   noteArgCstrAt,
@@ -291,7 +291,6 @@ import {
   arrNewAtTopPut,
   arrNewInFnPut,
   memOffsetCheckedValue,
-  unboundDefaultTy,
 } from "./check_decl_scan"
 import {
   bankCoalHoles,
@@ -1637,21 +1636,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     const noTys: i32[] = []
     elabCallNote(ix, none, noTys)
   }
-  if !inferQuiet {
-    const lcd = identFnDeclOf(n.callFn)
-    if lcd >= 0 {
-      // A named argument's position is not its parameter's.
-      const named = hasNamedArgs(n.callArgNames)
-      let ai = 0
-      while ai < args.length {
-        const pt = if !named && ai < ft.fnParamTypes.length { tyAt(ft.fnParamTypes[ai]) } else { null }
-        const tv = if pt is TyVar { pt.tvName } else { "" }
-        const fn = if tv != "" { calleeIdentName(cfn) } else { "" }
-        listCallNote(ix, lcd, args[ai], if named { -1 } else { ai }, fn, tv)
-        ai = ai + 1
-      }
-    }
-  }
   // The callee's read held its settle (`fnSettleHoldPush`): it settles here, once the call has
   // staged its arguments, at the declaration the call's scope resolves, so a nested function
   // shadowing its encloser's name is inferred, not the encloser.
@@ -1895,7 +1879,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
         fnHeld.push(tp)
         rtpAll.push(tp)
         bNames.push(tp)
-        bTys.push(unboundDefaultTy())
+        bTys.push(openElemTy())
       }
     }
     if (
@@ -2177,7 +2161,7 @@ function callDefaultArgTyParams(
       && (strListHas(own, tv.tvName) || selfBound)
       && (!strListHas(holeNames, tv.tvName) || tpOnlyArrowParam(cfn, vNames[i]))
     ) {
-      vTys[i] = unboundDefaultTy()
+      vTys[i] = openElemTy()
       // Noted in a quiet check too: a use's refusal may be raised from its cached types.
       if cfn is Ident { noteUnboundDefaultCall(ix, cfn.identName, vNames[i]) }
     }
@@ -2892,7 +2876,7 @@ export function settleHeldPins() {
     const t = tyAt(row)
     let el = -1
     if t is TyArray {
-      el = if tyElemOpen(t) { linkedRowElem(row) } else { tyElemOf(t) }
+      el = if tyElemOpen(t) { linkedRowElem(row) } else { tyElemRaw(t) }
     }
     const call = ceHeldCall[k]
     // A per-binding allocation's element is its slot variable, which each key answers, so the
@@ -2903,8 +2887,8 @@ export function settleHeldPins() {
     // A list a held result's record, union arm or nullable carries that nothing pinned holds no
     // element anyone reads, and takes `i32` as a record literal's field `[]` does.
     if el < 0 && t is TyArray && tyElemOpen(t) && rtpHeldRetOf(call) >= 0 {
-      tyPinElem(t, TY_I32)
-      el = TY_I32
+      el = openElemTy()
+      tyPinElem(t, el)
     }
     if el >= 0 && !tyHasInferHole(el) && call >= 0 {
       const bound = callBindTyOf(call, ceHeldName[k])
@@ -3629,7 +3613,7 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
     // A parameter the signature leaves open is `never` at the call (T9.6); the elaboration keeps
     // the `i32` default where no read can tell (`elabCanon`).
     const open = t < 0 && !tyMentionsTyVarNamed(nodeTyOf(d), tp)
-    tys.push(if open { TY_NEVER } else if t < 0 { TY_I32 } else { t })
+    tys.push(if open { TY_NEVER } else if t < 0 { openElemTy() } else { t })
     k = k + 1
   }
   elabValueRowNote(d, f.fnTyParams, tys)

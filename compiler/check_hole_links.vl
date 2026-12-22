@@ -2,6 +2,15 @@
 // licence, and the callee a parked cast on a hole speaks for.
 // Does not import the checker.
 import {
+  TY_I32,
+  openElemIs,
+  openElemPlain,
+  openElemTy,
+  tyElemRaw,
+  tyKeyRaw,
+  tyValRaw,
+} from "./check_types"
+import {
   BinExpr,
   FuncDecl,
   Ident,
@@ -627,6 +636,10 @@ let instOpenRows: {[i32]: i32} = Map()
 export function instOpenTy(t: i32): i32 {
   const have = instOpenRows[t]
   if have != null { return have }
+  const x = tyAt(t)
+  if x is TyArray && tyElemOf(x) == TY_I32 && x.aRead == 0 {
+    return mkArrayTy(openElemTy())
+  }
   const r = mkRowApart(t)
   instOpenRows[t] = r
   noteSettledRow(r)
@@ -674,6 +687,7 @@ export function listElemUnbound(r: i32): boolean {
 // inner, a union member, a record field or a list's element. `seen` holds the rows already asked.
 export function tyHoldsUnwrittenRow(t: i32, seen: i32[]): boolean {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  if openElemIs(t) { return true }
   seen.push(t)
   const r = tyAt(t)
   return match r {
@@ -708,7 +722,7 @@ export function unwrittenMark(t: i32): string {
 // `unwrittenMark`, with the types already spelled in `seen`: a recursive type spells each once.
 function unwrittenMarkIn(t: i32, seen: i32[]): string {
   if t < 0 || t >= T.tys.length { return "" }
-  if listElemUnbound(t) { return "~" }
+  if openElemIs(t) || listElemUnbound(t) { return "~" }
   if i32ListHas(seen, t) { return "" }
   seen.push(t)
   const r = tyAt(t)
@@ -747,7 +761,7 @@ export function tyAsWritten(t: i32): i32 {
       return if w != r.nInner { mkNullableTy(w) } else { t }
     }
     TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {
-      return t
+      return openElemPlain(t)
     }
   }
 }
@@ -760,9 +774,15 @@ export function tyRowAsWritten(t: i32): i32 {
   return if r is TyArray { mkArrayTy(tyElemOf(r)) } else { tyAsWritten(t) }
 }
 
-// Whether a default settled collection row `r`, or a row sharing a hole with it.
+// Whether a default settled collection row `r`, or a row sharing a hole with it, or `r` holds the
+// unwritten element (`openElemTy`).
 export function rowSettled(r: i32): boolean {
   if i32ListHas(settledRows, r) { return true }
+  const rt = tyAt(r)
+  if rt is TyArray && openElemIs(tyElemRaw(rt)) { return true }
+  if rt is TyMap && (openElemIs(tyKeyRaw(rt)) || openElemIs(tyValRaw(rt))) {
+    return true
+  }
   for s in settledRows {
     if tyRowsShareHole(s, r) { return true }
   }

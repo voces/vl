@@ -46,12 +46,7 @@ import {
   recPartFitBuild,
   recSameNames,
 } from "./check_annot_resolve"
-import {
-  i32ListHas,
-  i32ListIndexOf,
-  strListHas,
-  strListIndexOf,
-} from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { callBindNote, recordCollapsedIsAt } from "./check_bind_rows"
 import {
   ArrayLit,
@@ -97,7 +92,6 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  callHasTyArgs,
   castSiteNote,
   exprExits,
   i32ToStr,
@@ -111,7 +105,6 @@ import {
   mkStr,
   mkUnary,
   nodeAt,
-  nodeChildren,
   nodeToks,
   optChainLinkSyntaxAt,
   shapeTyTestAt,
@@ -154,7 +147,6 @@ import {
 } from "./check_elab_cap"
 import {
   declareAmbient,
-  identFnDeclOf,
   identIsConst,
   identSlotOf,
   identStoreTyOf,
@@ -216,26 +208,6 @@ import {
   shiftCountNodes,
 } from "./check_core_state"
 import {
-  listCallArg,
-  listCallDecl,
-  listCallHoleFn,
-  listCallHoleTv,
-  listCallIx,
-  listCallPos,
-  listIsApartCall,
-  listIsApartIx,
-  listIsApartRow,
-  listIsOwnDecl,
-  listIsOwnNode,
-  listIsOwnPos,
-  listIsOwnerNote,
-  listIsPinAt,
-  listIsPinFixed,
-  listIsPinIx,
-  listIsPinMeet,
-  listIsPinOther,
-  listIsPinOtherAt,
-  listIsPinReset,
   noteBinCstrAt,
   noteElemLetCstr,
   noteIsCstr,
@@ -244,13 +216,7 @@ import {
   tpGradualRecv,
   tySoleListMember,
 } from "./check_cstr_rows"
-import {
-  curFnDeclIx,
-  inferQuiet,
-  njFnIx,
-  tpEnvNames,
-  tpEnvTys,
-} from "./check_cursor"
+import { inferQuiet, njFnIx, tpEnvNames, tpEnvTys } from "./check_cursor"
 import { ctnBindingDeclOf, ctnWrRecvPut, wrDstDeclPut } from "./check_decl_scan"
 import {
   daIsUnassignedSid,
@@ -332,7 +298,6 @@ import {
 import {
   holeDemandTy,
   holeElemRecLink,
-  holeIsArrayWriteDemanded,
   holeMapIfMapTy,
   holeMapOf,
   isHoleMapDemandTy,
@@ -649,13 +614,7 @@ import {
   cwUseInOtherFrame,
   fnDeclIx,
 } from "./check_write_scan"
-import {
-  identDeclOf,
-  listIsOpenOnly,
-  listIsTestNote,
-  listTestOpenAt,
-  sidOfNode,
-} from "./symbols"
+import { identDeclOf, listIsTestNote, sidOfNode } from "./symbols"
 import {
   arrElemValueTy,
   flattenVariantsInto,
@@ -1148,7 +1107,7 @@ function asgLitIsPlaceRecord(rhs: i32, rt: i32, placeTy: i32): boolean {
 }
 
 // Pins the open element of the `[]` or `[] | null` storage `place` of name or field `tgt` at the
-// element of list `rt` written into it, as a push would: the first write decides; an open
+// element of list `rt` written into it, and an open map or set at the one written, as a push would: the first write decides; an open
 // source element or a known place element is left alone. A slot never names a storage element
 // variable: value `v` is delivered at its bound (`storageHolderSlot`).
 function asgPinOpenListElem(tgt: i32, v: i32, place: i32, rt: i32) {
@@ -1162,6 +1121,8 @@ function asgPinOpenListElem(tgt: i32, v: i32, place: i32, rt: i32) {
       storageHolderSlot(v, rt)
       tyPinElem(pl, widenLitTy(storageVarsDeclaredIn(-1, tyElemOf(src0))))
     }
+  } else if pl is TyMap && src0 is TyMap {
+    constrainEmpty(nonNullTy(place), nonNullTy(rt))
   }
   return 0
 }
@@ -4111,26 +4072,17 @@ function isAlwaysAt(obj: i32, cur: i32, chk: i32): boolean {
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
 }
 
-// Whether list test `ix` at instance key `k` tests `obj`, a parameter's read typed `ot`
-// whose element is fixed, against list type `chk` it can never match. An empty literal handed to an
-// un-annotated parameter shares its binding, so no instance tells it apart.
-function isFixedListApartAt(
-  obj: i32,
-  ot: i32,
-  chk: i32,
-  ix: i32,
-  k: i32,
-): boolean {
-  if (k < 0 || ot < 0 || chk < 0 || ot >= T.tys.length || chk >= T.tys.length) {
-    return false
-  }
-  if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
-    return false
-  }
-  if tyHasHole(ot) || tyHasTyVar(ot) || !readsKeyedParam(obj) { return false }
-  // An empty literal's call answers its test at run time, at the copy it is built at.
-  if listTestOwnerEmptyLitArg(ix) >= 0 { return false }
-  return tyTestApart(ot, chk)
+// Whether the one list operand `obj`, typed `ot` at an instance, holds has a fixed element, so a
+// test of list type `chk`, which `ot` never meets, answers false there: an unwritten list fits every
+// list type. A list of a union's element may hold one member's list, so only a parameter keyed by
+// the list it is handed answers for one.
+function listFixedApart(obj: i32, ot: i32, chk: i32): boolean {
+  if ot < 0 || tyHasHole(ot) || tyHasTyVar(ot) { return false }
+  const ol = tySoleListMember(ot)
+  if ol < 0 || listElemUnbound(ol) { return false }
+  if ol == ot && readsKeyedParam(obj) { return true }
+  const o = tyAt(ol)
+  return o is TyArray && !tyIsUnionShaped(tyElemOf(o)) && !assignable(chk, ol)
 }
 
 // Whether `x` reads a parameter whose instance is keyed by the list it is handed: an un-annotated
@@ -4282,317 +4234,6 @@ function isPinnedDecl(d: i32): boolean {
   }
 }
 
-// Whether an argument the function enclosing list test `ix` is handed at the tested parameter,
-// other than a literal itself, may be an empty list literal a call's return hands back (`lroYieldsEmpty`).
-function listTestReturnOpen(ix: i32, lc: LroCalls): boolean {
-  const o = i32ListIndexOf(listIsOwnNode, ix)
-  if o < 0 { return false }
-  const d = listIsOwnDecl[o]
-  const pos = listIsOwnPos[o]
-  if d < 0 { return false }
-  const seen: i32[] = []
-  let c = 0
-  while c < listCallDecl.length {
-    if (
-      listCallDecl[c] == d
-      && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
-    ) {
-      const a = parenPeelIx(listCallArg[c])
-      if a >= 0 && !(nodeAt(a) is ArrayLit) && lroYieldsEmpty(a, seen, lc) {
-        return true
-      }
-    }
-    c = c + 1
-  }
-  return false
-}
-
-// The calls of each function in the program under `lcRoot`, gathered on the first ask, for one
-// `settleListIsPins`.
-// `lcParamFn` and `lcParamAt` name each parameter's function and position.
-type LroCalls = {
-  lcCalls: {[i32]: i32[]},
-  lcParamFn: {[i32]: i32},
-  lcParamAt: {[i32]: i32},
-  lcDone: boolean,
-  lcRoot: i32,
-}
-
-// Whether expression `x` may be an empty list literal: one itself, a direct call whose function
-// returns one, an un-annotated binding initialized with one, or a parameter some call hands one;
-// `seen` holds the functions and bindings already asked.
-function lroYieldsEmpty(x: i32, seen: i32[], lc: LroCalls): boolean {
-  const e = parenPeelIx(x)
-  if e < 0 || e >= P.nodes.length { return false }
-  const n = nodeAt(e)
-  if n is ArrayLit { return n.arrElems.length == 0 }
-  if n is Ident { return lroBindingYieldsEmpty(identDeclOf(e), seen, lc) }
-  if !(n is Call) { return false }
-  const f = identFnDeclOf(n.callFn)
-  if f < 0 || i32ListHas(seen, f) { return false }
-  seen.push(f)
-  const fd = nodeAt(f)
-  if !(fd is FuncDecl) { return false }
-  const rets: i32[] = []
-  lroReturns(fd.fnBody, rets)
-  for r in rets {
-    if lroYieldsEmpty(r, seen, lc) { return true }
-    const rv = parenPeelIx(r)
-    const k = if rv >= 0 && nodeAt(rv) is Ident { i32ListIndexOf(fd.fnParams, identDeclOf(rv)) } else { -1 }
-    if k >= 0 && lroArgsYieldEmpty(f, k, seen, lc) { return true }
-  }
-  return false
-}
-
-// Whether binding `d` may hold an empty list literal: an un-annotated `let` initialized with one, or
-// a parameter some call of its function hands one.
-function lroBindingYieldsEmpty(d: i32, seen: i32[], lc: LroCalls): boolean {
-  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return false }
-  seen.push(d)
-  lroCallsOf(-1, lc)
-  const dn = nodeAt(d)
-  if dn is LetDecl {
-    return dn.letType < 0
-      && dn.letInit >= 0
-      && lroYieldsEmpty(dn.letInit, seen, lc)
-  }
-  const f = lc.lcParamFn[d] ?? -1
-  return dn is Param
-    && f >= 0
-    && lroArgsYieldEmpty(f, lc.lcParamAt[d] ?? -1, seen, lc)
-}
-
-// Whether some call of function `f` hands an empty list literal at argument `k`.
-function lroArgsYieldEmpty(f: i32, k: i32, seen: i32[], lc: LroCalls): boolean {
-  if k < 0 { return false }
-  for call in lroCallsOf(f, lc) {
-    const cn = nodeAt(call)
-    if (
-      cn is Call
-      && k < cn.callArgs.length
-      && lroYieldsEmpty(cn.callArgs[k], seen, lc)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-// The values the `return`s under `ix` give, outside any nested function.
-function lroReturns(ix: i32, out: i32[]) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is FuncDecl { return 0 }
-  if n is RetStmt && n.retArg >= 0 { out.push(n.retArg) }
-  for k in nodeChildren(ix) { lroReturns(k, out) }
-  return 0
-}
-
-// The calls of function `f` in the program.
-function lroCallsOf(f: i32, lc: LroCalls): i32[] {
-  if !lc.lcDone {
-    lc.lcDone = true
-    lroCollect(lc.lcRoot, lc)
-  }
-  return lc.lcCalls[f] ?? []
-}
-
-function lroCollect(ix: i32, lc: LroCalls) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is Call {
-    const f = identFnDeclOf(n.callFn)
-    if f >= 0 {
-      const xs = lc.lcCalls[f] ?? []
-      xs.push(ix)
-      lc.lcCalls[f] = xs
-    }
-  } else if n is FuncDecl {
-    let i = 0
-    while i < n.fnParams.length {
-      lc.lcParamFn[n.fnParams[i]] = ix
-      lc.lcParamAt[n.fnParams[i]] = i
-      i = i + 1
-    }
-  }
-  for k in nodeChildren(ix) { lroCollect(k, lc) }
-  return 0
-}
-
-// A call argument the function enclosing `is` test `ix` is handed that no annotation or write
-// fixed: an empty literal, or a list the unbound default settled; -1 for none. Where the test
-// reads a parameter, only an argument at that parameter's position counts.
-function listTestOwnerOpenArg(ix: i32): i32 {
-  const o = i32ListIndexOf(listIsOwnNode, ix)
-  if o < 0 { return -1 }
-  const d = listIsOwnDecl[o]
-  const pos = listIsOwnPos[o]
-  if d < 0 { return -1 }
-  let c = 0
-  while c < listCallDecl.length {
-    if (
-      listCallDecl[c] == d
-      && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
-    ) {
-      const a = listCallArg[c]
-      // An explicit type argument fixes the list's element, as an annotation does, and a body
-      // that writes the parameter's list writes what it is handed.
-      if (
-        listArgOpen(a)
-        && !callHasTyArgs(listCallIx[c])
-        && !listCallArgWritten(c)
-      ) {
-        return a
-      }
-    }
-    c = c + 1
-  }
-  return -1
-}
-
-// The first empty list literal a call of the function owning list test `ix` hands at the tested
-// parameter, or -1.
-function listTestOwnerEmptyLitArg(ix: i32): i32 {
-  const o = i32ListIndexOf(listIsOwnNode, ix)
-  if o < 0 || listIsOwnDecl[o] < 0 { return -1 }
-  const pos = listIsOwnPos[o]
-  let c = 0
-  while c < listCallDecl.length {
-    if (
-      listCallDecl[c] == listIsOwnDecl[o]
-      && (pos < 0 || listCallPos[c] == pos || listCallPos[c] < 0)
-      && !callHasTyArgs(listCallIx[c])
-      && !listCallArgWritten(c)
-    ) {
-      const an = nodeAt(parenPeelIx(listCallArg[c]))
-      if an is ArrayLit && an.arrElems.length == 0 { return listCallArg[c] }
-    }
-    c = c + 1
-  }
-  return -1
-}
-
-// Whether the callee of call row `c` writes the list its parameter at that position is handed
-// (a write demand on the parameter's hole): that argument is written, even after a test of it.
-function listCallArgWritten(c: i32): boolean {
-  const tv = listCallHoleTv[c]
-  return tv != "" && holeIsArrayWriteDemanded(listCallHoleFn[c], tv)
-}
-
-// Whether call argument `a` is a list nothing fixed. A type parameter's list is re-pinned at its
-// own callers, which count there.
-function listArgOpen(a: i32): boolean {
-  const an = nodeAt(parenPeelIx(a))
-  if an is ArrayLit && an.arrElems.length == 0 { return true }
-  const at = nodeTyIxOf(a)
-  if at < 0 || at >= T.tys.length || !(tyAt(at) is TyArray) { return false }
-  return !tyHasTyVar(at) && (tyHasHole(at) || listElemUnbound(at))
-}
-
-// The position of the parameter of function `decl` that operand `ix` reads, through field reads;
-// -1 when it reads none.
-function testParamPos(ix: i32, decl: i32): i32 {
-  if decl < 0 || decl >= P.nodes.length { return -1 }
-  const dn = nodeAt(decl)
-  if !(dn is FuncDecl) { return -1 }
-  let x = parenPeelIx(ix)
-  let guard = 0
-  while x >= 0 && x < P.nodes.length && guard < 32 {
-    const xn = nodeAt(x)
-    if xn is Member { x = parenPeelIx(xn.memObj) }
-    else if xn is Ident { return i32ListIndexOf(dn.fnParams, identDeclOf(x)) }
-    else { return -1 }
-    guard = guard + 1
-  }
-  return -1
-}
-
-// Whether the program's end settled the list-test pins; until then a pin may still come.
-let listIsPinDone = false
-
-// At the program's end, a list test over a parameter that every pin hands a fixed list never
-// meeting the tested element is tested as `never`, as the annotated spelling is; any other a fixed
-// list reaches answers per instance (`listIsFixedReached`). One an empty literal also reaches is
-// refused at the fixed call, naming the literal.
-export function settleListIsPins(rootIx: i32) {
-  // Master's statement-return coverage, kept until list-elem-fact's emit-side fact replaces it.
-  const lc: LroCalls = {
-    lcCalls: Map(),
-    lcParamFn: Map(),
-    lcParamAt: Map(),
-    lcDone: false,
-    lcRoot: rootIx,
-  }
-  listIsPinDone = true
-  // A disjoint pin whose list the unbound default settled is an open list after all.
-  let q = 0
-  while q < listIsApartIx.length {
-    if listElemUnbound(listIsApartRow[q]) {
-      let k = 0
-      while k < listIsPinIx.length && listIsPinIx[k] != listIsApartIx[q] {
-        k = k + 1
-      }
-      if k < listIsPinIx.length {
-        listIsPinFixed[k] = listIsPinFixed[k] - 1
-        listIsPinOther[k] = listIsPinOther[k] + 1
-        if listIsPinOtherAt[k] < 0 { listIsPinOtherAt[k] = listIsApartCall[q] }
-        if listIsPinAt[k] == listIsApartCall[q] { listIsPinAt[k] = -1 }
-      }
-    }
-    q = q + 1
-  }
-  // The refusal names a disjoint pin that stayed one.
-  q = 0
-  while q < listIsApartIx.length {
-    if !listElemUnbound(listIsApartRow[q]) {
-      let k = 0
-      while k < listIsPinIx.length && listIsPinIx[k] != listIsApartIx[q] {
-        k = k + 1
-      }
-      if k < listIsPinIx.length && listIsPinAt[k] < 0 {
-        listIsPinAt[k] = listIsApartCall[q]
-      }
-    }
-    q = q + 1
-  }
-  let k = 0
-  while k < listIsPinIx.length {
-    const ix = listIsPinIx[k]
-    const allApart = listIsPinFixed[k] > 0
-      && listIsPinOther[k] == 0
-      && listIsPinMeet[k] == 0
-    const noOpen = listIsPinOther[k] == 0 && listTestOwnerOpenArg(ix) < 0
-    // An open call keys its own instance, at its own row; an empty literal's call answers at run
-    // time, so the fixed call does not settle the test.
-    if listIsPinFixed[k] > 0 && (noOpen || listTestOwnerEmptyLitArg(ix) < 0) {
-      listIsFixedReachSet.push(ix)
-    }
-    // A test a join row's open tag answers, or one an empty literal may reach through a call's
-    // return, stays a runtime one, which only a list carrying the open mark passes.
-    const viaReturn = listTestReturnOpen(ix, lc)
-    if viaReturn && !i32ListHas(listIsOpenOnly, ix) { listIsOpenOnly.push(ix) }
-    // A test that guards no arm is left to each instance's own list.
-    if allApart
-      && noOpen
-      && !i32ListHas(listIsOpenOnly, ix)
-      && i32ListHas(neverIsArmTest, ix) {
-      listIsNeverSet.push(ix)
-      settleIsNever(ix)
-    }
-    k = k + 1
-  }
-  return 0
-}
-
-// The list tests a fixed list reaches, one at least disjoint, where every open call keys its own
-// instance: an instance whose own list is disjoint answers `never` there (`listApartAt`).
-let listIsFixedReachSet: i32[] = []
-
-// Whether `settleListIsPins` found list test `ix` reached by a fixed list.
-function listIsFixedReached(ix: i32): boolean {
-  return listIsPinDone && i32ListHas(listIsFixedReachSet, ix)
-}
-
 // Whether operand type `t` is a list of a type parameter, alone or as the one list member of a
 // nullable or union.
 function tyListOfTyVar(t: i32): boolean {
@@ -4600,51 +4241,9 @@ function tyListOfTyVar(t: i32): boolean {
   return l >= 0 && tyHasTyVar(l)
 }
 
-// Whether list test `ix` at key `k` reads a fixed list that never meets `chkTy`:
-// the key's own list (a value of that key, never an open empty list), else every pin's, where no
-// open empty list reaches the test.
-function listFixedApartAt(
-  ix: i32,
-  obj: i32,
-  objTy: i32,
-  chkTy: i32,
-  k: i32,
-): boolean {
-  if isFixedListApartAt(obj, objTy, chkTy, ix, k) { return true }
-  if listTestOpenAt(ix) { return false }
-  return listIsPinNever(ix)
-    || listIsFixedReached(ix) && listApartAt(objTy, chkTy)
-}
-
-// Whether operand type `ot` holds one list, whose fixed element never meets tested list `chk`.
-function listApartAt(ot: i32, chk: i32): boolean {
-  if ot < 0 || ot >= T.tys.length || tyHasHole(ot) || tyHasTyVar(ot) {
-    return false
-  }
-  const ol = tySoleListMember(ot)
-  if ol < 0 { return false }
-  const o = tyAt(ol)
-  if !(o is TyArray) || tyElemOpen(o) || tyIsUnionShaped(tyElemOf(o)) {
-    return false
-  }
-  return !assignable(chk, ol)
-}
-
-// The list tests `settleListIsPins` settled as `never`.
-let listIsNeverSet: i32[] = []
-
-// Whether `settleListIsPins` settled list test `ix` as `never`.
-function listIsPinNever(ix: i32): boolean {
-  return listIsPinDone && i32ListHas(listIsNeverSet, ix)
-}
-
 // Clears the never-matching tests for a new program.
 export function neverIsReset() {
   flowDeadIs = []
-  listIsPinReset()
-  listIsNeverSet = []
-  listIsFixedReachSet = []
-  listIsPinDone = false
   neverIsNode.clear()
   neverIsMsg.clear()
   neverIsArm.clear()
@@ -4860,11 +4459,10 @@ export function isTestWideOperand(objTy: i32, chkTy: i32): i32 {
   return if assignable(chkTy, objTy) { objTy } else { widenLitTy(objTy) }
 }
 
-// Test `ix` of `variant` over `obj`, typed `objTy0`, against `chkTy` at instance key `k` of `decl`:
+// A test of `variant` over `obj`, typed `objTy0`, against `chkTy` at instance key `k` of `decl`:
 // `TEST_NEVER` where no value passes there (a dead arm), `TEST_ALWAYS` where every value does,
 // else `TEST_MAYBE`; the liveness rule an instance's arms take (`inst_live.vl`).
 export function isVerdictAt(
-  ix: i32,
   obj: i32,
   objTy0: i32,
   chkTy: i32,
@@ -4890,13 +4488,9 @@ export function isVerdictAt(
   if tyTestApart(objTy, chkTy) {
     // An empty list fits every list type, so a pinned read's list arm stays live, and at a
     // key a list arm is dead only where the instance's list is fixed.
-    const pinned = isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant)
     const own = if k >= 0 { tySoleListMember(objTy) } else { base }
-    if isListFitsWhenEmpty(chkTy, own)
-      && (pinned && !isFixedListApartAt(obj, objTy, chkTy, ix, k)
-        || k >= 0 && !listFixedApartAt(ix, obj, objTy, chkTy, k)) {
-      return TEST_MAYBE
-    }
+    const open = if k >= 0 { !listFixedApart(obj, objTy, chkTy) } else { isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant) }
+    if isListFitsWhenEmpty(chkTy, own) && open { return TEST_MAYBE }
     return TEST_NEVER
   }
   return if isAlwaysAt(obj, objTy, chkTy) { TEST_ALWAYS } else { TEST_MAYBE }
@@ -4908,16 +4502,10 @@ function fnDeclTyParamNamed(d: i32, name: string): boolean {
   return n is FuncDecl && strListIndexOf(n.fnTyParams, name) >= 0
 }
 
-// The type `is` test `ix` over an operand typed `objTy` tests against `chkTy` (meet `meet`) at
+// The type an `is` test over an operand typed `objTy` tests against `chkTy` (meet `meet`) at
 // instance key `k`, -1 the template's own check: the test's one rule, which an
 // instance's evaluation asks at its key (`compiler/inst_is.vl:instIsTestAt`).
-export function isTestedAt(
-  ix: i32,
-  objTy: i32,
-  chkTy: i32,
-  meet: i32,
-  k: i32,
-): i32 {
+export function isTestedAt(objTy: i32, chkTy: i32, meet: i32, k: i32): i32 {
   const tested = if meet >= 0 { meet } else { chkTy }
   // An unwritten collection fits every test of its kind: a closed one tests its own arm now, an
   // open one once the program's end settles it.
@@ -4929,9 +4517,6 @@ export function isTestedAt(
     && tyAt(chkTy) is TyArray
     && tyAt(objTy) is TyArray
     && listElemUnbound(objTy)
-  // Without a key, a fixed list every pin settled apart answers `never`; at a key
-  // the verdict decides (`listFixedApartAt`).
-  if k < 0 && listIsPinNever(ix) { return TY_NEVER }
   // At a key the list's own run-time mark answers, as a written list may share the instance.
   if unwritten && om == objTy { return isRecvMemberOf(objTy, tested) }
   if om >= 0 && omRows.length == 0 { return om }
@@ -5033,7 +4618,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   if chkTy >= 0 {
     if ix >= 0 {
       if ix < isVarTyIxCap {
-        const rt = isTestedAt(ix, objTy, chkTy, meet, -1)
+        const rt = isTestedAt(objTy, chkTy, meet, -1)
         // A list test every pin settled as `never` stays so through an instance's recheck.
         if rt != TY_NEVER {
           isVarTyIxSetAt(ix, isTestedTyRecord(ix, objTy, chkTy, rt))
@@ -5085,10 +4670,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     ) {
       noteIsCstr(objTy, chkTy, n.isVariant, ix)
     }
-    if tyAt(chkTy) is TyArray && !elabCapLive() {
-      neverIsWatchNote(ix)
-      listIsOwnerNote(ix, curFnDeclIx, testParamPos(n.isObj, curFnDeclIx))
-    }
+    if tyAt(chkTy) is TyArray && !elabCapLive() { neverIsWatchNote(ix) }
     // Soundness: `x is T` is meaningful only when `T` is assignable to `x`'s type, since the
     // then branch narrows verbatim — an ungated test would launder invalid wasm through a newtype.
     const ot = tyAt(objTy)
@@ -5120,13 +4702,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       if vacSt >= 0 {
         isVacuousUnderNarrowing(n.isObj, ix, vacSt, chkTy)
       } else if deadArm
-        && !isFixedListApartAt(
-          n.isObj,
-          objTy,
-          chkTy,
-          ix,
-          if elabCapLive() { elabCapKey } else { -1 },
-        )
+        && !listFixedApart(n.isObj, objTy, chkTy)
         && isListFitsWhenEmpty(chkTy, baseTy) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there.

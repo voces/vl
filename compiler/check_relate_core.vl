@@ -1,3 +1,4 @@
+import { openElemIs, tyElemRaw } from "./check_types"
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import {
@@ -22,7 +23,6 @@ import {
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import {
   OP_INTKIND,
@@ -2977,10 +2977,6 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   // A primitive joined with itself is itself: no rule below holds for a pair that is no
   // parameter, union, container or record.
   if a == b && !apart && tyAt(a) is TyPrim { return a }
-  // An open list beside a fixed one is a join row recording the open one, which end of check pins
-  // where a write reaches the joined value and tags otherwise.
-  const olj = openListJoin(a, b)
-  if olj >= 0 { return olj }
   // A join is a destination for both sides: an empty `[]` / `Map()` arm takes its sibling's
   // element type, in either order, so the literal is built at the type it flows into.
   constrainEmpty(a, b)
@@ -6919,6 +6915,8 @@ export function argCstrFits(rat: i32, rexp: i32, form: i32, tmpl: i32) {
   if form == ACF_EXACT || form == ACF_EXACT_RET {
     return tySame(widenLitTy(rat), rexp)
   }
+  // An open collection bound to the parameter first joins this one.
+  if unresolvedHole(rexp) { constrainEmpty(rexp, rat) }
   return assignable(rat, rexp)
 }
 
@@ -10104,10 +10102,13 @@ export function holeSlotLateRun() {
 }
 
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
-// collection to: a demand on that collection (`narPinDemandAt`).
+// collection to: a demand on that collection (`narPinDemandAt`). An instance's list is written at
+// its default element alone: an arm that writes it at another leaves the test to the list's mark.
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
-  if elabCapLive() { instWriteSiteNote(ix) }
+  const rt = if recv >= 0 { tyAt(recv) } else { null }
+  const other = rt is TyArray && !tySame(tyElemOf(rt), TY_I32)
+  if elabCapLive() && !other { instWriteSiteNote(ix) }
   if narClashDemandNote(recv, ix) { return 0 }
   return narPinDemandAt(recv, ix)
 }
@@ -13503,10 +13504,9 @@ function joinDeadLeavesAt(
 }
 
 // The `is` test rule (`isVerdictAt`), which `checkProgramPass` sets.
-export let joinIsVerdictFn: ( ix: i32, obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
+export let joinIsVerdictFn: ( obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
 
 function joinIsVerdictNone(
-  _ix: i32,
   _obj: i32,
   _objTy: i32,
   _chkTy: i32,
@@ -13539,7 +13539,7 @@ function joinPinVerdict(ix: i32, _k: i32): i32 {
   }
   const alt = hdTestAtPin(isPatTyIxOf(ix), joinPinNames, joinPinTys)
   if alt < 0 || tyHasTyVar(alt) || tyHasHole(alt) { return TEST_MAYBE }
-  return joinIsVerdictFn(ix, n.isObj, pin, alt, n.isVariant)
+  return joinIsVerdictFn(n.isObj, pin, alt, n.isVariant)
 }
 
 // The value tree `x` yields at a pin, leaf `leaves[q]` typed `subs[q]`: an `if`'s arms joined as
@@ -14253,6 +14253,13 @@ export function bindGenWalk(
     if have < 0 {
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
+    } else if bgCallArg
+      && unresolvedHole(have)
+      && !tyHasHole(atIx)
+      && !tyHasTyVar(atIx)
+      && (tyAt(atIx) is TyArray || tyAt(atIx) is TyMap) {
+      // An open collection an earlier argument bound joins this one, as two arms of an `if` do.
+      constrainEmpty(have, atIx)
     } else if (
       unwrittenMark(have) != ""
       && (tySame(have, atIx)
@@ -14329,7 +14336,10 @@ export function bindGenWalk(
   } else if e is TyArray {
     const ah = if a is TyArray || !tyHasTyVar(expIx) { -1 } else { bgHoleArgOf(atIx) }
     if a is TyArray {
-      bindGenWalk(tyElemOf(e), tyElemOf(a), bNames, bTys)
+      bindGenWalk(tyElemOf(e), tyElemRaw(a), bNames, bTys)
+    } else if openElemIs(atIx) {
+      // A list of lists nothing wrote binds the inner element as unwritten too.
+      bindGenWalk(tyElemOf(e), atIx, bNames, bTys)
     } else if ah >= 0 {
       // A hole argument's element is its `HD_ELEM`, which each pin answers.
       const eh = mkDerivedHole(HD_ELEM, "", -1, -1, ah)
