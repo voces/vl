@@ -229,13 +229,16 @@ print(t) // prints joined here
 print("a\qb") // refused: Unknown escape sequence
 ```
 
-<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
-and is ordinary text.
+<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. A hole gives its
+expression no context, so a number literal in it has the type it has on its own
+([types.md §T2.1](types.md#t2-1), [§T2.3](types.md#t2-3)).
+`${…}` has no meaning and is ordinary text.
 
 ```vl
 const x = 3
 print("a\{x}b") // prints a3b
 print("${x} costs $5") // prints ${x} costs $5
+print("\{0xFFFFFFFF}") // prints -1
 ```
 
 > Why: The hole trigger lives in the escape namespace: `\{` is otherwise an invalid

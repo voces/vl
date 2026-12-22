@@ -993,6 +993,7 @@ function pure(e: Expr): boolean {
 }
 
 function negatedRadix(e: Expr): boolean {
+  if (e.k === "id") { const d = constInits.get(e.name); return !!d && negatedRadix(d); }
   if (e.k === "un" && e.op === "-") return negatedRadix(e.e);
   return e.k === "int" && !!e.radix;
 }
@@ -5054,9 +5055,9 @@ export class Interp {
     // E8.1: a radix tree computes at 64 bits under `as f64` or where a leaf makes it i64, and at 32
     // under `as f32`. A negated literal is no tree: it is its value negated (T2.3). A radix
     // shift count makes no tree a radix tree.
-    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && valueHasRadix(e.e)) {
+    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && (v.join ? joinHasRadix(e.e) : valueHasRadix(e.e))) {
       const w64 = k === "f64" || v.radix === 64 || v.wideDec;
-      const n = negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
+      const n = v.join && v.negLone || negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
       return radixFloat(n, k === "f64" ? 64 : 32, true);
     }
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
@@ -5160,6 +5161,17 @@ export class Interp {
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
   }
+  // T2.3: whether `e`'s type is a union with an `i64` and a float member and no `i32`, which is an
+  // `i64` context for a radix tree beside it.
+  wideFloatUnion(e: Expr, env: Env): boolean {
+    try {
+      const t = this.staticTy(e, env);
+      const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
+      if (r?.k !== "union") return false;
+      const ns = this.unionArms(r, env).map((x) => this.resolve(x, env)).map((x) => x.k === "name" ? x.name : "");
+      return ns.includes("i64") && !ns.includes("i32") && (ns.includes("f64") || ns.includes("f32"));
+    } catch { return false; }
+  }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
@@ -5170,6 +5182,13 @@ export class Interp {
       let r: Val;
       try { r = this.eval(tk.e, env, null); } finally { f32Fold = false; }
       return r instanceof Lit ? litTo(r, "f32") : r;
+    }
+    if (
+      v instanceof Lit && tk?.k === "expr" && isConstTree(tk.e) && treeHas(tk.e, "radix") && !treeHas(tk.e, "float") &&
+      ok?.k === "expr" && this.wideFloatUnion(ok.e, env)
+    ) {
+      const r = this.eval(tk.e, env, { k: "name", name: "i64", args: [] });
+      return r instanceof Lit ? litTo(r, "i64") : r;
     }
     // 4.3: the join decides a radix tree's context before its destination does, so beside a typed
     // integer arm the tree runs at that arm's width (`0xFFFFFFFF << 26` beside an i32 is the i32
@@ -5449,7 +5468,7 @@ function collectConstNames(prog: Stmt[]) {
     if (o.k === "fn" && (o as { fn?: { name: string } }).fn) bad.add((o as { fn: { name: string } }).fn.name);
     for (const y of Object.values(o)) if (y && typeof y === "object") walk(y);
   };
-  constNames = new Set();
+  constNames = good; // a `const` over an earlier one is a constant too (T2.4)
   // Only a module's own `const`s: a block-local one is read in its scope's order.
   const top = new Set<object>(prog);
   for (const st of prog) {
