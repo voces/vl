@@ -455,7 +455,7 @@ the program; checking the dependency itself reports it.
   delivers that binding is reached too, so a declaration's type never depends on what its importer
   reaches ([modules.md M7.1](modules.md#m7-1)).
 - **Unreached function.** The rule covers an error in its name, its signature or its body, a syntax
-  error included, unless the error hides where the function ends, as an unclosed bracket does.
+  error included, unless the error hides where the function ends, as an unmatched bracket does.
 - **std entry.** A module of std named as the entry is read whole.
 
 ```vl
@@ -504,9 +504,10 @@ imports are only of modules this rule also leaves unread, and whose exports only
 use, is not read.
 
 > Status: partial: the planned part is not built, and an unreached function's error is still
-> reported in two cases: when its module, or one that module imports, has a top-level binding whose
-> type the compiler cannot settle without reading every function (an unannotated list, for one), or
-> when the program uses the function's name for something else, such as a field.
+> reported in three cases: when its module, or one that module imports, has a top-level binding whose
+> type the compiler cannot settle without reading every function (an unannotated list, for one), when
+> the program uses the function's name for something else, such as a field, or when the error is in a
+> single token, such as an unknown escape.
 
 ## <a id="d5"></a>D5. Exit codes
 
