@@ -50,7 +50,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
   "reExpCount reExpDeclColAt reExpDeclLineAt reExpKeyCharAt reExpKeyLen reExpKwColAt " +
   "reExpKwLineAt reExpModAt reExpNameCharAt reExpNameLen refAt refsCountAt resolveFromPush " +
-  "resolveKeyAt resolveRun resolveSpecPush reuseServed scopeAt scopeConstCharAt scopeConstLen " +
+  "resolveKeyAt resolveRun resolveSpecPush reuseRestore reuseServed scopeAt scopeConstCharAt scopeConstLen " +
   "scopeDocCharAt scopeDocLen scopeKindAt scopeNameCharAt scopeNameLen scopeTypeCharAt " +
   "scopeTypeLen setEmitNames setLazyCheck setOptimized setTestEmitRefusal setTestUnsupported " +
   "sigAt sigParamDefaultCharAt sigParamDefaultLen sigParamNameCharAt sigParamNameLen " +
@@ -1659,8 +1659,10 @@ export const createWasmChecker = (
     graphChecks++;
     exp.checkReuse();
     s.checked = false;
+    const diagnostics = readDiags(exp, source);
+    exp.reuseRestore();
     return {
-      diagnostics: readDiags(exp, source),
+      diagnostics,
       served: exp.reuseServed(),
       graph: graphOf(exp),
     };
