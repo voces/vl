@@ -47,7 +47,7 @@ These three refinements preserve VL's core identity (**maximal type inference + 
 
 ## 3. Work Orders
 
-Each work order names its prerequisites. A work order, or one of its steps, starts once those have landed. The integrator keeps one queue ordered by dependency and fills each free lane with the next chapter whose files don't overlap a live one. The headings below group related work orders.
+Each work order names its prerequisites. A work order, or one of its steps, starts once those have landed. The integrator keeps one queue ordered by dependency and fills each free lane with the next chapter that rewrites no function a live one owns. The headings below group related work orders.
 
 ### Eliminate Multi-Producer Soundness Bugs & Close Logical IR
 

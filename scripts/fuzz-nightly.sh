@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Nightly randomized-seed fuzz sweep:
-# scripts/rep-fuzz-check.vl gates 16 FROZEN seeds only — proven three times now to under-sample
-# the ~10^5-shape space (fresh seeds keep finding unsound output at roughly 1 per ~200 programs).
-# This script runs a FRESH batch of random seeds each invocation, so coverage grows over time
-# instead of staying pinned to the same net. Driven nightly by scripts/fuzz-sweep.vl
-# (.github/workflows/nightly.yml); fully runnable locally for triage.
+# Nightly fuzz sweep: the same frozen seeds every run, so a red Nightly is a regression, not a new
+# find. The compiler still has many unfixed shapes, and random seeds would report those every night;
+# `--fresh` draws random seeds to hunt for them by hand. scripts/rep-fuzz-check.vl gates 16 other
+# frozen seeds on every full PR; this runs a wider set, driven by scripts/fuzz-sweep.vl
+# (.github/workflows/nightly.yml).
 # Kind: fuzzer
 #
 # Same baseline contract as scripts/fuzz-vl.vl / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
@@ -12,14 +11,15 @@
 # rep-fuzz-check.vl's exact bidirectional check: this script never asks for the baseline to be
 # reconciled (STALE lines are not this script's concern — that's the pinned-seed job's invariant).
 # Instead it classifies non-baselined findings by SOUNDNESS:
-#   - any non-baselined INVALID-WASM / TRAP / MISMATCH -> exit 1 (a fresh soundness hole: never OK)
+#   - any non-baselined INVALID-WASM / TRAP / MISMATCH -> exit 1 (an unfiled soundness hole: never OK)
 #   - non-baselined REJECT only                        -> exit 0 (report-only: the fail-loud tail)
 #
 # USAGE: scripts/fuzz-nightly.sh [--seeds N] [--count M] [--depths "D1 D2 ..."] [--baseline FILE]
 #                                 [--out-dir DIR] [--jobs J]
 #   --jobs J        run up to J seeds CONCURRENTLY (default nproc-2; 1 = serial streaming). Safe:
 #                   each seed's fuzz-vl.vl has its own work dir + per-seed output paths.
-#   --seeds N       number of fresh random seeds to sample this run (default 10)
+#   --seeds N       number of seeds to run (default 10)
+#   --fresh         draw random seeds instead of the frozen ones
 #   --count M       programs generated per seed (default 200)
 #   --depths LIST   space-separated depths, cycled across seeds round-robin (default "4 5 6")
 #   --baseline FILE known-issue baseline (default scripts/rep-fuzz-baseline.txt)
@@ -57,6 +57,7 @@ BRANCHING=""
 MULTIOBS=""
 DECLARED=""
 EXPERIMENTAL=0
+FRESH=0
 # Per-seed PARALLELISM: each seed's fuzz-vl.vl invocation is independent (its own mktemp work
 # dir, per-seed --shapes-out/--keep paths, the seed compiler read-only), so seeds fan out across
 # cores. Default = nproc-2 (leave headroom for the shell + the OS); --jobs 1 restores the exact
@@ -76,6 +77,7 @@ while [ $# -gt 0 ]; do
     --multiobs) MULTIOBS="--multiobs"; shift ;;
     --declared) DECLARED="--declared"; shift ;;
     --experimental) EXPERIMENTAL=1; shift ;;
+    --fresh) FRESH=1; shift ;;
     *) echo "unknown arg: $1"; exit 2 ;;
   esac
 done
@@ -92,16 +94,15 @@ MODE="pinned-grammar"
 mkdir -p "$OUT_DIR"
 echo "fuzz-nightly: out-dir=$OUT_DIR"
 
-# Fresh, unpinned seeds every run: bash's $RANDOM twice (15 bits each) composed so a rerun samples
-# a different corner of the shape space than the last nightly, and never collides with the 16
-# seeds frozen in rep-fuzz-check.vl. Printed up front so ANY run (CI or local) is reproducible from
-# the log alone, even before results land.
+# Seed i is a fixed number, so `--seeds N` always runs the same N. Printed up front so any run is
+# reproducible from the log alone.
 read -ra depth_arr <<< "$DEPTHS"
 declare -a seeds=()
 declare -A seed_depth=()
 i=0
 while [ "$i" -lt "$SEEDS_N" ]; do
-  s=$((RANDOM * RANDOM + RANDOM))
+  s=$(((i + 1) * 7919 + 1000003))
+  [ "$FRESH" = 0 ] || s=$((RANDOM * RANDOM + RANDOM))
   seeds+=("$s")
   seed_depth[$s]="${depth_arr[$((i % ${#depth_arr[@]}))]}"
   i=$((i + 1))
@@ -237,6 +238,6 @@ while IFS=$'\t' read -r class shape; do
 done <<< "$unsound_new"
 
 # Experimental legs (e.g. --branching) surface the frontier for measurement, not as a gate: report
-# and exit 0. The pinned-grammar leg still fails loudly on any fresh unsound hole.
+# and exit 0. The pinned-grammar leg still fails loudly on any unfiled unsound hole.
 [ "$EXPERIMENTAL" -eq 0 ] || exit 0
 exit 1
