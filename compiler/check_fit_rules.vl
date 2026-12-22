@@ -315,21 +315,28 @@ import {
 import {
   coalUnionHolds,
   f32LitTailsAdopt,
+  fnOwnTyOpen,
   litTailsTakeFloat,
+  litTreeAdopt,
   litTreeAdoptDst,
   numLitAdoptDeep,
   numLitAdoptDst,
   numLitAdoptTails,
   numPairOpTy,
+  radixLeavesAtFloat,
+  radixTreeAtFloatMember,
   tailParensSync,
   valueJoinAt,
   valueTailLeaves,
   valueTailSplit,
 } from "./check_num_adopt"
 import {
+  ZERO_DIV_CLOSED,
   cexEvalAt,
+  cexEvalWide,
   cexFoldedFrom,
   cexFoldedShiftOf,
+  cexI64LexNote,
   cexIsDerived,
   cexKeepWhole,
   cexNotTree,
@@ -338,11 +345,14 @@ import {
   cexShiftPast,
   cexTreeShape,
   lbiIsInlined,
+  lbiKeptDeclUnread,
   readsLitConst,
+  zeroDivisorNodes,
 } from "./check_num_lit_state"
 import {
   cexCountBelow,
   cexFitsAt,
+  cexFloatMemberAt,
   cexLitPeel,
   cexMisfitMsg,
   cexPastF64,
@@ -736,15 +746,14 @@ import {
 } from "./check_write_scan"
 import {
   Cex,
-  cexDiv,
+  cexDecText,
   cexLexeme,
   cexNeg,
   cexOfLexeme,
   cexOk,
-  cexRem,
 } from "./const_exact"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
-import { nodeLastTok } from "./fmt_util"
+import { nodeLastTok, nodePos } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nameIsBareIdent, nameIsQuotedLeaf } from "./tyname"
@@ -861,8 +870,9 @@ function inferRetF32Of(mark: i32): i32 {
 
 // The float type a join of the values `exprs`, typed `tys`, takes when every value not a literal
 // is of that one `f32` or `f64` type and every literal, or join of them, is one it takes
-// (`litTailsTakeFloat`); else -1. Re-types no literal (`floatLitJoinOf` does).
+// (`litTailsTakeFloat`); else -1. Folds a radix tree (`radixLeavesAtFloat`) but re-types no literal.
 export function floatLitJoinTy(exprs: i32[], tys: i32[]): i32 {
+  radixLeavesAtFloat(exprs, false)
   let fTy = -1
   let lits = 0
   let i = 0
@@ -1056,26 +1066,74 @@ export function cexTryFoldBin(e: BinExpr, ix: i32): i32 {
 }
 
 // Judges the `/` or `%` `e`, of type `ty`, by its divisor (diagnostics.md D6.3, D6.4): an integer
-// divisor that is a constant equal to 0 is refused whatever the dividend, by the zero `cexDiv` and
-// `cexRem` refuse a constant dividend's fold by; a float one written as a zero literal warns.
-export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
+// divisor that is a constant equal to 0 at that type is refused whatever the dividend; a float one
+// written as a zero literal warns.
+export function cexZeroDivisorCheck(e: BinExpr, ix: i32, ty: i32) {
   if e.binOp != "/" && e.binOp != "%" { return 0 }
   const p = tyScalarBasePrim(ty)
   if p != "i32" && p != "i64" {
     return cexFloatZeroDivisorWarn(e, p == "f32" || p == "f64")
   }
-  const d = cexEvalAt(e.binRight, 0)
-  if !cexOk(d) || d.cxFloat { return 0 }
-  const one = cexOfLexeme("1")
-  const r = if e.binOp == "/" { cexDiv(one, d) } else { cexRem(one, d) }
-  if r.cxErr == "" { return 0 }
+  if !cexZeroAt(e.binRight, if p == "i64" { 64 } else { 32 })
+    || p == "i32" && widthUndecided(curFnDeclIx) && !cexZeroAt(e.binRight, 64) {
+    return 0
+  }
+  // A literal tree may still take its destination's width, so it is judged once that is in.
+  if litTreeOps(e.binLeft) >= 0 {
+    zeroDivisorNodes[ix] = zeroDivisorNodes[ix] ?? curFnDeclIx
+    return 0
+  }
+  zeroDivisorErr(e)
+  return 0
+}
+
+// Whether the integer constant at `ix` is 0 computed at `bits` wide.
+function cexZeroAt(ix: i32, bits: i32): boolean {
+  const v = cexEvalWide(ix, bits, true)
+  return cexOk(v) && !v.cxFloat && cexDecText(v) == "0"
+}
+
+function zeroDivisorErr(e: BinExpr) {
   tErr(
     "integer division by zero: the divisor of `"
       + e.binOp
       + "` is a constant equal to 0",
     e.binRight,
   )
-  return 0
+}
+
+// Judges each literal tree `cexZeroDivisorCheck` left open, at the width it settled at. One in an
+// open function, whose instances choose the width, or in an unread `const` is refused where its
+// divisor is 0 at both widths.
+export function cexZeroDivisorsSettled() {
+  cwIxBuild()
+  const seen: {[i32]: boolean} = Map()
+  for ix, held in zeroDivisorNodes {
+    const e = nodeAt(ix)
+    if held != ZERO_DIV_CLOSED
+      && e is BinExpr
+      && !(seen[nodePos(e.binRight)] ?? false) {
+      const p = tyScalarBasePrim(nodeTyOf(ix))
+      const free = widthUndecided(if cwIxReadCovered(ix) { ix } else { held })
+      if (
+        (p == "i64" || p == "i32" && cexZeroAt(e.binRight, 32))
+        && (p == "i32" && !free || cexZeroAt(e.binRight, 64))
+      ) {
+        seen[nodePos(e.binRight)] = true
+        zeroDivisorErr(e)
+      }
+    }
+  }
+}
+
+// Whether the node at `ix` is in an open function or in a `const` that only copies stand for.
+function widthUndecided(ix: i32): boolean {
+  let k = ix
+  while k >= 0 {
+    if fnOwnTyOpen(k) || lbiKeptDeclUnread(k) { return true }
+    k = if cwIxReadCovered(k) { cwIxParent[k] } else { -1 }
+  }
+  return false
 }
 
 // Warns a `/` or `%` whose divisor is written as a zero literal under parentheses and minus signs
@@ -1682,12 +1740,30 @@ export function matchFloatJoin(ix: i32, matchTy: i32): i32 {
 // 64-bit pattern rather than the i32 one its digits imply. Upward only: a 32-bit peer leaves a
 // wide literal alone. Beside a float a literal tree, a join's too, is read as at that float
 // destination (T2.3). Answers the operand's new type, or -1 when it keeps its own.
-export function radixLitAdoptPeer(exprIx: i32, peerTy: i32): i32 {
+export function radixLitAdoptPeer(
+  exprIx: i32,
+  peerTy: i32,
+  whole: boolean,
+): i32 {
   const pn = primNameOf(nonNullTy(peerTy))
   if (pn == "f64" || pn == "f32") && litTreeOps(exprIx) >= 1 {
     radixLitAdoptDst(exprIx, peerTy)
     const t = nodeTyOf(parenPeelIx(exprIx))
     return if primNameOf(t) == pn { t } else { -1 }
+  }
+  // A `whole` operand is one value: an equality's matches the `i64` member alone, and a `??`
+  // default is delivered to the union. Each reads the pattern of an `i64` context.
+  if !whole && pn == null && nodeTyOf(exprIx) == TY_I64 {
+    const w = cexEvalWide(exprIx, 64, false)
+    // Beside an `i64` and a float with no `i32`, a value the float does not hold is folded too: a
+    // plain `i64` beside the float, which the operator refuses (T2.3).
+    const refused = dstIntWidth(peerTy, 3) == 64
+      && cexFloatMemberAt(cexOfLexeme("0"), peerTy) >= 0
+    if cexOk(w) && radixTreeAtFloatMember(exprIx, peerTy, refused) {
+      cexI64LexNote(exprIx, w)
+      litTreeAdopt(exprIx, TY_I64)
+      return TY_I64
+    }
   }
   if dstIntWidth(peerTy, 3) != 64 { return -1 }
   return if radixLitAdoptDst(exprIx, peerTy) == 1 { TY_I64 } else { -1 }
@@ -12541,18 +12617,6 @@ function builtReadIntoLiteral(ix: i32): boolean {
 function builtInRecordField(ix: i32): boolean {
   cwIxBuild()
   return !cwIxReadCovered(ix) || cwIxUpKind[ix] != CW_UP_ELEM
-}
-
-// Whether function `fd` has a type parameter or an un-annotated parameter.
-export function fnOwnTyOpen(fd: i32): boolean {
-  const f = nodeAt(fd)
-  if !(f is FuncDecl) { return false }
-  if f.fnTyParams.length > 0 { return true }
-  for q in f.fnParams {
-    const pn = nodeAt(q)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
 }
 
 // Whether `ix` is in no generic or hole function's body, whose instances adopt apart.
