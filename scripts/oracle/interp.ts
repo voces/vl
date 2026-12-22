@@ -5186,7 +5186,10 @@ export class Interp {
     if (
       v instanceof Lit && tk?.k === "expr" && isConstTree(tk.e) && treeHas(tk.e, "radix") && !treeHas(tk.e, "float") &&
       ok?.k === "expr" && this.wideFloatUnion(ok.e, env)
-    ) return litTo(this.eval(tk.e, env, { k: "name", name: "i64", args: [] }), "i64");
+    ) {
+      const r = this.eval(tk.e, env, { k: "name", name: "i64", args: [] });
+      return r instanceof Lit ? litTo(r, "i64") : r;
+    }
     // 4.3: the join decides a radix tree's context before its destination does, so beside a typed
     // integer arm the tree runs at that arm's width (`0xFFFFFFFF << 26` beside an i32 is the i32
     // pattern), and only then is the join widened. A constant tree is pure, so it runs again.
