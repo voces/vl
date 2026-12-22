@@ -182,6 +182,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts of each instance, at the check.
   - `compiler/tag_open_rows.vl:tagOpenInstRowsMint`: the tag rows of open instances.
+  - `compiler/emit_classify.vl:capWalk`: a lifted function's captures, the declarations its body
+    reads, directly or through a nested function it names, that neither it nor the module makes.
+    A capture's kind, row, loop and owning frame are read from that declaration (`capRefOf`). The
+    env field of a read is found by name (`captureSlotOf`), since `shadowRespell` leaves a frame
+    no two bindings of one name.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
