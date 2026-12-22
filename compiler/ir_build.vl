@@ -40,7 +40,7 @@ import {
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { tagSetAtPos } from "./tag_set_at"
-import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
+import { cwBindingOnlyReadInCalls, cwIxParentOf } from "./check_write_scan"
 import { ekParent, elabKeyAt, elabLitElemSig, elabSrcDecl } from "./emit_elab"
 import { elabCopyEnter, elabCopyIn, elabCopyLeave } from "./elab_walk_keys"
 import {
@@ -144,7 +144,6 @@ import {
   startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
-import { forInConstVals } from "./const_walk"
 import { irDivRem } from "./ir_divrem"
 import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
@@ -533,6 +532,7 @@ import {
   PrintArm,
   StructFieldArm,
   TEST_EMIT_REFUSAL_MSG,
+  UNROLL_MAX_TRIPS,
   VariantFieldArm,
   VariantIsArm,
   armIndexWriteArmsOf,
@@ -721,6 +721,7 @@ import {
   truncSatCallNamed,
   typedHolderMember,
   unionIfAtDstWhy,
+  unrollCost,
   userFnCallRoutesRef,
   userFnCallTarget,
   variantFieldArmOf,
@@ -1021,6 +1022,7 @@ import {
   globalCellHeap,
   globalCellKind,
   globalCellStructIdx,
+  globalLetOfRead,
   holderHoldsNull,
   holderMemberTy,
   holderReadPastNull,
@@ -22007,9 +22009,9 @@ function forInStmtAt(
     && declSlotPinned(ix) == declaredSlotOfDecl(n.fiDecl1)
   if why == "list union" { return forInListUnion(b, n, ix) }
   if why != "" && why != "hoisted" && !pinned { return skip("for in " + why) }
-  // Inside a full unroll's copy the walk stays rolled, so nested unrolls do not multiply.
+  // Inside another unroll's copy the walk stays rolled, so nested unrolls do not multiply.
   if ibRangeImmAt.length == 0 {
-    const ks = forInConstVals(n, ibFnIx)
+    const ks = forInConstVals(n)
     if ks.length > 0 { return forInConst(b, n, ix, ks) }
   }
   // A map walk's operand is its receiver, whose keys or values list the lowering reads.
@@ -22761,6 +22763,33 @@ function rangeWrapTemp(b: i32[], ix: i32, v: Opnd, step: Opnd, k: i32): Opnd {
     TY_BOOL,
   )
   return irBLetTempTy(b, { poOp: "or", poArgs: [a, d] }, ix, ibBool, TY_BOOL)
+}
+
+// The most body nodes summed over every copy: tighter than a constant range's, since these walks
+// sit in ordinary code, where size costs more than the list reads saved.
+const WALK_MAX_NODES = 160
+
+// The values walk `n` binds in order, when it is over a module `const` list of `i32` constants that
+// every use only reads (`cwBindingOnlyReadInCalls`), so it visits the same ones on every run; none
+// for any other list, an index name, a body that assigns the variable, or a walk past the limits.
+function forInConstVals(n: ForIn): i32[] {
+  const li = if n.fiVar2 == "" { globalLetOfRead(ibFnIx, unwrapParen(n.fiIter)) } else { -1 }
+  const d = if li >= 0 { nodeAt(li) } else { null }
+  if !(d is LetDecl) || d.letKw != "const" || d.letInit < 0 { return [] }
+  const lit = nodeAt(unwrapParen(d.letInit))
+  if !(lit is ArrayLit) || lit.arrElems.length > UNROLL_MAX_TRIPS { return [] }
+  const vals: i32[] = []
+  for e in lit.arrElems {
+    if !rangeConstIs(e, -1) { return [] }
+    vals.push(rangeConstVal(e, -1))
+  }
+  if vals.length == 0 || elemOfIterableTyAt(n.fiIter, ibFnIx) != TY_I32 {
+    return []
+  }
+  if stmtAssignsName(n.fiBody, n.fiVar) { return [] }
+  const cost = unrollCost(n.fiBody, ibFnIx, WALK_MAX_NODES)
+  if cost < 0 || cost * vals.length > WALK_MAX_NODES { return [] }
+  return if cwBindingOnlyReadInCalls(li) { vals } else { [] }
 }
 
 // The walk `n` over a list that only ever holds the constants `vals`, unrolled (`loopUnrolled`).
@@ -25648,7 +25677,7 @@ function cloValueUnitAt(ix: i32, fe: i32): i32 {
   const d = if n is Ident { identDeclOf(ix) } else { -1 }
   if d < 0 || !(nodeAt(d) is FuncDecl) { return fe }
   const src = nodeSrcOr(ix)
-  const up = if src >= 0 && src < cwIxParent.length && cwIxReadCovered(src) { cwIxParent[src] } else { -1 }
+  const up = cwIxParentOf(src)
   const sig = if up >= 0 { elabLitElemSig(up, src) } else { -1 }
   // Its own slot where that is at the signature already, as a conversion takes it (`tagCloMemberFe`).
   if sig < 0 || cloSigKeyExt(fe) == cloNameSigKeyTy(sig) { return fe }

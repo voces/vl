@@ -333,6 +333,11 @@ export function cwIxReadCovered(x: i32): boolean {
   return x >= 0 && x < cwIxUpKind.length
 }
 
+// Node `x`'s parent in the index; -1 where it has none or the index does not hold `x`.
+export function cwIxParentOf(x: i32): i32 {
+  return if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+}
+
 // The number of nodes the built index describes; 0 while it is unbuilt.
 export function cwIxCoveredLen(): i32 { return cwIxUpKind.length }
 
@@ -4165,6 +4170,7 @@ function cwOnlyRead(bd: i32, calls: boolean): boolean {
   const ks: i32[] = [bd]
   let i = 0
   while i < ks.length {
+    const handed: {[i32]: boolean} = Map()
     const ow = cwOccWalk(ks[i])
     while cwOccNext(ow) {
       const u = cwIxNode[ow.row]
@@ -4174,39 +4180,52 @@ function cwOnlyRead(bd: i32, calls: boolean): boolean {
         return false
       } else if !cwUseOnlyReads(u)
         || calls && cwIxUpKind[cwIxParent[u]] == CW_UP_CALLEE {
-        const p = if calls { cwParamNowOf(u) } else { -1 }
-        if p < 0 { return false }
-        if !i32ListHas(ks, p) { ks.push(p) }
+        if !calls || cwInOpenFn(u) { return false }
+        handed[u] = false
       }
     }
+    if handed.length > 0 && !cwHandedParams(handed, ks) { return false }
     i = i + 1
   }
   return true
 }
 
-// The parameter use `u` binds as an argument, or -1 unless its call names one declared function at
-// every instance: a member callee may be a field's value, and an open function's call is each
-// instance's own. Read off the call as it stands: the elaboration has moved a settled method's
-// receiver into the arguments, or named a clone, whose parameter has its source's rows.
-function cwParamNowOf(u: i32): i32 {
+// Whether node `u` is inside an open function, whose calls each instance settles for itself.
+function cwInOpenFn(u: i32): boolean {
   let e = cwEnclosingFnOf(u)
   while e >= 0 {
-    if fnDeclIsOpenAt(e) { return -1 }
+    if fnDeclIsOpenAt(e) { return true }
     e = cwEnclosingFnOf(e)
   }
-  if !cwIxReadCovered(u) { return -1 }
-  const m = cwIxUp[u]
-  const c = if cwIxUpKind[u] == CW_UP_OBJ && cwIxReadCovered(m) { cwIxUp[m] } else { m }
-  const n = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(n is Call) { return -1 }
-  for a, i in cwCallArgsOf(c) {
-    if unwrapParen(a) == u {
-      let p = cwParamOfDecl(cwFnDeclAt(n.callFn), i)
-      while p >= 0 && !cwIxReadCovered(p) { p = nodeSrcOf(p) }
-      return cwKeyOfDecl(p)
+  return false
+}
+
+// Adds to `ks` the parameter each argument in `us` binds; false unless every one is an argument and
+// every call holding it names a declared function. Reads all of the arena's calls, not the index's
+// one consumer per node: the elaboration makes a call that picks its function at run time into one
+// call per function, each holding the same arguments. A clone's parameter has its source's rows.
+function cwHandedParams(us: {[i32]: boolean}, ks: i32[]): boolean {
+  for n, c in P.nodes {
+    if !(n is Call) { continue }
+    let hit = false
+    for a in n.callArgs { hit = hit || us.has(unwrapParen(a)) }
+    if !hit { continue }
+    for a, i in cwCallArgsOf(c) {
+      const u = unwrapParen(a)
+      if us.has(u) {
+        us[u] = true
+        let p = cwParamOfDecl(cwFnDeclAt(n.callFn), i)
+        while p >= 0 && !cwIxReadCovered(p) { p = nodeSrcOf(p) }
+        const k = cwKeyOfDecl(p)
+        if k < 0 { return false }
+        if !i32ListHas(ks, k) { ks.push(k) }
+      }
     }
   }
-  return -1
+  for u in us.keys() {
+    if !(us[u] ?? false) { return false }
+  }
+  return true
 }
 
 // Whether a read of binding `bd`'s elements is delivered whole to a typed destination: an element

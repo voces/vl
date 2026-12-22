@@ -66,14 +66,15 @@ order:
    and index arithmetic folds to fixed addresses. It stays rolled when the body writes the variable,
    holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
    step, and unrolling a call in run-once code would make the callee run-once and stop it being
-   inlined. A walk over a module `const` list of `i32` constants is unrolled the same way
-   (`compiler/const_walk.vl:forInConstVals`) within a 160-node budget, since such walks sit in
-   ordinary code. Each trip's value is the literal's because nothing writes the list
-   (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index read, a
-   `length`, or an argument whose parameter is used only so. A call is followed only where it names
-   one declared function at every instance; any other call, one in a generic body or through a
-   member the elaboration left unsettled included, keeps the walk rolled. A walk inside another unroll's
-   copy stays rolled, which keeps the two budgets from multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   inlined. A walk over a module `const` list of 1 to 16 `i32` constants, with no index name, is
+   unrolled the same way (`compiler/ir_build.vl:forInConstVals`) within a 160-node budget, since
+   such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
+   list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
+   read, a `length`, or an argument whose parameter is used only so. An argument is followed through
+   every call that holds it, a function chosen at run time being one call per choice; a call in a
+   generic body, or one that names no declared function, keeps the walk rolled. So does another
+   unroll's copy around it, which keeps the two budgets from multiplying. Loops stay top-tested
+   (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -83,8 +84,9 @@ order:
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
-   (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a later remainder of
-   the same variables (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
+   (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a remainder of the
+   same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
+   (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
    come from the per-op effect class ([`effects`](../effects.md)).
 
@@ -204,7 +206,7 @@ so a body may add one.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
-  `compiler/const_walk.vl:forInConstVals`.
+  `compiler/ir_build.vl:forInConstVals`.
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
@@ -255,7 +257,8 @@ type test that answers by a tag two members share. A value box, unbox, niche rea
 atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
 its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
-rebuilt at every evaluation.
+rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
+holds: it is unrolled only when every use only reads, through every function a call may run.
 
 ## Status
 
