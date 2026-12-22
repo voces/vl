@@ -1,6 +1,6 @@
 # Worker procedure
 
-A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanup-master-plan.md), on the whole files or modules its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
+A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanup-master-plan.md), on the files and functions its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
 
 ## Chapter lifecycle
 
@@ -14,7 +14,7 @@ A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanu
    ```markdown
    ### Chapter handoff — <work order>
    - **Base / head**: <base sha> -> <head sha or PR #>
-   - **Owned files**: <exact paths>
+   - **Owned paths**: <exact paths, with function names in a shared file>
    - **Ready or merged**: <PRs, +A/-D lines and files>
    - **Health caps**: <summary of `vl run scripts/check-health-caps.vl`>
    - **Key symbols and invariants**: <up to 5 `file:function` facts the next session needs>
@@ -51,7 +51,8 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
 
 ## Ownership and the Deletion Gate
 
-- **Edit only the paths in the brief.** If the fix needs an unowned file, stop and ask the integrator to reassign that whole file or sequence the edit.
+- **Edit only what the brief names.** In a file shared with another chapter, that is the functions listed as yours, plus the import, dispatch and type lines they need. If the fix needs anything else, stop and ask the integrator to assign it or sequence the edit.
+- **Second to merge**: when a chapter that shares a file with yours lands first, merge master, rebuild, and rerun your checks before `READY`.
 - **Owner-locked surfaces** (`AGENTS.md`) stay untouched unless the brief carries the owner's approval.
 - **Check the caps early**: `vl run scripts/check-health-caps.vl`. Compiler lines have little headroom, so new code lands only beside the deletion of the code it supersedes.
 - **Never patch paths scheduled for deletion** (the list is in `AGENTS.md`). Route through the target mechanism and delete the legacy arm.
