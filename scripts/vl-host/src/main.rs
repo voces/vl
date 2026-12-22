@@ -8960,18 +8960,61 @@ impl Drop for Scratch {
 }
 
 /// The identity of tool `tool` as `CMD_SPAWN` would run it, as a session transcript records it:
-/// the path as resolved, its canonical file, that file's SHA-256 and its `--version` output (a
-/// script launcher's bytes do not name the binaryen it loads); `None` when it is not found.
+/// the path as resolved, its canonical file, that file's SHA-256 and its version
+/// (`npm_binaryen_manifest`, else its `--version` output, since the bytes of a script launcher or
+/// a dynamically linked binary do not name the binaryen it loads); `None` when it is not found.
 fn tool_identity(tool: &str) -> Option<String> {
     let p = spawn_exe(tool)?;
     let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone().into());
     let hash = std::fs::read(&real).map(|b| hex(&sha256(&b))).unwrap_or_default();
-    let version = std::process::Command::new(&p)
-        .arg("--version")
-        .output()
-        .map(|o| format!("{:?} {}", o.status.code(), String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
+    let version = npm_binaryen_manifest(&real).unwrap_or_else(|| {
+        std::process::Command::new(&p)
+            .arg("--version")
+            .output()
+            .map(|o| format!("{:?} {}", o.status.code(), String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
+    });
     Some(format!("{p}\0{}\0{hash}\0{version}", real.display()))
+}
+
+/// The `package.json` of the npm `binaryen` package whose `bin/` holds `real`, or `None` for any
+/// other file. That launcher is one file with binaryen's wasm inside, so its bytes and its
+/// manifest name what it runs, and no node process has to start to say so.
+fn npm_binaryen_manifest(real: &std::path::Path) -> Option<String> {
+    let bin = real.parent().filter(|d| d.ends_with("binaryen/bin"))?;
+    let text = std::fs::read_to_string(bin.parent()?.join("package.json")).ok()?;
+    text.contains("\"name\": \"binaryen\"").then_some(text)
+}
+
+#[cfg(test)]
+mod npm_binaryen_tests {
+    use super::npm_binaryen_manifest;
+
+    #[test]
+    fn only_the_package_launcher_has_a_manifest() {
+        let root = std::env::temp_dir().join(format!("vl-binaryen-{}", std::process::id()));
+        let (pkg, other) = (root.join("binaryen"), root.join("other"));
+        for d in [&pkg, &other] {
+            std::fs::create_dir_all(d.join("bin")).unwrap();
+        }
+        let manifest = "{\n  \"name\": \"binaryen\",\n  \"version\": \"1.0.0\"\n}\n";
+        std::fs::write(other.join("package.json"), manifest).unwrap();
+        let at = pkg.join("bin/wasm-opt");
+        let missing = npm_binaryen_manifest(&at);
+        std::fs::write(pkg.join("package.json"), "{ \"name\": \"fork\" }").unwrap();
+        let renamed = npm_binaryen_manifest(&at);
+        std::fs::write(pkg.join("package.json"), manifest).unwrap();
+        let found = npm_binaryen_manifest(&at);
+        let elsewhere = npm_binaryen_manifest(&other.join("bin/wasm-opt"));
+        for d in [&pkg, &other] {
+            std::fs::remove_file(d.join("package.json")).unwrap();
+            std::fs::remove_dir(d.join("bin")).unwrap();
+            std::fs::remove_dir(d).unwrap();
+        }
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!((missing, renamed, elsewhere), (None, None, None));
+        assert_eq!(found.as_deref(), Some(manifest));
+    }
 }
 
 /// The executable `CMD_SPAWN` runs for `tool`: a bare `wasm-opt`/`wasm-dis` resolves through
