@@ -4,13 +4,12 @@
 
 **Status:** partial
 
-**Invariant.** The seed alone parses a command line and decides compile policy. The host streams the
-arguments in and serves the commands `compiler/cli.vl:cliNext` answers, one at a time. It reads for
-itself only what it needs before a seed is loaded, or on a cache hit, which loads none:
-`--compiler`, `--root`, and a `vl run`'s `--`, after which every argument is the program's. Two
-questions are the host's alone and load no seed: `vl --version`, and `vl seed`'s `--precompile`,
-`--cache-files` and `--cache-dir`, which are about the compiled forms the host keeps of a seed. A
-line naming one of those three is the host's whole, `--help` included.
+**Invariant.** The seed alone parses a command line and decides compile policy, except for a line the
+host answers whole without loading a seed.
+
+The host streams the arguments in and serves the commands `compiler/cli.vl:cliNext` answers, one at a
+time. It reads for itself only what it needs before a seed is loaded, or on a cache hit, which loads
+none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument is the program's.
 
 ## Prevents by construction
 
@@ -20,8 +19,11 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
 ## Interface
 
 - **Parsing.** `compiler/cli_args.vl:argsRun`, `argsBatch`, `argsBuild`, `argsSeed` and `argsStd`.
-  The first two read a `--` as the end of the
-  command's own arguments, so the host's reading of it is theirs.
+  The first two read a `--` as the end of the command's own arguments, so the host's reading of it
+  is theirs.
+- **Lines the host answers.** `vl --version`, and `vl seed` with `--precompile`, `--cache-files` or
+  `--cache-dir` (`scripts/vl-host/src/main.rs:seed_forms`), which are about the compiled forms the
+  host keeps of a seed. A line naming one of those three is the host's whole, `--help` included.
 - **The host's facts.** `scripts/vl-host/src/main.rs:host_argv` puts what only the host knows ahead
   of the caller's arguments: colour and terminals, the `-O` chain's variables, the resolved seed's
   path, and which std resolved with its hashes (`std_facts`).
@@ -47,5 +49,7 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
   both go when that probe is a pump command.
 - `pump_session` finds a check's `--codegen` by spelling and arms its compile; it goes when the seed
   arms that check with `CMD_ARM`.
+- `cli_pump` ignores `--compiler` for `vl std`, a help screen and an unknown command, by a list of its
+  own. It goes when the seed `--compiler` names parses those lines too.
 - The host finds `--compiler` and `--root` by spelling, so a flag's value spelled as one of them is
   taken for the flag (`vl run -e --compiler a.vl`). It goes when the seed's parse refuses such a value.

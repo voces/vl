@@ -1442,7 +1442,7 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
     )
 }
 
-/// The value of the last `--compiler` in `args`: the one place the host reads that flag.
+/// The value of the last `--compiler` in `args`: the one place the host reads that flag's value.
 fn compiler_flag(args: &[String]) -> Option<String> {
     let mut compiler = None;
     let mut i = 0;
@@ -2755,7 +2755,8 @@ fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
 }
 
 /// The SHA-256 of the seed bytes this process compiles with — the compile cache's compiler
-/// identity. `None` when the seed cannot be read (the compile then fails on its own).
+/// identity. A process compiles with one seed, so it is hashed once. `None` when the seed cannot be
+/// read (the compile then fails on its own).
 fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
     static HASH: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
     *HASH.get_or_init(|| match source {
