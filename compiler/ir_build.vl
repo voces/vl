@@ -762,8 +762,8 @@ import {
   identReadsNull,
   ifJoinBoxPasses,
   isFnSetOperandTy,
+  isNumLitTested,
   isOperandTyAt,
-  isStorageTested,
   isTestedTyAt,
   isTestsStorage,
   isUnmet,
@@ -2231,7 +2231,7 @@ function planTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   const vt = testedValueTy(n, ix, t)
   if vt < 0 || t < 0 { return irBMiss("is type") }
   const x = unwrapParen(n.isObj)
-  const st = if isUnmet(exprTyOf(x), vt, t) { IS_NEVER } else { isStaticAns(vt, exprRepOf(x), t) }
+  const st = if isUnmet(exprTyOf(x), vt, t) { IS_NEVER } else { isStaticAns(vt, testedRepOf(x), t) }
   if st != IS_TEST { return isConstTest(b, n, st, ix, rep) }
   const v = exprAt(b, n.isObj, true)
   if ibMiss != "" { return v }
@@ -2245,14 +2245,24 @@ function planTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   )
 }
 
+// The rep operand `x` is held at: a variable's own scalar where a test wider than its type passed,
+// which leaves the read typed at the tested union, else the read's.
+function testedRepOf(x: i32): i32 {
+  const r = exprRepOf(x)
+  if !heldAsBox(r) || !(nodeAt(x) is Ident) { return r }
+  const v = boundVarOf(x)
+  const own = if v >= 0 { ib.irVars[v].vRep } else { r }
+  return if repNodeAt(own) is RPrim { own } else { r }
+}
+
 // The type of the value `is` test `ix` reads: a function choice's set, a narrowed operand's storage,
 // else the operand's own. A number literal is tested at the member the operand's own type names.
 function testedValueTy(n: IsExpr, ix: i32, t: i32): i32 {
   const set = isFnSetOperandTy(n.isObj, ibFnIx)
   if set >= 0 { return set }
   const r = unwrapParen(n.isObj)
-  const own = isOperandTyAt(ix, ibFnIx)
-  return if isStorageRead(r) && isStorageTested(t) { exprTyOf(r) } else { own }
+  if isStorageRead(r) && !isNumLitTested(t) { return exprTyOf(r) }
+  return isOperandTyAt(ix, ibFnIx, t)
 }
 
 // How the list-union rewrite's test `n` of member `mt`, whose arms read alike, is answered from the
@@ -7662,6 +7672,10 @@ function narrowedLocalRead(
     && exprPrePathWhy(ix, ibFnIx) == ""
   ) {
     return irDeliver(b, o, "retag", ix, rep, -1)
+  }
+  // An instance's value read under a test of a union wider than its type is boxed into the union.
+  if repNodeAt(rep) is RBox && !heldAsBox(ib.irVars[v].vRep) {
+    return irConvert(b, o, rep, exprTyOf(ix), ix)
   }
   return irBMiss("narrowed read")
 }
