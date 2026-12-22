@@ -32,6 +32,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_FIELD,
   MC_RUNG_SELF_FN,
   MatchExpr,
   Member,
@@ -71,7 +72,7 @@ import { crOpOf } from "./check_capture_walks"
 import { nodeTyOf } from "./check_node_tys"
 import { listMethodNames, strMethodNames } from "./check_suggest"
 import { nomErasedTyIx } from "./check_ty_rep"
-import { nonNullTy } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
 import {
   T,
   TyArray,
@@ -86,6 +87,7 @@ import {
   TyUnion,
   TyVar,
   tyAt,
+  tyHasHole,
 } from "./check_types"
 import {
   cwBindingOf,
@@ -117,6 +119,18 @@ export let selfDeclTy: {[i32]: i32} = Map()
 // `memberRungAt`'s answers by site and receiver type, the first asker's (the checker's), so a
 // later reader whose scopes have closed takes the rung the checker took.
 export let rungAtBank: {[string]: i32} = Map()
+
+// The checker's answer to which `self`-function takes a call at an open receiver
+// (`selfFnOpenAt`), installed at each pass because the checker imports this module; unknown before.
+let selfFnOpenFn: (site: i32, prop: string, recvTy: i32) => i32 = selfFnOpenNone
+function selfFnOpenNone(_site: i32, _prop: string, _recvTy: i32): i32 {
+  return -1
+}
+export function selfFnOpenSet(
+  f: (site: i32, prop: string, recvTy: i32) => i32,
+) {
+  return selfFnOpenFn = f
+}
 // `memberCallRetAt`'s answers by site and receiver type, banked as `rungAtBank` is, so a reader
 // whose scopes have closed takes the checker's.
 export let memberRetBank: {[string]: i32} = Map()
@@ -260,29 +274,7 @@ export function callDeclFnIx(cn: Call, callIx: i32) {
       return -2 // an intrinsic named by a bare identifier
     }
     Member => {
-      // A built-in of the receiver's type, unless a `self`-function took the call (spec E11.6).
-      if (
-        builtinMethodOn(recvTyOf(cf.memObj), cf.memProp)
-        && memberCallRungOf(callIx) != MC_RUNG_SELF_FN
-      ) {
-        return -2
-      }
-      // The declaration the binder recorded for the spelling; a `self` lambda is a value.
-      const md = memberDeclOf(cn.callFn)
-      if md >= 0 {
-        const mf = methodFnOfDecl(md)
-        if mf == md { return md }
-        if mf >= 0 { return -1 }
-        return memberCalleeKind(cf)
-      }
-      // A `self`-function merged from another module, by the name this site resolved to.
-      if callIx >= 0 {
-        const ad = fnDeclIx[ufcsAliasAtSite(callIx, cf.memProp)] ?? -1
-        if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
-      }
-      const nd = findFnDeclInRoots(cf.memProp)
-      if nd >= 0 { return nd }
-      return memberCalleeKind(cf)
+      return memberCalleeFn(cn.callFn, callIx)
     }
     // any other callee is a value: target unknown
     NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
@@ -320,18 +312,65 @@ function slotFnValueDecls(base: i32, step: string): i32[] {
   return ts
 }
 
-// A non-UFCS member callee: a struct field holding a function is opaque, the value it holds not
-// being statically one body; anything else is a collection or string method.
-function memberCalleeKind(cf: Member) {
-  const rt = recvTyOf(cf.memObj)
-  if rt < 0 {
-    return -1 // receiver type unresolved → fail closed
+// What member callee `cfIx` of call `callIx` runs, by the member the checker recorded for the
+// call (spec E11.6): the `self`-function's declaration; -1 for a value, which a field holds or an
+// unresolved receiver may hold; -2 for a built-in method.
+export function memberCalleeFn(cfIx: i32, callIx: i32): i32 {
+  const prop = memberPropOf(cfIx)
+  const rt = recvTyOf(memberObjOf(cfIx))
+  const rung = memberCallRungOf(callIx)
+  // A type variable's field is one instance's answer, recorded by that instance's check.
+  if rung == MC_RUNG_FIELD && (rt < 0 || !(tyAt(rt) is TyVar)) { return -1 }
+  // A built-in, unless a `self`-function took the call or its class admits an open receiver, and so
+  // each of its instances.
+  if builtinMethodOn(rt, prop) && rung != MC_RUNG_SELF_FN {
+    if !tyHasHole(rt) && !tyHasTyVar(rt) { return -2 }
+    return selfFnOpenFn(callIx, prop, nonNullTy(rt))
   }
-  const t = tyAt(rt)
+  // The declaration the binder recorded for the spelling; a `self` lambda is a value.
+  const md = memberDeclOf(cfIx)
+  if md >= 0 {
+    const mf = methodFnOfDecl(md)
+    if mf == md { return md }
+    if mf >= 0 { return -1 }
+  } else {
+    // A `self`-function merged from another module, by the name this site resolved to.
+    const ad = if callIx >= 0 { fnDeclIx[ufcsAliasAtSite(callIx, prop)] ?? -1 } else { -1 }
+    if ad >= 0 && methodFnOfDecl(ad) == ad { return ad }
+    const nd = findFnDeclInRoots(prop)
+    if nd >= 0 { return nd }
+  }
+  if rt < 0 { return -1 }
   // A record or a collection has no other built-in method, so one not resolved above is a
   // `self`-function this reading cannot see: opaque.
-  if t is TyObj || t is TyArray || t is TyMap { return -1 }
-  return -2
+  const t = tyAt(rt)
+  return if t is TyObj || t is TyArray || t is TyMap { -1 } else { -2 }
+}
+
+// The property member node `ix` reads, through `.` or `?.`; "" for any other node.
+export function memberPropOf(ix: i32): string {
+  const n = nodeAt(ix)
+  if n is Member { return n.memProp }
+  return optMemberPropOf(ix)
+}
+
+// The property optional member access `ix` reads; "" for any other node.
+function optMemberPropOf(ix: i32): string {
+  const n = nodeAt(ix)
+  return if n is OptMember { n.omProp } else { "" }
+}
+
+// The object member node `ix` reads, through `.` or `?.`; -1 for any other node.
+export function memberObjOf(ix: i32): i32 {
+  const n = nodeAt(ix)
+  if n is Member { return n.memObj }
+  return optMemberObjOf(ix)
+}
+
+// The object optional member access `ix` reads; -1 for any other node.
+function optMemberObjOf(ix: i32): i32 {
+  const n = nodeAt(ix)
+  return if n is OptMember { n.omObj } else { -1 }
 }
 
 // Whether a receiver of type `rt`, or its non-null part for an optional call, has the built-in
@@ -583,6 +622,7 @@ export function calleeReset() {
   selfDeclTy = Map()
   rungAtBank = Map()
   memberRetBank = Map()
+  selfFnOpenFn = selfFnOpenNone
   weRoots = []
   weFnDeclSlot = Map()
   weFnDeclTabs = []
