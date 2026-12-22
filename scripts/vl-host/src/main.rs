@@ -1442,17 +1442,28 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
     )
 }
 
+/// The value of the last `--compiler` in `args`: the one place the host reads that flag.
+fn compiler_flag(args: &[String]) -> Option<String> {
+    let mut compiler = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--compiler" {
+            compiler = args.get(i + 1).cloned();
+            i += 1;
+        }
+        i += 1;
+    }
+    compiler
+}
+
 /// `vl seed`'s modes about this host's compiled forms of a seed, which need no seed loaded:
 /// `--precompile <triple> --out <path>`, `--cache-files` (one path per engine configuration, for a
-/// script to pack) and `--cache-dir`, the first of them named. `None` when `argv`, the arguments
-/// after `seed`, names none of them or asks for help, which the seed answers.
+/// script to pack) and `--cache-dir`, the first of them named. A line naming one is the host's
+/// whole, whatever else it says; `None` when `argv` names none.
 fn seed_forms(argv: &[String]) -> Option<Result<()>> {
     let at = |flag: &str| argv.iter().position(|a| a == flag);
     let value = |flag: &str| at(flag).and_then(|i| argv.get(i + 1));
-    if at("--help").or_else(|| at("-h")).is_some() {
-        return None;
-    }
-    let source = || resolve_compiler_with_origin(value("--compiler").cloned()).0;
+    let source = || resolve_compiler_with_origin(compiler_flag(argv)).0;
     if at("--precompile").is_some() {
         let (Some(triple), Some(out)) = (value("--precompile"), value("--out")) else {
             return Some(Err(Error::msg("usage: vl seed --precompile <target triple> --out <path>")));
@@ -1495,23 +1506,25 @@ fn seed_cache_files(source: &CompilerSource) -> Result<()> {
     Ok(())
 }
 
-/// What `vl std` is told: the resolved std's directory ("" for the embedded copy), its origin, its
-/// module count and hash, the embedded copy's hash, then `<name>\t<bytes>` per embedded module.
+/// What `vl std` is told: the resolved std's origin, module count and hash, the embedded copy's
+/// hash and count, `<name>\t<bytes>` per embedded module, then the resolved directory ("" for the
+/// embedded copy), last because it may hold a newline.
 /// The sources `--dump` writes are read one at a time ([`EMBEDDED_STD_QUERY`]).
 fn std_facts() -> Vec<String> {
     let (source, origin) = std_source();
     let modules = resolved_std_modules();
     let mut v = vec![
-        match source {
-            StdSource::Dir(p) => p.display().to_string(),
-            StdSource::Embedded => String::new(),
-        },
         origin.label().to_string(),
         modules.len().to_string(),
         std_hash(modules.iter().map(|(n, s)| (n.as_str(), s.as_slice()))),
         embedded_std_hash(),
+        std_embedded::STD_MODULES.len().to_string(),
     ];
     v.extend(std_embedded::STD_MODULES.iter().map(|(n, s)| format!("{n}\t{}", s.len())));
+    v.push(match source {
+        StdSource::Dir(p) => p.display().to_string(),
+        StdSource::Embedded => String::new(),
+    });
     v
 }
 
@@ -8772,18 +8785,11 @@ fn cli_pump(args: &[String]) -> Result<()> {
     // after which every argument is its program's.
     let run = args.first().map(String::as_str) == Some("run");
     let dash = args.iter().position(|a| a == "--").filter(|_| run).unwrap_or(args.len());
-    let mut compiler: Option<String> = None;
-    let mut i = 0;
-    while i < dash {
-        if args[i] == "--compiler" {
-            compiler = args[..dash].get(i + 1).cloned();
-            i += 1;
-        }
-        i += 1;
-    }
+    let compiler = compiler_flag(&args[..dash]);
     let after_dash = args.get(dash + 1..).unwrap_or_default().to_vec();
     let args = &host_argv(args, compiler.clone())?[..];
-    let compiler = resolve_compiler(compiler);
+    // `vl std`, help and an unknown command take no `--compiler`, and the seed refuses it there.
+    let compiler = resolve_compiler(compiler.filter(|_| !matches!(args[0].as_str(), "std" | "args")));
     if args.first().map(String::as_str) == Some("check")
         && std::env::var("VL_INLAY_PROBE").is_ok_and(|v| v == "1")
     {

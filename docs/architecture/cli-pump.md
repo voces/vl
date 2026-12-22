@@ -9,7 +9,8 @@ arguments in and serves the commands `compiler/cli.vl:cliNext` answers, one at a
 itself only what it needs before a seed is loaded, or on a cache hit, which loads none:
 `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument is the program's. Two
 questions are the host's alone and load no seed: `vl --version`, and `vl seed`'s `--precompile`,
-`--cache-files` and `--cache-dir`, which are about the compiled forms the host keeps of a seed.
+`--cache-files` and `--cache-dir`, which are about the compiled forms the host keeps of a seed. A
+line naming one of those three is the host's whole, `--help` included.
 
 ## Prevents by construction
 
@@ -18,13 +19,15 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
 
 ## Interface
 
-- **Parsing.** `compiler/cli_args.vl:argsRun` and `argsBatch`; both read a `--` as the end of the
+- **Parsing.** `compiler/cli_args.vl:argsRun`, `argsBatch`, `argsBuild`, `argsSeed` and `argsStd`.
+  The first two read a `--` as the end of the
   command's own arguments, so the host's reading of it is theirs.
 - **The host's facts.** `scripts/vl-host/src/main.rs:host_argv` puts what only the host knows ahead
   of the caller's arguments: colour and terminals, the `-O` chain's variables, the resolved seed's
   path, and which std resolved with its hashes (`std_facts`).
 - **`vl seed` and `vl std`.** `compiler/cli_build.vl:buildSeed` and `buildStd` answer from those
   facts, and read the seed's bytes and the embedded std's sources (`EMBEDDED_STD_QUERY`) as files.
+  The seed `--compiler` names parses the line it is on, so `vl seed` answers only for one that loads.
 - **Help.** A bare `vl`, a help screen and an unknown command go to `compiler/cli.vl:cliArgsStart`.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
   file, `-e` and stdin alike. It arms the compile once, at the entry read or `CMD_ARM`
@@ -35,7 +38,7 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
   The host (`serve_batch`) drives each as a `vl run` session of its own (`batch_case`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
   so a case does not see a file an earlier case's program writes.
-- **Host readers of the arguments.** `cli_pump`, `root_flag`, `slash_path_args`, `seed_forms`, and
+- **Host readers of the arguments.** `compiler_flag`, `root_flag`, `slash_path_args`, `seed_forms`, and
   `session_result`, which keys a run on its arguments up to the `--`.
 
 ## Gaps
