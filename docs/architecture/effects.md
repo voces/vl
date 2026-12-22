@@ -19,8 +19,9 @@ graph, from the function's body and the summaries of what that body calls
 `opaque` ("writes anything") when it reaches something it cannot resolve.
 
 **Which functions a call may run.** A call naming a declaration runs that declaration. A `.`
-call runs what `compiler/check_callee.vl:memberCalleeFn` picks from its receiver's type: a
-`self`-function, a built-in method, or the value a field holds. A call
+call runs what the checker recorded for it (`compiler/check_callee.vl:memberCalleeFn`, over
+[`member-call`](member-call.md)'s rung): a `self`-function, a built-in method, or the value a
+field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
