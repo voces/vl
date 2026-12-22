@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** Leaving a std function out of the parse or the check changes a compile's cost, and
-never what the program does or what a diagnostic says.
+never what the program does or what a diagnostic about the program says.
 
 Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check reads, of a dependency, at most
 the code the program can reach).
@@ -17,7 +17,8 @@ function bodies and std global initialisers (`lazyStartSet`). It does neither wh
 no std module, when std is the entry, for an editor host (`setLazyCheck`, whose completion reads
 every std declaration's checked facts), and for a module check that banks modules (`skArmed`,
 `wiLiveNow`), since a banked module holds no pruned body. A module checked with a pruned body is not
-banked (`wiBankWhole`).
+banked (`wiBankWhole`). An error inside a std function the program does not reach is reported only
+where std is checked whole, as when a std module is the entry.
 
 ## How it works
 
@@ -34,7 +35,7 @@ statement stays, so everything that runs on import does. Names match by spelling
 std, a superset of what binding can resolve: a method bound's member is matched by the call that
 uses it, and is satisfied only from names in scope. A top-level binding with no annotation is typed
 by its uses, so a statement that reads one also reaches each function that mentions it, whether to
-write it or to deliver it, by its own name, by an import's alias or by another binding that holds it
+write it or to deliver it, by its own name, by an import's alias or by another binding set from it
 (`useTyped`). The two calls no token spells are added: a template hole reaches `TPL_RENDER_EXPORT`,
 and that reaches `TPL_INTO_EXPORT`; the driver's renames read the same two constants.
 `vcLoadToksMod` skips the dropped token ranges, so no node, type or name of a dropped function

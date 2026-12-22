@@ -473,6 +473,8 @@ function sendTo(xs: string[], s: string) { xs.push(s) }
 export function sentPush(s: string) { sendTo(sent, s) }
 export function sentGet() { return sent }
 export const lent = []
+const fetched = sentGet()
+export function fetchedPush(s: string) { fetched.push(s) }
 export function lentGet() { return lent }
 `;
 const PROBE_ALIAS = `import { lent as mine } from "std:probe"
