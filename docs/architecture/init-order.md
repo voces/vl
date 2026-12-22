@@ -77,8 +77,9 @@ run-time guard deciding by spelling what the checker resolved.
    `compiler/check_callee.vl:memberCalleeFn` ([`member-call`](member-call.md)) picks for its
    receiver's type. A `const` that names a local function is no run point and refuses nothing. The
    function's value captures a local literal `const` by value, so the move plan places such a
-   `const` above the name; a body's other late local is a cell the closure shares. A top-level run point grades the locals of its own
-   statement's blocks by source order, as a body's run point grades its body's. Open:
+   `const` above the name; a body's other late local is a cell the closure shares. A top-level
+   run point grades the locals of its own statement's blocks by source order, as a body's run
+   point grades its body's. Open:
    - a call through a field holding a function is graded where the function escapes, not where
      it runs;
    - a top-level block's local that is not a literal `const` is captured by a function named above
@@ -86,7 +87,8 @@ run-time guard deciding by spelling what the checker resolved.
    - a method call of a `const` lambda with a `self` parameter is no run point;
    - only a top-level statement that names a function is known to run nothing;
    - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
-3. **The move plan (built).** A program's bytes change only when a move fires.
+3. **The move plan (partial).** A program's bytes change only when a move fires. Open: a write
+   between through a `const` list, a parameter or an alias (`xs.pop()`) does not stop a move.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.

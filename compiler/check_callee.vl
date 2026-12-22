@@ -120,12 +120,16 @@ export let selfDeclTy: {[i32]: i32} = Map()
 // later reader whose scopes have closed takes the rung the checker took.
 export let rungAtBank: {[string]: i32} = Map()
 
-// The checker's answer to whether the `self`-function `decl` admits a receiver of `recvTy`
-// (`selfCandAdmits`), installed because this module does not import it.
-let selfAdmitsFn: (decl: i32, recvTy: i32) => boolean = selfAdmitsAny
-function selfAdmitsAny(_decl: i32, _recvTy: i32): boolean { return true }
-export function selfAdmitsSet(f: (decl: i32, recvTy: i32) => boolean) {
-  return selfAdmitsFn = f
+// The checker's answer to which `self`-function takes a call at an open receiver
+// (`selfFnOpenAt`), installed at each pass because the checker imports this module; unknown before.
+let selfFnOpenFn: (site: i32, prop: string, recvTy: i32) => i32 = selfFnOpenNone
+function selfFnOpenNone(_site: i32, _prop: string, _recvTy: i32): i32 {
+  return -1
+}
+export function selfFnOpenSet(
+  f: (site: i32, prop: string, recvTy: i32) => i32,
+) {
+  return selfFnOpenFn = f
 }
 // `memberCallRetAt`'s answers by site and receiver type, banked as `rungAtBank` is, so a reader
 // whose scopes have closed takes the checker's.
@@ -315,20 +319,16 @@ export function memberCalleeFn(cfIx: i32, callIx: i32): i32 {
   const prop = memberPropOf(cfIx)
   const rt = recvTyOf(memberObjOf(cfIx))
   if tyHasField(rt, prop) { return -1 }
+  // A built-in, unless a `self`-function took the call or, at an open receiver, may take it in an
+  // instance: a reader joins that function's effects with the built-in's own.
+  if builtinMethodOn(rt, prop) && memberCallRungOf(callIx) != MC_RUNG_SELF_FN {
+    if !tyHasHole(rt) && !tyHasTyVar(rt) { return -2 }
+    return selfFnOpenFn(callIx, prop, nonNullTy(rt))
+  }
   // The declaration the binder recorded for the spelling; a `self` lambda is a value.
   const md = memberDeclOf(cfIx)
-  const mf = methodFnOfDecl(md)
-  // At an open receiver a recorded declaration that admits its class, whose effects a reader
-  // joins with the built-in's own, stands for every instance's pick.
-  if builtinMethodOn(rt, prop)
-    && memberCallRungOf(callIx) != MC_RUNG_SELF_FN
-    && (mf < 0
-      || mf != md
-      || !tyHasHole(rt) && !tyHasTyVar(rt)
-      || !selfAdmitsFn(md, nonNullTy(rt))) {
-    return -2
-  }
   if md >= 0 {
+    const mf = methodFnOfDecl(md)
     if mf == md { return md }
     if mf >= 0 { return -1 }
   } else {

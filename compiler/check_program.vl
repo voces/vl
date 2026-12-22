@@ -3,7 +3,7 @@ import { joinIsVerdictFn } from "./check_relate_core"
 import { symNameIsMinted } from "./check_sym_occ"
 import { isVerdictAt } from "./check_operators"
 import { recConsPassReset } from "./check_rec_cons"
-import { memberCallRetAt, selfCandAdmits } from "./check_demands"
+import { memberCallRetAt, selfFnOpenAt } from "./check_demands"
 import { methodReadsOnly, methodReturnsCell, methodStores } from "./write_sites"
 import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
@@ -179,7 +179,7 @@ import {
   memberObjOf,
   memberPropOf,
   opDeclAtNode,
-  selfAdmitsSet,
+  selfFnOpenSet,
 } from "./check_callee"
 import {
   CANON_SLOT_AS,
@@ -416,6 +416,7 @@ import {
   shapeAdaptRecStorageSet,
   sourceBuildTy,
 } from "./check_leaf_steps"
+import { isLitNode } from "./check_literals"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   isTyColCapSet,
@@ -4942,7 +4943,7 @@ export function checkProgramPass(rootIx: i32) {
   fnSettleSet(fnSettle)
   fnBodySettleSet(fnBodySettleNow)
   lazyReset()
-  selfAdmitsSet(selfCandAdmits)
+  selfFnOpenSet(selfFnOpenAt)
   fnSettleLiveSet(false)
   lamHoleDstFn = lambdaHoleDstLink
   numLitHoleMintFn = checkerForce
@@ -6947,8 +6948,7 @@ function ioDemandBody(mv: IoMoves, fn: i32, site: i32, lits: boolean) {
 function ioLitConst(d: i32): boolean {
   const ld = nodeAt(d)
   if !(ld is LetDecl) || ld.letKw != "const" || ld.letInit < 0 { return false }
-  const v = nodeAt(ld.letInit)
-  return v is NumLit || v is StrLit || v is BoolLit
+  return isLitNode(ld.letInit)
 }
 
 // The statement of container `box` that holds node `x`, or -1.
@@ -7078,22 +7078,16 @@ function ioNoInit(d: i32): boolean {
   return false
 }
 
-// The binding whose initializer literal holds run point `i` only as a field, element or
+// The top-level binding whose initializer literal holds run point `i` only as a field, element or
 // tuple part, nested to any depth: the function runs only through that binding (S3.2); else -1.
 function ioOwnBinding(i: i32): i32 {
-  const site = ioSite[i]
-  let at = ioStmt[i]
-  if at < 0 {
-    at = site
-    while at >= 0 && at < cwIxParent.length {
-      const n = nodeAt(at)
-      if n is LetDecl || n is Block { break }
-      at = cwIxParent[at]
-    }
+  if i < 0 || i >= ioStmt.length || i >= ioSite.length || ioStmt[i] < 0 {
+    return -1
   }
-  const st = if at >= 0 { nodeAt(at) } else { nodeAt(site) }
-  if !(st is LetDecl) || st.letInit < 0 || st.letInit == site { return -1 }
-  return if ioInLiteral(st.letInit, site) { at } else { -1 }
+  const st = nodeAt(ioStmt[i])
+  if !(st is LetDecl) || st.letInit < 0 || st.letInit == ioSite[i] { return -1 }
+  if ioInLiteral(st.letInit, ioSite[i]) { return ioStmt[i] }
+  return -1
 }
 
 // Whether `site` is `ix` or a part of the record, list or tuple literal `ix`.
