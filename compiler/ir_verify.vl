@@ -41,6 +41,7 @@ import {
   Opnd,
   PStaged,
   RAfterEffects,
+  RArmElem,
   RAsHit,
   RAsTail,
   RAsUnion,
@@ -82,7 +83,6 @@ import {
   RListFitIs,
   RListGet,
   RListIsAcross,
-  RArmElem,
   RListLen,
   RListNew,
   RListNewDefault,
@@ -98,8 +98,6 @@ import {
   RMakeRec,
   RMapEntryRead,
   RMapFilter,
-  RMapGet,
-  RMapGetOr,
   RMapHelperOp,
   RMapNew,
   RMapOp,
@@ -115,7 +113,6 @@ import {
   ROptRead,
   RPrimOp,
   RPrint,
-  RPrintOpen,
   RRawOp,
   RRecCopyPure,
   RRecMember,
@@ -174,12 +171,9 @@ import {
   irSigOf,
   irVarHeapOf,
   irVarRow,
-  mapBoxReadsAt,
   mapKeyRep,
-  mapNicheReadsAt,
   mapWalkValRep,
   nulTestArmFits,
-  repHeldAsI32,
   repNullRefFits,
   retagSrcTy,
 } from "./ir"
@@ -225,7 +219,6 @@ import {
   recValRetag,
   recordRetag,
   repBoolNiche,
-  repBoxCore,
   repIsNoValue,
   repIsScalar,
   repPrim,
@@ -334,11 +327,6 @@ function nicheRefFits(k: i32, dst: i32): boolean {
 
 // A map operation's receiver: global `sym` of a map rep, or, where `sym` is -1, a variable `loc`
 // of one, read as a use.
-
-function mapRecvOk(sym: i32, loc: Opnd, at: i32): boolean {
-  if sym >= 0 { return repNodeAt(irGlobalRepOf(vf, sym)) is RMap }
-  return mapOperandOk(loc, at)
-}
 
 // Whether map receiver operand `loc` is a variable of a map rep; counts as a use at `at`.
 function mapOperandOk(loc: Opnd, at: i32): boolean {
@@ -661,8 +649,6 @@ function rhsResultRep(r: Rhs): i32 {
       RMakeRec |
       RMapEntryRead |
       RMapFilter |
-      RMapGet |
-      RMapGetOr |
       RMapHelperOp |
       RMapNew |
       RMapOp |
@@ -678,7 +664,6 @@ function rhsResultRep(r: Rhs): i32 {
       ROptRead |
       RPrimOp |
       RPrint |
-      RPrintOpen |
       RRawOp |
       RRecCopyPure |
       RRecMember |
@@ -720,12 +705,6 @@ function pushRecvOpnd(r: RListPush, at: i32): Opnd {
     return sg.rsgV
   }
   return v
-}
-
-// Whether map value rep `val` is a scalar `print`'s map-read arm streams.
-function mapPrintScalar(val: i32): boolean {
-  const p = repPrim(val)
-  return p == "i32" || p == "i64" || p == "f32" || p == "f64"
 }
 
 // The receiver stage node `id` is, or null.
@@ -1646,7 +1625,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 { return fail(2, at, "a print statement has no value") }
       0
     }
-    RPrintOpen => if dst >= 0 { fail(2, at, "a print's opening blocks have no value") } else { 0 }
     RMapNew => {
       if dst >= 0 && !(repNodeAt(dst) is RMap) {
         return fail(2, at, "an empty map of a non-map rep")
@@ -1654,16 +1632,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RMapSet => {
-      // A global receiver staged as a temp is read there, at the global's rep.
-      if r.msSym >= 0 && r.msLoc is OVar {
-        use(r.msLoc, at)
-        if opRep(r.msLoc) != irGlobalRepOf(vf, r.msSym) {
-          return fail(2, at, "a staged map receiver is not its global's rep")
-        }
-      }
       use(r.msKey, at)
       use(r.msVal, at)
-      if !mapRecvOk(r.msSym, r.msLoc, at) {
+      if !mapOperandOk(r.msLoc, at) {
         return fail(2, at, "a map set into a receiver that is no map")
       }
       if dst >= 0 { return fail(2, at, "a map set has no value") }
@@ -1671,7 +1642,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RMapEntryRead => {
       use(r.meEntry, at)
-      use(r.meMiss, at)
       if !mapOperandOk(r.meLoc, at) {
         return fail(2, at, "a map entry read of a receiver that is no map")
       }
@@ -1682,70 +1652,19 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
           "an entry read's receiver and entry are read again, so neither is a temp",
         )
       }
-      if opRep(r.meEntry) != vfI32 || opRep(r.meMiss) != vfI32 {
-        return fail(2, at, "a map entry and its miss are i32s")
+      if opRep(r.meEntry) != vfI32 {
+        return fail(2, at, "a map entry is an i32")
       }
-      // The miss is read inside the `else` arm, so it is an immediate.
-      if !(r.meMiss is OImm) {
-        return fail(2, at, "a map entry read's miss is an immediate")
-      }
-      // The `null` unit is a map value's i32 sentinel.
-      if dst >= 0 && !repHeldAsI32(dst) && repPrim(dst) != "null" {
-        return fail(2, at, "a map entry read is a value held as an i32")
-      }
-      0
-    }
-    RMapGet => {
-      use(r.mtKey, at)
-      if !mapOperandOk(r.mtLoc, at) {
-        return fail(2, at, "a map get of a receiver that is no map")
-      }
-      const m = repNodeAt(opRep(r.mtLoc))
-      // `print`'s read prints a scalar value and yields nothing.
-      if r.mtPrint >= 0 {
-        if !(m is RMap) || !mapPrintScalar(m.rmVal) || dst >= 0 {
-          return fail(
-            2,
-            at,
-            "a map read print is of a scalar value and yields nothing",
-          )
-        }
-        return 0
-      }
-      // A union value's narrowed read is unboxed to its member's scalar or a function member's
-      // closure (`narrowedMapReadOf`).
-      const unboxed = irFactIntOf(vf, at, 0) == 1
-        && (repPrim(dst) != null || repNodeAt(dst) is RClosure)
-      // …or to its container member, a map or a list.
-      const container = irFactIntOf(vf, at, 0) == 2
-        && (repNodeAt(dst) is RMap || repNodeAt(dst) is RList)
-      // A union value's read is its box, `null` one more tag of it.
-      const sameBox = m is RMap
-        && repNodeAt(repBoxCore(dst)) is RBox
-        && repBoxCore(dst) == repBoxCore(m.rmVal)
-      // …or that box held at the smaller union the read is narrowed to: box tags are global.
-      const narrowBox = m is RMap
-        && repIsBoxShaped(dst)
-        && repIsBoxShaped(m.rmVal)
-      // A scalar value's read the box plan boxes (`mtBox`) is a box of the union it delivers to.
-      const scalarBox = r.mtBox >= 0
-        && m is RMap
-        && repPrim(m.rmVal) != null
-        && repNodeAt(repBoxCore(dst)) is RBox
-      if (
-        dst >= 0
-        && m is RMap
-        && !mapGetDstOk(m.rmVal, dst)
-        && !unboxed
-        && !container
-        && !sameBox
-        && !narrowBox
-        && !scalarBox
-      ) {
+      // A union's box read at a union is that box: box tags are global.
+      const vr = mapValOf(opRep(r.meLoc))
+      const dn = repNodeAt(dst)
+      const boxes = repIsBoxShaped(dst) && repIsBoxShaped(vr)
+      const nul = r.meNul && dn is RNullable && dn.rnInner == vr
+      if dst >= 0 && dst != vr && !boxes && !nul {
         return fail(
           2,
           at,
-          "a map get yields its value, or that value's nullable",
+          "a map entry read yields its map's value, or that value's nullable",
         )
       }
       0
@@ -1768,50 +1687,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if r.hoOp == MAP_OP_CLEAR && dst >= 0 {
         return fail(2, at, "a map clear is a statement")
-      }
-      0
-    }
-    RMapGetOr => {
-      use(r.mgKey, at)
-      use(r.mgDef, at)
-      if !mapOperandOk(r.mgLoc, at) {
-        return fail(2, at, "a map read of a receiver that is no map")
-      }
-      // A read whose default is a constant miss is the find and an entry read (`RMapEntryRead`).
-      if r.mgForm < 1 {
-        return fail(2, at, "a map read's form is an inline one")
-      }
-      // The miss arm's default is the read's value, so it is at the read's rep; a union box's
-      // default is boxed into the map's value, whose box the read is (`mapBoxReadsAt`).
-      const mgRep = opRep(r.mgLoc)
-      const dw = if r.mgForm == 5 { mapValOf(mgRep) } else { dst }
-      if r.mgForm == 5 && dst >= 0 && !mapBoxReadsAt(mgRep, dst) {
-        return fail(2, at, "a map read's union box yields no value of its map")
-      }
-      // A scalar join boxes a scalar map value, so its read is a union's box (`mapScalarJoinOpen`);
-      // a scalar box's, the boxed `T | null` the same struct holds.
-      const dn = if dst >= 0 { repNodeAt(dst) } else { null }
-      const sjHeld = dn == null
-        || r.mgForm == 7 && dn is RBox
-        || r.mgForm == 8 && dn is RNullable && dn.rnDisc == 4
-      if (
-        (r.mgForm == 7 || r.mgForm == 8)
-        && (!repIsScalar(mapValOf(mgRep)) || !sjHeld)
-      ) {
-        return fail(
-          2,
-          at,
-          "a map read's scalar join is no scalar map value boxed into a union",
-        )
-      }
-      // A box read's default may be at the inner box of a boxed `T | null` value, the same struct.
-      const dwn = repNodeAt(dw)
-      const boxCore = r.mgForm == 5
-        && dwn is RNullable
-        && dwn.rnDisc == 4
-        && dwn.rnInner == opRep(r.mgDef)
-      if dst >= 0 && r.mgForm > 0 && opRep(r.mgDef) != dw && !boxCore {
-        return fail(2, at, "a map read's default is not at its rep")
       }
       0
     }
@@ -2199,62 +2074,6 @@ function mapValOf(mrep: i32): i32 {
   return if mr is RMap { mr.rmVal } else { -1 }
 }
 
-// Why a fused map read whose default computes is ill-formed, or "": it probes a map receiver by a
-// key along an inline form, `i32` (1), mv (2), a scalar union value's (3), a ref niche's (4), a union
-// box's (5), the sentinel's (6), a scalar join's or box's (7, 8) or a widened scalar's (9), into an
-// out of the read's own rep.
-function coalMapGetOrWhy(n: SCoalBox, id: i32): string {
-  const mp = n.cbMap
-  if mp == null { return "a fused map read holds no probe" }
-  use(mp.prKey, id)
-  if !mapOperandOk(n.cbL, id) {
-    return "a map read of a receiver that is no map"
-  }
-  if mp.prForm < 1 || mp.prForm > 9 {
-    return "a fused map read writes its default in no miss arm"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length {
-    return "a fused map read writes no variable"
-  }
-  const p = repPrim(vf.irVars[o].vRep)
-  if (mp.prForm == 1 || mp.prForm == 6) && !repHeldAsI32(vf.irVars[o].vRep) {
-    return "a map read's plain probe yields no i32"
-  }
-  // The mv slot's read is the map's value as itself, so its out is at that value's rep.
-  const mr = repNodeAt(opRep(n.cbL))
-  if mp.prForm == 2 && (!(mr is RMap) || mr.rmVal != vf.irVars[o].vRep) {
-    return "a map read's mv slot yields no value of its map"
-  }
-  // A boxed nullable union's read is its box.
-  if (mp.prForm == 5 && !mapBoxReadsAt(opRep(n.cbL), vf.irVars[o].vRep)) {
-    return "a map read's union box yields no value of its map"
-  }
-  // A ref niche's read is its non-null value.
-  if (mp.prForm == 4 && !mapNicheReadsAt(opRep(n.cbL), vf.irVars[o].vRep)) {
-    return "a map read's niche yields no value of its map"
-  }
-  // A scalar join's read is a union's box, a scalar box's the boxed `T | null`, of a scalar value.
-  const on = repNodeAt(vf.irVars[o].vRep)
-  if (
-    (mp.prForm == 7 || mp.prForm == 8)
-    && (!repIsScalar(mapValOf(opRep(n.cbL)))
-      || mp.prForm == 7 && !(on is RBox)
-      || mp.prForm == 8 && !(on is RNullable && on.rnDisc == 4))
-  ) {
-    return "a map read's scalar join is no scalar map value boxed into a union"
-  }
-  // A widened read is at a wider number than its map's scalar value.
-  if mp.prForm == 9 && p != "i64" && p != "f64" && p != "f32" {
-    return "a map read's widening yields no wider number"
-  }
-  // A union value's read peels to its scalar.
-  if mp.prForm == 3 && (!(mr is RMap) || p == null) {
-    return "a map read's union value peels to no scalar"
-  }
-  return ""
-}
-
 function nested(body: i32[]) {
   const nDefs = vfDefLog.length
   let prev = -1
@@ -2262,46 +2081,11 @@ function nested(body: i32[]) {
     stmt(id, prev)
     prev = id
   }
-  printOpenPairs(body)
   while vfDefLog.length > nDefs {
     const d = vfDefLog.pop() ?? -1
     if d >= 0 && d < vfDefined.length { vfDefined[d] = false }
   }
   return 0
-}
-
-// Fails rule 10 where body `body`'s print opens do not pair (`printOpenPairsWhy`): its own frame,
-// so the recursive body walk carries no slot for it.
-function printOpenPairs(body: i32[]) {
-  const po = printOpenPairsWhy(body)
-  if po != "" { fail(10, -1, po) }
-  return 0
-}
-
-// Why body `body`'s print opens (`RPrintOpen`) do not pair, or "": each is closed later in the same
-// body by the one print whose `pnOpened` is its arm, with no other print, `return` or branch
-// between them, and no print claims an open that is not there.
-function printOpenPairsWhy(body: i32[]): string {
-  let open = -1
-  for id in body {
-    const n = vf.irNodes[id]
-    if n is SEffect && n.efRhs is RPrintOpen {
-      if open >= 0 { return "a print's blocks open inside another's" }
-      open = n.efRhs.poArm
-    } else if n is SEffect && n.efRhs is RPrint {
-      const o = n.efRhs.pnOpened
-      if o >= 0 && o != open {
-        return "an opened print has no open of its arm before it"
-      }
-      if o < 0 && open >= 0 {
-        return "a print's open is closed by another print"
-      }
-      open = -1
-    } else if open >= 0 && (n is SReturn || n is SBr) {
-      return "a print's open is left before its print"
-    }
-  }
-  return if open >= 0 { "a print's open is never closed" } else { "" }
 }
 
 // Whether `out` is held in a box: a value `if` written at a box (`siAtDst`) writes one, and each
@@ -2413,11 +2197,6 @@ function labelled(label: i32, out: i32, body: i32[]) {
 // A `??`'s checks: its operand block, operand, out, arm and default. Its own frame, so `stmt`'s
 // per-level frame stays as small as its other arms need.
 function coalBoxCheck(n: SCoalBox, id: i32) {
-  // A fused map read's receiver is read by its probe, which may name a global instead.
-  const mapArm = n.cbArm == "mapIndexGetOr"
-  if (n.cbMap != null) != mapArm {
-    return fail(2, id, "a `??` holds a map probe off the map-read arm")
-  }
   if n.cbLB.length > 0 && n.cbArm != "asProp" {
     return fail(
       2,
@@ -2432,7 +2211,7 @@ function coalBoxCheck(n: SCoalBox, id: i32) {
     stmt(lid, lbPrev)
     lbPrev = lid
   }
-  if !mapArm { use(n.cbL, id) }
+  use(n.cbL, id)
   const ci = n.cbIdx
   if ci != null {
     if n.cbArm != "listGetOr" {
@@ -2446,7 +2225,6 @@ function coalBoxCheck(n: SCoalBox, id: i32) {
   const why = match n.cbArm {
     "popOr" => coalPopOrWhy(n)
     "listGetOr" => coalListGetOrWhy(n)
-    "mapIndexGetOr" => coalMapGetOrWhy(n, id)
     "asProp" => coalAsPropWhy(n)
   }
   if why != "" { return fail(2, id, why) }
@@ -3148,8 +2926,6 @@ function rhsReadsList(r: Rhs): boolean {
       RMakeRec |
       RMapEntryRead |
       RMapFilter |
-      RMapGet |
-      RMapGetOr |
       RMapHelperOp |
       RMapNew |
       RMapOp |
@@ -3165,7 +2941,6 @@ function rhsReadsList(r: Rhs): boolean {
       ROptRead |
       RPrimOp |
       RPrint |
-      RPrintOpen |
       RRawOp |
       RRecCopyPure |
       RRecMember |
@@ -3245,18 +3020,6 @@ function stagePairsWhy(f: IrFn): string {
     while open.length < bodies.length { open.push([]) }
   }
   return ""
-}
-
-// The bounds rule, installed with the list builder; it answers "" or what broke, naming the node.
-// Whether a map get of value rep `val` may deliver into `dst`: the value itself, or it nullable.
-function mapGetDstOk(val: i32, dst: i32): boolean {
-  if dst == val { return true }
-  const n = repNodeAt(dst)
-  // Narrowed, a value that is itself a ref niche reads as the record inside it, and an atom's
-  // `-1` niche as the bare atom.
-  const v = repNodeAt(val)
-  return n is RNullable && n.rnInner == val
-    || v is RNullable && (v.rnDisc == 1 || v.rnDisc == 3) && v.rnInner == dst
 }
 
 export let irBoundsRuleHook: (f: IrFn) => string = boundsNone
@@ -3521,7 +3284,6 @@ export function irVerify(f: IrFn): IrVerdict {
     stmt(id, prev)
     prev = id
   }
-  printOpenPairs(f.irBody)
   // Rule 8, the bounds checks, is the list builder's (`ir_verify_bounds.vl`).
   if vfRule == 0 {
     const b = irBoundsRuleHook(f)
