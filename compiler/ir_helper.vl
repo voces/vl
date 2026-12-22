@@ -29,6 +29,9 @@ import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
   catBackIdxOf,
   emitFail,
+  mvValsBackOf,
+  vidHeapIs,
+  vidHeapStatic,
   wFuncTypeTag,
   wU8,
   wULEB,
@@ -36,7 +39,11 @@ import {
   wValRef,
 } from "./emit_bytes"
 import {
+  RClosure,
+  RMap,
+  RNullable,
   RRaw,
+  RRecord,
   nullBoxTag,
   repNodeAt,
   repNodeOfTy,
@@ -54,10 +61,17 @@ import {
   TY_V128,
   mkArrayTy,
 } from "./check_types"
-import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
+import { cpsToUtf8, decodeStr, quoteLex, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
+  IS_ALWAYS,
+  IS_NEVER,
+  IS_NULL,
+  IS_PART,
+  IS_TEST,
+  IsClass,
+  IsPart,
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
@@ -96,14 +110,29 @@ import {
   gEqRepL,
   gEqRepMem,
   gEqRepR,
+  gIsMode,
+  gIsMs,
+  gIsRep,
+  gIsTs,
   gKeyHelpArg,
   gKeyHelpOp,
   helpEqAtomStrFn,
   helpEqRepFnMode,
+  helpIsFn,
   helpKeyFn,
+  isBoxed,
+  isClassesOf,
+  isContentPlan,
+  isInnerRep,
+  isLitImm,
+  isLitText,
+  isMapHeap,
+  isMapShape,
+  isOneClass,
+  isPartPlan,
+  isPartsOf,
   mapProbeFnOf,
   mapResizeFnOf,
-  mapValKeyElemRep,
 } from "./ir_eq"
 import {
   AS_FAIL_DOMS,
@@ -153,6 +182,7 @@ import {
   uBoxPIdx,
 } from "./emit_state"
 import { mValKeyBackOf } from "./ir_val_key"
+import { elabFnSetIsPassing } from "./emit_elab"
 import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
@@ -3187,6 +3217,219 @@ function eqReadRep(e: i32): i32 {
   return if k >= 0 { numRep(k) } else { eqParamRep(e) }
 }
 
+// `$is`'s functype for row `row` (`helpIsFn`): the value as its rep is read, and an i32 0/1 result.
+export function irIsFuncType(row: i32) {
+  wFuncTypeTag()
+  wULEB(1)
+  wParamValtype(isReadRep(gIsRep[row], gIsMs[row]))
+  wULEB(1)
+  wValI32()
+  return 0
+}
+
+// The rep a type test reads a value of members `ms` at rep `r` at: a map as its struct, a function, which holds
+// nothing to test, as an `anyref`, else as `$eq` reads it.
+function isReadRep(r: i32, ms: i32[]): i32 {
+  const n = repNodeAt(isInnerRep(r))
+  if n is RMap { return arr(isMapHeap(ms), true) }
+  return if n is RClosure { arr(-18, true) } else { eqReadRep(r) }
+}
+
+function isReadAt(rd: EqRead, e: i32, ms: i32[]): Opnd {
+  if rd.erField == EQ_READ_SELF { return rd.erV }
+  if rd.erField >= 0 {
+    return field(rd.erV, rd.erHeap, rd.erField, isReadRep(e, ms))
+  }
+  return raw(isReadRep(e, ms), "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
+}
+
+// `$is` for row `row`: 1 when the value belongs to one of the row's tested members, by the plan
+// (`isClassesOf`): a class whose members are all covered passes on its tag, one whose content
+// decides is tested by it, and any other fails.
+export function irIsFnCode(out: u8[], row: i32): i32 {
+  const r = gIsRep[row]
+  const ts = gIsTs[row]
+  begin(I32())
+  const v = param(isReadRep(r, gIsMs[row]))
+  const boxed = isBoxed(r)
+  const classes = isClassesOf(gIsMs[row], r, ts, gIsMode[row])
+  isSlots = 1
+  const t = if boxed { isLocal(I32()) } else { ovOf(-1) }
+  if boxed { set(t, field(v, uBoxIdx, 0, I32())) }
+  for c in classes {
+    if c.icAns < 0 { return -1 }
+    if c.icAns == IS_NEVER { continue }
+    const held = isClassHeld(c, r, v, t)
+    open()
+    if c.icAns == IS_ALWAYS {
+      ret(i32(1))
+    } else if c.icTs.length == 1 && !isScalarRead(c.icRep) {
+      // The one tested member decides the class, so a part that does not belong ends the test.
+      let p = v
+      if boxed {
+        const x = isPayload(v, r, c)
+        const at = if x is OVar { x.ov } else { -1 }
+        p = isLocal(
+          if at >= 0 && at < hf.irVars.length { hf.irVars[at].vRep } else { -1 },
+        )
+        set(p, x)
+      }
+      if isContentBody(c, p) < 0 { return -1 }
+      ret(i32(1))
+    } else {
+      for x in c.icTs {
+        if isContentPlan(c.icMs, c.icRep, x) != IS_NEVER {
+          const p = if boxed { isPayload(v, r, c) } else { v }
+          returnIf(isContentTest(c.icMs, c.icRep, x, p), i32(1))
+        }
+      }
+    }
+    const b = close()
+    if held == null { putAll(b) } else { when(held, b) }
+  }
+  ret(i32(0))
+  return finish("$is", out)
+}
+
+// The next free local of the `$is` being written.
+let isSlots = 1
+
+function isLocal(rep: i32): OVar {
+  isSlots = isSlots + 1
+  return local(rep, isSlots - 1)
+}
+
+// Whether value `v` of rep `r`, its box tag `t`, is held in class `c`; null where it always is.
+function isClassHeld(c: IsClass, r: i32, v: Opnd, t: Opnd): Opnd | null {
+  if isBoxed(r) { return test("eq", t, i32(c.icTag)) }
+  const s = eqRepNullSentinel(r)
+  if !(repNodeAt(r) is RNullable) { return null }
+  const nul = if s != 0 { test("eq", v, i32(s)) } else { isNull(v) }
+  return if c.icTag == IS_NULL { nul } else { eqz(nul) }
+}
+
+// The payload of box `v` of rep `r`, whose tag is class `c`'s.
+function isPayload(v: Opnd, r: i32, c: IsClass): Opnd {
+  const x = c.icRep
+  const rec = repNodeAt(x) is RRecord
+  if !rec && !(repNodeAt(x) is RMap) { return eqArmPayload(1, v, r, x) }
+  const h = if rec { recHeapOf(x) } else { isMapHeap(c.icMs) }
+  if rec && vidHeapStatic(h) {
+    return raw(arr(h, false), "ref.cast", h, [v], 0)
+  }
+  // A record whose heap carries its tag is its own box, or a wider record in `$uBoxP`.
+  if rec && vidHeapIs(h) {
+    const o = raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn())
+    return raw(arr(h, false), "ref.cast", h, [o], 0)
+  }
+  const p = field(
+    raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
+    uBoxPIdx,
+    1,
+    arr(-18, true),
+  )
+  return raw(arr(h, false), "ref.cast", h, [p], 0)
+}
+
+// Whether a value of rep `r` is tested by comparing it as a number, boolean, atom or function id.
+function isScalarRead(r: i32): boolean { return eqRepNumKind(r) >= 0 }
+
+// Whether value `v` of class members `ms` at rep `r` belongs to one member `t`, a bool: a scalar
+// compared in place, else the pair's own `$is`.
+function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd): Opnd {
+  const lit = if isScalarRead(r) { isLitImm(r, t) } else { null }
+  if lit != null { return test("eq", v, oiOf(numRep(eqRepNumKind(r)), lit)) }
+  if isScalarRead(r) {
+    let c = i32(0)
+    for id in elabFnSetIsPassing(ms[0], t) {
+      c = op(BOOL(), "or", c, test("eq", v, i32(id)))
+    }
+    return c
+  }
+  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, r, [t], IS_PART)))
+}
+
+// Leaves the helper with 0 unless `rd`, a value's part `q`, belongs to one of its tested members.
+function isNeed(q: IsPart, rd: EqRead): i32 {
+  const p = isPartPlan(q)
+  if p != IS_TEST { return p }
+  const v = isReadAt(rd, q.ipRep, q.ipMs)
+  returnIf(eqz(isValueTest(q.ipMs, q.ipRep, q.ipTs, v)), i32(0))
+  return p
+}
+
+// Whether value `v` of members `ms` at rep `e` belongs to one of `ts`, whose plan is a test: one
+// null, tag or scalar compare in place, else a call.
+function isValueTest(ms: i32[], e: i32, ts: i32[], v: Opnd): Opnd {
+  const c = isOneClass(ms, e, ts, IS_PART)
+  if c != null && c.icAns == IS_ALWAYS {
+    const t = if isBoxed(e) { field(v, uBoxIdx, 0, I32()) } else { v }
+    return isClassHeld(c, e, v, t) ?? i32(1)
+  }
+  if c != null { return isContentTest(c.icMs, c.icRep, c.icTs[0], v) }
+  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, e, ts, IS_PART)))
+}
+
+// The body of class `c`'s content test against its one tested member, over value `v` with no box:
+// it leaves the helper with 0 on the first part that does not belong.
+function isContentBody(c: IsClass, v: OVar): i32 {
+  const r = c.icRep
+  const t = c.icTs[0]
+  const n = repNodeAt(r)
+  const text = isLitText(t)
+  if text != null { return isStrBody(v, text) }
+  if n is RRecord {
+    const row = eqRecRow(r)
+    if row < 0 {
+      return emitFail("internal: a type test's record is stored at no row")
+    }
+    for p in isPartsOf(c.icMs, r, t) {
+      const at = sFieldIndex(row, p.ipName)
+      const rd: EqRead = { erV: v, erHeap: recHeapOf(r), erAt: v, erField: at }
+      if isNeed(p, rd) < 0 { return -1 }
+    }
+    return 0
+  }
+  const count = isLocal(I32())
+  const i = isLocal(I32())
+  const ps = isPartsOf(c.icMs, r, t)
+  if ps.length == 0 { return 0 }
+  const map = n is RMap
+  const h = if map { isMapHeap(c.icMs) } else { eqRepWrapIdx(r) }
+  const bk = if map { mvValsBackOf(isMapShape(c.icMs)) } else { catBackIdxOf(eqRepKind(r), eqRepSlot(r)) }
+  const xs = isLocal(arr(bk, true))
+  set(count, field(v, h, if map { MF_COUNT } else { 1 }, I32()))
+  set(xs, field(v, h, if map { MF_VALS } else { 0 }, arr(bk, true)))
+  set(i, i32(0))
+  open()
+  exitIf(test("ge", i, count), 0)
+  const live = if map && gMapDeletes { truthy(aget(aTy(), field(v, h, MF_LIVE, arr(aTy(), true)), i)) } else { null }
+  if live != null { open() }
+  const rd: EqRead = { erV: xs, erHeap: bk, erAt: i, erField: -1 }
+  const p = isNeed(ps[0], rd)
+  if live != null { when(live, close()) }
+  set(i, add(i, i32(1)))
+  loopIn(0, close())
+  return p
+}
+
+// `isContentBody` of a string `v` against string literal `text`: its length, then its bytes.
+function isStrBody(v: OVar, text: string): i32 {
+  const bytes = cpsToUtf8(decodeStr(strToCps(quoteLex(text))))
+  const bk = isLocal(back())
+  const at = isLocal(I32())
+  const s = raw(str(), "ref.as_non_null", -1, [v], 0)
+  returnIf(test("ne", strLen(s), i32(bytes.length)), i32(0))
+  set(bk, strBack(raw(str(), "ref.as_non_null", -1, [v], 0)))
+  set(at, strStart(raw(str(), "ref.as_non_null", -1, [v], 0)))
+  let j = 0
+  while j < bytes.length {
+    returnIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), i32(0))
+    j = j + 1
+  }
+  return 0
+}
+
 // Rewrites each atom-string `$eq` among `held`, the code entries held back past the imports, once
 // every thunk is written: the interner is closed before the atom-string `$eq` is written. Its body
 // banks no span row and calls nothing, so its held entry is swapped in place.
@@ -3927,4 +4170,12 @@ function keyElemCode(e: i32): i32 {
   if s == 2 || s == 0 && eqRepIsStr(e) { return sTy() }
   if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(e) == 1 { return -1 }
   return -5
+}
+
+// The rep a key of value key code `code` is stored at: its key type's list element; -1 for a
+// scalar code or a key type with no list rep.
+function mapValKeyElemRep(code: i32): i32 {
+  const k = mapValKeyTyOf(code)
+  if k < 0 { return -1 }
+  return eqRepElem(eqRepList(repNodeOfTy(mkArrayTy(k))))
 }

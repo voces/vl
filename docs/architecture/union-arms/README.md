@@ -6,12 +6,12 @@
 
 **Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a niche
 discipline for a nullable, an interned atom for a string-literal union, an arm whose heap carries
-its tag being its own box), `is` reads the tag, or the niche or atom that stands in its place, and a
-union value delivered at another union type is retagged by a function of the two types alone, since
-one box rep serves every union; a box of numbers delivered at a number is converted at the member it
-holds, by a function of its type past its null test and the destination's. A written value is
-stored at the member `writeMemberTy` names for it, and a read after the write is narrowed to that
-member or wider.
+its tag being its own box), `is` reads the tag, niche or atom first and the content where members
+share it, and a union value delivered at another union type is retagged by a function of the two
+types alone, since one box rep serves every union; a box of numbers delivered at a number is
+converted at the member it holds, by a function of its type past its null test and the
+destination's. A written value is stored at the member `writeMemberTy` names for it, and a read
+after the write is narrowed to that member or wider.
 
 ## How it works
 
@@ -67,15 +67,16 @@ monomorphization. No reader re-derives it from a spelling.
    Every box heap is immutable, so a box of constants is one module constant
    ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
-   `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
-   value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
-   test adds a membership compare on the payload. The tag is read rather than a WasmGC `ref.test` on
-   the arm's heap type because structurally identical arms share one heap type, which no type test
-   can tell apart; where arms are distinct, `ref.test` saves nothing, since the narrowed read's cast
-   follows either way. A receiver `X | null` tested at `X` is its null test, whichever box holds
-   it (`compiler/nul_fn_test.vl:testsNonNull`, read by the `is` rung and the IR builder).
+   `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Members
+   that share a tag are told apart by content ([`ir-closed`](../ir-closed/README.md), Type tests).
+   The tag is read rather than a WasmGC `ref.test` on the arm's heap type because structurally
+   identical arms share one heap type, which no type test can tell apart; where arms are distinct,
+   `ref.test` saves nothing, since the narrowed read's cast follows either way. A receiver `X |
+   null` tested at `X` is its null test, whichever box holds it
+   (`compiler/nul_fn_test.vl:testsNonNull`, read by the `is` rung and the IR builder).
 
-The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
+The rung a boxing site or a narrowed read takes is a function of the union's rep alone; the test an
+`is` takes is a function of its operand's type and rep and the tested type.
 
 7. **Retag between union types.** Every union shares the one box rep, so `string | i32` and
    `string | i64` are the same rep and a conversion keyed on reps sees nothing to do. The retag a
