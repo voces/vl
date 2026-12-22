@@ -1,8 +1,8 @@
-// A call argument's delivered rep differs from its type only as a bundle, a wider record or a
+// A call argument's delivered rep differs from its type only as a closure, a wider record or a
 // literal built at its parameter (`elabCallArgRep`, `elabArgDeliveredTy`, compiler/emit_elab.vl).
-// The reach rows record the rep only where it is not the parameter's type: the record of one
-// closure per signature a bundle parameter is called at, or a record the call builds wider than
-// the parameter's type. `elabArgRepProbe` grades every row (wider records in the units, bundles in
+// The reach rows record the rep only where it is not the parameter's type: the closure of a lambda
+// that calls its own parameter at several signatures, or a record the call builds wider than the
+// parameter's type. `elabArgRepProbe` grades every row (wider records in the units, closures in
 // the thousands, each slot breaking the rule a million); `elabArgConvProbe` counts the converting
 // deliveries (`erArgConv`) in the units and grades them against the instance parameter in the
 // thousands.
@@ -13,15 +13,11 @@ import { call, freshSeed, stage } from "../vl/support/seed"
 
 type Grade = {
   bad: i32,
-  bundles: i32,
+  closures: i32,
   wides: i32,
   built: i32,
-  closures: i32,
-  records: i32,
   conv: i32,
   convBad: i32,
-  twins: i32,
-  delivered: i32,
 }
 
 // Check `src` on a fresh instance; the probes' grade.
@@ -30,20 +26,14 @@ function probe(src: string): Grade {
   stage(i, src)
   const _c = call(i, "checkSrc", [])
   const g = call(i, "elabArgRepProbe", [])
-  const kind = call(i, "elabArgBundleKindProbe", [])
   const conv = call(i, "elabArgConvProbe", [])
-  const twin = call(i, "elabBundleTwinProbe", [])
   const out = {
     bad: g / 1000000,
-    bundles: (g % 1000000) / 1000,
+    closures: (g % 1000000) / 1000,
     wides: g % 1000,
     built: call(i, "elabArgBuiltProbe", []),
-    closures: kind / 1000,
-    records: kind % 1000,
     conv: conv % 1000,
     convBad: conv / 1000,
-    twins: twin / 1000,
-    delivered: twin % 1000,
   }
   i.dropWasm()
   return out
@@ -51,13 +41,12 @@ function probe(src: string): Grade {
 
 // The grade as the JSON the failure shows.
 function show(g: Grade): string {
-  return "{\"bad\":\{g.bad},\"bundles\":\{g.bundles},\"wides\":\{g.wides},\"built\":\{g.built},"
-    + "\"closures\":\{g.closures},\"records\":\{g.records},\"conv\":\{g.conv},"
-    + "\"convBad\":\{g.convBad},\"twins\":\{g.twins},\"delivered\":\{g.delivered}}"
+  return "{\"bad\":\{g.bad},\"closures\":\{g.closures},\"wides\":\{g.wides},"
+    + "\"built\":\{g.built},\"conv\":\{g.conv},\"convBad\":\{g.convBad}}"
 }
 
-// The lambda captures, so its set is no id and each signature has its closure.
-const BUNDLE = "function lap(f) {\n"
+// The lambda captures and is called at two signatures: one closure with an entry for each.
+const SEVERAL = "function lap(f) {\n"
   + "  f(2.5)\n"
   + "  f(3)\n"
   + "  return f\n"
@@ -89,30 +78,13 @@ const COVARIANT = "function boundShow<T: { x: i32 | string }>(t: T) {\n"
   + "}\n"
   + "boundShow({ x: 5 })\n"
 
-// A lambda calling its own parameter at two signatures, handed to a parameter called at two, is one
-// closure taking its bundle: `use(lap)`'s slot holds that closure, not a bundle record. The two
-// records are `k(id)` and `k(dup)`, each handing a generic to `g` at its two signatures.
-const CLOSURE_BUNDLE = "function id(a) { return a }\n"
+// A lambda calling its own parameter at two signatures, handed to a parameter called at two, is
+// one closure, whose parameter takes one closure too: `use(lap)`'s slot holds it.
+const OWN_SEVERAL = "function id(a) { return a }\n"
   + "function dup(a) { return a }\n"
   + "function use(k) { print(k(id)); return k(dup) }\n"
   + "const lap = (g) => { print(g(1) + 1); return g(\"s\") }\n"
   + "print(use(lap))\n"
-
-// A record written with a bundle's shape is no bundle: the delivered-bundle fact keys a record by
-// its own index. This holds only while records do not intern by structure.
-const BUNDLE_SHAPED = "type B = { c0: (n: i32) => i32, c1: (n: f64) => f64 }\n"
-  + "function lap(f) {\n"
-  + "  print(f(3))\n"
-  + "  print(f(2.5))\n"
-  + "}\n"
-  + "function useB(r: B) {\n"
-  + "  print(r.c0(20))\n"
-  + "  print(r.c1(1.5))\n"
-  + "}\n"
-  + "function inFn(k: i32) { lap((a) => a + k) }\n"
-  + "inFn(1)\n"
-  + "const nb: B = { c0: (n: i32) => n * 2, c1: (n: f64) => n * 2.0 }\n"
-  + "useB(nb)\n"
 
 // A list literal whose leaf is a hole, handed on by a forwarder, is built at the `f64[]`
 // the called function takes, not at the `i32[]` its leaf binds.
@@ -137,11 +109,11 @@ const PLAIN = "function id<T>(x: T): T { return x }\n"
   + "print(id(\"s\"))\n"
 
 it(
-  "elab-arg-rep: a bundle parameter is delivered at its closures' record",
+  "elab-arg-rep: a lambda called at several signatures is delivered at its parameter's type",
   () => {
-    const got = probe(BUNDLE)
-    if got.bad != 0 || got.bundles < 1 {
-      fail("want a bundle rep and no break, got " + show(got))
+    const got = probe(SEVERAL)
+    if got.bad != 0 || got.closures != 0 || got.wides != 0 {
+      fail("want no rep apart from the type, got " + show(got))
     }
   },
 )
@@ -155,7 +127,7 @@ it("elab-arg-rep: a record built wider is delivered at that record", () => {
 
 it("elab-arg-rep: a plain argument is delivered at its type", () => {
   const got = probe(PLAIN)
-  if got.bad != 0 || got.bundles != 0 || got.wides != 0 {
+  if got.bad != 0 || got.closures != 0 || got.wides != 0 {
     fail("want no rep apart from the type, got " + show(got))
   }
 })
@@ -181,22 +153,11 @@ it(
 )
 
 it(
-  "elab-arg-rep: a lambda taking its own bundle is delivered as a closure, not a record",
+  "elab-arg-rep: a lambda calling its own parameter at several signatures is one closure",
   () => {
-    const got = probe(CLOSURE_BUNDLE)
-    if got.bad != 0 || got.closures != 1 || got.records != 2 {
-      fail("want a closure rep and no bundle record, got " + show(got))
-    }
-  },
-)
-
-it(
-  "elab-arg-rep: a record written with a bundle's shape is not a delivered bundle",
-  () => {
-    const got = probe(BUNDLE_SHAPED)
-    // Records interning by structure would fold `B` into the bundle and read twins 0.
-    if got.bad != 0 || got.delivered < 1 || got.twins < 1 {
-      fail("want a delivered bundle and an undelivered twin, got " + show(got))
+    const got = probe(OWN_SEVERAL)
+    if got.bad != 0 || got.closures != 1 {
+      fail("want one closure rep, got " + show(got))
     }
   },
 )

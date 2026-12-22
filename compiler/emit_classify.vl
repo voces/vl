@@ -112,7 +112,6 @@ import {
   fnNestUsed,
   fnParent,
   fnStmts,
-  fnStmtsIndexOf,
   fnValUsed,
   gHeapGlobalIdx,
   gLowMemUnused,
@@ -432,12 +431,6 @@ import {
   forInBindTy,
   fusedMapReadRecvIx,
 } from "./check_leaf_steps"
-import {
-  bundleCallSig,
-  bundleHandMemberOf,
-  bundleRetParamOf,
-  bundleSigsOfParam,
-} from "./emit_bundle"
 import { clsCensusReset } from "./emit_cls_census"
 
 // `emit_classify.vl` — the emitter's type classifiers and their supporting state: the
@@ -703,24 +696,11 @@ import {
   ekDecl,
   elabAliasStorageTy,
   elabArmFeOf,
-  elabBundleRecordOf,
-  elabCallHandMemberAt,
-  elabCallResultMember,
-  elabCallResultTy,
   elabDeclFnOf,
   elabDeliveredSlotTy,
   elabEmitNodeTy,
   elabEnclosingFn,
-  elabFnReturnsRecordAt,
   elabFrameKeyOf,
-  elabHasHolderMemberTy,
-  elabHasHolderRecords,
-  elabHasResultFact,
-  elabHasResultTy,
-  elabHasRetRecords,
-  elabHolderMemberTy,
-  elabHolderRecordAt,
-  elabHoldsRecordAnywhere,
   elabHoleFnClosed,
   elabKeyAt,
   elabKeyAtPos,
@@ -730,13 +710,9 @@ import {
   elabListFnElemTy,
   elabNarrowTermIn,
   elabNodeTyAt,
-  elabPlaceRecordAt,
-  elabPlainReturnsRecord,
   elabRepBindAt,
-  elabSlotFieldRecord,
   elabSlotInstTyAt,
   elabSlotTyAt,
-  elabThroughMemberAt,
   elabUnboundTpTy,
   fnSetTyKeep,
   isStorageRead,
@@ -1459,17 +1435,11 @@ export function fnRetVariantIndexSid(
 }
 
 // The `>X` result suffix of `fe`'s extended `$fnsig` key, read from its result type, so two
-// functions share a sig exactly when their params and result byte-match. A closure result mono
-// lowered as its bundle's record keys that record's row. "" outside the value ABI, or where no
+// functions share a sig exactly when their params and result byte-match. "" outside the value ABI, or where no
 // row holds the result.
 export function cloRetKeySuffix(fe: i32): string {
   if fe < 0 || fe >= fnStmts.length { return "" }
   const rt = cloRetResultTy(fe)
-  if fnRetHeldAsBundle(fe, rt) {
-    const br = fnBundleRetRow(fe)
-    if br == -2 { return "" }
-    if br >= 0 { return ">" + repSigSlotTokOfKind("struct", br) }
-  }
   const sk = repSigKindOfTy(rt)
   // A record result returned at its capture slot's row is keyed at that row (`fnRetCaptureRow`).
   const cr = if sk == "struct" { fnRetCaptureRow(fe) } else { -1 }
@@ -2038,31 +2008,12 @@ export function readOwesNonNullRecover(exprIx: i32, fnIx: i32): boolean {
   if ck == null { return false }
   const tw = vkNonNullRefTwin(ck)
   if tw == null { return false }
-  // A holder of a returned record beside `null` (`letCellKind`'s `nulstruct`), read narrowed past
-  // it, is that record whatever function type the read is typed at.
-  if ck == "nulstruct" && holderReadPastNull(exprIx, fnIx) { return true }
   const d = repOfNode(exprIx, fnIx)
   if d.rdKind == tw { return true }
   // A record's two niches are one heap once a declared struct is also an arm, so a
   // nullable record cell read at the other record rep recovers too.
   return (ck == "nulvariant" || ck == "nulstruct")
     && (d.rdKind == "struct" || d.rdKind == "variant")
-}
-
-// Whether binding `d`, holding a returned record whole in `fnIx`, holds `null` beside it (a map
-// read's miss).
-export function holderHoldsNull(d: i32, fnIx: i32): boolean {
-  return holderRecordSigs(d, fnIx).length > 0
-    && tyHasNullMember(scopeTyAt(d, fnIx))
-}
-
-// Whether read `exprIx` in `fnIx` is of a binding holding a returned record whole
-// (`holderRecordSigs`), narrowed past `null`.
-export function holderReadPastNull(exprIx: i32, fnIx: i32): boolean {
-  if !(nodeAt(exprIx) is Ident) { return false }
-  if holderRecordSigs(identDeclOf(exprIx), fnIx).length == 0 { return false }
-  const t = nodeTyAt(exprIx, fnIx)
-  return t >= 0 && !tyHasNullMember(t)
 }
 
 // Can the cell the read at `exprIx` names hold null, whatever the read narrows to? A
@@ -3111,8 +3062,7 @@ function bindCellGo(letIx: i32, fnIx: i32): BindCellGo {
   }
   let slot = -1
   if ownScheme {
-    slot = holderRecordRow(letIx, fnIx)
-    if slot < 0 { slot = structIndexOfLet(letIx, fnIx) }
+    slot = structIndexOfLet(letIx, fnIx)
   } else {
     const cr = if k == "struct" { letInitCaptureRow(letIx, fnIx) } else { -1 }
     slot = if cr >= 0 { cr } else { repSlotOfKind(k, ty) }
@@ -3229,136 +3179,6 @@ export function elabKeyOfFn(fnIx: i32): i32 {
   return if k >= 0 { k } else { -1 }
 }
 
-// The record signatures function `fnIx` returns as another call's value, from the
-// elaboration's result fact; none for any other function.
-export function calleeReturnsRecord(fnIx: i32): i32[] {
-  if !elabHasRetRecords() { return [] }
-  const k = elabKeyOfFn(fnIx)
-  if k >= 0 { return elabFnReturnsRecordAt(k) }
-  return elabPlainReturnsRecord(nodeSrcOr(fnIx))
-}
-
-// The record signatures call `callIx` through a field's place calls a member of, in function
-// `fnIx`, from the elaboration's slot fact; none for any other call.
-export function placeRecordSigs(callIx: i32, fnIx: i32): i32[] {
-  if !elabHasRetRecords() { return [] }
-  return elabPlaceRecordAt(nodeSrcOr(callIx), elabKeyOfFn(fnIx))
-}
-
-// The struct row of the record of signatures `sigs`, or -1.
-export function bundleRecordRowOfSigs(sigs: i32[]): i32 {
-  return bundleRecordRowOfTy(
-    if sigs.length > 0 { elabBundleRecordOf(sigs) } else { -1 },
-  )
-}
-
-// The struct row of the bundle record emitted function `fe` returns where its result is one:
-// the record of members its value's call returns, else its handed-back bundle parameter's; -2
-// where mono minted no row for it, -1 where the result is no bundle.
-export function fnBundleRetRow(fe: i32): i32 {
-  const sigs = fnBundleRetSigs(fe)
-  if sigs.length == 0 { return -1 }
-  const row = bundleRecordRowOfSigs(sigs)
-  return if row >= 0 { row } else { -2 }
-}
-
-// Whether result type `r` of emitted function `fe` is held as its bundle's record: a closure-kind
-// result mono lowered as the record its call returns or its bundle parameter hands back.
-export function fnRetHeldAsBundle(fe: i32, r: i32): boolean {
-  return r >= 0
-    && repOfTy(r).rdKind == "closure"
-    && fnBundleRetSigs(fe).length > 0
-}
-
-// The signatures of the bundle record emitted function `fe` returns: the members its value's call
-// returns, else its handed-back bundle parameter's, two or more; none where the result is no bundle.
-export function fnBundleRetSigs(fe: i32): i32[] {
-  const none: i32[] = []
-  const fx = fnStmts[fe]
-  const rec = calleeReturnsRecord(fx)
-  if rec.length >= 2 { return rec }
-  const bp = bundleRetParamOf(fx)
-  const fn = nodeAt(fx)
-  if bp < 0 || !(fn is FuncDecl) || bp >= fn.fnParams.length { return none }
-  const sigs = bundleSigsOfParam(fn.fnParams[bp])
-  return if sigs.length >= 2 { sigs } else { none }
-}
-
-// The struct row bundle record type `bt` is stored at, or -1: its own, else the row it shares
-// with a record apart from it only in its closures' types.
-export function bundleRecordRowOfTy(bt: i32): i32 {
-  if bt < 0 { return -1 }
-  const si = structRowRecordingTy(bt)
-  return if si >= 0 { si } else { repRowOfTyStruct(bt, sScanLim()) }
-}
-
-// The record signatures `const` binding `d` holds whole in function `fnIx`, from the
-// elaboration's holder fact; none for any other binding.
-export function holderRecordSigs(d: i32, fnIx: i32): i32[] {
-  if (
-    !elabHasHolderRecords()
-    || d < 0
-    || d >= P.nodes.length
-    || !(nodeAt(d) is LetDecl || nodeAt(d) is LoopVar)
-  ) {
-    return []
-  }
-  // Asked of every binding, so the instance is resolved only for one that holds a record.
-  const td = nodeSrcOr(d)
-  if !elabHoldsRecordAnywhere(td) { return [] }
-  return elabHolderRecordAt(td, elabKeyOfFn(fnIx))
-}
-
-// The one member type of a returned record that `const` binding `d` holds, or call `cfx`'s
-// value is, in function `fnIx`; -1 for none. The instance is resolved only on a fact.
-function holderOrResultMemberTy(d: i32, cfx: i32, fnIx: i32): i32 {
-  if d >= 0 {
-    const td = nodeSrcOr(d)
-    if !elabHasHolderMemberTy(td) { return -1 }
-    return elabHolderMemberTy(td, elabKeyOfFn(fnIx))
-  }
-  return callResultMemberTy(cfx, fnIx)
-}
-
-// The one member type of a returned record that `const` binding `d` holds in function `fnIx`
-// (it is called at one signature), or -1.
-export function holderMemberTy(d: i32, fnIx: i32): i32 {
-  return holderOrResultMemberTy(d, -1, fnIx)
-}
-
-// The member type call `c`'s value is, as one member of a returned record, in function `fnIx`;
-// -1 for none.
-export function callResultMemberTy(c: i32, fnIx: i32): i32 {
-  if c < 0 { return -1 }
-  const tc = nodeSrcOr(c)
-  if !elabHasResultTy(tc) { return -1 }
-  return elabCallResultTy(tc, elabKeyOfFn(fnIx))
-}
-
-// The member of a returned record call `c`'s value is used as in function `fnIx`: its index,
-// -1 for a value dropped, -2 for no fact.
-export function callResultMember(c: i32, fnIx: i32): i32 {
-  const tc = nodeSrcOr(c)
-  if !elabHasResultFact(tc) { return -2 }
-  return elabCallResultMember(tc, elabKeyOfFn(fnIx))
-}
-
-// The record type binding `d` holds whole in function `fnIx`, as mono minted it, or -1.
-export function holderRecordTy(d: i32, fnIx: i32): i32 {
-  const sigs = holderRecordSigs(d, fnIx)
-  return if sigs.length > 0 { elabBundleRecordOf(sigs) } else { -1 }
-}
-
-// The struct row of the record binding `d` holds whole in function `fnIx`, or -1.
-export function holderRecordRow(d: i32, fnIx: i32): i32 {
-  return bundleRecordRowOfTy(holderRecordTy(d, fnIx))
-}
-
-// The member of its holder's record call `callIx` through the holder takes in `fnIx`, or -1.
-export function holderCallMember(callIx: i32, fnIx: i32): i32 {
-  return elabThroughMemberAt(nodeSrcOr(callIx), elabKeyOfFn(fnIx))
-}
-
 // The table slot beside binding `stmtIx`'s cell kind `k`: its rep's slot where the rep claims
 // the cell, the map shape its type names (nullable or not), else the list row, struct row or
 // variant row its initializer delivers; any other kind reads its slot off the type it holds.
@@ -3366,8 +3186,6 @@ export function holderCallMember(callIx: i32, fnIx: i32): i32 {
 export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
   letAnnMint(stmtIx)
   if k == "reflist" || k == "nulreflist" { letListRowMint(stmtIx, fnIx) }
-  const hr = holderRecordRow(stmtIx, fnIx)
-  if hr >= 0 { return hr }
   // A map's shape is read off its type; a list's row is what its stores and initializer
   // deliver, which its type's rep cannot see.
   if k == "map" || k == "nulmap" { return letMapShapeOfTy(stmtIx, fnIx) }
@@ -3387,8 +3205,6 @@ export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
 // The variant row binding `stmtIx`'s arm cell (`letCellKind` "variant") holds, `letCellSlot`'s
 // answer for it, minting nothing.
 export function letArmCellRow(stmtIx: i32, fnIx: i32): i32 {
-  const hr = holderRecordRow(stmtIx, fnIx)
-  if hr >= 0 { return hr }
   if letBindRepClaims(stmtIx, fnIx) { return letBindRepSlot(stmtIx, fnIx) }
   return letObjLitVariantIdx(stmtIx, fnIx)
 }
@@ -3484,16 +3300,12 @@ function lckReset() {
   return 0
 }
 
-// `letCellKind`'s answer: a returned bundle's holder is that record where the build minted it,
-// nullable where its type holds null (a map read), then the rep the binding's type
+// `letCellKind`'s answer: the rep the binding's type
 // claims, a hole pin's type in this instance, the annotation's kind, else the rep kind of its type.
 function letCellKindGo(letIx: i32, fnIx: i32): VKind {
   // A keyed instance's `let` whose storage FNREP decided is held at that storage.
   const dk = fnOwnLetKind(fnStmtsPosOf(fnIx), letIx)
   if dk != null { return dk }
-  if holderRecordTy(letIx, fnIx) >= 0 {
-    return if holderHoldsNull(letIx, fnIx) { "nulstruct" } else { "struct" }
-  }
   // An un-annotated binding of a list read narrowed by `is K[]`, a name's or a field chain's, holds
   // the narrowed list, as the annotation `K[]` would.
   const d0 = nodeAt(letIx)
@@ -5994,25 +5806,6 @@ function monoFieldReadTyAt(rd: i32, fx: i32): i32 {
   return -1
 }
 
-// The lifted function of the un-annotated lambda a top-level `const` read `cfx` is bound to, where
-// it returns a record of members as a call's value; -1 otherwise.
-export function topLambdaRecordFe(cfx: i32): i32 {
-  if cfx < 0 || !(nodeAt(cfx) is Ident) { return -1 }
-  const d = identDeclOf(cfx)
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const dn = nodeAt(d)
-  if !(dn is LetDecl) || dn.letKw != "const" || dn.letType >= 0 { return -1 }
-  const v = unwrapParen(dn.letInit)
-  if v < 0 || v >= P.nodes.length { return -1 }
-  const vn = nodeAt(v)
-  // Lifting names the lambda after its binding, so the initialiser's shape is the test.
-  if !(vn is FuncDecl) { return -1 }
-  const fe = fnStmtsIndexOf(v)
-  if fe < 0 || fe >= fnStmts.length { return -1 }
-  if calleeReturnsRecord(fnStmts[fe]).length < 2 { return -1 }
-  return fe
-}
-
 // Whether a call `ix` through a callee typed `t`, a function type holding a hole, is keyed at its
 // own signature: not where its set's results split there.
 function calleeHoleKeyed(t: i32, ix: i32): boolean {
@@ -6041,20 +5834,7 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
     const hs = if tpc { instHeaderCalleeSlot(cfx) } else { -1 }
     const hk = if hs >= 0 { cloSigKeyExt(hs) } else { "" }
     if hk != "" { return hk }
-    // A call through a top-level lambda returning a record is at the lambda's own signature.
-    const tfe = topLambdaRecordFe(cfx)
-    if tfe >= 0 { return cloSigKeyExt(tfe) }
-    // A call through a bundle is at the signature of the closure it reads.
-    const bs = bundleCallSig(cfx, c.callArgs, fnIx)
-    if bs >= 0 { return sigKeyOfTy(bs) }
-    // A call through a holder of a returned record is at its member's signature.
-    const hsigs = if nodeAt(cfx) is Ident { holderRecordSigs(identDeclOf(cfx), fnIx) } else { [] }
-    const hmem = if hsigs.length > 0 { holderCallMember(callIx, fnIx) } else { -1 }
-    if hmem >= 0 && hmem < hsigs.length { return sigKeyOfTy(hsigs[hmem]) }
-    // A binding holding one member of a returned record is at that member's signature.
     const hd = if nodeAt(cfx) is Ident { identDeclOf(cfx) } else { -1 }
-    const hm = holderOrResultMemberTy(hd, cfx, fnIx)
-    if hm >= 0 { return sigKeyOfTy(hm) }
     const cre = nodeAt(cfx)
     // A field read a generic's instances share holds its pinned type per instance.
     const pk = sigKeyOfTy(monoFieldReadTyAt(cfx, fnIx))
@@ -6429,13 +6209,7 @@ export function instanceOperandTyOf(exprIx: i32, fnIx: i32): i32 {
 // The kind a `for`'s loop variable binds at in `fnIx`: the rep of the element its iterable's type
 // yields there (a map's key, a string's code unit). Null where the iterable binds no element.
 export function forInElemKind(iterIx: i32, fnIx: i32): VKind | null {
-  const k = repSigKindOfTy(forInBindTy(forInIterTyAt(iterIx, fnIx), false))
-  // A `.values()` walk over a vals slot holding a bundle's record binds that record.
-  if k == "closure" {
-    const mvs = forInMapValsSlot(iterIx, fnIx)
-    if mvs >= 0 && mvValIsRecord(mvs) { return "struct" }
-  }
-  return k
+  return repSigKindOfTy(forInBindTy(forInIterTyAt(iterIx, fnIx), false))
 }
 
 // The kind of the value a `for` over `iterIx` walks in `fnIx`: the iterable's own rep when that is a
@@ -6897,7 +6671,7 @@ export function forInMapSnaps(iterIx: i32, fnIx: i32): boolean {
 }
 
 // Whether map `recv`'s value slot stores its values at another type than its checked value type:
-// a wider record a later write builds, or a bundle's record.
+// a wider record a later write builds.
 function mapValuesHeldApart(recv: i32, fnIx: i32): boolean {
   if !exprMap(recv, fnIx) { return false }
   const sh = mapShapeOfExpr(recv, fnIx)
@@ -12499,7 +12273,7 @@ export function listRowOfExpr(exprIx: i32, fnIx: i32): i32 {
 
 // The vals-list row of the record-valued map whose `values()` call `exprIx` is, where the map's
 // slot holds its records at another row than its checked value: the row its copy is
-// built at. -1 for any other expression; a bundle-valued map is handled apart.
+// built at. -1 for any other expression.
 function heldValuesListRow(exprIx: i32, fnIx: i32): i32 {
   const cx = unwrapParen(exprIx)
   const c = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
@@ -13049,17 +12823,6 @@ export function letRefListSlot(letIx: i32, fnIx: i32) {
   const d = nodeAt(letIx)
   // A binding FNREP decided is built at its decided type's row, as the IR builds it.
   if decidedListSlot(letIx, fnIx) >= 0 { return decidedListSlot(letIx, fnIx) }
-  // A list whose elements hold a returned record whole is bound at the list of that record (B2).
-  const rs = if d is LetDecl && elabHasRetRecords() { elabSlotFieldRecord(letIx, "[]") } else { [] }
-  if (
-    rs.length >= 2
-    && d is LetDecl
-    && nodeAt(unwrapParen(d.letInit)) is ArrayLit
-  ) {
-    const bt = elabBundleRecordOf(rs)
-    const sl = if bt >= 0 { rlSlotOfTy(bt) } else { -1 }
-    if sl >= 0 { return sl }
-  }
   // A binding the checker stamped holding a tagged set's ids is built at that rep.
   const held = tyArrayElemIx(heldRepOf(letIx))
   const hs = if held >= 0 { rlSlotOfTy(held) } else { -1 }
@@ -14755,8 +14518,6 @@ export function fnReturnsClosure(t: i32) {
   const fn = nodeAt(fnStmts[t])
   if fn is FuncDecl {
     if fnHandsBackTaggedParam(fn, t) { return false }
-    // A function returning another's record as a call's value returns the record.
-    if calleeReturnsRecord(fnStmts[t]).length >= 2 { return false }
     // An annotated function-type return is a closure result regardless of how the body yields
     // it (a higher-order call the tail scan can't see), since the valtype is already kind 14.
     if fn.fnRet >= 0 && tyIsFuncType(fn.fnRet) { return true }
@@ -17115,22 +16876,6 @@ export function mapSetValStashLocal(mslot: i32): i32 {
 // `asExprNumTgtName` reads its spelling.
 export function asExprNumTgtKind(ix: i32): i32 {
   return boxTagOfPrim(primNameOf(tyPeelNul(nodeTyIxOf(ix))))
-}
-
-// The member argument `i` (`arg`) of direct call `callIx` in `fnIx` hands of its bundle: the one
-// noted, else the one the elaboration chose for the callee's annotation; -2 for neither.
-export function bundleHandMemberAt(
-  callIx: i32,
-  i: i32,
-  arg: i32,
-  fnIx: i32,
-): i32 {
-  const m = bundleHandMemberOf(arg)
-  if m != -2 { return m }
-  // A tagged set's arm is noted at itself, a source call at its source.
-  const own = elabCallHandMemberAt(callIx, i, elabKeyOfFn(fnIx))
-  const ehm = if own >= -1 { own } else { elabCallHandMemberAt(nodeSrcOr(callIx), i, elabKeyOfFn(fnIx)) }
-  return if ehm >= -1 { ehm } else { -2 }
 }
 
 // The struct row and field index `emitFieldStoreStruct` stores field target `lhsIx` at, or [] when

@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** Every class of function-holding places joined by moves has exactly one
-representation (Direct, Tag, Closure or Bundle), decided once over whole-program IR, carried by a
+representation (Direct, Tag or Closure), decided once over whole-program IR, carried by a
 set whose storage is written before any reader of storage reads it.
 
 ## How it works
@@ -36,14 +36,16 @@ lowered:
    `pcJoin` (`applyEqJoins`) until after reachability closes so comparing values or containers
    never emits value-flow or `PC_KID` edges. Value reachability is **directional** (`dirReach` /
    `dirReachTc` over `eFrom -> eTo`): `closeOverMembers`, `flipArmsOf`, `irFnrepConvNote`, and
-   `convRefuse` pair calls and bundle entries only with forward-reaching creations/conversions.
+   `convRefuse` pair calls and closure entries only with forward-reaching creations/conversions.
 3. **Decide.** The rep is a pure function of the members and their reach: one member with no
    captures is `Direct`; a closed set with no captures is `Tag` (an `i32` member index); a class
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
-   signatures is a `Bundle`: one value holding one instance per signature, never a widened join.
-   `Bundle(S)`, one component per call signature in the class, is correct for any class, so every
-   other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
-   in for a class called at two or more signatures. A nullable place (`F | null`) is decided as
+   signatures is one closure with one entry per signature, never a widened join, whether or not a
+   member captures. Every place holding such a class is typed at the class's first signature in
+   text order (`compiler/emit_elab.vl:classSigAdd`), so all of them share one storage, and each
+   call is keyed at its own signature (`compiler/emit_elab.vl:elabStoredCallSig`). A closure with
+   an entry per signature is correct for any class, so every other choice is an optimisation,
+   never a capability. A nullable place (`F | null`) is decided as
    its function type and keeps its `| null` (`compiler/ir_fnrep.vl:slotLeafMint`): a Tag stores
    the id in the `i32 | null` box, registered where the reach walk meets a closed `F | null`
    (`compiler/nul_fn_test.vl:nulFnIdTyNoted`, through `collectTyReachRegisterGo`), and the re-type
@@ -62,9 +64,9 @@ lowered:
    Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
-   signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
-   decision records per call: a Closure class called at several signatures stores one entry per
-   key in `$closure_k` (member-at-signature).
+   signature (the closure struct is signature-free). A Closure class called at several signatures
+   stores one entry per key in `$closure_k`, and a call loads the entry at its own key, which the
+   decision records per call (member-at-signature).
    A member's instance at each call key of its class is demanded once, from the class's composed
    calls, before the elaboration round that reads it; no instance is demanded from a binding's set
    or an argument's spelling. The check-time composition unites the parameter places whose

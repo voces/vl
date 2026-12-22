@@ -641,7 +641,6 @@ import {
 import { capMemoNoteEdit, fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
 import {
   arrLitElemName,
-  bundleRecordRowOfTy,
   captureCountOf,
   ctnArmsAt,
   exprArray,
@@ -702,11 +701,6 @@ import {
 } from "./emit_nullable_rets"
 import { tyReachesFuncD } from "./emit_obj_lit_fits"
 import {
-  bundleHandMemberNote,
-  bundleParamNote,
-  bundleReset,
-} from "./emit_bundle"
-import {
   repCanonId,
   repPinTyOverRow,
   repRowId,
@@ -740,7 +734,6 @@ import {
 } from "./emit_ty_canon"
 import {
   ELAB_REP_NO_ROW,
-  bundleRecordTyOf,
   ekNames,
   ekTys,
   elabAliasNote,
@@ -752,7 +745,6 @@ import {
   elabCallArgTysAgreed,
   elabCallBindTy,
   elabCallClassSigs,
-  elabCallHandMember,
   elabCallKeyBinding,
   elabCallParamRowTy,
   elabCallParamTy,
@@ -764,8 +756,6 @@ import {
   elabCbParamRowTy,
   elabClosedSigAtPins,
   elabDeclOnePin,
-  elabDeliveredBundleSigs,
-  elabDeliveredBundles,
   elabDeliveredSlotTy,
   elabDemand,
   elabFnUnionArmAt,
@@ -779,15 +769,12 @@ import {
   elabInstSlotAt,
   elabInstSpelling,
   elabInstTyAt,
-  elabIsBundleTy,
   elabKeyAt,
   elabKeyAtPos,
   elabKeyBodyRefused,
   elabLamInheritedOwn,
   elabLamKeyOf,
   elabLamParamSigs,
-  elabLamProducerList,
-  elabLamProducerSigs,
   elabListFnElemTyAt,
   elabMakerTwinHeld,
   elabMemberKeyAt,
@@ -807,17 +794,9 @@ import {
   elabRetParamOf,
   elabRetTaggedJoinTy,
   elabSigTyClosed,
-  elabSlotFieldRecord,
   elabSlotNote,
-  elabSlotRecCount,
-  elabSlotRecDeclAt,
   elabSlotSetCalls,
   elabSlotTyAt,
-  elabSlotUnionCallsAt,
-  elabSlotUnionCount,
-  elabSlotUnionDeclAt,
-  elabSlotUnionReadersAt,
-  elabSlotUnionRecsAt,
   elabSpecBindOf,
   elabSrcDecl,
   elabStampAt,
@@ -891,12 +870,7 @@ import {
   tyIsArmedDeferredJoin,
   tyIsTpJoinUnion,
 } from "./check_tp_join"
-import {
-  binArithOp,
-  mkUnionTy,
-  numUnionMinted,
-  tyIsNumUnion,
-} from "./check_union_mint"
+import { binArithOp, numUnionMinted, tyIsNumUnion } from "./check_union_mint"
 import {
   elabFnListClosedLit,
   elabMakerCallSig,
@@ -6161,7 +6135,7 @@ function monoShAliasBind(origFe: i32, ns: string[], ts: i32[]) {
 // Callee identifiers resolved through a `let` alias chain: their calls are never re-spelled to
 // the lambda's instance, since the alias may hold another value at run time.
 let monoNoRename: i32[] = []
-// Reads a bundle hands whole: each signature instances the binding afresh, which no write
+// Reads handed to a parameter called at several signatures: each signature instances the binding afresh, which no write
 // forces, so they are kept from rename without being taken as a reassigned binding's.
 let monoBundleReads: i32[] = []
 // Callee identifiers that read a `let`/`const`, keyed to that binding, once renamed to an instance.
@@ -8989,9 +8963,6 @@ function monoMakeInstanceParams(
         }
         synthed = true
       }
-      // A bundle's parameter is known by its pin type; a same-shaped record can share its row.
-      const bs = elabDeliveredBundleSigs(pinTys[pj])
-      if nt >= 0 && bs.length > 0 { bundleParamNote(nt, bs) }
       // The pinned concrete param type is recorded on the instance's annotation node,
       // and `pinTy` is that index. A synthesized node already carries it; the original
       // declaration's node carries the checker's generic-frame resolution instead.
@@ -9361,7 +9332,7 @@ function monoCallInstByName(calleeIx: i32, instFe: i32, instName: string) {
 }
 
 // The instance's return annotation node: `elabRetOf` substituted through its binding, or the rep
-// `retRep` its returned parameter is delivered at where that is a bundle's or a wider record, or
+// `retRep` its returned parameter is delivered at where that is a wider record, or
 // `heldRet` (`instHeldRetTy`); the declared node where it names no type parameter; -1 for none, -2 when
 // a union it mints cannot be registered. `ELAB_REP_NO_ROW` is a recorded failure.
 function monoInstanceRet(
@@ -9382,11 +9353,6 @@ function monoInstanceRet(
         + fn.fnName
         + "` by the call building it, so the rep its returned parameter takes is unknown",
     )
-  }
-  // A parameter delivered as a bundle's record and returned whole is returned as that record.
-  if fn.fnRet < 0 && retRep >= 0 && elabIsBundleTy(retRep) {
-    const brow = bundleRecordRowOfTy(retRep)
-    if brow >= 0 && brow < sNames.length { return synthTypeRefOfTy(retRep, -1) }
   }
   let r = elabRetOf(ek)
   // A parameter delivered at a wider record than its type is returned at that record.
@@ -15187,154 +15153,6 @@ function monoNoteFieldReadTy(rd: i32, fx: i32, ft: i32) {
   return 0
 }
 
-// Each binding the elaboration found holding a returned record of members whole in a slot is typed
-// at that record before the walk, in the binding's own frame, whatever the walk reaches (B2).
-function monoSlotRecordsApply(): i32 {
-  const done: i32[] = []
-  let i = 0
-  while i < elabSlotRecCount() {
-    const at = elabSlotRecDeclAt(i)
-    const dn = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    if dn is LetDecl && !i32ListHas(done, at) {
-      done.push(at)
-      if dn.letType < 0 && dn.letInit >= 0 {
-        if monoPinSlotRecords(dn, at, monoTopFrameOf(at)) < 0 { return -1 }
-      }
-    }
-    i = i + 1
-  }
-  // A fresh `Map()` whose value slot holds records of different signatures is typed at the union
-  // of their rows, and each store's call at the row of the record it returns.
-  i = 0
-  while i < elabSlotUnionCount() {
-    const at = elabSlotUnionDeclAt(i)
-    const dn = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    const lx = if dn is LetDecl { unwrapParen(dn.letInit) } else { -1 }
-    const ot = if lx >= 0 { nodeTyIxOf(lx) } else { -1 }
-    const om = if ot >= 0 && ot < T.tys.length { tyAt(ot) } else { null }
-    if dn is LetDecl && dn.letType < 0 && om is TyMap && !i32ListHas(done, at) {
-      done.push(at)
-      const bts: i32[] = []
-      for sigs in elabSlotUnionRecsAt(i) {
-        const bt = monoBundleRecordAt(bundleRecordTyOf(sigs), lx)
-        if bt < 0 { return -1 }
-        bts.push(bt)
-      }
-      const mt = mkMapTy(tyKeyOf(om), mkUnionTy(bts), 0)
-      if tyIsEmitRepresentable(mt) {
-        dn.letType = synthTypeRefOfTy(mt, -1)
-        nodeTyRecord(lx, mt)
-        // A `const` read of the map holds the union beside its miss, as its read does.
-        const ru = mkNullableTy(mkUnionTy(bts))
-        for g in elabSlotUnionReadersAt(i) {
-          const gn = nodeAt(g)
-          if gn is LetDecl && gn.letType < 0 {
-            nodeTyRecord(g, ru)
-            nodeTyRecord(unwrapParen(gn.letInit), ru)
-          }
-        }
-        const picks: i32[] = []
-        const calls = elabSlotUnionCallsAt(i, picks)
-        let j = 0
-        while j < calls.length && j < picks.length {
-          if picks[j] >= 0 && picks[j] < bts.length {
-            nodeTyRecord(calls[j], bts[picks[j]])
-          }
-          j = j + 1
-        }
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// Types each field of the un-annotated record literal `d` binds at `at` in frame `ctx` that holds a
-// returned record of members whole (`elabSlotFieldRecord`) at that record's row, with the literal
-// and the field's reads; -1 where no row is minted for it.
-function monoPinSlotRecords(d: LetDecl, at: i32, ctx: i32): i32 {
-  const lx = unwrapParen(d.letInit)
-  const lit = if lx >= 0 && lx < P.nodes.length { nodeAt(lx) } else { null }
-  if lit is ArrayLit { return monoPinSlotRecordList(d, lit, lx, at, ctx) }
-  if lit is Call { return monoPinSlotRecordMap(d, lx, at, ctx) }
-  const ot = nodeTyIxOf(lx)
-  if !(lit is ObjLit) || ot < 0 || ot >= T.tys.length { return 0 }
-  const o = tyAt(ot)
-  if !(o is TyObj) { return 0 }
-  const tys: i32[] = []
-  for t in o.objFieldTypes { tys.push(t) }
-  let any = false
-  for fi in lit.objFields {
-    const f = nodeAt(fi)
-    if f is FieldInit {
-      const sigs = elabSlotFieldRecord(at, f.fiName)
-      let k = 0
-      while k < o.objFieldNames.length && o.objFieldNames[k] != f.fiName {
-        k = k + 1
-      }
-      if sigs.length >= 2 && k < tys.length {
-        const bt = monoBundleRecordAt(bundleRecordTyOf(sigs), f.fiValue)
-        if bt < 0 { return -1 }
-        nodeTyRecord(unwrapParen(f.fiValue), bt)
-        monoRetypeSlotReads(ctx, at, "f." + f.fiName, bt)
-        tys[k] = bt
-        any = true
-      }
-    }
-  }
-  if any {
-    const rt = mkObjTy(o.objFieldNames, tys)
-    monoClosedRecordOwnRow(rt)
-    monoSupersededObjTys.push(ot)
-    nodeTyRecord(lx, rt)
-    monoGradualObjList.push(lx)
-  }
-  return 0
-}
-
-// `monoPinSlotRecords` for the list literal `lit` at `lx`: its elements, the list and its element
-// reads take the record its slot holds, and the binding the list of it.
-function monoPinSlotRecordList(
-  d: LetDecl,
-  lit: ArrayLit,
-  lx: i32,
-  at: i32,
-  ctx: i32,
-): i32 {
-  const sigs = elabSlotFieldRecord(at, "[]")
-  if sigs.length < 2 { return 0 }
-  const bt = monoBundleRecordAt(bundleRecordTyOf(sigs), lx)
-  if bt < 0 { return -1 }
-  const row = bundleRecordRowOfTy(bt)
-  if row < 0 || row >= sNames.length { return 0 }
-  for e in lit.arrElems { nodeTyRecord(unwrapParen(e), bt) }
-  const lt = mkArrayTy(bt)
-  d.letType = synthTypeRefOfTy(lt, -1)
-  nodeTyRecord(lx, lt)
-  monoRetypeSlotReads(ctx, at, "e", bt)
-  return 0
-}
-
-// `monoPinSlotRecords` for the fresh `Map()` at `lx`: the map and the binding take a map of the
-// record its value slot holds, and its index and `get` reads that record or null.
-function monoPinSlotRecordMap(d: LetDecl, lx: i32, at: i32, ctx: i32): i32 {
-  const sigs = elabSlotFieldRecord(at, "[]")
-  const ot = nodeTyIxOf(lx)
-  if sigs.length < 2 || ot < 0 || ot >= T.tys.length { return 0 }
-  const om = tyAt(ot)
-  if !(om is TyMap) { return 0 }
-  const bt = monoBundleRecordAt(bundleRecordTyOf(sigs), lx)
-  if bt < 0 { return -1 }
-  const mt = mkMapTy(tyKeyOf(om), bt, 0)
-  if !tyIsEmitRepresentable(mt) { return 0 }
-  d.letType = synthTypeRefOfTy(mt, -1)
-  nodeTyRecord(lx, mt)
-  const nt = mkNullableTy(bt)
-  monoRetypeSlotReads(ctx, at, "e", nt)
-  monoRetypeMethodReads(ctx, at, "get", nt)
-  return 0
-}
-
 // `monoPinRecordFields` for the field `name` initialized with `val`.
 function monoPinRecordField(at: i32, name: string, val: i32, ctx: i32): i32 {
   const lf: i32[] = [ctx, at]
@@ -18323,32 +18141,6 @@ function monoAliasLetLamFe(ix: i32, ctx: i32): i32 {
   return identClosureFeOfRead(wl[0], wl[1])
 }
 
-// Coerces each function named as a positional argument of call `n`, where the callee's pinned
-// type takes a bundle there, at each of the bundle's signatures.
-function monoCoerceBundleArgs(n: Call, ctx: i32): i32 {
-  const an = monoCalleeAnnNode(n.callFn, ctx)
-  const at = if an >= 0 { nodeTyIxOf(an) } else { -1 }
-  if at < 0 || at >= T.tys.length || elabDeliveredBundles().length == 0 {
-    return 0
-  }
-  const f = tyAt(at)
-  if !(f is TyFunc) { return 0 }
-  let i = 0
-  while i < n.callArgs.length && i < f.fnParamTypes.length {
-    const bs = elabDeliveredBundleSigs(f.fnParamTypes[i])
-    if bs.length > 0 && nodeAt(unwrapParen(n.callArgs[i])) is Ident {
-      // The read stays the generic, so each signature instances it afresh.
-      monoNoRename.push(unwrapParen(n.callArgs[i]))
-      monoBundleReads.push(unwrapParen(n.callArgs[i]))
-      for sg in bs {
-        if (monoCoerceFnValueName(n.callArgs[i], ctx, sg) < 0) { return -1 }
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // Coerces each function named as a positional argument of call `n` at the parameter type the
 // callee value's concrete function type gives it, declared or as the elaboration types it in this
 // instance, where `dfe`, the callee's slot, declares none; a type naming a type variable or a hole
@@ -18357,7 +18149,6 @@ function monoCoerceAtValueParams(n: Call, dfe: i32, ctx: i32): i32 {
   for nm in n.callArgNames {
     if nm != "" { return 0 }
   }
-  if monoCoerceBundleArgs(n, ctx) < 0 { return -1 }
   let ct = nodeTyIxOf(n.callFn)
   if ct < 0 || ct >= T.tys.length { return 0 }
   // An open callee reads the type the elaboration gives it in this instance, and spells its
@@ -21354,16 +21145,9 @@ function monoTwoListArgFail(
   return 0
 }
 
-// The slot built for bundle field `k` of `sigs` from the lambda literal `x` read in function
-// `fnIx`, as the row records it; -1 where the row holds none.
-export function monoBundleFe(x: i32, fnIx: i32, sigs: i32[], k: i32): i32 {
-  if k < 0 || k >= sigs.length { return -1 }
-  return monoCadRowFe(elabSrcDecl(unwrapParen(x)), monoCadInstOf(fnIx), sigs[k])
-}
-
 // The slot built for the function read `x` in function `fnIx` at signature `sig`, as the row
 // records it; -1 where the row holds none.
-export function monoBundleReadFe(x: i32, fnIx: i32, sig: i32): i32 {
+export function monoReadFeAt(x: i32, fnIx: i32, sig: i32): i32 {
   const r = unwrapParen(x)
   const fe = monoCadRowFe(r, monoCadInstOf(fnIx), sig)
   if fe >= 0 || r < 0 || !(nodeAt(r) is Ident) { return fe }
@@ -21426,8 +21210,8 @@ function monoCadRowFe(site: i32, inst: i32, sig: i32): i32 {
 }
 
 // Where the callee's instance calls its parameter `i` at two or more signatures, pins the parameter
-// at the bundle record the elaboration delivers call `callIx`'s argument `arg` at, and builds its
-// members. 0, -1 on a failure, or 1 where the argument is no bundle.
+// at the first of them and builds each function call `callIx`'s argument `arg` names. 0, -1 on a
+// failure, or 1 where the instance calls it at one.
 function monoElabBundlePin(
   arg: i32,
   i: i32,
@@ -21438,7 +21222,7 @@ function monoElabBundlePin(
 ): i32 {
   const sigs = elabCallClassSigs(monoCallTplOf(callIx), i)
   if sigs.length < 2 { return 1 }
-  if monoBundleMembers(arg, sigs, sigs[0], ctx) < 0 { return -1 }
+  if monoBundleMembers(arg, sigs, ctx) < 0 { return -1 }
   const nm = monoConcreteFnTyName(sigs[0])
   if nm == "" { return 1 }
   // The other signatures name the class beside the pin.
@@ -21456,10 +21240,10 @@ function monoElabBundlePin(
   return 0
 }
 
-// Instances each function value `arg` names at every one of `sigs`, in frame `ctx`, and gives
-// their bundle record `bt` its row: a hole lambda literal, a read of a generic or of a function
-// nested in this frame, or a choice of them. 0, or -1 on a failure.
-function monoBundleMembers(arg: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
+// Instances each function value `arg` names in frame `ctx`: a read of a generic at every one of
+// `sigs`, a hole lambda literal or a function nested in this frame at the first, or a choice of
+// them. 0, or -1 on a failure.
+function monoBundleMembers(arg: i32, sigs: i32[], ctx: i32): i32 {
   const x = unwrapParen(arg)
   const lv: i32[] = []
   if x >= 0 && nodeAt(x) is IfStmt {
@@ -21468,9 +21252,7 @@ function monoBundleMembers(arg: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
     lv.push(x)
   }
   for l in lv {
-    if l >= 0
-      && nodeAt(l) is Ident
-      && monoBundleNamedPin(l, sigs, bt, ctx) < 0 {
+    if l >= 0 && nodeAt(l) is Ident && monoBundleNamedPin(l, sigs, ctx) < 0 {
       return -1
     }
     if l >= 0 && nodeAt(l) is FuncDecl {
@@ -21484,7 +21266,7 @@ function monoBundleMembers(arg: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
 // `monoBundleMembers` for a generic named by read `x`, or a function nested in this frame, handed
 // to a parameter called at each of `sigs`: its instance at each is built. 0, -1 on a failure, or 1
 // where the read is neither.
-function monoBundleNamedPin(x: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
+function monoBundleNamedPin(x: i32, sigs: i32[], ctx: i32): i32 {
   const nested = identClosureFeOfRead(x, ctx) >= 0
   if !monoCalleeIsGeneric(x) && !nested { return 1 }
   const d = identDeclOf(x)
@@ -21493,8 +21275,8 @@ function monoBundleNamedPin(x: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
     if tyHasTyVar(sg) || !(sf is TyFunc) { return 1 }
     if !nested && elabMemberKeyAt(d, sf.fnParamTypes, -1) < 0 {
       return emitFailAt(
-        "emitProgram: monomorphize: a generic handed as a bundle has no instance at one of its "
-          + "signatures",
+        "emitProgram: monomorphize: a generic called at several signatures has no instance at one "
+          + "of them",
         x,
       )
     }
@@ -21509,23 +21291,8 @@ function monoBundleNamedPin(x: i32, sigs: i32[], bt: i32, ctx: i32): i32 {
   return 0
 }
 
-// Gives bundle record `bt` its row; `bt`, or -1 where no row is minted for it.
-function monoBundleRecordAt(bt: i32, at: i32): i32 {
-  monoClosedRecordOwnRow(bt)
-  const row = bundleRecordRowOfTy(bt)
-  if row < 0 || row >= sNames.length {
-    emitFailAt(
-      "emitProgram: monomorphize: a lambda called at two signatures has no row for its closures",
-      at,
-    )
-    return -1
-  }
-  return bt
-}
-
-// `monoPinHoleParam`'s closure bundle: where call `callIx` delivers its argument `i`, the hole
-// lambda `arg`, as the closure taking its own parameter's bundle (`elabCallArgRep`), pins the
-// parameter at that closure. 0, -1 on a failure, or 1 where the argument is no such lambda.
+// Where call `callIx` delivers its argument `i`, the hole lambda `arg`, as a closure whose own
+// parameter is called at several signatures (`elabCallArgRep`), pins the parameter there. 0, -1 on a failure, or 1 where the argument is no such lambda.
 function monoClosureBundlePin(
   callIx: i32,
   i: i32,
@@ -21565,8 +21332,8 @@ function monoClosureBundlePin(
   const an = monoFnPinAt(arg, ctx, ft, -1, tyOut)
   if an == "" {
     return emitFailAt(
-      "emitProgram: monomorphize: a lambda called at two signatures cannot be built as a closure "
-        + "taking their bundle",
+      "emitProgram: monomorphize: a lambda calling its parameter at several signatures cannot be "
+        + "built as a closure",
       arg,
     )
   }
@@ -21588,17 +21355,10 @@ function monoPinHoleParam(
   pinned: string[],
   pinTys: i32[],
 ): i32 {
-  // A parameter the checker already decided is not a hole: the instance pins it at the
-  // elaboration's type for it, or its own where the function binds nothing; "" keeps the
-  // argument-derived pin.
-  // A bundle handed to a parameter bound to one closure hands the member at its type.
-  const hm = elabCallHandMember(monoCallTplOf(callIx), i)
-  if hm >= -1 { bundleHandMemberNote(args[i], hm) }
-  // A lambda the callee calls at two or more signatures is handed as a bundle.
+  // A function the callee calls at two or more signatures is one closure with an entry for each.
   const bun = monoElabBundlePin(args[i], i, callIx, ctx, pinned, pinTys)
   if bun != 1 { return bun }
-  // A hole lambda that calls its own parameter at two or more signatures, handed to a parameter
-  // the callee only calls, is a closure taking that parameter's bundle.
+  // So is what a hole lambda calling its own parameter at two or more signatures takes.
   const cbun = monoClosureBundlePin(callIx, i, args[i], ctx, pinned, pinTys)
   if cbun != 1 { return cbun }
   // A tagged set's value, or a list or map of its ids, is handed on as the elaboration binds the
@@ -22198,8 +21958,7 @@ function monoPinAnnotatedParam(
       }
     }
   } else {
-    // A generic the instance calls at two or more signatures is handed as a bundle, as it is to a
-    // hole.
+    // A generic the instance calls at two or more signatures is one closure, as at a hole.
     if tpBare {
       const bun = monoElabBundlePin(args[i], i, callIx, ctx, pinned, pinTys)
       if bun != 1 {
@@ -22722,9 +22481,6 @@ function monoPinTyParamComposite(
     monoDeclParamTysOf(decl, params.length),
   )
   const own = topFnOwnerOf(decl)
-  // A bundle handed to a function-typed parameter hands the member at its type.
-  const hm = elabCallHandMember(monoCallTplOf(callIx), i)
-  if hm >= -1 { bundleHandMemberNote(args[i], hm) }
   // Whether a rung below answers the argument's type: a function-type param (`f: (A, T) => A`)
   // binds from the closure argument's function type, any other composite (`Box<T>`, `{a:T}`) from
   // its concrete value type.
@@ -26832,7 +26588,6 @@ function cadRowReset() {
   cadWalkFn = []
   cadPendRows = []
   cadPendClones = []
-  bundleReset()
   return 0
 }
 
@@ -27368,7 +27123,6 @@ export function monomorphize(stmts: i32[]) {
   monoFlowReads(reachStmts, reachFns)
   monoWrittenLetGenSnap()
   monoInertReach(reachStmts, reachFns)
-  if monoSlotRecordsApply() < 0 { return -1 }
   // The declarations before the walk: a clone that keeps holes pads `monoGen` past the instances
   // the walk appends, which are walked on creation and must not be walked again.
   const nPre = monoGen.length
@@ -27402,15 +27156,6 @@ export function monomorphize(stmts: i32[]) {
       if monoWalkFnBody(fnStmts[fe2]) < 0 { return -1 }
     }
     fe2 = fe2 + 1
-  }
-  // A hole lambda written into a slot holding a record is instanced at each of its signatures, in
-  // its own frame.
-  for pl in elabLamProducerList() {
-    const ps = elabLamProducerSigs(pl)
-    const pbt = if ps.length >= 2 { bundleRecordTyOf(ps) } else { -1 }
-    const pf = monoTopFrameOf(pl)
-    // A read of a generic or hole-parameter function is instanced as a bundle read of it.
-    if pbt >= 0 && monoBundleMembers(pl, ps, pbt, pf) < 0 { return -1 }
   }
   if monoCloCoerceBuild() < 0 { return -1 }
   // Lambdas the flow table pins come first: the table's classes already span every binding a

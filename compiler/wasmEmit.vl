@@ -15,14 +15,10 @@ import {
   assignTargetReReads,
   binMixHardF64,
   boxedArmOfMember,
-  bundleRecordRowOfSigs,
   callIsArrSlice,
   callIsMapFilter,
-  callResultMember,
-  callResultMemberTy,
   callTyClosedIn,
   calleeIsVoidExtern,
-  calleeReturnsRecord,
   calleeReturnsVoidOfRead,
   capCellName,
   capCellTargetOf,
@@ -40,7 +36,6 @@ import {
   cmKeysBack,
   coalHoleNulNumRead,
   defExprNullable,
-  elabKeyOfFn,
   exprArray,
   exprIsClosure,
   exprIsF32,
@@ -83,8 +78,6 @@ import {
   forInPairValsSlot,
   globalCellKind,
   globalCellStructIdx,
-  holderCallMember,
-  holderRecordSigs,
   identIsBoundClosure,
   identIsEnvCapture,
   identLetOfRead,
@@ -133,7 +126,6 @@ import {
   optChainStructIdxOf,
   optLeafDecodesStr,
   placeReadContainerAt,
-  placeRecordSigs,
   readCellHoldsNullRef,
   refListReadUnboxOf,
   refListSlotOfExpr,
@@ -149,7 +141,6 @@ import {
   stmtIsTailValue,
   structIndexOfExpr,
   structIndexOfObjCtx,
-  topLambdaRecordFe,
   unionNameOfRead,
   unionNameRowOfExpr,
 } from "./emit_classify"
@@ -306,7 +297,6 @@ import { cloLifted, cloLiftedFes } from "./ir_lift"
 export {
   MemAddrPlan,
   NarrowedMapReadArm,
-  bundleHandMemberAt,
   cloCellReaches,
   fieldStoreNarrowedAt,
   fieldStoreStructAt,
@@ -566,12 +556,6 @@ import { esGetterReach } from "./check_effect_rows"
 import { primTyIxOfName } from "./check_decl_scan"
 import { repSlotOfKind } from "./emit_rep_slot"
 import {
-  bundleFieldOfCall,
-  bundleParamOfRead,
-  bundleRetParamOf,
-  bundleSigsOfParam,
-} from "./emit_bundle"
-import {
   nodeArrayElemIsNulLitUnion,
   nodeTyCarry,
   nodeTyExcludesNull,
@@ -589,10 +573,6 @@ import {
 } from "./check_node_tys"
 import { keyHasPrefix } from "./check_places"
 import {
-  elabCallKeepsRecordAt,
-  elabDeliveredBundleSigs,
-  elabDeliveredBundles,
-  elabHasTypedReads,
   elabKeyAt,
   elabLetAssigned,
   elabNestedCopyOnChain,
@@ -600,8 +580,6 @@ import {
   elabSpreadRunNote,
   elabSrcDecl,
   elabStampAt,
-  elabStoreMemberOf,
-  elabTypedReadMemberAt,
   elabValueSlotUncalled,
   luOvEnter,
   luOvLeave,
@@ -680,7 +658,6 @@ import {
   TY_NEVER,
   TY_NULL,
   TyArray,
-  TyFunc,
   TyMap,
   TyNullable,
   TyObj,
@@ -1144,7 +1121,6 @@ import {
   globalNameIsNonConstSid,
   isNulScalarListKind,
   memberCallYieldsValue,
-  paramStructIdxOf,
   vtKindOfParam,
   vtKindOfType,
 } from "./emit_nullable_rets"
@@ -1166,7 +1142,7 @@ import {
   structRowOfRecordTy,
   variantRowFieldStoresAtom,
 } from "./emit_shape_rows"
-import { sigKeyOfTy, sigKeyRetIsVoid, sigKeyRetKind } from "./emit_sig_tokens"
+import { sigKeyRetIsVoid, sigKeyRetKind } from "./emit_sig_tokens"
 import {
   NICHE_NUL_LIT,
   NICHE_NUL_MAP,
@@ -1238,7 +1214,6 @@ import {
   memberDeclOf,
   memberMethodOf,
   nodeSrcOf,
-  nodeSrcOr,
   sidOfNode,
 } from "./symbols"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
@@ -1255,8 +1230,6 @@ import {
   repNodeOfTy,
   repOfNode,
   repOfTy,
-  repRowOfTyStruct,
-  repScanLim,
   repSigKindOfTy,
   repVariantShapeRowOf,
   rlElemKindAt,
@@ -1430,7 +1403,7 @@ export function capCacheBuild() {
 // The arm record field `fi` of struct row `si` takes value `valIx` at, in
 // `emitStructFieldValue`'s order: a refusal, a conversion, or `plain`, the value as itself.
 // `pastNull` once an explicit `null` found no null of the field's own.
-export type StructFieldArm = "mapClash" | "holder" | "noKind" | "nested" | "cloArray" | "lambda"
+export type StructFieldArm = "mapClash" | "noKind" | "nested" | "cloArray" | "lambda"
   | "explicitNull" | "refSlot" | "union" | "f64" | "i64" | "f32" | "nulStrAtom" | "strAtom"
   | "nulnone" | "armDelivery" | "plain"
 export function structFieldArmOf(
@@ -1449,9 +1422,6 @@ export function structFieldArmOf(
       return "mapClash"
     }
   }
-  // A holder stored into a field of one closure type stores its record's member of that type.
-  const sm = elabStoreMemberOf(nodeSrcOr(valIx))
-  if sm >= 0 && emitHolderRead(valIx, fnIx) { return "holder" }
   const sk = fieldRowKind(sFieldStart[si] + fi)
   if sk == null { return "noKind" }
   // A struct value goes only into a record-ref field or a box-union field.
@@ -5316,11 +5286,10 @@ export function recordArmsUnboxOwedAt(
 // table: the delivery then emits unchanged rather than reading `variantHeap(-1)`.
 
 // How the start function writes global `gst`'s initializer value into a cell of kind `gck`:
-// a bundle holder's member, a numeric widening, a union-valued map read's box, a union box, a
+// a numeric widening, a union-valued map read's box, a union box, a
 // bare arm's struct, a generic alias's closure, a `null`-typed init's effects, a literal atom's
 // string, or the expression itself. Both the legacy writer and the IR's start body read it.
-export type StartInitArm = "holder"
-  | "widen"
+export type StartInitArm = "widen"
   | "mapBox"
   | "unionBox"
   | "variant"
@@ -5331,7 +5300,6 @@ export type StartInitArm = "holder"
 export function startInitArmOf(gst: i32, gck: VKind): StartInitArm {
   const g = nodeAt(gst)
   if !(g is LetDecl) { return "plain" }
-  if typedHolderMember(gst, -1) >= 0 { return "holder" }
   if gck == "f32" || gck == "f64" || gck == "i64" { return "widen" }
   if letNulMapReadUnionBox(gst, -1) { return "mapBox" }
   if gck == "union" { return "unionBox" }
@@ -10556,9 +10524,7 @@ function unknownCallRoutesRef(c: Call, callee: Ident, fnIx: i32): boolean {
   const intrHere = isNumIntrinsicName(callee.identName)
     && !identNameIsBoundAt(callee.identName, fnIx, c.callFn)
     && globalIndexOf(callee.identName) < 0
-  return !intrHere
-    && (exprIsClosure(c.callFn, fnIx)
-    || bundleParamOfRead(c.callFn, fnIx) >= 0)
+  return !intrHere && exprIsClosure(c.callFn, fnIx)
 }
 
 // Whether call `c` of `callee` reaches the numeric intrinsics in `fnIx`, as
@@ -10596,8 +10562,7 @@ export function userFnCallTarget(c: Call, callee: Ident, fnIx: i32): i32 {
 }
 
 // Whether `emitCallCoreUserFn` sends call `c` to `emitCallRef`, given `target` from
-// `userFnCallTarget`: a live closure binding or bundle parameter of the name outranks the
-// function, and a name with none routes by `unknownCallRoutesRef`. A later local does not.
+// `userFnCallTarget`: a live closure binding of the name outranks the function, and a name with none routes by `unknownCallRoutesRef`. A later local does not.
 export function userFnCallRoutesRef(
   c: Call,
   callee: Ident,
@@ -10605,13 +10570,8 @@ export function userFnCallRoutesRef(
   target: i32,
 ): boolean {
   if target < 0 { return unknownCallRoutesRef(c, callee, fnIx) }
-  if (
-    identNameIsBoundAt(callee.identName, fnIx, c.callFn)
+  return identNameIsBoundAt(callee.identName, fnIx, c.callFn)
     && identIsBoundClosure(c.callFn, fnIx)
-  ) {
-    return true
-  }
-  return bundleParamOfRead(c.callFn, fnIx) >= 0
 }
 
 // The arm `emitCallCoreIdent` writes named call `c` of `callee` with, after a holder's: a builtin
@@ -10670,8 +10630,6 @@ export function callCalleeDead(callIx: i32, c: Call, fnIx: i32): boolean {
   ) {
     return false
   }
-  if placeRecordSigs(callIx, fnIx).length > 0 { return false }
-  if callResultMemberTy(unwrapParen(c.callFn), fnIx) >= 0 { return false }
   const um = nodeAt(c.callFn)
   if um is OptMember { return false }
   if um is Member && ufcsCallName(callIx, c, um) != "" { return false }
@@ -10975,18 +10933,14 @@ function cloArgKindIsPlain(k: VKind): boolean {
 }
 
 // The `$fnsig` key of call `callIx` in function `fnIx` where legacy writes it as a plain call through
-// a closure binding: a name no builtin or function owns, no dispatch, lift, bundle or holder, each
+// a closure binding: a name no builtin or function owns, no dispatch or lift, each
 // argument a scalar at its parameter's own valtype, and no refusal on the way; "" for any other.
 export function callRefPlainKey(callIx: i32, fnIx: i32): string {
   const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
   if !(c is Call) || c.callFn < 0 || hasNamedArgs(c.callArgNames) { return "" }
   const callee = nodeAt(c.callFn)
-  if callee is Member {
-    if !fieldCallRefPlainHead(callIx, c, fnIx) { return "" }
-    return callRefPlainTail(callIx, c, fnIx)
-  }
   if !(callee is Ident) {
-    if !exprCallRefPlainHead(callIx, c, fnIx) { return "" }
+    if !exprIsClosure(c.callFn, fnIx) { return "" }
     return callRefPlainTail(callIx, c, fnIx)
   }
   const d = identDeclOf(c.callFn)
@@ -11000,33 +10954,11 @@ export function callRefPlainKey(callIx: i32, fnIx: i32): string {
   }
   if cloTailRefusal(callIx, fnIx) != "" { return "" }
   if tagCallArms(callIx, fnIx).length > 0 { return "" }
-  if holderRecordSigs(d, fnIx).length > 0 { return "" }
-  // Routed as `emitCallCoreUserFn` routes it; a bundle parameter is `bundleCallRefPlainKey`'s.
-  if (
-    !userFnCallRoutesRef(c, callee, fnIx, userFnCallTarget(c, callee, fnIx))
-    || bundleParamOfRead(c.callFn, fnIx) >= 0
-  ) {
+  // Routed as `emitCallCoreUserFn` routes it.
+  if !userFnCallRoutesRef(c, callee, fnIx, userFnCallTarget(c, callee, fnIx)) {
     return ""
   }
   return callRefPlainTail(callIx, c, fnIx)
-}
-
-// `callRefPlainKey`'s head for a function-valued field, `o.f(…)`, which legacy's `emitCallCore`
-// sends to `emitCallRef` with no name dispatch whatever `o` is: no bundle and no held record.
-function fieldCallRefPlainHead(callIx: i32, c: Call, fnIx: i32): boolean {
-  return exprIsClosure(c.callFn, fnIx)
-    && bundleParamOfRead(c.callFn, fnIx) < 0
-    && placeRecordSigs(callIx, fnIx).length == 0
-}
-
-// `callRefPlainKey`'s head for any other callee expression (`f()(x)`, `fs[0](x)`), which
-// `emitCallCore` sends to `emitCallRef` when it is a closure or one member of a returned record
-// (`callResultMemberTy`): no bundle and no held record.
-function exprCallRefPlainHead(callIx: i32, c: Call, fnIx: i32): boolean {
-  return (exprIsClosure(c.callFn, fnIx)
-    || callResultMemberTy(unwrapParen(c.callFn), fnIx) >= 0)
-    && bundleParamOfRead(c.callFn, fnIx) < 0
-    && placeRecordSigs(callIx, fnIx).length == 0
 }
 
 // The part of `callRefPlainKey` every callee shares: no lift, nullable value or top-level
@@ -11036,7 +10968,6 @@ export function callRefPlainTail(callIx: i32, c: Call, fnIx: i32): string {
   if cloLiftCalleeOf(c.callFn, fnIx) >= 0 || exprNulClosure(c.callFn, fnIx) {
     return ""
   }
-  if topLambdaRecordFe(c.callFn) >= 0 { return "" }
   const ckey = cloCallSigKey(callIx, fnIx)
   if ckey == "" { return "" }
   if (
@@ -11045,18 +10976,6 @@ export function callRefPlainTail(callIx: i32, c: Call, fnIx: i32): string {
   ) {
     return ""
   }
-  return callRefPlainArgsTail(callIx, c, fnIx, ckey)
-}
-
-// The part of the plain closure call `emitCallRefAt` writes at key `ckey`, which a bundle call
-// shares: an interned signature, no split set, each argument plain, and no wider result read
-// narrower; `ckey` when it holds, else "".
-function callRefPlainArgsTail(
-  callIx: i32,
-  c: Call,
-  fnIx: i32,
-  ckey: string,
-): string {
   if cloSigTypeIdxAt(cloSigPosOfKey(ckey)) < 0 { return "" }
   const n = c.callArgs.length
   if n > 0 && sigParamKindAt(ckey, n - 1) == null { return "" }
@@ -11066,14 +10985,7 @@ function callRefPlainArgsTail(
   let i = 0
   while i < n {
     const a = c.callArgs[i]
-    // A function handed as a bundle is written by `emitBundleReadArg`, not `emitCallRefArg`.
-    if (
-      emitBundleRecordRead(a, fnIx)
-      || callRefBundleArgOf(c, fnIx, ckey, i).bbTy < 0
-        && !callRefArgPlain(callIx, fnIx, ckey, a, i)
-    ) {
-      return ""
-    }
+    if !callRefArgPlain(callIx, fnIx, ckey, a, i) { return "" }
     i = i + 1
   }
   const rk = sigKeyRetKind(ckey)
@@ -11104,245 +11016,6 @@ export function callRefPlainVoid(ix: i32, fnIx: i32): boolean {
   if f is Member { return fieldCallStmtVoid(ix, f, fnIx) }
   return sigKeyRetVoid(cloCallSigKey(ix, fnIx))
     || calleeReturnsVoidOfRead(unwrapParen(c.callFn), fnIx)
-}
-
-// How a direct call's argument meets a bundle parameter: a lambda's bundle, a holder's member, a
-// holder's record, a function read's closures, a choice's, or "none" for the plain arms.
-export type BundleArgArm = "lambda"
-  | "member"
-  | "holder"
-  | "fnRead"
-  | "choice"
-  | "none"
-
-// The arm argument `arg` of a direct call in `fnIx` takes at the callee's parameter `bpar` (-1 for
-// none), the one decision `emitDirectCallArgsUnder` and the IR dispatch on.
-export function bundleArgArmOf(bpar: i32, arg: i32, fnIx: i32): BundleArgArm {
-  const bundled = bpar >= 0 && bundleSigsOfParam(bpar).length > 0
-  if bpar >= 0 && emitBundleParamTakes(bpar, arg) { return "lambda" }
-  if (
-    (emitBundleRecordRead(arg, fnIx) || emitHolderRead(arg, fnIx))
-    && !bundled
-  ) {
-    return "member"
-  }
-  if bundled && emitHolderRead(arg, fnIx) { return "holder" }
-  if bpar >= 0 && emitBundleParamReads(bpar, arg, fnIx) { return "fnRead" }
-  if bundled && nodeAt(unwrapParen(arg)) is IfStmt { return "choice" }
-  return "none"
-}
-
-// The annotated type of bundle parameter `bpar` whose row a choice handed to it is built at; -1
-// with no annotation.
-export function bundleChoiceTyOf(bpar: i32): i32 {
-  const bp = nodeAt(bpar)
-  return if bp is Param && bp.parType >= 0 { nodeTyIxOf(bp.parType) } else { -1 }
-}
-
-// Whether parameter `par` takes the lambda literal `arg` as a bundle.
-export function emitBundleParamTakes(par: i32, arg: i32): boolean {
-  return nodeAt(unwrapParen(arg)) is FuncDecl
-    && bundleSigsOfParam(par).length > 0
-}
-
-// Whether `arg` reads a bundle parameter of function `fnIx`, the record itself.
-function emitBundleRecordRead(arg: i32, fnIx: i32): boolean {
-  const a = unwrapParen(arg)
-  return a >= 0 && nodeAt(a) is Ident && bundleParamOfRead(a, fnIx) >= 0
-}
-
-// The bundle member binding `letIx` in function `fnIx` picks off its holder's read, or -1.
-export function typedHolderMember(letIx: i32, fnIx: i32): i32 {
-  if !elabHasTypedReads() { return -1 }
-  return elabTypedReadMemberAt(nodeSrcOr(letIx), elabKeyOfFn(fnIx))
-}
-
-// Whether parameter `par` takes the function read `arg` in function `fnIx` as a bundle; a read of
-// a bundle parameter is the record itself, handed on as it is.
-function emitBundleParamReads(par: i32, arg: i32, fnIx: i32): boolean {
-  const a = unwrapParen(arg)
-  if a < 0 || !(nodeAt(a) is Ident) || bundleSigsOfParam(par).length == 0 {
-    return false
-  }
-  return bundleParamOfRead(a, fnIx) < 0
-}
-
-// The bundle `emitCallRefAt` writes argument `i` of closure call `c` at key `ckey` as, read from
-// a function (`emitBundleReadArg`): the record type its parameter takes and that record's
-// signatures; `bbTy` -1 for an argument written any other way.
-export type CallRefBundleArg = { bbTy: i32, bbSigs: i32[] }
-
-export function callRefBundleArgOf(
-  c: Call,
-  fnIx: i32,
-  ckey: string,
-  i: i32,
-): CallRefBundleArg {
-  const bty: i32[] = [0 - 1]
-  const bsigs = bundleCallArgSigs(c.callFn, fnIx, i, bty)
-  if bsigs.length > 0 {
-    const pk: CallRefBundleArg = { bbTy: bty[0], bbSigs: bsigs }
-    return pk
-  }
-  const kt = bundleKeyParamTy(ckey, i, c.callArgs[i])
-  if kt >= 0 {
-    const pk: CallRefBundleArg = {
-      bbTy: kt,
-      bbSigs: elabDeliveredBundleSigs(kt),
-    }
-    return pk
-  }
-  const none: CallRefBundleArg = { bbTy: -1, bbSigs: [] }
-  return none
-}
-
-// The bundle record type parameter `i` of `$fnsig` key `ckey` takes, where the argument `arg`
-// reads a function; -1 for any other parameter or argument.
-function bundleKeyParamTy(ckey: string, i: i32, arg: i32): i32 {
-  const x = unwrapParen(arg)
-  if ckey == "" || x < 0 || !(nodeAt(x) is Ident) { return -1 }
-  const d = identDeclOf(x)
-  if d < 0 || !(nodeAt(d) is FuncDecl) { return -1 }
-  const slot = sigParamSlotAt(ckey, i)
-  if slot < 0 { return -1 }
-  for t in elabDeliveredBundles() {
-    if repRowOfTyStruct(t, repScanLim()) == slot { return t }
-  }
-  return -1
-}
-
-// The signatures of a closure's argument `i` the call through the parameter read `callFn` in
-// function `fnIx` takes as a bundle the elaboration delivers, with its record type in `tyOut[0]`;
-// none for any other.
-function bundleCallArgSigs(
-  callFn: i32,
-  fnIx: i32,
-  i: i32,
-  tyOut: i32[],
-): i32[] {
-  const none: i32[] = []
-  if elabDeliveredBundles().length == 0 { return none }
-  const cfx = unwrapParen(callFn)
-  if cfx < 0 || fnIx < 0 { return none }
-  const r = nodeAt(cfx)
-  const d = identDeclOf(cfx)
-  const fn = nodeAt(fnIx)
-  if !(r is Ident) || d < 0 || !(nodeAt(d) is Param) || !(fn is FuncDecl) {
-    return none
-  }
-  for par in fn.fnParams {
-    const p = nodeAt(par)
-    if p is Param {
-      if p.parName == r.identName && p.parType >= 0 {
-        const f = tyAt(nodeTyIxOf(p.parType))
-        if !(f is TyFunc) || i >= f.fnParamTypes.length { return none }
-        const at = f.fnParamTypes[i]
-        const sigs = elabDeliveredBundleSigs(at)
-        if sigs.length > 0 { tyOut[0] = at }
-        return sigs
-      }
-    }
-  }
-  return none
-}
-
-export function bundlePickOf(callIx: i32, fnIx: i32): BundlePick {
-  const none: BundlePick = { bpHeap: -1, bpField: -1, bpTy: -1, bpKey: "" }
-  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
-  if !(c is Call) { return none }
-  const par = bundleParamOfRead(c.callFn, fnIx)
-  if par < 0 { return holderPickOf(callIx, fnIx) }
-  const sigs = bundleSigsOfParam(par)
-  const si = paramStructIdxOf(par)
-  const k = bundleFieldOfCall(par, c.callArgs, fnIx)
-  const fi = sFieldIndex(si, "c" + i32ToStr(k))
-  if k < 0 || k >= sigs.length || fi < 0 || si < 0 || si >= sHeapIdx.length {
-    return none
-  }
-  const pk: BundlePick = {
-    bpHeap: sHeapIdx[si],
-    bpField: fi,
-    bpTy: sigs[k],
-    bpKey: sigKeyOfTy(sigs[k]),
-  }
-  return pk
-}
-
-// `callRefPlainKey` for a call through a bundle parameter, at its member's key; "" for any other.
-// The plain key call `callIx` takes through a record member of type `memberTy`.
-export function recMemberCallKey(
-  callIx: i32,
-  fnIx: i32,
-  memberTy: i32,
-): string {
-  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
-  if !(c is Call) || c.callFn < 0 || hasNamedArgs(c.callArgNames) { return "" }
-  return callRefPlainArgsTail(callIx, c, fnIx, sigKeyOfTy(memberTy))
-}
-
-export function bundleCallRefPlainKey(callIx: i32, fnIx: i32): string {
-  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
-  if !(c is Call) || c.callFn < 0 || hasNamedArgs(c.callArgNames) { return "" }
-  const pk = bundlePickOf(callIx, fnIx)
-  if pk.bpField < 0 || pk.bpKey == "" { return "" }
-  return callRefPlainArgsTail(callIx, c, fnIx, pk.bpKey)
-}
-
-// Whether `arg` reads a `const` holding a returned record whole in function `fnIx`.
-function emitHolderRead(arg: i32, fnIx: i32): boolean {
-  const a = unwrapParen(arg)
-  return a >= 0
-    && nodeAt(a) is Ident
-    && holderRecordSigs(identDeclOf(a), fnIx).length > 0
-}
-
-// The record signatures call `callIx`'s callee holds whole in frame `fnIx`: a named `const`'s, or
-// a field's place's (B2); none for any other callee. `emitHolderCall` takes a call with any.
-export function holderCallSigs(callIx: i32, fnIx: i32): i32[] {
-  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
-  if !(c is Call) { return [] }
-  const cfx = unwrapParen(c.callFn)
-  if cfx < 0 { return [] }
-  if nodeAt(cfx) is Ident { return holderRecordSigs(identDeclOf(cfx), fnIx) }
-  return calleePlaceRecordSigs(callIx, cfx, fnIx)
-}
-
-// The record a field's place callee `cfx` of call `callIx` holds whole (B2); none for any other.
-function calleePlaceRecordSigs(callIx: i32, cfx: i32, fnIx: i32): i32[] {
-  if !(nodeAt(cfx) is Member || nodeAt(cfx) is Index) { return [] }
-  return placeRecordSigs(callIx, fnIx)
-}
-
-// The member a call `callIx` through a holder (`holderCallSigs`) reads in frame `fnIx`, as
-// `emitHolderCall` reads it: the record's heap, field `c<m>`, that closure's type and its key;
-// `bpField` -1 for none.
-export function holderPickOf(callIx: i32, fnIx: i32): BundlePick {
-  const none: BundlePick = { bpHeap: -1, bpField: -1, bpTy: -1, bpKey: "" }
-  const sigs = holderCallSigs(callIx, fnIx)
-  if sigs.length == 0 { return none }
-  const m = holderCallMember(callIx, fnIx)
-  const si = bundleRecordRowOfSigs(sigs)
-  const fi = if m >= 0 { sFieldIndex(si, "c" + i32ToStr(m)) } else { -1 }
-  if m >= sigs.length || fi < 0 || si < 0 || si >= sHeapIdx.length {
-    return none
-  }
-  const pk: BundlePick = {
-    bpHeap: sHeapIdx[si],
-    bpField: fi,
-    bpTy: sigs[m],
-    bpKey: sigKeyOfTy(sigs[m]),
-  }
-  return pk
-}
-
-// `callRefPlainKey` for a call through a holder of a returned record, at its member's key; "" for
-// any other.
-export function holderCallRefPlainKey(callIx: i32, fnIx: i32): string {
-  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
-  if !(c is Call) || c.callFn < 0 || hasNamedArgs(c.callArgNames) { return "" }
-  const pk = holderPickOf(callIx, fnIx)
-  if pk.bpField < 0 || pk.bpKey == "" { return "" }
-  return callRefPlainArgsTail(callIx, c, fnIx, pk.bpKey)
 }
 
 // ── statement-sequence lowering ──────────────────────────────────────────────
@@ -15916,42 +15589,6 @@ export function binNumWidth(e: BinExpr, fnIx: i32): string {
   )
   if t < 0 { return "i32" }
   return tyScalarBasePrim(t) ?? "i32"
-}
-
-// The member direct call `callIx` of `target` picks from the bundle record it returns, as
-// `emitBundleResultPick` writes it: `bpField` -1 where no pick follows (no bundle, a holder keeping
-// the record whole, a value dropped), and `bpHeap` -2 where its use is at none of the members.
-export function bundleResultPickOf(
-  callIx: i32,
-  target: i32,
-  fnIx: i32,
-): BundlePick {
-  const none: BundlePick = { bpHeap: -1, bpField: -1, bpTy: -1, bpKey: "" }
-  const cFn = nodeAt(fnStmts[target])
-  const rp = bundleRetParamOf(fnStmts[target])
-  const own = rp >= 0 && cFn is FuncDecl && rp < cFn.fnParams.length
-  // A function returning another's record as a call's value returns it as that record.
-  const rec = if own { [] } else { calleeReturnsRecord(fnStmts[target]) }
-  if !own && rec.length < 2 { return none }
-  // A holder keeps the record whole and picks at each call through it.
-  if elabCallKeepsRecordAt(nodeSrcOr(callIx), elabKeyOfFn(fnIx)) { return none }
-  const m = callResultMember(callIx, fnIx)
-  if m == -1 { return none }
-  const sigs = if own && cFn is FuncDecl { bundleSigsOfParam(cFn.fnParams[rp]) } else { rec }
-  const si = if own && cFn is FuncDecl { paramStructIdxOf(cFn.fnParams[rp]) } else { bundleRecordRowOfSigs(rec) }
-  const fi = if m >= 0 { sFieldIndex(si, "c" + i32ToStr(m)) } else { -1 }
-  if fi < 0 || si < 0 || si >= sHeapIdx.length {
-    const bad: BundlePick = { bpHeap: -2, bpField: -1, bpTy: -1, bpKey: "" }
-    return bad
-  }
-  const ty = if m < sigs.length { sigs[m] } else { -1 }
-  const pk: BundlePick = {
-    bpHeap: sHeapIdx[si],
-    bpField: fi,
-    bpTy: ty,
-    bpKey: if ty >= 0 { sigKeyOfTy(ty) } else { "" },
-  }
-  return pk
 }
 
 // The union a direct call to `target` boxes argument `i` at where the checker records no box

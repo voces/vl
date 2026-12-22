@@ -161,11 +161,7 @@ import {
   unwrapParen,
 } from "./emit_base"
 import { isObjTyAtClosedOf, isVarTyIxOf } from "./check_list_union"
-import {
-  calleeFnOfDecl,
-  identFnDeclOf,
-  tyParamIsBareOnly,
-} from "./check_scopes"
+import { identFnDeclOf, tyParamIsBareOnly } from "./check_scopes"
 import {
   elabArgAtKey,
   elabFnSetTyMint,
@@ -3479,7 +3475,7 @@ function elabDemandFrom(
       }
     }
   }
-  // A bundle pin is the call's own instance, whose lambda set it carries closures for.
+  // A pin at the class of the parameter's calls is the call's own instance.
   if (
     ck >= 0
     && ekDecl[ck] == decl
@@ -3492,7 +3488,7 @@ function elabDemandFrom(
     elabSettle(nb)
     return ck
   }
-  // A lambda pinned at the bundle of its own parameter's calls is the instance that made them.
+  // A lambda pinned at the class of its own parameter's calls is the instance that made them.
   const lk = elabLamBundleInst(decl, pTys)
   if lk >= 0 {
     elabReachNote(from, lk, -1)
@@ -4233,7 +4229,7 @@ export function elabCallParamRowTy(ix: i32, i: i32): i32 {
   return elabKeyRowAt(elabCallInstFrom(ix, elabWalkTop()), i)
 }
 
-// Whether one of the pins `pTys` is the bundle of instance `ck`'s parameter at its position.
+// Whether one of the pins `pTys` is the class of instance `ck`'s parameter at its position.
 function elabPinsHoldBundle(ck: i32, pTys: i32[]): boolean {
   let p = 0
   while p < pTys.length {
@@ -4243,8 +4239,8 @@ function elabPinsHoldBundle(ck: i32, pTys: i32[]): boolean {
   return false
 }
 
-// The instance of lambda `d` whose calls through a parameter one of the pins `pTys` holds the
-// bundle of, as `elabLamParamSigs` records them; -1 where no pin is such a bundle.
+// The instance of lambda `d` that calls a parameter at the several signatures of the class its pin
+// in `pTys` names, as `elabClassSigs` records them; -1 where no pin names one.
 function elabLamBundleInst(d: i32, pTys: i32[]): i32 {
   for k in ekByDecl[d] ?? [] {
     let p = 0
@@ -4257,45 +4253,21 @@ function elabLamBundleInst(d: i32, pTys: i32[]): i32 {
   return -1
 }
 
-// The one bundle record of each signature list a build mints, in minting order.
-let elabBundleRecs: i32[] = []
-
-// The bundle record of `sigs`: the anonymous record whose field `c<k>` holds a closure at the `k`th,
-// one per signature list for the whole build.
-export function bundleRecordTyOf(sigs: i32[]): i32 {
-  const have = elabBundleRecordOf(sigs)
-  if have >= 0 { return have }
-  const names: string[] = []
-  for _s in sigs { names.push("c" + i32ToStr(names.length)) }
-  const bt = mkObjTy(names, sigs)
-  elabBundleRecs.push(bt)
-  return bt
-}
-
-// The bundle record of `sigs` this build minted, or -1 where it minted none.
-export function elabBundleRecordOf(sigs: i32[]): i32 {
-  for b in elabBundleRecs {
-    if elabPinIsBundleOf(b, sigs) { return b }
-  }
-  return -1
-}
-
-// Whether `pin` is the record whose field `c<j>` is the `j`th of `sigs`.
+// Whether `pin` is the type a class called at `sigs` is held at: the first of them.
 export function elabPinIsBundleOf(pin: i32, sigs: i32[]): boolean {
   return sigs.length > 0 && tySameSealed(pin, sigs[0])
 }
 
-// Whether `pin` is the bundle of instance `ck`'s parameter `p`: the record whose field `c<j>` is
-// the `j`th signature the instance calls the parameter's lambdas at. Every encloser handing its
-// own lambda at those signatures shares the instance.
+// Whether `pin` is the type of the class instance `ck`'s parameter `p` holds, where the instance
+// calls it at several signatures. Every encloser handing its own lambda there shares the instance.
 function elabBundlePinTaken(ck: i32, p: i32, pin: i32): boolean {
   const sigs = elabClassSigs.get(elabBundleKey(ck, p)) ?? []
   if sigs.length >= 2 && elabPinIsBundleOf(pin, sigs) { return true }
   return elabCloBundlePinTaken(ck, p, pin)
 }
 
-// Whether `pin` is the closure of a lambda instance `ck`'s parameter `p` holds, taking the bundle
-// of that lambda's calls through its own parameter (`elabLamBundleInst`).
+// Whether `pin` is the closure of a lambda instance `ck`'s parameter `p` holds, whose own parameter
+// is a class called at several signatures (`elabLamBundleInst`).
 function elabCloBundlePinTaken(ck: i32, p: i32, pin: i32): boolean {
   if pin < 0 || pin >= T.tys.length { return false }
   const pf = tyAt(pin)
@@ -5009,10 +4981,8 @@ function elabSetCallRows(
   // instance's own type of it names, when it names any, and nothing at the root.
   const openParam = elabOpenParamRead(cn.callFn)
   if from < 0 && openParam { return -1 }
-  // A call through a record holder takes the record's member (`elabWriteBuiltAsHolderRecord`).
   const cfx = parenPeelIx(cn.callFn)
   const hd = if cfx >= 0 && cfx < P.nodes.length && nodeAt(cfx) is Ident { identDeclOf(cfx) } else { -1 }
-  if hd >= 0 && elabWriteBuiltAsHolderRecord(hd) { return -1 }
   const t = if r >= 0 { elabCapTy[cn.callFn] ?? -1 } else { -1 }
   const ct = nonNullTy(if t >= 0 { t } else { nodeTyIxOf(cn.callFn) })
   if ct < 0 || ct >= T.tys.length { return -1 }
@@ -5506,10 +5476,8 @@ function elabAnnotatedDeliveryRows(g: i32) {
       if args.length > 0 { elabDeliverParams(n.letInit, args, -1, []) }
     }
   } else if n is BinExpr {
-    // A write into a record holder is built as the holder's record.
     const wl = elabWrittenLet(n.binLeft)
-    const held = wl >= 0 && elabWriteBuiltAsHolderRecord(wl)
-    const args = if elabStoredRead(n.binRight) || held { [] } else { elabBindingCallArgs(wl) }
+    const args = if elabStoredRead(n.binRight) { [] } else { elabBindingCallArgs(wl) }
     if args.length > 0 { elabDeliverParams(n.binRight, args, -1, []) }
   } else if n is FuncDecl {
     const s = nodeTyIxOf(g)
@@ -5682,9 +5650,6 @@ function elabSelfRow(
 export function elabCallFacts(): i32 {
   elabFactsReset()
   elabHandBackMemo = Map()
-  elabBundleSigs = Map()
-  elabBundleJoinRoot = Map()
-  elabHandMembers = Map()
   elabLamSigs = Map()
   elabLamSigInst = Map()
   elabCallInstSets = Map()
@@ -5760,11 +5725,6 @@ function elabHandBackIx(decl: i32, dn: FuncDecl): i32 {
 let elabSigAltKeys: {[i32]: boolean} = Map()
 let elabSigAlting = false
 
-// By instance and parameter (`elabBundleKey`): the closed signatures the instance calls a lambda
-// through that parameter at, each once, in first-call order. Two or more, with the lambda's set
-// untagged, is a bundle: one closure per signature, delivered through the one parameter. Only
-// this module writes it; `inst_ty.vl` reads it by `elabBundleKey`, as INST B0's header frame.
-export let elabBundleSigs: {[i32]: i32[]} = Map()
 // By lambda declaration and parameter (`elabBundleKey`): the closed signatures any instance of
 // the lambda calls that parameter at, and the instance that noted the last of them.
 let elabLamSigs: {[i32]: i32[]} = Map()
@@ -5984,9 +5944,9 @@ function elabClosedDestTy(ix: i32, p: i32): i32 {
   return dt
 }
 
-// Notes each argument call `x`, in instance `k`, hands on whole from a parameter of `k` to its
-// callee instance's parameter: five entries per hand into `hands`, the two keys united in `up`.
-function elabBundleHandsOf(up: Map<i32, i32>, hands: i32[], x: i32, k: i32) {
+// Unites in `up` the keys of each parameter of instance `k` call `x` hands on whole there with
+// that of its callee instance's parameter.
+function elabBundleHandsOf(up: Map<i32, i32>, x: i32, k: i32) {
   const n = nodeAt(x)
   if !(n is Call) { return 0 }
   const kc = elabCallInstFrom(x, k)
@@ -5994,29 +5954,19 @@ function elabBundleHandsOf(up: Map<i32, i32>, hands: i32[], x: i32, k: i32) {
   while kc >= 0 && i < n.callArgs.length && i < 64 {
     const a = parenPeelIx(n.callArgs[i])
     const ok = if a >= 0 && nodeAt(a) is Ident { elabParamOwnerKey(elabParamCopyRoot(identDeclOf(a)), k) } else { -1 }
-    if ok >= 0 {
-      elabBundleUnite(up, ok, elabBundleKey(kc, i))
-      hands.push(x)
-      hands.push(k)
-      hands.push(i)
-      hands.push(ok)
-      hands.push(elabBundleKey(kc, i))
-    }
+    if ok >= 0 { elabBundleUnite(up, ok, elabBundleKey(kc, i)) }
     i = i + 1
   }
   if kc >= 0 { elabBundleSiblingsUnite(up, n, kc) }
   return 0
 }
 
-// Joins the bundle signatures of a parameter an instance hands on whole as a call's argument with
-// the callee instance's parameter there: parameters such hands link hold one record, so each takes
+// Joins the call signatures of a parameter an instance hands on whole as a call's argument with
+// the callee instance's parameter there: parameters such hands link hold one closure, so each takes
 // the union of their calls in walk order. The union draws only on signatures already noted, so a
 // cycle of hands settles.
 function elabBundleForwardsJoin() {
   const up: Map<i32, i32> = Map()
-  // Each hand as five entries: the call, its instance, the argument, and both parameter keys.
-  const hands: i32[] = []
-  // Keys a function handed to two parameters of one type parameter joined.
   let k = 0
   while k < ekDecl.length {
     const dn = nodeAt(ekDecl[k])
@@ -6027,9 +5977,9 @@ function elabBundleForwardsJoin() {
         if x >= 0 && x < P.nodes.length {
           const n = nodeAt(x)
           if n is Call {
-            elabBundleHandsOf(up, hands, x, k)
+            elabBundleHandsOf(up, x, k)
             // A call through a tagged set hands its arguments on in each member's direct call.
-            for arm in fnTagCallArms(x) { elabBundleHandsOf(up, hands, arm, k) }
+            for arm in fnTagCallArms(x) { elabBundleHandsOf(up, arm, k) }
           }
           // A nested function's calls are its own instance's.
           if !(n is FuncDecl) {
@@ -6075,7 +6025,7 @@ function elabBundleForwardsJoin() {
 
 // Unites the keys of call `n`'s parameters in callee instance `kc` that one type parameter alone
 // annotates and the call hands one named function: `F` binds that function once, so both
-// parameters hold one record of every signature either is called at.
+// parameters hold one closure with an entry for every signature either is called at.
 function elabBundleSiblingsUnite(up: Map<i32, i32>, n: Call, kc: i32) {
   const cd = nodeAt(ekDecl[kc])
   if !(cd is FuncDecl) || cd.fnTyParams.length == 0 { return 0 }
@@ -6110,337 +6060,9 @@ function elabTyVarNameOf(t: i32): string {
   return if v is TyVar { v.tvName } else { "" }
 }
 
-// What `elabResultMembersNote` reads, banked by the elaboration's one pass over the arena: each
-// call a `const` binding is initialised by, each binding's reads and the calls through it, each
-// call that is another call's callee, and each call that is a statement whose value is dropped.
-let elabResHolder: {[i32]: i32} = Map()
-let elabResReads: {[i32]: i32} = Map()
-let elabResThrough: {[i32]: i32[]} = Map()
-let elabResCalleeOf: {[i32]: i32} = Map()
-let elabResStmt: {[i32]: boolean} = Map()
-let elabResArgOf: {[i32]: i32} = Map()
-// Per binding, the (call, argument index) pairs that hand its read on whole.
-let elabResHands: {[i32]: i32[]} = Map()
-// Per parameter key, whether its copies are already noted as holding its record.
-let elabCopyNoted: {[i32]: boolean} = Map()
 // Per `let` binding, whether it is assigned anywhere.
 let elabLetAssignedMemo: {[i32]: boolean} = Map()
-// Per `let` holder, the calls it is written from (its initialiser first), and whether any write
-// is not a plain assignment of a call.
-let elabResWrites: {[i32]: i32[]} = Map()
-let elabResBadWrite: {[i32]: boolean} = Map()
-// Per holder, the function values its plain assignments write (`elabHolderFnWritesAgree`).
-let elabResFnWrites: {[i32]: i32[]} = Map()
-// Per `let` holder, the holders a plain assignment writes into it, and per holder, the holders
-// it is written into.
-let elabResAsgFrom: {[i32]: i32[]} = Map()
-let elabResAsgTo: {[i32]: i32[]} = Map()
-// Per parameter, the unannotated `const` bindings initialised with a read of it; per bundle key,
-// whether a call hands that parameter a record whole.
-let elabResCopies: {[i32]: i32[]} = Map()
-let elabLambdaBound: {[i32]: i32} = Map()
-let elabResTypedReads: {[i32]: i32[]} = Map()
-let elabTypedReadMembers: {[i32]: i32[]} = Map()
-let elabAnyTypedRead = false
-// Per holder, the `return` statements that return it.
-let elabResRets: {[i32]: i32[]} = Map()
-let elabRecParams: {[i32]: boolean} = Map()
-// Per named function, its reads and those that are a call's callee; per instance, the record it
-// returns as a call's value (`elabRetCallRecord`, memoised).
-let elabFnReads: {[i32]: i32} = Map()
-let elabFnCalleeReads: {[i32]: i32} = Map()
-let elabRetRecMemo: {[i32]: i32[]} = Map()
-// Per plain function, the record it returns; per call to one, that function.
-let elabPlainRecMemo: {[i32]: i32[]} = Map()
-let elabResPlainCalls: {[i32]: i32} = Map()
-let elabAnyRetRecord = false
-// Per call, the member of the record its callee returns that the call's value is used as (-1
-// for a value dropped); per holder binding, that member's function type.
-let elabResMembers: {[i32]: i32[]} = Map()
-let elabResHolderTys: {[i32]: i32[]} = Map()
-let elabResTys: {[i32]: i32[]} = Map()
 
-function elabResultScanReset() {
-  elabResHolder = Map()
-  elabResReads = Map()
-  elabResThrough = Map()
-  elabResCalleeOf = Map()
-  elabResStmt = Map()
-  elabResArgOf = Map()
-  elabResHands = Map()
-  elabWorkLive().paramHands = Map()
-  elabCopyNoted = Map()
-  elabLetAssignedMemo = Map()
-  elabResWrites = Map()
-  elabResBadWrite = Map()
-  elabResFnWrites = Map()
-  elabResCopies = Map()
-  elabLambdaBound = Map()
-  elabResTypedReads = Map()
-  elabTypedReadMembers = Map()
-  elabAnyTypedRead = false
-  elabResAsgFrom = Map()
-  elabResAsgTo = Map()
-  elabResRets = Map()
-  elabRecParams = Map()
-  elabFnReads = Map()
-  elabFnCalleeReads = Map()
-  elabRetRecMemo = Map()
-  elabPlainRecMemo = Map()
-  elabLamProducers = []
-  elabLamProducerAt = []
-  elabFnWraps = Map()
-  elabResPlainCalls = Map()
-  elabAnyRetRecord = false
-  elabResMembers = Map()
-  elabResHolderTys = Map()
-  elabResTys = Map()
-  elabHolderStore = Map()
-  elabHolderRecs = Map()
-  elabAnyHolderRec = false
-  elabResKeeps = Map()
-  elabThroughMembers = Map()
-  elabSlotRecDecl = []
-  elabResSlotCalls = []
-  elabStoreMembers = Map()
-  elabSlotRecField = []
-  elabSlotRecAt = []
-  elabPlaceRecs = Map()
-  elabRecTable = []
-  elabSlotUnionDecl = []
-  elabSlotUnionAts = []
-  elabSlotUnionCalls = []
-  elabSlotUnionPicks = []
-  elabSlotUnionReaders = Map()
-  elabUnionCallMembers = Map()
-  elabUnionCallSlot = Map()
-  return 0
-}
-
-// `elabRun`'s pass over node `g` for `elabResultMembersNote`.
-function elabResultScanAt(g: i32) {
-  elabResScanLet(g)
-  elabResScanIdent(g)
-  elabResScanCall(g)
-  elabResScanBlock(g)
-  elabResScanProgram(g)
-  elabResScanVoidFn(g)
-  elabResScanAssign(g)
-  elabResScanRet(g)
-  elabResScanTail(g)
-  elabResScanSlots(g)
-  return 0
-}
-
-// Each value literal or map store `g` writes a slot, where it is a call that can return a record or
-// a read of a `const` call holder: a slot record's candidate. Read off the literal or store itself,
-// so the candidate set depends on no other index having been built.
-function elabResScanSlots(g: i32) {
-  const n = nodeAt(g)
-  if n is ArrayLit {
-    for e in n.arrElems { elabResSlotValue(e) }
-  } else if n is ObjLit {
-    for fx in n.objFields {
-      const fv = nodeAt(fx)
-      if fv is FieldInit { elabResSlotValue(fv.fiValue) }
-    }
-  } else if n is BinExpr && n.binOp == "=" && n.binCompound == "" {
-    if nodeAt(parenPeelIx(n.binLeft)) is Index { elabResSlotValue(n.binRight) }
-  } else if n is Call && n.callArgs.length == 2 {
-    const fm = nodeAt(parenPeelIx(n.callFn))
-    if fm is Member && fm.memProp == "set" { elabResSlotValue(n.callArgs[1]) }
-  }
-  return 0
-}
-
-// `elabResScanSlots` for value `e`.
-function elabResSlotValue(e: i32) {
-  const v = parenPeelIx(e)
-  if v < 0 || v >= P.nodes.length { return 0 }
-  if elabResMayReturnRecord(v) || elabSlotHolderOf(v) >= 0 {
-    elabResSlotCalls.push(v)
-  }
-  return 0
-}
-
-// A function body ending in a read of a holder returns it whole, as a `return` of it does.
-function elabResScanTail(g: i32) {
-  const n = nodeAt(g)
-  if n is FuncDecl && n.fnBody >= 0 {
-    const b = nodeAt(n.fnBody)
-    if b is Block && b.blkStmts.length > 0 {
-      const t = parenPeelIx(b.blkStmts[b.blkStmts.length - 1])
-      if t >= 0 && t < P.nodes.length && nodeAt(t) is Ident {
-        const d = identDeclOf(t)
-        if elabResMayHold(d) {
-          const rs = elabResRets.get(d) ?? []
-          rs.push(t)
-          elabResRets[d] = rs
-        }
-      }
-    }
-  }
-  return 0
-}
-
-// A `return` of a holder reads it whole.
-function elabResScanRet(g: i32) {
-  const n = nodeAt(g)
-  if n is RetStmt {
-    const a = parenPeelIx(n.retArg)
-    if a >= 0 && a < P.nodes.length && nodeAt(a) is Ident {
-      const d = identDeclOf(a)
-      if elabResMayHold(d) {
-        const rs = elabResRets.get(d) ?? []
-        rs.push(g)
-        elabResRets[d] = rs
-      }
-    }
-  }
-  return 0
-}
-
-// A binding initialised by a call holds that call's value; one initialised with a parameter's
-// read is a copy of it.
-function elabResScanLet(g: i32) {
-  elabResScanTypedRead(g)
-  if elabResMayHold(g) {
-    const n = nodeAt(g)
-    if n is LetDecl {
-      const v = parenPeelIx(n.letInit)
-      if v >= 0 && v < P.nodes.length && nodeAt(v) is Call {
-        elabResHolder[v] = g
-        const ws = elabResWrites.get(g) ?? []
-        ws.push(v)
-        elabResWrites[g] = ws
-      } else {
-        const pd = identDeclOf(v)
-        const cs = elabResCopies.get(pd) ?? []
-        cs.push(g)
-        elabResCopies[pd] = cs
-      }
-    }
-  }
-  return 0
-}
-
-// An annotated `const` initialised with a holder's read takes the one member its type names.
-function elabResScanTypedRead(g: i32) {
-  const n = nodeAt(g)
-  if (n is LetDecl && n.letKw == "const" && n.letType >= 0) {
-    const v = parenPeelIx(n.letInit)
-    if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident {
-      const pd = identDeclOf(v)
-      if elabResMayHold(pd) {
-        const ts = elabResTypedReads.get(pd) ?? []
-        ts.push(g)
-        elabResTypedReads[pd] = ts
-      }
-    }
-  }
-  return 0
-}
-
-// An assignment to a `let` holder writes it; only a plain assignment of a call is a producer.
-function elabResScanAssign(g: i32) {
-  const n = nodeAt(g)
-  if n is BinExpr && (n.binOp == "=" || n.binCompound != "") {
-    const l = parenPeelIx(n.binLeft)
-    const d = if l >= 0 && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
-    if elabResMayHold(d) {
-      const v = parenPeelIx(n.binRight)
-      if (
-        n.binOp == "="
-        && n.binCompound == ""
-        && v >= 0
-        && elabResMayReturnRecord(v)
-      ) {
-        elabResHolder[v] = d
-        const ws = elabResWrites.get(d) ?? []
-        ws.push(v)
-        elabResWrites[d] = ws
-      } else if n.binOp == "=" && n.binCompound == "" && elabFnValueWrite(v) {
-        const fw = elabResFnWrites.get(d) ?? []
-        fw.push(v)
-        elabResFnWrites[d] = fw
-      } else if elabResHolderLink(g, d, v) {
-        const fs = elabResAsgFrom.get(d) ?? []
-        fs.push(identDeclOf(v))
-        elabResAsgFrom[d] = fs
-        const ts = elabResAsgTo.get(identDeclOf(v)) ?? []
-        ts.push(d)
-        elabResAsgTo[identDeclOf(v)] = ts
-      } else {
-        elabResBadWrite[d] = true
-      }
-    }
-  }
-  return 0
-}
-
-// Whether assignment `g` to holder `d`, in the function declaring `d`, writes it a read `v` of
-// another call holder.
-function elabResHolderLink(g: i32, d: i32, v: i32): boolean {
-  const n = nodeAt(g)
-  if !(n is BinExpr) || n.binOp != "=" || n.binCompound != "" { return false }
-  if (
-    v < 0
-    || !(nodeAt(v) is Ident)
-    || elabEnclosingFn(g) != elabEnclosingFn(d)
-  ) {
-    return false
-  }
-  const s = identDeclOf(v)
-  return s != d && elabResMayHold(s) && elabResCallHolder(s)
-}
-
-// The function declaration `d` names as a callee: itself, or the un-annotated lambda an
-// un-annotated `const` binding `d` is initialised with (noted in `elabLambdaBound`); -1 otherwise.
-function elabCalleeFn(d: i32): i32 {
-  const v = calleeFnOfDecl(d)
-  if v >= 0 && v != d { elabLambdaBound[v] = d }
-  return v
-}
-
-// A read counts against the binding it reads.
-function elabResScanIdent(g: i32) {
-  const n = nodeAt(g)
-  if n is Ident {
-    const d = identDeclOf(g)
-    if elabResMayHold(d) { elabResReads[d] = (elabResReads.get(d) ?? 0) + 1 }
-    const fd = elabCalleeFn(d)
-    if fd >= 0 { elabFnReads[fd] = (elabFnReads.get(fd) ?? 0) + 1 }
-  }
-  return 0
-}
-
-// Whether declaration `d` can hold a record: a binding initialised by a call that can return a
-// record, or an unannotated `const` (or never-assigned `let`) initialised with a read of a
-// parameter or of another such binding. The scan banks reads of such a binding alone, as nothing else can be a holder.
-function elabResMayHold(d: i32): boolean { return elabResMayHoldAt(d, []) }
-
-// `elabResMayHold` through copies of copies; a declaration `seen` already holds is a cycle.
-function elabResMayHoldAt(d: i32, seen: i32[]): boolean {
-  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return false }
-  const n = nodeAt(d)
-  if !(n is LetDecl) || n.letInit < 0 { return false }
-  const v = parenPeelIx(n.letInit)
-  if v < 0 { return false }
-  if nodeAt(v) is Call { return elabResMayReturnRecord(v) }
-  if n.letType >= 0 || !(nodeAt(v) is Ident) { return false }
-  const pd = identDeclOf(v)
-  if pd < 0 || pd >= P.nodes.length { return false }
-  // Only a copy's walk reads `seen`, so `d` joins it here, not before the answers above.
-  seen.push(d)
-  const src = nodeAt(pd) is Param
-    || elabResCallHolder(pd)
-    || elabResMayHoldAt(pd, seen)
-  // A `let` copy never assigned is the record its source is, as a `const` copy is.
-  return src && (n.letKw == "const" || !elabLetAssigned(d))
-}
-
-// Whether binding `d` is assigned anywhere (`cwDeclAssigned`), closures included, asked once per
-// binding.
 // The value each assignment of binding `d` stores, in its write scan's order; -1 for a write that
 // is not a plain `=` statement.
 export function elabLetAssignedValues(d: i32): i32[] {
@@ -6455,263 +6077,14 @@ export function elabLetAssignedValues(d: i32): i32[] {
   return out
 }
 
+// Whether binding `d` is assigned anywhere (`cwDeclAssigned`), closures included, asked once per
+// binding.
 export function elabLetAssigned(d: i32): boolean {
   const m = elabLetAssignedMemo.get(d)
   if m is boolean { return m }
   const r = cwDeclAssigned(d)
   elabLetAssignedMemo[d] = r
   return r
-}
-
-// Whether a write into binding `d` is built as the holder's record: `d` is initialised by a
-// maker's call and written again, so each function written there is the record's member, built
-// beside the maker's own, never an instance at the binding's call types.
-function elabWriteBuiltAsHolderRecord(d: i32): boolean {
-  return elabResCallHolder(d) && elabLetAssigned(d)
-}
-
-// Whether declaration `d` is a binding initialised by a call that can return a record.
-function elabResCallHolder(d: i32): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const n = nodeAt(d)
-  if !(n is LetDecl) || n.letInit < 0 { return false }
-  const v = parenPeelIx(n.letInit)
-  return v >= 0 && v < P.nodes.length && elabResMayReturnRecord(v)
-}
-
-// The call holder read `v` names, a `const` or a `let` nothing reassigns, written only by its
-// initialiser; -1 for any other node.
-function elabSlotHolderOf(v: i32): i32 {
-  const x = parenPeelIx(v)
-  if x < 0 || x >= P.nodes.length || !(nodeAt(x) is Ident) { return -1 }
-  const h = identDeclOf(x)
-  const hn = if h >= 0 && h < P.nodes.length { nodeAt(h) } else { null }
-  if !(hn is LetDecl) || hn.letType >= 0 { return -1 }
-  if hn.letKw != "const" && cwDeclAssigned(h) { return -1 }
-  if !elabResCallHolder(h) || (elabResWrites.get(h) ?? []).length > 1 {
-    return -1
-  }
-  return h
-}
-
-// The call a slot's written value `v` stands for: itself, or a holder read's initialiser.
-function elabSlotValueCall(v: i32): i32 {
-  const h = elabSlotHolderOf(v)
-  if h < 0 { return parenPeelIx(v) }
-  const hn = nodeAt(h)
-  return if hn is LetDecl { parenPeelIx(hn.letInit) } else { -1 }
-}
-
-// Per holder read stored into a field of one closure type, the member of its record it stores.
-let elabStoreMembers: {[i32]: i32} = Map()
-
-// The member holder read `x` stores into a field of one closure type, or -2 for no such store.
-export function elabStoreMemberOf(x: i32): i32 {
-  return elabStoreMembers.get(x) ?? -2
-}
-
-// Whether call `v` can return a record: its callee names a function with no return annotation,
-// directly or through the `const` it is bound to (`elabCalleeFn`), as only such a function
-// returns one.
-function elabResMayReturnRecord(v: i32): boolean {
-  const c = nodeAt(v)
-  if !(c is Call) { return false }
-  const cf = parenPeelIx(c.callFn)
-  if cf < 0 || !(nodeAt(cf) is Ident) { return false }
-  const fd = elabCalleeFn(identDeclOf(cf))
-  if fd < 0 || fd >= P.nodes.length { return false }
-  const fn = nodeAt(fd)
-  return fn is FuncDecl && fn.fnRet < 0
-}
-
-// A call through a binding, and a call that is another call's callee.
-function elabResScanCall(g: i32) {
-  const n = nodeAt(g)
-  if n is Call {
-    const cf = parenPeelIx(n.callFn)
-    if cf >= 0 && nodeAt(cf) is Ident {
-      const d = identDeclOf(cf)
-      const fd = elabCalleeFn(d)
-      if fd >= 0 {
-        elabFnCalleeReads[fd] = (elabFnCalleeReads.get(fd) ?? 0) + 1
-        if elabPlainCallee(g) >= 0 { elabResPlainCalls[g] = fd }
-      }
-      if elabResMayHold(d) {
-        const at = elabResThrough.get(d) ?? []
-        at.push(g)
-        elabResThrough[d] = at
-      }
-    }
-    if cf >= 0 && nodeAt(cf) is Call { elabResCalleeOf[cf] = g }
-    let i = 0
-    while i < n.callArgs.length && i < 64 {
-      const a = parenPeelIx(n.callArgs[i])
-      if a >= 0 && nodeAt(a) is Call { elabResArgOf[a] = g * 64 + i }
-      if a >= 0 && nodeAt(a) is Ident {
-        const ad = identDeclOf(a)
-        if elabResMayHold(ad) {
-          const hs = elabResHands.get(ad) ?? []
-          hs.push(g)
-          hs.push(i)
-          elabResHands[ad] = hs
-        }
-        if ad >= 0 && ad < P.nodes.length && nodeAt(ad) is Param {
-          const ps = elabWorkLive().paramHands.get(ad) ?? []
-          ps.push(g)
-          ps.push(i)
-          elabWorkLive().paramHands[ad] = ps
-        }
-      }
-      i = i + 1
-    }
-  }
-  return 0
-}
-
-// A call that is a block's statement before its last drops its value.
-function elabResScanBlock(g: i32) {
-  const n = nodeAt(g)
-  if n is Block && n.blkStmts.length > 1 {
-    let i = 0
-    while i + 1 < n.blkStmts.length {
-      elabResDropAt(n.blkStmts[i])
-      i = i + 1
-    }
-  }
-  return 0
-}
-
-// So does every top-level call statement.
-function elabResScanProgram(g: i32) {
-  const n = nodeAt(g)
-  if n is Program {
-    for x in n.progStmts { elabResDropAt(x) }
-  }
-  return 0
-}
-
-// So does the last statement of a `void` function's body.
-function elabResScanVoidFn(g: i32) {
-  const n = nodeAt(g)
-  if n is FuncDecl && n.fnRet >= 0 && nodeTyIxOf(n.fnRet) == TY_VOID {
-    const b = if n.fnBody >= 0 { nodeAt(n.fnBody) } else { null }
-    if b is Block && b.blkStmts.length > 0 {
-      elabResDropAt(b.blkStmts[b.blkStmts.length - 1])
-    }
-  }
-  return 0
-}
-
-// Statement `x`, where it is a call, drops its value.
-function elabResDropAt(x: i32) {
-  const st = parenPeelIx(x)
-  if st >= 0 && nodeAt(st) is Call { elabResStmt[st] = true }
-  return 0
-}
-
-// Each call initialising a slot of a literal, whose callee can return a record (the candidates
-// `elabSlotRecordNote` asks), in the order `elabRun` met them.
-let elabResSlotCalls: i32[] = []
-// Each slot `d.f` of an un-annotated record literal the `let` `d` binds, holding a returned record
-// of members whole, keyed as the write scan keys slots (binding, path): an index into
-// `elabRecTable`.
-let elabSlotRecDecl: i32[] = []
-let elabSlotRecField: string[] = []
-let elabSlotRecAt: i32[] = []
-// Each call through such a field's place, with the record it calls a member of.
-let elabPlaceRecs: {[i32]: i32[]} = Map()
-
-// Per fresh `Map()` binding whose stores return records of different signatures, the records,
-// each an index into `elabRecTable`, in the order first stored.
-let elabSlotUnionDecl: i32[] = []
-let elabSlotUnionAts: i32[][] = []
-// Per such binding, each store's value call beside the index in its records of the one it returns.
-let elabSlotUnionCalls: i32[][] = []
-let elabSlotUnionPicks: i32[][] = []
-
-// The store calls of the union-of-records map being noted and each one's record index there, for
-// `elabSlotUnionJoin`.
-let elabSlotUnionJoinCalls: i32[] = []
-let elabSlotUnionJoinPicks: i32[] = []
-
-// Per `const` initialised with a read of a union-of-records map, that map's index in
-// `elabSlotUnionDecl`; per call through such a `const`, its member in each record.
-let elabSlotUnionReaders: {[i32]: i32} = Map()
-let elabUnionCallMembers: {[i32]: i32[]} = Map()
-let elabUnionCallSlot: {[i32]: i32} = Map()
-
-// The `const` bindings initialised with a read of union-of-records map `i`.
-export function elabSlotUnionReadersAt(i: i32): i32[] {
-  const out: i32[] = []
-  for g in elabSlotUnionReaders.keys() {
-    if (elabSlotUnionReaders.get(g) ?? -1) == i { out.push(g) }
-  }
-  return out
-}
-
-// The member call `t` through such a binding takes in each record, in the map's record order.
-export function elabUnionCallMembersOf(t: i32): i32[] {
-  return elabUnionCallMembers.get(t) ?? []
-}
-
-// The records, in the same order, that call `t` through a union-of-records binding chooses among.
-export function elabUnionCallRecsOf(t: i32): i32[][] {
-  const i = elabUnionCallSlot.get(t) ?? -1
-  return if i >= 0 { elabSlotUnionRecsAt(i) } else { [] }
-}
-
-// The fresh `Map()` bindings whose value slot holds a union of records (`elabSlotUnionNote`).
-export function elabSlotUnionCount(): i32 { return elabSlotUnionDecl.length }
-export function elabSlotUnionDeclAt(i: i32): i32 {
-  return if i >= 0 && i < elabSlotUnionDecl.length { elabSlotUnionDecl[i] } else { -1 }
-}
-
-// Binding `i`'s store value calls, and beside each in `picks` the index of the record it returns.
-export function elabSlotUnionCallsAt(i: i32, picks: i32[]): i32[] {
-  const none: i32[] = []
-  if i < 0 || i >= elabSlotUnionCalls.length { return none }
-  for p in elabSlotUnionPicks[i] { picks.push(p) }
-  return elabSlotUnionCalls[i]
-}
-
-// The records binding `i`'s value slot holds, each a signature list; none for an index out of range.
-export function elabSlotUnionRecsAt(i: i32): i32[][] {
-  const out: i32[][] = []
-  if i < 0 || i >= elabSlotUnionAts.length { return out }
-  for at in elabSlotUnionAts[i] {
-    if at >= 0 && at < elabRecTable.length { out.push(elabRecTable[at]) }
-  }
-  return out
-}
-
-// The `let` binding a fresh `Map()` whose value call `c` stores, by `d[k] = c` or `d.set(k, c)`;
-// -1 for any other call.
-function elabMapStoreDecl(c: i32): i32 {
-  const up = cwIxUp[c]
-  const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
-  let recv = -1
-  if un is BinExpr && un.binOp == "=" {
-    const l = nodeAt(parenPeelIx(un.binLeft))
-    if l is Index { recv = parenPeelIx(l.idxArr) }
-  } else if un is Call && cwUpAuxOf(c) == 1 && un.callArgs.length == 2 {
-    const fm = nodeAt(parenPeelIx(un.callFn))
-    if fm is Member && fm.memProp == "set" { recv = parenPeelIx(fm.memObj) }
-  }
-  if recv < 0 || !(nodeAt(recv) is Ident) { return -1 }
-  const d = identDeclOf(recv)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(dn is LetDecl) { return -1 }
-  const mc = nodeAt(parenPeelIx(dn.letInit))
-  if !(mc is Call) || mc.callArgs.length != 0 { return -1 }
-  const mf = nodeAt(parenPeelIx(mc.callFn))
-  if (
-    mf is Ident
-    && mf.identName == "Map"
-    && identDeclOf(parenPeelIx(mc.callFn)) < 0
-  ) {
-    return d
-  }
-  return -1
 }
 
 // The calls through binding `h`, each a call row of its own (`CW_OCC_CALL`) in `h`'s frame; a -1
@@ -6795,58 +6168,9 @@ function elabMembersWithin(ms: i32[], of: i32[]): boolean {
   return true
 }
 
-// How many slots hold a returned record of members whole, and the binding of slot `i`: mono types
-// each at its record before its walk.
-export function elabSlotRecCount(): i32 { return elabSlotRecDecl.length }
-export function elabSlotRecDeclAt(i: i32): i32 {
-  return if i >= 0 && i < elabSlotRecDecl.length { elabSlotRecDecl[i] } else { -1 }
-}
-
-// The record signatures the elements of the binding list literal `lit` initialises hold whole;
-// none where it initialises no such binding.
-export function elabSlotRecordListSigs(lit: i32): i32[] {
-  let i = 0
-  while i < elabSlotRecDecl.length {
-    const d = elabSlotRecDecl[i]
-    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    const at = elabSlotRecAt[i]
-    if (
-      elabSlotRecField[i] == "[]"
-      && dn is LetDecl
-      && parenPeelIx(dn.letInit) == lit
-      && at >= 0
-      && at < elabRecTable.length
-    ) {
-      return elabRecTable[at]
-    }
-    i = i + 1
-  }
-  return []
-}
-
-// The record signatures slot `d.f` of the `let` `d` holds whole; none where it holds none.
-export function elabSlotFieldRecord(d: i32, f: string): i32[] {
-  let i = 0
-  while i < elabSlotRecDecl.length {
-    if elabSlotRecDecl[i] == d && elabSlotRecField[i] == f {
-      const at = elabSlotRecAt[i]
-      if at >= 0 && at < elabRecTable.length { return elabRecTable[at] }
-    }
-    i = i + 1
-  }
-  return []
-}
-
-// The record signatures call `c` through a field's place calls a member of, under instance `k`;
-// none where it is no such call.
-export function elabPlaceRecordAt(c: i32, k: i32): i32[] {
-  const at = elabPairUnder(elabPlaceRecs, c, k)
-  return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
-}
-
 // The parameter of instance `k`'s function that binding `d` is, through its alias chain
-// (`elabAliasSeed`), where the parameter binds an untagged set (a bundle's,
-// `elabCallBundleSigsFrom`) and, with `handed`, every call into `k` hands it a lambda; else -1.
+// (`elabAliasSeed`), where the parameter binds an untagged set and, with `handed`, every call into
+// `k` hands it a lambda; else -1.
 function elabLamParamOf(d: i32, k: i32, handed: boolean): i32 {
   if k < 0 || k >= ekDecl.length { return -1 }
   let r = d
@@ -6873,18 +6197,6 @@ function elabKeyHandsLambdas(k: i32, i: i32): boolean {
   return cs.length > 0
 }
 
-// Whether instance `kk`'s parent chain reaches instance `k`.
-function elabKeyBelow(kk: i32, k: i32): boolean {
-  let p = ekParent[kk]
-  let guard = 0
-  while p >= 0 && guard < 64 {
-    if p == k { return true }
-    p = ekParent[p]
-    guard = guard + 1
-  }
-  return false
-}
-
 // The function declaration whose body holds node `x`; -1 at the top level, -2 where the parent
 // table does not reach `x`, as for a node minted after the index's build.
 export function elabEnclosingFn(x: i32): i32 {
@@ -6898,196 +6210,6 @@ export function elabEnclosingFn(x: i32): i32 {
     guard = guard + 1
   }
   return if guard >= 4096 { -2 } else { -1 }
-}
-
-// Each holder's record (an index into `elabRecTable`), each call whose value a holder keeps
-// whole, and each call through a holder's member, as pairs of the instance and the value.
-let elabHolderRecs: {[i32]: i32[]} = Map()
-let elabAnyHolderRec = false
-
-// Whether this build's elaboration found any binding holding a returned record whole.
-export function elabHasHolderRecords(): boolean { return elabAnyHolderRec }
-let elabResKeeps: {[i32]: i32[]} = Map()
-let elabThroughMembers: {[i32]: i32[]} = Map()
-let elabRecTable: i32[][] = []
-
-// The value `tab` holds for node `x` under instance `k` or the nearest instance enclosing it,
-// else under no instance; -1 where none is.
-function elabPairUnder(tab: {[i32]: i32[]}, x: i32, k: i32): i32 {
-  const row = tab.get(x) ?? []
-  if row.length == 0 { return -1 }
-  let a = k
-  let guard = 0
-  while guard < 64 {
-    let j = 0
-    while j + 1 < row.length {
-      if row[j] == a { return row[j + 1] }
-      j = j + 2
-    }
-    if a < 0 || a >= ekParent.length { return -1 }
-    a = ekParent[a]
-    guard = guard + 1
-  }
-  return -1
-}
-
-// Whether `const` binding `d` holds a returned record whole under any instance.
-export function elabHoldsRecordAnywhere(d: i32): boolean {
-  return elabHolderRecs.has(d)
-}
-
-// The record signatures `const` binding `d` holds whole under instance `k`; none where it holds
-// no record.
-export function elabHolderRecordAt(d: i32, k: i32): i32[] {
-  const at = elabPairUnder(elabHolderRecs, d, k)
-  return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
-}
-
-// Whether call `c`'s value, under instance `k`, is a record a holder keeps whole.
-export function elabCallKeepsRecordAt(c: i32, k: i32): boolean {
-  return elabPairUnder(elabResKeeps, c, k) == 1
-}
-
-// The member of its holder's record call `c` through it calls under instance `k`, or -1.
-// Whether any annotated binding takes a member of its holder's record (`elabTypedReadMemberAt`).
-export function elabHasTypedReads(): boolean { return elabAnyTypedRead }
-
-// The member of its holder's record annotated binding `d`, initialised with the holder's read,
-// takes under instance `k`; -1 for none.
-export function elabTypedReadMemberAt(d: i32, k: i32): i32 {
-  if !elabTypedReadMembers.has(d) { return -1 }
-  return elabPairUnder(elabTypedReadMembers, d, k)
-}
-
-export function elabThroughMemberAt(c: i32, k: i32): i32 {
-  return elabPairUnder(elabThroughMembers, c, k)
-}
-
-// The plain function call `c` names: a declaration with no type parameter, every parameter
-// annotated and no return annotation, which the elaboration does not instance; else -1.
-function elabPlainCallee(c: i32): i32 {
-  const cn = nodeAt(c)
-  if !(cn is Call) { return -1 }
-  const cf = parenPeelIx(cn.callFn)
-  if cf < 0 || !(nodeAt(cf) is Ident) { return -1 }
-  const d = elabCalleeFn(identDeclOf(cf))
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const dn = nodeAt(d)
-  if !(dn is FuncDecl) || dn.fnRet >= 0 || dn.fnTyParams.length > 0 {
-    return -1
-  }
-  for p in dn.fnParams {
-    const pn = nodeAt(p)
-    if !(pn is Param) || pn.parType < 0 { return -1 }
-  }
-  return d
-}
-
-// Each hole lambda a slot holding a record is written with, and the record (an index into
-// `elabRecTable`) it is built as there.
-let elabLamProducers: i32[] = []
-let elabLamProducerAt: i32[] = []
-
-// The record signatures producer `lam` (a hole lambda, or a generic or hole-parameter function's
-// read) is built as where a slot holding a record is written with it; none for any other node.
-export function elabLamProducerSigs(lam: i32): i32[] {
-  const at = i32ListIndexOf(elabLamProducers, nodeSrcOr(lam))
-  const r = if at >= 0 { elabLamProducerAt[at] } else { -1 }
-  return if r >= 0 && r < elabRecTable.length { elabRecTable[r] } else { [] }
-}
-
-// Per read of a named function stored into a slot holding a record (`elabWrapFnOf`), that record.
-let elabFnWraps: {[i32]: i32} = Map()
-
-// The record read `x` of a named function is built as: one of its members is the function's own
-// signature, every other member unreachable; none for any other node.
-export function elabFnWrapSigs(x: i32): i32[] {
-  const r = elabFnWraps.get(nodeSrcOr(x)) ?? -1
-  return if r >= 0 && r < elabRecTable.length { elabRecTable[r] } else { [] }
-}
-
-// Whether `v` is a function value a holder's write can store as a record: a read of a named
-// function. A lambda written there is not yet built beside the maker's own.
-function elabFnValueWrite(v: i32): boolean {
-  if v < 0 || v >= P.nodes.length { return false }
-  const vn = nodeAt(v)
-  if vn is FuncDecl { return vn.fnName == "" }
-  if !(vn is Ident) { return false }
-  const d = identDeclOf(v)
-  return d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
-}
-
-// The hole lambdas `elabLamProducerSigs` answers for, in noting order.
-export function elabLamProducerList(): i32[] { return elabLamProducers }
-
-// Whether node `x` is outside every instanced function: at the top level or in a plain one.
-function elabInPlainCode(x: i32): boolean {
-  let f = elabEnclosingFn(x)
-  let guard = 0
-  while f >= 0 && guard < 64 {
-    const fn = nodeAt(f)
-    // A lambda's body runs under the keys of the function enclosing it.
-    if fn is FuncDecl && fn.fnName == "" {
-      f = elabEnclosingFn(f)
-      guard = guard + 1
-      continue
-    }
-    if !(fn is FuncDecl) || fn.fnTyParams.length > 0 { return false }
-    for p in fn.fnParams {
-      const pn = nodeAt(p)
-      if !(pn is Param) || pn.parType < 0 { return false }
-    }
-    f = elabEnclosingFn(f)
-    guard = guard + 1
-  }
-  return f == -1
-}
-
-// Whether any instance returns a record as a call's value.
-export function elabHasRetRecords(): boolean { return elabAnyRetRecord }
-
-// The record signatures instance `k` returns as a call's value, for emit's pick at its callers;
-// none where it returns no such record.
-export function elabFnReturnsRecordAt(k: i32): i32[] {
-  if !elabAnyRetRecord || k < 0 || k >= ekDecl.length { return [] }
-  return elabRetRecMemo.get(k) ?? []
-}
-
-// The record plain function `d` returns as a call's value, for emit's pick at its callers.
-export function elabPlainReturnsRecord(d: i32): i32[] {
-  if !elabAnyRetRecord { return [] }
-  return elabPlainRecMemo.get(d) ?? []
-}
-
-// The member call `c`, under instance `k`, uses of the record its callee returns: its index, -1
-// for a value dropped, -2 where the elaboration noted none.
-export function elabCallResultMember(c: i32, k: i32): i32 {
-  if !elabResMembers.has(c) { return -2 }
-  const v = elabPairUnder(elabResMembers, c, k)
-  return if v < 0 { -2 } else { v - 2 }
-}
-
-// Whether call `c` has a member fact under some instance, asked before resolving one.
-export function elabHasResultFact(c: i32): boolean {
-  return elabResMembers.has(c)
-}
-
-// The function type call `c`'s value is, as the member of a returned record it is used as; -1.
-export function elabCallResultTy(c: i32, k: i32): i32 {
-  return if elabResTys.has(c) { elabPairUnder(elabResTys, c, k) } else { -1 }
-}
-
-// Whether call `c`'s value is a member's type under some instance.
-export function elabHasResultTy(c: i32): boolean { return elabResTys.has(c) }
-
-// The function type `const` binding `d` holds as one member of a returned record, or -1.
-export function elabHolderMemberTy(d: i32, k: i32): i32 {
-  return if elabResHolderTys.has(d) { elabPairUnder(elabResHolderTys, d, k) } else { -1 }
-}
-
-// Whether `const` binding `d` holds one member's type under some instance.
-export function elabHasHolderMemberTy(d: i32): boolean {
-  return elabResHolderTys.has(d)
 }
 
 // Binds `d`'s signature where a value of it lands at parameter types `pts` and result pin `ret`
@@ -7407,42 +6529,6 @@ function elabParamOwnerKey(d: i32, k: i32): i32 {
   return -1
 }
 
-// Per call, triples of the instance, the argument and the member `elabHandMembersNote` chose.
-let elabHandMembers: {[i32]: i32[]} = Map()
-
-// The value `row`'s triple for the instance being walked and argument `i` holds, else `none`.
-function elabTripleUnderWalk(row: i32[], i: i32, none: i32): i32 {
-  const from = elabWalkTop()
-  let j = 0
-  while j + 2 < row.length {
-    if row[j] == from && row[j + 1] == i { return row[j + 2] }
-    j = j + 3
-  }
-  return none
-}
-
-// The record member call `ix`'s argument `i`, under the instance being walked, hands to a
-// parameter bound to one closure: its index, -1 where the record holds no member at that
-// parameter's type, -2 where the argument is no such hand.
-export function elabCallHandMember(ix: i32, i: i32): i32 {
-  return elabTripleUnderWalk(elabHandMembers.get(ix) ?? [], i, -2)
-}
-
-// `elabCallHandMember` for call `ix`'s argument `i` under instance `from`.
-export function elabCallHandMemberAt(ix: i32, i: i32, from: i32): i32 {
-  const row = elabHandMembers.get(ix) ?? []
-  let j = 0
-  while j + 2 < row.length {
-    if row[j] == from && row[j + 1] == i { return row[j + 2] }
-    j = j + 3
-  }
-  return -2
-}
-
-// Each parameter key `elabBundleForwardsJoin` gave a joined list, and the chain member whose set
-// the chain takes (its root where no member binds one).
-let elabBundleJoinRoot: {[i32]: i32} = Map()
-
 // The signatures parameter key `key` adds to its chain: those its instance's calls noted, else
 // the one closed function type the instance binds the parameter to.
 function elabBundleOwnSigs(key: i32): i32[] {
@@ -7490,7 +6576,7 @@ function elabBundleUnite(up: Map<i32, i32>, a: i32, b: i32) {
   return 0
 }
 
-// The key of instance `k`'s parameter `i` in `elabBundleSigs`.
+// The key of instance `k`'s parameter `i` in `elabClassSigs`.
 export function elabBundleKey(k: i32, i: i32): i32 { return k * 64 + i }
 
 // Notes signature `wp` => `r` for a call instance `k` makes through its parameter `i` bound to
@@ -7602,12 +6688,6 @@ export function elabLamParamSigs(d: i32, i: i32, inst: i32[]): i32[] {
   return sigs
 }
 
-// `elabCallBundleSigs` for the instance call `ix` reaches from instance `from`.
-function elabCallBundleSigsFrom(ix: i32, i: i32, from: i32): i32[] {
-  const none: i32[] = []
-  return none
-}
-
 // Whether node `x` or one beneath it reads parameter `par` other than as the callee of a call in
 // its own function's body (`own`): handed on, stored, or read by a nested function. With `fwd`, a
 // read handed whole to a named function as a positional argument is not counted, and with `cap` a
@@ -7621,7 +6701,7 @@ function elabParamReadOtherThanCalled(
 ): boolean {
   if x < 0 || x >= P.nodes.length { return false }
   const n = nodeAt(x)
-  if n is Ident { return identDeclOf(x) == par && !elabReadInitsHeldCopy(x) }
+  if n is Ident { return identDeclOf(x) == par }
   if n is FuncDecl {
     for k in nodeChildren(x) {
       if elabParamReadOtherThanCalled(k, par, cap, cap, cap) { return true }
@@ -7656,34 +6736,6 @@ function elabParamReadOtherThanCalled(
   }
   for k in nodeChildren(x) {
     if elabParamReadOtherThanCalled(k, par, own, fwd, cap) { return true }
-  }
-  return false
-}
-
-// The callee instance whose copies `elabBodyReadsOtherThanCalled` is asking about, or -1.
-let elabHeldCopyHk = -1
-
-// Whether read `x` initialises a `const` copy the elaboration holds the record in, under the
-// instance `elabHeldCopyHk` names or a lambda's instance below it.
-function elabReadInitsHeldCopy(x: i32): boolean {
-  if (
-    elabHeldCopyHk < 0
-    || !cwIxReadCovered(x)
-    || cwIxUpKind[x] != CW_UP_LETINIT
-  ) {
-    return false
-  }
-  const d = cwIxUp[x]
-  if d < 0 || d >= P.nodes.length { return false }
-  let kk = 0
-  while kk < ekDecl.length {
-    if (
-      (kk == elabHeldCopyHk || elabKeyBelow(kk, elabHeldCopyHk))
-      && elabHolderRecordAt(d, kk).length > 0
-    ) {
-      return true
-    }
-    kk = kk + 1
   }
   return false
 }
@@ -8377,7 +7429,8 @@ export function elabRun() {
   elabCalls = []
   elabCbOpenCalls = Map()
   elabCbAnnKeyed = false
-  elabResultScanReset()
+  elabLetAssignedMemo = Map()
+  elabHolderStore = Map()
   const callees: {[i32]: boolean} = Map()
   let live = liveNodeNext(0)
   while g < P.nodes.length {
@@ -8391,7 +7444,6 @@ export function elabRun() {
         callees[n.callFn] = true
       }
       if elabAnnotatedDelivery(g) { annDelivs.push(g) }
-      elabResultScanAt(g)
     }
     g = g + 1
   }
@@ -8681,7 +7733,6 @@ export function elabRun() {
   elabNestedPerEncl()
   elabSoleRekey()
   elabListMemberSigs()
-  elabSlotLamCandidates()
   elabClosedLamRootKeys()
   instCreditsRunHook()
   elabStoredHoleDefaults()
@@ -8755,19 +7806,14 @@ let erArgBuilt: i32[] = []
 // Beside each slot, the type a list or record literal argument is built at where that is the
 // instance parameter's type and not the literal's own (a converting delivery); -1 otherwise.
 let erArgConv: i32[] = []
-// Each bundle record a reach row delivers, as a slot's rep or a closure rep's one parameter, and
-// its signatures in field order.
-let erBundles: i32[] = []
-let erBundleSigs: {[i32]: i32[]} = Map()
 let erRowAt: {[i32]: i32} = Map()
 
 // `elabCallArgRep`'s answer where the run recorded no reach of the call from that instance.
 export const ELAB_REP_NO_ROW = -2
 
 // Fills the reach rows from the run's recorded reaches (`elabCallKeys`), once the tag decision's
-// rounds have settled the bundle facts (`elabCallFacts`).
+// rounds have settled the call facts (`elabCallFacts`).
 export function elabReachRows() {
-  elabBundleRecs = []
   erCall = []
   erFrom = []
   erKey = []
@@ -8775,8 +7821,6 @@ export function elabReachRows() {
   erArgRep = []
   erArgBuilt = []
   erArgConv = []
-  erBundles = []
-  erBundleSigs = Map()
   erRowAt = Map()
   for ix in elabCallKeys.keys() {
     if ix < 0 || ix >= P.nodes.length { continue }
@@ -8803,61 +7847,13 @@ export function elabReachRows() {
   }
   elabReachBuilt()
   elabReachConv()
-  elabReachBundles()
   return 0
 }
-
-// Fills `erBundles` from the reach rows' reps: a record whose fields `c0..c<n>` are function types
-// is a bundle, whole or as the parameter of a closure rep taking one.
-function elabReachBundles() {
-  for rep in erArgRep {
-    const f = if rep >= 0 && rep < T.tys.length { tyAt(rep) } else { null }
-    const r = if f is TyFunc && f.fnParamTypes.length == 1 { f.fnParamTypes[0] } else { rep }
-    const sigs = elabRecFieldTys(r)
-    if sigs.length >= 2 && elabPinIsBundleOf(r, sigs) && !erBundleSigs.has(r) {
-      erBundles.push(r)
-      erBundleSigs[r] = sigs
-    }
-  }
-  return 0
-}
-
-// The signatures of bundle record `t` where a reach row delivers it, in field order; none for any
-// other type. Keyed by the record's own index, so a record written with a bundle's shape is none.
-export function elabDeliveredBundleSigs(t: i32): i32[] {
-  const none: i32[] = []
-  return none
-}
-
-// Records with a delivered bundle's shape that no reach row delivers, in the thousands, and the
-// delivered bundles in the units; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabBundleTwinProbe(): i32 {
-  let twins = 0
-  let t = 0
-  while t < T.tys.length {
-    if !erBundleSigs.has(t) {
-      let shaped = false
-      for b in erBundles {
-        if tySameSealed(t, b) { shaped = true }
-      }
-      if shaped { twins = twins + 1 }
-    }
-    t = t + 1
-  }
-  return twins * 1000 + erBundles.length
-}
-
-// Whether type `t` is a bundle record a reach row delivers, the record itself or one spelled afresh
-// with its fields (a pin).
-export function elabIsBundleTy(t: i32): boolean { return false }
 
 // The declaration instance `k` elaborates; -1 for no key.
 export function elabKeyDeclOf(k: i32): i32 {
   return if k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
 }
-
-// Every bundle record a reach row delivers, in row order.
-export function elabDeliveredBundles(): i32[] { return erBundles }
 
 // Fills `erArgBuilt` for each argument the write index places at a recorded call, by the
 // parameter position it takes there.
@@ -8923,15 +7919,13 @@ export function elabArgBuiltRep(a: i32, from: i32): i32 {
 }
 
 // The rep parameter `i` of the instance call `ix` reaches from `from` is delivered at, where
-// that is not its type: the record of one closure per signature a bundle parameter is called at,
+// that is not its type: the closure of a lambda calling its own parameter at several signatures,
 // else the wider record the call builds it as (`callArgRepTy`); -1 where the rep is the type.
 function elabArgRepFrom(ix: i32, i: i32, from: i32): i32 {
-  const sigs = elabCallBundleSigsFrom(ix, i, from)
-  // A lambda that calls its own parameter at two or more signatures is one closure taking their
-  // bundle, whatever signatures the callee calls it at.
+  // A lambda that calls its own parameter at two or more signatures is one closure, whatever
+  // signatures the callee calls it at.
   const cb = elabCloBundleRep(ix, i, from)
   if cb != 0 - 2 { return cb }
-  if sigs.length >= 2 { return bundleRecordTyOf(sigs) }
   const pt = elabCallParamTyFrom(ix, i, from)
   if pt < 0 { return -1 }
   const rt = callArgRepTy(ix, i, pt)
@@ -8940,7 +7934,7 @@ function elabArgRepFrom(ix: i32, i: i32, from: i32): i32 {
 
 // The closure call `ix`'s argument `i`, reached from instance `from`, is delivered at where the
 // parameter's one function is a lambda calling its own parameter at two or more signatures: taking
-// the record of one closure per signature, returning that lambda's result. -1 where that closure has
+// that parameter's class, returning that lambda's result. -1 where that closure has
 // no closed type, -2 where the parameter holds no such lambda.
 function elabCloBundleRep(ix: i32, i: i32, from: i32): i32 {
   const k = elabCallInstFrom(ix, from)
@@ -9119,7 +8113,6 @@ export function elabArgDeliveredTy(a: i32, from: i32): i32 {
     rep >= 0
     && pt >= 0
     && !elabCalleeBounded(ix, from)
-    && elabCallBundleSigsFrom(ix, i, from).length < 2
     && (recRepWidens(pt, rep) || recListRepWidens(pt, rep))
   ) {
     return rep
@@ -9359,31 +8352,11 @@ export function elabFnDeclRetAt(lx0: i32, qs: i32[]): i32 {
   return elabFnDeclRetAtUnder(lx0, qs, noN, noT)
 }
 
-// The reach rows' bundle-family slots: closures taking a bundle in the thousands, bundle records in
-// the units; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
-export function elabArgBundleKindProbe(): i32 {
-  let clos = 0
-  let recs = 0
-  for rep in erArgRep {
-    if tyIsFuncArena(rep) { clos = clos + 1 }
-    const fs = elabRecFieldTys(rep)
-    if fs.length >= 2 && elabPinIsBundleOf(rep, fs) { recs = recs + 1 }
-  }
-  return clos * 1000 + recs
-}
-
-// The field types of record `rep`, in order; none where it is no record.
-function elabRecFieldTys(rep: i32): i32[] {
-  const none: i32[] = []
-  const t = if rep >= 0 && rep < T.tys.length { tyAt(rep) } else { null }
-  return if t is TyObj { t.objFieldTypes } else { none }
-}
-
 // Grades every reach row against the rule that a rep differs from its parameter's type only as a
-// bundle's record (or a closure taking one) or a wider record: bundles in the thousands, wider records in the units, and each
-// slot breaking the rule a million; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
+// closure or a wider record: closures in the thousands, wider records in the units, and each slot
+// breaking the rule a million; read by `tests/vl-instruments/elab_arg_rep.test.vl`.
 export function elabArgRepProbe(): i32 {
-  let bundles = 0
+  let closures = 0
   let wides = 0
   let bad = 0
   let r = 0
@@ -9394,10 +8367,9 @@ export function elabArgRepProbe(): i32 {
       const rep = erArgRep[at]
       if rep >= 0 {
         const i = at - erArgAt[r]
-        const sigs = elabCallBundleSigsFrom(erCall[r], i, erFrom[r])
         const pt = elabCallParamTyFrom(erCall[r], i, erFrom[r])
-        if sigs.length >= 2 {
-          bundles = bundles + 1
+        if tyIsFuncArena(rep) {
+          closures = closures + 1
         } else if (
           pt >= 0
           && (recRepWidens(pt, rep) || recListRepWidens(pt, rep))
@@ -9411,7 +8383,7 @@ export function elabArgRepProbe(): i32 {
     }
     r = r + 1
   }
-  return bad * 1000000 + bundles * 1000 + wides
+  return bad * 1000000 + closures * 1000 + wides
 }
 
 // The rep parameter `i` of the instance call `ix` reaches is delivered at, that instance being `k`
@@ -9635,52 +8607,6 @@ function elabListMemberSigs() {
   elabSettle(0)
 }
 
-// Mints, as candidates, each hole lambda written into a slot beside a call at every parameter
-// list an instance of that call's hole lambda arguments has: the signatures the slot's record
-// may take, which `elabSlotRecordNote` builds the lambda at after the run.
-function elabSlotLamCandidates() {
-  let any = false
-  for c in elabResSlotCalls {
-    const lams = elabSlotHoleLams(c)
-    if lams.length == 0 { continue }
-    const vals: i32[] = []
-    const ats: i32[] = []
-    if !elabSlotValuesOf(c, vals, ats) { continue }
-    for v0 in vals {
-      const v = elabSlotValueCall(v0)
-      const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-      if !(vn is Call) { continue }
-      for a in vn.callArgs {
-        const al = parenPeelIx(a)
-        if al < 0 || !elabIsHoleLam(al) { continue }
-        let k = 0
-        while k < ekDecl.length {
-          if ekDecl[k] == al {
-            const pts = elabKeyParamTys(k)
-            if pts.length > 0 {
-              for l in lams {
-                if elabMemberKeyAt(l, pts, -1) < 0 {
-                  elabDemandCandidate(l, pts, -1, -1)
-                  any = true
-                }
-              }
-            }
-          }
-          k = k + 1
-        }
-      }
-    }
-  }
-  if any { elabSettle(0) }
-  return 0
-}
-
-// Whether `d` is a lambda with a hole parameter.
-function elabIsHoleLam(d: i32): boolean {
-  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return n is FuncDecl && n.fnName == "" && elabDeclHasHoleParam(d)
-}
-
 // The closed parameter types of instance `k`, or [] where one stays open.
 function elabKeyParamTys(k: i32): i32[] {
   const n = nodeAt(ekDecl[k])
@@ -9692,47 +8618,6 @@ function elabKeyParamTys(k: i32): i32[] {
     if t < 0 { return [] }
     out.push(t)
     i = i + 1
-  }
-  return out
-}
-
-// Appends the values written into the slot call `c` initialises, with their sites; false where
-// `c` is no field, element or map value of a fresh binding, or a write is not seen.
-function elabSlotValuesOf(c: i32, vals: i32[], ats: i32[]): boolean {
-  cwIxBuild()
-  if c < 0 || !cwIxReadCovered(c) { return false }
-  const uk = cwIxUpKind[c]
-  let d = -1
-  let f = "[]"
-  if uk == CW_UP_ASG_RHS || uk == CW_UP_ARG {
-    d = elabMapStoreDecl(c)
-  } else if uk == CW_UP_FIELD || uk == CW_UP_ELEM {
-    const lit = cwIxUp[c]
-    if lit >= 0 && cwIxReadCovered(lit) && cwIxUpKind[lit] == CW_UP_LETINIT {
-      d = cwIxUp[lit]
-    }
-    if uk == CW_UP_FIELD {
-      const fx = cwUpAuxOf(c)
-      const fiv = if fx >= 0 && fx < P.nodes.length { nodeAt(fx) } else { null }
-      if !(fiv is FieldInit) { return false }
-      f = fiv.fiName
-    }
-  }
-  return d >= 0 && cwSlotWrittenValues(d, [f], vals, ats) >= 0
-}
-
-// The hole lambdas in plain code written into the slot call `c` initialises.
-function elabSlotHoleLams(c: i32): i32[] {
-  const out: i32[] = []
-  if c < 0 || !elabInPlainCode(c) { return out }
-  const vals: i32[] = []
-  const ats: i32[] = []
-  if !elabSlotValuesOf(c, vals, ats) { return out }
-  for v0 in vals {
-    const lv = parenPeelIx(v0)
-    if elabIsHoleLam(lv) && elabInPlainCode(lv) && !i32ListHas(out, lv) {
-      out.push(lv)
-    }
   }
   return out
 }
@@ -9895,8 +8780,6 @@ function elabLateName(decl: i32): string {
 // A generic the cell also holds is instanced by its own writes.
 function elabCellPeers() {
   for bd in elabFnLetBindings() {
-    // A record holder's functions are the record's members, not peers of one cell.
-    if elabWriteBuiltAsHolderRecord(bd) { continue }
     const ms = elabFnLetMembers(bd)
     const hs: i32[] = []
     for m in ms {
@@ -11990,7 +10873,7 @@ let elabSlotHolders: i32[] = []
 let elabSlotUnfacted: i32[] = []
 
 // Re-reads `elabBindingWholeTy` for each program-level holder `elabSlotFacts` left without a fact,
-// once the reach rows exist: a value built from a delivered bundle has its type only then.
+// once the reach rows exist: a value built from a delivered argument has its type only then.
 export function elabSlotBundleFacts() {
   if elabSlotUnfacted.length > 0 {
     eplStaleAt()
@@ -17011,7 +15894,7 @@ export function elabValueKeyFrom(x: i32, from: i32, decl: i32): i32 {
 }
 
 // The key the elaboration noted for function value `x` of `decl` under the instance being walked;
-// where it noted several (a bundle, one instance per signature), the one taking parameter types
+// where it noted several (one instance per signature), the one taking parameter types
 // `pTys`. -1 for none.
 export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[], ret: i32): i32 {
   if x < 0 { return -1 }
@@ -21879,7 +20762,7 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
         if rets.split { elabMultiSigNote(set) }
         n = n + 1
         const cf = parenPeelIx(xn.callFn)
-        // A call through an alias of a parameter handed lambdas, or holding a bundle, is a call through the parameter.
+        // A call through an alias of a parameter handed lambdas is a call through the parameter.
         const bd0 = if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
         const lp = elabLamParamOf(bd0, k, false)
         const bd = if lp >= 0 { lp } else { bd0 }
@@ -21890,7 +20773,7 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
           if was.length == 0 { sigs[sk] = args.tys.slice(0) }
           else if !elabTysSame(was, args.tys) { elabMultiSigNote(set) }
         }
-        // A call through a parameter is one signature of the bundle its instance binds there.
+        // A call through a parameter is one signature of the class its instance binds there.
         const dn = nodeAt(ekDecl[k])
         if bd >= 0 && nodeAt(bd) is Param && dn is FuncDecl {
           const pi = i32ListIndexOf(dn.fnParams, bd)
@@ -21902,7 +20785,7 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
         }
       }
     }
-    // Calls are visited in source order, so a bundle's `c<j>` is its `j`th call signature.
+    // Calls are visited in source order, so a class is held at its first call's signature.
     nodeChildrenPushRev(x, todo)
   }
   return n
@@ -22031,7 +20914,7 @@ function elabArgSetIn(a: i32, k: i32): i32 {
 }
 
 // Notes the signature call `c` in instance `k` makes through `pd`, a parameter of a function
-// enclosing `k`'s, for the bundle of the enclosing instance that binds it. Only members already
+// enclosing `k`'s, for the class the enclosing instance binds it at. Only members already
 // instanced at the call's types count, so nothing is enqueued here.
 function elabCapturedBundleSigNote(c: Call, pd: i32, k: i32) {
   let a = if k >= 0 && k < ekParent.length { ekParent[k] } else { -1 }
