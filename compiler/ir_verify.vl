@@ -134,7 +134,6 @@ import {
   RTagIs,
   RTagStash,
   RTest,
-  RTruncSat,
   RValEq,
   RVariantChain,
   RVariantDiscrim,
@@ -696,7 +695,6 @@ function rhsResultRep(r: Rhs): i32 {
       RTagIs |
       RTagStash |
       RTest |
-      RTruncSat |
       RValEq |
       RVariantChain |
       RVariantDiscrim => -1
@@ -1166,7 +1164,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RMemAccess => memAccessCheck(r, dst, at)
     RMaFoldInit => maFoldInitCheck(r, dst, at)
     RAtomic => atomicCheck(r, dst, at)
-    RTruncSat => truncSatCheck(r, dst, at)
     RMemOp => {
       for o in r.moArgs { use(o, at) }
       for o in r.moArgs {
@@ -1616,12 +1613,8 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && !repIsScalar(dst) {
         return fail(2, at, "a numeric intrinsic's result is a scalar")
       }
-      if r.nxSel != "op" && intSelArgsWrong(r) {
-        return fail(
-          2,
-          at,
-          "an integer select intrinsic's operands are at its width",
-        )
+      if numIntrArgsWrong(r) {
+        return fail(2, at, "a numeric intrinsic's operands are at its width")
       }
       0
     }
@@ -2830,33 +2823,18 @@ function touchesList(n: IrNode): boolean {
   }
 }
 
-// A SIMD load's address at i32 and its result at v128; a store's address and vector, and no value.
-function simdMemCheck(r: RSimd, dst: i32, at: i32, base: i32) {
-  const a = r.sdArgs
-  if a.length != base || repPrim(opRep(a[0])) != "i32" {
-    return fail(2, at, "a SIMD access's address is an i32")
-  }
-  if base == 2 && repPrim(opRep(a[1])) != "v128" {
-    return fail(2, at, "a SIMD store's value is a v128")
-  }
-  if dst >= 0 && (base == 2 || repPrim(dst) != "v128") {
-    return fail(2, at, "a SIMD load is a v128 and a store has no value")
-  }
-  return 0
-}
-
-// A memory access's address at i32, a store's value at its width's prim (`memAccessPlanOf`), and a
-// load's result at that prim; a store has no value.
+// A memory access's address at i32, a store's value at its width's prim, and a load's result at
+// that prim; a store has no value.
 function memAccessCheck(r: RMemAccess, dst: i32, at: i32) {
   uses(r.mmArgs, at)
   const a = r.mmArgs
-  if r.mmBase < 1 || a.length != r.mmBase || opRep(a[0]) != vfI32 {
+  if a.length < 1 || a.length > 2 || opRep(a[0]) != vfI32 {
     return fail(2, at, "a memory access's address is an i32")
   }
-  if r.mmBase == 2 && repPrim(opRep(a[1])) != r.mmPrim {
+  if a.length == 2 && repPrim(opRep(a[1])) != r.mmPrim {
     return fail(2, at, "a memory store's value is at its width's prim")
   }
-  if dst >= 0 && (r.mmBase == 2 || repPrim(dst) != r.mmPrim) {
+  if dst >= 0 && (a.length == 2 || repPrim(dst) != r.mmPrim) {
     return fail(
       2,
       at,
@@ -2896,23 +2874,23 @@ function identityEqCheck(r: RIdentityEq, dst: i32, at: i32) {
   return 0
 }
 
-// An atomic's address at i32, each value at `atomicValPrim`, and its result at `atomicResultPrim`
-// (a store and a fence have no value).
+// Whether operands `args` are not one each at prims `want`.
+function primsDiffer(args: Opnd[], want: string[]): boolean {
+  if args.length != want.length { return true }
+  let k = 0
+  while k < args.length {
+    if repPrim(opRep(args[k])) != want[k] { return true }
+    k = k + 1
+  }
+  return false
+}
+
+// An atomic's address and values at its row's prims, and its result at `amResPrim` (a store and a
+// fence have no value).
 function atomicCheck(r: RAtomic, dst: i32, at: i32) {
   uses(r.amArgs, at)
-  const a = r.amArgs
-  if r.amBase < 0 || a.length != r.amBase || r.amValPrims.length < a.length {
-    return fail(2, at, "an atomic takes its plan's operands")
-  }
-  if a.length > 0 && opRep(a[0]) != vfI32 {
-    return fail(2, at, "an atomic's address is an i32")
-  }
-  let k = 1
-  while k < a.length {
-    if repPrim(opRep(a[k])) != r.amValPrims[k] {
-      return fail(2, at, "an atomic's value is at its row's prim")
-    }
-    k = k + 1
+  if primsDiffer(r.amArgs, r.amPrims) {
+    return fail(2, at, "an atomic's operands are at its row's prims")
   }
   const res = r.amResPrim
   if dst >= 0 && (res == "" || repPrim(dst) != res) {
@@ -3031,43 +3009,17 @@ function retagFits(v: Opnd, src: i32, dst: i32, at: i32): boolean {
     || nicheNarrowRetag(src, dst)
 }
 
-// A saturating truncation's operand at its float prim and its result at its integer prim.
-function truncSatCheck(r: RTruncSat, dst: i32, at: i32) {
-  use(r.tsV, at)
-  const c = nodeAt(r.tsAt)
-  if !(c is Call) { return fail(2, at, "a saturating truncation is a call") }
-  if r.tsOp < 0 || repPrim(opRep(r.tsV)) != r.tsFrom {
-    return fail(2, at, "a saturating truncation's operand is at its float prim")
-  }
-  if dst >= 0 && repPrim(dst) != r.tsTo {
-    return fail(
-      2,
-      at,
-      "a saturating truncation's result is at its integer prim",
-    )
-  }
-  return 0
-}
-
-// A SIMD op's operands and result at the prims the builder planned from its row (`sdPrims`,
-// `sdResPrim`), a lane or shuffle index being an immediate and no operand.
+// A SIMD op's operands and result at the prims of its row.
 function simdCheck(r: RSimd, dst: i32, at: i32) {
   uses(r.sdArgs, at)
-  if r.sdMemBase > 0 { return simdMemCheck(r, dst, at, r.sdMemBase) }
-  if r.sdPrims.length != r.sdArgs.length {
+  if primsDiffer(r.sdArgs, r.sdPrims) {
     return fail(2, at, "a SIMD op's operands are at its row's prims")
-  }
-  let k = 0
-  while k < r.sdArgs.length {
-    if repPrim(opRep(r.sdArgs[k])) != r.sdPrims[k] {
-      return fail(2, at, "a SIMD op's operands are at its row's prims")
-    }
-    k = k + 1
   }
   const rp = r.sdResPrim
   if (
     dst >= 0
-    && (rp == "" || repPrim(dst) != rp && !(rp == "i32" && repPrim(dst) == "bool"))
+    && repPrim(dst) != rp
+    && !(rp == "i32" && repPrim(dst) == "bool")
   ) {
     return fail(2, at, "a SIMD op's result is at its row's prim")
   }
@@ -3170,7 +3122,6 @@ function rhsReadsList(r: Rhs): boolean {
       RTagIs |
       RTagStash |
       RTest |
-      RTruncSat |
       RValEq |
       RVariantChain |
       RVariantDiscrim => false
@@ -3691,16 +3642,15 @@ function neverCallTemp(f: IrFn, i: i32): boolean {
   return false
 }
 
-// Whether integer select `r` (`abs` over one operand, `min`/`max` over two) has another operand
-// count, or an operand not at its width (i64 when `nxWide`, else i32).
-function intSelArgsWrong(r: RNumIntr): boolean {
-  const n = if r.nxSel == "abs" { 1 } else { 2 }
-  if r.nxArgs.length != n { return true }
-  const want = if r.nxWide { "i64" } else { "i32" }
+// Whether numeric intrinsic `r` has an operand not at its width, or is an integer select (`abs`
+// over one operand, `min`/`max` over two) with another operand count or no integer width.
+function numIntrArgsWrong(r: RNumIntr): boolean {
   for a in r.nxArgs {
-    if repPrim(opRep(a)) != want { return true }
+    if repPrim(opRep(a)) != r.nxPrim { return true }
   }
-  return false
+  return r.nxSel != "op"
+    && (r.nxArgs.length != (if r.nxSel == "abs" { 1 } else { 2 })
+    || r.nxPrim != "i32" && r.nxPrim != "i64")
 }
 
 // The rep a union-of-lists walk `n` (`xfLu`) binds where it reads a box: its variable's box, that
