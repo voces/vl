@@ -57,13 +57,13 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Late demands & re-type rows**: `vl run scripts/late-demands.vl -- --check` against `scripts/late-demands-baseline.txt` and `scripts/set-gaps-baseline.txt`; any fnrep re-type row fails (`$VL_LATE_DEMANDS=1` prints keys; update baselines only from a fixpoint seed).
 - **Lint & structural budgets**:
   - `scripts/budget.vl` counts lint reports against the `scripts/*-budget-baseline.json` files, per file and downward only. `scripts/lint-self.sh` runs it; `scripts/lint-self.sh --why` names the entries that moved and `--write-baseline` records a fall.
-  - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` (`scripts/ladder-sets.vl`, `scripts/sentinel-census.vl`, [`comment-style.md`](comment-style.md)).
+  - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` (`scripts/ladder-sets.vl`, [`comment-style.md`](comment-style.md)).
 - **Cost bisects**: bisect at both L1 and L2 with fixpoint seeds under `timeout 300 <build>` (sweep surviving `vl build` processes before retrying). Grade cost by `$VL_FUEL=1` and `tests/vl-scaling/scaling_shape.test.vl`, not wall time.
 
 ## Corpus, census & capability matrices
 
-- **Distilled cases**: `tests/cases/distilled/` holds one census cell per behavioural class, graded by the corpus oracle like any case; `scripts/goal-scoreboard.vl` summarizes them.
+- **Distilled cases**: `tests/cases/distilled/` holds one census cell per behavioural class, graded by the corpus oracle like any case.
 - **Refusal criterion**: veto any `runs -> not-runs` regression, new compiler trap, or module build failure. Report `runs -> not-runs` and `-> silent` explicitly, never histogram deltas.
 - **Ablate before grouping**: delta-debug failing cells to minimal witnesses and ablate one ingredient at a time; never group silent cells by validator message alone. Write un-annotated spellings of witnesses before trusting a fix.
 - **Capability matrix**: build lowering, wire every delivery position, then narrow the gate. Grade templates with `vl run scripts/capability-matrix.vl -- <template>` (`--before`/`--after` for two seeds, `--keep` to inspect red cells).
-- **Refusal counts**: measure live refusal sites with `scripts/emit-refusal-sites.vl` and `scripts/capability-probes.vl --live-sites` (`scripts/capability-probes/live-sites.json`), never raw grep.
+- **Refusal counts**: count refusal sites with `scripts/emit-refusal-sites.vl` and re-grade the reachable ones with `scripts/capability-probes.vl -- --live-sites` (`scripts/capability-probes/live-sites.json`), never raw grep.

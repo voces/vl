@@ -32,14 +32,18 @@ import { Json } from "std:json"
 import {
   JsonMap,
   Proc,
+  cpPrefix,
   die,
   envOr,
   exists,
   fanOutArgv,
   findFrom,
+  isDigit,
   lstripWs,
   splitLines,
+  stripWs,
   univNl,
+  wsLen,
 } from "./lib/common"
 import {
   anyIn,
@@ -55,12 +59,118 @@ import {
   strField,
   writeText,
 } from "./lib/corpus"
-import { jobsFromEnv, norm } from "./lib/census-grade"
 import { knownCaseOf, parseCaseDirectives, tierOf } from "./lib/directives"
 
 const SELF = "scripts/sweep.vl"
 const CASES = "tests/cases"
 const CHUNK = 100
+
+// ── the message normaliser ──────────────────────────────────────────────────────
+
+// The end of `\.vl:\d+:\d+:?` starting at byte `q`, or -1 when it does not match there.
+function vlPosEnd(s: string, q: i32): i32 {
+  if !startsWith(s.slice(q, s.length), ".vl:") { return -1 }
+  let i = q + 4
+  const d0 = i
+  while i < s.length && isDigit(s[i]) { i = i + 1 }
+  if i == d0 || i >= s.length || s[i] != 58 { return -1 }
+  i = i + 1
+  const d1 = i
+  while i < s.length && isDigit(s[i]) { i = i + 1 }
+  if i == d1 { return -1 }
+  if i < s.length && s[i] == 58 { i = i + 1 }
+  return i
+}
+
+// `re.sub(r"\S*\.vl:\d+:\d+:?", "", m)` over text whose only whitespace is a space: each
+// space-free run loses its prefix through the rightmost `.vl:<line>:<col>` it holds.
+function dropVlPos(m: string): string {
+  const parts: string[] = []
+  let p = 0
+  while p < m.length {
+    if m[p] == 32 {
+      parts.push(" ")
+      p = p + 1
+      continue
+    }
+    let e = p
+    while e < m.length && m[e] != 32 { e = e + 1 }
+    let cut = -1
+    let q = e - 1
+    while q >= p && cut < 0 {
+      cut = vlPosEnd(m, q)
+      q = q - 1
+    }
+    if cut < 0 {
+      parts.push(m.slice(p, e))
+      p = e
+    } else {
+      p = cut
+    }
+  }
+  return join(parts, "")
+}
+
+// A lower-case hex digit, the alphabet a wasm module offset is printed in.
+function isHex(b: i32): boolean { return isDigit(b) || (b >= 97 && b <= 102) }
+
+// `<word><digits><close>` → `<word>N<close>` at every match, the digits hex under `hex`.
+function numbersToN(
+  m: string,
+  word: string,
+  close: string,
+  hex: boolean,
+): string {
+  const parts: string[] = []
+  let from = 0
+  let at = findFrom(m, word, 0)
+  while at >= 0 {
+    let i = at + word.length
+    const d0 = i
+    while i < m.length && (if hex { isHex(m[i]) } else { isDigit(m[i]) }) {
+      i = i + 1
+    }
+    if i > d0 && startsWith(m.slice(i, m.length), close) {
+      parts.push(m.slice(from, at))
+      parts.push(word + "N" + close)
+      from = i + close.length
+      at = findFrom(m, word, from)
+    } else {
+      at = findFrom(m, word, at + 1)
+    }
+  }
+  parts.push(m.slice(from, m.length))
+  return join(parts, "")
+}
+
+// A message as it is compared: whitespace collapsed; module offsets (a backtrace frame's
+// `N: 0x.. - `, a validator's `offset N`), function indices and source positions erased, since
+// they move with any emitter change; cut to 220 code points.
+function norm(msg: string): string {
+  const words: string[] = []
+  let i = 0
+  while i < msg.length {
+    while i < msg.length && wsLen(msg, i) > 0 { i = i + wsLen(msg, i) }
+    const a = i
+    while i < msg.length && wsLen(msg, i) == 0 { i = i + 1 }
+    if i > a { words.push(msg.slice(a, i)) }
+  }
+  let m = join(words, " ")
+  m = numbersToN(m, ": 0x", " - ", true)
+  m = numbersToN(m, "offset ", "", false)
+  m = numbersToN(m, "function[", "]", false)
+  m = numbersToN(m, "<wasm function ", ">", false)
+  m = dropVlPos(m)
+  return cpPrefix(stripWs(m), 220)
+}
+
+// `$JOBS` as an integer, or `dflt` when it is unset; exits 1 when it is not a number.
+function jobsFromEnv(dflt: i32): i32 {
+  const j = envOr("JOBS", toString(dflt))
+  const n = parseI32(stripWs(j))
+  if n == null { die("sweep: JOBS is not an integer: " + j, 1) }
+  return n
+}
 
 // ── the population ─────────────────────────────────────────────────────────────────
 

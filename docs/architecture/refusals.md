@@ -156,9 +156,8 @@ the contract (annotate the binding).
 - `scripts/capability-probes.vl` (gate row "capability probes"): each probe is a program
   `vl check` accepts; a refusal is a clause-2 violation and a silent wrong answer a clause-1 one.
   `--live-sites` pins the refusal literals known to be reachable.
-- `scripts/emit-refusal-sites.vl` re-derives the emit and IR refusal populations by template;
+- `scripts/emit-refusal-sites.vl` counts the emit and IR refusal sites and their templates;
   the distinct IR decline templates are an architecture ratchet (`scripts/arch-ratchets.vl`).
-- `scripts/goal-scoreboard.vl` counts programs that run; it is a lower bound on the probe runner.
 - Wording, and whether a refusal names a contract, is not checked mechanically.
 
 ## Prevents by construction
