@@ -84,11 +84,15 @@ run-time guard deciding by spelling what the checker resolved.
      it runs;
    - a top-level block's local that is not a literal `const` is captured by a function named above
      it before the value is written, since a top-level block has no shared cells;
-   - a method call of a `const` lambda with a `self` parameter is no run point;
+   - a method call of a `const` lambda with a `self` parameter is no run point, nor is one at an
+     open receiver that several `self`-functions admit;
+   - a function stored in its own binding's literal is let through at the top level only, where
+     S3.2 lets it through in a body too;
    - only a top-level statement that names a function is known to run nothing;
    - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
 3. **The move plan (partial).** A program's bytes change only when a move fires. Open: a write
-   between through a `const` list, a parameter or an alias (`xs.pop()`) does not stop a move.
+   between through a `const` list, a parameter or an alias (`xs.pop()`), or to a parameter
+   itself, does not stop a move.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.
