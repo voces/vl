@@ -150,7 +150,8 @@ A passed test hands its value to a reader. Where the arm reads it at a type
 depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
 where the function, or the module's top level, names the value anywhere but bare as a type test's operand
 or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
-of a box and reads a nested record a field at a time, so neither is apart. A cast is the same test
+of a box and reads a nested record a field at a time, so neither is apart. A list or
+map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
 followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
 returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
 apart from its result, or, in a union, from the member it belongs to there.
