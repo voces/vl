@@ -610,7 +610,6 @@ export function eqRecRow(r: i32): i32 {
   return if back == r || back >= 0 && eqFieldsSame(back, r) { row } else { -1 }
 }
 
-// Whether record reps `a` and `b` have the same field names, each at one rep.
 // The rep record rep `r` is stored at: its row's own where that row, on `r`'s heap and of its names,
 // reads a field back at another rep; else `r`.
 function eqStoredRep(r: i32): i32 {
@@ -625,6 +624,7 @@ function eqStoredRep(r: i32): i32 {
   return if as { b } else { r }
 }
 
+// Whether record reps `a` and `b` have the same field names, each at one rep.
 function eqFieldsSame(a: i32, b: i32): boolean {
   if !eqNamesSame(repRecordFieldNames(a), repRecordFieldNames(b)) {
     return false
@@ -1479,8 +1479,7 @@ export function isStoredAs(a: i32, s: i32, b: i32, t: i32): boolean {
 }
 
 // Whether each part of a value of type `s` at rep `a` that `t` tests is stored as `t`'s own at rep
-// `b` is; one read `alone` is converted out
-// of a box, or into one, and a record so read is read a field at a time.
+// `b` is, or, with `alone`, can be read by itself at that rep (`isReadAs`).
 function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
   const xs = isPartsOf([s], a, t)
   const ys = isPartsOf([t], b, t)
@@ -1488,20 +1487,48 @@ function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
   while i < xs.length && i < ys.length {
     const x = xs[i]
     const y = ys[i]
-    const box = isBoxed(x.ipRep)
-    const same = box == isBoxed(y.ipRep)
-    const ok = if alone && same && !box && isRecPart(x) && isRecPart(y) { isPartsAs(x.ipRep, x.ipMs[0], y.ipRep, x.ipTs[0], true) } else if same || alone && box { isAmong(x.ipRep, x.ipMs, y.ipRep, y.ipTs) } else { alone }
+    const ok = if alone { isReadAs(x, y.ipRep) } else { isBoxed(x.ipRep) == isBoxed(y.ipRep)
+      && isAmong(x.ipRep, x.ipMs, y.ipRep, y.ipTs) }
     if !ok { return false }
     i = i + 1
   }
   return true
 }
 
-// Whether part `p` is one record tested against one, both unboxed: its fields are read in place.
-function isRecPart(p: IsPart): boolean {
-  return p.ipMs.length == 1
-    && p.ipTs.length == 1
-    && repNodeAt(p.ipRep) is RRecord
+// Whether part `p` can be read alone at rep `b`: a record's fields are read in place, each alone, and
+// any other value is converted out of a box, or into one.
+function isReadAs(p: IsPart, b: i32): boolean {
+  const boxed = isBoxed(p.ipRep)
+  const q = typeTest(p.ipMs, p.ipMs, p.ipTs, true)
+  const left: i32[] = []
+  let i = 0
+  while i < q.ttMs.length {
+    const m = q.ttMs[i]
+    const r = if boxed { repNodeOfTy(m) } else { isInnerRep(p.ipRep) }
+    let ok = false
+    for t in q.ttTo[i] {
+      const rt = repNodeOfTy(t)
+      if !ok && repNodeAt(r) is RRecord && repNodeAt(rt) is RRecord {
+        // A recursive record meets its own pair again, assumed here; the pairs `isStoredAs` compares
+        // name no negative type.
+        const own = -2 - m
+        let again = false
+        for k, at in isSame {
+          again = again || at % 2 == 0 && k == own && isSame[at + 1] == t
+        }
+        isSame.push(own)
+        isSame.push(t)
+        ok = again || isPartsAs(r, m, rt, t, true)
+        isSame.pop()
+        isSame.pop()
+      }
+    }
+    if !ok { left.push(m) }
+    i = i + 1
+  }
+  return left.length == 0
+    || !boxed && isBoxed(b)
+    || isAmong(p.ipRep, left, b, p.ipTs)
 }
 
 // Whether each value held at rep `a`, of members `ss`, that belongs to one of `ts` is stored as a
