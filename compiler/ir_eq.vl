@@ -10,7 +10,12 @@ import { fieldRowIsStr } from "./emit_atom_kinds"
 import { mapShapeFoldSet } from "./map_shapes"
 import { mapArmShapeOfTy } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
-import { testWhy, typeArmReads, typeTest } from "./check_type_test"
+import {
+  testWhy,
+  typeArmReads,
+  typeKeepsField,
+  typeTest,
+} from "./check_type_test"
 import { quoteLex } from "./emit_base"
 import { internAtom } from "./emit_lit_atoms"
 import { i32ToStr } from "./ast"
@@ -1535,7 +1540,7 @@ export function isStoredAs(a: i32, s: i32, b: i32, t: i32): boolean {
   }
   isSame.push(s)
   isSame.push(t)
-  const ok = isPartsAs(x, s, y, t, false)
+  const ok = isPartsAs(x, s, y, t, false, [])
   isSame.pop()
   isSame.pop()
   return ok
@@ -1543,14 +1548,21 @@ export function isStoredAs(a: i32, s: i32, b: i32, t: i32): boolean {
 
 // Whether each part of a value of type `s` at rep `a` that `t` tests is stored as `t`'s own at rep
 // `b` is, or, with `alone`, can be read by itself at that rep (`isReadAs`).
-function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
+function isPartsAs(
+  a: i32,
+  s: i32,
+  b: i32,
+  t: i32,
+  alone: boolean,
+  ms: i32[],
+): boolean {
   const xs = isPartsOf([s], a, t)
   const ys = isPartsOf([t], b, t)
   let i = 0
   while i < xs.length && i < ys.length {
     const x = xs[i]
     const y = ys[i]
-    const ok = if alone { isReadAs(x, y.ipRep) } else { isBoxed(x.ipRep) == isBoxed(y.ipRep)
+    const ok = if alone { isReadAs(x, y.ipRep, typeKeepsField(ms, x.ipName, y.ipTs)) } else { isBoxed(x.ipRep) == isBoxed(y.ipRep)
       && isAmong(x.ipRep, x.ipMs, y.ipRep, y.ipTs) }
     if !ok { return false }
     i = i + 1
@@ -1559,8 +1571,9 @@ function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
 }
 
 // Whether part `p` can be read alone at rep `b`: a record's fields are read in place, each alone, and
-// any other value is converted out of a box, or into one.
-function isReadAs(p: IsPart, b: i32): boolean {
+// any other value is converted out of a box, or into one. With `keeps`, a covered member is read at
+// its own type.
+function isReadAs(p: IsPart, b: i32, keeps: boolean): boolean {
   const boxed = isBoxed(p.ipRep)
   const q = typeTest(p.ipMs, p.ipMs, p.ipTs, true)
   const left: i32[] = []
@@ -1568,8 +1581,7 @@ function isReadAs(p: IsPart, b: i32): boolean {
   while i < q.ttMs.length {
     const m = q.ttMs[i]
     const r = if boxed { repNodeOfTy(m) } else { isInnerRep(p.ipRep) }
-    // A read of a member the test covers keeps the member's own type.
-    let ok = q.ttFit[i] == IS_NEVER || q.ttKeeps[i]
+    let ok = q.ttFit[i] == IS_NEVER || keeps && q.ttKeeps[i]
     for t in q.ttTo[i] {
       const rt = repNodeOfTy(t)
       if !ok && repNodeAt(r) is RRecord && repNodeAt(rt) is RRecord {
@@ -1582,7 +1594,7 @@ function isReadAs(p: IsPart, b: i32): boolean {
         }
         isSame.push(own)
         isSame.push(t)
-        ok = again || isPartsAs(r, m, rt, t, true)
+        ok = again || isPartsAs(r, m, rt, t, true, if keeps { [] } else { [t] })
         isSame.pop()
         isSame.pop()
       }
@@ -1643,11 +1655,11 @@ function isApart(v: i32, r: i32, t: i32, to: i32, kept: boolean): i32 {
       if i32ListHas(tos, m) {
         // A list or map read at its own type converts what it reads.
         ok = ok
-          || q.ttFit[i] == IS_ALWAYS
+          || q.ttFit[i] == IS_ALWAYS && to != v
           || !(repNodeAt(isInnerRep(c.icRep)) is RRecord)
         let as = true
         for x in q.ttTo[i] {
-          as = as && isPartsAs(c.icRep, m, repNodeOfTy(x), x, true)
+          as = as && isPartsAs(c.icRep, m, repNodeOfTy(x), x, true, ms)
         }
         ok = ok || as
       } else {

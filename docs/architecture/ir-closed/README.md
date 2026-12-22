@@ -149,7 +149,8 @@ test of the one arm it then reads (a node marked `IS_FIT_ARM`) is lowered the sa
 The builder hands the plan the value, its type and the tested type (`compiler/ir_build.vl:planTest`,
 one `RIs`). Before that it picks only what is no question of type fit: the open-mark or emptiness
 test of an empty list, and a constant where the tested type is the one the checker reads the operand
-at, the checker's flow never reaches the read or a brand is tested against another or its base
+at (unless the operand is read at its storage, which a write behind the narrowing may have changed),
+the checker's flow never reaches the read or a brand is tested against another or its base
 (`compiler/emit_plan_union.vl:isUnmet`). The value's type is its storage's where the checker
 narrowed a boxed read, since the box keeps its arms, and the declared type where the test names a
 number literal, which lands on a declared member whichever one an instance holds
