@@ -926,8 +926,14 @@ fn compile_collector() -> Result<Collector> {
     }
 }
 
+/// The engine version compiled artifacts carry. wasmtime's own string does not name the patched
+/// crate (Cargo.toml), so without the suffix a cache would keep serving code the published one made.
+const CRANELIFT_PATCH: &str = "52.0.0-rc.1+vl1";
+
 fn gc_config(collector: Collector) -> Config {
     let mut cfg = Config::new();
+    cfg.module_version(wasmtime::ModuleVersionStrategy::Custom(CRANELIFT_PATCH.into()))
+        .expect("the version string is short");
     cfg.wasm_gc(true);
     cfg.wasm_function_references(true);
     // `$VL_COMPILE_GC=null` (never frees) gets a large reservation to grow into;
