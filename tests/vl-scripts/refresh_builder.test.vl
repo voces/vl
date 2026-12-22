@@ -1,0 +1,130 @@
+// `scripts/refresh-compiler.sh --quick` compiles with the builder seed, and with the working seed
+// when the builder cannot compile the source, saying so and dropping the builder it outdid. `VL` is
+// a stub that records each build's `--compiler`, so no compiler runs and nothing is fetched.
+// Mutation: no fallback fails the second case; `--quick` read as every other mode fails the first;
+// a builder used beside a caller's own `SEED` fails the third; a refusal never final fails the last.
+
+import { EnvOverride, runProgramWith } from "std:process"
+import { IoError, stat } from "std:fs"
+import { fail, it } from "std:test"
+import { replaceAll } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  env,
+  mustRun,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+const STUB = "#!/usr/bin/env bash
+case \"$1\" in
+  build)
+    case \"$4\" in */next.wasm) echo \"${!#}\" >> \"$STUB_LOG\" ;; esac
+    [ \"$(cat \"${!#}\")\" != refuses ] || { echo \"refused\" >&2; exit 1; }
+    echo built > \"$4\" ;;
+  run) case \"$2\" in */hello.vl) printf '42\\n3\\n' ;; esac ;;
+esac
+exit 0
+"
+
+type Run = { code: i32, text: string, builds: string, builder: boolean }
+
+// One refresh in `name`'s scratch directory whose builder holds `builder`.
+function refresh(
+  name: string,
+  builder: string,
+  ownSeed: boolean,
+  proven: boolean,
+): Run {
+  const dir = scratchDir(name)
+  const vl = writeIn(dir, "vl", STUB)
+  mustRun("chmod", ["+x", vl])
+  const seed = writeIn(dir, "seed.wasm", "working")
+  const b = writeIn(dir, "builder.wasm", builder)
+  const log = writeIn(dir, "builds.txt", "")
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  if proven {
+    const base = runIn(
+      root,
+      [
+        "bash", "-c", "git merge-base HEAD origin/master || echo none",
+      ],
+    )
+    const _ok = writeIn(dir, "builder.wasm.ok", decodeUtf8Lossy(base.stdout))
+  }
+  const edits: EnvOverride[] = [
+    { name: "VL", value: vl },
+    {
+      name: "SEED",
+      value: if ownSeed { seed } else { null },
+    },
+    { name: "OUT", value: dir + "/out.wasm" },
+    { name: "BUILDER_SEED", value: b },
+    { name: "STUB_LOG", value: log },
+    { name: "CI", value: null },
+    { name: "REFRESH_INNER", value: null },
+  ]
+  const r = runProgramWith(
+    "bash",
+    ["scripts/refresh-compiler.sh", "--quick"],
+    { cwd: root, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  return {
+    code: r.code,
+    text: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+    builds: readOrFail(log).replaceAll(dir + "/", ""),
+    builder: !(stat(b) is IoError),
+  }
+}
+
+function want(r: Run, builds: string, builder: boolean, says: string) {
+  if r.code != 0 { fail("want exit 0, got \{r.code}:\n" + r.text) }
+  if r.builds != builds {
+    fail("want builds by\n" + builds + "got\n" + r.builds)
+  }
+  if r.builder != builder { fail("want the builder kept: \{builder}") }
+  if !r.text.includes(says) { fail("want `" + says + "` in:\n" + r.text) }
+}
+
+it("refresh-compiler --quick compiles once, with the builder", () => {
+  want(
+    refresh("refresh-builder", "builder", false, false),
+    "builder.wasm\n",
+    true,
+    "refreshed ",
+  )
+})
+
+it(
+  "a builder that cannot compile the source gives way to the working seed, and says so",
+  () => {
+    want(
+      refresh("refresh-builder-old", "refuses", false, false),
+      "builder.wasm\nbuild/vl-compiler.wasm\n",
+      false,
+      "refresh-compiler: the working seed compiled it",
+    )
+  },
+)
+
+it("a caller's own SEED is the only seed used", () => {
+  want(
+    refresh("refresh-builder-own", "builder", true, false),
+    "seed.wasm\n",
+    true,
+    "refreshed ",
+  )
+})
+
+it("a builder that has compiled this tree has the last word on it", () => {
+  const r = refresh("refresh-builder-final", "refuses", false, true)
+  if r.code != 1 { fail("want exit 1, got \{r.code}:\n" + r.text) }
+  if r.builds != "builder.wasm\n" { fail("want one build, got\n" + r.builds) }
+  if !r.text.includes("without --quick") {
+    fail("want the message to name the working seed's mode, got:\n" + r.text)
+  }
+})
