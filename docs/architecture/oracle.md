@@ -70,7 +70,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
   corpus oracle (`scripts/lib/corpus-oracle.vl`), case by case, in the compile it already does.
   `rep-fuzz-check.vl` refuses any
   baseline line that is not a refusal before it runs.
-- `.github/workflows/nightly.yml` runs `scripts/fuzz-sweep.vl` on fresh seeds over every
+- `.github/workflows/nightly.yml` runs `scripts/fuzz-sweep.vl` on the same frozen seeds each night over every
   leg, the arithmetic and data generators included, and fails on an unsound finding no open row
   files.
 - `node scripts/oracle/oracle.ts cases` grades the corpus's own pinned output against the
