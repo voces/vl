@@ -9,16 +9,18 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
+  MC_RUNG_SELF_FN,
   Member,
   ObjLit,
   OptMember,
   P,
   externLinkOf,
+  externMayCallBack,
   getDeclPropOf,
+  memberCallRungOf,
   nodeAt,
   opDeclLabel,
   opDeclOpOf,
-  ufcsAliasAtSite,
 } from "./ast"
 import {
   TyLit,
@@ -30,13 +32,18 @@ import {
   tyAt,
   tyToStr,
 } from "./check_types"
-import { cwPeel, declFirstParamIsSelf, fnDeclIx } from "./check_write_scan"
+import { cwPeel, fnDeclIx } from "./check_write_scan"
 import { nomErasedTyIx } from "./check_ty_rep"
 import { nodeTyIxOf } from "./check_node_tys"
 import { esRows } from "./check_effect_rows"
-import { memberObjOf, memberPropOf, opDeclAtNode } from "./check_callee"
+import {
+  memberCalleeFn,
+  memberObjOf,
+  memberPropOf,
+  opDeclAtNode,
+} from "./check_callee"
 import { getSiteFnOf } from "./check_places"
-import { identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
+import { identDeclOf, memberDeclOf } from "./symbols"
 
 export function esScopePush(name: string, kind: i32) {
   esRows.scopePrev.push(esRows.scopeTop[name] ?? -1)
@@ -141,8 +148,30 @@ export function esCalleeDecl(owner: i32, n: Call, ix: i32, kind: i32): i32 {
   return esUfcsCallee(n.callFn, ix)
 }
 
+// What a name bound to an `extern` function the host may call back from runs.
+export const ES_EXTERN = -3
+
+// What name `ix` may run where it stands, called or handed on: its declaration's `esRunTarget`,
+// or `ES_EXTERN`; -1 for any other node. The initializer of a `const` runs nothing
+// (`esBindsFn`): each later mention of the `const` answers here for itself.
+export function esNameRuns(ix: i32): i32 {
+  const n = nodeAt(ix)
+  if !(n is Ident) { return -1 }
+  const d = identDeclOf(ix)
+  if d < 0 && externMayCallBack(n.identName) { return ES_EXTERN }
+  return esRunTarget(d)
+}
+
+// Whether declaration `n` is a `const` whose initializer only names or creates a function.
+export function esBindsFn(n: LetDecl): boolean {
+  if n.letKw != "const" || n.letInit < 0 { return false }
+  const i = nodeAt(n.letInit)
+  return i is FuncDecl || i is Ident
+}
+
 // The function a binding `decl` runs when called or named: the function itself, or the one a
-// `const` holds by name or as a lambda, through any chain of names; -1 for any other binding.
+// `const` holds by name or as a lambda, through any chain of names; `ES_EXTERN` where the chain
+// ends at an `extern` the host may call back from; -1 for any other binding.
 export function esRunTarget(decl: i32): i32 {
   let d = decl
   const seen: {[i32]: boolean} = Map()
@@ -151,11 +180,13 @@ export function esRunTarget(decl: i32): i32 {
     const n = nodeAt(d)
     if n is FuncDecl { return d }
     if !(n is LetDecl) { return -1 }
-    if n.letKw != "const" || n.letInit < 0 { return -1 }
+    if !esBindsFn(n) { return -1 }
     const init = nodeAt(n.letInit)
     if init is FuncDecl { return n.letInit }
-    if !(init is Ident) { return -1 }
     d = identDeclOf(n.letInit)
+    if d < 0 && init is Ident && externMayCallBack(init.identName) {
+      return ES_EXTERN
+    }
   }
   return -1
 }
@@ -168,24 +199,16 @@ export function esLocalFn(d: i32): boolean {
   return false
 }
 
-// The `self`-function the member callee at node `calleeIx` (`.` or `?.`) of UFCS call `ix`
-// resolves to, or -1 when the callee is not a member, is a field holding a function, or names a
-// built-in method.
+// The function the member callee at node `calleeIx` (`.` or `?.`) of call `ix` runs: the
+// `self`-function that takes the call (`memberCalleeFn`), a `const` lambda's included; -1 when it
+// is not a member, or a field's value or a built-in method takes it.
 export function esUfcsCallee(calleeIx: i32, ix: i32): i32 {
-  const prop = memberPropOf(calleeIx)
-  if prop == "" || esCalleeIsField(calleeIx) { return -1 }
-  if memberDeclOf(ix) >= 0 { return esMethodDeclOf(ix) }
-  const name = ufcsAliasAtSite(ix, prop)
-  const u = fnDeclIx[name] ?? -1
-  if u >= 0 && declFirstParamIsSelf(name) { return u }
-  return -1
-}
-
-// The `self`-function the binder recorded for member call `ix`, or -1 when it recorded none or
-// a binding of another kind under the method's name.
-export function esMethodDeclOf(ix: i32): i32 {
-  const d = memberDeclOf(ix)
-  if d >= 0 && methodFnOfDecl(d) == d { return d }
+  if memberPropOf(calleeIx) == "" { return -1 }
+  const d = memberCalleeFn(calleeIx, ix)
+  if d >= 0 { return d }
+  if d == -1 && memberCallRungOf(ix) == MC_RUNG_SELF_FN {
+    return esRunTarget(memberDeclOf(ix))
+  }
   return -1
 }
 

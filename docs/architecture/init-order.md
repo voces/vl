@@ -25,8 +25,9 @@ run-time guard deciding by spelling what the checker resolved.
   - every callee row's sets, where a callee is any site→declaration reference recorded through
     `compiler/symbols.vl:siteDeclRecord`, the one site table:
     calls, binary and unary operators, getter reads, member calls, a template hole's renderer;
-  - the body of every lambda and nested function the row creates, and every function it names as
-    a value, as edges of the same graph, so a cycle through one is one SCC. Touch edges join only
+  - the body of every lambda and nested function the row creates, and every function it names, as
+    edges of the same graph; the initializer of a `const` that names or creates a function joins
+    nothing, since each later mention of the `const` does. So a cycle through one is one SCC. Touch edges join only
     the touch sets; cost and the other facts close over call edges alone, so a cycle closed through
     a lambda or a function named as a value is no recursion. A call deferred inside such a
     component is charged when the component closes, by walking its caller once more.
@@ -38,21 +39,31 @@ run-time guard deciding by spelling what the checker resolved.
 - **Producer, the check:** the walk records each run point with the definite-assignment state
   there (`compiler/check_init_order.vl`); `compiler/check_program.vl:checkInitOrder`, after the
   effect rows close, asks that the run's touch set be assigned at each one. Run points: a call or other site reference; a function value escaping (passed,
-  returned, stored anywhere but a `const` only called by name, whose calls are then the run
+  returned, stored anywhere but a `const`, whose mentions are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
   reaches an `extern` function that may call back, called or named as a value (the row's `ext`
-  column), also runs every entry export (host re-entry). A std host import never calls back
+  column), also runs every entry export (host re-entry). What any site runs is one answer,
+  asked once every type is known: a name runs what `compiler/check_escape_parts.vl:esNameRuns`
+  gives (the function, lambda or `extern` its chain of `const`s ends at), and a member call what
+  `compiler/check_escape_parts.vl:esUfcsCallee` does (the member the checker recorded for the call).
+  The effect walk and `compiler/check_program.vl:ioRuns` both read it. A function in its own
+  binding's literal runs only through that binding, so there the binding counts as set
+  (`compiler/check_program.vl:ioOwnBinding`). A std host import never calls back
   ([STD2.7](../spec/std.md#std2-7)), so `compiler/ast.vl:externMayCallBack` leaves out every
   `extern` naming one of `STD_HOST_IMPORTS`, whoever declares it and whether or not std is loaded. A refusal names the binding, its init point and the call chain.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
-  needs are met there, by moves of the same rule; and no statement between writes `g` or a `let`
-  the initialiser reads, by the write set. Moves are ordered by need, then source order. A failed
+  needs are met there, by moves of the same rule; and no statement between writes `g` or a binding
+  the initialiser reads, or changes what one holds, by the write set. A change through another name
+  for the same object is not seen. Moves are ordered by need, then source order. A failed
   move is the refusal. Inside a function body, or a top-level block (graded as a body), the same
   plan moves a local declaration that a local function reads (S9.1) above the statement of its
   block holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
+- **Storage of a late local:** a local of a body or a top-level block that a function can capture
+  before the declaration runs is a cell from its block's entry
+  (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
@@ -70,19 +81,13 @@ run-time guard deciding by spelling what the checker resolved.
 2. **The check (partial).** Run points come from the one site table: the listener
    (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
    call, which the binder records before the walk, is recorded again from its record
-   (`memberDeclOf`) when the walk reaches it. A called name resolves through
-   `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
-   point and the effect walk's call edge. A top-level run point grades the locals of its own
+   (`memberDeclOf`) when the walk reaches it. A top-level run point grades the locals of its own
    statement's blocks by source order, as a body's run point grades its body's. Open:
    - a call through a field holding a function is graded where the function escapes, not where
      it runs;
    - creating a function value that reads a never-written local is not a run point;
-   - a member call is charged to the `self`-function the binder named by spelling, even when a
-     built-in method takes the call;
-   - a `const` naming an `extern` is not a host re-entry, since the re-entry is decided from the
-     spelled name;
    - only a top-level statement that names a function is known to run nothing;
-   - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
+   - the effect walk resolves a getter read's callee by function name.
 3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s

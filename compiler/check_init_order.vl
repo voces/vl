@@ -16,8 +16,8 @@ import {
   fnNameIsLambda,
   nodeAt,
 } from "./ast"
-import { identDeclOf, siteRunSet } from "./symbols"
-import { esLocalFn, esMethodDeclOf } from "./check_escape_parts"
+import { identDeclOf, memberDeclOf, siteRunSet } from "./symbols"
+import { ES_EXTERN, esBindsFn, esLocalFn } from "./check_escape_parts"
 import { identDepthOf } from "./check_scopes"
 
 // One row per run point: the site, the declaration it names, the top-level statement holding
@@ -56,9 +56,6 @@ function ioAtTop(): boolean {
 // Whether the walk is inside a function body or a lambda's.
 function ioInBody(): boolean { return daFrameDepth() > 0 || curFnDeclIx >= 0 }
 
-// The declaration recorded for a site that names an `extern` function: the host may call back.
-export const IO_EXTERN = -3
-
 // Records a run point; `stmt` is the top-level statement holding it, or -1 inside a body.
 function ioPush(site: i32, decl: i32, stmt: i32) {
   ioSite.push(site)
@@ -70,12 +67,6 @@ function ioPush(site: i32, decl: i32, stmt: i32) {
     ioLive.push(daLive.slice(0, daLive.length))
   }
   return 0
-}
-
-// Whether initialiser `ix` only names or creates a function: a lambda or a name, which runs nothing.
-function ioHoldsFn(ix: i32): boolean {
-  const n = nodeAt(ix)
-  return n is FuncDecl || n is Ident
 }
 
 // Whether `decl` is a function, or a `const` that may hold one.
@@ -104,15 +95,13 @@ export function ioNoteFunction(fnIx: i32) {
 }
 
 // Node `ix` is checked. In top-level code a name is a run point at its declaration, and a
-// member call one at the `self`-function the binder recorded for it before the walk; in
-// a body, a name of a local function or `const`, or a member call of a local function, is one.
+// member call one at the declaration the binder recorded for it before the walk; in
+// a body, a name of a local function or `const`, or a member call of one, is one.
 export function ioNoteNode(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const ld = nodeAt(ix)
   if ld is LetDecl {
-    if ld.letKw == "const" && ld.letInit >= 0 && ioHoldsFn(ld.letInit) {
-      ioBound[ld.letInit] = true
-    }
+    if esBindsFn(ld) { ioBound[ld.letInit] = true }
     return 0
   }
   if ioAtTop() { return ioNoteTop(ix) }
@@ -124,8 +113,10 @@ export function ioNoteNode(ix: i32) {
     if ioMayRun(d) { return ioPush(ix, d, -1) }
     return 0
   }
-  const d = esMethodDeclOf(ix)
-  if esLocalFn(d) { return ioPush(ix, d, -1) }
+  const d = memberDeclOf(ix)
+  if esLocalFn(d) || ioMayRun(d) && nodeAt(d) is LetDecl {
+    return ioPush(ix, d, -1)
+  }
   return 0
 }
 
@@ -134,11 +125,11 @@ function ioNoteTop(ix: i32) {
   if n is Ident {
     const d = identDeclOf(ix)
     if d < 0 && externMayCallBack(n.identName) {
-      return ioPush(ix, IO_EXTERN, ckDeclIx)
+      return ioPush(ix, ES_EXTERN, ckDeclIx)
     }
     return ioNoteSite(ix, d)
   }
-  return ioNoteSite(ix, esMethodDeclOf(ix))
+  return ioNoteSite(ix, memberDeclOf(ix))
 }
 
 // Spends the move plan, so a second apply changes nothing.

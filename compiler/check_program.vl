@@ -99,6 +99,7 @@ import {
   brkValSeen,
   clearAnnTs,
   clearUdTs,
+  declNameTokOf,
   extDeclLink,
   extDeclPos,
   extDeclSig,
@@ -141,7 +142,6 @@ import {
 } from "./ast"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
-  IO_EXTERN,
   ioBound,
   ioDecl,
   ioLive,
@@ -178,6 +178,7 @@ import {
 import {
   calleeNameOf,
   memberObjOf,
+  memberPropOf,
   opDeclAtNode,
   selfFnOpenSet,
 } from "./check_callee"
@@ -264,8 +265,10 @@ import {
   esScopeBase,
 } from "./check_effect_rows"
 import {
+  ES_EXTERN,
   esBinOverTyVar,
   esBindText,
+  esBindsFn,
   esCallArgs,
   esCalleeDecl,
   esCalleeIsField,
@@ -273,10 +276,12 @@ import {
   esIsBareName,
   esIsBuiltLiteral,
   esIsTyVar,
+  esNameRuns,
   esRunTarget,
   esScopePush,
   esScopeTruncate,
   esSiteCallee,
+  esUfcsCallee,
 } from "./check_escape_parts"
 import {
   builtinCollNorm,
@@ -800,7 +805,7 @@ import {
   rcwBlockTail,
 } from "./check_write_scan"
 import { numLexFitsI32 } from "./emit_bignum"
-import { identDeclOf, listIsOpenOnly, sidOfNode } from "./symbols"
+import { identDeclOf, listIsOpenOnly, memberDeclOf, sidOfNode } from "./symbols"
 import {
   openJoinCount,
   openJoinNodeNote,
@@ -5978,7 +5983,7 @@ function esWalkRow(r: i32) {
     c = gcNode(r, d.fnBody)
   } else if d is LetDecl {
     // A declaration's row is its initialiser's, which the start order may run earlier.
-    if d.letInit >= 0 { c = gcNode(r, d.letInit) }
+    c = gcInit(r, d)
   } else {
     c = gcNode(r, esRows.decl[r])
   }
@@ -6014,7 +6019,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is OptMember { return gcMember(r, n.omObj, ix) }
   if n is Index { return gcIndex(r, n, ix) }
   if n is LetDecl {
-    const c = gcNode(r, n.letInit)
+    const c = gcInit(r, n)
     let kind = 1
     if n.letKw == "const" && esIsBuiltLiteral(n.letInit) { kind = 2 }
     esScopePush(n.letName, kind)
@@ -6061,13 +6066,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is BoolLit { return 0 }
   if n is NullLit { return 0 }
   if n is Ident {
-    const fd = identDeclOf(ix)
-    if esLocalKind(n.identName) < 0
-      && fd >= 0
-      && fd < P.nodes.length
-      && nodeAt(fd) is FuncDecl {
-      esTouchEdgeTo(r, fd)
-    }
+    gcNameRuns(r, ix)
     return gcIdent(r, n, ix)
   }
   if n is ErrExpr { return 0 }
@@ -6116,6 +6115,24 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is LoopVar { return 0 }
   // The detach lowers every shape form before a getter body is costed.
   if n is ShapeForm { return 0 }
+  return 0
+}
+
+// Declaration `n`'s initializer. A function a `const` binds runs where the `const` is named, so
+// binding it joins no touch set.
+function gcInit(r: i32, n: LetDecl): i32 {
+  if !esBindsFn(n) { return gcNode(r, n.letInit) }
+  const i = nodeAt(n.letInit)
+  if i is Ident { return gcIdent(r, i, n.letInit) }
+  esSetAlloc(r, "a closure", n.letInit)
+  return 0
+}
+
+// Row `r` names what `ix` runs, so it joins its touch set or may re-enter from the host.
+function gcNameRuns(r: i32, ix: i32) {
+  const d = esNameRuns(ix)
+  if d >= 0 { esTouchEdgeTo(r, d) }
+  if d == ES_EXTERN { esRows.ext[r] = true }
   return 0
 }
 
@@ -6316,6 +6333,7 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   const local = kind >= 0
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
   if d >= 0 { return gcAdd(c, gcCallDecl(r, d, esCallArgs(n), ix)) }
+  gcNameRuns(r, n.callFn)
   if callee is Ident {
     const nm = callee.identName
     if !local && !(moduleGlobals[nm] ?? false) {
@@ -6700,20 +6718,20 @@ function checkInitOrder(root: i32) {
   }
   let i = 0
   while i < ioSite.length {
-    const fn = esRunTarget(ioDecl[i])
+    const fn = ioRuns(i)
     if ioGraded(mv, i, fn) {
       if ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
       ioDemandBody(mv, fn, ioSite[i])
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
-      for x in ioReentered(i, exports) { ioDemandTop(mv, x, ioStmt[i]) }
+      for x in ioReentered(fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
     }
     i = i + 1
   }
   ioPlanSave(mv)
   i = 0
   while i < ioSite.length {
-    const fn = esRunTarget(ioDecl[i])
+    const fn = ioRuns(i)
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       mv.own = ioOwnBinding(i)
@@ -6723,7 +6741,7 @@ function checkInitOrder(root: i32) {
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       const j = top.at[ioStmt[i]] ?? -1
       mv.back = true
-      for x in ioReentered(i, exports) {
+      for x in ioReentered(fn, exports) {
         ioGrade(mv, x, ioSite[i], j, ioLive[i])
       }
       mv.back = false
@@ -6754,19 +6772,29 @@ function ioEndOpen(stmts: i32[]): boolean {
   return false
 }
 
-// The entry-module exports run point `i` may re-enter: every one when `ioReentrant(i)`.
-function ioReentered(i: i32, exports: i32[]): i32[] {
-  return if ioReentrant(i) { exports } else { [] }
+// What run point `i` runs, asked once every type is known: a member call, recorded at the call and
+// at its callee, runs what takes it (`esUfcsCallee`); any other site, what its declaration does.
+function ioRuns(i: i32): i32 {
+  const site = ioSite[i]
+  const call = if memberPropOf(site) != "" { cwIxParent[site] ?? -1 } else { site }
+  const c = if call >= 0 { nodeAt(call) } else { nodeAt(site) }
+  if (
+    c is Call
+    && (call == site || c.callFn == site)
+    && memberPropOf(c.callFn) != ""
+    && memberDeclOf(call) == ioDecl[i]
+  ) {
+    return esUfcsCallee(c.callFn, call)
+  }
+  return if ioDecl[i] == ES_EXTERN { ES_EXTERN } else { esRunTarget(ioDecl[i]) }
 }
 
-// Whether run point `i` calls an `extern` or a function reaching such a call, since the host may
-// call any export back from there (S3.2).
-function ioReentrant(i: i32): boolean {
-  if ioDecl[i] == IO_EXTERN { return true }
-  const fn = esRunTarget(ioDecl[i])
-  if fn < 0 { return false }
-  const r = esDeclRow(fn)
-  return r >= 0 && r < esRows.ext.length && esRows.ext[r]
+// The entry-module exports run point `i`, running `fn`, may re-enter: every one when it runs an
+// `extern` or a function reaching one, since the host may call any export back from there (S3.2).
+function ioReentered(fn: i32, exports: i32[]): i32[] {
+  if fn == ES_EXTERN { return exports }
+  const r = if fn >= 0 { esDeclRow(fn) } else { -1 }
+  return if r >= 0 && r < esRows.ext.length && esRows.ext[r] { exports } else { [] }
 }
 
 // Whether run point `i`, running `fn`, is graded: it runs a function, and is neither the
@@ -6921,9 +6949,10 @@ function ioChildOf(box: i32, x: i32): i32 {
 }
 
 // Whether local `d` is initialised before site `site` of its body runs: declared above it, or
-// moved above the statement holding it.
+// moved above the statement holding it, and not `site`'s own declaration.
 function ioBodyBefore(mv: IoMoves, d: i32, site: i32): boolean {
   const t = mv.moved[d] ?? -1
+  if ioChildOf(d, site) >= 0 { return false }
   if t < 0 { return ioTokOf(d) < ioTokOf(site) }
   return ioTokOf(t) < ioTokOf(site) || ioChildOf(t, site) >= 0 || t == site
 }
@@ -6933,7 +6962,8 @@ function ioBodyBefore(mv: IoMoves, d: i32, site: i32): boolean {
 // between writes `d` or a `let` it reads. Otherwise records why not, and leaves the order.
 function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   if (pl.at[d] ?? -1) < (pl.at[t] ?? -1) { return true }
-  if mv.busy[d] ?? false { return false }
+  if d == t { mv.why[d] = "its initializer reads it" }
+  if d == t || (mv.busy[d] ?? false) { return false }
   const r = esDeclRow(d)
   if r < 0 || r >= esRows.touchRd.length { return false }
   const why = ioEffectWhy(r)
@@ -6944,9 +6974,9 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   mv.busy[d] = true
   const needs = ioInPlan(pl, esRows.touchRd[r])
   for n in needs {
-    if n == d {
-      mv.why[d] = "its initializer reads it"
-    } else if (pl.at[n] ?? -1) > (pl.at[t] ?? -1)
+    // A function in `d`'s own initializer that reads `d` is graded where it stands.
+    if n != d
+      && (pl.at[n] ?? -1) >= (pl.at[t] ?? -1)
       && ioMayMove(n)
       && ufcsModOfNode(n) == ufcsModOfNode(t) {
       if !ioTryMove(mv, pl, n, t) {
@@ -6968,7 +6998,7 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
       return false
     }
     for n in esRows.touchRd[r].keys() {
-      if w.has(n) && ioIsLet(n) {
+      if w.has(n) {
         mv.why[d] = "`"
           + ioNameOf(n)
           + "`, which its initializer reads, is written"
@@ -7016,16 +7046,11 @@ function ioWritesOf(s: i32): {[i32]: boolean} {
   return esRows.touchWr[r]
 }
 
-function ioIsLet(d: i32): boolean {
-  const ld = nodeAt(d)
-  if ld is LetDecl { return ld.letKw == "let" }
-  return false
-}
-
 function ioNameOf(d: i32): string {
   const ld = nodeAt(d)
   if ld is LetDecl { return ld.letName }
-  return ""
+  const tk = declNameTokOf(d)
+  return if tk >= 0 && tk < tokStreamLen() { tokText(tk) } else { "" }
 }
 
 // Whether `d` is a `let` with no initialiser, outside an extern.
@@ -7035,44 +7060,21 @@ function ioNoInit(d: i32): boolean {
   return false
 }
 
-// The top-level binding whose initializer literal holds run point `i` only as a field, element or
-// tuple part, nested to any depth: the function runs only through that binding (S3.2); else -1.
+// The binding whose initializer literal holds run point `i` as a field, element or tuple part,
+// nested to any depth: the function runs only through that binding (S3.2); else -1.
 function ioOwnBinding(i: i32): i32 {
-  if i < 0 || i >= ioStmt.length || i >= ioSite.length || ioStmt[i] < 0 {
-    return -1
+  let at = ioSite[i]
+  while at >= 0 && at < cwIxParent.length {
+    const up = cwIxParent[at]
+    if up < 0 { return -1 }
+    const n = nodeAt(up)
+    if n is LetDecl { return if at == ioSite[i] { -1 } else { up } }
+    if !(n is FieldInit || n is ObjLit || n is ArrayLit || n is Paren) {
+      return -1
+    }
+    at = up
   }
-  const st = nodeAt(ioStmt[i])
-  if !(st is LetDecl) || st.letInit < 0 || st.letInit == ioSite[i] { return -1 }
-  if ioInLiteral(st.letInit, ioSite[i]) { return ioStmt[i] }
   return -1
-}
-
-// Whether `site` is `ix` or a part of the record, list or tuple literal `ix`.
-function ioInLiteral(ix: i32, site: i32): boolean {
-  if ix == site { return true }
-  const u = cwPeel(ix)
-  if u < 0 { return false }
-  if u == site { return true }
-  const n = nodeAt(u)
-  if n is ObjLit {
-    for f in n.objFields {
-      const fi = nodeAt(f)
-      if fi is FieldInit && ioInLiteral(fi.fiValue, site) { return true }
-    }
-    return false
-  }
-  return ioInList(u, site)
-}
-
-// Whether `site` is a part of the list or tuple literal `u`; no other node holds it as a part.
-function ioInList(u: i32, site: i32): boolean {
-  const n = nodeAt(u)
-  if n is ArrayLit {
-    for e in n.arrElems {
-      if ioInLiteral(e, site) { return true }
-    }
-  }
-  return false
 }
 
 // The last source token of node `ix`; -1 for a node no token carries.
