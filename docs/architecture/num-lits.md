@@ -221,7 +221,9 @@ width, an arm beside arms of two number types, and an arm in an open function, w
 operand wraps, a tree equal to a stored one at `i32 | i64` compares unequal, and one store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
 An assignment in a string hole gives a radix literal 64 bits. A join nested in
-another is read with the outer join's arms, and a join in a string hole keeps a radix tree's exact value. `castConstDecide` still picks
+another is read with the outer join's arms, and a join in a string hole keeps a radix tree's exact value. A tree operand a
+float member does not hold is rounded, not refused, beside a union with an `i32` member, and a `??` default
+under an operator keeps its exact value at a union with both integers. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and
 `immFold` computes a kept tree in the IR; each goes when the
 fold rewrites every kept tree at its settled width.
