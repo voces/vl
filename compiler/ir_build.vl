@@ -28,7 +28,15 @@ import {
 } from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
-import { asgNameWiderRow, exprListRep, mfResultKindOf } from "./emit_classify"
+import {
+  asgNameWiderRow,
+  captureLoopNodeOf,
+  captureLoopVarDeclOf,
+  exprListRep,
+  mfResultKindOf,
+  parentBindingFrameArenaOf,
+  parentBindingOf,
+} from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { tagSetAtPos } from "./tag_set_at"
@@ -924,15 +932,11 @@ import {
   repTyOfSharedReads,
 } from "./emit_rep"
 import {
-  captureLoopNodeOf,
-  captureLoopVarDeclOf,
   ctxTyAt,
   fnEnvIdxOf,
   nodeTyAt,
   numLitTyWidth,
   numLitWidth,
-  parentBindingFrameArenaOf,
-  parentBindingOf,
   readNarrowedBoxToNull,
   readNarrowedTyAt,
   scopeTyAt,
@@ -8470,7 +8474,6 @@ export function irBNoteReadAgain(ix: i32, r: Rhs) {
   return 0
 }
 
-// The parameter variable holding wasm local `w`, or -1.
 // The parameter variable at wasm index `w`, else the variable holding that index's local (a
 // respelled parameter's seed), or -1.
 function paramOrSeedVarAt(w: i32): i32 {
@@ -8478,6 +8481,7 @@ function paramOrSeedVarAt(w: i32): i32 {
   return if pv >= 0 { pv } else { localVarAt(w) }
 }
 
+// The parameter variable holding wasm local `w`, or -1.
 function paramVarAt(w: i32): i32 {
   for v in ib.irParams {
     if ib.irVars[v].vSlot == w { return v }
@@ -10003,12 +10007,9 @@ let ibStartRoots: i32[] = []
 let ibLiftCapDecl: {[string]: i32} = Map()
 
 // The variable this frame's loop made for the loop variable that capture `name` of `fe` names
-// (`captureLoopNodeOf`): a `for-in`'s element or key, or a range's counter; -1 for none.
+// (`captureLoopVarDeclOf`): a `for-in`'s element or key, or a range's counter; -1 for none.
 function loopCapVar(fe: i32, name: string): i32 {
-  const lp = captureLoopNodeOf(fe, name)
-  if lp < 0 { return -1 }
-  const ln = nodeAt(lp)
-  const d = if ln is ForIn { captureLoopVarDeclOf(fe, name) } else if ln is ForRange { lp } else { -1 }
+  const d = captureLoopVarDeclOf(fe, name)
   return if d >= 0 { ibDeclVar[d] ?? -1 } else { -1 }
 }
 
@@ -21053,7 +21054,7 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
   if w >= 0 {
     const lv = liftWriteVar(t.identName, w)
     // A parameter is written at its own variable, as a read of it reads it.
-    const v = if lv >= 0 { lv } else if nodeAt(d) is Param { paramVarAt(w) } else { irBDeclVar(d) }
+    const v = if lv >= 0 { lv } else if nodeAt(d) is Param { paramOrSeedVarAt(w) } else { irBDeclVar(d) }
     if v < 0 { return skip("assignment coercion") }
     const src = cellStored(
       b,

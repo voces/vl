@@ -24,7 +24,8 @@ import {
   calleeReturnsVoidOfRead,
   capCellName,
   capCellTargetOf,
-  capComputeNamesOf,
+  capNone,
+  capsOf,
   captureHomeOf,
   captureNamesOf,
   captureValKind,
@@ -363,6 +364,7 @@ import {
 } from "./emit_obj_lit_fits"
 import {
   AS_FAIL_DOMS,
+  CapList,
   LBK_F64_LIST,
   LBK_I64_LIST,
   LBK_NUL_BOOL_LIST,
@@ -395,9 +397,7 @@ import {
   aTy,
   armFieldNames,
   asFailFiles,
-  capCountTbl,
-  capNamesFlat,
-  capStartTbl,
+  capLists,
   cloAdapterCanon,
   cloCellIdx,
   cloCellTarget,
@@ -431,7 +431,6 @@ import {
   fl64Ty,
   fnDispNames,
   fnInstOrigin,
-  fnNestUsed,
   fnParent,
   fnStmts,
   fnTableSlot,
@@ -1184,9 +1183,8 @@ import {
 } from "./check_ty_rep"
 import { numUnionMinted } from "./check_union_mint"
 import { vrValueInert } from "./value_reach"
-// Fill the capture cache (`capStartTbl` / `capCountTbl` / `capNamesFlat` in `emit_state`)
-// with every lifted function's capture list — one walk per function instead of an
-// O(body) recompute per query. Call exactly once per program, after the last
+// Fill the capture cache (`capLists`), one walk per function instead of an O(body) recompute per
+// query, and mark the functions a cell stands for. Call exactly once per program, after the last
 // arena-mutating pass; earlier phases walk directly, and the pass loop then enters `capsCached`.
 import {
   ArrLitArm,
@@ -1257,31 +1255,24 @@ export {
 } from "./emit_bytes"
 
 export function capCacheBuild() {
-  capStartTbl = []
-  capCountTbl = []
-  capNamesFlat = []
-  // Only a nested function or a lambda can capture: a module's own `function` statements are
-  // never scanned, so the pass costs the functions that can capture, not the program.
+  // Only a nested function or a lambda can capture, so a module's own functions are not walked.
   const roots = rootStmtSet()
+  const lists: CapList[] = []
   let fe = 0
   while fe < fnStmts.length {
-    let caps: string[] = []
-    if fnNestUsed && !(roots[fnStmts[fe]] ?? false) {
-      caps = capComputeNamesOf(fe)
-    }
-    capStartTbl.push(capNamesFlat.length)
-    capCountTbl.push(caps.length)
-    for c in caps { capNamesFlat.push(c) }
+    lists.push(if roots[fnStmts[fe]] ?? false { capNone } else { capsOf(fe) })
     fe = fe + 1
   }
+  capLists = lists
   cloCellTarget = []
   cloCellUsed = false
   while cloCellTarget.length < fnStmts.length { cloCellTarget.push(0) }
-  for name in capNamesFlat {
-    const t = capCellTargetOf(name)
-    if t >= 0 {
+  for caps in capLists {
+    for name in caps.cpNames {
+      const t = capCellTargetOf(name)
+      if t < 0 { continue }
       // A cell stands for an env its declaring frame keeps, so its function must capture.
-      if t >= capCountTbl.length || capCountTbl[t] == 0 {
+      if t >= capLists.length || capLists[t].cpNames.length == 0 {
         return emitFail(
           "emitProgram: a function-value cell names a function with no env",
         )
@@ -6918,8 +6909,8 @@ function hoistSafeLeafCall(callIx: i32, fnIx: i32): boolean {
   ) {
     return false
   }
-  // Another module's body may change under an unchanged interface hash, and this caller's code
-  // with it, which the incremental cache would not rebuild; a build with no merge is one file.
+  // A caller's code reads no body outside its own module here, so it depends on the other module's
+  // emit interface alone (ir-closed, Unfoldings); a build with no merge is one file.
   const m = ufcsModOfNode(fnStmts[fe])
   if m < 0 && ufcsModOfNode(0) >= 0 { return false }
   if m >= 0 && ufcsModOfNode(callIx) != m { return false }
