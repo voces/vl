@@ -3,7 +3,6 @@
 // source and imports' interfaces are unchanged is not checked again. Only a clean result is ever
 // reused: an error anywhere, or a module with no interface, checks the whole program.
 import {
-  LintRows,
   checkSrc,
   ifaceArm,
   ifaceDisarm,
@@ -21,9 +20,14 @@ import {
   modSrcOf,
   modWasFound,
 } from "./driver"
-import { P, i32ToStr } from "./ast"
-import { T } from "./check_types"
-import { Iface, digestStr, digestText } from "./check_module_iface"
+import {
+  Iface,
+  LintRows,
+  digestStr,
+  digestText,
+  faceOfText,
+  faceText,
+} from "./module_face"
 
 // What a reuse step asks of its caller: the whole check, nothing more (the entry is checked
 // alone and the program is clean), or a stored interface.
@@ -57,8 +61,7 @@ let ruChecked = 0
 const RU_MISSES = 4
 // The interfaces this run computed that the caller's store does not hold.
 let ruNew: i32[] = []
-// Why the last run checked the whole program, or "", and whether that was an error in one module.
-let ruWhy = ""
+// Whether a module this run checked alone has an error.
 let ruFound = false
 
 // Kept from one run to the next on this instance, by module key.
@@ -81,7 +84,6 @@ export function reuseBegin(): boolean {
   ruLooked = 0
   ruChecked = 0
   ruNew = []
-  ruWhy = ""
   ruFound = false
   const deps = modImportTable()
   for m in 0 until modKeyCount() {
@@ -143,23 +145,15 @@ export function reuseStep(): ReuseStep {
     return "lookup"
   }
   // An entry with no interface moved the type of something it imports, or leaves one open.
-  if !ruAlone(0) { return ruError("entry") }
-  return if ifaceKept(ruMods[0].key) != null { "served" } else { ruStop("entry") }
+  if !ruAlone(0) { return ruError() }
+  return if ifaceKept(ruMods[0].key) != null { "served" } else { "whole" }
 }
 
-function ruError(why: string): ReuseStep {
+// The whole check: one module checked alone reported something.
+function ruError(): ReuseStep {
   ruFound = true
-  return ruStop(why)
-}
-function ruStop(why: string): ReuseStep {
-  ruWhy = why
-  if T.diags.length > 0 { ruWhy = why + ": " + T.diags[0].tmsg }
-  if P.diags.length > 0 { ruWhy = why + ": " + P.diags[0].msg }
   return "whole"
 }
-export function reuseWhyLen(): i32 { return ruWhy.length }
-export function reuseWhyAt(i: i32): i32 { return ruWhy[i] }
-export function reuseChecked(): i32 { return ruChecked }
 
 // The key a store files the interface asked for under.
 export function reuseAskKey(): string { return ruMods[ruOrder[ruNext]].ask }
@@ -174,12 +168,10 @@ export function reuseAnswer(text: string): ReuseStep {
     return reuseStep()
   }
   ruChecked = ruChecked + 1
-  if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked {
-    return ruStop("changed")
-  }
-  if !ruAlone(m) { return ruError(ruMods[m].key) }
+  if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked { return "whole" }
+  if !ruAlone(m) { return ruError() }
   const got = ifaceKept(ruMods[m].key)
-  if got == null { return ruStop(ruMods[m].key) }
+  if got == null { return "whole" }
   ruNew.push(m)
   ruTake(m, got, lintRowsOf(0))
   return reuseStep()
@@ -258,10 +250,7 @@ export function reuseServed(): i32 { return ruServed }
 export function checkReuse(): i32 {
   ruServed = 0
   ruStands = false
-  if !reuseBegin() {
-    ruWhy = "alone"
-    return checkSrc()
-  }
+  if !reuseBegin() { return checkSrc() }
   let s = reuseStep()
   while s == "lookup" { s = reuseAnswer("") }
   ruNew = []
@@ -363,91 +352,4 @@ export function reuseNew(): { key: string, text: string } | null {
   const f = ruMods[m].face
   const l = ruMods[m].lint
   return if f == null || l == null { null } else { { key: ruMods[m].ask, text: faceText(f, l) } }
-}
-
-// ── an interface as text: each part's length and the part ──────────────────────────────────
-function faceText(f: Iface, l: LintRows): string {
-  const out: string[] = []
-  facePut(out, f.text)
-  facePut(out, f.digest)
-  facePut(out, f.lets)
-  facePuts(out, f.deps)
-  facePuts(out, f.fns)
-  facePuts(out, f.sums)
-  facePuts(out, l.code)
-  facePuts(out, l.msg)
-  facePuts(out, l.sev)
-  for i in 0 until l.line.length {
-    out.push(
-      i32ToStr(l.line[i])
-        + ":"
-        + i32ToStr(l.col[i])
-        + ":"
-        + i32ToStr(l.end[i])
-        + ":",
-    )
-  }
-  return out.join("")
-}
-
-function facePut(out: string[], s: string) {
-  out.push(i32ToStr(s.length) + ":")
-  out.push(s)
-  return 0
-}
-
-function facePuts(out: string[], ss: string[]) {
-  out.push(i32ToStr(ss.length) + ":")
-  for s in ss { facePut(out, s) }
-  return 0
-}
-
-type FaceCur = { s: string, at: i32 }
-
-function faceOfText(s: string): { face: Iface, lint: LintRows } | null {
-  if s == "" { return null }
-  const c: FaceCur = { s, at: 0 }
-  const text = facePart(c)
-  const digest = facePart(c)
-  const lets = facePart(c)
-  const deps = faceParts(c)
-  const fns = faceParts(c)
-  const sums = faceParts(c)
-  const lint: LintRows = {
-    code: faceParts(c),
-    msg: faceParts(c),
-    sev: faceParts(c),
-    line: [],
-    col: [],
-    end: [],
-  }
-  for _ in lint.code {
-    lint.line.push(faceNum(c))
-    lint.col.push(faceNum(c))
-    lint.end.push(faceNum(c))
-  }
-  return { face: { text, digest, lets, deps, fns, sums }, lint }
-}
-
-function faceNum(c: FaceCur): i32 {
-  let n = 0
-  while c.s[c.at] != ':' {
-    n = n * 10 + (c.s[c.at] - '0')
-    c.at = c.at + 1
-  }
-  c.at = c.at + 1
-  return n
-}
-
-function facePart(c: FaceCur): string {
-  const n = faceNum(c)
-  c.at = c.at + n
-  return c.s.slice(c.at - n, c.at)
-}
-
-function faceParts(c: FaceCur): string[] {
-  const out: string[] = []
-  const n = faceNum(c)
-  for _ in 0 until n { out.push(facePart(c)) }
-  return out
 }
