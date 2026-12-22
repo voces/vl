@@ -456,7 +456,7 @@ test("parse-replay: programs reaching different std functions compile to the sam
   if (hits < 1) throw new Error("CONTROL — no std module was replayed");
 });
 
-// A std binding with no annotation is typed by its uses, and the function holding the deciding
+// A dependency binding with no annotation is typed by its uses, and the function holding the deciding
 // one may be a function the parse leaves out. Each program reads such a binding, never names its
 // writer, and must check as it does with std whole.
 const PROBE = `let seen = []

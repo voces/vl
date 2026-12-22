@@ -1,7 +1,7 @@
-// Which std declarations a program can reach, read off the token streams before any is parsed
+// Which dependency declarations a program can reach, read off the token streams before any is parsed
 // (docs/architecture/lazy-check.md). A function no reached statement spells is left out of the
-// parse, so no pass over the arena walks it. Names match by spelling alone, across every std
-// module, so the answer errs toward keeping.
+// parse, so no pass over the arena walks it. Names match by spelling alone, across every
+// dependency, so the answer errs toward keeping.
 import { Tok, TokKind } from "./lexer"
 
 // The std functions a compile calls with no token spelling them: a template hole renders through
@@ -10,15 +10,17 @@ import { Tok, TokKind } from "./lexer"
 export const TPL_RENDER_EXPORT = "toString"
 export const TPL_INTO_EXPORT = "toStringI64Into"
 
-// A std module's token stream and where each of its top-level statements starts.
-export type StdStream = { toks: Tok[], starts: i32[] }
+// A dependency's token stream, where each of its top-level statements starts, and the name of the
+// function a statement declares, or "" for a statement that always stays: any other, an operator
+// overload, and a function whose text is not one body and nothing after it.
+export type DepStream = { toks: Tok[], starts: i32[], fns: string[] }
 
 type NameSet = {[string]: boolean}
 
-// Adds to `into` each name `toks` can call a std function by with no import: a member, and an
+// Adds to `into` each name `toks` can call a dependency's function by with no import: a member, and an
 // operator, a compound assignment's included, or an index. Answers whether a template has a hole,
 // whose renderer is a call no token spells.
-export function stdSpelledIn(toks: Tok[], into: NameSet): boolean {
+export function depSpelledIn(toks: Tok[], into: NameSet): boolean {
   let hole = false
   let member = false
   for t in toks {
@@ -52,26 +54,89 @@ function isPunct(text: string): boolean {
     && (c < 'a' || c > 'z')
 }
 
-function kindIn(toks: Tok[], i: i32): TokKind {
-  return if i < toks.length { toks[i].kind } else { "EOF" }
+// Splits `toks` into statements. A function ends at the brace that closes its body, and an import or
+// a list at its line's end; other statements may share a row, which only ever keeps more. A stream
+// whose brackets do not balance is one row.
+export function depStream(toks: Tok[]): DepStream {
+  const starts: i32[] = []
+  const fns: string[] = []
+  let depth = 0
+  let open = false
+  let bodies = 0
+  for i in 0 until toks.length - 1 {
+    const k = toks[i].kind
+    const prev = if i > 0 { toks[i - 1].kind } else { "" }
+    if depth == 0 && k != "NEWLINE" && (!open || startsDecl(k, prev)) {
+      starts.push(i)
+      fns.push(declaredFn(toks, i))
+      open = true
+      bodies = 0
+    }
+    const row = fns.length - 1
+    if k == "LBRACE" || k == "LPAREN" || k == "LBRACK" {
+      // A brace after a `:` or in a union opens a record type; any other opens the body.
+      if k == "LBRACE"
+        && depth == 0
+        && prev != "COLON"
+        && toks[i - 1].text != "|"
+        && toks[i - 1].text != "&" {
+        bodies = bodies + 1
+      }
+      depth = depth + 1
+    } else if k == "RBRACE" || k == "RPAREN" || k == "RBRACK" {
+      depth = depth - 1
+      if depth < 0 { return { toks: toks, starts: [0], fns: [""] } }
+    } else if depth == 0 && row >= 0 && k != "NEWLINE" && bodies > 0 {
+      fns[row] = ""
+    }
+    if bodies > 1 { fns[row] = "" }
+    const last = i + 2 == toks.length || toks[i + 1].kind == "NEWLINE"
+    if depth == 0
+      && row >= 0
+      && last
+      && (bodies > 0 && fns[row] != "" || isList(toks, starts[row])) {
+      open = false
+    }
+  }
+  if depth != 0 { return { toks: toks, starts: [0], fns: [""] } }
+  return { toks: toks, starts: starts, fns: fns }
 }
 
-// The name of the function the statement at `lo` declares, or "" for any other statement and for
-// an operator overload: those always stay.
-function statementFn(toks: Tok[], lo: i32): string {
+// Whether token kind `k` after `prev` begins a declaration, which ends the statement before it.
+function startsDecl(k: TokKind, prev: TokKind): boolean {
+  return (k == "FUNCTION"
+    || k == "LET"
+    || k == "CONST"
+    || k == "IMPORT"
+    || k == "EXPORT"
+    || k == "EXTERN")
+    && prev != "EXPORT"
+    && prev != "EXTERN"
+    && prev != "DOT"
+}
+
+// Whether the statement at `lo` is an import or an export list.
+function isList(toks: Tok[], lo: i32): boolean {
+  const k = kindIn(toks, lo)
+  return k == "IMPORT" || k == "EXPORT" && kindIn(toks, lo + 1) == "LBRACE"
+}
+
+// The name of the function the statement at `lo` declares, or "".
+function declaredFn(toks: Tok[], lo: i32): string {
   const at = if kindIn(toks, lo) == "EXPORT" { lo + 1 } else { lo }
   const named = kindIn(toks, at) == "FUNCTION"
     && kindIn(toks, at + 1) == "IDENT"
   return if named { toks[at + 1].text } else { "" }
 }
 
+function kindIn(toks: Tok[], i: i32): TokKind {
+  return if i < toks.length { toks[i].kind } else { "EOF" }
+}
+
 // Whether the statement at `[lo, hi)` is an import or re-export list with no alias: it names
 // declarations without using them. An alias's own list is how a body reaches the name behind it.
 function plainList(toks: Tok[], lo: i32, hi: i32): boolean {
-  const k = kindIn(toks, lo)
-  if k != "IMPORT" && (k != "EXPORT" || kindIn(toks, lo + 1) != "LBRACE") {
-    return false
-  }
+  if !isList(toks, lo) { return false }
   for i in lo until hi {
     if toks[i].text == "as" { return false }
   }
@@ -79,10 +144,10 @@ function plainList(toks: Tok[], lo: i32, hi: i32): boolean {
 }
 
 // Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending.
-// `spelled` holds the names the other modules reach std by, and `hole` whether one of them has a
+// `spelled` holds the names the other modules reach a dependency by, and `hole` whether one of them has a
 // template hole.
-export function stdUnreached(
-  streams: StdStream[],
+export function depUnreached(
+  streams: DepStream[],
   spelled: NameSet,
   hole: boolean,
 ): i32[][] {
@@ -102,7 +167,7 @@ export function stdUnreached(
       hi.push(
         if j + 1 < s.starts.length { s.starts[j + 1] } else { s.toks.length - 1 },
       )
-      const name = statementFn(s.toks, at)
+      const name = s.fns[j]
       reached.push(name == "")
       if name == "" {
         work.push(row)
@@ -185,7 +250,7 @@ function literalConst(toks: Tok[], lo: i32, eq: i32, hi: i32): boolean {
 // The names the uses of a top-level binding can type it through (statements.md S2.2): each
 // binding's with no annotation, and each alias an import or export list gives one of them.
 function useTyped(
-  streams: StdStream[],
+  streams: DepStream[],
   stm: i32[],
   lo: i32[],
   hi: i32[],
@@ -202,7 +267,7 @@ function useTyped(
           if toks[i].kind == "IDENT" { names[toks[i].text] = true }
         }
       }
-    } else if statementFn(toks, lo[row]) == "" {
+    } else if isList(toks, lo[row]) {
       lists.push(row)
     }
   }

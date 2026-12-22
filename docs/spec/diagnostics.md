@@ -441,14 +441,15 @@ print(a)
 the program can reach. The project is every module of the program (the entry and what it imports),
 other than a module of std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root; a
 module with no root belongs to the project of an entry with no root. A dependency is every other
-module of the program. Of a dependency, the check reads every top-level statement and
-declaration, and the body of every function the program can reach: one its reached code names, and one the compiler may choose for it by type (a method, an
-operator, a getter, a template hole's renderer, a generic bound's witness). It reads at least
-every body that can run, and every body that writes or delivers a top-level binding whose type
-comes from what it is given ([statements.md S2.2](statements.md#s2-2)) when that binding is read, so a declaration's
-type never depends on what its importer reaches ([modules.md M7.1](modules.md#m7-1)). An error in
-the body of a dependency function the program cannot reach need not be reported, and the program
-builds and runs. A module of std named as the entry is read whole.
+module of the program. Of a dependency, the check reads every top-level statement, type and
+binding, and every function the program can reach, its signature and its body: one its reached code
+names, and one the compiler may choose for it by type (a method, an operator, a getter, a template
+hole's renderer, a generic bound's witness). It reads at least every body that can run, and every
+body that writes or delivers a top-level binding whose type comes from what it is given
+([statements.md S2.2](statements.md#s2-2)) when that binding is read, so a declaration's type never
+depends on what its importer reaches ([modules.md M7.1](modules.md#m7-1)). An error in a dependency
+function the program cannot reach, in its signature or its body, need not be reported, and the
+program builds and runs. A module of std named as the entry is read whole.
 Adding a `vl.json` or a `.git` entry to a directory makes its modules a dependency of a project
 above it.
 
@@ -459,7 +460,6 @@ export function used(): i32 { return 1 }
 export function unused(): i32 { return "not a number" }
 // file: app/vl.json
 // file: app/main.vl
-// diverges: see Status
 import { used } from "../lib/lib"
 
 print(used()) // prints 1
@@ -489,12 +489,12 @@ print(p.show())
 ```
 
 > Why: a dependency is checked whole by its own project, and std by its own CI, so checking the
-> bodies a program never calls costs every compile for nothing; an error in a body that neither
+> functions a program never calls costs every compile for nothing; an error in one that neither
 > runs nor types a declaration the program reads cannot change what the program does, so passing
 > it costs no soundness ([D2.4](#d2-4) holds). Every imported module's top-level code runs
-> ([modules.md M6.1](modules.md#m6-1)), so every dependency module is read; only bodies that
+> ([modules.md M6.1](modules.md#m6-1)), so every dependency module is read; only functions that
 > neither run nor type a declaration the program reads are lazy. Laziness stops at the project boundary: a project's own
-> code is checked whole. Whether an unreached body's error is reported depends on how
+> code is checked whole. Whether an unreached function's error is reported depends on how
 > precisely the compiler finds what is reached, so the rule promises only that it need not be; a
 > later compiler may read less, never more, so a program that checks keeps checking; for the same
 > reason the project boundary may only move toward fewer project modules, since joining roots into
