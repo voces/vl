@@ -342,6 +342,7 @@ import {
   scopeResType,
 } from "./check_state"
 import { TokKind, isDigit, tokenize } from "./lexer"
+import { StdStream, stdSpelledIn, stdUnreached } from "./std_reach"
 import {
   vcDgCol,
   vcDgEnd,
@@ -436,7 +437,6 @@ import {
   reachFirstCompute,
   reachFirstLive,
   reachFirstReset,
-  rfSpelled,
   rfStem,
 } from "./emit_reach_first"
 import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
@@ -856,6 +856,8 @@ let modCacheExpEnd: i32[] = []
 // hit never has diags to re-fold. `modCacheTokLive` sums the live slots' captured lengths.
 let modCacheTokArr: Tok[][] = []
 let modCacheTokN: i32[] = []
+// Where each top-level statement of a slot's std module starts in that stream (`std_reach.vl`).
+let modCacheStarts: i32[][] = []
 let modCacheTokLive = 0
 // The module's `///` rows, banked with its tokens because both come from the same lex: the
 // cache exists so a module is not re-lexed, so a doc table filled only by `vcLoadToks` is
@@ -877,6 +879,7 @@ let modCacheClears = 0
 // without threading a return type through the scan.
 let modScanToks: Tok[] = []
 let modScanTokN = -1
+let modScanStarts: i32[] = []
 let modScanDocOff = -1
 let modScanDocEnd = -1
 // Flat storage backing the slices above.
@@ -934,6 +937,7 @@ function modCacheClear(): i32 {
   modCacheExpOff = []
   modCacheExpEnd = []
   modCacheTokArr = []
+  modCacheStarts = []
   modCacheTokN = []
   modCacheTokLive = 0
   modCacheDocOff = []
@@ -1034,6 +1038,7 @@ function modCacheDrop(ci: i32): i32 {
     modCachePopToI(modCacheExpOff, ci)
     modCachePopToI(modCacheExpEnd, ci)
     while modCacheTokArr.length > ci { modCacheTokArr.pop() }
+    while modCacheStarts.length > ci { modCacheStarts.pop() }
     modCachePopToI(modCacheTokN, ci)
     modCachePopToI(modCacheDocOff, ci)
     modCachePopToI(modCacheDocEnd, ci)
@@ -3778,6 +3783,7 @@ function modScanCached(m: i32, key: string, src: string): i32 {
   }
   modCacheExpEnd.push(modCacheExpName.length)
   modCacheTokArr.push(modScanToks)
+  modCacheStarts.push(modScanStarts)
   modCacheTokN.push(modScanTokN)
   if modScanTokN > 0 { modCacheTokLive = modCacheTokLive + modScanTokN }
   const none: Tok[] = []
@@ -3798,10 +3804,17 @@ function vcLoadToksMod(m: i32): i32 {
     const cached = modCacheTokArr[ci]
     const dst = P.toks
     const n = cached.length
+    const skip = if m < stdSkip.length { stdSkip[m] } else { [] }
+    let sk = 0
     let ti = 0
     while ti < n {
-      dst.push(cached[ti])
-      ti = ti + 1
+      if sk < skip.length && ti == skip[sk] {
+        ti = skip[sk + 1]
+        sk = sk + 2
+      } else {
+        dst.push(cached[ti])
+        ti = ti + 1
+      }
     }
     // The docs ride the same slot: a replay that restored the tokens alone would answer
     // every doc query about this module with nothing at all.
@@ -4456,6 +4469,7 @@ function modScan(m: i32, src: string): i32 {
   const r = tokenize(src)
   const toks = r.tokens
   modScanTokN = -1
+  modScanStarts = []
   modScanDocOff = -1
   modScanDocEnd = -1
   if r.diags.length == 0 {
@@ -4483,6 +4497,16 @@ function modScan(m: i32, src: string): i32 {
   let i = 0
   while i < toks.length {
     const k = toks[i].kind
+    // `vl fmt` puts a std module's top-level statements, and only them, in the first column.
+    if !homeScan
+      && depth == 0
+      && toks[i].col == 0
+      && k != "NEWLINE"
+      && k != "RBRACE"
+      && k != "RPAREN"
+      && k != "RBRACK" {
+      modScanStarts.push(i)
+    }
     if homeScan && k == "DOT" && i + 2 < toks.length {
       if toks[i + 1].kind == "IDENT" && toks[i + 2].kind == "LPAREN" {
         wantHome = wantHome | modHomeMask(toks[i + 1].text)
@@ -4577,15 +4601,18 @@ function modHomeHeld(): boolean {
   return false
 }
 
-// `modCompile`, again with the home modules merged when the first answer asks for them.
+// `modCompile`, again with the home modules merged, or with std whole, when an answer asks for it.
 function modCompileHome(emit: i32): i32 {
   modHomeForce = false
-  const rc = modCompile(emit)
-  if rc != HOME_RERUN { return rc }
-  modHomeForce = true
-  plusLinksClear()
-  pipelineReset()
-  return modCompile(emit)
+  stdWhole = false
+  let rc = modCompile(emit)
+  while rc == HOME_RERUN || rc == STD_RERUN {
+    if rc == HOME_RERUN { modHomeForce = true } else { stdWhole = true }
+    plusLinksClear()
+    pipelineReset()
+    rc = modCompile(emit)
+  }
+  return rc
 }
 
 // The module table index of `key` when the merge holds it, else -1.
@@ -4604,6 +4631,9 @@ const HOME_EDGE_LINE = -7
 let modHomeForce = false
 // `modCompile`'s answer when a method call missed a home module this merge held out.
 const HOME_RERUN = 98
+// Its answer when a diagnostic offered a near name and the parse had left std functions out.
+const STD_RERUN = 97
+let stdWhole = false
 
 // Which home modules have a `self`-export `.name(` could reach: bit `k` for `HOME_SPECS[k]`.
 function modHomeMask(name: string): i32 {
@@ -5766,9 +5796,12 @@ function modCompile(emit: i32): i32 {
   vcEpDrop()
   if modOrderGraph() != 0 { return 1 }
   wiLiveNow = wiLive()
+  lazyReach()
   const roots = modParseAll()
+  stdSkip = []
   const parsedToks = tokStreamLen()
-  if modOneShot != 0 { modCacheClear() }
+  // A rerun for a home module reads the scanned streams again.
+  if modOneShot != 0 && !modHomeHeld() { modCacheClear() }
   // The same stage-1 rule the single-source paths use, so a file does not lose
   // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
   // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
@@ -5793,11 +5826,7 @@ function modCompile(emit: i32): i32 {
   const merged = modMergeRoots(roots, keep)
   modLastMerged = merged
   nodePruneReset()
-  // An editor's check keeps every std body: completion offers each std declaration from its
-  // checked facts, and a banked module holds no pruned body (lazy-check.md, Scope).
-  if lazyCheckOn && !skArmed && !wiLiveNow && !entryIsStdModule() {
-    lazyStartSet(roots, merged)
-  }
+  if lazyCheckNow() { lazyStartSet(roots, merged) }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
   expInfSetReExports(reExpTarget, reExpName)
@@ -5807,6 +5836,7 @@ function modCompile(emit: i32): i32 {
   if keep.length > 0 { pinDeepIsHold() }
   checkProgram(merged)
   if ufcsHomeMissed && !modHomeForce && modHomeHeld() { return HOME_RERUN }
+  if nearNamesRead && T.diags.length > 0 && stdSkipped { return STD_RERUN }
   if ifaceHashArmed() && (!wiOwnsIh || skArmed) { ihFinish() }
   checkMemSharedOrigin()
   plusLinksBank()
@@ -5868,10 +5898,74 @@ function modCompile(emit: i32): i32 {
   return 0
 }
 
+// Whether this compile leaves the std declarations it cannot reach unread. An editor's check keeps
+// every std body: completion offers each std declaration from its checked facts, and a banked
+// module holds no pruned body (lazy-check.md, Scope).
+function lazyCheckNow(): boolean {
+  return lazyCheckOn && !skArmed && !wiLiveNow && !entryIsStdModule()
+}
+
+// The names the modules outside std reach a std declaration by; per module, the token ranges of the
+// std functions nothing reaches, which `vcLoadToksMod` leaves out; and whether there are any.
+let stdSpelled: {[string]: boolean} = Map()
+let stdSkip: i32[][] = []
+let stdSkipped = false
+
+// Reads them off the scanned streams. Std is parsed whole for a rerun that asks for it, and on an
+// instance that keeps parses, since a later program reaches other functions.
+function lazyReach() {
+  stdSpelled = Map()
+  stdSkip = []
+  stdSkipped = false
+  if !lazyCheckNow() { return }
+  let whole = stdWhole || parseBankOpen(modOneShot).length > 0
+  const std: i32[] = []
+  const streams: StdStream[] = []
+  for m in modOrder {
+    if modIsStdSpec(modKeys[m]) {
+      std.push(m)
+      const ci = modCacheLookup(modKeys[m], modSrcs[m])
+      if ci >= 0 && modCacheTokN[ci] >= 0 {
+        streams.push({ toks: modCacheTokArr[ci], starts: modCacheStarts[ci] })
+      } else {
+        whole = true
+      }
+    }
+  }
+  if std.length == 0 { return }
+  let hole = false
+  for m in modOrder {
+    if !modIsStdSpec(modKeys[m]) {
+      const ci = modCacheLookup(modKeys[m], modSrcs[m])
+      const cached = ci >= 0 && modCacheTokN[ci] >= 0
+      const toks = if cached { modCacheTokArr[ci] } else { tokenize(modSrcs[m]).tokens }
+      if stdSpelledIn(toks, stdSpelled) { hole = true }
+    }
+  }
+  // Only an import from std or a re-exporting module can name a std function.
+  const reExp: {[i32]: boolean} = Map()
+  for rm in reExpMod { reExp[rm] = true }
+  for key, k in impKey {
+    const im = modIndexOfKey(key)
+    if im >= 0 && impName[k] != "" && !modIsStdSpec(modKeys[impMod[k]]) {
+      if reExp.has(im) {
+        stdSpelled[modExportOrigin(im, impName[k]).oName] = true
+      } else if modIsStdSpec(modKeys[im]) {
+        stdSpelled[impName[k]] = true
+      }
+    }
+  }
+  if whole { return }
+  for _ in modKeys { stdSkip.push([]) }
+  for ranges, j in stdUnreached(streams, stdSpelled, hole) {
+    stdSkip[std[j]] = ranges
+    if ranges.length > 0 { stdSkipped = true }
+  }
+}
+
 // The lazy check's starting set: a `std:` body the reach over std statements leaves out is pruned.
-// Roots: each std statement but a function, and each another module reaches by an imported name
-// it spells or a member or operator spelling it (a `self` function needs no import). A miss costs
-// time: the check's demand unprunes it.
+// Roots: each std statement but a function, and each another module reaches (`stdSpelled`). A miss
+// costs time: the check's demand unprunes it.
 function lazyStartSet(roots: i32[], merged: i32) {
   const m = nodeAt(merged)
   if !(m is Program) { return 0 }
@@ -5887,44 +5981,6 @@ function lazyStartSet(roots: i32[], merged: i32) {
     o = o + 1
   }
   if isStd.length == 0 { return 0 }
-  // Only an import from std, the intrinsics or a re-exporting module can name a std function;
-  // each module and name is followed once.
-  const reExp: {[i32]: boolean} = Map()
-  for rm in reExpMod { reExp[rm] = true }
-  const named: {[string]: boolean} = Map()
-  const asked: {[string]: boolean} = Map()
-  for imp, k in impKey {
-    const im = modIndexOfKey(imp)
-    if im >= 0
-      && impName[k] != ""
-      && (reExp.has(im) || modKeys[im] == INTR_KEY || modIsStdSpec(modKeys[im]))
-      && !modIsStdSpec(modKeys[impMod[k]]) {
-      const ask = imp + ":" + impName[k]
-      if !asked.has(ask) {
-        asked[ask] = true
-        for t in modImportTargets(im, impName[k]) { named[t] = true }
-      }
-    }
-  }
-  // Another module's nodes are read for spellings only, with no name resolved; a template hole's
-  // renderer waits for the check's demand (`rfRenderWaits`).
-  const spelled: {[string]: boolean} = Map()
-  const used: {[string]: boolean} = Map()
-  const todo: i32[] = []
-  for st in m.progStmts {
-    if !isStd.has(st) { todo.push(st) }
-  }
-  while todo.length > 0 {
-    const at = todo.pop()
-    const ok = at >= 0 && at < P.nodes.length
-    const sp = if ok { rfSpelled(at) } else { "" }
-    if sp != "" && nodeAt(at) is Ident {
-      if named.has(sp) { used[sp] = true }
-    } else if sp != "" {
-      spelled[rfStem(sp)] = true
-    }
-    if ok { nodeChildrenPush(at, todo) }
-  }
   const reachRoots: {[i32]: boolean} = Map()
   const stdStmts: i32[] = []
   rfPreCheckSet(true)
@@ -5939,9 +5995,7 @@ function lazyStartSet(roots: i32[], merged: i32) {
     if isStd.has(st) {
       stdStmts.push(st)
       const nm = rfDeclName(st)
-      if !quiet || used.has(nm) || nd is FuncDecl && spelled.has(rfStem(nm)) {
-        reachRoots[st] = true
-      }
+      if !quiet || stdSpelled.has(rfStem(nm)) { reachRoots[st] = true }
     }
     // A top-level binding is decided by its writes, a `let`'s own and any path under a `const`
     // (T2.5's width, adopted records, held functions), so every writer of a read one is checked.

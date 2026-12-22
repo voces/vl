@@ -4,33 +4,50 @@
 
 **Status:** partial
 
-**Invariant.** Pruning changes only the check's cost: every body a kept site's reference reaches is
-unpruned and checked before any pass reads its facts, at a cost proportional to the pruned bodies.
+**Invariant.** Leaving a std function out changes only a compile's cost. No pass reads a function
+the parse left out, and every body a kept site's reference reaches is unpruned and checked before
+any pass reads its facts, at a cost proportional to the pruned bodies.
 
 Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check reads, of a dependency, at most
 the code the program can reach).
 
 ## Scope
 
-The driver prunes std function bodies and std global initialisers (`compiler/driver.vl:lazyStartSet`).
-It prunes nothing when the program holds no std module, when std is the entry, for an editor
+The driver leaves std functions out of the parse (`compiler/driver.vl:lazyReach`), then prunes std
+function bodies and std global initialisers (`lazyStartSet`). It does neither when the program holds no std module, when std is the entry, for an editor
 host (`setLazyCheck`, whose completion reads every std declaration's checked facts), and for a
 module check that banks modules (`skArmed`, `wiLiveNow`), since a banked module holds no pruned
 body. A module checked with a pruned body is not banked (`wiBankWhole`).
 
 ## How it works
 
-**The starting set.** `lazyStartSet` decides which std statements stay unpruned before the check.
-It reads the other modules' nodes for spellings only, with no name resolved: an identifier that
-names an import from std (followed through re-exports, `modImportTargets`), and the stem
-(`compiler/emit_reach_first.vl:rfStem`) of every member, operator and index spelling, which may
-pick a std method, getter or overload. Its roots are every std statement that runs on import
-(anything but a function or a global `rfDeclName` files), each named import, and each std
-function a spelled stem names. `reachFirstCompute` then reaches over the std statements alone,
-with the check's operator picks and layouts unknown (`rfPreCheckSet`: only a literal global is
-filed). The other modules' `ImportDecl`s stay in its list, which tells the reach the program is
-modular (it is not `single`), so an import-free std module keeps only what is reached. Every std
-statement neither reached nor a root has its body or initialiser pruned (`nodesPrune`).
+**The spelled names.** `lazyReach` reads the other modules' token streams once, before any parse,
+for the names they can reach std by (`stdSpelled`): each name imported from std, followed through
+re-exports (`modExportOrigin`), and each member, operator and index spelling
+(`compiler/std_reach.vl:stdSpelledIn`), which may pick a std method, getter or overload with no
+import. Both steps below start from this one set.
+
+**The parse.** `compiler/std_reach.vl:stdUnreached` walks the std modules' top-level statements,
+whose starts the module scan records, and drops each named function no reached statement spells.
+Every other statement stays, so everything that runs on import does. Names match by spelling alone
+across all of std, a superset of what binding can resolve. The two calls no token spells are added:
+a template hole reaches `toString`, and `toString` reaches `toStringI64Into`. `vcLoadToksMod` skips
+the dropped token ranges, so no node, type or name of a dropped function exists. An instance that
+keeps parses for a later compile (`parse_bank.vl`) parses std whole.
+
+**Near names.** A "did you mean" search is the one reader that asks for a name the program did not
+spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
+errors ran one and the parse had dropped something, the driver compiles again with std whole
+(`STD_RERUN`), so a diagnostic reads the same either way.
+
+**The starting set.** `lazyStartSet` decides which parsed std statements stay unpruned before the
+check. Its roots are every std statement that runs on import (anything but a function or a global
+`rfDeclName` files) and each function or global whose stem (`rfStem`) is a spelled name.
+`reachFirstCompute` then reaches over the std statements alone, with the check's operator picks and
+layouts unknown (`rfPreCheckSet`: only a literal global is filed). The other modules' `ImportDecl`s
+stay in its list, which tells the reach the program is modular (it is not `single`), so an
+import-free std module keeps only what is reached. Every std statement neither reached nor a root
+has its body or initialiser pruned (`nodesPrune`).
 
 **The mask.** `compiler/symbols.vl:astPruned` is one entry per node of the arena at prune time:
 1 plus the function whose pruned body holds the node, `PRUNE_DECL` at a pruned declaration,
@@ -72,8 +89,11 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
 
 ## Cost model
 
-- The starting set walks the non-std code once for spellings, the import rows once, and the std
-  statements once in the reach.
+- The spelled names cost one pass over the non-std tokens and one over the import rows, and the
+  parse filter one pass over the reached std tokens. The starting set walks the parsed std
+  statements once.
+- A std function nothing spells costs its lexing and nothing after it. A compile with a near-name
+  diagnostic pays its check twice.
 - Pruning fills the mask once and walks each pruned body once.
 - A demand walks the one body it unprunes, plus its recorded references.
 - `siteDeclRecord`, `declBodyPruned` and `liveNodeNext` answer a node outside every pruned body
@@ -82,7 +102,8 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
 
 ## Interface
 
-- **Producers:** `compiler/driver.vl:lazyStartSet` (the starting set), `compiler/symbols.vl:nodesPrune`,
+- **Producers:** `compiler/driver.vl:lazyReach` (the spelled names and the parse filter),
+  `lazyStartSet` (the starting set), `compiler/symbols.vl:nodesPrune`,
   `nodesHold` and `nodeUnprune` (the mask), `compiler/lazy_check.vl:lazyDemand` (demand).
 - **Readers:** `siteDeclRecord` (the demand gate), `nodePruned`, `nodePrunedOwner`,
   `declBodyPruned`, `prunedDecls` (the checker's skips and the place sets), `liveNodeNext` (the
@@ -92,6 +113,8 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
 
 - `tests/cases/std/lazy-pruned-signature-union-arm-row.vl` pins a pruned std function typed at
   its signature, and every corpus case that imports std builds with its std bodies pruned.
+- `tests/cases/std/lazy-near-name-of-unreached-function.vl` pins a suggestion that names a std
+  function the program does not reach.
 - `VL_CHECK_COST=1` prints, per std file, the bodies kept, still pruned, and demanded late
   (`compiler/check_stats.vl:csBodyRows`).
 - The build guard and the late-demand error turn a missed demand into an internal error, not a

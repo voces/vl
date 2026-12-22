@@ -1,0 +1,151 @@
+// Which std declarations a program can reach, read off the token streams before any is parsed
+// (docs/architecture/lazy-check.md). A function no reached statement spells is left out of the
+// parse, so no pass over the arena walks it. Names match by spelling alone, across every std
+// module, so the answer errs toward keeping.
+import { Tok, TokKind } from "./lexer"
+
+// A std module's token stream and where each of its top-level statements starts.
+export type StdStream = { toks: Tok[], starts: i32[] }
+
+type NameSet = {[string]: boolean}
+
+// Adds to `into` each name `toks` can call a std function by with no import: a member, and an
+// operator, a compound assignment's included, or an index. Answers whether a template has a hole,
+// whose renderer is a call no token spells.
+export function stdSpelledIn(toks: Tok[], into: NameSet): boolean {
+  let hole = false
+  let member = false
+  for t in toks {
+    const k = t.kind
+    if member || isPunct(t.text) {
+      into[t.text] = true
+      const n = t.text.length - 1
+      if n > 0 && t.text.charCodeAt(n) == '=' {
+        into[t.text.slice(0, n)] = true
+      }
+    }
+    if k == "LBRACK" { into["[]"] = true }
+    if k == "TEMPLATE_HEAD" { hole = true }
+    member = k == "DOT" || k == "QUESTION_DOT"
+  }
+  return hole
+}
+
+// Whether the lexeme `text` is an operator or a bracket, not a word, a number or a quoted literal.
+function isPunct(text: string): boolean {
+  if text.length == 0 { return false }
+  const c = text.charCodeAt(0)
+  return c > ' '
+    && c < 127
+    && c != '"'
+    && c != '\''
+    && c != '`'
+    && c != '_'
+    && (c < '0' || c > '9')
+    && (c < 'A' || c > 'Z')
+    && (c < 'a' || c > 'z')
+}
+
+function kindIn(toks: Tok[], i: i32): TokKind {
+  return if i < toks.length { toks[i].kind } else { "EOF" }
+}
+
+// The name of the function the statement at `lo` declares, or "" for any other statement and for
+// an operator overload: those always stay.
+function statementFn(toks: Tok[], lo: i32): string {
+  const at = if kindIn(toks, lo) == "EXPORT" { lo + 1 } else { lo }
+  const named = kindIn(toks, at) == "FUNCTION"
+    && kindIn(toks, at + 1) == "IDENT"
+  return if named { toks[at + 1].text } else { "" }
+}
+
+// Whether the statement at `[lo, hi)` is an import or re-export list with no alias: it names
+// declarations without using them. An alias's own list is how a body reaches the name behind it.
+function plainList(toks: Tok[], lo: i32, hi: i32): boolean {
+  const k = kindIn(toks, lo)
+  if k != "IMPORT" && (k != "EXPORT" || kindIn(toks, lo + 1) != "LBRACE") {
+    return false
+  }
+  for i in lo until hi {
+    if toks[i].text == "as" { return false }
+  }
+  return true
+}
+
+// Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending.
+// `spelled` holds the names the other modules reach std by, and `hole` whether one of them has a
+// template hole.
+export function stdUnreached(
+  streams: StdStream[],
+  spelled: NameSet,
+  hole: boolean,
+): i32[][] {
+  // The statements, one row each: the stream, and the tokens `[lo, hi)`.
+  const stm: i32[] = []
+  const lo: i32[] = []
+  const hi: i32[] = []
+  const reached: boolean[] = []
+  const byName: {[string]: i32[]} = Map()
+  const work: i32[] = []
+  for s, m in streams {
+    for at, j in s.starts {
+      const row = stm.length
+      stm.push(m)
+      lo.push(at)
+      // The stream's end marker belongs to no statement.
+      hi.push(
+        if j + 1 < s.starts.length { s.starts[j + 1] } else { s.toks.length - 1 },
+      )
+      const name = statementFn(s.toks, at)
+      reached.push(name == "")
+      if name == "" {
+        work.push(row)
+      } else {
+        const same = byName[name] ?? []
+        same.push(row)
+        byName[name] = same
+      }
+    }
+  }
+  if hole { reachName("toString", byName, reached, work) }
+  for name in spelled.keys() { reachName(name, byName, reached, work) }
+  while work.length > 0 {
+    const row = work.pop()
+    const toks = streams[stm[row]].toks
+    if !plainList(toks, lo[row], hi[row]) {
+      for i in lo[row] until hi[row] {
+        const k = toks[i].kind
+        if k == "IDENT" { reachName(toks[i].text, byName, reached, work) }
+        if k == "TEMPLATE_HEAD" { reachName("toString", byName, reached, work) }
+      }
+    }
+  }
+  const out: i32[][] = []
+  for _ in streams { out.push([]) }
+  for m, row in stm {
+    if !reached[row] {
+      out[m].push(lo[row])
+      out[m].push(hi[row])
+    }
+  }
+  return out
+}
+
+// Marks the functions named `name` reached and queues the ones not reached before. An integer
+// `toString` in a string chain is rendered by `toStringI64Into` (`tpl_hole.vl`).
+function reachName(
+  name: string,
+  byName: {[string]: i32[]},
+  reached: boolean[],
+  work: i32[],
+) {
+  for row in byName[name] ?? [] {
+    if !reached[row] {
+      reached[row] = true
+      work.push(row)
+      if name == "toString" {
+        reachName("toStringI64Into", byName, reached, work)
+      }
+    }
+  }
+}
