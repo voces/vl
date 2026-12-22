@@ -14,15 +14,14 @@
 //
 // A compile stores the guest's emitted bytes, or the text of a refusal the compiler reported,
 // which a hit prints again with the same exit code. A trap, a module the compile's engine refuses,
-// and any run under a bypass variable store nothing. Kinds `check`, `build`, `run` and `run-case`
-// (a `vl run --batch` case) are one whole command-pump session: the transcript also holds every root query, directory listing, resolved path and
-// tool identity of the run and its pool workers, and the result is the session's output,
+// and any run under a bypass variable store nothing. Kinds `check`, `build`, `run`, `run-case`
+// (a `vl run --batch` case), `seed`, `std` and `args` (a help screen or an unknown command) are one
+// whole command-pump session: the transcript also holds every root query, directory listing,
+// resolved path and tool identity of the run and its pool workers, and the result is the session's output,
 // writes and exit code (see `session_cached`). The guest keys its own kinds: `type` (one
 // file's listing) and `opt` (a `-O` chain, keyed on the bytes it is given, whose result is the
 // final module and its source map) ask with `CMD_CACHE_GET`, and on a miss the host records the
-// reads until the guest hands the result back (`CMD_CACHE_PUT`). Kind `args` is the seed's
-// parse of a `vl help`/`seed`/`std` command line, with the same result; one that asked the host
-// about a file stores nothing. Its entries live in `<cache>/args/`.
+// reads until the guest hands the result back (`CMD_CACHE_PUT`).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -276,12 +275,11 @@ pub struct Action {
     shared: bool,
 }
 
-/// The trace prefix of an action kind: the `-O` chain's lines read `-O hit`, `-O miss`, …, and
-/// the command-line parse's `args hit`, …, so a command that runs several actions reports each.
+/// The trace prefix of an action kind: the `-O` chain's lines read `-O hit`, `-O miss`, …, so a
+/// command that runs several actions reports each.
 fn tag_of(kind: &str) -> &'static str {
     match kind {
         "opt" => "-O ",
-        "args" => "args ",
         _ => "",
     }
 }
@@ -375,9 +373,7 @@ impl Action {
             }
         };
         let root = user_cache_root()?;
-        // The command-line parse's small entries live apart, so they neither prune nor crowd
-        // the compiles' entries.
-        let dir = root.join(if kind == "args" { "args" } else { "compile" });
+        let dir = root.join("compile");
         if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
             trace(&format!("{tag}off (unsafe dir)"));
             return None;

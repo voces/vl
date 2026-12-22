@@ -8,6 +8,7 @@
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
 import { argsAll, argsGet, argsHex } from "./cli_args"
+import { helpStyled } from "./cli_help"
 import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
 import { heapWindowRead } from "./emit_sections"
@@ -49,6 +50,8 @@ const BUILD_SPAWN = 22
 const BUILD_WRITE_BYTES = 23
 const BUILD_SCRATCH = 24
 const BUILD_RUN = 27
+const BUILD_READ_FILE = 2
+const BUILD_MAKE_PARENT = 29
 
 const EXIT_FAILED = 1
 const EXIT_USAGE = 2
@@ -93,6 +96,8 @@ const K_WAT_SPAWNED = 14
 const K_WAT_READ = 15
 const K_FINAL_VALID = 16
 const K_RAN = 17
+const K_SEED_READ = 18
+const K_STD_READ = 19
 
 // The command line.
 let bInput = ""
@@ -110,6 +115,7 @@ let bHeap = false
 // run` asked for the module, the four dump paths, `macos` when the install hint is macOS's, and
 // for `vl run` the `--root` directory and `1` when stdin is a terminal.
 let bFacts: string[] = []
+let bSeedTty = false // `vl seed`'s stdout is a terminal
 let bWasmtime = false // `vl run`'s module runs on this process's wasmtime
 
 // The queued requests and the next to hand over.
@@ -340,6 +346,8 @@ export function buildResume(
     return bBuilt()
   }
   if k == K_RAN { return bEnd(0) }
+  if k == K_SEED_READ { return bSeedRead(found, bytes) }
+  if k == K_STD_READ { return bStdRead(text) }
   return bFail("Error: the build resumed a request it never made", EXIT_FAILED)
 }
 
@@ -720,3 +728,129 @@ export function buildRunRoot(): string { return bFacts[8] }
 
 // Whether stdin is a terminal, so a `vl run` with no source has nothing to read.
 export function buildStdinTty(): boolean { return bFacts[9] == "1" }
+
+// ── vl seed and vl std ───────────────────────────────────────────────────────────────────────
+
+// The parsed `vl seed`: `path` is the resolved seed's, "" for the one embedded in the binary.
+// An embedded seed is not written: it is the native form, which overflows V8's stack on deep
+// nesting, and these bytes go to V8 (docs/architecture/README.md §6).
+export function buildSeed(path: string, outTty: boolean): i32 {
+  bInput = path
+  bSeedTty = outTty
+  if argsGet("mode") == "path" {
+    return bSay((if path == "" { "embedded" } else { path }) + "\n")
+  }
+  if path == "" {
+    return bFail(
+      "Error: this vl writes no seed: the one it embeds is for its own native engine, and a "
+        + "JavaScript engine takes the published seed `vl-compiler.wasm` from "
+        + "https://github.com/voces/vl/releases/tag/seed-latest",
+      EXIT_FAILED,
+    )
+  }
+  return bAsk(BUILD_READ_BYTES, path, "", [], K_SEED_READ)
+}
+
+// Writes the seed's bytes to `--out`, or to a stdout that is not a terminal, which raw wasm
+// would wedge.
+function bSeedRead(found: i32, bytes: u8[]): i32 {
+  if found == 0 {
+    return bFail("Error: reading seed `" + bInput + "`", EXIT_FAILED)
+  }
+  if argsGet("mode") == "out" {
+    // The host reads `-` as stdout; here it is a file's name.
+    const out = if argsGet("out") == "-" { "./-" } else { argsGet("out") }
+    bPut(BUILD_MAKE_PARENT, out, "", [])
+    bPut(BUILD_WRITE_BYTES, out, "", bytes)
+    return bEnd(0)
+  }
+  if bSeedTty {
+    return bFail(
+      "Error: vl seed writes "
+        + i32ToStr(bytes.length)
+        + " bytes of wasm to stdout, and stdout is a terminal.\n"
+        + "Redirect it, or name a file:\n"
+        + "  vl seed --out vl-compiler.wasm\n"
+        + "  vl seed > vl-compiler.wasm\n"
+        + "Use `vl seed --path` to print where the seed came from instead.",
+      EXIT_FAILED,
+    )
+  }
+  bPut(BUILD_WRITE_BYTES, "-", "", bytes)
+  return bEnd(0)
+}
+
+// The parsed `vl std`. `facts`: the resolved std's origin, its module count and hash, the embedded
+// copy's hash and count, `<name>\t<bytes>` per embedded module, then the resolved directory ("" for
+// the embedded copy), which may span lines. `--list`, `--hash` and `--dump` speak for the embedded
+// copy whatever std this run would use; the report names that one.
+export function buildStd(facts: string[], color: boolean): i32 {
+  const end = 5 + bNum(facts[4], 0)
+  bFacts = facts.slice(0, end)
+  const mode = argsGet("mode")
+  if mode == "hash" { return bSay(facts[3] + "\n") }
+  if mode == "list" {
+    let out = ""
+    for f in bFacts.slice(5, end) { out = out + "std:" + f + " bytes\n" }
+    return bSay(out)
+  }
+  if mode == "dump" {
+    bStageAt = 4
+    return bStdNext()
+  }
+  const dir = bJoin(facts.slice(end, facts.length), "\n")
+  let out = "std: embedded in this binary\n"
+  if dir != "" { out = "std: " + dir + " (" + facts[0] + ")\n" }
+  out = out + "     " + facts[1] + " modules, " + facts[2] + "\n"
+  if dir != "" {
+    const same = if facts[2] == facts[3] { " (identical)" } else { " (DIFFERENT)" }
+    out = out
+      + "     embedded: "
+      + facts[4]
+      + " modules, "
+      + facts[3]
+      + same
+      + "\n"
+  }
+  const tail = "{d}     vl std --list · vl std --hash · vl std --dump <dir>{r}\n"
+  return bSay(out + helpStyled(tail, color))
+}
+
+// Reads the next embedded module `--dump` writes, or ends after the last.
+function bStdNext(): i32 {
+  bStageAt = bStageAt + 1
+  if bStageAt == bFacts.length {
+    return bSay(
+      "wrote " + bFacts[4] + " std modules to " + argsGet("dir") + "\n",
+    )
+  }
+  return bAsk(
+    BUILD_READ_FILE,
+    "\0embedded-std:" + bStdName(),
+    "",
+    [],
+    K_STD_READ,
+  )
+}
+
+function bStdRead(src: string): i32 {
+  const dir = argsGet("dir")
+  const slash = if dir == "" || dir[dir.length - 1] == '/' { "" } else { "/" }
+  const path = dir + slash + bStdName() + ".vl"
+  bPut(BUILD_MAKE_PARENT, path, "", [])
+  bPut(BUILD_WRITE_FILE, path, src, [])
+  return bStdNext()
+}
+
+function bStdName(): string {
+  const f = bFacts[bStageAt]
+  let i = 0
+  while f[i] != '\t' { i = i + 1 }
+  return f.slice(0, i)
+}
+
+// Prints `text` to stdout and ends.
+function bSay(text: string): i32 {
+  bPut(BUILD_PRINT_OUT, "", text, [])
+  return bEnd(0)
+}
