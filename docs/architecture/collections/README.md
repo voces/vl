@@ -168,7 +168,7 @@ map-only rule beside a list rule would be two producers of one fact.
   refusal of a named list's delivery that would need a converting copy.
 - `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
   0 views), which `compiler/wasmEmit.vl:emitRefListCopy` reads, and
-  `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
+  `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/ir_helper.vl:identFnCode` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
@@ -185,7 +185,7 @@ map-only rule beside a list rule would be two producers of one fact.
 list into a `readonly` list arm of a union element, or a record list as a list of a union holding
 it) is a view `{back, len, cap, src}`, a final subtype
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
-any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
+any view as its `src` for `===` and `!==` (`identFnCode`). A converting copy stands in for
 the view only where no other handle holds the source and the delivery runs at most once per
 binding of it (`deliveryFresh`). Running once is decided syntactically: no loop and no function
 lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so a function called

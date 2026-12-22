@@ -33,7 +33,6 @@ import {
   ATOMSTAGE_FRAME,
   ByteChunk,
   ByteRope,
-  CLOEQ_FRAME,
   COALCALL_FRAME,
   F32PUSH_FRAME,
   F64PUSH_FRAME,
@@ -76,7 +75,6 @@ import {
   LBK_U8_LIST,
   LBK_V128_LIST,
   LCAT_FRAME,
-  LEQG_FRAME,
   LEQI_FRAME,
   LISTGET_FRAME,
   ListKind,
@@ -2779,16 +2777,10 @@ function fbMapFrameSlotRun(j: i32) {
   return fbI32Run()
 }
 
-// A slot of a list compare or concat frame (`leqIScr` and its kin), row code `code` and key `key`:
+// A slot of a list concat frame (`leqIScr` and its kin), row code `code` and key `key`:
 // wrapper refs, the concat out backing, then i32 counters, the heaps read off the one home the
 // lowering writes (`catWrapIdxOf`, `catBackIdxOf`).
 function fbListOpFrameSlotRun(code: i32, key: i32) {
-  if code >= LEQG_FRAME {
-    if code - LEQG_FRAME < 2 {
-      return fbRefRun(catWrapIdxOf(key / 65536, key % 65536))
-    }
-    return fbI32Run()
-  }
   if code >= LCAT_FRAME {
     const j = code - LCAT_FRAME
     if j < 2 { return fbRefRun(catWrapIdxOf(key / 65536, key % 65536)) }
@@ -2957,9 +2949,7 @@ export function fbLazyListSlotRun(lix: i32) {
     fbI32Run()
   } else if liBack[lix] == MFSRC_FRAME || liBack[lix] == MFDST_FRAME {
     fbMapFilterSlotRun(liBack[lix] == MFSRC_FRAME, liSlots[lix])
-  } else if liBack[lix] == CLOEQ_FRAME || liBack[lix] == CLOEQ_FRAME + 1 {
-    fbRefRun(cloStructIdx)
-  } else if liBack[lix] >= LEQI_FRAME && liBack[lix] < LEQG_FRAME + 4 {
+  } else if liBack[lix] >= LEQI_FRAME && liBack[lix] < LCAT_FRAME + 4 {
     fbListOpFrameSlotRun(liBack[lix], liSlots[lix])
   } else if liBack[lix] >= 200 {
     // An object-literal order stash slot whose field has only its code.
@@ -2995,32 +2985,12 @@ export function fbLazyListSlotRun(lix: i32) {
     // `(ref null $rlBack)` array the loop `array.set`s into. Same argument as code 8
     // for not sharing `liBack` 1/3's backing slot.
     fbRefNullRun(rlBackIdx[liSlots[lix]])
-  } else if liBack[lix] == 13 {
-    // The union-`==` operand stash (`unionEqStashSlot`) — a `(ref null $uBoxIdx)`
-    // box parked so the compare can read its TAG and its PAYLOAD off ONE evaluation.
-    // Kind is "i32" for the reason codes 5, 6 and 7 are: the type comes from the code.
-    fbRefNullRun(uBoxIdx)
-  } else if liBack[lix] == 15 {
-    // The RIGHT operand's box in a struct-union `==` (`unionEqStashSlot2`).
-    fbRefNullRun(uBoxIdx)
   } else if liBack[lix] == 17 {
     // The literal-`is` receiver stash (`unionLitIsStashSlot`) — a
     // `(ref null $uBoxIdx)` box parked so the tag test and the payload read share ONE
     // evaluation of a receiver that is not a re-readable place. Kind is "i32" for the
     // same reason codes 5, 6, 7 and 13 are: the type comes from the code.
     fbRefNullRun(uBoxIdx)
-  } else if liBack[lix] == 16 {
-    // A struct compare's operand pair (`structEqStashSlot`) — keyed `row` plus a band
-    // of 1024 per operand role, so the heap lookup masks the band off.
-    let srow = liSlots[lix]
-    while srow >= 1024 { srow = srow - 1024 }
-    fbRefNullRun(sHeapIdx[srow])
-  } else if liBack[lix] == 14 {
-    // A struct-union `==` arm's casted payload (`unionEqArmSlot`) — the RIGHT
-    // operand's slot is keyed `vi + 1024`, so the heap lookup masks that off.
-    let vsl = liSlots[lix]
-    while vsl >= 1024 { vsl = vsl - 1024 }
-    fbRefNullRun(variantHeap(vsl))
   } else if liBack[lix] == 20 || liBack[lix] == 48 {
     // A spread literal's stashed item-group WRAPPER: code 11's kind-to-wrapper mapping,
     // with the ref row masked out of the sequence (20) or ordinal (48) key.
@@ -3182,30 +3152,9 @@ export function fbLazyListSlotRun(lix: i32) {
   } else if liBack[lix] == 55 {
     // A nested `.get`'s receiver stash, the list wrapper as `structref` (`listGetRecvSlotNow`).
     fbStructNullRun()
-  } else if liBack[lix] == 52 {
-    // A union `==`'s operand or box read once (`unionEqOperandSlot`): the key's low digits name
-    // the rep, 100 and above a list wrapper's heap.
-    const tk = liSlots[lix] % 100000
-    if tk == 1 { fbI32Run() }
-    else if tk == 2 { fbI64Run() }
-    else if tk == 3 { fbF64Run() }
-    else if tk == 4 { fbF32Run() }
-    else if tk == 5 { fbRefNullRun(cloStructIdx) }
-    else if tk == 6 { fbRefNullRun(uBoxIdx) }
-    else if tk >= 100 { fbRefNullRun(tk - 100) }
-    else { fbRefNullRun(sTy()) }
   } else if liBack[lix] == 43 {
     // The member id a call through a tagged function set dispatches on (`fnTagIdSlot`).
     fbI32Run()
-  } else if liBack[lix] == 44 {
-    // A cross-width union `==`'s number operand (`numCrossEqSlot`), typed by its atom kind.
-    if liSlots[lix] == 3 { fbI64Run() }
-    else if liSlots[lix] == 4 { fbF64Run() }
-    else if liSlots[lix] == 5 { fbF32Run() }
-    else { fbI32Run() }
-  } else if liBack[lix] == 45 {
-    // A per-arm identity operand's payload (`identityArmSlot`), `(ref null eq)`.
-    fbRefNullRun(-19)
   } else if liBack[lix] == 27 || liBack[lix] == 41 {
     // A numeric-union dispatch's scalar operand, or a numeric literal-union `as` operand
     // (`numLitCastSlot`), typed by its kind column.
@@ -4555,35 +4504,6 @@ export function boxPayload(arm: i32): i32 {
     return fbStructGet(uBoxPIdx, 1)
   }
   return fbCall(helpBoxPayloadFn())
-}
-
-// A union `==` against a concrete operand on its plain arm: the box's tag `uqTag`, and value-atom
-// kind `uqKind` the payload and operand compare at; -1 where a stash, null leg or other arm writes.
-export type UnionEqPlan = { uqKind: i32, uqTag: i32 }
-
-// After the box's first read: its tag against the plan's, opening the payload compare's `if`.
-export function unionEqTagTail(qp: UnionEqPlan): i32 {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(qp.uqTag)
-  fbI32Bin(70)
-  fbIf(127)
-  return 0
-}
-
-// After a null-leg operand: its null test at leg `leg` (1 a `K | null` id, 2 the `boolean | null`
-// niche, 3 a nullable ref), opening the leg's `if`.
-export function unionEqNulTestTail(leg: i32): i32 {
-  if leg == 1 {
-    fbI32Const(-1)
-    fbI32Bin(70)
-  } else if leg == 2 {
-    fbI32Const(2)
-    fbI32Bin(70)
-  } else {
-    fbRefIsNull()
-  }
-  fbIf(127)
-  return 0
 }
 
 // The stashed receiver box out of `slot`. The lazy frame's ref slots are nullable (they must be

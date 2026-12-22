@@ -161,7 +161,6 @@ import {
   uFieldCount,
   uFieldStart,
   uTags,
-  uVarRow,
   uVarTyIx,
   uVariants,
   unNames,
@@ -667,7 +666,6 @@ import {
   setShapeOfTy,
   tyIsFuncType,
   tyNameOf,
-  unionEqOperandOk,
   unwrapParen,
 } from "./emit_base"
 import {
@@ -1073,8 +1071,6 @@ import {
   mapScr,
   memReadCheckerAtomKind,
   scratchSlot,
-  unionHasAtomK,
-  unionHasAtomKindArm,
   unionStoreAtomKind,
 } from "./emit_union_casts"
 import { variantFieldIndex, variantRowFieldTysSame } from "./emit_variant_sig"
@@ -17005,49 +17001,6 @@ export function armHeapOfTy(a: i32): i32 {
   return -1
 }
 
-// Does the union carry an arm at the other operand's rep? One question, two instruments, split
-// on whether the code has a spelling: the seven scalar codes take the banked `unionHasAtomK`
-// with its keyword fall-through, and a container code — which `valueAtomNameOfKind` cannot name,
-// 7 being `i32[]` and `boolean[]` and `K[]` — takes the member walk. Both readers ask here.
-export function unionEqArmPresent(usid: i32, atom: string, eak: i32): boolean {
-  if atom == "" { return unionHasAtomKindArm(usid, eak) }
-  return unionHasAtomK(usid, atom, eak)
-}
-
-// The bridge is heap identity, not shape matching: `sHeapIdx` and `variantHeap` are two index spaces
-// over one wasm type space, and two rows that interned to the same wasm struct type hold
-// interchangeable values. Where they interned separately this answers -1 and the caller keeps its
-// loud refusal. Exactly one match, or none: two arms sharing a heap type do not fix the tag.
-export function eqConcreteVariantRow(exprIx: i32, fnIx: i32) {
-  const vi = exprVariantIndex(exprIx, fnIx)
-  if vi >= 0 { return vi }
-  // The nullable-niche storage class. A code-15 field read whose target is a union arm binds
-  // `nulvariant`, which `exprVariantIndex` declines because that resolver is the non-null
-  // one, and which `structIndexOfExpr` declines because an arm has no `sNames` row — so a cell
-  // between the two kinds falls through both rungs to the caller's loud refusal.
-
-  // Asked ahead of the heap scan because it is the exact answer: the bridge below infers a row
-  // from heap identity and must decline an ambiguous match, while this reads the arm the
-  // checker's own type names. The value is the same nullable niche the `nulstruct` operand parks,
-  // and the field `struct.get` traps on null exactly as it does for that one.
-  const nvi = nulVariantIdxOfExpr(exprIx, fnIx)
-  if nvi >= 0 { return nvi }
-  const ssi = structIndexOfExpr(exprIx, fnIx)
-  if ssi < 0 { return -1 }
-  if ssi >= sHeapIdx.length { return -1 }
-  const h = sHeapIdx[ssi]
-  let found = -1
-  let i = 0
-  while i < uVarRow.length {
-    if variantHeap(i) == h {
-      if found >= 0 { return -1 }
-      found = i
-    }
-    i = i + 1
-  }
-  return found
-}
-
 // The members a string read at its atoms narrows through: its row's literals, else read `readIx`'s.
 export function sharedArmAtomTexts(vi: i32, fi: i32, readIx: i32): string[] {
   const texts = sharedFieldArmLitTexts(vi, fi)
@@ -17163,18 +17116,6 @@ export function mapRecvIsSet(recvIx: i32, fnIx: i32): boolean {
 export function mapSetValStashLocal(mslot: i32): i32 {
   if mslot >= 0 { return fnMvValStashLocal(mslot) }
   return mapScr() + 14
-}
-
-// Whether a struct compare evaluates its right operand `rIx` once into a stash: it is no
-// re-readable place.
-export function structEqStagesRight(rIx: i32): boolean {
-  return !unionEqOperandOk(rIx)
-}
-
-// Whether a struct compare stashes its left operand `lIx`: no re-readable place, or the right is
-// stashed, which may write it.
-export function structEqStagesLeft(lIx: i32, rIx: i32): boolean {
-  return structEqStagesRight(rIx) || !unionEqOperandOk(lIx)
 }
 
 // The box tag of the numeric `as` target at `ix`, read off the node's type as

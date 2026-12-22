@@ -37,6 +37,7 @@ import {
 } from "./emit_bytes"
 import {
   RRaw,
+  nullBoxTag,
   repNodeAt,
   repNodeOfTy,
   repRawOf,
@@ -60,6 +61,7 @@ import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
+  KEY_OP_IDENT,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
@@ -72,12 +74,14 @@ import {
   eqRecCands,
   eqRecField,
   eqRecRow,
+  eqRecTags,
   eqRepClaimed,
   eqRepElem,
   eqRepIsStr,
   eqRepKind,
   eqRepList,
   eqRepNullSentinel,
+  eqRepNullTested,
   eqRepNumKind,
   eqRepRec,
   eqRepRecClaimed,
@@ -124,9 +128,11 @@ import {
   asFailFiles,
   ba8Ty,
   bl8Ty,
+  cloStructIdx,
   dfeCallee,
   dfeOn,
   emitFnSpanStart,
+  gHelpViewRoot,
   gImports,
   gInitGLocs,
   gInitGNames,
@@ -2869,16 +2875,17 @@ function wParamValtype(r: i32) {
 }
 
 // The rep `$eq` takes operand rep `r` at: a list as `(ref null $wrapper)` at its own storage, a
-// box as `(ref null $uBox)`, a string as a nullable string reference, a boolean or atom as its
-// i32, else its scalar.
+// box as `(ref null $uBox)`, a string as a nullable string reference, a nullable function or map as
+// an `anyref`, a boolean or atom as its i32, else its scalar.
 function eqParamRep(r: i32): i32 {
   if eqRepList(r) >= 0 { return arr(eqRepWrapIdx(eqRepList(r)), true) }
   const h = eqParamHeap(r)
   if h >= 0 { return arr(h, true) }
   const s = eqUnionSide(r)
+  if eqRepNullTested(r) { return arr(-18, true) }
   if s == 2 || s == 0 && eqRepIsStr(r) { return arr(sTy(), true) }
-  if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(r) == 1 { return I32() }
-  return r
+  if s == 3 || eqSideIsAtom(s) { return I32() }
+  return if s == 0 { numRep(eqArmNum(eqArmKind(r))) } else { r }
 }
 
 // `$eq` for rep pair row `row` (`helpEqRepFn`): 1 when list `a` holds the elements list `b` holds.
@@ -2962,6 +2969,13 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   set(n, field(a, wa, 1, I32()))
   yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
+  if eqModePlan(eqRepElem(la), eqRepElem(lb)) == 0 {
+    // Elements that share no value: equal only when both are empty.
+    set(o, instr(I32(), 0x45, [n]))
+    put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+    ret(o)
+    return finish("$eq", out)
+  }
   set(xa, field(a, wa, 0, arr(ba, true)))
   set(xb, field(b, wb, 0, arr(bb, true)))
   set(i, i32(0))
@@ -3035,7 +3049,15 @@ function eqArmHolds(s: i32, v: Opnd, t: OVar, r: i32, x: i32): Opnd | null {
       )
       return i32(0)
     }
-    return test("eq", t, i32(arm.uaTag))
+    if k != 8 { return test("eq", t, i32(arm.uaTag)) }
+    const tags = eqRecTags(r, x)
+    let c = test("eq", t, i32(tags[0]))
+    let i = 1
+    while i < tags.length {
+      c = op(BOOL(), "or", c, test("eq", t, i32(tags[i])))
+      i = i + 1
+    }
+    return c
   }
   if s == 2 { return if k == 6 { isNull(v) } else { eqz(isNull(v)) } }
   if s == 3 || s == 4 {
@@ -3285,7 +3307,11 @@ function eqPairSame(
     // `null` beside a nullable: equal where that side is its null.
     const e = if na == 6 { eb } else { ea }
     const at = if na == 6 { eqReadAt(rb, eb) } else { eqReadAt(ra, ea) }
-    if eqRepIsStr(e) {
+    const s = eqUnionSide(e)
+    if s == 1 {
+      const t = field(at, uBoxIdx, 0, I32())
+      yieldIf(test("ne", t, i32(nullBoxTag())), 0, i32(0))
+    } else if s == 2 {
       yieldIf(eqz(isNull(at)), 0, i32(0))
     } else {
       yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
@@ -3493,6 +3519,7 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
+  if op == KEY_OP_IDENT { return identFnCode(out) }
   return irMapResizeIntFnCode(out, 3 + arg)
 }
 
@@ -3522,13 +3549,65 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
-  wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
+  const two = op == KEY_OP_FEQ || op == KEY_OP_SAME || op == KEY_OP_IDENT
+  const p = if op == KEY_OP_IDENT { arr(-19, true) } else if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
+  wULEB(if two { 2 } else { 1 })
   wParamValtype(p)
-  if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
+  if two { wParamValtype(p) }
   wULEB(1)
   wValI32()
   return 0
+}
+
+// Whether references `a` and `b` are one value ([E3.4]): two functions by their declaration and
+// environment, a list by the list it views, any other by its reference.
+function identFnCode(out: u8[]): i32 {
+  begin(BOOL())
+  const a = param(arr(-19, true))
+  const b = param(arr(-19, true))
+  if cloStructIdx < 0 {
+    ret(viewRootsSame(a, b))
+    return finish("__ident__", out)
+  }
+  const o = local(BOOL(), 2)
+  const c = op(BOOL(), "and", isView(a, cloStructIdx), isView(b, cloStructIdx))
+  open()
+  set(
+    o,
+    op(
+      BOOL(),
+      "and",
+      test("eq", cloFieldOf(a, 2, I32()), cloFieldOf(b, 2, I32())),
+      raw(
+        BOOL(),
+        "ref.eq",
+        -1,
+        [cloFieldOf(a, 0, arr(-21, true)), cloFieldOf(b, 0, arr(-21, true))],
+        0,
+      ),
+    ),
+  )
+  const fns = close()
+  open()
+  set(o, viewRootsSame(a, b))
+  put(sIf(c, fns, close(), -1, false))
+  ret(o)
+  return finish("__ident__", out)
+}
+
+// Field `at`, of rep `r`, of the function reference `x`.
+function cloFieldOf(x: Opnd, at: i32, r: i32): Opnd {
+  const c = raw(arr(cloStructIdx, false), "ref.cast", cloStructIdx, [x], 0)
+  return field(c, cloStructIdx, at, r)
+}
+
+function viewRootsSame(a: Opnd, b: Opnd): Opnd {
+  return raw(BOOL(), "ref.eq", -1, [viewRoot(a), viewRoot(b)], 0)
+}
+
+// The list `x` views, where the module holds a list view, else `x`.
+function viewRoot(x: Opnd): Opnd {
+  return if gHelpViewRoot >= 0 { raw(arr(-19, true), "call", -1, [x], gHelpViewRoot) } else { x }
 }
 
 // SameValueZero over two floats of number kind `w`: `==`, or both NaN.
@@ -3579,14 +3658,16 @@ function keyLeafOwnInt(e: i32): boolean {
   return k >= 0 && k < 4
 }
 
-// The hash of leaf `v` of rep `e` inside a record or list key; `bits` holds an own-kind integer.
-function keyLeafHash(e: i32, v: Opnd, bits: OVar): Opnd {
+// The hash of leaf `rd`, of rep `e`, inside a record or list key; `bits` holds an own-kind integer.
+function keyLeafHash(e: i32, rd: EqRead, bits: OVar): Opnd {
   const k = eqRepNumKind(e)
+  if k == 6 { return i32(KEY_NULL_HASH) }
+  const v = eqReadAt(rd, e)
   if keyLeafOwnInt(e) {
     set(bits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
     return tagOfI64(bits)
   }
-  if k >= 0 && k != 6 {
+  if k >= 0 {
     return raw(
       I32(),
       "call",
@@ -3643,7 +3724,7 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     open()
     exitIf(test("ge", i, n), 0)
     set(h, keyRot(h))
-    const x = eqReadAt({ erV: xs, erHeap: lb, erAt: i, erField: -1 }, el)
+    const x: EqRead = { erV: xs, erHeap: lb, erAt: i, erField: -1 }
     set(h, keyMix(h, keyLeafHash(el, x, lbits)))
     set(i, add(i, i32(1)))
     loopIn(0, close())
@@ -3663,10 +3744,12 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     for nm in keyNamesSorted(repRecordFieldNames(rc)) {
       const f = eqRecField(rc, nm)
       set(h, keyRot(h))
-      const x = eqReadAt(
-        { erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) },
-        f,
-      )
+      const x: EqRead = {
+        erV: v,
+        erHeap: hp,
+        erAt: v,
+        erField: sFieldIndex(row, nm),
+      }
       set(h, keyMix(h, keyLeafHash(f, x, rbits)))
     }
     ret(h)

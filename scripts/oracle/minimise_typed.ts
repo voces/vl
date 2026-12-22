@@ -241,12 +241,12 @@ export function familyOf(w: { failure: Failure; src: string }, rules: FamilyRule
   const key = `${w.failure.cls}${w.failure.msg ? " " + w.failure.msg : ""}`;
   return rules.find((r) => r.cls.test(w.failure.cls) && r.key.test(key) && (!r.src || r.src.test(w.src)))?.row ?? null;
 }
-// Whether a row is closed: its known case (tests/cases/known/) files `runs`; a fresh failure in a
-// closed row's family is a regression.
+// Whether a row is closed: a defect id no known case (tests/cases/known/) files, or one filing
+// `runs`; a fresh failure in a closed row's family is a regression. A row naming a mechanism is open.
 function rowClosed(row: string): boolean {
   const dir = new URL("../../tests/cases/known/", import.meta.url);
   const name = readdirSync(dir).find((n) => n.startsWith(`${row}-`));
-  if (!name) return false;
+  if (!name) return /^D\d+$/.test(row);
   const file = new URL(name.endsWith(".vl") ? name : `${name}/entry.vl`, dir);
   return new RegExp(`^// @known ${row} runs$`, "m").test(readFileSync(file, "utf8"));
 }

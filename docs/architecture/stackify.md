@@ -51,10 +51,10 @@ so the lowering proves order at the gaps below; each is a second producer of a r
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
 locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
-- **Equality writes retry.** `compiler/ir_lower.vl:structEq` and
-  `compiler/ir_lower_ref.vl:lowerValEq` write their operands in an order the marks do not model;
-  a miss there lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`).
-  Deleted when equality is one IR op whose operands are a call's arguments.
+- **Equality writes retry.** `compiler/ir_lower_ref.vl:lowerValEq` recovers a list operand after
+  pushing it (`compiler/wasmEmit.vl:listEqOperandTail`), which the marks do not model; a miss there
+  lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`). Deleted when
+  `compiler/ir_build.vl:valEq` delivers each list operand recovered.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
   are IR-owned.
