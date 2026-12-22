@@ -11204,7 +11204,7 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
   return r
 }
 
-// Builds operands `ixs[args.length..]` of a call into `b` in order, each converted to its prim in
+// Builds operands `ixs[args.length..]` of a call into `b` in order, each delivered at its prim in
 // `prims` before the next runs ("" takes it as it stands), then stages them. `args` and `starts`
 // hold those already built. False, with miss `why` or an operand's own, where one cannot be.
 function primOperands(
@@ -11218,13 +11218,9 @@ function primOperands(
   for k in args.length until ixs.length {
     const want = prims[k]
     starts.push(b.length)
-    let v = irBExpr(b, ixs[k])
+    const wide = want != "" && want != "i32" && want != "v128"
+    const v = if wide { deliver(b, ixs[k], repNodeOfTy(primTyIxOfName(want)), -1) } else { irBExpr(b, ixs[k]) }
     if ibMiss != "" { return false }
-    if (want == "i64" || want == "f64") && repPrim(irBOpRep(v)) != want {
-      const wt = primTyIxOfName(want)
-      v = irConvert(b, v, repNodeOfTy(wt), wt, ixs[k])
-      if ibMiss != "" { return false }
-    }
     if want != "" && repPrim(irBOpRep(v)) != want {
       missRhs(why)
       return false
@@ -11407,20 +11403,11 @@ function numIntrRhs(b: i32[], c: Call, nm: string, ops: i32[], ix: i32): Rhs {
   }
   const sel: NumIntrSel = if ops[w] != 0 { "op" } else if nm == "abs" { "abs" } else if nm == "min" { "min" } else { "max" }
   const want = NUM_PRIMS[w]
-  const dst = if w > 0 { repNodeOfTy(primTyIxOfName(want)) } else { -1 }
+  const prims: string[] = []
+  for _ in c.callArgs { prims.push(want) }
   const args: Opnd[] = []
-  const starts: i32[] = []
-  for a in c.callArgs {
-    const at = b.length
-    starts.push(at)
-    const v = if dst >= 0 { deliver(b, a, dst, -1) } else { irBExpr(b, a) }
-    if ibMiss != "" { return missRhsKept() }
-    if args.length > 0 && !irBStageLeads(b, at, starts, args, c.callArgs) {
-      return missRhsKept()
-    }
-    const p = repPrim(irBOpRep(v))
-    if p == null || p != want { return missRhs("intrinsic operand coercion") }
-    args.push(v)
+  if !primOperands(b, c.callArgs, prims, [], args, "intrinsic operand coercion") {
+    return missRhsKept()
   }
   return { nxArgs: args, nxOp: ops[w], nxSel: sel, nxPrim: want }
 }
