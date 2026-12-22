@@ -38,7 +38,7 @@ A change to a rule here is reviewed against the languages in
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
 rule is refused by `vl check` with an error, unless the rule says it traps at run time, or the
-break is in a dependency body the program cannot reach ([diagnostics.md D4.7](diagnostics.md#d4-7)).
+break is in a dependency function the check need not read ([diagnostics.md D4.7](diagnostics.md#d4-7)).
 
 **Rule shape.** A rule reads in this order:
 

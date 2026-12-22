@@ -122,6 +122,34 @@ export function bindProgramAuditDrop(rootIx: i32) {
   return 0
 }
 
+// The declaration each `Ident` of the lint's own parse of a module names, by node, and whether
+// this walk fills it. The checker's column and side tables describe another arena, so such a
+// walk neither reads nor writes them.
+let bdLintDecl: i32[] = []
+let bdLinting = false
+export function bindLint(rootIx: i32) {
+  bdLintDecl = []
+  bdLinting = true
+  bindProgram(rootIx)
+  bdLinting = false
+}
+
+// The declaration `Ident` `ix` of the last `bindLint` names, `IDENT_BUILTIN`, or -1.
+export function lintDeclOf(ix: i32): i32 {
+  return bdLateDecl[ix] ?? i32ListAt(bdLintDecl, ix)
+}
+
+function bdSet(ix: i32, d: i32) {
+  if !bdLinting { return identSet(ix, d) }
+  bdPut(bdLintDecl, ix, d)
+  return 0
+}
+
+// The loop variables a lowered record walk declares, which only a checked arena has.
+function bdWalkVars(at: i32): i32[] {
+  return if bdLinting { [] } else { walkLoopVars[at] ?? [] }
+}
+
 function bdModuleNote(s: i32) {
   if s < 0 || s >= P.nodes.length { return 0 }
   const nm = binderNameAt(s)
@@ -157,7 +185,7 @@ function bdDeclare(decl: i32) {
   bdLogSid.push(sid)
   bdLogPrev.push(prev)
   bdPut(bdCur, sid, decl)
-  bdShadowNote(decl, prev, sid)
+  if !bdLinting { bdShadowNote(decl, prev, sid) }
   return 0
 }
 
@@ -208,7 +236,7 @@ function bdWalk(ix: i32) {
         bdLateSid.push(sid)
         bdLateDepth.push(bdFnDepth)
       }
-      return identSet(ix, d)
+      return bdSet(ix, d)
     }
     TypeRef => {
       if !tsTypeofAny { return 0 }
@@ -288,7 +316,7 @@ function bdWalk(ix: i32) {
     ObjLit => {
       // A lowered record walk declares its `f.name` and `f.index` around its value (T9.12).
       const mark = bdLogSid.length
-      for lv in walkLoopVars[ix] ?? [] { bdDeclare(lv) }
+      for lv in bdWalkVars(ix) { bdDeclare(lv) }
       for f in n.objFields { bdWalk(f) }
       return bdClose(mark)
     }
@@ -301,7 +329,7 @@ function bdWalk(ix: i32) {
       const late = bdLateIx.length
       const depth = bdFnDepth
       // A lowered field walk's block declares its `f.name` and `f.index` (T9.12).
-      for lv in walkLoopVars[blockWalkOf(n)] ?? [] { bdDeclare(lv) }
+      for lv in bdWalkVars(blockWalkOf(n)) { bdDeclare(lv) }
       for s in n.blkStmts { bdFnHoist(s) }
       for s in n.blkStmts { bdWalk(s) }
       bdLateClose(late, depth)
@@ -354,7 +382,7 @@ function bdTypeofIn(root: i32, f: i32) {
   const ops: i32[] = []
   tsTypeofOps(root, ops)
   for op in ops {
-    if f >= 0 { typeofSigFnSet(op, f) }
+    if f >= 0 && !bdLinting { typeofSigFnSet(op, f) }
     bdWalk(op)
   }
   return 0
@@ -374,7 +402,7 @@ function bdMemberCallee(callIx: i32, fx: i32) {
   let prop = ""
   if f is Member { prop = f.memProp }
   if f is OptMember { prop = f.omProp }
-  if prop == "" { return 0 }
+  if prop == "" || bdLinting { return 0 }
   return memberDeclSet(
     callIx,
     bdResolve(sidOf(ufcsSpellingAt(callIx, prop)), false),
@@ -461,7 +489,7 @@ function bdParam(p: i32, f: i32) {
     if pn.parDefault >= 0 && pn.parDefault < P.nodes.length {
       const d = nodeAt(pn.parDefault)
       if d is Ident {
-        identSet(pn.parDefault, bdResolve(sidOfNode(pn.parDefault), true))
+        bdSet(pn.parDefault, bdResolve(sidOfNode(pn.parDefault), true))
       } else {
         bdWalk(pn.parDefault)
       }
@@ -480,7 +508,7 @@ function bdPatName(p: i32) {
   if pn is IsExpr {
     if pn.isVariant == "null" { return 0 }
     const d = bdResolve(sidOf(matchPatValueName(p, pn.isVariant)), false)
-    if d != IDENT_BUILTIN { identSet(p, d) }
+    if d != IDENT_BUILTIN { bdSet(p, d) }
   }
   return 0
 }
