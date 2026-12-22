@@ -48,13 +48,17 @@ import {
 import { recArmDeliveredTy, recArmMembers, recArmOf } from "./check_union_arm"
 import { unwrapParen } from "./emit_base"
 import {
+  TyArray,
   TyLit,
   TyMap,
   TyObj,
   litBaseTy,
+  mkArrayTy,
+  numLitUnionBaseTy,
   objFieldIndexOf,
   tyAmong,
   tyAt,
+  tyElemOf,
   tyIsRecord,
   tySame,
 } from "./check_types"
@@ -67,7 +71,7 @@ import {
 } from "./emit_obj_lit_fits"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { elabIsBundleTy } from "./emit_elab"
-import { i32ListEq, i32ListHas } from "./listutil"
+import { i32ListEq } from "./listutil"
 import { vidHeapIs } from "./emit_bytes"
 
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
@@ -455,7 +459,7 @@ export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
   }
   if p == "u8" || p == "v128" { return null }
   // The tag an `is` test reads for the member's type, the layout's one answer for scalars and lists.
-  const t = isArmTagOfTy(repTyOf(memberRep))
+  const t = isArmTagOfTy(listStoreTy(repTyOf(memberRep)))
   if t < 0 { return null }
   // An atom whose heap carries its tag (a value box, or the string heap) is its own box.
   const ah = if p != null { atomArmHeap(boxTagOfTy(repTyOf(memberRep))) } else { -1 }
@@ -468,6 +472,16 @@ export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
   return a
 }
 
+// Type `ty`, a list of a numeric literal set (`(0 | 1)[]`) at its base's list: the tag it is boxed
+// under, though an `is` test of it also reads the elements.
+export function listStoreTy(ty: i32): i32 {
+  if ty < 0 { return ty }
+  const t = tyAt(ty)
+  if !(t is TyArray) { return ty }
+  const b = numLitUnionBaseTy(tyElemOf(t))
+  return if b >= 0 { mkArrayTy(b) } else { ty }
+}
+
 // The rep list member `m` of box rep `boxRep`, under tag `t`, is read at: a `null[]` is the
 // `(boolean | null)[]` backing with every element its null, so beside that member under
 // its tag it reads as it; any other member as itself.
@@ -476,7 +490,7 @@ function nullListReadRep(boxRep: i32, m: i32, t: i32): i32 {
   if !(n is RList) || repPrim(n.rlsElem) != "null" { return m }
   for x in boxMemberReps(boxRep) {
     const xn = repNodeAt(x)
-    if xn is RList && isArmTagOfTy(repTyOf(x)) == t {
+    if xn is RList && isArmTagOfTy(listStoreTy(repTyOf(x))) == t {
       const e = repNodeAt(xn.rlsElem)
       if e is RNullable && e.rnDisc == 2 { return x }
     }
@@ -508,28 +522,6 @@ function recArmOfBox(boxRep: i32, r: i32): UnionArm | null {
     uaPayloadRep: r,
   }
   return a
-}
-
-// Whether every record arm of box rep `boxRep`'s union is the arm `unionArmOf` answers for one of
-// `members`: a shape that keeps its own tag (arm-lead step 4) is an arm no member names.
-export function unionRecArmsNamed(boxRep: i32, members: i32[]): boolean {
-  const tags: i32[] = []
-  for m in members {
-    if repNodeAt(m) is RRecord {
-      const a = unionArmOf(boxRep, m)
-      if a == null { return false }
-      tags.push(a.uaTag)
-    }
-  }
-  if tags.length == 0 { return true }
-  const rows: i32[] = []
-  unionArmRowsOfTy(repTyOf(boxRep), rows)
-  for vi in rows {
-    if vi >= 0 && (vi >= uTags.length || !i32ListHas(tags, uTags[vi])) {
-      return false
-    }
-  }
-  return true
 }
 
 // The box tag record type `ty` enters union `ut` under, the arm `injectRecArm` injects it at; -1

@@ -22,8 +22,10 @@ element, a record field and a map or set key, except for records stored apart (G
 
 - Producers: `check_operators.vl:eqApart` (admission and the refusal message) and
   `ir_eq.vl:eqPairPlan` (the compare plan over reps).
-- Readers: `checkEqualityBinNode`, `recEqFieldsAt`, the union and record `$eq` builders, and the
-  key helpers in `ir_helper.vl`.
+- Readers: `checkEqualityBinNode`, `recEqFieldsAt`, `ir_build.vl:valEq` (each compare of a union,
+  list, record or nullable string),
+  `ir_lower_ref.vl:lowerValEqWrite` (the call), the `$eq` bodies and the key helpers in
+  `ir_helper.vl`.
 
 ## How it works
 
@@ -42,7 +44,10 @@ null)` is true only when both are `null`, as `({x: i32} | string) == ({x: f64} |
 only for one string.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
-relation: 1 compares by `$eq`, 0 shares no value, -1 leaves the pair to the legacy lowering.
+relation: 1 compares by `$eq`, 0 shares no value, -1 is a pair it does not read (Gaps). A
+union's member is read, and needs its arm in the layout, only where some member pair holding it
+meets, so an arm no value of the other side reaches never decides the compare. Two lists whose
+elements share no value are equal when both are empty.
 Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair by member pair;
 records meet at one concrete shape (`eqShapeSame`), each concrete record a side may hold
 (`eqRecCands`) meeting the other side's record of its shape. Two records of one field-name set
@@ -50,7 +55,19 @@ stored apart, neither with a sub heap, meet field pair by field pair (`eqDeclare
 operand, a list element or a field not below a union member; as two union members, or below one
 (`eqMemberPlan`), they share no value.
 The null arms of two nullable records meet whatever their record arms share, at an operand, a list
-element or a field alike. Every `==` the IR lowers calls its pair's `$eq`.
+element or a field alike.
+
+**One builder.** A compare of two numbers, booleans, atoms or strings, and a null test, is the
+operator's own. For any other pair `ir_build.vl:valEq` builds both operands in written order, a union held at its box,
+and hands them to one node (`RValEq`). The lowering calls the `$eq` of the two reps. Two operands that read
+back as one scalar primitive compare inline. A box member that is a function or a map meets no
+other class (`eqPlanClass`), and a record member answers for every box tag its rows ride
+(`eqRecTags`).
+
+**Identity.** `===` and `!==` ([E3.4](../spec/expressions.md#e3-4)) build as `RIdentityEq`: each
+operand's reference, a box by its payload. Where one side holds a record or map it is `ref.eq`;
+otherwise `ir_helper.vl:identFnCode` compares two functions by declaration and environment and a
+list by the list it views.
 
 ## Key relation and hash
 
@@ -67,12 +84,18 @@ with its own model of the relation.
 ## Gaps
 
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
-  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`,
-  `ir_build.vl:structEqApartOp` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
+  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`,
+  `check_operators.vl:recEqTypedChain` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
   concrete shapes. Below a union member the same two records are unequal (`eqMemberPlan`, a
   member-mode `$eq` row), so `a == b` and `(a as A | X) == b` answer differently; the split goes
   when the declared pair is judged at its concrete shapes.
-- `ir_build.vl:unionNumCrossEq` builds a union compare across number widths that the relation no
-  longer admits; its lowering calls the union `$eq`.
+- The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
+  before `valEq` reads their reps. Every route but the number, numeric-union and no-value ones ends
+  in `valEq`, so the rest go when those three are picked by rep too.
+- A pair `eqPairPlan` declines (-1) is refused at emit after a clean check: nothing ties
+  `eqApart`'s admission to the plan. It goes when the checker's admission asks the plan's member
+  relation.
+- `ir_lower_ref.vl:lowerValEqWrite` recovers two list operands by their nodes
+  (`wasmEmit.vl:listEqOperandTail`) before their `$eq`. It goes when `valEq` delivers them recovered.
 - The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
   `eqApart`; a body's `==` is refused at the instance by re-checking the body.

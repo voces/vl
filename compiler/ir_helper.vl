@@ -60,6 +60,7 @@ import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
+  KEY_OP_IDENT,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
@@ -72,6 +73,7 @@ import {
   eqRecCands,
   eqRecField,
   eqRecRow,
+  eqRecTags,
   eqRepClaimed,
   eqRepElem,
   eqRepIsStr,
@@ -124,9 +126,11 @@ import {
   asFailFiles,
   ba8Ty,
   bl8Ty,
+  cloStructIdx,
   dfeCallee,
   dfeOn,
   emitFnSpanStart,
+  gHelpViewRoot,
   gImports,
   gInitGLocs,
   gInitGNames,
@@ -2962,6 +2966,13 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   set(n, field(a, wa, 1, I32()))
   yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
+  if eqModePlan(eqRepElem(la), eqRepElem(lb)) == 0 {
+    // Elements that share no value: equal only when both are empty.
+    set(o, instr(I32(), 0x45, [n]))
+    put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+    ret(o)
+    return finish("$eq", out)
+  }
   set(xa, field(a, wa, 0, arr(ba, true)))
   set(xb, field(b, wb, 0, arr(bb, true)))
   set(i, i32(0))
@@ -3035,7 +3046,15 @@ function eqArmHolds(s: i32, v: Opnd, t: OVar, r: i32, x: i32): Opnd | null {
       )
       return i32(0)
     }
-    return test("eq", t, i32(arm.uaTag))
+    if k != 8 { return test("eq", t, i32(arm.uaTag)) }
+    const tags = eqRecTags(r, x)
+    let c = test("eq", t, i32(tags[0]))
+    let i = 1
+    while i < tags.length {
+      c = op(BOOL(), "or", c, test("eq", t, i32(tags[i])))
+      i = i + 1
+    }
+    return c
   }
   if s == 2 { return if k == 6 { isNull(v) } else { eqz(isNull(v)) } }
   if s == 3 || s == 4 {
@@ -3493,6 +3512,7 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
+  if op == KEY_OP_IDENT { return identFnCode(out) }
   return irMapResizeIntFnCode(out, 3 + arg)
 }
 
@@ -3522,13 +3542,65 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
-  wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
+  const two = op == KEY_OP_FEQ || op == KEY_OP_SAME || op == KEY_OP_IDENT
+  const p = if op == KEY_OP_IDENT { arr(-19, true) } else if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
+  wULEB(if two { 2 } else { 1 })
   wParamValtype(p)
-  if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
+  if two { wParamValtype(p) }
   wULEB(1)
   wValI32()
   return 0
+}
+
+// Whether references `a` and `b` are one value ([E3.4]): two functions by their declaration and
+// environment, a list by the list it views, any other by its reference.
+function identFnCode(out: u8[]): i32 {
+  begin(BOOL())
+  const a = param(arr(-19, true))
+  const b = param(arr(-19, true))
+  const refs = () => raw(BOOL(), "ref.eq", -1, [viewRoot(a), viewRoot(b)], 0)
+  if cloStructIdx < 0 {
+    ret(refs())
+    return finish("__ident__", out)
+  }
+  const o = local(BOOL(), 2)
+  const c = op(BOOL(), "and", isView(a, cloStructIdx), isView(b, cloStructIdx))
+  open()
+  const fa = () => raw(arr(cloStructIdx, false), "ref.cast", cloStructIdx, [a], 0)
+  const fb = () => raw(arr(cloStructIdx, false), "ref.cast", cloStructIdx, [b], 0)
+  set(
+    o,
+    op(
+      BOOL(),
+      "and",
+      test(
+        "eq",
+        field(fa(), cloStructIdx, 2, I32()),
+        field(fb(), cloStructIdx, 2, I32()),
+      ),
+      raw(
+        BOOL(),
+        "ref.eq",
+        -1,
+        [
+          field(fa(), cloStructIdx, 0, arr(-21, true)),
+          field(fb(), cloStructIdx, 0, arr(-21, true)),
+        ],
+        0,
+      ),
+    ),
+  )
+  const fns = close()
+  open()
+  set(o, refs())
+  put(sIf(c, fns, close(), -1, false))
+  ret(o)
+  return finish("__ident__", out)
+}
+
+// The list `x` views, where the module holds a list view, else `x`.
+function viewRoot(x: Opnd): Opnd {
+  return if gHelpViewRoot >= 0 { raw(arr(-19, true), "call", -1, [x], gHelpViewRoot) } else { x }
 }
 
 // SameValueZero over two floats of number kind `w`: `==`, or both NaN.

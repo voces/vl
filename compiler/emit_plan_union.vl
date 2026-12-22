@@ -65,7 +65,6 @@ import {
   fieldRowIsUnionBox,
   fieldRowNumKind,
   fieldRowPackedRow,
-  fieldRowSlotTable,
   fieldRowStorageKind,
   sFieldRowTyAt,
   sFieldTgtStructIdx,
@@ -74,7 +73,6 @@ import {
 } from "./emit_atom_kinds"
 import {
   armHeapOfTy,
-  armRowTysOfUnionTy,
   armRowsOfUnionTy,
   armSiteArmsOf,
   armSiteFirstIsMap,
@@ -89,7 +87,6 @@ import {
   catWidenSideOfBin,
   coalesceNulRefNicheOperand,
   defExprNullable,
-  eqConcreteVariantRow,
   exactOperandTyOf,
   exprArray,
   exprF32Array,
@@ -157,9 +154,6 @@ import {
   sharedFieldTysIdentical,
   sharedUnionFieldPlan,
   structIndexOfExpr,
-  unionBoxStoreTyOf,
-  unionBoxTyIxOfExpr,
-  unionEqArmPresent,
   unionNameOfRead,
   unionNameRowOfExpr,
   valueIfLitTrue,
@@ -177,9 +171,7 @@ import {
   eqRowFieldKind,
   eqRowTgtStructIdx,
   eqScalarListKind,
-  eqVariantListKind,
   fieldRowKind,
-  nulFieldInnerKind,
 } from "./emit_eq_rows"
 import {
   binEqStructRow,
@@ -253,7 +245,6 @@ import {
 } from "./emit_plan_null"
 import {
   RpPrim,
-  boxAtomKindOfMemberTy,
   boxNarrowAtomFor,
   boxTagOfPrim,
   boxTagOfTy,
@@ -286,7 +277,6 @@ import {
   rlElemInnerSlot,
   rlElemStructRow,
   rlElemVariantRow,
-  rlSlotOfTyOrTwin,
   sFieldRefSlot,
   structRowOfAnnTy,
   uFieldTgtStructIdx,
@@ -383,10 +373,8 @@ import {
   rvSrcSlot,
   sDeclared,
   sFieldCount,
-  sFieldElemTyIx,
   sFieldNames,
   sFieldStart,
-  sFieldStoreTy,
   sHeapIdx,
   sSuperAt,
   sTy,
@@ -405,7 +393,6 @@ import {
   uVarRow,
   uVarTyIx,
   uVariants,
-  unNames,
   variantHeap,
   variantRowOf,
   vbAtomListUsed,
@@ -443,7 +430,6 @@ import {
   unionHasAtomKindArm,
   unionStoreAtomKindOfSet,
   unionStoreNumKind,
-  valueAtomNameOfKind,
 } from "./emit_union_casts"
 import {
   asgRadixWidePrim,
@@ -517,7 +503,6 @@ import {
   TyVar,
   cUserTypes,
   listArmFitAcrossReps,
-  memberTySame,
   nhInnerOpen,
   numLitUnionBaseName,
   numLitUnionBaseTy,
@@ -540,7 +525,6 @@ import {
   tyScalarBasePrim,
   tyToEmitName,
   tyToStr,
-  unionAliasDeclNameOfTy,
 } from "./check_types"
 import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
@@ -648,7 +632,6 @@ import {
   isUnionOfTy,
   mapShapeOfTyPeeled,
   mapValueTyOf,
-  unRowOfRecordTy,
   unionClosureArmTyOfTy,
   unionHasMapArmSlot,
   unionHasRefArrayArmSlot,
@@ -876,15 +859,6 @@ function unionBoxLacksTag(recvIx: i32, tag: i32, fnIx: i32): boolean {
     i = i + 1
   }
   return true
-}
-
-// The value-atom kind the payload of box arm `armTy` rides, given the arm's own kind `k`: a
-// literal-union arm (kind -1, no value atom) is held as its member string, so it rides kind 2.
-// Read off the arm's type, never its spelling, so an alias arm resolves too.
-function boxArmKindOfTy(k: i32, armTy: i32): i32 {
-  if k >= 0 { return k }
-  if tyIsLitUnion(armTy) { return 2 }
-  return k
 }
 
 // Whether a receiver of base `base` can be read once and compared with every one of `texts`:
@@ -3098,75 +3072,6 @@ export function msSetOfUnionBox(boxIx: i32, fnIx: i32): i32 {
   return if t is TyNullable { msSetOfTyAny(t.nInner) } else { -1 }
 }
 
-// The element type of field row `ufi` (`sFieldElemTyIx`), or -1 out of range.
-export function sFieldElemTyIxOfRow(ufi: i32): i32 {
-  return if ufi >= 0 && ufi < sFieldElemTyIx.length { fieldElemTyIn(sFieldElemTyIx, sFieldStoreTy, ufi) } else { -1 }
-}
-
-// The arm columns of a box `==` over union type `uty`, index-parallel to its member types `tys`: a struct arm
-// carries its variant row in `vis` and -1 in `aks`, a scalar arm the reverse. False declines
-// before any byte is written, so an arm set the lowering cannot serve keeps its caller's loud refusal.
-const UNION_BOX_EQ_NO_ARMS_MSG = "emitProgram: a union box compared with `==` has no type to read its arms from"
-
-export function unionBoxEqColumns(
-  uty: i32,
-  tys: i32[],
-  vis: i32[],
-  aks: i32[],
-): boolean {
-  const rows: i32[] = []
-  const urows: i32[] = []
-  if uty >= 0 && armRowTysOfUnionTy(uty, tys, urows) {
-    // A struct arm's columns are keyed by the first row of its type, as each frame it stages is.
-    let k = 0
-    while k < tys.length {
-      rows.push(if urows[k] >= 0 { exactArmRowOfTy(tys[k]) } else { -1 })
-      k = k + 1
-    }
-  } else {
-    emitFail(UNION_BOX_EQ_NO_ARMS_MSG)
-    return false
-  }
-  if tys.length < 2 { return false }
-  let i = 0
-  while i < tys.length {
-    const vi = rows[i]
-    if vi < 0 {
-      // NOT A VARIANT: the arm is servable exactly when it is a value ATOM whose payload
-      // this lowering can unbox and compare — the same bound `emitUnionPayloadUnbox` and
-      // `atomEqOpcodeOfKind` enforce, asked BEFORE any byte is written so an unservable arm
-      // still DECLINES (keeping the caller's loud message) instead of failing loudly here.
-      let ak = boxAtomKindOfMemberTy(tys[i])
-      if ak < 0 { ak = boxArmKindOfTy(ak, tys[i]) }
-      if ak < 0 { return false }
-      if ak == 2 {
-        // a string arm is servable: its compare mints the string types.
-      } else if ak != nullValKind() && ak != 11 {
-        // A list arm is servable too: its payload is the wrapper ref, so the unbox is a
-        // `ref.cast` and the compare is the generic list core. A closure arm (11) rides the same
-        // shape and compares by identity. Everything left still needs a scalar value box
-        // and declines without one.
-        if listWrapHeapOfKind(ak) < 0 {
-          if vbHeapIdxOfKind(ak) < 0 { return false }
-        }
-      }
-      vis.push(-1)
-      aks.push(ak)
-      i = i + 1
-      continue
-    }
-    if vi >= uVarRow.length { return false }
-    if vi >= uTags.length { return false }
-    if vi >= uFieldStart.length { return false }
-    if vi >= uFieldCount.length { return false }
-    if !variantFieldsComparable(vi) { return false }
-    vis.push(vi)
-    aks.push(-1)
-    i = i + 1
-  }
-  return true
-}
-
 // The scalar of number kind `k` (`i32`, `i64`, `f64` or `f32`), or null for any other kind.
 export function numPrimOfKind(k: i32): RpPrim | null {
   if k == 0 { return "i32" }
@@ -3174,264 +3079,6 @@ export function numPrimOfKind(k: i32): RpPrim | null {
   if k == 4 { return "f64" }
   if k == 5 { return "f32" }
   return null
-}
-
-// Can every field of variant `vi` be compared by this lowering? Codes 0 (i32 / boolean) and
-// 3 (string) only — a ref, list or map field would need the recursive machinery the struct
-// table carries, and declining keeps the caller's loud refusal for those.
-export function variantFieldsComparable(vi: i32): boolean {
-  const start = uFieldStart[vi]
-  const cnt = uFieldCount[vi]
-  let j = 0
-  while j < cnt {
-    if start + j >= sFieldNames.length { return false }
-    if !variantFieldComparable(vi, start + j) { return false }
-    j = j + 1
-  }
-  return true
-}
-
-// The admission is the field's rep, not the three codes the ladder happens to have arms
-// for: one unservable field declines the whole compare, so a `{ d: f64 }` arm would refuse
-// `p == a` while the identical field compares fine at its direct spelling. Most of those cores
-// exist already; `i64` and `f32` are the two the struct ladder does not serve either.
-function variantFieldComparable(vi: i32, ufi: i32): boolean {
-  const c = fieldRowKind(ufi)
-  if c == "nulnone" {
-    return true // `null` has one value: the core drops both reads and answers true
-  }
-  if c == "i32" || c == "nulbool" {
-    // i32 and boolean, and the two i32-sentinel niches that share the slot — the struct
-    // ladder's own rung. Their null rides in the value space, so `i32.eq` answers `null == null`
-    // true with no guard.
-    return true
-  }
-  if c == "str" {
-    return true // string
-  }
-  if c == "f64" {
-    return true // f64
-  }
-  if c == "i64" {
-    return true // i64
-  }
-  if c == "f32" {
-    return true // f32
-  }
-  if c == "closure" {
-    return true // a function-valued field: identity (id + env)
-  }
-  // A nested shape field (code 15) is comparable when its shape has an interned struct
-  // row, which `collectU` mints for exactly these (`internInlineShapeTy`). No row, no compare —
-  // the same decline discipline every other code gets.
-  if eqKindIsRecord(c) { return variantNestedRow(vi, ufi) >= 0 }
-  // A ref-list field needs the ref-list slot its element name resolves to, both to reserve the
-  // frame and to pick the element core; without one there is no compare to emit.
-  if c == "reflist" { return variantRefListFieldSlot(ufi) >= 0 }
-  // A BOX field is comparable when the shared box core can serve every arm.
-  if c == "union" { return variantBoxFieldComparable(ufi) }
-  // A ref-niche field (`string | null`, `T[] | null`) is its non-null twin's core under
-  // a null guard, so it is comparable exactly when that twin is. Same table, same guard and the
-  // same admission rule as the struct ladder's: one home, two ladders.
-  const cn = nulFieldInnerKind(c)
-  if cn != null { return variantFieldCodeComparable(vi, ufi, cn) }
-  return eqVariantListKind(c) >= 0
-}
-
-// Can the shared box core serve every arm of a code-16 variant field's union? The field's
-// recorded elem name is the atom-set name the box is built against.
-function variantBoxFieldComparable(ufi: i32): boolean {
-  const bty = sFieldElemTyIxOfRow(ufi)
-  if bty < 0 { return false }
-  const bArms: i32[] = []
-  const bVis: i32[] = []
-  const bAks: i32[] = []
-  return unionBoxEqColumns(bty, bArms, bVis, bAks)
-}
-
-// The admission question keyed by an EXPLICIT code, so the niche rung above can ask it of the
-// non-null twin without re-entering the niche arm.
-function variantFieldCodeComparable(vi: i32, ufi: i32, c: VKind): boolean {
-  if c == "i32" || c == "nulbool" { return true }
-  if c == "str" { return true }
-  if c == "f64" { return true }
-  if c == "i64" { return true }
-  if c == "f32" { return true }
-  if c == "closure" { return true }
-  if eqKindIsRecord(c) { return variantNestedRow(vi, ufi) >= 0 }
-  if c == "reflist" { return variantRefListFieldSlot(ufi) >= 0 }
-  return eqVariantListKind(c) >= 0
-}
-
-// The ref-list slot of the code-5 variant field at flat row `ufi`, or -1 — keyed by the
-// field's recorded element type, as `variantFieldRefSlot` keys it by (variant, field).
-export function variantRefListFieldSlot(ufi: i32): i32 {
-  if fieldRowSlotTable(ufi) != "reflist" { return 0 - 1 }
-  if ufi >= sFieldElemTyIx.length { return 0 - 1 }
-  return rlSlotOfTyOrTwin(fieldElemTyIn(sFieldElemTyIx, sFieldStoreTy, ufi))
-}
-
-// The struct row variant `vi`'s nested-record field `ufi` (a flat row) is stored at,
-// found by the field's type; a type with no row has already had the arm mint's one chance.
-export function variantNestedRow(vi: i32, ufi: i32): i32 {
-  if vi < 0 || vi >= uFieldStart.length { return -1 }
-  if ufi < 0 || ufi >= sFieldNames.length { return -1 }
-  const stored = uFieldTgtStructIdx(vi, ufi - uFieldStart[vi])
-  if stored >= 0 && stored < sHeapIdx.length { return stored }
-  return emitFail(
-    "emitProgram: a variant's nested record field has no struct row to compare it at",
-  )
-}
-
-// The union type an `==` operand is compared at: a map read's value union (its miss is the
-// caller's), else the union a narrowed read is stored in, else the operand's own type. A
-// narrowed read still holds its box, so its arms come from the storage, not the narrowing.
-function unionEqOperandTy(ix: i32, fnIx: i32): i32 {
-  if nodeAt(unwrapParen(ix)) is Index { return unionBoxTyIxOfExpr(ix, fnIx) }
-  const st = unionBoxStoreTyOf(ix, fnIx)
-  if st >= 0 { return st }
-  return nodeTyAt(unwrapParen(ix), fnIx)
-}
-
-// The union operand `ix` of `==` is boxed in, named from its box type (`boxTyName`), else by the
-// declared alias its type is; "" where neither names one.
-function unionEqNameOf(ix: i32, fnIx: i32): string {
-  const n = boxTyName(unionBoxTyIxOfExpr(ix, fnIx))
-  if n != "" { return n }
-  return unionAliasDeclNameOfTy(nodeTyAt(unwrapParen(ix), fnIx))
-}
-
-// Whether union operand `ix` is typed at a union `unionEqNameOf` names none for: its name would
-// come from a spelling, so the compare is refused.
-export function unionEqNameless(ix: i32, fnIx: i32): boolean {
-  if unionEqNameOf(ix, fnIx) != "" { return false }
-  const t = nodeTyAt(unwrapParen(ix), fnIx)
-  return t >= 0
-    && t < T.tys.length
-    && (tyAt(t) is TyUnion || tyAt(t) is TyNullable)
-}
-
-// Of union types `a` and `b`, the one that carries `null` when the two have the same
-// non-null members (`memberTySame`) and only one carries it; -1 for any other pair.
-function unionNulTwinTy(a: i32, b: i32): i32 {
-  const am: i32[] = []
-  const bm: i32[] = []
-  const an = nonNullVariantsInto(a, am)
-  const bn = nonNullVariantsInto(b, bm)
-  if an == bn || am.length != bm.length || am.length == 0 { return -1 }
-  for x in am {
-    let hit = false
-    for y in bm {
-      if memberTySame(x, y) { hit = true }
-    }
-    if !hit { return -1 }
-  }
-  if an { return a }
-  return b
-}
-
-// Appends the non-null variants of `ty` to `out`, answering whether it has a `null` one.
-function nonNullVariantsInto(ty: i32, out: i32[]): boolean {
-  const vs: i32[] = []
-  flattenVariantsInto(ty, vs)
-  let had = false
-  for v in vs {
-    if isNullTy(v) { had = true } else { out.push(v) }
-  }
-  return had
-}
-
-// The two operands' union names and the union type a union `==` reads its arms from.
-type UeNames = { uenL: string, uenR: string, uenTy: i32 }
-
-export function unionEqNamesOf(lIx: i32, rIx: i32, fnIx: i32): UeNames {
-  const nm: UeNames = {
-    uenL: unionEqNameOf(lIx, fnIx),
-    uenR: unionEqNameOf(rIx, fnIx),
-    uenTy: unionEqOperandTy(lIx, fnIx),
-  }
-  const lt = nodeTyAt(unwrapParen(lIx), fnIx)
-  const rt = nodeTyAt(unwrapParen(rIx), fnIx)
-  // Two spellings of one member set are one union: both name the row their types reach.
-  if nm.uenL != nm.uenR {
-    const lr = unRowOfRecordTy(lt)
-    if lr >= 0 && lr == unRowOfRecordTy(rt) {
-      nm.uenL = unNames[lr]
-      nm.uenR = nm.uenL
-      nm.uenTy = lt
-    }
-  }
-  // A union beside its own `| null` twin is one box, `null` one more tag of it: the compare
-  // reads the arms of the side that carries `null`.
-  if nm.uenL != nm.uenR {
-    const nt = unionNulTwinTy(lt, rt)
-    if nt >= 0 {
-      if nt == lt { nm.uenR = nm.uenL } else { nm.uenL = nm.uenR }
-      nm.uenTy = nt
-    }
-  }
-  return nm
-}
-
-// Whether a union `==` under `nm` first tries the struct union's field compare.
-export function unionEqStructFirst(nm: UeNames): boolean {
-  return nm.uenL != ""
-    && nm.uenL == nm.uenR
-    && !isValueUnionOfSet(msSetOfTyAny(nm.uenTy), nm.uenTy)
-}
-
-// The staged compare's columns for a union `==` under `nm` whose right operand is `rIx`, into
-// `arms`/`vis`/`aks` and the right union's kinds `rKs`: "" when it serves them, else the refusal.
-export function unionEqStagedPlan(
-  nm: UeNames,
-  rIx: i32,
-  fnIx: i32,
-  arms: i32[],
-  vis: i32[],
-  aks: i32[],
-  rKs: i32[],
-): string {
-  if (
-    nm.uenL == ""
-    || nm.uenR == ""
-    || !unionBoxEqColumns(nm.uenTy, arms, vis, aks)
-  ) {
-    return "emitProgram: union `==`: an operand's union has arms the box compare cannot serve"
-  }
-  if !msMemberValKindsOf(msSetOfTyAny(unionEqOperandTy(rIx, fnIx)), rKs) {
-    return "emitProgram: a union `==` operand's type has no banked member kinds"
-  }
-  return ""
-}
-
-// Whether `emitBinExprNode` routes compare `e` to `emitUnionUnionEq` and its staged compare
-// serves the two unions: neither side a `null` literal, a scalar map read or an atom operand.
-// An identity is asked only once its route is known to be `unionUnion`.
-export function unionUnionEqStagedOf(e: BinExpr, fnIx: i32): boolean {
-  if e.binOp != "==" && e.binOp != "!=" { return false }
-  if numUnionMinted && njDispatches(e, fnIx) { return false }
-  const l = e.binLeft
-  const r = e.binRight
-  if nodeAt(unwrapParen(l)) is NullLit || nodeAt(unwrapParen(r)) is NullLit {
-    return false
-  }
-  if mapReadScalarBoxKind(l, fnIx) >= 0 || mapReadScalarBoxKind(r, fnIx) >= 0 {
-    return false
-  }
-  if !exprUnion(l, fnIx) || eqAtomOperandOk(l, fnIx) { return false }
-  if !exprUnion(r, fnIx) || eqAtomOperandOk(r, fnIx) { return false }
-  if unionEqNameless(l, fnIx) || unionEqNameless(r, fnIx) { return false }
-  const nm = unionEqNamesOf(l, r, fnIx)
-  if unionEqStructFirst(nm) { return false }
-  // The columns refuse a union with no arm rows loudly; that refusal stays legacy's.
-  const tys: i32[] = []
-  const rows: i32[] = []
-  if nm.uenTy < 0 || !armRowTysOfUnionTy(nm.uenTy, tys, rows) { return false }
-  const arms: i32[] = []
-  const vis: i32[] = []
-  const aks: i32[] = []
-  const rKs: i32[] = []
-  return unionEqStagedPlan(nm, r, fnIx, arms, vis, aks, rKs) == ""
 }
 
 // Whether `obj` has a float member and no integer arm and `chk` is a set of integer literals:
@@ -4040,7 +3687,7 @@ export function eqOperandRecovers(exprIx: i32, fnIx: i32): boolean {
 
 // True when `exprIx` names a narrowed nullable collection whose cell still holds a
 // `(ref null $wrap)` — every rep a list/map operation must `ref.as_non_null` before the
-// wrapper `struct.get`. The read dual of `emitNulIsNullTest`'s niche disjunction, so a rep
+// wrapper `struct.get`. The read dual of `nulTestArmOf`'s niche disjunction, so a rep
 // the null test claims but this does not would be check-clean invalid wasm, never a diagnostic.
 export function nulRecvNeedsRecover(exprIx: i32, fnIx: i32) {
   return nulCollWrapHeap(exprIx, fnIx) != -1
@@ -4878,24 +4525,6 @@ export function instMapIsNullReadOf(refIx: i32, fnIx: i32): i32[] {
   return [recvIx, keyIx]
 }
 
-export type UnionUnionEqArm = "struct" | "staged"
-
-// Which compare a union `==` over `lIx`/`rIx` takes after its two boxes: `struct` when both are one
-// union of declared shapes whose arms the box compare serves, its columns into
-// `arms`/`vis`/`aks`; else `staged`.
-export function unionUnionEqArmOf(
-  lIx: i32,
-  rIx: i32,
-  fnIx: i32,
-  arms: i32[],
-  vis: i32[],
-  aks: i32[],
-): UnionUnionEqArm {
-  const nm = unionEqNamesOf(lIx, rIx, fnIx)
-  if !unionEqStructFirst(nm) { return "staged" }
-  return if unionBoxEqColumns(nm.uenTy, arms, vis, aks) { "struct" } else { "staged" }
-}
-
 // True if a variant field code has an `if (result …)` blocktype the shared-field dispatch can
 // spell. The table's rationale is at the dispatch site in `emitMem`.
 export function sharedFieldCodeDispatchable(code: i32): boolean {
@@ -5150,7 +4779,7 @@ export function scalarMapEqPlanOf(e: BinExpr, fnIx: i32): ScalarMapEqPlan {
     if !scalarMapBoxEqOk(otherIx, k, fnIx) { return none }
     return { smArm: "box", smKind: k, smRead: readIx, smOther: otherIx }
   }
-  // A numeric literal widens to a wide read's own width (`emitUnionEqOther`); any other
+  // A numeric literal widens to a wide read's own width; any other
   // operand must already have the read's atom kind.
   const atom = scalarAtomNameOfKind(k)
   const ok = unionEqAtomKindOf(otherIx, -1, scalarAtomNullableTy(atom), fnIx)
@@ -5865,7 +5494,7 @@ export function listCatRouteOf(e: BinExpr, ix: i32, fnIx: i32): ListCatRoute {
 }
 
 // True for the `eqCmpKindOfTy` tokens that name a nullable ref niche — the ones whose
-// compare needs `emitNulNicheEq`'s guard. The box- and sentinel-repped nullables answer ""
+// compare guards its null. The box- and sentinel-repped nullables answer ""
 // from that function and are deliberately not here: they already compare tag-first correctly.
 function eqKindIsNulNiche(k: string): boolean {
   return k == "nulstr"
@@ -5880,7 +5509,7 @@ function eqKindIsNulNiche(k: string): boolean {
 // The nullable-niche token for this `==`/`!=`, or "" when neither operand is one. Reads
 // the checker's banked type, which makes a narrowed operand fall out for free (inside
 // `if a != null { a == b }` the banked type is already non-null); a bare `null` operand is
-// excluded (owned by `emitNulIsNullTest`). Inside a monomorphized instance the banked type is a shared type variable instead, so `exprNulNicheKind`'s `fnIx`-scoped resolution answers there.
+// excluded (owned by `nulTestArmOf`). Inside a monomorphized instance the banked type is a shared type variable instead, so `exprNulNicheKind`'s `fnIx`-scoped resolution answers there.
 export function binEqNulNiche(binIx: i32, fnIx: i32): string {
   const e = nodeAt(binIx)
   if e is BinExpr {
@@ -6311,7 +5940,7 @@ function atomEqRouteOf(arm: AtomEqArm): EqRoute | null {
   }
 }
 
-// Whether `x == null` / `x != null` node `e` takes its rep's own null test (`emitNulIsNullTest`
+// Whether `x == null` / `x != null` node `e` takes its rep's own null test (`nulTestArmOf`
 // claims it).
 function nulTestClaims(e: BinExpr, fnIx: i32): boolean {
   const bt = binNulTestOf(e)
@@ -6319,7 +5948,7 @@ function nulTestClaims(e: BinExpr, fnIx: i32): boolean {
   return nulTestArmClaims(bt, fnIx)
 }
 
-// Whether the null test of `bt`'s operand has an arm that writes it (`emitNulIsNullTest`).
+// Whether the null test of `bt`'s operand has an arm that writes it (`nulTestArmOf`).
 function nulTestArmClaims(bt: BinNulTest, fnIx: i32): boolean {
   return match nulTestArmOf(bt.bnRef, fnIx, bt.bnInvert, false) {
     "none" => false
@@ -6340,12 +5969,6 @@ export function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32): string {
     return "any"
   }
   return if lopK != "none" && e.binOp != "+" { "nonnull" } else { "" }
-}
-
-// Whether `==`/`!=` node `e` (at `exprIx`) takes the list compare (`eqRouteOf`'s `list`).
-export function listEqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
-  if e.binOp != "==" && e.binOp != "!=" { return false }
-  return eqRouteOf(e, exprIx, fnIx) == "list"
 }
 
 function binBothListTys(lt: i32, rt: i32): boolean {
@@ -7218,34 +6841,6 @@ function constStrInitOf(ix: i32, fnIx: i32): i32 {
   return ix
 }
 
-// Where a struct compare's field chain reads each side's root: `expr` the operand node; `local`
-// local `epSlot`; `elem` a ref list element over receiver local `epSlot` (its expression at -1,
-// `epBytes` at -3) and index local `epIdx` (expression at -2, `epIdxBytes` at -3, `epImm` at -1),
-// its read row banked in `epRows`; `bytes` the read the IR wrote once (`epBytes`), appended again.
-type EqRootKind = "expr" | "local" | "elem" | "bytes"
-
-export type EqRootPlace = {
-  epKind: EqRootKind,
-  epSlot: i32,
-  epIdx: i32,
-  epImm: i32,
-  epRows: i32[],
-  epBytes: u8[],
-  epIdxBytes: u8[],
-}
-
-export type EqRootPlan = { erL: EqRootPlace, erR: EqRootPlace }
-
-export const EQ_ROOT_EXPR: EqRootPlace = {
-  epKind: "expr",
-  epSlot: -1,
-  epIdx: -1,
-  epImm: 0,
-  epRows: [],
-  epBytes: [],
-  epIdxBytes: [],
-}
-
 // The member texts a box-to-literal-union cast to `tty` tests: its numeric literals, else its
 // string literals.
 export function asBoxToLitUnionTexts(tty: i32): string[] {
@@ -7395,40 +6990,6 @@ export function armRecordHeapAt(ix: i32, fnIx: i32): i32 {
   const a = instTyOrSelf(narrowedArmTyAt(ix, fnIx), fnIx)
   if a < 0 { return -1 }
   return armHeapOfTy(a)
-}
-
-// The arm row a union `==` against the concrete record `otherIx` compares at, or -1 where its
-// tables do not cover it: a row they do not cover must decline, never read out of bounds.
-function concreteVariantRowOf(otherIx: i32, fnIx: i32): i32 {
-  const vi = eqConcreteVariantRow(otherIx, fnIx)
-  if vi < 0 { return -1 }
-  if vi >= uVarRow.length || vi >= uTags.length { return -1 }
-  if vi >= uFieldStart.length || vi >= uFieldCount.length { return -1 }
-  if !variantFieldsComparable(vi) { return -1 }
-  return vi
-}
-
-// The arm row of a union `==` legacy writes on its variant door (`emitUnionConcreteVariantEq`):
-// an operand with no atom kind, or a union the value-union gate refuses; -1 for another arm.
-export function unionEqVariantRowOf(boxIx: i32, otherIx: i32, fnIx: i32): i32 {
-  const unr: i32[] = []
-  const uname = unionNameRowOfExpr(boxIx, fnIx, unr)
-  const usid = msSetOfUnionBox(boxIx, fnIx)
-  const eak = unionEqAtomKindOf(
-    otherIx,
-    usid,
-    unionBoxTyOfRead(boxIx, fnIx),
-    fnIx,
-  )
-  if eak >= 0 {
-    let has = unionEqArmPresent(usid, valueAtomNameOfKind(eak), eak)
-    if !has && eak == 2 && msSetTakesAtomAsStr(usid) { has = true }
-    const gate = isValueUnionOfSet(usid, unr[1])
-      || unionCarriesLitUnionArmOfSet(usid, unr[1])
-      || has
-    if uname != "" && gate { return -1 }
-  }
-  return concreteVariantRowOf(otherIx, fnIx)
 }
 
 // Whether a boxing `read` arm boxes a string literal set stored at the atom as its string.
@@ -7681,23 +7242,6 @@ export function hoistWrapTyOfRow(row: i32) {
     return scalarListWrap("u8list", lhSlot[row])
   }
   return scalarListWrap("i32", 0)
-}
-
-// Why legacy's `nulNiche` `==`/`!=` at `binIx` is not the guarded compare `nulNicheEqHead` opens,
-// or "": a nullable record's compare (`emitNulStructEq`).
-export function nulNicheEqWhy(binIx: i32, fnIx: i32): string {
-  const e = nodeAt(binIx)
-  if !(e is BinExpr) { return "nullable eq node" }
-  if binEqNulNiche(binIx, fnIx) == "nulstruct" { return "nullable record eq" }
-  return ""
-}
-
-// Whether a nullable record compare's element side `ix` is null-tested as an `elem` place reads
-// it: by its element and `ref.is_null`, or a constant with no read (`emitEqIsNull`'s 0 included).
-export function eqElemNullTestOk(ix: i32, fnIx: i32): boolean {
-  const arm = nulTestArmOf(ix, fnIx, false, false)
-  if arm == "instMap" { return instMapIsNullReadOf(ix, fnIx).length != 2 }
-  return arm == "nullRef" || arm == "nnfold" || arm == "nulfold"
 }
 
 // The heap a propagating `as` over nullable-ref niche operand `obj` leaves its block at, or -1

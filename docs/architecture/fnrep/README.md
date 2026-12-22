@@ -32,7 +32,7 @@ lowered:
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
 2. **Unify & Reach.** `compiler/place_class.vl:pcJoin` symmetrically unifies storage layout across
-   moves, aliases, and equalities; equality (`RClosureEq`, `RIdentityEq`) defers storage-only
+   moves, aliases, and equalities; equality (`RIdentityEq`) defers storage-only
    `pcJoin` (`applyEqJoins`) until after reachability closes so comparing values or containers
    never emits value-flow or `PC_KID` edges. Value reachability is **directional** (`dirReach` /
    `dirReachTc` over `eFrom -> eTo`): `closeOverMembers`, `flipArmsOf`, `irFnrepConvNote`, and

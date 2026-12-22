@@ -450,17 +450,15 @@ export function eqCmpKindOfTy(ty: i32): EqCmpKind {
   return ""
 }
 
-// The `==` token for an array whose element type is `elem`. The emitter has exactly three
-// list-compare cores, so this is a closed list and every other element rep is "none". A
-// hole element (`-1`) takes the i32 core, matching `exprArray`'s empty-literal
-// classification. Deliberately the tighter mirror of `eqgStructElemFlat`, so a disagreement is a refusal, never an invalid module.
+// Whether element type `ty` compares field by field with no nullable or unread field below it, to
+// depth 8; false for a hole (-1).
 function eqStructElemFlatTy(ty: i32, depth: i32): boolean {
   if ty < 0 { return false }
   if depth > 8 { return false }
   const t = tyAt(ty)
   if t is TyObj {
-    // A record met again inside its own fields is recursive, and compares through the
-    // function the emitter mints for it.
+    // A record met again inside its own fields is recursive, and compares through its
+    // own `$eq`.
     if i32ListHas(eqFlatPath, ty) { return true }
     const ftys = t.objFieldTypes
     // A fieldless struct is not admitted. Its compare is a constant 1, correct — but "no
@@ -482,9 +480,8 @@ function eqStructElemFlatTy(ty: i32, depth: i32): boolean {
 // The records `eqStructElemFlatTy` is inside, outermost first.
 const eqFlatPath: i32[] = []
 
-// Whether record `ty` compares as a list element: field-wise inline when flat, else through
-// the `<row>$eqc` core `synthRecEqCores` mints for it, which runs the record's own `==`. The
-// emitter mints by this same predicate, so the two cannot disagree about which records compare.
+// Whether record `ty` compares as a list element: every field flat, or each field's own `==`
+// admitted and lowered.
 export function eqRecElemCompares(ty: i32): boolean {
   if ty < 0 || ty >= T.tys.length { return false }
   if !(tyAt(ty) is TyObj) { return false }
@@ -709,8 +706,7 @@ function eqCmpKindOfArrayElem(elem: i32): EqCmpKind {
     }
     TyNullable => {
       if tyIsI32SentinelNullable(elem) { return "list" }
-      // A nullable record element compares field-wise under a null guard, the flat subset
-      // a `Circle[]` element is (`emitEqGStructElem`).
+      // A nullable record element compares where its record does as a flat element.
       if (
         !nhInnerOpen(e.nInner)
         && tyAt(e.nInner) is TyObj
@@ -886,7 +882,7 @@ export function eqRefusals(
       }
     }
   }
-  // A null test is exempt — it is not a value compare, and `emitNulIsNullTest` owns it for
+  // A null test is exempt — it is not a value compare, and `nulTestArmOf` owns it for
   // every rep.
   if !isNullTy(lt) && !isNullTy(rt) {
     // At a generic or hole instance (`atPin`) an open list field of a record element has no core.
@@ -914,9 +910,7 @@ export function eqRefusals(
       }
     } else {
       // The pair, not each operand: both answering a token is not the same as both
-      // answering the SAME token. `emitEqNonNullCore` runs one core chosen from the left
-      // operand, falling back to the right, so a mutually assignable pair whose reps take
-      // two different cores lowers one over the other's storage — check-clean invalid wasm without this.
+      // answering one token.
       const eqLc = eqCoreKindOfTyToken(eqLk)
       const eqRc = eqCoreKindOfTyToken(eqRk)
       // So do two generic-core lists whose leaf elements are stored apart: another scalar width,

@@ -27,11 +27,9 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
-  eqRecRow,
-  eqRecRowOfTy,
-  eqRepRec,
-  eqRepRecClaimed,
+  eqRepClaimed,
   eqRepUnionClaimed,
+  eqRepValClaimed,
   listRepHeaps,
 } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
@@ -80,14 +78,13 @@ import {
   instHeaderCallSlot,
   instHeaderFnSlot,
   instHeaderMemberSlot,
-  instHeaderOn,
   instHeaderValueSlot,
   instSlotAtSig,
   luAlikeMemberTyAt,
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irStrViewSplit } from "./ir_str_view"
-import { numNearestOf, recEqFieldWise } from "./check_ty_relate"
+import { numNearestOf } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -157,7 +154,6 @@ import { printPlanPinNull } from "./emit_union_registry"
 import {
   asgFieldParks,
   catWidenTakes,
-  identityOperandUnboxes,
   listFitShadowPlanOf,
   listFitShadowReadsRow,
   listFitShadowSameTy,
@@ -340,12 +336,9 @@ import {
   RBoxNarrow,
   RCall,
   RCallRef,
-  RGetField,
-  RGlobalGet,
   RListLen,
   RListSlice,
   RListStage,
-  RMakeClo,
   RMakeRec,
   RMapGet,
   RMapHelperOp,
@@ -501,13 +494,11 @@ import {
   MapGetArm,
   MapSetValArm,
   MemAddrPlan,
-  NUL_STRUCT_EQ_NO_ROW,
   NumIntrArm,
   ObjLitArm,
   PrintArm,
   StructFieldArm,
   TEST_EMIT_REFUSAL_MSG,
-  UnionEqNulPlan,
   VariantFieldArm,
   VariantIsArm,
   armIndexWriteArmsOf,
@@ -566,8 +557,6 @@ import {
   directCallInstanceArgMisfit,
   dispatchDeclinesTail,
   elseLessUnionIfWhy,
-  eqElemNullTestOk,
-  eqOperandDecodes,
   eqRouteOf,
   exprPrePathPastCoerce,
   exprPrePathWhy,
@@ -642,9 +631,7 @@ import {
   mfShapeIsSum,
   negIsLitSet,
   nulNicheBoxTagOf,
-  nulNicheEqWhy,
   nulNoneWritesNothing,
-  nulStructEqRowOf,
   nullReadDstOwnOf,
   numCastKindOf,
   numCastKindTy,
@@ -683,9 +670,7 @@ import {
   recordFitPlanOf,
   recvReadsListPayload,
   refIfArmOf,
-  refListReadPlain,
   retUnionTyOf,
-  scalarMapEqPlanOf,
   sharedFieldStorePlan,
   shiftMaskFoldOf,
   simdCallNamed,
@@ -704,8 +689,6 @@ import {
   strLitTakesAtom,
   strToAtomArmOf,
   strToAtomTexts,
-  structEqStagesLeft,
-  structEqStagesRight,
   structFieldArmOf,
   structFieldBoxTy,
   tagArmLambdaCallee,
@@ -721,17 +704,9 @@ import {
   truncSatCallNamed,
   truncSatPlanOf,
   typedHolderMember,
-  unionConcreteEqPlanOf,
-  unionEqNulPlanOf,
-  unionEqOperandKindOf,
-  unionEqStagedPlanOf,
-  unionEqStashPlanOf,
-  unionEqVariantRowOf,
   unionIfAtDstWhy,
-  unionNumCrossKindsOf,
   userFnCallRoutesRef,
   userFnCallTarget,
-  variantEqRowOf,
   variantFieldArmOf,
   variantFieldBoxTy,
   variantFieldStoreValueArmOf,
@@ -753,7 +728,6 @@ import {
   arrLitVariantSlot,
   holeBoxLeads,
   identUnboxAtomOf,
-  listWrapHeapOfKind,
   narrowedFieldIsUnionBox,
   narrowedFieldPlain,
   nodeIsNumUnion,
@@ -771,7 +745,6 @@ import {
   TagIsArm,
   atomEqPlanOf,
   captureSlotOf,
-  eqOperandRecovers,
   holeBoxPlanOf,
   identReadArmOf,
   identReadsNull,
@@ -1091,7 +1064,6 @@ import {
   sFieldIndex,
 } from "./emit_struct_order"
 import {
-  binEqStructRow,
   callSpillsFcpArg,
   exprIsStrIndexOf,
   printUnionPlan,
@@ -4313,9 +4285,6 @@ function openMemberNone(_ix: i32): i32 { return -1 }
 
 function inPlaceNone(_ix: i32, _fnIx: i32): i32 { return 0 }
 
-function unionEqNone(_ix: i32, _fnIx: i32): boolean { return false }
-
-function listEqNone(_ix: i32, _fnIx: i32): boolean { return false }
 function listCatNone(_ix: i32, _fnIx: i32): string { return "none" }
 
 const STR_OPERAND = "operand at string"
@@ -4325,8 +4294,7 @@ function strBinUnset(_b: i32[], _ix: i32, _rep: i32): Opnd {
 }
 
 // The list builder's hooks (`ir_build_ref.vl`), installed before emit; the defaults leave every
-// reference rep, element read, member read, union compare (`unionUnionEqStagedOf`,
-// `unionUnionEqArmOf`) and list compare (`listEqRouteOf`) outside the set.
+// reference rep, element read and member read outside the set.
 export let irVarRepOkHook: (r: i32, ty: i32) => boolean = refRepNone
 export let irIndexHook: (b: i32[], ix: i32, rep: i32) => Opnd = indexUnset
 export let irMemberHook: (b: i32[], ix: i32, rep: i32) => Opnd = memberUnset
@@ -4334,8 +4302,6 @@ export let irArmSiteHook: (b: i32[], ix: i32, rep: i32) => Opnd = armSiteUnset
 export let irOpenMemberRepHook: (ix: i32) => i32 = openMemberNone
 export let irStrBinHook: (b: i32[], ix: i32, rep: i32) => Opnd = strBinUnset
 export let irInPlaceHook: (ix: i32, fnIx: i32) => i32 = inPlaceNone
-export let irUnionEqHook: (ix: i32, fnIx: i32) => boolean = unionEqNone
-export let irListEqHook: (ix: i32, fnIx: i32) => boolean = listEqNone
 export let irListCatHook: (ix: i32, fnIx: i32) => string = listCatNone
 
 // The function being built, its declaration, and the rep a statement node carries.
@@ -10946,18 +10912,6 @@ function stmtFrom(b: i32[], at: i32, c: StmtClass): boolean {
   return false
 }
 
-// `ifBelowLead` for a node whose operands `leads`, written before those from `at`, are all
-// temps the lowering stages below the `if` or a store (`opndsAreTemps`): then no miss.
-export function ifBelowLeadOf(
-  b: i32[],
-  at: i32,
-  why: string,
-  leads: Opnd[],
-): boolean {
-  if opndsAreTemps(leads) && !inPlaceUnstagedFrom(b, at) { return false }
-  return ifBelowLead(b, at, why)
-}
-
 // Whether operands built into `b` from `at` on hold a valued `if` (a boxed `??` is one) below a
 // part their node writes first (a receiver or an earlier operand, read at its use), naming `why`
 // as the miss. Legacy writes such an `if` in place, which the IR's statement-level `if` cannot
@@ -13164,255 +13118,38 @@ function numUnionNeg(b: i32[], n: Unary, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { nbArgs: [o], nbAt: ix }, ix, rep)
 }
 
-// A function-value `==`/`!=` legacy writes on its `closure` route (`emitClosureEq`): each closure
-// as built. An operand legacy recovers after its read (`eqOperandRecovers`) is a named miss.
-function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  if repPrim(rep) != "bool" { return irBMiss("function compare result rep") }
-  if (
-    eqOperandRecovers(n.binLeft, ibFnIx)
-    || eqOperandRecovers(n.binRight, ibFnIx)
-  ) {
-    return irBMiss("function compare recovered operand")
-  }
-  const lAt = b.length
-  const l0 = irBExpr(b, n.binLeft)
+// A reference identity `===`/`!==` ([E3.4]): each operand held in written order ([E10.1]), a union
+// at its box. An operand held at another rep than the other's closure (a set's id) is delivered
+// there by the one crossing (`irConvert`), as a value of its function type (T8.3); the left's
+// crossing is written below the right operand's nodes, in operand order.
+function identityEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+  const ls = b.length
+  const l0 = unionEqSide(b, n.binLeft)
   if ibMiss != "" { return l0 }
   const at = b.length
-  const r0c = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r0c }
+  const r0 = unionEqSide(b, n.binRight)
+  if ibMiss != "" { return r0 }
   const rEnd = b.length
-  // A right operand holding a statement has the left staged below it, by the one lead rule.
   const lead: Opnd[] = [l0]
   if (
-    ifBelowLeadHas(b, at, b.length)
-    && !stageLeadBelow(b, lAt, at, lead, n.binLeft)
+    ifBelowLeadHas(b, at, rEnd)
+    && !stageLeadBelow(b, ls, at, lead, n.binLeft)
   ) {
-    return r0c
+    return r0
   }
-  const l0c = lead[0]
-  // An operand held at another rep than the other's closure (a set's id) is delivered there by
-  // the one crossing (`irConvert`), as a value of its function type (T8.3); the left's crossing
-  // is written below the right operand's nodes, in operand order.
-  const lc = repNodeAt(irBOpRep(l0c)) is RClosure
-  const rc = repNodeAt(irBOpRep(r0c)) is RClosure
+  const rl = irBOpRep(lead[0])
+  const rr = irBOpRep(r0)
   const lcv: i32[] = []
-  const l = if !lc && rc { irConvert(lcv, l0c, irBOpRep(r0c), -1, n.binLeft) } else { l0c }
+  const l = if repIsScalar(rl) { irConvert(lcv, lead[0], rr, -1, n.binLeft) } else { lead[0] }
   const rAt = at + b.length - rEnd
   let k = 0
   while k < lcv.length {
     insertAt(b, rAt + k, lcv[k])
     k = k + 1
   }
-  const r = if lc && !rc { irConvert(b, r0c, irBOpRep(l0c), -1, n.binRight) } else { r0c }
-  if ibMiss != "" { return if lc { r } else { l } }
-  if (
-    !(repNodeAt(irBOpRep(l)) is RClosure)
-    || !(repNodeAt(irBOpRep(r)) is RClosure)
-  ) {
-    return irBMiss("function compare operand rep")
-  }
-  return irBLetTemp(b, { cqL: l, cqR: r, cqAt: ix }, ix, rep)
-}
-
-// A reference identity on legacy's `identRef` or per-arm `identMixed` route: each operand as
-// `emitExpr` builds it, the payload read and the compare the lowering's (`RIdentityEq`).
-function identityEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  if repPrim(rep) != "bool" { return irBMiss("identity compare result rep") }
-  const lAt = b.length
-  const l0 = identityOperand(b, n.binLeft)
-  if ibMiss != "" { return l0 }
-  const at = b.length
-  const r = identityOperand(b, n.binRight)
+  const r = if repIsScalar(rr) { irConvert(b, r0, rl, -1, n.binRight) } else { r0 }
   if ibMiss != "" { return r }
-  // A right operand holding a statement has the left staged below it, by the one lead rule.
-  const lead: Opnd[] = [l0]
-  if (
-    ifBelowLeadHas(b, at, b.length)
-    && !stageLeadBelow(b, lAt, at, lead, n.binLeft)
-  ) {
-    return r
-  }
-  const l = lead[0]
-  // An operand legacy reads by its box's payload must be the box; a read narrowed out of a
-  // union's storage is built at its member, which legacy does not push.
-  if (
-    identityOperandUnboxes(n.binLeft, ibFnIx) && !heldAsBox(irBOpRep(l))
-    || identityOperandUnboxes(n.binRight, ibFnIx) && !heldAsBox(irBOpRep(r))
-  ) {
-    return irBMiss("identity compare narrowed box operand")
-  }
   return irBLetTemp(b, { ieL: l, ieR: r, ieAt: ix }, ix, rep)
-}
-
-// An identity operand legacy reads by its box's payload (`identityOperandUnboxes`): a read narrowed
-// out of a union's storage is built at that storage, the box legacy pushes.
-function identityOperand(b: i32[], x: i32): Opnd {
-  if !identityOperandUnboxes(x, ibFnIx) { return irBExpr(b, x) }
-  const m = storageReadEnter(unwrapParen(x))
-  const v = irBExpr(b, x)
-  storageReadLeave(m)
-  return v
-}
-
-// A `==`/`!=` legacy writes on its `structEq` or `variantEq` route (`emitStructEq` over the route's
-// eq row `row`): an operand it stashes is built as a value, and one it re-reads at every field
-// (`structEqStagesLeft`/`Right`) must be a variable, read from its local. A field or index place
-// re-read is a named miss.
-function structEqOp(b: i32[], n: BinExpr, ix: i32, rep: i32, row: i32): Opnd {
-  return structEqOpAt(b, n, ix, rep, row, false)
-}
-
-// `structEqOp`, `nul` the nullable records' guarded compare (`emitNulStructEq`), which reads no
-// operand at a ref list element place.
-function structEqOpAt(
-  b: i32[],
-  n: BinExpr,
-  ix: i32,
-  rep: i32,
-  row: i32,
-  nul: boolean,
-): Opnd {
-  if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
-  const lS = structEqStagesLeft(n.binLeft, n.binRight)
-  const rS = structEqStagesRight(n.binRight)
-  const lAt = b.length
-  const ls = structEqSide(b, n.binLeft, lS, nul)
-  if ibMiss != "" { return ls[0] }
-  const at = b.length
-  const rs = structEqSide(b, n.binRight, rS, nul)
-  if ibMiss != "" { return rs[0] }
-  // A stashed left is written ahead of the right's valued `if`: staged below it (`irBStageLeads`).
-  const leads: Opnd[] = [ls[0]]
-  if (
-    rS
-    && lS
-    && ls.length == 1
-    && !irBStageLeads(b, at, [lAt], leads, [n.binLeft])
-  ) {
-    return missKept()
-  }
-  if (
-    rS
-    && lS
-    && ls.length > 1
-    && ifBelowLeadOf(b, at, "record compare right operand", ls)
-  ) {
-    return ls[0]
-  }
-  const l = leads[0]
-  const r = rs[0]
-  if repIsScalar(irBOpRep(l)) || repIsScalar(irBOpRep(r)) {
-    return irBMiss("record compare operand rep")
-  }
-  const lIx: Opnd[] = []
-  const rIx: Opnd[] = []
-  if ls.length > 1 { lIx.push(ls[1]) }
-  if rs.length > 1 { rIx.push(rs[1]) }
-  if (
-    nul
-    && (lIx.length > 0 && !eqElemNullTestOk(n.binLeft, ibFnIx)
-      || rIx.length > 0 && !eqElemNullTestOk(n.binRight, ibFnIx))
-  ) {
-    return irBMiss("nullable record eq element place")
-  }
-  // A bare record beside a nullable one is legacy's same guard over a non-null side, written
-  // with locals the IR does not declare: a named miss until it does.
-  return irBLetTemp(
-    b,
-    {
-      seL: l,
-      seR: r,
-      seAt: ix,
-      seRow: row,
-      seApart: false,
-      seLIx: lIx,
-      seRIx: rIx,
-      seNul: nul,
-    },
-    ix,
-    rep,
-  )
-}
-
-// A record compare's operand `ix`, `[value]`: as built where legacy stashes it (`staged`). One it
-// re-reads at every field must build to a variable and nothing else, or be a plain ref list read
-// (`refListReadPlain`) over a variable at a variable or immediate index, `[receiver, index]`.
-function structEqSide(
-  b: i32[],
-  ix: i32,
-  staged: boolean,
-  nul: boolean,
-): Opnd[] {
-  const at = b.length
-  if !staged && refListReadPlain(ix, ibFnIx) {
-    const nd = nodeAt(ix)
-    if !(nd is Index) { return [irBMiss("record compare place operand")] }
-    // A receiver that is no variable, a global's read included, or an index the compare cannot
-    // re-read at each field is held in a local of its own, at its own place in the order.
-    const v0 = irBExpr(b, nd.idxArr)
-    if ibMiss != "" { return [v0] }
-    const recv = structEqVarOpnd(v0) && b.length == at
-    const v = if recv { v0 } else { heldInLocal(b, v0, nd.idxArr) }
-    const mid = b.length
-    const i0 = irBExpr(b, nd.idxIndex)
-    if ibMiss != "" { return [i0] }
-    const idx = i0 is OImm
-      || structEqVarOpnd(i0) && b.length == mid
-      || structEqPlaceRead(b, mid, i0, nd.idxIndex)
-    const i = if idx { i0 } else { heldInLocal(b, i0, nd.idxIndex) }
-    if !recv && !structEqVarOpnd(v) || !idx && !structEqVarOpnd(i) {
-      return [irBMiss("record compare element place")]
-    }
-    return [v, i]
-  }
-  const o = irBExpr(b, ix)
-  if ibMiss != "" { return [o] }
-  const place = structEqVarOpnd(o) && b.length == at
-    || structEqPlaceRead(b, at, o, ix)
-  // An optional chain no stash or place holds is written once to a fresh local (`structEq`).
-  const once = nodeAt(unwrapParen(ix)) is OptMember
-    && structEqOnceRep(irBOpRep(o))
-  if !staged && !place && !once {
-    // Any other record (a map read) is held in a local of its own, read like a variable. The
-    // nullable compare re-reads its bare side by the node's read, so the local is noted as that.
-    if !structEqOnceRep(irBOpRep(o)) {
-      return [irBMiss("record compare place operand")]
-    }
-    const h = heldInLocal(b, o, ix)
-    if nul && h is OVar { ib.irReadVar[unwrapParen(ix)] = h.ov }
-    return [h]
-  }
-  return [o]
-}
-
-// Whether a record compare side at rep `r` is a record or its nullable, which a fresh local holds.
-function structEqOnceRep(r: i32): boolean {
-  const n = repNodeAt(r)
-  if n is RRecord { return true }
-  return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RRecord
-}
-
-// Whether operand `o`, built from `b[at]` on for node `ix`, is a place legacy re-reads at each
-// field (`structEqRoots` at the place): a name's global read, a variable or a narrowed nullable
-// variable's read, under a chain of field reads, each one `let` of `b` in order.
-function structEqPlaceRead(b: i32[], at: i32, o: Opnd, ix: i32): boolean {
-  let m = nodeAt(unwrapParen(ix))
-  while m is Member { m = nodeAt(unwrapParen(m.memObj)) }
-  if !(m is Ident) || !(o is OVar) { return false }
-  let v = o.ov
-  let k = b.length - 1
-  while k >= at {
-    const n = ib.irNodes[b[k]]
-    if !(n is SLet) || n.lDst != v { return false }
-    const r = n.lRhs
-    if r is RGlobalGet { return k == at }
-    if r is RRecover { return k == at && structEqVarOpnd(r.rcV) }
-    if !(r is RGetField) || !(r.gfV is OVar) { return false }
-    if structEqVarOpnd(r.gfV) { return k == at }
-    v = r.gfV.ov
-    k = k - 1
-  }
-  return false
 }
 
 // Legacy's atom tower over local `ix` (`strToAtomArmOf`'s `chain`) at atom destination `dst`:
@@ -13447,179 +13184,6 @@ function atomTower(b: i32[], ix: i32, dst: i32, ty: i32): Opnd {
     i = i - 1
   }
   return irBLetTempTy(b, { saReads: reads, saAt: ix }, ix, dst, ty)
-}
-
-// Whether operand `o` is a variable (no temp), which a record compare re-reads from its local.
-function structEqVarOpnd(o: Opnd): boolean {
-  return o is OVar
-    && o.ov >= 0
-    && o.ov < ib.irVars.length
-    && ib.irVars[o.ov].vKind != "temp"
-}
-
-// A `==`/`!=` legacy writes on its `nulNiche` route (`emitNulNicheEq`): each operand as
-// `emitEqOperandRaw` writes it, the right twice, a variable read again and another pure operand
-// built again, as legacy writes it again. A nullable record's compare is a named miss.
-function nulNicheEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const why = nulNicheEqWhy(ix, ibFnIx)
-  // Two nullable records compare field-wise under a nullness guard (`emitNulStructEq`).
-  if why == "nullable record eq" {
-    const row = nulStructEqRowOf(ix, ibFnIx)
-    if row == NUL_STRUCT_EQ_NO_ROW { return irBMiss("nullable record eq row") }
-    return structEqOpAt(b, n, ix, rep, row, true)
-  }
-  if why != "" { return irBMiss(why) }
-  if repPrim(rep) != "bool" { return irBMiss("nullable eq result rep") }
-  const l = eqOperandRaw(b, n.binLeft)
-  const at = b.length
-  const r = eqOperandRaw(b, n.binRight)
-  if ibMiss != "" { return l }
-  const plain = b.length == at
-    && r is OVar
-    && r.ov >= 0
-    && r.ov < ib.irVars.length
-    && ib.irVars[r.ov].vKind != "temp"
-  // A second build of a pure operand mints nothing a first did not (`exprEffectFree`), nor does a
-  // call's over pure arguments: each build is written on the path that reads it, as legacy's are.
-  if !plain && !exprEffectFree(n.binRight) && !callOfPureArgs(n.binRight) {
-    return irBMiss("nullable eq right operand")
-  }
-  const r2 = if plain { r } else { eqOperandRaw(b, n.binRight) }
-  if ibMiss != "" { return l }
-  return irBLetTemp(b, { neL: l, neR: r, neR2: r2, neAt: ix }, ix, rep)
-}
-
-// Whether `ix` is a call each of whose arguments is effect-free (`exprEffectFree`).
-function callOfPureArgs(ix: i32): boolean {
-  const c = nodeAt(unwrapParen(ix))
-  if !(c is Call) { return false }
-  for a in c.callArgs {
-    if !exprEffectFree(a) { return false }
-  }
-  return true
-}
-
-// A scalar map read against a plain operand (`eqRouteOf`'s `scalarMap`, its `read` arm), as
-// `emitScalarMapReadOtherEq` writes it: the operand and the probe in source order.
-function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const p = scalarMapEqPlanOf(n, ibFnIx)
-  if p.smArm == "pair" || p.smArm == "box" { return nulScalarEq(b, n, ix, rep) }
-  if p.smArm != "read" { return irBMiss("scalar map compare " + p.smArm) }
-  const k = p.smKind
-  if k != 0 && k != 1 && k != 3 && k != 4 && k != 5 {
-    return irBMiss("scalar map compare kind")
-  }
-  if rep != ibBool { return irBMiss("scalar map compare rep") }
-  const rd = nodeAt(unwrapParen(p.smRead))
-  if !(rd is Index) { return irBMiss("scalar map compare read") }
-  const ka = mapKeyArmOf(
-    rd.idxArr,
-    rd.idxIndex,
-    ibFnIx,
-    irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos),
-  )
-  if ka != "plain" { return irBMiss("map key " + ka) }
-  const left = p.smRead == n.binLeft
-  const none: Opnd = oiOf(ibNoValue, 0)
-  const o1 = if left { none } else { scalarMapEqOther(b, p.smOther, k) }
-  if ibMiss != "" { return o1 }
-  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map compare receiver")
-  if rk == null { return irBMiss(ibMiss) }
-  const o = if left { scalarMapEqOther(b, p.smOther, k) } else { o1 }
-  if ibMiss != "" { return o }
-  const r: Rhs = { mqLoc: rk.mkLoc, mqKey: rk.mkKey, mqOther: o, mqAt: ix }
-  return irBLetTemp(b, r, ix, rep)
-}
-
-// `==`/`!=` over two nullable scalars (two scalar map reads, or one against a `V | null` value),
-// each built once in source order: equal when both are null, or both present and equal.
-function nulScalarEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  if rep != ibBool { return irBMiss("nullable scalar compare rep") }
-  const l = heldAtRep(b, irBExpr(b, n.binLeft), n.binLeft)
-  if ibMiss != "" { return l }
-  const r = heldAtRep(b, irBExpr(b, n.binRight), n.binRight)
-  if ibMiss != "" { return r }
-  const ne = n.binOp == "!="
-  const t = irVarNew(ib, ibBool, TY_BOOL, "local", -1)
-  // `l` null: the result is whether `r` is too.
-  const nb: i32[] = []
-  const cr = testNull(nb, r, ix)
-  if ibMiss != "" { return cr }
-  const both = if ne { irBLetTemp(nb, { poOp: "not", poArgs: [cr] }, ix, ibBool) } else { cr }
-  irBNode(nb, { asDst: t, asSrc: both }, -1, ibNoValue, ix)
-  // `l` present: unequal to a null `r`, else the values' compare.
-  const ti = irVarNew(ib, ibBool, TY_BOOL, "local", -1)
-  const rn: i32[] = []
-  const miss: Opnd = oiOf(ibBool, if ne { 1 } else { 0 })
-  irBNode(rn, { asDst: ti, asSrc: miss }, -1, ibNoValue, ix)
-  const vb: i32[] = []
-  const lv = readNonNull(vb, l, ix)
-  const rv = readNonNull(vb, r, ix)
-  if ibMiss != "" { return lv }
-  if irBOpRep(lv) != irBOpRep(rv) {
-    return irBMiss("nullable scalar compare kinds")
-  }
-  const eq = irBLetTemp(
-    vb,
-    { poOp: if ne { "ne" } else { "eq" }, poArgs: [lv, rv] },
-    ix,
-    ibBool,
-  )
-  irBNode(vb, { asDst: ti, asSrc: eq }, -1, ibNoValue, ix)
-  const pb: i32[] = []
-  const cr2 = testNull(pb, r, ix)
-  nulScalarIf(pb, cr2, rn, vb, ti, ix)
-  const tio: Opnd = ovOf(ti)
-  irBNode(pb, { asDst: t, asSrc: tio }, -1, ibNoValue, ix)
-  const cl = testNull(b, l, ix)
-  if ibMiss != "" { return cl }
-  nulScalarIf(b, cl, nb, pb, t, ix)
-  const o: Opnd = ovOf(t)
-  return o
-}
-
-// `if c { th } else { el }`, each arm ending by writing boolean local `t`.
-function nulScalarIf(b: i32[], c: Opnd, th: i32[], el: i32[], t: i32, ix: i32) {
-  irBNode(
-    b,
-    {
-      siCond: c,
-      siThen: th,
-      siElse: el,
-      siOut: t,
-      siElseKw: true,
-      siJoin: noRefJoin(),
-      siJoinNul: false,
-      siAtDst: false,
-    },
-    TY_BOOL,
-    ibBool,
-    ix,
-  )
-}
-
-// A scalar map compare's operand of kind `k` (an i32, a boolean, an i64, f64 or f32), read in
-// place by the lowering.
-function scalarMapEqOther(b: i32[], ix: i32, k: i32): Opnd {
-  const at = b.length
-  const o = irBExpr(b, ix)
-  if ibMiss != "" { return o }
-  const prim = if k == 3 { "i64" } else if k == 4 { "f64" } else if k == 5 { "f32" } else { "i32" }
-  const want = if k == 1 { irBOpRep(o) == ibBool } else { repPrim(irBOpRep(o)) == prim }
-  // A temp is written in place at its one use, as a variable or an immediate is.
-  const inPlace = b.length == at && (o is OVar || o is OImm)
-    || oneTempAt(b, at, o)
-  if !inPlace || !want { return irBMiss("scalar map compare operand") }
-  return o
-}
-
-// An operand of legacy's guarded compare as `emitEqOperandRaw` writes it: an atom it decodes
-// (`eqOperandDecodes`) at its string, nullable where its plan's `null` is (`atomStrPlanOf`), else
-// its value.
-function eqOperandRaw(b: i32[], ix: i32): Opnd {
-  if !eqOperandDecodes(ix, ibFnIx) { return irBExpr(b, ix) }
-  const ty = if atomStrPlanOf(ix, ibFnIx, false).apNul { TY_NUL_STR } else { TY_STR }
-  return deliver(b, ix, repNodeOfTy(ty), ty)
 }
 
 // A `==`/`!=` legacy writes on its numeric tail (`eqRouteOf`'s `numeric`) over a `boolean | null`
@@ -15366,32 +14930,6 @@ function neverWidened(b: i32[], v: Opnd, ix: i32, to: i32): Opnd {
   return o
 }
 
-// Two lists, each built at its own list rep, compared by legacy's list compare.
-function listEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const ls = b.length
-  const l0 = irBExpr(b, n.binLeft)
-  if ibMiss != "" { return l0 }
-  const at = b.length
-  const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r }
-  const lead = [l0]
-  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
-  const l = lead[0]
-  // A list stored apart may be nullable on either side: the compare across storages guards it.
-  const xr = eqRouteOf(n, ix, ibFnIx) == "xrep"
-  if !listEqOperandRep(irBOpRep(l), xr) || !listEqOperandRep(irBOpRep(r), xr) {
-    return irBMiss("list compare operand rep")
-  }
-  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
-}
-
-// Whether rep `o` is a list a list compare reads: a list, or under `nul` a nullable list.
-function listEqOperandRep(o: i32, nul: boolean): boolean {
-  const r = repNodeAt(o)
-  if r is RList { return true }
-  return nul && r is RNullable && repNodeAt(r.rnInner) is RList
-}
-
 // Two lists at the concat's rep, concatenated by legacy's concat (`listCatRouteOf` "plain").
 function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
@@ -15413,63 +14951,9 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { ljL: l, ljR: r, ljAt: ix, ljWiden: ws }, ix, rep)
 }
 
-// A union compare `$eq` claims ([E3.1]): each operand built and held in written order ([E10.1]),
-// then the one compare over the pair of reps they are built at.
-function heldValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const ls = b.length
-  const l0 = irBExpr(b, n.binLeft)
-  if ibMiss != "" { return l0 }
-  const at = b.length
-  const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r }
-  const lead = [l0]
-  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
-  const l = lead[0]
-  // The claim reads the checked types; a built rep it declines breaks that contract.
-  if !eqRepUnionClaimed(irBOpRep(l), irBOpRep(r)) { return eqBuiltRepFault() }
-  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
-}
-
-// A record compare `$eq` claims at the reps its operands are built at ([E3.1]), each operand built
-// and held in written order ([E10.1]); null, with the operands' nodes dropped, where the built
-// pair is not claimed (a value held at an adopted layout), so legacy's compare builds them.
-function recValEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd | null {
-  const ls = b.length
-  const l0 = irBExpr(b, n.binLeft)
-  if ibMiss != "" { return l0 }
-  const at = b.length
-  const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r }
-  const lead = [l0]
-  if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
-  const l = lead[0]
-  if eqRepRecClaimed(irBOpRep(l), irBOpRep(r)) {
-    return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
-  }
-  while b.length > ls { b.pop() }
-  return null
-}
-
-// Whether record compare operand `x` is stored at the row its checked rep reads back at, under
-// the heap this function notes for that rep, if any.
-function recValEqAt(x: i32): boolean {
-  const r = eqRepRec(exprRepOf(x))
-  if r < 0 || eqRecRowOfTy(exprValueTyAt(x, ibFnIx)) != eqRecRow(r) {
-    return false
-  }
-  const h = irRecHeapOf(ib, r)
-  return h < 0 || h == recHeapOf(r)
-}
-
-function eqBuiltRepFault(): Opnd {
-  emitSoftFail = false
-  const msg = "internal compiler error: a union compare operand built at a rep its claim declines"
-  if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "union compare built rep" }
-  return missKept()
-}
-
-// Two union boxes, each built at its own box rep, compared by legacy's staged compare.
-function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
+// `==`/`!=` over two values one `$eq` compares ([E3.1]): each operand built and held in written
+// order ([E10.1]), then the one compare over the pair of reps they are built at.
+function valEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
   const l0 = unionEqSide(b, n.binLeft)
   if ibMiss != "" { return l0 }
@@ -15479,16 +14963,21 @@ function unionEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const lead = [l0]
   if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
   const l = lead[0]
-  // A boxed nullable is held as the box the staged compare reads.
-  if !heldAsBox(irBOpRep(l)) || !heldAsBox(irBOpRep(r)) {
-    return irBMiss("union compare operand rep")
+  const lr = irBOpRep(l)
+  const rr = irBOpRep(r)
+  // Two scalars of one prim, as a map read narrowed to its value is, are the operator's.
+  if lr == rr && repIsScalar(lr) {
+    return irBLetTemp(
+      b,
+      { poOp: if n.binOp == "==" { "eq" } else { "ne" }, poArgs: [l, r] },
+      ix,
+      rep,
+    )
   }
-  return irBLetTemp(
-    b,
-    { ueL: l, ueR: r, ueNe: n.binOp == "!=", ueAt: ix },
-    ix,
-    rep,
-  )
+  if !eqRepValClaimed(lr, rr) && !eqRepClaimed(lr, rr) {
+    return irBMiss("compare of " + repWhat(lr) + " and " + repWhat(rr))
+  }
+  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
 }
 
 // Union compare operand `ix`: a local legacy reads as its box (`exprUnion`) is its box variable,
@@ -15507,7 +14996,7 @@ function unionEqSide(b: i32[], ix: i32): Opnd {
       return o
     }
   }
-  // A read narrowed out of a union's storage is compared at that storage (`unionEqOperandTy`).
+  // A read narrowed out of a union's storage is compared at that storage.
   const r = unwrapParen(ix)
   if (
     r >= 0
@@ -15542,475 +15031,6 @@ function boxLocalRead(ix: i32): boolean {
   }
   const v = boundVarOf(ix)
   return v >= 0 && heldAsBox(ib.irVars[v].vRep)
-}
-
-// A union compare's box side, read twice: a temp no read writes again is parked once in a local,
-// where it is evaluated; any other side as it stands.
-function unionEqParkedSide(b: i32[], bx: Opnd, boxIx: i32): Opnd {
-  if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length { return bx }
-  if ib.irVars[bx.ov].vKind != "temp" || recvReadsAgain(unwrapParen(boxIx)) {
-    return bx
-  }
-  const lv = irVarNew(ib, irBOpRep(bx), ib.irVars[bx.ov].vTy, "local", -1)
-  irBNode(b, { asDst: lv, asSrc: bx }, -1, ibNoValue, boxIx)
-  const o: Opnd = ovOf(lv)
-  return o
-}
-
-// A union compare on the null legs with a side that is no place, as legacy stages it: the level
-// opened, an operand left of a staged box parked first, a staged box parked, then the legs over
-// the rest (`unionNulEq`).
-function unionNulStagedEq(
-  b: i32[],
-  n: BinExpr,
-  boxIx: i32,
-  otherIx: i32,
-  np: UnionEqNulPlan,
-  ix: i32,
-  rep: i32,
-  swap: boolean,
-): Opnd {
-  if rep != ibBool { return irBMiss("union compare rep") }
-  const leg = np.unLeg
-  const boxSt = np.unBoxStaged
-  const opSt = np.unOpStaged
-  const opFirst = swap && boxSt && opSt
-  const none: Opnd = oiOf(ibNoValue, 0)
-  const k = np.unPlan.uqKind
-  let st = 0
-  if boxSt { st = st + 1 }
-  if opSt { st = st + 2 }
-  if opFirst { st = st + 4 }
-  irBNode(
-    b,
-    { efRhs: { usOp: 4, usV: none, usKind: st & 1, usAt: ix } },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  // The legs read the operand ahead of a box that is not parked, so it is built first.
-  let o = none
-  if opFirst || !boxSt {
-    o = nulLegOperand(b, otherIx, leg)
-    if ibMiss != "" { return o }
-  }
-  if opFirst {
-    irBNode(
-      b,
-      { efRhs: { usOp: 5, usV: o, usKind: leg, usAt: ix } },
-      -1,
-      ibNoValue,
-      ix,
-    )
-  }
-  const bx0 = irBExpr(b, boxIx)
-  if ibMiss != "" { return bx0 }
-  if !heldAsBox(irBOpRep(bx0)) {
-    return stagePlanFault("union staged compare box")
-  }
-  const bx = if boxSt { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
-  let again = false
-  if boxSt {
-    irBNode(
-      b,
-      { efRhs: { usOp: 6, usV: bx, usKind: k, usAt: ix } },
-      -1,
-      ibNoValue,
-      ix,
-    )
-  } else if !(bx is OVar) || bx.ov < 0 || bx.ov >= ib.irVars.length {
-    return irBMiss("union compare box")
-  } else if ib.irVars[bx.ov].vKind == "temp" {
-    again = true
-  }
-  if boxSt && !opFirst {
-    o = nulLegOperand(b, otherIx, leg)
-    if ibMiss != "" { return o }
-  }
-  // An unparked operand read after a parked box is a place, or a read written again at each use.
-  let oAgain = false
-  if !opFirst && !opSt {
-    const place = o is OVar
-      && o.ov >= 0
-      && o.ov < ib.irVars.length
-      && ib.irVars[o.ov].vKind != "temp"
-    oAgain = boxSt
-      && !place
-      && o is OVar
-      && o.ov >= 0
-      && o.ov < ib.irVars.length
-      && recvReadsAgain(unwrapParen(otherIx))
-    if !place && !oAgain { return irBMiss("union compare null operand") }
-  }
-  let bOp = bx
-  if boxSt { bOp = none }
-  let oOp = o
-  if opFirst { oOp = none }
-  return irBLetTemp(
-    b,
-    {
-      ucBox: bOp,
-      ucOther: oOp,
-      ucNe: n.binOp == "!=",
-      ucSwap: swap,
-      ucStash: false,
-      ucNul: true,
-      ucAgain: again,
-      ucStage: st,
-      ucOtherAgain: oAgain,
-      ucAt: ix,
-    },
-    ix,
-    rep,
-  )
-}
-
-// The null legs' operand at leg `leg`, at the rep its null test reads (1 a `K | null` id, 2 the
-// `boolean | null` niche, 3 a nullable string).
-function nulLegOperand(b: i32[], otherIx: i32, leg: i32): Opnd {
-  const o = irBExpr(b, otherIx)
-  if ibMiss != "" { return o }
-  const r = irBOpRep(o)
-  const ok = if leg == 1 { atomIdRep(r) } else if leg == 2 { boolNullable(r) } else { strNullable(r) }
-  if !ok { return irBMiss("union compare null operand rep") }
-  return o
-}
-
-// A union box against a concrete operand (`eqRouteOf`'s `unionLeft`/`unionRight`, `swap` the
-// latter) on legacy's plain plan: the box a variable read twice, the operand at the arm's rep.
-// A union compare whose operand has effects, as `emitUnionEqStaged` writes it: its level opened,
-// each side built and parked in source order, the level closed, then the tails over the slots.
-function unionStagedEq(
-  b: i32[],
-  n: BinExpr,
-  boxIx: i32,
-  otherIx: i32,
-  k: i32,
-  ix: i32,
-  rep: i32,
-  swap: boolean,
-): Opnd {
-  if rep != ibBool { return irBMiss("union compare rep") }
-  if !(k >= 0 && k <= 5 || k == 11 || listWrapHeapOfKind(k) >= 0) {
-    return stagePlanFault("union staged compare kind")
-  }
-  const none: Opnd = oiOf(ibNoValue, 0)
-  irBNode(
-    b,
-    { efRhs: { usOp: 0, usV: none, usKind: k, usAt: ix } },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  if !swap && stagedBox(b, boxIx, k, ix) < 0 { return irBMiss(ibMiss) }
-  if stagedOperand(b, otherIx, k, ix) < 0 { return irBMiss(ibMiss) }
-  if swap && stagedBox(b, boxIx, k, ix) < 0 { return irBMiss(ibMiss) }
-  irBNode(
-    b,
-    { efRhs: { usOp: 3, usV: none, usKind: k, usAt: ix } },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return irBLetTemp(
-    b,
-    { uqsNe: n.binOp == "!=", uqsSwap: swap, uqsAt: ix },
-    ix,
-    rep,
-  )
-}
-
-// A staged compare's box, built and parked; -1 on a miss.
-function stagedBox(b: i32[], boxIx: i32, k: i32, ix: i32): i32 {
-  const bx = irBExpr(b, boxIx)
-  if ibMiss != "" { return -1 }
-  if !heldAsBox(irBOpRep(bx)) {
-    stagePlanFault("union staged compare box")
-    return -1
-  }
-  irBNode(
-    b,
-    { efRhs: { usOp: 1, usV: bx, usKind: k, usAt: ix } },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
-}
-
-// A staged compare's operand, delivered at arm kind `k` as `emitUnionEqOther` writes it, and parked.
-function stagedOperand(b: i32[], otherIx: i32, k: i32, ix: i32): i32 {
-  const wt = numCastKindTy(k)
-  let o: Opnd = oiOf(ibNoValue, 0)
-  if k == 2 { o = deliverStr(b, otherIx) }
-  else if wt >= 0 { o = deliver(b, otherIx, repNodeOfTy(wt), wt) }
-  else { o = irBExpr(b, otherIx) }
-  if ibMiss != "" { return -1 }
-  const orep = irBOpRep(o)
-  const orn = repNodeAt(orep)
-  let ok = false
-  if wt >= 0 {
-    ok = orep == repNodeOfTy(wt)
-  } else if k == 11 {
-    ok = orn is RClosure
-  } else if listWrapHeapOfKind(k) >= 0 {
-    ok = orn is RList
-  } else if k == 2 {
-    ok = repPrim(orep) == "str"
-  }
-  // A `boolean | null` operand is its niche's i32, whose null 2 no bool payload equals.
-  else if k == 1 {
-    ok = orep == ibBool || boolNullable(orep)
-  } else {
-    ok = repPrim(orep) == "i32"
-  }
-  if !ok {
-    stagePlanFault("union staged compare operand rep")
-    return -1
-  }
-  irBNode(
-    b,
-    { efRhs: { usOp: 2, usV: o, usKind: k, usAt: ix } },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
-}
-
-// A union box against a number on legacy's cross-width door: the box, then the number at its own
-// kind (`emitUnionEqOther`), each read once; the lowering calls their union `$eq`.
-function unionNumCrossEq(
-  b: i32[],
-  n: BinExpr,
-  boxIx: i32,
-  otherIx: i32,
-  ix: i32,
-  rep: i32,
-  swap: boolean,
-): Opnd {
-  if rep != ibBool { return irBMiss("union compare rep") }
-  const eak = unionEqOperandKindOf(boxIx, otherIx, ibFnIx)
-  if eak != 0 && eak != 3 && eak != 4 && eak != 5 {
-    return irBMiss("union cross-width compare kind")
-  }
-  const bx = irBExpr(b, boxIx)
-  if ibMiss != "" { return bx }
-  if !heldAsBox(irBOpRep(bx)) {
-    return irBMiss("union cross-width compare box")
-  }
-  const wt = numCastKindTy(eak)
-  let o: Opnd = oiOf(ibNoValue, 0)
-  if wt >= 0 {
-    o = deliver(b, otherIx, repNodeOfTy(wt), wt)
-  } else {
-    o = irBExpr(b, otherIx)
-  }
-  if ibMiss != "" { return o }
-  const ok = if wt >= 0 { irBOpRep(o) == repNodeOfTy(wt) } else { repPrim(irBOpRep(o)) == "i32" }
-  if !ok { return irBMiss("union cross-width compare operand rep") }
-  const ne = n.binOp == "!="
-  return irBLetTemp(
-    b,
-    {
-      ncBox: bx,
-      ncOther: o,
-      ncKind: eak,
-      ncNe: ne,
-      ncSwap: swap,
-      ncAt: ix,
-    },
-    ix,
-    rep,
-  )
-}
-
-// A union box against a record on legacy's variant door: the box, then the record, each read
-// once; the lowering calls their union `$eq`.
-function unionVariantEq(
-  b: i32[],
-  n: BinExpr,
-  boxIx: i32,
-  otherIx: i32,
-  ix: i32,
-  rep: i32,
-  swap: boolean,
-): Opnd {
-  if rep != ibBool { return irBMiss("union compare rep") }
-  const bx = irBExpr(b, boxIx)
-  if ibMiss != "" { return bx }
-  if !heldAsBox(irBOpRep(bx)) { return irBMiss("union variant compare box") }
-  const o = irBExpr(b, otherIx)
-  if ibMiss != "" { return o }
-  const on = repNodeAt(irBOpRep(o))
-  const rec = on is RRecord
-    || on is RNullable && repNodeAt(on.rnInner) is RRecord
-  if !rec { return irBMiss("union variant compare operand") }
-  const ne = n.binOp == "!="
-  return irBLetTemp(
-    b,
-    { uvBox: bx, uvOther: o, uvNe: ne, uvSwap: swap, uvAt: ix },
-    ix,
-    rep,
-  )
-}
-
-function unionConcreteEq(
-  b: i32[],
-  n: BinExpr,
-  ix: i32,
-  rep: i32,
-  swap: boolean,
-): Opnd {
-  const boxIx = if swap { n.binRight } else { n.binLeft }
-  const otherIx = if swap { n.binLeft } else { n.binRight }
-  // An operand with effects, or left of a box with effects: both sides parked once each, in source
-  // order.
-  const sp = unionEqStagedPlanOf(boxIx, otherIx, swap, ibFnIx)
-  if sp.uqKind >= 0 {
-    return unionStagedEq(b, n, boxIx, otherIx, sp.uqKind, ix, rep, swap)
-  }
-  const qp0 = unionConcreteEqPlanOf(boxIx, otherIx, ibFnIx)
-  // A record operand legacy compares on its variant door, field by field.
-  if qp0.uqKind < 0 {
-    const vi = unionEqVariantRowOf(boxIx, otherIx, ibFnIx)
-    if vi >= 0 { return unionVariantEq(b, n, boxIx, otherIx, ix, rep, swap) }
-    const kas = unionNumCrossKindsOf(boxIx, otherIx, ibFnIx)
-    if kas.length > 0 {
-      return unionNumCrossEq(b, n, boxIx, otherIx, ix, rep, swap)
-    }
-  }
-  // An operand holding `null` takes legacy's null leg; a box that is no place, its stash.
-  // Asked only where the plain plan declines; a box of -1 answers no leg.
-  const nulBox = if qp0.uqKind < 0 { boxIx } else { -1 }
-  const np = unionEqNulPlanOf(nulBox, otherIx, swap, ibFnIx)
-  const nul = np.unLeg > 0
-  // A side of the null legs that is no place is parked once, as legacy stages it.
-  if nul && (np.unBoxStaged || np.unOpStaged) {
-    return unionNulStagedEq(b, n, boxIx, otherIx, np, ix, rep, swap)
-  }
-  const stash = qp0.uqKind < 0 && !nul
-  let qp = qp0
-  if nul { qp = np.unPlan }
-  if stash { qp = unionEqStashPlanOf(boxIx, otherIx, ibFnIx) }
-  if qp.uqKind < 0 { return irBMiss("union compare plan") }
-  if rep != ibBool { return irBMiss("union compare rep") }
-  const bx0 = unionEqSide(b, boxIx)
-  if ibMiss != "" { return bx0 }
-  if !heldAsBox(irBOpRep(bx0)) { return irBMiss("union compare box") }
-  const bx = if stash { bx0 } else { unionEqParkedSide(b, bx0, boxIx) }
-  // Read twice, so a parameter or local, or a read the lowering writes again (`irHoistRecv`).
-  const again = bx is OVar
-    && bx.ov >= 0
-    && bx.ov < ib.irVars.length
-    && ib.irVars[bx.ov].vKind == "temp"
-    && recvReadsAgain(unwrapParen(boxIx))
-  if (
-    !stash
-    && (!(bx is OVar)
-      || bx.ov < 0
-      || bx.ov >= ib.irVars.length
-      || ib.irVars[bx.ov].vKind == "temp" && !again
-      || !heldAsBox(irBOpRep(bx)))
-  ) {
-    return irBMiss("union compare box")
-  }
-  const k = qp.uqKind
-  // The scalar kinds, a closure and a list arm: the payload and compare tails are legacy's.
-  const lwh = listWrapHeapOfKind(k)
-  if !(k >= 0 && k <= 5 || k == 11 || lwh >= 0) {
-    return irBMiss("union compare kind")
-  }
-  // A number arm's operand is delivered widened to it, as `emitUnionEqOther` writes it.
-  const wt = numCastKindTy(k)
-  const at = b.length
-  let o: Opnd = oiOf(ibNoValue, 0)
-  if k == 2 && !nul { o = deliverStr(b, otherIx) }
-  else if wt >= 0 { o = deliver(b, otherIx, repNodeOfTy(wt), wt) }
-  else { o = irBExpr(b, otherIx) }
-  if ibMiss != "" { return o }
-  // The operand is written inside the tag's `if`, so it is one the lowering reads in place, or a
-  // plain read the lowering writes at its use (`recvReadsAgain`).
-  const atUse = o is OVar
-    && o.ov >= 0
-    && o.ov < ib.irVars.length
-    && ib.irVars[o.ov].vKind == "temp"
-    && recvReadsAgain(unwrapParen(otherIx))
-  // A null leg reads the operand ahead of the box, so its temp follows a box the builder read as
-  // a variable.
-  const boxVar = bx is OVar
-    && bx.ov >= 0
-    && bx.ov < ib.irVars.length
-    && ib.irVars[bx.ov].vKind != "temp"
-  // Beside a box the lowering also reads again (`again`), the operand's read is moved above the
-  // box's, as legacy reads the operand first on the null leg (`unionNulEq`).
-  const bothAgain = nul && atUse && again && opndAboveBox(b, at, bx)
-  const otherAgain = nul && atUse && (boxVar || bothAgain)
-  if (
-    (b.length != at || !(o is OVar || o is OImm || o is OStr))
-    && !(atUse && !nul)
-    && !otherAgain
-    && !(!nul && envlessCloAt(b, at, o))
-  ) {
-    return irBMiss("union compare operand")
-  }
-  // A null leg reads its operand twice: a parameter or local, or a read written again.
-  if (
-    nul
-    && !otherAgain
-    && (!(o is OVar)
-      || o.ov < 0
-      || o.ov >= ib.irVars.length
-      || ib.irVars[o.ov].vKind == "temp")
-  ) {
-    return irBMiss("union compare null operand")
-  }
-  const orn = repNodeAt(irBOpRep(o))
-  // Off the null leg a `boolean | null` operand is its niche's i32, which no bool payload's 2 equals.
-  const want = if nul { if np.unLeg == 1 { atomIdRep(irBOpRep(o)) } else if k == 2 { strNullable(irBOpRep(o)) } else { boolNullable(irBOpRep(o)) } } else if wt >= 0 { irBOpRep(o) == repNodeOfTy(wt) } else if k == 11 { orn is RClosure } else if lwh >= 0 { orn is RList } else if k == 2 { repPrim(irBOpRep(o)) == "str" } else if k == 1 { irBOpRep(o) == ibBool || boolNullable(irBOpRep(o)) } else { repPrim(irBOpRep(o)) == "i32" }
-  if !want { return irBMiss("union compare operand rep") }
-  const readAgain = again && !stash
-  return irBLetTemp(
-    b,
-    {
-      ucBox: bx,
-      ucOther: o,
-      ucNe: n.binOp == "!=",
-      ucSwap: swap,
-      ucStash: stash,
-      ucNul: nul,
-      ucAgain: readAgain,
-      ucStage: 0,
-      ucOtherAgain: otherAgain,
-      ucAt: ix,
-    },
-    ix,
-    rep,
-  )
-}
-
-// Whether the one node `b` built from `at` is temp `o`'s closure of a function with no environment,
-// which reads no value and has no effect, so the lowering writes it at its use, as legacy reads
-// the function's closure there.
-function envlessCloAt(b: i32[], at: i32, o: Opnd): boolean {
-  if !(o is OVar) || b.length != at + 1 { return false }
-  const n = ib.irNodes[b[at]]
-  if !(n is SLet) || n.lDst != o.ov { return false }
-  const r = n.lRhs
-  return r is RMakeClo && r.mcEnv.length == 0
-}
-
-// Moves the one node `b` built from `at` (a null leg's operand read) above box temp `bx`'s own
-// read, the node just before it, so the lowering consumes them in its order. False, moving
-// nothing, where either is not that one read.
-function opndAboveBox(b: i32[], at: i32, bx: Opnd): boolean {
-  if !(bx is OVar) || b.length != at + 1 || at < 1 { return false }
-  const p = ib.irNodes[b[at - 1]]
-  if !(p is SLet) || p.lDst != bx.ov { return false }
-  const id = b[at]
-  b[at] = b[at - 1]
-  b[at - 1] = id
-  return true
 }
 
 // Whether operand `ix` is typed at a literal union delivered as an interned atom.
@@ -20434,10 +19454,8 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       return zextLoadRead(b, ix, rep)
     }
     if n.binOp == "=" { return assignValue(b, n, ix, rep) }
-    // An identity over a per-arm union is legacy's `identMixed` compare, ahead of its null test.
     const bt = binNulTestOf(n)
-    const mixed = n.binIdent != 0 && eqRouteOf(n, ix, ibFnIx) == "identMixed"
-    if bt != null && !mixed { return nulTest(b, n, bt, ix, rep) }
+    if bt != null { return nulTest(b, n, bt, ix, rep) }
     // A null test whose `null` side is a name typed `null` is dead as a literal's is.
     const dn = if n.binIdent == 0 { deadNullTestOperand(n, ibFnIx) } else { -1 }
     if dn >= 0 { return deadNulTest(b, n, dn, ix, rep) }
@@ -20482,42 +19500,23 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       return irBLetTemp(b, { aeEff: effs, aeV: t, aeAt: ix }, ix, rep)
     }
     if n.binOp == "??" { return coalesce(b, n, ix, rep, cell) }
-    // Under INST's header, two records of one field set stored apart compare field by field, as
-    // mono's copy desugars the compare at the instance.
-    if (n.binOp == "==" || n.binOp == "!=") && instRecEqApart(n) {
-      return structEqApartOp(b, n, ix, rep)
+    // Two function values held as ids compare the ids: an id is its member's declaration, so equal
+    // ids are one function.
+    if n.binIdent != 0 {
+      return if fnIdOperand(n.binLeft) && fnIdOperand(n.binRight) { nicheBoolEq(b, n, ix, rep) } else { identityEq(b, n, ix, rep) }
     }
-    // A union beside a value whose member pairs `$eq` compares: both operands held, left first.
+    const eq = n.binOp == "==" || n.binOp == "!="
+    // A union beside a value whose member pairs `$eq` compares, or a value held as its box.
     if (
-      (n.binOp == "==" || n.binOp == "!=")
-      && n.binIdent == 0
-      && eqRepUnionClaimed(
+      eq
+      && (eqRepUnionClaimed(
         repNodeOfTy(exprTyOf(n.binLeft)),
         repNodeOfTy(exprTyOf(n.binRight)),
       )
+        || unionSideOf(n.binLeft)
+        || unionSideOf(n.binRight))
     ) {
-      return heldValEq(b, n, ix, rep)
-    }
-    // Two records whose pair `$eq` claims, each operand read at the row its rep reads back at.
-    if (
-      (n.binOp == "==" || n.binOp == "!=")
-      && n.binIdent == 0
-      && recValEqAt(n.binLeft)
-      && recValEqAt(n.binRight)
-      && eqRepRecClaimed(exprRepOf(n.binLeft), exprRepOf(n.binRight))
-    ) {
-      const rv = recValEq(b, n, ix, rep)
-      if rv != null { return rv }
-    }
-    // A union box against a concrete operand is legacy's union compare, by legacy's own route.
-    if (
-      (n.binOp == "==" || n.binOp == "!=")
-      && (unionSideOf(n.binLeft) || unionSideOf(n.binRight))
-    ) {
-      const rt = eqRouteOf(n, ix, ibFnIx)
-      if rt == "unionLeft" || rt == "unionRight" {
-        return unionConcreteEq(b, n, ix, rep, rt == "unionRight")
-      }
+      return valEq(b, n, ix, rep)
     }
     // Legacy's atom compare arm, asked once: null for an operator no atom compare takes.
     const aq = if n.binOp == "==" || n.binOp == "!=" { atomEqPlanOf(n, ibFnIx) } else { null }
@@ -20538,24 +19537,13 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     ) {
       return atomCompare(b, n, ix, rep, aq)
     }
-    // `===`/`!==` over references is legacy's identity (`emitIdentityBin`).
-    if (
-      n.binIdent != 0
-      && (eqRouteOf(n, ix, ibFnIx) == "identRef"
-        || eqRouteOf(n, ix, ibFnIx) == "identMixed")
-    ) {
-      return identityEq(b, n, ix, rep)
-    }
     if (
       operandWhy(n.binLeft) == STR_OPERAND
       || operandWhy(n.binRight) == STR_OPERAND
     ) {
       // A string compare over a nullable operand is legacy's guarded compare (`eqRouteOf`).
-      if (
-        (n.binOp == "==" || n.binOp == "!=")
-        && eqRouteOf(n, ix, ibFnIx) == "nulNiche"
-      ) {
-        return nulNicheEq(b, n, ix, rep)
+      if eq && eqRouteOf(n, ix, ibFnIx) == "nulNiche" {
+        return valEq(b, n, ix, rep)
       }
       return irStrBinHook(b, ix, rep)
     }
@@ -20564,77 +19552,25 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       operandWhy(n.binLeft) == OPERAND_TYPE
       || operandWhy(n.binRight) == OPERAND_TYPE
     ) {
-      if irUnionEqHook(ix, ibFnIx) { return unionEq(b, n, ix, rep) }
-      if irListEqHook(ix, ibFnIx) { return listEq(b, n, ix, rep) }
-      // Two records of one field set stored at two rows compare field by field.
-      if (
-        (n.binOp == "==" || n.binOp == "!=")
-        && eqRouteOf(n, ix, ibFnIx) == "recordRefused"
-      ) {
-        return structEqApartOp(b, n, ix, rep)
-      }
-      // Two lists stored apart compare by value across their storages (`xrepEmitPair`).
-      if (
-        (n.binOp == "==" || n.binOp == "!=")
-        && eqRouteOf(n, ix, ibFnIx) == "xrep"
-      ) {
-        return listEq(b, n, ix, rep)
-      }
       const cat = irListCatHook(ix, ibFnIx)
       if cat == "plain" || cat == "widen" && catWidenTakes(ix, ibFnIx) {
         return listCat(b, n, ix, rep)
       }
       if cat != "none" { return irBMiss("list concat " + cat) }
-      if eqRouteOf(n, ix, ibFnIx) == "numeric" {
-        return nicheBoolEq(b, n, ix, rep)
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "numUnion" {
-        return numUnionBin(b, n, ix, rep)
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "structEq" {
-        return structEqOp(b, n, ix, rep, binEqStructRow(ix, ibFnIx))
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "variantEq" {
-        return structEqOp(b, n, ix, rep, variantEqRowOf(ix, ibFnIx))
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "nulNiche" {
-        return nulNicheEq(b, n, ix, rep)
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "closure" {
-        return closureEq(b, n, ix, rep)
-      }
-      if eqRouteOf(n, ix, ibFnIx) == "scalarMap" {
-        return scalarMapEq(b, n, ix, rep)
-      }
-    }
-    // A compare over a bare scalar map read (`scalarMapEqPlanOf` asks the same, so no other operand
-    // can take legacy's probe route) reads the probe's compare where legacy routes it there
-    // (`eqRouteOf`), whatever the operands' reps: a narrowed read has no compound block.
-    if (
-      (n.binOp == "==" || n.binOp == "!=")
-      && (mapReadScalarBoxKind(n.binLeft, ibFnIx) >= 0
-        || mapReadScalarBoxKind(n.binRight, ibFnIx) >= 0)
-    ) {
-      if eqRouteOf(n, ix, ibFnIx) == "scalarMap" {
-        return scalarMapEq(b, n, ix, rep)
-      }
-      // Guard: legacy's route and the IR's disagree; miss rather than ship the operator's bytes.
-      return irBMiss("scalar map compare route")
+      const rt = eqRouteOf(n, ix, ibFnIx)
+      if rt == "numeric" { return nicheBoolEq(b, n, ix, rep) }
+      if rt == "numUnion" { return numUnionBin(b, n, ix, rep) }
+      if eq && rt != "nulNone" { return valEq(b, n, ix, rep) }
     }
     if (
-      (n.binOp == "==" || n.binOp == "!=")
+      eq
       && nulNoneEqRoute(n.binLeft, n.binRight, ibFnIx)
       && eqRouteOf(n, ix, ibFnIx) == "nulNone"
     ) {
       return nulNonePairEq(b, n, ix, rep)
     }
-    // `===`/`!==` over two function values held as ids compares the ids: an id is its member's
-    // declaration, so equal ids are one function.
-    if n.binIdent != 0 && fnIdOperand(n.binLeft) && fnIdOperand(n.binRight) {
-      return nicheBoolEq(b, n, ix, rep)
-    }
     const p = binPrimOp(n.binOp, opUnsigned(n.binLeft))
-    if p == null || n.binIdent != 0 { return irBMiss("operator " + n.binOp) }
+    if p == null { return irBMiss("operator " + n.binOp) }
     // Legacy strength-reduces a masked shift (`shiftMaskFoldOf`) at an integer width.
     const fw = binNumWidth(n, ibFnIx)
     if fw != "f32" && fw != "f64" {
@@ -27836,38 +26772,4 @@ function instCallNever(ix: i32): boolean {
     && ix < P.nodes.length
     && nodeAt(ix) is Call
     && nodeTyAt(ix, ibFnIx) == TY_NEVER
-}
-
-// A `==`/`!=` over two records stored at two struct rows (`RStructEq` with `seApart`), each side
-// built as a value; the lowering reads each at its own row.
-// Whether `==` node `n` of the header being built compares two records of one field set stored
-// apart at the instance (`recEqFieldWise`), which mono's copy writes as a field-wise compare.
-function instRecEqApart(n: BinExpr): boolean {
-  if !instHeaderOn() { return false }
-  const lt = nodeTyAt(n.binLeft, ibFnIx)
-  const rt = nodeTyAt(n.binRight, ibFnIx)
-  return lt >= 0 && rt >= 0 && recEqFieldWise(lt, rt)
-}
-
-function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  if repPrim(rep) != "bool" { return irBMiss("record compare result rep") }
-  const l = irBExpr(b, n.binLeft)
-  if ibMiss != "" { return l }
-  const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r }
-  return irBLetTemp(
-    b,
-    {
-      seL: l,
-      seR: r,
-      seAt: ix,
-      seRow: -1,
-      seLIx: [],
-      seRIx: [],
-      seNul: false,
-      seApart: true,
-    },
-    ix,
-    rep,
-  )
 }

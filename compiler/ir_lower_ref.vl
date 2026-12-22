@@ -4,6 +4,7 @@ import {
   emitFailAt,
   emitListIdxGuard,
   emitListIdxTrapOf,
+  emitStrEqCore,
   fbArrayCopy,
   fbArrayGet,
   fbArrayLen,
@@ -139,9 +140,8 @@ import {
 import {
   eqRepClaimed,
   eqRepList,
-  eqRepRecClaimed,
   eqRepSlot,
-  eqRepUnionClaimed,
+  eqRepValClaimed,
   helpEqRepFn,
   listRepHeaps,
 } from "./ir_eq"
@@ -152,7 +152,6 @@ import {
   catWidenTail,
   coerceTail,
   emitClosureValue,
-  emitEqNonNullCore,
   emitListIdxGuardHoisted,
   emitStaleBoxRetag,
   idxStoreHoistOf,
@@ -268,7 +267,7 @@ import {
   sBackTy,
 } from "./emit_state"
 import { callRefBundleTail } from "./fnrep_conv"
-import { strEqCoreIsStr, strScrField, strViewEqFn } from "./ir_str_view_bytes"
+import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
 import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
@@ -938,7 +937,7 @@ function lowerValEqWrite(r: RValEq): i32 {
   // A union pair reads each operand at its own rep; no legacy recovery applies.
   const ua = irOpndRep(irLFn(), r.veL)
   const ub = irOpndRep(irLFn(), r.veR)
-  if eqRepUnionClaimed(ua, ub) || eqRepRecClaimed(ua, ub) {
+  if eqRepValClaimed(ua, ub) {
     irLOpnd(r.veL)
     irLOpnd(r.veR)
     fbCall(helpEqRepFn(ua, ub))
@@ -1136,9 +1135,9 @@ function lowerStr(r: RStrOp): i32 {
       if !(e is BinExpr) || r.soArgs.length != 2 {
         return irLMiss("string operator node")
       }
-      const lit = strEqLitOf(r.soAt, fnIx)
+      const lit = strEqLitOf(r.soAt)
       // A compare whose first operand is a header in locals reads its fields there.
-      if !sameOpnd(r.soArgs[0], r.soArgs[1]) && strEqCoreIsStr(r.soAt, fnIx) {
+      if !sameOpnd(r.soArgs[0], r.soArgs[1]) {
         const hv = irLViewOf(r.soArgs[0])
         if hv.length == 3 { return viewEq(r, lit, e, hv, fnIx) }
       }
@@ -1157,7 +1156,7 @@ function lowerStr(r: RStrOp): i32 {
       } else {
         irLOpnd(r.soArgs[1])
         if eqOperandRecovers(e.binRight, fnIx) { fbRefAsNonNull() }
-        emitEqNonNullCore(r.soAt, fnIx)
+        emitStrEqCore()
       }
       strEqNegTail(e)
     }
@@ -1328,9 +1327,10 @@ function isStrLitNode(ix: i32): boolean {
   return ix >= 0 && ix < P.nodes.length && nodeAt(ix) is StrLit
 }
 
-export function strEqLitOf(binIx: i32, fnIx: i32): i32 {
+// The string literal operand of string compare `binIx`, the right one first, or -1.
+export function strEqLitOf(binIx: i32): i32 {
   const e = nodeAt(binIx)
-  if !(e is BinExpr) || !strEqCoreIsStr(binIx, fnIx) { return -1 }
+  if !(e is BinExpr) { return -1 }
   if isStrLitNode(e.binRight) { return e.binRight }
   if isStrLitNode(e.binLeft) { return e.binLeft }
   return -1
