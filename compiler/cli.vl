@@ -1,4 +1,13 @@
 import {
+  ReuseStep,
+  reuseAnswer,
+  reuseAskKey,
+  reuseBegin,
+  reuseNew,
+  reuseStep,
+  reuseWhole,
+} from "./check_reuse"
+import {
   cpAccLoad,
   cpAccNew,
   cpAccPush,
@@ -309,6 +318,9 @@ const ST_A2L = 30            // got the answer to a `vl addr2line` request (`add
 const ST_ARGS = 31           // got the answer to a command-line request (`cli_args.vl`)
 const ST_DEFINE = 32         // the host took one `--extern`; hand it the next
 const ST_TYPE_CACHED = 33    // got `vl type`'s cache lookup for its file's listing
+const ST_IFACE_ASKED = 90    // got the cache lookup of a module's interface
+const ST_IFACE_OPENED = 91   // opened the cache entry of an interface to file
+const ST_IFACE_FILED = 92    // the host took it
 const ST_TYPE_STORED = 34    // the host took the listing a cold `vl type` computed
 const ST_BUILD_COMPILED = 35 // the host took `vl build`'s compile (`CMD_COMPILED`)
 const ST_BUILD = 36          // the host served a `cli_build.vl` request
@@ -1682,12 +1694,63 @@ function cliCheckCurFile() {
   setTestEmitRefusal(cliTestEmitRefusal)
   if cliCodegen != 0 || cliFixPhase != FIXP_OFF {
     rc = compileSrc()
+  } else if cliReuse && cliModMode != 0 && reuseBegin() {
+    return cliReuseGo(reuseStep())
   } else {
     rc = checkSrc()
     cliWiBankRows()
   }
   setTestEmitRefusal(0)
   cliModSyncDriver()
+  return cliCheckedCurFile(rc)
+}
+
+// Whether a check may reuse stored module checks (`check_reuse.vl`).
+let cliReuse = true
+
+// Goes on with a check that reuses stored interfaces: asks the host's cache for one, files the ones
+// this run computed, or, everything answered, reports the file.
+function cliReuseGo(step: ReuseStep) {
+  cliCmdPath = "iface"
+  if step == "lookup" {
+    cliCmdData = reuseAskKey()
+    cliState = ST_IFACE_ASKED
+    return CMD_CACHE_GET
+  }
+  cliReuseRc = 0
+  if step == "whole" {
+    cliReuseRc = reuseWhole()
+    cliModSyncDriver()
+  }
+  return cliReuseFile()
+}
+let cliReuseRc = 0
+let cliReusePut = ""
+
+// Files the next interface: a lookup opens its entry, and the put fills it.
+function cliReuseFile() {
+  const n = reuseNew()
+  if n == null {
+    setTestEmitRefusal(0)
+    return cliCheckedCurFile(cliReuseRc)
+  }
+  cliReusePut = n.text
+  cliCmdPath = "iface"
+  cliCmdData = n.key
+  cliState = ST_IFACE_OPENED
+  return CMD_CACHE_GET
+}
+
+function cliReuseOpened() {
+  if cliFileFound != 0 { return cliReuseFile() }
+  cliCmdPath = "iface"
+  cliCmdData = cliReusePut
+  cliState = ST_IFACE_FILED
+  return CMD_CACHE_PUT
+}
+
+// The current file's check is done with `rc`: on to its report, by way of the engine if asked.
+function cliCheckedCurFile(rc: i32) {
   cliFixPassRc = rc
   cliLastStage = cliStageOf(rc)
 
@@ -5918,6 +5981,11 @@ export function cliNext() {
   if st == ST_RUN_ARMED { return cliRunArmed() }
   if st == ST_DEFINE { return cliStepDefine() }
   if st == ST_TYPE_CACHED { return cliStepTypeCached() }
+  if st == ST_IFACE_ASKED {
+    return cliReuseGo(reuseAnswer(if cliFileFound != 0 { cliFileSrc } else { "" }))
+  }
+  if st == ST_IFACE_OPENED { return cliReuseOpened() }
+  if st == ST_IFACE_FILED { return cliReuseFile() }
   if st == ST_TYPE_STORED { return cliTypeServe() }
   return CMD_DONE
 }

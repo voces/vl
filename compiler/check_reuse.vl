@@ -1,0 +1,345 @@
+// Checking a program module by module (docs/architecture/check-reuse.md): each project module is
+// checked as its own root against its imports' interfaces (`iface_store.vl`), and a module whose
+// source and imports' interfaces are unchanged is not checked again. Only a clean result is ever
+// reused: an error anywhere, or a module with no interface, checks the whole program.
+import {
+  checkSrc,
+  ifaceArm,
+  ifaceKept,
+  modCommitStr,
+  modImportKeyOf,
+  modImportTable,
+  modIsProject,
+  modKeyCount,
+  modKeyOf,
+  modPendingCount,
+  modPendingKeyAt,
+  modReset,
+  modSrcOf,
+  modWasFound,
+} from "./driver"
+import { P, i32ToStr } from "./ast"
+import { T } from "./check_types"
+import { Iface, digestStr, digestText } from "./iface_store"
+
+// What a reuse step asks of its caller: the whole check, nothing more (the entry was just checked
+// alone and the program is clean), or a stored interface.
+export type ReuseStep = "whole" | "served" | "lookup"
+
+// A module of the program being checked: `deps` its project imports by index, `ask` everything its
+// own check reads, `face` its interface once known, and `deep` a digest of that and of every
+// interface it can reach.
+type ReuseMod = {
+  key: string,
+  src: string,
+  project: boolean,
+  deps: string[],
+  ask: string,
+  face: Iface | null,
+  deep: string,
+}
+
+let ruMods: ReuseMod[] = []
+let ruAt: {[string]: i32} = Map()
+// Every module but the entry, imports first, and how far the steps have gone.
+let ruOrder: i32[] = []
+let ruNext = 0
+// The interfaces known, by module key.
+let ruFaces: {[string]: Iface} = Map()
+// How many modules this run looked up and how many it had to check; past `RU_MISSES` checked and
+// half of what was looked up, the whole check is the cheaper one.
+let ruLooked = 0
+let ruChecked = 0
+const RU_MISSES = 4
+// The interfaces this run computed that the caller's store does not hold.
+let ruNew: i32[] = []
+// Why the last run checked the whole program, or "".
+let ruWhy = ""
+
+// Kept from one run to the next on this instance, by module key.
+type Kept = { ask: string, face: Iface }
+let ruKept: {[string]: Kept} = Map()
+
+// Forgets what earlier runs kept.
+export function reuseForget() {
+  ruKept = Map()
+  return 0
+}
+
+// Takes the graph the driver has loaded. Answers whether any module in it can be reused.
+export function reuseBegin(): boolean {
+  ruMods = []
+  ruAt = Map()
+  ruOrder = []
+  ruNext = 0
+  ruFaces = Map()
+  ruLooked = 0
+  ruChecked = 0
+  ruNew = []
+  ruWhy = ""
+  const deps = modImportTable()
+  for m in 0 until modKeyCount() {
+    const key = modKeyOf(m)
+    if !modWasFound(m) && !ruBuiltin(key) { return false }
+    ruAt[key] = m
+    ruMods.push({
+      key,
+      src: modSrcOf(m),
+      project: modIsProject(m),
+      deps: deps[m],
+      ask: "",
+      face: null,
+      deep: "",
+    })
+  }
+  const state: i32[] = []
+  for _ in ruMods { state.push(0) }
+  if ruMods.length < 2 || !ruVisit(0, state) { return false }
+  ruOrder.pop()
+  for m in ruOrder { if ruMods[m].project { return true } }
+  return false
+}
+
+// Lists module `m` after everything it imports; false on a cycle or a missing module.
+function ruVisit(m: i32, state: i32[]): boolean {
+  state[m] = 1
+  for k in ruMods[m].deps {
+    const d = ruAt[k]
+    if d == null || state[d] == 1 { return false }
+    if state[d] == 0 && !ruVisit(d, state) { return false }
+  }
+  state[m] = 2
+  ruOrder.push(m)
+  return true
+}
+
+// Goes on until the caller has to act. After "lookup" the caller answers with `reuseAnswer`.
+export function reuseStep(): ReuseStep {
+  while ruNext < ruOrder.length {
+    const m = ruOrder[ruNext]
+    const u = ruMods[m]
+    if !u.project {
+      u.deep = ruDeep(digestText(digestStr(0, u.src)), u.deps)
+      ruNext = ruNext + 1
+      continue
+    }
+    ruAsk(u)
+    const kept = ruKept[u.key]
+    if kept != null && kept.ask == u.ask {
+      ruTake(m, kept.face)
+      continue
+    }
+    return "lookup"
+  }
+  return if ruAlone(0) { "served" } else { ruStop("entry") }
+}
+
+function ruStop(why: string): ReuseStep {
+  ruWhy = why
+  if T.diags.length > 0 { ruWhy = why + ": " + T.diags[0].tmsg }
+  if P.diags.length > 0 { ruWhy = why + ": " + P.diags[0].msg }
+  return "whole"
+}
+export function reuseWhyLen(): i32 { return ruWhy.length }
+export function reuseWhyAt(i: i32): i32 { return ruWhy[i] }
+export function reuseChecked(): i32 { return ruChecked }
+
+// The key a store files the interface asked for under.
+export function reuseAskKey(): string { return ruMods[ruOrder[ruNext]].ask }
+
+// The store's answer to "lookup", "" for none; then goes on as `reuseStep` does.
+export function reuseAnswer(text: string): ReuseStep {
+  const m = ruOrder[ruNext]
+  const f = faceOfText(text)
+  ruLooked = ruLooked + 1
+  if f != null {
+    ruTake(m, f)
+    return reuseStep()
+  }
+  ruChecked = ruChecked + 1
+  if ruChecked > RU_MISSES && ruChecked * 2 > ruLooked { return ruStop("changed") }
+  if !ruAlone(m) { return ruStop(ruMods[m].key) }
+  const got = ifaceKept(ruMods[m].key)
+  if got == null { return ruStop(ruMods[m].key) }
+  ruNew.push(m)
+  ruTake(m, got)
+  return reuseStep()
+}
+
+function ruTake(m: i32, f: Iface) {
+  const u = ruMods[m]
+  u.face = f
+  ruFaces[u.key] = f
+  ruKept[u.key] = { ask: u.ask, face: f }
+  u.deep = ruDeep(f.digest, f.deps)
+  ruNext = ruNext + 1
+  return 0
+}
+
+function ruAsk(u: ReuseMod) {
+  let ask = u.key + "\n"
+  for k in u.deps { ask = ask + k + " " + ruDeepText(k) + "\n" }
+  u.ask = ask + "\n" + u.src
+  return 0
+}
+
+function ruDeepText(k: string): string {
+  const d = ruAt[k]
+  return if d == null { "" } else { ruMods[d].deep }
+}
+
+function ruDeep(own: string, deps: string[]): string {
+  let h = digestStr(0, own)
+  for k in deps { h = digestStr(h, k + ruDeepText(k)) }
+  return digestText(h)
+}
+
+// A module the compiler supplies, which no host reads.
+function ruBuiltin(key: string): boolean { return key.slice(0, 3) == "vl:" }
+
+function ruOne(key: string): {[string]: boolean} {
+  const m: {[string]: boolean} = Map()
+  m[key] = true
+  return m
+}
+
+// Checks module `m` as its own root against the interfaces known. True when it is clean.
+function ruAlone(m: i32): boolean {
+  const u = ruMods[m]
+  ifaceArm(ruOne(u.key), ruFaces)
+  modReset()
+  modCommitStr(u.key, u.src, 1)
+  while modPendingCount() > 0 {
+    const key = modPendingKeyAt(0)
+    const d = ruAt[key]
+    const f = ruFaces[key]
+    if f != null {
+      modCommitStr(key, f.text, 1)
+    } else if d != null && !ruMods[d].project {
+      modCommitStr(key, ruMods[d].src, 1)
+    } else {
+      return false
+    }
+  }
+  return checkSrc() == 0
+}
+
+// The loaded graph's check with nothing but this instance's memory to reuse: `checkSrc`'s answer.
+export function checkReuse(): i32 {
+  if !reuseBegin() {
+    ruWhy = "alone"
+    return checkSrc()
+  }
+  let s = reuseStep()
+  while s == "lookup" { s = reuseAnswer("") }
+  const rc = if s == "served" { 0 } else { reuseWhole() }
+  ruNew = []
+  return rc
+}
+
+// Loads the whole program back for a whole check, which keeps every module's interface. The ones
+// computed before it stay to be filed.
+export function reuseWhole(): i32 {
+  modReset()
+  const want: {[string]: boolean} = Map()
+  for u in ruMods {
+    if u.project { want[u.key] = true }
+    if !ruBuiltin(u.key) { modCommitStr(u.key, u.src, 1) }
+  }
+  ifaceArm(want, Map())
+  const rc = checkSrc()
+  if rc != 0 { return rc }
+  // Imports first, so each module's `ask` reads its imports' new digests.
+  for m in ruOrder {
+    const u = ruMods[m]
+    if !u.project {
+      u.deep = ruDeep(digestText(digestStr(0, u.src)), u.deps)
+      continue
+    }
+    const f = ifaceKept(u.key)
+    // An importer of a module with no interface can't be reused either.
+    if f == null || !ruAllKnown(u.deps) { continue }
+    ruAsk(u)
+    const kept = ruKept[u.key]
+    if kept == null || kept.ask != u.ask { ruNew.push(m) }
+    ruTake(m, f)
+  }
+  return rc
+}
+
+function ruAllKnown(deps: string[]): boolean {
+  for k in deps {
+    const d = ruAt[k]
+    if d == null || ruMods[d].project && !ruFaces.has(k) { return false }
+  }
+  return true
+}
+
+// The next interface to file, as its key and text, or null when none is left.
+export function reuseNew(): { key: string, text: string } | null {
+  const m = ruNew.pop()
+  if m == null { return null }
+  const f = ruMods[m].face
+  return if f == null { null } else { { key: ruMods[m].ask, text: faceText(f) } }
+}
+
+// ── an interface as text: each part's length and the part ──────────────────────────────────
+function faceText(f: Iface): string {
+  const out: string[] = []
+  facePut(out, f.text)
+  facePut(out, f.digest)
+  facePut(out, f.lets)
+  facePuts(out, f.deps)
+  facePuts(out, f.fns)
+  facePuts(out, f.sums)
+  return out.join("")
+}
+
+function facePut(out: string[], s: string) {
+  out.push(i32ToStr(s.length) + ":")
+  out.push(s)
+  return 0
+}
+
+function facePuts(out: string[], ss: string[]) {
+  out.push(i32ToStr(ss.length) + ":")
+  for s in ss { facePut(out, s) }
+  return 0
+}
+
+type FaceCur = { s: string, at: i32 }
+
+function faceOfText(s: string): Iface | null {
+  if s == "" { return null }
+  const c: FaceCur = { s, at: 0 }
+  const text = facePart(c)
+  const digest = facePart(c)
+  const lets = facePart(c)
+  const deps = faceParts(c)
+  const fns = faceParts(c)
+  const sums = faceParts(c)
+  return { text, digest, lets, deps, fns, sums }
+}
+
+function faceNum(c: FaceCur): i32 {
+  let n = 0
+  while c.s[c.at] != ':' {
+    n = n * 10 + (c.s[c.at] - '0')
+    c.at = c.at + 1
+  }
+  c.at = c.at + 1
+  return n
+}
+
+function facePart(c: FaceCur): string {
+  const n = faceNum(c)
+  c.at = c.at + n
+  return c.s.slice(c.at - n, c.at)
+}
+
+function faceParts(c: FaceCur): string[] {
+  const out: string[] = []
+  const n = faceNum(c)
+  for _ in 0 until n { out.push(facePart(c)) }
+  return out
+}

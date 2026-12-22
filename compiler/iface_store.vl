@@ -5,6 +5,7 @@ import {
   FuncDecl,
   LetDecl,
   P,
+  i32ToStr,
   Param,
   Program,
   RetStmt,
@@ -23,9 +24,18 @@ import { inferRetWritten } from "./check_infer_ret"
 import { i32ListHas } from "./listutil"
 import { weStoredText } from "./check_write_effects"
 
-// The interface text, a digest of its tokens (no line or comment moves it), and per cut function
-// its name and its write summaries.
-export type Iface = { text: string, digest: i32, fns: string[], sums: string[] }
+// One module's interface. `digest` reads the tokens an importer's check may read, so no line,
+// comment, unreached private function or unread import moves it; `deps` are the modules `text` still
+// imports (as specifiers from `ifaceOf`, as keys once kept); `fns` and `sums` the cut functions and what each may write; `lets` the
+// type the module's own check gave each exported binding written without one.
+export type Iface = {
+  text: string,
+  digest: string,
+  deps: string[],
+  fns: string[],
+  sums: string[],
+  lets: string,
+}
 
 const CUT_BODY = " while true {} "
 
@@ -35,56 +45,275 @@ const PRIMS = [
   "boolean", "string", "null", "void", "never", "true", "false", "Map", "Set",
 ]
 
-// The interface of the module parsed at `root` from `src` over tokens `[lo, hi)`; `names` holds what
-// its imports bind. Read once the check has run, while its types are live.
+// A run of tokens the text leaves out (`from` to before `to`) and what stands there instead.
+type Gap = { from: i32, to: i32, put: string }
+
+// A function whose body no importer reads: its statement and name, its first token, its
+// body's braces, its result's text (`cutRet`), and whether anything left spells it.
+type Cut = {
+  sx: i32,
+  nm: string,
+  head: i32,
+  open: i32,
+  close: i32,
+  ret: string,
+  kept: boolean,
+}
+
+// The interface of the module parsed at `root` from `src` over tokens `[lo, hi)`, or null when an
+// importer decides the type of something it exports. `names` holds what its imports bind. Read once
+// the check has run, while its types are live.
 export function ifaceOf(
   root: i32,
   src: string,
   lo: i32,
   hi: i32,
   names: {[string]: boolean},
-): Iface {
-  const fns: string[] = []
-  const sums: string[] = []
-  const out: string[] = []
-  let from = 0
-  let digest = 0x811c9dc5 as i32
-  let at = lo
+): Iface | null {
   const r = nodeAt(root)
-  if r is Program {
-    const count: {[string]: i32} = Map()
-    for sx in r.progStmts {
-      const nm = declSource(sx)
-      if nm != "" {
-        names[nm] = true
-        count[nm] = (count[nm] ?? 0) + 1
-      }
-    }
-    for sx in r.progStmts {
-      const st = nodeAt(sx)
-      if !(st is FuncDecl) || st.fnBody < 0 || st.fnBody >= nodeToks.length { continue }
-      const close = nodeToks[st.fnBody]
-      const open = openOf(close, lo)
-      const nm = declSource(sx)
-      if open < at || close >= hi || nm == "" || (count[nm] ?? 0) != 1 { continue }
-      const ret = cutRet(st, sx, names)
-      if ret == null { continue }
-      out.push(src.slice(from, P.toks[open].start))
-      out.push(ret)
-      out.push("{" + CUT_BODY + lineBreaks(P.toks[close].line - P.toks[open].line))
-      from = P.toks[close].start
-      digest = digestToks(digest, at, open)
-      digest = digestStr(digest, ret + "{}")
-      at = close
-      fns.push(nm)
-      const sum = weStoredText(sx, st.fnParams.length)
-      sums.push(sum)
-      digest = digestStr(digest, sum)
+  if !(r is Program) { return null }
+  const lets = ifaceLets(root)
+  if lets == null { return null }
+  const count: {[string]: i32} = Map()
+  for sx in r.progStmts {
+    const nm = declSource(sx)
+    if nm != "" {
+      names[nm] = true
+      count[nm] = (count[nm] ?? 0) + 1
     }
   }
-  digest = digestToks(digest, at, hi)
-  out.push(src.slice(from, src.length))
-  return { text: out.join(""), digest, fns, sums }
+  const cuts: Cut[] = []
+  const words: {[string]: boolean} = Map()
+  let at = lo
+  for sx in r.progStmts {
+    const st = nodeAt(sx)
+    if !(st is FuncDecl) || st.fnBody < 0 || st.fnBody >= nodeToks.length { continue }
+    const close = nodeToks[st.fnBody]
+    const open = openOf(close, lo)
+    const nm = declSource(sx)
+    if open < at || close >= hi || nm == "" || (count[nm] ?? 0) != 1 { continue }
+    const ret = cutRet(st, sx, names)
+    if ret == null { continue }
+    const head = headOf(open, at)
+    if head < 0 { continue }
+    const kept = isExported(head)
+    cuts.push({ sx, nm, head, open, close, ret, kept })
+    readWords(words, at, if kept { open } else { head })
+    if kept { wordsOf(words, ret) }
+    at = close + 1
+  }
+  readWords(words, at, hi)
+  let grew = true
+  while grew {
+    grew = false
+    for c in cuts {
+      if c.kept || !words.has(c.nm) { continue }
+      c.kept = true
+      grew = true
+      readWords(words, c.head, c.open)
+      wordsOf(words, c.ret)
+    }
+  }
+  const gaps: Gap[] = []
+  const fns: string[] = []
+  const sums: string[] = []
+  for c in cuts {
+    if !c.kept {
+      gaps.push({ from: c.head, to: c.close + 1, put: "" })
+      continue
+    }
+    gaps.push({ from: c.open, to: c.close, put: c.ret + "{" + CUT_BODY })
+    const st = nodeAt(c.sx)
+    fns.push(c.nm)
+    sums.push(if st is FuncDecl { weStoredText(c.sx, st.fnParams.length) } else { "" })
+  }
+  const deps = importGaps(gaps, words, lo, hi)
+  const text = textWithout(gaps, src, lo, hi)
+  let digest = digestGaps(gaps, lo, hi)
+  for s in sums { digest = digestStr(digest, s) }
+  return { text, digest: digestText(digestStr(digest, lets)), deps, fns, sums, lets }
+}
+
+// The types this check gives the bindings the module at `root` exports without writing one, or null
+// when an exported type is still open, which an importer then settles.
+export function ifaceLets(root: i32): string | null {
+  const r = nodeAt(root)
+  if !(r is Program) { return null }
+  let out = ""
+  for sx in r.progStmts {
+    const st = nodeAt(sx)
+    if !isExported(nodeToks[sx]) { continue }
+    const ty = declTyOf(sx)
+    if st is FuncDecl && st.fnTyParams.length == 0 && ty >= 0 && tyHoldsHole(ty) { return null }
+    if !(st is LetDecl) { continue }
+    if st.letInit < 0 || ty < 0 || tyHoldsHole(ty) { return null }
+    if st.letType < 0 { out = out + sourceName(st.letName) + ": " + tyToStrUser(ty) + "\n" }
+  }
+  return out
+}
+
+// The token that starts the declaration whose body opens at `open`, or -1.
+function headOf(open: i32, lo: i32): i32 {
+  let i = open
+  while i > lo && tokKind(i) != "FUNCTION" { i = i - 1 }
+  if tokKind(i) != "FUNCTION" { return -1 }
+  while i > lo && tokKind(i - 1) != "NEWLINE" && tokKind(i - 1) != "RBRACE" { i = i - 1 }
+  return i
+}
+
+// Whether the declaration token `t` stands in is written `export`.
+function isExported(t: i32): boolean {
+  let i = t
+  while i > 0 && tokKind(i) != "NEWLINE" && tokKind(i) != "EXPORT" { i = i - 1 }
+  return tokKind(i) == "EXPORT"
+}
+
+// Adds each name spelled in tokens `[a, b)`, import statements aside, to `words`.
+function readWords(words: {[string]: boolean}, a: i32, b: i32) {
+  let i = a
+  while i < b {
+    if tokKind(i) == "IMPORT" {
+      i = importEnd(i, b)
+      continue
+    }
+    wordsOf(words, tokText(i))
+    i = i + 1
+  }
+  return 0
+}
+
+function wordsOf(words: {[string]: boolean}, s: string) {
+  let i = 0
+  while i < s.length {
+    const b = i
+    while i < s.length && isIdPart(s[i]) { i = i + 1 }
+    if i > b { words[s.slice(b, i)] = true } else { i = i + 1 }
+  }
+  return 0
+}
+
+// The token after the import statement that starts at `kw`: past its specifier.
+function importEnd(kw: i32, hi: i32): i32 {
+  let i = kw
+  while i < hi && tokKind(i) != "STRING" { i = i + 1 }
+  return if i < hi { i + 1 } else { hi }
+}
+
+// Cuts from each import statement the names nothing left in the text spells, and the statement when
+// none is left. Returns the specifiers of what stays.
+function importGaps(gaps: Gap[], words: {[string]: boolean}, lo: i32, hi: i32): string[] {
+  const specs: string[] = []
+  const found: Gap[] = []
+  let i = lo
+  while i < hi {
+    const k = tokKind(i)
+    if k == "EXPORT" && i + 1 < hi && tokKind(i + 1) == "LBRACE" {
+      const end = importEnd(i, hi)
+      specs.push(unquoted(tokText(end - 1)))
+    }
+    if k != "IMPORT" {
+      i = i + 1
+      continue
+    }
+    const end = importEnd(i, hi)
+    const kept: string[] = []
+    let listed = false
+    let j = i + 1
+    while j < end - 1 && tokKind(j) != "RBRACE" {
+      if tokKind(j) == "LBRACE" { listed = true }
+      if listed && tokKind(j) == "IDENT" {
+        const alias = j + 2 < end && tokText(j + 1) == "as" && tokKind(j + 2) == "IDENT"
+        const local = if alias { j + 2 } else { j }
+        if words.has(tokText(local)) {
+          kept.push(if alias { tokText(j) + " as " } else { "" } + tokText(local))
+        }
+        j = local
+      }
+      j = j + 1
+    }
+    const spec = tokText(end - 1)
+    if listed {
+      const put = "import { " + kept.join(", ") + " } from " + spec
+      found.push({ from: i, to: end, put: if kept.length > 0 { put } else { "" } })
+    }
+    if !listed || kept.length > 0 { specs.push(unquoted(spec)) }
+    i = end
+  }
+  // Both lists are in token order: merge them.
+  const cut = gaps.slice(0, gaps.length)
+  while gaps.length > 0 { gaps.pop() }
+  let a = 0
+  for g in found {
+    while a < cut.length && cut[a].from < g.from {
+      gaps.push(cut[a])
+      a = a + 1
+    }
+    gaps.push(g)
+  }
+  while a < cut.length {
+    gaps.push(cut[a])
+    a = a + 1
+  }
+  return specs
+}
+
+function unquoted(s: string): string { return s.slice(1, s.length - 1) }
+
+// The source over tokens `[lo, hi)` with each gap replaced, on the lines it had; a line holding
+// only a comment is blank.
+function textWithout(gaps: Gap[], src: string, lo: i32, hi: i32): string {
+  const out: string[] = []
+  let line = 1
+  let i = lo
+  let from = -1
+  let g = 0
+  function flush(end: i32) {
+    if from >= 0 { out.push(src.slice(from, end)) }
+    from = -1
+    return 0
+  }
+  while i < hi {
+    const t = P.toks[i]
+    if g < gaps.length && gaps[g].from == i {
+      flush(t.start)
+      out.push(lineBreaks(t.line - line))
+      line = t.line
+      out.push(gaps[g].put)
+      i = gaps[g].to
+      g = g + 1
+      continue
+    }
+    if t.kind == "NEWLINE" || t.kind == "EOF" {
+      flush(t.start)
+      i = i + 1
+      continue
+    }
+    if from < 0 {
+      out.push(if t.line > line { lineBreaks(t.line - line) } else { " " })
+      from = t.start
+    }
+    line = t.line + breaksIn(t.text)
+    i = i + 1
+  }
+  flush(src.length)
+  out.push("\n")
+  return out.join("")
+}
+
+function breaksIn(s: string): i32 {
+  let n = 0
+  if s.length > 1 { for c in s { if c == '\n' { n = n + 1 } } }
+  return n
+}
+
+function digestGaps(gaps: Gap[], lo: i32, hi: i32): i64 {
+  let h: i64 = -3750763034362895579
+  let at = lo
+  for g in gaps {
+    h = digestStr(digestToks(h, at, g.from), g.put)
+    at = g.to
+  }
+  return digestToks(h, at, hi)
 }
 
 // The source name statement `sx` declares as a function or binding, or "".
@@ -171,13 +400,18 @@ function lineBreaks(n: i32): string {
   return s
 }
 
-function digestStr(h: i32, s: string): i32 {
-  let out = h
-  for c in s { out = (out ^ c) * 16777619 }
-  return (out ^ 255) * 16777619
+export function digestText(h: i64): string {
+  return i32ToStr((h >> 32) as% i32) + "." + i32ToStr(h as% i32)
 }
 
-function digestToks(h: i32, a: i32, b: i32): i32 {
+// FNV-1a over `s` and an end mark.
+export function digestStr(h: i64, s: string): i64 {
+  let out = h
+  for c in s { out = (out ^ (c as i64)) * 1099511628211 }
+  return (out ^ 255) * 1099511628211
+}
+
+function digestToks(h: i64, a: i32, b: i32): i64 {
   let out = h
   let i = a
   while i < b {

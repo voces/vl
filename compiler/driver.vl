@@ -1,5 +1,5 @@
 import { initMovesApply } from "./check_init_order"
-import { Iface, ifaceOf, sourceName } from "./iface_store"
+import { Iface, ifaceLets, ifaceOf, sourceName } from "./iface_store"
 import { weCutSet, weStoringSet } from "./check_write_effects"
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
 import { findingSeverity } from "./finding_sev"
@@ -5852,7 +5852,7 @@ function modCompile(emit: i32): i32 {
     }
     return 2
   }
-  if ifaceOn && emit == 0 { ifaceKeep(roots, parsedToks) }
+  if emit == 0 { ifaceKeep(roots, parsedToks) }
   // The elaboration is the last step of check; emit builds from it. From here a demand is late.
   liveFreeze()
   initMovesApply()
@@ -5898,25 +5898,34 @@ function modCompile(emit: i32): i32 {
   return 0
 }
 
-// ── module interfaces (`iface_store.vl`) ──────────────────────────────────────────────────
-// Armed, a clean check keeps every module's interface, by module index.
-let ifaceOn = false
-let ifaces: (Iface | null)[] = []
-// Per module key, the cut functions of the text staged for it, and their summaries.
-let ifaceCuts: {[string]: Iface} = Map()
+// ── module interfaces (`iface_store.vl`, `check_reuse.vl`) ─────────────────────────────────
+// The modules, by key, whose interface a clean check keeps; what it kept; and the interfaces this
+// graph's other modules stand as, by key.
+let ifaceWant: {[string]: boolean} = Map()
+let ifaceGot: {[string]: Iface} = Map()
+let ifaceHeld: {[string]: Iface} = Map()
 
-export function ifaceArm(on: i32): i32 {
-  ifaceOn = on != 0
-  ifaces = []
-  ifaceCuts = Map()
+export function ifaceArm(want: {[string]: boolean}, held: {[string]: Iface}) {
+  ifaceWant = want
+  ifaceGot = Map()
+  ifaceHeld = held
   return 0
 }
+// The interface the last clean check kept for module `key`, or null: that check failed, or an
+// importer decides the module's types.
+export function ifaceKept(key: string): Iface | null { return ifaceGot[key] ?? null }
 
+// Keeps the wanted interfaces, unless this check moved the type of a binding a held one exports.
 function ifaceKeep(roots: i32[], tokEnd: i32) {
-  ifaces = []
-  for _ in modKeys { ifaces.push(null) }
+  ifaceGot = Map()
+  if ifaceWant.length == 0 { return 0 }
+  for m, o in modOrder {
+    const h = ifaceHeld[modKeys[m]]
+    if h != null && ifaceLets(roots[o]) != h.lets { return 0 }
+  }
   weStoringSet(true)
   for m, o in modOrder {
+    if !ifaceWant.has(modKeys[m]) { continue }
     const names: {[string]: boolean} = Map()
     for ii in modImpRowsOf(m) { names[impLocal[ii]] = true }
     for st in progStmtsOf(roots[o]) {
@@ -5925,7 +5934,15 @@ function ifaceKeep(roots: i32[], tokEnd: i32) {
       if n is UnionDecl { names[sourceName(n.udName)] = true }
     }
     const hi = if o + 1 < modLoadStart.length { modLoadStart[o + 1] } else { tokEnd }
-    ifaces[m] = ifaceOf(roots[o], modSrcs[m], modLoadStart[o], hi, names)
+    const f = ifaceOf(roots[o], modSrcs[m], modLoadStart[o], hi, names)
+    if f == null { continue }
+    const deps: string[] = []
+    for spec in f.deps {
+      const key = modImportKeyOf(m, spec)
+      if !strListHas(deps, key) { deps.push(key) }
+    }
+    f.deps = deps
+    ifaceGot[modKeys[m]] = f
   }
   weStoringSet(false)
   return 0
@@ -5941,19 +5958,17 @@ function ifaceCutsFile(roots: i32[]) {
   const fns: i32[] = []
   const sums: string[] = []
   for m, o in modOrder {
-    const c = ifaceCuts[modKeys[m]]
-    if c != null && c.text == modSrcs[m] {
-      const at: {[string]: i32} = Map()
-      for name, k in c.fns { at[name] = k }
-      for st in progStmtsOf(roots[o]) {
-        const n = nodeAt(st)
-        if n is FuncDecl {
-          const k = at[sourceName(n.fnName)]
-          if k != null {
-            fns.push(st)
-            sums.push(c.sums[k])
-          }
-        }
+    const c = ifaceHeld[modKeys[m]]
+    if c == null { continue }
+    const at: {[string]: i32} = Map()
+    for name, k in c.fns { at[name] = k }
+    for st in progStmtsOf(roots[o]) {
+      const n = nodeAt(st)
+      if !(n is FuncDecl) { continue }
+      const k = at[sourceName(n.fnName)]
+      if k != null {
+        fns.push(st)
+        sums.push(c.sums[k])
       }
     }
   }
@@ -5961,32 +5976,23 @@ function ifaceCutsFile(roots: i32[]) {
   return 0
 }
 
-// Module `m`'s interface text for `which` 0, else its cut functions, one per line, for 1.
-function ifacePart(m: i32, which: i32): string {
-  const f = if m < ifaces.length { ifaces[m] } else { null }
-  if f == null { return "" }
-  if which == 0 { return f.text }
-  return f.fns.join("\n") + "\n" + f.sums.join("\n")
+// Per module, the keys its source imports, each once.
+export function modImportTable(): string[][] {
+  const out: string[][] = []
+  for _ in modKeys { out.push([]) }
+  for m, ii in impMod {
+    if impSpecLine[ii] != HOME_EDGE_LINE && !strListHas(out[m], impKey[ii]) { out[m].push(impKey[ii]) }
+  }
+  return out
 }
-let ifacePartS = ""
-export function ifacePartLen(m: i32, which: i32): i32 {
-  ifacePartS = ifacePart(m, which)
-  return ifacePartS.length
+// The key module `m`'s import specifier `spec` names in the last check's graph, or "".
+export function modImportKeyOf(m: i32, spec: string): string {
+  for ii in modImpRowsOf(m) { if impSpec[ii] == spec { return impKey[ii] } }
+  return ""
 }
-export function ifacePartAt(m: i32, which: i32, j: i32): i32 {
-  const c = ifacePartS[j]
-  return c
-}
-export function ifaceDigest(m: i32): i32 {
-  const f = if m < ifaces.length { ifaces[m] } else { null }
-  return if f == null { 0 } else { f.digest }
-}
-// Stages the interface kept for module `m` of the last whole check under its key.
-export function ifaceCutUse(m: i32): i32 {
-  const f = if m < ifaces.length { ifaces[m] } else { null }
-  if f != null { ifaceCuts[modKeys[m]] = f }
-  return 0
-}
+// Whether module `m` was read, and whether it belongs to the entry's own project.
+export function modWasFound(m: i32): boolean { return modFound[m] != 0 }
+export function modIsProject(m: i32): boolean { return !modIsDep(m) && !modIsStdSpec(modKeys[m]) && modKeys[m] != INTR_KEY }
 
 // Whether this compile leaves the dependency declarations it cannot reach unread. An editor's
 // check keeps every std body: completion offers each std declaration from its checked facts, and a banked
