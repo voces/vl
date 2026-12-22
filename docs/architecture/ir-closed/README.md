@@ -102,12 +102,11 @@ order:
    builds get the same proofs.
 
    **Unfoldings.** Invariant: every IR node a caller holds from another module's body lies in an
-   unfolding of that module, which the interface hash's reading 9 covers. One producer decides
-   it, `compiler/unfold.vl:bodyUnfolds` (an exported function whose braced body is at most 96
-   source tokens, read from tokens no pass rewrites); two readers agree on it, the inliner's
-   `oneModule`, which also refuses a callee whose IR holds a copy of a body that does not unfold,
-   and the hash (`compiler/iface_hash.vl`, which hashes the same token span). It prevents an
-   importer's emit depending on a body no reading of its interface hash covers. A callee's
+   unfolding of that module. One producer decides it, `compiler/unfold.vl:bodyUnfolds` (an
+   exported function whose braced body is at most 96 source tokens, read from tokens no pass
+   rewrites); its reader is the inliner's `oneModule`, which also refuses a callee whose IR holds
+   a copy of a body that does not unfold. It prevents an importer's emit depending on a body
+   outside the module's emit interface. A callee's
    field reads copy only at a noted row, so a closed function's record parameter is noted at the
    row its slot is declared at (`compiler/ir_build.vl:buildParams`).
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
@@ -243,8 +242,8 @@ read back from its rep, which names whichever type laid out alike first. A block
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body no reading
-of its interface hash covers. A trap reason mixed into the program's output: a pipe or a test would
+atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
+its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation.
 
