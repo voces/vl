@@ -47,8 +47,10 @@ Under a cast to a float a radix tree is computed at the cast's width and rewritt
 two apart, and a name reads as the constant it holds. A cast settles a join's arms only where every arm
 is an integer constant; any other arm fixes the join's type, which the cast converts. Joined with
 values of one float type, a radix tree folds to its exact value where that float holds it (`radixLeavesAtFloat`). At a
-union with an `i64` and a float member that holds it, `litTreeValueAt` answers that value too, so a join, a delivery, an
-operand and an equality read one value. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+union with an `i64` and no `i32` member a tree is its `i64` pattern at a delivery, a `??` default and an arm alike
+(T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`). An arithmetic or ordering operand beside
+a union with an integer and a float member has one lexeme for each: its exact value at the float and its pattern at the
+`i64` (`cexI64LexNote`); an equality matches the integer alone, so it reads the pattern. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
@@ -113,7 +115,7 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:litTreeAdoptDst` (a literal tree in a value context folded into
   the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly, and adopted
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
-  decimal literal is, at every position that delivers it; `litTreeValueAt` is the one gate, a radix
+  decimal literal is, at every position that delivers it; `litTreeValueAt` is the gate of a delivery, `radixLeavesAtFloat` of an arm, element or return beside one float type, and `radixTreeAtFloatMember` of an operand beside a number union, a radix
   tree at any value context and any integer tree at a float, which the delivery seam's `i64` test
   (`litTreeI64ReadAt`) reads too; a negation over one leaf wider than 32
   bits at a union with both integer members is no such tree, but that leaf's `i64` negated, as at `i64`;
@@ -212,7 +214,7 @@ left operand's width, which the count's spelling does not choose.
 
 Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
 few that round or wrap a tree at the wrong width (a `const` over arithmetic on a kept `const`, a parameter default naming one, an un-annotated `let` over a tree whose value differs by
-width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one, and at a union with an `i64` and a float member, where a tree is its value rather than its `i64` pattern), and one store does not join the width solve.
+width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one), and one store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
 An assignment in a string hole gives a radix literal 64 bits. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and

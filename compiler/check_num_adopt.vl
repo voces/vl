@@ -556,12 +556,6 @@ function litTreeValueAt(ix: i32, dstTy: i32): Cex | null {
   } else if radixOpTree(ix) && !radixIntValueCtx(dstTy) {
     if radixCtxWidth(dstTy) != 64 { return null }
     const v = radixTreeExact(ix, 64)
-    // Beside a float member that holds it, or a hole a pin may make one, it is its value.
-    if v != null
-      && cexFitsSigned(v, 64)
-      && (tyHasHole(dstTy) || cexFloatMemberAt(v, dstTy) >= 0) {
-      return v
-    }
     // A tree that wraps is kept: a use that reads it as a value may still take it.
     const w = cexEvalWide(ix, 64, false)
     if v == null || !cexOk(w) || v.cxNeg != w.cxNeg { return null }
@@ -810,6 +804,16 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
   const parens: i32[] = []
   numJoinTree(ix, t, sum, nodes, ends, kind, parens)
   const keeps = numJoinFold(nodes, ends, kind, true, t)
+  // A tail's context is the type of the others (T3.6), so a tree's own `i64` makes none.
+  const typed: i32[] = []
+  for lf in nodes {
+    if !radixOpTree(lf)
+      && numLitOwnTy(lf) < 0
+      && !nodeIsValueJoin(parenPeelIx(lf)) {
+      flattenVariantsInto(nonNullTy(nodeTyOf(lf)), typed)
+    }
+  }
+  const wide = i32ListHas(typed, TY_I64)
   let heldTo = 0
   let k = 1
   while k < nodes.length {
@@ -820,7 +824,7 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
     if kind[k] == NJ_LEAF && (k >= heldTo || bn >= 0) {
       const lt = if bn >= 0 { bn } else { t }
       numLitAdoptPart(nodes[k], lt)
-      joinTreeTailAdopt(nodes[k], lt)
+      joinTreeTailAdopt(nodes[k], lt, wide)
     }
     k = k + 1
   }
@@ -835,9 +839,34 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
 
 // A join tail that is a tree of literals computes at the join's type `t`, as a bare literal
 // tail is built there, so `if c { 0xFFFFFFFF % 7 } else { 3000000000 }` is 3 (spec T3.6).
-function joinTreeTailAdopt(lf: i32, t: i32) {
+function joinTreeTailAdopt(lf: i32, t: i32, wide: boolean) {
   if nodeTyOf(lf) == t { return 0 }
+  // A parameter beside it may be a float at a call, which reads its value.
+  if !wide && radixTreeAtFloatMember(lf, t, tyHasHole(t)) { return 0 }
   return litTreeAdoptDst(lf, t)
+}
+
+// Folds the literal tree `ix`, a radix one or one typed `i64`, an operand or arm beside a value of
+// type `t`, into its exact value's `i64` literal where a float member of `t` holds that value, or
+// `hole`, a call may make one: the float reads its value, not its pattern. A tree of the 32-bit
+// context `t` keeps its pattern (T2.3). Whether it folded.
+export function radixTreeAtFloatMember(
+  ix: i32,
+  t: i32,
+  hole: boolean,
+): boolean {
+  if adoptUnrecorded() { return false }
+  if radixCtxWidth(t) != 64 && nodeTyOf(ix) != TY_I64 { return false }
+  // A tree over a folded radix operand is typed `i64` and spells no radix literal.
+  if !radixOpTree(ix) && (nodeTyOf(ix) != TY_I64 || litTreeOps(ix) < 1) {
+    return false
+  }
+  const v = radixTreeExact(ix, 64)
+  if v == null || !cexFitsSigned(v, 64) { return false }
+  if cexFloatMemberAt(v, t) < 0 && !hole { return false }
+  cexRewrite(ix, v)
+  if !cexFitsSigned(v, 32) { litTreeAdopt(ix, TY_I64) }
+  return true
 }
 
 // The kinds of a `numJoinTree` node: a value, an `if` or `match` walked, or an inner join whose
