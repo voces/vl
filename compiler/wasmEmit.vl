@@ -411,6 +411,7 @@ import {
   emitFailed,
   emitRootIx,
   envCacheFes,
+  externIdxAt,
   fRecRetTy,
   fRetKind,
   fRetVoid,
@@ -434,6 +435,7 @@ import {
   fnParent,
   fnStmts,
   fnTableSlot,
+  fsIdxAt,
   gHelpAsFail,
   gHelpInitFail,
   gHelpRvSync,
@@ -669,6 +671,8 @@ import {
 import {
   MEM_OFFSET_MAX,
   atomicIntrinsicIsVoid,
+  fsArgIsI64,
+  fsIntrinsicArity,
   fsIntrinsicSlot,
   fsRetIsVoid,
   memOffsetLexValue,
@@ -726,8 +730,11 @@ import {
   callIsNever,
   declNameTokOf,
   elseIfLink,
+  externArityAt,
   externGlobalCount,
   externLinkOf,
+  externParamAt,
+  externRetIsVoid,
   getDeclPropOf,
   hasNamedArgs,
   i32ToStr,
@@ -8107,11 +8114,6 @@ export function refIfArmOf(
   return "noValue"
 }
 
-// ── nullable / value-union if-expression in binding-init position ─────────────
-// `const x: i32 | null = if c then 5 else null` lowers as a void `if` whose every arm
-// writes the binding's own local directly — no value-typed-if blocktype and no scratch
-// slot needed, since the destination local is the stash. `rep` 0 is the value-union box, 1 a `string | null` ref; `boolean | null` is not a supported local rep here yet.
-
 // ── the union-box binding sink ────────────────────────────────────────────────
 // `const u: A | B = if c { a } else { b }` needs the box built once after the merge, not
 // once per arm plus a pre-seed (three allocation sites means Heap2Local can scalarize none
@@ -9157,6 +9159,32 @@ export function hostCallNamed(c: Call, fnIx: i32): boolean {
   if !(f is Ident) { return false }
   if fsIntrinsicSlot(f.identName) >= 0 { return true }
   return externLinkOf(f.identName) >= 0 && !identNameIsUserBound(c.callFn, fnIx)
+}
+
+// How a host import's call is written: import `hpImport` (-1 for none), each argument's prim where
+// it is declared a wide number and "" elsewhere, and whether it returns nothing.
+export type HostCallPlan = { hpImport: i32, hpPrims: string[], hpVoid: boolean }
+
+// The plan of host import `name`, a floor intrinsic or an extern.
+export function hostCallPlan(name: string): HostCallPlan {
+  const prims: string[] = []
+  const fs = fsIntrinsicSlot(name)
+  if fs >= 0 {
+    for i in 0 until fsIntrinsicArity(fs) {
+      prims.push(if fsArgIsI64(fs, i) { "i64" } else { "" })
+    }
+    return { hpImport: fsIdxAt(fs), hpPrims: prims, hpVoid: fsRetIsVoid(fs) }
+  }
+  const ex = externLinkOf(name)
+  for i in 0 until externArityAt(ex) {
+    const p = externParamAt(ex, i)
+    prims.push(if p == "i64" || p == "f64" || p == "f32" { p } else { "" })
+  }
+  return {
+    hpImport: externIdxAt(ex),
+    hpPrims: prims,
+    hpVoid: externRetIsVoid(ex),
+  }
 }
 
 // Whether call `c` names the `__trap__` intrinsic: the spelling, with no binding in scope owning
@@ -12425,7 +12453,7 @@ export function lvTailAssigns(s: WhileStmt): boolean {
   return false
 }
 
-// Legacy's full unroll of range loop `s` (statement `stmtIx` of `fnIx`): its first value, its
+// The full unroll of range loop `s` (statement `stmtIx` of `fnIx`): its first value, its
 // step and its trip count; none for a loop it does not unroll. A getter's constant range is
 // always unrolled, so its lowering holds no loop (§D3a).
 export function forRangeUnrollPlan(s: ForRange, stmtIx: i32, fnIx: i32): i32[] {

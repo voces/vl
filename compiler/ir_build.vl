@@ -1,4 +1,5 @@
 import { instReadsHeldUnwritten } from "./inst_built_row"
+import { primTyIxOfName } from "./check_decl_scan"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
@@ -327,10 +328,6 @@ import {
   callIsNever,
   condLitTrue,
   exprExits,
-  externArityAt,
-  externLinkOf,
-  externParamAt,
-  externRetIsVoid,
   fnDeclIsOpen,
   fnNameIsLambda,
   hasNamedArgs,
@@ -601,6 +598,7 @@ import {
   holderPickOf,
   holeBoxTyAt,
   hostCallNamed,
+  hostCallPlan,
   idxCellReadIsNull,
   idxStoreNullUnitUnstamped,
   idxStoreSiteBoxes,
@@ -637,6 +635,7 @@ import {
   mapSetValArmOf,
   mapSoftTwinTagFail,
   mapUnboxTailTy,
+  memAccessCallNamed,
   memAddrPlanWith,
   memCallArg,
   memConstFoldShapeK,
@@ -1093,7 +1092,6 @@ import {
   emitSoftAt,
   emitSoftFail,
   emitSoftMsg,
-  externIdxAt,
   fRecRetTy,
   fRetKind,
   fRetStructIdx,
@@ -1105,7 +1103,6 @@ import {
   fnValUsed,
   fnrepIsMinted,
   fnrepOriginOf,
-  fsIdxAt,
   gConstExprEmit,
   gInitProgAfter,
   gInitProgIdx,
@@ -1166,31 +1163,7 @@ import {
   sidOfNode,
 } from "./symbols"
 import { regionSplitOf } from "./binding_regions"
-import {
-  MemRow,
-  SIMD_SIG_SHUF16,
-  SIMD_SIG_SHUF4,
-  atomicOperandPrim,
-  atomicResultPrim,
-  atomicRow,
-  fsArgIsI64,
-  fsArgIsU8List,
-  fsIntrinsicArity,
-  fsIntrinsicSlot,
-  fsRetIsVoid,
-  memOffsetBaseArity,
-  memOffsetLexValue,
-  memRowOf,
-  numIntrOpsOf,
-  simdOperandPrim,
-  simdResultPrim,
-  simdRow,
-  simdRowIsMem,
-  simdRowLaneMax,
-  simdRowOp,
-  simdRowSig,
-} from "./check_intrinsics"
-import { u8LexValue } from "./check_literals"
+import { intrinsicOf, memOffsetLexValue } from "./check_intrinsics"
 import { shruCarrier32At } from "./check_num_lit_state"
 import {
   charLitCp,
@@ -1271,8 +1244,6 @@ import {
 import {
   T,
   TY_BOOL,
-  TY_F32,
-  TY_F64,
   TY_I32,
   TY_I64,
   TY_NEVER,
@@ -9232,14 +9203,13 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // `emitHolderCall` routes it.
   if holderCallSigs(ix, ibFnIx).length > 0 { return holderCallRhs(b, c, ix) }
   if arrCopyCallNamed(c, ibFnIx) { return missRhs("list copy value") }
-  const mem = memRowOf(cf.identName)
-  if mem != null && !identNameIsUserBound(c.callFn, ibFnIx) {
-    return memAccessBuilt(b, c, ix, mem)
-  }
   if memOpCallNamed(c, ibFnIx) { return memOpRhs(b, c, ix) }
-  if simdCallNamed(c, ibFnIx) { return simdRhs(b, c, cf, ix) }
-  if atomicCallNamed(c, ibFnIx) { return atomicRhs(b, c, cf, ix) }
-  if truncSatCallNamed(c, ibFnIx) { return numIntrRhs(b, c, cf, ix) }
+  if memAccessCallNamed(c, ibFnIx)
+    || simdCallNamed(c, ibFnIx)
+    || atomicCallNamed(c, ibFnIx)
+    || truncSatCallNamed(c, ibFnIx) {
+    return intrinsicRhs(b, c, cf.identName, ix)
+  }
   if cf.identName == "__log__" && !identNameIsUserBound(c.callFn, ibFnIx) {
     return logCallRhs(b, c, ix)
   }
@@ -9254,7 +9224,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     if cf.identName == "fromCodePoint" || cf.identName == "fromCodePoints" {
       return fromCpRhs(b, c, cf, ix)
     }
-    return numIntrRhs(b, c, cf, ix)
+    return intrinsicRhs(b, c, cf.identName, ix)
   }
   // A call through a binding this instance types `null`, which no closure route takes, is the
   // dead branch legacy's `emitCallCoreUserFn` writes as `unreachable`.
@@ -11234,116 +11204,122 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
   return r
 }
 
-// The immediates of SIMD call `c` of row `row`: a lane row's index, a byte shuffle's sixteen
-// lanes, or the bytes of a 32-bit lane shuffle's four; none for any other row.
-function simdImmsOf(c: Call, row: i32): i32[] {
-  const out: i32[] = []
-  if simdRowLaneMax(row) < 0 { return out }
-  const sig = simdRowSig(row)
-  const from = if sig == SIMD_SIG_SHUF4 || sig == SIMD_SIG_SHUF16 { 2 } else { 1 }
-  for a in c.callArgs.slice(from, if from == 1 { 2 } else { c.callArgs.length }) {
-    const e = nodeAt(unwrapParen(a))
-    const v = if e is NumLit { u8LexValue(e.numText) } else { -1 }
-    if sig == SIMD_SIG_SHUF4 {
-      for k in 0 until 4 { out.push(v * 4 + k) }
-    } else {
-      out.push(v)
+// Builds operands `ixs[args.length..]` of a call into `b` in order, each converted to its prim in
+// `prims` before the next runs ("" takes it as it stands), then stages them. `args` and `starts`
+// hold those already built. False, with miss `why` or an operand's own, where one cannot be.
+function primOperands(
+  b: i32[],
+  ixs: i32[],
+  prims: string[],
+  starts: i32[],
+  args: Opnd[],
+  why: string,
+): boolean {
+  for k in args.length until ixs.length {
+    const want = prims[k]
+    starts.push(b.length)
+    let v = irBExpr(b, ixs[k])
+    if ibMiss != "" { return false }
+    if (want == "i64" || want == "f64") && repPrim(irBOpRep(v)) != want {
+      const wt = primTyIxOfName(want)
+      v = irConvert(b, v, repNodeOfTy(wt), wt, ixs[k])
+      if ibMiss != "" { return false }
     }
+    if want != "" && repPrim(irBOpRep(v)) != want {
+      missRhs(why)
+      return false
+    }
+    args.push(v)
   }
-  return out
+  return stageOperands(b, starts, args, ixs)
 }
 
-// A SIMD intrinsic: a memory row's access, else each value operand at the prim its row names
-// (`simdOperandPrim`), a lane index being an immediate.
-function simdRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
-  const row = simdRow(f.identName)
-  if simdRowIsMem(row) {
-    return memAccessBuilt(
-      b,
-      c,
-      ix,
-      {
-        mrOp: 0xfd00 | simdRowOp(row),
-        mrAlign: 0,
-        mrBase: memOffsetBaseArity(f.identName),
-        mrPrim: "v128",
-      },
-    )
-  }
-  const args: Opnd[] = []
-  const want: string[] = []
-  const starts: i32[] = []
-  const ixs: i32[] = []
-  let i = 0
-  while i < c.callArgs.length {
-    const p = simdOperandPrim(row, i)
-    if p != "" {
-      starts.push(b.length)
-      ixs.push(c.callArgs[i])
-      args.push(irBExpr(b, c.callArgs[i]))
-      want.push(p)
+// Intrinsic `name` called at `ix`, by its row (`intrinsicOf`): a numeric one, a memory access, an
+// atomic (a fence has no operand), else a vector op over its value operands, whose lane and shuffle
+// indices are immediates, a 32-bit lane shuffle's written as the bytes of each lane.
+function intrinsicRhs(b: i32[], c: Call, name: string, ix: i32): Rhs {
+  const it = intrinsicOf(name)
+  if it == null { return missRhs("intrinsic operand width") }
+  if it.inOps.length > 0 { return numIntrRhs(b, c, name, it.inOps, ix) }
+  const prims = it.inPrims
+  const pre = it.inOp >> 8
+  if !it.inMem && pre == 0xfd {
+    const ixs: i32[] = []
+    const want: string[] = []
+    const imms: i32[] = []
+    for k in 0 until prims.length {
+      const a = c.callArgs[k]
+      if prims[k] != "" {
+        ixs.push(a)
+        want.push(prims[k])
+      } else if !rangeConstIs(a, ibFnIx) || rangeConstVal(a, ibFnIx) < 0 {
+        return missRhs("simd lane immediate")
+      } else if prims.length == 6 {
+        for i in 0 until 4 { imms.push(rangeConstVal(a, ibFnIx) * 4 + i) }
+      } else {
+        imms.push(rangeConstVal(a, ibFnIx))
+      }
     }
-    i = i + 1
-  }
-  if ibMiss != "" { return missRhsKept() }
-  if (!stageOperands(b, starts, args, ixs)) { return missRhsKept() }
-  i = 0
-  while i < args.length {
-    if repPrim(irBOpRep(args[i])) != want[i] {
-      return missRhs("simd operand coercion")
+    const args: Opnd[] = []
+    if !primOperands(b, ixs, want, [], args, "simd operand coercion") {
+      return missRhsKept()
     }
-    i = i + 1
+    return {
+      sdArgs: args,
+      sdOp: it.inOp & 255,
+      sdImm: imms,
+      sdPrims: want,
+      sdResPrim: it.inRes,
+    }
+  }
+  const none: MemOpnds = { moOpnds: [], moSlot: -1, moOff: 0 }
+  const o = if prims.length == 0 { none } else { memOperands(b, c, ix, prims) }
+  if o == null { return missRhsKept() }
+  if pre == 0xfe {
+    return {
+      amArgs: o.moOpnds,
+      amOp: it.inOp & 255,
+      amAlign: it.inAlign,
+      amPrims: prims,
+      amResPrim: it.inRes,
+      amSlot: o.moSlot,
+      amOff: o.moOff,
+    }
   }
   return {
-    sdArgs: args,
-    sdOp: simdRowOp(row),
-    sdImm: simdImmsOf(c, row),
-    sdPrims: want,
-    sdResPrim: simdResultPrim(row),
+    mmArgs: o.moOpnds,
+    mmOp: it.inOp,
+    mmAlign: it.inAlign,
+    mmPrim: if it.inRes != "" { it.inRes } else { prims[1] },
+    mmSlot: o.moSlot,
+    mmOff: o.moOff,
   }
 }
 
-// The declared width of argument `i` of host import `fs` (a floor slot, else -1) or extern `ex`,
-// where it is a wide number: i64, f64 or f32; "" for any other.
-function hostParamWide(fs: i32, ex: i32, i: i32): string {
-  if fs >= 0 {
-    return if fsArgIsI64(fs, i) && !fsArgIsU8List(fs, i) { "i64" } else { "" }
-  }
-  const p = externParamAt(ex, i)
-  return if p == "i64" || p == "f64" || p == "f32" { p } else { "" }
-}
-
-// A host call: each argument as it stands, a wide number already at its declared width, then the
-// import's `call`. A call of an import with no slot or another arity is a miss.
+// A host call: each argument, a wide number at its declared width, then the import's `call`. A
+// call of an import with no slot or another arity is a miss.
 function hostCallRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
-  const fs = fsIntrinsicSlot(f.identName)
-  const ex = if fs >= 0 { -1 } else { externLinkOf(f.identName) }
-  const imp = if fs >= 0 { fsIdxAt(fs) } else { externIdxAt(ex) }
-  const arity = if fs >= 0 { fsIntrinsicArity(fs) } else { externArityAt(ex) }
-  if imp < 0 || arity != c.callArgs.length { return missRhs("host call plan") }
+  const h = hostCallPlan(f.identName)
+  if h.hpImport < 0 || h.hpPrims.length != c.callArgs.length {
+    return missRhs("host call plan")
+  }
   const args: Opnd[] = []
-  const starts: i32[] = []
-  for a in c.callArgs {
-    starts.push(b.length)
-    args.push(irBExpr(b, a))
+  if !primOperands(
+      b,
+      c.callArgs,
+      h.hpPrims,
+      [],
+      args,
+      "host call operand coercion",
+    ) {
+    return missRhsKept()
   }
-  if ibMiss != "" { return missRhsKept() }
-  if (!stageOperands(b, starts, args, c.callArgs)) { return missRhsKept() }
-  let i = 0
-  while i < args.length {
-    const w = hostParamWide(fs, ex, i)
-    if w != "" && repPrim(irBOpRep(args[i])) != w {
-      return missRhs("host call operand coercion")
-    }
-    i = i + 1
-  }
-  const r: Rhs = {
-    chImport: imp,
+  return {
+    chImport: h.hpImport,
     chArgs: args,
-    chVoid: if fs >= 0 { fsRetIsVoid(fs) } else { externRetIsVoid(ex) },
+    chVoid: h.hpVoid,
     chNever: callEndsNeverHere(ix),
   }
-  return r
 }
 
 // `__log__(offset, length)` as `emitCallCoreLog` writes it: both operands as they stand, then a
@@ -11424,16 +11400,14 @@ function numIntrWidth(c: Call, ix: i32, ops: i32[]): i32 {
 
 // A numeric intrinsic: each operand delivered at the width it computes at, then its one
 // instruction, or an integer `abs`/`min`/`max`'s select.
-function numIntrRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
-  const nm = f.identName
-  const ops = numIntrOpsOf(nm)
+function numIntrRhs(b: i32[], c: Call, nm: string, ops: i32[], ix: i32): Rhs {
   const w = numIntrWidth(c, ix, ops)
   if w < 0 || c.callArgs.length == 0 {
     return missRhs("intrinsic operand width")
   }
   const sel: NumIntrSel = if ops[w] != 0 { "op" } else if nm == "abs" { "abs" } else if nm == "min" { "min" } else { "max" }
   const want = NUM_PRIMS[w]
-  const dst = if w > 0 { repNodeOfTy([TY_I32, TY_I64, TY_F32, TY_F64][w]) } else { -1 }
+  const dst = if w > 0 { repNodeOfTy(primTyIxOfName(want)) } else { -1 }
   const args: Opnd[] = []
   const starts: i32[] = []
   for a in c.callArgs {
@@ -11653,9 +11627,9 @@ function mfCallbackReps(f: Opnd, cbFe: i32): i32[] {
 function mfBackElemTy(recv: i32, er: i32): i32 {
   if !(heldAsBox(er) || strNullable(er) || refNullable(er)) { return -1 }
   const k = exprListRep(recv, ibFnIx)
-  if k == "f64list" { return TY_F64 }
+  if k == "f64list" { return primTyIxOfName("f64") }
   if k == "i64list" { return TY_I64 }
-  if k == "f32list" { return TY_F32 }
+  if k == "f32list" { return primTyIxOfName("f32") }
   if k != "list" { return -1 }
   if arrElemIsNullUnitAt(recv, ibFnIx) { return TY_NULL }
   if arrElemIsNulBoolAt(recv, ibFnIx) { return mkNullableTy(TY_BOOL) }
@@ -12272,8 +12246,8 @@ function trapMessage(b: i32[], arg: i32, ix: i32): string {
   return ""
 }
 
-// `__trap__(msg?)` read as a value: its message streamed, then legacy's `unreachable` for the
-// value, padded where the call ends a `never` (`emitCallCoreTrap`, `callEndsNeverHere`).
+// `__trap__(msg?)` read as a value: its message streamed, then `unreachable` for the value, padded
+// where the call ends a `never` (`callEndsNeverHere`).
 function trapCallRhs(b: i32[], c: Call, ix: i32): Rhs {
   if c.callArgs.length > 1 { return missRhs("trap arguments") }
   if c.callArgs.length == 1 {
@@ -15585,7 +15559,7 @@ function arrNewDefault(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
 }
 
 // The address plan of memory call `c` (`base` declared operands) over the fold rows this function
-// has derived (`foldLetAt`), as `memAddrPlanOf` answers it over legacy's own table.
+// has derived (`foldLetAt`).
 function irBAddrPlan(c: Call, base: i32): MemAddrPlan {
   return memAddrPlanWith(
     c,
@@ -15649,8 +15623,7 @@ function addrPlanAt(ap: MemAddrPlan, ix: i32): i32 {
 type MemOpnds = { moOpnds: Opnd[], moSlot: i32, moOff: i64 }
 
 // The operands of memory call `c` at node `ix` at `prims`, the address's i32 first: the address
-// along its plan (`addrPlanRead`), then each value, a narrower number widened to its prim as the
-// checker permits. Null on a miss.
+// along its plan (`addrPlanRead`), then each value (`primOperands`). Null on a miss.
 function memOperands(
   b: i32[],
   c: Call,
@@ -15665,47 +15638,14 @@ function memOperands(
     missRhs("memory address bad")
     return null
   }
-  for k in 1 until prims.length {
-    const a = memCallArg(c, prims.length, k)
-    starts.push(b.length)
-    ixs.push(a)
-    args.push(irBExpr(b, a))
-  }
-  if ibMiss != "" || !stageOperands(b, starts, args, ixs) { return null }
-  for k in 0 until prims.length {
-    const want = prims[k]
-    const wt = if want == "i64" { irTyI64() } else if want == "f64" { irTyF64() } else { -1 }
-    if wt >= 0 && repPrim(irBOpRep(args[k])) != want {
-      args[k] = irConvert(b, args[k], repNodeOfTy(wt), wt, ixs[k])
-    }
-    if ibMiss != "" || repPrim(irBOpRep(args[k])) != want {
-      missRhs("memory access operand coercion")
-      return null
-    }
+  for k in 1 until prims.length { ixs.push(memCallArg(c, prims.length, k)) }
+  if !primOperands(b, ixs, prims, starts, args, "memory access operand coercion") {
+    return null
   }
   return {
     moOpnds: args,
     moSlot: if ap.maArm == "fold" { ap.maRest } else { -1 },
     moOff: ap.maOff,
-  }
-}
-
-// Load or store call `c` at node `ix`, written as row `m`.
-function memAccessBuilt(b: i32[], c: Call, ix: i32, m: MemRow): Rhs {
-  const o = memOperands(
-    b,
-    c,
-    ix,
-    if m.mrBase == 2 { ["i32", m.mrPrim] } else { ["i32"] },
-  )
-  if o == null { return missRhsKept() }
-  return {
-    mmArgs: o.moOpnds,
-    mmOp: m.mrOp,
-    mmAlign: m.mrAlign,
-    mmPrim: m.mrPrim,
-    mmSlot: o.moSlot,
-    mmOff: o.moOff,
   }
 }
 
@@ -15715,32 +15655,11 @@ function zextLoadRead(b: i32[], ix: i32, rep: i32): Opnd {
   const c = zextLoadOf(ix, ibFnIx)
   if c < 0 || c >= P.nodes.length { return irBMiss("zero-extending load node") }
   const n = nodeAt(c)
-  const m = memRowOf(zextLoadName(c))
-  if !(n is Call) || m == null { return irBMiss("zero-extending load node") }
+  if !(n is Call) { return irBMiss("zero-extending load node") }
   if repPrim(rep) != "i64" { return irBMiss("zero-extending load rep") }
-  const r = memAccessBuilt(b, n, c, m)
+  const r = intrinsicRhs(b, n, zextLoadName(c), c)
   if ibMiss != "" { return irBMiss(ibMiss) }
   return irBLetTemp(b, r, ix, rep)
-}
-
-// An atomic intrinsic over its address and values at its row's prims. A fence has no operand.
-function atomicRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
-  const row = atomicRow(f.identName)
-  const prims: string[] = []
-  for k in 0 until memOffsetBaseArity(f.identName) {
-    prims.push(atomicOperandPrim(row, k))
-  }
-  const none: MemOpnds = { moOpnds: [], moSlot: -1, moOff: 0 }
-  const o = if prims.length == 0 { none } else { memOperands(b, c, ix, prims) }
-  if o == null { return missRhsKept() }
-  return {
-    amArgs: o.moOpnds,
-    amRow: row,
-    amPrims: prims,
-    amResPrim: atomicResultPrim(row),
-    amSlot: o.moSlot,
-    amOff: o.moOff,
-  }
 }
 
 // `__array_copy__(dst, dstAt, src, srcAt, count)`: the five operands as they stand, two lists of
@@ -22394,7 +22313,18 @@ function forRangeStmt(b: i32[], n: ForRange, ix: i32) {
   if shape is CopyFact {
     copyPrologue(blockBody, shape, ix)
   } else if shape is UnrollFact && shape.ufVar == v {
-    unrolledMain(b, blockBody, shape, ix, n.frBody, n.frLabel, brk, ix, -1)
+    unrolledMain(
+      b,
+      blockBody,
+      shape,
+      ix,
+      n.frBody,
+      n.frLabel,
+      brk,
+      ix,
+      -1,
+      wraps,
+    )
     if ibMiss != "" { return 0 }
   }
   irBNode(blockBody, { lpLabel: top, lpBody: loopBody }, -1, ibNoValue, ix)
@@ -22478,7 +22408,8 @@ function copyStart(out: i32[], base: i32, k: i64, ix: i32): Opnd {
 // A partial unroll's main loop (`irUnrollFact`) into `out`, before the rolled loop: while
 // `v < bound - d`, `UNROLL_COPIES` copies of `body`, copy `k` reading `v + k`, then `v` steps by
 // the copy count; `bound - d` is computed once, guarded where it could wrap. `break` leaves `brk`,
-// `continue` ends its copy; `skip`, when not -1, is the body's closing step, left out.
+// `continue` ends its copy; `skip`, when not -1, is the body's closing step, left out. Where
+// `wraps`, the bound may be the last i32, so the rolled loop, which exits there, runs the last trips.
 function unrolledMain(
   b: i32[],
   out: i32[],
@@ -22489,10 +22420,11 @@ function unrolledMain(
   brk: i32,
   ix: i32,
   skip: i32,
+  wraps: boolean,
 ): i32 {
   const ri = repNodeOfTy(TY_I32)
   const v = fa.ufVar
-  const d = if fa.ufLe { UNROLL_COPIES - 2 } else { UNROLL_COPIES - 1 }
+  const d = if fa.ufLe && !wraps { UNROLL_COPIES - 2 } else { UNROLL_COPIES - 1 }
   const intMin = -2147483647 - 1
   const bo = fa.ufBound
   // A copy's access is proven by the slack fact only under its own list's length; otherwise each
@@ -22972,6 +22904,7 @@ function whileStmt(b: i32[], n: WhileStmt, ix: i32) {
         brk,
         ix,
         last,
+        false,
       )
       if ibMiss != "" { return 0 }
     }
@@ -23550,7 +23483,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     if exprIsIfStmt(n.letInit) && letIfPerArm(b, n, v) { return 0 }
     // Legacy's own binding arm reads a union-valued map's box past `emitExpr`, banking no
     // element-read row (`letNulMapReadUnionBox`).
-    // A `const` legacy keeps the bounded part of for later memory addresses (`emitLetPlainInit`).
+    // A `const` whose bounded part later memory addresses read.
     const mk = foldLetK(n, ix)
     if mk >= 0 { return foldLetAt(b, n, ix, v, mk) }
     if letOfUnwrittenNarrowedRead(n, ix, v) { return irBMiss("narrowed read") }
