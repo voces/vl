@@ -3,8 +3,10 @@ import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import {
   TEST_MAYBE,
   elabCalleeIdsIn,
+  elabCapLive,
   elabPinsClosed,
   elabPinsClosedSet,
+  instWriteSiteNote,
 } from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
@@ -216,7 +218,6 @@ import {
   fnSlotAtomToString,
   fnSlotNulDiffers,
   isOpenMemberOf,
-  listElemUnbound,
   mapKeyUnsupportedMsg,
   minMaxPinOk,
   negInAnnotationMsg,
@@ -352,6 +353,7 @@ import {
   holeNarHoleOf,
   instAllocSlotEntry,
   instAllocSlotWhich,
+  listElemUnbound,
   narClashDemandNote,
   narPinApply,
   narPinLive,
@@ -360,6 +362,11 @@ import {
   noteHoleLink,
   noteOutsideFix,
   noteRowWritten,
+  noteSettledRow,
+  rowSettled,
+  rowWritten,
+  unresolvedHole,
+  unwrittenMark,
 } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
@@ -735,6 +742,7 @@ import {
   tyBearsNull,
   tyChildrenOf,
   tyClosedDeep,
+  tyCycleBump,
   tyElemOf,
   tyElemOpen,
   tyElseBase,
@@ -1495,6 +1503,10 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
     }
     // Every other destination is lined up against the source's shape below.
     TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
+  }
+  // An open collection an unwritten one closes holds no write either.
+  if unresolvedHole(srcTy) && rowSettled(dstTy) && !rowWritten(srcTy) {
+    noteSettledRow(srcTy)
   }
   match s {
     TyNullable => {
@@ -4621,10 +4633,12 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
   }
   // The placeholder registered above is now filled in place (its field arrays are `fnames`/`ftys`)
   // — an existing arena entry changed shape. A cyclic instance's fields reached the empty row,
-  // so its fill is not fresh; the test is uncached, as an outer fill may close the cycle late.
-  tyMutBump(if tyMayReachSelf(resIx) { -1 } else { resIx }, -1)
+  // so its fill is not fresh here; the test is uncached, as an outer fill may close the cycle late.
+  const cyclic = tyMayReachSelf(resIx)
+  if !cyclic { tyMutBump(resIx, -1) }
   tyAppScopeEnd()
   tyFreshEnd()
+  if cyclic { tyCycleBump(resIx) }
   tpEnvTruncate(envAt)
   const openAt = gaOpenStart[gaOpenStart.length - 1]
   while gaOpenFlat.length > openAt { gaOpenFlat.pop() }
@@ -10096,6 +10110,7 @@ export function holeSlotLateRun() {
 // collection to: a demand on that collection (`narPinDemandAt`).
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
+  if elabCapLive() { instWriteSiteNote(ix) }
   if narClashDemandNote(recv, ix) { return 0 }
   return narPinDemandAt(recv, ix)
 }
@@ -10201,7 +10216,13 @@ export function narrowDemandsJudge(
       }
       if !apart {
         const clash = narPinApply(fitRow[k], m)
-        if clash > 0 { narPinClash(fitRow[k], clash, ix) }
+        if clash > 0 {
+          narPinClash(fitRow[k], clash, ix)
+        }
+        // The arm reads the collection without writing it.
+        else if tyAt(m) is TyMap {
+          noteSettledRow(m)
+        }
       }
     }
     k = k + 1
@@ -14235,6 +14256,14 @@ export function bindGenWalk(
     if have < 0 {
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
+    } else if (
+      unwrittenMark(have) != ""
+      && (tySame(have, atIx)
+        || unresolvedHole(have) && (tyAt(atIx) is TyArray || tyAt(atIx) is TyMap))
+      && unwrittenMark(atIx) == ""
+    ) {
+      // An unwritten collection meeting a written one at one variable is of the written type.
+      bgRebind(bNames, bTys, e.tvName, atIx)
     } else if bgCallArg && bgOpenBinding(have) && !tyHasTyVar(atIx) {
       // A hole of the body being checked beside a later number binds as the two do at each pin
       // (T9.6). Any other open hole an earlier argument bound (a call result's own parameter),
@@ -16693,7 +16722,7 @@ function fillUnionDeclMembers(
     // is fresh in its application's scope unless its members reached it, as `applyGenAliasTys`'s
     // record fill decides.
     noteUnionMembers(members)
-    tyMutBump(if tyMayReachSelf(row) { -1 } else { row }, -1)
+    if tyMayReachSelf(row) { tyCycleBump(row) } else { tyMutBump(row, -1) }
     if resolvedAny && members.length == 0 {
       unionDeclNeverErr(sx, sd, variants)
     }
@@ -16795,7 +16824,7 @@ export function nulFoldTieKnots(stmts: i32[]) {
 function nulFoldTieRecord(m: i32) {
   const seen: i32[] = []
   nulFoldTieRecordGo(m, seen)
-  tyMutBump(-1, -1)
+  tyCycleBump(m)
   return 0
 }
 

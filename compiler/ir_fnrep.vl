@@ -302,6 +302,7 @@ import {
   elabKeyAtPins,
   elabKeyAtPos,
   elabKeyCheckParamTys,
+  elabKeyServesOver,
   elabKeySig,
   elabMemberKeyAt,
   elabSrcDecl,
@@ -3001,10 +3002,26 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   return if sigRefuses(own, sg) { 0 } else { 1 }
 }
 
+// The unit of member `d` at slot `fe`'s parameter types that serves its calls and `fe`'s
+// (`elabKeyServesOver`), one entry answering both; negative for none.
+function unitServingToo(d: i32, fe: i32): i32 {
+  const own = if fe >= 0 { elabKeyAtPos(fe) } else { -1 }
+  if own < 0 { return -1 }
+  const ps = elabKeyCheckParamTys(own)
+  for k in ekByDecl[elabSrcDecl(d)] ?? [] {
+    if ekParent[k] == ekParent[own]
+      && elabKeyServesOver(k, own)
+      && sameTys(elabKeyCheckParamTys(k), ps) {
+      return unitAtKey(d, slotOfDecl(d, -1), k)
+    }
+  }
+  return -1
+}
+
 // The unit a creation of member declaration `d` (-1 none; slot `fe`, own type `own`) is called
-// through at closed key type `t`, as a conversion entry: its own where it fits at a key other than
-// its own (`ownKey`), else, for a member with no environment, its declaration's unit keyed at `t`
-// (`memberUnitAtTy`); -1 for its own entry, or none.
+// through at closed key type `t`: its own where it fits at a key other than its own (`ownKey`), else
+// its declaration's unit at `t` (`memberUnitAtTy`), or one that serves that one's calls too
+// (`unitServingToo`); -1 for its own entry, or none.
 function keyUnitIn(
   d: i32,
   capturing: boolean,
@@ -3013,9 +3030,12 @@ function keyUnitIn(
   t: i32,
   ownKey: boolean,
 ): i32 {
-  if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
+  const fits = ownFits(own, t) == 1
+  if fits && !ownKey { return fe }
   if d < 0 { return -1 }
-  const u = memberUnitAtTyIn(d, t, frameOf(fe))
+  const at = if fits { fe } else { memberUnitAtTyIn(d, t, frameOf(fe)) }
+  const both = unitServingToo(d, at)
+  const u = if both >= 0 { both } else { at }
   if u < 0 || u == fe { return -1 }
   if !capturing && nodeAt(d) is FuncDecl {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }

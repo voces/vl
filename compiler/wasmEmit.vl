@@ -1,3 +1,4 @@
+import { instReadsHeldUnwritten, instReadsUnwritten } from "./inst_built_row"
 import {
   REF_READ_CONTAINER,
   arrNewIntrKind,
@@ -3344,7 +3345,10 @@ export function listFitIsPlanOf(isIx: i32, fnIx: i32): ListFitPlan {
     }
     return no
   }
-  return listFitPlanOf(nd.isObj, isVarTyIxOf(isIx), fnIx)
+  const p = listFitPlanOf(nd.isObj, isVarTyIxOf(isIx), fnIx)
+  // An unwritten list stored at a rep the literals never take passes by its run-time mark.
+  if p.lftOk < 0 && instReadsUnwritten(nd.isObj, fnIx) { p.lftOk = 0 }
+  return p
 }
 
 // The innermost list's element rep (`i32`, `i64`, `u8`, `f32`, `f64` or `str`) of list `recv`,
@@ -3474,9 +3478,21 @@ function emptyFitPlanGo(isIx: i32, fnIx: i32): EmptyFitPlan {
     }
     return p0
   }
-  const depth = listDisjointDepth(recvTy, isVarTyIxOf(isIx))
+  const kt = if instReadsHeldUnwritten(nd.isObj, fnIx) { isPatTyIxOf(isIx) } else { isVarTyIxOf(isIx) }
+  // An unwritten list passes by its run-time mark, whatever the element, unless the checker tested
+  // it at its own type.
+  const marked = instReadsUnwritten(nd.isObj, fnIx) && kt != recvTy
+  const depth = if marked { 1 } else { listDisjointDepth(recvTy, kt) }
   if depth < 1 { return no }
   const shadow = listNarrowReadDisjoint(fnIx, isIx, nd.isObj, recvTy)
+  // A region reading the list reads a `K[]` standing in for it, which a union or nullable element or
+  // a capture has none of.
+  if marked
+    && shadow
+    && (listDisjointDepth(recvTy, kt) < 1
+      || listFitShadowPlanOf(isIx, recvTy, depth, fnIx) < 0) {
+    return no
+  }
   const slots: i32[] = []
   let kind: ListKind = "list"
   let slot = 0
@@ -4183,7 +4199,8 @@ function listFixedTestable(kind: ListKind, slot: i32): boolean {
 
 // How `is` test `isIx` in `fnIx`, which the instance's type answers false, reads the open mark
 // instead: the receiver's depth-1 list kind and ref row, for a test the checker left to the open
-// mark (`listIsOpenOnly`) whose receiver carries its capacity; `noOk` false otherwise.
+// mark (`listIsOpenOnly`) or an unwritten list, whose receiver carries its capacity; `noOk` false
+// otherwise.
 export type NeverOpenPlan = { noOk: boolean, noKind: ListKind, noSlot: i32 }
 
 export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
@@ -4192,7 +4209,12 @@ export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
   if !(nd is IsExpr) || isTestsNull(isIx) || !lwoListVariant(nd.isVariant) {
     return no
   }
-  if !listTestOpenAt(isIx) { return no }
+  // An unwritten list's instance reads the mark, but where the program's end settled the test
+  // `never` its arm is built as no code.
+  if !listTestOpenAt(isIx)
+    && (isVarTyIxOf(isIx) == TY_NEVER || !instReadsUnwritten(nd.isObj, fnIx)) {
+    return no
+  }
   if exprUnion(nd.isObj, fnIx) || nodeTyIsNullable(nd.isObj) { return no }
   let kind: ListKind = "list"
   let slot = 0
@@ -6978,7 +7000,9 @@ function lwfWalk(
           if lwfEmptyLit(n.callArgs[i]) {
             st.litDecl[lwfUnwrap(n.callArgs[i])] = pr
           }
-          lwfTo1(st, lwfDeclOf(n.callArgs[i]), pr)
+          // As a write does, a delivery under a test of the list decides nothing outside it.
+          const ad = lwfDeclOf(n.callArgs[i])
+          if (nw[ad] ?? 0) == 0 { lwfTo1(st, ad, pr) }
         }
         i = i + 1
       }
