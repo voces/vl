@@ -29,6 +29,8 @@ import {
   buildRunArgv,
   buildRunData,
   buildRunRoot,
+  buildSeed,
+  buildStd,
   buildStdinTty,
 } from "./cli_build"
 import {
@@ -280,6 +282,7 @@ const CMD_COMPILED = 25         // `vl build`: the compile of `cliCmdPath` retur
 const CMD_ARM = 26              // `vl run`: arm the compile with the parsed build `cliCmdData`
 const CMD_RUN = 27              // `vl run`: run the module (`cliCmdPath`, or `buildBytes`)
 const CMD_RUN_BATCH = 28        // `vl run --batch`: run each file as `cliCmdData` says
+const CMD_MAKE_PARENT = 29      // create the directories `cliCmdPath` is written under
 
 // The process exit codes (`docs/cli.md`). The host reports
 // the same table, and `tests/vl-scripts/cli_host_tables.test.vl` holds the two equal.
@@ -966,7 +969,10 @@ export function cliValidateNamesFile(): i32 { return 1 }
 
 // 1: `vl run` runs on the pump (`CMD_RUN`).
 export function cliRuns(): i32 { return 1 }
-// 1: the pump serves the host-only `args` entry, which parses `vl`'s command line.
+// 1: `vl seed` and `vl std` run on the pump, given the host's facts.
+export function cliToolchains(): i32 { return 1 }
+// 1: the pump serves the host-only `args` entry, which answers a bare `vl`, a help screen and an
+// unknown command.
 export function cliArgsParses(): i32 { return 1 }
 
 // ── directory-listing intake (host commits one CMD_LIST_DIR result) ─────────────
@@ -5258,7 +5264,8 @@ function cliFmtFinish() {
 // ST_INIT: parse the arguments and start the command they name.
 function cliStepInit() {
   if cliArgs.length > 0 && cliArgs[0] == "args" { return cliArgsStart() }
-  if cliArgs.length > 4 && (cliArgs[0] == "build" || cliArgs[0] == "run") {
+  if cliArgs.length > 4
+    && strListHas(["build", "run", "seed", "std"], cliArgs[0]) {
     return cliBuildParse()
   }
   if cliArgs.length > 0 && cliArgs[0] == "help" { return cliHelp() }
@@ -5611,24 +5618,13 @@ function cliStepFmtRead() {
 }
 
 // The host-only `args` entry: `args --color-stderr=<when> --stdout-tty=<yes|no> [<argv>...]`, the
-// command line after `vl`. Run, build, seed and std parse in `cli_args.vl`; a bare `vl`, `--help`,
-// `help` and an unknown command print their help as the host once asked `cliHelp` for it.
+// command line after `vl`: a bare `vl`, `--help`, `help` and an unknown command, answered by
+// `cliHelp`.
 function cliArgsStart() {
   const n = cliArgs.length - 1
   const facts = cliArgs.slice(0, 3)
   let colorArg = cliArgs[n]
-  cliColor = 0
-  if colorArg == "--color=always" { cliColor = 1 }
   const cmd = if n > 3 { cliArgs[3] } else { "" }
-  if (
-    cmd == "run"
-    || cmd == "build"
-    || cmd == "seed"
-    || cmd == "std"
-    || helpIsCommand(cmd) && cmd != "help"
-  ) {
-    return cliArgsServe(argsBegin(cliArgs.slice(0, n)))
-  }
   const help: string[] = ["help"]
   let extra = ""
   let hasExtra = false
@@ -5656,8 +5652,8 @@ function cliArgsStart() {
   return cliHelp()
 }
 
-// Serves one `cli_args.vl` request, or prints its answer: a help screen, the parsed record
-// (`vl-args` and one field per line) or a refusal.
+// Serves one `cli_args.vl` request, then starts the parsed command, or prints a help screen or a
+// refusal.
 function cliArgsServe(req: i32) {
   cliCmdPath = argsReqPath()
   cliState = ST_ARGS
@@ -5670,11 +5666,16 @@ function cliArgsServe(req: i32) {
   if code == EXIT_USAGE { cliExit = EXIT_USAGE }
   if argsHelpTopic() != "" {
     cliJsonOut = helpCommand(argsHelpTopic(), cliColor != 0)
-  } else if code == 0 && cliBuildHost != "" {
-    if argsGet("cmd") == "run" { return cliRunStart() }
-    return cliBuildStart()
   } else if code == 0 {
-    cliJsonOut = "vl-args\n" + argsRecord()
+    const cmd = argsGet("cmd")
+    if cmd == "run" { return cliRunStart() }
+    if cmd == "build" { return cliBuildStart() }
+    if cmd == "seed" {
+      return cliBuildServe(
+        buildSeed(cliBuildHost, cliArgs[2] == "--stdout-tty=yes"),
+      )
+    }
+    return cliBuildServe(buildStd(cliSplitLines(cliBuildHost), cliColor != 0))
   }
   return cliBeginPrint()
 }
@@ -5762,8 +5763,9 @@ function cliA2lServe(req: i32) {
 
 // ── `vl build` (`cli_build.vl`) ─────────────────────────────────────────────────
 
-// Parses `build`'s command line (`cliArgs`: `build`, the host's stderr colour, stdout terminal
-// and `--build-host=` facts, the caller's arguments, the pump's `--color=`) as `args` would.
+// Parses the command line of `build`, `run`, `seed` or `std` (`cliArgs`: the command, the host's
+// stderr colour, stdout terminal and `--build-host=` facts, the caller's arguments, the pump's
+// `--color=`).
 function cliBuildParse() {
   const n = cliArgs.length - 1
   cliColor = if cliArgs[n] == "--color=always" { 1 } else { 0 }

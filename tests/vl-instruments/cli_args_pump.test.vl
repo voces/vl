@@ -1,10 +1,10 @@
-// The pump's host-only `args` entry (compiler/cli_args.vl), driven in-process on the seed under
-// test as a `std:wasm` guest, the way the host drives it: argv in, the requests served, and the
-// record and `--extern` defines it hands the host read back. The refusals and help the host
-// prints are tests/vl/cli_args_entry.test.vl.
+// The command-line parser (compiler/cli_args.vl), driven in-process on the seed under test as a
+// `std:wasm` guest, the way the host drives it: argv in, the requests served, and the record and
+// `--extern` defines it hands the host read back. The refusals and help the host prints are
+// tests/vl/cli_args_entry.test.vl.
 
 import { fail, it } from "std:test"
-import { join, split } from "std:str"
+import { join } from "std:str"
 import { WasmInstance, dropWasm } from "std:wasm"
 import { call, freshSeed, push, str } from "../vl/support/seed"
 
@@ -17,10 +17,10 @@ const CMD_LIST_DIR = 1
 const CMD_READ_FILE = 2
 const CMD_PRINT_OUT = 4
 const CMD_PRINT_ERR = 5
-const CMD_REALPATH = 17
 const CMD_DEFINE = 19
 
-type Pumped = { out: string, err: string[], defines: string[], code: i32 }
+// `read` is the first file read's data, a build's parsed command line.
+type Pumped = { read: string, err: string[], defines: string[], code: i32 }
 
 // The pump's last command's data.
 function data(i: WasmInstance): string {
@@ -37,7 +37,7 @@ function pump(argv: string[]): Pumped {
     push(i, "cliArgPush", a)
     const _c = call(i, "cliArgCommit", [])
   }
-  let out = ""
+  let read = ""
   const err: string[] = []
   const defines: string[] = []
   let guard = 0
@@ -46,60 +46,30 @@ function pump(argv: string[]): Pumped {
     if cmd == CMD_DONE {
       const code = call(i, "cliExitCode", [])
       i.dropWasm()
-      return { out: out, err: err, defines: defines, code: code }
+      return { read: read, err: err, defines: defines, code: code }
     }
-    if cmd == CMD_PRINT_OUT {
-      out = out + data(i)
-    } else if cmd == CMD_PRINT_ERR {
-      err.push(data(i))
-    } else if cmd == CMD_DEFINE {
-      defines.push(data(i))
-    } else if cmd == CMD_REALPATH || cmd == CMD_READ_FILE {
-      const _f = call(i, "cliFileCommit", [0])
-    } else if cmd == CMD_LIST_DIR {
-      const _d = call(i, "cliDirCommit", [0])
-    } else {
-      fail("the args entry asked for command \{cmd}")
-    }
+    if cmd == CMD_READ_FILE && read == "" { read = data(i) }
+    if cmd == CMD_PRINT_ERR { err.push(data(i)) }
+    else if cmd == CMD_DEFINE { defines.push(data(i)) }
+    else if cmd == CMD_READ_FILE { const _f = call(i, "cliFileCommit", [0]) }
+    else if cmd == CMD_LIST_DIR { const _d = call(i, "cliDirCommit", [0]) }
+    else if cmd != CMD_PRINT_OUT { fail("the parser asked for command \{cmd}") }
     guard = guard + 1
   }
   fail("the pump never finished")
 }
 
-function args(argv: string[]): Pumped {
-  const all = ["args", "--color-stderr=never", "--stdout-tty=no"]
-  for a in argv { all.push(a) }
-  return pump(all)
-}
-
 it(
-  "args entry: `vl run` parses into one record field per value, in order",
+  "pump: a build's record holds one field per value, in order, each on one line",
   () => {
-    const r = args(["run", "p.vl", "a", "--extern", "N=1", "--", "--b"])
-    expect("rc", "\{r.code}", "0")
+    const argv = [
+      "build", "--color-stderr=never", "--stdout-tty=no", "--build-host=",
+      "a\\b\nc.vl", "-o", "p.wasm", "--names",
+    ]
     expect(
       "record",
-      r.out,
-      join(
-        [
-          "vl-args",
-          "cmd run",
-          "engine wasmtime",
-          "color auto",
-          "file p.vl",
-          "arg a",
-          "arg --b",
-          "extern N=1",
-          "",
-        ],
-        "\n",
-      ),
-    )
-    // A newline and a backslash in a value are escaped, so neither can split a field.
-    expect(
-      "escaped",
-      split(args(["run", "-e", "a\\b\nc"]).out, "\n")[4],
-      "inline a\\\\b\\nc",
+      pump(argv).read,
+      "cmd build\ninput a\\\\b\\nc.vl\nout p.wasm\nnames 1\n",
     )
   },
 )

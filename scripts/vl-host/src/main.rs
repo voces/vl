@@ -72,7 +72,7 @@ mod wasm_embed;
 //
 // The seed parses the whole command line and prints all of the above
 // (`compiler/cli_args.vl`, `cli_help.vl`, `cli.vl`); the host passes it argv and the
-// terminal facts, and acts on the parsed record (`parse_command_line`).
+// facts only the host knows (`host_argv`).
 //
 // Exit 2 is this CLI's usage-error code everywhere (`cliUsageErr` in
 // compiler/cli.vl, `argsFail2` in cli_args.vl); 1 means the program or its compilation
@@ -103,33 +103,6 @@ fn color_ok(stream_is_terminal: bool) -> bool {
     stream_is_terminal
         && std::env::var_os("NO_COLOR").is_none()
         && std::env::var_os("TERM").map_or(true, |t| t != "dumb")
-}
-
-/// The ANSI fragments one printer uses, resolved for one stream. All-empty when
-/// color is off, so the format strings below need no branching.
-struct Style {
-    dim: &'static str,
-    reset: &'static str,
-}
-
-impl Style {
-    fn of(stream_is_terminal: bool) -> Style {
-        if color_ok(stream_is_terminal) {
-            Style {
-                dim: "\x1b[2m",
-                reset: "\x1b[0m",
-            }
-        } else {
-            Style {
-                dim: "",
-                reset: "",
-            }
-        }
-    }
-    fn stdout() -> Style {
-        use std::io::IsTerminal;
-        Style::of(std::io::stdout().is_terminal())
-    }
 }
 
 /// The ANSI a `print` of a RENDERED VALUE is wrapped in, resolved once per process
@@ -264,134 +237,6 @@ fn version_report() -> String {
              a std it was not built with\n",
             std_embedded::STD_MODULES.len()
         );
-    }
-    out
-}
-
-/// `vl`'s command line as the compiler seed parsed it (`compiler/cli_args.vl`): its fields in
-/// order, a repeated one once per value.
-struct CommandLine(Vec<(String, String)>);
-
-impl CommandLine {
-    /// The field's last value.
-    fn get(&self, key: &str) -> Option<&str> {
-        self.0.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
-    }
-    fn has(&self, key: &str) -> bool {
-        self.get(key).is_some()
-    }
-    fn num<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
-        self.get(key).and_then(|v| v.parse().ok())
-    }
-    fn owned(&self, key: &str) -> Option<String> {
-        self.get(key).map(String::from)
-    }
-}
-
-/// Parses `argv` (after `vl`) in the default seed, through the pump's `args` entry: a help screen
-/// or a refusal is printed here and the process exits; anything else returns the parsed fields.
-/// The host supplies only what the seed cannot learn: whether stderr takes colour and whether
-/// stdout is a terminal (the pump adds stdout's colour).
-fn parse_command_line(argv: &[String]) -> CommandLine {
-    use std::io::IsTerminal;
-    let when = |yes: bool| if yes { "always" } else { "never" };
-    let out_tty = std::io::stdout().is_terminal();
-    let mut args = vec![
-        "args".to_string(),
-        format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
-        format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
-    ];
-    args.extend(argv.iter().cloned());
-    let color = format!("--color={}", when(color_ok(out_tty)));
-    let compiler = resolve_compiler(None);
-    // A compile-cache action of its own (kind `args`): the parse reads only what is staged, so a
-    // hit needs no seed. A parse that asked the host about a file (`side_effect`) is not stored.
-    let action = compile_cache::Action::new("args", || {
-        let (root, cwd) = staged_root_and_cwd();
-        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        argv.push(&color);
-        Some(vec![
-            compiler_hash(&compiler)?.to_vec(),
-            argv.join("\0").into_bytes(),
-            root.into_bytes(),
-            cwd.into_bytes(),
-        ])
-    });
-    let session = compile_cache::serve(
-        action.as_ref(),
-        &read_module_key,
-        || {
-            let mut sink = PumpOut { capture: Some(Vec::new()), ..PumpOut::default() };
-            Ok((from_compiler(pump_session(&args, &compiler, &color, None, &mut sink))?, sink))
-        },
-        |r| {
-            let (code, sink) = r.as_ref().ok()?;
-            args_storable(sink).then(|| pack_session(*code, sink))
-        },
-        |bytes| match unpack_session(&bytes) {
-            Some(r) => Ok(r),
-            None => malformed_cached_result(),
-        },
-    );
-    let (code, sink) = match session {
-        Ok(pair) => pair,
-        Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => report(e),
-        Err(e) => seed_unloaded(e),
-    };
-    let events = sink.capture.unwrap_or_default();
-    let out: Vec<u8> = events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Out(t) => Some(&t[..]),
-            _ => None,
-        })
-        .flatten()
-        .copied()
-        .collect();
-    let out = String::from_utf8_lossy(&out);
-    match out.strip_prefix("vl-args\n") {
-        Some(record) if code == 0 => command_line_of(record),
-        _ => {
-            let _ = play(&events, false);
-            std::process::exit(code);
-        }
-    }
-}
-
-/// Whether a command-line parse may be stored: its key covers only what is staged, so a parse
-/// that asked the host anything at all (a realpath, a file's bytes, or a request a later seed
-/// adds) is never stored. `$VL_TEST_ARGS_REQUEST=1` counts one more request, for the test that
-/// a new one is refused.
-fn args_storable(sink: &PumpOut) -> bool {
-    let faked = std::env::var("VL_TEST_ARGS_REQUEST").is_ok_and(|v| v == "1");
-    let ok = !sink.side_effect && sink.requests + usize::from(faked) == 0;
-    if !ok {
-        compile_cache::trace("args not stored (the parse asked the host)");
-    }
-    ok
-}
-
-/// The fields of a `vl-args` record, a `<key> <value>` line each.
-fn command_line_of(record: &str) -> CommandLine {
-    CommandLine(
-        record
-            .split_terminator('\n')
-            .filter_map(|line| line.split_once(' '))
-            .map(|(k, v)| (k.to_string(), unescape_field(v)))
-            .collect(),
-    )
-}
-
-/// A record value: `\\n` is a newline and `\\\\` a backslash.
-fn unescape_field(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    let mut it = v.chars();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            out.push(if it.next() == Some('n') { '\n' } else { '\\' });
-        } else {
-            out.push(c);
-        }
     }
     out
 }
@@ -1242,7 +1087,12 @@ fn precompile_baseline(triple: &str) -> Result<Option<&'static str>> {
 /// under the engine `vl build` and `vl run` use, and write it in the form `build.rs` embeds
 /// (`$VL_EMBED_PRECOMPILED`). A knob that changes that engine is refused, since the artifact
 /// would then match no default run.
-fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
+fn precompile_seed(source: &CompilerSource, triple: &str, out: &str) -> Result<()> {
+    let seed = &match source {
+        CompilerSource::Path(p) => std::fs::read(p)
+            .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
+        CompilerSource::Embedded(b) => b.bytes().to_vec(),
+    }[..];
     for var in [
         "VL_ISA",
         "VL_COMPILE_GC",
@@ -1550,8 +1400,7 @@ fn native_seed_for(path: &str) -> Option<String> {
 /// engine-refused module) asks the seed that compiled, `--compiler` included.
 static RESOLVED_SEED: Mutex<Option<CompilerSource>> = Mutex::new(None);
 
-/// The seed a report renders with: the one this command resolved, else the default. The argv
-/// parse resolves the default first, so this relies on the command's own resolve running later.
+/// The seed a report renders with: the one this command resolved, else the default.
 fn report_seed() -> CompilerSource {
     RESOLVED_SEED.lock().ok().and_then(|g| g.clone()).unwrap_or_else(|| resolve_compiler(None))
 }
@@ -1593,166 +1442,77 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
     )
 }
 
-/// `vl seed` — write a development tree's resolved seed to stdout (or `--out`), for a tool that
-/// bundles it for V8, or print where it came from with `--path`. An embedded seed is not
-/// written: a release binary embeds the native form, which V8 cannot run, so V8 consumers take
-/// the published plain seed (docs/architecture/README.md §6). `--precompile`, `--cache-dir` and
-/// `--cache-files` serve the native host and answer for any source.
-fn seed_cmd(cl: &CommandLine) -> Result<()> {
-    // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
-    // would overflow (`native_seed_for`).
-    let source = resolve_compiler_with_origin(cl.owned("compiler")).0;
-    let mode = cl.get("mode").unwrap_or_default();
-    if mode == "precompile" {
-        let triple = cl.get("triple").unwrap_or_default();
-        let out = cl.get("out").unwrap_or_default();
-        let bytes: Vec<u8> = match &source {
-            CompilerSource::Path(p) => std::fs::read(p)
-                .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
-            CompilerSource::Embedded(b) => b.bytes().to_vec(),
+/// `vl seed`'s modes about this host's compiled forms of a seed, which need no seed loaded:
+/// `--precompile <triple> --out <path>`, `--cache-files` (one path per engine configuration, for a
+/// script to pack) and `--cache-dir`, the first of them named. `None` when `argv`, the arguments
+/// after `seed`, names none of them or asks for help, which the seed answers.
+fn seed_forms(argv: &[String]) -> Option<Result<()>> {
+    let at = |flag: &str| argv.iter().position(|a| a == flag);
+    let value = |flag: &str| at(flag).and_then(|i| argv.get(i + 1));
+    if at("--help").or_else(|| at("-h")).is_some() {
+        return None;
+    }
+    let source = || resolve_compiler_with_origin(value("--compiler").cloned()).0;
+    if at("--precompile").is_some() {
+        let (Some(triple), Some(out)) = (value("--precompile"), value("--out")) else {
+            return Some(Err(Error::msg("usage: vl seed --precompile <target triple> --out <path>")));
         };
-        return precompile_seed(&bytes, triple, out);
+        return Some(precompile_seed(&source(), triple, out));
     }
-    if mode == "cache-files" {
-        // This seed's compiled forms, one per engine configuration, for a script to pack.
-        let (Some(dir), CompilerSource::Path(p)) = (seed_cache_dir(), &source) else {
-            return Ok(());
-        };
-        let key = seed_identity(p)
-            .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
-            .key;
-        let prefix = format!("seed-{key}-");
-        let mut files: Vec<String> = std::fs::read_dir(&dir)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|n| n.starts_with(&prefix) && n.ends_with(".cwasm"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        files.sort();
-        for f in files {
-            println!("{}", dir.join(f).display());
+    if at("--cache-files").is_some() {
+        return Some(seed_cache_files(&source()));
+    }
+    at("--cache-dir")?;
+    Some(match seed_cache_dir() {
+        Some(d) => {
+            println!("{}", d.display());
+            Ok(())
         }
+        None => Err(Error::msg("no usable seed cache directory (set $VL_SEED_CACHE_DIR, or $HOME)")),
+    })
+}
+
+fn seed_cache_files(source: &CompilerSource) -> Result<()> {
+    let (Some(dir), CompilerSource::Path(p)) = (seed_cache_dir(), source) else {
         return Ok(());
-    }
-    if mode == "cache-dir" {
-        match seed_cache_dir() {
-            Some(d) => println!("{}", d.display()),
-            None => bail!("no usable seed cache directory (set $VL_SEED_CACHE_DIR, or $HOME)"),
-        }
-        return Ok(());
-    }
-    if mode == "path" {
-        match &source {
-            CompilerSource::Path(p) => println!("{p}"),
-            CompilerSource::Embedded(_) => println!("embedded"),
-        }
-        return Ok(());
-    }
-    // A release binary embeds the native form, which overflows V8's stack on deep nesting, and
-    // these bytes go to V8 (docs/architecture/README.md §6).
-    let bytes: Vec<u8> = match &source {
-        CompilerSource::Path(p) => {
-            std::fs::read(p).map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
-        }
-        CompilerSource::Embedded(_) => bail!(
-            "this vl writes no seed: the one it embeds is for its own native engine, and a \
-             JavaScript engine takes the published seed `vl-compiler.wasm` from \
-             https://github.com/voces/vl/releases/tag/seed-latest"
-        ),
     };
-    // `--out` exists so a build step needs no shell redirect: `deno task` refuses
-    // `> file 2>/dev/null`, and a task that silently half-works is worse than a flag.
-    if let Some(out) = cl.get("out") {
-        if let Some(dir) = std::path::Path::new(out).parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)?;
-            }
-        }
-        std::fs::write(out, &bytes)
-            .map_err(|e| Error::from(e).context(format!("writing seed `{out}`")))?;
-        return Ok(());
+    let key = seed_identity(p)
+        .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
+        .key;
+    let prefix = format!("seed-{key}-");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(&prefix) && n.ends_with(".cwasm"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    for f in files {
+        println!("{}", dir.join(f).display());
     }
-    // REFUSE TO PAINT A TERMINAL WITH 1.6 MiB OF WASM. Writing binary to a tty is
-    // never what anyone meant, and the damage (a wedged terminal) lands before the
-    // user can react — so this is an error with the two fixes in it, not a warning
-    // after the fact. A pipe or a redirect is not a tty and passes straight through.
-    use std::io::{IsTerminal, Write};
-    if std::io::stdout().is_terminal() {
-        bail!(
-            "vl seed writes {} bytes of wasm to stdout, and stdout is a terminal.\n\
-             Redirect it, or name a file:\n\
-             \x20 vl seed --out vl-compiler.wasm\n\
-             \x20 vl seed > vl-compiler.wasm\n\
-             Use `vl seed --path` to print where the seed came from instead.",
-            bytes.len()
-        );
-    }
-    std::io::stdout().write_all(&bytes)?;
-    std::io::stdout().flush()?;
     Ok(())
 }
 
-/// `vl std` — the sibling of `vl seed`, for the std this binary carries.
-///
-/// A pin is one file (D1573), so the sources that used to be copied beside the
-/// binary have to be readable OUT of it: `--dump <dir>` writes them, `--list` and
-/// `--hash` say what is in there. Those three speak for the EMBEDDED copy, always
-/// — a bare `vl std` is the one that answers "and which std will this run use",
-/// naming the override when there is one.
-fn std_cmd(cl: &CommandLine) -> Result<()> {
-    let mode = cl.get("mode").unwrap_or_default();
-    if let Some(dir) = cl.get("dir") {
-        let root = std::path::Path::new(dir);
-        for (name, src) in std_embedded::STD_MODULES {
-            let path = root.join(format!("{name}.vl"));
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, src)
-                .map_err(|e| Error::from(e).context(format!("writing `{}`", path.display())))?;
-        }
-        println!(
-            "wrote {} std modules to {dir}",
-            std_embedded::STD_MODULES.len()
-        );
-        return Ok(());
-    }
-    if mode == "hash" {
-        println!("{}", embedded_std_hash());
-        return Ok(());
-    }
-    if mode == "list" {
-        for (name, src) in std_embedded::STD_MODULES {
-            println!("std:{name}\t{} bytes", src.len());
-        }
-        return Ok(());
-    }
-    let s = Style::stdout();
-    let (d, r) = (s.dim, s.reset);
+/// What `vl std` is told: the resolved std's directory ("" for the embedded copy), its origin, its
+/// module count and hash, the embedded copy's hash, then `<name>\t<bytes>` per embedded module.
+/// The sources `--dump` writes are read one at a time ([`EMBEDDED_STD_QUERY`]).
+fn std_facts() -> Vec<String> {
     let (source, origin) = std_source();
     let modules = resolved_std_modules();
-    let hash = std_hash(modules.iter().map(|(n, s)| (n.as_str(), s.as_slice())));
-    match source {
-        StdSource::Dir(p) => println!("std: {} ({})", p.display(), origin.label()),
-        StdSource::Embedded => println!("std: embedded in this binary"),
-    }
-    println!("     {} modules, {hash}", modules.len());
-    let embedded = embedded_std_hash();
-    if *origin != StdOrigin::Embedded {
-        println!(
-            "     embedded: {} modules, {embedded}{}",
-            std_embedded::STD_MODULES.len(),
-            if embedded == hash {
-                " (identical)"
-            } else {
-                " (DIFFERENT)"
-            }
-        );
-    }
-    println!("{d}     vl std --list · vl std --hash · vl std --dump <dir>{r}");
-    Ok(())
+    let mut v = vec![
+        match source {
+            StdSource::Dir(p) => p.display().to_string(),
+            StdSource::Embedded => String::new(),
+        },
+        origin.label().to_string(),
+        modules.len().to_string(),
+        std_hash(modules.iter().map(|(n, s)| (n.as_str(), s.as_slice()))),
+        embedded_std_hash(),
+    ];
+    v.extend(std_embedded::STD_MODULES.iter().map(|(n, s)| format!("{n}\t{}", s.len())));
+    v
 }
 
 /// Load + instantiate the self-hosted compiler module, reusing a `.cwasm` SIDECAR
@@ -2122,7 +1882,7 @@ fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
 //   interrupted, concurrent and differently-versioned processes earns the check.
 //   docs/internals/cli-design.md.
 
-/// The soft size of the whole user cache (`modules/`, `compile/`, `args/` and the seed caches):
+/// The soft size of the whole user cache (`modules/`, `compile/` and the seed caches):
 /// `$VL_CACHE_MAX_MB` MiB, default 2048. Soft, because a prune pass runs at most once per
 /// `CACHE_PRUNE_EVERY`, so a burst of misses can overshoot it until the next pass.
 fn cache_max_bytes() -> u64 {
@@ -2327,7 +2087,7 @@ fn write_module_cache(path: &std::path::Path, wasm_hash: &[u8; 32], tag: &str, a
 }
 
 /// Bring the whole user cache back under `cache_max_bytes` by deleting the least-recently-used
-/// entries (`*.cwasm` with a seed sidecar's `*.ok`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
+/// entries (`*.cwasm` with a seed sidecar's `*.ok`, `*.m`, `*.r`) across `modules/`, `compile/` and the seed caches,
 /// oldest mtime first (a hit makes its entry young through `touch_lru`; `ours`, just written, is
 /// never a candidate), plus temp files a killed process left more than an hour ago. Called only
 /// after a miss wrote an entry, so the warm path never lists a directory, and it passes unless
@@ -2344,7 +2104,7 @@ pub(crate) fn prune_user_cache(ours: &std::path::Path) {
     if recent || std::fs::write(&stamp, b"").is_err() {
         return;
     }
-    let mut dirs = vec![root.clone(), root.join("modules"), root.join("compile"), root.join("args"), root.join("seed")];
+    let mut dirs = vec![root.clone(), root.join("modules"), root.join("compile"), root.join("seed")];
     // An explicit `$VL_SEED_CACHE_DIR` outside the root is its owner's to bound (CI's is per job).
     if let Some(d) = seed_cache_dir().filter(|d| d.starts_with(&root) && !dirs.contains(d)) {
         dirs.push(d);
@@ -2420,6 +2180,8 @@ fn read_module_key(key: &str) -> Option<String> {
         real_path(path)
     } else if let Some(tool) = key.strip_prefix(SPAWN_QUERY) {
         tool_identity(tool)
+    } else if let Some(name) = key.strip_prefix(EMBEDDED_STD_QUERY) {
+        embedded_std(name).map(str::to_string)
     } else {
         match key.strip_prefix("std:") {
             Some(name) => read_std_module(name),
@@ -2444,6 +2206,10 @@ const REAL_QUERY: &str = "\0real:";
 /// The key prefix that asks [`read_module_key`] for the identity of a tool `CMD_SPAWN` runs
 /// (`tool_identity`), so a session that ran it is keyed on the tool it ran.
 const SPAWN_QUERY: &str = "\0spawn:";
+
+/// The key prefix by which the seed reads a module of this binary's own std copy, whatever std the
+/// `std:` keys resolve to (`vl std --dump`).
+const EMBEDDED_STD_QUERY: &str = "\0embedded-std:";
 
 /// The entries of directory `path` as `CMD_LIST_DIR` commits them, in `read_dir` order: per
 /// entry a `1` (a directory) or `0`, its name, and a NUL. `None` when `path` is not a
@@ -2978,25 +2744,14 @@ fn seed_identity(path: &str) -> std::io::Result<SeedIds> {
 /// The SHA-256 of the seed bytes this process compiles with — the compile cache's compiler
 /// identity. `None` when the seed cannot be read (the compile then fails on its own).
 fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
-    // Memoised per seed: the command-line parse hashes the default seed, and the command it
-    // starts may compile with another (`--compiler`).
-    static HASHES: Mutex<Vec<(String, Option<[u8; 32]>)>> = Mutex::new(Vec::new());
-    let id = match source {
-        CompilerSource::Path(p) => p.clone(),
-        CompilerSource::Embedded(_) => "\0embedded".to_string(),
-    };
-    if let Some((_, h)) = HASHES.lock().unwrap().iter().find(|(k, _)| *k == id) {
-        return *h;
-    }
-    let h = match source {
+    static HASH: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    *HASH.get_or_init(|| match source {
         CompilerSource::Embedded(bytes) => Some(bytes.sha256()),
         CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
             Some(sha) => Some(sha),
             None => seed_bytes(p).ok().map(|b| sha256(&b)),
         }),
-    };
-    HASHES.lock().unwrap().push((id, h));
-    h
+    })
 }
 
 /// Everything about the seed file that a rewrite of its content changes: a write moves
@@ -3206,18 +2961,19 @@ struct LinkOpts {
 }
 
 impl LinkOpts {
-    /// The memory and heap fields of a parsed `vl run` or `vl build` command line.
-    fn of(cl: &CommandLine) -> LinkOpts {
-        let heap = cl.num("heap-base").zip(cl.num("heap-limit"));
+    /// The memory and heap fields of a build's command line (`record`, as [`arm_build`] takes it).
+    fn of(record: &str) -> LinkOpts {
+        let has = |key| record_field(record, key).is_some();
+        let num = |key| record_field(record, key).and_then(|v| v.parse().ok());
         LinkOpts {
-            import_memory: cl.has("import-memory"),
-            shared_pages: cl.num("shared"),
-            initial_pages: cl.num("initial"),
-            max_pages: cl.num("max"),
-            heap,
-            low_memory: cl.num("low-memory"),
-            optimizing: cl.has("opt"),
-            test_emit_refusal: cl.has("test-emit-refusal"),
+            import_memory: has("import-memory"),
+            shared_pages: num("shared"),
+            initial_pages: num("initial"),
+            max_pages: num("max"),
+            heap: num("heap-base").zip(num("heap-limit")),
+            low_memory: num("low-memory"),
+            optimizing: has("opt"),
+            test_emit_refusal: has("test-emit-refusal"),
             no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
         }
     }
@@ -7237,14 +6993,46 @@ fn opt_pipe_options() -> Result<i32> {
         .fold(roundtrip, |acc, (_, bit)| acc | bit))
 }
 
-/// A `vl build` or `vl run` pump argv: `cmd`, the stderr colour and stdout-terminal facts the
-/// seed's parse reads, the host facts as one newline-separated `--build-host=` (the `-O` chain's
-/// option bits, `$VL_INLINE_FAULT`, `1` for `run`, the four dump paths, `macos` on macOS, and for
-/// `run` its `--root` and `1` when stdin is a terminal), then the caller's `rest`.
-fn build_argv(cmd: &str, rest: &[String]) -> Result<Vec<String>> {
+/// The argv the seed is given for `args`, with what only the host knows ahead of the caller's own:
+/// the colour and terminal facts, then in `--build-host=`, one per line, the `-O` chain's variables
+/// for a build or run (a run's `--root` and whether stdin is a terminal too), the resolved seed's
+/// path for `seed` ("" when it is embedded), or [`std_facts`]. A bare `vl`, a help screen and an
+/// unknown command go to the seed's `args` entry, with no such facts. The commands that ask the
+/// host as they go (`fmt`, `check`, `test`, `type`, `addr2line`) take their argv as it is.
+fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
     use std::io::IsTerminal;
-    let run = cmd == "run";
+    let cmd = args.first().map_or("", String::as_str);
+    let facts = match cmd {
+        "fmt" | "check" | "test" | "type" | "addr2line" => return Ok(args.to_vec()),
+        "build" | "run" => Some(build_facts(cmd == "run")?),
+        // Not the native form a compile may take: these bytes go to V8, which its inlining would
+        // overflow (`native_seed_for`).
+        "seed" => Some(vec![match resolve_compiler_with_origin(compiler).0 {
+            CompilerSource::Path(p) => p,
+            CompilerSource::Embedded(_) => String::new(),
+        }]),
+        "std" => Some(std_facts()),
+        _ => None,
+    };
     let when = |yes: bool| if yes { "always" } else { "never" };
+    let out_tty = std::io::stdout().is_terminal();
+    let mut v = vec![
+        if facts.is_some() { cmd } else { "args" }.to_string(),
+        format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
+        format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
+    ];
+    match facts {
+        Some(facts) => {
+            v.push(format!("--build-host={}", facts.join("\n")));
+            v.extend_from_slice(&args[1..]);
+        }
+        None => v.extend_from_slice(args),
+    }
+    Ok(v)
+}
+
+fn build_facts(run: bool) -> Result<Vec<String>> {
+    use std::io::IsTerminal;
     let dump = |n: &str| std::env::var(n).unwrap_or_default();
     let mut host = vec![
         opt_pipe_options()?.to_string(),
@@ -7261,15 +7049,7 @@ fn build_argv(cmd: &str, rest: &[String]) -> Result<Vec<String>> {
         host.push(root_flag().to_string());
         host.push(u8::from(std::io::stdin().is_terminal()).to_string());
     }
-    let out_tty = std::io::stdout().is_terminal();
-    let mut v = vec![
-        cmd.to_string(),
-        format!("--color-stderr={}", when(color_ok(std::io::stderr().is_terminal()))),
-        format!("--stdout-tty={}", if out_tty { "yes" } else { "no" }),
-        format!("--build-host={}", host.join("\n")),
-    ];
-    v.extend(rest.iter().cloned());
-    Ok(v)
+    Ok(host)
 }
 
 /// The switches every pump but a `--codegen` check's arms on its instance (`vl check`, `vl test`,
@@ -7440,7 +7220,7 @@ fn serve_batch(
         bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
     }
     let flags: Vec<String> = flags.split('\n').map(str::to_string).collect();
-    let mut argv = build_argv("run", &flags)?;
+    let mut argv = host_argv(&[&["run".to_string()][..], &flags].concat(), None)?;
     argv[1] = "--color-stderr=never".to_string();
     let cases: Vec<(&str, &str)> = cases.chunks_exact(2).map(|c| (c[0], c[1])).collect();
     // `--case-timeout` is wall time, so a timed case compiles alone.
@@ -8761,6 +8541,8 @@ const CMD_RUN: i32 = 27;
 /// `vl run --batch`: run each case as a `vl run` session (`RunReq`, its fields followed by the out
 /// dir, `--case-timeout`, the flags of every case one per line, and each case's name and file).
 const CMD_RUN_BATCH: i32 = 28;
+/// `vl seed --out` and `vl std --dump`: create the directories `cliCmdPath` is written under.
+const CMD_MAKE_PARENT: i32 = 29;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -8999,11 +8781,13 @@ fn cli_pump(args: &[String]) -> Result<()> {
         }
         i += 1;
     }
+    let after_dash = args.get(dash + 1..).unwrap_or_default().to_vec();
+    let args = &host_argv(args, compiler.clone())?[..];
     let compiler = resolve_compiler(compiler);
     if args.first().map(String::as_str) == Some("check")
         && std::env::var("VL_INLAY_PROBE").is_ok_and(|v| v == "1")
     {
-        return inlay_probe(args, &compiler);
+        return from_compiler(inlay_probe(args, &compiler));
     }
 
     // TEST-ONLY, and `None` on every real run — see the `$VL_FAULT_INJECT` block
@@ -9021,22 +8805,10 @@ fn cli_pump(args: &[String]) -> Result<()> {
         "--color=never"
     };
 
-    // `vl build` hands the seed what only the host knows ahead of its own argv: the colour and
-    // terminal facts its parse reads, and the `-O` chain's variables (`build_host_arg`).
-    // `vl run` too, with its `--root` and whether stdin is a terminal.
-    let after_dash = args.get(dash + 1..).unwrap_or_default().to_vec();
-    let built;
-    let args = match args.first().map(String::as_str) {
-        Some(cmd @ ("build" | "run")) => {
-            built = build_argv(cmd, &args[1..])?;
-            &built[..]
-        }
-        _ => args,
-    };
     let gc_stats = maybe_install_gc_stats();
     // The session is the compiler's; a run's program runs after it.
     let (mut code, out) = from_compiler(match args.first().map(String::as_str) {
-        Some(kind @ ("check" | "build" | "run")) => {
+        Some(kind @ ("check" | "build" | "run" | "seed" | "std" | "args")) => {
             session_cached(kind, args, &compiler, color_arg, fault.as_deref())
         }
         _ => {
@@ -9407,15 +9179,16 @@ fn pump_session(
         Err(e) if e.chain().any(|c| c.downcast_ref::<Trap>().is_some()) => return Err(e),
         Err(e) => seed_unloaded(e),
     };
-    if args.first().map(String::as_str) == Some("args")
-        && inst.get_typed_func::<(), i32>(&mut store, "cliArgsParses").is_err()
-    {
-        bail!("this compiler seed predates the command-line parser (no `cliArgsParses` export)");
-    }
-    if args[0] == "run" && inst.get_typed_func::<(), i32>(&mut store, "cliRuns").is_err() {
+    let needs = match args[0].as_str() {
+        "run" => "cliRuns",
+        "seed" | "std" => "cliToolchains",
+        "args" => "cliArgsParses",
+        _ => "cliNext",
+    };
+    if inst.get_typed_func::<(), i32>(&mut store, needs).is_err() {
         bail!(
-            "this compiler seed predates `vl run` on the command pump (no `cliRuns` export) — \
-             refresh it (`scripts/refresh-compiler.sh`) or pass a newer `--compiler`"
+            "this compiler seed predates this `vl` (no `{needs}` export) — refresh it \
+             (`scripts/refresh-compiler.sh`) or pass a newer `--compiler`"
         );
     }
     let arg_reset = inst.get_typed_func::<(), i32>(&mut store, "cliArgReset")?;
@@ -9530,7 +9303,7 @@ fn pump_session(
                 // closest the HOST can get to a name the guest owns. A `std:` key
                 // is EXCLUDED: it is a dependency of the file under compilation,
                 // never the thing a reporter should be told to send.
-                if !path.starts_with("std:") {
+                if !path.starts_with("std:") && !path.starts_with(EMBEDDED_STD_QUERY) {
                     note_compiling(&path);
                 }
                 // A missing file commits `found = 0` (the VL program raises its own
@@ -10020,6 +9793,12 @@ fn pump_session(
                 let bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
                 sink.write(path, bytes)?;
             }
+            CMD_MAKE_PARENT => {
+                sink.side_effect = true;
+                if let Some(dir) = std::path::Path::new(&cmd_path.read(&mut store)?).parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+            }
             CMD_SCRATCH => {
                 let path = scratch_file(sink.scratch.0.len())?;
                 result_in.send(&mut store, &path)?;
@@ -10158,16 +9937,22 @@ fn stage_bytes_in(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Resul
     load_staged(store, inst, &load, bytes)
 }
 
-/// Arms a build's compile by its parsed command line (`record`, as `vl-args` prints it): the
-/// names it asks for, its link flags, and a compile that runs once in this instance.
+/// The last value of field `key` in `record`.
+fn record_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
+    record.lines().rev().filter_map(|l| l.split_once(' ')).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+/// Arms a build's compile by its parsed command line (`record`, a `<key> <value>` line per field):
+/// the names it asks for, its link flags, and a compile that runs once in this instance. The host
+/// reads only flags and numbers, which hold none of the record's escapes.
 fn arm_build(store: &mut Store<()>, inst: &Instance, record: &str) -> Result<bool> {
-    let cl = command_line_of(record);
-    let names = match (cl.has("names"), cl.has("source-map")) {
-        (true, false) if cl.has("opt") => Names::NoSrcMap,
+    let has = |key| record_field(record, key).is_some();
+    let names = match (has("names"), has("source-map")) {
+        (true, false) if has("opt") => Names::NoSrcMap,
         (false, false) => Names::Off,
         _ => Names::Full,
     };
-    let rep_shadow = arm_compile(&mut *store, inst, names, LinkOpts::of(&cl))?;
+    let rep_shadow = arm_compile(&mut *store, inst, names, LinkOpts::of(record))?;
     if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOneShot") {
         set.call(&mut *store, 1)?;
     }
@@ -10534,20 +10319,10 @@ fn real_main() -> Result<()> {
             print!("{}", version_report());
             Ok(())
         }
-        // The pump's own commands read their whole command line, `--help` included, in the seed.
-        Some("fmt" | "check" | "test" | "type" | "addr2line" | "build") => {
-            from_compiler(cli_pump(&args[1..]))
-        }
-        Some("run") => cli_pump(&args[1..]),
-        // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
-        // and every usage error itself.
+        // The seed reads every other command line, `--help` included (`compiler/cli_args.vl`).
         _ => {
-            let cl = parse_command_line(&args[1..]);
-            match cl.get("cmd").unwrap_or_default() {
-                "seed" => seed_cmd(&cl),
-                "std" => std_cmd(&cl),
-                other => bail!("the seed parsed a command this host does not run: `{other}`"),
-            }
+            let forms = (args.get(1).map(String::as_str) == Some("seed")).then(|| seed_forms(&args[2..]));
+            forms.flatten().unwrap_or_else(|| cli_pump(args.get(1..).unwrap_or_default()))
         }
     }
 }

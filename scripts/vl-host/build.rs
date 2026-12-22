@@ -79,14 +79,14 @@ fn stage_floor_sigs() {
     let src_path = dir.join("../../compiler/check_intrinsics.vl");
     let src = std::fs::read_to_string(&src_path)
         .unwrap_or_else(|e| panic!("floor signatures: cannot read `{}`: {e}", src_path.display()));
-    let start = src
-        .find("const FS_FLOOR:")
-        .expect("floor signatures: `const FS_FLOOR:` not found");
-    let body = &src[start..];
-    let end = body.find("\n]\n").expect("floor signatures: FS_FLOOR has no end");
+    // By line, so a checkout with `\r\n` endings (Windows) reads the same.
+    let table: Vec<&str> =
+        src.lines().skip_while(|l| !l.starts_with("const FS_FLOOR:")).collect();
+    let end = table.iter().position(|l| *l == "]");
+    let end = end.expect("floor signatures: no `const FS_FLOOR:` table, or it has no end");
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut quoted = 0;
-    for line in body[..end].lines().skip(1) {
+    for line in table[..end].iter().skip(1) {
         let Some(rest) = line.strip_prefix("  \"") else { continue };
         quoted += 1;
         let cells: Vec<&str> = rest.trim_end_matches(',').split("\", \"").collect();
