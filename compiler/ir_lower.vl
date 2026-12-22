@@ -4,6 +4,7 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { boxHeapUnboxTail, emitNumOpOf, strToAtomTail } from "./wasmEmit"
 import {
   IS_ALWAYS,
   IS_ARM,
@@ -57,7 +58,6 @@ import {
   VT_ANYREF,
   armIndexWriteNoWrapper,
   armRecvPush,
-  armSelfAtHeap,
   arrLitChunkStart,
   arrLitChunkStep,
   arrLitDataStoreAt,
@@ -79,7 +79,6 @@ import {
   coalNulRefBranch,
   coalNulRefOpen,
   coalWidenUnboxed,
-  emitArmUnboxCast,
   emitEnvCacheClose,
   emitEnvCacheDrop,
   emitEnvCacheOpen,
@@ -204,8 +203,6 @@ import {
   mvScalarValKind,
   mvValElemHeapOf,
   mvValsBackOf,
-  narrowedVariantTail,
-  nulMapArmBoxHead,
   nulNoneBoxTail,
   nulTestAtomTail,
   nulTestBoolTail,
@@ -237,7 +234,6 @@ import {
   vidBuiltAtBox,
   vidHeadsMark,
   vidHeadsReset,
-  vidHeapHasSub,
   vidHeapIs,
   vkIsNonNullRef,
   wBytes,
@@ -251,6 +247,14 @@ import { constBoxInitHeap, isOneConstIns } from "./const_init"
 import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
 import { emitCurSrcIx } from "./src_cursor"
 import {
+  DAtomStr,
+  DBox,
+  DNiche,
+  DNumUnion,
+  DRebox,
+  DStrAtom,
+  DUnbox,
+  DWiden,
   IrFn,
   IrNode,
   LE_FIT_OPEN,
@@ -259,20 +263,14 @@ import {
   OVar,
   Opnd,
   RAfterEffects,
-  RArmUnbox,
   RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
-  RAsgUnwiden,
   RAtomEq,
   RAtomSole,
-  RAtomStr,
-  RAtomWide,
   RAtomic,
   RBoxField,
-  RBoxNarrow,
-  RBoxRetag,
   RBundlePick,
   RCall,
   RCallHost,
@@ -286,6 +284,7 @@ import {
   RCopy,
   RDeadNever,
   RDeadNullTest,
+  RDeliver,
   REnvDrop,
   REnvGet,
   RFieldNull,
@@ -331,30 +330,24 @@ import {
   RMapSet,
   RMemAccess,
   RMemOp,
-  RNicheRead,
-  RNulNoneBox,
   RNulTest,
   RNullOf,
   RNumCast,
   RNumIntr,
   RNumIs,
   RNumUnionBin,
-  RNumUnionConvert,
-  RNumWiden,
   ROptRead,
   RPrimOp,
   RPrint,
   RPrintOpen,
   RRawOp,
   RRecCopyPure,
-  RRecDown,
   RRecMember,
   RRecordFitIs,
   RRecover,
   RRel,
   RResultPick,
   RRetNull,
-  RRetag,
   RSharedFieldSet,
   RSharedRead,
   RSimd,
@@ -362,14 +355,11 @@ import {
   RStage,
   RStashSet,
   RStrOp,
-  RStrToAtom,
-  RStrToAtomStaged,
   RTagClo,
   RTagIs,
   RTagOf,
   RTagStash,
   RTest,
-  RToBox,
   RTruncSat,
   RValEq,
   RVariantChain,
@@ -397,10 +387,10 @@ import {
   SSetField,
   SSwitch,
   STrap,
-  armUnboxRoute,
   irFnNew,
   irNoTailEffHas,
   irNoTailHas,
+  irOpndRep,
   irPushRecvAt,
   irReadAgainOf,
   irReadElemOf,
@@ -446,7 +436,6 @@ import {
   boxRetagPairs,
   bundlePickOf,
   bundleResultPickOf,
-  cloArmBoxHead,
   cloDeclOf,
   elseLessUnionIfWhy,
   emitCapturedRead,
@@ -492,7 +481,6 @@ import {
   mapUnionForArmLeave,
   narrowedMemTail,
   njConvertArm,
-  nulNicheBoxTagOf,
   numCastExactSrc,
   numCastTail,
   numExactCastClose,
@@ -501,14 +489,12 @@ import {
   numUnionNegTail,
   numUnionStashEnter,
   numUnionStashLeave,
-  numWidenTail,
   objLitVariantDropStashAt,
   optLeafArmOf,
   popOrPlanOf,
   printAtomTail,
   pushRecvCastSet,
   recCopyPureEmit,
-  refArrayUnionUnboxTail,
   sharedArmTail,
   sharedReadTail,
   simdCallRow,
@@ -520,16 +506,11 @@ import {
   spreadGroupSlotAt,
   spreadGroupStash,
   strToAtomSoleTail,
-  strToAtomStagedTail,
-  strToAtomTestTail,
-  strToAtomTexts,
-  strToAtomWideTail,
   structUnionBoxTail,
   svSyncRecv,
   variantCopyEmit,
   variantCopyReReads,
   variantUnionBoxTail,
-  widenLitAt,
 } from "./wasmEmit"
 export {
   arrLenHoistOf,
@@ -602,7 +583,7 @@ import {
   strScr,
 } from "./emit_union_casts"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
-import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
+
 import {
   RAtom,
   RClosure,
@@ -620,6 +601,7 @@ import {
   nodeIsBoxShaped,
   nullBoxTag,
   nullValKind,
+  repIsBoxShaped,
   repNodeAt,
   repNodeOfTy,
   repOfTy,
@@ -634,11 +616,7 @@ import {
   vbHeapIdxOfKind,
 } from "./emit_rep"
 import { atomListArmTag } from "./emit_map_twins"
-import {
-  internAtom,
-  nulAtomWidenTexts,
-  uFieldStorageSlot,
-} from "./emit_lit_atoms"
+import { internAtom, uFieldStorageSlot } from "./emit_lit_atoms"
 import {
   fnTagIdSlot,
   isRecvStashHolds,
@@ -670,7 +648,6 @@ import {
   armSiteRecv,
   armSiteTyOf,
   asExprNumTgtKind,
-  asgNameWiderRow,
   asgParkFieldList,
   bundleHandMemberAt,
   capCellTargetOf,
@@ -693,7 +670,6 @@ import {
   letCellSlot,
   lmForUnionArms,
   localIndexOf,
-  mapBoxTagOf,
   mapGetOrUnionBoxOf,
   mapNewShapeOf,
   mapRecvIsSet,
@@ -734,13 +710,7 @@ import { fnSigIsClosure } from "./emit_closure_sites"
 import { memberCallYieldsValue, paramStructIdxOf } from "./emit_nullable_rets"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { cloLiftWriteCount, cloLifted } from "./ir_lift"
-import {
-  atomStrPlanOf,
-  atomStrPlanOfRhs,
-  refRepValtype,
-  refRepValtypeAt,
-  rlSlotKeyed,
-} from "./ir_verify_facts"
+import { refRepValtype, refRepValtypeAt, rlSlotKeyed } from "./ir_verify_facts"
 import { printPlanPinNull } from "./emit_union_registry"
 import {
   mapRecvScalarBoxKindIn,
@@ -834,7 +804,7 @@ import {
   scalarListElemKind,
 } from "./emit_value_sites"
 import { scopeBind, scopeUnbind } from "./emit_mv_slots"
-import { RC_MAP } from "./emit_start_block"
+
 import {
   declaredSlotOfDecl,
   rlSlotOfTy,
@@ -843,7 +813,6 @@ import {
 import {
   ALD_STR,
   ForLitHoistTys,
-  HoleBox,
   MapGetOrArm,
   MapUnionPlan,
   OptLeafArm,
@@ -854,10 +823,7 @@ import {
   SHARED_NULL_REF,
   SharedArmMode,
   armHeapOf,
-  armRecordHeapAt,
   armSiteUName,
-  armUnboxCastOwed,
-  armUnboxNullable,
   armWrapLocal,
   arrLitChunkPlanOf,
   arrLitDataBackOf,
@@ -870,15 +836,12 @@ import {
   asPropNicheHeapOf,
   atomEqPlanOf,
   atomIsRefKind,
-  boxPayloadRowOf,
   chunkKindOf,
   condFoldsTrue,
-  exprRecordArmsAt,
   fieldNullOwnOf,
   forLitConstStrOf,
   forLitHoistTysOf,
   hoistWrapTyOfRow,
-  holeBoxLeads,
   idxRowsOn,
   idxSpanOn,
   initBitOf,
@@ -896,11 +859,7 @@ import {
   mapRecvKeyTail,
   memRecvOwesNonNull,
   memberBoxReadAt,
-  narrowedBoxVariantPlain,
   narrowedFieldPlain,
-  narrowedVariantRepIs,
-  njMembersOf,
-  njMembersOfTy,
   nulRecvNeedsRecover,
   nulVariantFieldPlain,
   numUnionIsUnionSide,
@@ -1031,7 +990,6 @@ import {
   uFieldStart,
   uTags,
   uVarRow,
-  uVarTyIx,
   unionSinkBase,
   variantHeap,
 } from "./emit_state"
@@ -1846,7 +1804,7 @@ function returnedVars(f: IrFn): i32[] {
 
 // The variable a returned retag or after-effects value passes on as its tail call, else -1.
 function retPassedVar(r: Rhs): i32 {
-  const next = if r is RRetag { r.rgV } else if r is RAfterEffects { r.aeV } else { null }
+  const next = if r is RDeliver && r.dvOp == "retag" { r.dvV } else if r is RAfterEffects { r.aeV } else { null }
   return if next != null && next is OVar { next.ov } else { -1 }
 }
 
@@ -2093,8 +2051,11 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
   if v < 0 || v >= lw.irVars.length { return true }
   // A closure call's head leaves its env on the stack for its `RCallRef`, no value of its own.
   if isTemp(v) && r is RCallRefHead { return true }
-  // A typed `null` fits every reader's reference, which a local at the rep's heap would not.
-  if isTemp(v) && tempIsNull(r) { return true }
+  // A typed `null` fits every reader's reference, which a local at the rep's heap would not; a null
+  // box is of the one box heap every reader takes.
+  if isTemp(v) && tempIsNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
+    return true
+  }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
     return true
@@ -2654,25 +2615,6 @@ function rhs(r: Rhs, tail: boolean) {
     RPrint => irLMiss("print value")
     RPrintOpen => irLMiss("print open value")
     RNumUnionBin => numUnionBin(r)
-    RBoxRetag => {
-      irLOpnd(r.brV)
-      boxRetagPairs(r.brFrom, r.brTo)
-    }
-    RNumUnionConvert => {
-      // Legacy stashes the box one dispatch level deeper, then converts at its member.
-      const key = numUnionStashEnter()
-      irLOpnd(r.nuV)
-      const bs = numUnionStashTail(true, -1, key)
-      numUnionStashLeave()
-      // Legacy's kinds number `i32` 0 where the IR's number it 1 (`numKindOf`); a box typed past
-      // its null test dispatches on that type's members (`nuTy`), any other on its node's.
-      const to = if r.nuTo == 1 { 0 } else { r.nuTo }
-      if r.nuTy >= 0 {
-        njConvertArm(njMembersOfTy(r.nuTy), 0, bs, to)
-      } else {
-        numUnionConvertTail(r.nuAt, to, lw.irAt, bs)
-      }
-    }
     RNumIntr => {
       for a in r.nxArgs { irLOpnd(a) }
       match r.nxSel {
@@ -2711,14 +2653,7 @@ function rhs(r: Rhs, tail: boolean) {
       RValEq => irLowerListHook(r, -1)
     RListClear => irLMiss("clear value")
     RListStage => irLPlanRetry("receiver stage value")
-    RNumWiden => {
-      irLOpnd(r.nwV)
-      if numNarrows(r.nwSrc, r.nwDst) {
-        numNarrowTail(r.nwSrc, r.nwDst)
-      } else {
-        numWidenTail(r.nwSrc, r.nwDst, r.nwAt, lw.irAt)
-      }
-    }
+    RDeliver => deliverWrite(r, -1)
     RNumCast => {
       irLOpnd(r.ncV)
       if r.ncMiss is OVar && r.ncMiss.ov < 0 {
@@ -2727,18 +2662,8 @@ function rhs(r: Rhs, tail: boolean) {
         numCastMissTail(r)
       }
     }
-    // The cell's re-read, then the opcode narrowing it back, as `emitAsgValue` writes it.
-    RAsgUnwiden => {
-      irLOpnd(r.uwV)
-      wU8(r.uwOp)
-    }
     RAsgParked => asgParked(r)
-    RRecDown => {
-      irLOpnd(r.rdV)
-      asgWiderRowTail(r.rdAt, lw.irAt)
-    }
     ROptRead => optRead(r)
-    RToBox => boxOp(r)
     RDeadNever => {
       // Legacy's `emitExpr` writes `unreachable` for the value, and its consumer goes on; a value
       // typed `never` is read first, which traps, and dropped.
@@ -2758,10 +2683,6 @@ function rhs(r: Rhs, tail: boolean) {
       fbI32Const(scalarTagOfKind(hk))
       irLOpnd(r.hxV)
       atomArmBoxTail(hk, false)
-    }
-    RAtomStr => {
-      irLOpnd(r.sxV)
-      atomStrTail(atomStrPlanOfRhs(r, lw.irAt))
     }
     RAtomEq => atomEq(r)
     RAfterEffects => {
@@ -2793,27 +2714,9 @@ function rhs(r: Rhs, tail: boolean) {
     }
     RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyAt(r.akAt, lw.irAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
     RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
-    RRetag => irLOpnd(r.rgV)
     RCopy => irLOpnd(r.cpV)
     RStage => irLOpnd(r.sgV)
     RNulTest => nulTestOp(r)
-    RNulNoneBox => {
-      // A call's payload that may hold a statement is held in an `anyref` once-slot, then the null tag.
-      if r.nnPay && !gConstExprEmit && !payReadsAfterHead(r.nnV) {
-        irLOpnd(r.nnV)
-        const any: u8[] = [VT_ANYREF]
-        const s = irOnceSlot(any)
-        fbLocalSet(s)
-        fbI32Const(nullBoxTag())
-        fbLocalGet(s)
-        return nulNoneBoxTail()
-      }
-      // The null tag, the payload (the bottom ref, or a constant's), then the box.
-      leaf()
-      fbI32Const(nullBoxTag())
-      if r.nnPay { irLOpnd(r.nnV) } else { fbRefNullNone() }
-      nulNoneBoxTail()
-    }
     RIdentityEq => identityEq(r)
     RFieldNull => {
       leaf()
@@ -2863,9 +2766,6 @@ function rhs(r: Rhs, tail: boolean) {
     RBoxField => boxField(r)
     RSharedRead => sharedRead(r)
     RSharedFieldSet => irLMiss("shared field store value")
-    RBoxNarrow => boxNarrow(r)
-    RNicheRead => nicheRead(r)
-    RArmUnbox => armUnbox(r)
     RRecCopyPure => recCopyPure(r)
     RRecover => recoverRead(r)
     RGetField => getField(r)
@@ -2913,15 +2813,6 @@ function rhs(r: Rhs, tail: boolean) {
       irLOpnd(r.dnV)
       fbDrop()
       fbI32Const(r.dnBits as% i32)
-    }
-    RAtomWide => {
-      irLOpnd(r.awV)
-      strToAtomWideTail(r.awAt)
-    }
-    RStrToAtom => strToAtomTower(r)
-    RStrToAtomStaged => {
-      irLOpnd(r.zsV)
-      strToAtomStagedTail(r.zsAt, r.zsTy, lw.irAt)
     }
     RMakeClo => makeClo(r)
     RTagClo => tagClo(r)
@@ -4313,51 +4204,39 @@ function fieldTailAt(at: i32, m: Member, stored: boolean, o: Opnd) {
   return 0
 }
 
-// `RBoxNarrow`: the box, then legacy's payload cast to the read's variant, as
-// `emitVariantCoerce`'s box arm writes a narrowed read at a variant destination.
-function boxNarrow(r: RBoxNarrow) { return boxNarrowAt(r, false) }
-
-// `boxNarrow`, its box read as `boxNarrowBox` reads it.
-function boxNarrowAt(r: RBoxNarrow, again: boolean) {
-  if r.bnCon >= 0 { return boxContainerRead(r, again) }
-  if r.bnAtom >= 0 {
-    boxNarrowBox(r, again)
-    return emitUnionUnboxTail(r.bnAtom)
+// `RDeliver`: the value, then what its op writes, a function of the op and the value's rep. `again`
+// is the node of a global's narrowed read written once more, else -1: its first read consumed the
+// box temp, so the box is read from the global (`irReadBoxed`).
+function deliverWrite(r: RDeliver, again: i32) {
+  const o = r.dvOp
+  if o is DBox { return boxOp(r.dvV, o) }
+  if o is DNumUnion {
+    const key = numUnionStashEnter()
+    irLOpnd(r.dvV)
+    const bs = numUnionStashTail(true, -1, key)
+    numUnionStashLeave()
+    // The member tables number `i32` 0 where `numKindOf` numbers it 1.
+    return njConvertArm(o.dmTys, 0, bs, if o.dmTo == 1 { 0 } else { o.dmTo })
   }
-  // A read with no narrowing plan of its own (a union-valued map read narrowed to a member) takes the
-  // variant its rep is.
-  const vp = narrowedBoxVariantPlain(r.bnAt, lw.irAt)
-  const vi = if narrowedVariantRepIs(vp, r.bnRep) { vp } else { variantOfRep(r.bnRep) }
-  if !narrowedVariantRepIs(vi, r.bnRep) { return irLMiss("box narrow shape") }
-  boxNarrowBox(r, again)
-  return narrowedVariantTail(vi)
-}
-
-// The registered variant whose type's rep is `rep` (`uVarTyIx`), or -1.
-function variantOfRep(rep: i32): i32 {
-  let i = 0
-  while i < uVarTyIx.length {
-    if repNodeOfTy(uVarTyIx[i]) == rep { return i }
-    i = i + 1
+  if again >= 0 && lw.irReadBoxed.has(again) {
+    const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
+    rhsNoDst(lw.irReadBoxed[again] ?? none)
+  } else {
+    irLOpnd(r.dvV)
   }
-  return -1
-}
-
-// `RNicheRead`: the box, then legacy's niche tail (`emitNicheReadTail`), as `emitNarrowedNicheRead`
-// writes it after its storage read.
-function nicheRead(r: RNicheRead) {
-  // As legacy's `emitIndexBanked` wraps `emitNarrowedNicheRead` whole.
-  const cellRead = r.nrRow
-    && r.nrAt >= 0
-    && r.nrAt < P.nodes.length
-    && nodeAt(r.nrAt) is Index
-  const from = if cellRead { irLIndexFrom(r.nrAt, irLAt()) } else { -1 }
-  if cellRead { lwIdxRowMutes.push(r.nrAt) }
-  irLOpnd(r.nrV)
-  if cellRead { lwIdxRowMutes.pop() }
-  const rc = emitNicheReadTail(r.nrAt, r.nrKind, lw.irAt)
-  if cellRead { irLIndexRow(r.nrAt, from) }
-  return rc
+  return match o {
+    "retag" => 0
+    DWiden => if numNarrows(o.dwSrc, o.dwDst) { numNarrowTail(o.dwSrc, o.dwDst) } else { emitNumOpOf(o.dwSrc, o.dwDst) }
+    DUnbox => {
+      if !repIsBoxShaped(irOpndRep(lw, r.dvV)) { fbRefCast(o.duHeap) }
+      else if o.duKind >= 0 { emitUnionUnboxTail(o.duKind) }
+      else { boxHeapUnboxTail(o.duHeap, o.duNul) }
+    }
+    DNiche => emitNicheReadTail(o.dnKind, o.dnHeap, o.dnTexts, lw.irAt)
+    DAtomStr => atomStrTail(o.dsTexts, o.dsNul)
+    DStrAtom => strToAtomTail(o.daTexts, lw.irAt)
+    DRebox => boxRetagPairs(o.drFrom, o.drTo)
+  }
 }
 
 // `SArmWrite` as legacy's `is K[]` store chain (`emitArmIndexWriteAt`) writes it: per arm the box
@@ -4620,53 +4499,6 @@ function plainVarLocal(o: Opnd): i32 {
   const s = varSlot(o.ov)
   if s < 0 { return -1 }
   return s
-}
-
-// `RArmUnbox`: the box, then the table's cast to the read's arm record (`emitArmUnboxAtCell`). An
-// assignment's box takes its destination's (`emitNarrowedArmUnboxTo`), where legacy's position casts.
-function armUnbox(r: RArmUnbox) {
-  irLOpnd(r.uaV)
-  return match armUnboxRoute(r) {
-    "asg" => emitNarrowedArmUnboxTo(recHeapOf(r.uaDst), r.uaAt, lw.irAt)
-    "recordArms" => {
-      const h = recHeapOf(r.uaDst)
-      if !exprRecordArmsAt(r.uaAt, lw.irAt, h)
-        || emitNarrowedArmUnboxTo(h, r.uaAt, lw.irAt) < 0 {
-        return irLMiss("record arms unbox heap")
-      }
-      0
-    }
-    "arm" => {
-      const h = armRecordHeapAt(r.uaAt, lw.irAt)
-      if h < 0
-        || h == uBoxIdx
-        || emitArmUnboxCast(h, r.uaCellNul || armUnboxNullable(r.uaAt, lw.irAt))
-          < 0 {
-        return irLMiss("arm unbox heap")
-      }
-      0
-    }
-  }
-}
-
-// `RBoxNarrow` of a ref list or map arm: the box, then legacy's payload cast to the container,
-// past the list overrides `emitIdentNode` asks first.
-function boxContainerRead(r: RBoxNarrow, again: boolean) {
-  const e = nodeAt(r.bnAt)
-  if !(e is Ident) { return irLMiss("box container read node") }
-  match identListOverrideOf(e, r.bnAt, lw.irAt) {
-    "luOv" | "fitShadow" => {
-      return irLMiss("list override")
-    }
-    "none" => {}
-  }
-  boxNarrowBox(r, again)
-  if r.bnCon == RC_MAP {
-    boxPayload(BOX_ARM_ANY)
-    fbRefCast(mapTypeIdxOf(mapShapeOfMapAt(r.bnAt, lw.irAt)))
-    return 0
-  }
-  return refArrayUnionUnboxTail(r.bnAt, lw.irAt)
 }
 
 // `RRecover`: the nullable local, then `ref.as_non_null` where a `string | null` read recovers,
@@ -6172,29 +6004,6 @@ function numUnionNeg(r: RNumUnionBin, n: Unary) {
   return 0
 }
 
-// `RStrToAtom`: legacy's atom tower (`emitStrToAtomChain`): every member's id, then from the
-// last tested member to the first its string read and the test that selects it.
-function strToAtomTower(r: RStrToAtom) {
-  const texts = strToAtomTexts(r.saAt)
-  if texts.length != r.saReads.length + 1 {
-    return irLMiss("atom tower members")
-  }
-  let m = 0
-  while m < texts.length {
-    strToAtomIdTail(texts, m)
-    m = m + 1
-  }
-  let i = texts.length - 2
-  while i >= 0 {
-    irLOpnd(r.saReads[i])
-    if strToAtomTestTail(texts, i, lw.irAt) < 0 {
-      return irLMiss("atom tower test")
-    }
-    i = i - 1
-  }
-  return 0
-}
-
 // `RIdentityEq` ([E3.4]): each operand's reference, a union box's payload, then `ref.eq` where one
 // side holds a record or map, whose reference is its identity, else the identity helper; `!==`
 // negates.
@@ -6292,190 +6101,107 @@ function irReadsAgain(ix: i32): boolean {
     && irReadsAgain(unwrapParen(m.memObj))
 }
 
-// `RToBox`: the value and its payload step (a widening, an atom's value box, a narrowed box's
-// payload), then the shared box plan's head and tail. A head that pushes ahead of the payload
-// takes the payload from an `anyref` once-slot; one that writes nothing (a pass, a niche's slot)
-// follows the value. A `null` or a literal leaves its immediate unread.
-function boxOp(r: RToBox) {
-  const p = r.bxPlan
-  if p.hbArm != "rec" && p.hbArm != "obj" { return boxOpIn(r, p) }
-  const built: HoleBox = {
-    hbArm: p.hbArm,
-    hbKind: p.hbKind,
-    hbSrc: payloadBuiltHeap(r.bxV),
+// `DBox`: value `v` boxed. A box's tag goes under its payload, so a payload the lowering writes
+// where it is read follows the tag, and one already on the stack waits in a local; a nullable's
+// null is told from its value after the value is written.
+function boxOp(v: Opnd, o: DBox): i32 {
+  if boxOfConsts(v, o) { return constBoxOp(v, o) }
+  if o.dxArm == "nulRef" || o.dxArm == "nulBool" || o.dxArm == "atomStr" {
+    irLOpnd(v)
+    return if lwMiss != "" { -1 } else { nulBoxTail(o) }
   }
-  return boxOpIn(r, built)
-}
-
-// Whether plan `p` boxing `exprIx` builds nothing: a record arm that is its own box
-// (`armSelfBoxed`) given a record built at the arm's own heap. A wider record under the arm, or a
-// narrowed box's payload, keeps its own id and so is boxed under the arm's tag.
-export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
-  return match p.hbArm {
-    "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
-    "rec" | "obj" => {
-      if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
-      // A value typed at an arm some row subtypes may be that row's record.
-      if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
-      const si = boxPayloadRowOf(exprIx, fnIx)
-      si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
-    }
-    // An atom whose heap carries its tag and is built apart (a string) is its own box.
-    "atom" | "lit" | "atomAsStr" => atomArmBuilt(p.hbKind)
-    "null" | "pass" | "memberBox" | "atomList" | "atomStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
-  }
-}
-
-// What plan `p` writes ahead of its value; a `lit` plan writes its literal too.
-export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
-  return match p.hbArm {
-    "null" => 0
-    "atom" | "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
-    "atomList" => fbI32Const(atomListArmTag())
-    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
-    "refList" | "armLit" => fbI32Const(p.hbKind)
-    "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
-    "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
-    "lit" => {
-      if !boxPlanSelf(p, exprIx, fnIx) { fbI32Const(scalarTagOfKind(p.hbKind)) }
-      widenLitAt(exprIx, p.hbKind, fnIx)
-    }
-    // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
-    "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
-    "nulBool" => if widenTmpSlot(4000) < 0 { -1 } else { 0 }
-    "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" => 0
-    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
-  }
-}
-
-// What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
-export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
-  return match p.hbArm {
-    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
-    "null" => boxNullNew()
-    "refList" | "armLit" | "map" | "clo" => boxNewDirect()
-    // A value its own box is non-null as delivered: a nullable local narrowed past its null.
-    "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { boxNewDirect() }
-    "atom" | "lit" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { atomArmBoxTail(p.hbKind, true) }
-    "atomList" => atomArmBoxTail(p.hbKind, true)
-    "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
-    "nulNiche" => {
-      const nnTag = nulNicheBoxTagOf(p.hbKind, exprIx, fnIx)
-      const nnSlot = nulNicheBoxSlot()
-      fbLocalTee(nnSlot)
-      fbRefIsNull()
-      fbIfRef(uBoxIdx)
-      boxNullNew()
-      fbElse()
-      fbI32Const(nnTag)
-      fbLocalGet(nnSlot)
-      boxNew(false)
-      fbEnd()
-      1
-    }
-    "nulBool" => {
-      const bSlot = widenTmpSlot(4000)
-      fbLocalTee(bSlot)
-      fbI32Const(2)
-      fbI32Bin(70)
-      fbIfRef(uBoxIdx)
-      boxNullNew()
-      fbElse()
-      fbI32Const(scalarTagOfKind(1))
-      fbLocalGet(bSlot)
-      atomArmBoxTail(1, true)
-      fbEnd()
-      1
-    }
-    "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
-  }
-}
-
-// The heap a record literal payload `o` is built at, from the `RMakeRec` that defines it; -1 for
-// any other payload.
-function payloadBuiltHeap(o: Opnd): i32 {
-  if !(o is OVar) || !isTemp(o.ov) { return -1 }
-  const rhs = tempRhs(o.ov)
-  if !(rhs is RMakeRec) { return -1 }
-  const variant = recIsVariant(rhs)
-  // Only the row the IR recorded: resolving one here opens the stash slots `makeRec` opens.
-  const row = rhs.mrBuiltRow
-  if row < 0 { return -1 }
-  if variant { return variantHeap(row) }
-  return if row < sHeapIdx.length { sHeapIdx[row] } else { -1 }
-}
-
-function boxOpIn(r: RToBox, p: HoleBox) {
-  const fnIx = lw.irAt
-  if p.hbArm == "ladder" { return irLMiss("box plan") }
-  if boxOfConsts(r, p) { return constBoxOp(r, p) }
-  const reads = p.hbArm != "null" && p.hbArm != "lit"
-  // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
-  // any other is written after the head, as a constant initializer's must be.
-  const lead = holeBoxLeads(p.hbArm)
-    && (gConstExprEmit || payReadsAfterHead(r.bxV))
+  // A constant initializer has no locals.
+  const lead = gConstExprEmit || payReadsAfterHead(v)
   if lead {
     leaf()
-    if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+    if boxTagHead(o) < 0 { return -1 }
   }
-  if p.hbArm == "recCopy" {
-    if boxRecCopy(r, p.hbKind) < 0 { return -1 }
-  } else if reads {
-    irLOpnd(r.bxV)
+  if o.dxArm == "recCopy" {
+    if boxRecCopy(v, o) < 0 { return -1 }
   } else {
-    irLSkip(r.bxV)
+    irLOpnd(v)
   }
   if lwMiss != "" { return -1 }
-  if p.hbArm == "atom" && p.hbSrc >= 0 {
-    numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
-  }
-  if p.hbArm == "atomAsStr" { atomStrTail(atomStrPlanOf(r.bxAt, fnIx, false)) }
-  if !holeBoxLeads(p.hbArm) {
-    if !reads { leaf() }
-    if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
-    return holeBoxTail(p, r.bxAt, fnIx)
-  }
-  if lead { return holeBoxTail(p, r.bxAt, fnIx) }
-  // A record arm that is its own box is the value just written; no tag or box goes round it.
-  if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
+  if o.dxSrc >= 0 { emitNumOpOf(o.dxSrc, o.dxKind) }
+  if lead || boxIsSelf(o) { return boxTail(o) }
   // A scalar's value box is its own box: the value waits in a local while its tag goes first.
-  if p.hbArm == "atom" && scalarSelfBoxed(p.hbKind) {
-    const vt: u8[] = [valBlockTypeOfKind(p.hbKind) as% u8]
+  if o.dxArm == "atom" && scalarSelfBoxed(o.dxKind) {
+    const vt: u8[] = [valBlockTypeOfKind(o.dxKind) as% u8]
     const sv = irOnceSlot(vt)
     fbLocalSet(sv)
-    if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+    if boxTagHead(o) < 0 { return -1 }
     fbLocalGet(sv)
-    return atomArmBoxTail(p.hbKind, false)
+    return atomArmBoxTail(o.dxKind, false)
   }
-  if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
+  if o.dxArm == "atom" || o.dxArm == "atomList" { atomPayloadTail(o.dxKind) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)
   fbLocalSet(s)
-  if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+  if boxTagHead(o) < 0 { return -1 }
   fbLocalGet(s)
-  if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
-  const self = boxPlanSelf(p, r.bxAt, fnIx)
-  if p.hbArm == "rec" || p.hbArm == "obj" || p.hbArm == "recCopy" {
-    return recBoxNew(p.hbKind, self)
-  }
-  return boxNew(self)
+  return if boxOfRecord(o) { recBoxNew(o.dxKind, false) } else { boxNew(false) }
 }
 
-// Whether box `r` under plan `p` may be built of constants: its tag and a literal, an immediate or
-// a string literal. Outside a constant initializer, which builds its own box once.
-function boxOfConsts(r: RToBox, p: HoleBox): boolean {
-  if gConstExprEmit { return false }
-  if p.hbArm == "lit" { return true }
-  return p.hbArm == "atom" && (r.bxV is OImm || r.bxV is OStr)
+function boxOfRecord(o: DBox): boolean {
+  return o.dxArm == "rec" || o.dxArm == "recCopy"
+}
+
+// Whether `o`'s value is its own box, no tag or box round it: a record built at its arm's own heap,
+// or an atom whose heap carries its tag and is built apart (a string).
+function boxIsSelf(o: DBox): boolean {
+  return if o.dxArm == "atom" { atomArmBuilt(o.dxKind) } else { boxOfRecord(o) && o.dxSelf }
+}
+
+// The tag `o` writes ahead of its payload.
+function boxTagHead(o: DBox): i32 {
+  if boxIsSelf(o) { return 0 }
+  if boxOfRecord(o) { return boxHead(o.dxKind, false) }
+  return fbI32Const(
+    if o.dxArm == "atom" { scalarTagOfKind(o.dxKind) } else if o.dxArm == "atomList" { atomListArmTag() } else { o.dxKind },
+  )
+}
+
+// The box `o` writes round its tag and payload.
+function boxTail(o: DBox): i32 {
+  if boxOfRecord(o) { return recBoxNew(o.dxKind, o.dxSelf) }
+  // A value its own box is non-null as delivered: a nullable local narrowed past its null.
+  if boxIsSelf(o) { return selfArmNonNull() }
+  return if o.dxArm == "ref" { boxNewDirect() } else { atomArmBoxTail(o.dxKind, true) }
+}
+
+// The nullable value on the stack as the null box, or its value under `o`'s tag.
+function nulBoxTail(o: DBox): i32 {
+  if o.dxArm == "atomStr" { return atomNulStrTail(o.dxTexts) }
+  const flag = o.dxArm == "nulBool"
+  const slot = if flag { widenTmpSlot(4000) } else { nulNicheBoxSlot() }
+  if slot < 0 { return -1 }
+  fbLocalTee(slot)
+  if flag {
+    fbI32Const(2)
+    fbI32Bin(70)
+  } else {
+    fbRefIsNull()
+  }
+  fbIfRef(uBoxIdx)
+  boxNullNew()
+  fbElse()
+  fbI32Const(if flag { scalarTagOfKind(1) } else { o.dxKind })
+  fbLocalGet(slot)
+  if flag { atomArmBoxTail(1, true) } else { boxNew(false) }
+  fbEnd()
+  return 1
+}
+
+// Whether box `o` of `v` may be built of constants: its tag and an immediate or a string literal.
+// Outside a constant initializer, which builds its own box once.
+function boxOfConsts(v: Opnd, o: DBox): boolean {
+  return !gConstExprEmit && o.dxArm == "atom" && (v is OImm || v is OStr)
 }
 
 // A box of constants (`boxOfConsts`) is one module constant read from its global: a union value
 // has no identity (spec E3.4) and a box is immutable, so every evaluation may share it. Its bytes
 // are written aside first and kept as they are where they are not a box of constants after all.
-function constBoxOp(r: RToBox, p: HoleBox): i32 {
-  const fnIx = lw.irAt
+function constBoxOp(v: Opnd, o: DBox): i32 {
   leaf()
   // The body's box cursors, kept while the scratch sets its own.
   const uEnd0 = fc.uBoxNewEnd
@@ -6484,12 +6210,10 @@ function constBoxOp(r: RToBox, p: HoleBox): i32 {
   fc.vidBoxNewEnd = -1
   const init: u8[] = []
   const prev = wTarget(init)
-  let rc = holeBoxHead(p, r.bxAt, fnIx)
-  if p.hbArm == "lit" { irLSkip(r.bxV) } else if rc >= 0 { irLOpnd(r.bxV) }
-  if p.hbArm == "atom" && p.hbSrc >= 0 && rc >= 0 && lwMiss == "" {
-    numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
-  }
-  if rc >= 0 && lwMiss == "" { rc = holeBoxTail(p, r.bxAt, fnIx) }
+  let rc = boxTagHead(o)
+  if rc >= 0 { irLOpnd(v) }
+  if o.dxSrc >= 0 && rc >= 0 && lwMiss == "" { emitNumOpOf(o.dxSrc, o.dxKind) }
+  if rc >= 0 && lwMiss == "" { rc = boxTail(o) }
   wTarget(prev)
   const uSet = fc.uBoxNewEnd == init.length
   const vidSet = fc.vidBoxNewEnd == init.length
@@ -6532,19 +6256,19 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
   return true
 }
 
-// A `recCopy` box's value: the record copied onto variant `vi`, its source read as the IR wrote
+// A `recCopy` box's value: the record copied onto its variant, its source read as the IR wrote
 // it, into the bytes the copy reads where it reads them again, else on the stack once.
-function boxRecCopy(r: RToBox, vi: i32): i32 {
+function boxRecCopy(v: Opnd, o: DBox): i32 {
   const src: u8[] = []
-  if variantCopyReReads(r.bxAt, vi, lw.irAt) {
+  if variantCopyReReads(o.dxAt, o.dxKind, lw.irAt) {
     const prev = wTarget(src)
-    irLOpnd(r.bxV)
+    irLOpnd(v)
     wTarget(prev)
   } else {
-    irLOpnd(r.bxV)
+    irLOpnd(v)
   }
   if lwMiss != "" { return -1 }
-  return variantCopyEmit(r.bxAt, vi, lw.irAt, src)
+  return variantCopyEmit(o.dxAt, o.dxKind, lw.irAt, src)
 }
 
 // Opens legacy's header hoists for the loop over `condIx` and `bodyIx`, its rows and header
@@ -6637,22 +6361,12 @@ export function irLReadAgain(ix: i32): boolean {
   if irReadAgainOf(lw, ix) == null { return false }
   const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
   const r = irReadAgainOf(lw, ix) ?? none
-  if r is RBoxNarrow {
-    boxNarrowAt(r, true)
+  if r is RDeliver {
+    deliverWrite(r, ix)
     return true
   }
   rhsNoDst(r)
   return true
-}
-
-// The box narrowed read `r` unboxes: its operand, or, written `again`, the global's read
-// (`irReadBoxed`) where its first read consumed the box temp.
-function boxNarrowBox(r: RBoxNarrow, again: boolean) {
-  if again && lw.irReadBoxed.has(r.bnAt) {
-    const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-    return rhsNoDst(lw.irReadBoxed[r.bnAt] ?? none)
-  }
-  return irLOpnd(r.bnV)
 }
 
 // `RRecCopyPure`: legacy's whole copy, its source read as the IR wrote it: whole, where the copy
@@ -6828,35 +6542,18 @@ export function irLSettle(pending0: i32[]) {
   return 0
 }
 
-// The callee of a temp defined by a direct call, or -1.
-// The temp operand `o` names when its definition is an `RRetag`, or -1.
+// The temp operand `o` names when its definition is a retag, which writes nothing around its
+// value, so a call in it is a tail call too; else -1.
 function retagOf(o: Opnd): i32 {
   if !(o is OVar) || !isTemp(o.ov) || !tempDefined(o.ov) { return -1 }
-  return if tempRhs(o.ov) is RRetag { o.ov } else { passBoxOf(o.ov) }
+  const r = tempRhs(o.ov)
+  return if r is RDeliver && r.dvOp == "retag" { o.ov } else { -1 }
 }
 
-// Temp `t` when it holds a box passed as it stands, which writes nothing around its value, so a
-// call in it is a tail call too; else -1.
-function passBoxOf(t: i32): i32 {
-  const r = tempRhs(t)
-  if !(r is RToBox) { return -1 }
-  const p = r.bxPlan
-  return if p.hbArm == "pass" || p.hbArm == "memberBox" { t } else { -1 }
-}
-
-// The operand a pass box temp `t` holds.
-function passBoxOperand(t: i32): Opnd {
-  const r = tempRhs(t)
-  if r is RToBox { return r.bxV }
-  const none: Opnd = ovOf(-1)
-  return none
-}
-
-// The operand retag (or pass box) temp `t` holds.
+// The operand retag temp `t` holds.
 function retagOperand(t: i32): Opnd {
   const r = tempRhs(t)
-  if r is RRetag { return r.rgV }
-  if passBoxOf(t) >= 0 { return passBoxOperand(t) }
+  if r is RDeliver && r.dvOp == "retag" { return r.dvV }
   const none: Opnd = ovOf(-1)
   return none
 }
@@ -8586,7 +8283,9 @@ function stashedArmSiteReads(t: i32): boolean {
 
 // Whether number kind `src` to `dst` narrows: to `i32` from any other, or to `i64` from a float.
 function numNarrows(src: i32, dst: i32): boolean {
-  return dst == 1 && src != 1 || dst == 3 && (src == 4 || src == 5)
+  return dst == 1 && src != 1
+    || dst == 3 && (src == 4 || src == 5)
+    || dst == 5 && src == 4
 }
 
 // The payload and index variables of the function's arm-site reads (`SArmSite`) and arm writes
@@ -9517,28 +9216,6 @@ function optRecvStashGet(exprIx: i32, fnIx: i32, asRef: boolean): i32 {
   return lwRowOptRecvStashCast(exprIx, fnIx)
 }
 
-// The head of map `exprIx` boxed into union `unionTy` under its map arm's tag: the tag, or -1
-// where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
-// node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
-function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
-  const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
-  if tag < 0 { return -1 }
-  return fbI32Const(tag)
-}
-
-// `emitNulMapArmBox`'s tail past its value, the null path the null box.
-function nulMapArmBoxTail(): i32 {
-  fbBrOnNull(0)
-  boxNewDirect()
-  fbBr(1)
-  fbEnd()
-  fbDrop()
-  boxNullNew()
-  fbEnd()
-  return 0
-}
-
 // The box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
 // except a bare closure. A closure arm's tag is keyed on its signature (`cloArmTagOfTy` through
 // `cloSigSlotTag`): the first signature a module interns keeps the flat kind-11 offset and each
@@ -9716,17 +9393,6 @@ function mapUnionForArmTest(m: i32): i32 {
   return 0
 }
 
-// Member `i`'s interned id, one value of the tower. 0.
-function strToAtomIdTail(texts: string[], i: i32): i32 {
-  if i < 0 || i >= texts.length {
-    return emitFail(
-      "emitProgram: internal: an atom tower member past its texts",
-    )
-  }
-  fbI32Const(internAtom(quoteLex(texts[i])))
-  return 0
-}
-
 // The override marks `armSiteArmEnter` pushed, innermost last, two per arm.
 const armOvMarks: i32[] = []
 
@@ -9748,16 +9414,6 @@ function numUnionStashTail(isUnion: boolean, k: i32, key: i32): i32 {
   const slot = numUnionStashSlot(isUnion, k, key)
   fbLocalSet(slot)
   return slot
-}
-
-// After assignment `asgIx`'s re-read: the cast to the wider row its right side extends.
-function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
-  const si = asgNameWiderRow(asgIx, fnIx)
-  if si < 0 {
-    return emitFail("emitProgram: an assignment's wider row is not known")
-  }
-  fbRefCast(sHeapIdx[si])
-  return 0
 }
 
 // The null value of an omitted nullable field (`si`/`fi`) in a struct literal: `fieldNullOwnOf`'s
@@ -9828,15 +9484,6 @@ function atomPayloadTail(cak: i32): i32 {
   if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
   fbStructNew(vb)
   return 0
-}
-
-// The unbox itself: recover the box's `anyref` payload and cast it to `heapIdx`, nullably when
-// `exprIx` is narrowed to `X | null`. Emitted after the value, so the box is already on the
-// stack. A negative `heapIdx` emits nothing: a destination whose table slot never resolved has
-// no cast target, and `ref.cast -1` would put a garbage heap index in the module.
-function emitNarrowedArmUnboxTo(heapIdx: i32, exprIx: i32, fnIx: i32) {
-  if !armUnboxCastOwed(heapIdx, exprIx, fnIx) { return 0 }
-  return emitArmUnboxCast(heapIdx, armUnboxNullable(exprIx, fnIx))
 }
 
 // What arm `mode` of member `vi`, field `fi`, writes before its receiver push: a box's tag. The
@@ -10237,12 +9884,6 @@ function armSiteArmCast(m: i32): i32 {
   boxPayloadAs(heap)
   fbLocalSet(loc)
   return loc
-}
-
-// After numeric union `ix`'s box is stashed in slot `bs`: its conversion to kind `to` at the
-// member it holds, the dispatch `emitNumUnionConvert` and the IR's conversion both write.
-function numUnionConvertTail(ix: i32, to: i32, fnIx: i32, bs: i32): i32 {
-  return njConvertArm(njMembersOf(ix, fnIx), 0, bs, to)
 }
 
 // After a staged list-op receiver's read: its recover where owed, then the frame's `recvRef`.
