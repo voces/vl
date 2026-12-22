@@ -62,7 +62,8 @@ lowered:
    Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
-   signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
+   signature (the closure struct is signature-free), or a direct call where [`clo-copy`](../clo-copy.md)
+   traces the closure to the place that made it, Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` (member-at-signature).
    A member's instance at each call key of its class is demanded once, from the class's composed
