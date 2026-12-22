@@ -20,6 +20,7 @@ import {
   TypeRef,
   annTsOf,
   callMarksCarry,
+  exprJoinsArms,
   fnDeclIsNamedPlainAt,
   fnDeclIsOpen,
   fnNameIsLambda,
@@ -38,6 +39,7 @@ import {
   tailValueLeaves,
   tsMentionsAnyName,
   unwrapParen,
+  writeRecvOf,
 } from "./ast"
 import { fnrepWalked, fnrepWalkedReset } from "./fnrep_state"
 import { monoLamTplReset, monoLamTplStep } from "./emit_lam_tpl"
@@ -68,10 +70,13 @@ import {
 
 import { decDigitsOf } from "./strutil"
 import { copyTableEntry, copyTableNamed } from "./inst_copy_table"
-import { argOpenAt, narPinFromMark } from "./check_hole_links"
+import {
+  narPinFromMark,
+  tyAsWritten,
+  tyRowAsWritten,
+  unwrittenMark,
+} from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
-import { paramHoleName } from "./check_tp_join"
-import { holeParamUnreadIn } from "./check_capture_walks"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { a20RetWalk } from "./check_nj_gate"
 import {
@@ -80,13 +85,11 @@ import {
   CW_UP_ELEM,
   CW_UP_LETINIT,
   CW_UP_OBJ,
-  CW_UP_TAIL,
   cwBindingOf,
-  cwBindingOnlyRead,
+  cwBindingWrittenValues,
   cwBoundInitOf,
   cwCalleeDeclOf,
   cwCalleeRecvOf,
-  cwDeclAssigned,
   cwDeclFieldFnWrites,
   cwDeclFnWrites,
   cwDeclWriteValues,
@@ -122,15 +125,16 @@ import {
   cwSliceRecv,
   cwSlotPath,
   cwSlotValuesFrom,
+  cwSlotWrittenAfter,
   cwSlotWrittenValues,
   cwUseCaptures,
-  cwUseOnlyReads,
   cwValueFns,
   fnDeclIx,
 } from "./check_write_scan"
 import {
   T,
   TY_I32,
+  TY_NULL,
   Ty,
   TyArray,
   TyErr,
@@ -890,449 +894,159 @@ export function elabCapEntryParamIs(d: i32): boolean {
   return d >= 0 && i32ListHas(elabCapEntryParams, d)
 }
 
-// Per elaboration key, the positions of the un-annotated parameters its calls hand a collection the
-// default settled and nothing writes (`argOpenAt`): such a key is its own instance.
-let elabKeyOpenPos: {[i32]: i32[]} = Map()
-
-// Per elaboration key, its whole binding, which its calls read a frame allocation's copy at.
-let elabKeyBindN: {[i32]: string[]} = Map()
-let elabKeyBindT: {[i32]: i32[]} = Map()
-
-// Records key `k`, named `names` and bound whole by `bn`/`bt`: the positions its open-argument
-// entries hold an unwritten collection at (`openArgEntryPos`, none: it holds none) and its binding.
-export function elabKeyOpenSet(
-  k: i32,
-  names: string[],
-  bn: string[],
-  bt: i32[],
-) {
-  if k < 0 { return 0 }
-  elabKeyOpenPos[k] = openArgEntryPos(names)
-  elabKeyBindN[k] = bn
-  elabKeyBindT[k] = bt
-  return 0
-}
-
-// The open-argument entries call `ix` to `decl` in key `k` of `encDecl` takes onto `names`/`tys`:
-// those its key forwards (`elabForwardOpenEntries`), then its frame's own unwritten collections,
-// read at the key's copies (`openArgEntries`).
-export function elabCallOpenEntries(
-  k: i32,
-  encDecl: i32,
-  ix: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-) {
-  elabForwardOpenEntries(k, encDecl, ix, decl, names, tys)
-  openArgEntries(
-    ix,
-    decl,
-    names,
-    tys,
-    elabKeyBindN[k] ?? [],
-    elabKeyBindT[k] ?? [],
-  )
-  return 0
-}
-
-// Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl` (or one typed
-// exactly as a type parameter bound to a list, `elabDefaultListTy`) whose argument at `call` is a
-// collection the default settled and nothing writes (`argOpenAt`, at key `kNames`/`kTys`'s copies),
-// so it keys an instance apart from a written one. Answers the positions.
-export function openArgEntries(
-  call: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-  kNames: string[],
-  kTys: i32[],
-): i32[] {
-  const out: i32[] = []
-  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
-  if !(f is FuncDecl) { return out }
-  let i = 0
-  while i < f.fnParams.length {
-    const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as a type parameter asks that type parameter's binding, as an
-    // un-annotated one asks its hole.
-    const tp = elabBareTyParamOf(f, i)
-    const hn = if tp != "" { tp } else { paramHoleName(f.fnName, decl, i) }
-    const hj = strListIndexOf(names, hn)
-    const hb = if hj >= 0 && hj < tys.length { tys[hj] } else { -1 }
-    // A parameter the callee never reads, nor hands on to one it reads, observes no openness.
-    if (
-      p is Param
-      && (p.parType < 0 || tp != "" && elabDefaultListTy(hb))
-      && hb >= 0
-      && !strListHas(names, "~o." + i32ToStr(i))
-      && !(p.parType < 0 && holeParamUnreadIn(decl, i, []))
-      && argOpenAt(call, hn, kNames, kTys)
-    ) {
-      names.push("~o." + i32ToStr(i))
-      tys.push(hb)
-      out.push(i)
-    }
-    i = i + 1
+// Type `t` of node `ix` read in an instance, where a place the body writes and a join or list beside a
+// written value hold no unwritten argument (`tyAsWritten`).
+export function instReadTy(ix: i32, t: i32): i32 {
+  const w = tyAsWritten(t)
+  if w == t { return t }
+  const n = nodeAt(ix)
+  if exprJoinsArms(n) || n is ArrayLit {
+    const vs: i32[] = []
+    instReadLeaves(ix, vs)
+    return if instAllUnwritten(vs) { t } else { w }
   }
-  return out
+  return if instPlaceWritten(ix) { w } else if instPlaceWrites(ix) == 1 { tyRowAsWritten(t) } else { t }
 }
 
-// Whether type `t` is a list at the default element, or one still open: the binding an unwritten
-// `[]` gives a type parameter. An empty map or Set closes to the map or Set it is built at.
-function elabDefaultListTy(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const a = tyAt(t)
-  return a is TyArray && (tyElemOpen(a) || tyElemOf(a) == TY_I32)
+// How far a write reaches the collection node `ix` reads from a binding (`instWrites`); 0 for a slot
+// of one written only itself.
+function instPlaceWrites(ix: i32): i32 {
+  const path: string[] = []
+  const root = cwSlotPath(ix, path)
+  const w = if root < 0 { 0 } else { instWrites[cwBindingOf(root)] ?? 0 }
+  return if w == 1 && path.length > 0 { 0 } else { w }
 }
 
-// Appends to `names`/`tys` an open-argument entry (`openArgEntries`) per un-annotated parameter of
-// `decl` whose argument at call `ix` reads a parameter of `encDecl` that key `k` holds an unwritten
-// collection at, directly, through a copy or through a call handing it back, and that nothing
-// reassigns: the call forwards it.
-function elabForwardOpenEntries(
-  k: i32,
-  encDecl: i32,
-  ix: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
+// What the elaboration knows of writes to collections, by node: 0 at a node that writes one in a
+// check at a key; at a binding of an unwritten one that a round found such a write reaches, 1 where
+// the write is to the collection itself and 2 where it is to one it holds.
+const instWrites: {[i32]: i32} = Map()
+
+// Raises each binding `ds[i]` that `held` marks to level `levels[i]`; true when there is one.
+export function instWritesRaise(
+  ds: i32[],
+  levels: i32[],
+  held: boolean[],
+): boolean {
+  let grew = false
+  for d, i in ds {
+    if held[i] {
+      instWrites[d] = levels[i]
+      grew = true
+    }
+  }
+  return grew
+}
+
+export function instWriteSiteNote(ix: i32) {
+  if instWrites[ix] == null { instWrites[ix] = 0 }
+  return 0
+}
+
+// Carries each write to the bindings it reaches: its receiver, argument `args[i]` of a call whose
+// callee writes parameter `params[i]`, and what either's literal or initializer holds. Onto `out` and
+// `levels`, each binding `instWrites` holds at a lower level and the level it rises to.
+export function instWrittenNews(
+  params: i32[],
+  args: i32[],
+  out: i32[],
+  levels: i32[],
 ) {
-  const enc = if encDecl >= 0 && encDecl < P.nodes.length { nodeAt(encDecl) } else { nodeAt(0) }
-  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
-  const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { nodeAt(0) }
-  const open = elabKeyOpenPos[k] ?? []
-  if (
-    !(enc is FuncDecl)
-    || !(f is FuncDecl)
-    || !(cn is Call)
-    || open.length == 0
-  ) {
+  const seen: {[i32]: boolean} = Map()
+  const news: i32[] = []
+  for ix in instWrites.keys() {
+    if instWrites[ix] == 0 { instWrittenAt(writeRecvOf(ix), false, seen, news) }
+  }
+  let at = -1
+  while at < news.length {
+    at = news.length
+    for p, i in params {
+      const w = seen[p]
+      if w != null { instWrittenAt(args[i], w, seen, news) }
+    }
+  }
+  for d in news {
+    const w = if seen[d] ?? false { 2 } else { 1 }
+    if (instWrites[d] ?? 0) < w {
+      out.push(d)
+      levels.push(w)
+    }
+  }
+  return 0
+}
+
+// Adds the binding expression `x` reads to `seen` (true where what it holds is written, not only
+// itself) and `news`, and what its own value holds: a literal's parts only where `deep`.
+function instWrittenAt(
+  x: i32,
+  deep0: boolean,
+  seen: {[i32]: boolean},
+  news: i32[],
+) {
+  const u = unwrapParen(x)
+  const n = if u >= 0 { nodeAt(u) } else { null }
+  const lit = n is ObjLit || n is ArrayLit
+  if lit || n is FieldInit || n is IfStmt || n is Block {
+    if lit && !deep0 { return 0 }
+    for k in nodeChildren(u) { instWrittenAt(k, deep0, seen, news) }
     return 0
   }
-  let i = 0
-  while i < f.fnParams.length && i < cn.callArgs.length {
-    const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as one of the callee's type parameters pairs with that type
-    // parameter's binding as an un-annotated one pairs with its hole. The entry is the position's:
-    // another parameter the same type parameter types keeps its own answer.
-    const tp = elabBareTyParamOf(f, i)
-    const hj = strListIndexOf(
-      names,
-      if tp != "" { tp } else { paramHoleName(f.fnName, decl, i) },
-    )
-    const on = "~o." + i32ToStr(i)
-    // The argument's value back to the parameter it is: through a hole call that hands back its
-    // un-annotated argument (`elabHandsBackParam`) and an un-annotated copy nothing re-points.
-    let x = parenPeelIx(cn.callArgs[i])
-    let src = -1
-    const seen: i32[] = []
-    while x >= 0 && x < P.nodes.length && src < 0 && !i32ListHas(seen, x) {
-      seen.push(x)
-      const xn = nodeAt(x)
-      let next = -1
-      if xn is Ident {
-        const d = identDeclOf(x)
-        const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { xn }
-        if i32ListHas(enc.fnParams, d) {
-          src = d
-        } else if (
-          dn is LetDecl
-          && dn.letType < 0
-          && (dn.letKw == "const" || cwLetUnwritten(d))
-        ) {
-          next = dn.letInit
-        }
-      } else if xn is Call {
-        const g = identFnDeclOf(parenPeelIx(xn.callFn))
-        const at = elabHandsBackParam(g, [], -1)
-        if at >= 0 && at < xn.callArgs.length { next = xn.callArgs[at] }
-      }
-      x = parenPeelIx(next)
+  const path: string[] = []
+  const root = if u < 0 { -1 } else { cwSlotPath(u, path) }
+  const d = if root < 0 { -1 } else { cwBindingOf(root) }
+  const deep = deep0 || path.length > 0
+  const was = seen[d]
+  if d < 0 || was != null && (was || !deep) { return 0 }
+  seen[d] = deep
+  news.push(d)
+  const dn = nodeAt(d)
+  if dn is LetDecl { instWrittenAt(dn.letInit, deep, seen, news) }
+  return 0
+}
+
+// The values expression `ix` reads: a list literal's elements, each arm of a join, and both sides of
+// a `??`.
+function instReadLeaves(ix: i32, out: i32[]) {
+  const n = nodeAt(ix)
+  if n is ArrayLit {
+    for e in n.arrElems { out.push(e) }
+  } else if n is BinExpr && n.binOp == "??" {
+    instReadLeaves(n.binLeft, out)
+    instReadLeaves(n.binRight, out)
+  } else {
+    const vs: i32[] = []
+    tailValueLeaves(ix, vs)
+    for v in vs {
+      if v == ix { out.push(v) } else { instReadLeaves(v, out) }
     }
-    const q = i32ListIndexOf(enc.fnParams, src)
-    if (
-      p is Param
-      && (p.parType < 0 || tp != "")
-      && hj >= 0
-      && hj < tys.length
-      && !strListHas(names, on)
-      && q >= 0
-      && i32ListHas(open, q)
-      && !cwDeclAssigned(src)
-    ) {
-      names.push(on)
-      tys.push(tys[hj])
-    }
-    i = i + 1
   }
   return 0
 }
 
-// The type parameter of `fn` that parameter `i` is annotated as exactly, else "". Another parameter
-// may bind it too: an open-argument entry speaks for its own position only.
-export function elabBareTyParamOf(fn: FuncDecl, i: i32): string {
-  if i < 0 || i >= fn.fnParams.length { return "" }
-  const p = nodeAt(fn.fnParams[i])
-  const r = if p is Param && p.parType >= 0 { nodeAt(p.parType) } else { nodeAt(fn.fnParams[i]) }
-  if !(r is TypeRef) || !strListHas(fn.fnTyParams, r.tyName) { return "" }
-  return r.tyName
+// Whether node `ix` reads a binding, or a field or element slot, that the body stores a written value
+// in, or one a write reaches.
+export function instPlaceWritten(ix: i32): boolean {
+  const path: string[] = []
+  const root = cwSlotPath(ix, path)
+  if root < 0 { return false }
+  const b = cwBindingOf(root)
+  if instPlaceWrites(ix) == 2 { return true }
+  if path.length == 0 { return !instAllUnwritten(cwBindingWrittenValues(b)) }
+  const vals: i32[] = []
+  const ats: i32[] = []
+  return !cwSlotWrittenAfter(b, path, vals, ats) || !instAllUnwritten(vals)
 }
 
-// The un-annotated parameter every value `fn` returns reads, as it is or through another such hole
-// call, and nothing else reads, else -1: the call hands that argument back. `path` holds the
-// declarations on the walk as (declaration, assumed index) pairs; `expect` is the index a caller's
-// argument fixes, -1 at the root, where a return of the parameter itself must name it.
-function elabHandsBackParam(fnIx: i32, path: i32[], expect: i32): i32 {
-  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { nodeAt(0) }
-  if !(fn is FuncDecl) || fn.fnBody < 0 || fn.fnTyParams.length > 0 {
-    return -1
-  }
-  // A declaration already on the walk hands back its assumed index.
-  let k = 0
-  while k + 1 < path.length {
-    if path[k] == fnIx { return path[k + 1] }
-    k = k + 2
-  }
-  const vs: i32[] = []
-  a20RetWalk(fn.fnBody, true, vs)
-  let at = expect
-  if at < 0 {
-    // The candidate: what the returns read with this declaration's own recursion left unknown.
-    const probe = path.slice(0)
-    probe.push(fnIx)
-    probe.push(0 - 2)
-    for v in vs {
-      const x = elabHandBackLeaf(v, fnIx, probe, [])
-      const i = if x >= 0 && nodeAt(x) is Ident { i32ListIndexOf(fn.fnParams, identDeclOf(x)) } else { -1 }
-      if i >= 0 && at >= 0 && i != at { return -1 }
-      if i >= 0 { at = i }
-    }
-  }
-  if at < 0 || at >= fn.fnParams.length { return -1 }
-  const p = nodeAt(fn.fnParams[at])
-  if !(p is Param) || p.parType >= 0 { return -1 }
-  const walk = path.slice(0)
-  walk.push(fnIx)
-  walk.push(at)
-  const rets: i32[] = []
-  const calls: i32[] = []
-  for v in vs {
-    const x = elabHandBackLeaf(v, fnIx, walk, calls)
-    if x < 0 || !(nodeAt(x) is Ident) || identDeclOf(x) != fn.fnParams[at] {
-      return -1
-    }
-    rets.push(x)
-  }
-  if cwDeclAssigned(fn.fnParams[at]) { return -1 }
-  // Any other read can neither store nor re-point the value: a read-only use, a binding only read,
-  // or an argument whose parameter hands it back from a returned call or is only read.
-  const todo: i32[] = [fn.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      if (
-        nodeAt(x) is Ident
-        && identDeclOf(x) == fn.fnParams[at]
-        && !i32ListHas(rets, x)
-        && !elabOwnReadOnly(x, fnIx)
-        && !elabBoundReadOnly(x, fnIx)
-        && !elabArgReadOnly(x, fnIx, calls, walk)
-      ) {
-        return -1
-      }
-      for c in nodeChildren(x) { todo.push(c) }
-    }
-  }
-  return at
-}
-
-// Whether `u` is a read-only use made in `fnIx`'s own body, outside any closure it builds.
-function elabOwnReadOnly(u: i32, fnIx: i32): boolean {
-  return cwUseOnlyReads(u) && cwEnclosingFnOf(u) == fnIx
-}
-
-// Whether `u` initialises an un-annotated `let` in `fnIx`'s own body that every use only reads,
-// none of them inside a closure.
-function elabBoundReadOnly(u: i32, fnIx: i32): boolean {
-  const b = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
-  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
-  if !(bn is LetDecl) || bn.letInit != u || bn.letType >= 0 { return false }
-  if cwEnclosingFnOf(u) != fnIx || !cwBindingOnlyRead(b) { return false }
-  return elabUsesOwn(b, fnIx)
-}
-
-// Whether every read of declaration `d` sits in `fnIx`'s own body, outside any closure it builds.
-function elabUsesOwn(d: i32, fnIx: i32): boolean {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return false }
-  const todo: i32[] = [fn.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      if (
-        nodeAt(x) is Ident
-        && identDeclOf(x) == d
-        && cwEnclosingFnOf(x) != fnIx
-      ) {
-        return false
-      }
-      for c in nodeChildren(x) { todo.push(c) }
-    }
+// Whether each value of `xs` is null, an empty list literal, or holds only collections nothing
+// writes in the instance being re-checked.
+function instAllUnwritten(xs: i32[]): boolean {
+  for x in xs {
+    const n = nodeAt(parenPeelIx(x))
+    if n is ArrayLit && n.arrElems.length == 0 { continue }
+    const t = elabCapTy[x] ?? nodeTyIxOf(x)
+    if t != TY_NULL && unwrittenMark(t) == "" { return false }
   }
   return true
-}
-
-// Whether `u` is a direct argument, in `fnIx`'s own body, of a call to a declared function whose
-// un-annotated, never re-pointed parameter there is only read or passed on to such a parameter, or
-// that hands it back on a returned call among `calls` or a discarded one. A parameter the walk
-// already assumes read-only (index `-3 - q`) is taken as read-only.
-function elabArgReadOnly(
-  u: i32,
-  fnIx: i32,
-  calls: i32[],
-  walk: i32[],
-): boolean {
-  const c = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
-  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) || cwEnclosingFnOf(u) != fnIx { return false }
-  const q = i32ListIndexOf(cn.callArgs, u)
-  const g = identFnDeclOf(parenPeelIx(cn.callFn))
-  const gn = if g >= 0 && g < P.nodes.length { nodeAt(g) } else { null }
-  if !(gn is FuncDecl) || gn.fnBody < 0 || q < 0 || q >= gn.fnParams.length {
-    return false
-  }
-  const p = nodeAt(gn.fnParams[q])
-  if !(p is Param) || p.parType >= 0 || cwDeclAssigned(gn.fnParams[q]) {
-    return false
-  }
-  const ro = 0 - 3 - q
-  let w = 0
-  while w + 1 < walk.length {
-    if walk[w] == g && walk[w + 1] == ro { return true }
-    w = w + 2
-  }
-  if (
-    (i32ListHas(calls, c) || elabCallDiscarded(c))
-    && elabHandsBackParam(g, walk, q) == q
-  ) {
-    return true
-  }
-  const under = walk.slice(0)
-  under.push(g)
-  under.push(ro)
-  const todo: i32[] = [gn.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      if (
-        nodeAt(x) is Ident
-        && identDeclOf(x) == gn.fnParams[q]
-        && !elabOwnReadOnly(x, g)
-        && !elabArgReadOnly(x, g, [], under)
-      ) {
-        return false
-      }
-      for k in nodeChildren(x) { todo.push(k) }
-    }
-  }
-  return true
-}
-
-// Whether call `c` is a statement of a block whose value is dropped.
-function elabCallDiscarded(c: i32): boolean {
-  const b = if c >= 0 && c < cwIxParent.length { cwIxParent[c] } else { -1 }
-  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
-  if !(bn is Block) || !i32ListHas(bn.blkStmts, c) { return false }
-  return c < cwIxUpKind.length && cwIxUpKind[c] != CW_UP_TAIL
-}
-
-// The node returned value `v` of declaration `fnIx` hands back once each returned hole call is
-// followed to the argument it hands back (`elabHandsBackParam` under `path`), else -1. A call to a
-// declaration not on `path` takes its index from an argument reading `fnIx`'s assumed parameter; each
-// call followed is pushed to `calls`.
-function elabHandBackLeaf(v: i32, fnIx: i32, path: i32[], calls: i32[]): i32 {
-  const fn = nodeAt(fnIx)
-  let mine = -1
-  let k = 0
-  while k + 1 < path.length {
-    if path[k] == fnIx { mine = path[k + 1] }
-    k = k + 2
-  }
-  let x = parenPeelIx(v)
-  while x >= 0 && x < P.nodes.length && nodeAt(x) is Call {
-    const xc = nodeAt(x)
-    let j = -1
-    if xc is Call {
-      calls.push(x)
-      const g = identFnDeclOf(parenPeelIx(xc.callFn))
-      // An argument reading the assumed parameter fixes the callee's index; where several do, the
-      // first the callee verifies handing back is taken, as each hands back the same value.
-      const wants: i32[] = []
-      if fn is FuncDecl && mine >= 0 && mine < fn.fnParams.length {
-        let q = 0
-        while q < xc.callArgs.length {
-          const aq = parenPeelIx(xc.callArgs[q])
-          if (
-            aq >= 0
-            && nodeAt(aq) is Ident
-            && identDeclOf(aq) == fn.fnParams[mine]
-          ) {
-            wants.push(q)
-          }
-          q = q + 1
-        }
-      }
-      const onPath = elabPathHas(path, g)
-      if onPath || mine < 0 {
-        j = elabHandsBackParam(g, path, -1)
-      } else {
-        for q in wants {
-          if j < 0 && elabHandsBackParam(g, path, q) == q { j = q }
-        }
-      }
-      if j >= 0 && j < xc.callArgs.length {
-        x = parenPeelIx(xc.callArgs[j])
-      } else {
-        x = -1
-      }
-    } else {
-      x = -1
-    }
-  }
-  return x
-}
-
-// Whether declaration `d` is on walk `path` ((declaration, index) pairs).
-function elabPathHas(path: i32[], d: i32): boolean {
-  let k = 0
-  while k + 1 < path.length {
-    if path[k] == d { return true }
-    k = k + 2
-  }
-  return false
-}
-
-// The parameter positions binding `names` holds open-argument entries at.
-export function openArgEntryPos(names: string[]): i32[] {
-  const out: i32[] = []
-  for nm in names {
-    if openArgEntryName(nm) {
-      let v = 0
-      let j = 3
-      while j < nm.length {
-        v = v * 10 + (nm.charCodeAt(j) - 48)
-        j = j + 1
-      }
-      out.push(v)
-    }
-  }
-  return out
-}
-
-// Whether binding name `nm` is an open-argument entry (`openArgEntries`).
-export function openArgEntryName(nm: string): boolean {
-  return nm.length > 3 && nm.slice(0, 3) == "~o."
 }
 
 // Whether binding name `nm` is an allocation entry (`$al.`), which types its container node.
@@ -1356,26 +1070,6 @@ export function allocEntryIn(decl: i32, nm: string): boolean {
     e = cwEnclosingFnOf(e)
   }
   return false
-}
-
-// Whether key `k` holds an unwritten collection at parameter `pos`: 1 open, 0 not, -1 for no key
-// or one a call's bind row did not build.
-export function elabKeyParamOpen(k: i32, pos: i32): i32 {
-  if pos < 0 || k < 0 || !elabKeyOpenPos.has(k) { return -1 }
-  return if i32ListHas(elabKeyOpenPos[k] ?? [], pos) { 1 } else { 0 }
-}
-
-// The elaboration keys a call reaches with a type parameter left at the default: the instance's
-// list of that parameter has no element a caller fixed, so it answers a list test by its value.
-let elabDefaultReachedKeys: {[i32]: boolean} = Map()
-export function elabDefaultReachedNote(k: i32) {
-  if k >= 0 { elabDefaultReachedKeys[k] = true }
-  return 0
-}
-
-// Whether elaboration key `k` is one a call reaches at a type parameter's default.
-export function elabKeyAtDefault(k: i32): boolean {
-  return k >= 0 && (elabDefaultReachedKeys[k] ?? false)
 }
 
 // Declaration `d`'s enclosing function declaration, -1 at module scope.
@@ -6479,7 +6173,6 @@ export function elabCapReset() {
   elabCallSource = []
   elabCallDecl = Map()
   elabCapKey = -1
-  elabDefaultReachedKeys = Map()
   elabCapStack = []
   elabCapKeyStack = []
   elabNestedMemoLen = -1
@@ -8155,6 +7848,7 @@ function hbcReturnedValues(body: i32): i32[] {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
+  instWrites.clear()
   instFitPendReset()
   adoptTermSrc = []
   adoptTermDst = []
@@ -8171,9 +7865,6 @@ export function checkElabCapStateReset() {
   callBuiltRow = Map()
   elabCallDemandFn = elabCallDemandNone
   elabCapEntryParams = []
-  elabKeyOpenPos = Map()
-  elabKeyBindN = Map()
-  elabKeyBindT = Map()
   adoptEvalReps = Map()
   elabFnJoinApart = false
   elabFnJoinListRec = false
