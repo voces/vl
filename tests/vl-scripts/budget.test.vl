@@ -1,0 +1,177 @@
+// `scripts/budget.vl`: a report over a zero baseline reds naming each file that rose, a write
+// records it with the header's bytes and the entries' source lines kept, the fresh write holds,
+// `--why` names what moves, and two lowerings of neighbouring rows merge without a conflict.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, trim } from "std:str"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+const HEAD = "{\n\"label\": \"t\",\n\"ok\": \"{c-one} ones, {c-two} twos\",\n"
+  + "\"remedy\": \"Fix it \\u2014 or not.\\nThen lower the baseline with\",\n"
+  + "\"targets\": [\"src/entry.vl\"],\n\"codes\": [\"c-one\", \"c-two\"],\n"
+const ZERO = HEAD + "\"files\": {\n},\n\"entries\": [\n]\n}\n"
+const FILES = ["a", "b", "c", "d"]
+
+type Run = { code: i32, out: string }
+
+function run(dir: string, argv: string[]): Run {
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function budget(dir: string, args: string[]): Run {
+  const std = env("VL_STD")
+  const argv = [
+    env("VL_BIN"),
+    "run",
+    std.slice(0, std.length - 3) + "scripts/budget.vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+    "--",
+  ]
+  for a in args { argv.push(a) }
+  return run(dir, argv)
+}
+
+function eq(what: string, want: string, got: string) {
+  if want != got { fail("\{what}\n  want: \{want}\n  got:  \{got}") }
+}
+
+function finding(file: string, line: i32, code: string): string {
+  return "{\"file\":\"\{file}\",\"line\":\{line},\"col\":1,\"severity\":\"warning\",\"code\":\"\{code}\",\"message\":\"m\"}"
+}
+
+// A `c-one` finding on each of the three lines of `src/<f>.vl`, but for the `drop`ped `<f><line>`
+// and whole files `<f>`; and what no baseline counts: a repeat, another tree, another code.
+function report(drop: string[]): string {
+  const rows = [
+    finding("other/x.vl", 1, "c-one"),
+    finding("src/a.vl", 1, "c-three"),
+  ]
+  for f in FILES {
+    for k in [1, 2, 3] {
+      if !drop.includes(f) && !drop.includes("\{f}\{k}") {
+        rows.push(finding("src/\{f}.vl", k, "c-one"))
+      }
+    }
+  }
+  rows.push(rows[2])
+  return "[" + join(rows, ",") + "]"
+}
+
+function setUp(name: string): string {
+  const dir = scratchDir(name)
+  makeDir(dir + "/src")
+  for f in FILES {
+    writeIn(dir, "src/\{f}.vl", "  \{f} one\n\{f} \"two\"\n\{f} — three\n")
+  }
+  writeIn(dir, "b.json", ZERO)
+  writeIn(dir, "r.json", report([]))
+  return dir
+}
+
+it("budget: a rise reds, a write records it, and the write holds", () => {
+  const dir = setUp("budget")
+  const red = budget(dir, ["r.json", "b.json"])
+  eq(
+    "over a zero baseline",
+    "1: t budget REGRESSED — a file may only go down or stay:\n"
+      + join(FILES.map((f) => "  src/\{f}.vl  c-one: 3 (baseline 0)\n"), "")
+      + "\nFix it — or not.\nThen lower the baseline with\n"
+      + "  vl run scripts/budget.vl -- r.json b.json --write-baseline\n",
+    "\{red.code}: \{red.out}",
+  )
+  const w = budget(dir, ["r.json", "b.json", "--write-baseline"])
+  eq("write", "0: wrote b.json: 12 c-one, 0 c-two\n", "\{w.code}: \{w.out}")
+  const rows = FILES.map((f) => "\"src/\{f}.vl\": {\"c-one\": 3, \"c-two\": 0}")
+  const entries: string[] = []
+  for f in FILES {
+    entries.push("[\"c-one\", \"src/\{f}.vl: \{f} \\\"two\\\"\", 1]")
+    entries.push("[\"c-one\", \"src/\{f}.vl: \{f} one\", 1]")
+    entries.push("[\"c-one\", \"src/\{f}.vl: \{f} — three\", 1]")
+  }
+  eq(
+    "the written baseline",
+    HEAD
+      + "\"files\": {\n"
+      + join(rows, ",\n\n")
+      + "\n\n},\n\"entries\": [\n"
+      + join(entries, ",\n\n")
+      + "\n\n]\n}\n",
+    readOrFail(dir + "/b.json"),
+  )
+  const ok = budget(dir, ["r.json", "b.json"])
+  eq("held", "0: t budget ok — 12 ones, 0 twos\n", "\{ok.code}: \{ok.out}")
+  const owed = budget(dir, ["--exempt-codes", "b.json"])
+  eq("owed codes", "0: c-one\n", "\{owed.code}: \{owed.out}")
+
+  // One finding leaves, one enters and one file rises while the total stays.
+  writeIn(dir, "src/a.vl", "  a one\na new\na — three\n")
+  const why = budget(dir, ["r.json", "b.json", "--why"])
+  for want in [
+    "c-one  12 hits over 12 names -> 12 over 12\n",
+    "  LEFT     src/a.vl: a \"two\"\n",
+    "  ENTERED  src/a.vl: a new\n",
+  ] {
+    if why.out.indexOf(want) < 0 { fail("--why lacks \{want}:\n\{why.out}") }
+  }
+  writeIn(
+    dir,
+    "r.json",
+    "[" + finding("src/b.vl", 1, "c-two") + "," + report(["b"]).slice(1, 9999),
+  )
+  const moved = budget(dir, ["r.json", "b.json"])
+  if (
+    moved.code != 1
+    || moved.out.indexOf("  src/b.vl  c-two: 1 (baseline 0)\n") < 0
+  ) {
+    fail("one code's fall must not pay for another's rise:\n\{moved.out}")
+  }
+  const bad = budget(dir, ["src/a.vl", "b.json"])
+  if bad.code != 2 { fail("a report that is no JSON exits 2, got \{bad.code}") }
+})
+
+it("budget: lowerings of neighbouring rows merge cleanly", () => {
+  const dir = setUp("budget-merge")
+  const git = (args: string[]): string => {
+    const argv = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    for a in args { argv.push(a) }
+    const r = run(dir, argv)
+    if r.code != 0 { fail("git \{join(args, " ")}: \{r.out}") }
+    return r.out
+  }
+  const lower = (drop: string[], msg: string) => {
+    writeIn(dir, "r.json", report(drop))
+    const w = budget(dir, ["r.json", "b.json", "--write-baseline"])
+    if w.code != 0 { fail("write: \{w.out}") }
+    git(["add", "b.json"])
+    git(["commit", "-qm", msg])
+  }
+  git(["init", "-q"])
+  lower([], "base")
+  const base = trim(git(["branch", "--show-current"]))
+  git(["checkout", "-qb", "x"])
+  lower(["b3"], "x")
+  git(["checkout", "-q", base])
+  lower(["c"], "y")
+  git(["merge", "-q", "x", "-m", "m"])
+  // The merge is the baseline a write of the combined tree makes, zero rows and entries kept.
+  const merged = readOrFail(dir + "/b.json")
+  writeIn(dir, "r.json", report(["b3", "c"]))
+  budget(dir, ["r.json", "b.json", "--write-baseline"])
+  eq("the merged baseline", readOrFail(dir + "/b.json"), merged)
+  if merged.indexOf("\"src/c.vl\": {\"c-one\": 0, \"c-two\": 0}") < 0 {
+    fail("the zeroed file's row was dropped:\n\{merged}")
+  }
+})

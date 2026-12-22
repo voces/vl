@@ -5,6 +5,10 @@
 # our source fails CI.
 # Kind: harness
 #
+#     scripts/lint-self.sh                    lint, then hold the budget baselines
+#     scripts/lint-self.sh --why              name the budgeted entries that moved instead
+#     scripts/lint-self.sh --write-baseline   record this run's counts as the baselines
+#
 # The compiler is a real module graph (entry.vl → driver → the pipeline), and a
 # single-file `vl check` lints EVERY module of the resolved graph (the
 # per-module lint tier), each finding attributed to its own file — so checking
@@ -43,6 +47,10 @@
 # the schedule differs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case "$#:${1:-}" in
+  0: | 1:--why | 1:--write-baseline) ;;
+  *) echo "usage: scripts/lint-self.sh [--why | --write-baseline]"; exit 2 ;;
+esac
 # `vl` resolves `std:` from the binary's checkout, and a worktree shares that binary;
 # without this a worktree lints its own std/ as a non-std module and fails on it.
 export VL_STD="${VL_STD:-$PWD/std}"
@@ -80,7 +88,7 @@ join_reports() { # <out> <report>...
 # THE RATCHET EXEMPTIONS. `arena-scan-outside-pass`, `literal-byte-write`, `walk-limit` and
 # `arena-write-after-lower` are `warning`s this tree still violates in bulk, so they are held
 # out of the `info` gate while their baselines still owe them. Each allow-list is READ FROM
-# its own baseline (`--exempt-codes`), so a code leaves it the day its count reaches zero;
+# its own baseline (`budget.vl --exempt-codes`), so a code leaves it the day its count reaches zero;
 # meanwhile the ratchet rows block any file going UP. A code with no baseline (the comment,
 # kind-ladder, sentinel-index and unused-state codes among them) is gated outright. `vl check`
 # has no per-code gate, hence `--json` graded through one filter carrying every list.
@@ -92,9 +100,12 @@ join_reports() { # <out> <report>...
 # gate outright. The `std/` run below is where it fires.
 #
 # `prefer-interpolation` is an `info` suggestion held the same way, by
-# `vl check --budget scripts/interp-budget-baseline.json`: std/'s and scripts/' standing
+# scripts/interp-budget-baseline.json: std/'s and scripts/' standing
 # `+` chains are baselined rather than rewritten, and a new one fails this script. Under
 # compiler/ it is not graded (`lint-filter.vl`); self-lint's `compiler-interpolation` refuses a hole there.
+BUDGETS=()
+for b in byte arena-write walk-limit scan interp; do BUDGETS+=("scripts/$b-budget-baseline.json"); done
+EXEMPT="$("$VL" run scripts/budget.vl -- --exempt-codes "${BUDGETS[@]}")"
 lint_graded() { # <target> <json path>
   local rc=0 rrc=0
   "$VL" check "$1" --severity info --json > "$2.lang" 2> "$2.err" || rc=$?
@@ -104,13 +115,8 @@ lint_graded() { # <target> <json path>
   cat "$2.repo.err"
   if [ "$rrc" -gt 1 ]; then cat "$2.repo"; return "$rrc"; fi
   join_reports "$2" "$2.lang" "$2.repo"
-  # shellcheck disable=SC2046  # the word split is the point: zero or more codes
-  "$VL" run scripts/lint-filter.vl -- "$2" \
-    $("$VL" check --budget scripts/interp-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/scan-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/byte-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/arena-write-budget-baseline.json --exempt-codes) \
-    $("$VL" check --budget scripts/walk-limit-budget-baseline.json --exempt-codes)
+  # shellcheck disable=SC2086  # the word split is the point: zero or more codes
+  "$VL" run scripts/lint-filter.vl -- "$2" $EXEMPT
 }
 
 # std/ goes first: it is near-instant AND its module load warms the seed's
@@ -238,30 +244,16 @@ fi
 SCRIPTS_RC=0
 wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 [ "$SCRIPTS_RC" = 0 ] || exit "$SCRIPTS_RC"
-# The ratchets count the findings these runs already produced (`--findings`, the same
-# whole-graph reports), rather than each walking its targets again. The literal-byte,
-# arena-write and walk-limit baselines target `compiler/entry_tooling.vl`, whose import closure
-# is every compiler/*.vl; arena-scan's adds `std`; interp's are `std` and `scripts`
-# (tests/vl-scripts/budget_targets.test.vl holds both facts). `--findings` takes one report, so the
-# runs' arrays are joined; a position two reports share counts once.
-join_reports "$WORK/scan.json" "$WORK/graph.json" "$WORK/std.json"
-join_reports "$WORK/interp.json" "$WORK/std.json" "$WORK/scripts.json"
-# The report is a temp file gone at exit, and a lint report names no source lines, so the
-# printed remedy is the baseline's own walk (same population, same counts).
-budget_over() { # <budget> <report>
-  local out rc=0
-  out=$("$VL" check --budget "scripts/$1-budget-baseline.json" --findings "$2" 2>&1) || rc=$?
-  printf '%s\n' "${out//" --findings $2"/}"
-  return "$rc"
-}
+# The ratchets count the findings these runs already produced, joined into one report. Each
+# baseline counts its own codes under its `targets`, and a position two runs share counts once.
+# The literal-byte, arena-write and walk-limit baselines target `compiler/entry_tooling.vl`, whose
+# import closure is every compiler/*.vl; arena-scan's adds `std`; interp's are `std` and `scripts`
+# (tests/vl-scripts/budget_targets.test.vl holds both facts).
+join_reports "$WORK/all.json" "$WORK/graph.json" "$WORK/std.json" "$WORK/scripts.json"
 BUDGET_RC=0
-for budget in byte arena-write walk-limit; do
-  budget_over "$budget" "$WORK/graph.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
-done
-budget_over scan "$WORK/scan.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
-budget_over interp "$WORK/interp.json" || { rc=$?; [ "$BUDGET_RC" != 0 ] || BUDGET_RC=$rc; }
+"$VL" run scripts/budget.vl -- "$WORK/all.json" "${BUDGETS[@]}" "$@" || BUDGET_RC=$?
 for rc in "$STD_RC" "$GRAPH_RC" "$BUDGET_RC" "$FMT_RC"; do
   [ "$rc" = 0 ] || exit "$rc"
 done
 
-echo "self-lint + fmt-check clean ✅"
+[ "$#" != 0 ] || echo "self-lint + fmt-check clean ✅"

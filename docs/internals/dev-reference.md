@@ -56,7 +56,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Seed size** (reported, not gated): `vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm` against `scripts/seed-size-baseline.json`.
 - **Late demands & re-type rows**: `vl run scripts/late-demands.vl -- --check` against `scripts/late-demands-baseline.txt` and `scripts/set-gaps-baseline.txt`; any fnrep re-type row fails (`$VL_LATE_DEMANDS=1` prints keys; update baselines only from a fixpoint seed).
 - **Lint & structural budgets**:
-  - `vl check --budget scripts/scan-budget-baseline.json` (`arena-scan-outside-pass`)
+  - `scripts/budget.vl` counts lint reports against the `scripts/*-budget-baseline.json` files, per file and downward only. `scripts/lint-self.sh` runs it; `scripts/lint-self.sh --why` names the entries that moved and `--write-baseline` records a fall.
   - The kind-ladder, sentinel-index, comment and unused-state codes are at zero and gated at `info` by `scripts/lint-self.sh` (`scripts/ladder-sets.vl`, `scripts/sentinel-census.vl`, [`comment-style.md`](comment-style.md)).
 - **Cost bisects**: bisect at both L1 and L2 with fixpoint seeds under `timeout 300 <build>` (sweep surviving `vl build` processes before retrying). Grade cost by `$VL_FUEL=1` and `tests/vl-scaling/scaling_shape.test.vl`, not wall time.
 
