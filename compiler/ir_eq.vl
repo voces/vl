@@ -61,7 +61,7 @@ import { catBackIdxOf, catWrapIdxOf, emitFail } from "./emit_bytes"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { valKeyCodesMoved, valKeyFrameSlot } from "./ir_val_key"
 import { SCRATCH_BY_KEY, scratchSlot } from "./emit_union_casts"
-import { TY_STR, mkArrayTy } from "./check_types"
+import { TY_STR, mkArrayTy, tyArrayElemIx } from "./check_types"
 import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 
@@ -83,6 +83,8 @@ let gEqRepFn: i32[] = []
 // hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize,
 // or, beside the keys, reference identity (`KEY_OP_IDENT`).
 const KEY_HELP_BASE = 1441792
+// A type test's tail row, `IS_HELP_BASE + <row>` (`ir_is.vl:helpIsFn`), above every key helper row.
+export const IS_HELP_BASE = 1572864
 export const KEY_OP_HASH = 0
 export const KEY_OP_PROBE = 1
 export const KEY_OP_RESIZE = 2
@@ -194,7 +196,7 @@ export function keyHelpFnName(row: i32): string {
 
 // The map key helper row of tail helper kind `kind`, or -1.
 export function keyRowOf(kind: i32): i32 {
-  return if kind >= KEY_HELP_BASE { kind - KEY_HELP_BASE } else { -1 }
+  return if kind >= KEY_HELP_BASE && kind < IS_HELP_BASE { kind - KEY_HELP_BASE } else { -1 }
 }
 
 // The rep a key of value key code `code` is stored at: its key type's list element; -1 for a
@@ -298,7 +300,19 @@ export function eqRepKind(l: i32): i32 {
 export function eqRepSlot(l: i32): i32 {
   if eqRepKind(l) == LBK_U8_LIST { return repPackedRow(eqRepElem(l)) }
   if eqRepKind(l) != LBK_REF { return 0 }
-  return rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(l)))
+  const e = tyRefArrElemOf(repTyOf(l))
+  const s = rlSlotOfTyOrTwin(e)
+  return if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
+}
+
+// List type `t` with the number literals its innermost elements name at their base, as its row
+// may be keyed.
+function numStoreTy(t: i32): i32 {
+  const s = listStoreTy(t)
+  const e = tyArrayElemIx(t)
+  if s != t || e < 0 { return s }
+  const n = numStoreTy(e)
+  return if n == e { t } else { mkArrayTy(n) }
 }
 
 // Whether `==` on reps `a` and `b`, each a list or a niche-nullable list, lowers through the

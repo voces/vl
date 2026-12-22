@@ -1,0 +1,615 @@
+// The one plan a type test and a cast's test lower by (docs/architecture/ir-closed/README.md, "Type
+// tests"): whether a value of type `V`, held at rep `R`, belongs to type `T`. It walks types and
+// carries the rep beside them, since a rep holds no map key type, no signature and no narrowing.
+import { sFieldIndex } from "./emit_struct_order"
+import { fieldRowIsStr } from "./emit_atom_kinds"
+import { quoteLex } from "./emit_base"
+import { Opnd, oiOf, recHeapOf } from "./ir"
+import { internAtom } from "./emit_lit_atoms"
+import { i32ToStr } from "./ast"
+import {
+  TY_F32,
+  TY_F64,
+  TY_I32,
+  TY_I64,
+  TY_STR,
+  TyArray,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyObj,
+  mkNullableTy,
+  numLitUnionBaseTy,
+  objFieldType,
+  tyArrayElemIx,
+  tyAt,
+  tyKeyOf,
+  tySame,
+  tyToStrUser,
+} from "./check_types"
+import {
+  TT_COVERED,
+  TT_NONE,
+  TT_PARTLY,
+  armSetRowsOf,
+  sameVariantTy,
+  tyTestMemberFit,
+} from "./check_relate_core"
+import {
+  flattenVariantsInto,
+  isNullTy,
+  litSetBaseTy,
+  numLandMember,
+  numLitByValueAmong,
+  primIsSubWord,
+  primNameOf,
+  subWordHi,
+  subWordLo,
+  tyMapValOf,
+} from "./tyquery"
+import {
+  RAtom,
+  RClosure,
+  RList,
+  RMap,
+  RNullable,
+  RPrim,
+  RRecord,
+  boxTagOfTy,
+  nullBoxTag,
+  repNodeAt,
+  repNodeOfTy,
+  scalarTagOfKind,
+} from "./emit_rep"
+import {
+  f32Bytes,
+  f64Bytes,
+  intLexemeIsExactF32,
+  intLexemeIsExactF64,
+  numLexIsFloat,
+  parseI64Pair,
+} from "./emit_bignum"
+import { elabFnSetIsPassing } from "./emit_elab"
+import { listIsArmTag } from "./emit_plan_union"
+import {
+  IS_HELP_BASE,
+  eqReadRep,
+  eqRecField,
+  eqRecRow,
+  eqRepNumKind,
+  eqRowRepFn,
+  eqUnionSide,
+} from "./ir_eq"
+import {
+  sFieldStart,
+  tailHelpPush,
+  uFieldStart,
+  uTags,
+  uVarTyIx,
+  variantHeap,
+  variantRowOf,
+} from "./emit_state"
+import { emitFail } from "./emit_bytes"
+import { unionArmOf } from "./ir_union"
+
+// What a type test answers: never, always, or by a run-time test; -1 where the plan has no answer.
+export const IS_NEVER = 0
+export const IS_ALWAYS = 1
+export const IS_TEST = 2
+
+// The tag of the class of `null`, and of every other member of a value with no box.
+export const IS_NULL = -2
+export const IS_PLAIN = -1
+
+// A storage class of a tested value: its member types `icMs` that share box tag `icTag` (or have no
+// box), the rep `icRep` they are read at, and what the test answers for a value of the class. At
+// `IS_TEST` the content decides, against each of the tested members `icTs`.
+export type IsClass = {
+  icTag: i32,
+  icMs: i32[],
+  icRep: i32,
+  icAns: i32,
+  icTs: i32[],
+}
+
+// The minted tests, one row per (value members, value rep, tested members), and each row's function
+// index (`helpIsFn`).
+export let gIsMs: i32[][] = []
+export let gIsRep: i32[] = []
+export let gIsTs: i32[][] = []
+let gIsFn: i32[] = []
+
+// The plans final for the program, by `isKey`; the keys being planned, outermost first; and the
+// outermost of those a plan in progress rests on.
+let isMemo: Map<string, i32> = Map()
+let isOpen: string[] = []
+let isLow = 0
+
+// Forgets the rows and plans, with the tail rows they index into.
+export function isRowsReset() {
+  gIsMs = []
+  gIsRep = []
+  gIsTs = []
+  gIsFn = []
+  isMemo = Map()
+  isOpen = []
+  isLow = 0
+  return 0
+}
+
+// The function index of `$is` for a value of members `ms` at rep `r` tested against `ts`, minted
+// on first ask and reserved before its body is written, so a recursive type calls itself.
+export function helpIsFn(ms: i32[], r: i32, ts: i32[]): i32 {
+  let k = 0
+  while k < gIsFn.length {
+    if gIsRep[k] == r && sameTys(gIsMs[k], ms) && sameTys(gIsTs[k], ts) {
+      return gIsFn[k]
+    }
+    k = k + 1
+  }
+  gIsMs.push(ms)
+  gIsRep.push(r)
+  gIsTs.push(ts)
+  const fi = tailHelpPush(IS_HELP_BASE + gIsFn.length)
+  gIsFn.push(fi)
+  return fi
+}
+
+// The `$is` row of tail helper kind `kind`, or -1.
+export function isRowOfKind(kind: i32): i32 {
+  return if kind >= IS_HELP_BASE { kind - IS_HELP_BASE } else { -1 }
+}
+
+function sameTy(a: i32, b: i32): boolean {
+  return a == b || tySame(a, b) && sameVariantTy(a, b)
+}
+
+function sameTys(xs: i32[], ys: i32[]): boolean {
+  if xs.length != ys.length { return false }
+  let k = 0
+  while k < xs.length {
+    if !sameTy(xs[k], ys[k]) { return false }
+    k = k + 1
+  }
+  return true
+}
+
+function pushTy(out: i32[], t: i32) {
+  for x in out {
+    if sameTy(x, t) { return 0 }
+  }
+  out.push(t)
+  return 0
+}
+
+// The members of types `ts`, nested unions flattened and each type once.
+export function isMembers(ts: i32[]): i32[] {
+  const flat: i32[] = []
+  for t in ts { flattenVariantsInto(t, flat) }
+  const out: i32[] = []
+  for t in flat { pushTy(out, t) }
+  return out
+}
+
+function isKey(ms: i32[], r: i32, ts: i32[]): string {
+  let k = i32ToStr(r)
+  for m in ms { k = k + "," + i32ToStr(m) }
+  k = k + "|"
+  for t in ts { k = k + "," + i32ToStr(t) }
+  return k
+}
+
+// Whether a value of members `ms` at rep `r` belongs to one of `ts`: `IS_NEVER`, `IS_ALWAYS` or
+// `IS_TEST`; -1, the refusal recorded, for a pair the plan has no answer for. A pair met inside
+// itself is assumed to pass, and an answer resting on that is kept only once its pair closes.
+export function isPlan(ms: i32[], r: i32, ts: i32[]): i32 {
+  const key = isKey(ms, r, ts)
+  const hit = isMemo.get(key)
+  if hit != null { return hit }
+  const at = isOpen.length
+  let k = 0
+  while k < at {
+    if isOpen[k] == key {
+      if k < isLow { isLow = k }
+      return IS_ALWAYS
+    }
+    k = k + 1
+  }
+  const low = isLow
+  isLow = at
+  isOpen.push(key)
+  let yes = false
+  let no = false
+  let test = false
+  let bad = false
+  for c in isClassesOf(ms, r, ts) {
+    if c.icAns == IS_ALWAYS { yes = true }
+    if c.icAns == IS_NEVER { no = true }
+    if c.icAns == IS_TEST { test = true }
+    if c.icAns < 0 { bad = true }
+  }
+  isOpen.pop()
+  const p = if bad { -1 } else if test || yes && no { IS_TEST } else if yes { IS_ALWAYS } else { IS_NEVER }
+  if isLow >= at || p == IS_NEVER { isMemo.set(key, p) }
+  if low < isLow { isLow = low }
+  return p
+}
+
+// Whether rep `r` is a union box, a `T | null` box included.
+export function isBoxed(r: i32): boolean { return eqUnionSide(r) == 1 }
+
+// The rep a value of rep `r` is read at once it is not `null`.
+export function isInnerRep(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RNullable { n.rnInner } else { r }
+}
+
+// The storage classes of a value of members `ms` at rep `r`, each with its answer for a test of `ts`.
+export function isClassesOf(ms: i32[], r: i32, ts: i32[]): IsClass[] {
+  const out: IsClass[] = []
+  const boxed = isBoxed(r)
+  const inner = isInnerRep(r)
+  const held = if boxed { ms } else { isHeldMembers(ms, inner) }
+  if boxed {
+    for m in held { isAddRows(out, m, true) }
+  }
+  for m in held {
+    if isNullTy(m) {
+      if boxed {
+        isAdd(out, nullBoxTag(), m, -1)
+      } else if repNodeAt(r) is RNullable || eqRepNumKind(r) == 6 {
+        isAdd(out, IS_NULL, m, -1)
+      }
+    } else if !boxed {
+      isAdd(out, IS_PLAIN, m, inner)
+    } else if tyAt(m) is TyObj {
+      isAddRows(out, m, false)
+    } else {
+      const s = eqReadRep(repNodeOfTy(m))
+      const a = if repNodeAt(s) is RList { unionArmOf(r, s) } else { null }
+      const own = isBoxTagOf(m)
+      isAdd(out, own, m, if a == null { s } else { a.uaPayloadRep })
+      // A list whose rep a twin list shares may also ride the twin's tag.
+      if a != null && a.uaTag != own { isAdd(out, a.uaTag, m, a.uaPayloadRep) }
+    }
+  }
+  for c in out { isAnswer(c, ms, ts) }
+  return out
+}
+
+// The one class of a value of members `ms` at rep `r` a test of `ts` can pass in, else null.
+export function isOnlyClass(ms: i32[], r: i32, ts: i32[]): IsClass | null {
+  let got: IsClass | null = null
+  for c in isClassesOf(ms, r, ts) {
+    if c.icAns != IS_NEVER {
+      if got != null { return null }
+      got = c
+    }
+  }
+  return got
+}
+
+// `isOnlyClass` where one null, tag or scalar compare tells it, else null.
+export function isOneClass(ms: i32[], r: i32, ts: i32[]): IsClass | null {
+  const got = isOnlyClass(ms, r, ts)
+  if got == null || got.icAns == IS_ALWAYS { return got }
+  const one = got.icTag == IS_PLAIN
+    && got.icTs.length == 1
+    && eqRepNumKind(got.icRep) >= 0
+  return if one { got } else { null }
+}
+
+// The one field whose test decides a record of class `c`, where `isOneClass` answers it; else "".
+export function isOneField(c: IsClass): string {
+  const tt = tyAt(c.icTs[0])
+  if c.icTs.length != 1 || !(tt is TyObj) || !(repNodeAt(c.icRep) is RRecord) {
+    return ""
+  }
+  let got = ""
+  for nm in tt.objFieldNames {
+    const ft = objFieldType(tt, nm)
+    if isFieldPlan(c.icMs, c.icRep, nm, ft) != IS_ALWAYS {
+      const f = isOneClass(
+        isFieldTys(c.icMs, nm),
+        isFieldRep(c.icRep, nm),
+        isMembers([ft]),
+      )
+      if got != "" || f == null { return "" }
+      got = nm
+    }
+  }
+  return got
+}
+
+// The members of `ms` a value held at `r`, no box, may be: a parameter's instance is held at its
+// argument's storage, whose kind says which member it is.
+function isHeldMembers(ms: i32[], r: i32): i32[] {
+  const k = isKindOf(r)
+  const out: i32[] = []
+  let some = false
+  for m in ms {
+    const mk = isKindOf(repNodeOfTy(m))
+    if isNullTy(m) || mk == k || mk < 0 || k < 0 || tyAt(m) is TyFunc {
+      out.push(m)
+      if !isNullTy(m) { some = true }
+    }
+  }
+  return if some { out } else { ms }
+}
+
+// The storage kind of rep `r`: a number kind (`eqRepNumKind`), 2 a string or an atom, 10 a list,
+// 11 a map, 12 a record, 13 a function; -1 for any other.
+function isKindOf(r: i32): i32 {
+  const n = repNodeAt(isInnerRep(r))
+  if n is RAtom { return 2 }
+  if n is RPrim {
+    return if n.rpK == "str" { 2 } else { eqRepNumKind(isInnerRep(r)) }
+  }
+  if n is RList { return 10 }
+  if n is RMap { return 11 }
+  if n is RRecord { return 12 }
+  return if n is RClosure { 13 } else { -1 }
+}
+
+// Adds member `m`, read at `r`, to the class of tag `tag`. A class whose members' lists differ in
+// whether an element may be null is read at the rep that holds both.
+function isAdd(out: IsClass[], tag: i32, m: i32, r: i32) {
+  for c in out {
+    if c.icTag == tag {
+      pushTy(c.icMs, m)
+      if c.icRep < 0 || isWiderElem(r, c.icRep) { c.icRep = r }
+      return 0
+    }
+  }
+  const c: IsClass = { icTag: tag, icMs: [m], icRep: r, icAns: -1, icTs: [] }
+  out.push(c)
+  return 0
+}
+
+function isWiderElem(a: i32, b: i32): boolean {
+  const x = isKidRep(a)
+  const y = isKidRep(b)
+  if x < 0 || y < 0 { return false }
+  if repNodeAt(x) is RNullable { return !(repNodeAt(y) is RNullable) }
+  return isWiderElem(x, y)
+}
+
+// Adds record member `m`'s arm set: every row of the program a box may hold a value of `m` under,
+// each under its own tag, a row that only meets `m` left out where a covered one has its tag. With
+// `first`, `m`'s own row alone, which comes before the others: a tag's rows may be laid out apart,
+// and a box of `m` holds its own.
+function isAddRows(out: IsClass[], m: i32, first: boolean) {
+  const rows = armSetRowsOf(m, uVarTyIx, uFieldStart.length)
+  const covered: i32[] = []
+  for k in [1, 2] {
+    let i = 0
+    while i + 1 < rows.length {
+      const vi = rows[i]
+      const at = uTags[vi]
+      const take = if first { sameTy(uVarTyIx[vi], m) } else { k == 1 || covered.indexOf(at) < 0 }
+      if rows[i + 1] == k && take {
+        if k == 1 { covered.push(at) }
+        const r = eqRowRepFn(variantRowOf(vi))
+        isAdd(
+          out,
+          at,
+          uVarTyIx[vi],
+          if recHeapOf(r) == variantHeap(vi) { r } else { -1 },
+        )
+      }
+      i = i + 2
+    }
+  }
+  return 0
+}
+
+// The box tag of member `m`, no record: a literal's is its base's.
+function isBoxTagOf(m: i32): i32 {
+  const t = listIsArmTag(m)
+  if t >= 0 { return t }
+  const k = boxTagOfTy(if tyAt(m) is TyLit { litSetBaseTy(m) } else { m })
+  return if k >= 0 { scalarTagOfKind(k) } else { -3 }
+}
+
+// Sets class `c`'s answer for a test of `ts` over a value of members `ms`: its tag decides only
+// where every member is covered, or none fits.
+function isAnswer(c: IsClass, ms: i32[], ts: i32[]) {
+  let covered = 0
+  let none = 0
+  for m in c.icMs {
+    let best = TT_NONE
+    for t in ts {
+      const f = isMemberFit(m, ms, t)
+      if f > best { best = f }
+      if f != TT_NONE { pushTy(c.icTs, t) }
+    }
+    if best == TT_COVERED { covered = covered + 1 }
+    if best == TT_NONE { none = none + 1 }
+  }
+  if covered == c.icMs.length {
+    c.icAns = IS_ALWAYS
+  } else if none == c.icMs.length {
+    c.icAns = IS_NEVER
+  } else if c.icTag == -3 {
+    c.icAns = isNoPlan(c.icMs, ts)
+  } else {
+    let p = IS_NEVER
+    for t in c.icTs {
+      const q = isContentPlan(c.icMs, c.icRep, t)
+      if q == IS_ALWAYS || q < 0 {
+        p = q
+        break
+      }
+      if q == IS_TEST { p = q }
+    }
+    c.icAns = p
+  }
+  return 0
+}
+
+// `tyTestMemberFit` of member `m` of `ms` against `t`. A number literal is read at a member of its
+// own number type, else at the one member of `ms` it lands on (`numLitByValueAmong`, T3.3).
+function isMemberFit(m: i32, ms: i32[], t: i32): i32 {
+  const f = tyTestMemberFit(m, t)
+  const b = numLitUnionBaseTy(t)
+  if !(tyAt(t) is TyLit) || b < 0 || tySame(m, b) || numLitUnionBaseTy(m) == b {
+    return f
+  }
+  return if m == numLitByValueAmong(ms, t) || m == isFloatLand(ms, t) { TT_PARTLY } else { TT_NONE }
+}
+
+// The member of `ms` float literal `t` lands on where none is an `f64`, or -1.
+function isFloatLand(ms: i32[], t: i32): i32 {
+  if litSetBaseTy(t) != TY_F64 { return -1 }
+  for m in ms {
+    if tySame(m, TY_F64) || litSetBaseTy(m) == TY_F64 { return -1 }
+  }
+  return numLandMember(ms, TY_F64)
+}
+
+function isNoPlan(ms: i32[], ts: i32[]): i32 {
+  let s = "internal: a type test has no plan:"
+  for m in ms { s = s + " " + tyToStrUser(m) }
+  s = s + " is"
+  for t in ts { s = s + " " + tyToStrUser(t) }
+  return emitFail(s)
+}
+
+// Whether a value of class members `ms` at rep `r`, some not covered, belongs to one member `t`,
+// by its content: against the union of the members' fields, elements or values.
+export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
+  const n = repNodeAt(r)
+  const tt = tyAt(t)
+  if n is RPrim || n is RAtom {
+    if tt is TyLit {
+      for m in ms {
+        if isLitFits(m, r, tt) { return IS_TEST }
+      }
+      return IS_NEVER
+    }
+    if tt is TyFunc && ms.length == 1 {
+      return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
+    }
+    return isNoPlan(ms, [t])
+  }
+  if n is RList || n is RMap {
+    const es = isKidTys(ms, t)
+    if es.length == 0 { return IS_NEVER }
+    const e = if n is RList { tyArrayElemIx(t) } else { tyMapValOf(t) }
+    return isPlan(isMembers(es), isKidRep(r), isMembers([e]))
+  }
+  if n is RRecord {
+    if !(tt is TyObj) { return IS_NEVER }
+    let all = IS_ALWAYS
+    for nm in tt.objFieldNames {
+      const p = isFieldPlan(ms, r, nm, objFieldType(tt, nm))
+      if p == IS_NEVER || p < 0 { return p }
+      if p == IS_TEST { all = p }
+    }
+    return all
+  }
+  // A closure carries no signature to test.
+  return if n is RClosure { IS_NEVER } else { isNoPlan(ms, [t]) }
+}
+
+// The element or value types of lists or maps `ms` that tested list or map `t` is compared with;
+// empty where one is of another kind or key.
+export function isKidTys(ms: i32[], t: i32): i32[] {
+  const out: i32[] = []
+  const tt = tyAt(t)
+  for m in ms {
+    const mt = tyAt(m)
+    if mt is TyArray && tt is TyArray {
+      out.push(tyArrayElemIx(m))
+    } else if mt is TyMap && tt is TyMap && tySame(tyKeyOf(mt), tyKeyOf(tt)) {
+      out.push(tyMapValOf(m))
+    }
+  }
+  return out
+}
+
+// The rep a list or map rep `r` holds its elements or values at.
+export function isKidRep(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n is RList { return n.rlsElem }
+  return if n is RMap { n.rmVal } else { -1 }
+}
+
+// The types of field `nm` over records `ms`.
+export function isFieldTys(ms: i32[], nm: string): i32[] {
+  const out: i32[] = []
+  for m in ms {
+    const mt = tyAt(m)
+    const f = if mt is TyObj { objFieldType(mt, nm) } else { -1 }
+    if f >= 0 { out.push(f) }
+  }
+  return isMembers(out)
+}
+
+// The rep record rep `r` stores field `nm` at: its row keeps a literal string as a string where
+// another record of the row holds any string there.
+export function isFieldRep(r: i32, nm: string): i32 {
+  const f = eqRecField(r, nm)
+  const row = eqRecRow(r)
+  if row < 0 || f < 0 { return f }
+  const at = sFieldStart[row] + sFieldIndex(row, nm)
+  if repNodeAt(f) is RAtom && fieldRowIsStr(at, false) {
+    return repNodeOfTy(TY_STR)
+  }
+  const nul = repNodeAt(isInnerRep(f)) is RAtom && fieldRowIsStr(at, true)
+  return if nul { repNodeOfTy(mkNullableTy(TY_STR)) } else { f }
+}
+
+// `isPlan` of field `nm` of records `ms` at rep `r` against field type `ft`.
+export function isFieldPlan(ms: i32[], r: i32, nm: string, ft: i32): i32 {
+  const fs = isFieldTys(ms, nm)
+  if fs.length == 0 { return IS_NEVER }
+  const fr = isFieldRep(r, nm)
+  return if fr < 0 { isNoPlan(ms, [ft]) } else { isPlan(fs, fr, isMembers([ft])) }
+}
+
+// Whether member `m`, held at scalar or string rep `r`, may be literal `t`: an integer its kind
+// holds exactly.
+function isLitFits(m: i32, r: i32, t: TyLit): boolean {
+  if t.litKind == "str" { return isKindOf(r) == 2 }
+  const k = isKindOf(r)
+  const x = t.litText
+  if numLexIsFloat(x) { return k == 4 || k == 5 }
+  if k == 4 { return intLexemeIsExactF64(x) }
+  if k == 5 { return intLexemeIsExactF32(x) }
+  if k != 0 { return k == 3 }
+  const v = isIntBits(x)
+  const p = primNameOf(m)
+  if primIsSubWord(p) {
+    return v >= (subWordLo(p) as i64) && v <= (subWordHi(p) as i64)
+  }
+  return v >= -2147483648 && v <= 2147483647
+}
+
+function isIntBits(text: string): i64 {
+  const p = parseI64Pair(text)
+  return ((p[0] as i64) << 32) | ((p[1] as i64) & 4294967295)
+}
+
+// Literal `t` as a value of scalar rep `r` holds it: an atom's id, or the number at its kind.
+export function isLitImm(r: i32, t: TyLit): Opnd {
+  if t.litKind == "str" {
+    return oiOf(repNodeOfTy(TY_I32), internAtom(quoteLex(t.litText)) as i64)
+  }
+  const k = eqRepNumKind(r)
+  const w = if k == 3 { TY_I64 } else if k == 4 { TY_F64 } else if k == 5 { TY_F32 } else { TY_I32 }
+  return oiOf(repNodeOfTy(w), isLitBits(t.litText, k))
+}
+
+// The bits of number literal `text` at number kind `k` (`eqRepNumKind`), as an immediate holds them.
+function isLitBits(text: string, k: i32): i64 {
+  if k != 4 && k != 5 { return isIntBits(text) }
+  const bs = if k == 4 { f64Bytes(text) } else { f32Bytes(text) }
+  let bits: i64 = 0
+  let i = bs.length - 1
+  while i >= 0 {
+    bits = bits * 256 + ((bs[i] & 255) as i64)
+    i = i - 1
+  }
+  return bits
+}
