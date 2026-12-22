@@ -661,8 +661,17 @@ print(x) // refused: `x` is used before it is assigned
 
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with
-neither takes its element type from what is written to it. While nothing written to it fixes
-one, its element type is open (shown `never[]`), and it fits every `is T[]`.
+neither has one element type, which its uses fix:
+
+- **Written.** What is written to it, through any name it has.
+- **Delivered.** The place it is bound, passed, returned or stored to, where that place's type is
+  written or another argument binds it.
+- **Joined.** The list it meets, where the two are arms of one `if` or `match`, returns of one
+  function, elements of one list, values of one variable or arguments of one type parameter.
+
+With no such use its element type is open (shown `never[]`), and it fits every `is T[]`. Reading
+it and passing it to an un-annotated parameter fix nothing, so it stays open however it is handed
+on, through a function value too.
 
 ```vl
 const xs = [1, 2]
@@ -681,9 +690,20 @@ xs.push(1)
 xs.push("a") // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
+```vl
+function isStrings(x) { return x is string[] }
+function pick(c: boolean) {
+  if c { return [] }
+  return [1]
+}
+print(isStrings([])) // prints true
+print(isStrings(pick(true))) // prints false
+```
+
 > Why: No storage type is guessed for an empty container, so nothing later contradicts a guess:
 > its element is whatever its uses make it. It shows as `never[]` because it holds no value and
-> `never` fits every element type, so its `is T[]` answer can never be observed wrong.
+> `never` fits every element type, so its `is T[]` answer can never be observed wrong. A join has
+> one type, so an empty list out of it answers a test as the list beside it does.
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it".
@@ -693,7 +713,7 @@ test of its kind. In the then arm of a test it passes this way, it is read at th
 write through that read, or a use of it that hands the collection on (binding it, passing it,
 returning it, storing it or comparing it), is a demand: it fixes the collection's type to the
 tested one, as a direct write does. A demand joins the writes and deliveries
-[S2.2](statements.md#s2-2) solves. Writes, annotations and deliveries outside such an arm fix the
+[S2.2](statements.md#s2-2) solves. Writes, deliveries and joins outside such an arm fix the
 type first, and then a test of another type can never match and its arm demands nothing. A
 collection they leave open takes its type from the arms' demands, and two that need different types
 are refused. A read that only looks into a collection that is itself unwritten (`.length`, an
@@ -736,7 +756,7 @@ print(xs.length) // prints 1
 > when it is made, so it is a demand even where nothing reads it, an exception to an arm that
 > contributes nothing.
 
-> Status: partial: a write outside an arm after an arm's demand of another type is refused, and a user function called as `x.f()` on a narrowed unwritten collection makes no demand.
+> Status: partial: a write outside an arm after an arm's demand of another type is refused, and a user function called as `x.f()` on a narrowed unwritten collection makes no demand; an empty list joined with lists of two element types takes the first one's, where [S2.2](statements.md#s2-2) refuses the binding; and a second name that is only read (`const copy = xs`) is refused where a later write to `xs` is not of an `i32`.
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.

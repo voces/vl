@@ -167,7 +167,7 @@ function f(a: A): boolean {
 > Status: partial: an `is` whose target contains no arm's fields checks clean, and a cast to a target that shares an arm's field names but no value with it is refused as not a member.
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
-list type stores the elements. An empty list fits `K[]` unless an annotation or a write fixed its
+list type stores the elements. An empty list fits `K[]` unless an annotation, a write or a join fixed its
 element to a type that shares no value with `K`: an unwritten one fits every list type
 ([records.md §T6.1](records.md#t6-1)), and one whose element is fixed is `K[]` by that element,
 not by the declared type of the place that holds it. Over a map typed
