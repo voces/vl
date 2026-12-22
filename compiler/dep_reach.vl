@@ -163,132 +163,112 @@ function plainList(toks: Tok[], lo: i32, hi: i32): boolean {
   return true
 }
 
-// Whether each stream declares a binding whose type its uses may decide through a value rather than
-// its name (statements.md S2.2): a list, a map, a record or a `null` that any holder can write. A
-// module that can reach such a binding is read whole. `lets` receives each other `let` with no
-// annotation, whose type only a statement naming it can widen. A stream from `deps` on is the
-// project's, where every such binding counts, as a dependency may write it.
-export function openStreams(
-  streams: DepStream[],
-  deps: i32,
-  lets: NameSet,
-): boolean[] {
-  // Per function name, whether every declaration of it fixes its result by annotation alone; and
-  // the names a list renames.
-  const fixed: NameSet = Map()
-  const renamed: NameSet = Map()
-  for s in streams {
-    for lo, row in s.starts {
-      const name = declaredFn(s.toks, lo)
-      if name != "" {
-        fixed[name] = (fixed[name] ?? true) && fixedSignature(s.toks, lo, false)
-      } else if isList(s.toks, lo) {
-        for i in lo + 1 until rowEnd(s, row) {
-          if s.toks[i].text == "as" { renamed[s.toks[i - 1].text] = true }
-        }
-      }
-    }
-  }
-  const open: boolean[] = []
-  const declared: {[string]: i32} = Map()
-  for s, m in streams {
-    let any = false
-    for lo, row in s.starts {
-      const hi = rowEnd(s, row)
-      const eq = boundEnd(s.toks, lo, hi)
-      if eq > lo && kindIn(s.toks, eq) != "COLON" {
-        const isConst = kindIn(s.toks, lo) == "CONST"
-          || kindIn(s.toks, lo + 1) == "CONST"
-        const at = if kindIn(s.toks, lo) == "EXPORT" { lo + 2 } else { lo + 1 }
-        const name = s.toks[at].text
-        if eq != at + 1 || !fixedValue(s.toks, eq + 1, hi, fixed) {
-          any = true
-        } else if !isConst {
-          // Two of one name are told apart by no name match, so both count.
-          const twin = declared[name] ?? -1
-          if m >= deps || renamed.has(name) || twin >= 0 { any = true }
-          if twin >= 0 && twin < m { open[twin] = true }
-          lets[name] = true
-          declared[name] = m
-        }
-      }
-    }
-    open.push(any)
-  }
-  // A function with a parameter its callers type may pass that type on to a `let` it names.
-  for s in streams {
-    for lo, row in s.starts {
-      if declaredFn(s.toks, lo) != "" && !fixedSignature(s.toks, lo, true) {
-        for i in lo until rowEnd(s, row) {
-          const m = if s.toks[i].kind == "IDENT" { declared[s.toks[i].text] ?? -1 } else { -1 }
-          if m >= 0 { open[m] = true }
-        }
-      }
-    }
-  }
-  return open
-}
-
-function rowEnd(s: DepStream, row: i32): i32 {
-  // The stream's end marker belongs to no statement.
-  return if row + 1 < s.starts.length { s.starts[row + 1] } else { s.toks.length - 1 }
-}
-
-// Whether the function at `lo` is not generic and annotates its result, or with `params` its
-// parameters, so that no call decides a type of it.
-function fixedSignature(toks: Tok[], lo: i32, params: boolean): boolean {
-  let i = if kindIn(toks, lo) == "EXPORT" { lo + 3 } else { lo + 2 }
-  if kindIn(toks, i) != "LPAREN" { return false }
+// Whether no function left out of `s` can change a top-level binding's type (statements.md S2.2):
+// each is annotated, a `const` of a literal or of arithmetic on numbers, or such a `let` that is not
+// exported, which goes into `lets` for `depUnreached`. Any other form answers false, as does a
+// function that shares a binding's name, whose redeclaration must be reported.
+export function depFixed(s: DepStream, lets: NameSet): boolean {
+  const toks = s.toks
+  const numbers: NameSet = Map()
+  const bound: NameSet = Map()
+  const own: NameSet = Map()
+  const fns: i32[] = []
   let depth = 0
-  while i < toks.length {
-    const k = toks[i].kind
-    if k == "LPAREN" || k == "LBRACE" || k == "LBRACK" { depth = depth + 1 }
-    if k == "RPAREN" || k == "RBRACE" || k == "RBRACK" { depth = depth - 1 }
-    if depth == 0 { return params || kindIn(toks, i + 1) == "COLON" }
-    if params
-      && depth == 1
-      && k == "IDENT"
-      && (toks[i - 1].kind == "LPAREN" || toks[i - 1].kind == "COMMA")
-      && kindIn(toks, i + 1) != "COLON" {
-      return false
+  for t, i in toks {
+    const k = t.kind
+    if k == "LBRACE" || k == "LPAREN" || k == "LBRACK" { depth = depth + 1 }
+    if k == "RBRACE" || k == "RPAREN" || k == "RBRACK" { depth = depth - 1 }
+    if depth == 0 && k == "FUNCTION" { fns.push(i) }
+    if depth == 0 && (k == "LET" || k == "CONST") {
+      if kindIn(toks, i + 1) != "IDENT" { return false }
+      const name = toks[i + 1].text
+      bound[name] = true
+      if kindIn(toks, i + 2) != "COLON" {
+        const isNumber = numberValue(toks, i + 3, numbers)
+        if toks[i + 2].text != "=" || !isNumber && !literalValue(toks, i + 3) {
+          return false
+        }
+        if k == "LET" {
+          if i > 0 && toks[i - 1].kind == "EXPORT" { return false }
+          own[name] = true
+          lets[name] = true
+        } else if isNumber {
+          numbers[name] = true
+        }
+      }
     }
-    i = i + 1
+  }
+  if depth != 0 { return false }
+  for at, f in fns {
+    if bound.has(toks[at + 1].text) { return false }
+    // What a caller passes may type a `let` the function writes, unless each parameter says its type.
+    const hi = if f + 1 < fns.length { fns[f + 1] } else { toks.length }
+    let names = false
+    let typed = typedParams(toks, at + 2)
+    for i in at until hi {
+      if toks[i].kind == "IDENT" && own.has(toks[i].text) { names = true }
+      if toks[i].text == "=>" { typed = false }
+    }
+    if names && !typed { return false }
+  }
+  return true
+}
+
+// Whether a parameter list starts at `lo`, with no type parameters, and annotates each parameter.
+function typedParams(toks: Tok[], lo: i32): boolean {
+  if kindIn(toks, lo) != "LPAREN" { return false }
+  let depth = 0
+  let next = false
+  for i in lo until toks.length {
+    const k = toks[i].kind
+    if k == "RPAREN" || k == "RBRACE" || k == "RBRACK" { depth = depth - 1 }
+    if depth == 0 && i > lo { return true }
+    if next && k != "NEWLINE" {
+      if k != "IDENT" || kindIn(toks, i + 1) != "COLON" { return false }
+      next = false
+    }
+    if k == "LPAREN" || k == "LBRACE" || k == "LBRACK" { depth = depth + 1 }
+    if i == lo || depth == 1 && k == "COMMA" { next = true }
   }
   return false
 }
 
-// Whether the initialiser at `lo` holds a value of one type whatever uses it: literals, operators,
-// names, and calls of functions that fix their result.
-function fixedValue(toks: Tok[], lo: i32, hi: i32, fixed: NameSet): boolean {
-  for i in lo until hi {
+// Whether the expression at `lo` is one string, character or boolean literal.
+function literalValue(toks: Tok[], lo: i32): boolean {
+  const k = kindIn(toks, lo)
+  return (k == "STRING" || k == "CHAR" || k == "TRUE" || k == "FALSE")
+    && endsValue(toks, lo + 1)
+}
+
+// Whether the expression at `lo` is arithmetic on number literals and on names in `numbers`.
+function numberValue(toks: Tok[], lo: i32, numbers: NameSet): boolean {
+  let i = lo
+  while !endsValue(toks, i) {
     const t = toks[i]
-    const k = t.kind
-    if k == "IDENT" {
-      if kindIn(toks, i + 1) == "LPAREN"
-        && !(fixed[t.text] ?? t.text.slice(0, 2) == "__") {
-        return false
-      }
-      if kindIn(toks, i + 1) == "LT" { return false }
-    } else if k != "NEWLINE"
-      && k != "LPAREN"
-      && k != "RPAREN"
-      && k != "COMMA"
-      && k != "DOT"
-      && k != "TEMPLATE_HEAD"
-      && k != "TEMPLATE_MID"
-      && !endsOperand(t)
-      && (!isPunct(t.text) || t.text == "=>") {
+    if t.kind != "NUMBER"
+      && t.kind != "LPAREN"
+      && t.kind != "RPAREN"
+      && t.kind != "PLUS"
+      && t.kind != "MINUS"
+      && t.kind != "STAR"
+      && t.kind != "SLASH"
+      && t.kind != "PERCENT"
+      && !(t.kind == "IDENT" && numbers.has(t.text)) {
       return false
     }
-    if k == "NULL"
-      || k == "LBRACE"
-      || k == "LBRACK"
-      || k == "RBRACE"
-      || k == "RBRACK" {
-      return false
-    }
+    i = i + 1
   }
-  return hi > lo
+  return i > lo
+}
+
+// Whether the statement ends at `i`: a separator no operator before or after it carries on past.
+function endsValue(toks: Tok[], i: i32): boolean {
+  const k = kindIn(toks, i)
+  if k == "EOF" || k == "SEMI" { return true }
+  if k != "NEWLINE" || !endsOperand(toks[i - 1]) { return false }
+  let n = i
+  while kindIn(toks, n) == "NEWLINE" { n = n + 1 }
+  return kindIn(toks, n) == "EOF" || !isPunct(toks[n].text)
 }
 
 // Whether the last token before `hi` other than a newline is a `}`.
@@ -299,8 +279,8 @@ function endsInBrace(toks: Tok[], hi: i32): boolean {
 }
 
 // Per stream, the token ranges `lo, hi, lo, hi, …` of the statements to leave out, ascending.
-// `spelled` holds the names the other modules reach a dependency by, and `hole` whether one of them has a
-// template hole.
+// `spelled` holds the names the other modules reach a dependency by, and `hole` whether one of them
+// has a template hole.
 export function depUnreached(
   streams: DepStream[],
   spelled: NameSet,
@@ -336,14 +316,13 @@ export function depUnreached(
   }
   // What reads a `let` with no annotation reaches every function that names it: one may widen it.
   for m, row in stm {
-    const toks = streams[m].toks
     if !reached[row] {
       for i in lo[row] until hi[row] {
-        const name = toks[i].text
-        if toks[i].kind == "IDENT" && lets.has(name) {
-          const fns = byName[name] ?? []
-          if fns.length == 0 || fns[fns.length - 1] != row { fns.push(row) }
-          byName[name] = fns
+        const t = streams[m].toks[i]
+        if t.kind == "IDENT" && lets.has(t.text) {
+          const same = byName[t.text] ?? []
+          same.push(row)
+          byName[t.text] = same
         }
       }
     }

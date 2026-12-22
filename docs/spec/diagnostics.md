@@ -437,24 +437,25 @@ print(a)
 > read with it. `--json` is read by a tool, which sorts or filters it itself, so it
 > keeps position order.
 
-<a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, at most the code
-the program can reach.
+<a id="d4-7"></a>**D4.7** A check reads all of its project, and need not read a function of a
+dependency that the program cannot reach.
 
-- The project is every module of the program (the entry and what it imports), other than a module of
+- **Project.** Every module of the program (the entry and what it imports), other than a module of
   std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root. A module with no root
-  belongs to the project of an entry with no root. A dependency is every other module of the program,
-  so adding a `vl.json` or a `.git` entry to a directory makes its modules a dependency of a project
-  above it.
-- Of a dependency, the check reads every top-level statement, type and binding, and every function
-  the program can reach: one its reached code names, and one the compiler may choose for it by type
-  (a method, an operator, a getter, a template hole's renderer, a generic bound's witness). It reads
-  at least every function that can run, and every one that writes or delivers a top-level binding
-  whose type comes from what it is given ([statements.md S2.2](statements.md#s2-2)) when that
-  binding is read, so a declaration's type never depends on what its importer reaches
+  belongs to the project of an entry with no root.
+- **Dependency.** Every other module of the program, so adding a `vl.json` or a `.git` entry to a
+  directory makes its modules a dependency of a project above it.
+- **Reached function.** One that reached code names, and one the compiler may choose for it by type
+  (a method, an operator, a getter, a template hole's renderer, a generic bound's witness). A
+  dependency's top-level statements, types and bindings are always read, and reach what they name.
+- **Function that types a binding.** A function that writes or delivers a top-level binding whose
+  type comes from what it is given ([statements.md S2.2](statements.md#s2-2)) is read when that
+  binding is, so a declaration's type never depends on what its importer reaches
   ([modules.md M7.1](modules.md#m7-1)).
-- An error in the declaration of a dependency function the program cannot reach, in its name, its
-  signature or its body, need not be reported, and the program builds and runs.
-- A module of std named as the entry is read whole.
+- **Unreached function.** An error in the declaration of a dependency function the program cannot
+  reach, in its name, its signature or its body, need not be reported. When it is not, the program
+  builds and runs.
+- **std entry.** A module of std named as the entry is read whole.
 
 ```vl
 // file: lib/vl.json
@@ -497,10 +498,8 @@ print(p.show())
 > no soundness ([D2.4](#d2-4) holds). Whether an unreached function's error is reported depends on
 > how precisely the compiler finds what is reached, so the rule promises only that it need not be.
 
-> Status: partial: an error in a dependency's top-level binding of a literal is not reported when nothing reads the binding.
-
 **[planned]** A dependency module whose top level declares only functions and types, whose
-imports are only of modules this rule also leaves unread, and whose exports only unreached bodies
+imports are only of modules this rule also leaves unread, and whose exports only unreached functions
 use, is not read.
 
 > Status: planned.

@@ -7,15 +7,15 @@
 **Invariant.** Leaving a dependency's function out of the parse or the check changes a compile's
 cost, and never what the program does or what a diagnostic about the program says.
 
-Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check reads, of a dependency, at most
-the code the program can reach).
+Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check need not read a
+dependency's function the program cannot reach).
 
 ## Scope
 
 A dependency is a std module or a module under another root than the entry's
 (`compiler/driver.vl:modIsDep`, diagnostics.md D4.7). The driver leaves dependency functions out of
-the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies and global
-initialisers (`lazyStartSet`). It does neither when the program holds no dependency, when std is the
+the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies
+(`lazyStartSet`). It does neither when the program holds no dependency, when std is the
 entry, for an editor host (`setLazyCheck`, whose completion reads every std declaration's checked
 facts), and for a module check that banks modules (`skArmed`, `wiLiveNow`), since a banked module
 holds no pruned body. A module checked with a pruned body is not banked (`wiBankWhole`). An error
@@ -43,13 +43,15 @@ with the ranges left out of it and replays it only for the same ranges, so a reu
 the module a fresh one does.
 
 **Bindings typed by their uses.** A top-level binding with no annotation takes its type from its
-uses ([statements.md S2.2](../spec/statements.md#s2-2)), and a dropped function could hold one. A
-list, a map, a record or a `null` can be written by whatever holds the value, through any chain of
-calls, so each dependency that declares one or imports a module that does, directly or not, is read
-whole (`openStreams`, `depOpenDrop`), as project code is. Any other value is a copy once read, so
-only a statement that names the binding can widen it: a reached mention of such a `let` reaches
-every function that names it. A `let` that an import renames, that shares its name with another
-module's, or that a generic or un-annotated parameter's function names counts as the first kind.
+uses ([statements.md S2.2](../spec/statements.md#s2-2)), and any function that holds its value may
+be one of them. A dependency is filtered only when `dep_reach.vl:depFixed` proves that no function
+left out can change a binding's type; otherwise it is read whole, and so is every module that
+imports it, directly or not (`depOpenDrop`). The proof is per binding: it is annotated, it is a
+`const` of a literal or of arithmetic on numbers, or it is such a `let` that is not exported. Only
+its own module can name that `let`, so a reached mention of it reaches every function that names it,
+each of which must annotate its parameters and hold no lambda. A spelling the proof does not know
+makes the module whole, so it costs time and never an answer. A project module that a dependency
+imports is held to the same proof.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
 spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
@@ -57,13 +59,13 @@ errors ran one and the parse had dropped something, the driver compiles again wi
 whole (`DEP_RERUN`), so a diagnostic reads the same either way.
 
 **The starting set.** `lazyStartSet` decides which parsed dependency statements stay unpruned before
-the check. Its roots are every dependency statement that runs on import (anything but a function or
-a global `rfDeclName` files) and each function or global whose stem (`rfStem`) is a spelled name.
+the check. Its roots are every dependency statement but a function, and each function whose stem
+(`rfStem`) is a spelled name.
 `reachFirstCompute` then reaches over the dependency statements alone, with the check's operator
 picks and layouts unknown (`rfPreCheckSet`: only a literal global is filed). The other modules'
 `ImportDecl`s stay in its list, which tells the reach the program is modular (it is not `single`),
 so an import-free dependency keeps only what is reached. Every dependency statement neither reached
-nor a root has its body or initialiser pruned (`nodesPrune`).
+nor a root has its body pruned (`nodesPrune`).
 
 **The mask.** `compiler/symbols.vl:astPruned` is one entry per node of the arena at prune time: 1
 plus the function whose pruned body holds the node, `PRUNE_DECL` at a pruned declaration,
@@ -117,7 +119,8 @@ by them, so the driver reports the first such demand as an internal error. The b
 ## Interface
 
 - **Producers:** `compiler/driver.vl:lazyReach` (the spelled names and the parse filter, from
-  `compiler/dep_reach.vl:depSpelledIn` and `depUnreached`), `lazyStartSet` (the starting set),
+  `compiler/dep_reach.vl:depSpelledIn` and `depUnreached`), `depOpenDrop` (the dependencies read
+  whole, from `dep_reach.vl:depFixed`), `lazyStartSet` (the starting set),
   `compiler/symbols.vl:nodesPrune`, `nodesHold` and `nodeUnprune` (the mask),
   `compiler/lazy_check.vl:lazyDemand` (demand).
 - **Readers:** `vcLoadToksMod` (the parse filter), `modCompileHome` (`DEP_RERUN`), `siteDeclRecord`
@@ -133,6 +136,8 @@ by them, so the driver reports the first such demand as an internal error. The b
   function the program does not reach.
 - `tests/cases/modules/unreached-dependency-function.vl` pins a library outside std: its unreached
   functions' errors are not reported, whatever its layout, and its statements run.
+- `tests/cases/modules/unreached-dependency-function-types-binding.vl` pins library bindings an
+  unreached function types, through an accessor, a shared row, a call and a project module.
 - `tests/node/parse_replay.ts` holds the modules of an instance with the parse bank on and one with
   it off identical, over programs that reach different std functions, and holds a std binding typed
   by an unreached function to the type it has with std whole.

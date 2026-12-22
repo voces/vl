@@ -346,10 +346,10 @@ import {
   DepStream,
   TPL_INTO_EXPORT,
   TPL_RENDER_EXPORT,
+  depFixed,
   depSpelledIn,
   depStream,
   depUnreached,
-  openStreams,
 } from "./dep_reach"
 import {
   vcDgCol,
@@ -5923,75 +5923,62 @@ function modTokens(m: i32): Tok[] {
   return if ci >= 0 && modCacheTokN[ci] >= 0 { modCacheTokArr[ci] } else { tokenize(modSrcs[m]).tokens }
 }
 
-// Clears `depMods` for each dependency read whole: one that does not lex, and one that can reach a
-// binding any holder of its value may type (`openStreams`). `deps` and `streams` receive the rest.
+// Clears `depMods` for each dependency read whole, and lists the others with their streams. One is
+// read whole when it does not lex, or when it or a module it imports, directly or not, may declare
+// a binding typed by its uses, which a function left out could change through any value it holds.
 function depOpenDrop(
   deps: i32[],
   streams: DepStream[],
   lets: {[string]: boolean},
 ) {
-  const all: DepStream[] = []
-  const at: i32[] = []
-  for m in modOrder {
-    if depMods[m] {
-      const ci = modCacheLookup(modKeys[m], modSrcs[m])
-      if ci < 0 || modCacheTokN[ci] < 0 {
-        depMods[m] = false
-      } else {
-        at.push(m)
-        all.push(depStream(modCacheTokArr[ci]))
-      }
-    }
-  }
-  const n = all.length
-  if n == 0 { return }
   const edges: i32[][] = []
   for _ in modKeys { edges.push([]) }
-  let back = false
   for key, k in impKey {
     const im = modIndexOfKey(key)
-    if im >= 0 {
-      edges[impMod[k]].push(im)
-      if depMods[impMod[k]] && !depMods[im] { back = true }
-    }
+    if im >= 0 { edges[impMod[k]].push(im) }
   }
-  if back {
-    for m in modOrder {
-      if !depMods[m] {
-        at.push(m)
-        all.push(depStream(modTokens(m)))
-      }
-    }
-  }
-  const reaches: {[i32]: boolean} = Map()
-  for open, j in openStreams(all, n, lets) {
-    if open { reaches[at[j]] = true }
-  }
+  // Each module's stream, scanned only for a dependency and for what one imports.
+  const whole: {[i32]: boolean} = Map()
+  const met: {[i32]: boolean} = Map()
+  const all: {[i32]: DepStream} = Map()
   // `modOrder` lists a module after everything it imports.
+  let o = modOrder.length - 1
+  while o >= 0 {
+    const m = modOrder[o]
+    if depMods[m] || met.has(m) {
+      const ci = modCacheLookup(modKeys[m], modSrcs[m])
+      const s = depStream(modTokens(m))
+      all[m] = s
+      if ci >= 0 && modCacheTokN[ci] < 0 || !depFixed(s, lets) {
+        whole[m] = true
+      }
+      for im in edges[m] { met[im] = true }
+    }
+    o = o - 1
+  }
   for m in modOrder {
     for im in edges[m] {
-      if reaches.has(im) { reaches[m] = true }
+      if whole.has(im) { whole[m] = true }
     }
-  }
-  for j in 0 until n {
-    if reaches.has(at[j]) {
-      depMods[at[j]] = false
+    const s = all[m] ?? null
+    if depMods[m] && s != null && !whole.has(m) {
+      deps.push(m)
+      streams.push(s)
     } else {
-      deps.push(at[j])
-      streams.push(all[j])
+      depMods[m] = false
     }
   }
 }
 
 // Reads them off the scanned streams. A dependency is parsed whole for a rerun that asks for it.
 function lazyReach() {
+  const lets: {[string]: boolean} = Map()
   depMods = []
   depSpelled = Map()
   depSkip = []
   depSkipped = false
   if !lazyCheckNow() { return }
   for _, m in modKeys { depMods.push(modIsDep(m)) }
-  const lets: {[string]: boolean} = Map()
   const deps: i32[] = []
   const streams: DepStream[] = []
   depOpenDrop(deps, streams, lets)
@@ -6045,9 +6032,8 @@ function lazyStartSet(roots: i32[], merged: i32) {
   const useLets: i32[] = []
   for st in m.progStmts {
     const nd = nodeAt(st)
-    // A dependency's global with a pure initialiser is reached by its readers alone (`rfDeclName`, the
-    // global-reach page); any other statement runs on import (modules.md M6.1), so is a root.
-    const quiet = nd is FuncDecl || nd is LetDecl && rfDeclName(st) != ""
+    // Any statement but a function is read (D4.7), so is a root.
+    const quiet = nd is FuncDecl
     // A project module's imports stay in the list, which tells the reach the program is modular.
     if nd is ImportDecl && !isDep.has(st) { depStmts.push(st) }
     if isDep.has(st) {
