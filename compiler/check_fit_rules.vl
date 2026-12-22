@@ -327,7 +327,9 @@ import {
   valueTailSplit,
 } from "./check_num_adopt"
 import {
+  ZERO_DIV_CLOSED,
   cexEvalAt,
+  cexEvalWide,
   cexFoldedFrom,
   cexFoldedShiftOf,
   cexIsDerived,
@@ -338,7 +340,9 @@ import {
   cexShiftPast,
   cexTreeShape,
   lbiIsInlined,
+  lbiKeptDeclUnread,
   readsLitConst,
+  zeroDivisorNodes,
 } from "./check_num_lit_state"
 import {
   cexCountBelow,
@@ -735,15 +739,14 @@ import {
 } from "./check_write_scan"
 import {
   Cex,
-  cexDiv,
+  cexDecText,
   cexLexeme,
   cexNeg,
   cexOfLexeme,
   cexOk,
-  cexRem,
 } from "./const_exact"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
-import { nodeLastTok } from "./fmt_util"
+import { nodeLastTok, nodePos } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nameIsBareIdent, nameIsQuotedLeaf } from "./tyname"
@@ -1053,26 +1056,74 @@ export function cexTryFoldBin(e: BinExpr, ix: i32): i32 {
 }
 
 // Judges the `/` or `%` `e`, of type `ty`, by its divisor (diagnostics.md D6.3, D6.4): an integer
-// divisor that is a constant equal to 0 is refused whatever the dividend, by the zero `cexDiv` and
-// `cexRem` refuse a constant dividend's fold by; a float one written as a zero literal warns.
-export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
+// divisor that is a constant equal to 0 at that type is refused whatever the dividend; a float one
+// written as a zero literal warns.
+export function cexZeroDivisorCheck(e: BinExpr, ix: i32, ty: i32) {
   if e.binOp != "/" && e.binOp != "%" { return 0 }
   const p = tyScalarBasePrim(ty)
   if p != "i32" && p != "i64" {
     return cexFloatZeroDivisorWarn(e, p == "f32" || p == "f64")
   }
-  const d = cexEvalAt(e.binRight, 0)
-  if !cexOk(d) || d.cxFloat { return 0 }
-  const one = cexOfLexeme("1")
-  const r = if e.binOp == "/" { cexDiv(one, d) } else { cexRem(one, d) }
-  if r.cxErr == "" { return 0 }
+  if !cexZeroAt(e.binRight, if p == "i64" { 64 } else { 32 })
+    || p == "i32" && widthUndecided(curFnDeclIx) && !cexZeroAt(e.binRight, 64) {
+    return 0
+  }
+  // A literal tree may still take its destination's width, so it is judged once that is in.
+  if litTreeOps(e.binLeft) >= 0 {
+    zeroDivisorNodes[ix] = zeroDivisorNodes[ix] ?? curFnDeclIx
+    return 0
+  }
+  zeroDivisorErr(e)
+  return 0
+}
+
+// Whether the integer constant at `ix` is 0 computed at `bits` wide.
+function cexZeroAt(ix: i32, bits: i32): boolean {
+  const v = cexEvalWide(ix, bits, true)
+  return cexOk(v) && !v.cxFloat && cexDecText(v) == "0"
+}
+
+function zeroDivisorErr(e: BinExpr) {
   tErr(
     "integer division by zero: the divisor of `"
       + e.binOp
       + "` is a constant equal to 0",
     e.binRight,
   )
-  return 0
+}
+
+// Judges each literal tree `cexZeroDivisorCheck` left open, at the width it settled at. One in an
+// open function, whose instances choose the width, or in an unread `const` is refused where its
+// divisor is 0 at both widths.
+export function cexZeroDivisorsSettled() {
+  cwIxBuild()
+  const seen: {[i32]: boolean} = Map()
+  for ix, held in zeroDivisorNodes {
+    const e = nodeAt(ix)
+    if held != ZERO_DIV_CLOSED
+      && e is BinExpr
+      && !(seen[nodePos(e.binRight)] ?? false) {
+      const p = tyScalarBasePrim(nodeTyOf(ix))
+      const free = widthUndecided(if cwIxReadCovered(ix) { ix } else { held })
+      if (
+        (p == "i64" || p == "i32" && cexZeroAt(e.binRight, 32))
+        && (p == "i32" && !free || cexZeroAt(e.binRight, 64))
+      ) {
+        seen[nodePos(e.binRight)] = true
+        zeroDivisorErr(e)
+      }
+    }
+  }
+}
+
+// Whether the node at `ix` is in an open function or in a `const` that only copies stand for.
+function widthUndecided(ix: i32): boolean {
+  let k = ix
+  while k >= 0 {
+    if fnOwnTyOpen(k) || lbiKeptDeclUnread(k) { return true }
+    k = if cwIxReadCovered(k) { cwIxParent[k] } else { -1 }
+  }
+  return false
 }
 
 // Warns a `/` or `%` whose divisor is written as a zero literal under parentheses and minus signs

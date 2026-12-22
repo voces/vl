@@ -170,6 +170,7 @@ import {
   Cex,
   cexAdd,
   cexAtF32,
+  cexAtWidth,
   cexBitwise,
   cexDecText,
   cexDiv,
@@ -187,9 +188,13 @@ import {
   cexPatternHex,
   cexRadixLeaf,
   cexRadixValueBits,
+  cexReadsJoins,
   cexRem,
+  cexSame,
   cexShift,
   cexShrUCarrier,
+  cexStep,
+  cexWidthNow,
 } from "./const_exact"
 import {
   f32LitOverflows,
@@ -381,6 +386,8 @@ export function lbiArenaReset() {
   lbiInlinedDecl = Map()
   cexFolded = Map()
   cexFoldedText = Map()
+  cexTreeValue = Map()
+  zeroDivisorNodes = Map()
   cexFoldedShift = Map()
   cexF32Lex = Map()
   cexNotTree = Map()
@@ -563,6 +570,13 @@ export function lbiPopTo(depth: i32) {
 export let cexFolded: {[i32]: boolean} = Map()
 // Each rewritten root's source spelling, rebuilt from its nodes, for a refusal to name.
 let cexFoldedText: {[i32]: string} = Map()
+// The `/` and `%` nodes over a literal tree whose divisor is judged once every width is in, each
+// with the function it is in, -1 for none, or `ZERO_DIV_CLOSED`.
+export let zeroDivisorNodes: {[i32]: i32} = Map()
+// A fold replaced the node, or a read of its `const` is a copy judged in its place.
+export const ZERO_DIV_CLOSED = -2
+// The literals holding an operator tree's value (`cexIsTree`), a read's copy included.
+let cexTreeValue: {[i32]: boolean} = Map()
 // A shift a folded tree held and the constant count it shifted by: the largest, or a negative one.
 export type CexShift = { op: string, lex: string, neg: boolean }
 // Each rewritten root's shift, judged against the width its delivery gives it (spec E6.2).
@@ -777,45 +791,14 @@ export function lbiIntrEdge(c: i32): i32 {
   return LBI_EDGE
 }
 
-export let lbiConstOk = true
 // The target of the assignment being checked, which is a write even when it is compound.
 export let lbiWriteTgt = -1
-// Inside a `for` range's bounds or a `match` arm, where a `const` read stays a name.
+// Inside a `for` range's bounds or a `match` arm, where a `const` read stays a name, though an
+// evaluation at a set width (`cexAtWidth`) reads its value.
 export let lbiKeepName = 0
 // Inside a check that names no destination: an argument to a parameter whose type names a type
 // parameter, which needs no one type, or an intrinsic's operand, whose width its operands decide.
 export let lbiNoDest = false
-
-export function lbiConstFail(): i64 {
-  lbiConstOk = false
-  return 0 as i64
-}
-
-// `v`, clearing `lbiConstOk` when it is outside `i32`.
-export function lbiConstIn(v: i64): i64 {
-  if v < -2147483648 || v > 2147483647 { return lbiConstFail() }
-  return v
-}
-
-// `a op b` over two `i32`-range values, clearing `lbiConstOk` when `i32` and `i64` disagree.
-export function lbiConstOp(op: string, a: i64, b: i64): i64 {
-  if op == "+" { return lbiConstIn(a + b) }
-  if op == "-" { return lbiConstIn(a - b) }
-  if op == "*" { return lbiConstIn(a * b) }
-  if op == "&" { return a & b }
-  if op == "|" { return a | b }
-  if op == "^" { return a ^ b }
-  if op == "/" || op == "%" {
-    if b == 0 as i64 || (a == -2147483648 && b == -1) { return lbiConstFail() }
-    if op == "/" { return a / b }
-    return a % b
-  }
-  if b < 0 || b > 31 { return lbiConstFail() }
-  if op == "<<" { return lbiConstIn(a << b) }
-  if op == ">>" { return a >> b }
-  if op == ">>>" && a >= 0 { return a >>> b }
-  return lbiConstFail()
-}
 
 // Every candidate a row names, in the order of its first row: the order its uses appear in,
 // which does not depend on the order the bindings are declared in.
@@ -1651,7 +1634,7 @@ export function lbiConstLitAt(ix: i32, name: string): i32 {
     ix == daWriteTarget
     || ix == nlCmpdTgt
     || ix == lbiWriteTgt
-    || lbiKeepName > 0
+    || lbiKeepName > 0 && cexWidthNow() == 0
   ) {
     return -1
   }
@@ -1880,6 +1863,7 @@ function lbiNotLitTree(): boolean { return false }
 // read computes it at its own width as the tree written there would. Answers `ix`.
 export function lbiInlineTree(ix: i32, tree: i32, pos: i32, name: string): i32 {
   lbiInlinedName[ix] = name
+  zeroDivisorsClose(tree)
   // The read becomes the tree's own root: a `Paren` over it would type the read apart from it.
   arenaSetNode(ix, nodeAt(lbiCopyTree(tree, pos)))
   lbiInlined[ix] = true
@@ -2106,11 +2090,12 @@ function lbiCopyLit(lit: i32, pos: i32): i32 {
   return out
 }
 
-// Hands the folded literal `from`'s `f32`-arithmetic lexeme to its copy `to`, a read of the
-// `const` it folds, so each read folds at its own use type (E9.1).
+// Hands the folded literal `from`'s `f32`-arithmetic lexeme, and that it is a tree's value, to its
+// copy `to`, a read of the `const` it folds, so each read folds at its own use type (E9.1).
 function cexF32LexCopy(from: i32, to: i32) {
   const l32 = cexF32Lex[from] ?? ""
   if l32 != "" && to >= 0 { cexF32Lex[to] = l32 }
+  if to >= 0 && (cexTreeValue[from] ?? false) { cexTreeValue[to] = true }
 }
 
 // The value of the constant tree at `ix`, or `cxNo` when it is not one.
@@ -2118,16 +2103,50 @@ export function cexEvalAt(ix: i32, depth: i32): Cex {
   if ix < 0 || ix >= P.nodes.length { return cexNotConst() }
   if depth > CEX_DEPTH { return cexNotConst() }
   const e = nodeAt(ix)
-  if e is NumLit { return cexRadixLeaf(cexOfLexeme(cexLeafLex(ix, e.numText))) }
+  if e is NumLit {
+    return cexStep(cexRadixLeaf(cexOfLexeme(cexLeafLex(ix, e.numText))))
+  }
   if e is Paren { return cexEvalAt(e.parInner, depth + 1) }
   if e is Unary {
-    if e.unOp == "-" { return cexNeg(cexEvalAt(e.unArg, depth + 1)) }
+    if e.unOp == "-" { return cexStep(cexNeg(cexEvalAt(e.unArg, depth + 1))) }
     if e.unOp == "~" { return cexNot(cexEvalAt(e.unArg, depth + 1)) }
     return cexNotConst()
   }
-  if e is BinExpr { return cexEvalBin(e, ix, depth) }
+  if e is BinExpr {
+    const v = cexEvalBin(e, ix, depth)
+    // The one quotient its width does not hold, `MIN / -1`, traps rather than wraps (E2.3).
+    if e.binOp == "/" && cexOk(v) && !cexSame(cexStep(v), v) {
+      return cexNotConst()
+    }
+    return cexStep(v)
+  }
   if e is Ident { return cexEvalName(ix, e.identName, depth) }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    return cexEvalJoin(ix, depth)
+  }
   return cexLeafNotConst()
+}
+
+// The value of the constant tree at `ix` with each integer step wrapped at `bits` bits, reading a
+// join whose paths share one value where `joins`.
+export function cexEvalWide(ix: i32, bits: i32, joins: boolean): Cex {
+  cexAtWidth(bits, joins)
+  const v = cexEvalAt(ix, 0)
+  cexAtWidth(0, false)
+  return v
+}
+
+// The one value every path of the join at `ix` has (E9.1), or no constant where two differ.
+function cexEvalJoin(ix: i32, depth: i32): Cex {
+  if !cexReadsJoins() { return cexNotConst() }
+  const tails: i32[] = []
+  tailValueLeaves(ix, tails)
+  if tails.length == 0 || tails[0] == ix { return cexNotConst() }
+  const v = cexEvalAt(tails[0], depth + 1)
+  for t in tails {
+    if !cexSame(v, cexEvalAt(t, depth + 1)) { return cexNotConst() }
+  }
+  return v
 }
 
 // A literal's lexeme at the fold's width: a folded literal read inside an `f32` fold is the
@@ -2161,6 +2180,9 @@ function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   if op == "/" { return cexDiv(l, r) }
   if op == "%" { return cexRem(l, r) }
   if op == "&" || op == "|" || op == "^" { return cexBitwise(l, r, op) }
+  if op == ">>>" && cexWidthNow() != 0 {
+    return cexShrUCarrier(l, r, cexWidthNow())
+  }
   if op == ">>>" && (shruCarrier32[ix] ?? false) {
     return cexShrUCarrier(l, r, 32)
   }
@@ -2488,51 +2510,11 @@ export function lbiMarkTree(ix: i32, w: i32) {
   return 0
 }
 
-// Is the arithmetic tree `ix` a constant — integer literals and `const` literal bindings — whose
-// every intermediate value stays in `i32`, so it computes the same at `i32` and at `i64`?
+// Is the arithmetic tree `ix` an integer constant that computes the same value
+// at `i32` and at `i64`?
 export function lbiConstFits(ix: i32): boolean {
-  lbiConstOk = true
-  lbiConstVal(ix, 0)
-  return lbiConstOk
-}
-
-// The value of the constant tree `ix`, clearing `lbiConstOk` when it is not one or leaves `i32`.
-function lbiConstVal(ix: i32, depth: i32): i64 {
-  if (
-    !lbiConstOk
-    || depth > LBI_TREE_DEPTH - LBI_CONST_DEPTH
-    || ix < 0
-    || ix >= P.nodes.length
-  ) {
-    return lbiConstFail()
-  }
-  const p = parenPeelIx(ix)
-  if p < 0 || p >= P.nodes.length { return lbiConstFail() }
-  const neg = exprNegatedArg(p)
-  if neg >= 0 { return lbiConstIn(0 - lbiConstVal(neg, depth + 1)) }
-  const n = nodeAt(p)
-  if n is BinExpr {
-    if n.binCompound.length != 0 || !lbiArithOp(n.binOp) {
-      return lbiConstFail()
-    }
-    const a = lbiConstVal(n.binLeft, depth + 1)
-    const b = lbiConstVal(n.binRight, depth + 1)
-    if !lbiConstOk { return 0 as i64 }
-    return lbiConstOp(n.binOp, a, b)
-  }
-  const lex = intLitLexemeOf(p)
-  if lex != "" {
-    const bits = numLexRadixBits(lex)
-    if !numLexFitsI32(lex) || bits > 31 { return lbiConstFail() }
-    return parseI32(lex) as i64
-  }
-  const c = lbiCandAt(p)
-  if c < 0 { return lbiConstFail() }
-  const d = nodeAt(lbiCands[c])
-  if d is LetDecl {
-    if d.letKw == "const" { return lbiConstVal(lbiLitOf(c), depth + 1) }
-  }
-  return lbiConstFail()
+  const narrow = cexEvalWide(ix, 32, false)
+  return !narrow.cxFloat && cexSame(narrow, cexEvalWide(ix, 64, false))
 }
 
 // The candidate operand `ix` reads whole, through parentheses and a negation, or -1.
@@ -2753,6 +2735,8 @@ export function cexRewrite(ix: i32, v: Cex) {
   const pos = nodePosOf(ix)
   const lex = cexLexeme(v)
   const lex32 = cexF32LexAt(ix, v)
+  const tree = cexIsTree(ix)
+  zeroDivisorsClose(ix)
   let lit = ix
   if v.cxNeg {
     lit = mkNum(lex, pos)
@@ -2765,10 +2749,23 @@ export function cexRewrite(ix: i32, v: Cex) {
     arenaSetNode(ix, { numText: lex, pos: pos })
   }
   if lex32 != "" { cexF32Lex[lit] = lex32 }
+  if tree { cexTreeValue[lit] = true }
   cexFolded[ix] = true
   cexFoldedText[ix] = text
   if sh != null { cexFoldedShift[ix] = sh }
   return 0
+}
+
+// Closes each division of the tree at `ix` in `zeroDivisorNodes`.
+function zeroDivisorsClose(ix: i32) {
+  const p = parenPeelIx(ix)
+  if p < 0 { return }
+  const e = nodeAt(p)
+  if e is Unary { return zeroDivisorsClose(e.unArg) }
+  if !(e is BinExpr) { return }
+  if e.binOp == "/" || e.binOp == "%" { zeroDivisorNodes[p] = ZERO_DIV_CLOSED }
+  zeroDivisorsClose(e.binLeft)
+  zeroDivisorsClose(e.binRight)
 }
 
 // The shift with the farthest constant count in the tree at `ix`, a negative count first, or
@@ -2855,6 +2852,17 @@ export function cexFoldedFrom(ix: i32): string {
   const p = parenPeelIx(ix)
   if p < 0 || cexFoldedText.length == 0 { return "" }
   return cexFoldedText[p] ?? ""
+}
+
+// Whether the constant at `ix` is an operator tree or its value, a fold's literal and each read of
+// it included, rather than one literal under parentheses and minus signs (T2.3).
+export function cexIsTree(ix: i32): boolean {
+  const p = parenPeelIx(ix)
+  if p < 0 || p >= P.nodes.length { return false }
+  if exprNegatedArg(p) >= 0 { return cexIsTree(exprNegatedArg(p)) }
+  const e = nodeAt(p)
+  if e is Ident { return cexIsTree(cexNameLit(p, e.identName)) }
+  return e is BinExpr || e is Unary || (cexTreeValue[p] ?? false)
 }
 
 // Record every name the tree at `ix` reads as an editor occurrence of the `const` it names.

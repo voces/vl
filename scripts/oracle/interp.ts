@@ -993,6 +993,7 @@ function pure(e: Expr): boolean {
 }
 
 function negatedRadix(e: Expr): boolean {
+  if (e.k === "id") { const d = constInits.get(e.name); return !!d && negatedRadix(d); }
   if (e.k === "un" && e.op === "-") return negatedRadix(e.e);
   return e.k === "int" && !!e.radix;
 }
@@ -5054,9 +5055,9 @@ export class Interp {
     // E8.1: a radix tree computes at 64 bits under `as f64` or where a leaf makes it i64, and at 32
     // under `as f32`. A negated literal is no tree: it is its value negated (T2.3). A radix
     // shift count makes no tree a radix tree.
-    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && valueHasRadix(e.e)) {
+    if (v instanceof Lit && v.radix && !v.lone && (k === "f64" || k === "f32") && (v.join ? joinHasRadix(e.e) : valueHasRadix(e.e))) {
       const w64 = k === "f64" || v.radix === 64 || v.wideDec;
-      const n = negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
+      const n = v.join && v.negLone || negatedRadix(e.e) ? v.i! : w64 ? wrap64(v64(v)) : BigInt.asIntN(32, v.i!);
       return radixFloat(n, k === "f64" ? 64 : 32, true);
     }
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
@@ -5449,7 +5450,7 @@ function collectConstNames(prog: Stmt[]) {
     if (o.k === "fn" && (o as { fn?: { name: string } }).fn) bad.add((o as { fn: { name: string } }).fn.name);
     for (const y of Object.values(o)) if (y && typeof y === "object") walk(y);
   };
-  constNames = new Set();
+  constNames = good; // a `const` over an earlier one is a constant too (T2.4)
   // Only a module's own `const`s: a block-local one is read in its scope's order.
   const top = new Set<object>(prog);
   for (const st of prog) {

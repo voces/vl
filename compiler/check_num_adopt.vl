@@ -73,15 +73,19 @@ import {
 import { parenPeelIx } from "./check_places"
 import {
   cexEvalAt,
+  cexEvalWide,
   cexFloatUse,
+  cexIsTree,
   cexKeptF32Tree,
+  cexRadixTree,
+  cexRetype,
   cexRewrite,
   litTreeWideTy,
   radixOpTree,
-  radixTreeAtI64,
 } from "./check_num_lit_state"
 import {
   Cex,
+  cexAsPattern,
   cexAtRadixValue,
   cexDecText,
   cexFitsSigned,
@@ -496,27 +500,26 @@ function litTreeRadixPin(ix: i32, dstTy: i32) {
 // which every instance shares, so it folds nothing.
 function instanceRecheck(): boolean { return elabCapLive() }
 
-// The value of literal tree `ix` read in `dstTy`'s value context: a radix tree's at any context
-// that reads it as a value, any integer tree's at a float, its leaves the values their digits spell
-// (T2.3) and computed exactly (E9.1), or null where the tree is not read so. The tree folds into
-// that value's literal, which lands on the member it selects (T3.1).
+// The value of literal tree `ix` at `dstTy`, or null where it is not read as one: a radix tree's at
+// an `i64` that none of it wraps at, and in a value context a radix tree's, or at a float any
+// integer tree's, its leaves the values their digits spell (T2.3), computed exactly (E9.1). The
+// tree folds into that value's literal, which lands on the member it selects (T3.1).
 function litTreeValueAt(ix: i32, dstTy: i32): Cex | null {
-  const atFloat = radixFloatAt(dstTy) >= 0
-  const radix = radixOpTree(ix) && (atFloat || radixTreeAtI64(ix, dstTy))
-  if !radix && !(atFloat && litTreeOps(ix) >= 1) { return null }
-  // A negated leaf wider than 32 bits there is its `i64` negated at 64 bits, as at `i64`.
-  if radixIntValueCtx(dstTy) && numLexRadixBits(intLitLexemeOf(ix)) > 32 {
+  if radixFloatAt(dstTy) >= 0 {
+    if !radixOpTree(ix) && litTreeOps(ix) < 1 { return null }
+  } else if primNameOf(nonNullTy(dstTy)) == "i64" && radixOpTree(ix) {
+    // A tree that wraps is kept: a use that reads it as a value may still take it.
+    const v = radixTreeExact(ix, 64)
+    const w = cexEvalWide(ix, 64, false)
+    if v == null || !cexOk(w) || v.cxNeg != w.cxNeg { return null }
+    return if cexDecText(v) == cexDecText(w) { v } else { null }
+  } else if !radixIntValueCtx(dstTy)
+    || !radixOpTree(ix)
+    || numLexRadixBits(intLitLexemeOf(ix)) > 32 {
+    // A negated leaf wider than 32 bits is its `i64` negated at 64 bits, as at `i64`.
     return null
   }
-  const v = radixTreeExact(
-    ix,
-    if atFloat || radixIntValueCtx(dstTy) { 32 } else { 64 },
-  )
-  if v == null { return null }
-  if !atFloat && !radixIntValueCtx(dstTy) && !cexFitsSigned(v, 64) {
-    return null
-  }
-  return v
+  return radixTreeExact(ix, 32)
 }
 
 // Whether an `i64` literal tree is read again at `dstTy`: a radix tree, one read there as its value,
@@ -539,8 +542,14 @@ function radixTreeExact(ix: i32, bits: i32): Cex | null {
 // A literal tree under `as%` (E8.4): a radix one computes exactly and keeps its value's low 64
 // bits, folded into that `i64` literal; any other is adopted at `i64`. Answers the adopted type or -1.
 export function litTreeAdoptWrap(ix: i32): i32 {
+  // Each path of a join is wrapped as the tree it is, and the join is built at `i64`.
+  if valueJoinAt(ix) == parenPeelIx(ix) && !adoptUnrecorded() {
+    for lf in valueTailLeaves(ix) { litTreeAdoptWrap(lf) }
+    litTreeRadixPin(ix, TY_I64)
+    return litTreeAdopt(ix, TY_I64)
+  }
   const v = if ix >= 0 && radixOpTree(ix) { radixTreeExact(ix, 64) } else { null }
-  if v == null || cexFitsSigned(v, 64) { return litTreeAdoptDst(ix, TY_I64) }
+  if v == null { return litTreeAdoptDst(ix, TY_I64) }
   if adoptUnrecorded() { return TY_I64 }
   cexRewrite(ix, cexWrapSigned(v, 64))
   return litTreeAdopt(ix, TY_I64)
@@ -563,7 +572,7 @@ export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
     const ft = radixFloatAt(dstTy)
     // A value no `i64` holds lands on a float member that holds it (T3.1).
     const fm = if ft >= 0 || cexFitsSigned(v, 64) { -1 } else { cexFloatMemberAt(v, dstTy) }
-    ty = if ft >= 0 { ft } else if fm >= 0 { fm } else if cexFitsSigned(v, 32) { -1 } else { TY_I64 }
+    ty = if ft >= 0 { ft } else if fm >= 0 { fm } else if cexFitsSigned(v, 32) && primNameOf(nonNullTy(dstTy)) != "i64" { -1 } else { TY_I64 }
   } else if ty == TY_I64 {
     // A decimal leaf or negation chain no `i64` holds lands on a float member, as the literal does.
     const lt = numLitDstTy(ix, dstTy)
@@ -910,10 +919,39 @@ export function numLitAdoptDst(ix: i32, dstTy: i32): i32 {
 // takes the float too and is rounded there (spec T2.3).
 export function numLitAdoptCastDst(ix: i32, dstTy: i32): i32 {
   if adoptUnrecorded() || !stampsStand() || litPinN.length > 0 { return -1 }
+  castTreeSettle(ix, dstTy, nodeTyOf(ix))
   let t = numLitDstTy(ix, dstTy)
   if t < 0 { t = radixLitCastFloatTy(ix, dstTy) }
   if t < 0 { return -1 }
   return numLitRetype(ix, t)
+}
+
+// Computes the radix tree `ix`, the operand of a cast to the float `dstTy` or an arm of it, whose
+// whole is typed `joinTy` (E8.1): at 64 bits for `f64` or an `i64`, else at 32. It becomes the
+// literal of that value, which the cast rounds; a literal written alone already spells its own.
+function castTreeSettle(ix: i32, dstTy: i32, joinTy: i32) {
+  const p = parenPeelIx(ix)
+  if !tyIsFloatPrim(dstTy)
+    || !cexIsTree(p)
+    || !cexRadixTree(p)
+    || instanceRecheck() {
+    return
+  }
+  const bits = if primNameOf(dstTy) == "f32" && joinTy != TY_I64 { 32 } else { 64 }
+  const v = cexEvalWide(p, bits, false)
+  if !cexOk(v) || v.cxFloat { return }
+  const own = nodeTyOf(p)
+  cexRewrite(p, cexAsPattern(v))
+  cexRetype(p, own)
+}
+
+// Whether each of `leaves` is an integer constant.
+function allConstInts(leaves: i32[]): boolean {
+  for lf in leaves {
+    const v = cexEvalWide(lf, 64, false)
+    if !cexOk(v) || v.cxFloat { return false }
+  }
+  return true
 }
 
 // `numLitAdoptDst` over a literal, or over every tail of a value `if`, `match` or block when each
@@ -938,8 +976,13 @@ function numLitTailsAt(ix: i32, prim: i32, cast: boolean) {
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(lix, spine, leaves)
-  if !numLitLeavesFit(leaves, prim, cast) { return }
   if adoptUnrecorded() || !stampsStand() || litPinN.length > 0 { return }
+  // An arm that is no constant fixes the join's type, and the cast converts that.
+  if cast && !instanceRecheck() && allConstInts(leaves) {
+    const jt = nodeTyOf(lix)
+    for lf in leaves { castTreeSettle(lf, prim, jt) }
+  }
+  if !numLitLeavesFit(leaves, prim, cast) { return }
   for lf in leaves {
     if cast { numLitAdoptCastDst(lf, prim) } else { numLitAdoptDst(lf, prim) }
   }
