@@ -1,0 +1,401 @@
+// The per-file lint ratchets: counts a `vl check --json` report against committed baselines.
+// Kind: ratchet
+//
+//     vl run scripts/budget.vl -- <report.json> <baseline.json>... [--why | --write-baseline]
+//     vl run scripts/budget.vl -- --exempt-codes <baseline.json>...
+//
+// A baseline names a `label`, the budgeted `codes`, the `targets` whose top directories it
+// counts, per-file counts under `files`, and optionally named `entries`, an `ok` sentence, a
+// `remedy` paragraph and the `writer` command that lints afresh and forwards `--why` or
+// `--write-baseline`. A file may only hold its baseline's count of a code or fewer: a rise exits
+// 1. `--why` names the entries that moved, `--write-baseline` records the report's counts, and
+// `--exempt-codes` prints the codes the baselines still owe. Run from the repository root.
+
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { Json, parseJson, toJson } from "std:json"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import { Utf8Error } from "std:utf8"
+import { sorted } from "std:array"
+import { join, replaceAll, split, trim } from "std:str"
+import { JsonMap, die, jsonStr } from "./lib/common"
+
+type Counts = Map<string, i32>
+type Hit = {
+  code: string,
+  rel: string,
+  line: i32,
+  col: i32,
+  text: string | null,
+}
+type Entry = { code: string, name: string, n: i32 }
+type Baseline = {
+  path: string,
+  head: JsonMap,
+  label: string,
+  codes: string[],
+  // Counts by `<file>\t<code>`, and the files that have a row.
+  counts: Counts,
+  files: string[],
+  entries: Entry[] | null,
+}
+
+function readJson(path: string): Json {
+  const text = readTextFile(path)
+  if text is IoError { die("budget: cannot read \{path} (\{text.msg})", 2) }
+  const j = parseJson(text)
+  if j is Json { return j }
+  die("budget: \{path} is not JSON: \{j.msg}", 2)
+}
+
+function bad(path: string, what: string): never {
+  die("budget: \{path}: \{what}", 2)
+}
+
+function str(j: Json, path: string): string {
+  if j is string { return j }
+  bad(path, "expected a string")
+}
+
+function int(j: Json, path: string): i32 {
+  if j is f64 {
+    const n = j as? i32
+    if n != null { return n }
+  }
+  bad(path, "expected a count")
+}
+
+function list(j: Json, path: string): Json[] {
+  if j is Json[] { return j }
+  bad(path, "expected a list")
+}
+
+function map(j: Json, path: string): JsonMap {
+  if j is JsonMap { return j }
+  bad(path, "expected an object")
+}
+
+function strs(j: Json, path: string): string[] {
+  const out: string[] = []
+  for x in list(j, path) { out.push(str(x, path)) }
+  return out
+}
+
+function load(path: string): Baseline {
+  const head = map(readJson(path), path)
+  const counts: Counts = Map()
+  const files: string[] = []
+  for rel, row in map(head["files"] ?? null, path) {
+    files.push(rel)
+    for code, n in map(row, path) { counts["\{rel}\t\{code}"] = int(n, path) }
+  }
+  let entries: Entry[] | null = null
+  const stored = head["entries"] ?? null
+  if stored != null {
+    const es: Entry[] = []
+    for e in list(stored, path) {
+      const t = list(e, path)
+      if t.length != 3 { bad(path, "an entry is [code, name, count]") }
+      es.push(
+        { code: str(t[0], path), name: str(t[1], path), n: int(t[2], path) },
+      )
+    }
+    entries = es
+  }
+  const codes = strs(head["codes"] ?? null, path)
+  if codes.length == 0 { bad(path, "it budgets no code") }
+  return {
+    path: path,
+    head: head,
+    label: str(head["label"] ?? null, path),
+    codes: codes,
+    counts: counts,
+    files: files,
+    entries: entries,
+  }
+}
+
+// The report's findings, one per position: modules reached from two lint runs repeat.
+function readReport(path: string): Hit[] {
+  const seen: Set<string> = Set()
+  const out: Hit[] = []
+  for row in list(readJson(path), path) {
+    const f = map(row, path)
+    const text = f["text"] ?? null
+    const h: Hit = {
+      code: str(f["code"] ?? "", path),
+      rel: str(f["file"] ?? null, path),
+      line: int(f["line"] ?? null, path),
+      col: int(f["col"] ?? null, path),
+      text: if text is string { text } else { null },
+    }
+    const key = "\{h.code} \{h.rel}:\{h.line}:\{h.col}"
+    if !seen.has(key) {
+      seen.add(key)
+      out.push(h)
+    }
+  }
+  return out
+}
+
+function top(path: string): string { return split(path, "/")[0] }
+
+// The findings of `b`'s codes inside its targets' top directories.
+function hitsOf(b: Baseline, report: Hit[]): Hit[] {
+  const tops: Set<string> = Set()
+  for t in strs(b.head["targets"] ?? null, b.path) { tops.add(top(t)) }
+  return report.filter((h) => tops.has(top(h.rel)) && b.codes.includes(h.code))
+}
+
+function bump(m: Counts, k: string, by: i32) { m[k] = (m[k] ?? 0) + by }
+
+function uniqSorted(xs: string[]): string[] {
+  const s: Set<string> = Set()
+  for x in xs { s.add(x) }
+  const out: string[] = []
+  for x in s { out.push(x) }
+  return sorted(out, (a, b) => a < b)
+}
+
+const sources: Map<string, string[]> = Map()
+
+// How an entry names a finding: its file and trimmed source line, which a report's `text`
+// carries or the file itself holds.
+function nameOf(h: Hit): string {
+  const given = h.text
+  if given is string { return "\{h.rel}: \{trim(given)}" }
+  let lines = sources[h.rel]
+  if lines == null {
+    const src = readTextFile(h.rel)
+    if src is IoError { die("budget: cannot read \{h.rel} (\{src.msg})", 2) }
+    lines = split(src, "\n")
+    sources[h.rel] = lines
+  }
+  if h.line < 1 || h.line > lines.length {
+    die("budget: \{h.rel} has no line \{h.line}: the report is stale", 2)
+  }
+  return "\{h.rel}: \{trim(lines[h.line - 1])}"
+}
+
+// The command that reports afresh and then acts on `b` with `flag`.
+function command(b: Baseline, report: string, flag: string): string {
+  const w = b.head["writer"] ?? null
+  if w is string { return "\{w} \{flag}" }
+  return "vl run scripts/budget.vl -- \{report} \{b.path} \{flag}"
+}
+
+// Prints `b`'s verdict on `hits`; false when a file rose.
+function check(b: Baseline, hits: Hit[], report: string): boolean {
+  const now: Counts = Map()
+  for h in hits {
+    bump(now, "\{h.rel}\t\{h.code}", 1)
+    bump(now, h.code, 1)
+  }
+  const rose: string[] = []
+  for rel in uniqSorted(hits.map((h) => h.rel)) {
+    for code in b.codes {
+      const n = now["\{rel}\t\{code}"] ?? 0
+      const was = b.counts["\{rel}\t\{code}"] ?? 0
+      if n > was { rose.push("  \{rel}  \{code}: \{n} (baseline \{was})") }
+    }
+  }
+  if rose.length > 0 {
+    const remedy = b.head["remedy"]
+      ?? "After a rewrite, lower the baseline with"
+    print("\{b.label} budget REGRESSED — a file may only go down or stay:")
+    print(join(rose, "\n"))
+    print("\n\{str(remedy, b.path)}")
+    print("  \{command(b, report, "--write-baseline")}")
+    return false
+  }
+  let below = false
+  const parts: string[] = []
+  let ok = str(b.head["ok"] ?? "", b.path)
+  for code in b.codes {
+    const n = now[code] ?? 0
+    let was = 0
+    for rel in b.files { was = was + (b.counts["\{rel}\t\{code}"] ?? 0) }
+    if n < was { below = true }
+    parts.push("\{n} \{code} (baseline \{was} or below)")
+    ok = replaceAll(ok, "{" + code + "}", "\{n}")
+  }
+  if ok == "" { ok = join(parts, ", ") }
+  print("\{b.label} budget ok — \{ok}")
+  if below && b.entries != null {
+    print(
+      "  below baseline — `\{command(b, report, "--why")}` names which entries left",
+    )
+  }
+  return true
+}
+
+function times(k: i32): string { return if k > 1 { "  (x\{k})" } else { "" } }
+
+// Prints the entries that left, entered or changed count.
+function why(b: Baseline, hits: Hit[]) {
+  const entries = b.entries
+  if entries == null {
+    print("\{b.label}: \{b.path} stores no `entries` to compare")
+    return 0
+  }
+  print("\{b.label}: baseline -> working tree\n")
+  let moved = 0
+  for code in b.codes {
+    const was: Counts = Map()
+    const now: Counts = Map()
+    let wasSum = 0
+    let nowSum = 0
+    for e in entries {
+      if e.code == code && e.n > 0 {
+        bump(was, e.name, e.n)
+        wasSum = wasSum + e.n
+      }
+    }
+    for h in hits {
+      if h.code == code {
+        bump(now, nameOf(h), 1)
+        nowSum = nowSum + 1
+      }
+    }
+    const a = uniqSorted(was.keys())
+    const z = uniqSorted(now.keys())
+    print(
+      "\{code}  \{wasSum} hits over \{a.length} names -> \{nowSum} over \{z.length}",
+    )
+    const before = moved
+    for n in a {
+      if !now.has(n) {
+        print("  LEFT     \{n}\{times(was[n] ?? 0)}")
+        moved = moved + 1
+      }
+    }
+    for n in z {
+      if !was.has(n) {
+        print("  ENTERED  \{n}\{times(now[n] ?? 0)}")
+        moved = moved + 1
+      }
+    }
+    for n in a {
+      const k = now[n] ?? 0
+      if k > 0 && k != (was[n] ?? 0) {
+        print("  \{n}  \{was[n] ?? 0} -> \{k}")
+        moved = moved + 1
+      }
+    }
+    if moved == before { print("  (the same entries, by name)") }
+    print("")
+  }
+  if moved == 0 { print("Nothing moved by name.") }
+  return 0
+}
+
+function headValue(j: Json, path: string): string {
+  if j is string { return jsonStr(j) }
+  return "[\{join(strs(j, path).map((s) => jsonStr(s)), ", ")}]"
+}
+
+function rawStr(s: string): string {
+  const t = toJson(s)
+  if t is string { return t }
+  die("budget: an entry is not valid text", 2)
+}
+
+// Rewrites `b` from `hits`, its header kept. A loaded file row or entry stays at zero, and a blank
+// line follows each, so two lowerings of different rows merge without a conflict.
+function write(b: Baseline, hits: Hit[]) {
+  const now: Counts = Map()
+  const files = b.files.slice(0, b.files.length)
+  for h in hits {
+    bump(now, "\{h.rel}\t\{h.code}", 1)
+    bump(now, h.code, 1)
+    files.push(h.rel)
+  }
+  const out: string[] = []
+  for k in ["label", "writer", "ok", "remedy", "targets", "exclude", "codes"] {
+    const v = b.head[k] ?? null
+    if v != null { out.push("\{jsonStr(k)}: \{headValue(v, b.path)}") }
+  }
+  const rows: string[] = []
+  for rel in uniqSorted(files) {
+    const cells = b.codes.map(
+      (c) => "\{jsonStr(c)}: \{now["\{rel}\t\{c}"] ?? 0}",
+    )
+    rows.push(jsonStr(rel) + ": {" + join(cells, ", ") + "}")
+  }
+  const end = if rows.length > 0 { "\n\n}" } else { "}" }
+  out.push("\"files\": {\n" + join(rows, ",\n\n") + end)
+  const entries = b.entries
+  if entries != null {
+    const ents: string[] = []
+    for code in uniqSorted(b.codes) {
+      const n: Counts = Map()
+      for e in entries {
+        if e.code == code { bump(n, e.name, 0) }
+      }
+      for h in hits {
+        if h.code == code { bump(n, nameOf(h), 1) }
+      }
+      for x in uniqSorted(n.keys()) {
+        ents.push("[\{rawStr(code)}, \{rawStr(x)}, \{n[x] ?? 0}]")
+      }
+    }
+    const close = if ents.length > 0 { "\n\n]" } else { "]" }
+    out.push("\"entries\": [\n" + join(ents, ",\n\n") + close)
+  }
+  const r = writeTextFile(b.path, "{\n" + join(out, ",\n") + "\n}\n")
+  if r != null { die("budget: cannot write \{b.path} (\{r.msg})", 2) }
+  const said = b.codes.map((c) => "\{now[c] ?? 0} \{c}")
+  print("wrote \{b.path}: \{join(said, ", ")}")
+}
+
+function main(args: string[]) {
+  let mode = ""
+  const paths: string[] = []
+  for a in args {
+    if ["--why", "--write-baseline", "--exempt-codes"].includes(a)
+      && mode == "" {
+      mode = a
+    } else if a.startsWith("--") {
+      die("budget: unexpected `\{a}`", 2)
+    } else {
+      paths.push(a)
+    }
+  }
+  if mode == "--exempt-codes" && paths.length > 0 {
+    const owed: string[] = []
+    for p in paths {
+      const b = load(p)
+      for c in b.codes {
+        if b.files.some((f) => (b.counts["\{f}\t\{c}"] ?? 0) > 0) {
+          owed.push(c)
+        }
+      }
+    }
+    print(join(owed, " "))
+    return 0
+  }
+  if mode == "--exempt-codes" || paths.length < 2 {
+    die(
+      "budget: usage: budget.vl <report.json> <baseline.json>... [--why | --write-baseline] | --exempt-codes <baseline.json>...",
+      2,
+    )
+  }
+  const report = readReport(paths[0])
+  let rc = 0
+  for p in paths.slice(1, paths.length) {
+    const b = load(p)
+    const hits = hitsOf(b, report)
+    if mode == "--write-baseline" { write(b, hits) }
+    else if mode == "--why" { why(b, hits) }
+    else if !check(b, hits, paths[0]) { rc = 1 }
+  }
+  if rc != 0 { exit(rc) }
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("budget: an argument is not UTF-8: \{argv.msg}", 2)
+} else {
+  main(argv)
+}
