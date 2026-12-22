@@ -41,6 +41,7 @@ type Exports = {
   srcPush(cp: number): number;
   checkSrc(): number;
   checkSrcSym(): number;
+  setLazyCheck(on: number): number;
   compileSrc(): number;
   symOccCount(): number;
   symOccTokAt(i: number): number;
@@ -454,3 +455,40 @@ test("parse-replay: programs reaching different std functions compile to the sam
   }
   if (hits < 1) throw new Error("CONTROL — no std module was replayed");
 });
+
+// A std binding with no annotation is typed by its uses, and the function holding the deciding
+// one may be a function the parse leaves out. Each program reads such a binding, never names its
+// writer, and must check as it does with std whole.
+const PROBE = `let seen = []
+export function seenPush(s: string) { seen.push(s) }
+export function seenAll() { return seen }
+let total = 0
+export function totalSet(v: i64) { total = v }
+export function totalGet() { return total }
+const held = { f: [] }
+export function heldPush(s: string) { held.f.push(s) }
+export function heldGet() { return held }
+`;
+const PROBES: [string, string, string][] = [
+  ["seenAll", "seenAll().push(1)", "expected string"],
+  ["totalGet", "const n: i32 = totalGet()\nprint(n)", "expected i32, got i64"],
+  ["heldGet", "heldGet().f.push(1)", "expected string"],
+];
+
+test("std reach: a binding an unreached function types keeps that type", { skip: !ENABLED }, () => {
+    for (const [name, body, want] of PROBES) {
+      const g = fixed(name, `import { ${name} } from "std:probe"\n${body}\n`, {
+        "std:probe": PROBE,
+      });
+      const [lazy, whole] = [1, 0].map((on) => {
+        const exp = instance(0);
+        exp.setLazyCheck(on);
+        return run(exp, g, "check").diags;
+      });
+      if (lazy !== whole || !whole.includes(want)) {
+        throw new Error(
+          `${name}: want (std whole)\n${whole}\ngot (std filtered)\n${lazy}`,
+        );
+      }
+    }
+  });

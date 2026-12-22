@@ -113,13 +113,14 @@ export function stdUnreached(
       }
     }
   }
+  writersNote(streams, stm, lo, hi, byName)
   if hole { reachName(TPL_RENDER_EXPORT, byName, reached, work) }
   for name in spelled.keys() { reachName(name, byName, reached, work) }
   while work.length > 0 {
     const row = work.pop()
     const toks = streams[stm[row]].toks
     if !plainList(toks, lo[row], hi[row]) {
-      for i in lo[row] until hi[row] {
+      for i in boundEnd(toks, lo[row]) until hi[row] {
         const name = calledBy(toks[i])
         if name != "" { reachName(name, byName, reached, work) }
       }
@@ -134,6 +135,61 @@ export function stdUnreached(
     }
   }
   return out
+}
+
+// Where the binding statement at `at` stops naming what it declares: at its `=`, or at its
+// annotation's `:`. `at` itself for any other statement.
+function boundEnd(toks: Tok[], at: i32): i32 {
+  const kw = if kindIn(toks, at) == "EXPORT" { at + 1 } else { at }
+  if kindIn(toks, kw) != "LET" && kindIn(toks, kw) != "CONST" { return at }
+  if kindIn(toks, kw + 2) == "COLON" { return kw + 2 }
+  let i = kw + 1
+  while i < toks.length && toks[i].text != "=" { i = i + 1 }
+  return i
+}
+
+// A top-level binding with no annotation is typed by its uses (statements.md S2.2), so what reads
+// it reaches each function that can write it: files those under the binding's name in `byName`.
+// Any mention of a `let` may write it, and a member or index path of a `const`.
+function writersNote(
+  streams: StdStream[],
+  stm: i32[],
+  lo: i32[],
+  hi: i32[],
+  byName: {[string]: i32[]},
+) {
+  const isLet: {[string]: boolean} = Map()
+  for m, row in stm {
+    const toks = streams[m].toks
+    const end = boundEnd(toks, lo[row])
+    if end > lo[row] && toks[end].text == "=" {
+      for i in lo[row] until end {
+        if toks[i].kind == "IDENT" {
+          isLet[toks[i].text] = toks[lo[row]].kind == "LET"
+            || toks[lo[row] + 1].kind == "LET"
+        }
+      }
+    }
+  }
+  for m, row in stm {
+    const toks = streams[m].toks
+    if statementFn(toks, lo[row]) != "" {
+      for i in lo[row] until hi[row] {
+        const t = toks[i]
+        if t.kind == "IDENT" && isLet.has(t.text) {
+          const next = kindIn(toks, i + 1)
+          if (isLet[t.text] ?? false)
+            || next == "DOT"
+            || next == "QUESTION_DOT"
+            || next == "LBRACK" {
+            const fns = byName[t.text] ?? []
+            if fns.length == 0 || fns[fns.length - 1] != row { fns.push(row) }
+            byName[t.text] = fns
+          }
+        }
+      }
+    }
+  }
 }
 
 // The function name token `t` may call: an identifier's own, or a template hole's renderer.
