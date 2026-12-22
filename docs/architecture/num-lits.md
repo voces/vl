@@ -45,7 +45,9 @@ divisor is 0 at both widths (`widthUndecided`).
 Under a cast to a float a radix tree is computed at the cast's width and rewritten to that value
 (`castTreeSettle`), where a radix literal alone is the value its digits spell; `cexIsTree` tells the
 two apart, and a name reads as the constant it holds. A cast settles a join's arms only where every arm
-is an integer constant; any other arm fixes the join's type, which the cast converts. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+is an integer constant; any other arm fixes the join's type, which the cast converts. Joined with
+or beside a float that holds its exact value, a radix tree folds to that value (`radixLeavesAtFloat` beside one float
+type, `radixTreeAtFloatMember` at a numeric union), so none of it wraps. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
@@ -209,8 +211,7 @@ left operand's width, which the count's spelling does not choose.
 
 Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
 few that round or wrap a tree at the wrong width (a `const` over arithmetic on a kept `const`, a parameter default naming one, an un-annotated `let` over a tree whose value differs by
-width, an arm beside arms of two number types, and a tree that wraps at 64 bits in an arm beside a float that
-holds its value, which also has its divisor judged at 64 bits), and one store does not join the width solve.
+width, and an arm beside arms of two number types), and one store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
 An assignment in a string hole gives a radix literal 64 bits. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and
