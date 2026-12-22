@@ -6,9 +6,11 @@
 
 **Invariant.** The IR builder reads only types (through the instance reader) and registry rows,
 never a legacy rep classifier, and lowering is an exhaustive match over op × rep kind with no
-catch-all arm. Every streamed trap reason ends at `__trap_flush__`, never at `__print_str_flush__`. A
-heap value with no identity a program can observe, built of constants, is one immutable module
-global whose initializer is the bytes its evaluation would execute, and a body reads that global.
+catch-all arm. A type test is decided by one plan over (value type, rep, tested type), after the
+flow facts that already settle it. Every streamed trap reason ends at `__trap_flush__`, never at
+`__print_str_flush__`. A heap value with no identity a program can observe, built of constants, is
+one immutable module global whose initializer is the bytes its evaluation would execute, and a body
+reads that global.
 
 ## How it works
 
@@ -120,6 +122,45 @@ order:
 self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
 over the rep kind in the same form, so a new rep breaks the self-compile the same way.
 
+**Type tests.** Whether a value of type `V`, held at rep `R`, belongs to type `T` has one answer in
+two halves. `compiler/check_type_test.vl:typeTest` reads types alone: for each member of `V`,
+whether its values always, never or by their content belong to `T`, and the fields, elements or
+values a content test visits. `compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads:
+never, always, or a run-time test. The type says what may be there and the rep says how to read it:
+a map's rep does not hold its key type, closures of every signature share one rep, and narrowing
+removes members from the type while the box keeps its arms.
+
+The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
+record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
+a box may hold a wider record under its own tag. The relation
+`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, and
+`compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
+members are all covered passes on its tag alone. A class with a member that is not covered is tested
+by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
+`{kind: "b"}` share a tag, so `kind` decides.
+
+The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
+literal under its base is compared by value only where the two are stored alike. In a field,
+element or value (`IS_PART`) it is compared by value whatever stores it. In the checker's own test
+of the one arm it then reads (`IS_ARM`, a node marked `IS_FIT_ARM`) a value stored apart from that
+arm never passes.
+
+A passed test hands its value to a reader. Where the arm reads it at a type
+(`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
+where the function, or the module's top level, names the value anywhere but bare as a type test's operand
+or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
+of a box and reads a nested record a field at a time, so neither is apart. A list or
+map field below the operand is still refused where it is stored apart from the pattern's. A cast is the same test
+followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
+returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
+apart from its result, or, in a union, from the member it belongs to there.
+
+A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
+member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
+function index is reserved before its body, so a recursive type calls itself, and the value is its
+one argument, evaluated once. A key the plan has no answer for is an internal error naming it.
+
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
 print scan gives that import its index before any unit is built, over every node rather than the
@@ -155,6 +196,9 @@ so a body may add one.
   reps; the passes above rewrite a unit in place.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
+- **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
+  `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
+  `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
   `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
@@ -185,18 +229,30 @@ so a body may add one.
 
 ## Prevents by construction
 
-A combination of op and rep that nobody enumerated compiling silently to the answer of a
-different case, or surfacing as a capability refusal after `vl check` accepted the program, or a
-value's type read back from its rep, which names whichever type laid out alike first. A block
-copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
-only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
-written. An importer's emit depending on a body no reading of its interface hash covers. A trap
-reason mixed into the program's output: a pipe or a test would capture it as output, and no host
-could tell the two apart. An identity-free value of constants rebuilt at every evaluation.
+A combination of op and rep that nobody enumerated compiling silently to the answer of a different
+case, or surfacing as a capability refusal after `vl check` accepted the program, or a value's type
+read back from its rep, which names whichever type laid out alike first. A block copy that writes
+other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
+checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
+type test that answers by a tag two members share. An importer's emit depending on a body no reading
+of its interface hash covers. A trap reason mixed into the program's output: a pipe or a test would
+capture it as output, and no host could tell the two apart. An identity-free value of constants
+rebuilt at every evaluation.
 
 ## Status
 
 Partial. Every unit goes through the IR; the builder is not yet a closed language, and the
 lowering is exhaustive over ops only.
+
+Three type tests are decided without the plan. The builder's ladder of rungs and its decided answers
+(`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`)
+go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
+value whose content does not fit, or miss one whose content does. A test's own operand passes a
+member stored apart from the tested type only where the relation, which the narrowed read follows,
+passes it; a field, element or map value passes by content alone. The checker's content tests
+(`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
+open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
+two list members share passes a test of either.
+
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.
