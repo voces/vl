@@ -611,6 +611,20 @@ export function eqRecRow(r: i32): i32 {
 }
 
 // Whether record reps `a` and `b` have the same field names, each at one rep.
+// The rep record rep `r` is stored at: its row's own where that row, on `r`'s heap and of its names,
+// reads a field back at another rep; else `r`.
+function eqStoredRep(r: i32): i32 {
+  if !(repNodeAt(r) is RRecord) || eqRecRow(r) >= 0 { return r }
+  const row = repStructRowOfTy(repTyOf(r))
+  if row < 0 || row >= sHeapIdx.length || sHeapIdx[row] != recHeapOf(r) {
+    return r
+  }
+  const b = eqRowRepFn(row)
+  const as = b >= 0
+    && eqNamesSame(repRecordFieldNames(b), repRecordFieldNames(r))
+  return if as { b } else { r }
+}
+
 function eqFieldsSame(a: i32, b: i32): boolean {
   if !eqNamesSame(repRecordFieldNames(a), repRecordFieldNames(b)) {
     return false
@@ -1334,7 +1348,8 @@ function isKindOf(r: i32): i32 {
 // Adds member `m`, read at `r`, to the class of tag `tag`; `own`, where not -1, is the member of the
 // value's type it is. A class whose members' lists differ in whether an element may be null is read
 // at the rep that holds both.
-function isAdd(out: IsClass[], tag: i32, m: i32, own: i32, r: i32) {
+function isAdd(out: IsClass[], tag: i32, m: i32, own: i32, at0: i32) {
+  const r = eqStoredRep(at0)
   let at: IsClass | null = null
   for c in out {
     if c.icTag == tag { at = c }
@@ -1464,7 +1479,8 @@ export function isStoredAs(a: i32, s: i32, b: i32, t: i32): boolean {
 }
 
 // Whether each part of a value of type `s` at rep `a` that `t` tests is stored as `t`'s own at rep
-// `b` is; one read `alone` is converted out of a box, or into one.
+// `b` is; one read `alone` is converted out
+// of a box, or into one, and a record so read is read a field at a time.
 function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
   const xs = isPartsOf([s], a, t)
   const ys = isPartsOf([t], b, t)
@@ -1474,11 +1490,18 @@ function isPartsAs(a: i32, s: i32, b: i32, t: i32, alone: boolean): boolean {
     const y = ys[i]
     const box = isBoxed(x.ipRep)
     const same = box == isBoxed(y.ipRep)
-    const ok = if same || alone && box { isAmong(x.ipRep, x.ipMs, y.ipRep, y.ipTs) } else { alone }
+    const ok = if alone && same && !box && isRecPart(x) && isRecPart(y) { isPartsAs(x.ipRep, x.ipMs[0], y.ipRep, x.ipTs[0], true) } else if same || alone && box { isAmong(x.ipRep, x.ipMs, y.ipRep, y.ipTs) } else { alone }
     if !ok { return false }
     i = i + 1
   }
   return true
+}
+
+// Whether part `p` is one record tested against one, both unboxed: its fields are read in place.
+function isRecPart(p: IsPart): boolean {
+  return p.ipMs.length == 1
+    && p.ipTs.length == 1
+    && repNodeAt(p.ipRep) is RRecord
 }
 
 // Whether each value held at rep `a`, of members `ss`, that belongs to one of `ts` is stored as a
@@ -1533,13 +1556,29 @@ function isApart(v: i32, r: i32, t: i32, to: i32): i32 {
         }
         ok = ok || as
       } else {
-        for n in tos { ok = ok || isStoredAs(c.icRep, m, repNodeOfTy(n), n) }
+        ok = ok || isAllStoredAs(c.icRep, m, tos)
       }
       if !ok { return m }
       i = i + 1
     }
   }
   return -1
+}
+
+// Whether each value of member `m` at rep `r` is stored as one of `tos` it belongs to: as each it
+// may belong to, or as one that holds them all.
+function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
+  let any = false
+  let each = true
+  let whole = false
+  for n in tos {
+    const fit = typeTest([m], [m], [n], true).ttFit[0]
+    const as = isStoredAs(r, m, repNodeOfTy(n), n)
+    any = any || as
+    each = each && (as || fit == IS_NEVER)
+    whole = whole || as && fit == IS_ALWAYS
+  }
+  return any && each || whole
 }
 
 // Why test `at` of `t` in function node `fnIx` (module scope: -1), over an operand of type `v` at rep `r`, cannot be
@@ -1554,7 +1593,7 @@ export function isWhyNot(at: i32, v: i32, r: i32, t: i32, fnIx: i32): string {
 // Why the cast of a value of type `v` at rep `r` to `t`, yielded at rep `out`, cannot yield every
 // value that passes, else "".
 export function isCastWhy(v: i32, r: i32, t: i32, out: i32): string {
-  if !isBoxed(r) || isBoxed(out) { return "" }
+  if !isBoxed(r) { return "" }
   const m = isApart(v, r, t, t)
   if m >= 0 { return apartWhy("as", t, m) }
   if !(repNodeAt(isInnerRep(out)) is RRecord) { return "" }

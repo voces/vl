@@ -147,10 +147,13 @@ arm never passes.
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`); an arm that does not read the
-value is not refused. A cast is the same test followed by the member's payload
-(`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the returned miss or the trap; it is
-refused likewise (`isCastWhy`) where a passing member is stored apart from its result.
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
+where the function, or the module's top level, names the value anywhere but as a type test's operand
+or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
+of a box and reads a nested record a field at a time, so neither is apart. A cast is the same test
+followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the
+returned miss or the trap. It is refused likewise (`isCastWhy`) where a passing member is stored
+apart from its result, or, in a union, from the member it belongs to there.
 
 A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
 member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its

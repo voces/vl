@@ -44,6 +44,7 @@ import {
 import { isThenCase, isThenTy } from "./check_narrow_flow"
 import {
   Ident,
+  IfStmt,
   Index,
   IsExpr,
   Member,
@@ -51,6 +52,7 @@ import {
   elseIfLink,
   nodeAt,
   nodeSpineChildren,
+  unwrapParen,
 } from "./ast"
 
 // What a test of a value's members `ttMs` against tested members `ttTs` answers.
@@ -251,7 +253,7 @@ export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
   if !(n is IsExpr) || v < 0 || t < 0 { return -1 }
   const nm = rootNameOf(n.isObj)
   let read = false
-  for b in within { read = read || nm != "" && readsName(b, nm) }
+  for b in within { read = read || nm != "" && readsName(b, nm, at) }
   if !read { return -1 }
   isThenCase(v, t, at, true, -1)
   return if isThenTy >= 0 { isThenTy } else { v }
@@ -270,16 +272,19 @@ function rootNameOf(ix: i32): string {
   return ""
 }
 
-// Whether the subtree at `ix` reads a variable named `nm` elsewhere than as a type test's operand.
-function readsName(ix: i32, nm: string): boolean {
+// Whether the subtree at `ix` reads a variable named `nm` where test `at` may have passed: elsewhere
+// than as a type test's operand, and in no `else` of an `if` only `at` passing would skip.
+function readsName(ix: i32, nm: string, at: i32): boolean {
   let cur = ix
   while cur >= 0 {
     const n = nodeAt(cur)
     if n is Ident { return n.identName == nm }
     for k in nodeSpineChildren(cur) {
       const own = n is IsExpr && nodeAt(k) is Ident
-      if !own && readsName(k, nm) { return true }
+      const missed = n is IfStmt && k == n.ifElse && unwrapParen(n.ifCond) == at
+      if !own && !missed && readsName(k, nm, at) { return true }
     }
+    if n is IfStmt && unwrapParen(n.ifCond) == at { return false }
     cur = elseIfLink(cur)
   }
   return false
