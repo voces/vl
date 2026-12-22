@@ -960,20 +960,6 @@ let monoInstIsFirst = false
 // The slot of the generic that instance is of.
 let monoInstFirstFe = -1
 
-// The slot named template `fnIx` is replaced in by the instance being built: its copy lifted
-// under that instance's own generic, a generic an outer instance cloned included, else its own.
-function monoFirstTplSlot(fnIx: i32): i32 {
-  const src = elabSrcDecl(fnIx)
-  let q = 0
-  while q < fnStmts.length && q < fnParent.length {
-    if fnParent[q] == monoInstFirstFe && elabSrcDecl(fnStmts[q]) == src {
-      return q
-    }
-    q = q + 1
-  }
-  return monoSlotOfLamNode(fnIx)
-}
-
 // The lifted slot a named nested template is replaced in, keyed by the template's own
 // node: the first instance overwrites `fnStmts[slot]`, which breaks the "scan `fnStmts`
 // for this node" lookup, and a -1 there shares one env struct across two pins. Reset per
@@ -984,10 +970,17 @@ let monoNamedTmplSlot: i32[] = []
 // The lifted slot holding node `fnIx`: the plain scan, plus the replacement table for a
 // named template whose slot now holds its first instance, and a hole template's slot its
 // first instance took over. One home, because two call sites ask the same question.
-function monoSlotOfLamNode(fnIx: i32) {
+// `under` is the slot whose own copy of `fnIx`, lifted beneath it, answers first; -1 for none.
+function monoSlotOfLamNode(fnIx: i32, under: i32) {
+  const src = if under >= 0 { elabSrcDecl(fnIx) } else { -1 }
   let fe = 0 - 1
   let k = 0
   while k < fnStmts.length {
+    if src >= 0
+      && (fnParent[k] ?? -1) == under
+      && elabSrcDecl(fnStmts[k]) == src {
+      return k
+    }
     if fnStmts[k] == fnIx { fe = k }
     k = k + 1
   }
@@ -3907,7 +3900,7 @@ function monoCloneLambdaSubst(
     // instance. `() => string` capturing a `T` substitutes nothing and needs its own env.
     let capOnly = false
     if !any {
-      const feC = monoSlotOfLamNode(fnIx)
+      const feC = monoSlotOfLamNode(fnIx, -1)
       if feC >= 0 {
         if captureCountOf(feC) > 0 { capOnly = true }
       }
@@ -4186,7 +4179,7 @@ function monoLamInstallClone(a: FuncDecl, fnIx: i32, clone: i32, mark: i32) {
   // frame, so two same-named children mean the call answers the unsubstituted template.
   // Later instances push and are re-pointed at their own frame by the caller.
   if monoFnNameIsSourceNamed(a.fnName) && monoInstIsFirst {
-    const tSlot = monoFirstTplSlot(fnIx)
+    const tSlot = monoSlotOfLamNode(fnIx, monoInstFirstFe)
     if tSlot >= 0 {
       buildFnMapNoteFnStmtWrite(tSlot, clone)
       fnStmts[tSlot] = clone
@@ -4206,7 +4199,7 @@ function monoLamInstallClone(a: FuncDecl, fnIx: i32, clone: i32, mark: i32) {
   // callback is rebuilt from an argument position, not from a lifted slot of its own.)
   fnParent.push(monoLamParentOf(fnIx))
   const mySlot = fnStmts.length - 1
-  const tmplSlot = monoSlotOfLamNode(fnIx)
+  const tmplSlot = monoSlotOfLamNode(fnIx, -1)
   monoCloneKeepsHoles(tmplSlot, mySlot, clone)
   monoCadNoteLamClone(clone, mySlot)
   monoLamTplSlotNote(mySlot, fnIx)
@@ -4908,7 +4901,7 @@ function monoPinValueLambda(
   if nodeAt(ix) is FuncDecl {
     // A hole lambda a maker twin returns whole is its instance at the twin's closed signature, so
     // each twin's closure has its own parameters, result and body typing.
-    const lf0 = monoSlotOfLamNode(ix)
+    const lf0 = monoSlotOfLamNode(ix, -1)
     const tw = if lf0 >= 0 { elabTwinLamSig(elabSrcDecl(ix), captureCountOf(lf0) > 0) } else { -1 }
     const tf = if tw >= 0 { tyAt(tw) } else { null }
     const lfe = if tf is TyFunc { lf0 } else { -1 }
@@ -4998,7 +4991,7 @@ function monoLamNodeIsTemplateCore(fnIx: i32, typarams: string[]) {
     // read only the written one: `show: () => string` inside `mk<T>` takes no parameter and
     // returns a concrete type while capturing `value: T`. One lifted slot means one env
     // struct, so it is asked as "does it capture at all" — an extra clone is a correct one.
-    const feIx = monoSlotOfLamNode(fnIx)
+    const feIx = monoSlotOfLamNode(fnIx, -1)
     if feIx >= 0 {
       if captureCountOf(feIx) > 0 { return true }
     }
@@ -8478,6 +8471,7 @@ function monoExactPinTys(pinTys: i32[], ctx: i32) {
 // Writes the instance walk's scoped staging back to its declared values at compile start, so
 // no binding, pin or callee frame of an earlier program's walk is read by this one.
 export function monoStateReset() {
+  monoInstFirstFe = -1
   // The instance registry: the elaboration asks an instance's template before `monomorphize`
   // refills it, so an earlier program's rows would name this program's functions instances.
   monoOrigNode = []
@@ -16332,13 +16326,6 @@ function monoPinMapSlot(mx: i32, at: i32, ctx: i32, fld: string): i32 {
             && a.letKw == "const"
             && (ctx < 0 || elabKeyAt(ctx) < 0)
             && monoPicksHeld(a.letInit, held, ctx)
-          if pick {
-            nodeTyRecord(a.letInit, mkNullableTy(nt))
-            a.letType = synthTypeRefOfTy(mkNullableTy(nt), -1)
-            monoRetypeMapReads(ctx, ix, nt, nv, "")
-            held.push(ix)
-            grew = true
-          }
           if ok && a.letKw != "const" {
             for w in monoLetWholeWrites(ix) {
               const wb = nodeAt(w)
@@ -16357,9 +16344,10 @@ function monoPinMapSlot(mx: i32, at: i32, ctx: i32, fld: string): i32 {
               if !wok { ok = false }
             }
           }
-          if ok {
-            a.letType = synthTypeRefOfTy(nt, -1)
-            nodeTyRecord(a.letInit, nt)
+          if ok || pick {
+            const at = if pick { mkNullableTy(nt) } else { nt }
+            a.letType = synthTypeRefOfTy(at, -1)
+            nodeTyRecord(a.letInit, at)
             monoRetypeMapReads(ctx, ix, nt, nv, "")
             held.push(ix)
             grew = true
@@ -21398,7 +21386,7 @@ export function monoLamRowFe(v: i32, fnIx: i32, sig: i32): i32 {
   if own >= 0 { return own }
   const free = monoCadRowFe(v, -1, sig)
   if free >= 0 || cadCloneInst.has(v) { return free }
-  const slot = monoSlotOfLamNode(v)
+  const slot = monoSlotOfLamNode(v, -1)
   const pf = if slot >= 0 && slot < fnParent.length { fnParent[slot] } else { -1 }
   if pf < 0 || pf >= fnStmts.length { return -1 }
   return monoCadRowFe(v, monoCadInstOf(fnStmts[pf]), sig)
