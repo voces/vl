@@ -128,7 +128,6 @@ import {
   localIndexOf,
   mapReadNarrowableSlot,
   mfRecvKindOf,
-  nulVariantIdxOfExpr,
   optLeafDecodesStr,
   refListSlotOfExpr,
   stmtIsTailValue,
@@ -137,7 +136,7 @@ import {
   unionNameOfExprRow,
   unionNameRowOfRead,
 } from "./emit_classify"
-import { LR_I32, LR_REF, LR_STR, eqgRepComparable } from "./emit_eq_rows"
+import { LR_I32, LR_REF, LR_STR } from "./emit_eq_rows"
 import { globalIndexOf } from "./emit_fn_ret_kinds"
 import { exprMapOpNotAnOperand } from "./emit_list_rep"
 import { exprStagesAtomNarrow, pushStagesAtomNarrow } from "./emit_lit_atoms"
@@ -562,21 +561,6 @@ export function binEqVariantRow(binIx: i32, fnIx: i32) {
   return -1
 }
 
-// The nullable-niche variant row both operands resolve to, or -1 — the `Circle | null` twin of
-// `binEqVariantRow`, off `nulVariantIdxOfExpr`. Kept separate rather than laddered into one
-// resolver: the two reach different emitters, and a resolver answering for both would let the
-// unguarded dispatch claim a niche pair if the guard's dispatch ever stopped running first.
-export function binEqNulVariantRow(binIx: i32, fnIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if (e.binOp == "==" || e.binOp == "!=") && e.binIdent == 0 {
-      const lvi = nulVariantIdxOfExpr(e.binLeft, fnIx)
-      if lvi >= 0 && lvi == nulVariantIdxOfExpr(e.binRight, fnIx) { return lvi }
-    }
-  }
-  return -1
-}
-
 // The struct-table row both operands resolve to, or -1.
 export function binEqStructRow(binIx: i32, fnIx: i32) {
   const e = nodeAt(binIx)
@@ -693,9 +677,6 @@ export function xrepEmitPair(e: BinExpr, fnIx: i32): boolean {
 }
 
 // One `==` operand's list rep, in `catListKindOfExpr`'s alphabet, through a `| null`.
-// `emitNulNicheEq` guards the compare and then runs the rep's own core on the unwrapped refs,
-// so a niche and its base share one core by construction. `catListKindOfExpr`'s classifiers
-// are non-null, so without this the guard is emitted and the core underneath finds no frame.
 export function eqgListKindOfExpr(exprIx: i32, fnIx: i32) {
   const k = catListKindOfExpr(exprIx, fnIx)
   if k >= 0 { return k }
@@ -737,14 +718,11 @@ export function eqgListKindOfBin(binIx: i32, fnIx: i32, lopK: EqCore) {
       const lk = eqgListKindOfExpr(e.binLeft, fnIx)
       if lk < 0 { return -1 }
       if eqgListKindOfExpr(e.binRight, fnIx) != lk { return -1 }
-      let sl = 0
       if lk == LBK_REF {
         const ls = refListSlotOfExpr(e.binLeft, fnIx)
         if ls < 0 { return -1 }
         if refListSlotOfExpr(e.binRight, fnIx) != ls { return -1 }
-        sl = ls
       }
-      if !eqgRepComparable(lk, sl, 0) { return -1 }
       return lk
     }
   }
@@ -790,46 +768,6 @@ export function listOpKindOfBin(binIx: i32, fnIx: i32): EqCore {
 // `lopK` is this node's own `listOpKindOfBin`, threaded in for the reason `eqgListKindOfBin`
 // states: both are asked of one node by callers that already hold the answer.
 
-// Which compare core a `==` needs, or `"none"`. Read by the frame-reservation scan and by
-// the core emitter, which must never disagree: a core the scan does not know about is emitted
-// against locals the function never declared. `nodeEqCmpKind` is the classifiers' fallback.
-export function eqCoreKindOfBin(binIx: i32, fnIx: i32, lopK: EqCore): EqCore {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if e.binOp == "==" || e.binOp == "!=" {
-      // An identity compare takes a core only for a function operand (`identityOperandIsFn`),
-      // and none for a per-arm one, which lowers through its own stash.
-      if (
-        e.binIdent != 0
-        && (identityBinIsMixed(e, fnIx)
-          || (!identityOperandIsFn(e.binLeft, fnIx)
-          && !identityOperandIsFn(e.binRight, fnIx)))
-      ) {
-        return "none"
-      }
-      // A bare `null` operand makes this a null test, which consumes no compare core at all.
-      // Claiming one here would reserve a compare frame for every `xs != null` guard in the
-      // language and shift every local index after it.
-      if nodeAt(unwrapParen(e.binLeft)) is NullLit { return "none" }
-      if nodeAt(unwrapParen(e.binRight)) is NullLit { return "none" }
-      if lopK != "none" { return lopK }
-      // The generic list compare, above the string and closure rungs for the same reason the
-      // three cores above it are: a list operand must be claimed by a list answer before a
-      // scalar ladder reads it. Its own home declines every shape `listOpKindOfBin` claims, so
-      // this rung can only add a rep that had no core at all.
-      if eqgListKindOfBin(binIx, fnIx, lopK) >= 0 { return "glist" }
-      if exprIsStrEq(binIx, fnIx) { return "str" }
-      if exprIsClosure(e.binLeft, fnIx) || exprIsClosure(e.binRight, fnIx) {
-        return "closure"
-      }
-      const tl = eqCoreKindOfTyToken(eqCmpKindOfOperand(e.binLeft, fnIx))
-      if tl != "none" { return tl }
-      return eqCoreKindOfTyToken(eqCmpKindOfOperand(e.binRight, fnIx))
-    }
-  }
-  return "none"
-}
-
 // ── the emitter's own name for a nullable ref niche, `fnIx`-scoped ────────────
 // The second channel of `binEqNulNiche`: the same six tokens, read off the emitter's rep
 // classifiers rather than the checker's banked type, which inside a monomorphized instance is
@@ -857,8 +795,7 @@ export function exprNulNicheKind(exprIx: i32, fnIx: i32): EqCmpKind {
   if exprNullableRefArray(exprIx, fnIx) {
     const slot = refListSlotOfExpr(exprIx, fnIx)
     if slot >= 0 && slot < rlElemTyIx.length {
-      if rlElemKindAt(slot) == RLK_I32_LIST { return "nulreflist" }
-      if eqgRepComparable(LBK_REF, slot, 0) { return "nulglist" }
+      return if rlElemKindAt(slot) == RLK_I32_LIST { "nulreflist" } else { "nulglist" }
     }
   }
   return ""
@@ -883,8 +820,7 @@ export function identityOperandIsFn(ix: i32, fnIx: i32): boolean {
   return fp == "fn" || fp == "arm"
 }
 
-// Whether identity operand `ix` is a union of record and function arms, compared per arm
-// (`emitIdentityMixed`).
+// Whether identity operand `ix` is a union of record and function arms.
 export function identityOperandIsMixed(ix: i32, fnIx: i32): boolean {
   return tyIdentityMixesArms(nodeTyInOf(unwrapParen(ix), fnIx))
 }
