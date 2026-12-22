@@ -752,6 +752,7 @@ import {
   nodeChildren,
 } from "./ast"
 import {
+  ALLOC_LIT_CHUNK,
   LIT_PART,
   NEW_FIXED_MAX,
   isRecvStagedIx,
@@ -895,6 +896,7 @@ import {
   FC_STR,
   LBK_F32_LIST,
   LBK_F64_LIST,
+  LBK_I32_LIST,
   LBK_I64_LIST,
   LBK_REF,
   LBK_STR_LIST,
@@ -4900,6 +4902,7 @@ function makeList(r: RMakeList) {
     return fbGlobalGet(g)
   }
   const w = litElemWidth(lw.irVars[lwDst()].vRep)
+  if w < 0 { return irLMiss("list literal element width") }
   if n > listLitCap(w == 0) { return longList(r, h, w) }
   for e in r.mlElems { irLOpnd(e) }
   fbBacking(h[1], n)
@@ -4909,7 +4912,8 @@ function makeList(r: RMakeList) {
   return 0
 }
 
-// The byte width of an element of scalar list rep `l` in its backing, 0 for a list of references.
+// The byte width of an element of scalar list rep `l` in its backing, 0 for a list of
+// references, -1 for no list.
 function litElemWidth(l: i32): i32 {
   const k = eqRepKind(l)
   if k == LBK_U8_LIST {
@@ -4918,12 +4922,13 @@ function litElemWidth(l: i32): i32 {
   }
   if k == LBK_V128_LIST { return 16 }
   if k == LBK_I64_LIST || k == LBK_F64_LIST { return 8 }
-  return if k == LBK_REF || k == LBK_STR_LIST { 0 } else { 4 }
+  if k == LBK_REF || k == LBK_STR_LIST { return 0 }
+  return if k == LBK_I32_LIST || k == LBK_F32_LIST { 4 } else { -1 }
 }
 
 // List literal `r` past its operand cap, at heaps `h`: its backing read from a data segment of its
 // immediates, each `w` bytes, or zeroed where it has none, then every other element stored in
-// source order.
+// source order, a run of them at a time (`litRun`).
 function longList(r: RMakeList, h: i32[], w: i32) {
   const n = r.mlElems.length
   const parts: { b: u8[] }[] = [{ b: [] }]
@@ -4953,19 +4958,38 @@ function longList(r: RMakeList, h: i32[], w: i32) {
     const dst = refHold(h[1])
     fbLocalSet(dst.hdSlot)
     let i = 0
-    for e in r.mlElems {
-      if w == 0 || !(e is OImm) {
-        fbLocalGet(dst.hdSlot)
-        fbI32Const(i)
-        irLOpnd(e)
-        fbArraySet(h[1])
+    while i < n {
+      const from = i
+      while (
+        i < n
+        && i - from < ALLOC_LIT_CHUNK
+        && (w == 0 || !(r.mlElems[i] is OImm))
+      ) {
+        i = i + 1
       }
-      i = i + 1
+      if i == from { i = i + 1 } else { litRun(r, h[1], dst, from, i) }
     }
     fbLocalGet(dst.hdSlot)
     holdClose(dst)
   }
   return arrLitWrap(n, h[0])
+}
+
+// Stores elements `from` up to `to` of literal `r` in the backing `dst` holds, of heap `bTy`: one
+// alone, or an array of the run copied in, which takes fewer bytes than a store each.
+function litRun(r: RMakeList, bTy: i32, dst: Hold, from: i32, to: i32) {
+  fbLocalGet(dst.hdSlot)
+  fbI32Const(from)
+  let i = from
+  while i < to {
+    irLOpnd(r.mlElems[i])
+    i = i + 1
+  }
+  if to - from == 1 { return fbArraySet(bTy) }
+  fbArrayNewFixed(bTy, to - from)
+  fbI32Const(0)
+  fbI32Const(to - from)
+  return fbArrayCopy(bTy, bTy)
 }
 
 // The module constant of `for` iterable `r` at heaps `h`, or -1 where it is empty, past the operand
@@ -5122,19 +5146,22 @@ function joinSrcTail(r: RListJoin, i: i32, rep: i32): i32 {
   if !i32ListHas(r.jnOwn, i) || r.jnRow >= 0 && !r.jnBox { return 0 }
   if r.jnBox { return listBoxTail(at, r.jnRow, lw.irAt) }
   const to = listElemKind(rep)
+  const from = listElemKind(opRepOf(r.jnSrcs[i]))
+  if from == null || to == null { return irLMiss("list join conversion") }
   if to == "str" {
     return emitAtomListToStrTop(spreadSrcAtomTexts(at, lw.irAt))
   }
-  return emitScalarListWidenTop(listElemKind(opRepOf(r.jnSrcs[i])), to)
+  return emitScalarListWidenTop(from, to)
 }
 
-// The kind a scalar list of rep `l` holds its elements at.
-function listElemKind(l: i32): VKind {
+// The kind a converted scalar list of rep `l` holds its elements at, or null for any other list.
+function listElemKind(l: i32): VKind | null {
   const k = eqRepKind(l)
   if k == LBK_F64_LIST { return "f64" }
   if k == LBK_I64_LIST { return "i64" }
   if k == LBK_F32_LIST { return "f32" }
-  return if k == LBK_STR_LIST { "str" } else { "i32" }
+  if k == LBK_STR_LIST { return "str" }
+  return if k == LBK_I32_LIST { "i32" } else { null }
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
