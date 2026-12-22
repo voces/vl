@@ -3,7 +3,6 @@
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
 import {} from "./fnrep_decided"
-import { mapShapeAt } from "./emit_plan_map"
 import {
   BinExpr,
   Block,
@@ -77,7 +76,6 @@ import {
   exprNulLitUnion,
   exprNulScalarListKind,
   exprNullableList,
-  exprNullableMap,
   exprNullableRefArray,
   exprNullableString,
   exprPackedRow,
@@ -98,7 +96,6 @@ import { exprReReadable } from "./emit_obj_lit_fits"
 import { tyIsNullUnit } from "./check_ty_rep"
 import { optGuardRecvClosed } from "./inst_ty"
 import { fnrepResultTyOf } from "./fnrep_state"
-import { boxDstNameAt } from "./emit_plan_coerce"
 import { tyAtInstance } from "./emit_plan_list"
 import { paramNulString } from "./emit_query"
 import {
@@ -132,11 +129,9 @@ import {
   fnInPinnedInstance,
   holePinProvesNonNull,
   mapReadScalarBoxKindIn,
-  mapRecvScalarBoxKindIn,
   mapRecvTyIn,
   nodeTyInOf,
 } from "./emit_ty_canon"
-import { unionHasMapArmSlot } from "./emit_union_atoms"
 import {} from "./emit_union_casts"
 import { msSetOfTyAny, msSubNull } from "./emit_union_registry"
 import { holeBindsFunc, scalarListElemKind } from "./emit_value_sites"
@@ -145,7 +140,6 @@ import {
   tyAdmitsNull,
   tyExcludesNull,
   tyHasTyVar,
-  tyIsUnionShaped,
   tyMapValOf,
 } from "./tyquery"
 
@@ -343,17 +337,6 @@ function nulTestableSide(ix: i32, fnIx: i32): boolean {
   return tyBearsNull(nodeTyAt(u, fnIx))
 }
 
-// Whether `l ?? d` has a nullable map left and a union result with an arm for that map, as a
-// join of two map types has. The union is the one its default is delivered into.
-function coalMapJoinWhen(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
-  if !exprNullableMap(e.binLeft, fnIx) { return false }
-  if boxDstNameAt(e.binRight, fnIx) == "" { return false }
-  return unionHasMapArmSlot(
-    nodeTyInOf(exprIx, fnIx),
-    mapShapeAt(e.binLeft, fnIx),
-  )
-}
-
 // Does this `==` or `!=` compare the `null` type against a `null`? True when at least
 // one operand is a `null`-typed value (`exprIsNulNone`) and both sides are either that or a bare
 // `null` literal, so both denote the one value `null` and the compare folds to a constant. A
@@ -393,26 +376,6 @@ function nulNoneEqSide(exprIx: i32, fnIx: i32): boolean {
   const n = nodeAt(unwrapParen(exprIx))
   if n is NullLit { return true }
   return false
-}
-
-// The receiver of `??` operand `e.binLeft` read as `r[k]` or `r.f(k)`: -1 for any other
-// operand, -2 for a call with no callee.
-export function coalMapRecvOf(e: BinExpr): i32 {
-  const r = nodeAt(unwrapParen(e.binLeft))
-  if r is Index { return r.idxArr }
-  return coalCallRecvOf(unwrapParen(e.binLeft))
-}
-
-// The receiver of node `ix` read as a one-argument method call `r.f(k)`: -1 for any other
-// node, -2 for a call with no callee.
-function coalCallRecvOf(ix: i32): i32 {
-  const r = nodeAt(ix)
-  if r is Call {
-    if r.callFn < 0 { return -2 }
-    const callee = nodeAt(r.callFn)
-    if callee is Member && r.callArgs.length == 1 { return callee.memObj }
-  }
-  return -1
 }
 
 // The wrapper heap-type index the nullable-collection cell at `exprIx` holds: >= 0 the
@@ -569,18 +532,6 @@ export function coalHoleMapReadValTy(e: BinExpr, lhsIx: i32, fnIx: i32): i32 {
   return vt
 }
 
-// Whether `lhs` is a re-readable map read whose `??` joins into a box the fused read cannot
-// build, a boxed or atom value beside another arm: it lowers as `if lhs != null { lhs } else { d }`.
-function coalMapReadJoinWhen(lhsIx: i32, fnIx: i32): boolean {
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) || !exprReReadable(lhsIx) { return false }
-  if !exprMap(rd.idxArr, fnIx) || mapRecvScalarBoxKindIn(rd.idxArr, fnIx) >= 0 {
-    return false
-  }
-  const vt = tyMapValOf(mapRecvTyIn(rd.idxArr, fnIx))
-  return tyIsLitUnion(vt) || tyIsUnionShaped(vt) || tyBearsNull(vt)
-}
-
 // The join an instance's `l ?? d` widens to when it typed the operand without `null` at a
 // narrower type; -1 when the operand bears `null`, matches the join, or either type is a hole.
 export function coalRetypedDeadJoinTy(lhsIx: i32, exprIx: i32, fnIx: i32): i32 {
@@ -599,36 +550,27 @@ export function coalRetypedDeadJoinTy(lhsIx: i32, exprIx: i32, fnIx: i32): i32 {
   return pt
 }
 
-// Which arm of the `??` ladder lowers `l ?? d`, in the order `emitCoalesceGo` tries them:
+// Which arm of the `??` ladder lowers `l ?? d`, in the order they are tried:
 // folds of a dead or re-associated operand, map and list reads with a default fused into the
-// read, and `niche` for the nullable-rep arms after them. `bad` is a malformed operand.
-export type CoalArm = "bad"
-  | "closed"
-  | "chain"
+// read, and `niche` for a `??` that tests its operand as it is held.
+export type CoalArm = "chain"
   | "nulnone"
-  | "armIf"
   | "pinNonNull"
   | "retypedDead"
   | "deadJoin"
   | "fieldFlat"
-  | "atomToStr"
-  | "boxRuntime"
   | "popElem"
   | "holeMap"
-  | "mapScalarJoin"
-  | "mapJoinIf"
   | "mapIndexGetOr"
-  | "mapJoin"
-  | "mapGetOr"
   | "listGetOr"
   | "popOr"
   | "niche"
 
-// The arm of `??` node `e` (at `exprIx`) in function `fnIx`, as `emitCoalesceGo` takes it.
+// The arm of `??` node `e` (at `exprIx`) in function `fnIx`.
 export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
   // Parens do not change `??`: `(m[k]) ?? d` takes the fused map read as `m[k] ?? d` does.
   const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 { return "bad" }
+  if lhsIx < 0 { return "niche" }
   // A left operand an instance closes to a type with no `null` is the whole `??`, as
   // `emit_rewrite` folds the concrete spelling; the shared node kept the template's hole.
   if (
@@ -636,7 +578,7 @@ export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
     && (tyHasTyVar(nodeTyIxOf(lhsIx)) || readOfOpenBinding(lhsIx))
     && tyExcludesNull(nodeTyAt(lhsIx, fnIx))
   ) {
-    return "closed"
+    return "niche"
   }
   const lhs = nodeAt(lhsIx)
   if lhs is BinExpr && lhs.binOp == "??" { return "chain" }
@@ -649,7 +591,7 @@ export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
     && fnInPinnedInstance(fnIx)
     && coalNullArmShaped(e)
   ) {
-    return "armIf"
+    return "niche"
   }
   if coalesceOperandPinNonNull(exprIx, fnIx) { return "pinNonNull" }
   // An operand an instance re-typed at a pin that excludes `null` has a dead default.
@@ -658,48 +600,35 @@ export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
   // A field the receiver's stored row holds flat cannot be null, whatever row a narrowing
   // typed the read at, so the default is dead.
   if coalFieldStoredFlat(exprIx, lhsIx, fnIx) { return "fieldFlat" }
-  if coalesceRetypedAtomToStr(exprIx, fnIx) { return "atomToStr" }
+  if coalesceRetypedAtomToStr(exprIx, fnIx) { return "niche" }
   // A read the narrowing pins to `null` may have been written since the test (a loop, a
   // closure, a call), so the narrowing is lifted and the box tested at run time.
-  if readNarrowedBoxToNull(lhsIx, fnIx) { return "boxRuntime" }
+  if readNarrowedBoxToNull(lhsIx, fnIx) { return "niche" }
   // A pop under a `.length` test of its receiver yields its element.
   if popTakesElem(lhsIx) && nodeTyIxOf(lhsIx) == nodeTyIxOf(exprIx) {
     return "popElem"
   }
   if coalHoleMapReadValTy(e, lhsIx, fnIx) >= 0 { return "holeMap" }
   // A default that is another arm of the result's union reads the map as a nullable operand.
-  const mapFused = !coalesceMapReadJoins(exprIx, fnIx)
-  if !mapFused {
-    const sjRecv = coalMapRecvOf(e)
-    if sjRecv == -2 { return "bad" }
-    if sjRecv >= 0 && mapRecvScalarBoxKindIn(sjRecv, fnIx) >= 0 {
-      return "mapScalarJoin"
-    }
-    if coalMapReadJoinWhen(lhsIx, fnIx) { return "mapJoinIf" }
-  }
-  if lhs is Index && mapFused && exprMap(lhs.idxArr, fnIx) {
+  if (
+    lhs is Index
+    && exprMap(lhs.idxArr, fnIx)
+    && !coalesceMapReadJoins(exprIx, fnIx)
+  ) {
     return "mapIndexGetOr"
   }
-  if coalMapJoinWhen(e, exprIx, fnIx) { return "mapJoin" }
-  return coalCallArmOf(lhsIx, exprIx, fnIx, mapFused)
+  return coalCallArmOf(lhsIx, exprIx, fnIx)
 }
 
 // The arm of a `??` over unwrapped operand `lhsIx` once every arm before it declined: a method
-// call's fused map read, list read or pop, else the nullable-rep arms (`niche`).
-function coalCallArmOf(
-  lhsIx: i32,
-  exprIx: i32,
-  fnIx: i32,
-  mapFused: boolean,
-): CoalArm {
+// call's fused list read or pop, else `niche`.
+function coalCallArmOf(lhsIx: i32, exprIx: i32, fnIx: i32): CoalArm {
   const lhs = nodeAt(lhsIx)
   if lhs is Call {
-    if lhs.callFn < 0 { return "bad" }
+    if lhs.callFn < 0 { return "niche" }
     const lcallee = nodeAt(lhs.callFn)
     if lcallee is Member {
       if lcallee.memProp == "get" {
-        // `recv.get(k) ?? d` over a map is the same fused read as `recv[k] ?? d`.
-        if mapFused && exprMap(lcallee.memObj, fnIx) { return "mapGetOr" }
         // Over a scalar-element list it is the fused checked read-with-default (B6), a wide
         // element only where the `??` keeps the element type, and never a `??` stored as a box.
         const lgk = scalarListElemKind(lcallee.memObj, fnIx)
