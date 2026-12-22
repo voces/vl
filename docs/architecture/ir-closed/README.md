@@ -261,7 +261,9 @@ two list members share passes a test of either.
 Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
 `RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
 the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
-`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function.
+`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
+`RNumCast`, `RNumUnionBin` and a union field's unbox (`compiler/ir_lower.vl:fieldUnbox`), which
+convert at lowering by the kinds of their two reps, until the builder writes each as a delivery.
 
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.

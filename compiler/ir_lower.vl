@@ -4,7 +4,12 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
-import { boxHeapUnboxTail, emitNumOpOf, strToAtomTail } from "./wasmEmit"
+import {
+  atomConvOp,
+  boxHeapUnboxTail,
+  emitNumOpOf,
+  strToAtomTail,
+} from "./wasmEmit"
 import {
   IS_ALWAYS,
   IS_ARM,
@@ -895,6 +900,8 @@ import {
   strSiteArmMint,
   structFieldAt,
   structFieldPlain,
+  unionFieldNarrowUnboxOf,
+  unionMemberTags,
   variantFieldPlain,
 } from "./emit_plan_union"
 import {
@@ -1027,8 +1034,6 @@ import {
 } from "./emit_obj_lit_fits"
 import { sFieldMapShape, sFieldRefSlot } from "./emit_shape_rows"
 import { buildTimeValue, ioArmTail } from "./mem_layout"
-import { canonUnionMemberTysOf } from "./check_program"
-import { numCmpOp } from "./check_num_adopt"
 export { rawStrGetTail, strCpAtTail, strIsCharBoundaryTail } from "./emit_bytes"
 
 // The function being lowered.
@@ -4032,23 +4037,16 @@ function fieldUnbox(ft: i32, at: i32, dst: i32): i32 {
   if want < 0 {
     return if emitPlaceNarrowContainerUnbox(at, fnIx) == 1 { 0 } else { irLMiss("field unbox") }
   }
-  const ms: i32[] = []
-  canonUnionMemberTysOf(ft, ms)
+  // A read not narrowed by a test may find any member its type holds, so each is told by its tag.
+  const any = unionFieldNarrowUnboxOf(at, fnIx) == "unbox"
   const from: i32[] = []
-  for m in ms {
-    const k = if m >= 0 { boxTagOfTy(m) } else { -1 }
-    if k == want { return emitUnionUnboxTail(want) }
-    if numFieldConverts(k, want) && !i32ListHas(from, k) { from.push(k) }
+  for k in unionMemberTags(ft) {
+    if k == want && !any { return emitUnionUnboxTail(want) }
+    // A box merged of two records may hold an i32 beside an f32.
+    const fits = k == want || atomConvOp(k, want) >= 0 || k == 0 && want == 5
+    if fits && !i32ListHas(from, k) { from.push(k) }
   }
   return if from.length > 0 { numConvArms(from, want) } else { irLMiss("field unbox") }
-}
-
-// Whether a number stored in a box at kind `from` is read back at kind `to`.
-function numFieldConverts(from: i32, to: i32): boolean {
-  if from == 0 { return to == 3 || to == 4 || to == 5 }
-  if from == 3 { return to == 0 || to == 4 }
-  if from == 4 { return to == 0 }
-  return from == 5 && (to == 0 || to == 4)
 }
 
 // After variant `vi`'s record: its field `idx`, unboxed for `dst` where it holds a union.
@@ -6261,7 +6259,7 @@ function numArms(
   if !last {
     numTagTest(slots[side], ks[m])
     fbOpenIf()
-    fbValtype(numArmKind(r), -1)
+    fbValtype(numFlatKind(r.nbTo), -1)
   }
   if side + 1 < at.length { at[side + 1] = 0 }
   if numArms(r, slots, at, side + 1, pair * ks.length + m) < 0 { return -1 }
@@ -6273,14 +6271,9 @@ function numArms(
   return 0
 }
 
-// The flat kind each arm of `r` leaves.
-function numArmKind(r: RNumUnionBin): VKind {
-  if r.nbBox { return "union" }
-  return if numCmpOp(r.nbOp) { "i32" } else { numFlatKind(r.nbKinds[0]) }
-}
-
+// The flat kind of number kind `k`, or of a box for -1.
 function numFlatKind(k: i32): VKind {
-  return if k == 3 { "i64" } else if k == 4 { "f64" } else if k == 5 { "f32" } else { "i32" }
+  return if k < 0 { "union" } else if k == 3 { "i64" } else if k == 4 { "f64" } else if k == 5 { "f32" } else { "i32" }
 }
 
 // Whether the box in `slot` holds number kind `k`.
@@ -6295,7 +6288,7 @@ function numTagTest(slot: i32, k: i32) {
 function numPair(r: RNumUnionBin, slots: i32[], at: i32[], k: i32): i32 {
   const p: RpPrim = if k == 3 { "i64" } else if k == 4 { "f64" } else if k == 5 { "f32" } else { "i32" }
   const float = k > 3
-  if r.nbBox { fbI32Const(scalarTagOfKind(k)) }
+  if r.nbTo < 0 { fbI32Const(scalarTagOfKind(k)) }
   if at.length == 1 && k == 0 { fbI32Const(0) }
   if at.length == 1 && k == 3 { fbI64Const(0, 0) }
   const rem = r.nbOp == "%" && float
@@ -6321,7 +6314,7 @@ function numPair(r: RNumUnionBin, slots: i32[], at: i32[], k: i32): i32 {
     if code < 0 { return irLMiss("numeric union operator " + r.nbOp) }
     fbI32Bin(code)
   }
-  return if r.nbBox { atomArmBoxTail(k, false) } else { 0 }
+  return if r.nbTo < 0 { atomArmBoxTail(k, false) } else { 0 }
 }
 
 // The box on the stack, holding one of number kinds `ks`, as the kind `to` each converts to.
