@@ -662,10 +662,10 @@ print(x) // refused: `x` is used before it is assigned
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
 literal takes its element type from its elements or its context. An empty literal with neither
 takes it from its uses, wherever in the program they are: a value written to it, a typed place
-it goes to, or a typed list it is joined with, added to (`+`) or compared with (`==`). Uses that
-disagree follow [S2.2](statements.md#s2-2). Until a use fixes it, its type is open (shown
-`never[]`) and it fits every `is T[]`. Giving it another name, such as an un-annotated
-parameter, fixes nothing; a use through that name does.
+it goes to, or a typed list it is joined with, added to (`+`) or compared with (`==`). If no use
+fixes it, its type is open and it fits every `is T[]`. Giving it another name, such as an
+un-annotated parameter, fixes nothing; a use through that name does. Uses that disagree follow
+[S2.2](statements.md#s2-2), except two joins ([Q27](OPEN-QUESTIONS.md#q27)).
 
 ```vl
 const xs = [1, 2]
@@ -702,8 +702,8 @@ print(isStrings(pick(true))) // prints false
 > `null` has no element type; annotate it".
 
 In the then arm of a test it passes, an open list, `Map()` or `Set()` ([T7.2](#t7-2)) is read at
-the tested type. There, even giving it another name fixes its type to the tested one, as does a
-write, or passing, returning, storing or comparing it. Uses outside such arms decide first: a
+the tested type. There, even giving it another name fixes its type to the tested one, as does
+writing to it, passing, returning, storing or comparing it, adding to it or joining it. Uses outside such arms decide first: a
 test of another type then never matches, and its arm fixes nothing. Two arms that need different
 types are refused. Only looking into it (`.length`, an index, a `for`, a built-in method that
 does not write it) fixes nothing. `x.f()` hands `x` to `f` as `f(x)` does
@@ -739,7 +739,7 @@ print(xs.length) // prints 1
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
 > that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: after an arm fixes a type, a later write, `+` or `==` of another type is refused, and a later join of another type leaves the arm's type; in such an arm a user function called as `x.f()` fixes nothing and a spread fixes the type; an empty list from a reassigned function variable stays open where another function it could hold returns a typed list, and one stored in a map stays open where a typed list is stored later; an open `Map()` or `Set()` returned beside `null` can fail a test; and once a second name (`const copy = xs`) is read, a later write to `xs` that is not of an `i32` is refused, for a `Map()` too.
+> Status: partial: after an arm fixes a type, a later write, `+` or `==` of another type is refused, passing it to a parameter of another type can be, and a later join of another type leaves the arm's type; two arms of different types reached through separate calls are not refused, and the first decides; in an arm, a user function called as `x.f()` fixes nothing and what it writes is lost, and a spread fixes the type; an empty list from a reassigned function variable stays open where another function it could hold returns a typed list, and one stored in a map stays open where a typed list is stored later; an open `Map()` or `Set()` returned beside `null` can fail a test; and once an open list or `Map()` has a second name (`const copy = xs`), a write, `+` or `==` on `xs` at a type other than `i32` is refused, and `xs is T[]` can be false.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
