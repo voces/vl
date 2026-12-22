@@ -2594,6 +2594,7 @@ fn read_raw(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 fn read_utf8(path: &std::path::Path) -> Option<String> {
     match String::from_utf8(read_raw(path).ok()?) {
         Ok(s) => Some(s),
+        Err(_) if compile_cache::expects_text() => None,
         Err(e) => {
             eprintln!(
                 "vl: `{}` is not valid UTF-8 (first invalid byte at offset {}) — treating it as unreadable",
@@ -8993,7 +8994,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     let mut i = 0;
     while i < dash {
         if args[i] == "--compiler" {
-            compiler = args.get(i + 1).cloned();
+            compiler = args[..dash].get(i + 1).cloned();
             i += 1;
         }
         i += 1;

@@ -25,13 +25,16 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
   The host (`serve_batch`) drives each as a `vl run` session of its own (`batch_case`), so a batch
-  has no compile of its own.
+  has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
+  so a case does not see a file an earlier case's program writes.
 - **Host readers of the arguments.** `cli_pump`, `root_flag`, `slash_path_args`, and
   `session_result`, which keys a run on its arguments up to the `--`.
 
 ## Gaps
 
-- `stage_program` stages a compile from the host for `inlay_probe`; it goes when that probe is a
-  pump command.
+- `inlay_probe` parses its own arguments and stages its compile from the host (`stage_program`);
+  both go when that probe is a pump command.
+- `pump_session` finds a check's `--codegen` by spelling and arms its compile; it goes when the seed
+  arms that check with `CMD_ARM`.
 - The host finds `--compiler` and `--root` by spelling, so a flag's value spelled as one of them is
-  taken for the flag.
+  taken for the flag (`vl run -e --compiler a.vl`). It goes when the seed's parse refuses such a value.

@@ -24,7 +24,7 @@
 // parse of a `vl help`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use super::{cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, user_cache_root};
@@ -235,6 +235,16 @@ pub fn unrepeatable() {
 }
 static UNREPEATABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+thread_local! {
+    static EXPECTS_TEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a lookup is re-reading a file its transcript holds as text: one that is not text now
+/// is a miss, which reports nothing.
+pub fn expects_text() -> bool {
+    EXPECTS_TEXT.with(Cell::get)
+}
+
 /// Whether a read made now lands in some action's transcript.
 pub fn recording() -> bool {
     RECORDING.with(|r| r.borrow().is_some()) || SHARED_ON.load(std::sync::atomic::Ordering::Acquire)
@@ -437,9 +447,11 @@ impl Action {
             std::collections::HashMap::new();
         for reads in parse_manifest(&manifest) {
             let matches = reads.iter().all(|(key, want)| {
+                EXPECTS_TEXT.with(|c| c.set(want.is_some()));
                 let got = *seen
                     .entry(key.clone())
                     .or_insert_with(|| read(key).map(|d| sha256(d.as_bytes())));
+                EXPECTS_TEXT.with(|c| c.set(false));
                 got == *want
             });
             if !matches {
