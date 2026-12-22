@@ -1,4 +1,4 @@
-// The parse bank: one module's parse, kept per (module key, source) on an instance that
+// The parse bank: one module's parse, kept per (module key, source, tokens left out) on an instance that
 // compiles again (an editor, a harness), and replayed instead of parsing that source anew —
 // its nodes, spelling trees, side-table rows, extern rows and parse flags appended with every
 // index moved onto the current arena ends. Only a
@@ -67,10 +67,12 @@ import {
 import { phaseProbeArm } from "./phase_life"
 
 // One banked parse: `nodes` and `root` relative to the module's first node, `posRel` the
-// cursor relative to its first token, `toks` its token count, `flags` its own parse flags.
+// cursor relative to its first token, `toks` its token count, `flags` its own parse flags, and
+// `cut` the token ranges the driver left out of it.
 type PbSlot = {
   key: string,
   src: string,
+  cut: i32[],
   nodes: Node[],
   side: PbSide,
   toks: i32,
@@ -83,6 +85,15 @@ type PbSlot = {
 const PB_SLOTS_MAX = 256
 
 let pbSlots: PbSlot[] = []
+
+function sameInts(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a {
+    if x != b[i] { return false }
+  }
+  return true
+}
+
 let pbOn = 1
 let pbHits = 0
 let pbKept = 0
@@ -132,6 +143,7 @@ function pbSlotOf(key: string): i32 {
 export function parseBankServe(
   key: string,
   src: string,
+  cut: i32[],
   o: i32[],
   share: boolean,
 ): i32 {
@@ -140,7 +152,10 @@ export function parseBankServe(
   if si < 0 { return -1 }
   const s = pbSlots[si]
   const tb = o[1]
-  if s.src != src || s.toks != tokStreamLen() - tb || !pbSideFits() {
+  if s.src != src
+    || !sameInts(s.cut, cut)
+    || s.toks != tokStreamLen() - tb
+    || !pbSideFits() {
     return -1
   }
   // A fresh parse bumps the epoch at its start; the replay stands for one.
@@ -171,6 +186,7 @@ export function parseBankServe(
 export function parseBankKeep(
   key: string,
   src: string,
+  cut: i32[],
   o: i32[],
   root: i32,
 ): i32 {
@@ -193,6 +209,7 @@ export function parseBankKeep(
   const slot: PbSlot = {
     key: key,
     src: src,
+    cut: cut,
     nodes: nodes,
     side: side,
     toks: tokStreamLen() - tb,

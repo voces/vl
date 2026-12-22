@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
 import { COMPILER as TREE_COMPILER, exists, ROOT } from "./support/tree.ts";
-import { stageGraph } from "./support/stdGraph.ts";
+import { readStd, stageGraph } from "./support/stdGraph.ts";
 
 // `VL_PARSE_REPLAY_COMPILER` grades another seed (the mutation check uses it).
 const COMPILER = process.env.VL_PARSE_REPLAY_COMPILER ?? TREE_COMPILER;
@@ -41,6 +41,7 @@ type Exports = {
   srcPush(cp: number): number;
   checkSrc(): number;
   checkSrcSym(): number;
+  setLazyCheck(on: number): number;
   compileSrc(): number;
   symOccCount(): number;
   symOccTokAt(i: number): number;
@@ -417,4 +418,97 @@ test("parse-replay: a slice of the compiler's own graph checks the same before a
         on[1].ms.toFixed(0)
       } ms, off ${off[1].ms.toFixed(0)} ms; ${hits} modules replayed in all`,
     );
+  });
+
+// Each program reaches other std functions, and the parse leaves the rest out (lazy-check.md), so a
+// std module's banked parse may be replayed only for a program that leaves out the same ones.
+test("parse-replay: programs reaching different std functions compile to the same wasm with the bank on and off", { skip: !ENABLED }, () => {
+  const root: Graph = { name: "sqrt", entryKey: "/proj/main.vl", entry: "print((2.0).sqrt())\n", dep: readStd };
+  const hole: Graph = { ...root, name: "hole", entry: 'print("\\{1.5} \\{[3, 1].count(1)}")\n' };
+  const pad: Graph = {
+    ...root,
+    name: "pad",
+    entry: 'import { padLeft } from "std:fmt"\nprint(padLeft("a", 3, "."))\n',
+  };
+  const near: Graph = {
+    ...pad,
+    name: "near name",
+    entry: pad.entry + 'print("a".trimStrt())\n',
+  };
+  const seq: [Graph, Mode][] = [
+    [root, "emit"],
+    [hole, "emit"],
+    [pad, "emit"],
+    [pad, "emit"],
+    [near, "check"],
+    [root, "emit"],
+    [hole, "emit"],
+  ];
+  const { on, hits } = agree(seq);
+  seq.forEach(([g, mode], i) => {
+    if (mode === "emit" && on[i].bytes === "") {
+      throw new Error(`graph ${g.name} did not compile:\n${on[i].diags}`);
+    }
+  });
+  if (!on[4].diags.includes("did you mean '.trimStart'?")) {
+    throw new Error(`the near name of an unreached std function is missing:\n${on[4].diags}`);
+  }
+  if (hits < 1) throw new Error("CONTROL — no std module was replayed");
+});
+
+// A dependency binding with no annotation is typed by its uses, and the function holding the deciding
+// one may be a function the parse leaves out. Each program reads such a binding, never names its
+// writer, and must check as it does with std whole.
+const PROBE = `print("row"); export const rowed = []
+export function rowPush(s: string) { rowed.push(s) }
+let seen = []
+export function seenPush(s: string) { seen.push(s) }
+export function seenAll() { return seen }
+let total = 0
+export function totalSet(v: i64) { total = v }
+export function totalGet() { return total }
+const held = { f: [] }
+export function heldPush(s: string) { held.f.push(s) }
+export function heldGet() { return held }
+const sent = []
+function sendTo(xs: string[], s: string) { xs.push(s) }
+export function sentPush(s: string) { sendTo(sent, s) }
+export function sentGet() { return sent }
+export const lent = []
+const fetched = sentGet()
+export function fetchedPush(s: string) { fetched.push(s) }
+export function lentGet() { return lent }
+`;
+const PROBE_ALIAS = `import { lent as mine } from "std:probe"
+export { lentGet } from "std:probe"
+const total = 5
+export function lentPush(s: string) { mine.push(s) }
+export function five() { return total }
+`;
+const PROBES: [string, string, string][] = [
+  ["rowed", "rowed.push(1)", "expected string"],
+  ["seenAll", "seenAll().push(1)", "expected string"],
+  ["totalGet", "const n: i32 = totalGet()\nprint(n)", "expected i32, got i64"],
+  ["heldGet", "heldGet().f.push(1)", "expected string"],
+  ["sentGet", "sentGet().push(1)", "expected string"],
+  ["lentGet", "lentGet().push(1)", "expected string"],
+];
+
+test("dependency reach: a binding an unreached function types keeps that type", { skip: !ENABLED }, () => {
+    for (const [name, body, want] of PROBES) {
+      const g = fixed(name, `import { ${name} } from "std:probe"\nimport { five } from "std:alias"\nprint(five())\n${body}\n`, {
+        "std:probe": PROBE,
+        "std:alias": PROBE_ALIAS,
+      });
+      const [lazy, whole] = [1, 0].map((on) => {
+        const exp = instance(0);
+        exp.setLazyCheck(on);
+        return run(exp, g, "check").diags;
+      });
+      if (lazy !== whole || !whole.includes(want)) {
+        throw new Error(
+          `${name}: want (std whole)\n${whole}\ngot (std filtered)\n${lazy}`,
+        );
+      }
+    }
   });
