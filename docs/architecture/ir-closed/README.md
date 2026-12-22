@@ -157,7 +157,7 @@ A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
 depth, and the `else` cannot take that member either, the test is refused by name
 (`compiler/ir_eq.vl:isRootMode`). So is a test of a union of maps stored alike that differ in key
-or in being a set (`compiler/check_type_test.vl:alikeWhy`). The arm counts as reading it
+or in being a set (`compiler/check_type_test.vl:testWhy`). The arm counts as reading it
 where the function, or the module's top level, names the value anywhere but bare as a type test's operand
 or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
 of a box and reads a nested record a field at a time, so neither is apart. A list or

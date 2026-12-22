@@ -10,13 +10,7 @@ import { fieldRowIsStr } from "./emit_atom_kinds"
 import { mapShapeFoldSet } from "./map_shapes"
 import { mapArmShapeOfTy } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
-import {
-  alikeWhy,
-  apartWhy,
-  typeArmReads,
-  typeCovers,
-  typeTest,
-} from "./check_type_test"
+import { testWhy, typeArmReads, typeTest } from "./check_type_test"
 import { quoteLex } from "./emit_base"
 import { internAtom } from "./emit_lit_atoms"
 import { i32ToStr } from "./ast"
@@ -89,8 +83,6 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { TyMap, listArmFitAcrossReps, tyAt } from "./check_types"
-import { isTestBrandApart } from "./check_narrow_flow"
 import { tyPackedElem } from "./tyquery"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
@@ -1275,7 +1267,9 @@ export function isClassesOf(
       const own = isBoxTagOf(m, q.ttBase[i])
       isAdd(out, own, m, m, if a == null { s } else { a.uaPayloadRep })
       // A list whose rep a twin list shares may also ride the twin's tag; one of maps keeps its own.
-      if a != null && a.uaTag != own && !(tyAt(listLeafTyOf(m)) is TyMap) {
+      if a != null
+        && a.uaTag != own
+        && !(repNodeAt(repNodeOfTy(listLeafTyOf(m))) is RMap) {
         isAdd(out, a.uaTag, m, m, a.uaPayloadRep)
       }
     }
@@ -1349,8 +1343,6 @@ function isHeldMembers(ms: i32[], nul: boolean[], r: i32): i32[] {
 // `isPlan` of a value of type `v` at rep `r` against `t` as far as types alone settle it, which stands
 // before the program's rows do: `IS_TEST` where a box holds a record, whose rows may be wider.
 export function isStaticAns(v: i32, r: i32, t: i32): i32 {
-  // A brand never holds a value of another or of its base (T10.2).
-  if isTestBrandApart(v, t) { return IS_NEVER }
   const all = isMs(v)
   const q0 = typeTest(all, all, [], true)
   const boxed = r < 0 || isBoxed(r)
@@ -1577,7 +1569,7 @@ function isReadAs(p: IsPart, b: i32): boolean {
     const m = q.ttMs[i]
     const r = if boxed { repNodeOfTy(m) } else { isInnerRep(p.ipRep) }
     // A read of a member the test covers keeps the member's own type.
-    let ok = q.ttFit[i] == IS_NEVER || typeCovers(m, p.ipTs)
+    let ok = q.ttFit[i] == IS_NEVER || q.ttKeeps[i]
     for t in q.ttTo[i] {
       const rt = repNodeOfTy(t)
       if !ok && repNodeAt(r) is RRecord && repNodeAt(rt) is RRecord {
@@ -1656,7 +1648,9 @@ function isApart(v: i32, r: i32, t: i32, to: i32, kept: boolean): i32 {
         }
         ok = ok || as
       } else {
-        ok = ok || isAllStoredAs(c.icRep, m, tos) || kept && isKept(m, ts)
+        ok = ok
+          || isAllStoredAs(c.icRep, m, tos)
+          || kept && isKept(m, q.ttAcross[i])
       }
       if !ok { return m }
       i = i + 1
@@ -1665,14 +1659,10 @@ function isApart(v: i32, r: i32, t: i32, to: i32, kept: boolean): i32 {
   return -1
 }
 
-// Whether `m` is a map, or a list whose elements no literal set of `ts` narrows.
-function isKept(m: i32, ts: i32[]): boolean {
+// Whether `m` is a map, or a list no tested literal set narrows the elements of (`across`).
+function isKept(m: i32, across: boolean): boolean {
   const k = isKindOf(repNodeOfTy(m))
-  if k != 10 { return k == 11 }
-  for t in ts {
-    if listArmFitAcrossReps(m, t) != 0 { return false }
-  }
-  return true
+  return k == 11 || k == 10 && !across
 }
 
 // Whether each value of member `m` at rep `r` is stored as one of `tos` it belongs to: as each it
@@ -1697,7 +1687,7 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
 export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
   const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
   const m = isApart(v, r, t, to, true)
-  if m >= 0 { return emitFailAt(apartWhy("is", t, m), at) }
+  if m >= 0 { return emitFailAt(testWhy("is", t, [m]), at) }
   return if isApart(v, r, t, to, false) >= 0 { IS_ARM } else { IS_ROOT }
 }
 
@@ -1706,13 +1696,13 @@ export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
 export function isCastWhy(v: i32, r: i32, t: i32, out: i32): string {
   if !isBoxed(r) { return "" }
   const m = isApart(v, r, t, t, false)
-  if m >= 0 { return apartWhy("as", t, m) }
+  if m >= 0 { return testWhy("as", t, [m]) }
   if !(repNodeAt(isInnerRep(out)) is RRecord) { return "" }
   // A box of a record wider than `t` holds no value of `t`'s struct.
   for a in armOwnArmsOf(unionTyOfRecv(v)) {
     const own = recHeapOf(repNodeOfTy(a)) == recHeapOf(repNodeOfTy(t))
     if !own && typeTest([a], [a], [t], false).ttFit[0] == IS_ALWAYS {
-      return apartWhy("as", t, a)
+      return testWhy("as", t, [a])
     }
   }
   return ""
@@ -1751,7 +1741,7 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
   }
   if n is RList || n is RMap || n is RRecord {
-    const why = if n is RMap { alikeWhy(ms, t) } else { "" }
+    const why = if n is RMap { testWhy("alike", t, ms) } else { "" }
     if why != "" { return emitFail(why) }
     const ps = isPartsOf(ms, r, t)
     let all = if ps.length == 0 && !(n is RRecord) { IS_NEVER } else { IS_ALWAYS }

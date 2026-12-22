@@ -19,6 +19,7 @@ import {
   TyMap,
   TyNullable,
   TyObj,
+  listArmFitAcrossReps,
   mkNullableTy,
   nomNameOfTy,
   objFieldType,
@@ -76,6 +77,10 @@ export type TypeTest = {
   ttTo: i32[][],
   ttVal: i32[],
   ttValTo: i32[][],
+  // Of a `part`, whether a read under a passed test keeps the member (`typeCovers`).
+  ttKeeps: boolean[],
+  // Whether the member is a list whose elements a tested literal set narrows (`listArmFitAcrossReps`).
+  ttAcross: boolean[],
   // The parts a content test of one tested member visits: a field's name, "" for elements or
   // values, the members the part may be (none where the value lacks it), those it is tested against,
   // and the string type a literal is stored at beside another record's string.
@@ -104,6 +109,8 @@ export function typeTest(
     ttTo: [],
     ttVal: [],
     ttValTo: [],
+    ttKeeps: [],
+    ttAcross: [],
     ttNames: [],
     ttFrom: [],
     ttInto: [],
@@ -121,9 +128,11 @@ export function typeTest(
     let val = 0
     const to: i32[] = []
     const valTo: i32[] = []
+    let across = false
     for t in q.ttTs {
+      across = across || listArmFitAcrossReps(m, t) != 0
       const f = typeFit(m, all, t)
-      const v = if f == TT_NONE && !numLands(m, t) { valueFit(m, t) } else { TT_NONE }
+      const v = if f == TT_NONE && !numLands(m, t) { valueFit(m, t, []) } else { TT_NONE }
       const best = if part && f == TT_NONE { v } else { f }
       if best != TT_NONE {
         to.push(t)
@@ -137,6 +146,8 @@ export function typeTest(
     q.ttTo.push(to)
     q.ttVal.push(val)
     q.ttValTo.push(valTo)
+    q.ttKeeps.push(part && typeCovers(m, q.ttTs, []))
+    q.ttAcross.push(across)
   }
   if q.ttTs.length == 1 { typeParts(q, q.ttTs[0]) }
   return q
@@ -169,7 +180,7 @@ function typeFit(m: i32, all: i32[], t: i32): i32 {
 
 // How the values of `m` fit `t`, whatever each is stored as: a literal under its base, and a list,
 // map of one key type or record whose every field may hold one of `t`'s by its content.
-function valueFit(m: i32, t: i32): i32 {
+function valueFit(m: i32, t: i32, open: i32[]): i32 {
   const mt = tyAt(m)
   const tt = tyAt(t)
   if mt is TyLit {
@@ -179,25 +190,23 @@ function valueFit(m: i32, t: i32): i32 {
     if nomNameOfTy(m) != nomNameOfTy(t) { return TT_NONE }
     for nm in tt.objFieldNames {
       const f = objFieldType(mt, nm)
-      if f < 0 || !mayFit(f, objFieldType(tt, nm)) { return TT_NONE }
+      if f < 0 || !mayFit(f, objFieldType(tt, nm), open) { return TT_NONE }
     }
     return TT_PARTLY
   }
   return if typeKid(m, t) >= 0 { TT_PARTLY } else { TT_NONE }
 }
 
-// The pairs `mayFit` is comparing, outermost first: a recursive record's own pair may fit.
-const mayFitOpen: i32[] = []
-
-// Whether some value of field type `a` may belong to `b`.
-function mayFit(a: i32, b: i32): boolean {
+// Whether some value of field type `a` may belong to `b`. `open` holds the pairs being compared,
+// outermost first: a recursive record's own pair may fit.
+function mayFit(a: i32, b: i32, open: i32[]): boolean {
   let i = 0
-  while i + 1 < mayFitOpen.length {
-    if mayFitOpen[i] == a && mayFitOpen[i + 1] == b { return true }
+  while i + 1 < open.length {
+    if open[i] == a && open[i + 1] == b { return true }
     i = i + 2
   }
-  mayFitOpen.push(a)
-  mayFitOpen.push(b)
+  open.push(a)
+  open.push(b)
   const ms = typeMembers([a])
   let ok = false
   for m in ms {
@@ -206,11 +215,11 @@ function mayFit(a: i32, b: i32): boolean {
         || tyAt(t) is TyFunc
         || numLands(m, t)
         || typeFit(m, ms, t) != TT_NONE
-        || valueFit(m, t) != TT_NONE
+        || valueFit(m, t, open) != TT_NONE
     }
   }
-  mayFitOpen.pop()
-  mayFitOpen.pop()
+  open.pop()
+  open.pop()
   return ok
 }
 
@@ -227,38 +236,29 @@ function typeKid(m: i32, t: i32): i32 {
 }
 
 // Whether every value of member `m` belongs to one of `ts`, a list or map by its elements' or values'
-// types: a read under a passed test then keeps `m`.
-export function typeCovers(m: i32, ts: i32[]): boolean {
+// types: a read under a passed test then keeps `m`. `open` holds the pairs being compared: a
+// recursive list's own pair is covered.
+function typeCovers(m: i32, ts: i32[], open: i32[]): boolean {
   for t in ts {
-    if typeFit(m, [m], t) == TT_COVERED || valueFit(m, t) == TT_COVERED {
+    if typeFit(m, [m], t) == TT_COVERED || valueFit(m, t, []) == TT_COVERED {
       return true
     }
     const k = typeKid(m, t)
+    let i = 0
+    while i + 1 < open.length {
+      if open[i] == m && open[i + 1] == t { return true }
+      i = i + 2
+    }
     let all = k >= 0
     if all {
       for e in typeMembers([k]) {
-        all = all && typeCovers(e, typeMembers([typeKid(t, t)]))
+        all = all
+          && typeCovers(e, typeMembers([typeKid(t, t)]), [...open, m, t])
       }
     }
     if all { return true }
   }
   return false
-}
-
-// Why a value of maps `ms` stored alike cannot be told to be a `t`: one is a set or keyed apart from
-// `t` where another is not; else "".
-export function alikeWhy(ms: i32[], t: i32): string {
-  let stray = -1
-  let any = false
-  for m in ms {
-    if typeKid(m, t) >= 0 { any = true } else { stray = m }
-  }
-  if !any || stray < 0 || !(tyAt(stray) is TyMap) { return "" }
-  return "emitProgram: a test of `"
-    + tyToStrUser(t)
-    + "` cannot tell it from `"
-    + tyToStrUser(stray)
-    + "`, which is stored alike here"
 }
 
 // Whether number type `m` holds the integer `text` exactly.
@@ -365,18 +365,33 @@ function asksOnly(ix: i32, k: i32): boolean {
   return nodeAt(n.binLeft) is NullLit || nodeAt(n.binRight) is NullLit
 }
 
-// The refusal of a type test (`is`) or cast (`as`) of `t` that passes values of member `m`, stored
-// apart from the type the passed value is read at.
-export function apartWhy(op: "is" | "as", t: i32, m: i32): string {
+// Why a test (`is`), a cast (`as`) or a content test of maps stored `alike` of `t` cannot be
+// answered for the members `ms`, else "": a value that passes is stored apart from the type it is
+// read at, or one map is a set or keyed apart from `t` where another is not.
+export function testWhy(op: "is" | "as" | "alike", t: i32, ms: i32[]): string {
+  if op == "alike" {
+    let stray = -1
+    let any = false
+    for m in ms {
+      if typeKid(m, t) >= 0 { any = true } else { stray = m }
+    }
+    if !any || stray < 0 || !(tyAt(stray) is TyMap) { return "" }
+    return "emitProgram: a test of `"
+      + tyToStrUser(t)
+      + "` cannot tell it from `"
+      + tyToStrUser(stray)
+      + "`, which is stored alike here"
+  }
   const s = "emitProgram: `" + op + " " + tyToStrUser(t) + "`"
+  const m = tyToStrUser(ms[0])
   if op == "is" {
     return s
       + " passes some values of member "
-      + tyToStrUser(m)
+      + m
       + ", which is stored apart from the type the narrowed value is read as"
   }
   return s
     + " cannot yield member "
-    + tyToStrUser(m)
+    + m
     + " here: it is stored apart from the target; test the value with `is` and convert it"
 }
