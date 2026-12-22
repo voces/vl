@@ -7,7 +7,12 @@
 import {
   atomConvOp,
   boxHeapUnboxTail,
+  emitAtomListToStrTop,
+  emitClampIdx,
   emitNumOpOf,
+  emitScalarListWidenTop,
+  listBoxTail,
+  litSegOf,
   strToAtomTail,
 } from "./wasmEmit"
 import {
@@ -21,8 +26,10 @@ import {
   KEY_OP_IDENT,
   eqRecField,
   eqRecRow,
+  eqRepKind,
   eqRepNullSentinel,
   eqRepNumKind,
+  eqRepSlot,
   eqRepWrapIdx,
   eqRowRepFn,
   eqUnionSide,
@@ -44,11 +51,7 @@ import {
   listRepHeaps,
   mapValKeyLocal,
 } from "./ir_eq"
-import {
-  capturedNulListCellRead,
-  catListKindOfBin,
-  catSlotOfBin,
-} from "./emit_fn_scans"
+import { capturedNulListCellRead } from "./emit_fn_scans"
 import {
   BOX_ARM_ANY,
   BundlePick,
@@ -59,17 +62,10 @@ import {
   MISC_MEMORY_FILL,
   PARTIAL_UNROLL_COPIES,
   PrintArm,
-  SPREAD_ORDINAL_CAP,
   VT_ANYREF,
   armIndexWriteNoWrapper,
   armRecvPush,
-  arrLitChunkStart,
-  arrLitChunkStep,
-  arrLitDataStoreAt,
-  arrLitShortTail,
   arrLitWrap,
-  arrNewDefaultTail,
-  arrNewTail,
   boxHead,
   boxNew,
   boxNewDirect,
@@ -78,8 +74,6 @@ import {
   boxPayloadAs,
   boxTagIsTail,
   callRefEnvOpen,
-  catBackIdxOf,
-  catWrapIdxOf,
   cmMapTy,
   coalNulRefBranch,
   coalNulRefOpen,
@@ -104,6 +98,8 @@ import {
   fbArrayGet,
   fbArrayInitData,
   fbArrayLen,
+  fbArrayNew,
+  fbArrayNewData,
   fbArrayNewDefault,
   fbArrayNewFixed,
   fbArraySet,
@@ -177,6 +173,7 @@ import {
   fbRefNullStruct,
   fbRefNullValtype,
   fbRefTest,
+  fbRefValtype,
   fbResetLazyFrame,
   fbReturn,
   fbReturnCall,
@@ -317,7 +314,6 @@ import {
   RInitProgress,
   RIsStaged,
   RJoinNull,
-  RListCat,
   RListClear,
   RListCopy,
   RListEmpty,
@@ -325,9 +321,9 @@ import {
   RListFitIs,
   RListGet,
   RListIsAcross,
+  RListJoin,
   RListLen,
   RListNew,
-  RListNewDefault,
   RListPop,
   RListPush,
   RListPushMany,
@@ -369,7 +365,6 @@ import {
   RSharedFieldSet,
   RSharedRead,
   RSimd,
-  RSpread,
   RStage,
   RStashSet,
   RStrOp,
@@ -429,16 +424,7 @@ import {
 } from "./ir"
 import {
   armIndexWriteArmsOf,
-  arrLitDataOpen,
-  arrLitDataSegLeaves,
-  arrLitDataTry,
-  arrLitElemIsConst,
-  arrLitIsForIter,
-  arrLitLongRouteOf,
   arrLitMarkOf,
-  arrNewFillStep,
-  arrNewLenStash,
-  arrNewPlanOf,
   asFailReport,
   asMapProbeTrapTail,
   atomArmBoxTail,
@@ -502,9 +488,6 @@ import {
   printAtomTail,
   pushRecvCastSet,
   recCopyPureEmit,
-  spreadBoxedGroupTail,
-  spreadGroupSlotAt,
-  spreadGroupStash,
   strToAtomSoleTail,
   svSyncRecv,
   variantCopyEmit,
@@ -512,14 +495,12 @@ import {
 } from "./wasmEmit"
 export {
   arrLenHoistOf,
-  catWidenTail,
   coerceTail,
   emitClosureValue,
   emitListIdxGuardHoisted,
   emitStaleBoxRetag,
   idxStoreHoistOf,
   idxStoreTail,
-  listCatOperandTail,
   listEqOperandTail,
   listFitGrowLenClose,
   listOpRecvHeld,
@@ -574,8 +555,6 @@ import {
   irOnceRefSlot,
   irOnceSlot,
   irOnceSlotAt,
-  lcatScr,
-  leqIScr,
   mapI32KeyLocal,
   mapScr,
   numCastStashSlot,
@@ -626,9 +605,6 @@ import {
   isRecvStashSlot,
   nulNicheBoxSlot,
   objOrderStashSlot,
-  spreadDstBackSlot,
-  spreadDstIdSlot,
-  spreadJoinTmpSlot,
   widenTmpSlot,
 } from "./emit_if_arm_values"
 import { irEffectPure, irRhsEffect } from "./ir_effect"
@@ -700,6 +676,7 @@ import {
   sharedArmAtomTexts,
   sharedArmBoxTagOf,
   sharedUnionFieldPlan,
+  spreadSrcAtomTexts,
   stmtAssignsName,
   structIndexOfExpr,
   structIndexOfObjCtx,
@@ -720,7 +697,6 @@ import {
 } from "./emit_ty_canon"
 import { memNarrowVariantIndex } from "./emit_local_scope"
 import {
-  elabSpreadNote,
   luOvEnter,
   luOvLeave,
   storageReadEnter,
@@ -774,9 +750,9 @@ import {
   mkStr,
   nodeAt,
   nodeChildren,
-  spreadArgOf,
 } from "./ast"
 import {
+  LIT_PART,
   NEW_FIXED_MAX,
   isRecvStagedIx,
   isRecvStagedNonNull,
@@ -816,8 +792,6 @@ import {
   sFieldIndex,
 } from "./emit_struct_order"
 import {
-  ALD_STR,
-  ForLitHoistTys,
   MapGetOrArm,
   MapUnionPlan,
   OptLeafArm,
@@ -830,22 +804,12 @@ import {
   armHeapOf,
   armSiteUName,
   armWrapLocal,
-  arrLitChunkPlanOf,
-  arrLitDataBackOf,
-  arrLitDataWrapOf,
-  arrLitPrologue,
-  arrLitShortWhy,
-  arrLitUnionLongSlot,
-  arrLitVariantLongSlot,
-  arrLitVariantSlot,
   asPropNicheHeapOf,
   atomEqPlanOf,
   atomIsRefKind,
-  chunkKindOf,
   condFoldsTrue,
   fieldNullOwnOf,
   forLitConstStrOf,
-  forLitHoistTysOf,
   hoistWrapTyOfRow,
   idxRowsOn,
   idxSpanOn,
@@ -900,16 +864,12 @@ import {
   nullRetPlanOf,
 } from "./emit_plan_null"
 import {
-  ArrLitArm,
   ForInLoop,
-  arrLitRefLongSlot,
-  arrLitRefShortSlot,
   forInLoopAt,
   forInPairSlotOf,
   idxStorePlanOf,
   listFitElemKind,
-  spreadBackIdx,
-  spreadPlanOf,
+  listLitCap,
   spreadWrapIdx,
 } from "./emit_plan_list"
 import { repSlotOfKind } from "./emit_rep_slot"
@@ -933,11 +893,20 @@ import {
   FC_NUL_LIT_UNION,
   FC_NUL_STR,
   FC_STR,
+  LBK_F32_LIST,
+  LBK_F64_LIST,
+  LBK_I64_LIST,
+  LBK_REF,
+  LBK_STR_LIST,
+  LBK_U8_LIST,
+  LBK_V128_LIST,
   LIST_OPEN_CAP,
   ListKind,
   MAP_OP_CLEAR,
   MAP_OP_FIND,
   MF_VALS,
+  PK_I16,
+  PK_U16,
   VKind,
   aTy,
   bankSpanRow,
@@ -976,18 +945,16 @@ import {
   gIrShadow,
   gMapDeletes,
   gPromoOk,
-  gStrPoolIx,
   gTestClaimRefusal,
   globalStmts,
   helpBoxPayloadFn,
   helpListCopyFn,
   ia64Ty,
-  lTy,
-  liKinds,
   listIdxScratchBase,
   localIsRef,
   localStructIdx,
   markFnAddrTaken,
+  rlBackIdx,
   rlWrapIdx,
   sFieldStart,
   sHeapIdx,
@@ -1001,12 +968,10 @@ import {
   unionSinkBase,
   variantHeap,
 } from "./emit_state"
-import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { i32ListHas } from "./listutil"
 import { bundleParamOfRead } from "./emit_bundle"
-import { spreadSlotIdOf } from "./emit_collect"
 import { fieldRowKind } from "./emit_eq_rows"
 import {
   sharedFieldArmAtomKind,
@@ -1657,12 +1622,6 @@ function lwRowJoinCheck(rj: RefJoin, nul: boolean, t: i32, who: string) {
     lwTempBuilt[t] = h
   }
   return h
-}
-
-// Legacy's spread plan for literal `at` (`spreadPlanOf`); its wrapper row is checked where the
-// spread is built (`lwRowBuilt`).
-function lwRowSpreadPlan(at: i32, fnIx: i32, lb: ListBuild) {
-  return spreadPlanOf(at, fnIx, lb)
 }
 
 // The struct row `structIndexOfExpr` reads node `x` at, read off receiver `o`.
@@ -2643,7 +2602,6 @@ function rhs(r: Rhs, tail: boolean) {
       fbI32Bin(70)
     }
     RCoerce |
-      RListCat |
       RListGet |
       RListLen |
       RListPop |
@@ -2772,7 +2730,6 @@ function rhs(r: Rhs, tail: boolean) {
     RMakeRec => makeRec(r)
     RMapOp => mapOp(r)
     RListNew => listNew(r)
-    RListNewDefault => listNewDefault(r)
     RFreshEmpty => {
       if r.lfrRead.length > 0 {
         irLOpnd(r.lfrRead[0])
@@ -2819,7 +2776,7 @@ function rhs(r: Rhs, tail: boolean) {
     RHolderPick => holderPick(r)
     RRecMember => recMember(r)
     RMakeList => makeList(r)
-    RSpread => spreadList(r)
+    RListJoin => listJoin(r)
     RMapNew => {
       leaf()
       emitMapNew(mapNewShapeOf(r.mnAt, lw.irAt))
@@ -4764,19 +4721,57 @@ function recoverRead(r: RRecover) {
   return 0
 }
 
-// `RListNew`: legacy's `__array_new__` arm in `emitArrayNewIntr`'s order: the length and its
-// stash, the fill one fill depth in, then the allocation at `arrNewPlanOf`'s pair.
-function listNew(r: RListNew) {
-  const c = nodeAt(r.lnAt)
-  if !(c is Call) || c.callArgs.length != 2 { return irLMiss("array new node") }
-  const pl = arrNewPlanOf(r.lnAt, c.callArgs[1], lw.irAt)
-  if pl.anWhy != "" { return irLMiss("array new refused") }
+// The wrapper and backing heap types of a list stored at ref-list row `row`, or as rep `rep` stores
+// it where that is -1; [] for no list.
+export function listHeapsAt(row: i32, rep: i32): i32[] {
+  if row < 0 { return listRepHeaps(rep) }
+  return if row < rlWrapIdx.length && row < rlBackIdx.length { [rlWrapIdx[row], rlBackIdx[row]] } else { [] }
+}
+
+// `listHeapsAt` for the list the open temp holds, noted as the heap its value is built at.
+function dstListHeaps(row: i32, who: string): i32[] {
+  const v = lwDst()
+  const h = listHeapsAt(row, if v >= 0 { lw.irVars[v].vRep } else { -1 })
+  if h.length == 2 { lwRowBuilt(h[0], who) } else { irLMiss("list row") }
+  return h
+}
+
+// A local of its own at valtype `vt`, held from `holdOpen` to `holdClose`.
+type Hold = { hdVt: u8[], hdTag: i32, hdSlot: i32 }
+function holdOpen(vt: u8[]): Hold {
+  const tag = tempTagFor(vt)
+  return { hdVt: vt, hdTag: tag, hdSlot: irOnceSlotAt(vt, tag) }
+}
+function holdClose(h: Hold): i32 {
+  lwFreeTag.push(h.hdTag)
+  lwFreeVt.push(h.hdVt)
+  return 0
+}
+
+function i32Hold(): Hold { return holdOpen([127]) }
+// A hold of a non-null reference to heap `heap`.
+function refHold(heap: i32): Hold {
+  const vt: u8[] = []
+  const prev = wTarget(vt)
+  fbRefValtype(heap)
+  wTarget(prev)
+  return holdOpen(vt)
+}
+
+// `RListNew`: the length, held, then the backing it names, filled or zeroed, in its wrapper.
+function listNew(r: RListNew): i32 {
+  const h = dstListHeaps(r.lnRow, "array new")
+  if h.length != 2 { return -1 }
+  const n = i32Hold()
   irLOpnd(r.lnLen)
-  const slot = arrNewLenStash()
-  arrNewFillStep(1)
-  irLOpnd(r.lnFill)
-  arrNewFillStep(-1)
-  return arrNewTail(pl, slot)
+  fbLocalSet(n.hdSlot)
+  for v in r.lnFill { irLOpnd(v) }
+  fbLocalGet(n.hdSlot)
+  if r.lnFill.length == 0 { fbArrayNewDefault(h[1]) } else { fbArrayNew(h[1]) }
+  fbLocalGet(n.hdSlot)
+  fbLocalGet(n.hdSlot)
+  fbStructNew(h[0])
+  return holdClose(n)
 }
 
 // `RMemOp`: legacy's memory-management arm in `emitCallCoreMemOp`'s order.
@@ -4798,15 +4793,6 @@ function memOp(r: RMemOp): i32 {
     "ioWindowSet" | "ioWindow" | "ioWindowBytes" => ioArmTail(pl.moArm)
   }
   return if memOpIsVoid(pl.moArm) { 1 } else { 0 }
-}
-
-// `RListNewDefault`: legacy's `__array_new_default__` arm: the length and its stash, then the
-// zeroed allocation at `arrNewPlanOf`'s pair.
-function listNewDefault(r: RListNewDefault) {
-  const pl = arrNewPlanOf(r.ldAt, -1, lw.irAt)
-  if pl.anWhy != "" { return irLMiss("array new refused") }
-  irLOpnd(r.ldLen)
-  return arrNewDefaultTail(pl, arrNewLenStash())
 }
 
 // `RNumIntr`: its operands, then its instruction or integer select.
@@ -4901,214 +4887,254 @@ function listCopyChecked(r: RListCopy) {
   return 0
 }
 
-// `RMakeList`: legacy's build pair and prologue, then each element, then the short tail at the
-// arm `arrLitArmOf` names, in `emitArr`'s order.
+// `RMakeList`: a `for` iterable of constants reads its module constant; a literal past its cap
+// is stored element by element (`longList`); any other is one `array.new_fixed` in its wrapper.
 // An empty literal proven fixed or open holds its mark (`arrLitMarkOf`).
 function makeList(r: RMakeList) {
-  const fnIx = lw.irAt
-  const lb: ListBuild = { lbKind: r.mlKind, lbSlot: r.mlSlot }
-  arrLitPrologue(r.mlAt)
-  const arm = r.mlArm
-  // A `for` walk's iterable of constants reads its module list, as legacy's arm does, built here
-  // from the elements' immediates (`irForLitHoist`).
-  if arrLitIsForIter(r.mlAt) {
-    const g = irForLitHoist(r, fnIx, arm)
-    if g == -2 { return -1 }
-    if g >= 0 {
-      for e in r.mlElems { irLSkip(e) }
-      return fbGlobalGet(g)
-    }
-  }
-  // A long literal of constants is legacy's data segment, built from the AST's own literals: the
-  // operands, immediates the builder held it to, are left unwritten.
-  const la = if r.mlAt >= 0 && r.mlAt < P.nodes.length { nodeAt(r.mlAt) } else { null }
-  if (
-    arm != "ref"
-    && arm != "str"
-    && arrLitShortWhy(r.mlAt, fnIx, arm, r.mlElems.length) == "long"
-    && !(la is ArrayLit
-      && arrLitLongRouteOf(la.arrElems, fnIx, arm, lb.lbSlot) != "dataConst")
-  ) {
-    if !(la is ArrayLit) { return irLMiss("array long node") }
-    const a = la
-    for e in r.mlElems {
-      if !(e is OImm) { return irLMiss("array long element") }
-    }
-    if arrLitLongRouteOf(a.arrElems, fnIx, arm, lb.lbSlot) != "dataConst" {
-      return irLMiss("array long route")
-    }
-    // A leaf the data segment would write through the expression lowering is no constant here.
-    if !arrLitDataSegLeaves(a.arrElems, fnIx, arm, lb.lbSlot) {
-      return irLMiss("array long element not a constant leaf")
-    }
+  const h = dstListHeaps(r.mlRow, "list literal")
+  if h.length != 2 { return -1 }
+  const n = r.mlElems.length
+  const g = if r.mlIter { forIterConst(r, h) } else { -1 }
+  if g >= 0 {
     for e in r.mlElems { irLSkip(e) }
-    const d = arrLitDataTry(a.arrElems, fnIx, arm, lb.lbSlot)
-    if d < 0 { return -1 }
-    if d == 0 {
-      return emitFail(
-        "emitProgram: internal: a constant long literal declined its data segment",
-      )
-    }
-    return 0
+    return fbGlobalGet(g)
   }
-  // A long literal with computed elements is the segment of its constants, each computed element
-  // then stored into it in source order (`arrLitDataOpen`); a constant's immediate is unwritten.
-  if (
-    la is ArrayLit
-    && arm != "ref"
-    && arm != "str"
-    && arrLitShortWhy(r.mlAt, fnIx, arm, r.mlElems.length) == "long"
-    && arrLitLongRouteOf(la.arrElems, fnIx, arm, lb.lbSlot) == "dataComputed"
-  ) {
-    if la.arrElems.length != r.mlElems.length {
-      return irLMiss("array long element")
+  const w = litElemWidth(lw.irVars[lwDst()].vRep)
+  if n > listLitCap(w == 0) { return longList(r, h, w) }
+  for e in r.mlElems { irLOpnd(e) }
+  fbBacking(h[1], n)
+  fbI32Const(n)                                             // len
+  fbI32Const(if n == 0 { arrLitMarkOf(r.mlAt) } else { n }) // cap
+  fbStructNew(h[0])
+  return 0
+}
+
+// The byte width of an element of scalar list rep `l` in its backing, 0 for a list of references.
+function litElemWidth(l: i32): i32 {
+  const k = eqRepKind(l)
+  if k == LBK_U8_LIST {
+    const row = eqRepSlot(l)
+    return if row == PK_U16 || row == PK_I16 { 2 } else { 1 }
+  }
+  if k == LBK_V128_LIST { return 16 }
+  if k == LBK_I64_LIST || k == LBK_F64_LIST { return 8 }
+  return if k == LBK_REF || k == LBK_STR_LIST { 0 } else { 4 }
+}
+
+// List literal `r` past its operand cap, at heaps `h`: its backing read from a data segment of its
+// immediates, each `w` bytes, or zeroed where it has none, then every other element stored in
+// source order.
+function longList(r: RMakeList, h: i32[], w: i32) {
+  const n = r.mlElems.length
+  const parts: { b: u8[] }[] = [{ b: [] }]
+  let imms = 0
+  for e in r.mlElems {
+    if parts[parts.length - 1].b.length >= LIT_PART { parts.push({ b: [] }) }
+    let bits: i64 = 0
+    if w > 0 && e is OImm {
+      bits = e.oiBits
+      imms = imms + 1
     }
-    if !arrLitDataSegLeaves(la.arrElems, fnIx, arm, lb.lbSlot) {
-      return irLMiss("array long element not a constant leaf")
+    let j = 0
+    while j < w {
+      parts[parts.length - 1].b.push((bits & 255) as% i32)
+      bits = bits >>> 8
+      j = j + 1
     }
-    const dst = arrLitDataOpen(la.arrElems, fnIx, arm, lb.lbSlot)
-    if dst < 0 { return irLMiss("array long data") }
+  }
+  if imms > 0 { fbI32Const(0) }
+  fbI32Const(n)
+  if imms > 0 {
+    fbArrayNewData(h[1], litSegOf(parts, n * w))
+  } else {
+    fbArrayNewDefault(h[1])
+  }
+  if imms < n {
+    const dst = refHold(h[1])
+    fbLocalSet(dst.hdSlot)
     let i = 0
-    while i < r.mlElems.length {
-      if arrLitElemIsConst(la.arrElems[i]) {
-        irLSkip(r.mlElems[i])
-      } else {
-        arrLitDataStoreAt(dst, i)
-        irLOpnd(r.mlElems[i])
-        fbArraySet(arrLitDataBackOf(arm, lb.lbSlot))
+    for e in r.mlElems {
+      if w == 0 || !(e is OImm) {
+        fbLocalGet(dst.hdSlot)
+        fbI32Const(i)
+        irLOpnd(e)
+        fbArraySet(h[1])
       }
       i = i + 1
     }
-    fbLocalGet(dst)
-    fbRefAsNonNull()
-    return arrLitWrap(r.mlElems.length, arrLitDataWrapOf(arm, lb.lbSlot))
+    fbLocalGet(dst.hdSlot)
+    holdClose(dst)
   }
-  // A literal past its arm's chunk size builds in chunks, as the arm's legacy writer does
-  // (`arrLitChunkPlanOf`): opened before its elements, each element then the chunk's flush.
-  const rs = if arm == "ref" { lwRowRefLit(r, fnIx, lb) } else { -1 }
-  const cp = if arm != "ref" { arrLitChunkPlanOf(arm, lb.lbSlot) } else if rs >= 0 { arrLitChunkPlanOf(arm, rs) } else { null }
-  if cp != null && r.mlElems.length > cp.acMax {
-    const dst = arrLitChunkStart(
-      chunkKindOf(arm),
-      cp.acSlot,
-      cp.acBack,
-      r.mlElems.length,
-      false,
-    )
-    let coff = 0
-    let i = 0
-    for e in r.mlElems {
-      irLOpnd(e)
-      i = i + 1
-      coff = arrLitChunkStep(cp, dst, coff, i, r.mlElems.length)
-    }
-    fbLocalGet(dst)
-    fbRefAsNonNull()
-    return arrLitWrap(r.mlElems.length, cp.acWrap)
-  }
-  for e in r.mlElems { irLOpnd(e) }
-  if arm == "ref" && rs < 0 { return irLMiss("ref list slot") }
-  const mark = if r.mlElems.length == 0 { arrLitMarkOf(r.mlAt) } else { 0 }
-  return arrLitShortTail(
-    arm,
-    if arm == "ref" { rs } else { lb.lbSlot },
-    r.mlElems.length,
-    mark,
-  )
+  return arrLitWrap(n, h[0])
 }
 
-// The slot ref-list literal `r` builds at: a short arm's or its chunked twin's, else a variant or
-// union-box slot's per-element build; -1 for none. Its wrapper is checked against the
-// destination the literal lands in (`lwRowBuilt`).
-function lwRowRefLit(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
-  const s = lwRowRefLitAt(r, fnIx, lb)
-  if s >= 0 && s < rlWrapIdx.length {
-    lwRowBuilt(rlWrapIdx[s], "arrLitRefSlot")
-  }
-  return s
-}
-
-// `lwRowRefLit`'s slot, before its check.
-function lwRowRefLitAt(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
-  const sl = arrLitRefShortSlot(r.mlAt, fnIx, lb)
-  const vs = if sl >= 0 { sl } else { arrLitVariantSlot(r.mlAt, fnIx, lb) }
-  const ll = if vs >= 0 { vs } else { arrLitRefLongSlot(r.mlAt, fnIx, lb) }
-  const vl = if ll >= 0 { ll } else { arrLitVariantLongSlot(r.mlAt, fnIx, lb) }
-  if vl >= 0 { return vl }
-  if r.mlAt < 0 || r.mlAt >= P.nodes.length { return -1 }
-  const a = nodeAt(r.mlAt)
-  return if a is ArrayLit { arrLitUnionLongSlot(r.mlAt, a.arrElems, fnIx, lb) } else { -1 }
-}
-
-// `for` iterable `r`'s module list at arm `arm`, as legacy's hoist (`arrLitHoistGlobal`) builds
-// it, each element written alone (`forLitElemAt`); where one is none the IR can write, the list
-// builds as usual. Its global, -1 where it does not hoist, -2 on a miss.
-function irForLitHoist(r: RMakeList, fnIx: i32, arm: ArrLitArm): i32 {
-  const t = forLitHoistTysOf(arm)
+// The module constant of `for` iterable `r` at heaps `h`, or -1 where it is empty, past the operand
+// cap or holds an element no one constant instruction writes: the loop only reads the list.
+function forIterConst(r: RMakeList, h: i32[]): i32 {
+  const n = r.mlElems.length
   const a = if r.mlAt >= 0 && r.mlAt < P.nodes.length { nodeAt(r.mlAt) } else { null }
-  if !(a is ArrayLit) || a.arrElems.length != r.mlElems.length { return -1 }
-  let i = 0
-  while i < r.mlElems.length {
-    // An element no constant writes builds the list as usual: the loop only reads it, so the
-    // hoist is no more than legacy's saving, and asking legacy's would run its element writers.
-    if !forLitElemWrites(r.mlElems[i], t) { return -1 }
-    i = i + 1
-  }
-  if t.fhBack < 0 || !forLitHoistable(r.mlAt, a.arrElems) { return -1 }
-  // A global's read of a `const` string literal that is not pooled is no one constant: no hoist.
-  i = 0
-  while i < r.mlElems.length {
-    const e = r.mlElems[i]
-    const sx = if e is OVar && isTemp(e.ov) { forLitConstStrOf(a.arrElems[i], fnIx) } else { -1 }
-    if sx >= 0 {
-      const sn = if sx < P.nodes.length { nodeAt(sx) } else { null }
-      if !(sn is StrLit) || (gStrPoolIx[sn.strText] ?? -1) < 0 { return -1 }
-    }
-    i = i + 1
+  if n == 0 || n > NEW_FIXED_MAX || !(a is ArrayLit) || a.arrElems.length != n {
+    return -1
   }
   const init: u8[] = []
-  i = 0
-  while i < r.mlElems.length {
+  const prev = wTarget(init)
+  let ok = true
+  let i = 0
+  while ok && i < n {
     const one: u8[] = []
-    const prev = wTarget(one)
-    forLitElemAt(r.mlElems[i], a.arrElems[i], fnIx)
-    wTarget(prev)
-    if lwMiss != "" { return -2 }
-    if !forLitHoistAdd(one, init) { return -1 }
+    wTarget(one)
+    forIterElem(r.mlElems[i], a.arrElems[i])
+    ok = isOneConstIns(one)
+    for x in one { init.push(x) }
     i = i + 1
   }
-  // A variable's read that lowered to a constant is legacy's hoist too, but it reads the element.
-  for e in r.mlElems {
-    if e is OVar && !isTemp(e.ov) {
-      irLMiss("for iterable element")
-      return -2
-    }
-  }
-  return forLitHoistClose(init, r.mlElems.length, t)
+  wTarget(init)
+  fbArrayNewFixed(h[1], n)
+  arrLitWrap(n, h[0])
+  wTarget(prev)
+  return if ok { synthConstRefIdx(h[0], init) } else { -1 }
 }
 
-// Whether `for` iterable element `e` is one `forLitElemAt` writes as legacy's hoist
-// does: an immediate, a variable's read, or a string global's read.
-function forLitElemWrites(e: Opnd, t: ForLitHoistTys): boolean {
-  if !(e is OVar) || !isTemp(e.ov) { return true }
-  return tempRhs(e.ov) is RGlobalGet && t.fhBack >= 0 && t.fhForm == ALD_STR
+// Writes `for` iterable element `e` (node `x`) alone where it is an immediate, a string literal, or
+// a global's read, as the literal of the `const` it reads where it reads one; else nothing.
+function forIterElem(e: Opnd, x: i32) {
+  if !(e is OVar) { return irLOpnd(e) }
+  const r = if isTemp(e.ov) { tempRhs(e.ov) } else { null }
+  if !(r is RGlobalGet) || r.ggSym < 0 { return 0 }
+  const sx = forLitConstStrOf(x, lw.irAt)
+  if sx < 0 { return globalGetRhs(r) }
+  leaf()
+  return emitStrLitAt(sx, lw.irAt)
 }
 
-// Writes `for` iterable element `e` (node `x`) alone: a module `const`'s string literal for a
-// global's read of one, any other global's read as itself (each pure, skipped where the list
-// hoists), else the operand.
-function forLitElemAt(e: Opnd, x: i32, fnIx: i32) {
-  if e is OVar && isTemp(e.ov) {
-    const sx = forLitConstStrOf(x, fnIx)
-    if sx >= 0 {
-      leaf()
-      return emitStrLitAt(sx, fnIx)
-    }
-    const r = tempRhs(e.ov)
-    if !(r is RGlobalGet) { return irLMiss("for iterable element") }
-    return globalGetRhs(r)
+// `RListJoin`: every source, brought to the list's element (`joinSrcTail`), then held; a fresh
+// backing of their lengths' sum, each source copied in after the ones before it.
+function listJoin(r: RListJoin): i32 {
+  const h = dstListHeaps(r.jnRow, "list join")
+  if h.length != 2 { return -1 }
+  const rep = lw.irVars[lwDst()].vRep
+  const ls: Hold[] = []
+  const hs: i32[][] = []
+  let i = 0
+  while i < r.jnSrcs.length {
+    irLOpnd(r.jnSrcs[i])
+    if joinSrcTail(r, i, rep) < 0 { return -1 }
+    const g = if i < r.jnRows.length { listHeapsAt(r.jnRows[i], -1) } else { h }
+    if g.length != 2 { return irLMiss("list join row") }
+    hs.push(g)
+    i = i + 1
   }
-  return irLOpnd(e)
+  for g in hs { ls.push(refHold(g[0])) }
+  while i > 0 {
+    i = i - 1
+    fbLocalSet(ls[i].hdSlot)
+  }
+  const n = i32Hold()
+  const at = i32Hold()
+  const bk = refHold(h[1])
+  while i < ls.length {
+    fbLocalGet(ls[i].hdSlot)
+    fbStructGet(hs[i][0], 1)
+    if i > 0 { fbI32Bin(0x6a) }
+    i = i + 1
+  }
+  fbLocalTee(n.hdSlot)
+  fbArrayNewDefault(h[1])
+  fbLocalSet(bk.hdSlot)
+  i = 0
+  while i < ls.length {
+    fbLocalGet(bk.hdSlot)
+    if i == 0 {
+      fbI32Const(0)
+    } else {
+      if i > 1 { fbLocalGet(at.hdSlot) }
+      fbLocalGet(ls[i - 1].hdSlot)
+      fbStructGet(hs[i - 1][0], 1)
+      if i > 1 { fbI32Bin(0x6a) }
+      if i + 1 < ls.length { fbLocalTee(at.hdSlot) }
+    }
+    fbLocalGet(ls[i].hdSlot)
+    fbStructGet(hs[i][0], 0)
+    fbI32Const(0)
+    fbLocalGet(ls[i].hdSlot)
+    fbStructGet(hs[i][0], 1)
+    fbArrayCopy(h[1], hs[i][1])
+    i = i + 1
+  }
+  for l in ls { holdClose(l) }
+  return listWrapClose(h[0], bk, n, at)
+}
+
+// Wraps the backing held in `bk` as the list of wrapper `wrap` and length `n`, closing the holds.
+function listWrapClose(wrap: i32, bk: Hold, n: Hold, at: Hold): i32 {
+  fbLocalGet(bk.hdSlot)
+  fbLocalGet(n.hdSlot)
+  fbLocalGet(n.hdSlot)
+  fbStructNew(wrap)
+  for x in [bk, n, at] { holdClose(x) }
+  return 0
+}
+
+// A slice of a list of heaps `h`, its receiver, start and, where `end`, its end on the stack: the
+// range each bound clamps to, copied into a fresh list.
+export function listSliceTail(h: i32[], end: boolean): i32 {
+  const e = i32Hold()
+  const s = i32Hold()
+  const n = i32Hold()
+  const l = refHold(h[0])
+  const bk = refHold(h[1])
+  if end { fbLocalSet(e.hdSlot) }
+  fbLocalSet(s.hdSlot)
+  fbLocalTee(l.hdSlot)
+  fbStructGet(h[0], 1)
+  fbLocalSet(n.hdSlot)
+  emitClampIdx(s.hdSlot, n.hdSlot)
+  fbLocalSet(s.hdSlot)
+  if end { emitClampIdx(e.hdSlot, n.hdSlot) } else { fbLocalGet(n.hdSlot) }
+  fbLocalGet(s.hdSlot)
+  fbI32Bin(0x6b)
+  fbLocalTee(n.hdSlot)
+  fbI32Const(0)
+  fbLocalGet(n.hdSlot)
+  fbI32Const(0)
+  fbI32Bin(0x4a) // i32.gt_s
+  fbSelect()
+  fbLocalTee(n.hdSlot)
+  fbArrayNewDefault(h[1])
+  fbLocalTee(bk.hdSlot)
+  fbI32Const(0)
+  fbLocalGet(l.hdSlot)
+  fbStructGet(h[0], 0)
+  fbLocalGet(s.hdSlot)
+  fbLocalGet(n.hdSlot)
+  fbArrayCopy(h[1], h[1])
+  holdClose(l)
+  holdClose(e)
+  return listWrapClose(h[0], bk, n, s)
+}
+
+// Source `i` of join `r` of list rep `rep`, on the stack: recovered where its read is still
+// nullable, refreshed if a view, and converted to the list's element where it holds another.
+function joinSrcTail(r: RListJoin, i: i32, rep: i32): i32 {
+  const at = r.jnNodes[i]
+  if nulRecvNeedsRecover(at, lw.irAt) { fbRefAsNonNull() }
+  svSyncRecv(at, lw.irAt)
+  if !i32ListHas(r.jnOwn, i) || r.jnRow >= 0 && !r.jnBox { return 0 }
+  if r.jnBox { return listBoxTail(at, r.jnRow, lw.irAt) }
+  const to = listElemKind(rep)
+  if to == "str" {
+    return emitAtomListToStrTop(spreadSrcAtomTexts(at, lw.irAt))
+  }
+  return emitScalarListWidenTop(listElemKind(opRepOf(r.jnSrcs[i])), to)
+}
+
+// The kind a scalar list of rep `l` holds its elements at.
+function listElemKind(l: i32): VKind {
+  const k = eqRepKind(l)
+  if k == LBK_F64_LIST { return "f64" }
+  if k == LBK_I64_LIST { return "i64" }
+  if k == LBK_F32_LIST { return "f32" }
+  return if k == LBK_STR_LIST { "str" } else { "i32" }
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
@@ -5123,82 +5149,6 @@ function globalGetRhs(r: RGlobalGet) {
   globalRead(r.ggSym, r.ggNonNull)
   if r.ggNn > 0 { fbRefAsNonNull() }
   return 0
-}
-
-// `RSpread`: legacy's prologue, the source, then the group stash and join `emitArrSpread`'s plain
-// arm writes, read off the same plan. A minted literal no walk recorded (a variadic push's run)
-// keys its slots by the emission sequence, read here at the point legacy's arm reads it.
-function spreadList(r: RSpread) {
-  const fnIx = lw.irAt
-  const lb: ListBuild = { lbKind: r.spKind, lbSlot: r.spSlot }
-  arrLitPrologue(r.spAt)
-  if r.spBoxRow >= 0 { return spreadBoxedList(r, fnIx) }
-  const p = lwRowSpreadPlan(r.spAt, fnIx, lb)
-  if p.spWhy != "" || p.spSrcs.length != r.spSrcs.length {
-    return irLMiss("spread plan")
-  }
-  // A group the builder built at the literal's own kind is copied as it stands, not converted.
-  for d in r.spDone { p.spSrcKinds[d] = p.spKind }
-  // The pair is asked where legacy's arm asks it, before the groups, so a first ask mints in order.
-  const wrap = spreadWrapIdx(p.spKind, p.spRow)
-  const back = spreadBackIdx(p.spKind, p.spRow)
-  if wrap < 0 || back < 0 { return irLMiss("spread pair") }
-  lwRowBuilt(wrap, "spreadPlanOf")
-  // Each group's list, then its stash, in source order.
-  const seq = liKinds.length
-  const slots: i32[] = []
-  let g = 0
-  while g < r.spSrcs.length {
-    irLOpnd(r.spSrcs[g])
-    const gs = spreadGroupStash(p, r.spAt, g, r.spGroups[g], fnIx, seq)
-    if gs < 0 { return -1 }
-    slots.push(gs)
-    g = g + 1
-  }
-  return spreadJoinGroups(
-    r.spAt,
-    slots,
-    p.spGroupRows,
-    wrap,
-    back,
-    p.spKind,
-    p.spRow,
-    seq,
-  )
-}
-
-// `RSpread` along legacy's boxing arm: each group's list brought to the union-box row by
-// `spreadBoxedGroupTail` and stashed, then the join, as `emitArrSpreadBoxed` writes them.
-function spreadBoxedList(r: RSpread, fnIx: i32): i32 {
-  const row = r.spBoxRow
-  const kk: ListKind = "reflist"
-  const wrap = spreadWrapIdx(kk, row)
-  const back = spreadBackIdx(kk, row)
-  if wrap < 0 || back < 0 { return irLMiss("spread pair") }
-  lwRowBuilt(wrap, "spBoxRow")
-  if r.spAt < 0 || r.spAt >= P.nodes.length { return irLMiss("spread node") }
-  const a = nodeAt(r.spAt)
-  if !(a is ArrayLit) { return irLMiss("spread node") }
-  const seq = liKinds.length
-  const slots: i32[] = []
-  const rows: i32[] = []
-  let g = 0
-  while g < r.spSrcs.length {
-    irLOpnd(r.spSrcs[g])
-    const grp = r.spGroups[g]
-    let isSrc = false
-    for e in a.arrElems {
-      if spreadArgOf(e) == grp { isSrc = true }
-    }
-    if spreadBoxedGroupTail(grp, isSrc, row, fnIx) < 0 { return -1 }
-    const gs = spreadGroupSlotAt(r.spAt, g, kk, row, seq)
-    if gs < 0 { return -1 }
-    fbLocalSet(gs)
-    slots.push(gs)
-    rows.push(row)
-    g = g + 1
-  }
-  return spreadJoinGroups(r.spAt, slots, rows, wrap, back, kk, row, seq)
 }
 
 // The module global map walk receiver `recvIx` names, or -1: a bare name with no local in `fnIx`
@@ -6867,7 +6817,6 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       const id = b[i]
       rowOpenNote(id)
       siteArmMintAt(id)
-      spreadPairMintAt(id)
       spanOpen(id)
       // A valueless `return` after a call in its tail form writes nothing.
       if !(i > 0 && callReturns(b, i - 1)) {
@@ -8432,25 +8381,6 @@ function siteArmMintAt(id: i32) {
   return 0
 }
 
-// Asks the list pair of the spread literal whose groups' writing opens at node `id`
-// (`irSpreadPair`), as `emitArrSpread` asks it before its groups; a first ask mints it.
-function spreadPairMintAt(id: i32) {
-  const nt = lw.irSpreadPair[id]
-  if nt == null { return 0 }
-  if nt.sqBoxRow >= 0 {
-    spreadWrapIdx("reflist", nt.sqBoxRow)
-    spreadBackIdx("reflist", nt.sqBoxRow)
-    return 0
-  }
-  const lb: ListBuild = { lbKind: nt.sqKind, lbSlot: nt.sqSlot }
-  elabSpreadNote(nt.sqAt)
-  const p = lwRowSpreadPlan(nt.sqAt, lw.irAt, lb)
-  if p.spWhy != "" { return irLMiss("spread plan") }
-  spreadWrapIdx(p.spKind, p.spRow)
-  spreadBackIdx(p.spKind, p.spRow)
-  return 0
-}
-
 // Notes where node `id` began, where an element read's row opens at it (`irRowOpens`).
 function rowOpenNote(id: i32) {
   if lw.irHasRowOpens && lw.irRowOpens.has(id) { lwRowOpenAt[id] = curLen() }
@@ -9354,65 +9284,6 @@ export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsU
 export let irLoopOpenHook: (at: i32) => LoopOpened = loopOpenNone
 export let irLoopCloseHook: (n: LoopOpened) => i32 = loopCloseNone
 
-// List `+` at `binIx` once both operands are on the stack: one backing allocation sized
-// `lenA + lenB`, two `array.copy`s, one wrapper, through the i32 list's LEQI frame or the rep's
-// own LCAT frame. Legacy and the IR share it.
-export function listCatTail(binIx: i32, fnIx: i32): i32 {
-  const kind = catListKindOfBin(binIx, fnIx)
-  if kind <= 0 { return listCatWrite(leqIScr(), lTy(), aTy()) }
-  const slot = catSlotOfBin(binIx, fnIx)
-  const bA = lcatScr(kind, slot)
-  if bA < 0 {
-    // The scan and the emitter read ONE home (`catListKindOfBin`), so a missing frame is
-    // a desync rather than a program property — loud, never a write into a local the
-    // function never declared.
-    return emitFail(
-      "emitProgram: list concat frame was not reserved for this rep",
-    )
-  }
-  return listCatWrite(bA, catWrapIdxOf(kind, slot), catBackIdxOf(kind, slot))
-}
-
-// The concat over frame `bA` (A, B, out, n) of wrapper `wrap` and backing `back`.
-function listCatWrite(bA: i32, wrap: i32, back: i32): i32 {
-  fbLocalSet(bA + 1)   // B
-  fbLocalSet(bA + 0)   // A
-  fbLocalGet(bA + 0)
-  fbStructGet(wrap, 1) // lenA
-  fbLocalGet(bA + 1)
-  fbStructGet(wrap, 1) // lenB
-  fbI32Bin(106)        // i32.add
-  fbLocalSet(bA + 3)   // n = lenA + lenB
-  fbLocalGet(bA + 3)
-  fbArrayNewDefault(back)
-  fbLocalSet(bA + 2)   // out backing
-  // array.copy out 0 backingA 0 lenA
-  fbLocalGet(bA + 2)
-  fbI32Const(0)
-  fbLocalGet(bA + 0)
-  fbStructGet(wrap, 0)
-  fbI32Const(0)
-  fbLocalGet(bA + 0)
-  fbStructGet(wrap, 1)
-  fbArrayCopy(back, back)
-  // array.copy out lenA backingB 0 lenB
-  fbLocalGet(bA + 2)
-  fbLocalGet(bA + 0)
-  fbStructGet(wrap, 1)
-  fbLocalGet(bA + 1)
-  fbStructGet(wrap, 0)
-  fbI32Const(0)
-  fbLocalGet(bA + 1)
-  fbStructGet(wrap, 1)
-  fbArrayCopy(back, back)
-  // the result wrapper { out, n, n }
-  fbLocalGet(bA + 2)
-  fbLocalGet(bA + 3)
-  fbLocalGet(bA + 3)
-  fbStructNew(wrap)
-  return 0
-}
-
 // Member function `fe`'s closure identity (`cloDeclOf`) as an i32, for a compare against a
 // closure's field 2; `fe` is marked address-taken, as a closure of it would be.
 function cloDeclConstTail(fe: i32) {
@@ -9498,40 +9369,6 @@ function mapGetOrUnionBoxOpen(mslot: i32) {
   fbI32Bin(70)            // 0x46 i32.eq → null?
   fbIf(64)
   return 0
-}
-
-// Whether `for` iterable literal `arrIx` (elements `elems`) may hoist: a short, non-empty literal
-// whose every element may lower to one constant (`forLitElemIsConst`).
-function forLitHoistable(arrIx: i32, elems: i32[]): boolean {
-  if (
-    !arrLitIsForIter(arrIx)
-    || elems.length == 0
-    || elems.length > NEW_FIXED_MAX
-  ) {
-    return false
-  }
-  for e in elems {
-    if !forLitElemIsConst(e) { return false }
-  }
-  return true
-}
-
-// Appends element bytes `one` to the hoisted list's initializer `init`;
-// false, appending nothing, when `one` is not exactly one constant instruction.
-function forLitHoistAdd(one: u8[], init: u8[]): boolean {
-  if !isOneConstIns(one) { return false }
-  for x in one { init.push(x) }
-  return true
-}
-
-// Whether element `ix` may lower to one constant: a number or boolean literal, a string
-// literal, or a name (whose lowering `isOneConstIns` then decides).
-function forLitElemIsConst(ix: i32): boolean {
-  if arrLitElemIsConst(ix) { return true }
-  const x = unwrapParen(ix)
-  if x < 0 || x >= P.nodes.length { return false }
-  const e = nodeAt(x)
-  return e is StrLit || e is Ident
 }
 
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
@@ -9742,75 +9579,6 @@ function sharedArmTestTail(code: i32, vis: i32[], fis: i32[], i: i32) {
   return pushFieldStorage(code, uFieldStorageSlot(vis[a], fis[a]))
 }
 
-// Join a spread literal's item groups, each a list in its own frame slot, of (`kk`, `row`) or,
-// for a source whose element is a subtype of the row's, of that source's own row
-// (`groupRows`): allocate the destination once, then one `array.copy` per group in source order.
-function spreadJoinGroups(
-  arrIx: i32,
-  slots: i32[],
-  groupRows: i32[],
-  wrap: i32,
-  back: i32,
-  kk: ListKind,
-  row: i32,
-  seq: i32,
-) {
-  const sid = spreadSlotIdOf(arrIx)
-  if sid >= SPREAD_ORDINAL_CAP {
-    return emitFail(
-      "emitProgram: a spread literal's slot ordinal overflows its slot key",
-    )
-  }
-  const totL = if sid >= 0 { spreadJoinTmpSlot(2 * sid) } else { widenTmpSlot(2000 + 2 * seq) }
-  const offL = if sid >= 0 { spreadJoinTmpSlot(2 * sid + 1) } else { widenTmpSlot(2001 + 2 * seq) }
-  const dstL = if sid >= 0 { spreadDstIdSlot(kk, row, sid) } else { spreadDstBackSlot(kk, row, seq) }
-  fbI32Const(0)
-  fbLocalSet(totL)
-  let t = 0
-  while t < slots.length {
-    fbLocalGet(totL)
-    fbLocalGet(slots[t])
-    fbStructGet(spreadWrapIdx(kk, groupRows[t]), 1) // the group's logical length
-    fbI32Bin(106)                                   // 0x6a i32.add
-    fbLocalSet(totL)
-    t = t + 1
-  }
-  fbLocalGet(totL)
-  fbArrayNewDefault(back)
-  fbLocalSet(dstL)
-  // The result wrapper is built FIRST and left on the stack, so the `array.copy` runs below
-  // consume their own operands and nothing has to re-read it — `emitArrSlice`'s discipline.
-  // The backing rides a NULLABLE frame slot and the wrapper's field is not, so it recovers.
-  fbLocalGet(dstL)
-  fbRefAsNonNull()
-  fbLocalGet(totL)
-  fbLocalGet(totL)
-  fbStructNew(wrap)
-  fbI32Const(0)
-  fbLocalSet(offL)
-  let c = 0
-  while c < slots.length {
-    const gw = spreadWrapIdx(kk, groupRows[c])
-    fbLocalGet(dstL)   // dest backing
-    fbLocalGet(offL)   // dest offset
-    fbLocalGet(slots[c])
-    fbStructGet(gw, 0) // src backing
-    fbI32Const(0)      // src offset
-    fbLocalGet(slots[c])
-    fbStructGet(gw, 1) // count
-    fbArrayCopy(back, spreadBackIdx(kk, groupRows[c]))
-    if c + 1 < slots.length {
-      fbLocalGet(offL)
-      fbLocalGet(slots[c])
-      fbStructGet(gw, 1)
-      fbI32Bin(106) // i32.add
-      fbLocalSet(offL)
-    }
-    c = c + 1
-  }
-  return 0
-}
-
 // Construct an EMPTY map `Map()` onto `body`: every array the shared empty backing of its type.
 function emitMapNew(slot: i32) {
   if slot == -3 { return failMapValueType() }
@@ -9839,17 +9607,6 @@ function emitMapNew(slot: i32) {
   // struct, or the mv slot's (identical shape, vals field referencing the slot's wrapper).
   fbStructNew(mapTypeIdxOf(slot))
   return 0
-}
-
-// The module list of the `n` constants in `init`, at `t`'s backing and wrapper: its global, or
-// -1 where none is minted.
-function forLitHoistClose(init: u8[], n: i32, t: ForLitHoistTys): i32 {
-  const prev = wTarget(init)
-  fbArrayNewFixed(t.fhBack, n)
-  arrLitWrap(n, t.fhWrap)
-  wTarget(prev)
-  const g = synthConstRefIdx(t.fhWrap, init)
-  return if g < 0 { -1 } else { g }
 }
 
 // After read `k` of row `row`'s receiver `recvIx`: that header field into its local. A raw

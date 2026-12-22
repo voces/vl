@@ -208,7 +208,7 @@ so a body may add one.
   writes them on the node with the address plan: `primOperands` delivers each operand at its prim
   before the next runs. Readers `compiler/ir_lower.vl` and `compiler/ir_verify.vl`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
-  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
+  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forIterConst`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points

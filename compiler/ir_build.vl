@@ -205,7 +205,12 @@ import {
 } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
-import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
+import {
+  listLitCap,
+  popRecvIsList,
+  rangeConstIs,
+  rangeConstVal,
+} from "./emit_plan_list"
 import { blockHasContinueFor, globalIsNonConst } from "./emit_query"
 import {
   asgUnwidenPrim,
@@ -396,7 +401,6 @@ import {
   SReturn,
   SSetField,
   STrap,
-  SpreadPairNote,
   StrOp,
   TRAP_BLOCK_CUT,
   atomNullable,
@@ -527,9 +531,6 @@ import {
   armIndexWriteArmsOf,
   armSiteAtLitSet,
   arrCopyCallNamed,
-  arrLitElemIsConst,
-  arrLitLongRouteOf,
-  arrLitShortWhy,
   arrLitUnionLongSlot,
   arrLitVariantLongSlot,
   arrNewCallNamed,
@@ -780,7 +781,6 @@ import {
 } from "./emit_plan_union"
 import {
   SpreadPlan,
-  allocLitChunk,
   arrLitBuildAt,
   arrLitBuiltTyOf,
   arrLitRefLongSlot,
@@ -788,9 +788,7 @@ import {
   arrLitTyAt,
   arrLitUnionBoxSlot,
   spreadBoxDestRow,
-  spreadPairKnown,
   spreadPlanOf,
-  spreadRefPairKnown,
 } from "./emit_plan_list"
 import {
   annTyOf,
@@ -11716,7 +11714,7 @@ function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
 }
 
 // A list `.slice` on legacy's arm (`callIsArrSlice`): the receiver, then its i32 bounds.
-function listSliceRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
+function listSliceRhs(b: i32[], c: Call, m: Member): Rhs {
   const starts = [b.length]
   const v = irBExpr(b, m.memObj)
   if ibMiss != "" { return missRhsKept() }
@@ -11729,7 +11727,7 @@ function listSliceRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   for a in args {
     if repPrim(irBOpRep(a)) != "i32" { return missRhs("slice bound coercion") }
   }
-  const r: Rhs = { scV: ops[0], scArgs: args, scAt: ix }
+  const r: Rhs = { scV: ops[0], scArgs: args, scRecv: m.memObj }
   return r
 }
 
@@ -11815,7 +11813,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     return mapIterRhs(b, m, ix)
   }
   if !exprIsStrMethod(ix, ibFnIx, "slice") && callIsArrSlice(ix, ibFnIx) {
-    return listSliceRhs(b, c, m, ix)
+    return listSliceRhs(b, c, m)
   }
   let op: StrOp = "slice"
   if exprIsStrMethod(ix, ibFnIx, "cpLen") {
@@ -14926,7 +14924,7 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     return signedLitAt(unwrapParen(asg.binRight), dst)
   }
   // A literal in a pinned instance, or a float literal at f32, is the literal again at the
-  // destination width (`widenLitAt`).
+  // destination width.
   if litWidenArm(p.wpArm) && isSignedNumLit(ix) {
     return signedLitAt(unwrapParen(ix), dst)
   }
@@ -14984,7 +14982,7 @@ function neverWidened(b: i32[], v: Opnd, ix: i32, to: i32): Opnd {
   return numDeliver(b, v, ix, to)
 }
 
-// Two lists at the concat's rep, concatenated by legacy's concat (`listCatRouteOf` "plain").
+// List `+` `ix` as the join of its two sides, a narrower side at its own rep (`RListJoin`).
 function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
   const l0 = irBExpr(b, n.binLeft)
@@ -14995,14 +14993,30 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const lead = [l0]
   if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
   const l = lead[0]
-  // A widening concat's narrower side is a list at its own rep, widened by its tail (`catWidenTail`).
-  const ws = if catWidenTakes(ix, ibFnIx) { catWidenSideOfBin(ix, ibFnIx) } else { 0 }
+  const side = catWidenSideOfBin(ix, ibFnIx)
+  const ws = if catWidenTakes(ix, ibFnIx) { side } else { 0 }
   const lok = irBOpRep(l) == rep || ws == 1 && repNodeAt(irBOpRep(l)) is RList
   const rok = irBOpRep(r) == rep || ws == 2 && repNodeAt(irBOpRep(r)) is RList
   if !lok || !rok || !(repNodeAt(rep) is RList) {
     return irBMiss("list concat operand rep")
   }
-  return irBLetTemp(b, { ljL: l, ljR: r, ljAt: ix, ljWiden: ws }, ix, rep)
+  const row = refListSlotOfExpr(
+    if side == 1 { n.binRight } else { n.binLeft },
+    ibFnIx,
+  )
+  return irBLetTemp(
+    b,
+    {
+      jnSrcs: [l, r],
+      jnNodes: [n.binLeft, n.binRight],
+      jnRow: row,
+      jnRows: [],
+      jnBox: ws != 0 && row >= 0,
+      jnOwn: if ws == 0 { [] } else { [ws - 1] },
+    },
+    ix,
+    rep,
+  )
 }
 
 // `==`/`!=` over two values one `$eq` compares ([E3.1]): each operand built and held in written
@@ -15455,9 +15469,8 @@ function nulTestNullTy(b: i32[], bt: BinNulTest, ix: i32, rep: i32): Opnd {
   return o
 }
 
-// `__array_new__(n, fill)` as legacy's arm writes it (`arrNewPlanOf`): the length, the fill at the
-// list's element rep, then the allocation; `__array_new_default__` its own. A refused site is a
-// named miss.
+// `__array_new__(n, fill)`: the length, the fill at the list's element rep, then the allocation;
+// `__array_new_default__` its own. A refused site is a named miss.
 function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if n.callFn < 0 || n.callFn >= P.nodes.length {
     return irBMiss("array new callee")
@@ -15510,7 +15523,12 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if irBOpRep(v) != (if nulFill { repNodeOfTy(TY_I32) } else { se }) {
     return irBMiss("array new fill coercion")
   }
-  return irBLetTemp(b, { lnLen: len, lnFill: v, lnAt: ix }, ix, rep)
+  return irBLetTemp(
+    b,
+    { lnLen: len, lnFill: [v], lnRow: refListSlotOfExpr(ix, ibFnIx) },
+    ix,
+    rep,
+  )
 }
 
 // A memory-management intrinsic as legacy's arm writes it (`emitCallCoreMemOp`): its i32
@@ -15534,8 +15552,8 @@ function memOpRhs(b: i32[], c: Call, ix: i32): Rhs {
   return r
 }
 
-// `__array_new_default__(n)` as legacy's arm writes it (`arrNewPlanOf`): the length, then the
-// zeroed allocation. A refused site is a named miss.
+// `__array_new_default__(n)`: the length, then the zeroed allocation. A refused site is a named
+// miss.
 function arrNewDefault(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if arrNewWhyOf(ix, -1, ibFnIx) != "" { return irBMiss("array new refused") }
   if !(repNodeAt(rep) is RList) { return irBMiss("array new rep") }
@@ -15544,7 +15562,12 @@ function arrNewDefault(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if repPrim(irBOpRep(len)) != "i32" {
     return irBMiss("array new length coercion")
   }
-  return irBLetTemp(b, { ldLen: len, ldAt: ix }, ix, rep)
+  return irBLetTemp(
+    b,
+    { lnLen: len, lnFill: [], lnRow: refListSlotOfExpr(ix, ibFnIx) },
+    ix,
+    rep,
+  )
 }
 
 // The address plan of memory call `c` (`base` declared operands) over the fold rows this function
@@ -15888,7 +15911,7 @@ function freshRouteOf(e: i32, rep: i32): i32 {
   return if own >= 0 && convertKindOf(v, rep, -1, u) >= 0 { ROUTE_CONVERT } else { ROUTE_NONE }
 }
 
-// A list literal along legacy's short build (`arrLitArmOf`, `arrLitShortWhy`): an i32, f64, i64, f32,
+// A list literal at its build (`arrLitArmOf`): an i32, f64, i64, f32,
 // string, packed, v128 or plain ref list, each element delivered at the list's element rep. Every other
 // arm is a named miss.
 function arrayLit(
@@ -15925,15 +15948,8 @@ function arrayLit(
   const vslot = if vshort < 0 && arm == "ref" && short < 0 && lslot < 0 { arrLitVariantLongSlot(ix, ibFnIx, lb) } else { vshort }
   // …or a union-box slot's per-element build, each element boxed into the slot's union.
   const uslot = if arm == "ref" && short < 0 && vslot < 0 && lslot < 0 { arrLitUnionLongSlot(ix, n.arrElems, ibFnIx, lb) } else { -1 }
-  if (
-    arm == "ref"
-    && arrLitRefShortSlot(ix, ibFnIx, lb) < 0
-    && vslot < 0
-    && uslot < 0
-    && lslot < 0
-  ) {
-    return irBMiss("array ref")
-  }
+  const row = if short >= 0 { short } else if vslot >= 0 { vslot } else if lslot >= 0 { lslot } else { uslot }
+  if arm == "ref" && row < 0 { return irBMiss("array ref") }
   if (
     arm != "i32"
     && arm != "f64"
@@ -15946,25 +15962,8 @@ function arrayLit(
   ) {
     return irBMiss("array " + arm)
   }
-  const sw = if arm == "ref" { "" } else { arrLitShortWhy(ix, ibFnIx, arm, n.arrElems.length) }
-  // A string list past the operand cap is legacy's chunked build, of literal elements only here.
-  const strChunk = sw == "long" && arm == "str" && allStrLits(n.arrElems)
-  // A long literal of constants builds from one data segment (`arrLitLongRouteOf`); a computed
-  // element's store, or another arm's chunked build, is legacy's.
-  const route = if sw == "long" && !strChunk { arrLitLongRouteOf(n.arrElems, ibFnIx, arm, lb.lbSlot) } else { "chunk" }
-  const dataConst = sw == "long" && !strChunk && route == "dataConst"
-  // Any other long literal of a scalar arm is legacy's chunked build (`arrLitChunkPlanOf`), its
-  // elements built as a short literal's are.
-  const chunk = sw == "long" && !strChunk && route == "chunk" && arm != "ref"
-  // A long literal with computed elements is the segment of its constants, each computed element
-  // stored after (`arrLitDataOpen`): a constant is one immediate, a computed one built as usual.
-  const dataComputed = sw == "long" && !strChunk && route == "dataComputed"
-  if sw == "long" && !strChunk && !dataConst && !chunk && !dataComputed {
-    return irBMiss("array long " + route)
-  }
-  // A `null[]` element seeding an i32 list is the sentinel 2 (`emitArrI32`).
-  const nulSent = sw == "null sentinel"
-  if sw != "" && sw != "long" && !nulSent { return irBMiss("array " + sw) }
+  // Past its operand cap a literal stores its elements one by one (`longList`).
+  const long = n.arrElems.length > listLitCap(arm == "ref" || arm == "str")
   const ln = repNodeAt(lrep)
   if !(ln is RList) { return irBMiss("array rep") }
   const se = elemPlaceRepAt(lrep, ibFnIx)
@@ -15978,19 +15977,21 @@ function arrayLit(
   }
   // A packed list's elements are built as plain i32s, which its backing truncates; a `null[]`'s
   // too, its i32 storage holding each `null` as the sentinel.
-  const er = if arm == "u8" || repPrim(se) == "null" { repNodeOfTy(TY_I32) } else { se }
+  const nulUnit = repPrim(se) == "null"
+  const er = if arm == "u8" || nulUnit { repNodeOfTy(TY_I32) } else { se }
   const elems: Opnd[] = []
   const starts: i32[] = []
-  // A `for` iterable's signed number literal at a number element is one immediate, as legacy's
-  // hoist reads it whole; at any other element (a numeric union's box) it is delivered.
+  // A signed number literal at a number element of a `for` iterable or a long literal is one
+  // immediate, which the lowering builds constant data of; at any other element (a numeric
+  // union's box) it is delivered.
   const ep = repPrim(er) ?? ""
   const forIter = arrLitIsForIter(ix)
+  const imm = (forIter || long)
     && (ep == "i32" || ep == "i64" || ep == "f32" || ep == "f64")
-  const chunked = arm == "ref" && n.arrElems.length > allocLitChunk()
   for e in n.arrElems {
     const at = b.length
     starts.push(at)
-    const v = if dataConst || dataComputed && arrLitElemIsConst(e) { longConstElem(e, er) } else if ibArmLitBuild && heldAsBox(er) { irConvert(
+    const v = if ibArmLitBuild && heldAsBox(er) { irConvert(
       b,
       unionElemValue(b, e),
       er,
@@ -16003,7 +16004,7 @@ function arrayLit(
       er,
       -1,
       arrRefUnionElemTy(ix, uslot, ibFnIx),
-    ) } else if forIter && isSignedNumLit(e) { signedLitAt(unwrapParen(e), er) } else if nulSent && nulSentElemAt(e) { nulSentinelElem(b, e, er) } else if arm == "ref" && freshRowOf(e, er, -1) >= 0 { deliverFresh(b, e, er, -1) ?? irBMiss("fresh element") } else if elemMapNew(e, er) { irBLetTempTy(b, { mnAt: unwrapParen(e) }, unwrapParen(e), er, repTyOf(er)) } else { deliver(b, e, er, -1) }
+    ) } else if imm && isSignedNumLit(e) { signedLitAt(unwrapParen(e), er) } else if arm == "i32" && nulUnit && nulSentElemAt(e) { nulSentinelElem(b, e, er) } else if arm == "ref" && freshRowOf(e, er, -1) >= 0 { deliverFresh(b, e, er, -1) ?? irBMiss("fresh element") } else if elemMapNew(e, er) { irBLetTempTy(b, { mnAt: unwrapParen(e) }, unwrapParen(e), er, repTyOf(er)) } else { deliver(b, e, er, -1) }
     if ibMiss != "" { return v }
     // A closure whose rep leaves a part open, or fills one, is the element's closure struct,
     // retagged, as a record field's is. A record or list element is not: its retag is no closure's.
@@ -16022,7 +16023,7 @@ function arrayLit(
     // An element written before a valued `if` is staged below it, as a call's argument is; the
     // check runs over the element's conversion too, whose nodes may write one.
     if (
-      !chunked
+      !long
       && elems.length > 0
       && !irBStageLeads(b, at, starts, elems, n.arrElems)
     ) {
@@ -16030,19 +16031,12 @@ function arrayLit(
     }
     elems.push(vc)
   }
-  // A chunked ref list writes each chunk's flush between its elements, which no value may wait on
-  // the stack across: an element holding a statement is held in a local, and those before it
-  // spilled (`holdCallOperands`).
-  if chunked && !holdCallOperands(b, starts, elems, n.arrElems) {
-    return irBMiss("chunked list valued element")
+  // No value may wait on the stack across a long literal's stores: an element holding a statement
+  // is held in a local, and those before it spilled (`holdCallOperands`).
+  if long && !holdCallOperands(b, starts, elems, n.arrElems) {
+    return irBMiss("long list valued element")
   }
-  const r: Rhs = {
-    mlElems: elems,
-    mlKind: lb.lbKind,
-    mlSlot: lb.lbSlot,
-    mlAt: ix,
-    mlArm: arm,
-  }
+  const r: Rhs = { mlElems: elems, mlRow: row, mlAt: ix, mlIter: forIter }
   if atBt { return irBLetTempTy(b, r, ix, lrep, heldTy(bt)) }
   return irBLetTemp(b, r, ix, lrep)
 }
@@ -16095,10 +16089,9 @@ function variantRowLit(b: i32[], e: i32, rep: i32, ty: i32, vi: i32): Opnd {
   return objLitAt(b, unwrapParen(e), rep, ty, vi, true)
 }
 
-// A spread literal along legacy's plain arm (`spreadPlanOf`): each item group, a spread source or a
-// run of plain elements as legacy's run literal, built raw as legacy emits it at the literal's own
-// list rep and row, into slots its recorded ordinal keys; a boxing literal along `spreadBoxedLit`.
-// A converting literal is a miss.
+// A spread literal as its plan builds it (`spreadPlanOf`): each item group, a spread source or a
+// run of plain elements as a run literal, built at the literal's own list rep and row, or at its own
+// where the lowering converts it; a boxing literal along `spreadBoxedLit`.
 function spreadLit(
   b: i32[],
   n: ArrayLit,
@@ -16120,15 +16113,15 @@ function spreadLit(
     && !holeRetagNoted(want, btRep, true)
   const rep = if rebuilt { btRep } else { want }
   const destRow = spreadBoxDestRow(n.arrElems, ibFnIx, lb)
-  if destRow >= 0 { return spreadBoxedLit(b, n, ix, lb, destRow) }
+  if destRow >= 0 { return spreadBoxedLit(b, n, ix, destRow) }
   if spreadBoxingSource(ix, ibFnIx) >= 0 {
     const own = spreadOwnBoxRow(ix, n.arrElems, ibFnIx)
     if own < 0 { return irBMiss("array spread boxed") }
-    return spreadBoxedLit(b, n, ix, lb, own)
+    return spreadBoxedLit(b, n, ix, own)
   }
   const p = spreadPlanOf(ix, ibFnIx, lb)
   if p.spWhy != "" { return irBMiss("array spread plan") }
-  // A group at another element kind is converted by the plan's own tail (`spreadGroupStash`): an
+  // A group at another element kind is converted by the lowering (`joinSrcTail`): an
   // atom list into a `string` list, or a scalar list widened.
   const conv: i32[] = []
   let ck = 0
@@ -16142,8 +16135,8 @@ function spreadLit(
     }
     ck = ck + 1
   }
-  // A group at a sub row (a source whose element is a subtype of the row's) is stashed and copied
-  // at that row, as the list it is.
+  // A group at a sub row (a source whose element is a subtype of the row's) is copied from that
+  // row, as the list it is.
   const atOwn: i32[] = []
   let gr = 0
   while gr < p.spGroupRows.length {
@@ -16151,7 +16144,7 @@ function spreadLit(
     gr = gr + 1
   }
   if !(repNodeAt(rep) is RList) { return irBMiss("array rep") }
-  // The groups as legacy's arm makes them, every run literal before any group is built.
+  // Every run literal is made before any group is built.
   const grps: i32[] = []
   let run: i32[] = []
   for e in n.arrElems {
@@ -16170,10 +16163,9 @@ function spreadLit(
   if grps.length != p.spSrcs.length {
     return irBMiss("array spread plan groups")
   }
-  const at = b.length
   const srcs: Opnd[] = []
   const starts: i32[] = []
-  const done: i32[] = []
+  const own: i32[] = []
   let g = 0
   while g < grps.length {
     starts.push(b.length)
@@ -16188,14 +16180,15 @@ function spreadLit(
       rep,
       if fresh { lb } else { null },
     )
-    if fresh && ibMiss == "" && irBOpRep(v0) == rep { done.push(g) }
     if ibMiss != "" { return v0 }
+    // A fresh group builds at the literal's own kind already.
+    if i32ListHas(atOwn, g) && !(fresh && irBOpRep(v0) == rep) { own.push(g) }
     // A source list whose rep is the literal's twin, or apart only in a hole, is the same list
     // retagged: the plan copies its elements raw, at one kind.
     const v = if irBOpRep(v0) != rep
       && (listRetag(irBOpRep(v0), rep) || holeRetagNoted(irBOpRep(v0), rep, true)) { irDeliver(b, v0, "retag", grps[g], rep, -1) } else { v0 }
     // A converted group reaches the tail as a list at its own element rep, which the tail converts.
-    if i32ListHas(conv, g) && irBOpRep(v) == rep && !i32ListHas(done, g) {
+    if i32ListHas(conv, g) && irBOpRep(v) == rep && i32ListHas(own, g) {
       return irBMiss("array spread conversion")
     }
     if (
@@ -16207,48 +16200,30 @@ function spreadLit(
     srcs.push(v)
     g = g + 1
   }
-  // An unminted pair is minted where legacy's arm asks it, before the first group's writing.
-  if !spreadPairKnown(p) && b.length > at {
-    const nt: SpreadPairNote = {
-      sqAt: ix,
-      sqKind: lb.lbKind,
-      sqSlot: lb.lbSlot,
-      sqBoxRow: -1,
-    }
-    ib.irSpreadPair[b[at]] = nt
-  }
   if (
     !holdOperands(b, starts, srcs, grps, "array spread short-circuit operand")
   ) {
     return srcs[0]
   }
+  const ref = p.spKind == "reflist"
   const r: Rhs = {
-    spSrcs: srcs,
-    spGroups: grps,
-    spKind: lb.lbKind,
-    spSlot: lb.lbSlot,
-    spAt: ix,
-    spBoxRow: -1,
-    spOwn: atOwn,
-    spDone: done,
+    jnSrcs: srcs,
+    jnNodes: grps,
+    jnRow: if ref { p.spRow } else { -1 },
+    jnRows: if ref { p.spGroupRows } else { [] },
+    jnBox: false,
+    jnOwn: own,
   }
   // A minted literal (a variadic push's run) has no checker type; it holds its build's. A literal
   // held at its laid-out row is typed at that row's list (`outTyOf`).
-  const own = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
-  const ty = if placeHeldOpen(exprPlace(ix), own, rep) && bt >= 0 { heldTy(bt) } else { own }
+  const lt = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
+  const ty = if placeHeldOpen(exprPlace(ix), lt, rep) && bt >= 0 { heldTy(bt) } else { lt }
   return irBLetTempTy(b, r, ix, rep, ty)
 }
 
-// A spread literal along legacy's boxing arm (`emitArrSpreadBoxed`) at union-box row `row`: each
-// group built as `emitSpreadGroupBoxed` builds it, a run or linked literal at the literal's own
-// rep, a source as itself, which the lowering then boxes or retags to the row.
-function spreadBoxedLit(
-  b: i32[],
-  n: ArrayLit,
-  ix: i32,
-  lb: ListBuild,
-  row: i32,
-): Opnd {
+// A spread literal at union-box row `row`: a run or linked literal is built at the literal's own
+// rep, any other source as itself, which the lowering then boxes or retags to the row.
+function spreadBoxedLit(b: i32[], n: ArrayLit, ix: i32, row: i32): Opnd {
   // The list holds `row`'s boxes, whatever the literal's own type: its rep is that row's list.
   const lt = mkArrayTy(arrRefUnionElemTy(ix, row, ibFnIx))
   const lrep = repNodeOfTy(lt)
@@ -16277,26 +16252,17 @@ function spreadBoxedLit(
     grps.push(spreadRunLit(run, ix, ix, n.pos))
     isSrc.push(false)
   }
-  const at = b.length
   const srcs: Opnd[] = []
   const starts: i32[] = []
+  const own: i32[] = []
   let g = 0
   while g < grps.length {
     starts.push(b.length)
     const v = spreadBoxedGroup(b, grps[g], isSrc[g], row, lrep, lt)
     if ibMiss != "" { return v }
+    if !spreadBoxedGroupIsRun(grps[g], isSrc[g]) { own.push(g) }
     srcs.push(v)
     g = g + 1
-  }
-  // An unminted pair is minted where legacy's boxing arm asks it, before the first group's writing.
-  if !spreadRefPairKnown(row) && b.length > at {
-    const nt: SpreadPairNote = {
-      sqAt: ix,
-      sqKind: lb.lbKind,
-      sqSlot: lb.lbSlot,
-      sqBoxRow: row,
-    }
-    ib.irSpreadPair[b[at]] = nt
   }
   if (
     !holdOperands(b, starts, srcs, grps, "array spread short-circuit operand")
@@ -16304,21 +16270,18 @@ function spreadBoxedLit(
     return srcs[0]
   }
   const r: Rhs = {
-    spSrcs: srcs,
-    spGroups: grps,
-    spKind: lb.lbKind,
-    spSlot: lb.lbSlot,
-    spAt: ix,
-    spBoxRow: row,
-    spOwn: [],
-    spDone: [],
+    jnSrcs: srcs,
+    jnNodes: grps,
+    jnRow: row,
+    jnRows: [],
+    jnBox: true,
+    jnOwn: own,
   }
   return irBLetTempTy(b, r, ix, lrep, lt)
 }
 
-// Group `grp` of a boxing spread as `emitSpreadGroupBoxed` builds it before its tail: a run or a
-// linked literal at the union-box row `row` (its list rep `rep`, type `ty`) unless its typed build
-// takes it, any other source as itself; a literal source at another build is a miss.
+// Group `grp` of a boxing spread: a run or a linked literal at the union-box row `row` (its list
+// rep `rep`, type `ty`), any other source as itself.
 function spreadBoxedGroup(
   b: i32[],
   grp: i32,
@@ -16331,21 +16294,19 @@ function spreadBoxedGroup(
   if lit < 0 { return irBMiss("array spread source") }
   const ln = nodeAt(lit)
   if !(ln is ArrayLit) { return irBExpr(b, grp) }
+  if spreadBoxedGroupIsRun(grp, isSrc) {
+    const gb: ListBuild = { lbKind: LBK_UNION, lbSlot: row }
+    return arrayLit(b, ln, lit, rep, gb, ty)
+  }
   const ba = arrLitBuildAt(lit, arrLitTyAt(lit, ibFnIx), ibFnIx)
   const tb = ba.baBuild
-  if tb != null {
-    const lrep = if ba.baTy >= 0 { repNodeOfTy(ba.baTy) } else { exprRepOf(lit) }
-    if lrep < 0 { return irBMiss("array spread literal source rep") }
-    return arrayLit(b, ln, lit, lrep, tb, ba.baTy)
-  }
-  if !spreadBoxedGroupIsRun(grp, isSrc) {
-    return irBMiss("array spread boxed literal source")
-  }
-  const gb: ListBuild = { lbKind: LBK_UNION, lbSlot: row }
-  return arrayLit(b, ln, lit, rep, gb, ty)
+  if tb == null { return irBMiss("array spread boxed literal source") }
+  const lrep = if ba.baTy >= 0 { repNodeOfTy(ba.baTy) } else { exprRepOf(lit) }
+  if lrep < 0 { return irBMiss("array spread literal source rep") }
+  return arrayLit(b, ln, lit, lrep, tb, ba.baTy)
 }
 
-// Group `g`'s list `src` of literal `ix` (rep `rep`) built as `emitSpreadGroup` emits it: a list
+// Group `g`'s list `src` of literal `ix` (rep `rep`) built: a list
 // literal at its own typed build, typed at that build's type, else at the group's, which is the
 // literal's own kind and row and so its type; any other source as itself, with no paren between.
 function spreadSrcBuild(
@@ -20977,7 +20938,7 @@ function signedLitAt(lit: i32, rep: i32): Opnd {
   return o
 }
 
-// Whether widen arm `a` writes its literal operand again at the destination (`widenLitAt`).
+// Whether widen arm `a` writes its literal operand again at the destination.
 function litWidenArm(a: string): boolean {
   return a == "instLit" || a == "floatLit"
 }
@@ -26595,28 +26556,6 @@ function nulSentinelStore(b: i32[], x: i32, er: i32): Opnd {
   if ibMiss != "" { return e }
   if effs.length == 0 { return two }
   return irBLetTempTy(b, { aeEff: effs, aeV: two, aeAt: x }, x, er, TY_I32)
-}
-
-function allStrLits(es: i32[]): boolean {
-  for e in es {
-    const u = unwrapParen(e)
-    if u < 0 || u >= P.nodes.length || !(nodeAt(u) is StrLit) { return false }
-  }
-  return true
-}
-
-// Constant element `e` of a long literal (`arrLitElemIsConst`: a number literal, negated or not, or
-// a boolean) as one immediate at `rep`, for the verifier: the lowering writes the data segment.
-function longConstElem(e: i32, rep: i32): Opnd {
-  const x = unwrapParen(e)
-  if x < 0 || x >= P.nodes.length { return irBMiss("array long element") }
-  const n = nodeAt(x)
-  if n is BoolLit {
-    const o: Opnd = oiOf(rep, n.boolVal as i64)
-    return o
-  }
-  if !isSignedNumLit(x) { return irBMiss("array long element") }
-  return signedLitAt(x, rep)
 }
 
 // Whether `v` is the whole-box read of map read `ix` (`mapBoxValTyAt`'s build).

@@ -28,7 +28,6 @@ import {
   fbLoop,
   fbRefAsNonNull,
   fbRefNullNone,
-  fbSelect,
   fbStrBack,
   fbStrHead,
   fbStrLen,
@@ -118,7 +117,6 @@ import {
   PStaged,
   PushRecv,
   RCoerce,
-  RListCat,
   RListClear,
   RListGet,
   RListLen,
@@ -149,7 +147,6 @@ import {
   LoopOpened,
   arrLenHoistOf,
   callPlanFault,
-  catWidenTail,
   coerceTail,
   emitClosureValue,
   emitListIdxGuardHoisted,
@@ -177,11 +174,11 @@ import {
   irLViewOf,
   irLViewWant,
   irLoopHoistOpen,
-  listCatOperandTail,
-  listCatTail,
   listEqOperandTail,
   listFitGrowLenClose,
+  listHeapsAt,
   listOpRecvHeld,
+  listSliceTail,
   lwRowBuilt,
   lwRowRecvHeap,
   mapFilterPlanOf,
@@ -211,9 +208,7 @@ import {
 import {
   MfPlan,
   PushManyPlan,
-  SlicePlan,
   arrLenWideKind,
-  arrSlicePlanOf,
   clearPlanOf,
   eqOperandRecovers,
   idxArmOf,
@@ -247,6 +242,7 @@ import {
   exprNullableRefArray,
   exprRefArray,
   exprString,
+  mfRecvKindOf,
   refListSlotOfExpr,
   strListReadsNonNull,
 } from "./emit_classify"
@@ -336,7 +332,6 @@ function lowerList(r: Rhs, dst: i32): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
   if r is RValEq { return lowerValEq(r) }
-  if r is RListCat { return lowerListCat(r) }
   if r is RCoerce {
     irLOpnd(r.cvV)
     lwRowCoerce(r.cvAt, irLFn().irAt)
@@ -907,18 +902,19 @@ let mfSvDst = -1
 // Whether `emitMfElem`'s source may be a record-list view, read element by element.
 let mfRvSlot = -1
 
-// `RListSlice`: legacy's plan, the receiver and its tail, the bounds, then legacy's copy.
+// `RListSlice`: the receiver, recovered and refreshed if a view, then its bounds, then the copy.
 function lowerListSlice(r: RListSlice): i32 {
   const fnIx = irLFn().irAt
-  const p = arrSlicePlanOf(r.scAt, fnIx)
-  if p.slFail != "" { return irLMiss("slice plan") }
-  // `arrSliceTail` pops the bounds the plan counts, so the IR's must be that many.
-  if r.scArgs.length != p.slArgs.length { return irLMiss("slice arity") }
+  const row = if mfRecvKindOf(r.scRecv, fnIx) == "reflist" { lwRowRefListSlot(r.scRecv, fnIx, r.scV) } else { -1 }
+  const h = listHeapsAt(row, opRepOf(r.scV))
+  if h.length != 2 || r.scArgs.length == 0 || r.scArgs.length > 2 {
+    return irLMiss("slice list")
+  }
   irLOpnd(r.scV)
-  if nulRecvNeedsRecover(p.slRecv, fnIx) { fbRefAsNonNull() }
-  svSyncRecv(p.slRecv, fnIx)
+  if nulRecvNeedsRecover(r.scRecv, fnIx) { fbRefAsNonNull() }
+  svSyncRecv(r.scRecv, fnIx)
   for a in r.scArgs { irLOpnd(a) }
-  return arrSliceTail(p)
+  return listSliceTail(h, r.scArgs.length == 2)
 }
 
 // `RValEq`, inside an equality write's extent: the one reader whose stack-order miss retries
@@ -962,26 +958,6 @@ function lowerValEqWrite(r: RValEq): i32 {
 // The list argument node of `fromCodePoints` call `e`, or -1.
 function fcpArgOf(e: Node): i32 {
   return if e is Call && e.callArgs.length == 1 { unwrapParen(e.callArgs[0]) } else { -1 }
-}
-
-// `RListCat`: each list and its own recovery, then legacy's concat.
-function lowerListCat(r: RListCat): i32 {
-  const e = nodeAt(r.ljAt)
-  if !(e is BinExpr) { return irLMiss("list concat node") }
-  const fnIx = irLFn().irAt
-  irLOpnd(r.ljL)
-  if r.ljWiden == 1 {
-    if catWidenTail(e.binLeft, r.ljAt, fnIx) < 0 { return -1 }
-  } else {
-    listCatOperandTail(e.binLeft, r.ljAt, fnIx)
-  }
-  irLOpnd(r.ljR)
-  if r.ljWiden == 2 {
-    if catWidenTail(e.binRight, r.ljAt, fnIx) < 0 { return -1 }
-  } else {
-    listCatOperandTail(e.binRight, r.ljAt, fnIx)
-  }
-  return listCatTail(r.ljAt, fnIx)
 }
 
 // An append site's tail, at the mode the builder read; a site the scan does not arm is a miss.
@@ -1343,100 +1319,6 @@ export function strEqFirstOf(e: BinExpr, lit: i32): i32 {
 
 export function strOrderSwaps(e: BinExpr): boolean {
   return e.binOp == ">" || e.binOp == "<="
-}
-
-// `emitClampIdx`'s dual over plain wasm i32 LOCALS (not the string-op frame): emit
-// `clamp(idx, len)` reading `idx` from local `idxL`, `len` from `lenL`, leaving the
-// clamped value on the stack. Same JS slice semantics (`idx < 0 ? max(len+idx, 0) :
-// min(idx, len)`) built from `select`.
-function emitClampLocal(idxL: i32, lenL: i32): i32 {
-  // negCase = max(len+idx, 0) = select( len+idx, 0, (len+idx) > 0 )
-  fbLocalGet(lenL)
-  fbLocalGet(idxL)
-  fbI32Bin(106) // i32.add → (len+idx)  [a]
-  fbI32Const(0) // [b]
-  fbLocalGet(lenL)
-  fbLocalGet(idxL)
-  fbI32Bin(106)
-  fbI32Const(0)
-  fbI32Bin(74)  // 0x4a i32.gt_s → (len+idx) > 0  [cond]
-  fbSelect()    // → negCase
-  // nonNegCase = min(idx, len) = select( idx, len, idx < len )
-  fbLocalGet(idxL)
-  fbLocalGet(lenL)
-  fbLocalGet(idxL)
-  fbLocalGet(lenL)
-  fbI32Bin(72) // 0x48 i32.lt_s → idx < len  [cond]
-  fbSelect() // → nonNegCase
-  // result = select( negCase, nonNegCase, idx < 0 )
-  fbLocalGet(idxL)
-  fbI32Const(0)
-  fbI32Bin(72) // 0x48 i32.lt_s → idx < 0
-  fbSelect() // → clamped
-  return 0
-}
-
-// A list `.slice` over its receiver and bounds on the stack: the clamped range copied into a new
-// list of the receiver's kind, left on the stack.
-function arrSliceTail(p: SlicePlan): i32 {
-  const wrap = p.slWrap
-  const back = p.slBack
-  const srcL = p.slSrcL
-  const dstL = p.slDstL
-  // The `.map`/`.filter` frame's first 3 slots are i32 (i, n, j); slot +3 is a
-  // closure ref. So slice has THREE i32 temps: `startL`, `endL`, and `auxL` which
-  // holds the length during clamping then is reused for the out length.
-  const startL = mfScr() + 0
-  const endL = mfScr() + 1
-  const auxL = mfScr() + 2
-  if p.slTwo { fbLocalSet(endL) }
-  fbLocalSet(startL)
-  fbLocalSet(srcL)
-  // auxL = src.len (the wrapper's logical length, field 1)
-  fbLocalGet(srcL)
-  fbStructGet(wrap, 1)
-  fbLocalSet(auxL)
-  // start = clamp(rawStart, len)
-  emitClampLocal(startL, auxL)
-  fbLocalSet(startL)
-  // end = clamp(rawEnd, len), or len when omitted (the 1-arg form slices to the end)
-  if p.slTwo {
-    emitClampLocal(endL, auxL)
-    fbLocalSet(endL)
-  } else {
-    fbLocalGet(auxL)
-    fbLocalSet(endL)
-  }
-  // auxL (len now dead) = outLen = max(end - start, 0) = select(end-start, 0, end>start)
-  fbLocalGet(endL)
-  fbLocalGet(startL)
-  fbI32Bin(107) // i32.sub → end - start  [a]
-  fbI32Const(0) // [b]
-  fbLocalGet(endL)
-  fbLocalGet(startL)
-  fbI32Bin(74)  // 0x4a i32.gt_s → end > start  [cond]
-  fbSelect()
-  fbLocalSet(auxL)
-  // dst backing = array.new_default <back> outLen
-  fbLocalGet(auxL)
-  fbArrayNewDefault(back)
-  fbLocalSet(dstL)
-  // result wrapper = struct.new <wrap> (dstBacking, outLen, outLen) — pushed FIRST so
-  // it remains on the stack after the trailing `array.copy` consumes its own operands.
-  fbLocalGet(dstL)
-  fbLocalGet(auxL)
-  fbLocalGet(auxL)
-  fbStructNew(wrap)
-  // array.copy dst 0 src.backing start outLen
-  fbLocalGet(dstL)        // dest backing
-  fbI32Const(0)           // dest offset
-  fbLocalGet(srcL)
-  fbStructGet(wrap, 0)    // src backing
-  fbLocalGet(startL)      // src offset
-  fbLocalGet(auxL)        // count
-  fbArrayCopy(back, back) // array.copy (dest type, src type)
-  // The result wrapper from `struct.new` above is the value left on the stack.
-  return 0
 }
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its
