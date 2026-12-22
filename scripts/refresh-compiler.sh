@@ -71,6 +71,14 @@
 # --quick: warm only the copying engine tag (scripts/warm-seed.sh --copying), the one the edit loop
 # (`vl check`/`run`/`build`/`test`) uses; the null and fuel tags JIT on first use, which a gate or a cost
 # row pays once. For a refresh a gate does not follow; CI and `--prove-fixpoint` keep the full set.
+# It compiles with the BUILDER, build/vl-compiler.builder.wasm: the published native form of
+# `seed-latest`, fetched when missing and then kept, which compiles faster than the plain working
+# seed. A source the builder cannot compile is compiled again by the working seed, as every other
+# mode does, and the message says so; a builder the working seed outdoes is dropped, so the next
+# --quick fetches the current one. Once the builder has compiled this tree at the present merge
+# base (named in `<builder>.ok`), a refusal is taken as the source's own error and is final, since a
+# second opinion costs another check of the whole compiler. $BUILDER_SEED names another builder; a
+# $SEED of the caller's own is the only seed used.
 #
 # --fuel-stash=<dir>: also warm the two `$VL_FUEL=1` sidecars of the seed that SHIPS, and leave
 # them in <dir> rather than in the seed cache, so a cache of the seed alone stays lean. Each rung's
@@ -79,8 +87,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Quiet by default: one line on success, the last 20 lines and the log's path on failure. `-v`
-# (or CI=true, whose logs are the record) keeps the full output.
+# Quiet by default: one line on success after any `refresh-compiler:` notice, the last 20 lines and
+# the log's path on failure. `-v` (or CI=true, whose logs are the record) keeps the full output.
 if [ -z "${REFRESH_INNER:-}" ]; then
   quiet=1; fwd=()
   for a in "$@"; do if [ "$a" = -v ]; then quiet=0; else fwd+=("$a"); fi; done
@@ -90,6 +98,7 @@ if [ -z "${REFRESH_INNER:-}" ]; then
   rlog="$(mktemp "${TMPDIR:-/tmp}/refresh-compiler.XXXXXX.log")"
   t0=$SECONDS
   if "$0" ${fwd[@]+"${fwd[@]}"} > "$rlog" 2>&1; then
+    grep '^refresh-compiler: ' "$rlog" >&2 || true
     echo "$(grep '^refreshed ' "$rlog" | tail -1 | sed -E 's/^(refreshed [^ ]+ \([0-9]+ bytes\)).*/\1/') in $((SECONDS - t0)) s (log $rlog)"
     exit 0
   else
@@ -111,6 +120,7 @@ fi
 # The self-compile's collector is a CHOICE, not the default's accident: copying from a 2 GiB
 # first heap, owned by scripts/self-compile-gc.sh (docs/internals/profiling-the-compiler.md).
 . scripts/self-compile-gc.sh
+OWN_SEED="${SEED:-}"
 SEED="${SEED:-build/vl-compiler.wasm}"
 OUT="${OUT:-build/vl-compiler.wasm}"
 FALLBACK=1
@@ -121,13 +131,14 @@ WARM_ONLY=""
 FUEL_STASH=""
 OPTIMIZED=0
 NATIVE=0
+QUICK=0
 for arg in "$@"; do
   case "$arg" in
     --no-fallback) FALLBACK=0 ;;
     --allow-refetch) ALLOW_REFETCH=1 ;;
     --prove-fixpoint) PROVE=1 ;;
     --no-fuel-sidecars) WARM_FUEL="" ;;
-    --quick) WARM_FUEL=""; WARM_ONLY=--copying ;;
+    --quick) QUICK=1; WARM_FUEL=""; WARM_ONLY=--copying ;;
     --fuel-stash=*) FUEL_STASH="${arg#--fuel-stash=}" ;;
     --optimized) OPTIMIZED=1 ;;
     --native) NATIVE=1 ;;
@@ -212,7 +223,17 @@ echo "== self-compile current compiler source with the seed =="
 # A seed that cannot compile current source is too stale (the compiler started
 # using a construct its emitter cannot lower). Fail LOUD — do not silently
 # re-enter the TS stage-0 path. The fix is an explicit break-glass re-mint.
-selfcompile() { VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next.wasm" --compiler "$SEED"; }
+selfcompile() { VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next.wasm" --compiler "${1:-$SEED}"; }
+
+# --quick's fixed compiler, or none when it cannot be fetched.
+BUILDER=""
+if [ "$QUICK" = 1 ] && [ "$PROVE" = 0 ] && [ -z "$OWN_SEED" ]; then
+  BUILDER="${BUILDER_SEED:-build/vl-compiler.builder.wasm}"
+  if [ ! -s "$BUILDER" ] && ! VL_SEED_ASSET=vl-compiler.native.wasm SEED="$BUILDER" scripts/fetch-seed.sh; then
+    echo "refresh-compiler: no builder could be fetched; compiling with the working seed $SEED" >&2
+    BUILDER=""
+  fi
+fi
 
 # The seed's own plain fixpoint: the seed itself, or, for a working seed `--optimized` derived,
 # the fixpoint beside it. Every derived form compiles to the same bytes, so the ladder compares
@@ -229,7 +250,27 @@ if [ "$PROVE" = 1 ] && [ -s "$SEEDFIX" ]; then
   if [ "$OPTIMIZED" = 1 ]; then fuel_warm "$SEED" seed; else fuel_warm "$SEEDFIX" seed; fi
 fi
 ok=0
-if selfcompile; then ok=1; fi
+if [ -n "$BUILDER" ]; then
+  base="$(git merge-base HEAD origin/master 2>/dev/null || echo none)"
+  if selfcompile "$BUILDER"; then
+    ok=1
+    echo "$base" > "$BUILDER.ok"
+  elif [ "$(cat "$BUILDER.ok" 2>/dev/null)" = "$base" ]; then
+    echo "refresh-compiler: the source does not compile (read the diagnostics above); build/ is unchanged." >&2
+    echo "  A source that uses what only this branch's compiler accepts needs the working seed:" >&2
+    echo "  run scripts/refresh-compiler.sh without --quick." >&2
+    exit 1
+  else
+    echo "refresh-compiler: $BUILDER cannot compile this source; trying the working seed $SEED" >&2
+    if selfcompile; then
+      ok=1
+      echo "refresh-compiler: the working seed compiled it, so the builder is out of date; dropped" >&2
+      rm -f "$BUILDER" "$BUILDER.ok"
+    fi
+  fi
+elif selfcompile; then
+  ok=1
+fi
 # STALE CACHED SEED: a WARM seed (a pre-existing build/vl-compiler.wasm, e.g. a CI
 # cache restored by a prefix `restore-keys` match) can be arbitrarily stale — older
 # than the rolling `seed-latest` that DOES compile current source. If the warm seed
@@ -386,6 +427,9 @@ if [ "$PROVE" = 1 ]; then
 fi
 
 echo "== sanity: the refreshed compiler compiles + runs a program =="
+# A working seed the builder replaces at the next --quick never self-compiles, so its machine code
+# is made for the default heap, the one every other `vl` uses, and not for the self-compile's too.
+if [ -n "$BUILDER" ]; then unset VL_COMPILE_GC VL_COMPILE_GC_HEAP; fi
 printf 'print(6 * 7)\nprint(1 + 2)\n' > "$WORK/hello.vl"
 # `out=$(...)` is itself the `if`'s condition, so a nonzero exit does not trip `set -e`
 # here (it would on a bare assignment) — the branch below is what makes the failure
