@@ -4,14 +4,7 @@
 // use. It reads/writes the shared `emit_state` and calls the pure lower modules, but
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
-import {
-  f32Bytes,
-  f64Bytes,
-  gIeeeOverflow,
-  numLexFitsI32,
-  parseI32,
-  parseI64Pair,
-} from "./emit_bignum"
+import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
   ForIn,
@@ -4331,37 +4324,6 @@ export function variantStructNewTail(vi: i32): i32 {
   return 0
 }
 
-// A fresh lazy-frame slot holding a receiver of base `base`, an integer or a float.
-function numLitOnceSlot(base: string): i32 {
-  if base == "i64" { return listElemStashSlot("i64list", 0) }
-  if base == "f64" { return listElemStashSlot("f64list", 0) }
-  if base == "f32" { return listElemStashSlot("f32list", 0) }
-  return strI32Slot()
-}
-
-// Compares the `base` value on the stack, an integer or a float, with the literal `lv`.
-export function emitNumLitConstEq(base: string, lv: string) {
-  if base == "f64" {
-    fbF64Const(lv)
-    fbI32Bin(97) // 0x61 f64.eq
-    return 0
-  }
-  if base == "f32" {
-    fbF32Const(lv)
-    fbI32Bin(91) // 0x5b f32.eq
-    return 0
-  }
-  if base == "i64" {
-    const pr = parseI64Pair(lv)
-    fbI64Const(pr[0], pr[1])
-    fbI32Bin(81) // 0x51 i64.eq
-    return 0
-  }
-  fbI32Const(parseI32(lv))
-  fbI32Bin(70) // 0x46 i32.eq
-  return 0
-}
-
 // After a `boolean | null`'s i32: its null is the sentinel 2. Returns 1, the ladder's "claimed".
 export function nulTestBoolTail(invert: boolean): i32 {
   fbI32Const(2)
@@ -4385,54 +4347,12 @@ export function nulTestRefTail(invert: boolean): i32 {
   return 1
 }
 
-// Opens the membership on the tag test's result: `if (result i32)`, its `else` 0 at the close.
-export function membershipOpen() {
-  fbIf(127) // 0x04 if, i32 result
-  return 0
-}
-
-export function membershipClose() {
-  fbElse()
-  fbI32Const(0)
-  fbEnd()
-  return 0
-}
-
-// After member `i`'s compare in a membership test: or-ed into the earlier members' answer.
-export function memberOrTail(i: i32) {
-  if i > 0 { fbI32Bin(114) }
-}
-
 // After a box: its tag compared with `tag`.
 export function boxTagIsTail(tag: i32) {
   fbStructGet(uBoxIdx, 0)
   fbI32Const(tag)
   fbI32Bin(70)
   return 1
-}
-
-// After a once-read receiver of base `base`: kept in a fresh lazy-frame slot (`numLitOnceSlot`),
-// which it returns for the members to read.
-export function numLitOnceStash(base: string): i32 {
-  const slot = numLitOnceSlot(base)
-  fbLocalSet(slot)
-  return slot
-}
-
-// The once-read receiver in `slot`, compared with member `lv`, or-ed in from the second (`i`) on.
-export function numLitOnceMember(slot: i32, base: string, lv: string, i: i32) {
-  fbLocalGet(slot)
-  emitNumLitConstEq(base, lv)
-  if i > 0 { fbI32Bin(114) }
-  return 0
-}
-
-// After a box: whether its tag is variant `vi`'s.
-export function variantTagTail(vi: i32) {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(uTags[vi])
-  fbI32Bin(70)
-  return 0
 }
 
 // Ahead of a `M | null` value boxed under map arm tag `tag`: the box's block, and the tag's, which
@@ -4610,17 +4530,6 @@ export function strI32Slot() {
   liKinds.push("list")
   liSlots.push(0)
   liBack.push(4)
-  return listIdxScratchBase + liKinds.length
-}
-
-// A fresh element-value slot of the lazy list frame — `(ref null $rlElemHeap[slot])` for
-// the "ref" kind. The non-deduping twin of `listIdxValSlot` below: the struct-element
-// compare needs two live slots of one type at once (the left element and the right one),
-// so a shared slot would compare a value against itself.
-export function listElemStashSlot(kind: ListKind, slot: i32) {
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(2)
   return listIdxScratchBase + liKinds.length
 }
 
@@ -5021,35 +4930,6 @@ export function mvScalarValKind(slot: i32): VKind | null {
   const k = mvValRep[slot].mrKind
   if k == "f64" || k == "i64" || k == "f32" || k == "v128" { return k }
   return null
-}
-
-// A receiver of scalar width `w` compared with numeric literal `lv`; a width with no compare drops
-// the receiver and is false.
-export function numLitEqAt(w: string, lv: string) {
-  if w == "i64" {
-    const pr = parseI64Pair(lv)
-    fbI64Const(pr[0], pr[1])
-    fbI32Bin(81)
-    return 0
-  }
-  if w == "i32" && numLexFitsI32(lv) {
-    fbI32Const(parseI32(lv))
-    fbI32Bin(70)
-    return 0
-  }
-  if w == "f64" {
-    fbF64Const(lv)
-    fbI32Bin(97) // 0x61 f64.eq
-    return 0
-  }
-  if w == "f32" {
-    fbF32Const(lv)
-    fbI32Bin(91) // 0x5b f32.eq
-    return 0
-  }
-  fbDrop()
-  fbI32Const(0)
-  return 0
 }
 
 // One list arm of `emptyFitArmsPlanOf`: its type and disjoint depth, whether a narrowed region

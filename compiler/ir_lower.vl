@@ -4,6 +4,37 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { isObjTyAtClosedOf } from "./check_list_union"
+import { nodeTyIxOf } from "./check_node_tys"
+import { isArmSetKind } from "./check_relate_core"
+import { tyIsNumericBox, tyNumLitMemberTexts, tyPeelNul } from "./tyquery"
+import {
+  TyLit,
+  TyObj,
+  numLitUnionBaseTy,
+  objFieldType,
+  tyAt,
+  tyLitMemberTexts,
+  tySame,
+  tyToStrUser,
+} from "./check_types"
+import {
+  IS_ALWAYS,
+  IS_NULL,
+  IS_TEST,
+  IsClass,
+  helpIsFn,
+  isBoxed,
+  isFieldRep,
+  isFieldTys,
+  isInnerRep,
+  isLitImm,
+  isMembers,
+  isOneClass,
+  isOneField,
+  isOnlyClass,
+  isPlan,
+} from "./ir_is"
 import {
   capturedNulListCellRead,
   catListKindOfBin,
@@ -129,6 +160,7 @@ import {
   fbRefNullValtype,
   fbRefTest,
   fbResetLazyFrame,
+  fbReturn,
   fbReturnCall,
   fbReturnOp,
   fbSelect,
@@ -166,9 +198,6 @@ import {
   mapOpTail,
   mapSetFnOf,
   mapTypeIdxOf,
-  memberOrTail,
-  membershipClose,
-  membershipOpen,
   mvScalarValKind,
   mvValElemHeapOf,
   mvValsBackOf,
@@ -178,9 +207,6 @@ import {
   nulTestAtomTail,
   nulTestBoolTail,
   nulTestRefTail,
-  numLitEqAt,
-  numLitOnceMember,
-  numLitOnceStash,
   numNarrowTail,
   objStructNewTail,
   popOrOpen,
@@ -205,7 +231,6 @@ import {
   userGlobalIdx,
   userGlobalReadClass,
   variantStructNewTail,
-  variantTagTail,
   vidBuiltAtBox,
   vidHeadsMark,
   vidHeadsReset,
@@ -220,7 +245,7 @@ import {
   wULEB,
 } from "./emit_bytes"
 import { constBoxInitHeap, isOneConstIns } from "./const_init"
-import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
+import { mapShapeFoldSet, mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
 import { emitCurSrcIx } from "./src_cursor"
 import {
   IrFn,
@@ -407,8 +432,6 @@ import {
   arrNewLenStash,
   arrNewPlanOf,
   asFailReport,
-  asHitArms,
-  asLitTail,
   asMapProbeTrapTail,
   atomArmBoxTail,
   atomHookArmOf,
@@ -417,14 +440,12 @@ import {
   atomicPlanOf,
   atomicResultPrim,
   atomicTail,
-  boxLitPayloadIs,
   boxRetagPairs,
   bundlePickOf,
   bundleResultPickOf,
   cloArmBoxHead,
   cloDeclOf,
   elseLessUnionIfWhy,
-  emitAsUnionTagged,
   emitCapturedRead,
   emitCloCellRef,
   emitClosureValueCore,
@@ -435,13 +456,13 @@ import {
   emitNicheReadTail,
   emitOptLeafHead,
   emitOptLeafTail,
-  emitRecordFitPlaced,
+  emitStashedStrToAtomChain,
+  emitStr,
   emitStrLitAt,
   emitUnionUnboxTail,
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
   fieldStoreArmOf,
-  fitRecvReadHook,
   forInCopiesOf,
   forInHeaderHoist,
   forInMapStash,
@@ -451,10 +472,7 @@ import {
   listBuildClose,
   listCastForPush,
   listFitGrowFill,
-  listFitIsPlanOf,
   listFitShadowSet,
-  listFitTail,
-  listIsAcrossTail,
   listOpRecvHeld,
   listReserveOpen,
   loopHoistCands,
@@ -469,7 +487,6 @@ import {
   mapGetOrSentinel,
   mapUnionForArmEnter,
   mapUnionForArmLeave,
-  membershipStepTail,
   narrowedMemTail,
   njConvertArm,
   nulNicheBoxTagOf,
@@ -488,7 +505,6 @@ import {
   printAtomTail,
   pushRecvCastSet,
   recCopyPureEmit,
-  recordFitPlanOf,
   refArrayUnionUnboxTail,
   sharedArmTail,
   sharedReadTail,
@@ -500,7 +516,6 @@ import {
   spreadBoxedGroupTail,
   spreadGroupSlotAt,
   spreadGroupStash,
-  strMemberEqTail,
   strToAtomSoleTail,
   strToAtomStagedTail,
   strToAtomTestTail,
@@ -508,10 +523,8 @@ import {
   strToAtomWideTail,
   structUnionBoxTail,
   svSyncRecv,
-  unionLitPayloadTail,
   variantCopyEmit,
   variantCopyReReads,
-  variantRowChainTail,
   variantUnionBoxTail,
   widenLitAt,
 } from "./wasmEmit"
@@ -544,7 +557,17 @@ export {
   svSyncRecv,
 } from "./wasmEmit"
 import { irInlFnOf } from "./ir_inline"
-import { KEY_OP_IDENT, eqUnionSide, helpKeyFn } from "./ir_eq"
+import {
+  KEY_OP_IDENT,
+  eqRecField,
+  eqRecRow,
+  eqRepNullSentinel,
+  eqRepNumKind,
+  eqRepWrapIdx,
+  eqRowRepFn,
+  eqUnionSide,
+  helpKeyFn,
+} from "./ir_eq"
 import { instInlFrameSet } from "./inst_src"
 import {
   strViewCacheSlot,
@@ -594,11 +617,14 @@ import {
   RList,
   RMap,
   RNullable,
+  RPrim,
   RRaw,
   RRecord,
   RepDesc,
   RpPrim,
+  armOwnArmsOf,
   atomArmBuilt,
+  boxTagOfTy,
   mapShapeKeyKind,
   nodeIsBoxShaped,
   nullBoxTag,
@@ -631,7 +657,6 @@ import {
   spreadDstBackSlot,
   spreadDstIdSlot,
   spreadJoinTmpSlot,
-  unionLitIsStashSlot,
   widenTmpSlot,
 } from "./emit_if_arm_values"
 import { irEffectPure, irRhsEffect } from "./ir_effect"
@@ -666,7 +691,6 @@ import {
   exprMap,
   exprNullableMap,
   exprNullableRefNiche,
-  exprScalarWidth,
   fieldStoreNarrowedAt,
   fieldStoreStructAt,
   fieldStoreVariantAt,
@@ -728,6 +752,7 @@ import {
 } from "./ir_verify_facts"
 import { printPlanPinNull } from "./emit_union_registry"
 import {
+  mapArmShapeOfTy,
   mapRecvScalarBoxKindIn,
   mapRecvScalarKindInst,
   mapRecvTyIn,
@@ -784,6 +809,7 @@ import {
   WhileStmt,
   externGlobalLinkOfNode,
   i32ToStr,
+  mkStr,
   nodeAt,
   nodeChildren,
   spreadArgOf,
@@ -793,7 +819,6 @@ import {
   isRecvStagedIx,
   isRecvStagedNonNull,
   isRecvStagedSlot,
-  isTestsNull,
   quoteLex,
   unwrapParen,
 } from "./emit_base"
@@ -851,8 +876,6 @@ import {
   arrLitUnionLongSlot,
   arrLitVariantLongSlot,
   arrLitVariantSlot,
-  asBoxToLitUnionKind,
-  asBoxToLitUnionTexts,
   asPropNicheHeapOf,
   atomEqPlanOf,
   atomIsRefKind,
@@ -869,18 +892,13 @@ import {
   idxSpanOn,
   initBitOf,
   isArmOf,
-  isPreArmOf,
   isRecvStageRep,
+  isTestedTyAt,
   listFitGrowOf,
   listFitShadowHolds,
   listFitShadowLocalOf,
-  listIsAcrossPlanOf,
   listIsArmTag,
   listOpStageBase,
-  litIsArmOf,
-  litIsBoxLexes,
-  litIsMemberTexts,
-  litMemberEqArmOf,
   loopHoistClose,
   mapGetOrUnionScalarPlanOf,
   mapRecvKeyTail,
@@ -893,7 +911,6 @@ import {
   njMembersOfTy,
   nulRecvNeedsRecover,
   nulVariantFieldPlain,
-  numIsPlanOf,
   numUnionIsUnionSide,
   numUnionSideKindOf,
   numUnionStashSlot,
@@ -911,10 +928,7 @@ import {
   strSiteArmMint,
   structFieldAt,
   structFieldPlain,
-  tagIsArmOf,
-  unionLitIsPlanOf,
   variantFieldPlain,
-  variantMembershipSteps,
 } from "./emit_plan_union"
 import {
   NULL_OWN_ATOM,
@@ -1022,7 +1036,6 @@ import {
   synthConstRefIdx,
   uBoxIdx,
   uDeclared,
-  uFieldCount,
   uFieldStart,
   uTags,
   uVarRow,
@@ -1043,6 +1056,7 @@ import {
   sharedFieldArmNullable,
   sharedFieldArmSetTexts,
   sharedFieldValueArm,
+  unionTyOfRecv,
 } from "./emit_obj_lit_fits"
 import { sFieldMapShape, sFieldRefSlot } from "./emit_shape_rows"
 import { buildTimeValue, ioArmTail } from "./mem_layout"
@@ -2683,10 +2697,10 @@ function rhs(r: Rhs, tail: boolean) {
     RStashSet => irLMiss("stash set as a value")
     RListEmpty => listEmpty(r)
     RListEmptyArms => listEmptyArms(r)
-    RListIsAcross => listIsAcross(r)
-    RListFitIs => listFitIs(r)
-    RLitArms => litArms(r)
-    RNumIs => numIs(r)
+    RListIsAcross => isLower(r.laV, r.laAt)
+    RListFitIs => isLower(r.lsV, r.lsAt)
+    RLitArms => isLower(r.liV, r.liAt)
+    RNumIs => isLower(r.niV, r.niAt)
     RIsStaged => isStaged(r)
     RTagIs => {
       leaf()
@@ -2787,18 +2801,8 @@ function rhs(r: Rhs, tail: boolean) {
       }
       if !staged { irLOpnd(v) }
     }
-    RAsTail => {
-      irLOpnd(r.akV)
-      if asLitTail(r.akAt, lw.irAt, r.akPart) < 0 {
-        return irLMiss("literal cast tail")
-      }
-    }
-    RAsUnion => {
-      irLOpnd(r.auV)
-      if emitAsUnionTagged(r.auAt, lw.irAt, r.auMissed) < 0 {
-        return irLMiss("union cast tail")
-      }
-    }
+    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyIxOf(r.akAt)) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
+    RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
     RRetag => irLOpnd(r.rgV)
     RCopy => irLOpnd(r.cpV)
     RStage => irLOpnd(r.sgV)
@@ -2858,14 +2862,14 @@ function rhs(r: Rhs, tail: boolean) {
       leaf()
       emitNullRetTail(plan)
     }
-    RAsHit => asHitTail(r)
+    RAsHit => isLowerTys(r.ahV, r.ahRecvTy, r.ahTy)
     RTest => {
       irLOpnd(r.teV)
       boxTagIsTail(r.teTag)
     }
-    RRecordFitIs => irFitTail(r.rfV, r.rfAt, -1, true)
-    RVariantChain => irFitTail(r.vcV, r.vcAt, r.vcVi, false)
-    RVariantDiscrim => variantDiscrim(r)
+    RRecordFitIs => isLower(r.rfV, r.rfAt)
+    RVariantChain => isLower(r.vcV, r.vcAt)
+    RVariantDiscrim => isLower(r.vdV, r.vdAt)
     RBoxField => boxField(r)
     RSharedRead => sharedRead(r)
     RSharedFieldSet => irLMiss("shared field store value")
@@ -3672,168 +3676,6 @@ function listEmpty(r: RListEmpty) {
   return 0
 }
 
-// Whether `RLitArms` `r` over `is` node `n` is still the test legacy writes: its literal arm, or
-// a `memberEq` the `litMember` rung writes as its one member's compare (`emitLitMemberEq`).
-function litArmsPlanHolds(r: RLitArms, n: IsExpr): boolean {
-  if litIsArmOf(r.liAt, n, lw.irAt) == r.liArm { return true }
-  if r.liArm == "numBox" {
-    const ia = isArmOf(r.liAt, lw.irAt, 0, false)
-    if ia == "floatLits" || ia == "litMember" { return true }
-  }
-  if r.liArm == "boxLits" && isArmOf(r.liAt, lw.irAt, 0, false) == "armTag" {
-    return tagIsArmOf(r.liAt, n, lw.irAt) == "boxLitSet"
-  }
-  return r.liArm == "memberEq"
-    && isArmOf(r.liAt, lw.irAt, 0, false) == "litMember"
-}
-
-// `RLitArms`: the operand and its arm's tail, as `emitIsTestLitArms` writes it; `atomEq` reads the
-// operand once per member. Every other arm is the builder's miss.
-function litArms(r: RLitArms) {
-  // A test at its storage is planned and written under legacy's storage-read mark.
-  const n0 = nodeAt(r.liAt)
-  const stored = n0 is IsExpr && isPreArmOf(r.liAt, lw.irAt) == "storage"
-  const mark = storageReadEnter(
-    if stored && n0 is IsExpr { n0.isObj } else { -1 },
-  )
-  const rc = litArmsAt(r)
-  storageReadLeave(mark)
-  return rc
-}
-
-function litArmsAt(r: RLitArms) {
-  lw.irLitReads = 0
-  litRecvSlot = -1
-  const n = nodeAt(r.liAt)
-  if !(n is IsExpr) || !litArmsPlanHolds(r, n) {
-    // A rung written at its `let` runs outside the staged receiver its plan assumes
-    // (`isStaged`); the next try keeps the temps being written on the stack.
-    for w in lwTempWriting {
-      if w >= 0 { lwTempSkipped.push(w) }
-    }
-    return irLMiss("literal arms plan")
-  }
-  // A receiver waiting on the stack (a valued `if`'s out) is stored first, before any arm opens a
-  // block over it, and each read is the slot's.
-  const o = r.liV
-  const vt = if o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov] { repLocalValtype(lw.irVars[o.ov].vRep, lw.irVars[o.ov].vTy) } else { [] }
-  if vt.length > 0 {
-    irLOpnd(o)
-    litRecvSlot = irOnceSlot(vt)
-    fbLocalSet(litRecvSlot)
-  }
-  return match r.liArm {
-    "nicheRaw" => {
-      litRecv(r)
-      fbRefIsNull()
-      if !isTestsNull(r.liAt) { fbI32Eqz() }
-    }
-    "atomNotNul" => {
-      litRecv(r)
-      fbI32Const(-1)
-      fbI32Bin(71)
-    }
-    "atomEq" => {
-      const texts = litIsMemberTexts(r.liAt, lw.irAt)
-      let i = 0
-      while i < texts.length {
-        litRecv(r)
-        fbI32Const(internAtom(quoteLex(texts[i])))
-        fbI32Bin(70)
-        memberOrTail(i)
-        i = i + 1
-      }
-      1
-    }
-    "memberEq" => memberEqLits(r, n.isObj)
-    "boxLits" | "numBox" => {
-      const lexes = litIsBoxLexes(r.liAt, r.liArm, lw.irAt)
-      let i = 0
-      while i < lexes.length {
-        if unionLitIs(r, n.isObj, lexes[i]) < 0 { return -1 }
-        memberOrTail(i)
-        i = i + 1
-      }
-      1
-    }
-    "mapNull" | "mapHas" | "nicheNever" | "nicheTest" | "atomTrue" | "memberNoRecv" | "memberTrue" | "none" => {
-      irLMiss("literal arms " + r.liArm)
-    }
-  }
-}
-
-// `memberEq`: per member, the receiver and its string compare, guarded at a `string | null`, each
-// after the first or-ed in, as `emitLitMemberEq` writes them.
-function memberEqLits(r: RLitArms, recvIx: i32) {
-  const texts = litIsMemberTexts(r.liAt, lw.irAt)
-  let i = 0
-  while i < texts.length {
-    const lex = quoteLex(texts[i])
-    const a = litMemberEqArmOf(recvIx, lex, lw.irAt)
-    if a == "union" {
-      if unionLitIs(r, recvIx, lex) < 0 { return -1 }
-    } else if a == "str" || a == "nulStr" {
-      if a == "nulStr" {
-        fbBlock(127)
-        fbBlock(64)
-      }
-      litRecv(r)
-      if a == "nulStr" { fbBrOnNull(0) }
-      if strMemberEqTail(lex, lw.irAt) < 0 {
-        return irLMiss("literal member compare")
-      }
-      if a == "nulStr" {
-        fbBr(1)
-        fbEnd()
-        fbI32Const(0)
-        fbEnd()
-      }
-    } else {
-      return irLMiss("literal member " + a)
-    }
-    memberOrTail(i)
-    i = i + 1
-  }
-  return 1
-}
-
-// Box variable `r.liV` tested against literal `lex` as `emitUnionLitIs` writes it: the stash slot,
-// then the box and a static false, or per arm the box (the stash after the first when stashed),
-// its tag test, the box again and its payload compare, each after the first or-ed in.
-function unionLitIs(r: RLitArms, recvIx: i32, lex: string): i32 {
-  const s = unionLitIsStashSlot()
-  const p = unionLitIsPlanOf(r.liAt, recvIx, lex, lw.irAt)
-  return match p.ulArm {
-    "never" => {
-      litRecv(r)
-      fbDrop()
-      fbI32Const(0)
-    }
-    "tag" => {
-      let i = 0
-      while i < p.ulLaks.length {
-        if i == 0 || !p.ulOnce { litRecv(r) } else { fbLocalGet(s) }
-        const ulS = unionLitIsStashSlot()
-        if p.ulOnce { fbLocalTee(ulS) }
-        fbStructGet(uBoxIdx, 0)
-        fbI32Const(scalarTagOfKind(p.ulLaks[i]))
-        fbI32Bin(70)
-        fbIf(127)
-        if p.ulOnce { fbLocalGet(ulS) }
-        if !p.ulOnce { litRecv(r) }
-        if unionLitPayloadTail(p.ulLaks[i], lex, lw.irAt) < 0 { return -1 }
-        memberOrTail(i)
-        i = i + 1
-      }
-      0
-    }
-    "noSet" | "noArm" => {
-      irLMiss("literal box " + p.ulArm)
-      -1
-    }
-  }
-}
-
 // `RIsStaged` as `emitIsTest` stages its receiver: the receiver set into its stash slot, which
 // the rungs' variable then names, and the rungs' test written with that receiver staged.
 function isStaged(r: RIsStaged) {
@@ -3870,32 +3712,6 @@ function numCastMissTail(r: RNumCast): i32 {
   return numExactCastClose(r.ncAt, src)
 }
 
-// `RNumIs` along `numIsPlanOf`, as `emitIsTestNumLit` writes it: the receiver once into its slot
-// and each member's compare, or per member the receiver (read again after the first) and compare.
-function numIs(r: RNumIs): i32 {
-  const n = nodeAt(r.niAt)
-  if !(n is IsExpr) { return irLMiss("numeric is node") }
-  const pl = numIsPlanOf(r.niAt, n, lw.irAt)
-  let i = 0
-  if pl.nlOnce {
-    irLOpnd(r.niV)
-    const slot = numLitOnceStash(pl.nlBase)
-    while i < pl.nlTexts.length {
-      numLitOnceMember(slot, pl.nlBase, pl.nlTexts[i], i)
-      i = i + 1
-    }
-    return 1
-  }
-  while i < pl.nlTexts.length {
-    if i == 0 { irLOpnd(r.niV) }
-    else if opndAgain(r.niV, n.isObj) < 0 { return -1 }
-    numLitEqAt(exprScalarWidth(n.isObj, lw.irAt), pl.nlTexts[i])
-    if i > 0 { fbI32Bin(114) }
-    i = i + 1
-  }
-  return 1
-}
-
 // Whether receiver operand `o` of node `ix` can be read again: a variable, or a temp whose read the
 // builder recorded (`irHoistRecv`'s tables).
 function recvReadAgainOk(o: Opnd, ix: i32): boolean {
@@ -3919,169 +3735,207 @@ function hoistedReadKnown(ix: i32): boolean {
     && hoistedReadKnown(unwrapParen(m.memObj))
 }
 
-// The operands legacy fit writers' tails re-read through `fitRecvReadHook` while `irFitTail`
-// lowers them, innermost last, the receiver node the innermost stands for, and its reads so far.
-// A stack, not a `let` of `Opnd`: a mutable union-typed module cell is checked dearly.
-const fitRecvOs: Opnd[] = []
-let fitRecvIx = -1
-let fitRecvReads = 0
+// Type test `is` at node `at` over operand `o`, by the one plan (`ir_is.vl:isPlan`).
+function isLower(o: Opnd, at: i32): i32 {
+  const n = nodeAt(at)
+  if !(n is IsExpr) { return irLMiss("type test node") }
+  // An instance holds a number at its argument's type, yet tests it at the declared one (T3.3).
+  const d = isObjTyAtClosedOf(at)
+  const v = if d >= 0 && tyIsNumericBox(d) { d } else { nodeTyAt(unwrapParen(n.isObj), lw.irAt) }
+  return isLowerTys(o, v, isTestedTyAt(at, lw.irAt))
+}
 
-// `fitRecvReadHook` under `irFitTail`: the operand the first time, then read again as the builder
-// read it. A receiver other than the one the IR holds misses.
-function irFitRecvRead(recvIx: i32, _fnIx: i32): i32 {
-  if unwrapParen(recvIx) != fitRecvIx {
-    return irLMiss("fit receiver other") - 1
-  }
-  const at = fitRecvOs.length - 1
-  if at < 0 { return irLMiss("fit receiver unset") - 1 }
-  const k = fitRecvReads
-  fitRecvReads = k + 1
-  if k == 0 {
-    irLOpnd(fitRecvOs[at])
+// The type of the operand cast `at` reads.
+function castObjTy(at: i32): i32 {
+  const n = nodeAt(at)
+  return if n is AsExpr { nodeTyAt(unwrapParen(n.asObj), lw.irAt) } else { -1 }
+}
+
+// Whether operand `o`, of type `v`, belongs to type `t`, as a bool; the operand is read once.
+function isLowerTys(o: Opnd, v: i32, t: i32): i32 {
+  if v < 0 || t < 0 { return irLMiss("type test type") }
+  irLOpnd(o)
+  return isTail(isMembers([v]), opRepOf(o), isMembers([t]), o)
+}
+
+// The test of the value on the stack, of members `ms` at rep `r`, against `ts`: a constant, one
+// null, tag or scalar compare, a tag and one such compare of a record field, or a call of the triple's
+// `$is`. `o`, where given, is the operand the value was read from.
+function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null): i32 {
+  const p = isPlan(ms, r, ts)
+  if p < 0 { return -1 }
+  if p != IS_TEST {
+    fbDrop()
+    fbI32Const(p)
     return 0
   }
-  return opndAgain(fitRecvOs[at], recvIx)
-}
-
-// Legacy's fit writer for `is` test `isIx` over operand `o`, `emitRecordFitPlaced` when `record`,
-// else the variant chain tail at arm `vi`: the hook set to read `o` and every piece of its state
-// restored at the one exit, whatever the writer answered.
-function irFitTail(o: Opnd, isIx: i32, vi: i32, record: boolean): i32 {
-  const svHook = fitRecvReadHook
-  const svIx = fitRecvIx
-  const svReads = fitRecvReads
-  fitRecvReadHook = irFitRecvRead
-  fitRecvOs.push(o)
-  fitRecvIx = -1
-  fitRecvReads = 0
-  let rc = -1
-  if isIx >= 0 && isIx < P.nodes.length {
-    const n = nodeAt(isIx)
-    if n is IsExpr {
-      fitRecvIx = unwrapParen(n.isObj)
-      rc = if !record { variantRowChainTail(isIx, n, lw.irAt, vi, -1) } else if recordFitPlanOf(isIx, lw.irAt) == 1 { emitRecordFitPlaced(isIx, -1, lw.irAt) } else { irLMiss("record fit plan") - 1 }
-    }
+  const c = isOneClass(ms, r, ts)
+  if c != null { return isOneTail(c, r) }
+  const b = if isBoxed(r) { isOnlyClass(ms, r, ts) } else { null }
+  const nm = if b != null { isOneField(b) } else { "" }
+  const vt = if nm != "" { repLocalValtype(r, repTyOf(r)) } else { [] }
+  const tt = if b != null { tyAt(b.icTs[0]) } else { null }
+  const fi = if b != null && nm != "" { sFieldIndex(eqRecRow(b.icRep), nm) } else { -1 }
+  if b == null || vt.length == 0 || !(tt is TyObj) || fi < 0 {
+    fbCall(helpIsFn(ms, r, ts))
+    return 0
   }
-  if fitRecvIx < 0 { irLMiss("variant chain node") }
-  fitRecvReadHook = svHook
-  fitRecvOs.pop()
-  fitRecvIx = svIx
-  fitRecvReads = svReads
-  return rc
-}
-
-// `RVariantDiscrim` as `emitIsTestVariantRow` writes a `discrim` row: the variable and the arm's
-// tag, then the arm's membership (`variantMembershipSteps`), the variable read again per compare.
-function variantDiscrim(r: RVariantDiscrim): i32 {
-  const n = nodeAt(r.vdAt)
-  if !(n is IsExpr) { return irLMiss("variant discriminant node") }
-  if r.vdVi < 0 || r.vdVi >= uFieldCount.length {
-    return irLMiss("variant discriminant row")
-  }
-  irLOpnd(r.vdV)
-  variantTagTail(r.vdVi)
-  return memberStepsOver(r.vdV, n.isObj, r.vdVi)
-}
-
-// Arm `vi`'s membership on its tag test's result, variable `v` (hoisted at node `at` where a
-// temp) read again before each compare. 0, or -1 failed.
-function memberStepsOver(v: Opnd, at: i32, vi: i32): i32 {
-  const steps = variantMembershipSteps(vi)
-  if steps.length == 0 { return 0 }
-  membershipOpen()
-  for st in steps {
-    if opndAgain(v, at) < 0 { return -1 }
-    if membershipStepTail(vi, st, lw.irAt) < 0 { return -1 }
-  }
-  membershipClose()
-  return 0
-}
-
-// `RAsHit`: each of the cast's arms (`asHitArms`), its tag compared and its membership tested over
-// the box variable, read again per compare, or'd across the arms.
-function asHitTail(r: RAsHit): i32 {
-  if r.ahLit { return asHitLitTail(r) }
-  const tags: i32[] = []
-  const vis: i32[] = []
-  // A cast naming no arm is refused where its plan is made (`asUnionTagPlanOfTys`).
-  if !asHitArms(r.ahTy, r.ahRecvTy, tags, vis) { return -1 }
-  let wi = 0
-  while wi < tags.length {
-    irLOpnd(r.ahV)
-    boxTagIsTail(tags[wi])
-    if (
-      memberStepsOver(r.ahV, -1, if wi < vis.length { vis[wi] } else { -1 })
-      < 0
-    ) {
-      return -1
-    }
-    if wi > 0 { fbI32Bin(114) }
-    wi = wi + 1
-  }
-  return 0
-}
-
-// `RAsHit` to a literal set, as the literal cast's own tail tests it: the box's base tag, then
-// under it each member's payload compare over the box variable read again, or'd.
-function asHitLitTail(r: RAsHit): i32 {
-  const texts = asBoxToLitUnionTexts(r.ahTy)
-  const k = asBoxToLitUnionKind(r.ahTy)
-  if texts.length == 0 || k < 0 { return -1 }
-  irLOpnd(r.ahV)
-  boxTagIsTail(scalarTagOfKind(k))
-  fbIf(127) // the payload is read only under its own tag
-  let i = 0
-  while i < texts.length {
-    irLOpnd(r.ahV)
-    if boxLitPayloadIs(k, texts[i], lw.irAt) < 0 { return -1 }
-    if i > 0 { fbI32Bin(114) }
-    i = i + 1
-  }
+  // A tag that one field of the record settles is tested where it stands.
+  const again = o is OVar && o.ov >= 0 && !isTemp(o.ov)
+  const slot = if again { -1 } else { irOnceSlot(vt) }
+  if !again { fbLocalTee(slot) }
+  boxTagIsTail(b.icTag)
+  fbIf(127)
+  if again && o is OVar { irLOpnd(o) } else { fbLocalGet(slot) }
+  boxPayloadAs(recHeapOf(b.icRep))
+  fbStructGet(recHeapOf(b.icRep), fi)
+  const ft = isMembers([objFieldType(tt, nm)])
+  const rc = isTail(isFieldTys(b.icMs, nm), isFieldRep(b.icRep, nm), ft, null)
   fbElse()
   fbI32Const(0)
   fbEnd()
+  return rc
+}
+
+// The test for class `c` (`isOneClass`) of the value of rep `r` on the stack.
+function isOneTail(c: IsClass, r: i32): i32 {
+  if c.icAns == IS_ALWAYS {
+    if isBoxed(r) {
+      boxTagIsTail(c.icTag)
+      return 0
+    }
+    const s = eqRepNullSentinel(r)
+    if s != 0 {
+      fbI32Const(s)
+      fbI32Bin(if c.icTag == IS_NULL { 70 } else { 71 }) // i32.eq, i32.ne
+      return 0
+    }
+    fbRefIsNull()
+    if c.icTag != IS_NULL { fbI32Eqz() }
+    return 0
+  }
+  const lt = tyAt(c.icTs[0])
+  if !(lt is TyLit) {
+    fbCall(helpIsFn(c.icMs, r, c.icTs))
+    return 0
+  }
+  irLOpnd(isLitImm(c.icRep, lt))
+  const k = eqRepNumKind(c.icRep)
+  // i64.eq, f64.eq, f32.eq, i32.eq
+  fbI32Bin(
+    if k == 3 { 81 } else if k == 4 { 97 } else if k == 5 { 91 } else { 70 },
+  )
   return 0
 }
 
-// The once-slot `litArmsAt` stores a receiver waiting on the stack into, or -1.
-let litRecvSlot = -1
-
-// `RLitArms`' receiver: its operand the first time, then read again as the builder read it; a
-// staged receiver's slot (`litArmsAt`) each time.
-function litRecv(r: RLitArms): i32 {
-  const n = nodeAt(r.liAt)
-  const k = lw.irLitReads
-  lw.irLitReads = k + 1
-  if litRecvSlot >= 0 {
-    fbLocalGet(litRecvSlot)
+// The cast at node `at` over operand `o`: held once, tested by the plan, then the value it yields
+// (`isDeliver`) on a hit, and on a miss `as?`'s null, `as!`'s trap or the operand returned. A
+// `tested` cast's miss is already returned.
+function isCast(o: Opnd, at: i32, tested: boolean): i32 {
+  const n = nodeAt(at)
+  if !(n is AsExpr) { return irLMiss("cast node") }
+  const v = castObjTy(at)
+  const nt = nodeTyIxOf(at)
+  const t = if n.asMode == "null" { tyPeelNul(nt) } else { nt }
+  const r = opRepOf(o)
+  const d = i32At(lwBuildDst, lwBuildDst.length - 1)
+  const out = if d >= 0 { lw.irVars[d].vRep } else { repNodeOfTy(nt) }
+  const vt = repValueValtype(r, v)
+  if v < 0 || t < 0 || vt.length == 0 { return irLMiss("cast type") }
+  irLOpnd(o)
+  if tested && out == r { return 0 }
+  const slot = irOnceSlot(vt)
+  fbLocalSet(slot)
+  if tested { return isDeliver(slot, r, v, t, out, at) }
+  fbLocalGet(slot)
+  if isTail(isMembers([v]), r, isMembers([t]), null) < 0 { return -1 }
+  if n.asMode == "null" {
+    const ov = repLocalValtype(out, nt)
+    if ov.length == 0 { return irLMiss("cast result valtype") }
+    if isBoxed(out) { ov[0] = 100 } // (ref $uBox): a miss is the null-tagged box
+    fbOpenIf()
+    wBytes(ov)
+    if isDeliver(slot, r, v, t, out, at) < 0 { return -1 }
+    fbElse()
+    const s = eqRepNullSentinel(out)
+    if isBoxed(out) { boxNullNew() }
+    else if s != 0 { fbI32Const(s) }
+    else { fbRefNull(isRefHeap(isInnerRep(out), t)) }
+    fbEnd()
     return 0
   }
-  if k == 0 || !(n is IsExpr) {
-    irLOpnd(r.liV)
+  fbI32Eqz()
+  fbIf(64)
+  if n.asMode == "trap" {
+    fbUnreachable()
+  } else {
+    fbLocalGet(slot)
+    fbReturn()
+  }
+  fbEnd()
+  return isDeliver(slot, r, v, t, out, at)
+}
+
+// The heap a value of type `t`, held at reference rep `r`, is stored at.
+function isRefHeap(r: i32, t: i32): i32 {
+  const n = repNodeAt(r)
+  if n is RRecord { return recHeapOf(r) }
+  if n is RList { return eqRepWrapIdx(r) }
+  if n is RMap { return mapTypeIdxOf(mapShapeFoldSet(mapArmShapeOfTy(t))) }
+  return if n is RClosure { cloStructIdx } else { sTy() }
+}
+
+// The value of type `t` a passed cast yields at rep `out`, from its operand of type `v` and rep `r`
+// in local `slot`: the operand itself where `out` holds it, else a box's payload, a literal's
+// string, or a scalar in its box.
+function isDeliver(slot: i32, r: i32, v: i32, t: i32, out: i32, at: i32): i32 {
+  const o = isInnerRep(out)
+  const on = repNodeAt(o)
+  const strs = tyLitMemberTexts(t)
+  const k = boxTagOfTy(
+    if tyNumLitMemberTexts(t).length > 0 { numLitUnionBaseTy(t) } else { t },
+  )
+  if !isBoxed(r) {
+    const s = repNodeAt(isInnerRep(r))
+    if s is RAtom && !(on is RAtom) {
+      if strs.length == 0 { return irLMiss("cast of an atom") }
+      return emitStr(mkStr(quoteLex(strs[0]), -1), -1)
+    }
+    if isBoxed(out) { fbI32Const(scalarTagOfKind(k)) }
+    fbLocalGet(slot)
+    if isBoxed(out) { return atomArmBoxTail(k, true) }
+    if repNodeAt(r) is RNullable && out == o && eqRepNullSentinel(r) == 0 {
+      fbRefAsNonNull()
+    }
     return 0
   }
-  return opndAgain(r.liV, n.isObj)
+  if on is RAtom { return emitStashedStrToAtomChain(slot, strs, 0, lw.irAt) }
+  fbLocalGet(slot)
+  if isBoxed(out) { return 0 }
+  if on is RRecord && isWiderArm(v, t) {
+    return emitFailAt(
+      "emitProgram: `as "
+        + tyToStrUser(t)
+        + "` cannot yield a record of it here: this value may be a wider record read at it by width; read its fields under `if x is "
+        + tyToStrUser(t)
+        + "`",
+      at,
+    )
+  }
+  if on is RPrim && on.rpK != "str" || on is RClosure {
+    return emitUnionUnboxTail(k)
+  }
+  boxPayloadAs(isRefHeap(o, t))
+  return 0
 }
 
-// `RListIsAcross` as `emitListIsAcrossReps` writes it: the plan, the receiver, then legacy's tail
-// over the shared slot.
-function listIsAcross(r: RListIsAcross): i32 {
-  const n = nodeAt(r.laAt)
-  if !(n is IsExpr) { return irLMiss("list is across node") }
-  const p = listIsAcrossPlanOf(r.laAt, n, lw.irAt)
-  if !p.lpOk { return irLMiss("list is across plan") }
-  irLOpnd(r.laV)
-  return listIsAcrossTail(n, sharedFieldRecvSlot(), p, lw.irAt)
-}
-
-// `RListFitIs` as `emitListFitIs` writes it: the receiver, then legacy's walk along the plan.
-function listFitIs(r: RListFitIs): i32 {
-  const n = nodeAt(r.lsAt)
-  if !(n is IsExpr) { return irLMiss("list fit node") }
-  const p = listFitIsPlanOf(r.lsAt, lw.irAt)
-  if p.lftOk != 1 { return irLMiss("list fit plan") }
-  irLOpnd(r.lsV)
-  return listFitTail(p, lw.irAt)
+// Whether a box of type `v` holds a record wider than record type `t` under its own tag, which is
+// no value of `t`'s struct.
+function isWiderArm(v: i32, t: i32): boolean {
+  for a in armOwnArmsOf(unionTyOfRecv(v)) {
+    if isArmSetKind(t, a) == 1 && !tySame(t, a) { return true }
+  }
+  return false
 }
 
 // `RListEmptyArms`: per list arm of its plan, the box variable, the arm's tag test, the box
@@ -7755,7 +7609,8 @@ function optChainRoot(
 // then the base as non-null (its niche recovered) and the field's tag test.
 function optFieldIs(r: ROptRead) {
   const n = nodeAt(r.orAt)
-  const m = if n is IsExpr { nodeAt(unwrapParen(n.isObj)) } else { null }
+  if !(n is IsExpr) { return irLMiss("optional field test node") }
+  const m = nodeAt(unwrapParen(n.isObj))
   if !(m is OptMember) { return irLMiss("optional field test node") }
   const si = lwRowOptChainStruct(m.omObj, lw.irAt, r.orV)
   if si < 0 { return irLMiss("optional field test row") }
@@ -7767,9 +7622,15 @@ function optFieldIs(r: ROptRead) {
   irLOpnd(r.orV)
   if exprNullableRefNiche(m.omObj, lw.irAt) { fbRefAsNonNull() }
   fbStructGet(sHeapIdx[si], sFieldIndex(si, m.omProp))
-  boxTagIsTail(r.orTag)
+  const v = nodeTyAt(unwrapParen(n.isObj), lw.irAt)
+  const rc = isTail(
+    isMembers([v]),
+    eqRecField(eqRowRepFn(si), m.omProp),
+    isMembers([isTestedTyAt(r.orAt, lw.irAt)]),
+    null,
+  )
   fbEnd()
-  return 0
+  return rc
 }
 
 // An integer switch as `emitIntSwitch` writes it: the outer frame, the default's, one per arm,
