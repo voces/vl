@@ -5,11 +5,7 @@ import { isBlockBody } from "./block_body"
 import { ifJoinsAtRecord } from "./emit_plan_coerce"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { nodeTyInOf } from "./emit_ty_canon"
-import { unionTyMemberTys } from "./emit_map_twins"
-import { unMemIsMap } from "./emit_union_registry"
 import { emitFail } from "./emit_bytes"
-import { sidOfNode } from "./symbols"
-import { unRowOfTyKey } from "./emit_union_tykey_text"
 
 // `emit_fn_scans.vl` — what a block or function holds that its lowering must prepare for:
 // push/pop and atom-widening bits, string, equality, map and list ops, and which union arm
@@ -119,7 +115,6 @@ import {
   exprUnion,
   exprVariantIndex,
   fnIndexOfNode,
-  forInMapRecv,
   globalCellKind,
   globalLetOfRead,
   identIsEnvCapture,
@@ -134,11 +129,9 @@ import {
   structIndexOfExpr,
   unionBoxTyIxOfExpr,
   unionNameOfExprRow,
-  unionNameRowOfRead,
 } from "./emit_classify"
 import { LR_I32, LR_REF, LR_STR } from "./emit_eq_rows"
 import { globalIndexOf } from "./emit_fn_ret_kinds"
-import { exprMapOpNotAnOperand } from "./emit_list_rep"
 import { exprStagesAtomNarrow, pushStagesAtomNarrow } from "./emit_lit_atoms"
 import { globalLetOfDeclRead } from "./emit_local_slots"
 import {
@@ -148,7 +141,6 @@ import {
   retValueExitCount,
   vtKindOfType,
 } from "./emit_nullable_rets"
-import { tyArmPathIsMap, tyArmPathIsMapList } from "./emit_obj_lit_fits"
 import { ifArmValueExpr, paramTypeNodeOfRead } from "./emit_query"
 import { ifTailIsValue } from "./emit_plan_if_tail"
 import { rlSlotIsKindList } from "./emit_ref_list_kinds"
@@ -162,7 +154,7 @@ import {
   rlElemKindAt,
   valueBoxOfTy,
 } from "./emit_rep"
-import { unionDeclTyIxOfExpr, unionTyIxOfIdentAt } from "./emit_start_block"
+import { unionDeclTyIxOfExpr } from "./emit_start_block"
 import {
   LBK_REF,
   RLK_I32_LIST,
@@ -170,17 +162,9 @@ import {
   pkPushBit,
   rlElemTyIx,
   sHeapIdx,
-  uDeclared,
   variantRowOf,
 } from "./emit_state"
 import { declaredKind } from "./emit_struct_order"
-import {
-  armPathArenaDeclined,
-  nodeTyUnionHasMapArm,
-  unionArmTysOfRow,
-  unionHasMapArmOfRow,
-  unionHasMapArrayArmOfRow,
-} from "./emit_union_atoms"
 import {
   isUNameAB,
   msHasNull,
@@ -193,12 +177,11 @@ import {
   printNarrowLiveTys,
   printPlanNullPinned,
   printPlanPinNull,
-  unRowHasMapArm,
   unionRowMemberCount,
 } from "./emit_union_registry"
-import { tyIsFnArmUnion, tyIsListUnion, tyStepElem, tyStepRet } from "./tyquery"
+import { tyIsFnArmUnion, tyIsListUnion, tyStepRet } from "./tyquery"
 
-// Classify the `.push` or `.pop` receiver at `objIx` into its PushKind bits with one classifier
+// Classify the `.push` or `.pop` receiver at `objIx` into its kind bits with one classifier
 // fan-out: the ref, str, f64, i64 and f32 list kinds, or the i32 list kind when none claim it.
 function pushKindBitsOf(objIx: i32, fnIx: i32) {
   let bits = 0
@@ -379,8 +362,7 @@ function exprPopBitsGo(exprIx: i32, fnIx: i32) {
       return ifChainPushPopBits(exprIx, fnIx)
         | ifChainArmValueBits(exprIx, fnIx)
     }
-    // The four remaining value positions, taught from this file's own sibling walker
-    // `exprHasMapOp`. `emitExpr` lowers all four into `emitPop` and `emitPopOr`, which test no
+    // The four remaining value positions. `emitExpr` lowers all four into `emitPop` and `emitPopOr`, which test no
     // push-kind flag, so a `.pop()` in an array-literal element, an object-literal field
     // value or an `as`-cast operand would stage into a frame `fbBeginFunc` never reserved.
     AsExpr => {
@@ -1025,224 +1007,6 @@ export function fnUnionRetSinkOk(fnIx: i32) {
   return false
 }
 
-// True if `exprIx` is an IDENT whose DECLARED union has a map arm — the receiver shape the frame
-// pre-pass reserves the map scratch for (`t[k]` / `t[k] ?? d` / `t.has(k)` on a union narrowed to
-// a map). Narrowing-blind: reads the binding's declared union, not the active narrowing.
-export function unionMapArmIdent(exprIx: i32, fnIx: i32) {
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Ident {
-    // The binding's type, declared or its `let`'s initializer's, asks its row; a binding with
-    // no such type, or one whose type finds no row, asks by the spelling it reads.
-    const rx = unwrapParen(exprIx)
-    const dt = unionTyIxOfIdentAt(sidOfNode(rx), fnIx, rx)
-    const dr = if dt >= 0 { unRowOfTyKey(dt) } else { -1 }
-    if dr >= 0 { return unRowHasMapArm(dr) }
-    // A row-less union's own members answer, as the row's would.
-    const rt: i32[] = []
-    if dt >= 0 && unionTyMemberTys(dt, rt) {
-      for m in rt {
-        if unMemIsMap(m) { return true }
-      }
-      return false
-    }
-    const unr: i32[] = []
-    const un = unionNameRowOfRead(unwrapParen(exprIx), fnIx, unr)
-    if un != "" { return unionHasMapArmOfRow(unr[0]) }
-    // The typed-IR fallback: a union binding whose name the syntactic resolution cannot
-    // render still records the union on its node type. The emitter lowers the narrowed map
-    // read regardless, so the frame pre-pass must reserve the map scratch from the same
-    // signal. An over-reservation is a harmless spare.
-    return nodeTyUnionHasMapArm(exprIx, fnIx)
-  }
-  return false
-}
-
-// True if `exprIx` is a member read whose object indexes an ident declared as a union with
-// a ref-array arm whose element struct's field is a map — the receiver shape the frame
-// pre-pass must reserve the map scratch for. Narrowing-blind: the `is`-narrow that makes
-// `t[i]` a struct is not active in the pre-pass, so without this the map read clobbered i32 scratch slots — invalid wasm.
-export function unionListElemMapFieldMember(exprIx: i32, fnIx: i32) {
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Member {
-    const obj = nodeAt(unwrapParen(e.memObj))
-    if obj is Index {
-      const arr = nodeAt(unwrapParen(obj.idxArr))
-      if arr is Ident {
-        const unr: i32[] = []
-        const un = unionNameRowOfRead(unwrapParen(obj.idxArr), fnIx, unr)
-        if un != "" {
-          const atoms: string[] = []
-          // The arm's element type is `tyStepElem` and the `.f` leaf's map test is
-          // `tyArmPathIsMap`; a row the arena cannot type reserves the spare.
-          const mems: i32[] = []
-          if !unionArmTysOfRow(unr[0], atoms, mems) {
-            return armPathArenaDeclined()
-          }
-          let i = 0
-          while i < mems.length {
-            const path: string[] = []
-            path.push(e.memProp)
-            if tyArmPathIsMap(tyStepElem(mems[i]), path) { return true }
-            i = i + 1
-          }
-        }
-      }
-    }
-  }
-  return false
-}
-
-// Fills `path` with the field names of the member chain at `ix`, root first (`t0.f.g` gives
-// [f, g]), and returns the ident node at its root; -1 when the chain is not fields over an
-// ident or has more than 31 fields.
-function memberChainPath(ix: i32, path: string[]): i32 {
-  const props: string[] = []
-  let cur = ix
-  let more = true
-  while more && cur >= 0 && props.length < 31 {
-    const cn = nodeAt(cur)
-    if cn is Member {
-      props.push(cn.memProp)
-      cur = unwrapParen(cn.memObj)
-    } else {
-      more = false
-    }
-  }
-  if cur < 0 || props.length == 0 { return -1 }
-  const root = nodeAt(cur)
-  if !(root is Ident) { return -1 }
-  if root.identName == "" { return -1 }
-  let pr = props.length - 1
-  while pr >= 0 {
-    path.push(props[pr])
-    pr = pr - 1
-  }
-  return cur
-}
-
-// True if `exprIx` is a member read whose object is an ident declared as a union with a
-// struct arm whose field is a map — the receiver shape the frame pre-pass must reserve the
-// map scratch for, narrowing-blind like the list-element sibling above. Probes both field
-// tables: the struct table and the variant table (`uVariants`). An over-reservation is a harmless spare.
-export function unionStructArmMapFieldMember(exprIx: i32, fnIx: i32) {
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Member {
-    const path: string[] = []
-    const cur = memberChainPath(unwrapParen(exprIx), path)
-    if cur < 0 { return false }
-    const unr: i32[] = []
-    const un = unionNameRowOfRead(cur, fnIx, unr)
-    if un == "" { return false }
-    const atoms: string[] = []
-    // The arm's field path is walked over the member's arena type (`tyArmPathIsMap`)
-    // instead of re-resolving the rendered atom to a struct/variant row.
-    // a struct/variant row and consulting its per-field lowering codes.
-    const mems: i32[] = []
-    // The arena declining is answered conservatively by `armPathArenaDeclined`, not by a
-    // second walk over the arms' rendered spellings.
-    if !unionArmTysOfRow(unr[0], atoms, mems) { return armPathArenaDeclined() }
-    let m = 0
-    while m < mems.length {
-      if atoms[m] != "null" {
-        if tyArmPathIsMap(mems[m], path) { return true }
-      }
-      m = m + 1
-    }
-    return false
-  }
-  return false
-}
-
-// True if `exprIx` is an index whose receiver is a member chain rooted at a union ident,
-// whose field path walks — narrowing-blindly — to a list-of-maps field. The receiver shape
-// the frame pre-pass must reserve the map scratch for: without it the narrowed map read's
-// scratch stores fall on unreserved indices shared with unrelated locals — invalid wasm.
-export function unionStructArmMapListElemIndex(exprIx: i32, fnIx: i32) {
-  if !uDeclared { return false }
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Index {
-    const m = unwrapParen(e.idxArr)
-    if m < 0 { return false }
-    if !(nodeAt(m) is Member) { return false }
-    // Collect the field chain root-first: `t0.f.g[0]` -> root `t0`, props [f, g]. The
-    // root may also be an indexed union ident, whose ref-array arm's element struct
-    // carries the field: bottom out at `Index(Ident)` with the via-element flag, so the
-    // arm walk starts at the array arm's element.
-    const props: string[] = []
-    let cur = m
-    let rootIx = -1
-    let rootName = ""
-    let viaElem = false
-    let guard = 0
-    while guard < 32 {
-      guard = guard + 1
-      const cn = nodeAt(cur)
-      if cn is Member {
-        props.push(cn.memProp)
-        cur = unwrapParen(cn.memObj)
-      } else if cn is Ident {
-        rootIx = cur
-        rootName = cn.identName
-        break
-      } else if cn is Index {
-        const rin = nodeAt(unwrapParen(cn.idxArr))
-        if rin is Ident {
-          rootIx = unwrapParen(cn.idxArr)
-          rootName = rin.identName
-          viaElem = true
-        }
-        break
-      } else {
-        return false
-      }
-    }
-    if rootName == "" || props.length == 0 || rootIx < 0 { return false }
-    const path: string[] = []
-    let pr = props.length - 1
-    while pr >= 0 {
-      path.push(props[pr])
-      pr = pr - 1
-    }
-    const unr: i32[] = []
-    const un = unionNameRowOfRead(rootIx, fnIx, unr)
-    if un == "" { return false }
-    const atoms: string[] = []
-    // The arm walk is structural (`tyArmPathIsMapList`, a `TyArray` over a `TyMap` leaf),
-    // and so is the indexed-root hop: `tyStepElem` takes a `TyArray` arm's element.
-    const mems: i32[] = []
-    // The arena declining is answered conservatively by `armPathArenaDeclined`, not by a
-    // second walk over the arms' rendered spellings.
-    if !unionArmTysOfRow(unr[0], atoms, mems) { return armPathArenaDeclined() }
-    let mi = 0
-    while mi < mems.length {
-      if atoms[mi] != "null" {
-        let mem = mems[mi]
-        if viaElem { mem = tyStepElem(mem) }
-        if tyArmPathIsMapList(mem, path) { return true }
-      }
-      mi = mi + 1
-    }
-    return false
-  }
-  return false
-}
-
-// True if `exprIx` is an index read whose array indexes an ident declared as a union with
-// an array-of-map arm — the receiver shape the frame pre-pass reserves the map scratch
-// for. Narrowing-blind, like `unionMapArmIdent`. An over-reservation is a harmless spare local.
-export function unionMapArrayElemIndex(exprIx: i32, fnIx: i32) {
-  const e = nodeAt(unwrapParen(exprIx))
-  if e is Index {
-    const arr = nodeAt(unwrapParen(e.idxArr))
-    if arr is Ident {
-      const unr: i32[] = []
-      const un = unionNameRowOfRead(unwrapParen(e.idxArr), fnIx, unr)
-      if un != "" { return unionHasMapArrayArmOfRow(unr[0]) }
-    }
-  }
-  return false
-}
-
 // True when `name` is a capture of `fnIx` whose env field holds the value-union box. Asked
 // of `captureValKind`, the function that typed that field, so the answer cannot disagree with
 // what rides in the env. The gate for the narrowed-read unbox in `emitIdentNode` on the
@@ -1508,216 +1272,6 @@ export function printUnionArmsUnrenderable(exprIx: i32, fnIx: i32): boolean {
 // map op can also run on a global struct-field map-array element with no map local at all,
 // which the local scan misses. This walk matches the exact four shapes `emitExpr`/`emitStmt`
 // lower as map ops, each gated by `exprMap` on the same receiver, so it never over-reserves.
-
-// True if the expression at `exprIx` (recursively) contains a map-op shape whose
-// receiver `exprMap` resolves — i.e. a shape the emitter lowers via the map scratch
-// frame.
-export function exprHasMapOp(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return false }
-  const e = nodeAt(exprIx)
-  if e is Index {
-    // Map GET `recv[k]`.
-    if exprMap(e.idxArr, fnIx) { return true }
-    // A union binding with a map arm indexed `t[k]`: the narrowing isn't active in this
-    // pre-pass frame, so `exprMap` misses it — spot the union-with-map-arm ident directly.
-    if unionMapArmIdent(e.idxArr, fnIx) { return true }
-    // A map-field read through a union's ref-array arm (`t[i].f[k]` after an `is S[]` narrow):
-    // likewise invisible to `exprMap` here — spot the member shape from the declared union.
-    if unionListElemMapFieldMember(e.idxArr, fnIx) { return true }
-    // A map-field read through a union's struct arm (`t.f[k]` after an `is {f:{[string]:V}}`
-    // narrow): likewise invisible — spot it from the declared union's arm field tables.
-    if unionStructArmMapFieldMember(e.idxArr, fnIx) { return true }
-    // A map read through a union's ARRAY-OF-MAP arm (`t[i][k]` after an `is {[string]:V}[]`
-    // narrow): likewise invisible — spot the index shape from the declared union.
-    if unionMapArrayElemIndex(e.idxArr, fnIx) { return true }
-    // A map read through a union STRUCT arm's LIST-OF-MAPS field (`t.f[0][k]` after an
-    // `is {f: {[string]:V}[]}` narrow): likewise invisible — walk the arm's field path.
-    if unionStructArmMapListElemIndex(e.idxArr, fnIx) { return true }
-    // The typed-IR net for any receiver spelling the syntactic classifiers above miss: the
-    // checker's own recorded type reserves the frame regardless of shape or depth (harmless spare).
-    if nodeTyUnionHasMapArm(e.idxArr, fnIx) { return true }
-    if exprHasMapOp(e.idxArr, fnIx) { return true }
-    return exprHasMapOp(e.idxIndex, fnIx)
-  }
-  if e is BinExpr {
-    // Fused map get-with-default `recv[k] ?? d` (and the method form `recv.get(k) ?? d`).
-    if e.binOp == "??" {
-      const lhs = nodeAt(e.binLeft)
-      if lhs is Index {
-        if exprMap(lhs.idxArr, fnIx) { return true }
-        if unionMapArmIdent(lhs.idxArr, fnIx) { return true }
-        if unionListElemMapFieldMember(lhs.idxArr, fnIx) { return true }
-        if unionStructArmMapFieldMember(lhs.idxArr, fnIx) { return true }
-        if unionMapArrayElemIndex(lhs.idxArr, fnIx) { return true }
-        if unionStructArmMapListElemIndex(lhs.idxArr, fnIx) { return true }
-        if nodeTyUnionHasMapArm(lhs.idxArr, fnIx) { return true }
-      }
-      if lhs is Call {
-        if lhs.callFn < 0 { return false }
-        const lcallee = nodeAt(lhs.callFn)
-        if lcallee is Member {
-          if lcallee.memProp == "get" {
-            if exprMap(lcallee.memObj, fnIx) { return true }
-          }
-        }
-      }
-    }
-    // Map SET `recv[k] = v` (an assignment is a statement, but walk it defensively).
-    if e.binOp == "=" {
-      const target = nodeAt(e.binLeft)
-      if target is Index {
-        if exprMap(target.idxArr, fnIx) { return true }
-        if unionMapArmIdent(target.idxArr, fnIx) { return true }
-        if unionListElemMapFieldMember(target.idxArr, fnIx) { return true }
-        if unionStructArmMapFieldMember(target.idxArr, fnIx) { return true }
-        if unionMapArrayElemIndex(target.idxArr, fnIx) { return true }
-        if unionStructArmMapListElemIndex(target.idxArr, fnIx) { return true }
-        if nodeTyUnionHasMapArm(target.idxArr, fnIx) { return true }
-      }
-    }
-    if exprHasMapOp(e.binLeft, fnIx) { return true }
-    return exprHasMapOp(e.binRight, fnIx)
-  }
-  if e is Call {
-    // `recv.has(k)` map membership / `recv.delete(k)` map removal — both touch a map.
-    // `m.keys()` / `m.values()` ITERATION also needs the map scratch frame (slot 0
-    // holds the map ref for the tombstone-aware `live[i]` skip in the for-in loop).
-    if e.callFn < 0 { return false }
-    const callee = nodeAt(e.callFn)
-    if callee is Member {
-      if callee.memProp == "has" {
-        if exprMap(callee.memObj, fnIx) { return true }
-        if unionMapArmIdent(callee.memObj, fnIx) { return true }
-        if unionMapArrayElemIndex(callee.memObj, fnIx) { return true }
-        if nodeTyUnionHasMapArm(callee.memObj, fnIx) { return true }
-      }
-      if callee.memProp == "delete" {
-        if exprMap(callee.memObj, fnIx) { return true }
-        if unionMapArmIdent(callee.memObj, fnIx) { return true }
-        if nodeTyUnionHasMapArm(callee.memObj, fnIx) { return true }
-      }
-      if callee.memProp == "clear" {
-        if exprMap(callee.memObj, fnIx) { return true }
-      }
-      if callee.memProp == "keys" || callee.memProp == "values" {
-        if exprMap(callee.memObj, fnIx) { return true }
-        if unionMapArmIdent(callee.memObj, fnIx) { return true }
-        if nodeTyUnionHasMapArm(callee.memObj, fnIx) { return true }
-      }
-      // The method map SET `recv.set(k, v)`/`recv.add(x)` — without this, a receiver only
-      // this arm claims emitted a store against a frame nothing reserved (invalid wasm).
-      if callee.memProp == "set" || callee.memProp == "add" {
-        if exprMap(callee.memObj, fnIx) { return true }
-        if unionMapArmIdent(callee.memObj, fnIx) { return true }
-        if unionMapArrayElemIndex(callee.memObj, fnIx) { return true }
-        if nodeTyUnionHasMapArm(callee.memObj, fnIx) { return true }
-      }
-    }
-    if exprHasMapOp(e.callFn, fnIx) { return true }
-    const args = e.callArgs
-    let i = 0
-    while i < args.length {
-      if exprHasMapOp(args[i], fnIx) { return true }
-      i = i + 1
-    }
-    return false
-  }
-  // An if used as an EXPRESSION — the shape a binding, a `return`, an argument or a literal
-  // element delivers. The chain walk owns it either way, so the statement and the expression
-  // spelling cannot reserve different frames.
-  if e is IfStmt { return ifChainHasMapOp(exprIx, fnIx) }
-  if e is Member { return exprHasMapOp(e.memObj, fnIx) }
-  // The `?.` receiver, walked like the `.` one above.
-  if e is OptMember { return exprHasMapOp(e.omObj, fnIx) }
-  if e is Unary { return exprHasMapOp(e.unArg, fnIx) }
-  if e is Paren { return exprHasMapOp(e.parInner, fnIx) }
-  if e is IsExpr { return exprHasMapOp(e.isObj, fnIx) }
-  if e is AsExpr { return exprHasMapOp(e.asObj, fnIx) }
-  if e is ObjLit {
-    const fields = e.objFields
-    let i = 0
-    while i < fields.length {
-      const f = nodeAt(fields[i])
-      if f is FieldInit {
-        if exprHasMapOp(f.fiValue, fnIx) { return true }
-      }
-      i = i + 1
-    }
-    return false
-  }
-  // A spread's source is an operand like any other.
-  if e is Spread { return exprHasMapOp(e.spdArg, fnIx) }
-  if e is ArrayLit {
-    const elems = e.arrElems
-    let i = 0
-    while i < elems.length {
-      if exprHasMapOp(elems[i], fnIx) { return true }
-      i = i + 1
-    }
-    return false
-  }
-  return exprMapOpNotAnOperand(exprIx)
-}
-
-// True if any statement in the block at `blockIx` (descending into if/else branches
-// and while bodies) contains a map op. An assignment statement (`recv[k] = v`) is a
-// bare `BinExpr` with `binOp == "="` — `exprHasMapOp` recognizes its SET shape.
-export function blockHasMapOp(blockIx: i32, fnIx: i32) {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const stmts = b.blkStmts
-    let i = 0
-    while i < stmts.length {
-      const s = nodeAt(stmts[i])
-      if s is LetDecl {
-        if exprHasMapOp(s.letInit, fnIx) { return true }
-      } else if s is RetStmt {
-        if exprHasMapOp(s.retArg, fnIx) { return true }
-      } else if s is IfStmt {
-        if ifChainHasMapOp(stmts[i], fnIx) { return true }
-      } else if s is WhileStmt {
-        if exprHasMapOp(s.whileCond, fnIx) { return true }
-        if blockHasMapOp(s.whileBody, fnIx) { return true }
-      } else if s is ForIn {
-        // The iterable is asked through `forInMapRecv`, the emitter's own header predicate: a
-        // bare `for k in m` walks the map's live/keys arrays but is invisible to `exprHasMapOp`.
-        if forInMapRecv(s.fiIter, fnIx) >= 0 { return true }
-        if exprHasMapOp(s.fiIter, fnIx) { return true }
-        if blockHasMapOp(s.fiBody, fnIx) { return true }
-      } else if s is ForRange {
-        if exprHasMapOp(s.frFrom, fnIx) { return true }
-        if exprHasMapOp(s.frTo, fnIx) { return true }
-        if exprHasMapOp(s.frStep, fnIx) { return true }
-        if blockHasMapOp(s.frBody, fnIx) { return true }
-      } else if s is Block {
-        if blockHasMapOp(stmts[i], fnIx) { return true }
-      } else {
-        // Every other statement is an expression statement: a tail `mk()["k"]` is an `Index`
-        // statement nothing else walked, so ask the widest form — it cannot over-reserve.
-        if exprHasMapOp(stmts[i], fnIx) { return true }
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// True if any arm of the `if` / `else if` chain at `ifIx` contains a map op — its
-// condition, then-branch, `else` block, OR (recursively) a chained `else if`.
-function ifChainHasMapOp(ifIx: i32, fnIx: i32) {
-  const s = nodeAt(ifIx)
-  if s is IfStmt {
-    if exprHasMapOp(s.ifCond, fnIx) { return true }
-    if blockHasMapOp(s.ifThen, fnIx) { return true }
-    if s.ifElse < 0 { return false }
-    const els = nodeAt(s.ifElse)
-    if els is Block { return blockHasMapOp(s.ifElse, fnIx) }
-    return ifChainHasMapOp(s.ifElse, fnIx)
-  }
-  // Anything handed to the chain walk that is not an `if` is an ordinary operand, and the
-  // expression half owns those — so no kind falls between the two halves.
-  return exprHasMapOp(ifIx, fnIx)
-}
 
 // Whether member set `s` has a primitive member whose box tag is `k` (`string` 2, the numbers
 // 0, 3, 4, 5); false for no set (-1) or one with no recorded members.
