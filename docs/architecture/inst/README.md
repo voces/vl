@@ -208,14 +208,15 @@ define an instance.
   to a newly minted result whose parameters still name a call's hole copy; a result that binds the
   copy away, or one already in the arena, carries none.
 - **An unwritten collection's type keys its instance.** A list, map or set nothing writes has a
-  type of its own: it lays out and prints as the default (`i32[]`) and is a row apart from the
-  written one, one per closed type (`compiler/check_hole_links.vl:instOpenTy`) and told apart
-  through `rowSettled`. A key spells it with a mark (`compiler/check_hole_links.vl:unwrittenMark`),
+  type of its own: its element is the open element (`compiler/check_types.vl:openElemTy`), which
+  lays out and prints as `i32`, or the collection is a row apart from the written one, one per closed
+  type (`compiler/check_hole_links.vl:instOpenTy`), told apart through `rowSettled`. A key spells it with a mark (`compiler/check_hole_links.vl:unwrittenMark`),
   so an unwritten list and a written `i32[]` key two instances at a call, through a function value
   and in a closure. Where two instances sit in one closure entry one answers for both
   (`compiler/emit_elab.vl:elabKeyServesOver`, `elabKeyServingAll`): the unwritten list's, whose
   list test reads the list's run-time mark, and the written map's, as maps carry no mark. Where
   neither serves at every binding, the elaboration keys one that does (`elabCrossedKeysEnqueue`). A
+  stored function's calls take the serving instance too (`compiler/ir_fnrep.vl:creationUnitAt`). A
   list holding an unwritten one answers a list test by its contents
   (`compiler/inst_built_row.vl:instReadsHeldUnwritten`), or its type where the arm reads it as
   stored. In an instance a join or literal beside a written value has the written type
@@ -487,7 +488,8 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
   - `compiler/check_elab_cap.vl:isTestedTyRecord` and `compiler/inst_is.vl:instTestVerdictAt`: a
     test decided per instance, and its verdict at a key; `compiler/inst_is.vl:instFitAt` the content
     check minted at the key.
-  - `compiler/check_hole_links.vl:instOpenTy`: an unwritten collection's type.
+  - `compiler/check_types.vl:openElemTy` and `compiler/check_hole_links.vl:instOpenTy`: an unwritten
+    collection's type.
   - `compiler/check_relate_core.vl:bindExplicitTyArgs` and `compiler/check_call_bounds.vl:tyArgsInstTy`:
     explicit type arguments.
 - **Readers** (consume it):
@@ -581,10 +583,8 @@ the ladder keeps).
 
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and a
 test's check, a function value's instance and a callee's bundle parameter are decided in part
-outside the key at some sites. A list tested above a write that reaches it through a holder, a join
-or a function's result passes a test its type fails. A returned lambda first called with a written
-list, or a map entry a written map shares, fails an unwritten one a test it passes alone; an entry
-per instance removes both. A written list can fail a wider element's test its elements fit, and an
-unwritten one fails it where the arm reads the list. A write in an arm an earlier vacuous test
-skips fixes nothing, and a callback's arm cannot read a list that holds an unwritten one.
+outside the key at some sites. A map called through a returned lambda that a written map shares fails
+a test it passes alone; an entry per instance removes that. A written list can fail a wider element's test its elements fit, and an
+unwritten one fails it where the arm reads the list. A callback's arm cannot read a list that holds
+an unwritten one.
 Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.

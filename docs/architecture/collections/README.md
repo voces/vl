@@ -10,7 +10,8 @@ compare reads through to that list, or is refused where no view serves it (the g
 deliveries not yet judged); a map or set is one struct per key code, with one value row per value
 storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
-under any mutation.
+under any mutation. A collection has one element type, fixed by its uses wherever they stand, and
+one nothing fixes has an element row of its own that every `is` test reads.
 
 ## How it works
 
@@ -58,7 +59,12 @@ map-only rule beside a list rule would be two producers of one fact.
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run.
-5. An empty literal that nothing ever writes is marked open by a negative capacity
+5. An empty literal's element is a hole its uses pin: a write, a typed place, or a join, `+` or
+   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`). One nothing pins is
+   pinned at the program's end to the open element (`compiler/check_types.vl:openElemTy`), a row
+   that lays out and prints as `i32` and that only a test, an instance key and a copy of the
+   element read apart from it (`tyElemRaw`, `tyKeyRaw`, `tyValRaw`).
+6. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
    through `unwrittenReadRowIn`) is a fresh empty
@@ -154,6 +160,9 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
+  `compiler/check_types.vl:openElemTy` (the element nothing fixed), with two co-producers of the same
+  fact, `compiler/check_hole_links.vl:instOpenTy` (a row per closed type, in instance keys) and the
+  run-time open mark (`LIST_OPEN_CAP`), both to be replaced by the element row,
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
   map), and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
@@ -242,7 +251,8 @@ different structs. A map entry stored differently by optimisation level or shape
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
 call site: one operation helper per shape answers each. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each.
+optimisation level or call site: one find and one entry read answer each. A list test whose answer
+depends on where in the program the list was joined or written: the element row is the type's.
 
 ## Status
 
