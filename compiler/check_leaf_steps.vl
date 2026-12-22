@@ -1,5 +1,10 @@
 import { methodWrites } from "./write_sites"
-import { settledRows } from "./check_hole_links"
+import {
+  listElemUnbound,
+  rowWritten,
+  tyAsWritten,
+  unresolvedHole,
+} from "./check_hole_links"
 import {
   BND_ARG,
   BND_UFCS,
@@ -287,7 +292,6 @@ import {
   tyPinVal,
   tyPinsEmptyHoles,
   tyReachesEmptyHole,
-  tyRowsShareHole,
   tySame,
   tyToStr,
   tyValOf,
@@ -421,60 +425,13 @@ export const irwMarks: i32[] = []
 // A path's state after a kill no later write replaced: the join cannot narrow over it.
 export const NAR_UNKNOWN = -3
 
-// Does type-arena index `ty` still reach an unresolved collection hole — an empty `[]` element
-// (`aElem < 0`) or a bare `Map()`/`Set()` key/value (`mKey`/`mVal < 0`) that no annotation and
-// no downstream use ever pinned?
-export function unresolvedHole(ty: i32) {
-  if ty < 0 { return false }
-  const t = tyAt(ty)
-  return match t {
-    TyArray => tyElemOpen(t)
-    TyMap => tyKeyOpen(t) || tyValOpen(t)
-    // Every other row holds no collection hole of its own.
-    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => false
+// The type an instance key binds for argument type `t`: a collection the default settled that a
+// callee's write reached is a written one.
+export function instKeyArgTy(t: i32): i32 {
+  if t < 0 || t >= T.tys.length || !listElemUnbound(t) || !rowWritten(t) {
+    return t
   }
-}
-
-// Whether collection row `r` holds no write: its element (a map's key or value) is still open,
-// or the unbound default settled it (or a row sharing a hole with it), not a write or an annotation.
-// The row's identity carries the fact; an equal written row does not. Such a list passes every list
-// test, which a written list of its default does not.
-export function listElemUnbound(r: i32): boolean {
-  if r < 0 || r >= T.tys.length { return false }
-  if unresolvedHole(r) || i32ListHas(settledRows, r) { return true }
-  for s in settledRows {
-    if tyRowsShareHole(s, r) { return true }
-  }
-  return false
-}
-
-// Whether `t` holds a list or map that nothing writes: itself, a nullable's
-// inner, a union member, a record field or a list's element. `seen` holds the rows already asked.
-export function tyHoldsUnwrittenRow(t: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
-  seen.push(t)
-  const r = tyAt(t)
-  return match r {
-    TyArray => listElemUnbound(t) || tyHoldsUnwrittenRow(tyElemOf(r), seen)
-    TyMap => listElemUnbound(t)
-    TyNullable => tyHoldsUnwrittenRow(r.nInner, seen)
-    TyUnion => {
-      let hit = false
-      for m in r.uMembers {
-        if tyHoldsUnwrittenRow(m, seen) { hit = true }
-      }
-      hit
-    }
-    TyObj => {
-      let hit = false
-      for f in r.objFieldTypes {
-        if tyHoldsUnwrittenRow(f, seen) { hit = true }
-      }
-      hit
-    }
-    // No other row holds a collection.
-    TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg => false
-  }
+  return tyAsWritten(t)
 }
 
 // The member of `cur` (itself, a nullable's inner, or a union arm) whose shape fits `target`, or
@@ -532,6 +489,16 @@ function openFit(m: i32, g: i32, depth: i32): i32 {
   if listElemUnbound(m) {
     if a is TyArray && b is TyArray { return 1 }
     if a is TyMap && b is TyMap && a.mSet == b.mSet { return 1 }
+  }
+  // A collection fits a nullable or union element as the member it fits best.
+  if (a is TyArray || a is TyMap) && (b is TyNullable || b is TyUnion) {
+    let best = -1
+    for bm in if b is TyUnion { b.uMembers } else if b is TyNullable { [b.nInner] } else { [] } {
+      const f = openFit(m, bm, depth - 1)
+      if f == 0 { return 0 }
+      if f == 1 { best = 1 }
+    }
+    return best
   }
   if a is TyArray && b is TyArray {
     if tyElemOpen(a) { return 1 }
