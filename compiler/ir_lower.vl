@@ -12,6 +12,7 @@ import {
 } from "./wasmEmit"
 import {
   IS_ALWAYS,
+  IS_BELOW,
   IS_NULL,
   IS_PART,
   IS_ROOT,
@@ -27,6 +28,7 @@ import {
   eqUnionSide,
   helpIsFn,
   helpKeyFn,
+  isAskMode,
   isBoxKind,
   isBoxed,
   isCastWhy,
@@ -3694,8 +3696,13 @@ function hoistedReadKnown(ix: i32): boolean {
 
 // Type test `r`, by the one plan (`ir_eq.vl:isPlan`).
 function isLower(r: RIs): i32 {
-  const root = r.isMode == IS_ROOT && r.isAt >= 0
-  const mode = if root { isRootMode(r.isAt, r.isValTy, opRepOf(r.isV), r.isTestTy, lw.irAt) } else { r.isMode }
+  let mode = r.isMode
+  if r.isAt >= 0 && mode == IS_ROOT {
+    mode = isRootMode(r.isAt, r.isValTy, opRepOf(r.isV), r.isTestTy, lw.irAt)
+  }
+  if mode >= IS_BELOW {
+    mode = isAskMode(r.isAt, r.isValTy, r.isTestTy, mode / IS_BELOW, lw.irAt)
+  }
   // The operand is written before a refusal too, so the stack-order check does not hide it.
   irLOpnd(r.isV)
   if mode < 0 || r.isValTy < 0 || r.isTestTy < 0 { return -1 }
@@ -3722,7 +3729,7 @@ function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
   const c = isOneClass(ms, r, ts, mode)
   if c != null { return isOneTail(c, r) }
   const b = if isBoxed(r) { isOnlyClass(ms, r, ts, mode) } else { null }
-  const p1 = if b != null { isOneField(b) } else { null }
+  const p1 = if b != null { isOneField(b, mode) } else { null }
   const vt = if p1 != null { repLocalValtype(r, repTyOf(r)) } else { [] }
   const fi = if b != null && p1 != null { sFieldIndex(eqRecRow(b.icRep), p1.ipName) } else { -1 }
   if b == null || p1 == null || vt.length == 0 || fi < 0 {
@@ -3738,7 +3745,7 @@ function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
   if again && o is OVar { irLOpnd(o) } else { fbLocalGet(slot) }
   boxPayloadAs(recHeapOf(b.icRep))
   fbStructGet(recHeapOf(b.icRep), fi)
-  const rc = isTail(p1.ipMs, p1.ipRep, p1.ipTs, null, IS_PART)
+  const rc = isTail(p1.ipMs, p1.ipRep, p1.ipTs, null, p1.ipMode)
   fbElse()
   fbI32Const(0)
   fbEnd()
@@ -4024,7 +4031,6 @@ function sharedRead(r: RSharedRead) {
     lwFrames.pop()
     e = e + 1
   }
-  if r.srStored { return 0 }
   const t = sharedReadTailOf(code, vis, fis, r.srAt, fnIx)
   if t == SRT_NARROW { return irLMiss("shared read unbox") }
   if t >= 0 && emitUnionUnboxTail(t) < 0 { return -1 }

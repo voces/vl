@@ -11,9 +11,13 @@ import { mapShapeFoldSet } from "./map_shapes"
 import { mapArmShapeOfTy } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
 import {
+  READ_NEVER,
+  READ_NONE,
   testWhy,
   typeArmReads,
+  typeAsked,
   typeKeepsField,
+  typeReadAfter,
   typeTest,
 } from "./check_type_test"
 import { quoteLex } from "./emit_base"
@@ -612,16 +616,23 @@ export function eqRepRec(r: i32): i32 {
 function eqRowRepUnset(_si: i32): i32 { return -1 }
 export let eqRowRepFn: (si: i32) => i32 = eqRowRepUnset
 
-// The struct row record rep `r` is stored at, where that row is on its heap and reads back at `r`
-// or at a twin of its fields; -1 otherwise. Rows that share one struct may name other fields, so
-// the row is never found by heap.
+// The struct row record rep `r` is stored at: its type's own, else another on its heap, that reads
+// back at `r` or at a twin of its fields; -1 for none. Rows that share one struct may name other fields.
 export function eqRecRow(r: i32): i32 {
-  const row = repStructRowOfTy(repTyOf(r))
+  const own = repStructRowOfTy(repTyOf(r))
+  if eqRowHolds(own, r) { return own }
+  for h, row in sHeapIdx {
+    if h == recHeapOf(r) && eqRowHolds(row, r) { return row }
+  }
+  return -1
+}
+
+function eqRowHolds(row: i32, r: i32): boolean {
   if row < 0 || row >= sHeapIdx.length || sHeapIdx[row] != recHeapOf(r) {
-    return -1
+    return false
   }
   const back = eqRowRepFn(row)
-  return if back == r || back >= 0 && eqFieldsSame(back, r) { row } else { -1 }
+  return back == r || back >= 0 && eqFieldsSame(back, r)
 }
 
 // The rep record rep `r` is stored at: its row's own where that row, on `r`'s heap and of its names,
@@ -1091,6 +1102,8 @@ export const IS_TEST = 2
 export const IS_PART = 0
 export const IS_ROOT = 1
 export const IS_ARM = 2
+// Added per record between a test's holder and the field it asks of, which takes the mode below it.
+export const IS_BELOW = 3
 
 // The tag of the class of `null`, and of every other member of a value with no box.
 export const IS_NULL = -2
@@ -1110,8 +1123,19 @@ export type IsClass = {
 }
 
 // A part a content test visits: a field `ipName`, or a list's elements or a map's values ("").
-// The value's part has members `ipMs`, held at rep `ipRep`, and is tested against `ipTs`.
-export type IsPart = { ipName: string, ipMs: i32[], ipRep: i32, ipTs: i32[] }
+// The value's part has members `ipMs`, held at rep `ipRep`, and is tested against `ipTs` at `ipMode`.
+export type IsPart = {
+  ipName: string,
+  ipMs: i32[],
+  ipRep: i32,
+  ipTs: i32[],
+  ipMode: i32,
+}
+
+// Whether a value tested at `mode` belongs by its contents alone: a part, or what holds an asked field.
+export function isByContents(mode: i32): boolean {
+  return mode == IS_PART || mode >= IS_BELOW
+}
 
 // The minted tests, one row per (value members, value rep, tested members, `IS_PART` or its peers), and each row's function
 // index (`helpIsFn`).
@@ -1317,12 +1341,12 @@ export function isOneClass(
 }
 
 // The one part whose test decides a value of class `c`, where `isOneClass` answers it; else null.
-export function isOneField(c: IsClass): IsPart | null {
+export function isOneField(c: IsClass, mode: i32): IsPart | null {
   if c.icTs.length != 1 || !(repNodeAt(c.icRep) is RRecord) { return null }
   let got: IsPart | null = null
-  for p in isPartsOf(c.icMs, c.icRep, c.icTs[0]) {
+  for p in isPartsOf(c.icMs, c.icRep, c.icTs[0], mode) {
     if isPartPlan(p) != IS_ALWAYS {
-      if got != null || isOneClass(p.ipMs, p.ipRep, p.ipTs, IS_PART) == null {
+      if got != null || isOneClass(p.ipMs, p.ipRep, p.ipTs, p.ipMode) == null {
         return null
       }
       got = p
@@ -1459,7 +1483,7 @@ function isBoxTagOf(m: i32, base: i32): i32 {
 // relation passes, so there one passes by value only where it is stored as the tested type is,
 // which the narrowed read reads.
 function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
-  const q = typeTest(c.icMs, ms, ts, mode == IS_PART)
+  const q = typeTest(c.icMs, ms, ts, isByContents(mode))
   if mode == IS_ARM && !q.ttNull[0] {
     let any = false
     for t in ts {
@@ -1489,10 +1513,10 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
     all = all && fit == IS_ALWAYS
     i = i + 1
   }
-  if all { c.icAns = IS_ALWAYS }
+  if all && mode < IS_BELOW { c.icAns = IS_ALWAYS }
   else if c.icTs.length == 0 { c.icAns = IS_NEVER }
   else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
-  else { c.icAns = isContentsPlan(c) }
+  else { c.icAns = isContentsPlan(c, mode) }
   return 0
 }
 
@@ -1511,10 +1535,10 @@ function isFnFit(m: i32, ts: i32[]): i32 {
 }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
-function isContentsPlan(c: IsClass): i32 {
+function isContentsPlan(c: IsClass, mode: i32): i32 {
   let p = IS_NEVER
   for t in c.icTs {
-    const q = isContentPlan(c.icMs, c.icRep, t)
+    const q = isContentPlan(c.icMs, c.icRep, t, mode)
     if q == IS_ALWAYS || q < 0 { return q }
     if q == IS_TEST { p = q }
   }
@@ -1556,8 +1580,8 @@ function isPartsAs(
   alone: boolean,
   ms: i32[],
 ): boolean {
-  const xs = isPartsOf([s], a, t)
-  const ys = isPartsOf([t], b, t)
+  const xs = isPartsOf([s], a, t, IS_PART)
+  const ys = isPartsOf([t], b, t, IS_PART)
   let i = 0
   while i < xs.length && i < ys.length {
     const x = xs[i]
@@ -1636,15 +1660,22 @@ let isSame: i32[] = []
 // The member of a boxed value of type `v` at rep `r` whose values that pass a test of `t` are
 // stored apart from type `to`, which they are then read at, or -1. A read that keeps `v` reads the
 // fields `t` names at `t`'s own types. With `kept`, a list or map no read converts is left out: a
-// test whose arm reads it leaves it to the `else` (`IS_ARM`).
-function isApart(v: i32, r: i32, t: i32, to: i32, kept: boolean): i32 {
+// test whose arm reads it leaves it to the `else` (`IS_ARM`). `mode` says which values pass.
+function isApart(
+  v: i32,
+  r: i32,
+  t: i32,
+  to: i32,
+  kept: boolean,
+  mode: i32,
+): i32 {
   if v < 0 || t < 0 || to < 0 { return -1 }
   const ms = isMs(v)
   const ts = isMs(t)
   const tos = isMs(to)
-  for c in isClassesOf(ms, r, ts, IS_ROOT) {
+  for c in isClassesOf(ms, r, ts, mode) {
     if c.icAns == IS_NEVER { continue }
-    const q = typeTest(c.icOwn, ms, ts, false)
+    const q = typeTest(c.icOwn, ms, ts, mode == IS_PART)
     let i = 0
     while i < q.ttMs.length {
       const m = q.ttMs[i]
@@ -1701,16 +1732,53 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
 // -1, the refusal recorded, where that value cannot be left to the `else`.
 export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
   const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
-  const m = isApart(v, r, t, to, true)
+  const m = isApart(v, r, t, to, true, IS_ROOT)
   if m >= 0 { return emitFailAt(testWhy("is", t, [m]), at) }
-  return if isApart(v, r, t, to, false) >= 0 { IS_ARM } else { IS_ROOT }
+  return if isApart(v, r, t, to, false, IS_ROOT) >= 0 { IS_ARM } else { IS_ROOT }
+}
+
+// `isRootMode` of test `at` of the field `depth` records below its holder, of type `v`, asked as
+// `t`: by its contents where every value that passes can then be read, else as an operand.
+export function isAskMode(at: i32, v: i32, t: i32, depth: i32, fnIx: i32): i32 {
+  const f = typeAsked(v, t, depth)
+  const within = if fnIx >= 0 { [fnIx] } else { startStmts }
+  const arm = typeArmReads(at, f.taOwn, f.taInto, within)
+  if arm < 0 { return IS_PART + depth * IS_BELOW }
+  const to = typeReadAfter(at, arm, within)
+  // An arm the checker lets no value reach takes what the relation passes.
+  if to == READ_NEVER { return IS_ROOT + depth * IS_BELOW }
+  let mode = IS_PART
+  for m in f.taFrom {
+    const as = if to == READ_NONE || to == f.taOwn { m } else { to }
+    const r = repNodeOfTy(m)
+    if isApart(m, r, f.taInto, as, true, IS_ROOT) >= 0 {
+      return emitFailAt(testWhy("is", f.taInto, [m]), at)
+    }
+    if isApart(m, r, f.taInto, as, false, IS_ROOT) >= 0 {
+      mode = IS_ARM
+    } else if mode == IS_PART
+      && isApart(m, r, f.taInto, as, false, IS_PART) >= 0 {
+      mode = IS_ROOT
+    }
+  }
+  return mode + depth * IS_BELOW
+}
+
+// What the types alone settle of test `at` of a field read as type `v` at rep `r`: never only where
+// its arm then reads the field, which a list that passes by its contents alone could not be read as.
+export function isAskStatic(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
+  const p = isStaticAns(v, r, t)
+  if p != IS_NEVER { return p }
+  const within = if fnIx >= 0 { [fnIx] } else { startStmts }
+  const arm = typeArmReads(at, v, t, within)
+  return if arm >= 0 && typeReadAfter(at, arm, within) != READ_NONE { p } else { IS_TEST }
 }
 
 // Why the cast of a value of type `v` at rep `r` to `t`, yielded at rep `out`, cannot yield every
 // value that passes, else "".
 export function isCastWhy(v: i32, r: i32, t: i32, out: i32): string {
   if !isBoxed(r) { return "" }
-  const m = isApart(v, r, t, t, false)
+  const m = isApart(v, r, t, t, false, IS_ROOT)
   if m >= 0 { return testWhy("as", t, [m]) }
   if !(repNodeAt(isInnerRep(out)) is RRecord) { return "" }
   // A box of a record wider than `t` holds no value of `t`'s struct.
@@ -1745,8 +1813,9 @@ function isNoPlan(ms: i32[], ts: i32[]): i32 {
 }
 
 // Whether a value of class members `ms` at rep `r`, some not covered, belongs to one member `t`,
-// by its content: against the union of the members' fields, elements or values.
-export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
+// by its content: against the union of the members' fields, elements or values. A part that is an
+// empty list or map belongs whatever its element's type is.
+export function isContentPlan(ms: i32[], r: i32, t: i32, mode: i32): i32 {
   const n = repNodeAt(r)
   if n is RPrim || n is RAtom {
     if isLitImm(r, t) != null || isLitText(t) != null { return IS_TEST }
@@ -1758,10 +1827,13 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
   if n is RList || n is RMap || n is RRecord {
     const why = if n is RMap { testWhy("alike", t, ms) } else { "" }
     if why != "" { return emitFail(why) }
-    const ps = isPartsOf(ms, r, t)
+    const ps = isPartsOf(ms, r, t, mode)
     let all = if ps.length == 0 && !(n is RRecord) { IS_NEVER } else { IS_ALWAYS }
     for p in ps {
       const a = isPartPlan(p)
+      if a == IS_NEVER && isByContents(mode) && !(n is RRecord) {
+        return IS_TEST
+      }
       if a == IS_NEVER || a < 0 { return a }
       if a == IS_TEST { all = a }
     }
@@ -1773,12 +1845,12 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
 
 // `isPlan` of part `p`, which a value without it never passes.
 export function isPartPlan(p: IsPart): i32 {
-  return if p.ipMs.length == 0 { IS_NEVER } else { isPlan(p.ipMs, p.ipRep, p.ipTs, IS_PART) }
+  return if p.ipMs.length == 0 { IS_NEVER } else { isPlan(p.ipMs, p.ipRep, p.ipTs, p.ipMode) }
 }
 
 // The parts a content test against `t` visits of a value of members `ms` at rep `r`. A record's row
 // keeps a literal string as a string where another record of the row holds any string there.
-export function isPartsOf(ms: i32[], r: i32, t: i32): IsPart[] {
+export function isPartsOf(ms: i32[], r: i32, t: i32, mode: i32): IsPart[] {
   const q = typeTest(ms, ms, [t], true)
   const out: IsPart[] = []
   const n = repNodeAt(isInnerRep(r))
@@ -1792,7 +1864,18 @@ export function isPartsOf(ms: i32[], r: i32, t: i32): IsPart[] {
       const at = sFieldStart[row] + sFieldIndex(row, nm)
       if fieldRowIsStr(at, nul) { e = repNodeOfTy(q.ttWide[i]) }
     }
-    out.push({ ipName: nm, ipMs: q.ttFrom[i], ipRep: e, ipTs: q.ttInto[i] })
+    // One row may hold the field of two records, only one of which may be `null`.
+    const w = if q.ttNul[i] >= 0 { repNodeOfTy(q.ttNul[i]) } else { -1 }
+    if row >= 0 && isKindOf(e) >= 10 && isKindOf(w) == isKindOf(e) { e = w }
+    out.push(
+      {
+        ipName: nm,
+        ipMs: q.ttFrom[i],
+        ipRep: e,
+        ipTs: q.ttInto[i],
+        ipMode: if mode >= IS_BELOW { mode - IS_BELOW } else { IS_PART },
+      },
+    )
     i = i + 1
   }
   return out

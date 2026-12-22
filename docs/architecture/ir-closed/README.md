@@ -159,6 +159,15 @@ that scalar, though a passed test of a wider union types its reads there. What t
 settle (`compiler/ir_eq.vl:isStaticAns`) is written as a constant, so an arm no value reaches is not
 lowered. A function choice held as one tag is asked member by member (`isFnFit`).
 
+A field several record types share is stored at each member's own type, so a test of `x.a.b` asks
+its outermost holder that is a union, or a record a test narrowed, as it is stored: `x is {a: {b: T}}`
+(`compiler/ir_build.vl:sharedFieldTest`), whose tag names the member the field belongs to. The records
+on the way down and the parts of a value (`IS_PART`) are judged by their contents, so an empty list or
+map in one belongs to a list or map of any element type (`compiler/ir_eq.vl:isContentPlan`). The field
+itself, `IS_BELOW` per record under the holder, takes the mode its readers need: by contents where
+nothing reads it after the test or every value that passes can be read, else as an operand, or refused
+by name (`compiler/ir_eq.vl:isAskMode`).
+
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
 depth, and the `else` cannot take that member either, the test is refused by name

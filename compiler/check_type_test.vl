@@ -13,6 +13,7 @@ import {
   tyTestMemberFit,
 } from "./check_relate_core"
 import {
+  TY_NEVER,
   TY_STR,
   TyArray,
   TyFunc,
@@ -22,6 +23,7 @@ import {
   TyObj,
   listArmFitAcrossReps,
   mkNullableTy,
+  mkObjTy,
   nomNameOfTy,
   objFieldType,
   tyArrayElemIx,
@@ -31,6 +33,7 @@ import {
   tySame,
   tyToStrUser,
 } from "./check_types"
+import { mkUnionTy } from "./check_union_mint"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -53,15 +56,20 @@ import { narrowedFromTyOf, nodeTyIxOf } from "./check_node_tys"
 import { isThenCase, isThenTy } from "./check_narrow_flow"
 import {
   BinExpr,
+  Call,
   Ident,
   IfStmt,
   Index,
   IsExpr,
+  LetDecl,
   Member,
   NullLit,
   Paren,
+  RetStmt,
   elseIfLink,
   nodeAt,
+  nodeChildrenPush,
+  nodeChildrenPushRev,
   nodeSpineChildren,
   unwrapParen,
 } from "./ast"
@@ -90,11 +98,13 @@ export type TypeTest = {
   ttOpen: boolean[],
   // The parts a content test of one tested member visits: a field's name, "" for elements or
   // values, the members the part may be (none where the value lacks it), those it is tested against,
-  // and the string type a literal is stored at beside another record's string.
+  // the string type a literal is stored at beside another record's string, and the nullable type one
+  // of the values' records declares the part at, or -1.
   ttNames: string[],
   ttFrom: i32[][],
   ttInto: i32[][],
   ttWide: i32[],
+  ttNul: i32[],
 }
 
 // The test of the members of `ms`, held among the members `all`, against those of `ts`. A `part` of
@@ -123,6 +133,7 @@ export function typeTest(
     ttFrom: [],
     ttInto: [],
     ttWide: [],
+    ttNul: [],
   }
   for m in q.ttMs {
     const l = tyAt(m)
@@ -162,13 +173,13 @@ export function typeTest(
   return q
 }
 
-// The members of the union of `ts`, each once.
+// The members of the union of `ts`, each once; a nullable's inner nothing resolved holds no value.
 function typeMembers(ts: i32[]): i32[] {
   const flat: i32[] = []
   for t in ts { flattenVariantsInto(t, flat) }
   const out: i32[] = []
   for t in flat {
-    let seen = false
+    let seen = t < 0
     for x in out {
       seen = seen || x == t || tySame(x, t) && sameVariantTy(x, t)
     }
@@ -270,6 +281,56 @@ function typeCovers(m: i32, ts: i32[], open: i32[]): boolean {
   return false
 }
 
+// The record type whose test asks of field `nm` whether it is of `t`.
+export function typeAskOfField(nm: string, t: i32): i32 {
+  return mkObjTy([nm], [t])
+}
+
+// The field a test of holder type `v` at `t` asks of, `depth` records down: its type over every member
+// of `v`, that type's members, and the type it is tested at.
+export type AskedField = { taOwn: i32, taFrom: i32[], taInto: i32 }
+
+export function typeAsked(v: i32, t: i32, depth: i32): AskedField {
+  let from = typeMembers([v])
+  let into = t
+  let i = 0
+  while i < depth {
+    const o = tyAt(into)
+    const nm = if o is TyObj { o.objFieldNames[0] } else { "" }
+    into = if o is TyObj { o.objFieldTypes[0] } else { into }
+    from = typeFieldsOf(from, nm)
+    i = i + 1
+  }
+  const ms = typeMembers(from)
+  const own = if ms.length == 1 { ms[0] } else { mkUnionTy(from) }
+  return { taOwn: own, taFrom: ms, taInto: into }
+}
+
+// Whether a number literal of `t` lands on one member of that field and passes another where its record
+// stands alone (T3.3), so the records cannot be asked apart.
+export function typeLandsApart(v: i32, t: i32, depth: i32): boolean {
+  const f = typeAsked(v, t, depth)
+  const q = typeTest(f.taFrom, f.taFrom, [f.taInto], false)
+  let i = 0
+  while i < q.ttMs.length {
+    const own = typeTest([q.ttMs[i]], [q.ttMs[i]], [f.taInto], false)
+    if own.ttFit[0] != q.ttFit[i] { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// The type each member of `ms` that declares field `nm` declares it at.
+function typeFieldsOf(ms: i32[], nm: string): i32[] {
+  const out: i32[] = []
+  for m in typeMembers(ms) {
+    const o = tyAt(m)
+    const f = if o is TyObj { objFieldType(o, nm) } else { -1 }
+    if f >= 0 { out.push(f) }
+  }
+  return out
+}
+
 // Whether a read of field `nm` keeps the type its member of union `ms` declares under a passed test
 // of the field at `ts`: no member's field holds every value of `ts`, which would narrow the read to
 // them.
@@ -327,9 +388,10 @@ function typePart(q: TypeTest, nm: string, from: i32[], to: i32) {
   q.ttNames.push(nm)
   q.ttFrom.push(typeMembers(from))
   q.ttInto.push(typeMembers([to]))
-  let nul = false
-  for m in from { nul = nul || tyAt(m) is TyNullable }
-  q.ttWide.push(if nul { mkNullableTy(TY_STR) } else { TY_STR })
+  let nul = -1
+  for m in from { nul = if tyAt(m) is TyNullable { m } else { nul } }
+  q.ttNul.push(nul)
+  q.ttWide.push(if nul >= 0 { mkNullableTy(TY_STR) } else { TY_STR })
   return 0
 }
 
@@ -340,10 +402,79 @@ export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
   if !(n is IsExpr) || v < 0 || t < 0 { return -1 }
   const nm = rootNameOf(n.isObj)
   let read = false
-  for b in within { read = read || nm != "" && readsName(b, nm, at) }
+  for b in within {
+    read = read || nm != "" && readsName(b, nm, at) && !isValueOnly(b, at)
+  }
   if !read { return -1 }
   isThenCase(v, t, at, true, -1)
   return if isThenTy >= 0 { isThenTy } else { v }
+}
+
+// The type the first whole read after field test `at` loads its place at, where the test narrowed it:
+// `arm` where that is open, `READ_NONE` where only its fields are read or tested, and `READ_NEVER`
+// where the checker leaves it no value.
+export const READ_NONE = -1
+export const READ_NEVER = -2
+
+export function typeReadAfter(at: i32, arm: i32, within: i32[]): i32 {
+  const n = nodeAt(at)
+  if !(n is IsExpr) { return READ_NONE }
+  let past = false
+  for b in within {
+    const open: i32[] = [b]
+    while open.length > 0 {
+      const ix = open.pop() ?? -1
+      if ix == at {
+        past = true
+      } else if past && isSamePlace(ix, n.isObj) && loadsNarrowed(ix) {
+        const t = nodeTyIxOf(ix)
+        if t == TY_NEVER { return READ_NEVER }
+        return if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) { t } else { arm }
+      } else if ix >= 0 && !(past && readsInPlace(ix, n.isObj)) {
+        nodeChildrenPushRev(ix, open)
+      }
+    }
+  }
+  return READ_NONE
+}
+
+// Whether node `ix` takes a field of record place `at`, or tests that place.
+function readsInPlace(ix: i32, at: i32): boolean {
+  const m = nodeAt(ix)
+  if m is IsExpr { return isSamePlace(m.isObj, at) }
+  return m is Member
+    && isSamePlace(m.memObj, at)
+    && !(tyAt(nodeTyIxOf(m.memObj)) is TyArray)
+}
+
+// Whether `a` and `b` name one field of one variable.
+function isSamePlace(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 { return false }
+  const x = nodeAt(unwrapParen(a))
+  const y = nodeAt(unwrapParen(b))
+  if x is Ident && y is Ident { return x.identName == y.identName }
+  return x is Member
+    && y is Member
+    && x.memProp == y.memProp
+    && isSamePlace(x.memObj, y.memObj)
+}
+
+// Whether test `at`, below `root`, is a value a call, a declaration or a `return` takes: no read is
+// narrowed by one that is no part of a condition.
+function isValueOnly(root: i32, at: i32): boolean {
+  const open: i32[] = [root]
+  while open.length > 0 {
+    const ix = open.pop() ?? -1
+    const n = if ix >= 0 { nodeAt(ix) } else { null }
+    const from = open.length
+    if n != null { nodeChildrenPush(ix, open) }
+    for k in open.slice(from, open.length) {
+      if k >= 0 && unwrapParen(k) == at && !(n is Paren) {
+        return n is Call || n is LetDecl || n is RetStmt
+      }
+    }
+  }
+  return false
 }
 
 // The name at the root of place `ix`, or "" for a value no name holds.
@@ -371,7 +502,9 @@ function readsName(ix: i32, nm: string, at: i32): boolean {
     if (n is Member || n is Index) && rootNameOf(cur) == nm {
       return loadsNarrowed(cur) || n is Index && readsName(n.idxIndex, nm, at)
     }
-    for k in nodeSpineChildren(cur) {
+    // A field is tested in place, not by the content check the checker minted for it.
+    const kids = if n is IsExpr && placeHolderOf(n.isObj) >= 0 { [n.isObj] } else { nodeSpineChildren(cur) }
+    for k in kids {
       const own = cur == at || rootNameOf(k) == nm && asksOnly(cur, k)
       const missed = n is IfStmt && k == n.ifElse && unwrapParen(n.ifCond) == at
       if !own && !missed && readsName(k, nm, at) { return true }
@@ -397,17 +530,36 @@ function loadsNarrowed(ix: i32): boolean {
   return false
 }
 
-// Whether node `ix` loads its operand `k` as it is stored: a type test's variable or field of its own
-// record, a null compare's variable, or a write's target. Any other operand is loaded at its type.
+// Whether node `ix` loads the place `k` as it is stored: as a type test's or a null compare's operand
+// or a write's target, off a holder no narrowing moved: an element's list, or any holder but a variable.
+// A test of a field is asked of its outermost holder. Any other operand is loaded at its type.
 function asksOnly(ix: i32, k: i32): boolean {
   const n = nodeAt(ix)
-  const p = nodeAt(unwrapParen(k))
-  const field = p is Member && nodeAt(unwrapParen(p.memObj)) is Ident
-  if !(p is Ident) && !field { return false }
-  if !(n is BinExpr) { return n is IsExpr }
-  if n.binOp == "=" { return n.binCompound == "" && k == n.binLeft }
-  if field || n.binOp != "==" && n.binOp != "!=" { return false }
-  return nodeAt(n.binLeft) is NullLit || nodeAt(n.binRight) is NullLit
+  if n is BinExpr {
+    const nul = nodeAt(n.binLeft) is NullLit || nodeAt(n.binRight) is NullLit
+    const cmp = nul && (n.binOp == "==" || n.binOp == "!=")
+    const put = n.binOp == "=" && n.binCompound == "" && k == n.binLeft
+    if !cmp && !put { return false }
+  } else if !(n is IsExpr) {
+    return false
+  }
+  let p = unwrapParen(k)
+  while n is IsExpr && nodeAt(p) is Member { p = placeHolderOf(p) }
+  let x = placeHolderOf(p)
+  while x >= 0 {
+    const whole = !(nodeAt(x) is Ident) || nodeAt(p) is Index
+    if whole && narrowedFromTyOf(x) >= 0 { return false }
+    p = x
+    x = placeHolderOf(p)
+  }
+  return true
+}
+
+// The place holding place `ix`, or -1 for a variable.
+function placeHolderOf(ix: i32): i32 {
+  const p = nodeAt(unwrapParen(ix))
+  if p is Member { return unwrapParen(p.memObj) }
+  return if p is Index { unwrapParen(p.idxArr) } else { -1 }
 }
 
 // Why a test (`is`), a cast (`as`) or a content test of maps stored `alike` of `t` cannot be

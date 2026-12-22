@@ -5,6 +5,8 @@
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
 import { __f64bits__ as f64bits } from "vl:intrinsics"
 import { gTrapFlushIdx } from "./trap_flush"
+import { sFieldTgtStructIdx } from "./emit_atom_kinds"
+import { structRowHeap } from "./emit_shape_intern"
 import { oiOf, ovOf } from "./ir"
 import {
   IrFn,
@@ -23,7 +25,7 @@ import {
 } from "./ir"
 import { sFieldIndex } from "./emit_struct_order"
 import { irLowerHelper, valtypeOf } from "./ir_lower"
-import { UA_READ_EITHER, unionArmOf } from "./ir_union"
+import { unionArmOf } from "./ir_union"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
@@ -44,6 +46,7 @@ import {
   RNullable,
   RRaw,
   RRecord,
+  atomArmHeap,
   nullBoxTag,
   repNodeAt,
   repNodeOfTy,
@@ -66,6 +69,7 @@ import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
   IS_ALWAYS,
+  IS_BELOW,
   IS_NEVER,
   IS_NULL,
   IS_PART,
@@ -3102,14 +3106,14 @@ function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
   return op(BOOL(), "and", a, b)
 }
 
-// The payload of member `x` held by side `s`'s value `v`, of rep `r`: a box's, cast to its value box, string, list wrapper or record heap (read as its arm,
-// `unionArmOf`, says), a niche's non-null reference, else the value.
+// The payload of member `x` held by side `s`'s value `v`, of rep `r`: a box's, cast to its value box,
+// string, list wrapper or record heap, a niche's non-null reference, else the value.
 function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32): Opnd {
   const k = eqArmKind(x)
   if s == 1 {
-    // The payload as the arm reads it: its own box, or `$uBoxP`'s field.
-    const arm = unionArmOf(r, x)
-    const p = if arm != null && arm.uaRead == UA_READ_EITHER { raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn()) } else { field(
+    // A value whose heap carries its tag may be its own box; any other is `$uBoxP`'s field.
+    const own = if k == 8 { recHeapOf(eqRepRec(x)) } else { atomArmHeap(k) }
+    const p = if own >= 0 && vidHeapIs(own) { raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn()) } else { field(
       raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
       uBoxPIdx,
       1,
@@ -3274,13 +3278,13 @@ export function irIsFnCode(out: u8[], row: i32): i32 {
         )
         set(p, x)
       }
-      if isContentBody(c, p) < 0 { return -1 }
+      if isContentBody(c, p, gIsMode[row]) < 0 { return -1 }
       ret(i32(1))
     } else {
       for x in c.icTs {
-        if isContentPlan(c.icMs, c.icRep, x) != IS_NEVER {
+        if isContentPlan(c.icMs, c.icRep, x, gIsMode[row]) != IS_NEVER {
           const p = if boxed { isPayload(v, r, c) } else { v }
-          returnIf(isContentTest(c.icMs, c.icRep, x, p), i32(1))
+          returnIf(isContentTest(c.icMs, c.icRep, x, p, gIsMode[row]), i32(1))
         }
       }
     }
@@ -3336,7 +3340,7 @@ function isScalarRead(r: i32): boolean { return eqRepNumKind(r) >= 0 }
 
 // Whether value `v` of class members `ms` at rep `r` belongs to one member `t`, a bool: a scalar
 // compared in place, else the pair's own `$is`.
-function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd): Opnd {
+function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd, mode: i32): Opnd {
   const lit = if isScalarRead(r) { isLitImm(r, t) } else { null }
   if lit != null { return test("eq", v, oiOf(numRep(eqRepNumKind(r)), lit)) }
   if isScalarRead(r) {
@@ -3347,33 +3351,45 @@ function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd): Opnd {
     }
     return c
   }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, r, [t], IS_PART)))
+  return truthy(
+    raw(
+      I32(),
+      "call",
+      -1,
+      [v],
+      helpIsFn(ms, r, [t], if mode >= IS_BELOW { mode } else { IS_PART }),
+    ),
+  )
 }
 
 // Leaves the helper with 0 unless `rd`, a value's part `q`, belongs to one of its tested members.
 function isNeed(q: IsPart, rd: EqRead): i32 {
   const p = isPartPlan(q)
+  if p == IS_NEVER { ret(i32(0)) }
   if p != IS_TEST { return p }
   const v = isReadAt(rd, q.ipRep, q.ipMs)
-  returnIf(eqz(isValueTest(q.ipMs, q.ipRep, q.ipTs, v)), i32(0))
+  returnIf(eqz(isValueTest(q, v)), i32(0))
   return p
 }
 
-// Whether value `v` of members `ms` at rep `e` belongs to one of `ts`, whose plan is a test: one
-// null, tag or scalar compare in place, else a call.
-function isValueTest(ms: i32[], e: i32, ts: i32[], v: Opnd): Opnd {
-  const c = isOneClass(ms, e, ts, IS_PART)
+// Whether value `v` of part `q`, whose plan is a test, belongs to one of its tested members: one null,
+// tag or scalar compare in place, else a call.
+function isValueTest(q: IsPart, v: Opnd): Opnd {
+  const e = q.ipRep
+  const c = isOneClass(q.ipMs, e, q.ipTs, q.ipMode)
   if c != null && c.icAns == IS_ALWAYS {
     const t = if isBoxed(e) { field(v, uBoxIdx, 0, I32()) } else { v }
     return isClassHeld(c, e, v, t) ?? i32(1)
   }
-  if c != null { return isContentTest(c.icMs, c.icRep, c.icTs[0], v) }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, e, ts, IS_PART)))
+  if c != null { return isContentTest(c.icMs, c.icRep, c.icTs[0], v, q.ipMode) }
+  return truthy(
+    raw(I32(), "call", -1, [v], helpIsFn(q.ipMs, e, q.ipTs, q.ipMode)),
+  )
 }
 
 // The body of class `c`'s content test against its one tested member, over value `v` with no box:
 // it leaves the helper with 0 on the first part that does not belong.
-function isContentBody(c: IsClass, v: OVar): i32 {
+function isContentBody(c: IsClass, v: OVar, mode: i32): i32 {
   const r = c.icRep
   const t = c.icTs[0]
   const n = repNodeAt(r)
@@ -3384,8 +3400,17 @@ function isContentBody(c: IsClass, v: OVar): i32 {
     if row < 0 {
       return emitFail("internal: a type test's record is stored at no row")
     }
-    for p in isPartsOf(c.icMs, r, t) {
+    for p in isPartsOf(c.icMs, r, t, mode) {
       const at = sFieldIndex(row, p.ipName)
+      const rec = isInnerRep(p.ipRep)
+      const h = if repNodeAt(rec) is RRecord { structRowHeap(sFieldTgtStructIdx(row, at)) } else { -1 }
+      if h >= 0 && h != recHeapOf(rec) {
+        return emitFail(
+          "emitProgram: a type test cannot read field `"
+            + p.ipName
+            + "`, a record stored apart from its type here",
+        )
+      }
       const rd: EqRead = { erV: v, erHeap: recHeapOf(r), erAt: v, erField: at }
       if isNeed(p, rd) < 0 { return -1 }
     }
@@ -3393,7 +3418,7 @@ function isContentBody(c: IsClass, v: OVar): i32 {
   }
   const count = isLocal(I32())
   const i = isLocal(I32())
-  const ps = isPartsOf(c.icMs, r, t)
+  const ps = isPartsOf(c.icMs, r, t, mode)
   if ps.length == 0 { return 0 }
   const map = n is RMap
   const h = if map { isMapHeap(c.icMs) } else { eqRepWrapIdx(r) }

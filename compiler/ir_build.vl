@@ -57,12 +57,15 @@ import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
   IS_ALWAYS,
   IS_ARM,
+  IS_BELOW,
   IS_NEVER,
+  IS_PART,
   IS_ROOT,
   IS_TEST,
   eqRepClaimed,
   eqRepUnionClaimed,
   eqRepValClaimed,
+  isAskStatic,
   isStaticAns,
   listRepHeaps,
 } from "./ir_eq"
@@ -119,6 +122,7 @@ import {
 import { irRecSroa } from "./ir_rec_sroa"
 import { irStrViewSplit } from "./ir_str_view"
 import { numNearestOf } from "./check_ty_relate"
+import { typeAskOfField, typeLandsApart } from "./check_type_test"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -2216,6 +2220,8 @@ function boxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
     && (t == TY_NEVER
     || t == nodeTyAt(n.isObj, ibFnIx)
     && !instReadsHeldUnwritten(n.isObj, ibFnIx))
+  const whole = if settled { null } else { sharedFieldTest(b, n, ix, rep) }
+  if whole != null { return whole }
   if n.isFit >= 0 && !settled { return isFitTest(b, n.isFit, rep) }
   if !stored && !settled && instFitReadsAt(ix, ibFnIx) {
     return isFitTest(b, instFitAt(ix, ibFnIx), rep)
@@ -2226,6 +2232,64 @@ function boxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   const o = planTest(b, n, ix, rep)
   storageReadLeave(mark)
   return o
+}
+
+// `is` test `ix` of a field of a record a union or a narrowing holds, asked of the outermost such holder
+// as it is stored: its tag says which member's field type the value has. null for any other operand.
+function sharedFieldTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd | null {
+  const t = if isTestsNull(ix) { TY_NULL } else { isTestedTyAt(ix, ibFnIx) }
+  if t < 0 || t == TY_NEVER || isFnSetOperandTy(n.isObj, ibFnIx) >= 0 {
+    return null
+  }
+  let ask = t
+  let at = -1
+  let atTy = -1
+  let atAsk = -1
+  let atStored = false
+  let depth = 0
+  let atDepth = 0
+  const narrowed = isTestsStorage(unwrapParen(n.isObj), ibFnIx)
+  let m = nodeAt(unwrapParen(n.isObj))
+  while m is Member {
+    const r = unwrapParen(m.memObj)
+    const stored = isTestsStorage(r, ibFnIx)
+    const v = if stored { readNarrowedStoreAt(r, ibFnIx) } else { nodeTyAt(r, ibFnIx) }
+    if v < 0 || irTyOpen(v) { break }
+    ask = typeAskOfField(m.memProp, ask)
+    depth = depth + 1
+    const h = repNodeAt(repNodeOfTy(v))
+    if h is RBox || stored && h is RRecord {
+      at = r
+      atTy = v
+      atAsk = ask
+      atStored = stored
+      atDepth = depth
+    }
+    m = nodeAt(r)
+  }
+  if at < 0 || typeLandsApart(atTy, atAsk, atDepth) { return null }
+  // The checker leaves no `else` to a test its own read's type settles: every value passes.
+  const x = unwrapParen(n.isObj)
+  const own = if narrowed { -1 } else { nodeTyAt(x, ibFnIx) }
+  const st = if own >= 0 { isAskStatic(ix, own, testedRepOf(x), t, ibFnIx) } else { IS_TEST }
+  if st == IS_NEVER { return isConstTest(b, n, st, ix, rep) }
+  if st == IS_ALWAYS {
+    atAsk = atTy
+    atDepth = 0
+  }
+  const boxed = nodeAt(at) is Ident || heldAsBox(repNodeOfTy(atTy))
+  const mark = storageReadEnter(if atStored && boxed { at } else { -1 })
+  const o = exprAt(b, at, true)
+  storageReadLeave(mark)
+  if ibMiss != "" { return o }
+  const r: Rhs = {
+    isV: o,
+    isValTy: atTy,
+    isTestTy: atAsk,
+    isMode: IS_PART + atDepth * IS_BELOW,
+    isAt: ix,
+  }
+  return irBLetTemp(b, r, ix, rep)
 }
 
 // `is` test `ix` by the one plan (`ir_eq.vl:isPlan`): the open mark of an unwritten list, the
