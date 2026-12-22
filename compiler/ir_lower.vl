@@ -262,6 +262,7 @@ import {
   wU8,
   wULEB,
 } from "./emit_bytes"
+import { atomicRowAlign, atomicRowOp } from "./check_intrinsics"
 import { constBoxInitHeap, isOneConstIns } from "./const_init"
 import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
 import { emitCurSrcIx } from "./src_cursor"
@@ -375,7 +376,6 @@ import {
   RTagIs,
   RTagStash,
   RTest,
-  RTruncSat,
   RValEq,
   RVariantChain,
   RVariantDiscrim,
@@ -444,9 +444,6 @@ import {
   atomHookArmOf,
   atomNulStrTail,
   atomStrTail,
-  atomicPlanOf,
-  atomicResultPrim,
-  atomicTail,
   boxRetagPairs,
   bundlePickOf,
   bundleResultPickOf,
@@ -504,11 +501,6 @@ import {
   printAtomTail,
   pushRecvCastSet,
   recCopyPureEmit,
-  simdCallRow,
-  simdMemBase,
-  simdMemTail,
-  simdRowIsMem,
-  simdTail,
   spreadBoxedGroupTail,
   spreadGroupSlotAt,
   spreadGroupStash,
@@ -653,7 +645,6 @@ import {
 } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import {
-  MemAddrPlan,
   armSiteArmsOf,
   armSiteRecv,
   armSiteTyOf,
@@ -685,8 +676,6 @@ import {
   mapRecvIsSet,
   mapRecvShapeOf,
   mapSetValStashLocal,
-  memAccessPlanOf,
-  memAddrPlanWith,
   memObjVariantIndex,
   memOpIsVoid,
   memOpPlanOf,
@@ -2635,15 +2624,7 @@ function rhs(r: Rhs, tail: boolean) {
     RPrint => irLMiss("print value")
     RPrintOpen => irLMiss("print open value")
     RNumUnionBin => numUnionBin(r)
-    RNumIntr => {
-      for a in r.nxArgs { irLOpnd(a) }
-      match r.nxSel {
-        "op" => fbI32Bin(r.nxOp)
-        "abs" => intSelTail("abs", r.nxWide)
-        "min" => intSelTail("min", r.nxWide)
-        "max" => intSelTail("max", r.nxWide)
-      }
-    }
+    RNumIntr => numIntr(r)
     RSimd => simd(r)
     RTagStash => irLMiss("tag stash as a value")
     RStashSet => irLMiss("stash set as a value")
@@ -2810,7 +2791,6 @@ function rhs(r: Rhs, tail: boolean) {
     RMemAccess => memAccess(r)
     RMaFoldInit => maFoldInit(r)
     RAtomic => atomic(r)
-    RTruncSat => truncSat(r)
     RMemOp => memOp(r)
     RCallHost => hostCall(r)
     RCast => {
@@ -4819,14 +4799,6 @@ function memOp(r: RMemOp): i32 {
   return if memOpIsVoid(pl.moArm) { 1 } else { 0 }
 }
 
-// Whether call node `at` is a SIMD store, the one SIMD row that leaves nothing.
-function simdStoreAt(at: i32): boolean {
-  const c = nodeAt(at)
-  if !(c is Call) { return false }
-  const row = simdCallRow(c)
-  return row >= 0 && simdRowIsMem(row) && simdMemBase(row) == 2
-}
-
 // `RListNewDefault`: legacy's `__array_new_default__` arm: the length and its stash, then the
 // zeroed allocation at `arrNewPlanOf`'s pair.
 function listNewDefault(r: RListNewDefault) {
@@ -4836,61 +4808,38 @@ function listNewDefault(r: RListNewDefault) {
   return arrNewDefaultTail(pl, arrNewLenStash())
 }
 
-// `RSimd`: legacy's SIMD arm in `emitSimdIntrinsic`'s order, the value operands then the row's
-// instruction (`simdTail`).
+// `RNumIntr`: its operands, then its instruction or integer select.
+function numIntr(r: RNumIntr) {
+  for a in r.nxArgs { irLOpnd(a) }
+  const wide = r.nxPrim == "i64"
+  return match r.nxSel {
+    "op" => if r.nxOp >= 0xfc00 { truncSatTail(r.nxOp & 0xff) } else { fbI32Bin(r.nxOp) }
+    "abs" => intSelTail("abs", wide)
+    "min" => intSelTail("min", wide)
+    "max" => intSelTail("max", wide)
+  }
+}
+
+// `RSimd`: the value operands, then the instruction with its lane immediates.
 function simd(r: RSimd) {
-  const c = nodeAt(r.sdAt)
-  if !(c is Call) || c.callFn < 0 || c.callFn >= P.nodes.length {
-    return irLMiss("simd node")
-  }
-  const f = nodeAt(c.callFn)
-  const row = simdCallRow(c)
-  if !(f is Ident) || row < 0 { return irLMiss("simd node") }
-  if simdRowIsMem(row) {
-    const ap = irAddrPlan(c, simdMemBase(row))
-    if ap.maArm == "bad" { return irLMiss("simd memory plan") }
-    addrOpnds(r.sdArgs, ap)
-    return simdMemTail(row, ap.maOff)
-  }
   for a in r.sdArgs { irLOpnd(a) }
-  return simdTail(c, f.identName, row)
+  wU8(0xfd)
+  wULEB(r.sdOp)
+  for k in r.sdImm { wU8(k) }
+  return 0
 }
 
-// `RMemAccess`: legacy's load or store arm in `emitCallCoreMemAccess`'s order: the address the
-// builder took along `memAddrPlanOf`'s arm, a store's value, then the access at the plan's offset.
+// `RMemAccess`: its operands, then the access.
 function memAccess(r: RMemAccess) {
-  const c = nodeAt(r.mmAt)
-  if !(c is Call) || c.callFn < 0 || c.callFn >= P.nodes.length {
-    return irLMiss("memory access node")
-  }
-  const p = memAccessPlanOf(r.mmName)
-  const ap = irAddrPlan(c, p.mxBase)
-  if (p.mxOp < 0 || ap.maArm == "bad") { return irLMiss("memory access plan") }
-  addrOpnds(r.mmArgs, ap)
-  return fbMemAccess(p.mxOp, p.mxAlign, ap.maOff + r.mmOffAdd)
+  addrOpnds(r.mmArgs, r.mmSlot)
+  return fbMemAccess(r.mmOp, r.mmAlign, r.mmOff)
 }
 
-// The address plan of memory call `c` (`base` declared operands) over the fold rows the builder
-// derived (`irMaDecl`), as `memAddrPlanOf` answers it over legacy's own.
-function irAddrPlan(c: Call, base: i32): MemAddrPlan {
-  return memAddrPlanWith(
-    c,
-    base,
-    lw.irAt,
-    { mfDecl: lw.irMaDecl, mfSlot: lw.irMaSlot, mfK: lw.irMaK },
-  )
-}
-
-// An access's operands along plan `ap`: on the `fold` arm its address is the fold's local, read in
-// place of the binding the builder named, which holds that local plus the plan's offset.
-function addrOpnds(args: Opnd[], ap: MemAddrPlan) {
+// An access's operands, its address read from wasm local `slot` where that is not -1.
+function addrOpnds(args: Opnd[], slot: i32) {
   let i = 0
   while i < args.length {
-    if i == 0 && ap.maArm == "fold" {
-      fbLocalGet(ap.maRest)
-    } else {
-      irLOpnd(args[i])
-    }
+    if i == 0 && slot >= 0 { fbLocalGet(slot) } else { irLOpnd(args[i]) }
     i = i + 1
   }
   return 0
@@ -4906,38 +4855,14 @@ function maFoldInit(r: RMaFoldInit) {
   return 0
 }
 
-// `RAtomic`: legacy's atomic arm in `emitAtomicIntrinsic`'s order: the address the builder took
-// along `memAddrPlanOf`'s arm, each value, then the instruction at the plan's offset.
+// `RAtomic`: its operands, then the instruction: a memarg, or a fence's one zero byte.
 function atomic(r: RAtomic) {
-  const c = nodeAt(r.amAt)
-  if !(c is Call) { return irLMiss("atomic node") }
-  const pl = atomicPlanOf(c)
-  if pl.apFail != "" { return irLMiss("atomic plan") }
-  let off: i64 = 0
-  if pl.apBase != 0 {
-    const ap = irAddrPlan(c, pl.apBase)
-    if ap.maArm == "bad" { return irLMiss("atomic plan") }
-    addrOpnds(r.amArgs, ap)
-    off = ap.maOff
-  }
-  return atomicTail(pl.apRow, off)
-}
-
-// `RAtomic` as a statement: the atomic, then a drop of the value a valued row leaves.
-function atomicEffect(r: RAtomic, pending: i32[]): i32 {
-  atomic(r)
-  irLSettle(pending)
-  const c = nodeAt(r.amAt)
-  const pl = if c is Call { atomicPlanOf(c) } else { null }
-  if pl != null && atomicResultPrim(pl.apRow) != "" { fbDrop() }
-  return 0
-}
-
-// `RTruncSat`: legacy's saturating-truncation arm, the float operand then `truncSatTail(tsOp)`.
-function truncSat(r: RTruncSat) {
-  if r.tsOp < 0 { return irLMiss("trunc_sat plan") }
-  irLOpnd(r.tsV)
-  return truncSatTail(r.tsOp)
+  addrOpnds(r.amArgs, r.amSlot)
+  wU8(0xfe)
+  wULEB(atomicRowOp(r.amRow))
+  if r.amArgs.length == 0 { return wU8(0) }
+  wU8(atomicRowAlign(r.amRow))
+  return wULEB(r.amOff as% i32)
 }
 
 // `RCallHost`: legacy's host-call arm in `emitCallCoreHost`'s order, the arguments then the call.
@@ -7291,29 +7216,24 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         irLSettle(pending)
         return 0
       }
-      // A vector store leaves nothing; any other SIMD op's discarded value is dropped.
-      if r is RSimd {
-        simd(r)
+      if r is RSimd || r is RNumIntr {
+        if r is RSimd { simd(r) } else if r is RNumIntr { numIntr(r) }
         irLSettle(pending)
-        if !simdStoreAt(r.sdAt) { fbDrop() }
+        fbDrop()
         return 0
       }
-      // A store leaves nothing; a discarded load leaves its value, which legacy drops.
+      // A store leaves nothing; a discarded load's value is dropped.
       if r is RMemAccess {
-        // An inlined copy lowers under its callee's frame.
-        const was = inlFrame(lw.irInlEff[id] ?? -1)
         memAccess(r)
-        inlFrame(was)
         irLSettle(pending)
         if r.mmArgs.length == 1 { fbDrop() }
         return 0
       }
       // A store and a fence leave nothing; any other discarded atomic's value is dropped.
-      if r is RAtomic { return atomicEffect(r, pending) }
-      if r is RTruncSat {
-        truncSat(r)
+      if r is RAtomic {
+        atomic(r)
         irLSettle(pending)
-        fbDrop()
+        if r.amResPrim != "" { fbDrop() }
         return 0
       }
       // The bulk pair leaves nothing; any other memory op's discarded value is dropped.
@@ -9617,10 +9537,11 @@ function forLitElemIsConst(ix: i32): boolean {
 }
 
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
-// LEB (`emitMemAddr` answers it, carried as its i32 bit pattern). Loads and stores share this
-// encoding exactly; they differ only in their stack effect, which the caller has arranged.
+// LEB. Loads and stores share this encoding exactly; they differ only in their stack effect,
+// which the caller has arranged.
 function fbMemAccess(op: i32, alignExp: i32, off: i64) {
-  wU8(op)
+  if op >= 0xfd00 { wU8(0xfd) }
+  wU8(op & 0xff)
   wU8(alignExp)
   wULEB(off as% i32)
   return 0

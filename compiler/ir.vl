@@ -124,7 +124,7 @@ export type CastFail = "trap" | "null"
 export type RPrimOp = { poOp: PrimOp, poArgs: Opnd[] }
 // A flip arm's unit for a member its call does not take: a trap stub, built as `RDeadNever`.
 export const IR_STUB_UNIT = -7
-// `caNever`: the callee never returns, so the call is followed by `unreachable` (`callEndsNever`).
+// `caNever`: the callee never returns, so `unreachable` follows the call (`callEndsNeverHere`).
 // `caEnv`: the callee takes a hidden environment parameter, passed null before the arguments;
 // `caCaps`: a lifted callee's captures, passed after it; `caWb`: the variables the captures it
 // assigns go back to after the call, in its result order, the last set first.
@@ -140,7 +140,7 @@ export type RCall = {
 }
 // `crSig`: the `$fnsig` type index; `crVoid`: the key returns nothing; `crDrop`: a call statement
 // drops its result, as legacy decides (`callRefPlainVoid`); `crNever`: the callee never returns,
-// so the call is followed by `unreachable` and has no tail form (`callEndsNever`).
+// so the call is followed by `unreachable` and has no tail form (`callEndsNeverHere`).
 // `crHead`: `crFn` is an `RCallRefHead` temp, which wrote the callee, its stash and env already.
 export type RCallRef = {
   crFn: Opnd,
@@ -155,7 +155,7 @@ export type RCallRef = {
 // Closure `chFn`'s call head (`callRefStash`, `callRefEnvOpen`), staged ahead of an argument that
 // writes a statement, as legacy writes the head before its arguments. Read once, by its `RCallRef`.
 export type RCallRefHead = { chFn: Opnd }
-// A host call (`hostCallPlanOf`): its arguments at the plan's widths, then a `call` of import
+// A host call: its arguments at the import's declared widths, then a `call` of import
 // `chImport`, which leaves nothing when `chVoid`, and `unreachable` after it when `chNever`.
 export type RCallHost = {
   chImport: i32,
@@ -297,39 +297,31 @@ export type RFreshEmpty = { lfrTy: i32, lfrRead: Opnd[] }
 // statement. `lcAt` -1 is the checked form a copy loop's prologue writes: a sixth operand, the
 // direction, and an i32 answering whether it copied (`irListCopyFnCode`).
 export type RListCopy = { lcArgs: Opnd[], lcAt: i32 }
-// A linear-memory load or store intrinsic at call node `mmAt` over its address and, for a store,
-// its value: `mmBase` operands (1 a load, 2 a store) at width prim `mmPrim`, as the builder planned.
-// `mmName` is the intrinsic it writes: the call's own, or a zero-extending fold's `_i64` load.
-// `mmOffAdd` is added to the plan's offset: constant terms an IR fold moved out of the address.
+// A linear-memory load of `mmArgs` [address] or store of [address, value], the value it loads or
+// stores at `mmPrim`: opcode `mmOp` (`0xFD00 | sub` for a SIMD one), alignment exponent `mmAlign`
+// and constant offset `mmOff`. Where `mmSlot` >= 0 the address is written as that wasm local, an
+// address fold's bounded part (`RMaFoldInit`).
 export type RMemAccess = {
   mmArgs: Opnd[],
-  mmAt: i32,
-  mmBase: i32,
+  mmOp: i32,
+  mmAlign: i32,
   mmPrim: string,
-  mmName: string,
-  mmOffAdd: i64,
+  mmSlot: i32,
+  mmOff: i64,
 }
 // A declaration-time address fold's initializer (`emitMemConstFoldLet`): bounded part `mfiV`, kept
 // in wasm local `mfiSlot` by a tee, plus constant `mfiK`, the binding's own value.
 export type RMaFoldInit = { mfiV: Opnd, mfiSlot: i32, mfiK: i64 }
-// An atomic intrinsic at call node `amAt` over its address and value operands, as the builder
-// planned it: `amBase` operands (0 a fence), operand `k >= 1` at prim `amValPrims[k]`, and a
-// result at `amResPrim` ("" for none).
+// An atomic of table row `amRow` over its address and values (none for a fence): operand `k` at
+// prim `amPrims[k]`, its result at `amResPrim` ("" for none), its address and constant offset as
+// `RMemAccess` takes them.
 export type RAtomic = {
   amArgs: Opnd[],
-  amAt: i32,
-  amBase: i32,
-  amValPrims: string[],
+  amRow: i32,
+  amPrims: string[],
   amResPrim: string,
-}
-// A scalar saturating truncation at call node `tsAt` of float operand `tsV`: instruction `tsOp`
-// from float prim `tsFrom` to integer prim `tsTo`, as the builder planned it.
-export type RTruncSat = {
-  tsV: Opnd,
-  tsAt: i32,
-  tsOp: i32,
-  tsFrom: string,
-  tsTo: string,
+  amSlot: i32,
+  amOff: i64,
 }
 // A memory-management intrinsic at call node `moAt` over its i32 operands (`memOpPlanOf`).
 export type RMemOp = { moArgs: Opnd[], moAt: i32 }
@@ -363,7 +355,7 @@ export type RNumCast = { ncV: Opnd, ncAt: i32, ncMiss: Opnd }
 export type RHoleOptBox = { hxV: Opnd, hxAt: i32 }
 // The value of node `dnAt`, which a dead arm's `never` read feeds (`exprReadsDeadNever`) or a call
 // reaching no function (`callCalleeDead`): legacy writes `unreachable` in its place, a second where
-// `dnPad` (a call typed `never`, `callEndsNever`), and its consumer's code goes on.
+// `dnPad` (a call typed `never`, `callEndsNeverHere`), and its consumer's code goes on.
 // `dnRead`, when given, is a value typed `never` whose source runs first and traps, dropped.
 export type RDeadNever = { dnAt: i32, dnPad: boolean, dnRead: Opnd[] }
 // The `null` legacy builds where node `nuAt` is delivered: the null `nuOwn` names (`nullOwnAt`),
@@ -545,24 +537,21 @@ export type RNumUnionBin = {
 // One side of a numeric-union operator: the number kinds (0 i32, 3 i64, 4 f64, 5 f32) it may hold,
 // whether it is a box, and its literal's node, written at each pair's kind, else -1.
 export type NumSide = { nsKinds: i32[], nsBox: boolean, nsLit: i32 }
-// A numeric intrinsic at call `nxAt`: its operands, then its one instruction `nxOp`
-// (`numIntrPlanOf`) at `nxSel` "op", or an integer `abs`/`min`/`max`'s select (`intSelTail`),
-// at i64 when `nxWide`.
+// A numeric intrinsic over operands at `nxPrim`: its one instruction `nxOp` (`0xFC00 | sub` for a
+// saturating truncation) at `nxSel` "op", or an integer `abs`/`min`/`max`'s select (`intSelTail`).
 export type RNumIntr = {
   nxArgs: Opnd[],
   nxOp: i32,
   nxSel: NumIntrSel,
-  nxWide: boolean,
-  nxAt: i32,
+  nxPrim: string,
 }
 export type NumIntrSel = "op" | "abs" | "min" | "max"
-// A SIMD intrinsic at call `sdAt`: its value operands, then its one instruction and any lane
-// immediates (`simdTail`). As the builder planned it, a load or store has `sdMemBase` operands (1
-// or 2, else 0); any other op takes operands at `sdPrims` and leaves `sdResPrim` ("" for none).
+// A SIMD op that touches no memory: its value operands at `sdPrims`, then `0xFD` instruction
+// `sdOp` with lane or shuffle immediates `sdImm`, which leaves `sdResPrim`.
 export type RSimd = {
   sdArgs: Opnd[],
-  sdAt: i32,
-  sdMemBase: i32,
+  sdOp: i32,
+  sdImm: i32[],
   sdPrims: string[],
   sdResPrim: string,
 }
@@ -851,7 +840,6 @@ export type Rhs = RAfterEffects
   | RTagIs
   | RTagStash
   | RTest
-  | RTruncSat
   | RValEq
   | RVariantChain
   | RVariantDiscrim
@@ -2040,7 +2028,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RTagIs |
       RTagStash |
       RTest |
-      RTruncSat |
       RValEq |
       RVariantChain |
       RVariantDiscrim => false
@@ -2318,7 +2305,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RMemAccess => r.mmArgs
     RMaFoldInit => [r.mfiV]
     RAtomic => r.amArgs
-    RTruncSat => [r.tsV]
     RMemOp => r.moArgs
     RListGet => [r.lgV, r.lgIx]
     RListLen => [r.llV]
@@ -2496,7 +2482,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RTagIs |
       RTagStash |
       RTest |
-      RTruncSat |
       RValEq |
       RVariantChain |
       RVariantDiscrim => []
