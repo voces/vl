@@ -437,8 +437,9 @@ print(a)
 > read with it. `--json` is read by a tool, which sorts or filters it itself, so it
 > keeps position order.
 
-<a id="d4-7"></a>**D4.7** A check reads all of its project, and need not read a function of a
-dependency that the program cannot reach and that types no binding it reads.
+<a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, the code the
+program can reach. An error in any other function of a dependency is not reported and does not stop
+the program; checking the dependency itself reports it.
 
 - **Project.** Every module of the program (the entry and what it imports), other than a module of
   std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root. A module with no root
@@ -449,13 +450,12 @@ dependency that the program cannot reach and that types no binding it reads.
   (a method, an operator, a getter, a template hole's renderer, a generic bound's witness). The
   project's code, and a dependency's top-level statements, types and bindings, are always read, and
   reach what they name.
-- **Function that types a binding.** A function that writes or delivers a top-level binding whose
-  type comes from what it is given ([statements.md S2.2](statements.md#s2-2)) is read, with the
-  functions it names, when that binding is, so a declaration's type never depends on what its
-  importer reaches ([modules.md M7.1](modules.md#m7-1)).
-- **Unreached function.** An error in the declaration of a dependency function the check need not
-  read, in its name, its signature or its body, need not be reported. When it is not, it does not
-  stop the program building and running.
+- **Function that types a binding.** When reached code names a top-level binding whose type comes
+  from what it is given ([statements.md S2.2](statements.md#s2-2)), every function that writes or
+  delivers that binding is reached too, so a declaration's type never depends on what its importer
+  reaches ([modules.md M7.1](modules.md#m7-1)).
+- **Unreached function.** The rule covers an error in its name, its signature or its body, a syntax
+  error included, unless the error hides where the function ends, as an unclosed bracket does.
 - **std entry.** A module of std named as the entry is read whole.
 
 ```vl
@@ -470,7 +470,8 @@ import { used } from "../lib/lib"
 print(used()) // prints 1
 ```
 
-A function of the project is checked whether or not anything calls it:
+A project's own check reads every function, called or not, so a library's errors appear when the
+library is checked:
 
 ```vl
 function unused(): i32 { return "not a number" } // refused: return: expected i32
@@ -496,14 +497,16 @@ print(p.show())
 > Why: a dependency is checked whole by its own project, and std by its own CI, so checking the
 > functions a program never calls costs every compile for nothing; an error in one that neither runs
 > nor types a declaration the program reads cannot change what the program does, so passing it costs
-> no soundness ([D2.4](#d2-4) holds). Whether an unreached function's error is reported depends on
-> how precisely the compiler finds what is reached, so the rule promises only that it need not be.
+> no soundness ([D2.4](#d2-4) holds).
 
 **[planned]** A dependency module whose top level declares only functions and types, whose
 imports are only of modules this rule also leaves unread, and whose exports only unreached functions
 use, is not read.
 
-> Status: planned.
+> Status: partial: the planned part is not built, and an unreached function's error is still
+> reported in two cases: when its module, or one that module imports, has a top-level binding whose
+> type the compiler cannot settle without reading every function (an unannotated list, for one), or
+> when the program uses the function's name for something else, such as a field.
 
 ## <a id="d5"></a>D5. Exit codes
 

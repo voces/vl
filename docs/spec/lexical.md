@@ -229,8 +229,9 @@ print(t) // prints joined here
 print("a\qb") // refused: Unknown escape sequence
 ```
 
-<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
-and is ordinary text.
+<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. A hole gives a number
+literal no context, so the literal has the type it has on its own ([types.md §T2.1](types.md#t2-1), [§T2.3](types.md#t2-3)).
+`${…}` has no meaning and is ordinary text.
 
 ```vl
 const x = 3
