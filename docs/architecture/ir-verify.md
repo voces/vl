@@ -31,6 +31,9 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   admitted only for the same struct (one heap, or the declared sub chain), because wasm struct types
   are nominal: two field-alike records on different heaps are two types. Identity is one compare and
   terminates on recursive types, where a field-by-field comparison does not.
+- **Deliveries** (`compiler/ir_verify.vl:deliverCheck`): one rule admits each op of an `RDeliver` for
+  the pair of its operand's rep and its destination's, and a union retag's tag pairs are the ones
+  the checker's box stamp decides.
 - **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
   is its storage row's. This catches a builder reading a template's type at an instance.
 - **Definitions before uses**, by structured scoping. Every variable a read the lowering writes
@@ -116,6 +119,12 @@ Partial: the rules above run on every unit, but which moves they check is a subs
 - Trap order is not checked: a pass that moves a bounds check, cast or trap past an effect is not
   caught.
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.
+- A `retag` between two union boxes is admitted at any pair: a box's rep does not say whose tags it
+  holds, so a box delivered at a union that reads one of its tags as another arm passes where the
+  builder writes no `DRebox`.
+- A number narrowed by a delivery is checked to be exact only from `f64` to `f32`, on the builder's
+  word that it was widened (`DWiden.dwBack`).
+- A heap an unbox casts to (`DUnbox.duHeap`) is not compared with its destination's.
 - Rep agreement at open types is permissive: a destination of open type takes any value whose
   stored valtype matches, so a heap-type mismatch at the same valtype passes.
 - Types against reps admits any type whose rep is the variable's, so a value typed as another type

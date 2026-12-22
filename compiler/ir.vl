@@ -19,7 +19,7 @@ import {
 } from "./emit_shape_intern"
 import { CoalValArm, NulTestArm } from "./emit_plan_null"
 import { ArrLitArm } from "./emit_plan_list"
-import { HoleBox, LitIsArm } from "./emit_plan_union"
+import { LitIsArm } from "./emit_plan_union"
 import { VKind } from "./emit_state"
 import {
   RAtom,
@@ -202,39 +202,7 @@ export type RSharedFieldSet = {
   shVs: Opnd[],
   shAt: i32,
 }
-// A box local read at the variant its narrowing names (`narrowedBoxVariantPlain`), whose record is
-// `bnRep`, the destination's; or, with `bnAtom` an atom kind (`identUnboxAtomOf`), read unboxed to
-// that atom, -1 otherwise. `bnAt` the read.
-export type RBoxNarrow = {
-  bnV: Opnd,
-  bnAt: i32,
-  bnRep: i32,
-  bnAtom: i32,
-  bnCon: i32,
-}
-// A box unboxed at a record destination as `emitArmUnboxCast` writes it, cast as `armUnboxRoute` says.
-// `uaAt` is the read; `uaDst` (else -1) the record a union of records or an assignment's box (`uaAsg`)
-// lands at; `uaCellNul` a binding whose cell is a nullable arm, which legacy casts to as a nullable
-// ref whatever the value's own nullability (`emitLetDelivery`).
-export type RArmUnbox = {
-  uaV: Opnd,
-  uaAt: i32,
-  uaCellNul: boolean,
-  uaDst: i32,
-  uaAsg: boolean,
-}
 
-// How `RArmUnbox` `r` is cast: an assignment's box at its destination's heap ("asg"), a union of
-// records at `uaDst`'s heap ("recordArms"), else a narrowed read at its arm record's ("arm").
-export type ArmUnboxRoute = "asg" | "recordArms" | "arm"
-export function armUnboxRoute(r: RArmUnbox): ArmUnboxRoute {
-  if r.uaAsg { return "asg" }
-  return if r.uaDst >= 0 { "recordArms" } else { "arm" }
-}
-// A box local read at its storage as the niche (`nicheReadKindAt`, kind `nrKind`) its narrowing
-// names, `nrAt` the read: the null tag is the niche's null, any other arm its payload. `nrRow`: an
-// element read banks one row over the box read and the tail, not the box read's own.
-export type RNicheRead = { nrV: Opnd, nrAt: i32, nrKind: i32, nrRow: boolean }
 // A nullable local read at its inner rep, `rcAt` the read; `rcNn` is how many `ref.as_non_null`
 // legacy writes after it, decided where the read is built (an assignment's re-read context).
 export type RRecover = { rcV: Opnd, rcAt: i32, rcNn: i32 }
@@ -380,41 +348,19 @@ export type RListGet = {
 }
 // `llAt`: the `.length` `Member` node, which legacy's hoist and view decisions key on.
 export type RListLen = { llV: Opnd, llAt: i32 }
-// `nwV`, of number kind `nwSrc`, widened to kind `nwDst` at delivery node `nwAt` (kinds as
-// `widenPlanOf` names them: 1 i32, 3 i64, 4 f64, 5 f32). A narrowing is exact: a shift-mask fold's
-// wrap, or a literal set's member read out of a wider list arm (`numNarrowTail`).
-export type RNumWiden = { nwV: Opnd, nwSrc: i32, nwDst: i32, nwAt: i32 }
 // A standalone `?.` at node `orAt` over the chain base `orV`, read twice: its null test and leaf
 // head, then the base as non-null and the leaf's tail, as `emitOptMemberValueGo` writes them.
 // With `orTag` at least 0, `orAt` is an `is` over `x?.f`, a record's box field, which legacy's
 // `optField` arm writes as that null test, then the field's tag compared with `orTag`.
 export type ROptRead = { orV: Opnd, orAt: i32, orTag: i32 }
-// An assignment's value at node `uwAt` re-read from its wider cell `uwV` and narrowed back by the
-// one opcode `uwOp` legacy's `asgReadUnwidenOp` names: an integer wrap or truncation, an `f32`
-// demotion, or `ref.as_non_null` of a reference held in its own nullable niche.
-export type RAsgUnwiden = { uwV: Opnd, uwOp: i32, uwAt: i32 }
 // An assignment `apAt` as a value its store parked (`asgValueArmOf` "parked"): the element store's,
 // field store's or map set's parked slot read back and recovered, as `emitAsgValueOf` reads it.
 export type RAsgParked = { apAt: i32 }
-// Record `rdV`, an assignment `rdAt`'s re-read, cast to the wider row its right side extends
-// (`asgNameWiderRow`), as `emitAsgValueOf`'s `widerRow` arm writes it.
-export type RRecDown = { rdV: Opnd, rdAt: i32 }
 // A numeric `as` at cast node `ncAt` over operand `ncV`, built at the kind `numCastKindOf`
 // names; legacy's `numCastTail` writes the conversion, and an `as!`'s test and trap.
 // A numeric `as` at node `ncAt` over `ncV`; a bare exact `as`'s miss returns `ncMiss`, the
 // function's own null (`ov` -1 where it has none).
 export type RNumCast = { ncV: Opnd, ncAt: i32, ncMiss: Opnd }
-// `bxV` boxed into union `bxTy`, which delivery node `bxAt` delivers into: the one the checker
-// records there, or a direct call's parameter union where it records none; `bxFree` whether
-// `bxAt` has no effect left to write (an assignment's store is its span), so an immediate may
-// stand for it; `bxPlan` the box plan the builder chose, which the lowering writes.
-export type RToBox = {
-  bxV: Opnd,
-  bxAt: i32,
-  bxTy: i32,
-  bxFree: boolean,
-  bxPlan: HoleBox,
-}
 // `u as? N` over a type parameter boxing scalar `hxV` at cast node `hxAt` (`holeOptShapeOf`'s
 // "box"), whose tag legacy writes ahead of the operand (`holeOptBoxHead`, `holeOptBoxTail`).
 export type RHoleOptBox = { hxV: Opnd, hxAt: i32 }
@@ -423,14 +369,9 @@ export type RHoleOptBox = { hxV: Opnd, hxAt: i32 }
 // `dnPad` (a call typed `never`, `callEndsNever`), and its consumer's code goes on.
 // `dnRead`, when given, is a value typed `never` whose source runs first and traps, dropped.
 export type RDeadNever = { dnAt: i32, dnPad: boolean, dnRead: Opnd[] }
-// Atom `rgV` as the `K | null` (discipline 3) that holds it: the same i32, so no bytes.
-export type RRetag = { rgV: Opnd }
-// Atom `sxV`, or its `K | null`, as the string, or `string | null`, legacy's atom decode writes
-// for delivery node `sxAt` (`emitAtomToStr`), or where that is -1, at literal union `sxTy`'s members.
-export type RAtomStr = { sxV: Opnd, sxAt: i32, sxTy: i32 }
 // The `null` legacy builds where node `nuAt` is delivered: the null `nuOwn` names (`nullOwnAt`),
-// a `K | null` sentinel or a `string | null`'s typed null. `nuRead`, when given, is a null-unit
-// place read written for its effect and dropped first, where the null is read.
+// a `K | null` sentinel or a `string | null`'s typed null. `nuRead`, when given, is a value
+// typed `null` written for its effect and dropped first, where the null is read.
 export type RNullOf = { nuAt: i32, nuOwn: i32, nuRead: Opnd[] }
 // Struct row `fnRow`'s field `fnFi`'s null, for a field an object literal omits or sets to a typed
 // `null`, as legacy's `emitOmittedFieldNull` writes it.
@@ -596,17 +537,6 @@ export type RIsStaged = {
 // A binary operator at node `nbAt` on legacy's `numUnion` route, over its non-literal sides in
 // order (a literal side is written at each member's width, so it has no operand).
 export type RNumUnionBin = { nbArgs: Opnd[], nbAt: i32 }
-// Numeric union box `nuV` of node `nuAt` converted to number kind `nuTo` at the member it holds,
-// as legacy's `emitNumUnionConvert` writes it (`widenPlanOf`'s `convert`); the members are those of
-// type `nuTy` where it is not -1 (a box read past its null test), else of the node's type.
-export type RNumUnionConvert = { nuV: Opnd, nuTo: i32, nuAt: i32, nuTy: i32 }
-// Union box `brV` retagged at another union type: a box tagged `brFrom[i]` is rebuilt under
-// `brTo[i]`, a scalar payload converted between the two members (`unionRetagOf`).
-export type RBoxRetag = { brV: Opnd, brFrom: i32[], brTo: i32[] }
-// A `null`-typed value of node `nnAt` boxed under the null tag, as legacy's box ladder's first
-// rung writes it (`emitNulNoneBoxPayload`): with `nnPay`, call `nnV` is the payload, else the
-// bottom ref is.
-export type RNulNoneBox = { nnV: Opnd, nnPay: boolean, nnAt: i32 }
 // A numeric intrinsic at call `nxAt`: its operands, then its one instruction `nxOp`
 // (`numIntrPlanOf`) at `nxSel` "op", or an integer `abs`/`min`/`max`'s select (`intSelTail`),
 // at i64 when `nxWide`.
@@ -725,16 +655,6 @@ export type RAtomSole = { asAt: i32 }
 // Legacy's `nullty` null test (`emitDeadNullTest`): operand `dnV` built for its effect and dropped,
 // then the test's constant `dnBits`, in the operand's place.
 export type RDeadNullTest = { dnV: Opnd, dnBits: i64 }
-// Legacy's atom tower over a literal place at node `saAt` (`strToAtomArmOf`'s `chain`): each
-// member's id, then the place's string read `saReads[i]` tested against member `i`, last first.
-export type RStrToAtom = { saReads: Opnd[], saAt: i32 }
-// Legacy's staged atom narrowing of value `zsV`, the raw string of node `zsAt`
-// (`strToAtomArmOf`'s `staged`): parked once, then the tower over the parked string, whose members
-// are literal type `zsTy`'s, or node `zsAt`'s own where it is -1.
-export type RStrToAtomStaged = { zsV: Opnd, zsAt: i32, zsTy: i32 }
-// The hook's `wideLit` arm at node `awAt`, a read of a `const` bound to a literal: the raw
-// value `awV` dropped, then the literal's id.
-export type RAtomWide = { awV: Opnd, awAt: i32 }
 export type RCellNew = { cnInit: Opnd }
 export type RCellGet = { cgCell: Opnd }
 // `ggNonNull`: the read is followed by `ref.as_non_null` (`globalReadRecovers`). `ggNn`: for a read
@@ -762,24 +682,73 @@ export type RRawOp = { rwOp: RawOp, rwHeap: i32, rwArgs: Opnd[], rwImm: i32 }
 // A helper's i32 constant `rlVal`.
 export type RRel = { rlVal: i32 }
 // An operand's own value as a temp, which writes the operand alone: a variable or immediate
-// argument before one whose valued `if` the lowering writes it below (`stageLead`), or a union box
-// read at a narrower union's box rep, the same box.
+// argument before one whose valued `if` the lowering writes it below (`stageLead`).
 export type RStage = { sgV: Opnd }
+
+// Value `dvV` delivered at its temp's rep by `dvOp`. The op names all the lowering writes past the
+// value, but for a record copied onto its arm (`recCopy`), which is copied from its node.
+export type RDeliver = { dvV: Opnd, dvOp: DeliverOp }
+// "retag" is the same bits at another rep: a box as another union's, an atom or reference in its
+// nullable niche, a list or record as its twin.
+export type DeliverOp = "retag"
+  | DWiden
+  | DUnbox
+  | DNiche
+  | DNumUnion
+  | DAtomStr
+  | DStrAtom
+  | DBox
+  | DRebox
+// A number of kind `dwSrc` at kind `dwDst` (1 i32, 3 i64, 4 f64, 5 f32); `dwBack`: a number widened
+// from `dwDst`, so an `f64` goes back to its `f32` whole.
+export type DWiden = { dwSrc: i32, dwDst: i32, dwBack: boolean }
+// A box's payload: the atom of kind `duKind`, or where that is -1 the record, list or map at heap
+// `duHeap`, null let through where `duNul`. A record operand is cast to the heap alone.
+export type DUnbox = { duKind: i32, duHeap: i32, duNul: boolean }
+// A box as the niche of kind `dnKind` (`nicheReadKindAt`): the null tag is the niche's null, any
+// other its payload, a map at heap `dnHeap`, a string among literals `dnTexts` as its atom.
+export type DNiche = { dnKind: i32, dnHeap: i32, dnTexts: string[] }
+// A numeric union's box at number kind `dmTo`, converted at whichever of members `dmTys` it holds.
+export type DNumUnion = { dmTys: i32[], dmTo: i32 }
+// An atom as its string among `dsTexts`, a `K | null` atom's null as the null string where `dsNul`.
+export type DAtomStr = { dsTexts: string[], dsNul: boolean }
+// A string as its atom among `daTexts`; with one text the value is dropped for that atom.
+export type DStrAtom = { daTexts: string[] }
+// How a box holds its value: an atom or a list of atoms of kind `dxKind`; a record, or its copy, under
+// variant `dxKind`; a reference under tag `dxKind`, a nullable one's null as the null box; a
+// `boolean | null`; or a `K | null` atom as its string.
+export type BoxArm = "atom"
+  | "atomList"
+  | "rec"
+  | "recCopy"
+  | "ref"
+  | "nulRef"
+  | "nulBool"
+  | "atomStr"
+// A value boxed as `dxArm`: an atom widened from number kind `dxSrc` unless -1, a record its own box
+// where `dxSelf`, an atom's string among `dxTexts`, a copy of node `dxAt`'s record. `dxFree`: the
+// value's node has no effect left to write, so an immediate may stand for it.
+export type DBox = {
+  dxArm: BoxArm,
+  dxKind: i32,
+  dxSrc: i32,
+  dxSelf: boolean,
+  dxTexts: string[],
+  dxAt: i32,
+  dxFree: boolean,
+}
+// A union box at another union: one tagged `drFrom[i]` is rebuilt under `drTo[i]`, a scalar payload
+// converted between the two members (`unionRetagOf`).
+export type DRebox = { drFrom: i32[], drTo: i32[] }
 export type Rhs = RAfterEffects
-  | RArmUnbox
   | RAsHit
   | RAsTail
   | RAsUnion
   | RAsgParked
-  | RAsgUnwiden
   | RAtomEq
   | RAtomSole
-  | RAtomStr
-  | RAtomWide
   | RAtomic
   | RBoxField
-  | RBoxNarrow
-  | RBoxRetag
   | RCall
   | RCallHost
   | RCallRef
@@ -792,6 +761,7 @@ export type Rhs = RAfterEffects
   | RCopy
   | RDeadNever
   | RDeadNullTest
+  | RDeliver
   | REnvDrop
   | REnvGet
   | RFieldNull
@@ -835,29 +805,23 @@ export type Rhs = RAfterEffects
   | RMapSet
   | RMemAccess
   | RMemOp
-  | RNicheRead
-  | RNulNoneBox
   | RNulTest
   | RNullOf
   | RNumCast
   | RNumIntr
   | RNumIs
   | RNumUnionBin
-  | RNumUnionConvert
-  | RNumWiden
   | ROptRead
   | RPrimOp
   | RPrint
   | RPrintOpen
   | RRawOp
   | RRecCopyPure
-  | RRecDown
   | RRecMember
   | RRecordFitIs
   | RRecover
   | RRel
   | RRetNull
-  | RRetag
   | RSharedFieldSet
   | RSharedRead
   | RSimd
@@ -865,14 +829,11 @@ export type Rhs = RAfterEffects
   | RStage
   | RStashSet
   | RStrOp
-  | RStrToAtom
-  | RStrToAtomStaged
   | RTagClo
   | RTagIs
   | RTagOf
   | RTagStash
   | RTest
-  | RToBox
   | RTruncSat
   | RValEq
   | RVariantChain
@@ -1238,7 +1199,7 @@ export type IrFn = {
   irCallsLeaf: boolean,
   // The node-keyed side tables once `irCompact` packed them (`pkPack`); null before.
   irPacked: IrPacked | null,
-  // The temps an `RBoxRetag` defines, each already at its delivery's union (`irBoxRetagNote`).
+  // The temps a `DRebox` defines, each already at its delivery's union (`irBoxRetagNote`).
   irBoxRetagged: {[i32]: boolean},
 }
 
@@ -1793,12 +1754,12 @@ export function irCloFieldRetagNote(f: IrFn, id: i32) {
   return 0
 }
 
-// Whether variable `v` of `f` is the temp of an `RBoxRetag`, so no delivery retags it again.
+// Whether variable `v` of `f` is the temp of a `DRebox`, so no delivery retags it again.
 export function irBoxRetaggedAt(f: IrFn, v: i32): boolean {
   return f.irBoxRetagged[v] ?? false
 }
 
-// Notes variable `v` of `f` as the temp of an `RBoxRetag`.
+// Notes variable `v` of `f` as the temp of a `DRebox`.
 export function irBoxRetagNote(f: IrFn, v: i32) {
   f.irBoxRetagged[v] = true
   return 0
@@ -1979,20 +1940,14 @@ export function irNodeEndsPath(n: IrNode): boolean {
     // A dead call writes `unreachable`.
     RDeadNever => true
     RAfterEffects |
-      RArmUnbox |
       RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
-      RAsgUnwiden |
       RAtomEq |
       RAtomSole |
-      RAtomStr |
-      RAtomWide |
       RAtomic |
       RBoxField |
-      RBoxNarrow |
-      RBoxRetag |
       RCast |
       RCellGet |
       RCellNew |
@@ -2000,6 +1955,7 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RCoerce |
       RCopy |
       RDeadNullTest |
+      RDeliver |
       REnvDrop |
       REnvGet |
       RFieldNull |
@@ -2043,29 +1999,23 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RMapSet |
       RMemAccess |
       RMemOp |
-      RNicheRead |
-      RNulNoneBox |
       RNulTest |
       RNullOf |
       RNumCast |
       RNumIntr |
       RNumIs |
       RNumUnionBin |
-      RNumUnionConvert |
-      RNumWiden |
       ROptRead |
       RPrimOp |
       RPrint |
       RPrintOpen |
       RRawOp |
       RRecCopyPure |
-      RRecDown |
       RRecMember |
       RRecordFitIs |
       RRecover |
       RRel |
       RRetNull |
-      RRetag |
       RSharedFieldSet |
       RSharedRead |
       RSimd |
@@ -2073,14 +2023,11 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RStage |
       RStashSet |
       RStrOp |
-      RStrToAtom |
-      RStrToAtomStaged |
       RTagClo |
       RTagIs |
       RTagOf |
       RTagStash |
       RTest |
-      RToBox |
       RTruncSat |
       RValEq |
       RVariantChain |
@@ -2354,8 +2301,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RBoxField => [r.bfV]
     RSharedFieldSet => opndsCat([r.shR], r.shVs)
     RSharedRead => [r.srV]
-    RBoxNarrow => [r.bnV]
-    RNicheRead => [r.nrV]
     RRecCopyPure => r.rpV
     RRecover => [r.rcV]
     RCast => [r.ctV]
@@ -2392,23 +2337,15 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RPrint => [r.pnV]
     RPrintOpen => []
     RStrOp => r.soArgs
-    RNumWiden => [r.nwV]
     ROptRead => [r.orV]
     RNumCast => if r.ncMiss is OVar && r.ncMiss.ov < 0 { [r.ncV] } else { [r.ncV, r.ncMiss] }
     RAsgParked => []
-    RRecDown => [r.rdV]
-    RAsgUnwiden => [r.uwV]
     RNumIntr => r.nxArgs
     RNumUnionBin => r.nbArgs
-    RNumUnionConvert => [r.nuV]
-    RBoxRetag => [r.brV]
-    RNulNoneBox => if r.nnPay { [r.nnV] } else { [] }
     RSimd => r.sdArgs
-    RToBox => [r.bxV]
     RHoleOptBox => [r.hxV]
     RDeadNever => r.dnRead
-    RRetag => [r.rgV]
-    RAtomStr => [r.sxV]
+    RDeliver => [r.dvV]
     RNullOf => r.nuRead
     RFieldNull => []
     RRetNull => []
@@ -2423,7 +2360,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
       os
     }
     RAsTail => [r.akV]
-    RArmUnbox => [r.uaV]
     RTagStash => [r.tgsV]
     RStashSet => [r.ssV]
     RTagIs => []
@@ -2445,9 +2381,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RFnId => []
     RAtomSole => []
     RDeadNullTest => [r.dnV]
-    RAtomWide => [r.awV]
-    RStrToAtom => r.saReads
-    RStrToAtomStaged => [r.zsV]
     RCellNew => [r.cnInit]
     RCellGet => [r.cgCell]
     RGlobalGet => []
@@ -2472,20 +2405,14 @@ export function irRhsWrites(r: Rhs): i32[] {
     RMapFilter => if r.hfRes >= 0 { [r.hfElem, r.hfRes] } else { [r.hfElem] }
     // these kinds write only their destination
     RAfterEffects |
-      RArmUnbox |
       RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
-      RAsgUnwiden |
       RAtomEq |
       RAtomSole |
-      RAtomStr |
-      RAtomWide |
       RAtomic |
       RBoxField |
-      RBoxNarrow |
-      RBoxRetag |
       RCallHost |
       RCallRef |
       RCallRefHead |
@@ -2497,6 +2424,7 @@ export function irRhsWrites(r: Rhs): i32[] {
       RCopy |
       RDeadNever |
       RDeadNullTest |
+      RDeliver |
       REnvDrop |
       REnvGet |
       RFieldNull |
@@ -2536,29 +2464,23 @@ export function irRhsWrites(r: Rhs): i32[] {
       RMapSet |
       RMemAccess |
       RMemOp |
-      RNicheRead |
-      RNulNoneBox |
       RNulTest |
       RNullOf |
       RNumCast |
       RNumIntr |
       RNumIs |
       RNumUnionBin |
-      RNumUnionConvert |
-      RNumWiden |
       ROptRead |
       RPrimOp |
       RPrint |
       RPrintOpen |
       RRawOp |
       RRecCopyPure |
-      RRecDown |
       RRecMember |
       RRecordFitIs |
       RRecover |
       RRel |
       RRetNull |
-      RRetag |
       RSharedFieldSet |
       RSharedRead |
       RSimd |
@@ -2566,14 +2488,11 @@ export function irRhsWrites(r: Rhs): i32[] {
       RStage |
       RStashSet |
       RStrOp |
-      RStrToAtom |
-      RStrToAtomStaged |
       RTagClo |
       RTagIs |
       RTagOf |
       RTagStash |
       RTest |
-      RToBox |
       RTruncSat |
       RValEq |
       RVariantChain |
@@ -3463,8 +3382,7 @@ export function nulTestArmFits(arm: NulTestArm, vr: i32): boolean {
     "atom" => atomNullable(vr)
     "bool" => boolNullable(vr)
     "nulStr" => strNullable(vr)
-    // A `const` holding a record of members reads as that record (`holderRecordSigs`).
-    "nullRef" => strNullable(vr) || refNullable(vr) || repNodeAt(vr) is RRecord
+    "nullRef" => strNullable(vr) || refNullable(vr)
     "boxTag" => heldAsBox(vr)
     "nnfold" | "nulfold" | "nullty" | "optChain" | "mapHas" | "instMap" | "none" => false
   }

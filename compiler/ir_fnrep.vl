@@ -61,6 +61,11 @@ import {
   unitResultRepOf,
 } from "./fnrep_state"
 import {
+  DAtomStr,
+  DNumUnion,
+  DStrAtom,
+  DWiden,
+  DeliverOp,
   IR_STUB_UNIT,
   IrFn,
   IrNode,
@@ -70,20 +75,14 @@ import {
   Opnd,
   PStaged,
   RAfterEffects,
-  RArmUnbox,
   RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
-  RAsgUnwiden,
   RAtomEq,
   RAtomSole,
-  RAtomStr,
-  RAtomWide,
   RAtomic,
   RBoxField,
-  RBoxNarrow,
-  RBoxRetag,
   RCall,
   RCallHost,
   RCallRef,
@@ -96,6 +95,7 @@ import {
   RCopy,
   RDeadNever,
   RDeadNullTest,
+  RDeliver,
   REnvDrop,
   REnvGet,
   RFieldNull,
@@ -139,29 +139,23 @@ import {
   RMapSet,
   RMemAccess,
   RMemOp,
-  RNicheRead,
-  RNulNoneBox,
   RNulTest,
   RNullOf,
   RNumCast,
   RNumIntr,
   RNumIs,
   RNumUnionBin,
-  RNumUnionConvert,
-  RNumWiden,
   ROptRead,
   RPrimOp,
   RPrint,
   RPrintOpen,
   RRawOp,
   RRecCopyPure,
-  RRecDown,
   RRecMember,
   RRecordFitIs,
   RRecover,
   RRel,
   RRetNull,
-  RRetag,
   RSharedFieldSet,
   RSharedRead,
   RSimd,
@@ -169,14 +163,11 @@ import {
   RStage,
   RStashSet,
   RStrOp,
-  RStrToAtom,
-  RStrToAtomStaged,
   RTagClo,
   RTagIs,
   RTagOf,
   RTagStash,
   RTest,
-  RToBox,
   RTruncSat,
   RValEq,
   RVariantChain,
@@ -2141,6 +2132,11 @@ function park(fnPos: i32, f: IrFn, o: Opnd) {
   return 0
 }
 
+// Whether delivery op `o` can carry a function value: any but a number's, atom's or string's.
+function deliverMovesFn(o: DeliverOp): boolean {
+  return !(o is DWiden || o is DNumUnion || o is DAtomStr || o is DStrAtom)
+}
+
 // Right-hand side `r` of node `id`, its value landing in variable `dst` (-1 for none). Every kind
 // is classified (plan §3): a new kind does not compile until it is.
 function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
@@ -2149,29 +2145,21 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
   match r {
     // Moves, out of and into boxes and nullables included: `flow` reads the reps.
     RAfterEffects => flowVO(fnPos, f, dst, r.aeV)
-    RArmUnbox => flowVO(fnPos, f, dst, r.uaV)
     RAsHit => flowVO(fnPos, f, dst, r.ahV)
     RAsTail => flowVO(fnPos, f, dst, r.akV)
     RAsUnion => flowVO(fnPos, f, dst, r.auV)
-    RBoxNarrow => flowVO(fnPos, f, dst, r.bnV)
-    RAsgUnwiden => flowVO(fnPos, f, dst, r.uwV)
     RCallRefHead => flowVO(fnPos, f, dst, r.chFn)
     RCast => flowVO(fnPos, f, dst, r.ctV)
     RCloTag => flowVO(fnPos, f, dst, r.ckV)
     RCoerce => flowVO(fnPos, f, dst, r.cvV)
     RCopy => flowVO(fnPos, f, dst, r.cpV)
+    RDeliver => if deliverMovesFn(r.dvOp) { flowVO(fnPos, f, dst, r.dvV) }
     RHoleOptBox => flowVO(fnPos, f, dst, r.hxV)
     RListStage => flowVO(fnPos, f, dst, r.rsgV)
-    RNicheRead => flowVO(fnPos, f, dst, r.nrV)
-    RNulNoneBox => flowVO(fnPos, f, dst, r.nnV)
     ROptRead => optReadFlow(fnPos, f, dRep, dP, r)
-    RRecDown => flowVO(fnPos, f, dst, r.rdV)
     RRecover => flowVO(fnPos, f, dst, r.rcV)
-    RRetag => flowVO(fnPos, f, dst, r.rgV)
     RStage => flowVO(fnPos, f, dst, r.sgV)
     RTagClo => tagCloCreations(fnPos, f, dst, r)
-    RToBox => flowVO(fnPos, f, dst, r.bxV)
-    RBoxRetag => flowVO(fnPos, f, dst, r.brV)
     RVariantChain => flowVO(fnPos, f, dst, r.vcV)
     RRecCopyPure => {
       for o in r.rpV { flowVO(fnPos, f, dst, o) }
@@ -2448,8 +2436,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // and the map and list ops that read no value.
     RAtomEq |
       RAtomSole |
-      RAtomStr |
-      RAtomWide |
       RAtomic |
       RDeadNever |
       RDeadNullTest |
@@ -2473,8 +2459,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RNumIntr |
       RNumIs |
       RNumUnionBin |
-      RNumUnionConvert |
-      RNumWiden |
       RPrimOp |
       RPrint |
       RPrintOpen |
@@ -2484,8 +2468,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RRetNull |
       RSimd |
       RStrOp |
-      RStrToAtom |
-      RStrToAtomStaged |
       RTagIs |
       RTagOf |
       RTest |

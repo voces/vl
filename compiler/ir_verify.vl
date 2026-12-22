@@ -23,6 +23,15 @@ import {
 // builder, and trap order (rule 9) with the first pass that moves a check. Until steps I2-I7
 // build them, the arms for records, lists, casts, tags, maps and closures have no input.
 import {
+  DAtomStr,
+  DBox,
+  DNiche,
+  DNumUnion,
+  DRebox,
+  DStrAtom,
+  DUnbox,
+  DWiden,
+  DeliverOp,
   IR_STUB_UNIT,
   IrFn,
   IrNode,
@@ -32,20 +41,14 @@ import {
   Opnd,
   PStaged,
   RAfterEffects,
-  RArmUnbox,
   RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
-  RAsgUnwiden,
   RAtomEq,
   RAtomSole,
-  RAtomStr,
-  RAtomWide,
   RAtomic,
   RBoxField,
-  RBoxNarrow,
-  RBoxRetag,
   RCall,
   RCallHost,
   RCallRef,
@@ -58,6 +61,7 @@ import {
   RCopy,
   RDeadNever,
   RDeadNullTest,
+  RDeliver,
   REnvDrop,
   REnvGet,
   RFieldNull,
@@ -101,29 +105,23 @@ import {
   RMapSet,
   RMemAccess,
   RMemOp,
-  RNicheRead,
-  RNulNoneBox,
   RNulTest,
   RNullOf,
   RNumCast,
   RNumIntr,
   RNumIs,
   RNumUnionBin,
-  RNumUnionConvert,
-  RNumWiden,
   ROptRead,
   RPrimOp,
   RPrint,
   RPrintOpen,
   RRawOp,
   RRecCopyPure,
-  RRecDown,
   RRecMember,
   RRecordFitIs,
   RRecover,
   RRel,
   RRetNull,
-  RRetag,
   RSharedFieldSet,
   RSharedRead,
   RSimd,
@@ -131,14 +129,11 @@ import {
   RStage,
   RStashSet,
   RStrOp,
-  RStrToAtom,
-  RStrToAtomStaged,
   RTagClo,
   RTagIs,
   RTagOf,
   RTagStash,
   RTest,
-  RToBox,
   RTruncSat,
   RValEq,
   RVariantChain,
@@ -219,7 +214,6 @@ import {
 import { wcNew, wcValIdx } from "./wasm_read"
 import {
   boxListRetag,
-  boxRetag,
   cloHoleRetag,
   irNodeEndsPath,
   listRetag,
@@ -316,23 +310,6 @@ export function numKindOf(r: i32): i32 {
     "f32" => 5
     "bool" | "str" | "u8" | "null" | "v128" => -1
   }
-}
-
-// Whether opcode `op` narrows a value of rep `src` to rep `dst`: `i32.wrap_i64`, `i32.trunc_f64_s`
-// or `i32.trunc_f32_s` into an i32, `f32.demote_f64` into an f32, or `ref.as_non_null` of a
-// nullable reference into that reference.
-function unwidenAgrees(op: i32, src: i32, dst: i32): boolean {
-  const s = numKindOf(src)
-  const d = numKindOf(dst)
-  if op == 167 { return s == 3 && d == 1 }
-  if op == 170 { return s == 4 && d == 1 }
-  if op == 168 { return s == 5 && d == 1 }
-  if op == 182 { return s == 4 && d == 5 }
-  if op == 212 {
-    const sn = repNodeAt(src)
-    return sn is RNullable && sn.rnInner == dst
-  }
-  return false
 }
 
 function opRep(o: Opnd): i32 {
@@ -630,20 +607,14 @@ function rhsResultRep(r: Rhs): i32 {
     RCallRefHead => opRep(r.chFn)
     RCopy => opRep(r.cpV)
     RAfterEffects |
-      RArmUnbox |
       RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
-      RAsgUnwiden |
       RAtomEq |
       RAtomSole |
-      RAtomStr |
-      RAtomWide |
       RAtomic |
       RBoxField |
-      RBoxNarrow |
-      RBoxRetag |
       RCall |
       RCallHost |
       RCallRef |
@@ -654,6 +625,7 @@ function rhsResultRep(r: Rhs): i32 {
       RCoerce |
       RDeadNever |
       RDeadNullTest |
+      RDeliver |
       REnvDrop |
       REnvGet |
       RFieldNull |
@@ -697,29 +669,23 @@ function rhsResultRep(r: Rhs): i32 {
       RMapSet |
       RMemAccess |
       RMemOp |
-      RNicheRead |
-      RNulNoneBox |
       RNulTest |
       RNullOf |
       RNumCast |
       RNumIntr |
       RNumIs |
       RNumUnionBin |
-      RNumUnionConvert |
-      RNumWiden |
       ROptRead |
       RPrimOp |
       RPrint |
       RPrintOpen |
       RRawOp |
       RRecCopyPure |
-      RRecDown |
       RRecMember |
       RRecordFitIs |
       RRecover |
       RRel |
       RRetNull |
-      RRetag |
       RSharedFieldSet |
       RSharedRead |
       RSimd |
@@ -727,14 +693,11 @@ function rhsResultRep(r: Rhs): i32 {
       RStage |
       RStashSet |
       RStrOp |
-      RStrToAtom |
-      RStrToAtomStaged |
       RTagClo |
       RTagIs |
       RTagOf |
       RTagStash |
       RTest |
-      RToBox |
       RTruncSat |
       RValEq |
       RVariantChain |
@@ -900,46 +863,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if !repIsBoxShaped(opRep(r.shR)) {
         return fail(2, at, "a shared field store's receiver is a box")
-      }
-      0
-    }
-    RArmUnbox => {
-      use(r.uaV, at)
-      if !repIsBoxShaped(opRep(r.uaV)) {
-        return fail(2, at, "an arm unbox's operand is a box")
-      }
-      const dn = repNodeAt(dst)
-      const rec = dn is RRecord
-        || dn is RNullable && repNodeAt(dn.rnInner) is RRecord
-      if !rec { return fail(2, at, "an arm unbox lands at a record") }
-      if r.uaDst >= 0 && r.uaDst != dst {
-        return fail(2, at, "a record arms unbox lands at the record it names")
-      }
-      if r.uaAsg && r.uaDst < 0 {
-        return fail(2, at, "an assignment's arm unbox names its destination")
-      }
-      0
-    }
-    RNicheRead => {
-      use(r.nrV, at)
-      if !repIsBoxShaped(opRep(r.nrV)) {
-        return fail(2, at, "a niche read's operand is a box")
-      }
-      const dn = repNodeAt(dst)
-      const nulStr = dn is RNullable && dn.rnDisc == 1 && dn.rnInner == vfStr
-      const fits = if r.nrKind == 1 { repBoolNiche(dst) } else if r.nrKind == 2 { nulStr } else { nicheRefFits(r.nrKind, dst) }
-      if !fits { return fail(2, at, "a niche read is at its niche's rep") }
-      0
-    }
-    RBoxNarrow => {
-      use(r.bnV, at)
-      const bn = repNodeAt(opRep(r.bnV))
-      const boxed = bn is RBox
-        || bn is RNullable
-        && bn.rnDisc == 4
-        && (r.bnAtom >= 0 || r.bnCon >= 0 || repNodeAt(dst) is RRecord)
-      if !boxed {
-        return fail(2, at, "a narrowed variant read's operand is a box")
       }
       0
     }
@@ -1327,60 +1250,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RRetag => {
-      use(r.rgV, at)
-      const d = repNodeAt(dst)
-      if (
-        !listRetag(opRep(r.rgV), dst)
-        && !boxListRetag(opRep(r.rgV), dst)
-        && !boxRetag(opRep(r.rgV), dst)
-        && !mapRetag(opRep(r.rgV), dst)
-        && !listRetagHole(vf, opRep(r.rgV), dst)
-        && !vfCloListUndeclared(opRep(r.rgV), dst)
-        && !cloHoleRetagAlike(opRep(r.rgV), dst)
-        && !recordRetag(opRep(r.rgV), dst, Map())
-        && !cloFieldRetag(r.rgV, dst, at)
-        && !plainRecordsLowerAlike(opRep(r.rgV), dst)
-        && !(r.rgV is OVar && recValRetag(vf, r.rgV.ov, opRep(r.rgV), dst))
-        && !recFieldsWiden(opRep(r.rgV), dst, vf.irRecHeap)
-        && !recNullFieldsAlike(opRep(r.rgV), dst, vf.irRecHeap)
-        && !recSubRetag(opRep(r.rgV), dst, vf.irRecHeap, vf.irRecSub)
-        && !nullRecRetag(opRep(r.rgV), dst, vf.irRecHeap, vf.irRecSub)
-        && !repNullRefFits(opRep(r.rgV), dst)
-        && (!(d is RNullable)
-          || !nicheRetag(d.rnDisc, d.rnInner)
-          || d.rnInner != opRep(r.rgV))
-        && !nicheNarrowRetag(opRep(r.rgV), dst)
-      ) {
-        return fail(
-          2,
-          at,
-          "a retag is not of an atom or a string into its own nullable niche, an i32 niche past its null, the bottom ref into a nullable reference, a box or box map as another, a ref list as itself or into its hole, a variant record as its struct twin, or a record as one whose fields, or leading fields, lower alike or widen to its nullable fields",
-        )
-      }
-      0
-    }
-    RAtomStr => {
-      use(r.sxV, at)
-      // An atom decodes to a string, which a `string | null` also holds; only a `K | null`
-      // carries the null its destination must hold.
-      const s = repNodeAt(opRep(r.sxV))
-      const d = repNodeAt(dst)
-      const nulSrc = s is RNullable
-        && s.rnDisc == 3
-        && repNodeAt(s.rnInner) is RAtom
-      const nulDst = d is RNullable && d.rnDisc == 1 && d.rnInner == vfStr
-      // A `K | null` narrowed past its null decodes to a plain string where the plan writes none.
-      const nulFree = irFactIntOf(vf, at, 1) == 0
-      if (
-        !(s is RAtom || nulSrc)
-        || !(dst == vfStr || nulDst)
-        || nulSrc && !nulDst && !nulFree
-      ) {
-        return fail(2, at, "an atom decode is not of an atom into a string")
-      }
-      0
-    }
     RFieldNull => {
       const d = repNodeAt(dst)
       if !(d is RNullable) && !(d is RBox) {
@@ -1396,8 +1265,14 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const d = repNodeAt(dst)
       const fact = irFactIntOf(vf, at, 2)
       const own = fact % 3
-      // A null-unit place read's null carries the read, written for its effect where it is read.
-      if r.nuRead.length > 1 || (r.nuRead.length == 1) != (fact >= 3) {
+      // A null-unit place read's null carries the read, written for its effect where it is read; a
+      // null box may carry any value typed `null`.
+      const reads = r.nuRead.length
+      if (
+        reads > 1
+        || reads == 0 && fact >= 3
+        || reads == 1 && fact < 3 && own != 1
+      ) {
         return fail(
           2,
           at,
@@ -1446,22 +1321,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
           at,
           "a returned null is not at the function's nullable return rep",
         )
-      }
-      0
-    }
-    RNulNoneBox => {
-      if r.nnPay {
-        use(r.nnV, at)
-        if repPrim(opRep(r.nnV)) != "null" {
-          return fail(
-            2,
-            at,
-            "a null-typed box's payload is no null-typed value",
-          )
-        }
-      }
-      if !repIsBoxShaped(dst) {
-        return fail(2, at, "a null-typed box lands at no box")
       }
       0
     }
@@ -1529,15 +1388,11 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RCopy => use(r.cpV, at)
-    RToBox => {
-      use(r.bxV, at)
-      // A box planned at a union lands at a box.
-      if r.bxTy >= 0 && !repIsBoxShaped(dst) {
-        return fail(2, at, "a box planned at a union lands at no box")
-      }
-      // Legacy's box writer may leave an immediate unread, so one stands only for an effect-free node.
-      if (r.bxV is OImm || r.bxV is OStr) && !r.bxFree {
-        return fail(2, at, "a box's immediate stands for a node with an effect")
+    RDeliver => deliverCheck(r, dst, at)
+    RStage => {
+      use(r.sgV, at)
+      if dst >= 0 && dst != opRep(r.sgV) {
+        return fail(2, at, "a staged operand is a value at its own rep")
       }
       0
     }
@@ -1554,37 +1409,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     // The parked slot is the store's own value, built at this rep (`assignValueParked`).
     RAsgParked => 0
-    RRecDown => {
-      use(r.rdV, at)
-      // The name's re-read is its record, or the nullable one its cell holds; the cast's non-null.
-      const sn = repNodeAt(opRep(r.rdV))
-      const rec = sn is RRecord
-        || sn is RNullable && repNodeAt(sn.rnInner) is RRecord
-      if (!rec || dst >= 0 && !(repNodeAt(dst) is RRecord)) {
-        return fail(2, at, "a wider-row cast is of a record to a record")
-      }
-      0
-    }
-    RAsgUnwiden => {
-      use(r.uwV, at)
-      if !unwidenAgrees(r.uwOp, opRep(r.uwV), dst) {
-        return fail(
-          2,
-          at,
-          "an assignment's unwidening is not its operand's narrowing to its result",
-        )
-      }
-      0
-    }
-    RNumWiden => {
-      use(r.nwV, at)
-      // A boolean widens as the i32 0 or 1 it holds.
-      const sk = if repPrim(opRep(r.nwV)) == "bool" { 1 } else { numKindOf(opRep(r.nwV)) }
-      if sk != r.nwSrc || dst >= 0 && numKindOf(dst) != r.nwDst {
-        return fail(2, at, "a widening's reps are not its kinds")
-      }
-      0
-    }
     ROptRead => {
       use(r.orV, at)
       if r.orTag >= 0 && (dst != vfBool || !(r.orV is OVar)) {
@@ -1795,23 +1619,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RNumUnionBin => {
       uses(r.nbArgs, at)
-      0
-    }
-    RBoxRetag => {
-      use(r.brV, at)
-      if !repBoxHeld(opRep(r.brV)) || !repBoxHeld(dst) {
-        return fail(2, at, "a union retag reads a box and is a box")
-      }
-      0
-    }
-    RNumUnionConvert => {
-      use(r.nuV, at)
-      if dst >= 0 && numKindOf(dst) != r.nuTo {
-        return fail(2, at, "a numeric union conversion is at its kind")
-      }
-      if !(repNodeAt(opRep(r.nuV)) is RBox) {
-        return fail(2, at, "a numeric union conversion reads a box")
-      }
       0
     }
     RNumIntr => {
@@ -2099,38 +1906,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         0
       }
     }
-    RAtomWide => {
-      use(r.awV, at)
-      if dst >= 0 && !(repNodeAt(dst) is RAtom) {
-        return fail(2, at, "a wide literal's atom is an atom")
-      }
-      0
-    }
-    RStrToAtomStaged => {
-      use(r.zsV, at)
-      if repPrim(opRep(r.zsV)) != "str" {
-        return fail(2, at, "a staged atom narrowing parks a string")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RAtom) {
-        return fail(2, at, "a staged atom narrowing is an atom")
-      }
-      0
-    }
-    RStrToAtom => {
-      uses(r.saReads, at)
-      for o in r.saReads {
-        if repPrim(opRep(o)) != "str" {
-          return fail(2, at, "an atom tower tests string reads")
-        }
-      }
-      if r.saReads.length == 0 {
-        return fail(2, at, "an atom tower tests at least one member")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RAtom) {
-        return fail(2, at, "an atom tower is an atom")
-      }
-      0
-    }
     RCellNew => use(r.cnInit, at)
     RCellGet => use(r.cgCell, at)
     REnvGet => 0
@@ -2173,17 +1948,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if dst >= 0 && dst != vfI32 {
         return fail(2, at, "a relocated constant is an i32")
-      }
-      0
-    }
-    RStage => {
-      use(r.sgV, at)
-      // A literal stages only at its own string rep; the box-view escape is for a variable.
-      const view = !(r.sgV is OStr)
-        && repIsBoxShaped(dst)
-        && repIsBoxShaped(opRep(r.sgV))
-      if dst >= 0 && dst != opRep(r.sgV) && !view {
-        return fail(2, at, "a staged operand is a value at its own rep")
       }
       0
     }
@@ -2730,8 +2494,9 @@ function stmt(id: i32, prev: i32) {
       }
       rhsCheck(n.lRhs, vf.irVars[d].vRep, id)
       const lr = n.lRhs
-      if lr is RBoxRetag {
-        const bw = retagBankWhy(lr, vf.irVars[d].vTy, id)
+      const op: DeliverOp = if lr is RDeliver { lr.dvOp } else { "retag" }
+      if op is DRebox && lr is RDeliver {
+        const bw = retagBankWhy(lr.dvV, op, vf.irVars[d].vTy, id)
         if bw != "" { return fail(2, id, bw) }
       }
       const rr = rhsResultRep(n.lRhs)
@@ -3174,6 +2939,116 @@ function atomicCheck(r: RAtomic, dst: i32, at: i32) {
   return 0
 }
 
+// Delivery `r` at node `at`: the one rule a value landing at another rep than its own obeys, its op
+// admitting the pair of its operand's rep and `dst`.
+function deliverCheck(r: RDeliver, dst: i32, at: i32) {
+  use(r.dvV, at)
+  if dst < 0 { return fail(2, at, "a delivery lands nowhere") }
+  const why = deliverWhy(r.dvOp, r.dvV, opRep(r.dvV), dst, at)
+  return if why == "" { 0 } else { fail(2, at, why) }
+}
+
+// Why op `o` does not take value `v` of rep `src` to rep `dst`, or "".
+function deliverWhy(
+  o: DeliverOp,
+  v: Opnd,
+  src: i32,
+  dst: i32,
+  at: i32,
+): string {
+  const s = repNodeAt(src)
+  const d = repNodeAt(dst)
+  const boxed = repIsBoxShaped(src)
+  const nulStr = d is RNullable && d.rnDisc == 1 && d.rnInner == vfStr
+  return match o {
+    "retag" => if retagFits(v, src, dst, at) { "" } else { "a retag is not of an atom or a string into its own nullable niche, an i32 niche past its null, the bottom ref into a nullable reference, a box or box map as another, a ref list as itself or into its hole, a variant record as its struct twin, or a record as one whose fields, or leading fields, lower alike or widen to its nullable fields" }
+    // A boolean widens as the i32 0 or 1 it holds.
+    DWiden => if (if repPrim(src) == "bool" { 1 } else { numKindOf(src) }) == o.dwSrc
+      && numKindOf(dst) == o.dwDst
+      && (o.dwBack || o.dwSrc != 4 || o.dwDst != 5) { "" } else { "a widening's reps are not its kinds, or it rounds" }
+    DUnbox => {
+      // A record is re-read past its null, and its cast is non-null.
+      const rec = s is RRecord
+        || s is RNullable && repNodeAt(s.rnInner) is RRecord
+      const recDst = d is RRecord
+        || d is RNullable && repNodeAt(d.rnInner) is RRecord
+      if !boxed && !(rec && o.duKind < 0) {
+        "an unbox reads no box or record"
+      } else if o.duKind < 0
+        && (o.duHeap < 0 || repIsScalar(dst) || rec && !recDst) {
+        "an unbox to a heap lands at no reference"
+      } else if o.duKind >= 0 && repIsScalar(dst) != scalarAtomKind(o.duKind) {
+        "an unbox lands at no value of its atom kind"
+      } else {
+        ""
+      }
+    }
+    DNiche => {
+      const fits = if o.dnKind == 1 { repBoolNiche(dst) } else if o.dnKind == 2 { nulStr } else { nicheRefFits(o.dnKind, dst) }
+      if boxed && fits {
+        ""
+      } else {
+        "a niche read is of a box at its niche's rep"
+      }
+    }
+    DNumUnion => if s is RBox && o.dmTys.length > 0 && numKindOf(dst) == o.dmTo { "" } else { "a numeric union conversion reads a box of numbers at its kind" }
+    DAtomStr => {
+      // Only a `K | null` carries the null its destination must hold; one narrowed past its null
+      // decodes to a plain string where the op writes none.
+      const nul = s is RNullable
+        && s.rnDisc == 3
+        && repNodeAt(s.rnInner) is RAtom
+      if (s is RAtom || nul) && (dst == vfStr && !o.dsNul || nulStr) {
+        ""
+      } else {
+        "an atom decode is not of an atom into a string"
+      }
+    }
+    DStrAtom => if d is RAtom
+      && (o.daTexts.length == 1 || o.daTexts.length > 1 && repPrim(src) == "str") { "" } else { "an atom narrowing is of a string at an atom" }
+    DBox => {
+      // An immediate stands only for a node with no effect.
+      if !repIsBoxShaped(dst) {
+        "a box lands at no box"
+      } else if (v is OImm || v is OStr) && !o.dxFree {
+        "a box's immediate stands for a node with an effect"
+      } else {
+        ""
+      }
+    }
+    DRebox => if repBoxHeld(src) && repBoxHeld(dst) { "" } else { "a union retag reads a box and is a box" }
+  }
+}
+
+// Whether atom kind `k` is held as a wasm number: `i32`, `boolean`, `i64`, `f64`, `f32`.
+function scalarAtomKind(k: i32): boolean {
+  return k == 0 || k == 1 || k >= 3 && k <= 5
+}
+
+// Whether value `v` of rep `src` is one of rep `dst` with nothing written. Union boxes share one
+// wasm type, and no rep tells whose tags a box holds, so one box passes as any other.
+function retagFits(v: Opnd, src: i32, dst: i32, at: i32): boolean {
+  const d = repNodeAt(dst)
+  return repIsBoxShaped(src) && repIsBoxShaped(dst)
+    || listRetag(src, dst)
+    || boxListRetag(src, dst)
+    || mapRetag(src, dst)
+    || listRetagHole(vf, src, dst)
+    || vfCloListUndeclared(src, dst)
+    || cloHoleRetagAlike(src, dst)
+    || recordRetag(src, dst, Map())
+    || cloFieldRetag(v, dst, at)
+    || plainRecordsLowerAlike(src, dst)
+    || v is OVar && recValRetag(vf, v.ov, src, dst)
+    || recFieldsWiden(src, dst, vf.irRecHeap)
+    || recNullFieldsAlike(src, dst, vf.irRecHeap)
+    || recSubRetag(src, dst, vf.irRecHeap, vf.irRecSub)
+    || nullRecRetag(src, dst, vf.irRecHeap, vf.irRecSub)
+    || repNullRefFits(src, dst)
+    || d is RNullable && nicheRetag(d.rnDisc, d.rnInner) && d.rnInner == src
+    || nicheNarrowRetag(src, dst)
+}
+
 // A saturating truncation's operand at its float prim and its result at its integer prim.
 function truncSatCheck(r: RTruncSat, dst: i32, at: i32) {
   use(r.tsV, at)
@@ -3221,20 +3096,14 @@ function rhsReadsList(r: Rhs): boolean {
   return match r {
     RListGet => true
     RAfterEffects |
-      RArmUnbox |
       RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
-      RAsgUnwiden |
       RAtomEq |
       RAtomSole |
-      RAtomStr |
-      RAtomWide |
       RAtomic |
       RBoxField |
-      RBoxNarrow |
-      RBoxRetag |
       RCall |
       RCallHost |
       RCallRef |
@@ -3247,6 +3116,7 @@ function rhsReadsList(r: Rhs): boolean {
       RCopy |
       RDeadNever |
       RDeadNullTest |
+      RDeliver |
       REnvDrop |
       REnvGet |
       RFieldNull |
@@ -3289,29 +3159,23 @@ function rhsReadsList(r: Rhs): boolean {
       RMapSet |
       RMemAccess |
       RMemOp |
-      RNicheRead |
-      RNulNoneBox |
       RNulTest |
       RNullOf |
       RNumCast |
       RNumIntr |
       RNumIs |
       RNumUnionBin |
-      RNumUnionConvert |
-      RNumWiden |
       ROptRead |
       RPrimOp |
       RPrint |
       RPrintOpen |
       RRawOp |
       RRecCopyPure |
-      RRecDown |
       RRecMember |
       RRecordFitIs |
       RRecover |
       RRel |
       RRetNull |
-      RRetag |
       RSharedFieldSet |
       RSharedRead |
       RSimd |
@@ -3319,14 +3183,11 @@ function rhsReadsList(r: Rhs): boolean {
       RStage |
       RStashSet |
       RStrOp |
-      RStrToAtom |
-      RStrToAtomStaged |
       RTagClo |
       RTagIs |
       RTagOf |
       RTagStash |
       RTest |
-      RToBox |
       RTruncSat |
       RValEq |
       RVariantChain |
@@ -3565,12 +3426,11 @@ function varRowsWhy(f: IrFn): string {
   return ""
 }
 
-// Why union retag `r`, defining a variable of type `vt` at node `id`, is not the delivery the
-// checker's box stamp at its source node decides (`unionBankRetagOf`); "" where it is.
-function retagBankWhy(r: RBoxRetag, vt: i32, id: i32): string {
+// Why union retag `o` of `src`, defining a variable of type `vt` at node `id`, is not the delivery
+// the checker's box stamp at its source node decides (`unionBankRetagOf`); "" where it is.
+function retagBankWhy(src: Opnd, o: DRebox, vt: i32, id: i32): string {
   const ast = if id >= 0 && id < vf.irNodeAt.length { vf.irNodeAt[id] } else { -1 }
   const u = unwrapParen(ast)
-  const src = r.brV
   if u < 0 || u >= P.nodes.length || !(src is OVar) {
     return "a union retag names no source node or variable"
   }
@@ -3580,7 +3440,7 @@ function retagBankWhy(r: RBoxRetag, vt: i32, id: i32): string {
   if unionBankRetagOf(st, boxRecordTyAt(ast, vf.irAt), vt, f, t) < 0 {
     return "a union retag's destination is not the checker's box stamp at its node"
   }
-  if !i32ListEq(f, r.brFrom) || !i32ListEq(t, r.brTo) {
+  if !i32ListEq(f, o.drFrom) || !i32ListEq(t, o.drTo) {
     return "a union retag's tag pairs are not the ones its node's box stamp decides"
   }
   return ""

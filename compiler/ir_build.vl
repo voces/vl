@@ -1,11 +1,32 @@
 import { buildTimeValue } from "./mem_layout"
+import {
+  boxOpOf,
+  nicheOp,
+  opNamesNone,
+  rowHeap,
+  unboxAtom,
+  unboxContainer,
+  unboxHeap,
+  unboxRec,
+} from "./ir_deliver"
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
-import { oiOf, ovOf } from "./ir"
+import {
+  DAtomStr,
+  DNumUnion,
+  DRebox,
+  DStrAtom,
+  DUnbox,
+  DWiden,
+  DeliverOp,
+  RDeliver,
+  oiOf,
+  ovOf,
+} from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
-import { exprListRep, mfResultKindOf } from "./emit_classify"
+import { asgNameWiderRow, exprListRep, mfResultKindOf } from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { tagSetAtPos } from "./tag_set_at"
@@ -20,6 +41,10 @@ import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import {
   VariantRowArm,
+  armRecordHeapAt,
+  armUnboxNullable,
+  exprRecordArmsAt,
+  njMembersOf,
   njMembersOfTy,
   variantRowArmOf,
 } from "./emit_plan_union"
@@ -323,8 +348,6 @@ import {
   PrimOp,
   PushRecv,
   RAsgParked,
-  RAsgUnwiden,
-  RBoxNarrow,
   RCall,
   RCallRef,
   RListLen,
@@ -610,7 +633,6 @@ import {
   memOpPlanOf,
   mfShapeIsSum,
   negIsLitSet,
-  nulNicheBoxTagOf,
   nulNoneWritesNothing,
   nullReadDstOwnOf,
   numCastKindOf,
@@ -704,7 +726,6 @@ import {
 import {
   V128_ATOM_KIND,
   arrLitVariantSlot,
-  holeBoxLeads,
   identUnboxAtomOf,
   narrowedFieldIsUnionBox,
   narrowedFieldPlain,
@@ -2809,8 +2830,7 @@ export function irBArmSiteArm(
   }
   const sk = numKindOf(irBOpRep(d))
   if lit && ibMiss == "" && irBOpRep(d) != rep && sk > 0 && numKindOf(rep) > 0 {
-    const nw: Rhs = { nwV: d, nwSrc: sk, nwDst: numKindOf(rep), nwAt: ix }
-    d = irBLetTempTy(b, nw, ix, rep, repTyOf(rep))
+    d = numDeliver(b, d, ix, rep)
   }
   ibArmRecvIx = -1
   ibArmRecvVar = -1
@@ -3461,7 +3481,7 @@ function objLitAt(
       recHeapNoted(rep)
     }
     // Any other value goes in by the one delivery conversion.
-    const v = if vr == dk || packed { v1 } else if clo { repTemp(b, { rgV: v1 }, valIx, dk) } else { irConvertStored(b, v1, dk, fieldSiteTy(arm, row, fi), valIx) }
+    const v = if vr == dk || packed { v1 } else if clo { irDeliver(b, v1, "retag", valIx, dk, -1) } else { irConvertStored(b, v1, dk, fieldSiteTy(arm, row, fi), valIx) }
     if ibMiss != "" { return v }
     if clo { irCloFieldRetagNote(ib, b[b.length - 1]) }
     layout[fi] = k
@@ -4178,7 +4198,7 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
     if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
     const bt = ib.irVars[v.ov].vTy
     const pt = if bt >= 0 { subtractTy(bt, TY_NULL) } else { -1 }
-    return if pt >= 0 && pt != bt { repTempTy(b, { rgV: v }, at, r, pt) } else { v }
+    return if pt >= 0 && pt != bt { irDeliver(b, v, "retag", at, r, pt) } else { v }
   }
   if !(n is RNullable) { return irBMiss("read non-null of " + repWhat(r)) }
   // Typed as the operand past its null, not by the inner rep's first minter: a hash-consed node
@@ -4192,18 +4212,12 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
     // The one arm left is a scalar atom: the box's payload, unboxed at that atom's kind.
     const ak = scalarAtomKindOfRep(n.rnInner)
     if ak < 0 { return irBMiss("read non-null of a one-arm box") }
-    return irBLetTempTy(
-      b,
-      { bnV: v, bnAt: at, bnRep: n.rnInner, bnAtom: ak, bnCon: -1 },
-      at,
-      n.rnInner,
-      it,
-    )
+    return irDeliver(b, v, unboxAtom(ak), at, n.rnInner, it)
   }
   if n.rnDisc == 4 {
     return irBLetTempTy(b, { rcV: v, rcAt: at, rcNn: 1 }, at, n.rnInner, it)
   }
-  return repTempTy(b, { rgV: v }, at, n.rnInner, it)
+  return irDeliver(b, v, "retag", at, n.rnInner, it)
 }
 
 // The scalar atom kind (0 `i32` to 5 `f32`, or the vector's) whose payload rep `r` is, or -1.
@@ -6441,7 +6455,7 @@ function refIfArm(
     && ibMiss == ""
     && irBOpRep(built) != rep
     && repNullRefFits(irBOpRep(built), rep)
-  const v = if arm == "atomStr" && ibMiss == "" { atomToStr(body, built, tv, rep) } else if ibMiss == "" && (holed || bottom || refIfArmNiches(built, tv, rep)) { repTemp(body, { rgV: built }, tv, rep) } else { built }
+  const v = if arm == "atomStr" && ibMiss == "" { atomToStr(body, built, tv, rep) } else if ibMiss == "" && (holed || bottom || refIfArmNiches(built, tv, rep)) { irDeliver(body, built, "retag", tv, rep, -1) } else { built }
   // Any other arm goes in by the converter, as a value into a cell of one rep does.
   const vc = if ibMiss == "" && irBOpRep(v) != rep { irConvertStored(body, v, rep, repTyOf(rep), tv) } else { v }
   if ibMiss == "" && irBOpRep(vc) != rep { irBMiss("ref if arm rep") }
@@ -7006,7 +7020,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
         ggNn: -1,
       }
       ib.irReadAgain[ix] = gr
-      return irBLetTemp(b, { sgV: bx }, ix, rep)
+      return irDeliverRead(b, bx, "retag", ix, rep)
     }
     // A box cell narrowed to a `boolean | null` or `string | null` niche, or a list's, closure's or
     // map's `A | null`, is its box through the niche tail, as a box local's is.
@@ -7021,12 +7035,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
       }
       const bx = globalBoxAt(b, g, d, ix, cellRep)
       if ibMiss != "" { return bx }
-      return irBLetTemp(
-        b,
-        { nrV: bx, nrAt: ix, nrKind: nk, nrRow: false },
-        ix,
-        rep,
-      )
+      return nicheDeliver(b, bx, nk, ix, rep)
     }
     // A union cell narrowed to a ref-element list or a map arm reads unboxed to it.
     const con = if cellRep != rep { boxContainerReadOf(n, ix, cellRep, rep) } else { -1 }
@@ -7079,7 +7088,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     ) {
       const id = globalStoredRead(b, g, ix, cellRep, repTyOf(cellRep))
       if ibMiss != "" || cell { return id }
-      return repTemp(b, { sxV: id, sxAt: ix, sxTy: -1 }, ix, rep)
+      return atomToStr(b, id, ix, rep)
     }
     // A list cell the global section declares at the list its initializer built, an instance's
     // (`cellDeclStores`), is read as it is, at that list.
@@ -7209,7 +7218,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
       const held = irBLetTempTy(b, gr, ix, cellRep, lt)
       // A cell read at its noted row is read there, as legacy reads it.
       if lt != bt { return held }
-      return repTemp(b, { rgV: held }, ix, rep)
+      return irDeliver(b, held, "retag", ix, rep, -1)
     }
     if atomId {
       // The id is read at the binding's own type where its rep is the cell's, else at the type
@@ -7410,7 +7419,7 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
     && !narrowed
     && holeRetagNoted(cr, rep, true)
     && exprPrePathWhy(ix, ibFnIx) == ""
-  // A union-box capture read at a narrower union's box is the same box (`RStage`), as a box
+  // A union-box capture read at a narrower union's box is the same box, as a box
   // local's narrowed read is: legacy's `capture` arm writes the env read alone. The checker must
   // have narrowed the read out of the capture's storage (`readNarrowedTyAt`); `narrowed` already
   // took a nullable read at its inner rep.
@@ -7476,7 +7485,7 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
     // Retagged to a rep whose type is open, the value would have no type: it is read as its
     // capture holds it.
     if holed { return own }
-    if boxed { return irBLetTemp(b, { sgV: own }, ix, rep) }
+    if boxed { return irDeliverRead(b, own, "retag", ix, rep) }
     if unbox { return captureUnbox(b, own, ix, rep, ak) }
     return captureRecover(b, own, ix, rep, na)
   }
@@ -7490,13 +7499,13 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
   ib.irReadVar[ix] = v
   const o: Opnd = ovOf(v)
   if holed { return o }
-  if boxed { return irBLetTemp(b, { sgV: o }, ix, rep) }
+  if boxed { return irDeliverRead(b, o, "retag", ix, rep) }
   if unbox { return captureUnbox(b, o, ix, rep, ak) }
   return if narrowed { captureRecover(b, o, ix, rep, na) } else { o }
 }
 
 // Read `ix` of capture `n`, a union box narrowed to a niche-repped `A | null`, at `rep`: the box
-// as the capture holds it, then the niche read (`RNicheRead`), as `emitNarrowedNicheRead` writes.
+// as the capture holds it, then the niche read (`DNiche`).
 function captureNicheRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
   const fe = fnStmtsPosOf(ibFnIx)
   const cr = capRepOf(fe, n.identName)
@@ -7515,7 +7524,7 @@ function captureNicheRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
     if ct >= 0 && repNodeOfTy(ct) == cr { ct } else { repTyOf(cr) },
   )
   if ibMiss != "" { return o }
-  return irBLetTemp(b, { nrV: o, nrAt: ix, nrKind: nk, nrRow: false }, ix, rep)
+  return nicheDeliver(b, o, nk, ix, rep)
 }
 
 // The type capture `name` of `fe`, held at rep `cr`, is held at where its read `ix` names a record
@@ -7596,7 +7605,7 @@ function heldAtomRecover(b: i32[], v: Opnd, ix: i32): Opnd {
 }
 
 // Capture `name` of `fe`, held at atom rep `ar`, read at string `rep`: the environment's field or
-// the lifted function's parameter, decoded to its member string (`RAtomStr`).
+// the lifted function's parameter, decoded to its member string (`DAtomStr`).
 function capturedAtomDecoded(
   b: i32[],
   fe: i32,
@@ -7649,12 +7658,7 @@ function capHeapOf(fe: i32, name: string, rep: i32): i32 {
 // Captured box `o` read at member `rep` on legacy's `unbox` arm: unboxed at atom kind `ak`
 // (`identUnboxAtomOf`), as a local box's `unbox` read is.
 function captureUnbox(b: i32[], o: Opnd, ix: i32, rep: i32, ak: i32): Opnd {
-  return irBLetTemp(
-    b,
-    { bnV: o, bnAt: ix, bnRep: rep, bnAtom: ak, bnCon: -1 },
-    ix,
-    rep,
-  )
+  return irDeliverRead(b, o, unboxAtom(ak), ix, rep)
 }
 
 // Narrowed capture read `ix` of `o` at its member `rep`, on `nullNarrowArmOf`'s arm `na`: what
@@ -7970,7 +7974,7 @@ function cloEnvOf(b: i32[], fe: i32, ix: i32): Opnd[] {
         irBMiss("closure env capture")
         return out
       }
-      out.push(repTemp(b, { rgV: o }, ix, r))
+      out.push(irDeliver(b, o, "retag", ix, r, -1))
       continue
     }
     out.push(o)
@@ -8033,15 +8037,7 @@ function narrowedLocalRead(
     return irBLetTempTy(b, src, ix, repNodeOfTy(TY_STR), TY_STR)
   }
   const ba = boxNarrowArmOf(ix, ib.irVars[v].vRep, rep, arm)
-  if ba == "variant" {
-    return irBLetTemp(
-      b,
-      { bnV: o, bnAt: ix, bnRep: rep, bnAtom: -1, bnCon: -1 },
-      ix,
-      rep,
-    )
-  }
-  // A list read's overrides (`identListOverrideOf`) are asked at the lowering, which holds them.
+  if ba == "variant" { return recUnbox(b, o, ix, rep, readTy(ix, rep)) }
   const na = if arm == "local" { nullNarrowArmOf(ix, ib.irVars[v].vRep, rep) } else { "none" }
   // A `string | null` narrowed to a literal set, read where a string is wanted, is its recover.
   if (
@@ -8065,29 +8061,24 @@ function narrowedLocalRead(
   if ba == "atom" {
     const ak = identUnboxAtomOf(ix, ibFnIx)
     if ak < 0 { return irBMiss("narrowed read dead") }
-    const ar: Rhs = { bnV: o, bnAt: ix, bnRep: rep, bnAtom: ak, bnCon: -1 }
     // A loop's hoisted receiver reads it the same way again, where the unbox leaves `rep`.
-    if irBUnboxKindRep(ak, rep) == rep { ib.irReadAgain[ix] = ar }
-    return unboxAtomTemp(
-      b,
-      { bnV: o, bnAt: ix, bnRep: rep, bnAtom: ak, bnCon: -1 },
-      ix,
-      rep,
-    )
+    if irBUnboxKindRep(ak, rep) == rep {
+      ib.irReadAgain[ix] = deliverRhs(o, unboxAtom(ak))
+    }
+    return unboxAtomTemp(b, o, ak, ix, rep)
   }
   // A union-box local narrowed to a ref-element list or a map arm reads unboxed to it.
   const con = boxContainerReadOf(n, ix, ib.irVars[v].vRep, rep)
   if con >= 0 {
     // A loop's hoisted receiver reads it the same way again.
-    const cr: Rhs = { bnV: o, bnAt: ix, bnRep: rep, bnAtom: -1, bnCon: con }
-    ib.irReadAgain[ix] = cr
-    return irBLetTemp(b, cr, ix, rep)
+    const op = unboxContainer(ix, ibFnIx, con)
+    ib.irReadAgain[ix] = deliverRhs(o, op)
+    return irDeliverRead(b, o, op, ix, rep)
   }
   // A union box narrowed to a smaller union is the same box; a compare reads it again.
   if ba == "box" {
-    const sg: Rhs = { sgV: o }
-    ib.irReadAgain[ix] = sg
-    return irBLetTemp(b, sg, ix, rep)
+    ib.irReadAgain[ix] = deliverRhs(o, "retag")
+    return irDeliverRead(b, o, "retag", ix, rep)
   }
   // A box local narrowed to a `boolean | null` or `string | null` niche, or a list's, closure's or
   // map's `A | null` (legacy's `niche` arm).
@@ -8099,12 +8090,7 @@ function narrowedLocalRead(
     if !heldAsBox(ib.irVars[v].vRep) {
       return irBMiss("narrowed read niche cell")
     }
-    return irBLetTemp(
-      b,
-      { nrV: o, nrAt: ix, nrKind: nk, nrRow: false },
-      ix,
-      rep,
-    )
+    return nicheDeliver(b, o, nk, ix, rep)
   }
   // A read's operand rep is its cell's, which for an atom cell the checker types at a string (a
   // literal-typed binding, or a narrowing to one member) differs from the node's. Only a delivery's seated
@@ -8162,7 +8148,7 @@ function narrowedLocalRead(
     holeRetagNoted(ib.irVars[v].vRep, rep, true)
     && exprPrePathWhy(ix, ibFnIx) == ""
   ) {
-    return repTemp(b, { rgV: o }, ix, rep)
+    return irDeliver(b, o, "retag", ix, rep, -1)
   }
   return irBMiss("narrowed read")
 }
@@ -8207,42 +8193,72 @@ function globalUnboxRead(
   ba: BoxNarrowArm,
   con: i32,
 ): Opnd {
-  // A record arm's payload is the box cast to the arm (`bnAtom` -1), a container arm's the box
-  // unboxed to it (`bnCon`), as a local's read writes them.
   const ak = if ba == "atom" { identUnboxAtomOf(ix, ibFnIx) } else { -1 }
   if ba == "atom" && ak < 0 { return irBMiss("narrowed read dead") }
   const box = globalBoxAt(b, g, d, ix, cellRep)
   if ibMiss != "" { return box }
-  const r: RBoxNarrow = {
-    bnV: box,
-    bnAt: ix,
-    bnRep: rep,
-    bnAtom: ak,
-    bnCon: con,
-  }
+  const op = if ak >= 0 { unboxAtom(ak) } else if con >= 0 { unboxContainer(ix, ibFnIx, con) } else { unboxRec(ix, ibFnIx, rep) }
   // A loop's hoisted receiver reads it again from the global, where the unbox leaves `rep`.
   if ak < 0 || irBUnboxKindRep(ak, rep) == rep {
-    ib.irReadAgain[ix] = r
+    ib.irReadAgain[ix] = deliverRhs(box, op)
     ib.irReadBoxed[ix] = globalBoxRhs(g, ix)
   }
-  const t = if ak >= 0 { unboxAtomTemp(b, r, ix, rep) } else { irBLetTemp(b, r, ix, rep) }
+  const t = if ak >= 0 { unboxAtomTemp(b, box, ak, ix, rep) } else { irDeliverRead(b, box, op, ix, rep) }
   if t is OVar && box is OVar && t.ov >= 0 && ib.irReadAgain.has(ix) {
     ib.irSkipBase.set(t.ov, box.ov)
   }
   return t
 }
 
-// Box read `r` at `ix` unboxed to its atom kind, read at `rep` (`irBUnboxKindRep`).
-function unboxAtomTemp(b: i32[], r: RBoxNarrow, ix: i32, rep: i32): Opnd {
-  const ur = irBUnboxKindRep(r.bnAtom, rep)
-  if ur == rep { return irBLetTemp(b, r, ix, rep) }
-  return irBLetTempTy(
+// Box `v` read at `ix` unboxed to atom kind `k`, read at `rep` (`irBUnboxKindRep`).
+function unboxAtomTemp(b: i32[], v: Opnd, k: i32, ix: i32, rep: i32): Opnd {
+  const ur = irBUnboxKindRep(k, rep)
+  return irDeliver(
     b,
-    { bnV: r.bnV, bnAt: ix, bnRep: ur, bnAtom: r.bnAtom, bnCon: -1 },
+    v,
+    unboxAtom(k),
     ix,
     ur,
-    TY_STR,
+    if ur == rep { readTy(ix, rep) } else { TY_STR },
   )
+}
+
+// Box `v`, read at `ix`, as its record arm at rep `rep`, typed `ty`.
+function recUnbox(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
+  return irDeliver(b, v, unboxRec(ix, ibFnIx, rep), ix, rep, ty)
+}
+
+// Box `v` of read `ix` as its niche of kind `k` (`nicheReadKindAt`) at rep `rep`.
+function nicheDeliver(b: i32[], v: Opnd, k: i32, ix: i32, rep: i32): Opnd {
+  return irDeliverRead(b, v, nicheOp(k, ix, ibFnIx), ix, rep)
+}
+
+// Number `v` of node `ix` converted to the number kind of rep `rep`; a boolean is its i32 0 or 1.
+function numDeliver(b: i32[], v: Opnd, ix: i32, rep: i32): Opnd {
+  return numConvert(b, v, ix, rep, false)
+}
+
+// `numDeliver`, of a number widened from `rep` where `back`.
+function numConvert(b: i32[], v: Opnd, ix: i32, rep: i32, back: boolean): Opnd {
+  const k = numKindOf(irBOpRep(v))
+  const op: DWiden = {
+    dwSrc: if k < 0 { 1 } else { k },
+    dwDst: numKindOf(rep),
+    dwBack: back,
+  }
+  return irDeliver(b, v, op, ix, rep, -1)
+}
+
+// Numeric union box `v` at number rep `rep`, converted at whichever of `ms` it holds.
+function numUnionDeliver(
+  b: i32[],
+  v: Opnd,
+  ms: i32[],
+  ix: i32,
+  rep: i32,
+): Opnd {
+  const op: DNumUnion = { dmTys: ms, dmTo: numKindOf(rep) }
+  return irDeliver(b, v, op, ix, rep, -1)
 }
 
 // A temp at `string` for read `ix`, holding `r`, whose node is typed at another type.
@@ -11359,7 +11375,7 @@ function asgAtomRep(ix: i32): i32 {
 }
 
 // Place `ix`, narrowed to `K | null` out of a wider box, as that niche: read at its storage, the
-// box, then converted (`RNicheRead`), as `emitNarrowedNicheRead` writes it.
+// box, then converted (`DNiche`).
 function nulLitNicheRead(b: i32[], ix: i32): Opnd {
   const rep = repNodeOfTy(heldTy(nodeTyAt(ix, ibFnIx)))
   if !atomNullable(rep) { return irBMiss("nullable literal niche rep") }
@@ -11367,16 +11383,11 @@ function nulLitNicheRead(b: i32[], ix: i32): Opnd {
   const o = irBExpr(b, ix)
   storageReadLeave(mark)
   if ibMiss != "" { return o }
-  return irBLetTemp(
-    b,
-    { nrV: o, nrAt: ix, nrKind: NICHE_NUL_LIT, nrRow: false },
-    ix,
-    rep,
-  )
+  return nicheDeliver(b, o, NICHE_NUL_LIT, ix, rep)
 }
 
 // Field or element read `ix` the checker narrowed out of a union box to its niche: the place read
-// at its storage, the box, then converted (`RNicheRead`), as `emitNarrowedNicheRead` writes it.
+// at its storage, the box, then converted (`DNiche`).
 function placeNicheRead(b: i32[], ix: i32): Opnd {
   const nk = placeNicheAtomKind(ix, ibFnIx)
   const rep = exprRepOf(ix)
@@ -11386,7 +11397,7 @@ function placeNicheRead(b: i32[], ix: i32): Opnd {
   storageReadLeave(mark)
   if ibMiss != "" { return o }
   if !heldAsBox(irBOpRep(o)) { return irBMiss("pre-path niche read box") }
-  return irBLetTemp(b, { nrV: o, nrAt: ix, nrKind: nk, nrRow: true }, ix, rep)
+  return nicheDeliver(b, o, nk, ix, rep)
 }
 
 // A `print`'s `if` argument at the union arm, as legacy's `emitPrintValueUnion` writes it: at a
@@ -11837,11 +11848,10 @@ function getValueRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if !(repNodeAt(irBOpRep(v0)) is RList) {
     return missRhs("get operand coercion")
   }
-  // Ahead of an index legacy cannot re-read, a receiver read legacy re-reads waits aside while the
-  // index builds, and any other is held in a local of its own (`heldInLocal`), so an index's own
-  // fused `??` finds no temp waiting.
+  // A receiver the index can write is held ahead of it; a plain read waits aside while an
+  // effect-free index builds, so an index's own fused `??` finds no temp waiting.
   const aside: i32[] = []
-  const pure = optRecvReReadable(m.memObj)
+  const pure = optRecvReReadable(m.memObj) && exprEffectFree(c.callArgs[0])
   if !reRead && pure {
     while b.length > la { aside.push(b.pop() ?? -1) }
   }
@@ -12208,7 +12218,7 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
   const l = arrayLit(b, ln, lit, irBOpRep(v), lb, rt)
   if ibMiss != "" { return missRhs(ibMiss) }
   // A union-box run at any box row is the receiver's list as it stands.
-  const lr = if irBOpRep(l) != irBOpRep(v) && retagsAsStands(irBOpRep(l), irBOpRep(v), lit) { repTemp(b, { rgV: l }, lit, irBOpRep(v)) } else { l }
+  const lr = if irBOpRep(l) != irBOpRep(v) && retagsAsStands(irBOpRep(l), irBOpRep(v), lit) { irDeliver(b, l, "retag", lit, irBOpRep(v), -1) } else { l }
   if irBOpRep(lr) != irBOpRep(v) { return missRhs("push many run rep") }
   // A statement in the receiver itself has nothing below it; one the run writes has the receiver
   // staged below it, by the one lead rule.
@@ -12300,7 +12310,7 @@ function numUnionBin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 }
 
 // `-` over two-base literal set operand `n.unArg` at `i64` rep `rep`: zero minus the operand, a box
-// first converted to `i64` at the member it holds (`RNumUnionConvert`), as `emitUnaryNode` writes.
+// first converted to `i64` at the member it holds (`DNumUnion`).
 function litSetNeg(b: i32[], n: Unary, ix: i32, rep: i32): Opnd {
   if repPrim(rep) != "i64" { return irBMiss("literal set negation rep") }
   const o = irBExpr(b, n.unArg)
@@ -12312,13 +12322,7 @@ function litSetNeg(b: i32[], n: Unary, ix: i32, rep: i32): Opnd {
   if !boxed && repPrim(irBOpRep(o)) != "i64" {
     return irBMiss("literal set negation operand")
   }
-  const w = if boxed { irBLetTempTy(
-    b,
-    { nuV: o, nuTo: 3, nuAt: n.unArg, nuTy: -1 },
-    n.unArg,
-    rep,
-    repTyOf(rep),
-  ) } else { o }
+  const w = if boxed { numUnionDeliver(b, o, njMembersOf(n.unArg, ibFnIx), n.unArg, rep) } else { o }
   const zero: Opnd = oiOf(rep, 0)
   return irBLetTempTy(
     b,
@@ -12377,38 +12381,38 @@ function identityEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { ieL: l, ieR: r, ieAt: ix }, ix, rep)
 }
 
-// Legacy's atom tower over local `ix` (`strToAtomArmOf`'s `chain`) at atom destination `dst`:
-// the local's string read built once per tested member, last first as the tower writes them; a
-// second build is legal only of a read with no effect (`exprEffectFree`).
-function atomTower(b: i32[], ix: i32, dst: i32, ty: i32): Opnd {
+// Literal place `ix`, held as a string, as its atom at `dst`: a name's string read, any other
+// place's read past its atom hook.
+function placeAtom(b: i32[], ix: i32, dst: i32, ty: i32): Opnd {
   const n = nodeAt(ix)
-  const k = strToAtomTexts(ix).length - 1
-  if k < 1 { return irBMiss("atom tower members") }
-  if k > 1 && !exprEffectFree(ix) { return irBMiss("atom tower place") }
-  const none: Opnd = oiOf(ibNoValue, 0)
-  const reads: Opnd[] = []
-  while reads.length < k { reads.push(none) }
-  let i = k - 1
-  while i >= 0 {
-    const at = b.length
-    // A place other than a name is read past its tower hook, the string legacy's tower reads again.
-    const rd = if n is Ident { identRead(b, n, ix, repNodeOfTy(TY_STR), false) } else { exprAtPre(b, ix, false, "") }
-    if ibMiss != "" { return rd }
-    if repPrim(irBOpRep(rd)) != "str" { return irBMiss("atom tower read rep") }
-    // A read this build minted is the raw string legacy reads, so it is typed at the string.
-    if (
-      b.length > at
-      && rd is OVar
-      && rd.ov >= 0
-      && rd.ov < ib.irVars.length
-      && ib.irVars[rd.ov].vKind == "temp"
-    ) {
-      ib.irVars[rd.ov].vTy = TY_STR
-    }
-    reads[i] = rd
-    i = i - 1
+  const at = b.length
+  const rd = if n is Ident { identRead(b, n, ix, repNodeOfTy(TY_STR), false) } else { exprAtPre(b, ix, false, "") }
+  if ibMiss != "" { return rd }
+  if repPrim(irBOpRep(rd)) != "str" { return irBMiss("atom place read rep") }
+  // A read this build minted is the raw string, so it is typed at the string.
+  if (
+    b.length > at
+    && rd is OVar
+    && rd.ov >= 0
+    && rd.ov < ib.irVars.length
+    && ib.irVars[rd.ov].vKind == "temp"
+  ) {
+    ib.irVars[rd.ov].vTy = TY_STR
   }
-  return irBLetTempTy(b, { saReads: reads, saAt: ix }, ix, dst, ty)
+  return strToAtom(b, rd, strToAtomTexts(ix), ix, dst, ty)
+}
+
+// String `v` as its atom among `texts` at rep `dst`; with one text, whatever `v` is, that atom.
+function strToAtom(
+  b: i32[],
+  v: Opnd,
+  texts: string[],
+  ix: i32,
+  dst: i32,
+  ty: i32,
+): Opnd {
+  const op: DStrAtom = { daTexts: texts }
+  return irDeliver(b, v, op, ix, dst, ty)
 }
 
 // A `==`/`!=` legacy writes on its numeric tail (`eqRouteOf`'s `numeric`) over a `boolean | null`
@@ -12499,16 +12503,23 @@ function atomAtStr(sr: i32, dst: i32): boolean {
 // Atom `v`, node `ix`'s value, decoded at string rep `dst` as legacy's `emitAtomToStr` decodes it.
 // In a thunk, a node with no literal plan decodes at its variable's literal union (interned ids).
 function atomToStr(b: i32[], v: Opnd, ix: i32, dst: i32): Opnd {
-  if !exprIsLitAtom(ix, ibFnIx) {
-    const lt = atomVarLitTy(v)
-    if lt < 0 { return irBMiss("atom string source") }
-    return repTemp(b, { sxV: v, sxAt: -1, sxTy: lt }, ix, dst)
+  const lt = if exprIsLitAtom(ix, ibFnIx) { -1 } else { atomVarLitTy(v) }
+  if lt < 0 && !exprIsLitAtom(ix, ibFnIx) {
+    return irBMiss("atom string source")
   }
-  // The decode's `null` comes from the plan, which the verifier cannot see.
-  if atomStrPlanOf(ix, ibFnIx, false).apNul && !strNullable(dst) {
+  const p = atomStrPlanOf(ix, ibFnIx, false)
+  // An atom held past its null has none to decode.
+  const nul = lt < 0
+    && p.apNul
+    && (strNullable(dst) || atomNullable(irBOpRep(v)))
+  if nul && !strNullable(dst) {
     return irBMiss("atom decode nullable into a non-null string")
   }
-  return repTemp(b, { sxV: v, sxAt: ix, sxTy: -1 }, ix, dst)
+  const op: DAtomStr = {
+    dsTexts: if lt >= 0 { tyLitMemberTexts(lt) } else { p.apTexts },
+    dsNul: nul,
+  }
+  return irDeliver(b, v, op, ix, dst, -1)
 }
 
 // Variable operand `v`'s closed literal union of string members, null-free, in a thunk, whose
@@ -12781,7 +12792,8 @@ function unionRetagged(b: i32[], v: Opnd, dstTy0: i32, at: i32): Opnd {
   if f.length == 0 { return v }
   // Every union box is one wasm type, so the retagged box is held at the destination's box rep.
   const d = repNodeOfTy(dstTy0)
-  const o = if d >= 0 && heldAsBox(d) { irBLetTempTy(b, { brV: v, brFrom: f, brTo: t }, at, d, dstTy0) } else { repTempTy(b, { brV: v, brFrom: f, brTo: t }, at, r, st) }
+  const op: DRebox = { drFrom: f, drTo: t }
+  const o = if d >= 0 && heldAsBox(d) { irDeliver(b, v, op, at, d, dstTy0) } else { irDeliver(b, v, op, at, r, st) }
   if o is OVar { irBoxRetagNote(ib, o.ov) }
   return o
 }
@@ -13147,27 +13159,15 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       return irBLetTempTy(b, { asAt: unwrapParen(ix) }, ix, dst, jt)
     }
     if arm == "strToAtom" && strToAtomArmOf(unwrapParen(ix)) == "chain" {
-      return atomTower(b, unwrapParen(ix), dst, jt)
+      return placeAtom(b, unwrapParen(ix), dst, jt)
     }
-    if arm == "wideLit" && !(jn is StrLit) {
-      const wv = exprAtPre(b, unwrapParen(ix), false, "")
-      if ibMiss != "" { return wv }
-      if irBOpRep(wv) == ibNoValue { return irBMiss("wide literal read rep") }
-      return irBLetTempTy(b, { awV: wv, awAt: unwrapParen(ix) }, ix, dst, jt)
-    }
-    if arm == "strToAtom" && strToAtomArmOf(unwrapParen(ix)) == "staged" {
+    if arm == "strToAtom" || arm == "wideLit" && !(jn is StrLit) {
       const sv = exprAtPre(b, unwrapParen(ix), false, "")
       if ibMiss != "" { return sv }
       if repPrim(irBOpRep(sv)) != "str" {
         return stagePlanFault("staged atom value rep")
       }
-      return irBLetTempTy(
-        b,
-        { zsV: sv, zsAt: unwrapParen(ix), zsTy: -1 },
-        ix,
-        dst,
-        jt,
-      )
+      return strToAtom(b, sv, strToAtomTexts(unwrapParen(ix)), ix, dst, jt)
     }
   }
   // A string literal legacy writes as an atom (`strLitTakesAtom`) into an atom destination is that
@@ -13266,7 +13266,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && irBOpRep(v) != dst
     && repNullRefFits(irBOpRep(v), dst)
   ) {
-    return repTemp(b, { rgV: v }, ix, dst)
+    return irDeliver(b, v, "retag", ix, dst, -1)
   }
   return v
 }
@@ -13420,8 +13420,10 @@ function parkedBoxOf(b: i32[], v: Opnd): Opnd | null {
   const n = ib.irNodes[b[b.length - 1]]
   if !(n is SLet) || n.lDst != v.ov { return null }
   const r = n.lRhs
-  if !(r is RBoxNarrow) || r.bnAtom < 0 { return null }
-  const pv = r.bnV
+  if !(r is RDeliver) { return null }
+  const op = r.dvOp
+  if !(op is DUnbox) || op.duKind < 0 { return null }
+  const pv = r.dvV
   if !(pv is OVar) || !(repNodeAt(irBOpRep(pv)) is RBox) { return null }
   const pn = ib.irNodes[b[b.length - 2]]
   if !(pn is SLet) || pn.lDst != pv.ov || !(pn.lRhs is RAsgParked) {
@@ -13622,24 +13624,17 @@ function boxTempIn(
   const fr = if fm >= 0 { repNodeOfTy(fm) } else { -1 }
   const v = if fr >= 0 && convertKindOf(v0, fr, fm, ix) == CONVERT_TAGCLO { irConvert(b, v0, fr, fm, ix) } else { v0 }
   if ibMiss != "" { return v }
-  // A `null`-typed call is the box ladder's first rung (`emitNulNoneBoxPayload`), the call its
-  // payload; any other `null`-typed value stays legacy's.
+  // A `null`-typed value is the null box. A name read or a bare `null` writes nothing, so its read
+  // (a leaf reading no operand) is dropped unread; a call waits for its box, and any
+  // other value (a valued `if`) is run and dropped where it stands.
   if exprIsNulNone(ix, ibFnIx) && heldAsBox(dst) {
-    if nodeAt(unwrapParen(ix)) is Call {
-      return repTemp(b, { nnV: v, nnPay: true, nnAt: ix }, ix, dst)
-    }
-    // A name read or a bare `null` writes nothing; its payload is the bottom ref, and the read
-    // built for it (a leaf reading no operand) is dropped unread.
     if !nulNoneWritesNothing(ix) || !nulReadDropped(b, v) {
-      // Any other `null`-typed value (a valued `if` run for its effects) is run and dropped, and
-      // its box is the null box, reading no payload.
       if !(v is OVar) { return irBMiss("box of a null-typed value") }
+      if nodeAt(unwrapParen(ix)) is Call { return nullBox(b, ix, dst, [v]) }
       const drop: IrNode = { dpV: v }
       irBNode(b, drop, -1, ibNoValue, ix)
-      const none: Opnd = oiOf(irBOpRep(v), 0)
-      return repTemp(b, { nnV: none, nnPay: false, nnAt: ix }, ix, dst)
     }
-    return repTemp(b, { nnV: v, nnPay: false, nnAt: ix }, ix, dst)
+    return nullBox(b, ix, dst, [])
   }
   let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
@@ -13664,17 +13659,14 @@ function boxTempIn(
   // (`nulReadDropped`), also where the plan's `null` arm finds it in place of the immediate.
   if (
     nullOwnRepFits(NULL_OWN_BOX, dst)
-    && (v is OImm && irBOpRep(v) == ibNoValue && boxPlanWhy(p, v, ix) != ""
+    && (v is OImm
+      && irBOpRep(v) == ibNoValue
+      && (p.hbArm == "null" || boxPlanWhy(p, v, ix) != "")
       || (p.hbArm == "ladder" || p.hbArm == "null")
       && repPrim(irBOpRep(v)) == "null"
       && nulReadDropped(b, v))
   ) {
-    return repTemp(
-      b,
-      { nuAt: unwrapParen(ix), nuOwn: NULL_OWN_BOX, nuRead: [] },
-      ix,
-      dst,
-    )
+    return nullBox(b, ix, dst, [])
   }
   // A value the recorded union leaves to the ladder is planned at the union `dst` holds, which
   // legacy's box writes (its null box tag is the program's, whatever the record names).
@@ -13703,8 +13695,8 @@ function boxTempIn(
   if p.hbArm == "pass" {
     const pb = parkedBoxOf(b, v)
     if pb != null {
-      // The parked box is the hole's box under its own union's rep: the same box (`RStage`).
-      return if irBOpRep(pb) == dst { pb } else { irBLetTempTy(b, { sgV: pb }, ix, dst, repTyOf(dst)) }
+      // The parked box is the hole's box under its own union's rep: the same box.
+      return if irBOpRep(pb) == dst { pb } else { irDeliver(b, pb, "retag", ix, dst, -1) }
     }
   }
   // A valued `if` built as a box that passes as `uTy`'s is that box (`ifJoinBoxPasses`).
@@ -13714,7 +13706,7 @@ function boxTempIn(
     && heldAsBox(dst)
     && ifJoinBoxPasses(ix, ibFnIx)
   ) {
-    return if irBOpRep(v) == dst { v } else { irBLetTempTy(b, { sgV: v }, ix, dst, repTyOf(dst)) }
+    return if irBOpRep(v) == dst { v } else { irDeliver(b, v, "retag", ix, dst, -1) }
   }
   // A value the node's plan does not take (a `??`'s operand past its null, say) is boxed by its
   // own rep under the union member it is (`boxPlanOfRep`).
@@ -13735,29 +13727,24 @@ function boxTempIn(
   if ibMiss != "" { return wv }
   const why = boxPlanWhy(p, wv, ix)
   if why != "" { return irBMiss(why) }
-  // An assignment's store is built ahead of its box, whose head the lowering writes after the
-  // value (`boxOp`); a plan that reads no value leaves the stored value unread.
+  // An assignment's store is built ahead of its box, so an immediate may stand for its value.
   const an = nodeAt(unwrapParen(ix))
-  const asg = p.hbArm != "pass"
-    && p.hbArm != "memberBox"
-    && an is BinExpr
-    && an.binOp == "="
-  if asg && !holeBoxLeads(p.hbArm) { return irBMiss("box of an assignment") }
-  if p.hbArm == "nulNiche" && nulNicheBoxTagOf(p.hbKind, ix, ibFnIx) < 0 {
-    return irBMiss("box niche with no arm")
-  }
-  return repTemp(
-    b,
-    {
-      bxV: wv,
-      bxAt: pAt,
-      bxTy: uTy,
-      bxFree: boxSrcFree(ix) || asg,
-      bxPlan: p,
-    },
-    ix,
-    dst,
-  )
+  const asg = an is BinExpr && an.binOp == "="
+  // A literal is written again at the box's number, a literal set's atom boxed as its string.
+  const bv = if p.hbArm == "lit" { signedLitAt(
+    unwrapParen(pAt),
+    repNodeOfTy(if p.hbKind == 0 { TY_I32 } else { numCastKindTy(p.hbKind) }),
+  ) } else if p.hbArm == "atomAsStr" { atomToStr(b, wv, pAt, repNodeOfTy(TY_STR)) } else { wv }
+  if ibMiss != "" { return bv }
+  const lr = letRhsIn(b, b.length, bv)
+  const lit = if lr != null && lr is RMakeRec { lr } else { null }
+  const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
+  return irDeliver(b, bv, op, ix, dst, -1)
+}
+
+// The null box of node `ix` at rep `dst`, after `read` for its effects.
+function nullBox(b: i32[], ix: i32, dst: i32, read: Opnd[]): Opnd {
+  return repTemp(b, { nuAt: -1, nuOwn: NULL_OWN_BOX, nuRead: read }, ix, dst)
 }
 
 // Plan `p` with a `recRep` arm decided by built record `v`'s rep and type (`injectRecPlan`); `at`
@@ -13845,7 +13832,6 @@ export function irBAtomKindRep(k: i32, r: i32): boolean {
   return holeKindRep(k, r) || k >= 3 && k <= 5 && numKindOf(r) == k
 }
 
-// A temp at destination rep `dst`, typed at it, holding `r` for delivery node `ix`.
 // Struct row `row`'s field `fi` set to a typed `null` at node `ix`, held at the record's kid rep
 // `k`. A kid rep its own type does not intern to is a named miss: the temp would hold a rep its
 // type does not name.
@@ -13854,6 +13840,39 @@ function fieldNullTemp(b: i32[], row: i32, fi: i32, ix: i32, k: i32): Opnd {
   return repTemp(b, { fnRow: row, fnFi: fi }, ix, k)
 }
 
+// Value `v` of node `at` at rep `dst` by `op`, in a temp typed `ty` where that type's rep is
+// `dst`, else at the type that minted the rep: the one builder of a delivery's node.
+export function irDeliver(
+  b: i32[],
+  v: Opnd,
+  op: DeliverOp,
+  at: i32,
+  dst: i32,
+  ty: i32,
+): Opnd {
+  if opNamesNone(op) { return irBMiss("delivery op") }
+  return repTempTy(b, deliverRhs(v, op), at, dst, ty)
+}
+
+// `irDeliver` of read `ix`, typed as the read is at `rep`.
+export function irDeliverRead(
+  b: i32[],
+  v: Opnd,
+  op: DeliverOp,
+  ix: i32,
+  rep: i32,
+): Opnd {
+  return irDeliver(b, v, op, ix, rep, readTy(ix, rep))
+}
+
+function deliverRhs(v: Opnd, op: DeliverOp): Rhs {
+  const r: Rhs = { dvV: v, dvOp: op }
+  return r
+}
+
+function readTy(ix: i32, rep: i32): i32 { return heldTy(outTyOf(ix, rep)) }
+
+// A temp at rep `dst` holding `r`, at the type that minted the rep.
 function repTemp(b: i32[], r: Rhs, ix: i32, dst: i32): Opnd {
   return repTempTy(b, r, ix, dst, repTyOf(dst))
 }
@@ -13912,9 +13931,9 @@ function cloNicheTakes(v: Opnd, dst: i32, ix: i32): boolean {
 function cloNicheRetag(b: i32[], v: Opnd, dst: i32, ix: i32): Opnd {
   const dn = repNodeAt(dst)
   if !(dn is RNullable) { return irBMiss("closure niche rep") }
-  const c = if irBOpRep(v) == dn.rnInner { v } else { repTemp(b, { rgV: v }, ix, dn.rnInner) }
+  const c = if irBOpRep(v) == dn.rnInner { v } else { irDeliver(b, v, "retag", ix, dn.rnInner, -1) }
   if irBOpRep(v) != dn.rnInner { irCloFieldRetagNote(ib, b[b.length - 1]) }
-  return repTemp(b, { rgV: c }, ix, dst)
+  return irDeliver(b, c, "retag", ix, dst, -1)
 }
 
 // The type literal row `row`'s field `fi`, named `name`, of a literal typed `ty` is delivered at:
@@ -13956,7 +13975,7 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     && (dn.rnDisc == 3 || strNullable(dst) || refNullable(dst) || boolNullable(dst))
     && dn.rnInner == irBOpRep(v)
   ) {
-    if !boxOwedAt(ix, ibFnIx) { return repTemp(b, { rgV: v }, ix, dst) }
+    if !boxOwedAt(ix, ibFnIx) { return irDeliver(b, v, "retag", ix, dst, -1) }
   }
   // A record on its nullable's inner heap (`recRetagAt`) is retagged to the inner, then widened.
   if (
@@ -13966,8 +13985,8 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     && recRetagAt(irBOpRep(v), dn.rnInner, ix)
     && !boxOwedAt(ix, ibFnIx)
   ) {
-    const inner = repTemp(b, { rgV: v }, ix, dn.rnInner)
-    return repTemp(b, { rgV: inner }, ix, dst)
+    const inner = irDeliver(b, v, "retag", ix, dn.rnInner, -1)
+    return irDeliver(b, inner, "retag", ix, dst, -1)
   }
   if atomAtStr(irBOpRep(v), dst) { return atomToStr(b, v, ix, dst) }
   // A `K | null` narrowed past its null decodes to a plain string where legacy's plan writes no
@@ -13984,13 +14003,7 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     if cp.wpArm != "convert" { return irBMiss("widen box " + cp.wpArm) }
     if !numUnionSideBoxed(ix, ibFnIx) { return irBMiss("widen convert box") }
     // The temp is typed at the destination, whose rep it holds.
-    return irBLetTempTy(
-      b,
-      { nuV: v, nuTo: dk, nuAt: ix, nuTy: -1 },
-      ix,
-      dst,
-      repTyOf(dst),
-    )
+    return numUnionDeliver(b, v, njMembersOf(ix, ibFnIx), ix, dst)
   }
   if sk < 0 || dk < 3 { return v }
   const p = widenPlanOf(ix, dk, ibFnIx)
@@ -14017,40 +14030,17 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
         if irBOpRep(wide) != dst { return irBMiss("widen radix rep") }
         return wide
       }
-      return numWidenTemp(b, wide, 3, 4, dst, ix)
+      return numDeliver(b, wide, ix, dst)
     }
-    return numWidenTemp(b, v, sk, dk, dst, ix)
+    return numDeliver(b, v, ix, dst)
   }
   if p.wpArm != "plain" { return irBMiss("widen " + p.wpArm) }
   if p.wpSrc != sk { return irBMiss("widen source") }
-  return numWidenTemp(b, v, sk, dk, dst, ix)
-}
-
-// Value `v` at number kind `sk` widened to kind `dk` at rep `dst`, node `ix`, in a temp typed at
-// the destination, whose rep it holds.
-function numWidenTemp(
-  b: i32[],
-  v: Opnd,
-  sk: i32,
-  dk: i32,
-  dst: i32,
-  ix: i32,
-): Opnd {
-  const ty = repTyOf(dst)
-  const t = irVarNew(ib, dst, ty, "temp", -1)
-  irBNode(
-    b,
-    { lDst: t, lRhs: { nwV: v, nwSrc: sk, nwDst: dk, nwAt: ix } },
-    ty,
-    dst,
-    ix,
-  )
-  const o: Opnd = ovOf(t)
-  return o
+  return numDeliver(b, v, ix, dst)
 }
 
 // The cell's own read under assignment value `v`, the narrowing `assignValueGo` wrote last
-// (`RAsgUnwiden`) taken back off `b`; any other value is a miss.
+// (`asgNarrowed`) taken back off `b`; any other value is a miss.
 function radixWideRead(b: i32[], v: Opnd): Opnd {
   if !(v is OVar) || b.length == 0 { return irBMiss("widen radix value") }
   const id = b[b.length - 1]
@@ -14058,9 +14048,11 @@ function radixWideRead(b: i32[], v: Opnd): Opnd {
   const n = ib.irNodes[id]
   if !(n is SLet) || n.lDst != v.ov { return irBMiss("widen radix value") }
   const r = n.lRhs
-  if !(r is RAsgUnwiden) { return irBMiss("widen radix value") }
+  if !(r is RDeliver) || !(r.dvOp is DWiden) {
+    return irBMiss("widen radix value")
+  }
   b.pop()
-  return r.uwV
+  return r.dvV
 }
 
 // The temp of a call that never returns, `v`, read at i32 and widened to `to` at node `ix`; its
@@ -14076,12 +14068,7 @@ function neverWidened(b: i32[], v: Opnd, ix: i32, to: i32): Opnd {
   const src = if repIsNoValue(own) { i32r } else { own }
   if numKindOf(src) < 0 { return irBMiss("never operand not a call") }
   ib.irVars[v.ov].vRep = src
-  const dk = numKindOf(to)
-  const t = irVarNew(ib, to, repTyOf(to), "temp", -1)
-  const w: Rhs = { nwV: v, nwSrc: numKindOf(src), nwDst: dk, nwAt: ix }
-  irBNode(b, { lDst: t, lRhs: w }, repTyOf(to), to, ix)
-  const o: Opnd = ovOf(t)
-  return o
+  return numDeliver(b, v, ix, to)
 }
 
 // Two lists at the concat's rep, concatenated by legacy's concat (`listCatRouteOf` "plain").
@@ -14664,13 +14651,7 @@ function foldAddrRead(b: i32[], c: Call): Opnd {
 function wideAddrRead(b: i32[], rest: i32): Opnd {
   const v = irBExpr(b, rest)
   if ibMiss != "" { return v }
-  return irBLetTempTy(
-    b,
-    { nwV: v, nwSrc: 3, nwDst: 1, nwAt: rest },
-    rest,
-    repNodeOfTy(TY_I32),
-    TY_I32,
-  )
+  return numDeliver(b, v, rest, repNodeOfTy(TY_I32))
 }
 
 // Pushes onto `args` the address operand memory call `c` writes along plan `ap`: an immediate 0
@@ -15207,7 +15188,7 @@ function arrayLit(
       && exprPrePathWhy(e, ibFnIx) == ""
     // A list twin, a variant record at its struct twin, or a record on the element's heap or a
     // declared subtype's goes in as it stands, retagged, as an argument does (`retagsAsStands`).
-    const ve = if holed || irBOpRep(v) != er && retagsAsStands(irBOpRep(v), er, e) { repTemp(b, { rgV: v }, e, er) } else { v }
+    const ve = if holed || irBOpRep(v) != er && retagsAsStands(irBOpRep(v), er, e) { irDeliver(b, v, "retag", e, er, -1) } else { v }
     // Any other element goes in by the converter, as a value into a cell of one rep does.
     const vc = if irBOpRep(ve) != er { irConvertStored(b, ve, er, repTyOf(er), e) } else { ve }
     if ibMiss != "" { return vc }
@@ -15386,7 +15367,7 @@ function spreadLit(
     // A source list whose rep is the literal's twin, or apart only in a hole, is the same list
     // retagged: the plan copies its elements raw, at one kind.
     const v = if irBOpRep(v0) != rep
-      && (listRetag(irBOpRep(v0), rep) || holeRetagNoted(irBOpRep(v0), rep, true)) { repTemp(b, { rgV: v0 }, grps[g], rep) } else { v0 }
+      && (listRetag(irBOpRep(v0), rep) || holeRetagNoted(irBOpRep(v0), rep, true)) { irDeliver(b, v0, "retag", grps[g], rep, -1) } else { v0 }
     // A converted group reaches the tail as a list at its own element rep, which the tail converts.
     if i32ListHas(conv, g) && irBOpRep(v) == rep && !i32ListHas(done, g) {
       return irBMiss("array spread conversion")
@@ -15664,7 +15645,7 @@ function coalArms(
     && repNodeAt(nr) is RClosure
     && repNodeAt(rep) is RClosure
     && holeRetagNoted(nr, rep, true)
-  const nv = if holed || nr != rep && retagsAsStands(nr, rep, n.binLeft) { repTemp(pb, { rgV: nn }, ix, rep) } else { nn }
+  const nv = if holed || nr != rep && retagsAsStands(nr, rep, n.binLeft) { irDeliver(pb, nn, "retag", ix, rep, -1) } else { nn }
   // An atom at a string result decodes at `string | null` first: the operand's decode plan, which
   // names its `null`, writes only into a nullable string (`atomStrTakes`); then past that null.
   const snt = mkNullableTy(TY_STR)
@@ -15883,7 +15864,7 @@ function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
   if ibMiss == ""
     && irBOpRep(d) != rep
     && holeRetagNoted(irBOpRep(d), rep, true) {
-    return repTemp(b, { rgV: d }, ix, rep)
+    return irDeliver(b, d, "retag", ix, rep, -1)
   }
   return d
 }
@@ -16111,13 +16092,14 @@ function coalListGetOr(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const m = nodeAt(c.callFn)
   if !(m is Member) { return irBMiss("coalesce listGetOr call") }
   const recvReRead = optRecvReReadable(m.memObj)
+    && exprEffectFree(c.callArgs[0])
   const idxReRead = listGetIdxReReadable(c.callArgs[0])
   const ty = outTyOf(ix, rep)
   if ibTyOpen(ty, rep) { return irBMiss("open temp type") }
   const la = b.length
   const l = irBExpr(b, m.memObj)
   if ibMiss != "" { return l }
-  // A receiver legacy cannot re-read is held in a local of its own (`heldInLocal`).
+  // A receiver the index can write, or that is no plain read, is held in a local of its own.
   if !recvReRead && !(l is OVar) {
     return stagePlanFault("coalesce listGetOr staged operand")
   }
@@ -16226,13 +16208,7 @@ function coalNeverDefault(nb: i32[], dIx: i32, rep: i32, t: i32): boolean {
       irBMiss("coalesce never default widened")
       return true
     }
-    const w = irBLetTempTy(
-      nb,
-      { nwV: v, nwSrc: sk, nwDst: numKindOf(rep), nwAt: dIx },
-      dIx,
-      rep,
-      repTyOf(rep),
-    )
+    const w = numDeliver(nb, v, dIx, rep)
     irBNode(nb, { asDst: t, asSrc: w }, -1, ibNoValue, dIx)
     return true
   }
@@ -16611,7 +16587,7 @@ function mapGetAt(
       narrowTo = rep
     }
     // One narrowed to a literal set's `K | null` its box holds: the box read whole, then its
-    // niche read (`RNicheRead`), as a narrowed place prints (`nulLitNicheRead`).
+    // niche read (`DNiche`), as a narrowed place prints (`nulLitNicheRead`).
     if (
       box < 0
       && !repOk
@@ -16666,20 +16642,8 @@ function mapGetAt(
     }
     const wv = irBLetTempTy(b, wr, ix, m.rmVal, repTyOf(m.rmVal))
     if ibMiss != "" { return wv }
-    if nicheTo >= 0 {
-      return irBLetTemp(
-        b,
-        { nrV: wv, nrAt: ix, nrKind: NICHE_NUL_LIT, nrRow: false },
-        ix,
-        nicheTo,
-      )
-    }
-    return irBLetTemp(
-      b,
-      { bnV: wv, bnAt: ix, bnRep: narrowTo, bnAtom: -1, bnCon: -1 },
-      ix,
-      narrowTo,
-    )
+    if nicheTo >= 0 { return nicheDeliver(b, wv, NICHE_NUL_LIT, ix, nicheTo) }
+    return recUnbox(b, wv, ix, narrowTo, readTy(ix, narrowTo))
   }
   // Any other read is the map's value as stored, delivered at the read's rep by the one conversion;
   // a tagged id's nullable read crossing to a closure is first the id's `i32 | null` box, so a
@@ -16761,7 +16725,7 @@ function mapGetAt(
       twTy,
     )
     if ibMiss != "" { return v }
-    return repTemp(b, { rgV: v }, ix, rep)
+    return irDeliver(b, v, "retag", ix, rep, -1)
   }
   if bk < 0 && tempTy >= 0 {
     return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, tempTy)
@@ -18188,27 +18152,20 @@ function recordArmsUnboxOwed(ix: i32, dst: i32): boolean {
   return h >= 0 && recordArmsUnboxOwedAt(h, ix, ibFnIx)
 }
 
-// `recordArmsUnboxOwed`'s `ix` built as its box, then cast to `dst`'s heap (`RArmUnbox.uaDst`).
+// `recordArmsUnboxOwed`'s `ix` built as its box, then cast to `dst`'s heap.
 function recordArmsUnboxTemp(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const v = irBExpr(b, ix)
   if ibMiss != "" { return v }
   if !(repNodeAt(irBOpRep(v)) is RBox) {
     return irBMiss("record arms unbox operand")
   }
-  const ut = dstTyAt(dst, dstTy)
-  return irBLetTempTy(
-    b,
-    {
-      uaV: v,
-      uaAt: unwrapParen(ix),
-      uaCellNul: false,
-      uaDst: dst,
-      uaAsg: false,
-    },
-    ix,
-    dst,
-    ut,
-  )
+  const u = unwrapParen(ix)
+  const h = recHeapOf(dst)
+  if !exprRecordArmsAt(u, ibFnIx, h) {
+    return irBMiss("record arms unbox heap")
+  }
+  const op = unboxHeap(h, armUnboxNullable(u, ibFnIx))
+  return irDeliver(b, v, op, ix, dst, dstTyAt(dst, dstTy))
 }
 
 // The box of `armUnboxOwed`'s `ix`, then the table's unbox to its arm's record, typed at the
@@ -18221,26 +18178,16 @@ function armUnboxTemp(
   cellNul: boolean,
 ): Opnd {
   const au = unwrapParen(ix)
-  // An assignment's re-read box (`asgBoxRep`) is cast at the destination's heap (`uaAsg`).
+  // An assignment's re-read box (`asgBoxRep`) is cast at the destination's heap.
   const asg = asgBoxRep(au) >= 0
   // A list element read narrowed to an arm is read at its element's box, as stored.
   const eb = indexBoxElemRep(au)
   const bo = if asg { exprAt(b, au, true) } else if eb >= 0 { irIndexHook(b, au, eb) } else { irBBoxLocal(b, au) }
   if ibMiss != "" { return bo }
   const ut = if dstTy >= 0 && primRepOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
-  return irBLetTempTy(
-    b,
-    {
-      uaV: bo,
-      uaAt: au,
-      uaCellNul: cellNul,
-      uaDst: if asg { dst } else { -1 },
-      uaAsg: asg,
-    },
-    ix,
-    dst,
-    ut,
-  )
+  const h = if asg { recHeapOf(dst) } else { armRecordHeapAt(au, ibFnIx) }
+  const op = unboxHeap(h, cellNul && !asg || armUnboxNullable(au, ibFnIx))
+  return irDeliver(b, bo, op, ix, dst, ut)
 }
 
 // A postfix `x++` / `x--` read for its value, the old one: the place's value copied before its
@@ -18678,13 +18625,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // A shift is at its left operand's width: an `i64` count beside an `i32` value is wrapped to
     // `i32`, as legacy writes `i32.wrap_i64` after it.
     const shift = n.binOp == "<<" || n.binOp == ">>" || n.binOp == ">>>"
-    const r = if shift && irBOpRep(l) == i32r && irBOpRep(r0) == repNodeOfTy(TY_I64) { irBLetTempTy(
-      b,
-      { nwV: r0, nwSrc: 3, nwDst: 1, nwAt: n.binRight },
-      n.binRight,
-      i32r,
-      TY_I32,
-    ) } else { r0 }
+    const r = if shift && irBOpRep(l) == i32r && irBOpRep(r0) == repNodeOfTy(TY_I64) { numDeliver(b, r0, n.binRight, i32r) } else { r0 }
     if ibMiss != "" { return l }
     const lead = [lm]
     if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return l }
@@ -18927,12 +18868,7 @@ function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
     const ko: Opnd = ovOf(kv)
     // A niche with no read kind (a record's) is the box-to-niche conversion `irConvert` lacks.
     if nk < 0 { return irConvert(b, ko, rep, ty, ix) }
-    return irBLetTemp(
-      b,
-      { nrV: ko, nrAt: ix, nrKind: nk, nrRow: false },
-      ix,
-      rep,
-    )
+    return nicheDeliver(b, ko, nk, ix, rep)
   }
   return irBLetTemp(b, { auV: bv, auAt: ix, auMissed: bx >= 0 }, ix, rep)
 }
@@ -18979,26 +18915,19 @@ function asMissReturned(
   // One member is narrowed to its own rep; several are the box, which the result's conversion
   // takes or names.
   // A literal set's member is boxed as its string, which the unbox leaves (`unboxAtomTemp`).
-  const nr: RBoxNarrow = { bnV: bo, bnAt: ix, bnRep: rr, bnAtom: ak, bnCon: -1 }
-  const r = if lit { litAtomOfBox(miss, nr, ix, rr, rest) } else if one { irBLetTempTy(miss, nr, ix, rr, rest) } else { bo }
+  const r = if lit { litAtomOfBox(miss, bo, ix, rr, rest) } else if one && ak >= 0 { irDeliver(miss, bo, unboxAtom(ak), ix, rr, rest) } else if one { recUnbox(miss, bo, ix, rr, rest) } else { bo }
   retAtResult(miss, r, ix, ix)
   if ibMiss != "" { return -1 }
   irBNode(b, sIf(hit, [], miss, -1, true), -1, ibNoValue, ix)
   return bx
 }
 
-// Box narrow `nr` to literal set `lit` at its atom rep `rr`: its member's string (the unbox at
+// Box `v` narrowed to literal set `lit` at its atom rep `rr`: its member's string (the unbox at
 // the string kind), then, for a result that holds ids, that string's id among `lit`'s members.
-function litAtomOfBox(
-  b: i32[],
-  nr: RBoxNarrow,
-  ix: i32,
-  rr: i32,
-  lit: i32,
-): Opnd {
-  const sv = unboxAtomTemp(b, nr, ix, rr)
+function litAtomOfBox(b: i32[], v: Opnd, ix: i32, rr: i32, lit: i32): Opnd {
+  const sv = unboxAtomTemp(b, v, 2, ix, rr)
   if !atomIdRep(ib.irRetRep) { return sv }
-  return irBLetTempTy(b, { zsV: sv, zsAt: ix, zsTy: lit }, ix, rr, lit)
+  return strToAtom(b, sv, tyLitMemberTexts(lit), ix, rr, lit)
 }
 
 // Whether box rep `vr`, holding remainder `rest`, is the result as it stands: the result is a box
@@ -19026,8 +18955,8 @@ function tyMembersOrSelf(t: i32): i32[] {
   return out
 }
 
-// An infallible `as` or an `as%` over a numeric union's box (`asCastArmOf`'s `numUnion`), as
-// `emitNumUnionConvert` writes it: the box, converted at the member it holds (`RNumUnionConvert`).
+// An infallible `as` or an `as%` over a numeric union's box (`asCastArmOf`'s `numUnion`): the
+// box, converted at the member it holds (`DNumUnion`).
 function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const dk = numKindOf(rep)
   if dk < 0 { return irBMiss("numeric union cast rep") }
@@ -19039,13 +18968,7 @@ function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) {
     return irBMiss("numeric union cast operand rep")
   }
-  return irBLetTempTy(
-    b,
-    { nuV: v, nuTo: dk, nuAt: n.asObj, nuTy: -1 },
-    ix,
-    rep,
-    repTyOf(rep),
-  )
+  return numUnionDeliver(b, v, njMembersOf(n.asObj, ibFnIx), ix, rep)
 }
 
 // `m[k] as? V` over a scalar-valued map (`asCastArmOf`'s `mapOptBox`): the box plan's boxed read
@@ -19365,13 +19288,7 @@ function boolWiden(b: i32[], v: Opnd, ix: i32, dst: i32, k: i32): Opnd {
   if p.wpArm != "plain" || p.wpSrc != 1 {
     return irBMiss("widen boolean " + p.wpArm)
   }
-  return irBLetTempTy(
-    b,
-    { nwV: v, nwSrc: 1, nwDst: k, nwAt: ix },
-    ix,
-    dst,
-    repTyOf(dst),
-  )
+  return numDeliver(b, v, ix, dst)
 }
 
 // The null a bare exact `as` at `ix` returns on its sad path, the function's own, as legacy's
@@ -19423,13 +19340,7 @@ function shiftMaskFold(b: i32[], f: i64[], w: i32, ix: i32, rep: i32): Opnd {
     if irBOpRep(v64) != w64 {
       return irBMiss("shift-mask fold narrowing source")
     }
-    v = irBLetTempTy(
-      b,
-      { nwV: v64, nwSrc: 3, nwDst: 1, nwAt: x },
-      x,
-      ir,
-      TY_I32,
-    )
+    v = numDeliver(b, v64, x, ir)
     if ibMiss != "" { return v }
   }
   if irBOpRep(v) != ir { return irBMiss("shift-mask fold narrowing source") }
@@ -19615,7 +19526,7 @@ function optChainRootOf(x: i32): i32 {
 function strLit(ix: i32, rep: i32): Opnd {
   if strLitTakesAtom(ix, ibFnIx) {
     const ar = repNodeOfTy(ctxTyAt(ix, ibFnIx))
-    // At a `K | null` the literal is its member's id, which the niche holds as is (`RRetag`).
+    // At a `K | null` the literal is its member's id, which the niche holds as is.
     const an = repNodeAt(ar)
     const at = if an is RNullable && an.rnDisc == 3 { an.rnInner } else { ar }
     if !(repNodeAt(at) is RAtom) { return irBMiss("string atom") }
@@ -19688,6 +19599,13 @@ function siteBuilt(n0: i32, ix: i32): boolean {
   return false
 }
 
+// Assignment `ix`'s value `v`, held at its wider cell, narrowed back to `rep` as `op` names
+// (`asgReadUnwidenOp`): a reference in its own nullable niche (212) read past its null, else a number.
+function asgNarrowed(b: i32[], v: Opnd, op: i32, ix: i32, rep: i32): Opnd {
+  if op != 212 { return numConvert(b, v, ix, rep, true) }
+  return irBLetTemp(b, { rcV: v, rcAt: ix, rcNn: 1 }, ix, rep)
+}
+
 // An assignment as a value that legacy re-reads (`asgValueArmOf` "reRead"): the store, then the
 // target's read. A guarded global's read misses, so the guard-off context
 // legacy re-reads in reads it as the builder's own does.
@@ -19704,9 +19622,7 @@ function assignValue(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   ibAsgCapGot.delete(at)
   if rv != null {
     if ibMiss != "" { return rv }
-    if uw >= 0 {
-      return irBLetTemp(b, { uwV: rv, uwOp: uw, uwAt: ix }, ix, rep)
-    }
+    if uw >= 0 { return asgNarrowed(b, rv, uw, ix, rep) }
     return rcStoredValue(b, got ?? rv, ix, rep)
   }
   if nodeAt(n.binLeft) is Ident { ibStubRhs = unwrapParen(n.binRight) }
@@ -19715,7 +19631,7 @@ function assignValue(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 
 // A record under construction's store `ix` read back as its value, at that value's rep `rep`
 // (E7.1), from `v`, its right side as stored: past the field's null (`readNonNull`), then narrowed
-// from the field's wider scalar (`asgUnwidenPrim`) or unboxed to its record arm (`RBoxNarrow`).
+// from the field's wider scalar (`asgUnwidenPrim`) or unboxed to its record arm.
 function rcStoredValue(b: i32[], v: Opnd, ix: i32, rep: i32): Opnd {
   const vt = heldTy(nodeTyAt(ix, ibFnIx))
   const nul = repNodeAt(irBOpRep(v)) is RNullable
@@ -19724,14 +19640,9 @@ function rcStoredValue(b: i32[], v: Opnd, ix: i32, rep: i32): Opnd {
   if ibMiss != "" { return nn }
   const nt = if nn is OVar && nn.ov >= 0 && nn.ov < ib.irVars.length { ib.irVars[nn.ov].vTy } else { repTyOf(irBOpRep(nn)) }
   const op = asgUnwidenPrim(vt, nt)
-  if op >= 0 { return irBLetTemp(b, { uwV: nn, uwOp: op, uwAt: ix }, ix, rep) }
+  if op >= 0 { return asgNarrowed(b, nn, op, ix, rep) }
   if repNodeAt(irBOpRep(nn)) is RBox && repNodeAt(rep) is RRecord {
-    return irBLetTemp(
-      b,
-      { bnV: nn, bnAt: ix, bnRep: rep, bnAtom: -1, bnCon: -1 },
-      ix,
-      rep,
-    )
+    return recUnbox(b, nn, ix, rep, readTy(ix, rep))
   }
   return irConvert(b, nn, rep, vt, ix)
 }
@@ -19809,7 +19720,7 @@ function assignValueGo(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     if uw == 212 && !(repNodeAt(irBOpRep(o)) is RNullable) {
       return irConvert(b, o, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
     }
-    return irBLetTemp(b, { uwV: o, uwOp: uw, uwAt: ix }, ix, rep)
+    return asgNarrowed(b, o, uw, ix, rep)
   }
   // The cell's atom re-read at a `string` assignment is decoded, as legacy widens it (`widenTo`),
   // a local `K | null` cell's included: the assigned member is no `null` (`atomToStr` checks).
@@ -19825,7 +19736,7 @@ function assignValueGo(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     && repNodeAt(irBOpRep(w)) is RClosure
     && holeRetagNoted(irBOpRep(w), rep, true)
   ) {
-    return irBLetTemp(b, { rgV: w }, ix, rep)
+    return irDeliverRead(b, w, "retag", ix, rep)
   }
   if ibMiss != "" || irBOpRep(w) == rep { return w }
   return irConvert(b, w, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
@@ -19974,7 +19885,7 @@ function assignValueParked(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     if uw == 212 {
       return irConvert(b, p, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
     }
-    return irBLetTemp(b, { uwV: p, uwOp: uw, uwAt: ix }, ix, rep)
+    return asgNarrowed(b, p, uw, ix, rep)
   }
   if src != rep && !(sn is RNullable && sn.rnInner == rep) {
     return irBMiss("assignment value parked rep")
@@ -20001,7 +19912,7 @@ function parkedStore(b: i32[], n: BinExpr, ix: i32): i32 {
 
 // An assignment as a value its element store or map set parks as a union box (`asgValueArmOf`
 // "boxedArm"): the box read back and recovered (`RAsgParked`), then unboxed to the value's arm
-// (`RBoxNarrow`), as `emitAsgValueOf` writes it.
+// as `emitAsgValueOf` writes it.
 function assignValueBoxedArm(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if !(nodeAt(n.binLeft) is Index) {
     return irBMiss("assignment value boxedArm target")
@@ -20014,17 +19925,12 @@ function assignValueBoxedArm(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     return irBMiss("assignment value boxedArm rep")
   }
   const p = irBLetTempTy(b, { apAt: ix }, ix, src, repTyOf(src))
-  return irBLetTemp(
-    b,
-    { bnV: p, bnAt: ix, bnRep: rep, bnAtom: tag, bnCon: -1 },
-    ix,
-    rep,
-  )
+  return irDeliverRead(b, p, unboxAtom(tag), ix, rep)
 }
 
 // An assignment as a value whose name's record the right side's wider record extends
 // (`asgValueArmOf` "widerRow"): the store, the name re-read at its own record, then cast to the
-// wider row (`RRecDown`), as `emitAsgValueOf` writes it.
+// wider row, as `emitAsgValueOf` writes it.
 function assignValueWider(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const t = nodeAt(n.binLeft)
   if !(t is Ident) { return irBMiss("assignment value widerRow target") }
@@ -20038,7 +19944,13 @@ function assignValueWider(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const o = identRead(b, t, n.binLeft, rr, asgReReadSeated(n.binLeft))
   asgReReadLeave(m)
   if ibMiss != "" { return o }
-  return irBLetTemp(b, { rdV: o, rdAt: ix }, ix, rep)
+  return irDeliverRead(
+    b,
+    o,
+    unboxHeap(rowHeap(asgNameWiderRow(ix, ibFnIx)), false),
+    ix,
+    rep,
+  )
 }
 
 // An assignment of `null` the checker types `null` (`asgValueArmOf` "nullLit"): the store, then
@@ -20730,7 +20642,7 @@ function rcFull(b: i32[], l: RcLow, at: i32): Opnd {
 function rcInto(b: i32[], v: Opnd, out: i32, at: i32) {
   const rep = ib.irVars[out].vRep
   const c = irConvertStored(b, v, rep, ib.irVars[out].vTy, at)
-  const x = if ibMiss == "" && irBOpRep(c) != rep { repTemp(b, { rgV: c }, at, rep) } else { c }
+  const x = if ibMiss == "" && irBOpRep(c) != rep { irDeliver(b, c, "retag", at, rep, -1) } else { c }
   if ibMiss == "" { irBNode(b, { asDst: out, asSrc: x }, -1, ibNoValue, at) }
   return 0
 }
@@ -24236,7 +24148,7 @@ function globalInitVariant(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   const v = if (ibMiss == ""
     && irBOpRep(v0) != rep
     && recordRetag(irBOpRep(v0), rep, Map())
-    && exprPrePathWhy(init, ibFnIx) == "") { repTemp(b, { rgV: v0 }, init, rep) } else { v0 }
+    && exprPrePathWhy(init, ibFnIx) == "") { irDeliver(b, v0, "retag", init, rep, -1) } else { v0 }
   if ibMiss == "" && irBOpRep(v) != rep {
     return irConvertStored(b, v, rep, ty, init)
   }
@@ -24313,7 +24225,7 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   const dr = irBOpRep(d)
   const v = if dr != rep
     && (recRetagNoted(dr, rep, init)
-    || !cellTakesAsIs(gst, noted, dr, rep) && bodyRetagAt(dr, rep, init)) { repTemp(b, { rgV: d }, init, rep) } else { d }
+    || !cellTakesAsIs(gst, noted, dr, rep) && bodyRetagAt(dr, rep, init)) { irDeliver(b, d, "retag", init, rep, -1) } else { d }
   const vr = irBOpRep(v)
   // A nullable list cell (a nullable view of the list it shares) stores what its list does.
   const rn = repNodeAt(rep)
@@ -24777,7 +24689,7 @@ export function irConvert(
 function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const k = convertKindOf(v, dst, dstTy, at)
   if k == CONVERT_AS_IS { return v }
-  if k == CONVERT_RETAG { return repTempTy(b, { rgV: v }, at, dst, dstTy) }
+  if k == CONVERT_RETAG { return irDeliver(b, v, "retag", at, dst, dstTy) }
   if k == CONVERT_NICHE { return nicheInto(b, v, dst, at) }
   if k == CONVERT_BOX { return boxTempRetag(b, v, at, dst, -1, dstTy) }
   if k == CONVERT_ATOMSTR { return atomToStr(b, v, at, dst) }
@@ -24785,23 +24697,15 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
     return tagCrossInto(b, v, dst, dstTy, at)
   }
   if k == CONVERT_NUMBOX {
-    const r: Rhs = {
-      nuV: v,
-      nuTo: numKindOf(dst),
-      nuAt: at,
-      nuTy: numBoxSrcTy(v, irBOpRep(v), dst),
-    }
-    return irBLetTempTy(b, r, at, dst, dstTy)
+    return numUnionDeliver(
+      b,
+      v,
+      njMembersOfTy(numBoxSrcTy(v, irBOpRep(v), dst)),
+      at,
+      dst,
+    )
   }
-  if k == CONVERT_WIDEN {
-    const w: Rhs = {
-      nwV: v,
-      nwSrc: numKindOf(irBOpRep(v)),
-      nwDst: numKindOf(dst),
-      nwAt: at,
-    }
-    return irBLetTempTy(b, w, at, dst, repTyOf(dst))
-  }
+  if k == CONVERT_WIDEN { return numDeliver(b, v, at, dst) }
   const rc = recFreshConvert(b, v, dst, dstTy, at, true)
   if rc != null { return rc }
   // A read of an unwritten list: a name's or a field's builds nothing to keep, and an element or
@@ -24856,13 +24760,7 @@ function recFieldsConvert(
       at,
     )
     if ic == null || ibMiss != "" { return ic }
-    return repTempTy(
-      b,
-      { rgV: ic },
-      at,
-      dst,
-      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
-    )
+    return irDeliver(b, ic, "retag", at, dst, dstTy)
   }
   return recFreshConvertAt(
     b,
@@ -25015,7 +24913,7 @@ function recFreshConvert(
       at,
     )
     if ic == null || ibMiss != "" { return ic }
-    return repTempTy(b, { rgV: ic }, at, dst, dt)
+    return irDeliver(b, ic, "retag", at, dst, dt)
   }
   return recFreshConvertAt(b, v, dst, srcTy, dt, at)
 }
@@ -25149,7 +25047,7 @@ function irConvertStored(
   if ibMiss != "" { return v }
   if irBOpRep(v) != dst && convertKindOf(v, dst, dstTy, at) == CONVERT_AS_IS {
     if convertRetag(v, irBOpRep(v), dst, at, !(repNodeAt(dst) is RRecord)) {
-      return repTempTy(b, { rgV: v }, at, dst, dstTy)
+      return irDeliver(b, v, "retag", at, dst, dstTy)
     }
     if nicheIntoTakes(v, dst, at) { return nicheInto(b, v, dst, at) }
     return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
@@ -25453,10 +25351,17 @@ function nicheInto(b: i32[], v: Opnd, dst: i32, at: i32): Opnd {
     return cloNicheRetag(b, v, dst, at)
   }
   if tagCrossTakes(v, dn.rnInner, at) {
-    return repTemp(b, { rgV: tagCrossInto(b, v, dn.rnInner, -1, at) }, at, dst)
+    return irDeliver(
+      b,
+      tagCrossInto(b, v, dn.rnInner, -1, at),
+      "retag",
+      at,
+      dst,
+      -1,
+    )
   }
-  const c = if irBOpRep(v) == dn.rnInner { v } else { repTemp(b, { rgV: v }, at, dn.rnInner) }
-  return repTemp(b, { rgV: c }, at, dst)
+  const c = if irBOpRep(v) == dn.rnInner { v } else { irDeliver(b, v, "retag", at, dn.rnInner, -1) }
+  return irDeliver(b, c, "retag", at, dst, -1)
 }
 
 // Whether a value at rep `src` is the value at `dst` as it stands: an open type's rep, a valtype
