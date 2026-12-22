@@ -7,7 +7,6 @@
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
-  ForIn,
   LetDecl,
   externGlobalCount,
   externGlobalLinkOfNode,
@@ -4583,66 +4582,6 @@ export function uBoxSinkToPair() {
 // both are chosen in docs/architecture/ir-closed/README.md.
 export const PARTIAL_UNROLL_COPIES = 4
 
-// A walk's break block, which every `break` out of it targets.
-export function forInBreakOpen(s: ForIn) {
-  fbBlock(64) // 0x02 block, void
-  fc.loopBrkDepth.push(fc.ctrlDepth)
-  fc.loopBrkLabel.push(s.fiLabel)
-  return 0
-}
-
-// The locals and types a `for`-in walk's unrolled copies read: the hoisted backing and `len`,
-// the cursor, the loop var, the backing's array type, whether an element is recovered non-null
-// (`ref.as_non_null`) as the rolled walk recovers it, whether a copy has a continue block, and
-// the `let` cursor each copy starts from (set by `forInCopiesHead`).
-export type ForInCopies = {
-  back: i32,
-  len: i32,
-  cursor: i32,
-  v: i32,
-  backTy: i32,
-  recover: boolean,
-  hasCont: boolean,
-  cur0: i32,
-}
-
-// The unrolled trips' loop up to the first copy: its exit while fewer than a trip's elements remain.
-export function forInCopiesHead(c: ForInCopies) {
-  const limSlot = strI32Slot()
-  fbLocalGet(c.len)
-  fbI32Const(PARTIAL_UNROLL_COPIES - 1)
-  fbI32Bin(107) // 0x6b i32.sub — `len` is never negative, so this cannot wrap
-  fbLocalSet(limSlot)
-  fbBlock(64)   // 0x02 block, void — the main loop's exit
-  fbLoop(64)    // 0x03 loop, void
-  fbLocalGet(c.cursor)
-  fbLocalGet(limSlot)
-  fbI32Bin(78)  // 0x4e i32.ge_s
-  fbBrIf(1)     // leave the main loop
-  c.cur0 = fc.emitLetCursor
-  return 0
-}
-
-// Copy `k` up to its body: the element at `cursor + k` bound, then its continue block if any.
-export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
-  fc.emitLetCursor = c.cur0
-  fbLocalGet(c.back)
-  fbLocalGet(c.cursor)
-  if k > 0 {
-    fbI32Const(k)
-    fbI32Bin(106) // 0x6a i32.add
-  }
-  fbArrayGet(c.backTy)
-  if c.recover { fbRefAsNonNull() }
-  fbLocalSet(c.v)
-  if c.hasCont {
-    fbBlock(64) // this copy's continue block
-    fc.loopContDepth.push(fc.ctrlDepth)
-    fc.loopContLabel.push(s.fiLabel)
-  }
-  return 0
-}
-
 // Writes the immediate `captureFoldedConsts` banked for folded const `gi`. A read before the
 // capture ran has no cell to fall back on, so it fails loudly.
 export function emitFoldedConstRead(gi: i32) {
@@ -5397,47 +5336,6 @@ export function emitForInMapResync(
   fbLocalSet(curL)
   fbEnd()      // end (if)
   return 0
-}
-
-// From arm `i` on, the length of the list a union-of-lists box in local `box` holds: a tag test
-// per arm, the last arm untested (a checked walk's box holds one of them).
-export function luForLenChain(box: i32, plan: LuForPlan, i: i32) {
-  const last = i + 1 >= plan.tags.length
-  if !last {
-    luForArmTest(box, plan.tags[i])
-    fbIf(127) // 0x7f: (result i32)
-  }
-  fbLocalGet(box)
-  boxPayloadAs(plan.heaps[i])
-  fbStructGet(plan.heaps[i], 1) // field 1: len
-  if last { return 0 }
-  fbElse()
-  luForLenChain(box, plan, i + 1)
-  fbEnd()
-  return 0
-}
-
-// Whether the box in local `box` carries tag `tag`.
-export function luForArmTest(box: i32, tag: i32) {
-  fbLocalGet(box)
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(tag)
-  fbI32Bin(70) // 0x46 i32.eq
-  return 0
-}
-
-// A per-arm `for` walk's arms: each list arm's tag and wrapper heap, then how its element enters
-// the element union (`eTags`: a box tag, -2 a stored box, -3 an atom widened by `eTexts`, -4 as
-// read), at the element union's rep `destKind`.
-export type LuForPlan = {
-  tags: i32[],
-  heaps: i32[],
-  eTags: i32[],
-  eBoxes: i32[],
-  eNul: boolean[],
-  eTexts: string[][],
-  eFrom: VKind[],
-  destKind: VKind,
 }
 
 // The wasm global index of the user global at `globalStmts` position `gi`. Imported globals

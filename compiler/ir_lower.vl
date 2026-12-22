@@ -9,6 +9,9 @@ import {
   boxHeapUnboxTail,
   emitNumOpOf,
   strToAtomTail,
+  emitStaleBoxRetag,
+  heapStashSlot,
+  mapSeqSaveSlot,
 } from "./wasmEmit"
 import {
   IS_ALWAYS,
@@ -194,9 +197,6 @@ import {
   fbV128ConstZero,
   fbValtype,
   fbValtypeNullable,
-  forInBreakOpen,
-  forInCopiesHead,
-  forInCopyOpen,
   globalCtxNow,
   hoistRowIsStr,
   hoistRowReads,
@@ -207,7 +207,6 @@ import {
   lhOpen,
   lhStart,
   listIdxValSlot,
-  luForLenChain,
   mapEntryValTail,
   mapGetOrI32Tail,
   mapKeyIsStr,
@@ -261,6 +260,9 @@ import {
   wTarget,
   wU8,
   wULEB,
+  listBackOfWrap,
+  refViewLenFn,
+  refViewSyncFn,
 } from "./emit_bytes"
 import { constBoxInitHeap, isOneConstIns } from "./const_init"
 import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
@@ -425,6 +427,8 @@ import {
   repBoolNiche,
   repIsNoValue,
   repPrim,
+  RArmElem,
+  repSubWord,
 } from "./ir"
 import {
   armIndexWriteArmsOf,
@@ -473,10 +477,6 @@ import {
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
   fieldStoreArmOf,
-  forInCopiesOf,
-  forInHeaderHoist,
-  forInMapStash,
-  forInRolledOpen,
   hoistCandRow,
   identListOverrideOf,
   listBuildClose,
@@ -486,8 +486,6 @@ import {
   listOpRecvHeld,
   listReserveOpen,
   loopHoistCands,
-  luForElemChain,
-  luForWalkPlanOf,
   luOvLocalEnter,
   luOvLocalLeave,
   mapGetArmOf,
@@ -495,8 +493,6 @@ import {
   mapGetOrMvPlain,
   mapGetOrNicheStash,
   mapGetOrSentinel,
-  mapUnionForArmEnter,
-  mapUnionForArmLeave,
   numCastExactSrc,
   objLitVariantDropStashAt,
   optLeafArmOf,
@@ -674,11 +670,9 @@ import {
   fieldStoreVariantAt,
   fieldTypedNullWrites,
   fnReturnsClosure,
-  forInElemKind,
   globalCellKind,
   holderRecordRow,
   letCellSlot,
-  lmForUnionArms,
   localIndexOf,
   mapGetOrUnionBoxOf,
   mapNewShapeOf,
@@ -710,7 +704,6 @@ import {
   sharedArmAtomTexts,
   sharedArmBoxTagOf,
   sharedUnionFieldPlan,
-  stmtAssignsName,
   structIndexOfExpr,
   structIndexOfObjCtx,
   tyArrayElemOrNeg,
@@ -811,14 +804,11 @@ import {
 } from "./emit_atom_kinds"
 import {
   exprIsIntegralFloat,
-  forInStringSrc,
-  forInU8Src,
   globalNulListCellRead,
   memReadBoxAmbiguous,
   nulNicheRecoverOwed,
   scalarListElemKind,
 } from "./emit_value_sites"
-import { scopeBind, scopeUnbind } from "./emit_mv_slots"
 
 import {
   declaredSlotOfDecl,
@@ -897,6 +887,10 @@ import {
   unionFieldNarrowUnboxOf,
   unionMemberTags,
   variantFieldPlain,
+  listArmHeapOf,
+  refViewGetFn,
+  refViewMay,
+  svDstOfKind,
 } from "./emit_plan_union"
 import {
   NULL_OWN_ATOM,
@@ -911,11 +905,8 @@ import {
 } from "./emit_plan_null"
 import {
   ArrLitArm,
-  ForInLoop,
   arrLitRefLongSlot,
   arrLitRefShortSlot,
-  forInLoopAt,
-  forInPairSlotOf,
   idxStorePlanOf,
   listFitElemKind,
   spreadBackIdx,
@@ -1010,6 +1001,18 @@ import {
   uVarRow,
   unionSinkBase,
   variantHeap,
+  MF_COUNT,
+  MF_INDEX,
+  MF_KEYS,
+  MF_LIVE,
+  MF_NEXT,
+  MF_SEQS,
+  MF_SIZE,
+  gHelpSvGet,
+  gHelpSvLen,
+  gHelpSvSync,
+  helpUtf8DecFn,
+  rlBackIdx,
 } from "./emit_state"
 import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
@@ -2654,6 +2657,20 @@ function rhs(r: Rhs, tail: boolean) {
     RLitArms => isLower(r.liV, r.liAt)
     RNumIs => isLower(r.niV, r.niAt)
     RIsStaged => isStaged(r)
+    RArmElem => {
+      const h = listArmHeapOf(r.aeTy)
+      irLOpnd(r.aeV)
+      boxPayloadAs(h)
+      fbStructGet(h, if r.aeLen { 1 } else { 0 })
+      if r.aeLen {
+        irLSkip(r.aeIx)
+      } else {
+        irLOpnd(r.aeIx)
+        fbArrayGet(listBackOfWrap(h))
+        const ln = repNodeAt(repNodeOfTy(r.aeTy))
+        if ln is RList && repHeldNonNull(ln.rlsElem) { fbRefAsNonNull() }
+      }
+    }
     RTagIs => {
       leaf()
       fbLocalGet(fnTagIdSlot())
@@ -4502,9 +4519,6 @@ function deliverWrite(r: RDeliver, again: i32) {
 // from its name's local, its tag test, the box again and its payload cast into the arm's wrapper
 // local, the arm's store under the arm's overrides, its parked value dropped; `unreachable` last.
 function armWriteStmt(n: SArmWrite, pending: i32[]) {
-  if n.awAt >= 0 && n.awAt < P.nodes.length && nodeAt(n.awAt) is ForIn {
-    return armWalkStmt(n, pending)
-  }
   const a = nodeAt(n.awAt)
   if !(a is BinExpr) { return irLMiss("arm write node") }
   const t = nodeAt(unwrapParen(a.binLeft))
@@ -4556,59 +4570,6 @@ function armWriteStmt(n: SArmWrite, pending: i32[]) {
     }
     luOvLocalLeave(lmark)
     luOvLeave(mark)
-    fbElse()
-    k = k + 1
-  }
-  fbUnreachable()
-  while k > 0 {
-    lwFrames.pop()
-    fbEnd()
-    k = k - 1
-  }
-  return 0
-}
-
-// `SArmWrite` over a union-of-maps walk, as `emitMapUnionFor` writes it: per arm the box, its tag
-// test, the box again and its payload cast into the arm's wrapper local, then the arm's walk under
-// the arm's overrides (`mapUnionForArmEnter`); `unreachable` last.
-function armWalkStmt(n: SArmWrite, pending: i32[]) {
-  if n.awAt < 0 || n.awAt >= P.nodes.length { return irLMiss("arm walk node") }
-  const s = nodeAt(n.awAt)
-  if !(s is ForIn) { return irLMiss("arm walk node") }
-  const recv = unwrapParen(s.fiIter)
-  const arms = lmForUnionArms(s.fiIter, lw.irAt)
-  if arms.length == 0 || arms.length != n.awArms.length {
-    return irLMiss("arm walk arms")
-  }
-  const bl = plainVarLocal(n.awV)
-  if bl < 0 && !irReadsAgain(recv) { return irLMiss("arm walk receiver") }
-  if bl < 0 { irLSkip(n.awV) }
-  irLSettle(pending)
-  let k = 0
-  while k < arms.length && lwMiss == "" {
-    if armWriteRecv(bl, recv) < 0 { break }
-    if mapUnionForArmTest(arms[k]) < 0 {
-      irLMiss("arm walk arm")
-      break
-    }
-    if armWriteRecv(bl, recv) < 0 { break }
-    const mheap = armHeapOf(arms[k])
-    const loc = armWrapLocal(arms[k])
-    if mheap < 0 || loc < 0 {
-      irLMiss("arm walk arm")
-      break
-    }
-    boxPayloadAs(mheap)
-    fbLocalSet(loc)
-    lw.irVars[n.awVars[k]].vSlot = loc
-    const marks = mapUnionForArmEnter(s, arms, k, loc)
-    if marks.length == 0 {
-      irLMiss("arm walk value box")
-      break
-    }
-    lwFrames.push(-1)
-    body(n.awArms[k], false, -1, false)
-    mapUnionForArmLeave(marks)
     fbElse()
     k = k + 1
   }
@@ -5289,206 +5250,402 @@ export function mapRecvGlobalIx(recvIx: i32, fnIx: i32): i32 {
   return globalIndexOfSid(sidOfNode(recvIx))
 }
 
-// `SForIn`: legacy's walk (`forInPlainWhy`) in `emitForInStmt`'s order: its loop record at the
-// element variable's slot, the list stored, its header hoist, the cursor, the body's index hoists,
-// the IR's body in each unrolled copy and the rolled loop, and the scope closed.
+// A walk's locals and storage: its variable and cursor, the backing's array type, and the list or map
+// its backing and length are fields of. `wkBack` and `wkLen` hold those read once ahead of the loop,
+// else -1; a string holds its backing and its end there.
+type Walk = {
+  wkVar: i32,
+  wkCur: i32,
+  wkHdr: i32,
+  wkHdrTy: i32,
+  wkBackFld: i32,
+  wkLenFld: i32,
+  wkArr: i32,
+  wkStr: boolean,
+  wkMap: boolean,
+  wkBack: i32,
+  wkLen: i32,
+  // The packed width and code point `__utf8_dec__` answered, whose width steps the cursor.
+  wkPk: i32,
+  // The view a list may be: a scalar list's source kind, or a reference list's row; else -1.
+  wkSv: i32,
+  wkRv: i32,
+  // The reference list's storage row, else -1.
+  wkRow: i32,
+  // The trip count of a string's or set's second name, whose cursor counts otherwise; else -1.
+  wkTrip: i32,
+}
+
+// `SForIn`: the operand held, the cursor and any hoist set, then the unrolled copies' loop and the
+// rolled one, each around the body.
 function forIn(n: SForIn, pending: i32[]) {
-  if n.xfLu { return forInListUnion(n, pending) }
-  const fnIx = lw.irAt
-  if n.xfAt < 0 { return irLMiss("walk node") }
-  const s = nodeAt(n.xfAt)
-  if !(s is ForIn) { return irLMiss("walk node") }
-  const ek = forInElemKind(s.fiIter, fnIx)
-  if ek == null { return irLMiss("walk element") }
-  const vSlot = declaredSlotOfDecl(s.fiDecl1)
-  if vSlot < 0 { return irLMiss("walk slot") }
-  const lp = forInLoopAt(
-    s,
-    fnIx,
-    vSlot,
-    ek,
-    forInStringSrc(s.fiIter, fnIx),
-    forInU8Src(s.fiIter, fnIx),
-  )
-  if lp == null { return irLMiss("walk backing") }
-  if n.xfMap >= 0 {
-    if lp.mapRecv < 0 || mapRecvGlobalIx(lp.mapRecv, fnIx) != n.xfMap {
-      return irLMiss("walk map")
+  const s = if n.xfAt >= 0 { nodeAt(n.xfAt) } else { null }
+  const v = varSlot(n.xfVar)
+  if !(s is ForIn) || v < 0 { return irLMiss("walk node") }
+  const w = walkOpen(n, v, pending)
+  if w == null { return irLMiss("walk storage") }
+  if n.xfVar2 >= 0 && !n.xfPairVal && (w.wkStr || w.wkMap) {
+    w.wkTrip = strI32Slot()
+    fbI32Const(0)
+    fbLocalSet(w.wkTrip)
+  }
+  const h = irLoopHoistOpen(-1, s.fiBody, s.fiDecl1, s.fiDecl2)
+  if h < 0 { return irLMiss("walk hoists") }
+  const cont = blockHasContinueFor(s.fiBody, s.fiLabel, false)
+  fbBlock(64)
+  lwFrames.push(n.xfBrk)
+  const marks = tempMarks()
+  if n.xfHoist == "unroll" && repPrim(varRepOf(n.xfVar)) != "null" {
+    walkCopies(n, w, cont, marks)
+  }
+  fbLoop(64)
+  lwFrames.push(n.xfCont)
+  fbLocalGet(w.wkCur)
+  walkLen(w)
+  fbI32Bin(78) // i32.ge_s
+  fbBrIf(1)
+  const seq = if w.wkMap && gMapDeletes { walkSkipDead(n, w) } else { -1 }
+  if walkBind(n, w) < 0 { return -1 }
+  tempMarksRestore(marks)
+  walkBody(n, cont)
+  if seq >= 0 { emitForInMapResync(w.wkHdr, w.wkCur, seq, n.xfRow) }
+  if w.wkStr {
+    fbLocalGet(w.wkCur)
+    fbLocalGet(w.wkPk)
+    fbI32Const(24)
+    fbI32Bin(118) // i32.shr_u
+    fbI32Bin(106)
+    fbLocalSet(w.wkCur)
+  } else {
+    localStep(w.wkCur, 1)
+  }
+  if w.wkTrip >= 0 { localStep(w.wkTrip, 1) }
+  fbBr(0)
+  lwFrames.pop()
+  fbEnd()
+  lwFrames.pop()
+  fbEnd()
+  loopHoistClose(h)
+  return 0
+}
+
+// The walk's body, in a block a `continue` leaves where the step follows it.
+function walkBody(n: SForIn, cont: boolean) {
+  if cont {
+    fbBlock(64)
+    lwFrames.push(n.xfCont)
+  }
+  body(n.xfBody, false, -1, false)
+  if cont {
+    lwFrames.pop()
+    fbEnd()
+  }
+  return 0
+}
+
+// Local `l` raised by `k`.
+function localStep(l: i32, k: i32) {
+  fbLocalGet(l)
+  fbI32Const(k)
+  fbI32Bin(106) // i32.add
+  fbLocalSet(l)
+  return 0
+}
+
+// The walk's operand written and held, its cursor at its start and its hoist read; null where the
+// operand's rep names no storage.
+function walkOpen(n: SForIn, v: i32, pending: i32[]): Walk | null {
+  const lr = opRepOf(n.xfList)
+  const map = n.xfMap >= 0 || !(repNodeAt(lr) is RList) && repPrim(lr) == null
+  const w: Walk = {
+    wkVar: v,
+    wkCur: v + 1,
+    wkHdr: v + 2,
+    wkHdrTy: -1,
+    wkBackFld: 0,
+    wkLenFld: 1,
+    wkArr: -1,
+    wkStr: repPrim(lr) == "str",
+    wkMap: map,
+    wkBack: -1,
+    wkLen: -1,
+    wkPk: -1,
+    wkSv: -1,
+    wkRv: -1,
+    wkRow: -1,
+    wkTrip: -1,
+  }
+  if map {
+    if n.xfMap >= 0 {
+      irLSettle(pending)
+      globalRead(n.xfMap, n.xfMapNonNull)
+    } else {
+      cond(n.xfList, pending)
     }
-    irLSettle(pending)
-    globalRead(n.xfMap, n.xfMapNonNull)
-    mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(s.fiIter, fnIx, lp)
-  } else if lp.mapRecv >= 0 {
-    // A receiver read as an operand (a local, or a global the builder reads narrowed to its map)
-    // is written where legacy's stash writes it, then recovered.
-    cond(n.xfList, pending)
-    mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(s.fiIter, fnIx, lp)
+    cmSlot = n.xfRow
+    fbRefAsNonNull()
+    if n.xfSnap { mapWalkClone() }
+    w.wkHdr = heapStashSlot(cmMapTy())
+    w.wkHdrTy = cmMapTy()
+    w.wkBackFld = if n.xfVals { MF_VALS } else { MF_KEYS }
+    w.wkLenFld = MF_COUNT
+    w.wkArr = if n.xfVals { mvValsBackOf(n.xfRow) } else { cmKeysBack() }
+    fbLocalSet(w.wkHdr)
   } else {
     cond(n.xfList, pending)
-    if svSyncRecv(s.fiIter, fnIx) < 0 { return irLMiss("walk list") }
-    forInListStore(s.fiIter, fnIx, lp)
-  }
-  forInHeaderHoist(s, fnIx, lp)
-  emitForInCursorInit(lp)
-  // A second name is the local legacy's walk binds it at (`forInPairSlotOf`).
-  const pair = s.fiVar2 != ""
-  if pair && (n.xfVar2 < 0 || varSlot(n.xfVar2) != lp.pIdx) {
-    return irLMiss("walk pair slot")
-  }
-  if lp.hasPair && !lp.pairIsVal {
-    if stmtAssignsName(s.fiBody, s.fiVar2) { lp.pCtr = strI32Slot() }
-    fbI32Const(0)
-    fbLocalSet(if lp.pCtr >= 0 { lp.pCtr } else { lp.pIdx })
-  }
-  const h = irLoopHoistOpen(-1, s.fiBody, s.fiDecl1, s.fiDecl2)
-  if h < 0 { return irLMiss("walk hoists") }
-  scopeBind(s.fiVar, vSlot)
-  if pair { scopeBind(s.fiVar2, forInPairSlotOf(vSlot)) }
-  let d0 = fc.ctrlDepth
-  forInBreakOpen(s)
-  const kb = walkFrames(n, d0)
-  // The unrolled copies, each the IR's body over the element its copy binds.
-  const c = forInCopiesOf(s, fnIx, lp)
-  const marks = tempMarks()
-  if c != null {
-    d0 = fc.ctrlDepth
-    forInCopiesHead(c)
-    const kh = walkFrames(n, d0)
-    let k = 0
-    while k < PARTIAL_UNROLL_COPIES {
-      d0 = fc.ctrlDepth
-      forInCopyOpen(s, c, k)
-      const kc = walkFrames(n, d0)
-      tempMarksRestore(marks)
-      body(n.xfBody, false, -1, false)
-      framesPop(kc)
-      if c.hasCont { fbEnd(); fc.loopContDepth.pop(); fc.loopContLabel.pop() }
-      k = k + 1
+    if w.wkStr {
+      walkStrOpen(w)
+      return w
     }
-    framesPop(kh)
-    fc.emitLetCursor = c.cur0
-    fbLocalGet(c.cursor)
-    fbI32Const(PARTIAL_UNROLL_COPIES)
-    fbI32Bin(106)
-    fbLocalSet(c.cursor)
-    fbBr(0)
-    fbEnd()
-    fbEnd()
+    const ln = repNodeAt(lr)
+    if n.xfRow >= 0 {
+      w.wkRow = n.xfRow
+      w.wkHdrTy = rlWrapIdx[n.xfRow]
+      w.wkArr = rlBackIdx[n.xfRow]
+      if refViewMay(n.xfRow) {
+        w.wkRv = n.xfRow
+        fbCall(refViewSyncFn(n.xfRow))
+      }
+    } else {
+      const hs = listRepHeaps(lr)
+      if hs.length != 2 { return null }
+      w.wkHdrTy = hs[0]
+      w.wkArr = hs[1]
+      const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
+      w.wkSv = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
+      if w.wkSv >= 0 { fbCall(gHelpSvSync[w.wkSv]) }
+    }
+    fbLocalSet(w.wkHdr)
+    if n.xfHoist != "none" {
+      w.wkSv = -1
+      w.wkRv = -1
+      const back = heapStashSlot(w.wkArr)
+      const len = strI32Slot()
+      fbLocalGet(w.wkHdr)
+      fbStructGet(w.wkHdrTy, 0)
+      fbLocalSet(back)
+      walkLen(w)
+      fbLocalSet(len)
+      w.wkBack = back
+      w.wkLen = len
+    }
   }
-  d0 = fc.ctrlDepth
-  const seq = forInRolledOpen(s, lp)
-  if seq == -2 { return irLMiss("walk loop") }
-  const kr = walkFrames(n, d0)
-  tempMarksRestore(marks)
-  body(n.xfBody, false, -1, false)
-  framesPop(kr)
-  framesPop(kb)
-  if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
-    fbEnd()
-    fc.loopContDepth.pop()
-    fc.loopContLabel.pop()
-  }
-  if seq >= 0 { emitForInMapResync(lp.fiMap, lp.iIdx, seq, lp.mwShape) }
-  emitForInStep(lp)
-  fbBr(0)
-  fbEnd()
-  fc.loopContDepth.pop()
-  fc.loopContLabel.pop()
-  fbEnd()
-  fc.loopBrkDepth.pop()
-  fc.loopBrkLabel.pop()
-  loopHoistClose(h)
-  if pair { scopeUnbind() }
-  scopeUnbind()
-  return 0
-}
-
-// `SForIn` over a union of lists' box (`xfLu`): the box in the walk's list slot, then one loop
-// whose bound and element are each read off the arm the box holds, the cursor stepped before the
-// body as legacy's union walk steps it.
-function forInListUnion(n: SForIn, pending: i32[]) {
-  const fnIx = lw.irAt
-  if n.xfAt < 0 { return irLMiss("walk node") }
-  const s = nodeAt(n.xfAt)
-  if !(s is ForIn) { return irLMiss("walk node") }
-  const lp = luForWalkPlanOf(s, fnIx)
-  if lp.lbWhy != "" { return irLMiss("walk list union") }
-  const vSlot = declaredSlotOfDecl(s.fiDecl1)
-  const vIdx = varSlot(n.xfVar)
-  if vSlot < 0 || vIdx < 0 { return irLMiss("walk slot") }
-  const iIdx = vIdx + 1
-  const lIdx = vIdx + 2
-  const pair = s.fiVar2 != ""
-  if pair && (n.xfVar2 < 0 || varSlot(n.xfVar2) != vIdx + 3) {
-    return irLMiss("walk pair slot")
-  }
-  cond(n.xfList, pending)
-  fbLocalSet(lIdx)
   fbI32Const(0)
-  fbLocalSet(iIdx)
-  const h = irLoopHoistOpen(-1, s.fiBody, s.fiDecl1, s.fiDecl2)
-  if h < 0 { return irLMiss("walk hoists") }
-  scopeBind(s.fiVar, vSlot)
-  if pair { scopeBind(s.fiVar2, forInPairSlotOf(vSlot)) }
-  const d0 = fc.ctrlDepth
-  forInBreakOpen(s)
-  fbLoop(64) // 0x03 loop, void
-  fc.loopContDepth.push(fc.ctrlDepth)
-  fc.loopContLabel.push(s.fiLabel)
-  const k = walkFrames(n, d0)
-  fbLocalGet(iIdx)
-  luForLenChain(lIdx, lp.lbPlan, 0)
-  fbI32Bin(78) // 0x4e i32.ge_s
-  fbBrIf(1)
-  if luForElemChain(lIdx, iIdx, lp.lbPlan, 0) < 0 {
-    return irLMiss("walk element")
-  }
-  fbLocalSet(vIdx)
-  if pair {
-    fbLocalGet(iIdx)
-    fbLocalSet(vIdx + 3)
-  }
-  fbLocalGet(iIdx)
-  fbI32Const(1)
-  fbI32Bin(106) // 0x6a i32.add
-  fbLocalSet(iIdx)
-  body(n.xfBody, false, -1, false)
-  framesPop(k)
-  fbBr(0)
-  fbEnd()
-  fc.loopContDepth.pop()
-  fc.loopContLabel.pop()
-  fbEnd()
-  fc.loopBrkDepth.pop()
-  fc.loopBrkLabel.pop()
-  loopHoistClose(h)
-  if pair { scopeUnbind() }
-  scopeUnbind()
+  fbLocalSet(w.wkCur)
+  return w
+}
+
+// A string on the stack held as its backing and its end, the cursor at its start.
+function walkStrOpen(w: Walk) {
+  w.wkBack = strBackSlot()
+  w.wkLen = strI32Slot()
+  w.wkPk = strI32Slot()
+  fbLocalTee(w.wkHdr)
+  fbStrBack()
+  fbLocalSet(w.wkBack)
+  fbLocalGet(w.wkHdr)
+  fbStrStart()
+  fbLocalTee(w.wkCur)
+  fbLocalGet(w.wkHdr)
+  fbStrLen()
+  fbI32Bin(106)
+  fbLocalSet(w.wkLen)
   return 0
 }
 
-// Pushes a frame for each block legacy opened past depth `d0`: the walk's break block and its
-// current continue target carry its labels. Returns the count, for `framesPop`.
-function walkFrames(n: SForIn, d0: i32): i32 {
-  return loopFrames(n.xfBrk, n.xfCont, d0)
+// What the walk's cursor runs to.
+function walkLen(w: Walk) {
+  if w.wkLen >= 0 { return fbLocalGet(w.wkLen) }
+  fbLocalGet(w.wkHdr)
+  if w.wkSv >= 0 { return fbCall(gHelpSvLen[w.wkSv]) }
+  if w.wkRv >= 0 { return fbCall(refViewLenFn(w.wkRv)) }
+  fbStructGet(w.wkHdrTy, w.wkLenFld)
+  return 0
 }
 
-// Pushes a frame for each block legacy opened past depth `d0`: its innermost break block and
-// continue target carry labels `brk` and `cont`. Returns the count, for `framesPop`.
-function loopFrames(brk: i32, cont: i32, d0: i32): i32 {
-  const brkAt = if fc.loopBrkDepth.length > 0 { fc.loopBrkDepth[fc.loopBrkDepth.length - 1] } else { -1 }
-  const contAt = if fc.loopContDepth.length > 0 { fc.loopContDepth[fc.loopContDepth.length - 1] } else { -1 }
+// The element `k` past the cursor into the walk's variable.
+function walkElem(n: SForIn, w: Walk, k: i32): i32 {
+  if w.wkSv >= 0 || w.wkRv >= 0 {
+    fbLocalGet(w.wkHdr)
+  } else if w.wkBack >= 0 {
+    fbLocalGet(w.wkBack)
+  } else {
+    fbLocalGet(w.wkHdr)
+    fbStructGet(w.wkHdrTy, w.wkBackFld)
+  }
+  fbLocalGet(w.wkCur)
+  if k > 0 {
+    fbI32Const(k)
+    fbI32Bin(106)
+  }
+  if w.wkSv >= 0 {
+    fbCall(gHelpSvGet[w.wkSv])
+  } else if w.wkRv >= 0 {
+    fbCall(refViewGetFn(w.wkRv))
+  } else {
+    fbArrayGet(w.wkArr)
+  }
+  if repHeldNonNull(varRepOf(n.xfVar)) {
+    fbRefAsNonNull()
+    if w.wkRow >= 0 && emitStaleBoxRetag(w.wkRow) < 0 { return -1 }
+  }
+  fbLocalSet(w.wkVar)
+  return 0
+}
+
+// The rep variable `v` is held at.
+function varRepOf(v: i32): i32 { return lw.irVars[v].vRep }
+
+// Whether a value of rep `r` is a reference that is never null, which an element slot, nullable for
+// its default, holds as nullable.
+function repHeldNonNull(r: i32): boolean {
+  const n = repNodeAt(r)
+  // A boxed nullable's null is a tag.
+  if n is RNullable { return n.rnDisc == 4 }
+  return valtypeOf(r) < 0
+    && repPrim(r) != "null"
+    && !(n is RAtom)
+    && !repSubWord(r)
+}
+
+// The walk's variables at the cursor.
+function walkBind(n: SForIn, w: Walk): i32 {
+  if w.wkStr {
+    fbLocalGet(w.wkBack)
+    fbRefAsNonNull()
+    fbLocalGet(w.wkCur)
+    fbLocalGet(w.wkLen)
+    fbCall(helpUtf8DecFn())
+    fbLocalTee(w.wkPk)
+    fbI32Const(16777215) // 0x00ffffff, the code point
+    fbI32Bin(113)
+    fbLocalSet(w.wkVar)
+  } else if repPrim(varRepOf(n.xfVar)) != "null" {
+    // A `null[]`'s element is never read: its variable is null from its default.
+    if walkElem(n, w, 0) < 0 { return -1 }
+  }
+  if n.xfVar2 < 0 || repPrim(varRepOf(n.xfVar2)) == "null" { return 0 }
+  if n.xfPairVal {
+    cmSlot = n.xfRow
+    fbLocalGet(w.wkHdr)
+    fbStructGet(w.wkHdrTy, MF_VALS)
+    fbLocalGet(w.wkCur)
+    fbArrayGet(mvValsBackOf(n.xfRow))
+    if repHeldNonNull(varRepOf(n.xfVar2)) { fbRefAsNonNull() }
+  } else {
+    fbLocalGet(if w.wkTrip >= 0 { w.wkTrip } else { w.wkCur })
+  }
+  const s = varSlot(n.xfVar2)
+  fbLocalSet(if s >= 0 { s } else { ownedSlot(n.xfVar2) })
+  return 0
+}
+
+// Past a deleted entry to the next trip; else the local its sequence is held in for the resync after
+// the body, or -1 over a copy, which nothing compacts.
+function walkSkipDead(n: SForIn, w: Walk): i32 {
+  fbLocalGet(w.wkHdr)
+  fbStructGet(w.wkHdrTy, MF_LIVE)
+  fbLocalGet(w.wkCur)
+  fbArrayGet(aTy())
+  fbI32Eqz()
+  fbIf(64)
+  localStep(w.wkCur, 1)
+  fbBr(1)
+  fbEnd()
+  if n.xfSnap { return -1 }
+  const seq = mapSeqSaveSlot()
+  fbLocalGet(w.wkHdr)
+  fbStructGet(w.wkHdrTy, MF_SEQS)
+  fbLocalGet(w.wkCur)
+  fbArrayGet(ia64Ty())
+  fbLocalSet(seq)
+  return seq
+}
+
+// The body's copies, each over the element its place in the trip binds, looped while a whole trip
+// remains; the rolled loop walks the rest.
+function walkCopies(n: SForIn, w: Walk, cont: boolean, marks: TempMarks) {
+  const lim = strI32Slot()
+  fbLocalGet(w.wkLen)
+  fbI32Const(PARTIAL_UNROLL_COPIES - 1)
+  fbI32Bin(107) // i32.sub: a length is never negative, so this cannot wrap
+  fbLocalSet(lim)
+  fbBlock(64)
+  fbLoop(64)
+  lwFrames.push(-1)
+  lwFrames.push(-1)
+  fbLocalGet(w.wkCur)
+  fbLocalGet(lim)
+  fbI32Bin(78) // i32.ge_s
+  fbBrIf(1)
+  const cur0 = fc.emitLetCursor
   let k = 0
-  while d0 + k < fc.ctrlDepth {
-    const at = d0 + 1 + k
-    lwFrames.push(
-      if at == brkAt { brk } else if at == contAt { cont } else { -1 },
-    )
+  while k < PARTIAL_UNROLL_COPIES {
+    fc.emitLetCursor = cur0
+    walkElem(n, w, k)
+    tempMarksRestore(marks)
+    walkBody(n, cont)
     k = k + 1
   }
-  return k
+  fc.emitLetCursor = cur0
+  localStep(w.wkCur, PARTIAL_UNROLL_COPIES)
+  fbBr(0)
+  fbEnd()
+  fbEnd()
+  lwFrames.pop()
+  lwFrames.pop()
+  return 0
+}
+
+// The map on the stack as a copy of it: its keys, values and live flags copied, the rest shared.
+function mapWalkClone() {
+  const m = heapStashSlot(cmMapTy())
+  fbLocalSet(m)
+  const flds = [MF_KEYS, MF_VALS, MF_LIVE]
+  const tys = [cmKeysBack(), mvValsBackOf(cmSlot), aTy()]
+  const held: i32[] = []
+  let k = 0
+  while k < flds.length {
+    const t = heapStashSlot(tys[k])
+    const src = heapStashSlot(tys[k])
+    fbLocalGet(m)
+    fbStructGet(cmMapTy(), flds[k])
+    fbLocalSet(src)
+    cloneLen(m, src, flds[k])
+    fbArrayNewDefault(tys[k])
+    fbLocalSet(t)
+    fbLocalGet(t)
+    fbI32Const(0)
+    fbLocalGet(src)
+    fbI32Const(0)
+    cloneLen(m, src, flds[k])
+    fbArrayCopy(tys[k], tys[k])
+    held.push(t)
+    k = k + 1
+  }
+  for t in held {
+    fbLocalGet(t)
+    fbRefAsNonNull()
+  }
+  const rest = if gMapDeletes { [MF_INDEX, MF_COUNT, MF_SIZE, MF_SEQS, MF_NEXT] } else { [MF_INDEX, MF_COUNT, MF_SIZE] }
+  for f in rest {
+    fbLocalGet(m)
+    fbStructGet(cmMapTy(), f)
+  }
+  fbStructNew(cmMapTy())
+  return 0
+}
+
+// The entries `mapWalkClone` copies of field `f`, held in `src`: the map's count, or every live flag.
+function cloneLen(m: i32, src: i32, f: i32) {
+  if f == MF_LIVE {
+    fbLocalGet(src)
+    fbArrayLen()
+    return 0
+  }
+  fbLocalGet(m)
+  fbStructGet(cmMapTy(), MF_COUNT)
+  return 0
 }
 
 // The temps' definition and use marks, so a body lowered once per unrolled copy defines and uses
@@ -9697,28 +9854,6 @@ function emitNullRetTail(p: NullRet | null) {
   return 0
 }
 
-// After a walk's list value: a narrowed nullable list recovered, then stored in the list temp.
-function forInListStore(iterIx: i32, fnIx: i32, lp: ForInLoop): i32 {
-  // A NARROWED nullable-list iterable keeps its nullable slot at EVERY element kind — the
-  // i32-list niche, a distinct-backing scalar list and a ref array alike; the `#l` temp is
-  // non-null, so recover first (checker-guarded). See `nulRecvNeedsRecover`.
-  if nulRecvNeedsRecover(iterIx, fnIx) { fbRefAsNonNull() }
-  fbLocalSet(lp.lIdx)
-  return 0
-}
-
-// With the walk's box pushed, its tag tested against arm `m`'s, opening the arm's `if`, as
-// `emitMapUnionForArm` writes it; -1, writing nothing, when the arm has no tag.
-function mapUnionForArmTest(m: i32): i32 {
-  const t = listIsArmTag(m)
-  if t < 0 { return -1 }
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(t)
-  fbI32Bin(70) // 0x46 i32.eq
-  fbIf(64)
-  return 0
-}
-
 // The override marks `armSiteArmEnter` pushed, innermost last, two per arm.
 const armOvMarks: i32[] = []
 
@@ -9989,60 +10124,6 @@ function bundleMemberPickOf(arg: i32, m: i32, fnIx: i32): BundlePick {
     bpKey: "",
   }
   return pk
-}
-
-// The walk's cursor start into `lp.iIdx`: 0, or for a string source its start in backing
-// coordinates, with the backing, the exit bound and the decoder's packed width in slots of
-// their own (`lp.fiSBack`, `lp.fiSEnd`, `lp.fiSPk`), so the loop runs no `struct.get`.
-function emitForInCursorInit(lp: ForInLoop) {
-  if lp.strSrc {
-    lp.fiSBack = strBackSlot()
-    lp.fiSEnd = strI32Slot()
-    // the packed `(width << 24) | cp` `__utf8_dec__` returns: the loop variable is still a
-    // code point, but the stride is now data-dependent, so the width must survive the body
-    // to reach the increment. Its own slot per loop, so a nested `for cp in t` cannot clobber it.
-    lp.fiSPk = strI32Slot()
-    fbLocalGet(lp.lIdx)
-    fbStrBack()
-    fbLocalSet(lp.fiSBack)
-    fbLocalGet(lp.lIdx)
-    fbStrStart()
-    fbLocalGet(lp.lIdx)
-    fbStrLen()
-    fbI32Bin(106) // 0x6a i32.add — the one-past-the-end backing offset
-    fbLocalSet(lp.fiSEnd)
-    fbLocalGet(lp.lIdx)
-    fbStrStart()
-  } else {
-    fbI32Const(0)
-  }
-  fbLocalSet(lp.iIdx)
-}
-
-// `emitForInLoop`'s step: cursor += <stride>, one element for every source but a string, which
-// strides by the UTF-8 width of the sequence just decoded, parked in the high byte of `fiSPk`
-// (never 0). A key walk's pair index advances too, on the path the BODY ran, so a deleted
-// entry does not consume one.
-function emitForInStep(lp: ForInLoop) {
-  const iIdx = lp.iIdx
-  fbLocalGet(iIdx)
-  if lp.strSrc {
-    fbLocalGet(lp.fiSPk)
-    fbI32Const(24)
-    fbI32Bin(118) // 0x76 i32.shr_u
-  } else {
-    fbI32Const(1)
-  }
-  fbI32Bin(106) // 0x6a i32.add
-  fbLocalSet(iIdx)
-  if lp.hasPair && !lp.pairIsVal {
-    let pStep = lp.pIdx
-    if lp.pCtr >= 0 { pStep = lp.pCtr }
-    fbLocalGet(pStep)
-    fbI32Const(1)
-    fbI32Bin(106) // 0x6a i32.add
-    fbLocalSet(pStep)
-  }
 }
 
 function userGlobalWriteClass(gi: i32, c: GlobalCtx): GlobalWriteClass {

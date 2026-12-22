@@ -11,7 +11,6 @@ import {
   BreakStmt,
   Call,
   ContinueStmt,
-  ForIn,
   ForRange,
   FuncDecl,
   Ident,
@@ -62,16 +61,7 @@ import {
   unwrapParen,
 } from "./emit_base"
 import { numLexFitsI32, numLexIsFloat, parseI32 } from "./emit_bignum"
-import {
-  emitFail,
-  emitFailAt,
-  mapKeysBackTyOfKey,
-  mapKeysWrapTyOfKey,
-  mvValsBackOf,
-  mvValsWrapOf,
-  pkBackAt,
-  pkWrapAt,
-} from "./emit_bytes"
+import { emitFail, emitFailAt, pkBackAt, pkWrapAt } from "./emit_bytes"
 import { ctxTyAt, nodeTyAt } from "./emit_capture_frames"
 import {
   arrElemLitUnionTy,
@@ -80,7 +70,6 @@ import {
   arrLitIsStr,
   arrLitNumKind,
   arrLitRowSlotIn,
-  envSlotShift,
   exprArray,
   exprIsLitAtom,
   exprListRep,
@@ -89,12 +78,6 @@ import {
   exprStringArray,
   exprU8Array,
   exprUnion,
-  forInMapRecv,
-  forInMapSnaps,
-  forInMapValsSlot,
-  forInPairElemKind,
-  forInPairIsMapVal,
-  forInPairValsSlot,
   globalLetOfRead,
   listElemRepIsRow,
   listIsRecvTyOf,
@@ -213,13 +196,8 @@ import {
   sHeapIdx,
   sSuperAt,
 } from "./emit_state"
-import { valKeyWalkCode } from "./map_shapes"
 import { rlElemTyIxAt } from "./emit_struct_order"
-import {
-  forInWalksMapValues,
-  forRangeStepIsConst,
-  instanceTyOf,
-} from "./emit_ty_canon"
+import { forRangeStepIsConst, instanceTyOf } from "./emit_ty_canon"
 import {
   f32PushScr,
   f64PushScr,
@@ -235,7 +213,6 @@ import { rlElemUnionName } from "./emit_union_registry"
 import {
   exprListCellBuildKind,
   exprListCellBuildSlot,
-  forInStringSrc,
   scalarListElemKind,
   scalarListElemOfListKind,
 } from "./emit_value_sites"
@@ -1217,255 +1194,9 @@ function rangeConstInitOf(x: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The loop record of `for` statement `s` over element kind `ek`, its first slot `vSlot`: the
-// cursor, list temp and pair slots after it, the pair's kinds and types, the map receiver and
-// the backing (`forInBackingOf`). Null when a ref list has no row.
-// The declared slot of a walk's second name: past the element at `vSlot`, its cursor and its list.
-export function forInPairSlotOf(vSlot: i32): i32 { return vSlot + 3 }
-
-export function forInLoopAt(
-  s: ForIn,
-  fnIx: i32,
-  vSlot: i32,
-  ek: VKind,
-  strSrc: boolean,
-  u8Src: boolean,
-): ForInLoop | null {
-  const pairName = s.fiVar2
-  const hasPair = pairName != ""
-  const iSlot = vSlot + 1
-  const lSlot = vSlot + 2
-  let pSlot = -1
-  if hasPair { pSlot = forInPairSlotOf(vSlot) }
-  let paramN = 0
-  if fnIx >= 0 {
-    const fn = nodeAt(fnIx)
-    if fn is FuncDecl { paramN = fn.fnParams.length + envSlotShift(fnIx) }
-  }
-  const vIdx = paramN + vSlot
-  const iIdx = paramN + iSlot
-  const lIdx = paramN + lSlot
-  const pIdx = paramN + pSlot
-  // A map's second name is its VALUE; every other iterable's is a dense INDEX. The slot is
-  // the vals list's when there is one, and the plain i32 list's for a mono-value map.
-  const pairValsSlot = forInPairValsSlot(s.fiIter, fnIx)
-  const pairIsVal = hasPair && forInPairIsMapVal(s.fiIter, fnIx)
-  let pairBackTy = -1
-  if pairValsSlot >= 0 { pairBackTy = mvValsBackOf(pairValsSlot) }
-  else if pairIsVal { pairBackTy = aTy() }
-  // A map pair's value recovers non-null at exactly the element kinds the loop var does, or
-  // one spelling recovers and the other traps on a stored null.
-  const pairEk = forInPairElemKind(s.fiIter, fnIx)
-  const pairRecover = pairIsVal && pairEk != null && forInElemRecovers(pairEk)
-  const fb: ForInBacking = {
-    wrapTy: -1,
-    backTy: -1,
-    hKind: "list",
-    hSlot: 0,
-    hOk: true,
-  }
-  if forInBackingOf(s, fnIx, ek, u8Src, fb) < 0 { return null }
-  const mapRecv = forInMapRecv(s.fiIter, fnIx)
-  const lp: ForInLoop = {
-    ek: ek,
-    strSrc: strSrc,
-    hasPair: hasPair,
-    pairIsVal: pairIsVal,
-    pairEk: pairEk,
-    pairRecover: pairRecover,
-    pairBackTy: pairBackTy,
-    vIdx: vIdx,
-    iIdx: iIdx,
-    lIdx: lIdx,
-    pIdx: pIdx,
-    pCtr: -1,
-    fiHBack: -1,
-    fiHLen: -1,
-    fiSv: -1,
-    fiRv: false,
-    fiSBack: -1,
-    fiSEnd: -1,
-    fiSPk: -1,
-    mapRecv: mapRecv,
-    fiSnap: mapRecv >= 0 && forInMapSnaps(s.fiIter, fnIx),
-    mwShape: -1,
-    fiMap: -1,
-    wrapTy: fb.wrapTy,
-    backTy: fb.backTy,
-    hKind: fb.hKind,
-    hSlot: fb.hSlot,
-    fiHOk: fb.hOk,
-    hdrL: lIdx,
-    hdrTy: fb.wrapTy,
-    backFld: 0,
-    lenFld: 1,
-  }
-  return lp
-}
-
-// The walked list's wrapper and backing types, and the lazy-frame kind and ref slot of its
-// backing for the header hoist; `hOk` false where the walked list is a map's, not a list
-// wrapper of its own.
-type ForInBacking = {
-  wrapTy: i32,
-  backTy: i32,
-  hKind: ListKind,
-  hSlot: i32,
-  hOk: boolean,
-}
-
-// Writes into `fb` the backing of a `for`-in over element kind `ek`; `fb` arrives holding -1.
-// Returns -1 when a ref list has no row, else 0.
-function forInBackingOf(
-  s: ForIn,
-  fnIx: i32,
-  ek: VKind,
-  u8Src: boolean,
-  fb: ForInBacking,
-) {
-  // A walk of a value-keyed map's keys reads the key type's own list, the map's `keys`.
-  const vk = valKeyWalkCode(
-    forInMapRecv(s.fiIter, fnIx),
-    forInWalksMapValues(s.fiIter, fnIx),
-  )
-  if vk >= 0 {
-    fb.wrapTy = mapKeysWrapTyOfKey(vk)
-    fb.backTy = mapKeysBackTyOfKey(vk)
-    if fb.backTy < 0 { return -1 }
-    fb.hOk = false
-    return 0
-  }
-  if ek == "str" || ek == "nulstr" {
-    // `string[]` and `(string | null)[]` share one backing (`$mkList` / `$mkArr`, whose
-    // element slot is nullable either way) and differ ONLY in the loop var: `str` recovers
-    // each element non-null below, `nulstr` keeps the raw `(ref null $aTypeIdx)` so a null
-    // element is a value the body can test rather than a trap.
-    fb.wrapTy = mkListTy()
-    fb.backTy = mkArrTy()
-    fb.hKind = "strlist"
-  } else if (
-    ek == "struct"
-    || ek == "variant"
-    || ek == "nulvariant"
-    || ek == "union"
-    || ek == "nulstruct"
-    || ek == "list"
-    || ek == "nullist"
-    || ek == "strlist"
-    || ek == "f64list"
-    || ek == "i64list"
-    || ek == "f32list"
-    || ek == "v128list"
-    || ek == "u8list"
-    || ek == "nulstrlist"
-    || ek == "nulf64list"
-    || ek == "nuli64list"
-    || ek == "nulf32list"
-    || ek == "nulv128list"
-    || ek == "nulu8list"
-    || ek == "closure"
-    || ek == "nulclosure"
-    || ek == "reflist"
-    || ek == "nulreflist"
-    || ek == "map"
-    || ek == "nulmap"
-  ) {
-    // a struct ref list, a union-box element list, a nullable-struct element list, a
-    // closure element list, a nested-array scalar inner list, or a nested ref array: the
-    // wrapper/backing are this ref-list slot's. All recover each element non-null except
-    // the nullable niches. A struct-valued map walk reads its mv slot's vals list instead.
-    const fimv = forInMapValsSlot(s.fiIter, fnIx)
-    if fimv >= 0 {
-      fb.wrapTy = mvValsWrapOf(fimv)
-      fb.backTy = mvValsBackOf(fimv)
-      fb.hOk = false
-    } else {
-      const rslot = refListSlotOfExpr(s.fiIter, fnIx)
-      if rslot < 0 { return refListRowRefused(s.fiIter) }
-      fb.wrapTy = rlWrapIdx[rslot]
-      fb.backTy = rlBackIdx[rslot]
-      fb.hKind = "reflist"
-      fb.hSlot = rslot
-    }
-  } else if ek == "f64" || ek == "i64" || ek == "f32" || ek == "v128" {
-    // A scalar f64/i64/f32/v128 element list: the wrapper/backing come from the descriptor, and
-    // `array.get <back>` yields the scalar directly (no `ref.as_non_null`).
-    fb.wrapTy = scalarListWrap(ek, exprPackedRow(s.fiIter, fnIx))
-    fb.backTy = scalarListBack(ek, exprPackedRow(s.fiIter, fnIx))
-    fb.hKind = listIdxKindOf(ek)
-  } else if u8Src {
-    // The packed byte list — the same descriptor pair, keyed on the `#l` temp's kind rather
-    // than the loop var's (which is `"i32"`, shared with the i32 list and the string walk).
-    const fr = exprPackedRow(s.fiIter, fnIx)
-    fb.wrapTy = scalarListWrap("u8list", fr)
-    fb.backTy = scalarListBack("u8list", fr)
-    fb.hKind = "u8list"
-    fb.hSlot = fr
-  } else {
-    fb.backTy = aTy()
-    // A string walk reads the string's own array, so only an i32 list needs the wrapper.
-    if !forInStringSrc(s.fiIter, fnIx) { fb.wrapTy = lTy() }
-  }
-  return 0
-}
-
-// What a `for`-in walk's loop reads from its setup: the element and pair kinds, the loop's
-// locals, the hoisted header and string bounds, the map stash, and the backing's types.
-export type ForInLoop = {
-  ek: VKind,
-  strSrc: boolean,
-  hasPair: boolean,
-  pairIsVal: boolean,
-  pairEk: VKind | null,
-  pairRecover: boolean,
-  pairBackTy: i32,
-  vIdx: i32,
-  iIdx: i32,
-  lIdx: i32,
-  pIdx: i32,
-  pCtr: i32,
-  fiHBack: i32,
-  fiHLen: i32,
-  fiSv: i32,
-  fiRv: boolean,
-  fiSBack: i32,
-  fiSEnd: i32,
-  fiSPk: i32,
-  mapRecv: i32,
-  fiSnap: boolean,
-  mwShape: i32,
-  fiMap: i32,
-  wrapTy: i32,
-  backTy: i32,
-  hKind: ListKind,
-  hSlot: i32,
-  fiHOk: boolean,
-  // The walk's holder: the local and struct type its backing and length are read from each step,
-  // by field. A list is its own temp and wrapper (backing 0, length 1); a map is its stash and its
-  // struct (its keys or values backing, and `count`).
-  hdrL: i32,
-  hdrTy: i32,
-  backFld: i32,
-  lenFld: i32,
-}
-
-// The element kinds whose loop var is a non-null ref recovered from a nullable slot.
-export function forInElemRecovers(ek: VKind): boolean {
-  return ek == "str"
-    || ek == "struct"
-    || ek == "variant"
-    || ek == "union"
-    || ek == "list"
-    || ek == "strlist"
-    || ek == "f64list"
-    || ek == "i64list"
-    || ek == "f32list"
-    || ek == "v128list"
-    || ek == "u8list"
-    || ek == "closure"
-    || ek == "reflist"
-    || ek == "map"
-}
+// What a list walk reads once ahead of its loop: nothing, its backing and length, or those with the
+// body's copies unrolled over them.
+export type ForInHoist = "none" | "header" | "unroll"
 
 // Whether list literal `ix` is delivered to a list whose element reps as the atom: its
 // contextual type at this instance, or a minted run's holder; a literal with no record is not.

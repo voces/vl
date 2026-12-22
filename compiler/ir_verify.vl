@@ -82,6 +82,7 @@ import {
   RListFitIs,
   RListGet,
   RListIsAcross,
+  RArmElem,
   RListLen,
   RListNew,
   RListNewDefault,
@@ -644,6 +645,7 @@ function rhsResultRep(r: Rhs): i32 {
       RListFitIs |
       RListGet |
       RListIsAcross |
+      RArmElem |
       RListLen |
       RListNew |
       RListNewDefault |
@@ -1509,6 +1511,19 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         return fail(2, at, "a length of a non-list, non-string")
       }
       if dst >= 0 && dst != vfI32 { return fail(2, at, "a length is an i32") }
+      0
+    }
+    RArmElem => {
+      use(r.aeV, at)
+      use(r.aeIx, at)
+      if !repIsBoxShaped(opRep(r.aeV)) || opRep(r.aeIx) != vfI32 {
+        return fail(2, at, "an arm's element is read off a box at an i32")
+      }
+      const ln = repNodeAt(repNodeOfTy(r.aeTy))
+      const want = if r.aeLen { vfI32 } else if ln is RList { ln.rlsElem } else { -1 }
+      if dst >= 0 && dst != (if repSubWord(want) { vfI32 } else { want }) {
+        return fail(2, at, "an arm's element is not at its list's element rep")
+      }
       0
     }
     RMapOp => {
@@ -2638,15 +2653,14 @@ function stmt(id: i32, prev: i32) {
           er = mapWalkValRep(mrep)
           if n.xfVar >= 0 && n.xfVar < vf.irVars.length {
             const vr = vf.irVars[n.xfVar].vRep
-            if vr == vfI32 || vr == vfStr { er = vr }
+            const en = repNodeAt(er)
+            const past = en is RNullable && en.rnInner == vr
+            if vr == vfI32 || vr == vfStr || past { er = vr }
           }
         } else {
           er = if mapKeyRep(n.xfKeyRep, n.xfKeyCode) { n.xfKeyRep } else { -1 }
         }
       }
-      // A union-of-lists walk reads its box, each element boxed into the variable's union or
-      // converted to its scalar or string.
-      if n.xfLu { er = luWalkElemRep(n) }
       if n.xfVar < 0 || n.xfVar >= vf.irVars.length || er < 0 {
         return fail(
           2,
@@ -3118,6 +3132,7 @@ function rhsReadsList(r: Rhs): boolean {
       RListEmptyArms |
       RListFitIs |
       RListIsAcross |
+      RArmElem |
       RListLen |
       RListNew |
       RListNewDefault |
@@ -3701,17 +3716,6 @@ function intSelArgsWrong(r: RNumIntr): boolean {
     if repPrim(opRep(a)) != want { return true }
   }
   return false
-}
-
-// The rep a union-of-lists walk `n` (`xfLu`) binds where it reads a box: its variable's box, that
-// box's boxed `T | null` (the null one more tag), or a flat walk's scalar or string; else -1.
-function luWalkElemRep(n: SForIn): i32 {
-  const vr = if n.xfVar >= 0 && n.xfVar < vf.irVars.length { vf.irVars[n.xfVar].vRep } else { -1 }
-  const vn = if vr >= 0 { repNodeAt(vr) } else { null }
-  const boxVar = vn is RBox
-    || vn is RNullable && vn.rnDisc == 4
-    || vr >= 0 && repPrim(vr) != null
-  return if repNodeAt(opRep(n.xfList)) is RBox && boxVar { vr } else { -1 }
 }
 
 // The record field read `r` reads from: its receiver's rep, or, for a shared template member's,

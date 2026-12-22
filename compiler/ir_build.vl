@@ -1,4 +1,5 @@
 import { instReadsHeldUnwritten } from "./inst_built_row"
+import { isArmTagOfTy } from "./emit_obj_lit_fits"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
@@ -24,6 +25,7 @@ import {
   RDeliver,
   oiOf,
   ovOf,
+  DBox,
 } from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
@@ -49,6 +51,9 @@ import {
   njMembersOf,
   njMembersOfTy,
   variantRowArmOf,
+  armHeapOf,
+  listArmWalks,
+  listIsArmTag,
 } from "./emit_plan_union"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
@@ -58,6 +63,7 @@ import {
   eqRepUnionClaimed,
   eqRepValClaimed,
   listRepHeaps,
+  eqRepKind,
 } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
 import { irDce } from "./ir_dce"
@@ -66,6 +72,7 @@ import {
   injectRecArm,
   injectRecPlan,
   unionBankRetagOf,
+  recArmTagIn,
 } from "./ir_union"
 import {
   PLAN_BUNDLE,
@@ -188,6 +195,8 @@ import {
   mfCallbackSigOf,
   nulUnitPlaceReadAt,
   spreadGroupConverts,
+  forInHoistOf,
+  listFitShadowIsRef,
 } from "./wasmEmit"
 import {
   exprValueTyAt,
@@ -196,12 +205,11 @@ import {
   letOpenCallTy,
   lmForUnionArms,
   objLitBuildVariantRow,
+  ctnArmsAt,
+  forInPairIsMapVal,
+  luForUnionIter,
 } from "./emit_classify"
-import {
-  mapUnionForKnownArm,
-  mapUnionForPairTy,
-  mapValuesAreKeys,
-} from "./wasmEmit"
+import { mapUnionForPairTy, mapValuesAreKeys } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
 import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
@@ -593,7 +601,6 @@ import {
   fnCloFeOf,
   fnValueArmOf,
   fnValueFeOf,
-  forInPlainWhy,
   forRangeArm,
   forRangeRolledBlock,
   forRangeStaticStep,
@@ -624,7 +631,6 @@ import {
   listFitIsPlanOf,
   listOpRecvHeldPlan,
   luForWalkElemTy,
-  luForWalkPlanOf,
   lvTailAssigns,
   mapFilterWhy,
   mapGetArmOf,
@@ -1146,6 +1152,7 @@ import {
   uFieldStart,
   uTags,
   uVarTyIx,
+  LBK_REF,
 } from "./emit_state"
 import {
   PLACE_REP_NONE,
@@ -22028,35 +22035,98 @@ function mapWalkReadsValues(iter: i32): boolean {
   return c is Member && c.memProp == "values"
 }
 
-// A walk of a union of maps' box (`emitMapUnionFor`): per arm, the walk built over the arm's
-// payload variable, the iterable read as it and typed at the arm (`SArmWrite`).
+// Statement `n`'s body as its own node list, with `break` leaving to `brk` and `continue` to `cont`.
+function forInBody(n: ForIn, brk: i32, cont: i32, fb: i32[]) {
+  ibLoopName.push(n.fiLabel)
+  ibLoopBrk.push(brk)
+  ibLoopCont.push(cont)
+  const body = nodeAt(n.fiBody)
+  if body is Block {
+    stmtRun(fb, body.blkStmts)
+  } else {
+    stmt(fb, n.fiBody, NO_SIBS, -1)
+  }
+  ibLoopName.pop()
+  ibLoopBrk.pop()
+  ibLoopCont.pop()
+  return 0
+}
+
+// The box at `iter`, written once into a local of its own that each arm of a walk at `ix` reads.
+function walkBoxVar(b: i32[], iter: i32, ix: i32): i32 {
+  const v = irBExpr(b, iter)
+  if ibMiss != "" { return -1 }
+  const r = irBOpRep(v)
+  if !repIsBoxShaped(r) {
+    irBMiss("for in union box rep")
+    return -1
+  }
+  const u = irVarNew(ib, r, heldTy(nodeTyAt(iter, ibFnIx)), "local", -1)
+  irBNode(b, { asDst: u, asSrc: v }, -1, ibNoValue, ix)
+  return u
+}
+
+// Bodies `arms`, one per container type of `tys`, as a chain of tests of the tag in box variable
+// `u`; the last is untested, as the box holds one of them. With `out` at least 0 each arm ends by
+// writing it.
+function walkArmChain(
+  b: i32[],
+  u: i32,
+  tys: i32[],
+  arms: i32[][],
+  out: i32,
+  ix: i32,
+) {
+  let rest = arms[arms.length - 1]
+  let k = arms.length - 2
+  while k >= 0 {
+    const lk: i32[] = []
+    const o: Opnd = ovOf(u)
+    const c = irBLetTempTy(
+      lk,
+      { teV: o, teTag: listIsArmTag(tys[k]) },
+      ix,
+      ibBool,
+      TY_BOOL,
+    )
+    const link = sIf(c, arms[k], rest, out, true)
+    link.siAtDst = out >= 0 && repIsBoxShaped(ib.irVars[out].vRep)
+    irBNode(
+      lk,
+      link,
+      if out >= 0 { ib.irVars[out].vTy } else { -1 },
+      if out >= 0 { ib.irVars[out].vRep } else { ibNoValue },
+      ix,
+    )
+    rest = lk
+    k = k - 1
+  }
+  for x in rest { b.push(x) }
+  return 0
+}
+
+// A walk of a union of maps' box: per arm, the walk built over the arm's payload variable, the
+// iterable read as it and typed at the arm, its pair's value delivered into the value union.
 function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
   if ibArmRecvVar >= 0 { return skip("for in map union nested") }
   const arms = lmForUnionArms(n.fiIter, ibFnIx)
-  if mapUnionForKnownArm(n.fiIter) >= 0 {
-    return skip("for in map union known arm")
-  }
   const recv = unwrapParen(n.fiIter)
-  if recv < 0 || recv >= P.nodes.length || !(nodeAt(recv) is Ident) {
-    return skip("for in map union receiver")
-  }
-  const v = irBExpr(b, recv)
-  if ibMiss != "" { return 0 }
-  if (
-    !(v is OVar)
-    || v.ov < 0
-    || ib.irVars[v.ov].vKind == "temp" && !recvReadsAgain(recv)
-  ) {
-    return skip("for in map union receiver")
-  }
+  const u = walkBoxVar(b, recv, ix)
+  if u < 0 { return 0 }
   const pairTy = if n.fiVar2 != "" { mapUnionForPairTy(arms) } else { -1 }
   const bodies: i32[][] = []
-  const vars: i32[] = []
   for m in arms {
     const pr = repNodeOfTy(m)
-    if pr < 0 { return skip("for in map union arm") }
+    const heap = armHeapOf(m)
+    if pr < 0 || heap < 0 || listIsArmTag(m) < 0 {
+      return skip("for in map union arm")
+    }
     const pv = irVarNew(ib, pr, m, "local", -1)
     const ab: i32[] = []
+    const o: Opnd = ovOf(u)
+    const un: DUnbox = { duKind: -1, duHeap: heap, duNul: false }
+    const po = irDeliver(ab, o, un, ix, pr, m)
+    irBNode(ab, { asDst: pv, asSrc: po }, -1, ibNoValue, ix)
     const mark = luOvEnter(n.fiIter, m)
     ibArmRecvIx = recv
     ibArmRecvVar = pv
@@ -22066,16 +22136,8 @@ function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
     luOvLeave(mark)
     if ibMiss != "" { return 0 }
     bodies.push(ab)
-    vars.push(pv)
   }
-  irBNode(
-    b,
-    { awV: v, awAt: ix, awArms: bodies, awVars: vars },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
+  return walkArmChain(b, u, arms, bodies, -1, ix)
 }
 
 // A `for` statement along legacy's walk (`forInPlainWhy`, a hoisted one included): the list
@@ -22098,13 +22160,14 @@ function forInStmtAt(
   }
   // A walk of a collection nothing writes, read narrowed, walks a fresh empty one: no iteration.
   if unwrittenReadRowIn(n.fiIter, ibFnIx) >= 0 { return 0 }
-  const why = forInPlainWhy(n, ix, ibFnIx)
+  if luForUnionIter(n.fiIter, ibFnIx) { return forInListUnion(b, n, ix) }
   // A walk in an expression-position arm takes its node-pinned slots (`declSlotTake`), which
   // the lowering's declared slot names where the two agree.
-  const pinned = why == "pinned slot"
-    && declSlotPinned(ix) == declaredSlotOfDecl(n.fiDecl1)
-  if why == "list union" { return forInListUnion(b, n, ix) }
-  if why != "" && why != "hoisted" && !pinned { return skip("for in " + why) }
+  const pin = declSlotPinned(ix)
+  if pin >= 0 && pin != declaredSlotOfDecl(n.fiDecl1) {
+    return skip("for in pinned slot")
+  }
+  if listFitShadowIsRef(n.fiIter, ibFnIx) { return skip("for in shadow") }
   // A map walk's operand is its receiver, whose keys or values list the lowering reads.
   const mr = forInMapRecv(n.fiIter, ibFnIx)
   const g = if mr >= 0 { mapGlobalOf(mr) } else { -1 }
@@ -22129,10 +22192,7 @@ function forInStmtAt(
   const ln = repNodeAt(lr)
   const lpr = repPrim(lr)
   let er = -1
-  if ln is RList {
-    const se = elemPlaceRepAt(lr, ibFnIx)
-    er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
-  }
+  if ln is RList { er = walkElemRep(lr) }
   if lpr != null && lpr == "str" { er = repNodeOfTy(TY_I32) }
   if mr >= 0 { er = repNodeOfTy(elemOfIterableTyAt(n.fiIter, ibFnIx)) }
   if er < 0 { return skip("for in operand coercion") }
@@ -22146,7 +22206,10 @@ function forInStmtAt(
   // A held map's walk (`forInMapRecv`'s head) reads each value at the slot's rep, not the checked one's.
   const held = vals && hv < 0 && mr != n.fiIter
   const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
-  if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
+  // One tested to hold no null (`m is {[K]: V}`) is read past the slot's.
+  const mvn = if mvr >= 0 { repNodeAt(mvr) } else { null }
+  const past = mvn is RNullable && mvn.rnInner == er
+  if mvr >= 0 && !past && (held || mvn is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
   const keyCode = if keyRep >= 0 { valKeyWalkCode(mr, forInWalksMapValues(n.fiIter, ibFnIx)) } else { -1 }
   if keyRep >= 0 && !mapKeyRep(keyRep, keyCode) {
@@ -22154,7 +22217,7 @@ function forInStmtAt(
   }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
     const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
-    if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
+    if !past && er != mapWalkValRep(mrep) { return skip("for in map element rep") }
   }
   const v = irBLoopVar(n.fiDecl1, er, if hv >= 0 { hv } else { repTyOf(er) })
   if v < 0 || ib.irVars[v].vRep != er { return skip("for in variable rep") }
@@ -22164,39 +22227,39 @@ function forInStmtAt(
   // A second name binds a sequence's index, an i32, or a map's value at its type's rep
   // (`forInBindTy`): legacy's walk writes either into the pair slot, which the body reads.
   let v2 = -1
+  // Inside a union of maps' arm walk the arm's own value is delivered into the value union the name
+  // holds.
+  let raw = -1
   if n.fiVar2 != "" {
-    // Inside a union of maps' arm walk the value is boxed into the value union the name holds.
-    const pr = repNodeOfTy(
-      if walkPair >= 0 { walkPair } else { forInBindTy(readContainerTyAt(n.fiIter, ibFnIx), true) },
-    )
+    const pt = forInBindTy(readContainerTyAt(n.fiIter, ibFnIx), true)
+    const pr = repNodeOfTy(if walkPair >= 0 { walkPair } else { pt })
     if mr < 0 && pr != repNodeOfTy(TY_I32) { return skip("for in pair rep") }
     v2 = irBLoopVar(n.fiDecl2, pr, repTyOf(pr))
     if v2 < 0 || ib.irVars[v2].vRep != pr {
       return skip("for in pair variable rep")
     }
+    if walkPair >= 0 && repNodeOfTy(pt) != pr {
+      raw = irVarNew(ib, repNodeOfTy(pt), pt, "local", -1)
+    }
   }
   const brk = labelNew()
   const cont = labelNew()
-  ibLoopName.push(n.fiLabel)
-  ibLoopBrk.push(brk)
-  ibLoopCont.push(cont)
   const fb: i32[] = []
-  const body = nodeAt(n.fiBody)
-  if body is Block {
-    stmtRun(fb, body.blkStmts)
-  } else {
-    stmt(fb, n.fiBody, NO_SIBS, -1)
+  if raw >= 0 {
+    const ro: Opnd = ovOf(raw)
+    const rt = ib.irVars[raw].vTy
+    const w = walkElemInto(fb, ro, rt, ib.irVars[v2].vRep, walkPair, ix)
+    if ibMiss != "" { return 0 }
+    irBNode(fb, { asDst: v2, asSrc: w }, -1, ibNoValue, ix)
   }
-  ibLoopName.pop()
-  ibLoopBrk.pop()
-  ibLoopCont.pop()
+  forInBody(n, brk, cont, fb)
   if ibMiss != "" { return 0 }
   irBNode(
     b,
     {
       xfList: l,
       xfVar: v,
-      xfVar2: v2,
+      xfVar2: if raw >= 0 { raw } else { v2 },
       xfBody: fb,
       xfAt: ix,
       xfBrk: brk,
@@ -22206,7 +22269,10 @@ function forInStmtAt(
       xfVals: vals,
       xfKeyRep: keyRep,
       xfKeyCode: keyCode,
-      xfLu: false,
+      xfRow: if mr >= 0 { mapRecvShapeOf(mr, ibFnIx) } else if ln is RList && eqRepKind(lr) == LBK_REF { refListSlotOfExpr(n.fiIter, ibFnIx) } else { -1 },
+      xfPairVal: v2 >= 0 && forInPairIsMapVal(n.fiIter, ibFnIx),
+      xfSnap: mr >= 0 && mr != n.fiIter,
+      xfHoist: if ln is RList { forInHoistOf(n, ibFnIx) } else { "none" },
     },
     -1,
     ibNoValue,
@@ -22215,68 +22281,153 @@ function forInStmtAt(
   return 0
 }
 
-// A walk of a union of lists' box (`luForWalkPlanOf`), the body built once: the lowering reads each
-// element off the arm the box holds, boxed into the element union or converted to the flat kind.
-function forInListUnion(b: i32[], n: ForIn, ix: i32) {
-  const lp = luForWalkPlanOf(n, ibFnIx)
-  if lp.lbWhy != "" { return skip("for in list union arm") }
-  const l = irBExpr(b, n.fiIter)
-  if ibMiss != "" { return 0 }
-  if !(repNodeAt(irBOpRep(l)) is RBox) {
-    return skip("for in list union box rep")
+// The rep a walk of list rep `lr` reads each element at: a sub-word element widened to an i32.
+function walkElemRep(lr: i32): i32 {
+  const e = elemPlaceRepAt(lr, ibFnIx)
+  return if repSubWord(e) { repNodeOfTy(TY_I32) } else { e }
+}
+
+// Value `v`, of type `t`, of a container arm delivered at the walk's element type `et` of rep `dst`:
+// an atom as its string first, a reference that may be null under its own tag or the null's, and a
+// number a literal set `et` holds narrowed to it.
+function walkElemInto(
+  b: i32[],
+  v: Opnd,
+  t: i32,
+  dst: i32,
+  et: i32,
+  ix: i32,
+): Opnd {
+  const r = irBOpRep(v)
+  if r == dst { return irConvert(b, v, dst, et, ix) }
+  const texts = tyLitMemberTexts(t)
+  if texts.length > 0 {
+    const st = if atomNullable(r) { mkNullableTy(TY_STR) } else { TY_STR }
+    const op: DAtomStr = { dsTexts: texts, dsNul: atomNullable(r) }
+    const w = irDeliver(b, v, op, ix, repNodeOfTy(st), st)
+    return walkElemInto(b, w, st, dst, et, ix)
   }
+  if !heldAsBox(dst) || heldAsBox(r) {
+    // A number read off an arm stored wider than the literal set, or apart from it.
+    const sk = numKindOf(r)
+    const dk = numKindOf(dst)
+    if sk > 0 && dk > 0 && !numWidensExactly(sk, dk) {
+      const op: DWiden = { dwSrc: sk, dwDst: dk, dwBack: false }
+      return irDeliver(b, v, op, ix, dst, et)
+    }
+    return irConvert(b, v, dst, et, ix)
+  }
+  const n = repNodeAt(r)
+  if repPrim(r) == "str" || n is RNullable && n.rnDisc == 1 {
+    const nul = n is RNullable
+    const e = nonNullTy(t)
+    const tag = isArmTagOfTy(e)
+    const op: DBox = {
+      dxArm: if nul { "nulRef" } else { "atom" },
+      dxKind: if !nul { 2 } else if tag >= 0 { tag } else { recArmTagIn(e, et) },
+      dxSrc: -1,
+      dxSelf: false,
+      dxTexts: [],
+      dxAt: -1,
+      dxFree: false,
+    }
+    return irDeliver(b, v, op, ix, dst, et)
+  }
+  return irConvert(b, v, dst, et, ix)
+}
+
+// What the list box variable `u` holds, read by its arm of `tys`: its length where `et` is -1, else
+// its element at cursor `cur`, delivered at the walk's element type `et`.
+function walkArmReads(
+  b: i32[],
+  u: i32,
+  tys: i32[],
+  cur: Opnd,
+  et: i32,
+  ix: i32,
+): Opnd {
+  const len = et < 0
+  const ty = if len { TY_I32 } else { et }
+  const rep = repNodeOfTy(ty)
+  const out = irVarNew(ib, rep, ty, "local", -1)
+  const arms: i32[][] = []
+  for m in tys {
+    const ab: i32[] = []
+    const o: Opnd = ovOf(u)
+    const vr = if len { rep } else { walkElemRep(repNodeOfTy(m)) }
+    const r: Rhs = { aeV: o, aeIx: cur, aeTy: m, aeLen: len }
+    const v = irBLetTempTy(ab, r, ix, vr, repTyOf(vr))
+    const w = if len { v } else { walkElemInto(ab, v, tyArrayElemIx(m), rep, et, ix) }
+    if ibMiss != "" { return w }
+    irBNode(ab, { asDst: out, asSrc: w }, -1, ibNoValue, ix)
+    arms.push(ab)
+  }
+  walkArmChain(b, u, tys, arms, out, ix)
+  const oo: Opnd = ovOf(out)
+  return oo
+}
+
+// A walk of a union of lists' box, the body built once: each trip reads the length and the element
+// off the arm the box holds, the element delivered into the element union.
+function forInListUnion(b: i32[], n: ForIn, ix: i32) {
+  const arms = ctnArmsAt(nodeTyAt(n.fiIter, ibFnIx))
   const et = luForWalkElemTy(n, ibFnIx)
   const er = repNodeOfTy(et)
-  // A box walk binds the element union's box; a flat one the scalar or string each element becomes.
-  const elemOk = if lp.lbPlan.destKind == "union" { repNodeAt(er) is RBox || boxedNullable(er) } else { repPrim(er) != null }
-  if !elemOk { return skip("for in list union element rep") }
+  if er < 0 { return skip("for in list union element") }
+  for m in arms {
+    if !listArmWalks(m) { return skip("for in list union arm") }
+  }
+  const u = walkBoxVar(b, n.fiIter, ix)
+  if u < 0 { return 0 }
   const v = irBLoopVar(n.fiDecl1, er, et)
   if v < 0 || ib.irVars[v].vRep != er { return skip("for in variable rep") }
+  const ri = repNodeOfTy(TY_I32)
   let v2 = -1
   if n.fiVar2 != "" {
-    const pr = repNodeOfTy(TY_I32)
-    v2 = irBLoopVar(n.fiDecl2, pr, TY_I32)
-    if v2 < 0 || ib.irVars[v2].vRep != pr {
+    v2 = irBLoopVar(n.fiDecl2, ri, TY_I32)
+    if v2 < 0 || ib.irVars[v2].vRep != ri {
       return skip("for in pair variable rep")
     }
   }
+  const iv = irVarNew(ib, ri, TY_I32, "local", -1)
+  const i: Opnd = ovOf(iv)
+  irBNode(b, { asDst: iv, asSrc: oiOf(ri, 0) }, -1, ibNoValue, ix)
   const brk = labelNew()
-  const cont = labelNew()
-  ibLoopName.push(n.fiLabel)
-  ibLoopBrk.push(brk)
-  ibLoopCont.push(cont)
-  const fb: i32[] = []
-  const body = nodeAt(n.fiBody)
-  if body is Block {
-    stmtRun(fb, body.blkStmts)
-  } else {
-    stmt(fb, n.fiBody, NO_SIBS, -1)
-  }
-  ibLoopName.pop()
-  ibLoopBrk.pop()
-  ibLoopCont.pop()
-  if ibMiss != "" { return 0 }
+  const top = labelNew()
+  const lb: i32[] = []
+  const l = walkArmReads(lb, u, arms, i, -1, ix)
+  const c = irBLetTempTy(
+    lb,
+    { poOp: "le", poArgs: [l, i] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const exit: IrNode = { brLabel: brk, brHas: false, brVal: c }
   irBNode(
-    b,
-    {
-      xfList: l,
-      xfVar: v,
-      xfVar2: v2,
-      xfBody: fb,
-      xfAt: ix,
-      xfBrk: brk,
-      xfCont: cont,
-      xfMap: -1,
-      xfMapNonNull: false,
-      xfVals: false,
-      xfKeyRep: -1,
-      xfKeyCode: -1,
-      xfLu: true,
-    },
+    lb,
+    sIf(c, [irNodeNew(ib, exit, -1, ibNoValue, ix)], [], -1, false),
     -1,
     ibNoValue,
     ix,
   )
+  const e = walkArmReads(lb, u, arms, i, et, ix)
+  if ibMiss != "" { return 0 }
+  irBNode(lb, { asDst: v, asSrc: e }, -1, ibNoValue, ix)
+  if v2 >= 0 { irBNode(lb, { asDst: v2, asSrc: i }, -1, ibNoValue, ix) }
+  const nx = irBLetTempTy(
+    lb,
+    { poOp: "add", poArgs: [i, oiOf(ri, 1)] },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(lb, { asDst: iv, asSrc: nx }, -1, ibNoValue, ix)
+  forInBody(n, brk, top, lb)
+  if ibMiss != "" { return 0 }
+  irBNode(lb, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
+  const lp = irNodeNew(ib, { lpLabel: top, lpBody: lb }, -1, ibNoValue, ix)
+  irBNode(b, { bkLabel: brk, bkBody: [lp], bkOut: -1 }, -1, ibNoValue, ix)
   return 0
 }
 
