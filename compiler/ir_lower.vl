@@ -4,45 +4,40 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
-import { keyHasPrefix } from "./check_places"
-import { isObjTyAtClosedOf } from "./check_list_union"
-import { nodeTyIxOf } from "./check_node_tys"
-import { isArmSetKind } from "./check_relate_core"
-import { tyIsNumericBox, tyNumLitMemberTexts, tyPeelNul } from "./tyquery"
-import {
-  TyLit,
-  TyObj,
-  numLitUnionBaseTy,
-  objFieldType,
-  tyAt,
-  tyLitMemberTexts,
-  tySame,
-  tyToStrUser,
-} from "./check_types"
 import {
   IS_ALWAYS,
   IS_ARM,
-  IS_NEVER,
   IS_NULL,
   IS_PART,
   IS_ROOT,
   IS_TEST,
   IsClass,
+  KEY_OP_IDENT,
+  eqRecField,
+  eqRecRow,
+  eqRepNullSentinel,
+  eqRepNumKind,
+  eqRepWrapIdx,
+  eqRowRepFn,
+  eqUnionSide,
   helpIsFn,
+  helpKeyFn,
+  isBoxKind,
   isBoxed,
-  isClassesOf,
-  isFieldRep,
-  isFieldTys,
+  isCastWhy,
   isInnerRep,
   isLitImm,
+  isLitTexts,
   isMapHeap,
-  isMembers,
+  isMs,
   isOneClass,
   isOneField,
   isOnlyClass,
   isPlan,
-  isStoredAs,
-} from "./ir_is"
+  isWhyNot,
+  listRepHeaps,
+  mapValKeyLocal,
+} from "./ir_eq"
 import {
   capturedNulListCellRead,
   catListKindOfBin,
@@ -565,17 +560,6 @@ export {
   svSyncRecv,
 } from "./wasmEmit"
 import { irInlFnOf } from "./ir_inline"
-import {
-  KEY_OP_IDENT,
-  eqRecField,
-  eqRecRow,
-  eqRepNullSentinel,
-  eqRepNumKind,
-  eqRepWrapIdx,
-  eqRowRepFn,
-  eqUnionSide,
-  helpKeyFn,
-} from "./ir_eq"
 import { instInlFrameSet } from "./inst_src"
 import {
   strViewCacheSlot,
@@ -630,9 +614,8 @@ import {
   RRecord,
   RepDesc,
   RpPrim,
-  armOwnArmsOf,
   atomArmBuilt,
-  boxTagOfTy,
+  castTestedTyAt,
   mapShapeKeyKind,
   nodeIsBoxShaped,
   nullBoxTag,
@@ -788,6 +771,7 @@ import {
   ForIn,
   ForRange,
   FuncDecl,
+  IS_FIT_ARM,
   Ident,
   IfStmt,
   ImportDecl,
@@ -899,6 +883,7 @@ import {
   idxSpanOn,
   initBitOf,
   isArmOf,
+  isOperandTyAt,
   isRecvStageRep,
   isTestedTyAt,
   listFitGrowOf,
@@ -1050,7 +1035,6 @@ import {
   unionSinkBase,
   variantHeap,
 } from "./emit_state"
-import { listRepHeaps, mapValKeyLocal } from "./ir_eq"
 import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
@@ -1063,7 +1047,6 @@ import {
   sharedFieldArmNullable,
   sharedFieldArmSetTexts,
   sharedFieldValueArm,
-  unionTyOfRecv,
 } from "./emit_obj_lit_fits"
 import { sFieldMapShape, sFieldRefSlot } from "./emit_shape_rows"
 import { buildTimeValue, ioArmTail } from "./mem_layout"
@@ -2808,7 +2791,7 @@ function rhs(r: Rhs, tail: boolean) {
       }
       if !staged { irLOpnd(v) }
     }
-    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyIxOf(r.akAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
+    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyAt(r.akAt, lw.irAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
     RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
     RRetag => irLOpnd(r.rgV)
     RCopy => irLOpnd(r.cpV)
@@ -3742,31 +3725,28 @@ function hoistedReadKnown(ix: i32): boolean {
     && hoistedReadKnown(unwrapParen(m.memObj))
 }
 
-// Type test `is` at node `at` over operand `o`, by the one plan (`ir_is.vl:isPlan`).
+// Type test `is` at node `at` over operand `o`, by the one plan (`ir_eq.vl:isPlan`).
 function isLower(o: Opnd, at: i32): i32 {
   const n = nodeAt(at)
   if !(n is IsExpr) { return irLMiss("type test node") }
-  // An instance holds a number at its argument's type, yet tests it at the declared one (T3.3).
-  const d = isObjTyAtClosedOf(at)
-  const v = if d >= 0 && tyIsNumericBox(d) { d } else { nodeTyAt(unwrapParen(n.isObj), lw.irAt) }
+  const v = isOperandTyAt(at, lw.irAt)
   const t = isTestedTyAt(at, lw.irAt)
-  // The checker's test for the one arm whose fields it then reads (`recPartFitBuild`).
-  const x = nodeAt(unwrapParen(n.isObj))
-  const arm = x is Ident && keyHasPrefix(x.identName, "$rf")
-  return isLowerTys(o, v, t, if arm { IS_ARM } else { IS_ROOT })
-}
-
-// The type of the operand cast `at` reads.
-function castObjTy(at: i32): i32 {
-  const n = nodeAt(at)
-  return if n is AsExpr { nodeTyAt(unwrapParen(n.asObj), lw.irAt) } else { -1 }
+  if n.isFit == IS_FIT_ARM { return isLowerTys(o, v, t, IS_ARM) }
+  const why = isWhyNot(at, v, opRepOf(o), t, lw.irAt)
+  return if why != "" { emitFailAt(why, at) } else { isLowerTys(o, v, t, IS_ROOT) }
 }
 
 // Whether operand `o`, of type `v`, belongs to type `t`, as a bool; the operand is read once.
 function isLowerTys(o: Opnd, v: i32, t: i32, mode: i32): i32 {
   if v < 0 || t < 0 { return irLMiss("type test type") }
   irLOpnd(o)
-  return isTail(isMembers([v]), opRepOf(o), isMembers([t]), o, mode)
+  return isTail(isMs(v), opRepOf(o), isMs(t), o, mode)
+}
+
+// The type of the operand cast `at` reads.
+function castObjTy(at: i32): i32 {
+  const n = nodeAt(at)
+  return if n is AsExpr { nodeTyAt(unwrapParen(n.asObj), lw.irAt) } else { -1 }
 }
 
 // The test of the value on the stack, of members `ms` at rep `r`, against `ts`: a constant, one
@@ -3783,11 +3763,10 @@ function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
   const c = isOneClass(ms, r, ts, mode)
   if c != null { return isOneTail(c, r) }
   const b = if isBoxed(r) { isOnlyClass(ms, r, ts, mode) } else { null }
-  const nm = if b != null { isOneField(b) } else { "" }
-  const vt = if nm != "" { repLocalValtype(r, repTyOf(r)) } else { [] }
-  const tt = if b != null { tyAt(b.icTs[0]) } else { null }
-  const fi = if b != null && nm != "" { sFieldIndex(eqRecRow(b.icRep), nm) } else { -1 }
-  if b == null || vt.length == 0 || !(tt is TyObj) || fi < 0 {
+  const p1 = if b != null { isOneField(b) } else { null }
+  const vt = if p1 != null { repLocalValtype(r, repTyOf(r)) } else { [] }
+  const fi = if b != null && p1 != null { sFieldIndex(eqRecRow(b.icRep), p1.ipName) } else { -1 }
+  if b == null || p1 == null || vt.length == 0 || fi < 0 {
     fbCall(helpIsFn(ms, r, ts, mode))
     return 0
   }
@@ -3800,14 +3779,7 @@ function isTail(ms: i32[], r: i32, ts: i32[], o: Opnd | null, mode: i32): i32 {
   if again && o is OVar { irLOpnd(o) } else { fbLocalGet(slot) }
   boxPayloadAs(recHeapOf(b.icRep))
   fbStructGet(recHeapOf(b.icRep), fi)
-  const ft = isMembers([objFieldType(tt, nm)])
-  const rc = isTail(
-    isFieldTys(b.icMs, nm),
-    isFieldRep(b.icRep, nm),
-    ft,
-    null,
-    IS_PART,
-  )
+  const rc = isTail(p1.ipMs, p1.ipRep, p1.ipTs, null, IS_PART)
   fbElse()
   fbI32Const(0)
   fbEnd()
@@ -3831,14 +3803,17 @@ function isOneTail(c: IsClass, r: i32): i32 {
     if c.icTag != IS_NULL { fbI32Eqz() }
     return 0
   }
-  const lt = tyAt(c.icTs[0])
-  if !(lt is TyLit) {
+  const lit = isLitImm(c.icRep, c.icTs[0])
+  if lit == null {
     fbCall(helpIsFn(c.icMs, r, c.icTs, IS_PART))
     return 0
   }
-  irLOpnd(isLitImm(c.icRep, lt))
+  // The literal at the class's number kind, then i64.eq, f64.eq, f32.eq or i32.eq.
   const k = eqRepNumKind(c.icRep)
-  // i64.eq, f64.eq, f32.eq, i32.eq
+  if k == 3 { fbI64Const((lit >> 32) as% i32, lit as% i32) }
+  else if k == 4 { fbF64ConstBits(lit) }
+  else if k == 5 { fbF32ConstBits(lit) }
+  else { fbI32Const(lit as% i32) }
   fbI32Bin(
     if k == 3 { 81 } else if k == 4 { 97 } else if k == 5 { 91 } else { 70 },
   )
@@ -3852,43 +3827,29 @@ function isCast(o: Opnd, at: i32, tested: boolean): i32 {
   const n = nodeAt(at)
   if !(n is AsExpr) { return irLMiss("cast node") }
   const v = castObjTy(at)
-  const nt = nodeTyIxOf(at)
-  const t = if n.asMode == "null" { tyPeelNul(nt) } else { nt }
+  const nt = nodeTyAt(at, lw.irAt)
   const r = opRepOf(o)
   const d = i32At(lwBuildDst, lwBuildDst.length - 1)
   const out = if d >= 0 { lw.irVars[d].vRep } else { repNodeOfTy(nt) }
   const vt = repValueValtype(r, v)
-  if v < 0 || t < 0 || vt.length == 0 { return irLMiss("cast type") }
-  if isBoxed(r) && !isBoxed(out) {
-    for c in isClassesOf(isMembers([v]), r, isMembers([t]), IS_ROOT) {
-      if c.icAns != IS_NEVER
-        && c.icTag != nullBoxTag()
-        && !isStoredAs(c.icRep, c.icMs[0], out, t) {
-        return emitFailAt(
-          "emitProgram: `as "
-            + tyToStrUser(t)
-            + "` cannot yield member "
-            + tyToStrUser(c.icMs[0])
-            + " here: it is stored apart from the target; test the value with `is` and convert it",
-          at,
-        )
-      }
-    }
-  }
+  if v < 0 || nt < 0 || vt.length == 0 { return irLMiss("cast type") }
+  const t = castTestedTyAt(at, lw.irAt)
+  const why = isCastWhy(v, r, t, out)
+  if why != "" { return emitFailAt(why, at) }
   irLOpnd(o)
   if tested && out == r { return 0 }
   const slot = irOnceSlot(vt)
   fbLocalSet(slot)
-  if tested { return isDeliver(slot, r, v, t, out, at) }
+  if tested { return isDeliver(slot, r, t, out) }
   fbLocalGet(slot)
-  if isTail(isMembers([v]), r, isMembers([t]), null, IS_ROOT) < 0 { return -1 }
+  if isTail(isMs(v), r, isMs(t), null, IS_ROOT) < 0 { return -1 }
   if n.asMode == "null" {
     const ov = repLocalValtype(out, nt)
     if ov.length == 0 { return irLMiss("cast result valtype") }
     if isBoxed(out) { ov[0] = 100 } // (ref $uBox): a miss is the null-tagged box
     fbOpenIf()
     wBytes(ov)
-    if isDeliver(slot, r, v, t, out, at) < 0 { return -1 }
+    if isDeliver(slot, r, t, out) < 0 { return -1 }
     fbElse()
     const s = eqRepNullSentinel(out)
     if isBoxed(out) { boxNullNew() }
@@ -3906,7 +3867,7 @@ function isCast(o: Opnd, at: i32, tested: boolean): i32 {
     fbReturn()
   }
   fbEnd()
-  return isDeliver(slot, r, v, t, out, at)
+  return isDeliver(slot, r, t, out)
 }
 
 // The heap a value of type `t`, held at reference rep `r`, is stored at.
@@ -3918,16 +3879,14 @@ function isRefHeap(r: i32, t: i32): i32 {
   return if n is RClosure { cloStructIdx } else { sTy() }
 }
 
-// The value of type `t` a passed cast yields at rep `out`, from its operand of type `v` and rep `r`
+// The value of type `t` a passed cast yields at rep `out`, from its operand of rep `r`
 // in local `slot`: the operand itself where `out` holds it, else a box's payload, a literal's
 // string, or a scalar in its box.
-function isDeliver(slot: i32, r: i32, v: i32, t: i32, out: i32, at: i32): i32 {
+function isDeliver(slot: i32, r: i32, t: i32, out: i32): i32 {
   const o = isInnerRep(out)
   const on = repNodeAt(o)
-  const strs = tyLitMemberTexts(t)
-  const k = boxTagOfTy(
-    if tyNumLitMemberTexts(t).length > 0 { numLitUnionBaseTy(t) } else { t },
-  )
+  const strs = isLitTexts(t)
+  const k = isBoxKind(t)
   if !isBoxed(r) {
     const s = repNodeAt(isInnerRep(r))
     if s is RAtom && !(on is RAtom) {
@@ -3945,30 +3904,11 @@ function isDeliver(slot: i32, r: i32, v: i32, t: i32, out: i32, at: i32): i32 {
   if on is RAtom { return emitStashedStrToAtomChain(slot, strs, 0, lw.irAt) }
   fbLocalGet(slot)
   if isBoxed(out) { return 0 }
-  if on is RRecord && isWiderArm(v, t) {
-    return emitFailAt(
-      "emitProgram: `as "
-        + tyToStrUser(t)
-        + "` cannot yield a record of it here: this value may be a wider record read at it by width; read its fields under `if x is "
-        + tyToStrUser(t)
-        + "`",
-      at,
-    )
-  }
   if on is RPrim && on.rpK != "str" || on is RClosure {
     return emitUnionUnboxTail(k)
   }
   boxPayloadAs(isRefHeap(o, t))
   return 0
-}
-
-// Whether a box of type `v` holds a record wider than record type `t` under its own tag, which is
-// no value of `t`'s struct.
-function isWiderArm(v: i32, t: i32): boolean {
-  for a in armOwnArmsOf(unionTyOfRecv(v)) {
-    if isArmSetKind(t, a) == 1 && !tySame(t, a) { return true }
-  }
-  return false
 }
 
 // `RListEmptyArms`: per list arm of its plan, the box variable, the arm's tag test, the box
@@ -7657,9 +7597,9 @@ function optFieldIs(r: ROptRead) {
   fbStructGet(sHeapIdx[si], sFieldIndex(si, m.omProp))
   const v = nodeTyAt(unwrapParen(n.isObj), lw.irAt)
   const rc = isTail(
-    isMembers([v]),
+    isMs(v),
     eqRecField(eqRowRepFn(si), m.omProp),
-    isMembers([isTestedTyAt(r.orAt, lw.irAt)]),
+    isMs(isTestedTyAt(r.orAt, lw.irAt)),
     null,
     IS_ROOT,
   )

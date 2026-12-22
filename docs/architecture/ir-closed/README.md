@@ -122,10 +122,13 @@ order:
 self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
 over the rep kind in the same form, so a new rep breaks the self-compile the same way.
 
-**Type tests.** `compiler/ir_is.vl:isPlan` answers whether a value of type `V`, held at rep `R`,
-belongs to type `T`: never, always, or by a run-time test. The type says what may be there and the
-rep says how to read it: a map's rep does not hold its key type, closures of every signature share
-one rep, and narrowing removes members from the type while the box keeps its arms.
+**Type tests.** Whether a value of type `V`, held at rep `R`, belongs to type `T` has one answer in
+two halves. `compiler/check_type_test.vl:typeTest` reads types alone: for each member of `V`,
+whether its values always, never or by their content belong to `T`, and the fields, elements or
+values a content test visits. `compiler/ir_eq.vl:isPlan` maps those answers onto tags and reads:
+never, always, or a run-time test. The type says what may be there and the rep says how to read it:
+a map's rep does not hold its key type, closures of every signature share one rep, and narrowing
+removes members from the type while the box keeps its arms.
 
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
 record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
@@ -136,12 +139,23 @@ members are all covered passes on its tag alone. A class with a member that is n
 by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
 `{kind: "b"}` share a tag, so `kind` decides.
 
+The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
+literal under its base is compared by value only where the two are stored alike. In a field,
+element or value (`IS_PART`) it is compared by value whatever stores it. In the checker's own test
+of the one arm it then reads (`IS_ARM`, a node marked `IS_FIT_ARM`) a value stored apart from that
+arm never passes.
+
+A passed test hands its value to a reader. Where the arm reads it at a type
+(`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
+depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`); an arm that does not read the
+value is not refused. A cast is the same test followed by the member's payload
+(`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`, the returned miss or the trap; it is
+refused likewise (`isCastWhy`) where a passing member is stored apart from its result.
+
 A test that needs more than one null, tag or scalar compare is a call of the helper `$is`, minted per
-key like `$eq` ([`eq-plan`](../eq-plan.md)): its function index is reserved before its body, so a
-recursive type calls itself, and the value is its one argument, evaluated once. A cast is the same
-test followed by the member's payload (`compiler/ir_lower.vl:isDeliver`), and on a miss by `null`,
-the returned miss or the trap. A cast whose passing member is stored apart from its result, which
-the payload read would trap on, is refused by name. A key the plan has no answer for is an internal error naming it.
+member types, rep, tested types and mode as `$eq` is per rep ([`eq-plan`](../eq-plan.md)): its
+function index is reserved before its body, so a recursive type calls itself, and the value is its
+one argument, evaluated once. A key the plan has no answer for is an internal error naming it.
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
@@ -178,7 +192,8 @@ so a body may add one.
   reps; the passes above rewrite a unit in place.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
-- **Type tests:** producer `compiler/ir_is.vl:isPlan`; readers the `is` and `as` arms of
+- **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
+  `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
   `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer

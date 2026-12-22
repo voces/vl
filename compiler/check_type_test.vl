@@ -1,0 +1,286 @@
+// The type half of a type test or a cast (docs/architecture/ir-closed/README.md, "Type tests"):
+// which members of the value's type belong to the tested type always, never or by their content,
+// and the parts such a content test visits. It reads types alone; `ir_eq.vl:isPlan` maps its
+// answers to tags, heaps and reads.
+import {
+  TT_COVERED,
+  TT_NONE,
+  TT_PARTLY,
+  sameVariantTy,
+  tyTestMemberFit,
+} from "./check_relate_core"
+import {
+  TY_STR,
+  TyArray,
+  TyLit,
+  TyMap,
+  TyNullable,
+  TyObj,
+  mkNullableTy,
+  nomNameOfTy,
+  numLitUnionBaseTy,
+  objFieldType,
+  tyArrayElemIx,
+  tyAt,
+  tyKeyOf,
+  tySame,
+} from "./check_types"
+import {
+  flattenVariantsInto,
+  isNullTy,
+  litSetBaseTy,
+  numLitByValueAmong,
+  primIsSubWord,
+  primNameOf,
+  subWordHi,
+  subWordLo,
+  tyMapValOf,
+} from "./tyquery"
+import {
+  intLexemeIsExactF32,
+  intLexemeIsExactF64,
+  parseI64Pair,
+} from "./emit_bignum"
+import { isThenCase, isThenTy } from "./check_narrow_flow"
+import {
+  Ident,
+  Index,
+  IsExpr,
+  Member,
+  Paren,
+  elseIfLink,
+  nodeAt,
+  nodeSpineChildren,
+} from "./ast"
+
+// What a test of a value's members `ttMs` against tested members `ttTs` answers.
+export type TypeTest = {
+  ttMs: i32[],
+  ttTs: i32[],
+  ttNull: boolean[],
+  // A literal member's base, kind (`str` or `num`) and text.
+  ttBase: i32[],
+  ttLit: string[],
+  ttText: string[],
+  // Per member, 0 where no value belongs, 1 where every one does, 2 where its content decides,
+  // against `ttTo`. `ttVal` and `ttValTo` answer for a member that belongs only by value, which the
+  // checker's narrowing drops.
+  ttFit: i32[],
+  ttTo: i32[][],
+  ttVal: i32[],
+  ttValTo: i32[][],
+  // The parts a content test of one tested member visits: a field's name, "" for elements or
+  // values, the members the part may be (none where the value lacks it), those it is tested against,
+  // and the string type a literal is stored at beside another record's string.
+  ttNames: string[],
+  ttFrom: i32[][],
+  ttInto: i32[][],
+  ttWide: i32[],
+}
+
+// The test of the members of `ms`, held among the members `all`, against those of `ts`. A `part` of
+// a value belongs by value wherever it does; an operand's own members say so apart (`ttVal`).
+export function typeTest(
+  ms: i32[],
+  all: i32[],
+  ts: i32[],
+  part: boolean,
+): TypeTest {
+  const q: TypeTest = {
+    ttMs: typeMembers(ms),
+    ttTs: typeMembers(ts),
+    ttNull: [],
+    ttBase: [],
+    ttLit: [],
+    ttText: [],
+    ttFit: [],
+    ttTo: [],
+    ttVal: [],
+    ttValTo: [],
+    ttNames: [],
+    ttFrom: [],
+    ttInto: [],
+    ttWide: [],
+  }
+  for m in q.ttMs {
+    const l = tyAt(m)
+    q.ttNull.push(isNullTy(m))
+    q.ttBase.push(if l is TyLit { litSetBaseTy(m) } else { m })
+    q.ttLit.push(
+      if !(l is TyLit) { "" } else if l.litKind == "str" { "str" } else { "num" },
+    )
+    q.ttText.push(if l is TyLit { l.litText } else { "" })
+    let fit = 0
+    let val = 0
+    const to: i32[] = []
+    const valTo: i32[] = []
+    for t in q.ttTs {
+      const f = typeFit(m, all, t)
+      const v = if f == TT_NONE && !typeLands(m, t) { valueFit(m, t) } else { TT_NONE }
+      const best = if part && f == TT_NONE { v } else { f }
+      if best != TT_NONE {
+        to.push(t)
+        fit = if best == TT_COVERED { 1 } else if fit == 0 { 2 } else { fit }
+      } else if v != TT_NONE {
+        valTo.push(t)
+        val = if v == TT_COVERED { 1 } else if val == 0 { 2 } else { val }
+      }
+    }
+    q.ttFit.push(fit)
+    q.ttTo.push(to)
+    q.ttVal.push(val)
+    q.ttValTo.push(valTo)
+  }
+  if q.ttTs.length == 1 { typeParts(q, q.ttTs[0]) }
+  return q
+}
+
+// The members of the union of `ts`, each once.
+function typeMembers(ts: i32[]): i32[] {
+  const flat: i32[] = []
+  for t in ts { flattenVariantsInto(t, flat) }
+  const out: i32[] = []
+  for t in flat {
+    let seen = false
+    for x in out {
+      seen = seen || x == t || tySame(x, t) && sameVariantTy(x, t)
+    }
+    if !seen { out.push(t) }
+  }
+  return out
+}
+
+// Whether `t` is a number literal tested by the member it lands on, `m` being of another number type.
+function typeLands(m: i32, t: i32): boolean {
+  const b = numLitUnionBaseTy(t)
+  return tyAt(t) is TyLit
+    && b >= 0
+    && !tySame(m, b)
+    && numLitUnionBaseTy(m) != b
+}
+
+// How member `m` of `all` fits `t`: a number literal at the member it lands on (T3.3), where its
+// type holds the number, else by the checker's relation.
+function typeFit(m: i32, all: i32[], t: i32): i32 {
+  const f = if !typeLands(m, t) { tyTestMemberFit(m, t) } else if m == numLitByValueAmong(all, t) { TT_PARTLY } else { TT_NONE }
+  const l = tyAt(t)
+  const num = l is TyLit && l.litKind != "str"
+  return if f == TT_PARTLY && num && l is TyLit && !typeHolds(m, l.litText) { TT_NONE } else { f }
+}
+
+// How the values of `m` fit `t`, whatever each is stored as: a literal under its base, and a list,
+// map of one key type or record with every field of `t` by its content.
+function valueFit(m: i32, t: i32): i32 {
+  const mt = tyAt(m)
+  const tt = tyAt(t)
+  if mt is TyLit {
+    return if tySame(litSetBaseTy(m), t) { TT_COVERED } else { TT_NONE }
+  }
+  if mt is TyObj && tt is TyObj {
+    if nomNameOfTy(m) != nomNameOfTy(t) { return TT_NONE }
+    for nm in tt.objFieldNames {
+      if objFieldType(mt, nm) < 0 { return TT_NONE }
+    }
+    return TT_PARTLY
+  }
+  return if typeKid(m, t) >= 0 { TT_PARTLY } else { TT_NONE }
+}
+
+// The element or value type of list or map `m` that `t`, one of its kind and key, tests; else -1.
+function typeKid(m: i32, t: i32): i32 {
+  const mt = tyAt(m)
+  const tt = tyAt(t)
+  if mt is TyArray && tt is TyArray { return tyArrayElemIx(m) }
+  const maps = mt is TyMap && tt is TyMap && tySame(tyKeyOf(mt), tyKeyOf(tt))
+  return if maps { tyMapValOf(m) } else { -1 }
+}
+
+// Whether number type `m` holds the integer `text` exactly.
+function typeHolds(m: i32, text: string): boolean {
+  const p = primNameOf(if tyAt(m) is TyLit { litSetBaseTy(m) } else { m })
+  if p == "f64" { return intLexemeIsExactF64(text) }
+  if p == "f32" { return intLexemeIsExactF32(text) }
+  const sub = primIsSubWord(p)
+  if p != "i32" && !sub { return true }
+  const w = parseI64Pair(text)
+  const v = ((w[0] as i64) << 32) | ((w[1] as i64) & 4294967295)
+  const lo: i64 = if sub { subWordLo(p) as i64 } else { -2147483648 }
+  const hi: i64 = if sub { subWordHi(p) as i64 } else { 2147483647 }
+  return v >= lo && v <= hi
+}
+
+// Sets the parts of `q`, a test against `t` alone.
+function typeParts(q: TypeTest, t: i32) {
+  const tt = tyAt(t)
+  if tt is TyObj {
+    for nm in tt.objFieldNames {
+      const from: i32[] = []
+      for m in q.ttMs {
+        const mt = tyAt(m)
+        const f = if mt is TyObj { objFieldType(mt, nm) } else { -1 }
+        if f >= 0 { from.push(f) }
+      }
+      typePart(q, nm, from, objFieldType(tt, nm))
+    }
+    return 0
+  }
+  const e = typeKid(t, t)
+  if e < 0 { return 0 }
+  const from: i32[] = []
+  for m in q.ttMs {
+    const k = typeKid(m, t)
+    if k >= 0 { from.push(k) }
+  }
+  return typePart(q, "", from, e)
+}
+
+function typePart(q: TypeTest, nm: string, from: i32[], to: i32) {
+  q.ttNames.push(nm)
+  q.ttFrom.push(typeMembers(from))
+  q.ttInto.push(typeMembers([to]))
+  let nul = false
+  for m in from { nul = nul || tyAt(m) is TyNullable }
+  q.ttWide.push(if nul { mkNullableTy(TY_STR) } else { TY_STR })
+  return 0
+}
+
+// The type the arm of a passed test `at` of `t` reads its operand, of type `v`, at: `v` itself where
+// the test narrows its fields alone, -1 where nothing in the body `within` reads it.
+export function typeArmReads(at: i32, v: i32, t: i32, within: i32[]): i32 {
+  const n = nodeAt(at)
+  if !(n is IsExpr) || v < 0 || t < 0 { return -1 }
+  const nm = rootNameOf(n.isObj)
+  let read = false
+  for b in within { read = read || nm != "" && readsName(b, nm) }
+  if !read { return -1 }
+  isThenCase(v, t, at, true, -1)
+  return if isThenTy >= 0 { isThenTy } else { v }
+}
+
+// The name at the root of place `ix`, or "" for a value no name holds.
+function rootNameOf(ix: i32): string {
+  let x = ix
+  while x >= 0 {
+    const n = nodeAt(x)
+    if n is Ident { return n.identName }
+    const place = n is Paren || n is Member || n is Index
+    const kids = if place { nodeSpineChildren(x) } else { [] }
+    x = if kids.length > 0 { kids[0] } else { -1 }
+  }
+  return ""
+}
+
+// Whether the subtree at `ix` reads a variable named `nm` elsewhere than as a type test's operand.
+function readsName(ix: i32, nm: string): boolean {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    if n is Ident { return n.identName == nm }
+    for k in nodeSpineChildren(cur) {
+      const own = n is IsExpr && nodeAt(k) is Ident
+      if !own && readsName(k, nm) { return true }
+    }
+    cur = elseIfLink(cur)
+  }
+  return false
+}
