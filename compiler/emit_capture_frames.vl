@@ -1,3 +1,4 @@
+import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 import { widenLitTy } from "./check_relate_core"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
 import { fnrepLocSome, fnrepParSome } from "./fnrep_state"
@@ -52,9 +53,12 @@ import {
 import { numLexIsFloat } from "./emit_bignum"
 import {
   elabCheckedTyOf,
+  elabClassSigsAt,
   elabHoleContainerClosed,
   elabKeyAt,
+  elabKeyAtPos,
   elabNodeTyAt,
+  elabStoredCallSig,
   elabTyRecorded,
   elabTyWidensTo,
   isStorageRead,
@@ -62,8 +66,6 @@ import {
   luOvOn,
   luOvTyOf,
   readNarrowedStoreAt,
-  elabClassSigsAt,
-  elabKeyAtPos,
 } from "./emit_elab"
 import {
   moduleBindsLoopVar,
@@ -588,7 +590,8 @@ export function nodeTyAt(ix: i32, fnIx: i32): i32 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
   }
-  return callTyAt(ix, nodeTyIxOf(ix), -1)
+  const cr = classCallRetTy(ix, -1)
+  return if cr >= 0 { cr } else { callTyAt(ix, nodeTyIxOf(ix), -1) }
 }
 
 // A call's type at `fnIx`: the result of the instance it calls where that closes and the checker
@@ -630,6 +633,13 @@ export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
   return tyIsValueUnion(s) || tyIsNulValueUnionBox(s)
 }
 
+// The result type of call `ix` through a class called at several signatures: its own signature's.
+// -1 otherwise.
+function classCallRetTy(ix: i32, fnIx: i32): i32 {
+  const cs = classCallSig(ix, fnIx)
+  const cf = if cs >= 0 { tyAt(cs) } else { null }
+  return if cf is TyFunc { cf.fnRet } else { -1 }
+}
 // The type of node `ix` inside function `fnIx` (-1: module scope, asked only of a binding): once
 // instances exist, its elaboration's there where its checker type is open (in a keyed frame, one
 // holding an allocation the key binds is) or an instance recorded it; else its checker type. A copy
@@ -640,11 +650,8 @@ export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   // A read of a function-typed binding that has no function type of its own (a callee its call
   // typed by its own hole) holds the binding's type there.
   const raw = nodeTyIxAtFrame(ix, fnIx)
-  // A call through a class called at several signatures is of its own signature's result.
-  const cn = if ix >= 0 { nodeAt(ix) } else { null }
-  const cs = if cn is Call && cn.callFn >= 0 { classCallSig(cn.callFn, cn.callArgs, fnIx) } else { -1 }
-  const cf = if cs >= 0 { tyAt(cs) } else { null }
-  if cf is TyFunc { return cf.fnRet }
+  const cr = classCallRetTy(ix, fnIx)
+  if cr >= 0 { return cr }
   const bt = scopeHoleReadTy(ix, fnIx, raw)
   if bt >= 0 { return bt }
   if luOvOn != 0 {
@@ -791,6 +798,18 @@ export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
 function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return -1 }
   const raw = if raw0 >= 0 { raw0 } else { elabCheckedTyOf(ix) }
+  // A callee its call typed at the call's own signature holds its binding's function.
+  if raw >= 0
+    && raw < T.tys.length
+    && tyHasTyVar(raw)
+    && tyAt(raw) is TyFunc
+    && !fnTagTyIsTagged(raw) {
+    const ld = identDeclOf(ix)
+    const lt = if ld >= 0 && ld != ix && nodeAt(ld) is LetDecl { scopeTyAt(ld, fnIx) } else { -1 }
+    if lt >= 0 && lt < T.tys.length && !tyHasTyVar(lt) && tyAt(lt) is TyFunc {
+      return lt
+    }
+  }
   // A read whose own type is a function, or closed (no hole a call could have typed), is no such
   // read: the binding's type is asked only where the read's is open.
   if raw >= 0
@@ -806,10 +825,18 @@ function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
   return if dt >= 0 && dt < T.tys.length && tyAt(dt) is TyFunc { dt } else { -1 }
 }
 
-// The signature call `callFn(args)` in function `fnIx` reads of the class its parameter holds: the
-// first taking the arguments' types; -1 where the parameter's class is called at one.
-export function classCallSig(callFn: i32, args: i32[], fnIx: i32): i32 {
-  const cfx = parenPeelIx(callFn)
+// The signature call `ix` in function `fnIx` reads of the class it calls: a stored class's at the
+// call, a parameter's the first taking the arguments' types; -1 where the class is called at one.
+export function classCallSig(ix: i32, fnIx: i32): i32 {
+  const cn = if ix >= 0 { nodeAt(ix) } else { null }
+  if !(cn is Call) || cn.callFn < 0 { return -1 }
+  const st = elabStoredCallSig(
+    ix,
+    if fnIx >= 0 { elabKeyAtPos(fnStmtsPosOf(fnIx)) } else { -1 },
+  )
+  if st >= 0 { return st }
+  const args = cn.callArgs
+  const cfx = parenPeelIx(cn.callFn)
   const r = if cfx >= 0 && fnIx >= 0 { nodeAt(cfx) } else { null }
   const d = if r is Ident { identDeclOf(cfx) } else { -1 }
   if d < 0 || !(nodeAt(d) is Param) { return -1 }
@@ -829,7 +856,9 @@ export function classCallSig(callFn: i32, args: i32[], fnIx: i32): i32 {
       let ok = true
       for a, j in args {
         const at = nodeTyAt(a, fnIx)
-        if at < 0 || at >= T.tys.length || !tySameSealed(widenLitTy(at), f.fnParamTypes[j]) {
+        if at < 0
+          || at >= T.tys.length
+          || !tySameSealed(widenLitTy(at), f.fnParamTypes[j]) {
           ok = false
         }
       }

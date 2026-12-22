@@ -1,4 +1,3 @@
-import { callClassSig } from "./fnrep_call_key"
 import { buildTimeValue } from "./mem_layout"
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
@@ -945,6 +944,7 @@ import {
 import {
   captureLoopNodeOf,
   captureLoopVarDeclOf,
+  classCallSig,
   ctxTyAt,
   fnEnvIdxOf,
   nodeTyAt,
@@ -4769,6 +4769,10 @@ export function exprTyOf(ix: i32): i32 {
     const st = readNarrowedStoreAt(ix, ibFnIx)
     if st >= 0 { return st }
   }
+  // A call of a class called at several signatures is of its own signature's result.
+  const cs = classCallSig(ix, ibFnIx)
+  const cf = if cs >= 0 { tyAt(cs) } else { null }
+  if cf is TyFunc { return cf.fnRet }
   // A call the elaboration stamped is of the type it stamped (`elabNodeRepAt`).
   const ct = if ix >= 0 && ix < P.nodes.length && nodeAt(ix) is Call { elabNodeRepAt(ix, ibFnIx) } else { -1 }
   if ct >= 0 { return ct }
@@ -10575,7 +10579,7 @@ function closureCallDrops(c: Call, ix: i32): boolean {
 
 // The rep closure `f` takes its parameter `i` at, or -1.
 function closureParamRep(f: Opnd, i: i32, ix: i32): i32 {
-  const cs = callClassSig(ix, ibFnIx)
+  const cs = classCallSig(ix, ibFnIx)
   const n = repNodeAt(if cs >= 0 { repNodeOfTy(cs) } else { irBOpRep(f) })
   if !(n is RClosure) || i < 0 || i >= n.rcParams.length { return -1 }
   return n.rcParams[i]
@@ -10594,7 +10598,13 @@ function closureArgWidenTy(arm: CallRefArgArm): i32 {
 // Whether an argument built at rep `r` is what a closure parameter of kind `k` takes as it stands.
 // Atom argument `ix` of a function-value call, at parameter `i` of callee `f`, decoded at the
 // parameter's string rep as `emitCallRefArg`'s `atomToStr` arm writes it (`emitAtomToStr`).
-function closureArgAtomStr(b: i32[], ix: i32, f: Opnd, i: i32, call: i32): Opnd {
+function closureArgAtomStr(
+  b: i32[],
+  ix: i32,
+  f: Opnd,
+  i: i32,
+  call: i32,
+): Opnd {
   const dst = closureParamRep(f, i, call)
   if dst < 0 || !(repPrim(dst) == "str" || strNullable(dst)) {
     return irBMiss("closure atom argument rep")
@@ -17719,7 +17729,14 @@ function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
     for id in own { b.push(id) }
     return v
   }
-  return deliver(b, ix, rep, -1)
+  const d = deliver(b, ix, rep, -1)
+  // A closure held at its open function type is the read's closure under another name.
+  if ibMiss == ""
+    && irBOpRep(d) != rep
+    && holeRetagNoted(irBOpRep(d), rep, true) {
+    return repTemp(b, { rgV: d }, ix, rep)
+  }
+  return d
 }
 
 // Whether default `di` is a function value whose own closure rep is not read rep `rep`.

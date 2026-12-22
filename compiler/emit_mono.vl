@@ -260,6 +260,7 @@ import { memberRungAt, selfFnAdmitsAt } from "./check_demands"
 import {
   numUnionResultTy,
   valueJoinAt,
+  valueTailLeaves,
   valueTailSplit,
 } from "./check_num_adopt"
 import { substNullFoldOffFor, substNullFoldRestore } from "./check_subst_fold"
@@ -821,6 +822,7 @@ import {
   elabSpecBindOf,
   elabSrcDecl,
   elabStampAt,
+  elabStoredCallSig,
   elabTestsTyVar,
   elabTpDefaulted,
   elabTyParamReachesSpelling,
@@ -955,6 +957,22 @@ function monoArenaStamp() {
 // slot, so template and clone would be two children of one frame under one name and
 // the call would answer the unsubstituted template.
 let monoInstIsFirst = false
+// The slot of the generic that instance is of.
+let monoInstFirstFe = -1
+
+// The slot named template `fnIx` is replaced in by the instance being built: its copy lifted
+// under that instance's own generic, a generic an outer instance cloned included, else its own.
+function monoFirstTplSlot(fnIx: i32): i32 {
+  const src = elabSrcDecl(fnIx)
+  let q = 0
+  while q < fnStmts.length && q < fnParent.length {
+    if fnParent[q] == monoInstFirstFe && elabSrcDecl(fnStmts[q]) == src {
+      return q
+    }
+    q = q + 1
+  }
+  return monoSlotOfLamNode(fnIx)
+}
 
 // The lifted slot a named nested template is replaced in, keyed by the template's own
 // node: the first instance overwrites `fnStmts[slot]`, which breaks the "scan `fnStmts`
@@ -4168,7 +4186,7 @@ function monoLamInstallClone(a: FuncDecl, fnIx: i32, clone: i32, mark: i32) {
   // frame, so two same-named children mean the call answers the unsubstituted template.
   // Later instances push and are re-pointed at their own frame by the caller.
   if monoFnNameIsSourceNamed(a.fnName) && monoInstIsFirst {
-    const tSlot = monoSlotOfLamNode(fnIx)
+    const tSlot = monoFirstTplSlot(fnIx)
     if tSlot >= 0 {
       buildFnMapNoteFnStmtWrite(tSlot, clone)
       fnStmts[tSlot] = clone
@@ -9116,6 +9134,7 @@ function monoMakeInstanceBodyPinned(
   monoLamMintedSlots = []
   monoLamCloneSlots = []
   monoInstIsFirst = first
+  monoInstFirstFe = origFe
   monoCgcLamNames = monoInstLamNames(instBody0)
   monoCgcGenAliasNames = monoInstGenAliasNames(instBody0)
   monoCgcAliasScope = []
@@ -14489,6 +14508,9 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
   for e in lit.arrElems { elemVals.push([e, ctx]) }
   const own = monoValsOwnFnTy(elemVals, pinFt)
   if ft >= 0 && own >= 0 && sigKeyOfTy(own) != sigKeyOfTy(ft) { ft = own }
+  // Elements called at other signatures upstream hold one closure, typed as the elaboration does.
+  const sv = monoSlotSeveralTy(at, path, ctx, pinFts)
+  if sv >= 0 { ft = sv }
   for e in lit.arrElems {
     monoLastInstFe = -1
     // An un-annotated lambda written in the literal is delivered at the element type too.
@@ -16062,6 +16084,24 @@ function monoOpenMapValTy(mx: i32): i32 {
   return vty
 }
 
+// Whether `x` is an `if` each arm of which reads a binding of `held` in frame `ctx`, or is `null`.
+function monoPicksHeld(x: i32, held: i32[], ctx: i32): boolean {
+  const arms = valueTailLeaves(x)
+  let read = false
+  for v in arms {
+    let hit = nodeAt(unwrapParen(v)) is NullLit
+    for h in held {
+      const hn = nodeAt(h)
+      if hn is LetDecl && monoReadsBinding(unwrapParen(v), hn.letName, ctx, h) {
+        hit = true
+        read = true
+      }
+    }
+    if !hit { return false }
+  }
+  return read && arms.length > 1
+}
+
 // The map type the map expression `mx` takes, the initializer of the `const` declared at `at` or,
 // with `fld`, that binding's field `fld`, as `monoPinMapValues` gives it; its writes
 // are instanced and its reads typed. -1 when the map is
@@ -16285,6 +16325,19 @@ function monoPinMapSlot(mx: i32, at: i32, ctx: i32, fld: string): i32 {
             ) {
               ok = true
             }
+          }
+          // A `const` choosing between a held map and `null` holds the map, or null.
+          // An instance's own key already types it.
+          const pick = !ok
+            && a.letKw == "const"
+            && (ctx < 0 || elabKeyAt(ctx) < 0)
+            && monoPicksHeld(a.letInit, held, ctx)
+          if pick {
+            nodeTyRecord(a.letInit, mkNullableTy(nt))
+            a.letType = synthTypeRefOfTy(mkNullableTy(nt), -1)
+            monoRetypeMapReads(ctx, ix, nt, nv, "")
+            held.push(ix)
+            grew = true
           }
           if ok && a.letKw != "const" {
             for w in monoLetWholeWrites(ix) {
@@ -16639,6 +16692,8 @@ function monoStoredSlotFnTy(lf0: i32[], path: string[], vals: i32[][]): i32 {
       omit = true
     }
   }
+  const st = monoSlotSeveralTy(at, path, lf[0], pinFts)
+  if st >= 0 { return monoInstanceSlotValsAt(vals, st, true) }
   if pins.length != 1 { return -1 }
   // The slot's type is the one the elaboration delivers it at; each value is instanced there.
   let ft = monoSlotDeliveryTy(lf, path, omit, true)
@@ -16666,9 +16721,28 @@ function monoStoredSlotFnTy(lf0: i32[], path: string[], vals: i32[][]): i32 {
   return monoInstanceSlotVals(vals, ft)
 }
 
+// The closed type of slot `path` of `at` where it holds one closure of several signatures: its own
+// `pinFts` are several, or its functions are called at others upstream; else -1.
+function monoSlotSeveralTy(
+  at: i32,
+  path: string[],
+  ctx: i32,
+  pinFts: i32[],
+): i32 {
+  const st = if pinFts.length > 0 { elabSlotTyAt(at, path, ctx) } else { -1 }
+  if !monoTyClosedFn(st) { return -1 }
+  return if pinFts.length > 1 || !tyEqSealed(pinFts[0], st) { st } else { -1 }
+}
+
 // Instances each function of `vals` (each beside its write's frame) at slot type `ft` and records
 // it there; `ft`, -1 for a slot type that is no function, -2 when instancing one is refused.
 function monoInstanceSlotVals(vals: i32[][], ft: i32): i32 {
+  return monoInstanceSlotValsAt(vals, ft, false)
+}
+
+// `monoInstanceSlotVals`; a slot called at `several` signatures leaves each literal's own type
+// open, the template its other signatures' instances are built from.
+function monoInstanceSlotValsAt(vals: i32[][], ft: i32, several: boolean): i32 {
   const dTys: i32[] = []
   for vw in vals {
     const val = vw[0]
@@ -16682,7 +16756,11 @@ function monoInstanceSlotVals(vals: i32[][], ft: i32): i32 {
     }
   }
   if ft < 0 || ft >= T.tys.length || !(tyAt(ft) is TyFunc) { return -1 }
-  for vw in vals { monoRecordOpen(vw[0], ft, vw[1]) }
+  for vw in vals {
+    if !(several && nodeAt(unwrapParen(vw[0])) is FuncDecl) {
+      monoRecordOpen(vw[0], ft, vw[1])
+    }
+  }
   return ft
 }
 
@@ -16765,7 +16843,12 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     }
     const stale = monoFnReadTyStale(ty, ft, ctx)
     if stale && monoIsMapValueRead(ix, dn, fld, ctx, at) {
-      nodeTyRecord(ix, rt)
+      // A read the checker narrowed past null stays past it.
+      const past = isMap
+        && ty >= 0
+        && ty < T.tys.length
+        && !(tyAt(ty) is TyNullable)
+      nodeTyRecord(ix, if past { ft } else { rt })
       monoRetypeRecMemberReads(ctx, nodes, ix, ft, 0)
     } else if stale && n is BinExpr && n.binOp == "??" {
       const rty = nodeTyIxOf(n.binRight)
@@ -16843,7 +16926,7 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     monoReadLetFrame,
     monoLetWholeWrites,
   )
-  monoRetypeCallsAt(nodes, reads, ft)
+  monoRetypeCallsAt(ctx, nodes, reads, ft)
   if isMap { monoCloseMapListLits(ctx, nodes) }
   return 0
 }
@@ -16986,7 +17069,7 @@ function monoRetypeHeldFnReads(
 // record read possibly null whose field it calls — at the function's result, and the `?.` guard
 // around it at that result or null, where the checker guessed another result.
 // A field callee takes the field's type too, or a same-named field of another record keys it.
-function monoRetypeCallsAt(nodes: i32[], reads: i32[], ft: i32) {
+function monoRetypeCallsAt(ctx: i32, nodes: i32[], reads: i32[], ft: i32) {
   if ft < 0 || ft >= T.tys.length { return 0 }
   const retyped: i32[] = []
   for ix in nodes {
@@ -16995,7 +17078,12 @@ function monoRetypeCallsAt(nodes: i32[], reads: i32[], ft: i32) {
       const cf = unwrapParen(c.callFn)
       const pt = monoCalleeFnTyThrough(cf, reads, ft)
       if pt >= 0 && cf >= 0 && cf < P.nodes.length {
-        const p = tyAt(pt)
+        // A call of a slot called at several signatures is of its own signature's result.
+        const sg = elabStoredCallSig(
+          ix,
+          if ctx >= 0 { elabKeyAt(ctx) } else { -1 },
+        )
+        const p = tyAt(if sg >= 0 { sg } else { pt })
         if nodeAt(cf) is Member && !tyEqSealed(nodeTyIxOf(cf), pt) {
           nodeTyRecord(cf, pt)
         }

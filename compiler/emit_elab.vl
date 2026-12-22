@@ -4250,13 +4250,13 @@ function elabPinsHoldBundle(ck: i32, pTys: i32[]): boolean {
 // The instance of lambda `d` whose calls through a parameter one of the pins `pTys` holds the
 // bundle of, as `elabLamParamSigs` records them; -1 where no pin is such a bundle.
 function elabLamBundleInst(d: i32, pTys: i32[]): i32 {
-  let p = 0
-  while p < pTys.length && p < 64 {
-    const sigs = elabLamSigs.get(elabBundleKey(d, p)) ?? []
-    if sigs.length >= 2 && elabPinIsBundleOf(pTys[p], sigs) {
-      return elabLamSigInst.get(elabBundleKey(d, p)) ?? -1
+  for k in ekByDecl[d] ?? [] {
+    let p = 0
+    while p < pTys.length && p < 64 {
+      const sigs = elabClassSigs.get(elabBundleKey(k, p)) ?? []
+      if sigs.length >= 2 && elabPinIsBundleOf(pTys[p], sigs) { return k }
+      p = p + 1
     }
-    p = p + 1
   }
   return -1
 }
@@ -6065,13 +6065,7 @@ function elabBundleForwardsJoin() {
       lists.push([])
       at = roots.length - 1
     }
-    for t in elabBundleOwnSigs(key) {
-      let have = false
-      for u in lists[at] {
-        if tySameSealed(u, t) { have = true }
-      }
-      if !have { lists[at].push(t) }
-    }
+    for t in elabBundleOwnSigs(key) { classSigAdd(lists[at], t) }
   }
   for key in up.keys() {
     const r = elabBundleRoot(up, key)
@@ -7510,26 +7504,60 @@ function elabBundleSigNote(k: i32, i: i32, ds: i32[], wp: i32[], r: i32) {
   const sig = mkFuncTy(wp.slice(0), r)
   elabLamSigNote(k, i, sig)
   const have = elabClassSigs.get(k * 64 + i) ?? []
-  for t in have {
-    if tySameSealed(t, sig) { return 0 }
-  }
-  have.push(sig)
+  classSigAdd(have, sig)
   elabClassSigs[k * 64 + i] = have
+  return 0
+}
+
+// Adds signature `sig` to a class's `sigs`, each held once and in text order: every place holding
+// the class is typed at the first, whichever call the elaboration met first.
+function classSigAdd(sigs: i32[], sig: i32) {
+  let at = 0
+  for t in sigs {
+    if tySameSealed(t, sig) { return 0 }
+    if tyToStructStr(t) < tyToStructStr(sig) { at = at + 1 }
+  }
+  sigs.push(sig)
+  let j = sigs.length - 1
+  while j > at {
+    sigs[j] = sigs[j - 1]
+    j = j - 1
+  }
+  sigs[at] = sig
   return 0
 }
 
 // The signatures each instance calls its parameter's class at, by instance and position.
 let elabClassSigs: Map<i32, i32[]> = Map()
 
-// The signatures the instance call `ix` reaches calls its parameter `i` at, where a member of the
-// parameter's class captures; none where the class is stored as ids or called at one signature.
+// The signatures the instance call `ix` reaches calls its parameter `i` at; none where the
+// parameter holds a set's id or its class is called at one signature.
 export function elabCallClassSigs(ix: i32, i: i32): i32[] {
   return elabClassSigsAt(elabCallInstFrom(ix, elabWalkTop()), i)
+}
+
+// The signature of each call of a stored class called at several, by the call and its instance.
+let elabStoredSigs: {[string]: i32} = Map()
+
+// The signature call `ix` in instance `k` takes of the stored class it calls; -1 where that class
+// is called at one signature.
+export function elabStoredCallSig(ix: i32, k: i32): i32 {
+  const src = nodeSrcOf(ix)
+  let at = k
+  while true {
+    const own = elabStoredSigs[elabSlotKey(ix, at)]
+      ?? elabStoredSigs[elabSlotKey(src, at)]
+      ?? -1
+    if own >= 0 || at < 0 { return own }
+    at = ekParent[at]
+  }
+  return -1
 }
 
 // Every signature a class called at several is called at.
 export function elabClassSigTys(): i32[] {
   const out: i32[] = []
+  for _k, t in elabStoredSigs { out.push(t) }
   for key in elabClassSigs.keys() {
     for t in elabClassSigsAt(key / 64, key % 64) { out.push(t) }
   }
@@ -7541,7 +7569,10 @@ export function elabClassSigsAt(k: i32, i: i32): i32[] {
   const none: i32[] = []
   if k < 0 || i < 0 || i >= 64 { return none }
   const sigs = elabClassSigs.get(k * 64 + i) ?? none
-  if sigs.length < 2 || fnTagSetIsTagged(fnTagSetOfTy(elabParamBoundTyOf(k, i))) { return none }
+  if sigs.length < 2
+    || fnTagSetIsTagged(fnTagSetOfTy(elabParamBoundTyOf(k, i))) {
+    return none
+  }
   for t in sigs {
     if tyHasTyVar(t) { return none }
   }
@@ -7556,10 +7587,9 @@ function elabLamSigNote(k: i32, i: i32, sig: i32) {
   if !(dn is FuncDecl) || dn.fnName != "" { return 0 }
   const key = elabBundleKey(d, i)
   const have = elabLamSigs.get(key) ?? []
-  for t in have {
-    if tySameSealed(t, sig) { return 0 }
-  }
-  have.push(sig)
+  const n = have.length
+  classSigAdd(have, sig)
+  if have.length == n { return 0 }
   elabLamSigs[key] = have
   elabLamSigInst[key] = k
   return 0
@@ -8324,6 +8354,7 @@ export function elabRun() {
   elabWalkKeysReset()
   elabSlotKeys = Map()
   elabClassSigs = Map()
+  elabStoredSigs = Map()
   elabNodeTys = Map()
   instSrcReset()
   ekResult = []
@@ -8822,9 +8853,7 @@ export function elabBundleTwinProbe(): i32 {
 
 // Whether type `t` is a bundle record a reach row delivers, the record itself or one spelled afresh
 // with its fields (a pin).
-export function elabIsBundleTy(t: i32): boolean {
-  return false
-}
+export function elabIsBundleTy(t: i32): boolean { return false }
 
 // The declaration instance `k` elaborates; -1 for no key.
 export function elabKeyDeclOf(k: i32): i32 {
@@ -19491,6 +19520,8 @@ function eplDeclsFile() {
   elabWorkLive().declAt = []
   let x = liveNodeNext(0)
   while x < cwIxCoveredLen() && x < P.nodes.length {
+    // A node the walk skips keeps its place, so the list stays indexed by node.
+    while elabWorkLive().declAt.length < x { elabWorkLive().declAt.push(-1) }
     elabWorkLive().declAt.push(
       if nodeAt(x) is Ident { identDeclOf(x) } else { -1 },
     )
@@ -19554,6 +19585,11 @@ export function eplPlaceOf(x0: i32, depth: i32): i32 {
         )
       }
       // A copy is a list of its own whose elements the receiver's flow into.
+      if m == "values" && eplStepOfRecv(cn.memObj) == "v" {
+        const src = eplChild(eplPlaceOf(cn.memObj, depth + 1), "v")
+        eplWalks.push([src, eplChild(eplRoot(x), "e"), eplElemTyOf(x)])
+        return eplRoot(x)
+      }
       if m == "slice" || m == "filter" || m == "reverse" || m == "concat" {
         const dst = eplRoot(x)
         const ck = i32ToStr(x) + "|" + i32ToStr(eplLive().k)
@@ -20297,7 +20333,13 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
       return bc
     }
   }
+  const live = eplLive()
   const one = eplOneCall(p)
+  if eplLive() !== live { return -1 }
+  // A stored class called at several signatures is one closure, typed at the first of them.
+  if one == -4 && !eplLive().ownOnly && !fnTagTyIsTagged(t) {
+    return eplLeafSeveral(p, t, path)
+  }
   // An uncalled function binding is handed on or unread, and its own type stays open; a value
   // read whole (`eplValueTy`) is built at its default.
   if one == -1 {
@@ -20311,10 +20353,69 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   // A copy converts nothing yet: every class whose functions reach this one is called at
   // the same signature, or the leaf stays open.
   for c in if eplLive().ownOnly { [] } else { eplReach(p, false) } {
-    if !eplSigIs(eplOneCall(c), ps) { return -1 }
+    const oc = eplOneCall(c)
+    if oc == -4 && eplLive().calls[c].length > 0 && !fnTagTyIsTagged(t) {
+      return eplLeafSeveral(p, t, path)
+    }
+    if !eplSigIs(oc, ps) { return -1 }
   }
-  const ms = eplMembersStar(p)
+  return eplLeafAt(p, t, path, ps, eplMembersStar(p))
+}
+
+// A stored class called at several signatures is one closure, typed at the first of them; each call
+// is at its own (`elabStoredCallSig`). -1 where a member has no instance at one.
+function eplLeafSeveral(p: i32, t: i32, path: string[]): i32 {
+  const keys: string[] = []
+  const nodes: i32[] = []
+  const args: i32[][] = []
+  const mss: i32[][] = []
+  const seen: i32[] = []
+  // Read before any demand: a demand can build the classes again. A class a value comes from is
+  // called at its own signatures too, and typed at the first of them all; one only bound to a
+  // function builds it afresh at each read.
+  for c in eplReach(p, false) {
+    if c != eplFind(p) && eplLive().calls[c].length == 0 { continue }
+    for ci in eplCallsStar(c) {
+      if i32ListHas(seen, ci) { continue }
+      seen.push(ci)
+      const cn = nodeAt(eplLive().callNode[ci])
+      if !(cn is Call) { return -1 }
+      const ps: i32[] = []
+      for a in cn.callArgs {
+        const at = eplArgTy(ci, a)
+        if at < 0 || at >= T.tys.length || tyHasTyVar(at) || tyHoldsHole(at) {
+          return -1
+        }
+        ps.push(widenLitTy(at))
+      }
+      // A call instances of its body make at different signatures says nothing of one storage.
+      const x = eplLive().callNode[ci]
+      for y, j in nodes {
+        if y == x && !elabTysSame(args[j], ps) { return -1 }
+      }
+      nodes.push(x)
+      keys.push(elabSlotKey(x, eplLive().callKey[ci]))
+      args.push(ps)
+      mss.push(eplMembersStar(c))
+    }
+  }
+  const at: i32[] = []
+  const sigs: i32[] = []
+  for ps, j in args {
+    const sg = eplLeafAt(p, t, path, ps, mss[j])
+    if sg < 0 { return -1 }
+    at.push(sg)
+    classSigAdd(sigs, sg)
+  }
+  for k, j in keys { elabStoredSigs[k] = at[j] }
+  return sigs[0]
+}
+
+// The signature function leaf `t` of class `p`, at slot `path`, has at argument types `ps`: that of
+// its members `ms`' instances there; -1 where one has none, or they disagree.
+function eplLeafAt(p: i32, t: i32, path: string[], ps: i32[], ms: i32[]): i32 {
   if ms.length == 0 { return -1 }
+  const live = eplLive()
   const noNames: string[] = []
   const noTys: i32[] = []
   let ret = -1
@@ -20325,6 +20426,8 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   let pinSet = false
   for m in ms {
     eplDemandAt(m, ps, -1)
+    // A demand that built the classes again leaves `p` naming none of them (`eplHolderTy` rereads).
+    if eplLive() !== live { return -1 }
     // A member copied in from an upstream class may answer by its instance under the frame.
     const own = i32ListHas(eplLive().members[eplFind(p)], m)
     // A slot's own-calls reading takes a nested member's instance under the frame at any path.
@@ -20352,6 +20455,16 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   // Members returning different types share one closure only through the tag's dispatch.
   if !same && !fnTagTyIsTagged(t) { return -1 }
   if ret < 0 || tyHasTyVar(ret) || tyHoldsHole(ret) { return -1 }
+  // A member nested in an instance may have answered at a sibling's: the leaf's own closed result
+  // tells them apart.
+  const f0 = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  const own0 = if f0 is TyFunc { f0.fnRet } else { -1 }
+  if own0 >= 0
+    && !tyHasTyVar(own0)
+    && !tyHoldsHole(own0)
+    && !assignable(ret, own0) {
+    ret = own0
+  }
   for q in pin {
     if q < 0 || tyHasTyVar(q) || tyHoldsHole(q) { return -1 }
   }
@@ -20392,6 +20505,7 @@ export function eplBuild() {
   elabWorkLive().inertMemo = []
   eplDeclsFile()
   eplInstsFile()
+  eplWalks = []
   eplEdges()
   eplLoopExits()
   eplCallResults()
@@ -20417,11 +20531,34 @@ function eplCallResults() {
       r = r + 1
     }
   }
+  eplLive().reachMemo = Map()
+  eplLive().oneMemo = Map()
+  eplLive().k = -1
+  for w in eplWalks {
+    if eplHoldsSeveral(w[0], w[2]) { eplEdgeTy(w[0], w[1], w[2]) }
+  }
   // Reach answers taken while the pass grows the classes answer no reader.
   eplLive().reachMemo = Map()
   eplLive().oneMemo = Map()
   eplLive().k = -1
   return 0
+}
+
+// Each `.values()` call of a map as [the map's value place, the listed element's, its type].
+let eplWalks: i32[][] = []
+
+// Whether place `p` of type `t` holds, itself or as an element or map value, a function some
+// class it comes from is called at several signatures: its walk reads that one closure.
+function eplHoldsSeveral(p: i32, t: i32): boolean {
+  const o = if p >= 0 && t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if o is TyNullable { return eplHoldsSeveral(p, o.nInner) }
+  if o is TyArray { return eplHoldsSeveral(eplChild(p, "e"), tyElemOf(o)) }
+  if o is TyMap { return eplHoldsSeveral(eplChild(p, "v"), tyValOf(o)) }
+  if !(o is TyFunc) { return false }
+  for c in eplReach(p, false) {
+    if eplOneCall(c) == -4 { return true }
+  }
+  return false
 }
 
 // `eplCallResults` for call record `ci` through class `r`; whether it drew a new edge.
@@ -21288,10 +21425,13 @@ function eplHolderTy(ix: i32, k: i32): i32 {
   eplLive().k = k
   const te = if k >= 0 { elabEmitNodeTy(ix, k) } else { -1 }
   const t = if te >= 0 && tyHasTyVar(te) { te } else { nodeTyIxOf(ix) }
+  // Reading a class can demand an instance, which builds the classes again under other ids.
+  const live = eplLive()
   const root = eplRoot(ix)
   const none: string[] = []
   eplLive().holder = ix
-  const r = if root >= 0 { eplRebuild(root, t, [], none) } else { -1 }
+  const r = if root >= 0 && eplLive() === live { eplRebuild(root, t, [], none) } else { -1 }
+  if eplLive() !== live { return eplHolderTy(ix, k) }
   eplLive().holder = -1
   eplLive().k = -1
   return r

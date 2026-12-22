@@ -317,12 +317,14 @@ import {
   ekByDecl,
   ekDecl,
   ekParent,
+  elabClassSigsAt,
   elabHoleKeyAtPins,
   elabKeyAtPins,
   elabKeyAtPos,
   elabKeyCheckParamTys,
   elabKeySig,
   elabMemberKeyAt,
+  elabRetOf,
   elabSrcDecl,
 } from "./emit_elab"
 import { fnEnvIdxOf, nodeTyAt, scopeTyAt } from "./emit_capture_frames"
@@ -2651,18 +2653,15 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
       if n.brHas && out >= 0 { flowVO(fnPos, f, out, n.brVal) }
     }
     SForIn => {
-      const lr = irOpndRep(f, n.xfList)
-      const lt = opTy(f, n.xfList)
+      // A walk of a global map reads the global, and its list operand says nothing.
+      const g = n.xfMap
+      const lr = if g >= 0 { globalRep(f, g) } else { irOpndRep(f, n.xfList) }
+      const lt = if g >= 0 { globalTy(f, g) } else { opTy(f, n.xfList) }
       const m = mapVal(lr)
       if m >= 0 {
+        const c = if g >= 0 { placeOf(keyN("g", g)) } else { ctrOf(fnPos, f, n.xfList) }
         for v in [n.xfVar, n.xfVar2] {
-          valRead(
-            varRep(f, v),
-            varPlace(fnPos, f, v),
-            ctrOf(fnPos, f, n.xfList),
-            lr,
-            lt,
-          )
+          valRead(varRep(f, v), varPlace(fnPos, f, v), c, lr, lt)
         }
       } else {
         elemRead(
@@ -2894,14 +2893,17 @@ function instOf(d: i32, sg: i32, hint: i32, frame: i32): i32 {
     if kh < 0 { return hint }
     if sg < 0 || sg >= sigTys.length { return hint }
     const ht = sigTys[sg]
-    for t in ht {
-      if !tyClosedDeep(t) && !fnTagTyIsTagged(nonNullTy(t)) { return -5 }
-    }
     const hp: i32[] = []
     let j = 0
     while j + 1 < ht.length {
       hp.push(ht[j])
       j = j + 1
+    }
+    for t in ht {
+      // An open argument is a class of functions: the key naming that class takes it.
+      if !tyClosedDeep(t) && !fnTagTyIsTagged(nonNullTy(t)) {
+        return if keysServeAlike(elabMemberKeyAt(d, hp, -1), kh) { hint } else { -5 }
+      }
     }
     const kc0 = elabMemberKeyAt(d, hp, -1)
     const kc = if kc0 >= 0 { kc0 } else { elabHoleKeyAtPins(d, hp, -1) }
@@ -2929,6 +2931,23 @@ function instOf(d: i32, sg: i32, hint: i32, frame: i32): i32 {
   return keyedUnitOf(d, orig, ps, -1, frame)
 }
 
+// Whether the unit of key `b` serves calls keyed `a`: they are one key, or differ only in which
+// class a parameter holds, each called at the same signatures, and give one result.
+function keysServeAlike(a: i32, b: i32): boolean {
+  if a == b { return true }
+  const ra = elabRetOf(a)
+  const rb = elabRetOf(b)
+  if ra < 0 || rb < 0 || !tySameSealed(ra, rb) { return false }
+  const at = elabKeyCheckParamTys(a)
+  const bt = elabKeyCheckParamTys(b)
+  for t, i in at {
+    const sa = elabClassSigsAt(a, i)
+    const alike = if sa.length > 0 { sameTys(sa, elabClassSigsAt(b, i)) } else { i < bt.length && tySameSealed(t, bt[i]) }
+    if !alike { return false }
+  }
+  return at.length == bt.length
+}
+
 // The unit of generic member `d`, templated at slot `orig`, whose elaboration key takes closed
 // parameter types `ps`: for a creation lifted into keyed instance `frame`, its key under that
 // instance, else the first key taking them. -1 for no such key, -4 where a unit sits at an open
@@ -2950,10 +2969,9 @@ function frameOf(fe: i32): i32 {
 function unitAtKey(d: i32, orig: i32, k: i32): i32 {
   if elabKeyAtPos(orig) == k { return orig }
   let q = 0
-  while q < monoInstFe.length && q < monoInstOrig.length {
-    if monoInstOrig[q] == orig && elabKeyAtPos(monoInstFe[q]) == k {
-      return monoInstFe[q]
-    }
+  while q < monoInstFe.length {
+    // An instance's copy of `d` is the origin of its own units: the key names the declaration.
+    if elabKeyAtPos(monoInstFe[q]) == k { return monoInstFe[q] }
     q = q + 1
   }
   // A lambda cloned per enclosing instance holds its key in a clone's slot of its own.
@@ -2995,7 +3013,7 @@ function memberUnitAtTyIn(d: i32, t: i32, frame: i32): i32 {
   )
   if u >= 0 { return u }
   // Another key of `d` at exactly these parameter types answers by its unit, where one has it.
-  if frame < 0 {
+  if frame < 0 || elabKeyAtPos(frame) < 0 {
     for k in ekByDecl[elabSrcDecl(d)] ?? [] {
       const kps = elabKeyCheckParamTys(k)
       if sameTys(kps, ps) {
@@ -7180,23 +7198,14 @@ export function irFnrepConvNote() {
     if whyAt.has(rr) && whyAt[rr] != w0 { met[rr] = true }
     whyAt[rr] = w0
   }
-  const elemOf: {[i32]: boolean} = Map()
-  let pe = 0
-  while pe < placeKind.length {
-    if placeKind[pe] == "e" { elemOf[find(pe)] = true }
-    pe = pe + 1
-  }
   // Whether class `r` is served at its call keys: decided a closure, or held at today's storage.
   const served = (r: i32): boolean => {
     const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
     const w = whyAt[r] ?? ""
     // A held class keeps today's storage, a closure at a closure creation.
     const held = w.slice(0, 5) == "held-"
-    // A class the decision left undecided keeps today's storage too, and so does a class with a
-    // list element place held ahead of any rep (`held-inst`, `held-declined`): its list
-    // stores each member at the list's element type, entries included.
-    const early = held && (elemOf[r] ?? false)
-    const kept = di < 0 && (w == "" || early) && !(met[r] ?? false)
+    // A class the decision left undecided, or held ahead of any rep, keeps today's storage too.
+    const kept = di < 0 && (w == "" || held) && !(met[r] ?? false)
     return !(unseen[r] ?? false)
       && (kept || di >= 0 && (decKind[di] == "closure" || held))
   }
@@ -7239,7 +7248,9 @@ export function irFnrepConvNote() {
   let v = 0
   while v < vcPlace.length {
     const q = vcPlace[v]
-    const r = if q >= 0 { find(q) } else { -1 }
+    // A call on a set's id runs its member directly, through no closure.
+    const byId = q >= 0 && q < placeTy.length && fnTagTyIsTagged(placeTy[q])
+    const r = if q >= 0 && !byId { find(q) } else { -1 }
     if r >= 0 && byClass.has(r) {
       // The call's key is the `$fnsig` type the builder wrote it at; its key text names that type.
       const fs = vcFnsig[v]
