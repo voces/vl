@@ -3824,12 +3824,13 @@ function declIsGlobal(d: i32): boolean {
 // callee as `-1 - ix`, and the key of each declaration it makes, nested functions' included.
 type BodyReads = { brReads: i32[], brDecls: {[i32]: boolean} }
 
+function bodyOwns(b: BodyReads, d: i32) {
+  if d >= 0 { b.brDecls[declKeyOf(d)] = true }
+}
+
 function bodyReadsOf(fn: FuncDecl): BodyReads {
   const out: BodyReads = { brReads: [], brDecls: Map() }
-  const own = (d: i32) => {
-    if d >= 0 { out.brDecls[declKeyOf(d)] = true }
-  }
-  for p in fn.fnParams { own(p) }
+  for p in fn.fnParams { bodyOwns(out, p) }
   const work: i32[] = [fn.fnBody]
   let callee = -1
   while work.length > 0 {
@@ -3839,16 +3840,16 @@ function bodyReadsOf(fn: FuncDecl): BodyReads {
     if n is Ident {
       out.brReads.push(if ix == callee { -1 - ix } else { ix })
     } else if n is FuncDecl {
-      own(ix)
-      for p in n.fnParams { own(p) }
+      bodyOwns(out, ix)
+      for p in n.fnParams { bodyOwns(out, p) }
       work.push(n.fnBody)
     } else if n is IsExpr {
       if !shapeTyTestAt(ix) { work.push(isExprKid(n)) }
     } else {
-      if n is LetDecl || n is ForRange { own(ix) }
+      if n is LetDecl || n is ForRange { bodyOwns(out, ix) }
       if n is ForIn {
-        own(n.fiDecl1)
-        own(n.fiDecl2)
+        bodyOwns(out, n.fiDecl1)
+        bodyOwns(out, n.fiDecl2)
       }
       if n is Call { callee = n.callFn }
       nodeChildrenPushRev(ix, work)
@@ -3860,6 +3861,14 @@ function bodyReadsOf(fn: FuncDecl): BodyReads {
 // The functions whose captures are being computed, so two that call each other do not recur.
 const capStack: i32[] = []
 
+// Adds declaration `d`, read as `name`, to captures `out` unless the body makes it.
+function capTake(out: CapList, body: BodyReads, name: string, d: i32) {
+  if !body.brDecls.has(declKeyOf(d)) && !strListHas(out.cpNames, name) {
+    out.cpNames.push(name)
+    out.cpDecls.push(d)
+  }
+}
+
 // The captures of the lifted function at `fnStmts[fe]`, in encounter order, which is env-field
 // order: each declaration its body reads that neither it nor the module makes. A nested function
 // it names adds that function's own captures, since the function's env is built in this frame.
@@ -3868,12 +3877,6 @@ function capWalk(fe: i32): CapList {
   const fn = nodeAt(fnStmts[fe])
   if !(fn is FuncDecl) { return out }
   const body = bodyReadsOf(fn)
-  const take = (name: string, d: i32) => {
-    if !body.brDecls.has(declKeyOf(d)) && !strListHas(out.cpNames, name) {
-      out.cpNames.push(name)
-      out.cpDecls.push(d)
-    }
-  }
   let selfCell = false
   const subs: {[i32]: CapList} = Map()
   capStack.push(fe)
@@ -3894,17 +3897,19 @@ function capWalk(fe: i32): CapList {
         let i = 0
         while i < sub.cpNames.length {
           const t = capCellTargetOf(sub.cpNames[i])
-          if t < 0 || fnParent[t] != fe { take(sub.cpNames[i], sub.cpDecls[i]) }
+          if t < 0 || fnParent[t] != fe {
+            capTake(out, body, sub.cpNames[i], sub.cpDecls[i])
+          }
           i = i + 1
         }
         // A value read outside the declaring frame reaches the env that frame keeps through the
         // function's cell. One capturing nothing is a constant closure and needs none.
         if cell && fnParent[pos] != fe && sub.cpNames.length > 0 {
-          take(capCellName(pos), d)
+          capTake(out, body, capCellName(pos), d)
         }
       }
     } else if dn is LetDecl || dn is Param || dn is LoopVar || dn is ForRange {
-      take(identNameAt(ix), d)
+      capTake(out, body, identNameAt(ix), d)
     }
   }
   capStack.pop()
@@ -8056,26 +8061,28 @@ function bindingIsNulLitUnion(bindIx: i32, ownerFnIx: i32) {
 // resolves an identifier through the reader's own locals, params, and module globals, none
 // of which a capture is. Without it a captured atom read as a string, `print` printing the raw id.
 function capturedIsLitAtom(fnIx: i32, name: string): boolean {
-  return capturedAtomIs(capturedRef(fnIx, name), bindingIsLitAtom)
+  return capturedAtomIs(capturedRef(fnIx, name), false)
 }
 
-// Whether `holds` is true of capture `c`, or of the loop variable it copies. Asked off the initializer
-// from the capturing frame, as `captureValKind` sizes the env field, so a parent local the read
+// `bindingIsLitAtom`, or `bindingIsNulLitUnion` with `nul`, of binding `d` in frame `fnIx`.
+function bindingAtomIs(nul: boolean, d: i32, fnIx: i32): boolean {
+  return if nul { bindingIsNulLitUnion(d, fnIx) } else { bindingIsLitAtom(d, fnIx) }
+}
+
+// Whether capture `c`, or the loop variable it copies, is a string-literal atom, or with `nul` a
+// nullable literal union. Asked off the initializer from the capturing frame, as `captureValKind` sizes the env field, so a parent local the read
 // names answers from its own declaration.
-function capturedAtomIs(
-  c: CapRef,
-  holds: (d: i32, fnIx: i32) => boolean,
-): boolean {
+function capturedAtomIs(c: CapRef, nul: boolean): boolean {
   if c.crDecl < 0 || nodeAt(c.crDecl) is ForRange { return false }
   const askWas = capInitAsk
   capInitAsk = !(nodeAt(c.crDecl) is LoopVar)
-  const at = holds(c.crDecl, c.crFn)
+  const at = bindingAtomIs(nul, c.crDecl, c.crFn)
   capInitAsk = askWas
   if at { return true }
   const src = capCopySrc(c)
   return src.crDecl >= 0
     && nodeAt(src.crDecl) is LoopVar
-    && holds(src.crDecl, src.crFn)
+    && bindingAtomIs(nul, src.crDecl, src.crFn)
 }
 
 // Whether a `for-in` variable over iterable `iterIx` holds a literal-union atom, its niche included:
@@ -8104,7 +8111,7 @@ function forInPairVarIsLitAtom(iterIx: i32, fnIx: i32): boolean {
 // capture rides the same i32 env field (`vtKindOfType` answers "i32" for both spellings), so
 // both classifiers need the channel or the two spellings disagree about one field.
 function capturedIsNulLitUnion(fnIx: i32, name: string): boolean {
-  return capturedAtomIs(capturedRef(fnIx, name), bindingIsNulLitUnion)
+  return capturedAtomIs(capturedRef(fnIx, name), true)
 }
 
 // The element arena type of the array expression `arrIx` when that element is a literal
