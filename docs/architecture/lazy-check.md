@@ -31,19 +31,25 @@ re-exports (`modExportOrigin`), and each member, operator and index spelling
 (`compiler/dep_reach.vl:depSpelledIn`), which may pick a dependency's method, getter or overload
 with no import. Both steps below start from this one set.
 
-**The parse.** `compiler/dep_reach.vl:depUnreached` walks the dependencies' top-level statements,
-which `depStream` splits by bracket depth whatever the layout, and drops each named function no
-reached statement spells. Every other statement stays, so everything that runs on import does. Names
-match by spelling alone across every dependency, a superset of what binding can resolve: a method
-bound's member is matched by the call that uses it, and is satisfied only from names in scope. A
-top-level binding with no annotation is typed by its uses, so a statement that reads one also
-reaches each function that mentions it, whether to write it or to deliver it, by its own name, by an
-import's alias or by another binding set from it (`useTyped`). The two calls no token spells are
-added: a template hole reaches `TPL_RENDER_EXPORT`, and that reaches `TPL_INTO_EXPORT`; the driver's
-renames read the same two constants. `vcLoadToksMod` skips the dropped token ranges, so no node,
-type or name of a dropped function exists. An instance that keeps parses for a later compile
-(`parse_bank.vl`) banks a module with the ranges left out of it and replays it only for the same
-ranges, so a reused instance builds the module a fresh one does.
+**The parse.** `compiler/dep_reach.vl:depUnreached` walks the dependencies' top-level statements and
+drops each named function no reached statement spells. Every other statement stays, so everything
+that runs on import does. Names match by spelling alone across every dependency. `depStream` finds
+the statements by bracket depth and line, whatever the layout, and a function is dropped only when
+its row is exactly one function. The two calls no token spells are added: a template hole reaches
+`TPL_RENDER_EXPORT`, and that reaches `TPL_INTO_EXPORT`; the driver's renames read the same two
+constants. `vcLoadToksMod` skips the dropped token ranges, so no node, type or name of a dropped
+function exists. An instance that keeps parses for a later compile (`parse_bank.vl`) banks a module
+with the ranges left out of it and replays it only for the same ranges, so a reused instance builds
+the module a fresh one does.
+
+**Bindings typed by their uses.** A top-level binding with no annotation takes its type from its
+uses ([statements.md S2.2](../spec/statements.md#s2-2)), and a dropped function could hold one. A
+list, a map, a record or a `null` can be written by whatever holds the value, through any chain of
+calls, so each dependency that declares one or imports a module that does, directly or not, is read
+whole (`openStreams`, `depOpenDrop`), as project code is. Any other value is a copy once read, so
+only a statement that names the binding can widen it: a reached mention of such a `let` reaches
+every function that names it. A `let` that an import renames, that shares its name with another
+module's, or that a generic or un-annotated parameter's function names counts as the first kind.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
 spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
@@ -99,7 +105,7 @@ by them, so the driver reports the first such demand as an internal error. The b
 ## Cost model
 
 - The spelled names cost one pass over the project's tokens and one over the import rows, and the
-  parse filter two passes over the dependencies' tokens and one more over the reached ones. The
+  parse filter a fixed number of passes over the dependencies' tokens. The
   starting set walks the parsed dependency statements once.
 - A dependency function nothing spells costs its lexing and nothing after it. A compile with a
   near-name diagnostic pays its check twice.

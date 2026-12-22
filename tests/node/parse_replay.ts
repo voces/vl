@@ -491,7 +491,7 @@ const PROBES: [string, string, string][] = [
   ["lentGet", "lentGet().push(1)", "expected string"],
 ];
 
-test("std reach: a binding an unreached function types keeps that type", { skip: !ENABLED }, () => {
+test("dependency reach: a binding an unreached function types keeps that type", { skip: !ENABLED }, () => {
     for (const [name, body, want] of PROBES) {
       const g = fixed(name, `import { ${name} } from "std:probe"\nimport { five } from "std:alias"\nprint(five())\n${body}\n`, {
         "std:probe": PROBE,

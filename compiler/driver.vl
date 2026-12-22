@@ -349,6 +349,7 @@ import {
   depSpelledIn,
   depStream,
   depUnreached,
+  openStreams,
 } from "./dep_reach"
 import {
   vcDgCol,
@@ -4591,7 +4592,8 @@ function modHomeHeld(): boolean {
   return false
 }
 
-// `modCompile`, again with the home modules merged, or with std whole, when an answer asks for it.
+// `modCompile`, again with the home modules merged, or with the dependencies whole, when an answer
+// asks for it.
 function modCompileHome(emit: i32): i32 {
   modHomeForce = false
   depWhole = false
@@ -4621,7 +4623,7 @@ const HOME_EDGE_LINE = -7
 let modHomeForce = false
 // `modCompile`'s answer when a method call missed a home module this merge held out.
 const HOME_RERUN = 98
-// Its answer when a diagnostic offered a near name and the parse had left std functions out.
+// Its answer when a diagnostic offered a near name and the parse had left functions out.
 const DEP_RERUN = 97
 let depWhole = false
 function depNamesOwed(): boolean {
@@ -5915,6 +5917,72 @@ let depSpelled: {[string]: boolean} = Map()
 let depSkip: i32[][] = []
 let depSkipped = false
 
+// Module `m`'s tokens: the scan's when it kept them.
+function modTokens(m: i32): Tok[] {
+  const ci = modCacheLookup(modKeys[m], modSrcs[m])
+  return if ci >= 0 && modCacheTokN[ci] >= 0 { modCacheTokArr[ci] } else { tokenize(modSrcs[m]).tokens }
+}
+
+// Clears `depMods` for each dependency read whole: one that does not lex, and one that can reach a
+// binding any holder of its value may type (`openStreams`). `deps` and `streams` receive the rest.
+function depOpenDrop(
+  deps: i32[],
+  streams: DepStream[],
+  lets: {[string]: boolean},
+) {
+  const all: DepStream[] = []
+  const at: i32[] = []
+  for m in modOrder {
+    if depMods[m] {
+      const ci = modCacheLookup(modKeys[m], modSrcs[m])
+      if ci < 0 || modCacheTokN[ci] < 0 {
+        depMods[m] = false
+      } else {
+        at.push(m)
+        all.push(depStream(modCacheTokArr[ci]))
+      }
+    }
+  }
+  const n = all.length
+  if n == 0 { return }
+  const edges: i32[][] = []
+  for _ in modKeys { edges.push([]) }
+  let back = false
+  for key, k in impKey {
+    const im = modIndexOfKey(key)
+    if im >= 0 {
+      edges[impMod[k]].push(im)
+      if depMods[impMod[k]] && !depMods[im] { back = true }
+    }
+  }
+  if back {
+    for m in modOrder {
+      if !depMods[m] {
+        at.push(m)
+        all.push(depStream(modTokens(m)))
+      }
+    }
+  }
+  const reaches: {[i32]: boolean} = Map()
+  for open, j in openStreams(all, n, lets) {
+    if open { reaches[at[j]] = true }
+  }
+  // `modOrder` lists a module after everything it imports.
+  for m in modOrder {
+    for im in edges[m] {
+      if reaches.has(im) { reaches[m] = true }
+    }
+  }
+  for j in 0 until n {
+    if reaches.has(at[j]) {
+      depMods[at[j]] = false
+    } else {
+      deps.push(at[j])
+      streams.push(all[j])
+    }
+  }
+}
+
 // Reads them off the scanned streams. A dependency is parsed whole for a rerun that asks for it.
 function lazyReach() {
   depMods = []
@@ -5923,22 +5991,14 @@ function lazyReach() {
   depSkipped = false
   if !lazyCheckNow() { return }
   for _, m in modKeys { depMods.push(modIsDep(m)) }
+  const lets: {[string]: boolean} = Map()
   const deps: i32[] = []
   const streams: DepStream[] = []
-  let whole = depWhole
+  depOpenDrop(deps, streams, lets)
+  if deps.length == 0 { return }
   let hole = false
   for m in modOrder {
-    const ci = modCacheLookup(modKeys[m], modSrcs[m])
-    const cached = ci >= 0 && modCacheTokN[ci] >= 0
-    if !depMods[m] {
-      const toks = if cached { modCacheTokArr[ci] } else { tokenize(modSrcs[m]).tokens }
-      if depSpelledIn(toks, depSpelled) { hole = true }
-    } else if cached {
-      deps.push(m)
-      streams.push(depStream(modCacheTokArr[ci]))
-    } else {
-      whole = true
-    }
+    if !depMods[m] && depSpelledIn(modTokens(m), depSpelled) { hole = true }
   }
   // Only an import from a dependency or a re-exporting module can name a dependency's function.
   const reExp: {[i32]: boolean} = Map()
@@ -5953,9 +6013,9 @@ function lazyReach() {
       }
     }
   }
-  if whole { return }
+  if depWhole { return }
   for _ in modKeys { depSkip.push([]) }
-  for ranges, j in depUnreached(streams, depSpelled, hole) {
+  for ranges, j in depUnreached(streams, depSpelled, hole, lets) {
     depSkip[deps[j]] = ranges
     if ranges.length > 0 { depSkipped = true }
   }
