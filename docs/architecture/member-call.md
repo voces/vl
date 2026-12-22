@@ -40,9 +40,10 @@ in `rungAtBank` the first time it is asked, and answers every later ask from it.
 first: at a concrete receiver in `checkMemberCallNode`, and at each pin of a generic body in
 `ufcsRule`. The emitter's per-instance rewrite and IR build ask after the checker's scopes have
 closed, so they take the checker's rung instead of recomputing one they could no longer compute.
-At a concrete site the checker also banks `MC_RUNG_BUILTIN` or `MC_RUNG_SELF_FN` on the call
-(`memberCallRungAdd`); the rewrite marks a type-parameter receiver's call
-`MC_RUNG_PER_INSTANCE`.
+At a concrete site the checker also banks `MC_RUNG_BUILTIN`, `MC_RUNG_SELF_FN` or `MC_RUNG_FIELD` on
+the call (`memberCallRungAdd`); the rewrite marks a type-parameter receiver's call
+`MC_RUNG_PER_INSTANCE`. A type-variable receiver's field rung is the last checked instance's, so
+`memberCalleeFn` sets it aside.
 
 **Then the call is a call.** Once the rung picks a `self`-function, the call's arguments, receiver
 first, are delivered as the direct call's.
@@ -110,7 +111,10 @@ invalid wasm); a narrowing kept across a shadowing function that writes the narr
 ## Status
 
 Partial. The order is decided once and banked, and the readers above follow it; some emitter arms
-keyed on a member's spelling do not ask the rung.
+keyed on a member's spelling do not ask the rung. `memberCalleeFn` still decides two parts itself: a
+built-in by the receiver's type (`builtinMethodOn`), until every call it is asked of has a banked
+rung, and the binder's declaration for a call with none, until a body is checked before its effects
+are summarised.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: member-call$" tests/cases/known`.
 
