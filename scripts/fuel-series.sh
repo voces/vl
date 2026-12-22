@@ -8,7 +8,7 @@
 # `$REPO` is owner/name; it needs `gh` and the range's history.
 # Kind: report
 # Run by hand: to read the self-compile fuel trend over a commit range.
-# Siblings: scripts/goal-scoreboard.vl (a measurement of the tree it runs on; this reads the fuel master-fast already posted, measuring nothing)
+# Siblings: scripts/fuel-record.vl (records one commit's fuel; this reads the fuel master-fast already posted, measuring nothing)
 set -uo pipefail
 REPO="${REPO:?REPO is owner/name}"
 FROM="${1:?usage: fuel-series.sh <from> [to]}"

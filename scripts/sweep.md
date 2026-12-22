@@ -22,7 +22,7 @@ these fields:
 | `outcome` | one of `runs`, `check_clean` (a check-only program that compiled), `check_reject`, `emit_reject`, `invalid_wasm`, `trap`, `run_error`, `compiler_trap`, `timeout` |
 | `exit` | the exit code of the last stage that ran. A failed case in a batch run reads 1. |
 | `stdout` | the first 16 hex digits of the sha256 of what the program printed, or `""` when it did not run |
-| `msg` | the first error, normalised as `scripts/lib/census-grade.vl`'s `norm` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
+| `msg` | the first error, normalised as `scripts/sweep.vl:norm` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
 | `module` | the first 16 hex digits of the sha256 of the module `vl check --codegen` kept, or `""` |
 | `said` | on a `trap` line only: the last line the program printed, where a `__trap__` puts its sentence. Only the owed check reads it. |
 

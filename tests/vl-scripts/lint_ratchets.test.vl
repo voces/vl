@@ -7,12 +7,10 @@
 // `tests/` clears it, and a self-calling pair named only in a comment and an import list is
 // reported until a top-level call reaches it. Its baseline stays at zero.
 //
-// The sentinel-index rule has two implementations, `compiler/lint.vl` per module and
-// `scripts/sentinel-census.vl` over the tree; both grade the fixtures in
-// `tests/fixtures/sentinel-index/` (`.src`, written as `compiler/<name>.vl` in scratch) and must
-// agree on every hit's line and column, and each fixture's own hits are pinned so two agreeing
-// zeros cannot pass. The fixtures pin the false positives the rule designs out and the filed
-// defects it exists for.
+// The sentinel-index rule (`scripts/self-lint.vl`) grades the fixtures in
+// `tests/fixtures/sentinel-index/` (`.src`, written as `compiler/<name>.vl` in scratch), each held
+// to the hits its manifest row pins: the false positives the rule designs out and the defects it
+// exists for.
 
 import { fail, it } from "std:test"
 import { Json, JsonError, parseJson } from "std:json"
@@ -232,34 +230,6 @@ function sorted(xs: string[]): string {
   return join(xs, ",")
 }
 
-// The census's hits for `path`: per code, the sorted `line:col` list.
-function census(wasm: string, path: string): Map<string, string> {
-  const r = runIn(root(), [env("VL_BIN"), "run", wasm, "--", "--grade", path])
-  if r.code != 0 {
-    fail(
-      "sentinel-census.vl --grade "
-        + path
-        + " exited \{r.code}: "
-        + decodeUtf8Lossy(r.stdout)
-        + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  const raw = parseJson(decodeUtf8Lossy(r.stdout))
-  const o = obj(raw, "the census's --grade output")
-  const at: Map<string, string> = Map()
-  for c in CODES {
-    const rows = o.get(c)
-    const hits: string[] = []
-    if rows is Json[] {
-      for row in rows {
-        if row is Json[] { hits.push(num(row[0]) + ":" + num(row[1])) }
-      }
-    }
-    at.set(c, sorted(hits))
-  }
-  return at
-}
-
 type Lint = { at: Map<string, string>, msgs: Map<string, string[]> }
 
 let selfLintWasm = ""
@@ -305,8 +275,7 @@ function lint(dir: string, file: string): Lint {
   return { at: at, msgs: msgs }
 }
 
-it("sentinel-index: the lint and the ratchet script agree, both codes", () => {
-  const wasm = built("scripts/sentinel-census.vl", "lint-ratchets-census-bin")
+it("sentinel-index: each fixture reports its pinned hits, both codes", () => {
   const fix = root() + "/tests/fixtures/sentinel-index/"
   const dir = scratchDir("lint-ratchets-sentinel")
   makeDir(dir + "/compiler")
@@ -323,34 +292,14 @@ it("sentinel-index: the lint and the ratchet script agree, both codes", () => {
     }
     const path = dir + "/compiler/" + name
     writeOrFail(path, readOrFail(fix + stem(name) + ".src"))
-    const s = census(wasm, path)
     const l = lint(dir, name)
-    for c in CODES {
-      const a = s.get(c) ?? ""
-      const b = l.at.get(c) ?? ""
-      if a != b {
-        fail(
-          name
-            + ": "
-            + c
-            + " disagrees: sentinel-census.vl wants ["
-            + a
-            + "], compiler/lint.vl got ["
-            + b
-            + "]. The two carry the same table definition, the same hole-field and map "
-            + "derivations and the same guard model; whichever moved has to move back, or "
-            + "both together.",
-        )
-      }
-    }
-    // The fixture's own arithmetic, so an agreeing pair of zeros cannot pass.
     const want: Map<string, string> = Map()
     want.set(UNGUARDED, sorted(split(f[2], ",")))
     want.set(STRICT, sorted(split(f[3], ",")))
     for c in CODES {
       let w = want.get(c) ?? ""
       if w == "," || w == "" { w = "" }
-      const got = s.get(c) ?? ""
+      const got = l.at.get(c) ?? ""
       if got != w {
         fail(name + ": want " + c + " at [" + w + "], got [" + got + "]")
       }
