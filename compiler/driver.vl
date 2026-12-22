@@ -27,6 +27,7 @@ import {
   mimpNoteMoved,
   mimpSpecsFor,
 } from "./missing_import"
+import { bindProgram } from "./bind"
 import { constLetsAfterParse } from "./const_lets"
 import {
   midSalted,
@@ -342,7 +343,13 @@ import {
   scopeResType,
 } from "./check_state"
 import { TokKind, isDigit, tokenize } from "./lexer"
-import { StdStream, stdSpelledIn, stdUnreached } from "./std_reach"
+import {
+  StdStream,
+  TPL_INTO_EXPORT,
+  TPL_RENDER_EXPORT,
+  stdSpelledIn,
+  stdUnreached,
+} from "./std_reach"
 import {
   vcDgCol,
   vcDgEnd,
@@ -415,6 +422,7 @@ import {
 // the eight in-place name writers (the module merge's renames below).
 import {
   declBodyPruned,
+  identColReset,
   liveFreeze,
   liveLateDemandOf,
   nodePruneReset,
@@ -1368,12 +1376,13 @@ function ambTopTarget(name: string): string {
   return name
 }
 
-// Parse-side state every entry that re-parses clears first. `callNever` and the sid-keyed
-// tables are per-parse; a stale row would answer for the previous program's nodes.
+// Parse-side state every entry that re-parses clears first. `callNever`, the sid-keyed tables
+// and the identifier column are per-parse; a stale row would answer for the previous program's nodes.
 function parseStateReset(): i32 {
   P.toks = []
   P.nodes = []
   sidReset()
+  identColReset()
   externReset()
   getDeclReset()
   sidKeyedTablesReset()
@@ -1843,12 +1852,18 @@ function lintSrcRun(): i32 {
     lintReset()
     return -1
   }
-  // No checker ran, so the never-returning calls are marked from the declarations alone.
-  markNeverCallsByDecl()
-  lintSetSource(vcSource())
-  plusLinksFor(0, vcSource())
-  lint(root)
+  lintParsed(root, 0, vcSource())
   return lintCount()
+}
+
+// Lints module `m`'s fresh parse. No checker ran on it, so its names are bound here and its
+// never-returning calls marked from the declarations alone.
+function lintParsed(root: i32, m: i32, src: string) {
+  bindProgram(root)
+  markNeverCallsByDecl()
+  lintSetSource(src)
+  plusLinksFor(m, src)
+  lint(root)
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1951,14 +1966,11 @@ function lintGraphRun(): i32 {
       parseStateReset()
       const pbo = parseBankOpen(modOneShot)
       vcLoadToksMod(m)
-      let root = parseBankServe(modKeys[m], modSrcs[m], pbo, true)
+      let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
       if root < 0 { root = parseProgram() }
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() {
-        markNeverCallsByDecl()
-        lintSetSource(modSrcs[m])
-        plusLinksFor(m, modSrcs[m])
-        lint(root)
+        lintParsed(root, m, modSrcs[m])
         lgCopySink(m)
       }
     }
@@ -4634,6 +4646,9 @@ const HOME_RERUN = 98
 // Its answer when a diagnostic offered a near name and the parse had left std functions out.
 const STD_RERUN = 97
 let stdWhole = false
+function stdNamesOwed(): boolean {
+  return nearNamesRead && T.diags.length > 0 && stdSkipped
+}
 
 // Which home modules have a `self`-export `.name(` could reach: bit `k` for `HOME_SPECS[k]`.
 function modHomeMask(name: string): i32 {
@@ -4950,7 +4965,6 @@ function modScanReExport(m: i32, toks: Tok[], kw: i32): i32 {
 // regardless of what it imports, so the renderer is named here and never looked
 // up in the user's scope (a string literal's meaning must not depend on imports).
 const TPL_RENDER_MODULE = "std:fmt"
-const TPL_RENDER_EXPORT = "toString"
 
 function modIndexOfKey(key: string): i32 { return modKeyIx[key] ?? -1 }
 // Keeps `modPending` as the unresolved import keys in first-import order. Both tables only
@@ -5567,10 +5581,11 @@ function modParseAll(): i32[] {
     // A module's image carries the parse flags it set itself; the earlier modules' merge back after.
     const flagsBefore = parseFlagsTake()
     // An unchanged module replays its banked parse instead of parsing again (`parse_bank.vl`).
-    let root = parseBankServe(modKeys[m], modSrcs[m], pbo, false)
+    const cut = if m < stdSkip.length { stdSkip[m] } else { [] }
+    let root = parseBankServe(modKeys[m], modSrcs[m], cut, pbo, false)
     if root < 0 {
       root = parseProgram()
-      parseBankKeep(modKeys[m], modSrcs[m], pbo, root)
+      parseBankKeep(modKeys[m], modSrcs[m], cut, pbo, root)
     }
     roots.push(root)
     if piSpan.length > 0 { piCloseFn(piSpan, modIdKeyOf(modKeys[m])) }
@@ -5836,7 +5851,7 @@ function modCompile(emit: i32): i32 {
   if keep.length > 0 { pinDeepIsHold() }
   checkProgram(merged)
   if ufcsHomeMissed && !modHomeForce && modHomeHeld() { return HOME_RERUN }
-  if nearNamesRead && T.diags.length > 0 && stdSkipped { return STD_RERUN }
+  if stdNamesOwed() { return STD_RERUN }
   if ifaceHashArmed() && (!wiOwnsIh || skArmed) { ihFinish() }
   checkMemSharedOrigin()
   plusLinksBank()
@@ -5864,6 +5879,7 @@ function modCompile(emit: i32): i32 {
     && (T.diags.length == 0 || !pinDeepIsRan) {
     wiBankWhole(roots)
   }
+  if stdNamesOwed() { return STD_RERUN }
   if T.diags.length > 0 { return 2 }
   if emit == 0 { return 0 }
   if emit != 0 {
@@ -5911,14 +5927,13 @@ let stdSpelled: {[string]: boolean} = Map()
 let stdSkip: i32[][] = []
 let stdSkipped = false
 
-// Reads them off the scanned streams. Std is parsed whole for a rerun that asks for it, and on an
-// instance that keeps parses, since a later program reaches other functions.
+// Reads them off the scanned streams. Std is parsed whole for a rerun that asks for it.
 function lazyReach() {
   stdSpelled = Map()
   stdSkip = []
   stdSkipped = false
   if !lazyCheckNow() { return }
-  let whole = stdWhole || parseBankOpen(modOneShot).length > 0
+  let whole = stdWhole
   const std: i32[] = []
   const streams: StdStream[] = []
   for m in modOrder {
@@ -8731,7 +8746,7 @@ function modBuildRename(m: i32, root: i32): i32 {
   if fm >= 0 {
     tplRenderNamesSet(
       modMergedTargetOf(fm, TPL_RENDER_EXPORT),
-      modMergedTargetOf(fm, "toStringI64Into"),
+      modMergedTargetOf(fm, TPL_INTO_EXPORT),
     )
   } else {
     tplRenderNamesSet("", "")

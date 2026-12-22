@@ -4,6 +4,12 @@
 // module, so the answer errs toward keeping.
 import { Tok, TokKind } from "./lexer"
 
+// The std functions a compile calls with no token spelling them: a template hole renders through
+// `TPL_RENDER_EXPORT`, and a string chain renders an integer call of it through
+// `TPL_INTO_EXPORT` (`tpl_hole.vl`), both `std:fmt`'s.
+export const TPL_RENDER_EXPORT = "toString"
+export const TPL_INTO_EXPORT = "toStringI64Into"
+
 // A std module's token stream and where each of its top-level statements starts.
 export type StdStream = { toks: Tok[], starts: i32[] }
 
@@ -107,16 +113,15 @@ export function stdUnreached(
       }
     }
   }
-  if hole { reachName("toString", byName, reached, work) }
+  if hole { reachName(TPL_RENDER_EXPORT, byName, reached, work) }
   for name in spelled.keys() { reachName(name, byName, reached, work) }
   while work.length > 0 {
     const row = work.pop()
     const toks = streams[stm[row]].toks
     if !plainList(toks, lo[row], hi[row]) {
       for i in lo[row] until hi[row] {
-        const k = toks[i].kind
-        if k == "IDENT" { reachName(toks[i].text, byName, reached, work) }
-        if k == "TEMPLATE_HEAD" { reachName("toString", byName, reached, work) }
+        const name = calledBy(toks[i])
+        if name != "" { reachName(name, byName, reached, work) }
       }
     }
   }
@@ -131,8 +136,13 @@ export function stdUnreached(
   return out
 }
 
-// Marks the functions named `name` reached and queues the ones not reached before. An integer
-// `toString` in a string chain is rendered by `toStringI64Into` (`tpl_hole.vl`).
+// The function name token `t` may call: an identifier's own, or a template hole's renderer.
+function calledBy(t: Tok): string {
+  const own = if t.kind == "IDENT" { t.text } else { "" }
+  return if t.kind == "TEMPLATE_HEAD" { TPL_RENDER_EXPORT } else { own }
+}
+
+// Marks the functions named `name` reached and queues the ones not reached before.
 function reachName(
   name: string,
   byName: {[string]: i32[]},
@@ -143,8 +153,8 @@ function reachName(
     if !reached[row] {
       reached[row] = true
       work.push(row)
-      if name == "toString" {
-        reachName("toStringI64Into", byName, reached, work)
+      if name == TPL_RENDER_EXPORT {
+        reachName(TPL_INTO_EXPORT, byName, reached, work)
       }
     }
   }

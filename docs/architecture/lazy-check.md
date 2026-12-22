@@ -4,8 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** Leaving a std function out changes only a compile's cost. No pass reads a function
-the parse left out, and every body a kept site's reference reaches is unpruned and checked before
+**Invariant.** Leaving a std function out changes a compile's cost and never what the program does
+or a diagnostic says. No pass reads a function the parse left out, and every body a kept site's reference reaches is unpruned and checked before
 any pass reads its facts, at a cost proportional to the pruned bodies.
 
 Spec: [diagnostics.md D4.7](../spec/diagnostics.md#d4-7) (a check reads, of a dependency, at most
@@ -28,12 +28,15 @@ re-exports (`modExportOrigin`), and each member, operator and index spelling
 import. Both steps below start from this one set.
 
 **The parse.** `compiler/std_reach.vl:stdUnreached` walks the std modules' top-level statements,
-whose starts the module scan records, and drops each named function no reached statement spells.
+whose starts the module scan records (the first column outside every brace, so a std module is laid
+out as `vl fmt` prints it), and drops each named function no reached statement spells.
 Every other statement stays, so everything that runs on import does. Names match by spelling alone
 across all of std, a superset of what binding can resolve. The two calls no token spells are added:
-a template hole reaches `toString`, and `toString` reaches `toStringI64Into`. `vcLoadToksMod` skips
+a template hole reaches `TPL_RENDER_EXPORT`, and that reaches `TPL_INTO_EXPORT`; the driver's
+renames read the same two constants. `vcLoadToksMod` skips
 the dropped token ranges, so no node, type or name of a dropped function exists. An instance that
-keeps parses for a later compile (`parse_bank.vl`) parses std whole.
+keeps parses for a later compile (`parse_bank.vl`) banks a module with the ranges left out of it and
+replays it only for the same ranges, so a reused instance builds the module a fresh one does.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
 spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
@@ -102,10 +105,11 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
 
 ## Interface
 
-- **Producers:** `compiler/driver.vl:lazyReach` (the spelled names and the parse filter),
+- **Producers:** `compiler/driver.vl:lazyReach` (the spelled names and the parse filter, from
+  `compiler/std_reach.vl:stdSpelledIn` and `stdUnreached`),
   `lazyStartSet` (the starting set), `compiler/symbols.vl:nodesPrune`,
   `nodesHold` and `nodeUnprune` (the mask), `compiler/lazy_check.vl:lazyDemand` (demand).
-- **Readers:** `siteDeclRecord` (the demand gate), `nodePruned`, `nodePrunedOwner`,
+- **Readers:** `vcLoadToksMod` (the parse filter), `modCompileHome` (`STD_RERUN`), `siteDeclRecord` (the demand gate), `nodePruned`, `nodePrunedOwner`,
   `declBodyPruned`, `prunedDecls` (the checker's skips and the place sets), `liveNodeNext` (the
   elaboration's walks), `prunedKeptNames` (the build guard).
 
@@ -115,6 +119,8 @@ guard (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body
   its signature, and every corpus case that imports std builds with its std bodies pruned.
 - `tests/cases/std/lazy-near-name-of-unreached-function.vl` pins a suggestion that names a std
   function the program does not reach.
+- `tests/node/parse_replay.ts` holds the modules of an instance with the parse bank on and one with
+  it off identical, over programs that reach different std functions.
 - `VL_CHECK_COST=1` prints, per std file, the bodies kept, still pruned, and demanded late
   (`compiler/check_stats.vl:csBodyRows`).
 - The build guard and the late-demand error turn a missed demand into an internal error, not a

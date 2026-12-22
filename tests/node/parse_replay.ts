@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
 import { COMPILER as TREE_COMPILER, exists, ROOT } from "./support/tree.ts";
-import { stageGraph } from "./support/stdGraph.ts";
+import { readStd, stageGraph } from "./support/stdGraph.ts";
 
 // `VL_PARSE_REPLAY_COMPILER` grades another seed (the mutation check uses it).
 const COMPILER = process.env.VL_PARSE_REPLAY_COMPILER ?? TREE_COMPILER;
@@ -418,3 +418,39 @@ test("parse-replay: a slice of the compiler's own graph checks the same before a
       } ms, off ${off[1].ms.toFixed(0)} ms; ${hits} modules replayed in all`,
     );
   });
+
+// Each program reaches other std functions, and the parse leaves the rest out (lazy-check.md), so a
+// std module's banked parse may be replayed only for a program that leaves out the same ones.
+test("parse-replay: programs reaching different std functions compile to the same wasm with the bank on and off", { skip: !ENABLED }, () => {
+  const root: Graph = { name: "sqrt", entryKey: "/proj/main.vl", entry: "print((2.0).sqrt())\n", dep: readStd };
+  const hole: Graph = { ...root, name: "hole", entry: 'print("\\{1.5} \\{[3, 1].count(1)}")\n' };
+  const pad: Graph = {
+    ...root,
+    name: "pad",
+    entry: 'import { padLeft } from "std:fmt"\nprint(padLeft("a", 3, "."))\n',
+  };
+  const near: Graph = {
+    ...pad,
+    name: "near name",
+    entry: pad.entry + 'print("a".trimStrt())\n',
+  };
+  const seq: [Graph, Mode][] = [
+    [root, "emit"],
+    [hole, "emit"],
+    [pad, "emit"],
+    [pad, "emit"],
+    [near, "check"],
+    [root, "emit"],
+    [hole, "emit"],
+  ];
+  const { on, hits } = agree(seq);
+  seq.forEach(([g, mode], i) => {
+    if (mode === "emit" && on[i].bytes === "") {
+      throw new Error(`graph ${g.name} did not compile:\n${on[i].diags}`);
+    }
+  });
+  if (!on[4].diags.includes("did you mean '.trimStart'?")) {
+    throw new Error(`the near name of an unreached std function is missing:\n${on[4].diags}`);
+  }
+  if (hits < 1) throw new Error("CONTROL — no std module was replayed");
+});

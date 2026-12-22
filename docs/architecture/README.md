@@ -133,7 +133,7 @@ line says how much.
 | [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |
-| [`lazy-check`](lazy-check.md) | pruning a std body changes only the check's cost: a kept site's reference unprunes what it reaches, and pruning costs in proportion to the pruned bodies | partial |
+| [`lazy-check`](lazy-check.md) | a std function no reached code spells is never parsed, and pruning a std body changes only the check's cost: a kept site's reference unprunes what it reaches, and pruning costs in proportion to the pruned bodies | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from one root per compilation; each source file has one module key and one root; one resolver decides every specifier | partial |
 | [`cli-pump`](cli-pump.md) | the seed alone parses a command line and decides compile policy; the host serves its commands | partial |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
