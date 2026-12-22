@@ -26,13 +26,13 @@ function messageOf(cell: string): string {
   return line.replace(/^\[ERROR\]: /, "").replace(/^.*?\.vl:\d+:\d+: /, "").replace(/inside `[^`]+`/, "inside _").slice(0, 160);
 }
 
-// Whether the compiled side refused the cell at parse (its report's summary names `(parse error)`).
-function parsesNot(cell: string): boolean {
-  try { return readFileSync(`${out}/${cell}.vl.err`, "utf8").includes("(parse error)"); } catch { return false; }
+// Whether the compiled side refused the cell at `stage` ("parse", "emit"), which its report's summary names.
+function refusedAt(cell: string, stage: string): boolean {
+  try { return readFileSync(`${out}/${cell}.vl.err`, "utf8").includes(`(${stage} error)`); } catch { return false; }
 }
 
 // The gate's class of a failing cell, from its verdict and the compiler's first message.
-function classOf(verdict: string, msg: string): string {
+function classOf(verdict: string, cell: string, msg: string): string {
   if (verdict === "PARSE") return "PARSE";
   if (verdict === "GEN-FAULT") return "GENERATOR";
   if (verdict === "DISAGREE" || verdict === "UNSOUND") return "MISMATCH";
@@ -42,7 +42,7 @@ function classOf(verdict: string, msg: string): string {
   if (/failed to compile|failed to validate|invalid module/.test(msg)) return "INVALID-WASM";
   // The IR verifier's refusal (`internal compiler error: … breaks verifier rule`) is loud, as an emit
   // refusal is; a module that is built and then fails is INVALID-WASM above.
-  if (/^emitProgram:|^emit error|^internal compiler error/.test(msg)) return "REJECT";
+  if (refusedAt(cell, "emit") || /^internal compiler error/.test(msg)) return "REJECT";
   return "TRAP";
 }
 
@@ -55,7 +55,7 @@ for (const l of readFileSync(verdicts, "utf8").split("\n").filter((l) => l.trim(
   total++;
   // A generated program parses and is well-typed by construction, so a cell that does not parse, or
   // one both sides refuse, tests nothing and fails as PARSE or GENERATOR.
-  const parse = parsesNot(cell);
+  const parse = refusedAt(cell, "parse");
   const genFault = r.verdict === "AGREE" && String(r.why ?? "").startsWith("checker refused; oracle faulted");
   if (r.verdict === "AGREE" && !genFault && !parse) continue;
   rows.push({ verdict: parse ? "PARSE" : genFault ? "GEN-FAULT" : String(r.verdict), cell, msg: messageOf(cell) });
@@ -70,7 +70,7 @@ const classes = flag("--classes");
 if (classes) {
   // The cells `known.txt` files: tracked by their rows, not baselined.
   const known = new Set(listLines(KNOWN).map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("gt_")));
-  const lines = rows.filter((r) => !known.has(r.cell)).map((r) => `${classOf(r.verdict, r.msg)}\t${r.cell}`);
+  const lines = rows.filter((r) => !known.has(r.cell)).map((r) => `${classOf(r.verdict, r.cell, r.msg)}\t${r.cell}`);
   console.log(`typed: ${rows.length - lines.length} failing cell(s) known.txt tracks`);
   writeFileSync(classes, lines.sort().join("\n") + (lines.length ? "\n" : ""));
 }
