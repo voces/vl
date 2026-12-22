@@ -19,7 +19,6 @@ import {
 } from "./emit_shape_intern"
 import { CoalValArm, NulTestArm } from "./emit_plan_null"
 import { ArrLitArm } from "./emit_plan_list"
-import { LitIsArm } from "./emit_plan_union"
 import { VKind } from "./emit_state"
 import {
   RAtom,
@@ -163,22 +162,18 @@ export type RCallHost = {
   chVoid: boolean,
   chNever: boolean,
 }
-// `teTag`: the tag a box test compares, a variant row's (`isVariantTagPlain`) or an arm's
-// (`isArmTagOf`).
+// Whether box `teV` holds the arm of tag `teTag`.
 export type RTest = { teV: Opnd, teTag: i32 }
-// A cast's hit test of box variable `ahV`, typed `ahRecvTy`, against target type `ahTy`: the
-// target arms' tags, each with the arm's membership as `is` answers it (`asHitArms`), or for a
-// literal-set target (`ahLit`) the base tag and each member's payload compare: a bool.
-export type RAsHit = { ahV: Opnd, ahTy: i32, ahRecvTy: i32, ahLit: boolean }
-// Box variable `vdV` at arm `vdVi`'s tag, then, when it holds, each discriminant field's literal
-// set at `is` test `vdAt`, the variable read once per literal (`emitVariantDiscrimTest`): a bool.
-export type RVariantDiscrim = { vdV: Opnd, vdVi: i32, vdAt: i32 }
-// Box variable `vcV` at arm `vcVi`'s full variant chain at `is` test `vcAt`: legacy's tail
-// (`variantRowChainTail`) with each receiver read the variable (`fitRecvReadHook`): a bool.
-export type RVariantChain = { vcV: Opnd, vcVi: i32, vcAt: i32 }
-// Record variable `rfV` at `is` test `rfAt` along `recordFitPlanOf`: legacy's `emitRecordFitIs`,
-// each field test reading the variable (`fitRecvReadHook`): a bool.
-export type RRecordFitIs = { rfV: Opnd, rfAt: i32 }
+// Whether value `isV`, of type `isValTy`, belongs to type `isTestTy`, by the one plan
+// (`ir_eq.vl:isPlan`) at `isMode`, `IS_ROOT` or `IS_ARM`: a bool. `isAt` is the `is` test whose
+// arm then reads the value, or -1.
+export type RIs = {
+  isV: Opnd,
+  isValTy: i32,
+  isTestTy: i32,
+  isMode: i32,
+  isAt: i32,
+}
 // A field read off a box local narrowed to one variant (`narrowedFieldPlain`); `bfAt` its member.
 export type RBoxField = { bfV: Opnd, bfAt: i32 }
 // A shared field read `srAt` over un-narrowed box `srV`, dispatched on its tag per member (legacy's
@@ -212,9 +207,9 @@ export type RRecover = { rcV: Opnd, rcAt: i32, rcNn: i32 }
 export type RAsUnion = { auV: Opnd, auAt: i32, auMissed: boolean }
 // The literal-union cast `akAt` over operand `akV`, by legacy's staged member test and tail
 // (`asLitAtomTail`, `asNumLitScalarTail`), as `akPart` names: the whole tail (the hit, and by mode
-// the trap or `as?` null), the member test alone (a bool), or the hit whose miss the IR returned.
+// the trap or `as?` null), or the hit whose miss the IR returned.
 export type RAsTail = { akV: Opnd, akAt: i32, akPart: AsTailPart }
-export type AsTailPart = "whole" | "test" | "hit"
+export type AsTailPart = "whole" | "hit"
 // Value `aeV` of node `aeAt` after operands `aeEff`, each written for its effect and dropped where
 // the value is read, as legacy writes a `??` whose left is typed `null` (`emitNulNoneForEffect`).
 export type RAfterEffects = { aeEff: Opnd[], aeV: Opnd, aeAt: i32 }
@@ -503,8 +498,8 @@ export type RMapSet = {
 export type RTagStash = { tgsV: Opnd }
 // The kept set id is member id `tgiId` (`tagIsTail`).
 export type RTagIs = { tgiId: i32 }
-// `leV`, a list, tested empty at every depth down to the arm `is` test `leAt` names, as legacy's
-// `emitListEmptyLoop` walks it (`emptyFitPlanOf`): a bool. A `shadow` arm's test first stores
+// `leV`, a list, tested empty at every depth down to the arm `is` test `leAt` names
+// (`emptyFitPlanOf`): a bool. A `shadow` arm's test first stores
 // the arm's empty `K[]` in variable `leFit` (`listFitShadowSet`), which the region reads; else -1.
 // `LE_FIT_OPEN` instead tests only whether `leV` holds the open mark (`EmptyFitPlan`'s `efOpen`).
 export type RListEmpty = { leV: Opnd, leAt: i32, leFit: i32 }
@@ -513,27 +508,6 @@ export const LE_FIT_OPEN = -2
 // elements never meet the tested type (`emptyFitArmsPlanOf`): the arm's test, then its list's
 // emptiness, or'd: a bool. `lfFit` is `RListEmpty`'s `leFit`, the shadow stored first, or -1.
 export type RListEmptyArms = { lfV: Opnd, lfAt: i32, lfFit: i32 }
-// `laV is L` for list type `L` over a box of list arms at `is` test `laAt`, along
-// `listIsAcrossRepsPlan`: the box once into the shared receiver slot, then each arm's test.
-export type RListIsAcross = { laV: Opnd, laAt: i32 }
-// `lsV is L` for list type `L` over a list whose elements are wider than `L` at `is` test `lsAt`,
-// along `listFitPlanOf`: each element, at every depth, a member of `L`: a bool.
-export type RListFitIs = { lsV: Opnd, lsAt: i32 }
-// `liV` at literal arm `liArm` of `is` test `liAt` (`litIsArmOf`), read once per member the arm
-// compares, as `emitIsTestLitArms` writes it: a bool.
-export type RLitArms = { liV: Opnd, liArm: LitIsArm, liAt: i32 }
-// `niV is K` over a numeric literal union at `is` test `niAt`, along `numIsPlanOf`: the receiver read
-// once into a slot, or once per member.
-export type RNumIs = { niV: Opnd, niAt: i32 }
-// `is` test `stAt` whose receiver legacy evaluates once into its stash (`isRecvStageRep` key
-// `stKey`): `stV` into that slot, which variable `stVar` then names, and the rungs' bool `stTest`.
-export type RIsStaged = {
-  stV: Opnd,
-  stVar: i32,
-  stKey: i32,
-  stTest: Opnd,
-  stAt: i32,
-}
 // A binary operator at node `nbAt` on legacy's `numUnion` route, over its non-literal sides in
 // order (a literal side is written at each member's width, so it has no operand).
 export type RNumUnionBin = { nbArgs: Opnd[], nbAt: i32 }
@@ -753,7 +727,6 @@ export type DBox = {
 // converted between the two members (`unionRetagOf`).
 export type DRebox = { drFrom: i32[], drTo: i32[] }
 export type Rhs = RAfterEffects
-  | RAsHit
   | RAsTail
   | RAsUnion
   | RAsgParked
@@ -787,16 +760,14 @@ export type Rhs = RAfterEffects
   | RHoleOptBox
   | RIdentityEq
   | RInitProgress
-  | RIsStaged
+  | RIs
   | RJoinNull
   | RListCat
   | RListClear
   | RListCopy
   | RListEmpty
   | RListEmptyArms
-  | RListFitIs
   | RListGet
-  | RListIsAcross
   | RListLen
   | RListNew
   | RListNewDefault
@@ -805,7 +776,6 @@ export type Rhs = RAfterEffects
   | RListPushMany
   | RListSlice
   | RListStage
-  | RLitArms
   | RMaFoldInit
   | RMakeClo
   | RMakeList
@@ -824,7 +794,6 @@ export type Rhs = RAfterEffects
   | RNullOf
   | RNumCast
   | RNumIntr
-  | RNumIs
   | RNumUnionBin
   | ROptRead
   | RPrimOp
@@ -833,7 +802,6 @@ export type Rhs = RAfterEffects
   | RRawOp
   | RRecCopyPure
   | RRecMember
-  | RRecordFitIs
   | RRecover
   | RRel
   | RResultPick
@@ -852,8 +820,6 @@ export type Rhs = RAfterEffects
   | RTest
   | RTruncSat
   | RValEq
-  | RVariantChain
-  | RVariantDiscrim
 
 // A `match` arm: union arm `swArm` (-1 for the default, which names what it excludes in
 // `swWhy`), and its body.
@@ -1961,7 +1927,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
     // A dead call writes `unreachable`.
     RDeadNever => true
     RAfterEffects |
-      RAsHit |
       RAsTail |
       RAsUnion |
       RAsgParked |
@@ -1990,16 +1955,14 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RHoleOptBox |
       RIdentityEq |
       RInitProgress |
-      RIsStaged |
+      RIs |
       RJoinNull |
       RListCat |
       RListClear |
       RListCopy |
       RListEmpty |
       RListEmptyArms |
-      RListFitIs |
       RListGet |
-      RListIsAcross |
       RListLen |
       RListNew |
       RListNewDefault |
@@ -2008,7 +1971,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RListPushMany |
       RListSlice |
       RListStage |
-      RLitArms |
       RMaFoldInit |
       RMakeClo |
       RMakeList |
@@ -2027,7 +1989,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RNullOf |
       RNumCast |
       RNumIntr |
-      RNumIs |
       RNumUnionBin |
       ROptRead |
       RPrimOp |
@@ -2036,7 +1997,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RRawOp |
       RRecCopyPure |
       RRecMember |
-      RRecordFitIs |
       RRecover |
       RRel |
       RResultPick |
@@ -2054,9 +2014,7 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RTagStash |
       RTest |
       RTruncSat |
-      RValEq |
-      RVariantChain |
-      RVariantDiscrim => false
+      RValEq => false
   }
 }
 
@@ -2319,10 +2277,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RCallRefHead => [r.chFn]
     RCallHost => r.chArgs
     RTest => [r.teV]
-    RAsHit => [r.ahV]
-    RRecordFitIs => [r.rfV]
-    RVariantChain => [r.vcV]
-    RVariantDiscrim => [r.vdV]
     RBoxField => [r.bfV]
     RSharedFieldSet => opndsCat([r.shR], r.shVs)
     RSharedRead => [r.srV]
@@ -2392,11 +2346,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RCloTag => [r.ckV]
     RListEmpty => [r.leV]
     RListEmptyArms => [r.lfV]
-    RListIsAcross => [r.laV]
-    RListFitIs => [r.lsV]
-    RLitArms => [r.liV]
-    RNumIs => [r.niV]
-    RIsStaged => [r.stV, r.stTest]
+    RIs => [r.isV]
     RValEq => [r.veL, r.veR]
     RIdentityEq => [r.ieL, r.ieR]
     RListCat => [r.ljL, r.ljR]
@@ -2424,17 +2374,16 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
 }
 
 // The variables right-hand side `r` writes besides its destination: a call's capture write-backs,
-// a staged `is` receiver's stash variable, and an empty-fit test's shadow list.
+// and an empty-fit test's shadow list.
 export function irRhsWrites(r: Rhs): i32[] {
   return match r {
     RCall => r.caWb
-    RIsStaged => [r.stVar]
     RListEmpty => if r.leFit >= 0 { [r.leFit] } else { [] }
     RListEmptyArms => if r.lfFit >= 0 { [r.lfFit] } else { [] }
     RMapFilter => if r.hfRes >= 0 { [r.hfElem, r.hfRes] } else { [r.hfElem] }
     // these kinds write only their destination
     RAfterEffects |
-      RAsHit |
+      RIs |
       RAsTail |
       RAsUnion |
       RAsgParked |
@@ -2471,9 +2420,7 @@ export function irRhsWrites(r: Rhs): i32[] {
       RListCat |
       RListClear |
       RListCopy |
-      RListFitIs |
       RListGet |
-      RListIsAcross |
       RListLen |
       RListNew |
       RListNewDefault |
@@ -2482,7 +2429,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RListPushMany |
       RListSlice |
       RListStage |
-      RLitArms |
       RMaFoldInit |
       RMakeClo |
       RMakeList |
@@ -2500,7 +2446,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RNullOf |
       RNumCast |
       RNumIntr |
-      RNumIs |
       RNumUnionBin |
       ROptRead |
       RPrimOp |
@@ -2509,7 +2454,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RRawOp |
       RRecCopyPure |
       RRecMember |
-      RRecordFitIs |
       RRecover |
       RRel |
       RResultPick |
@@ -2527,9 +2471,7 @@ export function irRhsWrites(r: Rhs): i32[] {
       RTagStash |
       RTest |
       RTruncSat |
-      RValEq |
-      RVariantChain |
-      RVariantDiscrim => []
+      RValEq => []
   }
 }
 

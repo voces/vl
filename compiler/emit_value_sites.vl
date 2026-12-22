@@ -67,7 +67,6 @@ import {
 } from "./check_core_state"
 import { fusedMapReadRecvIx } from "./check_leaf_steps"
 import { collectRetValues } from "./check_nj_join"
-import { assignable, isArmSetKind } from "./check_relate_core"
 import { nodeLitUnionMemberTexts, nodeTyIxOf } from "./check_node_tys"
 import { valueTailLeaves } from "./check_num_adopt"
 import { numCastCanFail } from "./check_num_lits"
@@ -101,7 +100,6 @@ import {
   coalMapReadForeignDefault,
   coalesceDefaultNullable,
   coalesceLitUnionFits,
-  exactOperandTyOf,
   exprF32Array,
   exprF64Array,
   exprI64Array,
@@ -246,23 +244,12 @@ import {
   holeOperandTyOf,
   mapRecvScalarBoxKindIn,
   mapRecvTyIn,
-  mapTwinExact,
-  mapTyPeel,
   nodeTyInOf,
-  tySameAnonRow,
-  tySameSet,
-  tySameSpelled,
 } from "./emit_ty_canon"
 import { asExprHoleNumSad, asExprNumCastDomain } from "./emit_union_casts"
 import { variantFieldIndex } from "./emit_variant_sig"
 import { identDeclOf, sidArrGet, sidOfNode } from "./symbols"
-import {
-  flattenVariantsInto,
-  primNameOf,
-  tyHasTyVar,
-  tyPeelNul,
-  tyStepElem,
-} from "./tyquery"
+import { primNameOf, tyPeelNul, tyStepElem } from "./tyquery"
 
 // True if the read `readIx` of a module global leaves a nullable list ref on the stack. The
 // ident-to-global read deliberately withholds the eager `ref.as_non_null` for exactly these
@@ -915,74 +902,6 @@ export function callResultTextsReset() { return callResultTextsDepth = 0 }
 export function holeBindsFunc(ix: i32, fnIx: i32): boolean {
   const t = holeOrCapturedTyOf(ix, fnIx)
   return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
-}
-
-// The exact map a nullable niche `exprIx` holds inside an exact instance, or -1.
-export function mapExactHeldTyOf(exprIx: i32, fnIx: i32): i32 {
-  const st = exactOperandTyOf(exprIx, fnIx)
-  if st < 0 { return -1 }
-  return mapTyPeel(st)
-}
-
-// The exact type `is` reads of operand `exprIx` in instance `fnIx`: an exact instance's
-// substitution of a type parameter, else the operand's recorded type when it names none, as a
-// body cloned at a bound type argument records it; -1 outside an instance.
-function isOperandExactTyOf(exprIx: i32, fnIx: i32): i32 {
-  const st = exactOperandTyOf(exprIx, fnIx)
-  if st >= 0 { return st }
-  if !fnInPinnedInstance(fnIx) { return -1 }
-  const ty = nodeTyAt(unwrapParen(exprIx), fnIx)
-  if ty < 0 || ty >= T.tys.length || tyHasTyVar(ty) { return -1 }
-  return ty
-}
-
-// Whether the exact type of union operand `exprIx` has no member that is the map `patTy`
-// exactly, so `is patTy` is false though a box tag may be shared with its twin.
-export function exactUnionLacksMap(
-  exprIx: i32,
-  patTy: i32,
-  fnIx: i32,
-): boolean {
-  const st = isOperandExactTyOf(exprIx, fnIx)
-  if st < 0 || patTy < 0 { return false }
-  const flat: i32[] = []
-  flattenVariantsInto(st, flat)
-  let i = 0
-  while i < flat.length {
-    if flat[i] >= 0 && mapTwinExact(flat[i], patTy) { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// Whether the exact type of union operand `exprIx` holds a twin of `patTy` but not `patTy`
-// itself, so a shared box tag cannot answer and `is patTy` is false. A twin is spelled alike once
-// a nested Set reads as its boolean map, or is a same-named-field record sharing the pattern's
-// variant row; a member whose values fit `patTy` is not one, `is` tests fit.
-export function exactUnionLacksTwin(
-  exprIx: i32,
-  patTy: i32,
-  fnIx: i32,
-): boolean {
-  const st = isOperandExactTyOf(exprIx, fnIx)
-  if st < 0 || patTy < 0 { return false }
-  const flat: i32[] = []
-  flattenVariantsInto(st, flat)
-  let twin = false
-  let i = 0
-  while i < flat.length {
-    if flat[i] >= 0 {
-      if tySameSet(flat[i], patTy) { return false }
-      if assignable(flat[i], patTy) { return false }
-      if tyAt(patTy) is TyObj && isArmSetKind(patTy, flat[i]) != 0 {
-        return false
-      }
-      if tySameSpelled(flat[i], patTy) { twin = true }
-      if tySameAnonRow(flat[i], patTy) { twin = true }
-    }
-    i = i + 1
-  }
-  return twin
 }
 
 // The result valtype kind of `fnIx`, read off its return row as `emitOneFuncType` writes the result

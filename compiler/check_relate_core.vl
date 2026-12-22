@@ -931,6 +931,7 @@ import {
   nhOpen,
   nonNullTy,
   nulFoldMemberTy,
+  numLitByValueAmong,
   numLitByValueMember,
   numericRepsApart,
   primIsSubWord,
@@ -5195,10 +5196,20 @@ function tyTestElemMayFit(m: i32, chk: i32): boolean {
   if me >= 0 && ce >= 0 { return tyTestPartly(me, ce) }
   const mt = tyAt(m)
   const ct = tyAt(chk)
-  if !(mt is TyMap) || !(ct is TyMap) || !tySame(tyKeyOf(mt), tyKeyOf(ct)) {
-    return false
-  }
+  if !(mt is TyMap) || !(ct is TyMap) { return false }
+  if mt.mSet != ct.mSet || !tySame(tyKeyOf(mt), tyKeyOf(ct)) { return false }
   return tyTestPartly(tyValOf(mt), tyValOf(ct))
+}
+
+// Whether every element list `m` holds is covered by the element of `chk`, a list of another type.
+function tyTestElemsFit(m: i32, chk: i32): boolean {
+  const me = tyArrayElemIx(m)
+  const ce = tyArrayElemIx(chk)
+  return me >= 0
+    && ce >= 0
+    && !tySame(m, chk)
+    && !tyTestApart(me, ce)
+    && !tyTestPartly(me, ce)
 }
 
 // Whether some member of `obj` may pass test `chk` and some is not covered by it.
@@ -5234,7 +5245,7 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if listElemCovered(m, chk) { return TT_COVERED }
   // A list stored apart from `chk` whose elements may still fit it is tested by its elements (N2.2).
   if listArmFitAcrossReps(m, chk) != 0 { return TT_PARTLY }
-  if tyTestElemMayFit(m, chk) { return TT_PARTLY }
+  if tyTestElemMayFit(m, chk) || tyTestElemsFit(m, chk) { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -5391,7 +5402,10 @@ export function tyTestIsMember(m: i32, c: i32): boolean {
   const mt = tyAt(m)
   const ct = tyAt(c)
   if mt is TyVar { return ct is TyVar && ct.tvName == mt.tvName }
-  return m == c || sameVariantTy(m, c)
+  if m == c { return true }
+  if !sameVariantTy(m, c) { return false }
+  // Records whose fields only widen to each other are two types to a test.
+  return !(mt is TyObj) || !(ct is TyObj) || isArmSetFit(c, m) == TT_COVERED
 }
 
 // The members of `t`, a union or nullable flattened, `null` among them.
@@ -5952,13 +5966,89 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
-// only for some values, so a test has to read the value; a list stored apart is read by its elements.
+// How a value of type `src` fits `dst`: 1 always (assignable, no number widened), 0 never (no shared
+// value), 2 only for some values, so a test has to read the value; a list stored apart is read by
+// its elements, and a number literal of another type by its value.
 export function tyFitKind(src: i32, dst: i32): i32 {
   if listArmFitAcrossReps(src, dst) != 0 { return 2 }
+  if numLitByValueMember(src, dst) >= 0 { return 2 }
   if numericRepsApart(src, dst) { return 0 }
-  if assignable(src, dst) { return 1 }
+  if assignable(src, dst) && !numMemberApart(src, dst) { return 1 }
   return if tysShareValue(src, dst) { 2 } else { 0 }
+}
+
+// Whether some number `src` holds, in a member, a member record's field or a member map's value, is
+// of no member's type in `dst`, so it only widens to one.
+function numMemberApart(src: i32, dst: i32): boolean {
+  const ds = tyTestMembers(dst)
+  for m in tyTestMembers(src) {
+    let any = false
+    let own = false
+    for d in ds {
+      const apart = numericRepsApart(m, d)
+      any = any || apart
+      const rec = tyAt(m) is TyObj && tyAt(d) is TyObj
+      const map = m != d && tyMapValOf(m) >= 0 && tyMapValOf(d) >= 0
+      any = any || rec || map
+      const fits = if rec { tyTestMemberFit(m, d) == TT_COVERED } else { !apart && assignable(m, d) }
+      own = own || fits && !(map && numMapApart(m, d))
+    }
+    if any && !own { return true }
+  }
+  return false
+}
+
+// `numMemberApart` of the values of maps `m` and `d`; a recursive pair met again is not apart.
+function numMapApart(m: i32, d: i32): boolean {
+  let k = 0
+  while k + 1 < nmaOpen.length {
+    if nmaOpen[k] == m && nmaOpen[k + 1] == d { return false }
+    k = k + 2
+  }
+  nmaOpen.push(m)
+  nmaOpen.push(d)
+  const r = numMemberApart(tyMapValOf(m), tyMapValOf(d))
+  nmaOpen.pop()
+  nmaOpen.pop()
+  return r
+}
+
+// The map pairs `numMapApart` is comparing, outermost first.
+let nmaOpen: i32[] = []
+
+// Whether `t` is a number literal tested by the member it lands on, `m` being of another number type.
+export function numLands(m: i32, t: i32): boolean {
+  const b = numLitUnionBaseTy(t)
+  return tyAt(t) is TyLit
+    && b >= 0
+    && !tySame(m, b)
+    && numLitUnionBaseTy(m) != b
+}
+
+// Whether record `t` is a member of `all` apart from record `m`, some field of `m` holding only
+// numbers that land elsewhere: `t`'s own literals take them (T3.3).
+export function recLands(m: i32, all: i32[], t: i32): boolean {
+  const mt = tyAt(m)
+  const tt = tyAt(t)
+  if !(mt is TyObj) || !(tt is TyObj) || tyTestIsMember(m, t) { return false }
+  let own = false
+  for a in all { own = own || tyTestIsMember(a, t) }
+  if !own { return false }
+  for nm in tt.objFieldNames {
+    const ts = tyTestMembers(objFieldType(tt, nm))
+    const f = objFieldType(mt, nm)
+    if f < 0 { continue }
+    const fs = tyTestMembers(f)
+    const beside = [...fs, ...ts]
+    let any = false
+    for x in fs {
+      for y in ts {
+        any = any || !numLands(x, y) || numLitByValueAmong(beside, y) == x
+      }
+    }
+    if !any { return true }
+  }
+  return false
 }
 
 // Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
@@ -5979,6 +6069,18 @@ function tysShareValue(a: i32, b: i32): boolean {
   return r
 }
 
+// Whether each field records `a` and `b` share may hold, as `a` stores it, a value of `b`'s.
+function recFieldsMayFit(a: i32, b: i32): boolean {
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  if !(at is TyObj) || !(bt is TyObj) { return false }
+  for nm in bt.objFieldNames {
+    const f = objFieldType(at, nm)
+    if f >= 0 && tyFitKind(f, objFieldType(bt, nm)) == 0 { return false }
+  }
+  return true
+}
+
 // The pairs `tysShareValue` is comparing, outermost first.
 let tsvA: i32[] = []
 let tsvB: i32[] = []
@@ -5991,8 +6093,10 @@ function tysShareValueGo(a: i32, b: i32): boolean {
   for ma in ams {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
-        if assignable(ma, mb) || assignable(mb, ma) { return true }
-        if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
+        const recs = tyAt(ma) is TyObj && tyAt(mb) is TyObj
+        if !recs && (assignable(ma, mb) || assignable(mb, ma)) { return true }
+        if isArmSetFit(mb, ma) != TT_NONE { return true }
+        if isArmSetFit(ma, mb) != TT_NONE && recFieldsMayFit(ma, mb) {
           return true
         }
       }

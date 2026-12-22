@@ -46,8 +46,6 @@ import {
   mTwinSettled,
   mTwinShapes,
   mTwinTys,
-  sFieldLitTyIx,
-  sFieldStoreTy,
   uFieldCount,
   uFieldStart,
   uVariants,
@@ -75,73 +73,13 @@ import {
   unionRowKeyAB,
 } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey"
-import {
-  variantLaidOutAlike,
-  variantRowFieldTysSame,
-  variantTagKey,
-} from "./emit_variant_sig"
-import { strListHas } from "./listutil"
-import { flattenVariantsInto, primNameOf, tyLitSetMemberLexes } from "./tyquery"
+import { variantRowFieldTysSame } from "./emit_variant_sig"
+import { flattenVariantsInto, primNameOf } from "./tyquery"
 
 // ── The shared-tag rule: the discriminant column's three queries ──
 // `is A` over two struct arms that share a field-name set is a discriminant-value test: true
 // iff the tag names the shared shape and the value's literal-typed fields are members of
 // `A`'s sets. These three answer what `vi`'s members are at field `fi`, whether two arms' sets agree, and whether `fi` needs testing.
-
-// The literal-set member lexemes of variant `vi`'s field `fi` — empty when the field is not
-// a literal set. Reads the discriminant column, which keeps the set's members.
-export function variantFieldLitLexes(vi: i32, fi: i32) {
-  const none: string[] = []
-  if vi < 0 || vi >= uFieldStart.length { return none }
-  if fi < 0 || fi >= uFieldCount[vi] { return none }
-  const row = uFieldStart[vi] + fi
-  if row < 0 || row >= sFieldLitTyIx.length { return none }
-  return tyLitSetMemberLexes(
-    fieldLitTyIn(sFieldLitTyIx, sFieldStoreTy, row, "emit_map_twins:93"),
-  )
-}
-
-// Do variants `a` and `b` carry the SAME literal set at field `fi`? Set equality, not list
-// equality: `"x" | "y"` and `"y" | "x"` are one type, and a test that called them different
-// would emit a membership compare that is a tautology in both directions.
-function variantFieldLitSetSame(a: i32, b: i32, fi: i32): boolean {
-  const la = variantFieldLitLexes(a, fi)
-  const lb = variantFieldLitLexes(b, fi)
-  if la.length != lb.length { return false }
-  let i = 0
-  while i < la.length {
-    if !strListHas(lb, la[i]) { return false }
-    i = i + 1
-  }
-  let j = 0
-  while j < lb.length {
-    if !strListHas(la, lb[j]) { return false }
-    j = j + 1
-  }
-  return true
-}
-
-// Must `x is <vi>` test field `fi`'s value, or does the tag already settle it? The gate is
-// "another arm shares my tag and disagrees at this field": a variant whose tag is its own has
-// nothing to disambiguate, and a same-signature sibling with the same set at `fi` does not
-// disagree. Asked directly off the tag key, since this runs before `uTags` is filled too.
-export function variantDiscrimFieldNeeded(vi: i32, fi: i32): boolean {
-  if variantFieldLitLexes(vi, fi).length == 0 { return false }
-  const key = variantTagKey(vi)
-  let vj = 0
-  while vj < uVariants.length {
-    if vj != vi {
-      // A tag-mate laid out in another order cannot be compared at `fi`: the field is tested.
-      if variantTagKey(vj) == key {
-        if !variantLaidOutAlike(vi, vj) || !variantFieldLitSetSame(vi, vj, fi) {
-          return true
-        }
-      }
-    }
-    vj = vj + 1
-  }
-  return false
-}
 
 // Would the pair be discriminable if its mixed literal fields got re-laid? True
 // only for a pair not discriminable as laid out, so the two questions partition. One
@@ -203,20 +141,6 @@ export function variantFirstLayoutDisagreeField(a: i32, b: i32): string {
     fi = fi + 1
   }
   return ""
-}
-
-// Does variant `vi` carry ANY field whose value `is` must test — i.e. is `vi` one of a set
-// of arms sharing a tag and parted by a discriminant? The whole-variant form of
-// `variantDiscrimFieldNeeded`, for the callers that ask about the arm rather than a field:
-// `emitIs`'s static fold, which is unsound exactly when this is true.
-export function variantHasDiscrimField(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldCount.length { return false }
-  let fi = 0
-  while fi < uFieldCount[vi] {
-    if variantDiscrimFieldNeeded(vi, fi) { return true }
-    fi = fi + 1
-  }
-  return false
 }
 
 // The first tag above the value-atom band — the base the three slot-keyed bands below sit

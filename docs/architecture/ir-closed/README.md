@@ -141,13 +141,23 @@ by content, against the union of its members' fields, elements or values: `{kind
 
 The plan also takes where the value stands. In an operand (`IS_ROOT`) the relation decides, and a
 literal under its base is compared by value only where the two are stored alike. In a field,
-element or value (`IS_PART`) it is compared by value whatever stores it. In the checker's own test
-of the one arm it then reads (`IS_ARM`, a node marked `IS_FIT_ARM`) a value stored apart from that
-arm never passes.
+element or value (`IS_PART`) it is compared by value whatever stores it. Where the arm reads the
+value at the tested type and a member that may pass is stored apart (`IS_ARM`,
+`compiler/ir_eq.vl:isRootMode`), a value stored apart from that type never passes; the checker's own
+test of the one arm it then reads (a node marked `IS_FIT_ARM`) is lowered the same way.
+
+The builder hands the plan the value, its type and the tested type
+(`compiler/ir_build.vl:planTest`, one `RIs`), and chooses nothing. The value's type is its
+storage's where the checker narrowed a boxed read, since the box keeps its arms. What the types
+alone settle (`compiler/ir_eq.vl:isStaticAns`) is written as a constant, so an arm no value reaches
+is not lowered; a brand never holds a value of another brand or of its base. A function choice held
+as one tag is asked member by member (`isFnFit`).
 
 A passed test hands its value to a reader. Where the arm reads it at a type
 (`compiler/check_type_test.vl:typeArmReads`) that a passing member is stored apart from, at any
-depth, the test is refused by name (`compiler/ir_eq.vl:isWhyNot`). The arm counts as reading it
+depth, and the `else` cannot take that member either, the test is refused by name
+(`compiler/ir_eq.vl:isRootMode`). So is a test of a union of maps stored alike that differ in key
+or in being a set (`compiler/check_type_test.vl:alikeWhy`). The arm counts as reading it
 where the function, or the module's top level, names the value anywhere but bare as a type test's operand
 or in the `else` the test alone decides. A read that keeps the operand's type converts a field out
 of a box and reads a nested record a field at a time, so neither is apart. A list or
@@ -197,7 +207,8 @@ so a body may add one.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
-  `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
+  `compiler/ir_eq.vl:isPlan` (tags and reads), handed `compiler/ir.vl:RIs` by
+  `compiler/ir_build.vl:planTest`; readers `isStaticAns`, the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
   `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
@@ -248,15 +259,13 @@ rebuilt at every evaluation.
 Partial. Every unit goes through the IR; the builder is not yet a closed language, and the
 lowering is exhaustive over ops only.
 
-Three type tests are decided without the plan. The builder's ladder of rungs and its decided answers
-(`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`)
-go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
-value whose content does not fit, or miss one whose content does. A test's own operand passes a
-member stored apart from the tested type only where the relation, which the narrowed read follows,
-passes it; a field, element or map value passes by content alone. The checker's content tests
-(`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
-open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
-two list members share passes a test of either.
+Two type tests are decided without the plan: the checker's content tests
+(`compiler/check_operators.vl:isFitMint`), until the checker hands the test over whole, and the
+open-mark test of an unwritten empty list, which is a separate question and stays. A test's own
+operand passes a member stored apart from the tested type only where the relation, which the narrowed
+read follows, passes it; a field, element or map value passes by content alone. An empty list under a
+tag two list members share passes a test of either. A function value held at a declared function type
+is tested at that type.
 
 Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
 `RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;

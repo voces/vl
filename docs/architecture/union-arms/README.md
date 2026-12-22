@@ -72,8 +72,8 @@ monomorphization. No reader re-derives it from a spelling.
    The tag is read rather than a WasmGC `ref.test` on the arm's heap type because structurally
    identical arms share one heap type, which no type test can tell apart; where arms are distinct,
    `ref.test` saves nothing, since the narrowed read's cast follows either way. A receiver `X |
-   null` tested at `X` is its null test, whichever box holds it
-   (`compiler/nul_fn_test.vl:testsNonNull`, read by the `is` rung and the IR builder).
+   null` tested at `X` is its null test, whichever box holds it. Which of these a test is, the one
+   plan answers (`compiler/ir_eq.vl:isPlan`).
 
 The rung a boxing site or a narrowed read takes is a function of the union's rep alone; the test an
 `is` takes is a function of its operand's type and rep and the tested type.

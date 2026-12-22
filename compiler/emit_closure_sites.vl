@@ -56,7 +56,6 @@ import {
   nodeTyPrimName,
   nodeTyWidenedRepName,
 } from "./check_node_tys"
-import { valueRowKind } from "./check_ty_rep"
 import {
   T,
   TyArray,
@@ -70,7 +69,6 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  nhInnerOpen,
   numLitUnionBaseName,
   tyArrayElemIx,
   tyArrayElemPrimName,
@@ -90,12 +88,7 @@ import {
   tyNameOf,
   unwrapParen,
 } from "./emit_base"
-import {
-  fnStmtsPosOf,
-  nodeTyAt,
-  numLitWidth,
-  parentBindingOf,
-} from "./emit_capture_frames"
+import { fnStmtsPosOf, nodeTyAt, parentBindingOf } from "./emit_capture_frames"
 import {
   bundleRecordRowOfSigs,
   callIsMapFilter,
@@ -180,7 +173,6 @@ import {
 } from "./emit_state"
 
 import { elabClosedTyAt, holeOperandTyOf, nodeTyInOf } from "./emit_ty_canon"
-import { unionStoreAtomKindOfSet } from "./emit_union_casts"
 import { i32ListHas } from "./listutil"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { primNameOf, tyEmitPrimOf, tyHasTyVar } from "./tyquery"
@@ -436,107 +428,6 @@ function argTakesPerPin(c: Call, ai: i32): boolean {
     }
   }
   return true
-}
-
-// The atom kind of a `string | null`, `K | null` or `boolean | null` operand, by its type with
-// `null` removed: 2 for a string or literal-union atom, 1 for a boolean; else -1.
-function nullableOperandKind(otherIx: i32, fnIx: i32): i32 {
-  const oty = nodeTyInOf(unwrapParen(otherIx), fnIx)
-  if oty < 0 || oty >= T.tys.length { return -1 }
-  if tyIsNullableLitUnion(oty) { return 2 }
-  const t = tyAt(oty)
-  if !(t is TyNullable) || t.nInner < 0 || t.nInner >= T.tys.length {
-    return -1
-  }
-  const inner = tyAt(t.nInner)
-  if inner is TyPrim && inner.primName == "string" { return 2 }
-  if inner is TyPrim && inner.primName == "boolean" { return 1 }
-  return if tyIsLitUnion(t.nInner) { 2 } else { -1 }
-}
-
-// The value-atom kind the concrete (non-box) side of a union `==` compares under — the
-// same ladder `emitUnionCoerce` uses — or -1 when the operand has no atom rep (a struct,
-// a map, a void call). -1 is a real "cannot classify" answer, never an in-band `"i32"`
-// guess; the fall-through asks the operand's own arena row first.
-export function unionEqAtomKindOf(
-  otherIx: i32,
-  uSet: i32,
-  uTy: i32,
-  fnIx: i32,
-): i32 {
-  let k = 0
-  // A `T | null` operand compares under `T`'s arm; its `null` is the null leg's.
-  const nk = nullableOperandKind(otherIx, fnIx)
-  if nk >= 0 { return nk }
-  // A literal-union atom compares under the box's string arm (`msSetTakesAtomAsStr`) since
-  // that's the rep it rides as; checked ahead of `exprString`, which an atom is not.
-  if exprIsLitAtom(otherIx, fnIx) {
-    k = 2
-  } else if exprString(otherIx, fnIx) {
-    k = 2
-  } else if exprIsF32(otherIx, fnIx) {
-    k = 5
-  } else if exprIsF64(otherIx, fnIx) {
-    k = 4
-  } else if exprIsI64(otherIx, fnIx) {
-    k = 3
-  } else if exprIsBool(otherIx, fnIx) {
-    k = 1
-  } else {
-    // The operand's own row first: `-1` states the shape has no atom rep at all; `-2` is
-    // the arena declining, which leaves this ladder's own default answer in force. A row
-    // naming a type parameter is read at the binding the instance `fnIx` gives it.
-    const oty = nodeTyInOf(unwrapParen(otherIx), fnIx)
-    const ork = valueRowKind(oty)
-    if ork == -1 { return -1 }
-    // A nullable record (`P | null` at a pin) has no atom rep either.
-    if oty >= 0 && oty < T.tys.length {
-      const on = tyAt(oty)
-      if (
-        on is TyNullable
-        && !nhInnerOpen(on.nInner)
-        && on.nInner < T.tys.length
-        && tyAt(on.nInner) is TyObj
-      ) {
-        return -1
-      }
-    }
-    // A container or closure atom (codes 7+) rides the box's `value` field directly with
-    // no scalar value box, so it's answered as itself rather than promoted.
-    if ork >= 7 { return ork }
-    // The union's own promotion, asked of the same ladder the store uses
-    // (`unionStoreAtomKind`) rather than re-derived here — so a read and a write agree on
-    // which numeric arm the union promotes to.
-    const eqw = unionStoreAtomKindOfSet(uSet, uTy, 0)
-    if eqw >= 0 { k = eqw }
-    if numLitWidth(unwrapParen(otherIx), fnIx) == "i64" { k = 3 }
-  }
-  // The f64-to-f32 re-encode: a float literal against a union whose only float arm is `f32` is
-  // stored in the f32 box, so the compare must select that arm too. An `f64` value is compared at
-  // `f64`, the arm widened to it.
-  if k == 4 && eqOtherIsNumLit(otherIx) {
-    const eqw4 = unionStoreAtomKindOfSet(uSet, uTy, 4)
-    if eqw4 >= 0 { k = eqw4 }
-  }
-  return k
-}
-
-// Whether `ix` is a number literal, or one negated.
-function eqOtherIsNumLit(ix: i32): boolean {
-  const u = unwrapParen(ix)
-  if u < 0 || u >= P.nodes.length { return false }
-  const n = nodeAt(u)
-  match n {
-    NumLit => {
-      return true
-    }
-    Unary => {
-      return n.unOp == "-" && eqOtherIsNumLit(n.unArg)
-    }
-    // no other node is a number literal
-    StrLit | CharLit | BoolLit | NullLit | Ident | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
 }
 
 // Whether `ix` is a list of booleans: typed `boolean[]`, or a literal whose first element is one.

@@ -2,8 +2,6 @@ import { tyFnPosition, tyIdentityMixesArms } from "./check_identity"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { tySameSealed } from "./emit_ty_seal"
 import { isBlockBody } from "./block_body"
-import { ifJoinsAtRecord } from "./emit_plan_coerce"
-import { ifRefJoinOf } from "./emit_plan_if_join"
 import { nodeTyInOf } from "./emit_ty_canon"
 import { unionTyMemberTys } from "./emit_map_twins"
 import { unMemIsMap } from "./emit_union_registry"
@@ -69,19 +67,13 @@ import {
   nodeTyIxOf,
 } from "./check_node_tys"
 import { inferRetFnKey } from "./check_side_rows"
-import {
-  EqCmpKind,
-  EqCore,
-  eqCoreKindOfTyToken,
-  xrepListPair,
-} from "./check_ty_relate"
+import { EqCmpKind, EqCore, xrepListPair } from "./check_ty_relate"
 import {
   T,
   TyUnion,
   nullableInnerOrNone,
   tyAt,
   tyIsLitUnion,
-  tyPrimNameOf,
 } from "./check_types"
 import { nulCloFlag, unwrapParen } from "./emit_base"
 import {
@@ -117,7 +109,6 @@ import {
   exprStringArray,
   exprU8Array,
   exprUnion,
-  exprVariantIndex,
   fnIndexOfNode,
   forInMapRecv,
   globalCellKind,
@@ -131,7 +122,6 @@ import {
   optLeafDecodesStr,
   refListSlotOfExpr,
   stmtIsTailValue,
-  structIndexOfExpr,
   unionBoxTyIxOfExpr,
   unionNameOfExprRow,
   unionNameRowOfRead,
@@ -155,7 +145,6 @@ import { rlSlotIsKindList } from "./emit_ref_list_kinds"
 import {
   armDeclSame,
   boxAtomKindOfMemberTy,
-  boxTagOfPrim,
   boxTagOfTy,
   msMemberValKindsOf,
   nullValKind,
@@ -169,9 +158,7 @@ import {
   fRetKind,
   pkPushBit,
   rlElemTyIx,
-  sHeapIdx,
   uDeclared,
-  variantRowOf,
 } from "./emit_state"
 import { declaredKind } from "./emit_struct_order"
 import {
@@ -549,62 +536,9 @@ export function exprIsStrOrder(binIx: i32, fnIx: i32) {
 // not know about is emitted against locals the function never declared. Each answers on
 // agreement only, and returns a table index (-1 none) — a bare eq row of -1 is variant row 0.
 
-// The union-variant row both operands of a `==` or `!=` resolve to, or -1.
-export function binEqVariantRow(binIx: i32, fnIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if (e.binOp == "==" || e.binOp == "!=") && e.binIdent == 0 {
-      const lvi = exprVariantIndex(e.binLeft, fnIx)
-      if lvi >= 0 && lvi == exprVariantIndex(e.binRight, fnIx) { return lvi }
-    }
-  }
-  return -1
-}
-
-// The struct-table row both operands resolve to, or -1.
-export function binEqStructRow(binIx: i32, fnIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if (e.binOp == "==" || e.binOp == "!=") && e.binIdent == 0 {
-      const lsi = binEqSideRow(e.binLeft, fnIx)
-      const rsi = binEqSideRow(e.binRight, fnIx)
-      if lsi >= 0 && lsi == rsi { return lsi }
-      // Two different rows that share a heap type are one wasm type, and VL is
-      // structurally typed, so they are one VL type too: two same-shaped declarations get two
-      // struct-table rows and one emitted struct. The heap index is the test, not the field
-      // lists, and both must be resolved — an unassigned row is not evidence of agreement.
-      if (
-        lsi >= 0
-        && rsi >= 0
-        && lsi < sHeapIdx.length
-        && rsi < sHeapIdx.length
-      ) {
-        if sHeapIdx[lsi] >= 0 && sHeapIdx[lsi] == sHeapIdx[rsi] { return lsi }
-      }
-    }
-  }
-  return -1
-}
-
-// One `==` operand's struct row: its own, else the struct row its arm's values are stored at,
-// so an arm and a same-shape record meet at the one heap type they share.
-function binEqSideRow(exprIx: i32, fnIx: i32): i32 {
-  const si = structIndexOfExpr(exprIx, fnIx)
-  if si >= 0 { return si }
-  // A value `if` joined at a record's row is that record: its join's row.
-  if ifJoinsAtRecord(exprIx, fnIx) {
-    const rj = ifRefJoinOf(unwrapParen(exprIx), fnIx)
-    if rj.rjKind == "struct" || rj.rjKind == "nulstruct" { return rj.rjSlot }
-    if rj.rjKind == "variant" || rj.rjKind == "nulvariant" {
-      return variantRowOf(rj.rjSlot)
-    }
-  }
-  return variantRowOf(exprVariantIndex(exprIx, fnIx))
-}
-
 // The list-op operand core of an expression: `"i32list"`, `"strlist"` or `"reflist"` (an
 // `i32[][]`), or `"none"` for a non-list or an unsupported element kind. The four
-// distinct-backing scalar lists decline here; `eqgListKindOfBin` claims them.
+// distinct-backing scalar lists answer `"none"`.
 function listOpKindOf(exprIx: i32, fnIx: i32): EqCore {
   const lr = listOpRepOf(exprIx, fnIx)
   if lr.lrRep == LR_STR { return "strlist" }
@@ -694,41 +628,6 @@ export function eqgListKindOfExpr(exprIx: i32, fnIx: i32) {
 // holds it. Threaded and not memoised — the answer reads the emitter's live tables, so a memo
 // would need a generation key a caller holding the value does not.
 
-// The generic-compare rep of a `==` or `!=` whose operands are both lists of one rep that has
-// no core of its own, or -1. Both must resolve to the same rep and the same ref-list slot, as
-// `catListKindOfBin` requires and for the same reason: two ref lists at different slots have
-// different wrapper and backing heap types, and one core cannot read both.
-export function eqgListKindOfBin(binIx: i32, fnIx: i32, lopK: EqCore) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if (e.binOp == "==" || e.binOp == "!=") && e.binIdent == 0 {
-      // A bare `null` operand is a null test, not a value compare.
-      if nodeAt(unwrapParen(e.binLeft)) is NullLit { return -1 }
-      if nodeAt(unwrapParen(e.binRight)) is NullLit { return -1 }
-      // The three existing cores decide every shape they claim.
-      if lopK != "none" { return -1 }
-      // So does the checker's own token, the stronger of the two gates: `eqCmpKindOfOperand`
-      // names the core the checker accepted this program for, so a token naming one of the old
-      // three is that core's shape however the classifiers read it. A token of `"none"` is the
-      // opaque case — a monomorphized instance — where the classifiers are the only channel.
-      const tl = eqCoreKindOfTyToken(eqCmpKindOfOperand(e.binLeft, fnIx))
-      if tl != "none" && tl != "glist" { return -1 }
-      const tr = eqCoreKindOfTyToken(eqCmpKindOfOperand(e.binRight, fnIx))
-      if tr != "none" && tr != "glist" { return -1 }
-      const lk = eqgListKindOfExpr(e.binLeft, fnIx)
-      if lk < 0 { return -1 }
-      if eqgListKindOfExpr(e.binRight, fnIx) != lk { return -1 }
-      if lk == LBK_REF {
-        const ls = refListSlotOfExpr(e.binLeft, fnIx)
-        if ls < 0 { return -1 }
-        if refListSlotOfExpr(e.binRight, fnIx) != ls { return -1 }
-      }
-      return lk
-    }
-  }
-  return -1
-}
-
 // The ref-list slot a list `==`, `!=` or `+` `BinExpr` runs over, read off its left operand,
 // or 0 for a rep that is not slot-keyed. Split from the op's kind rather than packed into its
 // return value: the callers needing the slot need the kind too, and an encoded pair is a
@@ -762,11 +661,6 @@ export function listOpKindOfBin(binIx: i32, fnIx: i32): EqCore {
   }
   return "none"
 }
-
-// ── `==` compare-core selection — the one home ───────────────────────────────
-
-// `lopK` is this node's own `listOpKindOfBin`, threaded in for the reason `eqgListKindOfBin`
-// states: both are asked of one node by callers that already hold the answer.
 
 // ── the emitter's own name for a nullable ref niche, `fnIx`-scoped ────────────
 // The second channel of `binEqNulNiche`: the same six tokens, read off the emitter's rep
@@ -1717,15 +1611,4 @@ function ifChainHasMapOp(ifIx: i32, fnIx: i32) {
   // Anything handed to the chain walk that is not an `if` is an ordinary operand, and the
   // expression half owns those — so no kind falls between the two halves.
   return exprHasMapOp(ifIx, fnIx)
-}
-
-// Whether member set `s` has a primitive member whose box tag is `k` (`string` 2, the numbers
-// 0, 3, 4, 5); false for no set (-1) or one with no recorded members.
-export function msSetHasPrimKind(s: i32, k: i32): boolean {
-  const tys: i32[] = []
-  if !msMemberTysOfSet(s, tys) { return false }
-  for t in tys {
-    if t >= 0 && boxTagOfPrim(tyPrimNameOf(t)) == k { return true }
-  }
-  return false
 }

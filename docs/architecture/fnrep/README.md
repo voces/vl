@@ -48,8 +48,8 @@ lowered:
    the id in the `i32 | null` box, registered where the reach walk meets a closed `F | null`
    (`compiler/nul_fn_test.vl:nulFnIdTyNoted`, through `collectTyReachRegisterGo`), and the re-type
    refuses a Tag when the walk met none. Its
-   `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`),
-   by its decided rep's discipline (`compiler/ir_build.vl:nulTestAt`).
+   `!= null` and its `is F` read the null, never the tag by its
+   decided rep's discipline (`compiler/ir_build.vl:nulTestAt`, `compiler/ir_eq.vl:isPlan`).
 4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
    binding's reads, its loop-value nodes, a container of a slot class), and every unit holding a
    place of the class or calling a re-typed parameter or result, is built again reading the

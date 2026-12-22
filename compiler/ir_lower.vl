@@ -4,10 +4,10 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
+import { TY_NEVER } from "./check_types"
 import { boxHeapUnboxTail, emitNumOpOf, strToAtomTail } from "./wasmEmit"
 import {
   IS_ALWAYS,
-  IS_ARM,
   IS_NULL,
   IS_PART,
   IS_ROOT,
@@ -35,7 +35,7 @@ import {
   isOneField,
   isOnlyClass,
   isPlan,
-  isWhyNot,
+  isRootMode,
   listRepHeaps,
   mapValKeyLocal,
 } from "./ir_eq"
@@ -263,7 +263,6 @@ import {
   OVar,
   Opnd,
   RAfterEffects,
-  RAsHit,
   RAsTail,
   RAsUnion,
   RAsgParked,
@@ -297,16 +296,14 @@ import {
   RHoleOptBox,
   RIdentityEq,
   RInitProgress,
-  RIsStaged,
+  RIs,
   RJoinNull,
   RListCat,
   RListClear,
   RListCopy,
   RListEmpty,
   RListEmptyArms,
-  RListFitIs,
   RListGet,
-  RListIsAcross,
   RListLen,
   RListNew,
   RListNewDefault,
@@ -315,7 +312,6 @@ import {
   RListPushMany,
   RListSlice,
   RListStage,
-  RLitArms,
   RMaFoldInit,
   RMakeClo,
   RMakeList,
@@ -334,7 +330,6 @@ import {
   RNullOf,
   RNumCast,
   RNumIntr,
-  RNumIs,
   RNumUnionBin,
   ROptRead,
   RPrimOp,
@@ -343,7 +338,6 @@ import {
   RRawOp,
   RRecCopyPure,
   RRecMember,
-  RRecordFitIs,
   RRecover,
   RRel,
   RResultPick,
@@ -362,8 +356,6 @@ import {
   RTest,
   RTruncSat,
   RValEq,
-  RVariantChain,
-  RVariantDiscrim,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -619,8 +611,6 @@ import { atomListArmTag } from "./emit_map_twins"
 import { internAtom, uFieldStorageSlot } from "./emit_lit_atoms"
 import {
   fnTagIdSlot,
-  isRecvStashHolds,
-  isRecvStashSlot,
   nulNicheBoxSlot,
   objOrderStashSlot,
   spreadDstBackSlot,
@@ -741,7 +731,6 @@ import {
   ForIn,
   ForRange,
   FuncDecl,
-  IS_FIT_ARM,
   Ident,
   IfStmt,
   ImportDecl,
@@ -775,14 +764,7 @@ import {
   nodeChildren,
   spreadArgOf,
 } from "./ast"
-import {
-  NEW_FIXED_MAX,
-  isRecvStagedIx,
-  isRecvStagedNonNull,
-  isRecvStagedSlot,
-  quoteLex,
-  unwrapParen,
-} from "./emit_base"
+import { NEW_FIXED_MAX, quoteLex, unwrapParen } from "./emit_base"
 import {
   fieldRowIsPlainI32,
   fieldRowIsStr,
@@ -845,9 +827,6 @@ import {
   idxRowsOn,
   idxSpanOn,
   initBitOf,
-  isArmOf,
-  isOperandTyAt,
-  isRecvStageRep,
   isTestedTyAt,
   listFitGrowOf,
   listFitShadowHolds,
@@ -1143,7 +1122,7 @@ export function irLRetry(why: string) {
   )
 }
 
-// A staging plan the lowering writes only from the stack (a receiver's stage, a staged `is` or
+// A staging plan the lowering writes only from the stack (a receiver's stage, a staged
 // compare, a valued `if`'s out): a miss retries as `irLRetry` does. `why` names the plan.
 export function irLPlanRetry(why: string) {
   return retryOrFault(
@@ -1731,24 +1710,6 @@ function tempDefined(v: i32): boolean {
   return v >= 0 && v < lwTempDef.length && lwTempDef[v]
 }
 
-// Whether right-hand side `r` reads a variable no local holds yet, itself or through a temp that
-// waits on the stack to be written at its use; `seen` holds the temps walked.
-function rhsReadsUnmapped(r: Rhs, seen: {[i32]: boolean}): boolean {
-  for o in irRhsOpnds(r) {
-    if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { continue }
-    const v = o.ov
-    if v < lwStackVal.length && lwStackVal[v] || tempSlotOf(v) >= 0 { continue }
-    if isTemp(v) {
-      if seen.has(v) { continue }
-      seen[v] = true
-      if tempDefined(v) && rhsReadsUnmapped(tempRhs(v), seen) { return true }
-    } else if varSlot(v) < 0 {
-      return true
-    }
-  }
-  return false
-}
-
 // Whether right-hand side `r` writes a `null` constant.
 function tempIsNull(r: Rhs): boolean {
   return r is RNullOf || r is RRetNull || r is RJoinNull || r is RFieldNull
@@ -1915,9 +1876,6 @@ function tempAsLocal(v: i32): boolean {
     return false
   }
   if tempNoLocal(v) { return false }
-  // A read of a variable no slot holds yet (a staged `is` receiver's, mapped by `isStaged`) waits
-  // for its owner on the stack.
-  if rhsReadsUnmapped(r, Map()) { return false }
   tempOpenNote(v)
   // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
   const at0 = wPos()
@@ -2275,8 +2233,6 @@ export function irLOpnd(o: Opnd) {
       }
       // A `shadow` arm's list is the frame's nullable list scratch, read non-null.
       if listFitShadowHolds(s) { fbRefAsNonNull() }
-      // A staged `is` receiver held as a non-null string reads its nullable stash non-null.
-      if isRecvStagedNonNull && s == isRecvStagedSlot { fbRefAsNonNull() }
     }
     OImm => {
       leaf()
@@ -2629,11 +2585,7 @@ function rhs(r: Rhs, tail: boolean) {
     RStashSet => irLMiss("stash set as a value")
     RListEmpty => listEmpty(r)
     RListEmptyArms => listEmptyArms(r)
-    RListIsAcross => isLower(r.laV, r.laAt)
-    RListFitIs => isLower(r.lsV, r.lsAt)
-    RLitArms => isLower(r.liV, r.liAt)
-    RNumIs => isLower(r.niV, r.niAt)
-    RIsStaged => isStaged(r)
+    RIs => isLower(r)
     RTagIs => {
       leaf()
       fbLocalGet(fnTagIdSlot())
@@ -2712,7 +2664,7 @@ function rhs(r: Rhs, tail: boolean) {
       }
       if !staged { irLOpnd(v) }
     }
-    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyAt(r.akAt, lw.irAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
+    RAsTail => isCast(r.akV, r.akAt, r.akPart == "hit")
     RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
     RCopy => irLOpnd(r.cpV)
     RStage => irLOpnd(r.sgV)
@@ -2755,14 +2707,10 @@ function rhs(r: Rhs, tail: boolean) {
       leaf()
       emitNullRetTail(plan)
     }
-    RAsHit => isLowerTys(r.ahV, r.ahRecvTy, r.ahTy, IS_ROOT)
     RTest => {
       irLOpnd(r.teV)
       boxTagIsTail(r.teTag)
     }
-    RRecordFitIs => isLower(r.rfV, r.rfAt)
-    RVariantChain => isLower(r.vcV, r.vcAt)
-    RVariantDiscrim => isLower(r.vdV, r.vdAt)
     RBoxField => boxField(r)
     RSharedRead => sharedRead(r)
     RSharedFieldSet => irLMiss("shared field store value")
@@ -3545,8 +3493,8 @@ function listEmpty(r: RListEmpty) {
     fbLocalGet(fitGrowLocal[grow]); fbRefIsNull(); fbIf(127)
   }
   irLOpnd(r.leV)
-  // On the `never` rung the instance's type rules the list out, so only the open mark fits.
-  if p.efOpen && isArmOf(r.leAt, lw.irAt, 0, false) == "never" {
+  // At a `never` test the instance's type rules the list out, so only the open mark fits.
+  if p.efOpen && isTestedTyAt(r.leAt, lw.irAt) == TY_NEVER {
     emitListOpenTest(p.efKind, p.efSlot)
   } else {
     emitListEmptyLoop(p.efSlots, 0, p.efKind, p.efSlot)
@@ -3554,31 +3502,6 @@ function listEmpty(r: RListEmpty) {
   if grow >= 0 && listFitGrowFill(grow) < 0 {
     return irLMiss("list fit grow fill")
   }
-  return 0
-}
-
-// `RIsStaged` as `emitIsTest` stages its receiver: the receiver set into its stash slot, which
-// the rungs' variable then names, and the rungs' test written with that receiver staged.
-function isStaged(r: RIsStaged) {
-  const n = nodeAt(r.stAt)
-  if !(n is IsExpr) || r.stVar < 0 || r.stVar >= lw.irVars.length {
-    return irLPlanRetry("is staged node")
-  }
-  if isRecvStagedIx >= 0 { return irLPlanRetry("is staged nested") }
-  if isRecvStageRep(r.stAt, lw.irAt) != r.stKey {
-    return irLPlanRetry("is staged plan")
-  }
-  irLOpnd(r.stV)
-  const slot = isRecvStashSlot(r.stKey)
-  fbLocalSet(slot)
-  lw.irVars[r.stVar].vSlot = slot
-  isRecvStagedIx = unwrapParen(n.isObj)
-  isRecvStagedSlot = slot
-  isRecvStagedNonNull = r.stKey == 3
-  irLOpnd(r.stTest)
-  isRecvStagedIx = -1
-  isRecvStagedSlot = 0
-  isRecvStagedNonNull = false
   return 0
 }
 
@@ -3616,15 +3539,11 @@ function hoistedReadKnown(ix: i32): boolean {
     && hoistedReadKnown(unwrapParen(m.memObj))
 }
 
-// Type test `is` at node `at` over operand `o`, by the one plan (`ir_eq.vl:isPlan`).
-function isLower(o: Opnd, at: i32): i32 {
-  const n = nodeAt(at)
-  if !(n is IsExpr) { return irLMiss("type test node") }
-  const v = isOperandTyAt(at, lw.irAt)
-  const t = isTestedTyAt(at, lw.irAt)
-  if n.isFit == IS_FIT_ARM { return isLowerTys(o, v, t, IS_ARM) }
-  const why = isWhyNot(at, v, opRepOf(o), t, lw.irAt)
-  return if why != "" { emitFailAt(why, at) } else { isLowerTys(o, v, t, IS_ROOT) }
+// Type test `r`, by the one plan (`ir_eq.vl:isPlan`).
+function isLower(r: RIs): i32 {
+  const root = r.isMode == IS_ROOT && r.isAt >= 0
+  const mode = if root { isRootMode(r.isAt, r.isValTy, opRepOf(r.isV), r.isTestTy, lw.irAt) } else { r.isMode }
+  return if mode < 0 { -1 } else { isLowerTys(r.isV, r.isValTy, r.isTestTy, mode) }
 }
 
 // Whether operand `o`, of type `v`, belongs to type `t`, as a bool; the operand is read once.
@@ -8320,7 +8239,6 @@ function framedLocals(): u8[] {
       v.vKind == "local"
       && v.vSlot >= fbFrameParams
       && !listFitShadowHolds(v.vSlot)
-      && !isRecvStashHolds(v.vSlot)
       && !payloads.has(vi - 1)
     ) {
       const li = v.vSlot - fbFrameParams

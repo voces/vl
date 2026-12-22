@@ -1,11 +1,7 @@
 // `emit_ty_canon.vl` — a type's canonical key and spelled-alike tests, and the
 // pinned or hole type a binding, operand or instance carries.
 
-import {
-  mapMonoShapeOfKey,
-  mapShapeFoldSet,
-  mapShapeIsMono,
-} from "./map_shapes"
+import { mapMonoShapeOfKey, mapShapeIsMono } from "./map_shapes"
 import {
   BinExpr,
   Block,
@@ -36,26 +32,19 @@ import { tyIsTpJoinUnion } from "./check_tp_join"
 import { mapTwinUnionMember, mapValSoftBase } from "./check_ty_rep"
 import {
   T,
-  TyLit,
   TyMap,
   TyNullable,
-  TyObj,
   TyPrim,
   TyUnion,
   TyVar,
   litUnionBaseTy,
   nhInnerOpen,
-  nomNameOfTy,
-  numLitUnionBaseName,
-  primNameStr,
   tyArrayElemIx,
   tyAt,
-  tyIsLitUnion,
   tyIsLitUnionOrLit,
   tyKeyOf,
   tyPrimNameOf,
   tyValOf,
-  tyValOpen,
 } from "./check_types"
 import { bodyLetOfRead, unwrapParen } from "./emit_base"
 import { nodeTyAt, readNarrowedTyAt } from "./emit_capture_frames"
@@ -88,7 +77,6 @@ import { unMemIsMap, unMemPeelAliasWrapper } from "./emit_union_registry"
 import { assignable, tyProvesNonNull } from "./check_relate_core"
 import {
   flattenVariantsInto,
-  tyEmitPrimOf,
   tyHasTyVar,
   tyMapHeld,
   tyMapValOf,
@@ -297,38 +285,6 @@ export function tyCanonKey(ty: i32): string {
   return "#" + i32ToStr(tyCanonSet(ty))
 }
 
-// Whether the map `patTy` a test names is not the map `heldTy` a nullable niche holds, so the
-// test is false whatever the niche is: a niche carries no tag, only non-null.
-export function mapNicheLacks(heldTy: i32, patTy: i32): boolean {
-  if heldTy < 0 || patTy < 0 { return false }
-  const h = unMemPeelAliasWrapper(heldTy)
-  const p = unMemPeelAliasWrapper(patTy)
-  if tySameSet(h, p) { return false }
-  // A pinned annotation spells a literal-union value by its base, so a literal value on either
-  // side is told apart from the other only by a differing base.
-  const hv = tyMapValOf(h)
-  const pv = tyMapValOf(p)
-  if (
-    tyIsLitUnionOrLit(hv)
-    || tyIsLitUnionOrLit(pv)
-    || numLitUnionBaseName(hv) != ""
-    || numLitUnionBaseName(pv) != ""
-  ) {
-    if tyMapKeyKind(h) == tyMapKeyKind(p) && mapValBase(hv) == mapValBase(pv) {
-      return false
-    }
-  }
-  return true
-}
-
-// The scalar a map value reps as: a literal union's base, else the primitive it is, else "".
-function mapValBase(v: i32): string {
-  const nb = numLitUnionBaseName(v)
-  if nb != "" { return nb }
-  if tyIsLitUnionOrLit(v) { return "string" }
-  return primNameStr(tyEmitPrimOf(v))
-}
-
 // The map an un-narrowed instance parameter `exprIx` is pinned at, read from the pin itself
 // (`monoParamPinTy`) rather than its spelling, which renders a Set as its boolean map and a
 // literal-union value by its base; -1 for any other expression.
@@ -481,31 +437,6 @@ export function nodeIsValueJoin(ix: i32): boolean {
   return nodeAt(ix) is IfStmt || nodeAt(ix) is MatchExpr
 }
 
-// Whether `a` and `b` are anonymous records with the same field names in the same order: one
-// variant row holds both, so its tag cannot tell them apart.
-export function tySameAnonRow(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  const x = unMemPeelAliasWrapper(a)
-  const y = unMemPeelAliasWrapper(b)
-  if x < 0 || y < 0 || nomNameOfTy(x) != "" || nomNameOfTy(y) != "" {
-    return false
-  }
-  const tx = tyAt(x)
-  const ty = tyAt(y)
-  if tx is TyObj {
-    if ty is TyObj {
-      if tx.objFieldNames.length != ty.objFieldNames.length { return false }
-      let i = 0
-      while i < tx.objFieldNames.length {
-        if tx.objFieldNames[i] != ty.objFieldNames[i] { return false }
-        i = i + 1
-      }
-      return true
-    }
-  }
-  return false
-}
-
 // The maps the parameters of instance `fnIx` may hold, their unions and nullables flattened: each
 // parameter's type as the instance's elaboration closes it, else the pin its call supplied.
 export function instancePinnedMaps(fnIx: i32, out: i32[]) {
@@ -536,31 +467,6 @@ export function instancePinnedMaps(fnIx: i32, out: i32[]) {
     }
   }
   return 0
-}
-
-// Whether a niche `is P` in instance `fnIx` needs the exact pinned map to answer, with none
-// reaching the operand: a parameter's map spelled inexactly (a Set, a literal-union value), or
-// another map of P's struct.
-export function mapNicheNeedsPin(fnIx: i32, patTy: i32): boolean {
-  const pins: i32[] = []
-  instancePinnedMaps(fnIx, pins)
-  const ps = mapShapeFoldSet(mapArmShapeOfTy(unMemPeelAliasWrapper(patTy)))
-  let i = 0
-  while i < pins.length {
-    const q = pins[i]
-    const t = tyAt(q)
-    if t is TyMap {
-      if t.mSet == 1 || tyIsLitUnion(tyValOf(t)) { return true }
-      if !tyValOpen(t) && tyValOf(t) < T.tys.length {
-        if tyAt(tyValOf(t)) is TyLit { return true }
-      }
-    }
-    if mapShapeIsMono(ps) && mapShapeFoldSet(mapArmShapeOfTy(q)) == ps {
-      if !mapTwinExact(q, patTy) { return true }
-    }
-    i = i + 1
-  }
-  return false
 }
 
 // Whether two maps are one box member but not one type: a numeric literal-union value reads as

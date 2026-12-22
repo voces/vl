@@ -6,19 +6,21 @@ import {
   TT_COVERED,
   TT_NONE,
   TT_PARTLY,
+  numLands,
+  recLands,
   sameVariantTy,
   tyTestMemberFit,
 } from "./check_relate_core"
 import {
   TY_STR,
   TyArray,
+  TyFunc,
   TyLit,
   TyMap,
   TyNullable,
   TyObj,
   mkNullableTy,
   nomNameOfTy,
-  numLitUnionBaseTy,
   objFieldType,
   tyArrayElemIx,
   tyAt,
@@ -44,11 +46,13 @@ import {
 } from "./emit_bignum"
 import { isThenCase, isThenTy } from "./check_narrow_flow"
 import {
+  BinExpr,
   Ident,
   IfStmt,
   Index,
   IsExpr,
   Member,
+  NullLit,
   Paren,
   elseIfLink,
   nodeAt,
@@ -119,7 +123,7 @@ export function typeTest(
     const valTo: i32[] = []
     for t in q.ttTs {
       const f = typeFit(m, all, t)
-      const v = if f == TT_NONE && !typeLands(m, t) { valueFit(m, t) } else { TT_NONE }
+      const v = if f == TT_NONE && !numLands(m, t) { valueFit(m, t) } else { TT_NONE }
       const best = if part && f == TT_NONE { v } else { f }
       if best != TT_NONE {
         to.push(t)
@@ -153,26 +157,18 @@ function typeMembers(ts: i32[]): i32[] {
   return out
 }
 
-// Whether `t` is a number literal tested by the member it lands on, `m` being of another number type.
-function typeLands(m: i32, t: i32): boolean {
-  const b = numLitUnionBaseTy(t)
-  return tyAt(t) is TyLit
-    && b >= 0
-    && !tySame(m, b)
-    && numLitUnionBaseTy(m) != b
-}
-
 // How member `m` of `all` fits `t`: a number literal at the member it lands on (T3.3), where its
 // type holds the number, else by the checker's relation.
 function typeFit(m: i32, all: i32[], t: i32): i32 {
-  const f = if !typeLands(m, t) { tyTestMemberFit(m, t) } else if m == numLitByValueAmong(all, t) { TT_PARTLY } else { TT_NONE }
+  if recLands(m, all, t) { return TT_NONE }
+  const f = if !numLands(m, t) { tyTestMemberFit(m, t) } else if m == numLitByValueAmong(all, t) { TT_PARTLY } else { TT_NONE }
   const l = tyAt(t)
   const num = l is TyLit && l.litKind != "str"
   return if f == TT_PARTLY && num && l is TyLit && !typeHolds(m, l.litText) { TT_NONE } else { f }
 }
 
 // How the values of `m` fit `t`, whatever each is stored as: a literal under its base, and a list,
-// map of one key type or record with every field of `t` by its content.
+// map of one key type or record whose every field may hold one of `t`'s by its content.
 function valueFit(m: i32, t: i32): i32 {
   const mt = tyAt(m)
   const tt = tyAt(t)
@@ -182,11 +178,40 @@ function valueFit(m: i32, t: i32): i32 {
   if mt is TyObj && tt is TyObj {
     if nomNameOfTy(m) != nomNameOfTy(t) { return TT_NONE }
     for nm in tt.objFieldNames {
-      if objFieldType(mt, nm) < 0 { return TT_NONE }
+      const f = objFieldType(mt, nm)
+      if f < 0 || !mayFit(f, objFieldType(tt, nm)) { return TT_NONE }
     }
     return TT_PARTLY
   }
   return if typeKid(m, t) >= 0 { TT_PARTLY } else { TT_NONE }
+}
+
+// The pairs `mayFit` is comparing, outermost first: a recursive record's own pair may fit.
+const mayFitOpen: i32[] = []
+
+// Whether some value of field type `a` may belong to `b`.
+function mayFit(a: i32, b: i32): boolean {
+  let i = 0
+  while i + 1 < mayFitOpen.length {
+    if mayFitOpen[i] == a && mayFitOpen[i + 1] == b { return true }
+    i = i + 2
+  }
+  mayFitOpen.push(a)
+  mayFitOpen.push(b)
+  const ms = typeMembers([a])
+  let ok = false
+  for m in ms {
+    for t in typeMembers([b]) {
+      ok = ok
+        || tyAt(t) is TyFunc
+        || numLands(m, t)
+        || typeFit(m, ms, t) != TT_NONE
+        || valueFit(m, t) != TT_NONE
+    }
+  }
+  mayFitOpen.pop()
+  mayFitOpen.pop()
+  return ok
 }
 
 // The element or value type of list or map `m` that `t`, one of its kind and key, tests; else -1.
@@ -194,8 +219,46 @@ function typeKid(m: i32, t: i32): i32 {
   const mt = tyAt(m)
   const tt = tyAt(t)
   if mt is TyArray && tt is TyArray { return tyArrayElemIx(m) }
-  const maps = mt is TyMap && tt is TyMap && tySame(tyKeyOf(mt), tyKeyOf(tt))
+  const maps = mt is TyMap
+    && tt is TyMap
+    && mt.mSet == tt.mSet
+    && tySame(tyKeyOf(mt), tyKeyOf(tt))
   return if maps { tyMapValOf(m) } else { -1 }
+}
+
+// Whether every value of member `m` belongs to one of `ts`, a list or map by its elements' or values'
+// types: a read under a passed test then keeps `m`.
+export function typeCovers(m: i32, ts: i32[]): boolean {
+  for t in ts {
+    if typeFit(m, [m], t) == TT_COVERED || valueFit(m, t) == TT_COVERED {
+      return true
+    }
+    const k = typeKid(m, t)
+    let all = k >= 0
+    if all {
+      for e in typeMembers([k]) {
+        all = all && typeCovers(e, typeMembers([typeKid(t, t)]))
+      }
+    }
+    if all { return true }
+  }
+  return false
+}
+
+// Why a value of maps `ms` stored alike cannot be told to be a `t`: one is a set or keyed apart from
+// `t` where another is not; else "".
+export function alikeWhy(ms: i32[], t: i32): string {
+  let stray = -1
+  let any = false
+  for m in ms {
+    if typeKid(m, t) >= 0 { any = true } else { stray = m }
+  }
+  if !any || stray < 0 || !(tyAt(stray) is TyMap) { return "" }
+  return "emitProgram: a test of `"
+    + tyToStrUser(t)
+    + "` cannot tell it from `"
+    + tyToStrUser(stray)
+    + "`, which is stored alike here"
 }
 
 // Whether number type `m` holds the integer `text` exactly.
@@ -274,14 +337,15 @@ function rootNameOf(ix: i32): string {
 }
 
 // Whether the subtree at `ix` reads a variable named `nm` where test `at` may have passed: elsewhere
-// than as a type test's operand, and in no `else` of an `if` only `at` passing would skip.
+// than where the place alone is asked about (`asksOnly`), and in no `else` of an `if` only `at`
+// passing would skip.
 function readsName(ix: i32, nm: string, at: i32): boolean {
   let cur = ix
   while cur >= 0 {
     const n = nodeAt(cur)
     if n is Ident { return n.identName == nm }
     for k in nodeSpineChildren(cur) {
-      const own = n is IsExpr && nodeAt(k) is Ident
+      const own = rootNameOf(k) == nm && asksOnly(cur, k)
       const missed = n is IfStmt && k == n.ifElse && unwrapParen(n.ifCond) == at
       if !own && !missed && readsName(k, nm, at) { return true }
     }
@@ -289,6 +353,16 @@ function readsName(ix: i32, nm: string, at: i32): boolean {
     cur = elseIfLink(cur)
   }
   return false
+}
+
+// Whether node `ix` reads nothing out of its operand `k`: a type test's or null compare's operand, or
+// a write's target.
+function asksOnly(ix: i32, k: i32): boolean {
+  const n = nodeAt(ix)
+  if !(n is BinExpr) { return n is IsExpr }
+  if n.binOp == "=" { return n.binCompound == "" && k == n.binLeft }
+  if n.binOp != "==" && n.binOp != "!=" { return false }
+  return nodeAt(n.binLeft) is NullLit || nodeAt(n.binRight) is NullLit
 }
 
 // The refusal of a type test (`is`) or cast (`as`) of `t` that passes values of member `m`, stored

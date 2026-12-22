@@ -2,7 +2,7 @@
 // the storage each side is read at. The answer is a function of the two reps and their layout, one relation
 // (`eqPairPlan`) over operands, list elements, record fields and union members; a compare of a
 // pair it declines is refused.
-import { elabFnSetIsPassing } from "./emit_elab"
+import { elabFnSetIsPassing, elabFnSetIsSet } from "./emit_elab"
 import { boxRowsOf } from "./emit_variant_sig"
 import { sFieldIndex } from "./emit_struct_order"
 import { unionTyOfRecv } from "./emit_obj_lit_fits"
@@ -10,13 +10,21 @@ import { fieldRowIsStr } from "./emit_atom_kinds"
 import { mapShapeFoldSet } from "./map_shapes"
 import { mapArmShapeOfTy } from "./emit_ty_canon"
 import { f32Bytes, f64Bytes, parseI64Pair } from "./emit_bignum"
-import { apartWhy, typeArmReads, typeTest } from "./check_type_test"
+import {
+  alikeWhy,
+  apartWhy,
+  typeArmReads,
+  typeCovers,
+  typeTest,
+} from "./check_type_test"
 import { quoteLex } from "./emit_base"
 import { internAtom } from "./emit_lit_atoms"
 import { i32ToStr } from "./ast"
 import {
+  fnSetAlikeAnswer,
   listArmHeapOf,
   listIsArmTag,
+  listLeafTyOf,
   unionArmRowsOfTy,
 } from "./emit_plan_union"
 import { i32ListHas } from "./listutil"
@@ -41,6 +49,7 @@ import {
   nullBoxTag,
   numStoreTy,
   repAtomNode,
+  repElemTyOfName,
   repNodeAt,
   repNodeOfNullUnit,
   repNodeOfTy,
@@ -51,6 +60,7 @@ import {
   repStrNode,
   repTyOf,
   scalarTagOfKind,
+  tyDenotesFunc,
 } from "./emit_rep"
 import {
   LBK_F32_LIST,
@@ -79,17 +89,22 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
+import { TyMap, listArmFitAcrossReps, tyAt } from "./check_types"
+import { isTestBrandApart } from "./check_narrow_flow"
 import { tyPackedElem } from "./tyquery"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   catBackIdxOf,
   catWrapIdxOf,
   emitFail,
+  emitFailAt,
   mapTypeIdxOf,
 } from "./emit_bytes"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { valKeyCodesMoved, valKeyFrameSlot } from "./ir_val_key"
 import { SCRATCH_BY_KEY, scratchSlot } from "./emit_union_casts"
+import { repSlotOfKind } from "./emit_rep_slot"
+import { rlMintNameOfTy } from "./emit_union_atoms"
 import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 
@@ -320,9 +335,12 @@ export function eqRepKind(l: i32): i32 {
 export function eqRepSlot(l: i32): i32 {
   if eqRepKind(l) == LBK_U8_LIST { return repPackedRow(eqRepElem(l)) }
   if eqRepKind(l) != LBK_REF { return 0 }
+  const s = repSlotOfKind("reflist", repTyOf(l))
+  if s >= 0 { return s }
   const e = tyRefArrElemOf(repTyOf(l))
-  const s = rlSlotOfTyOrTwin(e)
-  return if s >= 0 { s } else { rlSlotOfTyOrTwin(numStoreTy(e)) }
+  const n = rlSlotOfTyOrTwin(numStoreTy(e))
+  // A record element with a number literal field is filed at the row its name spells.
+  return if n >= 0 { n } else { rlSlotOfTyOrTwin(repElemTyOfName(rlMintNameOfTy(e))) }
 }
 
 // Whether `==` on reps `a` and `b`, each a list or a niche-nullable list, lowers through the
@@ -1256,8 +1274,8 @@ export function isClassesOf(
       const a = if repNodeAt(s) is RList { unionArmOf(r, s) } else { null }
       const own = isBoxTagOf(m, q.ttBase[i])
       isAdd(out, own, m, m, if a == null { s } else { a.uaPayloadRep })
-      // A list whose rep a twin list shares may also ride the twin's tag.
-      if a != null && a.uaTag != own {
+      // A list whose rep a twin list shares may also ride the twin's tag; one of maps keeps its own.
+      if a != null && a.uaTag != own && !(tyAt(listLeafTyOf(m)) is TyMap) {
         isAdd(out, a.uaTag, m, m, a.uaPayloadRep)
       }
     }
@@ -1325,7 +1343,40 @@ function isHeldMembers(ms: i32[], nul: boolean[], r: i32): i32[] {
     if !nul[i] && (mk == k || mk < 0 || k < 0 || mk == 13) { out.push(ms[i]) }
     i = i + 1
   }
-  return if out.length > 0 { out } else { ms }
+  return out
+}
+
+// `isPlan` of a value of type `v` at rep `r` against `t` as far as types alone settle it, which stands
+// before the program's rows do: `IS_TEST` where a box holds a record, whose rows may be wider.
+export function isStaticAns(v: i32, r: i32, t: i32): i32 {
+  // A brand never holds a value of another or of its base (T10.2).
+  if isTestBrandApart(v, t) { return IS_NEVER }
+  const all = isMs(v)
+  const q0 = typeTest(all, all, [], true)
+  const boxed = r < 0 || isBoxed(r)
+  const held = if boxed { all } else { isHeldMembers(q0.ttMs, q0.ttNull, isInnerRep(r)) }
+  const nul = !boxed && (repNodeAt(r) is RNullable || eqRepNumKind(r) == 6)
+  let i = 0
+  while i < q0.ttMs.length {
+    if q0.ttNull[i] && nul { held.push(q0.ttMs[i]) }
+    i = i + 1
+  }
+  const q = typeTest(held, all, [t], false)
+  let yes = q.ttMs.length > 0
+  let no = true
+  let recs = false
+  i = 0
+  while i < q.ttMs.length {
+    const f = if q.ttFit[i] == IS_ALWAYS { -1 } else { isFnFit(q.ttMs[i], isMs(t)) }
+    const fit = if f >= 0 { f } else { q.ttFit[i] }
+    yes = yes && fit == IS_ALWAYS
+    no = no && fit == IS_NEVER && (f >= 0 || q.ttVal[i] == IS_NEVER)
+    recs = recs || boxed && repNodeAt(repNodeOfTy(q.ttMs[i])) is RRecord
+    // Asking a list arm's tag interns the row the arm's own reads name.
+    if boxed && fit != IS_NEVER { listIsArmTag(q.ttMs[i]) }
+    i = i + 1
+  }
+  return if yes { IS_ALWAYS } else if no && !recs { IS_NEVER } else { IS_TEST }
 }
 
 // The storage kind of rep `r`: a number kind (`eqRepNumKind`), 2 a string or an atom, 10 a list,
@@ -1411,16 +1462,23 @@ function isBoxTagOf(m: i32, base: i32): i32 {
 // relation passes, so there one passes by value only where it is stored as the tested type is,
 // which the narrowed read reads.
 function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
-  if mode == IS_ARM
-    && !isStoredAs(c.icRep, c.icMs[0], repNodeOfTy(ts[0]), ts[0]) {
-    c.icAns = IS_NEVER
-    return 0
-  }
   const q = typeTest(c.icMs, ms, ts, mode == IS_PART)
+  if mode == IS_ARM && !q.ttNull[0] {
+    let any = false
+    for t in ts {
+      any = any || isStoredAs(c.icRep, c.icMs[0], repNodeOfTy(t), t)
+    }
+    if !any {
+      c.icAns = IS_NEVER
+      return 0
+    }
+  }
   let all = true
   let i = 0
   while i < q.ttMs.length {
-    let fit = q.ttFit[i]
+    let fit = if q.ttFit[i] == IS_ALWAYS { -1 } else { isFnFit(q.ttMs[i], ts) }
+    if fit == IS_TEST { c.icTs = ts }
+    if fit < 0 { fit = q.ttFit[i] }
     for t in q.ttTo[i] {
       if !i32ListHas(c.icTs, t) { c.icTs.push(t) }
     }
@@ -1439,6 +1497,20 @@ function isAnswer(c: IsClass, ms: i32[], ts: i32[], mode: i32) {
   else if c.icTag == -3 { c.icAns = isNoPlan(c.icMs, ts) }
   else { c.icAns = isContentsPlan(c) }
   return 0
+}
+
+// Whether a value of `m`, a choice of functions held as one tag, belongs to one of `ts`: every
+// choice, none, or by the tag; -1 where `m` is no such choice.
+function isFnFit(m: i32, ts: i32[]): i32 {
+  if !elabFnSetIsSet(m) { return -1 }
+  let p = IS_NEVER
+  for t in ts {
+    if !tyDenotesFunc(t) { continue }
+    const a = fnSetAlikeAnswer(m, t)
+    if a == 1 { return IS_ALWAYS }
+    if a < 0 { p = IS_TEST }
+  }
+  return p
 }
 
 // The plan of class `c`'s content against its tested members, one of which passes it.
@@ -1504,7 +1576,8 @@ function isReadAs(p: IsPart, b: i32): boolean {
   while i < q.ttMs.length {
     const m = q.ttMs[i]
     const r = if boxed { repNodeOfTy(m) } else { isInnerRep(p.ipRep) }
-    let ok = false
+    // A read of a member the test covers keeps the member's own type.
+    let ok = q.ttFit[i] == IS_NEVER || typeCovers(m, p.ipTs)
     for t in q.ttTo[i] {
       const rt = repNodeOfTy(t)
       if !ok && repNodeAt(r) is RRecord && repNodeAt(rt) is RRecord {
@@ -1558,9 +1631,10 @@ let isSame: i32[] = []
 
 // The member of a boxed value of type `v` at rep `r` whose values that pass a test of `t` are
 // stored apart from type `to`, which they are then read at, or -1. A read that keeps `v` reads the
-// fields `t` names at `t`'s own types.
-function isApart(v: i32, r: i32, t: i32, to: i32): i32 {
-  if !isBoxed(r) || v < 0 || t < 0 || to < 0 { return -1 }
+// fields `t` names at `t`'s own types. With `kept`, a list or map no read converts is left out: a
+// test whose arm reads it leaves it to the `else` (`IS_ARM`).
+function isApart(v: i32, r: i32, t: i32, to: i32, kept: boolean): i32 {
+  if v < 0 || t < 0 || to < 0 { return -1 }
   const ms = isMs(v)
   const ts = isMs(t)
   const tos = isMs(to)
@@ -1570,7 +1644,7 @@ function isApart(v: i32, r: i32, t: i32, to: i32): i32 {
     let i = 0
     while i < q.ttMs.length {
       const m = q.ttMs[i]
-      let ok = q.ttNull[i] || q.ttFit[i] == IS_NEVER
+      let ok = q.ttNull[i] || q.ttFit[i] == IS_NEVER || tyDenotesFunc(m)
       if i32ListHas(tos, m) {
         // A list or map read at its own type converts what it reads.
         ok = ok
@@ -1582,13 +1656,23 @@ function isApart(v: i32, r: i32, t: i32, to: i32): i32 {
         }
         ok = ok || as
       } else {
-        ok = ok || isAllStoredAs(c.icRep, m, tos)
+        ok = ok || isAllStoredAs(c.icRep, m, tos) || kept && isKept(m, ts)
       }
       if !ok { return m }
       i = i + 1
     }
   }
   return -1
+}
+
+// Whether `m` is a map, or a list whose elements no literal set of `ts` narrows.
+function isKept(m: i32, ts: i32[]): boolean {
+  const k = isKindOf(repNodeOfTy(m))
+  if k != 10 { return k == 11 }
+  for t in ts {
+    if listArmFitAcrossReps(m, t) != 0 { return false }
+  }
+  return true
 }
 
 // Whether each value of member `m` at rep `r` is stored as one of `tos` it belongs to: as each it
@@ -1607,20 +1691,21 @@ function isAllStoredAs(r: i32, m: i32, tos: i32[]): boolean {
   return any && each || whole
 }
 
-// Why test `at` of `t` in function node `fnIx` (module scope: -1), over an operand of type `v` at rep `r`, cannot be
-// lowered: its arm reads a value that passes at a type it is stored apart from; else "".
-export function isWhyNot(at: i32, v: i32, r: i32, t: i32, fnIx: i32): string {
-  if !isBoxed(r) { return "" }
+// How test `at` of `t` in function node `fnIx` (module scope: -1), over an operand of type `v` at rep
+// `r`, is lowered: `IS_ROOT`, or `IS_ARM` where its arm reads a value a member stored apart may hold.
+// -1, the refusal recorded, where that value cannot be left to the `else`.
+export function isRootMode(at: i32, v: i32, r: i32, t: i32, fnIx: i32): i32 {
   const to = typeArmReads(at, v, t, if fnIx >= 0 { [fnIx] } else { startStmts })
-  const m = isApart(v, r, t, to)
-  return if m < 0 { "" } else { apartWhy("is", t, m) }
+  const m = isApart(v, r, t, to, true)
+  if m >= 0 { return emitFailAt(apartWhy("is", t, m), at) }
+  return if isApart(v, r, t, to, false) >= 0 { IS_ARM } else { IS_ROOT }
 }
 
 // Why the cast of a value of type `v` at rep `r` to `t`, yielded at rep `out`, cannot yield every
 // value that passes, else "".
 export function isCastWhy(v: i32, r: i32, t: i32, out: i32): string {
   if !isBoxed(r) { return "" }
-  const m = isApart(v, r, t, t)
+  const m = isApart(v, r, t, t, false)
   if m >= 0 { return apartWhy("as", t, m) }
   if !(repNodeAt(isInnerRep(out)) is RRecord) { return "" }
   // A box of a record wider than `t` holds no value of `t`'s struct.
@@ -1666,6 +1751,8 @@ export function isContentPlan(ms: i32[], r: i32, t: i32): i32 {
     return if elabFnSetIsPassing(ms[0], t).length > 0 { IS_TEST } else { IS_NEVER }
   }
   if n is RList || n is RMap || n is RRecord {
+    const why = if n is RMap { alikeWhy(ms, t) } else { "" }
+    if why != "" { return emitFail(why) }
     const ps = isPartsOf(ms, r, t)
     let all = if ps.length == 0 && !(n is RRecord) { IS_NEVER } else { IS_ALWAYS }
     for p in ps {

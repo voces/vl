@@ -81,7 +81,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 - **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
   the unit's refusal; the claim and keep paths read that refusal.
 - **Node decisions:** the builder's null-test sites write `ntArm` once
-  (`compiler/ir_build.vl:nulTest`, `isNulTest`, `testNull`); `compiler/ir_lower.vl:nulTestOp`
+  (`compiler/ir_build.vl:nulTest`, `testNull`); `compiler/ir_lower.vl:nulTestOp`
   writes the tail `ntArm` names and re-reads nothing. The builder's `RRecover` constructions
   (`compiler/ir_build.vl`, `compiler/ir_build_ref.vl`) write `rcNn` and the destination rep;
   `compiler/ir_lower.vl:recoverRead` reads them.
