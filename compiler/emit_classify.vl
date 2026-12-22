@@ -497,7 +497,6 @@ import {
   WhileStmt,
   arenaEpochNow,
   arenaRefWritesNow,
-  arithRegionSeen,
   binderNameAt,
   blockLiveTail,
   callIsNever,
@@ -731,15 +730,9 @@ import {
   storageReadLeave,
 } from "./emit_elab"
 import {
-  BC_LEAF,
-  bcGet,
-  bcOpen,
-  bcPut,
-  bcSpineLeave,
   calleeRetIsNulLitUnion,
   cloArrSlotSigKey,
   cloCallCalleeFnTy,
-  exprIsFloatLit,
   sigTakesParams,
 } from "./emit_closure_callee"
 import {
@@ -4929,41 +4922,6 @@ export function asExprIsUnionCastIn(ix: i32, fnIx: i32): boolean {
   return false
 }
 
-// Is `ix` a call of the intrinsic `min` / `max` / `abs` — not a user function, and (given a
-// frame `fnIx >= 0`) not a parameter, local or closure value of that name, as `emitCall` reads
-// it? The three take their operands' width, an integer one included.
-export function callIsIntrMinMax(ix: i32, fnIx: i32): boolean {
-  if ix < 0 { return false }
-  const n = nodeAt(ix)
-  if !(n is Call) { return false }
-  if n.callArgs.length != 2 && n.callArgs.length != 1 { return false }
-  const cf = n.callFn
-  if cf < 0 { return false }
-  const callee = nodeAt(cf)
-  if !(callee is Ident) { return false }
-  // The names are three bytes: the length test spares every other call its compares.
-  if callee.identName.length != 3 { return false }
-  if n.callArgs.length == 1 {
-    if callee.identName != "abs" { return false }
-  } else if callee.identName != "min" && callee.identName != "max" {
-    return false
-  }
-  if fnIndexOfNode(cf) >= 0 { return false }
-  if fnIx < 0 { return true }
-  if identNameIsBoundAt(callee.identName, fnIx, cf) { return false }
-  // Unbound here, the name is a module global's or the intrinsic's.
-  return globalIndexOf(callee.identName) < 0
-}
-
-// The width the intrinsic `min` / `max` / `abs` call at `ix` computes at, its rep at this instance:
-// "i32", "i64", "f32" or "f64"; "" when `ix` is not one.
-export function minMaxKind(ix: i32, fnIx: i32): string {
-  if !callIsIntrMinMax(ix, fnIx) { return "" }
-  const k = repOfNode(ix, fnIx).rdKind
-  if k != null && (k == "i64" || k == "f32" || k == "f64") { return k }
-  return "i32"
-}
-
 // The rep the spread literal at `arrIx` builds at: its first known source's, or the scalar
 // element the checker typed the literal at when every source widens to it losslessly
 // (`[...ints, 2.5]` is `f64[]`), each such group then copied converting. `null` when no source
@@ -5412,61 +5370,6 @@ export function exprIsI64(exprIx: i32, fnIx: i32) {
 // `exprScalarWidth`).
 export function exprIsV128(exprIx: i32, fnIx: i32) {
   return exprScalarWidth(exprIx, fnIx) == "v128"
-}
-
-// The leaf kinds of the arithmetic spine at `exprIx` (parens, unary `-`, `+ - * / %`): bit 1 =
-// an f32 leaf, bit 2 = a genuine f64 leaf. A bare literal is neither, as it re-encodes at the
-// operation's width; an operation over literals alone is a genuine f64, as the checker and
-// `exprHasHardF64` type it. Linear in the subtree.
-function spineFloatLeafBits(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return 0 }
-  const e = nodeAt(exprIx)
-  if e is Paren { return spineFloatLeafBits(e.parInner, fnIx) }
-  if e is Unary && e.unOp == "-" { return spineFloatLeafBits(e.unArg, fnIx) }
-  if e is BinExpr {
-    const op = e.binOp
-    if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
-      const m = if arithRegionSeen && (bcOpen || e.binRegion != 0) { bcGet(exprIx, fnIx, BC_LEAF) } else { -2 }
-      if m >= 0 { return m }
-      let bits = spineFloatLeafBits(e.binLeft, fnIx)
-        | spineFloatLeafBits(e.binRight, fnIx)
-      if bits == 0 && exprIsF64(exprIx, fnIx) { bits = 2 }
-      if m != -2 {
-        bcPut(exprIx, fnIx, BC_LEAF, bits)
-        bcSpineLeave(m == -3)
-      }
-      return bits
-    }
-  }
-  if e is NumLit { return 0 }
-  let bits = 0
-  if exprIsF32(exprIx, fnIx) { bits = 1 }
-  if exprIsF64(exprIx, fnIx) { bits = bits | 2 }
-  return bits
-}
-
-// Is the operand at `exprIx` a genuine f64 — one that does not adapt down to an f32
-// operand? `exprIsF64` alone over-claims for a float literal anywhere inside an
-// arithmetic node (`fv + 0.5`, `-1.0` both lower fine at f32), which matters because
-// `numIntrPlanOf` asks this of a routinely-compound intrinsic argument, not a leaf.
-function exprHasHardF64(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return false }
-  if !exprIsF64(exprIx, fnIx) { return false }
-  if exprIsFloatLit(exprIx) { return false }
-  // In order: not `exprIsF64` → not hard; a float literal → not hard; a genuine f64 leaf
-  // anywhere in the spine → hard; otherwise soft only if the spine has an f32 leaf to adapt to.
-  const bits = spineFloatLeafBits(exprIx, fnIx)
-  if bits >= 2 { return true }
-  return bits != 1
-}
-
-// Does a binary op over `leftIx`/`rightIx` have a genuine (non-literal) f64 operand? Such an
-// operand makes the whole op f64 — an f32/i32/float-literal side widens to it. Drives both
-// `exprIsF32` and the f32 emit slice: without it, the f32 slice would demote a genuine f64
-// operand and trap.
-export function binMixHardF64(leftIx: i32, rightIx: i32, fnIx: i32) {
-  if exprHasHardF64(leftIx, fnIx) { return true }
-  return exprHasHardF64(rightIx, fnIx)
 }
 
 // The scalar width evaluating `exprIx0` yields at instance `fnIx`, parentheses peeled: a direct
@@ -15637,165 +15540,6 @@ export function narrowedMapReadOf(idxIx: i32, fnIx: i32): NarrowedMapRead {
     return c
   }
   return none
-}
-
-// ── linear-memory load/store/address/op planners ──────────────────────────────
-const OP_I32_LOAD = 0x28
-const OP_I64_LOAD = 0x29
-const OP_F32_LOAD = 0x2a
-const OP_F64_LOAD = 0x2b
-const OP_I32_LOAD8_S = 0x2c
-const OP_I32_LOAD8_U = 0x2d
-const OP_I32_LOAD16_S = 0x2e
-const OP_I32_LOAD16_U = 0x2f
-const OP_I64_LOAD8_U = 0x31
-const OP_I64_LOAD16_U = 0x33
-const OP_I64_LOAD32_U = 0x35
-const OP_I32_STORE = 0x36
-const OP_I64_STORE = 0x37
-const OP_F32_STORE = 0x38
-const OP_F64_STORE = 0x39
-const OP_I32_STORE8 = 0x3a
-const OP_I32_STORE16 = 0x3b
-
-// The opcode byte for load width `name`, or -1 for a name that is not one.
-function memLoadOpcode(name: string) {
-  if name == "__load_i8__" { return OP_I32_LOAD8_S }
-  if name == "__load_u8__" { return OP_I32_LOAD8_U }
-  if name == "__load_i16__" { return OP_I32_LOAD16_S }
-  if name == "__load_u16__" { return OP_I32_LOAD16_U }
-  if name == "__load_i64__" { return OP_I64_LOAD }
-  if name == "__load_f32__" { return OP_F32_LOAD }
-  if name == "__load_f64__" { return OP_F64_LOAD }
-  if name == "__load_u8_i64__" { return OP_I64_LOAD8_U }
-  if name == "__load_u16_i64__" { return OP_I64_LOAD16_U }
-  if name == "__load_u32_i64__" { return OP_I64_LOAD32_U }
-  return -1
-}
-
-// The natural alignment exponent for load width `name`: log2 of the access width in bytes.
-function memLoadAlignExp(name: string) {
-  if name == "__load_i8__" { return 0 }
-  if name == "__load_u8__" { return 0 }
-  if name == "__load_i16__" { return 1 }
-  if name == "__load_u16__" { return 1 }
-  if name == "__load_i64__" { return 3 }
-  if name == "__load_f32__" { return 2 }
-  if name == "__load_f64__" { return 3 }
-  if name == "__load_u8_i64__" { return 0 }
-  if name == "__load_u16_i64__" { return 1 }
-  if name == "__load_u32_i64__" { return 2 }
-  return -1
-}
-
-// The opcode byte for store width `name`, or -1 otherwise.
-function memStoreOpcode(name: string) {
-  if name == "__store_i64__" { return OP_I64_STORE }
-  if name == "__store_f32__" { return OP_F32_STORE }
-  if name == "__store_f64__" { return OP_F64_STORE }
-  if name == "__store_i8__" { return OP_I32_STORE8 }
-  if name == "__store_i16__" { return OP_I32_STORE16 }
-  return -1
-}
-
-// The natural alignment exponent for store width `name`.
-function memStoreAlignExp(name: string) {
-  if name == "__store_i64__" { return 3 }
-  if name == "__store_f32__" { return 2 }
-  if name == "__store_f64__" { return 3 }
-  if name == "__store_i8__" { return 0 }
-  if name == "__store_i16__" { return 1 }
-  return -1
-}
-
-// The two narrow store widths, whose value operand is an i32 rather than a wide scalar.
-function memStoreValueIsI32(name: string) {
-  if name == "__store_i8__" { return true }
-  if name == "__store_i16__" { return true }
-  return false
-}
-
-// The access a linear-memory intrinsic writes: opcode, alignment exponent, declared operands
-// before an optional constant offset (`mxBase`), store widen kind, i32 flag, and value prim.
-export type MemAccessPlan = {
-  mxOp: i32,
-  mxAlign: i32,
-  mxBase: i32,
-  mxWiden: i32,
-  mxI32: boolean,
-  mxPrim: string,
-}
-
-export function memAccessPlanOf(name: string): MemAccessPlan {
-  if name == "__store_i32__" {
-    return {
-      mxOp: OP_I32_STORE,
-      mxAlign: 2,
-      mxBase: 2,
-      mxWiden: -1,
-      mxI32: true,
-      mxPrim: "i32",
-    }
-  }
-  if name == "__load_i32__" {
-    return {
-      mxOp: OP_I32_LOAD,
-      mxAlign: 2,
-      mxBase: 1,
-      mxWiden: -1,
-      mxI32: true,
-      mxPrim: "i32",
-    }
-  }
-  if nameIsMemStoreIntrinsic(name) {
-    const plain = memStoreValueIsI32(name)
-    const w = if plain { -1 } else if name == "__store_i64__" { 3 } else if name == "__store_f32__" { 5 } else { 4 }
-    return {
-      mxOp: memStoreOpcode(name),
-      mxAlign: memStoreAlignExp(name),
-      mxBase: 2,
-      mxWiden: w,
-      mxI32: plain,
-      mxPrim: if w == 3 { "i64" } else if w == 5 { "f32" } else if w == 4 { "f64" } else { "i32" },
-    }
-  }
-  if memLoadOpcode(name) >= 0 {
-    return {
-      mxOp: memLoadOpcode(name),
-      mxAlign: memLoadAlignExp(name),
-      mxBase: 1,
-      mxWiden: -1,
-      mxI32: name == "__load_i8__"
-        || name == "__load_u8__"
-        || name == "__load_i16__"
-        || name == "__load_u16__",
-      mxPrim: memLoadPrim(name),
-    }
-  }
-  return {
-    mxOp: -1,
-    mxAlign: -1,
-    mxBase: 0,
-    mxWiden: -1,
-    mxI32: false,
-    mxPrim: "",
-  }
-}
-
-// The prim load width `name` leaves: i64 for i64/zext loads, f32/f64 for floats, else i32.
-function memLoadPrim(name: string): string {
-  const op = memLoadOpcode(name)
-  if op == OP_F32_LOAD { return "f32" }
-  if op == OP_F64_LOAD { return "f64" }
-  if (
-    op == OP_I64_LOAD
-    || op == OP_I64_LOAD8_U
-    || op == OP_I64_LOAD16_U
-    || op == OP_I64_LOAD32_U
-  ) {
-    return "i64"
-  }
-  return "i32"
 }
 
 const MEM_OFFSET_MAX: i64 = 4294967295
