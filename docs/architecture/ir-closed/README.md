@@ -174,7 +174,7 @@ already reserved and reserves nothing itself.
 no reader can tell from a shared one, is built once as a synthetic global
 (`compiler/emit_state.vl:synthConstRefIdx`, keyed by its initializer's bytes, so two of the same
 bytes are one global): a list literal only a `for` reads, and a union box of constants
-(`compiler/ir_lower.vl:constBoxOp`, for an `RToBox` whose payload is an immediate, a string
+(`compiler/ir_lower.vl:constBoxOp`, for a `DBox` whose payload is an immediate, a string
 literal or the plan's literal). Sharing is sound because the value has no identity (spec
 [E3.4](../../spec/expressions.md#e3-4): a union is not an operand of `===`) and its heap is
 immutable. The lowering writes the value's bytes aside and confirms they are a constant
@@ -199,6 +199,9 @@ so a body may add one.
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
+- **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
+  `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
+  `compiler/ir_lower.vl:deliverWrite`; check `compiler/ir_verify.vl:deliverCheck`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
   `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
@@ -234,7 +237,8 @@ case, or surfacing as a capability refusal after `vl check` accepted the program
 read back from its rep, which names whichever type laid out alike first. A block copy that writes
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
-type test that answers by a tag two members share. An importer's emit depending on a body no reading
+type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
+atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body no reading
 of its interface hash covers. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation.
@@ -253,6 +257,11 @@ passes it; a field, element or map value passes by content alone. The checker's 
 (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.
+
+Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
+`RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
+the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
+`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function.
 
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: ir-closed$" tests/cases/known`.

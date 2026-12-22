@@ -1,0 +1,175 @@
+// The op of a delivery (`RDeliver`): what a read's unbox or niche read takes a union box to, and
+// what a box plan writes round a value. The IR builder asks here once per delivery; the lowering
+// writes the op it is handed and reads no node.
+import { BoxArm, DBox, DNiche, DUnbox, DeliverOp, RMakeRec } from "./ir"
+import {
+  HoleBox,
+  boxPayloadRowOf,
+  narrowedBoxVariantPlain,
+  narrowedVariantRepIs,
+} from "./emit_plan_union"
+import { armSelfAtHeap, mapTypeIdxOf, vidHeapHasSub } from "./emit_bytes"
+import {
+  instanceReadTyOf,
+  mapBoxTagOf,
+  refListSlotOfExpr,
+} from "./emit_classify"
+import { nulAtomWidenTexts } from "./emit_lit_atoms"
+import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
+import { repNodeOfTy } from "./emit_rep"
+import {
+  NICHE_NUL_LIT,
+  NICHE_NUL_MAP,
+  RC_MAP,
+  nulLitMemberTexts,
+} from "./emit_start_block"
+import {
+  rlWrapIdx,
+  sHeapIdx,
+  uBoxIdx,
+  uVarTyIx,
+  variantHeap,
+} from "./emit_state"
+import { mapShapeOfTyPeeled } from "./emit_union_atoms"
+import { cloArmBoxTagOf, nulNicheBoxTagOf } from "./wasmEmit"
+
+// The unbox to value-atom kind `k`.
+export function unboxAtom(k: i32): DUnbox {
+  return { duKind: k, duHeap: -1, duNul: false }
+}
+
+// The unbox to heap `h`, nullable where `nul`.
+export function unboxHeap(h: i32, nul: boolean): DUnbox {
+  return { duKind: -1, duHeap: h, duNul: nul }
+}
+
+// The unbox of read `ix` to the ref list or map (`con`) it is narrowed to, a list at the row its
+// readers store it at.
+export function unboxContainer(ix: i32, fnIx: i32, con: i32): DUnbox {
+  if con == RC_MAP {
+    return unboxHeap(mapTypeIdxOf(mapShapeOfMapAt(ix, fnIx)), false)
+  }
+  const slot = refListSlotOfExpr(ix, fnIx)
+  const h = if slot >= 0 && slot < rlWrapIdx.length { rlWrapIdx[slot] } else { -1 }
+  return unboxHeap(h, false)
+}
+
+// The unbox of the box read at `ix` to its record arm at `rep`: the variant its narrowing names,
+// else the registered variant `rep` is.
+export function unboxRec(ix: i32, fnIx: i32, rep: i32): DUnbox {
+  const vp = narrowedBoxVariantPlain(ix, fnIx)
+  if narrowedVariantRepIs(vp, rep) { return unboxHeap(variantHeap(vp), false) }
+  let i = 0
+  while i < uVarTyIx.length {
+    if repNodeOfTy(uVarTyIx[i]) == rep {
+      return unboxHeap(variantHeap(i), false)
+    }
+    i = i + 1
+  }
+  return unboxHeap(-1, false)
+}
+
+// The niche read of kind `k` (`nicheReadKindAt`) of read `ix`.
+export function nicheOp(k: i32, ix: i32, fnIx: i32): DNiche {
+  return {
+    dnKind: k,
+    dnHeap: if k == NICHE_NUL_MAP { mapTypeIdxOf(mapShapeOfMapAt(ix, fnIx)) } else { -1 },
+    dnTexts: if k == NICHE_NUL_LIT { nulLitMemberTexts(instanceReadTyOf(ix, fnIx)) } else { [] },
+  }
+}
+
+// The heap of struct row `row`, or -1.
+export function rowHeap(row: i32): i32 {
+  return if row >= 0 && row < sHeapIdx.length { sHeapIdx[row] } else { -1 }
+}
+
+// The op that boxes the value of node `at` as plan `p` names: its tag, and whether it is its own
+// box. `lit` is the record literal that builds the value, or null. A plan whose value is a box
+// already is a retag; a plan that names no box has no tag (`opNamesNone`).
+export function boxOpOf(
+  p: HoleBox,
+  lit: RMakeRec | null,
+  at: i32,
+  fnIx: i32,
+  free: boolean,
+): DeliverOp {
+  let arm: BoxArm = "ref"
+  let kind = p.hbKind
+  let self = false
+  match p.hbArm {
+    "pass" | "memberBox" | "mapScalar" | "mapBox" => {
+      return "retag"
+    }
+    "atom" | "lit" | "atomAsStr" => {
+      arm = "atom"
+    }
+    "atomList" | "nulBool" | "atomStr" => {
+      arm = p.hbArm
+    }
+    "rec" | "obj" => {
+      arm = "rec"
+      self = recIsOwnBox(kind, lit, at, fnIx)
+    }
+    "recCopy" => {
+      arm = "recCopy"
+      self = armSelfAtHeap(kind, variantHeap(kind))
+    }
+    "refList" | "armLit" => {}
+    "map" => {
+      const sh = if p.hbSrc >= 0 { mapShapeOfTyPeeled(p.hbSrc) } else { mapShapeAt(at, fnIx) }
+      kind = mapBoxTagOf(sh, p.hbKind, at, fnIx)
+    }
+    "clo" => {
+      kind = cloArmBoxTagOf(p.hbKind, at, fnIx)
+    }
+    "nulMap" => {
+      arm = "nulRef"
+      kind = mapBoxTagOf(mapShapeAt(at, fnIx), p.hbKind, at, fnIx)
+    }
+    "nulNiche" => {
+      arm = "nulRef"
+      kind = nulNicheBoxTagOf(p.hbKind, at, fnIx)
+    }
+    "null" | "recRep" | "ladder" => {
+      kind = -1
+    }
+  }
+  const o: DBox = {
+    dxArm: arm,
+    dxKind: kind,
+    dxSrc: if p.hbArm == "atom" { p.hbSrc } else { -1 },
+    dxSelf: self,
+    dxTexts: if arm == "atomStr" { nulAtomWidenTexts(at, fnIx) } else { [] },
+    dxAt: at,
+    dxFree: free,
+  }
+  return o
+}
+
+// Whether op `o` names no heap to unbox to, or no tag to box under.
+export function opNamesNone(o: DeliverOp): boolean {
+  if o is DUnbox {
+    return o.duKind < 0 && (o.duHeap < 0 || o.duHeap == uBoxIdx)
+  }
+  return o is DBox && o.dxKind < 0 && o.dxArm != "atomStr"
+}
+
+// Whether the record of node `at` is its own box under variant `vi`: a literal by the row it is
+// built at, any other by its node's row, unless some row subtypes the arm, whose record it may
+// be. A wider record under the arm keeps its own id, and so is boxed under the arm's tag.
+function recIsOwnBox(
+  vi: i32,
+  lit: RMakeRec | null,
+  at: i32,
+  fnIx: i32,
+): boolean {
+  if lit != null && lit.mrBuiltRow >= 0 {
+    const row = lit.mrBuiltRow
+    return armSelfAtHeap(
+      vi,
+      if lit.mrVariant { variantHeap(row) } else { rowHeap(row) },
+    )
+  }
+  return !vidHeapHasSub(variantHeap(vi))
+    && armSelfAtHeap(vi, rowHeap(boxPayloadRowOf(at, fnIx)))
+}

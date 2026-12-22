@@ -61,7 +61,7 @@ monomorphization. No reader re-derives it from a spelling.
    (`rawOp`'s `struct.new` included), so every string of such a program carries it, a field
    write per string bought back at each boxing. A boxing site asks one question of an arm,
    whether its value is a reference already built at a heap that carries the arm's tag
-   (`boxPlanSelf`): a record arm or a string arm, which then takes no tag and no box; a value box
+   (`compiler/ir_deliver.vl:recIsOwnBox`, `compiler/ir_lower.vl:boxIsSelf`): a record arm or a string arm, which then takes no tag and no box; a value box
    is built at the site with its tag. Every other arm (a list, a map, a closure, a `v128`) sits
    in `$uBoxP`, `(sub $uBox (struct i32 anyref))`.
    Every box heap is immutable, so a box of constants is one module constant
@@ -86,7 +86,8 @@ The rung a boxing site or a narrowed read takes is a function of the union's rep
    holds only under the rule's wider arm. The IR builder decides it once per value
    (`unionRetagged`), wherever the value is first converted or delivered at a closed union type:
    the source is the delivered node's checked type, the destination the delivery's declared type,
-   and a type with a hole or type variable decides nothing. The retag is an `RBoxRetag` node,
+   and a type with a hole or type variable decides nothing. The retag is an `RDeliver` node
+   whose operation is a `DRebox`,
    lowered by `boxRetagPairs`.
 
 A union row's identity is its literal-preserving type key, not its rep canon id, because literals
@@ -206,12 +207,12 @@ member, and the union then never holds a value.
   `const` makes its literal (`compiler/check_num_lit_state.vl:lbiInlineLit`), so the pattern is the
   bare literal and reads the scrutinee's context; an annotated `const` is its binding's value.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
-  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`.
+  types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:DRebox`.
 - **Box-to-number producer**: `compiler/ir_build.vl:convertKindOf` (`CONVERT_NUMBOX`,
   `numBoxSrcTy`: a numeric union, or an integer-literal union over two bases, each member of which
-  the destination holds exactly), building `compiler/ir.vl:RNumUnionConvert` at that type's members;
+  the destination holds exactly), building `compiler/ir.vl:DNumUnion` at that type's members;
   a box read past its null test is typed past it (`compiler/ir_build.vl:readNonNull`). Writer:
-  `compiler/ir_lower.vl:numUnionConvertTail`.
+  `compiler/ir_lower.vl:deliverWrite`.
 
 ## Entry points
 
