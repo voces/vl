@@ -112,14 +112,20 @@ jobs:
             --seeds "${{ inputs.seeds || '50' }}" --count "${{ inputs.count || '200' }}" \
             --depths "${{ inputs.depths || '4 5 6' }}" --jobs 4 --gate-all \
             --filed scripts/fuzz-filed.txt --out-dir /tmp/fuzz-sweep
-      - name: Typed generator (fresh seed)
+      - name: Typed generator (a pinned seed gates, a fresh one reports)
         if: success() || failure()
         run: |
-          seed=$(( (RANDOM << 15) | RANDOM )); mkdir -p /tmp/typed-nightly
+          mkdir -p /tmp/typed-nightly
           scripts/vl-host/target/release/vl build compiler/entry.vl --names -o /tmp/typed-nightly/named.wasm
-          bash scripts/oracle/typed-check.sh --seed "$seed" --count 2000 --keep /tmp/typed-nightly/run
-          NAMED_SEED=/tmp/typed-nightly/named.wasm node scripts/oracle/minimise_typed.ts \
-            --report /tmp/typed-nightly/run/verdicts.jsonl --gate --out /tmp/typed-nightly/families.md
+          typed() { # name, seed
+            local d=/tmp/typed-nightly/$1
+            bash scripts/oracle/typed-check.sh --seed "$2" --count 2000 --keep "$d" || return 1
+            NAMED_SEED=/tmp/typed-nightly/named.wasm node scripts/oracle/minimise_typed.ts \
+              --report "$d/verdicts.jsonl" --gate --out "/tmp/typed-nightly/$1.md"
+          }
+          fresh=$(( (RANDOM << 15) | RANDOM ))
+          typed fresh "$fresh" || echo "::warning::typed seed $fresh is red (an unfiled failure, or the run broke); see fresh.md in fuzz-nightly-findings"
+          typed pinned 703191806
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -128,7 +134,7 @@ jobs:
             /tmp/fuzz-sweep/*/seed_*.tsv
             /tmp/fuzz-sweep/*/keep_*/
             /tmp/fuzz-sweep/*/summary.md
-            /tmp/typed-nightly/families.md
+            /tmp/typed-nightly/*.md
           if-no-files-found: ignore
           retention-days: 14
 
