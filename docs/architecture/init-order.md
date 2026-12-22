@@ -80,6 +80,8 @@ run-time guard deciding by spelling what the checker resolved.
    statement's blocks by source order, as a body's run point grades its body's. Open:
    - a call through a field holding a function is graded where the function escapes, not where
      it runs;
+   - a top-level block's local with an effectful initialiser, which cannot move, is captured by a
+     function named above it before the value is written;
    - only a top-level statement that names a function is known to run nothing;
    - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
 3. **The move plan (built).** A program's bytes change only when a move fires.
