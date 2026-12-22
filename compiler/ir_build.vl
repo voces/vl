@@ -1,3 +1,4 @@
+import { instReadsHeldUnwritten } from "./inst_built_row"
 import { buildTimeValue } from "./mem_layout"
 import {
   boxOpOf,
@@ -45,6 +46,8 @@ import {
   binEqNulNiche,
   eqRouteOf,
   exprRecordArmsAt,
+  isTestedNever,
+  isTestedTyAt,
   njMembersOf,
   njMembersOfTy,
 } from "./emit_plan_union"
@@ -52,6 +55,7 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
+  IS_ALWAYS,
   IS_ARM,
   IS_NEVER,
   IS_ROOT,
@@ -157,7 +161,7 @@ import {
 } from "./ir_inline"
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { msSetOfRow } from "./emit_union_registry"
-import { cloParamTok } from "./emit_fn_ret_kinds"
+import { cloParamTok } from "./fnrep_param_kind"
 import { repSigTokOfTy } from "./emit_rep_slot"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
@@ -2203,9 +2207,13 @@ function boxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   const at = luAlikeMemberTyAt(ix)
   const al = if at >= 0 { alikeTagOf(n, at) } else { -2 }
   if al > -2 { return alikeTest(b, n, ix, rep, al) }
-  if n.isFit >= 0 { return isFitTest(b, n.isFit, rep) }
   const stored = isTestsStorage(n.isObj, ibFnIx)
-  if !stored && instFitReadsAt(ix, ibFnIx) {
+  // A test at its operand's own type is settled, whatever check reads its contents.
+  const own = !stored
+    && isTestedTyAt(ix, ibFnIx) == nodeTyAt(n.isObj, ibFnIx)
+    && !instReadsHeldUnwritten(n.isObj, ibFnIx)
+  if n.isFit >= 0 && !own { return isFitTest(b, n.isFit, rep) }
+  if !stored && !own && instFitReadsAt(ix, ibFnIx) {
     return isFitTest(b, instFitAt(ix, ibFnIx), rep)
   }
   const st = if stored { readNarrowedStoreAt(n.isObj, ibFnIx) } else { -1 }
@@ -2224,14 +2232,16 @@ function planTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
     const p = emptyFitPlanOf(ix, ibFnIx)
     return if p.efOpen { isEmptyFit(b, n, ix, rep, p) } else { isConstTest(b, n, 0, ix, rep) }
   }
-  if t >= 0 && tyAt(t) is TyArray {
-    const p = emptyFitPlanOf(ix, ibFnIx)
-    if !emptyFitDeclines(p, ix) { return isEmptyFit(b, n, ix, rep, p) }
-  }
   const vt = testedValueTy(n, ix, t)
   if vt < 0 || t < 0 { return irBMiss("is type") }
   const x = unwrapParen(n.isObj)
   const st = if isUnmet(exprTyOf(x), vt, t) { IS_NEVER } else { isStaticAns(vt, testedRepOf(x), t) }
+  // An instance serves a caller that wrote the list its operand holds, so the contents answer.
+  const held = instReadsHeldUnwritten(n.isObj, ibFnIx)
+  if (held || st != IS_ALWAYS) && tyAt(t) is TyArray {
+    const p = emptyFitPlanOf(ix, ibFnIx)
+    if !emptyFitDeclines(p, ix) { return isEmptyFit(b, n, ix, rep, p) }
+  }
   if st != IS_TEST { return isConstTest(b, n, st, ix, rep) }
   const v = exprAt(b, n.isObj, true)
   if ibMiss != "" { return v }
@@ -2315,7 +2325,16 @@ function isEmptyFit(
   p: EmptyFitPlan,
 ): Opnd {
   if p.efArm == "union" { return isEmptyFitArms(b, n, ix, rep, p) }
-  const fit = if p.efArm == "shadow" { fitShadowVar(n, ix, p.efRecvTy, p.efDepth) } else if p.efOpen { LE_FIT_OPEN } else { -1 }
+  // A list no `K[]` can stand in for is read as it is stored, so its type answers.
+  if (
+    p.efArm == "shadow"
+    && instReadsHeldUnwritten(n.isObj, ibFnIx)
+    && isTestedTyAt(ix, ibFnIx) == nodeTyAt(n.isObj, ibFnIx)
+    && listFitShadowPlanOf(ix, p.efRecvTy, p.efDepth, ibFnIx) < 0
+  ) {
+    return isConstTest(b, n, 1, ix, rep)
+  }
+  const fit = if p.efArm == "shadow" { fitShadowVar(n, ix, p.efRecvTy, p.efDepth) } else if p.efOpen && isTestedNever(ix, ibFnIx) { LE_FIT_OPEN } else { -1 }
   if ibMiss != "" { return irBMiss(ibMiss) }
   if p.efArm != "loop" && fit == -1 {
     return irBMiss("is empty fit " + p.efArm)
@@ -6917,6 +6936,10 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
   }
   const cr = capRepFor(fe, name, if unbox { -1 } else { rep })
   if cr == rep { noteCapHeap(fe, name, rep) }
+  if cr != rep {
+    const fr = unwrittenCollFresh(b, ix, rep, [])
+    if fr != null { return fr }
+  }
   // A capture of a binding legacy holds as an atom, read at a string, is that atom, decoded.
   const ar = if !unbox && cr != rep { captureAtomCellRep(fe, name, ix, rep) } else { -1 }
   if ar >= 0 { return capturedAtomDecoded(b, fe, name, ix, ar, rep) }
@@ -18032,9 +18055,22 @@ function lambdaArmUnbuilt(a: i32): boolean {
   return f >= 0 && lambdaArmFe(a) < 0 && monoIsGenericDecl(identDeclOf(f))
 }
 
+// The instance of the declaration `f` names that the elaboration keyed dispatch arm `a` at, which
+// tells apart two of one signature, or -1.
+function keyedArmFe(a: i32, f: i32): i32 {
+  const at = instCallSlotFrom(
+    a,
+    if ibHeaderKey >= 0 { ibHeaderKey } else { elabKeyOfFn(ibFnIx) },
+  )
+  if at < 0 || at >= fnStmts.length { return -1 }
+  return if instTemplateOf(fnStmts[at]) == identDeclOf(f) { at } else { -1 }
+}
+
 function lambdaArmFe(a: i32): i32 {
   const f = tagArmLambdaCallee(a)
   if f < 0 { return -1 }
+  const at = keyedArmFe(a, f)
+  if at >= 0 { return at }
   // The closure row keys a lambda by its declaration and this instance (M3): a lambda cloned per
   // instance is that instance's own member.
   const sig = elabArmSigAt(a, ibFnIx)
@@ -18099,6 +18135,8 @@ function namedArmFe(a: i32): i32 {
   const hs = if ibHeaderKey >= 0 { instHeaderFnSlot(identDeclOf(ac.callFn), headerCallSlot(a), -1, ibFnPos) } else { -1 }
   if hs >= 0 { return hs }
   if headerUnkeyed(identDeclOf(ac.callFn)) { return -1 }
+  const at = keyedArmFe(a, ac.callFn)
+  if at >= 0 { return at }
   const t = userFnCallTarget(ac, cf, ibFnIx)
   return if t >= 0 && t < fnStmts.length { t } else { -1 }
 }

@@ -9,11 +9,14 @@ import {
 import { explainMismatch, mismatchErrAt } from "./check_mismatch"
 import {
   deadElseVac,
+  instOpenTy,
+  listElemUnbound,
   narPinOpensOf,
   noteReadSettledRow,
   noteSettledRow,
   openUnionRows,
   rowWritten,
+  unresolvedHole,
   vacArmMatch,
   vacArmNever,
   vacArmStamp,
@@ -29,8 +32,8 @@ import {
 } from "./check_hole_links"
 import {
   isOpenMemberOf,
-  listElemUnbound,
   njApartSet,
+  openFitArmOf,
   openMemberRows,
 } from "./check_leaf_steps"
 
@@ -366,7 +369,6 @@ import {
   shapeAdaptRecStorageSet,
   tvPlaceWrite,
   tvWriteTy,
-  unresolvedHole,
 } from "./check_leaf_steps"
 import {
   isPatTyIxOf,
@@ -1723,8 +1725,13 @@ export function arrDefPinHoleElem(ty: i32) {
       // A literal-union element is stored at its base primitive, whose zero the intrinsic
       // writes; the `i32` default only when no callee wrote the row.
       const el = litMembersBaseTy(calleeWrittenElem(ty))
-      if el >= 0 { tyPinElem(t, el) }
-      else if !openSlotsToVars(ty) { tyPinElem(t, TY_I32) }
+      if el >= 0 {
+        tyPinElem(t, el)
+      } else if !openSlotsToVars(ty) {
+        tyPinElem(t, TY_I32)
+        // The intrinsic's list holds values; any other is one nothing wrote.
+        if !arrDefRowIsCall(ty) { noteSettledRow(ty) }
+      }
     }
     return tyElemOf(t)
   }
@@ -4422,8 +4429,8 @@ function narFitFields(p: i32, declTy: i32, nt: i32, r: TyObj) {
 
 // In an instance, a list binding that passed `is K[]` for a `K[]` its own type does not fit (an
 // empty list does) reads as a fresh `K[]`. Delivered to `dstTy` that takes its declared type, or a
-// union holding it, it is the caller's list, answered 2; any other such delivery answers 1, an
-// internal error: a fixed list's instance answers that test `never`; else 0.
+// union holding it, it is the caller's list, answered 2; any other such delivery of a written list
+// answers 1, an internal error: its instance answers that test `never`; else 0.
 export function narConvListDelivery(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
   if !elabCapLive() || srcExpr < 0 || srcTy < 0 || srcTy >= T.tys.length {
     return 0
@@ -4443,7 +4450,7 @@ export function narConvListDelivery(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
   ) {
     return 0
   }
-  if assignable(srcTy, decl) { return 0 }
+  if assignable(srcTy, decl) || listElemUnbound(decl) { return 0 }
   const dn = nonNullTy(dstTy)
   if dn >= 0 && (tySame(dn, decl) || tyUnionCovers(dn, decl)) { return 2 }
   tErr(
@@ -6590,6 +6597,13 @@ export function isThenCase(
   if openM >= 0 {
     const openRows: i32[] = []
     openMemberRows(openM, openRows)
+    // An instance handed an unwritten collection narrows it to an unwritten one of the tested type;
+    // one written around an unwritten element keeps the type it is stored at.
+    const arm = if openRows.length == 0 && listElemUnbound(openM) && (atInstance || elabCapLive()) { openFitArmOf(openM, test) } else { -1 }
+    if arm >= 0 && (tyAt(arm) is TyMap || tyAt(arm) is TyArray) {
+      isThenTy = instOpenTy(arm)
+      return IST_OPEN_ROW
+    }
     if openRows.length == 0 && tyAt(openM) is TyArray {
       isThenTy = openM
       return IST_OPEN_ROW
