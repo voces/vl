@@ -3,7 +3,7 @@ import { joinIsVerdictFn } from "./check_relate_core"
 import { symNameIsMinted } from "./check_sym_occ"
 import { isVerdictAt } from "./check_operators"
 import { recConsPassReset } from "./check_rec_cons"
-import { memberCallRetAt } from "./check_demands"
+import { memberCallRetAt, selfCandAdmits } from "./check_demands"
 import { methodReadsOnly, methodReturnsCell, methodStores } from "./write_sites"
 import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
@@ -179,6 +179,7 @@ import {
   memberObjOf,
   memberPropOf,
   opDeclAtNode,
+  selfAdmitsSet,
 } from "./check_callee"
 import {
   CANON_SLOT_AS,
@@ -4941,6 +4942,7 @@ export function checkProgramPass(rootIx: i32) {
   fnSettleSet(fnSettle)
   fnBodySettleSet(fnBodySettleNow)
   lazyReset()
+  selfAdmitsSet(selfCandAdmits)
   fnSettleLiveSet(false)
   lamHoleDstFn = lambdaHoleDstLink
   numLitHoleMintFn = checkerForce
@@ -6721,9 +6723,9 @@ function checkInitOrder(root: i32) {
     const fn = ioRuns(i)
     const graded = ioGraded(mv, i, fn)
     if graded && ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
-    // A function value captures a local by value, so naming one asks for the locals it reads.
+    // Naming a function runs nothing, but its value captures a local literal `const` by value.
     if graded || fn >= 0 && ioBound.has(ioSite[i]) {
-      ioDemandBody(mv, fn, ioSite[i])
+      ioDemandBody(mv, fn, ioSite[i], !graded)
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       for x in ioReentered(i, fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
@@ -6917,12 +6919,14 @@ function ioDemandTop(mv: IoMoves, fn: i32, t: i32) {
 }
 
 // Site `site` in a body runs `fn`: each local of that body `fn` reads that is declared after it
-// moves above the statement of its block holding `site`, where it can.
-function ioDemandBody(mv: IoMoves, fn: i32, site: i32) {
+// moves above the statement of its block holding `site`, where it can; only a literal `const`
+// when `lits`, a move no run can observe.
+function ioDemandBody(mv: IoMoves, fn: i32, site: i32, lits: boolean) {
   const r = esDeclRow(fn)
   if r < 0 || r >= esRows.touchRd.length { return 0 }
   for d in esRows.touchRd[r].keys() {
     if ioMayMove(d)
+      && (!lits || ioLitConst(d))
       && !esRows.touchWr[r].has(d)
       && !mv.top.at.has(d)
       && cwEnclosingFnOf(d) == cwEnclosingFnOf(site)
@@ -6937,6 +6941,14 @@ function ioDemandBody(mv: IoMoves, fn: i32, site: i32) {
     }
   }
   return 0
+}
+
+// Whether `d` is a `const` of a literal, a folded constant included.
+function ioLitConst(d: i32): boolean {
+  const ld = nodeAt(d)
+  if !(ld is LetDecl) || ld.letKw != "const" || ld.letInit < 0 { return false }
+  const v = nodeAt(ld.letInit)
+  return v is NumLit || v is StrLit || v is BoolLit
 }
 
 // The statement of container `box` that holds node `x`, or -1.
@@ -7066,16 +7078,22 @@ function ioNoInit(d: i32): boolean {
   return false
 }
 
-// The top-level binding whose initializer literal holds run point `i` only as a field, element or
+// The binding whose initializer literal holds run point `i` only as a field, element or
 // tuple part, nested to any depth: the function runs only through that binding (S3.2); else -1.
 function ioOwnBinding(i: i32): i32 {
-  if i < 0 || i >= ioStmt.length || i >= ioSite.length || ioStmt[i] < 0 {
-    return -1
+  const site = ioSite[i]
+  let at = ioStmt[i]
+  if at < 0 {
+    at = site
+    while at >= 0 && at < cwIxParent.length {
+      const n = nodeAt(at)
+      if n is LetDecl || n is Block { break }
+      at = cwIxParent[at]
+    }
   }
-  const st = nodeAt(ioStmt[i])
-  if !(st is LetDecl) || st.letInit < 0 || st.letInit == ioSite[i] { return -1 }
-  if ioInLiteral(st.letInit, ioSite[i]) { return ioStmt[i] }
-  return -1
+  const st = if at >= 0 { nodeAt(at) } else { nodeAt(site) }
+  if !(st is LetDecl) || st.letInit < 0 || st.letInit == site { return -1 }
+  return if ioInLiteral(st.letInit, site) { at } else { -1 }
 }
 
 // Whether `site` is `ix` or a part of the record, list or tuple literal `ix`.

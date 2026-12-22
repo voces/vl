@@ -66,7 +66,7 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - **Readers** (consume it): `compiler/check_demands.vl:ufcsRule` (each pin's fit check),
   `compiler/check_place_sig.vl:psCall`, `compiler/check_callee.vl:memberCalleeFn` (the callee the
   write effects and the start order both take; at an open receiver a recorded `self`-function
-  stands for every instance's pick),
+  that admits its class, by `selfCandAdmits`, stands for every instance's pick),
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
   read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
   `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through
