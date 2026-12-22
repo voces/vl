@@ -138,7 +138,10 @@ A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to
 `.cwasm` file beside. It caches the seed's compiled form under `$VL_CACHE_DIR`, else
 `$XDG_CACHE_HOME/vl`, else `$HOME/.cache/vl`, else `%LOCALAPPDATA%\vl`. The first run on a
 machine takes a few seconds to compile the seed; later runs start in milliseconds. The cache is
-keyed by content and repairs itself. Delete it and the next run rebuilds it. If the directory is not writable, `vl` still
+keyed by content and repairs itself. A development build, which reads its seed from a file, also
+keeps the last seed's machine code per function (`functions-*.bin`, about 90 MB), so a rebuilt
+compiler recompiles only the functions that changed; `VL_CACHE_TRACE=1` prints how many were
+reused. Delete it and the next run rebuilds it. If the directory is not writable, `vl` still
 works, only slower.
 
 The modules your programs compile to are cached the same way. `vl run x.wasm`, `vl run x.vl`,

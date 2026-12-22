@@ -10,7 +10,7 @@ Each role has one name and one procedure. The roles have opposing incentives on 
 
 | Role | Runs as | Procedure |
 |---|---|---|
-| **Worker** | One fresh session per chapter (1 to 3 PRs on whole files or modules). At most 3 at once. | [`docs/internals/worker.md`](docs/internals/worker.md) |
+| **Worker** | One fresh session per chapter (1 to 3 PRs on the files and functions its brief names). | [`docs/internals/worker.md`](docs/internals/worker.md) |
 | **Integrator** | One long-lived session per account, the owner's main contact. Assigns chapters, verifies gates, merges. | [`docs/internals/integrator.md`](docs/internals/integrator.md) |
 | **Supervisor** | A cold, scheduled session at 8 AM and 8 PM Pacific, plus a monthly review on the 1st. Read-only on the repository. | [`.claude/agents/supervisor.md`](.claude/agents/supervisor.md) |
 

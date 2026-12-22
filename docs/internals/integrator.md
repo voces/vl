@@ -35,14 +35,18 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: at most 5 workers: up to 3 on `compiler/` and 2 on cleanup outside it. Run fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and whose files don't overlap a live chapter ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
-2. **Whole-file ownership**: two live workers never own the same file. A large file is owned by one chapter or its work is serialized.
+1. **Concurrency**: at most 5 workers: up to 3 on `compiler/` and 2 on cleanup outside it. Run fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and that rewrites no function a live chapter owns ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
+2. **Ownership by function**: two live workers never rewrite the same function.
+   - Chapters may share a file. Each brief names the functions it owns there and the ones another live chapter owns.
+   - Chapters that rewrite the same function take turns. So do chapters where one builds on the other's change. A chapter that deletes or restructures a file owns all of it.
+   - Import lists, a dispatcher's one-line cases, type declarations and baseline files are shared. A worker edits only the lines its own change needs.
+   - The second PR to be ready merges master and reruns its checks, output comparison included. A merge without conflicts doesn't prove the two changes work together.
 3. **The brief** names one work order and states:
    - **Goal**: one deliverable, and the legacy code or files it deletes.
-   - **Owned paths**: the exact files or directories the worker may edit.
+   - **Owned paths**: the exact files or directories the worker may edit, with function names for a file it shares.
    - **Spec and architecture**: the `docs/spec/` rule and `docs/architecture/` page it cites.
    - **Done when**: the exact `vl test`, `bookkeeping-preflight.vl`, or `ready-check.vl` command.
-   - **Step 0**: a read-only dependency probe that runs before any code is written. The worker traces where each target's witnesses fail and which files the change must edit. If any of those files is outside its owned paths, it asks for them at once rather than building inside its grant and stopping later.
+   - **Step 0**: a read-only dependency probe that runs before any code is written. The worker traces where each target's witnesses fail and which files and functions the change must edit. If any of them is outside its owned paths, it asks for them at once rather than building inside its grant and stopping later.
    - **Size**: one substantial PR that lands the chapter's real deletion. Intermediate and net-zero steps stay as commits on the branch. A second PR is fine only when it is a real deletion too.
 4. **Launch**:
    - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
