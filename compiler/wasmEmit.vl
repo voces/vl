@@ -36,7 +36,6 @@ import {
   cloCellReaches,
   cloSigKeyExt,
   cmKeyKind,
-  cmKeysBack,
   coalHoleNulNumRead,
   defExprNullable,
   elabKeyOfFn,
@@ -263,7 +262,6 @@ import {
   atomStageScr,
   fnMvMapRefLocal,
   fnMvValStashLocal,
-  fnMvValsBkLocal,
   listIdxKindOf,
   listIdxWrapSlot,
   mapI32KeyLocal,
@@ -368,13 +366,6 @@ import {
   LBK_REF,
   LIST_OPEN_CAP,
   ListKind,
-  MF_COUNT,
-  MF_INDEX,
-  MF_KEYS,
-  MF_LIVE,
-  MF_NEXT,
-  MF_SEQS,
-  MF_SIZE,
   MF_VALS,
   PK_I16,
   PK_U16,
@@ -448,7 +439,6 @@ import {
   gInitRank,
   gInitReaders,
   gLitSegAt,
-  gMapDeletes,
   gPromoInStart,
   gStrDataIx,
   gStrDataLen,
@@ -863,9 +853,7 @@ import {
   emitPrintNullWord,
   emitPrintStrFromScratch,
   envCacheSlotOf,
-  fbArrayCopy,
   fbArrayGet,
-  fbArrayLen,
   fbArrayNewData,
   fbArrayNewDefault,
   fbArrayNewFixed,
@@ -5540,12 +5528,6 @@ function cmIntKeyLocal(k: i32) {
   if cmKeyKind() >= MAP_KEY_VAL { return mapValKeyLocal(cmKeyKind(), k) }
   return mapI32KeyLocal(k)
 }
-// The current op's grown or compacted keys-backing scratch local: the string frame's slot 6, or
-// an integer frame's slot 1.
-function cmKeysBkLocal() {
-  if cmKeyInt() { return cmIntKeyLocal(1) }
-  return mapScr() + 6
-}
 // The current op's mapRef local. An mv slot always uses its own typed frame slot, asked first
 // because that frame is already typed to the slot's map struct whichever key rep it carries. Only
 // the two mono shapes have to choose between the shared `(ref $mStructIdx)` scratch slot 0 and
@@ -5555,73 +5537,15 @@ function cmMapRefLocal() {
   if cmKeyInt() { return cmIntKeyLocal(4) }
   return mapScr()
 }
-// The current op's vals-backing scratch local (grow/compact temporary).
-function cmValsBkLocal() {
-  if cmSlot < 0 { return mapScr() + 7 }
-  return fnMvValsBkLocal(cmSlot)
-}
 
 // Evaluate the map receiver `recvIx` once and leave its `(ref $mapStruct)` on the operand stack,
 // ready for the mapRef store. One home for evaluating a map receiver: the probe path
 // (`emitMapRecvKey`) and the tombstone-aware `for`-in walk both come through here, because the
 // two properties this owns are the two a second hand-written copy loses.
 
-// A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
-// arrays, `count` entries each, left on the stack. Index and seqs stay shared with the map, sound
-// only while nothing reads them through the clone: the walk reads keys, vals and live, and never
-// probes or resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
-function emitMapWalkClone() {
-  pushMapCount()
-  fbArrayNewDefault(cmKeysBack())
-  setMapScrKB()
-  pushMapScrKB()
-  fbI32Const(0)
-  pushMapKeysBacking()
-  fbI32Const(0)
-  pushMapCount()
-  fbArrayCopy(cmKeysBack(), cmKeysBack())
-  pushMapCount()
-  fbArrayNewDefault(cmValsBack())
-  setMapScrVB()
-  pushMapScrVB()
-  fbI32Const(0)
-  pushMapValsBacking()
-  fbI32Const(0)
-  pushMapCount()
-  fbArrayCopy(cmValsBack(), cmValsBack())
-  pushMapLive()
-  fbArrayLen()
-  fbArrayNewDefault(aTy())
-  setMapScrLB()
-  pushMapScrLB()
-  fbI32Const(0)
-  pushMapLive()
-  fbI32Const(0)
-  pushMapLive()
-  fbArrayLen()
-  fbArrayCopy(aTy(), aTy())
-  pushMapScrKB()
-  pushMapScrVB()
-  pushMapScrLB()
-  pushMapIndex()
-  pushMapCount()
-  pushMapSize()
-  if gMapDeletes {
-    pushMapSeqs()
-    pushMapRef()
-    fbStructGet(cmMapTy(), MF_NEXT)
-  }
-  fbStructNew(cmMapTy())
-  return 0
-}
-
 // `local.get` / `local.set` of the current op's mapRef.
 export function pushMapRef() {
   fbLocalGet(cmMapRefLocal()) // 0x20 local.get
-  return 0
-}
-function setMapRef() {
-  fbLocalSet(cmMapRefLocal()) // 0x21 local.set
   return 0
 }
 
@@ -5638,21 +5562,6 @@ function pushMapField(f: i32) {
   fbStructGet(cmMapTy(), f)
   return 0
 }
-
-// `M.live` (the i32 tombstone array, parallel to the entries; empty in a module that never deletes).
-function pushMapLive() { return pushMapField(MF_LIVE) }
-
-// `M.index` (the i32 hash-slot array, empty in small mode).
-function pushMapIndex() { return pushMapField(MF_INDEX) }
-
-// `M.count` (entries appended, dead ones included): the keys' and values' entry length.
-function pushMapCount() { return pushMapField(MF_COUNT) }
-
-// `M.length` (live entry count).
-function pushMapSize() { return pushMapField(MF_SIZE) }
-
-// `M.seqs` (the i64 per-entry insertion sequences), present only in a module that deletes.
-function pushMapSeqs() { return pushMapField(MF_SEQS) }
 
 // The one home of the `-3` map-value reject. Four op sites each spelled out this verdict, two of
 // them enumerating a supported side that went stale. So the message names the remainder instead,
@@ -6012,39 +5921,7 @@ export function mapSetRefIntoMono(recvIx: i32, valIx: i32, fnIx: i32): boolean {
     || exprStringArray(valIx, fnIx)
 }
 
-// The keys' and values' backings: `M.keys` and `M.vals` hold them directly, their entry length
-// `count`. A Set's values backing is the shared empty one, which nothing reads.
-function pushMapKeysBacking() { return pushMapField(MF_KEYS) }
 function pushMapValsBacking() { return pushMapField(MF_VALS) }
-
-// The two ref scratch locals beyond the 6-slot core frame: a non-null keys backing
-// ref (slot 6) and a non-null vals backing ref (slot 7), used by the two grows.
-function setMapScrKB() {
-  fbLocalSet(cmKeysBkLocal())
-  return 0
-}
-function pushMapScrKB() {
-  fbLocalGet(cmKeysBkLocal())
-  return 0
-}
-function setMapScrVB() {
-  fbLocalSet(cmValsBkLocal())
-  return 0
-}
-function pushMapScrVB() {
-  fbLocalGet(cmValsBkLocal())
-  return 0
-}
-// The grown `live` backing ref (slot 12, a non-null `(ref $aTypeIdx)` i32 array),
-// used by the keys grow to reallocate `live` in lockstep with the keys backing.
-function setMapScrLB() {
-  fbLocalSet(mapScr() + 12)
-  return 0
-}
-function pushMapScrLB() {
-  fbLocalGet(mapScr() + 12)
-  return 0
-}
 
 // Chunk boundary check after element `i` of `n` is pushed (`coff` marks the open
 // chunk's first element). At `NEW_FIXED_MAX` elements or the literal's end, close
