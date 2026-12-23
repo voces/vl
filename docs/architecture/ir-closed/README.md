@@ -289,8 +289,7 @@ test's own operand passes a member stored apart from the tested type only where 
 a field, element or map value passes by content alone. Where a test names a list the operand's type also
 names, another list that fits in part is told by its tag until such a test reads elements. The checker's
 content tests (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole.
-The open-mark test of an unwritten empty list stays; under a tag two list members share, one passes
-either.
+The open-mark test of an unwritten empty list stays; under a tag two lists share, it passes either.
 
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
 `ir_eq.vl:convTakes` says which pairs it converts, and `ir_helper.vl:irConvFnCode` writes one helper per
