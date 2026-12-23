@@ -19,8 +19,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   then set into a local (a spill). It also gives, per staging node, the values that node leaves
   beneath itself. A value staged below a statement and read out of stack order is spilled where it
   stages, because the temps pending before it are written later.
-- **Producer inputs:** the nodes an equality write could not read in order (`forced`), and, per
-  variable, which locals the lowering cannot give (`noLocal`, from
+- **Producer inputs:** whether every staged value takes a local (`forced`), and, per variable, which
+  locals the lowering cannot give (`noLocal`, from
   `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
@@ -52,10 +52,12 @@ so the lowering proves order at the gaps below; each is a second producer of a r
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
 locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
-- **Equality writes retry.** `compiler/ir_lower_ref.vl:lowerValEq` recovers a list operand after
-  pushing it (`compiler/wasmEmit.vl:listEqOperandTail`), which the marks do not model; a miss there
-  lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`). Deleted when
-  `compiler/ir_build.vl:valEq` delivers each list operand recovered.
+- **A miss lowers the function again.** The marks do not model every write a reader makes above the
+  stack: a variable's read before a staged value, or the recovery
+  `compiler/ir_lower_ref.vl:lowerValEq` writes after each list operand. A reader that finds its
+  value out of order lowers the function once more with no value left on the stack below a
+  statement (`compiler/ir_lower.vl:irLRetry`); a miss after that is an internal compiler error.
+  Deleted by strict ANF.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
   are IR-owned.
