@@ -32,7 +32,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   included); a reader takes the values staged for it in their stack order, so one it takes after
   a constant or a local's read, or below one it took already, takes a local
   (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
-  writes them (`compiler/ir.vl:irRhsOpnds`, a record literal's by `compiler/ir.vl:irRecWriteOrder`).
+  writes them (`compiler/ir_stackify.vl:skWrites` over `compiler/ir.vl:irRhsOpnds`, a record
+  literal's by `compiler/ir.vl:irRecWriteOrder`).
 - **Reader:** `compiler/ir_lower.vl`. It stages the per-node roots (`compiler/ir_lower.vl:stageLeadOf`),
   writes a local-marked temp at its `let`, and spills a spill-marked one where it stages. A
   mismatch between its pending run and the marks is an internal compiler error, not a refusal.
@@ -52,16 +53,12 @@ so the lowering proves order at the gaps below; each is a second producer of a r
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
 locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
-- **Equality writes retry.** `compiler/ir_lower_ref.vl:lowerValEq` recovers a list operand after
-  pushing it (`compiler/wasmEmit.vl:listEqOperandTail`), which the marks do not model; a miss there
-  lowers the function again with the node forced (`compiler/ir_lower.vl:irLRetry`). Deleted when
-  `compiler/ir_build.vl:valEq` delivers each list operand recovered.
-- **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
-  keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
-  are IR-owned.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
-  where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.
+  where its plan wants it, nor an at-use temp's own result. A reader that writes between its operands is ordered only where
+  `compiler/ir_stackify.vl:skWrites` says so (an atom compare that drops a side for its literal's
+  id); any other miss is an internal
+  error at `compiler/ir_lower.vl:irLOrderFault`. Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the

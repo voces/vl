@@ -53,11 +53,16 @@ import {
   ShapeForm,
   Spread,
   StrLit,
+  TS_LITNUM,
+  TS_LITSTR,
+  TS_NULL,
+  TS_UNION,
   TypeDecl,
   TypeRef,
   Unary,
   UnionDecl,
   WhileStmt,
+  annTsWrittenOf,
   bindAnnAt,
   brkValSeen,
   declHasExportKw,
@@ -85,6 +90,9 @@ import {
   tokStart,
   tokStreamLen,
   tokText,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
   typeofOperandsAll,
   unwrapParen,
 } from "./ast"
@@ -304,70 +312,18 @@ function reportUnionLetsIn(blockIx: i32, loopBody: i32) {
 
 // Whether the annotation at `tyIx` is a union that reps as a box: two or more
 // non-`null` members at the top level, not all of them literals.
-function boxUnionAnnotation(tyIx: i32) {
-  if tyIx < 0 || tyIx >= P.nodes.length { return false }
-  const t = nodeAt(tyIx)
-  if !(t is TypeRef) { return false }
-  const parts = topLevelUnionParts(t.tyName)
-  if parts.length < 2 { return false }
+function boxUnionAnnotation(tyIx: i32): boolean {
+  const root = if tyIx < 0 { -1 } else { annTsWrittenOf(tyIx) }
+  if root < 0 || tsKindAt(root) != TS_UNION { return false }
   let nonNull = 0
   let literals = 0
-  let i = 0
-  while i < parts.length {
-    const p = parts[i]
-    if p != "null" {
-      nonNull = nonNull + 1
-      if looksLiteral(p) { literals = literals + 1 }
-    }
-    i = i + 1
+  for i in 0 until tsKidN(root) {
+    const k = tsKindAt(tsKidAt(root, i))
+    if k != TS_NULL { nonNull = nonNull + 1 }
+    if k == TS_LITSTR || k == TS_LITNUM { literals = literals + 1 }
   }
-  if nonNull < 2 { return false }
   // An all-literal union interns as an i32 atom — there is no box to melt.
-  if literals == nonNull { return false }
-  return true
-}
-
-// Split a rendered type name on top-level `|` only — a bar inside `[]`, `()`, `{}` or
-// `<>` belongs to an element or a field, not to this type.
-function topLevelUnionParts(name: string) {
-  const out: string[] = []
-  let depth = 0
-  let cur = ""
-  let i = 0
-  while i < name.length {
-    const c = name.slice(i, i + 1)
-    if c == "[" || c == "(" || c == "{" || c == "<" { depth = depth + 1 }
-    if c == "]" || c == ")" || c == "}" || c == ">" { depth = depth - 1 }
-    if c == "|" && depth == 0 {
-      out.push(trimSpaces(cur))
-      cur = ""
-    } else {
-      cur = cur + c
-    }
-    i = i + 1
-  }
-  out.push(trimSpaces(cur))
-  return out
-}
-
-function trimSpaces(s: string) {
-  let a = 0
-  let b = s.length
-  while a < b && s.slice(a, a + 1) == " " { a = a + 1 }
-  while b > a && s.slice(b - 1, b) == " " { b = b - 1 }
-  return s.slice(a, b)
-}
-
-// A literal member of a union spelling: a quoted string, or something starting with a
-// digit or `-`. `true` / `false` are the boolean type's values, not a literal-union
-// member spelling, so they are not treated as literals here.
-function looksLiteral(p: string) {
-  if p.length == 0 { return false }
-  const c = p.slice(0, 1)
-  if c == "\"" { return true }
-  if c == "-" { return true }
-  if c >= "0" && c <= "9" { return true }
-  return false
+  return nonNull >= 2 && literals != nonNull
 }
 
 // Whether `name` is the LHS of an assignment anywhere in the loop body.
@@ -2542,12 +2498,12 @@ function uncondRecursionVisit(ix: i32) {
         + "` calls it again, so the call never returns"
       // Anchor at the declaration's name token: the node's own anchor is its closing
       // `}`, which points at the wrong line.
-      const nameTok = declNameTokOf(ix)
-      if nameTok >= 0 {
-        lintEmitAtTok("unconditional-recursion", msg, "warning", nameTok)
-      } else {
-        lintEmit("unconditional-recursion", msg, "warning", ix)
-      }
+      lintEmitAtTok(
+        "unconditional-recursion",
+        msg,
+        "warning",
+        declNameTokOf(ix),
+      )
     }
   }
   return 0
@@ -3708,8 +3664,6 @@ function collectBindingsAndRefs(progRoot: i32) {
   visLastRead = []
   visShadowed = []
   visReadSeq = 0
-  visFnMark = -1
-  visFnBody = -1
   bacAstIdx = []
   upeAstIdx = []
   vecReset()

@@ -129,7 +129,7 @@ the contract (annotate the binding).
   `compiler/check_relate_core.vl:voidConstAliasFn` follows un-annotated `const` aliases of a
   function, which no assignment can re-point.
 - **Readers** (render or count it): the driver's diagnostic accessors
-  (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
+  (`compiler/driver.vl:diagMsgAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
   `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
   report share one capture (`cliAddDriverDiag`), one line format (`cliFmtPretty`/`cliFmtConcise`)
   and one summary (`cliFoundLine`), and check's adds findings. Its text report orders and

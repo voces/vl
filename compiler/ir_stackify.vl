@@ -13,6 +13,7 @@ import {
   OVar,
   Opnd,
   RAfterEffects,
+  RAtomEq,
   RRawOp,
   RStashSet,
   RTagStash,
@@ -39,6 +40,7 @@ import {
   irOutVarOf,
   irPushBodies,
   irRhsOpnds,
+  oiOf,
 } from "./ir"
 
 // Where a value waits: not a temp or out, written at its one use, left on the stack below a
@@ -60,14 +62,9 @@ export type StackMarks = { skMark: i32[], skRoots: {[i32]: i32[]} }
 const SK_NONE: i32[] = []
 const SK_NO_OPS: Opnd[] = []
 
-// The marks of `f`. `forced` names nodes whose pending values its lowering found it could not
-// read in order (an equality write's, `irLRetry`): each takes a local. `noLocal` says, by
-// variable, which locals the lowering cannot give (`SK_NO_LET`, `SK_NO_LOCAL`): no mark asks for one.
-export function stackifyMarks(
-  f: IrFn,
-  forced: {[i32]: boolean},
-  noLocal: i32[],
-): StackMarks {
+// The marks of `f`. `noLocal` says, by variable, which locals the lowering cannot give
+// (`SK_NO_LET`, `SK_NO_LOCAL`): no mark asks for one.
+export function stackifyMarks(f: IrFn, noLocal: i32[]): StackMarks {
   const marks: i32[] = []
   const ops: Opnd[][] = []
   const has: boolean[] = []
@@ -80,7 +77,7 @@ export function stackifyMarks(
   let anyWaits = false
   for n in f.irNodes {
     if n is SLet && n.lDst >= 0 && n.lDst < ops.length {
-      ops[n.lDst] = irRhsOpnds(n.lRhs)
+      ops[n.lDst] = skWrites(n.lRhs)
       has[n.lDst] = true
       anyWaits = true
     } else if irOutVarOf(n) >= 0 {
@@ -114,7 +111,6 @@ export function stackifyMarks(
       kwMark: marks,
       kwOps: ops,
       kwHas: has,
-      kwForced: forced,
       kwNoLocal: noLocal,
       kwRoots: out.skRoots,
       kwStaged: staged,
@@ -130,15 +126,20 @@ export function stackifyMarks(
   return out
 }
 
-// One walk's state: the function, its marks, each temp's definition's operands, the forced nodes, the roots each
-// staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
+// What the lowering writes for `r`, in order: its operands, and for an atom compare that drops a
+// side for its literal's id, what it writes between the two: that id, or the left side's read.
+function skWrites(r: Rhs): Opnd[] {
+  return if r is RAtomEq && r.aeStatic > 0 && r.aeStatic < 4 { [r.aeL, oiOf(-1, 0), r.aeR] } else { irRhsOpnds(r) }
+}
+
+// One walk's state: the function, its marks, each temp's definition's operands, the roots
+// each staging node leaves, which temps are staged, two mark arrays stamped with `kwEpoch` (a node's
 // reads, and the temps pending definitions read), and whether the walk moved a value to a local.
 type SkWalk = {
   kwF: IrFn,
   kwMark: i32[],
   kwOps: Opnd[][],
   kwHas: boolean[],
-  kwForced: {[i32]: boolean},
   kwNoLocal: i32[],
   kwRoots: {[i32]: i32[]},
   kwStaged: boolean[],
@@ -279,15 +280,6 @@ function skPop(st: SkStack) {
 function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
   const f = w.kwF
   if id < 0 || id >= f.irNodes.length { return 0 }
-  // A reader that could not take the values pending here in order finds those left on the stack
-  // (staged temps, valued statements' outs) in their locals.
-  if w.kwForced.has(id) {
-    for p in pending {
-      if !w.kwHas[p] { skLocal(w, p) }
-      else if w.kwMark[p] == STK_STACK { skSpill(w, p) }
-    }
-  }
-
   const n = f.irNodes[id]
   match n {
     SLet => {
@@ -327,12 +319,14 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         && n.siThen.length == 1
         && f.irNodes[n.siThen[0]] is SBr
         && n.siElse.length == 0
+      if !inline { skTakeOrder(w, [n.siCond], pending) }
       const roots = if exitBr || inline || brIf { SK_NONE } else { skStage(w, id, [n.siCond], pending) }
       skConsume(w, if inline { [] } else { [n.siCond] }, pending)
       skAfter(st, pending, roots, n.siOut)
       skBodies(w, st, id, n.siOut)
     }
     SArmSite => {
+      skTakeOrder(w, n.saOps, pending)
       const roots = skStage(w, id, n.saOps, pending)
       skConsume(w, n.saOps, pending)
       skAfter(st, pending, roots, n.saOut)
@@ -340,6 +334,7 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
     }
     SIntSwitch => {
       const on = [n.isOn]
+      skTakeOrder(w, on, pending)
       const roots = skStage(w, id, on, pending)
       skConsume(w, on, pending)
       skAfter(st, pending, roots, n.isOut)
@@ -572,6 +567,10 @@ function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
     if w.kwSeenBy[v] != ep {
       if roots.length == 0 { roots = [] }
       roots.push(v)
+      // An at-use temp is written here, reading its own operands.
+      if w.kwMark[v] == STK_AT_USE && w.kwHas[v] {
+        skTakeOrder(w, w.kwOps[v], pending)
+      }
       // A spilled temp stages as a stack-carried one does.
       w.kwStaged[v] = true
       if w.kwMark[v] == STK_AT_USE { w.kwMark[v] = STK_STACK }

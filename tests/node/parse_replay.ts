@@ -132,8 +132,12 @@ test("parse-replay: programs reaching different std functions compile to the sam
   const hole = of("hole", 'print("\\{1.5} \\{[3, 1].count(1)}")\n');
   const pad = of("pad", 'import { padLeft } from "std:fmt"\nprint(padLeft("a", 3, "."))\n');
   const near = of("near name", pad.entry + 'print("a".trimStrt())\n');
+  // These two leave out the same number of tokens.
+  const pair = "export function one() { return 1 }\nexport function two() { return 2 }\nprint(0)\n";
+  const [one, two] = ["one", "two"].map((f) => graph(f, `import { ${f} } from "std:pair"\nprint(${f}())\n`, { "std:pair": pair }));
   const steps = agree([
     [root, "emit"], [hole, "emit"], [pad, "emit"], [pad, "emit"], [near, "check"], [root, "emit"], [hole, "emit"],
+    [one, "emit"], [two, "emit"],
   ], 1);
   if (!steps[4].diags.includes("did you mean '.trimStart'?")) {
     throw new Error(`the near name of an unreached std function is missing:\n${steps[4].diags}`);
