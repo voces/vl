@@ -18,7 +18,6 @@ import {
   structRowHeap,
 } from "./emit_shape_intern"
 import { CoalValArm, NulTestArm } from "./emit_plan_null"
-import { ArrLitArm } from "./emit_plan_list"
 import { LitIsArm } from "./emit_plan_union"
 import { VKind } from "./emit_state"
 import {
@@ -261,36 +260,32 @@ export type RGetField = {
   gfStr: boolean,
   gfShared: boolean,
 }
-// A list literal at node `mlAt` of elements `mlElems`, built under the list build (`mlKind`,
-// `mlSlot`) its delivery threaded, by legacy's short tail at the arm the builder asked (`mlArm`).
+// A list literal at node `mlAt` of elements `mlElems`, stored at ref-list row `mlRow`, or as its
+// destination's rep stores it where that is -1. `mlIter`: a `for` walk's iterable, which nothing
+// but the loop reads.
 export type RMakeList = {
   mlElems: Opnd[],
-  mlKind: i32,
-  mlSlot: i32,
+  mlRow: i32,
   mlAt: i32,
-  mlArm: ArrLitArm,
+  mlIter: boolean,
 }
-// A spread literal at node `spAt`: each item group's list in source order (`spSrcs`, a spread's
-// source or a run of plain elements as legacy's run literal `spGroups` names), built under the list
-// build (`spKind`, `spSlot`) its delivery threaded, along the spread tails legacy's own arm writes.
-export type RSpread = {
-  spSrcs: Opnd[],
-  spGroups: i32[],
-  spKind: i32,
-  spSlot: i32,
-  spAt: i32,
-  // The union-box row legacy's boxing arm builds at (`emitArrSpreadBoxed`), else -1.
-  spBoxRow: i32,
-  // The groups each a list at its own rep: one the plan converts to the literal's element kind
-  // (`spreadGroupStash`), or one at its own sub row, whose element the row's is a supertype of.
-  spOwn: i32[],
-  // The groups the plan would convert that the builder built at the literal's own kind already.
-  spDone: i32[],
+// One fresh list of the elements of lists `jnSrcs` in order, each the value of node `jnNodes[i]`:
+// a spread literal's item groups, or a list `+`'s two sides. It is stored at ref-list row `jnRow`,
+// or as its destination's rep stores it where that is -1; source `i` is copied
+// from row `jnRows[i]`, or `jnRow` where `jnRows` is empty.
+export type RListJoin = {
+  jnSrcs: Opnd[],
+  jnNodes: i32[],
+  jnRow: i32,
+  jnRows: i32[],
+  // Whether `jnRow` holds union boxes, which each source in `jnOwn` is boxed into.
+  jnBox: boolean,
+  // The sources each a list at its own rep: converted to the list's element, or a sub row's.
+  jnOwn: i32[],
 }
-// `__array_new__(lnLen, lnFill)` at call node `lnAt`, written by legacy's stash and tail.
-export type RListNew = { lnLen: Opnd, lnFill: Opnd, lnAt: i32 }
-// `__array_new_default__(ldLen)` at call node `ldAt`: the zeroed list legacy's default tail writes.
-export type RListNewDefault = { ldLen: Opnd, ldAt: i32 }
+// A list of `lnLen` elements stored at row `lnRow` as `RMakeList`'s is, each the value `lnFill`
+// holds, or zeroed where it is empty.
+export type RListNew = { lnLen: Opnd, lnFill: Opnd[], lnRow: i32 }
 // A fresh empty list, set or map of type `lfrTy`, the narrowed read of one nothing ever writes: it
 // is empty forever, so its narrowed read is a fresh empty one of the narrowed type. `lfrRead`, when given, is the place's own read, run first for its traps and dropped.
 export type RFreshEmpty = { lfrTy: i32, lfrRead: Opnd[] }
@@ -400,11 +395,6 @@ export type RValEq = { veL: Opnd, veR: Opnd, veAt: i32 }
 // A reference identity `===`/`!==` at node `ieAt` over `ieL` and `ieR`: each operand, a union box by
 // its payload, compared as one reference (`ir_helper.vl:identFnCode`).
 export type RIdentityEq = { ieL: Opnd, ieR: Opnd, ieAt: i32 }
-// The `+` of two lists at concat node `ljAt`, written by legacy's concat (`listCatTail`) after each
-// operand's own recovery (`listCatOperandTail`).
-// `ljWiden` names the side (1 left, 2 right, 0 none) built at its own narrower list, which the
-// lowering widens to the concat's element (`catWidenTail`).
-export type RListCat = { ljL: Opnd, ljR: Opnd, ljAt: i32, ljWiden: i32 }
 // The value `cvV` of node `cvAt` converted by the coercion its checker record owes there, a list
 // copy or a union box's retag, written by legacy's tail after it (`coerceTail`).
 export type RCoerce = { cvV: Opnd, cvAt: i32 }
@@ -470,8 +460,15 @@ export type RMapFilter = {
   hfOut: i32,
   hfOuts: i32[],
 }
-// A list `.slice` of list `scV` at call `scAt` over its bounds `scArgs` (start, then an optional end).
-export type RListSlice = { scV: Opnd, scArgs: Opnd[], scAt: i32 }
+// A list `.slice` of list `scV`, read at node `scRecv`, over its bounds `scArgs` (start, then an
+// optional end).
+export type RListSlice = {
+  scV: Opnd,
+  scArgs: Opnd[],
+  scRecv: i32,
+  // The ref-list row `scV` is stored at, or -1 where its rep names the heaps.
+  scRow: i32,
+}
 // A map operation `mpOp` at node `mpAt` over `mpArgs`, its receiver first: `size` is `m.length`,
 // legacy's live entry count (`mapLengthPlain`).
 export type RMapOp = { mpOp: MapOp, mpArgs: Opnd[], mpAt: i32 }
@@ -782,7 +779,6 @@ export type Rhs = RAfterEffects
   | RInitProgress
   | RIsStaged
   | RJoinNull
-  | RListCat
   | RListClear
   | RListCopy
   | RListEmpty
@@ -790,9 +786,9 @@ export type Rhs = RAfterEffects
   | RListFitIs
   | RListGet
   | RListIsAcross
+  | RListJoin
   | RListLen
   | RListNew
-  | RListNewDefault
   | RListPop
   | RListPush
   | RListPushMany
@@ -834,7 +830,6 @@ export type Rhs = RAfterEffects
   | RSharedFieldSet
   | RSharedRead
   | RSimd
-  | RSpread
   | RStage
   | RStashSet
   | RStrOp
@@ -1034,13 +1029,6 @@ export type IrVar = { vRep: i32, vTy: i32, vKind: VarKind, vSlot: i32 }
 // One function: the node arena with each node's type, rep and source node, the variables, the
 // top-level body, the parameters and result, and the signatures of the functions and the reps of
 // the globals it uses, and the source statement that built each run of nodes (`irSpan*`).
-// A spread literal `sqAt`, its build's kind and slot, and its boxing row or -1 (`irSpreadPair`).
-export type SpreadPairNote = {
-  sqAt: i32,
-  sqKind: i32,
-  sqSlot: i32,
-  sqBoxRow: i32,
-}
 
 export type IrFn = {
   irNodes: IrNode[],
@@ -1153,9 +1141,6 @@ export type IrFn = {
   // lowering asks legacy's site arm there, as `emitAssignUnder` does, which mints its global pair.
   irSiteArmAt: {[i32]: i32},
   irHasSiteArms: boolean,
-  // The spread literal whose groups' writing opens at each node, where the builder found its list
-  // pair unminted: the lowering asks the pair there, before the groups, as `emitArrSpread` does.
-  irSpreadPair: {[i32]: SpreadPairNote},
   // The variable each name read the builder took as a plain read of it, by the read's node.
   irReadVar: {[i32]: i32},
   // The union map read a delivery is building where legacy's box ladder reads it past `emitExpr`
@@ -1479,7 +1464,6 @@ const noI32: {[i32]: i32} = Map()
 const noBool: {[i32]: boolean} = Map()
 const noI32s: {[i32]: i32[]} = Map()
 const noBytes: {[i32]: u8[]} = Map()
-const noSpread: {[i32]: SpreadPairNote} = Map()
 const noRhs: {[i32]: Rhs} = Map()
 const noOptRead: {[i32]: ROptRead} = Map()
 const noOpnds: Opnd[] = []
@@ -1493,7 +1477,6 @@ export function irSharedEmptiesHeld(): boolean {
     && noBool.length == 0
     && noI32s.length == 0
     && noBytes.length == 0
-    && noSpread.length == 0
     && noRhs.length == 0
     && noOptRead.length == 0
     && pkNone.length == 0
@@ -1540,7 +1523,6 @@ export function irCompact(f: IrFn) {
   if f.irIdxRowAt.length == 0 { f.irIdxRowAt = noI32 }
   if f.irRowOpens.length == 0 { f.irRowOpens = noBool }
   if f.irNullLocals.length == 0 { f.irNullLocals = noBool }
-  if f.irSpreadPair.length == 0 { f.irSpreadPair = noSpread }
   if f.irReadBoxed.length == 0 { f.irReadBoxed = noRhs }
   if f.irSkipBase.length == 0 { f.irSkipBase = noI32 }
   if f.irReadOpt.length == 0 { f.irReadOpt = noOptRead }
@@ -1635,7 +1617,6 @@ export function irFnNew(at: i32, name: string): IrFn {
     irHasRowOpens: false,
     irSiteArmAt: Map(),
     irHasSiteArms: false,
-    irSpreadPair: Map(),
     irReadVar: Map(),
     irUnbankedRead: -1,
     irNoTail: [],
@@ -1970,7 +1951,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListCat |
       RListClear |
       RListCopy |
       RListEmpty |
@@ -1978,9 +1958,9 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RListFitIs |
       RListGet |
       RListIsAcross |
+      RListJoin |
       RListLen |
       RListNew |
-      RListNewDefault |
       RListPop |
       RListPush |
       RListPushMany |
@@ -2022,7 +2002,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RSharedFieldSet |
       RSharedRead |
       RSimd |
-      RSpread |
       RStage |
       RStashSet |
       RStrOp |
@@ -2299,9 +2278,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RMakeRec => recWrites(r)
     RGetField => [r.gfV]
     RMakeList => r.mlElems
-    RSpread => r.spSrcs
-    RListNew => [r.lnLen, r.lnFill]
-    RListNewDefault => [r.ldLen]
+    RListNew => opndsCat([r.lnLen], r.lnFill)
     RFreshEmpty => r.lfrRead
     RListCopy => r.lcArgs
     RMemAccess => r.mmArgs
@@ -2364,7 +2341,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RIsStaged => [r.stV, r.stTest]
     RValEq => [r.veL, r.veR]
     RIdentityEq => [r.ieL, r.ieR]
-    RListCat => [r.ljL, r.ljR]
+    RListJoin => r.jnSrcs
     RCoerce => [r.cvV]
     RCopy => [r.cpV]
     RMakeClo => r.mcEnv
@@ -2427,15 +2404,14 @@ export function irRhsWrites(r: Rhs): i32[] {
       RIdentityEq |
       RInitProgress |
       RJoinNull |
-      RListCat |
       RListClear |
       RListCopy |
       RListFitIs |
       RListGet |
       RListIsAcross |
+      RListJoin |
       RListLen |
       RListNew |
-      RListNewDefault |
       RListPop |
       RListPush |
       RListPushMany |
@@ -2476,7 +2452,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RSharedFieldSet |
       RSharedRead |
       RSimd |
-      RSpread |
       RStage |
       RStashSet |
       RStrOp |

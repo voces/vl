@@ -501,8 +501,8 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     a call's result under the entries its row bound.
   - `compiler/inst_delivered.vl:instDeliveredParamAt`: an argument's parameter at an instance.
   - `compiler/inst_delivery.vl:instCtxAt`, `instBoxIn` and `instLitRepUnionAt`: a destination, a box
-    and a literal's union at an instance, read through `compiler/emit_capture_frames.vl:ctxTyAt`,
-    `boxDstTyAt` and `numPairAt`.
+    and a literal's union at an instance, read through `compiler/emit_capture_frames.vl:ctxTyAt`
+    and `boxDstTyAt`.
   - `compiler/inst_is.vl:instIsTestAt`, read by `compiler/ir_build.vl:boxTest` and
     `compiler/emit_plan_union.vl:isPreArmOf`: a test's check at a key.
   - `compiler/check_elab_cap.vl:templateDecidesLiveness` and `compiler/inst_live.vl:elabDeadAt`:

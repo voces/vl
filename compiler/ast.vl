@@ -1076,15 +1076,105 @@ export function tsPop() {
   return ix
 }
 
-// The annotation-node → spelling-root map, as two parallel push columns: `annTsNode[r]` is
-// a `TypeRef` node index and `annTsRoot[r]` its spelling root. Sparse rather than parallel
-// to `P.nodes`, since annotations are a minority. `annTsNode` is strictly increasing by
-// construction, so `annTsOf` is a binary search; a missed reset is a wrong answer, not a hole.
-export let annTsNode: i32[] = []
-let annTsRoot: i32[] = []
-// The root as the parser banked it, which `clearAnnTs` never drops: what the author wrote,
-// for editor display only (`annTsWrittenOf`), since after canon it may describe another type.
-let annTsWritten: i32[] = []
+// What the parse of a program records beside its nodes, one row per node that has the fact. The
+// bank keeps one module's rows in the same shape, its indices relative to the module.
+type ParseTables = {
+  // `annTsNode[r]` is a `TypeRef` node and `annTsRoot[r]` its spelling root. `annTsNode` is
+  // strictly increasing by construction, so `annTsOf` is a binary search.
+  annTsNode: i32[],
+  annTsRoot: i32[],
+  // The root as the parser banked it, which `clearAnnTs` never drops: what the author wrote,
+  // for editor display only, since after canon the root may describe another type.
+  annTsWritten: i32[],
+  // Explicit type arguments: one row per `Call` that wrote any (`f<A, B>(x)`), or per value an
+  // instantiation names with no call (`f<A>`, `typeof f<A>`), sorted by that value's node; the
+  // argument `TypeRef` nodes in source order. `callTaEnds` holds each argument's end offset (-1
+  // when synthesized), since a token span cannot say where `>>` splits.
+  callTaCall: i32[],
+  callTaStart: i32[],
+  callTaCount: i32[],
+  callTaNodes: i32[],
+  callTaEnds: i32[],
+  // `annTs*` for a `UnionDecl`, whose members are a `string[]`: one row per member in member
+  // order, so member `k`'s root is `udTsRoot[first(node) + k]`. A root may be -1.
+  udTsNode: i32[],
+  udTsRoot: i32[],
+  udTsWritten: i32[],
+  // A generic type declaration's base name and parameter names. One row per declaration that
+  // consumed a `<`, so `type Box<> = …` is a row.
+  declGpNode: i32[],
+  declGpBase: string[],
+  declGpStart: i32[],
+  declGpCount: i32[],
+  declGpName: string[],
+  // The `type` declarations minted inside a block, which the parser also hoists into
+  // `progStmts`: the formatter and the merge ask here not to count one twice.
+  bodyTyDeclNode: i32[],
+  // One row per bounded type parameter: the function, the parameter's index, and the bound's
+  // annotation node.
+  fnTpBoundFn: i32[],
+  fnTpBoundIx: i32[],
+  fnTpBoundAnn: i32[],
+  // One row per bound alias declaration (`type Showable = { toString(): string }`): its body as
+  // one synthetic-object annotation, the tree `<T: { toString(): string }>` reaches.
+  declBoundNode: i32[],
+  declBoundAnn: i32[],
+  // The getter declarations, and whether each is spelled `export get`.
+  getDeclNodes: i32[],
+  getDeclExps: boolean[],
+  // The `export function`/`let`/`const` declarations: a caller in another module or the host may
+  // consume what one returns. The order list gives a bank its module's rows without a probe of
+  // every node.
+  exportDeclNodes: {[i32]: boolean},
+  exportDeclOrder: i32[],
+  // The `if` and `match` nodes in expression position, the only places an if-expression sits
+  // outside a statement list. A `match` is recorded at the node its desugar replaces.
+  valueIfNodes: i32[],
+  // Every `FuncDecl` built, in arena order, lambdas included.
+  funcDeclNodes: i32[],
+}
+
+function newParseTables(): ParseTables {
+  return {
+    annTsNode: [],
+    annTsRoot: [],
+    annTsWritten: [],
+    callTaCall: [],
+    callTaStart: [],
+    callTaCount: [],
+    callTaNodes: [],
+    callTaEnds: [],
+    udTsNode: [],
+    udTsRoot: [],
+    udTsWritten: [],
+    declGpNode: [],
+    declGpBase: [],
+    declGpStart: [],
+    declGpCount: [],
+    declGpName: [],
+    bodyTyDeclNode: [],
+    fnTpBoundFn: [],
+    fnTpBoundIx: [],
+    fnTpBoundAnn: [],
+    declBoundNode: [],
+    declBoundAnn: [],
+    getDeclNodes: [],
+    getDeclExps: [],
+    exportDeclNodes: Map(),
+    exportDeclOrder: [],
+    valueIfNodes: [],
+    funcDeclNodes: [],
+  }
+}
+
+// This compile's tables, replaced whole by `tsReset`.
+let pt: ParseTables = newParseTables()
+
+// The `if` and `match` nodes in expression position.
+export function valueIfList(): i32[] { return pt.valueIfNodes }
+
+// Every `FuncDecl` built this compile, in arena order.
+export function funcDeclList(): i32[] { return pt.funcDeclNodes }
 
 // A match arm pattern's value spelling, where the module merge renamed its type spelling to a
 // different name: a local value shadows the name there, so a `const` arm reads it.
@@ -1101,34 +1191,28 @@ export function matchPatValueName(nodeIx: i32, typeName: string) {
 }
 
 export function setAnnTs(nodeIx: i32, root: i32) {
-  annTsNode.push(nodeIx)
-  annTsRoot.push(root)
-  annTsWritten.push(root)
+  pt.annTsNode.push(nodeIx)
+  pt.annTsRoot.push(root)
+  pt.annTsWritten.push(root)
   return 0
 }
 
-// Explicit type arguments: one row per `Call` that wrote any (`f<A, B>(x)`), or per value an
-// instantiation names with no call (`f<A>`, `typeof f<A>`), keyed on that value's node; the
-// argument `TypeRef` nodes in source order, rows sorted by key. `callTaEnds` holds each
-// argument's end offset (-1 when synthesized), since a token span cannot say where `>>` splits.
-let callTaCall: i32[] = []
-let callTaStart: i32[] = []
-let callTaCount: i32[] = []
-let callTaNodes: i32[] = []
-let callTaEnds: i32[] = []
-
 export function setCallTyArgs(callIx: i32, tyArgs: i32[], ends: i32[]) {
-  const n = callTaCall.length
-  if n > 0 && callTaCall[n - 1] > callIx {
+  const n = pt.callTaCall.length
+  if n > 0 && pt.callTaCall[n - 1] > callIx {
     return insertCallTyArgsAt(callIx, tyArgs, ends, -1)
   }
-  callTaCall.push(callIx)
-  callTaStart.push(callTaNodes.length)
-  callTaCount.push(tyArgs.length)
+  pt.callTaCall.push(callIx)
+  pt.callTaStart.push(pt.callTaNodes.length)
+  pt.callTaCount.push(tyArgs.length)
   let i = 0
   while i < tyArgs.length {
-    callTaNodes.push(tyArgs[i])
-    if i < ends.length { callTaEnds.push(ends[i]) } else { callTaEnds.push(-1) }
+    pt.callTaNodes.push(tyArgs[i])
+    if i < ends.length {
+      pt.callTaEnds.push(ends[i])
+    } else {
+      pt.callTaEnds.push(-1)
+    }
     i = i + 1
   }
   return 0
@@ -1161,8 +1245,8 @@ function insertCallTyArgsAt(
   const nEnds: i32[] = []
   let placed = false
   let r = 0
-  while r <= callTaCall.length {
-    if !placed && (r == callTaCall.length || callTaCall[r] > callIx) {
+  while r <= pt.callTaCall.length {
+    if !placed && (r == pt.callTaCall.length || pt.callTaCall[r] > callIx) {
       nCall.push(callIx)
       nStart.push(nNodes.length)
       nCount.push(tyArgs.length)
@@ -1174,24 +1258,24 @@ function insertCallTyArgsAt(
       }
       placed = true
     }
-    if r < callTaCall.length && callTaCall[r] != drop {
-      nCall.push(callTaCall[r])
+    if r < pt.callTaCall.length && pt.callTaCall[r] != drop {
+      nCall.push(pt.callTaCall[r])
       nStart.push(nNodes.length)
-      nCount.push(callTaCount[r])
+      nCount.push(pt.callTaCount[r])
       let i = 0
-      while i < callTaCount[r] {
-        nNodes.push(callTaNodes[callTaStart[r] + i])
-        nEnds.push(callTaEnds[callTaStart[r] + i])
+      while i < pt.callTaCount[r] {
+        nNodes.push(pt.callTaNodes[pt.callTaStart[r] + i])
+        nEnds.push(pt.callTaEnds[pt.callTaStart[r] + i])
         i = i + 1
       }
     }
     r = r + 1
   }
-  callTaCall = nCall
-  callTaStart = nStart
-  callTaCount = nCount
-  callTaNodes = nNodes
-  callTaEnds = nEnds
+  pt.callTaCall = nCall
+  pt.callTaStart = nStart
+  pt.callTaCount = nCount
+  pt.callTaNodes = nNodes
+  pt.callTaEnds = nEnds
   return 0
 }
 
@@ -1201,11 +1285,11 @@ export function callTyArgsOf(callIx: i32): i32[] {
 }
 
 // Whether any call in the arena wrote explicit type arguments.
-export function callTyArgsAny(): boolean { return callTaCall.length > 0 }
+export function callTyArgsAny(): boolean { return pt.callTaCall.length > 0 }
 
 // Whether the call `callIx` wrote explicit type arguments: `callTyArgsOf` without the list.
 export function callHasTyArgs(callIx: i32): boolean {
-  if callTaCall.length == 0 { return false }
+  if pt.callTaCall.length == 0 { return false }
   return callTyArgsOf(callIx).length > 0
 }
 
@@ -1217,15 +1301,19 @@ export function callTyArgEndsOf(callIx: i32): i32[] {
 function callTyArgCol(callIx: i32, ends: boolean): i32[] {
   const out: i32[] = []
   let lo = 0
-  let hi = callTaCall.length - 1
+  let hi = pt.callTaCall.length - 1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = callTaCall[mid]
+    const at = pt.callTaCall[mid]
     if at == callIx {
       let i = 0
-      while i < callTaCount[mid] {
-        const ti = callTaStart[mid] + i
-        if ends { out.push(callTaEnds[ti]) } else { out.push(callTaNodes[ti]) }
+      while i < pt.callTaCount[mid] {
+        const ti = pt.callTaStart[mid] + i
+        if ends {
+          out.push(pt.callTaEnds[ti])
+        } else {
+          out.push(pt.callTaNodes[ti])
+        }
         i = i + 1
       }
       return out
@@ -1235,44 +1323,25 @@ function callTyArgCol(callIx: i32, ends: boolean): i32[] {
   return out
 }
 
-// The multi-root twin, for a node whose type spellings are a list: a `UnionDecl`'s members
-// live on the node as a `string[]` and cannot key one root each above. One row per member
-// in member order, so `udTsNode` is non-decreasing and a member's root is
-// `udTsRoot[first(node) + k]`. A member root may be -1, and the consumer falls back.
-let udTsNode: i32[] = []
-let udTsRoot: i32[] = []
-// `annTsWritten`'s twin: the member roots `clearUdTs` never drops, for display only.
-let udTsWritten: i32[] = []
-
 export function setUdTs(nodeIx: i32, roots: i32[]) {
   let i = 0
   while i < roots.length {
-    udTsNode.push(nodeIx)
-    udTsRoot.push(roots[i])
-    udTsWritten.push(roots[i])
+    pt.udTsNode.push(nodeIx)
+    pt.udTsRoot.push(roots[i])
+    pt.udTsWritten.push(roots[i])
     i = i + 1
   }
   return 0
 }
 
-// The generic type declaration's parameter list as the parser read it: `type Box<T>` folds
-// its parameters into the declared name, and the parser hands the list over rather than
-// leaving consumers to take it back out with a `<`-scan. One row per declaration that
-// consumed a `<` — so `type Box<> = …` is a row — holding the base name and a name slice.
-let declGpNode: i32[] = []
-let declGpBase: string[] = []
-let declGpStart: i32[] = []
-let declGpCount: i32[] = []
-let declGpName: string[] = []
-
 export function setDeclGp(nodeIx: i32, base: string, names: string[]) {
-  declGpNode.push(nodeIx)
-  declGpBase.push(base)
-  declGpStart.push(declGpName.length)
-  declGpCount.push(names.length)
+  pt.declGpNode.push(nodeIx)
+  pt.declGpBase.push(base)
+  pt.declGpStart.push(pt.declGpName.length)
+  pt.declGpCount.push(names.length)
   let i = 0
   while i < names.length {
-    declGpName.push(names[i])
+    pt.declGpName.push(names[i])
     i = i + 1
   }
   return 0
@@ -1281,8 +1350,8 @@ export function setDeclGp(nodeIx: i32, base: string, names: string[]) {
 // The row index of `nodeIx`, or -1 when it is not a generic declaration.
 function declGpRowOf(nodeIx: i32) {
   let i = 0
-  while i < declGpNode.length {
-    if declGpNode[i] == nodeIx { return i }
+  while i < pt.declGpNode.length {
+    if pt.declGpNode[i] == nodeIx { return i }
     i = i + 1
   }
   return -1
@@ -1294,7 +1363,7 @@ function declGpRowOf(nodeIx: i32) {
 export function declGpBaseOf(nodeIx: i32) {
   const r = declGpRowOf(nodeIx)
   if r < 0 { return "" }
-  return declGpBase[r]
+  return pt.declGpBase[r]
 }
 
 // Its type-parameter names in declaration order; empty for a non-generic node.
@@ -1302,23 +1371,17 @@ export function declGpParamsOf(nodeIx: i32): string[] {
   const out: string[] = []
   const r = declGpRowOf(nodeIx)
   if r < 0 { return out }
-  const start = declGpStart[r]
+  const start = pt.declGpStart[r]
   let i = 0
-  while i < declGpCount[r] {
-    out.push(declGpName[start + i])
+  while i < pt.declGpCount[r] {
+    out.push(pt.declGpName[start + i])
     i = i + 1
   }
   return out
 }
 
-// The body-scoped `type` declarations, marked where they are minted. A `type`
-// declared inside a block is lexically scoped, and the parser implements that by mangling
-// the name unique (`P` → `P$b7`) and hoisting the declaration into `progStmts`. The node
-// is then reachable twice, so the formatter and the merge ask here not to double-count.
-export let bodyTyDeclNode: i32[] = []
-
 export function setBodyTyDecl(nodeIx: i32) {
-  bodyTyDeclNode.push(nodeIx)
+  pt.bodyTyDeclNode.push(nodeIx)
   return 0
 }
 
@@ -1326,8 +1389,8 @@ export function setBodyTyDecl(nodeIx: i32) {
 // False for every module-scope declaration and every other node kind.
 export function isBodyTyDecl(nodeIx: i32): boolean {
   let i = 0
-  while i < bodyTyDeclNode.length {
-    if bodyTyDeclNode[i] == nodeIx { return true }
+  while i < pt.bodyTyDeclNode.length {
+    if pt.bodyTyDeclNode[i] == nodeIx { return true }
     i = i + 1
   }
   return false
@@ -1650,18 +1713,10 @@ export function externAdd(
   return extDeclVl.length - 1
 }
 
-// Constraints phase 1: bounds, kept where annotations are kept. Both tables store an
-// annotation node index, never a rendered name, because a declared bound is an annotation
-// and rides the path that works end to end — the column the checker
-// writes for an inferred shape does not. One row per bounded parameter; `<T>` answers -1.
-let fnTpBoundFn: i32[] = []
-let fnTpBoundIx: i32[] = []
-let fnTpBoundAnn: i32[] = []
-
 export function setFnTpBound(fnIx: i32, k: i32, annIx: i32) {
-  fnTpBoundFn.push(fnIx)
-  fnTpBoundIx.push(k)
-  fnTpBoundAnn.push(annIx)
+  pt.fnTpBoundFn.push(fnIx)
+  pt.fnTpBoundIx.push(k)
+  pt.fnTpBoundAnn.push(annIx)
   return 0
 }
 
@@ -1669,8 +1724,10 @@ export function setFnTpBound(fnIx: i32, k: i32, annIx: i32) {
 // -1 when that parameter is unbounded (or the node is not a function).
 export function fnTpBoundOf(fnIx: i32, k: i32) {
   let i = 0
-  while i < fnTpBoundFn.length {
-    if fnTpBoundFn[i] == fnIx && fnTpBoundIx[i] == k { return fnTpBoundAnn[i] }
+  while i < pt.fnTpBoundFn.length {
+    if pt.fnTpBoundFn[i] == fnIx && pt.fnTpBoundIx[i] == k {
+      return pt.fnTpBoundAnn[i]
+    }
     i = i + 1
   }
   return -1
@@ -1680,23 +1737,16 @@ export function fnTpBoundOf(fnIx: i32, k: i32) {
 // consumer takes before doing bound work, so an unbounded generic pays one scan.
 export function fnHasTpBound(fnIx: i32) {
   let i = 0
-  while i < fnTpBoundFn.length {
-    if fnTpBoundFn[i] == fnIx { return true }
+  while i < pt.fnTpBoundFn.length {
+    if pt.fnTpBoundFn[i] == fnIx { return true }
     i = i + 1
   }
   return false
 }
 
-// One row per bound alias declaration (`type Showable = { toString(): string }`, a `type`
-// whose body carries at least one method member). The row holds the whole body as one
-// synthetic-object annotation node, so `<T: Showable>` and `<T: { toString(): string }>`
-// reach the identical spelling tree. The declaration itself is minted with no fields.
-let declBoundNode: i32[] = []
-let declBoundAnn: i32[] = []
-
 export function setDeclBound(nodeIx: i32, annIx: i32) {
-  declBoundNode.push(nodeIx)
-  declBoundAnn.push(annIx)
+  pt.declBoundNode.push(nodeIx)
+  pt.declBoundAnn.push(annIx)
   return 0
 }
 
@@ -1704,8 +1754,8 @@ export function setDeclBound(nodeIx: i32, annIx: i32) {
 // an ordinary type declaration.
 export function declBoundOf(nodeIx: i32) {
   let i = 0
-  while i < declBoundNode.length {
-    if declBoundNode[i] == nodeIx { return declBoundAnn[i] }
+  while i < pt.declBoundNode.length {
+    if pt.declBoundNode[i] == nodeIx { return pt.declBoundAnn[i] }
     i = i + 1
   }
   return -1
@@ -1717,7 +1767,7 @@ export function declBoundOf(nodeIx: i32) {
 // stale base registers the alias under a name no application spells.
 export function setDeclGpBase(nodeIx: i32, base: string) {
   const r = declGpRowOf(nodeIx)
-  if r >= 0 { declGpBase[r] = base }
+  if r >= 0 { pt.declGpBase[r] = base }
   return 0
 }
 
@@ -1726,11 +1776,11 @@ export function setDeclGpBase(nodeIx: i32, base: string) {
 // over the non-decreasing key column, then index by `k`.
 export function udTsRootAt(nodeIx: i32, k: i32) {
   let lo = 0
-  let hi = udTsNode.length - 1
+  let hi = pt.udTsNode.length - 1
   let first = -1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = udTsNode[mid]
+    const at = pt.udTsNode[mid]
     if at < nodeIx {
       lo = mid + 1
     } else {
@@ -1740,9 +1790,9 @@ export function udTsRootAt(nodeIx: i32, k: i32) {
   }
   if first < 0 { return -1 }
   const r = first + k
-  if r >= udTsNode.length { return -1 }
-  if udTsNode[r] != nodeIx { return -1 }
-  return udTsRoot[r]
+  if r >= pt.udTsNode.length { return -1 }
+  if pt.udTsNode[r] != nodeIx { return -1 }
+  return pt.udTsRoot[r]
 }
 
 // Drop the `k`-th member spelling root of `nodeIx` — `clearAnnTs`'s twin for the multi-root
@@ -1751,11 +1801,11 @@ export function udTsRootAt(nodeIx: i32, k: i32) {
 // is not a rename. The same binary search `udTsRootAt` walks; a node with no row is spared.
 export function clearUdTs(nodeIx: i32, k: i32) {
   let lo = 0
-  let hi = udTsNode.length - 1
+  let hi = pt.udTsNode.length - 1
   let first = -1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = udTsNode[mid]
+    const at = pt.udTsNode[mid]
     if at < nodeIx {
       lo = mid + 1
     } else {
@@ -1765,9 +1815,9 @@ export function clearUdTs(nodeIx: i32, k: i32) {
   }
   if first < 0 { return 0 }
   const r = first + k
-  if r >= udTsNode.length { return 0 }
-  if udTsNode[r] != nodeIx { return 0 }
-  udTsRoot[r] = -1
+  if r >= pt.udTsNode.length { return 0 }
+  if pt.udTsNode[r] != nodeIx { return 0 }
+  pt.udTsRoot[r] = -1
   return 0
 }
 
@@ -1775,13 +1825,13 @@ export function clearUdTs(nodeIx: i32, k: i32) {
 // twin of canon's spelling restore, so a re-check sees the trees for the names it gets back.
 export function restoreAnnTsAll() {
   let i = 0
-  while i < annTsRoot.length {
-    annTsRoot[i] = annTsWritten[i]
+  while i < pt.annTsRoot.length {
+    pt.annTsRoot[i] = pt.annTsWritten[i]
     i = i + 1
   }
   let k = 0
-  while k < udTsRoot.length {
-    udTsRoot[k] = udTsWritten[k]
+  while k < pt.udTsRoot.length {
+    pt.udTsRoot[k] = pt.udTsWritten[k]
     k = k + 1
   }
   return 0
@@ -1794,11 +1844,11 @@ let tsHeldUd: boolean[] = []
 // The row of `nodeIx`'s `k`-th member root in the multi-root table, or -1.
 function udTsRowAt(nodeIx: i32, k: i32) {
   let lo = 0
-  let hi = udTsNode.length - 1
+  let hi = pt.udTsNode.length - 1
   let first = -1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = udTsNode[mid]
+    const at = pt.udTsNode[mid]
     if at < nodeIx {
       lo = mid + 1
     } else {
@@ -1808,7 +1858,7 @@ function udTsRowAt(nodeIx: i32, k: i32) {
   }
   if first < 0 { return -1 }
   const r = first + k
-  if r >= udTsNode.length || udTsNode[r] != nodeIx { return -1 }
+  if r >= pt.udTsNode.length || pt.udTsNode[r] != nodeIx { return -1 }
   return r
 }
 
@@ -1819,17 +1869,17 @@ export function annTsShowWrittenAt(nodeIx: i32, k: i32) {
     const r = annTsRowOf(nodeIx)
     if r < 0 { return 0 }
     tsHeldRow.push(r)
-    tsHeldRoot.push(annTsRoot[r])
+    tsHeldRoot.push(pt.annTsRoot[r])
     tsHeldUd.push(false)
-    annTsRoot[r] = annTsWritten[r]
+    pt.annTsRoot[r] = pt.annTsWritten[r]
     return 0
   }
   const u = udTsRowAt(nodeIx, k)
   if u < 0 { return 0 }
   tsHeldRow.push(u)
-  tsHeldRoot.push(udTsRoot[u])
+  tsHeldRoot.push(pt.udTsRoot[u])
   tsHeldUd.push(true)
-  udTsRoot[u] = udTsWritten[u]
+  pt.udTsRoot[u] = pt.udTsWritten[u]
   return 0
 }
 
@@ -1838,9 +1888,9 @@ export function annTsShowHeld() {
   let i = tsHeldRow.length - 1
   while i >= 0 {
     if tsHeldUd[i] {
-      udTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
+      pt.udTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
     } else {
-      annTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
+      pt.annTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
     }
     i = i - 1
   }
@@ -1856,7 +1906,7 @@ export function annTsShowHeld() {
 export function annTsOf(nodeIx: i32) {
   const r = annTsRowOf(nodeIx)
   if r < 0 { return -1 }
-  return annTsRoot[r]
+  return pt.annTsRoot[r]
 }
 
 // The spelling root the parser banked for `nodeIx` even when canon has since dropped it from
@@ -1864,16 +1914,16 @@ export function annTsOf(nodeIx: i32) {
 export function annTsWrittenOf(nodeIx: i32) {
   const r = annTsRowOf(nodeIx)
   if r < 0 { return -1 }
-  return annTsWritten[r]
+  return pt.annTsWritten[r]
 }
 
 // The row of `nodeIx` in the annotation columns, or -1 — a binary search over `annTsNode`.
 function annTsRowOf(nodeIx: i32) {
   let lo = 0
-  let hi = annTsNode.length - 1
+  let hi = pt.annTsNode.length - 1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = annTsNode[mid]
+    const at = pt.annTsNode[mid]
     if at == nodeIx { return mid }
     if at < nodeIx { lo = mid + 1 } else { hi = mid - 1 }
   }
@@ -1889,26 +1939,26 @@ let aliasRootLen = -1
 // The written spelling root of the one-member alias `type <name> = …`, or -1 when `name`
 // declares none. Asked per checked binding, so it reads the name map, never the table.
 function aliasTsRootOf(name: string) {
-  if aliasRootLen != udTsNode.length { aliasRootBuild() }
+  if aliasRootLen != pt.udTsNode.length { aliasRootBuild() }
   return aliasRootMap[name] ?? -1
 }
 
 function aliasRootBuild() {
   aliasRootMap = Map()
   let r = 0
-  while r < udTsNode.length {
-    const n = udTsNode[r]
+  while r < pt.udTsNode.length {
+    const n = pt.udTsNode[r]
     if n >= 0 && n < P.nodes.length {
       const nd = nodeAt(n)
       if nd is UnionDecl {
         if nd.udVariants.length == 1 && !aliasRootMap.has(nd.udName) {
-          aliasRootMap[nd.udName] = udTsWritten[r]
+          aliasRootMap[nd.udName] = pt.udTsWritten[r]
         }
       }
     }
     r = r + 1
   }
-  aliasRootLen = udTsNode.length
+  aliasRootLen = pt.udTsNode.length
   return 0
 }
 
@@ -1979,12 +2029,12 @@ export function aliasFnParamNames(name: string, arity: i32): string[] {
 // place without renaming it, so the tree it leaves behind describes a different type.
 export function clearAnnTs(nodeIx: i32) {
   let lo = 0
-  let hi = annTsNode.length - 1
+  let hi = pt.annTsNode.length - 1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const at = annTsNode[mid]
+    const at = pt.annTsNode[mid]
     if at == nodeIx {
-      annTsRoot[mid] = -1
+      pt.annTsRoot[mid] = -1
       return 0
     }
     if at < nodeIx { lo = mid + 1 } else { hi = mid - 1 }
@@ -1996,6 +2046,7 @@ export function clearAnnTs(nodeIx: i32) {
 // `P.nodes = []` / `nodeToks = []` — a recorded root indexes this program's
 // arena and means nothing against the next one's.
 export function tsReset() {
+  pt = newParseTables()
   tsTypeofAny = false
   typeofSigFn = Map()
   tsKind = []
@@ -2004,39 +2055,16 @@ export function tsReset() {
   tsKidCount = []
   tsKids = []
   tsStack = []
-  annTsNode = []
-  annTsRoot = []
-  annTsWritten = []
   tsAnyParamNames = false
   matchPatValNames = Map()
-  callTaCall = []
-  callTaStart = []
-  callTaCount = []
-  callTaNodes = []
-  callTaEnds = []
-  udTsNode = []
-  udTsRoot = []
-  udTsWritten = []
   aliasRootMap = Map()
   aliasRootLen = -1
-  declGpNode = []
-  declGpBase = []
-  declGpStart = []
-  declGpCount = []
-  declGpName = []
-  bodyTyDeclNode = []
-  fnTpBoundFn = []
-  fnTpBoundIx = []
-  fnTpBoundAnn = []
-  declBoundNode = []
-  declBoundAnn = []
   // The plain→mangled UFCS alias table belongs to one program too. A single-file
   // compile following a module compile on the same instance would otherwise inherit the
   // previous program's rows, so UFCS resolution answers with a mangled name no function in
   // the new program declares. Invisible from the CLI; live in the LSP and the harness.
   ufcsAliasReset()
   ufcsImpReset()
-  funcDeclNodes = []
   return 0
 }
 
@@ -3628,51 +3656,34 @@ export function getDeclLabel(name: string): string {
   return "getter `" + prop + "` on " + name.slice(0, getDeclDot(name))
 }
 
-// The getter declarations the parser saw, by `FuncDecl` node, and whether each is spelled
-// `export get`. The parser drops `export`, so this is the only record of a getter's visibility.
-let getDeclNodes: i32[] = []
-let getDeclExps: boolean[] = []
-
 export function getDeclAdd(fnIx: i32, exported: boolean) {
-  getDeclNodes.push(fnIx)
-  getDeclExps.push(exported)
+  pt.getDeclNodes.push(fnIx)
+  pt.getDeclExps.push(exported)
   return 0
 }
 
 // Whether the getter declared at `fnIx` is exported; false for a node the parser never recorded.
 export function getDeclExported(fnIx: i32): boolean {
   let i = 0
-  while i < getDeclNodes.length {
-    if getDeclNodes[i] == fnIx { return getDeclExps[i] }
+  while i < pt.getDeclNodes.length {
+    if pt.getDeclNodes[i] == fnIx { return pt.getDeclExps[i] }
     i = i + 1
   }
   return false
 }
 
-// The `export function`/`let`/`const` declarations the parser saw, by node: the parser drops
-// the keyword, and a caller in another module or the host may consume what one returns.
-let exportDeclNodes: {[i32]: boolean} = Map()
-// The same nodes in add order, so a bank reads a module's rows off this list rather than
-// probing the map at every node of its range.
-let exportDeclOrder: i32[] = []
-
 export function exportDeclAdd(ix: i32) {
-  exportDeclNodes[ix] = true
-  exportDeclOrder.push(ix)
+  pt.exportDeclNodes[ix] = true
+  pt.exportDeclOrder.push(ix)
   return ix
 }
 
 export function declExported(ix: i32): boolean {
-  return exportDeclNodes[ix] ?? false
+  return pt.exportDeclNodes[ix] ?? false
 }
 
-// The `if` and `match` nodes the parser met in expression position, by node: the only places
-// an if-expression can sit outside a statement list, which the emitter scans for arm locals
-// instead of the whole arena. A `match` is recorded at the node its desugar replaces.
-export let valueIfNodes: i32[] = []
-
 export function valueIfAdd(ix: i32) {
-  valueIfNodes.push(ix)
+  pt.valueIfNodes.push(ix)
   return ix
 }
 
@@ -3694,18 +3705,13 @@ export function castSiteAt(ix: i32): boolean {
 // Take back the record of an expression statement that is itself the `if` or `match`: it
 // stands in a statement list, where the statement walk reaches it.
 export function valueIfDrop(ix: i32) {
-  const n = valueIfNodes.length
-  if n > 0 && valueIfNodes[n - 1] == ix { valueIfNodes.pop() }
+  const n = pt.valueIfNodes.length
+  if n > 0 && pt.valueIfNodes[n - 1] == ix { pt.valueIfNodes.pop() }
   return ix
 }
 
 // Per-compile reset, paired with `externReset`.
 export function getDeclReset() {
-  getDeclNodes = []
-  getDeclExps = []
-  exportDeclNodes = Map()
-  exportDeclOrder = []
-  valueIfNodes = []
   shapeRowNode = []
   shapeRowKind = []
   shapeRowTy = []
@@ -3987,13 +3993,9 @@ export function mkFunc(
     pos: pos,
   }
   const ix = addNode(n)
-  funcDeclNodes.push(ix)
+  pt.funcDeclNodes.push(ix)
   return ix
 }
-
-// Every `FuncDecl` `mkFunc` has built this compile, in arena order, so a pass that needs the
-// lambdas (which sit in expressions) reads them without scanning the arena. Cleared by `tsReset`.
-export let funcDeclNodes: i32[] = []
 
 export function mkIf(cond: i32, thenB: i32, els: i32, pos: i32) {
   const n: Node = { ifCond: cond, ifThen: thenB, ifElse: els, pos: pos }
@@ -5093,9 +5095,9 @@ function piIxsIn(xs: i32[], sp: i32[], k: i32, rel: boolean): string {
 export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
   piAnnRows(sp, rel, out)
   piDeclRows(sp, rel, out)
-  out.push("btd " + piIxsIn(bodyTyDeclNode, sp, 0, rel))
-  out.push("vif " + piIxsIn(valueIfNodes, sp, 0, rel))
-  out.push("fns " + piIxsIn(funcDeclNodes, sp, 0, rel))
+  out.push("btd " + piIxsIn(pt.bodyTyDeclNode, sp, 0, rel))
+  out.push("vif " + piIxsIn(pt.valueIfNodes, sp, 0, rel))
+  out.push("fns " + piIxsIn(pt.funcDeclNodes, sp, 0, rel))
   out.push("sbr " + piIxsIn(stmtBraceNodes, sp, 0, rel))
   out.push("sbt " + piIxsIn(stmtBraceTails, sp, 0, rel))
   out.push("bns " + piIxsIn(braceNameStmts, sp, 0, rel))
@@ -5103,7 +5105,7 @@ export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
   const holes: i32[] = []
   let i = sp[0]
   while i < sp[1] {
-    if exportDeclNodes[i] ?? false { exps.push(i) }
+    if pt.exportDeclNodes[i] ?? false { exps.push(i) }
     if i < tplHole.length && tplHole[i] == 1 { holes.push(i) }
     i = i + 1
   }
@@ -5145,40 +5147,40 @@ export function parseImageTables(sp: i32[], rel: boolean, out: string[]) {
 // The spelling-root and explicit type-argument rows of `parseImageTables`.
 function piAnnRows(sp: i32[], rel: boolean, out: string[]) {
   let r = 0
-  while r < annTsNode.length {
-    if piIn(annTsNode[r], sp, 0) {
+  while r < pt.annTsNode.length {
+    if piIn(pt.annTsNode[r], sp, 0) {
       out.push(
         "ann "
-          + piIx(annTsNode[r], sp, 0, rel)
+          + piIx(pt.annTsNode[r], sp, 0, rel)
           + " "
-          + piIx(annTsWritten[r], sp, 2, rel),
+          + piIx(pt.annTsWritten[r], sp, 2, rel),
       )
     }
     r = r + 1
   }
   r = 0
-  while r < udTsNode.length {
-    if piIn(udTsNode[r], sp, 0) {
+  while r < pt.udTsNode.length {
+    if piIn(pt.udTsNode[r], sp, 0) {
       out.push(
         "ud "
-          + piIx(udTsNode[r], sp, 0, rel)
+          + piIx(pt.udTsNode[r], sp, 0, rel)
           + " "
-          + piIx(udTsWritten[r], sp, 2, rel),
+          + piIx(pt.udTsWritten[r], sp, 2, rel),
       )
     }
     r = r + 1
   }
   r = 0
-  while r < callTaCall.length {
-    if piIn(callTaCall[r], sp, 0) {
-      let row = "cta " + piIx(callTaCall[r], sp, 0, rel)
-      let j = callTaStart[r]
-      while j < callTaStart[r] + callTaCount[r] {
+  while r < pt.callTaCall.length {
+    if piIn(pt.callTaCall[r], sp, 0) {
+      let row = "cta " + piIx(pt.callTaCall[r], sp, 0, rel)
+      let j = pt.callTaStart[r]
+      while j < pt.callTaStart[r] + pt.callTaCount[r] {
         row = row
           + " "
-          + piIx(callTaNodes[j], sp, 0, rel)
+          + piIx(pt.callTaNodes[j], sp, 0, rel)
           + "@"
-          + i32ToStr(callTaEnds[j])
+          + i32ToStr(pt.callTaEnds[j])
         j = j + 1
       }
       out.push(row)
@@ -5191,15 +5193,15 @@ function piAnnRows(sp: i32[], rel: boolean, out: string[]) {
 // The generic-parameter, bound and getter rows of `parseImageTables`.
 function piDeclRows(sp: i32[], rel: boolean, out: string[]) {
   let r = 0
-  while r < declGpNode.length {
-    if piIn(declGpNode[r], sp, 0) {
+  while r < pt.declGpNode.length {
+    if piIn(pt.declGpNode[r], sp, 0) {
       let row = "gp "
-        + piIx(declGpNode[r], sp, 0, rel)
+        + piIx(pt.declGpNode[r], sp, 0, rel)
         + " "
-        + piStr(declGpBase[r])
-      let j = declGpStart[r]
-      while j < declGpStart[r] + declGpCount[r] {
-        row = row + " " + piStr(declGpName[j])
+        + piStr(pt.declGpBase[r])
+      let j = pt.declGpStart[r]
+      while j < pt.declGpStart[r] + pt.declGpCount[r] {
+        row = row + " " + piStr(pt.declGpName[j])
         j = j + 1
       }
       out.push(row)
@@ -5207,37 +5209,37 @@ function piDeclRows(sp: i32[], rel: boolean, out: string[]) {
     r = r + 1
   }
   r = 0
-  while r < fnTpBoundFn.length {
-    if piIn(fnTpBoundFn[r], sp, 0) {
+  while r < pt.fnTpBoundFn.length {
+    if piIn(pt.fnTpBoundFn[r], sp, 0) {
       out.push(
         "tpb "
-          + piIx(fnTpBoundFn[r], sp, 0, rel)
+          + piIx(pt.fnTpBoundFn[r], sp, 0, rel)
           + " "
-          + i32ToStr(fnTpBoundIx[r])
+          + i32ToStr(pt.fnTpBoundIx[r])
           + " "
-          + piIx(fnTpBoundAnn[r], sp, 0, rel),
+          + piIx(pt.fnTpBoundAnn[r], sp, 0, rel),
       )
     }
     r = r + 1
   }
   r = 0
-  while r < declBoundNode.length {
-    if piIn(declBoundNode[r], sp, 0) {
+  while r < pt.declBoundNode.length {
+    if piIn(pt.declBoundNode[r], sp, 0) {
       out.push(
         "dbd "
-          + piIx(declBoundNode[r], sp, 0, rel)
+          + piIx(pt.declBoundNode[r], sp, 0, rel)
           + " "
-          + piIx(declBoundAnn[r], sp, 0, rel),
+          + piIx(pt.declBoundAnn[r], sp, 0, rel),
       )
     }
     r = r + 1
   }
   r = 0
-  while r < getDeclNodes.length {
-    if piIn(getDeclNodes[r], sp, 0) {
+  while r < pt.getDeclNodes.length {
+    if piIn(pt.getDeclNodes[r], sp, 0) {
       let e = "0"
-      if getDeclExps[r] { e = "1" }
-      out.push("get " + piIx(getDeclNodes[r], sp, 0, rel) + " " + e)
+      if pt.getDeclExps[r] { e = "1" }
+      out.push("get " + piIx(pt.getDeclNodes[r], sp, 0, rel) + " " + e)
     }
     r = r + 1
   }
@@ -5335,25 +5337,8 @@ export type PbSide = {
   tsS: i32[],
   tsC: i32[],
   tsKd: i32[],
-  annN: i32[],
-  annR: i32[],
-  annW: i32[],
-  ctaC: i32[],
-  ctaS: i32[],
-  ctaN: i32[],
-  ctaNd: i32[],
-  ctaE: i32[],
-  udN: i32[],
-  udR: i32[],
-  udW: i32[],
-  gpN: i32[],
-  gpB: string[],
-  gpS: i32[],
-  gpC: i32[],
-  gpNm: string[],
-  btd: i32[],
-  vif: i32[],
-  fns: i32[],
+  // Its export columns stay empty: the exports are `exps`.
+  pt: ParseTables,
   sbr: i32[],
   sbt: i32[],
   bns: i32[],
@@ -5363,13 +5348,6 @@ export type PbSide = {
   shpK: i32[],
   shpT: string[],
   shpS: string[],
-  tpbF: i32[],
-  tpbI: i32[],
-  tpbA: i32[],
-  dbdN: i32[],
-  dbdA: i32[],
-  getN: i32[],
-  getE: boolean[],
   exN: string[],
   exR: string[],
   exP: string[],
@@ -5506,16 +5484,6 @@ export function pbStrs(xs: string[], from: i32): string[] {
   return out
 }
 
-function pbBools(xs: boolean[], from: i32): boolean[] {
-  const out: boolean[] = []
-  let i = from
-  while i < xs.length {
-    out.push(xs[i])
-    i = i + 1
-  }
-  return out
-}
-
 // `dst` with bank column `xs` appended moved by `d`, as `pbMvPush` would leave it; an empty
 // `dst` with no move takes a copy, since `pbSideTake` already proved the rows in range.
 function pbMvCat(dst: i32[], xs: i32[], hi: i32, d: i32): i32[] {
@@ -5545,29 +5513,29 @@ export function pbSideOpen(): i32[] {
     nodeToks.length,
     declNameTok.length,
     tplHole.length,
-    annTsNode.length,
-    callTaCall.length,
-    callTaNodes.length,
-    udTsNode.length,
-    declGpNode.length,
-    declGpName.length,
-    bodyTyDeclNode.length,
-    valueIfNodes.length,
-    funcDeclNodes.length,
+    pt.annTsNode.length,
+    pt.callTaCall.length,
+    pt.callTaNodes.length,
+    pt.udTsNode.length,
+    pt.declGpNode.length,
+    pt.declGpName.length,
+    pt.bodyTyDeclNode.length,
+    pt.valueIfNodes.length,
+    pt.funcDeclNodes.length,
     stmtBraceNodes.length,
     stmtBraceTails.length,
     braceNameStmts.length,
     recDupField.length,
-    fnTpBoundFn.length,
-    declBoundNode.length,
-    getDeclNodes.length,
+    pt.fnTpBoundFn.length,
+    pt.declBoundNode.length,
+    pt.getDeclNodes.length,
     extDeclVl.length,
     extGDeclNode.length,
     dgLossless.length,
     dgSpanIdx.length,
     dgCodeIdx.length,
     tsStack.length,
-    exportDeclOrder.length,
+    pt.exportDeclOrder.length,
     shapeRowNode.length,
   ]
 }
@@ -5583,8 +5551,8 @@ function pbGrew(len: i32, open: i32) {
 function pbExportsIn(from: i32, nb: i32, ne: i32): i32[] {
   const exps: i32[] = []
   let k = from
-  while k < exportDeclOrder.length {
-    const x = exportDeclOrder[k]
+  while k < pt.exportDeclOrder.length {
+    const x = pt.exportDeclOrder[k]
     const n = exps.length
     if x < nb || x >= ne || (n > 0 && exps[n - 1] >= x - nb) {
       return pbExportsScan(nb, ne)
@@ -5599,10 +5567,87 @@ function pbExportsScan(nb: i32, ne: i32): i32[] {
   const exps: i32[] = []
   let i = nb
   while i < ne {
-    if exportDeclNodes[i] ?? false { exps.push(i - nb) }
+    if pt.exportDeclNodes[i] ?? false { exps.push(i - nb) }
     i = i + 1
   }
   return exps
+}
+
+// A range of indices and the distance to move them; one outside the range marks the move bad.
+type PbShift = { lo: i32, hi: i32, d: i32 }
+
+// `xs[from..]` appended to `dst`, each index moved by `s`.
+function pbShiftPush(dst: i32[], xs: i32[], from: i32, s: PbShift) {
+  const tail = if from == 0 { xs } else { pbInts(xs, from) }
+  return pbMvPush(dst, tail, s.lo, s.hi, s.d)
+}
+
+// Where `pbSideOpen` holds each length `ptAppend` starts from.
+const PB_ANN = 8
+const PB_CTA = 9
+const PB_CTA_NODES = 10
+const PB_UD = 11
+const PB_GP = 12
+const PB_GP_NAME = 13
+const PB_BODY_TY = 14
+const PB_VALUE_IF = 15
+const PB_FUNC = 16
+const PB_TP_BOUND = 21
+const PB_DECL_BOUND = 22
+const PB_GET = 23
+
+// Appends to `dst` the rows of `src` past the lengths `o` holds, node indices moved by `nd` and
+// spelling roots by `sp`. Banking a module and replaying it are this one move, there and back.
+function ptAppend(
+  dst: ParseTables,
+  src: ParseTables,
+  o: i32[],
+  nd: PbShift,
+  sp: PbShift,
+) {
+  pbShiftPush(dst.annTsNode, src.annTsNode, o[PB_ANN], nd)
+  pbShiftPush(dst.annTsRoot, src.annTsRoot, o[PB_ANN], sp)
+  pbShiftPush(dst.annTsWritten, src.annTsWritten, o[PB_ANN], sp)
+  const c = o[PB_CTA_NODES]
+  const args: PbShift = {
+    lo: c,
+    hi: src.callTaNodes.length + 1,
+    d: dst.callTaNodes.length - c,
+  }
+  pbShiftPush(dst.callTaCall, src.callTaCall, o[PB_CTA], nd)
+  pbShiftPush(dst.callTaStart, src.callTaStart, o[PB_CTA], args)
+  pbIntPush(dst.callTaCount, pbInts(src.callTaCount, o[PB_CTA]))
+  pbShiftPush(dst.callTaNodes, src.callTaNodes, c, nd)
+  pbIntPush(dst.callTaEnds, pbInts(src.callTaEnds, c))
+  pbShiftPush(dst.udTsNode, src.udTsNode, o[PB_UD], nd)
+  pbShiftPush(dst.udTsRoot, src.udTsRoot, o[PB_UD], sp)
+  pbShiftPush(dst.udTsWritten, src.udTsWritten, o[PB_UD], sp)
+  const g = o[PB_GP_NAME]
+  const names: PbShift = {
+    lo: g,
+    hi: src.declGpName.length + 1,
+    d: dst.declGpName.length - g,
+  }
+  pbShiftPush(dst.declGpNode, src.declGpNode, o[PB_GP], nd)
+  strListAppend(dst.declGpBase, pbStrs(src.declGpBase, o[PB_GP]))
+  pbShiftPush(dst.declGpStart, src.declGpStart, o[PB_GP], names)
+  pbIntPush(dst.declGpCount, pbInts(src.declGpCount, o[PB_GP]))
+  strListAppend(dst.declGpName, pbStrs(src.declGpName, g))
+  pbShiftPush(dst.bodyTyDeclNode, src.bodyTyDeclNode, o[PB_BODY_TY], nd)
+  pbShiftPush(dst.valueIfNodes, src.valueIfNodes, o[PB_VALUE_IF], nd)
+  pbShiftPush(dst.funcDeclNodes, src.funcDeclNodes, o[PB_FUNC], nd)
+  pbShiftPush(dst.fnTpBoundFn, src.fnTpBoundFn, o[PB_TP_BOUND], nd)
+  pbIntPush(dst.fnTpBoundIx, pbInts(src.fnTpBoundIx, o[PB_TP_BOUND]))
+  pbShiftPush(dst.fnTpBoundAnn, src.fnTpBoundAnn, o[PB_TP_BOUND], nd)
+  pbShiftPush(dst.declBoundNode, src.declBoundNode, o[PB_DECL_BOUND], nd)
+  pbShiftPush(dst.declBoundAnn, src.declBoundAnn, o[PB_DECL_BOUND], nd)
+  pbShiftPush(dst.getDeclNodes, src.getDeclNodes, o[PB_GET], nd)
+  let i = o[PB_GET]
+  while i < src.getDeclExps.length {
+    dst.getDeclExps.push(src.getDeclExps[i])
+    i = i + 1
+  }
+  return 0
 }
 
 // The side-table rows the parse since `pbSideOpen` (`o`) appended, relative to its ranges.
@@ -5622,7 +5667,7 @@ export function pbSideTake(o: i32[]): PbSide {
   if nodeToks.length - o[5] != ne - nb { pbBad = true }
   pbGrew(declNameTok.length, o[6])
   pbGrew(tplHole.length, o[7])
-  pbGrew(valueIfNodes.length, o[15])
+  pbGrew(pt.valueIfNodes.length, o[15])
   pbGrew(shapeRowNode.length, o[31])
   const dntOn = declNameTok.length > o[6]
   if dntOn && o[6] > nb { pbBad = true }
@@ -5655,6 +5700,8 @@ export function pbSideTake(o: i32[]): PbSide {
     egN.push(extGNames[extGDeclLink[g]])
     g = g + 1
   }
+  const rows = newParseTables()
+  ptAppend(rows, pt, o, { lo: nb, hi: ne, d: -nb }, { lo: sb, hi: se, d: -sb })
   const s: PbSide = {
     ok: true,
     ntok: pbMvList(nodeToks, o[5], tb, te, -tb),
@@ -5667,37 +5714,7 @@ export function pbSideTake(o: i32[]): PbSide {
     tsS: pbMvList(tsKidStart, sb, kb, ke + 1, -kb),
     tsC: pbInts(tsKidCount, sb),
     tsKd: pbMvList(tsKids, kb, sb, se, -sb),
-    annN: pbMvList(annTsNode, o[8], nb, ne, -nb),
-    annR: pbMvList(annTsRoot, o[8], sb, se, -sb),
-    annW: pbMvList(annTsWritten, o[8], sb, se, -sb),
-    ctaC: pbMvList(callTaCall, o[9], nb, ne, -nb),
-    ctaS: pbMvList(
-      callTaStart,
-      o[9],
-      o[10],
-      callTaNodes.length + 1,
-      -o[10],
-    ),
-    ctaN: pbInts(callTaCount, o[9]),
-    ctaNd: pbMvList(callTaNodes, o[10], nb, ne, -nb),
-    ctaE: pbInts(callTaEnds, o[10]),
-    udN: pbMvList(udTsNode, o[11], nb, ne, -nb),
-    udR: pbMvList(udTsRoot, o[11], sb, se, -sb),
-    udW: pbMvList(udTsWritten, o[11], sb, se, -sb),
-    gpN: pbMvList(declGpNode, o[12], nb, ne, -nb),
-    gpB: pbStrs(declGpBase, o[12]),
-    gpS: pbMvList(
-      declGpStart,
-      o[12],
-      o[13],
-      declGpName.length + 1,
-      -o[13],
-    ),
-    gpC: pbInts(declGpCount, o[12]),
-    gpNm: pbStrs(declGpName, o[13]),
-    btd: pbMvList(bodyTyDeclNode, o[14], nb, ne, -nb),
-    vif: pbMvList(valueIfNodes, o[15], nb, ne, -nb),
-    fns: pbMvList(funcDeclNodes, o[16], nb, ne, -nb),
+    pt: rows,
     sbr: pbMvList(stmtBraceNodes, o[17], nb, ne, -nb),
     sbt: pbMvList(stmtBraceTails, o[18], nb, ne, -nb),
     bns: pbMvList(braceNameStmts, o[19], nb, ne, -nb),
@@ -5707,13 +5724,6 @@ export function pbSideTake(o: i32[]): PbSide {
     shpK: pbInts(shapeRowKind, o[31]),
     shpT: pbStrs(shapeRowTy, o[31]),
     shpS: pbStrs(shapeRowSubj, o[31]),
-    tpbF: pbMvList(fnTpBoundFn, o[21], nb, ne, -nb),
-    tpbI: pbInts(fnTpBoundIx, o[21]),
-    tpbA: pbMvList(fnTpBoundAnn, o[21], nb, ne, -nb),
-    dbdN: pbMvList(declBoundNode, o[22], nb, ne, -nb),
-    dbdA: pbMvList(declBoundAnn, o[22], nb, ne, -nb),
-    getN: pbMvList(getDeclNodes, o[23], nb, ne, -nb),
-    getE: pbBools(getDeclExps, o[23]),
     exN: pbStrs(extDeclVl, o[24]),
     exR: pbStrs(extDeclRet, o[24]),
     exP: exP,
@@ -5766,27 +5776,8 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
       pbIntPush(tplHole, s.tpl)
     }
   }
-  pbMvPush(annTsNode, s.annN, 0, nn, nb)
-  pbMvPush(annTsRoot, s.annR, 0, ns, sb)
-  pbMvPush(annTsWritten, s.annW, 0, ns, sb)
-  const cb = callTaNodes.length
-  pbMvPush(callTaCall, s.ctaC, 0, nn, nb)
-  pbMvPush(callTaStart, s.ctaS, 0, s.ctaNd.length + 1, cb)
-  pbIntPush(callTaCount, s.ctaN)
-  pbMvPush(callTaNodes, s.ctaNd, 0, nn, nb)
-  pbIntPush(callTaEnds, s.ctaE)
-  pbMvPush(udTsNode, s.udN, 0, nn, nb)
-  pbMvPush(udTsRoot, s.udR, 0, ns, sb)
-  pbMvPush(udTsWritten, s.udW, 0, ns, sb)
-  const gb = declGpName.length
-  pbMvPush(declGpNode, s.gpN, 0, nn, nb)
-  strListAppend(declGpBase, s.gpB)
-  pbMvPush(declGpStart, s.gpS, 0, s.gpNm.length + 1, gb)
-  pbIntPush(declGpCount, s.gpC)
-  strListAppend(declGpName, s.gpNm)
-  pbMvPush(bodyTyDeclNode, s.btd, 0, nn, nb)
-  pbMvPush(valueIfNodes, s.vif, 0, nn, nb)
-  pbMvPush(funcDeclNodes, s.fns, 0, nn, nb)
+  const all: i32[] = __array_new__(PB_GET + 1, 0)
+  ptAppend(pt, s.pt, all, { lo: 0, hi: nn, d: nb }, { lo: 0, hi: ns, d: sb })
   pbMvPush(stmtBraceNodes, s.sbr, 0, nn, nb)
   pbMvPush(stmtBraceTails, s.sbt, 0, nn, nb)
   pbMvPush(braceNameStmts, s.bns, 0, nn, nb)
@@ -5800,17 +5791,6 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
   pbIntPush(shapeRowKind, s.shpK)
   strListAppend(shapeRowTy, s.shpT)
   strListAppend(shapeRowSubj, s.shpS)
-  pbMvPush(fnTpBoundFn, s.tpbF, 0, nn, nb)
-  pbIntPush(fnTpBoundIx, s.tpbI)
-  pbMvPush(fnTpBoundAnn, s.tpbA, 0, nn, nb)
-  pbMvPush(declBoundNode, s.dbdN, 0, nn, nb)
-  pbMvPush(declBoundAnn, s.dbdA, 0, nn, nb)
-  pbMvPush(getDeclNodes, s.getN, 0, nn, nb)
-  let q = 0
-  while q < s.getE.length {
-    getDeclExps.push(s.getE[q])
-    q = q + 1
-  }
   pbExternPut(s, tb, nt, nb, nn)
   return 0
 }
