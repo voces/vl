@@ -3,13 +3,12 @@
 // one past each), the refusals, the subset rule against `parseF64`, the round trip over every i64
 // class plus 2,000 xorshift64 values, and the method / free call spellings. The expected column
 // was derived from the stated grammar `"-"? digit+` plus an inclusive range test in arbitrary
-// precision, not from the implementation; the round-trip decimals are pinned in
-// `support/int_roundtrip.txt` (the 17 named values, then the 2,000 random ones).
+// precision, not from the implementation; the random decimals are pinned as digests of BigInt's.
 
 import { fail, it } from "std:test"
 import { parseF64, parseI32, parseI64, toString } from "std:fmt"
-import { join, split } from "std:str"
-import { IoError, readTextFile } from "std:fs"
+import { join } from "std:str"
+import { nextBits, seedBits, wantDigests } from "./support/digest"
 
 // `[input, parseI64 answer, parseI32 answer]`; `NULL` is a refusal. The first 39 rows are the
 // accepted spellings, the rest are outside the grammar.
@@ -193,16 +192,6 @@ it("std:fmt: the integer grammar is a strict subset of parseF64's", () => {
   report("the integer grammar escaped parseF64's", bad, CASES.length)
 })
 
-const SEED: i64 = 88172645463325252
-let seed: i64 = SEED
-
-function nextBits(): i64 {
-  seed = seed ^ (seed << 13)
-  seed = seed ^ (seed >>> 7)
-  seed = seed ^ (seed << 17)
-  return seed
-}
-
 // i64 min has no decimal literal in VL (its magnitude overflows a positive i64 before any minus
 // applies), so the named values are spelled with the bound expressions the module itself uses.
 function fixedValues(): i64[] {
@@ -228,46 +217,34 @@ function fixedValues(): i64[] {
   ]
 }
 
-// `toString(n).parseI64() == n` for every i64, graded in two steps so a failure says which half
-// broke: the rendering must equal the pinned decimal, and the parse must read it back.
+const FIXED_TEXT = "0 1 -1 9 10 -10 2147483647 -2147483648 2147483648 -2147483649 9007199254740992 9007199254740993 -9007199254740993 9223372036854775807 9223372036854775806 -9223372036854775808 -9223372036854775807"
+
+// `toString(n).parseI64() == n` for every i64, and each rendering is the oracle's decimal, so a
+// failure says which half broke.
 it(
   "std:fmt: toString(n).parseI64() round-trips every i64 (min/max + 2000 random)",
   () => {
-    const txt = readTextFile("tests/vl/support/int_roundtrip.txt")
-    if txt is IoError { fail("could not read the pinned decimals: " + txt.msg) }
-    const wants = split(txt, "\n")
-    wants.pop()
-    const fixed = fixedValues()
-    const total = fixed.length + 2000
-    if wants.length != total {
-      fail(
-        "want "
-          + toString(total)
-          + " pinned values, got "
-          + toString(wants.length),
-      )
-    }
-    seed = SEED
-    const badRender: string[] = []
+    const values = fixedValues()
+    const fixed = values.length
+    seedBits()
+    while values.length < fixed + 2000 { values.push(nextBits()) }
+    const texts = values.map((n) => toString(n))
     const badParse: string[] = []
-    let i = 0
-    while i < total {
-      const n: i64 = if i < fixed.length { fixed[i] } else { nextBits() }
-      const rendered = toString(n)
-      if rendered != wants[i] {
-        badRender.push("n=" + wants[i] + " toString=" + rendered)
-      } else {
-        const back = show64(parseI64(rendered))
-        if back != rendered {
-          badParse.push(
-            "n=" + wants[i] + " rendered=" + rendered + " parsed=" + back,
-          )
-        }
-      }
-      i = i + 1
+    for s in texts {
+      const back = show64(parseI64(s))
+      if back != s { badParse.push("rendered=" + s + " parsed=" + back) }
     }
-    report("toString disagrees with the pinned decimals", badRender, total)
-    report("the round trip broke", badParse, total)
+    report("the round trip broke", badParse, texts.length)
+    const got = join(texts.slice(0, fixed), " ")
+    if got != FIXED_TEXT { fail("want " + FIXED_TEXT + "\ngot  " + got) }
+    wantDigests(
+      texts.slice(fixed, texts.length),
+      500,
+      [
+        4432142859358372887, 5501878204085134930, 1568139350326814253,
+        -7457477174874915348,
+      ],
+    )
   },
 )
 

@@ -143,7 +143,7 @@ construct starts at (`fitsAt`), not from its indent.
 
 - `tests/vl/fmt_props.test.vl` checks properties 1 to 3 over every `tests/cases` program, every
   `docs/spec` ```vl block (a multi-file block split at its `// file:` lines; a ```vl layout block
-  is skipped) and `tests/fixtures/fmt-comments/*.in`, and pins each fixture's formatted text
+  is skipped) and `tests/fixtures/fmt/*.in`, and pins each fixture's formatted text
   (`*.want`), which covers 4 and 5 for the trailing-comment, `;`-run, one-line chain, lambda and
   `match` shapes.
 - `compiler/driver.vl:formatSrc` re-parses every output, so a format that does not parse fails
