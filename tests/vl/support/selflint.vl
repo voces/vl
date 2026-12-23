@@ -1,0 +1,80 @@
+// `scripts/self-lint.vl` for the tests that grade the repo-internal lint rules on fixtures.
+
+import { fail } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Json, parseJson } from "std:json"
+import { ProcessOutput } from "std:process"
+import { build, env, vlIn } from "./harness"
+
+// One finding; `line`, `col` and `endCol` are 1-based.
+export type LintFinding = {
+  code: string,
+  severity: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+  message: string,
+}
+
+// The checkout this run tests.
+export function repoRoot(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let wasm = ""
+
+// Self-lint of `args` from `dir`, built on the first call into that call's `dir`.
+export function selfLintProc(dir: string, args: string[]): ProcessOutput {
+  if wasm == "" {
+    wasm = build(
+      repoRoot() + "/scripts/self-lint.vl",
+      dir + "/self-lint.wasm",
+      [],
+    )
+  }
+  const argv = ["run", wasm, "--"]
+  for a in args { argv.push(a) }
+  return vlIn(dir, argv)
+}
+
+// Self-lint's findings in the file `path`, run from `dir`, with this checkout's `compiler/` as the
+// declarations its rules know; fails the test when it does not run.
+export function selfLint(dir: string, path: string): LintFinding[] {
+  const r = selfLintProc(dir, ["--facts", repoRoot(), path])
+  const all = parseJson(decodeUtf8Lossy(r.stdout))
+  if r.code > 1 || !(all is Json[]) {
+    fail(
+      "self-lint \{path}: rc \{r.code}\n"
+        + decodeUtf8Lossy(r.stdout)
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const out: LintFinding[] = []
+  for d in all {
+    if !(d is { [string]: Json }) || text(d, "file") != path { continue }
+    out.push(
+      {
+        code: text(d, "code"),
+        severity: text(d, "severity"),
+        line: number(d, "line"),
+        col: number(d, "col"),
+        endCol: number(d, "endCol"),
+        message: text(d, "message"),
+      },
+    )
+  }
+  return out
+}
+
+function text(d: { [string]: Json }, key: string): string {
+  const v = d.get(key)
+  if v is string { return v }
+  fail("self-lint: a finding's `\{key}` is not a string")
+}
+
+function number(d: { [string]: Json }, key: string): i32 {
+  const v = d.get(key)
+  if v is f64 { return v as! i32 }
+  fail("self-lint: a finding's `\{key}` is not a number")
+}
