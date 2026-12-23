@@ -429,7 +429,8 @@ print(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
 > Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` changes what
-> a program means only where the body hands the parameter to a closed destination, below. A
+> a program means only where a literal, or a binding holding only a record literal, takes its type
+> from the body, below. A
 > function no call instances still builds because an unconstrained hole has one default, and it
 > applies here as it does everywhere else.
 
@@ -452,25 +453,59 @@ if s != null {
 
 > Why: A nullable place admits every instance's own type, so it holds no one type to bind.
 
-A hole parameter its body delivers to a closed destination of one representation is bound there
-at each call, ahead of its argument, and the argument is delivered at that type as at an
-annotated parameter: a literal argument is built at it ([records.md §T4.5](records.md#t4-5)).
-Such a destination is a call's parameter, an annotated binding or field, a declared result, or
-a slot of a fresh literal delivered to a closed type; one holding a hole, a type variable or an
-open `null` is not closed. The first destination that binds the parameter binds it, and every
-other must admit that type. A union of several representations other than a union of literals
-is a choice, not a destination that binds, and so is an assignment into a nullable place
-(above): there each call instances the function at its argument's own type. A function type
-does not bind a hole the body also meets at another function type, or calls at an arity or
-argument type it does not take. A declared `<T>` is never bound this way.
+A hole parameter keeps its argument's own type where its body can deliver that type. The delivery
+converts the value there and leaves the parameter alone, as a use of the other kind does for a
+literal binding ([types.md §T2.5](types.md#t2-5)).
+
+```vl
+function half(x) {
+  const m: f64 = x // converted here; `x` stays an i32
+  return x / 2
+}
+const n: i32 = 3
+print(half(n)) // prints 1
+print(half(3)) // prints 1
+print(half(3.0)) // prints 1.5
+```
+
+A fresh literal whose own type the *closed destination* does not admit is built at that destination
+instead, as at an annotated parameter: a list, record, number or function literal, or a binding
+that holds only a record literal ([records.md §T4.5](records.md#t4-5)). The parameter then has
+the destination's type. An existing value there is refused.
+
+A closed destination has one representation, and is a call's parameter, an annotated binding or
+field, a declared result, or a slot of a fresh literal delivered to a closed type; one holding a
+hole, a type variable or an open `null` is not closed. Only the first in the
+body is consulted: the parameter keeps its argument's type if that destination admits it, and
+otherwise the literal is built there. Every other must admit the resulting type. These are passed over:
+- a union of several representations, other than a union of literals or a type with `null`;
+- an assignment into a nullable place (above);
+- a function type, for a hole the body also meets at another function type, or calls at an arity
+  or argument type it does not take.
+
+A declared `<T>` is never bound by its body's destinations; its call binds it ([T9.6](#t9-6)).
 
 ```vl
 type W = { x: f64 }
-function widen(p) {
+function halfOf(p) {
   const w: W = p
-  return w.x
+  return p.x / 2 // the literal was built as a W
 }
-print(widen({ x: 1 })) // prints 1
+print(halfOf({ x: 3 })) // prints 1.5
+function first(l) {
+  const fs: f64[] = l
+  return l[0] / 2
+}
+print(first([3])) // prints 1.5
+```
+
+```vl
+function first(l) {
+  const fs: f64[] = l // refused: i32[] is not f64[]
+  return l[0] / 2
+}
+const xs: i32[] = [3]
+print(first(xs))
 ```
 
 ```vl
@@ -482,11 +517,17 @@ function widenT<T>(p: T): f64 {
 print(widenT({ x: 1 }))
 ```
 
-> Why: A hole has no declared type, so the first closed place its body hands it to is the only
-> statement of the type it needs, and binding there lets a literal argument be built at it. A
-> declared `<T>` promises a body that works at every type its callers pick, and that parametricity
-> is worth more than the two spellings agreeing. A union destination has no one type to bind, so
-> each call's argument decides it.
+> Why: A delivery on one line must not turn another line's integer division into a float one, so it
+> converts the value and leaves the parameter alone. A list or record is shared and cannot be
+> converted there, and a number whose type the destination does not admit has no implicit
+> conversion, so a literal of either is built at the type it will be delivered at. A declared `<T>`
+> promises a body that works at every type its callers pick, so its body never chooses its type.
+
+> Status: partial: at a destination that is not a plain number type, only a name with a type
+> annotation keeps its own type; any other argument takes the destination's.
+
+Open question: whether an integer literal argument takes the width of an `i64` its body delivers it to
+([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

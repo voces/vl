@@ -259,7 +259,7 @@ wasm-merge facade.wasm extern ua.wasm ua ub.wasm ub -o linked.wasm --rename-expo
 After the merge every call is direct and every global access uses the defining unit's global.
 No `extern` import is left.
 
-## Exported records and `--stable-layout`
+## Exported records
 
 An entry-module `export function` may take or return a record, a list or a union. A JS host
 gets each one as an opaque object: it can keep it, compare it with `===` and pass it back, but
@@ -269,6 +269,5 @@ it cannot read its fields.
 can reach, through fields, list elements and union members. A list of small records that no
 signature reaches may be stored as one array of their fields.
 
-If another wasm module links against your unit and reads records field by field, state it with
-`vl build -O --stable-layout` (or `-O3 --stable-layout`). Every `-O` build keeps these layouts,
-so the flag changes nothing in the module. It needs `-O` or `-O3`.
+So another wasm module can link against your unit and read those records field by field, whichever
+way each of the two is built.

@@ -3,8 +3,7 @@
 // `flatDecide` answers it once, over the IR of every function and start body, and `flatMarkReads`
 // says which fields each read of such a list needs.
 
-import { BinExpr, Member, nodeAt, unwrapParen } from "./ast"
-import { sharedFieldStorePlan } from "./emit_plan_union"
+import { Member, nodeAt } from "./ast"
 import {
   RList,
   RNullable,
@@ -23,12 +22,9 @@ import {
   rlElemHeap,
   rlElemNullable,
   sHeapIdx,
-  sSubbedAt,
-  sSuperAt,
-  variantHeap,
 } from "./emit_state"
-import { vidHeapIs } from "./emit_bytes"
 import { i32ListHas } from "./listutil"
+import { recHasKin, recTouched } from "./ir_rec_writes"
 import { rlElemTyIxAt, sFieldIndex } from "./emit_struct_order"
 import {
   FlatRow,
@@ -167,9 +163,6 @@ const READS_PER_STORE = 6
 // What the module does to the records at one heap. `ffWhole`: some read keeps or passes on the
 // record itself, where a boxed list hands over one reference.
 type Facts = {
-  ffWritten: boolean,
-  ffIdentity: boolean,
-  ffCrosses: boolean,
   ffFilled: boolean,
   ffWhole: boolean,
   ffReads: i32,
@@ -177,12 +170,10 @@ type Facts = {
 }
 
 // What the scan has found. `scFacts`: by record heap, and by `-1 - shape` for a record no heap is
-// known for, which speaks for every record of that shape. `scAnyWritten`: a field write names no
-// record this can find, so any may be written. `scByField`: by `function position * 256 + parameter
-// position`, whether the function only reads fields of it.
+// known for, which speaks for every record of that shape. `scByField`: by
+// `function position * 256 + parameter position`, whether the function only reads fields of it.
 type Scan = {
   scFacts: {[i32]: Facts},
-  scAnyWritten: boolean,
   scByField: {[i32]: boolean},
 }
 
@@ -237,15 +228,7 @@ function lanesOf(r: i32): i32 { return shapeOf(r) % 16 }
 function factsAt(sc: Scan, key: i32): Facts {
   const had = sc.scFacts[key]
   if had != null { return had }
-  const f: Facts = {
-    ffWritten: false,
-    ffIdentity: false,
-    ffCrosses: false,
-    ffFilled: false,
-    ffWhole: false,
-    ffReads: 0,
-    ffStores: 0,
-  }
+  const f: Facts = { ffFilled: false, ffWhole: false, ffReads: 0, ffStores: 0 }
   sc.scFacts[key] = f
   return f
 }
@@ -256,15 +239,6 @@ function factsOf(sc: Scan, r: i32): Facts | null {
   if s < 0 { return null }
   const h = recHeapOf(r)
   return factsAt(sc, if h >= 0 { h } else { -1 - s })
-}
-
-// Marks every record reachable from rep `r` as crossing the module's boundary.
-function crosses(sc: Scan, r: i32, seen: {[i32]: boolean}) {
-  if r < 0 || (seen[r] ?? false) { return }
-  seen[r] = true
-  const f = factsOf(sc, r)
-  if f != null { f.ffCrosses = true }
-  for k in repNodeKids(r) { crosses(sc, k, seen) }
 }
 
 // Marks every record reachable from rep `r` as read whole: `$conv` moves them, in a body no scan sees.
@@ -376,17 +350,6 @@ function stores(sc: Scan, r: i32) {
   if f != null { f.ffStores = f.ffStores + lanesOf(r) }
 }
 
-// A field write through a union of records writes each arm it names.
-function sharedWrite(sc: Scan, f: IrFn, r: RSharedFieldSet) {
-  const a = nodeAt(r.shAt)
-  const at = if a is BinExpr { unwrapParen(a.binLeft) } else { -1 }
-  const arms: i32[] = []
-  if at < 0 || sharedFieldStorePlan(at, f.irAt, arms, []) == 0 {
-    sc.scAnyWritten = true
-  }
-  for v in arms { factsAt(sc, variantHeap(v)).ffWritten = true }
-}
-
 function scan(sc: Scan, f: IrFn) {
   const u = unitOf(f)
   for n, id in f.irNodes {
@@ -394,12 +357,6 @@ function scan(sc: Scan, f: IrFn) {
     match n {
       SLet => scanRhs(sc, u, n.lRhs, n.lDst)
       SEffect => scanRhs(sc, u, n.efRhs, -1)
-      SSetField => {
-        const r = nonNull(irOpndRep(f, n.sfV))
-        const w = factsOf(sc, r)
-        if w != null { w.ffWritten = true }
-        else if !(repNodeAt(r) is RRecord) { sc.scAnyWritten = true }
-      }
       SListSet => stores(sc, elemOf(irOpndRep(f, n.lsV)))
       SForIn => reads(sc, u, irOpndRep(f, n.xfList), n.xfVar, true)
       // these hold no write, compare or read of a record: an arm's are nodes of its body
@@ -416,6 +373,7 @@ function scan(sc: Scan, f: IrFn) {
         SLoop |
         SRawOp |
         SReturn |
+        SSetField |
         STrap => {}
     }
   }
@@ -425,13 +383,6 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
   const f = u.fuFn
   const rep = if dst >= 0 { f.irVars[dst].vRep } else { -1 }
   match r {
-    RIdentityEq => {
-      for o in [r.ieL, r.ieR] {
-        const i = factsOf(sc, nonNull(irOpndRep(f, o)))
-        if i != null { i.ffIdentity = true }
-      }
-    }
-    RSharedFieldSet => sharedWrite(sc, f, r)
     RListGet => reads(sc, u, irOpndRep(f, r.lgV), dst, true)
     RListElem => reads(sc, u, irOpndRep(f, r.elV), dst, false)
     RArmElem => reads(sc, u, repNodeOfTy(r.aeTy), dst, false)
@@ -478,6 +429,7 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
       RHandPick |
       RHolderPick |
       RHoleOptBox |
+      RIdentityEq |
       RInitProgress |
       RIsStaged |
       RJoinNull |
@@ -519,6 +471,7 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
       RRel |
       RResultPick |
       RRetNull |
+      RSharedFieldSet |
       RSharedRead |
       RSimd |
       RStage |
@@ -563,7 +516,7 @@ export function flatMay(): boolean {
 // Whether something but a list of records at rep `e` uses backing `b`, or the record at heap `h`
 // is more than its fields.
 function shared(b: i32, h: i32, e: i32): boolean {
-  if vidHeapIs(h) || flatNamed(b) || mValKeyHasBack(b) { return true }
+  if flatNamed(b) || mValKeyHasBack(b) { return true }
   for q in 0 until rlBackIdx.length {
     if rlBackIdx[q] != b { continue }
     if rlElemNullable[q] != 0 || shapeOf(candidate(q)) != shapeOf(e) {
@@ -577,15 +530,10 @@ function shared(b: i32, h: i32, e: i32): boolean {
       return true
     }
   }
-  for x in 0 until sHeapIdx.length {
-    if sHeapIdx[x] == h && (sSuperAt(x) >= 0 || sSubbedAt(x)) { return true }
-  }
-  return false
+  return recHasKin(h)
 }
 
-function staysBoxed(f: Facts): boolean {
-  return f.ffWritten || f.ffIdentity || f.ffCrosses || f.ffFilled || f.ffWhole
-}
+function staysBoxed(f: Facts): boolean { return f.ffFilled || f.ffWhole }
 
 function hasBack(rows: FlatRow[], back: i32): boolean {
   for r in rows {
@@ -596,36 +544,29 @@ function hasBack(rows: FlatRow[], back: i32): boolean {
 
 // Decides the module's flat lists, before any function is lowered. `kept` is every function's IR
 // by position and `starts` every start body's; with one missing (`complete` false) no list is
-// flat. `exported` is the positions of the exported functions.
+// flat.
 export function flatDecide(
   kept: {[i32]: IrFn},
   starts: IrFn[],
   complete: boolean,
-  exported: i32[],
 ) {
   const rows: FlatRow[] = []
   if !complete || !flatMay() { return flatDecided(rows) }
-  const sc: Scan = { scFacts: Map(), scAnyWritten: false, scByField: Map() }
+  const sc: Scan = { scFacts: Map(), scByField: Map() }
   for pos, f in kept { noteParams(sc, pos, f) }
   for _pos, f in kept { scan(sc, f) }
   for f in starts { scan(sc, f) }
-  const seen: {[i32]: boolean} = Map()
-  for p in exported {
-    const f = kept[p]
-    if f == null { return flatDecided(rows) }
-    for v in f.irParams { crosses(sc, f.irVars[v].vRep, seen) }
-    crosses(sc, f.irRetRep, seen)
-  }
   for r in 0 until rlBackIdx.length {
     const e = candidate(r)
     const back = rlBackIdx[r]
-    if e < 0 || sc.scAnyWritten || hasBack(rows, back) { continue }
+    if e < 0 || hasBack(rows, back) { continue }
     const s = shapeOf(e)
     const own = factsAt(sc, rlElemHeap[r])
     const every = factsAt(sc, -1 - s)
     const loads = own.ffReads + every.ffReads
     if (
-      !staysBoxed(own)
+      !recTouched(rlElemHeap[r])
+      && !staysBoxed(own)
       && !staysBoxed(every)
       && loads <= READS_PER_STORE * own.ffStores
       && !shared(back, rlElemHeap[r], e)

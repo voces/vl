@@ -121,7 +121,7 @@ built-in by the receiver's type (`builtinMethodOn`), until every call it is aske
 rung, and the binder's declaration for a call with none, until a body is checked before its effects
 are summarised. `drwWalkMemberCall` also reads the receiver's type for a field, until every call it
 is asked of has a banked rung. `guardCallPlace` reads an open receiver's call by its name, as the
-last guard so named anywhere in the program, until each instance answers for its own call.
+last guard registered under the name the call's module binds, until each instance answers for its own call.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: member-call$" tests/cases/known`.
 

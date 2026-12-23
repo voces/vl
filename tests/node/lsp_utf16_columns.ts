@@ -163,7 +163,7 @@ test("utf16 columns: cross-file positions use the SIBLING's text", { skip: ignor
     const read = (key: string) => (key.endsWith("util.vl") ? util : undefined);
     const entryLine = `const z = "${p}${p}"; print(add(1, 2))`;
     const entry = `import { add } from "./util"\n${entryLine}\nprint(z)\n`;
-    const src = (await checker.importedNameSources(entry, KEY, read)).add;
+    const src = await checker.exportNamed(checker.resolveSpecifier("./util", KEY), "add", read);
     const declCol = utilLine.indexOf("add");
     eq(`[${p}] imported source`, src && [src.declLine, src.declCol, src.exportedName], [1, declCol, "add"]);
     const surface = checker.moduleSurface(util, src!.key);
