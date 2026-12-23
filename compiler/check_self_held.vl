@@ -1,18 +1,15 @@
 // Results that hold themselves: a function whose inferred result holds the result of its own call,
 // closed on the record, union or function that holds it.
 
-import { tErr } from "./check_relate_core"
+import { assignable, tErr } from "./check_relate_core"
 import {
-  T,
+  TY_NULL,
   TyArray,
   TyErr,
   TyFunc,
-  TyLit,
   TyMap,
-  TyNeg,
   TyNullable,
   TyObj,
-  TyPrim,
   TyUnion,
   TyVar,
   mkArrayTy,
@@ -27,22 +24,48 @@ import {
   tyMutBump,
   tyReachesCycle,
   tySame,
+  tySameKey,
   tyValOf,
 } from "./check_types"
 import { mkUnionTy, noteUnionMembers } from "./check_union_mint"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListEq, i32ListHas, i32ListIndexOf, strListEq } from "./listutil"
 
-// Whether two results are one type: `tySame`, or `tyEq` where both hold themselves, which no walk
-// of bounded depth can tell.
+// Whether two results are one type: `tySame`, or for two that hold themselves, which no walk of
+// bounded depth can tell, `tyEq` or each fitting the other where an element is unwritten. A part
+// still pending is an error, which fits any type.
 export function resultSame(a: i32, b: i32): boolean {
-  return tySame(a, b) || tyReachesCycle(a) && tyReachesCycle(b) && tyEq(a, b)
+  if tySame(a, b) { return true }
+  if !tyReachesCycle(a) || !tyReachesCycle(b) { return false }
+  return tyEq(a, b)
+    || !holdsErr(a) && !holdsErr(b) && assignable(a, b) && assignable(b, a)
+}
+
+function holdsErr(t: i32): boolean {
+  for x in rowsBelow(t) {
+    if tyAt(x) is TyErr { return true }
+  }
+  return false
 }
 
 // The result `inferred` of function row `fn`: the one its settle closed (`tied`) where a check of
 // the body only unrolled that once more. A result holding `fn` itself unrolls through its row.
 export function resultTied(fn: i32, tied: i32, inferred: i32): i32 {
   if tied < 0 || tied == inferred || !tyReachesCycle(tied) { return inferred }
-  return if tyHoldsRead(tied, fn) || !resultSame(inferred, tied) { inferred } else { tied }
+  return if hasSame(rowsBelow(tied), fn) || !resultSame(inferred, tied) { inferred } else { tied }
+}
+
+// Every row `t` holds, at any depth.
+function rowsBelow(t: i32): i32[] {
+  const out: i32[] = []
+  const todo: i32[] = []
+  tyChildrenOf(t, todo)
+  while todo.length > 0 {
+    const x = todo.pop()
+    if x < 0 || i32ListHas(out, x) { continue }
+    out.push(x)
+    tyChildrenOf(x, todo)
+  }
+  return out
 }
 
 function hasSame(ts: i32[], t: i32): boolean {
@@ -52,137 +75,278 @@ function hasSame(ts: i32[], t: i32): boolean {
   return false
 }
 
-// The members of `t` past those of union `read`, where `t` is a union of all of them and more;
-// `[]` where `t` is `read`, null where it is neither. A call of a generic reads a copy.
-function pastRead(t: i32, read: i32): i32[] | null {
-  if tySame(t, read) { return [] }
-  const u = tyAt(t)
-  const r = tyAt(read)
-  if !(u is TyUnion) || !(r is TyUnion) { return null }
-  for m in r.uMembers {
-    if !hasSame(u.uMembers, m) { return null }
+// Whether `a` and `b` are one type, an unwritten element in one being an unwritten one in the
+// other: a call reads its own copy of each.
+export function sameRead(a: i32, b: i32): boolean {
+  if a == b || unwritten(a) && unwritten(b) { return true }
+  if a < 0 || b < 0 { return false }
+  if tySame(a, b) || tyReachesCycle(a) { return resultSame(a, b) }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  if x is TyErr && y is TyErr { return true }
+  if x is TyArray && y is TyArray { return sameRead(tyElemOf(x), tyElemOf(y)) }
+  if x is TyMap && y is TyMap {
+    return sameRead(tyKeyOf(x), tyKeyOf(y)) && sameRead(tyValOf(x), tyValOf(y))
   }
-  const rest: i32[] = []
-  for m in u.uMembers {
-    if !hasSame(r.uMembers, m) { rest.push(m) }
+  if x is TyObj && y is TyObj {
+    if !strListEq(x.objFieldNames, y.objFieldNames) { return false }
+    for i in 0 until x.objFieldTypes.length {
+      if !sameRead(x.objFieldTypes[i], y.objFieldTypes[i]) { return false }
+    }
+    return true
   }
-  return rest
+  if x is TyFunc && y is TyFunc {
+    return i32ListEq(x.fnParamTypes, y.fnParamTypes)
+      && sameRead(x.fnRet, y.fnRet)
+  }
+  const ms = membersOf(a)
+  const ns = membersOf(b)
+  if ms.length != ns.length || ms.length < 2 { return false }
+  for m in ms {
+    if !hasRead(ns, m) { return false }
+  }
+  return true
 }
 
-// Whether `t` holds `read` as a part.
-export function tyHoldsRead(t: i32, read: i32): boolean {
-  const seen: i32[] = [t]
-  const todo: i32[] = []
-  tyChildrenOf(t, todo)
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x < 0 || i32ListHas(seen, x) { continue }
-    if pastRead(x, read) != null { return true }
-    seen.push(x)
-    tyChildrenOf(x, todo)
+// Whether element `t` is open, or the slot variable of a list no write reached.
+function unwritten(t: i32): boolean { return t < 0 || tyAt(t) is TyVar }
+
+function hasRead(ts: i32[], t: i32): boolean {
+  for x in ts {
+    if sameRead(x, t) { return true }
   }
   return false
 }
 
-// The rows a knot fills once its own row is known, each beside the row it copies.
-type KnotRows = { rows: i32[], of: i32[] }
-
-// `now` with each part that is `read` made `now` itself, or -1 where one is reached through no
-// record, union or function.
-export function tyKnot(now: i32, read: i32): i32 {
-  const k: KnotRows = { rows: [], of: [] }
-  const u = tyAt(now)
-  let top = -1
-  if u is TyUnion {
-    const ms: i32[] = []
-    top = mkUnionTy(ms)
-    for m in u.uMembers { ms.push(knotCopy(m, read, top, k)) }
-    if i32ListHas(ms, -1) { return -1 }
-    noteUnionMembers(ms)
-    tyMutBump(top, -1)
-  } else {
-    top = knotCopy(now, read, -1, k)
+// The members of `t`, `null` among them; `t` alone where it is no union.
+function membersOf(t: i32): i32[] {
+  if t < 0 { return [t] }
+  const x = tyAt(t)
+  if x is TyUnion {
+    const out: i32[] = []
+    for m in x.uMembers {
+      for y in membersOf(m) { out.push(y) }
+    }
+    return out
   }
-  if top < 0 { return -1 }
+  if !(x is TyNullable) { return [t] }
+  const inner = membersOf(x.nInner)
+  inner.push(TY_NULL)
+  return inner
+}
+
+// One closing of result `now` over the result `read` its round's own calls gave: the members of
+// each, those of `read` this round replaced, the rows made (each beside the row it copies), the
+// unions made (each beside its members), and the lists and maps being copied.
+export type Knot = {
+  now: i32[],
+  read: i32[],
+  gone: i32[],
+  rows: i32[],
+  of: i32[],
+  joins: i32[],
+  joinOf: i32[][],
+  on: i32[],
+}
+
+export function knotOf(now: i32, read: i32): Knot {
+  const ns = membersOf(now)
+  const rs = membersOf(read)
+  const gone: i32[] = []
+  for r in rs {
+    if tyIsCompound(r) && !hasRead(ns, r) { gone.push(r) }
+  }
+  return {
+    now: ns,
+    read: rs,
+    gone: gone,
+    rows: [],
+    of: [],
+    joins: [],
+    joinOf: [],
+    on: [],
+  }
+}
+
+function tyIsCompound(t: i32): boolean {
+  if t < 0 { return false }
+  const x = tyAt(t)
+  return x is TyObj || x is TyFunc || x is TyArray || x is TyMap
+}
+
+// Whether `t` is the read result, or what a test, a `??` or a join made of it: it holds every
+// member, or one this round replaced.
+function isRead(t: i32, k: Knot): boolean {
+  const ms = membersOf(t)
+  for g in k.gone {
+    if hasRead(ms, g) { return true }
+  }
+  for r in k.read {
+    if !hasRead(ms, r) { return false }
+  }
+  return true
+}
+
+// Whether `t` holds the read result as a part.
+export function tyHoldsRead(t: i32, k: Knot): boolean {
+  for x in rowsBelow(t) {
+    if isRead(x, k) { return true }
+  }
+  return false
+}
+
+// The new result with each part that is the read one made the same part of itself, or -1 where a
+// part is reached through no record, union or function.
+export function tyKnot(k: Knot): i32 {
+  const top = knotRow(k.now, k)
   let i = 0
-  while i < k.rows.length {
+  let j = 0
+  while i < k.rows.length || j < k.joins.length {
+    if j < k.joins.length {
+      const u = tyAt(k.joins[j])
+      for s in k.joinOf[j] {
+        const m = knotMember(s, k)
+        if m == KNOT_NONE { return -1 }
+        if u is TyUnion { u.uMembers.push(m) }
+      }
+      if u is TyUnion { noteUnionMembers(u.uMembers) }
+      tyMutBump(k.joins[j], -1)
+      j = j + 1
+      continue
+    }
     const o = tyAt(k.rows[i])
     if o is TyObj {
       for f in 0 until o.objFieldTypes.length {
-        o.objFieldTypes[f] = knotCopy(o.objFieldTypes[f], read, top, k)
+        o.objFieldTypes[f] = knotCopy(o.objFieldTypes[f], k)
       }
-      // A record in its own field has no first value to build.
-      if i32ListHas(o.objFieldTypes, -1)
-        || tyAt(top) is TyObj && i32ListHas(o.objFieldTypes, top) {
-        return -1
-      }
+      if i32ListHas(o.objFieldTypes, KNOT_NONE) { return -1 }
     } else if o is TyFunc {
-      o.fnRet = knotCopy(o.fnRet, read, top, k)
-      if o.fnRet < 0 { return -1 }
+      o.fnRet = knotCopy(o.fnRet, k)
+      if o.fnRet == KNOT_NONE { return -1 }
     }
     tyMutBump(k.rows[i], -1)
     i = i + 1
   }
-  return top
+  return if top == KNOT_NONE { -1 } else { top }
 }
 
-function knotCopy(t: i32, read: i32, top: i32, k: KnotRows): i32 {
-  const rest = pastRead(t, read)
-  if rest != null {
-    const u = if top < 0 { null } else { tyAt(top) }
-    if u == null || rest.length == 0 { return top }
-    if u is TyUnion {
-      // A member list still being filled has no members to join.
-      if u.uMembers.length == 0 { return -1 }
-      for m in u.uMembers { rest.push(m) }
-    } else {
-      rest.push(top)
-    }
-    return mkUnionTy(rest)
+// The answer for a part no row can close.
+const KNOT_NONE = -9
+
+// `t`'s own members in the new result: a read one's stand for the new members, less those a test
+// took out.
+function partMembers(t: i32, k: Knot): i32[] {
+  const ms = membersOf(t)
+  if !isRead(t, k) { return ms }
+  const cut: i32[] = []
+  for r in k.read {
+    if !hasRead(ms, r) { cut.push(r) }
   }
-  if !tyHoldsRead(t, read) { return t }
+  const out: i32[] = []
+  for m in ms {
+    const put = if hasRead(k.read, m) { k.now } else { [m] }
+    for n in put {
+      if !hasRead(cut, n) && !hasSame(out, n) { out.push(n) }
+    }
+  }
+  return out
+}
+
+function knotCopy(t: i32, k: Knot): i32 {
+  if t < 0 || !isRead(t, k) && !tyHoldsRead(t, k) { return t }
+  return knotRow(partMembers(t, k), k)
+}
+
+// The row of a value of any of `ms`, a union's filled once every row it needs is made.
+function knotRow(ms: i32[], k: Knot): i32 {
+  const vs: i32[] = []
+  for m in ms {
+    if m != TY_NULL { vs.push(m) }
+  }
+  let row = -1
+  if vs.length == 1 {
+    row = knotMember(vs[0], k)
+    if row == KNOT_NONE { return row }
+  } else {
+    for i in 0 until k.joins.length {
+      if i32ListEq(k.joinOf[i], vs) { row = k.joins[i] }
+    }
+    if row < 0 {
+      const none: i32[] = []
+      row = mkUnionTy(none)
+      k.joins.push(row)
+      k.joinOf.push(vs)
+    }
+  }
+  return if vs.length < ms.length { mkNullableTy(row) } else { row }
+}
+
+// The copy of `t`, no union and not the read result itself.
+function knotMember(t: i32, k: Knot): i32 {
+  if t < 0 || !tyHoldsRead(t, k) { return t }
   const at = i32ListIndexOf(k.of, t)
   if at >= 0 { return k.rows[at] }
+  if i32ListHas(k.on, t) { return KNOT_NONE }
   const x = tyAt(t)
-  match x {
-    TyObj => {
-      const names: string[] = [...x.objFieldNames]
-      const tys: i32[] = [...x.objFieldTypes]
-      const o = mkObjTy(names, tys)
-      k.rows.push(o)
-      k.of.push(t)
-      return o
-    }
+  let row = KNOT_NONE
+  if x is TyObj {
+    const names: string[] = [...x.objFieldNames]
+    const tys: i32[] = [...x.objFieldTypes]
+    row = mkObjTy(names, tys)
+  } else if x is TyFunc {
     // A lambda's row is this round's own, so its result is written in place.
-    TyFunc => {
-      if !tyHoldsRead(x.fnRet, read) && pastRead(x.fnRet, read) == null {
-        return -1
-      }
-      k.rows.push(t)
-      k.of.push(t)
-      return t
+    if tyHoldsRead(x.fnRet, k) || isRead(x.fnRet, k) { row = t }
+  } else {
+    k.on.push(t)
+    if x is TyArray {
+      const e = knotCopy(tyElemOf(x), k)
+      if e != KNOT_NONE { row = mkArrayTy(e) }
+    } else if x is TyMap {
+      const v = knotCopy(tyValOf(x), k)
+      if v != KNOT_NONE { row = mkMapOf(x, tyKeyOf(x), v) }
     }
-    TyArray => {
-      const e = knotCopy(tyElemOf(x), read, top, k)
-      return if e < 0 { -1 } else { mkArrayTy(e) }
-    }
-    TyMap => {
-      const v = knotCopy(tyValOf(x), read, top, k)
-      return if v < 0 { -1 } else { mkMapOf(x, tyKeyOf(x), v) }
-    }
-    TyNullable => {
-      const e = knotCopy(x.nInner, read, top, k)
-      return if e < 0 { -1 } else { mkNullableTy(e) }
-    }
-    TyUnion => {
-      const ms: i32[] = []
-      for m in x.uMembers { ms.push(knotCopy(m, read, top, k)) }
-      return if i32ListHas(ms, -1) { -1 } else { mkUnionTy(ms) }
-    }
-    TyPrim | TyVar | TyLit | TyNeg | TyErr => {
-      return -1
+    k.on.pop()
+    return row
+  }
+  if row >= 0 {
+    k.rows.push(row)
+    k.of.push(t)
+  }
+  return row
+}
+
+// How often one kind of row (`tySameKey`) nests in itself on one path through `t`: what a result
+// that wraps its own call without end adds to each round.
+export function tyNesting(t: i32): i32 {
+  const keys: i32[] = []
+  for x in [t, ...rowsBelow(t)] {
+    if tyIsCompound(x) && !i32ListHas(keys, tySameKey(x)) {
+      keys.push(tySameKey(x))
     }
   }
+  let most = 0
+  for key in keys {
+    const n = nestOf(t, key, Map())
+    if n > most { most = n }
+  }
+  return most
+}
+
+function nestOf(t: i32, key: i32, memo: Map<i32, i32>): i32 {
+  if t < 0 { return 0 }
+  const had = memo.get(t)
+  if had != null { return had }
+  memo.set(t, 0)
+  const cs: i32[] = []
+  tyChildrenOf(t, cs)
+  let most = 0
+  for c in cs {
+    const n = nestOf(c, key, memo)
+    if n > most { most = n }
+  }
+  if tyIsCompound(t) && tySameKey(t) == key { most = most + 1 }
+  memo.set(t, most)
+  return most
 }
 
 // The refusal of function `name`, whose inferred result holds the result of its own call.

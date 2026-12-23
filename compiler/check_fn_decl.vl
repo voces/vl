@@ -362,7 +362,14 @@ import {
   tyToStr,
 } from "./check_types"
 import { noteOpenUnionRows } from "./check_hole_links"
-import { resultSame, tyHoldsRead, tyKnot } from "./check_self_held"
+import {
+  knotOf,
+  resultSame,
+  sameRead,
+  tyHoldsRead,
+  tyKnot,
+  tyNesting,
+} from "./check_self_held"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { wsBodyErr } from "./check_width"
 import { fnDeclIx, fnInferKey } from "./check_write_scan"
@@ -573,12 +580,12 @@ function groupMemberNamed(cyc: i32[], name: string, nested: boolean): i32 {
 
 // Puts member `dIx`'s return back to pending, so its next round infers it afresh.
 function settleReset(dIx: i32, nested: boolean) {
+  settledMemo[dIx] = -1
   if !nested {
     const d = nodeAt(dIx)
     if d is FuncDecl { resetReturnPending(d.fnName) }
     return 0
   }
-  settledMemo[dIx] = -1
   const b = declTyOf(dIx)
   if b >= 0 && b < T.tys.length {
     const bt = tyAt(b)
@@ -611,7 +618,7 @@ function blockCycleGroup(fnIx: i32): i32[] {
 
 // Infers declaration `dIx`'s return, then re-infers it against the return the last round left
 // until a round's self-calls read the return it produced, none read it, the return stops
-// moving, or it is open on a hole (a call site decides that one); at most 2000 rounds. A
+// moving, or it is open on a hole (a call site decides that one). A
 // top-level declaration whose return is already resolved is left alone.
 function settleOne(dIx: i32, nested: boolean) {
   const dn = nodeAt(dIx)
@@ -619,11 +626,10 @@ function settleOne(dIx: i32, nested: boolean) {
   if !nested && settledRetOf(dIx, false) != -2 { return 0 }
   const saved = settleCell
   let going = true
-  let rounds = 0
   let last = -2
   let tied = false
-  while going && rounds < 2000 {
-    rounds = rounds + 1
+  let grew = false
+  while going {
     settleCellSet({ fnIx: dIx, read: -1 })
     if nested {
       checkFuncDeclNodeReal(dn, dIx)
@@ -637,24 +643,27 @@ function settleOne(dIx: i32, nested: boolean) {
     going = moved
       && !open
       && (read == -3 || (read >= 0 && (now < 0 || !resultSame(read, now))))
-    // A round whose result holds the one it read holds itself, and is closed once (`tyKnot`).
-    if going
-      && read >= 0
-      && last >= 0
-      && tySame(read, last)
-      && tyHoldsRead(now, read) {
-      const knot = if tied { -1 } else { tyKnot(now, read) }
-      tied = true
-      if knot < 0 {
-        settledMemo[dIx] = TY_ERR
-        going = false
+    // A round whose result holds the one it read is closed on itself once (`tyKnot`). One that
+    // moves again after that, or that twice running nests deeper and holds no read, never ends.
+    if going && read >= 0 && last >= 0 && sameRead(read, last) {
+      const k = knotOf(now, read)
+      const holds = tyHoldsRead(now, k)
+      const grows = tyNesting(now) > tyNesting(read)
+      if tied || holds || grows && grew {
+        last = if tied || !holds { -1 } else { tyKnot(k) }
+        tied = true
+        if last < 0 {
+          last = TY_ERR
+          settledMemo[dIx] = TY_ERR
+          going = false
+        }
+        const opens: i32[] = []
+        openMemberRows(last, opens)
+        noteOpenUnionRows(opens)
+        settleRetPut(dIx, last)
+        continue
       }
-      last = if knot < 0 { TY_ERR } else { knot }
-      const opens: i32[] = []
-      openMemberRows(last, opens)
-      noteOpenUnionRows(opens)
-      settleRetPut(dIx, last)
-      continue
+      grew = grows
     }
     // A round that only unrolled the closed result once more leaves it as it was closed.
     if tied && !going && now >= 0 && last >= 0 && resultSame(now, last) {
