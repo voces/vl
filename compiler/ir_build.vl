@@ -99,6 +99,7 @@ import {
   convSpine,
   convSplits,
   convTakes,
+  eqArmTags,
   eqRepClaimed,
   eqRepElem,
   eqRepKind,
@@ -116,7 +117,6 @@ import {
   injectRecPlan,
   recArmTagIn,
   tagOfTy,
-  unionArmOf,
   unionArmOfTy,
   unionBankRetagOf,
 } from "./ir_union"
@@ -647,6 +647,7 @@ import {
   intSwitchMayLower,
   intSwitchPlanOf,
   irEnvCached,
+  isArmTagOf,
   isDecidedFalse,
   keptDeclStoresNothing,
   letStoresGenericAliasCore,
@@ -857,7 +858,6 @@ import {
   recCopyCrossesTag,
   recCopyDstTyAt,
   recCopyRowAt,
-  unionBoxTyOfRead,
 } from "./emit_plan_coerce"
 import {
   EmptyFitArmsPlan,
@@ -4017,7 +4017,7 @@ function storedBoxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   const ta: TagIsArm = if arm == "armTag" { tagIsArmOf(ix, n, ibFnIx) } else { "none" }
   const vi = if arm == "variant" { isVariantTagPlain(ix, ibFnIx) } else { -1 }
   const memTa = ta == "memStruct" || ta == "memVariant" || ta == "memNarrow"
-  const tag = if ta == "identBox" || ta == "box" || memTa { isArmTagOf(ix, n) } else if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 }
+  const tag = if ta == "identBox" || ta == "box" || memTa { isArmTagOf(ix, n, ibFnIx) } else if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 }
   storageReadLeave(mark)
   // Any other rung is the ordinary one, its receiver read at the storage legacy marks, as is a
   // variant with no plain tag, whose row or chain the ordinary rung tests.
@@ -4170,21 +4170,6 @@ function rawBoxVar(r: i32): i32 {
   return v
 }
 
-// The tag box-tag `is` test `ix` compares, or -1: its pattern's, or for a list type no other member
-// is stored as, the tag its lists ride in the receiver's box (`unionArmOfTy`).
-function isArmTagOf(ix: i32, n: IsExpr): i32 {
-  const p = isArmPatTy(ix, n, ibFnIx)
-  const u = unionBoxTyOfRead(n.isObj, ibFnIx)
-  const t = isArmTagOfTy(p)
-  if p < 0 || u < 0 || !(tyAt(p) is TyArray) { return t }
-  for m in tyMembersOrSelf(nonNullTy(u)) {
-    if m >= 0 && repNodeOfTy(m) == repNodeOfTy(p) && isArmTagOfTy(m) != t {
-      return t
-    }
-  }
-  return unionArmOfTy(repNodeOfTy(u), p)?.uaTag ?? t
-}
-
 // The tag box test `ix` compares at rung `arm`: variant row `vi`'s tag, or the pattern's arm tag
 // at `tagIsArmOf`'s answer `ta`: a box value's, a record's box field's, or a local box's read raw
 // (`identBox`). `tagAbsent` never reaches here: it is `isTagAbsentTest`'s.
@@ -4210,7 +4195,7 @@ function boxTestTagOf(
     || ta == "memNarrow"
     || ta == "memVariant"
   ) {
-    return isArmTagOf(ix, n)
+    return isArmTagOf(ix, n, ibFnIx)
   }
   if ta != "identBox" {
     irBMiss("is arm tag " + ta)
@@ -4227,7 +4212,7 @@ function boxTestTagOf(
     irBMiss("is box not a local")
     return 0
   }
-  return isArmTagOf(ix, n)
+  return isArmTagOf(ix, n, ibFnIx)
 }
 
 // Whether rep `r` holds a literal union's id, the `K | null` niche's bits: that niche, or `K` a
@@ -14051,7 +14036,7 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
     if slot >= 0 && unionHasRefArrayArmSlot(unionTy, slot) {
       const rl: HoleBox = {
         hbArm: "refList",
-        hbKind: refArrSlotTag(slot),
+        hbKind: refArrSlotTag(slot, mt),
         hbSrc: -1,
       }
       return rl
@@ -14328,9 +14313,9 @@ function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
     }
     return true
   }
-  const arm = unionArmOf(dst, src)
+  const tags = eqArmTags(dst, src)
   const tag = listOpTag(op)
-  return arm != null && tag >= 0 && arm.uaTag != tag
+  return tags.length > 0 && tag >= 0 && !i32ListHas(tags, tag)
 }
 
 // The tag box op `op` writes for a list; -1 where it names none.
@@ -19426,7 +19411,7 @@ function optFieldTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   if readOwesNonNullRecover(m.omObj, ibFnIx) {
     return irBMiss("is optional field recover")
   }
-  const tag = isArmTagOf(ix, n)
+  const tag = isArmTagOf(ix, n, ibFnIx)
   if tag < 0 { return irBMiss("is optional field tag") }
   const v = irBExpr(b, m.omObj)
   if ibMiss != "" { return v }
