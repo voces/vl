@@ -199,6 +199,11 @@ once or a labelled block still views, and adoption (`heldListElemAdopt`) shares 
 keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
+A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
+`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
+only where both value types share one storage (`listWidenMap` in `compiler/check_fit_rules.vl`).
+`mkMapOf` rebuilds a map type with its mark; `mkMapTy` makes a mutable one.
+
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
 

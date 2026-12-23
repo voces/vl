@@ -363,7 +363,7 @@ refuses for a writable field, and promise not to write them.
 `readonly R` is `R` with every field marked read-only. It is shallow: it covers `R`'s own fields,
 not the fields of a record inside `R`. One rule covers every container: `readonly` marks the
 container's own slots, which are a record's fields, a list's elements and length ([T6.2](#t6-2)), a
-map's entries and a set's members.
+map's entries and a set's members ([T7.5](#t7-5)).
 
 A record whose field `foo` holds an `S` may be delivered where `{ readonly foo: T }` is expected
 when an `S` converts to a `T`, and never the reverse. An existing record is not delivered to a
@@ -374,7 +374,7 @@ built, and a position that cannot be specialised (a mixed list, a function-typed
 record field) is refused. A write through a read-only field is refused at the write. This gives
 [T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
 
-> Status: partial: `readonly` applies only to lists; a read-only field and `readonly R` are parse errors.
+> Status: partial: `readonly` applies only to lists, maps and sets; a read-only field is a parse error and `readonly R` of a record is refused.
 
 ```vl
 // diverges: see Status
@@ -844,13 +844,10 @@ xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a rea
 ```
 
 ```vl
-const xs: (readonly i32)[] = [1] // refused: `readonly` describes a list — write `readonly T[]`
+const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map or a set
 ```
 
-> Status: partial: `readonly` before an alias of a list type is refused.
-
 ```vl
-// diverges: see Status
 type L = i32[]
 function f(xs: readonly L): i32 { return xs[0] }
 print(f([1])) // prints 1
@@ -1029,3 +1026,50 @@ print(s.length) // prints 1
 
 > Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
 > `length` takes no parentheses because it is O(1) and read-only.
+
+<a id="t7-5"></a>**T7.5** A map widens as a list does ([T6.2](#t6-2)): a mutable map never, a `readonly`
+map where its values read in place.
+
+- A mutable `{[K]: S}` is not a `{[K]: T}` for any `S` other than `T`, whether or not anything
+  writes to it and whether or not the two values are stored alike. The exception for a list of a
+  narrower record ([T4.6](#t4-6)) holds for a map's values too.
+- `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later write to the
+  map shows in the view. It takes a `{[K]: S}` when each `S` reads as a `T` in place, and is never
+  delivered to a mutable map.
+- A write through the view (`m[k] = v`, `set`, `delete`, `clear`) is refused.
+- The key type never widens, `readonly` or not. `readonly Set<T>` therefore takes only a `Set<T>`,
+  and promises not to call `add`, `delete` or `clear`.
+- An empty `Map()` or `Set()` nothing annotates is still open ([T7.2](#t7-2)), so it is built at the
+  type it is delivered to.
+
+```vl
+const m: {[string]: string} = Map()
+const w: {[string]: string | null} = m // refused: … a container never widens implicitly, and only a readonly map is covariant
+```
+
+```vl
+function count(x: readonly {[string]: string | null}): i32 { return x.length }
+const m: {[string]: string} = Map()
+const v: readonly {[string]: string | null} = m
+m["a"] = "x"
+print(v["a"] ?? "-") // prints x
+print(count(m)) // prints 1
+```
+
+```vl
+function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignment writes the map, and readonly {[string]: i32} is a read-only view
+```
+
+```vl
+// diverges: see Status
+const m: {[string]: i32} = Map()
+m["a"] = 1
+const v: readonly {[string]: f64} = m
+print((v["a"] ?? 0.0) / 2.0) // prints 0.5
+```
+
+> Status: partial: a value that reads in place but is stored differently (`i32` as `f64`, a record as a union holding it or as a narrower record) is refused in a `readonly` map.
+
+> Why: One rule for lists and maps means a reader need not know how a value is stored or search for
+> writes to tell whether a delivery is allowed. A key is looked up as well as read, and a lookup
+> compares at the key's own type.

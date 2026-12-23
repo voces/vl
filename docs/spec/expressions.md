@@ -356,9 +356,9 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 <a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
 pointing at `==`. `==` on two function values is refused, pointing at `===`
-([functions.md §T8.4](functions.md#t8-4)). A list delivered as a `readonly` list is a view of it,
-not a copy ([records.md §T6.2](records.md#t6-2)), so the view is `===` to that list and to every
-other view of it; a different list with equal elements is not.
+([functions.md §T8.4](functions.md#t8-4)). A list or map delivered as `readonly` is a view of it,
+not a copy ([records.md §T6.2](records.md#t6-2), [§T7.5](records.md#t7-5)), so the view is `===` to
+the original and to every other view of it; a different one with equal contents is not.
 
 ```vl
 const ns: i32[] = [1, 2]
