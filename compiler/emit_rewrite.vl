@@ -258,6 +258,7 @@ import {
   fnStmts,
   fnValUsed,
   gSharedMemPages,
+  globalStmts,
   lvExitLoops,
   startStmts,
   uVariants,
@@ -3730,9 +3731,11 @@ let cboxLateWritten: {[i32]: i32} = Map()
 // The guard a nested function's write to a late cell owes before its statement, and that write.
 let cboxPendingGuard = -1
 let cboxPendingWrite = -1
-// The nested function declaration each capture is read in, beside `cboxCapOrd`.
-let cboxCapFn: i32[] = []
 let cboxFnIx = -1
+// Each function a block of the frame declares, with the arm its block sits in, or `CBOX_FN_SEEN`
+// once it is scanned.
+const CBOX_FN_SEEN = -2
+let cboxFnArms: {[i32]: i32} = Map()
 let cboxAsgHead: {[i32]: i32} = Map()
 let cboxAsgNext: i32[] = []
 let cboxAsgOrd: i32[] = []
@@ -3784,8 +3787,8 @@ function cboxFrameReset() {
   cboxCapOrd = []
   cboxCapLoop = []
   cboxCapArm = []
-  cboxCapFn = []
   cboxFnIx = -1
+  cboxFnArms = Map()
   cboxAsgHead = Map()
   cboxAsgNext = []
   cboxAsgOrd = []
@@ -3797,10 +3800,11 @@ function cboxFrameReset() {
 }
 
 // Lists the binding declared at `decl`, of kind `kind`, among the frame's own, declared in the
-// current loop.
+// current loop. A nested function that captured it already can run before the declaration, which
+// `cboxDletSeen` marks as 2.
 function cboxDeclare(kind: i32, decl: i32, dlets: i32[]) {
   if decl < 0 || (cboxDletSeen[decl] ?? 0) != 0 { return 0 }
-  cboxDletSeen[decl] = 1
+  cboxDletSeen[decl] = if cboxCapHead.has(decl) { 2 } else { 1 }
   dlets.push(decl)
   cboxKind[decl] = kind
   cboxDeclLoop[decl] = cboxLoopAt
@@ -3822,14 +3826,13 @@ function cboxLoopClose() {
 // Records that the nested function being scanned reads the binding declared at `d`, once per
 // function.
 function cboxNoteCap(d: i32) {
-  if d < 0 || (cboxCapSeen[d] ?? -1) == cboxFnOrd { return 0 }
-  cboxCapSeen[d] = cboxFnOrd
+  if d < 0 || (cboxCapSeen[d] ?? -1) == cboxFnIx { return 0 }
+  cboxCapSeen[d] = cboxFnIx
   cboxCapNext.push(cboxCapHead[d] ?? -1)
   cboxCapHead[d] = cboxCapOrd.length
   cboxCapOrd.push(cboxFnOrd)
   cboxCapLoop.push(cboxFnLoop)
   cboxCapArm.push(cboxFnArm)
-  cboxCapFn.push(cboxFnIx)
   return 0
 }
 
@@ -3984,6 +3987,29 @@ function cboxAlamNote(ix: i32, alam: i32[]) {
   return 0
 }
 
+// Scans nested function `ix`, reached at nesting `depth`, as made there. One a block declares is
+// made where it is first named or where it stands, whichever comes first, and any arm of its block
+// may name it next, so its captures sit in the block's arm.
+function cboxScanFn(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
+  const arm = cboxFnArms[ix] ?? cboxArmAt
+  const n = nodeAt(ix)
+  if arm == CBOX_FN_SEEN || !(n is FuncDecl) { return 0 }
+  if cboxFnArms.has(ix) { cboxFnArms[ix] = CBOX_FN_SEEN }
+  if depth == 0 {
+    cboxOrd = cboxOrd + 1
+    cboxFnOrd = if cboxArgFloor >= 0 { cboxArgFloor } else { cboxOrd }
+    cboxFnLoop = cboxLoopAt
+  }
+  const upArm = cboxFnArm
+  const upIx = cboxFnIx
+  cboxFnArm = arm
+  cboxFnIx = ix
+  cboxScan(n.fnBody, depth + 1, dlets, alam)
+  cboxFnArm = upArm
+  cboxFnIx = upIx
+  return 0
+}
+
 // One scan of a frame body at nesting `depth` (0 is the frame's own code): lists the frame's
 // bindings in `dlets`, the bindings a nested function assigns in `alam`, and the captures,
 // assignments and loops `cboxByRef` compares.
@@ -3992,19 +4018,13 @@ function cboxScan(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
   const n = nodeAt(ix)
   match n {
     Ident => {
-      if depth > 0 { cboxNoteCap(identDeclOf(ix)) }
+      const d = identDeclOf(ix)
+      if cboxFnArms.has(d) { return cboxScanFn(d, depth, dlets, alam) }
+      if depth > 0 { cboxNoteCap(d) }
       return 0
     }
     FuncDecl => {
-      if depth == 0 {
-        cboxOrd = cboxOrd + 1
-        cboxFnOrd = cboxOrd
-        if cboxArgFloor >= 0 { cboxFnOrd = cboxArgFloor }
-        cboxFnLoop = cboxLoopAt
-        cboxFnArm = cboxArmAt
-        cboxFnIx = ix
-      }
-      return cboxScan(n.fnBody, depth + 1, dlets, alam)
+      return if depth == 0 { cboxScanFn(ix, 0, dlets, alam) } else { cboxScan(n.fnBody, depth + 1, dlets, alam) }
     }
     LetDecl => {
       cboxScan(n.letInit, depth, dlets, alam)
@@ -4013,11 +4033,12 @@ function cboxScan(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
     }
     Block => {
       const bs = n.blkStmts
-      let i = 0
-      while i < bs.length {
-        cboxScan(bs[i], depth, dlets, alam)
-        i = i + 1
+      if depth == 0 {
+        for s in bs {
+          if nodeAt(s) is FuncDecl { cboxFnArms[s] = cboxArmAt }
+        }
       }
+      for s in bs { cboxScan(s, depth, dlets, alam) }
       return 0
     }
     BinExpr => {
@@ -4084,6 +4105,8 @@ function cboxScan(ix: i32, depth: i32, dlets: i32[], alam: i32[]) {
       return cboxScan(n.asObj, depth, dlets, alam)
     }
     Call => {
+      const md = memberDeclOf(ix)
+      if cboxFnArms.has(md) { cboxScanFn(md, depth, dlets, alam) }
       cboxScan(n.callFn, depth, dlets, alam)
       const savedFloor = cboxArgFloor
       if depth == 0 && savedFloor < 0 && hasNamedArgs(n.callArgNames) {
@@ -5142,53 +5165,6 @@ function cboxNoInitMsg(nm: string) {
     + " one"
 }
 
-// The frame's `let`s that a nested function captures where it can run before the declaration: the
-// function is made or first reached ahead of the `let` in the order the frame runs.
-function cboxLateLets(body: i32, dlets: i32[]): i32[] {
-  const out: i32[] = []
-  const at: {[i32]: i32} = Map()
-  for d in dlets {
-    const ld = nodeAt(d)
-    if !(ld is LetDecl) || (cboxKind[d] ?? CBOX_LET) != CBOX_LET { continue }
-    let late = false
-    let ci = cboxCapHead[d] ?? -1
-    while ci >= 0 && !late {
-      if at.length == 0 {
-        const fns: {[i32]: boolean} = Map()
-        cboxNamedFns(body, fns)
-        cboxRunOrder(body, at, fns)
-      }
-      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
-      const own = at[d] ?? 0
-      late = (at[f] ?? own) < own
-      ci = cboxCapNext[ci]
-    }
-    if late { out.push(d) }
-  }
-  return out
-}
-
-// Adds each function declared by name in the subtree at `ix` to `fns`.
-function cboxNamedFns(ix: i32, fns: {[i32]: boolean}) {
-  if ix < 0 { return }
-  const n = nodeAt(ix)
-  if n is FuncDecl && n.fnName != "" { fns[ix] = true }
-  for k in nodeChildren(ix) { cboxNamedFns(k, fns) }
-}
-
-// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children. A
-// function in `fns` is numbered, with all it names, where it is first named or where it stands,
-// whichever comes first.
-function cboxRunOrder(ix: i32, at: {[i32]: i32}, fns: {[i32]: boolean}) {
-  if ix < 0 || at.has(ix) { return }
-  const n = nodeAt(ix)
-  if n is FuncDecl { at[ix] = at.length }
-  const to = if n is Ident { identDeclOf(ix) } else if n is Call { memberDeclOf(ix) } else { -1 }
-  if to >= 0 && fns.has(to) { cboxRunOrder(to, at, fns) }
-  for k in nodeChildren(ix) { cboxRunOrder(k, at, fns) }
-  if !(n is FuncDecl) { at[ix] = at.length }
-}
-
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
 // initializer, and its place takes the assignment of its initializer, if it has one. False where `d` is not a
 // statement of a block in the frame body `body`.
@@ -5225,8 +5201,8 @@ function cboxSplitLate(body: i32, d: i32): boolean {
 // runs a cell from the block's entry, unset until the initializer writes it; pushed to `alam`.
 function cboxSplitLates(body: i32, dlets: i32[], alam: i32[]) {
   const had = alam.length
-  for d in cboxLateLets(body, dlets) {
-    if cboxSplitLate(body, d) { alam.push(d) }
+  for d in dlets {
+    if (cboxDletSeen[d] ?? 0) == 2 && cboxSplitLate(body, d) { alam.push(d) }
   }
   if alam.length > had { cboxNoteLateReaders(body, "", false) }
 }
@@ -5403,23 +5379,32 @@ export function captureBoxRewrite(_stmts: i32[]) {
 
 // The module frame's share of the rule: a `let` in a module-scope block, and a module-scope
 // loop variable, is a start-function local, so it boxes as a function frame's does. A
-// top-level binding is a global, which a closure reads and assigns in place, and is not among
-// these statements.
+// top-level binding is a global, which a closure reads and assigns in place, so only its
+// initializer is walked.
 function cboxModuleFrame() {
   cboxFrameReset()
   const dlets: i32[] = []
   const alam: i32[] = []
-  let si = 0
-  while si < startStmts.length {
-    const own: i32[] = []
-    cboxScan(startStmts[si], 0, own, alam)
-    cboxSplitLates(startStmts[si], own, alam)
-    for d in own { dlets.push(d) }
-    si = si + 1
+  const inits: i32[] = []
+  for g in globalStmts {
+    const n = nodeAt(g)
+    if n is LetDecl { inits.push(n.letInit) }
+  }
+  for roots in [inits, startStmts] {
+    for s in roots {
+      const own: i32[] = []
+      cboxScan(s, 0, own, alam)
+      cboxSplitLates(s, own, alam)
+      for d in own { dlets.push(d) }
+    }
   }
   const none: i32[] = []
   const boxed = cboxPick(dlets, alam, none)
   if boxed.length == 0 { return 0 }
+  for g in globalStmts {
+    const n = nodeAt(g)
+    if n is LetDecl { n.letInit = cboxWalk(n.letInit, boxed) }
+  }
   let wi = 0
   while wi < startStmts.length {
     startStmts[wi] = cboxWalk(startStmts[wi], boxed)
@@ -6123,7 +6108,7 @@ export function phaseRelease_emit_rewrite(p: i32) {
     cboxAsgOrd = []
     cboxAssignedMemo = Map()
     cboxCapArm = []
-    cboxCapFn = []
+    cboxFnArms = Map()
     cboxCapHead = Map()
     cboxCapLoop = []
     cboxCapNext = []

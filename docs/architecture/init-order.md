@@ -73,9 +73,13 @@ run-time guard deciding by spelling what the checker resolved.
   stands under), once a pass, reading the types so far, until a pass changes none. A type that never settles (a function that returns a value built
   from its own result) is refused at the read, and one the declaration's own check disagrees with
   at the declaration (`compiler/check_fn_decl.vl:lateLetAgree`).
-- **Storage of a late local:** a local of a body or a top-level block that a function can capture
-  before the declaration runs, in the order the plan gives the block, is a cell from its block's entry
-  (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
+- **Storage of a captured local:** a function a block declares is made where it is first named or
+  where it stands, whichever comes first in the order the plan gives the block
+  (`compiler/emit_rewrite.vl:cboxScanFn`), and a new one is made each time the block runs, as a
+  loop's turn (`compiler/ir_build.vl:envDrops`). A local written after that point is a cell the
+  function shares (`compiler/emit_rewrite.vl:cboxByRef`). One declared after it is a cell from its
+  block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
+  declaration sets. A block inside a top-level binding's initializer follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
@@ -116,12 +120,6 @@ run-time guard deciding by spelling what the checker resolved.
      itself only through one is typed as if it did not;
    - a record's lambda that calls a function above the record that reads it, neither with its
      result written, checks clean and is refused at emit;
-   - a local written between where a function is first named and where it is declared is copied at
-     the name (`compiler/emit_rewrite.vl:cboxByRef`);
-   - a block inside a top-level binding's initializer gives no local a cell
-     (`compiler/emit_rewrite.vl:cboxModuleFrame` walks only the start statements);
-   - a function named above its declaration in a loop keeps the previous iteration's value when a
-     `continue` skips the declaration;
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
