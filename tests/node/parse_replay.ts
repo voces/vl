@@ -140,6 +140,31 @@ test("parse-replay: programs reaching different std functions compile to the sam
   }
 });
 
+// The emitter drops the functions a program leaves unreached from its own root, so a later compile
+// on the instance that reaches one of them must still find it.
+test("parse-replay: a program reaching a function the one before it dropped compiles as on a fresh instance", { skip }, () => {
+  const lib = {
+    "/proj/arms.vl": `function half(x: f64): f64 { return x / 2.0 }
+export function show(self: i32 | f64): string {
+  if self is f64 { return if half(self) > 1.0 { "big" } else { "small" } }
+  return "int"
+}
+`,
+  };
+  const of = (name: string, arg: string): Graph =>
+    graph(name, `import { show } from "./arms"\nfunction spare(): string { return show(4.5) }\nprint(show(${arg}))\n`, lib);
+  const [int, float] = [of("arm dropped", "1"), of("arm reached", "2.5")];
+  const seq: [Graph, Mode][] = [
+    [int, "emit"], [float, "emit"], [int, "emit"], [float, "sym"], [int, "check"], [float, "emit"],
+  ];
+  agree(seq, 1).forEach((step, i) => {
+    const [g, mode] = seq[i];
+    const fresh = run(instance(0), g, mode);
+    if (fresh.wasm !== step.wasm) throw new Error(`step ${i}, ${g.name}: wasm differs from a fresh instance's`);
+    sameText(`step ${i}, ${g.name}: diagnostics`, step.diags, fresh.diags);
+  });
+});
+
 // A dependency binding with no annotation is typed by its uses, and the function holding the deciding
 // one may be a function the parse leaves out. Each program reads such a binding, never names its
 // writer, and must check as it does with std whole.

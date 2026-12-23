@@ -91,17 +91,21 @@ order:
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
-   for, and a larger budget buys bigger copies at more compile cost. A callee that builds a
-   record of numbers may hold 26, a cross product's 23 among them, because its copy is mostly field
-   reads that splitting the record deletes; where the result escapes, the copy is only larger. A copy may stand while an earlier value waits for its
-   reader only where the callee is lets and a last `return`: each let is written where it is read,
+   for, and a larger budget buys bigger copies at more compile cost. A copied right side is one
+   whose lowering reads only its operands and its own fields: a primitive op, a numeric intrinsic, a
+   widening, a cast with no miss value, a memory access, a copy, a field read at a noted row, or a
+   record literal of numbers. A callee that builds a record of numbers may hold 26, a cross
+   product's 23 among them, because its copy is mostly field reads that splitting the record
+   deletes; where the result escapes, the copy is only larger. A copy may stand while an earlier
+   value waits for its reader only where the callee is lets, sets of its own locals and a last
+   `return`: each let is written where it is read, a set first writes every value held before it,
    and a value the lowering cannot take in that order waits in a local (`stackify.md`), so neither a
-   trap nor an effect moves past another. Wasm adds a memarg offset
-   without wrapping, so folding an address's constant `C` into the offset changes only accesses
-   whose effective address is below `C` plus the offset; under `--low-memory-unused=<N>` the fold is
-   taken only when that sum is below `N`, which makes the two forms the same program. The fold is
-   done before binaryen so that `(p + C) as% i32` and the explicit-offset spelling build
-   identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
+   trap nor an effect moves past another. Wasm adds a memarg offset without wrapping, so folding an
+   address's constant `C` into the offset changes only accesses whose effective address is below `C`
+   plus the offset; under `--low-memory-unused=<N>` the fold is taken only when that sum is below
+   `N`, which makes the two forms the same program. The fold is done before binaryen so that `(p +
+   C) as% i32` and the explicit-offset spelling build identically, and so a promise larger than
+   binaryen's fixed 1 KiB can be used.
 
    One more callee class is admitted at any size: an IR-minted operation helper (a map's find,
    delete, clear) with exactly one reference in the linked program. The count is taken over the
@@ -251,24 +255,24 @@ so a body may add one.
 - Module constants: `tests/vl/shared_constants.test.vl` pins each fixture's output and its
   allocation sites (`tests/fixtures/shared-constants/`).
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
-  ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
-  templates, and the operand-staging helper references.
+  ratchets"): the names `ir_build.vl` and `ir_deliver.vl` import from the legacy emitter,
+  the distinct IR decline templates, and the operand-staging helper references.
 
 ## Prevents by construction
 
-A combination of op and rep that nobody enumerated compiling silently to the answer of a different
-case, or surfacing as a capability refusal after `vl check` accepted the program, or a value's type
-read back from its rep, which names whichever type laid out alike first. A block copy that writes
-other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
-checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
-type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An atom id
-read as a string, or a string as an id, because a reader judged the storage by its narrowed type. An
-importer's emit depending on a body outside
-its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
-capture it as output, and no host could tell the two apart. An identity-free value of constants
-rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
-holds: it is unrolled only when every use only reads, through every function a call may run.
+A combination of op and rep that nobody enumerated compiling silently to the answer of a different case,
+or surfacing as a capability refusal after `vl check` accepted the program, or a value's type read back
+from its rep, which names whichever type laid out alike first. A block copy that writes other elements
+than its loop, or skips a trap its loop would hit: the copy runs only when one checked helper proves the
+loop's ranges and order, and otherwise the loop runs as written. A lowered type test that answers by a
+tag two members share. A value box, unbox, niche read, number widening or atom decode, or a copy or view
+of a list or record between two reps, written two ways: one node carries them all, and its op names what
+is written. An atom id read as a string, or a string as an id, because a reader judged the storage by
+its narrowed type. An importer's emit depending on a body outside its module's emit interface. A trap
+reason mixed into the program's output: a pipe or a test would capture it as output, and no host could
+tell the two apart. An identity-free value of constants rebuilt at every evaluation. A walk over a
+constant list that reads a value the list no longer holds: it is unrolled only when every use only
+reads, through every function a call may run.
 
 ## Status
 
@@ -276,58 +280,67 @@ Partial. Every unit goes through the IR; the builder is not yet a closed languag
 lowering is exhaustive over ops only.
 
 Three type tests are decided without the plan. The builder's ladder of rungs and its decided answers
-(`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`)
-go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
-value whose content does not fit, or miss one whose content does. A test's own operand passes a
-member stored apart from the tested type only where the relation, which the narrowed read follows,
-passes it; a field, element or map value passes by content alone. A list or map that holds some
-numbers only a conversion takes to the tested type, beside values it takes as they are, is covered
-whole, and one of several lists that fit in part is told by its tag, until every such test reads the
-elements. The checker's content tests
-(`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
+(`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`) go
+when the builder dispatches on the plan; until then a union test it settles by a tag may pass a value
+whose content does not fit, or miss one whose content does. A test's own operand passes a member stored
+apart from the tested type only where the relation, which the narrowed read follows, passes it; a field,
+element or map value passes by content alone. A list or map that holds some numbers only a conversion
+takes to the tested type, beside values it takes as they are, is covered whole, and one of several lists
+that fit in part is told by its tag, until every such test reads the elements. The checker's content
+tests (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.
 
-Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
-`RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
-the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
-`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
-`RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
-(`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
-delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
-(`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
-tag where the wide field has a member the read's type lacks. A joined source (`RListJoin`) is
-recovered, refreshed and converted at lowering from its node (`compiler/ir_lower.vl:joinSrcTail`),
-until the builder writes each source as a delivery.
+A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
+`ir_eq.vl:convTakes` says which pairs it converts, and `ir_helper.vl:irConvFnCode` writes one helper per
+pair, a fresh copy or a view of a list. Decided elsewhere:
 
-A ref list's stored row is not in its rep: `compiler/ir_build.vl:listRowAt` reads it from the receiver
-expression, and each list op and its variable (`irListRow`) carries it, until a list rep names its
-row. Whether a push writes into a stand-in for the list it names
-(`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
-known, until the builder decides the fit.
+- A value passed as it stands is a retag, by `ir_eq.vl:convAlike` or a noted row of
+  `ir_build.vl:convertRetag`; the rows go when a hole's rep is settled before the IR.
+- A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
+  its type holds the id's set, until a function value has one storage.
+- A list lands in the member of a box the checker's types name (`ir_build.vl:listMoves`, `listElemKeeps`
+  in a join), its records in the variant they name; one of two types that land apart is refused, unless
+  its box's tags tell them. Elsewhere `ir_eq.vl:convArm` picks by rep, which names no literal type or
+  field order: it refuses a wider record, and what two members would hold, but for one a box tags.
+- A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
+  until the checker decides each instance's copies.
+- An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per
+  node (`ir_deliver.vl:listCopyOp`), until the checker records it per instance.
+- A value `if` takes its row from the legacy join plan (`emit_plan_if_join.vl:ifRefJoinOf`), and from
+  its rep only where the two differ, until the join opens at its rep alone.
+
+Conversions outside `RDeliver`: the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
+`ir_build.vl:deliverAt`, until every delivery site asks one function; and `RNumCast`, `RNumUnionBin`,
+`RSharedRead` and `ir_lower.vl:fieldUnbox`, until the builder writes each as a delivery. A field read
+asks the legacy box plan (`emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag.
+
+A ref list's stored row is not in its rep: `ir_build.vl:listRowAt` reads it from the receiver, and each
+list op and its variable carries it, until a list rep names its row. A local laid out at another row
+than its rep is refused where it is indexed or converted (`listLocalStray`). Lowering, which first knows
+the fitted lists, asks whether a push writes into a stand-in (`wasmEmit.vl:listPushLost`).
 
 A list element or map entry held at an atom is read as its id, and each consumer decodes it
-(`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield
-the id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it:
-a `K | null` capture or map entry tested equal to one member, and a capture of a loop variable or of
-a `const` bound under such a test.
+(`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield the
+id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it: a `K |
+null` capture or map entry tested equal to one member, and a capture of a loop variable or of a `const`
+bound under such a test.
 
 A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at the
-type of the destination it is delivered to directly, and refuses it by name elsewhere: a bare
-statement, an un-annotated binding, an `if` joined before its delivery, a record stored into another
-map, and a string or list read into a wider union, until the solve types the read from the map's
-values.
+type of the destination it is delivered to directly, and refuses it by name elsewhere: a bare statement,
+an un-annotated binding, an `if` joined before its delivery, a record stored into another map, and a
+string or list read into a wider union, until the solve types the read from the map's values.
 
-Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
-decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
-on a local `const` and on one naming another `const`, until the rolled loop reads the first. A
-vector lane's immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read
-`rangeConstIs` too. That module's shape and size tests (`globalLetOfRead`, `stmtAssignsName`,
-`unrollCost`) are the legacy emitters', until the builder owns them.
+Whether a range loop's end is a constant has two producers:
+`compiler/check_range_var.vl:constRangeParts` decides the full unroll, and
+`compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ on a
+local `const` and on one naming another `const`, until the rolled loop reads the first. A vector lane's
+immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read `rangeConstIs`
+too. That module's shape and size tests (`globalLetOfRead`, `stmtAssignsName`, `unrollCost`) are the
+legacy emitters', until the builder owns them.
 
-A constant list's unroll reads the bodies the list is handed to in any module, so it is the one
-emit that depends on another module's body, until the emit interface records which parameters are
-only read.
+A constant list's unroll reads the bodies the list is handed to in any module, so it is the one emit
+that depends on another module's body, until the emit interface records which parameters are only read.
 
 The checker's signature of a vector, atomic or truncation intrinsic
 (`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second

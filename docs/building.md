@@ -15,7 +15,7 @@ For a sandboxed environment with node, rust and Claude behind a network firewall
 
 ## Building from source
 
-You need Rust 1.96 or newer for the host (the pinned wasmtime requires it) and a compiler seed.
+You need Rust 1.98 or newer for the host and a compiler seed.
 
 ```sh
 # 1. Build the native `vl` host (or scripts/fetch-host.sh, which downloads it on linux-x86_64)
@@ -48,7 +48,7 @@ vl run scripts/native-fixpoint.vl      # prove stage3 == stage4 byte-identical
 ```
 
 `scripts/fetch-seed.sh` downloads the seed from a published release artifact. It is republished
-on every master push, and the immutable `seed-v0` release anchors the lineage. There is no
+from master about twice a day, and the immutable `seed-v0` release anchors the lineage. There is no
 TypeScript path to a seed; the project keeps no second compiler. See [`architecture/README.md`](architecture/README.md) §6.
 
 ## Self-contained binaries
@@ -111,18 +111,15 @@ Everything above runs natively on Windows, with Git for Windows supplying the sh
 - Run the `.sh` scripts under Git Bash: `bash scripts/gate.sh`, `bash scripts/refresh-compiler.sh`.
 - Create `<drive>:\tmp` on the checkout's drive. Several fixtures write `/tmp/...`, which a
   native process resolves on the current drive.
-- `vl` prints paths with `/` separators on every OS, so compare test output against
-  `slashed()` from `tests/support/filePath.ts`.
+- `vl` prints paths with `/` separators on every OS, so expect `/` in test output.
 - If a virus scanner excludes a folder, set `VL_TMP` to it: `gate.sh` then puts every row's
   temp files there. A scanner that inspects each process launch and new file otherwise costs
   the gate about 10–15% of its wall time.
-- `bash scripts/gate.sh --fast` is a local check to run before pushing: every row except the slow
-  ten. It takes about a minute on Windows and is not the merge gate.
+- `bash scripts/gate.sh --fast` is a local check to run before pushing: every row not tagged
+  `slow`. It is not the merge gate.
 - `gate.sh` runs at most 6 rows at a time on Windows unless `GATE_MAX_PAR` says otherwise
-  (elsewhere the default is twice the core count, and on Linux a row also waits until its
+  (elsewhere the default is the core count, and on Linux a row also waits until its
   memory estimate fits; `GATE_MEM_BUDGET_MB=0` turns that off).
-  Measured on a 24-thread box, 2026-10-12: every row at once 501 s; 12 at a time 342 s;
-  8, 332 s; 6, 306 s; 4, 333 s.
 - For `VL_BINARYEN`, see [binaryen](#binaryen); Windows has no pinned native build.
 - `gate.sh`'s CPU column reads 0 here. Git Bash's `times` cannot see a native child's CPU,
   and no gate grades on that column.

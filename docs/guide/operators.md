@@ -187,9 +187,9 @@ compute in `f64`, write `a[k] as f64` at each read, or keep the list an `f64[]`.
 | `??` | a nullable and a fallback | the non-null type | `a ?? b` is `b` only when `a` is `null` |
 | `x!` (postfix) | a nullable | the non-null type | traps when `x` is `null`; it does not narrow `x` ([spec E8.8](../spec/expressions.md#e8-8)) |
 
-Two numbers of different types compare where arithmetic would let them meet, so an `i32` and an
-`i64` compare by value. A compare that can never be true, such as `1 == "1"`, is refused. A
-condition must be a `boolean`: there is no truthiness, and `if n { … }` with a number is refused.
+`<`, `<=`, `>` and `>=` take two numbers of different types where arithmetic would let them meet.
+`==` and `!=` do not: an `i32` and an `i64` compare only after a cast, and `1 == "1"` is refused
+too. A condition must be a `boolean`: there is no truthiness, and `if n { … }` with a number is refused.
 Comparisons do not chain, so `1 < 2 < 3` is refused. See
 [spec E3](../spec/expressions.md#e3) for the full rules.
 
@@ -210,8 +210,8 @@ value in a list, `i < xs.length` for an index, `m.has(k)` for a map or a `Set`.
 | `~` | bitwise not |
 
 A shift's result has the type of its left operand. A count known only at run time is taken
-modulo the width (`32` for an `i32`); a constant count at or above the width is refused
-([spec E6](../spec/expressions.md#e6)).
+modulo the width (`32` for an `i32`). A constant count at or above the width is refused, except
+that a bare literal widens to fit: `1 << 40` is an `i64` ([spec E6](../spec/expressions.md#e6)).
 
 ### Unsigned shift / logical shift right: `>>>`
 
@@ -228,8 +228,8 @@ const big: i64 = -1
 print(big >>> 60) // prints 15
 ```
 
-The third line is `>>>` written the long way: an arithmetic shift masked to its low bits. `vl
-check` points this out with a hint whenever it can see the shifted value is an integer.
+The third line is `>>>` written the long way: an arithmetic shift masked to its low bits. For a
+value that is not a constant, `vl check` points this out.
 
 These operators work on bit patterns, so a float operand is refused:
 
@@ -409,8 +409,8 @@ print(ok) // prints true
 print(ok2) // prints true
 ```
 
-Every binary operator continues a line this way, as do `.`, `?.`, `is`, the four `as` casts
-and `=`. Precedence is unchanged: the operator binds exactly as if the newline were a space.
+Every binary operator continues a line this way, as do `.`, `?.`, `is` and the four `as` casts;
+`=` does not. Precedence is unchanged: the operator binds exactly as if the newline were a space.
 Blank lines and comment lines between the two halves are allowed.
 
 **A leading `-` continues a line only when a space follows it.** `- x` is a subtraction from

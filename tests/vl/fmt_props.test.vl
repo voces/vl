@@ -9,7 +9,7 @@ import { IoError, listDir, readTextFile } from "std:fs"
 import { endsWith, join, split, startsWith, trim } from "std:str"
 import { sorted } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
-import { tokenize } from "../../compiler/lexer"
+import { Tok, tokenize } from "../../compiler/lexer"
 import { env, readOrFail, scratchDir, vl, writeIn } from "./support/harness"
 
 const FIXTURES = "tests/fixtures/fmt"
@@ -70,8 +70,20 @@ function collectFixtures(out: Input[]) {
 
 type Shape = { ok: boolean, toks: string[], cmts: string[] }
 
+// Whether the statement at token `i` is `export { … } from "…"`, which fmt hoists as an import.
+function reexportAt(toks: Tok[], i: i32): boolean {
+  if i + 1 >= toks.length
+    || toks[i].kind != "EXPORT"
+    || toks[i + 1].kind != "LBRACE" {
+    return false
+  }
+  let j = i + 2
+  while j < toks.length && toks[j].kind != "RBRACE" { j = j + 1 }
+  return j + 1 < toks.length && toks[j + 1].text == "from"
+}
+
 // The significant tokens of `src`: every token but the separators a layout may change (a line
-// break, `;`, `,`), with the import declarations, which fmt sorts and hoists, as one sorted
+// break, `;`, `,`), with the imports and re-exports, which fmt sorts and hoists, as one sorted
 // entry each. A comment is `<anchor>|<trailing>|<text>`, its anchor the count of other tokens
 // before it, or the import declaration it trails or stands right above; the comments compare as
 // a set, since a hoisted import takes its comments past others.
@@ -88,7 +100,7 @@ function shape(src: string): Shape {
   while i < r.tokens.length {
     const t = r.tokens[i]
     const k: string = t.kind
-    if k == "IMPORT" {
+    if k == "IMPORT" || reexportAt(r.tokens, i) {
       const names: string[] = []
       let spec = ""
       let end = t.start
@@ -100,7 +112,7 @@ function shape(src: string): Shape {
         end = u.start + u.text.length
         i = i + 1
       }
-      const unit = "import " + join(sorted(names, strLess), " ") + " " + spec
+      const unit = t.text + " " + join(sorted(names, strLess), " ") + " " + spec
       imports.push(unit)
       impStart.push(t.start)
       impEnd.push(end)
@@ -129,11 +141,12 @@ function shape(src: string): Shape {
       ) {
         anchor = impText[j]
       }
-      // An own-line comment right above an import travels with it when fmt hoists it.
+      // The own-line comments right above an import travel with it when fmt hoists it.
       if (
         !c.trailing
         && c.start < impStart[j]
         && nextTokenAt(starts, c.start) > impStart[j]
+        && split(src.slice(c.start, impStart[j]), "\n\n").length == 1
       ) {
         anchor = "above " + impText[j]
       }

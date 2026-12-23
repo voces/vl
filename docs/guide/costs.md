@@ -18,7 +18,7 @@ This page is about cost. How to use lists, maps and sets is in
 | `xs.length` | O(1) |
 | `xs.slice(a, b)` | O(b − a): a new list |
 | `a + b`, `xs.map(f)`, `xs.filter(f)` | O(n): a new list |
-| `includes(xs, v)`, `indexOf(xs, v)` (from `std:array`) | O(n) |
+| `xs.includes(v)`, `xs.indexOf(v)` | O(n) |
 | `for x in xs`, `==` | O(n) |
 
 A list is shared, not copied: `const b = a` is a second name for the same list, and a push
@@ -41,7 +41,7 @@ The element type decides how each element is stored:
 | --- | --- |
 | `i32[]`, `f64[]` | the number itself, 4 or 8 bytes |
 | `u8[]` | 1 byte per element |
-| `P[]` (a record) | a reference per element |
+| `P[]` (a record) | a reference per element; `-O` may store small records of numbers in the list itself |
 | `(P \| null)[]` | a reference per element; `null` costs nothing extra |
 | `(i32 \| null)[]`, `(f64 \| null)[]` | **a separate heap object (a box) per element** |
 
@@ -54,7 +54,7 @@ nullable record element, `(P | null)[]`, has no such cost.
 
 ## Maps — `{[K]: V}`, also spelled `Map<K, V>`
 
-A map is a hash table. Keys can be `string`, `i32`, `i64` or `f64`.
+A map is a hash table. Hashing or comparing a string, record or list key reads its contents.
 
 | operation | complexity |
 | --- | --- |
@@ -69,9 +69,9 @@ inserted, and deleting a key and inserting it again moves it to the end. Reading
 gives `null`, and a stored `0` is not a miss.
 
 Reading a number from a map (`m[k]`, `m.get(k)`) gives `T | null`, as do a number list's
-`xs.get(i)` and `xs.pop()`. Read with `?? d`, this allocates nothing. Kept in a `const` that is
-only tested for `null` and then read, it allocates nothing either. If that `const` is passed on,
-returned, stored or captured as `T | null`, it becomes a box.
+`xs.get(i)` and `xs.pop()`. Read with `?? d`, this allocates nothing. Inside a function, kept in a
+`const` that is only tested for `null` and then read, it allocates nothing either. If that `const`
+is at top level, or is passed on, returned, stored or captured as `T | null`, it becomes a box.
 
 ## Sets — `Set<T>`
 
@@ -99,8 +99,9 @@ does not hash it again.
 ## `readonly T[]` — what it does and does not promise
 
 `readonly T[]` is a view of an ordinary list, stored the same way, so passing a `T[]` where a
-`readonly T[]` is expected costs nothing and copies nothing. It promises one thing: you cannot
-write through this name.
+`readonly T[]` is expected costs nothing and copies nothing. A view at another element type, such
+as an `i32[]` passed as a `readonly f64[]`, allocates O(n) each time it is made. A view promises
+one thing: you cannot write through this name.
 
 It does not promise that the list stays the same. Another name for the same list can still
 change it, and the view sees the change:

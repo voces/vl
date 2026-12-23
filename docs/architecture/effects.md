@@ -28,6 +28,10 @@ from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 A `.` call one of several overloads takes, on a receiver whose type is still open, runs any of them
 (`compiler/check_callee.vl:memberOverloads`), and is opaque when a built-in method shares the name,
 since an instance may take that instead. When that set is not known, the call is opaque.
+The writer index files a call by name under the declaration the name resolves to, a function or a
+binding, so two of one spelling keep separate callers (`compiler/check_write_scan.vl:cwIxRowKey`);
+a method call is filed under the function the checker picked
+(`compiler/check_write_scan.vl:cwMethodCalls`). A call resolving to neither is shared by spelling.
 
 **The narrowing kill.** A narrowing (`if x is K`, a null test, a field or element fact) holds
 until something may change what it observed. At each call while a narrowing is live, the checker
@@ -129,5 +133,7 @@ conditional, a call's result and another local's object do. A function handed to
 named function or an unassigned parameter outside a recursion, and its body is charged as if written
 in its caller, so a write to a `Map()`, a `let` list or a second name of a local, or a call of a
 local lambda, counts. The kill (`callFnValueDecls`) and the row (`gcCallback`) resolve a function
-value separately; nothing merges them. The open defects are the known cases that name this mechanism:
+value separately; nothing merges them. A function's own declaration is filed under its spelling, so a function anywhere in the program
+counts as a use of every binding of that name (`compiler/check_write_scan.vl:cwIxNote`).
+The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.

@@ -6,7 +6,7 @@
 import { fail, it } from "std:test"
 import { join, split, startsWith } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, scratchDir, vlIn } from "./support/harness"
+import { env, mustRun, scratchDir, vlIn, writeIn } from "./support/harness"
 
 type Ran = { out: string, err: string[], code: i32 }
 
@@ -79,4 +79,76 @@ it("args entry: `vl seed` and `vl std` read each flag by one rule", () => {
     lines(host(["std", "--compiler", "none.wasm"]).err, 1),
     "vl std: unknown flag `--compiler`",
   )
+})
+
+// Bash runs each `$` line in a folder of the files below, `vl` being this host; under it are its
+// output and exit code. Past a `ulimit -f` a write fails part way, as on a full disk.
+const BAD_INPUT = "\
+$ vl run é日本.vl
+7
+0
+$ vl check none.vl
+check: cannot read none.vl: No such file or directory (os error 2)
+2
+$ vl type dir.vl
+type: cannot read dir.vl: Is a directory (os error 21)
+2
+$ vl build bad.vl |& tail -2 | head -1
+    not UTF-8 (first invalid byte at offset 8)
+0
+$ vl fmt <dir.vl; vl run <bad.vl
+vl fmt: cannot read stdin: Is a directory (os error 21)
+vl run: stdin is not UTF-8: invalid byte at offset 8
+1
+$ vl check no.vl 2>/dev/full
+1
+$ vl --version 2>&1 >/dev/full | head -1
+Error: writing stdout
+0
+$ (sleep 0.2; vl --version) | true
+0
+$ vl run args.vl $'\\xff'
+vl: the argument \"\\xFF\" is not UTF-8
+2
+$ vl run args.vl -- $'\\xff'
+false
+0
+$ (ulimit -f 4; vl check --fix long.vl; vl build long.vl -o new.wasm) |& grep Error
+Error: writing `long.vl`
+Error: writing `new.wasm`
+0
+$ cmp long.vl kept.vl && test ! -e new.wasm
+0
+"
+
+it("bad input ends a command with its reason and exit code", () => {
+  const dir = scratchDir("cli-bad-input")
+  writeIn(dir, "é日本.vl", "print(7)\n")
+  writeIn(dir, "no.vl", "nope()\n")
+  const args = "import { programArgs } from \"std:args\"\n"
+  writeIn(dir, "args.vl", args + "print(programArgs() is string[])\n")
+  let src = ""
+  for i in 0 until 900 { src = src + "let a\{i} = \{i}\nprint(a\{i})\n" }
+  for f in ["long.vl", "kept.vl"] { writeIn(dir, f, src) }
+  let sh = "cd '\{dir}'; vl() { '\{env("VL_BIN")}' \"$@\"; }; trap '' XFSZ\n"
+  sh = sh + "exec 2>&1; mkdir dir.vl; printf 'print(1)\\xff' >bad.vl\n"
+  for l in split(BAD_INPUT, "\n") {
+    if startsWith(l, "$ ") {
+      sh = sh
+        + "echo -E \"$(cat <<'E'\n"
+        + l
+        + "\nE\n)\"\n"
+        + l.slice(2, l.length)
+        + "\necho $?\n"
+    }
+  }
+  expect("transcript", mustRun("bash", ["-c", sh]), BAD_INPUT)
+})
+
+it("a misused flag or an empty path exits 2", () => {
+  const seed = [["seed", "--out"], ["seed", "--nope"], ["std", "--dump", ""]]
+  const paths = [["check", ""], ["fmt", "-w", ""], ["run", "--batch", "p.vl"]]
+  for argv in seed.concat(paths) {
+    expect(join(argv, " "), "\{host(argv).code}", "2")
+  }
 })
