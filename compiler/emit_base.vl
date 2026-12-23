@@ -49,6 +49,7 @@ import {
 } from "./check_types"
 import { adoptedTyAt } from "./check_core_state"
 import {
+  declKeyOf,
   declOrigOf,
   identDeclOf,
   sidArrGet,
@@ -137,22 +138,6 @@ export { unwrapParen } from "./ast"
 // so the checker shares the exact same overflow judgement (`f64LitOverflows`/
 // `f32LitOverflows`) without an import cycle.
 
-// True if `name` is in the `bound` set (a param or an in-scope `let`), a probe not a scan.
-export function capIsBound(bound: {[string]: i32}, name: string) {
-  return (bound[name] ?? 0) == 1
-}
-// True if `name` is a call target the emitter lowers inline — one of the five builtins
-// (`print`, `Map`, `Set`, `fromCodePoint`, `fromCodePoints`). Consulted only at `capScan`'s
-// `Call` arm, callee position: elsewhere it suppressed genuine captures of a local sharing
-// one of these names. Memory intrinsics are a separate list, `check_intrinsics.nameIsEmitterIntrinsic`, consulted by `capScan` beside this one.
-export function isBuiltinFnName(name: string) {
-  if name == "print" { return true }
-  if name == "fromCodePoint" { return true }
-  if name == "fromCodePoints" { return true }
-  if name == "Map" { return true }
-  if name == "Set" { return true }
-  return false
-}
 // The block whose let plan the `pl*` tables below hold, or -1. The plan is the current entry
 // of a small most-recently-used cache (`plSaved*`), so a question about a callee's body does
 // not cost the caller a rebuild of its own. `resetParentLetCache` clears every entry
@@ -264,20 +249,15 @@ let plSortedSkip: i32[] = []
 let plLoopSidVal: i32[] = []
 let plLoopSidGen: i32[] = []
 
-// The module scope's loop-variable names, behind `moduleBindsLoopVar`. Built once per
-// compile from the `Program` node, in its own set rather than through the single-entry
-// `parentLetOf` cache: capture analysis asks this while resolving a function body, and
-// evicting that cache per identifier would rebuild the whole body's plan each time.
-let mlvSet: {[string]: boolean} = Map()
+// Whether this compile has walked the module scope's block bindings below.
 let mlvBuilt: boolean = false
 
 // The module scope's block-local bindings — a `const`/`let` written inside a top-level
 // `if`/`while`/`for`/bare block, which is a start-function local, not a global. Behind
-// `moduleLocalLetOf`, filled by the same walk as `mlvSet`. A top-level `LetDecl`
+// `moduleLocalLetOf`. A top-level `LetDecl`
 // is deliberately absent: that is a global, addressable directly, and never a capture.
 let mllMap: {[string]: i32} = Map()
-// Is `mllMap` non-empty? `parentBindingOf` consults the module arm on every miss — its hot
-// path via `retCapturedMapShape` — so the common answer must cost a branch, not a string hash.
+// Is `mllMap` non-empty? A branch, so a program with no such binding pays no string hash.
 let mllAny: boolean = false
 // The names `mllMap` holds more than one binding for. Two sibling top-level blocks may each
 // bind `p`, and the map is first-wins, so a reader that needs the binding a given call site
@@ -447,7 +427,6 @@ export function callOriginOf(ix: i32): i32 { return callOrigin[ix] ?? ix }
 export function resetParentLetCache() {
   callOrigin = Map()
   sidResetParentLet()
-  mlvSet = Map()
   mlvBuilt = false
   mllMap = Map()
   mllDup = Map()
@@ -638,10 +617,9 @@ function plRecordLoopVar(name: string, ix: i32) {
   return 0
 }
 
-// Collects every module-scope `for` variable name reachable from node `ix` into `mlvSet`, and
-// every module-scope block-local `LetDecl` into `mllMap`. Descends everything sharing
-// the module's local frame, a value block inside an expression included, and stops
-// at a `FuncDecl`.
+// Collects every module-scope block-local `LetDecl` reachable from node `ix` into `mllMap`.
+// Descends everything sharing the module's local frame, a value block inside an expression
+// included, and stops at a `FuncDecl`.
 function mlvScanStmt(ix: i32, owner: i32) {
   if ix < 0 { return 0 }
   const st = nodeAt(ix)
@@ -666,14 +644,11 @@ function mlvScanStmt(ix: i32, owner: i32) {
       mllMoreOwners.push(owner)
     }
   } else if st is ForRange {
-    if st.frVar != "" { mlvSet[st.frVar] = true }
     mlvScanStmt(st.frFrom, owner)
     mlvScanStmt(st.frTo, owner)
     mlvScanStmt(st.frStep, owner)
     mlvScanStmt(st.frBody, st.frBody)
   } else if st is ForIn {
-    if st.fiVar != "" { mlvSet[st.fiVar] = true }
-    if st.fiVar2 != "" { mlvSet[st.fiVar2] = true }
     mlvScanStmt(st.fiIter, owner)
     mlvScanStmt(st.fiBody, st.fiBody)
   } else if st is WhileStmt {
@@ -718,16 +693,7 @@ function mlvScanStmt(ix: i32, owner: i32) {
   return 0
 }
 
-// Does the module scope bind `name` as a `for` loop variable? `rootIx` is the `Program`
-// node. The module's top level is not a lifted frame (`fnParent` is -1 for a lambda written
-// there), so the frame walk used inside a function runs off the end before it can answer.
-// A top-level loop variable is still a genuine start-function local, captured like any other.
-export function moduleBindsLoopVar(rootIx: i32, name: string) {
-  mlvBuild(rootIx)
-  return mlvSet[name] == true
-}
-
-// Builds both module-frame tables once per compile. A top-level `LetDecl` is not recorded: it
+// Builds the module-frame table once per compile. A top-level `LetDecl` is not recorded: it
 // is a module global, so it belongs to no local frame, and recording it would make
 // `moduleLocalLetOf` answer for a name that is not a capture. Its initializer is scanned.
 function mlvBuild(rootIx: i32) {
@@ -751,10 +717,7 @@ function mlvBuild(rootIx: i32) {
   return 0
 }
 
-// The module-scope block-local `LetDecl` binding `name`, or -1. `parentBindingOf`'s module
-// arm: the top level is not a lifted frame, so the `fnParent` walk runs off the chain
-// before it can type a capture here, and a ref-repped capture then took the i32 default —
-// loud on a struct (`field access receiver is not a struct`), invalid wasm on a list or string.
+// The module-scope block-local `LetDecl` binding `name`, or -1.
 export function moduleLocalLetOf(rootIx: i32, name: string) {
   mlvBuild(rootIx)
   if !mllAny { return -1 }
@@ -1397,8 +1360,9 @@ export function parentLoopAt(blockIx: i32, sid: i32, atIx: i32): i32 {
   return best
 }
 
-// The `for … in` loop of the body block at `blockIx` declaring loop variable `decl` of `sid`,
-// or -1. Copies of a loop share its declarations, so an instance's body answers its own copy.
+// The loop of the body block at `blockIx` declaring variable `decl` of `sid`, a range loop its
+// own declaration and an instance's the copy of its template's, or -1. Copies of a `for … in`
+// share its declarations, so an instance's body answers its own copy.
 export function parentLoopOfDecl(blockIx: i32, sid: i32, decl: i32): i32 {
   if blockIx < 0 || sid < 0 || decl < 0 { return -1 }
   plEnsure(blockIx)
@@ -1409,6 +1373,8 @@ export function parentLoopOfDecl(blockIx: i32, sid: i32, decl: i32): i32 {
       const l = nodeAt(lp)
       if l is ForIn {
         if l.fiDecl1 == decl || l.fiDecl2 == decl { return lp }
+      } else if l is ForRange && declKeyOf(lp) == declKeyOf(decl) {
+        return lp
       }
     }
     i = plLxNext[i]
@@ -2339,14 +2305,14 @@ export function nameIsClosureArrayTy(tyIx: i32) {
   return 0
 }
 // The `array.new_fixed` operand cap engines enforce (V8/binaryen/wasmtime reject more than
-// 10,000 operands). A literal longer than this cannot lower as one `array.new_fixed`: in a
-// function body it builds chunked (`array.new_default` plus per-chunk `array.new_fixed`/
-// `array.copy`), and a global initializer holding one routes through the start function instead (a wasm constant expression has no locals to chunk through).
+// 10,000 operands). A literal longer than this cannot lower as one `array.new_fixed`: it
+// fills a backing in a function body (`longList`), so a global initializer holding one runs in the
+// start function, a constant expression having no locals to fill through.
 export const NEW_FIXED_MAX = 10000
 
-// A string or ref literal longer than this builds in chunks of this many: an engine compiles one
-// `array.new_fixed` over n operands that allocate in time and memory super-linear in n, and a
-// global's constant initializer is such a function too, so it moves to the start function.
+// A string or ref literal longer than this fills its backing one store at a time: an engine
+// compiles one `array.new_fixed` over n operands that allocate in time and memory super-linear in
+// n, and a global's constant initializer is such a function too, so it moves to the start function.
 export const ALLOC_LIT_CHUNK = 256
 
 // Whether the array literal at `ix` builds a plain scalar backing: every element a number or
@@ -2387,7 +2353,7 @@ function arrLitElemIsScalarLit(ix: i32): boolean {
 // Whether the initializer expression at `exprIx` is a valid WasmGC constant expression — the
 // forms `emitProgram` lowers inline in the global section. Const: literals, an `ArrayLit`/
 // `ObjLit` whose parts are all const, and a `Paren` wrapping one; a literal past the operand
-// cap is not (it needs locals to chunk through). Conservative by construction: an unrecognized node falls through to `false`, routed through the start function instead of an invalid constexpr.
+// cap is not (it needs a local to fill through). Conservative by construction: an unrecognized node falls through to `false`, routed through the start function instead of an invalid constexpr.
 export function isConstInit(exprIx: i32) {
   if exprIx < 0 { return false }
   const e = nodeAt(exprIx)

@@ -540,16 +540,12 @@ export let cloSigTwin: i32[] = []
 export let cloSigWalkRoots: i32[] = []
 // Per-lifted-function env struct heap-type index, parallel to `fnStmts` (-1 = the
 // function captures nothing, so its closure env is `ref.null structref`). Filled by
-// `mAssignTypeIndices`. The captured NAMES per function are recomputed on demand by
-// `captureNamesOf` (a flat `string[]` per call — `string[][]` is not self-host-emittable).
+// `mAssignTypeIndices`.
 export let fnEnvIdx: i32[] = []
-// Capture-list cache: every lifted function's captured names back-to-back in
-// `capNamesFlat`, with `capStartTbl[fe]`/`capCountTbl[fe]` its slice — the
-// self-hostable stand-in for a `string[][]`. Valid from the `capsCached` phase on;
-// queries during the mutating passes fall back to `capScan`.
-export let capStartTbl: i32[] = []
-export let capCountTbl: i32[] = []
-export let capNamesFlat: string[] = []
+// A lifted function's captured names and the declaration each reads, in env-field order.
+export type CapList = { cpNames: string[], cpDecls: i32[] }
+// Every lifted function's captures, parallel to `fnStmts`, from the `capsCached` phase on.
+export let capLists: CapList[] = []
 // Set by `emitProgram` while a pass runs that cannot change a capture set without reporting it,
 // so `captureNamesOf` may memoise its walk. `passKeepsCaptures` names those passes.
 export let capMemoArmed = false
@@ -1473,7 +1469,7 @@ export let gMapSetTyN = 0
 export let gMapSetTyBase = 0
 export let gMapSetFnBase = 0
 // The helpers numbered after the fixed functions, in the order a site first called them: a map
-// store helper as its row, a compare helper as `-1 - <struct row>`, a shared helper as
+// store helper as its row, a closure copy as `-1 - <copy>`, a shared helper as
 // `TAIL_HELP + <kind>` (`HELP_*`, a compaction helper `HELP_MAP_COMPACT + <map row>`).
 export let gTailFnRows: i32[] = []
 // How many shared-helper tail rows there are: each takes the next functype after the compare
@@ -1594,6 +1590,12 @@ export function tailHelpPush(kind: i32): i32 {
   gTailFnRows.push(TAIL_HELP + kind)
   gTailHelpTyN = gTailHelpTyN + 1
   return fi
+}
+
+// The function index of closure copy `copy`'s tail row (`ir_clo_copy.vl`), appended now.
+export function tailCopyPush(copy: i32): i32 {
+  gTailFnRows.push(-1 - copy)
+  return gMapSetFnBase + gTailFnRows.length - 1
 }
 
 // Each shared helper's function index, minted on first ask.
@@ -2211,22 +2213,18 @@ export let envCacheBase = 0
 export let cloCellTarget: i32[] = []
 export let cloCellUsed = false
 export let cloCellIdx = -1
-// Lazy list scratch frame (index bounds checks + chunked literals): `xs[i]` guards
+// Lazy list scratch frame (index bounds checks + chunked string literals): `xs[i]` guards
 // `i u< len` (the backing's physical length is `cap`, so a raw `array.get` alone could
 // read the slack). Slot 0 is the shared i32 index stash, one ref slot per distinct
-// indexed list kind following. Two other users ride the frame: a chunked literal past `array.new_fixed`'s cap, and an indexed store's element-value stash.
+// indexed list kind following. Two other users ride the frame: a string literal past `array.new_fixed`'s cap, and an indexed store's element-value stash.
 export let listIdxScratchBase = 0
 // The lazy-row code of the string-op frame's first slot; its slot j is code `STR_FRAME + j`.
 export const STR_FRAME = 1000
 // The lazy-row code of the map frame's first slot (15 slots).
 export const MAP_FRAME = 1100
-// The lazy-row codes of the list concat frames: the i32-list frame (5 slots), and one per rep (4).
-export const LEQI_FRAME = 1200
-export const LCAT_FRAME = 1230
-// The lazy-row codes of the single-purpose stashes: the array-intrinsic length (1 slot), the
-// call-LHS `??` stash (3), the variant-rebox stash (1), the `?.` receiver stash (1) and the
+// The lazy-row codes of the single-purpose stashes: the call-LHS `??` stash
+// (3 slots), the variant-rebox stash (1), the `?.` receiver stash (1) and the
 // `.get` operand stash (2).
-export const ARRNEW_FRAME = 1260
 export const COALCALL_FRAME = 1270
 export const REBOX_FRAME = 1280
 export const OPTRECV_FRAME = 1290

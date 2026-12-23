@@ -27,7 +27,7 @@ export type Exports = Record<string, (...args: number[]) => number>;
  */
 export const REQUIRED_EXPORTS: readonly string[] = (
   "builtinKindAt builtinNameCharAt builtinNameLen builtinScan builtinTypeCharAt builtinTypeLen " +
-  "checkEntryPathCommit checkEntryPathPush checkSkipArm checkSkipStat checkSrc checkSrcSym " +
+  "checkEntryPathCommit checkEntryPathPush checkSrc checkSrcSym " +
   "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
   "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
   "docAt docCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt emitFnSpanAt " +
@@ -555,16 +555,14 @@ export type WasmChecker = {
    */
   stagingCounts: () => { pushed: number; cached: number };
   /**
-   * Diagnostics from a plain module check; with `checkSkip`, modules an edit did not reach
-   * are served from the entry's last check. `served` counts them, `reason` is
-   * `checkSkipStat(0)`, and `graph` lists the checked modules, entry first. Leaves no symbol
-   * tables, so the next symbol query re-checks.
+   * Diagnostics from a plain module check; `graph` lists the checked modules, entry first.
+   * Leaves no symbol tables, so the next symbol query re-checks.
    */
   recheck: (
     source: string,
     entryKey: string,
     read: ModuleReader,
-  ) => Promise<{ diagnostics: VLDiagnostic[]; served: number; reason: number; graph: string[] }>;
+  ) => Promise<{ diagnostics: VLDiagnostic[]; graph: string[] }>;
   /** The module keys of the program the last check staged, entry first. */
   lastGraph: () => string[];
 };
@@ -610,14 +608,13 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
 /**
  * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
- * CLI would; `checkSkip` arms the check skip behind {@link WasmChecker.recheck}.
+ * CLI would.
  */
 export const createWasmChecker = (
   instantiateSeed: () => Exports | undefined,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
-  checkSkip = false,
   testUnsupported = false,
 ): WasmChecker => {
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
@@ -636,8 +633,6 @@ export const createWasmChecker = (
     const exp = instantiate();
     return exp !== undefined && speaksAbi(exp) ? exp : undefined;
   };
-  // The instance the skip was last armed on: a replaced seed starts unarmed.
-  let armedExp: Exports | undefined;
   /**
    * The source last pushed per module key, with its UTF-8 length. Unchanged dependencies are
    * committed by key (`modCommitCached`) so only the entry crosses the boundary. The seed is
@@ -677,10 +672,6 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<void> => {
-    if (checkSkip && armedExp !== exp) {
-      exp.checkSkipArm(1);
-      armedExp = exp;
-    }
     if (testUnsupported) {
       exp.setTestUnsupported(1);
     }
@@ -1658,20 +1649,18 @@ export const createWasmChecker = (
     source: string,
     entryKey: string,
     read: ModuleReader,
-  ): Promise<{ diagnostics: VLDiagnostic[]; served: number; reason: number; graph: string[] }> => {
+  ): Promise<{ diagnostics: VLDiagnostic[]; graph: string[] }> => {
     const exp = instantiate();
     if (exp === undefined) {
       throw new Error("wasm checker became unavailable (seed removed?)");
     }
-    if (!speaksAbi(exp)) return { diagnostics: abiMismatchDiag(exp), served: 0, reason: -1, graph: [] };
+    if (!speaksAbi(exp)) return { diagnostics: abiMismatchDiag(exp), graph: [] };
     const s = await ensureStaged(exp, source, entryKey, read);
     graphChecks++;
     exp.checkSrc();
     s.checked = false;
     return {
       diagnostics: readDiags(exp, source),
-      served: exp.checkSkipStat(1),
-      reason: exp.checkSkipStat(0),
       graph: graphOf(exp),
     };
   };

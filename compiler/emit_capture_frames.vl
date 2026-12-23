@@ -20,7 +20,6 @@ import {
   NumLit,
   P,
   Param,
-  Program,
   WhileStmt,
   elseIfLink,
   loopVarLoop,
@@ -32,7 +31,6 @@ import {
   nodeAtomSrcTyIxOf,
   nodeBoxTyIxOf,
   nodeCtxTyIxOf,
-  nodeNumPairOf,
   nodeRepStamped,
 } from "./check_core_state"
 import { numLitDstTy } from "./check_num_lits"
@@ -62,36 +60,22 @@ import {
   luOvTyOf,
   readNarrowedStoreAt,
 } from "./emit_elab"
-import {
-  moduleBindsLoopVar,
-  moduleLocalLetOfAt,
-  parentLetOf,
-  parentLetOfAt,
-  parentLetReadAt,
-  parentLoopAt,
-  parentLoopOfDecl,
-  parentLoopVarOf,
-} from "./emit_base"
+import { parentLoopOfDecl } from "./emit_base"
 import {
   buildFnChildIndex,
-  capMemoArmed,
   emitPhaseReached,
-  emitRootIx,
   fnChildHead,
   fnChildNext,
   fnEnvIdx,
-  fnInstOrigin,
-  fnParent,
   fnStmts,
-  nestedNameBySid,
 } from "./emit_state"
 export { fnStmtsPosOf } from "./emit_state"
 import { memoKeyNew } from "./memo"
 import { builtAtKeyOf } from "./check_bind_rows"
 import { instTyOpenAt } from "./inst_alloc_open"
 import { instBoxAt, instCtxAt } from "./inst_delivery"
-import { isNullTy, nhOpen, nonNullTy, primNameOf, tyHasTyVar } from "./tyquery"
-import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
+import { isNullTy, nhOpen, nonNullTy, tyHasTyVar } from "./tyquery"
+import { identDeclOf, sidOfNode } from "./symbols"
 
 // The `fnStmts` position of a lifted function named `name` whose parent frame is the `fnStmts`
 // position `pp`, or -1 when that frame declares no such function. Visits `pp`'s children in
@@ -100,49 +84,6 @@ import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 export function nestedFnDeclaredIn(name: string, pp: i32) {
   if fnChildHead.length != fnStmts.length { buildFnChildIndex() }
   if pp < 0 || pp >= fnChildHead.length { return -1 }
-  if nfdWalkDepth > 0 { return nfdIndexedIn(name, pp) }
-  return nfdScan(name, pp)
-}
-
-// In a capture walk, `nestedFnDeclaredIn` scans a frame on the walk's first ask and indexes its
-// children by name on the second (`nfdAskStamp`/`nfdBuiltStamp`; the index is `nfdMaps[pp]`).
-// A walk renames no function and moves no `fnStmts` row, so the index answers as the scan does;
-// without it `n` called closures in a frame cost `n` squared.
-let nfdWalkDepth: i32 = 0
-let nfdGen: i32 = 0
-let nfdAskStamp: i32[] = []
-let nfdBuiltStamp: i32[] = []
-let nfdMaps: {[string]: i32}[] = []
-let nfdFnLen: i32 = -1
-let nfdNodeLen: i32 = -1
-const nfdNoMap: {[string]: i32} = Map()
-
-// Brackets a capture walk; a nested walk shares the outermost one's index.
-export function nfdWalkEnter() {
-  if nfdWalkDepth == 0 { nfdGen = nfdGen + 1 }
-  nfdWalkDepth = nfdWalkDepth + 1
-  return 0
-}
-
-export function nfdWalkLeave() {
-  if nfdWalkDepth > 0 { nfdWalkDepth = nfdWalkDepth - 1 }
-  return 0
-}
-
-// Writes the walk index back to its declared state at compile start.
-export function nfdReset() {
-  nfdWalkDepth = 0
-  nfdGen = 0
-  nfdAskStamp = []
-  nfdBuiltStamp = []
-  nfdMaps = []
-  nfdFnLen = -1
-  nfdNodeLen = -1
-  return 0
-}
-
-// The first child of frame `pp` named `name`, by a walk of its children.
-function nfdScan(name: string, pp: i32): i32 {
   let i = fnChildHead[pp]
   while i >= 0 {
     const s = nodeAt(fnStmts[i])
@@ -152,37 +93,6 @@ function nfdScan(name: string, pp: i32): i32 {
     i = fnChildNext[i]
   }
   return -1
-}
-
-// A row pushed to `fnStmts` or the arena mid-walk starts a fresh index rather than trust this one.
-function nfdIndexedIn(name: string, pp: i32): i32 {
-  if fnStmts.length != nfdFnLen || P.nodes.length != nfdNodeLen {
-    nfdGen = nfdGen + 1
-    nfdFnLen = fnStmts.length
-    nfdNodeLen = P.nodes.length
-  }
-  while nfdAskStamp.length <= pp {
-    nfdAskStamp.push(0)
-    nfdBuiltStamp.push(0)
-    nfdMaps.push(nfdNoMap)
-  }
-  if nfdBuiltStamp[pp] == nfdGen { return nfdMaps[pp][name] ?? -1 }
-  if nfdAskStamp[pp] != nfdGen {
-    nfdAskStamp[pp] = nfdGen
-    return nfdScan(name, pp)
-  }
-  const m: {[string]: i32} = Map()
-  let i = fnChildHead[pp]
-  while i >= 0 {
-    const s = nodeAt(fnStmts[i])
-    if s is FuncDecl {
-      if !m.has(s.fnName) { m[s.fnName] = i }
-    }
-    i = fnChildNext[i]
-  }
-  nfdMaps[pp] = m
-  nfdBuiltStamp[pp] = nfdGen
-  return m[name] ?? -1
 }
 
 // The pass, the node count and the reported edits; then a slot replaced or a name rewritten in
@@ -204,53 +114,7 @@ export function capMemoEditsReset() {
   return 0
 }
 
-// True when a query may be served from, or stored in, the pass memo. A sibling walk under way
-// answers relative to its stack.
-export function capMemoUsable(fe: i32): boolean {
-  if !capMemoArmed { return false }
-  if capSibStack.length > 0 { return false }
-  return fe >= 0 && fe < fnStmts.length
-}
-
-// The module-scope `for` binding `name` whose body holds the lifted frame `fe`, or -1. A
-// module loop variable is a start-function local, in scope only inside its own loop's body, so
-// a closure written anywhere else that spells the name means the global meaning.
-export function moduleLoopEnclosing(fe: i32, name: string): i32 {
-  if !moduleBindsLoopVar(emitRootIx, name) { return -1 }
-  if fe < 0 || fe >= fnStmts.length { return -1 }
-  let at = fnStmts[fe]
-  if (
-    fe < fnInstOrigin.length
-    && fnInstOrigin[fe] >= 0
-    && fnInstOrigin[fe] < fnStmts.length
-  ) {
-    at = fnStmts[fnInstOrigin[fe]]
-  }
-  return frameLoopAt(emitRootIx, sidOf(name), at)
-}
-
-// The innermost loop of frame body `body` (a function's, or the `Program`) binding a variable of
-// name `sid` whose body holds node `at`, or -1. Off the cached plan's post-order ranges; a node
-// appended past the body after parsing (a rewrite's) is outside every range, so it is walked.
-export function frameLoopAt(body: i32, sid: i32, at: i32): i32 {
-  if body < 0 { return -1 }
-  const lp = parentLoopAt(body, sid, at)
-  if lp >= 0 || at < body { return lp }
-  const b = nodeAt(body)
-  if b is Program {
-    const stmts = b.progStmts
-    let i = 0
-    while i < stmts.length {
-      const hit = modLoopHolding(stmts[i], sid, at)
-      if hit >= 0 { return hit }
-      i = i + 1
-    }
-    return -1
-  }
-  return modLoopHolding(body, sid, at)
-}
-
-// `frameLoopAt`'s walk over one statement: the innermost loop declaring a variable of name `sid`
+// The innermost loop under statement `ix` declaring a variable of name `sid`
 // whose body contains node `at`, or -1. Stops at a `FuncDecl`, which is its own frame.
 export function modLoopHolding(ix: i32, sid: i32, at: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return -1 }
@@ -344,212 +208,12 @@ export function nodeSubtreeHas(ix: i32, at: i32): boolean {
   return false
 }
 
-// The nested functions whose frees are being folded in, so two that call each other do not
-// recur forever. A stack rather than a set: the same sibling reached down two different paths
-// is folded in each time, which is what a capture set of names needs.
-export const capSibStack: i32[] = []
-
-// The names `capScan` has bound, in the scopes still open, that the enclosing scope leaves
-// unbound, so leaving a block or loop unbinds exactly those. A name the enclosing scope
-// binds needs no entry: it stays bound on the way out.
-export const capTrailName: string[] = []
-
-// Binds `name` in `bound` for the rest of the innermost open scope.
-export function capBind(bound: {[string]: i32}, name: string) {
-  if (bound[name] ?? 0) == 1 { return 0 }
-  capTrailName.push(name)
-  bound[name] = 1
-  return 0
-}
-
-// Closes the scopes opened since `mark` (a `capTrailName.length`), unbinding what they bound so
-// the enclosing name is visible, and capturable, again.
-export function capTrim(bound: {[string]: i32}, mark: i32) {
-  while capTrailName.length > mark {
-    bound[capTrailName[capTrailName.length - 1]] = 0
-    capTrailName.pop()
-  }
-  return 0
-}
-
 // The env struct heap-type index for the lifted function at index `fe`, or -1 if it
 // captures nothing (its closure env is `ref.null structref`). Resolved by
 // `mAssignTypeIndices` into `fnEnvIdx`.
 export function fnEnvIdxOf(fe: i32) {
   if fe < 0 || fe >= fnEnvIdx.length { return -1 }
   return fnEnvIdx[fe]
-}
-
-// The `fnStmts` position of the enclosing frame whose binding a captured `name` resolves to
-// — the direct parent when it binds `name`, else the nearest ancestor that does. For a
-// transitive capture every intermediate lifted function re-captures the name, so the value
-// flows env to env while the type lives at the owning frame's binding. -1 when none does.
-export function parentBindingFrameOf(fe: i32, name: string): i32 {
-  return parentBindingFrameAt(fe, name, -1)
-}
-
-// `parentBindingFrameOf` asked for a read at node `atIx`: a body `let` binds the read only
-// where its scope covers it, so a lambda written above a later local of a module function's
-// or builtin's name does not capture that local. A negative `atIx` asks unpositioned.
-export function parentBindingFrameAt(fe: i32, name: string, atIx: i32): i32 {
-  if fe < 0 || fe >= fnParent.length { return -1 }
-  const par = fnParent[fe]
-  if par < 0 || par >= fnStmts.length { return -1 }
-  const pfn = nodeAt(fnStmts[par])
-  if pfn is FuncDecl {
-    const params = pfn.fnParams
-    let i = 0
-    while i < params.length {
-      const p = nodeAt(params[i])
-      if p is Param {
-        if p.parName == name { return par }
-      }
-      i = i + 1
-    }
-    if atIx < 0 {
-      if parentLetOf(pfn.fnBody, name) >= 0 { return par }
-    } else if parentLetReadAt(pfn.fnBody, sidOf(name), atIx) != -1 {
-      // An unplaceable binding (spliced in after parsing) keeps the unpositioned answer.
-      return par
-    }
-    // A `for` loop variable binds the frame exactly as a body `let` does — same
-    // function-scoped wasm local, same shadowing. Without this arm the frame answers "does
-    // not bind it" and `capRecord`'s global and function-name guard drops the capture, so a
-    // closure over the loop variable reads a module function of the same name instead.
-    if parentLoopVarOf(pfn.fnBody, name) >= 0 { return par }
-    // A function the frame declares shadows every outer binding of its name.
-    if sidArrGet(nestedNameBySid, sidOf(name)) == 1 {
-      if nestedFnDeclaredIn(name, par) >= 0 { return -1 }
-    }
-    return parentBindingFrameAt(par, name, atIx)
-  }
-  return -1
-}
-
-// The arena index of the enclosing frame's binding for a captured `name` — the owning
-// frame's matching `Param` node, or a `LetDecl` in its body, or -1. Resolves through
-// `parentBindingFrameOf`, so a transitive capture types exactly as a direct one. It is what
-// resolves a capture's wasm valtype, whose declared type lives in the owning frame.
-export function parentBindingOf(fe: i32, name: string) {
-  const par = parentBindingFrameOf(fe, name)
-  // The module frame: the top level is not in `fnStmts`, so the walk runs off the
-  // chain for a closure written in a module-scope block and every ref-repped capture there
-  // takes `captureValKind`'s i32 default. `moduleLocalLetOf` excludes top-level bindings,
-  // which are globals and never captures.
-  if par < 0 {
-    // The reader is the lifted function's own declaration node, which is what picks among
-    // sibling blocks binding one name; an out-of-range `fe` has no position to offer.
-    let atIx = -1
-    if fe >= 0 && fe < fnStmts.length { atIx = fnStmts[fe] }
-    return moduleLocalLetOfAt(emitRootIx, name, atIx)
-  }
-  const pfn = nodeAt(fnStmts[par])
-  if pfn is FuncDecl {
-    const params = pfn.fnParams
-    let i = 0
-    while i < params.length {
-      const p = nodeAt(params[i])
-      if p is Param {
-        if p.parName == name { return params[i] }
-      }
-      i = i + 1
-    }
-    return frameLetAt(pfn.fnBody, name, captureDeclAt(fe))
-  }
-  return -1
-}
-
-// The arena index of the `FuncDecl` whose frame owns a captured `name`'s binding, or -1 —
-// `parentBindingFrameOf`'s answer converted out of `fnStmts` positions into the arena index
-// space every classifier's `fnIx` argument is in. One home: the two spaces coincide only at
-// small indices, so forwarding a raw position makes frame-dependent arms silently decline.
-export function parentBindingFrameArenaOf(fe: i32, name: string) {
-  const par = parentBindingFrameOf(fe, name)
-  if par < 0 || par >= fnStmts.length { return -1 }
-  return fnStmts[par]
-}
-
-// The arena index of the frame owning capturing function `fnIx`'s captured `name`, or -1.
-// `capturedFrameOf`'s companion: an un-annotated binding is classified from its
-// initializer, which only resolves in the frame it is written in. Takes an arena index where
-// `parentBindingFrameArenaOf` takes a position — the same question from either side.
-export function capturedBindingFrameOf(fnIx: i32, name: string) {
-  if fnIx < 0 { return -1 }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return -1 }
-  return parentBindingFrameArenaOf(fe, name)
-}
-
-// The loop node binding a captured `name` of lifted frame `fe` as a loop variable — either of
-// a `for-in`'s two names, or a range's counter — or -1.
-export function captureLoopNodeOf(fe: i32, name: string): i32 {
-  const par = parentBindingFrameOf(fe, name)
-  if par < 0 { return moduleLoopEnclosing(fe, name) }
-  if par >= fnStmts.length { return -1 }
-  const pfn = nodeAt(fnStmts[par])
-  if pfn is FuncDecl { return frameLoopEnclosing(fe, pfn.fnBody, name) }
-  return -1
-}
-
-// The loop in frame body `body` binding `name` whose body holds lifted frame `fe`'s
-// declaration, the innermost first; else the frame's first loop binding it. A frame may walk
-// several loops under one name, each over its own element type.
-export function frameLoopEnclosing(fe: i32, body: i32, name: string): i32 {
-  const at = captureDeclAt(fe)
-  if at >= 0 {
-    const hit = frameLoopAt(body, sidOf(name), at)
-    if hit >= 0 { return hit }
-  }
-  return parentLoopVarOf(body, name)
-}
-
-// The `let` in frame body `body` a capture written at `at` reads as `name`, or -1 when a loop
-// variable enclosing `at` shadows every such `let` or none binds it. A frame may bind one
-// name in several blocks and loops, each at its own type.
-export function frameLetAt(body: i32, name: string, at: i32): i32 {
-  if at < 0 { return parentLetOf(body, name) }
-  const sid = sidOf(name)
-  const li = parentLetOfAt(body, sid, at)
-  const lp = frameLoopAt(body, sid, at)
-  if lp < 0 { return li }
-  if li < 0 { return -1 }
-  // A `let` inside the loop shadows its variable; one outside it is shadowed.
-  if frameLoopAt(body, sid, li) == lp { return li }
-  return -1
-}
-
-// The source node lifted frame `fe` is written as, its template's for an instance, or -1: the
-// position a capture's binding is resolved at.
-function captureDeclAt(fe: i32): i32 {
-  if fe < 0 || fe >= fnStmts.length { return -1 }
-  if (
-    fe < fnInstOrigin.length
-    && fnInstOrigin[fe] >= 0
-    && fnInstOrigin[fe] < fnStmts.length
-  ) {
-    return fnStmts[fnInstOrigin[fe]]
-  }
-  return fnStmts[fe]
-}
-
-// Whether a captured loop variable `name` is its `for-in`'s SECOND name — a map's value or a
-// sequence's index, typed by `forInPairElemKind` rather than the element ladder.
-export function captureLoopVarIsPair(fe: i32, name: string): boolean {
-  const lv = captureLoopNodeOf(fe, name)
-  if lv < 0 { return false }
-  const ln = nodeAt(lv)
-  if ln is ForIn { return ln.fiVar2 == name }
-  return false
-}
-
-// The `for-in` variable declaration a captured `name` of lifted frame `fe` reads, or -1.
-export function captureLoopVarDeclOf(fe: i32, name: string): i32 {
-  const lv = captureLoopNodeOf(fe, name)
-  if lv < 0 { return -1 }
-  const ln = nodeAt(lv)
-  if !(ln is ForIn) { return -1 }
-  if ln.fiVar2 == name { return ln.fiDecl2 }
-  return ln.fiDecl1
 }
 
 // Whether the read `ix` of the `let` at `srcIx` is typed as that `let` is (no narrowing between
@@ -733,34 +397,6 @@ export function atomSrcTyAt(ix: i32): i32 {
   return -1
 }
 
-// The numeric pair (`numPairCode`) delivered node `ix` is fitted at inside `fnIx`: the identity of
-// a wide destination there (`instCtxAt`), else the template's record; -1 where none took it to a
-// wide number. A record holds only converting pairs, so a wide ctx with none is the identity pair.
-export function numPairAt(ix: i32, fnIx: i32): i32 {
-  let at = ix
-  let hops = 0
-  while at >= 0 && hops < 8 {
-    const ek = numIdentityOf(instCtxAt(at, fnIx))
-    if ek >= 0 { return ek }
-    const t = nodeNumPairOf(at)
-    if t >= 0 { return t }
-    const tk = numIdentityOf(nodeCtxTyIxOf(at))
-    if tk >= 0 { return tk }
-    at = tyCarrySrcOf(at)
-    hops = hops + 1
-  }
-  return -1
-}
-
-// The identity numeric pair of destination type `t` where it is `i64`, `f64` or `f32`, else -1.
-function numIdentityOf(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return -1 }
-  const p = primNameOf(t)
-  if p == "i64" { return 27 }
-  if p == "f64" { return 36 }
-  if p == "f32" { return 45 }
-  return -1
-}
 // The rep type of node `ix` inside function `fnIx`: the checker's stamp (else its type) where
 // that is every instance's (`tplTyAnswers`), else the type the instance `fnIx` builds it at. A
 // narrowed read answers at its narrowing, never at its binding's decided storage.

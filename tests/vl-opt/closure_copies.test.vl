@@ -1,0 +1,158 @@
+// A function handed closures its callers make runs, for each, as a copy that calls the closure's
+// function directly (`compiler/ir_clo_copy.vl`). The fixture
+// `tests/cases/closures/closure-copy-per-argument.vl` grades what such programs print; this suite
+// grades the lowering, which a correct print cannot show. The control hands on a closure read from
+// a list, which nothing names, and must keep its call through the table.
+
+import { fail, it } from "std:test"
+import { indexOfFrom, startsWith } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { functionsOf } from "./support/fns"
+
+const HOF = "function count(n: i32, p: (i32) => boolean): i32 {
+  let k = 0
+  for i in 0 until n { if p(i) { k = k + 1 } }
+  return k
+}
+"
+
+// How many functions of `src` named `count` call through the table, and how many do not; an
+// original no call reaches has no body left and counts as neither.
+function counts(tag: string, src: string): i32[] {
+  const dir = scratchDir("closure-copies-" + tag)
+  writeOrFail(dir + "/p.vl", HOF + src)
+  const out = build(dir + "/p.vl", dir + "/p.wasm", ["--names"])
+  let through = 0
+  let direct = 0
+  for f in functionsOf(mustRun(binaryen("wasm-dis"), [out])) {
+    if startsWith(f.name, "count") && indexOfFrom(f.body, "(loop", 0) >= 0 {
+      if indexOfFrom(f.body, "call_indirect", 0) >= 0 {
+        through = through + 1
+      } else {
+        direct = direct + 1
+      }
+    }
+  }
+  return [through, direct]
+}
+
+function want(got: i32[], through: i32, direct: i32) {
+  if got[0] != through || got[1] != direct {
+    fail(
+      "want \{through} through the table and \{direct} direct, got \{got[0]} and \{got[1]}",
+    )
+  }
+}
+
+it("copies a function for each closure handed to it, capturing or not", () => {
+  want(
+    counts(
+      "two",
+      "export function main(m: i32): i32 {
+  return count(9, (x) => x > m) + count(9, (x) => x == 2)
+}
+",
+    ),
+    0,
+    2,
+  )
+})
+
+it("copies through a function that hands its parameter on", () => {
+  want(
+    counts(
+      "on",
+      "function on(p: (i32) => boolean): i32 { return count(9, p) + 1 }
+export function main(m: i32): i32 { return on((x) => x > m) + on((x) => x < m) }
+",
+    ),
+    0,
+    2,
+  )
+})
+
+it("calls the original where only the closure names its function", () => {
+  want(
+    counts(
+      "list",
+      "export function main(m: i32): i32 {
+  const ps: ((i32) => boolean)[] = [(x) => x > m, (x) => x < m]
+  return count(9, ps[m % 2])
+}
+",
+    ),
+    1,
+    0,
+  )
+})
+
+it(
+  "copies a function whose loop holds a local list's header, and a call with staged arguments",
+  () => {
+    want(
+      counts(
+        "frame",
+        "function count2(n: i32, p: (i32) => i32): i32 {
+  const o = [1, 2, 3, 4]
+  let s = p(1)
+  for i in 0 until n { s = s + p(if o[i] > 2 { s } else { o.pop() ?? 7 }) }
+  return s
+}
+export function main(m: i32): i32 {
+  return count2(2, (x) => x * m) + count2(2, (x) => x + 1)
+}
+",
+      ),
+      0,
+      2,
+    )
+  },
+)
+
+it(
+  "copies for the first four closures and calls the original for the rest",
+  () => {
+    want(
+      counts(
+        "limit",
+        "export function main(m: i32): i32 {
+  let t = count(9, (x) => x > m) + count(9, (x) => x < m)
+  t = t + count(9, (x) => x == m) + count(9, (x) => x != m)
+  return t + count(9, (x) => x == 2)
+}
+",
+      ),
+      1,
+      4,
+    )
+  },
+)
+
+it(
+  "calls a closure the function itself makes directly, in the original too",
+  () => {
+    want(
+      counts(
+        "own",
+        "function count3(n: i32, m: i32): i32 {
+  const ps: ((i32) => i32)[] = []
+  const c = (x: i32) => x + m
+  ps.push(c)
+  let s = ps.length
+  for i in 0 until n { s = s + c(i) }
+  return s
+}
+export function main(m: i32): i32 { return count3(9, m) + count3(m, 2) }
+",
+      ),
+      0,
+      1,
+    )
+  },
+)
