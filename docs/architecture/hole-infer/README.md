@@ -163,7 +163,12 @@ of its holes.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
-   again until no fewer remain. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`)
+   again until no fewer remain. A member whose round reads the result the last round left and holds
+   it (`{ n: n, next: chain(n - 1) }`) is closed once, on the union, record or lambda that holds it
+   (`compiler/check_self_held.vl:tyKnot`); a result that only lists, maps or `null` hold, and a
+   record whose own field is itself, has no such place and is refused at the function's name. A
+   function row may hold itself too (`return [f]`), so a type cycle passes through a record, a union
+   or a function, and a walk over types stops at any of the three met again. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`)
    is cut where it meets the same term again under its own leaves, keyed by the term's row: the
    inner ask answers that the leaf does not close, and no memo keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
@@ -290,6 +295,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 - `compiler/check_infer_groups.vl:inferCycleMembers`: the recursion groups among un-annotated
   functions.
 - `compiler/check_fn_decl.vl:inferGroupFixpoint`: settles a recursion group's inferred returns.
+- `compiler/check_self_held.vl:tyKnot`: closes a result that holds its own call's result.
 - `compiler/check_fn_decl.vl:checkFuncDeclNode`: checks a declaration's body once, recording its
   bounds.
 - `compiler/check_iface.vl:bndPush`: the one writer of a bound.
