@@ -568,10 +568,6 @@ export function arenaSetNode(ix: i32, n: Node) {
 // that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
 export let nodeToks: i32[] = []
 
-// `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
-export let synRecs: Syn[] = []
-export let synSlots: i32[] = []
-
 // Records that this parse holds a `break v`.
 export function synBrkVal() {
   pt.brkValSeen = true
@@ -581,20 +577,18 @@ export function synBrkVal() {
 // The `errWhat` of a placeholder: a slot `lowerSyntax` fills, never a recovery leaf.
 const SYN_SLOT = "syn"
 
-// Per-compile reset, called wherever `P.nodes = []` is.
-export function synReset() {
-  synRecs = []
-  synSlots = []
-  return 0
-}
+// How many faithful records the parse holds, the `i`-th, and the slot its placeholder sits in.
+export function synCount(): i32 { return pt.synRecs.length }
+export function synRecAt(i: i32): Syn { return pt.synRecs[i] }
+export function synSlotAt(i: i32): i32 { return pt.synSlots[i] }
 
 // Push `s` in its written shape: `synReserveOf(s)` placeholder slots for its lowering's children,
 // then its own placeholder, whose `errAt` is its index in `synRecs`; returns that slot.
 export function synPush(s: Syn, pos: i32): i32 {
   synReserve(synReserveOf(s), pos)
-  const ix = addNode({ errWhat: SYN_SLOT, errAt: synRecs.length, pos: pos })
-  synRecs.push(s)
-  synSlots.push(ix)
+  const ix = addNode({ errWhat: SYN_SLOT, errAt: pt.synRecs.length, pos: pos })
+  pt.synRecs.push(s)
+  pt.synSlots.push(ix)
   return ix
 }
 
@@ -668,7 +662,7 @@ export function synAt(ix: i32): Syn | null {
 
 function synOf(n: ErrExpr): Syn | null {
   if n.errWhat != SYN_SLOT || n.errAt < 0 { return null }
-  return synRecs[n.errAt]
+  return pt.synRecs[n.errAt]
 }
 
 // The written children of a placeholder; none for a reserved slot or a recovery leaf.
@@ -742,10 +736,12 @@ export function synFill(ix: i32, n: Node) {
 export let declNameTok: i32[] = []
 
 // Each binding a record pattern (statements.md S2.6) lowered to, which `prefer-const` skips.
-export let patGenerated: {[i32]: boolean} = Map()
-export function patReset() {
-  patGenerated = Map()
+export function patGeneratedNote(letIx: i32) {
+  pt.patGenerated[letIx] = true
   return 0
+}
+export function patGeneratedAt(letIx: i32): boolean {
+  return pt.patGenerated[letIx] ?? false
 }
 
 // Record `tok` as the declaring-identifier token of `nodeIx`. Grows the parallel
@@ -777,12 +773,21 @@ export function declHasExportKw(ix: i32) {
   return false
 }
 
-// Two sidecars over `P.nodes`, reset per compile: a lazily grown column and a set of the few marked.
-// `callSiteLoc[callIx]` is the `__callsite__` `ObjLit` minted for that call in a pre-pass
-// (a node minted after `nodeTyIx` is sized reads its type back as -1 forever), and
-// `defaultGlobalRef[identIx]` marks a default that resolved to a module-scope `const`.
-let callSiteLoc: i32[] = []
-let defaultGlobalRef: {[i32]: boolean} = Map()
+// What the passes around parameter defaults record, by node.
+type DefaultNotes = {
+  // The `__callsite__` `ObjLit` minted for a call in a pre-pass (a node minted after `nodeTyIx`
+  // is sized reads its type back as -1 forever).
+  callSiteLoc: i32[],
+  // A default that resolved to a module-scope `const`.
+  defaultGlobalRef: {[i32]: boolean},
+  // A literal `let` the checker gave its uses' type: as a `const` it would be its literal at
+  // every read instead, so `prefer-const` does not suggest it.
+  retypedLet: boolean[],
+}
+function newDefaultNotes(): DefaultNotes {
+  return { callSiteLoc: [], defaultGlobalRef: Map(), retypedLet: [] }
+}
+let dfn: DefaultNotes = newDefaultNotes()
 
 // The spelling of the call-site intrinsic. Legal only as a parameter default
 // value; anywhere else it is an ordinary (undeclared) identifier, and the
@@ -790,47 +795,43 @@ let defaultGlobalRef: {[i32]: boolean} = Map()
 export const CALLSITE_NAME = "__callsite__"
 
 export function paramDefaultTablesReset() {
-  callSiteLoc = []
-  defaultGlobalRef = Map()
-  retypedLet = []
+  dfn = newDefaultNotes()
   return 0
 }
 
-// `retypedLet[letIx]` marks a literal `let` the checker gave its uses' type: as a `const`
-// it would be its literal at every read instead, so `prefer-const` does not suggest it.
-let retypedLet: boolean[] = []
-
 export function markLetRetyped(letIx: i32) {
   if letIx < 0 { return 0 }
-  while retypedLet.length <= letIx { retypedLet.push(false) }
-  retypedLet[letIx] = true
+  while dfn.retypedLet.length <= letIx { dfn.retypedLet.push(false) }
+  dfn.retypedLet[letIx] = true
   return 0
 }
 
 export function letWasRetyped(letIx: i32): boolean {
-  return letIx >= 0 && letIx < retypedLet.length && retypedLet[letIx]
+  return letIx >= 0 && letIx < dfn.retypedLet.length && dfn.retypedLet[letIx]
 }
 
 export function setCallSiteLoc(callIx: i32, locIx: i32) {
   if callIx < 0 { return 0 }
-  while callSiteLoc.length <= callIx { callSiteLoc.push(-1) }
-  callSiteLoc[callIx] = locIx
+  while dfn.callSiteLoc.length <= callIx { dfn.callSiteLoc.push(-1) }
+  dfn.callSiteLoc[callIx] = locIx
   return 0
 }
 
 export function callSiteLocOf(callIx: i32) {
-  if callIx >= 0 && callIx < callSiteLoc.length { return callSiteLoc[callIx] }
+  if callIx >= 0 && callIx < dfn.callSiteLoc.length {
+    return dfn.callSiteLoc[callIx]
+  }
   return -1
 }
 
 export function markDefaultGlobalRef(nodeIx: i32) {
   if nodeIx < 0 { return 0 }
-  defaultGlobalRef[nodeIx] = true
+  dfn.defaultGlobalRef[nodeIx] = true
   return 0
 }
 
 export function isDefaultGlobalRef(nodeIx: i32) {
-  return defaultGlobalRef[nodeIx] ?? false
+  return dfn.defaultGlobalRef[nodeIx] ?? false
 }
 
 // Is `dIx` the `__callsite__` intrinsic — the one default form whose value is per call
@@ -911,12 +912,11 @@ export function typeofOperandsAll(): i32[] {
 
 // Per operand standing in a function's parameter or return annotation, that function: the
 // binder's fact, read where a signature may not name an enclosing function's type variable.
-let typeofSigFn: {[i32]: i32} = Map()
 export function typeofSigFnSet(op: i32, f: i32) {
-  typeofSigFn[op] = f
+  nn.typeofSigFn[op] = f
   return 0
 }
-export function typeofSigFnOf(op: i32): i32 { return typeofSigFn[op] ?? -1 }
+export function typeofSigFnOf(op: i32): i32 { return nn.typeofSigFn[op] ?? -1 }
 
 // The synthesized-annotation pin kinds. An emitter-synthesized `TypeRef` can carry a name
 // the annotation grammar cannot resolve, because it is an emitter-internal handle rather
@@ -1158,6 +1158,11 @@ type ParseTables = {
   // Whether the parse holds a `break v`, and a labelled block.
   brkValSeen: boolean,
   lblBlkSeen: boolean,
+  // `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
+  synRecs: Syn[],
+  synSlots: i32[],
+  // The `let`s record patterns lowered to (`patGeneratedNote`).
+  patGenerated: {[i32]: boolean},
 }
 
 function newParseTables(): ParseTables {
@@ -1218,11 +1223,49 @@ function newParseTables(): ParseTables {
     dgCodeVal: [],
     brkValSeen: false,
     lblBlkSeen: false,
+    synRecs: [],
+    synSlots: [],
+    patGenerated: Map(),
   }
 }
 
 // This compile's tables, replaced whole by `tsReset`.
 let pt: ParseTables = newParseTables()
+
+// What the passes after the parse record about a node, by its index.
+type NodeNotes = {
+  // Per `typeof` operand standing in a function's signature, that function (`typeofSigFnSet`).
+  typeofSigFn: {[i32]: i32},
+  // A match arm pattern's value spelling (`setMatchPatValueName`).
+  matchPatVal: {[i32]: string},
+  // A field walk lowered to a block (functions.md T9.12): the block's two loop variables, the
+  // copy's `f.name` and `f.index`, and the name each binds, spelled so no source name meets it.
+  walkVars: {[i32]: i32[]},
+  walkVarName: {[i32]: string},
+  // The cast sites the checker rewrote in place to their test (`castFitAt`), which stay casts to
+  // every reader that asks `castSiteAt`; the tail walk stops at one.
+  castSites: {[i32]: boolean},
+  // The calls whose trailing arguments are already packed into the list the callee's rest
+  // parameter takes. The mark is what makes `restCallPack` idempotent: a packed call's arity
+  // already equals its parameter count, so nothing about the argument list distinguishes it.
+  restPacked: SparseTable,
+  // The rung each member call resolved through (`MC_RUNG_*`).
+  callRung: SparseTable,
+}
+function newNodeNotes(): NodeNotes {
+  return {
+    typeofSigFn: Map(),
+    matchPatVal: Map(),
+    walkVars: Map(),
+    walkVarName: Map(),
+    castSites: Map(),
+    restPacked: sparseNew(0),
+    callRung: sparseNew(0),
+  }
+}
+
+// This compile's notes, replaced whole by `tsReset`.
+let nn: NodeNotes = newNodeNotes()
 
 // The `if` and `match` nodes in expression position.
 export function valueIfList(): i32[] { return pt.valueIfNodes }
@@ -1270,16 +1313,14 @@ export function parsePadsCut(n: i32[]) {
 
 // A match arm pattern's value spelling, where the module merge renamed its type spelling to a
 // different name: a local value shadows the name there, so a `const` arm reads it.
-let matchPatValNames: {[i32]: string} = Map()
-
 export function setMatchPatValueName(nodeIx: i32, name: string) {
-  matchPatValNames[nodeIx] = name
+  nn.matchPatVal[nodeIx] = name
   return 0
 }
 
 // The value spelling of arm pattern `nodeIx`, or `typeName` where the merge kept the two equal.
 export function matchPatValueName(nodeIx: i32, typeName: string) {
-  return matchPatValNames[nodeIx] ?? typeName
+  return nn.matchPatVal[nodeIx] ?? typeName
 }
 
 export function setAnnTs(nodeIx: i32, root: i32) {
@@ -1864,9 +1905,10 @@ export function restoreAnnTsAll() {
   return 0
 }
 
-let tsHeldRow: i32[] = []
-let tsHeldRoot: i32[] = []
-let tsHeldUd: boolean[] = []
+// The roots `annTsShowWrittenAt` replaced: the row, its root, and whether it is a row of the
+// multi-root table.
+type TsHeld = { row: i32, root: i32, multi: boolean }
+let tsHeld: TsHeld[] = []
 
 // The row of `nodeIx`'s `k`-th member root in the multi-root table, or -1.
 function udTsRowAt(nodeIx: i32, k: i32) {
@@ -1895,35 +1937,30 @@ export function annTsShowWrittenAt(nodeIx: i32, k: i32) {
   if k < 0 {
     const r = annTsRowOf(nodeIx)
     if r < 0 { return 0 }
-    tsHeldRow.push(r)
-    tsHeldRoot.push(pt.annTsRoot[r])
-    tsHeldUd.push(false)
+    tsHeld.push({ row: r, root: pt.annTsRoot[r], multi: false })
     pt.annTsRoot[r] = pt.annTsWritten[r]
     return 0
   }
   const u = udTsRowAt(nodeIx, k)
   if u < 0 { return 0 }
-  tsHeldRow.push(u)
-  tsHeldRoot.push(pt.udTsRoot[u])
-  tsHeldUd.push(true)
+  tsHeld.push({ row: u, root: pt.udTsRoot[u], multi: true })
   pt.udTsRoot[u] = pt.udTsWritten[u]
   return 0
 }
 
 // Put back every root `annTsShowWrittenAt` held, newest first.
 export function annTsShowHeld() {
-  let i = tsHeldRow.length - 1
+  let i = tsHeld.length - 1
   while i >= 0 {
-    if tsHeldUd[i] {
-      pt.udTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
+    const h = tsHeld[i]
+    if h.multi {
+      pt.udTsRoot[h.row] = h.root
     } else {
-      pt.annTsRoot[tsHeldRow[i]] = tsHeldRoot[i]
+      pt.annTsRoot[h.row] = h.root
     }
     i = i - 1
   }
-  tsHeldRow = []
-  tsHeldRoot = []
-  tsHeldUd = []
+  tsHeld = []
   return 0
 }
 
@@ -2067,14 +2104,12 @@ export function clearAnnTs(nodeIx: i32) {
 // arena and means nothing against the next one's.
 export function tsReset() {
   pt = newParseTables()
-  typeofSigFn = Map()
-  matchPatValNames = Map()
+  nn = newNodeNotes()
   // The plain→mangled UFCS alias table belongs to one program too. A single-file
   // compile following a module compile on the same instance would otherwise inherit the
   // previous program's rows, so UFCS resolution answers with a mangled name no function in
   // the new program declares. Invisible from the CLI; live in the LSP and the harness.
   ufcsAliasReset()
-  ufcsImpReset()
   return 0
 }
 
@@ -2525,10 +2560,9 @@ export function shapeRowAdd(ix: i32, kind: i32, ty: string, subj: string) {
   return ix
 }
 
-// A field walk lowered to a block (functions.md T9.12): the block's two loop variables, the
-// copy's `f.name` and `f.index`, and the name each binds, spelled so no source name meets it.
-export let walkLoopVars: {[i32]: i32[]} = Map()
-let walkLvName: {[i32]: string} = Map()
+// The two loop variables of the walk that block or literal `ix` lowers, or none.
+export function walkLoopVarsOf(ix: i32): i32[] { return nn.walkVars[ix] ?? [] }
+export function isWalkLowered(ix: i32): boolean { return nn.walkVars.has(ix) }
 
 // A field read `x.[f]` lowers to a member read whose property, which no source spells, names
 // the walk row; `walkFieldRowOf` reads it back, -1 for any other property.
@@ -2563,15 +2597,15 @@ export function blockWalkOf(n: Block): i32 {
 // for any other statement.
 export function walkLeadAt(ix: i32): i32 {
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is LoopVar && n.lvSlot == 0 && walkLoopVars.has(n.lvLoop) { n.lvLoop } else { -1 }
+  return if n is LoopVar && n.lvSlot == 0 && isWalkLowered(n.lvLoop) { n.lvLoop } else { -1 }
 }
 
 // Mints the two loop variables of walk block `blk` whose field variable is `f`.
 export function walkLoopVarsMint(blk: i32, f: string, pos: i32): i32[] {
   const lvs = [mkLoopVar(blk, 0, pos), mkLoopVar(blk, 1, pos)]
-  walkLvName[lvs[0]] = f + ".name"
-  walkLvName[lvs[1]] = f + ".index"
-  walkLoopVars[blk] = lvs
+  nn.walkVarName[lvs[0]] = f + ".name"
+  nn.walkVarName[lvs[1]] = f + ".index"
+  nn.walkVars[blk] = lvs
   return lvs
 }
 
@@ -2636,46 +2670,46 @@ export function shapeTyTestAt(ix: i32): boolean {
   return shapeRowOf(ix, SHAPE_MATCH) >= 0 || shapeRowOf(ix, SHAPE_TEST) >= 0
 }
 
-// Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose trailing arguments
-// have already been packed into the list its callee's rest parameter takes. The mark is what
-// makes `restCallPack` idempotent: a packed call's arity already equals its parameter count,
-// so nothing about the argument list itself distinguishes it from an unpacked one.
-export let callRestPacked: i32[] = []
-
 export function markCallRestPacked(nodeIx: i32) {
   if nodeIx < 0 { return 0 }
-  while callRestPacked.length <= nodeIx { callRestPacked.push(0) }
-  callRestPacked[nodeIx] = 1
+  sparseSet(nn.restPacked, nodeIx, 1)
   return 0
 }
 
 // True when `nodeIx` is a call whose trailing arguments are already packed.
 export function callIsRestPacked(nodeIx: i32) {
-  if nodeIx < 0 || nodeIx >= callRestPacked.length { return false }
-  return callRestPacked[nodeIx] == 1
+  return sparseGet(nn.restPacked, nodeIx) == 1
 }
 
-// Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose type is `never` — it
-// cannot return, so `stmtAlwaysExits` ends a path at it. The checker marks from the call's
-// type; a lint run on a bare parse marks by declaration instead (`markNeverCallsByDecl`).
-let callNever: SparseTable = sparseNew(0)
-
-// How many times `callNever` has changed: an `exitsMemo` entry read before a change retires.
-let callNeverWrites = 0
+// The calls that never return, and the path-exit answers read from them.
+type NeverCalls = {
+  // `1` marks a `Call` whose type is `never` — it cannot return, so `stmtAlwaysExits` ends a
+  // path at it. The checker marks from the call's type; a lint run on a bare parse marks by
+  // declaration instead (`markNeverCallsByDecl`).
+  marks: SparseTable,
+  // Each `if` and `match` statement's `stmtAlwaysExits`, for the tree at arena epoch `epoch`
+  // with `nodeN` nodes: an enclosing statement reads an inner one's answer in place of walking
+  // it again. A new mark sets `epoch` to -1, which no tree has.
+  exits: {[i32]: boolean},
+  epoch: i32,
+  nodeN: i32,
+}
+function newNeverCalls(): NeverCalls {
+  return { marks: sparseNew(0), exits: Map(), epoch: -1, nodeN: -1 }
+}
+let nvc: NeverCalls = newNeverCalls()
 
 export function markCallNever(nodeIx: i32) {
   if nodeIx < 0 || callIsNever(nodeIx) { return 0 }
-  sparseSet(callNever, nodeIx, 1)
-  callNeverWrites = callNeverWrites + 1
+  sparseSet(nvc.marks, nodeIx, 1)
+  nvc.epoch = -1
   return 0
 }
 
-// Empties `callNever` and the exit answers read from it, for a re-parse or a lint that marks by
+// Empties the marks and the exit answers read from them, for a re-parse or a lint that marks by
 // declaration instead.
 export function callNeverReset() {
-  callNever = sparseNew(0)
-  callNeverWrites = callNeverWrites + 1
-  exitsMemo = Map()
+  nvc = newNeverCalls()
   return 0
 }
 
@@ -2689,10 +2723,10 @@ export function callMarksCarry(copy: i32, orig: i32) {
 
 // True when `nodeIx` is a call that never returns.
 export function callIsNever(nodeIx: i32) {
-  return sparseGet(callNever, nodeIx) == 1
+  return sparseGet(nvc.marks, nodeIx) == 1
 }
 
-// The parse-only producer of `callNever`, for a lint pass with no checker behind it: a call to
+// The parse-only producer of `NeverCalls.marks`, for a lint pass with no checker behind it: a call to
 // `__trap__`, or by bare name to a function this parse declares `: never` and binds nowhere
 // else — a parameter, local or other function of that name anywhere in the file drops it, so
 // a shadowing callback never reads as a terminator. Marks a subset of the checker's answer.
@@ -2901,18 +2935,40 @@ export function hasNamedArgs(names: string[]) {
 
 // And the plain name is not a scope either: a global name-keyed map let a module's
 // own un-exported `self`-function answer another module's call. The rule is the direct
-// call's rule, that a UFCS candidate must be a name the caller binds. `ufcsScope*` is that
-// scope, one row per (module, plain name); `ufcsModBound` maps a node back to its module.
+// call's rule, that a UFCS candidate must be a name the caller binds. `UfcsTables.scopes` is
+// that scope, one row per (module, plain name); `UfcsTables.mods` maps a node to its module.
 export let ufcsSiteTo: {[i32]: string} = Map()
-let ufcsScopeMod: i32[] = []
-let ufcsScopeFrom: string[] = []
-let ufcsScopeTo: string[] = []
-// Parallel to the scope rows: whether module `m` EXPORTS this `self`-function. The
-// caller-scope reader ignores it (a module reaches its own private methods); the
-// type-bound reader gates on it, so a foreign call sees only the public surface.
-let ufcsScopeExp: boolean[] = []
-let ufcsModBound: i32[] = []
-let ufcsModIx: i32[] = []
+// Module `mod` binds plain name `plain` to the merged `self`-function `merged`. `exported` is
+// whether it exports the name: the caller-scope reader ignores it (a module reaches its own
+// private methods); the type-bound reader gates on it, so a foreign call sees only the public
+// surface.
+type UfcsScope = { mod: i32, plain: string, merged: string, exported: boolean }
+// A UFCS candidate the entry file has not imported (the `ufcs-not-imported` diagnostic). UFCS
+// resolves only against names in scope, so the program is illegal; a row is a candidate, not a
+// verdict, and `ufcsWouldDispatch` decides per call.
+export type UfcsImp = {
+  // The plain source name (`toEqual`) and the merged one (`toEqual$m1`).
+  plain: string,
+  merged: string,
+  // How the entry names the module (`std:test`), and whether its own imports already do, so the
+  // sentence can say "add to the existing import" rather than "add an import".
+  spec: string,
+  already: boolean,
+}
+type UfcsTables = {
+  scopes: UfcsScope[],
+  // Module `mod`'s highest arena node, ascending.
+  mods: { mod: i32, last: i32 }[],
+  imps: UfcsImp[],
+  // A call node minted as a copy of another, mapped to the node it copies, or -1. A copy is the
+  // same call site, so it resolves as the merge-walked original does.
+  siteFrom: i32[],
+}
+function newUfcsTables(): UfcsTables {
+  return { scopes: [], mods: [], imps: [], siteFrom: [] }
+}
+// This compile's tables, replaced whole by `ufcsAliasReset`.
+let uf: UfcsTables = newUfcsTables()
 // The rung member call `callIx` resolved through: the checker banks `MC_RUNG_BUILTIN`,
 // `MC_RUNG_SELF_FN` or `MC_RUNG_FIELD` (0 for none), so the emitter's rewrite and the write
 // effects cannot pick another; the rewrite's `MC_RUNG_PER_INSTANCE` leaves a type-parameter
@@ -2921,22 +2977,21 @@ export const MC_RUNG_BUILTIN = 1
 export const MC_RUNG_SELF_FN = 2
 export const MC_RUNG_FIELD = 3
 export const MC_RUNG_PER_INSTANCE = 4
-let memberCallRung: SparseTable = sparseNew(0)
 export function memberCallRungAdd(callIx: i32, rung: i32) {
   if callIx < 0 { return 0 }
   // The rewrite's mark outlives a later re-check of the template at one instance's types.
-  if sparseGet(memberCallRung, callIx) == MC_RUNG_PER_INSTANCE { return 0 }
-  sparseSet(memberCallRung, callIx, rung)
+  if sparseGet(nn.callRung, callIx) == MC_RUNG_PER_INSTANCE { return 0 }
+  sparseSet(nn.callRung, callIx, rung)
   return 0
 }
 // A copied call that banked no rung of its own answers its original's.
 export function memberCallRungOf(callIx: i32) {
   if callIx >= 0 {
-    const own = sparseGet(memberCallRung, callIx)
+    const own = sparseGet(nn.callRung, callIx)
     if own != 0 { return own }
   }
   const at = ufcsSiteRoot(callIx)
-  if at != callIx && at >= 0 { return sparseGet(memberCallRung, at) }
+  if at != callIx && at >= 0 { return sparseGet(nn.callRung, at) }
   return 0
 }
 // The module table index of each std home module (`HOME_SPECS`, in its order) in this program,
@@ -2959,17 +3014,11 @@ export function ufcsHomeMissNote() {
   return 0
 }
 export function ufcsAliasReset() {
-  memberCallRung = sparseNew(0)
+  nn.callRung = sparseNew(0)
   ufcsHomes = []
   ufcsHomeMissed = false
   ufcsSiteTo = Map()
-  ufcsSiteFrom = []
-  ufcsScopeMod = []
-  ufcsScopeFrom = []
-  ufcsScopeTo = []
-  ufcsScopeExp = []
-  ufcsModBound = []
-  ufcsModIx = []
+  uf = newUfcsTables()
   ovReset()
   return 0
 }
@@ -2992,21 +3041,18 @@ export function ufcsSpellingAt(callIx: i32, plain: string) {
   if site != "" { return site }
   return plain
 }
-// A call node minted as a copy of another, mapped to the node it copies, or -1. A copy is the
-// same call site, so it resolves as the merge-walked original does.
-let ufcsSiteFrom: i32[] = []
 // Record that call `to` copies call `from`; returns `to`.
 export function ufcsSiteCarry(to: i32, from: i32) {
   if to < 0 || from < 0 || to == from { return to }
-  while ufcsSiteFrom.length <= to { ufcsSiteFrom.push(-1) }
-  ufcsSiteFrom[to] = from
+  while uf.siteFrom.length <= to { uf.siteFrom.push(-1) }
+  uf.siteFrom[to] = from
   return to
 }
 // The merge-walked node call `callIx` copies, or `callIx` itself.
 export function ufcsSiteRoot(callIx: i32) {
   let at = callIx
-  while at >= 0 && at < ufcsSiteFrom.length && ufcsSiteFrom[at] >= 0 {
-    at = ufcsSiteFrom[at]
+  while at >= 0 && at < uf.siteFrom.length && uf.siteFrom[at] >= 0 {
+    at = uf.siteFrom[at]
   }
   return at
 }
@@ -3019,21 +3065,14 @@ export function ufcsScopeAdd(
   mangled: string,
   exp: boolean,
 ) {
-  ufcsScopeMod.push(m)
-  ufcsScopeFrom.push(plain)
-  ufcsScopeTo.push(mangled)
-  ufcsScopeExp.push(exp)
+  uf.scopes.push({ mod: m, plain: plain, merged: mangled, exported: exp })
   return 0
 }
 // The merged `self`-function module `m` binds `plain` to, or "" when it binds
 // none — the UFCS half of "is this name in scope here".
 function ufcsScopeIn(m: i32, plain: string) {
-  let i = 0
-  while i < ufcsScopeFrom.length {
-    if ufcsScopeMod[i] == m && ufcsScopeFrom[i] == plain {
-      return ufcsScopeTo[i]
-    }
-    i = i + 1
+  for s in uf.scopes {
+    if s.mod == m && s.plain == plain { return s.merged }
   }
   return ""
 }
@@ -3042,10 +3081,8 @@ export function ufcsPlainsOfInto(
   targets: {[string]: boolean},
   out: {[string]: boolean},
 ) {
-  let i = 0
-  while i < ufcsScopeTo.length {
-    if targets.has(ufcsScopeTo[i]) { out[ufcsScopeFrom[i]] = true }
-    i = i + 1
+  for s in uf.scopes {
+    if targets.has(s.merged) { out[s.plain] = true }
   }
   return 0
 }
@@ -3053,35 +3090,31 @@ export function ufcsPlainsOfInto(
 // reader's key (§C). Gated on the export flag so a foreign `x.m(…)` reaches only `m`'s
 // public surface, never an un-exported method (the per-module UFCS boundary).
 export function ufcsExportedScopeIn(m: i32, plain: string) {
-  let i = 0
-  while i < ufcsScopeFrom.length {
-    if ufcsScopeMod[i] == m && ufcsScopeFrom[i] == plain && ufcsScopeExp[i] {
-      return ufcsScopeTo[i]
-    }
-    i = i + 1
+  for s in uf.scopes {
+    if s.mod == m && s.plain == plain && s.exported { return s.merged }
   }
   return ""
 }
 // Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
-export function ufcsModsMerged(): boolean { return ufcsModBound.length > 0 }
+export function ufcsModsMerged(): boolean { return uf.mods.length > 0 }
 // Record module `m`'s highest arena node (its `Program` root, minted last). Pushed
 // in merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
 export function ufcsModBoundAdd(m: i32, rootIx: i32) {
-  ufcsModIx.push(m)
-  ufcsModBound.push(rootIx)
+  uf.mods.push({ mod: m, last: rootIx })
   return 0
 }
 // The module owning arena node `ix`, or -1 when no merge ran (a single file) or the node
 // is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
 // check", which the readers below spell as the plain name.
 export function ufcsModOfNode(ix: i32) {
+  const mods = uf.mods
   let lo = 0
-  let hi = ufcsModBound.length
+  let hi = mods.length
   while lo < hi {
     const mid = (lo + hi) / 2
-    if ix <= ufcsModBound[mid] { hi = mid } else { lo = mid + 1 }
+    if ix <= mods[mid].last { hi = mid } else { lo = mid + 1 }
   }
-  return if lo < ufcsModBound.length { ufcsModIx[lo] } else { -1 }
+  return if lo < mods.length { mods[lo].mod } else { -1 }
 }
 // The merged `self`-function plain `name` resolves to in the scope of the module
 // owning node `nodeIx` — the reader for a question asked away from a call site
@@ -3358,7 +3391,7 @@ export function ovSetAt(ix: i32, name: string) {
 // The module whose sets a call at node `ix` reads: its owner, or 0 for a single-source program.
 export function ovModOfNode(ix: i32) {
   const m = ufcsModOfNode(ix)
-  if m < 0 && ufcsModBound.length == 0 { return 0 }
+  if m < 0 && uf.mods.length == 0 { return 0 }
   return m
 }
 
@@ -3549,39 +3582,18 @@ export function ovCandsText(row: i32) {
   return out
 }
 
-// UFCS candidates the entry file has not imported (the `ufcs-not-imported` diagnostic). UFCS is explicit:
-// `toEqual` resolves only against names in scope, so the program is illegal — but the one
-// thing the compiler knows and does not say is that `toEqual` sits in a module the file
-// already names. A row is a candidate, not a verdict; `ufcsWouldDispatch` decides per call.
-export let ufcsImpName: string[] = []    // the plain source name (`toEqual`)
-export let ufcsImpMangled: string[] = [] // the merged name (`toEqual$m1`)
-export let ufcsImpSpec: string[] = []    // how the ENTRY names that module (`std:test`)
-// Whether the entry's OWN imports already name `ufcsImpSpec[i]`'s module (some other
-// name from it), so the not-imported sentence can say "add to the existing import" rather than
-// "add an import" — the same fact `modUfcsSpecFromEntry` decided, carried alongside.
-let ufcsImpAlready: boolean[] = []
-export function ufcsImpReset() {
-  ufcsImpName = []
-  ufcsImpMangled = []
-  ufcsImpSpec = []
-  ufcsImpAlready = []
-  return 0
-}
+// The UFCS candidates the entry file has not imported, in dependency-first order.
+export function ufcsImpList(): UfcsImp[] { return uf.imps }
 export function ufcsImpAdd(
   plain: string,
   mangled: string,
   spec: string,
   already: boolean,
 ) {
-  let i = 0
-  while i < ufcsImpName.length {
-    if ufcsImpName[i] == plain && ufcsImpMangled[i] == mangled { return 0 }
-    i = i + 1
+  for m in uf.imps {
+    if m.plain == plain && m.merged == mangled { return 0 }
   }
-  ufcsImpName.push(plain)
-  ufcsImpMangled.push(mangled)
-  ufcsImpSpec.push(spec)
-  ufcsImpAlready.push(already)
+  uf.imps.push({ plain: plain, merged: mangled, spec: spec, already: already })
   return 0
 }
 
@@ -3589,10 +3601,8 @@ export function ufcsImpAdd(
 // already imports something from — the lookup `ufcsNotImportedMsg` needs to phrase
 // the not-imported sentence's closing clause as an edit to an existing import rather than a new one.
 export function ufcsSpecAlreadyImported(spec: string): boolean {
-  let i = 0
-  while i < ufcsImpSpec.length {
-    if ufcsImpSpec[i] == spec { return ufcsImpAlready[i] }
-    i = i + 1
+  for m in uf.imps {
+    if m.spec == spec { return m.already }
   }
   return false
 }
@@ -3763,19 +3773,15 @@ export function valueIfAdd(ix: i32) {
   return ix
 }
 
-// The cast sites the checker rewrote in place to their test (`castFitAt`), which stay casts to
-// every reader that asks `castSiteAt`; the tail walk stops at one.
-let castSites: Map<i32, boolean> = Map()
-
 export function castSiteNote(ix: i32) {
-  castSites.set(ix, true)
+  nn.castSites.set(ix, true)
   return ix
 }
 
 // Whether node `ix` is a cast: an `as` node, or one the checker rewrote to its test.
 export function castSiteAt(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
-  return nodeAt(ix) is AsExpr || (castSites.get(ix) ?? false)
+  return nodeAt(ix) is AsExpr || (nn.castSites.get(ix) ?? false)
 }
 
 // Take back the record of an expression statement that is itself the `if` or `match`: it
@@ -3784,14 +3790,6 @@ export function valueIfDrop(ix: i32) {
   const n = pt.valueIfNodes.length
   if n > 0 && pt.valueIfNodes[n - 1] == ix { pt.valueIfNodes.pop() }
   return ix
-}
-
-// Per-compile reset, paired with `externReset`.
-export function getDeclReset() {
-  walkLoopVars = Map()
-  walkLvName = Map()
-  castSites = Map()
-  return 0
 }
 
 // The name a caller writes for parameter `nm`: a parameter named like an ambient function is
@@ -4248,7 +4246,7 @@ export function loopVarName(d: i32): string {
   const n = nodeAt(d)
   if !(n is LoopVar) || n.lvLoop < 0 || n.lvLoop >= P.nodes.length { return "" }
   const l = nodeAt(n.lvLoop)
-  if !(l is ForIn) { return walkLvName[d] ?? "" }
+  if !(l is ForIn) { return nn.walkVarName[d] ?? "" }
   if n.lvSlot == 1 { return l.fiVar2 }
   return l.fiVar
 }
@@ -4259,7 +4257,7 @@ export function loopVarName(d: i32): string {
 export function loopVarLoop(d: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const n = nodeAt(d)
-  if !(n is LoopVar) || walkLoopVars.has(n.lvLoop) { return -1 }
+  if !(n is LoopVar) || isWalkLowered(n.lvLoop) { return -1 }
   return n.lvLoop
 }
 
@@ -4563,34 +4561,18 @@ export function stmtAlwaysExits(ix: i32): boolean {
   return false
 }
 
-// Each `if` and `match` statement's `stmtAlwaysExits`, for the tree as `exitsMemoFresh` stamped
-// it: an enclosing statement reads an inner one's answer in place of walking it again.
-let exitsMemo: {[i32]: boolean} = Map()
-let exitsEpoch = -1
-let exitsNodeN = -1
-let exitsNeverN = -1
-
-// Empties `exitsMemo` when a slot rewrite, an appended node or a `callNever` mark came after it.
-function exitsMemoFresh() {
-  if exitsEpoch == arenaEpoch
-    && exitsNodeN == P.nodes.length
-    && exitsNeverN == callNeverWrites {
-    return 0
-  }
-  exitsMemo = Map()
-  exitsEpoch = arenaEpoch
-  exitsNodeN = P.nodes.length
-  exitsNeverN = callNeverWrites
-  return 0
-}
-
-// `stmtAlwaysExits` of the `if` or `match` at `ix`, kept in `exitsMemo`.
+// `stmtAlwaysExits` of the `if` or `match` at `ix`, kept in `NeverCalls.exits` until a slot
+// rewrite, an appended node or a never-returning mark.
 function joinExitsKept(ix: i32): boolean {
-  exitsMemoFresh()
-  const kept = exitsMemo.get(ix)
+  if nvc.epoch != arenaEpoch || nvc.nodeN != P.nodes.length {
+    nvc.exits = Map()
+    nvc.epoch = arenaEpoch
+    nvc.nodeN = P.nodes.length
+  }
+  const kept = nvc.exits.get(ix)
   if kept != null { return kept }
   const r = joinAlwaysExits(ix)
-  exitsMemo[ix] = r
+  nvc.exits[ix] = r
   return r
 }
 
@@ -6071,7 +6053,7 @@ function jtFlat(
     const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
     if n == null {
       // A sentinel or an index past the arena yields nothing.
-    } else if stopAtCasts && (castSites.get(at) ?? false) {
+    } else if stopAtCasts && (nn.castSites.get(at) ?? false) {
       leaves.push(at)
     } else if n is IfStmt {
       if spine != null { spine.push(at) }
@@ -6115,7 +6097,7 @@ function jtWalk(
     let kind = -1
     if n == null {
       // A sentinel or an index past the arena yields nothing, as the flat walk's.
-    } else if stopAtCasts && (castSites.get(at) ?? false) {
+    } else if stopAtCasts && (nn.castSites.get(at) ?? false) {
       kind = JT_LEAF
     } else if n is IfStmt || n is MatchExpr {
       if q > -2 {
