@@ -83,7 +83,6 @@ import {
   nodeAt,
   nodeEndOf,
   omDotStr,
-  opDeclOpOf,
   synAt,
   tokKind,
   tokLine,
@@ -99,7 +98,6 @@ import {
   binPrecOf,
   binViewOf,
   branchIsSimple,
-  calleePrimary,
   codeColumnBefore,
   codeWidthBefore,
   collapseWs,
@@ -120,7 +118,6 @@ import {
   nodePos,
   nodeStartTok,
   normalizeProgram,
-  parenForChain,
   rstrip,
   rstripNl,
   rstripWsAll,
@@ -445,12 +442,6 @@ function closeAt(ix: i32) {
   const e = nodeEndOf(ix)
   if e <= 0 { return -1 }
   return e - 1
-}
-
-// The offset source line `l` starts at, for a statement with no span of its own.
-function lineStartOffset(l: i32) {
-  if l < 1 || l >= lineStart.length { return fmtSrc.length }
-  return lineStart[l]
 }
 
 // Emit every own-line comment anchored before the token at offset `at`: an own-line comment
@@ -861,7 +852,7 @@ function emitImports() {
         }
       }
       "NEWLINE" | "EOF" => {}
-      "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "RBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "SEMI" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
+      "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "RBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "SEMI" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
         isCode = true
       }
     }
@@ -1113,7 +1104,6 @@ function keptText(ix: i32): string {
 // statement is on another line. A run holding a non-leaf is split at every `;`, never in part.
 function sameLineRunEnd(stmts: i32[], from: i32) {
   const line0 = startLineOf(stmts[from])
-  if line0 == 0 { return from + 1 }
   let j = from + 1
   while j < stmts.length && startLineOf(stmts[j]) == line0 { j = j + 1 }
   return j
@@ -1144,15 +1134,10 @@ function emitStatements(stmts: i32[], indent: i32) {
     // A comment reproduced inside the previous statement's verbatim slice must
     // not steer this statement's blank-line policy — skip covered ones first.
     skipCovered()
-    let sLine = startLineOf(ix)
-    // A synthesized statement (no span) gets `0`; sequence it right after the
-    // previous one. (`< 1` not `== 0`: a bare `== 0` if-cond whose body reassigns
-    // trips a frozen-host emitter quirk — see the format.vl header gotchas.)
-    if sLine < 1 { sLine = prevLine + 1 }
+    const sLine = startLineOf(ix)
     // A recovered `extern function` has no node to sequence, so every one written before
     // this statement is placed here, in source order.
-    const externsTo = if nodePos(ix) < 0 { lineStartOffset(sLine) } else { nodePos(ix) }
-    while indent == 0 && externPendingBefore(externsTo) {
+    while indent == 0 && externPendingBefore(nodePos(ix)) {
       prevLine = emitExternAt(extCursor, prevLine, afterImports)
       afterImports = false
       extCursor = extCursor + 1
@@ -1170,9 +1155,7 @@ function emitStatements(stmts: i32[], indent: i32) {
       if afterImports || gapTo - prevLine > 1 { fmtEmitRaw("\n") }
     }
     afterImports = false
-    let at = nodePos(ix)
-    if at < 0 { at = lineStartOffset(sLine) }
-    emitLeadingComments(indent, at)
+    emitLeadingComments(indent, nodePos(ix))
     // A `;` run the author wrote on one line stays joined when every member is a leaf, no
     // comment lies inside it and it fits; otherwise it splits at every `;`. Its trailing
     // comment is its last statement's. A join is never introduced across lines.
@@ -1203,14 +1186,12 @@ function emitStatements(stmts: i32[], indent: i32) {
         }
       }
       prevLine = stopLineOf(stmts[runEnd - 1])
-      if prevLine == 0 { prevLine = sLine }
       i = runEnd
       grouped = true
     }
     if !grouped {
       emitStatement(ix, indent)
-      const sl = stopLineOf(ix)
-      if sl == 0 { prevLine = sLine } else { prevLine = sl }
+      prevLine = stopLineOf(ix)
       i = i + 1
     }
   }
@@ -1271,7 +1252,7 @@ function emitStatement(ix: i32, indent: i32) {
       + n.shTy
       + " in "
       + expr(n.shA, indent, 0)
-    emitLoopBody(head, n.shB, indent, nodeEndOf(n.shA))
+    emitLoopBody(head, n.shB, indent)
   } else {
     emitExpressionStatement(ix, indent)
   }
@@ -1559,33 +1540,19 @@ function emitWhile(_ix: i32, node: WhileStmt, indent: i32) {
     }
     return 0
   }
-  if isBracedBlock(node.whileBody) {
-    const cond = expr(node.whileCond, indent, 0)
-    const inline = inlineBlockBody(node.whileBody, indent)
-    if (
-      !hasNewline(cond)
-      && inline.length > 0
-      && indent * 2
-        + dispWidth(label)
-        + 6
-        + dispWidth(cond)
-        + 1
-        + dispWidth(inline)
-        <= fmtWidth
-    ) {
-      emitLine(indent, label + "while " + cond + " " + inline)
-    } else {
-      emitCondHead(indent, label + "while ", node.whileCond, " {")
-      emitBlockBody(node.whileBody, indent)
-      closingBrace(indent)
-    }
+  const cond = expr(node.whileCond, indent, 0)
+  const inline = inlineBlockBody(node.whileBody, indent)
+  if (
+    !hasNewline(cond)
+    && inline.length > 0
+    && indent * 2 + dispWidth(label) + 6 + dispWidth(cond) + 1 + dispWidth(inline)
+      <= fmtWidth
+  ) {
+    emitLine(indent, label + "while " + cond + " " + inline)
   } else {
-    const cond = expr(node.whileCond, indent, 0)
-    emitLine(
-      indent,
-      label + "while " + cond + trailerFor(nodeEndOf(node.whileCond)),
-    )
-    emitBareBody(node.whileBody, indent + 1)
+    emitCondHead(indent, label + "while ", node.whileCond, " {")
+    emitBlockBody(node.whileBody, indent)
+    closingBrace(indent)
   }
   return 0
 }
@@ -1604,16 +1571,6 @@ function emitBlockBody(blockIx: i32, indent: i32) {
   return 0
 }
 
-// Emit a synthesized one-statement body (a bare loop/fn body) at `indent`.
-function emitBareBody(blockIx: i32, indent: i32) {
-  const n = nodeAt(blockIx)
-  if n is Block {
-    const st = n.blkStmts
-    if st.length > 0 { emitStatement(st[0], indent) }
-  }
-  return 0
-}
-
 function emitForRange(_ix: i32, node: ForRange, indent: i32) {
   let label = ""
   if node.frLabel.length > 0 { label = "@" + node.frLabel + " " }
@@ -1623,9 +1580,7 @@ function emitForRange(_ix: i32, node: ForRange, indent: i32) {
   if node.frExcl { kw = " until " }
   let head = label + "for " + node.frVar + " in " + from + kw + to
   if node.frStep >= 0 { head = head + " step " + expr(node.frStep, indent, 0) }
-  let headEnd = nodeEndOf(node.frTo)
-  if node.frStep >= 0 { headEnd = nodeEndOf(node.frStep) }
-  emitLoopBody(head, node.frBody, indent, headEnd)
+  emitLoopBody(head, node.frBody, indent)
   return 0
 }
 
@@ -1636,26 +1591,21 @@ function emitForIn(fv: ForView, indent: i32) {
   let vars = fv.fvVars
   if fv.fvVar2 != "" { vars = vars + ", " + fv.fvVar2 }
   const head = label + "for " + vars + " in " + iter
-  emitLoopBody(head, fv.fvBody, indent, nodeEndOf(fv.fvIter))
+  emitLoopBody(head, fv.fvBody, indent)
   return 0
 }
 
-function emitLoopBody(head: string, body: i32, indent: i32, headEnd: i32) {
-  if isBracedBlock(body) {
-    const inline = inlineBlockBody(body, indent)
-    if (
-      inline.length > 0
-      && indent * 2 + dispWidth(head) + 1 + dispWidth(inline) <= fmtWidth
-    ) {
-      emitLine(indent, head + " " + inline)
-    } else {
-      emitLine(indent, head + " {")
-      emitBlockBody(body, indent)
-      closingBrace(indent)
-    }
+function emitLoopBody(head: string, body: i32, indent: i32) {
+  const inline = inlineBlockBody(body, indent)
+  if (
+    inline.length > 0
+    && indent * 2 + dispWidth(head) + 1 + dispWidth(inline) <= fmtWidth
+  ) {
+    emitLine(indent, head + " " + inline)
   } else {
-    emitLine(indent, head + trailerFor(headEnd))
-    emitBareBody(body, indent + 1)
+    emitLine(indent, head + " {")
+    emitBlockBody(body, indent)
+    closingBrace(indent)
   }
   return 0
 }
@@ -1951,17 +1901,8 @@ function emitFunction(ix: i32, node: FuncDecl, indent: i32) {
 // uses outside `prefix(params)ret`, so the list wraps when the whole line would overflow.
 function functionHeader(ix: i32, node: FuncDecl, indent: i32, reserved: i32) {
   let name = "function"
-  if node.fnName.length > 0 { name = "function " + node.fnName }
-  // An index-operator declaration is stored under a name that also carries its receiver
-  // (`[]@F32View`), while the source spelled the operator alone, quoted. The receiver half
-  // is reprinted anyway as the `self` parameter's annotation, so the quoted operator is a
-  // faithful round trip.
-  const opk = opDeclOpOf(node.fnName)
-  if opk != "" { name = "function \"" + opk + "\"" }
-  // The name is taken from the SOURCE token when one is stamped, because a quoted
-  // operator (`function "<"`) has no faithful unquoted spelling: dropping the quotes fuses
-  // the `<` with the type-parameter list's own `<` into one token. A synthesized
-  // declaration carries no name token and keeps the arena's spelling.
+  // The source's own token, since a quoted operator's stored name (`[]@F32View`) carries its
+  // receiver and `function "<"` fuses with a type-parameter list unquoted. An unnamed one has none.
   const nmTok = declNameTokOf(ix)
   if nmTok >= 0 { name = "function " + tokText(nmTok) }
   // A getter reprints its contextual keyword; its minted name carries the receiver, which the
@@ -2128,7 +2069,7 @@ function exprRender(ix: i32, indent: i32, column: i32) {
 // A shape construct in value position (functions.md T9.11, T9.12, statements.md S2.3).
 function shapeFormFmt(ix: i32, n: ShapeForm, indent: i32, column: i32) {
   if n.shKind == SHAPE_FIELD {
-    return primary(n.shA, indent, column) + ".[" + n.shName + "]"
+    return expr(n.shA, indent, column) + ".[" + n.shName + "]"
   }
   if n.shKind == SHAPE_REFUSE { return "refuse " + n.shName }
   if n.shKind == SHAPE_FINISH { return "finish " + n.shName }
@@ -2163,16 +2104,6 @@ function loopExpr(ix: i32, indent: i32) {
 // One match arm pattern and its payload clause; a literal or `_` has no clause (`bindIx` -1).
 function matchPatFmt(patIx: i32, bindIx: i32, indent: i32) {
   return expr(patIx, indent, 0) + matchBindFmt(bindIx)
-}
-
-// A type pattern's type: its `[pos, end)` span is the type's source text, so the verbatim slice
-// round-trips it; with no span, the check-type name is the canonical spelling.
-function typePatText(ix: i32) {
-  const raw = trimWs(recoverType(ix))
-  if raw.length > 0 { return raw }
-  const s = synAt(ix)
-  if s is TypePat { return demangleSpelling(s.tpTy) }
-  return ""
 }
 
 // A pattern's payload-binding clause `{x, y: b, p: {q}}`, or "" when there is none. Rendered
@@ -2438,9 +2369,8 @@ function flattenChain(
     return 0
   }
   const r = expr(ix, indent, column)
-  const wrapped = parenForChain(ix, r, prec)
   ops.push(leading)
-  txt.push(wrapped)
+  txt.push(r)
   return 0
 }
 
@@ -2570,38 +2500,31 @@ function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
 }
 
 // A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is`, `===`,
-// a type or record pattern, a `for` over a record pattern, a `break` with a value, an expression
-// body or an optional parameter.
-function synRender(ix: i32, indent: i32, column: i32) {
+// a type pattern or a `for` over a record pattern.
+function synRender(ix: i32, indent: i32, column: i32): string {
   const s = synAt(ix)
-  if s is CompoundAssign {
-    const left = expr(s.caTarget, indent, column)
-    return left
-      + " "
-      + s.caOp
-      + "= "
-      + expr(s.caValue, indent, column + dispWidth(left) + s.caOp.length + 3)
+  if s == null { return "" }
+  return match s {
+    CompoundAssign => {
+      const left = expr(s.caTarget, indent, column)
+      left
+        + " "
+        + s.caOp
+        + "= "
+        + expr(s.caValue, indent, column + dispWidth(left) + s.caOp.length + 3)
+    }
+    PreIncr => s.preOp + expr(s.preTarget, indent, column + 2)
+    PostIncr => expr(s.postTarget, indent, column) + s.postOp
+    IdentEq => writtenBinary(ix, s.ieOp, indent, column)
+    TypePat => trimWs(recoverType(ix))
+    NegIs => expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs, s.niObj)
+    // A template reprints its own source bytes, as a string literal does: the bytes between the
+    // delimiters are data, and a multiline template's newlines and indentation are content.
+    TemplateLit => literalSlice(ix, "")
+    ForPat => loopExpr(ix, indent)
+    // What holds one of these prints it: a `let`, a `break`, a function, a parameter list.
+    RecPat | BreakVal | ExprBody | OptParam => ""
   }
-  if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
-  if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
-  if s is IdentEq { return writtenBinary(ix, s.ieOp, indent, column) }
-  if s is TypePat { return typePatText(ix) }
-  if s is RecPat {
-    const lv = letViewOf(ix)
-    if lv != null { return letInline(lv, indent) }
-  }
-  if s is NegIs {
-    const ty = recoverIsType(s.niIs, s.niObj)
-    return expr(s.niObj, indent, column) + " !is " + ty
-  }
-  // A template reprints its own source bytes, as a string literal does: the bytes between the
-  // delimiters are data, and a multiline template's newlines and indentation are content.
-  if s is TemplateLit { return literalSlice(ix, "") }
-  if s is ForPat { return loopExpr(ix, indent) }
-  if s is BreakVal { return breakText(ix, indent) }
-  if s is ExprBody { return bareBodyInline(ix, indent) }
-  if s is OptParam { return paramText(ix) }
-  return ""
 }
 
 function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
@@ -2622,26 +2545,14 @@ function isExpr(ix: i32, node: IsExpr, indent: i32, column: i32) {
 }
 
 // `x as T` — the target and the mode ride the node (`asTy`, `asMode`), so neither needs
-// source recovery, unlike `is`. A prefix operand prints bare, since every prefix operator binds
-// tighter than `as`; any other composite goes through `primary`, which parenthesizes it. The
-// suffix is part of the operator: a bare `" as "` turns `x as! T` into a propagation.
+// source recovery, unlike `is`. The suffix is part of the operator: a bare `" as "` turns
+// `x as! T` into a propagation.
 function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
   let kw = " as "
   if node.asMode == "trap" { kw = " as! " }
   if node.asMode == "null" { kw = " as? " }
   if node.asMode == "wrap" { kw = " as% " }
-  const o = nodeAt(node.asObj)
-  let bare = false
-  if o is Unary {
-    bare = true
-  } else if o is ErrExpr {
-    const syn = synAt(node.asObj)
-    bare = syn is PreIncr || syn is PostIncr
-  }
-  if bare {
-    return expr(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
-  }
-  return primary(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
+  return expr(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
 }
 
 // The check-type source of the `is` at `ix`: what follows the operator, the first `is` past the
@@ -2758,7 +2669,7 @@ function chainInline(
   indent: i32,
   column: i32,
 ) {
-  let text = primary(headIx, indent, column)
+  let text = expr(headIx, indent, column)
   let i = kinds.length - 1
   while i >= 0 {
     text = chainStep(text, kinds[i], nodes[i], indent, column)
@@ -2782,7 +2693,7 @@ function chainBroken(
   const pad = indentStr(indent + 1)
   const linkCol = (indent + 1) * 2
   const out: string[] = []
-  let piece = primary(headIx, indent, column)
+  let piece = expr(headIx, indent, column)
   let pieceIndent = indent
   let pieceCol = column
   let first = true
@@ -2814,7 +2725,7 @@ function chainBroken(
     piece = chainStep(piece, k, nodes[i], pieceIndent, pieceCol)
     i = i - 1
   }
-  if first { out.push(piece) } else { out.push(pad + piece) }
+  out.push(pad + piece)
   return joinLines(out)
 }
 
@@ -2897,33 +2808,26 @@ function chainLayout(ix: i32, indent: i32, column: i32) {
 function memberAccess(ix: i32, node: Member, indent: i32, column: i32) {
   const laid = chainLayout(ix, indent, column)
   if laid.length > 0 { return laid }
-  return primary(node.memObj, indent, column) + "." + node.memProp
+  return expr(node.memObj, indent, column) + "." + node.memProp
 }
 
 function optMemberAccess(ix: i32, node: OptMember, indent: i32, column: i32) {
   const laid = chainLayout(ix, indent, column)
   if laid.length > 0 { return laid }
-  return primary(node.omObj, indent, column) + omDotStr(node) + node.omProp
+  return expr(node.omObj, indent, column) + omDotStr(node) + node.omProp
 }
 
 function indexAccess(_ix: i32, node: Index, indent: i32, column: i32) {
-  return primary(node.idxArr, indent, column)
+  return expr(node.idxArr, indent, column)
     + "["
     + expr(node.idxIndex, indent, column)
     + "]"
 }
 
-// Render an expression in a postfix-operand position (receiver of `.`/`?.`/`[]`/
-// call). A composite operand is parenthesized so the postfix binds the whole value.
-function primary(ix: i32, indent: i32, column: i32) {
-  return calleePrimary(ix, expr(ix, indent, column))
-}
-
 function callExpr(ix: i32, node: Call, indent: i32, column: i32) {
   const laid = chainLayout(ix, indent, column)
   if laid.length > 0 { return laid }
-  const callee = expr(node.callFn, indent, column)
-  const head = calleePrimary(node.callFn, callee)
+  const head = expr(node.callFn, indent, column)
   return callTail(node, ix, head, indent, column)
 }
 

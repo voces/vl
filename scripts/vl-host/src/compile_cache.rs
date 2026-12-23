@@ -64,7 +64,7 @@ const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
 /// `VL_TOUCH_SET` each function's touch set, `VL_CHECK_COST` the checker's passes and arena size,
 /// `VL_CLS_CENSUS` the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
-/// `VL_IR_GRAPH` adds the IR analyses' rows to them, as `VL_FNREP_SHADOW` adds FNREP R1's.
+/// `VL_FNREP_SHADOW` adds FNREP R1's to them.
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -80,7 +80,6 @@ fn is_bypass(k: &str) -> bool {
             | "VL_TOUCH_SET"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"
-            | "VL_IR_GRAPH"
             | "VL_FNREP_SHADOW"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
