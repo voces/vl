@@ -1,3 +1,4 @@
+import { recNodeHeld } from "./check_rec_fresh"
 import { monoCloCoerceSetFes } from "./emit_state"
 import { instReadsHeldUnwritten } from "./inst_built_row"
 import { exprIsBool } from "./emit_closure_sites"
@@ -1237,7 +1238,6 @@ import {
   mkArrayTy,
   mkFuncTy,
   mkNullableTy,
-  mkNullableTyOf,
   mkObjTy,
   tyArrayElemIx,
   tyAt,
@@ -4902,7 +4902,7 @@ function capturedClosureTy(ix: i32): i32 {
 // record, or `| null` beside it where the binding's type holds null, as a map read's miss; else -1.
 function holderHeldRecordTy(d: i32, frame: i32): i32 {
   const ht = holderRecordTy(d, frame)
-  return if ht >= 0 && holderHoldsNull(d, frame) { mkNullableTyOf(ht) } else { ht }
+  return if ht >= 0 && holderHoldsNull(d, frame) { mkNullableTy(ht) } else { ht }
 }
 
 // The record type read `ix` of a holding binding is (`holderRecordTy`), where this frame's
@@ -8698,7 +8698,7 @@ function globalStorage(d: i32): Storage {
   if dr >= 0 { return storageAt(dr, dt, -1) }
   const ht = globalHolderTy(d)
   // A holder's cell beside `null` (cell kind `nulstruct`) is the record's nullable.
-  const ct = if ht >= 0 && globalCellKind(d) == "nulstruct" { mkNullableTyOf(ht) } else { ht }
+  const ct = if ht >= 0 && globalCellKind(d) == "nulstruct" { mkNullableTy(ht) } else { ht }
   const r0 = globalTyRep(if ht >= 0 { ct } else { globalHeldTy(d) })
   const r = if ht < 0 { atomCellRep(d, cellAtStorageRow(d, openCellRep(d, r0))) } else { r0 }
   if r < 0 { return storageMiss("global rep") }
@@ -24806,7 +24806,8 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
 
 // Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any
 // value is (`irConvert`: a tagged set's id crosses into the closure a field of `dst` holds), built at
-// `dst`'s row; null where either is no plain record or a field converts by none.
+// `dst`'s row; null where either is no plain record, a field converts by none, or something else holds
+// the record, which a copy would split from it.
 function recFieldsConvert(
   b: i32[],
   v: Opnd,
@@ -24814,7 +24815,11 @@ function recFieldsConvert(
   dstTy: i32,
   at: i32,
 ): Opnd | null {
-  if !(repNodeAt(irBOpRep(v)) is RRecord) { return null }
+  if !(repNodeAt(irBOpRep(v)) is RRecord)
+    || !recCopyCrossesTag(irBOpRep(v), convNonNull(dst))
+      && recNodeHeld(unwrapParen(at)) {
+    return null
+  }
   // The source's fields are typed at whichever of its node's record type and its variable's type
   // names the sets its ids carry, the node's where both or neither do.
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { heldTy(ib.irVars[v.ov].vTy) } else { -1 }

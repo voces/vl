@@ -775,6 +775,20 @@ export type Rhs = RAfterEffects
   | RVariantChain
   | RVariantDiscrim
 
+// The right-hand sides that some question about every kind answers one by one (`rhsOwn`).
+export type RhsOwn = RCall
+  | RCallHost
+  | RCallRef
+  | RCallRefHead
+  | RCopy
+  | RDeadNever
+  | RIsStaged
+  | RListEmpty
+  | RListEmptyArms
+  | RMakeClo
+  | RMapFilter
+  | RTagClo
+
 // The statements. A body is a list of node ids; an `SIf`'s or `SBlock`'s out-variable (-1 for
 // none) is written by an `SAssign` that ends each arm, or by each `SBr` to the block's label.
 export type SLet = { lDst: i32, lRhs: Rhs }
@@ -1818,18 +1832,24 @@ export function irBodyLeaves(f: IrFn, body: i32[]): boolean {
   }
 }
 
-// Whether node `n` ends its path: a trap, or the effect of a call that never returns.
-export function irNodeEndsPath(n: IrNode): boolean {
-  if n is STrap { return true }
-  if !(n is SEffect) { return false }
-  const r = n.efRhs
+// `r` when a question answers its kind for itself; null when all four defaults hold: it writes only
+// its destination (`irRhsWrites`), can return (`irNodeEndsPath`), names no function and calls none
+// (`ir_callgraph.vl:rhsEdges`), and its rep is its destination's or related to it in `rhsCheck`
+// (`ir_verify.vl:rhsResultRep`). Exhaustive, so a new kind is placed here once.
+export function rhsOwn(r: Rhs): RhsOwn | null {
   return match r {
-    RCall => r.caNever
-    RCallHost => r.chNever
-    RCallRef => r.crNever
-    RCallRefHead => false
-    // A dead call writes `unreachable`.
-    RDeadNever => true
+    RCall => r
+    RCallHost => r
+    RCallRef => r
+    RCallRefHead => r
+    RCopy => r
+    RDeadNever => r
+    RIsStaged => r
+    RListEmpty => r
+    RListEmptyArms => r
+    RMakeClo => r
+    RMapFilter => r
+    RTagClo => r
     RAfterEffects |
       RArmElem |
       RAsHit |
@@ -1842,7 +1862,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RBundlePick |
       RCast |
       RCloTag |
-      RCopy |
       RDeadNullTest |
       RDeliver |
       REnvDrop |
@@ -1856,14 +1875,11 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RHoleOptBox |
       RIdentityEq |
       RInitProgress |
-      RIsStaged |
       RJoinNull |
       RListCopy |
       RListCount |
       RListCut |
       RListElem |
-      RListEmpty |
-      RListEmptyArms |
       RListFitIs |
       RListGet |
       RListIsAcross |
@@ -1875,11 +1891,9 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RListSlice |
       RLitArms |
       RMaFoldInit |
-      RMakeClo |
       RMakeList |
       RMakeRec |
       RMapEntryRead |
-      RMapFilter |
       RMapHelperOp |
       RMapNew |
       RMapOp |
@@ -1908,13 +1922,35 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RStage |
       RStashSet |
       RStrOp |
-      RTagClo |
       RTagIs |
       RTagStash |
       RTest |
       RValEq |
       RVariantChain |
-      RVariantDiscrim => false
+      RVariantDiscrim => null
+  }
+}
+
+// Whether node `n` ends its path: a trap, or the effect of a call that never returns.
+export function irNodeEndsPath(n: IrNode): boolean {
+  if n is STrap { return true }
+  if !(n is SEffect) { return false }
+  const o = rhsOwn(n.efRhs)
+  if o is null { return false }
+  return match o {
+    RCall => o.caNever
+    RCallHost => o.chNever
+    RCallRef => o.crNever
+    // A dead call writes `unreachable`.
+    RDeadNever => true
+    RCallRefHead |
+      RCopy |
+      RIsStaged |
+      RListEmpty |
+      RListEmptyArms |
+      RMakeClo |
+      RMapFilter |
+      RTagClo => false
   }
 }
 
@@ -2228,98 +2264,22 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
 // The variables right-hand side `r` writes besides its destination: a call's capture write-backs,
 // a staged `is` receiver's stash variable, and an empty-fit test's shadow list.
 export function irRhsWrites(r: Rhs): i32[] {
-  return match r {
-    RCall => r.caWb
-    RIsStaged => [r.stVar]
-    RListEmpty => if r.leFit >= 0 { [r.leFit] } else { [] }
-    RListEmptyArms => if r.lfFit >= 0 { [r.lfFit] } else { [] }
-    RMapFilter => if r.hfRes >= 0 { [r.hfElem, r.hfRes] } else { [r.hfElem] }
+  const o = rhsOwn(r)
+  if o is null { return [] }
+  return match o {
+    RCall => o.caWb
+    RIsStaged => [o.stVar]
+    RListEmpty => if o.leFit >= 0 { [o.leFit] } else { [] }
+    RListEmptyArms => if o.lfFit >= 0 { [o.lfFit] } else { [] }
+    RMapFilter => if o.hfRes >= 0 { [o.hfElem, o.hfRes] } else { [o.hfElem] }
     // these kinds write only their destination
-    RAfterEffects |
-      RArmElem |
-      RAsHit |
-      RAsUnion |
-      RAsgParked |
-      RAtomEq |
-      RAtomSole |
-      RAtomic |
-      RBoxField |
-      RBundlePick |
-      RCallHost |
+    RCallHost |
       RCallRef |
       RCallRefHead |
-      RCast |
-      RCloTag |
       RCopy |
       RDeadNever |
-      RDeadNullTest |
-      RDeliver |
-      REnvDrop |
-      REnvGet |
-      RFieldNull |
-      RFreshEmpty |
-      RGetField |
-      RGlobalGet |
-      RHandPick |
-      RHolderPick |
-      RHoleOptBox |
-      RIdentityEq |
-      RInitProgress |
-      RJoinNull |
-      RListCopy |
-      RListCount |
-      RListCut |
-      RListElem |
-      RListFitIs |
-      RListGet |
-      RListIsAcross |
-      RListJoin |
-      RListLen |
-      RListNew |
-      RListPush |
-      RListPushMany |
-      RListSlice |
-      RLitArms |
-      RMaFoldInit |
       RMakeClo |
-      RMakeList |
-      RMakeRec |
-      RMapEntryRead |
-      RMapHelperOp |
-      RMapNew |
-      RMapOp |
-      RMapSet |
-      RMemAccess |
-      RMemOp |
-      RNulTest |
-      RNullOf |
-      RNumCast |
-      RNumIntr |
-      RNumIs |
-      RNumUnionBin |
-      ROptRead |
-      RPrimOp |
-      RPrint |
-      RRawOp |
-      RRecMember |
-      RRecordFitIs |
-      RRecover |
-      RRel |
-      RResultPick |
-      RRetNull |
-      RSharedFieldSet |
-      RSharedRead |
-      RSimd |
-      RStage |
-      RStashSet |
-      RStrOp |
-      RTagClo |
-      RTagIs |
-      RTagStash |
-      RTest |
-      RValEq |
-      RVariantChain |
-      RVariantDiscrim => []
+      RTagClo => []
   }
 }
 
