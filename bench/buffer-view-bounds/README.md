@@ -10,7 +10,7 @@ discovers `bench/<category>/<name>/meta.json` and never sees this directory.
 
 ## Running it
 
-    bench/buffer-view-bounds/run.sh          # 13 kernels x 3 rungs, min-of-5
+    bench/buffer-view-bounds/run.sh          # 17 kernels x 3 rungs, min-of-5
     VB_REPS=9 bench/buffer-view-bounds/run.sh
     VB_PIN=none bench/buffer-view-bounds/run.sh
 
@@ -43,12 +43,9 @@ call per access, and only one of them checks. `view` additionally pays the
 bracket's forwarding hop (`"[]"` calls `getF32`), which both wasm-opt rungs
 inline away.
 
-`scale-seedtwice` is a fifth spelling on `scale` and the control that names the
-axis: byte-identical to `scale-view` except that the idempotent seed helper is
-called TWICE. One buffer, one view, one column, the same kernel — and 3.05x
-slower at `-O3`, because the second call site stops the module collapsing into
-its driver, so `f32view` is no longer inlined and Heap2Local no longer melts the
-descriptor. See "The melt axis" below.
+`scale-seedtwice` is a fifth spelling on `scale`: `scale-view` with its idempotent seed helper
+called twice, which keeps the module from collapsing into its driver. `gscale` holds the view in a
+module `const`, as `view` and through the `*At` accessors.
 
 ## Method
 
@@ -71,88 +68,44 @@ descriptor. See "The melt axis" below.
 
 ## Recorded result
 
-ns per inner-loop iteration, control subtracted, min-of-5 interleaved,
-`taskset -c 2-5`, wasmtime via the Rust host. `-O3` is `vl build -O3` =
-`--closed-world -O3 --gufa -O3`.
+ns per inner-loop iteration, control subtracted, min-of-3 interleaved, pinned to two cores of a
+4-core cloud VM. The first three columns are wasmtime via the Rust host; the last is the `-O`
+module on V8 (`vl run --engine=node`).
 
-| shape | spelling | (none) | `-O` | `-O3` |
-|---|---|---|---|---|
-| scale | view | 2.773 | 1.661 | 0.444 |
-| scale | accessor | 1.918 | 1.598 | 0.464 |
-| scale | buf | 1.622 | 1.214 | 0.466 |
-| scale | **hoist** | **0.326** | **0.419** | **0.428** |
-| reduce | view | 1.583 | 0.355 | 0.344 |
-| reduce | buf | 0.951 | 0.424 | 0.419 |
-| reduce | **hoist** | **0.296** | **0.276** | **0.291** |
-| axpy | view | 4.320 | 2.642 | 1.713 |
-| axpy | buf | 2.607 | 2.199 | 0.703 |
-| axpy | **hoist** | **0.444** | **0.487** | **0.493** |
-| rows | view | 2.645 | 1.699 | 0.581 |
-| rows | buf | 1.730 | 1.670 | 0.680 |
-| rows | **hoist** | **0.407** | **0.459** | **0.500** |
-
-### The attribution control
-
-`axpy-fencedhoist` is not a spelling anyone should write — it is the control that
-decides whether the fenced surface's cost is the CHECK or the FIELD RELOAD. It
-keeps the six per-access compares, written by hand, and hoists both bases and
-both extents into locals. Its own interleaved run
-(`VB_ONLY='^axpy-' bench/buffer-view-bounds/run.sh`), so the four rows are
-directly comparable to each other rather than to the table above:
-
-| `axpy` spelling | fenced? | field reloads / element | (none) | `-O` | `-O3` |
+| shape | spelling | (none) | `-O` | `-O3` | `-O`, V8 |
 |---|---|---|---|---|---|
-| view | yes | 7 | 3.934 | 2.428 | 1.638 |
-| **fencedhoist** | **yes** | **0** | **0.639** | **0.552** | **0.543** |
-| buf | no | 0 | 2.387 | 1.943 | 0.630 |
-| hoist | no | 0 | 0.413 | 0.415 | 0.403 |
+| scale | view | 0.878 | 0.614 | 0.529 | 0.491 |
+| scale | accessor | 0.729 | 0.666 | 0.670 | |
+| scale | buf | 0.591 | 0.636 | 0.630 | 0.490 |
+| scale | hoist | 0.571 | 0.549 | 0.649 | 0.513 |
+| scale | seedtwice | 0.882 | 0.667 | 0.661 | |
+| reduce | view | 0.796 | 0.773 | 0.742 | 1.296 |
+| reduce | buf | 0.570 | 0.500 | 0.520 | 0.593 |
+| reduce | hoist | 0.375 | 0.299 | 0.376 | 0.326 |
+| axpy | view | 2.317 | 0.819 | 0.591 | 0.760 |
+| axpy | fencedhoist | 0.716 | 0.744 | 0.639 | 0.783 |
+| axpy | buf | 0.716 | 0.816 | 0.680 | 0.610 |
+| axpy | hoist | 0.707 | 0.649 | 0.719 | 0.526 |
+| rows | view | 1.643 | 0.859 | 0.678 | 0.678 |
+| rows | buf | 0.679 | 0.838 | 0.762 | 0.690 |
+| rows | hoist | 0.656 | 0.630 | 0.801 | 0.640 |
+| gscale | view | 2.116 | 0.797 | 0.751 | 0.981 |
+| gscale | at | 0.814 | 0.730 | 0.668 | 0.725 |
 
-Six compares cost 0.140 ns/element; seven field reloads cost 1.095. **A fully
-fenced hot loop is available at 1.35x the raw kernel at every rung** — the fence
-and the speed are not a trade.
+`axpy-fencedhoist` is a control, not a spelling to copy: it checks each access with two signed
+compares over a base and an extent held in locals, where `axpy-view` makes one unsigned compare.
+`scale-seedtwice` is `scale-view` with its seed helper called twice, so the module does not
+collapse into its driver.
 
-### The melt axis
+**Noise floor:** two rows inside 20% of each other are level. What the table supports:
 
-`scale-seedtwice` is `scale-view` with the idempotent seed helper called twice
-and no other difference. Its own interleaved run against `scale-view`, CPU-time
-median of 5 reps with the R=0 control subtracted, as user+sys rather than wall because this box swings ~2.5x under
-contention — the numbers below were taken at loadavg 5-27 and moved <3% across
-reps):
-
-| `scale` spelling | views | columns | (none) | `-O` | `-O3` |
-|---|---|---|---|---|---|
-| `view` | 1 | 1 | 2.842 | 1.664 | **0.447** |
-| `seedtwice` | 1 | 1 | 2.869 | 1.812 | **1.363** |
-
-The two rows are within 1% at `(none)` and 9% at `-O`, and **3.05x apart at
-`-O3`** — the rung where `scale-view` collapses to two functions and one
-`struct.new` (the Buffer's) and the descriptor stops existing. So the cost is
-not "two views of one width": it is whether binaryen's inlining budget lets
-Heap2Local melt the descriptor, which an edit anywhere in the file can decide.
-Two further controls agree: two descriptors that AGREE on both fields stay fast; a
-second column the hot loop never touches goes slow.
-
-**Noise floor:** a full independent re-run moved these by 1-14%, worst on the
-smallest numbers (`rows-view` `-O3` 0.508 -> 0.581). Do not read anything inside
-15% off this table; the conclusions in §M are all drawn from 3x gaps or from
-differences the disassembly independently explains.
-
-Four readings, in the order they matter:
-
-1. **The check itself is 0.15 ns per access** (accessor - buf at `none`, matched
-   call counts) and at `-O3` it is ~0.02 ns per compare — under a tenth of a
-   cycle, on a loop holding one view.
-2. **What costs at `-O3` is the view descriptor's own `base`/`length` being
-   reloaded per access.** That is the `axpy` row (3.5x over hoisted, seven
-   `struct.get`s per element in the disassembly) and it does NOT happen on the
-   other three, because those modules collapse into their driver, `f32view` is
-   inlined, and Heap2Local melts the descriptor away entirely. The fenced
-   spelling's cost is therefore a whole-program property — of the INLINING
-   BUDGET, not of how many views are live (see "The melt axis").
-3. **`-O` is a third of `-O3`.** The release profile is where the wrapper calls
-   disappear.
-4. **The hoisted spelling is 0.30-0.50 ns at every rung**, never varying by more
-   than 25% between them. It is the only predictable one.
+1. **With `-O` a checked view costs what the unchecked `Buf` accessors cost** in the loops that
+   write, and up to 1.25x that on V8. `view_bounds_shape` pins why: every accessor is inlined, no loop reads the view's
+   `base` or `length` again, and each access makes one compare.
+2. **The check shows most in `reduce`**, whose body is one load and one add: 1.5x the unchecked
+   loop on wasmtime and 2.2x on V8.
+3. **Without an optimizer the bracket's forwarding call costs up to 3.2x.** `v.getF32(i)` and the
+   `*At` accessors avoid it.
 
 ## What is pinned, and what is not
 
