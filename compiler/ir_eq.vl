@@ -25,7 +25,7 @@ import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
 import { refViewSyncFn } from "./emit_bytes"
 import { DConv, recHeapOf, repPrim } from "./ir"
-import { recRepOneVariant, unionArmOf } from "./ir_union"
+import { recRepOneVariant, repNamesMember, unionArmOf } from "./ir_union"
 import {
   RAtom,
   RBox,
@@ -2027,49 +2027,54 @@ export function convArm(s: i32, d: i32, view: boolean): i32 {
   return convArmAt(s, d, view, sl, sr)
 }
 
+// The member of box rep `d` a value held in another box at member rep `s` lands in: its own, under
+// the tag it carries, else the one its rep names (`convArm`).
+export function convArmOfBoxed(s: i32, d: i32, view: boolean): i32 {
+  return if i32ListHas(eqUnionMembersRaw(d), s) { s } else { convArm(s, d, view) }
+}
+
 function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
   const ms = eqUnionMembersRaw(d)
-  const k = eqRepNumKind(s)
-  if i32ListHas(ms, s) && recRepOneVariant(s) { return s }
-  let got = -1
-  if eqRepRec(s) == s {
-    for m in ms {
-      if (
-        eqRepRec(m) == m
-        && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
-        && convTakesAt(s, m, view, false, sl, sr)
-      ) {
-        if got >= 0 || !recRepOneVariant(m) { return -1 }
-        got = m
-      }
-    }
-    return got
-  }
+  const list = eqRepList(s) == s
+  if !list && i32ListHas(ms, s) && recRepOneVariant(s) { return s }
+  const held: i32[] = []
+  let alike = 0
   for m in ms {
-    if convAlike(s, m) {
-      if got >= 0 { return -1 }
-      got = m
+    if list || eqRepRec(s) == s {
+      // By elements, whatever rows the two lists have so far, so the pick never changes.
+      const near = if list { eqRepList(m) == m
+        && (convSpine(s, m) || convTakesAt(eqRepElem(s), eqRepElem(m), false, true, sl, sr)) } else { eqRepRec(m) == m
+        && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
+        && convTakesAt(s, m, false, true, sl, sr) }
+      if !near { continue }
+      if convAlike(s, m) || eqRepNumKind(eqRepElem(m)) < 0 { alike = alike + 1 }
+      held.push(m)
+    } else if convAlike(s, m) {
+      held.push(m)
     }
   }
-  if got >= 0 { return got }
+  if held.length > 0 {
+    let got = held[0]
+    if list && alike == 0 {
+      // Of several lists of numbers, the narrowest its elements widen to.
+      for m in held {
+        if eqRepNumKind(eqRepElem(m)) < eqRepNumKind(eqRepElem(got)) { got = m }
+      }
+    } else if held.length > 1
+      || !repNamesMember(d, got)
+      || !recRepOneVariant(s)
+      || !recRepOneVariant(got) {
+      return -1
+    }
+    return if convTakesAt(s, got, view, false, sl, sr) { got } else { -1 }
+  }
+  const k = eqRepNumKind(s)
   for w in [3, 4] {
     for m in ms {
       if k >= 0 && eqRepNumKind(m) == w && convNumOp(k, w) >= 0 { return m }
     }
   }
-  if eqRepList(s) == s {
-    for m in ms {
-      if eqRepList(m) == m && convTakesAt(s, m, view, false, sl, sr) {
-        // Of several lists of numbers, the narrowest its elements widen to.
-        if got < 0
-          || eqRepNumKind(eqRepElem(m)) < eqRepNumKind(eqRepElem(got)) {
-          got = m
-        }
-      }
-    }
-    return got
-  }
-  return got
+  return -1
 }
 
 // Whether `$conv` delivers a value of rep `s` at rep `d`, a list as a view of its source where
@@ -2151,7 +2156,8 @@ function convTakesNew(
   if isBoxed(s) {
     for x in eqUnionArms(s) {
       if eqRepNumKind(x) == 6 { continue }
-      const m = if isBoxed(d) { convArmAt(x, d, view, sl, sr) } else { convNonNull(d) }
+      const own = i32ListHas(eqUnionMembersRaw(d), x)
+      const m = if !isBoxed(d) { convNonNull(d) } else if own { x } else { convArmAt(x, d, view, sl, sr) }
       if m < 0 || !(isBoxed(d) && convAlike(x, m)) && eqArmKind(x) < 0 {
         return false
       }

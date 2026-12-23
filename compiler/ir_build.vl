@@ -87,6 +87,7 @@ import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
   convAlike,
   convArm,
+  convHeap,
   convNiche,
   convNonNull,
   convOpSplits,
@@ -96,6 +97,7 @@ import {
   convSplits,
   convTakes,
   eqRepClaimed,
+  eqRepElem,
   eqRepKind,
   eqRepUnionClaimed,
   eqRepValClaimed,
@@ -14262,18 +14264,23 @@ function boxTempIn(
   const lr = letRhsIn(b, b.length, bv)
   const lit = if lr != null && lr is RMakeRec { lr } else { null }
   const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
-  // The value's own rep picks the arm where the plan names no tag, passes a box whose members `dst`
-  // stores otherwise, or names another list member than the one the value is already held at.
+  // The value's own rep picks the arm where the plan names no tag, or passes a box whose members
+  // `dst` stores otherwise. A list held at another member than the plan's is copied to that one first.
   const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
-  const stray = listTagStray(op, irBOpRep(bv), dst)
-  const apart = stray || p.hbArm == "pass" && !convAlike(irBOpRep(bv), dst)
-  // A list of numbers named apart is of a literal type its rep does not name.
-  const byRep = (opNamesNone(op)
-    || apart && !(stray && op is DBox && op.dxArm == "atom"))
-    && convOpTakes(asRep, irBOpRep(bv), dst)
-  if stray && !byRep
-    || byRep && convSplits(irBOpRep(bv), dst, false, false) && !recMadeAt(ix) {
-    return convertRefused(irBOpRep(bv), dst)
+  const src = irBOpRep(bv)
+  const stray = listTagStray(op, src, dst)
+  const apart = stray || p.hbArm == "pass" && !convAlike(src, dst)
+  const named = if stray { listNamedAt(op, src, dst) } else { -1 }
+  const byRep = named < 0
+    && (opNamesNone(op) || apart)
+    && convOpTakes(asRep, src, dst)
+  const to = if named >= 0 { named } else { dst }
+  if stray && named < 0 && !byRep
+    || (named >= 0 || byRep) && convSplits(src, to, false, false) && !recMadeAt(ix) {
+    return convertRefused(src, dst)
+  }
+  if named >= 0 {
+    return irDeliver(b, irDeliver(b, bv, asRep, ix, named, -1), op, ix, dst, -1)
   }
   return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
 }
@@ -14286,21 +14293,43 @@ function recMadeAt(ix: i32): boolean {
 }
 
 // Whether box op `op` tags a list of rep `src` as a member of box `dst` that stores it otherwise. A
-// list of atoms carries the one tag of its kind, and a map's rep names no key type, so neither is.
+// map's rep names no key type, so a list of maps is never one.
 function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
   if !(op is DBox) || !(repNodeAt(src) is RList) || repHoldsMap(src, []) {
     return false
   }
   const ms = eqUnionMembersRaw(dst)
   if !i32ListHas(ms, src) {
+    const h = convHeap(eqRepElem(src))
     for m in ms {
       if convAlike(src, m) { return false }
+      if repNodeAt(m) is RList && h >= 0 && convHeap(eqRepElem(m)) == h {
+        return false
+      }
     }
     return true
   }
   const arm = unionArmOf(dst, src)
-  const tag = if op.dxArm == "ref" { op.dxKind } else if op.dxArm == "atom" { scalarTagOfKind(op.dxKind) } else { -1 }
+  const tag = listOpTag(op)
   return arm != null && tag >= 0 && arm.uaTag != tag
+}
+
+// The tag box op `op` writes for a list; -1 where it names none.
+function listOpTag(op: DeliverOp): i32 {
+  if !(op is DBox) { return -1 }
+  return if op.dxArm == "ref" { op.dxKind } else if op.dxArm == "atom" { scalarTagOfKind(op.dxKind) } else { -1 }
+}
+
+// The list member of box `dst` that op `op` tags, where a list of rep `src` converts to it; else -1.
+function listNamedAt(op: DeliverOp, src: i32, dst: i32): i32 {
+  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
+  for m in eqUnionMembersRaw(dst) {
+    const arm = if repNodeAt(m) is RList { unionArmOf(dst, m) } else { null }
+    if arm != null && arm.uaTag == listOpTag(op) && convOpTakes(asRep, src, m) {
+      return m
+    }
+  }
+  return -1
 }
 
 // The null box of node `ix` at rep `dst`, after `read` for its effects.
