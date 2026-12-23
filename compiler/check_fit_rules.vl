@@ -451,6 +451,7 @@ import {
   annotResolve,
   assignable,
   bindGenWalk,
+  boxedMapMoves,
   coalPartJoin,
   constrainEmpty,
   constrainEmptyAmb,
@@ -462,6 +463,7 @@ import {
   joinArmTail,
   joinFloatLitTails,
   joinTys,
+  mapFormSame,
   memberOfWriteIn,
   retWitnessJoin,
   retWitnessLit,
@@ -8273,6 +8275,9 @@ function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
     }
   }
   if s is TyArray && d is TyArray {
+    if boxedMapMoves(tyElemOf(s), tyElemOf(d)) {
+      return listWidenClaim(x, sn, dn)
+    }
     return listWidenBuiltMap(x, tyElemOf(s), tyElemOf(d), seen)
   }
   if s is TyObj && d is TyObj {
@@ -8346,8 +8351,8 @@ function mapViewServes(s: TyMap, d: TyMap): boolean {
 const MAP_ARM_MANY = -2
 
 // The member of a union's `mems` that map or set `s` lands in, for the check and the emitter alike:
-// the one of its own type, else that type's `readonly` or mutable form, else the one that can view
-// it (`mapViewServes`). `MAP_ARM_MANY` where two can, -1 where none does.
+// the one of its own type, else that type's `readonly` form, else the one that can view it
+// (`mapViewServes`). `MAP_ARM_MANY` where two can, -1 where none does.
 export function mapArmOf(s: i32, mems: i32[]): i32 {
   const st = tyAt(s)
   if !(st is TyMap) { return -1 }
@@ -8355,11 +8360,11 @@ export function mapArmOf(s: i32, mems: i32[]): i32 {
   let view = -1
   for m in mems {
     const mt = tyAt(m)
-    if !(mt is TyMap) || mt.mSet != st.mSet { continue }
+    if !(mt is TyMap) || mt.mSet != st.mSet || !assignable(s, m) { continue }
     if tyEq(s, m) { return m }
-    if tyEq(tyKeyOf(st), tyKeyOf(mt)) && tyEq(tyValOf(st), tyValOf(mt)) {
+    if mapFormSame(st, mt) {
       form = m
-    } else if assignable(s, m) && mapViewServes(st, mt) {
+    } else if mapViewServes(st, mt) {
       if view == -1 { view = m }
       else if view >= 0 && !tyEq(view, m) { view = MAP_ARM_MANY }
     }
@@ -8685,6 +8690,21 @@ function mapValueConverts(sv: i32, dv: i32): boolean {
   return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
 }
 
+// Refuses at `at` a spread of elements `se` into a list of `de` that holds a map or set of theirs as
+// another member (`boxedMapMoves`): a spread hands each element's box over under the tag it has.
+export function spreadMovesMap(se: i32, de: i32, at: i32): boolean {
+  if !boxedMapMoves(se, de) { return false }
+  tErr(
+    "a spread hands each "
+      + tyToStr(se)
+      + " over as it is stored, and "
+      + tyToStr(de)
+      + " stores it differently. Add the elements one at a time in a loop",
+    at,
+  )
+  return true
+}
+
 // Whether union member `m` is a list, and each list of union `d` that accepts it stores its
 // elements in another class, so no box of `m` is a box of `d`.
 function boxedListConverts(m: i32, d: TyUnion): boolean {
@@ -8701,12 +8721,14 @@ function boxedListConverts(m: i32, d: TyUnion): boolean {
   return converts
 }
 
-// Whether container element `se` read as `de` is a map read at a wider value: a map's view is made
-// where the map is delivered, and a container delivers none of its elements.
+// Whether container element `se` read as `de` is a map read at a wider value, or a union boxing one
+// `de` holds at no form of its type: a map's view is made, and its box tagged, where the map is
+// delivered, and a container delivers none of its elements.
 function mapElemWidens(se: i32, de: i32): boolean {
   if se < 0 || de < 0 { return false }
   const s = tyAt(nonNullTy(se))
   const d = tyAt(nonNullTy(de))
+  if boxedMapMoves(se, de) { return true }
   return s is TyMap
     && d is TyMap
     && (listElemWidens(tyValOf(s), tyValOf(d))

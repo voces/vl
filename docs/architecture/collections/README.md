@@ -213,8 +213,8 @@ keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
 A map or set put into a union takes the tag of one member, which `mapArmOf` in
-`compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly` or
-mutable form, else the one member that can view it (`mapViewServes`). The check refuses a map two
+`compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly`
+form, else the one member that can view it (`mapViewServes`). The check refuses a map two
 members can view, and every box and retag reads the same answer.
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
