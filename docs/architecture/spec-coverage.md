@@ -34,7 +34,6 @@ list in the same change.
 |---|---|
 | `syntax` | every token sequence is lexed and parsed by one lexer and one parser, and a program the grammar refuses is refused there with a parse error naming the rule |
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
-| `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
 | `exit-codes` | a command's exit code is a function of its diagnostics, its gate and the program's own `exit`, decided in one place |
 
 ## <a id="rules"></a>Rules
