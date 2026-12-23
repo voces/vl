@@ -227,6 +227,18 @@ of its holes.
    other closes at scope end, at its fill or at `null`. A `const` cannot be assigned. The rule covers
    the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
 
+8. **A solve ends.** One derivation read twice is one variable: a derived hole is minted once per
+   name and base (`compiler/check_coal.vl:hdMintNamed`), and one substitution answers each hole
+   once (`compiler/check_relate_core.vl:substHoleTy`). A binding that puts a call inside its own
+   shape (`g(g(x))` at `x := g(g(x))`, as a recursion handing it on binds it) closes on no shape,
+   so the call stays the variable it is (`shapeNests`). A finite set of the rows a recursion
+   group's calls hand on nests no deeper than the group's deepest arguments together, so a deeper
+   row is not handed on (`compiler/check_assignable.vl:instGroupChecked`): one of a parameter read
+   ever deeper (`x.next`) is judged at each instance, and a parameter growing in itself has no
+   finite set of instances, so `pgrRefusals` refuses it by name and nothing composes them.
+   An instance's result read off its live returned values asks no key twice: a returned call that
+   leads back to one adds no type (`compiler/inst_credit_state.vl:instEnter`).
+
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 [`fnrep`](../fnrep/README.md).
@@ -314,7 +326,10 @@ spelling of its `null`.
 ## Status
 
 Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. The open defects are the known cases that name this mechanism:
+answer part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group
+of three, costs a multiple per arm; so does each lambda a group rotates beside its other parameters;
+and an un-annotated function returning a record that holds its own call never settles. The other open
+defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions

@@ -182,6 +182,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/ir_build.vl:irConvert`.
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts of each instance, at the check.
+    An instance is keyed by its bindings' structure and the function set at each place (`acTyKey`),
+    never by the row that minted a type, so a recursion that mints its types again is one instance.
   - `compiler/tag_open_rows.vl:tagOpenInstRowsMint`: the tag rows of open instances.
   - `compiler/emit_classify.vl:capWalk`: a lifted function's captures, the declarations its body
     reads, directly or through a nested function it names, that neither it nor the module makes.
