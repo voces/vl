@@ -9,6 +9,7 @@ import {
   narrowedVariantRepIs,
 } from "./emit_plan_union"
 import { armSelfAtHeap, mapTypeIdxOf, vidHeapHasSub } from "./emit_bytes"
+import { ArrayLit, nodeAt, unwrapParen } from "./ast"
 import { listShareAt } from "./emit_plan_coerce"
 import { rlWidenAllowed } from "./emit_ref_list_kinds"
 import {
@@ -20,6 +21,7 @@ import {
   convViewMk,
   convViewPair,
   eqRepElem,
+  eqRepList,
   eqRepNumKind,
   eqRepRec,
   eqRepSlot,
@@ -195,6 +197,31 @@ function recIsOwnBox(
 // A record or box of them copied into fresh storage.
 export function convCopy(): DConv { return { dcView: false, dcTexts: [] } }
 
+// Whether a list of rep `s` copied at `d` holds numbers, or shares its records with `s`, so the
+// copy is `s`'s where nothing else holds the list itself.
+function listIsFlat(s: i32, d: i32): boolean {
+  return eqRepNumKind(eqRepElem(d)) >= 0 || convSpine(s, d)
+}
+
+// Whether node `ix` is a list literal, new itself whatever its elements are, whose copy is flat.
+function listLitFlat(ix: i32, s: i32, d: i32): boolean {
+  return listIsFlat(s, d) && nodeAt(unwrapParen(ix)) is ArrayLit
+}
+
+// Whether the list `$conv` copies from rep `src` to `dst` at node `ix` is one nothing else holds.
+export function listCopyIsSole(
+  ix: i32,
+  fnIx: i32,
+  src: i32,
+  dst: i32,
+): boolean {
+  const s = convNonNull(src)
+  const d = convNonNull(dst)
+  if eqRepList(s) != s || eqRepList(d) != d { return false }
+  return (listLitFlat(ix, s, d) || listShareAt(ix, fnIx) == "sole")
+    && convTakes(src, dst, false, false)
+}
+
 // How the list delivered at node `ix` goes from rep `src` to `dst`: as built where the two are
 // stored alike, a view where another handle may write the list, else a copy. Null where the list
 // has no view and a write through one handle would miss a copy.
@@ -213,8 +240,8 @@ export function listCopyOp(
   const share = listShareAt(ix, fnIx)
   const se = eqRepElem(s)
   const de = eqRepElem(d)
-  if eqRepNumKind(de) >= 0 || convSpine(s, d) || convViewMk(s, d) >= 0 {
-    return if share == "sole" { convCopy() } else { view }
+  if listIsFlat(s, d) || convViewMk(s, d) >= 0 {
+    return if share == "sole" || listLitFlat(ix, s, d) { convCopy() } else { view }
   }
   // A copy of a list of union boxes into one of records would miss a later write.
   if isBoxed(se) && eqRepRec(de) == de && share != "sole" { return null }
