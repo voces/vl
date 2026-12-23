@@ -62,6 +62,7 @@ import {
   strIndexOfTail,
   svTestView,
 } from "./emit_bytes"
+import { RList } from "./emit_rep"
 import {
   fcpSpillStashSlot,
   irOnceSlot,
@@ -199,7 +200,6 @@ import {
   strEqLitHead,
   strIsCharBoundaryTail,
   strListHoistOf,
-  strOrderTail,
   strSliceTail,
   structHeapOf,
   svSyncRecv,
@@ -255,6 +255,7 @@ import {
   gHelpSvSync,
   gOptimized,
   helpListGrowFn,
+  helpStrOrderFn,
   listIdxScratchBase,
   nvDstIdx,
   rlRowsMinted,
@@ -364,7 +365,9 @@ function lowerGet(r: RListGet): i32 {
   const nd = nodeAt(r.lgAt)
   if !(nd is Index) { return irLMiss("list read node") }
   const fnIx = irLFn().irAt
-  const arm = idxArmOf(nd, fnIx)
+  // A list whose rep holds numbers is read as one, whatever an enclosing instance types the node.
+  const nk = listNumKind(r.lgV)
+  const arm = if nk != null { "scalar" } else { idxArmOf(nd, fnIx) }
   if arm == "string" {
     // A receiver held as a header in locals is read there, its index alone on the stack.
     const hv = if r.lgAgain { [] } else { irLViewOf(r.lgV) }
@@ -402,7 +405,7 @@ function lowerGet(r: RListGet): i32 {
     provenArm(r)
     return refListGetTail(nd, r.lgAt, fnIx, rslot, rz)
   }
-  const ek = scalarListElemKind(nd.idxArr, fnIx)
+  const ek = nk ?? scalarListElemKind(nd.idxArr, fnIx)
   if ek == null { return irLMiss("list read element") }
   const hz = irLHeldRow(r.lgV, scalarListHoistOf(nd, ek, fnIx))
   irLRecvOpnd(r.lgV, nd.idxArr, hz >= 0, r.lgAgain)
@@ -415,6 +418,17 @@ function lowerGet(r: RListGet): i32 {
 function listRepOf(o: Opnd): i32 {
   const n = repNodeAt(opRepOf(o))
   return if n is RNullable { n.rnInner } else { opRepOf(o) }
+}
+
+// The number kind list operand `o`'s elements are stored at, or null for another element.
+function listNumKind(o: Opnd): VKind | null {
+  const n = repNodeAt(listRepOf(o))
+  const p = if n is RList { repPrim(n.rlsElem) } else { null }
+  const ks: VKind[] = ["i32", "i64", "f32", "f64"]
+  for k in ks {
+    if k == p { return k }
+  }
+  return null
 }
 
 // The scratch local a list of element `ek` (null for a string list) at list rep `l` is held in
@@ -1074,6 +1088,14 @@ function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   return saAccSet(slot, gIx)
 }
 
+// Two strings on the stack to whether their order's sign meets signed `i32` compare `cmp` against 0.
+function strOrderTail(cmp: i32) {
+  fbCall(helpStrOrderFn())
+  fbI32Const(0)
+  fbI32Bin(cmp)
+  return 0
+}
+
 // `RStrOp`: its operands, then legacy's operator tail. An equality operand is recovered after
 // it is pushed, as legacy recovers a narrowed nullable read.
 function lowerStr(r: RStrOp): i32 {
@@ -1104,7 +1126,10 @@ function lowerStr(r: RStrOp): i32 {
     "bytes" => strBytesTail()
     "indexof" => strIndexOfTail(false)
     "includes" => strIndexOfTail(true)
-    "lt" => if e is BinExpr { strOrderTail(e) } else { irLMiss("string operator node") }
+    "lt" => strOrderTail(0x48)
+    "gt" => strOrderTail(0x4a)
+    "le" => strOrderTail(0x4c)
+    "ge" => strOrderTail(0x4e)
     "eq" => {
       if !(e is BinExpr) || r.soArgs.length != 2 {
         return irLMiss("string operator node")
@@ -1313,10 +1338,6 @@ export function strEqLitOf(binIx: i32): i32 {
 export function strEqFirstOf(e: BinExpr, lit: i32): i32 {
   if lit >= 0 && lit == e.binLeft { return e.binRight }
   return e.binLeft
-}
-
-export function strOrderSwaps(e: BinExpr): boolean {
-  return e.binOp == ">" || e.binOp == "<="
 }
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its

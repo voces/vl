@@ -1,11 +1,9 @@
 import { tyFnPosition, tyIdentityMixesArms } from "./check_identity"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { tySameSealed } from "./emit_ty_seal"
 import { isBlockBody } from "./block_body"
 import { ifJoinsAtRecord } from "./emit_plan_coerce"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { nodeTyInOf } from "./emit_ty_canon"
-import { emitFail } from "./emit_bytes"
 
 // `emit_fn_scans.vl` — what a block or function holds that its lowering must prepare for:
 // push/pop and atom-widening bits, string, equality, map and list ops, and which union arm
@@ -71,21 +69,9 @@ import {
   eqCoreKindOfTyToken,
   xrepListPair,
 } from "./check_ty_relate"
-import {
-  T,
-  TyUnion,
-  nullableInnerOrNone,
-  tyAt,
-  tyIsLitUnion,
-  tyPrimNameOf,
-} from "./check_types"
+import { tyPrimNameOf } from "./check_types"
 import { nulCloFlag, unwrapParen } from "./emit_base"
-import {
-  fnStmtsPosOf,
-  nodeTyAt,
-  readNarrowedBoxToNull,
-} from "./emit_capture_frames"
-import { storageReadEnter, storageReadLeave } from "./emit_elab"
+import { fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
 import {
   captureValKind,
   capturedKindOf,
@@ -112,7 +98,6 @@ import {
   exprString,
   exprStringArray,
   exprU8Array,
-  exprUnion,
   exprVariantIndex,
   fnIndexOfNode,
   globalCellKind,
@@ -121,14 +106,11 @@ import {
   letBindIsAtom,
   listOpRepOf,
   localIndexOf,
-  mapReadNarrowableSlot,
   mfRecvKindOf,
   optLeafDecodesStr,
   refListSlotOfExpr,
   stmtIsTailValue,
   structIndexOfExpr,
-  unionBoxTyIxOfExpr,
-  unionNameOfExprRow,
 } from "./emit_classify"
 import { LR_I32, LR_REF, LR_STR } from "./emit_eq_rows"
 import { globalIndexOf } from "./emit_fn_ret_kinds"
@@ -144,17 +126,7 @@ import {
 import { ifArmValueExpr, paramTypeNodeOfRead } from "./emit_query"
 import { ifTailIsValue } from "./emit_plan_if_tail"
 import { rlSlotIsKindList } from "./emit_ref_list_kinds"
-import {
-  armDeclSame,
-  boxAtomKindOfMemberTy,
-  boxTagOfPrim,
-  boxTagOfTy,
-  msMemberValKindsOf,
-  nullValKind,
-  rlElemKindAt,
-  valueBoxOfTy,
-} from "./emit_rep"
-import { unionDeclTyIxOfExpr } from "./emit_start_block"
+import { boxTagOfPrim, rlElemKindAt, valueBoxOfTy } from "./emit_rep"
 import {
   LBK_REF,
   RLK_I32_LIST,
@@ -165,20 +137,7 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { declaredKind } from "./emit_struct_order"
-import {
-  isUNameAB,
-  msHasNull,
-  msMemberCount,
-  msMemberTysOfSet,
-  msSetOfRow,
-  msSetOfTy,
-  msSetOfTyAny,
-  printNarrowKeepsBox,
-  printNarrowLiveTys,
-  printPlanNullPinned,
-  printPlanPinNull,
-  unionRowMemberCount,
-} from "./emit_union_registry"
+import { isUNameAB, msMemberTysOfSet } from "./emit_union_registry"
 import { tyIsFnArmUnion, tyIsListUnion, tyStepRet } from "./tyquery"
 
 // Classify the `.push` or `.pop` receiver at `objIx` into its kind bits with one classifier
@@ -987,244 +946,6 @@ export function identSlotIsUnionBox(fnIx: i32, ix: i32) {
   if pt >= 0 { return vtKindOfType(pt) == "union" }
   if declaredKind(ix) == "union" { return true }
   return capturedIsUnionBox(fnIx, n.identName)
-}
-
-export function printUnionRecvIsBox(exprIx: i32, fnIx: i32): boolean {
-  if exprIx < 0 { return false }
-  if !exprUnion(exprIx, fnIx) { return false }
-  return printNarrowKeepsBox(exprIx, fnIx)
-}
-
-// Appends the member leaves of union type `ty` in its spelled order: a literal union is one
-// leaf, a nested union is walked, and a nullable is its inner's leaves then a `null` slot (-1).
-function printPlanLeafTys(ty: i32, out: i32[]) {
-  if ty < 0 || ty >= T.tys.length { return 0 }
-  const t = tyAt(ty)
-  if tyIsLitUnion(ty) {
-    out.push(ty)
-    return 0
-  }
-  if t is TyUnion {
-    for m in t.uMembers { printPlanLeafTys(m, out) }
-    return 0
-  }
-  const inner = nullableInnerOrNone(ty)
-  if inner >= 0 {
-    printPlanLeafTys(inner, out)
-    out.push(-1)
-    return 0
-  }
-  out.push(ty)
-  return 0
-}
-
-// The union the box `exprIx` reads holds: its store or declared union where a row keys it, else
-// the read's own node type (a hole-typed parameter's instance, a narrower declaration's box).
-function printUnionBoxTyOf(exprIx: i32, fnIx: i32): i32 {
-  const t = unionBoxTyIxOfExpr(exprIx, fnIx)
-  if msSetOfTy(t) >= 0 { return t }
-  return nodeTyAt(unwrapParen(exprIx), fnIx)
-}
-
-// The member set of the value a print reads when no row keys its type `bty`: `bty`'s own members
-// when it is a union, else, for a `??` typed at one member, its left operand's box, which holds it.
-function printUnionStoreSetOf(exprIx: i32, fnIx: i32, bty: i32): i32 {
-  const own = msSetOfTyAny(bty)
-  if own >= 0 && msMemberCount(own) >= 2 { return own }
-  const u = unwrapParen(exprIx)
-  if u >= 0 {
-    const e = nodeAt(u)
-    if e is BinExpr && e.binOp == "??" {
-      const ls = msSetOfTyAny(unionBoxTyIxOfExpr(e.binLeft, fnIx))
-      if ls >= 0 { return ls }
-    }
-  }
-  return own
-}
-
-// Appends set `s`'s member types to `out` when it has exactly `n`; false, leaving `out` empty,
-// otherwise.
-function printPlanSetTys(s: i32, n: i32, out: i32[]): boolean {
-  if msMemberTysOfSet(s, out) && out.length == n { return true }
-  out.clear()
-  return false
-}
-
-// Whether member type `t` (`null` as -1) is one of the narrowing's live members: the same box
-// arm, read off the value box tag where both have one (a literal union rides its base's arm),
-// else the same type under the same declaration.
-function printPlanTyLive(live: i32[], t: i32): boolean {
-  const tk = printPlanArmTag(t)
-  for l in live {
-    const lk = printPlanArmTag(l)
-    if tk >= 0 || lk >= 0 {
-      if tk == lk { return true }
-    } else if tySameSealed(l, t) && armDeclSame(l, t) {
-      return true
-    }
-  }
-  return false
-}
-
-// The value box tag member type `t` rides under (`null`, spelled -1 or as its primitive, is 6),
-// or -1 for a member with no value tag (a record, a map, a list of records).
-function printPlanArmTag(t: i32): i32 {
-  if t < 0 { return 6 }
-  return boxTagOfTy(t)
-}
-
-function printUnionPlanCode(exprIx: i32, fnIx: i32, out: i32[]): i32 {
-  // A read narrowed to `null` is printed from its box's tag, so the reservation scan and the
-  // handler both plan the whole box with the narrowing lifted.
-  if readNarrowedBoxToNull(exprIx, fnIx) {
-    const nnMark = storageReadEnter(exprIx)
-    const nnWas = printPlanPinNull(true)
-    const nnRc = printUnionPlanCode(exprIx, fnIx, out)
-    printPlanPinNull(nnWas)
-    storageReadLeave(nnMark)
-    return nnRc
-  }
-  if !printUnionRecvIsBox(exprIx, fnIx) { return 0 }
-  // The row's recorded members, in box-tag ABI order — the order the dispatch walks and
-  // `emitUnionCoerce` tagged them in; a type no row keys answers from its own members.
-  const dty = unionDeclTyIxOfExpr(exprIx, fnIx)
-  const bty = printUnionBoxTyOf(exprIx, fnIx)
-  const sid = msSetOfTy(bty)
-  const setTys: i32[] = []
-  const storeSet = printUnionStoreSetOf(exprIx, fnIx, bty)
-  let nameSet = -1
-  let n = 0
-  if msMemberTysOfSet(sid, setTys) || msMemberTysOfSet(storeSet, setTys) {
-    n = setTys.length
-  }
-  // A field read through an un-annotated parameter is typed at the hole, so only the
-  // name rung that read the arms knows the members. So does a field of a kept build read at its
-  // own one-member type, whose box is the build's union.
-  if n < 2 {
-    const unr: i32[] = []
-    if unionNameOfExprRow(exprIx, fnIx, unr) == "" { return 0 }
-    n = unionRowMemberCount(unr[0])
-    if n < 0 {
-      emitFail("emitProgram: a printed union's row records no members")
-      return 0
-    }
-    nameSet = msSetOfRow(unr[0])
-  }
-  if n < 2 { return 0 }
-  // The member types, `n` of them: the set's own, else the declared type's
-  // leaves, else the store set's, else the named union's. Left empty when none lines up.
-  const mtys: i32[] = []
-  if !printPlanSetTys(sid, n, mtys) {
-    printPlanLeafTys(dty, mtys)
-    if mtys.length != n {
-      mtys.clear()
-      if !printPlanSetTys(storeSet, n, mtys) {
-        printPlanSetTys(nameSet, n, mtys)
-      }
-    }
-  }
-  const kinds: i32[] = []
-  // The banked codes when the row has them, else each member type's box kind.
-  if !msMemberValKindsOf(sid, kinds) || kinds.length != n {
-    kinds.clear()
-    if mtys.length != n {
-      emitFail(
-        "emitProgram: a printed union's members have no types to read their box kinds from",
-      )
-      return 0
-    }
-    for t in mtys { kinds.push(boxAtomKindOfMemberTy(t)) }
-  }
-  // A bare map read is `V | null` whatever `V` is (a missing key reads the null-tagged box),
-  // so the dispatch needs a `null` arm the map's declared value set may not carry.
-  if mapReadNarrowableSlot(unwrapParen(exprIx), fnIx) >= 0 {
-    const bns = msSetOfTy(bty)
-    if !(bns >= 0 && msHasNull(bns)) { kinds.push(nullValKind()) }
-  }
-  let nonNull = 0
-  let hasNull = false
-  let solo = -1
-  let bad = false
-  let pinSkipped = 0
-  const seen: i32[] = []
-  const live: i32[] = []
-  const narrowed = printNarrowLiveTys(exprIx, fnIx, live)
-  let i = 0
-  while i < kinds.length {
-    let k = kinds[i]
-    // A member the narrowing excluded is no arm of this read; past the member types is the
-    // appended map-miss `null`.
-    if (
-      narrowed
-      && !printPlanTyLive(live, if i < mtys.length { mtys[i] } else { -1 })
-    ) {
-      i = i + 1
-      continue
-    }
-    // A literal-union arm (`K0 | i64`) is not a value atom but boxes as one under the string
-    // tag (`emitUnionCoerce`'s `coerceTakesAtomAsStr`), so it prints as the string arm here.
-    if k < 0 && i < mtys.length && tyIsLitUnion(mtys[i]) { k = 2 }
-    if k < 0 && printPlanNullPinned {
-      pinSkipped = pinSkipped + 1
-      i = i + 1
-      continue
-    }
-    // A member the box ABI does not classify (a struct arm, an inline shape) means this
-    // isn't the boxed value union — decline the shape rather than call it a failure.
-    if k < 0 { return 0 }
-    // A container arm (kinds 7..13) is in a box the dispatch cannot render — recorded and
-    // answered below, so the result tells "not my shape" apart from "my shape, can't do it".
-    // The vector (14) never prints: the checker refuses a print it could reach.
-    if k > 6 && k != 14 { bad = true }
-    if k == nullValKind() {
-      hasNull = true
-    } else {
-      nonNull = nonNull + 1
-      solo = k
-    }
-    // One arm per TAG. Two members can share a tag (a litunion arm beside a `string` one),
-    // and a second `if tag == 2` would be dead code the last-arm fall-through never reaches.
-    let dup = false
-    let s = 0
-    while s < seen.length {
-      if seen[s] == k { dup = true }
-      s = s + 1
-    }
-    if !dup { seen.push(k) }
-    i = i + 1
-  }
-  // The box test mirrors the checker's `valueUnionFromAtomKinds` gate: 2+ non-null atoms
-  // box, and one numeric atom beside `null` boxes — `boolean|null`/`string|null` are niches.
-  // A record arm skipped under a `null` pin still shares the box, so `Rec | string | null`
-  // is the box even though `string | null` alone is a niche.
-  let boxed = nonNull >= 2 || (nonNull == 1 && pinSkipped > 0)
-  if nonNull == 1 && hasNull {
-    if solo == 0 || solo == 3 || solo == 4 || solo == 5 || solo == 14 {
-      boxed = true
-    }
-  }
-  if !boxed { return 0 }
-  if bad { return -1 }
-  let o = 0
-  while o < seen.length {
-    out.push(seen[o])
-    o = o + 1
-  }
-  return 1
-}
-
-// The boolean face — "will this LOWER" — for the reservation scan and the handler.
-export function printUnionPlan(exprIx: i32, fnIx: i32, out: i32[]): boolean {
-  return printUnionPlanCode(exprIx, fnIx, out) == 1
-}
-
-// "The value is the box and the dispatch cannot render one of its arms" — the emitter's last
-// line of defence, not `printUnionRecvIsBox` (which over-claims). Falling through with a real
-// box on the stack ends in `call __print_i32__` against a `(ref $uBox)`: check-clean invalid
-// wasm. Should be unreachable — this exists to make a disagreement between the two gates loud.
-export function printUnionArmsUnrenderable(exprIx: i32, fnIx: i32): boolean {
-  const pk: i32[] = []
-  return printUnionPlanCode(exprIx, fnIx, pk) < 0
 }
 
 // ── G8: map ops on a global struct-field map-array element ──────────────────────
