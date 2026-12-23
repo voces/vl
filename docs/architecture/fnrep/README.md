@@ -265,8 +265,9 @@ a held class has two producers. The open defects are the known cases that name t
 `grep -rl "^// Mechanism: fnrep$" tests/cases/known`.
 
 Two written parameters of one name in one frame share an env field and a box, because
-`captureSlotOf` and the box plan ask by name. Keying both by declaration removes that, and the need
-for `shadowRespell`.
+`captureSlotOf` and the box plan ask by name. A parameter keeps its spelling, so
+one that shares a name with a nested function, its own included, is confused with it too. Asking by
+declaration removes both, and the need for `shadowRespell`.
 
 ## R4 invariants
 - **Single post-build decision:** every function-typed parameter, local, result, and container slot has one storage class decided by `compiler/ir_fnrep.vl` over the prebuilt IR, with touched units rebuilt once at their decided storage.
