@@ -5232,6 +5232,9 @@ struct TestFile {
     bytes: Vec<u8>,
 }
 
+/// A collected file, and the outcomes of the tests already run in it (`test_file`).
+type TestedFile = (TestRegistry, Vec<(usize, TestOutcome)>);
+
 /// What collection learned about one file.
 #[derive(Default)]
 struct TestRegistry {
@@ -5394,14 +5397,77 @@ fn test_phase<T: Send>(
     trace_workers(phase, workers);
     let epoch = std::time::Instant::now();
     parallel_map(n, workers, stack, || (), |_, i| {
-        let start_us = epoch.elapsed().as_micros();
-        let r = job(i);
-        if knob_on("VL_TEST_TRACE") {
-            let end_us = epoch.elapsed().as_micros();
-            eprintln!("vl-test-trace {phase} file={i} start_us={start_us} end_us={end_us}");
-        }
-        r
+        traced(phase, i, epoch, || job(i))
     })
+}
+
+/// `vl test`'s files: `compile` each on `compilers` threads, and `test` each one compiled on
+/// `testers`, the same threads first. A compiling thread tests only when no file is left to compile,
+/// so the slowest compile starts early and the rest are tested beside it, or after every compile
+/// when memory is short (`test_keep_instance`). Results are in file order, `None` for a file that gave
+/// `test` nothing.
+fn compile_then_test<T: Send, U: Send>(
+    n: usize,
+    compilers: usize,
+    testers: usize,
+    compile: impl Fn(usize) -> T + Sync,
+    test: impl Fn(usize, &T) -> Option<U> + Sync,
+) -> Vec<(T, Option<U>)> {
+    trace_workers("compile", compilers);
+    trace_workers("run", testers);
+    let epoch = std::time::Instant::now();
+    let next = AtomicUsize::new(0);
+    let (done, compiled) = std::sync::mpsc::channel::<(usize, T)>();
+    let compiled = Mutex::new(compiled);
+    let results: Vec<Mutex<Option<(T, Option<U>)>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    // A compiling thread drops its sender and its `compiling` once none is left, by a panic too.
+    let compiling = Arc::new(());
+    let work = |done: Option<(std::sync::mpsc::Sender<(usize, T)>, Arc<()>)>| {
+        if let Some((done, _compiling)) = done {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let _ = done.send((i, traced("compile", i, epoch, || compile(i))));
+            }
+        }
+        loop {
+            let Ok((i, built)) = compiled.lock().unwrap().recv() else { break };
+            while Arc::strong_count(&compiling) > 1 && !test_keep_instance() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let tested = traced("run", i, epoch, || test(i, &built));
+            *results[i].lock().unwrap() = Some((built, tested));
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut started = false;
+        for t in 0..compilers.max(testers).min(n) {
+            let done = (t < compilers || !started).then(|| (done.clone(), compiling.clone()));
+            let builder = std::thread::Builder::new().stack_size(MAIN_THREAD_STACK);
+            started |= builder.spawn_scoped(scope, || work(done)).is_ok();
+        }
+        if started {
+            drop(done);
+        } else {
+            work(Some((done, compiling.clone())));
+        }
+    });
+    let taken = results.into_iter().map(|slot| slot.into_inner().unwrap());
+    taken.map(|v| v.expect("every file is compiled exactly once")).collect()
+}
+
+/// `job` on file `i`; under `$VL_TEST_TRACE=1` its start and end, in microseconds from `epoch`,
+/// go to stderr.
+fn traced<T>(phase: &str, i: usize, epoch: std::time::Instant, job: impl FnOnce() -> T) -> T {
+    let start_us = epoch.elapsed().as_micros();
+    let r = job();
+    if knob_on("VL_TEST_TRACE") {
+        let end_us = epoch.elapsed().as_micros();
+        eprintln!("vl-test-trace {phase} file={i} start_us={start_us} end_us={end_us}");
+    }
+    r
 }
 
 fn trace_workers(phase: &str, workers: usize) {
@@ -5452,7 +5518,8 @@ fn trap_text(e: &Error) -> String {
 }
 
 /// The memory a kept collection instance must leave free: every file's stays live until its run,
-/// so below this a file is instantiated again for its run instead.
+/// so below this a file is instantiated again for its run instead. A file's tests need as much
+/// free to run beside a compile.
 const TEST_KEEP_HEADROOM: u64 = 4 << 30;
 
 /// Whether collection may keep a file's instance; true when the headroom cannot be read.
@@ -5461,16 +5528,24 @@ fn test_keep_instance() -> bool {
 }
 
 /// Collect one file's registry, its top level's output taken as the file's own.
-fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+fn collect_test_file(engine: &Engine, path: &str, bytes: &[u8], stream: bool) -> TestRegistry {
     let _keep = TrapKeepGuard::keep();
     let sink = TestSink { stream, ..TestSink::default() };
-    let mut reg = TestRegistry { path: file.path.clone(), sink, ..TestRegistry::default() };
-    if let Err(e) = reg.collect(engine, &file.bytes) {
+    let mut reg = TestRegistry { path: path.to_string(), sink, ..TestRegistry::default() };
+    if let Err(e) = reg.collect(engine, bytes) {
         reg.module = None;
         reg.error = e;
     }
     reg.top_output = reg.sink.take();
     reg
+}
+
+/// One file's registry, and the outcome of every test in it, by its index in the file.
+fn test_file(engine: &Engine, path: &str, bytes: &[u8]) -> TestedFile {
+    let reg = collect_test_file(engine, path, bytes, false);
+    let all: Vec<(usize, i32)> = (0..reg.tests.len()).map(|i| (i, i as i32)).collect();
+    let ran = run_test_file(engine, &reg, &all);
+    (reg, ran)
 }
 
 /// Run one file's `selected` tests, (plan index, index in this file) each, serially in one
@@ -5741,6 +5816,30 @@ fn keep_module(dir: &std::path::Path, path: &str, bytes: &[u8]) -> Result<()> {
         .map_err(|e| Error::from(e).context(format!("writing {}", out.display())))
 }
 
+/// Judge the module `vl check --codegen` emitted for the current file. A claim refusal recorded
+/// beside it is the bug `vl build` refuses.
+fn validate_checked(
+    engine: &Engine,
+    g: &mut Guest,
+    fault: Option<&str>,
+    keep_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    let path = g.text("cliCmdPath")?;
+    report_compile(g, &path);
+    let mut bytes = g.bytes("rbyte")?;
+    if let Some(f) = fault {
+        inject_fault(f, &mut bytes)?;
+    }
+    let verdict = match invalid_claims(g) {
+        Some(bug) => Err(bug),
+        None => engine_verdict(engine, &bytes, g),
+    };
+    if let (Ok(()), Some(dir)) = (&verdict, keep_dir) {
+        keep_module(dir, &path, &bytes)?;
+    }
+    g.commit_verdict(verdict)
+}
+
 /// Stages the fresh compiler `g` as a `vl check` root worker (`cliCheckPoolStage(2, pick)`): the
 /// run's own argv and the parent's walk, so it never lists a directory.
 fn stage_check_worker(
@@ -5748,9 +5847,15 @@ fn stage_check_worker(
     argv: &[String],
     roots: &[(String, i32)],
     pick: usize,
+    codegen: bool,
 ) -> Result<()> {
     g.stage_argv(argv.iter().map(String::as_str))?;
     g.stage_vl_root_and_cwd()?;
+    if codegen {
+        arm_compile(g, "")?;
+    } else {
+        arm_check(g)?;
+    }
     g.call("cliCheckPoolStage", (2, pick as i32))?;
     for (path, from_dir) in roots {
         g.send("cliResult", path)?;
@@ -5761,11 +5866,17 @@ fn stage_check_worker(
 
 /// Runs a root worker to the end of its current root. The payload is that root's contribution to
 /// the report, `None` when the parent must check it. The flag is whether the instance may take
-/// another root: false after any command but a file read.
-fn check_worker_root(g: &mut Guest) -> Result<(Option<String>, bool)> {
+/// another root: false after any command but a file read or a module to judge.
+fn check_worker_root(
+    engine: &Engine,
+    g: &mut Guest,
+    fault: Option<&str>,
+    keep_dir: Option<&std::path::Path>,
+) -> Result<(Option<String>, bool)> {
     loop {
         match g.call("cliNext", ())? {
             CMD_CHECK_ROOT_DONE => break,
+            CMD_VALIDATE => validate_checked(engine, g, fault, keep_dir)?,
             CMD_READ_FILE => {
                 let path = g.text("cliCmdPath")?;
                 g.reply_module(&path, &[])?;
@@ -5777,9 +5888,20 @@ fn check_worker_root(g: &mut Guest) -> Result<(Option<String>, bool)> {
     Ok((if done { Some(g.text("cliCmdData")?) } else { None }, true))
 }
 
+/// What a worker made of one `vl check` root.
+#[derive(Clone)]
+enum CheckedRoot {
+    /// Its contribution to the report.
+    Payload(String),
+    /// The parent checks it, where a compiler fault surfaces as it would without a pool.
+    Deferred,
+    /// The compiler trapped or filled its heap on it, in a fresh instance too: the cause's text.
+    Crashed(String),
+}
+
 /// Check the queued `roots` on `workers` threads, each reusing one compiler instance from root to
-/// root until it fails or stops (`check_worker_root`). A root answered `None` is checked by the
-/// parent, where a compiler fault surfaces as it would without a pool.
+/// root until it fails or stops (`check_worker_root`). A root that traps in an instance other
+/// roots have used is tried again in a fresh one.
 fn check_roots_pooled(
     engine: &Engine,
     module: &Module,
@@ -5787,27 +5909,42 @@ fn check_roots_pooled(
     argv: &[String],
     roots: &[(String, i32)],
     workers: usize,
-) -> Vec<Option<String>> {
-    let check = |worker: &mut Option<Guest>, i: usize| -> Result<(Option<String>, bool)> {
-        if let Some(g) = worker {
+    codegen: bool,
+    fault: Option<&str>,
+) -> Vec<CheckedRoot> {
+    type Worker = Option<(Guest, Option<std::path::PathBuf>)>;
+    let check = |worker: &mut Worker, i: usize| -> Result<(Option<String>, bool)> {
+        if let Some((g, keep)) = worker {
             g.call("cliCheckNextRoot", i as i32)?;
-            return check_worker_root(g);
+            return check_worker_root(engine, g, fault, keep.as_deref());
         }
-        let g = worker.insert(instantiate_compiler(engine, module, source)?);
-        stage_check_worker(g, argv, roots, i)?;
-        check_worker_root(g)
+        let (g, keep) = worker.insert((instantiate_compiler(engine, module, source)?, None));
+        stage_check_worker(g, argv, roots, i, codegen)?;
+        *keep = keep_modules_dir(g)?;
+        check_worker_root(engine, g, fault, keep.as_deref())
     };
     parallel_map(roots.len(), workers, Some(MAIN_THREAD_STACK), || None, |worker, i| {
         let t0 = std::time::Instant::now();
-        let (payload, keep) = check(worker, i).unwrap_or((None, false));
-        if !keep {
+        let used = worker.is_some();
+        let mut done = check(worker, i);
+        if used && done.is_err() {
+            *worker = None;
+            done = check(worker, i);
+        }
+        if !matches!(done, Ok((_, true))) {
             *worker = None;
         }
+        let (root, how) = match done {
+            Ok((Some(payload), _)) => (CheckedRoot::Payload(payload), "pooled"),
+            Err(e) if e.is::<Trap>() || e.is::<GcHeapOutOfMemory<()>>() => {
+                (CheckedRoot::Crashed(e.root_cause().to_string()), "crashed")
+            }
+            _ => (CheckedRoot::Deferred, "deferred"),
+        };
         if knob_on("VL_TEST_TRACE") {
-            let how = if payload.is_some() { "pooled" } else { "deferred" };
             eprintln!("vl-test-trace check root={i} ms={} {how}", t0.elapsed().as_millis());
         }
-        payload
+        root
     })
 }
 
@@ -6462,7 +6599,7 @@ fn pump_session(
     let mut rep_shadow = false;
     let mut test_files: Vec<TestFile> = Vec::new();
     let mut test_queue: Vec<String> = Vec::new();
-    let mut collected: Option<(Engine, Vec<TestRegistry>)> = None;
+    let mut collected: Option<(Engine, Vec<TestedFile>)> = None;
     let mut check_queue: Vec<(String, i32)> = Vec::new();
     // The open guest lookup, and whether the session had already done something a replay
     // cannot re-ask when it was opened: one done since then means its result is not stored.
@@ -6476,6 +6613,12 @@ fn pump_session(
         let step = g.call("cliNext", ());
         if step.is_err() {
             COMPILE_HEAP_AT_FAULT.store(g.store.gc_heap_capacity() as u64, Ordering::Relaxed);
+            // Roots' sources are read ahead of their checks, so the seed says which one this is.
+            if cmd == "check" {
+                if let Ok(root) = g.text("cliCurFile") {
+                    note_compiling(&root);
+                }
+            }
             note_trap_site(&mut g);
         }
         match step? {
@@ -6619,11 +6762,29 @@ fn pump_session(
                 let resolved = g.text("cliCmdData")?;
                 let last = resolved.rsplit('\n').next().unwrap_or_default();
                 let flags = if last.starts_with("--color=") { &resolved } else { color_arg };
-                let stack = Some(MAIN_THREAD_STACK);
-                let outcomes = test_phase("compile", queue.len(), workers, stack, |i| {
-                    compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags)
-                });
-                for (path, outcome) in queue.into_iter().zip(outcomes) {
+                // The seed says whether every test is planned (no `-t`, no live output). Only then
+                // may a file be tested before the plan, and not with one worker, which gains
+                // nothing, or beside a file that cannot be read, which is a usage error.
+                let testers = test_worker_count(jobs);
+                let ahead = g.text("cliCmdPath")? == "all"
+                    && testers > 1
+                    && queue.iter().all(|p| std::path::Path::new(p).is_file());
+                let on = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
+                let compile =
+                    |i: usize| compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags);
+                let outcomes: Vec<_> = if ahead {
+                    compile_then_test(queue.len(), workers, testers, compile, |i, built| match built {
+                        Ok(Ok(bytes)) => Some(test_file(&on, &queue[i], bytes)),
+                        _ => None,
+                    })
+                } else {
+                    let stack = Some(MAIN_THREAD_STACK);
+                    let built = test_phase("compile", queue.len(), workers, stack, compile);
+                    built.into_iter().map(|b| (b, None)).collect()
+                };
+                let mut tested = Vec::new();
+                for (path, (outcome, ran)) in queue.into_iter().zip(outcomes) {
+                    tested.extend(ran);
                     if outcome.is_err() {
                         note_compiling(&path);
                     }
@@ -6639,6 +6800,9 @@ fn pump_session(
                     };
                     g.call("cliTestCompiledCommit", i32::from(failed))?;
                 }
+                if ahead {
+                    collected = Some((on, tested));
+                }
             }
             CMD_CHECK_ENQUEUE => {
                 let path = g.text("cliCmdPath")?;
@@ -6646,23 +6810,38 @@ fn pump_session(
                 check_queue.push((path, from_dir));
             }
             CMD_CHECK_POOL => {
-                // Outcomes are committed in queue order. The seed checks a root with none itself,
-                // which is every root when there is one worker.
+                // Outcomes are committed in queue order. The seed checks a deferred root itself,
+                // which is every root when there is one worker, unless each is owed a record
+                // (`batch`), so that a crash costs one. Modules are judged one root at a time.
+                let owed = g.text("cliCmdData")?;
                 let queue = std::mem::take(&mut check_queue);
                 let ceiling = if vl_jobs().is_some() { usize::MAX } else { CHECK_POOL_MAX };
+                let codegen = owed == "batch codegen";
+                let ceiling = if codegen { 1 } else { ceiling };
                 let workers = pool_workers(0, queue.len(), CHECK_ROOT_BUDGET).min(ceiling);
                 trace_workers("check", workers);
-                let outcomes = if workers <= 1 {
-                    vec![None; queue.len()]
+                let pooled = if owed.starts_with("batch") {
+                    !compile_cache::printing_rows()
+                } else {
+                    workers > 1
+                };
+                let outcomes = if !pooled {
+                    vec![CheckedRoot::Deferred; queue.len()]
                 } else {
                     let argv = [args, &[color_arg.to_string()]].concat();
-                    check_roots_pooled(&engine, &compiler_module, compiler, &argv, &queue, workers)
+                    let module = &compiler_module;
+                    check_roots_pooled(
+                        &engine, module, compiler, &argv, &queue, workers, codegen, fault,
+                    )
                 };
                 for outcome in outcomes {
-                    if let Some(payload) = &outcome {
-                        g.send("cliResult", payload)?;
-                    }
-                    g.call("cliCheckPooledCommit", i32::from(outcome.is_none()))?;
+                    let (status, text) = match &outcome {
+                        CheckedRoot::Payload(payload) => (0, payload.as_str()),
+                        CheckedRoot::Deferred => (1, ""),
+                        CheckedRoot::Crashed(why) => (2, why.as_str()),
+                    };
+                    g.send("cliResult", text)?;
+                    g.call("cliCheckPooledCommit", status)?;
                 }
             }
             CMD_TEST_COLLECT => {
@@ -6670,11 +6849,18 @@ fn pump_session(
                 let workers = test_worker_count(g.call("cliTestJobsWanted", ())?);
                 let stream = g.call_if("cliTestStreamWanted", ())?.unwrap_or(0) != 0;
                 // The run phase needs this engine: a module belongs to the one it compiled on.
-                let on = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
-                let regs = test_phase("collect", test_files.len(), workers, None, |i| {
-                    collect_test_file(&on, &test_files[i], stream)
-                });
-                for reg in &regs {
+                let (on, regs) = match collected.take() {
+                    Some(ahead) => ahead,
+                    None => {
+                        let on = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
+                        let regs = test_phase("collect", test_files.len(), workers, None, |i| {
+                            let file = &test_files[i];
+                            (collect_test_file(&on, &file.path, &file.bytes, stream), Vec::new())
+                        });
+                        (on, regs)
+                    }
+                };
+                for (reg, _) in &regs {
                     for (name, skip) in &reg.tests {
                         g.send("cliTestName", name)?;
                         g.call("cliTestNameCommit", *skip)?;
@@ -6688,25 +6874,32 @@ fn pump_session(
                 collected = Some((on, regs));
             }
             CMD_TEST_RUN => {
-                // The plan grouped by file, run, and committed back in plan order.
+                // The plan grouped by file, less the tests run ahead of it, run, and committed back
+                // in plan order.
                 let workers = test_worker_count(g.call("cliTestJobsWanted", ())?);
-                let Some((on, regs)) = &collected else {
+                let Some((on, regs)) = &mut collected else {
                     bail!("vl test: a run with nothing collected");
                 };
+                let mut outcomes: BTreeMap<usize, TestOutcome> = BTreeMap::new();
+                let mut ahead: Vec<BTreeMap<usize, TestOutcome>> =
+                    regs.iter_mut().map(|(_, ran)| ran.drain(..).collect()).collect();
                 let n = g.call("cliTestPlanCount", ())?;
                 let mut per_file: Vec<Vec<(usize, i32)>> = vec![Vec::new(); regs.len()];
                 for k in 0..n {
                     let file = g.call("cliTestPlanFile", k)? as usize;
                     let test = g.call("cliTestPlanTest", k)?;
-                    if let Some(selected) = per_file.get_mut(file) {
+                    if let Some(ran) = ahead.get_mut(file).and_then(|f| f.remove(&(test as usize))) {
+                        outcomes.insert(k as usize, ran);
+                    } else if let Some(selected) = per_file.get_mut(file) {
                         selected.push((k as usize, test));
                     }
                 }
-                let batches = test_phase("run", regs.len(), workers, None, |i| {
-                    run_test_file(on, &regs[i], &per_file[i])
-                });
-                let mut outcomes: BTreeMap<usize, TestOutcome> =
-                    batches.into_iter().flatten().collect();
+                if per_file.iter().any(|selected| !selected.is_empty()) {
+                    let batches = test_phase("run", regs.len(), workers, None, |i| {
+                        run_test_file(on, &regs[i].0, &per_file[i])
+                    });
+                    outcomes.extend(batches.into_iter().flatten());
+                }
                 for k in 0..n {
                     let outcome = outcomes.remove(&(k as usize)).unwrap_or_else(|| {
                         TestOutcome::failed("the runner produced no result for this test")
@@ -6735,22 +6928,7 @@ fn pump_session(
                     }
                     _ => {}
                 }
-                // Otherwise `vl check --codegen` emitted a module for the current file. A claim
-                // refusal recorded beside it is the bug `vl build` refuses.
-                let path = g.text("cliCmdPath")?;
-                report_compile(&mut g, &path);
-                let mut bytes = g.bytes("rbyte")?;
-                if let Some(f) = fault {
-                    inject_fault(f, &mut bytes)?;
-                }
-                let verdict = match invalid_claims(&mut g) {
-                    Some(bug) => Err(bug),
-                    None => engine_verdict(&engine, &bytes, &mut g),
-                };
-                if let (Ok(()), Some(dir)) = (&verdict, &keep_dir) {
-                    keep_module(dir, &path, &bytes)?;
-                }
-                g.commit_verdict(verdict)?;
+                validate_checked(&engine, &mut g, fault, keep_dir.as_deref())?;
             }
             CMD_SPAWN => {
                 let tool = g.text("cliCmdPath")?;

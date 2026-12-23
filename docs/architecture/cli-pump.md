@@ -14,7 +14,8 @@ none: `--compiler`, `--root`, and a `vl run`'s `--`, after which every argument 
 ## Prevents by construction
 
 A command compiled by a host path that differs from the seed's; a flag one side accepts and the
-other ignores; `vl run`, a `--batch` case and `vl build` compiling one file differently.
+other ignores; `vl run`, a `--batch` case and `vl build` compiling one file differently; a root that traps the
+compiler in a worker losing another root's record.
 
 ## Interface
 
@@ -40,6 +41,16 @@ other ignores; `vl run`, a `--batch` case and `vl build` compiling one file diff
   The host (`serve_batch`) drives each as a `vl run` session of its own (`batch_case`), so a batch
   has no compile of its own. Cases compile a chunk at a time before that chunk's programs run,
   so a case does not see a file an earlier case's program writes.
+- **A checked batch.** `vl check --batch` checks each root in a worker instance
+  (`check_roots_pooled`), one with `--codegen`. A root the compiler traps on is tried once more in a
+  fresh instance, then recorded with exit 70 (`compiler/cli.vl:cliBatchCrashed`), and the rest go on.
+  The seed's own instance checks a root a worker hands back (the missing-import scan, a module the
+  engine refused), and every root under `--fix`, which writes files, `$VL_FUEL`, a guest profile or a
+  variable that prints rows per compile (`printing_rows`). A trap there ends the batch.
+- **A test run.** With two workers or more, a thread with no file left to compile runs the files that
+  have compiled (`compile_then_test`), so a file's tests may run before another file is compiled or its
+  top level runs. With one worker, `-t` or `--no-capture`, every file is compiled, then every top level
+  runs, then the tests. With under 4 GB free no test starts beside a compile. The seed plans and reports in file order either way.
 - **Host readers of the arguments.** `compiler_flag`, `root_flag`, `slash_path_args`, `seed_forms`, and
   `session_result`, which keys a run on its arguments up to the `--`.
 
