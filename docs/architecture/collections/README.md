@@ -7,7 +7,7 @@
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
 compare reads through to that list, or is refused where no view serves it (the gaps list the
-deliveries not yet judged); a map or set is one struct per key code, with one value row per value
+deliveries not yet judged); a map or set is one struct per key storage, with one value row per value
 storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
@@ -73,11 +73,17 @@ map-only rule beside a list rule would be two producers of one fact.
 
 1. The key type picks the struct (`mapKeyKindOfTy`): string and `i32` keys each have their own
    map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
-   layout with its values never written. A `boolean` key takes the `i32` struct. Every other key
+   layout with its values never written. A `boolean` key takes the `i32` struct, and a
+   `string | null` key the string-keyed one (`mapKeyIsStr`). Every other key
    type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
-   included, takes the value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing
+   included, takes the value-key kind (`MAP_KEY_VAL`): a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
-   `keys()` copies the backing with no conversion. The key code names the key
+   `keys()` copies the backing with no conversion. Codes whose key lists store one element share one
+   struct (`compiler/ir_val_key.vl:mapValTy`), so `Set<R>` and `Set<R | null>` are one layout under
+   two codes, each with its own helpers. A `null` key marks nothing in either struct: an index slot
+   holds an entry number, and a dead entry is one whose `live` is 0, tested before its key. While
+   some map holds `string | null` keys (`mapStrNullKey`), the string layout's helpers test a key for
+   `null` before they read its hash; otherwise their code has no test. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every
@@ -174,6 +180,9 @@ map-only rule beside a list rule would be two producers of one fact.
   list arm a list lands in and whether a view serves it; `unionListMemberViews`,
   `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
   refusal of a named list's delivery that would need a converting copy.
+- `compiler/check_fit_rules.vl:mapArmOf` produces the union member a map or set lands in;
+  `ambiguousListArm` reads it at check, and `compiler/emit_ty_canon.vl:mapArmFor` for each box, retag
+  and tag.
 - `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
   0 views), which `compiler/ir_deliver.vl:listCopyOp` reads through
   `compiler/emit_plan_coerce.vl:listShareAt`, and
@@ -203,8 +212,22 @@ once or a labelled block still views, and adoption (`heldListElemAdopt`) shares 
 keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
+A map or set put into a union takes the tag of one member, which `mapArmOf` in
+`compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly`
+form, else the one member that can view it (`mapViewServes`). The check refuses a map two
+members can view, and every box and retag reads the same answer. The rep of a set names its element
+(`RMap.rmKey`), so a set delivered as one of a wider element changes rep, as a map of a wider value
+does, and its box is retagged there; `mapRetag` takes it as it stands. A container hands its
+elements over unvisited, so a list, map, record or spread of a union whose map or set the
+destination's union holds as another member (`boxedMapMoves`) is refused at the check.
+An adapter between two function types whose union boxes differ in rep retags them, so it is emitted
+as its own function (`compiler/wasmEmit.vl:cloAdapterCanonOf`); `===` reads the declaration, not the
+emitted function.
+
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
-`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
+`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
+both element types in one struct and hashed alike, which `setViewServes` in
+`compiler/check_fit_rules.vl` answers. A map's is made
 only where both value types share one storage, which `mapViewServes` in
 `compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
 same class the emitter would convert (a list or map of a wider element, a union boxing a list of
@@ -265,7 +288,8 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A helper called for another shape, or
+call site: one operation helper per shape answers each. A map or set tagged as a union member other than the one
+its type selects, or by the order the members are written. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. A map read's value that differs by
 optimisation level or call site: one find and one entry read answer each.
 
@@ -276,7 +300,10 @@ written map reached through a join with no destination of its own, and some an u
 returns, are delivered at a wider value type unless the write search (`rcwCovs`) finds a store
 through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
 never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
-predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
+predicts what the emitter's `convertKindOf` decides, and `setViewServes` which key codes `mapValTy`
+gives one struct and one hash, until the check reads the value's rep. A map whose type the box plan
+cannot name takes the union's one member of its shape (`mapBoxTagOf`), and one a generic function
+delivers where two members fit takes either, until `inst` checks each instance. Whether
 a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
