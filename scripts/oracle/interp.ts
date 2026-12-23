@@ -2032,7 +2032,7 @@ export class Interp {
     this.litByValue = !intArm;
     this.litOwnArms = ownArms;
     // Over a box whose arm is a bound type parameter, a record answers by that arm's tag:
-    // a structurally fitting type that is not the arm is not it (the instance's exact key).
+    // a structurally fitting type that is not the arm is not it (the instance's exact key), where T3.4 alone would test its fields.
     const st = this.staticTy(opnd, env);
     const boxArm = v instanceof Rec ? this.boundParamArm(st, v, env) : null;
     if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }

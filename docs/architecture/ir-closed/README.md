@@ -282,7 +282,7 @@ lowering is exhaustive over ops only.
 Three type tests bypass the plan. The builder's rungs and decided answers
 (`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`) go
 when the builder dispatches on the plan; until then a union test settled by a tag may pass a value whose
-content does not fit, or miss one that does (a map at a narrower key). A test naming one record arm
+content does not fit, or miss one that does (a map at a narrower key, a set at a wider element). A test naming one record arm
 answers by the arm where another meets it only in `null` contents (`tyArmFit`). Maps stored alike
 are refused, as is a shared field its arms store apart (`ir_build_ref.vl:buildMember`). A
 test's own operand passes a member stored apart from the tested type only where the relation passes it;
