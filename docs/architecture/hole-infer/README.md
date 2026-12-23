@@ -272,7 +272,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
   - `compiler/check_relate_core.vl:dstPreBind` and `dstRowsHold`: a hole parameter bound at the first
-    destination row that binds, ahead of its argument, and a function value held to each row.
+    destination row that binds, ahead of its argument, unless `dstArgOwnHolds`: the argument
+    is a name annotated with a type that meets it, or the destination is a number type the
+    argument's own type meets. The second holds a function value to each row.
   - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads it.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's bounds.
   - `compiler/check_demands.vl:validateRcwPins`: each record delivery row at a call's bindings.
