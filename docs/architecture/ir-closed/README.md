@@ -294,12 +294,15 @@ row. Whether a push writes into a stand-in for the list it names
 (`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
 known, until the builder decides the fit.
 
-A read of a non-null atom's storage yields the id to a consumer that asks for the cell or decodes it
-itself, and the member string to any other: a list element and a map entry by the storage
-`compiler/emit_classify.vl:idxReadIsLitAtom` names, a local and a captured name by `cell`
-(`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it: a `K | null` capture or
-map entry tested equal to one member, and a capture of a loop variable or of a `const` bound under
-such a test.
+A list element or map entry held at an atom is read as its id, and each consumer decodes it
+(`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield
+the id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it:
+a `K | null` capture or map entry tested equal to one member, and a capture of a loop variable or of
+a `const` bound under such a test.
+
+A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at
+its destination's type and refuses it by name where none is written, until the solve types the read
+from the map's values.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ

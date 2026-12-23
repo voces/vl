@@ -13626,6 +13626,13 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) && memberBoxReadAt(ix, ibFnIx) {
     return memberBoxTemp(b, ix, dst)
   }
+  // A map read typed before its map had values is read at its destination, which names their type.
+  if ibMiss == "" && dst >= 0 && repPrim(dst) != "null" {
+    const u = unwrapParen(ix)
+    if mapReadTypedEarly(u) {
+      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
+    }
+  }
   // So is a read of a map whose values are boxes: its entry's box, past any narrowing.
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
     const u = unwrapParen(ix)
@@ -13725,6 +13732,20 @@ function litTwinTyOnHeap(
   const rh = recordHeapOfTy(sTyIx[row])
   const own = if rh < 0 && ask { recHeapOf(repNodeOfTy(sTyIx[row])) } else { rh }
   return if h >= 0 && h == own { dt } else { -1 }
+}
+
+// Whether `ix` reads a map the checker typed `null` before a write gave the map its values: no test
+// narrowed the read, and the map holds another type.
+function mapReadTypedEarly(ix: i32): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(n is Index)
+    || repPrim(exprRepOf(ix)) != "null"
+    || narrowedFromTyOf(ix) >= 0 {
+    return false
+  }
+  if !repIsMapAt(n.idxArr, ibFnIx) { return false }
+  const vr = mapValRepOf(exprRepOf(n.idxArr))
+  return vr >= 0 && !(repNodeAt(vr) is RNoValue) && repPrim(vr) != "null"
 }
 
 // The box rep the map read at `ix` finds in its map's entries, or -1 for any other node or values.
@@ -14653,6 +14674,7 @@ function atomCompare(
     // A statement nothing is staged below (a stash or a void `if`) keeps the id at its reader, which the lowering refuses.
     if (
       p.aqStaticLeft
+      && nodeAt(unwrapParen(sIx)) is StrLit
       && ifBelowLeadHas(b, at, b.length)
       && !stashSetFrom(b, at)
       && !voidIfFrom(b, at)
@@ -16386,12 +16408,8 @@ function entryAt(
     }
     return unionRetagged(b, v, dstTyAt(rep, tempTy), ix)
   }
-  // A read the checker typed `null` with no test narrowing it was typed before the map had values:
-  // the entry it finds has no place at that type.
-  if repPrim(rep) == "null"
-    && vr != rep
-    && !(repNodeAt(vr) is RNoValue)
-    && narrowedFromTyOf(ix) < 0 {
+  // The entry an early typed read finds has no place at `null`, where nothing names another type.
+  if repPrim(rep) == "null" && mapReadTypedEarly(ix) {
     return irBMiss("map read typed before its values")
   }
   // A map of `never` values holds no entry: its read is the null of a miss.
