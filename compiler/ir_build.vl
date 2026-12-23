@@ -851,6 +851,7 @@ import {
   fnCloCoerceAtNode,
   instTyOrSelf,
   listCopyArmAt,
+  listLandsTy,
   narrowedArmNeedsUnbox,
   recCopyCrossesTag,
   recCopyDstTyAt,
@@ -13206,6 +13207,15 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const c = irConvert(b, o, cd, if cd == dst { dstTy } else { -1 }, ix)
     return if cd == dst || ibMiss != "" { c } else { irConvert(b, c, dst, dstTy, ix) }
   }
+  // One rep may hold two unions, a list of one landing in another member of the other.
+  if ibMiss == ""
+    && or == dst
+    && heldAsBox(dst)
+    && repNodeOfTy(heldTy(exprTyOf(ix))) == dst {
+    const ut = if dstTy >= 0 { dstTy } else { holeBoxTyAt(ix, ibFnIx) }
+    const moved = listMoved(b, o, ix, dst, ut)
+    if moved != null { return moved }
+  }
   return unionRetagged(b, o, dstTy, ix)
 }
 
@@ -14152,6 +14162,8 @@ function boxTempIn(
     }
     return nullBox(b, ix, dst, [])
   }
+  const moved = listMoved(b, v, ix, dst, uTy)
+  if moved != null { return moved }
   let p = recRepPlan(b, holeBoxPlanOf(ix, uTy, ibFnIx), v, ix, uTy, at)
   // A call that never returns has no value to box: its temp takes the box's rep, its consumer's,
   // as legacy writes the call alone (`callIsNever`).
@@ -14265,22 +14277,15 @@ function boxTempIn(
   const lit = if lr != null && lr is RMakeRec { lr } else { null }
   const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
   // The value's own rep picks the arm where the plan names no tag, or passes a box whose members
-  // `dst` stores otherwise. A list held at another member than the plan's is copied to that one first.
-  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
+  // `dst` stores otherwise.
+  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: -1 }
   const src = irBOpRep(bv)
   const stray = listTagStray(op, src, dst)
   const apart = stray || p.hbArm == "pass" && !convAlike(src, dst)
-  const named = if stray { listNamedAt(op, src, dst) } else { -1 }
-  const byRep = named < 0
-    && (opNamesNone(op) || apart)
-    && convOpTakes(asRep, src, dst)
-  const to = if named >= 0 { named } else { dst }
-  if stray && named < 0 && !byRep
-    || (named >= 0 || byRep) && convSplits(src, to, false, false) && !recMadeAt(ix) {
+  const byRep = (opNamesNone(op) || apart) && convOpTakes(asRep, src, dst)
+  if stray && !byRep
+    || byRep && convSplits(src, dst, false, false) && !recMadeAt(ix) {
     return convertRefused(src, dst)
-  }
-  if named >= 0 {
-    return irDeliver(b, irDeliver(b, bv, asRep, ix, named, -1), op, ix, dst, -1)
   }
   return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
 }
@@ -14293,7 +14298,8 @@ function recMadeAt(ix: i32): boolean {
 }
 
 // Whether box op `op` tags a list of rep `src` as a member of box `dst` that stores it otherwise. A
-// map's rep names no key type, so a list of maps is never one.
+// map's rep names no key type, so a list of maps is never one, nor is a list whose elements are one
+// heap type with a member's (closures, boxes), which that member stores as it is.
 function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
   if !(op is DBox) || !(repNodeAt(src) is RList) || repHoldsMap(src, []) {
     return false
@@ -14318,18 +14324,6 @@ function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
 function listOpTag(op: DeliverOp): i32 {
   if !(op is DBox) { return -1 }
   return if op.dxArm == "ref" { op.dxKind } else if op.dxArm == "atom" { scalarTagOfKind(op.dxKind) } else { -1 }
-}
-
-// The list member of box `dst` that op `op` tags, where a list of rep `src` converts to it; else -1.
-function listNamedAt(op: DeliverOp, src: i32, dst: i32): i32 {
-  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
-  for m in eqUnionMembersRaw(dst) {
-    const arm = if repNodeAt(m) is RList { unionArmOf(dst, m) } else { null }
-    if arm != null && arm.uaTag == listOpTag(op) && convOpTakes(asRep, src, m) {
-      return m
-    }
-  }
-  return -1
 }
 
 // The null box of node `ix` at rep `dst`, after `read` for its effects.
@@ -14695,6 +14689,7 @@ function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
   const r = irBOpRep(v)
   if ibMiss != "" || r == rep || convSpine(r, rep) { return v }
+  if listElemMoves(heldTy(exprTyOf(at)), ty) { return convertRefused(r, rep) }
   if convNiche(r) { return joinSrc(b, readNonNull(b, v, at), at, rep, ty) }
   if listRetag(r, rep) || holeRetagNoted(r, rep, true) {
     return irDeliver(b, v, "retag", at, rep, ty)
@@ -14703,11 +14698,87 @@ function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
     dcView: false,
     dcTexts: spreadSrcAtomTexts(at, ibFnIx),
     dcArm: listArmAt(at, r, ty),
+    dcList: -1,
   }
   if convOpSplits(op, r, rep) && !listCopyIsSole(at, ibFnIx, r, rep) {
     return convertRefused(r, rep)
   }
   return irDeliver(b, v, op, at, rep, ty)
+}
+
+// Whether a box a list of type `s` holds has a list landing in another member of the box a list of
+// type `d` holds (`listMoves`).
+function listElemMoves(s: i32, d: i32): boolean {
+  if s < 0 || d < 0 { return false }
+  const st = tyAt(nonNullTy(s))
+  const dt = tyAt(nonNullTy(d))
+  if !(st is TyArray && dt is TyArray) { return false }
+  return tyAt(nonNullTy(tyElemOf(st))) is TyUnion
+    && listMoves(tyElemOf(st), tyElemOf(dt), -1) != -1
+}
+
+// The rep of the member of union type `d` the list a value of type `s` may be lands in by the
+// checker's rule, where that one stores it otherwise; -1 where each list keeps its own, -2 where
+// two land apart. A value held as list rep `held`, or -1, is of the members of that rep.
+function listMoves(s: i32, d: i32, held: i32): i32 {
+  if s < 0 || d < 0 || !(tyAt(nonNullTy(d)) is TyUnion) { return -1 }
+  const u = tyAt(nonNullTy(s))
+  const ms: i32[] = []
+  for m in (if u is TyUnion { u.uMembers } else { [nonNullTy(s)] }) {
+    if tyAt(nonNullTy(m)) is TyArray { ms.push(nonNullTy(m)) }
+  }
+  let to = -1
+  let moves = false
+  let apart = false
+  for m in ms {
+    // One list type held otherwise lands where its type does.
+    const alone = held >= 0 && ms.length == 1
+    const r = if alone { held } else { repNodeOfTy(m) }
+    // Every closure is one heap type, so a list of them is copied by its own plan.
+    if held >= 0 && r != held || repNodeAt(eqRepElem(r)) is RClosure {
+      continue
+    }
+    const t = listLandsTy(m, d)
+    const tr = if t >= 0 { repNodeOfTy(t) } else { r }
+    apart = apart || to >= 0 && tr != to
+    to = tr
+    moves = moves || tr != r && !(alone && convAlike(r, tr))
+  }
+  return if !moves { -1 } else if apart { -2 } else { to }
+}
+
+// Value `v` of node `ix`, a list or a box of one, at box rep `dst` of type `ty`, its list
+// converted to the member it lands in; null where each member keeps its own.
+function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
+  const src = irBOpRep(v)
+  const st = heldTy(exprTyOf(ix))
+  const u = unwrapParen(ix)
+  // A list literal is built at the member it lands in.
+  if !heldAsBox(dst) || st < 0 || u >= 0 && nodeAt(u) is ArrayLit {
+    return null
+  }
+  const list = convNonNull(src)
+  const bare = repNodeAt(list) is RList
+  // A nullable list its coercion converted already is boxed under the member it was converted to.
+  const at = if convNiche(src) { listMoves(st, ty, -1) } else { -1 }
+  const to = if at >= 0 && at == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }) } else { -1 }
+  if to == -1 { return null }
+  const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
+  // A list no view reaches is copied where its own delivery to that member would be.
+  const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, to, -1) } else { null }
+  const op: DConv = {
+    dcView: !(cop is DConv) || cop.dcView,
+    dcTexts: [],
+    dcArm: -1,
+    dcList: to,
+  }
+  const takes = to >= 0 && convOpTakes(op, src, dst)
+  // A bare list the op does not take may be built fresh, or be boxed by the node's own plan.
+  if !takes && bare { return null }
+  if !takes || convOpSplits(op, src, dst) && !recMadeAt(ix) {
+    return convertRefused(src, dst)
+  }
+  return irDeliver(b, v, op, ix, dst, ty)
 }
 
 // The variant the records of list node `at`, held at rep `src`, land in at list type `ty`
@@ -17954,6 +18025,8 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   const dt = if nul { mkNullableTy(ty) } else { ty }
   const dst = if nul { repNodeOfTy(dt) } else { rep }
   const src = irBOpRep(v)
+  const moved = if ck == "listCopy" { listMoved(b, v, ix, dst, dt) } else { null }
+  if moved != null { return moved }
   const op = if ck == "listCopy" { listCopyOp(ix, ibFnIx, src, dst, listArmAt(ix, src, dt)) } else { mapUnboxOp(src, dst) }
   if op == null { return coerceRefused(ix, ck == "listCopy", repTyOf(src), dt) }
   // A value no op takes is handed on as built, for its consumer's own conversion at its own rep; a

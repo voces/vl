@@ -1133,6 +1133,7 @@ export function isRowsReset() {
   gConvView = []
   gConvTexts = []
   gConvArm = []
+  gConvList = []
   gConvFn = []
   isMemo = Map()
   isOpen = []
@@ -1793,12 +1794,14 @@ const CONV_HELP_BASE = 1703936
 // The interned conversions, one row each in first-asked order: the source and destination reps,
 // whether a list is delivered as a view of its source rather than a copy, the member texts an atom
 // decodes among where the pair turns atoms into strings, the variant a list's records land in or -1,
+// the member a list lands in or -1,
 // and the function index.
 export let gConvL: i32[] = []
 export let gConvR: i32[] = []
 export let gConvView: boolean[] = []
 export let gConvTexts: string[][] = []
 export let gConvArm: i32[] = []
+export let gConvList: i32[] = []
 let gConvFn: i32[] = []
 
 // The function index of `$conv` from rep `l` to rep `r` (`convTakes`), minted on first ask and
@@ -1809,6 +1812,7 @@ export function helpConvFn(
   view: boolean,
   texts: string[],
   arm: i32,
+  list: i32,
 ): i32 {
   let k = 0
   while k < gConvFn.length {
@@ -1816,7 +1820,8 @@ export function helpConvFn(
       && gConvR[k] == r
       && gConvView[k] == view
       && gConvTexts[k] == texts
-      && gConvArm[k] == arm {
+      && gConvArm[k] == arm
+      && gConvList[k] == list {
       return gConvFn[k]
     }
     k = k + 1
@@ -1826,6 +1831,7 @@ export function helpConvFn(
   gConvView.push(view)
   gConvTexts.push(texts)
   gConvArm.push(arm)
+  gConvList.push(list)
   const fi = tailHelpPush(CONV_HELP_BASE + gConvFn.length)
   gConvFn.push(fi)
   return fi
@@ -2027,8 +2033,8 @@ export function convArm(s: i32, d: i32, view: boolean): i32 {
   return convArmAt(s, d, view, sl, sr)
 }
 
-// The member of box rep `d` a value held in another box at member rep `s` lands in: its own, under
-// the tag it carries, else the one its rep names (`convArm`).
+// The member of box rep `d` a value held in another box at member rep `s` lands in where the op
+// names none (`dcList`): its own, under the tag it carries, else the one its rep names (`convArm`).
 export function convArmOfBoxed(s: i32, d: i32, view: boolean): i32 {
   return if i32ListHas(eqUnionMembersRaw(d), s) { s } else { convArm(s, d, view) }
 }
@@ -2094,6 +2100,7 @@ export function convTakes(
 // `convTakes` for op `o`: where it names a variant, a list's records each land in that one, shared or
 // converted.
 export function convOpTakes(o: DConv, s: i32, d: i32): boolean {
+  if o.dcList >= 0 { return convListTakes(o, s, d) }
   if o.dcArm < 0 { return convTakes(s, d, o.dcView, o.dcTexts.length > 0) }
   const ls = eqRepList(convNonNull(s))
   const ld = eqRepList(convNonNull(d))
@@ -2107,6 +2114,26 @@ export function convOpTakes(o: DConv, s: i32, d: i32): boolean {
     && convArmTakes(convNonNull(e), o.dcArm)
 }
 
+// Whether each member of `s`, its list landing in member `o.dcList` of box rep `d`, converts to `d`.
+function convListTakes(o: DConv, s: i32, d: i32): boolean {
+  const from = convNonNull(s)
+  if !isBoxed(d) || unionArmOf(d, o.dcList) == null { return false }
+  if from != s && !convAdmitsNull(d) { return false }
+  for x in (if isBoxed(from) { eqUnionArms(from) } else { [from] }) {
+    if eqRepNumKind(x) == 6 {
+      if !convAdmitsNull(d) { return false }
+      continue
+    }
+    const m = if eqRepList(x) == x { o.dcList } else { convArmOfBoxed(x, d, o.dcView) }
+    if m < 0
+      || !convAlike(x, m) && eqArmKind(x) < 0
+      || !convTakes(x, m, o.dcView, false) {
+      return false
+    }
+  }
+  return true
+}
+
 function convArmTakes(e: i32, arm: i32): boolean {
   const m = repNodeOfTy(uVarTyIx[arm])
   return convAlike(e, m)
@@ -2118,6 +2145,14 @@ function convArmTakes(e: i32, arm: i32): boolean {
 
 // Whether op `o`'s copy from rep `s` to `d` makes a new record for one `s` holds (`convSplits`).
 export function convOpSplits(o: DConv, s: i32, d: i32): boolean {
+  if o.dcList >= 0 {
+    for x in eqUnionMembersRaw(convNonNull(s)) {
+      if eqRepList(x) == x && convSplits(x, o.dcList, false, false) {
+        return true
+      }
+    }
+    return false
+  }
   if o.dcArm < 0 { return convSplits(s, d, false, false) }
   const e = eqRepElem(eqRepList(convNonNull(s)))
   return convSplits(e, repNodeOfTy(uVarTyIx[o.dcArm]), false, false)

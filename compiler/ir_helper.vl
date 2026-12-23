@@ -135,6 +135,7 @@ import {
   eqUnionSide,
   gConvArm,
   gConvL,
+  gConvList,
   gConvR,
   gConvTexts,
   gConvView,
@@ -4284,10 +4285,12 @@ export function irConvFuncType(row: i32) {
 }
 
 // The conversion being written: whether its lists are views, the texts its atoms decode among, and
-// the variant its records land in or -1.
+// the variant its records land in or -1, and the member of box rep `cvTo` a list lands in or -1.
 let cvView = false
 let cvTexts: string[] = []
 let cvArm = -1
+let cvList = -1
+let cvTo = -1
 
 // The next local of the helper being built, at rep `r`.
 function nextLocal(r: i32): OVar {
@@ -4310,6 +4313,8 @@ export function irConvFnCode(out: u8[], row: i32): i32 {
   cvView = gConvView[row]
   cvTexts = gConvTexts[row]
   cvArm = gConvArm[row]
+  cvList = gConvList[row]
+  cvTo = convNonNull(d)
   const rr = convHeld(d, convNiche(d))
   begin(rr)
   const x = param(convHeld(s, true))
@@ -4376,7 +4381,14 @@ function convAt(rd: EqRead, s: i32, d: i32): Opnd {
     "call",
     -1,
     [convRead(rd, s)],
-    if fn >= 0 { fn } else { helpConvFn(s, d, cvView, cvTexts, if isBoxed(d) { cvArm } else { -1 }) },
+    if fn >= 0 { fn } else { helpConvFn(
+      s,
+      d,
+      cvView,
+      cvTexts,
+      if isBoxed(d) { cvArm } else { -1 },
+      if convNonNull(d) == cvTo { cvList } else { -1 },
+    ) },
   )
 }
 
@@ -4405,10 +4417,16 @@ function convText(rd: EqRead, s: i32): Opnd {
   return o
 }
 
+// The member of box rep `d` the row's op names for a list of rep `s`, or -1.
+function convListTo(s: i32, d: i32): i32 {
+  return if eqRepList(s) == s && convNonNull(d) == cvTo { cvList } else { -1 }
+}
+
 // The value `rd` names, of rep `s` and never null, boxed under the member of union `d` it lands in
 // (`convArm`).
 function convBoxed(rd: EqRead, s: i32, d: i32): Opnd {
-  const m = if cvArm >= 0 { repNodeOfTy(uVarTyIx[cvArm]) } else { convArm(s, d, cvView) }
+  const to = convListTo(s, d)
+  const m = if to >= 0 { to } else if cvArm >= 0 { repNodeOfTy(uVarTyIx[cvArm]) } else { convArm(s, d, cvView) }
   const k = eqRepNumKind(m)
   const v = convAt(rd, s, m)
   if eqRepRec(m) == m {
@@ -4463,7 +4481,9 @@ function convBox(x: OVar, s: i32, d: i32, rr: i32) {
   let same = false
   for a in eqUnionArms(s) {
     const null0 = eqRepNumKind(a) == 6
-    if isBoxed(d) && (null0 || convAlike(a, convArmOfBoxed(a, d, cvView))) {
+    if isBoxed(d)
+      && convListTo(a, d) < 0
+      && (null0 || convAlike(a, convArmOfBoxed(a, d, cvView))) {
       same = true
     } else if !null0 || convAdmitsNull(d) {
       arms.push(a)
