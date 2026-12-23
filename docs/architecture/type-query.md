@@ -19,7 +19,9 @@ renderings that are not types (`<error>`, `<?>`).
 
 **One check.** `checkSrcSym` checks the file, its imports included, with the symbol tables on and
 no emit. It fills the occurrence table (`symOcc*`: each identifier's token, the binding it resolves
-to, whether it is the declaration), the binding types and the member-access table. Nothing reads
+to, whether it is the declaration), the binding types and the member-access table. A read the
+walk answers without visiting its name (from a narrowed path, in a dead branch) takes the
+declaration the binder gave it (`symSettle` over `identDeclOf`). Nothing reads
 the tables to decide code generation, so filling them cannot change a build.
 
 **One ladder, keyed by the token.** `symHoverAnswerAt(line, col)` finds the entry module's word

@@ -46,7 +46,11 @@ const underscoreFix = (file: SourceText, range: LspRange): QuickFix | null => {
 /** Whether an arrow starts at `i`: it lexes as `=` then `>`. */
 const isArrow = (toks: readonly Token[], i: number): boolean => toks[i].text === "=" && toks[i + 1]?.text === ">";
 
-/** Whether evaluating `init`, an initializer's tokens, may do something beyond its value. */
+/**
+ * Whether evaluating `init`, an initializer's tokens, may do something beyond its value. Only a
+ * literal, a name, a field and a list or record of those surely does not: a call runs code, an
+ * operator can be declared, and an index or a division can trap.
+ */
 const mayHaveEffects = (init: readonly Token[]): boolean => {
   let depth = 0;
   for (const [i, t] of init.entries()) {
@@ -54,11 +58,13 @@ const mayHaveEffects = (init: readonly Token[]): boolean => {
     if (t.kind === "punct" && ")]}".includes(t.text)) depth--;
     if (depth === 0 && isArrow(init, i)) return false; // a lambda, which is not run here
   }
-  return init.some((t, i) =>
-    /^(\+\+|--|[^=!<>]*=)$/.test(t.text) && t.kind === "operator" ||
-    t.text === "(" && i > 0 && init[i - 1].text !== "Map" &&
-      (init[i - 1].kind === "name" || [")", "]", ">"].includes(init[i - 1].text))
-  );
+  return init.some((t, i) => {
+    if (t.kind === "punct") {
+      const value = i > 0 && (init[i - 1].kind === "name" || [")", "]", ">"].includes(init[i - 1].text));
+      return value && init[i - 1].text !== "Map" && (t.text === "(" || t.text === "[");
+    }
+    return !["name", "number", "string", "literal"].includes(t.kind);
+  });
 };
 
 /** The last line of the statement at `code[i]`; undefined when it shares that line's end. */
@@ -95,7 +101,7 @@ export const removeStatementFix = (
   if (code[at]?.start.line !== line || code[at].start.character !== character) return null;
   const last = statementEnd(code, first);
   if (last === undefined) return null;
-  const eq = at > first ? code.findIndex((t, i) => i > at && t.text === "=" && !isArrow(code, i)) : -1;
+  const eq = at > first ? code.findIndex((t, i) => i > at && /^>*=$/.test(t.text) && !isArrow(code, i)) : -1;
   const init = eq < 0 ? [] : code.slice(eq + 1).filter((t) => t.end.line <= last);
   if (mayHaveEffects(init)) {
     // A `{` would open a block where a statement starts.

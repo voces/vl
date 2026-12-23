@@ -33,6 +33,7 @@ import {
 } from "./moduleGraph.ts";
 import {
   invalidNewNameReason,
+  keepFieldNames,
   planRenameAt,
   type RenamePlan,
   renameEdits,
@@ -379,9 +380,8 @@ export const renameAt = async (
   const plan = await renamePlan(text, pos, ctx, isStdDecl);
   if (plan === undefined) return null;
   if (plan.kind === "refused") return { error: plan.reason };
-  const exported = plan.kind === "export";
-  const openDocs = exported ? workspace.openDocs() : [];
-  const diskFiles = exported ? workspace.diskFiles() : [];
+  const openDocs = workspace.openDocs();
+  const diskFiles = workspace.diskFiles();
   const answer = await renameEdits(
     plan,
     newName,
@@ -396,8 +396,9 @@ export const renameAt = async (
   if ("error" in answer) return answer;
   const entry = { uri: workspace.uri, text };
   const texts = await workspaceTexts(ctx.entryKey, entry, openDocs, diskFiles, ctx.reader);
-  const hazard = await renameHazard(answer.changes, newName, texts, ctx.reader, ctx.checker);
-  return hazard === undefined ? answer : { error: hazard };
+  const changes = keepFieldNames(answer.changes, texts, ctx.checker);
+  const hazard = await renameHazard(changes, plan.word, newName, texts, ctx.reader, ctx.checker);
+  return hazard === undefined ? { changes } : { error: hazard };
 };
 
 const renamePlan = (

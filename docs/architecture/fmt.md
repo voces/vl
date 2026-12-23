@@ -120,6 +120,9 @@ construct starts at (`fitsAt`), not from its indent.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
+- **Drift:** `compiler/format_drift.vl:fmtDrift` (where an output first differs from its source);
+  its reader is `compiler/driver.vl:formatSrc`, which hands the offset to
+  `compiler/format.vl:fmtKeepAt`.
 - **Readers:** `compiler/format.vl:attachHeld` (every statement), `compiler/format.vl:trailerFor`
   (a printer that builds the line as a string: `match` arms, chain links, bare loop headers,
   externs), `compiler/format.vl:emitImports` (a hoisted import),
@@ -156,6 +159,9 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Prevents by construction
 
+A token or comment that a printer loses, repeats or reorders: the output is compared with the
+source, and the statement that differs is kept as written, or the file is left alone.
+
 A comment moved to a construct it did not follow: a trailing comment re-attached to the first or
 an inner statement of its line because some printer asked for "the comment on this line" first,
 and a one-liner expanded, or a `;` run split, only because a comment followed it.
@@ -173,6 +179,9 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 - A line break inside explicit type arguments (`h<i32` then `>(null)`), or after a type in
   `x is B` then `| null`, parses as comparisons, and the one-line form does not. `formatSrc` sees
   the node counts differ and leaves such a file unformatted.
+- The drift check does not compare the tokens of the import block, only counts the comments beside
+  it, and accepts an added `:`, `=` or `>` anywhere, which the arrow form of an object's method
+  needs; the parse of the output is the check on those.
 - The trial-render replay is per expression node: a statement printer that renders a statement
   twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its
   anchor (`trailerAt`) beyond the cursor's position.

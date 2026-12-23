@@ -615,6 +615,16 @@ test("rename: a rename that would change the program is refused", { skip: ignore
       /cannot be tracked/,
     ],
     [
+      "a parameter another file names",
+      {
+        "/w/main.vl": "export function f(a: i32, b: i32 = 2): i32 { return a + b }\n",
+        "/w/use.vl": 'import { f } from "./main"\nprint(f(1, b: 3))\n',
+      },
+      "b",
+      "c",
+      /would not compile in \/w\/use/,
+    ],
+    [
       "a parameter a call names",
       { "/w/main.vl": "function f(a: i32, b: i32 = 2) { return a + b }\nprint(f(1, b: 3))\n" },
       "b",
@@ -636,4 +646,25 @@ test("rename: an export is renamed through a module that passes it on", { skip: 
   };
   const got = await renamed(files, "v", "fresh", 1);
   assert(got === Object.values(files).join("---\n").replace(/\bv\b/g, "fresh"), `got ${JSON.stringify(got)}`);
+});
+
+test("rename: a shorthand field keeps its name, and a block's lone name is not one", { skip: ignore }, async () => {
+  const rows: [string, string][] = [
+    ["const v = 1\nconst r = { v }\nprint(r.v)\n", "const n = 1\nconst r = { v: n }\nprint(r.v)\n"],
+    ["const v = 1\nconst r = { v, w: 2 }\nprint(r.v)\n", "const n = 1\nconst r = { v: n, w: 2 }\nprint(r.v)\n"],
+    ["const r = { v: 1 }\nconst { v } = r\nprint(v)\n", "const r = { v: 1 }\nconst { v: n } = r\nprint(n)\n"],
+    ["const v = 1\nprint(if v > 0 { v } else { 2 })\n", "const n = 1\nprint(if n > 0 { n } else { 2 })\n"],
+  ];
+  for (const [src, want] of rows) {
+    const got = await renamed({ "/w/main.vl": src }, "v", "n", src.startsWith("const r") ? 2 : 0);
+    assert(got === want, `got ${JSON.stringify(got)}`);
+  }
+});
+
+test("rename: a read before a shadowing declaration in its block is the outer binding's", { skip: ignore }, async () => {
+  const src = "type R = { a: i32 | null }\nfunction f(v: R) {\n  if v.a != null {\n    print(v.a)\n" +
+    "    const v = 3\n    print(v)\n  }\n}\nf({ a: 1 })\n";
+  const got = await renamed({ "/w/main.vl": src }, "v", "n");
+  const want = src.replace("f(v: R)", "f(n: R)").replaceAll("v.a", "n.a");
+  assert(got === want, `got ${JSON.stringify(got)}`);
 });
