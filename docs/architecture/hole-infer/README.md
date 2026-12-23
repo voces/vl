@@ -202,7 +202,7 @@ of its holes.
 6. **Joined empty lists.** An open list joined with a typed one is pinned to its element
    (`check_relate_core.vl:joinTysRule`) and built without the run-time open mark. An un-annotated
    body's own list is every call's: a call's list answers their join alone, and each instance marks
-   the literal it returns (`wasmEmit.vl:litRetFixed`). A list open at the end has its tests read
+   the literal it returns (`elab_reads.vl:instTypesRetLit`). A list open at the end has its tests read
    the mark (`listTestReturnOpen`). Not yet: `==`, `+` or a typed place clears no mark.
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
