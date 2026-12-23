@@ -205,7 +205,6 @@ import {
   tyEmitEpoch,
   tyEqSameHoles,
   tyHasInferHole,
-  tyHasLitMemberText,
   tyIsLitUnion,
   tyIsNullableLitUnion,
   tyIsRecord,
@@ -976,6 +975,16 @@ function repKeyGo(ty: i32, mode: RepKeyMode): string {
   return "@" + i32ToStr(ty)
 }
 
+// The type a mixed union's member `m` keys as: a literal's base, where it is stored, but a number
+// literal itself in a list's element, which tells apart the list types a box tags. Others are `m`.
+function repLitBaseOf(m: i32, mode: RepKeyMode): i32 {
+  const t = tyAt(m)
+  if t is TyLit {
+    return if mode == "elem" && t.litKind != "str" { m } else { litBaseTy(t) }
+  }
+  return if t is TyUnion && tyIsLitUnion(m) { repLitBaseOf(t.uMembers[0], mode) } else { m }
+}
+
 // Whether union member `m` is a literal: a litunion, or a bare `TyLit`.
 function repMemberIsLit(m: i32): boolean {
   if tyIsLitUnion(m) { return true }
@@ -984,9 +993,8 @@ function repMemberIsLit(m: i32): boolean {
   return false
 }
 
-// Whether a union over `mems` is MIXED: some member is neither a literal nor `null`. A
-// litunion member of a mixed union is string-repped in the box, so every key renders it as
-// `string` (the `mvCanonValNameTy`/`rlInternNameTy` discipline at the key layer).
+// A union over `mems` is MIXED when some member is neither a literal nor `null`. A literal of a
+// mixed union is stored as its base in the box, so every key renders it as that (`repLitBaseOf`).
 function repUnionIsMixed(mems: i32[]): boolean {
   let mi = 0
   while mi < mems.length {
@@ -1048,20 +1056,10 @@ function repKeyUnion(mems: i32[], mode: RepKeyMode): string {
   const parts: string[] = []
   let s = "("
   let emitted = 0
-  let sawWideStr = false
-  let i = 0
-  while i < mems.length {
-    let r = repKeyOf(mems[i], repUnionMemberMode(mems[i], mode))
-    let skip = false
-    if mixed {
-      if tyHasLitMemberText(mems[i]) { r = "string" }
-      if r == "string" {
-        if sawWideStr { skip = true }
-        sawWideStr = true
-      }
-    }
-    if !skip { parts.push(r) }
-    i = i + 1
+  for m in mems {
+    const k = if mixed { repLitBaseOf(m, mode) } else { m }
+    const r = repKeyOf(k, repUnionMemberMode(k, mode))
+    if !mixed || !(tyAt(k) is TyPrim) || !parts.includes(r) { parts.push(r) }
   }
   // The row key names a member set in one order: a union field is a box whatever its spelling
   // lists first.
@@ -2051,29 +2049,14 @@ function hcUnionId(given: i32[], mode: RepKeyMode): i32 {
 // `hcUnionId` over a flat member set holding no `null`.
 function hcUnionSetId(mems: i32[], mode: RepKeyMode): i32 {
   const mixed = repUnionIsMixed(mems)
-  const strId = hcPrimId("string")
   const a: i32[] = []
-  let len = 2
-  let emitted = 0
-  let sawWideStr = false
-  let i = 0
-  while i < mems.length {
-    let r = repIdOf(mems[i], repUnionMemberMode(mems[i], mode))
-    let skip = false
-    if mixed {
-      if tyHasLitMemberText(mems[i]) { r = strId }
-      if r == strId {
-        if sawWideStr { skip = true }
-        sawWideStr = true
-      }
-    }
-    if !skip {
-      if emitted > 0 { len = len + 1 }
-      a.push(r)
-      len = len + internLen(r)
-      emitted = emitted + 1
-    }
-    i = i + 1
+  let len = 1
+  for m in mems {
+    const k = if mixed { repLitBaseOf(m, mode) } else { m }
+    const r = repIdOf(k, repUnionMemberMode(k, mode))
+    if mixed && tyAt(k) is TyPrim && i32ListHas(a, r) { continue }
+    a.push(r)
+    len = len + 1 + internLen(r)
   }
   // A union is a SET, so a member's place in the spelling is not part of its identity
   // — the same rule and the same insertion sort the `TyObj` arm applies to its
@@ -5447,8 +5430,12 @@ function rtByTyPut(ty: i32, ix: i32) {
 // Per box node: the union types that map to it.
 let rtBoxTys: {[i32]: i32[]} = Map()
 
-// The union types whose rep is box node `r`.
-export function repBoxTysOf(r: i32): i32[] { return rtBoxTys[r] ?? [] }
+// The member types of each union type whose rep is box node `r`.
+export function repBoxTysOf(r: i32): i32[] {
+  const out: i32[] = []
+  for u in rtBoxTys[r] ?? [] { hcUnionFlatInto([u], out) }
+  return out
+}
 
 // Per record node: the types other than its builder that map to it, those not yet compared, and
 // the heap they share (-2 for the function-storage class, which is not compared).
@@ -6126,7 +6113,10 @@ function rtOfUnion(ty: i32, members: i32[]): i32 {
     const ix = rtAlloc(bn, ty)
     rtByTyPut(ty, ix)
     const arms: i32[] = []
-    for m in members { arms.push(rtGo(m)) }
+    for m in members {
+      const k = rtGo(m)
+      if !i32ListHas(arms, k) { arms.push(k) }
+    }
     bn.rbArms = arms
     return rtComplete(ix, ty)
   }
