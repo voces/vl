@@ -1,4 +1,8 @@
 import { instReadsHeldUnwritten } from "./inst_built_row"
+import { exprIsBool } from "./emit_closure_sites"
+import { mapShapeFoldSet } from "./map_shapes"
+import { mapShapeOfSet } from "./map_shapes"
+import { isArmTagOfTy } from "./emit_obj_lit_fits"
 import { primTyIxOfName } from "./check_decl_scan"
 import { buildTimeValue } from "./mem_layout"
 import {
@@ -16,6 +20,7 @@ import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import {
   DAtomStr,
+  DBox,
   DNumUnion,
   DRebox,
   DStrAtom,
@@ -23,6 +28,7 @@ import {
   DWiden,
   DeliverOp,
   RDeliver,
+  boxedNullable,
   oiOf,
   ovOf,
 } from "./ir"
@@ -50,11 +56,15 @@ import {
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import {
+  V128_ATOM_KIND,
   VariantRowArm,
+  armHeapOf,
   armRecordHeapAt,
   armUnboxNullable,
   exprRecordArmsAt,
   isTestedTyAt,
+  listArmWalks,
+  listIsArmTag,
   njMembersOf,
   njMembersOfTy,
   variantRowArmOf,
@@ -64,6 +74,7 @@ import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
   eqRepClaimed,
+  eqRepKind,
   eqRepUnionClaimed,
   eqRepValClaimed,
   listRepHeaps,
@@ -74,6 +85,7 @@ import {
   injectLitArm,
   injectRecArm,
   injectRecPlan,
+  recArmTagIn,
   unionBankRetagOf,
 } from "./ir_union"
 import {
@@ -172,6 +184,7 @@ import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
   boxAtomKindOfMemberTy,
   nodeIsBoxShaped,
+  nullValKind,
   repIsBoxShaped,
   scalarTagOfKind,
 } from "./emit_rep"
@@ -188,10 +201,12 @@ import {
   unionTyMemberTys,
 } from "./emit_map_twins"
 import { recFieldTyOf } from "./emit_rec_field_codes"
-import { printPlanPinNull } from "./emit_union_registry"
 import {
   asgFieldParks,
+  boxOperandIsNulNone,
   catWidenTakes,
+  forInHoistOf,
+  listFitShadowIsRef,
   listFitShadowPlanOf,
   listFitShadowReadsRow,
   listFitShadowSameTy,
@@ -201,18 +216,24 @@ import {
   spreadGroupConverts,
 } from "./wasmEmit"
 import {
+  ctnArmsAt,
+  exprIsLitAtom,
+  exprScalarWidth,
+  exprString,
   exprValueTyAt,
   fnHasEnvParam,
+  forInPairIsMapVal,
   identLetOfRead,
+  letNulMapReadUnionBox,
   letOpenCallTy,
   lmForUnionArms,
+  luForUnionIter,
+  mapReadNarrowedAtomKind,
+  mapRecvShapeOf,
+  nulLitAtomTexts,
   objLitBuildVariantRow,
 } from "./emit_classify"
-import {
-  mapUnionForKnownArm,
-  mapUnionForPairTy,
-  mapValuesAreKeys,
-} from "./wasmEmit"
+import { mapUnionForPairTy, mapValuesAreKeys } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
 import {
@@ -242,6 +263,7 @@ import {
   htStructHeap,
   lbPlanAdd,
   lbPlanDrop,
+  mapKeyIsStr,
 } from "./emit_bytes"
 import {
   cloLiftLetFe,
@@ -276,7 +298,6 @@ import {
   repRecordFieldNames,
   slotRowTyOf,
   tyDenotesFunc,
-  vbHeapIdxOfKind,
 } from "./emit_rep"
 import {
   asInstMissNullOwn,
@@ -365,7 +386,6 @@ import {
   IrFn,
   IrNode,
   LE_FIT_OPEN,
-  MapProbe,
   NumIntrSel,
   NumSide,
   OImm,
@@ -382,7 +402,6 @@ import {
   RListSlice,
   RListStage,
   RMakeRec,
-  RMapGet,
   RMapHelperOp,
   RMapSet,
   ROptRead,
@@ -417,11 +436,10 @@ import {
   atomNullable,
   binPrimOp,
   boolNullable,
-  boxedNullable,
   coalArmStagesLeads,
   heldAsBox,
   irBodyLeaves,
-  irBoxRetagNote,
+  irBoxTyNote,
   irCloFieldRetagNote,
   irCompact,
   irCompactNonLeaf,
@@ -469,8 +487,6 @@ import {
   irNodeEndsPath,
   listRetag,
   listRetagHole,
-  mapBoxReadsAt,
-  mapNicheReadsAt,
   mapRetag,
   recFieldsWiden,
   recHeapOf,
@@ -480,8 +496,6 @@ import {
   recSubAdmit,
   recordRetag,
   repBoolNiche,
-  repBoxCore,
-  repHeldAsI32,
   repIsNoValue,
   repIsScalar,
   repPrim,
@@ -530,11 +544,9 @@ import {
   FieldStoreValArm,
   GlobalCtx,
   IntSwitchPlan,
-  MapGetArm,
   MapSetValArm,
   MemAddrPlan,
   ObjLitArm,
-  PrintArm,
   StructFieldArm,
   TEST_EMIT_REFUSAL_MSG,
   VariantFieldArm,
@@ -601,7 +613,6 @@ import {
   fnCloFeOf,
   fnValueArmOf,
   fnValueFeOf,
-  forInPlainWhy,
   forRangeUnrollPlan,
   globalCtxNow,
   globalReadRecovers,
@@ -628,21 +639,10 @@ import {
   listFitIsPlanOf,
   listOpRecvHeldPlan,
   luForWalkElemTy,
-  luForWalkPlanOf,
   lvTailAssigns,
   mapFilterWhy,
-  mapGetArmOf,
-  mapGetMissOf,
-  mapGetOrArmOf,
-  mapGetOrHelperRoute,
-  mapGetOrMvPlain,
-  mapGetOrNicheStash,
-  mapGetOrUnionBoxOf,
-  mapGetOrUnionScalarPlanOf,
-  mapKeyArmOf,
   mapNewCall,
   mapRecvIsSet,
-  mapRecvShapeOf,
   mapSetRefIntoMono,
   mapSetValArmOf,
   mapSoftTwinTagFail,
@@ -683,7 +683,6 @@ import {
   plainCoalesceAt,
   popAnyPlanOf,
   popOrPlanOf,
-  printArmOf,
   pushManyRunBuild,
   pushManyRunLit,
   pushPlainWhy,
@@ -741,7 +740,6 @@ import {
   strReppedLitUnionAt,
 } from "./emit_plan_if_join"
 import {
-  V128_ATOM_KIND,
   arrLitVariantSlot,
   identUnboxAtomOf,
   narrowedFieldIsUnionBox,
@@ -776,7 +774,6 @@ import {
   litIsArmOf,
   litIsMemberTexts,
   litMemberIsString,
-  mapReadValTyOf,
   memberBoxReadAt,
   monoStaticIsResult,
   narrowedBoxVariantPlain,
@@ -804,6 +801,7 @@ import {
 import {
   annTyOf,
   mapTyWithVal,
+  mvSlotNullable,
   mvValVariantOf,
   rlElemStructRow,
   rlElemVariantRow,
@@ -813,6 +811,7 @@ import {
 } from "./emit_shape_rows"
 import {
   mvValTyIxAt,
+  mvValUnionHasNull,
   tyRefArrElemOf,
   unMemRefArrArmSlot,
 } from "./emit_map_value_slots"
@@ -827,8 +826,6 @@ import {
   binNulNameTestOf,
   binNulTestOf,
   coalArmOf,
-  coalMapRecvOf,
-  coalResultKindOf,
   deadNullTestOperand,
   localNulStrRecovers,
   nulNoneEqRoute,
@@ -839,10 +836,8 @@ import {
   optGuardCallOf,
 } from "./emit_plan_null"
 import {
-  boxDstTyOf,
   boxOwedAt,
   boxRecordTyAt,
-  boxTyNameAt,
   coerceKindAt,
   exprRecordArmsTy,
   fnCloCoerceAtNode,
@@ -856,12 +851,9 @@ import {
 import {
   EmptyFitArmsPlan,
   EmptyFitPlan,
-  NarrowedMapReadArm,
   arrElemNulSent,
   arrLitIsForIter,
   coalDeadJoinIfOf,
-  coalHoleMapIfOf,
-  coalNullTestIf,
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
   fnFallThroughPadOf,
@@ -871,14 +863,10 @@ import {
   litArmsReadsOf,
   litIsBoxLexes,
   litMemberEqArmOf,
-  mapScalarJoinBoxes,
-  narrowedMapReadOf,
   numCastExactSrc,
   numCastNullNode,
   retRefusedWhy,
-  scalarBoxNullTyOf,
   spreadRunLit,
-  unionBoxArgReadsMapBox,
   unionLitIsPlanOf,
 } from "./wasmEmit"
 import {
@@ -886,8 +874,6 @@ import {
   forInWalksMapValues,
   forRangeStepIsConst,
   mapReadScalarBoxKindIn,
-  mapRecvScalarBoxKindIn,
-  mapTyScalarBoxKind,
   nodeTyInOf,
   readContainerTyAt,
 } from "./emit_ty_canon"
@@ -971,7 +957,7 @@ import {
 } from "./emit_elab"
 import {
   ifJoinAdaptsScalar,
-  mapReadScalarBoxKind,
+  litAtomWidenTexts,
   narrowedNulLitPinBoxKey,
   nulNicheRecoverOwed,
   retNeedsNonNullRecover,
@@ -1000,12 +986,10 @@ import {
   catWidenSideOfBin,
   cbIdentNamesFn,
   cloSigKeyExt,
-  coalLeftNarrowedFromUnion,
   declaredIndexAt,
   elabKeyOfFn,
   envSlotShift,
   exprIsClosure,
-  exprIsLitAtom,
   exprIsNulNone,
   exprIsStrMethod,
   exprNulLitUnion,
@@ -1037,7 +1021,6 @@ import {
   letInitCaptureRow,
   letIsNulNone,
   letMapShapeOfTy,
-  letNulMapReadUnionBox,
   letRecBuiltTy,
   letValuesBuiltApart,
   localIndexOf,
@@ -1078,11 +1061,11 @@ import {
 import {
   callSpillsFcpArg,
   exprIsStrIndexOf,
-  printUnionPlan,
   tailIsValueOrNever,
 } from "./emit_fn_scans"
 import {
   FC_I32,
+  LBK_REF,
   LBK_REF_AT_SLOT,
   LBK_UNION,
   MAP_OP_CLEAR,
@@ -1122,7 +1105,6 @@ import {
   monoInstFe,
   monoInstOrig,
   monoOrigNode,
-  mvValKindAt,
   sFieldCount,
   sFieldNames,
   sFieldStart,
@@ -1215,7 +1197,6 @@ import {
   tyMapValOf,
   tyPeelNul,
 } from "./tyquery"
-import { mapShapeFoldSet } from "./map_shapes"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
@@ -1245,6 +1226,7 @@ import {
   RC_MAP,
   RC_REF_LIST,
   letBindingUnionTy,
+  nulLitMemberTexts,
 } from "./emit_start_block"
 import {
   T,
@@ -4725,7 +4707,10 @@ function irMapRecvShapeOf(recv: i32, fnIx: i32, pos: i32): i32 {
     const sh = mapShapeOfTyPeeled(dt)
     if sh != -3 { return mapShapeFoldSet(sh) }
   }
-  return mapRecvShapeOf(recv, fnIx)
+  const sh = mapRecvShapeOf(recv, fnIx)
+  // A map with no value slot is keyed as its type is, which an un-annotated parameter's read says.
+  const own = if sh >= 0 || sh == -3 { -3 } else { mapShapeOfTyPeeled(instTyOrSelf(nodeTyAt(recv, fnIx), fnIx)) }
+  return if own < 0 && own != -3 { mapShapeFoldSet(own) } else { sh }
 }
 
 // The storage FNREP decided for read `ix` in the unit being built: a `let`'s read by its source
@@ -7875,21 +7860,6 @@ function captureAtomCellRep(fe: i32, name: string, ix: i32, rep: i32): i32 {
 // string, so a read narrowed to one member asks its storage here, not its type.
 function heldAtomRepOf(ix: i32): i32 {
   return if exprIsLitAtom(ix, ibFnIx) { repAtomNode() } else { -1 }
-}
-
-// Read `v` of `ix`, built at its cell's `K | null` where the checker narrowed it off `null` to members
-// of the atom that cell holds (`heldAtomRepOf`): its recover at the atom; any other `v` as it is.
-function heldAtomRecover(b: i32[], v: Opnd, ix: i32): Opnd {
-  const ar = heldAtomRepOf(ix)
-  const n = repNodeAt(irBOpRep(v))
-  if ar < 0 || !(n is RNullable) || n.rnInner != ar { return v }
-  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
-  if repNodeAt(repNodeOfTy(heldTy(exprTyOf(ix)))) is RNullable { return v }
-  const ty = recoveredReadTyOf(ib.irVars[v.ov].vTy)
-  if ty < 0 || repNodeOfTy(ty) != ar { return v }
-  // A `K | null` holds the atom's own id, `-1` its null, so the recover writes no check.
-  const rc: Rhs = { rcV: v, rcAt: ix, rcNn: 0 }
-  return irBLetTempTy(b, rc, ix, ar, ty)
 }
 
 // Capture `name` of `fe`, held at atom rep `ar`, read at string `rep`: the environment's field or
@@ -11429,38 +11399,32 @@ function numIntrRhs(b: i32[], c: Call, nm: string, ops: i32[], ix: i32): Rhs {
   return { nxArgs: args, nxOp: ops[w], nxSel: sel, nxPrim: want }
 }
 
-// `recv.has(key)` at node `ix` (a call, or a map read's null test) on a map read plainly, with a
-// key written as itself (`mapKeyArmOf`), as legacy's `emitMapHas` writes it.
-function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
+// `recv.has(key)` (a call, or a map read's null test) on a map read plainly, with a
+// key delivered at its key rep.
+function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32): Rhs {
   const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
   if sh == -3 { return missRhs("map has value type") }
-  const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
-  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver")
+  const rk = mapRecvKeyHeldOf(b, recvIx, keyIx, "map has receiver", false)
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
     hoOp: MAP_OP_FIND,
-    hoRecv: recvIx,
+    hoShape: sh,
     hoArgs: [rk.mkLoc, rk.mkKey],
-    hoAt: ix,
     hoHit: true,
   }
   return r
 }
 
 // `m.delete(k)` on legacy's arm: its receiver and key as `m.has(k)` takes them.
-function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
+function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32): Rhs {
   const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
   if sh == -3 { return missRhs("map delete value type") }
-  const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
-  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map delete receiver")
+  const rk = mapRecvKeyHeldOf(b, recvIx, keyIx, "map delete receiver", false)
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
     hoOp: MAP_OP_DELETE,
-    hoRecv: recvIx,
+    hoShape: sh,
     hoArgs: [rk.mkLoc, rk.mkKey],
-    hoAt: ix,
     hoHit: false,
   }
   return r
@@ -11710,7 +11674,7 @@ function mfLoopSig(f: Opnd, argIx: i32, cbFe: i32): i32 {
 }
 
 // `m.keys()` or `m.values()`: the receiver, evaluated once, and the shape's copy helper.
-function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
+function mapIterRhs(b: i32[], m: Member): Rhs {
   if mapShapeOfExpr(m.memObj, ibFnIx) == -3 {
     return missRhs("map iter value type")
   }
@@ -11722,9 +11686,8 @@ function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
   const op = if m.memProp == "values" && !mapValuesAreKeys(m.memObj, ibFnIx) { MAP_OP_VALS } else { MAP_OP_KEYS }
   const r: Rhs = {
     hoOp: op,
-    hoRecv: m.memObj,
+    hoShape: irMapRecvShapeOf(m.memObj, ibFnIx, ibFnPos),
     hoArgs: [v],
-    hoAt: ix,
     hoHit: false,
   }
   return r
@@ -11811,14 +11774,14 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     && c.callArgs.length == 1
     && repIsMapAt(m.memObj, ibFnIx)
   ) {
-    return mapHasRhs(b, m.memObj, c.callArgs[0], ix)
+    return mapHasRhs(b, m.memObj, c.callArgs[0])
   }
   if (
     m.memProp == "delete"
     && c.callArgs.length == 1
     && repIsMapAt(m.memObj, ibFnIx)
   ) {
-    return mapDeleteRhs(b, m.memObj, c.callArgs[0], ix)
+    return mapDeleteRhs(b, m.memObj, c.callArgs[0])
   }
   // A non-list receiver's `map` or `filter` is a function-valued field's call, as legacy routes it.
   if (
@@ -11832,7 +11795,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     && c.callArgs.length == 0
     && repIsMapAt(m.memObj, ibFnIx)
   ) {
-    return mapIterRhs(b, m, ix)
+    return mapIterRhs(b, m)
   }
   if !exprIsStrMethod(ix, ibFnIx, "slice") && callIsArrSlice(ix, ibFnIx) {
     return listSliceRhs(b, c, m)
@@ -11916,30 +11879,35 @@ function isPopStmt(c: Call): boolean {
   return f is Member && f.memProp == "pop"
 }
 
-// `print(m[k])` over a scalar-valued map read (`print`'s `mapScalar` arm): the receiver and key,
-// then the probe and its value or `null` (`emitPrintScalarMapRead`).
-function printMapScalar(b: i32[], argIx: i32, ix: i32) {
-  const k = mapReadScalarBoxKind(argIx, ibFnIx)
-  const ai = unwrapParen(argIx)
-  if k < 0 || ai < 0 || ai >= P.nodes.length { return skip("print mapScalar") }
-  const rd = nodeAt(ai)
-  if !(rd is Index) { return skip("print mapScalar node") }
-  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" { return skip("print mapScalar key " + ka) }
-  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "print mapScalar receiver")
-  if rk == null { return skip(ibMiss) }
-  const r: Rhs = {
-    mtLoc: rk.mkLoc,
-    mtKey: rk.mkKey,
-    mtAt: ai,
-    mtBox: -1,
-    mtRow: false,
-    mtTrap: false,
-    mtPrint: k,
-    mtWhole: false,
-  }
-  irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
+// `print(m[k])`, map read `rd` at node `u`: the find, then the entry's value or `null` printed.
+function printMapRead(b: i32[], rd: Index, u: i32, ix: i32) {
+  const en = mapFind(b, rd, u)
+  if en == null { return 0 }
+  const vr = mapValRepOf(irBOpRep(en.enMap))
+  const hit: i32[] = []
+  printVal(
+    hit,
+    mapEntryVal(hit, en, u, vr, mapEntryTy(en, u, vr, -1), false),
+    u,
+    3,
+    ix,
+  )
+  if ibMiss != "" { return 0 }
+  const miss: i32[] = []
+  printNode(miss, oiOf(ibNoValue, 0), nullValKind(), 3, ix)
+  return entryIf(b, en, miss, hit, ix)
+}
+
+// Scalar `v` printed along atom kind `k`.
+function printNode(b: i32[], v: Opnd, k: i32, flush: i32, ix: i32) {
+  if ibMiss != "" { return 0 }
+  irBNode(
+    b,
+    { efRhs: { pnV: v, pnKind: k, pnFlush: flush } },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return 0
 }
 
@@ -11954,196 +11922,175 @@ function isPrintStmt(c: Call): boolean {
     && tplStrHoleOf(c, ibFnIx) < 0
 }
 
-// The string or wide-number arm a call prints at: a `const` lambda's call at its own closed type, a
-// tagged dispatch at its result where its type is open (`tagDispatchTy`); null for any other.
-function tagDispatchPrintArm(arg: i32): PrintArm | null {
-  const a = unwrapParen(arg)
-  if a < 0 || !(nodeAt(a) is Call) { return null }
-  const an = nodeAt(a)
-  const t0 = nodeTyAt(a, ibFnIx)
-  // A `const` lambda called at several signatures has no one slot result: its call's own closed
-  // type is the width.
-  const cd = if an is Call && an.callFn >= 0 && nodeAt(unwrapParen(an.callFn)) is Ident { identDeclOf(unwrapParen(an.callFn)) } else { -1 }
-  const cdn = if cd >= 0 { nodeAt(cd) } else { null }
-  const lifted = cdn is LetDecl
-    && cdn.letKw == "const"
-    && cdn.letInit >= 0
-    && nodeAt(unwrapParen(cdn.letInit)) is FuncDecl
-  const closed = lifted && t0 >= 0 && !tyHasTyVar(t0) && !tyHoldsHole(t0)
-  if !closed && t0 >= 0 && !tyHasTyVar(t0) && !tyHoldsHole(t0) { return null }
-  const arms = if closed { [] } else { dispatchArmsAt(a, dispatchSetHere(a)) }
-  if !closed && arms.length == 0 { return null }
-  const k = repSigKindOfTy(
-    if closed { t0 } else { tagDispatchTy(a, arms, ibFnIx) },
-  )
-  if k == "str" { return "str" }
-  if k == "f64" { return "f64" }
-  if k == "f32" { return "f32" }
-  if k == "i64" { return "i64" }
-  // An i32, ref or u8 result prints at the arm `printArmOf` reads off the argument.
-  if k == "i32" { return null }
-  if k == "ref" { return null }
-  if k == "u8" { return null }
-  return null
-}
-
-// A `print` statement whose arm (`printArmOf`) is a string stream or a scalar import, its
-// argument at that arm's rep. Every other arm is a named miss.
+// A `print` statement: its argument evaluated, then printed by its rep (`printVal`).
 function printStmt(b: i32[], c: Call, ix: i32) {
+  const arg = c.callArgs[0]
   // A print of an operand a dead `never` read feeds cannot run: the operand is legacy's
   // `unreachable`, and nothing prints after it.
-  if exprReadsDeadNever(c.callArgs[0], ibFnIx) {
-    const dv = deadNeverTemp(b, c.callArgs[0], -1)
+  if exprReadsDeadNever(arg, ibFnIx) {
+    const dv = deadNeverTemp(b, arg, -1)
     if ibMiss != "" { return 0 }
     irBNode(b, { dpV: dv }, -1, ibNoValue, ix)
     return 0
   }
-  const ta = tagDispatchPrintArm(c.callArgs[0])
-  const arm: PrintArm = if ta != null { ta } else { printArmOf(c.callArgs[0], ibFnIx) }
-  if arm == "mapScalar" { return printMapScalar(b, c.callArgs[0], ix) }
-  // A `null`-typed argument runs for its effect, then the word `null` (`emitNulNoneForEffect`).
-  if arm == "nulNone" {
-    const e = nulNoneEffect(b, c.callArgs[0], ix, null)
+  const u = unwrapParen(arg)
+  const rd = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  // A map read's values print without a nullable holding them.
+  if rd is Index
+    && repIsMapAt(rd.idxArr, ibFnIx)
+    && printKindOf(mapValRepOf(exprRepOf(rd.idxArr))) >= 0 {
+    return printMapRead(b, rd, u, ix)
+  }
+  // A `null`-typed argument that reads no place runs for its effect alone; a place narrowed to
+  // `null` prints what it holds.
+  const place = rd is Ident || rd is Index || readNarrowedBoxToNull(arg, ibFnIx)
+  if !place && boxOperandIsNulNone(arg, ibFnIx) {
+    nulNoneEffect(b, arg, ix, null)
+    return printNode(b, oiOf(ibNoValue, 0), nullValKind(), 3, ix)
+  }
+  const stored = place
+    && repPrim(repNodeOfTy(heldTy(nodeTyAt(u, ibFnIx)))) == "null"
+    || narrowedNulLitPinBoxKey(arg, ibFnIx) != ""
+  const mark = storageReadEnter(if stored { u } else { -1 })
+  const v = printArg(b, arg)
+  storageReadLeave(mark)
+  return printVal(b, v, arg, 3, ix)
+}
+
+// Argument `arg` of a print: an `if` at a union's box, an atom at its cell's rep, any other at its
+// own.
+function printArg(b: i32[], arg: i32): Opnd {
+  const n = nodeAt(unwrapParen(arg))
+  const ty = if n is IfStmt { heldTy(exprTyOf(unwrapParen(arg))) } else { -1 }
+  if ty >= 0 && !irTyOpen(ty) && heldAsBox(repNodeOfTy(ty)) {
+    return deliver(b, arg, repNodeOfTy(ty), ty)
+  }
+  return exprAt(b, arg, exprIsLitAtom(arg, ibFnIx))
+}
+
+// True where call `at` is held at kind `k` but its callee's instance returns another scalar: a call
+// of a capturing generic is typed at the enclosing instance's same-named parameter until its own
+// slot's result settles.
+function callHeldApart(at: i32, k: i32): boolean {
+  if !(nodeAt(at) is Call) || k > 5 { return false }
+  if exprString(at, ibFnIx) { return k != 2 }
+  if exprIsBool(at, ibFnIx) { return k > 1 }
+  const w = exprScalarWidth(at, ibFnIx)
+  return w != ""
+    && k != match w { "i64" => 3, "f64" => 4, "f32" => 5, _ => 0 }
+    && (k != 1 || w != "i32")
+}
+
+// Prints value `v` of node `at` by its rep: a scalar by its kind, an atom as its string, a nullable
+// as `null` or its value, a box as the member it holds. A value with no printed form is unreachable,
+// which only a read narrowed past it leaves. A string ends at import `flush`.
+function printVal(b: i32[], v: Opnd, at: i32, flush: i32, ix: i32) {
+  if ibMiss != "" { return 0 }
+  const r = irBOpRep(v)
+  const n = repNodeAt(r)
+  if n is RAtom {
+    let texts = litAtomWidenTexts(at, ibFnIx)
+    if texts.length == 0 { texts = nulLitAtomTexts(at, ibFnIx) }
+    if texts.length == 0 && v is OVar && v.ov < ib.irVars.length {
+      texts = nulLitMemberTexts(ib.irVars[v.ov].vTy)
+    }
+    const op: DAtomStr = { dsTexts: texts, dsNul: false }
+    const sr = repNodeOfTy(TY_STR)
+    return printNode(b, irDeliver(b, v, op, at, sr, TY_STR), 2, flush, ix)
+  }
+  if n is RNullable {
+    const h = heldAtRep(b, v, at)
+    const c = testNull(b, h, ix)
     if ibMiss != "" { return 0 }
-    irBNode(
-      b,
-      {
-        efRhs: {
-          pnV: e,
-          pnAt: ix,
-          pnOpened: -1,
-          pnArm: "nulNone",
-          pnKinds: [],
-          pnFlush: 3,
-        },
-      },
-      -1,
-      ibNoValue,
-      ix,
-    )
+    const nul: i32[] = []
+    printNode(nul, oiOf(ibNoValue, 0), nullValKind(), flush, ix)
+    const val: i32[] = []
+    if printsRep(n.rnInner) {
+      printVal(val, readNonNull(val, h, ix), at, flush, ix)
+    } else {
+      irBNode(val, { tpWhy: 0 }, -1, ibNoValue, ix)
+    }
+    return voidIf(b, c, nul, val, ix)
+  }
+  if n is RBox {
+    const arms: i32[] = []
+    flatArms(r, arms)
+    return printBox(b, heldAtRep(b, v, at), arms, 0, flush, ix)
+  }
+  // A boolean read at an i32 rep (a hole instance's parameter) prints as the boolean it is.
+  const k = printKindOf(r)
+  if k < 0 || callHeldApart(at, k) { return skip("print operand rep") }
+  if k == nullValKind()
+    && v is OVar
+    && v.ov < ib.irVars.length
+    && ib.irVars[v.ov].vKind == "temp" {
+    irBNode(b, { dpV: v }, -1, ibNoValue, ix)
+  }
+  const isBool = k == 0 && exprIsBool(at, ibFnIx)
+  return printNode(b, v, if isBool { 1 } else { k }, flush, ix)
+}
+
+// Appends to `out` the members of union rep `r`, a nested union's or nullable's its own.
+function flatArms(r: i32, out: i32[]) {
+  const n = repNodeAt(r)
+  if n is RBox {
+    for a in n.rbArms { flatArms(a, out) }
+  } else if n is RNullable {
+    flatArms(n.rnInner, out)
+    out.push(repNodeOfTy(TY_NULL))
+  } else {
+    out.push(r)
+  }
+  return 0
+}
+
+// Prints box `h` by the arm of `arms`, from `i` on, its tag names.
+function printBox(b: i32[], h: Opnd, arms: i32[], i: i32, flush: i32, ix: i32) {
+  let j = i
+  while j < arms.length && printKindOf(arms[j]) < 0 { j = j + 1 }
+  if ibMiss != "" { return 0 }
+  if j >= arms.length {
+    irBNode(b, { tpWhy: 0 }, -1, ibNoValue, ix)
     return 0
   }
-  if arm == "boxNull" { return printBoxNull(b, c.callArgs[0], ix) }
-  if arm == "nulRefNiche" { return printNulRefNiche(b, c.callArgs[0], ix) }
-  const want = printArmRep(arm)
-  if want == "" { return skip("print " + arm) }
-  // A `K | null` read out of a wider box converts to the niche first (`emitPrintNulLitUnion`).
-  const fromBox = want == "nulAtom"
-    && narrowedNulLitPinBoxKey(c.callArgs[0], ibFnIx) != ""
-  const unionIf = arm == "union" && nodeAt(unwrapParen(c.callArgs[0])) is IfStmt
-  const from = b.length
-  // A nullable arm's element read narrowed to the `null` unit prints the element as stored, which
-  // holds that null, as legacy's arm reads it.
-  const au = unwrapParen(c.callArgs[0])
-  const nulElem = (want == "nulBool" || want == "nulStr")
-    && au >= 0
-    && au < P.nodes.length
-    && nodeAt(au) is Index
-    && repPrim(exprRepOf(au)) == "null"
-  const pm = if nulElem { storageReadEnter(au) } else { storageReadEnter(-1) }
-  // An atom arm, or its `K | null`, streams the id its operand is held at (`emitStashAtomId`).
-  const asgAtom = if want == "atom" { asgAtomRep(c.callArgs[0]) } else { -1 }
-  let v = if unionIf { printUnionIf(b, c.callArgs[0]) } else if fromBox { nulLitNicheRead(b, c.callArgs[0]) } else if asgAtom >= 0 { deliver(b, c.callArgs[0], asgAtom, -1) } else if want == "atom" || want == "nulAtom" { exprAt(b, c.callArgs[0], true) } else { irBExpr(b, c.callArgs[0]) }
-  storageReadLeave(pm)
-  if ibMiss != "" { return 0 }
-  if want == "atom" { v = heldAtomRecover(b, v, au) }
-  // Legacy opens a nullable string's or boolean's print blocks before its operand, so where the
-  // operand wrote a valued `if` (or a stash) the blocks open before it (`RPrintOpen`).
-  const opened = if (want == "nulStr" || want == "nulBool") && ifBelowLeadHas(b, from, b.length) { if want == "nulBool" { 1 } else { 0 } } else { -1 }
-  if opened >= 0 { printOpenAt(b, from, opened, ix) }
-  const vr = irBOpRep(v)
-  const p = repPrim(vr)
-  let ok = p != null && p == want
-  // A boolean read at an i32 rep (a hole instance's parameter) is the same i32 the bool arm prints.
-  if want == "bool" && p != null && p == "i32" { ok = true }
-  if want == "nulStr" { ok = strNullable(vr) }
-  if want == "nulBool" { ok = boolNullable(vr) }
-  if want == "atom" { ok = repNodeAt(vr) is RAtom }
-  // The `K | null` tail reads an i32 id and tests it for `-1`; an operand already narrowed or
-  // coalesced to a plain atom is that id, which the test never matches (`printAtomTail`).
-  if want == "nulAtom" { ok = atomNullable(vr) || repNodeAt(vr) is RAtom }
-  if want == "union" { ok = repNodeAt(vr) is RBox || boxedNullable(vr) }
-  if !ok { return skip("print operand rep") }
-  // The lowering prints at the arm and box kinds decided here, where the operand is built.
-  const kinds: i32[] = []
-  if arm == "union" { printUnionPlan(c.callArgs[0], ibFnIx, kinds) }
-  irBNode(
+  const k = printKindOf(arms[j])
+  const c = irBLetTempTy(
     b,
-    {
-      efRhs: { pnV: v, pnAt: ix, pnOpened: opened, pnArm: arm, pnKinds: kinds, pnFlush: 3 },
-    },
-    -1,
-    ibNoValue,
+    { teV: h, teTag: scalarTagOfKind(k) },
     ix,
+    ibBool,
+    TY_BOOL,
   )
-  return 0
-}
-
-// A `print` of a box an `is` chain narrowed to `null` (`boxNull`): the argument read at its
-// storage, the box, printed along the union arm it takes there with the plan's null arm pinned, as
-// `emitCallCorePrint` writes it.
-function printBoxNull(b: i32[], arg: i32, ix: i32) {
-  const mark = storageReadEnter(arg)
-  const was = printPlanPinNull(true)
-  const inner = printArmOf(arg, ibFnIx)
-  const kinds: i32[] = []
-  if inner == "union" { printUnionPlan(arg, ibFnIx, kinds) }
-  const v = if inner == "union" { irBExpr(b, arg) } else { irBMiss("print boxNull arm " + inner) }
-  printPlanPinNull(was)
-  storageReadLeave(mark)
-  if ibMiss != "" { return 0 }
-  const vr = irBOpRep(v)
-  if !(repNodeAt(vr) is RBox) && !boxedNullable(vr) {
-    return skip("print operand rep")
+  const hit: i32[] = []
+  if k == nullValKind() {
+    printNode(hit, h, k, flush, ix)
+  } else {
+    const ar = if k == 2 { repNodeOfTy(TY_STR) } else { arms[j] }
+    printNode(
+      hit,
+      irDeliver(hit, h, unboxAtom(k), ix, ar, repTyOf(ar)),
+      k,
+      flush,
+      ix,
+    )
   }
-  irBNode(
-    b,
-    {
-      efRhs: {
-        pnV: v,
-        pnAt: ix,
-        pnOpened: -1,
-        pnArm: "boxNull",
-        pnKinds: kinds,
-        pnFlush: 3,
-      },
-    },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
+  const miss: i32[] = []
+  printBox(miss, h, arms, j + 1, flush, ix)
+  return voidIf(b, c, hit, miss, ix)
 }
 
-// A `print` of a nullable reference whose other arm has no printed form (`nulRefNiche`): the
-// argument, then the null test's tail. A name is read at its storage, which holds the nullable
-// reference however far the narrowing went, as legacy's read writes it.
-function printNulRefNiche(b: i32[], arg: i32, ix: i32) {
-  const a = unwrapParen(arg)
-  const stored = readNarrowedBoxToNull(arg, ibFnIx)
-    || a >= 0 && a < P.nodes.length && nodeAt(a) is Ident
-  const mark = if stored { storageReadEnter(arg) } else { storageReadEnter(-1) }
-  const v = irBExpr(b, arg)
-  storageReadLeave(mark)
-  if ibMiss != "" { return 0 }
-  if !refNullable(irBOpRep(v)) { return skip("print operand rep") }
-  irBNode(
-    b,
-    {
-      efRhs: {
-        pnV: v,
-        pnAt: ix,
-        pnOpened: -1,
-        pnArm: "nulRefNiche",
-        pnKinds: [],
-        pnFlush: 3,
-      },
-    },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
+// The atom kind a value of rep `r` prints along, 6 for `null`, and a string's for a literal; -1 for
+// a rep with no one printed kind.
+function printKindOf(r: i32): i32 {
+  if repNodeAt(r) is RAtom { return 2 }
+  if repPrim(r) == "null" { return nullValKind() }
+  const k = scalarAtomKindOfRep(r)
+  return if k == V128_ATOM_KIND { -1 } else { k }
+}
+
+// Whether a value of rep `r` has a printed form.
+function printsRep(r: i32): boolean {
+  return printKindOf(r) >= 0 || repNodeAt(r) is RBox
 }
 
 // The atom an assignment `ix` used as a value writes to its place (a `K` place, or the member
@@ -12182,26 +12129,6 @@ function placeNicheRead(b: i32[], ix: i32): Opnd {
   return nicheDeliver(b, o, nk, ix, rep)
 }
 
-// A `print`'s `if` argument at the union arm, as legacy's `emitPrintValueUnion` writes it: at a
-// box type, delivered where the checker records its box and else built with each arm boxed at its
-// own union (`emitUnionBoxOwed`'s floor); at any other type, as it stands.
-function printUnionIf(b: i32[], arg: i32): Opnd {
-  // A closed optional guard is its call, boxed at the guard's union as the union arm prints it.
-  const gv = optGuardCallOf(unwrapParen(arg), ibFnIx)
-  if gv >= 0 {
-    const gt = instTyOrSelf(exprTyOf(arg), ibFnIx)
-    if irTyOpen(gt) { return irBMiss("open temp type") }
-    const gc = irBExpr(b, gv)
-    if ibMiss != "" { return gc }
-    return irConvert(b, gc, repNodeOfTy(gt), gt, gv)
-  }
-  if boxTyNameAt(arg) == "" { return irBExpr(b, arg) }
-  if !boxOwedAt(arg, ibFnIx) { return irBExpr(b, arg) }
-  const ty = instTyOrSelf(exprTyOf(arg), ibFnIx)
-  if irTyOpen(ty) { return irBMiss("open temp type") }
-  return deliver(b, arg, repNodeOfTy(ty), -1)
-}
-
 // `__trap__(msg?)`: its message streamed as `print` streams it, then `unreachable`, as
 // `emitCallCoreTrap` writes them.
 function trapStmt(b: i32[], c: Call, ix: i32) {
@@ -12223,36 +12150,12 @@ function trapStmt(b: i32[], c: Call, ix: i32) {
   return 0
 }
 
-// Streams trap `ix`'s message `arg` as `print` streams it: a string, or a literal-union atom
-// decoded to its member's text (`emitCallCoreTrap`). Answers why it does not, or "".
+// Streams trap `ix`'s message `arg` as `print` streams it. Answers why it does not, or "".
 function trapMessage(b: i32[], arg: i32, ix: i32): string {
-  const arm = printArmOf(arg, ibFnIx)
-  if arm != "str" && arm != "atom" { return "trap message" }
   // The reason ends at `__trap_flush__`, which the print scan reserves for every reasoned trap.
   if gTrapFlushIdx < 0 { return "trap reason import" }
-  const asg = if arm == "atom" { asgAtomRep(arg) } else { -1 }
-  const v = if asg >= 0 { deliver(b, arg, asg, -1) } else if arm == "atom" { exprAt(b, arg, true) } else { irBExpr(b, arg) }
-  if ibMiss != "" { return "trap message" }
-  const vr = irBOpRep(v)
-  const ok = if arm == "atom" { repNodeAt(vr) is RAtom } else { repPrim(vr) == "str" }
-  if !ok { return "trap message rep" }
-  irBNode(
-    b,
-    {
-      efRhs: {
-        pnV: v,
-        pnAt: ix,
-        pnOpened: -1,
-        pnArm: arm,
-        pnKinds: [],
-        pnFlush: gTrapFlushIdx,
-      },
-    },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return ""
+  printVal(b, printArg(b, arg), arg, gTrapFlushIdx, ix)
+  return ibMiss
 }
 
 // `__trap__(msg?)` read as a value: its message streamed, then `unreachable` for the value, padded
@@ -12266,39 +12169,6 @@ function trapCallRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   const r: Rhs = { dnAt: ix, dnPad: callEndsNeverHere(ix), dnRead: [] }
   return r
-}
-
-// Places the blocks a nullable print opens (`RPrintOpen`, arm `arm`) at index `at` of body `b`,
-// before the operand statements built from there.
-function printOpenAt(b: i32[], at: i32, arm: i32, ix: i32) {
-  irBNode(b, { efRhs: { poArm: arm } }, -1, ibNoValue, ix)
-  const id = b.pop() ?? -1
-  let i = b.length
-  b.push(id)
-  while i > at {
-    b[i] = b[i - 1]
-    i = i - 1
-  }
-  b[at] = id
-  return 0
-}
-
-// The rep a `print` arm the IR builds reads its argument at, or "" for an arm it leaves to legacy.
-function printArmRep(arm: PrintArm): string {
-  return match arm {
-    "str" => "str"
-    "f32" => "f32"
-    "f64" => "f64"
-    "i64" => "i64"
-    "bool" => "bool"
-    "i32" => "i32"
-    "nulStr" => "nulStr"
-    "nulBool" => "nulBool"
-    "atom" => "atom"
-    "nulAtom" | "nulLitPin" => "nulAtom"
-    "union" => "union"
-    "nulNone" | "nulRefNiche" | "boxNull" | "mapScalar" | "unrenderable" => ""
-  }
 }
 
 // Whether call statement `c` is legacy's map store by method: 2 for `m.set(k, v)`, 1 for a Set's
@@ -12316,15 +12186,12 @@ function mapSetCallOf(c: Call): i32 {
 // plain arms: a map global read plainly, a key written as itself, and a value written as itself
 // (`mapSetValArmOf`); the store is legacy's tail.
 function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
-  const g = mapGlobalOf(recv)
   const recvAt = b.length
-  const loc = mapRecvLoc(b, recv, g, "map store receiver")
+  const loc = mapRecvLoc(b, recv, "map store receiver")
   if ibMiss != "" { return 0 }
   const sh = irMapRecvShapeOf(recv, ibFnIx, ibFnPos)
   if sh == -3 { return skip("map store value type") }
   if val >= 0 && heldValuesCopyAt(val, ibFnIx) { return skip(HELD_COPY_WHY) }
-  const ka = mapKeyArmOf(recv, key, ibFnIx, sh)
-  if ka != "plain" && ka != "atom" { return skip("map key " + ka) }
   let valArm: MapSetValArm = "plain"
   if val >= 0 {
     if mapSetRefIntoMono(recv, val, ibFnIx) {
@@ -12365,29 +12232,24 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
     return skip("map add of a non-set")
   }
   const at = b.length
-  const k = mapKeyAt(b, recv, key)
+  const k = mapKeyAt(b, recv, key, sh)
   if ibMiss != "" { return 0 }
   const one: Opnd = oiOf(ibBool, 1)
   const vAt = b.length
-  const v0 = if val < 0 { one } else if mapSetVariantLit(recv, val, sh) { mapVariantLit(b, val, sh) } else { mapSetValue(b, val, g, loc, sh, valArm) }
+  const mr = irBOpRep(loc)
+  const v0 = if val < 0 { one } else if mapSetVariantLit(recv, val, sh) { mapVariantLit(b, val, sh) } else { mapSetValue(b, val, mr, sh, valArm) }
   if ibMiss != "" { return 0 }
-  const v = if valArm == "variant" && val >= 0 && !mapSetVariantLit(recv, val, sh) { variantPassValue(b, v0, val, g, loc) } else { v0 }
+  const v = if valArm == "variant" && val >= 0 && !mapSetVariantLit(recv, val, sh) { variantPassValue(b, v0, val, mr) } else { v0 }
   if ibMiss != "" { return 0 }
-  const nonNull = g >= 0 && globalReadRecovers(sidOfNode(recv), recv, ibFnIx)
   // Legacy writes the receiver and key before the value; a valued `if` the IR writes ahead of
   // the node has them staged below it, in that order (`mapSetStageLeads`).
   const leads: Opnd[] = [loc, k]
-  if !mapSetStageLeads(b, recv, key, g, nonNull, recvAt, at, vAt, leads) {
-    return 0
-  }
+  if !mapSetStageLeads(b, recv, key, recvAt, at, vAt, leads) { return 0 }
   const r: Rhs = {
-    msSym: g,
-    msNonNull: nonNull,
     msLoc: leads[0],
-    msRecv: recv,
+    msShape: if mapRecvIsSet(recv, ibFnIx) { mapShapeOfSet(sh) } else { sh },
     msKey: leads[1],
     msVal: v,
-    msAdd: val < 0,
     msPark: false,
   }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
@@ -12398,16 +12260,8 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
 // it (`emitVariantPassThrough`). Legacy's `ref.as_non_null` for a nullable ref niche its read does
 // not recover has no witness program, so that case is a named miss. It lands at the map's value
 // rep or misses.
-function variantPassValue(
-  b: i32[],
-  v: Opnd,
-  val: i32,
-  g: i32,
-  loc: Opnd,
-): Opnd {
-  const mr = repNodeAt(
-    if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(loc) },
-  )
+function variantPassValue(b: i32[], v: Opnd, val: i32, mrep: i32): Opnd {
+  const mr = repNodeAt(mrep)
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
   if exprNullableRefNiche(val, ibFnIx) && !readOwesNonNullRecover(val, ibFnIx) {
     return irBMiss("map store value variant bare recover")
@@ -12415,20 +12269,17 @@ function variantPassValue(
   return irConvert(b, v, mr.rmVal, repTyOf(mr.rmVal), val)
 }
 
-// Map store value `val` into receiver `g` or `loc` of shape `sh` on legacy's arm `arm`
+// Map store value `val` into a map of rep `mrep` and shape `sh` on legacy's arm `arm`
 // (`mapSetValArmOf`): as itself, widened to the map's scalar value rep (`emitScalarValue`), or
 // boxed into its union value as `emitUnionBoxOwed` boxes it.
 function mapSetValue(
   b: i32[],
   val: i32,
-  g: i32,
-  loc: Opnd,
+  mrep: i32,
   sh: i32,
   arm: MapSetValArm,
 ): Opnd {
-  const mr = repNodeAt(
-    if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(loc) },
-  )
+  const mr = repNodeAt(mrep)
   // A `null` literal on the plain arm is legacy's own null (`nullOwnAt`) at the map's value rep.
   const nul = nodeAt(unwrapParen(val)) is NullLit
   // On the plain arm an atom-valued map's value is delivered at the map's value rep, whatever rep
@@ -12527,59 +12378,29 @@ function mapSetValue(
 }
 
 // A map store's receiver and key `leads` staged below a statement the key (`stageLeadBelow`) or the
-// value writes. A global receiver is its read as a temp, whose producer the lowering checks, so no
-// spill may replace it; a nullable map's recovery would land above the statement. False on a miss.
+// value writes. False on a miss.
 function mapSetStageLeads(
   b: i32[],
   recv: i32,
   key: i32,
-  g: i32,
-  nonNull: boolean,
   recvAt: i32,
   keyAt: i32,
   vAt: i32,
   leads: Opnd[],
 ): boolean {
   // A statement the value writes (a valued `if`, a `??` written in place, a store as the value)
-  // has the receiver and key legacy reads at their use staged below it, as below a valued `if`.
+  // has the receiver and key staged below it, as below a valued `if`.
   const valHolds = ifBelowLeadHas(b, vAt, b.length) || storeFrom(b, vAt)
+  const n0 = b.length
   // A key holding a statement has the receiver staged below it, by the one lead rule.
-  const keyHolds = ifBelowLeadHas(b, keyAt, vAt)
-  if !valHolds && !keyHolds { return true }
-  if repIsNulMapAt(recv, ibFnIx) {
-    return leadBelowFault("map store nullable receiver below a short-circuit")
-  }
-  const starts: i32[] = [recvAt, keyAt]
-  let valAt = vAt
-  if g >= 0 {
-    const rep = irGlobalRepOf(ib, g)
-    if rep < 0 {
-      irBMiss("map store global rep")
-      return false
-    }
-    const one: i32[] = []
-    leads[0] = irBLetTemp(
-      one,
-      { ggSym: g, ggNonNull: nonNull, ggNn: -1 },
-      recv,
-      rep,
-    )
-    if ibMiss != "" || one.length != 1 { return false }
-    insertAt(b, recvAt, one[0])
-    starts[1] = starts[1] + 1
-    valAt = valAt + 1
-  }
-  if keyHolds {
-    const n0 = b.length
+  if ifBelowLeadHas(b, keyAt, vAt) {
     const lead: Opnd[] = [leads[0]]
-    if !stageLeadBelow(b, starts[0], starts[1], lead, recv) { return false }
+    if !stageLeadBelow(b, recvAt, keyAt, lead, recv) { return false }
     leads[0] = lead[0]
-    starts[1] = starts[1] + b.length - n0
-    valAt = valAt + b.length - n0
   }
-  if !valHolds { return ibMiss == "" }
-  if !irBStageLeads(b, valAt, starts, leads, [recv, key]) { return false }
-  return ibMiss == ""
+  const by = b.length - n0
+  return !valHolds
+    || irBStageLeads(b, vAt + by, [recvAt, keyAt + by], leads, [recv, key])
 }
 
 // A `.pop()` at a value position over any list legacy pops (`popAnyPlanOf`): its receiver, then
@@ -12768,16 +12589,12 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
   if irMapRecvShapeOf(f.memObj, ibFnIx, ibFnPos) == -3 {
     return skip("map clear value type")
   }
-  const g = mapGlobalOf(f.memObj)
-  let loc = mapRecvLoc(b, f.memObj, g, "map clear receiver")
-  if ibMiss != "" { return 0 }
-  if g >= 0 { loc = mapGlobalLet(b, f.memObj, g) }
+  const loc = mapRecvLoc(b, f.memObj, "map clear receiver")
   if ibMiss != "" { return 0 }
   const r: Rhs = {
     hoOp: MAP_OP_CLEAR,
-    hoRecv: f.memObj,
+    hoShape: irMapRecvShapeOf(f.memObj, ibFnIx, ibFnPos),
     hoArgs: [loc],
-    hoAt: ix,
     hoHit: false,
   }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
@@ -13668,7 +13485,9 @@ function unionRetagged(b: i32[], v: Opnd, dstTy0: i32, at: i32): Opnd {
   const d = repNodeOfTy(dstTy0)
   const op: DRebox = { drFrom: f, drTo: t }
   const o = if d >= 0 && heldAsBox(d) { irDeliver(b, v, op, at, d, dstTy0) } else { irDeliver(b, v, op, at, r, st) }
-  if o is OVar { irBoxRetagNote(ib, o.ov) }
+  if o is OVar && o.ov >= 0 && o.ov < ib.irVars.length {
+    irBoxTyNote(ib, o.ov, ib.irVars[o.ov].vTy)
+  }
   return o
 }
 
@@ -14089,35 +13908,16 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       return a
     }
   }
-  // A scalar map read the box plan boxes is the probe's own box.
-  if ibMiss == "" && dst >= 0 && boxedNullable(dst) {
-    const mk = mapReadBoxKindAt(ix)
-    if mk >= 0 {
-      return mapGetAt(b, unwrapParen(ix), dst, mk, true, -1, false, false)
-    }
-  }
-  // A union-valued map read the box plan takes whole (`mapBox`) is its stored box, a miss the
-  // null-tagged box, past any narrowing its plain read unboxes (`emitMapGetUnionBox`).
-  if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
-    const vt = mapBoxValTyAt(ix)
-    if vt >= 0 {
-      const mv = mapGetAt(
-        b,
-        unwrapParen(ix),
-        repNodeOfTy(vt),
-        -1,
-        false,
-        vt,
-        false,
-        true,
-      )
-      if ibMiss != "" { return mv }
-      return boxTemp(b, mv, ix, dst)
-    }
-  }
   // A member record read the box plan passes as its field's box is built at its storage.
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) && memberBoxReadAt(ix, ibFnIx) {
     return memberBoxTemp(b, ix, dst)
+  }
+  // So is a read of a map whose values are boxes: its entry's box, past any narrowing.
+  if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
+    const u = unwrapParen(ix)
+    if mapBoxRepAt(u) >= 0 {
+      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
+    }
   }
   if ibMiss == "" && dst >= 0 && repNodeAt(dst) is RRecord {
     const ot = objLitTwinTyAt(ix, dst, dstTy)
@@ -14146,22 +13946,22 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     const mt = dstTyAt(dst, dstTy)
     return irBLetTempTy(b, { mnAt: mc }, ix, dst, mt)
   }
-  // A hole's map read `l ?? d` into a box is legacy's null-test `if` (`coalHoleMapIfOf`), each
-  // arm delivered into the box.
-  const hm = if ibMiss == "" && dst >= 0 && heldAsBox(dst) { holeMapIfAt(ix) } else { -1 }
-  if hm >= 0 { return deliver(b, hm, dst, dstTy) }
-  // A union map read boxed at its record (`emitCoerced`), or at the destination's union where none
-  // is owed, is the box ladder's own read.
-  const outer = ib.irUnbankedRead
-  if dst >= 0 && heldAsBox(dst) {
-    const ut = if boxOwedAt(ix, ibFnIx) { holeBoxTyAt(ix, ibFnIx) } else if dstTy >= 0 { dstTy } else { repTyOf(dst) }
-    if unionBoxArgReadsMapBox(ut, ix, ibFnIx) {
-      ib.irUnbankedRead = unwrapParen(ix)
+  // A hole's map read `l ?? d` into a box is joined at the box: the shared node is typed at its hole.
+  if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
+    const hu = unwrapParen(ix)
+    const hn = if hu >= 0 { nodeAt(hu) } else { null }
+    if (
+      hn is BinExpr
+      && hn.binOp == "??"
+      && hn.binCompound.length == 0
+      && coalArmOf(hn, hu, ibFnIx) == "holeMap"
+    ) {
+      const ht = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+      return coalMapRead(b, hn, hu, dst, ht) ?? coalInto(b, hn, hu, dst, ht)
     }
   }
   const v0 = exprAt(b, ix, true)
   const v = widenTo(b, v0, ix, dst, dstTy)
-  ib.irUnbankedRead = outer
   // A `null`-typed value is the bottom ref, which a nullable reference holds as it stands.
   if (
     ibMiss == ""
@@ -14172,18 +13972,6 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     return irDeliver(b, v, "retag", ix, dst, -1)
   }
   return v
-}
-
-// The null-test `if` of `??` node `ix` along the `holeMap` arm, or -1.
-function holeMapIfAt(ix: i32): i32 {
-  const u = unwrapParen(ix)
-  if u < 0 || u >= P.nodes.length { return -1 }
-  const n = nodeAt(u)
-  if !(n is BinExpr) || n.binOp != "??" || n.binCompound.length != 0 {
-    return -1
-  }
-  if coalArmOf(n, u, ibFnIx) != "holeMap" { return -1 }
-  return coalHoleMapIfOf(n, u, ibFnIx)
 }
 
 // The type a struct literal `ix` is built at for record destination `dst` (`dstTy`, else the
@@ -14225,28 +14013,12 @@ function litTwinTyOnHeap(
   return if h >= 0 && h == own { dt } else { -1 }
 }
 
-// The value-atom kind of map read `ix` where legacy boxes it here by the box plan's `mapScalar`
-// arm, else -1.
-function mapReadBoxKindAt(ix: i32): i32 {
-  const bx = unwrapParen(ix)
-  if bx < 0 || bx >= P.nodes.length || !(nodeAt(bx) is Index) { return -1 }
-  if !boxOwedAt(ix, ibFnIx) { return -1 }
-  const p = holeBoxPlanOf(ix, holeBoxTyAt(ix, ibFnIx), ibFnIx)
-  return if p.hbArm == "mapScalar" { p.hbKind } else { -1 }
-}
-
-// The value type of union-valued map read `ix` where legacy boxes it here by the box plan's
-// `mapBox` arm, else -1.
-function mapBoxValTyAt(ix: i32): i32 {
-  const bx = unwrapParen(ix)
-  if bx < 0 || bx >= P.nodes.length { return -1 }
-  const rd = nodeAt(bx)
-  if !(rd is Index) || !boxOwedAt(ix, ibFnIx) { return -1 }
-  if mapGetArmOf(bx, ibFnIx) != "unionBox" { return -1 }
-  if holeBoxPlanOf(ix, holeBoxTyAt(ix, ibFnIx), ibFnIx).hbArm != "mapBox" {
-    return -1
-  }
-  return mapReadValTyOf(bx, ibFnIx)
+// The box rep the map read at `ix` finds in its map's entries, or -1 for any other node or values.
+function mapBoxRepAt(ix: i32): i32 {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(n is Index) || !repIsMapAt(n.idxArr, ibFnIx) { return -1 }
+  const vr = mapValRepOf(exprRepOf(n.idxArr))
+  return if vr >= 0 && heldAsBox(vr) { vr } else { -1 }
 }
 
 // Member record read `ix` delivered as the box its field holds: the read built at its storage, at
@@ -14594,7 +14366,7 @@ function boxTempIn(
     nullOwnRepFits(NULL_OWN_BOX, dst)
     && (v is OImm
       && irBOpRep(v) == ibNoValue
-      && (p.hbArm == "null" || boxPlanWhy(p, v, ix) != "")
+      && (p.hbArm == "null" || boxPlanWhy(p, v) != "")
       || (p.hbArm == "ladder" || p.hbArm == "null")
       && repPrim(irBOpRep(v)) == "null"
       && nulReadDropped(b, v))
@@ -14643,7 +14415,7 @@ function boxTempIn(
   }
   // A value the node's plan does not take (a `??`'s operand past its null, say) is boxed by its
   // own rep under the union member it is (`boxPlanOfRep`).
-  if boxPlanWhy(p, v, ix) != "" {
+  if boxPlanWhy(p, v) != "" {
     const dp = boxPlanOfRep(irBOpRep(v), repTyOf(dst))
     const rp0 = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
     // A wide atom plan is the value's own width below (`wide`); only another plan widens by rep.
@@ -14658,7 +14430,7 @@ function boxTempIn(
   const wide = wideAtomPlan(p) && numKindOf(irBOpRep(v)) != p.hbKind
   const wv = if wide { asgAtomValue(b, v, ix, p.hbKind) } else { v }
   if ibMiss != "" { return wv }
-  const why = boxPlanWhy(p, wv, ix)
+  const why = boxPlanWhy(p, wv)
   if why != "" { return irBMiss(why) }
   // An assignment's store is built ahead of its box, so an immediate may stand for its value.
   const an = nodeAt(unwrapParen(ix))
@@ -14715,7 +14487,7 @@ function asgAtomValue(b: i32[], v: Opnd, ix: i32, k: i32): Opnd {
 // Why box plan `p` does not take operand `v`, or "": a `null` and a literal leave an immediate
 // unread, an atom box takes the value at its kind (or at the kind its widening starts from), a
 // `K | null` atom its id, and a box passes a box.
-function boxPlanWhy(p: HoleBox, v: Opnd, ix: i32): string {
+function boxPlanWhy(p: HoleBox, v: Opnd): string {
   const r = irBOpRep(v)
   const ok = match p.hbArm {
     "null" => v is OImm && r == ibNoValue
@@ -14730,7 +14502,7 @@ function boxPlanWhy(p: HoleBox, v: Opnd, ix: i32): string {
     // A scalar map read is built as the probe's own box (`mapGetAt`), which this plan writes as is.
     "mapScalar" => boxedNullable(r)
     // A union-valued map read is built as its box, a miss the null-tagged box (`mapGetAt`).
-    "mapBox" => tempIsWholeMapRead(v, ix)
+    "mapBox" => heldAsBox(r)
     "map" => repNodeAt(r) is RMap
     "nulMap" => mapNullable(r)
     "clo" => repNodeAt(r) is RClosure
@@ -15441,7 +15213,7 @@ function mapReadHas(
   const r = nodeAt(unwrapParen(readIx))
   if !(r is Index) { return irBMiss("null test map operand") }
   if rep != ibBool { return irBMiss("null test result rep") }
-  const h = mapHasRhs(b, r.idxArr, r.idxIndex, ix)
+  const h = mapHasRhs(b, r.idxArr, r.idxIndex)
   if ibMiss != "" { return irBMiss(ibMiss) }
   const v = irBLetTemp(b, h, ix, rep)
   if present || ibMiss != "" { return v }
@@ -16361,7 +16133,11 @@ function spreadSrcBuild(
 // its rep (`testNull`), the default delivered at the result in the null arm, and `l` past its null
 // converted to the result in the other (`readNonNull`, `irConvert`), the arms joined at the out.
 function coalNative(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const ty = outTyOf(ix, rep)
+  return coalInto(b, n, ix, rep, outTyOf(ix, rep))
+}
+
+// `coalNative` typed `ty`.
+function coalInto(b: i32[], n: BinExpr, ix: i32, rep: i32, ty: i32): Opnd {
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
   // A value `if` operand at a record result is built at that record's nullable: its
   // literal arms are then the result's records, which a delivery at another row would copy.
@@ -16415,12 +16191,24 @@ function coalNative(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     && repNodeAt(rep) is RList
     && ct >= 0
     && repNodeOfTy(ct) == want
-  if stored { return coalArms(b, n, ix, want, ct, l, c, again) }
-  return coalArms(b, n, ix, rep, ty, l, c, again)
+  if stored { return coalArms(b, n, ix, want, ct, l, c, again, null) }
+  return coalArms(b, n, ix, rep, ty, l, c, again, null)
+}
+
+// Node `ix`, whose value variable `v` already holds, delivered at rep `rep` typed `ty`.
+function heldInto(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
+  if ibArmRecvVar >= 0 || !(v is OVar) { return irBMiss("coalesce box nested") }
+  ibArmRecvIx = ix
+  ibArmRecvVar = v.ov
+  const o = deliver(b, ix, rep, ty)
+  ibArmRecvIx = -1
+  ibArmRecvVar = -1
+  return o
 }
 
 // `coalNative`'s join at result rep `rep` typed `ty`, past operand `l`'s null test `c`: the
-// default delivered in the null arm, `l` past its null in the other (read `again` where named).
+// default delivered in the null arm, `l` past its null in the other (read `again` where named), or
+// where `en` is a map's entry its value.
 function coalArms(
   b: i32[],
   n: BinExpr,
@@ -16430,6 +16218,7 @@ function coalArms(
   l: Opnd,
   c: Opnd,
   again: boolean,
+  en: MapEntry | null,
 ): Opnd {
   const t = irVarNew(ib, rep, ty, "local", -1)
   const nb: i32[] = []
@@ -16442,10 +16231,20 @@ function coalArms(
     irBNode(nb, { asDst: t, asSrc: d }, -1, ibNoValue, ix)
   }
   const pb: i32[] = []
-  const lp = if again { irBExpr(pb, n.binLeft) } else { l }
+  // A union's box is a box of any union: read at the result's.
+  const er0 = if en != null { mapValRepOf(irBOpRep(l)) } else { -1 }
+  const er = if heldAsBox(er0) && heldAsBox(rep) { rep } else { er0 }
+  const lp = if en != null { mapEntryVal(
+    pb,
+    en,
+    n.binLeft,
+    er,
+    mapEntryTy(en, unwrapParen(n.binLeft), er, ty),
+    false,
+  ) } else if again { irBExpr(pb, n.binLeft) } else { l }
   if ibMiss != "" { return lp }
   // An operand already at a nullable result's rep (`(a ?? b) ?? c`'s inner) is that result present.
-  const nn = if irBOpRep(lp) == rep { lp } else { readNonNull(pb, lp, ix) }
+  const nn = if en != null || irBOpRep(lp) == rep { lp } else { readNonNull(pb, lp, ix) }
   if ibMiss != "" { return nn }
   // A closure apart from the result's only in openness, or a value standing at the result's rep
   // as it is (`retagsAsStands`), goes in retagged, as a list element does.
@@ -16464,10 +16263,17 @@ function coalArms(
   const nd = if dec { readNonNull(pb, ds, ix) } else { ds }
   if ibMiss != "" { return nd }
   // Converted as the operand's value: a box plan is the operand's (`boxTempIn` at its node).
-  const x = if irBOpRep(nd) != rep { irConvert(pb, nd, rep, ty, n.binLeft) } else { nd }
-  if ibMiss != "" { return x }
+  const apart = en == null
+    && heldAsBox(irBOpRep(nd))
+    && heldAsBox(rep)
+    && irBOpRep(nd) != rep
+    && !boxRetag(irBOpRep(nd), rep)
+  const x0 = if apart { heldInto(pb, l, unwrapParen(n.binLeft), rep, ty) } else if irBOpRep(nd) != rep { irConvert(pb, nd, rep, ty, n.binLeft) } else { nd }
+  if ibMiss != "" { return x0 }
+  // A value that fits a nullable result as it stands is written at it.
+  const xr = irBOpRep(x0)
+  const x = if xr != rep && convertAsIs(xr, rep, ty) { irDeliver(pb, x0, "retag", ix, rep, ty) } else { x0 }
   if irBOpRep(x) != rep { return irBMiss("coalesce present rep") }
-
   irBNode(pb, { asDst: t, asSrc: x }, -1, ibNoValue, ix)
   const j = coalJoinOf(rep, ty)
   irBNode(
@@ -16565,7 +16371,7 @@ function coalJoinOf(rep: i32, ty: i32): RefJoin {
   return { rjKind: k, rjSlot: slot }
 }
 
-// `l ?? d` by legacy's own ladder: the arm `coalArmOf` names. Only a fused map read is built.
+// `l ?? d` by legacy's own ladder: the arm `coalArmOf` names.
 // `cell` as `exprAt`'s: an arm that writes its left operand alone passes it to that operand.
 function coalesce(
   b: i32[],
@@ -16574,16 +16380,14 @@ function coalesce(
   rep: i32,
   cell: boolean,
 ): Opnd {
+  const mr = coalMapRead(b, n, ix, rep, outTyOf(ix, rep))
+  if mr != null { return mr }
   const arm = coalArmOf(n, ix, ibFnIx)
-  // A probe's fused read (a map index, a list `.get`, a `.pop`) keeps its arm; every other `??` is
+  // A probe's fused read (a list `.get`, a `.pop`) keeps its arm; every other `??` is
   // the IR's own (`coalNative`).
   if (
-    arm != "mapIndexGetOr"
-    && arm != "mapScalarJoin"
-    && arm != "listGetOr"
+    arm != "listGetOr"
     && arm != "popOr"
-    && arm != "holeMap"
-    && arm != "mapJoinIf"
     && arm != "retypedDead"
     && arm != "pinNonNull"
     && arm != "fieldFlat"
@@ -16600,14 +16404,6 @@ function coalesce(
     return coalNative(b, n, ix, rep)
   }
   if arm == "listGetOr" { return coalListGetOr(b, n, ix, rep) }
-  // A map read joining a union is legacy's synthesized null-test `if` (`coalNullTestIf`), built
-  // as the valued `if` it is.
-  if arm == "mapJoinIf" {
-    const v = irBExpr(b, coalNullTestIf(n, ix, ibFnIx))
-    if ibMiss != "" { return v }
-    if irBOpRep(v) != rep { return irBMiss("coalesce mapJoinIf rep") }
-    return v
-  }
   // The operand as itself where its type rules out `null`, or a dead join legacy types at the
   // join (`coalDeadJoinIfOf`), built as the valued `if` it is.
   if (
@@ -16635,145 +16431,41 @@ function coalesce(
     // The left's effects are written where the value is read, as legacy writes the whole `??`.
     return irBLetTemp(b, { aeEff: effs, aeV: d, aeAt: ix }, ix, rep)
   }
-  // A hole's map read is legacy's null-test `if` too (`coalHoleMapIfOf`), a minted link's of the
-  // link's type, which it carries none of.
-  if arm == "holeMap" {
-    const hi = coalHoleMapIfOf(n, ix, ibFnIx)
-    if coalLinkChainOf(unwrapParen(ix)) >= 0 && nodeTyAt(hi, ibFnIx) < 0 {
-      ibLinkIfTy[hi] = exprTyOf(ix)
-    }
-    const v = irBExpr(b, hi)
-    if ibMiss != "" { return v }
-    if irBOpRep(v) != rep { return irBMiss("coalesce holeMap rep") }
-    return v
-  }
-  if arm == "mapScalarJoin" { return coalMapScalarJoin(b, n, ix, rep) }
-  if arm != "mapIndexGetOr" { return irBMiss("coalesce " + arm) }
-  if !mapGetOrFused(n, ix) { return coalNative(b, n, ix, rep) }
-  return mapGetOr(b, n, ix, rep)
+  return irBMiss("coalesce " + arm)
 }
 
-// A fused map read's inline default: built as itself, or, where that is held at another rep (a
-// record at another row, a function held as its id), delivered at the read's rep as a hit is held.
-function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
-  // A function named as the default is built at the read's closure rep: mono instances it at the
-  // join's function type, as an `if` arm's.
-  const di = unwrapParen(ix)
-  if repNodeAt(rep) is RClosure && defaultCloAtJoin(di, rep) {
-    return cloValue(b, di, rep, repTyOf(rep))
-  }
-  const own: i32[] = []
-  const v = irBExpr(own, ix)
-  if ibMiss != "" || irBOpRep(v) == rep {
-    for id in own { b.push(id) }
-    return v
-  }
-  return deliver(b, ix, rep, -1)
-}
-
-// Whether default `di` is a function value whose own closure rep is not read rep `rep`.
-function defaultCloAtJoin(di: i32, rep: i32): boolean {
-  if di < 0
-    || exprPrePathWhy(di, ibFnIx) != ""
-    || cloValueFeOf(di, rep, -1) < 0 {
-    return false
-  }
-  const own = exprRepOf(di)
-  return own != rep && repNodeAt(own) is RClosure
-}
-
-// `m[k] ?? d` over a scalar-valued map joining a union, as `emitMapGetOrScalarJoin` writes it: the
-// probe, a hit's scalar boxed at its own arm, and `d` boxed into the union in the miss arm.
-function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const lhsIx = unwrapParen(n.binLeft)
-  if lhsIx < 0 { return irBMiss("map read") }
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) || coalMapRecvOf(n) != rd.idxArr {
-    return irBMiss("coalesce mapScalarJoin call")
-  }
-  const ak = mapRecvScalarBoxKindIn(rd.idxArr, ibFnIx)
-  if ak < 0 || !mapScalarJoinBoxes(n, ak, ibFnIx) {
-    return irBMiss("coalesce mapScalarJoin row")
-  }
-  if !heldAsBox(rep) { return irBMiss("coalesce mapScalarJoin rep") }
-  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" { return irBMiss("map key " + ka) }
-  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
-  if rcv == null { return irBMiss(ibMiss) }
-  const db: i32[] = []
-  const dv = deliver(db, n.binRight, rep, boxDstTyOf(n.binRight, ibFnIx))
-  if ibMiss != "" { return dv }
-  if irBOpRep(dv) != rep { return irBMiss("map read default rep") }
-  // A default that computes is the fused read's miss arm, which writes the out (`mapGetOrBox`).
-  if !defaultSelfContained(db, 0, dv) {
-    return mapGetOrBox(
-      b,
-      db,
-      dv,
-      ix,
-      rep,
-      { prKey: rcv.mkKey, prForm: 7 },
-      rcv.mkLoc,
-      -1,
-    )
-  }
-  for id in db { b.push(id) }
-  const r: Rhs = {
-    mgLoc: rcv.mkLoc,
-    mgKey: rcv.mkKey,
-    mgAt: ix,
-    mgForm: 7,
-    mgDef: dv,
-  }
-  return irBLetTemp(b, r, ix, rep)
-}
-
-// `m[k] ?? d` over a null-free scalar-valued map with a nullable default, as
-// `emitMapGetOrScalarBox` writes it: a hit's scalar boxed into `T | null`, `d` delivered there.
-function mapGetOrScalarBox(
+// `m[k] ?? d` at rep `rep0` typed `ty0`, over a map whose values are never null: the find, `d` where the key is absent, else
+// the entry's value. Null for any other `??`, whose operand holds a null of its own to test.
+function coalMapRead(
   b: i32[],
   n: BinExpr,
-  rd: Index,
   ix: i32,
-  rep: i32,
-): Opnd {
-  const ak = mapRecvScalarBoxKindIn(rd.idxArr, ibFnIx)
-  if ak < 0 || vbHeapIdxOfKind(ak) < 0 {
-    return irBMiss("map read scalarBox kind")
-  }
-  if !heldAsBox(rep) { return irBMiss("map read scalarBox rep") }
+  rep0: i32,
+  ty0: i32,
+): Opnd | null {
+  const lx = unwrapParen(n.binLeft)
+  const rd = if lx >= 0 { nodeAt(lx) } else { null }
+  if !(rd is Index) || !repIsMapAt(rd.idxArr, ibFnIx) { return null }
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
-  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
-  if rcv == null { return irBMiss(ibMiss) }
-  const db: i32[] = []
-  const dv = deliver(db, n.binRight, rep, scalarBoxNullTyOf(ak))
-  if ibMiss != "" { return dv }
-  if irBOpRep(dv) != rep { return irBMiss("map read default rep") }
-  // A default that computes is the fused read's miss arm, which writes the out (`mapGetOrBox`).
-  if !defaultSelfContained(db, 0, dv) {
-    return mapGetOrBox(
-      b,
-      db,
-      dv,
-      ix,
-      rep,
-      { prKey: rcv.mkKey, prForm: 8 },
-      rcv.mkLoc,
-      -1,
-    )
+  const vr = mapValRepOf(exprRepOf(rd.idxArr))
+  if vr < 0 || sh == -3 { return null }
+  if heldAsBox(vr) {
+    if mvValUnionHasNull(sh) || !heldAsBox(rep0) { return null }
+  } else if placeNullOwn(vr) >= 0 || sh >= 0 && mvSlotNullable(sh) {
+    return null
   }
-  for id in db { b.push(id) }
-  const r: Rhs = {
-    mgLoc: rcv.mkLoc,
-    mgKey: rcv.mkKey,
-    mgAt: ix,
-    mgForm: 8,
-    mgDef: dv,
-  }
-  return irBLetTemp(b, r, ix, rep)
+  // A record stored at another row than its type's is the result at that row, as it is stored.
+  const lt = nodeTyAt(ix, ibFnIx)
+  const rep = storedRowRep(lt, rep0, vr)
+  // A result held at its map slot's value type, apart from its own, is typed at the slot's.
+  const st = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
+  const ty = if rep != rep0 { storedRowTy(lt) } else if repNodeOfTy(ty0) != rep && st >= 0 && repNodeOfTy(st) == rep { st } else { ty0 }
+  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
+  const en = mapFind(b, rd, lx)
+  if en == null { return missKept() }
+  const c = entryMissing(b, en, ix)
+  if ibMiss != "" { return c }
+  return coalArms(b, n, ix, rep, ty, en.enMap, c, false, en)
 }
 
 // A `null`-typed operand `x` run for its effect, as legacy's `emitNulNoneForEffect` writes it:
@@ -16872,7 +16564,6 @@ function coalPopOr(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
       cbNull: nb,
       cbOut: t,
       cbAt: ix,
-      cbMap: null,
       cbIdx: null,
     },
     ty,
@@ -16966,7 +16657,6 @@ function coalListGetOr(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
       cbNull: nb,
       cbOut: t,
       cbAt: ix,
-      cbMap: null,
       cbIdx: if reread { i } else { null },
     },
     ty,
@@ -17037,43 +16727,8 @@ function mapValRepOf(mrep: i32): i32 {
   return if mr is RMap { mr.rmVal } else { -1 }
 }
 
-// Why a union map read's box-arm default is not boxed into the slot's union at value rep `vr`, or
-// "": never from another union's box, the map store's own guard.
-function mapGetOrBoxDefaultMiss(def: i32, vr: i32, sh: i32): string {
-  if exprUnion(def, ibFnIx) && boxIntoOtherUnion(def, vr, mvValTyIxAt(sh)) {
-    return "map read union default from a box"
-  }
-  return ""
-}
-
-// The rep of map read receiver `rcv`: its global's cell or its operand.
-function rcvMapRep(rcv: MapRecvKey): i32 { return irBOpRep(rcv.mkLoc) }
-
-// Why a null-free union map value read under `??` at `rep` is not the plain mv arm's read, or "":
-// the read is the slot's box and the default boxes into it as `emitMapValDefault` does, never
-// from another union's box.
-function mapGetOrUnionMiss(
-  rcv: MapRecvKey,
-  def: i32,
-  rep: i32,
-  sh: i32,
-): string {
-  const mr = repNodeAt(rcvMapRep(rcv))
-  if !(mr is RMap) || mr.rmVal != rep { return "map read union rep" }
-  if exprUnion(def, ibFnIx) && boxIntoOtherUnion(def, rep, mvValTyIxAt(sh)) {
-    return "map read union default from a box"
-  }
-  return ""
-}
-
-// The rep map read `??` `ix` yields at, `rep` its type's: where that type's struct row records
-// another record, whose rep is the map's value rep `vr`, the value legacy holds there (the
-// storage-key row the rep keeps the type's own rep beside); else `rep`.
-function mapReadStoredRep(ix: i32, rep: i32, vr: i32): i32 {
-  return storedRowRep(nodeTyAt(ix, ibFnIx), rep, vr)
-}
-
-// `mapReadStoredRep` for a read of record type `t` at its rep `rep`.
+// The rep a map read of record type `t` yields at, `rep` its type's: where that type's struct row
+// records another record, whose rep is the map's value rep `vr`, that record's; else `rep`.
 function storedRowRep(t: i32, rep: i32, vr: i32): i32 {
   if (
     vr < 0
@@ -17088,33 +16743,10 @@ function storedRowRep(t: i32, rep: i32, vr: i32): i32 {
   return if repNodeOfTy(rowStoredTy(si)) == vr { vr } else { rep }
 }
 
-// The type `mapReadStoredRep`'s row records for read `ix`, or -1.
-function mapReadStoredTy(ix: i32): i32 {
-  return storedRowTy(nodeTyAt(ix, ibFnIx))
-}
-
 // The type the struct row of record type `t` records, or -1.
 function storedRowTy(t: i32): i32 {
   const si = if t >= 0 { structIndexOfTy(t) } else { -1 }
   return if si >= 0 && si < sTyIx.length { rowStoredTy(si) } else { -1 }
-}
-
-// The `R | null` type a bare read `ix` typed at a nullable record is held at, where the map's
-// value rep `val` is its slot `sh`'s stored record, or the record its struct row records
-// (`storedRowRep`); -1 for any other read.
-function mapGetStoredTy(ix: i32, sh: i32, rep: i32, val: i32): i32 {
-  const n = repNodeAt(rep)
-  if !(n is RNullable) || n.rnDisc != 1 || !(repNodeAt(n.rnInner) is RRecord) {
-    return -1
-  }
-  const t = recoveredReadTyOf(nodeTyAt(ix, ibFnIx))
-  if t < 0 || repNodeOfTy(t) != n.rnInner { return -1 }
-  const st = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
-  const vt = if st >= 0 && !irTyOpen(st) && repNodeOfTy(st) == val { st } else if storedRowRep(t, n.rnInner, val) == val { storedRowTy(t) } else { -1 }
-  if vt < 0 { return -1 }
-  const nt = mkNullableTy(vt)
-  const nn = repNodeAt(repNodeOfTy(nt))
-  return if nn is RNullable && nn.rnDisc == 1 && nn.rnInner == val { nt } else { -1 }
 }
 
 // Whether `l.get(i) ?? d`'s result rep `rep` is the element rep of `l`'s list, which the fused read
@@ -17128,570 +16760,207 @@ function listGetOrAtElem(n: BinExpr, rep: i32): boolean {
   return ln is RList && ln.rlsElem == rep
 }
 
-// Whether `l ?? d` over map read `l` is one the probe's fused read writes (`mapGetOr`'s arms);
-// any other is the IR's own `??` (`coalNative`), a read at its nullable value then its test.
-function mapGetOrFused(n: BinExpr, ix: i32): boolean {
-  const lhsIx = unwrapParen(n.binLeft)
-  if lhsIx < 0 { return false }
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) { return false }
-  // A read the checker narrowed out of a union value (`is`, `!= null`) holds a smaller union than
-  // the slot the fused read writes; it is the IR's own `??` over the narrowed read.
-  if coalLeftNarrowedFromUnion(n, ibFnIx) { return false }
-  const rk = coalResultKindOf(ix, ibFnIx)
-  const arm = mapGetOrArmOf(rd.idxArr, n.binRight, ibFnIx, rk)
-  if (
-    arm == "scalarBox"
-    || arm == "helper"
-    || arm == "i32"
-    || arm == "atom"
-    || arm == "sentinel"
-    || arm == "widen"
-  ) {
-    return true
-  }
-  if arm != "mv" { return false }
-  if mapGetOrMvPlain(rd.idxArr, n.binRight, ibFnIx) { return true }
-  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const uq = mapGetOrUnionScalarPlanOf(sh, n.binRight, rk)
-  if uq != null && uq.muKind >= 0 { return true }
-  return mapGetOrNicheStash(rd.idxArr, n.binRight, ibFnIx)
-    || mapGetOrUnionBoxOf(sh, n.binRight)
-}
-
-// `g[k] ?? d` along legacy's helper route, its plain `i32` read or its plain mv slot read
-// (`mapGetOrArmOf`, `mapGetOrMvPlain`): a map global read plainly and a key written as itself
-// (`mapKeyArmOf`); the helper's miss holds an i32 default, and a plain read's miss arm a default
-// that computes nothing ahead of the read.
-function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
-  let rep = repIn
-  const lhsIx = unwrapParen(n.binLeft)
-  if lhsIx < 0 { return irBMiss("map read") }
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) { return irBMiss("map read") }
-  const rk = coalResultKindOf(ix, ibFnIx)
-  const arm = mapGetOrArmOf(rd.idxArr, n.binRight, ibFnIx, rk)
-  if arm == "scalarBox" { return mapGetOrScalarBox(b, n, rd, ix, rep) }
-  const mv = arm == "mv" && mapGetOrMvPlain(rd.idxArr, n.binRight, ibFnIx)
-  // A `scalar | null` union value peels to its scalar, the default in the result's kind.
-  const uq = if arm == "mv" && !mv { mapGetOrUnionScalarPlanOf(
-    irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos),
-    n.binRight,
-    rk,
-  ) } else { null }
-  const mvu = uq != null && uq.muKind >= 0
-  const nz = arm == "mv"
-    && !mv
-    && !mvu
-    && mapGetOrNicheStash(rd.idxArr, n.binRight, ibFnIx)
-  const bx = arm == "mv"
-    && !mv
-    && !mvu
-    && !nz
-    && mapGetOrUnionBoxOf(
-    irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos),
-    n.binRight,
-  )
-  // An atom-valued map's read is the plain `i32` read; a nullable atom or boolean value's, its
-  // sentinel's. Each default is delivered at the read's rep, as `emitMonoMapDefault` writes it.
-  const at = arm == "atom"
-  const st = arm == "sentinel"
-  // A scalar value read at a wider number kind is widened in the hit arm (`mapGetOrWidenHead`).
-  const wd = arm == "widen"
-  if (
-    arm != "helper"
-    && arm != "i32"
-    && !at
-    && !st
-    && !wd
-    && !mv
-    && !mvu
-    && !nz
-    && !bx
-  ) {
-    return irBMiss("map read " + arm)
-  }
-  const inline = arm != "helper"
-  const ka = mapKeyArmOf(
-    rd.idxArr,
-    rd.idxIndex,
-    ibFnIx,
-    irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos),
-  )
-  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
-  const rp = repPrim(rep)
-  const uk = if uq != null { uq.muWide } else { -1 }
-  const repOk = if mvu { irBAtomKindRep(uk, rep) } else if wd { irBAtomKindRep(rk, rep) } else { rp == "i32"
-    || (arm == "i32" || arm == "helper") && rp == "bool"
-    || (at || st) && repHeldAsI32(rep)
-    || mv
-    || nz
-    || bx }
-  if !repOk { return irBMiss("map read rep") }
-  const rcv = mapRecvKeyHeldOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map read receiver",
-    !inline,
-  )
-  if rcv == null { return irBMiss(ibMiss) }
-  // A record no row records, read off a map holding it at its storage row, is that row's record.
-  rep = mapReadStoredRep(ix, rep, mapValRepOf(rcvMapRep(rcv)))
-  // The default is written in the miss arm: in place there, or as the body a fused read's arm holds.
-  const db: i32[] = []
-  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const ub = mv && mvValKindAt(sh) == "union"
-  const um = if ub { mapGetOrUnionMiss(rcv, n.binRight, rep, sh) } else { "" }
-  if um != "" { return irBMiss(um) }
-  if nz && !mapNicheReadsAt(rcvMapRep(rcv), rep) {
-    return irBMiss("map read niche rep")
-  }
-  if bx && !mapBoxReadsAt(rcvMapRep(rcv), rep) {
-    return irBMiss("map read box rep")
-  }
-  // The box arm's default is boxed into the slot's union, the map's value rep; where that is the
-  // boxed `T | null` of a non-null read, into the read's box, the same struct.
-  const bv0 = if bx { mapValRepOf(rcvMapRep(rcv)) } else { -1 }
-  const bn = if bv0 >= 0 { repNodeAt(bv0) } else { null }
-  const bv = if bv0 != rep && bn is RNullable && bn.rnDisc == 4 && bn.rnInner == rep { rep } else { bv0 }
-  const bm = if bx { mapGetOrBoxDefaultMiss(n.binRight, bv, sh) } else { "" }
-  if bm != "" { return irBMiss(bm) }
-  const dv: Opnd = if ub { deliver(db, n.binRight, rep, mvValTyIxAt(sh)) } else if bx { deliver(db, n.binRight, bv, mvValTyIxAt(sh)) } else if at || st { deliver(db, n.binRight, rep, -1) } else if inline { inlineDefault(db, n.binRight, rep) } else { oiOf(rep, 0) }
-  if ibMiss != "" { return dv }
-  if irBOpRep(dv) != (if bx { bv } else { rep }) {
-    return irBMiss("map read default rep")
-  }
-  const form = if wd { 9 } else if st { 6 } else if bx { 5 } else if nz { 4 } else if mvu { 3 } else if mv { 2 } else if inline { 1 } else { 0 }
-  // The mv slot's read is the map's value as itself: a read held at another rep (a record type no
-  // row records, read at its storage row) is one the map's own rep does not yet carry.
-  if form == 2 && mapValRepOf(rcvMapRep(rcv)) != rep {
-    return irBMiss("map read mv value rep")
-  }
-  if !defaultSelfContained(db, 0, dv) {
-    // A fused read's default is its out, so the box arm fuses only at the value's own rep.
-    if bx && bv != rep { return irBMiss("map read box default computes") }
-    return mapGetOrBox(
-      b,
-      db,
-      dv,
-      ix,
-      rep,
-      { prKey: rcv.mkKey, prForm: form },
-      rcv.mkLoc,
-      if rep != repIn { mapReadStoredTy(ix) } else { -1 },
-    )
-  }
-  for id in db { b.push(id) }
-  // The helper arm's default is a constant, the entry read's miss.
-  if form == 0 {
-    // Form 0 is the helper arm, which `mapGetOrArmOf` picks only where the route has its one value.
-    const hm = mapGetOrHelperRoute(rd.idxArr, n.binRight, ibFnIx, rk)
-    const ty = if rep != repIn { mapReadStoredTy(ix) } else { -1 }
-    return mapGetFound(
-      b,
-      rcv.mkLoc,
-      rcv.mkHeld,
-      rcv.mkKey,
-      rd.idxArr,
-      ix,
-      oiOf(repNodeOfTy(TY_I32), hm[0]),
-      rep,
-      ty,
-    )
-  }
-  const r: Rhs = {
-    mgLoc: rcv.mkLoc,
-    mgKey: rcv.mkKey,
-    mgAt: ix,
-    mgForm: form,
-    mgDef: dv,
-  }
-  // Held at the storage row it is read from, typed at that row's record (`mapReadStoredRep`).
-  if rep != repIn { return irBLetTempTy(b, r, ix, rep, mapReadStoredTy(ix)) }
-  // A read built at a destination's record, not its own type's rep, is typed at that record.
-  if repNodeAt(rep) is RRecord && repNodeOfTy(nodeTyAt(ix, ibFnIx)) != rep {
-    return irBLetTempTy(b, r, ix, rep, repTyOf(rep))
-  }
-  return irBLetTemp(b, r, ix, rep)
-}
-
-// A bare map read `m[k]` by legacy's arm (`mapGetArmOf`), its key written as itself: an mv slot's
-// ref value at its niche, or a mono-valued map read at the value's own rep.
+// A bare map read `m[k]` at Index node `ix`, at rep `rep`.
 export function mapGetBare(b: i32[], ix: i32, rep: i32): Opnd {
-  return mapGetAt(b, ix, rep, -1, ix != ib.irUnbankedRead, -1, false, false)
+  return mapGetAt(b, ix, rep, -1, false)
 }
 
-// `mapGetBare`, or under value-atom kind `box` (not -1) the read the box plan boxes into boxed
-// nullable `rep` (`mapScalar`), its miss the box's null; under `trap` the read `as!` makes of a
-// scalar value, trapping on a miss; under `whole` a union-valued map's box past its narrowing. The
-// temp is typed at `tempTy`, or where -1 the read's own.
+// Map read `m[k]` at Index node `ix`, at rep `rep` (typed `tempTy`, or as the read is where -1): the
+// find, then the entry's value, a miss the null `rep` holds. At a `rep` with no null the read is
+// narrowed past it, so the key is there: an entry of 0 traps at its element read, and first at its
+// own trap under `trap`, `as!`'s.
 function mapGetAt(
   b: i32[],
   ix: i32,
   rep: i32,
-  box: i32,
-  row: boolean,
   tempTy: i32,
   trap: boolean,
-  whole0: boolean,
 ): Opnd {
-  // A read at its storage is the value's box past its narrowing, as a `whole` read is.
-  const whole = whole0 || isStorageRead(ix)
   const rd = nodeAt(ix)
   if !(rd is Index) { return irBMiss("map get") }
-  const arm = mapGetArmOf(ix, ibFnIx)
+  const en = mapFind(b, rd, ix)
+  if en == null { return missKept() }
+  const vr = mapValRepOf(irBOpRep(en.enMap))
+  if trap {
+    const tb: i32[] = []
+    irBNode(tb, { tpWhy: 0 }, -1, ibNoValue, ix)
+    entryIf(b, en, tb, [], ix)
+    if ibMiss != "" { return missKept() }
+  }
+  const own = readTy(ix, rep)
+  const ty = if tempTy >= 0 { tempTy } else { own }
+  // A union's box read at a union is that box, whichever members the read is typed at, retagged
+  // from the map's union, noted here, where a delivery's holds a member under another tag.
+  if heldAsBox(vr) && heldAsBox(rep) {
+    const v = mapEntryVal(b, en, ix, rep, ty, true)
+    if tempTy < 0 { return v }
+    if v is OVar {
+      irBoxTyNote(ib, v.ov, mkNullableTy(mapEntryTy(en, ix, vr, -1)))
+    }
+    return unionRetagged(b, v, dstTyAt(rep, tempTy), ix)
+  }
+  if trap || placeNullOwn(rep) < 0 {
+    const v = mapEntryVal(
+      b,
+      en,
+      ix,
+      vr,
+      if vr == rep { ty } else { mapEntryTy(en, ix, vr, ty) },
+      false,
+    )
+    if ibMiss != "" || vr == rep { return v }
+    return mapValInto(b, v, ix, rep, ty)
+  }
+  if heldAsBox(vr) || placeNullOwn(vr) >= 0 {
+    const v = mapEntryVal(
+      b,
+      en,
+      ix,
+      vr,
+      if vr == rep { ty } else { mapEntryTy(en, ix, vr, ty) },
+      true,
+    )
+    if ibMiss != "" || vr == rep { return v }
+    return mapValInto(b, v, ix, rep, ty)
+  }
+  const nt = mkNullableTy(mapEntryTy(en, ix, vr, ty))
+  const nr = repNodeOfTy(nt)
+  const v = mapEntryVal(b, en, ix, nr, if nr == rep { ty } else { nt }, true)
+  if ibMiss != "" || nr == rep { return v }
+  if holeRetagNoted(nr, rep, true) {
+    return irDeliver(b, v, "retag", ix, rep, -1)
+  }
+  // A record stored at another row than its type's is read as it is stored, at that row.
+  if repNodeAt(vr) is RRecord && convertKindOf(v, rep, own, ix) < 0 { return v }
+  return irConvert(b, v, rep, own, ix)
+}
+
+// Map value `v`, read at node `ix` at the map's own rep, at the rep `rep` the read is narrowed to:
+// a union's box at the member it is known to hold, a nullable past its null, else converted.
+function mapValInto(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
+  const vr = irBOpRep(v)
+  const vn = repNodeAt(vr)
+  if heldAsBox(vr) {
+    if repNodeAt(rep) is RRecord { return recUnbox(b, v, ix, rep, ty) }
+    const nk = nicheReadKindAt(ix, ibFnIx)
+    if nk >= 0 && placeNullOwn(rep) >= 0 {
+      return nicheDeliver(b, v, nk, ix, rep)
+    }
+    if atomNullable(rep) { return nicheDeliver(b, v, NICHE_NUL_LIT, ix, rep) }
+    const ak = mapReadNarrowedAtomKind(ix, ibFnIx)
+    if ak >= 0 { return unboxAtomTemp(b, v, ak, ix, rep) }
+    const con = if repNodeAt(rep) is RList { RC_REF_LIST } else if repNodeAt(rep) is RMap { RC_MAP } else { -1 }
+    if con >= 0 {
+      return irDeliverRead(b, v, unboxContainer(ix, ibFnIx, con), ix, rep)
+    }
+  } else if vn is RNullable && vn.rnInner == rep {
+    return readNonNull(b, v, ix)
+  }
+  if vn is RRecord && convertKindOf(v, rep, ty, ix) < 0 { return v }
+  return irConvert(b, v, rep, ty, ix)
+}
+
+// A map's entry found for a key: map `enMap` and the entry's 1-based index `enIx`, 0 where the key
+// is absent, each a variable; `enShape` the map's shape.
+type MapEntry = { enMap: Opnd, enIx: Opnd, enShape: i32 }
+
+// The entry map read `rd` finds, its receiver and then its key evaluated once. Null on a miss.
+function mapFind(b: i32[], rd: Index, ix: i32): MapEntry | null {
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
+  if sh == -3 {
+    irBMiss("map get value type")
+    return null
+  }
   const rk = mapRecvKeyHeldOf(
     b,
     rd.idxArr,
     rd.idxIndex,
     "map get receiver",
-    arm == "helper" && box < 0 && !trap,
+    true,
   )
-  if rk == null { return irBMiss(ibMiss) }
-  const mr = irBOpRep(rk.mkLoc)
-  const m = repNodeAt(mr)
-  if !(m is RMap) { return irBMiss("map get receiver rep") }
-  // A union-valued map's read is its value's box, the null-tagged box on a miss. One narrowed to a
-  // record member no plan reads is the box read whole, then narrowed; legacy writes it through
-  // `emitExpr`, which banks the read's row whatever row a caller expecting the box passed.
-  let narrowTo = -1
-  let nicheTo = -1
-  // A literal-set member a union box holds as its string is unboxed to that string
-  // (`emitUnionUnboxTail` at the string kind), read as the string it is.
-  let strMember = false
-  if arm == "unionBox" {
-    // At its narrowing the read is unboxed to the member's scalar after (`narrowedMapReadOf`).
-    const nm = narrowedMapReadOf(ix, ibFnIx)
-    const na: NarrowedMapReadArm = if whole { "none" } else { nm.nmArm }
-    strMember = box < 0
-      && na == "unbox"
-      && nm.nmAk == 2
-      && repNodeAt(rep) is RAtom
-    const repOk = strMember
-      || match na {
-      // The read is the value's box, its miss the box's `null` tag; or that box held at the smaller
-      // union the read is narrowed to, as a local's is.
-      "none" => rep == m.rmVal
-        || repNodeAt(repBoxCore(rep)) is RBox && repBoxCore(rep) == repBoxCore(m.rmVal)
-        || heldAsBox(rep) && heldAsBox(m.rmVal) && repNodeOfTy(nodeTyAt(ix, ibFnIx)) == rep
-      // …to the member's scalar, or a function member's closure (the payload cast to its heap).
-      "unbox" => (repPrim(rep) != null || repNodeAt(rep) is RClosure)
-        && repNodeOfTy(nodeTyAt(ix, ibFnIx)) == rep
-      // …or to its container member, at the read's own type (`emitNarrowedMapReadTail`).
-      "container" => repNodeOfTy(nodeTyAt(ix, ibFnIx)) == rep
-      "nonNull" => false
-    }
-    if box < 0 && !repOk && !whole && repNodeAt(rep) is RRecord {
-      narrowTo = rep
-    }
-    // One narrowed to a literal set's `K | null` its box holds: the box read whole, then its
-    // niche read (`DNiche`), as a narrowed place prints (`nulLitNicheRead`).
-    if (
-      box < 0
-      && !repOk
-      && !whole
-      && na == "none"
-      && atomNullable(rep)
-      && heldAsBox(m.rmVal)
-    ) {
-      nicheTo = rep
-      narrowTo = rep
-    }
-    if (box >= 0 || !repOk) && narrowTo < 0 {
-      return irBMiss("map get union box rep")
-    }
-  }
-  // A scalar read typed at a boxed nullable its map's value rep is not (one arm of a union of
-  // maps) is the probe's own box at that value's kind, as the box plan's `mapScalar` writes it.
-  const sk = if box < 0
-    && arm != "unionBox"
-    && boxedNullable(rep)
-    && !mapGetRepOk(sh, m.rmVal, rep, rd.idxArr) { mapTyScalarBoxKind(repTyOf(mr)) } else { -1 }
-  const bk = if sk >= 0 { sk } else { box }
-  // A read the instance types without the null its map's value holds is the helper's value at
-  // that niche, as legacy reads it: a miss and a stored null are both its sentinel.
-  const plain = arm == "unionBox"
-    || bk >= 0
-    || mapGetRepOk(sh, m.rmVal, rep, rd.idxArr)
-  const nt = if plain { -1 } else { mapReadNicheTy(sh, m.rmVal, rep, rd.idxArr) }
-  const twTy = if plain || nt >= 0 { -1 } else { mapGetTwinTy(sh, m.rmVal, rep, rd.idxArr) }
-  const stTy = if plain || nt >= 0 || twTy >= 0 { -1 } else { mapGetStoredTy(ix, sh, rep, m.rmVal) }
-  const conv = !plain && nt < 0 && twTy < 0 && stTy < 0
-  const r: RMapGet = {
-    mtLoc: rk.mkLoc,
-    mtKey: rk.mkKey,
-    mtAt: ix,
-    mtBox: bk,
-    mtRow: row,
-    mtTrap: trap,
-    mtPrint: -1,
-    mtWhole: whole,
-  }
-  if narrowTo >= 0 {
-    const wr: Rhs = {
-      mtLoc: rk.mkLoc,
-      mtKey: rk.mkKey,
-      mtAt: ix,
-      mtBox: -1,
-      mtRow: true,
-      mtTrap: false,
-      mtPrint: -1,
-      mtWhole: true,
-    }
-    const wv = irBLetTempTy(b, wr, ix, m.rmVal, repTyOf(m.rmVal))
-    if ibMiss != "" { return wv }
-    if nicheTo >= 0 { return nicheDeliver(b, wv, NICHE_NUL_LIT, ix, nicheTo) }
-    return recUnbox(b, wv, ix, narrowTo, readTy(ix, narrowTo))
-  }
-  // Any other read is the map's value as stored, delivered at the read's rep by the one conversion;
-  // a tagged id's nullable read crossing to a closure is first the id's `i32 | null` box, so a
-  // miss keeps its null.
-  const ownTy = mkNullableTy(TY_I32)
-  const own = repNodeOfTy(ownTy)
-  const ownK = if conv
-    && box < 0
-    && repPrim(m.rmVal) == "i32"
-    && tagCrossOf(own, rep) != TAG_CROSS_NONE
-    && tagCrossTyNullable(ix) { mapTyScalarBoxKind(repTyOf(mr)) } else { -1 }
-  if ownK >= 0 {
-    const br: Rhs = {
-      mtLoc: rk.mkLoc,
-      mtKey: rk.mkKey,
-      mtAt: ix,
-      mtBox: ownK,
-      mtRow: row,
-      mtTrap: trap,
-      mtPrint: -1,
-      mtWhole: whole,
-    }
-    const bv = irBLetTempTy(b, br, ix, own, ownTy)
-    if ibMiss != "" { return bv }
-    return irConvert(b, bv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
-  }
-  if conv {
-    const sv = mapGetLet(
-      b,
-      r,
-      rk.mkHeld,
-      arm,
-      ix,
-      rd.idxArr,
-      m.rmVal,
-      repTyOf(m.rmVal),
-    )
-    if ibMiss != "" { return sv }
-    return irConvert(b, sv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
-  }
-  if strMember {
-    return mapGetLet(
-      b,
-      r,
-      rk.mkHeld,
-      arm,
-      ix,
-      rd.idxArr,
-      repNodeOfTy(TY_STR),
-      TY_STR,
-    )
-  }
-  if nt >= 0 {
-    return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, m.rmVal, nt)
-  }
-  // A read of a record held at another row's record is that row's, as `mapReadStoredRep`.
-  if stTy >= 0 {
-    return mapGetLet(
-      b,
-      r,
-      rk.mkHeld,
-      arm,
-      ix,
-      rd.idxArr,
-      repNodeOfTy(stTy),
-      stTy,
-    )
-  }
-  // A read at a twin of the value's rep is the value's own read, retagged.
-  if twTy >= 0 {
-    const v = mapGetLet(
-      b,
-      r,
-      rk.mkHeld,
-      arm,
-      ix,
-      rd.idxArr,
-      repNodeOfTy(twTy),
-      twTy,
-    )
-    if ibMiss != "" { return v }
-    return irDeliver(b, v, "retag", ix, rep, -1)
-  }
-  if bk < 0 && tempTy >= 0 {
-    return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, tempTy)
-  }
-  if bk < 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, -1) }
-  // The box is the union's own, typed at it where a narrowed re-read's node is the member's.
-  const bt = if tempTy >= 0 { tempTy } else if sk >= 0 { nodeTyAt(ix, ibFnIx) } else { holeBoxTyAt(ix, ibFnIx) }
-  if bt < 0 || repNodeOfTy(heldTy(bt)) != rep {
-    return irBMiss("map get box type")
-  }
-  return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, heldTy(bt))
-}
-
-// Bare map read `r` of receiver node `recvIx`, held at `rep` (typed at `ty`, or its own where -1): on
-// the `helper` arm, the shape's find into a local and the site read of its entry, a miss the read's empty value.
-function mapGetLet(
-  b: i32[],
-  r: RMapGet,
-  held: Opnd,
-  arm: MapGetArm,
-  ix: i32,
-  recvIx: i32,
-  rep: i32,
-  ty: i32,
-): Opnd {
-  if arm != "helper" || r.mtBox >= 0 || r.mtTrap {
-    return if ty >= 0 { irBLetTempTy(b, r, ix, rep, ty) } else { irBLetTemp(b, r, ix, rep) }
-  }
-  // The entry read owes no narrowing: the helper arm's receiver has no mv slot (`mapGetHelperShape`),
-  // and `narrowedMapReadOf` narrows only a read with one (`mapReadMvSlot`).
-  const miss = oiOf(repNodeOfTy(TY_I32), mapGetMissOf(recvIx, ibFnIx))
-  return mapGetFound(b, r.mtLoc, held, r.mtKey, recvIx, ix, miss, rep, ty)
-}
-
-// Receiver `loc` (map node `recvIx`) and key `key` read at node `ix`: the shape's find into a
-// fresh local, then the entry's value in receiver `held`, or the i32 `miss` (`RMapEntryRead`), at
-// `rep`. `held` is a variable (`mapRecvKeyHeldOf`), since the read takes the receiver again.
-function mapGetFound(
-  b: i32[],
-  loc: Opnd,
-  held: Opnd,
-  key: Opnd,
-  recvIx: i32,
-  ix: i32,
-  miss: Opnd,
-  rep: i32,
-  ty: i32,
-): Opnd {
+  if rk == null { return null }
   const i32r = repNodeOfTy(TY_I32)
   const fr: Rhs = {
     hoOp: MAP_OP_FIND,
-    hoRecv: recvIx,
-    hoArgs: [loc, key],
-    hoAt: ix,
+    hoShape: sh,
+    hoArgs: [rk.mkLoc, rk.mkKey],
     hoHit: false,
   }
   const ft = irBLetTempTy(b, fr, ix, i32r, TY_I32)
-  if ibMiss != "" { return ft }
-  const e = irVarNew(ib, i32r, TY_I32, "local", -1)
-  irBNode(b, { asDst: e, asSrc: ft }, -1, ibNoValue, ix)
-  if ibMiss != "" { return missKept() }
-  const er: Rhs = {
-    meLoc: held,
-    meEntry: ovOf(e),
-    meRecv: recvIx,
-    meMiss: miss,
-  }
-  return if ty >= 0 { irBLetTempTy(b, er, ix, rep, ty) } else { irBLetTemp(b, er, ix, rep) }
+  if ibMiss != "" { return null }
+  return { enMap: rk.mkHeld, enIx: heldInLocal(b, ft, ix), enShape: sh }
 }
 
-// The `V | null` type, `V` the type of an mv slot `sh`'s stored value rep `val`, where `val` is
-// the read rep `rep`'s inner apart only in closure openness (`holeRetagNoted`): the read is held
-// there, then retagged; -1 for any other read.
-function mapGetTwinTy(sh: i32, val: i32, rep: i32, recvIx: i32): i32 {
-  if sh < 0 { return -1 }
-  const n = repNodeAt(rep)
-  if !(n is RNullable) || n.rnDisc != 1 || n.rnInner == val { return -1 }
-  const vt = repTyOf(val)
-  if vt < 0 { return -1 }
-  const nt = mkNullableTy(vt)
-  const nr = repNodeOfTy(nt)
-  const nn = repNodeAt(nr)
-  if !(nn is RNullable) || nn.rnDisc != 1 || nn.rnInner != val { return -1 }
-  if !mapGetRepOk(sh, val, nr, recvIx) { return -1 }
-  return if holeRetagNoted(nr, rep, true) { nt } else { -1 }
+// The type of the value read at node `ix` of entry `en`'s map, whose rep is `vr`: the first at that
+// rep of the read's past its null, the map variable's value type, its slot's, `want`, the type the
+// value goes to, a closed one ahead of an open; else the rep's own.
+function mapEntryTy(en: MapEntry, ix: i32, vr: i32, want: i32): i32 {
+  const m = en.enMap
+  let open = -1
+  for t in [
+    nonNullTy(heldTy(exprTyOf(ix))),
+    if m is OVar && m.ov < ib.irVars.length { heldTy(tyMapValOf(ib.irVars[m.ov].vTy)) } else { -1 },
+    if en.enShape >= 0 { mvValTyIxAt(en.enShape) } else { -1 },
+    want,
+  ] {
+    if t >= 0 && repNodeOfTy(t) == vr {
+      if !irTyOpen(t) { return t }
+      open = t
+    }
+  }
+  return if open >= 0 { open } else { repTyOf(vr) }
 }
 
-// The value type of map `recvIx` where a read the instance types at rep `rep` is held at the
-// map's value rep `val`, the `boolean | null` niche of `rep`; -1 for any other read.
-function mapReadNicheTy(sh: i32, val: i32, rep: i32, recvIx: i32): i32 {
-  if sh >= 0 { return -1 }
-  const vn = repNodeAt(val)
-  if (!(vn is RNullable) || vn.rnInner != rep || !boolNullable(val)) {
-    return -1
-  }
-  const vt = tyMapValOf(nodeTyAt(recvIx, ibFnIx))
-  if vt < 0 || repNodeOfTy(vt) != val { return -1 }
-  return vt
-}
-
-// Whether a bare map read of `recvIx` (value rep `val`, shape `sh`) leaves rep `rep`: an mv
-// slot's ref value at its null niche, or recovered when the read is narrowed; a mono-valued map's
-// value as itself, or a `boolean` value at its nullable.
-function mapGetRepOk(sh: i32, val: i32, rep: i32, recvIx: i32): boolean {
-  // A `boolean`-valued map's miss reads `2`, the `boolean | null` sentinel, and an atom-valued map's
-  // `-1`, the `K | null` one (`mapGetMissOf`).
-  if sh < 0 {
-    if rep == val { return true }
-    // A read typed at the bare atom is narrowed past an atom value's `-1` null: the same bits.
-    const vn = repNodeAt(val)
-    if atomNullable(val) && vn is RNullable && vn.rnInner == rep { return true }
-    const bn = repNodeAt(rep)
-    if !(bn is RNullable) || bn.rnInner != val { return false }
-    const miss = mapGetMissOf(recvIx, ibFnIx)
-    return boolNullable(rep) && miss == 2 || atomNullable(rep) && miss == -1
-  }
-  const k = mvValKindAt(sh)
-  if k == null || k == "v128" || k == "union" { return false }
-  // A scalar slot's read at the value itself is narrowed past its null.
-  if k == "f64" || k == "i64" || k == "f32" { return rep == val }
-  const n = repNodeAt(rep)
-  // Narrowed, the read is the value, or the record inside a value that is itself a ref niche.
-  const vn = repNodeAt(val)
-  if !(n is RNullable) {
-    return rep == val || vn is RNullable && vn.rnDisc == 1 && vn.rnInner == rep
-  }
-  // A slot whose value is already a ref niche reads at that niche: a miss is its null.
-  return n.rnDisc == 1 && (n.rnInner == val || rep == val)
-}
-
-// A map read whose default computes, as `SCoalBox`'s fused map-read arm: the probe's shared head
-// and tail around the default body `db`, which writes the slotless out on the miss path.
-function mapGetOrBox(
+// The value at entry `en`, read at node `ix` at rep `rep` typed `ty`; under `nul` an absent key
+// reads as the null `rep` holds.
+function mapEntryVal(
   b: i32[],
-  db: i32[],
-  dv: Opnd,
+  en: MapEntry,
   ix: i32,
   rep: i32,
-  mp: MapProbe,
-  loc: Opnd,
-  outTy: i32,
+  ty: i32,
+  nul: boolean,
 ): Opnd {
-  const ty = if outTy >= 0 { outTy } else { outTyOf(ix, rep) }
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  const t = irVarNew(ib, rep, ty, "local", -1)
-  irBNode(db, { asDst: t, asSrc: dv }, -1, ibNoValue, ix)
+  const r: Rhs = {
+    meLoc: en.enMap,
+    meEntry: en.enIx,
+    meShape: en.enShape,
+    meNul: nul,
+  }
+  return repTempTy(b, r, ix, rep, ty)
+}
+
+// Bodies `miss` and `hit` run by whether entry `en` is absent.
+function entryIf(b: i32[], en: MapEntry, miss: i32[], hit: i32[], ix: i32) {
+  return voidIf(b, entryMissing(b, en, ix), miss, hit, ix)
+}
+
+// Bodies `yes` and `no` run by `c`.
+function voidIf(b: i32[], c: Opnd, yes: i32[], no: i32[], ix: i32) {
+  if ibMiss != "" { return 0 }
   irBNode(
     b,
     {
-      cbL: loc,
-      cbLB: [],
-      cbArm: "mapIndexGetOr",
-      cbNull: db,
-      cbOut: t,
-      cbAt: ix,
-      cbMap: mp,
-      cbIdx: null,
+      siCond: c,
+      siThen: yes,
+      siElse: no,
+      siOut: -1,
+      siElseKw: no.length > 0,
+      siJoin: noRefJoin(),
+      siJoinNul: false,
+      siAtDst: false,
     },
-    ty,
-    rep,
+    -1,
+    ibNoValue,
     ix,
   )
-  const o: Opnd = ovOf(t)
-  return o
+  return 0
+}
+
+// Whether entry `en` is absent.
+function entryMissing(b: i32[], en: MapEntry, ix: i32): Opnd {
+  const r: Rhs = { poOp: "eq", poArgs: [en.enIx, oiOf(irBOpRep(en.enIx), 0)] }
+  return irBLetTempTy(b, r, ix, ibBool, TY_BOOL)
 }
 
 // Whether operand `o`, built into `b` from `at` on, computes nothing ahead of its use: a variable or
@@ -17723,15 +16992,6 @@ function mapGlobalLet(b: i32[], recvIx: i32, g: i32): Opnd {
 // A map operation's receiver then key, as legacy reads them: receiver operand `mkLoc`; then key `mkKey`, which must not
 // reassign the receiver; `mkHeld` the receiver read again after the operation. Null on a miss.
 type MapRecvKey = { mkLoc: Opnd, mkKey: Opnd, mkHeld: Opnd }
-function mapRecvKeyOf(
-  b: i32[],
-  recvIx: i32,
-  keyIx: i32,
-  why: string,
-): MapRecvKey | null {
-  return mapRecvKeyHeldOf(b, recvIx, keyIx, why, false)
-}
-
 // `mapRecvKeyOf`; under `hold` a receiver no slot holds is first held in a fresh local (`mkHeld`), ahead of
 // the key, for a read that takes the receiver twice (`mapGetFound`); `mkLoc` reads it below the key.
 function mapRecvKeyHeldOf(
@@ -17741,92 +17001,91 @@ function mapRecvKeyHeldOf(
   why: string,
   hold: boolean,
 ): MapRecvKey | null {
-  const g = mapGlobalOf(recvIx)
   const recvAt = b.length
-  let loc0 = mapRecvLoc(b, recvIx, g, why)
-  if ibMiss != "" { return null }
-  if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
+  let loc0 = mapRecvLoc(b, recvIx, why)
   if ibMiss != "" { return null }
   let spilled = false
   if hold && loc0 is OVar && loc0.ov >= 0 && !readsAgain(loc0) {
-    const lv = irVarNew(ib, irBOpRep(loc0), ib.irVars[loc0.ov].vTy, "local", -1)
-    irBNode(b, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
+    const lv = mapHold(b, loc0, recvIx)
     if ibMiss != "" { return null }
     loc0 = ovOf(lv)
     spilled = true
   }
   const at = b.length
-  const k = mapKeyAt(b, recvIx, keyIx)
+  const k = mapKeyAt(
+    b,
+    recvIx,
+    keyIx,
+    irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos),
+  )
   if ibMiss != "" { return null }
-  // The held local is read below a key that holds a valued `if`, by the one lead rule.
-  if spilled {
-    const held: Opnd[] = [loc0]
-    if !stageLeadBelow(b, recvAt, at, held, recvIx) { return null }
-    return { mkLoc: held[0], mkKey: k, mkHeld: loc0 }
-  }
-  // A key that assigns the receiver's local has the receiver read before it: staged below the
-  // key's statements by the one lead rule.
-  // A held receiver is copied into a fresh local there instead, since the entry read reads it again.
-  const lead: Opnd[] = [loc0]
-  if mapRecvReassigned(b, at, loc0) {
-    if hold && loc0 is OVar && loc0.ov >= 0 {
-      const lv = irVarNew(
-        ib,
-        irBOpRep(loc0),
-        ib.irVars[loc0.ov].vTy,
-        "local",
-        -1,
-      )
+  // The receiver is read below a key that holds a valued `if` or assigns the receiver's local, by
+  // the one lead rule. Where the key assigns it, a held receiver is copied into a fresh local there,
+  // since the entry read reads it again.
+  if !spilled && hold && mapRecvReassigned(b, at, loc0) {
+    if loc0 is OVar && loc0.ov >= 0 {
       const one: i32[] = []
-      irBNode(one, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
+      const lv = mapHold(one, loc0, recvIx)
       if ibMiss != "" { return null }
-      insertAt(b, leadDefinedAt(b, loc0, recvAt, at), one[0])
+      const to = leadDefinedAt(b, loc0, recvAt, at)
+      let i = one.length - 1
+      while i >= 0 {
+        insertAt(b, to, one[i])
+        i = i - 1
+      }
       const kept: Opnd[] = [ovOf(lv)]
-      if !stageLeadBelow(b, recvAt, at + 1, kept, recvIx) { return null }
+      if !stageLeadBelow(b, recvAt, at + one.length, kept, recvIx) {
+        return null
+      }
       return { mkLoc: kept[0], mkKey: k, mkHeld: ovOf(lv) }
     }
-    if !stageLeadBelow(b, recvAt, at, lead, recvIx) { return null }
   }
-  const loc = lead[0]
-  return { mkLoc: loc, mkKey: k, mkHeld: loc }
+  const lead: Opnd[] = [loc0]
+  if !stageLeadBelow(b, recvAt, at, lead, recvIx) { return null }
+  return { mkLoc: lead[0], mkKey: k, mkHeld: loc0 }
 }
 
-// Map key `keyIx` of receiver `recvIx` as legacy writes it: a value key at its key type, a key the
-// atom hook converts at the receiver's atom key rep by the hook's arm, an atom key of a
-// string-keyed map as its member text, else as itself.
-function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32): Opnd {
-  // A value key is delivered at its key type, the rep its probe, hash and keys list read.
-  const vk = mapShapeKeyKind(irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos))
-  if vk >= MAP_KEY_VAL && mapValKeyTyOf(vk) >= 0 {
-    return deliver(b, keyIx, repNodeOfTy(mapValKeyTyOf(vk)), mapValKeyTyOf(vk))
+// Map `v`, read at `recvIx`, held in a fresh local declared at its slot's shape: at the first of
+// `v`'s own type and its map at its slot's value type and at its rep's that names that shape.
+function mapHold(b: i32[], v: OVar, recvIx: i32): i32 {
+  const t = if v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
+  const r = irBOpRep(v)
+  const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
+  const vt = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
+  let ty = t
+  for c in [
+    mapTyWithVal(t, repTyOf(mapValRepOf(r))),
+    if vt >= 0 { mapTyWithVal(t, vt) } else { -1 },
+    t,
+  ] {
+    if c >= 0 && mapShapeFoldSet(mapShapeOfTyPeeled(c)) == sh { ty = c }
   }
-  if exprPrePathWhy(keyIx, ibFnIx) == "pre-path atom hook" {
-    const kt = nodeMapKeyTyOf(unwrapParen(recvIx))
-    const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
-    if r >= 0 && repNodeAt(r) is RAtom { return deliver(b, keyIx, r, kt) }
-  }
-  // An atom key of a string-keyed map is decoded to its member text (`mapKeyArmOf`'s `atom`).
-  if (
-    mapKeyArmOf(
-      recvIx,
-      keyIx,
-      ibFnIx,
-      irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos),
-    )
-    == "atom"
-  ) {
-    return deliver(b, keyIx, repNodeOfTy(TY_STR), TY_STR)
-  }
-  return irBExpr(b, keyIx)
+  const hr = repNodeOfTy(ty)
+  const src = if hr == r { v } else { irDeliver(b, v, "retag", recvIx, hr, ty) }
+  const lv = irVarNew(ib, hr, ty, "local", -1)
+  irBNode(b, { asDst: lv, asSrc: src }, -1, ibNoValue, recvIx)
+  return lv
 }
 
-// A map operation's receiver other than global `g`: any expression read as a map, in place (a
-// variable, or the one temp its use writes, as legacy writes the receiver first); the immediate
-// none where `g` names the global, and miss `why` for any other receiver.
-function mapRecvLoc(b: i32[], recvIx: i32, g: i32, why: string): Opnd {
-  const none: Opnd = oiOf(ibNoValue, 0)
-  if recvIx < 0 || g >= 0 && irGlobalRepOf(ib, g) < 0 { return irBMiss(why) }
-  if g >= 0 { return none }
+// Map key `keyIx` of receiver `recvIx`, of shape `sh`, delivered at the map's key rep: a value key
+// at its key type, a string, an atom of a literal-set key type, or an `i32`.
+function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, sh: i32): Opnd {
+  const kk = mapShapeKeyKind(sh)
+  const kt = if kk >= MAP_KEY_VAL { mapValKeyTyOf(kk) } else if mapKeyIsStr(kk) { TY_STR } else { nodeMapKeyTyOf(unwrapParen(recvIx)) }
+  const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
+  // An open or absent key type names no rep, and the key is the i32 it is.
+  if kk < MAP_KEY_VAL && !mapKeyIsStr(kk) && !(repNodeAt(r) is RAtom) {
+    return irBExpr(b, keyIx)
+  }
+  return deliver(b, keyIx, r, kt)
+}
+
+// A map operation's receiver: a map global's read, or any expression read as a map, in place (a
+// variable, or the one temp its use writes); miss `why` for any other receiver.
+function mapRecvLoc(b: i32[], recvIx: i32, why: string): Opnd {
+  if recvIx < 0 { return irBMiss(why) }
+  const g = mapGlobalOf(recvIx)
+  if g >= 0 { return mapGlobalLet(b, recvIx, g) }
   const at = b.length
   const o = irBExpr(b, recvIx)
   if ibMiss != "" { return o }
@@ -19923,7 +19182,7 @@ function asMapOptBox(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if mk < 0 || !boxedNullable(rep) { return irBMiss("map cast box rep") }
   const ty = outTyOf(ix, rep)
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  return mapGetAt(b, unwrapParen(n.asObj), rep, mk, true, ty, false, false)
+  return mapGetAt(b, unwrapParen(n.asObj), rep, ty, false)
 }
 
 // `m[k] as! V` over a scalar-valued map (`asCastArmOf`'s `mapProbeTrap`), as `emitAsMapProbeTrap`
@@ -19936,7 +19195,7 @@ function asMapProbeTrap(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if repPrim(rep) == null { return irBMiss("map cast trap rep") }
   const ty = outTyOf(ix, rep)
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  return mapGetAt(b, rd, rep, -1, false, ty, true, false)
+  return mapGetAt(b, rd, rep, ty, true)
 }
 
 // `as?` at an instance whose operand it can never hit (`asCastArmOf`'s `instMiss`), as
@@ -20172,7 +19431,7 @@ function asNicheProp(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   const arm: CoalValArm = "asProp"
   irBNode(
     b,
-    { cbL: l, cbLB: lb, cbArm: arm, cbNull: nb, cbOut: t, cbAt: ix, cbMap: null },
+    { cbL: l, cbLB: lb, cbArm: arm, cbNull: nb, cbOut: t, cbAt: ix },
     ty,
     rep,
     ix,
@@ -21879,7 +21138,7 @@ function contIx(label: string): i32 {
 }
 
 // Whether map walk receiver `mr`'s operand rep `r` is one the walk's stash takes: a map, or a
-// nullable map the shared `mapRecvRefTail` recovers.
+// nullable map recovered to its map.
 function mapRecvRepOk(r: i32, mr: i32): boolean {
   const n = repNodeAt(r)
   if n is RMap { return true }
@@ -21896,35 +21155,98 @@ function mapWalkReadsValues(iter: i32): boolean {
   return c is Member && c.memProp == "values"
 }
 
-// A walk of a union of maps' box (`emitMapUnionFor`): per arm, the walk built over the arm's
-// payload variable, the iterable read as it and typed at the arm (`SArmWrite`).
+// Statement `n`'s body as its own node list, with `break` leaving to `brk` and `continue` to `cont`.
+function forInBody(n: ForIn, brk: i32, cont: i32, fb: i32[]) {
+  ibLoopName.push(n.fiLabel)
+  ibLoopBrk.push(brk)
+  ibLoopCont.push(cont)
+  const body = nodeAt(n.fiBody)
+  if body is Block {
+    stmtRun(fb, body.blkStmts)
+  } else {
+    stmt(fb, n.fiBody, NO_SIBS, -1)
+  }
+  ibLoopName.pop()
+  ibLoopBrk.pop()
+  ibLoopCont.pop()
+  return 0
+}
+
+// The box at `iter`, written once into a local of its own that each arm of a walk at `ix` reads.
+function walkBoxVar(b: i32[], iter: i32, ix: i32): i32 {
+  const v = irBExpr(b, iter)
+  if ibMiss != "" { return -1 }
+  const r = irBOpRep(v)
+  if !repIsBoxShaped(r) {
+    irBMiss("for in union box rep")
+    return -1
+  }
+  const u = irVarNew(ib, r, heldTy(nodeTyAt(iter, ibFnIx)), "local", -1)
+  irBNode(b, { asDst: u, asSrc: v }, -1, ibNoValue, ix)
+  return u
+}
+
+// Bodies `arms`, one per container type of `tys`, as a chain of tests of the tag in box variable
+// `u`; the last is untested, as the box holds one of them. With `out` at least 0 each arm ends by
+// writing it.
+function walkArmChain(
+  b: i32[],
+  u: i32,
+  tys: i32[],
+  arms: i32[][],
+  out: i32,
+  ix: i32,
+) {
+  let rest = arms[arms.length - 1]
+  let k = arms.length - 2
+  while k >= 0 {
+    const lk: i32[] = []
+    const o: Opnd = ovOf(u)
+    const c = irBLetTempTy(
+      lk,
+      { teV: o, teTag: listIsArmTag(tys[k]) },
+      ix,
+      ibBool,
+      TY_BOOL,
+    )
+    const link = sIf(c, arms[k], rest, out, true)
+    link.siAtDst = out >= 0 && repIsBoxShaped(ib.irVars[out].vRep)
+    irBNode(
+      lk,
+      link,
+      if out >= 0 { ib.irVars[out].vTy } else { -1 },
+      if out >= 0 { ib.irVars[out].vRep } else { ibNoValue },
+      ix,
+    )
+    rest = lk
+    k = k - 1
+  }
+  for x in rest { b.push(x) }
+  return 0
+}
+
+// A walk of a union of maps' box: per arm, the walk built over the arm's payload variable, the
+// iterable read as it and typed at the arm, its pair's value delivered into the value union.
 function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
   if ibArmRecvVar >= 0 { return skip("for in map union nested") }
   const arms = lmForUnionArms(n.fiIter, ibFnIx)
-  if mapUnionForKnownArm(n.fiIter) >= 0 {
-    return skip("for in map union known arm")
-  }
   const recv = unwrapParen(n.fiIter)
-  if recv < 0 || recv >= P.nodes.length || !(nodeAt(recv) is Ident) {
-    return skip("for in map union receiver")
-  }
-  const v = irBExpr(b, recv)
-  if ibMiss != "" { return 0 }
-  if (
-    !(v is OVar)
-    || v.ov < 0
-    || ib.irVars[v.ov].vKind == "temp" && !recvReadsAgain(recv)
-  ) {
-    return skip("for in map union receiver")
-  }
+  const u = walkBoxVar(b, recv, ix)
+  if u < 0 { return 0 }
   const pairTy = if n.fiVar2 != "" { mapUnionForPairTy(arms) } else { -1 }
   const bodies: i32[][] = []
-  const vars: i32[] = []
   for m in arms {
     const pr = repNodeOfTy(m)
-    if pr < 0 { return skip("for in map union arm") }
+    const heap = armHeapOf(m)
+    if pr < 0 || heap < 0 || listIsArmTag(m) < 0 {
+      return skip("for in map union arm")
+    }
     const pv = irVarNew(ib, pr, m, "local", -1)
     const ab: i32[] = []
+    const o: Opnd = ovOf(u)
+    const un: DUnbox = { duKind: -1, duHeap: heap, duNul: false }
+    const po = irDeliver(ab, o, un, ix, pr, m)
+    irBNode(ab, { asDst: pv, asSrc: po }, -1, ibNoValue, ix)
     const mark = luOvEnter(n.fiIter, m)
     ibArmRecvIx = recv
     ibArmRecvVar = pv
@@ -21934,16 +21256,8 @@ function forInMapUnion(b: i32[], n: ForIn, ix: i32) {
     luOvLeave(mark)
     if ibMiss != "" { return 0 }
     bodies.push(ab)
-    vars.push(pv)
   }
-  irBNode(
-    b,
-    { awV: v, awAt: ix, awArms: bodies, awVars: vars },
-    -1,
-    ibNoValue,
-    ix,
-  )
-  return 0
+  return walkArmChain(b, u, arms, bodies, -1, ix)
 }
 
 // A `for` statement along legacy's walk (`forInPlainWhy`, a hoisted one included): the list
@@ -21966,13 +21280,14 @@ function forInStmtAt(
   }
   // A walk of a collection nothing writes, read narrowed, walks a fresh empty one: no iteration.
   if unwrittenReadRowIn(n.fiIter, ibFnIx) >= 0 { return 0 }
-  const why = forInPlainWhy(n, ix, ibFnIx)
+  if luForUnionIter(n.fiIter, ibFnIx) { return forInListUnion(b, n, ix) }
   // A walk in an expression-position arm takes its node-pinned slots (`declSlotTake`), which
   // the lowering's declared slot names where the two agree.
-  const pinned = why == "pinned slot"
-    && declSlotPinned(ix) == declaredSlotOfDecl(n.fiDecl1)
-  if why == "list union" { return forInListUnion(b, n, ix) }
-  if why != "" && why != "hoisted" && !pinned { return skip("for in " + why) }
+  const pin = declSlotPinned(ix)
+  if pin >= 0 && pin != declaredSlotOfDecl(n.fiDecl1) {
+    return skip("for in pinned slot")
+  }
+  if listFitShadowIsRef(n.fiIter, ibFnIx) { return skip("for in shadow") }
   // Inside another unroll's copy the walk stays rolled, so nested unrolls do not multiply.
   if ibRangeImmAt.length == 0 {
     const cl = forInConstList(n, ibFnIx)
@@ -22006,10 +21321,7 @@ function forInStmtAt(
   const ln = repNodeAt(lr)
   const lpr = repPrim(lr)
   let er = -1
-  if ln is RList {
-    const se = elemPlaceRepAt(lr, ibFnIx)
-    er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
-  }
+  if ln is RList { er = walkElemRep(lr) }
   if lpr != null && lpr == "str" { er = repNodeOfTy(TY_I32) }
   if mr >= 0 { er = repNodeOfTy(elemOfIterableTyAt(n.fiIter, ibFnIx)) }
   if er < 0 { return skip("for in operand coercion") }
@@ -22023,7 +21335,10 @@ function forInStmtAt(
   // A held map's walk (`forInMapRecv`'s head) reads each value at the slot's rep, not the checked one's.
   const held = vals && hv < 0 && mr != n.fiIter
   const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
-  if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
+  // One tested to hold no null (`m is {[K]: V}`) is read past the slot's.
+  const mvn = if mvr >= 0 { repNodeAt(mvr) } else { null }
+  const past = mvn is RNullable && mvn.rnInner == er
+  if mvr >= 0 && !past && (held || mvn is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
   const keyCode = if keyRep >= 0 { valKeyWalkCode(mr, forInWalksMapValues(n.fiIter, ibFnIx)) } else { -1 }
   if keyRep >= 0 && !mapKeyRep(keyRep, keyCode) {
@@ -22031,7 +21346,9 @@ function forInStmtAt(
   }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
     const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
-    if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
+    if !past && er != mapWalkValRep(mrep) {
+      return skip("for in map element rep")
+    }
   }
   const v = irBLoopVar(n.fiDecl1, er, if hv >= 0 { hv } else { repTyOf(er) })
   if v < 0 || ib.irVars[v].vRep != er { return skip("for in variable rep") }
@@ -22041,39 +21358,39 @@ function forInStmtAt(
   // A second name binds a sequence's index, an i32, or a map's value at its type's rep
   // (`forInBindTy`): legacy's walk writes either into the pair slot, which the body reads.
   let v2 = -1
+  // Inside a union of maps' arm walk the arm's own value is delivered into the value union the name
+  // holds.
+  let raw = -1
   if n.fiVar2 != "" {
-    // Inside a union of maps' arm walk the value is boxed into the value union the name holds.
-    const pr = repNodeOfTy(
-      if walkPair >= 0 { walkPair } else { forInBindTy(readContainerTyAt(n.fiIter, ibFnIx), true) },
-    )
+    const pt = forInBindTy(readContainerTyAt(n.fiIter, ibFnIx), true)
+    const pr = repNodeOfTy(if walkPair >= 0 { walkPair } else { pt })
     if mr < 0 && pr != repNodeOfTy(TY_I32) { return skip("for in pair rep") }
     v2 = irBLoopVar(n.fiDecl2, pr, repTyOf(pr))
     if v2 < 0 || ib.irVars[v2].vRep != pr {
       return skip("for in pair variable rep")
     }
+    if walkPair >= 0 && repNodeOfTy(pt) != pr {
+      raw = irVarNew(ib, repNodeOfTy(pt), pt, "local", -1)
+    }
   }
   const brk = labelNew()
   const cont = labelNew()
-  ibLoopName.push(n.fiLabel)
-  ibLoopBrk.push(brk)
-  ibLoopCont.push(cont)
   const fb: i32[] = []
-  const body = nodeAt(n.fiBody)
-  if body is Block {
-    stmtRun(fb, body.blkStmts)
-  } else {
-    stmt(fb, n.fiBody, NO_SIBS, -1)
+  if raw >= 0 {
+    const ro: Opnd = ovOf(raw)
+    const rt = ib.irVars[raw].vTy
+    const w = walkElemInto(fb, ro, rt, ib.irVars[v2].vRep, walkPair, ix)
+    if ibMiss != "" { return 0 }
+    irBNode(fb, { asDst: v2, asSrc: w }, -1, ibNoValue, ix)
   }
-  ibLoopName.pop()
-  ibLoopBrk.pop()
-  ibLoopCont.pop()
+  forInBody(n, brk, cont, fb)
   if ibMiss != "" { return 0 }
   irBNode(
     b,
     {
       xfList: l,
       xfVar: v,
-      xfVar2: v2,
+      xfVar2: if raw >= 0 { raw } else { v2 },
       xfBody: fb,
       xfAt: ix,
       xfBrk: brk,
@@ -22083,7 +21400,10 @@ function forInStmtAt(
       xfVals: vals,
       xfKeyRep: keyRep,
       xfKeyCode: keyCode,
-      xfLu: false,
+      xfRow: if mr >= 0 { irMapRecvShapeOf(mr, ibFnIx, ibFnPos) } else if ln is RList && eqRepKind(lr) == LBK_REF { refListSlotOfExpr(n.fiIter, ibFnIx) } else { -1 },
+      xfPairVal: v2 >= 0 && forInPairIsMapVal(n.fiIter, ibFnIx),
+      xfSnap: mr >= 0 && mr != n.fiIter,
+      xfHoist: if ln is RList { forInHoistOf(n, ibFnIx) } else { "none" },
     },
     -1,
     ibNoValue,
@@ -22092,68 +21412,153 @@ function forInStmtAt(
   return 0
 }
 
-// A walk of a union of lists' box (`luForWalkPlanOf`), the body built once: the lowering reads each
-// element off the arm the box holds, boxed into the element union or converted to the flat kind.
-function forInListUnion(b: i32[], n: ForIn, ix: i32) {
-  const lp = luForWalkPlanOf(n, ibFnIx)
-  if lp.lbWhy != "" { return skip("for in list union arm") }
-  const l = irBExpr(b, n.fiIter)
-  if ibMiss != "" { return 0 }
-  if !(repNodeAt(irBOpRep(l)) is RBox) {
-    return skip("for in list union box rep")
+// The rep a walk of list rep `lr` reads each element at: a sub-word element widened to an i32.
+function walkElemRep(lr: i32): i32 {
+  const e = elemPlaceRepAt(lr, ibFnIx)
+  return if repSubWord(e) { repNodeOfTy(TY_I32) } else { e }
+}
+
+// Value `v`, of type `t`, of a container arm delivered at the walk's element type `et` of rep `dst`:
+// an atom as its string first, a reference that may be null under its own tag or the null's, and a
+// number a literal set `et` holds narrowed to it.
+function walkElemInto(
+  b: i32[],
+  v: Opnd,
+  t: i32,
+  dst: i32,
+  et: i32,
+  ix: i32,
+): Opnd {
+  const r = irBOpRep(v)
+  if r == dst { return irConvert(b, v, dst, et, ix) }
+  const texts = tyLitMemberTexts(t)
+  if texts.length > 0 {
+    const st = if atomNullable(r) { mkNullableTy(TY_STR) } else { TY_STR }
+    const op: DAtomStr = { dsTexts: texts, dsNul: atomNullable(r) }
+    const w = irDeliver(b, v, op, ix, repNodeOfTy(st), st)
+    return walkElemInto(b, w, st, dst, et, ix)
   }
+  if !heldAsBox(dst) || heldAsBox(r) {
+    // A number read off an arm stored wider than the literal set, or apart from it.
+    const sk = numKindOf(r)
+    const dk = numKindOf(dst)
+    if sk > 0 && dk > 0 && !numWidensExactly(sk, dk) {
+      const op: DWiden = { dwSrc: sk, dwDst: dk, dwBack: false }
+      return irDeliver(b, v, op, ix, dst, et)
+    }
+    return irConvert(b, v, dst, et, ix)
+  }
+  const n = repNodeAt(r)
+  if repPrim(r) == "str" || n is RNullable && n.rnDisc == 1 {
+    const nul = n is RNullable
+    const e = nonNullTy(t)
+    const tag = isArmTagOfTy(e)
+    const op: DBox = {
+      dxArm: if nul { "nulRef" } else { "atom" },
+      dxKind: if !nul { 2 } else if tag >= 0 { tag } else { recArmTagIn(e, et) },
+      dxSrc: -1,
+      dxSelf: false,
+      dxTexts: [],
+      dxAt: -1,
+      dxFree: false,
+    }
+    return irDeliver(b, v, op, ix, dst, et)
+  }
+  return irConvert(b, v, dst, et, ix)
+}
+
+// What the list box variable `u` holds, read by its arm of `tys`: its length where `et` is -1, else
+// its element at cursor `cur`, delivered at the walk's element type `et`.
+function walkArmReads(
+  b: i32[],
+  u: i32,
+  tys: i32[],
+  cur: Opnd,
+  et: i32,
+  ix: i32,
+): Opnd {
+  const len = et < 0
+  const ty = if len { TY_I32 } else { et }
+  const rep = repNodeOfTy(ty)
+  const out = irVarNew(ib, rep, ty, "local", -1)
+  const arms: i32[][] = []
+  for m in tys {
+    const ab: i32[] = []
+    const o: Opnd = ovOf(u)
+    const vr = if len { rep } else { walkElemRep(repNodeOfTy(m)) }
+    const r: Rhs = { aeV: o, aeIx: cur, aeTy: m, aeLen: len }
+    const v = irBLetTempTy(ab, r, ix, vr, repTyOf(vr))
+    const w = if len { v } else { walkElemInto(ab, v, tyArrayElemIx(m), rep, et, ix) }
+    if ibMiss != "" { return w }
+    irBNode(ab, { asDst: out, asSrc: w }, -1, ibNoValue, ix)
+    arms.push(ab)
+  }
+  walkArmChain(b, u, tys, arms, out, ix)
+  const oo: Opnd = ovOf(out)
+  return oo
+}
+
+// A walk of a union of lists' box, the body built once: each trip reads the length and the element
+// off the arm the box holds, the element delivered into the element union.
+function forInListUnion(b: i32[], n: ForIn, ix: i32) {
+  const arms = ctnArmsAt(nodeTyAt(n.fiIter, ibFnIx))
   const et = luForWalkElemTy(n, ibFnIx)
   const er = repNodeOfTy(et)
-  // A box walk binds the element union's box; a flat one the scalar or string each element becomes.
-  const elemOk = if lp.lbPlan.destKind == "union" { repNodeAt(er) is RBox || boxedNullable(er) } else { repPrim(er) != null }
-  if !elemOk { return skip("for in list union element rep") }
+  if er < 0 { return skip("for in list union element") }
+  for m in arms {
+    if !listArmWalks(m) { return skip("for in list union arm") }
+  }
+  const u = walkBoxVar(b, n.fiIter, ix)
+  if u < 0 { return 0 }
   const v = irBLoopVar(n.fiDecl1, er, et)
   if v < 0 || ib.irVars[v].vRep != er { return skip("for in variable rep") }
+  const ri = repNodeOfTy(TY_I32)
   let v2 = -1
   if n.fiVar2 != "" {
-    const pr = repNodeOfTy(TY_I32)
-    v2 = irBLoopVar(n.fiDecl2, pr, TY_I32)
-    if v2 < 0 || ib.irVars[v2].vRep != pr {
+    v2 = irBLoopVar(n.fiDecl2, ri, TY_I32)
+    if v2 < 0 || ib.irVars[v2].vRep != ri {
       return skip("for in pair variable rep")
     }
   }
+  const iv = irVarNew(ib, ri, TY_I32, "local", -1)
+  const i: Opnd = ovOf(iv)
+  irBNode(b, { asDst: iv, asSrc: oiOf(ri, 0) }, -1, ibNoValue, ix)
   const brk = labelNew()
-  const cont = labelNew()
-  ibLoopName.push(n.fiLabel)
-  ibLoopBrk.push(brk)
-  ibLoopCont.push(cont)
-  const fb: i32[] = []
-  const body = nodeAt(n.fiBody)
-  if body is Block {
-    stmtRun(fb, body.blkStmts)
-  } else {
-    stmt(fb, n.fiBody, NO_SIBS, -1)
-  }
-  ibLoopName.pop()
-  ibLoopBrk.pop()
-  ibLoopCont.pop()
-  if ibMiss != "" { return 0 }
+  const top = labelNew()
+  const lb: i32[] = []
+  const l = walkArmReads(lb, u, arms, i, -1, ix)
+  const c = irBLetTempTy(
+    lb,
+    { poOp: "le", poArgs: [l, i] },
+    ix,
+    ibBool,
+    TY_BOOL,
+  )
+  const exit: IrNode = { brLabel: brk, brHas: false, brVal: c }
   irBNode(
-    b,
-    {
-      xfList: l,
-      xfVar: v,
-      xfVar2: v2,
-      xfBody: fb,
-      xfAt: ix,
-      xfBrk: brk,
-      xfCont: cont,
-      xfMap: -1,
-      xfMapNonNull: false,
-      xfVals: false,
-      xfKeyRep: -1,
-      xfKeyCode: -1,
-      xfLu: true,
-    },
+    lb,
+    sIf(c, [irNodeNew(ib, exit, -1, ibNoValue, ix)], [], -1, false),
     -1,
     ibNoValue,
     ix,
   )
+  const e = walkArmReads(lb, u, arms, i, et, ix)
+  if ibMiss != "" { return 0 }
+  irBNode(lb, { asDst: v, asSrc: e }, -1, ibNoValue, ix)
+  if v2 >= 0 { irBNode(lb, { asDst: v2, asSrc: i }, -1, ibNoValue, ix) }
+  const nx = irBLetTempTy(
+    lb,
+    { poOp: "add", poArgs: [i, oiOf(ri, 1)] },
+    ix,
+    ri,
+    TY_I32,
+  )
+  irBNode(lb, { asDst: iv, asSrc: nx }, -1, ibNoValue, ix)
+  forInBody(n, brk, top, lb)
+  if ibMiss != "" { return 0 }
+  irBNode(lb, { brLabel: top, brHas: false, brVal: c }, -1, ibNoValue, ix)
+  const lp = irNodeNew(ib, { lpLabel: top, lpBody: lb }, -1, ibNoValue, ix)
+  irBNode(b, { bkLabel: brk, bkBody: [lp], bkOut: -1 }, -1, ibNoValue, ix)
   return 0
 }
 
@@ -23484,16 +22889,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
       unwrapParen(n.letInit),
       ib.irVars[v].vRep,
       ib.irVars[v].vTy,
-    ) } else if letNulMapReadUnionBox(ix, ibFnIx) { mapGetAt(
-      b,
-      unwrapParen(n.letInit),
-      ib.irVars[v].vRep,
-      -1,
-      false,
-      -1,
-      false,
-      false,
-    ) } else if letCellNulArmUnbox(ix, n.letInit, ib.irVars[v].vRep) { armUnboxTemp(b, n.letInit, ib.irVars[v].vRep, ib.irVars[v].vTy, true) } else if letIsArmCell(ix) { variantCoerced(
+    ) } else if letNulMapReadUnionBox(ix, ibFnIx) { mapGetAt(b, unwrapParen(n.letInit), ib.irVars[v].vRep, ib.irVars[v].vTy, false) } else if letCellNulArmUnbox(ix, n.letInit, ib.irVars[v].vRep) { armUnboxTemp(b, n.letInit, ib.irVars[v].vRep, ib.irVars[v].vTy, true) } else if letIsArmCell(ix) { variantCoerced(
       b,
       n.letInit,
       ib.irVars[v].vRep,
@@ -25205,9 +24601,7 @@ function globalInitSrc(
   // A union cell is the box, its initializer boxed at the binding's union type as legacy's
   // `emitUnionBoxOwed` writes it.
   const ut = if arm == "unionBox" { letBindingUnionTy(gst, -1) } else { -1 }
-  // A bare `const t = m[k]` over a union-valued map reads the value's box past `emitExpr`, its
-  // miss the null-tagged box (`emitMapGetUnionBox`), banking no element-read row, as a local's does.
-  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, false, -1, false, false) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
+  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, false) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
   if ibMiss != "" || irBOpRep(v) == rep { return v }
   return irConvertStored(
     b,
@@ -26598,18 +25992,6 @@ function nulSentinelStore(b: i32[], x: i32, er: i32): Opnd {
   if ibMiss != "" { return e }
   if effs.length == 0 { return two }
   return irBLetTempTy(b, { aeEff: effs, aeV: two, aeAt: x }, x, er, TY_I32)
-}
-
-// Whether `v` is the whole-box read of map read `ix` (`mapBoxValTyAt`'s build).
-function tempIsWholeMapRead(v: Opnd, ix: i32): boolean {
-  if !(v is OVar) || v.ov < 0 { return false }
-  for n in ib.irNodes {
-    if n is SLet && n.lDst == v.ov {
-      const r = n.lRhs
-      return r is RMapGet && r.mtWhole && r.mtAt == unwrapParen(ix)
-    }
-  }
-  return false
 }
 
 // Whether the nodes built into `b` from `at` are temps alone, the last of them value `v`, which the

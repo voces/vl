@@ -2508,10 +2508,10 @@ export class Interp {
       const mv = c === undefined ? v : this.mapHandle(v, undefined, c);
       if (c !== undefined) mapTy.set(mv, c);
       mapArm.delete(mv);
-      const es = [...mv.m.values()];
-      mv.m.clear();
-      for (const [k, x] of es) {
+      // A key that keeps its identity keeps its place, so a walk of the map does not visit it again.
+      for (const [id, [k, x]] of [...mv.m]) {
         const ck = this.convert(k, r.key, env, depth + 1);
+        if (keyOf(ck) !== id) mv.m.delete(id);
         mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
       }
       return mv;
