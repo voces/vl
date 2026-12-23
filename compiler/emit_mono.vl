@@ -6339,7 +6339,7 @@ function monoAnnIsUnion(annIx: i32): boolean {
 
 // Binds each type parameter of `fn` still unbound that the elaboration's instance for call
 // `callIx` binds to the type of the parameter it is inferred from (`elabCallSeedBind`), as that
-// parameter is bound here: its own type parameter's binding, or its pin when un-annotated.
+// parameter is bound here: its own type parameter's binding, else its pin.
 function monoBindSeededTyParams(
   fn: FuncDecl,
   decl: i32,
@@ -6362,7 +6362,10 @@ function monoBindSeededTyParams(
     if ann != "" {
       nm = monoBindOf(tvN, tvV, ann)
       t = monoBindTyOf(tvN, tvT, ann)
-    } else if j >= 0 && monoParamUnannotated(fn.fnParams[j]) {
+    }
+    if nm == ""
+      && j >= 0
+      && (ann != "" || monoParamUnannotated(fn.fnParams[j])) {
       nm = if j < pinned.length { pinned[j] } else { "" }
       t = if j < pinTys.length { pinTys[j] } else { -1 }
     }
@@ -20542,27 +20545,6 @@ function monoSeedTyParams(
   return 0
 }
 
-// Whether a function slot of type `t` hands back values of type parameter `tp` from parameters the
-// bindings `bound` close: those values fix `tp`, so no default stands where another slot takes it.
-function monoSlotYields(
-  t: i32,
-  tp: string,
-  fn: FuncDecl,
-  bound: string[],
-): boolean {
-  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(f is TyFunc) || !tyMentionsTyVarNamed(f.fnRet, tp) { return false }
-  let fed = false
-  for q in fn.fnTyParams {
-    for p in f.fnParamTypes {
-      if !tyMentionsTyVarNamed(p, q) { continue }
-      if !strListHas(bound, q) { return false }
-      fed = true
-    }
-  }
-  return fed
-}
-
 // Default-binds each type parameter of `fn` still unbound whose every mentioning parameter is
 // a function slot handed a generic function value, as `monoDefaultUnboundTyParams` does for one
 // no parameter names: no argument closes it, and those values are instanced at whatever binds.
@@ -20576,13 +20558,11 @@ function monoDefaultTyParamsOnlyGenFns(
   tvT: i32[],
   callIx: i32,
 ) {
-  const seeded = tvN.slice(0, tvN.length)
   for tp in fn.fnTyParams {
     const one: string[] = [tp]
     if !strListHas(tvN, tp) {
       let named = 0
       let open = true
-      let yields = false
       let i = 0
       while i < args.length && i < params.length {
         const p = nodeAt(params[i])
@@ -20590,9 +20570,6 @@ function monoDefaultTyParamsOnlyGenFns(
           if p.parType >= 0 {
             if monoAnnHasTyParam(p.parType, -1, one) {
               named = named + 1
-              if monoSlotYields(nodeTyIxOf(p.parType), tp, fn, seeded) {
-                yields = true
-              }
               if !monoAnnIsFnSlot(p.parType) || !monoArgIsGenFn(args[i], ctx) {
                 open = false
               }
@@ -20605,7 +20582,6 @@ function monoDefaultTyParamsOnlyGenFns(
       if (
         named > 0
         && open
-        && !(yields && named > 1)
         && !monoRetMentions(fn, one)
         && !elabTyParamReachesSpelling(fn.fnBody, one, seen)
       ) {
@@ -21730,11 +21706,6 @@ function monoPinAnnotatedParam(
       pinned.push(tyToStr(setTy))
       pinTys.push(setTy)
       pinOwn.push(setTy)
-      if !strListHas(tvN, tp) {
-        tvN.push(tp)
-        tvV.push(tyToStr(setTy))
-        monoTvTyLast(tvN, tvT, setTy)
-      }
       return 0
     }
     // A list of a tagged set's ids handed to `T[]` is pinned at the i32 list it is stored as.

@@ -475,6 +475,7 @@ import {
   bgWidenNameAt,
   bgWidenTyAt,
   bindExplicitTyArgs,
+  bindGenAtSig,
   bindGenFnParamUnionArms,
   bindGenFnRetUnionArm,
   bindGenInnerUnionArms,
@@ -1933,6 +1934,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     ix,
     cfn,
     calleeOwnTyParams(cfn, n.callFn),
+    params,
     args,
     vNames,
     vTys,
@@ -2127,6 +2129,72 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   return cRetTy
 }
 
+// Whether type `t` names one of the type variables `tvs`.
+function tyNamesAny(t: i32, tvs: string[]): boolean {
+  for v in tvs {
+    if tyMentionsTyVarNamed(t, v) { return true }
+  }
+  return false
+}
+
+// Binds each of the callee's own type parameters `calleeTps` still bound to one of `own`, the type
+// variables of the functions its arguments name, that a function argument's result gives: that
+// function's result at the types the call binds its parameters to, to a fixed point.
+function callFedTyParams(
+  calleeTps: string[],
+  own: string[],
+  params: i32[],
+  args: i32[],
+  vNames: string[],
+  vTys: i32[],
+) {
+  let grew = true
+  while grew {
+    grew = false
+    for pt, j in params {
+      const slot = if pt >= 0 && j < args.length { tyAt(pt) } else { null }
+      const at = if j < args.length { nodeTyOf(args[j]) } else { -1 }
+      const f = if at >= 0 { tyAt(at) } else { null }
+      if !(slot is TyFunc) || !(f is TyFunc) || slot.fnRet < 0 || f.fnRet < 0 {
+        continue
+      }
+      if slot.fnParamTypes.length != f.fnParamTypes.length { continue }
+      const names: string[] = []
+      const tys: i32[] = []
+      for v, i in vNames {
+        if !tyNamesAny(vTys[i], own) { names.push(v); tys.push(vTys[i]) }
+      }
+      const pins: i32[] = []
+      let open = false
+      for q in slot.fnParamTypes {
+        for tp in calleeTps {
+          if tyMentionsTyVarNamed(q, tp) && !strListHas(names, tp) {
+            open = true
+          }
+        }
+        pins.push(substTyDeep(q, names, tys))
+      }
+      if open { continue }
+      const an: string[] = []
+      const aty: i32[] = []
+      bindGenAtSig(at, pins, -1, an, aty)
+      const ret = widenLitTy(substTyDeep(f.fnRet, an, aty))
+      if tyNamesAny(ret, own) || tyHoldsHole(ret) { continue }
+      const rn: string[] = []
+      const rt: i32[] = []
+      bindGenWalk(slot.fnRet, ret, rn, rt)
+      for r, b in rn {
+        const i = strListIndexOf(vNames, r)
+        if i >= 0 && strListHas(calleeTps, r) && tyNamesAny(vTys[i], own) {
+          vTys[i] = rt[b]
+          grew = true
+        }
+      }
+    }
+  }
+  return 0
+}
+
 // Binds at the unbound default each of the callee's own type parameters `calleeTps` still
 // bound to a bare type variable of a generic function an argument names: nothing binds a generic
 // handed only to an open slot, so the call's row records the instance its argument is built at.
@@ -2134,12 +2202,14 @@ function callDefaultArgTyParams(
   ix: i32,
   cfn: Node,
   calleeTps: string[],
+  params: i32[],
   args: i32[],
   vNames: string[],
   vTys: i32[],
 ): i32 {
   const own: string[] = []
   const holeNames: string[] = []
+  const aliased: string[] = []
   let ownLam = false
   for a in args {
     const ax = parenPeelIx(a)
@@ -2147,6 +2217,20 @@ function callDefaultArgTyParams(
     if d < 0 && ax >= 0 && ax < P.nodes.length && nodeAt(ax) is FuncDecl {
       d = ax
       ownLam = true
+    }
+    // One read through a `const` has its variables closed by a function argument's result alone:
+    // they take no default here.
+    const xn = if d < 0 && ax >= 0 && ax < P.nodes.length { nodeAt(ax) } else { null }
+    const al = if xn is Ident { identFnAliasOf(ax) } else { -1 }
+    const lam = if al >= 0 { al } else if xn is Ident { constLambdaOf(xn, ax) } else { -1 }
+    const ln = if lam >= 0 { nodeAt(lam) } else { null }
+    if ln is FuncDecl {
+      for tp in ln.fnTyParams {
+        if !strListHas(tpEnvNames, tp) { aliased.push(tp) }
+      }
+      for _, pi in ln.fnParams {
+        aliased.push(paramHoleName(ln.fnName, lam, pi))
+      }
     }
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(0) }
     if dn is FuncDecl {
@@ -2165,6 +2249,7 @@ function callDefaultArgTyParams(
       }
     }
   }
+  callFedTyParams(calleeTps, [...own, ...aliased], params, args, vNames, vTys)
   if own.length == 0 { return 0 }
   let i = 0
   while i < vTys.length {

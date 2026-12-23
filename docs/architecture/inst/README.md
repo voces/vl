@@ -262,16 +262,17 @@ define an instance.
   so its liveness is banked before the units run, and a call or name in it is neither checked nor
   instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
   the value keys and the per-call facts).
-- **A call's closed types come from its key.** Mono pins each type parameter of a call to a
-  declared generic at its binding in the callee key the call's check recorded under the caller's key
+- **A call's closed types come from its key.** Mono pins each type parameter of a call to a declared
+  generic at its binding in the callee key the call's check recorded under the caller's key
   (`elabCallInstFrom`), and each parameter at its type at that key (`instKeyParamTy`,
   `elabCallHoleParamTy`): its `$rep.<i>` storage entry where the key has one, else the annotation or
-  hole under its bindings, an encloser's type parameter read at the caller's key. A call the check
-  left with no key is keyed once its arguments, passed by position, close where its callee writes no
-  type parameters (`elabKeylessCalls`); an unwritten list's default keys no call. Where a function
-  argument leaves a declared generic's key undecided, the key or bind row gives every other type
-  parameter (`instKeyOrRowBindTy`). Outside that gap an argument's storage type (`monoArgPinTyAt`)
-  only decides its pin's kind. A call handed one at another record row returns at its own.
+  hole under its bindings, an encloser's type parameter read at the caller's key. A call left with
+  no key is keyed once its arguments, passed by position, close, where its callee writes no type
+  parameters (`elabKeylessCalls`), and in a generic body under that body's instances alone; an
+  unwritten list's default keys no call. Where a function argument leaves a declared generic's key
+  undecided, the key or bind row gives the others (`instKeyOrRowBindTy`), but for one bound at a
+  function type or an unwritten list, or copied from a parameter. The row binds one a function
+  argument returns at that function's result (`callFedTyParams`).
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
@@ -578,8 +579,8 @@ inference from the arguments or a type argument's spelling (except a function ar
 
 Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
 from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter only such
-parameters name takes the default (`monoDefaultTyParamsOnlyGenFns`), wrong where one function's
-result feeds another, until a call's row says how a function argument is held. The emitter's readers
+parameters name takes the default (`monoDefaultTyParamsOnlyGenFns`) where no function argument
+returns it, until a call's row says how a function argument is held. The emitter's readers
 keep a co-producer (`elabEmitNodeTy`), and a test's check, a function value's instance and a
 callee's bundle parameter are decided in part outside the key at some sites. A list tested above a
 write that reaches it through a holder, a join or a function's result passes a test its type fails.
