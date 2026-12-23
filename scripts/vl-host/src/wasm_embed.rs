@@ -275,38 +275,29 @@ struct SeedRef {
     sha: Option<[u8; 32]>,
 }
 
-/// One program's embed thread's state.
-struct Embed {
-    tables: Tables,
-}
-
 fn serve(rx: mpsc::Receiver<Req>, reply: mpsc::Sender<Reply>) {
-    let mut e = Embed {
-        tables: Tables {
-            next: 1,
-            ..Tables::default()
-        },
-    };
+    let mut t = Tables { next: 1, ..Tables::default() };
     let mut window = HANDOFF_SPIN_US;
     while let Some(req) = handoff(&rx, &mut window) {
-        let r = e.row(req);
+        let none = none_of(&req);
+        let r = match t.row(req) {
+            Ok(out) => Reply { out, cell: Vec::new() },
+            Err(Fault(kind, msg)) => Reply { out: none, cell: [&[kind], msg.as_bytes()].concat() },
+        };
         if reply.send(r).is_err() {
             return;
         }
     }
 }
 
-fn ok(out: Out) -> Reply {
-    Reply {
-        out,
-        cell: Vec::new(),
-    }
-}
+/// Why a row failed: a kind byte and the message, the program's error cell.
+struct Fault(u8, String);
 
-fn fail(kind: u8, msg: &str, out: Out) -> Reply {
-    let mut cell = vec![kind];
-    cell.extend_from_slice(msg.as_bytes());
-    Reply { out, cell }
+type Row = std::result::Result<Out, Fault>;
+
+/// A misuse: std traps with its message.
+fn misuse(msg: String) -> Fault {
+    Fault(MISUSE, format!("std:wasm: {msg}"))
 }
 
 /// The failure value each row answers beside its cell.
@@ -318,10 +309,10 @@ fn none_of(req: &Req) -> Out {
     }
 }
 
-/// A failed guest call's reply: a `trap`, whose message is the reason the guest streamed before
+/// A failed guest call's fault: a `trap`, whose message is the reason the guest streamed before
 /// trapping when it streamed one.
-fn guest_fail(g: &Guest, e: &Error, out: Out) -> Reply {
-    fail(TRAP, &trap_msg(g.io.as_deref(), e), out)
+fn guest_fault(g: &Guest, e: &Error) -> Fault {
+    Fault(TRAP, trap_msg(g.io.as_deref(), e))
 }
 
 /// A trap's message: the guest's streamed reason, taken, or the trap's first line.
@@ -387,170 +378,100 @@ fn render(ty: &FuncType) -> String {
     )
 }
 
-impl Embed {
-    fn row(&mut self, req: Req) -> Reply {
-        let none = none_of(&req);
-        let engine = match engine() {
-            Ok(e) => e,
-            Err(m) => return fail(MISUSE, &m, none),
-        };
+impl Tables {
+    fn row(&mut self, req: Req) -> Row {
+        let engine = engine().map_err(|m| Fault(MISUSE, m))?;
         match req {
             Req::Compile(bytes) => self.compile(&engine, &bytes),
             Req::Instantiate { module, kind } => self.instantiate(&engine, module, kind),
-            Req::Call {
-                inst,
-                name,
-                args,
-                want,
-            } => match self.guest(inst) {
-                Ok(g) => drained(g, |g| call(g, &name, &i32s(&args), want)),
-                Err(r) => r.with(none),
+            Req::Call { inst, name, args, want } => {
+                drained(self.guest(inst)?, |g| call(g, &name, &i32s(&args), want))
+            }
+            Req::Push { inst, name, text } => drained(self.guest(inst)?, |g| push(g, &name, &text)),
+            Req::Read { inst, len, at, args } => {
+                drained(self.guest(inst)?, |g| read(g, &len, &at, &i32s(&args)))
+            }
+            Req::Global { inst, name } => global(self.guest(inst)?, &name),
+            Req::Recorded(h) => match &self.guest(h)?.rec {
+                Some(rec) => Ok(Out::Bytes(rec.bytes())),
+                None => Err(misuse(format!(
+                    "instance {h} was not made with the \"recorder\" kind, so it records nothing"
+                ))),
             },
-            Req::Push { inst, name, text } => match self.guest(inst) {
-                Ok(g) => drained(g, |g| push(g, &name, &text)),
-                Err(r) => r.with(none),
-            },
-            Req::Read {
-                inst,
-                len,
-                at,
-                args,
-            } => match self.guest(inst) {
-                Ok(g) => drained(g, |g| read(g, &len, &at, &i32s(&args))),
-                Err(r) => r.with(none),
-            },
-            Req::Global { inst, name } => match self.guest(inst) {
-                Ok(g) => global(g, &name),
-                Err(r) => r.with(none),
-            },
-            Req::Recorded(h) => match self.guest(h) {
-                Ok(Guest { rec: Some(rec), .. }) => ok(Out::Bytes(rec.bytes())),
-                Ok(_) => Misuse(format!(
-                    "std:wasm: instance {h} was not made with the \"recorder\" kind, so it records nothing"
-                ))
-                .with(none),
-                Err(r) => r.with(none),
-            },
-            Req::Stdout(h) => match self.guest(h) {
-                Ok(Guest { io: Some(io), .. }) => ok(Out::Bytes(io.out.lock().unwrap().clone())),
-                Ok(_) => Misuse(format!(
-                    "std:wasm: instance {h} was not made with the \"program\" kind, so it keeps no output"
-                ))
-                .with(none),
-                Err(r) => r.with(none),
+            Req::Stdout(h) => match &self.guest(h)?.io {
+                Some(io) => Ok(Out::Bytes(io.out.lock().unwrap().clone())),
+                None => Err(misuse(format!(
+                    "instance {h} was not made with the \"program\" kind, so it keeps no output"
+                ))),
             },
             Req::Drop(h) => {
-                if let Err(r) = self.guest(h) {
-                    return r.with(none);
-                }
-                let t = &mut self.tables;
-                t.insts.remove(&h);
-                t.dropped.insert(h);
-                ok(Out::I32(0))
+                self.guest(h)?;
+                self.insts.remove(&h);
+                self.dropped.insert(h);
+                Ok(Out::I32(0))
             }
         }
     }
 
     /// A fresh handle, or the misuse past `2^31 - 1`.
-    fn issue(&mut self) -> std::result::Result<i32, Misuse> {
-        let t = &mut self.tables;
-        let Ok(h) = i32::try_from(t.next) else {
-            return Err(Misuse(
-                "std:wasm: this program has made 2^31 - 1 handles, the most it can".to_string(),
-            ));
-        };
-        t.next += 1;
+    fn issue(&mut self) -> std::result::Result<i32, Fault> {
+        let h = i32::try_from(self.next).map_err(|_| {
+            misuse("this program has made 2^31 - 1 handles, the most it can".to_string())
+        })?;
+        self.next += 1;
         Ok(h)
     }
 
     /// The live instance `h` names, or the misuse naming the handle.
-    fn guest(&mut self, h: i32) -> std::result::Result<&mut Guest, Misuse> {
-        let t = &mut self.tables;
-        if t.dropped.contains(&h) {
-            return Err(Misuse(format!("std:wasm: instance {h} was dropped")));
+    fn guest(&mut self, h: i32) -> std::result::Result<&mut Guest, Fault> {
+        if self.dropped.contains(&h) {
+            return Err(misuse(format!("instance {h} was dropped")));
         }
-        if t.modules.contains_key(&h) {
-            return Err(Misuse(format!(
-                "std:wasm: handle {h} is a module, not an instance"
-            )));
+        if self.modules.contains_key(&h) {
+            return Err(misuse(format!("handle {h} is a module, not an instance")));
         }
-        t.insts.get_mut(&h).ok_or_else(|| {
-            Misuse(format!(
-                "std:wasm: handle {h} names no instance this program made"
-            ))
-        })
+        let none = || misuse(format!("handle {h} names no instance this program made"));
+        self.insts.get_mut(&h).ok_or_else(none)
     }
 
-    fn compile(&mut self, engine: &Engine, bytes: &[u8]) -> Reply {
+    fn compile(&mut self, engine: &Engine, bytes: &[u8]) -> Row {
         let sha = crate::sha256(bytes);
-        let cached = CACHE
-            .lock()
-            .unwrap()
-            .get_or_insert_with(HashMap::new)
-            .get(&sha)
-            .cloned();
+        let cached = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&sha).cloned();
         let module = match cached {
             Some(m) => m,
             None => {
                 // Compiled outside the lock, so one program's compile never waits on another's.
-                // The seed keeps its own disk group; any other module uses the user-module
-                // cache, keyed by its bytes and this engine's configuration.
+                // The seed keeps its own disk group; any other module uses the user-module cache.
+                let build = || Module::from_binary(engine, bytes);
                 let made = if is_seed(bytes, &sha) {
-                    seed_cached(engine, bytes)
+                    crate::keyed_seed_module(engine, &crate::seed_content_key(bytes), build)
                 } else {
-                    crate::cached_user_module(engine, bytes, || Module::from_binary(engine, bytes))
+                    crate::cached_user_module(engine, bytes, build)
                 };
-                match made {
-                    Ok(m) => CACHE
-                        .lock()
-                        .unwrap()
-                        .get_or_insert_with(HashMap::new)
-                        .entry(sha)
-                        .or_insert(m)
-                        .clone(),
-                    Err(e) => return fail(COMPILE, &first_line(&e), Out::I32(-1)),
-                }
+                let m = made.map_err(|e| Fault(COMPILE, first_line(&e)))?;
+                let mut cache = CACHE.lock().unwrap();
+                cache.get_or_insert_with(HashMap::new).entry(sha).or_insert(m).clone()
             }
         };
-        match self.issue() {
-            Ok(h) => {
-                self.tables.modules.insert(h, module);
-                ok(Out::I32(h))
-            }
-            Err(m) => m.with(Out::I32(-1)),
-        }
+        let h = self.issue()?;
+        self.modules.insert(h, module);
+        Ok(Out::I32(h))
     }
 
-    fn instantiate(&mut self, engine: &Engine, module: i32, kind: i32) -> Reply {
+    fn instantiate(&mut self, engine: &Engine, module: i32, kind: i32) -> Row {
         let shown = match kind {
             KIND_NONE => "none",
             KIND_RECORDER => "recorder",
             KIND_PROGRAM => "program",
-            _ => {
-                return fail(
-                    MISUSE,
-                    &format!("std:wasm: import kind {kind} is unknown to this host"),
-                    Out::I32(-1),
-                )
-            }
+            _ => return Err(misuse(format!("import kind {kind} is unknown to this host"))),
         };
-        let t = &self.tables;
-        let m = match t.modules.get(&module) {
-            Some(m) => m.clone(),
-            None if t.insts.contains_key(&module) || t.dropped.contains(&module) => {
-                return fail(
-                    MISUSE,
-                    &format!("std:wasm: handle {module} is an instance, not a module"),
-                    Out::I32(-1),
-                );
-            }
-            None => {
-                return fail(
-                    MISUSE,
-                    &format!("std:wasm: handle {module} names no module this program compiled"),
-                    Out::I32(-1),
-                );
-            }
+        let Some(m) = self.modules.get(&module) else {
+            let instance = self.insts.contains_key(&module) || self.dropped.contains(&module);
+            return Err(misuse(if instance {
+                format!("handle {module} is an instance, not a module")
+            } else {
+                format!("handle {module} names no module this program compiled")
+            }));
         };
         let bound = |i: &ImportType<'_>| match kind {
             KIND_RECORDER => matches!(i.ty(), ExternType::Func(f) if is_record_fn(&f)),
@@ -563,65 +484,44 @@ impl Embed {
                 (KIND_RECORDER, _) => ": it is not a function".to_string(),
                 _ => String::new(),
             };
-            return fail(
+            let (from, name) = (i.module(), i.name());
+            return Err(Fault(
                 LINK,
-                &format!(
-                    "the module imports `{}.{}`, which the \"{shown}\" kind does not bind{why}",
-                    i.module(),
-                    i.name()
-                ),
-                Out::I32(-1),
-            );
+                format!("the module imports `{from}.{name}`, which the \"{shown}\" kind does not bind{why}"),
+            ));
         }
         let mut store = Store::new(engine, ());
         let io = (kind == KIND_PROGRAM).then(|| Arc::new(GuestIo::default()));
         let rec = (kind == KIND_RECORDER).then(|| Arc::new(Recorder::new()));
         let made = match (&io, &rec) {
-            (Some(io), _) => program_linker(engine, io).and_then(|l| l.instantiate(&mut store, &m)),
+            (Some(io), _) => program_linker(engine, io).and_then(|l| l.instantiate(&mut store, m)),
             (_, Some(rec)) => {
                 let s = rec.clone();
                 let f = Func::wrap(&mut store, move |v: i32| s.insert(v));
                 let all = vec![Extern::Func(f); m.imports().len()];
-                Instance::new(&mut store, &m, &all)
+                Instance::new(&mut store, m, &all)
             }
-            (None, None) => Instance::new(&mut store, &m, &[]),
+            (None, None) => Instance::new(&mut store, m, &[]),
         };
-        let inst = match made {
-            Ok(i) => i,
-            Err(e) => {
-                let kind = if e.downcast_ref::<Trap>().is_some() {
-                    TRAP
-                } else {
-                    LINK
-                };
-                // What the start function left in its window goes out (its stdout is lost with
-                // the instance; its stderr is passed through).
-                if let Some(io) = &io {
-                    let w = io.win.lock().unwrap().take();
-                    if let Some(w) = w {
-                        drain(&mut store, &w, io);
-                    }
-                    if kind == TRAP {
-                        return fail(TRAP, &trap_msg(Some(io), &e), Out::I32(-1));
-                    }
+        let inst = made.map_err(|e| {
+            // What the start function left in its window goes out (its stdout is lost with the
+            // instance; its stderr is passed through).
+            if let Some(io) = &io {
+                let w = io.win.lock().unwrap().take();
+                if let Some(w) = w {
+                    drain(&mut store, &w, io);
                 }
-                return fail(kind, &first_line(&e), Out::I32(-1));
             }
-        };
-        let mut guest = Guest {
-            store,
-            inst,
-            io,
-            rec,
-        };
+            match e.downcast_ref::<Trap>() {
+                Some(_) => Fault(TRAP, trap_msg(io.as_deref(), &e)),
+                None => Fault(LINK, first_line(&e)),
+            }
+        })?;
+        let mut guest = Guest { store, inst, io, rec };
         drain_guest(&mut guest);
-        match self.issue() {
-            Ok(h) => {
-                self.tables.insts.insert(h, guest);
-                ok(Out::I32(h))
-            }
-            Err(m) => m.with(Out::I32(-1)),
-        }
+        let h = self.issue()?;
+        self.insts.insert(h, guest);
+        Ok(Out::I32(h))
     }
 }
 
@@ -667,218 +567,120 @@ fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
     false
 }
 
-/// A misuse's message: std traps with it.
-struct Misuse(String);
-
-impl Misuse {
-    fn with(self, out: Out) -> Reply {
-        fail(MISUSE, &self.0, out)
-    }
-}
-
-/// Export `name` as a function, or the `export` failure naming it.
-fn export_fn(g: &mut Guest, name: &[u8]) -> std::result::Result<(Func, String), Reply> {
+/// Export `name`, and the name as text.
+fn export(g: &mut Guest, name: &[u8]) -> std::result::Result<(Extern, String), Fault> {
     let shown = String::from_utf8_lossy(name).into_owned();
-    let found = std::str::from_utf8(name)
-        .ok()
-        .and_then(|n| g.inst.get_export(&mut g.store, n));
+    let found = std::str::from_utf8(name).ok().and_then(|n| g.inst.get_export(&mut g.store, n));
     match found {
-        Some(Extern::Func(f)) => Ok((f, shown)),
-        Some(_) => Err(fail(
-            EXPORT,
-            &format!("export `{shown}` is not a function"),
-            Out::I32(-1),
-        )),
-        None => Err(fail(
-            EXPORT,
-            &format!("the module has no export `{shown}`"),
-            Out::I32(-1),
-        )),
+        Some(e) => Ok((e, shown)),
+        None => Err(Fault(EXPORT, format!("the module has no export `{shown}`"))),
     }
 }
 
-fn call(g: &mut Guest, name: &[u8], args: &[i32], want: i32) -> Reply {
-    let (f, shown) = match export_fn(g, name) {
-        Ok(x) => x,
-        Err(r) => return r,
-    };
-    let ty = f.ty(&g.store);
+/// Export `name` as a function, its type and its name as text.
+fn export_fn(g: &mut Guest, name: &[u8]) -> std::result::Result<(Func, FuncType, String), Fault> {
+    match export(g, name)? {
+        (Extern::Func(f), shown) => Ok((f, f.ty(&g.store), shown)),
+        (_, shown) => Err(Fault(EXPORT, format!("export `{shown}` is not a function"))),
+    }
+}
+
+/// The fault of an export `ty` whose shape is not the one `asked`.
+fn wrong_shape(shown: &str, ty: &FuncType, asked: &str) -> Fault {
+    Fault(EXPORT, format!("export `{shown}` is {}, not {asked}", render(ty)))
+}
+
+fn call(g: &mut Guest, name: &[u8], args: &[i32], want: i32) -> Row {
+    let (f, ty, shown) = export_fn(g, name)?;
     let want = usize::from(want == 1);
     if !shape_is(&ty, args.len(), &[want]) {
-        let asked = format!(
-            "({}) -> ({})",
-            vec!["i32"; args.len()].join(", "),
-            if want == 1 { "i32" } else { "" }
-        );
-        return fail(
-            EXPORT,
-            &format!("export `{shown}` is {}, not {asked}", render(&ty)),
-            Out::I32(-1),
-        );
+        let params = vec!["i32"; args.len()].join(", ");
+        let result = if want == 1 { "i32" } else { "" };
+        return Err(wrong_shape(&shown, &ty, &format!("({params}) -> ({result})")));
     }
     let params: Vec<Val> = args.iter().map(|a| Val::I32(*a)).collect();
     let mut results = vec![Val::I32(0); want];
-    match f.call(&mut g.store, &params, &mut results) {
-        Ok(()) => ok(Out::I32(results.first().and_then(Val::i32).unwrap_or(0))),
-        Err(e) => guest_fail(g, &e, Out::I32(-1)),
-    }
+    f.call(&mut g.store, &params, &mut results).map_err(|e| guest_fault(g, &e))?;
+    Ok(Out::I32(results.first().and_then(Val::i32).unwrap_or(0)))
 }
 
-fn push(g: &mut Guest, name: &[u8], text: &[u8]) -> Reply {
-    let (f, shown) = match export_fn(g, name) {
-        Ok(x) => x,
-        Err(r) => return r,
-    };
-    let ty = f.ty(&g.store);
+fn push(g: &mut Guest, name: &[u8], text: &[u8]) -> Row {
+    let (f, ty, shown) = export_fn(g, name)?;
     if !shape_is(&ty, 1, &[0, 1]) {
-        return fail(
-            EXPORT,
-            &format!(
-                "export `{shown}` is {}, not (i32) -> () or (i32) -> (i32)",
-                render(&ty)
-            ),
-            Out::I32(-1),
-        );
+        return Err(wrong_shape(&shown, &ty, "(i32) -> () or (i32) -> (i32)"));
     }
     let Ok(text) = std::str::from_utf8(text) else {
-        return fail(VALUE, "the text is not UTF-8", Out::I32(-1));
+        return Err(Fault(VALUE, "the text is not UTF-8".to_string()));
     };
-    let r = if ty.results().len() == 0 {
-        f.typed::<i32, ()>(&g.store).and_then(|t| {
-            text.chars()
-                .try_for_each(|c| t.call(&mut g.store, c as i32))
-        })
-    } else {
-        f.typed::<i32, i32>(&g.store).and_then(|t| {
-            text.chars()
-                .try_for_each(|c| t.call(&mut g.store, c as i32).map(|_| ()))
-        })
+    let r = match f.typed::<i32, ()>(&g.store) {
+        Ok(t) => text.chars().try_for_each(|c| t.call(&mut g.store, c as i32)),
+        Err(_) => f.typed::<i32, i32>(&g.store).and_then(|t| {
+            text.chars().try_for_each(|c| t.call(&mut g.store, c as i32).map(|_| ()))
+        }),
     };
-    match r {
-        Ok(()) => ok(Out::I32(0)),
-        Err(e) => guest_fail(g, &e, Out::I32(-1)),
-    }
+    r.map_err(|e| guest_fault(g, &e))?;
+    Ok(Out::I32(0))
 }
 
-fn read(g: &mut Guest, len: &[u8], at: &[u8], args: &[i32]) -> Reply {
-    let none = || Out::Bytes(Vec::new());
-    let (lf, lname) = match export_fn(g, len) {
-        Ok(x) => x,
-        Err(r) => {
-            return Reply {
-                out: none(),
-                cell: r.cell,
-            }
-        }
-    };
-    let (af, aname) = match export_fn(g, at) {
-        Ok(x) => x,
-        Err(r) => {
-            return Reply {
-                out: none(),
-                cell: r.cell,
-            }
-        }
-    };
+fn read(g: &mut Guest, len: &[u8], at: &[u8], args: &[i32]) -> Row {
+    let (lf, lty, lname) = export_fn(g, len)?;
+    let (af, aty, aname) = export_fn(g, at)?;
     let n = args.len();
-    let lty = lf.ty(&g.store);
     if !shape_is(&lty, n, &[1]) {
-        let msg = format!(
-            "export `{lname}` is {}, not a length taking {n} i32(s)",
-            render(&lty)
-        );
-        return fail(EXPORT, &msg, none());
+        return Err(wrong_shape(&lname, &lty, &format!("a length taking {n} i32(s)")));
     }
-    let aty = af.ty(&g.store);
     if !shape_is(&aty, n + 1, &[1]) {
-        let msg = format!(
-            "export `{aname}` is {}, not a byte taking {} i32(s)",
-            render(&aty),
-            n + 1
-        );
-        return fail(EXPORT, &msg, none());
+        return Err(wrong_shape(&aname, &aty, &format!("a byte taking {} i32(s)", n + 1)));
     }
     let mut params: Vec<Val> = args.iter().map(|a| Val::I32(*a)).collect();
     let mut one = [Val::I32(0)];
-    if let Err(e) = lf.call(&mut g.store, &params, &mut one) {
-        return guest_fail(g, &e, none());
-    }
+    lf.call(&mut g.store, &params, &mut one).map_err(|e| guest_fault(g, &e))?;
     let count = one[0].i32().unwrap_or(-1);
     if !(0..=READ_MAX).contains(&count) {
         let msg = format!("`{lname}` answered {count}, not a length from 0 to 2^30");
-        return fail(VALUE, &msg, none());
+        return Err(Fault(VALUE, msg));
     }
-    let mut out = Vec::with_capacity(count as usize);
+    params.push(Val::I32(0));
     // The common arities call through a typed function; the rest through `Func::call`.
-    let r: Result<std::result::Result<(), (i32, i32)>> = match n {
-        0 => af.typed::<i32, i32>(&g.store).and_then(|t| {
-            for j in 0..count {
-                let b = t.call(&mut g.store, j)?;
-                if !(0..=255).contains(&b) {
-                    return Ok(Err((j, b)));
-                }
-                out.push(b as u8);
-            }
-            Ok(Ok(()))
-        }),
-        1 => af.typed::<(i32, i32), i32>(&g.store).and_then(|t| {
-            for j in 0..count {
-                let b = t.call(&mut g.store, (args[0], j))?;
-                if !(0..=255).contains(&b) {
-                    return Ok(Err((j, b)));
-                }
-                out.push(b as u8);
-            }
-            Ok(Ok(()))
-        }),
-        _ => (|| {
-            params.push(Val::I32(0));
-            for j in 0..count {
+    let (t0, t1) = (af.typed::<i32, i32>(&g.store).ok(), af.typed::<(i32, i32), i32>(&g.store).ok());
+    let mut out = Vec::with_capacity(count as usize);
+    for j in 0..count {
+        let b = match (&t0, &t1) {
+            (Some(t), _) => t.call(&mut g.store, j),
+            (_, Some(t)) => t.call(&mut g.store, (args[0], j)),
+            _ => {
                 params[n] = Val::I32(j);
-                af.call(&mut g.store, &params, &mut one)?;
-                let b = one[0].i32().unwrap_or(-1);
-                if !(0..=255).contains(&b) {
-                    return Ok(Err((j, b)));
-                }
-                out.push(b as u8);
+                let r = af.call(&mut g.store, &params, &mut one);
+                r.map(|()| one[0].i32().unwrap_or(-1))
             }
-            Ok(Ok(()))
-        })(),
-    };
-    match r {
-        Ok(Ok(())) => ok(Out::Bytes(out)),
-        Ok(Err((j, b))) => {
-            let msg = format!("`{aname}` answered {b} at {j}, not a byte from 0 to 255");
-            fail(VALUE, &msg, none())
-        }
-        Err(e) => guest_fail(g, &e, none()),
+        };
+        let b = b.map_err(|e| guest_fault(g, &e))?;
+        out.push(u8::try_from(b).map_err(|_| {
+            Fault(VALUE, format!("`{aname}` answered {b} at {j}, not a byte from 0 to 255"))
+        })?);
     }
+    Ok(Out::Bytes(out))
 }
 
-/// Exported global `name`'s value, an `i32` sign-extended, or the `export` failure naming it.
-fn global(g: &mut Guest, name: &[u8]) -> Reply {
-    let shown = String::from_utf8_lossy(name).into_owned();
-    let found = std::str::from_utf8(name)
-        .ok()
-        .and_then(|n| g.inst.get_export(&mut g.store, n));
-    let msg = match found {
-        Some(Extern::Global(gl)) => match gl.get(&mut g.store) {
-            Val::I32(v) => return ok(Out::I64(i64::from(v))),
-            Val::I64(v) => return ok(Out::I64(v)),
-            v => format!(
-                "export `{shown}` is a global of type {}, not i32 or i64",
-                render_ty(&v.ty(&g.store).unwrap_or(ValType::I32))
-            ),
-        },
-        Some(_) => format!("export `{shown}` is not a global"),
-        None => format!("the module has no export `{shown}`"),
+/// Exported global `name`'s value, an `i32` sign-extended.
+fn global(g: &mut Guest, name: &[u8]) -> Row {
+    let (Extern::Global(gl), shown) = export(g, name)? else {
+        let shown = String::from_utf8_lossy(name);
+        return Err(Fault(EXPORT, format!("export `{shown}` is not a global")));
     };
-    fail(EXPORT, &msg, Out::I64(0))
+    match gl.get(&mut g.store) {
+        Val::I32(v) => Ok(Out::I64(i64::from(v))),
+        Val::I64(v) => Ok(Out::I64(v)),
+        v => {
+            let ty = render_ty(&v.ty(&g.store).unwrap_or(ValType::I32));
+            Err(Fault(EXPORT, format!("export `{shown}` is a global of type {ty}, not i32 or i64")))
+        }
+    }
 }
 
 /// `f` on `g`, then what a "program" guest left in its IO window sent on. A trap reason a
 /// previous call streamed but never flushed is dropped first.
-fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
+fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Row) -> Row {
     if let Some(io) = &g.io {
         io.reason.lock().unwrap().clear();
     }
@@ -905,72 +707,34 @@ const PROGRAM_IMPORTS: &[&str] = &[
 /// The "program" kind's imports over `io`: `std:io`'s three rows, standard input empty, standard
 /// output kept in `io.out` as written, standard error passed through to this process's. Every
 /// row but `__io_write__` first drains the guest's window, as the program host's floor does.
+///
+/// The print family is on the guest's standard output as `vl run` prints it. A string streams
+/// through `__print_char__` and ends at `__print_str_flush__`; a trap's reason streams the same way
+/// to `__trap_flush__` and becomes the `trap`'s message, nothing written.
 fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
     let mut l: Linker<()> = Linker::new(engine);
     let s = io.clone();
-    l.func_wrap(
-        "imports",
-        "__io_write__",
-        move |mut c: Caller<'_, ()>, fd: i32, addr: i32, len: i32| -> i32 {
-            let Some(m) = crate::GuestMem::of(c.get_export("memory")) else {
-                return -crate::wasi::EBADF;
-            };
-            let bytes = m
-                .read(&c, addr.max(0) as usize, len.max(0) as usize)
-                .unwrap_or_default();
-            send(&s, fd, &bytes)
-        },
-    )?;
-    let s = io.clone();
-    l.func_wrap(
-        "imports",
-        "__io_read__",
-        move |mut c: Caller<'_, ()>, _fd: i32, _addr: i32, _cap: i32| -> i32 {
-            drain_caller(&mut c, &s);
-            0
-        },
-    )?;
-    let s = io.clone();
-    l.func_wrap(
-        "imports",
-        "__io_terminal__",
-        move |mut c: Caller<'_, ()>, _fd: i32| -> i32 {
-            drain_caller(&mut c, &s);
-            0
-        },
-    )?;
-    bind_print(&mut l, io)?;
-    Ok(l)
-}
-
-/// The print family a module `vl build` writes, on the guest's standard output as `vl run` prints
-/// it: one line per value. A string streams through `__print_char__` and ends at
-/// `__print_str_flush__`; a trap's reason streams the same way to `__trap_flush__` and becomes the
-/// `trap`'s message, nothing written.
-fn bind_print(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
-    fn line(c: &mut Caller<'_, ()>, io: &GuestIo, text: &str) {
-        drain_caller(c, io);
-        let _ = send(io, 1, format!("{text}\n").as_bytes());
-    }
-    let s = io.clone();
-    l.func_wrap("imports", "__print_i32__", move |mut c: Caller<'_, ()>, v: i32| {
-        line(&mut c, &s, &v.to_string())
+    l.func_wrap("imports", "__io_write__", move |mut c: Caller<'_, ()>, fd: i32, addr: i32, len: i32| {
+        let Some(m) = crate::GuestMem::of(c.get_export("memory")) else {
+            return -crate::wasi::EBADF;
+        };
+        let bytes = m.read(&c, addr.max(0) as usize, len.max(0) as usize).unwrap_or_default();
+        send(&s, fd, &bytes)
     })?;
     let s = io.clone();
-    l.func_wrap("imports", "__print_i64__", move |mut c: Caller<'_, ()>, v: i64| {
-        line(&mut c, &s, &v.to_string())
+    l.func_wrap("imports", "__io_read__", move |mut c: Caller<'_, ()>, _: i32, _: i32, _: i32| {
+        drain_caller(&mut c, &s);
+        0
     })?;
     let s = io.clone();
-    l.func_wrap("imports", "__print_f32__", move |mut c: Caller<'_, ()>, v: f32| {
-        line(&mut c, &s, &crate::js_f32_to_string(v))
+    l.func_wrap("imports", "__io_terminal__", move |mut c: Caller<'_, ()>, _: i32| {
+        drain_caller(&mut c, &s);
+        0
     })?;
     let s = io.clone();
-    l.func_wrap("imports", "__print_f64__", move |mut c: Caller<'_, ()>, v: f64| {
-        line(&mut c, &s, &crate::js_number_to_string(v))
-    })?;
-    let s = io.clone();
-    l.func_wrap("imports", "__print_bool__", move |mut c: Caller<'_, ()>, v: i32| {
-        line(&mut c, &s, if v != 0 { "true" } else { "false" })
+    crate::bind_value_prints(&mut l, move |c, text| {
+        drain_caller(c, &s);
+        let _ = send(&s, 1, format!("{text}\n").as_bytes());
     })?;
     let s = io.clone();
     l.func_wrap("imports", "__print_str_flush__", move |mut c: Caller<'_, ()>| {
@@ -987,7 +751,7 @@ fn bind_print(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
     l.func_wrap("imports", "__trap_flush__", move |mut c: Caller<'_, ()>| {
         drain_caller(&mut c, &s);
     })?;
-    Ok(())
+    Ok(l)
 }
 
 /// `bytes` on the guest's stream `fd`: stdout into its buffer as written, stderr to this
@@ -1037,25 +801,4 @@ fn drain(cx: impl AsContextMut, w: &crate::IoWin, io: &GuestIo) {
     if let Some((stream, bytes)) = crate::io_take(cx, w) {
         let _ = send(io, stream, &bytes);
     }
-}
-
-/// The resolved seed's module through the seed's disk cache: the same group as its own sidecars
-/// (`seed-<key>-<guest engine tag>.cwasm`), so the seed cache's pruning bounds it.
-fn seed_cached(engine: &Engine, bytes: &[u8]) -> Result<Module> {
-    let dir = crate::seed_cache_dir();
-    let tag = crate::engine_cache_tag(engine);
-    let sidecar = dir.as_ref().map(|d| {
-        d.join(format!(
-            "seed-{}-{tag}.cwasm",
-            crate::seed_content_key(bytes)
-        ))
-    });
-    let hit = sidecar.as_ref().is_some_and(|p| p.exists());
-    let m = crate::cached_module(engine, sidecar.as_deref(), hit, None, None, || {
-        Module::from_binary(engine, bytes)
-    })?;
-    if let (Some(p), false) = (sidecar.as_ref(), hit) {
-        crate::prune_user_cache(p);
-    }
-    Ok(m)
 }

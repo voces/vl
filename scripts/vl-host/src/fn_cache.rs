@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{sha256, write_atomic};
+use super::{cache_trace, sha256, write_atomic};
 
 type Key = [u8; 32];
 
@@ -74,10 +74,8 @@ impl FnCache {
     /// and never grows past them. A compile that missed nothing leaves the file alone.
     pub fn save(&self) {
         let Some(s) = self.state.lock().unwrap().take() else { return };
-        if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
-            let n = s.used.len();
-            eprintln!("vl: function cache: {} reused, {} compiled", n.saturating_sub(s.misses), s.misses);
-        }
+        let reused = s.used.len().saturating_sub(s.misses);
+        cache_trace(|| format!("function cache: {reused} reused, {} compiled", s.misses));
         if s.misses == 0 {
             return;
         }
