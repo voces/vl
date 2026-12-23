@@ -199,7 +199,6 @@ import {
 } from "./check_call_resolve"
 import {
   builtinMethodClaims,
-  callFnValueDecls,
   mapMethodNames,
   memberRetBank,
   opIdxDeclared,
@@ -540,7 +539,7 @@ import {
   tySuggestBudget,
 } from "./check_suggest"
 import { tpBoundOfName } from "./check_tp_bound"
-import { tpGradualView, tyIsGradualTerm } from "./check_tp_join"
+import { holeParamDecl, tpGradualView, tyIsGradualTerm } from "./check_tp_join"
 import {
   eqRefusals,
   fieldStorageEq,
@@ -572,6 +571,7 @@ import {
   admits,
   cUnionNames,
   cUserTypes,
+  declKeyOf,
   mkArrayTy,
   mkMapTy,
   mkNullableTy,
@@ -587,6 +587,7 @@ import {
   structNameOfTy,
   supports,
   tyAt,
+  tyChildrenOf,
   tyElemOf,
   tyElemOpen,
   tyEq,
@@ -636,7 +637,6 @@ import {
   cwIxUpAux,
   cwIxUpKind,
   cwOccNext,
-  cwFnValueDeclOf,
   cwOccWalk,
   declFirstParamIsSelf,
   fnDeclIx,
@@ -3668,12 +3668,11 @@ function passingCallOf(ix: i32): i32 {
   return -1
 }
 
-// Whether a bound recorded at node `site` belongs to another call of `ix`'s callee:
-// a lambda written as such a call's argument takes the callee's open parameter type, so the bounds
-// its body records name the callee's type parameters and are that call's alone.
-export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
-  const callees = callRunDecls(ix)
-  if callees.length == 0 { return false }
+// Whether bound `r`, recorded at node `site`, is another call's than `ix`: a lambda written as a
+// call's argument takes the callee's open parameter type, so what its body asks is that call's
+// alone, unless `ix` calls the lambda itself. What the body asks of a parameter of a function
+// around it is asked at every call of that function.
+export function cstrSiteOfOtherCall(r: Bound, site: i32, ix: i32): boolean {
   let other = false
   let cur = site
   while cur >= 0 && cur < cwIxParent.length && cwIxCovers(cur) {
@@ -3688,8 +3687,14 @@ export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
       }
       const c = passingCallOf(a)
       if c == ix { return false }
-      for d in callRunDecls(c) {
-        if i32ListHas(callees, d) { other = true }
+      if c >= 0 {
+        const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+        if n is Call && tyNamesParamOf(nodeTyIxOf(n.callFn), cur, []) {
+          return false
+        }
+        other = true
+      } else if tyNamesParamOf(r.on, cur, []) || tyNamesParamOf(r.a, cur, []) {
+        other = false
       }
     }
     cur = cwIxParent[cur]
@@ -3697,20 +3702,22 @@ export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
   return other
 }
 
-// The functions call `ix` may run, whatever name or field its callee is read through, or the
-// binding it names where they are not known; [] for any other callee.
-function callRunDecls(ix: i32): i32[] {
-  if ix < 0 || ix >= P.nodes.length { return [] }
-  const c = nodeAt(ix)
-  if !(c is Call) { return [] }
-  const f = parenPeelIx(c.callFn)
-  if f < 0 || f >= P.nodes.length { return [] }
-  const d = cwFnValueDeclOf(f)
-  if d >= 0 { return [d] }
-  const ds = callFnValueDecls(c)
-  if ds.length > 0 || !(nodeAt(f) is Ident) { return ds }
-  const b = identDeclOf(f)
-  return if b >= 0 { [b] } else { [] }
+// Whether type `t` names a parameter of function `fn`: the hole of an un-annotated one, itself or
+// through what is derived from it, or a type parameter.
+function tyNamesParamOf(t: i32, fn: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  const v = tyAt(hdRootTy(t))
+  if v is TyVar {
+    return v.tvBinder >= 0 && v.tvBinder == declKeyOf(fn)
+      || holeParamDecl(v.tvName) == fn
+  }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids {
+    if tyNamesParamOf(k, fn, seen) { return true }
+  }
+  return false
 }
 
 // Raises identity refusal `msg` at argument `argNo` (node `at`) of a call of `who`, whose body
