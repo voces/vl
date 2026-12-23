@@ -85,8 +85,8 @@ re-pays for the std it imports.
 
 ## Steps
 
-0. **The instrument**, `scripts/perf/mod-check-cost.vl`, prices each step: L2 self-compile fuel,
-   the batch's peak live, and the std bodies an unused import keeps.
+0. **The instrument**, `scripts/self-compile-time.sh`, prices each step: L2 self-compile fuel and
+   peak live.
 1. **The uncached path: the closure checked first.**
    - Built: when the graph has both, the merge (`compiler/driver.vl:modMergeRoots`) gives two
      roots, the closure (every `std:` module in the graph) and the rest. Each check pass partitions

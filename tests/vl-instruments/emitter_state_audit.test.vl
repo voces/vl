@@ -1,12 +1,6 @@
-// `scripts/emitter-state-audit.vl` asks which `FnCtx` field one builder clears and the
-// other does not, reaching the start-fn side through `FRAME_ROOTS`. The asymmetric set is
-// pinned to the open rows rather than to one function's name, so moving the resets cannot
-// quiet the audit. A root declared nowhere already exits the audit 2; the floor of two roots
-// is held here.
-//
-// `--check` on the tree is CI's own `checks` step; here each invariant's must-red control
-// shows the detector still counts: a reset's clears ignored, or one reverted in a copy of
-// compiler/, must name the variable it leaves uncleared.
+// `scripts/emitter-state-audit.vl --check` on the tree is CI's own `checks` step. Here each
+// invariant's must-red control shows the detector still counts: a reset's clears ignored, or
+// one reverted in a copy of compiler/, must name the variable it leaves uncleared.
 
 import { fail, it } from "std:test"
 import {
@@ -17,14 +11,11 @@ import {
   writeFile,
   writeTextFile,
 } from "std:fs"
-import { endsWith, indexOfFrom, join, replace, split } from "std:str"
+import { endsWith, join, replace } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, readOrFail, runIn, scratchDir, vlIn } from "../vl/support/harness"
 
 const SCRIPT = "scripts/emitter-state-audit.vl"
-
-// The rows whose flag is genuinely never reset on the start-fn side, sorted.
-const OPEN: string[] = []
 
 function root(): string {
   const s = env("VL_STD")
@@ -58,26 +49,6 @@ function audit(args: string[]): Out {
     code: r.code,
     out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
   }
-}
-
-// The quoted names in `const FRAME_ROOTS = [...]`, read from the script's own source.
-function roots(): string[] {
-  const src = readOrFail(root() + "/" + SCRIPT)
-  const head = "\nconst FRAME_ROOTS = ["
-  const at = indexOfFrom(src, head, 0)
-  if at < 0 {
-    fail("no FRAME_ROOTS list in " + SCRIPT + ": did the audit's anchors move?")
-  }
-  const end = indexOfFrom(src, "]", at + head.length)
-  const list = src.slice(at + head.length, end)
-  const names: string[] = []
-  const parts = split(list, "\"")
-  let i = 1
-  while i < parts.length {
-    names.push(parts[i])
-    i = i + 2
-  }
-  return names
 }
 
 // `--check` plus `args` must exit 1 with `banner` and a row starting with each of `rows`.
@@ -136,47 +107,6 @@ function compilerWith(
   }
   return dir
 }
-
-it(
-  "emitter-state-audit: the asymmetric flags are exactly the open rows",
-  () => {
-    const rs = roots()
-    if rs.length < 2 {
-      fail(
-        "FRAME_ROOTS names \{rs.length} builder(s), want the two: "
-          + join(rs, ", "),
-      )
-    }
-    const r = audit([])
-    if r.code != 0 {
-      fail("emitter-state-audit.vl exited \{r.code}:\n" + r.out)
-    }
-    let line = ""
-    for l in split(r.out, "\n") {
-      const at = indexOfFrom(l, " asymmetric: ", 0)
-      if at > 0 && l.includes(" of ") { line = l.slice(at + 13, l.length) }
-    }
-    if line == "" {
-      fail("no \"N of M asymmetric\" summary line in:\n" + r.out)
-    }
-    let got = ""
-    if line != "none" { got = line }
-    const want = join(OPEN, ", ")
-    if got != want {
-      fail(
-        "frame-flag asymmetries: want exactly the open rows ["
-          + want
-          + "], got ["
-          + got
-          + "].\nA NEW name means a flag one builder clears and the other does not: file it, it "
-          + "leaks into the next program's start function. A MISSING name means either the row "
-          + "closed (drop it here) or "
-          + "the audit stopped seeing the side that resets it.\n"
-          + r.out,
-      )
-    }
-  },
-)
 
 it(
   "emitter-state-audit: --check reds when one reset's clears are ignored",
@@ -278,3 +208,54 @@ it("emitter-state-audit: a scope-stack write outside its owners reds", () => {
     ["fc.scopeNames emit_sections.vl:"],
   )
 })
+
+it(
+  "emitter-state-audit: --tsv names checker or keyed state only an inner function clears",
+  () => {
+    // A checker memo whose one clear is a length test, and an emitter table keyed by node index.
+    const dir = compilerWith(
+      "esa-inner",
+      "check_capture_rows.vl",
+      (src: string): string => src
+        + "\nlet zzMemo = -1\n\nfunction zzAsk(n: i32): i32 {\n  if n > 0 { zzMemo = -1 }\n  if zzMemo < 0 { zzMemo = n * 2 }\n  return zzMemo\n}\n",
+    )
+    const file = dir + "/emit_rewrite.vl"
+    const src = readOrFail(file)
+      + "\nlet zzByNode: {[i32]: i32} = Map()\n\nfunction zzNote(n: i32) {\n  if n == 0 { zzByNode = Map() }\n  zzByNode[n] = 1\n}\n"
+    if writeTextFile(file, src) is IoError { fail("could not write " + file) }
+    const was = audit(["--tsv"])
+    const now = audit(["--tsv", "--dir", dir])
+    for name in ["zzMemo", "zzByNode"] {
+      const row = "inner-state:" + name + "\t1\t"
+      if was.code != 0
+        || now.code != 0
+        || was.out.includes(row)
+        || !now.out.includes(row) {
+        fail(
+          "want the row " + row + " only on the edited tree; got \{now.code}",
+        )
+      }
+    }
+  },
+)
+
+it(
+  "emitter-state-audit: a frame builder that keeps the last frame reds",
+  () => {
+    const dir = compilerWith(
+      "esa-frame",
+      "emit_sections.vl",
+      (src: string): string => replace(
+        src,
+        "\n  fc = fnCtxFresh(-1, -1)\n",
+        "\n",
+      ),
+    )
+    mustRed(
+      "--check with the start frame kept",
+      ["--dir", dir],
+      "frame builders that keep the last frame",
+      ["emitStartFnCode"],
+    )
+  },
+)
