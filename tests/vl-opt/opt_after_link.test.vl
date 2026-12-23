@@ -1,154 +1,106 @@
-// `-O` runs once, over the linked module. Four parts, each a different claim:
+// `-O` runs once, over the linked module.
 //
-//   1. The optimiser reads nothing but bytes. Its import closure is `opt_*`, the wasm reader,
-//      writer and name table, and `listutil`; no emitter, link or driver module imports an
-//      `opt_*` one; `cli_build.vl` runs the chain on the linked bytes and `entry.vl` re-exports
-//      it. So an artifact cannot have been through an optimiser pass, and the chain cannot read
-//      emitter state the linked module does not carry.
-//   2. The emitter's `-O` flavour is exactly the decisions named in `FLAVOUR_READERS`. Each reads
-//      `gOptimized` or `gLowMemUnused`, so an artifact emitted for `-O` differs from a plain one
-//      at those sites, and the artifact key carries the flavour (§13). A new reader is a new
-//      decision the key has to name, so the list is exhaustive and this test says which moved.
-//   3. The map-delete bit is written only by its merge and reset.
-//   4. The chain runs once per `-O` / `-O3` build and never on a plain one: a build with an
-//      empty compile cache traces one `-O miss` per chain run.
+// The optimiser reads nothing but bytes: its import closure is `opt_*`, the wasm reader, writer and
+// name table, and `listutil`, and only the build driver and the entry import it. So an artifact
+// cannot have been through an optimiser pass, and the chain cannot read emitter state the linked
+// module does not carry. What an artifact emitted for `-O` differs by is the decisions named in
+// `FLAVOUR_READERS`, and its key carries the flavour. A build with an empty compile cache traces
+// one `-O miss` per run of the chain.
 
 import { fail, it } from "std:test"
-import { IoError, listDir, readTextFile } from "std:fs"
+import { IoError, listDir } from "std:fs"
 import { includes, sorted } from "std:array"
-import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
-import { binaryen, env, writeIn } from "../vl/support/harness"
+import { endsWith, join, split, startsWith } from "std:str"
+import { binaryen, writeIn } from "../vl/support/harness"
 import { set } from "../vl/support/cache"
 import { cc, setupCc } from "../vl/support/ccache"
+import { countWord, readText, root } from "./support/release"
 
-type Src = { name: string, text: string }
+// One line of a compiler module, up to its first `//`: the module, and the function it is in.
+type Line = { mod: string, fn: string, code: string }
 
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
+// The imports and re-exports of every `compiler/*.vl`, as importer and imported, and its lines outside them.
+const edges: string[][] = []
+const lines: Line[] = []
 
-// Every `compiler/*.vl`, by module name (the file name without `.vl`), in listing order.
-function sources(): Src[] {
-  const dir = root() + "/compiler"
+function load() {
+  if lines.length > 0 { return }
+  const dir = root() + "compiler/"
   const names = listDir(dir)
   if names is IoError { fail("could not list " + dir + ": " + names.msg) }
-  const out: Src[] = []
-  for n in sorted(names, less) {
+  for n in names {
     if !endsWith(n, ".vl") { continue }
-    const t = readTextFile(dir + "/" + n)
-    if t is IoError { fail("could not read " + n + ": " + t.msg) }
-    out.push({ name: n.slice(0, n.length - 3), text: t })
-  }
-  return out
-}
-
-function isWordByte(c: i32): boolean {
-  return (c >= 48 && c <= 57)
-    || (c >= 65 && c <= 90)
-    || (c >= 97 && c <= 122)
-    || c == 95
-}
-
-function isSpace(c: i32): boolean {
-  return c == 32 || c == 9 || c == 10 || c == 13
-}
-
-// The word characters of `s` from `at`, as the index one past them.
-function wordEnd(s: string, at: i32): i32 {
-  let i = at
-  while i < s.length && isWordByte(s[i]) { i = i + 1 }
-  return i
-}
-
-// The module names a source imports: `from "./<name>"`, whitespace allowed after `from`.
-function importsOf(src: string): string[] {
-  const out: string[] = []
-  let from = 0
-  while true {
-    const k = indexOfFrom(src, "from", from)
-    if k < 0 { return out }
-    from = k + 4
-    let i = from
-    while i < src.length && isSpace(src[i]) { i = i + 1 }
-    if i == from || !startsWithAt(src, "\"./", i) { continue }
-    const e = wordEnd(src, i + 3)
-    if e > i + 3 && e < src.length && src[e] == 34 {
-      out.push(src.slice(i + 3, e))
+    const mod = n.slice(0, n.length - 3)
+    let fn = ""
+    let importing = false
+    for l in split(readText(dir + n), "\n") {
+      const code = split(l, "//")[0]
+      if startsWith(code, "import ") || startsWith(code, "export {") {
+        importing = true
+      }
+      if importing {
+        const from = split(code, " from \"")
+        if from.length > 1 {
+          importing = false
+          if startsWith(from[1], "./") {
+            edges.push([mod, split(from[1].slice(2, from[1].length), "\"")[0]])
+          }
+        }
+        continue
+      }
+      const head = split(code, "function ")
+      if head.length > 1 && (head[0] == "" || head[0] == "export ") {
+        fn = split(split(head[1], "(")[0], "<")[0]
+      }
+      lines.push({ mod, fn, code })
     }
   }
-  return out
-}
-
-function startsWithAt(s: string, p: string, at: i32): boolean {
-  return at + p.length <= s.length && s.slice(at, at + p.length) == p
 }
 
 function isOpt(m: string): boolean { return startsWith(m, "opt_") }
 
-function find(srcs: Src[], name: string): string {
-  for s in srcs {
-    if s.name == name { return s.text }
+function wantRows(what: string, got: string[], want: string[]) {
+  const once: string[] = []
+  for g in got {
+    if !once.includes(g) { once.push(g) }
   }
-  return ""
-}
-
-// What the optimiser may import besides itself: the byte-level reader, writer and name table,
-// and list helpers. None of them imports emitter state.
-const OPT_DEPS = ["wasm_read", "wasm_write", "wasm_names", "listutil"]
-
-// The modules reachable from every `opt_*` module through imports, the roots included.
-function optClosure(srcs: Src[]): string[] {
-  const seen: string[] = []
-  const work: string[] = []
-  for s in srcs {
-    if isOpt(s.name) { work.push(s.name) }
-  }
-  while work.length > 0 {
-    const m = work.pop()!
-    if seen.includes(m) { continue }
-    seen.push(m)
-    for d in importsOf(find(srcs, m)) { work.push(d) }
-  }
-  return seen
+  const less = (a: string, b: string) => a < b
+  const g = join(sorted(once, less), "\n  ")
+  const w = join(sorted(want, less), "\n  ")
+  if g != w { fail(what + "\nwant:\n  " + w + "\ngot:\n  " + g) }
 }
 
 it("opt-after-link: the optimiser's import closure is bytes only", () => {
-  const outside: string[] = []
-  for m in optClosure(sources()) {
-    if !isOpt(m) && !OPT_DEPS.includes(m) { outside.push(m) }
+  load()
+  const reached: string[] = []
+  for l in lines {
+    if isOpt(l.mod) && !reached.includes(l.mod) { reached.push(l.mod) }
   }
-  if outside.length > 0 {
-    fail(
-      "the optimiser's import closure reaches "
-        + join(sorted(outside, less), ", ")
-        + "; want only opt_* and "
-        + join(OPT_DEPS, ", ")
-        + " (the chain must read the linked module's bytes, nothing else)",
-    )
+  let i = 0
+  while i < reached.length {
+    for e in edges {
+      if e[0] == reached[i] && !reached.includes(e[1]) { reached.push(e[1]) }
+    }
+    i = i + 1
   }
+  wantRows(
+    "what the optimiser reaches outside opt_*",
+    reached.filter((m) => !isOpt(m)),
+    ["wasm_read", "wasm_write", "wasm_names", "listutil"],
+  )
 })
 
 it("opt-after-link: only cli_build.vl and entry.vl import opt_*", () => {
-  const importers: string[] = []
-  for s in sources() {
-    if isOpt(s.name) { continue }
-    let hit = false
-    for d in importsOf(s.text) {
-      if isOpt(d) { hit = true }
-    }
-    if hit { importers.push(s.name) }
-  }
-  if join(sorted(importers, less), ",") != "cli_build,entry" {
-    fail(
-      "modules importing an opt_* module: want [cli_build, entry], got ["
-        + join(sorted(importers, less), ", ")
-        + "] (an emitter-side import would let an artifact carry an optimiser pass)",
-    )
-  }
+  load()
+  const into = edges.filter((e) => isOpt(e[1]) && !isOpt(e[0]))
+  wantRows(
+    "modules importing an opt_* module",
+    into.map((e) => e[0]),
+    ["cli_build", "entry"],
+  )
 })
 
-// Every function outside the setters that reads an `-O` flavour global, as `file:function`.
+// Every function outside the setters that reads an `-O` flavour global.
 const FLAVOUR_READERS = [
   // A plain build fills long pooled strings from a passive segment; `-O` builds each inline.
   "emit_sections:strFillPlan gOptimized",
@@ -161,187 +113,68 @@ const FLAVOUR_READERS = [
   "emit_bytes:fbPeepholes gOptimized",
   // A plain build copies a small leaf into its caller; `-O` leaves the call to binaryen's inliner.
   "ir_inline:inlineOn gOptimized",
+  // Only `-O` stores a list of small records flat, since the helpers need binaryen's inliner.
+  "ir_flat:flatMay gOptimized",
   // `--low-memory-unused` (only with `-O`) folds an address's constant into the memarg.
   "emit_classify:memLowFoldFits gLowMemUnused",
   "emit_classify:memAddrPlanWith gLowMemUnused",
 ]
-const FLAVOUR_GLOBALS = ["gOptimized", "gLowMemUnused"]
-
-// A line's code: everything before its first `//`.
-function codeOf(line: string): string {
-  const k = indexOfFrom(line, "//", 0)
-  if k < 0 { return line }
-  return line.slice(0, k)
-}
-
-// The function a line opens (`function f` or `export function f`), or "".
-function headOf(line: string): string {
-  let at = 0
-  if startsWith(line, "export ") { at = 7 }
-  if !startsWithAt(line, "function ", at) { return "" }
-  const e = wordEnd(line, at + 9)
-  return line.slice(at + 9, e)
-}
-
-// Whether `code` holds `g` as a whole word; the index one past the first hit, or -1.
-function wordAt(code: string, g: string): i32 {
-  let from = 0
-  while true {
-    const k = indexOfFrom(code, g, from)
-    if k < 0 { return -1 }
-    const e = k + g.length
-    if (k == 0 || !isWordByte(code[k - 1]))
-      && (e >= code.length || !isWordByte(code[e])) {
-      return e
-    }
-    from = k + 1
-  }
-}
-
-// Whether `code` is `<word>,` with only whitespace around it (an import list entry).
-function isImportListEntry(code: string): boolean {
-  let i = 0
-  while i < code.length && isSpace(code[i]) { i = i + 1 }
-  const e = wordEnd(code, i)
-  if e == i || e >= code.length || code[e] != 44 { return false }
-  i = e + 1
-  while i < code.length && isSpace(code[i]) { i = i + 1 }
-  return i == code.length
-}
-
-// A one-line import: `import {` ... `} from `.
-function isOneLineImport(code: string): boolean {
-  if !startsWith(code, "import {") { return false }
-  const close = indexOfFrom(code, "}", 8)
-  return close >= 0 && startsWithAt(code, "} from ", close)
-    || (close >= 0 && indexOfFrom(code, "} from ", 8) >= 0)
-}
-
-function flavourReaders(file: string, src: string): string[] {
-  const out: string[] = []
-  let fn = ""
-  for line in split(src, "\n") {
-    const head = headOf(line)
-    if head != "" { fn = head }
-    const code = codeOf(line)
-    for g in FLAVOUR_GLOBALS {
-      if wordAt(code, g) < 0 { continue }
-      if isImportListEntry(code)
-        || isOneLineImport(code)
-        || startsWith(code, "export let ") {
-        continue
-      }
-      if fn == "setOptimized" || fn == "setLowMemoryUnused" { continue }
-      const r = file + ":" + fn + " " + g
-      if !out.includes(r) { out.push(r) }
-    }
-  }
-  return out
-}
-
-function minus(a: string[], b: string[]): string[] {
-  const out: string[] = []
-  for x in a {
-    if !b.includes(x) { out.push(x) }
-  }
-  return out
-}
 
 it("opt-after-link: the emitter's -O flavour is the named decisions", () => {
+  load()
   const got: string[] = []
-  for s in sources() {
-    for r in flavourReaders(s.name, s.text) { got.push(r) }
-  }
-  const added = minus(got, FLAVOUR_READERS)
-  const gone = minus(FLAVOUR_READERS, got)
-  if added.length > 0 || gone.length > 0 {
-    fail(
-      "-O flavour readers moved. new: ["
-        + join(sorted(added, less), "; ")
-        + "], gone: ["
-        + join(sorted(gone, less), "; ")
-        + "]. A new reader is an emitter decision an -O artifact differs on: name it here and in s5-per-module-artifacts.md §13.",
-    )
-  }
-})
-
-// Whether `code` assigns `gMapDeletes` (`gMapDeletes =` and not `==`).
-function writesMapDeletes(code: string): boolean {
-  let from = 0
-  while true {
-    const e = wordAt(code.slice(from, code.length), "gMapDeletes")
-    if e < 0 { return false }
-    let i = from + e
-    while i < code.length && isSpace(code[i]) { i = i + 1 }
-    if i + 1 < code.length && code[i] == 61 && code[i + 1] != 61 { return true }
-    from = from + e
-  }
-}
-
-// The program's map-delete bit is the merge of each module's `.delete` calls, written only by
-// the merge and its reset.
-it("opt-after-link: gMapDeletes is written only by its merge and reset", () => {
-  const writers: string[] = []
-  for s in sources() {
-    let fn = ""
-    for line in split(s.text, "\n") {
-      const head = headOf(line)
-      if head != "" { fn = head }
-      const code = codeOf(line)
-      if writesMapDeletes(code) && !startsWith(code, "export let ") {
-        writers.push(s.name + ":" + fn)
+  for l in lines {
+    for g in ["gOptimized", "gLowMemUnused"] {
+      if countWord(l.code, g) > 0
+        && !startsWith(l.code, "export let ")
+        && l.fn != "setOptimized"
+        && l.fn != "setLowMemoryUnused" {
+        got.push(l.mod + ":" + l.fn + " " + g)
       }
     }
   }
-  const want = "emit_state:mapDeleteMerge;emit_state:mapDeleteReset"
-  if join(sorted(writers, less), ";") != want {
-    fail(
-      "gMapDeletes writers: want ["
-        + want
-        + "], got ["
-        + join(sorted(writers, less), "; ")
-        + "]",
-    )
-  }
+  wantRows(
+    "-O flavour readers (each is a decision an -O artifact differs by, named above)",
+    got,
+    FLAVOUR_READERS,
+  )
 })
 
-const PROGRAM = "function main() {\n  const m: { [string]: i32 } = Map()\n  m[\"a\"] = 1\n  print(m[\"a\"] ?? 0)\n}\nmain()\n"
-
-// The number of chain runs `vl build <flags>` of a map program traces.
-function chainRuns(label: string, flags: string[]): i32 {
-  const s = setupCc("opt-after-link-" + label)
-  writeIn(s.p, "p.vl", PROGRAM)
-  const args = ["build", "p.vl"]
-  for f in flags { args.push(f) }
-  args.push("-o")
-  args.push("p.wasm")
-  const r = cc(args, s.p, [set("VL_WASM_OPT", binaryen("wasm-opt"))])
-  if r.code != 0 { fail("vl build " + label + " exited \{r.code}") }
-  let n = 0
-  for l in r.trace {
-    if l == "-O miss" { n = n + 1 }
+// The program's map-delete bit is the merge of each module's `.delete` calls.
+it("opt-after-link: gMapDeletes is written only by its merge and reset", () => {
+  load()
+  const got: string[] = []
+  for l in lines {
+    if countWord(l.code, "gMapDeletes") > 0
+      && split(l.code, "gMapDeletes = ").length > 1
+      && !startsWith(l.code, "export let ") {
+      got.push(l.mod + ":" + l.fn)
+    }
   }
-  return n
-}
+  wantRows(
+    "gMapDeletes writers",
+    got,
+    ["emit_state:mapDeleteMerge", "emit_state:mapDeleteReset"],
+  )
+})
 
-function chainCase(label: string, flags: string[], want: i32) {
+const PROGRAM = "const m: { [string]: i32 } = Map()\nm[\"a\"] = 1\nprint(m[\"a\"] ?? 0)\n"
+
+const RUNS: string[][] = [[], ["-O"], ["-O3"], ["-O", "-O3"]]
+for flags in RUNS {
+  const want = if flags.length == 0 { 0 } else { 1 }
+  const name = join(flags, " ")
   it(
-    "opt-after-link: vl build " + label + " runs the -O chain \{want} time(s)",
+    "opt-after-link: vl build \{name} runs the -O chain \{want} time(s)",
     () => {
-      const got = chainRuns(toLabel(flags), flags)
-      if got != want { fail("want \{want} chain run(s), got \{got}") }
+      const s = setupCc("opt-after-link" + join(flags, ""))
+      writeIn(s.p, "p.vl", PROGRAM)
+      const args = ["build", "p.vl", "-o", "p.wasm"]
+      for f in flags { args.push(f) }
+      const r = cc(args, s.p, [set("VL_WASM_OPT", binaryen("wasm-opt"))])
+      if r.code != 0 { fail("exited \{r.code}\n" + r.err) }
+      const got = r.trace.filter((l) => l == "-O miss").length
+      if got != want { fail("got \{got} chain run(s)") }
     },
   )
 }
-
-function toLabel(flags: string[]): string {
-  if flags.length == 0 { return "plain" }
-  return join(flags, "")
-}
-
-chainCase("(plain)", [], 0)
-chainCase("-O", ["-O"], 1)
-chainCase("-O3", ["-O3"], 1)
-chainCase("-O -O3", ["-O", "-O3"], 1)
-
-function less(a: string, b: string): boolean { return a < b }

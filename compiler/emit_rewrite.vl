@@ -297,16 +297,9 @@ import {
   nodeSrcOf,
   sidNoteNodeName,
   sidOfNode,
+  sidText,
 } from "./symbols"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
-import {
-  ShrFrame,
-  shrCollect,
-  shrCollectParams,
-  shrFrameNew,
-  shrParamShadows,
-  shrShadowMarks,
-} from "./capture_frame"
 import { identBoundFnDeclOf } from "./check_scopes"
 import { memoKeyNew, memoMoved } from "./memo"
 import {
@@ -4664,12 +4657,13 @@ function cboxContStoreBack(
   return 0
 }
 
-// Restarts the two name serials at compile start, so the names a program's rewrite mints do not
-// depend on what an earlier compile on the instance minted.
-export function rewriteCountersReset() {
+// Restarts the name serial at compile start, so the names a program's rewrite mints do not depend
+// on what an earlier compile on the instance minted, and clears the tables keyed by node.
+export function rewriteStateReset() {
   cboxYieldCtr = 0
-  shrSerial = 0
   drwOpOrigin = Map()
+  lvChoiceIndex = Map()
+  cboxFrameReset()
   return 0
 }
 
@@ -5148,37 +5142,25 @@ function cboxNoInitMsg(nm: string) {
     + " one"
 }
 
-// The frame's `let`s with an initializer that a nested function captures where it can run before
-// the initializer: the function sits before the `let` in the arena, or a read of its name does
-// (an earlier statement, or the initializer itself). A literal `const` folds.
+// The frame's `let`s that a nested function captures where it can run before the declaration: the
+// function is made or first reached ahead of the `let` in the order the frame runs.
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
-  // The first arena position each name is read at in the frame, taken once on first need.
-  const firstRead: {[string]: i32} = Map()
-  let firstReadTaken = false
+  const at: {[i32]: i32} = Map()
   for d in dlets {
     const ld = nodeAt(d)
-    if (
-      !(ld is LetDecl)
-      || ld.letInit < 0
-      || (cboxKind[d] ?? CBOX_LET) != CBOX_LET
-    ) {
-      continue
-    }
-    if ld.letKw == "const" && cboxLitInit(ld.letInit) { continue }
+    if !(ld is LetDecl) || (cboxKind[d] ?? CBOX_LET) != CBOX_LET { continue }
     let late = false
     let ci = cboxCapHead[d] ?? -1
     while ci >= 0 && !late {
-      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
-      const fd = if f >= 0 { nodeAt(f) } else { null }
-      if fd is FuncDecl && f < d { late = true }
-      if !late && fd is FuncDecl && fd.fnName != "" {
-        if !firstReadTaken {
-          cboxFirstReads(body, firstRead)
-          firstReadTaken = true
-        }
-        if (firstRead[fd.fnName] ?? d) < d { late = true }
+      if at.length == 0 {
+        const fns: {[i32]: boolean} = Map()
+        cboxNamedFns(body, fns)
+        cboxRunOrder(body, at, fns)
       }
+      const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
+      const own = at[d] ?? 0
+      late = (at[f] ?? own) < own
       ci = cboxCapNext[ci]
     }
     if late { out.push(d) }
@@ -5186,22 +5168,29 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   return out
 }
 
-// Whether `ix` is a literal, which a `const` folds wherever it is read.
-function cboxLitInit(ix: i32): boolean {
-  const n = nodeAt(ix)
-  return n is NumLit || n is StrLit || n is BoolLit
-}
-
-// Records in `out` the lowest arena position each name is read at in the subtree at `ix`.
-function cboxFirstReads(ix: i32, out: {[string]: i32}) {
+// Adds each function declared by name in the subtree at `ix` to `fns`.
+function cboxNamedFns(ix: i32, fns: {[i32]: boolean}) {
   if ix < 0 { return }
   const n = nodeAt(ix)
-  if n is Ident && ix < (out[n.identName] ?? ix + 1) { out[n.identName] = ix }
-  for c in nodeChildren(ix) { cboxFirstReads(c, out) }
+  if n is FuncDecl && n.fnName != "" { fns[ix] = true }
+  for k in nodeChildren(ix) { cboxNamedFns(k, fns) }
+}
+
+// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children. A
+// function in `fns` is numbered, with all it names, where it is first named or where it stands,
+// whichever comes first.
+function cboxRunOrder(ix: i32, at: {[i32]: i32}, fns: {[i32]: boolean}) {
+  if ix < 0 || at.has(ix) { return }
+  const n = nodeAt(ix)
+  if n is FuncDecl { at[ix] = at.length }
+  const to = if n is Ident { identDeclOf(ix) } else if n is Call { memberDeclOf(ix) } else { -1 }
+  if to >= 0 && fns.has(to) { cboxRunOrder(to, at, fns) }
+  for k in nodeChildren(ix) { cboxRunOrder(k, at, fns) }
+  if !(n is FuncDecl) { at[ix] = at.length }
 }
 
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
-// initializer, and its place takes the assignment of the initializer. False where `d` is not a
+// initializer, and its place takes the assignment of its initializer, if it has one. False where `d` is not a
 // statement of a block in the frame body `body`.
 function cboxSplitLate(body: i32, d: i32): boolean {
   const blk = cboxBlockHolding(body, d)
@@ -5210,21 +5199,36 @@ function cboxSplitLate(body: i32, d: i32): boolean {
   const ty = nodeTyAt(if ld.letType >= 0 { ld.letType } else { ld.letInit }, -1)
   if ty < 0 { return false }
   if ld.letType < 0 { ld.letType = synthTypeRefOfTy(ty, -1) }
-  const tgt = mkIdent(ld.letName, -1)
-  identFromDecl(tgt, d)
-  nodeTyRecord(tgt, ty)
-  const asg = mkBinary("=", tgt, ld.letInit, -1)
-  nodeTyRecord(asg, ty)
-  nodeSrcNote(asg, d)
-  ld.letInit = -1
-  cboxLateCells[d] = 1
   const b = nodeAt(blk)
   if !(b is Block) { return false }
+  let asg = -1
+  if ld.letInit >= 0 {
+    const tgt = mkIdent(ld.letName, -1)
+    identFromDecl(tgt, d)
+    nodeTyRecord(tgt, ty)
+    asg = mkBinary("=", tgt, ld.letInit, -1)
+    nodeTyRecord(asg, ty)
+    nodeSrcNote(asg, d)
+    ld.letInit = -1
+    cboxLateCells[d] = 1
+  }
   const out: i32[] = [d]
-  for st in b.blkStmts { out.push(if st == d { asg } else { st }) }
+  for st in b.blkStmts {
+    if st != d { out.push(st) } else if asg >= 0 { out.push(asg) }
+  }
   b.blkStmts = out
   plCacheBust()
   return true
+}
+
+// Makes each `let` a block of `body` declares that its functions can read before its initializer
+// runs a cell from the block's entry, unset until the initializer writes it; pushed to `alam`.
+function cboxSplitLates(body: i32, dlets: i32[], alam: i32[]) {
+  const had = alam.length
+  for d in cboxLateLets(body, dlets) {
+    if cboxSplitLate(body, d) { alam.push(d) }
+  }
+  if alam.length > had { cboxNoteLateReaders(body, "", false) }
 }
 
 // The block in the frame body `ix` that holds `d` as one of its statements, or -1. A nested
@@ -5294,12 +5298,9 @@ function cboxScalarLets(
       const ld = nodeAt(d)
       // A `let` with no init takes a cell whose reads trap until the first write.
       if ld is LetDecl && ld.letInit >= 0 {
-        let ty = -1
-        if ld.letType >= 0 {
-          ty = nodeTyIxOf(ld.letType)
-        } else {
-          ty = nodeTyIxOf(ld.letInit)
-        }
+        const ty = nodeTyIxOf(
+          if ld.letType >= 0 { ld.letType } else { ld.letInit },
+        )
         const pn = tyPrimNameOf(ty)
         if (
           pn == "i32"
@@ -5348,16 +5349,7 @@ export function captureBoxRewrite(_stmts: i32[]) {
         pi = pi + 1
       }
       cboxScan(fn.fnBody, 0, dlets, alam)
-      // A `let` a block's function can read before its initializer runs is a cell from the
-      // block's entry, unset until the initializer writes it.
-      let split = false
-      for d in cboxLateLets(fn.fnBody, dlets) {
-        if cboxSplitLate(fn.fnBody, d) {
-          alam.push(d)
-          split = true
-        }
-      }
-      if split { cboxNoteLateReaders(fn.fnBody, "", false) }
+      cboxSplitLates(fn.fnBody, dlets, alam)
       const cdecls: i32[] = []
       const tys: i32[] = []
       const cands = cboxScalarLets(dlets, alam, cdecls, tys)
@@ -5419,7 +5411,10 @@ function cboxModuleFrame() {
   const alam: i32[] = []
   let si = 0
   while si < startStmts.length {
-    cboxScan(startStmts[si], 0, dlets, alam)
+    const own: i32[] = []
+    cboxScan(startStmts[si], 0, own, alam)
+    cboxSplitLates(startStmts[si], own, alam)
+    for d in own { dlets.push(d) }
     si = si + 1
   }
   const none: i32[] = []
@@ -5433,283 +5428,188 @@ function cboxModuleFrame() {
   return 0
 }
 
-// ── shadow respelling ─────────────────────────────────────────────────────────────
-// Capture questions are asked by name within a frame, while a binding is scoped by its block.
-// So a binding that makes such a question ambiguous is respelled here, with every read it
-// denotes; `shrDeclare` states which bindings those are.
+// ── one spelling per captured name ───────────────────────────────────────────────
+// Emit asks about a capture, and about a nested function, by its name within a frame. So each
+// `let` and loop variable takes a spelling of its own, which its reads follow, where a nested
+// function captures or bears its name and the top-level function or the module binds it again.
 
-let shrF: ShrFrame = shrFrameNew()
-// The module's top-level bindings and function names, visible from every frame.
-let shrGlobals: {[string]: i32} = Map()
-// Per source name, the spelling of its innermost open binding ("" when none is open) and the
-// frame depth that binding belongs to.
-let shrCur: {[string]: string} = Map()
-let shrCurDepth: {[string]: i32} = Map()
-let shrDepth = 0
-// The open bindings as (source name, shadowed spelling, shadowed depth), trimmed on scope exit.
-const shrTrailName: string[] = []
-const shrTrailPrev: string[] = []
-const shrTrailPrevDepth: i32[] = []
-let shrSerial = 0
-
-// A fresh spelling of `name`.
-function shrMint(name: string): string {
-  shrSerial = shrSerial + 1
-  return name + "$s" + i32ToStr(shrSerial)
+// The spelling given to declaration `d` of `name`, unlike any other declaration's.
+function respellMint(name: string, d: i32): string {
+  return name + "$s" + i32ToStr(d)
 }
 
-// Opens a binding of `name` and returns the spelling it carries. With `respell`, a binding a
-// nested function reads gets a unique spelling when another binding of the name is visible or
-// earlier in the frame, since captures resolve by name within a frame; one that shadows an
-// enclosing frame's binding or a module name, or the frame's shared spelling, gets that spelling.
-function shrDeclare(name: string, respell: boolean): string {
-  let sp = name
-  if respell && name != "" {
-    const open = (shrCur[name] ?? "") != ""
-    if (
-      (shrF.lamNames[name] ?? 0) == 1
-      && (open
-        || (shrF.seen[name] ?? 0) == 1
-        || (shrGlobals[name] ?? 0) == 1
-        || shrParamShadows(shrF, name))
-    ) {
-      sp = shrMint(name)
-    } else if (
-      (open && (shrCurDepth[name] ?? 0) < shrDepth)
-      || (open && shrCur[name] == (shrF.shared[name] ?? ""))
-      || (!open && (shrGlobals[name] ?? 0) == 1)
-    ) {
-      const shared = shrF.shared[name] ?? ""
-      if shared != "" {
-        sp = shared
-      } else {
-        sp = shrMint(name)
-        shrF.shared[name] = sp
-      }
-    }
+// The name declaration `d` binds, or "" when it binds none.
+function respellNameOf(d: i32): string {
+  const sid = sidOfNode(d)
+  return if sid < 0 { "" } else { sidText(sid) }
+}
+
+// Gives binding `d` a fresh spelling and returns it; "" for a parameter, whose spelling a named
+// argument matches, and for a function.
+function respellDecl(d: i32): string {
+  const n = nodeAt(d)
+  const sp = respellMint(respellNameOf(d), d)
+  if n is LetDecl {
+    n.letName = sp
+  } else if n is ForRange {
+    n.frVar = sp
+  } else if n is LoopVar {
+    const lp = if n.lvLoop >= 0 && n.lvLoop < P.nodes.length { nodeAt(n.lvLoop) } else { null }
+    if !(lp is ForIn) { return "" }
+    if n.lvSlot == 0 { lp.fiVar = sp } else { lp.fiVar2 = sp }
+  } else {
+    return ""
   }
-  return shrOpen(name, sp)
-}
-
-// Opens a binding of `name` spelled `sp`, and returns `sp`.
-function shrOpen(name: string, sp: string): string {
-  shrTrailName.push(name)
-  shrTrailPrev.push(shrCur[name] ?? "")
-  shrTrailPrevDepth.push(shrCurDepth[name] ?? 0)
-  shrCur[name] = sp
-  shrCurDepth[name] = shrDepth
-  shrF.seen[name] = 1
+  sidNoteNodeName(d, d)
   return sp
 }
 
-// Closes the bindings opened since `mark` (a `shrTrailName.length`), so each name again
-// denotes what it denoted before them.
-function shrTrim(mark: i32) {
-  while shrTrailName.length > mark {
-    const top = shrTrailName.length - 1
-    shrCur[shrTrailName[top]] = shrTrailPrev[top]
-    shrCurDepth[shrTrailName[top]] = shrTrailPrevDepth[top]
-    shrTrailName.pop()
-    shrTrailPrev.pop()
-    shrTrailPrevDepth.pop()
-  }
-  return 0
-}
-
-// Opens function `fnIx`'s own frame — a fresh one, whose parameters keep their spellings and
-// whose nested functions' reads are collected anew — walks its body, and closes it again.
-function shrWalkFrame(fnIx: i32) {
+// Copies parameter `p` of function `fnIx` into a respelled local at the top of its body and
+// returns the local's spelling; "" where the body is no block.
+function respellSeed(p: i32, fnIx: i32): string {
   const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    const was = shrF
-    shrF = shrFrameNew()
-    shrCollect(shrF, fn.fnBody, false)
-    shrCollectParams(shrF, fn.fnBody, [], false)
-    shrDepth = shrDepth + 1
-    const mark = shrTrailName.length
-    const ps = fn.fnParams
-    // A parameter keeps its spelling, which a named argument matches, so one that needs its own
-    // is copied into a respelled local at the top of the body.
-    const seeds: i32[] = []
-    let pi = 0
-    while pi < ps.length {
-      const p = nodeAt(ps[pi])
-      if p is Param {
-        if shrParamNeedsSeed(p.parName, fn.fnBody) {
-          const sp = shrMint(p.parName)
-          const src = mkIdent(p.parName, -1)
-          identFromDecl(src, ps[pi])
-          const pty = nodeTyIxOf(ps[pi])
-          if pty >= 0 { nodeTyRecord(src, pty) }
-          const seed = mkLet("let", sp, p.parType, src, -1)
-          if pty >= 0 { nodeTyRecord(seed, pty) }
-          identFromDecl(seed, ps[pi])
-          seeds.push(seed)
-          shrOpen(p.parName, sp)
-        } else {
-          shrDeclare(p.parName, false)
-        }
+  const pn = nodeAt(p)
+  if !(fn is FuncDecl) || !(pn is Param) { return "" }
+  if fn.fnBody < 0 || !(nodeAt(fn.fnBody) is Block) { return "" }
+  const sp = respellMint(pn.parName, p)
+  const src = mkIdent(pn.parName, -1)
+  identFromDecl(src, p)
+  const seed = mkLet("let", sp, pn.parType, src, -1)
+  const ty = nodeTyIxOf(p)
+  if ty >= 0 {
+    nodeTyRecord(src, ty)
+    nodeTyRecord(seed, ty)
+  }
+  identFromDecl(seed, p)
+  cboxPrepend(fn.fnBody, seed)
+  return sp
+}
+
+// Respells the names bound twice under `roots` that a nested function captures or bears; `roots` is
+// one top-level function or the module's other statements, `module` the names the module binds.
+function respellTree(roots: i32[], module: {[string]: i32}) {
+  const reads: i32[] = []
+  const readFn: i32[] = []
+  // Each declaration, to the function whose frame holds it (-1 the module's), and how many
+  // declarations each name has.
+  const owner: {[i32]: i32} = Map()
+  const count: {[string]: i32} = Map()
+  const nested: string[] = []
+  const todo: i32[] = []
+  const todoFn: i32[] = []
+  for r in roots {
+    // A module binding keeps its spelling, so only what its initializer holds is walked.
+    const n = nodeAt(r)
+    todo.push(if n is LetDecl { n.letInit } else { r })
+    todoFn.push(-1)
+  }
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    const fn = todoFn.pop() ?? -1
+    if ix < 0 || ix >= P.nodes.length { continue }
+    const n = nodeAt(ix)
+    let own: i32[] = []
+    let inner = fn
+    match n {
+      Ident => {
+        reads.push(ix)
+        readFn.push(fn)
       }
-      pi = pi + 1
+      LetDecl | ForRange => {
+        own = [ix]
+      }
+      ForIn => {
+        own = [n.fiDecl1, n.fiDecl2]
+      }
+      FuncDecl => {
+        inner = ix
+        own = n.fnParams.slice(0)
+        const nm = n.fnName
+        count[nm] = (count[nm] ?? module[nm] ?? 0) + 1
+        if roots[0] != ix { nested.push(nm) }
+      }
+      // No other node binds or reads a name.
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | Paren | AsExpr | Call | Member | Index | BinExpr | IfStmt | OptMember | ErrExpr | Param | TypeRef | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
     }
-    shrWalk(fn.fnBody)
-    let si = seeds.length - 1
-    while si >= 0 {
-      cboxPrepend(fn.fnBody, seeds[si])
-      si = si - 1
+    for d in own {
+      if d >= 0 {
+        const nm = respellNameOf(d)
+        owner[d] = inner
+        count[nm] = (count[nm] ?? module[nm] ?? 0) + 1
+      }
     }
-    shrTrim(mark)
-    shrDepth = shrDepth - 1
-    shrF = was
+    const nk = nodeChildrenPush(ix, todo)
+    let k = 0
+    while k < nk {
+      todoFn.push(inner)
+      k = k + 1
+    }
+  }
+  const captured: {[string]: i32} = Map()
+  const capturedParams: {[i32]: i32} = Map()
+  for nm in nested {
+    if (count[nm] ?? 0) > 1 { captured[nm] = 1 }
+  }
+  let i = 0
+  while i < reads.length {
+    const d = identDeclOf(reads[i])
+    const o = owner[d] ?? -2
+    if d >= 0 && d < P.nodes.length && o != -2 && o != readFn[i] {
+      const nm = respellNameOf(d)
+      if (count[nm] ?? 0) > 1 {
+        captured[nm] = 1
+        if nodeAt(d) is Param { capturedParams[d] = 1 }
+      }
+    }
+    i = i + 1
+  }
+  if captured.length == 0 { return 0 }
+  // A captured parameter is seeded only beside a nested function's parameter of its name, which
+  // no spelling tells it from.
+  const spell: {[i32]: string} = Map()
+  for d in owner.keys() {
+    const nm = respellNameOf(d)
+    const o = owner[d] ?? -1
+    if d < 0 || d >= P.nodes.length || (captured[nm] ?? 0) == 0 { continue }
+    if !(nodeAt(d) is Param) {
+      spell[d] = respellDecl(d)
+      continue
+    }
+    for p in capturedParams.keys() {
+      const po = owner[p] ?? -1
+      if p != d
+        && po != o
+        && !spell.has(p)
+        && respellNameOf(p) == nm
+        && nodeContains(po, o) {
+        spell[p] = respellSeed(p, po)
+      }
+    }
+  }
+  for r in reads {
+    const n = nodeAt(r)
+    const sp = spell[identDeclOf(r)] ?? ""
+    if n is Ident && sp != "" {
+      n.identName = sp
+      sidNoteNodeName(r, identDeclOf(r))
+    }
   }
   return 0
 }
 
-// Whether parameter `name` of the frame whose body is `body` is seeded into a respelled local:
-// `shrParamShadows` holds and the body is a block to seed.
-function shrParamNeedsSeed(name: string, body: i32): boolean {
-  if name == "" { return false }
-  if !shrParamShadows(shrF, name) { return false }
-  if body < 0 || body >= P.nodes.length { return false }
-  return nodeAt(body) is Block
-}
-
-// Respells the bindings under `ix` that `shrDeclare` decides to, and every read of one. A
-// block closes its bindings and a loop its variables; an `else if` chain is walked along its
-// spine, so its depth costs no stack.
-
-function shrWalk(ix: i32) {
-  let cur = ix
-  while cur >= 0 && cur < P.nodes.length {
-    const n = nodeAt(cur)
-    if n is Ident {
-      const sp = shrCur[n.identName] ?? ""
-      if sp != "" && sp != n.identName {
-        n.identName = sp
-        sidNoteNodeName(cur, identDeclOf(cur))
-      }
-      return 0
-    }
-    if n is LetDecl {
-      shrWalk(n.letInit)
-      const lsp = shrDeclare(n.letName, true)
-      if lsp != n.letName {
-        n.letName = lsp
-        sidNoteNodeName(cur, cur)
-      }
-      return 0
-    }
-    if n is Block {
-      const bmark = shrTrailName.length
-      const bs = n.blkStmts
-      let bi = 0
-      while bi < bs.length {
-        shrWalk(bs[bi])
-        bi = bi + 1
-      }
-      shrTrim(bmark)
-      return 0
-    }
-    if n is ForRange {
-      shrWalk(n.frFrom)
-      shrWalk(n.frTo)
-      shrWalk(n.frStep)
-      const rmark = shrTrailName.length
-      const rsp = shrDeclare(n.frVar, true)
-      if rsp != n.frVar {
-        n.frVar = rsp
-        sidNoteNodeName(cur, cur)
-      }
-      shrWalk(n.frBody)
-      shrTrim(rmark)
-      return 0
-    }
-    if n is ForIn {
-      shrWalk(n.fiIter)
-      const imark = shrTrailName.length
-      const isp = shrDeclare(n.fiVar, true)
-      if isp != n.fiVar {
-        n.fiVar = isp
-        sidNoteNodeName(cur, cur)
-      }
-      if n.fiVar2 != "" { n.fiVar2 = shrDeclare(n.fiVar2, true) }
-      shrWalk(n.fiBody)
-      shrTrim(imark)
-      return 0
-    }
-    if n is FuncDecl {
-      if n.fnName != "" { shrDeclare(n.fnName, false) }
-      return shrWalkFrame(cur)
-    }
-    const kids = nodeValueSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      shrWalk(kids[i])
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// The pass: the module frame's statements, then each top-level function, each walked only when
-// a closure inside it reads some name and a binding it binds or reads shows a shadow in the
-// resolver's rows. Runs before any pass that asks about captures.
+// The pass, over each top-level function and over the module's other statements together. It runs
+// before any pass that asks about captures.
 export function shadowRespell(stmts: i32[]) {
-  shrGlobals = Map()
-  shrShadowMarks()
-  let gi = 0
-  while gi < stmts.length {
-    const g = nodeAt(stmts[gi])
-    if g is LetDecl { shrGlobals[g.letName] = 1 }
-    if g is FuncDecl {
-      if g.fnName != "" { shrGlobals[g.fnName] = 1 }
-    }
-    gi = gi + 1
+  const module: {[string]: i32} = Map()
+  const rest: i32[] = []
+  for s in stmts {
+    const n = nodeAt(s)
+    if n is LetDecl { module[n.letName] = 1 }
+    if n is FuncDecl { module[n.fnName] = 1 } else { rest.push(s) }
   }
-  shrDepth = 0
-  shrF = shrFrameNew()
-  let mi = 0
-  while mi < stmts.length {
-    if nodeAt(stmts[mi]) !is FuncDecl {
-      shrCollect(shrF, stmts[mi], false)
-      shrCollectParams(shrF, stmts[mi], [], false)
-    }
-    mi = mi + 1
-  }
-  if shrF.lamAny && shrF.lamShadow {
-    shrCur = Map()
-    shrCurDepth = Map()
-    let si = 0
-    while si < stmts.length {
-      const st = nodeAt(stmts[si])
-      if st is LetDecl {
-        // A top-level binding is a module global rather than a frame local, so only its
-        // initialiser, which may hold a closure, is walked.
-        shrWalk(st.letInit)
-      } else if st !is FuncDecl {
-        shrWalk(stmts[si])
-      }
-      si = si + 1
-    }
-    shrTrim(0)
-  }
-  let fi = 0
-  while fi < stmts.length {
-    const fn = nodeAt(stmts[fi])
-    if fn is FuncDecl {
-      shrF.lamNames = Map()
-      shrF.lamAny = false
-      shrF.lamDecl = Map()
-      shrF.lamShadow = false
-      shrCollect(shrF, fn.fnBody, false)
-      if shrF.lamAny && shrF.lamShadow {
-        shrCur = Map()
-        shrCurDepth = Map()
-        shrWalkFrame(stmts[fi])
-      }
-    }
-    fi = fi + 1
+  respellTree(rest, module)
+  for s in stmts {
+    if nodeAt(s) is FuncDecl { respellTree([s], module) }
   }
   return 0
 }
@@ -6243,9 +6143,6 @@ export function phaseRelease_emit_rewrite(p: i32) {
     cboxUnsetCells = Map()
     cboxVecCells = Map()
     extValFe = []
-    shrCur = Map()
-    shrCurDepth = Map()
-    shrGlobals = Map()
   }
 }
 // phase-life:end

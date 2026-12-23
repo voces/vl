@@ -8,6 +8,7 @@ import { methodWrites } from "./write_sites"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nodeTyIxOf } from "./check_node_tys"
+import { intrinsicWrittenArg } from "./check_intrinsics"
 import { T, TyArray, TyLit, TyMap, TyPrim, tyAt } from "./check_types"
 import {
   ArrayLit,
@@ -262,8 +263,13 @@ export let cwIxNext: i32[] = []
 export let cwIxNode: i32[] = []
 export let cwIxFr: i32[] = []
 export let cwIxKind: u8[] = []
-// Per arena node, whether a place projects out of it (`w` in `w.f`).
+// Per arena node: the container a place projects out of (`w` in `w.f`) and -1 elsewhere;
+// whether the node IS such an object; and whether a named destination consumes this call.
+let cwIxObj: i32[] = []
 let cwIxIsObj: u8[] = []
+let cwIxHeld: SparseTable = sparseNew(0)
+// The arena length `cwIxHeld` covers: a call past it, minted after the build, is never held.
+let cwIxHeldLen = 0
 // Per arena node, what CONSUMES it: the consuming node, which of the roles below that is,
 // and the role's own payload (an object literal's `FieldInit`, a call argument's position).
 // `CW_UP_NONE` is a form no reader models, which is what makes the whitelist below sound —
@@ -299,6 +305,13 @@ export function cwUpAuxOf(x: i32): i32 { return sparseGet(cwIxUpAux, x) }
 // The note pass's own cursor: how many nodes it has read, so the walk is a grow loop over
 // columns phase one has already sized to the arena.
 let cwIxNotedN = 0
+// The writes whose list roots at no name (`m["k"][0] = v`, `f().push(…)`,
+// `__array_copy__(f(), …)`): the write node and the list expression (`cwWriteSiteList`). Set-independent, so the write pass reads them rather than rescanning.
+let cwIxWrNode: i32[] = []
+let cwIxWrRecv: i32[] = []
+// 1 where the program holds any list write at all — the gate that keeps the closure off a
+// program with nothing to separate.
+let cwIxAnyWrite = 0
 // The field names some `x.f = v` (or compound assignment) writes, anywhere in the program.
 let cwIxFieldWrites: {[string]: boolean} = Map()
 let cwIxBuilt = false
@@ -381,12 +394,18 @@ function cwIxReset() {
   cwIxNode = []
   cwIxFr = []
   cwIxKind = []
+  cwIxObj = []
   cwIxIsObj = []
+  cwIxHeld = sparseNew(0)
+  cwIxHeldLen = 0
   cwIxUp = []
   cwIxParent = []
   cwIxUpKind = []
   cwIxUpAux = sparseNew(0)
   cwIxNotedN = 0
+  cwIxWrNode = []
+  cwIxWrRecv = []
+  cwIxAnyWrite = 0
   cwIxFieldWrites = Map()
   cwIxBuilt = false
   cwIxBuilding = false
@@ -529,9 +548,10 @@ function cwIxMethodEnsure(sid: i32) {
   return 0
 }
 
-// Record that the place `at` projects out of `obj`.
+// Record that `at` projects out of `obj`, and that `obj` is consumed by projecting.
 function cwIxPlace(at: i32, obj: i32) {
   const p = unwrapParen(obj)
+  cwIxObj[at] = p
   if p >= 0 && p < cwIxIsObj.length { cwIxIsObj[p] = 1 }
   cwIxUpSet(obj, at, CW_UP_OBJ, 0)
   return 0
@@ -545,6 +565,79 @@ function cwIxUpSet(child: i32, at: i32, kind: i32, aux: i32) {
   cwIxUp[p] = at
   cwIxUpKind[p] = kind as% u8
   sparseSet(cwIxUpAux, p, aux)
+  return 0
+}
+
+// Record that a named destination consumes the call at `p`, when `p` is one.
+function cwIxHold(p: i32) {
+  if p < 0 || p >= cwIxHeldLen { return 0 }
+  const n = nodeAt(p)
+  if n is Call { sparseSet(cwIxHeld, p, 1) }
+  return 0
+}
+
+// The list the write node `w` stores into, parens peeled, or -1: the list of an index
+// assignment, the receiver of a writing method (`methodWrites`), the written argument of an
+// intrinsic (`intrinsicWrittenArg`). The one enumeration of list write sites the scan reads.
+export function cwWriteSiteList(w: i32): i32 {
+  if w < 0 || w >= P.nodes.length { return -1 }
+  const n = nodeAt(w)
+  match n {
+    BinExpr => {
+      if n.binOp == "=" { return cwIndexedList(unwrapParen(n.binLeft)) }
+    }
+    Call => {
+      return cwCallWrittenList(n)
+    }
+    // no other node writes a list
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
+  return -1
+}
+
+// The list an assignment target `l` indexes, or -1 for a target that is not an index.
+function cwIndexedList(l: i32): i32 {
+  if l < 0 || l >= P.nodes.length { return -1 }
+  const ln = nodeAt(l)
+  match ln {
+    Index => {
+      return unwrapParen(ln.idxArr)
+    }
+    // a name or field target writes no list cell
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
+  return -1
+}
+
+// The list call `n` writes: a writing method's receiver, or an intrinsic's written argument.
+function cwCallWrittenList(n: Call): i32 {
+  const cf = unwrapParen(n.callFn)
+  if cf < 0 || cf >= P.nodes.length { return -1 }
+  const cn = nodeAt(cf)
+  match cn {
+    Member => {
+      if methodWrites(cn.memProp) { return unwrapParen(cn.memObj) }
+    }
+    Ident => {
+      const k = intrinsicWrittenArg(cn.identName)
+      if k >= 0 && k < n.callArgs.length { return unwrapParen(n.callArgs[k]) }
+    }
+    // no other callee writes a list it is handed
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
+  return -1
+}
+
+// File the list write at `at`, if it is one. One whose list roots at no name could be any list,
+// so the write pass reads it back rather than rescanning for it.
+function cwIxNoteWrite(at: i32) {
+  const o = cwWriteSiteList(at)
+  if o < 0 { return 0 }
+  cwIxAnyWrite = 1
+  if covarRootName(o) == "" {
+    cwIxWrNode.push(at)
+    cwIxWrRecv.push(o)
+  }
   return 0
 }
 
@@ -570,12 +663,14 @@ function cwIxNote(at: i32) {
       if n.binOp == "=" {
         cwIxUpSet(n.binLeft, at, CW_UP_ASG_LHS, 0)
         cwIxUpSet(n.binRight, at, CW_UP_ASG_RHS, 0)
+        cwIxNoteWrite(at)
         const lm = unwrapParen(n.binLeft)
         const lmn = if lm >= 0 && lm < P.nodes.length { nodeAt(lm) } else { n }
         if lmn is Member { cwIxFieldWrites[lmn.memProp] = true }
         const ls = covarRootSid(n.binLeft)
         if ls >= 0 {
           cwIxOcc(ls, at, cwFrameOfUse(cwPeelValue(n.binLeft)), CW_OCC_ASG)
+          cwIxHold(unwrapParen(n.binRight))
         }
       }
       if n.binOp == "==" || n.binOp == "!=" {
@@ -596,6 +691,7 @@ function cwIxNote(at: i32) {
         cwIxUpSet(n.callArgs[a], at, CW_UP_ARG, a)
         a = a + 1
       }
+      cwIxNoteWrite(at)
       const cs = covarRootSid(n.callFn)
       if cs >= 0 { cwIxOcc(cs, at, CW_FR_UNKNOWN, CW_OCC_CALL) }
       const mcf = nodeAt(unwrapParen(n.callFn))
@@ -683,7 +779,10 @@ function cwIxNote(at: i32) {
     }
     LetDecl => {
       cwIxOcc(sidOfNode(at), at, cwFrameOfDecl(at), CW_OCC_BIND)
-      if n.letInit >= 0 { cwIxUpSet(n.letInit, at, CW_UP_LETINIT, 0) }
+      if n.letInit >= 0 {
+        cwIxHold(unwrapParen(n.letInit))
+        cwIxUpSet(n.letInit, at, CW_UP_LETINIT, 0)
+      }
     }
     // no fact is filed for these kinds
     CharLit | BoolLit | NullLit | ErrExpr | WhileStmt | BreakStmt | ContinueStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | AsExpr | ImportDecl => {}
@@ -735,7 +834,10 @@ export function cwIxBuild() {
   cwIxBuilding = true
   cwBuildFrames()
   const len = P.nodes.length
+  cwIxObj = __array_new__(len, -1)
   cwIxIsObj = __array_new_default__(len)
+  cwIxHeld = sparseNew(0)
+  cwIxHeldLen = len
   cwIxUp = __array_new__(len, -1)
   cwIxParentFiled = cwFrParentCurrent(len)
   cwIxWanted = true
@@ -1166,6 +1268,32 @@ export function cwFrameOfDecl(ix: i32): i32 {
   cwBuildFrames()
   if ix >= cwFrameOf.length { return CW_FR_UNKNOWN }
   return cwFrameOf[ix]
+}
+
+// Whether binding `d` is an annotated `let` or parameter, which fixes a value bound to it at its
+// annotation, as a store into an annotated holder does.
+export function cwDeclAnnotated(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const n = nodeAt(d)
+  return match n {
+    LetDecl => n.letType >= 0
+    Param => n.parType >= 0
+    // no other node binds a value under an annotation
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Index | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => false
+  }
+}
+
+// What place `up` does to the object it is made of: 1 when a mutating method or a store through an
+// index writes it, 0 when another member or index reads it, 2 for a node that takes no object.
+export function cwRecvUse(up: i32): i32 {
+  const un = nodeAt(up)
+  return match un {
+    Member => if methodWrites(un.memProp) { 1 } else { 0 }
+    Index => if cwIxCovers(up) && cwIxUpKind[up] == CW_UP_ASG_LHS { 1 } else { 0 }
+    OptMember => if methodWrites(un.omProp) { 1 } else { 0 }
+    // no other kind takes an object
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => 2
+  }
 }
 
 // The `FuncDecl` the name read at `ix` resolves to, parens peeled, or -1 where it resolves to
@@ -2194,40 +2322,6 @@ export function cwSlotWriteCount(b: i32, path: string[]): i32 {
   return vals.length
 }
 
-// Whether the slot `x` reads may take a value other than an empty list after its binding's
-// initialiser: from a write, or from an argument beside it in a call.
-export function cwSlotTakesValue(x: i32): boolean {
-  const path: string[] = []
-  const root = cwSlotPath(unwrapParen(x), path)
-  const vals: i32[] = []
-  const b = if root < 0 { -1 } else { cwBindingOf(root) }
-  if !cwSlotWrittenAfter(b, path, vals, []) { return true }
-  for v in vals {
-    const n = nodeAt(unwrapParen(v))
-    if !(n is ArrayLit) || n.arrElems.length > 0 { return true }
-  }
-  const w = cwOccWalk(b)
-  while cwOccNext(w) {
-    if cwHandedBesideArg(cwIxNode[w.row]) { return true }
-  }
-  return false
-}
-
-// Whether the place read `u` is the root of is handed to a declared function beside another
-// argument.
-function cwHandedBesideArg(u: i32): boolean {
-  let at = cwIxParent[u]
-  while at >= 0 {
-    const n = nodeAt(at)
-    if n is Call {
-      return cwCalleeDeclOf(n.callFn) >= 0 && cwCallArgsOf(at).length > 1
-    }
-    if !(n is Member || n is Index || n is Paren) { return false }
-    at = cwIxParent[at]
-  }
-  return false
-}
-
 // The values writes after its initialiser store at `path` under the binding `b`, onto `vals`,
 // each blamed in `ats` on its `p = v` or `p.push(v)`; false when one is not a literal's part.
 export function cwSlotWrittenAfter(
@@ -3162,6 +3256,20 @@ export function cwParamInLit(dIx: i32, argIx: i32): boolean {
   return false
 }
 
+// The type-annotation node of the parameter at position `argIx` of `FuncDecl` `dIx`, or -1
+// past the list, at an un-annotated parameter, or where the callee cannot be placed.
+export function cwParamAnnOfDecl(dIx: i32, argIx: i32): i32 {
+  if dIx < 0 || dIx >= P.nodes.length { return -1 }
+  const d = nodeAt(dIx)
+  if d is FuncDecl {
+    if argIx < d.fnParams.length {
+      const p = nodeAt(d.fnParams[argIx])
+      if p is Param { return p.parType }
+    }
+  }
+  return -1
+}
+
 // The binding key (`cwKeyOfDecl`) of the parameter an expression consumed as a call ARGUMENT
 // is delivered to, or -1 where the consuming call names no callee this can read a parameter
 // list off. The closure's edge and the claim's own test read this one resolver.
@@ -3224,6 +3332,58 @@ export function cwProjRootNode(ix: i32): i32 {
     NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return -1
+}
+
+// The dotted path from that root to `ix`: `"xs"` for `sf.xs`, `"inn.xs"` for `o.inn.xs`,
+// `CW_ELEM_FLD` for an index, `""` for the root name itself. An index position is not read,
+// so one recorded element makes every element a handle — the safe direction.
+function cwProjPath(ix: i32): string {
+  const p = unwrapParen(ix)
+  if p < 0 || p >= P.nodes.length { return "" }
+  const n = nodeAt(p)
+  match n {
+    Member => {
+      return cwJoinPath(cwProjPath(n.memObj), n.memProp)
+    }
+    OptMember => {
+      return cwJoinPath(cwProjPath(n.omObj), n.omProp)
+    }
+    Index => {
+      return cwJoinPath(cwProjPath(n.idxArr), CW_ELEM_FLD)
+    }
+    // the root, or a form with no path
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
+  return ""
+}
+
+// —— naming the container a store delivers into ——
+// The container expression a peeled store destination projects out of — `w` in `w.f`, `xs`
+// in `xs[i]` and in a `push` call's own callee — or -1 for a form with no container.
+function cwEscapeObj(dst: i32): i32 {
+  if dst < 0 || dst >= P.nodes.length { return -1 }
+  cwIxBuild()
+  return cwIxObj[dst]
+}
+
+// The container's binding key, or -1 exactly where this analysis cannot identify it — no
+// name at the root, or a name re-bound in its frame, which would name two containers rather
+// than one. Nothing is then recorded and nothing is claimed.
+export function cwEscapeKey(dst: i32): i32 {
+  const rt = cwProjRootNode(cwEscapeObj(dst))
+  if rt < 0 { return -1 }
+  const k = cwKeyOfRoot(rt)
+  if k == -1 { return -1 }
+  if !cwBoundOnce(cwOccWalkUse(cwPeelValue(rt))) { return -1 }
+  return k
+}
+
+// The key the escape is filed under. `elem` forces the element key for a form whose member
+// name is not a field: a `push` callee spells the METHOD, and an index spells no name.
+function cwEscapeFld(dst: i32, elem: boolean): string {
+  if elem { return cwJoinPath(cwProjPath(cwEscapeObj(dst)), CW_ELEM_FLD) }
+  if dst < 0 || dst >= P.nodes.length { return "" }
+  return cwProjPath(dst)
 }
 
 // —— one container, every name that reaches it ——
@@ -3298,6 +3458,28 @@ function cwAliasUse(u: i32, keys: i32[]): boolean {
     return true
   }
   return false
+}
+
+// File the container keyed `ok` under `fld`, and every binding that stands for the same
+// container with it. The claim pass reads the same closure, so a container it passes a
+// delivery through is one whose every handle is filed here.
+export function cwFileEscape(
+  ok: i32,
+  fld: string,
+  owners: i32[],
+  flds: string[],
+) {
+  const keys: i32[] = []
+  cwContainerAliases(ok, keys)
+  let i = 0
+  while i < keys.length {
+    if !cwEscapedPairHas(keys[i], fld, owners, flds) {
+      owners.push(keys[i])
+      flds.push(fld)
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // The field name a `FieldInit` node spells, or "" — the key the object-literal escape is
@@ -3428,6 +3610,83 @@ function cwLitRetOwners(
   return true
 }
 
+// `{ xs: b }` / `[b]`: the literal `lit` carries a member, so the containers it is reached
+// through hold that member at `fld`. A literal reached through nothing files no escape.
+export function cwEscapeByLit(
+  lit: i32,
+  fld: string,
+  owners: i32[],
+  flds: string[],
+) {
+  const keys: i32[] = []
+  const paths: string[] = []
+  if !cwLitOwners(lit, fld, keys, paths, 0) { return 0 }
+  let i = 0
+  while i < keys.length {
+    cwFileEscape(keys[i], paths[i], owners, flds)
+    i = i + 1
+  }
+  return 0
+}
+
+// `w.f = b` / `xs[i] = b` / `m[k] = b` at `i`: the same escape by assignment rather than by a
+// literal, so the value inside is reached by the same `<owner>.<f>` / `<owner>[i]` handle.
+export function cwEscapeByStore(i: i32, owners: i32[], flds: string[]) {
+  const n = nodeAt(i)
+  if n is BinExpr {
+    const dst = unwrapParen(n.binLeft)
+    const ok = cwEscapeKey(dst)
+    if ok != -1 { cwFileEscape(ok, cwEscapeFld(dst, false), owners, flds) }
+  }
+  return 0
+}
+
+// Every read back out of a container the set escaped into — `<owner>.<f>` for a recorded
+// pair, `<owner>[i]` for an element. Such a read is a handle on the value with no name of
+// its own, so the closure and the write scan bind it exactly as they bind a member name.
+export function cwEscapedHandleNodes(
+  owners: i32[],
+  flds: string[],
+  out: i32[],
+) {
+  cwIxBuild()
+  let i = 0
+  while i < owners.length {
+    const ow = cwOccWalk(owners[i])
+    while cwOccNext(ow) {
+      const r = ow.row
+      if cwIxKind[r] == CW_OCC_USE {
+        cwHandleUpChain(cwIxNode[r], flds[i], out)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Climb the projections above the occurrence `u` and push the one whose path off the
+// container spells `fld`. A chain that stops short — an intermediate handed a name of its own
+// — pushes nothing, and a write through that name is then one the scan declines on rather
+// than one it claims.
+function cwHandleUpChain(u: i32, fld: string, out: i32[]) {
+  let at = u
+  let steps = 0
+  while at >= 0 && cwIxCovers(at) && cwIxUpKind[at] == CW_UP_OBJ {
+    const p = cwIxUp[at]
+    if p < 0 || p >= P.nodes.length { return 0 }
+    if cwProjPath(p) == fld {
+      out.push(p)
+      return 0
+    }
+    at = p
+    steps = steps + 1
+    // A projection chain is only as deep as the source spells it; the cap turns a surprise
+    // into a decline rather than a hang.
+    if steps > 64 { return 0 }
+  }
+  return 0
+}
+
 // How usable is the binding whose rows `ow` walks as a container identity? 0 = not bound
 // exactly once by a `let` or parameter, or re-pointed by `bx = other`. 1 = a single binding.
 // 2 = that, and every use projects, so its handles are the ones `cwIsEscapedHandle` names.
@@ -3463,6 +3722,41 @@ export function cwBoundOnce(ow: CwOccWalk): boolean {
   return cwBoundOnceSealed(ow) >= 1
 }
 
+// Is `ix` a read of an escaped field (`<owner>.<f>` for a recorded pair)? Such a read is a
+// handle on the value with no name of its own; the three edges bind it exactly as they bind
+// a member name, so `const c = bx.xs` joins `c` and `bx.xs.push(…)` is a write.
+export function cwIsEscapedHandle(
+  ix: i32,
+  owners: i32[],
+  flds: string[],
+): boolean {
+  if flds.length == 0 { return false }
+  const p = unwrapParen(ix)
+  if p < 0 || p >= P.nodes.length { return false }
+  const rt = cwProjRootNode(p)
+  // The root name itself is not a handle on what it holds, and a chain rooting at anything
+  // else — `f().xs`, `{ … }.xs` — names no container this can have filed.
+  if rt < 0 || rt == p { return false }
+  return cwEscapedPairHas(cwKeyOfRoot(rt), cwProjPath(p), owners, flds)
+}
+
+function cwEscapedPairHas(
+  ok: i32,
+  prop: string,
+  owners: i32[],
+  flds: string[],
+): boolean {
+  if ok == -1 { return false }
+  let i = 0
+  while i < owners.length {
+    if flds[i] == prop {
+      if cwKeySame(owners[i], ok) { return true }
+    }
+    i = i + 1
+  }
+  return false
+}
+
 // The statement a function body's implicit return is: the last statement of its block, or
 // -1. The parser leaves a tail expression a bare statement, so the two return forms are this
 // one and an explicit `RetStmt`.
@@ -3480,6 +3774,78 @@ export function cwFnTailStmt(fnIx: i32): i32 {
   return -1
 }
 
+// The `FuncDecl` indices whose return hands a member of `set` back to the caller — the
+// frames whose call result the closure must root at. Costs the set's own occurrences rather
+// than the program's nodes, once per closure round.
+export function cwRetFrames(
+  set: i32[],
+  owners: i32[],
+  flds: string[],
+  frames: i32[],
+) {
+  const uses: i32[] = []
+  cwCarriers(set, owners, flds, uses)
+  let i = 0
+  while i < uses.length {
+    const u = uses[i]
+    let owner = -1
+    if cwIxUpKind[u] == CW_UP_RET { owner = cwFrameOfDecl(cwIxUp[u]) }
+    if cwIxUpKind[u] == CW_UP_TAIL { owner = cwIxUp[u] }
+    if owner >= 0 {
+      if !i32ListHas(frames, owner) { frames.push(owner) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The expressions that carry the value of `set`: each use of a member, each read back out of a
+// container the set escaped into (`owners`, `flds`), and each assignment one of those is the
+// right side of, since an assignment yields its right side. Every reader of the closure (growth,
+// escapes, writes, returns, claims) walks this one list, so no consumer of the value is missed.
+export function cwCarriers(
+  set: i32[],
+  owners: i32[],
+  flds: string[],
+  out: i32[],
+) {
+  const from = out.length
+  cwSetOccs(set, CW_OCC_USE, out)
+  cwEscapedHandleNodes(owners, flds, out)
+  cwCarrierClimb(out, from)
+  return 0
+}
+
+// Append to `out` the assignment each carrier at or after `from` is the right side of, and those
+// assignments' own, so a value passed on by `(y = x)` reaches whatever consumes the assignment.
+export function cwCarrierClimb(out: i32[], from: i32) {
+  let i = from
+  while i < out.length {
+    const c = out[i]
+    if cwIxReadCovered(c) && cwIxUpKind[c] == CW_UP_ASG_RHS {
+      const up = cwIxUp[c]
+      if cwAsgRight(up) >= 0 && cwIxReadCovered(up) { out.push(up) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Every call of a function in `frames`. The call result is a handle with no name of its
+// own, so the destination it is delivered to joins the set.
+export function cwCallResultNodes(frames: i32[], out: i32[]) {
+  cwIxBuild()
+  let i = 0
+  while i < frames.length {
+    const f = nodeAt(frames[i])
+    if f is FuncDecl {
+      if f.fnName != "" { cwFnCalls(frames[i], out) }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 // The `self`-function a receiver member `x.f` or `x?.f` calls, or -1 — `cwUfcsDeclOf` with
 // the optional-chain spelling, whose receiver binds `self` the same way.
 export function cwRecvDeclOf(mIx: i32): i32 {
@@ -3495,6 +3861,176 @@ export function cwRecvDeclOf(mIx: i32): i32 {
   return cwUfcsDeclOf(mIx)
 }
 
+// Is `a` a whole-segment prefix of `b`? The escape key joins segments with a dot, so `"inn"`
+// is one of `"inn.xs"` and `"in"` is not.
+function cwPathPrefixOf(a: string, b: string): boolean {
+  if a.length + 1 >= b.length { return false }
+  if b.slice(0, a.length) != a { return false }
+  return b[a.length] == '.'
+}
+
+// Walk the projections above `u`: every one whose path is a proper prefix of `path` is an
+// INTERMEDIATE container, and must be projected through or compared rather than handed a name
+// of its own — `const q = o.inn` is a handle on the same value that spells no filed key.
+function cwChainSealed(u: i32, path: string): boolean {
+  let at = u
+  let steps = 0
+  while at >= 0 && cwIxCovers(at) && cwIxUpKind[at] == CW_UP_OBJ {
+    const p = cwIxUp[at]
+    if p < 0 || p >= P.nodes.length { return true }
+    const pp = cwProjPath(p)
+    // The handle itself, and a chain reading something else, both end the walk.
+    if pp == path { return true }
+    if !cwPathPrefixOf(pp, path) { return true }
+    const k = cwIxUpKind[p]
+    if k != CW_UP_OBJ && k != CW_UP_CMP { return false }
+    at = p
+    steps = steps + 1
+    // A projection chain is only as deep as the source spells it; a surprise past the cap
+    // declines rather than claims.
+    if steps > 64 { return false }
+  }
+  return true
+}
+
+// Is the binding keyed `k` usable as a container identity for a value held at `path` — every name that
+// reaches it bound once, never re-pointed, used only by projecting, and every intermediate on
+// the path projected through? `cwEscapedFields` files the escaped value under all those names,
+// so a handle the write scan cannot see is a form this declines on.
+function cwContainerSealed(k: i32, path: string): boolean {
+  const keys: i32[] = []
+  if !cwContainerAliases(k, keys) { return false }
+  let i = 0
+  while i < keys.length {
+    const ow = cwOccWalk(keys[i])
+    while cwOccNext(ow) {
+      const r = ow.row
+      if cwIxKind[r] == CW_OCC_USE {
+        if !cwChainSealed(cwIxNode[r], path) { return false }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Is the literal `lit`, carrying the value at `fld`, delivered into a container the claim may
+// pass through? `cwLitOwners` is the same walk the escape filing takes, so what the claim
+// passes a delivery through is exactly what the write scan can see.
+function cwLitClaimed(lit: i32, fld: string): boolean {
+  const keys: i32[] = []
+  const paths: string[] = []
+  if !cwLitOwners(lit, fld, keys, paths, 0) { return false }
+  if keys.length == 0 { return false }
+  let i = 0
+  while i < keys.length {
+    if !cwContainerSealed(keys[i], paths[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Is the store destination `dst` a container the delivery into it may be claimed through?
+// The identity guard (`cwEscapeKey`) plus the seal: `cwEscapedFields` files the handle
+// under the container's own binding, so a container reachable under a second name has handles
+// the write scan would miss. `elem` is `cwEscapeFld`'s own flag for a `push` callee.
+function cwStoreSealed(dst: i32, elem: boolean): boolean {
+  const ok = cwEscapeKey(dst)
+  if ok == -1 { return false }
+  return cwContainerSealed(ok, cwEscapeFld(dst, elem))
+}
+
+// Does every call of `fnIx` deliver its result to a name `cwGrow`'s call-result edge added —
+// a binding, an assignment, or the parameter of a further call? A result going into a
+// receiver or a container reaches a handle no name does, so the return stays unclaimed;
+// anonymous, and a name another declaration answers for, are out (a callee resolves by name).
+function cwReturnConsumed(fnIx: i32): boolean {
+  if fnIx < 0 || fnIx >= P.nodes.length { return false }
+  const f = nodeAt(fnIx)
+  if f is FuncDecl {
+    if f.fnName == "" { return false }
+    const calls: i32[] = []
+    cwFnCalls(fnIx, calls)
+    for c in calls {
+      if sparseGet(cwIxHeld, c) == 0 {
+        if cwArgParamKey(c) == -1 { return false }
+      }
+    }
+    return true
+  }
+  return false
+}
+
+// The accounting pass, a whitelist rather than a list of escapes — the only sound shape of
+// this test, since a form nobody thought of reads as safe under the other one. The single
+// home of "is this delivery claimed", for every delivery: a second predicate answering the
+// same question is what would let them disagree. Unclaimed is the `2` answer.
+export function cwClaimed(set: i32[], owners: i32[], flds: string[]): boolean {
+  const idents: i32[] = []
+  cwCarriers(set, owners, flds, idents)
+  // The frames whose return the closure rooted a call result at AND every call of which
+  // delivers into such a destination: those returns are the fourth claimed delivery.
+  const retFrames: i32[] = []
+  cwRetFrames(set, owners, flds, retFrames)
+  const retOk: i32[] = []
+  let rf = 0
+  while rf < retFrames.length {
+    if cwReturnConsumed(retFrames[rf]) { retOk.push(retFrames[rf]) }
+    rf = rf + 1
+  }
+  let i = 0
+  while i < idents.length {
+    if !cwUseAccounted(idents[i], retOk) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Is the occurrence `u` of a member name in a form this analysis accounts for? The index
+// names what consumes it, and a form with no arm here is `CW_UP_NONE` — unaccounted, which
+// is the `2` answer rather than a guess.
+function cwUseAccounted(u: i32, retOk: i32[]): boolean {
+  const k = cwIxUpKind[u]
+  const up = cwIxUp[u]
+  if k == CW_UP_LETINIT { return true }
+  if k == CW_UP_ASG_LHS { return true }
+  // A comparison reads its operands and yields a boolean, so no handle leaves it —
+  // `m[k] != null` before the narrowed read is the shape that needs saying so.
+  if k == CW_UP_CMP { return true }
+  // So does an `is` test, which narrows the same binding in place.
+  if k == CW_UP_IS { return true }
+  if k == CW_UP_OBJ { return true }
+  // `for e in b` binds each ELEMENT, so the loop takes no handle on the list itself — the
+  // same reason an index read is claimed, one syntax over.
+  if k == CW_UP_ITER { return true }
+  if k == CW_UP_ASG_RHS {
+    const n = nodeAt(up)
+    if n is BinExpr {
+      if covarRootName(n.binLeft) != "" { return true }
+      // a store INTO a container: claimed only where the container is sealed
+      return cwStoreSealed(unwrapParen(n.binLeft), false)
+    }
+    return false
+  }
+  if k == CW_UP_ARG {
+    const c = nodeAt(up)
+    if c is Call {
+      if covarRootName(c.callFn) != "" { return true }
+      // A method call delivers into its RECEIVER, not into a parameter list: `xs.push(b)`
+      // is a container store and is claimed on the container's terms.
+      return cwStoreSealed(unwrapParen(c.callFn), true)
+    }
+    return false
+  }
+  if k == CW_UP_FIELD {
+    return cwLitClaimed(up, cwFieldNameOf(sparseGet(cwIxUpAux, u)))
+  }
+  if k == CW_UP_ELEM { return cwLitClaimed(up, CW_ELEM_FLD) }
+  if k == CW_UP_RET { return i32ListHas(retOk, cwFrameOfDecl(up)) }
+  if k == CW_UP_TAIL { return i32ListHas(retOk, up) }
+  return false
+}
+
 // Does this program contain any list write at all? The gate that keeps the closure off every
 // program with nothing to separate, answered by the index's write half alone.
 // Whether some assignment anywhere in the program writes a field named `name`.
@@ -3502,6 +4038,58 @@ export function cwFieldNameWritten(name: string): boolean {
   cwIxWant()
   cwIxBuild()
   return cwIxFieldWrites.has(name)
+}
+
+export function cwProgramHasWrite(): boolean {
+  cwIxBuild()
+  return cwIxAnyWrite == 1
+}
+
+// The write pass over a completed alias set. A write whose receiver roots at a member is a
+// definite hit (1); one rooting at nothing (`m["k"][0] = v`, `f()[0] = v`) could be any list
+// and is a decline (2). An escaped-field receiver (`p.xs.push(…)`) is tested before the decline, since that shape has no name.
+export function cwWrites(set: i32[], owners: i32[], flds: string[]): i32 {
+  // The EARLIEST write in arena order decides: a decline standing before a definite hit is
+  // the answer, so the two lists below merge by node position and not by gather order.
+  let at = -1
+  let ans = 0
+  const uses: i32[] = []
+  cwCarriers(set, owners, flds, uses)
+  let i = 0
+  while i < uses.length {
+    const w = cwWriteNodeOf(uses[i])
+    if w >= 0 {
+      if at < 0 || w < at {
+        at = w
+        ans = 1
+      }
+    }
+    i = i + 1
+  }
+  let j = 0
+  while j < cwIxWrNode.length {
+    const w2 = cwIxWrNode[j]
+    if at < 0 || w2 < at {
+      at = w2
+      ans = 2
+      if cwIxWrRecv[j] >= 0 {
+        if cwIsEscapedHandle(cwIxWrRecv[j], owners, flds) { ans = 1 }
+      }
+    }
+    j = j + 1
+  }
+  return ans
+}
+
+// The write node that stores into the list carrier `u` carries, or -1: the node consuming
+// `u`, or consuming the projection `u` is the object of, whose write-site list is `u`.
+function cwWriteNodeOf(u: i32): i32 {
+  if u < 0 || !cwIxCovers(u) { return -1 }
+  const k = cwIxUpKind[u]
+  let w = cwIxUp[u]
+  if k == CW_UP_OBJ && w >= 0 && cwIxCovers(w) { w = cwIxUp[w] }
+  else if k != CW_UP_ARG { return -1 }
+  return if cwWriteSiteList(w) == u { w } else { -1 }
 }
 
 // The value statement a block ends with, or -1 when it ends in none (an empty block).

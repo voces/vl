@@ -110,7 +110,6 @@ import {
   instAllocStripped,
   solvePlain,
   storageHolderSlot,
-  storeFillSlot,
   storePinTy,
   tplOwnBody,
 } from "./check_assignable"
@@ -288,7 +287,6 @@ import {
   bindGenWalk,
   cnhFill,
   dstPreBind,
-  fillDefaultedArgs,
   holeCbRetAtElem,
   holeFnArgDecls,
   holeFnArgRetAtParams,
@@ -762,7 +760,6 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
     ufcsCheckRecvSeam(n, callee.name, callee.decl, recvTy, params, bNames, bTys)
     ufcsCheckArgs(ix, callee.top, adopted, params, args, uDecl, bNames, bTys)
     pinHeldAtCall(ix, bNames, bTys)
-    fillDefaultedArgs(params, recvTy, args)
     // Still held: no argument bound the parameter, and the rows settle it (`settleHeldPins`).
     if !elabCapLive() && i32ListHas(ceHeldCall, ix) { rtpHeldUfcsNote(ix) }
     if uDst.length > 0 && !inferQuiet {
@@ -1452,7 +1449,19 @@ function checkListPushArgs(
         // A later push joins the first one's function sets.
         const jr = elabFnRecJoin(tyElemOf(rt), pat)
         if jr != tyElemOf(rt) { tyPinElem(rt, jr) }
-        storeFillSlot(ix, margs[mi], pat, tyElemOf(rt))
+        // A slot that is itself an open list takes the pushed list's element, as the first push
+        // into a bare `[]` does one level up.
+        const slot = tyAt(tyElemOf(rt))
+        const pv = if pat >= 0 && pat < T.tys.length { tyAt(pat) } else { slot }
+        if (
+          slot is TyArray
+          && tyElemOpen(slot)
+          && pv is TyArray
+          && !tyElemOpen(pv)
+        ) {
+          storageHolderSlot(margs[mi], pat)
+          tyPinElem(slot, storageVarsDeclaredIn(-1, tyElemOf(pv)))
+        }
         // The pushed value's own open holes pin from the element slot — the same rule
         // `.set` / `m[k] = v` / `xs = e` apply at their own store positions.
         constrainEmptyExpr(margs[mi], pat, tyElemOf(rt))
@@ -1962,7 +1971,6 @@ function memberCallMapTy(
         elabSlotRecLitGrow(margs2[1], tyValOf(rt))
       } else {
         cnhFill(tyValOf(rt), nullReadHoleTy(margs2[1], v0))
-        storeFillSlot(ix, margs2[1], v0, tyValOf(rt))
         // A later store joins the first one's function sets.
         const jm = elabFnRecJoin(tyValOf(rt), v0)
         if jm != tyValOf(rt) {

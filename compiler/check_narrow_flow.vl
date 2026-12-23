@@ -1,4 +1,3 @@
-import { openElemTy } from "./check_types"
 import { mkTvElseRemTy } from "./check_tp_join"
 import { tyLitWidthFace, valueTailLeaves } from "./check_num_adopt"
 import {
@@ -16,6 +15,7 @@ import {
   noteReadSettledRow,
   noteSettledRow,
   openUnionRows,
+  rowWritten,
   unresolvedHole,
   vacArmMatch,
   vacArmNever,
@@ -23,7 +23,6 @@ import {
   vacArmTest,
   vacArmWarn,
   vacArmWhy,
-  vacIsLast,
   vacIsLo,
   vacIsNode,
   vacIsOpen,
@@ -318,6 +317,7 @@ import { armLit } from "./check_nj_join"
 import { valueJoinArmTys, valueJoinEnd } from "./check_value_join"
 import { nePushClear, nePushStmt, neWalkOpen } from "./check_narrow_ends"
 import {
+  LateReach,
   inferRetLogLit,
   inferRetLogNode,
   inferRetLogSeed,
@@ -579,7 +579,6 @@ import {
   tErrCoded,
   tyMayHoldTy,
   tyTestApart,
-  tyTestCovers,
   tyTestMemberFit,
   tyTestMembers,
   widenLitTy,
@@ -680,7 +679,6 @@ import {
   TY_I32,
   TY_NEVER,
   TY_NULL,
-  TY_STR,
   TY_VOID,
   Ty,
   TyArray,
@@ -716,7 +714,6 @@ import {
   tyIsParamHole,
   tyKeyOf,
   tyKeyOpen,
-  tyKeyRaw,
   tyMemberWithin,
   tyMentionsTyVarNamed,
   tyPathCycles,
@@ -729,7 +726,6 @@ import {
   tyToStrUser,
   tyValOf,
   tyValOpen,
-  tyValRaw,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import {
@@ -1726,10 +1722,9 @@ export function arrDefPinHoleElem(ty: i32) {
       if el >= 0 {
         tyPinElem(t, el)
       } else if !openSlotsToVars(ty) {
+        tyPinElem(t, TY_I32)
         // The intrinsic's list holds values; any other is one nothing wrote.
-        const held = arrDefRowIsCall(ty)
-        tyPinElem(t, if held { TY_I32 } else { openElemTy() })
-        if !held { noteSettledRow(ty) }
+        if !arrDefRowIsCall(ty) { noteSettledRow(ty) }
       }
     }
     return tyElemOf(t)
@@ -1798,8 +1793,8 @@ function calleeWritePinCopy(c: i32): boolean {
     }
     TyMap => {
       if !(wt is TyMap) { return false }
-      if tyKeyOpen(ct) { tyPinKey(ct, tyKeyRaw(wt)) }
-      if tyValOpen(ct) { tyPinVal(ct, tyValRaw(wt)) }
+      if tyKeyOpen(ct) { tyPinKey(ct, tyKeyOf(wt)) }
+      if tyValOpen(ct) { tyPinVal(ct, tyValOf(wt)) }
       true
     }
     // No other kind is a copy a write settles.
@@ -1832,10 +1827,10 @@ export function settleOpenUnionRows() {
     if unresolvedHole(r) && !openSlotsToVars(r) {
       const t = tyAt(r)
       if t is TyArray && tyElemOpen(t) {
-        tyPinElem(t, openElemTy())
+        tyPinElem(t, unboundDefaultTy())
       } else if t is TyMap {
-        if tyKeyOpen(t) { tyPinKey(t, openElemTy()) }
-        if tyValOpen(t) { tyPinVal(t, openElemTy()) }
+        if tyKeyOpen(t) { tyPinKey(t, unboundDefaultTy()) }
+        if tyValOpen(t) { tyPinVal(t, unboundDefaultTy()) }
       }
       noteSettledRow(r)
     }
@@ -1844,10 +1839,6 @@ export function settleOpenUnionRows() {
   // answers by the row it settled at, even a write later in the program (L2 S4-1).
   let i = 0
   while i < vacIsNode.length {
-    if (vacIsLast.get(vacIsNode[i]) ?? -1) != i {
-      i = i + 1
-      continue
-    }
     const hi = if i + 1 < vacIsLo.length { vacIsLo[i + 1] } else { vacIsOpen.length }
     let vac = true
     let j = vacIsLo[i]
@@ -1860,13 +1851,13 @@ export function settleOpenUnionRows() {
       isVarTyIxSetAt(vacIsNode[i], vacIsRow[i])
       vacStayedRows.push(vacIsRow[i])
     }
-    // A test the settled row neither always nor never passes stays as its check left it.
     const chk = isPatTyIxOf(vacIsNode[i])
-    const covers = vac || chk < 0 || tyTestCovers(vacIsRow[i], chk)
-    if !testSolvedApart(vacIsNode[i], vacIsRow[i])
-      && (covers || tyTestApart(vacIsRow[i], chk)) {
-      vacArmsSettle(vacIsNode[i], vacIsRow[i], covers)
-    }
+    // A write fixed the row (`rowWritten`, recorded at the write, so an `i32` write the default's
+    // own element cannot hide), or a delivery settled it apart from the default.
+    const fixed = rowWritten(vacIsRow[i])
+      || writtenApartFromDefault(vacIsRow[i])
+    const apart = chk >= 0 && fixed && tyTestApart(vacIsRow[i], chk)
+    vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
   }
   // Two arms' demands that need the collection apart, with no write outside an arm fixing it first.
@@ -1879,18 +1870,20 @@ export function settleOpenUnionRows() {
   return 0
 }
 
-// Whether the arms of test `test` of `row` are each instance's to decide: the test stands in a
-// function with instances of its own, or each call solves its own copy of the row.
-function testSolvedApart(test: i32, row: i32): boolean {
-  return ikGeneric(cwEnclosingFnOf(test))
-    || (instAllocCopies.get(row) ?? []).length > 0
+// Whether list row `r` settled at an element other than the unbound default: only a write fixes a
+// row there, so its `is` answers by it. A row at the default may be one the default settled through
+// a link (`const u = v`), which `listElemUnbound` can read as written; it stays vacuous.
+function writtenApartFromDefault(r: i32): boolean {
+  if r < 0 || r >= T.tys.length { return false }
+  const t = tyAt(r)
+  if !(t is TyArray) { return false }
+  return !tySame(tyElemOf(t), unboundDefaultTy())
 }
 
-// Settles vacuous test `test` of row `row` and the arms its `if` deferred, which no other step
-// decides: when the row matches, the test is that row's and the arm a match leaves dead is dead;
-// otherwise the test is `never` and the arm it guards is dead.
-function vacArmsSettle(test: i32, row: i32, matches: boolean) {
-  isVarTyIxSetAt(test, if matches { row } else { TY_NEVER })
+// Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
+// match leaves dead is dead; otherwise the test is `never` and the arm it guards is dead.
+function vacArmsSettle(test: i32, matches: boolean) {
+  if !matches { isVarTyIxSetAt(test, TY_NEVER) }
   let a = 0
   while a < vacArmTest.length {
     if vacArmTest[a] == test {
@@ -1910,28 +1903,12 @@ function vacArmsSettle(test: i32, row: i32, matches: boolean) {
 // map values, function results and `| null`, the unbound default (a read's key, for a key): no
 // write fixes it, so no value of it exists. With `apply` false, only whether a read reached one.
 function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
-  return defaultOpenHolesAt(ty, depth, apply, openElemTy())
-}
-
-// The unbound default for argument or key type `ty` of a call: a map's open key is the string the
-// elaboration closes a hole's at (`elabHoleContainerClosed`), so both lay the map out alike.
-export function defaultCallRow(ty: i32) {
-  return defaultOpenHolesAt(ty, 8, true, TY_STR)
-}
-
-// `defaultOpenHoles` with `dk` the default of an open map key.
-function defaultOpenHolesAt(
-  ty: i32,
-  depth: i32,
-  apply: boolean,
-  dk: i32,
-): boolean {
   if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
       if !calleeWritePinCopy(c) && calleeWrittenElem(c) < 0 {
-        defaultOpenHolesAt(c, depth, true, dk)
+        defaultOpenHoles(c, depth, true)
       }
     }
   }
@@ -1939,23 +1916,23 @@ function defaultOpenHolesAt(
   return match t {
     TyArray => {
       if !tyElemOpen(t) {
-        return defaultOpenHolesAt(tyElemOf(t), depth - 1, apply, dk)
+        return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
       }
       if calleeWriteSettles(ty, apply) {
-        return defaultOpenHolesAt(ty, depth - 1, apply, dk)
+        return defaultOpenHoles(ty, depth - 1, apply)
       }
       // A per-binding allocation's slot is each key's, read or not.
       const pb = instAllocPerBinding(ty)
       if !pb && openReadHas(ty) { return true }
       if apply && !openSlotsToVars(ty) {
-        tyPinElem(t, openElemTy())
+        tyPinElem(t, unboundDefaultTy())
         noteSettledRow(ty)
       }
       false
     }
     TyMap => {
       if (tyKeyOpen(t) || tyValOpen(t)) && calleeWriteSettles(ty, apply) {
-        return defaultOpenHolesAt(ty, depth - 1, apply, dk)
+        return defaultOpenHoles(ty, depth - 1, apply)
       }
       if tyKeyOpen(t) || tyValOpen(t) {
         const pb = instAllocPerBinding(ty)
@@ -1963,23 +1940,26 @@ function defaultOpenHolesAt(
         if apply && !openSlotsToVars(ty) {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
-            tyPinKey(t, if rk >= 0 { openKeyTyAt(rk) } else { dk })
+            tyPinKey(
+              t,
+              if rk >= 0 { openKeyTyAt(rk) } else { unboundDefaultTy() },
+            )
           }
-          if tyValOpen(t) { tyPinVal(t, openElemTy()) }
+          if tyValOpen(t) { tyPinVal(t, unboundDefaultTy()) }
           noteSettledRow(ty)
         }
       }
-      defaultOpenHolesAt(tyValOf(t), depth - 1, apply, dk)
+      defaultOpenHoles(tyValOf(t), depth - 1, apply)
     }
     TyObj => {
       let read = false
       for f in t.objFieldTypes {
-        if defaultOpenHolesAt(f, depth - 1, apply, dk) { read = true }
+        if defaultOpenHoles(f, depth - 1, apply) { read = true }
       }
       read
     }
-    TyNullable => defaultOpenHolesAt(t.nInner, depth - 1, apply, dk)
-    TyFunc => defaultOpenHolesAt(t.fnRet, depth - 1, apply, dk)
+    TyNullable => defaultOpenHoles(t.nInner, depth - 1, apply)
+    TyFunc => defaultOpenHoles(t.fnRet, depth - 1, apply)
     // A union or scalar holds no container a literal left open.
     TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
@@ -2088,10 +2068,10 @@ export function defaultReadOnlyContainer(ty: i32): boolean {
   const t = tyAt(ty)
   if t is TyArray {
     if !tyElemOpen(t) { return false }
-    tyPinElem(t, openElemTy())
+    tyPinElem(t, unboundDefaultTy())
   } else if t is TyMap {
     if !tyKeyOpen(t) && !tyValOpen(t) { return false }
-    if tyValOpen(t) { tyPinVal(t, openElemTy()) }
+    if tyValOpen(t) { tyPinVal(t, unboundDefaultTy()) }
     if tyKeyOpen(t) { readOnlyKeyRows.push(ty) }
   } else {
     return false
@@ -2846,7 +2826,7 @@ function copyCallWrites(
   if !handed { return callMayWriteAny(callIx) }
   if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
   if declIx != -1 { return true }
-  const ts = callFnValueDecls(cn)
+  const ts = callFnValueDecls(cn, callIx)
   if ts.length == 0 { return true }
   for t in ts {
     if weSetWrites(declWriteShapes(t, args)) { return true }
@@ -2894,7 +2874,7 @@ export function callMayWriteAny(callIx: i32): boolean {
   const args = callArgPlaces(cn, callIx)
   if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
   if declIx != -1 { return true }
-  const ts = callFnValueDecls(cn)
+  const ts = callFnValueDecls(cn, callIx)
   if ts.length == 0 { return true }
   for t in ts {
     if weSetWrites(declWriteShapes(t, args)) { return true }
@@ -2943,7 +2923,7 @@ function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
   // fail open on exactly the construct that has no statically known body. A binding whose every
   // stored function is known runs one of them.
   if declIx == -1 {
-    const ts = callFnValueDecls(cn)
+    const ts = callFnValueDecls(cn, callIx)
     if ts.length == 0 { return true }
     const args = callArgPlaces(cn, callIx)
     let i = 0
@@ -4227,6 +4207,37 @@ function crPathCaptureLost(slot: i32, key: string): boolean {
   return false
 }
 
+// What the narrowing store answers here for a place whose root `reach` names, as text: at two reads
+// with equal text each such place has the same type, here and in a function made here.
+export function npInForce(reach: LateReach): string {
+  const seen: {[i32]: boolean} = Map()
+  let out = ""
+  let i = npPlace.length - 1
+  while i >= 0 {
+    const p = npPlace[i]
+    const bears = reach.open || reach.names.has(slotNameOf(placeDecl(p)))
+    if bears && !seen.has(p) {
+      seen[p] = true
+      const own = i >= crFnNpBase()
+      const lost = npKind[i] < 0 && crPathCaptureLost(i, npKeys[i])
+      out = out
+        + i32ToStr(p)
+        + ":"
+        + i32ToStr(npTys[i])
+        + ":"
+        + i32ToStr(npInvBy[i])
+        + ":"
+        + i32ToStr(npEpochs[i])
+        + ":"
+        + i32ToStr(npAsg[i])
+        + (if own { "o" } else { "" })
+        + (if lost { "l;" } else { ";" })
+    }
+    i = i - 1
+  }
+  return out
+}
+
 // Whether the function checked at level `lv` of `crRows.fnIxs` may run other than by a call of its
 // handle in the body that makes it, or as a callback that runs inside the call it is handed to.
 function crFnEscapesAt(lv: i32, p: i32, key: string): boolean {
@@ -4681,6 +4692,8 @@ function narRecDeliveryErr(
   srcTy: i32,
   dstTy: i32,
 ): boolean {
+  // A minted check only reads the arm it takes out of its own `$rf` copy.
+  if name.startsWith("$rf") { return false }
   const s = identSlotOf(ix, name)
   if s < 0 || !narRecFitLive(s, name) { return false }
   const decl = identStoreTyOf(ix, name)
@@ -6058,7 +6071,8 @@ export function unwrittenCollReadRow(ix: i32, unitSt: i32): i32 {
   // test that narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that
   // copy, or by a later copy's read, with no write.
   for o in narPinOpensOf(cur) {
-    const never = vacRowStayedUnwritten(o) || listElemUnbound(o)
+    const never = vacRowStayedUnwritten(o)
+      || !rowWritten(o) && !writtenApartFromDefault(o)
     if never && tySame(o, st) { return st }
   }
   return -1

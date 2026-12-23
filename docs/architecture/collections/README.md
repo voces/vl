@@ -10,8 +10,7 @@ compare reads through to that list, or is refused where no view serves it (the g
 deliveries not yet judged); a map or set is one struct per key code, with one value row per value
 storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
-under any mutation. A collection has one element type, fixed by its uses wherever they stand, and
-one nothing fixes has an element row of its own, apart from every written one's.
+under any mutation.
 
 ## How it works
 
@@ -62,23 +61,7 @@ map-only rule beside a list rule would be two producers of one fact.
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run.
-5. An empty literal's element is a hole its uses pin: a write, a typed place, or a join, `+` or
-   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`). A later write fixes
-   it too, also after a read defaulted it (`compiler/check_types.vl:tyReachesUnwritten`): a value a
-   push, a map `set`, an index store or an assignment puts in the same slot
-   (`compiler/check_assignable.vl:storeFillSlot`), one a called function puts there
-   (`compiler/check_demands.vl:cnhPinBmElem`), and one that meets it at a call's type parameter
-   (`compiler/check_relate_core.vl:fillDefaultedArgs`). One nothing pins is pinned to the open element
-   (`compiler/check_types.vl:openElemTy`): a binding only read where it is declared, any other at
-   the program's end, and a call's argument nothing else binds there
-   (`compiler/check_narrow_flow.vl:defaultCallRow`, whose open map key is a string, as the
-   elaboration closes a hole's). The open element lays out and prints as `i32`; `tyElemOf`,
-   `tyKeyOf` and `tyValOf` read it as `i32`, and only `tyElemRaw`, `tyKeyRaw` and `tyValRaw` tell
-   it apart. Their readers are the `is` rules (`isOpenMemberOf`, `isTestedAt`), the instance key
-   (`unwrittenMark`, `bindGenWalk`), the copies of an element between linked rows, and a write or
-   typed use after the default, which fixes the element at `i32` (`noteRowWritten`,
-   `constrainEmpty`).
-6. An empty literal that nothing ever writes is marked open by a negative capacity
+5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
    through `unwrittenReadRowIn`) is a fresh empty
@@ -102,7 +85,8 @@ map-only rule beside a list rule would be two producers of one fact.
    function of it. Every map and set type's key is coded before the emit passes
    (`compiler/check_ty_rep.vl:mapValKeyMintAll`), and a code minted later is an `emitFail`, so the
    union code bands above the integer-keyed monos are laid out at the final count; the helper rows
-   pair each kind's mono map with its Set, so no row depends on the count. Every switch on the key code is exhaustive and fails on a code it does not know,
+   (`compiler/map_shapes.vl:mapShapeRow`) are each kind's mono map and Set, then the value slots in
+   mint order, so a map laid out later moves no row. Every switch on the key code is exhaustive and fails on a code it does not know,
    never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
    `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
@@ -173,10 +157,6 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_state.vl:mapTy` and siblings (the map structs), `compiler/emit_state.vl:lTy` (a
   scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
-  `compiler/check_types.vl:openElemTy` (the element nothing fixed), with co-producers of the same
-  fact: `compiler/check_hole_links.vl:instOpenTy` (a row per closed type, in instance keys), the
-  checker's `settledRows` and `writtenRows` tables in that module, and the run-time open mark
-  (`LIST_OPEN_CAP`), all of which the element row replaces ([empty literals](#how-it-works)),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
   map), `compiler/ir_build.vl:mapFind` and `compiler/ir_build.vl:listFind` (the entry a map
@@ -267,18 +247,13 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each. A test of a
-list joined with a typed one whose answer depends on where the join stands: both sides share one
-element.
+call site: one operation helper per shape answers each. A helper called for another shape, or
+refused, because a map type was laid out after its row was numbered. A map read's value that differs by
+optimisation level or call site: one find and one entry read answer each.
 
 ## Status
 
-Partial. The layouts hold for every collection; the element row and its co-producers can disagree
-on whether a list is written. A generic write misses an
-empty list that a second name defaulted where the call is method-style, the value is a record literal
-or the list also holds null, and misses the second name itself two calls away: the default is made
-at that name's declaration (`compiler/check_statements.vl:letDeclInferredBound`), before the write.
+Partial. The layouts hold for every collection; whether a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
 and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a

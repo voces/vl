@@ -268,10 +268,9 @@ gets each one as an opaque object: it can keep it, compare it with `===` and pas
 it cannot read its fields.
 
 `-O` and `-O3` keep the memory layout of every record type an export's or import's signature
-names directly. A record nested inside one (a field, a list element, a union member) may be
-stored inline in its parent, which changes the parent's layout.
+can reach, through fields, list elements and union members. A list of small records that no
+signature reaches may be stored as one array of their fields.
 
-If another wasm module links against your unit and reads records field by field, build with
-`vl build -O --stable-layout` (or `-O3 --stable-layout`). Then no record any export or import
-can reach changes its layout. The flag only matters with `-O` or `-O3`; without them no layout
-changes.
+If another wasm module links against your unit and reads records field by field, state it with
+`vl build -O --stable-layout` (or `-O3 --stable-layout`). Every `-O` build keeps these layouts,
+so the flag changes nothing in the module. It needs `-O` or `-O3`.

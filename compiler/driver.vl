@@ -213,6 +213,7 @@ import {
   abiResultKind,
   abiScalarKeys,
 } from "./emit_abi_kind"
+import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { topLetScalarOf } from "./check_nj_join"
 import {
   elabErrorCount,
@@ -286,7 +287,7 @@ import { typeOrderOldOf } from "./emit_type_order"
 
 import { extCollect } from "./extents"
 import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
-import { TokKind, tokenize } from "./lexer"
+import { TokKind, keywordKind, tokenize } from "./lexer"
 import {
   DepStream,
   TPL_INTO_EXPORT,
@@ -410,7 +411,6 @@ import {
   symInlayScan,
   symInlayTypeCharAt,
   symInlayTypeLen,
-  symMemTypeStrAt,
   symMemberCol,
   symMemberCount,
   symMemberIsGetter,
@@ -457,7 +457,6 @@ import {
   symSigParamTypeLen,
   symSigRetCharAt,
   symSigRetLen,
-  symTypeAliasAt,
   symTypeScan,
   symTypeScanCount,
   symTypeScanDetailCharAt,
@@ -2021,16 +2020,6 @@ export function effectsDump(): i32 {
 }
 export function effectsDumpCharAt(j: i32): i32 { return effectsDumpBuf[j] }
 
-// Type-alias hover: the rendered type of the user `type` NAME (struct/union alias)
-// under (line, col) — its decl name or a use in an annotation — exposed
-// per-codepoint like `hoverTypeStrAt`. "" when the cursor is off a known user type.
-let typeAliasBuf: string = ""
-export function typeAliasAt(line: i32, col: i32): i32 {
-  typeAliasBuf = symTypeAliasAt(line, col)
-  return typeAliasBuf.length
-}
-export function typeAliasCharAt(j: i32): i32 { return typeAliasBuf[j] }
-
 // Type-name completion: the `type` NAMES this file can complete to — its own top-level
 // declarations plus the ones it imports. `typeScan` records the set and takes no position,
 // since every name it answers is in scope for the whole file; the accessors read each one's
@@ -2116,17 +2105,6 @@ export function isvalMsgByte(i: i32, j: i32): i32 { return isvalMsgAt(i)[j] }
 export function expInfModuleAt(i: i32): i32 { return modOfTok(expInfTokAt(i)) }
 export function expInfMsgLen(i: i32): i32 { return expInfMsgAt(i).length }
 export function expInfMsgByte(i: i32, j: i32): i32 { return expInfMsgAt(i)[j] }
-
-// Member hover: the rendered type string of the member access whose property name
-// is at (line, col) — `o.x`/`o?.y` — exposed per-codepoint like `hoverTypeStrAt`. A
-// cursor off any recorded member access yields a zero-length string.
-let memTyBuf: string = ""
-export function memberTypeStrAt(line: i32, col: i32): i32 {
-  memTyBuf = symMemTypeStrAt(line, col)
-  return memTyBuf.length
-}
-export function memberTypeStrLen(): i32 { return memTyBuf.length }
-export function memberTypeStrCharAt(j: i32): i32 { return memTyBuf[j] }
 
 // Signature help: after a `checkSrcSym`, the parameter table of the function whose
 // name sits at (line, col). `sigAt` returns the row count, or -1 when nothing there
@@ -2274,125 +2252,68 @@ export function ufcsScanDocCharAt(i: i32, j: i32): i32 {
   return symUfcsScanDocCharAt(i, j)
 }
 
-// ── LSP lexical semantic tokens: keywords / operators / literals / comments ────
-// Needs no typecheck: `lexScan()` tokenizes the staged source and records, per
-// coloured token, a lexical class (0 keyword .. 5 template text) plus its position;
-// uncoloured kinds (identifiers, strings, punctuation) drop out at class < 0.
+// ── LSP tokens: every lexeme of the staged source with its class ──────────────
+// Needs no typecheck: `lexScan()` tokenizes the staged source and records each token's class
+// and position. The host paints classes 0 to 5 and reads the rest for structure (folding,
+// import statements, the call around a cursor, test names).
 let lexCls: i32[] = []
 let lexLine: i32[] = []
 let lexCol: i32[] = []
-let lexLen: i32[] = []
+let lexText: string[] = []
 
-// The lexical class for a lexer token kind, or -1 for kinds that get no token.
-// Keyed off the lexer's actual kind tags, so every operator the lexer emits colours.
-// The keyword arms copy `keywordKind`'s (`lexer.vl`); `tests/node/meta/keyword_vocabulary.ts`
-// derives the set from the lexer and fails this function when an arm is missing.
-function lexClassOf(kind: TokKind): i32 {
-  if kind == "NUMBER" { return 2 }
-  if (
-    kind == "TEMPLATE"
-    || kind == "TEMPLATE_HEAD"
-    || kind == "TEMPLATE_MID"
-    || kind == "TEMPLATE_TAIL"
-  ) {
+// The class of token `t`: 0 keyword, 1 operator, 2 number, 3 `true`/`false`/`null`, 5 template
+// part, 6 name, 7 string, 8 other punctuation; -1 for a char literal, a newline and the end.
+// `lexScan` gives comments class 4.
+function lexClassOf(t: Tok): i32 {
+  const k = t.kind
+  if k == "NEWLINE" || k == "EOF" || k == "CHAR" { return -1 }
+  if k == "IDENT" { return 6 }
+  if k == "NUMBER" { return 2 }
+  if k == "STRING" { return 7 }
+  if k == "TEMPLATE_HEAD" || k == "TEMPLATE_MID" || k == "TEMPLATE_TAIL" {
     return 5
   }
-  if kind == "TRUE" || kind == "FALSE" || kind == "NULL" { return 3 }
+  if k == "TRUE" || k == "FALSE" || k == "NULL" { return 3 }
+  if keywordKind(t.text) == k { return 0 }
   if (
-    kind == "FUNCTION"
-    || kind == "IF"
-    || kind == "ELSE"
-    || kind == "WHILE"
-    || kind == "FOR"
-    || kind == "CONST"
-    || kind == "LET"
-    || kind == "RETURN"
-    || kind == "IS"
-    || kind == "AWAIT"
-    || kind == "BREAK"
-    || kind == "CONTINUE"
-    || kind == "TYPE"
-    || kind == "IMPORT"
-    || kind == "EXPORT"
-    || kind == "EXTERN"
-    || kind == "MATCH"
+    k == "LPAREN"
+    || k == "RPAREN"
+    || k == "LBRACE"
+    || k == "RBRACE"
+    || k == "LBRACK"
+    || k == "RBRACK"
+    || k == "COMMA"
+    || k == "SEMI"
+    || k == "DOT"
+    || k == "COLON"
+    || k == "QUESTION"
+    || k == "LABEL"
+    || k == "ERROR"
   ) {
-    return 0
+    return 8
   }
-  if (
-    kind == "PLUS"
-    || kind == "MINUS"
-    || kind == "STAR"
-    || kind == "SLASH"
-    || kind == "PERCENT"
-    || kind == "CARET"
-    || kind == "EQUAL"
-    || kind == "PLUSEQ"
-    || kind == "MINUSEQ"
-    || kind == "STAREQ"
-    || kind == "SLASHEQ"
-    || kind == "PERCENTEQ"
-    || kind == "AMPEQ"
-    || kind == "PIPEEQ"
-    || kind == "CARETEQ"
-    || kind == "SHLEQ"
-    || kind == "SHREQ"
-    || kind == "USHREQ"
-    || kind == "PLUSPLUS"
-    || kind == "MINUSMINUS"
-    || kind == "AND"
-    || kind == "OR"
-    || kind == "BANG"
-    || kind == "EQ"
-    || kind == "NE"
-    || kind == "GT"
-    || kind == "GE"
-    || kind == "LT"
-    || kind == "LE"
-    || kind == "PIPE"
-    || kind == "AMPERSAND"
-    || kind == "TILDE"
-    || kind == "SHL"
-    || kind == "SHR"
-    || kind == "USHR"
-    || kind == "QUESTION_DOT"
-    || kind == "QUESTION_QUESTION"
-    || kind == "ELLIPSIS"
-  ) {
-    return 1
-  }
-  return -1
+  return 1
+}
+
+function lexPush(cls: i32, line: i32, col: i32, text: string) {
+  lexCls.push(cls)
+  lexLine.push(line)
+  lexCol.push(col)
+  lexText.push(text)
 }
 
 export function lexScan(): i32 {
   lexCls = []
   lexLine = []
   lexCol = []
-  lexLen = []
+  lexText = []
   const r = tokenize(vcSource())
-  let i = 0
-  while i < r.tokens.length {
-    const t = r.tokens[i]
-    const c = lexClassOf(t.kind)
-    if c >= 0 {
-      lexCls.push(c)
-      lexLine.push(t.line)
-      lexCol.push(t.col)
-      lexLen.push(t.text.length)
-    }
-    i = i + 1
+  for t in r.tokens {
+    const c = lexClassOf(t)
+    if c >= 0 { lexPush(c, t.line, t.col, t.text) }
   }
-  // Retained comments → class COMMENT. The lexeme text includes the leading `//`
-  // or `///`, so its length spans the whole comment to end of line.
-  let k = 0
-  while k < r.comments.length {
-    const cm = r.comments[k]
-    lexCls.push(4)
-    lexLine.push(cm.line)
-    lexCol.push(cm.col)
-    lexLen.push(cm.text.length)
-    k = k + 1
-  }
+  // Retained comments, each lexeme from its `//` or `///` to the end of the line.
+  for cm in r.comments { lexPush(4, cm.line, cm.col, cm.text) }
   return lexCls.length
 }
 // ── LSP declaration and block extents: the nested outline and body folding ────
@@ -2405,11 +2326,17 @@ export function extentScan(): i32 {
   return extCollect(parseProgram())
 }
 
-export function lexCount(): i32 { return lexCls.length }
 export function lexClassAt(i: i32): i32 { return lexCls[i] }
 export function lexLineAt(i: i32): i32 { return lexLine[i] }
 export function lexColAt(i: i32): i32 { return lexCol[i] }
-export function lexLenAt(i: i32): i32 { return lexLen[i] }
+export function lexLenAt(i: i32): i32 { return lexText[i].length }
+// The value string token `i` denotes, its escapes resolved.
+let lexValue: i32[] = []
+export function lexValueLen(i: i32): i32 {
+  lexValue = cpsToUtf8(decodeStr(strToCps(lexText[i])))
+  return lexValue.length
+}
+export function lexValueByte(j: i32): i32 { return lexValue[j] }
 
 // All failure diagnostics, newline-joined: parse diags, then typecheck diags,
 // then the emit failure message (whichever stage failed populated its store).
@@ -4130,7 +4057,7 @@ function modExportPattern(
 // per name, or one with empty names for a clause that lists none. A re-exported name is also
 // recorded under its public name. Returns the token index past the clause.
 function modScanClause(file: ModFile, toks: Tok[], kw: i32): i32 {
-  const c = readModClause(toks, kw, true)
+  const c = readModClause(toks, kw)
   const reExport = toks[kw].kind == "EXPORT"
   const at = toks[if c.pathAt >= 0 { c.pathAt } else { kw }]
   const spec = if c.pathAt < 0 {

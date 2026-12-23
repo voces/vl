@@ -1,4 +1,3 @@
-import { openElemIs, tyElemRaw, tyKeyRaw, tyValRaw } from "./check_types"
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import {
@@ -783,7 +782,6 @@ import {
   tyPrintsAsRef,
   tyReachesEmptyHole,
   tyReachesSelf,
-  tyReachesUnwritten,
   tyRejoinOf,
   tyRejoinSet,
   tySame,
@@ -1545,15 +1543,10 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             } else if ceHeldIn(tyElemOf(d)) {
               ceHeldPin(srcTy, tyElemOf(d), 0)
             } else {
-              tyPinElem(s, tyElemRaw(d))
-              if openElemIs(tyElemRaw(d)) { noteHoleLink(srcTy, dstTy) }
+              tyPinElem(s, tyElemOf(d))
             }
           } else {
             if !tyElemOpen(d) { ceCopyClashAt(srcTy, tyElemOf(s), tyElemOf(d)) }
-            // A use after a default fixes the list where the default's element is the use's.
-            if openElemIs(tyElemRaw(s)) && tyElemRaw(d) == TY_I32 {
-              noteRowWritten(srcTy)
-            }
             constrainEmptyD(tyElemOf(s), tyElemOf(d), depth - 1, amb)
           }
         }
@@ -1584,15 +1577,10 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             if ceHeldMap && ceHeldIn(tyKeyOf(d)) {
               ceHeldKeyPin(srcTy, tyKeyOf(d))
             } else if ceHeldIn(tyKeyOf(d)) || !tyVarOutsideFn(tyKeyOf(d), []) {
-              tyPinKey(s, tyKeyRaw(d))
+              tyPinKey(s, tyKeyOf(d))
             }
           } else if !tyKeyOpen(d) {
             ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d))
-          }
-          if (openElemIs(tyKeyRaw(s)) || openElemIs(tyValRaw(s)))
-            && unwrittenMark(dstTy) == ""
-            && tySame(srcTy, dstTy) {
-            noteRowWritten(srcTy)
           }
           if !tyValOpen(s) && !tyValOpen(d) {
             ceCopyClashAt(srcTy, tyValOf(s), tyValOf(d))
@@ -1601,7 +1589,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             if ceHeldMap && ceHeldIn(tyValOf(d)) {
               ceHeldPin(srcTy, tyValOf(d), 0)
             } else if ceHeldIn(tyValOf(d)) || !tyVarOutsideFn(tyValOf(d), []) {
-              tyPinVal(s, tyValRaw(d))
+              tyPinVal(s, tyValOf(d))
             }
           } else {
             constrainEmptyD(tyValOf(s), tyValOf(d), depth - 1, amb)
@@ -2130,7 +2118,7 @@ export function subtractEach(ty: i32, removed: i32[]) {
     while i < kept.length {
       let hit = false
       for d in drop {
-        if sameVariantTy(kept[i], d) { hit = true }
+        if tyTestIsMember(kept[i], d) { hit = true }
       }
       if !hit {
         kept[n] = kept[i]
@@ -2175,7 +2163,7 @@ export function subtractLeavesNothing(ty: i32, removed: i32): boolean {
   for v in vars {
     let hit = false
     for d in drop {
-      if sameVariantTy(v, d) { hit = true }
+      if tyTestIsMember(v, d) { hit = true }
     }
     if !hit { return false }
   }
@@ -5298,6 +5286,46 @@ export function tyReadViewMeet(obj: i32, chk: i32): i32 {
   return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
+// What a test of `dst` answers for a part of type `src` (a field, an element or a map value):
+// `tyFitKind` by the number types the part holds, since a number of another type fits only by a
+// conversion, and a number literal is tested at the member it lands on (T3.3).
+export function tyTestPartFit(src: i32, dst: i32): i32 {
+  const lists = listArmFitAcrossReps(src, dst) == 1 && assignable(src, dst)
+  const k = if lists { 1 } else { tyFitKind(src, dst) }
+  if k == 1 && !numsConvert(src, dst) { return TT_COVERED }
+  if k == 2 || k == 1 && tysShareValue(src, dst) { return TT_PARTLY }
+  for c in tyTestMembers(dst) {
+    if numLitByValueMember(src, c) >= 0 { return TT_PARTLY }
+  }
+  return TT_NONE
+}
+
+// Whether some member of `src` reaches members of `dst` only by converting a number it holds.
+function numsConvert(src: i32, dst: i32): boolean {
+  if src == dst { return false }
+  for m in tyTestMembers(src) {
+    let met = false
+    let kept = false
+    for c in tyTestMembers(dst) {
+      if !kept && assignable(m, c) {
+        met = true
+        kept = !numsApart(m, c)
+      }
+    }
+    if met && !kept { return true }
+  }
+  return false
+}
+
+// Whether `m`, assignable to or from `c`, is so only by converting its numbers: a list or map no
+// element of which both hold, or a record with such a field.
+function numsApart(m: i32, c: i32): boolean {
+  if tyAt(m) is TyObj { return tyTestMemberFit(m, c) != TT_COVERED }
+  const me = contentTyOf(m)
+  const ce = contentTyOf(c)
+  return if me >= 0 && ce >= 0 { me != ce && !tysShareValue(me, ce) } else { numericRepsApart(m, c) }
+}
+
 // Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
 // `chk`, extra fields included; partly when each field of `chk` is one of `m`'s and some only
 // meets it, so a field test answers; else none. `tyTestMemberFit` caches it per pair.
@@ -5310,9 +5338,9 @@ export function isArmSetFit(chk: i32, m: i32): i32 {
   while i < ct.objFieldNames.length {
     const fm = objFieldType(mt, ct.objFieldNames[i])
     if fm < 0 { return TT_NONE }
-    const k = tyFitKind(fm, ct.objFieldTypes[i])
-    if k == 0 { return TT_NONE }
-    if k == 2 { all = false }
+    const k = tyTestPartFit(fm, ct.objFieldTypes[i])
+    if k == TT_NONE { return TT_NONE }
+    if k == TT_PARTLY { all = false }
     i = i + 1
   }
   if !all { return TT_PARTLY }
@@ -5414,7 +5442,8 @@ export function tyTestIsMember(m: i32, c: i32): boolean {
   const mt = tyAt(m)
   const ct = tyAt(c)
   if mt is TyVar { return ct is TyVar && ct.tvName == mt.tvName }
-  return m == c || sameVariantTy(m, c)
+  // Records assignable both ways may still hold a number the other's field has no member for.
+  return m == c || sameVariantTy(m, c) && isArmSetFit(c, m) != TT_PARTLY
 }
 
 // The members of `t`, a union or nullable flattened, `null` among them.
@@ -5444,11 +5473,6 @@ export function tyTestMayFit(obj: i32, chk: i32): boolean {
     }
   }
   return false
-}
-
-// Whether every value of `obj`, one type, passes a test of `chk`.
-export function tyTestCovers(obj: i32, chk: i32): boolean {
-  return tyTestMemberFit(obj, chk) == TT_COVERED
 }
 
 // Whether every member of `chk` is a member of `obj` (`tyTestIsMember`): a cast to `chk` picks
@@ -6010,6 +6034,12 @@ function tysShareValue(a: i32, b: i32): boolean {
 let tsvA: i32[] = []
 let tsvB: i32[] = []
 
+// The element type of list `t` or the value type of map `t`, else -1.
+function contentTyOf(t: i32): i32 {
+  const m = tyAt(t)
+  return if m is TyMap { tyValOf(m) } else { tyArrayElemIx(t) }
+}
+
 function tysShareValueGo(a: i32, b: i32): boolean {
   const ams: i32[] = []
   const bms: i32[] = []
@@ -6018,7 +6048,9 @@ function tysShareValueGo(a: i32, b: i32): boolean {
   for ma in ams {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
-        if assignable(ma, mb) || assignable(mb, ma) { return true }
+        if (assignable(ma, mb) || assignable(mb, ma)) && !numsApart(ma, mb) {
+          return true
+        }
         if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
           return true
         }
@@ -6932,8 +6964,6 @@ export function argCstrFits(rat: i32, rexp: i32, form: i32, tmpl: i32) {
   if form == ACF_EXACT || form == ACF_EXACT_RET {
     return tySame(widenLitTy(rat), rexp)
   }
-  // An open collection bound to the parameter first joins this one.
-  if unresolvedHole(rexp) { constrainEmpty(rexp, rat) }
   return assignable(rat, rexp)
 }
 
@@ -10119,13 +10149,10 @@ export function holeSlotLateRun() {
 }
 
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
-// collection to: a demand on that collection (`narPinDemandAt`). An instance's list is written at
-// its default element alone: an arm that writes it at another leaves the test to the list's mark.
+// collection to: a demand on that collection (`narPinDemandAt`).
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
-  const rt = if recv >= 0 { tyAt(recv) } else { null }
-  const other = rt is TyArray && !tySame(tyElemOf(rt), TY_I32)
-  if elabCapLive() && !other { instWriteSiteNote(ix) }
+  if elabCapLive() { instWriteSiteNote(ix) }
   if narClashDemandNote(recv, ix) { return 0 }
   return narPinDemandAt(recv, ix)
 }
@@ -12673,15 +12700,12 @@ function gisFaceAtPin(row: i32, bNames: string[], bTys: i32[]): i32 {
 
 // Whether `x is alt` can pass for an `x` pinned at closed `pin`. A record test is the concrete
 // test's: a member that passes by its fields' values passes it. Otherwise the pin is `alt`, or a
-// union with a member of it, as the annotated parameter's is, or an unwritten collection, which
-// passes any test of its kind.
+// union with a member of it, as the annotated parameter's is.
 function pinPassesTest(pin: i32, alt: i32): boolean {
   if alt >= 0 && tyAt(alt) is TyObj {
     return isThenFaceFn(pin, alt) != TY_NEVER
   }
-  return assignable(pin, alt)
-    || pinHasMemberOf(pin, alt)
-    || isOpenMemberOf(pin, alt) >= 0
+  return assignable(pin, alt) || pinHasMemberOf(pin, alt)
 }
 
 // `isThenFaceTy` (check_narrow_flow), armed by `checkProgramPass`: that module imports this one.
@@ -13524,9 +13548,10 @@ function joinDeadLeavesAt(
 }
 
 // The `is` test rule (`isVerdictAt`), which `checkProgramPass` sets.
-export let joinIsVerdictFn: ( obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
+export let joinIsVerdictFn: ( ix: i32, obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
 
 function joinIsVerdictNone(
+  _ix: i32,
   _obj: i32,
   _objTy: i32,
   _chkTy: i32,
@@ -13559,7 +13584,7 @@ function joinPinVerdict(ix: i32, _k: i32): i32 {
   }
   const alt = hdTestAtPin(isPatTyIxOf(ix), joinPinNames, joinPinTys)
   if alt < 0 || tyHasTyVar(alt) || tyHasHole(alt) { return TEST_MAYBE }
-  return joinIsVerdictFn(n.isObj, pin, alt, n.isVariant)
+  return joinIsVerdictFn(ix, n.isObj, pin, alt, n.isVariant)
 }
 
 // The value tree `x` yields at a pin, leaf `leaves[q]` typed `subs[q]`: an `if`'s arms joined as
@@ -14253,33 +14278,6 @@ export function bindGenTakesRet(
   return true
 }
 
-// The arguments of a call, its receiver typed `recv` (-1 for none) and nodes `nodes`, that meet at a
-// type variable of its parameters `params` are a join: an empty collection one holds, which an
-// earlier use defaulted, takes what the others bind there.
-export function fillDefaultedArgs(params: i32[], recv: i32, nodes: i32[]) {
-  const args: i32[] = if recv >= 0 { [recv] } else { [] }
-  for a in nodes { args.push(nodeTyIxOf(a)) }
-  let any = false
-  for a in args { any = any || tyReachesUnwritten(a) }
-  if !any { return 0 }
-  const names: string[] = []
-  const tys: i32[] = []
-  for a, i in args {
-    if i < params.length && !tyReachesUnwritten(a) && !tyHasHole(a) {
-      bindGenWalk(params[i], a, names, tys)
-    }
-  }
-  if names.length == 0 { return 0 }
-  for a, i in args {
-    if i >= params.length || !tyReachesUnwritten(a) || tyReachesEmptyHole(a) {
-      continue
-    }
-    const want = substTyDeep(params[i], names, tys)
-    if !tyHasTyVar(want) && !tyHasHole(want) { constrainEmpty(a, want) }
-  }
-  return 0
-}
-
 // Generic call-site binding, deep: walks an expected parameter type against the argument's
 // actual type and binds every `TyVar` leaf on first use. Later uses are checked by the caller
 // against the substituted expected type, so disagreeing uses still error. Nested positions
@@ -14300,13 +14298,6 @@ export function bindGenWalk(
     if have < 0 {
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
-    } else if bgCallArg
-      && unresolvedHole(have)
-      && !tyHasHole(atIx)
-      && !tyHasTyVar(atIx)
-      && (tyAt(atIx) is TyArray || tyAt(atIx) is TyMap) {
-      // An open collection an earlier argument bound joins this one, as two arms of an `if` do.
-      constrainEmpty(have, atIx)
     } else if (
       unwrittenMark(have) != ""
       && (tySame(have, atIx)
@@ -14383,10 +14374,7 @@ export function bindGenWalk(
   } else if e is TyArray {
     const ah = if a is TyArray || !tyHasTyVar(expIx) { -1 } else { bgHoleArgOf(atIx) }
     if a is TyArray {
-      bindGenWalk(tyElemOf(e), tyElemRaw(a), bNames, bTys)
-    } else if openElemIs(atIx) {
-      // A list of lists nothing wrote binds the inner element as unwritten too.
-      bindGenWalk(tyElemOf(e), atIx, bNames, bTys)
+      bindGenWalk(tyElemOf(e), tyElemOf(a), bNames, bTys)
     } else if ah >= 0 {
       // A hole argument's element is its `HD_ELEM`, which each pin answers.
       const eh = mkDerivedHole(HD_ELEM, "", -1, -1, ah)

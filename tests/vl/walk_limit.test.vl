@@ -9,10 +9,9 @@
 // are silent.
 
 import { fail, it } from "std:test"
-import { decodeUtf8Lossy } from "std:utf8"
-import { Json, parseJson } from "std:json"
 import { join, lastIndexOf, startsWith } from "std:str"
-import { env, makeDir, scratchDir, vlIn, writeIn } from "./support/harness"
+import { makeDir, scratchDir, writeIn } from "./support/harness"
+import { LintFinding, selfLint } from "./support/selflint"
 
 const CODE = "walk-limit"
 
@@ -65,95 +64,17 @@ const SRC = join(
   "",
 )
 
-type Finding = {
-  line: i32,
-  col: i32,
-  endCol: i32,
-  severity: string,
-  message: string,
-}
-
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-let selfLintWasm = ""
-function selfLint(): string {
-  if selfLintWasm != "" { return selfLintWasm }
-  const out = scratchDir("walk-limit-bin") + "/self-lint.wasm"
-  const r = vlIn(
-    root(),
-    [
-      "build",
-      "scripts/self-lint.vl",
-      "-o",
-      out,
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
-  if r.code != 0 {
-    fail(
-      "vl build scripts/self-lint.vl exited \{r.code}: "
-        + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  selfLintWasm = out
-  return out
-}
-
-function field(d: Json, key: string): Json {
-  if d is { [string]: Json } {
-    const v = d[key]
-    if v != null { return v }
-  }
-  return null
-}
-
-function num(d: Json, key: string): i32 {
-  const v = field(d, key)
-  return if v is f64 { v as! i32 } else { -1 }
-}
-
-function str(d: Json, key: string): string {
-  const v = field(d, key)
-  return if v is string { v } else { "" }
-}
-
 let scratches = 0
 
 // The walk-limit findings for SRC linted at `path` ("" for no path), in line order.
-function findingsAt(path: string): Finding[] {
+function findingsAt(path: string): LintFinding[] {
   scratches = scratches + 1
   const dir = scratchDir("walk-limit-\{scratches}")
   const rel = if path == "" { "root.vl" } else { path }
   const slash = lastIndexOf(rel, "/")
   if slash > 0 { makeDir(dir + "/" + rel.slice(0, slash)) }
   writeIn(dir, rel, SRC)
-  const r = vlIn(dir, ["run", selfLint(), "--", rel])
-  if r.code > 1 {
-    fail("self-lint \{rel} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
-  }
-  const all = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(all is Json[]) {
-    fail("self-lint printed no array: " + decodeUtf8Lossy(r.stdout))
-  }
-  const out: Finding[] = []
-  for d in all {
-    if str(d, "code") == CODE {
-      out.push(
-        {
-          line: num(d, "line"),
-          col: num(d, "col"),
-          endCol: num(d, "endCol"),
-          severity: str(d, "severity"),
-          message: str(d, "message"),
-        },
-      )
-    }
-  }
-  return out
+  return selfLint(dir, rel).filter((d: LintFinding): boolean => d.code == CODE)
 }
 
 function linesAt(path: string): string {

@@ -7008,7 +7008,6 @@ fn stage_host_arg(store: &mut Store<()>, inst: &Instance, arg: &str) -> Result<(
 /// environment; the seed adds those of the build's own flags and its run's engine.
 fn opt_pipe_options() -> Result<i32> {
     let set = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
-    let on = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty() && v != "0");
     let roundtrip = match std::env::var("VL_OPT_ROUNDTRIP")
         .unwrap_or_default()
         .as_str()
@@ -7019,9 +7018,7 @@ fn opt_pipe_options() -> Result<i32> {
         other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
     };
     let bits = [
-        (on("VL_OPT_NO_FLAT"), 16),
         (set("VL_OPT_NO_MULTIVALUE"), 32),
-        (set("VL_OPT_FLAT_DUMP"), 16384),
         (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
         (set("VL_OPT_NO_CHUNK"), 262144),
@@ -7078,7 +7075,7 @@ fn build_facts(run: bool) -> Result<Vec<String>> {
         String::new(),
         u8::from(run).to_string(),
         String::new(),
-        dump("VL_OPT_FLAT_DUMP"),
+        String::new(),
         dump("VL_OPT_MV_DUMP"),
         dump("VL_OPT_ESCAPE_DUMP"),
         // The install hint a missing binaryen names.

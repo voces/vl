@@ -42,7 +42,7 @@ import { stdUriPathToKey, VL_STD_SCHEME } from "./moduleGraph.ts";
 import { type SeedOriginInfo, seedStatusView } from "./typeFeatures.ts";
 import {
   type DiscoveredTest,
-  discoverTests,
+  DISCOVER_TESTS,
   failureAnchor,
   type FailureLocation,
   parseTestReport,
@@ -51,7 +51,7 @@ import {
   type TestKind,
 } from "./testDiscovery.ts";
 
-let defaultClient: LanguageClient;
+let defaultClient: LanguageClient | undefined;
 const clients: Map<string, LanguageClient> = new Map();
 
 // Seed indicator (D9.2): one status-bar item per window, set by whichever server last sent
@@ -342,7 +342,10 @@ const leafItemsOf = (item: TestItem): TestItem[] => {
   return out;
 };
 
-const registerTestController = (context: ExtensionContext) => {
+const registerTestController = (
+  context: ExtensionContext,
+  clientFor: (uri: Uri) => LanguageClient,
+) => {
   const ctrl = Tests.createTestController("vl", "VL");
   context.subscriptions.push(ctrl);
 
@@ -358,7 +361,7 @@ const registerTestController = (context: ExtensionContext) => {
     return item;
   };
 
-  const rebuild = (item: TestItem, uri: Uri, text: string): void => {
+  const rebuild = (item: TestItem, uri: Uri, tests: readonly DiscoveredTest[]): void => {
     let ordinal = 0;
     const build = (
       nodes: readonly DiscoveredTest[],
@@ -385,7 +388,7 @@ const registerTestController = (context: ExtensionContext) => {
       }
       into.replace(built);
     };
-    build(discoverTests(text), item.children);
+    build(tests, item.children);
   };
 
   // The buffer wins over the file on disk: an unsaved edit that renames a test
@@ -401,9 +404,10 @@ const registerTestController = (context: ExtensionContext) => {
   const load = async (item: TestItem): Promise<void> => {
     if (item.uri === undefined) return;
     try {
-      rebuild(item, item.uri, await textOf(item.uri));
+      const text = await textOf(item.uri);
+      rebuild(item, item.uri, await clientFor(item.uri).sendRequest(DISCOVER_TESTS, { text }));
     } catch {
-      // A file deleted between the watcher event and the read: leave the item's
+      // A file deleted between the watcher event and the read, or a server that stopped: leave the item's
       // children as they are; the delete handler removes it a moment later.
     }
   };
@@ -790,9 +794,24 @@ export const activate = (context: ExtensionContext) => {
   const module = context.asAbsolutePath(path.join("dist", "server.mjs"));
   const outputChannel: OutputChannel = Window.createOutputChannel("vl");
 
+  // The language client serving `uri`, started on first use: one per outermost workspace folder,
+  // and a default one for untitled files and files outside every folder.
+  const clientFor = (uri: Uri): LanguageClient => {
+    const inside = uri.scheme === "file" ? Workspace.getWorkspaceFolder(uri) : undefined;
+    if (inside === undefined) {
+      defaultClient ??= createClient(module, outputChannel, "untitled");
+      return defaultClient;
+    }
+    const folder = getOuterMostWorkspaceFolder(inside);
+    const key = folder.uri.toString();
+    const client = clients.get(key) ?? createClient(module, outputChannel, "file", folder);
+    clients.set(key, client);
+    return client;
+  };
+
   registerRunCommand(context);
   registerShowReferences(context);
-  registerTestController(context);
+  registerTestController(context, clientFor);
 
   // Serve `vl-std:/NAME.vl` from the embedded std map, read-only, for locations in `std:`
   // modules (`crossFileUriOf`). The `.vl` suffix gives the tab `vl` highlighting.
@@ -804,35 +823,8 @@ export const activate = (context: ExtensionContext) => {
     }),
   );
 
-  const didOpenTextDocument = (document: TextDocument) => {
-    // We are only interested in language mode text
-    if (
-      document.languageId !== "vl" ||
-      (document.uri.scheme !== "file" && document.uri.scheme !== "untitled")
-    ) return;
-
-    const uri = document.uri;
-    // Untitled files go to a default client.
-    if (uri.scheme === "untitled" && !defaultClient) {
-      defaultClient = createClient(module, outputChannel, "untitled");
-      return;
-    }
-
-    let folder = Workspace.getWorkspaceFolder(uri);
-    if (!folder) {
-      if (!defaultClient) {
-        defaultClient = createClient(module, outputChannel, "untitled");
-      }
-      return;
-    }
-    folder = getOuterMostWorkspaceFolder(folder);
-
-    if (!clients.has(folder.uri.toString())) {
-      clients.set(
-        folder.uri.toString(),
-        createClient(module, outputChannel, "file", folder),
-      );
-    }
+  const didOpenTextDocument = ({ languageId, uri }: TextDocument) => {
+    if (languageId === "vl" && (uri.scheme === "file" || uri.scheme === "untitled")) clientFor(uri);
   };
 
   Workspace.onDidOpenTextDocument(didOpenTextDocument);

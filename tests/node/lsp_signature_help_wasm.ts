@@ -1,16 +1,13 @@
 // D9.10 signature help: the parameter popup while typing a call.
 //
-// TWO HALVES, GRADED SEPARATELY. The ARGUMENT COUNTER (`lsp/src/signatureHelp.ts`)
-// is pure and lexical — which call the cursor is in, and which argument — and its
-// tests need no seed. The PARAMETER TABLE is the native `sigAt` family (D9.10's
-// one new checker export, `compiler/check_query.vl`), so those tests load the real
-// seed (`build/vl-compiler.wasm`) and self-ignore without one, the same convention
-// as the rest of the wasm suite.
+// The argument counter (`lsp/src/signatureHelp.ts`) finds the call and the argument in the
+// seed's tokens; the parameter table is the seed's `sigAt` family. Both are skipped without a seed.
 //
-// Cursor positions in the pure table are written as a `|` in the source string
+// Cursor positions in the counter's table are written as a `|` in the source string
 // and stripped before the scan, so the case reads the way the user's screen does.
 
 import { test } from "node:test";
+import { seedChecker } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   callSiteAt,
@@ -24,7 +21,7 @@ const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
 const log = (_m: string) => {};
 
-// ---- the argument counter (pure) -------------------------------------------
+// ---- the argument counter --------------------------------------------
 
 /** Split a `|`-marked source into text + the 0-based cursor position. */
 const cursor = (marked: string): { text: string; line: number; character: number } => {
@@ -43,7 +40,7 @@ const cursor = (marked: string): { text: string; line: number; character: number
 /** `callee/activeArgument`, or "none" — the whole answer, in one string. */
 const siteOf = (marked: string): string => {
   const { text, line, character } = cursor(marked);
-  const site = callSiteAt(text, line, character);
+  const site = callSiteAt(seedChecker().tokens(text), line, character);
   if (site === undefined) return "none";
   return `${site.member ? "." : ""}${site.name}/${site.activeArgument}`;
 };
@@ -71,17 +68,13 @@ const COUNTER_CASES: [string, string, string][] = [
   ["a char literal holding a comma", "f(a, ',', |b)", "f/2"],
   ["unterminated string swallows its commas", 'f("a, b|', "f/0"],
 
-  // Interpolated literals: one token to the tokenizer, expression source inside
-  // a hole. BOTH quoted forms interpolate, so both re-enter — a `"` hole that
-  // did not would silently answer about the wrong call.
-  ["inside a template hole", "f(`v=\\{g(1, |2)}`)", "g/1"],
-  ["template TEXT is not a call", "f(`a, b|c`)", "f/0"],
-  ["a hole with no call falls out to the literal's call", "f(`\\{x|}`)", "f/0"],
-  ["a nested template's hole", "f(`\\{g(`\\{h(1, |2)}`)}`)", "h/1"],
-  ["a comma in template text is not a separator", "f(`a, b`, |x)", "f/1"],
-  ["inside a PLAIN STRING hole", 'f("v=\\{g(1, |2)}")', "g/1"],
-  ["a string hole holding a string", 'f("v=\\{g("a", |2)}")', "g/1"],
-  ["a plain-string hole inside a template hole", 'f(`\\{g("\\{h(1, |2)}")}`)', "h/1"],
+  // Interpolated strings: a hole is code, the text around it is not.
+  ["inside a hole", 'f("v=\\{g(1, |2)}")', "g/1"],
+  ["interpolated TEXT is not a call", 'f("a, b|c\\{x}")', "f/0"],
+  ["a hole with no call falls out to the string's call", 'f("\\{x|}")', "f/0"],
+  ["a nested string's hole", 'f("\\{g("\\{h(1, |2)}")}")', "h/1"],
+  ["a comma in interpolated text is not a separator", 'f("a, \\{x}", |x)', "f/1"],
+  ["a hole holding a string", 'f("v=\\{g("a", |2)}")', "g/1"],
   ["a brace in string TEXT opens no hole", 'f("{a, b|c}")', "f/0"],
 
   // Member spellings.
@@ -101,7 +94,7 @@ const COUNTER_CASES: [string, string, string][] = [
   ["callee on an earlier line", "f(\n  |a\n)", "f/0"],
 ];
 
-test("signature-help: the argument counter, one row per separator kind", () => {
+test("signature-help: the argument counter, one row per separator kind", { skip: ignore }, () => {
   const wrong: string[] = [];
   for (const [what, marked, want] of COUNTER_CASES) {
     const got = siteOf(marked);
@@ -112,10 +105,10 @@ test("signature-help: the argument counter, one row per separator kind", () => {
   if (wrong.length > 0) throw new Error(wrong.join("\n"));
 });
 
-test("signature-help: the innermost CALL wins, not the innermost group", () => {
+test("signature-help: the innermost CALL wins, not the innermost group", { skip: ignore }, () => {
   // `[` and `(` groups nest between the cursor and the call it belongs to.
   const { text, line, character } = cursor("outer(a, xs[inner(1, |2)])");
-  const site = callSiteAt(text, line, character);
+  const site = callSiteAt(seedChecker().tokens(text), line, character);
   if (site?.name !== "inner" || site.activeArgument !== 1) {
     throw new Error(`want inner/1, got ${JSON.stringify(site)}`);
   }
@@ -124,11 +117,11 @@ test("signature-help: the innermost CALL wins, not the innermost group", () => {
   }
 });
 
-test("signature-help: a mid-edit buffer gets closers for the CHECKER, not the counter", () => {
+test("signature-help: a mid-edit buffer gets closers for the CHECKER, not the counter", { skip: ignore }, () => {
   // The counter needs no repair — it already answered. The closers are what the
   // checker would need to parse the buffer at all.
   const { text, line, character } = cursor('greet("a", |\n}');
-  const site = callSiteAt(text, line, character)!;
+  const site = callSiteAt(seedChecker().tokens(text), line, character)!;
   if (site.activeArgument !== 1) {
     throw new Error(`want argument 1 with no repair, got ${site.activeArgument}`);
   }
@@ -141,12 +134,12 @@ test("signature-help: a mid-edit buffer gets closers for the CHECKER, not the co
   }
 });
 
-test("signature-help: an enclosing BLOCK brace is not closed by the repair", () => {
+test("signature-help: an enclosing BLOCK brace is not closed by the repair", { skip: ignore }, () => {
   // Its `}` is further down the file, where the scan (which stops at the cursor)
   // never reached. An object literal INSIDE the call is closed, because it has no
   // closer yet.
   const outer = cursor("function main() {\n  f({ a: 1, |\n}\n");
-  const site = callSiteAt(outer.text, outer.line, outer.character)!;
+  const site = callSiteAt(seedChecker().tokens(outer.text), outer.line, outer.character)!;
   if (site.missingClosers !== "})") {
     throw new Error(
       `want the object literal + the call closed and the block left alone ("})"), ` +
@@ -155,12 +148,12 @@ test("signature-help: an enclosing BLOCK brace is not closed by the repair", () 
   }
 });
 
-test("signature-help: a balanced buffer still reports closers — they are a repair, not a verdict", () => {
+test("signature-help: a balanced buffer still reports closers — they are a repair, not a verdict", { skip: ignore }, () => {
   // `f("a"|, 1)` is balanced; the `)` is three characters to the right and the
   // scan stops at the cursor, so it cannot see it. This is why the host tries the
   // buffer AS WRITTEN first and only then the repair.
   const { text, line, character } = cursor('f("a"|, 1)');
-  const site = callSiteAt(text, line, character)!;
+  const site = callSiteAt(seedChecker().tokens(text), line, character)!;
   if (site.missingClosers !== ")") {
     throw new Error(`want ")", got ${JSON.stringify(site.missingClosers)}`);
   }
@@ -237,7 +230,7 @@ const helpAt = async (
   character: number,
 ): Promise<string> => {
   const checker = loadWasmChecker(SEED, log)!;
-  const site = callSiteAt(src, line, character);
+  const site = callSiteAt(seedChecker().tokens(src), line, character);
   if (site === undefined) return "none";
   const ask = (s: string) =>
     checker.signatureAt(s, key, read, site.callee.line, site.callee.character);
@@ -360,7 +353,7 @@ test("signature-help(wasm): an IMPORTED function keeps its source parameter name
   const dep = "export function add(lhs: i32, rhs: i32) { return lhs + rhs }\n";
   const src = 'import { add } from "./mathx"\nfunction main() {\n  add(1, 2)\n}\n';
   const checker = loadWasmChecker(SEED, log)!;
-  const site = callSiteAt(src, 2, 6)!;
+  const site = callSiteAt(seedChecker().tokens(src), 2, 6)!;
   const sig = await checker.signatureAt(
     src,
     "/proj/main.vl",
@@ -487,8 +480,8 @@ test("hover(wasm): a function-typed binding and its alias show the written param
   const got = [
     await checker.hoverTypeAt(src, key, read, 3, 6),
     await checker.hoverTypeAt(src, key, read, 4, 6),
-    await checker.typeAliasAt(src, key, read, 0, 6),
-    await checker.typeAliasAt(src, key, read, 1, 6),
+    await checker.hoverTypeAt(src, key, read, 0, 6),
+    await checker.hoverTypeAt(src, key, read, 1, 6),
   ].join(" | ");
   const want = "(fn: i32, rcx: i64) => i32 | (i32, i64) => i32 | " +
     "(fn: i32, rcx: i64) => i32 | ((i32, i64) => i32)";
@@ -501,7 +494,7 @@ test("signature-help(wasm): an IMPORTED function-type alias keeps its parameter 
   const src = 'import { GuestCall } from "./guest"\n' +
     "function run(hook: GuestCall) {\n  hook(1, 2)\n}\n";
   const checker = loadWasmChecker(SEED, log)!;
-  const site = callSiteAt(src, 2, 10)!;
+  const site = callSiteAt(seedChecker().tokens(src), 2, 10)!;
   const sig = await checker.signatureAt(
     src,
     "/proj/main.vl",

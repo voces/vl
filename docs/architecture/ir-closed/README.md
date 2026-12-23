@@ -141,7 +141,10 @@ removes members from the type while the box keeps its arms.
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
 record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
 a box may hold a wider record under its own tag. The relation
-`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, and
+`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, a record by its fields and a
+field, element or map value by the values it can hold (`tyTestPartFit` there): an `f32` widens into
+`f64 | i64` and is still no value of it. `is`, `match`, the member a test names and the failing
+side's remainder ask that relation (`tyTestIsMember`), so a member it covers only partly stays.
 `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
 members are all covered passes on its tag alone. A class with a member that is not covered is tested
 by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
@@ -206,7 +209,8 @@ so a body may add one.
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
-- **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
+- **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation, a part's
+  by `tyTestPartFit`), `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
@@ -253,7 +257,9 @@ read back from its rep, which names whichever type laid out alike first. A block
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
+atom decode written two ways: one node carries them all, and its op names what is written. An atom id
+read as a string, or a string as an id, because a reader judged the storage by its narrowed type. An
+importer's emit depending on a body outside
 its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
@@ -269,7 +275,10 @@ Three type tests are decided without the plan. The builder's ladder of rungs and
 go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
 value whose content does not fit, or miss one whose content does. A test's own operand passes a
 member stored apart from the tested type only where the relation, which the narrowed read follows,
-passes it; a field, element or map value passes by content alone. The checker's content tests
+passes it; a field, element or map value passes by content alone. A list or map that holds some
+numbers only a conversion takes to the tested type, beside values it takes as they are, is covered
+whole, and one of several lists that fit in part is told by its tag, until every such test reads the
+elements. The checker's content tests
 (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.
@@ -291,6 +300,18 @@ expression, and each list op and its variable (`irListRow`) carries it, until a 
 row. Whether a push writes into a stand-in for the list it names
 (`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
 known, until the builder decides the fit.
+
+A list element or map entry held at an atom is read as its id, and each consumer decodes it
+(`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield
+the id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it:
+a `K | null` capture or map entry tested equal to one member, and a capture of a loop variable or of
+a `const` bound under such a test.
+
+A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at the
+type of the destination it is delivered to directly, and refuses it by name elsewhere: a bare
+statement, an un-annotated binding, an `if` joined before its delivery, a record stored into another
+map, and a string or list read into a wider union, until the solve types the read from the map's
+values.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ

@@ -6,6 +6,8 @@ import {
   identDepthOf,
   identSlotOf,
   scopeFramePush,
+  scopeHideAbove,
+  scopeHideLeave,
   slotLayerDepth,
   slotLayerPrev,
   slotLayerTop,
@@ -130,6 +132,7 @@ import { holeShapeOf } from "./check_hole_rows"
 import {
   NAR_KIND_GUARD,
   NAR_KIND_POSTGUARD,
+  NpHidden,
   declTyOf,
   narBankRowsOf,
   narChainDepths,
@@ -145,6 +148,8 @@ import {
   npKeys,
   npKind,
   npPlace,
+  npRowsHide,
+  npRowsShow,
   npSettle,
   npSlotOf,
   npTys,
@@ -371,6 +376,69 @@ export function crIsTestedPlace(ix: i32): boolean {
 export let crLoopRdSlots: i32[] = []
 
 export let crLoopRdNodes: i32[] = []
+
+// What a reader stands under above a scope frame: `readerHide` sets it aside, outermost last.
+type ReaderHid = {
+  scope: i32,
+  rows: NpHidden,
+  fns: i32[][],
+  loops: i32[][],
+}
+
+// Sets aside every binding, narrowing and loop opened above scope frame `frame`, so that what is
+// typed next is typed as a statement of that frame's block. A function body opened above it keeps
+// its level, since rows are keyed by how many are open, and stands for the frame's own function.
+export function readerHide(frame: i32): ReaderHid {
+  const h: ReaderHid = {
+    scope: scopeHideAbove(frame),
+    rows: npRowsHide(frame),
+    fns: [],
+    loops: [],
+  }
+  const c = crRows
+  let own = c.fnBases.length - 1
+  while own >= 0 && c.fnBases[own] > frame { own = own - 1 }
+  let i = own + 1
+  while i < c.fnBases.length {
+    h.fns.push(
+      [i, c.fnIxs[i], c.fnBases[i], c.fnNpBases[i], c.fnReBases[i], c.fnRoots[i]],
+    )
+    if own >= 0 { c.fnIxs[i] = c.fnIxs[own] }
+    c.fnBases[i] = if own >= 0 { c.fnBases[own] } else { 0 }
+    c.fnNpBases[i] = if own >= 0 { c.fnNpBases[own] } else { 0 }
+    c.fnReBases[i] = if own >= 0 { c.fnReBases[own] } else { 0 }
+    c.fnRoots[i] = if own >= 0 { c.fnRoots[own] } else { c.progRoot }
+    i = i + 1
+  }
+  while reScopeBases.length > 0
+    && reScopeBases[reScopeBases.length - 1] > frame {
+    h.loops.push(
+      [reScopeBases.pop() ?? 0, reNpBases.pop() ?? 0, reRdMarks.pop() ?? 0],
+    )
+  }
+  return h
+}
+
+export function readerShow(h: ReaderHid) {
+  let i = h.loops.length - 1
+  while i >= 0 {
+    const l = h.loops[i]
+    reScopeBases.push(l[0])
+    reNpBases.push(l[1])
+    reRdMarks.push(l[2])
+    i = i - 1
+  }
+  for f in h.fns {
+    crRows.fnIxs[f[0]] = f[1]
+    crRows.fnBases[f[0]] = f[2]
+    crRows.fnNpBases[f[0]] = f[3]
+    crRows.fnReBases[f[0]] = f[4]
+    crRows.fnRoots[f[0]] = f[5]
+  }
+  npRowsShow(h.rows)
+  scopeHideLeave(h.scope)
+  return 0
+}
 
 // Enter or leave a re-execution barrier. Call before the body's narrowing scope is pushed, so a
 // narrowing the loop's own condition contributes counts as inside.
@@ -716,7 +784,7 @@ function crGlobalReaches(callIx: i32, s: i32): boolean {
     }
     return false
   }
-  const ts = callFnValueDecls(cn)
+  const ts = callFnValueDecls(cn, callIx)
   if ts.length == 0 { return true }
   for t in ts {
     if crFnWritesName(t, nm) { return true }

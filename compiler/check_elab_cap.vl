@@ -88,7 +88,6 @@ import {
   cwBindingOf,
   cwBindingWrittenValues,
   cwBoundInitOf,
-  cwCallArgsOf,
   cwCalleeDeclOf,
   cwCalleeRecvOf,
   cwDeclFieldFnWrites,
@@ -126,6 +125,7 @@ import {
   cwSliceRecv,
   cwSlotPath,
   cwSlotValuesFrom,
+  cwSlotWrittenAfter,
   cwSlotWrittenValues,
   cwUseCaptures,
   cwValueFns,
@@ -134,7 +134,6 @@ import {
 import {
   T,
   TY_I32,
-  TY_NEVER,
   TY_NULL,
   Ty,
   TyArray,
@@ -169,7 +168,6 @@ import {
   tyMutEpoch,
   tyPathCycles,
   tyPathWith,
-  tyReachesUnwritten,
   tySame,
   tyValOf,
   tyValOpen,
@@ -256,12 +254,10 @@ export function callBuiltRowUnknown(c: i32): boolean {
 }
 
 // A test's verdict at an instance (`instTestVerdictAt`): no value passes, every value does, or
-// either may; `TEST_APART` where no value passes a list test and its arm is built all the same, each
-// read of the list a fresh empty one, as for a list nothing wrote.
+// either may.
 export const TEST_MAYBE = -1
 export const TEST_NEVER = 0
 export const TEST_ALWAYS = 1
-export const TEST_APART = 2
 
 // Whether what is checked now is the program's own text, not an instance a generic or
 // un-annotated body is checked at: the null-handling findings are reported only there.
@@ -912,236 +908,99 @@ export function instReadTy(ix: i32, t: i32): i32 {
   return if instPlaceWritten(ix) { w } else if instPlaceWrites(ix) == 1 { tyRowAsWritten(t) } else { t }
 }
 
-// Each elaboration key's declaration, the key it is minted under, and a spelling every round mints
-// it at: its parent's, then its own.
-let elabKeyRows: {[i32]: { decl: i32, up: i32, stable: string }} = Map()
-export function elabKeyRowNote(
-  k: i32,
-  decl: i32,
-  up: i32,
-  own: string,
-): string {
-  const stable = (if up >= 0 { elabKeyStable(up) } else { "" }) + ">" + own
-  elabKeyRows[k] = { decl: decl, up: up, stable: stable }
-  return stable
-}
-export function elabKeyStable(k: i32): string {
-  const r = elabKeyRows[k]
-  return if r == null { "" } else { r.stable }
-}
-
-// The key in `k`'s chain whose body declares binding `d`: the one its innermost enclosing function
-// with a key there is checked at; -1 where none is.
-function instOwnerKey(k: i32, d: i32): i32 {
-  let f = elabEnclOf(d)
-  while f >= 0 {
-    let at = k
-    while at >= 0 {
-      const r = elabKeyRows[at]
-      if r == null { break }
-      if r.decl == f { return at }
-      at = r.up
-    }
-    f = elabEnclOf(f)
-  }
-  return -1
-}
-
-// How far a write reaches the collection node `ix` reads from a binding, at the key in progress
-// (`instWrites`); 0 for a slot of one written only itself.
+// How far a write reaches the collection node `ix` reads from a binding (`instWrites`); 0 for a slot
+// of one written only itself.
 function instPlaceWrites(ix: i32): i32 {
   const path: string[] = []
   const root = cwSlotPath(ix, path)
-  const w = if root < 0 { 0 } else { instWriteLevel(cwBindingOf(root), elabCapKey) }
+  const w = if root < 0 { 0 } else { instWrites[cwBindingOf(root)] ?? 0 }
   return if w == 1 && path.length > 0 { 0 } else { w }
 }
 
-// How far the writes the rounds found reach binding `d` at key `k`: one made at no key reaches it at
-// every key.
-function instWriteLevel(d: i32, k: i32): i32 {
-  const at = instWrites[d]
-  if at == null { return 0 }
-  const all = at[""] ?? 0
-  const own = at[elabKeyStable(instOwnerKey(k, d))] ?? 0
-  return if own > all { own } else { all }
-}
+// What the elaboration knows of writes to collections, by node: 0 at a node that writes one in a
+// check at a key; at a binding of an unwritten one that a round found such a write reaches, 1 where
+// the write is to the collection itself and 2 where it is to one it holds.
+const instWrites: {[i32]: i32} = Map()
 
-// Each binding of an unwritten collection a round found a write reaches, by the spelling of the key
-// that declares it ("" at module scope): 1 where the write is to the collection itself and 2 where
-// it is to one it holds.
-const instWrites: {[i32]: {[string]: i32}} = Map()
-
-// Each node of a round that writes a collection, and where (`instReachAt`): at a key, to the
-// collection itself or to one it holds.
-const instWriteSites: {[i32]: i32[]} = Map()
-
-// Key `k` (-1 for module scope) and whether what a collection holds is written, as one number.
-function instReachAt(k: i32, deep: boolean): i32 {
-  return (k + 1) * 2 + (if deep { 1 } else { 0 })
-}
-
-export function instWriteSiteNote(ix: i32) {
-  return instWriteSiteAdd(ix, false)
-}
-
-function instWriteSiteAdd(ix: i32, deep: boolean) {
-  const at = instWriteSites[ix] ?? []
-  const w = instReachAt(elabCapKey, deep)
-  if !i32ListHas(at, w) { at.push(w) }
-  instWriteSites[ix] = at
-  return 0
-}
-
-// Notes write `ix` of a value typed `vt` into a slot typed `slot`, in a check at a key: a written
-// collection fixes the unwritten one the slot holds. `own` is the value's type before the body's
-// writes: storing back what a slot held writes nothing new.
-export function instSlotWriteNote(ix: i32, vt: i32, own: i32, slot: i32) {
-  const e = if slot >= 0 { tyAt(slot) } else { null }
-  if ix < 0 || vt < 0 || !(e is TyArray || e is TyMap) { return 0 }
-  if vt == TY_NEVER || unwrittenMark(vt) != "" || unwrittenMark(own) != "" {
-    return 0
-  }
-  return instWriteSiteAdd(ix, true)
-}
-
-// The calls of a round, by argument: parameter `params[i]` at key `to[i]` takes `args[i]` read at key
-// `from[i]`.
-type InstCallArgs = { params: i32[], args: i32[], from: i32[], to: i32[] }
-
-// `InstCallArgs` of `calls`, each call's pairs of caller and callee key, over the round's `n` keys. A
-// key no call is to is one of the function a call is to beside it, where `alike` finds their
-// bindings the same.
-function instCallArgsOf(
-  calls: {[i32]: i32[]},
-  n: i32,
-  alike: (a: i32, b: i32) => boolean,
-): InstCallArgs {
-  const cs: InstCallArgs = { params: [], args: [], from: [], to: [] }
-  const called: {[i32]: boolean} = Map()
-  for ix in calls.keys() {
-    for kd, j in calls[ix] ?? [] {
-      if j % 2 == 1 { called[kd] = true }
-    }
-  }
-  const uncalled: {[i32]: i32[]} = Map()
-  for k in elabKeyRows.keys() {
-    const r = elabKeyRows[k]
-    if r == null || k >= n || called.has(k) { continue }
-    const ks = uncalled[r.decl] ?? []
-    ks.push(k)
-    uncalled[r.decl] = ks
-  }
-  for ix in calls.keys() {
-    const as = cwCallArgsOf(ix)
-    const ks = calls[ix] ?? []
-    for kd, j in ks {
-      const r = if j % 2 == 1 { elabKeyRows[kd] } else { null }
-      const f = if r != null { nodeAt(r.decl) } else { null }
-      if r == null || !(f is FuncDecl) { continue }
-      const at = (uncalled[r.decl] ?? []).filter((k) => alike(k, kd))
-      at.push(kd)
-      for k in at {
-        for p, i in f.fnParams {
-          if i < as.length && as[i] >= 0 {
-            cs.params.push(p)
-            cs.args.push(as[i])
-            cs.from.push(ks[j - 1])
-            cs.to.push(k)
-          }
-        }
-      }
-    }
-  }
-  return cs
-}
-
-// Carries a round's writes to the bindings they reach: a write's receiver, the argument of a call
-// whose callee writes the parameter it fills, by name or through a function value (`instCallArgsOf`),
-// and what either's literal or initializer holds. A write at a key no call is to belongs to no call.
-// True when one of an unwritten collection, in the check or as `holds` says at its key, is new.
-export function instWritesTake(
-  calls: {[i32]: i32[]},
-  nKeys: i32,
-  alike: (a: i32, b: i32) => boolean,
-  holds: (d: i32, k: i32) => boolean,
+// Raises each binding `ds[i]` that `held` marks to level `levels[i]`; true when there is one.
+export function instWritesRaise(
+  ds: i32[],
+  levels: i32[],
+  held: boolean[],
 ): boolean {
-  const { params, args, from, to } = instCallArgsOf(calls, nKeys, alike)
-  const seen: {[i32]: i32[]} = Map()
-  const ds: i32[] = []
-  for ix in instWriteSites.keys() {
-    for w in instWriteSites[ix] ?? [] {
-      instWrittenAt(writeRecvOf(ix), w % 2 == 1, w / 2 - 1, to, seen, ds)
-    }
-  }
-  instWriteSites.clear()
-  let n = -1
-  while n < ds.length {
-    n = ds.length
-    for p, i in params {
-      for deep in [false, true] {
-        const at = seen[p] ?? []
-        if i32ListHas(at, instReachAt(to[i], deep))
-          || i32ListHas(at, instReachAt(-1, deep)) {
-          instWrittenAt(args[i], deep, from[i], to, seen, ds)
-        }
-      }
-    }
-  }
   let grew = false
-  for d in seen.keys() {
-    const t = nodeTyIxOf(d)
-    const open = unwrittenMark(t) != "" || tyReachesUnwritten(t)
-    const at = instWrites[d] ?? Map()
-    for w in seen[d] ?? [] {
-      const k = w / 2 - 1
-      const st = elabKeyStable(k)
-      if (at[st] ?? 0) < w % 2 + 1 && (open || k >= 0 && holds(d, k)) {
-        at[st] = w % 2 + 1
-        grew = true
-      }
+  for d, i in ds {
+    if held[i] {
+      instWrites[d] = levels[i]
+      grew = true
     }
-    instWrites[d] = at
   }
   return grew
 }
 
-// Adds to `seen`, and once per addition to `ds`, the binding expression `x` reads at key `k`
-// (`instReachAt`), and what its own value holds: a literal's parts only where `deep0`.
+export function instWriteSiteNote(ix: i32) {
+  if instWrites[ix] == null { instWrites[ix] = 0 }
+  return 0
+}
+
+// Carries each write to the bindings it reaches: its receiver, argument `args[i]` of a call whose
+// callee writes parameter `params[i]`, and what either's literal or initializer holds. Onto `out` and
+// `levels`, each binding `instWrites` holds at a lower level and the level it rises to.
+export function instWrittenNews(
+  params: i32[],
+  args: i32[],
+  out: i32[],
+  levels: i32[],
+) {
+  const seen: {[i32]: boolean} = Map()
+  const news: i32[] = []
+  for ix in instWrites.keys() {
+    if instWrites[ix] == 0 { instWrittenAt(writeRecvOf(ix), false, seen, news) }
+  }
+  let at = -1
+  while at < news.length {
+    at = news.length
+    for p, i in params {
+      const w = seen[p]
+      if w != null { instWrittenAt(args[i], w, seen, news) }
+    }
+  }
+  for d in news {
+    const w = if seen[d] ?? false { 2 } else { 1 }
+    if (instWrites[d] ?? 0) < w {
+      out.push(d)
+      levels.push(w)
+    }
+  }
+  return 0
+}
+
+// Adds the binding expression `x` reads to `seen` (true where what it holds is written, not only
+// itself) and `news`, and what its own value holds: a literal's parts only where `deep`.
 function instWrittenAt(
   x: i32,
   deep0: boolean,
-  k: i32,
-  to: i32[],
-  seen: {[i32]: i32[]},
-  ds: i32[],
+  seen: {[i32]: boolean},
+  news: i32[],
 ) {
   const u = unwrapParen(x)
   const n = if u >= 0 { nodeAt(u) } else { null }
   const lit = n is ObjLit || n is ArrayLit
   if lit || n is FieldInit || n is IfStmt || n is Block {
     if lit && !deep0 { return 0 }
-    for c in nodeChildren(u) { instWrittenAt(c, deep0, k, to, seen, ds) }
+    for k in nodeChildren(u) { instWrittenAt(k, deep0, seen, news) }
     return 0
   }
   const path: string[] = []
   const root = if u < 0 { -1 } else { cwSlotPath(u, path) }
   const d = if root < 0 { -1 } else { cwBindingOf(root) }
-  if d < 0 { return 0 }
   const deep = deep0 || path.length > 0
-  const at = instOwnerKey(k, d)
-  if at >= 0 && !i32ListHas(to, at) { return 0 }
-  const was = seen[d] ?? []
-  if (
-    i32ListHas(was, instReachAt(at, true))
-    || i32ListHas(was, instReachAt(at, deep))
-  ) {
-    return 0
-  }
-  was.push(instReachAt(at, deep))
-  seen[d] = was
-  ds.push(d)
+  const was = seen[d]
+  if d < 0 || was != null && (was || !deep) { return 0 }
+  seen[d] = deep
+  news.push(d)
   const dn = nodeAt(d)
-  if dn is LetDecl { instWrittenAt(dn.letInit, deep, at, to, seen, ds) }
+  if dn is LetDecl { instWrittenAt(dn.letInit, deep, seen, news) }
   return 0
 }
 
@@ -1172,7 +1031,10 @@ export function instPlaceWritten(ix: i32): boolean {
   if root < 0 { return false }
   const b = cwBindingOf(root)
   if instPlaceWrites(ix) == 2 { return true }
-  return path.length == 0 && !instAllUnwritten(cwBindingWrittenValues(b))
+  if path.length == 0 { return !instAllUnwritten(cwBindingWrittenValues(b)) }
+  const vals: i32[] = []
+  const ats: i32[] = []
+  return !cwSlotWrittenAfter(b, path, vals, ats) || !instAllUnwritten(vals)
 }
 
 // Whether each value of `xs` is null, an empty list literal, or holds only collections nothing
@@ -7987,8 +7849,6 @@ function hbcReturnedValues(body: i32): i32[] {
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
   instWrites.clear()
-  instWriteSites.clear()
-  elabKeyRows = Map()
   instFitPendReset()
   adoptTermSrc = []
   adoptTermDst = []

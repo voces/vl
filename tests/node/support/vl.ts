@@ -50,9 +50,14 @@ export const binaryen = (tool: string): string | undefined => {
 export type Ran = { code: number; out: string; err: string };
 
 /** Run `cmd args` with the tree's std; the exit code and both streams. */
-export const exec = (cmd: string, args: string[]): Ran => {
+export const exec = (
+  cmd: string,
+  args: string[],
+  o: { env?: Record<string, string>; input?: string | Uint8Array } = {},
+): Ran => {
   const r = spawnSync(cmd, args, {
-    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD },
+    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD, ...o.env },
+    input: o.input,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -100,4 +105,31 @@ export const assertEq = (got: unknown, want: unknown, what: string): void => {
   const show = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === "bigint" ? `${x}n` : x);
   const g = show(got), w = show(want);
   if (g !== w) throw new Error(`${what}\n  want ${w}\n  got  ${g}`);
+};
+
+/** The function names in a module's `name` section, in index order. */
+export const functionNames = (bytes: Uint8Array): string[] => {
+  const module = new WebAssembly.Module(bytes as BufferSource);
+  const [section] = WebAssembly.Module.customSections(module, "name");
+  if (!section) return [];
+  const b = new Uint8Array(section);
+  let p = 0;
+  const leb = (): number => {
+    for (let v = 0, scale = 1;; scale *= 128) {
+      const x = b[p++];
+      v += (x & 127) * scale;
+      if (x < 128) return v;
+    }
+  };
+  while (b[p++] !== 1) {
+    if (p > b.length) return [];
+    const size = leb();
+    p += size;
+  }
+  leb();
+  return Array.from({ length: leb() }, () => {
+    leb();
+    const n = leb();
+    return new TextDecoder().decode(b.subarray(p, p += n));
+  });
 };

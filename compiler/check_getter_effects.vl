@@ -93,6 +93,8 @@ import {
 } from "./ast"
 import {
   builtinMethodNamesOf,
+  memberObjOf,
+  memberPropOf,
   opIdxDeclared,
   opSiteDecls,
 } from "./check_callee"
@@ -101,6 +103,7 @@ import { crRows, cvuEpoch } from "./check_capture_rows"
 import { crCurRoot } from "./check_capture_widen"
 import { inferQuiet } from "./check_cursor"
 import { placeRootIdent } from "./check_place_ids"
+import { esIsPrivatePart } from "./check_escape_parts"
 import { ES_UNBOUNDED, esFrame, esRows, esScopeBase } from "./check_effect_rows"
 import {
   ATOMIC_SIG_LOAD,
@@ -1089,6 +1092,10 @@ export function esCloseCycle(r: i32): i32[] {
     if esReaches(reach, a, a) {
       for b in members {
         if b != a && esReaches(reach, a, b) { esTakeFacts(a, b) }
+        // Which argument reaches a parameter around the cycle is not tracked.
+        if esReaches(reach, a, b) && esRows.runsParam[b].length > 0 {
+          esSetUnknown(a, "a call of a function value", -1)
+        }
       }
     }
   }
@@ -1279,8 +1286,6 @@ export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
   const nm = n.identName
   if esLocalKind(nm) >= 0 { return 0 }
   esNoteBinding(r, identDeclOf(ix), false)
-  // An `extern` function as a value may be called later, and the host may call back from it.
-  if identDeclOf(ix) < 0 && externMayCallBack(nm) { esRows.ext[r] = true }
   if fnDeclIx.has(nm) {
     esSetAlloc(r, "a function value", ix)
     return 0
@@ -1369,9 +1374,9 @@ export function esOpenOperator(r: i32, op: string, ix: i32): i32 {
   return esUnbound(r, "it applies " + what + esAtLine(ix), -1)
 }
 
-// Records the write an assignment to place `lhs` makes: none to a local name or into a fresh
+// Records the write an assignment of `rhs` to place `lhs` makes: none to a local name or a fresh
 // local's literal, else the module binding, the captured name or the heap place it reaches.
-export function esAssignWrite(r: i32, lhs: i32) {
+export function esAssignWrite(r: i32, lhs: i32, rhs: i32) {
   const u = cwPeel(lhs)
   if u < 0 || u >= P.nodes.length { return 0 }
   const t = nodeAt(u)
@@ -1386,13 +1391,13 @@ export function esAssignWrite(r: i32, lhs: i32) {
     }
     return esSetWrite(r, "the captured `" + t.identName + "`")
   }
-  return esPlaceWrite(r, u, "")
+  return esPlaceWrite(r, u, "", [rhs])
 }
 
-// Records a write into the heap place at `ix`, `how` naming the method that writes it or "",
-// unless the place is rooted at a fresh local (§C2). The place is spelled with the narrowing
-// key vocabulary `fnWriteEffects` uses; a place with no key is a heap place.
-function esPlaceWrite(r: i32, ix: i32, how: string) {
+// Records a write of the values `stored` into the heap place at `ix`, `how` naming the method that
+// writes it or "", unless only the body can see it (`esFreshWrite`, §C2). The place is spelled with
+// the narrowing key vocabulary `fnWriteEffects` uses; a place with no key is a heap place.
+function esPlaceWrite(r: i32, ix: i32, how: string, stored: i32[]) {
   const root = placeRootIdent(ix)
   if root >= 0 {
     const rn = nodeAt(root)
@@ -1408,12 +1413,73 @@ function esPlaceWrite(r: i32, ix: i32, how: string) {
     if key != "" { key = key + "[…]" }
   }
   const rootKind = esLocalKind(narrowKeyRoot(key))
-  if key != "" && rootKind == 2 { return 0 }
   let what = "a heap place"
   if key != "" { what = "`" + key + "`" }
   if how != "" { what = what + " (`." + how + "()`)" }
+  if key != "" && rootKind == 2 {
+    const top = esRows.scopeTop[narrowKeyRoot(key)] ?? -1
+    const path = esPlacePath(ix)
+    if how != "" {
+      return esFreshWrite(r, top, path, path + "*/", what, stored)
+    }
+    return esFreshWrite(
+      r,
+      top,
+      esPlacePath(esPlaceHolder(ix)),
+      path,
+      what,
+      stored,
+    )
+  }
   if key != "" && rootKind >= 0 { return esSetLocalWrite(r, what) }
   return esSetWrite(r, what)
+}
+
+// Records a write `what` into the object at path `at` of scope entry `k`, a local bound to a literal
+// the body built, storing `stored` at path `slot`. The write is the body's own unless an object from
+// elsewhere is stored at `at` or above it, in any order, since a loop may run the store first.
+function esFreshWrite(
+  r: i32,
+  k: i32,
+  at: string,
+  slot: string,
+  what: string,
+  stored: i32[],
+) {
+  const written = esRows.scopeWritten[k]
+  const held = esRows.scopeStored[k]
+  if !strListHas(written, at) { written.push(at) }
+  for v in stored {
+    if !esIsPrivatePart(v) && !strListHas(held, slot) { held.push(slot) }
+  }
+  for h in held {
+    for w in written {
+      if w.slice(0, h.length) == h { return esSetLocalWrite(r, what) }
+    }
+  }
+  return 0
+}
+
+// The fields and elements that lead from its root name to place `ix`, each ended by `/`, every
+// element spelled `*`; "" for the root itself.
+function esPlacePath(ix: i32): string {
+  const step = esPlaceStep(ix)
+  return if step == "" { "" } else { esPlacePath(esPlaceHolder(ix)) + step + "/" }
+}
+
+// The last step of place `ix`: a field's name, `*` for an element, or "" for a name.
+function esPlaceStep(ix: i32): string {
+  const u = cwPeel(ix)
+  if u < 0 { return "" }
+  return if nodeAt(u) is Index { "*" } else { memberPropOf(u) }
+}
+
+// The place that place `ix` is a field or an element of, or -1 for a name.
+function esPlaceHolder(ix: i32): i32 {
+  const u = cwPeel(ix)
+  if u < 0 { return -1 }
+  const n = nodeAt(u)
+  return if n is Index { n.idxArr } else { memberObjOf(u) }
 }
 
 // The name narrowing key `key` is rooted at: `p` for `p.x.y` or `p[0]`, a name itself.
@@ -1628,10 +1694,10 @@ export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
 }
 
 // A call of a built-in method on a string, list or map: every one walks its operand, the
-// mutating ones write the receiver, and the building ones allocate.
-export function gcBuiltinMethod(r: i32, cf: Member, ix: i32): i32 {
+// mutating ones write the receiver, and the building ones allocate. `args` are the call's.
+export function gcBuiltinMethod(r: i32, cf: Member, args: i32[], ix: i32): i32 {
   const m = cf.memProp
-  if methodWrites(m) { esPlaceWrite(r, cf.memObj, m) }
+  if methodWrites(m) { esPlaceWrite(r, cf.memObj, m, args) }
   if esMethodBuilds(m) { esSetAlloc(r, "`." + m + "()`", ix) }
   return esUnbound(r, "it calls the built-in `." + m + "()`" + esAtLine(ix), -1)
 }

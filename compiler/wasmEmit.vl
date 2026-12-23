@@ -525,7 +525,12 @@ import {
   writeFnArmTy,
 } from "./check_relate_core"
 import { listDisjointDepth, listFitLitLeafOf } from "./check_type_shape"
-import { inferRetFnKey, nestViewPairAt, nestViews } from "./check_side_rows"
+import {
+  inferRetFnKey,
+  isDeadArm,
+  nestViewPairAt,
+  nestViews,
+} from "./check_side_rows"
 import { isPatTyIxOf, isVarTyIxOf, luMembersAt } from "./check_list_union"
 import { tySameSealed } from "./emit_ty_seal"
 import { listWidenRetagAny, listWidenRetagRowsOf } from "./check_retag_rows"
@@ -800,6 +805,8 @@ import {
   refViewLenFn,
   refViewSyncFn,
   rvTestView,
+  spreadBackIdx,
+  spreadWrapIdx,
   strEqLitTail,
   strI32Slot,
   svTestView,
@@ -957,6 +964,7 @@ import {
 import { variantFieldIndex } from "./emit_variant_sig"
 import {
   identDeclOf,
+  listTestOpenAt,
   memberDeclOf,
   memberMethodOf,
   nodeSrcOf,
@@ -1040,8 +1048,6 @@ import {
   refListRowRefused,
   scalarListBack,
   scalarListWrap,
-  spreadBackIdx,
-  spreadWrapIdx,
   tyElemRepsAsAtom,
   tyRepsAsAtom,
 } from "./emit_plan_list"
@@ -3148,11 +3154,9 @@ function emptyFitPlanGo(isIx: i32, fnIx: i32): EmptyFitPlan {
   const marked = instReadsUnwritten(nd.isObj, fnIx) && kt != recvTy
   const depth = if marked { 1 } else { listDisjointDepth(recvTy, kt) }
   if depth < 1 { return no }
-  // A capture's narrowed read is an empty list where it stands (`listFitCaptureStandIn`).
-  const cap = marked && rv is Ident && identIsEnvCapture(fnIx, rv.identName)
-  const shadow = !cap && listNarrowReadDisjoint(fnIx, isIx, nd.isObj, recvTy)
-  // A region reading the list reads a `K[]` standing in for it, which a union or nullable element
-  // has none of.
+  const shadow = listNarrowReadDisjoint(fnIx, isIx, nd.isObj, recvTy)
+  // A region reading the list reads a `K[]` standing in for it, which a union or nullable element or
+  // a capture has none of.
   if marked
     && shadow
     && (listDisjointDepth(recvTy, kt) < 1
@@ -3864,8 +3868,9 @@ function listFixedTestable(kind: ListKind, slot: i32): boolean {
 }
 
 // How `is` test `isIx` in `fnIx`, which the instance's type answers false, reads the open mark
-// instead: the receiver's depth-1 list kind and ref row, for a test of an unwritten list, whose
-// receiver carries its capacity; `noOk` false otherwise.
+// instead: the receiver's depth-1 list kind and ref row, for a test the checker left to the open
+// mark (`listIsOpenOnly`) or an unwritten list, whose receiver carries its capacity; `noOk` false
+// otherwise.
 export type NeverOpenPlan = { noOk: boolean, noKind: ListKind, noSlot: i32 }
 
 export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
@@ -3876,7 +3881,8 @@ export function neverOpenPlanOf(isIx: i32, fnIx: i32): NeverOpenPlan {
   }
   // An unwritten list's instance reads the mark, but where the program's end settled the test
   // `never` its arm is built as no code.
-  if isVarTyIxOf(isIx) == TY_NEVER || !instReadsUnwritten(nd.isObj, fnIx) {
+  if !listTestOpenAt(isIx)
+    && (isVarTyIxOf(isIx) == TY_NEVER || !instReadsUnwritten(nd.isObj, fnIx)) {
     return no
   }
   if exprUnion(nd.isObj, fnIx) || nodeTyIsNullable(nd.isObj) { return no }
@@ -11058,10 +11064,15 @@ export function keptDeclStoresNothing(s: LetDecl, stmtIx: i32): boolean {
   return s.letInit >= 0 && lbiKeptDeclUnread(stmtIx)
 }
 
-// Whether no list of type `a` holds an element `b`'s do, at some depth.
-export function listTysDisjoint(a: i32, b: i32): boolean {
-  return listDisjointDepth(a, b) > 0
+// Whether `if` statement `s` writes an `else`: it has one and the checker did not find it dead.
+// Legacy and the IR share it.
+export function ifWritesElse(s: IfStmt): boolean {
+  return s.ifElse >= 0 && !isDeadArm(s.ifElse)
 }
+
+// Whether statement `if` `s`'s `then` arm is one a covering test left dead: written as
+// `unreachable`.
+export function ifThenIsDead(s: IfStmt): boolean { return isDeadArm(s.ifThen) }
 
 // The lexeme a numeric literal `ix` is written at width `w`: a folded tree may have its own at
 // `f32`, or at `i64` beside a number union (`cexLexAt`), and every other literal is its source

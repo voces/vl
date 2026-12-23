@@ -3,7 +3,7 @@
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
-import type { StdExportCandidate } from "./typeFeatures.ts";
+import type { LspRange, StdExportCandidate } from "./typeFeatures.ts";
 import type { WasmChecker } from "./wasmChecker.ts";
 
 // Whether `key` names a std module (the `std:` scheme).
@@ -82,4 +82,29 @@ export const stdExportSurfaces = async (
     out.set(key, exports);
   }
   return out;
+};
+
+/** The text of 0-based `line`, split on the terminators a `TextDocument` splits on. */
+export const lineAt = (text: string, line: number): string => text.split(/\r\n|\r|\n/)[line] ?? "";
+
+/** A word under the cursor: its range, and whether it follows a `.`, so names no lexical binding. */
+export type WordAt = { word: string; range: LspRange; member: boolean };
+
+/**
+ * The identifier `[A-Za-z_][A-Za-z0-9_]*` straddling the 0-based `pos`, or undefined when the
+ * cursor is on no word or on a numeric literal.
+ */
+export const wordAt = (text: string, pos: { line: number; character: number }): WordAt | undefined => {
+  const line = lineAt(text, pos.line);
+  const from = pos.character - /\w*$/.exec(line.slice(0, pos.character))![0].length;
+  const word = /^\w*/.exec(line.slice(from))![0];
+  if (!/^[A-Za-z_]/.test(word)) return undefined;
+  return {
+    word,
+    range: {
+      start: { line: pos.line, character: from },
+      end: { line: pos.line, character: from + word.length },
+    },
+    member: /\.\s*$/.test(line.slice(0, from)),
+  };
 };

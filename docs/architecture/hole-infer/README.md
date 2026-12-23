@@ -177,15 +177,7 @@ of its holes.
    `compiler/check_assignable.vl:lamPinArm`), so a pin is in force from its row on, and a row
    earlier in body order reads the element open and re-defers; no other pass over a callee's
    rows decides a type in body order. A pin, like every rule, runs under the call's strict
-   context, so an owner-less row is not pinned in an instance re-check. A row that asks of a
-   lambda's own parameter, where the lambda is written as another call's argument and this call
-   hands the same parameter another function, is not this call's to answer: the lambda's parameter
-   holds one link, to the helper's, which every call reads
-   (`compiler/check_demands.vl:cstrOfOtherFn`). It is skipped where the helper only calls the
-   function or hands it to a parameter that does (`fnParamOnlyRuns`). It is a refusal at this call
-   where the row would type its open list and the helper may keep the function, or where the row was
-   skipped and this call's own function reads more than a parameter's length yet left the list open.
-   The method spelling
+   context, so an owner-less row is not pinned in an instance re-check. The method spelling
    (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
    (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
    rebinds the call's binding by each literal argument a hole call takes, from the callee's
@@ -207,7 +199,15 @@ of its holes.
    or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
-6. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
+6. **Joined empty lists.** A join is a destination for both sides, so an open list beside a typed
+   one is pinned to its element (`compiler/check_relate_core.vl:joinTysRule`). An empty literal still
+   open when the check ends has its list tests tagged where no write reaches it
+   (`compiler/check_open_join.vl:openSoloTag`, `compiler/check_covar_write.vl:covarRowWriteState`),
+   and so has a test handed a name that may hold one
+   (`compiler/check_operators.vl:listTestNameEmpty`): a tagged test reads the list's run-time mark.
+   Not yet: that name keeps its tag after a use fixes the list. The write predicate stays while a
+   lambda parameter's one link lets one call's writes type another call's list, which the tag hides.
+7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
    read of it that flows on as a value, is a demand on the collection, which pins it to the tested
@@ -227,7 +227,7 @@ of its holes.
    the program's end refuses it unless a write, or a value use that hands the collection on, outside any arm fixed the row
    (`compiler/check_hole_links.vl:narClashRefusals`). Either way the test is false at run time.
 
-7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
+8. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
    A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
    a binding no write can reach, a `const` whose initializer is no narrowed read
    (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there

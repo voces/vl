@@ -29,7 +29,6 @@ import { recCovArgOf, recInferRetPend } from "./check_rec_rows"
 import { checkTailArmsAgainst } from "./check_fn_decl"
 import {
   noteOpenUnionRows,
-  noteRowWritten,
   noteVacArms,
   unresolvedHole,
 } from "./check_hole_links"
@@ -53,7 +52,6 @@ import {
   shapeWalkLeave,
 } from "./check_shape_tpl"
 import { shapeSubjParamName } from "./check_shape_decl"
-import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   nodeTyIx,
   nodeTyIxOf,
@@ -126,7 +124,6 @@ import {
   mkNum,
   mkWhile,
   nodeAt,
-  nodeChildren,
   shapeRowOf,
   stmtAlwaysExits,
   tailValueLeaves,
@@ -197,6 +194,8 @@ import {
   inferVoidRetBlks,
   inferVoidRetSites,
   moduleBeforeDecl,
+  openBlkPop,
+  openBlkPush,
   pgUpArmIx,
   pgUpArmIxSet,
   retNaturalErrSet,
@@ -332,7 +331,6 @@ import {
   defaultReadOnlyContainer,
   elemFactFor,
   elemOnlyKeyOf,
-  freshContainerExpr,
   ifChainExhausts,
   letFnWriteRow,
   letUnionWriteNarrows,
@@ -402,7 +400,7 @@ import {
   markNumLitBinding,
 } from "./check_num_lit_state"
 import { cexLitPeel, lbiNumTy, numLitBindCandidateTy } from "./check_num_lits"
-import { parenPeelIx } from "./check_places"
+import { exprIsCollCtorCall, parenPeelIx } from "./check_places"
 import { recAdPass, recAdPinInit, recAdProg } from "./check_rec_adopt_rows"
 import {
   annotNoteAdopted,
@@ -445,10 +443,8 @@ import {
 import {
   deadArmNote,
   inDeadArm,
-  inUnloweredArm,
   neverIsSeenMark,
   neverIsSeenSince,
-  neverLoops,
   notePending,
   notePendingNulList,
   noteRetBareLambda,
@@ -515,7 +511,6 @@ import {
   cwLoopVarTypedLet,
   cwMapReadCoalDefault,
   cwMapReadTypedLet,
-  cwSlotTakesValue,
   cwSoleReadInit,
   fnDeclIx,
 } from "./check_write_scan"
@@ -1413,11 +1408,7 @@ function letDeclInitVerdicts(
   // no value has; a declared type gives the dead binding a real one.
   // In a dead arm, or where no path reaches, the operand reads as `never`, and every use of it
   // checks.
-  if n.letInit >= 0
-    && annot < 0
-    && initTy == TY_NEVER
-    && !inDeadArm(ix)
-    && !readsNever(n.letInit) {
+  if n.letInit >= 0 && annot < 0 && initTy == TY_NEVER && !inDeadArm(ix) {
     tErr(
       "`"
         + n.letName
@@ -1504,12 +1495,6 @@ function letDeclInferredBound(n: LetDecl, ix: i32, initTy: i32): i32 {
   ) {
     mapPinFromTypedReads(bound, ix)
     defaultReadOnlyContainer(bound)
-    // A container read out of another has a second name, and a write through the first may be one
-    // no use here shows, so its element is fixed at the default where the slot may take a value.
-    if (ini is Index || ini is Member) && cwSlotTakesValue(n.letInit)
-      || ini is Call && !freshContainerExpr(n.letInit) {
-      noteRowWritten(bound)
-    }
   }
   const om: i32[] = [-1]
   if (unresolvedHole(bound) || recOpenHolePath(bound, om) != "") && !later {
@@ -2551,10 +2536,8 @@ export function checkForInNode(n: ForIn, ix: i32) {
     const base = if it is TyVar { iterTy } else { tyHoleUnionView(iterTy) }
     elemTy = mkDerivedHole(HD_ITER1, "", -1, -1, base)
     elem2Ty = mkDerivedHole(HD_ITER2, "", -1, -1, base)
-  } else if admits(iterTy, "iter")
-    || iterTy == TY_NEVER && readsNever(n.fiIter) {
+  } else if admits(iterTy, "iter") {
     // Iterable (or already reported): `forInBindTy` has typed both bindings.
-    if iterTy == TY_NEVER && !inferQuiet { neverLoops.push(n.fiIter) }
   } else if it is TyObj {
     // A struct is a NOMINAL record whose fields have different types, so a loop variable over
     // one has no type to bind, and the field read the author wants needs a key no operation
@@ -2609,27 +2592,6 @@ export function checkForInNode(n: ForIn, ix: i32) {
   popReBarrier()
   return res
 }
-
-// Once every arm no value takes is recorded, refuses each `for` over `never` outside one: the
-// emitter lowers it.
-export function settleNeverLoops() {
-  for at in neverLoops {
-    if !inUnloweredArm(at) {
-      tErr(explainKind("for-in", at, TY_NEVER, KIND_COLLECTION, ""), at)
-    }
-  }
-}
-
-// Whether expression `ix` reads a name typed `never`, as an arm no value takes reads its operand.
-function readsNever(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length || nodeAt(ix) is FuncDecl { return false }
-  if nodeAt(ix) is Ident { return nodeTyIxOf(ix) == TY_NEVER }
-  for k in nodeChildren(ix) {
-    if readsNever(k) { return true }
-  }
-  return false
-}
-
 // ── return ─────────────────────────────────────────────────────────────────
 
 // Under an instance re-check, a function declared `: T` whose `T` is pinned to a newtype brand
@@ -2844,6 +2806,7 @@ export function checkBlockNode(n: Block, ix: i32) {
   const savedStmtBlk = chkStmtBlk
   chkStmtBlkSet(ix)
   pushScope(ix)
+  openBlkPush(ix, T.frames.length - 1)
   const stmts = n.blkStmts
   const blkDiscard = valDiscarded(ix)
   const savedRTP = retTailPos
@@ -2924,6 +2887,7 @@ export function checkBlockNode(n: Block, ix: i32) {
   retTailPosSet(savedRTP)
   popScope()
   chkStmtBlkSet(savedStmtBlk)
+  openBlkPop()
   blockTailTySet(tailTy)
   blockTailIxSet(tailIx)
   return TY_VOID

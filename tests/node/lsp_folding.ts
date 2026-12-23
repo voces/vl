@@ -1,10 +1,8 @@
 // D9 slot 9 — folding ranges (`lsp/src/folding.ts`) and the static
 // language-configuration rules (`lsp/language-configuration.json`).
 //
-// Both halves of the slot are PURE: folding is a token scan over `vlLex.ts`,
-// and the language configuration is JSON the editor reads directly. Neither
-// touches the compiler seed, so this file needs neither the seed nor the binary; it runs in
-// `npm run test:node` with the other `node --test` files.
+// Folding reads the seed's tokens, so its tests are skipped without a seed; the language
+// configuration is JSON the editor reads directly.
 //
 // The language-configuration half is here rather than in a file of its own
 // because the two ship one user-visible behaviour between them — where a block
@@ -17,7 +15,8 @@
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ROOT } from "./support/vl.ts";
+import { seedChecker } from "./support/lsp.ts";
+import { ROOT, SEED_SKIP } from "./support/vl.ts";
 import {
   type FoldableExtent,
   foldingRanges,
@@ -41,13 +40,13 @@ const compact = (
   );
 
 const folds = (src: string): (number | string)[][] =>
-  compact(foldingRanges(src));
+  compact(foldingRanges(seedChecker().tokens(src)));
 
 /** The same, with the seed's declaration/block extents supplied. */
 const foldsWith = (
   src: string,
   extents: readonly FoldableExtent[],
-): (number | string)[][] => compact(foldingRanges(src, extents));
+): (number | string)[][] => compact(foldingRanges(seedChecker().tokens(src), extents));
 
 /** `[headerLine, closingBraceLine]` — the two lines an extent contributes. */
 const ext = (headerLine: number, endLine: number): FoldableExtent => ({
@@ -57,7 +56,7 @@ const ext = (headerLine: number, endLine: number): FoldableExtent => ({
 
 // ---- bracketed blocks --------------------------------------------------------
 
-test("folding: a block ends one line ABOVE its closer, so the `}` stays visible", () => {
+test("folding: a block ends one line ABOVE its closer, so the `}` stays visible", { skip: SEED_SKIP }, () => {
   const src = [
     "export function main() {",
     "  log(1)",
@@ -67,7 +66,7 @@ test("folding: a block ends one line ABOVE its closer, so the `}` stays visible"
   eq(folds(src), [[0, 2]], "one block, closer visible");
 });
 
-test("folding: nested blocks produce nested ranges, outermost first", () => {
+test("folding: nested blocks produce nested ranges, outermost first", { skip: SEED_SKIP }, () => {
   const src = [
     "function outer() {", // 0
     "  if x {", //           1
@@ -79,12 +78,12 @@ test("folding: nested blocks produce nested ranges, outermost first", () => {
   eq(folds(src), [[0, 4], [1, 2]], "outer then inner");
 });
 
-test("folding: a one-line block is not foldable", () => {
+test("folding: a one-line block is not foldable", { skip: SEED_SKIP }, () => {
   eq(folds("function id(x: i32): i32 { return x }"), [], "nothing to fold");
   eq(folds("if x {\n  y() }"), [], "closer on the body's own line");
 });
 
-test("folding: multi-line paren and bracket groups fold too", () => {
+test("folding: multi-line paren and bracket groups fold too", { skip: SEED_SKIP }, () => {
   const src = [
     "const xs = [", //  0
     "  1,", //          1
@@ -97,7 +96,7 @@ test("folding: multi-line paren and bracket groups fold too", () => {
   eq(folds(src), [[0, 2], [4, 5]], "array literal and call");
 });
 
-test("folding: a `(` and `{` opened on one line and closed on another are ONE range", () => {
+test("folding: a `(` and `{` opened on one line and closed on another are ONE range", { skip: SEED_SKIP }, () => {
   const src = [
     "run({", //    0
     "  a: 1,", //  1
@@ -109,7 +108,7 @@ test("folding: a `(` and `{` opened on one line and closed on another are ONE ra
 
 // ---- what is NOT structure ---------------------------------------------------
 
-test("folding: a brace inside a string opens no region", () => {
+test("folding: a brace inside a string opens no region", { skip: SEED_SKIP }, () => {
   const src = [
     'const open = "{"', //   0
     'const close = "}"', //  1
@@ -119,7 +118,7 @@ test("folding: a brace inside a string opens no region", () => {
   eq(folds(src), [], "string content is text, not structure");
 });
 
-test("folding: a brace inside a string does not swallow a real block", () => {
+test("folding: a brace inside a string does not swallow a real block", { skip: SEED_SKIP }, () => {
   const src = [
     'function f() { // the "{" below is text',
     '  const s = "{"',
@@ -129,32 +128,28 @@ test("folding: a brace inside a string does not swallow a real block", () => {
   eq(folds(src), [[0, 2]], "the real block still folds");
 });
 
-test("folding: a template literal's braces and holes open no region", () => {
-  // A template is scanned WHOLE by `vlLex` — text parts, `${…}` holes, nested
-  // strings and nested templates included — so nothing inside one is structure.
-  // A hole's braces are balanced by construction; a fold region over them would
-  // be a region the author cannot see the ends of.
+test("folding: an interpolated string's braces and holes open no region", { skip: SEED_SKIP }, () => {
   const src = [
-    "const a = `{`", //                      0
-    "const b = `${ {x: 1}.x }`", //          1
-    'const c = `${ "a ` b" }`', //           2
+    'const a = "{\\{1}"', //                0
+    'const b = "\\{ {x: 1}.x }{"', //       1
+    'const c = "\\{ "a } b" }"', //         2
     "log(a)", //                             3
   ].join("\n");
-  eq(folds(src), [], "template content is text, not structure");
+  eq(folds(src), [], "string content is text, not structure");
 });
 
-test("folding: a multi-line template does not swallow the block around it", () => {
+test("folding: a multi-line string does not swallow the block around it", { skip: SEED_SKIP }, () => {
   const src = [
     "function f() {", //   0
-    "  const s = `line", // 1
-    "  } still text`", //   2
+    '  const s = "line', // 1
+    '  } still text"', //   2
     "  log(s)", //          3
     "}", //                 4
   ].join("\n");
-  eq(folds(src), [[0, 3]], "the `}` inside the template closes nothing");
+  eq(folds(src), [[0, 3]], "the `}` inside the string closes nothing");
 });
 
-test("folding: a closer inside a comment closes nothing", () => {
+test("folding: a closer inside a comment closes nothing", { skip: SEED_SKIP }, () => {
   const src = [
     "function f() {", //  0
     "  // } not a closer", // 1
@@ -165,7 +160,7 @@ test("folding: a closer inside a comment closes nothing", () => {
   eq(folds(src), [[0, 2]], "the block ends at the real `}`");
 });
 
-test("folding: an opener inside a comment opens nothing", () => {
+test("folding: an opener inside a comment opens nothing", { skip: SEED_SKIP }, () => {
   const src = [
     "// function f() {", // 0
     "log(1)", //            1
@@ -176,7 +171,7 @@ test("folding: an opener inside a comment opens nothing", () => {
 
 // ---- comment runs ------------------------------------------------------------
 
-test("folding: a run of own-line comments folds with kind `comment`", () => {
+test("folding: a run of own-line comments folds with kind `comment`", { skip: SEED_SKIP }, () => {
   const src = [
     "// one", //  0
     "// two", //  1
@@ -186,11 +181,11 @@ test("folding: a run of own-line comments folds with kind `comment`", () => {
   eq(folds(src), [[0, 2, "comment"]], "the whole run");
 });
 
-test("folding: a single comment line is not a run", () => {
+test("folding: a single comment line is not a run", { skip: SEED_SKIP }, () => {
   eq(folds("// lonely\nlog(1)"), [], "one line has nothing to collapse");
 });
 
-test("folding: a trailing comment breaks a run, and so does a blank line", () => {
+test("folding: a trailing comment breaks a run, and so does a blank line", { skip: SEED_SKIP }, () => {
   const src = [
     "// one", //             0
     "// two", //             1
@@ -207,7 +202,7 @@ test("folding: a trailing comment breaks a run, and so does a blank line", () =>
   );
 });
 
-test("folding: `///` doc comments are the same token, so they run too", () => {
+test("folding: `///` doc comments are the same token, so they run too", { skip: SEED_SKIP }, () => {
   const src = [
     "/// The answer.", //           0
     "/// Always the same one.", //  1
@@ -218,7 +213,7 @@ test("folding: `///` doc comments are the same token, so they run too", () => {
 
 // ---- the import block --------------------------------------------------------
 
-test("folding: the leading import block folds with kind `imports`", () => {
+test("folding: the leading import block folds with kind `imports`", { skip: SEED_SKIP }, () => {
   const src = [
     'import { a } from "./a"', // 0
     'import { b } from "./b"', // 1
@@ -231,11 +226,11 @@ test("folding: the leading import block folds with kind `imports`", () => {
   eq(folds(src), [[0, 1, "imports"], [3, 5]], "imports, then the function");
 });
 
-test("folding: a single import is not a foldable block", () => {
+test("folding: a single import is not a foldable block", { skip: SEED_SKIP }, () => {
   eq(folds('import { a } from "./a"\na()'), [], "nothing to collapse");
 });
 
-test("folding: a multi-line import statement is spanned to its path literal", () => {
+test("folding: a multi-line import statement is spanned to its path literal", { skip: SEED_SKIP }, () => {
   const src = [
     "import {", //     0
     "  a,", //         1
@@ -250,7 +245,7 @@ test("folding: a multi-line import statement is spanned to its path literal", ()
   );
 });
 
-test("folding: comments between imports stay inside the block", () => {
+test("folding: comments between imports stay inside the block", { skip: SEED_SKIP }, () => {
   const src = [
     'import { a } from "./a"', // 0
     "// b is the slow one", //    1
@@ -260,7 +255,7 @@ test("folding: comments between imports stay inside the block", () => {
   eq(folds(src), [[0, 2, "imports"]], "the run spans the comment");
 });
 
-test("folding: an import below other code is not the LEADING block", () => {
+test("folding: an import below other code is not the LEADING block", { skip: SEED_SKIP }, () => {
   const src = [
     "a()", //                     0
     'import { b } from "./b"', // 1
@@ -269,7 +264,7 @@ test("folding: an import below other code is not the LEADING block", () => {
   eq(folds(src), [], "only a file's own header folds");
 });
 
-test("folding: a leading comment block does not disqualify the import block", () => {
+test("folding: a leading comment block does not disqualify the import block", { skip: SEED_SKIP }, () => {
   const src = [
     "// Header.", //              0
     "// Two lines of it.", //     1
@@ -285,7 +280,7 @@ test("folding: a leading comment block does not disqualify the import block", ()
 
 // ---- mid-edit buffers --------------------------------------------------------
 
-test("folding: an unclosed opener yields no range, and the rest still folds", () => {
+test("folding: an unclosed opener yields no range, and the rest still folds", { skip: SEED_SKIP }, () => {
   const src = [
     "export function outer() {", // 0  never closed
     "  if x {", //                  1
@@ -296,7 +291,7 @@ test("folding: an unclosed opener yields no range, and the rest still folds", ()
   eq(folds(src), [[1, 2]], "the provable region only — no fold to EOF");
 });
 
-test("folding: an unmatched closer is ignored", () => {
+test("folding: an unmatched closer is ignored", { skip: SEED_SKIP }, () => {
   const src = [
     "}", //               0
     "function f() {", //  1
@@ -306,7 +301,7 @@ test("folding: an unmatched closer is ignored", () => {
   eq(folds(src), [[1, 2]], "the stray closer closes nothing");
 });
 
-test("folding: a mismatched closer closes the opener below it", () => {
+test("folding: a mismatched closer closes the opener below it", { skip: SEED_SKIP }, () => {
   const src = [
     "foo(", //     0
     "  bar {", //  1
@@ -316,7 +311,7 @@ test("folding: a mismatched closer closes the opener below it", () => {
   eq(folds(src), [[0, 1]], "the `(` closes; the unclosed `{` is discarded");
 });
 
-test("folding: an unterminated string does not derail the scan", () => {
+test("folding: an unterminated string does not derail the scan", { skip: SEED_SKIP }, () => {
   const src = [
     'const s = "oops', // 0
     "function f() {", //  1
@@ -326,14 +321,14 @@ test("folding: an unterminated string does not derail the scan", () => {
   eq(folds(src), [[1, 2]], "the block after the bad literal still folds");
 });
 
-test("folding: an empty document has no ranges", () => {
+test("folding: an empty document has no ranges", { skip: SEED_SKIP }, () => {
   eq(folds(""), [], "empty");
   eq(folds("\n\n\n"), [], "blank lines only");
 });
 
 // ---- line endings ------------------------------------------------------------
 
-test("folding: a CRLF document folds identically to its LF twin", () => {
+test("folding: a CRLF document folds identically to its LF twin", { skip: SEED_SKIP }, () => {
   const lf = [
     "// header", //               0
     "// two lines", //            1
@@ -352,7 +347,7 @@ test("folding: a CRLF document folds identically to its LF twin", () => {
   eq(folds(lf.replace(/\n/g, "\r\n") + "\r\n"), want, "CRLF with a final break");
 });
 
-test("folding: a CRLF comment token stops before the carriage return", () => {
+test("folding: a CRLF comment token stops before the carriage return", { skip: SEED_SKIP }, () => {
   // Not observable in the range itself — this pins that `\r` is line-break
   // trivia, so a comment run on CRLF is still detected as own-line.
   const src = "// a\r\n// b\r\nlog(1)\r\n";
@@ -365,7 +360,7 @@ test("folding: a CRLF comment token stops before the carriage return", () => {
 // merge's own tests and so pass extents as data; the extents a real compiler
 // produces are graded seed-backed, in `node/lsp_document_symbols_wasm.ts`.
 
-test("folding(extents): a region starts at the HEADER line, not at the brace", () => {
+test("folding(extents): a region starts at the HEADER line, not at the brace", { skip: SEED_SKIP }, () => {
   const src = [
     "function outer(", //  0
     "  x: i32,", //        1
@@ -382,7 +377,7 @@ test("folding(extents): a region starts at the HEADER line, not at the brace", (
   );
 });
 
-test("folding(extents): an extent evicts the bracket region sharing its start", () => {
+test("folding(extents): an extent evicts the bracket region sharing its start", { skip: SEED_SKIP }, () => {
   // VS Code keeps ONE region per start line, so a parameter-list region starting
   // on the header line would swallow the whole function's.
   const src = [
@@ -398,14 +393,14 @@ test("folding(extents): an extent evicts the bracket region sharing its start", 
   }
 });
 
-test("folding(extents): a one-line construct folds nothing", () => {
+test("folding(extents): a one-line construct folds nothing", { skip: SEED_SKIP }, () => {
   const src = "function id(x: i32): i32 { return x }";
   eq(foldsWith(src, [ext(0, 0)]), [], "header and closer on one line");
   // A two-line construct is a one-line body once its closer stays visible.
   eq(foldsWith("if x {\n}", [ext(0, 1)]), [], "nothing between header and closer");
 });
 
-test("folding(extents): nested if / for blocks nest, outermost first", () => {
+test("folding(extents): nested if / for blocks nest, outermost first", { skip: SEED_SKIP }, () => {
   const src = [
     "function f() {", //   0
     "  if x {", //         1
@@ -422,7 +417,7 @@ test("folding(extents): nested if / for blocks nest, outermost first", () => {
   );
 });
 
-test("folding(extents): a match and its braced arm each fold", () => {
+test("folding(extents): a match and its braced arm each fold", { skip: SEED_SKIP }, () => {
   const src = [
     "function f(n: i32) {", // 0
     "  match n {", //          1
@@ -440,7 +435,7 @@ test("folding(extents): a match and its braced arm each fold", () => {
   );
 });
 
-test("folding(extents): the comment and import kinds are untouched", () => {
+test("folding(extents): the comment and import kinds are untouched", { skip: SEED_SKIP }, () => {
   const src = [
     "// one", //                  0
     "// two", //                  1
@@ -456,15 +451,6 @@ test("folding(extents): the comment and import kinds are untouched", () => {
     [[0, 1, "comment"], [2, 3, "imports"], [5, 6]],
     "kinds survive the merge",
   );
-});
-
-test("folding(extents): with no extents the lexical answer is unchanged", () => {
-  const src = [
-    "function f() {", // 0
-    "  g()", //          1
-    "}", //              2
-  ].join("\n");
-  eq(foldsWith(src, []), folds(src), "an empty extent list is the no-seed path");
 });
 
 // ---- language configuration --------------------------------------------------

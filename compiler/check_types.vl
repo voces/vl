@@ -388,42 +388,32 @@ let tyStrAtoms = 1
 // so the short-circuit would skip the adoption block that records the destination rep.
 export function tyReachesEmptyHole(ty: i32): boolean {
   const seen: i32[] = []
-  return tyReachesEmptyHoleIn(ty, seen, false)
+  return tyReachesEmptyHoleIn(ty, seen)
 }
 
-// `tyReachesEmptyHole`, or a collection only a default closed: what a later store still fixes.
-export function tyReachesUnwritten(ty: i32): boolean {
-  const seen: i32[] = []
-  return tyReachesEmptyHoleIn(ty, seen, true)
-}
-
-// `tyReachesEmptyHole` over the types not in `seen`, a defaulted element counting with `dflt`: one
-// already walked held nothing, or is on a cycle.
-function tyReachesEmptyHoleIn(ty: i32, seen: i32[], dflt: boolean): boolean {
+// `tyReachesEmptyHole` over the types not in `seen`: one already walked held nothing, or is on a cycle.
+function tyReachesEmptyHoleIn(ty: i32, seen: i32[]): boolean {
   if ty < 0 || i32ListHas(seen, ty) { return false }
   seen.push(ty)
   const t = tyAt(ty)
   return match t {
     TyArray => {
-      if tyElemOpen(t) || dflt && openElemIs(tyElemRaw(t)) { return true }
-      tyReachesEmptyHoleIn(tyElemOf(t), seen, dflt)
+      if tyElemOpen(t) { return true }
+      tyReachesEmptyHoleIn(tyElemOf(t), seen)
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) { return true }
-      if dflt && (openElemIs(tyKeyRaw(t)) || openElemIs(tyValRaw(t))) {
-        return true
-      }
-      tyReachesEmptyHoleIn(tyValOf(t), seen, dflt)
+      tyReachesEmptyHoleIn(tyValOf(t), seen)
     }
     TyObj => {
       let i = 0
       while i < t.objFieldTypes.length {
-        if tyReachesEmptyHoleIn(t.objFieldTypes[i], seen, dflt) { return true }
+        if tyReachesEmptyHoleIn(t.objFieldTypes[i], seen) { return true }
         i = i + 1
       }
       false
     }
-    TyNullable => tyReachesEmptyHoleIn(t.nInner, seen, dflt)
+    TyNullable => tyReachesEmptyHoleIn(t.nInner, seen)
     // A union is not descended: the adoption it gates re-stamps a field, never a member.
     TyPrim | TyFunc | TyUnion | TyNeg | TyVar | TyLit | TyErr => false
   }
@@ -5455,23 +5445,6 @@ export function mkListRowApart(elem: i32): i32 {
 // row.
 export function mkRowApart(t: i32): i32 { return addTy(tyAt(t)) }
 
-// The element an unwritten collection closes to, and what a type parameter nothing binds takes: a
-// row of its own, laid out and printed as `i32`, so a list of it is told from a written `i32[]` by
-// type. Seeded by `initChecker`. A key binds it; every reader of an element or a node's type
-// reads `i32` (`openElemPlain`).
-export let TY_OPEN_ELEM = -1
-
-// `TY_OPEN_ELEM`, for a module of another phase.
-export function openElemTy(): i32 { return TY_OPEN_ELEM }
-
-export function openElemIs(t: i32): boolean {
-  return t >= 0 && t == TY_OPEN_ELEM
-}
-
-export function openElemPlain(t: i32): i32 {
-  return if openElemIs(t) { TY_I32 } else { t }
-}
-
 // A list element, map value or nullable inner of one string literal is its one-member set, so
 // `"a"[]` and `"a" | null` are `K[]` and `K | null` over `type K = "a"`, one atom.
 export function strLitAsSet(elem: i32): i32 {
@@ -6167,40 +6140,15 @@ export function tyOpen(child: i32): boolean { return child < 0 }
 // later, a nominal row's identity. One function, so the key can move off node ids in one place.
 export function declKeyOf(node: i32): i32 { return node }
 
-// Fixes at `i32` each element, key and value of row `r` a default closed at `TY_OPEN_ELEM`: a use
-// after the default. A shared row, which holds no hole, is no one collection's and stays.
-export function openElemFix(r: i32) {
-  const t = tyAt(r)
-  if t is TyArray {
-    if isHoleCode(t.aElem) && openElemIs(tyElemRaw(t)) { tyPinElem(t, TY_I32) }
-  } else if t is TyMap {
-    if isHoleCode(t.mKey) && openElemIs(tyKeyRaw(t)) { tyPinKey(t, TY_I32) }
-    if isHoleCode(t.mVal) && openElemIs(tyValRaw(t)) { tyPinVal(t, TY_I32) }
-  }
-  return 0
-}
-
-// List row `t`'s element, a map row's key or value, with an unwritten one's own row (`openElemTy`):
-// what a key binds and an unwritten test reads.
-export function tyElemRaw(t: TyArray): i32 { return holeView(t.aElem) }
-export function tyKeyRaw(t: TyMap): i32 { return holeView(t.mKey) }
-export function tyValRaw(t: TyMap): i32 { return holeView(t.mVal) }
-
 // List row `t`'s element: its pinned type, or an open position (`tyOpen`). The one reader of the
 // field, so an open element's representation is this file's alone.
-export function tyElemOf(t: TyArray): i32 {
-  return openElemPlain(holeView(t.aElem))
-}
+export function tyElemOf(t: TyArray): i32 { return holeView(t.aElem) }
 
 // `tyElemOf` for a map row's key.
-export function tyKeyOf(t: TyMap): i32 {
-  return openElemPlain(holeView(t.mKey))
-}
+export function tyKeyOf(t: TyMap): i32 { return holeView(t.mKey) }
 
 // `tyElemOf` for a map row's value.
-export function tyValOf(t: TyMap): i32 {
-  return openElemPlain(holeView(t.mVal))
-}
+export function tyValOf(t: TyMap): i32 { return holeView(t.mVal) }
 
 // A list row's element as stored: an open child's hole code, not its solution. Only for an instrument
 // that counts rows by their stored children; typing reads `tyElemOf`.
