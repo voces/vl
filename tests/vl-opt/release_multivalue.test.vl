@@ -14,10 +14,9 @@
 //   parameter cap).
 
 import { fail, it } from "std:test"
-import { IoError, pathExists, readFile } from "std:fs"
+import { pathExists } from "std:fs"
 import { EnvOverride } from "std:process"
 import { count } from "./support/dis"
-import { findGlob } from "./support/glob"
 import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
 import { listAfter, same, show } from "./support/calls"
 import { logsOf, readText, root, vlRun } from "./support/release"
@@ -39,9 +38,6 @@ const FIXTURES: Fixture[] = [
   { name: "recursion", want: OUTPUT },
   { name: "over-bound", want: KEPT },
   { name: "wide-argument", want: MELTS },
-  { name: "if-merge", want: MELTS },
-  { name: "fallback-local", want: MELTS },
-  { name: "fallback-argument", want: MELTS },
   { name: "twin-param-cap", want: OUTPUT },
   { name: "fresh-argument", want: MELTS },
   { name: "fresh-argument-written", want: KEPT },
@@ -111,14 +107,6 @@ function features(): string[] {
 function exists(path: string): boolean {
   const e = pathExists(path)
   return e is boolean && e
-}
-
-function sameBytes(a: u8[], b: u8[]): boolean {
-  if a.length != b.length { return false }
-  for i in 0 until a.length {
-    if a[i] != b[i] { return false }
-  }
-  return true
 }
 
 function envSet(name: string, value: string | null): EnvOverride {
@@ -240,33 +228,6 @@ for f in FIXTURES {
   )
 }
 
-// A rewrite that does not validate is dropped and the input kept: `$VL_MV_FAULT=1` corrupts
-// the step's output, and the build must still succeed and print the plain output, with no
-// step output written.
-it(
-  "native-release: a multi-value rewrite that does not validate is dropped",
-  () => {
-    const src = DIR + "/heap-held.vl"
-    const logs = logsOf(readText(src))
-    const dir = scratchDir("release-multivalue-fault")
-    const dump = dir + "/step.wasm"
-    const out = dir + "/m.wasm"
-    const b = vlRun(
-      ["build", src, "-O", "-o", out],
-      [envSet("VL_MV_FAULT", "1"), envSet("VL_OPT_MV_DUMP", dump)],
-    )
-    if b.code != 0 { fail("build with a faulted step failed: " + b.err) }
-    const r = vlRun(["run", out], [])
-    const got = linesOf(r.out)
-    if r.code != 0 || !same(got, logs) {
-      fail("want " + show(logs) + ", got " + show(got) + " rc=\{r.code}")
-    }
-    if exists(dump) {
-      fail("want no step output: the faulted rewrite should be dropped")
-    }
-  },
-)
-
 // The names of the functions a disassembly defines.
 function funcNames(dis: string): string[] {
   const out: string[] = []
@@ -327,47 +288,3 @@ it("native-release: a multi-value twin is named after its function", () => {
   }
   if !multi { fail("want a twin with three or more f64 results; got none") }
 })
-
-// `$VL_MV_EXPLAIN=1` says, per record type and per producer, why the step took it or not, and
-// changes nothing it writes. In `subtyped`, V3 is a declared subtype of Pt and Particle has
-// V3's shape and is written: the report must name V3 a candidate and Particle's writer.
-it(
-  "native-release: VL_MV_EXPLAIN names each refusal and changes no byte",
-  () => {
-    const src = DIR + "/subtyped.vl"
-    const dir = scratchDir("release-multivalue-explain")
-    const offDump = dir + "/step.wasm"
-    const onDump = dir + "/step-x.wasm"
-    const off = vlRun(
-      ["build", src, "-O3", "--names", "-o", dir + "/m.wasm"],
-      [envSet("VL_OPT_MV_DUMP", offDump), envSet("VL_MV_EXPLAIN", "")],
-    )
-    if off.code != 0 { fail("build: " + off.err) }
-    const on = vlRun(
-      ["build", src, "-O3", "--names", "-o", dir + "/m.wasm"],
-      [envSet("VL_OPT_MV_DUMP", onDump), envSet("VL_MV_EXPLAIN", "1")],
-    )
-    if on.code != 0 { fail("build: " + on.err) }
-    if count(off.err, "mv-explain") > 0 {
-      fail("want no report without the variable; got:\n" + off.err)
-    }
-    const a = readFile(offDump)
-    const c = readFile(onDump)
-    if a is IoError || c is IoError { fail("could not read the step's output") }
-    if !sameBytes(a, c) {
-      fail(
-        "want the step's output byte-identical with VL_MV_EXPLAIN on and off",
-      )
-    }
-    const wants = [
-      "mv-explain: type # {f64, f64, f64} (returned by add*@*, scale*@*): candidate",
-      "mv-explain: type # {f64, f64, f64} ~refused: its fields are written (struct.set # in drift*@",
-      "mv-explain: add*@* -> type #: result twin; # call site(s) read it as fields",
-    ]
-    for w in wants {
-      if !findGlob(on.err, w) {
-        fail("want a report line matching " + w + "\n  got:\n" + on.err)
-      }
-    }
-  },
-)

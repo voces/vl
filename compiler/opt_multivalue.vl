@@ -1,20 +1,16 @@
-// The `-O` multi-value step: a
-// call whose small record result is only read field by field calls a twin of its producer
-// returning the fields as multi-value results, a record argument its callee only reads is passed
-// as its fields, and a local, a global or an if/else holding such a record holds its fields.
-// The host stages the module with `optInLoad`, calls
-// `optMultivalue` with whether to explain and whether the module validates, then reads the
-// rewritten module, `optMultivalueMoves` (where each output body's ops came from) and
-// `optMultivalueExplain` (the `$VL_MV_EXPLAIN` log) through `optOut*`. A module this cannot
-// decode is left untouched.
+// The `-O` multi-value step: a call whose small record result is only read field by field calls a
+// twin of its producer returning the fields as multi-value results, a record argument its callee
+// only reads is passed as its fields, and a local or a global holding such a record holds its
+// fields.
+// The pipeline stages the module with `optInSet`, calls `optMultivalue`, then reads the
+// rewritten module and `optMultivalueMoves` (where each output body's ops came from) through
+// `optOut*`. A module this cannot decode is left untouched.
 
 import { WasmCursor, wcByte, wcNew, wcOp, wcU32 } from "./wasm_read"
 import { WasmModule, readVal, wmRead } from "./wasm_write"
 import {
   copyBytes,
-  putDec,
   putSleb,
-  putText,
   putUleb,
   ulebWidth,
   wnEntry,
@@ -25,16 +21,15 @@ import {
 import { optInBytes, optOutSet } from "./opt_scan"
 import { u8ListEq, ufRoot } from "./listutil"
 
-// The most fields of a record returned as multi-value, and of one taken apart as an argument.
-export const MV_RECORD_MAX_FIELDS = 8
+// The most fields of a record returned as multi-value or held in globals, and of one taken apart
+// as an argument.
+const MV_RECORD_MAX_FIELDS = 8
 const MV_ARG_MAX_FIELDS = 64
 // The most parameters a twin may take.
 const MV_TWIN_MAX_PARAMS = 128
 // At most this many twins, adding at most the floor plus half the code section.
 const MV_MAX_TWINS = 4096
 const MV_GROWTH_FLOOR = 65536
-// A callee the escape step may inline is at most this many body bytes.
-const ESCAPE_INLINE_MAX_BYTES = 320
 const NONE = -1
 
 // A recorded op's kind.
@@ -45,17 +40,15 @@ const K_GET = 4
 const K_SET = 5
 const K_TEE = 6
 const K_EXIT = 7
-const K_MERGE = 8
 const K_GGET = 9
 const K_GSET = 10
 
 // What the op after a recorded one is: a `struct.get`, a `local.set`, an exit, or the
-// `else`/`end` closing an arm of an `if`.
+// `else`/`end` closing an `if`.
 const NX_OTHER = 0
 const NX_GET = 1
 const NX_SET = 2
 const NX_EXIT = 3
-const NX_ARM = 4
 const NX_GSET = 5
 
 // What a plan does at an op.
@@ -65,7 +58,6 @@ const A_GETF = 3
 const A_SETF = 4
 const A_PICK = 5
 const A_EXTRACT = 6
-const A_MERGEIF = 7
 const A_GGETF = 8
 const A_GSETF = 9
 
@@ -105,19 +97,12 @@ let isStruct: boolean[] = []
 let sigP: i32[][] = []
 let sigR: i32[][] = []
 let fVals: i32[][] = []
-let fMut: boolean[][] = []
-let fFinal: boolean[] = []
-// Per type: it has a record's fields; it is a record the step may take apart; it would be
-// one but for a write, so only a fresh argument takes it apart.
-let shapeOk: boolean[] = []
+// Per type: it is a record the step may take apart.
 let recOk: boolean[] = []
+// Per type: it would be such a record but for a write, so only an argument nothing else refers to
+// yet, a `struct.new` passed straight to a call, takes it apart.
 let freshOk: boolean[] = []
-// Per type with a record's fields: the first type of the same shape.
-let shapeKey: i32[] = []
-let byIndex = false
 let comp: i32[] = []
-let writer: {[i32]: i32} = Map()
-let nested: {[i32]: i32} = Map()
 let tainted: i32[] = []
 let hasNames = false
 let tagType: i32[] = []
@@ -130,7 +115,7 @@ let gCand: boolean[] = []
 let gExported: {[i32]: i32} = Map()
 
 // Per body (code-section order): its byte range, where its ops start, its locals entries, and
-// its recorded ops, merges and op ordinals' key base.
+// its recorded ops and op ordinals' key base.
 let bR0: i32[] = []
 let bR1: i32[] = []
 let bOps: i32[] = []
@@ -156,28 +141,15 @@ let iArgLo: i32[] = []
 let iArgHi: i32[] = []
 let argv: i32[] = []
 
-// Every merge: its `if`, `else` and `end` ordinals, its record type and each arm's value.
-let gIf: i32[] = []
-let gElse: i32[] = []
-let gEnd: i32[] = []
-let gT: i32[] = []
-let gT0: i32[] = []
-let gT1: i32[] = []
-// Keyed by `bOpBase + ordinal`: the merge an `else`/`end` closes an arm of, the merge an
-// `end` ends, and the call and argument index a value is an argument of.
-let armEnd: {[i32]: i32} = Map()
-let mergeAt: {[i32]: i32} = Map()
+// Keyed by `bOpBase + ordinal`: the call and argument index a value is an argument of.
 let consK: i32[] = []
 let consJ: i32[] = []
 
 // The analysis: producers per function index; field-only parameters keyed `f * 64 + j`
 // (1 a member); per body its field-only locals, ascending.
 let producer: boolean[] = []
-let prodRec: i32[] = []
-let allowed: {[i32]: i32} = Map()
 let allowedKeys: i32[] = []
 let fo: {[i32]: i32} = Map()
-let foR: {[i32]: i32} = Map()
 let foLocal: i32[][] = []
 // The globals held as fields, by global index, each with its first field global's index; and
 // the recorded gets a `ref.as_non_null` follows.
@@ -224,7 +196,6 @@ let sigEnc: u8[][] = []
 let sigHead: {[i32]: i32} = Map()
 let sigNext: i32[] = []
 let newTypes: u8[] = []
-let blockType: {[i32]: i32} = Map()
 
 // The body being emitted and its op offsets (old in the module, new in the body).
 let eOut: u8[] = []
@@ -236,21 +207,14 @@ let slotDecl: {[i32]: i32} = Map()
 let scratchNum: {[i32]: i32} = Map()
 let scratchRef: {[i32]: i32} = Map()
 
-let explaining = false
-let logOut: u8[] = []
 let movesOut: u8[] = []
-let nameW = wnRead([])
-let nameTab: i32[] = []
 
-// Runs the step on the staged module. Returns 1 with `optOut` holding the rewritten module, or
-// 0 with an empty answer when it changes nothing. `explain` 1 fills the log; `valid` 0 says
-// the module does not validate, so it is left alone.
-export function optMultivalue(explain: i32, valid: i32): i32 {
+// Runs the step on the staged module, which must validate. Returns 1 with `optOut` holding the
+// rewritten module, or 0 with an empty answer when it changes nothing.
+export function optMultivalue(): i32 {
   optOutSet([])
-  explaining = explain != 0
-  logOut = []
   movesOut = []
-  const out = runStep(optInBytes(), valid != 0)
+  const out = runStep(optInBytes())
   if out.length == 0 { return 0 }
   optOutSet(out)
   return 1
@@ -263,116 +227,29 @@ export function optMultivalueMoves(): i32 {
   return 0
 }
 
-// What the last run that rewrote the module holds field by field, which the host checks the
-// list-flattening step's free reads against: a body count, then per body a count and its
-// field-only locals, then a count and each `(function, parameter)` a call passes as fields, a
-// written record type's left out (ULEB128).
-export function optMultivalueScalarized(): i32 {
-  const s: u8[] = []
-  putUleb(s, foLocal.length)
-  for ls in foLocal {
-    putUleb(s, ls.length)
-    for l in ls { putUleb(s, l) }
-  }
-  const pairs: i32[] = []
-  for key in allowedKeys {
-    const t = paramArgRecord(key / 64, key % 64)
-    if (foR[key] ?? 0) == 1 && !(t >= 0 && isFreshOnly(t)) { pairs.push(key) }
-  }
-  putUleb(s, pairs.length)
-  for key in pairs {
-    putUleb(s, key / 64)
-    putUleb(s, key % 64)
-  }
-  optOutSet(s)
-  return 0
-}
-
-// The last run's `$VL_MV_EXPLAIN` lines, each ending in a newline.
-export function optMultivalueExplain(): i32 {
-  optOutSet(logOut)
-  return 0
-}
-
-// The `(function, parameter)` pairs, as `f * 64 + j`, whose argument the step takes as fields
-// when it runs on `b`, a written record type's left out; empty when it would not run.
-export function mvFieldOnlyParams(b: u8[], valid: boolean): i32[] {
-  const pairs: i32[] = []
-  prodRec = []
-  if !readModule(b) || !anyCandidate || !valid || !scanBodies() { return pairs }
-  postPass()
-  analyse()
-  let f = 0
-  while f < producer.length {
-    prodRec.push(if producer[f] { resultRecord(f) } else { -1 })
-    f = f + 1
-  }
-  for key in allowedKeys {
-    const t = paramArgRecord(key / 64, key % 64)
-    if (fo[key] ?? 0) == 1 && !(t >= 0 && isFreshOnly(t)) { pairs.push(key) }
-  }
-  return pairs
-}
-
-// Per function of the module the last `mvFieldOnlyParams` read, the record type its result is
-// when the step takes its result as fields, else -1; empty when the step would not run.
-export function mvProducerRecords(): i32[] { return prodRec }
-
 // Pops and pushes of a fixed-arity operator as `pops * 16 + pushes`; -1 when they depend on
 // its immediates, -2 for an operator this module does not read.
 export function mvTableArity(op: i32): i32 { return tableArity(op) }
 
-function runStep(b: u8[], valid: boolean): u8[] {
+function runStep(b: u8[]): u8[] {
   const none: u8[] = []
-  if !readModule(b) || !anyCandidate || !valid || !scanBodies() {
-    if explaining {
-      logText(
-        "mv-explain: step skipped: the module does not validate, or no function takes ",
-      )
-      logText("or returns a record (a struct that nothing writes, of 1 to ")
-      logDec(MV_ARG_MAX_FIELDS)
-      logText(" numeric or reference fields as an argument, 1 to ")
-      logDec(MV_RECORD_MAX_FIELDS)
-      logLine(" numeric fields as a result)")
-    }
-    return none
-  }
+  if !readModule(b) || !anyCandidate || !scanBodies() { return none }
   postPass()
   analyse()
-  if !anyProducer() && !anyFo() && gOrder.length == 0 {
-    if explaining { explain(0) }
-    return none
-  }
+  if !anyProducer() && !anyFo() && gOrder.length == 0 { return none }
   resetPlans()
   let f = nImports
   while f < nFuncs {
     planContext(f, 0, 0, false)
     f = f + 1
   }
-  if explaining { explain(nFuncs - nImports) }
   let w = 0
-  let tooMany = false
   while w < twF.length {
-    if twF.length > MV_MAX_TWINS {
-      tooMany = true
-      break
-    }
+    if twF.length > MV_MAX_TWINS { return none }
     planContext(twF[w], twLo[w], twHi[w], twR[w])
     w = w + 1
   }
-  if tooMany || planBroken || twF.length == 0 && gOrder.length == 0 {
-    if explaining && planBroken {
-      logLine(
-        "mv-explain: step abandoned: a read of a global held as fields was not rewritten",
-      )
-    }
-    if explaining && tooMany {
-      logText("mv-explain: step abandoned: more than ")
-      logDec(MV_MAX_TWINS)
-      logLine(" twins")
-    }
-    return none
-  }
+  if planBroken || twF.length == 0 && gOrder.length == 0 { return none }
   return assemble()
 }
 
@@ -389,16 +266,9 @@ function resetModule(b: u8[]) {
   sigP = []
   sigR = []
   fVals = []
-  fMut = []
-  fFinal = []
-  shapeOk = []
   recOk = []
   freshOk = []
-  shapeKey = []
-  byIndex = false
   comp = []
-  writer = Map()
-  nested = Map()
   tainted = []
   hasNames = false
   tagType = []
@@ -425,14 +295,6 @@ function resetModule(b: u8[]) {
   iArgLo = []
   iArgHi = []
   argv = []
-  gIf = []
-  gElse = []
-  gEnd = []
-  gT = []
-  gT0 = []
-  gT1 = []
-  armEnd = Map()
-  mergeAt = Map()
   consK = []
   consJ = []
   nGImports = 0
@@ -461,7 +323,7 @@ function readModule(b: u8[]): boolean {
     let k = 0
     while k < m.groupSize[g] {
       const st = m.types[t]
-      readType(st.form, st.prefix, st.params, st.results, st.mutable)
+      readType(st.form, st.params, st.results)
       if st.form == 0x5f { hasStruct = true }
       if st.supers.length > 0 {
         supA.push(t)
@@ -474,6 +336,8 @@ function readModule(b: u8[]): boolean {
     g = g + 1
   }
   nTypes = t
+  // Struct types in several rec groups could be equal under different indices.
+  if structGroups > 1 { return false }
   let s = 0
   while s < m.secId.length {
     const id = m.secId[s]
@@ -506,7 +370,7 @@ function readModule(b: u8[]): boolean {
     if ft < 0 || ft >= nTypes || !isFunc[ft] { return false }
     f = f + 1
   }
-  readComponents(supA, supB, structGroups)
+  readComponents(supA, supB)
   let gi = 0
   while gi < gType.length {
     if (
@@ -555,13 +419,7 @@ function globalRecord(g: i32): i32 {
   return t
 }
 
-function readType(
-  form: i32,
-  prefix: i32,
-  params: i32[],
-  results: i32[],
-  mutable: boolean[],
-) {
+function readType(form: i32, params: i32[], results: i32[]) {
   const isF = form == 0x60
   const isS = form == 0x5f
   isFunc.push(isF)
@@ -575,23 +433,18 @@ function readType(
   sigP.push(ps)
   sigR.push(rs)
   const fv: i32[] = []
-  const fm: boolean[] = []
   let ok = isS
   if isS {
     let i = 0
     while i < params.length {
       const v = normVal(params[i])
       fv.push(v)
-      fm.push(mutable[i])
       if !fieldVal(v) { ok = false }
       i = i + 1
     }
   }
   if fv.length == 0 || fv.length > MV_ARG_MAX_FIELDS { ok = false }
   fVals.push(fv)
-  fMut.push(fm)
-  fFinal.push(prefix != 0x50)
-  shapeOk.push(ok)
   recOk.push(ok)
 }
 
@@ -639,8 +492,8 @@ function readBodyStarts(c: WasmCursor) {
   }
 }
 
-// Subtyping components, `byIndex`, and the refusal of subtyped records judged by shape.
-function readComponents(supA: i32[], supB: i32[], structGroups: i32) {
+// Subtyping components, and whether some signature names a record.
+function readComponents(supA: i32[], supB: i32[]) {
   let t = 0
   while t < nTypes {
     comp.push(t)
@@ -664,16 +517,6 @@ function readComponents(supA: i32[], supB: i32[], structGroups: i32) {
     comp[t] = ufRoot(comp, t)
     t = t + 1
   }
-  byIndex = structGroups <= 1
-  if !byIndex {
-    i = 0
-    while i < supA.length {
-      if supA[i] >= 0 && supA[i] < nTypes { recOk[supA[i]] = false }
-      if supB[i] >= 0 && supB[i] < nTypes { recOk[supB[i]] = false }
-      i = i + 1
-    }
-  }
-  shapeKeys()
   let f = nImports
   while f < nFuncs {
     const ft = funcType[f]
@@ -685,50 +528,6 @@ function readComponents(supA: i32[], supB: i32[], structGroups: i32) {
     }
     f = f + 1
   }
-}
-
-// Per type with a record's fields, the first type of the same fields, mutability and finality.
-function shapeKeys() {
-  const head: {[i32]: i32} = Map()
-  const next: i32[] = []
-  let t = 0
-  while t < nTypes {
-    next.push(-1)
-    shapeKey.push(-1)
-    if shapeOk[t] {
-      let h = 7
-      let i = 0
-      while i < fVals[t].length {
-        h = h * 31 + fVals[t][i]
-        if fMut[t][i] { h = h * 3 + 1 }
-        i = i + 1
-      }
-      if fFinal[t] { h = h + 17 }
-      let u = head[h] ?? -1
-      while u >= 0 && shapeKey[t] < 0 {
-        if sameFields(u, t) { shapeKey[t] = u }
-        u = next[u]
-      }
-      if shapeKey[t] < 0 {
-        shapeKey[t] = t
-        next[t] = head[h] ?? -1
-        head[h] = t
-      }
-    }
-    t = t + 1
-  }
-}
-
-function sameFields(a: i32, b: i32): boolean {
-  if fFinal[a] != fFinal[b] || fVals[a].length != fVals[b].length {
-    return false
-  }
-  let i = 0
-  while i < fVals[a].length {
-    if fVals[a][i] != fVals[b][i] || fMut[a][i] != fMut[b][i] { return false }
-    i = i + 1
-  }
-  return true
 }
 
 // ---- Value types ----
@@ -784,22 +583,15 @@ function recordOf(v: i32): i32 {
 
 function shapeOf(t: i32): boolean { return t >= 0 && t < nTypes && recOk[t] }
 
+// Whether `a` and `b` are the same record the step may take apart.
+function sameShape(a: i32, b: i32): boolean { return a == b && shapeOf(a) }
+
+// Whether `t` is a record a parameter may take apart.
 function argShape(t: i32): boolean {
-  return t >= 0 && t < nTypes && (recOk[t] || freshOk[t])
+  return shapeOf(t) || t >= 0 && t < freshOk.length && freshOk[t]
 }
 
-function isFreshOnly(t: i32): boolean {
-  return t >= 0 && t < nTypes && freshOk[t]
-}
-
-function sameShape(a: i32, b: i32): boolean {
-  if !shapeOf(a) || !shapeOf(b) { return false }
-  return if byIndex { a == b } else { shapeKey[a] == shapeKey[b] }
-}
-
-function sameArg(a: i32, b: i32): boolean {
-  return sameShape(a, b) || a == b && isFreshOnly(a)
-}
+function sameArg(a: i32, b: i32): boolean { return a == b && argShape(a) }
 
 function fieldsOf(t: i32): i32[] {
   if argShape(t) { return fVals[t] }
@@ -810,12 +602,6 @@ function fieldsOf(t: i32): i32[] {
 function paramsOf(f: i32): i32[] { return sigP[funcType[f]] }
 
 function resultsOf(f: i32): i32[] { return sigR[funcType[f]] }
-
-function paramRecord(f: i32, j: i32): i32 {
-  const ps = paramsOf(f)
-  if j < 0 || j >= ps.length { return -1 }
-  return recordOf(ps[j])
-}
 
 function paramArgRecord(f: i32, j: i32): i32 {
   const ps = paramsOf(f)
@@ -960,18 +746,12 @@ function plainArity(op: i32): i32 {
 }
 
 // The control frames of the body being scanned: height, block type's params and results,
-// whether a loop, whether unreachable, and the merge it may be.
+// whether a loop and whether unreachable.
 let frH: i32[] = []
 let frP: i32[] = []
 let frR: i32[] = []
 let frLoop: boolean[] = []
 let frUnr: boolean[] = []
-let frMg: boolean[] = []
-let frIf: i32[] = []
-let frElse: i32[] = []
-let frTail: i32[] = []
-let frT: i32[] = []
-let frBr: boolean[] = []
 // Per stack position below the current height, the op that wrote it (NONE when unknown);
 // the table only grows, and `ownLen` is the height the op being recorded sees.
 const owner: i32[] = []
@@ -999,12 +779,6 @@ function pushFrame(h: i32, p: i32, r: i32, loop: boolean) {
   frR.push(r)
   frLoop.push(loop)
   frUnr.push(false)
-  frMg.push(false)
-  frIf.push(NONE)
-  frElse.push(NONE)
-  frTail.push(NONE)
-  frT.push(NONE)
-  frBr.push(false)
 }
 
 function popFrame() {
@@ -1013,12 +787,6 @@ function popFrame() {
   frR.pop()
   frLoop.pop()
   frUnr.pop()
-  frMg.pop()
-  frIf.pop()
-  frElse.pop()
-  frTail.pop()
-  frT.pop()
-  frBr.pop()
 }
 
 // Grows `owner` to hold `h` positions.
@@ -1067,35 +835,12 @@ function record(kind: i32, a: i32, top: i32, argLo: i32): i32 {
   return iK.length - 1
 }
 
-// A block type's params and results as `params * 65536 + results`, and in `btVal` its one
-// value type (-1 when it has none).
-let btVal = -1
-
+// The block type at byte `at` as `params * 65536 + results`, or -1 when it does not read.
 function blockTypeAt(at: i32): i32 {
-  btVal = -1
   const x: i32 = mB[at]
   if x == 0x40 { return 0 }
-  if x == 0x63 || x == 0x64 {
-    const c = wcNew(mB, at + 1, mB.length)
-    let exact = 0
-    if c.b[c.pos] == 0x62 {
-      c.pos = c.pos + 1
-      exact = 1
-    }
-    const y: i32 = c.b[c.pos]
-    if (y & 0xc0) == 0x40 {
-      btVal = x | (y << 8)
-    } else {
-      btVal = x | ((0x100 + 2 * wcU32(c) + exact) << 8)
-    }
-    return 1
-  }
-  if x >= 0x68 && x <= 0x7f {
-    btVal = normVal(x)
-    return 1
-  }
-  const c = wcNew(mB, at, mB.length)
-  const t = wcU32(c)
+  if x == 0x63 || x == 0x64 || x >= 0x68 && x <= 0x7f { return 1 }
+  const t = wcU32(wcNew(mB, at, mB.length))
   if t < 0 || t >= nTypes || !isFunc[t] { return -1 }
   return sigP[t].length * 65536 + sigR[t].length
 }
@@ -1105,11 +850,6 @@ function labelArity(d: i32): i32 {
   const i = frH.length - 1 - d
   if i < 0 || d < 0 { return -1 }
   return if frLoop[i] { frP[i] } else { frR[i] }
-}
-
-function markTarget(d: i32) {
-  const i = frH.length - 1 - d
-  if d >= 0 && i >= 0 && frMg[i] { frBr[i] = true }
 }
 
 function scanBody(bi: i32, f: i32): boolean {
@@ -1131,12 +871,6 @@ function scanBody(bi: i32, f: i32): boolean {
   frR = []
   frLoop = []
   frUnr = []
-  frMg = []
-  frIf = []
-  frElse = []
-  frTail = []
-  frT = []
-  frBr = []
   seg = [0]
   pushFrame(0, sigP[ft].length, sigR[ft].length, false)
   bExits.push(false)
@@ -1278,9 +1012,7 @@ function scanBody(bi: i32, f: i32): boolean {
     const prev = last
     // Each op's arm: its immediates, what it makes of `prev`, the branches it marks, what it
     // records, and the stack after it (as `pushes`, `rp` and `grew` for the positions below).
-    if !scanArm(bi, f, c, op, at, k, hb, prev, depth, base, arm) {
-      return false
-    }
+    if !scanArm(bi, c, op, at, k, hb, prev, depth, base, arm) { return false }
     h = arm[0]
     const pushes = arm[1]
     const rp = arm[2]
@@ -1317,7 +1049,7 @@ function scanArmOut(
 }
 
 // `scanArm`'s `end` (0x0b) or `delegate` (0x18) at op `k`: closes the top frame, recording the
-// function's exit or a merge of an `if`'s two record-typed arms. Fills `out` as `scanArm` does.
+// function's exit. Fills `out` as `scanArm` does.
 function scanArmEnd(
   bi: i32,
   op: i32,
@@ -1328,55 +1060,29 @@ function scanArmEnd(
   out: i32[],
 ): boolean {
   const top = depth - 1
-  let last = -1
   if op == 0x0b && depth == 1 {
     follow(prev, k, NX_EXIT, 0, 0)
     record(K_EXIT, 0, producerBelow(hb), argv.length)
-  } else if op == 0x0b && frMg[top] {
-    follow(prev, k, NX_ARM, 0, 0)
-    if frElse[top] != NONE && !frBr[top] {
-      const mi = gIf.length
-      gIf.push(frIf[top])
-      gElse.push(frElse[top])
-      gEnd.push(k)
-      gT.push(frT[top])
-      gT0.push(frTail[top])
-      gT1.push(producerBelow(hb))
-      armEnd[opTotal + frElse[top]] = mi
-      armEnd[opTotal + k] = mi
-      mergeAt[opTotal + k] = mi
-      last = record(K_MERGE, frT[top], NONE, argv.length)
-    }
   }
   if op == 0x18 { bExits[bi] = true }
   const h = frH[top] + frR[top]
   const pushes = frR[top]
   popFrame()
   seg.pop()
-  return scanArmOut(out, h, pushes, 0, false, last)
+  return scanArmOut(out, h, pushes, 0, false, -1)
 }
 
 // `scanArm`'s frame opener at byte `at` — `block`, `loop`, `if`, `try`, `try_table` — which
-// pushes a frame over its block type's parameters and marks an `if` of a non-null record type
-// as a merge candidate. Fills `out` as `scanArm` does; false on an unreadable block type.
+// pushes a frame over its block type's parameters. Fills `out` as `scanArm` does; false on an unreadable block type.
 function scanArmOpen(
   bi: i32,
   op: i32,
   at: i32,
   k: i32,
   hb: i32,
-  depth: i32,
   base: i32,
   out: i32[],
 ): boolean {
-  const top = depth - 1
-  if op == 0x1f {
-    let i = 0
-    while i < frMg.length {
-      if frMg[i] { frBr[i] = true }
-      i = i + 1
-    }
-  }
   if op == 0x06 || op == 0x1f { bExits[bi] = true }
   const bt = blockTypeAt(at + 1)
   if bt < 0 { return false }
@@ -1385,14 +1091,6 @@ function scanArmOpen(
   const pops = if op == 0x04 { bp + 1 } else { bp }
   const hp = max(hb - pops, base)
   pushFrame(hp, bp, br, op == 0x03)
-  if op == 0x04 && btVal >= 0 && isRef(btVal) && !isNullable(btVal) {
-    const t = recordOf(btVal)
-    if t >= 0 {
-      frMg[top + 1] = true
-      frIf[top + 1] = k
-      frT[top + 1] = t
-    }
-  }
   seg.push(k + 1)
   return scanArmOut(out, hp + bp, bp, 0, true, -1)
 }
@@ -1458,7 +1156,6 @@ function scanArmBrIf(
     wcByte(d)
   }
   const lbl = wcU32(d)
-  markTarget(lbl)
   if lbl >= fnFrame { bExits[bi] = true }
   const n = labelArity(lbl)
   if n < 0 { return false }
@@ -1474,10 +1171,9 @@ function scanArmBrIf(
 }
 
 // `scanArm`'s `struct.new` (0xfb0000), `struct.set` (0xfb0005) and `array.new_fixed`
-// (0xfb0008) at byte `at` of function `f`: records a new record and taints a set one. Fills
+// (0xfb0008) at byte `at` records a new record and taints a set one. Fills
 // `out` as `scanArm` does; false on a type index that is not a struct or an unknown op.
 function scanArmGc(
-  f: i32,
   c: WasmCursor,
   op: i32,
   at: i32,
@@ -1500,10 +1196,7 @@ function scanArmGc(
     h = max(hb - imm2, base) + 1
     pushes = 1
   } else {
-    if op == 0xfb0005 {
-      tainted.push(imm)
-      if !writer.has(imm) { writer[imm] = f }
-    }
+    if op == 0xfb0005 { tainted.push(imm) }
     const ar = tableArity(op)
     if ar < 0 { return false }
     pushes = ar & 15
@@ -1518,7 +1211,6 @@ function scanArmGc(
 // frame, and the op it recorded into `out`; false when the body cannot be read.
 function scanArm(
   bi: i32,
-  f: i32,
   c: WasmCursor,
   op: i32,
   at: i32,
@@ -1543,13 +1235,8 @@ function scanArm(
     || op == 0x06
     || op == 0x1f
   ) {
-    return scanArmOpen(bi, op, at, k, hb, depth, base, out)
+    return scanArmOpen(bi, op, at, k, hb, base, out)
   } else if op == 0x05 {
-    if frMg[top] {
-      follow(prev, k, NX_ARM, 0, 0)
-      frElse[top] = k
-      frTail[top] = producerBelow(hb)
-    }
     h = frH[top] + frP[top]
     frUnr[top] = false
     pushes = frP[top]
@@ -1558,7 +1245,6 @@ function scanArm(
     return scanArmCall(bi, c, op, hb, depth, base, out)
   } else if op == 0x0c {
     const lbl = lebAt(at + 1, c.pos)
-    markTarget(lbl)
     if lbl == fnFrame {
       follow(prev, k, NX_EXIT, 0, 0)
       record(K_EXIT, 0, producerBelow(hb), argv.length)
@@ -1584,7 +1270,6 @@ function scanArm(
     let i = 0
     while i <= n {
       const lbl = wcU32(d)
-      markTarget(lbl)
       if lbl >= fnFrame { bExits[bi] = true }
       i = i + 1
     }
@@ -1618,7 +1303,7 @@ function scanArm(
     h = base
     frUnr[top] = true
   } else if (op == 0xfb0000 || op == 0xfb0005 || op == 0xfb0008) {
-    return scanArmGc(f, c, op, at, hb, base, out)
+    return scanArmGc(c, op, at, hb, base, out)
   } else {
     const ar = tableArity(op)
     if ar < 0 { return false }
@@ -1673,61 +1358,17 @@ export function max(a: i32, b: i32): i32 { return if a > b { a } else { b } }
 // The smaller of `a` and `b`.
 export function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 
-// Charges writes, judging by index or by shape, and finds each record's nested sealed struct.
+// Refuses every record whose subtyping component is written.
 function postPass() {
   let t = 0
-  while t < nTypes {
-    freshOk.push(false)
-    t = t + 1
-  }
   const writtenComp: {[i32]: i32} = Map()
   for w in tainted {
     if w >= 0 && w < nTypes { writtenComp[comp[w]] = 1 }
   }
-  if byIndex {
-    t = 0
-    while t < nTypes {
-      if writtenComp.has(comp[t]) {
-        freshOk[t] = recOk[t]
-        recOk[t] = false
-      }
-      t = t + 1
-    }
-  } else {
-    const writtenShape: {[i32]: i32} = Map()
-    for w in tainted {
-      if w >= 0 && w < nTypes && shapeOk[w] { writtenShape[shapeKey[w]] = 1 }
-    }
-    t = 0
-    while t < nTypes {
-      if recOk[t] && writtenShape.has(shapeKey[t]) { recOk[t] = false }
-      t = t + 1
-    }
-  }
-  t = 0
   while t < nTypes {
-    if argShape(t) {
-      let found = false
-      for v in fVals[t] {
-        if !found && isRef(v) {
-          const h = v >> 8
-          if h == 0x6e || h == 0x6d || h == 0x6b {
-            nested[t] = NONE
-            found = true
-          } else if h >= 0x100 {
-            const u = (h - 0x100) >> 1
-            if (
-              u < nTypes
-              && isStruct[u]
-              && (!byIndex || !writtenComp.has(comp[u]))
-            ) {
-              nested[t] = u
-              found = true
-            }
-          }
-        }
-      }
-    }
+    const written = writtenComp.has(comp[t])
+    freshOk.push(written && recOk[t])
+    if written { recOk[t] = false }
     t = t + 1
   }
 }
@@ -1762,9 +1403,9 @@ function at(bi: i32, k: i32): i32 {
   return if lo < bInsHi[bi] && iK[lo] == k { lo } else { -1 }
 }
 
-function inSet(r: boolean, f: i32, j: i32): boolean {
-  if j < 0 || j >= 64 { return false }
-  return if r { (foR[f * 64 + j] ?? 0) == 1 } else { (fo[f * 64 + j] ?? 0) == 1 }
+// Whether parameter `j` of function `f` is field-only.
+function inSet(f: i32, j: i32): boolean {
+  return j >= 0 && j < 64 && (fo[f * 64 + j] ?? 0) == 1
 }
 
 // Whether recorded get `ii` of body `f`, of a record of type `t`, is a field use under the
@@ -1780,7 +1421,7 @@ function fieldUse(f: i32, ii: i32, t: i32): boolean {
   if ci < 0 { return false }
   const h = iA[ci]
   const pt = paramArgRecord(h, j)
-  return inSet(false, h, j) && pt >= 0 && sameArg(pt, t)
+  return inSet(h, j) && pt >= 0 && sameArg(pt, t)
 }
 
 function anyProducer(): boolean {
@@ -1853,25 +1494,20 @@ function analyse() {
     changed = drop.length > 0
   }
   // The parameters that may be taken apart at all.
-  allowed = Map()
   allowedKeys = []
   fo = Map()
-  foR = Map()
   f = nImports
   while f < nFuncs {
-    const b = f - nImports
-    const small = bR1[b] - bR0[b] <= ESCAPE_INLINE_MAX_BYTES
     const np = paramsOf(f).length
     let width = np
     for fresh in [false, true] {
       let j = 0
       while j < min(np, 64) {
         const t = paramArgRecord(f, j)
-        if t >= 0 && isFreshOnly(t) == fresh {
+        if t >= 0 && freshOk[t] == fresh {
           const grow = fieldsOf(t).length - 1
-          if !(small && nested.has(t)) && width + grow <= MV_TWIN_MAX_PARAMS {
+          if width + grow <= MV_TWIN_MAX_PARAMS {
             width = width + grow
-            allowed[f * 64 + j] = 1
             allowedKeys.push(f * 64 + j)
             fo[f * 64 + j] = 1
           }
@@ -1904,42 +1540,6 @@ function analyse() {
     }
     for key in drop { fo[key] = 0 }
     changed = drop.length > 0
-  }
-  // The result-twin set.
-  for key in allowedKeys {
-    if (fo[key] ?? 0) == 1 { foR[key] = 1 }
-  }
-  f = nImports
-  while f < nFuncs {
-    if producer[f] {
-      const rt = resultRecord(f)
-      const b = f - nImports
-      let j = 0
-      while j < min(paramsOf(f).length, 64) {
-        const key = f * 64 + j
-        const t = paramRecord(f, j)
-        if (
-          (fo[key] ?? 0) != 1
-          && allowed.has(key)
-          && t >= 0
-          && sameShape(t, rt)
-        ) {
-          let ok = true
-          let ii = bInsLo[b]
-          while ii < bInsHi[b] && ok {
-            const kind = iKind[ii]
-            if (kind == K_SET || kind == K_TEE) && iA[ii] == j { ok = false }
-            if kind == K_GET && iA[ii] == j {
-              ok = fieldUse(f, ii, t) || iReach[ii] && iNext[ii] == NX_EXIT
-            }
-            ii = ii + 1
-          }
-          if ok { foR[key] = 1 }
-        }
-        j = j + 1
-      }
-    }
-    f = f + 1
   }
   // Field-only locals.
   foLocal = []
@@ -2031,21 +1631,6 @@ function foGrow(l: i32): i32 {
   return 0
 }
 
-// Whether the value at ordinal `k` of body `bi`, of record type `t`, is an arm's value where
-// the merge is itself held as fields (read field by field, or set to a field-only local
-// other than `l`).
-function armHeld(bi: i32, k: i32, t: i32, l: i32): boolean {
-  const key = bOpBase[bi] + k + 1
-  if !armEnd.has(key) { return false }
-  const mi = armEnd[key] ?? 0
-  if gT0[mi] != k && gT1[mi] != k || !sameShape(gT[mi], t) { return false }
-  const ei = at(bi, gEnd[mi])
-  if ei < 0 || !iReach[ei] { return false }
-  if iNext[ei] == NX_GET { return sameShape(iNA[ei], gT[mi]) }
-  if iNext[ei] == NX_SET { return iNA[ei] != l && sameLocal(iNA[ei], gT[mi]) }
-  return false
-}
-
 function fieldOnlyLocals(f: i32): i32[] {
   const bi = f - nImports
   const np = paramsOf(f).length
@@ -2100,11 +1685,7 @@ function fieldOnlyLocals(f: i32): i32[] {
           && iNA[ii] != l
           && reach
           && sameLocal(iNA[ii], t)
-        const arm = reach && iNext[ii] == NX_ARM && armHeld(bi, k, t, l)
-        const use = fieldUse(f, ii, t)
-          || copied
-          || arm
-          || reach && viaResult(f, ii, t, l)
+        const use = fieldUse(f, ii, t) || copied
         ok = use && (!nullable || foSeen[l] == foRound)
       } else if kind == K_SET && isCand(l) {
         seen = true
@@ -2121,7 +1702,7 @@ function fieldOnlyLocals(f: i32): i32[] {
             const g = iA[src]
             const rt = resultRecord(g)
             srcOk = producer[g] && rt >= 0 && sameShape(rt, t)
-          } else if sk == K_NEW || sk == K_MERGE {
+          } else if sk == K_NEW {
             srcOk = sameShape(iA[src], t)
           } else if sk == K_GET {
             srcOk = iA[src] != l && sameLocal(iA[src], t)
@@ -2152,28 +1733,6 @@ function fieldOnlyLocals(f: i32): i32[] {
   }
   sortInts(out)
   return out
-}
-
-// An argument a result twin takes as fields, at a call whose own result is held as fields.
-function viaResult(f: i32, ii: i32, t: i32, l: i32): boolean {
-  const bi = f - nImports
-  const key = bOpBase[bi] + iK[ii]
-  if consAt(key) == NONE { return false }
-  const ci = at(bi, consAt(key))
-  const j = consArg(key)
-  if ci < 0 || iKind[ci] != K_CALL { return false }
-  const h = iA[ci]
-  const rt = resultRecord(h)
-  if !producer[h] || rt < 0 { return false }
-  const pt = paramRecord(h, j)
-  if !inSet(true, h, j) || pt < 0 || !sameShape(pt, t) || !iReach[ci] {
-    return false
-  }
-  const nx = iNext[ci]
-  if nx == NX_GET { return sameShape(iNA[ci], rt) }
-  if nx == NX_SET { return iNA[ci] != l && sameLocal(iNA[ci], rt) }
-  if nx == NX_ARM { return armHeld(bi, iK[ci], rt, l) }
-  return fieldUse(f, ci, rt)
 }
 
 // Sorts ascending, in place.
@@ -2259,43 +1818,6 @@ function twinIndex(f: i32, lo: i32, hi: i32, r: boolean): i32 {
   return nFuncs + i
 }
 
-// Merge `mi` leaves its record's fields: its `if` says so, and each arm leaves fields.
-function takeMerge(bi: i32, mi: i32) {
-  if actKind.has(gIf[mi]) { return }
-  setAct(gIf[mi], A_MERGEIF, gT[mi], 0)
-  armTake(bi, mi, gT0[mi], gElse[mi])
-  armTake(bi, mi, gT1[mi], gEnd[mi])
-}
-
-function armTake(bi: i32, mi: i32, tail: i32, close: i32) {
-  const t = gT[mi]
-  let si = -1
-  if tail != NONE && tail + 1 == close { si = at(bi, tail) }
-  if si >= 0 && iReach[si] {
-    const kind = iKind[si]
-    if (
-      kind == K_CALL
-      && producer[iA[si]]
-      && sameShape(resultRecord(iA[si]), t)
-    ) {
-      rCalls[tail] = 1
-      return
-    }
-    if kind == K_NEW && sameShape(iA[si], t) {
-      setAct(tail, A_DELETE, 0, 0)
-      return
-    }
-    if (
-      kind == K_GET
-      && (actKind[tail] ?? 0) == A_GETF
-      && (actB[tail] ?? 0) == -1
-    ) {
-      return
-    }
-  }
-  setAct(close, A_EXTRACT, t, 0)
-}
-
 function scalarLocal(l: i32, np: i32, lo: i32, hi: i32): boolean {
   return if l < np { maskHas(lo, hi, l) } else { scalarL.has(l) }
 }
@@ -2313,7 +1835,6 @@ function planContext(f: i32, slo: i32, shi: i32, r: boolean) {
   for l in foLocal[bi] { scalarL[l] = 1 }
   const ilo = bInsLo[bi]
   const ihi = bInsHi[bi]
-  const base = bOpBase[bi]
   let ii = ilo
   while ii < ihi {
     const kind = iKind[ii]
@@ -2327,8 +1848,9 @@ function planContext(f: i32, slo: i32, shi: i32, r: boolean) {
       } else if r && nx == NX_EXIT {
         setAct(k, A_GETF, l, -1)
       } else if (
-        nx == NX_SET && iNA[ii] >= np && scalarLocal(iNA[ii], np, slo, shi)
-        || nx == NX_ARM
+        nx == NX_SET
+        && iNA[ii] >= np
+        && scalarLocal(iNA[ii], np, slo, shi)
       ) {
         setAct(k, A_GETF, l, -1)
       }
@@ -2342,12 +1864,6 @@ function planContext(f: i32, slo: i32, shi: i32, r: boolean) {
       const si = if iTop[ii] == NONE { -1 } else { at(bi, iTop[ii]) }
       if si >= 0 {
         if iKind[si] == K_NEW { setAct(iK[si], A_DELETE, 0, 0) }
-        if iKind[si] == K_MERGE { takeMerge(bi, mergeAt[base + iK[si]] ?? 0) }
-      }
-    } else if kind == K_MERGE && iReach[ii] {
-      if nx == NX_GET && sameShape(iNA[ii], l) {
-        takeMerge(bi, mergeAt[base + k] ?? 0)
-        setAct(k + 1, A_PICK, iNB[ii], fieldsOf(l).length)
       }
     } else if kind == K_GGET && iReach[ii] && gLive.has(l) && nx == NX_GET {
       const nn = if ggNN.has(ii) { 1 } else { 0 }
@@ -2386,14 +1902,6 @@ function planContext(f: i32, slo: i32, shi: i32, r: boolean) {
             setAct(tp, A_DELETE, 0, 0)
             done = true
           } else if sk == K_GET && scalarLocal(s, np, slo, shi) && tp + 1 == k {
-            done = true
-          } else if (
-            sk == K_MERGE
-            && tp + 1 == k
-            && rt >= 0
-            && sameShape(s, rt)
-          ) {
-            takeMerge(bi, mergeAt[base + tp] ?? 0)
             done = true
           }
         }
@@ -2486,7 +1994,7 @@ function planCall(
   let j = 0
   while j < iArgHi[ii] - iArgLo[ii] {
     const q = argv[iArgLo[ii] + j]
-    const si = if q == NONE || !inSet(rr, h, j) { -1 } else { at(bi, q) }
+    const si = if q == NONE || !inSet(h, j) { -1 } else { at(bi, q) }
     if si >= 0 {
       const pt = paramArgRecord(h, j)
       const sk = iKind[si]
@@ -2496,8 +2004,6 @@ function planCall(
         ok = producer[s] && sameShape(resultRecord(s), pt)
       } else if sk == K_NEW {
         ok = sameArg(s, pt)
-      } else if sk == K_MERGE {
-        ok = sameShape(s, pt)
       } else if sk == K_GET {
         const lt = localRecord(f, s)
         ok = scalarLocal(s, np, slo, shi)
@@ -2507,7 +2013,7 @@ function planCall(
         ok = gLive.has(s)
           && iReach[si]
           && pt >= 0
-          && sameArg(pt, globalRecord(s))
+          && sameShape(pt, globalRecord(s))
       }
       if ok {
         if j < 32 { lo = lo | (1 << j) } else { hi = hi | (1 << (j - 32)) }
@@ -2518,7 +2024,6 @@ function planCall(
           setAct(q, A_GGETF, s, -1)
           if ggNN.has(si) { setAct(q + 1, A_DELETE, 0, 0) }
         }
-        if sk == K_MERGE { takeMerge(bi, mergeAt[bOpBase[bi] + q] ?? 0) }
       }
     }
     j = j + 1
@@ -2814,10 +2319,6 @@ function emitBody(f: i32, slo: i32, shi: i32, plan: i32): boolean {
     if act == A_CALL {
       code.push(if b == 1 { 0x12 } else { 0x10 })
       putUleb(code, a)
-    } else if act == A_MERGEIF {
-      if !blockType.has(a) { return false }
-      code.push(0x04)
-      putSleb(code, blockType[a] ?? 0)
     } else if act == A_GETF {
       if !slotBase.has(a) { return false }
       const sb = slotBase[a] ?? 0
@@ -2933,34 +2434,6 @@ function sigIndex(params: i32[], results: i32[]): i32 {
   return nTypes + i
 }
 
-// Resets the signature tables and gives each merged `if`'s result record a block type in
-// `blockType`, one per distinct record. False when a signature cannot be indexed.
-function assembleBlockTypes(): boolean {
-  sigEnc = []
-  sigHead = Map()
-  sigNext = []
-  newTypes = []
-  blockType = Map()
-  const merged: i32[] = []
-  let i = 0
-  while i < pK.length {
-    if pKind[i] == A_MERGEIF { merged.push(pA[i]) }
-    i = i + 1
-  }
-  sortInts(merged)
-  i = 0
-  while i < merged.length {
-    if i == 0 || merged[i] != merged[i - 1] {
-      const noParams: i32[] = []
-      const ti = sigIndex(noParams, fieldsOf(merged[i]))
-      if ti < 0 { return false }
-      blockType[merged[i]] = ti
-    }
-    i = i + 1
-  }
-  return true
-}
-
 // The code section of the output module from `bodies`: an unchanged body is taken with its size
 // from the input when that size is spelled as `putUleb` spells it, so runs of unchanged bodies
 // stay one piece. Pushes each body's start in the output onto `pairAt`.
@@ -3035,7 +2508,10 @@ function assembleTwinNames(out: u8[]): u8[] {
 // the body moves. Empty when the step is abandoned.
 function assemble(): u8[] {
   const none: u8[] = []
-  if !assembleBlockTypes() { return none }
+  sigEnc = []
+  sigHead = Map()
+  sigNext = []
+  newTypes = []
   // The bodies (each a range of a buffer), and per output body its pairs and source range.
   const bodies: u8[][] = []
   const bodyAt: i32[] = []
@@ -3083,18 +2559,7 @@ function assemble(): u8[] {
     p = p + 1
   }
   pairLo.push(pairOld.length)
-  if growth > MV_GROWTH_FLOOR + codeSize / 2 {
-    if explaining {
-      logText("mv-explain: step abandoned: the twins add ")
-      logDec(growth)
-      logText(" bytes, past the bound of ")
-      logDec(MV_GROWTH_FLOOR)
-      logText(" plus half the ")
-      logDec(codeSize)
-      logLine("-byte code section")
-    }
-    return none
-  }
+  if growth > MV_GROWTH_FLOOR + codeSize / 2 { return none }
   const twinTypes: i32[] = []
   let i = 0
   while i < twF.length {
@@ -3225,406 +2690,4 @@ function twinSig(i: i32): i32 {
   }
   if twR[i] { return sigIndex(params, fieldsOf(resultRecord(f))) }
   return sigIndex(params, resultsOf(f))
-}
-
-// ---- Explaining ----
-
-function logText(s: string) {
-  for cp in s { logOut.push(cp) }
-}
-
-function logLine(s: string) {
-  logText(s)
-  logOut.push(10)
-}
-
-function logDec(v: i32) { putDec(logOut, v) }
-
-// Function `f`'s name in the input's `name` section, else `func <f>`.
-function putName(out: u8[], f: i32) {
-  const r = if f >= 0 && f < nameTab.length { nameTab[f] } else { -1 }
-  if r >= 0 {
-    copyBytes(out, mB, nameW.at[r], nameW.len[r])
-  } else {
-    putText(out, "func ")
-    putDec(out, f)
-  }
-}
-
-// The `$VL_MV_EXPLAIN` lines: per struct type a function takes or returns, whether the step
-// may take it apart and why not; per function returning a record, whether it gets a result
-// twin, and what each of its call sites in the first `nPlans` plans does with it.
-function explain(nPlans: i32) {
-  nameW = wnRead(mB)
-  nameTab = if nameW.ok { wnTable(nameW, nFuncs) } else { wnTable(wnRead([]), 0) }
-  const seen: i32[] = []
-  let f = nImports
-  while f < nFuncs {
-    for v in paramsOf(f) { seeType(seen, v) }
-    for v in resultsOf(f) { seeType(seen, v) }
-    f = f + 1
-  }
-  sortInts(seen)
-  logText("mv-explain: writes are charged by ")
-  if byIndex {
-    logLine(
-      "type index and subtyping component (every struct type is in one rec group)",
-    )
-  } else {
-    logLine(
-      "shape (struct types span several rec groups), and a subtyped record is refused",
-    )
-  }
-  for t in seen { explainType(t) }
-  f = nImports
-  while f < nFuncs {
-    explainProducer(f, nPlans)
-    f = f + 1
-  }
-  for g in gOrder {
-    logText("mv-explain: global ")
-    logDec(g)
-    logText(" -> type ")
-    logDec(globalRecord(g))
-    logText(": held as globals ")
-    logDec(gBase[g] ?? 0)
-    logText(" to ")
-    logDec((gBase[g] ?? 0) + fieldsOf(globalRecord(g)).length - 1)
-    logLine(", one per field")
-  }
-}
-
-function seeType(seen: i32[], v: i32) {
-  const t = concreteIdx(v)
-  if t < 0 || t >= nTypes || isFunc[t] { return }
-  for x in seen {
-    if x == t { return }
-  }
-  seen.push(t)
-}
-
-function explainType(t: i32) {
-  if !shapeOk[t] {
-    if !isStruct[t] { return }
-    logText("mv-explain: type ")
-    logDec(t)
-    logText(": refused: ")
-    if fVals[t].length == 0 {
-      logLine("has no fields")
-    } else if fVals[t].length > MV_ARG_MAX_FIELDS {
-      logLine("has more fields than the step's argument bound")
-    } else {
-      logLine("has a packed field, or a reference the step cannot spell")
-    }
-    return
-  }
-  const head: u8[] = []
-  putText(head, "mv-explain: type ")
-  putDec(head, t)
-  putText(head, " {")
-  let i = 0
-  while i < fVals[t].length {
-    if i > 0 { putText(head, ", ") }
-    const v = fVals[t][i]
-    if v == 0x7f { putText(head, "i32") }
-    else if v == 0x7e { putText(head, "i64") }
-    else if v == 0x7d { putText(head, "f32") }
-    else if v == 0x7c { putText(head, "f64") }
-    else { putText(head, "ref") }
-    i = i + 1
-  }
-  putText(head, "} (returned by ")
-  let n = 0
-  let g = nImports
-  while g < nFuncs && n < 3 {
-    if resultRecordAny(g) == t {
-      if n > 0 { putText(head, ", ") }
-      putName(head, g)
-      n = n + 1
-    }
-    g = g + 1
-  }
-  if n == 0 { putText(head, "no function") }
-  putText(head, ")")
-  copyBytes(logOut, head, 0, head.length)
-  const family: i32[] = []
-  let u = 0
-  while u < nTypes {
-    if u != t && comp[u] == comp[t] { family.push(u) }
-    u = u + 1
-  }
-  if shapeOf(t) && nested.has(t) {
-    logText(
-      ": candidate, kept whole for a callee the escape step may inline: a ",
-    )
-    logText("reference field holds ")
-    const h = nested[t] ?? NONE
-    if h == NONE {
-      logLine("any struct (an abstract reference)")
-    } else {
-      logText("type ")
-      logDec(h)
-      logLine(", a struct nothing writes")
-    }
-    return
-  }
-  if shapeOf(t) {
-    logLine(": candidate")
-    return
-  }
-  if !byIndex && family.length > 0 {
-    logText(": refused: in a subtyping relation with type(s) [")
-    i = 0
-    while i < family.length {
-      if i > 0 { logText(", ") }
-      logDec(family[i])
-      i = i + 1
-    }
-    logLine("]")
-    return
-  }
-  let culprit = -1
-  if byIndex {
-    if writer.has(t) {
-      culprit = t
-    } else {
-      for x in family {
-        if culprit < 0 && writer.has(x) { culprit = x }
-      }
-    }
-  } else {
-    u = 0
-    while u < nTypes && culprit < 0 {
-      if writer.has(u) && shapeOk[u] && shapeKey[u] == shapeKey[t] {
-        culprit = u
-      }
-      u = u + 1
-    }
-  }
-  if culprit < 0 {
-    logLine(": refused")
-    return
-  }
-  if culprit == t {
-    logText(": refused: its fields are written (struct.set ")
-    logDec(t)
-  } else {
-    logText(": refused: type ")
-    logDec(culprit)
-    logText(
-      if byIndex { ", in its subtyping component" } else { ", of the same shape" },
-    )
-    logText(", is written (struct.set ")
-    logDec(culprit)
-  }
-  logText(" in ")
-  putName(logOut, writer[culprit] ?? 0)
-  logText(")")
-  if isFreshOnly(t) {
-    logText(
-      "; still taken apart as a fresh argument (a struct.new passed straight to a ",
-    )
-    logText("parameter its callee only reads)")
-  }
-  logOut.push(10)
-}
-
-// The record-shaped type a function's single reference result names, before any refusal.
-function resultRecordAny(f: i32): i32 {
-  const rs = resultsOf(f)
-  if rs.length != 1 { return -1 }
-  const t = concreteIdx(rs[0])
-  if t < 0 || t >= nTypes || !shapeOk[t] { return -1 }
-  return t
-}
-
-function explainProducer(f: i32, nPlans: i32) {
-  const rs = resultsOf(f)
-  if rs.length != 1 { return }
-  const t = concreteIdx(rs[0])
-  if t < 0 || t >= nTypes || !shapeOk[t] { return }
-  const why: u8[] = []
-  if !shapeOf(t) {
-    putText(why, "its record type ")
-    putDec(why, t)
-    putText(why, " is refused (above)")
-  } else if !resultShape(t) {
-    putText(why, "its record type ")
-    putDec(why, t)
-    putText(why, " has more than ")
-    putDec(why, MV_RECORD_MAX_FIELDS)
-    putText(
-      why,
-      " fields or a reference field, so it is taken apart only as an argument",
-    )
-  } else if isNullable(rs[0]) {
-    putText(why, "its result is nullable (a `T | null` return)")
-  } else if bExits[f - nImports] {
-    putText(
-      why,
-      "a br_if, br_table, br_on_*, try, return_call_ref or return_call_indirect can ",
-    )
-    putText(why, "leave it with its result")
-  } else if !producer[f] {
-    putText(why, "it tail-calls a function that gets no result twin")
-  }
-  if why.length > 0 {
-    logText("mv-explain: ")
-    putName(logOut, f)
-    logText(" -> type ")
-    logDec(t)
-    logText(": no result twin: ")
-    copyBytes(logOut, why, 0, why.length)
-    logOut.push(10)
-    return
-  }
-  // Its call sites in the original bodies: read as fields, or kept and why.
-  let served = 0
-  const keptWhy: u8[][] = []
-  const keptN: i32[] = []
-  const keptAt: u8[][][] = []
-  let ix = 0
-  while ix < nPlans {
-    const g = nImports + ix
-    let ii = bInsLo[ix]
-    while ii < bInsHi[ix] {
-      if iKind[ii] == K_CALL && iA[ii] == f && iReach[ii] {
-        if callsResultTwin(ix, iK[ii]) {
-          served = served + 1
-        } else {
-          keepSite(ix, g, ii, keptWhy, keptN, keptAt)
-        }
-      }
-      ii = ii + 1
-    }
-    ix = ix + 1
-  }
-  let nKept = 0
-  for x in keptN { nKept = nKept + x }
-  logText("mv-explain: ")
-  putName(logOut, f)
-  logText(" -> type ")
-  logDec(t)
-  logText(": result twin; ")
-  logDec(served)
-  logText(" call site(s) read it as fields, ")
-  logDec(nKept)
-  logLine(" keep the struct")
-  // Most sites first; ties keep their first-seen order.
-  const order: i32[] = []
-  let i = 0
-  while i < keptN.length {
-    let p = order.length
-    while p > 0 && keptN[order[p - 1]] < keptN[i] { p = p - 1 }
-    order.push(0)
-    let q = order.length - 1
-    while q > p {
-      order[q] = order[q - 1]
-      q = q - 1
-    }
-    order[p] = i
-    i = i + 1
-  }
-  for o in order {
-    logText("mv-explain:     ")
-    logDec(keptN[o])
-    logText(" ")
-    copyBytes(logOut, keptWhy[o], 0, keptWhy[o].length)
-    logText(" (in ")
-    let a = 0
-    while a < keptAt[o].length {
-      if a > 0 { logText(", ") }
-      copyBytes(logOut, keptAt[o][a], 0, keptAt[o][a].length)
-      a = a + 1
-    }
-    logLine(")")
-  }
-}
-
-function resultShape(t: i32): boolean {
-  if fVals[t].length > MV_RECORD_MAX_FIELDS { return false }
-  for v in fVals[t] {
-    if !isNum(v) { return false }
-  }
-  return true
-}
-
-// Whether plan `ix` calls a result twin at ordinal `k`.
-function callsResultTwin(ix: i32, k: i32): boolean {
-  let i = pLo[ix]
-  while i < pHi[ix] {
-    if pK[i] == k {
-      if pKind[i] != A_CALL { return false }
-      const to = pA[i]
-      return to >= nFuncs && to - nFuncs < twR.length && twR[to - nFuncs]
-    }
-    i = i + 1
-  }
-  return false
-}
-
-function keepSite(
-  ix: i32,
-  g: i32,
-  ii: i32,
-  keptWhy: u8[][],
-  keptN: i32[],
-  keptAt: u8[][][],
-) {
-  const reason: u8[] = []
-  const nx = iNext[ii]
-  const key = bOpBase[ix] + iK[ii]
-  if nx == NX_GET {
-    putText(reason, "read by a struct.get of type ")
-    putDec(reason, iNA[ii])
-  } else if nx == NX_SET {
-    putText(reason, "held in a local that another use keeps as a struct")
-  } else if nx == NX_ARM {
-    putText(reason, "chosen by an if/else whose value is kept as a struct")
-  } else if nx == NX_EXIT {
-    putText(
-      reason,
-      "returned by the caller (read as fields only inside the caller's own ",
-    )
-    putText(reason, "result twin)")
-  } else if consAt(key) != NONE {
-    putText(reason, "passed as argument ")
-    putDec(reason, consArg(key))
-    putText(reason, " of ")
-    const ci = at(ix, consAt(key))
-    if ci >= 0 && (iKind[ci] == K_CALL || iKind[ci] == K_RCALL) {
-      putName(reason, iA[ci])
-    }
-    putText(reason, ", which keeps it as a struct")
-  } else {
-    putText(
-      reason,
-      "stored (field, array, global), cast, compared, or passed to an import",
-    )
-  }
-  const where: u8[] = []
-  putName(where, g)
-  if nx == NX_SET {
-    putText(where, " local ")
-    putDec(where, iNA[ii])
-  }
-  let i = 0
-  while i < keptWhy.length {
-    if u8ListEq(keptWhy[i], reason) {
-      keptN[i] = keptN[i] + 1
-      if keptAt[i].length < 3 {
-        let dup = false
-        for x in keptAt[i] {
-          if u8ListEq(x, where) { dup = true }
-        }
-        if !dup { keptAt[i].push(where) }
-      }
-      return
-    }
-    i = i + 1
-  }
-  keptWhy.push(reason)
-  keptN.push(1)
-  const ats: u8[][] = [where]
-  keptAt.push(ats)
 }

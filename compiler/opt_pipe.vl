@@ -1,11 +1,10 @@
-// The whole `-O` chain on one instance: the
-// inline-record and list-flattening steps, the multi-value step, the escape step and the
-// rung's argv, in that order. The host stages the emitted module with `optInLoad`, calls
+// The whole `-O` chain on one instance: the list-flattening step, the multi-value step, the
+// escape step, the loop-chunk step and the rung's argv, in that order. The host stages the emitted module with `optInLoad`, calls
 // `optPipeStart`, and answers each request until DONE, doing only what a guest cannot:
-// validating a module, printing, writing a file and running `wasm-opt`.
+// validating a module, writing a file and running `wasm-opt`.
 
-import { copyBytes, putDec, putText, putUleb } from "./wasm_names"
-import { WasmCursor, wcByte, wcNew, wcU32 } from "./wasm_read"
+import { putDec, putText } from "./wasm_names"
+import { wcByte, wcNew, wcU32 } from "./wasm_read"
 import {
   optInBytes,
   optInSet,
@@ -22,35 +21,16 @@ import {
   optChunkSet,
 } from "./opt_chunk"
 import { optEscapeChoose, optEscapeRestore } from "./opt_escape"
-import { optInline } from "./opt_inline"
-import {
-  optInlineExplain,
-  optInlineFlatRelied,
-  optInlineFlatScan,
-  optInlineFlatStep,
-  optInlineFlatUnfree,
-  optInlineMoves,
-  optInlineRewrite,
-  optInlineSummary,
-} from "./opt_inline_scan"
-import {
-  MV_RECORD_MAX_FIELDS,
-  optMultivalue,
-  optMultivalueExplain,
-  optMultivalueMoves,
-  optMultivalueScalarized,
-} from "./opt_multivalue"
-import { i32ListHas, i32PairsHas } from "./listutil"
+import { optFlatten, optInlineMoves } from "./opt_inline_scan"
+import { optMultivalue, optMultivalueMoves } from "./opt_multivalue"
 
-// Requests, with `optOut` holding what each carries. The host answers VALIDATE (1, or 0 with
-// the error staged in `optIn`), VALIDATE_INPUT (whether the pipeline's input validates) and
+// Requests, with `optOut` holding what each carries. The host answers VALIDATE (whether the
+// module it carries validates), VALIDATE_INPUT (whether the pipeline's input validates) and
 // WASM_OPT (1 with the result staged); every other request is answered 0.
 const RQ_DONE = 0
-const RQ_PRINT = 1
 const RQ_VALIDATE = 2
 const RQ_VALIDATE_INPUT = 3
 const RQ_MOVES = 4
-const RQ_DUMP_INLINE = 5
 const RQ_DUMP_FLAT = 6
 const RQ_DUMP_MV = 7
 const RQ_DUMP_ESCAPE = 8
@@ -58,20 +38,13 @@ const RQ_WASM_OPT = 9
 const RQ_ERROR = 10
 
 // `optPipeStart`'s option bits, one per flag or variable the host reads.
-const O_NO_INLINE = 1
-const O_INLINE_EXPLAIN = 2
-const O_REBOX = 4
-const O_SPILL = 8
 const O_NO_FLAT = 16
 const O_NO_MV = 32
-const O_MV_EXPLAIN = 64
-const O_MV_FAULT = 128
 const O_ROUNDTRIP = 256
 const O_ROUNDTRIP_FAULT = 512
 const O_MAP = 1024
 const O_NAMES = 2048
 const O_STABLE = 4096
-const O_DUMP_INLINE = 8192
 const O_DUMP_FLAT = 16384
 const O_DUMP_MV = 32768
 const O_DUMP_ESCAPE = 65536
@@ -87,84 +60,48 @@ const ESCAPE_INLINE_PASSES = [
 ]
 
 // Where the pipeline is, by the step it runs next.
-const P_START = 0
-const P_CENSUS = 1
-const P_REWRITE = 2
-const P_REWRITE_CHECKED = 3
-const P_FLAT = 4
-const P_FLAT_STEP = 5
-const P_FLAT_CHECKED = 6
-const P_FLAT_MV_CHECKED = 7
-const P_APPLY = 8
-const P_MV = 9
-const P_MV_GOT = 10
-const P_MV_RUN = 11
-const P_MV_CHECKED = 12
-const P_ESCAPE = 13
-const P_ESCAPE_RESTORE = 14
-const P_ARGV = 15
-const P_CHUNK = 16
-const P_CHUNK_CHECKED = 17
-const P_END = 18
+const P_FLAT = 0
+const P_FLAT_CHECKED = 1
+const P_MV = 2
+const P_MV_CHECKED = 3
+const P_ESCAPE = 4
+const P_ESCAPE_RESTORE = 5
+const P_CHUNK = 6
+const P_CHUNK_CHECKED = 7
+const P_ARGV = 8
+const P_END = 9
 
 let pc = P_END
 let rung = 1
 let lowMemory = 0
 let opts = 0
-let fault = 0
 let cur: u8[] = []
 let argvOut: u8[] = []
-let inputValid = -1
-let mvValid = false
-let chunkOut: u8[] = []
-let chunkMoves: u8[] = []
+// A step's module and its moves, until the module validates.
+let stepOut: u8[] = []
+let stepMoves: u8[] = []
 
 // The requests not yet handed over, oldest first.
 let qCode: i32[] = []
 let qData: u8[][] = []
 let qHead = 0
 
-// The record-field step's answer, and the list-flattening step's.
-let fChanged = false
-let fOut: u8[] = []
-let fMoves: u8[] = []
-let fLog: u8[] = []
-let fSum: u8[] = []
-let flOut: u8[] = []
-let flLog: u8[] = []
-let flHeld: i32[] = []
-let flParams: i32[] = []
-let mvOut: u8[] = []
-let mvMoves: u8[] = []
-let mvLog: u8[] = []
-let stepMoves: u8[] = []
-let stepFields = false
-let stepFlat = false
-
 // Starts the chain on the staged module. `rung` is 1 for `-O` and 3 for `-O3`, `low` the
-// `--low-memory-unused` bytes (0 for none), `options` the `O_*` bits and `inlineFault` the
-// `$VL_INLINE_FAULT` number. Answers the first request.
-export function optPipeStart(
-  r: i32,
-  low: i32,
-  options: i32,
-  inlineFault: i32,
-): i32 {
+// `--low-memory-unused` bytes (0 for none) and `options` the `O_*` bits. Answers the first
+// request.
+export function optPipeStart(r: i32, low: i32, options: i32): i32 {
   rung = r
   lowMemory = low
   opts = options
-  fault = inlineFault
   cur = optInBytes()
   argvOut = []
-  inputValid = -1
-  fChanged = false
-  stepFields = false
-  stepFlat = false
-  pc = P_START
   qCode = []
   qData = []
   qHead = 0
-  advance(0)
+  if roundTrip(cur, "the emitted module") {
+    ask(RQ_VALIDATE_INPUT, [])
+    pc = P_FLAT
+  }
   return next()
 }
 
@@ -179,9 +116,9 @@ export function optPipeResume(answer: i32): i32 {
 }
 
 // `optPipeStart` and `optPipeResume` over module or answer bytes `b`, for a driver in the seed.
-export function optPipeStartOf(b: u8[], r: i32, low: i32, o: i32, f: i32): i32 {
+export function optPipeStartOf(b: u8[], r: i32, low: i32, o: i32): i32 {
   optInSet(b)
-  return optPipeStart(r, low, o, f)
+  return optPipeStart(r, low, o)
 }
 
 export function optPipeResumeOf(answer: i32, b: u8[]): i32 {
@@ -222,10 +159,6 @@ function fail(msg: u8[]) {
   pc = P_END
 }
 
-function print(log: u8[]) {
-  if log.length > 0 { ask(RQ_PRINT, log) }
-}
-
 // Runs steps from `pc` until one waits for an answer or the chain ends.
 function advance(answer: i32) {
   let a = answer
@@ -238,23 +171,9 @@ function advance(answer: i32) {
 
 // One step; true when it left a request that needs an answer, or ended the chain.
 function runStep(a: i32): boolean {
-  if pc == P_START { return start() }
-  if pc == P_CENSUS { return census() }
-  if pc == P_REWRITE { return rewrite(a) }
-  if pc == P_REWRITE_CHECKED { return rewriteChecked(a) }
-  if pc == P_FLAT { return flat() }
-  if pc == P_FLAT_STEP { return flatStep() }
+  if pc == P_FLAT { return flat(a) }
   if pc == P_FLAT_CHECKED { return flatChecked(a) }
-  if pc == P_FLAT_MV_CHECKED { return flatMvChecked(a) }
-  if pc == P_APPLY { return apply() }
   if pc == P_MV { return mv() }
-  if pc == P_MV_GOT {
-    inputValid = a
-    mvValid = a == 1
-    pc = P_MV_RUN
-    return false
-  }
-  if pc == P_MV_RUN { return mvRun() }
   if pc == P_MV_CHECKED { return mvChecked(a) }
   if pc == P_ESCAPE { return escape() }
   if pc == P_ESCAPE_RESTORE { return escapeRestore() }
@@ -267,361 +186,54 @@ function runStep(a: i32): boolean {
   return true
 }
 
-function start(): boolean {
-  if !roundTrip(cur, "the emitted module") { return true }
-  pc = if on(O_NO_INLINE) { P_MV } else { P_CENSUS }
-  return false
-}
-
-// The inline-record step's census; a module it rules out goes straight to the multi-value step.
-function census(): boolean {
+// The list-flattening step. An input that does not validate skips it and the multi-value step.
+function flat(valid: i32): boolean {
+  pc = if valid == 1 { P_MV } else { P_ESCAPE }
+  if valid != 1 || on(O_NO_FLAT) { return false }
   optInSet(cur)
-  const explain = on(O_INLINE_EXPLAIN)
-  if (
-    optInline(if explain { 1 } else { 0 }, if fault == 1 { 1 } else { 0 })
-    != 1
-  ) {
-    if explain { print(optOutBytes()) }
-    pc = P_MV
-    return false
-  }
-  ask(RQ_VALIDATE_INPUT, [])
-  pc = P_REWRITE
-  return true
-}
-
-// The record-field step, on an input that validates.
-function rewrite(valid: i32): boolean {
-  inputValid = valid
-  fChanged = false
-  fLog = []
-  pc = P_FLAT
-  if valid != 1 { return false }
-  optInSet(cur)
-  const changed = optInlineRewrite(
-    if on(O_STABLE) { 1 } else { 0 },
-    if on(O_REBOX) { 1 } else { 0 },
-    if on(O_SPILL) { 1 } else { 0 },
-    1,
-    fault,
-  )
-  fOut = optOutBytes()
+  if optFlatten(if on(O_STABLE) { 1 } else { 0 }) != 1 { return false }
+  stepOut = optOutBytes()
   optInlineMoves()
-  fMoves = optOutBytes()
-  optInlineExplain()
-  fLog = copyOf(optOutBytes())
-  optInlineSummary()
-  fSum = optOutBytes()
-  if changed != 1 { return false }
-  ask(RQ_VALIDATE, fOut)
-  pc = P_REWRITE_CHECKED
-  return true
+  return check(P_FLAT_CHECKED)
 }
 
-function rewriteChecked(valid: i32): boolean {
-  if valid == 1 {
-    copyBytes(fLog, fSum, 0, fSum.length)
-    fChanged = true
-  } else {
-    putText(
-      fLog,
-      "inline-explain: step abandoned: its output does not validate: ",
-    )
-    appendError(fLog)
-  }
-  pc = P_FLAT
-  return false
-}
-
-// The list-flattening step's scan, on the record-field step's input and then its output.
-function flat(): boolean {
-  const explain = on(O_INLINE_EXPLAIN)
-  if explain { print(fLog) }
-  const silent = fLog.length == 0 && !fChanged
-  const stable = if on(O_STABLE) { 1 } else { 0 }
-  const valid = fChanged || inputValid == 1
-  optInSet(cur)
-  const gate = optInlineFlatScan(
-    stable,
-    if valid { 1 } else { 0 },
-    if fChanged { 0 } else { 1 },
-  )
-  if gate <= 1 {
-    if explain && silent {
-      const line: u8[] = []
-      putText(line, "inline-explain: step skipped: ")
-      if gate == 0 {
-        const why = optOutBytes()
-        copyBytes(line, why, 0, why.length)
-      } else {
-        putText(
-          line,
-          "no struct field or array element holds a leaf record (1 to ",
-        )
-        putDec(line, MV_RECORD_MAX_FIELDS)
-        putText(line, " numeric fields)")
-      }
-      line.push(10)
-      print(line)
-    }
-    return fieldsOnly()
-  }
-  if gate == 2 || on(O_NO_FLAT) { return fieldsOnly() }
-  if fChanged {
-    optInSet(fOut)
-    if optInlineFlatScan(stable, 1, 1) != 3 { return fieldsOnly() }
-  }
-  pc = P_FLAT_STEP
-  return false
-}
-
-// The record-field step's answer alone, when no list is flattened.
-function fieldsOnly(): boolean {
-  if fChanged {
-    cur = fOut
-    stepMoves = fMoves
-    stepFields = true
-    stepFlat = false
-    pc = P_APPLY
-  } else {
-    pc = P_MV
-  }
-  return false
-}
-
-function flatStep(): boolean {
-  const changed = optInlineFlatStep(
-    if on(O_REBOX) { 1 } else { 0 },
-    if on(O_SPILL) { 1 } else { 0 },
-    if fault == 4 { 4 } else { 0 },
-  )
-  flOut = optOutBytes()
-  optInlineExplain()
-  flLog = optOutBytes()
-  if changed != 1 {
-    if on(O_INLINE_EXPLAIN) { print(flLog) }
-    return fieldsOnly()
-  }
-  ask(RQ_VALIDATE, flOut)
-  pc = P_FLAT_CHECKED
-  return true
-}
-
-// A flattening that validates, checked against what the multi-value step takes apart.
 function flatChecked(valid: i32): boolean {
-  if valid != 1 {
-    if on(O_INLINE_EXPLAIN) {
-      const log = copyOf(flLog)
-      putText(
-        log,
-        "inline-explain: flattening abandoned: its output does not validate: ",
-      )
-      appendError(log)
-      print(log)
-    }
-    return fieldsOnly()
-  }
-  optInlineFlatRelied()
-  const s = optOutBytes()
-  const c = wcNew(s, 0, s.length)
-  flHeld = readTriples(c)
-  flParams = readTriples(c)
-  if c.failed || c.pos != s.length {
-    const msg: u8[] = []
-    putText(
-      msg,
-      "the compiler's optInlineFlatRelied wrote a stream it cannot read",
-    )
-    fail(msg)
-    return true
-  }
-  if flHeld.length == 0 && flParams.length == 0 { return flatDone() }
-  optInSet(flOut)
-  if optMultivalue(0, 1) != 1 { return flatUnfree(false) }
-  let out = optOutBytes()
-  if on(O_MV_FAULT) {
-    out = copyOf(out)
-    out.push(0xff)
-  }
-  ask(RQ_VALIDATE, out)
-  pc = P_FLAT_MV_CHECKED
-  return true
-}
-
-function flatMvChecked(valid: i32): boolean { return flatUnfree(valid == 1) }
-
-// Counts whole every flattened array whose free reads the multi-value step leaves boxed, and
-// plans the step again; `took` false when that step would leave the module alone.
-function flatUnfree(took: boolean): boolean {
-  const locals: i32[][] = []
-  const pairs: i32[] = []
-  if took {
-    optMultivalueScalarized()
-    const s = optOutBytes()
-    const c = wcNew(s, 0, s.length)
-    const nb = wcU32(c)
-    let b = 0
-    while b < nb && !c.failed {
-      const ls: i32[] = []
-      const n = wcU32(c)
-      let k = 0
-      while k < n && !c.failed {
-        ls.push(wcU32(c))
-        k = k + 1
-      }
-      locals.push(ls)
-      b = b + 1
-    }
-    const np = wcU32(c)
-    let k = 0
-    while k < np && !c.failed {
-      pairs.push(wcU32(c))
-      pairs.push(wcU32(c))
-      k = k + 1
-    }
-    if c.failed || c.pos != s.length {
-      const msg: u8[] = []
-      putText(
-        msg,
-        "the compiler's optMultivalueScalarized wrote a stream it cannot read",
-      )
-      fail(msg)
-      return true
-    }
-  }
-  let any = false
-  let i = 0
-  while i + 2 < flHeld.length {
-    const bi = flHeld[i + 1]
-    if (
-      !(took
-        && bi >= 0
-        && bi < locals.length
-        && i32ListHas(locals[bi], flHeld[i + 2]))
-    ) {
-      optInlineFlatUnfree(flHeld[i])
-      any = true
-    }
-    i = i + 3
-  }
-  i = 0
-  while i + 2 < flParams.length {
-    if !(took && i32PairsHas(pairs, flParams[i + 1], flParams[i + 2])) {
-      optInlineFlatUnfree(flParams[i])
-      any = true
-    }
-    i = i + 3
-  }
-  if any {
-    pc = P_FLAT_STEP
-    return false
-  }
-  return flatDone()
-}
-
-function flatDone(): boolean {
-  optInlineSummary()
-  const sum = optOutBytes()
-  if on(O_INLINE_EXPLAIN) {
-    const log = copyOf(flLog)
-    copyBytes(log, sum, 0, sum.length)
-    print(log)
-  }
-  optInlineMoves()
-  const second = optOutBytes()
-  if fChanged {
-    const both = composeMoves(fMoves, second)
-    if both.length == 0 {
-      const msg: u8[] = []
-      putText(
-        msg,
-        "the compiler's optInlineMoves wrote a stream it cannot read",
-      )
-      fail(msg)
-      return true
-    }
-    stepMoves = both
-  } else {
-    stepMoves = second
-  }
-  cur = flOut
-  stepFields = fChanged
-  stepFlat = true
-  pc = P_APPLY
-  return false
-}
-
-// The inline-record step's module goes on: its moves for a source map, and its dumps.
-function apply(): boolean {
-  if on(O_MAP) { ask(RQ_MOVES, stepMoves) }
-  if stepFields && on(O_DUMP_INLINE) { ask(RQ_DUMP_INLINE, cur) }
-  if stepFlat && on(O_DUMP_FLAT) { ask(RQ_DUMP_FLAT, cur) }
   pc = P_MV
+  if took(valid) && on(O_DUMP_FLAT) { ask(RQ_DUMP_FLAT, cur) }
   return false
 }
 
-// The multi-value step, told whether its input validates: an inline-record step's output
-// did, and the pipeline's input is the host's to say.
+// The multi-value step.
 function mv(): boolean {
-  if on(O_NO_MV) {
-    pc = P_ESCAPE
-    return false
-  }
-  if stepFields || stepFlat || inputValid >= 0 {
-    mvValid = stepFields || stepFlat || inputValid == 1
-    pc = P_MV_RUN
-    return false
-  }
-  ask(RQ_VALIDATE_INPUT, [])
-  pc = P_MV_GOT
-  return true
-}
-
-function mvRun(): boolean {
+  pc = P_ESCAPE
+  if on(O_NO_MV) { return false }
   optInSet(cur)
-  const explain = on(O_MV_EXPLAIN)
-  const changed = optMultivalue(
-    if explain { 1 } else { 0 },
-    if mvValid { 1 } else { 0 },
-  )
-  mvOut = optOutBytes()
+  if optMultivalue() != 1 { return false }
+  stepOut = optOutBytes()
   optMultivalueMoves()
-  mvMoves = optOutBytes()
-  optMultivalueExplain()
-  mvLog = copyOf(optOutBytes())
-  if changed != 1 {
-    print(mvLog)
-    pc = P_ESCAPE
-    return false
-  }
-  if on(O_MV_FAULT) {
-    mvOut = copyOf(mvOut)
-    mvOut.push(0xff)
-  }
-  ask(RQ_VALIDATE, mvOut)
-  pc = P_MV_CHECKED
-  return true
+  return check(P_MV_CHECKED)
 }
 
 function mvChecked(valid: i32): boolean {
-  if valid != 1 {
-    if on(O_MV_EXPLAIN) {
-      putText(
-        mvLog,
-        "mv-explain: step abandoned: its output does not validate: ",
-      )
-      appendError(mvLog)
-    }
-    print(mvLog)
-    pc = P_ESCAPE
-    return false
-  }
-  print(mvLog)
-  cur = mvOut
-  if on(O_MAP) { ask(RQ_MOVES, mvMoves) }
-  if on(O_DUMP_MV) { ask(RQ_DUMP_MV, cur) }
   pc = P_ESCAPE
+  if took(valid) && on(O_DUMP_MV) { ask(RQ_DUMP_MV, cur) }
   return false
+}
+
+// Asks for a step's output to be validated, with `then` taking the answer.
+function check(then: i32): boolean {
+  stepMoves = optOutBytes()
+  ask(RQ_VALIDATE, stepOut)
+  pc = then
+  return true
+}
+
+// Goes on with a step's module when it validates, and else with the step's input.
+function took(valid: i32): boolean {
+  if valid != 1 { return false }
+  cur = stepOut
+  if on(O_MAP) { ask(RQ_MOVES, stepMoves) }
+  return true
 }
 
 // The escape step: the chosen callees named apart, one `wasm-opt` run inlining them.
@@ -692,24 +304,15 @@ function chunk(): boolean {
   if on(O_ENGINE_WASMTIME) || on(O_NO_CHUNK) { return false }
   optInSet(cur)
   if optChunk() != 1 { return false }
-  chunkOut = copyOf(optOutBytes())
+  stepOut = optOutBytes()
   optChunkMoves()
-  chunkMoves = copyOf(optOutBytes())
-  ask(RQ_VALIDATE, chunkOut)
-  pc = P_CHUNK_CHECKED
-  return true
+  return check(P_CHUNK_CHECKED)
 }
 
 // A chunked module that does not validate is dropped, and the chain goes on with its input.
 function chunkChecked(valid: i32): boolean {
   pc = P_ARGV
-  if valid != 1 {
-    optChunkClear()
-    return false
-  }
-  cur = chunkOut
-  optRungChunks(true, optChunkSet())
-  if on(O_MAP) { ask(RQ_MOVES, chunkMoves) }
+  if took(valid) { optRungChunks(true, optChunkSet()) } else { optChunkClear() }
   return false
 }
 
@@ -769,102 +372,6 @@ function roundTrip(b: u8[], what: string): boolean {
   return false
 }
 
-// Appends the validator's error the host staged, and a newline.
-function appendError(log: u8[]) {
-  const e = optInBytes()
-  copyBytes(log, e, 0, e.length)
-  log.push(10)
-}
-
-// A count, then that many triples, flat; the cursor fails on a short stream.
-function readTriples(c: WasmCursor): i32[] {
-  const out: i32[] = []
-  const n = wcU32(c)
-  let k = 0
-  while k < n && !c.failed {
-    out.push(wcU32(c))
-    out.push(wcU32(c))
-    out.push(wcU32(c))
-    k = k + 1
-  }
-  return out
-}
-
-// The record-field step's body moves carried through the list-flattening step's: each op's
-// output offset placed again by the second step's moves of the same body. Empty when either
-// stream does not read.
-function composeMoves(first: u8[], second: u8[]): u8[] {
-  const none: u8[] = []
-  const a = wcNew(first, 0, first.length)
-  const b = wcNew(second, 0, second.length)
-  const na = wcU32(a)
-  const nb = wcU32(b)
-  const bodies: u8[][] = []
-  let k = 0
-  while k < na && !a.failed {
-    const body: u8[] = []
-    putUleb(body, wcU32(a))
-    putUleb(body, wcU32(a))
-    const pairs = wcU32(a)
-    const olds: i32[] = []
-    const news: i32[] = []
-    let p = 0
-    while p < pairs && !a.failed {
-      olds.push(wcU32(a))
-      news.push(wcU32(a))
-      p = p + 1
-    }
-    const bOld: i32[] = []
-    const bNew: i32[] = []
-    if k < nb {
-      wcU32(b)
-      wcU32(b)
-      const bp = wcU32(b)
-      p = 0
-      while p < bp && !b.failed {
-        bOld.push(wcU32(b))
-        bNew.push(wcU32(b))
-        p = p + 1
-      }
-    }
-    putUleb(body, olds.length)
-    let i = 0
-    while i < olds.length {
-      putUleb(body, olds[i])
-      putUleb(body, place(bOld, bNew, news[i]))
-      i = i + 1
-    }
-    bodies.push(body)
-    k = k + 1
-  }
-  if a.failed || b.failed || a.pos != first.length || b.pos != second.length {
-    return none
-  }
-  const out: u8[] = []
-  const n = if na < nb { na } else { nb }
-  putUleb(out, n)
-  let i = 0
-  while i < n && i < bodies.length {
-    copyBytes(out, bodies[i], 0, bodies[i].length)
-    i = i + 1
-  }
-  return out
-}
-
-// An input offset as the body's output offset: the op it falls in moved as a whole.
-function place(olds: i32[], news: i32[], off: i32): i32 {
-  if olds.length == 0 || news.length != olds.length { return off }
-  let lo = 0
-  let hi = olds.length
-  while lo < hi {
-    const mid = (lo + hi) / 2
-    if olds[mid] <= off { lo = mid + 1 } else { hi = mid }
-  }
-  const i = if lo < 1 { 0 } else { lo - 1 }
-  const d = off - olds[i]
-  return news[i] + (if d > 0 { d } else { 0 })
-}
-
 // Where the code section's payload starts, or -1 when the module has none or does not read.
 function codeStart(b: u8[]): i32 {
   if b.length < 8 { return -1 }
@@ -877,10 +384,4 @@ function codeStart(b: u8[]): i32 {
     c.pos = c.pos + size
   }
   return -1
-}
-
-function copyOf(b: u8[]): u8[] {
-  const out: u8[] = []
-  copyBytes(out, b, 0, b.length)
-  return out
 }
