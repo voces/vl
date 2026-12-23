@@ -703,12 +703,13 @@ print(isStrings(pick(true))) // prints false
 
 In the then arm of a test it passes, an open list, `Map()` or `Set()` ([T7.2](#t7-2)) is read at
 the tested type. There, even giving it another name fixes its type to the tested one, as does
-writing to it, passing, returning, storing or comparing it, adding to it or joining it. Uses outside such arms decide first: a
-test of another type then never matches, and its arm fixes nothing. Two arms that need different
-types are refused. Only looking into it (`.length`, an index, a `for`, a built-in method that
-does not write it) fixes nothing. `x.f()` hands `x` to `f` as `f(x)` does
-([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter does all this at each call,
-to the collection that call hands it, directly or inside a list.
+writing to it, passing, returning, storing or comparing it, adding to it or joining it. Uses
+outside such arms decide first: a test of a type that shares no value with the one they fixed then
+never matches, and no arm fixes anything. Two arms that need different types are refused. Only
+looking into it (`.length`, an index, a `for`, a built-in method that does not write it) fixes
+nothing. `x.f()` hands `x` to `f` as `f(x)` does ([E11.4](expressions.md#e11-4)). A test of an
+un-annotated parameter does all this at each call, to the collection that call hands it, directly
+or inside a list.
 
 ```vl
 const s = Set()
@@ -739,7 +740,7 @@ print(xs.length) // prints 1
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
 > that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: a later write, `+`, `==` or join of a type other than the one an arm fixed is refused or leaves the arm's type; `x.f()` in an arm fixes nothing and loses what `f` writes, and a spread fixes the type; and once an open list or `Map()` has a second name (`const copy = xs`), using `xs` at a type other than `i32` is refused, and `xs is T[]` can be false.
+> Status: partial: a later write, `+`, `==`, join or typed place of a type other than the one an arm fixed is refused or leaves the arm's type; two arms of different types are accepted where separate calls reach them or the later type is within the first; `pop`, `clear` and `delete` in an arm fix nothing, `x.f()` in one fixes nothing and loses what `f` writes, and a spread fixes the type; and once an open list or `Map()` has a second name (`const copy = xs`), a write, `+` or `==` on `xs` at an element or value type other than `i32`, or such a `Map()` in a typed place, is refused, and a test of `xs` at another type can be false.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.

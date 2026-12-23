@@ -60,15 +60,18 @@ map-only rule beside a list rule would be two producers of one fact.
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run.
 5. An empty literal's element is a hole its uses pin: a write, a typed place, or a join, `+` or
-   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`), a later value stored
-   in the same map, list or field included (`compiler/check_assignable.vl:storeFillSlot`). One
-   nothing pins is pinned to the open element (`compiler/check_types.vl:openElemTy`): a binding only
-   read where it is declared, any other at the program's end, and a type parameter nothing else binds
-   at its call. The open element lays out and prints as `i32`; `tyElemOf`, `tyKeyOf` and `tyValOf`
-   read it as `i32`, and only `tyElemRaw`, `tyKeyRaw` and `tyValRaw` tell it apart. Their readers
-   are the `is` rules (`isOpenMemberOf`, `isTestedAt`), the instance key (`unwrittenMark`,
-   `bindGenWalk`), the copies of an element between linked rows, and a write or typed use after the
-   default, which fixes the element at `i32` (`noteRowWritten`, `constrainEmpty`).
+   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`), a later value a push,
+   a map `set` or an index store puts in the same slot included
+   (`compiler/check_assignable.vl:storeFillSlot`). One nothing pins is pinned to the open element
+   (`compiler/check_types.vl:openElemTy`): a binding only read where it is declared, any other at
+   the program's end, and a call's argument nothing else binds there
+   (`compiler/check_narrow_flow.vl:defaultCallRow`, whose open map key is a string, as the
+   elaboration closes a hole's). The open element lays out and prints as `i32`; `tyElemOf`,
+   `tyKeyOf` and `tyValOf` read it as `i32`, and only `tyElemRaw`, `tyKeyRaw` and `tyValRaw` tell
+   it apart. Their readers are the `is` rules (`isOpenMemberOf`, `isTestedAt`), the instance key
+   (`unwrittenMark`, `bindGenWalk`), the copies of an element between linked rows, and a write or
+   typed use after the default, which fixes the element at `i32` (`noteRowWritten`,
+   `constrainEmpty`).
 6. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit

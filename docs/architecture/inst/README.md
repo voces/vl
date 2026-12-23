@@ -281,7 +281,10 @@ define an instance.
   at the row unless a `return` reads that literal's parameter
   (`compiler/check_bind_adopt.vl:callBindKeyTysAt`). Each argument of a mixed row held at another
   row than its parameter's type at the key is a `$rep.<i>` storage entry at that row.
-- **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
+- **Liveness is each test's verdict at the key.** The checker marks an arm dead for the whole program
+  (`compiler/check_side_rows.vl:deadArmNote`) only where every instance agrees: never for a test of
+  a list, map or set each instance or call solves apart
+  (`compiler/check_narrow_flow.vl:rowSolvedApart`). A test's verdict at key `k` is whether it never
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
   (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`).
