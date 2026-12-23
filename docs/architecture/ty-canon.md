@@ -75,10 +75,8 @@ an index, never by a spelling.
 
 ## How it is checked
 
-- `scripts/render-parse-census.vl` with `scripts/render-parse-budget-baseline.json` and
-  `scripts/render-parse-floors.txt` counts renders and type-string parses in the emitter, a
-  count that may only fall; `tests/vl-scripts/render_parse_budget.test.vl` validates the ratchet
-  against controls.
+- `scripts/arch-ratchets.vl` counts the emitter's renders (`type-renders`) and type-string parses
+  (`type-name-parses`), each allowed only to fall against the change's base.
 - The corpus pins field-order and alias independence by output, for example
   `tests/cases/types/permuted-named-alias-shares-row.vl`.
 
