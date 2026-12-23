@@ -1,5 +1,5 @@
 // `inst_is.vl` — an `is` test's or a `match` type pattern's answer at an instance: the test's one
-// rule (`isTestedAt`) over the template's pattern and the operand's type, both
+// rule (`isTestedAtKey`) over the template's pattern and the operand's type, both
 // at the key. Nothing re-checks the test per instance (inst, "Tests decided per instance").
 
 import { identFromDecl, nodeCopyKeyOr, nodeSrcOf } from "./symbols"
@@ -31,12 +31,11 @@ import { elabDeadNowSet } from "./check_core_state"
 import { fnStmtsPosOf } from "./emit_state"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import { isPatTyIxOf } from "./check_list_union"
-import { isTestMeetOf } from "./check_narrow_flow"
 import {
-  isTestWideOperand,
-  isTestedAt,
+  isFitDecidesAt,
+  isTestedAtKey,
   isVerdictAtKey,
-  settleIsNever,
+  settleListIsNever,
 } from "./check_operators"
 import { cwEnclosingFnOf, cwIxWant } from "./check_write_scan"
 import {
@@ -50,12 +49,7 @@ import {
   elabSubstOpen,
 } from "./emit_elab"
 import { tyHasTyVar } from "./tyquery"
-import {
-  fvaAnnot,
-  instContentFitMsg,
-  isFitDecides,
-  luTyTest,
-} from "./check_annot_resolve"
+import { fvaAnnot, instContentFitMsg, luTyTest } from "./check_annot_resolve"
 import {
   instFitPendChk,
   instFitPendIx,
@@ -67,10 +61,9 @@ import { jtDone } from "./check_join_tail"
 import { luAt, luGrow, luRef } from "./check_list_union"
 import { declareDecl } from "./check_scopes"
 import { hoistParamTys, hoistRetTy } from "./check_fn_decl"
-import { T, TY_BOOL, TY_NEVER, TyArray, mkFuncTy, tyAt } from "./check_types"
+import { T, TY_BOOL, TY_NEVER, mkFuncTy } from "./check_types"
 import { tErr } from "./check_relate_core"
 import { fnDeclIx } from "./check_write_scan"
-import { neverIsArmTest } from "./check_side_rows"
 import { nodePos } from "./fmt_util"
 import { elabErrorNote, elabKeyAt } from "./emit_elab"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
@@ -94,11 +87,7 @@ export function instIsTestAt(ix: i32, k0: i32): i32 {
   // The verdict liveness reads decides `never` at the key, for every reader of the test.
   if instTestVerdictAt(ix, k) == TEST_NEVER { return TY_NEVER }
   const pat = instIsPatAt(ix, k)
-  const obj0 = elabNodeTy(n.isObj, k)
-  const obj = isTestWideOperand(obj0, pat)
-  if pat < 0 || obj < 0 { return -1 }
-  const meet = isTestMeetOf(obj0, pat, n.isVariant)
-  return isTestedAt(obj, pat, meet, k)
+  return isTestedAtKey(elabNodeTy(n.isObj, k), pat, n.isVariant, k)
 }
 
 // Whether `is` test `ix`, or the template test a clone copies, never holds at instance `k0` though
@@ -149,30 +138,24 @@ function instFitDecidesAt(ix: i32, k0: i32): boolean {
   const n = nodeAt(ix)
   if !(n is IsExpr) || n.isFit >= 0 { return false }
   const pat = instIsPatAt(ix, k)
-  const obj = isTestWideOperand(elabNodeTy(n.isObj, k), pat)
-  return pat >= 0 && obj >= 0 && isFitDecides(obj, pat)
+  return isFitDecidesAt(elabNodeTy(n.isObj, k), pat)
 }
 
 // Settles each list test every instance answers false as one no value passes, so the arm it guards
 // is dead in the program, a function made there included.
 export function instIsSettleApart() {
-  for ix in neverIsArmTest.slice(0) {
-    let apart = 0
-    let other = 0
-    for k in instIsOwnKeys(ix) {
-      const pat = instIsPatAt(ix, k)
-      const v = instTestVerdictAt(ix, k)
-      if pat >= 0
-        && tyAt(pat) is TyArray
-        && (v == TEST_APART || v == TEST_NEVER) {
-        apart = apart + 1
-      } else {
-        other = other + 1
-      }
-    }
-    if apart > 0 && other == 0 { settleIsNever(ix) }
+  return settleListIsNever(instIsNeverEverywhere)
+}
+
+// Whether test `ix` has instances and each one's verdict is that no value passes.
+function instIsNeverEverywhere(ix: i32): boolean {
+  let any = false
+  for k in instIsOwnKeys(ix) {
+    const v = instTestVerdictAt(ix, k)
+    if v != TEST_APART && v != TEST_NEVER { return false }
+    any = true
   }
-  return 0
+  return any
 }
 
 // Makes an instance's liveness read each test's verdict at the key, and the checker and mono
