@@ -162,14 +162,13 @@ of its holes.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
-   again until no fewer remain. A member whose round holds the result its own call read (`{ n: n,
-   next: chain(n - 1) }`), whole or as a test, a `??` or a join left it, is closed on itself once
-   (`compiler/check_self_held.vl:tyKnot`), at the record, union or function that holds it, and walks
-   over types stop at each of the three met again. It is refused at its name where only lists, maps
-   or `null` hold it, where a round moves it again, or where it nests deeper twice running and holds
-   no such part. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`)
-   is cut where it meets the same term again under its own leaves, keyed by the term's row, and no
-   memo keeps an answer the cut was under.
+   again until no fewer remain. A member whose round holds the result its own call read, whole or as
+   a test, a `??` or a join left it, is closed on itself once (`compiler/check_self_held.vl:tyKnot`)
+   at the record, union or function that holds it; walks over types stop at those three met again.
+   It is refused where none holds it, where a round moves it again, or where it nests deeper twice
+   running. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`) is
+   cut where it meets the same term again under its own leaves, keyed by the term's row, and no memo
+   keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
@@ -297,12 +296,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 
 ## Entry points
 
-- `compiler/check_infer_groups.vl:inferCycleMembers`: the recursion groups among un-annotated
-  functions.
+- `compiler/check_infer_groups.vl:inferCycleMembers`: the un-annotated recursion groups.
 - `compiler/check_fn_decl.vl:inferGroupFixpoint`: settles a recursion group's inferred returns.
-- `compiler/check_self_held.vl:tyKnot`: closes a result that holds its own call's result.
-- `compiler/check_fn_decl.vl:checkFuncDeclNode`: checks a declaration's body once, recording its
-  bounds.
+- `compiler/check_fn_decl.vl:checkFuncDeclNode`: checks a body once, recording its bounds.
 - `compiler/check_iface.vl:bndPush`: the one writer of a bound.
 - `compiler/check_assignable.vl:ifaceSolveAt`: solves a callee's bounds at a call.
 - `compiler/elab_stub.vl:elabStubArgsPrime`: keys uncalled hole-function arguments at the stub.
@@ -318,36 +314,35 @@ A call through a function held anywhere in an argument (a list element, an itera
 field, at any depth) keyed at another result than the same call gets through the function passed
 directly; a literal binding pinned beside one call reading a join of the holder's other calls. A
 hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a result that grows by its own call, on a recursion whose
-bindings grow, or on a bound whose relation re-enters the solve that consults it. A call that
-infers, or bounds as self-recursion, a declaration other than the one its scope resolves, such as a
-nested function sharing its encloser's name. An index read or store through a hole whose pin is
-indexed answering no type, or another type than the concrete index site at that receiver. A call
-through a hole read at two argument shapes, as a lambda forwarding its parameter to it is, typed at
-one result variable. A literal delivered at a destination derived from a parameter hole (a hole
-call's parameter, a `.push` argument on a hole receiver, an argument at a generic's variable a hole
-argument's part binds) built at another width than the direct spelling builds it at each pin, or two
-calls whose shapes differ only by a width the callee's binding decides keyed apart. A body hole and
-a later number at one type parameter bound by which argument came last, rather than by T9.6 at each
-pin. A free call's structured parameter at a body hole bound by a later argument rather than at the
-hole's parts. An operator's or `??`'s result over a number literal operand computed at a pin at
-another width than the literal takes beside the pinned operand, as the direct spelling computes it.
-A float intrinsic's result over a hole operand, beside a hole, a literal or a concrete operand,
-computed at a pin at another width than the direct spelling computes it at those operands. A join of
-arms over a parameter, in any join form, typed at an instance otherwise than the concrete join of
-its arms' types at that pin. An empty list a body's text joins, fixed by the types one call gives
-that body.
+re-check. A check that does not end on a result or bindings that grow by a recursion, or on a bound
+whose relation re-enters the solve that consults it. A call that infers, or bounds as
+self-recursion, a declaration other than the one its scope resolves, such as a nested function
+sharing its encloser's name. An index read or store through a hole whose pin is indexed answering no
+type, or another type than the concrete index site at that receiver. A call through a hole read at
+two argument shapes, as a lambda forwarding its parameter to it is, typed at one result variable. A
+literal delivered at a destination derived from a parameter hole (a hole call's parameter, a `.push`
+argument on a hole receiver, an argument at a generic's variable a hole argument's part binds) built
+at another width than the direct spelling builds it at each pin, or two calls whose shapes differ
+only by a width the callee's binding decides keyed apart. A body hole and a later number at one type
+parameter bound by which argument came last, rather than by T9.6 at each pin. A free call's
+structured parameter at a body hole bound by a later argument rather than at the hole's parts. An
+operator's or `??`'s result over a number literal operand computed at a pin at another width than
+the literal takes beside the pinned operand, as the direct spelling computes it. A float intrinsic's
+result over a hole operand, beside a hole, a literal or a concrete operand, computed at a pin at
+another width than the direct spelling computes it at those operands. A join of arms over a
+parameter, in any join form, typed at an instance otherwise than the concrete join of its arms'
+types at that pin. An empty list a body's text joins, fixed by the types one call gives that body.
 
 An un-annotated binding no write can reach typed otherwise than its annotated `null` twin, by the
 spelling of its `null`.
 
 ## Status
 
-Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group
-of three, costs a multiple per arm; so does each lambda a group rotates beside its other parameters.
-The other open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
+Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders answer
+part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group of three,
+costs a multiple per arm; so does each lambda a group rotates beside its other parameters. The other
+open defects are the known cases that name this mechanism: `grep -rl "^// Mechanism: hole-infer$"
+tests/cases/known`.
 
 ## Open questions
 
