@@ -8204,7 +8204,7 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
     }
     return false
   }
-  const x = listOriginExpr(expr)
+  const x = if mapIsViewed(src, dst) { -1 } else { listOriginExpr(expr) }
   // A list literal a `const` names is built at its own type, so a mutable list sharing it cannot
   // read a function set's elements at a closed function type.
   if (
@@ -8250,8 +8250,14 @@ function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
   if sn < 0 || dn < 0 || sn == dn || i32PairsHas(seen, sn, dn) { return false }
   seen.push(sn)
   seen.push(dn)
+  if mapIsViewed(sn, dn) { return listWidenWalk(-1, sn, dn, 8) }
   const s = tyAt(sn)
   const d = tyAt(dn)
+  if s is TyUnion {
+    for m in s.uMembers {
+      if mapIsViewed(m, dn) && listWidenWalk(-1, m, dn, 8) { return true }
+    }
+  }
   if s is TyArray && d is TyArray {
     return listWidenBuiltMap(x, tyElemOf(s), tyElemOf(d), seen)
   }
@@ -8264,14 +8270,21 @@ function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
   }
   return s is TyMap
     && d is TyMap
-    && builtMapConverts(s, d)
+    && builtValueConverts(tyValOf(s), tyValOf(d))
     && listWidenClaim(x, sn, dn)
 }
 
-// Whether map `s`, already built, is no `d`: a `readonly` one is a view of what the map holds,
-// and a mutable one has each record stored into it judged at the record it declares.
-function builtMapConverts(s: TyMap, d: TyMap): boolean {
-  return if d.mRead == 1 { !mapViewServes(s, d) } else { builtValueConverts(tyValOf(s), tyValOf(d)) }
+// Whether `src`, a map, is delivered to a `readonly` map, alone or as a member of a union: a view
+// of what the map holds, which is judged by its type wherever the map comes from.
+export function mapIsViewed(src: i32, dst: i32): boolean {
+  const sn = nonNullTy(src)
+  const dn = nonNullTy(dst)
+  if sn < 0 || dn < 0 || !(tyAt(sn) is TyMap) { return false }
+  const d = tyAt(dn)
+  if d is TyUnion {
+    return d.uMembers.some((m: i32): boolean => mapIsViewed(sn, m))
+  }
+  return d is TyMap && d.mRead == 1
 }
 
 // Whether `sv`, a value a mutable map already holds, converts to be a `dv`: a function beside
@@ -8283,8 +8296,7 @@ function builtValueConverts(sv: i32, dv: i32): boolean {
   if tyIxIsFunc(sn) { return tyAdmitsNull(dv) && !tyAdmitsNull(sv) }
   const s = tyAt(sn)
   const d = tyAt(dn)
-  if s is TyMap && d is TyMap && d.mRead == 1 { return builtMapConverts(s, d) }
-  if s is TyUnion && d is TyUnion { return unionRecordApart(s, d) }
+  if s is TyMap && d is TyMap && d.mRead == 1 { return !mapViewServes(s, d) }
   let se = -1
   let de = -1
   if s is TyArray && d is TyArray {
@@ -8584,50 +8596,38 @@ function listWidenMap(
 }
 
 // Whether map value `sv` is stored apart from `dv` though both are references: a list whose own
-// element differs, a function beside `null`, or a record storing a field apart. The view has no
-// copy.
+// element differs, a union boxing one, or a function beside `null`. The view has no copy.
 function mapValueConverts(sv: i32, dv: i32): boolean {
   const sn = nonNullTy(sv)
   const dn = nonNullTy(dv)
   if sn < 0 || dn < 0 || sv == dv { return false }
   const s = tyAt(sn)
   const d = tyAt(dn)
-  if s is TyObj { return recStorageFieldOf(sn, dn) != "" }
-  if s is TyUnion && d is TyUnion { return unionRecordApart(s, d) }
   if s is TyArray {
     return d is TyArray
       && (listElemDiffers(tyElemOf(s), tyElemOf(d))
       || mapValueConverts(tyElemOf(s), tyElemOf(d)))
   }
+  if s is TyUnion && d is TyUnion {
+    return s.uMembers.some((m: i32): boolean => boxedListConverts(m, d))
+  }
   return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
 }
 
-// Whether some member of `s` is a record, or a list of one, that every member of `d` accepting it
-// stores apart: the box holds the record at its own storage.
-function unionRecordApart(s: TyUnion, d: TyUnion): boolean {
-  for m in s.uMembers {
-    let apart = false
-    let alike = false
-    for a in d.uMembers {
-      if assignable(m, a) {
-        if listedRecordApart(m, a) { apart = true } else { alike = true }
-      }
+// Whether union member `m` is a list, and each list of union `d` that accepts it stores its
+// elements in another class, so no box of `m` is a box of `d`.
+function boxedListConverts(m: i32, d: TyUnion): boolean {
+  const s = tyAt(m)
+  if !(s is TyArray) { return false }
+  let converts = false
+  for a in d.uMembers {
+    const t = tyAt(a)
+    if t is TyArray && assignable(m, a) {
+      if !containerElemClassDiffers(tyElemOf(s), tyElemOf(t)) { return false }
+      converts = true
     }
-    if apart && !alike { return true }
   }
-  return false
-}
-
-// Whether `a` and `b`, through the lists both are, end at records that store a field apart.
-function listedRecordApart(a: i32, b: i32): boolean {
-  const s = tyAt(nonNullTy(a))
-  const d = tyAt(nonNullTy(b))
-  if s is TyArray && d is TyArray {
-    return listedRecordApart(tyElemOf(s), tyElemOf(d))
-  }
-  return s is TyObj
-    && d is TyObj
-    && recStorageFieldOf(nonNullTy(a), nonNullTy(b)) != ""
+  return converts
 }
 
 // Whether container element `se` read as `de` is a map read at a wider value: a map's view is made

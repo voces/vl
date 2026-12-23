@@ -206,10 +206,12 @@ A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: 
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
 only where both value types share one storage, which `mapViewServes` in
 `compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
-same class the emitter would convert (a list or map of a wider element, a function beside `null`, a
-record storing a field apart). A map whose type nothing wrote is held to the same test
-(`listWidenBuiltMap`). Delivered to a mutable map, its records are left to the store each came in
-by, which is judged at the record the destination declares.
+same class the emitter would convert (a list or map of a wider element, a function beside `null`).
+The record walk (`compiler/check_program.vl:recWidenWalk`) refuses a record storing a field apart.
+Both judge a `readonly` destination by the map's type wherever the map comes from (`mapIsViewed`),
+so a map whose type nothing wrote gets the answer a written one does. Delivered to a mutable map,
+its plain records are left to the store each came in by, which is judged at the record the
+destination declares.
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
