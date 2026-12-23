@@ -517,6 +517,7 @@ import {
   substTyDeep,
   tErr,
   tErrCoded,
+  tyHoleDepth,
   tySubstOpen,
   widenLitTy,
 } from "./check_relate_core"
@@ -1501,7 +1502,7 @@ export function checkAssignableStateReset() {
   igcOwner = []
   igcCur = []
   igcMark = []
-  igcHops = Map()
+  igcDepth = Map()
   igcDone = Map()
   instAllocTablesReset()
   instCopyOpenCall = []
@@ -4108,10 +4109,10 @@ let igcCtx: SubstCtx[] = []
 let igcOwner: i32[] = []
 let igcCur: i32[] = []
 let igcMark: i32[] = []
-// Per argument row a group call moved out, how many group calls it passed. Each puts it on another
-// parameter of the group, so a row past as many as the group has only repeats, or nests a call or
-// a type in itself: the first asks nothing new and `pgrRefusals` answers the second.
-let igcHops: {[i32]: i32} = Map()
+// How deep the types of a row the group calls move out may nest, by row. In a finite set of rows
+// none nests deeper than its first and every parameter's deepest argument together: one past that
+// holds a parameter growing in itself, which `pgrRefusals` answers.
+let igcDepth: {[i32]: i32} = Map()
 // The declarations the real pass has checked, for `instGroupChecked`.
 let igcDone: {[i32]: boolean} = Map()
 
@@ -4154,11 +4155,16 @@ export function instGroupChecked(fn: i32) {
   igcDone[fn] = true
   const others = inferCycleOthers(fn)
   if others.length == 0 { return 0 }
-  let most = 0
-  for m in [fn, ...others] {
-    const f = nodeAt(m)
-    if f is FuncDecl { most = most + f.fnParams.length }
+  const deepest: {[string]: i32} = Map()
+  for at in igcAt {
+    for nm, i in at.bNames {
+      const d = tyHoleDepth(at.bTys[i], Map())
+      if d > (deepest[nm] ?? 0) { deepest[nm] = d }
+    }
   }
+  // Twice each, as a row holds two types.
+  let grow = 0
+  for d in deepest.values() { grow = grow + 2 * d }
   let going = true
   while going {
     going = false
@@ -4174,12 +4180,14 @@ export function instGroupChecked(fn: i32) {
         ifaceSolveDepth = ifaceSolveDepth + 1
         let ci = from
         while ci < n {
-          const hops = igcHops[ci] ?? 0
-          if hops < most && cstrOwnedBy(bndAt(BND_ARG, ci).fn, at.callee) {
+          const row = bndAt(BND_ARG, ci)
+          if cstrOwnedBy(row.fn, at.callee) {
+            const deep = tyHoleDepth(row.on, Map()) + tyHoleDepth(row.a, Map())
+            const most = igcDepth[ci] ?? deep + grow
             let k = bndCount(BND_ARG)
-            argRule(at, ci)
+            if deep <= most { argRule(at, ci) }
             while k < bndCount(BND_ARG) {
-              igcHops[k] = hops + 1
+              igcDepth[k] = most
               k = k + 1
             }
           }

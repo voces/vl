@@ -227,17 +227,15 @@ of its holes.
    other closes at scope end, at its fill or at `null`. A `const` cannot be assigned. The rule covers
    the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
 
-8. **Every solve ends.** A solve that consults itself answers "not decided here" at the inner ask,
-   and no memo keeps an answer found under it: the shape of a call inside its own shape
-   (`compiler/check_relate_core.vl:holeCallShapeMoved`) and an instance's result while that result
-   is being read (`compiler/inst_credit_state.vl:instOnce`). A demand set over a recursion group is
-   finite because its members are compared by structure and not by the row that minted them: a
-   composed instance keys by its bindings' structure and the function set at each place
-   (`compiler/arrow_compose.vl:acAdd`), and a row a group's calls hand on passes no more calls than
-   the group has parameters (`compiler/check_assignable.vl:instGroupChecked`). A walk over a type
-   enters each record and union once. A recursion whose bindings nest in themselves has no finite
-   set of instances: `pgrRefusals` refuses it by name, and nothing composes a refused program's
-   instances.
+8. **A solve ends.** One derivation read twice is one variable: a derived hole is minted once per
+   name and base (`compiler/check_coal.vl:hdMintNamed`), and one substitution answers each hole
+   once (`compiler/check_relate_core.vl:substHoleTy`). A binding that puts a call inside its own
+   shape (`g(g(x))` at `x := g(g(x))`, as a recursion handing it on binds it) closes on no shape,
+   so the call stays the variable it is (`shapeNests`). The rows a recursion group's calls hand on
+   are a finite set unless a parameter grows in itself, and a finite set nests no deeper than the
+   group's deepest arguments together: a deeper row is not handed on
+   (`compiler/check_assignable.vl:instGroupChecked`). A recursion whose bindings grow has no finite
+   set of instances: `pgrRefusals` refuses it by name, and nothing composes its instances.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -326,7 +324,10 @@ spelling of its `null`.
 ## Status
 
 Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. The open defects are the known cases that name this mechanism:
+answer part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group
+of three, costs a multiple per arm; so does each lambda a group rotates beside its other parameters;
+and an un-annotated function returning a record that holds its own call never settles. The other open
+defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions
