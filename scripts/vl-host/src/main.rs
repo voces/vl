@@ -6,6 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::*;
 
+/// `eprintln!` and `eprint!` that drop a write stderr refuses (a closed pipe, a full disk) where
+/// the standard ones panic: the exit code still reports the run.
+macro_rules! eprintln {
+    ($($a:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($a)*))); }};
+}
+macro_rules! eprint {
+    ($($a:tt)*) => {{ let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!($($a)*)); }};
+}
+
 /// The whole-compile file cache (incremental-compilation-design.md S1).
 mod compile_cache;
 mod fn_cache;
@@ -1123,10 +1132,7 @@ fn seed_forms(argv: &[String]) -> Option<Result<()>> {
     }
     at("--cache-dir")?;
     Some(match seed_cache_dir() {
-        Some(d) => {
-            println!("{}", d.display());
-            Ok(())
-        }
+        Some(d) => say(format!("{}\n", d.display())),
         None => Err(Error::msg("no usable seed cache directory (set $VL_SEED_CACHE_DIR, or $HOME)")),
     })
 }
@@ -1148,10 +1154,7 @@ fn seed_cache_files(source: &CompilerSource) -> Result<()> {
         })
         .unwrap_or_default();
     files.sort();
-    for f in files {
-        println!("{}", dir.join(f).display());
-    }
-    Ok(())
+    say(files.iter().map(|f| format!("{}\n", dir.join(f).display())).collect())
 }
 
 /// What `vl std` is told: the resolved std's origin, module count and hash, the embedded copy's
@@ -1257,6 +1260,9 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 if seed_content_key(&bytes) != key {
                     let _ = std::fs::remove_file(format!("{compiler_path}.key"));
                     bail!("the compiler seed `{compiler_path}` changed while this run was loading it; run it again");
+                }
+                if !bytes.starts_with(b"\0asm") {
+                    return Err(loading(Error::msg("it is not a wasm module")));
                 }
                 let module = Module::from_binary(engine, &bytes).map_err(loading);
                 save_fn_cache(engine);
@@ -1754,10 +1760,10 @@ const ROOT_SENTINELS: [&str; 2] = ["vl.json", ".git"];
 fn root_flag() -> &'static str {
     static FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     FLAG.get_or_init(|| {
-        let dir = std::env::args()
+        let dir = std::env::args_os()
             .skip(1)
             .take_while(|a| a != "--")
-            .filter_map(|a| a.strip_prefix("--root=").map(std::path::PathBuf::from))
+            .filter_map(|a| a.to_str()?.strip_prefix("--root=").map(std::path::PathBuf::from))
             .last()
             .unwrap_or_default();
         if dir.as_os_str().is_empty() {
@@ -1846,6 +1852,15 @@ fn read_utf8(path: &std::path::Path) -> Option<String> {
             );
             None
         }
+    }
+}
+
+/// Why `read_utf8` has no text for `path`, asked after it failed.
+fn unread_why(path: &str) -> String {
+    match read_raw(std::path::Path::new(path)).map(String::from_utf8) {
+        Err(e) => e.to_string(),
+        Ok(Err(e)) => format!("not UTF-8 (first invalid byte at offset {})", e.utf8_error().valid_up_to()),
+        Ok(Ok(_)) => "it changed while it was read".to_string(),
     }
 }
 
@@ -2030,10 +2045,26 @@ impl Guest {
         self.call("cliFileCommit", i32::from(text.is_some())).map(|_| ())
     }
 
-    /// Answers `CMD_READ_FILE` for module `path`, its project root first.
-    fn reply_module(&mut self, path: &str) -> Result<()> {
+    /// Answers `CMD_READ_FILE` for module `path`, its project root first; `named` holds the files
+    /// the command line names.
+    fn reply_module(&mut self, path: &str, named: &[String]) -> Result<()> {
         self.stage_module_root(path)?;
-        self.reply(read_module_key(path).as_deref())
+        self.reply_read(path, read_module_key(path).as_deref(), named)
+    }
+
+    fn reply_read(&mut self, path: &str, data: Option<&str>, named: &[String]) -> Result<()> {
+        if data.is_none() && named.iter().any(|n| n == path) {
+            return self.reply_unread(&unread_why(path));
+        }
+        self.reply(data)
+    }
+
+    /// Answers a read of something the user named with why it failed, which a cached result
+    /// does not record, so the run is not stored.
+    fn reply_unread(&mut self, why: &str) -> Result<()> {
+        compile_cache::unrepeatable();
+        self.send("cliResult", why)?;
+        self.call("cliFileCommit", 0).map(|_| ())
     }
 
     /// Answers a command that asks for raw bytes, or "not found".
@@ -2393,9 +2424,8 @@ fn write_sampler(mut g: GuestProfile) {
         return;
     };
     let out_path = &g.out_path;
-    let written = std::fs::File::create(out_path)
-        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
-        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
+    let mut json = Vec::new();
+    let written = p.finish(&mut json).and_then(|()| write_file(out_path, &json));
     match written {
         Ok(()) => eprintln!(
             "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
@@ -3318,10 +3348,6 @@ static PROGRAM_ARGS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 /// Whether `__io_read__` reads this process's stdin: set by `vl run` alone; otherwise every read
 /// is the end of input.
 static PROGRAM_STDIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn set_program_args(args: &[String]) {
-    *PROGRAM_ARGS.lock().unwrap() = args.iter().map(|a| a.as_bytes().to_vec()).collect();
-}
 
 /// The module's own `u8[]` wrapper struct, `{ (ref <i8 array>), i32, i32 }`, and its backing
 /// array, from the first import signature that mentions one; `None` when none does.
@@ -5022,13 +5048,12 @@ fn program_engine(req: &RunReq) -> Result<Engine> {
 /// `vl run`'s program, as its session's `CMD_RUN` asked, with the arguments after `--`
 /// (`after_dash`) appended to the parse's. The program's
 /// print output goes to this process's stdout, so stdout is what `--color=auto` asks about.
-fn serve_run(req: RunReq, after_dash: &[String]) -> Result<()> {
+fn serve_run(req: RunReq, after_dash: Vec<Vec<u8>>) -> Result<()> {
     use std::io::IsTerminal;
     PROGRAM_STDIN.store(true, Ordering::Relaxed);
     let args = req.stage_externs();
-    let mut program_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    program_args.extend(after_dash.iter().cloned());
-    set_program_args(&program_args);
+    let args = args.iter().map(|a| a.as_bytes().to_vec());
+    *PROGRAM_ARGS.lock().unwrap() = args.chain(after_dash).collect();
     let palette = Palette::of(match req.field(1) {
         "always" => true,
         "never" => false,
@@ -5173,14 +5198,14 @@ fn serve_batch(
             ran.map_err(|e| format!("{e:?}\n"))
         });
         CASE_DEADLINE.with(|c| c.set(None));
-        std::fs::write(format!("{out_dir}/{name}.out"), &*captured.lock().unwrap())?;
+        write_file(&format!("{out_dir}/{name}.out"), &captured.lock().unwrap())?;
         let err_path = format!("{out_dir}/{name}.err");
         match result {
             // Clear a stale `.err` so a reused DIR can't misclassify a pass.
             Ok(()) => {
                 let _ = std::fs::remove_file(&err_path);
             }
-            Err(text) => std::fs::write(&err_path, text)?,
+            Err(text) => write_file(&err_path, text.as_bytes())?,
         }
     }
     if let Some(msg) = unused_defines_error() {
@@ -5643,6 +5668,7 @@ fn compile_test_file_cold(
     g.call("cliTestPoolStage", 2)?;
     let mut bytes: Option<Vec<u8>> = None;
     let mut printed = String::new();
+    let named = [path.to_string()];
     loop {
         match from_compiler(g.call("cliNext", ()))? {
             CMD_DONE => break,
@@ -5652,7 +5678,7 @@ fn compile_test_file_cold(
             }
             CMD_READ_FILE => {
                 let path = g.text("cliCmdPath")?;
-                g.reply_module(&path)?;
+                g.reply_module(&path, &named)?;
             }
             CMD_PRINT_OUT | CMD_PRINT_ERR => {
                 printed.push_str(&g.text("cliCmdData")?);
@@ -5734,7 +5760,7 @@ fn check_worker_root(g: &mut Guest) -> Result<(Option<String>, bool)> {
             CMD_CHECK_ROOT_DONE => break,
             CMD_READ_FILE => {
                 let path = g.text("cliCmdPath")?;
-                g.reply_module(&path)?;
+                g.reply_module(&path, &[])?;
             }
             _ => return Ok((None, false)),
         }
@@ -5958,7 +5984,8 @@ fn cli_pump(args: &[String]) -> Result<()> {
     // after which every argument is its program's.
     let dash = args.iter().position(|a| a == "--").filter(|_| cmd == "run").unwrap_or(args.len());
     let compiler = compiler_flag(&args[..dash]);
-    let after_dash = args.get(dash + 1..).unwrap_or_default().to_vec();
+    // As the bytes given: a program is told of one that is not UTF-8 (`programArgs`).
+    let after_dash = std::env::args_os().skip(dash + 2).map(|a| a.into_encoded_bytes()).collect();
     let args = &host_argv(args, compiler.clone())?[..];
     let cmd = args[0].as_str();
     // `vl std`, help and an unknown command take no `--compiler`, and the seed refuses it there.
@@ -5992,7 +6019,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
         print_compile_gc_stats();
     }
     if let Some(r) = out.run {
-        finish_gc_stats(gc_stats, serve_run(r, &after_dash))?;
+        finish_gc_stats(gc_stats, serve_run(r, after_dash))?;
     }
     if let Some(msg) = unused_defines_error().filter(|_| cmd == "test") {
         eprintln!("vl test: {msg}");
@@ -6067,32 +6094,55 @@ impl PumpOut {
     }
 }
 
+/// Writes file `path` over its old bytes, which a failed write (a full disk) puts back: the blocks
+/// they need are still the file's own. A failed write leaves no new file.
 fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes).map_err(|e| Error::from(e).context(format!("writing `{path}`")))
+    use std::io::Write;
+    let p = std::path::Path::new(path);
+    let old = if p.is_file() { std::fs::read(p).ok() } else { None };
+    let is_new = p.symlink_metadata().is_err();
+    let put = |b: &[u8]| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(p)?;
+        f.write_all(b)?;
+        // A device or a pipe has no length to set.
+        if f.metadata()?.is_file() { f.set_len(b.len() as u64) } else { Ok(()) }
+    };
+    put(bytes).map_err(|e| {
+        if let Some(old) = &old {
+            let _ = put(old);
+        } else if is_new {
+            let _ = std::fs::remove_file(p);
+        }
+        Error::from(e).context(format!("writing `{path}`"))
+    })
+}
+
+/// Prints `text` to stdout.
+fn say(text: String) -> Result<()> {
+    play(&[Event::Out(text.into_bytes())], false)
 }
 
 /// Play `events` exactly as a streaming session would have, rewriting the files when `writes`.
 fn play(events: &[Event], writes: bool) -> Result<()> {
     use std::io::Write;
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let mut out = std::io::stdout();
+    let sent = |r: std::io::Result<()>| r.map_err(|e| Error::from(e).context(WRITING_STDOUT));
     for e in events {
         match e {
-            Event::Out(bytes) => {
-                err.flush()?;
-                out.write_all(bytes)?;
-            }
+            Event::Out(bytes) => sent(out.write_all(bytes))?,
             Event::Err(text) => {
-                out.flush()?;
-                writeln!(err, "{text}")?;
+                sent(out.flush())?;
+                eprintln!("{text}");
             }
             Event::Write(path, bytes) if writes => write_file(path, bytes)?,
             Event::Write(..) => {}
         }
     }
-    out.flush()?;
-    err.flush()?;
-    Ok(())
+    sent(out.flush())
 }
+
+/// The context of a failed write to stdout: `report` is quiet about one whose reader has gone.
+const WRITING_STDOUT: &str = "writing stdout";
 
 /// `CMD_SCRATCH`'s paths, removed when the session ends however it ends.
 #[derive(Default)]
@@ -6459,7 +6509,7 @@ fn pump_session(
                     let record = g.text("cliCmdData")?;
                     rep_shadow = arm_build(&mut g, &record)?;
                 }
-                g.reply(data.as_deref())?;
+                g.reply_read(&path, data.as_deref(), args)?;
             }
             CMD_WRITE_FILE => {
                 let path = g.text("cliCmdPath")?;
@@ -6467,18 +6517,16 @@ fn pump_session(
                 sink.side_effect |= !build;
                 sink.write(path, data.into_bytes())?;
             }
-            // A text read: stdin that is not UTF-8 stops the run at its first bad byte.
             CMD_READ_STDIN => {
                 sink.side_effect = true;
                 let mut raw = Vec::new();
-                std::io::stdin().read_to_end(&mut raw)?;
-                match String::from_utf8(raw) {
-                    Ok(s) => g.reply(Some(&s))?,
-                    Err(e) => {
+                match std::io::stdin().read_to_end(&mut raw).map(|_| String::from_utf8(raw)) {
+                    Ok(Ok(s)) => g.reply(Some(&s))?,
+                    Ok(Err(e)) => {
                         let at = e.utf8_error().valid_up_to();
-                        sink.err(format!("vl {cmd}: stdin is not UTF-8: invalid byte at offset {at}"))?;
-                        return Ok(EXIT_FAILED);
+                        g.reply_unread(&format!("stdin is not UTF-8: invalid byte at offset {at}"))?;
                     }
+                    Err(e) => g.reply_unread(&format!("cannot read stdin: {e}"))?,
                 }
             }
             CMD_CACHE_GET => {
@@ -6531,7 +6579,7 @@ fn pump_session(
             CMD_READ_STDIN_BYTES => {
                 sink.side_effect = true;
                 let mut raw = Vec::new();
-                std::io::stdin().read_to_end(&mut raw)?;
+                std::io::stdin().read_to_end(&mut raw).map_err(|e| Error::from(e).context("reading stdin"))?;
                 g.reply_bytes(Some(&raw))?;
             }
             // Not a recorded read, so a run that issues it stores nothing, unless it reads back a
@@ -6721,7 +6769,8 @@ fn pump_session(
             CMD_MAKE_PARENT => {
                 sink.side_effect = true;
                 if let Some(dir) = std::path::Path::new(&g.text("cliCmdPath")?).parent() {
-                    std::fs::create_dir_all(dir)?;
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| Error::from(e).context(format!("creating `{}`", dir.display())))?;
                 }
             }
             CMD_SCRATCH => {
@@ -6774,21 +6823,23 @@ fn pump_session(
                 let data = g.text("cliCmdData")?;
                 let (entry, fields) = data.split_once('\0').unwrap_or((&data, ""));
                 let mut req = RunReq { fields: fields.to_string(), ..RunReq::default() };
-                if let (false, Some(raw)) = (path.is_empty(), run_entry.take()) {
-                    // The transcript holds no bytes that are not text.
-                    sink.side_effect = true;
-                    req.bytes = prebuilt(&path, raw)?;
-                } else {
-                    req.bytes = g.bytes("buildBytes")?;
-                    let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
-                    // Compiled for the program here: a module its engine refuses is located while
-                    // the compiler that emitted it is live.
-                    if sink.seed.is_none() && js.is_none() {
-                        let on = program_engine(&req)?;
-                        match from_user(user_module(&on, &req.bytes)) {
-                            Ok(m) => req.compiled = Some((on, Some(m))),
-                            Err(e) => return Err(locate_invalid_module(e, g, entry, &req.bytes)),
-                        }
+                let raw = run_entry.take().filter(|_| !path.is_empty());
+                let given = raw.is_some();
+                req.bytes = match raw {
+                    Some(raw) => prebuilt(&path, raw)?,
+                    None => g.bytes("buildBytes")?,
+                };
+                // The transcript holds no bytes that are not text.
+                sink.side_effect |= given;
+                let js = js_engine::resolve(js_engine::engine_named(req.field(0)));
+                // Compiled for the program here: a module its engine refuses is located while
+                // the compiler that emitted it is live, and a prebuilt one is named.
+                if sink.seed.is_none() && js.is_none() {
+                    let on = program_engine(&req)?;
+                    match from_user(user_module(&on, &req.bytes)) {
+                        Ok(m) => req.compiled = Some((on, Some(m))),
+                        Err(e) if given => return Err(e.context(format!("loading `{path}`"))),
+                        Err(e) => return Err(locate_invalid_module(e, g, entry, &req.bytes)),
                     }
                 }
                 sink.run = Some(req);
@@ -6962,6 +7013,10 @@ fn report(err: Error) -> ! {
     // The program's own stdout first, a `std:io` write short of a newline included, so it
     // precedes the failure on a terminal as it does for `__trap_flush__`.
     std::io::Write::flush(&mut std::io::stdout()).ok();
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::BrokenPipe;
+    if err.to_string() == WRITING_STDOUT && err.root_cause().downcast_ref().is_some_and(gone) {
+        std::process::exit(EXIT_FAILED);
+    }
     let trap = err.chain().find_map(|c| c.downcast_ref::<Trap>()).copied();
     let compiler_bug = trap.is_some() && FAULT_IN_COMPILER.load(Ordering::Relaxed);
     // An invalid module carries its own banner in the message (`locate_invalid_module`).
@@ -6980,7 +7035,7 @@ fn report(err: Error) -> ! {
             env!("CARGO_PKG_VERSION"),
             SEED_SIZE.load(Ordering::Relaxed)
         );
-        eprintln!();
+        eprintln!("");
     }
     // The seed renders the report; a seed that does not load leaves the engine's own text.
     let frames = wasm_frames(&err);
@@ -7086,12 +7141,17 @@ fn main() {
 
 fn real_main() -> Result<()> {
     STARTED.get_or_init(std::time::Instant::now);
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<_> = std::env::args_os().collect();
+    // Only a program's own arguments, after a run's `--`, may be other than UTF-8.
+    let dash = args.iter().position(|a| a == "--").filter(|_| args.get(1).is_some_and(|c| c == "run"));
+    let dash = dash.unwrap_or(args.len());
+    if let Some(bad) = args[..dash].iter().skip(1).find(|a| a.to_str().is_none()) {
+        eprintln!("vl: the argument {bad:?} is not UTF-8");
+        std::process::exit(EXIT_USAGE);
+    }
+    let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     match args.get(1).map(String::as_str) {
-        Some("--version") | Some("-V") => {
-            print!("{}", version_report());
-            Ok(())
-        }
+        Some("--version") | Some("-V") => say(version_report()),
         // The seed reads every other command line, `--help` included (`compiler/cli_args.vl`).
         _ => {
             let forms = (args.get(1).map(String::as_str) == Some("seed")).then(|| seed_forms(&args[2..]));

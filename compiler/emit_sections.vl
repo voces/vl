@@ -1,4 +1,4 @@
-import { isRowOfKind, isRowsReset } from "./ir_eq"
+import { convRowOfKind, isRowOfKind, isRowsReset } from "./ir_eq"
 import { FLAT_HELP_BASE, flatReset, flatRowAt, flatRowOf } from "./ir_flat_rows"
 import { flatHelpCode, flatHelpName, flatHelpType } from "./ir_flat_help"
 import { flatMay } from "./ir_flat"
@@ -167,6 +167,8 @@ import {
   ViewRow,
   irAsFailFnCode,
   irAtomReadersRewrite,
+  irConvFnCode,
+  irConvFuncType,
   irEqRepFnCode,
   irEqRepFuncType,
   irF64RemFnCode,
@@ -3261,14 +3263,16 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out) }
   if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(out, 0) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
-  if kind == HELP_STR_ORDER { return irStrOrderFnCode(out) }
   if kind >= FLAT_HELP_BASE { return flatHelpCode(out, kind - FLAT_HELP_BASE) }
+  if convRowOfKind(kind) >= 0 { return irConvFnCode(out, convRowOfKind(kind)) }
+  if kind == HELP_STR_ORDER { return irStrOrderFnCode(out) }
   if isRowOfKind(kind) >= 0 { return irIsFnCode(out, isRowOfKind(kind)) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(out, eqRepRowOfKind(kind))
   }
   if kind >= HELP_BOX_ARM {
+    if dfeOn { dfeCallee.push(helpBoxNewFn()) }
     return fbBoxArmCode(
       out,
       uBoxIdx,
@@ -3318,8 +3322,11 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I32 { return "__map_probe_i32__" }
   if kind == HELP_MAP_RESIZE_INT { return "__map_resize_i32__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
-  if kind == HELP_STR_ORDER { return "__str_order__" }
   if kind >= FLAT_HELP_BASE { return flatHelpName(kind - FLAT_HELP_BASE) }
+  if convRowOfKind(kind) >= 0 {
+    return "__conv_" + i32ToStr(convRowOfKind(kind)) + "__"
+  }
+  if kind == HELP_STR_ORDER { return "__str_order__" }
   if isRowOfKind(kind) >= 0 {
     return "__is_" + i32ToStr(isRowOfKind(kind)) + "__"
   }
@@ -6049,9 +6056,18 @@ function buildVidHeaps() {
   }
   let c = 0
   while c < sSuper.length && c < sHeapIdx.length {
-    const p = sSuper[c]
-    if p >= 0 && p < sHeapIdx.length { vidHeapSubbed(sHeapIdx[p], sHeapIdx[c]) }
+    vidRowSubbed(sSuper[c], sHeapIdx[c])
     c = c + 1
+  }
+  return 0
+}
+
+// Records heap `h`, whose nearest supertype is struct row `sup`, under each heap it extends.
+function vidRowSubbed(sup: i32, h: i32) {
+  let p = sup
+  while p >= 0 && p < sHeapIdx.length && p < sSuper.length {
+    vidHeapSubbed(sHeapIdx[p], h)
+    p = sSuper[p]
   }
   return 0
 }
@@ -6086,7 +6102,7 @@ function structRowsLate(n: i32): i32 {
           vidHeapSet(sHeapIdx[rs], -1)
           vidHeapInherit(sHeapIdx[rs], sHeapIdx[best])
         }
-        vidHeapSubbed(sHeapIdx[best], sHeapIdx[rs])
+        vidRowSubbed(best, sHeapIdx[rs])
       }
     }
   }
@@ -6877,6 +6893,7 @@ function tailHelpFuncType(kind: i32) {
     return helpFuncType("ss", "i")
   }
   if kind >= FLAT_HELP_BASE { return flatHelpType(kind - FLAT_HELP_BASE) }
+  if convRowOfKind(kind) >= 0 { return irConvFuncType(convRowOfKind(kind)) }
   if isRowOfKind(kind) >= 0 { return irIsFuncType(isRowOfKind(kind)) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }

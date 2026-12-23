@@ -1,7 +1,7 @@
 // The op of a delivery (`RDeliver`): what a read's unbox or niche read takes a union box to, and
 // what a box plan writes round a value. The IR builder asks here once per delivery; the lowering
 // writes the op it is handed and reads no node.
-import { BoxArm, DBox, DNiche, DUnbox, DeliverOp, RMakeRec } from "./ir"
+import { BoxArm, DBox, DConv, DNiche, DUnbox, DeliverOp, RMakeRec } from "./ir"
 import {
   HoleBox,
   boxPayloadRowOf,
@@ -9,6 +9,26 @@ import {
   narrowedVariantRepIs,
 } from "./emit_plan_union"
 import { armSelfAtHeap, mapTypeIdxOf, vidHeapHasSub } from "./emit_bytes"
+import { ArrayLit, nodeAt, unwrapParen } from "./ast"
+import { listShareAt } from "./emit_plan_coerce"
+import { rlWidenAllowed } from "./emit_ref_list_kinds"
+import {
+  convAlike,
+  convHeap,
+  convNonNull,
+  convOpTakes,
+  convSpine,
+  convTakes,
+  convViewMk,
+  convViewPair,
+  eqRepElem,
+  eqRepList,
+  eqRepNumKind,
+  eqRepRec,
+  eqRepSlot,
+  eqUnionArms,
+  isBoxed,
+} from "./ir_eq"
 import {
   instanceReadTyOf,
   mapBoxTagOf,
@@ -110,8 +130,9 @@ export function boxOpOf(
       arm = "rec"
       self = recIsOwnBox(kind, lit, at, fnIx)
     }
+    // Its value is already copied to the arm's rep.
     "recCopy" => {
-      arm = "recCopy"
+      arm = "rec"
       self = armSelfAtHeap(kind, variantHeap(kind))
     }
     "refList" | "armLit" => {}
@@ -172,4 +193,83 @@ function recIsOwnBox(
   }
   return !vidHeapHasSub(variantHeap(vi))
     && armSelfAtHeap(vi, rowHeap(boxPayloadRowOf(at, fnIx)))
+}
+
+// A record or box of them copied into fresh storage.
+export function convCopy(): DConv { return convCopyInto(-1) }
+
+// A list copied into fresh storage, its records landing in variant `arm`, or -1.
+export function convCopyInto(arm: i32): DConv {
+  return { dcView: false, dcTexts: [], dcArm: arm, dcList: -1 }
+}
+
+// Whether a list of rep `s` copied at `d` holds numbers, or shares its records with `s`, so the
+// copy is `s`'s where nothing else holds the list itself.
+function listIsFlat(s: i32, d: i32): boolean {
+  return eqRepNumKind(eqRepElem(d)) >= 0 || convSpine(s, d)
+}
+
+// Whether node `ix` is a list literal, new itself whatever its elements are, whose copy is flat.
+function listLitFlat(ix: i32, s: i32, d: i32): boolean {
+  return listIsFlat(s, d) && nodeAt(unwrapParen(ix)) is ArrayLit
+}
+
+// Whether the list `$conv` copies from rep `src` to `dst` at node `ix` is one nothing else holds.
+export function listCopyIsSole(
+  ix: i32,
+  fnIx: i32,
+  src: i32,
+  dst: i32,
+): boolean {
+  const s = convNonNull(src)
+  const d = convNonNull(dst)
+  if eqRepList(s) != s || eqRepList(d) != d { return false }
+  return (listLitFlat(ix, s, d) || listShareAt(ix, fnIx) == "sole")
+    && convTakes(src, dst, false, false)
+}
+
+// How the list delivered at node `ix` goes from rep `src` to `dst`: as built where the two are
+// stored alike, a view where another handle may write the list, else a copy. Null where the list
+// has no view and a write through one handle would miss a copy.
+export function listCopyOp(
+  ix: i32,
+  fnIx: i32,
+  src: i32,
+  dst: i32,
+  arm: i32,
+): DeliverOp | null {
+  if convAlike(src, dst) { return "retag" }
+  const s = convNonNull(src)
+  const d = convNonNull(dst)
+  const view: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: -1 }
+  // A union's list members are each a view in its box.
+  if isBoxed(s) { return view }
+  const share = listShareAt(ix, fnIx)
+  const se = eqRepElem(s)
+  const de = eqRepElem(d)
+  if listIsFlat(s, d) || convViewMk(s, d) >= 0 {
+    return if share == "sole" || listLitFlat(ix, s, d) { convCopy() } else { view }
+  }
+  // A copy of a list of union boxes into one of records would miss a later write.
+  if isBoxed(se) && eqRepRec(de) == de && share != "sole" { return null }
+  if !isBoxed(de) { return convCopy() }
+  // A list of boxes whose members widen is built at the wider boxes.
+  if isBoxed(se) || !convOpTakes(convCopyInto(arm), s, d) { return "retag" }
+  if share == "sole" { return convCopyInto(arm) }
+  const unwritten = rlWidenAllowed(eqRepSlot(s), eqRepSlot(d))
+  // A `readonly` destination needs no write proof: a view reads the source as it is.
+  if convViewPair(s, d) >= 0 && (unwritten || share == "readonly") {
+    return view
+  }
+  return if unwritten { convCopyInto(arm) } else { null }
+}
+
+// The unbox of a union of maps of rep `src` to the one map rep `dst` its delivery narrows it to,
+// or a retag for a value no box holds. Null where a member is stored apart.
+export function mapUnboxOp(src: i32, dst: i32): DeliverOp | null {
+  if !isBoxed(src) { return "retag" }
+  for m in eqUnionArms(src) {
+    if convHeap(m) != convHeap(dst) { return null }
+  }
+  return unboxHeap(convHeap(dst), false)
 }
