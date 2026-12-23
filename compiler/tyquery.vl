@@ -2316,3 +2316,101 @@ export function unMemPeelAliasWrapper(m: i32): i32 {
 export function tyClosedOr(t: i32, other: i32): i32 {
   return if t >= 0 && !tyHasTyVar(t) { t } else { other }
 }
+
+// Whether types `a` and `b` are one shape ([T4.3]), whatever order each lists its fields or union
+// members in and however far each unrolls a recursion. A number literal type is its base and a
+// string literal set its size, all that a record's rep tells of them; a view bit and a brand do not
+// count.
+export function tyShapeSame(a: i32, b: i32): boolean {
+  return shapeSameOn(a, b, [])
+}
+
+// `tyShapeSame` inside the type pairs `path` (flattened): a pair met again is one type so far.
+function shapeSameOn(a: i32, b: i32, path: i32[]): boolean {
+  if a == b { return true }
+  let k = 0
+  while k < path.length {
+    if path[k] == a && path[k + 1] == b { return true }
+    k = k + 2
+  }
+  const ma: i32[] = []
+  const mb: i32[] = []
+  if shapeMembersInto(a, ma) != shapeMembersInto(b, mb) { return false }
+  path.push(a)
+  path.push(b)
+  const same = shapesWithin(ma, mb, path) && shapesWithin(mb, ma, path)
+  path.pop()
+  path.pop()
+  return same
+}
+
+// Pushes the members of type `t` to `out`, a number literal as its base, and returns how many string
+// literals it lists, which are not pushed.
+function shapeMembersInto(t: i32, out: i32[]): i32 {
+  const ms: i32[] = []
+  flattenVariantsInto(t, ms)
+  let n = 0
+  for m in ms {
+    const o = if m >= 0 { tyAt(m) } else { null }
+    if o is TyLit && o.litKind == "str" {
+      n = n + 1
+    } else {
+      out.push(if o is TyLit { litBaseTy(o) } else { m })
+    }
+  }
+  return n
+}
+
+// Whether each of types `xs`, none a union, is one of `ys`.
+function shapesWithin(xs: i32[], ys: i32[], path: i32[]): boolean {
+  for x in xs {
+    let has = false
+    for y in ys {
+      if !has && shapePartsSame(x, y, path) { has = true }
+    }
+    if !has { return false }
+  }
+  return true
+}
+
+// `shapeSameOn` of `a` and `b`, neither a union.
+function shapePartsSame(a: i32, b: i32, path: i32[]): boolean {
+  if a == b { return true }
+  if a < 0 || b < 0 { return false }
+  const s = tyAt(a)
+  const t = tyAt(b)
+  return match s {
+    TyArray => t is TyArray && shapeSameOn(tyElemOf(s), tyElemOf(t), path)
+    TyMap => t is TyMap
+      && s.mSet == t.mSet
+      && shapeSameOn(tyKeyOf(s), tyKeyOf(t), path)
+      && shapeSameOn(tyValOf(s), tyValOf(t), path)
+    TyObj => {
+      if !(t is TyObj) || s.objFieldNames.length != t.objFieldNames.length {
+        return false
+      }
+      let i = 0
+      while i < s.objFieldNames.length {
+        const u = objFieldType(t, s.objFieldNames[i])
+        if u < 0 || !shapeSameOn(s.objFieldTypes[i], u, path) { return false }
+        i = i + 1
+      }
+      true
+    }
+    TyFunc => {
+      if !(t is TyFunc) || s.fnParamTypes.length != t.fnParamTypes.length {
+        return false
+      }
+      let i = 0
+      while i < s.fnParamTypes.length {
+        if !shapeSameOn(s.fnParamTypes[i], t.fnParamTypes[i], path) {
+          return false
+        }
+        i = i + 1
+      }
+      shapeSameOn(s.fnRet, t.fnRet, path)
+    }
+    TyPrim => t is TyPrim && s.primName == t.primName
+    TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => tyEq(a, b)
+  }
+}

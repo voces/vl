@@ -16,15 +16,18 @@ list element or a record field. Map and set keys are equal by the same relation
 ## Prevents by construction
 
 A pair the relation admits answers the same at every position: an operand, a union member, a list
-element, a record field and a map or set key, except for records stored apart (Gaps). An identity
-compare is never a value compare in an instance of its function.
+element, a record field and a map or set key. Two records are never compared as one shape at one
+place and as two at another. An identity compare is never a value compare in an instance of its
+function.
 
 ## Interface
 
 - Producers: `check_operators.vl:eqApart` (admission and the refusal message) and
   `ir_eq.vl:eqPairPlan` (the compare plan over reps).
-- Readers: `checkEqualityBinNode`, `recEqFieldsAt`, `ir_build.vl:valEq` (each compare of a union,
-  list, record or nullable string),
+- The one answer to "same shape" ([T4.3](../spec/records.md#t4-3)): `tyquery.vl:tyShapeSame` over
+  types, asked by rep through `ir_eq.vl:eqShapeSame`.
+- Readers: `checkEqualityBinNode`, `ir_build.vl:valEq` (each compare of a union, list, record or
+  nullable string),
   `ir_lower_ref.vl:lowerValEqWrite` (the call), the `$eq` bodies and the key helpers in
   `ir_helper.vl`.
 
@@ -38,11 +41,20 @@ around it take its type (`tailParensSync`). A literal holding a name keeps its o
 relation refuses is reported once, with the message the same walk returns: the first number pair
 of two types and its path (`.f`, `[]`), with the `as` cast to write.
 
-**Declared record pairs.** `check_operators.vl:recEqFieldsAt` rewrites a pair of two record rows
-stored apart into a compare of its field pairs under the null guards a nullable side needs.
-Records that share no value are left to the pair's `$eq`, so `({x: i32} | null) == ({x: f64} |
-null)` is true only when both are `null`, as `({x: i32} | string) == ({x: f64} | string)` is true
-only for one string.
+**Record pairs.** Two records of different field sets share no value, so `eqApart` refuses them
+wherever no other member pair overlaps, naming the fields that differ (`recEqOddMsg`). Two nullable
+ones share only `null` and are refused too. Records of one field set whose field pairs overlap are
+admitted, and the pair's `$eq` tells their shapes apart: `{f: i32}` and `{f: i32 | null}` are never
+equal, and `({x: i32} | null) == ({x: f64} | null)` is true only when both are `null`.
+
+**Same shape.** `tyShapeSame` compares two types as types: record fields by name, union members as
+a set, and a recursive pair met again inside itself as the same, so field order, member order, a
+second declaration and an unrolled recursion do not count. `eqShapeSame` asks it of the types two
+record reps stand for, whatever heap each is stored at, and a record with no rep is an internal
+error, never unequal. Its readers are the plan (`eqRecPlan`), the `$eq` body (`eqRecFnCode`), the row
+a record is read at (`eqRecRow`) and the operand's rep (`ir_build.vl:eqOpndRep`: a variable held at
+a twin row on one heap is compared at its checked type's rep). A key compare is the same `$eq` in key
+mode, so keys follow it. `is` does not ask it: a type test asks assignability.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 is a pair it does not read (Gaps). A
@@ -50,11 +62,10 @@ union's member is read, and needs its arm in the layout, only where some member 
 meets, so an arm no value of the other side reaches never decides the compare. Two lists whose
 elements share no value are equal when both are empty.
 Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair by member pair;
-records meet at one concrete shape (`eqShapeSame`), each concrete record a side may hold
-(`eqRecCands`) meeting the other side's record of its shape. Two records of one field-name set
-stored apart, neither with a sub heap, meet field pair by field pair (`eqDeclaredMeet`) at an
-operand, a list element or a field not below a union member; as two union members, or below one
-(`eqMemberPlan`), they share no value.
+records meet at one concrete shape (`eqShapeSame`): each concrete record one side may hold
+(`eqRecCands`: its own heap, or one below it) meets each of the other side's of its shape, wherever
+the pair sits. The `$eq` body finds each side's concrete record by heap and calls that pair's own
+`$eq`, whose two parameters may be on two heaps.
 The null arms of two nullable records meet whatever their record arms share, at an operand, a list
 element or a field alike.
 
@@ -87,17 +98,10 @@ with its own model of the relation.
 
 ## Gaps
 
-- A record shape is told apart by its fields' reps, and types with one rep make one shape: `{f: i32}` beside
-  `{f: 1 | 2}`, and `{f: "a" | "b"}` beside `{f: "a" | "c"}`. It goes when a shape is told by its field types.
-- A record with a nested record whose type lists its fields in another order than the row it is stored at has no
-  readable row (`ir_eq.vl:eqRecRow`), so its compare with such a twin is refused at emit. It goes when
-  `eqRecRow` matches a nested record by field name.
-- A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
-  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`,
-  `check_operators.vl:recEqTypedChain` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
-  concrete shapes. Below a union member the same two records are unequal (`eqMemberPlan`, a
-  member-mode `$eq` row), so `a == b` and `(a as A | X) == b` answer differently; the split goes
-  when the declared pair is judged at its concrete shapes.
+- A shape does not tell a number literal type from its base (`{f: i32}` beside `{f: 1 | 2}`), nor two
+  string literal sets of one size (`{f: "a" | "b"}` beside `{f: "a" | "c"}`): the two are one rep on
+  one heap. A record of the first number pair may be read at either type, so only a heap per
+  literal type would tell its shape.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
   before `valEq` reads their reps. Every route but the number, numeric-union and no-value ones ends
   in `valEq`, so the rest go when those three are picked by rep too.

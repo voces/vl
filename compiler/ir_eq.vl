@@ -63,13 +63,11 @@ import {
   LBK_V128_LIST,
   helpMapProbeI32Fn,
   helpMapResizeIntFn,
-  pkRowOfPrim,
   rlElemHeap,
-  sFieldCount,
-  sFieldNames,
   sFieldStart,
   sHeapIdx,
   sSuperAt,
+  sTyIx,
   startStmts,
   tailHelpPush,
   uBoxIdx,
@@ -79,7 +77,7 @@ import {
   variantRowOf,
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
-import { tyPackedElem } from "./tyquery"
+import { tyShapeSame } from "./tyquery"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   catBackIdxOf,
@@ -98,12 +96,10 @@ const EQ_REP_BASE = 1310720
 
 // The interned rep pairs compared out of line, one row each in first-asked order, and each row's
 // function index (`helpEqRepFn`). A key-mode row (`gEqRepKey`) compares float leaves as
-// SameValueZero (T7.3); a member-mode row (`gEqRepMem`) compares below a union member, where
-// records of two shapes are unequal (`eqMemberPlan`).
+// SameValueZero (T7.3).
 export let gEqRepL: i32[] = []
 export let gEqRepR: i32[] = []
 export let gEqRepKey: boolean[] = []
-export let gEqRepMem: boolean[] = []
 let gEqRepFn: i32[] = []
 
 // A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
@@ -129,7 +125,6 @@ export function eqRepRowsReset() {
   gEqRepL = []
   gEqRepR = []
   gEqRepKey = []
-  gEqRepMem = []
   gEqRepFn = []
   gKeyHelpOp = []
   gKeyHelpArg = []
@@ -141,6 +136,7 @@ export function eqRepRowsReset() {
 export function eqPlanReset() {
   eqPlanMemo = Map()
   eqPlanSeenHits = 0
+  eqShapeMemo = Map()
   eqBoxRecsOf = Map()
   return 0
 }
@@ -148,22 +144,14 @@ export function eqPlanReset() {
 // The function index of `$eq` for rep pair (`l`, `r`), minted on first ask and reserved before
 // its body is written, so a pair reached again while it is written calls itself.
 export function helpEqRepFn(l: i32, r: i32): i32 {
-  return helpEqRepFnMode(l, r, false, false)
+  return helpEqRepFnMode(l, r, false)
 }
 
-// `helpEqRepFn` in key mode (`gEqRepKey`) when `key`, and member mode (`gEqRepMem`) when `mem`.
-export function helpEqRepFnMode(
-  l: i32,
-  r: i32,
-  key: boolean,
-  mem: boolean,
-): i32 {
+// `helpEqRepFn` in key mode (`gEqRepKey`) when `key`.
+export function helpEqRepFnMode(l: i32, r: i32, key: boolean): i32 {
   let k = 0
   while k < gEqRepFn.length {
-    if gEqRepL[k] == l
-      && gEqRepR[k] == r
-      && gEqRepKey[k] == key
-      && gEqRepMem[k] == mem {
+    if gEqRepL[k] == l && gEqRepR[k] == r && gEqRepKey[k] == key {
       return gEqRepFn[k]
     }
     k = k + 1
@@ -171,7 +159,6 @@ export function helpEqRepFnMode(
   gEqRepL.push(l)
   gEqRepR.push(r)
   gEqRepKey.push(key)
-  gEqRepMem.push(mem)
   const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
   gEqRepFn.push(fi)
   return fi
@@ -339,27 +326,14 @@ export function eqRepClaimed(a: i32, b: i32): boolean {
 export function eqPairPlan(a: i32, b: i32): i32 {
   const sl: i32[] = []
   const sr: i32[] = []
-  return eqPlanAt(a, b, 0, sl, sr)
+  return eqPlanAt(a, b, false, sl, sr)
 }
 
-// Where a pair is judged (`eqPlanAt`'s `at`, bits): read at a list element's or record field's
-// storage.
-const EQ_AT_NESTED = 1
-// Judged as a pair of union members, where records of two shapes are unequal ([T4.3]).
-const EQ_AT_MEMBER = 2
-
-// `eqPairPlan` of union members `a` and `b`.
-export function eqMemberPlan(a: i32, b: i32): i32 {
-  const sl: i32[] = []
-  const sr: i32[] = []
-  return eqPlanAt(a, b, EQ_AT_MEMBER, sl, sr)
-}
-
-// `eqPairPlan` of `a` and `b` judged where `at` says (`EQ_AT_*`), `sl`/`sr` the pairs already
-// being judged (a recursive type meets where its own pair does).
-function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
+// `eqPairPlan` of `a` and `b`, read at a list element's or record field's storage when `nested`,
+// `sl`/`sr` the pairs already being judged (a recursive type meets where its own pair does).
+function eqPlanAt(a: i32, b: i32, nested: boolean, sl: i32[], sr: i32[]): i32 {
   // A pair that shares no value is never read, so only one that meets asks for its storage.
-  const held = !eqAtHas(at, EQ_AT_NESTED) || eqNestedSide(a) && eqNestedSide(b)
+  const held = !nested || eqNestedSide(a) && eqNestedSide(b)
   let k = 0
   while k < sl.length {
     if sl[k] == a && sr[k] == b {
@@ -368,13 +342,15 @@ function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
     }
     k = k + 1
   }
-  const key = (a as i64) * 4294967296 + (b as i64) * 4 + (at as i64)
+  const key = (a as i64) * 4294967296
+    + (b as i64) * 2
+    + (if nested { 1 } else { 0 })
   const hit = eqPlanMemo.get(key)
   if hit != null { return hit }
   const hits = eqPlanSeenHits
   sl.push(a)
   sr.push(b)
-  const q = eqPlanCore(a, b, at, sl, sr)
+  const q = eqPlanCore(a, b, nested, sl, sr)
   const p = if q == 1 && !held { -1 } else { q }
   sl.pop()
   sr.pop()
@@ -384,12 +360,18 @@ function eqPlanAt(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   return p
 }
 
-// `eqPlanAt`'s answers by (left, right, `at`), and how many times a pair met itself in the seen set.
+// `eqPlanAt`'s answers by (left, right, `nested`), and how many times a pair met itself in the seen set.
 let eqPlanMemo: {[i64]: i32} = Map()
 let eqPlanSeenHits = 0
 
 // `eqPlanAt` of a pair not already being judged.
-function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
+function eqPlanCore(
+  a: i32,
+  b: i32,
+  nested: boolean,
+  sl: i32[],
+  sr: i32[],
+): i32 {
   // One storage read alike: two numbers that meet, a nullable boolean or atom beside its own
   // kind (its null a sentinel outside its values), or two strings, plain or niche-nullable.
   const na = eqRepNumKind(a)
@@ -397,11 +379,11 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   if na >= 0 && nb >= 0 && na == nb { return 1 }
   if eqRepIsStr(a) && eqRepIsStr(b) { return 1 }
   if eqRepList(a) >= 0 && eqRepList(b) >= 0 {
-    return eqListPlan(eqRepList(a), eqRepList(b), at, sl, sr)
+    return eqListPlan(eqRepList(a), eqRepList(b), sl, sr)
   }
   if eqRepRec(a) >= 0 && eqRepRec(b) >= 0 {
     // Of two nullable records, the null arm meets the null arm whatever the record arms share.
-    const p = eqRecPlan(eqRepRec(a), eqRepRec(b), at, sl, sr)
+    const p = eqRecPlan(eqRepRec(a), eqRepRec(b), nested, sl, sr)
     return if p == 0 && eqRepRec(a) != a && eqRepRec(b) != b { 1 } else { p }
   }
   const ma = eqUnionArms(a)
@@ -413,7 +395,7 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   let p = 0
   for x in ma {
     for y in mb {
-      const q = eqPlanAt(x, y, at | EQ_AT_MEMBER, sl, sr)
+      const q = eqPlanAt(x, y, nested, sl, sr)
       // Only a pair that meets is read, so a member no pair meets needs no arm.
       if q < 0 || q == 1 && (!eqMemberHeld(a, x) || !eqMemberHeld(b, y)) {
         return -1
@@ -424,7 +406,7 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   // A side read at its storage: `null` beside a nullable is a null test, else a union `$eq`.
   if (
     p == 1
-    && eqAtHas(at, EQ_AT_NESTED)
+    && nested
     && eqRepNumKind(a) != 6
     && eqRepNumKind(b) != 6
     && !eqUnionSides(a, b)
@@ -433,8 +415,6 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
   }
   return p
 }
-
-function eqAtHas(at: i32, bit: i32): boolean { return (at & bit) != 0 }
 
 // Whether rep `r` is read at a list element's or record field's storage: a plain value, a box, a
 // nullable boolean or atom at its sentinel, or a reference at its null.
@@ -468,8 +448,8 @@ function eqPlanClass(r: i32): i32 {
 }
 
 // Two lists, each read at its own storage: 1 where their element pair is judged, -1 otherwise.
-function eqListPlan(la: i32, lb: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  const e = eqPlanAt(eqRepElem(la), eqRepElem(lb), at | EQ_AT_NESTED, sl, sr)
+function eqListPlan(la: i32, lb: i32, sl: i32[], sr: i32[]): i32 {
+  const e = eqPlanAt(eqRepElem(la), eqRepElem(lb), true, sl, sr)
   if e < 0 { return -1 }
   for l in [la, lb] {
     // A union arm no value is built at has no ref row until it is asked for.
@@ -509,72 +489,55 @@ export function eqParamHeap(r: i32): i32 {
   return -1
 }
 
-// Two records ([T4.3]): each at a row read back at its rep. Two records are equal only at one
-// concrete shape (`eqShapeSame`), so each concrete record one side may be (`eqRecCands`) meets at
-// most the other side's record of its shape, judged field by field.
-function eqRecPlan(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
-  if eqRecRow(a) < 0 || eqRecRow(b) < 0 { return -1 }
-  const ca = eqRecCands(a)
-  const cb = eqRecCands(b)
+// Two records ([T4.3]): equal only at one concrete shape (`eqShapeSame`), so each concrete record
+// one side may be (`eqRecCands`) meets the other side's records of its shape. The declared pair is
+// judged field by field, any other by its own pair's `$eq`.
+function eqRecPlan(a: i32, b: i32, nested: boolean, sl: i32[], sr: i32[]): i32 {
   let p = 0
-  if eqDeclaredMeet(ca, cb, !eqAtHas(at, EQ_AT_MEMBER)) {
-    p = eqFieldsPlan(a, b, at, sl, sr)
-    if p < 0 { return -1 }
-  }
-  // The declared pair, judged above when one shape, is not judged again as its own shape's pair.
-  const own = eqShapeSame(ca[0], cb[0])
-  let i = 0
-  while i < ca.length {
-    const c = ca[i]
-    if (i > 0 || !own)
-      && eqShapeIn(c, cb) < cb.length
-      && eqPlanAt(c.ecRep, c.ecRep, at, sl, sr) == 1 {
-      p = 1
+  const ds = eqRecCands(b)
+  for c in eqRecCands(a) {
+    for d in ds {
+      if !eqShapeSame(c.ecRep, d.ecRep) { continue }
+      const own = c.ecRep == a && d.ecRep == b
+      const read = !own || eqRecRow(a) >= 0 && eqRecRow(b) >= 0
+      const q = if !read { -1 } else if own { eqFieldsPlan(a, b, sl, sr) } else { eqPlanAt(c.ecRep, d.ecRep, nested, sl, sr) }
+      // Two records below the declared ones that no `$eq` reads (a function or map field) are never
+      // equal ([T4.3]).
+      if own && q < 0 { return -1 }
+      if q == 1 { p = 1 }
     }
-    i = i + 1
   }
   return p
 }
 
-// Whether the declared records of candidates `ca` and `cb` (`eqRecCands`) compare field by
-// field: one concrete shape, or, where `apart` (no pair of union members), one field-name set
-// stored apart where neither side has a sub heap.
-export function eqDeclaredMeet(
-  ca: EqRecCand[],
-  cb: EqRecCand[],
-  apart: boolean,
-): boolean {
-  if eqShapeSame(ca[0], cb[0]) { return true }
-  return apart
-    && ca.length == 1
-    && cb.length == 1
-    && ca[0].ecRep >= 0
-    && cb[0].ecRep >= 0
-    && eqNamesSame(ca[0].ecNames, cb[0].ecNames)
+// Whether records of reps `a` and `b` are one shape ([T4.3]): the one answer to "same shape", by
+// their types (`tyShapeSame`), whatever heap or rep each is stored at. A record with no rep has no
+// answer, which is an internal error.
+export function eqShapeSame(a: i32, b: i32): boolean {
+  if a < 0 || b < 0 {
+    emitFail("internal: a compared record has no rep to name its shape")
+    return false
+  }
+  if a == b { return true }
+  const key = (a as i64) * 4294967296 + (b as i64)
+  const hit = eqShapeMemo.get(key)
+  if hit != null { return hit }
+  const same = tyShapeSame(repTyOf(a), repTyOf(b))
+  eqShapeMemo.set(key, same)
+  return same
 }
 
-// Whether concrete records `pa` and `pb` are one concrete shape: one heap, each with a row, the
-// same field names, and each field at the same rep (its concrete type).
-export function eqShapeSame(pa: EqRecCand, pb: EqRecCand): boolean {
-  if pa.ecHeap != pb.ecHeap || pa.ecRep < 0 || pb.ecRep < 0 { return false }
-  return pa.ecRep == pb.ecRep || eqFieldsSame(pa.ecRep, pb.ecRep)
-}
-
-// The index into `cands` of the concrete record of `c`'s shape (`eqShapeSame`), or `cands.length`.
-export function eqShapeIn(c: EqRecCand, cands: EqRecCand[]): i32 {
-  let k = 0
-  while k < cands.length && !eqShapeSame(c, cands[k]) { k = k + 1 }
-  return k
-}
+// `eqShapeSame`'s answers by (left, right).
+let eqShapeMemo: {[i64]: boolean} = Map()
 
 // Record reps `a` and `b`, of one field-name set, field pair by field pair: 0 where one pair
 // shares no value, -1 where one declines, else 1.
-function eqFieldsPlan(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
+function eqFieldsPlan(a: i32, b: i32, sl: i32[], sr: i32[]): i32 {
   let p = 1
   for nm in repRecordFieldNames(a) {
     const fa = eqRecField(a, nm)
     const fb = eqRecField(b, nm)
-    const q = if fa < 0 || fb < 0 { -1 } else { eqPlanAt(fa, fb, at | EQ_AT_NESTED, sl, sr) }
+    const q = if fa < 0 || fb < 0 { -1 } else { eqPlanAt(fa, fb, true, sl, sr) }
     if q == 0 { return 0 }
     if q < 0 { p = -1 }
   }
@@ -597,16 +560,36 @@ export function eqRepRec(r: i32): i32 {
 function eqRowRepUnset(_si: i32): i32 { return -1 }
 export let eqRowRepFn: (si: i32) => i32 = eqRowRepUnset
 
-// The struct row record rep `r` is stored at, where that row is on its heap and reads back at `r`
-// or at a twin of its fields; -1 otherwise. Rows that share one struct may name other fields, so
-// the row is never found by heap.
+// A struct row record rep `r` is read at: one on its heap that reads back at `r`'s shape
+// (`eqShapeSame`), its type's own row first; -1 for none. Rows that share one struct may name other
+// fields, so the shape picks the row.
 export function eqRecRow(r: i32): i32 {
-  const row = repStructRowOfTy(repTyOf(r))
+  const own = repStructRowOfTy(repTyOf(r))
+  if eqRowHolds(own, r) { return own }
+  let row = 0
+  while row < sHeapIdx.length && !eqRowHolds(row, r) { row = row + 1 }
+  return if row < sHeapIdx.length { row } else { -1 }
+}
+
+// Whether struct row `row` is on record rep `r`'s heap and reads back at its shape.
+function eqRowHolds(row: i32, r: i32): boolean {
   if row < 0 || row >= sHeapIdx.length || sHeapIdx[row] != recHeapOf(r) {
-    return -1
+    return false
   }
+  const own = eqRowRep(row)
   const back = eqRowRepFn(row)
-  return if back == r || back >= 0 && eqFieldsSame(back, r) { row } else { -1 }
+  return own >= 0 && eqShapeSame(own, r) || back >= 0 && eqShapeSame(back, r)
+}
+
+// The rep of the record type struct row `row` was laid out for, where that type's heap is the row's:
+// its stored type (`eqRowRepFn`) names each nested record at that record's own row, which another
+// shape may share. Else the stored type's, where its heap is the row's; -1 for neither.
+function eqRowRep(row: i32): i32 {
+  const t = sTyIx[row]
+  for r in [if t >= 0 { repNodeOfTy(t) } else { -1 }, eqRowRepFn(row)] {
+    if repNodeAt(r) is RRecord && recHeapOf(r) == sHeapIdx[row] { return r }
+  }
+  return -1
 }
 
 // The rep record rep `r` is stored at: its row's own where that row, on `r`'s heap and of its names,
@@ -621,17 +604,6 @@ function eqStoredRep(r: i32): i32 {
   const as = b >= 0
     && eqNamesSame(repRecordFieldNames(b), repRecordFieldNames(r))
   return if as { b } else { r }
-}
-
-// Whether record reps `a` and `b` have the same field names, each at one rep.
-function eqFieldsSame(a: i32, b: i32): boolean {
-  if !eqNamesSame(repRecordFieldNames(a), repRecordFieldNames(b)) {
-    return false
-  }
-  for nm in repRecordFieldNames(a) {
-    if eqRecField(a, nm) != eqRecField(b, nm) { return false }
-  }
-  return true
 }
 
 // The heaps of the rows that subtype heap `h`, shallowest first: a record read as arm `h` may be
@@ -675,39 +647,26 @@ export function rowDepthBelowHeap(r: i32, h: i32): i32 {
 }
 
 // Whether `==` on reps `a` and `b`, each a record or a niche-nullable record, lowers through the
-// record `$eq` (`eqPairPlan` 1).
+// record `$eq`: a pair `eqPairPlan` reads, two records of two shapes being never equal ([T4.3]).
 export function eqRepRecClaimed(a: i32, b: i32): boolean {
   const ra = eqRepRec(a)
   const rb = eqRepRec(b)
-  return ra >= 0 && rb >= 0 && eqPairPlan(a, b) == 1
+  return ra >= 0 && rb >= 0 && eqPairPlan(a, b) >= 0
 }
 
 // A concrete record a value of a record rep may be: its heap, the rep its row reads back at (-1
-// for a sub heap with none), and its field names.
-export type EqRecCand = { ecHeap: i32, ecRep: i32, ecNames: string[] }
+// for a sub heap with none).
+export type EqRecCand = { ecHeap: i32, ecRep: i32 }
 
 // The concrete records a value of record rep `r` may be: `r` itself, then one per sub heap of its
 // heap (`armSubHeaps`), shallowest first, each read at the first row on that heap.
 export function eqRecCands(r: i32): EqRecCand[] {
-  const own: EqRecCand = {
-    ecHeap: recHeapOf(r),
-    ecRep: r,
-    ecNames: repRecordFieldNames(r),
-  }
+  const own: EqRecCand = { ecHeap: recHeapOf(r), ecRep: r }
   const out = [own]
   for h in armSubHeaps(recHeapOf(r)) {
     const row = eqRowOfHeap(h)
-    const names: string[] = []
-    let k = 0
-    while row >= 0 && k < sFieldCount[row] {
-      names.push(sFieldNames[sFieldStart[row] + k])
-      k = k + 1
-    }
-    const c: EqRecCand = {
-      ecHeap: h,
-      ecRep: if row >= 0 { eqRowRepFn(row) } else { -1 },
-      ecNames: names,
-    }
+    const rep = if row >= 0 { eqRowRep(row) } else { -1 }
+    const c: EqRecCand = { ecHeap: h, ecRep: rep }
     out.push(c)
   }
   return out
@@ -756,7 +715,7 @@ export function listRepHeaps(l: i32): i32[] {
     slot = eqRepSlot(l)
     if slot < 0 { return [] }
   } else if k == LBK_U8_LIST {
-    slot = pkRowOfPrim(tyPackedElem(repTyOf(l)))
+    slot = repPackedRow(eqRepElem(l))
   } else if (
     k != LBK_I32_LIST
     && k != LBK_I64_LIST
@@ -842,7 +801,7 @@ function eqUnionMembers(r: i32): i32[] {
   for vi in rows {
     if vi < 0 || i32ListHas(heaps, variantHeap(vi)) { continue }
     const row = eqRowOfHeap(variantHeap(vi))
-    if row >= 0 { pushNew(out, [eqRowRepFn(row)]) }
+    if row >= 0 { pushNew(out, [eqRowRep(row)]) }
   }
   return out
 }

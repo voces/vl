@@ -66,9 +66,7 @@ import {
   fieldRowIsStr,
   fieldRowIsUnionBox,
   fieldRowNumKind,
-  fieldRowPackedRow,
   fieldRowStorageKind,
-  sFieldRowTyAt,
   sFieldTgtStructIdx,
   structIndexOfTy,
   variantFieldTypeAt,
@@ -167,13 +165,7 @@ import {
   refArrBoxTagOf,
   unionEqAtomKindOf,
 } from "./emit_closure_sites"
-import {
-  eqKindIsRecord,
-  eqRowFieldKind,
-  eqRowTgtStructIdx,
-  eqScalarListKind,
-  fieldRowKind,
-} from "./emit_eq_rows"
+import { fieldRowKind } from "./emit_eq_rows"
 import {
   binEqStructRow,
   binEqVariantRow,
@@ -191,7 +183,7 @@ import {
   msSetHasPrimKind,
   xrepEmitPair,
 } from "./emit_fn_scans"
-import { nulListBase, vkNonNullRefTwin } from "./emit_list_rep"
+import { vkNonNullRefTwin } from "./emit_list_rep"
 import { nulAtomWidenTexts, uFieldStorageSlot } from "./emit_lit_atoms"
 import {
   armRowSharedAtRecv,
@@ -270,11 +262,8 @@ import {
 } from "./emit_rep"
 import {
   narrowedNulStructArm,
-  repStructRowOfTy,
   rlElemInnerSlot,
-  rlElemStructRow,
   rlElemVariantRow,
-  sFieldRefSlot,
   structRowOfAnnTy,
   uFieldTgtStructIdx,
 } from "./emit_shape_rows"
@@ -292,7 +281,6 @@ import {
   LBK_I32_LIST,
   LBK_REF,
   LBK_STR_LIST,
-  LBK_U8_LIST,
   LBK_UNION,
   ListKind,
   PK_I16,
@@ -359,7 +347,6 @@ import {
   rlWrapIdx,
   rvSrcSlot,
   sDeclared,
-  sFieldCount,
   sFieldNames,
   sFieldStart,
   sHeapIdx,
@@ -5602,190 +5589,6 @@ function binConcatRepUnresolved(binIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// The struct row expression `x` of a record compare across rows is stored at, its type's
-// non-null part's; -1 where it has none.
-export function structEqApartRowOf(x: i32, fnIx: i32): i32 {
-  return repStructRowOfTy(nonNullTy(exprValueTyAt(x, fnIx)))
-}
-
-// Whether operands `l` and `r` are records stored at two struct rows that compare field by field.
-function eqRecordsApart(l: i32, r: i32, fnIx: i32): boolean {
-  const rl = structEqApartRowOf(l, fnIx)
-  const rr = structEqApartRowOf(r, fnIx)
-  return rl >= 0 && rr >= 0 && rl != rr && structEqApartTakes(rl, rr, 0)
-}
-
-// Whether rows `rowL` and `rowR` compare field by field: one field set, and every field
-// pair numbers, booleans, strings, `null`s, or nested record rows it compares in turn.
-export function structEqApartTakes(rowL: i32, rowR: i32, _depth: i32): boolean {
-  return structEqApartWalk(rowL, rowR, [])
-}
-
-function structEqApartWalk(rowL: i32, rowR: i32, seen: i32[]): boolean {
-  if (
-    rowL < 0
-    || rowR < 0
-    || rowL >= sFieldCount.length
-    || rowR >= sFieldCount.length
-  ) {
-    return false
-  }
-  if sFieldCount[rowL] != sFieldCount[rowR] { return false }
-  const key = rowL * 65536 + rowR
-  if i32ListHas(seen, key) { return false }
-  seen.push(key)
-  let fi = 0
-  let ok = true
-  while fi < sFieldCount[rowL] {
-    const nm = sFieldNames[sFieldStart[rowL] + fi]
-    let fr = 0
-    while fr < sFieldCount[rowR] && sFieldNames[sFieldStart[rowR] + fr] != nm {
-      fr = fr + 1
-    }
-    if fr >= sFieldCount[rowR] {
-      ok = false
-      break
-    }
-    const kl = eqRowFieldKind(rowL, fi)
-    const kr = eqRowFieldKind(rowR, fr)
-    const num = apartIsNum(kl) && apartIsNum(kr)
-    const same = kl == kr && (kl == "nulnone" || kl == "nulbool" || kl == "str")
-      || apartListKind(rowL, fi, rowR, fr) >= 0
-      || apartElemRowsWalk(rowL, fi, rowR, fr, seen)
-      || apartWidenOf(rowL, fi, rowR, fr) != ""
-      || apartWidenOf(rowR, fr, rowL, fi) != ""
-    const rec = eqKindIsRecord(kl)
-      && eqKindIsRecord(kr)
-      && structEqApartWalk(
-      eqRowTgtStructIdx(rowL, fi),
-      eqRowTgtStructIdx(rowR, fr),
-      seen,
-    )
-    if !num && !same && !rec {
-      ok = false
-      break
-    }
-    fi = fi + 1
-  }
-  seen.pop()
-  return ok
-}
-
-// How field `fa` of row `rowN` compares against the wider field `fw` of row `rowW`, its type
-// widened: "atom" a literal union against a string, "box" a scalar against a value box holding
-// its arm, "nulstr" a string against `string | null`, "nulbool" a boolean against
-// `boolean | null`; "" for any other pair.
-export function apartWidenOf(rowN: i32, fa: i32, rowW: i32, fw: i32): string {
-  if rowN < 0 || rowW < 0 { return "" }
-  const kn = eqRowFieldKind(rowN, fa)
-  const kw = eqRowFieldKind(rowW, fw)
-  const tn = sFieldRowTyAt(rowN, fa)
-  if kn == "i32" && kw == "str" && tyLitMemberTexts(tn).length > 0 {
-    return "atom"
-  }
-  if kn == "str" && kw == "nulstr" { return "nulstr" }
-  if kn == "i32" && kw == "nulbool" && tyPrimNameOf(tn) == "boolean" {
-    return "nulbool"
-  }
-  if kw == "union" && apartBoxTakes(tn, sFieldRowTyAt(rowW, fw)) {
-    return "box"
-  }
-  return ""
-}
-
-// Whether a value of scalar type `tn` compares against value box type `tw`: a number, boolean or
-// string with no literal set, and `tw` holds an arm at its box tag.
-function apartBoxTakes(tn: i32, tw: i32): boolean {
-  if tn < 0 || tw < 0 || tyIsLitUnionOrLit(tn) || !valueBoxOfTy(tw) {
-    return false
-  }
-  const k = boxTagOfTy(tn)
-  if k < 0 || k > 5 { return false }
-  return apartTyHasTag(tw, k, [])
-}
-
-// Whether union type `t`, nullable or nested, has a member at box tag `k`; `path` holds the
-// types this walk is inside, where a revisit is a cycle.
-function apartTyHasTag(t: i32, k: i32, path: i32[]): boolean {
-  if t < 0 || i32ListHas(path, t) { return false }
-  const u = tyAt(t)
-  if u is TyNullable {
-    path.push(t)
-    const r = apartTyHasTag(u.nInner, k, path)
-    path.pop()
-    return r
-  }
-  if u is TyUnion {
-    path.push(t)
-    let r = false
-    for m in u.uMembers {
-      if !r && apartTyHasTag(m, k, path) { r = true }
-    }
-    path.pop()
-    return r
-  }
-  return boxTagOfTy(t) == k
-}
-
-// The list compare kind (`LBK_*`) a list field pair compares at across rows, nullable or not on
-// either side, or -1: both fields hold one list rep, a ref list at one element slot.
-export function apartListKind(rowL: i32, fl: i32, rowR: i32, fr: i32): i32 {
-  if rowL < 0 || rowR < 0 { return -1 }
-  const bl = apartListBase(eqRowFieldKind(rowL, fl))
-  const br = apartListBase(eqRowFieldKind(rowR, fr))
-  if bl == null || bl != br { return -1 }
-  const kind = if bl == "list" { LBK_I32_LIST } else if bl == "reflist" { LBK_REF } else { eqScalarListKind(bl) }
-  if kind < 0 { return -1 }
-  const sl = apartListSlot(rowL, fl, kind)
-  if sl < 0 || sl != apartListSlot(rowR, fr, kind) { return -1 }
-  return kind
-}
-
-// The list rep a field kind holds with its `null` set aside, or null for a field that is no list.
-function apartListBase(k: VKind | null): VKind | null {
-  const nb = nulListBase(k)
-  if nb != null { return nb }
-  if k == "list" || k == "reflist" || eqScalarListKind(k) >= 0 { return k }
-  return null
-}
-
-// The compare slot of list field `fl` of struct row `row` at kind `kind`: a ref list's element
-// slot, a packed list's row, else 0; -1 for a row out of the table.
-export function apartListSlot(row: i32, fl: i32, kind: i32): i32 {
-  if kind == LBK_REF { return sFieldRefSlot(row, fl) }
-  if kind != LBK_U8_LIST { return 0 }
-  if row < 0 || row >= sFieldStart.length { return -1 }
-  return fieldRowPackedRow(sFieldStart[row] + fl)
-}
-
-function apartElemRowsWalk(
-  rowL: i32,
-  fl: i32,
-  rowR: i32,
-  fr: i32,
-  seen: i32[],
-): boolean {
-  if rowL < 0 || rowR < 0 { return false }
-  if apartListBase(eqRowFieldKind(rowL, fl)) != "reflist" { return false }
-  if apartListBase(eqRowFieldKind(rowR, fr)) != "reflist" { return false }
-  const el = apartElemRowOf(sFieldRefSlot(rowL, fl))
-  const er = apartElemRowOf(sFieldRefSlot(rowR, fr))
-  return el >= 0 && er >= 0 && el != er && structEqApartWalk(el, er, seen)
-}
-
-// The struct row of ref-list slot `slot`'s record element, or -1 for any other element.
-export function apartElemRowOf(slot: i32): i32 {
-  if slot < 0 || slot >= rlWrapIdx.length || rlElemKindAt(slot) != RLK_STRUCT {
-    return -1
-  }
-  return rlElemStructRow(slot)
-}
-
-// True for the four number kinds.
-export function apartIsNum(k: VKind | null): boolean {
-  return k == "i32" || k == "i64" || k == "f32" || k == "f64"
-}
-
 // Whether `m.length` at `memIx` reaches `emitMemberNode`'s map arm: a map receiver that no earlier
 // `length` arm takes (a record's own field, a list-fit grow row, an arm site, a list or string).
 export function mapLengthPlain(m: Member, memIx: i32, fnIx: i32): boolean {
@@ -5888,8 +5691,6 @@ export function eqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): EqRoute {
   if nulNoneEqRoute(l, r, fnIx) { return "nulNone" }
   if binEqHasNoLowering(exprIx, fnIx) { return "noLowering" }
   const xrep = xrepEmitPair(e, fnIx)
-  // Two records at two rows the cross-row compare covers compare field by field.
-  if !xrep && eqRecordsApart(l, r, fnIx) { return "recordRefused" }
   if !xrep && binEqGRepUnresolved(exprIx, fnIx) { return "gRepUnresolved" }
   if xrep { return "xrep" }
   if binEqNulNiche(exprIx, fnIx) != "" { return "nulNiche" }

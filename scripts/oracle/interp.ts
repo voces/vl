@@ -2204,9 +2204,10 @@ export class Interp {
   }
 
   // A spelling of `t` that two equal types share: aliases resolved, union arms and record fields
-  // in sorted order (`string | i32` and `i32 | string` are one type).
+  // in sorted order (`string | i32` and `i32 | string` are one type). A recursive type is spelled to
+  // a fixed depth and cut there without its name, so two declarations of one shape spell alike.
   canonTy(t: Ty, env: Env, depth = 0): string {
-    if (depth > 20) return showTy(t);
+    if (depth > 20) return "...";
     const r = this.resolve(t, env);
     const c = (x: Ty) => this.canonTy(x, env, depth + 1);
     switch (r.k) {

@@ -63,9 +63,12 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
+  eqNamesSame,
   eqRepClaimed,
+  eqRepRec,
   eqRepUnionClaimed,
   eqRepValClaimed,
+  eqShapeSame,
   listRepHeaps,
 } from "./ir_eq"
 import { irVerifyFault } from "./ir_verify_fault"
@@ -15053,8 +15056,8 @@ function valEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const lead = [l0]
   if (!stageLeadBelow(b, ls, at, lead, n.binLeft)) { return r }
   const l = lead[0]
-  const lr = irBOpRep(l)
-  const rr = irBOpRep(r)
+  const lr = eqOpndRep(l, n.binLeft)
+  const rr = eqOpndRep(r, n.binRight)
   // Two scalars of one prim, as a map read narrowed to its value is, are the operator's.
   if lr == rr && repIsScalar(lr) {
     return irBLetTemp(
@@ -15067,7 +15070,12 @@ function valEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if !eqRepValClaimed(lr, rr) && !eqRepClaimed(lr, rr) {
     return irBMiss("compare of " + repWhat(lr) + " and " + repWhat(rr))
   }
-  return irBLetTemp(b, { veL: l, veR: r, veAt: ix }, ix, rep)
+  return irBLetTemp(
+    b,
+    { veL: l, veR: r, veLRep: lr, veRRep: rr, veAt: ix },
+    ix,
+    rep,
+  )
 }
 
 // Union compare operand `ix`: a local legacy reads as its box (`exprUnion`) is its box variable,
@@ -15100,6 +15108,23 @@ function unionEqSide(b: i32[], ix: i32): Opnd {
     return o
   }
   return irBExpr(b, ix)
+}
+
+// The rep operand `o`, built from `ix`, is compared at: its checked type's where that is a record of
+// another shape on the heap `o` is held at, since a variable may be held at a twin of its row; else
+// its own.
+function eqOpndRep(o: Opnd, ix: i32): i32 {
+  const at = irBOpRep(o)
+  const t = nodeTyAt(ix, ibFnIx)
+  const own = if t >= 0 && !irTyOpen(t) { repNodeOfTy(t) } else { -1 }
+  const ra = eqRepRec(at)
+  const ro = eqRepRec(own)
+  if own == at || ra < 0 || ro < 0 || recHeapOf(ra) != recHeapOf(ro) {
+    return at
+  }
+  const twin = eqNamesSame(repRecordFieldNames(ra), repRecordFieldNames(ro))
+    && !eqShapeSame(ra, ro)
+  return if twin && (ra == at) == (ro == own) { own } else { at }
 }
 
 // Whether compare operand `ix` may be a union box: no scalar, and held as a box (`eqRouteOf`
