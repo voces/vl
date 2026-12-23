@@ -107,7 +107,6 @@ import {
   declBoundOf,
   declGpBaseOf,
   declGpParamsOf,
-  declNameTok,
   declNameTokOf,
   dgCodeOf,
   dgSpanEndTok,
@@ -137,7 +136,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
-  nodeToks,
+  nodeTokOf,
   opDeclOpOf,
   ovCandText,
   ovCandsText,
@@ -290,7 +289,7 @@ import { monoOrigNodeOfSlot } from "./mono_orig"
 import { typeOrderOldOf } from "./emit_type_order"
 
 import { extCollect } from "./extents"
-import { nodePos, tokEndCol, tokEndLine } from "./fmt_util"
+import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
 import {
   docCmtLine,
   docCmtMod,
@@ -1026,8 +1025,6 @@ let vcEpSrc = ""
 let vcEpRoot = -1
 let vcEpEpoch = -1
 let vcEpNodeN = 0
-let vcEpTokN = 0
-let vcEpDeclN = 0
 let vcEpPads: i32[] = []
 let vcEpRefs = -1
 
@@ -1049,8 +1046,6 @@ function vcEpBank(src: string, root: i32): i32 {
   vcEpEpoch = arenaEpochNow()
   vcEpRefs = arenaRefWritesNow()
   vcEpNodeN = P.nodes.length
-  vcEpTokN = nodeToks.length
-  vcEpDeclN = declNameTok.length
   vcEpPads = parsePadLens()
   return 0
 }
@@ -1065,14 +1060,11 @@ function vcEpReplay(src: string): i32 {
     return -1
   }
   if vcEpSrc != src { return -1 }
-  if P.nodes.length < vcEpNodeN || nodeToks.length < vcEpTokN { return -1 }
-  if declNameTok.length < vcEpDeclN || !parsePadsHold(vcEpPads) { return -1 }
+  if P.nodes.length < vcEpNodeN || !parsePadsHold(vcEpPads) { return -1 }
   if vcEpPointsPast(vcEpNodeN) { return -1 }
   canonRestoreSpellings()
   while P.nodes.length > vcEpNodeN { P.nodes.pop() }
   sidNodeTruncate(vcEpNodeN)
-  while nodeToks.length > vcEpTokN { nodeToks.pop() }
-  while declNameTok.length > vcEpDeclN { declNameTok.pop() }
   parsePadsCut(vcEpPads)
   return vcEpRoot
 }
@@ -1282,9 +1274,7 @@ function parseStateReset(): i32 {
   P.diags = []
   vcDiagMemoReset()
   P.pos = 0
-  nodeToks = []
   tsReset()
-  declNameTok = []
   tplRenderNamesSet("", "")
   callNeverReset()
   vcDgReset()
@@ -2011,8 +2001,8 @@ function checkMemSharedOrigin(): i32 {
     // Whether `ix`'s module is the ENTRY — true by default, since a bare compile with
     // no imports never populates `modKeys` at all, and its one module IS the entry.
     let isEntry = true
-    if modKeys.length > 0 && ix >= 0 && ix < nodeToks.length {
-      const m = modOfTok(nodeToks[ix])
+    if modKeys.length > 0 && nodeTokOf(ix) >= 0 {
+      const m = modOfTok(nodeTokOf(ix))
       if m >= 0 && m < modKeys.length {
         std = modKeyIsStd(modKeys[m])
         isEntry = m == 0
@@ -2160,11 +2150,8 @@ export function csPreMintLocs(): i32 {
       // what a reader means by "the call site". Not `tokIndexAt(n.pos)`: that binary
       // search assumes `P.toks[i].start` ascends, which fails across a module
       // boundary in the merged stream. `nodeToks` has no such assumption.
-      let tk = -1
-      if n.callFn >= 0 && n.callFn < nodeToks.length { tk = nodeToks[n.callFn] }
-      if tk < 0 {
-        if i < nodeToks.length { tk = nodeToks[i] }
-      }
+      let tk = nodeTokOf(n.callFn)
+      if tk < 0 { tk = nodeTokOf(i) }
       if tk >= 0 && tk < tokStreamLen() {
         ln = tokLine(tk)
         co = tokCol(tk) + 1
@@ -2887,10 +2874,7 @@ function declAnchorTokIx(nodeIx: i32): i32 {
   if nodeIx < 0 { return -1 }
   const nm = declNameTokOf(nodeIx)
   if nm >= 0 && nm < tokStreamLen() { return nm }
-  if nodeIx >= nodeToks.length { return -1 }
-  const at = nodeToks[nodeIx]
-  if at >= 0 && at < tokStreamLen() { return at }
-  return -1
+  return nodeLastTok(nodeIx)
 }
 
 // A min-tree over the tokens' start offsets, built by `emitSrcSection` for its own rows and
@@ -2953,9 +2937,8 @@ function satFind(node: i32, nl: i32, nr: i32, last: i32, at: i32): i32 {
 function stmtAnchorTokIx(nodeIx: i32): i32 {
   const nm = declNameTokOf(nodeIx)
   if nm >= 0 && nm < tokStreamLen() { return nm }
-  if nodeIx < 0 || nodeIx >= nodeToks.length { return -1 }
-  const last = nodeToks[nodeIx]
-  if last < 0 || last >= tokStreamLen() { return -1 }
+  const last = nodeLastTok(nodeIx)
+  if last < 0 { return -1 }
   const at = nodePos(nodeIx)
   if at < 0 { return last }
   if satLive && satSize >= tokStreamLen() {
@@ -3778,7 +3761,7 @@ export function diagModule(i: i32): i32 {
     const j = i - P.diags.length
     if j < T.diags.length {
       const nd = T.diags[j].tat
-      if nd >= 0 && nd < nodeToks.length { at = nodeToks[nd] }
+      if nodeTokOf(nd) >= 0 { at = nodeTokOf(nd) }
     } else {
       // The emit failure arm: `diagLine`/`diagCol`/`diagEndCol` all resolve it
       // through `emitErrTokIx`, so a refusal inside an imported module already prints
@@ -5853,10 +5836,8 @@ export function diagOrderKey(i: i32): i32 {
 // The module diagnostic `j` of `T.diags` is anchored in, or -1 when its anchor has no token.
 function tDiagMod(j: i32): i32 {
   const nd = T.diags[j].tat
-  if nd < 0 || nd >= nodeToks.length { return -1 }
-  const tk = nodeToks[nd]
-  if tk < 0 || tk >= tokStreamLen() { return -1 }
-  return modOfTok(tk)
+  const tk = nodeLastTok(nd)
+  return if tk < 0 { -1 } else { modOfTok(tk) }
 }
 
 // ── per-module rename map (state at the top of this file) ─────────────────────
@@ -6625,7 +6606,7 @@ function modCheckOverloads(roots: i32[]): i32 {
             + nm
             + "(…)`, which picks by the receiver's type"
             + alt,
-          at: nodeToks[modOvUseIx[u]],
+          at: nodeTokOf(modOvUseIx[u]),
         },
       )
     }
