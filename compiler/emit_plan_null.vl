@@ -6,7 +6,6 @@ import {} from "./fnrep_decided"
 import {
   BinExpr,
   Block,
-  Call,
   FuncDecl,
   Ident,
   IfStmt,
@@ -55,7 +54,6 @@ import {
   fnStmtsPosOf,
   nodeRepTyAt,
   nodeTyAt,
-  readNarrowedBoxToNull,
 } from "./emit_capture_frames"
 import {
   asgReReadOf,
@@ -65,13 +63,8 @@ import {
   coalLhsIsNulUnit,
   coalRetypedDead,
   coalesceDefaultNullable,
-  coalesceMapReadJoins,
-  coalesceNulAtomToStr,
   coalesceOperandPinNonNull,
-  exprArray,
-  exprF64Array,
   exprIsNulNone,
-  exprMap,
   exprNulBool,
   exprNulLitUnion,
   exprNulScalarListKind,
@@ -79,8 +72,6 @@ import {
   exprNullableRefArray,
   exprNullableString,
   exprPackedRow,
-  exprRefArray,
-  exprStringArray,
   exprUnion,
   holderRecordSigs,
   inferredRetMapSlot,
@@ -90,7 +81,6 @@ import {
   structIndexOfExpr,
 } from "./emit_classify"
 import { elabNodeRepAt, readNarrowedStoreAt } from "./emit_elab"
-import { popTakesElem } from "./emit_list_rep"
 import { declaredNulString } from "./emit_local_scope"
 import { exprReReadable } from "./emit_obj_lit_fits"
 import { tyIsNullUnit } from "./check_ty_rep"
@@ -121,7 +111,6 @@ import {
 } from "./emit_state"
 import { sFieldIndex } from "./emit_struct_order"
 import {
-  coalesceRetypedAtomToStr,
   fnInPinnedInstance,
   holePinProvesNonNull,
   mapReadScalarBoxKindIn,
@@ -130,7 +119,7 @@ import {
 } from "./emit_ty_canon"
 import {} from "./emit_union_casts"
 import { msSetOfTyAny } from "./emit_union_registry"
-import { holeBindsFunc, scalarListElemKind } from "./emit_value_sites"
+import { holeBindsFunc } from "./emit_value_sites"
 import {
   isNullTy,
   tyAdmitsNull,
@@ -539,20 +528,14 @@ export function coalRetypedDeadJoinTy(lhsIx: i32, exprIx: i32, fnIx: i32): i32 {
   return pt
 }
 
-// Which arm of the `??` ladder lowers `l ?? d`, in the order they are tried:
-// folds of a dead or re-associated operand, map and list reads with a default fused into the
-// read, and `niche` for a `??` that tests its operand as it is held.
+// How `l ?? d` lowers, in the order tried: folds of a dead or re-associated operand, and `niche`
+// for a `??` that tests its operand as it is held.
 export type CoalArm = "chain"
   | "nulnone"
   | "pinNonNull"
   | "retypedDead"
   | "deadJoin"
   | "fieldFlat"
-  | "popElem"
-  | "holeMap"
-  | "mapIndexGetOr"
-  | "listGetOr"
-  | "popOr"
   | "niche"
 
 // The arm of `??` node `e` (at `exprIx`) in function `fnIx`.
@@ -588,87 +571,8 @@ export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
   if coalRetypedDeadJoinTy(lhsIx, exprIx, fnIx) >= 0 { return "deadJoin" }
   // A field the receiver's stored row holds flat cannot be null, whatever row a narrowing
   // typed the read at, so the default is dead.
-  if coalFieldStoredFlat(exprIx, lhsIx, fnIx) { return "fieldFlat" }
-  if coalesceRetypedAtomToStr(exprIx, fnIx) { return "niche" }
-  // A read the narrowing pins to `null` may have been written since the test (a loop, a
-  // closure, a call), so the narrowing is lifted and the box tested at run time.
-  if readNarrowedBoxToNull(lhsIx, fnIx) { return "niche" }
-  // A pop under a `.length` test of its receiver yields its element.
-  if popTakesElem(lhsIx) && nodeTyIxOf(lhsIx) == nodeTyIxOf(exprIx) {
-    return "popElem"
-  }
-  if coalHoleMapReadValTy(e, lhsIx, fnIx) >= 0 { return "holeMap" }
-  // A default that is another arm of the result's union reads the map as a nullable operand.
-  if (
-    lhs is Index
-    && exprMap(lhs.idxArr, fnIx)
-    && !coalesceMapReadJoins(exprIx, fnIx)
-  ) {
-    return "mapIndexGetOr"
-  }
-  return coalCallArmOf(lhsIx, exprIx, fnIx)
+  return if coalFieldStoredFlat(exprIx, lhsIx, fnIx) { "fieldFlat" } else { "niche" }
 }
-
-// The arm of a `??` over unwrapped operand `lhsIx` once every arm before it declined: a method
-// call's fused list read or pop, else `niche`.
-function coalCallArmOf(lhsIx: i32, exprIx: i32, fnIx: i32): CoalArm {
-  const lhs = nodeAt(lhsIx)
-  if lhs is Call {
-    if lhs.callFn < 0 { return "niche" }
-    const lcallee = nodeAt(lhs.callFn)
-    if lcallee is Member {
-      if lcallee.memProp == "get" {
-        // Over a scalar-element list it is the fused checked read-with-default (B6), a wide
-        // element only where the `??` keeps the element type, and never a `??` stored as a box.
-        const lgk = scalarListElemKind(lcallee.memObj, fnIx)
-        const lgPrim = tyPrimNameOf(nodeTyIxOf(exprIx))
-        if (
-          (exprF64Array(lcallee.memObj, fnIx)
-            || exprArray(lcallee.memObj, fnIx)
-            || (lgk == "i64" && lgPrim == "i64")
-            || (lgk == "f32" && lgPrim == "f32"))
-          && !exprUnion(exprIx, fnIx)
-        ) {
-          return "listGetOr"
-        }
-      }
-      if (
-        lcallee.memProp == "pop"
-        && coalPopOrFits(lcallee.memObj, exprIx, fnIx)
-      ) {
-        return "popOr"
-      }
-    }
-  }
-  return "niche"
-}
-
-// Whether `recv.pop() ?? d` at `exprIx` is the fused checked pop-with-default: a scalar list by
-// `emitPopOr`'s own discriminator, a wide kind only where the `??` keeps the element type. A
-// literal-union list's element widened to a string default takes the niche, which converts the
-// atom.
-function coalPopOrFits(recvIx: i32, exprIx: i32, fnIx: i32): boolean {
-  const pk = scalarListElemKind(recvIx, fnIx)
-  const pkPrim = tyPrimNameOf(nodeTyIxOf(exprIx))
-  if (
-    pk != "i32"
-    && !(pk == "f64" && pkPrim == "f64")
-    && !(pk == "i64" && pkPrim == "i64")
-    && !(pk == "f32" && pkPrim == "f32")
-  ) {
-    return false
-  }
-  // A `??` stored as a union box (a nullable or mixed result) is not the element's scalar.
-  return !exprRefArray(recvIx, fnIx)
-    && !exprStringArray(recvIx, fnIx)
-    && !coalesceNulAtomToStr(exprIx, fnIx)
-    && !exprUnion(exprIx, fnIx)
-}
-
-// A valued `??` whose head and present arm are legacy's shared tails, its default lazy: the fused
-// `xs.pop() ?? d` over a scalar list, the fused `xs.get(i) ?? d` and `m[k] ?? d` reads, and a
-// propagating `as` over a nullable reference's block (`asProp`).
-export type CoalValArm = "popOr" | "listGetOr" | "asProp"
 
 // Whether `??` operand `e.binLeft` is an `if` with an `else` whose arms are each one value,
 // exactly one of them `null`.

@@ -51,7 +51,6 @@ import {
   UnionDecl,
   WhileStmt,
   callIsNever,
-  isExprKid,
   nodeAt,
 } from "./ast"
 import { inferRetTyIxOf } from "./check_infer_ret"
@@ -73,48 +72,31 @@ import { tyPrimNameOf } from "./check_types"
 import { nulCloFlag, unwrapParen } from "./emit_base"
 import { fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
 import {
-  captureValKind,
   capturedKindOf,
   catListKindOfExpr,
   catSameKind,
   catWidenSide,
-  exprF32Array,
-  exprF64Array,
-  exprI64Array,
   exprIsClosure,
   exprIsLitAtom,
-  exprListRep,
-  exprMap,
   exprNulClosure,
   exprNulScalarListKind,
-  exprNulStrArray,
   exprNullableList,
   exprNullableRefArray,
   exprNullableRefNiche,
   exprNullableString,
-  exprPackedRow,
-  exprRefArray,
   exprStrOperand,
   exprString,
-  exprStringArray,
-  exprU8Array,
   exprVariantIndex,
   fnIndexOfNode,
   globalCellKind,
   globalLetOfRead,
-  identIsEnvCapture,
   letBindIsAtom,
   listOpRepOf,
-  localIndexOf,
-  mfRecvKindOf,
-  optLeafDecodesStr,
   refListSlotOfExpr,
   stmtIsTailValue,
   structIndexOfExpr,
 } from "./emit_classify"
 import { LR_I32, LR_REF, LR_STR } from "./emit_eq_rows"
-import { globalIndexOf } from "./emit_fn_ret_kinds"
-import { exprStagesAtomNarrow, pushStagesAtomNarrow } from "./emit_lit_atoms"
 import { globalLetOfDeclRead } from "./emit_local_slots"
 import {
   isNulScalarListKind,
@@ -123,7 +105,7 @@ import {
   retValueExitCount,
   vtKindOfType,
 } from "./emit_nullable_rets"
-import { ifArmValueExpr, paramTypeNodeOfRead } from "./emit_query"
+import { paramTypeNodeOfRead } from "./emit_query"
 import { ifTailIsValue } from "./emit_plan_if_tail"
 import { rlSlotIsKindList } from "./emit_ref_list_kinds"
 import { boxTagOfPrim, rlElemKindAt, valueBoxOfTy } from "./emit_rep"
@@ -131,7 +113,6 @@ import {
   LBK_REF,
   RLK_I32_LIST,
   fRetKind,
-  pkPushBit,
   rlElemTyIx,
   sHeapIdx,
   variantRowOf,
@@ -139,300 +120,6 @@ import {
 import { declaredKind } from "./emit_struct_order"
 import { isUNameAB, msMemberTysOfSet } from "./emit_union_registry"
 import { tyIsFnArmUnion, tyIsListUnion, tyStepRet } from "./tyquery"
-
-// Classify the `.push` or `.pop` receiver at `objIx` into its kind bits with one classifier
-// fan-out: the ref, str, f64, i64 and f32 list kinds, or the i32 list kind when none claim it.
-function pushKindBitsOf(objIx: i32, fnIx: i32) {
-  let bits = 0
-  if exprRefArray(objIx, fnIx) { bits = bits | 2 }
-  if exprStringArray(objIx, fnIx) { bits = bits | 4 }
-  if exprF64Array(objIx, fnIx) { bits = bits | 8 }
-  if exprI64Array(objIx, fnIx) { bits = bits | 16 }
-  if exprF32Array(objIx, fnIx) { bits = bits | 32 }
-  if exprListRep(objIx, fnIx) == "v128list" { bits = bits | 8192 }
-  // A packed list gets its row's own bit, and so its own scratch quad: its value slot is an
-  // i32 like the plain list's, but its backing and receiver refs are not.
-  if exprU8Array(objIx, fnIx) {
-    bits = bits | pkPushBit(exprPackedRow(objIx, fnIx))
-  }
-  // Bit 64 is additive to bit 4, not an alternative: a `(string | null)[]` push uses the string
-  // quad, one backing, and only its value slot changes — to `(ref null $sTypeIdx)`, since the
-  // pushed value may be `null`. `exprNulStrArray` is the same predicate the element read and
-  // the for-in loop var ask, so the frame cannot disagree with the value.
-  if exprNulStrArray(objIx, fnIx) { bits = bits | 4 | 64 }
-  if bits == 0 { return 1 }
-  return bits
-}
-
-// The receiver-kind bits of a `recv.push(x)` member call, or 0 when `callIx` is no such call.
-// Detects which inline-push scratch locals a function needs; the kinds get distinct scratch
-// frames so a function may push onto any mix. Asked at value positions too: `.push`
-// yields the new length, so `const n = xs.push(2)` runs the same grow sequence.
-export function callPushBits(callIx: i32, fnIx: i32) {
-  const s = nodeAt(callIx)
-  if s is Call {
-    if s.callFn < 0 { return 0 }
-    const callee = nodeAt(s.callFn)
-    if callee is Member {
-      if callee.memProp == "push" {
-        let b = pushKindBitsOf(callee.memObj, fnIx)
-        if pushStagesAtomNarrow(callIx) { b = b | 256 }
-        if listOpRecvStages(callee.memObj, fnIx) { b = b | 512 }
-        return b
-      }
-    }
-  }
-  return 0
-}
-
-// True when captured `name` of lifted frame `fnIx` rides a NULLABLE list env field — the
-// capture twin of `globalNulListCellRead`: a staged list-op receiver must recover it non-null.
-export function capturedNulListCellRead(fnIx: i32, name: string): boolean {
-  if !identIsEnvCapture(fnIx, name) { return false }
-  const k = captureValKind(fnStmtsPosOf(fnIx), name)
-  return k == "nullist" || k == "nulreflist" || isNulScalarListKind(k)
-}
-
-// True if a list op on receiver `objIx` must materialize the wrapper ref into the frame's one
-// `recvRef` slot rather than referencing a local in place. A frame slot holding a union box
-// narrowed to a list arm stages too, and is asked of the slot because this walk runs with no
-// narrowing active. Two readers must agree: `callPopBits` and `emitPush`.
-function listOpRecvStages(objIx: i32, fnIx: i32): boolean {
-  const recv = nodeAt(objIx)
-  if recv is Ident {
-    if identSlotIsUnionBox(fnIx, objIx) { return true }
-    if localIndexOf(fnIx, objIx) >= 0 { return false }
-    if identIsEnvCapture(fnIx, recv.identName) { return true }
-    return globalIndexOf(recv.identName) >= 0
-  }
-  return true
-}
-
-// The receiver-kind bits of a `recv.pop()` at `callIx` whose receiver is a struct-field or
-// global-field array read, or 0 otherwise. A bare-local pop needs no scratch, referencing the
-// local in place, so it reports no bits — only a `Member` receiver, which must be materialized
-// into the push frame's `recvRef` slot.
-function callPopBits(callIx: i32, fnIx: i32) {
-  const c = nodeAt(callIx)
-  if c is Call {
-    if c.callFn < 0 { return 0 }
-    const callee = nodeAt(c.callFn)
-    if callee is Member {
-      // `.clear()` resolves its receiver the way `.pop()` does, and so does
-      // `.get(i)`, which shares `.pop`'s body. `.get` is gated on the receiver being a list,
-      // because a map `.get(k)` is a different lowering and `pushKindBitsOf`'s no-bits
-      // fallback would hand it the i32-list quad it never uses.
-      let getIsList = false
-      if callee.memProp == "get" {
-        getIsList = mfRecvKindOf(callee.memObj, fnIx) != null
-      }
-      let clearIsList = false
-      if callee.memProp == "clear" {
-        clearIsList = !exprMap(callee.memObj, fnIx)
-      }
-      if callee.memProp == "pop" || clearIsList || getIsList {
-        // Bit 512 rides along: this op parks its receiver in the frame's one `recvRef` slot,
-        // which is what `emitPush` must know about its own pushed value.
-        if listOpRecvStages(callee.memObj, fnIx) {
-          return pushKindBitsOf(callee.memObj, fnIx) | 512
-        }
-      }
-    }
-  }
-  return 0
-}
-
-// The pop and staging bits of every arm VALUE of the `if` chain at `ifIx`. The block walk asks
-// only of statement kinds that can hold a `.push`, and an arm's tail value can be any expression
-// that meets the join's destination.
-function ifChainArmValueBits(ifIx: i32, fnIx: i32) {
-  let bits = 0
-  let cur = ifIx
-  while cur >= 0 {
-    const s = nodeAt(cur)
-    cur = -1
-    if s is IfStmt {
-      bits = bits | exprPopBits(ifArmValueExpr(s.ifThen), fnIx)
-      if s.ifElse >= 0 {
-        if nodeAt(s.ifElse) is IfStmt {
-          cur = s.ifElse
-        } else {
-          bits = bits | exprPopBits(ifArmValueExpr(s.ifElse), fnIx)
-        }
-      }
-    }
-  }
-  return bits
-}
-
-// The `Member`-receiver `.pop` kind bits anywhere in the expression at `exprIx`. A `.pop`
-// appears in value position, so the reservation walk must descend expressions rather than
-// only statement receivers.
-export function exprPopBits(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return 0 }
-  if exprStagesAtomNarrow(exprIx, fnIx) {
-    // Or'd in and the descent continues: the staging slot is one shared local, so a second
-    // site inside the same expression needs nothing more, but the `.pop` bits below still do.
-    return 256 | exprPopBitsGo(exprIx, fnIx)
-  }
-  return exprPopBitsGo(exprIx, fnIx)
-}
-
-function exprPopBitsGo(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return 0 }
-  const e = nodeAt(exprIx)
-  match e {
-    Call => {
-      // A `.push` in value position runs the same grow sequence a statement one does and
-      // needs the same scratch frame. This walk is the one that descends value positions, so it
-      // asks for both here rather than growing a second walker whose node set could drift.
-      let bits = callPopBits(exprIx, fnIx) | callPushBits(exprIx, fnIx)
-      const args = e.callArgs
-      let i = 0
-      while i < args.length {
-        bits = bits | exprPopBits(args[i], fnIx)
-        i = i + 1
-      }
-      return bits
-    }
-    BinExpr => {
-      return exprPopBits(e.binLeft, fnIx) | exprPopBits(e.binRight, fnIx)
-    }
-    Member => {
-      return exprPopBits(e.memObj, fnIx)
-    }
-    // The `?.` receiver, walked like the `.` one above.
-    OptMember => {
-      const stage = if optLeafDecodesStr(exprIx, fnIx) { 256 } else { 0 }
-      return stage | exprPopBits(e.omObj, fnIx)
-    }
-    Index => {
-      return exprPopBits(e.idxArr, fnIx) | exprPopBits(e.idxIndex, fnIx)
-    }
-    Unary => {
-      return exprPopBits(e.unArg, fnIx)
-    }
-    Paren => {
-      return exprPopBits(e.parInner, fnIx)
-    }
-    // An if-EXPRESSION's arms are value positions too: `if c { xs.push(1) } else { 0 }` runs
-    // the grow sequence inside the arm and needs the frame reserved.
-    IfStmt => {
-      return ifChainPushPopBits(exprIx, fnIx)
-        | ifChainArmValueBits(exprIx, fnIx)
-    }
-    // The four remaining value positions. `emitExpr` lowers all four into `emitPop` and `emitPopOr`, which test no
-    // push-kind flag, so a `.pop()` in an array-literal element, an object-literal field
-    // value or an `as`-cast operand would stage into a frame `fbBeginFunc` never reserved.
-    AsExpr => {
-      return exprPopBits(e.asObj, fnIx)
-    }
-    IsExpr => {
-      return exprPopBits(isExprKid(e), fnIx)
-    }
-    // A spread's source is an operand like any other.
-    Spread => {
-      return exprPopBits(e.spdArg, fnIx)
-    }
-    ObjLit => {
-      let bits = 0
-      const fields = e.objFields
-      let i = 0
-      while i < fields.length {
-        const f = nodeAt(fields[i])
-        if f is FieldInit { bits = bits | exprPopBits(f.fiValue, fnIx) }
-        i = i + 1
-      }
-      return bits
-    }
-    ArrayLit => {
-      let bits = 0
-      const elems = e.arrElems
-      let i = 0
-      while i < elems.length {
-        bits = bits | exprPopBits(elems[i], fnIx)
-        i = i + 1
-      }
-      return bits
-    }
-    // Any other node holds no value position a pop can reach.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | ForRange | ForIn | MatchExpr | ImportDecl | LoopVar | ShapeForm => {}
-  }
-  return 0
-}
-
-// One walk of the block at `blockIx`, descending into if, else, while and for bodies — the
-// scopes `collectLocals` walks — accumulating both the statement-level `.push` receiver kinds
-// and the `Member`-receiver `.pop` kinds in every let-init, return, condition, for-header and
-// expression-statement position. `if` conditions are scanned by `ifChainPushPopBits`.
-export function blockPushPopBits(blockIx: i32, fnIx: i32) {
-  let bits = 0
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const stmts = b.blkStmts
-    let i = 0
-    while i < stmts.length {
-      const s = nodeAt(stmts[i])
-      if s is LetDecl {
-        bits = bits | exprPopBits(s.letInit, fnIx)
-      } else if s is RetStmt {
-        bits = bits | exprPopBits(s.retArg, fnIx)
-      } else if s is BinExpr {
-        bits = bits | exprPopBits(stmts[i], fnIx)
-      } else if s is Call || s is Paren {
-        // `exprPopBits` asks `callPushBits` of every `Call` it reaches, so the
-        // statement receiver is covered by the same descent as a value-position one; a
-        // parenthesized call statement is that call.
-        bits = bits | exprPopBits(stmts[i], fnIx)
-      } else if s is IfStmt {
-        bits = bits | ifChainPushPopBits(stmts[i], fnIx)
-      } else if s is WhileStmt {
-        bits = bits
-          | exprPopBits(s.whileCond, fnIx)
-          | blockPushPopBits(s.whileBody, fnIx)
-      } else if s is ForIn {
-        bits = bits
-          | exprPopBits(s.fiIter, fnIx)
-          | blockPushPopBits(s.fiBody, fnIx)
-      } else if s is ForRange {
-        bits = bits
-          | exprPopBits(s.frFrom, fnIx)
-          | exprPopBits(s.frTo, fnIx)
-          | exprPopBits(s.frStep, fnIx)
-          | blockPushPopBits(s.frBody, fnIx)
-      }
-      i = i + 1
-    }
-  }
-  return bits
-}
-
-// The push and pop kind bits of every arm of the `if` chain at `ifIx` — the then-branch, an
-// `else` block, or recursively a chained `else if`. Mirrors the recursion in `collectLocalsIf`
-// so a push buried under several arms is detected. The condition is walked too: `emitPop` and
-// `emitPopOr` test no push-kind flag, so a `.pop()` there needs the frame reserved.
-function ifChainPushPopBits(ifIx: i32, fnIx: i32) {
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let bits = 0
-  let cur = ifIx
-  while cur >= 0 {
-    const s = nodeAt(cur)
-    cur = -1
-    if s is IfStmt {
-      bits = bits
-        | exprPopBits(s.ifCond, fnIx)
-        | blockPushPopBits(s.ifThen, fnIx)
-      if s.ifElse >= 0 {
-        if nodeAt(s.ifElse) is IfStmt {
-          cur = s.ifElse
-        } else {
-          bits = bits | blockPushPopBits(s.ifElse, fnIx)
-        }
-      }
-    }
-  }
-  return bits
-}
 
 // True if `initIx` is a literal-union atom read in a global initializer — an `Ident`
 // referencing another module global whose declared type is a literal union, or a call
