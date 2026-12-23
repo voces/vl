@@ -300,8 +300,9 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
 - A list lands in the member of a box the checker's types name (`ir_build.vl:listMoves`), its records in
-  the variant they name. Elsewhere `ir_eq.vl:convArm` picks by rep, which names no literal type or field
-  order: it refuses a wider record, and a list or record two members would hold, but for one a box tags.
+  the variant they name; one whose type is two lists that land apart is refused. Elsewhere
+  `ir_eq.vl:convArm` picks by rep, which names no literal type or field order: it refuses a wider
+  record, and a list or record two members would hold, but for one a box tags.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per

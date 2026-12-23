@@ -85,6 +85,7 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
+  convAdmitsNull,
   convAlike,
   convArm,
   convHeap,
@@ -14719,7 +14720,7 @@ function listElemMoves(s: i32, d: i32): boolean {
 
 // The rep of the member of union type `d` the list a value of type `s` may be lands in by the
 // checker's rule, where that one stores it otherwise; -1 where each list keeps its own, -2 where
-// two land apart. A value held as list rep `held`, or -1, is of the members of that rep.
+// two land apart. A value held as list rep `held`, or -1, is of the members that rep can hold.
 function listMoves(s: i32, d: i32, held: i32): i32 {
   if s < 0 || d < 0 || !(tyAt(nonNullTy(d)) is TyUnion) { return -1 }
   const u = tyAt(nonNullTy(s))
@@ -14735,7 +14736,8 @@ function listMoves(s: i32, d: i32, held: i32): i32 {
     const alone = held >= 0 && ms.length == 1
     const r = if alone { held } else { repNodeOfTy(m) }
     // Every closure is one heap type, so a list of them is copied by its own plan.
-    if held >= 0 && r != held || repNodeAt(eqRepElem(r)) is RClosure {
+    if held >= 0 && r != held && !convAlike(r, held)
+      || repNodeAt(eqRepElem(r)) is RClosure {
       continue
     }
     const t = listLandsTy(m, d)
@@ -14763,6 +14765,7 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   const at = if convNiche(src) { listMoves(st, ty, -1) } else { -1 }
   const to = if at >= 0 && at == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }) } else { -1 }
   if to == -1 { return null }
+  if to == -2 && bare { return convertRefused(src, dst) }
   const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
   // A list no view reaches is copied where its own delivery to that member would be.
   const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, to, -1) } else { null }
@@ -18021,7 +18024,9 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   }
   if ck == "fnClo" { return fnCloInto(b, v, ix, rep, ty) }
   // A list typed past its null still held with it: the null is delivered as the null of its rep.
-  const nul = ck == "listCopy" && convNiche(irBOpRep(v)) && !convNiche(rep)
+  const nul = ck == "listCopy"
+    && convAdmitsNull(irBOpRep(v))
+    && !convAdmitsNull(rep)
   const dt = if nul { mkNullableTy(ty) } else { ty }
   const dst = if nul { repNodeOfTy(dt) } else { rep }
   const src = irBOpRep(v)
