@@ -266,13 +266,13 @@ define an instance.
   generic at its binding in the callee key the call's check recorded under the caller's key
   (`elabCallInstFrom`), and each parameter at its type at that key (`instKeyParamTy`,
   `elabCallHoleParamTy`): its `$rep.<i>` storage entry where the key has one, else the annotation or
-  hole under its bindings, an encloser's type parameter read at the caller's key. A call left with
-  no key is keyed once its arguments, passed by position, close, where its callee writes no type
-  parameters (`elabKeylessCalls`), and in a generic body under that body's instances alone; an
-  unwritten list's default keys no call. Where a function argument leaves a declared generic's key
-  undecided, the key or bind row gives the others (`instKeyOrRowBindTy`), but for one bound at a
-  function type or an unwritten list, or copied from a parameter. The row binds one a function
-  argument returns at that function's result (`callFedTyParams`).
+  hole under its bindings, an encloser's read at the caller's key. A call left with no key, to a
+  callee writing no type parameters, is keyed once its positional arguments close
+  (`elabKeylessCalls`), in a generic body under its instances alone; an unwritten list's default
+  keys none. Where a function argument leaves a declared generic's key undecided, the key or bind
+  row gives the rest (`instKeyOrRowBindTy`) but one bound at a function type or an unwritten list or
+  copied from a parameter. The row binds one a function argument returns at its result
+  (`callFedTyParams`).
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
@@ -578,14 +578,14 @@ inference from the arguments or a type argument's spelling (except a function ar
 ## Status
 
 Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
-from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter only such
-parameters name takes the default (`monoDefaultTyParamsOnlyGenFns`) where no function argument
-returns it, until a call's row says how a function argument is held. The emitter's readers
-keep a co-producer (`elabEmitNodeTy`), and a test's check, a function value's instance and a
-callee's bundle parameter are decided in part outside the key at some sites. A list tested above a
-write that reaches it through a holder, a join or a function's result passes a test its type fails.
-A returned lambda first called with a written list, or a map entry a written map shares, fails an
-unwritten one a test it passes alone; an entry per instance removes both. A written list can fail a
-wider element's test its elements fit, and an unwritten one fails it where the arm reads the list. A
-write in an arm an earlier vacuous test skips fixes nothing, and a callback's arm cannot read a list
-that holds an unwritten one. Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
+from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter only they
+name takes the default (`monoDefaultTyParamsOnlyGenFns`), until a call's row says how a function
+argument is held. The emitter's readers keep a co-producer (`elabEmitNodeTy`), and some tests'
+checks, function values' instances and callees' bundle parameters are partly decided outside the
+key. A list tested above a write that reaches it through a holder, a join or a function's result
+passes a test its type fails. A returned lambda first called with a written list, or a map entry a
+written map shares, fails an unwritten one a test it passes alone; an entry per instance removes
+both. A written list can fail a wider element's test its elements fit, and an unwritten one fails it
+where the arm reads the list. A write in an arm an earlier vacuous test skips fixes nothing, and a
+callback's arm cannot read a list that holds an unwritten one. Open defects: `grep -rl "^//
+Mechanism: inst$" tests/cases/known`.
