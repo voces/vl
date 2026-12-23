@@ -3,12 +3,13 @@
 # under, so no later `vl` re-JITs it and parallel workers never race to.
 # Kind: seed
 #
-#   scripts/warm-seed.sh [--copying | --fuel | --fuel-only] [--stash <dir>] [<seed>]     default seed: build/vl-compiler.wasm
+#   scripts/warm-seed.sh [--copying | --fuel | --fuel-only] [--guest] [--stash <dir>] [<seed>]     default seed: build/vl-compiler.wasm
 #
 # Two tags unless `--fuel-only`: the null-collector compile (`$VL_COMPILE_GC=null`), and the copying seed
 # engine that `vl build`/`vl run` and the `check`/`fmt`/`test` pump share; a third, `std:wasm`'s guest
 # engine, only for the working seed build/vl-compiler.wasm, the one std:wasm callers load (the
-# `$VL_COMPILER_WASM` of vl-test.sh's suites and the census scripts' seed), never a fixpoint or rung.
+# `$VL_COMPILER_WASM` of vl-test.sh's suites and the census scripts' seed), or for a candidate to
+# become it (`--guest`), never a fixpoint.
 # The host's own guest path writes it: a program hands the seed to `compileWasm`
 # (docs/architecture/proposals/wasm-embed.md, "Native host"). `--fuel` adds the two
 # `$VL_FUEL=1` tags the cost rows compile under; `--fuel-only` warms just those two (for
@@ -31,12 +32,14 @@ cd "$(dirname "$0")/.."
 VL="${VL:-scripts/vl-host/target/release/vl}"
 FUEL=0
 COPYING=0
+GUEST=0
 STASH=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --copying) COPYING=1; shift ;;
     --fuel) FUEL=1; shift ;;
     --fuel-only) FUEL=2; shift ;;
+    --guest) GUEST=1; shift ;;
     --stash) STASH="$2"; shift 2 ;;
     *) break ;;
   esac
@@ -93,7 +96,8 @@ warm_fuel() {
 
 if [ "$FUEL" != 2 ]; then
   [ "$COPYING" = 1 ] || warm_null &
-  if [ "$COPYING" = 0 ] && [ "$(realpath "$SEED")" = "$(realpath build/vl-compiler.wasm 2>/dev/null)" ]; then
+  [ "$(realpath "$SEED")" != "$(realpath build/vl-compiler.wasm 2>/dev/null)" ] || GUEST=1
+  if [ "$COPYING" = 0 ] && [ "$GUEST" = 1 ]; then
     { warm_copying; warm_guest; } &
   else
     warm_copying &

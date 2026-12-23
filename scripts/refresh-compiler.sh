@@ -184,6 +184,16 @@ fuel_warm() {
 }
 FUEL_RUNG=next
 
+# Warm the other engine tags of <wasm>, the seed a rung compiles with and the likely working seed,
+# beside that rung's compile: the compile is single-threaded after its own JIT, which leaves the
+# remaining cores to the warm. The delay lets that JIT take the seed-compile lock first. A wasted
+# warm (the ladder climbs on) costs CPU, never a wrong sidecar: each is keyed on its seed.
+early_warm() {
+  # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
+  { sleep 2; VL="$VL" nice -n 10 scripts/warm-seed.sh --guest $WARM_FUEL "$1"; } &
+  EARLY_WARM=$!
+}
+
 [ -x "$VL" ] || { echo "missing vl binary: $VL (cd scripts/vl-host && cargo build --release)"; exit 1; }
 FIX="$(dirname "$OUT")/$(basename "$OUT" .wasm).fixpoint.wasm"
 if [ "$OPTIMIZED" = 1 ] && [ "${VL_SEED_PLAIN:-0}" = 1 ]; then
@@ -365,47 +375,22 @@ if [ "$PROVE" = 1 ]; then
     SHIP="$SEEDFIX"
     FUEL_RUNG=seed
   else
-    # The likely ship is `next` (the two-compile rung), so its other engine tags are warmed
-    # NOW, at low priority, while it compiles the compiler: the build is single-threaded
-    # after its own JIT, which leaves the remaining cores to the warm. A wasted warm (the
-    # ladder climbs past `next`) costs CPU, never a wrong sidecar: each is keyed on its seed.
-    # Under --optimized the rung compiles with a different wasm (the optimized form), whose own
-    # JIT would queue behind this warm's on the seed-compile lock, so the warm starts after it.
-    if [ "$OPTIMIZED" = 0 ]; then
-      # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-      VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
-      EARLY_WARM=$!
-    fi
     echo "== next compiles the compiler =="
     rs="$(rung_seed "$WORK/next.wasm")"
     fuel_warm "$rs" next
+    early_warm "$rs"
     VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
-    if [ "$OPTIMIZED" = 1 ]; then
-      # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-      VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
-      EARLY_WARM=$!
-    fi
     if cmp -s "$WORK/next2.wasm" "$WORK/next.wasm"; then
       echo "compile(next) == next — next is the fixpoint (2 compiles)"
       proven_opt "$WORK/next.wasm"
     else
-      # The ship is now `next2` at best, so its tags are warmed beside the third compile.
       wait "$EARLY_WARM" || true
       EARLY_WARM=""
-      if [ "$OPTIMIZED" = 0 ]; then
-        # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-        VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
-        EARLY_WARM=$!
-      fi
       echo "== next2 compiles the compiler =="
       rs="$(rung_seed "$WORK/next2.wasm")"
       fuel_warm "$rs" next2
+      early_warm "$rs"
       VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
-      if [ "$OPTIMIZED" = 1 ]; then
-        # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-        VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
-        EARLY_WARM=$!
-      fi
       if ! cmp "$WORK/next3.wasm" "$WORK/next2.wasm"; then
         echo "ERROR: NO FIXPOINT — compile(next2) != next2 even though next2 was" >&2
         echo "  compiled by a compiler built from current source. The compiler's" >&2
@@ -500,8 +485,6 @@ fi
 # scripts/warm-seed.sh owns the list.
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
 VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"
-# shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-if [ "$OPTIMIZED" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
 # shellcheck disable=SC2086  # an empty $WARM_ONLY is no argument
 if [ "$NATIVE" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_ONLY "$NATIVE_OUT"; fi
 if [ -n "$FUEL_STASH" ]; then
