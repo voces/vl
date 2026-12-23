@@ -1,0 +1,178 @@
+// Programs whose exact text is the thing under test: where a diagnostic points, how a parse
+// recovers, and spellings `vl fmt` rewrites, which `tests/cases` (held fmt-clean) cannot carry.
+// `tests/fixtures/program-text/<topic>.txt` holds them one after another:
+//
+//   //# <name>                                    starts a program
+//   //= <severity> <line>:<col>-<end> [<text>] <message>   a diagnostic, and the source it underlines
+//   //> <text>                                    a line the program prints
+//
+// The errors listed must be all the errors, in report order; a lower tier is listed only where it
+// is the point. A program with `//>` lines prints them both as written and after `vl fmt`.
+
+import { fail, it } from "std:test"
+import { IoError, listDir } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { join, replaceAll, split, startsWith } from "std:str"
+import { concat, includes, sorted } from "std:array"
+import { basename } from "std:path"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  env,
+  makeDir,
+  readOr,
+  readOrFail,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
+
+const DIR = "tests/fixtures/program-text"
+
+type Program = { name: string, src: string, diags: string[], prints: string[] }
+
+function programsOf(text: string): Program[] {
+  const out: Program[] = []
+  for l in split(text, "\n") {
+    if startsWith(l, "//# ") {
+      out.push({ name: l.slice(4, l.length), src: "", diags: [], prints: [] })
+    } else if out.length > 0 {
+      const p = out[out.length - 1]
+      if startsWith(l, "//= ") { p.diags.push(l) }
+      else if startsWith(l, "//> ") { p.prints.push(l.slice(4, l.length)) }
+      else { p.src = p.src + l + "\n" }
+    }
+  }
+  return out
+}
+
+function run(args: string[]): string {
+  const r = vl(args.concat(["--compiler", env("VL_COMPILER_WASM")]))
+  if r.code > 1 {
+    fail("vl " + args[0] + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+function int(d: { [string]: Json }, key: string): i32 {
+  const v = d.get(key)
+  return if v is f64 { v as! i32 } else { 0 }
+}
+
+function str(d: { [string]: Json }, key: string): string {
+  const v = d.get(key)
+  return if v is string { v } else { "" }
+}
+
+// One `//=` line for the diagnostic `d` of a program whose source lines are `lines`.
+function shown(d: { [string]: Json }, lines: string[]): string {
+  const line = int(d, "line")
+  const col = int(d, "col")
+  const endCol = int(d, "endCol")
+  const last = if int(d, "endLine") > line { int(d, "endLine") } else { line }
+  let under = ""
+  let at = line
+  while at <= last {
+    const l = lines[at - 1]
+    const from = if at == line { col - 1 } else { 0 }
+    const to = if at == last { endCol - 1 } else { l.length }
+    under = under + (if at > line { "\\n" } else { "" }) + l.slice(from, to)
+    at = at + 1
+  }
+  const end = if last > line { "\{last}:\{endCol}" } else { "\{endCol}" }
+  const message = replaceAll(str(d, "message"), "\n", "\\n")
+  return "//= \{str(d, "severity")} \{line}:\{col}-\{end} [\{under}] \{message}"
+}
+
+// The diagnostics of every file, one list per file, from one compiler process.
+function diagnose(files: string[], srcs: string[]): string[][] {
+  const out: string[][] = []
+  for record in split(run(["check", "--batch", "--json"].concat(files)), "\n") {
+    if record == "" { continue }
+    const j = parseJson(record)
+    if !(j is { [string]: Json }) { fail("not a record: " + record) }
+    const ds = j.get("diagnostics")
+    if !(ds is Json[]) { fail("no diagnostics: " + record) }
+    const lines = split(srcs[out.length], "\n")
+    const got: string[] = []
+    for d in ds {
+      if d is { [string]: Json } { got.push(shown(d, lines)) }
+    }
+    out.push(got)
+  }
+  return out
+}
+
+// What each file prints, or the refusal or trap that stopped it.
+function printed(files: string[], outDir: string): string[] {
+  makeDir(outDir)
+  run(["run", "--batch", "--out-dir", outDir].concat(files))
+  const out: string[] = []
+  for f in files {
+    const base = outDir + "/" + basename(f)
+    out.push(readOr(base + ".out", "") + readOr(base + ".err", ""))
+  }
+  return out
+}
+
+function grade(topic: string) {
+  const programs = programsOf(readOrFail(DIR + "/" + topic + ".txt"))
+  const dir = scratchDir("program-text-" + topic)
+  const bad: string[] = []
+  const files: string[] = []
+  for p in programs {
+    if p.diags.length + p.prints.length == 0 {
+      bad.push(p.name + ": expects nothing")
+    }
+    files.push(writeIn(dir, "p\{files.length}.vl", p.src))
+  }
+  const all = diagnose(files, programs.map((p) => p.src))
+  const running: Program[] = []
+  const asWritten: string[] = []
+  const formatted: string[] = []
+  makeDir(dir + "/fmt")
+  let i = 0
+  while i < programs.length {
+    const p = programs[i]
+    const got = all[i].filter(
+      (d) => startsWith(d, "//= error") || includes(p.diags, d),
+    )
+    if join(got, "\n") != join(p.diags, "\n") {
+      bad.push(
+        p.name + ": want\n" + join(p.diags, "\n") + "\ngot\n" + join(all[i], "\n"),
+      )
+    }
+    if p.prints.length > 0 {
+      running.push(p)
+      asWritten.push(files[i])
+      formatted.push(writeIn(dir + "/fmt", basename(files[i]), p.src))
+    }
+    i = i + 1
+  }
+  if running.length > 0 {
+    run(["fmt", "-w", dir + "/fmt"])
+    run(["fmt", "--check", dir + "/fmt"])
+    const before = printed(asWritten, dir + "/out")
+    const after = printed(formatted, dir + "/fmt-out")
+    i = 0
+    while i < running.length {
+      const want = join(running[i].prints, "\n") + "\n"
+      if before[i] != want {
+        bad.push(running[i].name + ": want\n" + want + "got\n" + before[i])
+      }
+      if after[i] != want {
+        bad.push(
+          running[i].name + ": after vl fmt, want\n" + want + "got\n" + after[i],
+        )
+      }
+      i = i + 1
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+}
+
+const topics = listDir(DIR)
+if topics is IoError { fail("could not list " + DIR + ": " + topics.msg) }
+for f in sorted(topics, (a, b) => a < b) {
+  const topic = f.slice(0, f.lastIndexOf("."))
+  it("program text: " + topic, () => { grade(topic) })
+}
