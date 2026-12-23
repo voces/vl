@@ -1515,6 +1515,10 @@ function liveReadAt(r: Rhs, top: i32): i32 {
 // else -1.
 let lwTempGlobalNn: i32[] = []
 
+// By temp a valued `if` yields at its reference join plan (`valuedIfOpen`), the nullable valtype of
+// that join, which the temp's rep need not name; else empty.
+let lwTempJoinVt: u8[][] = []
+
 // The rep the build's storage decision gives non-constant module cell `st`, or -1 (installed by
 // `irRefInstall`).
 export let irCellDecidedHook: (st: i32) => i32 = cellUndecided
@@ -1656,7 +1660,8 @@ function tempSlotFor(v: i32): i32 {
   return irOnceSlotAt(vt, tag)
 }
 
-// The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
+// The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's, a valued
+// `if`'s by its join), else empty.
 function tempRepValtype(v: i32): u8[] { return tempRepValtypeOf(v, tempRhs(v)) }
 
 // `tempRepValtype` for `v` defined by `r`.
@@ -1664,6 +1669,9 @@ function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
   const gv = tempGlobalValtype(v, r)
   if gv.length > 0 { return gv }
+  if v < lwTempJoinVt.length && lwTempJoinVt[v].length > 0 {
+    return lwTempJoinVt[v]
+  }
   return repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
 }
 
@@ -7156,6 +7164,12 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     const nul = if decided { n.siJoinNul } else { ifLinkYieldsNull(at, lw.irAt) }
     fbOpenIf()
     fbRefIfOpenType(rk, rj.rjSlot, nul)
+    if markLocal(t) {
+      while lwTempJoinVt.length <= t { lwTempJoinVt.push([]) }
+      const p = wTarget(lwTempJoinVt[t])
+      fbValtypeNullable(rk, rj.rjSlot)
+      wTarget(p)
+    }
   } else if ownVt.length > 0 {
     fbOpenIf()
     // A `??`'s plain record out is held nullable (`rowlessRecHeap`), but the join yields it
@@ -7688,6 +7702,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempDepth = []
   lwEffLets = []
   lwTempGlobalNn = []
+  lwTempJoinVt = []
   lwTempTagOf = []
   lwTempVtOf = []
   lwFreeTag = []
@@ -7793,6 +7808,7 @@ type LwFrame = {
   lfTempDepth: i32[],
   lfEffLets: i32[],
   lfTempGlobalNn: i32[],
+  lfTempJoinVt: u8[][],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -7836,6 +7852,7 @@ function lwSave(): LwFrame {
     lfTempDepth: lwTempDepth,
     lfEffLets: lwEffLets,
     lfTempGlobalNn: lwTempGlobalNn,
+    lfTempJoinVt: lwTempJoinVt,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -7881,6 +7898,7 @@ function lwRestore(f: LwFrame) {
   lwTempDepth = f.lfTempDepth
   lwEffLets = f.lfEffLets
   lwTempGlobalNn = f.lfTempGlobalNn
+  lwTempJoinVt = f.lfTempJoinVt
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
