@@ -39,8 +39,9 @@ baseline tier for its whole life.
   loop immediately encloses. Its copy with no counter keeps each such loop that holds no loop in
   place, and a driver stands in place of each other one, calling the counted copy's chunk for the
   same loop with what that chunk carries, so a nest of k loops makes k chunks. The step runs once and does not
-  apply to its own output. A loop stays in place, with every loop it holds, when its function's
-  last op calls `__trap_flush__` (`__as_fail__`: each site traps after it), when it lies inside a
+  apply to its own output. A loop stays in place, with every loop it holds, when its function
+  reports a trap on every path (`ScanState.bodyTraps`) and holds no loop before the report, or ends
+  at it and returns to a caller that traps (`__as_fail__`), when it lies inside a
   `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
   function holds a legacy `try`, when a slot type has no default (an exact reference), when it
   would carry more values than V8 allows, or when its block type does not decode.
@@ -75,7 +76,8 @@ baseline tier for its whole life.
   baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
-  The marks are the chunk set with `runOnceHotCallees` of the chunked module: there the hot
+  The marks are the chunk set, the functions `bodyTraps` names, whose bodies would grow the loop
+  that calls them, and `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
