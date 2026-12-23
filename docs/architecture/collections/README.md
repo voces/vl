@@ -275,10 +275,10 @@ element.
 ## Status
 
 Partial. The layouts hold for every collection; the element row and its co-producers can disagree
-on whether a list is written. A write through a declared type parameter misses an empty list that a
-second name defaulted, where the call stands in a function with instances, is method-style, or hands
-two unwritten lists: the default is made at the second name's declaration
-(`compiler/check_statements.vl:letDeclInferredBound`), before the write.
+on whether a list is written. A generic write misses an
+empty list that a second name defaulted where the call is method-style, the value is a record literal
+or the list also holds null, and misses the second name itself two calls away: the default is made
+at that name's declaration (`compiler/check_statements.vl:letDeclInferredBound`), before the write.
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
 and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a
