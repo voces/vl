@@ -32,7 +32,6 @@ import {
   DStrAtom,
   DUnbox,
   DWiden,
-  DeliverInto,
   DeliverOp,
   RDeliver,
   boxedNullable,
@@ -6658,7 +6657,7 @@ function refIfArm(
   // A literal of a nested link, which legacy's planner arms as its own variant, is built at the
   // join's plain record row all the same.
   const nrow = if toJoin && nested { nestedLitRow(tv, rep) } else { -1 }
-  const was = deliverInto(tv, rep)
+  ib.irIntoAt[unwrapParen(tv)] = rep
   const built = if nrow >= 0 { objLitAt(body, unwrapParen(tv), rep, repTyOf(rep), nrow, false) } else if toJoin { deliver(body, tv, rep, repTyOf(rep)) } else if lt >= 0 { objLitAt(
     body,
     unwrapParen(tv),
@@ -6667,7 +6666,6 @@ function refIfArm(
     objLitLayoutRowOf(unwrapParen(tv), ibFnIx),
     false,
   ) } else { exprAt(body, tv, arm == "atomStr") }
-  ib.irInto = was
   // An arm built at a closure rep the join's leaves open, or fills, is the same closure retagged.
   const holed = arm == "plain"
     && ibMiss == ""
@@ -13025,26 +13023,18 @@ function recordRepOrNull(r: i32): boolean {
 function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const fv = if dst >= 0 { deliverFresh(b, ix, dst, dstTy) } else { null }
   if fv != null { return fv }
-  const was = deliverInto(ix, dst)
-  const o = irBExpr(b, ix)
-  ib.irInto = was
-  return o
-}
-
-// Notes `ix` delivered at rep `dst`; the delivery it is nested in, for the caller to restore.
-function deliverInto(ix: i32, dst: i32): DeliverInto {
-  const was = ib.irInto
-  ib.irInto = { diAt: unwrapParen(ix), diRep: dst }
-  return was
+  ib.irIntoAt[unwrapParen(ix)] = dst
+  return irBExpr(b, ix)
 }
 
 // The rep a list of rep `src` delivered at `ix` is held at by its destination, that of the delivery
 // being built or of the checker's box stamp: the list itself where a box has it as a member, and in
 // an instance the member it lands in, a nullable's own list, or the destination; else -1.
 function listIntoRep(ix: i32, src: i32): i32 {
-  const known = ib.irInto.diAt == unwrapParen(ix) && ib.irInto.diRep >= 0
+  const at = ib.irIntoAt[unwrapParen(ix)] ?? -1
+  const known = at >= 0
   const bt = if known { -1 } else { boxRecordTyAt(ix, ibFnIx) }
-  const d = if known { ib.irInto.diRep } else if bt >= 0 { repNodeOfTy(bt) } else { -1 }
+  const d = if known { at } else if bt >= 0 { repNodeOfTy(bt) } else { -1 }
   if d < 0 { return -1 }
   if heldAsBox(d) && i32ListHas(eqUnionMembersRaw(d), src) { return src }
   if elabKeyAt(ibFnIx) < 0 || !known { return -1 }
@@ -13160,9 +13150,8 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && repNodeAt(dst) is RList {
     return arrayLit(b, xn, xu, dst, arrLitListBuild(xu, ibFnIx), repTyOf(dst))
   }
-  const was = deliverInto(ix, dst)
+  ib.irIntoAt[unwrapParen(ix)] = dst
   const o = deliverAt(b, ix, dst, dstTy)
-  ib.irInto = was
   if dst < 0 { return o }
   // A function value held at another rep than the closure it is delivered at crosses there; into
   // a nullable closure, at its closure and then into its niche.
