@@ -34,7 +34,7 @@ const read: ModuleReader = (key: string) =>
 test("cursor queries answer from the entry file only", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   // LSP coordinates: 0-based line 2, character 9 is inside `farAway` in main.vl.
-  const def = await checker.definitionAt!(main, "/proj/main.vl", read, 2, 9);
+  const def = (await checker.definitionSiteAt(main, "/proj/main.vl", read, 2, 9))?.range;
   const wantDef = '{"start":{"line":1,"character":9},"end":{"line":1,"character":16}}';
   if (JSON.stringify(def) !== wantDef) {
     throw new Error(`definition: want ${wantDef} (farAway's declaration), got ${JSON.stringify(def)}`);

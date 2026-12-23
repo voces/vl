@@ -1,8 +1,7 @@
 // LSP-on-wasm step 3-C Stage 1: cross-file imported-source resolution off the
 // SELF-HOSTED checker. `wasmChecker.importedNameSources` drives the seed's
 // import/export pass so go-to-definition and doc-xref on an imported name jump
-// to the EXPORTING sibling's declaration — the native counterpart of the host's
-// `importedNameSources`. These tests load the real seed
+// to the EXPORTING sibling's declaration . These tests load the real seed
 // (`build/vl-compiler.wasm`); absent (fresh clone, no `refresh-compiler.sh` yet)
 // they self-ignore, the same convention as the rest of the wasm suite.
 
@@ -34,10 +33,10 @@ test("wasm-crossfile: an imported name resolves to the sibling's export decl", {
     throw new Error(`expected the util.vl key, got ${JSON.stringify(src.key)}`);
   }
   // `add`'s decl name is on `util` line 1 (1-based native line), column 16
-  // (`export function ` is 16 chars). `length` is the exported name's length (3).
-  if (src.line !== 1) throw new Error(`expected line 1, got ${src.line}`);
-  if (src.col !== 16) throw new Error(`expected col 16, got ${src.col}`);
-  if (src.length !== 3) throw new Error(`expected length 3, got ${src.length}`);
+  // (`export function ` is 16 chars).
+  if (src.declLine !== 1) throw new Error(`expected line 1, got ${src.declLine}`);
+  if (src.declCol !== 16) throw new Error(`expected col 16, got ${src.declCol}`);
+  if (src.exportedName !== "add") throw new Error(`expected add, got ${src.exportedName}`);
 });
 
 test("wasm-crossfile: a name the sibling does not export is absent", { skip: ignore }, async () => {
@@ -83,11 +82,11 @@ test("wasm-crossfile: a std import resolves to the embedded module's export decl
   // Range fidelity: the decl position must spell `expect` in the SAME source the
   // vl-std content provider serves (the embedded map) — that is the contract
   // that makes the provider's tab open at the right line and column.
-  const declLine = STD_SOURCES["std:test"].split("\n")[src.line - 1] ?? "";
-  const atDecl = declLine.slice(src.col, src.col + src.length);
+  const declLine = STD_SOURCES["std:test"].split("\n")[src.declLine - 1] ?? "";
+  const atDecl = declLine.slice(src.declCol, src.declCol + src.exportedName.length);
   if (atDecl !== "expect") {
     throw new Error(
-      `decl position (line ${src.line}, col ${src.col}) spells ${JSON.stringify(atDecl)} in the embedded source, not "expect"`,
+      `decl position (line ${src.declLine}, col ${src.declCol}) spells ${JSON.stringify(atDecl)} in the embedded source, not "expect"`,
     );
   }
   // And the key maps to the provider's URI form (no workspace std dir).

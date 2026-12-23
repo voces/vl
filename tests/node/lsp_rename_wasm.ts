@@ -33,7 +33,6 @@ import {
   invalidNewNameReason,
   planRenameAt,
   renameEdits,
-  scanImportSpecifiers,
 } from "../../lsp/src/rename.ts";
 
 const SEED = COMPILER;
@@ -207,51 +206,20 @@ test("rename: resolveSpecifier stages the importer's root for a root: specifier"
   }
 });
 
-test("rename: scanImportSpecifiers locates plain + alias tokens with resolved keys", { skip: ignore }, () => {
-  const src = 'import { add, mul as times } from "./util"\n' +
-    '// import { fake } from "./nope"\n' +
-    "let x = 1\n";
-  const specs = scanImportSpecifiers(src, "/proj/main.vl", checker!.resolveSpecifier);
-  assert(specs.length === 2, `want 2 specifiers, got ${specs.length}`);
-  const [plain, alias] = specs;
-  assert(plain.sourceName === "add" && plain.localName === "add", "plain names");
-  assert(plain.localRange === undefined, "plain specifier has no alias token");
-  assert(plain.key === "/proj/util.vl", `plain key resolved; got ${plain.key}`);
+test("rename: an import holding a comment is edited along with the uses", { skip: ignore }, async () => {
+  const main = 'import {\n  mul, // second, of two\n  add,\n} from "./util"\nprint(mul(add(1, 2), 3))\n';
+  const util = "export function add(a: i32, b: i32): i32 { a + b }\nexport function mul(a: i32, b: i32): i32 { a * b }\n";
+  const read = memoryReader({ "/proj/main.vl": main, "/proj/util.vl": util });
+  const plan = await planRenameAt(main, "/proj/main.vl", read, checker!, 4, 7);
+  assert(plan !== undefined && plan.kind === "export", `an export rename; got ${JSON.stringify(plan)}`);
+  const uri = "file:///proj/main.vl";
+  const got = await renameEdits(plan, "times", main, "/proj/main.vl", uri, [], ["/proj/util.vl"], read, checker!);
+  assert(!("error" in got), "no refusal");
   assert(
-    plain.sourceRange.start.line === 0 && plain.sourceRange.start.character === 9 &&
-      plain.sourceRange.end.character === 12,
-    `'add' token at 0:9-12; got ${JSON.stringify(plain.sourceRange)}`,
+    applyEdits(main, got.changes[uri]) === main.replaceAll("mul", "times"),
+    `main edited; got ${JSON.stringify(got.changes[uri])}`,
   );
-  assert(alias.sourceName === "mul" && alias.localName === "times", "alias names");
-  assert(
-    alias.sourceRange.start.character === 14 && alias.sourceRange.end.character === 17,
-    `'mul' token at 0:14-17; got ${JSON.stringify(alias.sourceRange)}`,
-  );
-  assert(
-    alias.localRange !== undefined &&
-      alias.localRange.start.character === 21 && alias.localRange.end.character === 26,
-    `'times' token at 0:21-26; got ${JSON.stringify(alias.localRange)}`,
-  );
-  // The commented-out import is skipped (line-leading gate, the compiler's own
-  // module gate).
-  assert(
-    specs.every((s) => s.sourceName !== "fake"),
-    "a commented-out import must not be scanned",
-  );
-});
-
-test("rename: scanImportSpecifiers keeps a multi-line import whole", { skip: ignore }, () => {
-  const src = 'import {\n  add,\n  mul as times,\n} from "./util"\n';
-  const specs = scanImportSpecifiers(src, "/proj/main.vl", checker!.resolveSpecifier);
-  assert(specs.length === 2, `want 2 specifiers, got ${specs.length}`);
-  assert(
-    specs[0].sourceRange.start.line === 1 && specs[0].sourceRange.start.character === 2,
-    `'add' on line 1; got ${JSON.stringify(specs[0].sourceRange)}`,
-  );
-  assert(
-    specs[1].localRange !== undefined && specs[1].localRange.start.line === 2,
-    `'times' on line 2; got ${JSON.stringify(specs[1].localRange)}`,
-  );
+  assert(applyEdits(util, got.changes["file:///proj/util.vl"]) === util.replace("mul", "times"), "util edited");
 });
 
 // ---- pure: (uri, range) dedupe ----------------------------------------------

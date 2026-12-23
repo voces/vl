@@ -80,6 +80,6 @@ test("getter completion: offered as a property", { skip: ignore }, async () => {
 
 test("getter definition: `.x` jumps to the `get x` declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
-  const def = await checker.definitionAt(SRC, "/tmp/g.vl", noSiblings, 3, 8);
-  assertEquals(def, { start: { line: 1, character: 4 }, end: { line: 1, character: 5 } });
+  const def = await checker.definitionSiteAt(SRC, "/tmp/g.vl", noSiblings, 3, 8);
+  assertEquals(def?.range, { start: { line: 1, character: 4 }, end: { line: 1, character: 5 } });
 });

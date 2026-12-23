@@ -1,10 +1,16 @@
 // Quick-fix edits for VL lint diagnostics (B17), computed from a diagnostic's `code`, its
-// `range` and the document text as plain `{ range, newText }` edits; `server.ts` wraps them
+// `range` and the document's tokens as plain `{ range, newText }` edits; `server.ts` wraps them
 // in `CodeAction`s. Ranges are 0-based LSP.
 
-export type LspPosition = { line: number; character: number };
-export type LspRange = { start: LspPosition; end: LspPosition };
-export type LspTextEdit = { range: LspRange; newText: string };
+import { lineAt } from "./editorText.ts";
+import { specAt, type Token } from "./tokens.ts";
+import {
+  type CompletionEdit,
+  importInsertionEdit,
+  type LspRange,
+  organizeImportEdits,
+  type SourceText,
+} from "./typeFeatures.ts";
 
 /** A computed quick-fix: a title plus the edits that apply it. */
 export type QuickFix = {
@@ -13,15 +19,12 @@ export type QuickFix = {
   kind: "quickfix";
   /** True for the diagnostic's "preferred" (default) fix. */
   isPreferred?: boolean;
-  edits: LspTextEdit[];
+  edits: CompletionEdit[];
 };
-
-/** Split document text into physical lines (LSP line indices index this). */
-const splitLines = (source: string): string[] => source.split("\n");
 
 /**
  * `unused-variable`: insert `_` at the identifier start. It never deletes code, so it is the
- * preferred fix that Auto Fix applies; `removeBindingFix` is the manual alternative.
+ * preferred fix that Auto Fix applies; deleting the binding is the manual alternative.
  */
 export const prefixWithUnderscoreFix = (range: LspRange): QuickFix => ({
   title: "Prefix with `_`",
@@ -33,154 +36,59 @@ export const prefixWithUnderscoreFix = (range: LspRange): QuickFix => ({
   }],
 });
 
-/**
- * `unused-variable`: delete the binding's whole physical line (a VL `let` is one line).
- * `null` when the line is out of range.
- */
-export const removeBindingFix = (
-  source: string,
-  range: LspRange,
-): QuickFix | null => {
-  const lines = splitLines(source);
-  const line = range.start.line;
-  if (line < 0 || line >= lines.length) return null;
-  // Delete from column 0 of this line to column 0 of the next line (drops the
-  // line and its trailing newline). On the last line, delete to its end.
-  const end: LspPosition = line + 1 < lines.length
-    ? { line: line + 1, character: 0 }
-    : { line, character: lines[line].length };
-  return {
-    title: "Remove unused binding",
-    kind: "quickfix",
-    edits: [{
-      range: { start: { line, character: 0 }, end },
-      newText: "",
-    }],
-  };
-};
-
-/** One `import` specifier located on the line: its content's [start, end) cols. */
-type ImportSpecifierSpan = { contentStart: number; contentEnd: number };
-
-/**
- * The trimmed span of each specifier in an `import { … }` line, or `null` without a `{ … }`
- * clause. Specifiers are flat (`name` or `name as local`), so a comma split is exact; a
- * trailing comma adds none.
- */
-const importSpecifierSpans = (line: string): ImportSpecifierSpan[] | null => {
-  const lbrace = line.indexOf("{");
-  const rbrace = line.indexOf("}", lbrace + 1);
-  if (lbrace < 0 || rbrace < 0) return null;
-  const spans: ImportSpecifierSpan[] = [];
-  // Each comma-delimited segment, trimmed; an all-whitespace segment is skipped.
-  let segStart = lbrace + 1;
-  const pushSeg = (from: number, to: number): void => {
-    let s = from;
-    let e = to;
-    while (s < e && /\s/.test(line[s])) s++;
-    while (e > s && /\s/.test(line[e - 1])) e--;
-    if (e > s) spans.push({ contentStart: s, contentEnd: e });
-  };
-  for (let i = lbrace + 1; i < rbrace; i++) {
-    if (line[i] === ",") {
-      pushSeg(segStart, i);
-      segStart = i + 1;
-    }
+/** The last line of the statement at `code[i]`; undefined when it shares that line's end. */
+const statementEnd = (code: readonly Token[], i: number): number | undefined => {
+  for (let depth = 0; i < code.length; i++) {
+    const t = code[i];
+    const next = code[i + 1];
+    if (t.kind === "punct" && "([{".includes(t.text)) depth++;
+    if (t.kind === "punct" && ")]}".includes(t.text) && --depth < 0) return undefined;
+    if (depth === 0 && t.kind === "punct" && t.text === ";" && next?.start.line === t.end.line) return undefined;
+    if (depth > 0 || t.kind === "operator" || next?.start.line === t.end.line) continue;
+    // The next line continues this one when its first token cannot begin an expression (spec L4.2).
+    const more = next?.kind === "operator" ? !["-", "!", "~"].includes(next.text) : next?.kind !== "string" && [".", "?.", "is", "else"].includes(next?.text ?? "");
+    if (!more) return t.end.line;
   }
-  pushSeg(segStart, rbrace);
-  return spans;
+  return undefined;
 };
 
 /**
- * `unused-import`: remove the specifier holding the diagnostic's start (the local name or
- * alias). The only specifier takes its whole line with it; otherwise one adjacent comma goes
- * too, the following one or, for the last specifier, the preceding one. `null` when no
- * specifier is under the range. Not preferred, since it deletes code.
+ * Delete the lines of the statement `range` points into: its first token (an expression), or
+ * the name after its `let`/`const`. `null` for anything else, such as a loop variable, whose
+ * line holds more than the diagnostic is about. Not preferred, since it deletes code.
  */
-export const removeImportFix = (
-  source: string,
+export const removeStatementFix = (
+  file: SourceText,
   range: LspRange,
+  title: string,
 ): QuickFix | null => {
-  const lines = splitLines(source);
-  const lineIdx = range.start.line;
-  if (lineIdx < 0 || lineIdx >= lines.length) return null;
-  const line = lines[lineIdx];
-  const specs = importSpecifierSpans(line);
-  if (!specs || specs.length === 0) return null;
-
-  // The target specifier is the one whose content span covers the diagnostic
-  // start column (the local-identifier position).
-  const col = range.start.character;
-  const target = specs.findIndex(
-    (s) => col >= s.contentStart && col <= s.contentEnd,
-  );
-  if (target < 0) return null;
-
-  // Only specifier → remove the whole import line (incl. its trailing newline,
-  // or to end-of-line when it is the last line of the file).
-  if (specs.length === 1) {
-    const end: LspPosition = lineIdx + 1 < lines.length
-      ? { line: lineIdx + 1, character: 0 }
-      : { line: lineIdx, character: line.length };
-    return {
-      title: "Remove unused import",
-      kind: "quickfix",
-      edits: [{
-        range: { start: { line: lineIdx, character: 0 }, end },
-        newText: "",
-      }],
-    };
-  }
-
-  // Multi-specifier: drop this specifier plus exactly one neighbouring comma.
-  let delStart: number;
-  let delEnd: number;
-  if (target < specs.length - 1) {
-    // Not the last: delete up to the next specifier's content start (its comma
-    // and the whitespace after it go too).
-    delStart = specs[target].contentStart;
-    delEnd = specs[target + 1].contentStart;
-  } else {
-    // Last specifier: delete back from the previous specifier's content end
-    // (taking the comma before this one and the whitespace around it).
-    delStart = specs[target - 1].contentEnd;
-    delEnd = specs[target].contentEnd;
-  }
+  const code = file.tokens.filter((t) => t.kind !== "comment");
+  const { line, character } = range.start;
+  const first = code.findIndex((t) => t.start.line === line);
+  if (first < 0 || code[first - 1]?.end.line === line) return null;
+  const at = code[first].text === "let" || code[first].text === "const" ? first + 1 : first;
+  if (code[at]?.start.line !== line || code[at].start.character !== character) return null;
+  const last = statementEnd(code, first);
+  if (last === undefined) return null;
+  const lines = file.source.split("\n");
+  const end = last + 1 < lines.length
+    ? { line: last + 1, character: 0 }
+    : { line: last, character: lines[last].length };
   return {
-    title: "Remove unused import",
+    title,
     kind: "quickfix",
-    edits: [{
-      range: {
-        start: { line: lineIdx, character: delStart },
-        end: { line: lineIdx, character: delEnd },
-      },
-      newText: "",
-    }],
+    edits: [{ range: { start: { line, character: 0 }, end }, newText: "" }],
   };
 };
 
 /**
- * `unused-pure-expression`: delete the statement's physical line, newline included. `null`
- * when the line is out of range. Not preferred, since it deletes code.
+ * `unused-import` and `duplicate-import`: organize the one statement under `range` without the
+ * specifier there. `null` when no specifier is. Not preferred, since it deletes code.
  */
-export const removeExpressionFix = (
-  source: string,
-  range: LspRange,
-): QuickFix | null => {
-  const lines = splitLines(source);
-  const line = range.start.line;
-  if (line < 0 || line >= lines.length) return null;
-  const end: LspPosition = line + 1 < lines.length
-    ? { line: line + 1, character: 0 }
-    : { line, character: lines[line].length };
-  return {
-    title: "Remove this expression",
-    kind: "quickfix",
-    edits: [{
-      range: { start: { line, character: 0 }, end },
-      newText: "",
-    }],
-  };
+export const removeImportFix = (file: SourceText, range: LspRange): QuickFix | null => {
+  const imports = file.imports.filter((s) => specAt(s.specs ?? [], range.start) >= 0);
+  const edits = organizeImportEdits({ ...file, imports }, [range]);
+  return edits.length === 0 ? null : { title: "Remove unused import", kind: "quickfix", edits };
 };
 
 /**
@@ -191,10 +99,8 @@ export const letToConstFix = (
   source: string,
   range: LspRange,
 ): QuickFix | null => {
-  const lines = splitLines(source);
   const line = range.start.line;
-  if (line < 0 || line >= lines.length) return null;
-  const text = lines[line];
+  const text = lineAt(source, line);
   // `>` rather than `>=`, so a range starting on the `let` itself is accepted.
   const m = /\blet\b/.exec(text);
   if (!m || m.index > range.start.character) return null;
@@ -253,12 +159,9 @@ export const ufcsMissingImportAt = (
   diag: FixableDiagnostic,
 ): string | undefined => {
   if (!isImportCode(diag.code)) return undefined;
-  const line = splitLines(source)[diag.range.start.line];
-  if (line === undefined) return undefined;
-  const end = diag.range.end.line === diag.range.start.line
-    ? diag.range.end.character
-    : line.length;
-  const name = line.slice(diag.range.start.character, end);
+  const { start, end } = diag.range;
+  const name = lineAt(source, start.line)
+    .slice(start.character, end.line === start.line ? end.character : undefined);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined;
   return name;
 };
@@ -273,25 +176,22 @@ export const ufcsImportModules = (
   cached: readonly FixableDiagnostic[] = [],
 ): string[] => {
   if (!isImportCode(diag.code)) return [];
-  const own = dataModules(diag.data);
+  const own = dataList(diag.data, "modules");
   if (own !== undefined) return own;
   for (const d of cached) {
     if (d.code !== diag.code) continue;
     if (d.range.start.line !== diag.range.start.line) continue;
     if (d.range.start.character !== diag.range.start.character) continue;
-    const twin = dataModules(d.data);
+    const twin = dataList(d.data, "modules");
     if (twin !== undefined) return twin;
   }
   return [];
 };
 
-/** `data.modules` when it really is a list of strings, else undefined. */
-const dataModules = (data: unknown): string[] | undefined => {
-  if (typeof data !== "object" || data === null) return undefined;
-  const mods = (data as Record<string, unknown>).modules;
-  if (!Array.isArray(mods)) return undefined;
-  if (!mods.every((m) => typeof m === "string")) return undefined;
-  return mods as string[];
+/** `data[key]` when it really is a list of strings, else undefined. */
+const dataList = (data: unknown, key: string): string[] | undefined => {
+  const v = (data as Record<string, unknown> | null | undefined)?.[key];
+  return Array.isArray(v) && v.every((m) => typeof m === "string") ? v : undefined;
 };
 
 /**
@@ -300,33 +200,22 @@ const dataModules = (data: unknown): string[] | undefined => {
  * yields no action.
  */
 export const ufcsImportFixes = (
-  source: string,
+  file: SourceText,
   name: string,
   moduleSpecs: string[],
-  importEdit: (
-    source: string,
-    moduleSpec: string,
-    name: string,
-  ) => LspTextEdit | undefined,
-): QuickFix[] => {
-  const fixes: QuickFix[] = [];
-  const seen = new Set<string>();
-  for (const spec of moduleSpecs) {
-    if (spec.length === 0 || seen.has(spec)) continue;
-    seen.add(spec);
-    const edit = importEdit(source, spec, name);
-    if (edit === undefined) continue;
-    fixes.push({
+): QuickFix[] =>
+  [...new Set(moduleSpecs)].flatMap((spec): QuickFix[] => {
+    const edit = spec === "" ? undefined : importInsertionEdit(file, spec, name);
+    if (edit === undefined) return [];
+    return [{
       title: `Import \`${name}\` from "${spec}"`,
       kind: "quickfix",
       // Preferred when it is the only candidate: with two modules exporting the
       // name there is no default, and marking one would make "Auto Fix" pick it.
       ...(moduleSpecs.length === 1 ? { isPreferred: true } : {}),
       edits: [edit],
-    });
-  }
-  return fixes;
-};
+    }];
+  });
 
 /** Whether two ranges share any physical line. */
 const rangeLinesOverlap = (a: LspRange, b: LspRange): boolean =>
@@ -361,26 +250,18 @@ export const fixableDiagnosticsForRange = <D extends FixableDiagnostic>(
   return result;
 };
 
-/** The one string `data[key]` holds, when it really is a one-string list. */
-const dataOne = (data: unknown, key: string): string | undefined => {
-  if (typeof data !== "object" || data === null) return undefined;
-  const v = (data as Record<string, unknown>)[key];
-  if (!Array.isArray(v) || v.length !== 1 || typeof v[0] !== "string") {
-    return undefined;
-  }
-  return v[0];
-};
-
 /**
  * `empty-container-contradicted`: the checker's payload is the edit that writes the union
  * type (`Map()` to `Map<string, i32 | string>()`, or `: (i32 | string)[]` after a list
  * binding). `line`/`endLine` are 1-based, `col`/`endCol` 0-based. `null` without one.
  */
 export const emptyContainerFix = (data: unknown): QuickFix | null => {
-  const text = dataOne(data, "text");
-  const nums = ["line", "col", "endLine", "endCol"].map((k) =>
-    Number(dataOne(data, k))
-  );
+  const one = (key: string) => {
+    const v = dataList(data, key);
+    return v?.length === 1 ? v[0] : undefined;
+  };
+  const text = one("text");
+  const nums = ["line", "col", "endLine", "endCol"].map((k) => Number(one(k)));
   if (text === undefined || nums.some((n) => !Number.isInteger(n))) return null;
   const [line, col, endLine, endCol] = nums;
   if (line < 1 || endLine < line) return null;
@@ -402,45 +283,27 @@ export const emptyContainerFix = (data: unknown): QuickFix | null => {
 
 /** Every quick-fix for one lint diagnostic, by `code`; unknown codes get none. */
 export const quickFixesForDiagnostic = (
-  source: string,
-  code: string | number | undefined,
-  range: LspRange,
-  data?: unknown,
+  file: SourceText,
+  { code, range, data }: FixableDiagnostic,
 ): QuickFix[] => {
-  switch (code) {
-    case "empty-container-contradicted": {
-      const fix = emptyContainerFix(data);
-      return fix ? [fix] : [];
+  const fixesOf = (): (QuickFix | null)[] => {
+    switch (code) {
+      case "empty-container-contradicted":
+        return [emptyContainerFix(data)];
+      case "unused-variable":
+        return [removeStatementFix(file, range, "Remove unused binding"), prefixWithUnderscoreFix(range)];
+      case "unused-function":
+        return [prefixWithUnderscoreFix(range)];
+      case "unused-import":
+      case "duplicate-import":
+        return [removeImportFix(file, range)];
+      case "prefer-const":
+        return [letToConstFix(file.source, range)];
+      case "unused-pure-expression":
+        return [removeStatementFix(file, range, "Remove this expression")];
+      default:
+        return [];
     }
-    case "unused-variable": {
-      const fixes: QuickFix[] = [];
-      const remove = removeBindingFix(source, range);
-      if (remove) fixes.push(remove);
-      fixes.push(prefixWithUnderscoreFix(range));
-      return fixes;
-    }
-    case "unused-function": {
-      // Only the `_` prefix: a function spans several lines, so there is no line-delete fix.
-      return [prefixWithUnderscoreFix(range)];
-    }
-    case "unused-import":
-    case "duplicate-import": {
-      // Remove the specifier, or the whole line when it is the only one. `duplicate-import`
-      // points at the redundant second occurrence, so the same repair applies.
-      const remove = removeImportFix(source, range);
-      return remove ? [remove] : [];
-    }
-    case "prefer-const": {
-      const fix = letToConstFix(source, range);
-      return fix ? [fix] : [];
-    }
-    case "unused-pure-expression": {
-      // The statement does nothing, so removal is the whole fix — but it deletes
-      // code, so it is offered non-preferred (like the other deleting fixes).
-      const remove = removeExpressionFix(source, range);
-      return remove ? [remove] : [];
-    }
-    default:
-      return [];
-  }
+  };
+  return fixesOf().filter((f) => f !== null);
 };

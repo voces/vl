@@ -13,28 +13,24 @@
 // which `playground_lsp_parity_test.ts` asserts.
 
 import { test } from "node:test";
-import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { file, seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 import { organizeImportEdits } from "../../lsp/src/typeFeatures.ts";
 import { codeActionsAt } from "../../lsp/src/features.ts";
-
-const SEED = COMPILER;
-const seedExists = !SEED_SKIP;
-const ignore = !seedExists;
 
 // The filter `codeActionsAt` applies, named once so the test and the handler cannot drift.
 const REDUNDANT = ["unused-import", "duplicate-import"];
 
 const organize = (src: string, codes: string[]) => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = seedChecker();
   const ranges = checker.lint(src)
     .filter((d) => typeof d.code === "string" && codes.includes(d.code))
     .map((d) => d.range);
-  return organizeImportEdits(src, ranges, (stmt) => checker.formatSrc?.(stmt));
+  return organizeImportEdits(file(src), ranges);
 };
 
 const applied = (src: string, codes: string[]): string => {
-  const edits = organizeImportEdits === undefined ? [] : organize(src, codes);
+  const edits = organize(src, codes);
   // One statement per line here, and the rewrite is per-statement, so applying in reverse
   // line order is enough to compose them.
   const lines = src.split("\n");
@@ -53,8 +49,8 @@ const DUP = [
   "",
 ].join("\n");
 
-test("organize imports: the duplicate specifier is what the lint reports", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+test("organize imports: the duplicate specifier is what the lint reports", { skip: SEED_SKIP }, () => {
+  const checker = seedChecker();
   const codes = checker.lint(DUP).map((d) => d.code);
   if (!codes.includes("duplicate-import")) {
     throw new Error(`want a duplicate-import lint, got ${JSON.stringify(codes)}`);
@@ -66,14 +62,14 @@ test("organize imports: the duplicate specifier is what the lint reports", { ski
   }
 });
 
-test("organize imports: the OLD unused-only filter produced no edit at all", { skip: ignore }, () => {
+test("organize imports: the OLD unused-only filter produced no edit at all", { skip: SEED_SKIP }, () => {
   const edits = organize(DUP, ["unused-import"]);
   if (edits.length !== 0) {
     throw new Error(`want no edits from the old filter, got ${JSON.stringify(edits)}`);
   }
 });
 
-test("organize imports: a duplicate specifier is dropped, the survivor kept", { skip: ignore }, () => {
+test("organize imports: a duplicate specifier is dropped, the survivor kept", { skip: SEED_SKIP }, () => {
   const out = applied(DUP, REDUNDANT);
   const want = [
     'import { trim } from "std:str"',
@@ -86,7 +82,7 @@ test("organize imports: a duplicate specifier is dropped, the survivor kept", { 
 
 // A statement that loses EVERY specifier loses its line whole, rather than becoming
 // `import { }`. The widened filter must not change that.
-test("organize imports: a statement that loses every specifier loses its line", { skip: ignore }, () => {
+test("organize imports: a statement that loses every specifier loses its line", { skip: SEED_SKIP }, () => {
   const src = [
     'import { trim, join } from "std:str"',
     "print(1)",
@@ -100,9 +96,9 @@ test("organize imports: a statement that loses every specifier loses its line", 
 // lints fire at one identical range — the second occurrence — so a single organize drops that
 // specifier and leaves a survivor that is itself unused. Re-running converges (pass 2 removes
 // the line, pass 3 is stable); the rewrite is not asked to reach the fixpoint in one edit.
-test("organize imports: both codes on one token drop one specifier per pass", { skip: ignore }, () => {
+test("organize imports: both codes on one token drop one specifier per pass", { skip: SEED_SKIP }, () => {
   const src = ['import { trim, trim } from "std:str"', "print(1)", ""].join("\n");
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = seedChecker();
   const hits = checker.lint(src).filter((d) => typeof d.code === "string" && REDUNDANT.includes(d.code));
   const codes = hits.map((d) => d.code).sort();
   if (JSON.stringify(codes) !== JSON.stringify(["duplicate-import", "unused-import"])) {
@@ -126,7 +122,7 @@ test("organize imports: both codes on one token drop one specifier per pass", { 
 // edits that delete the same text". Measured, that case does not arise — the lint anchors
 // each duplicate at its OWN occurrence, so two statements yield two distinct ranges. The
 // three shapes below are what the row was worried about, and all three are already correct.
-test("organize imports: a duplicate across two statements deletes the second line", { skip: ignore }, () => {
+test("organize imports: a duplicate across two statements deletes the second line", { skip: SEED_SKIP }, () => {
   const src = [
     'import { trim } from "std:str"',
     'import { trim } from "std:str"',
@@ -140,7 +136,7 @@ test("organize imports: a duplicate across two statements deletes the second lin
 
 // Two edits in one organize, and they must not overlap: the survivor statement is re-sorted
 // in place while the duplicate's line is deleted whole.
-test("organize imports: the survivor is fmt-sorted while the duplicate line goes", { skip: ignore }, () => {
+test("organize imports: the survivor is fmt-sorted while the duplicate line goes", { skip: SEED_SKIP }, () => {
   const src = [
     'import { trim, join } from "std:str"',
     'import { trim } from "std:str"',
@@ -161,9 +157,9 @@ test("organize imports: the survivor is fmt-sorted while the duplicate line goes
 // Three occurrences are two duplicate lints and still ONE edit — the rewrite rebuilds the
 // statement from its survivors rather than deleting per range, so it does not matter that
 // two of the ranges fall inside the text a single edit replaces.
-test("organize imports: three occurrences collapse to one specifier", { skip: ignore }, () => {
+test("organize imports: three occurrences collapse to one specifier", { skip: SEED_SKIP }, () => {
   const src = ['import { trim, trim, trim } from "std:str"', 'print(trim(" x "))', ""].join("\n");
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = seedChecker();
   const dups = checker.lint(src).filter((d) => d.code === "duplicate-import");
   if (dups.length !== 2) throw new Error(`want 2 duplicate lints, got ${dups.length}`);
   const edits = organize(src, REDUNDANT);
@@ -174,7 +170,7 @@ test("organize imports: three occurrences collapse to one specifier", { skip: ig
 });
 
 // The unused half must keep working — the filter widened, it did not move.
-test("organize imports: an unused specifier is still dropped", { skip: ignore }, () => {
+test("organize imports: an unused specifier is still dropped", { skip: SEED_SKIP }, () => {
   const src = [
     'import { trim, join } from "std:str"',
     'print(trim("  x  "))',
@@ -187,7 +183,7 @@ test("organize imports: an unused specifier is still dropped", { skip: ignore },
 
 // An already-organized file yields NO action: an empty organize on every save is noise, and
 // the widened filter must not invent one.
-test("organize imports: a clean file yields no edits", { skip: ignore }, () => {
+test("organize imports: a clean file yields no edits", { skip: SEED_SKIP }, () => {
   const src = ['import { trim } from "std:str"', 'print(trim("  x  "))', ""].join("\n");
   const edits = organize(src, REDUNDANT);
   if (edits.length !== 0) throw new Error(`want no edits, got ${JSON.stringify(edits)}`);
@@ -195,8 +191,8 @@ test("organize imports: a clean file yields no edits", { skip: ignore }, () => {
 
 // The filter the handler applies is the one this file tests: `codeActionsAt` is what the
 // LSP's `onCodeAction` calls, and its organize action must drop the duplicate specifier.
-test("organize imports: codeActionsAt drops a duplicate specifier", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+test("organize imports: codeActionsAt drops a duplicate specifier", { skip: SEED_SKIP }, () => {
+  const checker = seedChecker();
   const uri = "file:///t.vl";
   const at = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
   const only = ["source.organizeImports"];
