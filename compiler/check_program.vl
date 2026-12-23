@@ -212,6 +212,8 @@ import {
   narListDeclReadsSet,
   nodeStampTy,
   pinLitServed,
+  recCopyFromOf,
+  recCopyTyIx,
   recCopyTyOf,
   shiftCountNodes,
   topUnannotFns,
@@ -521,10 +523,12 @@ import {
 } from "./check_rcw"
 import { recAdProg, recAdRaising } from "./check_rec_adopt_rows"
 import {
+  recCallHeld,
   recFreshMapDeclOf,
   recFreshOriginDecl,
   recHeldLit,
   recInferredFnOf,
+  recNodeTy,
   recOriginExpr,
 } from "./check_rec_fresh"
 import {
@@ -890,6 +894,7 @@ import {
   recListElemRecCopies,
   recOwnHoldsCopy,
   recOwnPinSkip,
+  recRefuseAtOwnRow,
   recSpreadCallCopies,
   recSpreadHeldLit,
   recStoreDeclOf,
@@ -3986,6 +3991,7 @@ function recWideListNote(src: i32, srcTy: i32, dstTy: i32) {
 
 // Judge every queued delivery, and note the ones that adopt a binding or function.
 function recRunPending() {
+  const errs = T.diags.length
   recArgRepReset()
   let i = 0
   while i < recPendSrc.length {
@@ -4044,11 +4050,32 @@ function recRunPending() {
   storeWritesResolve()
   storeCoalescesResolve()
   paramCopyBuild()
+  // One refusal per fault: a delivery already refused is not judged again as a copy.
+  if T.diags.length == errs { recHeldCopiesRefuse() }
   recBuildNote()
   callBuiltRowsNote()
   recAnnObjsSet([])
   recPendReset()
   recPassQueuesReset()
+  return 0
+}
+
+// Refuses each converting copy of a call's result that something else can hold, where the
+// call's function is not built at the copy's record: the holder's later writes would be lost.
+function recHeldCopiesRefuse() {
+  let c = 0
+  while c < recCopyTyIx.length {
+    const dst = recCopyTyIx[c]
+    if dst >= 0 && nodeAt(c) is Call {
+      const from = recCopyFromOf(c)
+      const b = if from >= 0 { from } else { callBuiltTy(c, 8) }
+      const own = if b >= 0 { b } else { recNodeTy(c) }
+      if !fieldStorageEq(own, dst) && recCallHeld(c, own, dst) {
+        recRefuseAtOwnRow(c, own, dst)
+      }
+    }
+    c = c + 1
+  }
   return 0
 }
 

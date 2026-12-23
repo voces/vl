@@ -68,8 +68,22 @@ asks for a copy of a record another name can reach.
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
    `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
-   decides freshness. So every delivery of a record another name can reach moves the same
-   reference.
+   decides how the copy is lowered. A call lands on a wider row by such a copy only where nothing
+   else can hold the record it hands back. Once every delivery is settled,
+   `compiler/check_program.vl:recHeldCopiesRefuse` asks `compiler/check_rec_fresh.vl:recCallHeld`
+   of each call recorded to copy, and refuses a held one as a named record is refused. The
+   question follows the record by the recorded consumer of each use (`cwIxUp`): what the function
+   returns, through bindings, joins, parts, arguments and callbacks, and every other use of a
+   name it is bound to. Where the index records none, a break's value follows its loop, a
+   labelled block's last expression follows the block, and an earlier statement or a loop body's
+   last is dropped. A store, a capture, a second evaluation or a form the walk does not model
+   counts as a holder, so a doubt is a refusal. So does any other use inside the literal the call
+   is a part of, before the call or after it. The walk errs toward refusal on a closure that dies
+   with its maker, on a list or record whose maker moves a part within it (a sort, a swap, a
+   store back), returns an element read out of it, or pushes a name it later re-points, and on a
+   built-in method of a receiver with no annotation. A function whose one call lands on a row is
+   built there; a call joined into a list built at another row is copied, under the same
+   question. So every delivery of a record another name can reach moves the same reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
@@ -110,8 +124,10 @@ so a value's layout is its declaration's.
   `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes),
   `compiler/emit_rep.vl:repRowId` (a row's identity, its storage; `repRowIdSame` compares it);
   `compiler/check_top_level.vl` (a flat declaration's brand, `nwFlatNames`);
-  for a fresh copy,
-  `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
+  for a fresh copy, `compiler/check_fit_rules.vl:recSitesLandAt` (where one may land),
+  `compiler/check_rec_fresh.vl:recCallHeld` (whether something else holds the record),
+  `compiler/check_fit_rules.vl:callBuildsFreshList` (whether a call's list is new) and
+  `compiler/check_fn_tag.vl:ftValueConvertKind` (the lowering).
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
@@ -130,6 +146,8 @@ so a value's layout is its declaration's.
 - `compiler/emit_sections.vl:buildStructSupers`: declares each row's longest prefix row its supertype.
 - `compiler/emit_shape_intern.vl:recordHeapSubOf`: whether one record's heap is a declared supertype of another's.
 - `compiler/check_program.vl:recRunPending`: judges every queued record delivery, refusing a widening copy.
+- `compiler/check_program.vl:recHeldCopiesRefuse`: refuses a recorded copy of a call's result that
+  `compiler/check_rec_fresh.vl:recCallHeld` finds something else can hold.
 - `compiler/check_ty_relate.vl:fieldStorageEq`: whether two records store every field alike.
 - `compiler/check_fit_rules.vl:recSitesLandAt`: whether a fresh call result's sites may land at
   another storage of the same fields; `compiler/check_fit_rules.vl:recCopyNarrows` is its storage test.
@@ -144,6 +162,10 @@ so a value's layout is its declaration's.
   `tests/cases/records/wider-record-write-value-in-each-position.vl`,
   `tests/cases/records/union-arm-subtype-stored-at-prefix.vl`,
   `tests/cases/records/wider-record-into-narrower-parameter-positions.vl`.
+- Pinned makers called twice, whose result is refused where it is held and copied where it is not:
+  `tests/cases/records/error-held-maker-result-delivered-wider.vl`,
+  `tests/cases/records/error-held-maker-result-through-identity.vl`,
+  `tests/cases/records/unheld-maker-result-copied-wider.vl`.
 
 ## Prevents by construction
 
@@ -157,7 +179,9 @@ names whichever declaration came first.
 ## Status
 
 Partial. Every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies a record another name can reach; two producers decide a fresh copy
-(`recSitesLandAt` at check and `ftValueConvertKind`).
+delivery copies a record another name can reach. The producers of a fresh copy still answer apart:
+`recCallHeld` for a call's record and `callBuildsFreshList` for its list at check, and
+`ftValueConvertKind` at emit. They become one when `callBuildsFreshList` reads `recCallHeld` and
+the emitter lowers every list copy it accepts.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: records$" tests/cases/known`.
