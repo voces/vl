@@ -7,7 +7,7 @@
 
 import { Call, i32ToStr } from "./ast"
 import { nodeTyIxOf } from "./check_node_tys"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   mapTyValExcludesNull,
   mapTyValIsLitUnion,
@@ -290,36 +290,64 @@ export function dstArgTyOf(a: i32): i32 { return dstArgTy[a] ?? -1 }
 // The type argument `a`, itself of type `t`, has where its call binds the parameter.
 export function dstArgTyFrom(a: i32, t: i32): i32 { return dstArgTy[a] ?? t }
 
-// A literal argument node → the function, plus one, whose body delivers it to an `i64` and so takes
-// it at that width (`dstLitWidens`), or -1 where the program does not check there.
-let dstWide: {[i32]: i32} = Map()
-export function dstWideNote(a: i32, fn: i32) { return dstWide[a] = fn + 1 }
-export function dstWideOf(a: i32): i32 { return dstWide[a] ?? 0 }
-export function dstWideArgs(): i32[] {
-  return dstWide.keys().filter((a) => dstWideOf(a) > 0)
+// A literal argument node → the parameter hole its call takes it at an `i64` for (`dstLitWidens`),
+// kept until a hole is taken back, since an annotation solved from it outlives its own pass.
+let dstWide: {[i32]: string} = Map()
+// The holes the program does not check at that width, and those of them refused together, each tried
+// alone once the program checks.
+let dstWideNo: {[string]: boolean} = Map()
+let dstWideHeld: string[] = []
+let dstWideTrial = ""
+// The arguments that name a `const`, whose literal a later pass reads in place of the name.
+let dstNamed: {[i32]: boolean} = Map()
+export function dstNamedNote(a: i32) { return dstNamed[a] = true }
+export function dstNamedHas(a: i32): boolean { return dstNamed.has(a) }
+export function dstWideNote(a: i32, name: string) { return dstWide[a] = name }
+export function dstWideOf(a: i32): string { return dstWide[a] ?? "" }
+export function dstWideArgs(): i32[] { return dstWide.keys() }
+export function dstWideRefused(name: string): boolean {
+  return dstWideNo.has(name)
 }
 
-// Whether an argument went back to its own type since the last take, which owes a re-check.
-let dstWideOwed = false
-export function dstWideOwedTake(): boolean {
-  const owed = dstWideOwed
-  dstWideOwed = false
-  return owed
+// The arguments of this pass's calls that raised a refusal.
+let dstWideBad: i32[] = []
+export function dstWideBadNote(args: i32[]) {
+  for a in args { dstWideBad.push(a) }
 }
 
-// Takes each widened argument in `args` back to its own type.
-export function dstWideUndo(args: i32[]) {
-  for a in args {
-    if dstWideOf(a) > 0 {
-      dstWide[a] = -1
-      dstWideOwed = true
-    }
+// Takes the holes met by the widened arguments in `args`, and by those of a refused call, back to
+// their arguments' own types, or only the one on trial; whether there was one, which owes a
+// re-check.
+export function dstWideUndo(args: i32[]): boolean {
+  const names: string[] = []
+  for a in [...args, ...dstWideBad] {
+    const nm = dstWideOf(a)
+    if nm != "" && !strListHas(names, nm) { names.push(nm) }
   }
+  if names.length == 0 { return false }
+  const back = if dstWideTrial != "" { [dstWideTrial] } else { names }
+  dstWideTrial = ""
+  dstWide = Map()
+  for nm in back {
+    dstWideNo[nm] = true
+    if back.length > 1 { dstWideHeld.push(nm) }
+  }
+  return true
+}
+
+// Whether a hole refused with others is now on trial alone, which owes a re-check.
+export function dstWideTry(): boolean {
+  dstWideTrial = dstWideHeld.pop() ?? ""
+  dstWideNo.delete(dstWideTrial)
+  return dstWideTrial != ""
 }
 
 export function dstWideReset() {
+  dstNamed = Map()
   dstWide = Map()
-  dstWideOwed = false
+  dstWideNo = Map()
+  dstWideHeld = []
+  dstWideTrial = ""
 }
 
 // The union of holes `t` is the view of (an `HD_ARMJ` of one fact), or -1.
@@ -836,6 +864,7 @@ export function nodeTyMapValName(ix: i32) {
 // describe a type index the re-mint discarded.
 export function hdReset() {
   dstArgTy = Map()
+  dstWideBad = []
   hdKind = []
   hdField = []
   hdInner = []

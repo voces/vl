@@ -274,9 +274,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_relate_core.vl:dstPreBind` and `dstRowsHold`: a hole parameter bound at the first
     destination row that binds, ahead of its argument, unless `dstArgOwnHolds`: the argument
     is a name annotated with a type that meets it, or the destination is a number type the
-    argument's own type meets. An integer literal is bound at `i64` first where `dstLitWidens` finds
-    the body delivering the hole to one and no row that needs an `i32`. The second holds a function
-    value to each row.
+    argument's own type meets. An integer literal is bound at `i64` where `dstLitWidens` finds the
+    body delivering the hole to one, until `check_pins.vl:checkWidthsSettle` takes it back. The
+    second holds a function value to each row.
   - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads it.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's bounds.
   - `compiler/check_demands.vl:validateRcwPins`: each record delivery row at a call's bindings.

@@ -42,6 +42,7 @@ import {
   Spread,
   StrLit,
   arenaNoteEdit,
+  arenaSetNode,
   callHasTyArgs,
   declNameTokOf,
   fnDeclNameAt,
@@ -155,11 +156,12 @@ import {
 } from "./check_fit_rules"
 import { recBindDeclOf } from "./check_record_origins"
 import { calleeFnDeclOf } from "./check_scopes"
+import { holeParamDecl } from "./check_tp_join"
 import {
   dstWideArgs,
   dstWideOf,
-  dstWideOwedTake,
   dstWideReset,
+  dstWideTry,
   dstWideUndo,
 } from "./check_hole_pins"
 import {
@@ -248,8 +250,9 @@ export function checkProgram(rootIx: i32) {
   tyFillMisuseReset()
   typeofReset()
   dstWideReset()
+  wideTree = []
   checkProgramResumed(rootIx)
-  checkWidthsSettle(rootIx)
+  checkWidthsSettle(rootIx, false)
   checkProgramEnd(rootIx)
 }
 
@@ -272,19 +275,24 @@ function checkProgramEnd(rootIx: i32) {
   }
 }
 
-// Takes each literal argument that widened to its callee's `i64` back to its own type where a
+// The nodes before the first solver wrote an annotation, in a program with a widened argument: what
+// a solve wrote from a width taken back is dropped with it.
+let wideTree: Node[] = []
+
+// Takes each parameter hole a literal argument widened at back to that literal's own type where a
 // refusal lies in the argument, or in a body its call reaches, and checks the program again (T9.5);
-// whether it did.
-function checkWidthsSettle(rootIx: i32): boolean {
+// whether it did. `built` is whether the program's instances are checked too.
+function checkWidthsSettle(rootIx: i32, built: boolean): boolean {
   let any = false
-  while T.diags.length > 0 {
+  while true {
     const at: {[i32]: boolean} = Map()
     for d in T.diags { at[d.tat] = true }
-    for a in dstWideArgs() {
-      if widthReaches(a, at) { dstWideUndo([a]) }
-    }
-    if !dstWideOwedTake() { break }
+    const owed = if T.diags.length > 0 { dstWideUndo(dstWideArgs().filter((a) => widthReaches(a, at))) } else { built && !any && dstWideTry() }
+    if !owed { return any }
     any = true
+    for n, d in wideTree {
+      if n is LetDecl || n is FuncDecl { arenaSetNode(d, n) }
+    }
     elabHoleRowCut(0)
     pinsRestart()
     ckPassCause("argWidth")
@@ -293,10 +301,9 @@ function checkWidthsSettle(rootIx: i32): boolean {
   return any
 }
 
-// `checkWidthsSettle` for the refusals the elaboration's instances raise, after which the program is
-// elaborated again.
+// `checkWidthsSettle` once the elaboration has checked the instances, which are then built again.
 export function elabWidthsSettle(rootIx: i32): boolean {
-  if !checkWidthsSettle(rootIx) { return false }
+  if !checkWidthsSettle(rootIx, true) { return false }
   checkProgramEnd(rootIx)
   return true
 }
@@ -304,7 +311,7 @@ export function elabWidthsSettle(rootIx: i32): boolean {
 // Whether a node of `at` lies in widened argument `a`, or in a body its call reaches.
 function widthReaches(a: i32, at: {[i32]: boolean}): boolean {
   const seen: {[i32]: boolean} = Map()
-  const todo = [a, dstWideOf(a) - 1]
+  const todo = [a, holeParamDecl(dstWideOf(a))]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x < 0 || seen.has(x) { continue }
@@ -330,8 +337,11 @@ function checkProgramResumed(rootIx: i32) {
   holeSlotLateReset()
   if ckPassWhy == "unnamed" { ckPassCause("resumed") }
   checkProgramPass(rootIx)
+  if wideTree.length == 0 && dstWideArgs().length > 0 {
+    wideTree = P.nodes.slice(0, P.nodes.length)
+  }
   // Before a solver writes an annotation read off a width the program does not check at.
-  while dstWideOwedTake() {
+  while dstWideUndo([]) {
     elabHoleRowCut(0)
     ckPassCause("argWidth")
     checkProgramAgain(rootIx)
