@@ -70,11 +70,11 @@ order:
    unrolled the same way (`compiler/const_walk.vl:forInConstList`) within a 160-node budget, since
    such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
    list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
-   read, a `length`, or an argument whose parameter is used only so. An argument is followed through
-   every call that holds it, a function chosen at run time being one call per choice; a call in a
-   generic body, or one that names no declared function, keeps the walk rolled. So does another
-   unroll's copy around it, which keeps the two budgets from multiplying. Loops stay top-tested
-   (`block { loop { br_if exit; body; br loop } }`): the
+   read, a `length`, or an argument whose parameter is used only so. An argument is followed into
+   the declared function its call names, through every arena call that holds it; a call that picks
+   its function at run time, one in a generic body, or one that names no declared function keeps the
+   walk rolled. So does another unroll's copy around it, which keeps the two budgets from
+   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -287,7 +287,13 @@ tag where the wide field has a member the read's type lacks.
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
 on a local `const` and on one naming another `const`, until the rolled loop reads the first. A
-vector lane's immediate reads `rangeConstIs` too.
+vector lane's immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read
+`rangeConstIs` too. That module's shape and size tests (`globalLetOfRead`, `stmtAssignsName`,
+`unrollCost`) are the legacy emitters', until the builder owns them.
+
+A constant list's unroll reads the bodies the list is handed to in any module, so it is the one
+emit that depends on another module's body, until the emit interface records which parameters are
+only read.
 
 The checker's signature of a vector, atomic or truncation intrinsic
 (`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second
