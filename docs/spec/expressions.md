@@ -1283,8 +1283,8 @@ print(c.r) // prints 18
 > Why: A getter is a declaration found through its receiver's type, never by name, so an import
 > cannot bring one in and a local cannot shadow it. It never joins a structural type, because a
 > record type is a layout, a write permission and a narrowing place, and a getter is none of them.
-> Its body is checked to be loop-free, allocation-free and effect-free so a read stays as cheap as a
-> field read.
+> Its body is checked to be free of allocation, effects and loops, except a `for` over a constant
+> range, so a read stays cheap.
 
 <a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order:
 

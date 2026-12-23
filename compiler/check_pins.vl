@@ -75,6 +75,7 @@ import {
 import { jtDone } from "./check_join_tail"
 import { siteAtSuffix } from "./check_at_call"
 import { callDeclFnIx } from "./check_callee"
+import { esSiteCallee } from "./check_escape_parts"
 import {
   ubBindOf,
   ubCallOf,
@@ -867,11 +868,13 @@ function expUncalledExports(): i32[] {
     }
   }
   if cands.length == 0 { return out }
-  const readers = expNameReaders()
+  const called: {[i32]: boolean} = Map()
+  const readers = expNameReaders(called)
   let vrReady = false
   for st in cands {
     const f = nodeAt(st)
-    if f is FuncDecl {
+    // A member call or an operator outside its own body calls it.
+    if f is FuncDecl && !called.has(st) {
       const r = readers[f.fnName] ?? -1
       if r == -1 || r == st {
         out.push(st)
@@ -909,7 +912,8 @@ let expShWanted: {[string]: i32} = Map()
 
 // For each tracked export name some identifier reads, the root statement holding the reads, or -2
 // when more than one does; one walk of the program. A read a nearer binding shadows is skipped.
-function expNameReaders(): {[string]: i32} {
+// `called` takes each function a member call or an operator in another statement runs.
+function expNameReaders(called: {[i32]: boolean}): {[string]: i32} {
   const out: {[string]: i32} = Map()
   for st in gRootStmts {
     // Each node carries the names a nearer scope rebinds there, as `|a|b|`.
@@ -929,6 +933,8 @@ function expNameReaders(): {[string]: i32} {
             else if prev != st { out[nm] = -2 }
           }
         } else {
+          const d = esSiteCallee(ix)
+          if d >= 0 && d != st { called[d] = true }
           expShadowKids(ix, n, sh, stack, stackSh)
         }
       }
