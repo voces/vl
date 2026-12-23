@@ -298,9 +298,12 @@ never fails and has its own section below.
 
 | spelling | on success | on failure |
 | --- | --- | --- |
-| `x as! T` | `T` | traps, with `as! T at <line>:<col>: not exact` |
+| `x as! T` | `T` | traps, with `as! T at <file>:<line>:<col>: <why>` |
 | `x as? T` | `T` | `null`; the expression's type is `T \| null` |
 | `x as T` | `T` | returns `null` from the enclosing function, which must return `\| null` |
+
+`<why>` says what went wrong: `not a whole number`, `out of range`, or `not of that type` where the
+value is not one of the target's, as when a union holds something else.
 
 ```vl
 function toI32(d: f64): i32 | null { return d as? i32 }

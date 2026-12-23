@@ -196,6 +196,7 @@ import {
   MF_VALS,
   aTy,
   asFailFiles,
+  asFailWhys,
   ba8Ty,
   bl8Ty,
   cloStructIdx,
@@ -1201,7 +1202,7 @@ function trapIf(c: Opnd) {
 
 // `text` streamed through `__print_char__` (import 2), unflushed.
 function printText(text: string) {
-  for cp in text { eff("call", -1, [i32(cp)], 2) }
+  for c in text.bytes() { eff("call", -1, [i32(c)], 2) }
 }
 
 // `__log__(offset, length)`: prints each tag/value pair of the linear-memory log, as the host's
@@ -1276,44 +1277,30 @@ function printDecimal(x: Opnd, p: OVar) {
   loop(1, close())
 }
 
-// `__as_fail__(file, line, colRow)`: prints "as! <domain> at <file>:<line>:<col>: not exact" and
-// returns; each site traps after it, so a reason costs a site one call. `file` indexes
-// `asFailFiles`, whose paths are this body's only per-program part.
+// `__as_fail__(file, line, colRow, why)`: prints "as! <domain> at <file>:<line>:<col>: <why>" and
+// returns; each site traps after it, so a reason costs a site one call. `file` and `why` index
+// `asFailFiles` and `asFailWhys`, this body's only per-program parts.
 export function irAsFailFnCode(out: u8[]): i32 {
   begin(repNodeOfTy(TY_NEVER))
   const file = param(I32())
   const line = param(I32())
   const colRow = param(I32())
-  const p = local(I32(), 3)
+  const why = param(I32())
+  const p = local(I32(), 4)
   printText("as! ")
-  let k = 0
-  while k < AS_FAIL_DOMS.length {
-    const c = test("eq", op(I32(), "and", colRow, i32(7)), i32(k))
-    open()
-    printText(AS_FAIL_DOMS[k])
-    when(c, close())
-    k = k + 1
-  }
+  set(p, op(I32(), "and", colRow, i32(7)))
+  printPick(p, AS_FAIL_DOMS)
   const placed = truthy(line)
   open()
   printText(" at ")
-  let fk = 0
-  while fk < asFailFiles.length {
-    // A program of one module has no module table, its place no file to name.
-    if asFailFiles[fk] != "" {
-      const fc = test("eq", file, i32(fk))
-      open()
-      printText(asFailFiles[fk] + ":")
-      when(fc, close())
-    }
-    fk = fk + 1
-  }
+  printPick(file, asFailFiles)
   printDecimal(line, p)
   printText(":")
   if colRow is OVar { set(colRow, shru(colRow, 3)) }
   printDecimal(colRow, p)
   when(placed, close())
-  printText(": not exact")
+  printText(": ")
+  printPick(why, asFailWhys)
   eff("call", -1, [], gTrapFlushIdx)
   return finish("__as_fail__", out)
 }

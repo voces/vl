@@ -122,7 +122,7 @@ test("playground worker: an `as!` failure prints its reason, then traps", {
   const src =
     "function f(x: f64): i32 { return x as! i32 }\nprint(1)\nprint(f(2.5))\n";
   const r = await runProgram(src, seedChecker(), { execute: driven(), seed });
-  same(r.logs, ["1", "as! i32 at 1:40: not exact"], "lines");
+  same(r.logs, ["1", "as! i32 at main.vl:1:40: not a whole number"], "lines");
   same(
     r.diagnostics.map((d) => d.message),
     ["Runtime error: unreachable"],

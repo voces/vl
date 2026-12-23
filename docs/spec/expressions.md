@@ -567,9 +567,23 @@ function's caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |
-| `x as! T` | `T` | traps, with `as! T at <line>:<col>: not exact` |
+| `x as! T` | `T` | traps, with `as! T at <file>:<line>:<col>: <why>` |
 | `x as? T` | `T \| null` | gives `null` |
 | `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
+
+Where the cast converts a number, `<why>` is `not a whole number` for a fraction or NaN, and
+`out of range` for any other value `T` does not hold. Where it selects a union's member
+([E8.6](#e8-6)) or tests for a literal type, `<why>` is `not of that type`. A cast of a type
+parameter follows the type it has in that call, and `not of that type` is the answer for a type
+that is no number.
+
+```vl
+function whole(u: string | i32): i32 { return u as! i32 }
+print(whole(4)) // prints 4
+print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
+```
+
+> Status: partial: in a function whose operand is a type parameter, a cast to a type other than a number, or from `T | null`, traps with no message.
 
 A bare `as` that can fail is legal only in a function whose return type admits what it returns:
 `null`, or, over a union, the operand's other members.
@@ -808,7 +822,7 @@ print(size(5)) // prints 5
 <a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
 type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
 type is only the operand's own type less `null`, which a cast would make the writer spell out.
-When `x` is `null` at run time it traps with `! at <line>:<col>: null`, naming the `!`. It is a
+When `x` is `null` at run time it traps with `! at <file>:<line>:<col>: null`, naming the `!`. It is a
 postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`, and
 `x! as! T` asserts and then casts.
 
