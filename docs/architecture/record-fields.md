@@ -38,14 +38,15 @@ own. Two values can hold none. A typed `null` is written at its use in no order 
 (`compiler/ir_stackify.vl:skUnordered`). A value read at type `null` is dropped where it is read,
 and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`). One the next
 statement returns is left as it is, so a tail call stays one, and an `if`'s value at type `null`
-waits on the stack as in any other body.
+waits on the stack as in any other body. The local an `if`'s value waits in has the type the `if`
+opens at (`compiler/ir_lower.vl:valuedIfOpen`), which for a map of functions its rep need not name.
 
 ## Relation to other pages
 
 - [`ir-closed`](ir-closed/README.md): the plan reads built IR once no unit is built again, and
   before any body is lowered.
 - [`flat-lists`](flat-lists.md) decides after this plan, over the rewritten bodies, and asks the
-  scan of writes this plan makes.
+  same scan of writes, which `compiler/ir_build.vl:irRecValuePlan` runs for both.
 - [`records`](records/README.md): `compiler/ir_rec_sroa.vl` splits a record that stays within one
   function; this plan splits those that cross one.
 - [`stackify`](stackify.md): `irFieldsHeld` moves the pending values to locals.
@@ -76,6 +77,8 @@ waits on the stack as in any other body.
 ## Status and gaps
 
 - A plain build passes every record whole.
+- So does a program with a start body whose last build makes a new rep or a synthetic global: its
+  claim builds that body again, so the plan cannot rewrite it.
 - A function used as a value, exported, or capturing a variable takes and returns records whole.
 - A build with `-O` takes longer the longer its longest chain of calls handing one record on: each
   round of the plan crosses one call where the functions are declared in no order. 3,000 such
