@@ -215,10 +215,6 @@ export type RAsUnion = { auV: Opnd, auAt: i32, auMissed: boolean }
 // Value `aeV` of node `aeAt` after operands `aeEff`, each written for its effect and dropped where
 // the value is read, as legacy writes a `??` whose left is typed `null` (`emitNulNoneForEffect`).
 export type RAfterEffects = { aeEff: Opnd[], aeV: Opnd, aeAt: i32 }
-// A record copy at node `rpAt` of a source legacy re-reads per field (`recCopyReReads`), written
-// whole by legacy's copy (`recCopyPureEmit`), which reads the source as `rpV` (read once where
-// `rpOnce`, else a read the IR writes again). Retired at I8 with `RMapNew`.
-export type RRecCopyPure = { rpAt: i32, rpV: Opnd[], rpOnce: boolean }
 export type RCast = { ctV: Opnd, ctTarget: i32, ctOnFail: CastFail }
 // `mrFields` in kid order; `mrLayout[i]` the kid layout position `i` writes; `mrSrc` the kids in
 // stash source order, else empty; `mrSet` where `RStashSet`s set them (`mrFields` then empty).
@@ -266,20 +262,10 @@ export type RMakeList = {
   mlAt: i32,
   mlIter: boolean,
 }
-// One fresh list of the elements of lists `jnSrcs` in order, each the value of node `jnNodes[i]`:
-// a spread literal's item groups, or a list `+`'s two sides. It is stored at ref-list row `jnRow`,
-// or as its destination's rep stores it where that is -1; source `i` is copied
-// from row `jnRows[i]`, or `jnRow` where `jnRows` is empty.
-export type RListJoin = {
-  jnSrcs: Opnd[],
-  jnNodes: i32[],
-  jnRow: i32,
-  jnRows: i32[],
-  // Whether `jnRow` holds union boxes, which each source in `jnOwn` is boxed into.
-  jnBox: boolean,
-  // The sources each a list at its own rep: converted to the list's element, or a sub row's.
-  jnOwn: i32[],
-}
+// One fresh list of the elements of lists `jnSrcs` in order: a spread literal's item groups, or a
+// list `+`'s two sides, stored as its destination's rep stores a list, or at ref-list row `jnRow`
+// where that rep is stored at none (a closure's open in a hole), else -1.
+export type RListJoin = { jnSrcs: Opnd[], jnRow: i32 }
 // A list of `lnLen` elements stored at row `lnRow` as `RMakeList`'s is, each the value `lnFill`
 // holds, or zeroed where it is empty.
 export type RListNew = { lnLen: Opnd, lnFill: Opnd[], lnRow: i32 }
@@ -398,9 +384,6 @@ export type RValEq = { veL: Opnd, veR: Opnd, veAt: i32 }
 // A reference identity `===`/`!==` at node `ieAt` over `ieL` and `ieR`: each operand, a union box by
 // its payload, compared as one reference (`ir_helper.vl:identFnCode`).
 export type RIdentityEq = { ieL: Opnd, ieR: Opnd, ieAt: i32 }
-// The value `cvV` of node `cvAt` converted by the coercion its checker record owes there, a list
-// copy or a union box's retag, written by legacy's tail after it (`coerceTail`).
-export type RCoerce = { cvV: Opnd, cvAt: i32 }
 // Operand `cpV` at its own rep: a field read a local record's scalar replacement holds in a local.
 export type RCopy = { cpV: Opnd }
 // `.push` of `lpX` onto list `lpV`, a variable, its call `lpAt`; as a value, the new length. Here and
@@ -660,6 +643,17 @@ export type DeliverOp = "retag"
   | DStrAtom
   | DBox
   | DRebox
+  | DConv
+// A record, list or box of them converted by `$conv` from its rep to its temp's: a list a view of
+// its source where `dcView`, else a fresh value; `dcTexts` are what an atom decodes among, `dcArm` the
+// variant a list's records land in (`ir_union.vl:elemRecArm`), or -1, and
+// `dcList` the type of the union member a list lands in, or -1.
+export type DConv = {
+  dcView: boolean,
+  dcTexts: string[],
+  dcArm: i32,
+  dcList: i32,
+}
 // A number of kind `dwSrc` at kind `dwDst` (1 i32, 3 i64, 4 f64, 5 f32); `dwBack`: a number widened
 // from `dwDst`, so an `f64` goes back to its `f32` whole.
 export type DWiden = { dwSrc: i32, dwDst: i32, dwBack: boolean }
@@ -681,7 +675,6 @@ export type DStrAtom = { daTexts: string[] }
 export type BoxArm = "atom"
   | "atomList"
   | "rec"
-  | "recCopy"
   | "ref"
   | "nulRef"
   | "nulBool"
@@ -717,7 +710,6 @@ export type Rhs = RAfterEffects
   | RCallRefHead
   | RCast
   | RCloTag
-  | RCoerce
   | RCopy
   | RDeadNever
   | RDeadNullTest
@@ -773,7 +765,6 @@ export type Rhs = RAfterEffects
   | RPrimOp
   | RPrint
   | RRawOp
-  | RRecCopyPure
   | RRecMember
   | RRecordFitIs
   | RRecover
@@ -1088,6 +1079,9 @@ export type IrFn = {
   irReadVar: {[i32]: i32},
   // A global read the builder built, by the read's node: written again as it stands.
   irReadAgain: {[i32]: Rhs},
+  // The rep each delivered value's destination holds it at, by its node (paren stripped). It picks a
+  // list's conversion in an instance of a generic, whose checker record every instance shares.
+  irIntoAt: {[i32]: i32},
   // The box read a global's narrowed unbox in `irReadAgain` takes when written again, by the read's
   // node: the global's read, in place of the box temp its first read consumed.
   irReadBoxed: {[i32]: Rhs},
@@ -1447,6 +1441,8 @@ export function irCompact(f: IrFn) {
   f.irGlobalHeld = noBool
   // Only `irVarNew` reads it, which runs on a unit still being built or passed.
   f.irLocalAt = noI32
+  // Only the build reads it.
+  f.irIntoAt = noI32
   // The node-keyed tables a lowering reads go to their sorted columns.
   f.irPacked = pkPack(f)
   f.irSpansAt = noI32s
@@ -1564,6 +1560,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irNoTail: [],
     irNoTailEff: [],
     irReadAgain: Map(),
+    irIntoAt: Map(),
     irReadBoxed: Map(),
     irSkipBase: Map(),
     irReadElem: Map(),
@@ -1877,7 +1874,6 @@ export function rhsOwn(r: Rhs): RhsOwn | null {
       RBundlePick |
       RCast |
       RCloTag |
-      RCoerce |
       RDeadNullTest |
       RDeliver |
       REnvDrop |
@@ -1926,7 +1922,6 @@ export function rhsOwn(r: Rhs): RhsOwn | null {
       RPrimOp |
       RPrint |
       RRawOp |
-      RRecCopyPure |
       RRecMember |
       RRecordFitIs |
       RRecover |
@@ -2193,7 +2188,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RBoxField => [r.bfV]
     RSharedFieldSet => opndsCat([r.shR], r.shVs)
     RSharedRead => [r.srV]
-    RRecCopyPure => r.rpV
     RRecover => [r.rcV]
     RCast => [r.ctV]
     RMakeRec => recWrites(r)
@@ -2260,7 +2254,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RValEq => [r.veL, r.veR]
     RIdentityEq => [r.ieL, r.ieR]
     RListJoin => r.jnSrcs
-    RCoerce => [r.cvV]
     RCopy => [r.cpV]
     RMakeClo => r.mcEnv
     RAtomSole => []

@@ -38,6 +38,7 @@ import {
   flatNamed,
 } from "./ir_flat_rows"
 import {
+  DConv,
   IrFn,
   OVar,
   RAfterEffects,
@@ -56,7 +57,6 @@ import {
   RCallRefHead,
   RCast,
   RCloTag,
-  RCoerce,
   RCopy,
   RDeadNever,
   RDeadNullTest,
@@ -112,7 +112,6 @@ import {
   RPrimOp,
   RPrint,
   RRawOp,
-  RRecCopyPure,
   RRecMember,
   RRecordFitIs,
   RRecover,
@@ -266,6 +265,15 @@ function crosses(sc: Scan, r: i32, seen: {[i32]: boolean}) {
   const f = factsOf(sc, r)
   if f != null { f.ffCrosses = true }
   for k in repNodeKids(r) { crosses(sc, k, seen) }
+}
+
+// Marks every record reachable from rep `r` as read whole: `$conv` moves them, in a body no scan sees.
+function converted(sc: Scan, r: i32, seen: {[i32]: boolean}) {
+  if r < 0 || (seen[r] ?? false) { return }
+  seen[r] = true
+  const f = factsOf(sc, r)
+  if f != null { f.ffWhole = true }
+  for k in repNodeKids(r) { converted(sc, k, seen) }
 }
 
 // The slots field `name` of a record at heap `h` may be in, as a mask. Record types that list the
@@ -438,6 +446,10 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
       const e = if r.lnFill.length > 0 { factsOf(sc, elemOf(rep)) } else { null }
       if e != null { e.ffFilled = true }
     }
+    RDeliver => if r.dvOp is DConv {
+      converted(sc, irOpndRep(f, r.dvV), Map())
+      converted(sc, rep, Map())
+    }
     // these write and compare no record and take none out of a list alone
     RAfterEffects |
       RAsHit |
@@ -454,11 +466,9 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
       RCallRefHead |
       RCast |
       RCloTag |
-      RCoerce |
       RCopy |
       RDeadNever |
       RDeadNullTest |
-      RDeliver |
       REnvDrop |
       REnvGet |
       RFieldNull |
@@ -503,7 +513,6 @@ function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
       RPrimOp |
       RPrint |
       RRawOp |
-      RRecCopyPure |
       RRecMember |
       RRecordFitIs |
       RRecover |

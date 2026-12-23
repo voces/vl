@@ -600,6 +600,7 @@ import {
   tyVarOwnerOf,
   tyWideUnionMinted,
   unionFnMembers,
+  unionMembersInto,
 } from "./check_types"
 import {
   findingAdd,
@@ -7337,6 +7338,17 @@ export function deliveryFresh(x: i32): boolean {
   return init >= 0 && litBuildsFresh(init, [])
 }
 
+// Whether `x` is the right side of an assignment used as a value, which hands `x` on as well.
+function asgPassesOn(x: i32): boolean {
+  cwIxBuild()
+  const at = cwIxParentOf(x)
+  const n = if at >= 0 { nodeAt(at) } else { null }
+  if !(n is BinExpr) || n.binOp != "=" { return false }
+  const up = cwIxParentOf(at)
+  const un = if up >= 0 { nodeAt(up) } else { null }
+  return !(un is Block) && !(un is Program)
+}
+
 // The value of the `const` read `x` names, bound once to a list literal and read nowhere but at
 // `x`, where `x` runs at most once per binding (`cwRunsOncePerBind`); else -1.
 function freshConstInit(x: i32): i32 {
@@ -7347,6 +7359,7 @@ function freshConstInit(x: i32): i32 {
     || !(nodeAt(p) is Ident)
     || !cwRootFreshLocal(p)
     || !nestedRootReadOnlyHere(p)
+    || asgPassesOn(p)
   ) {
     return -1
   }
@@ -10729,20 +10742,24 @@ export function listArmAt(srcTy: i32, dstTy: i32): i32 {
   const open = tyAt(s) is TyVar
   if !(u is TyUnion) || !(tyAt(s) is TyArray) && !open { return dstTy }
   const arms: i32[] = []
-  for m in u.uMembers {
-    if (
-      m >= 0
-      && m < T.tys.length
-      && tyAt(m) is TyArray
-      && (open || assignable(s, m))
-    ) {
-      arms.push(m)
-    }
+  for m in listTysOf(d) {
+    if open || assignable(s, m) { arms.push(m) }
   }
   if arms.length == 1 { return arms[0] }
   if arms.length == 0 || open { return dstTy }
   const p = listArmByElem(s, arms)
   return if p >= 0 { p } else { dstTy }
+}
+
+// The list types a value of type `ty`, a list or a union of them, may be.
+function listTysOf(ty: i32): i32[] {
+  const ms: i32[] = []
+  unionMembersInto(ty, ms)
+  const out: i32[] = []
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyArray { out.push(m) }
+  }
+  return out
 }
 
 // Of list arms `arms` that list `s` fits, the one whose element number the scalar ladder stores
