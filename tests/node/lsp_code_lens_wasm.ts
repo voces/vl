@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { codeLensesAt, codeLensLocationsAt } from "../../lsp/src/features.ts";
-import { buildUnusedExportUseMap, pathToUri } from "../../lsp/src/moduleGraph.ts";
+import { buildUnusedExportUseMap, pathToUri, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import { refCountLensTitle } from "../../lsp/src/typeFeatures.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
@@ -34,13 +34,13 @@ test("code-lens(wasm): one lens per export the pass has seen, counting its refer
   const checker = loadWasmChecker(COMPILER, () => {})!;
   const uri = pathToUri("/proj/util.vl");
   const ctx = { checker, entryKey: "/proj/util.vl", reader, log: () => {} };
-  const workspace = { uri, openDocs: () => [], diskFiles: () => keys };
-  const useMap = await buildUnusedExportUseMap(keys, reader, checker);
+  const workspace = { uri, docs: () => workspaceTexts([], keys, reader) };
+  const useMap = await buildUnusedExportUseMap(await workspace.docs(), reader, checker);
   const lenses = codeLensesAt(util, uri, ctx, useMap);
   eq("places", lenses.map((l) => `${l.range.start.line}:${l.range.start.character}`), ["0:16", "3:16"]);
   const counts = [];
   for (const { data } of lenses) counts.push((await codeLensLocationsAt(data, util, ctx, workspace)).length);
   eq("counts: main's import and call, and util's call", counts, [3, 0]);
-  const elsewhere = await buildUnusedExportUseMap(["/proj/main.vl"], reader, checker);
+  const elsewhere = await buildUnusedExportUseMap(await workspaceTexts([], ["/proj/main.vl"], reader), reader, checker);
   eq("no lens before the pass has seen the file", codeLensesAt(util, uri, ctx, elsewhere), []);
 });

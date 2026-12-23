@@ -19,6 +19,7 @@ import {
   detectProjectRoot,
   enumerateWorkspaceFiles,
   pathToUri,
+  workspaceTexts,
   stdKeyToUri,
   stdUriPathToKey,
   VL_STD_SCHEME,
@@ -54,11 +55,10 @@ const xref = (
     name,
     entrySource,
     entryKey,
-    openDocs,
+    () => workspaceTexts([{ uri: pathToUri(entryKey), text: entrySource }, ...openDocs], diskFiles, read),
     read,
     checker!,
     includeDeclaration,
-    diskFiles,
   );
 
 // ---- (3) cross-file find-references -----------------------------------------
