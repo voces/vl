@@ -82,42 +82,9 @@ import {
   memc,
   rcoal,
   redun,
-  scopeResConst,
-  scopeResKind,
-  scopeResName,
-  scopeResRaw,
-  scopeResTok,
-  scopeResType,
   sigPar,
   sigRet,
-  symBindKind,
-  symBindNode,
-  symBindRow,
-  symBindType,
   symEnabled,
-  symFieldOwnerOfTok,
-  symMemCol,
-  symMemEndCol,
-  symMemGetter,
-  symMemGetterDecl,
-  symMemLine,
-  symMemNode,
-  symMemRowOfTok,
-  symMemTy,
-  symOccDecl,
-  symOccIsDecl,
-  symOccTok,
-  symOccTy,
-  symRefCursorCol,
-  symRefCursorLine,
-  symRefOcc,
-  symVisEC,
-  symVisEL,
-  symVisKind,
-  symVisName,
-  symVisNode,
-  symVisSC,
-  symVisSL,
   tsc,
   ufc,
 } from "./check_state"
@@ -160,16 +127,32 @@ import { strContains } from "./strutil"
 import { builtinDetailOf } from "./builtin_table"
 import {
   SCOPE_EOF,
+  SymMem,
+  SymScopeRow,
+  SymSpan,
+  SymVis,
   jwTokIsGenerated,
+  symBindOf,
+  symBinds,
   symDeclTok,
+  symFieldOwnerAt,
+  symGetterOf,
+  symMemOfTok,
+  symMems,
   symOccOfTok,
+  symOccs,
+  symRefsHeld,
+  symRefsHold,
+  symScopeRows,
+  symScopeRowsSet,
+  symVisRows,
 } from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
 export function symBindKindOf(declNode: i32) {
-  const row = symBindRow[declNode] ?? -1
-  return if row >= 0 { symBindKind[row] } else { -1 }
+  const b = symBindOf(declNode)
+  return if b != null { b.kind } else { -1 }
 }
 // ── symbol-table query API (consumed by the driver's exports) ────────────────
 // Turn the LSP symbol machinery on or off. The driver flips it on before a
@@ -179,21 +162,20 @@ export function symSetEnabled(on: i32) {
   return 0
 }
 // The recorded occurrences (declarations + uses), in source-walk order.
-export function symOccCount() { return symOccTok.length }
+export function symOccCount() { return symOccs().length }
 // The bindingId (declaring node index) the occurrence `i` resolves to.
 export function symOccBinding(i: i32) {
-  if i >= 0 && i < symOccDecl.length { return symOccDecl[i] }
+  if i >= 0 && i < symOccs().length { return symOccs()[i].decl }
   return -1
 }
 // 1 when occurrence `i` is its binding's declaration, 0 for a use.
 export function symOccIsDeclAt(i: i32) {
-  if i >= 0 && i < symOccIsDecl.length { return symOccIsDecl[i] }
-  return 0
+  return if i >= 0 && i < symOccs().length && symOccs()[i].isDecl { 1 } else { 0 }
 }
 // The binding kind of occurrence `i` (0 = variable, 1 = parameter, 2 = function), or
 // -1 when out of range — semantic-token coloring reads this per identifier.
 export function symOccKindAt(i: i32) {
-  if i >= 0 && i < symOccDecl.length { return symBindKindOf(symOccDecl[i]) }
+  if i >= 0 && i < symOccs().length { return symBindKindOf(symOccs()[i].decl) }
   return -1
 }
 // The flow-narrowed type retained at occurrence `i`, or -1 when that use sits under no
@@ -201,8 +183,8 @@ export function symOccKindAt(i: i32) {
 // A record test's remainder is no narrowing a query reports: its field reads join the hole's
 // own demands, so the use answers as the binding does.
 function symOccNarrowTy(i: i32) {
-  if i < 0 || i >= symOccTy.length { return -1 }
-  const nt = symOccTy[i]
+  if i < 0 || i >= symOccs().length { return -1 }
+  const nt = symOccs()[i].ty
   if nt >= 0 && gnotRecordBase(nt) != nt { return -1 }
   return nt
 }
@@ -213,11 +195,11 @@ function symOccNarrowTy(i: i32) {
 export function symOccQueryTy(i: i32) {
   const nt = symOccNarrowTy(i)
   if nt >= 0 { return nt }
-  if i < 0 || i >= symOccDecl.length { return -1 }
-  return bindTypeOf(symOccDecl[i])
+  if i < 0 || i >= symOccs().length { return -1 }
+  return bindTypeOf(symOccs()[i].decl)
 }
 function symOccTokOf(i: i32) {
-  if i >= 0 && i < symOccTok.length { return symOccTok[i] }
+  if i >= 0 && i < symOccs().length { return symOccs()[i].tok }
   return -1
 }
 // Occurrence `i`'s anchor token index (into `P.toks`), or -1. The driver maps it to
@@ -255,62 +237,50 @@ export function symOccAt(line: i32, col: i32) {
 export function symDefAt(line: i32, col: i32) {
   const occ = symOccAt(line, col)
   if occ < 0 { return symGetterDefAt(line, col) }
-  const binding = symOccDecl[occ]
-  let i = 0
-  while i < symOccTok.length {
-    if symOccDecl[i] == binding && symOccIsDecl[i] == 1 { return i }
-    i = i + 1
-  }
   // A binding with no recorded declaration occurrence (defensive): the use under
   // the cursor is itself the best available anchor.
-  return occ
+  const d = symDeclOccOf(symOccs()[occ].decl)
+  return if d >= 0 { d } else { occ }
+}
+// The declaration occurrence of the binding `decl`, or -1.
+function symDeclOccOf(decl: i32): i32 {
+  const occs = symOccs()
+  let i = 0
+  while i < occs.length {
+    if occs[i].isDecl && occs[i].decl == decl { return i }
+    i = i + 1
+  }
+  return -1
 }
 // A getter read `v.x` under (line, col) has no occurrence of its own, since it names no
 // binding; its definition is the getter declaration's occurrence, or -1 off any getter read.
 function symGetterDefAt(line: i32, col: i32) {
-  let k = 0
-  while k < symMemGetter.length {
-    let m = 0
-    while m < symMemNode.length {
-      if (
-        symMemNode[m] == symMemGetter[k]
-        && symMemLine[m] == line
-        && symMemInEntry(m)
-      ) {
-        if col >= symMemCol[m] && col < symMemEndCol[m] {
-          const decl = symMemGetterDecl[k]
-          let i = 0
-          while i < symOccTok.length {
-            if symOccDecl[i] == decl && symOccIsDecl[i] == 1 { return i }
-            i = i + 1
-          }
-          return -1
-        }
-      }
-      m = m + 1
+  for m in symMems() {
+    const decl = symGetterOf(m.node)
+    if decl >= 0 && m.line == line && symMemInEntry(m) {
+      if col >= m.col && col < m.endCol { return symDeclOccOf(decl) }
     }
-    k = k + 1
   }
   return -1
 }
-// Fill `symRefOcc` with every occurrence of the binding under (line, col), unless it
-// already holds that cursor's answer. A cursor off any binding fills it empty, which is
-// that cursor's answer too. The host asks for the count and then each result in turn, so
-// one scan serves the whole request instead of one per result.
-function symRefFillAt(line: i32, col: i32) {
-  if symRefCursorLine == line && symRefCursorCol == col { return 0 }
-  symRefOcc = []
-  symRefCursorLine = line
-  symRefCursorCol = col
+// Every occurrence of the binding under (line, col), held for that cursor: the host asks for the
+// count and then each result in turn, so one scan serves the whole request instead of one per
+// result. A cursor off any binding holds none.
+function symRefsAt(line: i32, col: i32): i32[] {
+  const held = symRefsHeld(line, col)
+  if held != null { return held }
+  const refs: i32[] = []
   const occ = symOccAt(line, col)
-  if occ < 0 { return 0 }
-  const binding = symOccDecl[occ]
-  let i = 0
-  while i < symOccTok.length {
-    if symOccDecl[i] == binding && symOccInEntry(i) { symRefOcc.push(i) }
-    i = i + 1
+  if occ >= 0 {
+    const occs = symOccs()
+    const binding = occs[occ].decl
+    let i = 0
+    while i < occs.length {
+      if occs[i].decl == binding && symOccInEntry(i) { refs.push(i) }
+      i = i + 1
+    }
   }
-  return 0
+  return symRefsHold(line, col, refs)
 }
 // Whether occurrence `i` is in the entry document: a position query's line and column are the
 // entry's, and another module's occurrence at the same coordinates is a different name.
@@ -322,18 +292,16 @@ export function symOccInEntry(i: i32) {
 // — find-references. `symRefAt(line, col, k)` returns the k-th such occurrence index,
 // whose span is read through the `symOcc*` accessors.
 export function symRefsCountAt(line: i32, col: i32) {
-  symRefFillAt(line, col)
-  return symRefOcc.length
+  return symRefsAt(line, col).length
 }
 export function symRefAt(line: i32, col: i32, k: i32) {
-  symRefFillAt(line, col)
-  if k >= 0 && k < symRefOcc.length { return symRefOcc[k] }
-  return -1
+  const refs = symRefsAt(line, col)
+  return if k >= 0 && k < refs.length { refs[k] } else { -1 }
 }
 // The retained type-arena index of binding `binding`, or -1 when it kept none.
 function bindTypeOf(binding: i32) {
-  const row = symBindRow[binding] ?? -1
-  return if row >= 0 { symBindType[row] } else { -1 }
+  const b = symBindOf(binding)
+  return if b != null { b.ty } else { -1 }
 }
 // ── named function signature (hover) ─────────────────────────────────────────
 
@@ -452,13 +420,13 @@ function symTypeStrOfOcc(occ: i32) {
   const ty = symOccQueryTy(occ)
   if ty < 0 { return "" }
   if symOccNarrowTy(occ) < 0 {
-    const sig = fnSigStr(symOccDecl[occ], ty)
+    const sig = fnSigStr(symOccs()[occ].decl, ty)
     if sig != "" { return sig }
     // A binding annotated with `typeof` shows that spelling and what it resolves to (spec T11).
-    const tt = tsTypeofText(annTsWrittenOf(bindAnnAt(symOccDecl[occ])))
+    const tt = tsTypeofText(annTsWrittenOf(bindAnnAt(symOccs()[occ].decl)))
     if tt != "" { return tt + " = " + tyToStrUser(ty) }
     // An un-annotated string `const` reads as `string`; its value is the exact-constant line's.
-    const d = nodeAt(symOccDecl[occ])
+    const d = nodeAt(symOccs()[occ].decl)
     const lt = tyAt(ty)
     if d is LetDecl
       && d.letKw == "const"
@@ -561,12 +529,12 @@ export const HOVER_BUILTIN = 4
 export const HOVER_FIELD = 5
 // The `type` whose record field declaration token `tk` names, as written, or "".
 export function symFieldOwnerOf(tk: i32): string {
-  const key = symFieldOwnerOfTok[tk] ?? ""
+  const key = symFieldOwnerAt(tk)
   return if key == "" { "" } else { demangleName(key) }
 }
 // The declared type of the record field whose declaration token `tk` names, or "".
 function symFieldTypeOfTok(tk: i32): string {
-  const key = symFieldOwnerOfTok[tk] ?? ""
+  const key = symFieldOwnerAt(tk)
   if key == "" { return "" }
   const ty = cUserTypes[key] ?? (-1)
   if ty < 0 { return "" }
@@ -593,10 +561,10 @@ function cqDisplayable(s: string) {
 // this read took ("" at the declaration), then `cqConstFields`, one per line.
 export function symConstAt(line: i32, col: i32) {
   const occ = symOccAt(line, col)
-  if occ < 0 || occ >= symOccDecl.length { return "" }
-  const f = cqConstFields(symOccDecl[occ])
+  if occ < 0 || occ >= symOccs().length { return "" }
+  const f = cqConstFields(symOccs()[occ].decl)
   if f == "" { return "" }
-  if symOccIsDecl[occ] == 1 { return "decl\n\n" + f }
+  if symOccs()[occ].isDecl { return "decl\n\n" + f }
   // The literal's own type at this read, which is what compiles; none rather than a guess.
   const ty = lbiConstUseTy(occ)
   let ts = ""
@@ -653,9 +621,9 @@ export function symInlayScan() {
   inlay.ty = []
   inlay.occ = []
   let i = 0
-  while i < symOccIsDecl.length {
-    if symOccIsDecl[i] == 1 {
-      const ty = joinTermFace(bindTypeOf(symOccDecl[i]))
+  while i < symOccs().length {
+    if symOccs()[i].isDecl {
+      const ty = joinTermFace(bindTypeOf(symOccs()[i].decl))
       if ty >= 0 {
         const k = symOccKindAt(i)
         if k == 2 {
@@ -664,7 +632,7 @@ export function symInlayScan() {
             const rt = joinTermFace(t.fnRet)
             if !inlayHole(rt) { inlayPush(1, i, rt) }
           }
-        } else if !inlayHole(ty) && cqConstFields(symOccDecl[i]) == "" {
+        } else if !inlayHole(ty) && cqConstFields(symOccs()[i].decl) == "" {
           // An exact constant has no single type to annotate; its hover shows its value.
           inlayPush(0, i, ty)
         }
@@ -1028,14 +996,9 @@ export function symMemTypeStrAt(line: i32, col: i32) {
 }
 function symMemTypeStrOfRow(row: i32) {
   if row < 0 { return "" }
-  const ty = symMemTy[row]
+  const ty = symMems()[row].ty
   if ty < 0 { return "" }
   return tyToStrUser(ty)
-}
-// The member access whose property name is token `tk`, or -1.
-function symMemOfTok(tk: i32): i32 {
-  if tk < 0 { return -1 }
-  return symMemRowOfTok[tk] ?? -1
 }
 // The recorded member access whose property name is the word token covering (line, col), or -1.
 // Signature help and hover ask this one question by the token, so they cannot pick different
@@ -1043,11 +1006,10 @@ function symMemOfTok(tk: i32): i32 {
 function symMemIxAt(line: i32, col: i32) {
   return symMemOfTok(symWordTokAt(line, col))
 }
-// Whether member access `i` is in the entry document, whose coordinates a position query
+// Whether member access `m` is in the entry document, whose coordinates a position query
 // names; an imported module's access at the same line and column is another file's.
-function symMemInEntry(i: i32) {
-  const n = symMemNode[i]
-  const tk = nodeTokOf(n)
+function symMemInEntry(m: SymMem) {
+  const tk = nodeTokOf(m.node)
   return tk >= 0 && srcmapModOfTok(tk) == 0
 }
 // Whether type `ty` is a function — the `method` vs `property` distinction for
@@ -1063,24 +1025,21 @@ function symMemIsFn(ty: i32) {
 // order, with its span and method-or-property class. The host reads `symMemberCount()`
 // then the per-index accessors; line is 1-based, col 0-based, `symMemberLen` is the
 // property name's length, and `symMemberIsMethod` is 1 for a function-typed member.
-export function symMemberCount() { return symMemNode.length }
-export function symMemberLine(i: i32) { return symMemLine[i] }
-export function symMemberCol(i: i32) { return symMemCol[i] }
-export function symMemberLen(i: i32) { return symMemEndCol[i] - symMemCol[i] }
+export function symMemberCount() { return symMems().length }
+export function symMemberLine(i: i32) { return symMems()[i].line }
+export function symMemberCol(i: i32) { return symMems()[i].col }
+export function symMemberLen(i: i32) {
+  return symMems()[i].endCol - symMems()[i].col
+}
 export function symMemberIsMethod(i: i32) {
-  if symMemTy[i] == SYM_MEM_METHOD { return 1 }
-  if symMemIsFn(symMemTy[i]) { return 1 }
+  if symMems()[i].ty == SYM_MEM_METHOD { return 1 }
+  if symMemIsFn(symMems()[i].ty) { return 1 }
   return 0
 }
 // 1 when recorded member `i` reads a getter (a computed, read-only property), else 0.
 export function symMemberIsGetter(i: i32) {
-  if i < 0 || i >= symMemNode.length { return 0 }
-  let k = 0
-  while k < symMemGetter.length {
-    if symMemGetter[k] == symMemNode[i] { return 1 }
-    k = k + 1
-  }
-  return 0
+  if i < 0 || i >= symMems().length { return 0 }
+  return if symGetterOf(symMems()[i].node) >= 0 { 1 } else { 0 }
 }
 // The rendered type string of binding `declNode`, or "" when no type is retained. The
 // arena persists for the whole check, so the index renders after the scope closes. A
@@ -1091,97 +1050,95 @@ export function symBindTypeStr(declNode: i32) {
   if ty < 0 { return "" }
   return tyToStrUser(ty)
 }
-// Whether visibility entry `i`'s scope span contains (line, col) — `start`
-// inclusive, `stop` inclusive (a cursor at a scope's last column still counts).
-function visContainsPos(i: i32, line: i32, col: i32) {
-  const afterStart = line > symVisSL[i]
-    || (line == symVisSL[i] && col >= symVisSC[i])
-  const beforeEnd = line < symVisEL[i]
-    || (line == symVisEL[i] && col <= symVisEC[i])
+// Whether span `s` contains (line, col) — `start` inclusive, `stop` inclusive (a cursor at a
+// scope's last column still counts).
+function visContainsPos(s: SymSpan, line: i32, col: i32) {
+  const afterStart = line > s.sl || (line == s.sl && col >= s.sc)
+  const beforeEnd = line < s.el || (line == s.el && col <= s.ec)
   return afterStart && beforeEnd
 }
-// Whether entry `i` is visible at the entry file's (line, col). A span is in its own file's
+// Whether `v` is visible at the entry file's (line, col). A span is in its own file's
 // lines, so only an entry binding is tested against the position; another module's binding
 // counts only at its module level, the one kind an import can name.
-function visAtEntryPos(i: i32, line: i32, col: i32) {
-  if srcmapModOfTok(symDeclTok(symVisNode[i])) == 0 {
-    return visContainsPos(i, line, col)
+function visAtEntryPos(v: SymVis, line: i32, col: i32) {
+  const s = v.span
+  if srcmapModOfTok(symDeclTok(v.node)) == 0 {
+    return visContainsPos(s, line, col)
   }
-  return symVisSL[i] == 1 && symVisSC[i] == 0 && symVisEL[i] == SCOPE_EOF
+  return s.sl == 1 && s.sc == 0 && s.el == SCOPE_EOF
 }
-// Whether entry `a`'s scope is tighter (more deeply nested) than entry `b`'s — the
+// Whether scope `a` is tighter (more deeply nested) than scope `b` — the
 // lexical-shadowing tiebreak: a same-line scope compares by column width, a multi-line
 // scope by line count.
-function visTighter(a: i32, b: i32) {
-  const aSame = symVisSL[a] == symVisEL[a]
-  const bSame = symVisSL[b] == symVisEL[b]
-  if aSame && bSame {
-    return (symVisEC[a] - symVisSC[a]) < (symVisEC[b] - symVisSC[b])
-  }
-  return (symVisEL[a] - symVisSL[a]) < (symVisEL[b] - symVisSL[b])
+function visTighter(a: SymSpan, b: SymSpan) {
+  if a.sl == a.el && b.sl == b.el { return a.ec - a.sc < b.ec - b.sc }
+  return a.el - a.sl < b.el - b.sl
 }
 // Scope-at-position (completion): the user bindings visible at (line, col), computed
-// into the `scopeRes*` arrays and returning the count. One binding per name — the
+// into `symScopeRows` and returning the count. One binding per name — the
 // tightest scope wins. An imported name is recorded mangled (`add$m1`), demangled for
 // display, and de-duped on the source name so a local and a same-named import collapse.
 export function symScopeAt(line: i32, col: i32) {
   scopeDocIx = -1
-  scopeResName = []
-  scopeResKind = []
-  scopeResType = []
-  scopeResRaw = []
-  scopeResTok = []
-  scopeResConst = []
-  const resVis: i32[] = []
+  const rows: SymScopeRow[] = []
+  const spans: SymSpan[] = []
   const idxByName: {[string]: i32} = Map()
-  let i = 0
-  while i < symVisName.length {
-    if visAtEntryPos(i, line, col) {
-      const nm = demangleName(symVisName[i])
-      const existing = idxByName[nm] ?? (-1)
-      if existing < 0 {
-        idxByName[nm] = scopeResName.length
-        scopeResName.push(nm)
-        scopeResKind.push(symVisKind[i])
+  for v in symVisRows() {
+    if visAtEntryPos(v, line, col) {
+      const nm = demangleName(v.name)
+      const at = idxByName[nm] ?? rows.length
+      if at == rows.length || visTighter(v.span, spans[at]) {
+        idxByName[nm] = at
         // `symBindTypeStr` renders through the user pathway, so a mangled type name
         // from a dep-module binding never reaches the completion detail.
-        scopeResType.push(symBindTypeStr(symVisNode[i]))
-        scopeResRaw.push(symVisName[i])
-        scopeResTok.push(symDeclTok(symVisNode[i]))
-        scopeResConst.push(cqConstFields(symVisNode[i]))
-        resVis.push(i)
-      } else if visTighter(i, resVis[existing]) {
-        scopeResKind[existing] = symVisKind[i]
-        scopeResType[existing] = symBindTypeStr(symVisNode[i])
-        scopeResRaw[existing] = symVisName[i]
-        scopeResTok[existing] = symDeclTok(symVisNode[i])
-        scopeResConst[existing] = cqConstFields(symVisNode[i])
-        resVis[existing] = i
+        const row: SymScopeRow = {
+          name: nm,
+          kind: v.kind,
+          ty: symBindTypeStr(v.node),
+          raw: v.name,
+          tok: symDeclTok(v.node),
+          exact: cqConstFields(v.node),
+        }
+        if at == rows.length {
+          rows.push(row)
+          spans.push(v.span)
+        } else {
+          rows[at] = row
+          spans[at] = v.span
+        }
       }
     }
-    i = i + 1
   }
-  return scopeResName.length
+  return symScopeRowsSet(rows)
+}
+// Drop the rows of the last `symScopeAt` declared outside the entry module, but those whose merged
+// name `deps` holds; returns the count kept.
+export function symScopeKeep(deps: {[string]: i32}): i32 {
+  const kept: SymScopeRow[] = []
+  for r in symScopeRows() {
+    if srcmapModOfTok(r.tok) == 0 || deps.has(r.raw) { kept.push(r) }
+  }
+  return symScopeRowsSet(kept)
 }
 export function symScopeNameLen(i: i32) {
-  if i < 0 || i >= scopeResName.length { return 0 }
-  return scopeResName[i].length
+  const rows = symScopeRows()
+  return if i < 0 || i >= rows.length { 0 } else { rows[i].name.length }
 }
 export function symScopeNameCharAt(i: i32, j: i32) {
-  if i < 0 || i >= scopeResName.length { return 0 }
-  return scopeResName[i][j]
+  const rows = symScopeRows()
+  return if i < 0 || i >= rows.length { 0 } else { rows[i].name[j] }
 }
 export function symScopeKindAt(i: i32) {
-  if i < 0 || i >= scopeResKind.length { return 0 }
-  return scopeResKind[i]
+  const rows = symScopeRows()
+  return if i < 0 || i >= rows.length { 0 } else { rows[i].kind }
 }
 export function symScopeTypeLen(i: i32) {
-  if i < 0 || i >= scopeResType.length { return 0 }
-  return scopeResType[i].length
+  const rows = symScopeRows()
+  return if i < 0 || i >= rows.length { 0 } else { rows[i].ty.length }
 }
 export function symScopeTypeCharAt(i: i32, j: i32) {
-  if i < 0 || i >= scopeResType.length { return 0 }
-  return scopeResType[i][j]
+  const rows = symScopeRows()
+  return if i < 0 || i >= rows.length { 0 } else { rows[i].ty[j] }
 }
 
 // The `///` block of scope result `i`, memoised for the one index the host is reading:
@@ -1194,9 +1151,8 @@ function scopeDocOf(i: i32) {
   if scopeDocIx == i { return scopeDocBuf }
   scopeDocIx = i
   scopeDocBuf = ""
-  if i >= 0 && i < scopeResTok.length {
-    scopeDocBuf = docForDeclTok(scopeResTok[i])
-  }
+  const rows = symScopeRows()
+  if i >= 0 && i < rows.length { scopeDocBuf = docForDeclTok(rows[i].tok) }
   return scopeDocBuf
 }
 export function symScopeDocLen(i: i32) { return scopeDocOf(i).length }
@@ -1241,15 +1197,14 @@ function memcPush(nm: string, ds: string, fn: i32, tok: i32) {
 // Offers every getter whose receiver accepts `ty` (`docs/guide/getters.md`): a getter
 // is a property of its nominal type, so it completes beside the fields, marked as a getter.
 function memcPushGetters(ty: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindKind[i] == 2 {
-      const d = symBindNode[i]
+  for b in symBinds() {
+    if b.kind == 2 {
+      const d = b.node
       if d >= 0 && d < P.nodes.length {
         const nd = nodeAt(d)
         if nd is FuncDecl {
           const prop = getDeclPropOf(nd.fnName)
-          const fty = symBindType[i]
+          const fty = b.ty
           if prop != "" && fty >= 0 {
             const ft = tyAt(fty)
             if ft is TyFunc {
@@ -1264,7 +1219,6 @@ function memcPushGetters(ty: i32) {
         }
       }
     }
-    i = i + 1
   }
   return 0
 }
@@ -1491,10 +1445,9 @@ export function symUfcsScanAt(line: i32, col: i32) {
   if ty < 0 { return 0 }
   ty = memcSoften(ty)
   if ty < 0 { return 0 }
-  let i = 0
-  while i < symBindNode.length {
-    if symBindKind[i] == 2 {
-      const d = symBindNode[i]
+  for b in symBinds() {
+    if b.kind == 2 {
+      const d = b.node
       if d >= 0 && d < P.nodes.length {
         const nd = nodeAt(d)
         // A getter is read as a property, never called, so it is no UFCS candidate.
@@ -1503,7 +1456,7 @@ export function symUfcsScanAt(line: i32, col: i32) {
             const p0 = nodeAt(nd.fnParams[0])
             if p0 is Param {
               if p0.parName == "self" {
-                const fty = symBindType[i]
+                const fty = b.ty
                 if fty >= 0 {
                   const ft = tyAt(fty)
                   if ft is TyFunc {
@@ -1527,7 +1480,6 @@ export function symUfcsScanAt(line: i32, col: i32) {
         }
       }
     }
-    i = i + 1
   }
   return ufc.name.length
 }
@@ -1674,10 +1626,9 @@ function sigFill(declNode: i32, ty: i32, skip: i32) {
 // named `self`, matched on the demangled name since a merge renames declarations but
 // not the property token. A display query: neither arity nor receiver type is asked.
 function sigSelfFnDeclOf(nm: string) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindKind[i] == 2 {
-      const d = symBindNode[i]
+  for b in symBinds() {
+    if b.kind == 2 {
+      const d = b.node
       if d >= 0 && d < P.nodes.length {
         const nd = nodeAt(d)
         if nd is FuncDecl {
@@ -1690,7 +1641,6 @@ function sigSelfFnDeclOf(nm: string) {
         }
       }
     }
-    i = i + 1
   }
   return -1
 }
@@ -1726,12 +1676,12 @@ export function symSigAt(line: i32, col: i32) {
   if occ >= 0 {
     let skip = 0
     if symMemIxAt(line, col) >= 0 { skip = 1 }
-    return sigFill(symOccDecl[occ], symOccQueryTy(occ), skip)
+    return sigFill(symOccs()[occ].decl, symOccQueryTy(occ), skip)
   }
   const mi = symMemIxAt(line, col)
   if mi >= 0 {
-    if symMemTy[mi] >= 0 {
-      const n = sigFill(-1, symMemTy[mi], 0)
+    if symMems()[mi].ty >= 0 {
+      const n = sigFill(-1, symMems()[mi].ty, 0)
       if n >= 0 { return n }
     }
   }
