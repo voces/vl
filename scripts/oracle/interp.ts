@@ -3434,7 +3434,13 @@ export class Interp {
         if (elU && (elU.k === "union" || elOne)) {
           const ks = new Set<string>();
           for (const it of e.items) {
-            if (it.k === "spread" || isConstTree(it)) continue;
+            if (it.k === "spread") continue;
+            if (isConstTree(it)) {
+              // Beside a literal `i32` does not hold the join is no `i32` (T3.6).
+              const d = this.eval(it, env, null);
+              if (d instanceof Lit && d.i !== null && !d.radix && numKind(litDefault(d)) === "i64") ks.add("i64");
+              continue;
+            }
             try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : this.staticKind(it, env) ?? "?"); } catch { ks.add("?"); }
           }
           if (ks.size === 1 && !ks.has("?")) typedK = [...ks][0];

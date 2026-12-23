@@ -139,6 +139,7 @@ import {
   numLitValuesFit,
   radixCtxWidth,
   radixFloatMember,
+  numLitOwnTy,
 } from "./check_num_lits"
 import { pinRefDrop, pinRefuse } from "./check_pin_refusals"
 import { parenPeelIx } from "./check_places"
@@ -395,6 +396,7 @@ export function lbiArenaReset() {
   cexFolded = Map()
   cexFoldedText = Map()
   cexTreeValue = Map()
+  cexWideFold = Map()
   zeroDivisorNodes = Map()
   cexFoldedShift = Map()
   cexF32Lex = Map()
@@ -599,6 +601,8 @@ export let zeroDivisorNodes: {[i32]: i32} = Map()
 export const ZERO_DIV_CLOSED = -2
 // The literals holding an operator tree's value (`cexIsTree`), a read's copy included.
 let cexTreeValue: {[i32]: boolean} = Map()
+// The literals a fold wrote for a tree with an integer leaf `i32` does not hold (`cexLeafWide`).
+let cexWideFold: {[i32]: boolean} = Map()
 // A shift a folded tree held and the constant count it shifted by: the largest, or a negative one.
 export type CexShift = { op: string, lex: string, neg: boolean }
 // Each rewritten root's shift, judged against the width its delivery gives it (spec E6.2).
@@ -2148,6 +2152,7 @@ function cexF32LexCopy(from: i32, to: i32) {
   const l32 = cexF32Lex[from] ?? ""
   if l32 != "" && to >= 0 { cexF32Lex[to] = l32 }
   if to >= 0 && (cexTreeValue[from] ?? false) { cexTreeValue[to] = true }
+  if to >= 0 && cexWideFold.has(from) { cexWideFold[to] = true }
 }
 
 // The value of the constant tree at `ix`, or `cxNo` when it is not one.
@@ -2780,6 +2785,17 @@ export function lbiSymRead(ix: i32) {
   return 0
 }
 
+// Whether the literal tree `ix`, or the tree it was folded from, has an integer leaf `i32` does not
+// hold, which makes it `i64` (T2.3).
+export function cexLeafWide(ix: i32): boolean {
+  const p = parenPeelIx(ix)
+  if p < 0 { return false }
+  const e = nodeAt(p)
+  if e is BinExpr { return cexLeafWide(e.binLeft) || cexLeafWide(e.binRight) }
+  if e is Unary { return cexLeafWide(e.unArg) }
+  return numLitOwnTy(p) == TY_I64 || cexWideFold.length > 0 && cexWideFold.has(p)
+}
+
 // Rewrite the node `ix` into the literal of `v`, a negation over it when `v` is negative. The
 // names the tree read stay references for the editor.
 export function cexRewrite(ix: i32, v: Cex) {
@@ -2790,6 +2806,7 @@ export function cexRewrite(ix: i32, v: Cex) {
   const lex = cexLexeme(v)
   const lex32 = cexF32LexAt(ix, v)
   const tree = cexIsTree(ix)
+  const wide = cexLeafWide(ix)
   zeroDivisorsClose(ix)
   let lit = ix
   if v.cxNeg {
@@ -2804,6 +2821,7 @@ export function cexRewrite(ix: i32, v: Cex) {
   }
   if lex32 != "" { cexF32Lex[lit] = lex32 }
   if tree { cexTreeValue[lit] = true }
+  if wide { cexWideFold[lit] = true }
   cexFolded[ix] = true
   cexFoldedText[ix] = text
   if sh != null { cexFoldedShift[ix] = sh }
