@@ -280,21 +280,22 @@ define an instance.
   (`compiler/check_bind_adopt.vl:callBindKeyTysAt`). Each argument of a mixed row held at another
   row than its parameter's type at the key is a `$rep.<i>` storage entry at that row.
 - **Liveness is each test's verdict at the key.** The checker marks an arm dead for the whole
-  program (`deadArmNote`) only where every instance agrees, never for a test of a collection each
-  instance or call solves apart (`compiler/check_narrow_flow.vl:rowSolvedApart`). A test's verdict
-  at key `k` is whether it never holds, always holds, or may hold there: a type test's arm the
-  discharge recorded at the key, else an `is` test's rule over its operand and pattern at the key
+  program (`deadArmNote`) only where every instance agrees, never for a test inside a function with
+  instances of its own or of a list each call solves apart
+  (`compiler/check_narrow_flow.vl:testSolvedApart`). A test's verdict at key `k` is whether it
+  never holds, always holds, or may hold there: a type test's arm the discharge recorded at the
+  key, else an `is` test's rule over its operand and pattern at the key
   (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`). The
   emitter's `never` at `k` reads that verdict (`inst_is.vl:instIsTestAt`). An empty list fits every
   list type, so a list test is `never` at `k` where the key's own list is fixed and apart from the
-  pattern (a value of that key, which an open empty list is not), or where every pin's is and no
-  open empty list reaches the test (`check_operators.vl:listFixedApartAt`). A list test no value
-  passes keeps its arm, built and never taken, where the emitter reads the list as one nothing
-  wrote (`compiler/check_elab_cap.vl:TEST_APART`); where every instance answers so, the program's
-  arm is dead (`compiler/inst_is.vl:instIsSettleApart`), and no call reaches a function it creates.
-  An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
-  from those verdicts, never holds (the then arm) or always holds (the else arm and every later
-  link), and a block's rest is dead after a chain every live path of which exits
+  pattern (a value of that key, which an open empty list is not)
+  (`compiler/check_operators.vl:listFixedApart`). A list test no value passes keeps its arm, built
+  and never taken, where the emitter reads the list as one nothing wrote
+  (`compiler/check_elab_cap.vl:TEST_APART`); where every instance answers so, the program's arm is
+  dead (`compiler/inst_is.vl:instIsSettleApart`), and no call reaches a function it creates. An arm
+  is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses from
+  those verdicts, never holds (the then arm) or always holds (the else arm and every later link),
+  and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
   program's. A second dead set takes only a type test or type match as deciding, and cuts a block's
   rest only after a chain a type test heads: exactly what the IR builds no code for
