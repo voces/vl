@@ -1,84 +1,14 @@
-// `check_state.vl` — the type-checker's LSP-query state: symbol-occurrence
-// tables (`symOcc*`), redundant-annotation and dead-`??` findings, inlay hints,
+// `check_state.vl` — the type-checker's LSP-query state: the symbol switch,
+// redundant-annotation and dead-`??` findings, inlay hints,
 // member and UFCS completion buffers, signature-help columns. A declarations-only
 // leaf — the checker writes these, `check_query.vl` reads them.
 
 // ── LSP symbol table (occurrences + binding types) ───────────────────────────
 
 // Off by default (`symEnabled == 0`), and read only by the driver's query exports,
-// so filling these cannot change `emitProgram`'s output. A binding is its declaring
-// node index; an occurrence is one identifier appearance. `symDeclScope` pushes and
-// pops in lockstep with `T.frames`, so a use resolves to the binding the checker did.
+// so collecting symbols cannot change `emitProgram`'s output. `check_sym_occ.vl` holds the rows.
 export let symEnabled = 0
-export let symOccTok: i32[] = []
-export let symOccDecl: i32[] = []
-export let symOccIsDecl: i32[] = []
-// Parallel to `symOccTok`: the flow-narrowed type-arena index in force at this
-// occurrence, or -1 when the binding's retained type is the answer. Per-occurrence
-// because narrowing is flow-sensitive while `symBindType` holds one type per binding.
-// Filled only under a live narrowing shadow; an ordinary use and a declaration store -1.
-export let symOccTy: i32[] = []
-// Find-references' result column: the occurrence indices of the binding under one
-// cursor, in occurrence order. `symRefCursorLine`/`Col` is the cursor it answers for,
-// -1 when unfilled — so the k-th result is an array read rather than a table scan, and
-// a query at another cursor refills. Reset with the occurrence table it indexes.
-export let symRefOcc: i32[] = []
-export let symRefCursorLine = -1
-export let symRefCursorCol = -1
-export let symBindNode: i32[] = []
-export let symBindType: i32[] = []
-// Parallel to `symBindNode`: each binding's kind, for semantic-token coloring —
-// 0 = variable, 1 = parameter, 2 = function. Types and properties are not recorded
-// as bindings, so they never appear here. Read by occurrence via `symBindKindOf`.
-export let symBindKind: i32[] = []
-// Each binding's row in `symBindNode`, keyed by its declaring node: a lookup and a re-record
-// are one probe, not a scan of every binding (a whole graph records hundreds of thousands).
-export let symBindRow: {[i32]: i32} = Map()
-// Member-access node types for hover (`o.x` / `o?.y`): the property-name span
-// (1-based line, 0-based `[col, endCol)`) and the resolved member type, keyed by the
-// member node. That node's `nodeToks` entry is the property token, so the span pins
-// the `.member` half rather than the receiver.
-export let symMemNode: i32[] = []
-export let symMemTy: i32[] = []
-export let symMemLine: i32[] = []
-export let symMemCol: i32[] = []
-export let symMemEndCol: i32[] = []
-// Each member node's row in `symMemNode`, so a re-check's overwrite is one probe.
-export let symMemRow: {[i32]: i32} = Map()
-// Each member's row in `symMemNode`, keyed by its property-name token: a position query's token.
-export let symMemRowOfTok: {[i32]: i32} = Map()
-// Each record field declaration's name token, keyed to the `cUserTypes` key of the `type` that
-// declares it: the field rung of hover's ladder answers that field's type.
-export let symFieldOwnerOfTok: {[i32]: string} = Map()
-// The member nodes among `symMemNode` that read a getter, so an editor can mark the property
-// token as computed rather than stored.
-export let symMemGetter: i32[] = []
-// Parallel to `symMemGetter`: the getter's `FuncDecl` node, go-to-definition's target.
-export let symMemGetterDecl: i32[] = []
-// Scope-at-position (completion): every binding `symDecl` records also stamps the
-// `[start, stop]` source span of the lexical scope it is visible in. `symVisKind` is
-// 0 = variable, 1 = parameter, 2 = function. `symScopeAt` keeps the tightest-scoped
-// binding per name; builtins, imports and types are the host's half, not recorded.
-export let symVisName: string[] = []
-export let symVisNode: i32[] = []
-// The declaring nodes `symVisNode` holds, so the first-stamp-wins test is one probe.
-export let symVisSeen: {[i32]: boolean} = Map()
-export let symVisKind: i32[] = []
-export let symVisSL: i32[] = []
-export let symVisSC: i32[] = []
-export let symVisEL: i32[] = []
-export let symVisEC: i32[] = []
-// The last `symScopeAt` result, as parallel per-binding arrays the driver reads by
-// index, so a name read and a type read for one index never clobber each other.
-// `scopeResRaw` keeps the undemangled merge name and `scopeResTok` the decl-name
-// token, which is how the driver drops a dep module's bindings from a merged program.
-export let scopeResName: string[] = []
-export let scopeResKind: i32[] = []
-export let scopeResType: string[] = []
-export let scopeResRaw: string[] = []
-export let scopeResTok: i32[] = []
-// The binding's exact-constant fields (`cqConstFields`), "" for any other binding.
-export let scopeResConst: string[] = []
+
 // ── Inlay hints (LSP): the inferred type at an UNANNOTATED declaration ─────────
 
 // The inferred type at an unannotated declaration. Kind 0 is a value binding — its
@@ -175,7 +105,7 @@ export let redunAdoptedAnnots: i32[] = []
 export let redunEmptyDecls: i32[] = []
 export let redunEmptyAnnots: i32[] = []
 export let redunEmptyRow: {[i32]: i32} = Map()
-// The `symMemTy` sentinel for a method-call callee whose member name is recorded for
+// The `SymMem.ty` sentinel for a method-call callee whose member name is recorded for
 // semantic tokens but whose type is not. Distinct from -1 (unresolved) so
 // `symMemberIsMethod` can tell a recorded method apart while `symMemTypeStrAt` still
 // treats it as un-typed.
