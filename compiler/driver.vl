@@ -145,21 +145,18 @@ import {
   ovCandsText,
   ovDeclPlain,
   ovDemangle,
-  ovFnHead,
   ovHeadJoin,
   ovHeadParts,
+  ovHeadSet,
   ovHeadsOverlap,
   ovLocalCount,
   ovPlainAdd,
   ovPrimClass,
-  ovSelfFnPlain,
+  ovSelfFnNote,
   ovSetAdd,
-  ovSetBad,
-  ovSetCands,
-  ovSetMod,
-  ovSetName,
   ovSetOf,
-  ovSetSpecs,
+  ovSetRefuse,
+  ovSetRows,
   ovSiteAdd,
   paramDefaultIsCallsite,
   paramDefaultOf,
@@ -182,10 +179,8 @@ import {
   tokStart,
   tokStreamLen,
   tokText,
-  tplHomeBad,
-  tplHomeFn,
-  tplNonHomeDecl,
-  tplNonHomeTy,
+  tplHomeAdd,
+  tplNonHomeAdd,
   tplRenderNamesSet,
   tsKidAt,
   tsKidN,
@@ -743,7 +738,7 @@ function modSelfFnReset() {
 // Registers the `self`-function `name`.
 function modSelfFnAdd(name: string) {
   modSelfFnSet[name] = true
-  ovSelfFnPlain[ovDemangle(ovDeclPlain(name))] = true
+  ovSelfFnNote(ovDemangle(ovDeclPlain(name)))
   return 0
 }
 // Generic type-parameter names live inside the rewrite of their declaration
@@ -2096,12 +2091,10 @@ function csParamCallsite(i: i32): i32 {
 function csCallsitePlains(fns: {[string]: boolean}): {[string]: boolean} {
   const plains: {[string]: boolean} = Map()
   ufcsPlainsOfInto(fns, plains)
-  let r = 0
-  while r < ovSetName.length && r < ovSetCands.length {
-    for c in ovSetCands[r] {
-      if fns.has(c) { plains[ovSetName[r]] = true }
+  for s in ovSetRows() {
+    for c in s.cands {
+      if fns.has(c) { plains[s.plain] = true }
     }
-    r = r + 1
   }
   return plains
 }
@@ -6339,7 +6332,7 @@ function ovReExpFix(row: i32, local: string): string {
 }
 // Whether every candidate of set `row` comes from a different module (its own included).
 function ovSpecsDistinct(row: i32): boolean {
-  const sp = ovSetSpecs[row]
+  const sp = ovSetRows()[row].specs
   let i = 0
   while i < sp.length {
     let j = i + 1
@@ -6354,12 +6347,12 @@ function ovSpecsDistinct(row: i32): boolean {
 // A plain call or a value use of an overloaded name. The local declaration answers a plain
 // call (lexical scope); any other use is refused once the set is known to be legal.
 function modOvNoteUse(identIx: i32, callIx: i32, name: string): i32 {
-  if ovSetMod.length == 0 || modRwMod < 0 { return 0 }
+  if ovSetRows().length == 0 || modRwMod < 0 { return 0 }
   if strListHas(modShadow, name) { return 0 }
   const row = ovSetOf(modRwMod, name)
   if row < 0 { return 0 }
   // Lexical scope answers a plain call only when the module declares one candidate itself.
-  if callIx >= 0 && ovLocalCount(row) == 1 && ovSetSpecs[row][0] == "" {
+  if callIx >= 0 && ovLocalCount(row) == 1 && ovSetRows()[row].specs[0] == "" {
     return ovPlainAdd(callIx, row)
   }
   modOvUseIx.push(identIx)
@@ -6372,11 +6365,11 @@ function modOvNoteUse(identIx: i32, callIx: i32, name: string): i32 {
 // False when `prop` names no set here, so the single-binding path runs unchanged.
 function modOvMemberSite(ix: i32, prop: string): boolean {
   // A local binding of `prop` shadows the set, as it does a plain call.
-  if ovSetMod.length == 0 || modRwMod < 0 { return false }
+  if ovSetRows().length == 0 || modRwMod < 0 { return false }
   const row = ovSetOf(modRwMod, prop)
   if row < 0 || strListHas(modShadow, prop) { return false }
   const selfs: string[] = []
-  for c in ovSetCands[row] {
+  for c in ovSetRows()[row].cands {
     if modSelfFnDeclared(c) { selfs.push(c) }
   }
   if selfs.length == 0 { return false }
@@ -6457,14 +6450,10 @@ function modOvHeadOfTs(
   }
   return "any"
 }
-// Records each declared type's home renderer (`tplHomeFn`): a `toString(self: T)` with that one
+// Records each declared type's home renderer (`tplHomeFnOf`): a `toString(self: T)` with that one
 // parameter and no type parameters, declared in the module that declares `T`. A home one of
-// another shape goes to `tplHomeBad`, and one declared elsewhere to `tplNonHome*`.
+// another shape is kept apart (`tplHomeBadOf`), as is one declared elsewhere (`tplNonHomeAt`).
 function modTplHomes(roots: i32[]): i32 {
-  tplHomeFn = Map()
-  tplHomeBad = Map()
-  tplNonHomeTy = []
-  tplNonHomeDecl = []
   const tyMod: {[string]: i32} = Map()
   let o = 0
   while o < roots.length && o < modOrder.length {
@@ -6486,16 +6475,8 @@ function modTplHomes(roots: i32[]): i32 {
         if st is FuncDecl {
           const t = modTplSelfTy(st)
           const home = tyMod[t] ?? -1
-          if t != "" && home == o {
-            if modTplWellFormed(st) {
-              tplHomeFn[t] = si
-            } else {
-              tplHomeBad[t] = si
-            }
-          } else if t != "" && home >= 0 {
-            tplNonHomeTy.push(t)
-            tplNonHomeDecl.push(si)
-          }
+          if t != "" && home == o { tplHomeAdd(t, si, modTplWellFormed(st)) }
+          else if t != "" && home >= 0 { tplNonHomeAdd(t, si) }
         }
       }
     }
@@ -6573,7 +6554,7 @@ function modOvSiteTok(
 // and a re-export — each naming the candidates.
 function modCheckOverloads(roots: i32[]): i32 {
   const opGroups = modOpGroups(roots)
-  if ovSetMod.length == 0 && opGroups.length == 0 { return 0 }
+  if ovSetRows().length == 0 && opGroups.length == 0 { return 0 }
   const tyDecls: {[string]: i32} = Map()
   const fnDecls: {[string]: i32} = Map()
   // Every top-level declaration under the target its own module's rename row gives it
@@ -6607,14 +6588,14 @@ function modCheckOverloads(roots: i32[]): i32 {
   }
   modNoteOpSets(opGroups, tyDecls, fnDecls)
   let row = 0
-  while row < ovSetMod.length {
+  while row < ovSetRows().length {
     modOvCheckSet(row, tyDecls, fnDecls, decls)
     row = row + 1
   }
   let re = 0
   while re < reExpMod.length && !modOvSingle {
     const rr = ovSetOf(reExpMod[re], reExpLocal[re])
-    if rr >= 0 && !ovSetBad[rr] {
+    if rr >= 0 && !ovSetRows()[rr].refused {
       P.diags.push(
         {
           msg: "`export { "
@@ -6634,8 +6615,8 @@ function modCheckOverloads(roots: i32[]): i32 {
   let u = 0
   while u < modOvUseIx.length {
     const ur = modOvUseRow[u]
-    if !ovSetBad[ur] {
-      const nm = ovSetName[ur]
+    if !ovSetRows()[ur].refused {
+      const nm = ovSetRows()[ur].plain
       let what = ", so it cannot be used as a function value"
       if modOvUseCall[u] {
         what = ", and a plain call does not choose between them"
@@ -6732,14 +6713,14 @@ function opSetSymOf(name: string): string {
   return ""
 }
 // One set's verdict: heads recorded when it stands, the first overlapping pair reported
-// when it does not (`ovSetBad`).
+// when it does not (`ovSetRefuse`).
 function modOvCheckSet(
   row: i32,
   tyDecls: {[string]: i32},
   fnDecls: {[string]: i32},
   decls: {[string]: i32},
 ): i32 {
-  const cands = ovSetCands[row]
+  const cands = ovSetRows()[row].cands
   const heads: string[] = []
   for c in cands {
     const d = fnDecls[c] ?? -1
@@ -6753,7 +6734,7 @@ function modOvCheckSet(
       const sameShape = !notFns
         && modOvRecHeadsSameShape(heads[i], heads[j], tyDecls)
       if notFns || ovHeadsOverlap(heads[i], heads[j]) || sameShape {
-        ovSetBad[row] = true
+        ovSetRefuse(row)
         modOvDupDiag(row, i, j, heads, notFns, decls)
         return 0
       }
@@ -6763,7 +6744,7 @@ function modOvCheckSet(
   }
   let k = 0
   while k < cands.length {
-    ovFnHead[cands[k]] = heads[k]
+    ovHeadSet(cands[k], heads[k])
     k = k + 1
   }
   return 0
@@ -6947,9 +6928,9 @@ function modOvDupDiag(
   notFns: boolean,
   decls: {[string]: i32},
 ): i32 {
-  const m = ovSetMod[row]
-  const nm = ovSetName[row]
-  const specs = ovSetSpecs[row]
+  const m = ovSetRows()[row].setMod
+  const nm = ovSetRows()[row].plain
+  const specs = ovSetRows()[row].specs
   let how = "imports it from both \"" + specs[i] + "\" and \"" + specs[j] + "\""
   if specs[i] == "" || specs[j] == "" { how = "both imports and declares it" }
   let key = ""
@@ -6962,8 +6943,8 @@ function modOvDupDiag(
     + how
     + " — rename one (`as` on the import)"
   if !notFns && specs[i] == "" && specs[j] == "" {
-    ovFnHead[ovSetCands[row][i]] = heads[i]
-    ovFnHead[ovSetCands[row][j]] = heads[j]
+    ovHeadSet(ovSetRows()[row].cands[i], heads[i])
+    ovHeadSet(ovSetRows()[row].cands[j], heads[j])
     msg = "redeclared "
       + nm
       + ": "
@@ -6972,8 +6953,8 @@ function modOvDupDiag(
       + ovCandText(row, j)
       + " overlap, and same-named functions in one module coexist only when their first parameters differ in kind"
   } else if !notFns {
-    ovFnHead[ovSetCands[row][i]] = heads[i]
-    ovFnHead[ovSetCands[row][j]] = heads[j]
+    ovHeadSet(ovSetRows()[row].cands[i], heads[i])
+    ovHeadSet(ovSetRows()[row].cands[j], heads[j])
     msg = msg
       + "; "
       + ovCandText(row, i)
@@ -6981,8 +6962,8 @@ function modOvDupDiag(
       + ovCandText(row, j)
       + " overlap, and same-named functions coexist only when their first parameters differ in kind"
   }
-  let at = modOvSiteTok(m, nm, ovSetCands[row][j], decls)
-  const ti = modOvSiteTok(m, nm, ovSetCands[row][i], decls)
+  let at = modOvSiteTok(m, nm, ovSetRows()[row].cands[j], decls)
+  const ti = modOvSiteTok(m, nm, ovSetRows()[row].cands[i], decls)
   if ti > at { at = ti }
   P.diags.push({ msg: msg, at: at })
   return 0
