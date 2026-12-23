@@ -63,7 +63,9 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   minted after binding takes its declaration from its source, never from its name. Emit asks about a
   capture by name within a frame, so `compiler/emit_rewrite.vl:shadowRespell` gives each `let` and
   loop variable a spelling of its own where a closure captures a name its top-level function
-  declares twice or the module also binds. It decides no binding of its own.
+  declares twice or the module also binds, the module's own statements included. A captured
+  parameter that a nested function's parameter hides is copied into a respelled local at the top of
+  its body, because a named argument matches the parameter's own spelling.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
