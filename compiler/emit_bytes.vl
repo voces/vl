@@ -22,7 +22,6 @@ import {
   mapShapeRow,
 } from "./map_shapes"
 import {
-  ARRNEW_FRAME,
   ATOMSTAGE_FRAME,
   ByteChunk,
   ByteRope,
@@ -67,8 +66,6 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
-  LCAT_FRAME,
-  LEQI_FRAME,
   LISTGET_FRAME,
   ListKind,
   MAP_FRAME,
@@ -2665,8 +2662,7 @@ function fbStrFrameSlotRun(j: i32) {
   return fbI32Run()
 }
 
-// A single-purpose stash slot of row code `code`: the array-intrinsic length; the call-LHS `??`
-// stash's box, `string | null` and `boolean | null` (an i32 where the module mints no such heap);
+// A single-purpose stash slot of row code `code`: the call-LHS `??` stash's box, `string | null` and `boolean | null` (an i32 where the module mints no such heap);
 // the variant-rebox and `?.` stashes and the `.get` wrapper as any struct, and the index.
 function fbStashSlotRun(code: i32) {
   if code == COALCALL_FRAME {
@@ -2690,22 +2686,6 @@ function fbMapFrameSlotRun(j: i32) {
   if j == 1 || j == 2 { return fbRefRun(sTy()) }
   if j == 6 { return fbRefRun(mkArrTy()) }
   if j == 7 || j == 10 || j == 12 || j == 13 { return fbRefRun(aTy()) }
-  return fbI32Run()
-}
-
-// A slot of a list concat frame (`leqIScr` and its kin), row code `code` and key `key`:
-// wrapper refs, the concat out backing, then i32 counters, the heaps read off the one home the
-// lowering writes (`catWrapIdxOf`, `catBackIdxOf`).
-function fbListOpFrameSlotRun(code: i32, key: i32) {
-  if code >= LCAT_FRAME {
-    const j = code - LCAT_FRAME
-    if j < 2 { return fbRefRun(catWrapIdxOf(key / 65536, key % 65536)) }
-    if j == 2 { return fbRefRun(catBackIdxOf(key / 65536, key % 65536)) }
-    return fbI32Run()
-  }
-  const j = code - LEQI_FRAME
-  if j < 2 { return fbRefRun(lTy()) }
-  if j == 2 { return fbRefRun(aTy()) }
   return fbI32Run()
 }
 
@@ -2851,7 +2831,7 @@ export function fbLazyListSlotRun(lix: i32) {
     fbStrFrameSlotRun(liBack[lix] - STR_FRAME)
   } else if liBack[lix] >= MAP_FRAME && liBack[lix] < MAP_FRAME + 15 {
     fbMapFrameSlotRun(liBack[lix] - MAP_FRAME)
-  } else if liBack[lix] >= ARRNEW_FRAME && liBack[lix] < LISTGET_FRAME + 2 {
+  } else if liBack[lix] >= COALCALL_FRAME && liBack[lix] < LISTGET_FRAME + 2 {
     fbStashSlotRun(liBack[lix])
   } else if liBack[lix] >= PUSH_FRAME && liBack[lix] < REFPUSH_FRAME + 4 {
     fbPushSlotRun(
@@ -2865,8 +2845,6 @@ export function fbLazyListSlotRun(lix: i32) {
     fbI32Run()
   } else if liBack[lix] == MFSRC_FRAME || liBack[lix] == MFDST_FRAME {
     fbMapFilterSlotRun(liBack[lix] == MFSRC_FRAME, liSlots[lix])
-  } else if liBack[lix] >= LEQI_FRAME && liBack[lix] < LCAT_FRAME + 4 {
-    fbListOpFrameSlotRun(liBack[lix], liSlots[lix])
   } else if liBack[lix] >= 200 {
     // An object-literal order stash slot whose field has only its code.
     fbFieldStorageRun(null, liBack[lix] - 200, liSlots[lix])
@@ -2874,8 +2852,7 @@ export function fbLazyListSlotRun(lix: i32) {
     // An object-literal order stash slot, typed by its field's storage kind.
     fbFieldStorageRun(liFieldKind[lix], liBack[lix] - 100, liSlots[lix])
   } else if liBack[lix] == 5 {
-    // A chunked long string literal's destination backing (`arrLitChunkStart`'s
-    // `strBack`) — the raw `(ref null $sBackIdx)` element array, not a list backing
+    // A chunked long string literal's destination backing (`emitStrBackingChunked`) — the raw `(ref null $sBackIdx)` element array, not a list backing
     // and not the finished string (the header wraps it once every chunk arrives).
     // `liKinds` reads "i32" here too, so the string backing needs its own code.
     fbRefNullRun(sBackTy())
@@ -2905,9 +2882,9 @@ export function fbLazyListSlotRun(lix: i32) {
     // A box parked so a tag test and the payload read share one evaluation of a receiver that is
     // no re-readable place.
     fbRefNullRun(uBoxIdx)
-  } else if liBack[lix] == 20 || liBack[lix] == 48 {
-    // A spread literal's stashed item-group WRAPPER: code 11's kind-to-wrapper mapping,
-    // with the ref row masked out of the sequence (20) or ordinal (48) key.
+  } else if liBack[lix] == 20 {
+    // A variadic push's list WRAPPER: code 11's kind-to-wrapper mapping, with the ref row
+    // masked out of the sequence key.
     const gr = liSlots[lix] % 4096
     match lk {
       "f64list" => fbRefNullRun(fl64Ty())
@@ -2919,8 +2896,8 @@ export function fbLazyListSlotRun(lix: i32) {
       "reflist" => fbRefNullRun(rlWrapIdx[gr])
       "strlist" => fbRefNullRun(mkListTy())
     }
-  } else if liBack[lix] == 21 || liBack[lix] == 49 {
-    // The spread literal's destination BACKING — code 12's mapping, same masked key.
+  } else if liBack[lix] == 21 {
+    // A variadic push's destination BACKING — code 12's mapping, same masked key.
     const gb = liSlots[lix] % 4096
     match lk {
       "f64list" => fbRefNullRun(fa64Ty())
@@ -4344,30 +4321,6 @@ export function sharedRecvSlotGet(slot: i32) {
 // `struct.get` produced the box — the plain struct table, the arm's `variantHeap` row, or the
 // nullable form of the same — but the unbox after it is one sequence.
 
-// A long list literal's chunked build at arm `arm` (`slot` its packed row or ref-list slot): the
-// backing, wrapper and chunk size its legacy arm builds with. Elements are the caller's, written
-// between the open and each step, so any element writer builds on it. Null for an arm that has
-// no chunked build.
-export type ArrChunkPlan = {
-  acSlot: i32,
-  acBack: i32,
-  acWrap: i32,
-  acMax: i32,
-}
-
-// After element `i` of `n` of plan `p`'s build at `dst` (`coff` the open chunk's first element):
-// the chunk flushed and the next opened where it is full. The new start; -1 `dst` writes nothing.
-export function arrLitChunkStep(
-  p: ArrChunkPlan,
-  dst: i32,
-  coff: i32,
-  i: i32,
-  n: i32,
-): i32 {
-  if dst < 0 { return coff }
-  return arrLitChunkFlushAt(dst, p.acBack, coff, i, n, p.acMax)
-}
-
 // The current op's map struct heap type / vals backing.
 export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 
@@ -4379,34 +4332,6 @@ export function mapOpTail(op: i32, shape: i32): i32 {
     return emitFail("internal: a map operation's shape has no helper row")
   }
   fbCall(helpMapOpFn(op, row))
-  return 0
-}
-
-// `arrLitChunkFlush` closing a chunk at `max` elements rather than at the operand cap.
-export function arrLitChunkFlushAt(
-  dst: i32,
-  backTy: i32,
-  coff: i32,
-  i: i32,
-  n: i32,
-  max: i32,
-) {
-  if i - coff < max && i < n { return coff }
-  fbArrayNewFixed(backTy, i - coff) // the chunk source array
-  fbI32Const(0)                     // source offset
-  fbI32Const(i - coff)              // element count
-  fbArrayCopy(backTy, backTy)       // 0xfb 0x11 — consumes [dst, off, src, 0, k]
-  if i < n {
-    fbLocalGet(dst)
-    fbI32Const(i)
-  }
-  return i
-}
-
-// The head of the store of element `at` into the held backing `dst`; the element follows.
-export function arrLitDataStoreAt(dst: i32, at: i32): i32 {
-  fbLocalGet(dst)
-  fbI32Const(at)
   return 0
 }
 
@@ -4668,32 +4593,6 @@ export function f64RemCallTail(atF32: boolean) {
 // bit i of both is m[i-j] & x[i-j+k] for i >= j and 0 below, since a logical shift fills zeros.
 // Binaryen 130 folds neither this nor the i64 narrowing below at any level, so the emitter does.
 
-// The list an `__array_new__` site (fill `fill`) or `__array_new_default__` site (`fill` -1) at
-// `callIx` builds: its backing and wrapper heap types, or the refusal `anWhy` legacy records.
-export type ArrNewPlan = { anBack: i32, anWrap: i32, anWhy: string }
-
-// After an `__array_new__` site's fill: the backing filled at the stashed length, then the
-// `{backing, len, cap}` wrapper. Returns 0.
-export function arrNewTail(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbArrayNew(pl.anBack)
-  return arrNewWrap(pl, slot)
-}
-
-// After an `__array_new_default__` site's stash: the zeroed backing, then the wrapper. Returns 0.
-export function arrNewDefaultTail(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbArrayNewDefault(pl.anBack)
-  return arrNewWrap(pl, slot)
-}
-
-function arrNewWrap(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbLocalGet(slot)
-  fbStructNew(pl.anWrap)
-  return 0
-}
-
 // Before a nullable ref `??`'s operand: the block whose type is `(ref null $heapIx)` for
 // `nulBlock`, which keeps the result nullable, else `(ref $heapIx)`.
 export function coalNulRefOpen(heapIx: i32, nulBlock: boolean): i32 {
@@ -4863,10 +4762,6 @@ export function sharedFieldArmCast(vis: i32[], i: i32) {
   return 0
 }
 
-// A slot key packs a ref-list row under 4096 with `4096 * ordinal`, so an ordinal must stay
-// under the `i32` key's room for it.
-export const SPREAD_ORDINAL_CAP = 524000
-
 // What is left: a struct that is a member of a declared union, living in the variant table where
 // the mv slot has no variant half; a nullable list whose element rep the layer does not name; and
 // a value name resolving to none of these. The tail clause is a second producer, for a lowerable
@@ -4893,29 +4788,6 @@ export function mapSetFnOf(sh: i32) {
   return gMapSetFn[row]
 }
 
-// Begin a chunked long-literal build: allocate the full `n`-element backing into a fresh
-// backing-typed slot of the lazy list frame (so a nested chunked literal cannot clobber
-// this one), then open the first chunk and return the destination slot. `strBack` (not
-// `kind`, which is "i32" for both) distinguishes a string destination from a list one.
-export function arrLitChunkStart(
-  kind: ListKind,
-  rslot: i32,
-  backTy: i32,
-  n: i32,
-  strBack: boolean,
-) {
-  liKinds.push(kind)
-  liSlots.push(rslot)
-  if strBack { liBack.push(5) } else { liBack.push(1) }
-  const dst = listIdxScratchBase + liKinds.length
-  fbI32Const(n)
-  fbArrayNewDefault(backTy) // 0xfb 0x07 <typeidx>
-  fbLocalSet(dst)
-  fbLocalGet(dst)           // the open chunk's copy destination …
-  fbI32Const(0)             // … and destination offset
-  return dst
-}
-
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
 // module's one zero-length array of that type instead: every list and map holding it has
 // capacity 0 or the fixed mark, so its first store reallocates, and nothing compares backings.
@@ -4932,52 +4804,6 @@ export function arrLitWrap(n: i32, wrapTy: i32): i32 {
   fbI32Const(n) // len
   fbI32Const(n) // cap
   fbStructNew(wrapTy)
-  return 0
-}
-
-// After a short list literal's `n` elements for `arm`/`slot`: backing + length + cap (or `mark`
-// when empty) + wrapper.
-export function arrLitShortTail(
-  arm: string,
-  slot: i32,
-  n: i32,
-  mark: i32,
-): i32 {
-  let back = -1
-  let wrap = -1
-  if arm == "ref" {
-    back = rlBackIdx[slot]
-    wrap = rlWrapIdx[slot]
-  } else if arm == "u8" {
-    back = pkBackAt(slot)
-    wrap = pkWrapAt(slot)
-  } else if arm == "i32" {
-    back = aTy()
-    wrap = lTy()
-  } else if arm == "f64" {
-    back = fa64Ty()
-    wrap = fl64Ty()
-  } else if arm == "i64" {
-    back = ia64Ty()
-    wrap = il64Ty()
-  } else if arm == "f32" {
-    back = fa32Ty()
-    wrap = fl32Ty()
-  } else if arm == "str" {
-    back = mkArrTy()
-    wrap = mkListTy()
-  } else if arm == "v128" {
-    back = fa128Ty()
-    wrap = fl128Ty()
-  } else {
-    return emitFail(
-      "emitProgram: internal: a short list literal tail for an arm with its own builder",
-    )
-  }
-  fbBacking(back, n)
-  fbI32Const(n) // len
-  fbI32Const(if n == 0 && mark != 0 { mark } else { n }) // cap
-  fbStructNew(wrap)
   return 0
 }
 

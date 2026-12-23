@@ -88,7 +88,6 @@ import {
   catListKindOfExpr,
   catWidenSideOfBin,
   coalesceNulRefNicheOperand,
-  defExprNullable,
   exactOperandTyOf,
   exprArray,
   exprF32Array,
@@ -139,7 +138,6 @@ import {
   memReadUnboxAtomKind,
   memberUnionFieldNameRead,
   mfCallbackCloKey,
-  mfRecvKindOf,
   nicheReadKindAt,
   nulScalarBoxRowOf,
   nulVariantIdxOfExpr,
@@ -193,11 +191,7 @@ import {
   xrepEmitPair,
 } from "./emit_fn_scans"
 import { nulListBase, vkNonNullRefTwin } from "./emit_list_rep"
-import {
-  arrElemIsNullUnitAt,
-  nulAtomWidenTexts,
-  uFieldStorageSlot,
-} from "./emit_lit_atoms"
+import { nulAtomWidenTexts, uFieldStorageSlot } from "./emit_lit_atoms"
 import {
   armRowSharedAtRecv,
   exprReReadable,
@@ -243,7 +237,6 @@ import {
   nulStrReadRecovers,
   nulTestArmOf,
   nullOwnOfTy,
-  unionResidualSoloKindOfSet,
 } from "./emit_plan_null"
 import {
   RpPrim,
@@ -316,18 +309,12 @@ import {
   RLK_V128_LIST,
   V128_LIST_KIND,
   VKind,
-  aTy,
   armFieldElemSame,
   armFieldElemTyIx,
   armFieldStoreTy,
-  arrLitMint,
   bl8Ty,
   cboxReadTy,
   cloStructIdx,
-  cmSlot,
-  fa128Ty,
-  fa32Ty,
-  fa64Ty,
   fitGrowTy,
   fitShLocal,
   fitShName,
@@ -346,7 +333,6 @@ import {
   gStrDataIx,
   gStrDataLen,
   globalStmts,
-  ia64Ty,
   il64Ty,
   lTy,
   liBack,
@@ -418,8 +404,6 @@ import {
   i32PushScr,
   listIdxKindOf,
   memReadCheckerAtomKind,
-  mfDstLocalFor,
-  mfSrcLocalFor,
   nulRefNichePayloadTy,
   refPushScr,
   scratchSlot,
@@ -528,7 +512,6 @@ import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
 import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
 import {
-  NEW_FIXED_MAX,
   cpsToUtf8,
   decodeStr,
   exprEffectFree,
@@ -541,7 +524,6 @@ import {
 } from "./emit_base"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import {
-  ArrChunkPlan,
   emitFail,
   emitFailAt,
   lhKind,
@@ -550,7 +532,6 @@ import {
   lhSlot,
   listBackOfWrap,
   mapTypeIdxOf,
-  pkBackAt,
   pkWrapAt,
 } from "./emit_bytes"
 import {
@@ -567,7 +548,6 @@ import {
   elabFnSetIsPassing,
   elabFnSetIsSet,
   elabKeyAt,
-  elabSpreadNote,
   readNarrowedStoreAt,
 } from "./emit_elab"
 import {
@@ -592,14 +572,9 @@ import {
   variantFieldLitLexes,
   variantHasDiscrimField,
 } from "./emit_map_twins"
-import {
-  mvValTyIxAt,
-  mvValUnionHasNull,
-  unMemRefArrArmSlot,
-} from "./emit_map_value_slots"
+import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
-  ArrLitArm,
   PopPlan,
   PushPlan,
   allocLitChunk,
@@ -613,7 +588,6 @@ import {
   numListElemOf,
   popPlanOf,
   popRecvIsList,
-  scalarListBack,
   scalarListUsedOf,
   scalarListWrap,
   scalarPushScratchBaseOf,
@@ -6408,92 +6382,6 @@ export function refViewGetFn(slot: i32): i32 {
   return gHelpRvGet
 }
 
-// The plan list `.slice` call `callIx` is lowered by: its receiver and bound nodes, the receiver's
-// wrapper and backing heap types, and the `.map`/`.filter` frame's source and result locals.
-// `slFail` is the refusal to raise, or "row" where the receiver's ref-list row does not resolve.
-export type SlicePlan = {
-  slFail: string,
-  slRecv: i32,
-  slWrap: i32,
-  slBack: i32,
-  slSrcL: i32,
-  slDstL: i32,
-  slArgs: i32[],
-  slTwo: boolean,
-}
-
-function slRefused(why: string): SlicePlan {
-  const p: SlicePlan = {
-    slFail: why,
-    slRecv: -1,
-    slWrap: -1,
-    slBack: -1,
-    slSrcL: -1,
-    slDstL: -1,
-    slArgs: [],
-    slTwo: false,
-  }
-  return p
-}
-
-// The plan of list `.slice` call `callIx`, asked where legacy's arm asks it; it mints nothing.
-export function arrSlicePlanOf(callIx: i32, fnIx: i32): SlicePlan {
-  const c = nodeAt(callIx)
-  if !(c is Call) || c.callFn < 0 {
-    return slRefused("emitProgram: expected an array slice call")
-  }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Member) {
-    return slRefused("emitProgram: .slice receiver is not a member access")
-  }
-  const recvK = mfRecvKindOf(callee.memObj, fnIx)
-  if recvK == null {
-    return slRefused("emitProgram: .slice receiver is not a supported list")
-  }
-  let srcSlot = -1
-  if recvK == "reflist" { srcSlot = refListSlotOfExpr(callee.memObj, fnIx) }
-  // A packed receiver's slot is its row, which keys its scratch frames.
-  if recvK == "u8list" { srcSlot = exprPackedRow(callee.memObj, fnIx) }
-  const p = slRefused("")
-  // The element kind's wrapper + backing heap types.
-  const rek = numListElemOf(recvK)
-  if rek != null {
-    p.slWrap = scalarListWrap(rek, 0)
-    p.slBack = scalarListBack(rek, 0)
-  } else if recvK == "reflist" {
-    if !rlRowsMinted() {
-      return slRefused(
-        "emitProgram: .slice over a ref list but ref list type not collected",
-      )
-    }
-    if srcSlot < 0 { return slRefused("row") }
-    p.slWrap = rlWrapIdx[srcSlot]
-    p.slBack = rlBackIdx[srcSlot]
-  } else if recvK == "strlist" {
-    p.slWrap = mkListTy()
-    p.slBack = mkArrTy()
-  } else if recvK == "u8list" {
-    // the packed byte list: a `(array (mut i8))` backing under the `$bl8`
-    // wrapper, the arm this ladder needs since `mfRecvKindOf` would otherwise answer
-    // `"list"` for a `u8[]` receiver and mint the new list over the wrong 4-byte
-    // backing. `array.copy` below is i8-to-i8, so the elements survive the copy.
-    p.slWrap = pkWrapAt(srcSlot)
-    p.slBack = pkBackAt(srcSlot)
-  } else {
-    p.slWrap = lTy()
-    p.slBack = aTy()
-  }
-  p.slSrcL = mfSrcLocalFor(recvK, srcSlot)
-  p.slDstL = mfDstLocalFor(recvK, srcSlot)
-  if p.slSrcL < 0 || p.slDstL < 0 {
-    return slRefused("emitProgram: .slice scratch frame not reserved")
-  }
-  p.slRecv = callee.memObj
-  p.slArgs = c.callArgs
-  p.slTwo = c.callArgs.length == 2
-  return p
-}
-
 // Does a `.push` value into a literal-union array need the destination-driven narrow? Only
 // when the recorded type has no answer: an atom-repped value or a member string literal
 // both lower as atoms already.
@@ -6692,21 +6580,6 @@ export function sharedArmNullOf(code: i32, vi: i32, fi: i32): i32 {
   return SHARED_NULL_NONE
 }
 
-// Before a list literal's elements, at build pair `lb`: its spread record noted and its types
-// minted, as `emitArr` does first.
-export function arrLitPrologue(arrIx: i32): i32 {
-  elabSpreadNote(arrIx)
-  arrLitMint(arrIx)
-  return 0
-}
-
-// After a map op's receiver and key: the op context pinned to the receiver's folded shape
-// `mshape`, since an inner map op in the key expression clobbers it.
-export function mapRecvKeyTail(mshape: i32): i32 {
-  cmSlot = mshape
-  return 0
-}
-
 // How `recvIx[k] ?? defIx` (`rk` the `??`'s atom kind, -1 none) reads its map: through the
 // find helper and an entry read, widened to `rk`, at an mv slot's value, as a nullable value boxed or
 // held at its null sentinel, or as the plain `i32` read with the default in its miss arm, an
@@ -6719,32 +6592,6 @@ export type MapGetOrArm = "helper"
   | "atom"
   | "i32"
 
-// Lower `m[k] ?? d` over a boxed value-union map value that includes null: read the box
-// (miss → the null-tagged box), then coalesce on its null tag — `scalar | null` peels to the
-// raw scalar, widened to `rk` (the `??`'s atom kind, -1 none) when that is wider, and a
-// multi-member `… | null` peels to the non-null union box.
-export type MapUnionPlan = { muKind: i32, muWide: i32, muVb: i32 }
-
-// The element forms of `arrLitDataBuild`: which emitter lowers an element, and so which one
-// constant instruction it must produce. `ALD_U8` and `ALD_U16` are the i32 lowering stored one
-// and two bytes wide, the packed rows' storage.
-export const ALD_I32 = 0
-
-export const ALD_F64 = 3
-
-// The module list a `for` iterable literal of constants at arm `arm` hoists into: element form
-// `fhForm` (an `ALD_*`), backing `fhBack` and wrapper `fhWrap`; `fhBack` -1 for an arm none is.
-export type ForLitHoistTys = { fhForm: i32, fhBack: i32, fhWrap: i32 }
-
-export function forLitHoistTysOf(arm: ArrLitArm): ForLitHoistTys {
-  return match arm {
-    "f64" => { fhForm: ALD_F64, fhBack: fa64Ty(), fhWrap: fl64Ty() }
-    "str" => { fhForm: ALD_STR, fhBack: mkArrTy(), fhWrap: mkListTy() }
-    "i32" => { fhForm: ALD_I32, fhBack: aTy(), fhWrap: lTy() }
-    "notLit" | "spread" | "clash" | "emptyHole" | "v128" | "u8" | "f32" | "i64" | "ref" => { fhForm: -1, fhBack: -1, fhWrap: -1 }
-  }
-}
-
 // The string literal `for` iterable element `ix` hoists as, written as a string (`emitStrValue`
 // of a literal that is no atom): the element's own, or a module `const`'s it reads; -1 otherwise.
 export function forLitConstStrOf(ix: i32, fnIx: i32): i32 {
@@ -6753,9 +6600,6 @@ export function forLitConstStrOf(ix: i32, fnIx: i32): i32 {
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is StrLit) { return -1 }
   return if exprIsLitAtom(sx, fnIx) { -1 } else { u }
 }
-
-// The element form `forLitHoist` lowers through `emitStrValue`.
-export const ALD_STR = 5
 
 // The string literal a module `const` named by `ix` is initialized with, else `ix` itself.
 function constStrInitOf(ix: i32, fnIx: i32): i32 {
@@ -6816,13 +6660,6 @@ export function numUnionStashSlot(isUnion: boolean, k: i32, key: i32): i32 {
 // The kind scalar side `ix` is stashed at, its recorded type's, or -1 when it has none.
 export function numUnionSideKindOf(ix: i32): i32 {
   return njKindOfTy(nodeTyIxOf(ix))
-}
-
-// True when `coalWidenUnboxed` converts atom kind `from` to a different kind `to`.
-export function coalWidens(from: i32, to: i32): boolean {
-  if from == 0 { return to == 3 || to == 4 || to == 5 }
-  if from == 3 || from == 5 { return to == 4 }
-  return false
 }
 
 // The null an omitted or explicit-`null` field `fi` of struct row `si` takes, where it is one
@@ -6943,57 +6780,6 @@ export function sharedFieldStorePlan(
   return sharedFieldAssignPlanOf(code, vis, fis)
 }
 
-export function arrLitChunkPlanOf(
-  arm: ArrLitArm,
-  slot: i32,
-): ArrChunkPlan | null {
-  return match arm {
-    "i32" => { acSlot: 0, acBack: aTy(), acWrap: lTy(), acMax: NEW_FIXED_MAX }
-    "f32" => { acSlot: 0, acBack: fa32Ty(), acWrap: fl32Ty(), acMax: NEW_FIXED_MAX }
-    "f64" => { acSlot: 0, acBack: fa64Ty(), acWrap: fl64Ty(), acMax: NEW_FIXED_MAX }
-    "i64" => { acSlot: 0, acBack: ia64Ty(), acWrap: il64Ty(), acMax: NEW_FIXED_MAX }
-    "u8" => {
-      acSlot: slot,
-      acBack: pkBackAt(slot),
-      acWrap: pkWrapAt(slot),
-      acMax: NEW_FIXED_MAX,
-    }
-    "v128" => { acSlot: 0, acBack: fa128Ty(), acWrap: fl128Ty(), acMax: NEW_FIXED_MAX }
-    "str" => strChunkPlan()
-    "ref" => if slot >= 0 && slot < rlBackIdx.length { {
-      acSlot: slot,
-      acBack: rlBackIdx[slot],
-      acWrap: rlWrapIdx[slot],
-      acMax: allocLitChunk(),
-    } } else { null }
-    "notLit" | "spread" | "clash" | "emptyHole" => null
-  }
-}
-
-// Arm `arm`'s lazy-frame list kind for its chunked build's scratch slot.
-export function chunkKindOf(arm: ArrLitArm): ListKind {
-  return match arm {
-    "u8" => "u8list"
-    "f32" => "f32list"
-    "f64" => "f64list"
-    "i64" => "i64list"
-    "v128" => "v128list"
-    "str" => "strlist"
-    "ref" => "reflist"
-    "i32" | "notLit" | "spread" | "clash" | "emptyHole" => "list"
-  }
-}
-
-// The string arm's chunk plan, chunked at the allocation cap (`allocLitChunk`).
-function strChunkPlan(): ArrChunkPlan {
-  return {
-    acSlot: 0,
-    acBack: mkArrTy(),
-    acWrap: mkListTy(),
-    acMax: allocLitChunk(),
-  }
-}
-
 // The slot list literal `arrIx` builds at along `emitArrRef`'s general path with each element
 // coerced to its non-null variant's row (`emitArrRefElem`'s `emitVariantCoerce`), chunked past
 // the cap: no short arm takes it and no element is itself a list; -1 otherwise.
@@ -7041,81 +6827,6 @@ export function arrLitUnionLongSlot(
     return -1
   }
   return rs
-}
-
-// Why list literal `arrIx` of `n` elements does not build at arm `arm` with `array.new_fixed` and
-// the short tail, or "": past the chunk cap (a string list's own), or a non-empty i32 list seeded
-// with a `null` sentinel. A literal-union list's atoms are its elements' own, and a hoisted `for`
-// iterable reads its module list instead (`arrLitHoistGlobal`).
-export function arrLitShortWhy(
-  arrIx: i32,
-  fnIx: i32,
-  arm: ArrLitArm,
-  n: i32,
-): string {
-  const cap = if arm == "str" { allocLitChunk() } else { NEW_FIXED_MAX }
-  if n > cap { return "long" }
-  if arm == "i32" && n > 0 && arrElemIsNullUnitAt(arrIx, fnIx) {
-    return "null sentinel"
-  }
-  return ""
-}
-
-// The scalar plan of `m[k] ?? d` over boxed union-valued mv slot `mslot`, a `scalar | null` value
-// with a non-nullable default: the scalar's kind, the result kind it widens to (`rk` where wider),
-// and its value box; `muKind` -1 for any other value or default.
-export function mapGetOrUnionScalarPlanOf(
-  mslot: i32,
-  defIx: i32,
-  rk: i32,
-): MapUnionPlan {
-  const no: MapUnionPlan = { muKind: -1, muWide: -1, muVb: -1 }
-  if mslot < 0 || mvValKindAt(mslot) != "union" || !mvValUnionHasNull(mslot) {
-    return no
-  }
-  const mtys: i32[] = []
-  const uvsid = msSetOfTy(mvValTyIxAt(mslot))
-  if (
-    !msMemberTysOfSet(uvsid, mtys)
-    || mtys.length != 2
-    || defExprNullable(defIx)
-  ) {
-    return no
-  }
-  const ak = unionResidualSoloKindOfSet(uvsid)
-  if ak < 0 { return no }
-  const vb = vbHeapIdxOfKind(ak)
-  if vb < 0 { return no }
-  const p: MapUnionPlan = {
-    muKind: ak,
-    muWide: if coalWidens(ak, rk) { rk } else { ak },
-    muVb: vb,
-  }
-  return p
-}
-
-// Arm `arm`'s backing heap type for a data segment.
-export function arrLitDataBackOf(arm: ArrLitArm, row: i32): i32 {
-  return match arm {
-    "i32" => aTy()
-    "f64" => fa64Ty()
-    "f32" => fa32Ty()
-    "i64" => ia64Ty()
-    "u8" => pkBackAt(row)
-    "notLit" | "spread" | "clash" | "emptyHole" | "v128" | "str" | "ref" => -1
-  }
-}
-
-// Arm `arm`'s list wrapper heap type for a data segment.
-export function arrLitDataWrapOf(arm: ArrLitArm, row: i32): i32 {
-  return match arm {
-    "i32" => lTy()
-    "f64" => fl64Ty()
-    "f32" => fl32Ty()
-    "i64" => il64Ty()
-    "u8" => pkWrapAt(row)
-    "notLit" | "spread" | "clash" | "emptyHole" | "v128" | "str" | "ref" => -1
-  }
 }
 
 // The wrapper struct type index a row's header is read out of — the mirror of

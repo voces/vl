@@ -75,7 +75,6 @@ import {
   RInitProgress,
   RIsStaged,
   RJoinNull,
-  RListCat,
   RListClear,
   RListCopy,
   RListEmpty,
@@ -83,9 +82,9 @@ import {
   RListFitIs,
   RListGet,
   RListIsAcross,
+  RListJoin,
   RListLen,
   RListNew,
-  RListNewDefault,
   RListPop,
   RListPush,
   RListPushMany,
@@ -124,7 +123,6 @@ import {
   RSharedFieldSet,
   RSharedRead,
   RSimd,
-  RSpread,
   RStage,
   RStashSet,
   RStrOp,
@@ -625,7 +623,6 @@ function rhsResultRep(r: Rhs): i32 {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListCat |
       RListClear |
       RListCopy |
       RListEmpty |
@@ -633,9 +630,9 @@ function rhsResultRep(r: Rhs): i32 {
       RListFitIs |
       RListGet |
       RListIsAcross |
+      RListJoin |
       RListLen |
       RListNew |
-      RListNewDefault |
       RListPop |
       RListPush |
       RListPushMany |
@@ -674,7 +671,6 @@ function rhsResultRep(r: Rhs): i32 {
       RSharedFieldSet |
       RSharedRead |
       RSimd |
-      RSpread |
       RStage |
       RStashSet |
       RStrOp |
@@ -1066,7 +1062,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const el = kidAt(dst, 0)
       const en = repNodeAt(el)
       const packed = repPrim(el) == "u8" || en is RPrim && en.rpPacked != 0
-      // A `null[]` list holds legacy's i32 storage, each `null` its sentinel (`emitArrI32`).
+      // A `null[]` list holds legacy's i32 storage, each `null` its sentinel.
       const nulUnit = repPrim(el) == "null"
       const want = if packed || nulUnit { vfI32 } else { el }
       for e in r.mlElems {
@@ -1076,33 +1072,33 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RSpread => {
-      for s in r.spSrcs { use(s, at) }
+    RListJoin => {
+      uses(r.jnSrcs, at)
+      const dl = repNodeAt(dst)
       if dst < 0 { return 0 }
-      if !(repNodeAt(dst) is RList) {
-        return fail(2, at, "a spread literal of a non-list rep")
+      if !(dl is RList) { return fail(2, at, "a list join of a non-list rep") }
+      if r.jnBox && !nodeIsBoxShaped(repNodeAt(dl.rlsElem)) {
+        return fail(2, at, "a boxing join is not a list of boxes")
       }
-      // A boxing spread's group is any list, which the lowering boxes or retags to the row; the
-      // literal itself is a list of boxes.
-      if r.spBoxRow >= 0 {
-        const dl = repNodeAt(dst)
-        const de = if dl is RList { repNodeAt(dl.rlsElem) } else { null }
-        if !nodeIsBoxShaped(de) {
-          return fail(2, at, "a boxing spread is not a list of boxes")
+      const ns = r.jnSrcs.length
+      if (
+        r.jnNodes.length != ns
+        || r.jnRows.length != 0 && r.jnRows.length != ns
+        || r.jnBox && r.jnRow < 0
+      ) {
+        return fail(2, at, "a list join's sources and rows disagree")
+      }
+      for o in r.jnOwn {
+        if o < 0 || o >= ns {
+          return fail(2, at, "a list join has no such source")
         }
-        for s in r.spSrcs {
-          if !(repNodeAt(opRep(s)) is RList) {
-            return fail(2, at, "a boxing spread's source is not a list")
-          }
-        }
-        return 0
       }
       let si = 0
-      for s in r.spSrcs {
-        // A group the plan converts, or one at its own sub row, is a list at its own rep (`spOwn`).
-        const conv = i32ListHas(r.spOwn, si) && repNodeAt(opRep(s)) is RList
-        if opRep(s) != dst && !conv {
-          return fail(2, at, "a spread's source rep is not the literal's")
+      for s in r.jnSrcs {
+        // A source at its own rep (`jnOwn`) is any list, which the lowering converts or copies.
+        const own = i32ListHas(r.jnOwn, si) && repNodeAt(opRep(s)) is RList
+        if opRep(s) != dst && !own {
+          return fail(2, at, "a joined source's rep is not the list's")
         }
         si = si + 1
       }
@@ -1118,27 +1114,23 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       for o in r.lfrRead { use(o, at) }
       0
     }
-    RListNewDefault => {
-      use(r.ldLen, at)
-      if opRep(r.ldLen) != vfI32 {
-        return fail(2, at, "a list length is an i32")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RList) {
-        return fail(2, at, "a zeroed list is a list")
-      }
-      0
-    }
     RListNew => {
       use(r.lnLen, at)
-      use(r.lnFill, at)
+      uses(r.lnFill, at)
       if opRep(r.lnLen) != vfI32 {
         return fail(2, at, "a list length is an i32")
       }
+      if dst < 0 { return 0 }
+      if !(repNodeAt(dst) is RList) {
+        return fail(2, at, "a new list of a non-list rep")
+      }
       // A `null[]` list's fill is its i32 storage's sentinel, as an element write's is.
-      const fe = if dst >= 0 { kidAt(dst, 0) } else { -1 }
-      const fw = if fe >= 0 && repPrim(fe) == "null" { vfI32 } else { fe }
-      if dst >= 0 && opRep(r.lnFill) != fw {
-        return fail(2, at, "the fill's rep is not the element's")
+      const fe = kidAt(dst, 0)
+      const fw = if repPrim(fe) == "null" { vfI32 } else { fe }
+      for v in r.lnFill {
+        if opRep(v) != fw {
+          return fail(2, at, "the fill's rep is not the element's")
+        }
       }
       0
     }
@@ -1321,21 +1313,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RValEq => {
       use(r.veL, at)
       use(r.veR, at)
-      0
-    }
-    RListCat => {
-      use(r.ljL, at)
-      use(r.ljR, at)
-      // The side a widening concat names (`ljWiden`) is a narrower list the lowering widens.
-      const lw = r.ljWiden == 1 && repNodeAt(opRep(r.ljL)) is RList
-      const rw = r.ljWiden == 2 && repNodeAt(opRep(r.ljR)) is RList
-      if (
-        opRep(r.ljL) != dst && !lw
-        || opRep(r.ljR) != dst && !rw
-        || !(repNodeAt(dst) is RList)
-      ) {
-        return fail(2, at, "a list concat's operands are not its list")
-      }
       0
     }
     RCoerce => {
@@ -2856,16 +2833,15 @@ function rhsReadsList(r: Rhs): boolean {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListCat |
       RListClear |
       RListCopy |
       RListEmpty |
       RListEmptyArms |
       RListFitIs |
       RListIsAcross |
+      RListJoin |
       RListLen |
       RListNew |
-      RListNewDefault |
       RListPop |
       RListPush |
       RListPushMany |
@@ -2904,7 +2880,6 @@ function rhsReadsList(r: Rhs): boolean {
       RSharedFieldSet |
       RSharedRead |
       RSimd |
-      RSpread |
       RStage |
       RStashSet |
       RStrOp |
