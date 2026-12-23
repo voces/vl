@@ -1,0 +1,135 @@
+// `vl fmt` as a command: what goes to stdout, stderr and disk, and the exit code (0 formatted,
+// 1 drift or unreadable, 2 a parse error). The formatted text itself is pinned by
+// `tests/fixtures/fmt`, which `fmt_props.test.vl` grades.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, readFile } from "std:fs"
+import { startsWith } from "std:str"
+import { encodeUtf8 } from "std:utf8"
+import { build, readOrFail, scratchDir, writeIn } from "./support/harness"
+import { Ran, fmt, fmtText, has, vlRun, want } from "./support/fmtcli"
+
+const UNFORMATTED = "const   x=1\nprint( x )\n"
+const FORMATTED = "const x = 1\nprint(x)\n"
+
+function shown(r: Ran): string { return "got rc \{r.code}:\n" + r.out + r.err }
+
+it(
+  "vl-fmt: a file or stdin formats to stdout, and the file is untouched",
+  () => {
+    const f = writeIn(scratchDir("fmt_cli_file"), "a.vl", UNFORMATTED)
+    for r in [fmt([f], null), fmtText(UNFORMATTED)] {
+      want(r.code == 0 && r.out == FORMATTED, shown(r))
+    }
+    want(readOrFail(f) == UNFORMATTED, "stdout mode modified the file")
+  },
+)
+
+it(
+  "vl-fmt: stdin that is not UTF-8 fails naming the byte, and prints nothing",
+  () => {
+    const bytes = encodeUtf8("const x = \"")
+    for b in [0xff, 0x22, 0x0a] { bytes.push(b) }
+    const r = vlRun(["fmt"], bytes, [])
+    want(r.code == 1 && r.raw.length == 0, shown(r))
+    want(has(r.err, "not UTF-8") && has(r.err, "offset 11"), shown(r))
+  },
+)
+
+it(
+  "vl-fmt: -w rewrites a drifted file in place, and --check then passes",
+  () => {
+    const f = writeIn(scratchDir("fmt_cli_write"), "a.vl", UNFORMATTED)
+    const r = fmt(["-w", f], null)
+    want(r.code == 0, shown(r))
+    want(readOrFail(f) == FORMATTED, "-w left:\n" + readOrFail(f))
+    const chk = fmt(["--check", f], null)
+    want(chk.code == 0, shown(chk))
+  },
+)
+
+it(
+  "vl-fmt: --check over a directory names each drifted file and exits 1",
+  () => {
+    const dir = scratchDir("fmt_cli_check")
+    writeIn(dir, "ok.vl", FORMATTED)
+    if ensureDir(dir + "/sub") is IoError {
+      fail("could not make " + dir + "/sub")
+    }
+    writeIn(dir + "/sub", "bad.vl", UNFORMATTED)
+    const r = fmt(["--check", dir], null)
+    want(
+      r.code == 1 && has(r.err, dir + "/sub/bad.vl: not formatted"),
+      shown(r),
+    )
+    want(!has(r.err, dir + "/ok.vl"), shown(r))
+  },
+)
+
+it(
+  "vl-fmt: unparseable input exits 2 with a diagnostic and is never touched",
+  () => {
+    const dir = scratchDir("fmt_cli_unparseable")
+    const bad = "const x =\n"
+    const f = writeIn(dir, "bad.vl", bad)
+    const plain = fmt([f], null)
+    want(plain.code == 2 && plain.out == "", shown(plain))
+    want(
+      has(plain.err, "parse error") && has(plain.err, "not formatted"),
+      shown(plain),
+    )
+    const w = fmt(["-w", f], null)
+    want(w.code == 2 && readOrFail(f) == bad, shown(w))
+    // A parse error outranks drift, and both are reported.
+    writeIn(dir, "drift.vl", UNFORMATTED)
+    const chk = fmt(["--check", dir], null)
+    want(chk.code == 2, shown(chk))
+    want(
+      has(chk.err, "bad.vl: parse error")
+        && has(chk.err, "drift.vl: not formatted"),
+      shown(chk),
+    )
+    // stdin passes through, so an editor that pipes a buffer keeps its text.
+    const sin = fmtText(bad)
+    want(sin.code == 2 && sin.out == bad, shown(sin))
+    want(has(sin.err, "<stdin>") && has(sin.err, "parse error"), shown(sin))
+  },
+)
+
+it("vl-fmt: a stray `export` is refused, and fmt does not delete it", () => {
+  const strays = [
+    "export 55\nprint(1)\n",
+    "export print(1)\n",
+    "export (x: i32) => x\nprint(1)\n",
+    "export if true { print(1) }\n",
+    "export while false { }\nprint(1)\n",
+    "function g(): i32 {\n  export 55\n  return 1\n}\nprint(g())\n",
+    "if true { export const q = 1; print(q) }\n",
+  ]
+  const dir = scratchDir("fmt_cli_export")
+  for src in strays {
+    const r = fmtText(src)
+    want(r.code == 2 && r.out == src, shown(r))
+    const why = if startsWith(src, "export") { "`export` needs a declaration to name" } else { "`export` is written on a top-level declaration" }
+    const checked = vlRun(["check", writeIn(dir, "main.vl", src)], null, [])
+    want(
+      checked.code != 0 && has(checked.out + checked.err, why),
+      shown(checked),
+    )
+  }
+})
+
+// Method shorthand and a `>=` that closes a generic are what fmt respells with other tokens, so
+// `fmt_props.test.vl` skips the token check there: both spellings must build the same bytes.
+it("vl-fmt: a construct fmt respells builds the same wasm", () => {
+  const dir = scratchDir("fmt_cli_shorthand")
+  const built: u8[][] = []
+  for ext in ["in", "want"] {
+    const src = readOrFail("tests/fixtures/fmt/respelled." + ext)
+    const f = writeIn(dir, ext + ".vl", src)
+    const b = readFile(build(f, f + ".wasm", []))
+    if b is IoError { fail("could not read the module: " + b.msg) }
+    built.push(b)
+  }
+  want(built[0] == built[1], "the two spellings emitted different wasm")
+})

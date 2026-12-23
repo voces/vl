@@ -63,23 +63,16 @@ import {
 import { jtLinkedJoin, layoutNone } from "./check_jt_state"
 import { mapKeyUnsupportedErr } from "./check_annot_resolve"
 import {
-  fsbCallArgTys,
-  fsbCallIx,
+  FsbCall,
   fsbDeclAtNode,
   fsbDeclIsList,
-  fsbDepth,
   fsbIsGeneric,
   fsbIsGenericList,
-  fsbName,
+  fsbMarkAdd,
   fsbNoteCopy,
   fsbNoteOwner,
-  fsbPendIx,
-  fsbPendIxPush,
-  fsbPendName,
-  fsbPendNamePush,
-  fsbPendTy,
-  fsbPendTyPush,
-  fsbRowDeclPush,
+  fsbPendAdd,
+  fsbPends,
   lpOn,
 } from "./check_bind_rows"
 import { memberRungOnTy, selfFnRecvSpelling } from "./check_builtin_methods"
@@ -234,11 +227,7 @@ import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import { litArmJoinHole } from "./check_num_adopt"
 import { isLitJoinHole } from "./check_hole_pins"
 import { noteExitArm, noteExitFirst } from "./check_null_holes"
-import {
-  bindMarkPush,
-  cexConstI32At,
-  cexWrittenText,
-} from "./check_num_lit_state"
+import { cexConstI32At, cexWrittenText } from "./check_num_lit_state"
 import { arrLitWantAt, joinWantAt } from "./check_expected"
 import { diagDataField } from "./check_overload"
 import { parenPeelIx } from "./check_places"
@@ -397,8 +386,7 @@ export function fsbMark(name: string, depth: i32, decl: i32, bound: i32) {
     if bound < 0 || bound >= T.tys.length { return 0 }
     // A list's elements are written whatever its keyword; its writes are re-asked, not refused.
     if fsbIsGenericList(n.letInit, bound) {
-      bindMarkPush(fsbDepth, fsbName, name, depth)
-      fsbRowDeclPush(decl)
+      fsbMarkAdd(name, depth, decl)
       return 0
     }
     // A `const` copy of a marked binding holds its writes as a `let` copy does.
@@ -408,15 +396,10 @@ export function fsbMark(name: string, depth: i32, decl: i32, bound: i32) {
     // The initializer is read before the new name shadows it, so a copy of a binding of the
     // same name is not linked to itself.
     fsbNoteCopy(decl, n.letInit)
-    bindMarkPush(fsbDepth, fsbName, name, depth)
-    fsbRowDeclPush(decl)
+    fsbMarkAdd(name, depth, decl)
     if depth == 0 {
-      let i = 0
-      while i < fsbPendName.length {
-        if fsbPendName[i] == name {
-          fsbRefuse(decl, fsbPendTy[i], fsbPendIx[i])
-        }
-        i = i + 1
+      for p in fsbPends() {
+        if p.name == name { fsbRefuse(decl, p.ty, p.ix) }
       }
     }
   }
@@ -438,9 +421,7 @@ export function fsbNoteStore(tgt: i32, rhs: i32, rt: i32, ix: i32) {
   const g = nodeAt(parenPeelIx(tgt))
   if g is Ident {
     if identDepthOf(parenPeelIx(tgt), g.identName) == 0 {
-      fsbPendNamePush(g.identName)
-      fsbPendIxPush(ix)
-      fsbPendTyPush(rt)
+      fsbPendAdd(g.identName, ix, rt)
     }
   }
   return 0
@@ -480,10 +461,15 @@ export function fsbBindParams(
 
 // Whether each argument of call `c` is assignable to the parameter of `rt` at its position under
 // the bindings `nm`/`ty`; the first that is not is refused at the call, as a direct call would be.
-export function fsbArgsFit(c: i32, rt: i32, nm: string[], ty: i32[]): boolean {
+export function fsbArgsFit(
+  c: FsbCall,
+  rt: i32,
+  nm: string[],
+  ty: i32[],
+): boolean {
   const f = tyAt(rt)
   if !(f is TyFunc) { return true }
-  const args = fsbCallArgTys[c]
+  const args = c.argTys
   let i = 0
   while i < f.fnParamTypes.length && i < args.length {
     const want = substTyDeep(f.fnParamTypes[i], nm, ty)
@@ -498,7 +484,7 @@ export function fsbArgsFit(c: i32, rt: i32, nm: string[], ty: i32[]): boolean {
           + " (a function written to this binding takes `"
           + tyToStr(want)
           + "` there)",
-        fsbCallIx[c],
+        c.ix,
         want,
       )
       return false

@@ -2,7 +2,7 @@ import { identDeclOf } from "./symbols"
 import { nodeTyIxOf } from "./check_node_tys"
 // `??` and hole casts: the casts on a hole that a later fill must re-ask, the coalesce holes
 // refilled once their inner type resolves, and the dead-coalesce finding.
-// Emptied by `coalReset` and `rcoalReset`. Does not import the checker.
+// Emptied by `coalReset`. Does not import the checker.
 import {
   ArrayLit,
   AsExpr,
@@ -47,12 +47,9 @@ import {
   WhileStmt,
   i32ToStr,
   nodeAt,
-  tokCol,
-  tokLine,
   unwrapParen,
 } from "./ast"
 import { identSlotOf } from "./check_scopes"
-import { rcoal } from "./check_state"
 import {
   T,
   TY_ERR,
@@ -125,8 +122,7 @@ import {
 } from "./check_hole_pins"
 import { tyVarOwnerOf } from "./check_types"
 import { narDeclaredTy } from "./check_nar_store"
-import { jwTokIsGenerated } from "./check_sym_occ"
-import { findingEndCol, findingStartTok } from "./check_bind_rows"
+import { findingAdd, warnNewTok, warnRows } from "./check_findings"
 import { mkTyVarOwned } from "./check_subst"
 import { gradualParamOfOpenBody } from "./check_tp_join"
 import { rowParamIsSlot } from "./check_row_param"
@@ -321,18 +317,6 @@ export function noteCoalHole(at: i32, ty: i32, given: i32, hint: boolean) {
   return chPendHint.push(hint)
 }
 
-export function rcoalReset() {
-  rcoal.line = []
-  rcoal.col = []
-  rcoal.end = []
-  rcoal.tok = []
-  rcoal.ty = []
-  rcoal.msg = []
-  rcoal.why = []
-  rcoal.code = []
-  return 0
-}
-
 // Whether `??` node `ix`'s left operand is a cast already refused at its own node, whose
 // refusal names the `??` (`castCoalNote`); a dead-default finding would repeat it.
 function coalCastRefused(ix: i32): boolean {
@@ -364,30 +348,20 @@ function coalBareCastMsg(ix: i32): string {
     + ") ?? …` to default it here"
 }
 
-// Record `x ?? d` whose left operand's type admits no `null`: the default is dead.
-// Spans the `??` NODE, exactly where every other diagnostic on that node lands.
+// Record `x ?? d` whose left operand's type `lt` admits no `null`: the default is dead. Its message
+// says what is dead, why (the narrowing fact, else the type) and what to do.
 export function recordDeadCoalesce(ix: i32, lt: i32) {
   if coalCastRefused(ix) { return 0 }
-  const tk = findingStartTok(ix)
+  const tk = warnNewTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  const t = tk
-  // An exact repeat (same anchor) is the re-check of one node, not a second finding — the same
-  // de-duplication `tErrCoded` applies to the error tier.
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk { return 0 }
-    i = i + 1
+  let msg = coalBareCastMsg(ix)
+  if msg == "" {
+    const why = coalNonNullWhy(ix, lt)
+    msg = "this `??` default is never used: "
+      + (if why != "" { why } else { "`" + tyToStrUser(lt) + "` is never null" })
+      + " — drop the `??` and its default"
   }
-  rcoal.line.push(tokLine(t))
-  rcoal.col.push(tokCol(t))
-  rcoal.end.push(findingEndCol(ix, tk))
-  rcoal.tok.push(tk)
-  // User-facing (the finding's message quotes it) — the user render, not the raw one.
-  rcoal.ty.push(tyToStrUser(lt))
-  rcoal.msg.push(coalBareCastMsg(ix))
-  rcoal.why.push(coalNonNullWhy(ix, lt))
-  rcoal.code.push("dead-coalesce-default")
+  findingAdd(warnRows(), ix, tk, "dead-coalesce-default", msg)
   return 0
 }
 

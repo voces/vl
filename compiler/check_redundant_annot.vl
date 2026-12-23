@@ -5,7 +5,8 @@ import { userSpellingOfValue } from "./check_user_spelling"
 // initializer's own type is already `T` and nothing the annotation supplies built it, with the
 // span `check --fix` deletes. Its "typed by the annotation" tests read the adopted records
 // (`check_rec_adopt_rows.vl`), the joins typed by their destination and the widened literals;
-// `inlayHole` is the hole test the inlay hints share. It owns no table; the checker calls it.
+// `inlayHole` is the hole test the inlay hints share. It owns the notes of what an annotation
+// types (`AnnotNotes`); the checker calls it.
 import {
   ArrayLit,
   AsExpr,
@@ -68,15 +69,8 @@ import { nodeArrayElemTyIx, nodeTyOf } from "./check_node_tys"
 import { identDeclOf } from "./symbols"
 import { nodeStartTok } from "./fmt_util"
 import { recAdAdoptedCall } from "./check_rec_adopt_rows"
-import {
-  expInfPinLets,
-  redun,
-  redunAdoptedAnnots,
-  redunEmptyAnnots,
-  redunEmptyDecls,
-  redunEmptyRow,
-  redunTypedReadLets,
-} from "./check_state"
+import { expInfPinLets } from "./check_state"
+import { redunRows } from "./check_findings"
 import { demangleName } from "./check_suggest"
 import { jwTokIsGenerated } from "./check_sym_occ"
 import { joinByWant } from "./check_tp_join"
@@ -261,6 +255,33 @@ function arrayLitElemsOf(ix: i32): i32[] {
   return []
 }
 
+// What the checker notes about annotations as it walks. `typedReads` holds the bindings an open
+// list or map took its element, key or value type from, and `adopted` the annotations a fresh
+// binding took its type from: neither is redundant. `empties` holds the bindings an empty `Map()`,
+// `Set()` or `[]` initializes, decided from their uses on the first read; `emptyRow` finds one.
+type AnnotNotes = {
+  typedReads: i32[],
+  adopted: i32[],
+  empties: { decl: i32, annot: i32 }[],
+  emptyRow: {[i32]: i32},
+}
+
+function annotNotesNew(): AnnotNotes {
+  return { typedReads: [], adopted: [], empties: [], emptyRow: Map() }
+}
+
+let notes: AnnotNotes = annotNotesNew()
+
+export function annotNotesReset() { return notes = annotNotesNew() }
+
+export function annotNoteTypedRead(declIx: i32) {
+  notes.typedReads.push(declIx)
+}
+
+export function annotNoteAdopted(annot: i32) {
+  if !i32ListHas(notes.adopted, annot) { notes.adopted.push(annot) }
+}
+
 // Record `let <name>: T = init` as redundant when init's own type == the annotation.
 // `declIx` is the LetDecl node (for its name token); `n` carries letName/letInit.
 export function recordRedundantAnnot(
@@ -283,9 +304,9 @@ export function recordRedundantAnnot(
   // One that typed an export's parameter is what types it.
   if i32ListHas(expInfPinLets, declIx) { return 0 }
   // So is one a loop's open list took its element type from.
-  if i32ListHas(redunTypedReadLets, declIx) { return 0 }
+  if i32ListHas(notes.typedReads, declIx) { return 0 }
   // So is one a fresh binding is built at.
-  if i32ListHas(redunAdoptedAnnots, n.letType) { return 0 }
+  if i32ListHas(notes.adopted, n.letType) { return 0 }
   // A record literal takes the annotation's record type, which can be the nominal type an `is` or
   // an equality reads, and a list literal holding `null` or a literal of its own takes its element
   // type from it: the initializer is typed BY the annotation, so the comparison is circular.
@@ -349,14 +370,17 @@ function redunPushRow(n: LetDecl, declIx: i32, ty: string) {
   // mangling the binding name (`local$m0`), which would otherwise push the start into the type.
   const colonTok = nameTok + 1
   if colonTok >= tokStreamLen() { return 0 }
-  redun.sLine.push(tokLine(colonTok))
-  redun.sCol.push(tokCol(colonTok))
-  redun.eLine.push(tokLine(eqTok))
-  redun.eCol.push(tokCol(eqTok))
-  redun.name.push(demangleName(n.letName))
-  // User-facing (the finding's message quotes it) — the user render, not the raw one.
-  redun.ty.push(ty)
-  redun.tok.push(nameTok)
+  redunRows().push(
+    {
+      sLine: tokLine(colonTok),
+      sCol: tokCol(colonTok),
+      eLine: tokLine(eqTok),
+      eCol: tokCol(eqTok),
+      name: demangleName(n.letName),
+      ty: ty,
+      tok: nameTok,
+    },
+  )
   return 0
 }
 
@@ -397,14 +421,13 @@ export function emptyCtorInit(ix: i32): boolean {
 // `redunEmptyFinish`; a walk that checks it again replaces the type.
 export function redunEmptyNote(declIx: i32, annot: i32) {
   if declExported(declIx) || !annotScalar(annot) { return 0 }
-  const r = redunEmptyRow[declIx] ?? -1
+  const r = notes.emptyRow[declIx] ?? -1
   if r >= 0 {
-    redunEmptyAnnots[r] = annot
+    notes.empties[r].annot = annot
     return 0
   }
-  redunEmptyRow[declIx] = redunEmptyDecls.length
-  redunEmptyDecls.push(declIx)
-  redunEmptyAnnots.push(annot)
+  notes.emptyRow[declIx] = notes.empties.length
+  notes.empties.push({ decl: declIx, annot: annot })
   return 0
 }
 
@@ -430,10 +453,10 @@ function ownScalar(t: i32): boolean {
 // on its own, with nothing a destination types. Inference then gives exactly the annotation. A
 // program with errors reports none, as `pinHintReport` withholds the rest.
 export function redunEmptyFinish() {
-  const k = redunEmptyDecls.length
+  const k = notes.empties.length
   if k == 0 { return 0 }
   if T.diags.length > 0 { return redunEmptyDrop() }
-  const candOf = redunEmptyRow
+  const candOf = notes.emptyRow
   let i = k
   const uses: i32[] = []
   const known: i32[] = []
@@ -477,7 +500,7 @@ export function redunEmptyFinish() {
         const c = recvCand(t.idxArr, candOf)
         if c >= 0 {
           stores.push(t.idxArr)
-          if !storeFits(redunEmptyAnnots[c], t.idxIndex, n.binRight) {
+          if !storeFits(notes.empties[c].annot, t.idxIndex, n.binRight) {
             bad[c] = true
           }
         }
@@ -489,7 +512,7 @@ export function redunEmptyFinish() {
         if c >= 0 && containerStoreProp(f.memProp) {
           known[c] = known[c] + 1
           stores.push(f.memObj)
-          if !callStoreFits(redunEmptyAnnots[c], f.memProp, n.callArgs) {
+          if !callStoreFits(notes.empties[c].annot, f.memProp, n.callArgs) {
             bad[c] = true
           }
         }
@@ -505,9 +528,9 @@ export function redunEmptyFinish() {
       && known[i] == uses[i]
       && i32ListHas(stores, first[i])
     ) {
-      const d = redunEmptyDecls[i]
+      const d = notes.empties[i].decl
       const dn = nodeAt(d)
-      if dn is LetDecl { redunPushRow(dn, d, tyToStr(redunEmptyAnnots[i])) }
+      if dn is LetDecl { redunPushRow(dn, d, tyToStr(notes.empties[i].annot)) }
     }
     i = i + 1
   }
@@ -515,9 +538,8 @@ export function redunEmptyFinish() {
 }
 
 function redunEmptyDrop() {
-  redunEmptyDecls.clear()
-  redunEmptyAnnots.clear()
-  redunEmptyRow.clear()
+  notes.empties.clear()
+  notes.emptyRow.clear()
   return 0
 }
 
