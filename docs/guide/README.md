@@ -26,8 +26,10 @@ front page, [README.md](../../README.md), shows how to install `vl` and run a pr
 12. [Reading binary data](bytes.md): integers out of a `u8[]` with `std:bytes`.
 13. [Writing binary files](writing-bytes.md): building bytes and writing them to a file or a
     JavaScript host.
+14. [Numeric and GPU code](numeric-gpu.md): vector types, rounding, number buffers and vertex
+    layouts.
 
 ## Running with a host
 
-14. [Calling host functions](extern.md): `extern function`, and the types that cross.
-15. [Workers and shared memory](workers.md): one module in several workers over one memory.
+15. [Calling host functions](extern.md): `extern function`, and the types that cross.
+16. [Workers and shared memory](workers.md): one module in several workers over one memory.
