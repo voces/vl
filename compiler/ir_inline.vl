@@ -27,6 +27,7 @@ import {
   RMakeRec,
   RMemAccess,
   RNumCast,
+  RNumIntr,
   RPrimOp,
   Rhs,
   SArmSite,
@@ -141,12 +142,15 @@ export function irLeafNote(pos: i32, f: IrFn) {
 }
 
 // Why right side `r` is outside the leaf whitelist, or "" for a numeric cast with no miss operand,
-// a widening, a primitive op or a memory access.
+// a widening, a primitive op, a numeric intrinsic (`sqrt`, `min`) or a memory access.
 function leafWhy(r: Rhs): string {
   if r is RNumCast {
     return if r.ncMiss is OVar && r.ncMiss.ov < 0 { "" } else { "a cast with a miss operand" }
   }
-  if r is RDeliver && r.dvOp is DWiden || r is RPrimOp || r is RMemAccess {
+  if r is RDeliver && r.dvOp is DWiden
+    || r is RPrimOp
+    || r is RNumIntr
+    || r is RMemAccess {
     return ""
   }
   return "a right side outside the leaf whitelist"
@@ -184,6 +188,15 @@ function leafRebuild(r: Rhs, ops: Opnd[]): Rhs {
   if r is RPrimOp {
     const p: Rhs = { poOp: r.poOp, poArgs: ops }
     return p
+  }
+  if r is RNumIntr {
+    const i: Rhs = {
+      nxArgs: ops,
+      nxOp: r.nxOp,
+      nxSel: r.nxSel,
+      nxPrim: r.nxPrim,
+    }
+    return i
   }
   if r is RMemAccess { return memAccessAt(r, ops, r.mmOff) }
   emitFail(
@@ -467,10 +480,10 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
   return n
 }
 
-// Whether the callee claimed at slot `pos` may stand below a held value: its body is lets and a last
-// `return`. A let is written where it is read, in definition order (`irLSettle`), a spill or a split
-// field's set first writes every value held before it (`stageLeadOf`), and a value the stack cannot
-// give in that order waits in a local (`irLRetry`).
+// Whether the callee claimed at slot `pos` may stand below a held value: its body is lets, sets of its
+// locals and a last `return`. A let is written where it is read, in definition order (`irLSettle`), a
+// set first writes every value held before it (`stageLeadOf`), and a value the stack cannot give in
+// that order waits in a local (`irLRetry`).
 function letsCallee(pos: i32): boolean {
   const g = ilLeaf[pos] ?? null
   return g != null && letsOnly(g)
@@ -479,12 +492,12 @@ function letsCallee(pos: i32): boolean {
 function letsOnly(f: IrFn): boolean {
   for id in f.irBody {
     const n = f.irNodes[id]
-    if !(n is SLet || n is SReturn) { return false }
+    if !(n is SLet || n is SAssign || n is SReturn) { return false }
   }
   return true
 }
 
-// Whether `f` is lets and a last `return`, one let a record literal.
+// Whether `f` is such a body, one let a record literal.
 function recMaker(f: IrFn): boolean {
   for id in f.irBody {
     const n = f.irNodes[id]
