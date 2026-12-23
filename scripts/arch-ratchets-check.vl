@@ -23,7 +23,6 @@ import { Utf8Error, programArgs } from "std:args"
 import { stderr, stdout, write, writeLine } from "std:io"
 import {
   IoError,
-  appendFile,
   listDir,
   pathExists,
   removeTree,
@@ -35,7 +34,7 @@ import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { sort } from "std:array"
-import { envOr, isDir } from "./lib/common"
+import { envOr, fanOutArgv, isDir } from "./lib/common"
 
 // The scratch directory this run made, removed on every way out: VL has no exit trap.
 let work = ""
@@ -235,37 +234,47 @@ function extract(args: string[], dir: string) {
   if a.code != 0 { quit(a.code) }
 }
 
-// The reading of one tree into `out`: the arch counters run from the tree, then the phase-state
-// census and the state audit over it. Its exit code, 0 when both ran clean.
-function reading(
+// `s` as one shell word.
+function quoted(s: string): string {
+  return "'" + replaceAll(s, "'", "'\\''") + "'"
+}
+
+// The readings of the base's tree and of this one, `<work>/base.tsv` and `<work>/head.tsv`: the
+// arch counters run from the tree, then the phase-state census and the state audit over it. The
+// six runs go three at a time. The first side that failed, "" when every run was clean.
+function readings(
   vl: string,
   here: string,
   args: string[],
-  tree: string,
-  out: string,
-): i32 {
-  writeFile(out, [])
-  const a = ["run", here + "/arch-ratchets.vl"]
-  for x in args { a.push(x) }
-  a.push("--")
-  a.push("--tsv")
-  const r = spawnWith(vl, a, tree, [{ name: "VL_BIN", value: vl }], null)
-  appendFile(out, r.stdout)
-  passErr(r)
-  if r.code != 0 { return r.code }
-  for over in [
-    ["/phase-state-census.vl", "--root", tree],
-    ["/emitter-state-audit.vl", "--dir", tree + "/compiler"],
-  ] {
-    const c = ["run", here + over[0]]
-    for x in args { c.push(x) }
-    for x in ["--", "--tsv", over[1], over[2]] { c.push(x) }
-    const p = spawn(vl, c)
-    appendFile(out, p.stdout)
-    passErr(p)
-    if p.code != 0 { return p.code }
+  root: string,
+): string {
+  const sides = [["base", work + "/tree"], ["head", root]]
+  const jobs: string[] = []
+  for side in sides {
+    const at = quoted(side[1])
+    const out = quoted(work + "/" + side[0])
+    const run = "VL_BIN=\{quoted(vl)} \{quoted(vl)} run \{quoted(here)}"
+    const flags = join(args.map(quoted), " ") + " -- --tsv"
+    const bad = " || echo > \{out}.bad"
+    jobs.push("cd \{at} && \{run}/arch-ratchets.vl \{flags} > \{out}.1\{bad}")
+    jobs.push(
+      "\{run}/phase-state-census.vl \{flags} --root \{at} > \{out}.2\{bad}",
+    )
+    jobs.push(
+      "\{run}/emitter-state-audit.vl \{flags} --dir \{at}/compiler > \{out}.3\{bad}",
+    )
   }
-  return 0
+  writeFile(work + "/jobs", encodeUtf8(join(jobs, "\n") + "\n"))
+  must("sh", fanOutArgv(work + "/jobs", "3", ["sh", "-c"]))
+  let failed = ""
+  for side in sides {
+    const out = work + "/" + side[0]
+    const r = must("cat", [out + ".1", out + ".2", out + ".3"])
+    writeFile(out + ".tsv", r.stdout)
+    const bad = pathExists(out + ".bad")
+    if failed == "" && bad is boolean && bad { failed = side[0] }
+  }
+  return failed
 }
 
 function catFile(path: string) {
@@ -419,14 +428,10 @@ function main() {
     work + "/tree",
   )
   extract(["archive", base, "compiler"], work + "/tree")
-  if reading(vl, here, args, work + "/tree", work + "/base.tsv") != 0 {
-    print("arch-ratchets: the base reading (" + base + ") failed")
-    catFile(work + "/base.tsv")
-    quit(1)
-  }
-  if reading(vl, here, args, root, work + "/head.tsv") != 0 {
-    print("arch-ratchets: the head reading failed")
-    catFile(work + "/head.tsv")
+  const failed = readings(vl, here, args, root)
+  if failed != "" {
+    print("arch-ratchets: the \{failed} reading failed (base \{base})")
+    catFile("\{work}/\{failed}.tsv")
     quit(1)
   }
 
