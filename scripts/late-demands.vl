@@ -1,14 +1,15 @@
 // The late-demand ratchet: elaboration work a compile asks for after `elabRun` returned.
 // Kind: ratchet
 //
-//     vl run scripts/late-demands.vl [-- --check | --write-baseline] [--seed P] [paths…]
+//     vl run scripts/late-demands.vl [-- --check [--shard K/N] | --write-baseline] [--seed P] [paths…]
 //
 // The elaboration is meant to know every instance before emission starts, so a key it mints
 // afterwards is a demand the run did not foresee. This builds every program under `paths`
 // (default `tests`, less the known-defect cases of `tests/cases/known/`) through `vl check
 // --codegen` with `$VL_LATE_DEMANDS=1` and counts, per file, the keys minted late. `--check` exits 1 when any file's count is above the committed
 // `scripts/late-demands-baseline.txt` or a file the baseline does not list has one;
-// `--write-baseline` records the current counts. A count that FELL prints and passes.
+// `--write-baseline` records the current counts. A count that FELL prints and passes. `--shard K/N`
+// builds every Nth chunk of 50 files from the Kth on and grades only the files it built.
 // The same run fails on any function set FNREP's re-type tagged (a `fnrep <class> {members}
 // why=<gate>` row): the check decides every set.
 // A `setgap` row, an instance whose record of the function set a value holds has a gap, is counted
@@ -60,11 +61,14 @@ type Row = {
   gaps: i32,
 }
 
+// The part of the chunks one run builds: every `of`th from the `k`th, counted from 0.
+type Shard = { k: i32, of: i32 }
+
 // The text `vl check --codegen` prints under `$VL_LATE_DEMANDS=1` for `paths`: the `.vl` files
 // under them in chunks of 50, run `$JOBS` (default 4) at a time, which print per file, so the
 // split changes no row. The last paths go first: `tests/vl` holds the suites that import the
 // compiler, one of which takes longer than every other chunk.
-function checkText(paths: string[], seed: string): string {
+function checkText(paths: string[], seed: string, shard: Shard): string {
   const fargs = [
     "-c",
     "find -L \"$@\" -path tests/cases/known -prune -o -name '*.vl' -print | LC_ALL=C sort",
@@ -80,13 +84,13 @@ function checkText(paths: string[], seed: string): string {
   const jv = getEnv("JOBS")
   const jobs = if jv is string { parseI32(jv) ?? 4 } else { 4 }
   const names: string[] = []
-  let end = files.length
+  let end = files.length - shard.k * CHUNK
   while end > 0 {
     const start = if end > CHUNK { end - CHUNK } else { 0 }
     const name = "\{root}/\{names.length}.list"
     writeTextFile(name, join(files.slice(start, end), "\n") + "\n")
     names.push(name)
-    end = start
+    end = end - shard.of * CHUNK
   }
   writeTextFile("\{root}/jobs", join(names, "\n") + "\n")
   const x = runProgram(
@@ -115,9 +119,9 @@ function checkText(paths: string[], seed: string): string {
 }
 
 // The per-file rows `vl check --codegen` printed under `$VL_LATE_DEMANDS=1` for `paths`.
-function measure(paths: string[], seed: string): Row[] {
+function measure(paths: string[], seed: string, shard: Shard): Row[] {
   const rows: Row[] = []
-  const text = checkText(paths, seed)
+  const text = checkText(paths, seed, shard)
   for line in split(text, "\n") {
     if !startsWith(line, PREFIX) { continue }
     const rest = line.slice(PREFIX.length, line.length)
@@ -204,8 +208,17 @@ function writeBaseline(rows: Row[]) {
   return 0
 }
 
-function check(rows: Row[]) {
-  const base = readCounts(BASELINE, WRITER)
+// The baseline rows of `path`, only those of the files built when the run is one shard.
+function baseline(path: string, rows: Row[], shard: Shard): Count[] {
+  const all = readCounts(path, WRITER)
+  if shard.of == 1 { return all }
+  return all.filter(
+    (b: Count): boolean => rows.some((r: Row): boolean => r.path == b.key),
+  )
+}
+
+function check(rows: Row[], shard: Shard) {
+  const base = baseline(BASELINE, rows, shard)
   const d = compareCounts("late demands", base, lateCounts(rows))
   for r in late(rows) {
     if r.n > countOf(base, r.path) {
@@ -214,7 +227,7 @@ function check(rows: Row[]) {
   }
   const g = compareCounts(
     "set-identity gaps",
-    readCounts(GAP_BASELINE, WRITER),
+    baseline(GAP_BASELINE, rows, shard),
     gapCounts(rows),
   )
   const tags = tagLines(rows)
@@ -251,6 +264,7 @@ function main() {
   const argv = programArgs()
   if argv is Utf8Error { die("late-demands: an argument is not UTF-8", 2) }
   let seed = ""
+  let shard: Shard = { k: 0, of: 1 }
   let i = 0
   while i < argv.length {
     const a = argv[i]
@@ -258,6 +272,15 @@ function main() {
       mode = a
     } else if a == "--seed" && i + 1 < argv.length {
       seed = argv[i + 1]
+      i = i + 1
+    } else if a == "--shard" && i + 1 < argv.length {
+      const kn = split(argv[i + 1], "/").map(
+        (x: string): i32 => parseI32(x) ?? 0,
+      )
+      if kn.length != 2 || kn[0] < 1 || kn[0] > kn[1] {
+        die("late-demands: --shard takes K/N, K from 1 to N", 2)
+      }
+      shard = { k: kn[0] - 1, of: kn[1] }
       i = i + 1
     } else {
       paths.push(a)
@@ -275,9 +298,9 @@ function main() {
       )
     }
   }
-  const rows = measure(paths, seed)
-  if mode == "--check" { return check(rows) }
-  if mode == "--write-baseline" { return writeBaseline(rows) }
+  const rows = measure(paths, seed, shard)
+  if mode == "--check" { return check(rows, shard) }
+  if mode == "--write-baseline" && shard.of == 1 { return writeBaseline(rows) }
   for r in late(rows) {
     print("\{r.n}\t\{r.path}")
     for name in r.names { print("    demand \{name}") }
