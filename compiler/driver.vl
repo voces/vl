@@ -286,7 +286,6 @@ import { typeOrderOldOf } from "./emit_type_order"
 
 import { extCollect } from "./extents"
 import { nodeLastTok, nodePos, tokEndCol, tokEndLine } from "./fmt_util"
-import { docCmtLine, docCmtMod, docCmtText } from "./check_state"
 import { TokKind, tokenize } from "./lexer"
 import {
   DepStream,
@@ -299,14 +298,13 @@ import {
   depUnreached,
 } from "./dep_reach"
 import {
-  vcDgCol,
-  vcDgEnd,
-  vcDgFind,
-  vcDgIdx,
-  vcDgLine,
-  vcDgMod,
-  vcDgPush,
-  vcLoadMod,
+  DocLine,
+  diagAtSpot,
+  diagSpotOf,
+  diagSpotsReset,
+  docLinesOf,
+  docLinesReset,
+  docLinesSet,
   vcLoadToks,
   vcParseBlocked,
 } from "./tok_load"
@@ -562,17 +560,6 @@ export function vcSource(): string {
 // token is loaded and returns straight after, so its findings are always a prefix —
 // which is what lets `diagStage` call them `import` rather than `parse`.
 let modResolveDiagN = 0
-// Clears the tokenless-diag position table, keyed by `P.diags` index.
-function vcDgReset() {
-  vcDgIdx = []
-  vcDgLine = []
-  vcDgCol = []
-  vcDgEnd = []
-  vcDgMod = []
-  vcLoadMod = 0
-  modResolveDiagN = 0
-  return 0
-}
 
 // ── H3 module-table state (globals precede their first textual use; the module
 // SUBSYSTEM itself — exports, scan, pipeline, rewrite — lives at the bottom of
@@ -658,11 +645,13 @@ let modPendScanned = 0
 
 let modPendSeen: {[string]: i32} = Map()
 
+// A module-resolution error, at `[col, endCol)` on `line` of module `mod`.
+type ModDiag = { text: string, line: i32, col: i32, endCol: i32, mod: i32 }
 // DFS state: 0 unvisited, 1 loading (a back-edge is a cycle), 2 done; `modOrder`
 // collects table indices dependency-first; `modDiags` the resolution errors.
 let modState: i32[] = []
 let modOrder: i32[] = []
-let modDiags: string[] = []
+let modDiags: ModDiag[] = []
 // Per-module token-load ranges, recorded as each module's tokens append to the
 // shared `P.toks` during `modCompile`: `modLoadStart[o]` is the first token index
 // of the o-th loaded module, `modLoadMod[o]` its TABLE index. `modOfTok` maps an
@@ -954,90 +943,64 @@ function modCacheBound(): i32 {
   return 0
 }
 
-// The entry source and the stream the lexer produced from it, held by reference: the bank
-// is `P.toks` itself, never a second copy, so banking allocates nothing and keeps no extra
-// stream alive for the collector to walk. `vcEtLen` is the length the lexer left, and only
-// a diagnostic-free lex banks, so a replay owes no diagnostic either.
-let vcEtSrc = ""
-let vcEtToks: Tok[] = []
-let vcEtLen = 0
-// The doc table that lex produced, banked beside the stream: a replay restores `P.toks`
-// without re-lexing, and one that left `docCmt*` behind would answer hover with whatever
-// the previous file's lex had put there.
-let vcEtDocLine: i32[] = []
-let vcEtDocText: string[] = []
-let vcEtDocMod: i32[] = []
-// Releases the bank. Module mode never replays it — each module's stream comes from
-// `vcLoadToksMod` — so a graph check that kept the previous file's array would hold a
-// stream alive that nothing can read.
-function vcEtDrop(): i32 {
-  const fresh: Tok[] = []
-  vcEtToks = fresh
-  vcEtLen = 0
-  vcEtSrc = ""
-  vcEtDocLine = []
-  vcEtDocText = []
-  vcEtDocMod = []
-  return 0
+// The entry source and its lexed stream: `P.toks` itself, never a second copy. `n` is the length
+// the lexer left; only a diagnostic-free lex banks, so a replay owes none. Module mode drops the
+// bank rather than hold a stream alive that nothing can read.
+type EntryToks = { src: string, toks: Tok[], n: i32, docs: DocLine[] }
+let entryToks: EntryToks | null = null
+// Puts the banked stream back when it is `src`'s. The pop drops the deep-`is`
+// stage's generated tail, the one thing appended after a bank.
+function entryToksReplay(src: string): boolean {
+  const b = entryToks
+  if b == null || b.src != src { return false }
+  P.toks = b.toks
+  while tokStreamLen() > b.n { P.toks.pop() }
+  docLinesReset()
+  docLinesSet(0, b.docs)
+  return true
 }
 // `vcLoadToks` for the entry source, through the bank above: `tokenize` is a pure function
 // of its source, so a later pass over the same bytes takes the array back instead of
-// re-lexing. Both sides need an empty `P.toks`. The pop drops the deep-`is` stage's generated
-// tail, the one thing appended after a bank.
+// re-lexing. Both sides need an empty `P.toks`.
 function vcLoadToksEntry(src: string): i32 {
-  vcEpDrop()
-  if tokStreamLen() == 0 && vcEtLen > 0 && vcEtSrc == src {
-    P.toks = vcEtToks
-    while tokStreamLen() > vcEtLen { P.toks.pop() }
-    docCmtLine = vcEtDocLine
-    docCmtText = vcEtDocText
-    docCmtMod = vcEtDocMod
-    return tokStreamLen()
-  }
-  const tokBefore = tokStreamLen()
+  entryTree = null
+  const empty = tokStreamLen() == 0
+  if empty && entryToksReplay(src) { return tokStreamLen() }
   const diagBefore = P.diags.length
-  vcEtDrop()
+  entryToks = null
   vcLoadToks(src)
-  if tokBefore == 0 && P.diags.length == diagBefore {
-    vcEtSrc = src
-    vcEtToks = P.toks
-    vcEtLen = tokStreamLen()
-    vcEtDocLine = docCmtLine
-    vcEtDocText = docCmtText
-    vcEtDocMod = docCmtMod
+  if empty && P.diags.length == diagBefore {
+    entryToks = { src, toks: P.toks, n: tokStreamLen(), docs: docLinesOf(0) }
   }
   return tokStreamLen()
 }
-// The entry parse, banked by reference: `P.nodes` and its three parallel columns ARE the
-// bank, so banking allocates nothing. `vcEpEpoch` is `arenaEpochNow()` as the parser left it
-// — a fresh parse and every in-place arena rewrite bump it — so a replay is offered only a
-// tree that is still the one banked, carrying rows appended past its lengths.
-let vcEpSrc = ""
-let vcEpRoot = -1
-let vcEpEpoch = -1
-let vcEpNodeN = 0
-let vcEpPads: i32[] = []
-let vcEpRefs = -1
-
-// Releases the bank. Every entry token load takes it, since that load is what precedes a
-// fresh parse; module mode and the graph lint take it for the same reason, one module ahead.
-function vcEpDrop(): i32 {
-  vcEpSrc = ""
-  vcEpRoot = -1
-  vcEpEpoch = -1
-  return 0
+// The entry parse: `P.nodes` and its parallel columns ARE the bank. `epoch` is `arenaEpochNow()`
+// as the parser left it, and a fresh parse and every in-place arena rewrite bump it, so a replay
+// sees only the banked tree with rows appended past its lengths. Every token load drops the bank.
+type EntryTree = {
+  src: string,
+  root: i32,
+  epoch: i32,
+  refWrites: i32,
+  n: i32,
+  pads: i32[],
 }
+let entryTree: EntryTree | null = null
 
 // Bank the tree `parseProgram` just built for `src`. Only a diagnostic-free parse banks, so
-// a replay owes no diagnostic and the `vcDg*` side tables stay the ones this parse filled.
-function vcEpBank(src: string, root: i32): i32 {
-  if P.diags.length > 0 { return vcEpDrop() }
-  vcEpSrc = src
-  vcEpRoot = root
-  vcEpEpoch = arenaEpochNow()
-  vcEpRefs = arenaRefWritesNow()
-  vcEpNodeN = P.nodes.length
-  vcEpPads = parsePadLens()
+// a replay owes no diagnostic and no diagnostic's position.
+function entryTreeBank(src: string, root: i32): i32 {
+  entryTree = null
+  if P.diags.length == 0 {
+    entryTree = {
+      src,
+      root,
+      epoch: arenaEpochNow(),
+      refWrites: arenaRefWritesNow(),
+      n: P.nodes.length,
+      pads: parsePadLens(),
+    }
+  }
   return 0
 }
 
@@ -1045,30 +1008,31 @@ function vcEpBank(src: string, root: i32): i32 {
 // table by table, is `perf-opportunities-2026-09.md` §B6c: rows APPENDED past these lengths,
 // which the pop drops; four spellings rewritten in place, which the sweep's own bank puts
 // back; slot rewrites and renames, which the epoch and the ref-write count retire it for.
-function vcEpReplay(src: string): i32 {
-  if vcEpEpoch < 0 || vcEpRoot < 0 { return -1 }
-  if arenaEpochNow() != vcEpEpoch || arenaRefWritesNow() != vcEpRefs {
+function entryTreeReplay(src: string): i32 {
+  const b = entryTree
+  if b == null || b.root < 0 || b.src != src { return -1 }
+  if arenaEpochNow() != b.epoch || arenaRefWritesNow() != b.refWrites {
     return -1
   }
-  if vcEpSrc != src { return -1 }
-  if P.nodes.length < vcEpNodeN || !parsePadsHold(vcEpPads) { return -1 }
-  if vcEpPointsPast(vcEpNodeN) { return -1 }
+  if P.nodes.length < b.n || !parsePadsHold(b.pads) { return -1 }
+  if nodesPointPast(b.n) { return -1 }
   canonRestoreSpellings()
-  while P.nodes.length > vcEpNodeN { P.nodes.pop() }
-  sidNodeTruncate(vcEpNodeN)
-  parsePadsCut(vcEpPads)
-  return vcEpRoot
+  while P.nodes.length > b.n { P.nodes.pop() }
+  sidNodeTruncate(b.n)
+  parsePadsCut(b.pads)
+  return b.root
 }
 
-// Whether a banked node's child is a row the check appended: an `is` given its minted content
-// check, or a declaration pushed onto the program. The pop would leave that child dangling.
-const vcEpKids: i32[] = []
-function vcEpPointsPast(n: i32): boolean {
+// Whether one of the first `n` nodes has a child past them, a row the check appended: an `is`
+// given its minted content check, or a declaration pushed onto the program. The pop would leave
+// that child dangling.
+function nodesPointPast(n: i32): boolean {
+  const kids: i32[] = []
   let i = 0
   while i < n {
-    while vcEpKids.length > 0 { vcEpKids.pop() }
-    nodeChildrenPush(i, vcEpKids)
-    for k in vcEpKids {
+    while kids.length > 0 { kids.pop() }
+    nodeChildrenPush(i, kids)
+    for k in kids {
       if k >= n { return true }
     }
     i = i + 1
@@ -1268,7 +1232,8 @@ function parseStateReset(): i32 {
   tsReset()
   tplRenderNamesSet("", "")
   callNeverReset()
-  vcDgReset()
+  diagSpotsReset()
+  modResolveDiagN = 0
   return 0
 }
 
@@ -1283,7 +1248,7 @@ function phaseTop(p: i32) {
 
 // The reset prelude of a compile or check entry: the parse state, the emit-stage ABI (so a
 // prior compile's `W`/`emitErr` cannot leak into a check's read-back or diagnostics) and
-// the checker. The caller states the `symSetEnabled` mode and whether `vcEpBank` follows.
+// the checker. The caller states the `symSetEnabled` mode and whether `entryTreeBank` follows.
 function pipelineReset(): i32 {
   parseStateReset()
   checkStateReset()
@@ -1322,7 +1287,7 @@ export function compileSrc(): i32 {
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
   constLetsAfterParse()
-  // No vcEpBank: only a check's tree is replayed by the lint, and a compile never is.
+  // No `entryTreeBank`: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
@@ -1426,7 +1391,7 @@ export function checkSrc(): i32 {
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
-  vcEpBank(vcSource(), root)
+  entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
@@ -1678,7 +1643,7 @@ function lintSrcRun(): i32 {
   symSetEnabled(0)
   // The tree the check on this source already built, when it left it intact — the resets
   // below are what a re-parse needs, and there is nothing to re-parse.
-  const banked = vcEpReplay(vcSource())
+  const banked = entryTreeReplay(vcSource())
   if banked >= 0 {
     // The checker marked never-returning calls by type, per instance; the lint reads the
     // declaration-only marks a re-parse would leave.
@@ -1864,17 +1829,8 @@ export function formatSrc(): i32 {
   }
   let d = 0
   while d < r.diags.length {
-    // Keep the lex diag's real position and span (`diagLine`/`diagCol`/
-    // `diagEndCol` read the vcDg* side table), so a caller can point at the
-    // offending source.
-    vcDgPush(
-      P.diags.length,
-      r.diags[d].line,
-      r.diags[d].col,
-      r.diags[d].endCol,
-      0,
-    )
-    P.diags.push({ msg: r.diags[d].msg, at: -1 })
+    const lexed = r.diags[d]
+    diagAtSpot(lexed.msg, lexed.line, lexed.col, lexed.endCol, 0)
     d = d + 1
   }
   let c = 0
@@ -1933,7 +1889,7 @@ export function checkSrcSym(): i32 {
   symCheckedRootIx = root
   if vcParseBlocked() { return 1 }
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
-  vcEpBank(vcSource(), root)
+  entryTreeBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
@@ -2765,8 +2721,8 @@ export function diagMsgAt(i: i32, j: i32): i32 { return vcDiagMsgMemo(i)[j] }
 export function diagLine(i: i32): i32 {
   if i < P.diags.length {
     // A tokenless diag (lex / module-resolution) carries its own position.
-    const k = vcDgFind(i)
-    if k >= 0 { return vcDgLine[k] }
+    const spot = diagSpotOf(i)
+    if spot != null { return spot.line }
     // A parse diag is anchored at a token index; out of range ⇒ no position.
     const at = P.diags[i].at
     if at >= 0 && at < tokStreamLen() { return tokLine(at) }
@@ -2783,8 +2739,8 @@ export function diagLine(i: i32): i32 {
 }
 export function diagCol(i: i32): i32 {
   if i < P.diags.length {
-    const k = vcDgFind(i)
-    if k >= 0 { return vcDgCol[k] }
+    const spot = diagSpotOf(i)
+    if spot != null { return spot.col }
     const at = P.diags[i].at
     if at >= 0 && at < tokStreamLen() { return tokCol(at) }
     return 0
@@ -3278,11 +3234,11 @@ export function emitFnSpanNameAt(i: i32, j: i32): i32 {
 // The token diagnostic `i`'s span ENDS at, or -1 when it has none. A TYPE diag stores the
 // token its raise chose (`tendTok`), so the end cannot be derived from a different token than
 // the raise picked; a parse diag and the emit failure each end at their one anchor token; a
-// lex or module diag is tokenless and carries its own columns in the `vcDg*` side table.
+// lex or module diag is tokenless and carries its own columns (`diagSpotOf`).
 function diagEndTok(i: i32): i32 {
   let at = -1
   if i < P.diags.length {
-    if vcDgFind(i) >= 0 { return -1 }
+    if diagSpotOf(i) != null { return -1 }
     at = P.diags[i].at
     const spanEnd = dgSpanEndTok(i)
     if spanEnd >= 0 { at = spanEnd }
@@ -3322,8 +3278,8 @@ export function diagEndCol(i: i32): i32 {
     return diagCol(i)
   }
   if i < P.diags.length {
-    const k = vcDgFind(i)
-    if k >= 0 && vcDgEnd[k] > vcDgCol[k] { return vcDgEnd[k] }
+    const spot = diagSpotOf(i)
+    if spot != null && spot.endCol > spot.col { return spot.endCol }
   }
   return diagCol(i)
 }
@@ -3601,7 +3557,7 @@ function modScanCached(m: i32, key: string, src: string): i32 {
 // and banks the stream if it produced no lex diags. The miss covers a module the scan
 // skipped or one whose lex diags made it unbankable.
 function vcLoadToksMod(m: i32): i32 {
-  vcEpDrop()
+  entryTree = null
   const ci = modCacheLookup(modKeys[m], modSrcs[m])
   if ci >= 0 && modCacheTokN[ci] >= 0 {
     const cached = modCacheTokArr[ci]
@@ -3621,19 +3577,18 @@ function vcLoadToksMod(m: i32): i32 {
     }
     // The docs ride the same slot: a replay that restored the tokens alone would answer
     // every doc query about this module with nothing at all.
+    const docs: DocLine[] = []
     let di = modCacheDocOff[ci]
     while di >= 0 && di < modCacheDocEnd[ci] {
-      docCmtLine.push(modCacheDocLine[di])
-      docCmtText.push(modCacheDocText[di])
-      docCmtMod.push(vcLoadMod)
+      docs.push({ docAt: modCacheDocLine[di], docText: modCacheDocText[di] })
       di = di + 1
     }
+    docLinesSet(m, docs)
     return tokStreamLen()
   }
   const tokBefore = tokStreamLen()
   const diagBefore = P.diags.length
-  const docBefore = docCmtLine.length
-  vcLoadToks(modSrcs[m])
+  vcLoadToks(modSrcs[m], m)
   if ci >= 0 && P.diags.length == diagBefore {
     const banked: Tok[] = []
     let ti2 = tokBefore
@@ -3645,11 +3600,9 @@ function vcLoadToksMod(m: i32): i32 {
     modCacheTokN[ci] = banked.length
     modCacheTokLive = modCacheTokLive + banked.length
     modCacheDocOff[ci] = modCacheDocLine.length
-    let dj = docBefore
-    while dj < docCmtLine.length {
-      modCacheDocLine.push(docCmtLine[dj])
-      modCacheDocText.push(docCmtText[dj])
-      dj = dj + 1
+    for doc in docLinesOf(m) {
+      modCacheDocLine.push(doc.docAt)
+      modCacheDocText.push(doc.docText)
     }
     modCacheDocEnd[ci] = modCacheDocLine.length
   }
@@ -3721,8 +3674,8 @@ export function diagModule(i: i32): i32 {
   let at = -1
   if i < P.diags.length {
     // A tokenless diag (lex / module-resolution) records its owner directly.
-    const k = vcDgFind(i)
-    if k >= 0 { return vcDgMod[k] }
+    const spot = diagSpotOf(i)
+    if spot != null { return spot.mod }
     at = P.diags[i].at
   } else {
     const j = i - P.diags.length
@@ -4837,10 +4790,6 @@ function modRecomputePending(): i32 {
 // DFS state lives at the top of this file: 0 unvisited, 1 loading (a back-edge
 // is a cycle), 2 done. Records one module-resolution diagnostic, deduped on
 // (module, message): the same missing module imported by two files is two findings.
-let modDiagLine: i32[] = []
-let modDiagCol: i32[] = []
-let modDiagEnd: i32[] = []
-let modDiagMod: i32[] = []
 function modDiag(m: i32, line: i32, col: i32, msg: string): i32 {
   return modDiagSpan(m, line, col, col, msg)
 }
@@ -4855,16 +4804,10 @@ function modDiagSpan(
   endCol: i32,
   msg: string,
 ): i32 {
-  let i = 0
-  while i < modDiags.length {
-    if modDiagMod[i] == m && modDiags[i] == msg { return 0 }
-    i = i + 1
+  for d in modDiags {
+    if d.mod == m && d.text == msg { return 0 }
   }
-  modDiags.push(msg)
-  modDiagLine.push(line)
-  modDiagCol.push(col)
-  modDiagEnd.push(endCol)
-  modDiagMod.push(m)
+  modDiags.push({ text: msg, line, col, endCol, mod: m })
   return 0
 }
 // The refusal for `export { name }` / `export { name as pub }` with no `from`. An export
@@ -5405,10 +5348,6 @@ function modOrderGraph(): i32 {
   modState = []
   modOrder = []
   modDiags = []
-  modDiagLine = []
-  modDiagCol = []
-  modDiagEnd = []
-  modDiagMod = []
   let s = 0
   while s < modKeys.length {
     modState.push(0)
@@ -5418,20 +5357,8 @@ function modOrderGraph(): i32 {
   modReachSet()
   modVisit(0, 0)
   if modDiags.length > 0 {
-    // Tokenless (no tokens are loaded yet): position, span + owner ride the
-    // `vcDg*` side table, keyed on each entry's `P.diags` index.
-    let d = 0
-    while d < modDiags.length {
-      vcDgPush(
-        P.diags.length,
-        modDiagLine[d],
-        modDiagCol[d],
-        modDiagEnd[d],
-        modDiagMod[d],
-      )
-      P.diags.push({ msg: modDiags[d], at: -1 })
-      d = d + 1
-    }
+    // No tokens are loaded yet, so each carries its own position.
+    for d in modDiags { diagAtSpot(d.text, d.line, d.col, d.endCol, d.mod) }
     modResolveDiagN = modDiags.length
     return 1
   }
@@ -5452,9 +5379,7 @@ function modParseAll(): i32[] {
   // The doc table is cleared here, not in `vcLoadToks`: that clear keys on an empty
   // `P.toks`, and a module served from the cache never calls it, so the previous program's
   // rows would answer this one's queries.
-  docCmtLine = []
-  docCmtText = []
-  docCmtMod = []
+  docLinesReset()
   piBeginFn()
   let o = 0
   while o < modOrder.length {
@@ -5466,7 +5391,6 @@ function modParseAll(): i32[] {
     modLoadStart.push(tokStreamLen())
     modLoadMod.push(m)
     srcmapPush(tokStreamLen(), m)
-    vcLoadMod = m
     // The module every `extern function` this parse declares belongs to — its declaration is
     // banked outside the arena, so it cannot carry a token the merge could read it off later.
     externSetMod(m)
@@ -5486,7 +5410,6 @@ function modParseAll(): i32[] {
     parseFlagsMerge(flagsBefore)
     o = o + 1
   }
-  vcLoadMod = 0
   return roots
 }
 
@@ -5632,8 +5555,8 @@ function modMergeRoots(roots: i32[]): i32 {
 function modCompile(emit: i32): i32 {
   modIdAssignKeys()
   plusLinksClear()
-  vcEtDrop()
-  vcEpDrop()
+  entryToks = null
+  entryTree = null
   if modOrderGraph() != 0 { return 1 }
   lazyReach()
   const roots = modParseAll()
