@@ -1054,7 +1054,8 @@ it(
   () => {
     // Four files, one ~80 ms test each, stamped per file under `$VL_TEST_TRACE=1`. The
     // assertion reads the SCHEDULE, not a wall-clock ratio: contention widens overlap rather
-    // than hiding it. `--jobs 4` must run all four concurrently, `--jobs 1` one at a time.
+    // than hiding it. `--jobs 4` must work on all four at once, compiling one or running it,
+    // and `--jobs 1` run one at a time.
     const both = tracedSlow()
     const par = both.par
     const ser = both.ser
@@ -1075,10 +1076,12 @@ it(
       "--jobs 1 stamped \{serIntervals.length} run intervals, want 4 — is $VL_TEST_TRACE still wired?",
     )
 
-    const parPeak = peakConcurrency(parIntervals)
+    const parPeak = peakConcurrency(
+      traceIntervals(par.err, "compile").concat(parIntervals),
+    )
     want(
       parPeak == 4,
-      "--jobs 4 ran at most \{parPeak} file(s) at once, want 4 — the runner is not scheduling files concurrently:\n"
+      "--jobs 4 worked on at most \{parPeak} file(s) at once, want 4 — the runner is not scheduling files concurrently:\n"
         + par.err,
     )
 
@@ -1088,6 +1091,82 @@ it(
       serPeak == 1,
       "--jobs 1 ran \{serPeak} files at once, want 1 — serial scheduling is not honoured:\n"
         + ser.err,
+    )
+  },
+)
+
+// How many files started to run before the last compile ended.
+function ranEarly(stderr: string): i32 {
+  let compiled: i64 = 0
+  for iv in traceIntervals(stderr, "compile") {
+    if iv.end > compiled { compiled = iv.end }
+  }
+  let early = 0
+  for iv in traceIntervals(stderr, "run") {
+    if iv.start < compiled { early = early + 1 }
+  }
+  return early
+}
+
+it(
+  "vl-test: a compiled file's tests run while a slower file compiles, and the report keeps file order",
+  () => {
+    const dir = scratchDir("test_runner_ahead")
+    const head = "import { expect, it, toEqual } from \"std:test\"\n"
+    const slow: string[] = [head]
+    let i = 0
+    while i < 6000 {
+      slow.push("function f\{i}(x: i32): i32 { return x * \{i} + 1 }\n")
+      i = i + 1
+    }
+    slow.push("it(\"slow\", () => { expect(f2(2)).toEqual(5) })\n")
+    writeIn(dir, "a_slow.test.vl", join(slow, ""))
+    writeIn(
+      dir,
+      "b_traps.test.vl",
+      head
+        + "it(\"boom\", () => { const xs = [1]; let i = 9; print(xs[i]) })\n"
+        + "it(\"after\", () => { print(\"kept\"); expect(1).toEqual(2) })\n",
+    )
+    writeIn(dir, "c_refused.test.vl", head + "const x: i32 = \"s\"\n")
+    writeIn(
+      dir,
+      "d_ok.test.vl",
+      head + "it(\"ok\", () => { expect(1).toEqual(1) })\n",
+    )
+    const trace = [
+      setEnv("VL_TEST_TRACE", "1"),
+      setEnv("VL_TEST_HEADROOM_GIB", "16"),
+    ]
+    const par = runTest(dir, ["--jobs", "2"], trace)
+    const ser = runTest(dir, ["--jobs", "1"], trace)
+    want(
+      reportOnly(par.err) == reportOnly(ser.err) && par.code == 1 && ser.code == 1,
+      "two workers and one must report the same:\n--- 2\n\{par.err}\n--- 1\n\{ser.err}",
+    )
+    want(
+      ranEarly(par.err) >= 1,
+      "want a small file run before the slow one has compiled:\n" + par.err,
+    )
+    const tight = runTest(
+      dir,
+      ["--jobs", "2"],
+      [
+        setEnv("VL_TEST_TRACE", "1"),
+        setEnv("VL_TEST_HEADROOM_GIB", "3"),
+      ],
+    )
+    want(
+      ranEarly(tight.err) == 0 && reportOnly(tight.err) == reportOnly(ser.err),
+      "with little memory free no test runs beside a compile:\n" + tight.err,
+    )
+    const some = runTest(dir, ["--jobs", "2", "-t", "ok"], trace)
+    expectHas(some.err, "1 passed")
+    want(
+      workersOf(ser.err, "collect") == 1
+        && workersOf(some.err, "collect") == 2
+        && workersOf(par.err, "collect") == -1,
+      "one worker, or -t, keeps the phases apart:\n\{ser.err}\n\{some.err}",
     )
   },
 )
@@ -1268,10 +1347,9 @@ it(
     const one = runTest(sharedDir(), noArgs(), [trace, setEnv("VL_JOBS", "1")])
     want(
       one.code == 0
-        && workersOf(one.err, "collect") == 1
         && workersOf(one.err, "run") == 1
         && workersOf(one.err, "compile") == 1,
-      "VL_JOBS=1: want 1 worker per phase, got collect \{workersOf(one.err, "collect")} run \{workersOf(one.err, "run")} compile \{workersOf(one.err, "compile")}\n"
+      "VL_JOBS=1: want 1 worker per phase, got run \{workersOf(one.err, "run")} compile \{workersOf(one.err, "compile")}\n"
         + one.err,
     )
     want(
@@ -1284,8 +1362,8 @@ it(
       [trace, setEnv("VL_JOBS", "1")],
     )
     want(
-      workersOf(flag.err, "run") == 2 && workersOf(flag.err, "collect") == 2,
-      "--jobs 2 over VL_JOBS=1: want 2, got run \{workersOf(flag.err, "run")} collect \{workersOf(flag.err, "collect")}",
+      workersOf(flag.err, "run") == 2,
+      "--jobs 2 over VL_JOBS=1: want 2, got run \{workersOf(flag.err, "run")}",
     )
     // An invalid value warns once and falls back to the default (one per core).
     for bad in ["0", "-3", "four"] {

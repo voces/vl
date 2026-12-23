@@ -5,7 +5,7 @@
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { Json, JsonError, parseJson, toJson } from "std:json"
-import { split, trim } from "std:str"
+import { join, repeat, split, trim } from "std:str"
 import { env, scratchDir, vlEnv, writeIn } from "./support/harness"
 
 type Run = { code: i32, out: string, err: string }
@@ -497,6 +497,63 @@ it(
     }
     if gone.exit != 2.0 || stage != "read" {
       fail("want exit 2 at stage \"read\" for the missing path: " + r.out)
+    }
+  },
+)
+
+// A program that crashes the compiler costs its own record, named, and no other. On the small
+// seed stack a deeply nested program overflows it.
+it(
+  "check --batch: a compiler crash is one record with exit 70, and the rest are kept",
+  () => {
+    const dir = scratchDir("check-json-crash")
+    const a = writeIn(dir, "a.vl", "print(1)\n")
+    writeIn(dir, "dep.vl", "export const dep = 1\n")
+    const deep = writeIn(
+      dir,
+      "deep.vl",
+      "import { dep } from \"./dep\"\nfunction f() {\n"
+        + repeat("{ ", 20000)
+        + repeat("} ", 20000)
+        + "}\nf()\n",
+    )
+    const b = writeIn(dir, "b.vl", "const x: i32 = \"s\"\nprint(x)\n")
+    for jobs in ["1", "4"] {
+      for mode in [["--json"], ["--json", "--codegen"]] {
+        const r = runWith(
+          ["check", "--batch"]
+            .concat(mode)
+            .concat([a, deep, b, deep, a]),
+          [
+            { name: "VL_JOBS", value: jobs },
+            { name: "VL_TEST_HEADROOM_GIB", value: "16" },
+            { name: "VL_SEED_STACK", value: "default" },
+          ],
+        )
+        const exits: string[] = []
+        for rec in parseBatch(r.out) {
+          exits.push(rec.file + " " + n(rec.exit))
+        }
+        const want = [a + " 0", deep + " 70", b + " 1", deep + " 70", a + " 0"]
+        if r.code != 70 || join(exits, "\n") != join(want, "\n") {
+          fail(
+            "jobs \{jobs}: got exit \{r.code}: "
+              + join(exits, "\n")
+              + "\n"
+              + r.err,
+          )
+        }
+      }
+    }
+    const text = runWith(
+      ["check", a, deep, b],
+      [
+        { name: "VL_JOBS", value: "1" },
+        { name: "VL_SEED_STACK", value: "default" },
+      ],
+    )
+    if text.code != 70 || !text.err.includes("while compiling " + deep) {
+      fail("want the banner to name deep.vl, got \{text.code}: " + text.err)
     }
   },
 )

@@ -85,6 +85,16 @@ fn is_bypass(k: &str) -> bool {
         || k.ends_with("_DUMP")
 }
 
+/// Whether an observing variable is set that prints rows per compile, which a pool's workers
+/// would interleave or repeat.
+pub fn printing_rows() -> bool {
+    let quiet = ["VL_TEST_TRACE", "VL_FAULT_INJECT", "VL_CHECK_KEEP_MODULES"];
+    std::env::vars_os().any(|(k, _)| {
+        let k = k.to_string_lossy();
+        is_bypass(&k) && !quiet.contains(&&*k)
+    })
+}
+
 /// What decides whether a printed error carries a backtrace: keyed, since a stored refusal's
 /// text is printed through one.
 const BACKTRACE_VARS: &[&str] = &["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"];
