@@ -21,7 +21,8 @@ from the record, since telling takes a write, an identity compare or a host.
 A write the copy would miss. `compiler/ir_rec_writes.vl:recWritesNote` notes the two nodes that
 write a field and the calls of every body, and closes the writes over the calls: `recWrites`
 answers for a body and everything it may run. The scan runs even where the plan cannot, since
-[`flat-lists`](flat-lists.md) asks it too, and before it has run every record counts as written. What may run a function no node names comes from
+[`flat-lists`](flat-lists.md) asks it too, and before it has run every record counts as written.
+What may run a function no node names comes from
 `compiler/ir_effect.vl:irRhsEffect`, an exhaustive `match`, so a new kind must be classified. Only
 a record its one definition makes may be split where its heap is written, since no other name
 reaches it. A type and those it extends count as one heap, since a write through one reaches a
@@ -41,7 +42,7 @@ and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`). On
 statement returns is left as it is, so a tail call stays one, and an `if`'s value at type `null`
 waits on the stack as in any other body. The local an `if`'s or a `match`'s value waits in has the
 type its frame opens at (`compiler/ir_lower.vl:outOpenedAt`), which for a map of functions its rep
-need not name.
+need not name. An arm site's frame has a type with no row, so its rep names it.
 
 ## Relation to other pages
 
