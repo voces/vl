@@ -1,6 +1,6 @@
 # VL Repository Cleanup, Soundness & Native-Readiness Master Plan
 
-This document is the authoritative in-repo execution plan for reducing repository bloat (`102k -> <6k` tracked files), shrinking the compiler (`576k -> ~420k` LOC), eliminating multi-producer soundness bugs, and establishing a target-agnostic Logical IR ready for direct native machine-code generation (`docs/internals/native-backend-design.md`).
+This document is the authoritative in-repo execution plan for reducing repository bloat (`102k -> <6k` tracked files), shrinking the compiler (from 576k LOC), eliminating multi-producer soundness bugs, and establishing a target-agnostic Logical IR ready for direct native machine-code generation (`docs/internals/native-backend-design.md`).
 
 It is **owner-locked** under `.github/CODEOWNERS`. Workers and the Integrator execute the work orders below under [`AGENTS.md`](../../AGENTS.md), [`integrator.md`](integrator.md), and [`worker.md`](worker.md).
 
@@ -48,7 +48,7 @@ These three refinements preserve VL's core identity (**maximal type inference + 
 
 Each work order names its prerequisites. A work order, or one of its steps, starts once those have landed. The integrator keeps one queue ordered by dependency and fills each free lane with the next chapter that rewrites no function a live one owns. The headings below group related work orders.
 
-**Size.** The files these work orders delete, with what only they reach, leave about 422,000 to 429,000 lines before replacement code. Most of what remains is the language itself: the checker is about 208,000 lines and seldom decides the same thing twice, so going much lower means dropping a feature, not removing duplication.
+**Size.** The files these work orders delete, with what only they reach, leave about 422,000 to 429,000 lines before replacement code. Getting well below that takes a smaller design, not these deletions alone.
 
 **Order.** WO-2.2 is the critical path. WO-2.1 and the closure calls of WO-2.3 follow its third stage, `wasmEmit.vl` goes after those, and WO-2.4 goes last. WO-3.3 and WO-5.1 run beside all of it.
 
