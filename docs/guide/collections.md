@@ -133,7 +133,7 @@ end, and the compiler warns about that shape. [Loops](loops.md) covers labels an
 A walk checks the list's length on every step, so an element pushed during the walk is
 visited, and a `pop` ends the walk early.
 
-## Read-only lists
+## Read-only lists and maps
 
 `readonly T[]` is a view of a list that cannot write to it. Passing a `T[]` where a
 `readonly T[]` is wanted costs nothing; it is the same list. A view at a wider element type, as
@@ -152,7 +152,10 @@ print(total(circles)) // prints 1
 * A view is shallow. `xs[0].r = 2` is allowed, and every holder of the list sees it.
 * A `readonly T[]` never converts back to `T[]`.
 
-## A list does not widen on its own
+`readonly {[K]: V}` and `readonly Set<T>` are the same kind of view of a map or a set. They
+refuse `m[k] = v`, `set`, `add`, `delete` and `clear`. A `readonly Set<T>` takes only a `Set<T>`.
+
+## A list or map does not widen on its own
 
 An `i32[]` is not an `f64[]` or an `(i32 | null)[]`. Changing how elements are stored needs a
 copy, and a hidden copy would stop sharing writes with the original. So you make the copy,
@@ -167,6 +170,26 @@ print(scaled[1] + wide[0]) // prints 3
 
 The one exception is a read-only view, which is safe to widen because nothing writes through
 it. That is why `total` above accepts a `Circle[]` for a `readonly Shape[]`.
+
+Maps follow the same rule. A `{[string]: string}` is not a `{[string]: string | null}`, but
+it can be read as one:
+
+```vl
+function filled(m: readonly {[string]: string | null}): i32 {
+  let n = 0
+  for v in m.values() {
+    if v != null { n += 1 }
+  }
+  return n
+}
+const names: {[string]: string} = Map()
+names["a"] = "Ada"
+print(filled(names)) // prints 1
+```
+
+An `i32` is stored differently from an `i32 | null`, so a map of one is not viewed as a map of the
+other. Build the map at the wider type instead. Viewing a map of `i32` as `f64`, as a list can be,
+is not built yet.
 
 ## Spread and rest parameters
 

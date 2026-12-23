@@ -258,10 +258,12 @@ import {
   TyUnion,
   TyVar,
   cUserTypes,
+  listMutableTwin,
   mapKeyOwed,
-  mkArrayTy,
   mkArrayViewTy,
+  mkMapOf,
   mkNullableTy,
+  mkViewTy,
   nhInnerOpen,
   objFieldType,
   primNameStr,
@@ -319,8 +321,6 @@ import { arrElemNameRaw } from "./tyname"
 import { collectRetValues } from "./check_nj_join"
 
 export {
-  shapeAdaptMapShared,
-  shapeAdaptMapSharedSet,
   shapeAdaptNestedCopy,
   shapeAdaptNestedCopySet,
   shapeAdaptRecField,
@@ -1843,16 +1843,6 @@ function objDroppedObjFields(
   }
   return out
 }
-// The growable list over the same element as `ty` (a `readonly T[]` gives `T[]`), so a hint
-// naming a source's declaration never proposes a view the source is then written through.
-export function listMutableTwin(ty: i32): i32 {
-  const t = tyAt(ty)
-  if t is TyArray {
-    if t.aRead == 1 { return mkArrayTy(tyElemOf(t)) }
-  }
-  return ty
-}
-
 // The type to declare a delivered source at so it needs no widening: the destination with its
 // outer `| null` and `readonly` taken off, since the source is a non-null value built to be
 // written (`readonly f64[] | null` gives `f64[]`).
@@ -1870,7 +1860,7 @@ export function containerCopyGapWhy(): string {
     + "view, and none is made for a union member's list reached with no delivery of its own."
 }
 
-// `dst` with every list that pairs with a list of `src` made a view, through `| null`; any
+// `dst` with every list or map that pairs with one of `src` made a view, through `| null`; any
 // other type is kept as it stands. -1 only for a hole.
 export function viewifyLists(src: i32, dst: i32, depth: i32): i32 {
   if src < 0 || dst < 0 || src >= T.tys.length || dst >= T.tys.length {
@@ -1899,8 +1889,14 @@ export function viewifyLists(src: i32, dst: i32, depth: i32): i32 {
       }
       return dst
     }
+    TyMap => {
+      const sm = tyAt(sIn)
+      if !(sm is TyMap) { return dst }
+      const v = viewifyLists(tyValOf(sm), tyValOf(d), depth - 1)
+      return if v < 0 { -1 } else { mkViewTy(mkMapOf(d, tyKeyOf(d), v)) }
+    }
     // No other destination has a view spelling; it is kept as it stands.
-    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {
       return dst
     }
   }
