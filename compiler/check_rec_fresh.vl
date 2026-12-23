@@ -2,7 +2,7 @@
 // aliases and calls, whether such a binding is ever reassigned, and what else may hold it.
 // Does not import the checker.
 import { sparseGet } from "./sparse_table"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   ArrayLit,
   BinExpr,
@@ -48,6 +48,7 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { nonNulTyOf } from "./tyquery"
 import {
   TyArray,
+  TyMap,
   tyAt,
   tyFieldTyOf,
   tyIsFuncArena,
@@ -1093,6 +1094,13 @@ export function recCallHeld(c: i32, within: i32[]): boolean {
   cwIxBuild()
   const n = nodeAt(c)
   const known = if n is Call { cwCalleeDeclOf(n.callFn) } else { -1 }
+  // An empty `Map()` or `Set()` is a fresh value.
+  if n is Call && n.callArgs.length == 0 && identDeclOf(n.callFn) < 0 {
+    const ctor = if n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { null }
+    if ctor is Ident && (ctor.identName == "Map" || ctor.identName == "Set") {
+      return false
+    }
+  }
   const fd = if known >= 0 { known } else { recInferredFnOf(c) }
   const fn = if fd >= 0 && !i32ListHas(within, fd) { nodeAt(fd) } else { null }
   const rets: i32[] = []
@@ -1162,9 +1170,11 @@ function recUsesKeep(d: i32, at: i32, within: i32[]): boolean {
     const u = cwIxNode[ow.row]
     const a = nodeAt(u)
     if cwIxKind[ow.row] == CW_OCC_ASG {
+      const p = if a is BinExpr { nodeAt(parenPeelIx(a.binLeft)) } else { null }
       if !(a is BinExpr)
-        || nodeAt(parenPeelIx(a.binLeft)) is Ident
-        || !recIsScalar(a.binRight) {
+        || p is Ident
+        || !recIsScalar(a.binRight)
+        || p is Index && !recIsScalar(p.idxIndex) {
         return true
       }
     } else if cwIxKind[ow.row] == CW_OCC_USE
@@ -1182,23 +1192,35 @@ function recReturns(x: i32): boolean {
   return k == CW_UP_RET || k == CW_UP_TAIL
 }
 
+// The list, map and set methods that keep nothing of their receiver but what `get` answers.
+const REC_OPEN_METHODS = ["push", "set", "get", "has", "add", "delete"]
+
 // Whether the consumer of `x`, a name or a place in it, may keep a record: not a comparison, a
-// scalar read, or a push of unheld values.
+// scalar read or store, or a list, map or set method given unheld values.
 function recReadKeeps(x: i32, within: i32[]): boolean {
   const k = if cwIxReadCovered(x) { cwIxUpKind[x] } else { -1 }
+  if k == CW_UP_ASG_LHS {
+    const a = nodeAt(cwIxUp[x])
+    return !(a is BinExpr) || !recIsScalar(a.binRight)
+  }
   if k != CW_UP_OBJ { return k != CW_UP_CMP && k != CW_UP_IS }
   const m = cwIxUp[x]
   const n = nodeAt(m)
   const s = recNodeTy(x)
-  const isList = s >= 0 && tyAt(s) is TyArray
+  const st = if s >= 0 { tyAt(s) } else { null }
+  const holds = st is TyArray || st is TyMap
   const name = if n is Member { n.memProp } else { "" }
-  if isList && name == "push" && cwIxUpKind[m] == CW_UP_CALLEE {
-    const c = nodeAt(cwIxUp[m])
-    return !(c is Call)
-      || cwCalleeDeclOf(c.callFn) >= 0
-      || c.callArgs.length != 1
-      || recValueHeld(c.callArgs[0], within)
+  if holds
+    && strListHas(REC_OPEN_METHODS, name)
+    && cwIxUpKind[m] == CW_UP_CALLEE {
+    const cx = cwIxUp[m]
+    const c = nodeAt(cx)
+    if !(c is Call) || cwCalleeDeclOf(c.callFn) >= 0 { return true }
+    for a in c.callArgs {
+      if recValueHeld(a, within) { return true }
+    }
+    return name == "get" && !recIsScalar(cx) && recReadKeeps(cx, within)
   }
-  const place = if isList { n is Index || name == "length" } else { tyFieldTyOf(s, name) >= 0 }
+  const place = if holds { n is Index || name == "length" } else { tyFieldTyOf(s, name) >= 0 }
   return !place || !recIsScalar(m) && recReadKeeps(m, within)
 }

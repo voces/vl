@@ -49,6 +49,7 @@ const BASELINE = "scripts/late-demands-baseline.txt"
 const GAP_BASELINE = "scripts/set-gaps-baseline.txt"
 const WRITER = "vl run scripts/late-demands.vl -- --write-baseline"
 const PREFIX = "[late] "
+const CHUNK = 50
 
 // One file's late count, the declarations it minted late and its fnrep re-type rows.
 type Row = {
@@ -60,8 +61,9 @@ type Row = {
 }
 
 // The text `vl check --codegen` prints under `$VL_LATE_DEMANDS=1` for `paths`: the `.vl` files
-// under them dealt round-robin to `$JOBS` (default 4) processes, which print per file, so the
-// split changes no row.
+// under them in chunks of 50, run `$JOBS` (default 4) at a time, which print per file, so the
+// split changes no row. The last paths go first: `tests/vl` holds the suites that import the
+// compiler, one of which takes longer than every other chunk.
 function checkText(paths: string[], seed: string): string {
   const fargs = [
     "-c",
@@ -77,30 +79,21 @@ function checkText(paths: string[], seed: string): string {
   const root = trim(decodeUtf8Lossy(mk.stdout))
   const jv = getEnv("JOBS")
   const jobs = if jv is string { parseI32(jv) ?? 4 } else { 4 }
-  const lists: string[][] = []
-  let k = 0
-  while k < jobs { lists.push([]); k = k + 1 }
-  k = 0
-  for f in files {
-    if f == "" { continue }
-    lists[k % jobs].push(f)
-    k = k + 1
-  }
   const names: string[] = []
-  k = 0
-  for l in lists {
-    if l.length == 0 { continue }
-    const name = "\{root}/\{k}.list"
-    writeTextFile(name, join(l, "\n") + "\n")
+  let end = files.length
+  while end > 0 {
+    const start = if end > CHUNK { end - CHUNK } else { 0 }
+    const name = "\{root}/\{names.length}.list"
+    writeTextFile(name, join(files.slice(start, end), "\n") + "\n")
     names.push(name)
-    k = k + 1
+    end = start
   }
   writeTextFile("\{root}/jobs", join(names, "\n") + "\n")
   const x = runProgram(
     "sh",
     fanOutArgv(
       "\{root}/jobs",
-      toString(names.length),
+      toString(jobs),
       [
         "sh",
         "-c",

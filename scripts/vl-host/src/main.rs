@@ -98,7 +98,8 @@ fn seed_unloaded(e: Error) -> ! {
     eprintln!("Error: {e:#}");
     eprintln!(
         "vl: the command line is read by the compiler seed, which did not load — restore it with \
-         `scripts/refresh-compiler.sh --allow-refetch` in a checkout, or reinstall vl"
+         `scripts/refresh-compiler.sh --allow-refetch` in a checkout; elsewhere, download a `vl` \
+         with its compiler inside from https://github.com/voces/vl/releases/tag/vl-latest"
     );
     std::process::exit(EXIT_FAILED);
 }

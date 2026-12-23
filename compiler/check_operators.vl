@@ -434,6 +434,7 @@ import {
   fsbNoteStore,
   ifArmsJoin,
   oerPrintJudge,
+  refuseOpenElemAt,
   refuseOpenElemDeferred,
   voidValueSlotErr,
 } from "./check_node_rules"
@@ -1004,7 +1005,9 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   }
   const asgOk = asgFits
     && !writeLeavesLoopEntry(n.binLeft, asgLitRhsTy(ix, asgLt, rt))
-  if !asgOk {
+  if asgLt < 0 && !asgOk {
+    refuseOpenElemAt(n.binLeft, "this writes into", ix)
+  } else if !asgOk {
     if asgFits || asgBarred || (asgDcl >= 0 && writeBarredByLoop(n.binLeft)) {
       writeBarredErr(placeKeyOf(n.binLeft), ix)
     } else {
@@ -1077,9 +1080,8 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       if asgHole is TyVar {
         noteCastClobber(asgHole.tvName + "." + asgTgt.identName)
       }
-      const rtT = tyAt(rt)
-      let rhsNullable = false
-      if rtT is TyNullable { rhsNullable = true }
+      const rtT = if rt >= 0 { tyAt(rt) } else { null }
+      const rhsNullable = rtT is TyNullable
       const rhsNonNull = !rhsNullable && !isNullTy(rt) && rt >= 0
       const asgCt = tyAt(asgCur)
       if asgCt is TyNullable {
@@ -1238,6 +1240,12 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // instead of re-checking, so a diagnostic inside the receiver subtree isn't reported twice.
     let arrTy0 = elabLiveTyOf(tgt.idxArr)
     if arrTy0 < 0 { arrTy0 = checkNodeHook(tgt.idxArr) }
+    // Which rules a store follows, and which narrowings it ends, are the receiver's to say, so
+    // one into an element no write has typed yet is refused.
+    if arrTy0 < 0 {
+      refuseOpenElemAt(tgt.idxArr, "this writes into", ix)
+      return TY_ERR
+    }
     // In a type arm, a receiver of the arm's subject is the arm's pattern, read-only (T9.11).
     if arrTy0 >= 0 && tyAt(arrTy0) is TyVar {
       const gw = tpGradualRecv(arrTy0, OP_INDEX_SET, ix)

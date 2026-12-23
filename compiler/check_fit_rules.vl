@@ -16,6 +16,7 @@ import {
   cwDeclAssigned,
   cwIxCoveredLen,
   cwIxCovers,
+  cwIxParentOf,
   cwIxReadCovered,
   cwRunsOncePerBind,
 } from "./check_write_scan"
@@ -370,7 +371,7 @@ import {
 } from "./check_obj_shape"
 import { exprIsCollCtorCall, parenPeelIx } from "./check_places"
 import { rcwMembersOf } from "./check_rcw"
-import { recAdDeclAgrees, recAdRecOf } from "./check_rec_adopt"
+import { recAdDeclAgrees, recAdRecOf, recAdRepeats } from "./check_rec_adopt"
 import {
   recAdPass,
   recAdPinInit,
@@ -517,6 +518,7 @@ import {
   TY_I32,
   TY_I64,
   TY_NULL,
+  TY_OPEN,
   TY_VOID,
   TyArray,
   TyErr,
@@ -2771,7 +2773,7 @@ export function recAdCloseEdges() {
   let i = 0
   while i < recAdPass.decl.length {
     const d = recAdPass.decl[i]
-    if recAdDeclAgrees(i) {
+    if !recAdRepeats(i) && recAdDeclAgrees(i) {
       // A map stored into a `Map()` binding is no own-type delivery, so its values are read from
       // the stores, as the map rule follows a chain of them.
       const w = recAdPass.whole[i]
@@ -6149,11 +6151,11 @@ function recRepWider(narrow: i32, wide: i32): boolean {
 
 // The function declaration whose body holds node `x`, or -1.
 export function recEnclosingFn(x: i32): i32 {
-  let cur = if x >= 0 && cwIxCovers(x) { cwIxParent[x] } else { -1 }
+  let cur = cwIxParentOf(x)
   let guard = 0
   while cur >= 0 && cur < P.nodes.length && guard < 4096 {
     if nodeAt(cur) is FuncDecl { return cur }
-    cur = if cwIxCovers(cur) { cwIxParent[cur] } else { -1 }
+    cur = cwIxParentOf(cur)
     guard = guard + 1
   }
   return -1
@@ -9940,6 +9942,18 @@ export function objLitUndeclaredErr(
   dT: i32,
   through: string,
 ) {
+  const s = tyAt(sT)
+  const d = tyAt(dT)
+  const open = if d is TyObj && i32ListHas(d.objFieldTypes, TY_OPEN) { dT } else if s is TyObj && i32ListHas(s.objFieldTypes, TY_OPEN) { sT } else { -1 }
+  if open >= 0 {
+    return tErr(
+      "a record here is "
+        + tyToStr(open)
+        + ", where `_` is an element of a list whose type "
+        + "is not decided yet; annotate the list",
+      at,
+    )
+  }
   return tErr(
     "this object literal sets "
       + objDroppedFieldList(sT, dT)
@@ -10410,7 +10424,8 @@ export function joinNumTaken(x: i32, dst: i32): i32 {
 function joinNumberOf(arms: i32[], tys: i32[], es: i32[]): i32 {
   let inner = false
   for a in arms {
-    if nodeIsValueJoin(cwPeel(joinArmTail(a))) { inner = true }
+    const tail = joinArmTail(a)
+    if tail >= 0 && nodeIsValueJoin(cwPeel(tail)) { inner = true }
   }
   if inner { innerJoinsSettle(arms.map(joinArmTail)) }
   const ts: i32[] = []
@@ -12617,7 +12632,7 @@ function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
   if !(d is TyObj) { return false }
   let fns = 0
   for ft in d.objFieldTypes {
-    if tyAt(nonNullTy(ft)) is TyFunc {
+    if ft >= 0 && tyAt(nonNullTy(ft)) is TyFunc {
       if tyHasHole(ft) || !fnTyOverScalars(nonNullTy(ft)) { return false }
       fns = fns + 1
     }

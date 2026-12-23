@@ -45,7 +45,7 @@
 #   SELF_COMPILE_BASE_LIVE_KIB=<kib>               # that base's peak live set (else the baseline's)
 #   SELF_COMPILE_BASE_ALLOCS=<n>                   # that base's allocation count (else the baseline's)
 #   SELF_COMPILE_BASE_ALLOC_BYTES=<bytes>          # that base's allocated field bytes (else the baseline's)
-#   SELF_COMPILE_BASE_SEED=<wasm>                  # that base's fixpoint seed, saving its two rebuilds
+#   SELF_COMPILE_BASE_SEED=<wasm>                  # that base's fixpoint seed, saving its first rebuild
 #   SELF_COMPILE_BASE_TRUST_CACHE=1                # take the base's fixpoint and readings from a cached entry
 #   SELF_COMPILE_EMIT=<file>                       # on a pass, write the candidate's readings there (scripts/early-base-status.sh)
 #
@@ -91,15 +91,18 @@ trap '[ -z "$BASE_BG" ] || wait "$BASE_BG" 2>/dev/null; rm -rf "$WORK"' EXIT
 # cannot move.
 # The allocation census of seed $1 compiling $SRC, run from the checkout $2 (its compiler/ and
 # std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
-# $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
+# $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row). One census runs at
+# a time: beside a fueled build of the candidate and one of the base, a second overruns 16 GiB.
 ROOT=$(pwd)
 ALLOC_CENSUS="${ALLOC_CENSUS:-$(realpath "$VL") run $ROOT/scripts/alloc-census.vl --}"
 alloc_of() {
   local seed="$1" dir="$2" err="${3:-$WORK/ac.err}" vl row n b
   vl=$(realpath "$VL")
+  until mkdir "$WORK/census.lock" 2> /dev/null; do sleep 1; done
   # shellcheck disable=SC2086
   row=$(cd "$dir" && VL="$vl" timeout 900 $ALLOC_CENSUS \
-    --json --no-same-output --self "$seed" "$SRC" 2> "$err" | tail -1) || return 1
+    --json --no-same-output --self "$seed" "$SRC" 2> "$err" | tail -1) || { rmdir "$WORK/census.lock"; return 1; }
+  rmdir "$WORK/census.lock"
   n=$(printf '%s' "$row" | sed -n 's/.*"total_count":\([0-9][0-9]*\).*/\1/p')
   b=$(printf '%s' "$row" | sed -n 's/.*"total_bytes":\([0-9][0-9]*\).*/\1/p')
   [ -n "$n" ] && [ -n "$b" ] || return 1
@@ -109,7 +112,7 @@ alloc_of() {
 CAND_ALLOC_PID=$!
 
 # THE BASE'S MEASUREMENT RUNS BESIDE THE CANDIDATE'S: when no
-# reading of the base is to be had from its commit status, the base's three rebuilds are the last
+# reading of the base is to be had from its commit status, the base's rebuilds are the last
 # job of the run, and they need nothing from the candidate. They are single-threaded after their
 # JIT, so they start here and are collected where the grade needs them; every reading is a count,
 # which load does not move.
@@ -121,7 +124,7 @@ CAND_ALLOC_PID=$!
 # THE CACHE is keyed by that fixpoint seed's hash with the base's tree, $SRC and this host, and an
 # entry is read only while its stored seed is that seed byte for byte: a seed from another lineage
 # fixes the same tree at other bytes and other fuel. $SELF_COMPILE_BASE_SEED (the base's fixpoint)
-# skips rebuilding it; otherwise rungs 1 and 2 build it every run and only the fueled rung caches.
+# skips rebuilding it; otherwise rung 1 builds it every run and only the fueled rebuild caches.
 # A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
 BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
 bf_key() { # <tree> <seed>
@@ -141,7 +144,7 @@ bf_lookup() { # <tree>
   return 1
 }
 base_fuel() {
-  local ref="$1" tree key cache dir fix
+  local ref="$1" tree key cache dir fix climb=0 census built counted am a1 a2
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
   dir="$WORK/base"; mkdir -p "$dir"
   # std/ too, which the census reads an import from; a base without one archives none.
@@ -155,45 +158,54 @@ base_fuel() {
   elif [ "${SELF_COMPILE_BASE_TRUST_CACHE:-0}" = 1 ] && fix=$(bf_lookup "$tree"); then
     echo "base $ref: its fixpoint and readings from cache entry $(basename "$(dirname "$fix")")" >&2
   else
-    # Rung 1: this seed builds the base compiler; rung 2: that builds itself, the base's own codegen.
+    # Rung 1: this seed builds the base compiler. The fueled rebuild below proves it the base's
+    # fixpoint, or, when this tree's codegen differs from the base's, builds the next rung to try.
     # A rung that fails names itself and the tail of what it printed, so the fallback below
     # is never silent about why there was no base to grade against.
     ( cd "$dir" || exit 1
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2> "$WORK/rung.err" \
-        || { echo "base $ref: rung 1 (this seed builds the base compiler) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; }
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b2.wasm" --compiler "$WORK/b1.wasm" > /dev/null 2> "$WORK/rung.err" \
-        || { echo "base $ref: rung 2 (the base compiler builds itself) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; } ) || return 1
-    fix="$WORK/b2.wasm"
+      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2> "$WORK/rung.err" ) \
+      || { echo "base $ref: rung 1 (this seed builds the base compiler) failed:" >&2; head -n 20 "$WORK/rung.err" >&2; return 1; }
+    fix="$WORK/b1.wasm"; climb=1
   fi
-  key=$(bf_key "$tree" "$fix") || return 1
-  cache="$BF_ROOT/$key"
-  # An entry from before the memory readings has no live set: measured again. One from before the
-  # allocation readings takes its census alone.
-  if [ -s "$cache/fuel" ] && [ -s "$cache/live" ]; then
-    if cmp -s "$cache/seed.wasm" "$fix"; then
-      if [ ! -s "$cache/allocs" ]; then
-        local am; am=$(alloc_of "$fix" "$dir") || return 1
-        read -r am1 am2 <<< "$am"; echo "$am1" > "$cache/allocs"; echo "$am2" > "$cache/alloc_bytes"
+  while :; do
+    key=$(bf_key "$tree" "$fix") || return 1
+    cache="$BF_ROOT/$key"
+    # An entry from before the memory readings has no live set: measured again. One from before the
+    # allocation readings takes its census alone.
+    if [ -s "$cache/fuel" ] && [ -s "$cache/live" ]; then
+      if cmp -s "$cache/seed.wasm" "$fix"; then
+        if [ ! -s "$cache/allocs" ]; then
+          am=$(alloc_of "$fix" "$dir") || return 1
+          read -r a1 a2 <<< "$am"; echo "$a1" > "$cache/allocs"; echo "$a2" > "$cache/alloc_bytes"
+        fi
+        echo "$(cat "$cache/fuel") $(cat "$cache/live") $(cat "$cache/allocs") $(cat "$cache/alloc_bytes")"; return 0
       fi
-      echo "$(cat "$cache/fuel") $(cat "$cache/live") $(cat "$cache/allocs") $(cat "$cache/alloc_bytes")"; return 0
+      echo "base $ref: cache entry $key holds another seed; measured again" >&2
     fi
-    echo "base $ref: cache entry $key holds another seed; measured again" >&2
-  fi
-  # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
-  ( cd "$dir" || exit 1
-    VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/base-warm.wasm" --compiler "$fix" > /dev/null 2>&1
-    VL_FUEL=1 VL_GC_STATS=1 \
-      timeout 900 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
-      > /dev/null 2> "$WORK/bt" ) \
-    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
-  cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
+    # Fueled: the fixpoint builds the base compiler again, which is the base's L2, with its
+    # allocation census beside it (both are counts, which load does not move).
+    ( alloc_of "$fix" "$dir" "$WORK/ac.base.err" > "$WORK/ac.base" ) &
+    census=$!
+    built=0; counted=0
+    ( cd "$dir" || exit 1
+      VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/base-warm.wasm" --compiler "$fix" > /dev/null 2>&1
+      VL_FUEL=1 VL_GC_STATS=1 \
+        timeout 900 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
+        > /dev/null 2> "$WORK/bt" ) || built=$?
+    wait "$census" || counted=$?
+    [ "$built" = 0 ] \
+      || { echo "base $ref: the fueled rebuild failed, rc $built:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+    cmp -s "$fix" "$WORK/b3.wasm" && break
+    [ "$climb" = 1 ] || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
+    climb=0; mv "$WORK/b3.wasm" "$WORK/b2.wasm"; fix="$WORK/b2.wasm"
+  done
   local f l; f=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/bt")
   l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
   [ -n "$f" ] && [ -n "$l" ] \
-    || { echo "base $ref: rung 3 printed no fuel or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
-  local am a1 a2; am=$(alloc_of "$fix" "$dir") \
-    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.err" >&2; return 1; }
-  read -r a1 a2 <<< "$am"
+    || { echo "base $ref: the fueled rebuild printed no fuel or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+  [ "$counted" = 0 ] \
+    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.base.err" >&2; return 1; }
+  read -r a1 a2 < "$WORK/ac.base"
   mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
     && echo "$l" > "$cache/live" \
     && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
