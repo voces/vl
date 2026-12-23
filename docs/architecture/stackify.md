@@ -40,9 +40,10 @@ Operands evaluated in a different order from the source, or a lowering that cann
   yields to the mark (`compiler/ir_lower.vl:irLHeldRow`).
 - **Builder:** emits only variable and immediate operands; a valued `if` (a boxed `??` is one) is
   always the right-hand side of its own `let`. It defines every target (a call's receiver and
-  callee, an assignment's place) before the operands that follow it (spec E10.1); a target whose
-  reader writes it after them is held in a local of its own, as a late push's receiver is
-  (`compiler/ir_build.vl:pushLateRhs`, `compiler/ir_build.vl:pushRhs`).
+  callee, an assignment's place) before the operands that follow it (spec E10.1). A list
+  operation reads its receiver more than once, so that is a variable: the one it names, or a local
+  of its own (`compiler/ir_build.vl:listRecv`), which a later operand assigning the name also
+  takes (`compiler/ir_build.vl:listRecvPast`).
 
 ## Status and gaps
 
@@ -58,16 +59,6 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 - **Legacy tails re-read temps.** A legacy writer that re-derives a temp from its definition
   keeps it at its use on the next try (`compiler/ir_lower.vl:tempsRetry`). Deleted when those tails
   are IR-owned.
-- **A push decides its receiver's local from the source.** `compiler/ir_lower_ref.vl:lowerPush`
-  picks the variable's own local (`listOpRecvHeld`) or a late push (`exprPopBits`) from the
-  argument rather than the plan; a receiver the builder holds in a local of its own, ahead of a
-  value that assigns the variable (`lpRecvHeld`), overrides the first, and
-  `compiler/ir_build.vl:pushRhs` predicts that pick (`listOpRecvHeldPlan`) to decide whether to hold
-  the receiver. Both are deleted when `lowerPush` reads `lpV` in every branch.
-- **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
-  restates that a push sets the receiver it takes from the stack into its stage slot at once
-  (`compiler/ir_lower.vl:stageListRecvTail`), so the valued statements' outs pending above a
-  staged receiver wait in their locals. Deleted by strict ANF, where the receiver is a variable.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
   where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.

@@ -220,13 +220,23 @@ import {
 import { identDeclOf, sidArrGet, sidArrPut, sidOfNode } from "./symbols"
 import { i32ListAt } from "./listutil"
 
-// The same rows for an un-annotated `let`/`const` whose initializer is a numeric literal or a list
+// One binding a mark table holds: its name, the depth of the frame declaring it, and its declaration
+// (the initializer in `check_ctn_lit_bind.vl`, -1 where no reader asks).
+export type BindMark = { name: string, depth: i32, decl: i32 }
+
+// The marks of un-annotated `let`/`const` bindings whose initializer is a numeric literal or a list
 // of them, with its declaration. A mismatch whose value reads one of these names the declaration
 // and the annotation that would fix it; the note is appended at the end of the check
 // (`numLitNotesApply`).
-export let numLitBindDepth: i32[] = []
-export let numLitBindName: string[] = []
-export let numLitBindDecl: i32[] = []
+let numLitBinds: BindMark[] = []
+
+export function numLitBindsReset() { return numLitBinds = [] }
+
+export function numLitBindsAny(): boolean { return numLitBinds.length > 0 }
+
+export function numLitBindsPopTo(depth: i32) {
+  return bindMarkPopTo(numLitBinds, depth)
+}
 
 // Pending notes: the diagnostic's index and raw message, the note, and the declaration it names.
 export let nlnDiag: i32[] = []
@@ -263,36 +273,29 @@ export let nlCmpdTgt = -1
 // Record `name` in a depth-tagged mark table at `depth`. The shared half of every such table:
 // a sparse row per marked binding, so an unmarked program pays one length test.
 export function bindMarkPush(
-  depths: i32[],
-  names: string[],
+  rows: BindMark[],
   name: string,
   depth: i32,
+  decl: i32,
 ) {
-  depths.push(depth)
-  names.push(name)
+  rows.push({ name: name, depth: depth, decl: decl })
   return 0
 }
 
 // Drop the rows the scope just popped retired. `T.frames` has already shrunk, so a row recorded
 // at a depth the chain has dropped is gone with its binding.
-export function bindMarkPopTo(depths: i32[], names: string[], depth: i32) {
-  while depths.length > 0 {
-    if depths[depths.length - 1] < depth { return 0 }
-    depths.pop()
-    names.pop()
-  }
+export function bindMarkPopTo(rows: BindMark[], depth: i32) {
+  while rows.length > 0 && rows[rows.length - 1].depth >= depth { rows.pop() }
   return 0
 }
 
 // Mark the binding `name` declared by `decl` at `depth` when `letDeclIsUnannotNumLit` holds.
 export function markNumLitBinding(name: string, depth: i32, decl: i32) {
   if !letDeclIsUnannotNumLit(decl) { return 0 }
-  bindMarkPush(numLitBindDepth, numLitBindName, name, depth)
-  numLitBindDecl.push(decl)
-  return 0
+  return bindMarkPush(numLitBinds, name, depth, decl)
 }
 
-// The literal bindings in scope, depth-tagged as `numLitBindDepth` is, each row naming its
+// The literal bindings in scope, depth-tagged as `numLitBinds` is, each row naming its
 // candidate; and apart from them the ones whose type the solve wrote.
 export let lbiBindDepth: i32[] = []
 export let lbiBindName: string[] = []
@@ -302,8 +305,8 @@ let lbiBindSid: i32[] = []
 // The newest row per name, by the name's interned id (-1 for none).
 export let lbiBindTop: i32[] = []
 export let lbiNameSeen: boolean[] = []
-export let lbiPinnedDepth: i32[] = []
-export let lbiPinnedName: string[] = []
+let lbiPinned: BindMark[] = []
+export function lbiPinnedAny(): boolean { return lbiPinned.length > 0 }
 // How many deliveries into a scalar destination read a binding whose type the solve wrote.
 export let lbiPinnedReads = 0
 // The candidates declared this pass, by index: the declaration, the type its literal defaults
@@ -459,8 +462,7 @@ export function lbiReset() {
   lbiBindSid = []
   lbiBindTop = []
   lbiNameSeen = []
-  lbiPinnedDepth = []
-  lbiPinnedName = []
+  lbiPinned = []
   lbiCandOf = Map()
   lbiCands = []
   lbiDef = []
@@ -510,7 +512,7 @@ export function lbiMark(name: string, depth: i32, decl: i32, ty: i32) {
     let ann = -1
     if n.letType >= 0 {
       if lbiIsSynth(n.letType, decl) {
-        return bindMarkPush(lbiPinnedDepth, lbiPinnedName, name, depth)
+        return bindMarkPush(lbiPinned, name, depth, decl)
       }
       if !lbiNumTy(ty) { return 0 }
       ann = ty
@@ -546,7 +548,8 @@ export function lbiMark(name: string, depth: i32, decl: i32, ty: i32) {
     lbiBindPrev.push(sidArrGet(lbiBindTop, sid))
     lbiBindSid.push(sid)
     sidArrPut(lbiBindTop, sid, lbiBindName.length)
-    bindMarkPush(lbiBindDepth, lbiBindName, name, depth)
+    lbiBindDepth.push(depth)
+    lbiBindName.push(name)
     lbiBindCand.push(c)
   }
   return 0
@@ -581,10 +584,7 @@ export function lbiLitOf(c: i32): i32 {
 
 // Drop the rows of the scopes at `depth` and deeper.
 export function lbiPopTo(depth: i32) {
-  const pl = lbiPinnedDepth.length
-  if pl > 0 && lbiPinnedDepth[pl - 1] >= depth {
-    bindMarkPopTo(lbiPinnedDepth, lbiPinnedName, depth)
-  }
+  bindMarkPopTo(lbiPinned, depth)
   while (
     lbiBindDepth.length > 0
     && lbiBindDepth[lbiBindDepth.length - 1] >= depth
@@ -1502,18 +1502,13 @@ export let nluAtoms = 1
 // Does a row of this table name the binding the read `ix` of `name` resolves to? The depth
 // pairing is what makes it exact under shadowing: an inner binding that records nothing still
 // answers false, because `identDepthOf` names its own frame and no row carries that depth.
-export function bindMarkHas(
-  depths: i32[],
-  names: string[],
-  ix: i32,
-  name: string,
-): boolean {
-  if names.length == 0 { return false }
+export function bindMarkHas(rows: BindMark[], ix: i32, name: string): boolean {
+  if rows.length == 0 { return false }
   const d = identDepthOf(ix, name)
   if d < 0 { return false }
-  let i = names.length - 1
+  let i = rows.length - 1
   while i >= 0 {
-    if names[i] == name && depths[i] == d { return true }
+    if rows[i].name == name && rows[i].depth == d { return true }
     i = i - 1
   }
   return false
@@ -1565,15 +1560,13 @@ export function lbiTreeReads(ix: i32, depth: i32): boolean {
 // Does the arithmetic tree at `ix` read a binding whose type the solve wrote? Its type may have
 // come from the very annotation it is delivered to, so that annotation is not redundant.
 export function lbiReadsPinned(ix: i32): boolean {
-  if lbiPinnedName.length == 0 { return false }
+  if lbiPinned.length == 0 { return false }
   const leaves: i32[] = []
   lbiTreeLeaves(ix, leaves, 0)
   for l in leaves {
     const n = nodeAt(l)
     if n is Ident {
-      if bindMarkHas(lbiPinnedDepth, lbiPinnedName, l, n.identName) {
-        return true
-      }
+      if bindMarkHas(lbiPinned, l, n.identName) { return true }
     } else if lbiFieldsPinned(l) || lbiElemsPinned(l) {
       return true
     }
@@ -2607,32 +2600,18 @@ export function lbiOperandRow(c: i32, self: i32, other: i32, at: i32) {
 
 // The declaration of the numeric-literal binding the read `ix` of `name` resolves to, or -1.
 export function numLitDeclOf(ix: i32, name: string): i32 {
-  return bindMarkDeclOf(
-    numLitBindDepth,
-    numLitBindName,
-    numLitBindDecl,
-    ix,
-    name,
-  )
+  return bindMarkDeclOf(numLitBinds, ix, name)
 }
 
-// The declaration a row of the table `depths`/`names`/`decls` records for the binding the read
-// `ix` of `name` resolves to, or -1. Paired by depth as `ctnLitInitOf` is, so shadowing holds.
-export function bindMarkDeclOf(
-  depths: i32[],
-  names: string[],
-  decls: i32[],
-  ix: i32,
-  name: string,
-): i32 {
+// The declaration `rows` marks for the binding the read `ix` of `name` resolves to, or -1. Paired
+// by depth as `bindMarkHas` is, so shadowing holds.
+export function bindMarkDeclOf(rows: BindMark[], ix: i32, name: string): i32 {
+  if rows.length == 0 { return -1 }
   const d = identDepthOf(ix, name)
   if d < 0 { return -1 }
-  let i = names.length - 1
-  while i >= 0 && depths[i] >= d {
-    if depths[i] == d && names[i] == name {
-      if i < decls.length { return decls[i] }
-      return -1
-    }
+  let i = rows.length - 1
+  while i >= 0 && rows[i].depth >= d {
+    if rows[i].depth == d && rows[i].name == name { return rows[i].decl }
     i = i - 1
   }
   return -1

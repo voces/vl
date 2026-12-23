@@ -179,8 +179,8 @@ map-only rule beside a list rule would be two producers of one fact.
   (`LIST_OPEN_CAP`), all of which the element row replaces ([empty literals](#how-it-works)),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
-  map), `compiler/ir_build.vl:mapFind` (a read's entry) and `compiler/ir_build.vl:mapEntryVal` (the
-  value at it), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep),
+  map), `compiler/ir_build.vl:mapFind` and `compiler/ir_build.vl:listFind` (the entry a map
+  read, a list `.get` or a `.pop` finds) and `compiler/ir_build.vl:entryVal` (the value at it), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep),
   and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
   `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).

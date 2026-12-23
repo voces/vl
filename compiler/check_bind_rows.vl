@@ -56,26 +56,8 @@ import {
   nodeAt,
   nodeChildren,
   tailValueLeaves,
-  tokCol,
-  tokLine,
 } from "./ast"
-import {
-  nodeLastTok,
-  nodeSpanEndTok,
-  nodeStartTok,
-  tokFirstLineEndCol,
-} from "./fmt_util"
-import {
-  isvalCol,
-  isvalEnd,
-  isvalLine,
-  isvalLit,
-  isvalMsg,
-  isvalName,
-  isvalTok,
-  isvalType,
-} from "./check_state"
-import { i32ListAt, strListHas, strListIndexOf } from "./listutil"
+import { i32ListAt, i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { ctnLitBindPopTo, ctnLitBindReset } from "./check_ctn_lit_bind"
 import {
@@ -104,6 +86,7 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
+import { findingAdd, findingNewTok, isTestRows } from "./check_findings"
 import { demangleName } from "./check_suggest"
 import { fnDeclIx } from "./check_write_scan"
 import {
@@ -115,6 +98,7 @@ import {
   tyTvsAmong,
 } from "./tyquery"
 import {
+  BindMark,
   bindMarkDeclOf,
   bindMarkHas,
   bindMarkPopTo,
@@ -142,9 +126,8 @@ import {
   nlnText,
   nlnUse,
   nlnWant,
-  numLitBindDecl,
-  numLitBindDepth,
-  numLitBindName,
+  numLitBindsPopTo,
+  numLitBindsReset,
   numLitFnNote,
 } from "./check_num_lit_state"
 import { nodeArrayElemTyIx, nodeTyIxOf } from "./check_node_tys"
@@ -155,93 +138,136 @@ import { cstrOwnerTop } from "./check_cstr_rows"
 import { lpValTy } from "./check_null_holes"
 import { valueTailLeaves } from "./check_num_adopt"
 
-// The collapsed-binding marks: bindings whose declared type dropped a subsumed literal
-// arm, and function declarations whose declared return did. Read at an `is <literal>` to decide
-// whether the test is a tag test or a value compare. Depth-tagged sparse rows: `popScope` drops
-// the rows it retires, and a read pairs the row's depth with `identDepthOf`, so shadowing works.
-let collBindDepth: i32[] = []
-
-let collBindName: string[] = []
-
-// The `FuncDecl` nodes whose return annotation collapsed. Module-scoped rather than
-// depth-tagged: a decl node is unique for the whole program, and pass 1 hoists every top-level
-// signature before any body runs, so a forward call is already covered.
-let collRetFnNodes: i32[] = []
-
-// The un-annotated object-literal bindings: names a `let`/`const` binds, with no type
-// annotation, to an object literal. The nested-width-pair exemption asks which binding a source
-// name resolves to, and only a scope answers that; a whole-arena name scan takes an unrelated
-// function's binding. Depth-tagged sparse rows, read through `identDepthOf` exactly like `collBind`.
-let objLitBindDepth: i32[] = []
-
-let objLitBindName: string[] = []
-
-// The same rows for an un-annotated `let`/`const` whose initializer is a lambda with no return
-// annotation: a function-value mismatch reading the name finds the lambda through them.
-let fnLitBindDepth: i32[] = []
-
-let fnLitBindName: string[] = []
-
-let fnLitBindDecl: i32[] = []
-
-// The token a node-anchored FINDING starts at: the node's first token, else its last, since a
-// node minted after parsing owns no start. `-1` when it has neither, which drops the finding
-// rather than placing it where the author wrote nothing. The raise family's
-// `tErrPushNodeSpan` takes the same two rungs, for the same reason.
-export function findingStartTok(ix: i32) {
-  const first = nodeStartTok(ix)
-  if first >= 0 { return first }
-  return nodeLastTok(ix)
+// A generic function value written to a marked binding, as the owner of its deferred constraints: a
+// written generic's declaration, else the body the write stands in.
+type FsbOwner = {
+  decl: i32,  // the marked binding's declaration
+  fn: i32,    // the owner
+  ty: i32,    // the function type written
+  rhs: i32[], // the nodes of its writes, adapted at a call that passes another type
 }
 
-// That finding's 0-based exclusive end column: the node's last token on the start line, so the
-// span covers the construct the message names. Degrades to `tk`'s own end.
-export function findingEndCol(ix: i32, tk: i32) {
-  const end = nodeSpanEndTok(ix)
-  if end >= 0 { return tokFirstLineEndCol(end) }
-  return tokFirstLineEndCol(tk)
+// A call through a marked binding with what it bound, so each owner's constraints are re-asked there.
+export type FsbCall = {
+  ix: i32,
+  decl: i32,
+  used: i32, // the owner whose constraints the call itself asked
+  who: string,
+  hNames: string[],
+  hNo: i32[],
+  hNode: i32[],
+  argTys: i32[],
+  asked: i32, // how many owner rows it has re-asked
 }
 
-export function isvalReset() {
-  isvalLine = []
-  isvalCol = []
-  isvalEnd = []
-  isvalTok = []
-  isvalName = []
-  isvalType = []
-  isvalLit = []
-  isvalMsg = []
-  collBindDepth = []
-  collBindName = []
-  objLitBindDepth = []
-  objLitBindName = []
+// What a generic call bound: the type-variable names the callee's signature rides and the arena
+// type each is bound to. Every non-speculative check of the call overwrites the names and types.
+type CallBind = {
+  ix: i32,
+  names: string[],
+  tys: i32[],
+  // The types its arguments are built at where record adoption builds one at another record than
+  // its type: the instance's rep, beside `tys`; [] where adoption recorded none.
+  reps: i32[],
+  // A held binding inside a literal argument binds a moved type variable at its own type: the
+  // arguments are built at two records for it, so the instance keeps its own types while each
+  // argument is pinned at its rep.
+  mixed: boolean,
+  // The rep types are the instance's own: a declared type parameter binds at the storage row it
+  // moves to, and a moved hole only where every parameter it types hands its value on
+  // (`cbaParamRepTransparent`), so its body's reads stay at the binding.
+  keyed: boolean,
+  // Every binding the reps move comes from an argument delivered as a closure, so the call never
+  // hands the set's id over (`cbaRowDelivered`).
+  delivered: boolean,
+}
+
+// What a body check bound over a callee's type variables (the declared ones, then its holes; one a
+// parameter names but nothing binds is `never`), with the callee (-1 when none is known: a call
+// through a function value stays open). One row per (node, path, sub). A re-check never writes it;
+// the instance closure substitutes through it.
+type InstVec = {
+  ix: i32,
+  path: i32,
+  sub: i32,
+  callee: i32,
+  names: string[],
+  tys: i32[],
+}
+
+// What the checker records about bindings and generic calls, emptied per pass. The mark tables hold
+// one row per marked binding of an open scope: `popScope` drops the rows it retires, and a read
+// pairs a row's depth with `identDepthOf`, so shadowing works.
+type BindTables = {
+  // Bindings whose declared type dropped a subsumed literal arm, read at an `is <literal>` to
+  // decide whether the test is a tag test or a value compare.
+  collapsed: BindMark[],
+  // `FuncDecl` nodes whose return annotation did. A decl node is unique for the program, and pass 1
+  // hoists every top-level signature before any body runs, so a forward call is covered.
+  collapsedRets: i32[],
+  // Un-annotated bindings of an object literal, which the nested-width-pair exemption asks for.
+  objLits: BindMark[],
+  // Un-annotated bindings of a lambda with no return annotation: a function-value mismatch reading
+  // the name finds the lambda through them.
+  fnLits: BindMark[],
+  // Un-annotated `let`s of a generic function or an un-annotated lambda. Each keeps that generic
+  // type, so a concrete function written to it is refused with the annotation that would let the
+  // binding hold one.
+  fsb: BindMark[],
+  // Writes to a module binding above its declaration, which wait for it.
+  fsbPends: { name: string, ix: i32, ty: i32 }[],
+  fsbOwners: FsbOwner[],
+  // A marked binding copied into another (`let k2 = k`, `k2 = k`), by declaration: a call through
+  // the copy re-asks the owner rows of the binding it copies.
+  fsbCopies: { dst: i32, src: i32 }[],
+  fsbCalls: FsbCall[],
+  callBinds: CallBind[],
+  // A call node's row of `callBinds`, and a node's rows of `instVecs`.
+  callBindRow: {[i32]: i32},
+  instVecs: InstVec[],
+  instVecRows: {[i32]: i32[]},
+  // A literal argument a hole parameter's demand retyped at its call: the type the instance pins
+  // that parameter at, by argument node.
+  holeLitPin: {[i32]: i32},
+  // Literal argument nodes a forwarder handed on through another call's hole parameter: a demand
+  // moved out with one is that literal's, delivered at the caller's hole.
+  holeLitMoved: {[i32]: boolean},
+  // The type a delivered-keyed call's build gives a node where the checker's is another (the call,
+  // and each field read off it): one layout, which emit reads where it reads a node's type.
+  builtAtKey: {[i32]: i32},
+  // The calls whose type variables joined over numeric widening: their bind row, not an argument's
+  // own type, is what each instance binds.
+  callNumJoin: {[i32]: boolean},
+}
+
+function bindTablesNew(): BindTables {
+  return {
+    collapsed: [],
+    collapsedRets: [],
+    objLits: [],
+    fnLits: [],
+    fsb: [],
+    fsbPends: [],
+    fsbOwners: [],
+    fsbCopies: [],
+    fsbCalls: [],
+    callBinds: [],
+    callBindRow: Map(),
+    instVecs: [],
+    instVecRows: Map(),
+    holeLitPin: Map(),
+    holeLitMoved: Map(),
+    builtAtKey: Map(),
+    callNumJoin: Map(),
+  }
+}
+
+let bt: BindTables = bindTablesNew()
+
+export function bindTablesReset() {
+  bt = bindTablesNew()
   ctnLitBindReset()
-  numLitBindDepth = []
-  numLitBindName = []
-  numLitBindDecl = []
-  fnLitBindDepth = []
-  fnLitBindName = []
-  fnLitBindDecl = []
-  fsbReset()
-  callBindRow = Map()
-  callBindRep = Map()
-  callBindRepMixed = Map()
-  callBindRepKeyed = Map()
-  callBindRepDelivered = Map()
-  builtAtKey = Map()
-  callNumJoin = Map()
-  holeLitPin = Map()
-  holeLitMoved = Map()
-  callBind.ixs = []
-  callBind.names = []
-  callBind.tys = []
-  instVecRows = Map()
-  instVec.ixs = []
-  instVec.paths = []
-  instVec.subs = []
-  instVec.callees = []
-  instVec.names = []
-  instVec.tys = []
+  numLitBindsReset()
   nlnDiag = []
   nlnMsg = []
   nlnText = []
@@ -257,7 +283,6 @@ export function isvalReset() {
   nlWantTy = -1
   nlCmpdInner = -1
   nlCmpdTgt = -1
-  collRetFnNodes = []
   collapsedAliases = Map()
   annotCollapsed = Map()
   collapsedTy = -1
@@ -268,44 +293,35 @@ export function isvalReset() {
 // subsumed literal arm. Called right after `declare`, so the depth it records is the frame
 // `identDepthOf` answers with at every use.
 export function markCollapsedBinding(name: string) {
-  return bindMarkPush(collBindDepth, collBindName, name, T.frames.length - 1)
+  return bindMarkPush(bt.collapsed, name, T.frames.length - 1, -1)
 }
 
 // Did `name` resolve to a binding whose declared type collapsed?
 function bindingCollapsed(ix: i32, name: string) {
-  return bindMarkHas(collBindDepth, collBindName, ix, name)
+  return bindMarkHas(bt.collapsed, ix, name)
 }
 
 // Mark the binding just declared at `depth` as un-annotated with an object-literal initializer.
 // The module hoist records its globals at depth 0 before any body is checked, so a body that
 // reads a global declared later resolves it the same way straight-line code does.
 export function markObjLitBinding(name: string, depth: i32) {
-  return bindMarkPush(objLitBindDepth, objLitBindName, name, depth)
+  return bindMarkPush(bt.objLits, name, depth, -1)
 }
 
 // Did `name` resolve to an un-annotated object-literal binding?
 function bindingIsObjLit(ix: i32, name: string) {
-  return bindMarkHas(objLitBindDepth, objLitBindName, ix, name)
+  return bindMarkHas(bt.objLits, ix, name)
 }
 
 // Drop the marks the scope just popped retired, for every depth-tagged table at once.
 export function collBindPopTo(depth: i32) {
   lbiPopTo(depth)
-  bindMarkPopTo(collBindDepth, collBindName, depth)
-  bindMarkPopTo(objLitBindDepth, objLitBindName, depth)
+  bindMarkPopTo(bt.collapsed, depth)
+  bindMarkPopTo(bt.objLits, depth)
   ctnLitBindPopTo(depth)
-  // Tested inline: a module-level literal keeps this table non-empty in nearly every scope.
-  const nl = numLitBindDepth.length
-  if nl > 0 && numLitBindDepth[nl - 1] >= depth {
-    bindMarkPopTo(numLitBindDepth, numLitBindName, depth)
-    while numLitBindDecl.length > numLitBindName.length { numLitBindDecl.pop() }
-  }
-  const fl = fnLitBindDepth.length
-  if fl > 0 && fnLitBindDepth[fl - 1] >= depth {
-    bindMarkPopTo(fnLitBindDepth, fnLitBindName, depth)
-    while fnLitBindDecl.length > fnLitBindName.length { fnLitBindDecl.pop() }
-  }
-  return fsbPopTo(depth)
+  numLitBindsPopTo(depth)
+  bindMarkPopTo(bt.fnLits, depth)
+  return bindMarkPopTo(bt.fsb, depth)
 }
 
 // ── literal-binding inference ──────────────────────────────────────────────────────────────
@@ -313,38 +329,7 @@ export function collBindPopTo(depth: i32) {
 // such a `const` is its literal at every read (spec T2.5). A moved `let` is re-checked with its
 // type written as its annotation.
 
-// A `let` whose un-annotated initializer is a generic function or an un-annotated lambda
-// keeps that generic type, so a concrete function written to it is refused with
-// the annotation that would make the binding hold one. Rows are depth-tagged like `fnLitBind`; a
-// write to a module binding above its declaration waits for the declaration in `fsbPend*`.
-export let fsbDepth: i32[] = []
-
-export let fsbName: string[] = []
-
-export let fsbRowDecl: i32[] = []
-export function fsbRowDeclPush(v: i32) { return fsbRowDecl.push(v) }
-
-export let fsbPendName: string[] = []
-export function fsbPendNamePush(v: string) { return fsbPendName.push(v) }
-
-export let fsbPendIx: i32[] = []
-export function fsbPendIxPush(v: i32) { return fsbPendIx.push(v) }
-
-export let fsbPendTy: i32[] = []
-export function fsbPendTyPush(v: i32) { return fsbPendTy.push(v) }
-
-// The per-call binding column: what each generic call bound, by call node, as the type-variable
-// names the callee's signature rides and the arena type each is bound to. Every non-speculative
-// check of the call overwrites its row, so a re-check pass's answer stands; `initChecker` empties it.
-let callBindRow: {[i32]: i32} = Map()
-
-type CallBindCols = { ixs: i32[], names: string[][], tys: i32[][] }
-const callBind: CallBindCols = { ixs: [], names: [], tys: [] }
-
-// The instance vector: what a body check bound over a callee's type variables (the declared
-// ones, then its holes; one a parameter names but nothing binds is `never`), with the callee (-1
-// when none is known: a call through a function value stays open). One row per (node, path, sub).
-// A re-check never writes it; the instance closure substitutes through it.
+// What made an instance vector's row (`InstVec.path`).
 export const IV_CALL = 0
 export const IV_UFCS = 1
 // `sub` is the lambda handed to the hole parameter; `ix` is the call handing it.
@@ -355,25 +340,6 @@ export const IV_FSB = 3
 export const IV_DECL = 4
 // `ix` is a call through a function set; `sub` the member it hands its arguments to (STORE B2c).
 export const IV_SET_CALL = 5
-
-let instVecRows: {[i32]: i32[]} = Map()
-
-type InstVecCols = {
-  ixs: i32[],
-  paths: i32[],
-  subs: i32[],
-  callees: i32[],
-  names: string[][],
-  tys: i32[][],
-}
-const instVec: InstVecCols = {
-  ixs: [],
-  paths: [],
-  subs: [],
-  callees: [],
-  names: [],
-  tys: [],
-}
 
 export function instVecNote(
   ix: i32,
@@ -394,20 +360,18 @@ export function instVecNote(
   }
   const r = instVecFind(ix, path, sub)
   if r >= 0 {
-    instVec.callees[r] = callee
-    instVec.names[r] = nm
-    instVec.tys[r] = ty
+    const v = bt.instVecs[r]
+    v.callee = callee
+    v.names = nm
+    v.tys = ty
     return 0
   }
-  const rows = instVecRows[ix] ?? []
-  rows.push(instVec.ixs.length)
-  instVecRows[ix] = rows
-  instVec.ixs.push(ix)
-  instVec.paths.push(path)
-  instVec.subs.push(sub)
-  instVec.callees.push(callee)
-  instVec.names.push(nm)
-  instVec.tys.push(ty)
+  const rows = bt.instVecRows[ix] ?? []
+  rows.push(bt.instVecs.length)
+  bt.instVecRows[ix] = rows
+  bt.instVecs.push(
+    { ix: ix, path: path, sub: sub, callee: callee, names: nm, tys: ty },
+  )
   return 0
 }
 
@@ -431,30 +395,31 @@ export function instVecNoteNever(
 // Rebinds variable `i` of row `r` to `ty`: the type a delivery rebuilt its fresh arguments at
 // (`instVecDeliveryClose`, check_bind_adopt.vl).
 export function instVecSetTyAt(r: i32, i: i32, ty: i32) {
-  if r < 0 || r >= instVec.tys.length || i < 0 || i >= instVec.tys[r].length {
-    return 0
-  }
-  instVec.tys[r][i] = ty
+  if r < 0 || r >= bt.instVecs.length || i < 0 { return 0 }
+  const tys = bt.instVecs[r].tys
+  if i < tys.length { tys[i] = ty }
   return 0
 }
 
 // The row for (`ix`, `path`, `sub`), or -1 when the body check recorded none.
 export function instVecFind(ix: i32, path: i32, sub: i32): i32 {
-  const rows = instVecRows[ix] ?? []
-  for r in rows {
-    if instVec.paths[r] == path && instVec.subs[r] == sub { return r }
+  for r in instVecRowsOf(ix) {
+    const v = bt.instVecs[r]
+    if v.path == path && v.sub == sub { return r }
   }
   return -1
 }
 
-export function instVecCount(): i32 { return instVec.ixs.length }
+export function instVecCount(): i32 { return bt.instVecs.length }
 // The rows recorded at node `ix`, every path; a caller must not change the list.
-export function instVecRowsOf(ix: i32): i32[] { return instVecRows[ix] ?? [] }
-export function instVecIxAt(r: i32): i32 { return instVec.ixs[r] }
-export function instVecPathAt(r: i32): i32 { return instVec.paths[r] }
-export function instVecCalleeAt(r: i32): i32 { return instVec.callees[r] }
-export function instVecNamesAt(r: i32): string[] { return instVec.names[r] }
-export function instVecTysAt(r: i32): i32[] { return instVec.tys[r] }
+export function instVecRowsOf(ix: i32): i32[] {
+  return bt.instVecRows[ix] ?? []
+}
+export function instVecIxAt(r: i32): i32 { return bt.instVecs[r].ix }
+export function instVecPathAt(r: i32): i32 { return bt.instVecs[r].path }
+export function instVecCalleeAt(r: i32): i32 { return bt.instVecs[r].callee }
+export function instVecNamesAt(r: i32): string[] { return bt.instVecs[r].names }
+export function instVecTysAt(r: i32): i32[] { return bt.instVecs[r].tys }
 // `names`/`tys` onto `outN`/`outT`, then each type parameter of the declaration `fd` that a
 // parameter position names and they leave unbound, or bind only to a bare inference hole, as
 // `never`: no value has that type.
@@ -513,172 +478,156 @@ export function callBindNote(ix: i32, names: string[], tys: i32[]) {
     ty.push(tys[i])
     i = i + 1
   }
-  const r = callBindRow[ix] ?? -1
+  const r = callBindRowOf(ix)
   if r >= 0 {
-    callBind.names[r] = nm
-    callBind.tys[r] = ty
+    bt.callBinds[r].names = nm
+    bt.callBinds[r].tys = ty
     return 0
   }
-  callBindRow[ix] = callBind.names.length
-  callBind.ixs.push(ix)
-  callBind.names.push(nm)
-  callBind.tys.push(ty)
+  bt.callBindRow[ix] = bt.callBinds.length
+  bt.callBinds.push(
+    {
+      ix: ix,
+      names: nm,
+      tys: ty,
+      reps: [],
+      mixed: false,
+      keyed: false,
+      delivered: false,
+    },
+  )
   return 0
 }
 
-// A literal argument a hole parameter's demand retyped at its call, by argument node: the
-// type the instance pins that parameter at. Emptied with the bind rows.
-let holeLitPin: {[i32]: i32} = Map()
-
 export function holeLitPinSet(argIx: i32, ty: i32) {
-  holeLitPin[argIx] = ty
+  bt.holeLitPin[argIx] = ty
   return 0
 }
 
 // The type `holeLitPinSet` recorded for argument node `argIx`, or -1.
-export function holeLitPinOf(argIx: i32): i32 { return holeLitPin[argIx] ?? -1 }
-
-// Literal argument nodes a forwarder handed on through another call's hole parameter: a demand
-// moved out with one is that literal's, delivered at the caller's hole.
-let holeLitMoved: {[i32]: boolean} = Map()
+export function holeLitPinOf(argIx: i32): i32 {
+  return bt.holeLitPin[argIx] ?? -1
+}
 
 export function holeLitMovedSet(argIx: i32) {
-  holeLitMoved[argIx] = true
+  bt.holeLitMoved[argIx] = true
   return 0
 }
 
 export function holeLitMovedHas(argIx: i32): boolean {
-  return holeLitMoved[argIx] ?? false
+  return bt.holeLitMoved[argIx] ?? false
 }
 
 // Adds binding `name` = `ty` to call `ix`'s row, which binds `name` to nothing yet.
 export function callBindAdd(ix: i32, name: string, ty: i32) {
   if ix < 0 || callBindTyOf(ix, name) >= 0 { return 0 }
-  const r = callBindRow[ix] ?? -1
+  const r = bt.callBindRow[ix] ?? -1
   if r < 0 { return callBindNote(ix, [name], [ty]) }
-  callBind.names[r].push(name)
-  callBind.tys[r].push(ty)
+  bt.callBinds[r].names.push(name)
+  bt.callBinds[r].tys.push(ty)
   return 0
 }
 
 // Removes the binding of `name` from call `ix`'s row, where it has one.
 export function callBindDrop(ix: i32, name: string) {
-  const r = callBindRow[ix] ?? -1
+  const r = bt.callBindRow[ix] ?? -1
   if r < 0 { return 0 }
   const nm: string[] = []
   const ty: i32[] = []
   let i = 0
-  while i < callBind.names[r].length {
-    if callBind.names[r][i] != name {
-      nm.push(callBind.names[r][i])
-      ty.push(callBind.tys[r][i])
+  while i < bt.callBinds[r].names.length {
+    if bt.callBinds[r].names[i] != name {
+      nm.push(bt.callBinds[r].names[i])
+      ty.push(bt.callBinds[r].tys[i])
     }
     i = i + 1
   }
-  callBind.names[r] = nm
-  callBind.tys[r] = ty
+  bt.callBinds[r].names = nm
+  bt.callBinds[r].tys = ty
   return 0
 }
 
 // Rebinds `name` in call `ix`'s row to `ty`, adding it where the row binds it to nothing.
 export function callBindSet(ix: i32, name: string, ty: i32) {
-  const r = callBindRow[ix] ?? -1
+  const r = bt.callBindRow[ix] ?? -1
   if r < 0 { return callBindAdd(ix, name, ty) }
-  const j = strListIndexOf(callBind.names[r], name)
+  const j = strListIndexOf(bt.callBinds[r].names, name)
   if j < 0 { return callBindAdd(ix, name, ty) }
-  callBind.tys[r][j] = ty
+  bt.callBinds[r].tys[j] = ty
   return 0
 }
 
 // The bind rows in the order first recorded: row `r`'s call node, names and types.
-export function callBindCount(): i32 { return callBind.ixs.length }
-export function callBindIxAt(r: i32): i32 { return callBind.ixs[r] }
-export function callBindNamesAt(r: i32): string[] { return callBind.names[r] }
-export function callBindTysAt(r: i32): i32[] { return callBind.tys[r] }
-
-// Per row, the types its arguments are built at where record adoption builds one at another
-// record than its type: the instance's rep, beside the row's types. Emptied with the bind rows.
-let callBindRep: {[i32]: i32[]} = Map()
+export function callBindCount(): i32 { return bt.callBinds.length }
+export function callBindIxAt(r: i32): i32 { return bt.callBinds[r].ix }
+export function callBindNamesAt(r: i32): string[] {
+  return bt.callBinds[r].names
+}
+export function callBindTysAt(r: i32): i32[] { return bt.callBinds[r].tys }
 
 // Records row `r`'s rep types, parallel to its names.
 export function callBindRepTysSet(r: i32, tys: i32[]) {
-  callBindRep[r] = tys
+  bt.callBinds[r].reps = tys
   return 0
 }
 
 // Row `r`'s rep types, or [] where adoption recorded none.
-export function callBindRepTysAt(r: i32): i32[] { return callBindRep[r] ?? [] }
+export function callBindRepTysAt(r: i32): i32[] {
+  return if r < 0 || r >= bt.callBinds.length { [] } else { bt.callBinds[r].reps }
+}
 
-// Rows whose rep types move a type variable a held binding inside a literal argument binds at its
-// own type: the call's arguments are built at two records for it, so its instance keeps its own
-// types while each argument is pinned at its rep.
-let callBindRepMixed: {[i32]: boolean} = Map()
 export function callBindRepMixedSet(r: i32) {
-  callBindRepMixed[r] = true
+  bt.callBinds[r].mixed = true
   return 0
 }
 export function callBindRepMixedAt(r: i32): boolean {
-  return callBindRepMixed[r] ?? false
+  return r >= 0 && r < bt.callBinds.length && bt.callBinds[r].mixed
 }
 
-// Rows whose rep types are the instance's own: a declared type parameter binds at the storage row it
-// moves to, and a moved hole only where every parameter it types hands its value on
-// (`cbaParamRepTransparent`), so its body's reads stay at the binding.
-let callBindRepKeyed: {[i32]: boolean} = Map()
 export function callBindRepKeyedSet(r: i32) {
-  callBindRepKeyed[r] = true
+  bt.callBinds[r].keyed = true
   return 0
 }
 export function callBindRepKeyedAt(r: i32): boolean {
-  return callBindRepKeyed[r] ?? false
+  return r >= 0 && r < bt.callBinds.length && bt.callBinds[r].keyed
 }
 
-// Rows keyed at a delivered rep: every binding they move comes from an argument delivered as a
-// closure, so the call never hands the set's id over (`cbaRowDelivered`).
-let callBindRepDelivered: {[i32]: boolean} = Map()
 export function callBindRepDeliveredSet(r: i32) {
-  callBindRepDelivered[r] = true
+  bt.callBinds[r].delivered = true
   return 0
 }
 export function callBindRepDeliveredAt(r: i32): boolean {
-  return callBindRepDelivered[r] ?? false
+  return r >= 0 && r < bt.callBinds.length && bt.callBinds[r].delivered
 }
 
-// Per node: the type a delivered-keyed call's build gives it where the checker's is another (the
-// call, and each field read off it): one layout, which emit reads where it reads a node's type.
-let builtAtKey: {[i32]: i32} = Map()
 export function builtAtKeyNote(ix: i32, t: i32) {
-  builtAtKey[ix] = t
+  bt.builtAtKey[ix] = t
   return 0
 }
-export function builtAtKeyOf(ix: i32): i32 { return builtAtKey[ix] ?? -1 }
-
-// The calls whose type variables joined over numeric widening: their bind row, not an
-// argument's own type, is what each instance binds. Emptied with the bind rows.
-let callNumJoin: {[i32]: boolean} = Map()
+export function builtAtKeyOf(ix: i32): i32 { return bt.builtAtKey[ix] ?? -1 }
 
 export function callNumJoinNote(ix: i32) {
-  if ix >= 0 { callNumJoin[ix] = true }
+  if ix >= 0 { bt.callNumJoin[ix] = true }
   return 0
 }
 
 export function callNumJoined(ix: i32): boolean {
-  return callNumJoin[ix] ?? false
+  return bt.callNumJoin[ix] ?? false
 }
 
 // Call `ix`'s row, or -1 when it has none.
-export function callBindRowOf(ix: i32): i32 { return callBindRow[ix] ?? -1 }
+export function callBindRowOf(ix: i32): i32 { return bt.callBindRow[ix] ?? -1 }
 
 // Onto `nm`/`ty`, the allocation entries (`$al.<node>`) call `ix`'s row binds.
 export function callBindAllocsInto(ix: i32, nm: string[], ty: i32[]) {
-  const r = callBindRow[ix] ?? -1
+  const r = bt.callBindRow[ix] ?? -1
   if r < 0 { return 0 }
   let i = 0
-  while i < callBind.names[r].length {
-    const s = callBind.names[r][i]
+  while i < bt.callBinds[r].names.length {
+    const s = bt.callBinds[r].names[i]
     if s.length > 4 && s.slice(0, 4) == "$al." {
       nm.push(s)
-      ty.push(callBind.tys[r][i])
+      ty.push(bt.callBinds[r].tys[i])
     }
     i = i + 1
   }
@@ -687,52 +636,53 @@ export function callBindAllocsInto(ix: i32, nm: string[], ty: i32[]) {
 
 // Whether call `ix` has a row: a generic call some full check pass resolved.
 export function callBindHas(ix: i32): boolean {
-  return (callBindRow[ix] ?? -1) >= 0
+  return (bt.callBindRow[ix] ?? -1) >= 0
 }
 
 // The arena type call `ix` bound type variable `name` to, or -1 when it has no row or bound
 // nothing there.
 export function callBindTyOf(ix: i32, name: string): i32 {
-  const r = callBindRow[ix] ?? -1
+  const r = bt.callBindRow[ix] ?? -1
   if r < 0 { return -1 }
-  const nm = callBind.names[r]
+  const nm = bt.callBinds[r].names
   let i = 0
   while i < nm.length {
-    if nm[i] == name { return callBind.tys[r][i] }
+    if nm[i] == name { return bt.callBinds[r].tys[i] }
     i = i + 1
   }
   return -1
 }
 
-// The functions written to a marked binding, as the owners of their deferred constraints
-// (a written generic's declaration, else the body the write stands in), and every call through
-// such a binding with what it bound, so each owner's constraints are re-asked at that call.
-export let fsbOwnDecl: i32[] = []
+// ── Bindings of a generic function value ─────────────────────────────────────
 
-export let fsbOwnFn: i32[] = []
+// Whether an open scope marks any binding.
+export function fsbAny(): boolean { return bt.fsb.length > 0 }
 
-export let fsbOwnTy: i32[] = []
+export function fsbMarkAdd(name: string, depth: i32, decl: i32) {
+  return bindMarkPush(bt.fsb, name, depth, decl)
+}
 
-// Per owner row: the nodes of its writes, adapted at a call that passes another type.
-export let fsbOwnRhs: i32[][] = []
+export function fsbPendAdd(name: string, ix: i32, ty: i32) {
+  bt.fsbPends.push({ name: name, ix: ix, ty: ty })
+}
 
-// A marked binding copied into another (`let k2 = k`, `k2 = k`), by declaration: a call through
-// the copy re-asks the owner rows of the binding it copies.
-let fsbCopyDst: i32[] = []
-let fsbCopySrc: i32[] = []
+export function fsbPends(): { name: string, ix: i32, ty: i32 }[] {
+  return bt.fsbPends
+}
+
+export function fsbOwners(): FsbOwner[] { return bt.fsbOwners }
+
+export function fsbCalls(): FsbCall[] { return bt.fsbCalls }
 
 // Record that the marked binding `decl` holds what the marked binding read at `rhs` holds.
 // False when `rhs` reads no other marked binding.
 export function fsbNoteCopy(decl: i32, rhs: i32): boolean {
   const src = fsbDeclAtNode(rhs)
   if decl < 0 || src < 0 || src == decl { return false }
-  let i = 0
-  while i < fsbCopyDst.length {
-    if fsbCopyDst[i] == decl && fsbCopySrc[i] == src { return true }
-    i = i + 1
+  for c in bt.fsbCopies {
+    if c.dst == decl && c.src == src { return true }
   }
-  fsbCopyDst.push(decl)
-  fsbCopySrc.push(src)
+  bt.fsbCopies.push({ dst: decl, src: src })
   return true
 }
 
@@ -741,94 +691,24 @@ export function fsbNoteCopy(decl: i32, rhs: i32): boolean {
 export function fsbOwnerReaches(decl: i32, owner: i32, depth: i32): boolean {
   if decl == owner { return true }
   if depth > 8 { return false }
-  let i = 0
-  while i < fsbCopyDst.length {
-    if (
-      fsbCopyDst[i] == decl
-      && fsbOwnerReaches(fsbCopySrc[i], owner, depth + 1)
-    ) {
-      return true
-    }
-    i = i + 1
+  for c in bt.fsbCopies {
+    if c.dst == decl && fsbOwnerReaches(c.src, owner, depth + 1) { return true }
   }
   return false
-}
-
-export let fsbCallArgTys: i32[][] = []
-export function fsbCallArgTysPush(v: i32[]) { return fsbCallArgTys.push(v) }
-
-// Per call: how many owner rows it has re-asked, the ones known at its own check.
-export let fsbCallOwnN: i32[] = []
-export function fsbCallOwnNPush(v: i32) { return fsbCallOwnN.push(v) }
-export function fsbCallOwnNSetAt(k: i32, v: i32) { return fsbCallOwnN[k] = v }
-
-export let fsbCallIx: i32[] = []
-export function fsbCallIxPush(v: i32) { return fsbCallIx.push(v) }
-
-export let fsbCallDecl: i32[] = []
-export function fsbCallDeclPush(v: i32) { return fsbCallDecl.push(v) }
-
-export let fsbCallUsed: i32[] = []
-export function fsbCallUsedPush(v: i32) { return fsbCallUsed.push(v) }
-
-export let fsbCallWho: string[] = []
-export function fsbCallWhoPush(v: string) { return fsbCallWho.push(v) }
-
-export let fsbCallHNames: string[][] = []
-export function fsbCallHNamesPush(v: string[]) { return fsbCallHNames.push(v) }
-
-export let fsbCallHNo: i32[][] = []
-export function fsbCallHNoPush(v: i32[]) { return fsbCallHNo.push(v) }
-
-export let fsbCallHNode: i32[][] = []
-export function fsbCallHNodePush(v: i32[]) { return fsbCallHNode.push(v) }
-
-function fsbReset() {
-  fsbDepth = []
-  fsbName = []
-  fsbRowDecl = []
-  fsbPendName = []
-  fsbPendIx = []
-  fsbPendTy = []
-  fsbOwnDecl = []
-  fsbOwnFn = []
-  fsbOwnTy = []
-  fsbOwnRhs = []
-  fsbCopyDst = []
-  fsbCopySrc = []
-  fsbCallArgTys = []
-  fsbCallOwnN = []
-  fsbCallIx = []
-  fsbCallDecl = []
-  fsbCallUsed = []
-  fsbCallWho = []
-  fsbCallHNames = []
-  fsbCallHNo = []
-  fsbCallHNode = []
-  return 0
-}
-
-function fsbPopTo(depth: i32) {
-  const l = fsbDepth.length
-  if l > 0 && fsbDepth[l - 1] >= depth {
-    bindMarkPopTo(fsbDepth, fsbName, depth)
-    while fsbRowDecl.length > fsbName.length { fsbRowDecl.pop() }
-  }
-  return 0
 }
 
 // The declaration of the marked binding the name read at `ix` resolves to, or -1. A marked list
 // is reached only through an element, `fs[i]`, which stands for every function written to it.
 export function fsbDeclAtNode(ix: i32): i32 {
-  if fsbName.length == 0 || ix < 0 { return -1 }
+  if bt.fsb.length == 0 || ix < 0 { return -1 }
   const p = parenPeelIx(ix)
   const e = fsbElemBase(p)
   if e >= 0 {
-    const ld = bindMarkDeclOf(fsbDepth, fsbName, fsbRowDecl, e, identNameAt(e))
+    const ld = bindMarkDeclOf(bt.fsb, e, identNameAt(e))
     if ld >= 0 && fsbDeclIsList(ld) { return ld }
     return -1
   }
-  const d = bindMarkDeclOf(fsbDepth, fsbName, fsbRowDecl, p, identNameAt(p))
+  const d = bindMarkDeclOf(bt.fsb, p, identNameAt(p))
   if d >= 0 && fsbDeclIsList(d) { return -1 }
   return d
 }
@@ -887,13 +767,7 @@ export function fsbIsGeneric(ix: i32, ty: i32): boolean {
         if gn.fnTyParams.length > 0 { return true }
       }
     }
-    const d = bindMarkDeclOf(
-      fnLitBindDepth,
-      fnLitBindName,
-      fnLitBindDecl,
-      p,
-      n.identName,
-    )
+    const d = bindMarkDeclOf(bt.fnLits, p, n.identName)
     if d >= 0 {
       const l = nodeAt(d)
       if l is LetDecl { return fsbIsHoleLambda(parenPeelIx(l.letInit)) }
@@ -940,18 +814,13 @@ export function fsbNoteOwner(decl: i32, rhs: i32, rt: i32) {
   } else {
     return 0
   }
-  let i = 0
-  while i < fsbOwnDecl.length {
-    if fsbOwnDecl[i] == decl && fsbOwnFn[i] == o && fsbOwnTy[i] == rt {
-      fsbOwnRhs[i].push(rhs)
+  for w in bt.fsbOwners {
+    if w.decl == decl && w.fn == o && w.ty == rt {
+      w.rhs.push(rhs)
       return 0
     }
-    i = i + 1
   }
-  fsbOwnDecl.push(decl)
-  fsbOwnFn.push(o)
-  fsbOwnTy.push(rt)
-  fsbOwnRhs.push([rhs])
+  bt.fsbOwners.push({ decl: decl, fn: o, ty: rt, rhs: [rhs] })
   return 0
 }
 
@@ -964,8 +833,7 @@ export function markFnLitBinding(name: string, depth: i32, decl: i32) {
     const f = nodeAt(parenPeelIx(n.letInit))
     if f is FuncDecl {
       if f.fnName == "" && f.fnRet < 0 {
-        bindMarkPush(fnLitBindDepth, fnLitBindName, name, depth)
-        fnLitBindDecl.push(decl)
+        bindMarkPush(bt.fnLits, name, depth, decl)
       }
     }
   }
@@ -1062,13 +930,7 @@ function numLitFnFits(p: i32, wt: TyFunc): boolean {
     fd = identFnDeclOf(p)
     bind = fd
     if fd < 0 {
-      bind = bindMarkDeclOf(
-        fnLitBindDepth,
-        fnLitBindName,
-        fnLitBindDecl,
-        p,
-        name,
-      )
+      bind = bindMarkDeclOf(bt.fnLits, p, name)
       if bind < 0 || bind >= P.nodes.length { return false }
       const bn = nodeAt(bind)
       if bn is LetDecl { fd = parenPeelIx(bn.letInit) }
@@ -1151,43 +1013,34 @@ function numLitFnReturns(fd: i32): i32[] {
 export function markCollapsedRet(fnIx: i32) {
   if fnIx < 0 { return 0 }
   if fnRetCollapsed(fnIx) { return 0 }
-  collRetFnNodes.push(fnIx)
+  bt.collapsedRets.push(fnIx)
   return 0
 }
 
 export function fnRetCollapsed(fnIx: i32) {
-  if fnIx < 0 { return false }
-  let i = 0
-  while i < collRetFnNodes.length {
-    if collRetFnNodes[i] == fnIx { return true }
-    i = i + 1
-  }
-  return false
+  return fnIx >= 0 && i32ListHas(bt.collapsedRets, fnIx)
 }
 
-// Record the finding at an `is <literal>` whose operand's declared type collapsed.
-// `ix` is the `IsExpr` node; `name` the operand binding; `objTy` its (collapsed) type;
-// `lit` the tested spelling exactly as the author wrote it.
+// Record the finding at an `is <literal>` whose operand's declared type collapsed: a subsumed
+// literal arm collapses, so `string | "err"` is the type `string` and an `is "err"` on it compares
+// against ordinary data. `ix` is the `IsExpr` node; `name` the operand binding; `objTy` its
+// (collapsed) type; `lit` the tested spelling exactly as the author wrote it.
 function recordCollapsedIs(ix: i32, name: string, objTy: i32, lit: string) {
-  const tk = findingStartTok(ix)
+  const tk = findingNewTok(isTestRows(), ix)
   if tk < 0 { return 0 }
-  const t = tk
-  // An exact repeat (same anchor) is the re-check of one node, not a second finding — the
-  // de-duplication `recordDeadCoalesce` and `tErrCoded` both apply.
-  let i = 0
-  while i < isvalTok.length {
-    if isvalTok[i] == tk { return 0 }
-    i = i + 1
-  }
-  isvalLine.push(tokLine(t))
-  isvalCol.push(tokCol(t))
-  isvalEnd.push(findingEndCol(ix, tk))
-  isvalTok.push(tk)
-  isvalName.push(demangleName(name))
-  // User-facing (the finding's message quotes it) — the user render, not the raw one.
-  isvalType.push(tyToStrUser(objTy))
-  isvalLit.push(lit)
-  isvalMsg.push("")
+  findingAdd(
+    isTestRows(),
+    ix,
+    tk,
+    "collapsed-arm-value-test",
+    "`"
+      + demangleName(name)
+      + "` is `"
+      + tyToStrUser(objTy)
+      + "` — `is "
+      + lit
+      + "` is a value test (`==`) and cannot tell a failure from data; give the failure a distinguishable arm (`| null` or a struct)",
+  )
   return 0
 }
 
@@ -1572,7 +1425,7 @@ export function recordCollapsedIsAt(
   objTy: i32,
   chkTy: i32,
 ) {
-  if collBindName.length == 0 { return 0 }
+  if bt.collapsed.length == 0 { return 0 }
   if chkTy < 0 || objTy < 0 { return 0 }
   const ct = tyAt(chkTy)
   if !(ct is TyLit) { return 0 }
@@ -1607,13 +1460,3 @@ function isLitSpelling(sp: string): boolean {
   const c = sp[0]
   return c == '"' || c == '-' || (c >= '0' && c <= '9')
 }
-
-// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
-// the phase it is released at, and no post-build query reads it.
-export function phaseRelease_check_bind_rows(p: i32) {
-  if p != 6 { return }
-  // Release after check phase.
-  callBindRepMixed = Map()
-  return
-}
-// phase-life:end

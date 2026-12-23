@@ -15,11 +15,8 @@ import {
   P,
   i32ToStr,
   nodeAt,
-  tokCol,
-  tokLine,
   unwrapParen,
 } from "./ast"
-import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
 import { optPendingAt } from "./check_coal"
 import {
@@ -49,7 +46,13 @@ import {
 import { colAt, nodeTyIx } from "./check_node_tys"
 import { dJoinNode, dJoinTy } from "./check_tp_join"
 import { jwSetGenTokStart, jwTokIsGenerated } from "./check_sym_occ"
-import { findingEndCol, findingStartTok } from "./check_bind_rows"
+import {
+  findingAdd,
+  findingStartTok,
+  warnAt,
+  warnNewTok,
+  warnRows,
+} from "./check_findings"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {} from "./check_list_union"
 
@@ -377,13 +380,8 @@ export function recordDeadNonNull(
   subjTy: i32,
   declared: i32,
 ) {
-  const tk = findingStartTok(ix)
+  const tk = warnNewTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  for seen in rcoal.tok {
-    if seen == tk { return 0 }
-  }
-  const t = tk
   let subj = demangleMsg(placeKeyOf(subjIx))
   const ty = tyToStrUser(subjTy)
   let msg = ""
@@ -400,14 +398,7 @@ export function recordDeadNonNull(
       + ty
       + ", which has no `null` member, so `!` asserts nothing — drop it"
   }
-  rcoal.line.push(tokLine(t))
-  rcoal.col.push(tokCol(t))
-  rcoal.end.push(findingEndCol(ix, tk))
-  rcoal.tok.push(tk)
-  rcoal.ty.push(ty)
-  rcoal.code.push("dead-non-null-assertion")
-  rcoal.msg.push(msg)
-  rcoal.why.push("")
+  findingAdd(warnRows(), ix, tk, "dead-non-null-assertion", msg)
   return 0
 }
 
@@ -421,56 +412,37 @@ export function recordDeadNullTest(
   op: string,
   nulIx: i32,
 ) {
-  const tk = findingStartTok(ix)
+  const tk = warnNewTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk { return 0 }
-    i = i + 1
-  }
-  const t = tk
   let subj = demangleMsg(placeKeyOf(subjIx))
   if subj == "" { subj = "the value" }
   let always = "false"
   if op == "!=" { always = "true" }
-  rcoal.line.push(tokLine(t))
-  rcoal.col.push(tokCol(t))
-  rcoal.end.push(findingEndCol(ix, tk))
-  rcoal.tok.push(tk)
-  rcoal.ty.push(tyToStrUser(subjTy))
-  rcoal.code.push("dead-null-test")
   const nu = unwrapParen(nulIx)
   const nulLit = nu < 0 || nu >= P.nodes.length || nodeAt(nu) is NullLit
   const nulKey = demangleMsg(placeKeyOf(nulIx))
   const nul = if nulKey != "" { "`" + nulKey + "`" } else { "one side" }
+  let msg = "`"
+    + subj
+    + " "
+    + op
+    + " null` is always "
+    + always
+    + " here ("
+    + subj
+    + " is "
+    + tyToStrUser(subjTy)
+    + ")"
   if !nulLit {
-    rcoal.msg.push(
-      nul
-        + " is `null` here and the other side is "
-        + tyToStrUser(subjTy)
-        + ", so this `"
-        + op
-        + "` is always "
-        + always,
-    )
-    rcoal.why.push("")
-    return 0
-  }
-  rcoal.msg.push(
-    "`"
-      + subj
-      + " "
-      + op
-      + " null` is always "
-      + always
-      + " here ("
-      + subj
-      + " is "
+    msg = nul
+      + " is `null` here and the other side is "
       + tyToStrUser(subjTy)
-      + ")",
-  )
-  rcoal.why.push("")
+      + ", so this `"
+      + op
+      + "` is always "
+      + always
+  }
+  findingAdd(warnRows(), ix, tk, "dead-null-test", msg)
   return 0
 }
 
@@ -645,24 +617,13 @@ function nullOnlySubj(ix: i32, dflt: string): string {
 export function recordNullCoalesceLeft(ix: i32, left: i32) {
   // A `?.` chain on the left that drew, or is pending, its own warning says the result is `null`.
   const lp = parenPeelIx(left)
-  if findingAt(findingStartTok(left), "dead-optional-chain")
-    || optPendingAt(lp) {
+  if warnAt(findingStartTok(left), "dead-optional-chain") || optPendingAt(lp) {
     return 0
   }
   const msg = "this `??` always takes its default: "
     + nullOnlySubj(left, "its left operand")
     + " is only ever `null` here — use the default directly"
   return recordTestWarning(ix, "dead-coalesce-left", msg)
-}
-
-// Whether a finding of code `code` is recorded at token `tk`.
-function findingAt(tk: i32, code: string): boolean {
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk && rcoal.code[i] == code { return true }
-    i = i + 1
-  }
-  return false
 }
 
 // Records a warning of lint code `code` at node `ix`, once per token and code: a dead test,
@@ -683,39 +644,22 @@ export function recordTestWarningAt(
   // A code with no severity would be dropped by every reader: the table lists it first.
   if findingSeverity(code) == "" { return __trap__() }
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) || findingAt(tk, code) { return 0 }
-  const t = tk
-  rcoal.line.push(tokLine(t))
-  rcoal.col.push(tokCol(t))
-  rcoal.end.push(findingEndCol(ix, tk))
-  rcoal.tok.push(tk)
-  rcoal.ty.push("")
-  rcoal.code.push(code)
-  rcoal.msg.push(demangleMsg(msg))
-  rcoal.why.push("")
+  if jwTokIsGenerated(tk) || warnAt(tk, code) { return 0 }
+  findingAdd(warnRows(), ix, tk, code, demangleMsg(msg))
   return 0
 }
 
 // Record a `==` / `!=` whose operands are records holding a list: the compare walks every
 // element, which reads like an identity test and costs O(n). `path` names the list field.
 export function recordDeepRecordEq(ix: i32, ty: i32, path: string, op: string) {
-  const tk = findingStartTok(ix)
+  const tk = warnNewTok(ix)
   if tk < 0 { return 0 }
-  if jwTokIsGenerated(tk) { return 0 }
-  let i = 0
-  while i < rcoal.tok.length {
-    if rcoal.tok[i] == tk { return 0 }
-    i = i + 1
-  }
-  const t = tk
   const tyS = tyToStrUser(ty)
-  rcoal.line.push(tokLine(t))
-  rcoal.col.push(tokCol(t))
-  rcoal.end.push(findingEndCol(ix, tk))
-  rcoal.tok.push(tk)
-  rcoal.ty.push(tyS)
-  rcoal.code.push("deep-record-compare")
-  rcoal.msg.push(
+  findingAdd(
+    warnRows(),
+    ix,
+    tk,
+    "deep-record-compare",
     "`"
       + op
       + "` on `"
@@ -726,7 +670,6 @@ export function recordDeepRecordEq(ix: i32, ty: i32, path: string, op: string) {
       + path
       + "` fields directly when the element-wise compare is the intent",
   )
-  rcoal.why.push("")
   return 0
 }
 

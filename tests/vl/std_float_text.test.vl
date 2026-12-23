@@ -1,50 +1,34 @@
 // `std:fmt`'s f64 halves, `toString` over an f64 and `parseF64`, graded against the ECMAScript
 // oracle: `String(v)` is the shortest round-trip rendering of a double and `Number(s)` its
-// correctly rounded parse. The oracle's answers are pinned in `support/float_render.txt`
-// (`<bits><TAB><String(v)>` for 42 named classes then 5,000 xorshift64 patterns, regenerated here
-// by the same generator) and `support/float_parse.txt` (`<bits of Number(s)><TAB><s>`, with `~z~`
-// standing for a run of 900 zeros). `print(x)` against `x.toString()` needs the host, so that
-// case spawns `vl run`.
+// correctly rounded parse. The oracle's answers for the hard cases are rows of
+// `support/float_render.txt` (`<bits><TAB><String(v)>`, one per f64 class worth naming) and
+// `support/float_parse.txt` (`<bits of Number(s)><TAB><s>`, `~z~` standing for 900 zeros); for the
+// random ones they are pinned as digests. `print(x)` against `x.toString()` needs the host, so
+// that case spawns `vl run`.
 
 import { f64bits, f64fromBits } from "std:math"
 import { fail, it } from "std:test"
 import { parseF64, parseI64, toString } from "std:fmt"
 import { decodeUtf8Lossy } from "std:utf8"
-import { indexOfFrom, join, replaceAll, split, trim } from "std:str"
+import { indexOfFrom, join, replaceAll, split } from "std:str"
 import { ProcessOutput, runProgramWith } from "std:process"
 import { IoError, readTextFile } from "std:fs"
+import { nextBits, seedBits, wantDigests } from "./support/digest"
 import { env, scratchDir, writeIn } from "./support/harness"
 
-// Every f64 class worth naming as (high 32 bits, low 32 bits): the two zeros, both infinities, a
-// NaN, the smallest subnormal, the subnormal/normal boundary, the largest finite, the
-// positional/exponential switchover at 1e21 and 1e-7, and the classic hard literals.
-const SPECIAL_PAIRS = "0, 0, 2147483648, 0, 1072693248, 0, 3220176896, 0, 1071644672, 0, 1073217536, 0, 1073741824, 0, 1076101120, 0, 1079574528, 0, 1145772772, 3605196624, 1048238066, 2596056904, 1051772663, 2696277389, 1069128089, 2576980378, 1070176665, 2576980378, 1070805811, 858993459, 1070945621, 1431655765, 1152724226, 3353430774, 1128267776, 0, 1128267776, 0, 2146435071, 4294967295, 0, 1, 0, 2, 1048575, 4294967295, 1048576, 0, 1420970413, 630506365, 724303662, 3834512688, 2117592124, 2281731484, 27618847, 3271095129, 1142605114, 2114239706, 1146141508, 2395141640, 1106247680, 0, 1124887541, 640942080, 1128383353, 937459712, 1131820119, 2245566464, 1055193269, 2296604913, 1074340347, 1413754136, 1074118410, 2333366121, 1125957861, 76685261, 2146435072, 0, 4293918720, 0, 2146959360, 0, 4294443008, 1,"
-
-const SEED: i64 = 88172645463325252
 const RANDOM_VECTORS = 5000
 
-// One xorshift64 step over `seed`, the stream the fixture was generated from.
-let seed: i64 = SEED
-function nextBits(): i64 {
-  seed = seed ^ (seed << 13)
-  seed = seed ^ (seed >>> 7)
-  seed = seed ^ (seed << 17)
-  return seed
+// The bits a fixture's row starts with.
+function bitsOf(row: string[]): i64 {
+  const b = parseI64(row[0])
+  if b is null { fail("bad bits in a row: " + row[0]) }
+  return b
 }
 
 // The i64 bit patterns: the named classes, then `RANDOM_VECTORS` pseudo-random ones.
 function vectors(): i64[] {
-  const out: i64[] = []
-  const nums = split(SPECIAL_PAIRS, ",")
-  let i = 0
-  while i + 1 < nums.length {
-    const hi = parseI64(nums[i].trim())
-    const lo = parseI64(nums[i + 1].trim())
-    if hi is null || lo is null { fail("bad SPECIAL_PAIRS entry " + nums[i]) }
-    out.push((hi << 32) | lo)
-    i = i + 2
-  }
-  seed = SEED
+  const out = fixture("float_render.txt").map((row) => bitsOf(row))
+  seedBits()
   let n = 0
   while n < RANDOM_VECTORS {
     out.push(nextBits())
@@ -100,36 +84,29 @@ function report(what: string, bad: string[], total: i32) {
 // The spec claim: `x.toString()` is the ECMAScript `Number::toString` of `x`, character for
 // character, for every class of double.
 it("std:fmt: toString(f64) equals JS String(v) on every vector", () => {
-  const vs = vectors()
   const rows = fixture("float_render.txt")
-  if rows.length != vs.length {
-    fail(
-      "want "
-        + toString(vs.length)
-        + " pinned vectors, got "
-        + toString(rows.length),
-    )
-  }
+  const texts = vectors().map((b) => f64fromBits(b).toString())
   const bad: string[] = []
   let i = 0
-  while i < vs.length {
-    if rows[i][0] != toString(vs[i]) {
-      fail(
-        "vector "
-          + toString(i)
-          + ": the generator drifted from the fixture: "
-          + toString(vs[i])
-          + " vs "
-          + rows[i][0],
+  while i < rows.length {
+    if texts[i] != rows[i][1] {
+      bad.push(
+        "bits=" + rows[i][0] + " want=" + rows[i][1] + " got=" + texts[i],
       )
-    }
-    const got = f64fromBits(vs[i]).toString()
-    if got != rows[i][1] {
-      bad.push("bits=" + rows[i][0] + " want=" + rows[i][1] + " got=" + got)
     }
     i = i + 1
   }
-  report("toString disagrees with String(v)", bad, vs.length)
+  report("toString disagrees with String(v)", bad, rows.length)
+  wantDigests(
+    texts.slice(rows.length, texts.length),
+    500,
+    [
+      -1825001175570950588, -8486310526167982203, -8375133465054782727,
+      453715519809492223, -3594822535260406512, -8167237076006601206,
+      4405138628811643794, -811618174879388982, -238992421683378614,
+      -6248944011301552333,
+    ],
+  )
 })
 
 // The round trip, bit for bit, with the two exceptions the style forces: `-0` renders "0" so its
@@ -178,40 +155,29 @@ it(
 // an explicit precision walked upward because Rust's shortest formatter breaks decimal ties away
 // from even where ECMA-262 breaks them to even. Needs the host, so it spawns `vl run`.
 it("std:fmt: print(x) and toString(x) agree at every vector", () => {
-  const src = join(
-    [
-      "import { toString } from \"std:fmt\"",
-      "import { f64fromBits } from \"std:math\"",
-      "function mk(hi: i64, lo: i64): i64 { return (hi << 32) | lo }",
-      "const SPECIAL: i64[] = [" + SPECIAL_PAIRS + "]",
-      "let seed: i64 = " + toString(SEED),
-      "function nextBits(): i64 {",
-      "  seed = seed ^ (seed << 13)",
-      "  seed = seed ^ (seed >>> 7)",
-      "  seed = seed ^ (seed << 17)",
-      "  return seed",
-      "}",
-      "function emit(b: i64) {",
-      "  const x = f64fromBits(b)",
-      "  print(b.toString())",
-      "  print(x)",
-      "  print(x.toString())",
-      "}",
-      "let i = 0",
-      "while i + 1 < SPECIAL.length {",
-      "  emit(mk(SPECIAL[i], SPECIAL[i + 1]))",
-      "  i = i + 2",
-      "}",
-      "let n = 0",
-      "while n < " + toString(RANDOM_VECTORS) + " {",
-      "  emit(nextBits())",
-      "  n = n + 1",
-      "}",
-      "",
-    ],
-    "\n",
-  )
-  const entry = writeIn(scratchDir("std-float-text-print"), "probe.vl", src)
+  const named = fixture("float_render.txt").map((row) => row[0])
+  const digest = readTextFile("tests/vl/support/digest.vl")
+  if digest is IoError { fail("could not read digest.vl: " + digest.msg) }
+  const dir = scratchDir("std-float-text-print")
+  writeIn(dir, "digest.vl", digest)
+  const src = "import { parseI64, toString } from \"std:fmt\"
+import { f64fromBits } from \"std:math\"
+import { nextBits, seedBits } from \"./digest\"
+function emit(b: i64) {
+  const x = f64fromBits(b)
+  print(b.toString())
+  print(x)
+  print(x.toString())
+}
+for s in [\""
+    + join(named, "\", \"")
+    + "\"] { emit(parseI64(s) ?? 0) }
+seedBits()
+for _n in 0 until "
+    + toString(RANDOM_VECTORS)
+    + " { emit(nextBits()) }
+"
+  const entry = writeIn(dir, "probe.vl", src)
   const r = runProgramWith(
     env("VL_BIN"),
     ["run", entry, "--compiler", env("VL_COMPILER_WASM")],
@@ -226,7 +192,7 @@ it("std:fmt: print(x) and toString(x) agree at every vector", () => {
   }
   const lines = split(out, "\n")
   lines.pop()
-  if lines.length != 3 * (42 + RANDOM_VECTORS) {
+  if lines.length != 3 * (named.length + RANDOM_VECTORS) {
     fail("probe emitted " + toString(lines.length) + " lines")
   }
   const bad: string[] = []
@@ -241,6 +207,22 @@ it("std:fmt: print(x) and toString(x) agree at every vector", () => {
   }
   report("print(x) and toString(x) disagree", bad, lines.length / 3)
 })
+
+// A random decimal the grammar accepts: an optional sign, 1 to 25 digits, a point somewhere inside
+// them and, three times in four, an exponent from -345 to 344.
+function decimal(): string {
+  const draw = (n: i64): i32 => ((nextBits() >>> 1) % n) as% i32
+  let s = if draw(2) == 0 { "-" } else { "" }
+  const n = 1 + draw(25)
+  const point = draw(n as i64)
+  let k = 0
+  while k < n {
+    if k > 0 && k == point { s = s + "." }
+    s = s + toString(draw(10))
+    k = k + 1
+  }
+  return if draw(4) > 0 { s + "e" + toString(draw(690) - 345) } else { s }
+}
 
 // Correct rounding, graded against `Number(s)`: the hard literals, exact midpoints between
 // adjacent doubles (with and without a 900-digit truncated tail), the subnormal boundary,
@@ -260,6 +242,20 @@ it("std:fmt: parseF64 agrees with Number(s) on every accepted input", () => {
     }
   }
   report("parseF64 disagrees with the oracle", bad, rows.length)
+  seedBits()
+  const random: string[] = []
+  while random.length < 3000 {
+    const v = parseF64(decimal())
+    random.push(if v is null { "null" } else { toString(f64bits(v)) })
+  }
+  wantDigests(
+    random,
+    500,
+    [
+      -8314461009611709335, -4429859534944554107, -2629691848742963000,
+      1315975255037409009, -2558690914318896120, -2909261985862771835,
+    ],
+  )
 })
 
 // The grammar's edges, which are deliberately narrower than `Number(s)`: no leading `+`, no
