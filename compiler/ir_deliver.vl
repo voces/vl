@@ -1,15 +1,47 @@
 // The op of a delivery (`RDeliver`): what a read's unbox or niche read takes a union box to, and
 // what a box plan writes round a value. The IR builder asks here once per delivery; the lowering
 // writes the op it is handed and reads no node.
-import { BoxArm, DBox, DNiche, DUnbox, DeliverOp, RMakeRec } from "./ir"
+import { BoxArm, DBox, DConv, DNiche, DUnbox, DeliverOp, RMakeRec } from "./ir"
 import {
   HoleBox,
   boxPayloadRowOf,
   narrowedBoxVariantPlain,
   narrowedVariantRepIs,
 } from "./emit_plan_union"
-import { armSelfAtHeap, mapTypeIdxOf, vidHeapHasSub } from "./emit_bytes"
 import {
+  armSelfAtHeap,
+  emitFailAt,
+  mapTypeIdxOf,
+  vidHeapHasSub,
+} from "./emit_bytes"
+import { unwrapParen } from "./ast"
+import { mapShapeFoldSet } from "./map_shapes"
+import { mapArmShapeOfTy, mapTwinOneStruct } from "./emit_ty_canon"
+import { flattenVariantsInto } from "./tyquery"
+import { tyToEmitName } from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { nodeSrcOf } from "./symbols"
+import { copySafeOf } from "./check_core_state"
+import { nestViewPairAt } from "./check_side_rows"
+import { refViewReadonlyAt } from "./check_ref_list_view"
+import {
+  rlBoxIntoRowList,
+  rlSubWidens,
+  rlWidenAllowed,
+  rlWidenTagOf,
+} from "./emit_ref_list_kinds"
+import {
+  convAlike,
+  convNonNull,
+  convViewPair,
+  eqRepElem,
+  eqRepNumKind,
+  eqRepSlot,
+  isBoxed,
+} from "./ir_eq"
+import {
+  callIsArrSlice,
+  callIsMapFilter,
   instanceReadTyOf,
   mapBoxTagOf,
   refListSlotOfExpr,
@@ -24,6 +56,7 @@ import {
   nulLitMemberTexts,
 } from "./emit_start_block"
 import {
+  rlElemName,
   rlWrapIdx,
   sHeapIdx,
   uBoxIdx,
@@ -31,7 +64,12 @@ import {
   variantHeap,
 } from "./emit_state"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
-import { cloArmBoxTagOf, nulNicheBoxTagOf } from "./wasmEmit"
+import {
+  cloArmBoxTagOf,
+  identBuiltAtUnionList,
+  mapUnboxTailTy,
+  nulNicheBoxTagOf,
+} from "./wasmEmit"
 
 // The unbox to value-atom kind `k`.
 export function unboxAtom(k: i32): DUnbox {
@@ -110,8 +148,9 @@ export function boxOpOf(
       arm = "rec"
       self = recIsOwnBox(kind, lit, at, fnIx)
     }
+    // Its value is already copied to the arm's rep.
     "recCopy" => {
-      arm = "recCopy"
+      arm = "rec"
       self = armSelfAtHeap(kind, variantHeap(kind))
     }
     "refList" | "armLit" => {}
@@ -172,4 +211,100 @@ function recIsOwnBox(
   }
   return !vidHeapHasSub(variantHeap(vi))
     && armSelfAtHeap(vi, rowHeap(boxPayloadRowOf(at, fnIx)))
+}
+
+// A record or box of them copied into fresh storage.
+export function convCopy(): DConv { return { dcView: false, dcTexts: [] } }
+
+// How the list read `ix` of rep `src` is delivered at rep `dst`: as built where the two are stored
+// alike, a view where another handle may write the list, else a copy. Null for a pair neither
+// serves, reported at the read.
+export function listCopyOp(
+  ix: i32,
+  fnIx: i32,
+  src: i32,
+  dst: i32,
+): DeliverOp | null {
+  if convAlike(src, dst) { return "retag" }
+  const u = unwrapParen(ix)
+  const s = convNonNull(src)
+  const d = convNonNull(dst)
+  const view: DConv = { dcView: true, dcTexts: [] }
+  // A union's list members are each a view in its box.
+  if isBoxed(s) { return view }
+  const de = eqRepElem(d)
+  if eqRepNumKind(de) >= 0 {
+    // A `.map`, `.filter` or `.slice` result is a list nothing else holds.
+    return if callIsMapFilter(u, fnIx) || callIsArrSlice(u, fnIx) { convCopy() } else { view }
+  }
+  const ss = eqRepSlot(s)
+  const ds = eqRepSlot(d)
+  if rlSubWidens(ss, ds) {
+    return if listCopySafe(u) { convCopy() } else { view }
+  }
+  if nestViewPairAt(ix) >= 0 || nestViewPairAt(u) >= 0 { return view }
+  if rlBoxIntoRowList(ss, ds) && identBuiltAtUnionList(ix) {
+    emitFailAt(
+      "emitProgram: list delivery: this list is built as a list of union boxes, because it "
+        + "is also delivered as two different unions, so it cannot also be delivered as a "
+        + rlElemNameAt(ds)
+        + "[]. Copy it for this use",
+      ix,
+    )
+    return null
+  }
+  if !isBoxed(de) { return convCopy() }
+  // A list of boxes whose members widen is built at the wider boxes.
+  if isBoxed(eqRepElem(s)) || rlWidenTagOf(ss, ds) < 0 { return "retag" }
+  const may = convViewPair(s, d) >= 0
+  if !rlWidenAllowed(ss, ds) {
+    // A `readonly` destination needs no write proof: a view reads the source as it is.
+    if may && refViewReadonlyAt(ix) { return view }
+    emitFailAt(
+      "emitProgram: covariant list delivery: a "
+        + rlElemNameAt(ss)
+        + "[] cannot be delivered into a "
+        + rlElemNameAt(ds)
+        + "[] here. The two element storages differ, so the destination would have to hold an "
+        + "element-converting copy, which a write through either list would not reach. Build the "
+        + "source as "
+        + rlElemNameAt(ds)
+        + "[], or copy it with `.map`",
+      ix,
+    )
+    return null
+  }
+  return if may && !listCopySafe(u) { view } else { convCopy() }
+}
+
+// The unbox of read `ix`, a union of maps, to the one map of type `dstTy` its delivery narrows
+// it to, or a retag for a value no box holds. Null where a member is stored apart.
+export function mapUnboxOp(ix: i32, fnIx: i32, dstTy: i32): DeliverOp | null {
+  if mapUnboxTailTy(ix, fnIx) < 0 { return "retag" }
+  const sh = mapShapeFoldSet(mapArmShapeOfTy(dstTy))
+  const mems: i32[] = []
+  flattenVariantsInto(nodeTyIxOf(ix), mems)
+  for m in mems {
+    if !mapTwinOneStruct(mapShapeFoldSet(mapArmShapeOfTy(m)), sh) {
+      emitFailAt(
+        "emitProgram: a union of maps cannot be delivered as "
+          + tyToEmitName(dstTy)
+          + ": a member is stored differently",
+        ix,
+      )
+      return null
+    }
+  }
+  return unboxHeap(mapTypeIdxOf(sh), false)
+}
+
+// Whether the checker found that no write through another handle reaches the list read `u`. A node
+// an emit rewrite minted answers with the checked node it stands for.
+function listCopySafe(u: i32): boolean {
+  const r = copySafeOf(u)
+  return if r >= 0 { r == 1 } else { copySafeOf(nodeSrcOf(u)) == 1 }
+}
+
+function rlElemNameAt(slot: i32): string {
+  return if slot >= 0 && slot < rlElemName.length { rlElemName[slot] } else { "?" }
 }

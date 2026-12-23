@@ -20,6 +20,11 @@ import {
   unionArmRowsOfTy,
 } from "./emit_plan_union"
 import { i32ListHas } from "./listutil"
+import { listArmAt } from "./check_fit_rules"
+import { rlSubWidens, rlWidenTagOf } from "./emit_ref_list_kinds"
+import { rvPairOf } from "./emit_collect"
+import { refViewMay, svDstOfKind } from "./emit_plan_union"
+import { refViewSyncFn } from "./emit_bytes"
 import { recHeapOf, repPrim } from "./ir"
 import { unionArmOf } from "./ir_union"
 import {
@@ -61,16 +66,26 @@ import {
   LBK_STR_LIST,
   LBK_U8_LIST,
   LBK_V128_LIST,
+  cloStructIdx,
+  gHelpSvMk,
+  gHelpSvSync,
   helpMapProbeI32Fn,
   helpMapResizeIntFn,
+  nvDsts,
+  nvPairs,
   pkRowOfPrim,
   rlElemHeap,
+  rlTwin,
+  rvSrcSlot,
+  rvUnionSlot,
   sFieldCount,
   sFieldNames,
   sFieldStart,
   sHeapIdx,
   sSuperAt,
+  sTy,
   startStmts,
+  svPairOn,
   tailHelpPush,
   uBoxIdx,
   uTags,
@@ -1119,6 +1134,11 @@ export function isRowsReset() {
   gIsTs = []
   gIsMode = []
   gIsFn = []
+  gConvL = []
+  gConvR = []
+  gConvView = []
+  gConvTexts = []
+  gConvFn = []
   isMemo = Map()
   isOpen = []
   isLow = []
@@ -1150,7 +1170,7 @@ export function helpIsFn(ms: i32[], r: i32, ts: i32[], mode: i32): i32 {
 
 // The `$is` row of tail helper kind `kind`, or -1.
 export function isRowOfKind(kind: i32): i32 {
-  return if kind >= IS_HELP_BASE { kind - IS_HELP_BASE } else { -1 }
+  return if kind >= IS_HELP_BASE && kind < CONV_HELP_BASE { kind - IS_HELP_BASE } else { -1 }
 }
 
 function isSameMs(a: i32[], b: i32[]): boolean {
@@ -1769,4 +1789,322 @@ function isLitBits(text: string, k: i32): i64 {
 function isIntBits(text: string): i64 {
   const p = parseI64Pair(text)
   return ((p[0] as i64) << 32) | ((p[1] as i64) & 4294967295)
+}
+
+// ── `$conv`: a record or list delivered at another rep ──────────────────
+// A conversion's tail row, `CONV_HELP_BASE + <row>`, above every type test row.
+const CONV_HELP_BASE = 1703936
+
+// The interned conversions, one row each in first-asked order: the source and destination reps,
+// whether a list is delivered as a view of its source rather than a copy, the member texts an atom
+// decodes among where the pair turns atoms into strings, and the function index.
+export let gConvL: i32[] = []
+export let gConvR: i32[] = []
+export let gConvView: boolean[] = []
+export let gConvTexts: string[][] = []
+let gConvFn: i32[] = []
+
+// The function index of `$conv` from rep `l` to rep `r` (`convTakes`), minted on first ask and
+// reserved before its body is written, so a recursive record's copy calls itself.
+export function helpConvFn(
+  l: i32,
+  r: i32,
+  view: boolean,
+  texts: string[],
+): i32 {
+  let k = 0
+  while k < gConvFn.length {
+    if gConvL[k] == l
+      && gConvR[k] == r
+      && gConvView[k] == view
+      && gConvTexts[k] == texts {
+      return gConvFn[k]
+    }
+    k = k + 1
+  }
+  gConvL.push(l)
+  gConvR.push(r)
+  gConvView.push(view)
+  gConvTexts.push(texts)
+  const fi = tailHelpPush(CONV_HELP_BASE + gConvFn.length)
+  gConvFn.push(fi)
+  return fi
+}
+
+// The conversion row of tail helper kind `kind`, or -1.
+export function convRowOfKind(kind: i32): i32 {
+  return if kind >= CONV_HELP_BASE { kind - CONV_HELP_BASE } else { -1 }
+}
+
+// Whether rep `r` is a reference whose null is its own null.
+export function convNiche(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RNullable && n.rnDisc == 1
+}
+
+// Rep `r` past its null, or `r` where it is a union box or holds none.
+export function convNonNull(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RNullable && n.rnDisc != 4 { n.rnInner } else { r }
+}
+
+// The heap type a reference of rep `r` is stored at, or -1 for a number and for a rep with none.
+export function convHeap(r: i32): i32 {
+  const n = repNodeAt(r)
+  if n == null { return -1 }
+  return match n {
+    RPrim => if n.rpK == "str" { sTy() } else { -1 }
+    RList => if listRepHeaps(r).length == 2 { listRepHeaps(r)[0] } else { -1 }
+    RRecord => recHeapOf(r)
+    RBox => uBoxIdx
+    RClosure => cloStructIdx
+    RMap => mapTypeIdxOf(mapShapeFoldSet(mapArmShapeOfTy(repTyOf(r))))
+    RNullable => if n.rnDisc == 4 { uBoxIdx } else if n.rnDisc == 1 { convHeap(n.rnInner) } else { -1 }
+    RAtom | RUnsup | RNoValue | RRaw => -1
+  }
+}
+
+// The struct row whose layout record rep `r` is stored at, or -1.
+export function convRow(r: i32): i32 {
+  const h = recHeapOf(r)
+  const row = repStructRowOfTy(repTyOf(r))
+  return if row >= 0 && row < sHeapIdx.length && sHeapIdx[row] == h { row } else { eqRowOfHeap(h) }
+}
+
+// Whether rep `r` holds `null`.
+export function convAdmitsNull(r: i32): boolean {
+  return i32ListHas(eqUnionMembersRaw(r), repNodeOfNullUnit())
+}
+
+// Whether a value of rep `s` is a value of rep `d` as it stands: one number storage, or one heap
+// type whose elements, fields or box members are each alike. `sl`/`sr` are the pairs being judged.
+export function convAlike(s: i32, d: i32): boolean {
+  const sl: i32[] = []
+  const sr: i32[] = []
+  return convAlikeAt(s, d, sl, sr)
+}
+
+function convAlikeAt(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
+  if s == d || convSeen(s, d, sl, sr) { return true }
+  // A nullable's null is no value of a rep that holds none.
+  if convNonNull(s) != s && convNonNull(d) == d && !isBoxed(d) { return false }
+  // Every closure is one heap type, called at its own signature.
+  if repNodeAt(convNonNull(s)) is RClosure {
+    return convNonNull(s) == convNonNull(d)
+  }
+  if eqRepNumKind(s) >= 0 || eqRepNumKind(d) >= 0 {
+    return eqRepNumKind(s) == eqRepNumKind(d)
+      && repPackedRow(s) == repPackedRow(d)
+  }
+  const h = convHeap(s)
+  if h < 0 || h != convHeap(d) { return false }
+  sl.push(s)
+  sr.push(d)
+  let ok = true
+  if isBoxed(s) {
+    for x in eqUnionMembersRaw(s) {
+      let held = false
+      for y in eqUnionMembersRaw(d) {
+        if x == y || eqRepNumKind(x) < 0 && convAlikeAt(x, y, sl, sr) {
+          held = true
+        }
+      }
+      ok = ok && held
+    }
+  } else if eqRepList(s) >= 0 {
+    ok = convAlikeAt(eqRepElem(eqRepList(s)), eqRepElem(eqRepList(d)), sl, sr)
+  } else if eqRepRec(s) >= 0 {
+    for nm in repRecordFieldNames(eqRepRec(d)) {
+      const f = eqRecField(eqRepRec(s), nm)
+      ok = ok && f >= 0 && convAlikeAt(f, eqRecField(eqRepRec(d), nm), sl, sr)
+    }
+  }
+  sl.pop()
+  sr.pop()
+  return ok
+}
+
+function convSeen(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
+  let i = 0
+  while i < sl.length {
+    if sl[i] == s && sr[i] == d { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// The opcode that widens number kind `s` to `d` exactly (`eqRepNumKind`'s kinds), or -1.
+export function convNumOp(s: i32, d: i32): i32 {
+  if s == 0 && d == 3 { return 0xac } // i64.extend_i32_s
+  if s == 0 && d == 4 { return 0xb7 } // f64.convert_i32_s
+  if s == 3 && d == 4 { return 0xb9 } // f64.convert_i64_s
+  return if s == 5 && d == 4 { 0xbb } else { -1 } // f64.promote_f32
+}
+
+// The member of box rep `d` a value of rep `s` is held under: its own, the nearest number it widens
+// to, the list the checker delivers it at, or the one record of its field names it converts to; -1
+// for none.
+export function convArm(s: i32, d: i32, view: boolean): i32 {
+  const sl: i32[] = []
+  const sr: i32[] = []
+  return convArmAt(s, d, view, sl, sr)
+}
+
+function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
+  const ms = eqUnionMembersRaw(d)
+  if i32ListHas(ms, s) { return s }
+  for m in ms {
+    if convAlike(s, m) { return m }
+  }
+  const k = eqRepNumKind(s)
+  for w in [3, 4] {
+    for m in ms {
+      if k >= 0 && eqRepNumKind(m) == w && convNumOp(k, w) >= 0 { return m }
+    }
+  }
+  if eqRepList(s) == s {
+    const a = listArmAt(repTyOf(s), repTyOf(d))
+    const m = if a >= 0 && a != repTyOf(d) { repNodeOfTy(a) } else { -1 }
+    return if m >= 0 && convTakesAt(s, m, view, false, sl, sr) { m } else { -1 }
+  }
+  let got = -1
+  for m in ms {
+    if (
+      eqRepRec(s) == s
+      && eqRepRec(m) == m
+      && eqNamesSame(repRecordFieldNames(s), repRecordFieldNames(m))
+      && convTakesAt(s, m, view, false, sl, sr)
+    ) {
+      if got >= 0 { return -1 }
+      got = m
+    }
+  }
+  return got
+}
+
+// Whether `$conv` delivers a value of rep `s` at rep `d`, a list as a view of its source where
+// `view`, and an atom as its string where `atoms`. One relation over values, list elements, record
+// fields and box members; the lowering's body (`irConvFnCode`) has an arm for each case it admits.
+export function convTakes(
+  s: i32,
+  d: i32,
+  view: boolean,
+  atoms: boolean,
+): boolean {
+  const sl: i32[] = []
+  const sr: i32[] = []
+  return convTakesAt(s, d, view, atoms, sl, sr)
+}
+
+function convTakesAt(
+  s: i32,
+  d: i32,
+  view: boolean,
+  atoms: boolean,
+  sl: i32[],
+  sr: i32[],
+): boolean {
+  if convAlike(s, d) || convSeen(s, d, sl, sr) { return true }
+  sl.push(s)
+  sr.push(d)
+  const ok = convTakesNew(s, d, view, atoms, sl, sr)
+  sl.pop()
+  sr.pop()
+  return ok
+}
+
+function convTakesNew(
+  s: i32,
+  d: i32,
+  view: boolean,
+  atoms: boolean,
+  sl: i32[],
+  sr: i32[],
+): boolean {
+  const ks = eqRepNumKind(s)
+  const kd = eqRepNumKind(d)
+  // A `null` destination holds one value, whatever the source's.
+  if kd == 6 { return convAdmitsNull(s) }
+  if ks == 6 { return convAdmitsNull(d) }
+  if isBoxed(s) {
+    for x in eqUnionArms(s) {
+      if eqRepNumKind(x) == 6 { continue }
+      const m = if isBoxed(d) { convArmAt(x, d, view, sl, sr) } else { convNonNull(d) }
+      if m < 0 || !(isBoxed(d) && convAlike(x, m)) && eqArmKind(x) < 0 {
+        return false
+      }
+      if !convTakesAt(x, m, view, atoms, sl, sr) { return false }
+    }
+    return true
+  }
+  if convNonNull(s) != s {
+    return convAdmitsNull(d)
+      && convTakesAt(convNonNull(s), convNonNull(d), view, atoms, sl, sr)
+  }
+  if isBoxed(d) { return convArmAt(s, d, view, sl, sr) >= 0 }
+  if convNonNull(d) != d {
+    return convTakesAt(s, convNonNull(d), view, atoms, sl, sr)
+  }
+  if ks >= 0 && kd >= 0 { return !view && convNumOp(ks, kd) >= 0 }
+  if ks == 2 { return atoms && eqRepIsStr(d) }
+  if eqRepList(s) >= 0 && eqRepList(d) >= 0 {
+    if view { return convViewMk(s, d) >= 0 || convViewPair(s, d) >= 0 }
+    return listRepHeaps(s).length == 2
+      && listRepHeaps(d).length == 2
+      && eqRepKind(s) != LBK_U8_LIST
+      && eqRepKind(d) != LBK_U8_LIST
+      && (convSpine(s, d)
+      || convTakesAt(eqRepElem(s), eqRepElem(d), view, atoms, sl, sr))
+  }
+  if view || eqRepRec(s) < 0 || eqRepRec(d) < 0 { return false }
+  if convRow(s) < 0 || convRow(d) < 0 { return false }
+  for nm in repRecordFieldNames(d) {
+    const f = eqRecField(s, nm)
+    if f < 0 || !convTakesAt(f, eqRecField(d, nm), view, atoms, sl, sr) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the records of a list of rep `s` are each one of rep `d`'s elements as they stand, a width
+// prefix read at its declared supertype, so a copy shares them.
+export function convSpine(s: i32, d: i32): boolean {
+  return eqRepKind(s) == LBK_REF
+    && eqRepKind(d) == LBK_REF
+    && rlSubWidens(eqRepSlot(s), eqRepSlot(d))
+}
+
+// The function that makes a view of a list of rep `s` as one of rep `d`: a number pair's or a list
+// of lists', or -1.
+export function convViewMk(s: i32, d: i32): i32 {
+  const op = convNumOp(eqRepNumKind(eqRepElem(s)), eqRepNumKind(eqRepElem(d)))
+  const p = if op == 0xac { 0 } else if op == 0xb7 { 1 } else if op == 0xbb { 2 } else { -1 }
+  if p >= 0 { return if svPairOn(p) { gHelpSvMk[p] } else { -1 } }
+  if eqRepKind(s) != LBK_REF || eqRepKind(d) != LBK_REF { return -1 }
+  for v in nvPairs {
+    if v.npSrc == eqRepSlot(s) && v.npDst == eqRepSlot(d) { return v.npMkFn }
+  }
+  return -1
+}
+
+// The view row (`rvPairOf`) that reads a list of records of rep `s` as the list of union boxes of rep
+// `d`, or -1.
+export function convViewPair(s: i32, d: i32): i32 {
+  if eqRepKind(s) != LBK_REF || eqRepKind(d) != LBK_REF { return -1 }
+  const slot = eqRepSlot(s)
+  if slot < 0 || slot >= rlTwin.length || rvUnionSlot < 0 { return -1 }
+  return rvPairOf(rlTwin[slot], rlWidenTagOf(slot, eqRepSlot(d)))
+}
+
+// The function that refreshes a list of rep `l` whose snapshot is a view's, before its backing is
+// read whole; -1 where no list of that rep is a view.
+export function convSyncFn(l: i32): i32 {
+  const k = eqRepKind(l)
+  if k == LBK_REF {
+    const s = eqRepSlot(l)
+    return if (rvSrcSlot.length > 0 || nvDsts.length > 0) && refViewMay(s) { refViewSyncFn(s) } else { -1 }
+  }
+  const d = if k == LBK_I64_LIST { svDstOfKind("i64") } else if k == LBK_F64_LIST { svDstOfKind("f64") } else { -1 }
+  return if d >= 0 { gHelpSvSync[d] } else { -1 }
 }

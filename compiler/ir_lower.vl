@@ -7,11 +7,8 @@
 import {
   atomConvOp,
   boxHeapUnboxTail,
-  emitAtomListToStrTop,
   emitClampIdx,
   emitNumOpOf,
-  emitScalarListWidenTop,
-  listBoxTail,
   litSegOf,
   strToAtomTail,
 } from "./wasmEmit"
@@ -24,6 +21,7 @@ import {
   IS_TEST,
   IsClass,
   KEY_OP_IDENT,
+  convSyncFn,
   eqRecField,
   eqRecRow,
   eqRepKind,
@@ -33,6 +31,7 @@ import {
   eqRepWrapIdx,
   eqRowRepFn,
   eqUnionSide,
+  helpConvFn,
   helpIsFn,
   helpKeyFn,
   isBoxKind,
@@ -267,6 +266,7 @@ import { emitCurSrcIx } from "./src_cursor"
 import {
   DAtomStr,
   DBox,
+  DConv,
   DNiche,
   DNumUnion,
   DRebox,
@@ -296,7 +296,6 @@ import {
   RCallRefHead,
   RCast,
   RCloTag,
-  RCoerce,
   RCopy,
   RDeadNever,
   RDeadNullTest,
@@ -355,7 +354,6 @@ import {
   RPrint,
   RPrintOpen,
   RRawOp,
-  RRecCopyPure,
   RRecMember,
   RRecordFitIs,
   RRecover,
@@ -487,15 +485,11 @@ import {
   popOrPlanOf,
   printAtomTail,
   pushRecvCastSet,
-  recCopyPureEmit,
   strToAtomSoleTail,
   svSyncRecv,
-  variantCopyEmit,
-  variantCopyReReads,
 } from "./wasmEmit"
 export {
   arrLenHoistOf,
-  coerceTail,
   emitClosureValue,
   emitListIdxGuardHoisted,
   emitStaleBoxRetag,
@@ -677,7 +671,6 @@ import {
   sharedArmAtomTexts,
   sharedArmBoxTagOf,
   sharedUnionFieldPlan,
-  spreadSrcAtomTexts,
   stmtAssignsName,
   structIndexOfExpr,
   structIndexOfObjCtx,
@@ -2621,8 +2614,7 @@ function rhs(r: Rhs, tail: boolean) {
       fbI32Const(r.tgiId)
       fbI32Bin(70)
     }
-    RCoerce |
-      RListGet |
+    RListGet |
       RListLen |
       RListPop |
       RListPush |
@@ -2742,7 +2734,6 @@ function rhs(r: Rhs, tail: boolean) {
     RBoxField => boxField(r)
     RSharedRead => sharedRead(r)
     RSharedFieldSet => irLMiss("shared field store value")
-    RRecCopyPure => recCopyPure(r)
     RRecover => recoverRead(r)
     RGetField => getField(r)
     RCallRef => callRef(r, tail)
@@ -4453,6 +4444,10 @@ function deliverWrite(r: RDeliver, again: i32) {
     DAtomStr => atomStrTail(o.dsTexts, o.dsNul)
     DStrAtom => strToAtomTail(o.daTexts, lw.irAt)
     DRebox => boxRetagPairs(o.drFrom, o.drTo)
+    DConv => {
+      const dst = lw.irVars[lwDst()].vRep
+      fbCall(helpConvFn(irOpndRep(lw, r.dvV), dst, o.dcView, o.dcTexts))
+    }
   }
 }
 
@@ -4778,6 +4773,14 @@ function refHold(heap: i32): Hold {
   return holdOpen(vt)
 }
 
+function refNulHold(heap: i32): Hold {
+  const vt: u8[] = []
+  const prev = wTarget(vt)
+  fbRefNullValtype(heap)
+  wTarget(prev)
+  return holdOpen(vt)
+}
+
 // `RListNew`: the length, held, then the backing it names, filled or zeroed, in its wrapper.
 function listNew(r: RListNew): i32 {
   const h = dstListHeaps(r.lnRow, "array new")
@@ -5050,8 +5053,8 @@ function forIterElem(e: Opnd, x: i32) {
   return emitStrLitAt(sx, lw.irAt)
 }
 
-// `RListJoin`: every source, brought to the list's element (`joinSrcTail`), then held; a fresh
-// backing of their lengths' sum, each source copied in after the ones before it.
+// `RListJoin`: every source, a view's snapshot refreshed, then held; a fresh backing of their
+// lengths' sum, each source copied in after the ones before it.
 function listJoin(r: RListJoin): i32 {
   const h = dstListHeaps(r.jnRow, "list join")
   if h.length != 2 { return -1 }
@@ -5061,13 +5064,16 @@ function listJoin(r: RListJoin): i32 {
   let i = 0
   while i < r.jnSrcs.length {
     irLOpnd(r.jnSrcs[i])
-    if joinSrcTail(r, i, rep) < 0 { return -1 }
-    const g = if i < r.jnRows.length { listHeapsAt(r.jnRows[i], -1) } else { h }
+    const own = opRepOf(r.jnSrcs[i])
+    const sync = convSyncFn(own)
+    if sync >= 0 { fbCall(sync) }
+    const g = if own == rep { h } else { listRepHeaps(own) }
     if g.length != 2 { return irLMiss("list join row") }
     hs.push(g)
     i = i + 1
   }
-  for g in hs { ls.push(refHold(g[0])) }
+  // A source read past its null may still be held with it.
+  for g in hs { ls.push(refNulHold(g[0])) }
   while i > 0 {
     i = i - 1
     fbLocalSet(ls[i].hdSlot)
@@ -5154,33 +5160,6 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
   holdClose(l)
   holdClose(e)
   return listWrapClose(h[0], bk, n, s)
-}
-
-// Source `i` of join `r` of list rep `rep`, on the stack: recovered where its read is still
-// nullable, refreshed if a view, and converted to the list's element where it holds another.
-function joinSrcTail(r: RListJoin, i: i32, rep: i32): i32 {
-  const at = r.jnNodes[i]
-  if nulRecvNeedsRecover(at, lw.irAt) { fbRefAsNonNull() }
-  svSyncRecv(at, lw.irAt)
-  if !i32ListHas(r.jnOwn, i) || r.jnRow >= 0 && !r.jnBox { return 0 }
-  if r.jnBox { return listBoxTail(at, r.jnRow, lw.irAt) }
-  const to = listElemKind(rep)
-  const from = listElemKind(opRepOf(r.jnSrcs[i]))
-  if from == null || to == null { return irLMiss("list join conversion") }
-  if to == "str" {
-    return emitAtomListToStrTop(spreadSrcAtomTexts(at, lw.irAt))
-  }
-  return emitScalarListWidenTop(from, to)
-}
-
-// The kind a converted scalar list of rep `l` holds its elements at, or null for any other list.
-function listElemKind(l: i32): VKind | null {
-  const k = eqRepKind(l)
-  if k == LBK_F64_LIST { return "f64" }
-  if k == LBK_I64_LIST { return "i64" }
-  if k == LBK_F32_LIST { return "f32" }
-  if k == LBK_STR_LIST { return "str" }
-  return if k == LBK_I32_LIST { "i32" } else { null }
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
@@ -6363,11 +6342,7 @@ function boxOp(v: Opnd, o: DBox): i32 {
     leaf()
     if boxTagHead(o) < 0 { return -1 }
   }
-  if o.dxArm == "recCopy" {
-    if boxRecCopy(v, o) < 0 { return -1 }
-  } else {
-    irLOpnd(v)
-  }
+  irLOpnd(v)
   if lwMiss != "" { return -1 }
   if o.dxSrc >= 0 { emitNumOpOf(o.dxSrc, o.dxKind) }
   if lead || boxIsSelf(o) { return boxTail(o) }
@@ -6389,9 +6364,7 @@ function boxOp(v: Opnd, o: DBox): i32 {
   return if boxOfRecord(o) { recBoxNew(o.dxKind, false) } else { boxNew(false) }
 }
 
-function boxOfRecord(o: DBox): boolean {
-  return o.dxArm == "rec" || o.dxArm == "recCopy"
-}
+function boxOfRecord(o: DBox): boolean { return o.dxArm == "rec" }
 
 // Whether `o`'s value is its own box, no tag or box round it: a record built at its arm's own heap,
 // or an atom whose heap carries its tag and is built apart (a string).
@@ -6503,21 +6476,6 @@ function payReadsAfterHeadAt(v: Opnd, seen: i32[]): boolean {
   return true
 }
 
-// A `recCopy` box's value: the record copied onto its variant, its source read as the IR wrote
-// it, into the bytes the copy reads where it reads them again, else on the stack once.
-function boxRecCopy(v: Opnd, o: DBox): i32 {
-  const src: u8[] = []
-  if variantCopyReReads(o.dxAt, o.dxKind, lw.irAt) {
-    const prev = wTarget(src)
-    irLOpnd(v)
-    wTarget(prev)
-  } else {
-    irLOpnd(v)
-  }
-  if lwMiss != "" { return -1 }
-  return variantCopyEmit(o.dxAt, o.dxKind, lw.irAt, src)
-}
-
 // Opens legacy's header hoists for the loop over `condIx` and `bodyIx`, its rows and header
 // reads legacy's, each receiver read as the builder read it (`irHoistRecv`).
 export function irLoopHoistOpen(
@@ -6614,32 +6572,6 @@ export function irLReadAgain(ix: i32): boolean {
   }
   rhsNoDst(r)
   return true
-}
-
-// `RRecCopyPure`: legacy's whole copy, its source read as the IR wrote it: whole, where the copy
-// reads it once, or a read written again (`irHoistRecv`); with neither, the claim declines.
-function recCopyPure(r: RRecCopyPure) {
-  const src: u8[] = []
-  // A source read once is written here whole, into the bytes the copy reads it as.
-  if r.rpOnce && r.rpV.length > 0 {
-    const prev = wTarget(src)
-    irLOpnd(r.rpV[0])
-    wTarget(prev)
-    if lwMiss != "" { return -1 }
-    return recCopyPureEmit(r.rpAt, lw.irAt, src)
-  }
-  for v in r.rpV { irLSkip(v) }
-  leaf()
-  const u = unwrapParen(r.rpAt)
-  // A source the IR has no read of declines, so legacy's copy never re-reads its node.
-  if r.rpV.length == 0 || !irReadsAgain(u) {
-    return irLMiss("record copy source read")
-  }
-  const prev = wTarget(src)
-  irHoistRecv(u)
-  wTarget(prev)
-  if lwMiss != "" { return -1 }
-  return recCopyPureEmit(r.rpAt, lw.irAt, src)
 }
 
 // The depth a branch to `label` crosses from the innermost frame, or -1.

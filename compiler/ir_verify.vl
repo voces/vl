@@ -1,3 +1,4 @@
+import { convAlike, convSpine, convTakes } from "./ir_eq"
 import { oiOf, ovOf } from "./ir"
 import { i32ListEq, i32ListHas } from "./listutil"
 import { irWritten } from "./ir_defuse"
@@ -25,6 +26,7 @@ import {
 import {
   DAtomStr,
   DBox,
+  DConv,
   DNiche,
   DNumUnion,
   DRebox,
@@ -56,7 +58,6 @@ import {
   RCallRefHead,
   RCast,
   RCloTag,
-  RCoerce,
   RCopy,
   RDeadNever,
   RDeadNullTest,
@@ -115,7 +116,6 @@ import {
   RPrint,
   RPrintOpen,
   RRawOp,
-  RRecCopyPure,
   RRecMember,
   RRecordFitIs,
   RRecover,
@@ -241,7 +241,6 @@ import {
 import { AsExpr, BinExpr, Call, P, i32ToStr, nodeAt } from "./ast"
 import { unwrapParen } from "./emit_base"
 import { ifRefJoinOf, recJoinSlotFits } from "./emit_plan_if_join"
-import { coerceKindAt, recCopyCrossesTag } from "./emit_plan_coerce"
 
 // A verdict: rule 0 with node -1 when `f` holds, else the first rule broken, at node `vfNode`
 // (-1 for a variable or the header), with the reason.
@@ -616,7 +615,6 @@ function rhsResultRep(r: Rhs): i32 {
       RCallRef |
       RCast |
       RCloTag |
-      RCoerce |
       RDeadNever |
       RDeadNullTest |
       RDeliver |
@@ -674,7 +672,6 @@ function rhsResultRep(r: Rhs): i32 {
       RPrint |
       RPrintOpen |
       RRawOp |
-      RRecCopyPure |
       RRecMember |
       RRecordFitIs |
       RRecover |
@@ -855,13 +852,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if !repIsBoxShaped(opRep(r.shR)) {
         return fail(2, at, "a shared field store's receiver is a box")
-      }
-      0
-    }
-    RRecCopyPure => {
-      uses(r.rpV, at)
-      if dst >= 0 && !(repNodeAt(dst) is RRecord) {
-        return fail(2, at, "a record copy of a non-record rep")
       }
       0
     }
@@ -1096,30 +1086,10 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const dl = repNodeAt(dst)
       if dst < 0 { return 0 }
       if !(dl is RList) { return fail(2, at, "a list join of a non-list rep") }
-      if r.jnBox && !nodeIsBoxShaped(repNodeAt(dl.rlsElem)) {
-        return fail(2, at, "a boxing join is not a list of boxes")
-      }
-      const ns = r.jnSrcs.length
-      if (
-        r.jnNodes.length != ns
-        || r.jnRows.length != 0 && r.jnRows.length != ns
-        || r.jnBox && r.jnRow < 0
-      ) {
-        return fail(2, at, "a list join's sources and rows disagree")
-      }
-      for o in r.jnOwn {
-        if o < 0 || o >= ns {
-          return fail(2, at, "a list join has no such source")
-        }
-      }
-      let si = 0
       for s in r.jnSrcs {
-        // A source at its own rep (`jnOwn`) is any list, which the lowering converts or copies.
-        const own = i32ListHas(r.jnOwn, si) && repNodeAt(opRep(s)) is RList
-        if opRep(s) != dst && !own {
-          return fail(2, at, "a joined source's rep is not the list's")
+        if opRep(s) != dst && !convSpine(opRep(s), dst) {
+          return fail(2, at, "a joined source's elements are not the list's")
         }
-        si = si + 1
       }
       0
     }
@@ -1332,23 +1302,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RValEq => {
       use(r.veL, at)
       use(r.veR, at)
-      0
-    }
-    RCoerce => {
-      use(r.cvV, at)
-      // A record copy's plan copies each field as its checker type holds it.
-      const ra = vf.irNodeAt[at] ?? -1
-      if (
-        ra >= 0
-        && coerceKindAt(ra, vf.irAt) == "recCopy"
-        && recCopyCrossesTag(opRep(r.cvV), dst)
-      ) {
-        return fail(
-          2,
-          at,
-          "a record copy reads a field at another rep than its plan",
-        )
-      }
       0
     }
     RCopy => use(r.cpV, at)
@@ -2954,6 +2907,7 @@ function deliverWhy(
       }
     }
     DRebox => if repBoxHeld(src) && repBoxHeld(dst) { "" } else { "a union retag reads a box and is a box" }
+    DConv => if convTakes(src, dst, o.dcView, o.dcTexts.length > 0) { "" } else { "a conversion has no arm for its reps" }
   }
 }
 
@@ -2967,6 +2921,7 @@ function scalarAtomKind(k: i32): boolean {
 function retagFits(v: Opnd, src: i32, dst: i32, at: i32): boolean {
   const d = repNodeAt(dst)
   return repIsBoxShaped(src) && repIsBoxShaped(dst)
+    || convAlike(src, dst)
     || listRetag(src, dst)
     || boxListRetag(src, dst)
     || mapRetag(src, dst)
@@ -3022,7 +2977,6 @@ function rhsReadsList(r: Rhs): boolean {
       RCallRefHead |
       RCast |
       RCloTag |
-      RCoerce |
       RCopy |
       RDeadNever |
       RDeadNullTest |
@@ -3080,7 +3034,6 @@ function rhsReadsList(r: Rhs): boolean {
       RPrint |
       RPrintOpen |
       RRawOp |
-      RRecCopyPure |
       RRecMember |
       RRecordFitIs |
       RRecover |
