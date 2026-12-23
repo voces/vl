@@ -71,10 +71,18 @@ the line before it once the text is whole. A printer that builds its text as a s
 into the buffer (a lambda body, a block expression, a `match`), therefore places comments exactly
 as a statement printer does.
 
+**The drift check.** `formatSrc` compares the output with the source (`fmtDrift`): the
+significant tokens in order, and each comment with the tokens before it and whether it trails.
+Where they differ, the innermost statement around that source offset is kept as written
+(`fmtKeepAt`) and the program is formatted again, until nothing differs. A difference that is left
+when no more can be kept leaves the file unformatted. So a printer with no place for a comment
+costs that statement its layout, never the comment.
+
 **A list's gap comments.** A call's arguments, an array's elements and an object's fields with
 a comment between items, after the opener or before the closer are laid out one row per line
 (`commentedList`): a row is the items the author wrote on one source line with no comment
-between them, and a source blank line between rows is kept. The list finds its gap comments by
+between them, and a source blank line between rows is kept. A function's or a
+lambda's parameters take the same layout (`commentedParams`). The list finds its gap comments by
 offset in the table (`gapTrailer`, `gapLeads`), and decides to take this layout by offset
 (`commentInGap`), never through the cursor, and marks each one placed.
 
@@ -85,10 +93,6 @@ unplaced again (`replayCommentsIn`): those in its span, and any after it the cur
 passed, which only a discarded trial of an enclosing node can have placed, since the cursor
 advances in source order. Their placed marks are cleared and the cursor returns to the span's
 first comment, so the render that is kept places every comment, whichever render that is.
-
-**A broken condition.** An `if` or `while` condition too long for one line breaks at its
-operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
-parenthesis; the author's own parentheses keep it inside them (`emitCondHead`).
 
 **A broken condition.** An `if` or `while` condition too long for one line breaks at its
 operators, each continuing line led by one ([L4.2](../spec/lexical.md#l4-2)), and gains no
@@ -116,6 +120,9 @@ construct starts at (`fitsAt`), not from its indent.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
+- **Drift:** `compiler/format_drift.vl:fmtDrift` (where an output first differs from its source);
+  its reader is `compiler/driver.vl:formatSrc`, which hands the offset to
+  `compiler/format.vl:fmtKeepAt`.
 - **Readers:** `compiler/format.vl:attachHeld` (every statement), `compiler/format.vl:trailerFor`
   (a printer that builds the line as a string: `match` arms, chain links, bare loop headers,
   externs), `compiler/format.vl:emitImports` (a hoisted import),
@@ -132,8 +139,8 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Entry points
 
-- `compiler/driver.vl:formatSrc`: lexes, feeds the comment table, parses, formats, and re-parses
-  the output as the round-trip gate.
+- `compiler/driver.vl:formatSrc`: lexes, feeds the comment table, parses, formats until
+  `compiler/format_drift.vl:fmtDrift` finds nothing, and re-parses the output as the round-trip gate.
 - `compiler/format.vl:formatProgram`: the printer's entry.
 - `compiler/format.vl:emitStatement`: the one statement dispatcher, whose epilogue places the
   statement's trailing comment.
@@ -146,11 +153,14 @@ construct starts at (`fitsAt`), not from its indent.
   is skipped) and `tests/fixtures/fmt/*.in`, and pins each fixture's formatted text
   (`*.want`), which covers 4 and 5 for the trailing-comment, `;`-run, one-line chain, lambda and
   `match` shapes.
-- `compiler/driver.vl:formatSrc` re-parses every output, so a format that does not parse fails
-  loudly instead of being written.
+- `compiler/driver.vl:formatSrc` compares every output with its source and re-parses it, so a format
+  that drifts or does not parse fails loudly instead of being written.
 - `scripts/lint-self.sh` keeps the tree a fixed point of `vl fmt`.
 
 ## Prevents by construction
+
+A token or comment that a printer loses, repeats or reorders: the output is compared with the
+source, and the statement that differs is kept as written, or the file is left alone.
 
 A comment moved to a construct it did not follow: a trailing comment re-attached to the first or
 an inner statement of its line because some printer asked for "the comment on this line" first,
@@ -162,10 +172,16 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   laying out around the anchor: a comment between a binary operator and its operand
   (`commentInOperatorGaps`), inside a parenthesised expression's parentheses, between an object
   field's key and its value (`commentInFieldKeyGaps`), and inside an `if` expression. Each also
-  keeps a missing statement separator its slice holds, so such a file is left unformatted; and
-  `compiler/format.vl:collectExterns` ends an `extern` only at a newline, `;` or the end, where the
-  parser ends it at the declaration. The step that removes both prints from the AST, the externs
-  by where the parser ended each declaration.
+  keeps a missing statement separator its slice holds, so such a file is left unformatted. The step
+  that removes both prints from the AST.
+- A statement whose comment no printer places is kept as written (`fmtKeepAt`). No program in the
+  tree reaches it; a comment in a gap such as `if a // why` does.
+- A line break inside explicit type arguments (`h<i32` then `>(null)`), or after a type in
+  `x is B` then `| null`, parses as comparisons, and the one-line form does not. `formatSrc` sees
+  the node counts differ and leaves such a file unformatted.
+- The drift check does not compare what `emitImports` hoists (imports, `export { … } from` and
+  the comments it moves with them, `hoisted`), only counts the comments, and accepts an added `:`, `=` or `>` anywhere, which the arrow form of an object's method
+  needs; the parse of the output is the check on those.
 - The trial-render replay is per expression node: a statement printer that renders a statement
   twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its
   anchor (`trailerAt`) beyond the cursor's position.
