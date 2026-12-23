@@ -499,8 +499,6 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     whether a template type varies by instance.
   - `compiler/check_assignable.vl:callResultTyAt` and `compiler/check_relate_core.vl:holeCallNodeTy`:
     a call's result under the entries its row bound.
-  - `compiler/inst_credit_state.vl:instOnce`: an instance's result from its live returned values; a
-    recursion's returned call, met while that result is read, adds no type.
   - `compiler/inst_delivered.vl:instDeliveredParamAt`: an argument's parameter at an instance.
   - `compiler/inst_delivery.vl:instCtxAt`, `instBoxIn` and `instLitRepUnionAt`: a destination, a box
     and a literal's union at an instance, read through `compiler/emit_capture_frames.vl:ctxTyAt`

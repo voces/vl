@@ -236,6 +236,8 @@ of its holes.
    row is not handed on (`compiler/check_assignable.vl:instGroupChecked`): one of a parameter read
    ever deeper (`x.next`) is judged at each instance, and a parameter growing in itself has no
    finite set of instances, so `pgrRefusals` refuses it by name and nothing composes them.
+   An instance's result read off its live returned values asks no key twice: a returned call that
+   leads back to one adds no type (`compiler/inst_credit_state.vl:instOnce`).
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
