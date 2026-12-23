@@ -258,7 +258,7 @@ test("member hover: another module's access at the same position is not this one
   const read = (key: string) => (key.endsWith("util.vl") ? util : undefined);
   if (entry.split("\n")[3].indexOf("longname") > col) throw new Error("fixture: longname must cover the column");
   const checker = loadWasmChecker(SEED, () => {})!;
-  const got = await checker.memberTypeAt(entry, "/proj/main.vl", read, 3, col);
+  const got = await checker.hoverTypeAt(entry, "/proj/main.vl", read, 3, col);
   if (got !== "i32") throw new Error(`rr.longname member hover: want "i32", got ${JSON.stringify(got)}`);
 });
 
@@ -280,7 +280,7 @@ test("exact-const completion: the row shows the value", { skip: ignore }, async 
 test("exact-const inlay: a declaration carries no type hint", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const src = "const SIZE = 192\nlet y = 3\nprint(SIZE + y)\n";
-  const hints = inlayHintsFromWasm(await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings), undefined, src);
+  const hints = inlayHintsFromWasm(await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings), undefined, checker.tokens(src));
   const lines = hints.map((h) => `${h.line}${h.label}`);
   if (JSON.stringify(lines) !== JSON.stringify(["1: i32"])) {
     throw new Error(`want only the let's hint, got ${JSON.stringify(lines)}`);
@@ -289,8 +289,8 @@ test("exact-const inlay: a declaration carries no type hint", { skip: ignore }, 
 
 test("exact-const: go-to-definition and references still resolve", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
-  const def = await checker.definitionAt(SRC, "/proj/main.vl", noSiblings, 10, 15);
-  if (def?.start.line !== 0 || def.start.character !== 13) {
+  const def = await checker.definitionSiteAt(SRC, "/proj/main.vl", noSiblings, 10, 15);
+  if (def?.line !== 1 || def.range.start.character !== 13) {
     throw new Error(`SIZE definition: got ${JSON.stringify(def)}`);
   }
   const refs = await checker.referencesAt(SRC, "/proj/main.vl", noSiblings, 0, 13, true);

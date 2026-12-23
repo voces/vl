@@ -72,19 +72,19 @@ test("utf16 columns: lexical tokens, a non-ASCII comment's length too", { skip: 
   const checker = loadWasmChecker(SEED, log)!;
   for (const p of PREFIXES) {
     const line = `const s = "${p}"; const n = 1 // ${p} end`;
-    const toks = checker.lexicalTokensAt(`${line}\n`);
+    const toks = checker.tokens(`${line}\n`);
     const second = line.indexOf("const", 1);
-    const kw = toks.find((t) => t.line === 0 && t.char === second);
-    if (kw === undefined || kw.length !== 5) {
+    const kw = toks.find((t) => t.from === second);
+    if (kw === undefined || kw.text !== "const") {
       throw new Error(`[${p}] no 5-wide token at ${second}: ${JSON.stringify(toks)}`);
     }
     const one = line.indexOf("1");
-    if (!toks.some((t) => t.char === one && t.length === 1)) {
+    if (!toks.some((t) => t.from === one && t.text === "1")) {
       throw new Error(`[${p}] no numeric token at ${one}: ${JSON.stringify(toks)}`);
     }
     const c = line.indexOf("//");
-    const comment = toks.find((t) => t.char === c);
-    eq(`[${p}] comment token`, comment && [comment.char, comment.length], [c, line.length - c]);
+    const comment = toks.find((t) => t.from === c);
+    eq(`[${p}] comment token`, comment && [comment.start.character, comment.end.character], [c, line.length]);
   }
 });
 
@@ -114,7 +114,7 @@ test("utf16 columns: cursor queries reach the seed as bytes", { skip: ignore }, 
     const use = line.lastIndexOf("n");
     const decl = line.indexOf("n:");
     eq(`[${p}] hover`, await checker.hoverTypeAt(src, KEY, noSiblings, 1, use), "i32");
-    eq(`[${p}] definition`, await checker.definitionAt(src, KEY, noSiblings, 1, use), {
+    eq(`[${p}] definition`, (await checker.definitionSiteAt(src, KEY, noSiblings, 1, use))?.range, {
       start: { line: 1, character: decl },
       end: { line: 1, character: decl + 1 },
     });
@@ -165,7 +165,7 @@ test("utf16 columns: cross-file positions use the SIBLING's text", { skip: ignor
     const entry = `import { add } from "./util"\n${entryLine}\nprint(z)\n`;
     const src = (await checker.importedNameSources(entry, KEY, read)).add;
     const declCol = utilLine.indexOf("add");
-    eq(`[${p}] imported source`, src && [src.line, src.col, src.length], [1, declCol, 3]);
+    eq(`[${p}] imported source`, src && [src.declLine, src.declCol, src.exportedName], [1, declCol, "add"]);
     const surface = checker.moduleSurface(util, src!.key);
     const ex = surface.exports.find((e) => e.name === "add");
     eq(`[${p}] surface`, ex && [ex.declCol, ex.kwCol], [declCol, utilLine.indexOf("export")]);

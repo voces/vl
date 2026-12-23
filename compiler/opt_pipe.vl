@@ -1,5 +1,5 @@
-// The whole `-O` chain on one instance: the list-flattening step, the multi-value step, the
-// escape step, the loop-chunk step and the rung's argv, in that order. The host stages the emitted module with `optInLoad`, calls
+// The whole `-O` chain on one instance: the multi-value step, the escape step, the loop-chunk step
+// and the rung's argv, in that order. The host stages the emitted module with `optInLoad`, calls
 // `optPipeStart`, and answers each request until DONE, doing only what a guest cannot:
 // validating a module, writing a file and running `wasm-opt`.
 
@@ -21,7 +21,6 @@ import {
   optChunkSet,
 } from "./opt_chunk"
 import { optEscapeChoose, optEscapeRestore } from "./opt_escape"
-import { optFlatten, optFlattenMoves } from "./opt_inline_scan"
 import { optMultivalue, optMultivalueMoves } from "./opt_multivalue"
 
 // Requests, with `optOut` holding what each carries. The host answers VALIDATE (whether the
@@ -31,21 +30,17 @@ const RQ_DONE = 0
 const RQ_VALIDATE = 2
 const RQ_VALIDATE_INPUT = 3
 const RQ_MOVES = 4
-const RQ_DUMP_FLAT = 6
 const RQ_DUMP_MV = 7
 const RQ_DUMP_ESCAPE = 8
 const RQ_WASM_OPT = 9
 const RQ_ERROR = 10
 
 // `optPipeStart`'s option bits, one per flag or variable the host reads.
-const O_NO_FLAT = 16
 const O_NO_MV = 32
 const O_ROUNDTRIP = 256
 const O_ROUNDTRIP_FAULT = 512
 const O_MAP = 1024
 const O_NAMES = 2048
-const O_STABLE = 4096
-const O_DUMP_FLAT = 16384
 const O_DUMP_MV = 32768
 const O_DUMP_ESCAPE = 65536
 // The host runs the module itself on wasmtime, which has no baseline tier to stay in.
@@ -60,8 +55,6 @@ const ESCAPE_INLINE_PASSES = [
 ]
 
 // Where the pipeline is, by the step it runs next.
-const P_FLAT = 0
-const P_FLAT_CHECKED = 1
 const P_MV = 2
 const P_MV_CHECKED = 3
 const P_ESCAPE = 4
@@ -100,7 +93,7 @@ export function optPipeStart(r: i32, low: i32, options: i32): i32 {
   qHead = 0
   if roundTrip(cur, "the emitted module") {
     ask(RQ_VALIDATE_INPUT, [])
-    pc = P_FLAT
+    pc = P_MV
   }
   return next()
 }
@@ -171,9 +164,7 @@ function advance(answer: i32) {
 
 // One step; true when it left a request that needs an answer, or ended the chain.
 function runStep(a: i32): boolean {
-  if pc == P_FLAT { return flat(a) }
-  if pc == P_FLAT_CHECKED { return flatChecked(a) }
-  if pc == P_MV { return mv() }
+  if pc == P_MV { return mv(a) }
   if pc == P_MV_CHECKED { return mvChecked(a) }
   if pc == P_ESCAPE { return escape() }
   if pc == P_ESCAPE_RESTORE { return escapeRestore() }
@@ -186,27 +177,10 @@ function runStep(a: i32): boolean {
   return true
 }
 
-// The list-flattening step. An input that does not validate skips it and the multi-value step.
-function flat(valid: i32): boolean {
-  pc = if valid == 1 { P_MV } else { P_ESCAPE }
-  if valid != 1 || on(O_NO_FLAT) { return false }
-  optInSet(cur)
-  if optFlatten(if on(O_STABLE) { 1 } else { 0 }) != 1 { return false }
-  stepOut = optOutBytes()
-  optFlattenMoves()
-  return check(P_FLAT_CHECKED)
-}
-
-function flatChecked(valid: i32): boolean {
-  pc = P_MV
-  if took(valid) && on(O_DUMP_FLAT) { ask(RQ_DUMP_FLAT, cur) }
-  return false
-}
-
-// The multi-value step.
-function mv(): boolean {
+// The multi-value step, which an input that does not validate skips.
+function mv(valid: i32): boolean {
   pc = P_ESCAPE
-  if on(O_NO_MV) { return false }
+  if valid != 1 || on(O_NO_MV) { return false }
   optInSet(cur)
   if optMultivalue() != 1 { return false }
   stepOut = optOutBytes()

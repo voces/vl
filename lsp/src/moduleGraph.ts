@@ -8,7 +8,7 @@ import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { isStdKey } from "./editorText.ts";
 import type { VLDiagnostic, VLRange } from "../../compiler/diagnostics.ts";
-import type { WasmChecker, WasmModuleSurface } from "./wasmChecker.ts";
+import type { WasmChecker, WasmDefinitionSite, WasmExportTarget, WasmModuleSurface } from "./wasmChecker.ts";
 
 // The part of the LSP `TextDocuments` manager the reader needs; structural so tests can pass
 // a stand-in without `vscode-languageserver`.
@@ -123,7 +123,11 @@ export const makeWorkspaceReader = (
 
 // `node:fs` loads through `require` at runtime, because this module is also bundled for the
 // browser, where there is no `node:fs`. The result is cached.
-type FsModule = { readFileSync(path: string, encoding: string): string };
+type FsModule = {
+  readFileSync(path: string, encoding: string): string;
+  readdirSync(path: string): string[];
+  statSync(path: string): { isDirectory(): boolean };
+};
 // The server bundle's banner (`lsp/scripts/build.ts`) defines `require`. Elsewhere it is
 // absent and the injected reader is used.
 declare const require: ((id: string) => unknown) | undefined;
@@ -148,19 +152,6 @@ const defaultReadDisk = (path: string): string | undefined => {
   } catch {
     return undefined; // missing/unreadable → the resolver reports it as unresolvable
   }
-};
-
-// Where an imported name is declared in its exporting module (from
-// `importedNameSources`, shaped by `server.ts`'s `toCrossFileSource`).
-
-/** A resolved cross-file source location: the exporting module + decl range. */
-export type CrossFileSource = {
-  /** The exporting module's filesystem key (what `modResolveSpecifier` produced). */
-  key: string;
-  /** The exporting module's `file://` URI (for an LSP `Location` / xref link). */
-  uri: string;
-  /** The export declaration's range, in 0-based LSP coordinates. */
-  range: VLRange;
 };
 
 // The workspace `.vl` crawl behind `crossFileReferences` and the unused-export pass. It reads
@@ -235,28 +226,9 @@ export const enumerateWorkspaceFiles = (
   return results;
 };
 
-// Node:fs helpers for directory listing and stat, loaded lazily via the same
-// `createRequire`-based `require` that `defaultReadDisk` uses (see above).
-type FsModuleExt = FsModule & {
-  readdirSync(path: string): string[];
-  statSync(path: string): { isDirectory(): boolean };
-};
-let fsModuleExt: FsModuleExt | undefined;
-const loadFsExt = (): FsModuleExt | undefined => {
-  if (fsModuleExt) return fsModuleExt;
-  if (typeof require !== "function") return undefined;
-  try {
-    const spec = "node:" + "fs";
-    fsModuleExt = require(spec) as FsModuleExt;
-    return fsModuleExt;
-  } catch {
-    return undefined;
-  }
-};
-
 const defaultListDir = (dir: string): string[] => {
   try {
-    const fs = loadFsExt();
+    const fs = loadFs();
     return fs ? fs.readdirSync(dir) : [];
   } catch {
     return [];
@@ -265,18 +237,17 @@ const defaultListDir = (dir: string): string[] => {
 
 const defaultIsDir = (path: string): boolean => {
   try {
-    const fs = loadFsExt();
+    const fs = loadFs();
     return fs ? fs.statSync(path).isDirectory() : false;
   } catch {
     return false;
   }
 };
 
-// Does `path` exist on disk? (`crossFileUriOf`'s default `exists` — declared
-// after `loadFsExt`, referenced lazily via the default-parameter expression.)
+// `crossFileUriOf`'s default `exists`.
 const defaultExists = (path: string): boolean => {
   try {
-    const fs = loadFsExt();
+    const fs = loadFs();
     if (!fs) return false;
     fs.statSync(path);
     return true;
@@ -297,22 +268,18 @@ export type CrossFileReference = { uri: string; range: VLRange };
 /** One open document the references search ranges over. */
 export type OpenDocument = { uri: string; text: string };
 
-/**
- * The canonical export a symbol denotes: declaring module, exported name, and the name's
- * 1-based line and col (the `target` of `WasmChecker.referencesInEntry`).
- */
-type CanonicalExport = {
-  key: string;
-  exportedName: string;
-  declLine: number; // 1-based native line of the decl name
-  declCol: number; // 0-based column of the decl name
-};
+/** The export a site-resolved declaration names. */
+export const siteTarget = (site: WasmDefinitionSite): WasmExportTarget => ({
+  key: site.key,
+  exportedName: site.name,
+  declLine: site.line,
+  declCol: site.range.start.character,
+});
 
 /**
  * The canonical export of `name` in `entryKey`, or `undefined` for a non-exported local or an
- * unresolvable import. With `at`, the checker's site-resolved declaration decides, which
- * tells apart same-named `self`-functions. Otherwise an imported name maps through
- * `importedNameSources`, and an exported local through the entry's `moduleSurface`.
+ * unresolvable import. The checker's declaration for the site `at` decides, which tells apart
+ * same-named `self`-functions. An import specifier has no site, so its name decides.
  */
 const canonicalExportOf = async (
   name: string,
@@ -321,60 +288,52 @@ const canonicalExportOf = async (
   read: ModuleReader,
   wasmChecker: WasmChecker,
   at?: { line: number; character: number },
-): Promise<CanonicalExport | undefined> => {
-  const site = at === undefined
+): Promise<WasmExportTarget | undefined> => {
+  const found = at === undefined
     ? undefined
     : await wasmChecker.definitionSiteAt(entrySource, entryKey, read, at.line, at.character);
-  if (site !== undefined && site.key !== entryKey) {
-    return {
-      key: site.key,
-      exportedName: site.name,
-      declLine: site.line,
-      declCol: site.range.start.character,
-    };
+  const site = found && siteTarget(found);
+  if (site !== undefined && site.key !== entryKey) return site;
+  if (site === undefined) {
+    const imported = (await wasmChecker.importedNameSources(entrySource, entryKey, read))[name];
+    if (imported !== undefined) return imported;
   }
-  const exports = () => wasmChecker.moduleSurface(entrySource, entryKey).exports;
-  if (site !== undefined) {
-    const exp = exports().find((e) =>
-      e.name === site.name && e.declLine === site.line &&
-      e.declCol === site.range.start.character
-    );
-    if (exp === undefined) return undefined;
-    return { key: entryKey, exportedName: exp.name, declLine: exp.declLine, declCol: exp.declCol };
-  }
+  const exp = wasmChecker.moduleSurface(entrySource, entryKey).exports.find((e) =>
+    site === undefined
+      ? e.name === name
+      : e.name === site.exportedName && e.declLine === site.declLine && e.declCol === site.declCol
+  );
+  return exp && { key: entryKey, exportedName: exp.name, declLine: exp.declLine, declCol: exp.declCol };
+};
 
-  // Imported here? `importedNameSources` keys by the LOCAL alias and carries the
-  // sibling key, the EXPORTED name, and the export's decl-name position.
-  const sources = await wasmChecker.importedNameSources(entrySource, entryKey, read);
-  const src = Object.hasOwn(sources, name) ? sources[name] : undefined;
-  if (src !== undefined) {
-    return {
-      key: src.key,
-      exportedName: src.exportedName,
-      declLine: src.line,
-      declCol: src.col,
-    };
+/**
+ * The texts a cross-file search ranges over, by module key: `entry`, `openDocs`, then the
+ * `diskFiles` not open. A file in both is searched once, with its open text.
+ */
+export const workspaceTexts = async (
+  entryKey: string,
+  entry: OpenDocument,
+  openDocs: OpenDocument[],
+  diskFiles: string[],
+  read: ModuleReader,
+): Promise<Map<string, OpenDocument>> => {
+  const docs = new Map([[entryKey, entry]]);
+  for (const d of openDocs) {
+    const key = uriToPath(d.uri);
+    if (!docs.has(key)) docs.set(key, d);
   }
-
-  // Locally declared AND exported here? The entry's own surface lists its
-  // exports with their decl-name positions.
-  const exp = exports().find((e) => e.name === name);
-  if (exp !== undefined) {
-    return {
-      key: entryKey,
-      exportedName: exp.name,
-      declLine: exp.declLine,
-      declCol: exp.declCol,
-    };
+  for (const path of diskFiles) {
+    if (docs.has(path)) continue;
+    const text = await read(path);
+    if (text !== undefined) docs.set(path, { uri: pathToUri(path), text });
   }
-  return undefined;
+  return docs;
 };
 
 /**
  * Every reference to the canonical export of the symbol at the cursor, across the current
- * file, `openDocs` and `diskFiles`; a file in both is searched once, with its open text.
- * `undefined` when the symbol has no cross-module identity, so the caller stays single-file.
- * `at` resolves the symbol by the checker's answer at that site (see `canonicalExportOf`).
+ * file, `openDocs` and `diskFiles`. `undefined` when the symbol has no cross-module identity, so
+ * the caller stays single-file. `at` is the cursor (see `canonicalExportOf`).
  */
 export const crossFileReferences = async (
   name: string,
@@ -387,38 +346,14 @@ export const crossFileReferences = async (
   diskFiles: string[] = [],
   at?: { line: number; character: number },
 ): Promise<CrossFileReference[] | undefined> => {
-  const target = await canonicalExportOf(
-    name,
-    entrySource,
-    entryKey,
-    read,
-    wasmChecker,
-    at,
-  );
+  const target = await canonicalExportOf(name, entrySource, entryKey, read, wasmChecker, at);
   if (target === undefined) return undefined;
-
-  // The current file plus the open documents, de-duplicated by module key.
-  const docsByKey = new Map<string, OpenDocument>();
-  docsByKey.set(entryKey, { uri: pathToUri(entryKey), text: entrySource });
-  for (const d of openDocs) {
-    const key = uriToPath(d.uri);
-    if (!docsByKey.has(key)) docsByKey.set(key, d);
-  }
-
-  // Crawled files not already open. `read` returns open-buffer text when a file is open.
-  for (const diskPath of diskFiles) {
-    if (docsByKey.has(diskPath)) continue; // already covered by an open buffer
-    const text = await read(diskPath);
-    if (text === undefined) continue; // unreadable — skip
-    docsByKey.set(diskPath, { uri: pathToUri(diskPath), text });
-  }
-
+  const entry = { uri: pathToUri(entryKey), text: entrySource };
   const refs: CrossFileReference[] = [];
-  for (const [docKey, doc] of docsByKey) {
+  for (const [docKey, doc] of await workspaceTexts(entryKey, entry, openDocs, diskFiles, read)) {
     // Each candidate checks as its own entry: a graph spans only what the entry imports, so a
     // reference in another importer shows only in that importer's check.
-    const occs = await wasmChecker.referencesInEntry(doc.text, docKey, read, target);
-    for (const occ of occs) {
+    for (const occ of await wasmChecker.referencesInEntry(doc.text, docKey, read, target)) {
       // Only the declaring module has a declaration occurrence.
       if (occ.isDecl && !includeDeclaration) continue;
       refs.push({ uri: doc.uri, range: occ.range });
@@ -451,75 +386,29 @@ export const buildUnusedExportUseMap = async (
   read: ModuleReader,
   wasmChecker: WasmChecker,
 ): Promise<UnusedExportUseMap> => {
+  // Every readable source with its import/export surface.
+  const files = new Map<string, { source: string; surface: WasmModuleSurface }>();
   const useMap: UnusedExportUseMap = new Map();
-
-  // Ensure a (moduleKey, exportName) entry exists (both counts at 0).
-  const ensureEntry = (moduleKey: string, exportName: string): void => {
-    let inner = useMap.get(moduleKey);
-    if (inner === undefined) {
-      inner = new Map();
-      useMap.set(moduleKey, inner);
+  for (const key of allFiles) {
+    const source = await read(key);
+    if (source === undefined) continue;
+    const surface = wasmChecker.moduleSurface(source, key);
+    files.set(key, { source, surface });
+    if (surface.exports.length === 0) continue;
+    useMap.set(key, new Map(surface.exports.map((e) => [e.name, { cross: 0, local: 0 }])));
+  }
+  for (const [key, { source, surface }] of files) {
+    for (const imp of surface.imports) {
+      const counts = useMap.get(imp.key)?.get(imp.name);
+      if (counts !== undefined) counts.cross++;
     }
-    if (!inner.has(exportName)) inner.set(exportName, { cross: 0, local: 0 });
-  };
-
-  // Increment the cross-module import count for a (moduleKey, exportName) pair.
-  const addCrossRef = (moduleKey: string, exportName: string): void => {
-    const inner = useMap.get(moduleKey);
-    if (inner === undefined) return; // exporter not yet seeded
-    const counts = inner.get(exportName);
-    if (counts === undefined) return;
-    inner.set(exportName, { cross: counts.cross + 1, local: counts.local });
-  };
-
-  // Increment the same-file local use count for a (moduleKey, exportName) pair.
-  const addLocalRef = (moduleKey: string, exportName: string): void => {
-    const inner = useMap.get(moduleKey);
-    if (inner === undefined) return; // exporter not yet seeded
-    const counts = inner.get(exportName);
-    if (counts === undefined) return;
-    inner.set(exportName, { cross: counts.cross, local: counts.local + 1 });
-  };
-
-  // Read every source and its import/export surface up front; unreadable files are skipped.
-  const sources = new Map<string, string>();
-  const surfaces = new Map<string, WasmModuleSurface>();
-  for (const filePath of allFiles) {
-    const src = await read(filePath);
-    if (src === undefined) continue;
-    sources.set(filePath, src);
-    surfaces.set(filePath, wasmChecker.moduleSurface(src, filePath));
-  }
-
-  // ── PASS 1: seed the use-map with every export declaration (counts {0,0}). ─
-  for (const [filePath, surface] of surfaces) {
-    for (const exp of surface.exports) ensureEntry(filePath, exp.name);
-  }
-
-  // Cross-module references: one per resolved import of the export.
-  for (const surface of surfaces.values()) {
-    for (const imp of surface.imports) addCrossRef(imp.key, imp.name);
-  }
-
-  // Same-file references: find-references on the declaration, minus the declaration itself.
-  for (const [filePath, surface] of surfaces) {
-    const source = sources.get(filePath)!;
     for (const exp of surface.exports) {
       // A re-export declares nothing here; the declaring module's row carries its uses.
       if (exp.origin !== "") continue;
-      const refs = await wasmChecker.referencesAt(
-        source,
-        filePath,
-        read,
-        exp.declLine - 1, // native 1-based line → 0-based LSP line
-        exp.declCol,
-        true,
-      );
-      const localUses = Math.max(0, refs.length - 1);
-      for (let n = 0; n < localUses; n++) addLocalRef(filePath, exp.name);
+      const refs = await wasmChecker.referencesAt(source, key, read, exp.declLine - 1, exp.declCol, true);
+      useMap.get(key)!.get(exp.name)!.local += Math.max(0, refs.length - 1);
     }
   }
-
   return useMap;
 };
 
@@ -535,68 +424,32 @@ export const unusedExportHints = (
   useMap: UnusedExportUseMap,
   wasmChecker: WasmChecker,
 ): VLDiagnostic[] => {
-  const hints: VLDiagnostic[] = [];
   const fileExports = useMap.get(entryKey);
-  if (fileExports === undefined || fileExports.size === 0) return hints;
-
-  // Exported name → its name range and its `export` keyword range, in LSP coordinates.
-  const declRanges = new Map<string, VLRange>();
-  const exportKwRanges = new Map<string, VLRange>();
-  // A re-export is never hinted: there is no declaration to delete, and dropping `export`
-  // would leave `{ a } from "dep"`, which is not a statement.
-  const reExported = new Set<string>();
-  const surface = wasmChecker.moduleSurface(entrySource, entryKey);
-  for (const exp of surface.exports) {
-    if (exp.origin !== "") {
-      reExported.add(exp.name);
-      continue;
-    }
-    if (declRanges.has(exp.name)) continue; // first decl wins
-    const nameLine = exp.declLine > 0 ? exp.declLine - 1 : 0;
-    declRanges.set(exp.name, {
-      start: { line: nameLine, character: exp.declCol },
-      end: { line: nameLine, character: exp.declCol + exp.name.length },
-    });
-    const kwLine = exp.kwLine > 0 ? exp.kwLine - 1 : 0;
-    exportKwRanges.set(exp.name, {
-      start: { line: kwLine, character: exp.kwCol },
-      end: { line: kwLine, character: exp.kwCol + "export".length },
+  if (fileExports === undefined) return [];
+  const hints: VLDiagnostic[] = [];
+  const seen = new Set<string>(); // the first declaration of a name wins
+  for (const exp of wasmChecker.moduleSurface(entrySource, entryKey).exports) {
+    const counts = fileExports.get(exp.name);
+    // A re-export is never hinted: there is no declaration to delete, and dropping `export`
+    // would leave `{ a } from "dep"`, which is not a statement.
+    if (seen.has(exp.name) || exp.origin !== "" || counts === undefined || counts.cross > 0) continue;
+    seen.add(exp.name);
+    const dead = counts.local === 0;
+    const line = Math.max(0, (dead ? exp.declLine : exp.kwLine) - 1);
+    const from = dead ? exp.declCol : exp.kwCol;
+    hints.push({
+      message: dead
+        ? `Exported \`${exp.name}\` is never used in the project`
+        : `\`export\` is redundant — \`${exp.name}\` is only used within this module, never imported`,
+      severity: "hint",
+      range: {
+        start: { line, character: from },
+        end: { line, character: from + (dead ? exp.name : "export").length },
+      },
+      code: dead ? "unused-export" : "redundant-export",
+      source: "vl",
+      tags: ["unnecessary"],
     });
   }
-
-  for (const [exportName, counts] of fileExports) {
-    const { cross, local } = counts;
-
-    if (reExported.has(exportName)) continue; // not this module's declaration
-    if (cross > 0) continue; // real export — used by another module, no hint
-
-    if (local === 0) {
-      // ── Fully dead: not imported, not locally used → grey the NAME. ─────────
-      const range = declRanges.get(exportName);
-      if (range === undefined) continue; // shouldn't happen; defensive
-      hints.push({
-        message: `Exported \`${exportName}\` is never used in the project`,
-        severity: "hint",
-        range,
-        code: "unused-export",
-        source: "vl",
-        tags: ["unnecessary"],
-      });
-    } else {
-      // ── Redundant export: locally used but never imported → grey the KEYWORD.
-      const kwRange = exportKwRanges.get(exportName);
-      if (kwRange === undefined) continue; // no keyword span captured; skip
-      hints.push({
-        message:
-          `\`export\` is redundant — \`${exportName}\` is only used within this module, never imported`,
-        severity: "hint",
-        range: kwRange,
-        code: "redundant-export",
-        source: "vl",
-        tags: ["unnecessary"],
-      });
-    }
-  }
-
   return hints;
 };

@@ -57,8 +57,8 @@ did.
   `vl` on `PATH`. Diagnostics never need it.
 - The **Testing API** integration uses the same binary. It runs
   `vl test <file>`, adding `-t <describe > it path>` for a single test.
-- Test discovery is a source scan in [`src/testDiscovery.ts`](./src/testDiscovery.ts).
-  A test's name is a string literal, which the checker's token stream omits.
+- Test discovery reads the seed's tokens, in
+  [`src/testDiscovery.ts`](./src/testDiscovery.ts), so it needs no typecheck.
   The runner itself finds tests by instantiating the module, which an editor
   must not do on every keystroke. Unit tests:
   [`tests/node/lsp_test_discovery.ts`](../tests/node/lsp_test_discovery.ts).
@@ -75,18 +75,17 @@ did.
 
 ### Folding, outline and sticky scroll
 
-- **Folding** ([`src/folding.ts`](./src/folding.ts)) and test discovery share
-  one tokenizer, [`src/vlLex.ts`](./src/vlLex.ts). It follows VL's lexical
-  grammar: `//` and `///` line comments, no block comments, and `"…"`/`'…'`
-  strings with the lexer's escapes. It needs no seed, so folding works even when
-  the seed fails to load. With a seed, each declaration and block also gets a
-  region that starts at its header line, even when the signature wraps.
+- **Folding** ([`src/folding.ts`](./src/folding.ts)) works from the compiler's own
+  tokens and declaration extents, so it needs the bundled seed. Each declaration
+  and block gets a region that starts at its header line, even when the signature
+  wraps. Every feature that reads tokens takes them from the checker's
+  `tokens(source)`; [`src/tokens.ts`](./src/tokens.ts) reads import statements
+  out of them.
 - **Outline** (`textDocument/documentSymbol`) is a nested tree built from the
   same declaration extents. A symbol's `range` is the whole declaration and its
   `selectionRange` is the name. Symbols are declarations only: functions,
   types, module-level `const`/`let`, and lambdas no binding names. Control-flow
-  blocks are not symbols. A seed without declaration extents gives a flat,
-  name-only outline.
+  blocks are not symbols.
 
 VS Code's sticky scroll picks its source with `editor.stickyScroll.defaultModel`:
 

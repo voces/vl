@@ -11,15 +11,15 @@
 // keyword (soft keywords re-parse as syntax, as in `type N = new T`); an unresolved import.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
-import { isStdKey as isStdKeyDefault } from "./editorText.ts";
-import type { WasmChecker } from "./wasmChecker.ts";
+import { isStdKey as isStdKeyDefault, wordAt } from "./editorText.ts";
+import { importStatements, type ImportSpec, localName, tokenRange, touches } from "./tokens.ts";
+import type { WasmChecker, WasmExportTarget } from "./wasmChecker.ts";
 import {
   type LspRange,
-  offsetToPos,
   VL_HARD_KEYWORDS,
   VL_SOFT_KEYWORDS,
 } from "./typeFeatures.ts";
-import { type OpenDocument, pathToUri, uriToPath } from "./moduleGraph.ts";
+import { type OpenDocument, siteTarget, workspaceTexts } from "./moduleGraph.ts";
 
 // ---- new-name validation -----------------------------------------------------
 
@@ -44,120 +44,16 @@ export const invalidNewNameReason = (newName: string): string | undefined => {
   return undefined;
 };
 
-// ---- cursor word extraction --------------------------------------------------
+/** An import specifier with its statement's resolved module, `""` when unresolvable. */
+type KeyedSpec = ImportSpec & { key: string };
 
-/**
- * The identifier straddling `character` on 0-based `line`, with its range (the
- * `prepareRename` placeholder). `undefined` off a word or on a number.
- */
-export const wordRangeAt = (
-  source: string,
-  line: number,
-  character: number,
-): { word: string; range: LspRange } | undefined => {
-  const text = source.split("\n")[line] ?? "";
-  const isWordChar = (c: string) => /[A-Za-z0-9_]/.test(c);
-  let start = character;
-  let end = character;
-  while (start > 0 && isWordChar(text[start - 1])) start--;
-  while (end < text.length && isWordChar(text[end])) end++;
-  if (start === end) return undefined;
-  const word = text.slice(start, end);
-  if (!/^[A-Za-z_]/.test(word)) return undefined; // numeric literal
-  return {
-    word,
-    range: {
-      start: { line, character: start },
-      end: { line, character: end },
-    },
-  };
-};
-
-// ---- import specifier scan ---------------------------------------------------
-
-import type { SpecResolver } from "./typeFeatures.ts";
-
-/**
- * One import specifier: `sourceName`/`sourceRange` are the exported name (`x` in `x as y`),
- * `localName` the name bound here (with `localRange` only for an alias), and `key` the
- * statement's resolved module (`""` when unresolvable).
- */
-export type ImportSpecifierToken = {
-  sourceName: string;
-  sourceRange: LspRange;
-  localName: string;
-  localRange: LspRange | undefined;
-  key: string;
-};
-
-/**
- * Every import specifier in `source`, from statements starting a line (a commented or
- * string-embedded lookalike is skipped). Multi-line statements stay whole. A specifier not
- * shaped `name` or `name as local` is skipped.
- */
-export const scanImportSpecifiers = (
-  source: string,
-  entryKey: string,
-  resolve: SpecResolver,
-): ImportSpecifierToken[] => {
-  const out: ImportSpecifierToken[] = [];
-  const stmtRe = /import\s*\{([^}]*)\}\s*from\s*"([^"]*)"/g;
-  for (let m = stmtRe.exec(source); m !== null; m = stmtRe.exec(source)) {
-    // Line-leading gate: only whitespace between the line start and `import`.
-    const lineStart = source.lastIndexOf("\n", m.index - 1) + 1;
-    if (source.slice(lineStart, m.index).trim() !== "") continue;
-    const key = resolve(m[2], entryKey);
-    const list = m[1];
-    const listStart = m.index + m[0].indexOf("{") + 1;
-    const segRe =
-      /^(\s*)([A-Za-z_][A-Za-z0-9_]*)(?:(\s+as\s+)([A-Za-z_][A-Za-z0-9_]*))?\s*$/;
-    let segStart = 0;
-    const segments: { start: number; text: string }[] = [];
-    for (let i = 0; i <= list.length; i++) {
-      if (i === list.length || list[i] === ",") {
-        segments.push({ start: segStart, text: list.slice(segStart, i) });
-        segStart = i + 1;
-      }
-    }
-    for (const seg of segments) {
-      const sm = segRe.exec(seg.text);
-      if (sm === null) continue; // empty or malformed segment
-      const srcOff = listStart + seg.start + sm[1].length;
-      const sourceName = sm[2];
-      const srcStart = offsetToPos(source, srcOff);
-      const sourceRange: LspRange = {
-        start: srcStart,
-        end: { line: srcStart.line, character: srcStart.character + sourceName.length },
-      };
-      let localName = sourceName;
-      let localRange: LspRange | undefined;
-      if (sm[4] !== undefined) {
-        localName = sm[4];
-        const localOff = srcOff + sourceName.length + sm[3].length;
-        const localStart = offsetToPos(source, localOff);
-        localRange = {
-          start: localStart,
-          end: {
-            line: localStart.line,
-            character: localStart.character + localName.length,
-          },
-        };
-      }
-      out.push({ sourceName, sourceRange, localName, localRange, key });
-    }
-  }
-  return out;
-};
+const importSpecs = (source: string, entryKey: string, checker: WasmChecker): KeyedSpec[] =>
+  importStatements(checker.tokens(source)).flatMap(({ path, specs }) => {
+    const key = checker.resolveSpecifier(path, entryKey);
+    return (specs ?? []).map((s) => ({ ...s, key }));
+  });
 
 // ---- rename planning ---------------------------------------------------------
-
-/** The canonical export a cross-module rename targets, in `WasmChecker.referencesInEntry`'s `target` shape. */
-export type RenameTarget = {
-  key: string;
-  exportedName: string;
-  declLine: number;
-  declCol: number;
-};
 
 /**
  * What renaming at a position does (see the module header): `local` rewrites a non-exported
@@ -166,19 +62,15 @@ export type RenameTarget = {
  */
 export type RenamePlan =
   | { kind: "local"; word: string; range: LspRange; occurrences: LspRange[] }
-  | { kind: "export"; word: string; range: LspRange; target: RenameTarget }
+  | { kind: "export"; word: string; range: LspRange; target: WasmExportTarget }
   | {
     kind: "alias-local";
     word: string;
     range: LspRange;
-    target: RenameTarget;
+    target: WasmExportTarget;
     occurrences: LspRange[];
   }
   | { kind: "refused"; reason: string };
-
-const posInRange = (r: LspRange, line: number, character: number): boolean =>
-  r.start.line === line && r.start.character <= character &&
-  character <= r.end.character;
 
 const stdRefusal = (key: string): string =>
   `cannot rename a symbol declared in a std module (${key}) — std is ` +
@@ -187,11 +79,11 @@ const stdRefusal = (key: string): string =>
 
 /** How the entry imports `target`, for the mixed-form safety check. */
 const matchingSpecs = (
-  specs: ImportSpecifierToken[],
-  target: RenameTarget,
-): ImportSpecifierToken[] =>
+  specs: KeyedSpec[],
+  target: WasmExportTarget,
+): KeyedSpec[] =>
   specs.filter(
-    (s) => s.key === target.key && s.sourceName === target.exportedName,
+    (s) => s.key === target.key && s.name.text === target.exportedName,
   );
 
 const MIXED_IMPORT_REFUSAL =
@@ -213,31 +105,16 @@ export const planRenameAt = async (
   character: number,
   isStdKey: (key: string) => boolean = isStdKeyDefault,
 ): Promise<RenamePlan | undefined> => {
-  const at = wordRangeAt(source, line, character);
-  if (at === undefined) return undefined;
+  const at = wordAt(source, { line, character });
+  if (at === undefined || VL_HARD_KEYWORDS.includes(at.word)) return undefined;
   const { word, range } = at;
-  if (VL_HARD_KEYWORDS.includes(word)) return undefined; // keyword/literal
-
   const sources = await checker.importedNameSources(source, entryKey, read);
-  const specs = scanImportSpecifiers(source, entryKey, checker.resolveSpecifier);
+  const specs = importSpecs(source, entryKey, checker);
 
-  const targetOf = (localName: string): RenameTarget | undefined => {
-    const src = sources[localName];
-    if (src === undefined) return undefined;
-    return {
-      key: src.key,
-      exportedName: src.exportedName,
-      declLine: src.line,
-      declCol: src.col,
-    };
-  };
-
-  // ── Cursor inside an import statement's specifier list? ─────────────────────
+  // Cursor inside an import statement's specifier list?
   for (const spec of specs) {
-    const onLocal = spec.localRange !== undefined &&
-      posInRange(spec.localRange, line, character);
-    const onSource = posInRange(spec.sourceRange, line, character);
-    if (!onLocal && !onSource) continue;
+    const onLocal = spec.alias !== undefined && touches(spec.alias, { line, character });
+    if (!onLocal && !touches(spec.name, { line, character })) continue;
     if (spec.key === "") {
       return {
         kind: "refused",
@@ -245,10 +122,8 @@ export const planRenameAt = async (
           "cannot rename: the import does not resolve, so its references cannot be tracked",
       };
     }
-    const target = targetOf(spec.localName);
+    const target = sources[localName(spec)];
     if (target === undefined) {
-      // Resolvable statement but the name isn't served by the exporter
-      // (not exported / graph error) — nothing safe to rewrite.
       return {
         kind: "refused",
         reason:
@@ -256,48 +131,31 @@ export const planRenameAt = async (
       };
     }
     if (onLocal) {
-      // The alias token of `x as y`: rename ONLY the local alias.
+      // The alias token of `x as y`: rename only the local alias.
       if (matchingSpecs(specs, target).length > 1) {
         return { kind: "refused", reason: MIXED_IMPORT_REFUSAL };
       }
-      const occurrences = (await checker.referencesInEntry(
-        source,
-        entryKey,
-        read,
-        target,
-      )).map((o) => o.range);
-      return {
-        kind: "alias-local",
-        word: spec.localName,
-        range: spec.localRange!,
-        target,
-        occurrences,
-      };
+      const occs = await checker.referencesInEntry(source, entryKey, read, target);
+      return { kind: "alias-local", word, range, target, occurrences: occs.map((o) => o.range) };
     }
     // The source side (`x` of `x` or `x as y`): the exported name everywhere.
     if (isStdKey(target.key)) {
       return { kind: "refused", reason: stdRefusal(target.key) };
     }
-    return { kind: "export", word: spec.sourceName, range: spec.sourceRange, target };
+    return { kind: "export", word, range, target };
   }
 
   // A use of an imported binding: the checker's site-resolved declaration decides, else
   // `sources` by local name, checked against module-0 occurrences so a shadowing local is not taken.
   const site = await checker.definitionSiteAt(source, entryKey, read, line, character);
-  const before = (source.split("\n")[line] ?? "").slice(0, range.start.character);
-  const importedTarget: RenameTarget | undefined = site !== undefined
-    ? (site.key === entryKey ? undefined : {
-      key: site.key,
-      exportedName: site.name,
-      declLine: site.line,
-      declCol: site.range.start.character,
-    })
-    : /\.\s*$/.test(before)
+  const importedTarget = site !== undefined
+    ? (site.key === entryKey ? undefined : siteTarget(site))
+    : at.member
     ? undefined
-    : targetOf(word);
+    : sources[word];
   if (importedTarget !== undefined) {
     const occs = await checker.referencesInEntry(source, entryKey, read, importedTarget);
-    if (occs.some((o) => posInRange(o.range, line, character))) {
+    if (occs.some((o) => touches(o.range, { line, character }))) {
       if (matchingSpecs(specs, importedTarget).length > 1) {
         return { kind: "refused", reason: MIXED_IMPORT_REFUSAL };
       }
@@ -410,11 +268,10 @@ export const renameEdits = async (
     // The alias token in the import statement (no symbol occurrence — the
     // import is parser-skipped) + this file's uses of the alias.
     const aliasTokens = matchingSpecs(
-      scanImportSpecifiers(entrySource, entryKey, checker.resolveSpecifier),
+      importSpecs(entrySource, entryKey, checker),
       plan.target,
     )
-      .filter((s) => s.localName === plan.word && s.localRange !== undefined)
-      .map((s) => s.localRange!);
+      .flatMap((s) => s.alias?.text === plan.word ? [tokenRange(s.alias)] : []);
     addEdits(changes, seen, entryUri, aliasTokens, newName);
     addEdits(changes, seen, entryUri, plan.occurrences, newName);
     return { changes };
@@ -423,34 +280,21 @@ export const renameEdits = async (
   // ── kind === "export": the canonical export, everywhere. ────────────────────
   const target = plan.target;
 
-  // Candidates: the entry, open documents and crawled files, by module key, open text winning.
-  const docsByKey = new Map<string, { uri: string; text: string }>();
-  docsByKey.set(entryKey, { uri: entryUri, text: entrySource });
-  for (const d of openDocs) {
-    const key = uriToPath(d.uri);
-    if (!docsByKey.has(key)) docsByKey.set(key, { uri: d.uri, text: d.text });
-  }
-  for (const diskPath of diskFiles) {
-    if (docsByKey.has(diskPath)) continue;
-    const text = await read(diskPath);
-    if (text === undefined) continue;
-    docsByKey.set(diskPath, { uri: pathToUri(diskPath), text });
-  }
-
-  for (const [docKey, doc] of docsByKey) {
+  const docs = await workspaceTexts(entryKey, { uri: entryUri, text: entrySource }, openDocs, diskFiles, read);
+  for (const [docKey, doc] of docs) {
     const specs = matchingSpecs(
-      scanImportSpecifiers(doc.text, docKey, checker.resolveSpecifier),
+      importSpecs(doc.text, docKey, checker),
       target,
     );
-    const plain = specs.filter((s) => s.localRange === undefined);
-    const aliased = specs.filter((s) => s.localRange !== undefined);
+    const plain = specs.filter((s) => s.alias === undefined);
+    const aliased = specs.filter((s) => s.alias !== undefined);
     if (plain.length > 0 && aliased.length > 0) {
       return {
         error: `${MIXED_IMPORT_REFUSAL} (${doc.uri})`,
       };
     }
     // Every specifier's source side spells the exported name; aliases stay.
-    addEdits(changes, seen, doc.uri, specs.map((s) => s.sourceRange), newName);
+    addEdits(changes, seen, doc.uri, specs.map((s) => tokenRange(s.name)), newName);
 
     // An aliased importer's occurrences are its alias's uses, which keep their name.
     if (docKey !== target.key && aliased.length > 0) continue;

@@ -218,6 +218,7 @@ test("every server.ts handler has a parity-table row", () => {
     "connection.onInitialized", // lifecycle: flushes the cached seed-origin notification
     "connection.onCodeLensResolve", // the resolve half of the code-lens row above
     "connection.onPrepareRename", // the prepare half of the rename row above
+    "connection.onRequest", // `vl/discoverTests`, for the extension's test view
     "documents.onDidSave", // save-triggered workspace pass; not a Monaco provider
   ]);
   for (const handler of found) {
