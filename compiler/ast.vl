@@ -496,53 +496,55 @@ export function dgAllLossless(): boolean {
   return true
 }
 
-// Every event that makes `P.nodes` something other than the tree one parse built: a fresh
-// `parseProgram`, and each in-place rewrite of a slot or of a name a node already carries.
-// Monotone, so `driver.vl`'s parse bank compares its own reading and nothing resets it.
-let arenaEpoch = 0
+// The in-place edits of the arena. The counts are monotone, so a reader (`driver.vl`'s parse
+// bank) compares its own reading and nothing resets them.
+type ArenaEdits = {
+  // Every event that makes `P.nodes` something other than the tree one parse built: a fresh
+  // `parseProgram`, and each in-place rewrite of a slot or of a name a node already carries.
+  epoch: i32,
+  // Every in-place write that changes which name an existing node refers to: an identifier
+  // renamed (`sidNoteNodeName`) or a call's callee repointed.
+  refWrites: i32,
+  // The slots the logged edits below rewrote, in order, and how many epoch bumps they made: a
+  // reader whose read predates only logged bumps refreshes those slots instead of the tree.
+  slots: i32[],
+  bumps: i32,
+}
+const ae: ArenaEdits = { epoch: 0, refWrites: 0, slots: [], bumps: 0 }
 
 // Stamp a rewrite the parse bank cannot undo by popping the rows a pass appended.
 export function arenaEpochBump() {
-  arenaEpoch = arenaEpoch + 1
+  ae.epoch = ae.epoch + 1
   return 0
 }
 
-export function arenaEpochNow(): i32 { return arenaEpoch }
-
-// Every in-place write that changes which name an existing node refers to: an identifier
-// renamed (`sidNoteNodeName`) or a call's callee repointed. Monotone, like the epoch.
-let arenaRefWrites = 0
+export function arenaEpochNow(): i32 { return ae.epoch }
 
 export function arenaNoteRefWrite() {
-  arenaRefWrites = arenaRefWrites + 1
+  ae.refWrites = ae.refWrites + 1
   return 0
 }
 
-export function arenaRefWritesNow(): i32 { return arenaRefWrites }
-
-// The slots the logged edits below rewrote, in order, and how many epoch bumps they made: a
-// reader whose read predates only logged bumps refreshes those slots instead of the tree.
-let arenaEditSlots: i32[] = []
-export let arenaEditBumps = 0
+export function arenaRefWritesNow(): i32 { return ae.refWrites }
 
 // Stamp an in-place edit of slot `ix`: its node replaced, or a child list of it rewritten.
 export function arenaNoteEdit(ix: i32) {
-  arenaEditSlots.push(ix)
-  arenaEditBumps = arenaEditBumps + 1
+  ae.slots.push(ix)
+  ae.bumps = ae.bumps + 1
   return arenaEpochBump()
 }
 
-export function arenaEditCount(): i32 { return arenaEditSlots.length }
+export function arenaEditCount(): i32 { return ae.slots.length }
 // The slot of logged edit `i`, or -1 past the log.
 export function arenaEditSlotAt(i: i32): i32 {
-  if i < 0 || i >= arenaEditSlots.length { return -1 }
-  return arenaEditSlots[i]
+  if i < 0 || i >= ae.slots.length { return -1 }
+  return ae.slots[i]
 }
-export function arenaEditBumpCount(): i32 { return arenaEditBumps }
+export function arenaEditBumpCount(): i32 { return ae.bumps }
 
 // Forget the logged slots; a reader holding a position into the log rereads the tree instead.
 export function arenaEditLogReset() {
-  arenaEditSlots = []
+  ae.slots = []
   return 0
 }
 
@@ -562,11 +564,17 @@ export function arenaSetNode(ix: i32, n: Node) {
   return 0
 }
 
-// `nodeToks[i]` is the token index of the last token consumed while building `P.nodes[i]`
-// (`addNode` records `P.pos - 1`) — enough to render a `line:col`. A side array, not a
-// field per variant, so no node struct changes. Consumers must bounds-check: a harness
-// that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
-export let nodeToks: i32[] = []
+// The token index of the last token consumed while building node `ix`, enough to render a
+// `line:col`; -1 for an index no node has.
+export function nodeTokOf(ix: i32): i32 {
+  return if ix >= 0 && ix < pt.nodeToks.length { pt.nodeToks[ix] } else { -1 }
+}
+
+// Anchor node `ix` at token `tok`; returns `ix`.
+export function nodeTokSet(ix: i32, tok: i32): i32 {
+  if ix >= 0 && ix < pt.nodeToks.length { pt.nodeToks[ix] = tok }
+  return ix
+}
 
 // Records that this parse holds a `break v`.
 export function synBrkVal() {
@@ -729,12 +737,6 @@ export function synFill(ix: i32, n: Node) {
   return 0
 }
 
-// `declNameTok[i]` is the token index of the declaring identifier for `P.nodes[i]` when
-// that node is a declaration. `nodeToks[i]` anchors a node at its last token, the wrong
-// span for go-to-definition, which jumps to the name. `-1` means fall back to `nodeToks`.
-// Parallel to `P.nodes`, grown lazily, bounds-checked on read like `nodeToks`.
-export let declNameTok: i32[] = []
-
 // Each binding a record pattern (statements.md S2.6) lowered to, which `prefer-const` skips.
 export function patGeneratedNote(letIx: i32) {
   pt.patGenerated[letIx] = true
@@ -749,15 +751,17 @@ export function patGeneratedAt(letIx: i32): boolean {
 // right after constructing a declaration node, passing the token index it
 // captured when it read the name.
 export function mkDeclNameTok(nodeIx: i32, tok: i32) {
-  while declNameTok.length <= nodeIx { declNameTok.push(-1) }
-  declNameTok[nodeIx] = tok
+  while pt.declNameTok.length <= nodeIx { pt.declNameTok.push(-1) }
+  pt.declNameTok[nodeIx] = tok
   return 0
 }
 
 // The declaring-identifier token of `nodeIx` (its name token), or `-1` when none is
 // stamped — readers then fall back to the node's anchor token (`nodeToks`).
 export function declNameTokOf(nodeIx: i32) {
-  if nodeIx >= 0 && nodeIx < declNameTok.length { return declNameTok[nodeIx] }
+  if nodeIx >= 0 && nodeIx < pt.declNameTok.length {
+    return pt.declNameTok[nodeIx]
+  }
   return -1
 }
 
@@ -849,8 +853,7 @@ export function paramDefaultIsCallsite(dIx: i32) {
 // this is the `[start, stop)` span the formatter slices verbatim. `-1` when `nodeIx`, its
 // `nodeToks` entry or the resolved token is out of range, the "no span" a `pos < 0` gives.
 export function nodeEndOf(nodeIx: i32) {
-  if nodeIx < 0 || nodeIx >= nodeToks.length { return -1 }
-  const tk = nodeToks[nodeIx]
+  const tk = nodeTokOf(nodeIx)
   if tk < 0 || tk >= P.toks.length { return -1 }
   const t = P.toks[tk]
   return t.start + t.text.length
@@ -1158,6 +1161,12 @@ type ParseTables = {
   // Whether the parse holds a `break v`, and a labelled block.
   brkValSeen: boolean,
   lblBlkSeen: boolean,
+  // Parallel to `P.nodes`: the last token consumed while building the node (`addNode` records
+  // `P.pos - 1`). A side array, not a field per variant, so no node struct changes.
+  nodeToks: i32[],
+  // Parallel to `P.nodes`, grown lazily: the declaring identifier's token of a declaration, else
+  // `-1`. The node's own anchor is its last token, the wrong span for go-to-definition.
+  declNameTok: i32[],
   // `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
   synRecs: Syn[],
   synSlots: i32[],
@@ -1223,6 +1232,8 @@ function newParseTables(): ParseTables {
     dgCodeVal: [],
     brkValSeen: false,
     lblBlkSeen: false,
+    nodeToks: [],
+    declNameTok: [],
     synRecs: [],
     synSlots: [],
     patGenerated: Map(),
@@ -1300,14 +1311,24 @@ export function isBraceName(ix: i32): boolean {
 // The lengths of the tables a check may append to beside the nodes, and the cut back to them;
 // false when one is already shorter.
 export function parsePadLens(): i32[] {
-  return [pt.tplHole.length, pt.recDupField.length]
+  return [
+    pt.tplHole.length,
+    pt.recDupField.length,
+    pt.nodeToks.length,
+    pt.declNameTok.length,
+  ]
 }
 export function parsePadsHold(n: i32[]): boolean {
-  return pt.tplHole.length >= n[0] && pt.recDupField.length >= n[1]
+  return pt.tplHole.length >= n[0]
+    && pt.recDupField.length >= n[1]
+    && pt.nodeToks.length >= n[2]
+    && pt.declNameTok.length >= n[3]
 }
 export function parsePadsCut(n: i32[]) {
   while pt.tplHole.length > n[0] { pt.tplHole.pop() }
   while pt.recDupField.length > n[1] { pt.recDupField.pop() }
+  while pt.nodeToks.length > n[2] { pt.nodeToks.pop() }
+  while pt.declNameTok.length > n[3] { pt.declNameTok.pop() }
   return 0
 }
 
@@ -2100,7 +2121,7 @@ export function clearAnnTs(nodeIx: i32) {
 }
 
 // Clear the parse's tables and what later phases key by them. The driver calls this alongside
-// `P.nodes = []` / `nodeToks = []` — a recorded root indexes this program's
+// `P.nodes = []` — a recorded root indexes this program's
 // arena and means nothing against the next one's.
 export function tsReset() {
   pt = newParseTables()
@@ -2356,7 +2377,7 @@ export function addNode(n: Node) {
   P.nodes.push(n)
   let tk = P.pos - 1
   if tk < 0 { tk = 0 }
-  nodeToks.push(tk)
+  pt.nodeToks.push(tk)
   return P.nodes.length - 1
 }
 
@@ -3908,9 +3929,8 @@ export function mkSpread(arg: i32, pos: i32) {
 // final cursor, which puts a diagnostic over it at the end of the file; the anchor is the
 // only thing `nodeStartTok` resolves, so adopting one is the whole of the fix.
 export function adoptNodeTok(dst: i32, src: i32) {
-  if dst < 0 || dst >= nodeToks.length { return 0 }
-  if src < 0 || src >= nodeToks.length { return 0 }
-  nodeToks[dst] = nodeToks[src]
+  if src < 0 || src >= pt.nodeToks.length { return 0 }
+  nodeTokSet(dst, pt.nodeToks[src])
   return 0
 }
 
@@ -4564,9 +4584,9 @@ export function stmtAlwaysExits(ix: i32): boolean {
 // `stmtAlwaysExits` of the `if` or `match` at `ix`, kept in `NeverCalls.exits` until a slot
 // rewrite, an appended node or a never-returning mark.
 function joinExitsKept(ix: i32): boolean {
-  if nvc.epoch != arenaEpoch || nvc.nodeN != P.nodes.length {
+  if nvc.epoch != ae.epoch || nvc.nodeN != P.nodes.length {
     nvc.exits = Map()
-    nvc.epoch = arenaEpoch
+    nvc.epoch = ae.epoch
     nvc.nodeN = P.nodes.length
   }
   const kept = nvc.exits.get(ix)
@@ -5535,8 +5555,8 @@ export function pbSideOpen(): i32[] {
     pt.tsKind.length,
     pt.tsKids.length,
     P.diags.length,
-    nodeToks.length,
-    declNameTok.length,
+    pt.nodeToks.length,
+    pt.declNameTok.length,
     pt.tplHole.length,
     pt.annTsNode.length,
     pt.callTaCall.length,
@@ -5750,17 +5770,17 @@ export function pbSideTake(o: i32[]): PbSide {
     pbBad = true
   }
   if pt.dgCodeIdx.length != o[28] || pt.tsStack.length != o[29] { pbBad = true }
-  if nodeToks.length - o[5] != ne - nb { pbBad = true }
-  pbGrew(declNameTok.length, o[6])
+  if pt.nodeToks.length - o[5] != ne - nb { pbBad = true }
+  pbGrew(pt.declNameTok.length, o[6])
   pbGrew(pt.tplHole.length, o[7])
   pbGrew(pt.valueIfNodes.length, o[15])
   pbGrew(pt.shapeRowNode.length, o[31])
-  const dntOn = declNameTok.length > o[6]
+  const dntOn = pt.declNameTok.length > o[6]
   if dntOn && o[6] > nb { pbBad = true }
   const tplOn = pt.tplHole.length > o[7]
   if tplOn && o[7] > nb { pbBad = true }
   let dntFrom = nb
-  if !dntOn { dntFrom = declNameTok.length }
+  if !dntOn { dntFrom = pt.declNameTok.length }
   let tplFrom = nb
   if !tplOn { tplFrom = pt.tplHole.length }
   const exps = pbExportsIn(o[30], nb, ne)
@@ -5780,9 +5800,9 @@ export function pbSideTake(o: i32[]): PbSide {
   }
   const s: PbSide = {
     ok: true,
-    ntok: pbMvList(nodeToks, o[5], tb, te, -tb),
+    ntok: pbMvList(pt.nodeToks, o[5], tb, te, -tb),
     dntOn: dntOn,
-    dnt: pbMvList(declNameTok, dntFrom, tb, te, -tb),
+    dnt: pbMvList(pt.declNameTok, dntFrom, tb, te, -tb),
     tplOn: tplOn,
     tpl: pbInts(pt.tplHole, tplFrom),
     pt: rows,
@@ -5797,7 +5817,7 @@ export function pbSideTake(o: i32[]): PbSide {
 // Whether `pbSidePut` can lay a bank down on the arena as it stands: the two lazily grown
 // columns must not already reach past the nodes, or padding them would not match a parse.
 export function pbSideFits(): boolean {
-  return declNameTok.length <= P.nodes.length
+  return pt.declNameTok.length <= P.nodes.length
     && pt.tplHole.length <= P.nodes.length
 }
 
@@ -5809,10 +5829,10 @@ export function pbSidePut(s: PbSide, nb: i32, nn: i32, tb: i32, nt: i32) {
   for k in s.pt.tsKind {
     if k == TS_TYPEOF { pt.tsTypeofAny = true }
   }
-  nodeToks = pbMvCat(nodeToks, s.ntok, nt, tb)
+  pt.nodeToks = pbMvCat(pt.nodeToks, s.ntok, nt, tb)
   if s.dntOn {
-    while declNameTok.length < nb { declNameTok.push(-1) }
-    declNameTok = pbMvCat(declNameTok, s.dnt, nt, tb)
+    while pt.declNameTok.length < nb { pt.declNameTok.push(-1) }
+    pt.declNameTok = pbMvCat(pt.declNameTok, s.dnt, nt, tb)
   }
   if s.tplOn {
     while pt.tplHole.length < nb { pt.tplHole.push(0) }
