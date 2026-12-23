@@ -141,7 +141,7 @@ signature or alias, or a literal `let`, pays one re-check per round that pins, n
 
 - The spec examples of [T11](../spec/functions.md#t11) and [D3.5](../spec/diagnostics.md#d3-5) run
   through `tests/vl-scripts/spec_examples.test.vl`.
-- `scripts/capability-probes.vl` holds the `typeof-*` probes: a module record from a signature and
+- `tests/cases/types/typeof-*.vl`: a module record from a signature and
   an alias, literal-`let` widths an `i64` use chooses (module, body, parenthesised), every type
   operator and a field step, a function and annotated and hole parameters, literal constants, and
   a hole function's locals at two instances.

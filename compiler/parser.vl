@@ -67,7 +67,7 @@ import {
   Tok,
   TypeRef,
   arenaEpochBump,
-  braceNameStmts,
+  braceNameAdd,
   callHasTyArgs,
   dgMarkLossless,
   dgMarkSpanEnd,
@@ -131,12 +131,12 @@ import {
   setDeclGp,
   setFnTpBound,
   setUdTs,
+  shapeKindAt,
+  shapeNodeAt,
   shapeRowAdd,
-  shapeRowKind,
-  shapeRowNode,
-  shapeRowTy,
-  stmtBraceNodes,
-  stmtBraceTails,
+  shapeRowN,
+  shapeTyAt,
+  stmtBraceAdd,
   synAt,
   synBrkVal,
   synPush,
@@ -148,7 +148,8 @@ import {
   tokStart,
   tokStreamLen,
   tokText,
-  tsKind,
+  tsCount,
+  tsKindAt,
   tsLeaf,
   tsMark,
   tsMk,
@@ -1602,7 +1603,7 @@ function parseTypeAtom(cx: ParseCx) {
     lastArr = tsWrap(TS_ARR, "")
     going = atTypeCont(cx, "LBRACK")
   }
-  if ro && lastArr < 0 && tsTop() >= 0 && tsKind[tsTop()] == TS_TYPEOF {
+  if ro && lastArr < 0 && tsTop() >= 0 && tsKindAt(tsTop()) == TS_TYPEOF {
     // `readonly typeof xs`: the marker binds the atom, and the checker asks that the type it
     // names is a list (spec T11.5).
     name = "readonly " + name
@@ -2008,7 +2009,7 @@ function parseSpreadable(cx: ParseCx) {
 
 // VL has no empty nested block, so a bare `{}` standing as a statement is refused. The
 // diagnostic is a lossless recovery (the literal stays in the tree, and the checker, which
-// owns the value reading of `{}`, is told by `stmtBraceNodes` not to report it again).
+// owns the value reading of `{}`, is told by `isStmtBrace` not to report it again).
 const EMPTY_BLOCK_MSG = "an empty block does nothing; remove it"
 
 // Whether the `{` at token index `bracePos` closes with nothing but newlines inside it.
@@ -2653,9 +2654,9 @@ function shapeTyName(cx: ParseCx, ix: i32): string {
 function shapeScopeOpen(cx: ParseCx, isIx: i32): i32 {
   const mark = cx.shapeScope.length
   let r = 0
-  while r < shapeRowNode.length {
-    if shapeRowNode[r] == isIx && shapeRowKind[r] == SHAPE_INFER {
-      cx.shapeScope.push(shapeRowTy[r])
+  while r < shapeRowN() {
+    if shapeNodeAt(r) == isIx && shapeKindAt(r) == SHAPE_INFER {
+      cx.shapeScope.push(shapeTyAt(r))
     }
     r = r + 1
   }
@@ -3645,7 +3646,7 @@ function parseTypeDeclBound(
 
 // Note field `fname`, whose name token (just read) starts at `start`, in a record type's list.
 // A name already in `names` mints inert anchors on both name tokens and records the repeat for
-// the checker's duplicate-field refusal (`recDupField`); a repeat is not added again.
+// the checker's duplicate-field refusal (`recDupList`); a repeat is not added again.
 function recFieldSeen(
   names: string[],
   starts: i32[],
@@ -3695,8 +3696,8 @@ function parseOptionalParamType(cx: ParseCx, name: string) {
   // (`((i32) => i32) | null` — bare, the trailing union binds into the result),
   // and `?` has no place to put them. Reject rather than mint a name whose
   // spelling tree and text disagree.
-  if inner >= 0 && inner < tsKind.length {
-    if tsKind[inner] == TS_FUNC {
+  if inner >= 0 && inner < tsCount() {
+    if tsKindAt(inner) == TS_FUNC {
       P.diags.push(
         {
           msg: "`?` does not apply to a function type — write `"
@@ -5929,6 +5930,49 @@ function parseGetter(cx: ParseCx, exported: boolean) {
   return fix
 }
 
+// One statement of the module's own list, where `export` may lead a declaration. The back end
+// exports every top-level function by name regardless, so the AST drops the modifier and parses
+// the underlying `function`/`type`/`let`/`const` declaration.
+function parseTopStmt(cx: ParseCx) {
+  if peekKind() != "EXPORT" { return parseStmt(cx) }
+  cx.pendingGt = 0
+  // An export needs a NAME, so the keyword is refused before anything that
+  // declares none: an accepted `export 55` exports nothing and `vl fmt` rewrote the
+  // file without the token. The keyword is still consumed after the diagnostic, so
+  // the statement itself parses and reports nothing further.
+  if !exportableFollows() {
+    P.diags.push(
+      {
+        msg: "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
+        at: P.pos,
+      },
+    )
+  }
+  advance()
+  if (
+    peekKind() == "FUNCTION"
+    || peekKind() == "LET"
+    || peekKind() == "CONST"
+  ) {
+    exportNameFits(P.pos + 1)
+  }
+  if getterFollowsAt(P.pos) { return parseGetter(cx, true) }
+  if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc(cx)) }
+  if peekKind() == "LET" || peekKind() == "CONST" {
+    const lx = parseLet(cx)
+    // A pattern exports the names it binds, never its temporary.
+    const rp = synAt(lx)
+    if !(rp is RecPat) { return exportDeclAdd(lx) }
+    let bi = 0
+    while bi < rp.rpNames.length {
+      exportDeclAdd(recPatBinding(lx, bi))
+      bi = bi + 1
+    }
+    return lx
+  }
+  return parseStmt(cx)
+}
+
 // One statement: dispatch on the leading keyword, else an expression statement.
 function parseStmt(cx: ParseCx) {
   // No type annotation spans statements, so any `>` credit still banked here belongs to a
@@ -5938,44 +5982,11 @@ function parseStmt(cx: ParseCx) {
   if kwUseAt(cx, P.pos) {
     return valueIfDrop(parseExpr(cx)) // see `kwBoundNames`
   }
-  // `export` is a top-level visibility modifier — the back end exports every
-  // top-level function by name regardless, so the AST drops the modifier and
-  // parses the underlying `function`/`type`/`let`/`const` declaration.
   if peekKind() == "EXPORT" {
-    // An export needs a NAME, so the keyword is refused before anything that
-    // declares none: an accepted `export 55` exports nothing and `vl fmt` rewrote the
-    // file without the token. The keyword is still consumed after the diagnostic, so
-    // the statement itself parses and reports nothing further.
-    if !exportableFollows() {
-      P.diags.push(
-        {
-          msg: "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
-          at: P.pos,
-        },
-      )
-    }
+    P.diags.push(
+      { msg: "`export` is written on a top-level declaration", at: P.pos },
+    )
     advance()
-    if (
-      peekKind() == "FUNCTION"
-      || peekKind() == "LET"
-      || peekKind() == "CONST"
-    ) {
-      exportNameFits(P.pos + 1)
-    }
-    if getterFollowsAt(P.pos) { return parseGetter(cx, true) }
-    if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc(cx)) }
-    if peekKind() == "LET" || peekKind() == "CONST" {
-      const lx = parseLet(cx)
-      // A pattern exports the names it binds, never its temporary.
-      const rp = synAt(lx)
-      if !(rp is RecPat) { return exportDeclAdd(lx) }
-      let bi = 0
-      while bi < rp.rpNames.length {
-        exportDeclAdd(recPatBinding(lx, bi))
-        bi = bi + 1
-      }
-      return lx
-    }
   }
   const k = peekKind()
   if getterFollowsAt(P.pos) { return parseGetter(cx, false) }
@@ -6008,14 +6019,12 @@ function parseStmt(cx: ParseCx) {
     if bracesAreEmpty(P.pos) {
       const at = P.pos
       const eb = parseObjLit(cx)
-      stmtBraceNodes.push(eb)
       // The last statement of a block may be its value; the checker words that one.
       let nx = P.pos
       while kindAt(nx) == "NEWLINE" || kindAt(nx) == "SEMI" { nx = nx + 1 }
-      if kindAt(nx) == "RBRACE" {
-        stmtBraceTails.push(eb)
-        return eb
-      }
+      const tail = kindAt(nx) == "RBRACE"
+      stmtBraceAdd(eb, tail)
+      if tail { return eb }
       dgMarkLossless(P.diags.length) // the index this push is about to occupy
       P.diags.push({ msg: EMPTY_BLOCK_MSG, at: at })
       return eb
@@ -6031,13 +6040,13 @@ function parseStmt(cx: ParseCx) {
   return valueIfDrop(parseExpr(cx))
 }
 
-// Record block `b`'s statement when it is its only one and a bare name (`braceNameStmts`).
+// Record block `b`'s statement when it is its only one and a bare name (`isBraceName`).
 // Answers `b`.
 function noteBraceName(b: i32): i32 {
   const n = nodeAt(b)
   if n is Block {
     if n.blkStmts.length == 1 && nodeAt(n.blkStmts[0]) is Ident {
-      braceNameStmts.push(n.blkStmts[0])
+      braceNameAdd(n.blkStmts[0])
     }
   }
   return b
@@ -6372,7 +6381,7 @@ export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
       seenCode = true
     } else {
       const d0 = P.diags.length
-      stmts.push(parseStmt(cx))
+      stmts.push(parseTopStmt(cx))
       expectStmtSep(cx, d0)
       seenCode = true
     }

@@ -70,7 +70,8 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   `compiler/check_demands.vl:selfFnOpenAt` picks from every `self`-function that admits its class:
   one stands for each instance's pick, and several, or a binding assigned again, are an unknown callee),
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
-  read), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
+  read), `compiler/emit_rewrite.vl:drwWalkMemberCall` (a concrete site's rewrite, under `?.` at the
+  non-null receiver's rung), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
   `compiler/check_demands.vl:memberCallRetAt` (a member call's result at a hole's pin, read through
   `substHoleTyReal` at any receiver whose head is not a variable; banked as the rung is, except at
   an open receiver) and `compiler/check_demands.vl:memberCallTakes` (a pin's
@@ -114,7 +115,8 @@ Partial. The order is decided once and banked, and the readers above follow it; 
 keyed on a member's spelling do not ask the rung. `memberCalleeFn` still decides two parts itself: a
 built-in by the receiver's type (`builtinMethodOn`), until every call it is asked of has a banked
 rung, and the binder's declaration for a call with none, until a body is checked before its effects
-are summarised.
+are summarised. `drwWalkMemberCall` also reads the receiver's type for a field, until every call it
+is asked of has a banked rung.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: member-call$" tests/cases/known`.
 
