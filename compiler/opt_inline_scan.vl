@@ -16,7 +16,7 @@ import {
 import { WasmModule, wmRead } from "./wasm_write"
 import { copyBytes, putSleb, putUleb } from "./wasm_names"
 import { optInBytes, optOutSet } from "./opt_scan"
-import { max, min, mvTableArity } from "./opt_multivalue"
+import { MV_TWIN_MAX_PARAMS, max, min, mvTableArity } from "./opt_multivalue"
 import { i32ListHas, ufRoot } from "./listutil"
 
 const NONE = -1
@@ -1326,11 +1326,20 @@ function record(
     b = imB
   }
   if op == 0x10 && imA >= nImports && isFunc(funcType[imA]) {
-    const n = M.types[funcType[imA]].params.length
+    const ps = M.types[funcType[imA]].params
+    const n = ps.length
+    let width = n
+    for p in ps {
+      const r = refIdx(p)
+      if r >= 0 && isRecord[r] { width = width + recLen(r) - 1 }
+    }
     let j = 0
     while j < min(n, 64) {
       const q = if hb >= n { producer(hb - n + j, reach, base, segLo) } else { NONE }
-      if q != NONE { argOf[q] = imA * 64 + j }
+      if q != NONE {
+        const same = holderOfOperand(peek(n - 1 - j)) == refIdx(ps[j])
+        argOf[q] = if same && width <= MV_TWIN_MAX_PARAMS { imA * 64 + j } else { NONE }
+      }
       j = j + 1
     }
   }
@@ -1711,16 +1720,12 @@ function flatAfter(nonNull: boolean[]) {
     }
     s = s + 1
   }
-  // A local's sets, and whether one of them is other than an element read.
   const sets: {[i32]: i32} = Map()
-  const mixed: {[i32]: i32} = Map()
   let q = 0
   while q < smK.length {
     const l = smA[q]
     if smK[q] == SM_SET || smK[q] == SM_TEE {
       sets[l] = (sets[l] ?? 0) + 1
-      const p = if q > 0 && smK[q - 1] == SM_ASNN { q - 2 } else { q - 1 }
-      if p < 0 || smK[p] != SM_AGET { mixed[l] = 1 }
       if l < min(nParams, 64) { need(curF * 64 + l, NONE) }
     } else if smK[q] == SM_GET && l < min(nParams, 64) {
       const r = refIdx(locT[l])
@@ -1743,8 +1748,7 @@ function flatAfter(nonNull: boolean[]) {
     } else if (
       l >= 0
       && plain.has(l)
-      && ((sets[l] ?? 0) == 1
-        || !mixed.has(l) && inSignature(v) && fieldsReadVia(l, v) >= 0)
+      && ((sets[l] ?? 0) == 1 || inSignature(v))
     ) {
       fsUse[g] = AU_LOCAL
       fsMask[g] = fieldsReadVia(l, v)
@@ -1792,8 +1796,10 @@ function argNeeds(l: i32, a: i32) {
 }
 
 // Refuses every array type with an element passed whole to a parameter that is not read only
-// field by field, itself or in the calls it is handed on to: the multi-value step passes the
-// others as fields, and a copy made for one of these stays.
+// field by field, itself or in the calls it is handed on to: the multi-value step
+// (`opt_multivalue.vl:analyse`) passes the others as fields, and a copy made for one of these
+// stays. An argument of another record type than its parameter's, or to a function whose twin
+// would take too many parameters, is NONE in `argOf`.
 function settleNeeds() {
   const whole: {[i32]: i32} = Map()
   let again = true
@@ -2019,7 +2025,7 @@ export function optFlatten(stable: i32): i32 {
 
 // The last rewrite's body moves: a count, then per output body its input body's byte range, a
 // pair count, and per op its offset in the input and in the output module (all ULEB128).
-export function optInlineMoves(): i32 {
+export function optFlattenMoves(): i32 {
   optOutSet(rwMoves)
   return 0
 }

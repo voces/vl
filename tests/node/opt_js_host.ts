@@ -5,7 +5,7 @@
 // adapter misreading `wasm-opt`'s CLI (levels, StackIR, a global flag, a pass argument).
 //
 // Fixtures reach each step: escape (record-result), multi-value (fresh-argument),
-// inline-record and flattening (flat-melts), a loop rung, and two corpus programs that
+// list flattening (flat-melts), a loop rung, and two corpus programs that
 // import std. `--names` and `--low-memory-unused=` each change both the compile and argv.
 //
 // GATING: `SELFHOST_NATIVE_ALIGN=1` + the vl binary + the seed + binaryen.js, which needs
