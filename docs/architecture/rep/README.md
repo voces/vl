@@ -26,7 +26,7 @@ and read everywhere a value is built, moved or declared.
    would make every reader of `null` answer twice; an instance's guarded read through a
    `never`-bound parameter is a dead arm, narrowed to `never`.
 3. **The IR holds rep ids.** Each IR variable's rep is decided at its definition and never
-   changes; a change of rep is an explicit `RCoerce` into a new variable. Function-value storage
+   changes; a change of rep is an explicit `RDeliver` into a new variable. Function-value storage
    is decided by its own mechanism ([fnrep](../fnrep/README.md)) and enters here as the slot's rep.
 4. **Rep to valtype.** A record or box rep names the heap its value is held at, so rows on
    different heaps have different reps. A record node's key holds, beside its field nodes, the

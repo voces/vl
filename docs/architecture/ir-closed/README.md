@@ -274,17 +274,18 @@ passes it; a field, element or map value passes by content alone. The checker's 
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.
 
-Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
-`RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
-the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
+A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
+`compiler/ir_eq.vl:convTakes` is the one relation that says which pairs convert, the builder and the
+verifier both ask it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh
+copy or a view of a list. `compiler/ir_eq.vl:convAlike` says which pairs are stored alike, so the
+value is passed as it stands. A joined source (`RListJoin`) is delivered at the join's rep first.
+
+Conversions outside `RDeliver`: the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
 `RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
 (`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
 delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
-(`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
-tag where the wide field has a member the read's type lacks. A joined source (`RListJoin`) is
-recovered, refreshed and converted at lowering from its node (`compiler/ir_lower.vl:joinSrcTail`),
-until the builder writes each source as a delivery.
+(`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
