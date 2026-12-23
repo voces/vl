@@ -7129,7 +7129,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     if fr != null { return fr }
   }
   if captureSlotOf(n.identName, ibFnIx) >= 0 {
-    return captureRead(b, n, ix, rep)
+    return captureRead(b, n, ix, rep, cell)
   }
   // A read in a `shadow` arm's region is the arm's empty list (`fitShadowVar`).
   const fv = fitShadowReadVar(n, ix)
@@ -7640,7 +7640,7 @@ function globalStoredRead(
 
 // Capture `n` read at `rep` on legacy's `capture` arm (`emitCapturedRead`): a lifted function's
 // own parameter after its environment, else its environment's field; at the capture's own rep.
-function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
+function captureRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   // Legacy's `unbox` arm reads a captured union box narrowed to a member: the box, then unboxed.
   const arm = identReadArmOf(n, ix, ibFnIx, false)
   // A `null`-typed capture read on legacy's `nulnone` arm is its destination's null, as a `null`
@@ -7663,9 +7663,10 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
   }
   const cr = capRepFor(fe, name, if unbox { -1 } else { rep })
   if cr == rep { noteCapHeap(fe, name, rep) }
-  // A capture of a binding legacy holds as an atom, read at a string, is that atom, decoded.
+  // A capture held at the atom, read at a string, is its id where a delivery reads it seated
+  // (`cell`), as a local's read is, else decoded.
   const ar = if !unbox && cr != rep { captureAtomCellRep(fe, name, ix, rep) } else { -1 }
-  if ar >= 0 { return capturedAtomDecoded(b, fe, name, ix, ar, rep) }
+  if ar >= 0 { return capturedAtom(b, fe, name, ix, ar, rep, cell) }
   // A nullable capture read at the member the checker narrowed it to: the capture at its own rep.
   const na: NullNarrowArm = if cr != rep && !unbox { nullNarrowArmOf(ix, cr, rep) } else { "none" }
   const ak = if unbox && heldAsBox(cr) { identUnboxAtomOf(ix, ibFnIx) } else { -1 }
@@ -7835,26 +7836,27 @@ function captureHeldAt(fe: i32, name: string, ar: i32): boolean {
 }
 
 // Capture `name` of `fe`, held at atom rep `ar`, read at string `rep`: the environment's field or
-// the lifted function's parameter, decoded to its member string (`DAtomStr`).
-function capturedAtomDecoded(
+// the lifted function's parameter, its id under `cell`, else decoded to its member string (`DAtomStr`).
+function capturedAtom(
   b: i32[],
   fe: i32,
   name: string,
   ix: i32,
   ar: i32,
   rep: i32,
+  cell: boolean,
 ): Opnd {
   const aty = atomRecordAt(ix, ibFnIx)
   if !cloLifted(fe) {
     const ev: Rhs = { evSlot: captureSlotOf(name, ibFnIx), evAt: ix }
     const t = irBLetTempTy(b, ev, ix, ar, aty)
-    return atomToStr(b, t, ix, rep)
+    return if cell { t } else { atomToStr(b, t, ix, rep) }
   }
   const v = liftCapVarAt(fe, name, ar, aty)
   if v < 0 || ib.irVars[v].vRep != ar { return irBMiss("capture binding") }
   ib.irReadVar[ix] = v
   const o: Opnd = ovOf(v)
-  return atomToStr(b, o, ix, rep)
+  return if cell { o } else { atomToStr(b, o, ix, rep) }
 }
 
 // Notes the heap of the struct row legacy's capture `name` of `fe` is stored at
@@ -10215,7 +10217,7 @@ function bundleCaptureRead(b: i32[], fx: i32): Opnd {
   if cr < 0 || !(repNodeAt(cr) is RRecord) {
     return irBMiss("bundle callee capture rep")
   }
-  return captureRead(b, n, fx, cr)
+  return captureRead(b, n, fx, cr, false)
 }
 
 // Callee `x.f` at node `at`, a generic's shared template member no instance typed (mono shares it
@@ -13111,12 +13113,6 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 // narrowed or widened to, as a local's read is; null for any other node.
 function atomReadInto(b: i32[], u: i32, dst: i32): Opnd | null {
   const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
-  if n is Ident
-    && ibFnIx >= 0
-    && identReadArmOf(n, u, ibFnIx, false) == "capture"
-    && captureHeldAt(fnStmtsPosOf(ibFnIx), n.identName, dst) {
-    return captureRead(b, n, u, dst)
-  }
   if n is Index
     && repPrim(exprRepOf(u)) == "str"
     && mapValRepOf(exprRepOf(n.idxArr)) == dst {
@@ -16182,6 +16178,12 @@ function coalEntryRead(
   const st = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
   const ty = if rep != rep0 { storedRowTy(lt) } else if repNodeOfTy(ty0) != rep && st >= 0 && repNodeOfTy(st) == rep { st } else { ty0 }
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
+  // A map of `never` values holds no entry: past its key, the result is the default.
+  if map && rd is Index && repNodeAt(vr) is RNoValue {
+    if mapFind(b, rd, lx) == null { return missKept() }
+    const o = deliver(b, n.binRight, rep, ty)
+    return if ibMiss != "" { o } else { irConvert(b, o, rep, ty, n.binRight) }
+  }
   const en = if m != null { listFind(b, m, lx) } else if rd is Index { mapFind(b, rd, lx) } else { null }
   if en == null { return missKept() }
   const c = entryMissing(b, en, ix)
