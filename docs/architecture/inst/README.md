@@ -288,7 +288,11 @@ define an instance.
   The emitter's `never` at `k` reads that verdict (`inst_is.vl:instIsTestAt`). An empty list
   fits every list type, so a list test is `never` at `k` where the key's own list is fixed and
   apart from the pattern (a value of that key, which an open empty list is not), or where every
-  pin's is and no open empty list reaches the test (`check_operators.vl:listFixedApartAt`). An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
+  pin's is and no open empty list reaches the test (`check_operators.vl:listFixedApartAt`). A list
+  test no value passes keeps its arm where the emitter reads the list as one nothing wrote
+  (`compiler/check_elab_cap.vl:TEST_APART`: the arm is built and never taken), and where every
+  instance answers so the program's arm is dead
+  (`compiler/inst_is.vl:instIsSettleApart`), so a function the arm creates is reached by no call. An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
@@ -583,8 +587,9 @@ the ladder keeps).
 
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and a
 test's check, a function value's instance and a callee's bundle parameter are decided in part
-outside the key at some sites. A map called through a returned lambda that a written map shares fails
-a test it passes alone; an entry per instance removes that. A written list can fail a wider element's test its elements fit, and an
+outside the key at some sites. A map called
+through a returned lambda that a written map shares fails a test it passes alone; an entry per
+instance removes that. A written list can fail a wider element's test its elements fit, and an
 unwritten one fails it where the arm reads the list. A callback's arm cannot read a list that holds
 an unwritten one.
 Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
