@@ -40,12 +40,15 @@ import {
   monoLamTplReset,
   monoLamTplSlotNote,
 } from "./emit_lam_tpl"
+import { holeParamUnreadIn } from "./check_capture_walks"
+import { unboundDefaultTy } from "./check_decl_scan"
 import { wsSlotTestOf } from "./check_width"
 import { asgStartsRegion } from "./binding_regions"
 import { nullTestOperandOf } from "./check_places"
 import { opIdxDeclared } from "./check_callee"
 import {
   assignable,
+  bindGenAtSig,
   bindGenWalk,
   bindGenWalkFull,
   holeFnArgRetAtParams,
@@ -20592,6 +20595,69 @@ function monoDefaultTyParamsOnlyGenFns(
   return 0
 }
 
+// Whether a function parameter of declaration `decl` that its body reads takes a value of type
+// parameter `tp`.
+function monoFnSlotTakes(decl: i32, params: i32[], tp: string): boolean {
+  for px, i in params {
+    const p = nodeAt(px)
+    const t = if p is Param && p.parType >= 0 { nodeTyIxOf(p.parType) } else { -1 }
+    const s = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if s is TyFunc && !holeParamUnreadIn(decl, i, []) {
+      for q in s.fnParamTypes {
+        if tyMentionsTyVarNamed(q, tp) { return true }
+      }
+    }
+  }
+  return false
+}
+
+// Whether function argument `arg`, handed to parameter `i` of `decl` at the bindings `tvN`/`tvT`,
+// returns a type other than the default one of those bindings holds, where another function
+// parameter takes it. A result the argument's type leaves open counts as the default only where
+// every parameter is bound at the default too.
+function monoFnArgDeniesDefault(
+  decl: i32,
+  params: i32[],
+  i: i32,
+  arg: i32,
+  baked: boolean,
+  tvN: string[],
+  tvT: i32[],
+): boolean {
+  const p = nodeAt(params[i])
+  const slot = if p is Param && p.parType >= 0 { nodeTyIxOf(p.parType) } else { -1 }
+  const s = if slot >= 0 && slot < T.tys.length { tyAt(slot) } else { null }
+  const at = nodeTyIxOf(arg)
+  const f = if at >= 0 && at < T.tys.length { tyAt(at) } else { null }
+  if !(s is TyFunc) || !(f is TyFunc) || s.fnRet < 0 || f.fnRet < 0 { return false }
+  if holeParamUnreadIn(decl, i, []) { return false }
+  const want = unboundDefaultTy()
+  for tp, k in tvN {
+    if k >= tvT.length || tvT[k] != want || !tyMentionsTyVarNamed(s.fnRet, tp) { continue }
+    if baked && !monoFnSlotTakes(decl, params, tp) { continue }
+    const pins: i32[] = []
+    let same = true
+    for q in s.fnParamTypes {
+      const pin = substTyDeep(q, tvN, tvT)
+      if !tySameSealed(pin, want) { same = false }
+      pins.push(pin)
+    }
+    const an: string[] = []
+    const aty: i32[] = []
+    bindGenAtSig(at, pins, -1, an, aty)
+    const rn: string[] = []
+    const rt: i32[] = []
+    bindGenWalk(s.fnRet, widenLitTy(substTyDeep(f.fnRet, an, aty)), rn, rt)
+    const r = strListIndexOf(rn, tp)
+    if r < 0 || tyHasTyVar(rt[r]) {
+      if !same { return true }
+    } else if !tySameSealed(rt[r], want) {
+      return true
+    }
+  }
+  return false
+}
+
 // Whether `fn`'s return annotation names one of `typarams`; without one, whether the inferred
 // return has any type variable or is unknown.
 function monoRetMentions(fn: FuncDecl, typarams: string[]): boolean {
@@ -20751,6 +20817,20 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
         cbFnNames.push(
           monoSpecializableCallbackName(callIx, fn, ci, args[ci], ctx),
         )
+        const p = nodeAt(params[ci])
+        if (
+          p is Param
+          && keyed == 0
+          && monoFnArgDeniesDefault(
+            oDecl,
+            params,
+            ci,
+            args[ci],
+            cbFnNames[ci] != "",
+            tvN,
+            tvT,
+          )
+        ) { return monoArgTyFail(p.parName, fn.fnName) }
         ci = ci + 1
       }
       const specAt = if monoAnyBakedCallback(cbFnNames) { elabSpecDemand(callIx, ctx, monoOrigNode[origFe], args, cbFnNames) } else { -1 }

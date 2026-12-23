@@ -270,9 +270,7 @@ define an instance.
   keyed once its positional arguments close (`elabKeylessCalls`), in a generic body under its
   instances alone; never by an unwritten list's default. Where a function argument leaves a declared
   generic's key undecided, the key or bind row gives the rest (`instKeyOrRowBindTy`) but one bound
-  at a function type or an unwritten list or copied from a parameter. Where one function argument
-  returns a parameter another takes, the row binds it at that result and checks the arguments there
-  (`callFedTyParams`).
+  at a function type or an unwritten list or copied from a parameter.
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
@@ -579,7 +577,8 @@ inference from the arguments or a type argument's spelling (except a function ar
 
 Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
 from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter only they
-name takes the default (`monoDefaultTyParamsOnlyGenFns`), until a call's row says how a function
+name takes the default (`monoDefaultTyParamsOnlyGenFns`), the call refused where a function argument
+returns another type for it (`monoFnArgDeniesDefault`), until a call's row says how a function
 argument is held. The emitter's readers keep a co-producer (`elabEmitNodeTy`), and some tests'
 checks, function values' instances and callees' bundle parameters are partly decided outside the
 key. A list tested above a write that reaches it through a holder, a join or a function's result
