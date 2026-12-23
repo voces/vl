@@ -668,7 +668,7 @@ export const createWasmChecker = (
     count(exp.refsCountAt(line, col))
       .map((k) => exp.refAt(line, col, k))
       .filter((occ) => occ >= 0)
-      .map((occ) => ({ range: occRange(exp, occ, source), isDecl: exp.symIsDecl(occ) === 1 })));
+      .map((occ) => ({ range: occRange(exp, occ, source), isDecl: (exp.symIsDecl(occ) & 1) === 1 })));
 
   /** The spans of {@link occurrencesAt}, without the declaration when `includeDeclaration` is false. */
   const referencesAt = async (
@@ -707,14 +707,14 @@ export const createWasmChecker = (
       .toByte(lspLineOf(target.declLine), target.declCol);
     const occs = count(exp.symCount());
     const decl = occs.find((i) =>
-      exp.symOccModuleAt(i) === declModule && exp.symIsDecl(i) === 1 &&
+      exp.symOccModuleAt(i) === declModule && (exp.symIsDecl(i) & 1) === 1 &&
       exp.symSpanStartLine(i) === target.declLine && exp.symSpanStartCol(i) === declCol
     );
     if (decl === undefined) return [];
     const binding = exp.symBindingId(decl);
     return binding < 0 ? [] : occs
       .filter((i) => exp.symOccModuleAt(i) === 0 && exp.symBindingId(i) === binding)
-      .map((i) => ({ range: occRange(exp, i, candidateSource), isDecl: exp.symIsDecl(i) === 1 }));
+      .map((i) => ({ range: occRange(exp, i, candidateSource), isDecl: (exp.symIsDecl(i) & 1) === 1 }));
   };
 
   /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
@@ -753,6 +753,12 @@ export const createWasmChecker = (
   const effectsDump = fileQuery(() => "", (exp) =>
     readString(Math.max(0, exp.effectsDump()), (j) => exp.effectsDumpCharAt(j)));
 
+  /** The entry's names that are a record field's name too, in a literal or a pattern: `{ a }`. */
+  const shorthandsAt = fileQuery<WasmRange[]>(() => [], (exp, source) =>
+    count(exp.symCount())
+      .filter((i) => exp.symOccModuleAt(i) === 0 && (exp.symIsDecl(i) & 2) !== 0)
+      .map((i) => occRange(exp, i, source)));
+
   /** Every identifier of the entry with a known binding kind. */
   const tokensAt = fileQuery<WasmToken[]>(() => [], (exp, source) =>
     count(exp.tokCount())
@@ -761,7 +767,7 @@ export const createWasmChecker = (
       .map((i) => ({
         ...spanOf(source, exp.tokSpanStartLine(i), exp.tokSpanStartCol(i), exp.tokSpanEndCol(i)),
         bindKind: exp.tokBindKindAt(i),
-        isDecl: exp.symIsDecl(i) === 1,
+        isDecl: (exp.symIsDecl(i) & 1) === 1,
       }))
       .filter((t) => t.length > 0));
 
@@ -1307,6 +1313,7 @@ export const createWasmChecker = (
     effectsDump,
     tokensAt,
     memberTokensAt,
+    shorthandsAt,
     tokens,
     declExtentsAt,
     builtinCompletions,

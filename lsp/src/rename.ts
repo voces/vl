@@ -8,11 +8,21 @@
 // occurrence, so an import scan rewrites them. Refused, since a wrong rename is worse than none:
 // a std-declared binding (`isStdKey`); a file importing one export twice (plainly and aliased),
 // whose uses share one binding id; a new name that is not an identifier or is a hard or soft
-// keyword (soft keywords re-parse as syntax, as in `type N = new T`); an unresolved import.
+// keyword (soft keywords re-parse as syntax, as in `type N = new T`); an unresolved import; `self`;
+// and any rename whose result gains an error or binds a name differently (`renameHazard`).
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { isStdKey as isStdKeyDefault, wordAt } from "./editorText.ts";
-import { importStatements, type ImportSpec, localName, tokenRange, touches } from "./tokens.ts";
+import {
+  importStatements,
+  type ImportSpec,
+  type ImportStatement,
+  localName,
+  reexportStatements,
+  type Token,
+  tokenRange,
+  touches,
+} from "./tokens.ts";
 import type { WasmChecker, WasmExportTarget } from "./wasmChecker.ts";
 import {
   type LspRange,
@@ -47,8 +57,13 @@ export const invalidNewNameReason = (newName: string): string | undefined => {
 /** An import specifier with its statement's resolved module, `""` when unresolvable. */
 type KeyedSpec = ImportSpec & { key: string };
 
-const importSpecs = (source: string, entryKey: string, checker: WasmChecker): KeyedSpec[] =>
-  importStatements(checker.tokens(source)).flatMap(({ path, specs }) => {
+const importSpecs = (
+  source: string,
+  entryKey: string,
+  checker: WasmChecker,
+  statements: (toks: readonly Token[]) => ImportStatement[] = importStatements,
+): KeyedSpec[] =>
+  statements(checker.tokens(source)).flatMap(({ path, specs }) => {
     const key = checker.resolveSpecifier(path, entryKey);
     return (specs ?? []).map((s) => ({ ...s, key }));
   });
@@ -77,14 +92,14 @@ const stdRefusal = (key: string): string =>
   `version-locked to the compiler; alias the import instead ` +
   `(\`import { x as y }\`)`;
 
-/** How the entry imports `target`, for the mixed-form safety check. */
+/** How a file imports `target` from one of the modules `from`, its own unless given. */
 const matchingSpecs = (
   specs: KeyedSpec[],
   target: WasmExportTarget,
-): KeyedSpec[] =>
-  specs.filter(
-    (s) => s.key === target.key && s.name.text === target.exportedName,
-  );
+  from: ReadonlySet<string> = new Set([target.key]),
+): KeyedSpec[] => specs.filter((s) => from.has(s.key) && s.name.text === target.exportedName);
+
+const SELF_REFUSAL = "cannot rename `self`: the name makes the function a method, a getter or an operator";
 
 const MIXED_IMPORT_REFUSAL =
   "cannot rename: this export is imported more than once in one file (e.g. " +
@@ -108,6 +123,7 @@ export const planRenameAt = async (
   const at = wordAt(source, { line, character });
   if (at === undefined || VL_HARD_KEYWORDS.includes(at.word)) return undefined;
   const { word, range } = at;
+  if (word === "self") return { kind: "refused", reason: SELF_REFUSAL };
   const sources = await checker.importedNameSources(source, entryKey, read);
   const specs = importSpecs(source, entryKey, checker);
 
@@ -267,10 +283,7 @@ export const renameEdits = async (
   if (plan.kind === "alias-local") {
     // The alias token in the import statement (no symbol occurrence — the
     // import is parser-skipped) + this file's uses of the alias.
-    const aliasTokens = matchingSpecs(
-      importSpecs(entrySource, entryKey, checker),
-      plan.target,
-    )
+    const aliasTokens = importSpecs(entrySource, entryKey, checker)
       .flatMap((s) => s.alias?.text === plan.word ? [tokenRange(s.alias)] : []);
     addEdits(changes, seen, entryUri, aliasTokens, newName);
     addEdits(changes, seen, entryUri, plan.occurrences, newName);
@@ -281,11 +294,21 @@ export const renameEdits = async (
   const target = plan.target;
 
   const docs = await workspaceTexts(entryKey, { uri: entryUri, text: entrySource }, openDocs, diskFiles, read);
+  // The modules that publish the export under its own name: its declaring one, and each that
+  // passes it on without an alias.
+  const from = new Set([target.key]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [docKey, doc] of docs) {
+      const passed = matchingSpecs(importSpecs(doc.text, docKey, checker, reexportStatements), target, from);
+      addEdits(changes, seen, doc.uri, passed.map((s) => tokenRange(s.name)), newName);
+      if (from.has(docKey) || passed.every((s) => s.alias !== undefined)) continue;
+      from.add(docKey);
+      grew = true;
+    }
+  }
   for (const [docKey, doc] of docs) {
-    const specs = matchingSpecs(
-      importSpecs(doc.text, docKey, checker),
-      target,
-    );
+    const specs = matchingSpecs(importSpecs(doc.text, docKey, checker), target, from);
     const plain = specs.filter((s) => s.alias === undefined);
     const aliased = specs.filter((s) => s.alias !== undefined);
     if (plain.length > 0 && aliased.length > 0) {
@@ -299,8 +322,110 @@ export const renameEdits = async (
     // An aliased importer's occurrences are its alias's uses, which keep their name.
     if (docKey !== target.key && aliased.length > 0) continue;
     const occs = await checker.referencesInEntry(doc.text, docKey, read, target);
+    // A type's uses are not recorded, so its declaration is not either.
+    if (docKey === target.key && !occs.some((o) => o.isDecl)) {
+      return { error: `cannot rename: the uses of \`${target.exportedName}\` cannot be tracked` };
+    }
     addEdits(changes, seen, doc.uri, occs.map((o) => o.range), newName);
   }
 
   return { changes };
+};
+
+/** `changes` with each shorthand `{ a }` written `{ a: new }`, which keeps the field's name. */
+export const keepFieldNames = async (
+  changes: RenameEditsByUri,
+  oldName: string,
+  texts: ReadonlyMap<string, OpenDocument>,
+  read: ModuleReader,
+  checker: WasmChecker,
+): Promise<RenameEditsByUri> => {
+  const out: RenameEditsByUri = {};
+  for (const [key, { uri, text }] of texts) {
+    if (changes[uri] === undefined) continue;
+    const shorthands = new Set((await checker.shorthandsAt(text, key, read)).map(rangeKey));
+    out[uri] = changes[uri].map(({ range, newText }) => ({
+      range,
+      newText: shorthands.has(rangeKey(range)) ? `${oldName}: ${newText}` : newText,
+    }));
+  }
+  return out;
+};
+
+/** `text` with `edits` applied, and where each edit writes `newName`. */
+const applied = (text: string, edits: { range: LspRange; newText: string }[], newName: string) => {
+  const lines = text.split("\n");
+  const starts: LspRange["start"][] = [];
+  const order = [...edits].sort((a, b) =>
+    a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character
+  );
+  let line = -1;
+  let shift = 0;
+  for (const { range, newText } of order) {
+    if (range.start.line !== line) shift = 0;
+    line = range.start.line;
+    const from = range.start.character + shift;
+    lines[line] = lines[line].slice(0, from) + newText + lines[line].slice(range.end.character + shift);
+    starts.push({ line, character: from + newText.length - newName.length });
+    shift += newText.length - (range.end.character - range.start.character);
+  }
+  return { text: lines.join("\n"), starts };
+};
+
+/**
+ * Why the edits would change the program, or `undefined`: a file gains an error, or a name in it
+ * binds something else afterwards, as when the new name is already taken in an inner scope.
+ */
+export const renameHazard = async (
+  changes: RenameEditsByUri,
+  oldName: string,
+  newName: string,
+  texts: ReadonlyMap<string, OpenDocument>,
+  read: ModuleReader,
+  checker: WasmChecker,
+): Promise<string | undefined> => {
+  const after = new Map<string, ReturnType<typeof applied>>();
+  for (const [key, doc] of texts) {
+    const edits = changes[doc.uri];
+    if (edits !== undefined) after.set(key, applied(doc.text, edits, newName));
+  }
+  // A method, a getter or a named argument is written with no import that names it, so every file
+  // that loads a changed one and spells the name is checked too.
+  const loads = new Set(after.keys());
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [key, doc] of texts) {
+      if (loads.has(key)) continue;
+      const imports = [importStatements, reexportStatements].flatMap((k) => importSpecs(doc.text, key, checker, k));
+      if (!imports.some((s) => loads.has(s.key))) continue;
+      loads.add(key);
+      grew = true;
+    }
+  }
+  for (const key of loads) if (!after.has(key) && !texts.get(key)!.text.includes(oldName)) loads.delete(key);
+  const errors = async (text: string, key: string, from: ModuleReader) =>
+    (await checker.check(text, key, from)).filter((d) => d.severity === "error").length;
+  const renamed: ModuleReader = (key) => after.get(key)?.text ?? read(key);
+  const before = new Map<string, number>();
+  for (const key of loads) before.set(key, await errors(texts.get(key)!.text, key, read));
+  checker.bumpReaderGeneration();
+  try {
+    for (const key of loads) {
+      if (await errors(after.get(key)?.text ?? texts.get(key)!.text, key, renamed) > before.get(key)!) {
+        return `cannot rename: \`${newName}\` would not compile in ${key}`;
+      }
+    }
+    for (const [key, { text, starts }] of after) {
+      const specs = [...importSpecs(text, key, checker), ...importSpecs(text, key, checker, reexportStatements)]
+        .flatMap((s) => s.alias === undefined ? [s.name] : [s.name, s.alias]);
+      const uses = starts.filter((p) => !specs.some((s) => touches(s, p)));
+      if (uses.length === 0) continue;
+      const bound = await checker.referencesAt(text, key, renamed, uses[0].line, uses[0].character, true);
+      const same = bound.length === uses.length && uses.every((p) => bound.some((r) => touches(r, p)));
+      if (!same) return `cannot rename: \`${newName}\` already names something else in ${key}`;
+    }
+    return undefined;
+  } finally {
+    checker.bumpReaderGeneration();
+  }
 };
