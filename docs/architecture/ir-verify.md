@@ -129,8 +129,8 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   stored valtype matches, so a heap-type mismatch at the same valtype passes.
 - Types against reps admits any type whose rep is the variable's, so a value typed as another type
   of the same layout passes; only an untyped value is caught.
-- Struct-row fit (a value built at one row delivered at another) is checked at lowering, and only
-  under the shadow mode, not by the verifier.
+- Struct-row fit (a value built at one row delivered at another) is not checked: the module it
+  yields is one the validator refuses.
 - Legacy: facts only a legacy planner knows (a rep pair's stored-at valtype, held open parts) are
   noted on the unit and trusted, not re-derived from the type
   (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
