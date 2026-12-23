@@ -23,7 +23,9 @@ import {
   opDeclOpOf,
 } from "./ast"
 import {
+  TyArray,
   TyLit,
+  TyMap,
   TyObj,
   TyPrim,
   TyUnion,
@@ -32,7 +34,7 @@ import {
   tyAt,
   tyToStr,
 } from "./check_types"
-import { cwPeel, fnDeclIx } from "./check_write_scan"
+import { cwLetUnwritten, cwPeel, fnDeclIx } from "./check_write_scan"
 import { nomErasedTyIx } from "./check_ty_rep"
 import { nodeTyIxOf } from "./check_node_tys"
 import { esRows } from "./check_effect_rows"
@@ -42,7 +44,7 @@ import {
   memberPropOf,
   opDeclAtNode,
 } from "./check_callee"
-import { getSiteFnOf } from "./check_places"
+import { exprIsCollCtorCall, getSiteFnOf } from "./check_places"
 import { identDeclOf, memberDeclOf } from "./symbols"
 
 export function esScopePush(name: string, kind: i32) {
@@ -104,11 +106,45 @@ function esIsBuiltList(u: i32): boolean {
 // literal `esIsBuiltLiteral` accepts.
 function esIsPrivatePart(ix: i32): boolean {
   if esIsBuiltLiteral(ix) { return true }
-  const ty = nodeTyIxOf(ix)
+  return esScalarTy(nodeTyIxOf(ix))
+}
+
+// Whether `ty` is a number, string or boolean, which has no contents to change.
+function esScalarTy(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(nomErasedTyIx(ty))
-  if t is TyPrim { return true }
-  return t is TyLit
+  return t is TyPrim || t is TyLit
+}
+
+function esDeclTy(d: i32): i32 {
+  const n = nodeAt(d)
+  if !(n is LetDecl) { return nodeTyIxOf(d) }
+  const at = if n.letType >= 0 { n.letType } else { n.letInit }
+  return if at >= 0 { nodeTyIxOf(at) } else { -1 }
+}
+
+export function esScalarDecl(d: i32): boolean { return esScalarTy(esDeclTy(d)) }
+
+// Whether no other name reaches what binding `d` holds when it is made: every value it is given is
+// a literal of its own or a new collection, of scalars alone.
+export function esOwnsContents(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letInit < 0 { return false }
+  if !esIsBuiltLiteral(n.letInit) && !exprIsCollCtorCall(n.letInit) {
+    return false
+  }
+  if n.letKw != "const" && !cwLetUnwritten(d) { return false }
+  const ty = esDeclTy(d)
+  if ty < 0 { return false }
+  const t = tyAt(nomErasedTyIx(ty))
+  if t is TyArray { return esScalarTy(t.aElem) }
+  if t is TyMap { return esScalarTy(t.mVal) }
+  if !(t is TyObj) { return false }
+  for f in t.objFieldTypes {
+    if !esScalarTy(f) { return false }
+  }
+  return true
 }
 
 // ── the summary walk ─────────────────────────────────────────────────────────

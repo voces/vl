@@ -741,8 +741,11 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   fnDeclCheckSelfParam(n, fnIx, params, paramTys)
   // Resolve the return-type annotation (or the pending sentinel when inferring).
   let ret = fnDeclResolveRet(n, fnIx, inferring, paramTys)
-  if n.fnRet >= 0 && lateReadIn == curFnDeclIx {
-    return mkFuncTy(paramTys, ret)
+  if lateSigIn.length > 0 && lateSigIn[lateSigIn.length - 1] == curFnDeclIx {
+    if !inferring { return mkFuncTy(paramTys, ret) }
+    // Pending, as for a cycle on the infer stack.
+    cycleBreakCountSet(cycleBreakCount + 1)
+    return TY_VOID
   }
   fnDeclMarkNested(n, fnIx)
   // Save the inference accumulators (a demand-inference can nest inside another
@@ -2320,10 +2323,40 @@ function lateLambdaSig(ln: LetDecl): i32 {
   return mkFuncTy(ps, ret)
 }
 
-// The function reading the binding whose initializer `lateLetTy` is typing; -2 while it types none.
-// A function written in that initializer with its result is typed from its signature, since its
-// body may read the binding being typed.
-let lateReadIn = -2
+// The `let`s `lateLetTy` has typed since its outermost call, with each one's type, -1 while it is
+// being typed: each initializer's function bodies are walked once per outermost read.
+let lateDecls: i32[] = []
+let lateTys: i32[] = []
+// The functions reading a `let` that is being typed. Its initializer is typed again there with
+// each function it writes taken by signature, whose body would read the `let` again.
+let lateSigIn: i32[] = []
+// The reads `lateLetTy` answered with a function's result still pending, and each answer.
+let latePendIx: i32[] = []
+let latePendTy: i32[] = []
+
+export function lateLetReset() {
+  lateDecls = []
+  lateTys = []
+  lateSigIn = []
+  latePendIx = []
+  latePendTy = []
+  return 0
+}
+
+// Types each read answered with a result pending as its `let`, once every `let` is checked.
+export function lateLetSettle() {
+  let i = 0
+  while i < latePendIx.length {
+    const ix = latePendIx[i]
+    const ld = nodeAt(identDeclOf(ix))
+    if ld is LetDecl && nodeTyIxOf(ix) == latePendTy[i] {
+      const t = nodeTyIxOf(ld.letInit)
+      if t >= 0 && t != TY_ERR { nodeTySet(ix, t) }
+    }
+    i = i + 1
+  }
+  return lateLetReset()
+}
 
 // The type of a `let` a function body reads before the statement declaring it has run (the body
 // runs when called), for a read nothing else names (`bindLateDeclOf`), which now resolves to it:
@@ -2343,11 +2376,29 @@ export function lateLetTy(ix: i32): i32 {
   if ln.letInit < 0 { return -1 }
   const sig = lateLambdaSig(ln)
   if sig >= 0 { return sig }
+  let at = lateDecls.length - 1
+  while at >= 0 && lateDecls[at] != d { at = at - 1 }
+  if at >= 0 && lateTys[at] >= 0 { return lateTys[at] }
+  const again = at >= 0
+  if again {
+    lateSigIn.push(curFnDeclIx)
+  } else {
+    at = lateDecls.length
+    lateDecls.push(d)
+    lateTys.push(-1)
+  }
   const run = quietRunOpen()
-  const was = lateReadIn
-  lateReadIn = curFnDeclIx
+  const breaks = cycleBreakCount
   const t = checkNodeHook(ln.letInit)
-  lateReadIn = was
+  if again { lateSigIn.pop() } else { lateTys[at] = t }
+  if at == 0 && !again {
+    lateDecls = []
+    lateTys = []
+  }
+  if cycleBreakCount > breaks {
+    latePendIx.push(ix)
+    latePendTy.push(t)
+  }
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
   return t

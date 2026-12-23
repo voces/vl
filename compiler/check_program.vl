@@ -31,7 +31,7 @@ import {
   flushDeferredRetFloors,
   lamRetFreshRetype,
 } from "./check_inferred_return"
-import { nestedFnHoist } from "./check_fn_decl"
+import { lateLetSettle, nestedFnHoist } from "./check_fn_decl"
 import { settleOpenLetNames } from "./check_statements"
 import {
   defaultInferredRet,
@@ -257,6 +257,7 @@ import {
 } from "./check_decl_scan"
 import { containerWidenCopyHint } from "./check_diag_text"
 import {
+  ES_ANY_PLACE,
   ES_UNBOUNDED,
   esFrame,
   esGetterReach,
@@ -277,7 +278,9 @@ import {
   esIsBuiltLiteral,
   esIsTyVar,
   esNameRuns,
+  esOwnsContents,
   esRunTarget,
+  esScalarDecl,
   esScopePush,
   esScopeTruncate,
   esSiteCallee,
@@ -418,7 +421,6 @@ import {
   shapeAdaptRecStorageSet,
   sourceBuildTy,
 } from "./check_leaf_steps"
-import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   isTyColCapSet,
   isVarTyIxCapSet,
@@ -494,7 +496,12 @@ import {
   numLitNameAt,
   shiftCountMsg,
 } from "./check_num_lits"
-import { getSiteFnOf, keyHasPrefix, parenPeelIx } from "./check_places"
+import {
+  exprIsCollCtorCall,
+  getSiteFnOf,
+  keyHasPrefix,
+  parenPeelIx,
+} from "./check_places"
 import {
   RCW_DEPTH,
   RCW_DEPTH_LIMIT,
@@ -5201,6 +5208,7 @@ function checkFinish(rootIx: i32): i32 {
   cexCheckWideLits()
   rcwRunPending()
   recRunPending()
+  lateLetSettle()
   checkInitOrder(rootIx)
   checkProgramEndGetters()
   voidRetRewrite()
@@ -5919,6 +5927,7 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.readLetVia.push(-1)
   esRows.touchRd.push(Map())
   esRows.touchWr.push(Map())
+  esRows.touchIn.push(Map())
   esRows.callOut.push([])
   esRows.writeLocal.push(false)
   esRows.whyVia.push(-1)
@@ -5938,8 +5947,11 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   return r
 }
 
-// Row `r`'s touch edge to the function declared at `d`, which it creates or names as a value.
-function esTouchEdgeTo(r: i32, d: i32) { return esTouchEdge(r, esDeclRow(d)) }
+// Row `r`'s touch edge to the function declared at `d`, which it creates or names as a value;
+// `runs` when it may run it, not only hold it.
+function esTouchEdgeTo(r: i32, d: i32, runs: boolean) {
+  return esTouchEdge(r, esDeclRow(d), runs)
+}
 
 // The unpinned summary row of declaration `decl`: a type parameter no call bound erases as
 // "may loop", so a generic's own row is the worst of its instances.
@@ -6066,7 +6078,10 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is BoolLit { return 0 }
   if n is NullLit { return 0 }
   if n is Ident {
-    gcNameRuns(r, ix)
+    gcNameRuns(r, ix, true)
+    const d = identDeclOf(ix)
+    const into = esRows.touchIn[r]
+    if d >= 0 { into[d] = true }
     return gcIdent(r, n, ix)
   }
   if n is ErrExpr { return 0 }
@@ -6075,7 +6090,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is FuncDecl {
     esSetAlloc(r, "a closure", ix)
     esScopePush(n.fnName, 3)
-    esTouchEdgeTo(r, ix)
+    esTouchEdgeTo(r, ix, true)
     return 0
   }
   if n is ObjLit {
@@ -6083,7 +6098,7 @@ function gcNode(r: i32, ix: i32): i32 {
     let c = 0
     let i = 0
     while i < n.objFields.length {
-      c = gcAdd(c, gcNode(r, n.objFields[i]))
+      c = gcAdd(c, gcHeld(r, n.objFields[i]))
       i = i + 1
     }
     return c
@@ -6094,7 +6109,7 @@ function gcNode(r: i32, ix: i32): i32 {
     let c = 0
     let i = 0
     while i < n.arrElems.length {
-      c = gcAdd(c, gcNode(r, n.arrElems[i]))
+      c = gcAdd(c, gcHeld(r, n.arrElems[i]))
       i = i + 1
     }
     return c
@@ -6121,17 +6136,44 @@ function gcNode(r: i32, ix: i32): i32 {
 // Declaration `n`'s initializer. A function a `const` binds runs where the `const` is named, so
 // binding it joins no touch set.
 function gcInit(r: i32, n: LetDecl): i32 {
-  if !esBindsFn(n) { return gcNode(r, n.letInit) }
+  if !esBindsFn(n) { return gcHeld(r, n.letInit) }
   const i = nodeAt(n.letInit)
   if i is Ident { return gcIdent(r, i, n.letInit) }
   esSetAlloc(r, "a closure", n.letInit)
   return 0
 }
 
-// Row `r` names what `ix` runs, so it joins its touch set or may re-enter from the host.
-function gcNameRuns(r: i32, ix: i32) {
+// Value `ix` that row `r` puts into a literal or a binding: a name or a lambda there is held, and
+// its contents are not looked into. Any other node is `gcNode`'s.
+function gcHeld(r: i32, ix: i32): i32 {
+  const u = if ix >= 0 { cwPeel(ix) } else { -1 }
+  if u < 0 { return 0 }
+  const n = nodeAt(u)
+  if n is FieldInit { return gcHeld(r, n.fiValue) }
+  if n is Ident {
+    gcNameRuns(r, u, false)
+    return gcIdent(r, n, u)
+  }
+  if n is FuncDecl {
+    esSetAlloc(r, "a closure", u)
+    esTouchEdgeTo(r, u, false)
+    return 0
+  }
+  return gcNode(r, ix)
+}
+
+// An operand of a comparison: a function compared is neither run nor handed on.
+function gcCompared(r: i32, ix: i32): i32 {
+  const n = nodeAt(ix)
+  if n is Ident && esNameRuns(ix) != -1 { return gcIdent(r, n, ix) }
+  return gcNode(r, ix)
+}
+
+// Row `r` names what `ix` runs, so it joins its touch set or may re-enter from the host; `runs`
+// when the row may run it, not only hold it.
+function gcNameRuns(r: i32, ix: i32, runs: boolean) {
   const d = esNameRuns(ix)
-  if d >= 0 { esTouchEdgeTo(r, d) }
+  if d >= 0 { esTouchEdgeTo(r, d, runs) }
   if d == ES_EXTERN { esRows.ext[r] = true }
   return 0
 }
@@ -6227,7 +6269,7 @@ function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
     esAssignWrite(r, n.binLeft)
     return gcAdd(lc, gcNode(r, n.binRight))
   }
-  const c = gcAdd(gcNode(r, n.binLeft), gcNode(r, n.binRight))
+  const c = if gwIsCompare(n.binOp) { gcAdd(gcCompared(r, n.binLeft), gcCompared(r, n.binRight)) } else { gcAdd(gcNode(r, n.binLeft), gcNode(r, n.binRight)) }
   if n.binTpl == 1 {
     esSetAlloc(r, "string interpolation", ix)
     return esUnbound(r, "it interpolates a string" + esAtLine(ix), -1)
@@ -6333,7 +6375,7 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   const local = kind >= 0
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
   if d >= 0 { return gcAdd(c, gcCallDecl(r, d, esCallArgs(n), ix)) }
-  gcNameRuns(r, n.callFn)
+  gcNameRuns(r, n.callFn, true)
   if callee is Ident {
     const nm = callee.identName
     if !local && !(moduleGlobals[nm] ?? false) {
@@ -6616,7 +6658,7 @@ export function esTextOfDecl(decl: i32): string {
 function touchNames(ds: {[i32]: boolean}): string {
   const sorted: string[] = []
   for d in ds.keys() {
-    const n = nodeAt(d)
+    const n = if d >= 0 { nodeAt(d) } else { null }
     if n is LetDecl {
       const k = n.letName
       sorted.push(k)
@@ -6776,6 +6818,11 @@ function ioEndOpen(stmts: i32[]): boolean {
 // at its callee, runs what takes it (`esUfcsCallee`); any other site, what its declaration does.
 function ioRuns(i: i32): i32 {
   const site = ioSite[i]
+  const up = if site < cwIxParent.length { cwIxParent[site] } else { -1 }
+  const cmp = if up >= 0 { nodeAt(up) } else { null }
+  if cmp is BinExpr && gwIsCompare(cmp.binOp) && nodeAt(site) is Ident {
+    return -1
+  }
   const call = if memberPropOf(site) != "" { cwIxParent[site] ?? -1 } else { site }
   const c = if call >= 0 { nodeAt(call) } else { nodeAt(site) }
   if (
@@ -6992,16 +7039,17 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   const end = pl.at[d] ?? -1
   while p >= 0 && p < end {
     const s = pl.ord[p]
-    const w = ioWritesOf(s)
-    if w.has(d) {
+    if ioWritesOf(s).has(d) {
       mv.why[d] = "it is written" + esAtLine(s) + ", before its declaration"
       return false
     }
     for n in esRows.touchRd[r].keys() {
-      if w.has(n) {
+      const how = ioChanges(s, n, esRows.touchIn[r].has(n))
+      if how != "" {
         mv.why[d] = "`"
           + ioNameOf(n)
-          + "`, which its initializer reads, is written"
+          + "`, which its initializer reads, "
+          + how
           + esAtLine(s)
         return false
       }
@@ -7033,14 +7081,42 @@ function ioEffectWhy(r: i32): string {
   return ""
 }
 
+// How statement `s` changes binding `n` as an initializer that reads it sees it, or "": it writes
+// it, or, where the initializer looks `into` what `n` holds, writes that through another name.
+function ioChanges(s: i32, n: i32, into: boolean): string {
+  const w = ioWritesOf(s)
+  const ld = nodeAt(n)
+  if w.has(n) {
+    return if into || ld is LetDecl && ld.letKw == "let" { "is written" } else { "" }
+  }
+  if !into || esScalarDecl(n) || !ioRunsAny(s) { return "" }
+  const r = esDeclRow(s)
+  const may = "may be changed"
+  if w.has(ES_ANY_PLACE) || esRows.unknown[r] != "" || esRows.ext[r] {
+    return may
+  }
+  if esOwnsContents(n) {
+    for b in w.keys() {
+      if !esScalarDecl(b) && !esOwnsContents(b) { return may }
+    }
+    return ""
+  }
+  for b in w.keys() {
+    if !esScalarDecl(b) { return may }
+  }
+  return ""
+}
+
+// Whether statement `s` runs anything: not a function declaration or a `let` with no initializer.
+function ioRunsAny(s: i32): boolean {
+  const n = nodeAt(s)
+  return !(n is FuncDecl || n is LetDecl && n.letInit < 0)
+}
+
 // The bindings statement `s` may write when it runs; none for a declaration that runs nothing.
 function ioWritesOf(s: i32): {[i32]: boolean} {
   const none: {[i32]: boolean} = Map()
-  const n = nodeAt(s)
-  if n is FuncDecl { return none }
-  if n is LetDecl {
-    if n.letInit < 0 { return none }
-  }
+  if !ioRunsAny(s) { return none }
   const r = esDeclRow(s)
   if r < 0 || r >= esRows.touchWr.length { return none }
   return esRows.touchWr[r]
@@ -7098,7 +7174,7 @@ function ioGrade(mv: IoMoves, fn: i32, site: i32, j: i32, live: i32[]) {
     }
   }
   for d in esRows.touchWr[r].keys() {
-    ioGradeOne(mv, d, true, fn, site, j, live)
+    if d != ES_ANY_PLACE { ioGradeOne(mv, d, true, fn, site, j, live) }
   }
   return 0
 }

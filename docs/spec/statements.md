@@ -525,7 +525,10 @@ when all of these hold:
   not create, calls no host function (so does not print), and calls no function value;
 - every binding the initialiser needs is initialised at the new place, a binding moved by this
   rule included;
-- nothing between the two places writes the binding or a `let` the initialiser reads.
+- nothing between the two places writes the binding or anything the initialiser reads: a `let`, or
+  the contents of a list, map or record it looks into. Holding a value without looking into it, as
+  a field or element of a literal, reads no contents; passing it to a function does. A statement
+  that may change those contents through another name counts as writing them.
 
 Inside a function body the same rule moves a local declaration that a local function reads
 ([S9.1](#s9-1)), within that body. Moved declarations run in the order their initialisers need,
@@ -549,6 +552,23 @@ print("start")
 const k = rd()
 const n = four()
 print(k) // prints start, 4
+```
+
+```vl
+const xs = [1, 2, 3]
+function f(): i32 { return n }
+print(f()) // refused: `n` may be read before its initializer runs
+xs.pop()
+const n = xs.length
+```
+
+```vl
+const xs = [1]
+function f(): i32 { return r.k }
+print(f()) // prints 1
+xs.push(2)
+const r = { k: 1, xs: xs }
+print(r.xs.length) // prints 2
 ```
 
 > Why: Initializers are reordered at compile time wherever that preserves behaviour, for globals
