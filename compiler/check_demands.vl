@@ -337,6 +337,7 @@ import {
   hdKidsOfBase,
   hdKind,
   hdKindIs,
+  hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
 } from "./check_hole_pins"
@@ -571,7 +572,6 @@ import {
   admits,
   cUnionNames,
   cUserTypes,
-  declKeyOf,
   mkArrayTy,
   mkMapTy,
   mkNullableTy,
@@ -630,6 +630,8 @@ import {
   CW_UP_FIELD,
   CW_UP_LETINIT,
   CW_UP_OBJ,
+  cwEnclosingFnOf,
+  cwFnValueDeclOf,
   cwIxBuild,
   cwIxKind,
   cwIxNode,
@@ -3668,11 +3670,12 @@ function passingCallOf(ix: i32): i32 {
   return -1
 }
 
-// Whether bound `r`, recorded at node `site`, is another call's than `ix`: a lambda written as a
-// call's argument takes the callee's open parameter type, so what its body asks is that call's
-// alone, unless `ix` calls the lambda itself. What the body asks of a parameter of a function
-// around it is asked at every call of that function.
-export function cstrSiteOfOtherCall(r: Bound, site: i32, ix: i32): boolean {
+// Whether a module-scope bound recorded at node `site` belongs to another call of `ix`'s callee:
+// a lambda written as such a call's argument takes the callee's open parameter type, so the bounds
+// its body records name the callee's type parameters and are that call's alone.
+export function cstrSiteOfOtherCall(site: i32, ix: i32): boolean {
+  const callee = callNamedDecl(ix)
+  if callee < 0 { return false }
   let other = false
   let cur = site
   while cur >= 0 && cur < cwIxParent.length && cwIxCovers(cur) {
@@ -3687,37 +3690,72 @@ export function cstrSiteOfOtherCall(r: Bound, site: i32, ix: i32): boolean {
       }
       const c = passingCallOf(a)
       if c == ix { return false }
-      if c >= 0 {
-        const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-        if n is Call && tyNamesParamOf(nodeTyIxOf(n.callFn), cur, []) {
-          return false
-        }
-        other = true
-      } else if tyNamesParamOf(r.on, cur, []) || tyNamesParamOf(r.a, cur, []) {
-        other = false
-      }
+      if c >= 0 && callNamedDecl(c) == callee { other = true }
     }
     cur = cwIxParent[cur]
   }
   return other
 }
 
-// Whether type `t` names a parameter of function `fn`: the hole of an un-annotated one, itself or
-// through what is derived from it, or a type parameter.
-function tyNamesParamOf(t: i32, fn: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+// The declaration call `ix` names its callee by, or -1 for a call through no plain name.
+function callNamedDecl(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const c = nodeAt(ix)
+  if !(c is Call) { return -1 }
+  const f = parenPeelIx(c.callFn)
+  if f < 0 || f >= P.nodes.length || !(nodeAt(f) is Ident) { return -1 }
+  return identDeclOf(f)
+}
+
+// Whether bound `r` asks of a parameter of another function than the one call `ix` hands where that
+// function was handed: a lambda's parameter takes the type its destination has at each call
+// (`lambdaHoleDstLink`), so what its body asks is no call's that hands another function there.
+// `hNames` and `hArgNode` are the call's hole arguments; one that names no single function decides
+// nothing, nor does a call in the lambda's own body.
+export function cstrOfOtherFn(
+  r: Bound,
+  ix: i32,
+  hNames: string[],
+  hArgNode: i32[],
+): boolean {
+  if hNames.length == 0 { return false }
+  const fns: i32[] = []
+  tyLinksOtherFns(r.on, hNames, hArgNode, fns, [])
+  tyLinksOtherFns(r.a, hNames, hArgNode, fns, [])
+  if fns.length == 0 { return false }
+  let e = cwEnclosingFnOf(ix)
+  while e >= 0 {
+    if i32ListHas(fns, e) { return false }
+    e = cwEnclosingFnOf(e)
+  }
+  return true
+}
+
+// Adds to `fns` each lambda one of whose parameters type `t` names, where the call hands another
+// function (`cstrOfOtherFn`).
+function tyLinksOtherFns(
+  t: i32,
+  hNames: string[],
+  hArgNode: i32[],
+  fns: i32[],
+  seen: i32[],
+) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
   seen.push(t)
   const v = tyAt(hdRootTy(t))
   if v is TyVar {
-    return v.tvBinder >= 0 && v.tvBinder == declKeyOf(fn)
-      || holeParamDecl(v.tvName) == fn
+    const lk = hdLinkOfNamed(v.tvName)
+    const to = if lk >= 0 { tyAt(hdRootTy(lk)) } else { null }
+    const k = if to is TyVar { strListIndexOf(hNames, to.tvName) } else { -1 }
+    const d = if k >= 0 { cwFnValueDeclOf(hArgNode[k]) } else { -1 }
+    const own = holeParamDecl(v.tvName)
+    if d >= 0 && d != own { fns.push(own) }
+    return 0
   }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
-  for k in kids {
-    if tyNamesParamOf(k, fn, seen) { return true }
-  }
-  return false
+  for x in kids { tyLinksOtherFns(x, hNames, hArgNode, fns, seen) }
+  return 0
 }
 
 // Raises identity refusal `msg` at argument `argNo` (node `at`) of a call of `who`, whose body
