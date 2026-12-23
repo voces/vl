@@ -31,7 +31,6 @@ import {
   crossFileReferences,
   importedAt,
   type UnusedExportUseMap,
-  workspaceTexts,
 } from "./moduleGraph.ts";
 import {
   invalidNewNameReason,
@@ -119,8 +118,14 @@ export type FeatureContext = {
  */
 export type FeatureWorkspace = SearchHost & {
   uri: string;
-  openDocs: () => OpenDocument[];
-  diskFiles: () => string[];
+  /** Every document of the project by module key, open buffers first (`workspaceTexts`). */
+  docs: () => Promise<ReadonlyMap<string, OpenDocument>>;
+};
+
+// The project's documents, with the request's own text for its file.
+const docsWith = async (text: string, { entryKey }: FeatureContext, { uri, docs }: FeatureWorkspace) => {
+  const all = await docs();
+  return all.get(entryKey)?.text === text ? all : new Map(all).set(entryKey, { uri, text });
 };
 
 /** The markdown fence info string: the language id the extension registers. */
@@ -184,10 +189,10 @@ export const referencesAt = async (
   const { checker, entryKey, reader } = ctx;
   const word = wordAt(text, pos)?.word;
   if (word === undefined) return null;
-  const [open, disk] = [workspace.openDocs(), workspace.diskFiles()];
+  const docs = () => docsWith(text, ctx, workspace);
   const everywhere = await ask(
     ctx,
-    crossFileReferences(word, text, entryKey, open, reader, checker, includeDeclaration, disk, pos, workspace),
+    crossFileReferences(word, text, entryKey, docs, reader, checker, includeDeclaration, pos, workspace),
     null,
   );
   if (everywhere !== undefined) return everywhere;
@@ -366,25 +371,12 @@ export const renameAt = async (
   const plan = await renamePlan(text, pos, ctx, isStdDecl);
   if (plan === undefined) return null;
   if (plan.kind === "refused") return { error: plan.reason };
-  const openDocs = workspace.openDocs();
-  const diskFiles = workspace.diskFiles();
-  const answer = await renameEdits(
-    plan,
-    newName,
-    text,
-    ctx.entryKey,
-    workspace.uri,
-    openDocs,
-    diskFiles,
-    ctx.reader,
-    ctx.checker,
-    workspace,
-  );
+  const { entryKey, reader, checker } = ctx;
+  const texts = await docsWith(text, ctx, workspace);
+  const answer = await renameEdits(plan, newName, text, entryKey, workspace.uri, texts, reader, checker, workspace);
   if ("error" in answer) return answer;
-  const entry = { uri: workspace.uri, text };
-  const texts = await workspaceTexts(ctx.entryKey, entry, openDocs, diskFiles, ctx.reader);
-  const changes = await keepFieldNames(answer.changes, plan.word, texts, ctx.reader, ctx.checker);
-  const hazard = await renameHazard(changes, plan.word, newName, texts, ctx.reader, ctx.checker, workspace);
+  const changes = await keepFieldNames(answer.changes, plan.word, texts, checker, workspace);
+  const hazard = await renameHazard(changes, plan.word, newName, texts, reader, checker, workspace);
   return hazard === undefined ? { changes } : { error: hazard };
 };
 

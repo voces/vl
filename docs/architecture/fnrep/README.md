@@ -168,6 +168,27 @@ are not assigned when signatures are interned. Units with one env layout take on
 in one rec group are nominal, so a creation's env must be the type its unit's body casts to. A slot token's kind letter is a coercion contract
 read at the call, so two kinds that share a heap type still keep distinct tokens.
 
+## The functions a place may hold, at the check
+
+`compiler/check_place_sig.vl` closes, over every module's moves, the set of functions each place may
+hold: a call, a read and a write across a module line are moves as they are inside one.
+
+An export keeps the type its own module gives it ([modules.md M7.1](../../spec/modules.md#m7-1)). So
+each container carries whose it is to every place it reaches (`psFromAt`). A module keeps a container
+it reads from its own top-level binding, one of its own it reads from a binding a closure captures,
+and every container read out of a kept one. A kept container is an import where another module reads
+the binding or receives the container from a call of the keeping module's function, and is the
+module's own again where it comes back. A write through an import (`psImportMisfits`) is judged
+against every slot it may reach together. It adds a function of a closed type one of them holds, or
+one of an open type the checker accepts at that type, and is refused for any other. Where none of
+them holds a function of a closed type, only a function they already hold fits. Every other write
+joins the slot's set, whichever module's function makes it.
+
+What a function takes is open only to a caller the program cannot see. That caller is the host, and
+`compiler/check_exp_obs.vl:declHostExported` is the one answer to what it may call: a function the
+entry module exports or re-exports. An `export` in any other module offers a function to the program.
+An exported binding is open in every module.
+
 ## Interface
 
 - **Producers** (write the fact):
@@ -192,7 +213,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     captured `let` or loop variable a name of its own.
   - `compiler/ir_lift_scan.vl:cloUnboxPick`: the captured `let`s that stay plain locals: those
     where every function capturing one is lifted, and no function around it is instanced or emptied.
+  - `compiler/check_exp_obs.vl:declHostExported`: whether the host may call a function.
+  - `compiler/check_place_sig.vl:psFromAt`: whose a container is at a place, which `psReach` reads.
 - **Readers** (consume it):
+  - `compiler/check_place_sig.vl:psWalkFn`, `compiler/check_demands.vl:wsCandidateAt`,
+    `compiler/check_exp_obs.vl:expObsBegin`, `compiler/check_pins.vl:expUncalledExports`,
+    `compiler/check_assignable.vl:fvaRelayDeadReads`, `compiler/value_reach.vl:vrReadsInert` and
+    `compiler/emit_elab.vl:elabRetRecordShape`: whether a caller they cannot see may run a function.
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
     builder's result, parameter and node types.
@@ -261,6 +288,7 @@ signature running a unit built at another its `$fnsig` also lowers, including a 
 enclosing instance: each key is its own entry, and each unit is found at its key. An instance
 binding a shared type parameter at a set that misses a value the body writes to one of its slots.
 A tag dispatch over a set that misses a member written into the place it is called through.
+A function whose type differs between a program split into modules and the same program in one file.
 
 ## Status
 
@@ -268,6 +296,20 @@ Partial. The IR decision runs over whole-program IR, and the check-time tag deci
 (`compiler/check_fn_tag.vl:fnTagDecide`) decides storage for every held class before it, so
 a held class has two producers. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: fnrep$" tests/cases/known`.
+
+`compiler/value_reach.vl:monoNameIsExported` answers which functions the host may call by name (`vrHostCalls`
+adds a file checked alone), and
+`compiler/check_typaram_bare.vl:tpbNoteCand` reads the `export` keyword of every module,
+beside `declHostExported`, until the emitter's passes keep each declaration. An importer's
+assignment to an exported `let` is not judged against the type its module gives it.
+A module that hands its own container to a callback, or returns one from the function that both
+makes and stores it, lets its importers write any function into it. An importer may
+write no other function where every slot the write may reach is empty or holds only open functions,
+though the program runs in one file. Where a slot holds an open function beside a closed one, an importer's
+un-annotated function of another result is admitted, and the build fails in the exporting module.
+A function an importer's write adds joins the slot's set but is no move the pins walk back over, so a
+record an importer builds and hands to a function that stores it may be refused, though the program
+runs in one file.
 
 Two written parameters of one name in one frame share an env field and a box, because
 `captureSlotOf` and the box plan ask by name. A parameter keeps its spelling, so

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-import { pathToUri } from "../../lsp/src/moduleGraph.ts";
+import { pathToUri, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import {
   definitionAt,
   documentSymbolsAt,
@@ -49,8 +49,7 @@ const ctxFor = (entryKey: string): FeatureContext => ({
 });
 const workspaceFor = (entryKey: string, keys: string[]): FeatureWorkspace => ({
   uri: pathToUri(entryKey),
-  openDocs: () => keys.map((k) => ({ uri: pathToUri(k), text: files[k] })),
-  diskFiles: () => [],
+  docs: () => workspaceTexts([], keys, read),
 });
 
 const want = (what: string, wanted: unknown, got: unknown): void => {

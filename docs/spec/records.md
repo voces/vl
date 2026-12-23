@@ -660,9 +660,12 @@ print(x) // refused: `x` is used before it is assigned
 ## <a id="t6"></a>T6. Lists
 
 <a id="t6-1"></a>**T6.1** `T[]` is a growable list of `T`. `xs[i]` with `i` out of range traps. A list
-literal takes its element type from its elements or its context. An empty literal with
-neither takes its element type from what is written to it. While nothing written to it fixes
-one, its element type is open (shown `never[]`), and it fits every `is T[]`.
+literal takes its element type from its elements or its context. An empty literal with neither
+takes it from its uses, wherever in the program they are: a value written to it, a typed place
+it goes to, or a typed list it is joined with, added to (`+`) or compared with (`==`). If no use
+fixes it, its type is open and it fits every `is T[]`. Giving it another name, such as an
+un-annotated parameter, fixes nothing; a use through that name does. Uses that disagree follow
+[S2.2](statements.md#s2-2), except two joins ([Q27](OPEN-QUESTIONS.md#q27)).
 
 ```vl
 const xs = [1, 2]
@@ -681,27 +684,32 @@ xs.push(1)
 xs.push("a") // refused: push: expected i32, got "a"; the list's element type was inferred as i32 from its first use
 ```
 
-> Why: No storage type is guessed for an empty container, so nothing later contradicts a guess:
-> its element is whatever its uses make it. It shows as `never[]` because it holds no value and
-> `never` fits every element type, so its `is T[]` answer can never be observed wrong.
+```vl
+function isStrings(x) { return x is string[] }
+function pick(c: boolean) {
+  if c { return [] }
+  return [1]
+}
+print(isStrings([])) // prints true
+print(isStrings(pick(true))) // prints false
+```
+
+> Why: No element type is guessed for an empty list, so nothing later contradicts a guess. An open
+> list holds no value and `never` fits every type, so its `is T[]` answer is never observed wrong.
+> A join has one type, so every test of a list out of it agrees.
 
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it".
 
-An unwritten list, or an empty `Map()` or `Set()` nothing annotates ([T7.2](#t7-2)), fits every
-test of its kind. In the then arm of a test it passes this way, it is read at the tested type. A
-write through that read, or a use of it that hands the collection on (binding it, passing it,
-returning it, storing it or comparing it), is a demand: it fixes the collection's type to the
-tested one, as a direct write does. A demand joins the writes and deliveries
-[S2.2](statements.md#s2-2) solves. Writes, annotations and deliveries outside such an arm fix the
-type first, and then a test of another type can never match and its arm demands nothing. A
-collection they leave open takes its type from the arms' demands, and two that need different types
-are refused. A read that only looks into a collection that is itself unwritten (`.length`, an
-index, a `for`, the receiver of a storage operation that does not write it) is no demand: the
-collection is empty forever and reads the same at every type. A function called as `x.f()` is
-handed `x`, as `f(x)` is ([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter makes
-its demands, at each call, on the unwritten collection that call hands it, directly or inside a
-list.
+In the then arm of a test it passes, an open list, `Map()` or `Set()` ([T7.2](#t7-2)) is read at
+the tested type. There, even giving it another name fixes its type to the tested one, as does
+writing to it, passing, returning, storing or comparing it, adding to it or joining it. Uses
+outside such arms decide first: a test of a type that shares no value with the one they fixed then
+never matches, and no arm fixes anything. Two arms that need different types are refused. Only
+looking into it (`.length`, an index, a `for`, a built-in method that does not write it) fixes
+nothing. `x.f()` hands `x` to `f` as `f(x)` does ([E11.4](expressions.md#e11-4)). A test of an
+un-annotated parameter does all this at each call, to the collection that call hands it, directly
+or inside a list.
 
 ```vl
 const s = Set()
@@ -730,16 +738,15 @@ print(xs.length) // prints 1
 ```
 
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
-> that type, and the collection has one type. Solving the demands with the collection's other
-> writes keeps the answer independent of statement order; a pin by the first demand would make a
-> later test of another type silently false. A binding of the narrowed read takes the tested type
-> when it is made, so it is a demand even where nothing reads it, an exception to an arm that
-> contributes nothing.
+> that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: a write outside an arm after an arm's demand of another type is refused, and a user function called as `x.f()` on a narrowed unwritten collection makes no demand.
+> Status: partial: a join fixes nothing where a list's type comes from a parameter each call types, unless the body's own test names that type, or from a call that joined one; where another open list, a `null` or a value that is no list meets the empty list before the typed one; where returns meet and one sits under a test of an un-annotated parameter; at `??`; or where the lists sit inside a joined record or list; once a use fixes the type of a list that has a name, came from a call or sits in a map, a test inside a function the list is handed to can still pass for another type, also where the use is a write through a record field or in an arm of the list's own test; `pop`, `clear` and `delete` in an arm fix nothing; `x.f()` in an arm fixes nothing and loses what `f` writes; and a second arm is accepted at a type within the first one's.
+
+> Open question: the type of an empty list joined with lists of two element types
+> ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
 
 A read of an element nothing has written puts no constraint on a join that types a list:
-`xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
+`xs[0] = if c { ys[0] } else { x }`, with `ys` an open list, types `xs` as `xs[0] = x` does.
 
 ```vl
 const ys = []
@@ -777,8 +784,8 @@ accept lists of every element type that converts to its own, and its caller know
 written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union
-that stores it the same way, a record into a narrower record or a union holding it, or a list
-or map into a `readonly` list or map whose elements or values the source's read as in place, the
+that stores it the same way, a record into a narrower record or a union holding it, or a list,
+map or set into a `readonly` one whose elements or values the source's read as in place, the
 same type included. A delivery that would store each element differently, such as a number into its
 nullable, or a string, a map or any other list put into a union of other types, is refused, since
 a view never copies. Converting the list itself needs a copy, such as `.map`.
@@ -815,7 +822,7 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps as a `readonly` list of `readonly` maps of a wider value, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
+> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which lands in the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -1028,19 +1035,20 @@ print(s.length) // prints 1
 > Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
 > `length` takes no parentheses because it is O(1) and read-only.
 
-<a id="t7-5"></a>**T7.5** A map is delivered to a mutable map only at its own value type, and to a
-`readonly` map also at a wider one, where its values read in place as a list's elements do
-([T6.2](#t6-2)).
+<a id="t7-5"></a>**T7.5** A map or set is delivered to a mutable one only at its own value or element type,
+and to a `readonly` one also at a wider type, where its values or elements read in place as a list's
+do ([T6.2](#t6-2)).
 
-- **Mutable.** This holds whether or not anything writes to the map and whether or not the two
+- **Mutable.** This holds whether or not anything writes to it and whether or not the two
   values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
   map of a narrower record: it is shared, and a write that would store another layout is refused.
 - **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
   write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
   never delivered to a mutable map.
-- **Keys.** The key type never widens, `readonly` or not.
-- **Sets.** A set's member is its key, so `readonly Set<T>` takes only a `Set<T>`. It refuses `add`,
-  `delete` and `clear`.
+- **Keys.** A map's key type never widens, `readonly` or not.
+- **Sets.** A mutable set has no record exception. `readonly Set<T>` refuses `add`, `delete` and
+  `clear`. Its `has` takes any `T`, and is `true` when an element, read as a `T`, is the same key
+  ([T7.3](#t7-3)).
 
 ```vl
 const m: {[string]: string} = Map()
@@ -1061,6 +1069,19 @@ function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignm
 ```
 
 ```vl
+const s: Set<string> = Set()
+const v: readonly Set<string | null> = s
+s.add("a")
+print(v.has("a")) // prints true
+print(v.has(null)) // prints false
+```
+
+```vl
+const s: Set<string> = Set()
+const w: Set<string | null> = s // refused: `w`: expected Set<string | null>, got Set<string>
+```
+
+```vl
 // diverges: see Status
 const m: {[string]: i32} = Map()
 m["a"] = 1
@@ -1069,7 +1090,8 @@ print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 
 > Why: One rule for lists and maps means a reader need not know how a value is stored to tell
-> whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
-> key's own type.
+> whether a delivery is allowed. A set's element is all it holds, so a
+> `readonly` set must widen by it or not at all. A map widens by its value, and its key type stays
+> the one its lookups are checked against.
 
-> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.
+> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set lands in another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function delivers to a union in which two members fit it.

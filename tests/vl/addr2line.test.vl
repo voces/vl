@@ -9,8 +9,8 @@ import { EnvOverride, IoError, runProgramWith } from "std:process"
 import { fileSize, pathExists, readFile } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { includes } from "std:array"
-import { join, startsWith, trim } from "std:str"
-import { env, scratchDir } from "./support/harness"
+import { join, split, startsWith, trim } from "std:str"
+import { env, scratchDir, writeIn } from "./support/harness"
 import { want } from "./support/fmtcli"
 
 // The tree is the working directory, so the fixture is a relative path.
@@ -194,5 +194,38 @@ it(
         loc + ": want `??` and rc 1, got rc \{r.code}: " + r.out + r.err,
       )
     }
+  },
+)
+
+it(
+  "the trap of an -O build says how to find its line, and that finds it",
+  () => {
+    const tmp = scratchDir("addr2line_note")
+    const src = writeIn(
+      tmp,
+      "t.vl",
+      "function g(a: i32[], i: i32): i32 {\n  return a[i]\n}\nconst a = [1, 2]\nprint(g(a, a.length + 3))\n",
+    )
+    for flag in ["-O", "-O3"] {
+      const r = run(["run", src, "--compiler", env("VL_COMPILER_WASM"), flag])
+      const cut = split(r.err, "vl addr2line <module.wasm> ")
+      want(
+        cut.length == 2,
+        flag + ": the trap names no addr2line command: " + r.err,
+      )
+      const offset = split(cut[1], "`")[0]
+      const wasm = tmp + "/t.wasm"
+      build(src, wasm, [flag, "--source-map"])
+      const at = run(["addr2line", wasm, offset])
+      want(
+        at.out.includes("t.vl:2:") || at.out.includes("t.vl:5:"),
+        flag + ": addr2line " + offset + " answered " + at.out + at.err,
+      )
+    }
+    const plain = run(["run", src, "--compiler", env("VL_COMPILER_WASM")])
+    want(
+      plain.err.includes("t.vl:2:") && !plain.err.includes("addr2line"),
+      "a plain run shows its own source lines: " + plain.err,
+    )
   },
 )

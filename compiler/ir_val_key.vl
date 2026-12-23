@@ -2,8 +2,8 @@
 // key list each reads, as the eq rep catalog decides it (`mapValKeyListFn`, installed by
 // `emitProgram`). Legacy emit dispatches here and holds no value-key logic of its own.
 import {
-  MAP_KEY_STR,
   MAP_KEY_VAL,
+  mapKeyIsStr,
   mapValKeyCount,
   mapValKeyMintAll,
 } from "./check_ty_rep"
@@ -22,11 +22,11 @@ import {
   ia64Ty,
   lTy,
   mAllocType,
+  mapTy,
   rlBackIdx,
   rlWrapIdx,
   sTy,
 } from "./emit_state"
-import { putSleb } from "./wasm_names"
 import { i32ToStr } from "./ast"
 
 // Index `i`'s struct, its key list's backing and wrapper, ref-list row (-1 for a scalar list),
@@ -68,6 +68,25 @@ export function mValKeyWrapOf(i: i32): i32 {
   return if r >= 0 && r < rlWrapIdx.length { rlWrapIdx[r] } else { mValKeyWrap[i] }
 }
 
+// The code of `string | null` keys, or -1 where no map holds them: the string layout's shared
+// helpers test for `null` only beside one.
+export function mapStrNullKey(): i32 {
+  for i in 0 until mapValKeyCount() {
+    if mapKeyIsStr(MAP_KEY_VAL + i) { return MAP_KEY_VAL + i }
+  }
+  return -1
+}
+
+// The struct minted for an index whose key list stores index `i`'s element, or -1: maps keyed by
+// either are one struct.
+function mValKeyTwin(i: i32): i32 {
+  for j in 0 until mStructValIdx.length {
+    if mStructValIdx[j] < 0 || mValKeyKind[j] != mValKeyKind[i] { continue }
+    if mValKeyElem[j] == mValKeyElem[i] { return mStructValIdx[j] }
+  }
+  return -1
+}
+
 // The struct of index `i`, minting it after its key list and the types its other fields name on
 // first ask; -1 for a key with no list.
 export function mapValTy(i: i32): i32 {
@@ -93,7 +112,8 @@ export function mapValTy(i: i32): i32 {
     mValKeyKind[i] = out[4]
     lTy()
     if gMapDeletes { ia64Ty() }
-    mStructValIdx[i] = mAllocType(TSK_MAP_VAL, i)
+    const twin = if mapKeyIsStr(MAP_KEY_VAL + i) { mapTy() } else { mValKeyTwin(i) }
+    mStructValIdx[i] = if twin >= 0 { twin } else { mAllocType(TSK_MAP_VAL, i) }
   }
   return mStructValIdx[i]
 }
@@ -116,7 +136,7 @@ export function valKeyListRep(code: i32): VKind | null {
 
 // The heap of key code `code`'s keys when its backing holds references, else -1.
 export function valKeyRefHeap(code: i32): i32 {
-  if code == MAP_KEY_STR { return sTy() }
+  if mapKeyIsStr(code) { return sTy() }
   if code < MAP_KEY_VAL || mapValTy(code - MAP_KEY_VAL) < 0 { return -1 }
   return mValKeyElem[code - MAP_KEY_VAL]
 }
@@ -145,40 +165,15 @@ export function valKeyCodesMoved(): boolean {
   return mapValKeyCount() != valKeyCountAt
 }
 
-// The valtype bytes of key code `code`'s key list element: a nullable ref to its heap, else
-// the scalar the eq rep catalog stores it as.
-function valKeyElemValtype(code: i32): u8[] {
-  const out: u8[] = []
-  const e = valKeyRefHeap(code)
-  if e >= 0 { return valKeyRefBytes(0x63, e) }
-  const s = if valKeyMapTy(code) >= 0 { mValKeyElem[code - MAP_KEY_VAL] } else { -1 }
-  out.push(
-    if s == -2 { 0x7e } else if s == -3 { 0x7c } else if s == -4 { 0x7d } else { 0x7f },
-  )
-  return out
-}
-
-function valKeyRefBytes(form: i32, heap: i32): u8[] {
-  const out: u8[] = [form]
-  putSleb(out, heap)
-  return out
-}
-
-// The valtype bytes of frame-local slot `slot` (`valKeyFrameSlot`): the key, the map, else a
-// key backing, the last two non-null refs.
-export function valKeyFrameValtype(slot: i32): u8[] {
-  const i = slot / 8
-  if slot % 8 == 0 { return valKeyElemValtype(MAP_KEY_VAL + i) }
-  return valKeyRefBytes(
-    0x64,
-    if slot % 8 == 4 { mapValTy(i) } else { mValKeyBackOf(i) },
-  )
-}
-
 // Whether map key code `code` is a value key (`MAP_KEY_VAL` plus an index).
 export function valKeyIsVal(code: i32): boolean { return code >= MAP_KEY_VAL }
 
 // The ref-list twin signature of a mono map element keyed by value key code `code`.
 export function valKeyTwinSig(code: i32): string {
-  return "3:mk" + i32ToStr(code)
+  return if mapKeyIsStr(code) { "3:m" } else { "3:mk" + i32ToStr(valKeyMapTy(code)) }
+}
+
+// The mono map struct of key code `code`, string and value keys alike; -1 for an integer key.
+export function mapKeyStructOf(code: i32): i32 {
+  return if mapKeyIsStr(code) { mapTy() } else { valKeyMapTy(code) }
 }

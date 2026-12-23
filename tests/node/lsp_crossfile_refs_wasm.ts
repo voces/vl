@@ -12,7 +12,7 @@ import {
   referencesAt,
   renameAt,
 } from "../../lsp/src/features.ts";
-import { pathToUri, uriToPath } from "../../lsp/src/moduleGraph.ts";
+import { pathToUri, uriToPath, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
 const ignore = !!SEED_SKIP;
@@ -48,7 +48,7 @@ const host = (files: Files, key: string, more: Partial<FeatureWorkspace> = {}): 
   checker!.bumpReaderGeneration();
   return [
     { checker: checker!, entryKey: key, reader: (k) => files[k], log: () => {} },
-    { uri: pathToUri(key), openDocs: () => [], diskFiles: () => Object.keys(files), ...more },
+    { uri: pathToUri(key), docs: () => workspaceTexts([], Object.keys(files), (k) => files[k]), ...more },
   ];
 };
 
@@ -132,7 +132,7 @@ const DECL = MATH_MARKS[0];
 
 test("references: an open buffer wins over its file, and a file that no longer parses keeps its uses", { skip: ignore }, async () => {
   const open = [{ uri: pathToUri("/w/use.vl"), text: 'import { area } from "./m"\n\n\nprint(area())\nfunction (\n' }];
-  const got = spots(await refs(MATH, DECL.key, DECL.pos, { openDocs: () => open }));
+  const got = spots(await refs(MATH, DECL.key, DECL.pos, { docs: () => workspaceTexts(open, Object.keys(MATH), (k) => MATH[k]) }));
   eq("spots", got, ["/w/m.vl@0:16", "/w/use.vl@0:9", "/w/use.vl@3:6"]);
 });
 
@@ -157,13 +157,54 @@ test("references: a search stops between files, and reads only those that can na
   eq("and takes no further step", steps, 2);
 });
 
+test("references: a file is read again only when its text has changed", { skip: ignore }, async () => {
+  // A local of the export's name makes each file's uses a question for the checker.
+  const files: Files = { ...MATH };
+  for (let i = 0; i < 5; i++) {
+    files[`/w/p${i}.vl`] = 'import { area } from "./m"\nfunction g(area: i32) { return area }\nprint(g(area()))\n';
+  }
+  let docs: Awaited<ReturnType<typeof workspaceTexts>> | undefined;
+  const ask = async () => {
+    docs = await workspaceTexts([], Object.keys(files), (k) => files[k], docs);
+    const before = checker!.graphCheckCount();
+    const found = await refs(files, DECL.key, DECL.pos, { docs: () => Promise.resolve(docs!) });
+    return { checks: checker!.graphCheckCount() - before, places: found?.length };
+  };
+  eq("at first", await ask(), { checks: 5, places: 13 });
+  eq("again", await ask(), { checks: 0, places: 13 });
+  files["/w/p2.vl"] += "print(area())\n";
+  eq("after one edit", await ask(), { checks: 1, places: 14 });
+  files["/w/p3.vl"] = "print(3)\n";
+  eq("after an import is dropped", await ask(), { checks: 0, places: 12 });
+});
+
 test("references: a workspace's own std file is the module its `std:` importers name", { skip: ignore }, async () => {
   const files: Files = { "/w/std/args.vl": "export function pick(): i32 { return 1 }\n", "/w/use.vl": 'import { pick } from "std:args"\nprint(pick())\n' };
   const reader = (k: string) => files[k] ?? (k === "std:args" ? files["/w/std/args.vl"] : undefined);
   const own = loadWasmChecker(COMPILER, () => {}, () => "/w/std")!;
   const ctx = { checker: own, entryKey: "/w/std/args.vl", reader, log: () => {} };
   const fileOf = (k: string) => k.replace(/^std:(.*)$/, "/w/std/$1.vl");
-  const workspace = { uri: pathToUri(ctx.entryKey), openDocs: () => [], diskFiles: () => Object.keys(files), fileOf };
+  const workspace = { uri: pathToUri(ctx.entryKey), docs: () => workspaceTexts([], Object.keys(files), reader), fileOf };
   const got = await referencesAt(files["/w/std/args.vl"], { line: 0, character: 16 }, true, ctx, workspace);
   eq("spots", spots(got), ["/w/std/args.vl@0:16", "/w/use.vl@0:9", "/w/use.vl@1:6"]);
+});
+
+test("references: a std export moves in the workspace's std while its importers stay as they are", { skip: ignore }, async () => {
+  // The local makes the uses a question for the checker, whose embedded copy keeps the old lines.
+  const files: Files = {
+    "/w/std/array.vl": "export function filled(n: i32): i32 { return n }\n",
+    "/w/use.vl": 'import { filled } from "std:array"\nfunction g(filled: i32) { return filled }\nprint(g(filled(2)))\n',
+  };
+  const fileOf = (k: string) => k.replace(/^std:(.*)$/, "/w/std/$1.vl");
+  const own = loadWasmChecker(COMPILER, () => {}, () => "/w/std")!;
+  const ctx = { checker: own, entryKey: "/w/std/array.vl", reader: (k: string) => files[fileOf(k)], log: () => {} };
+  let docs: Awaited<ReturnType<typeof workspaceTexts>> | undefined;
+  for (const line of [0, 1, 2]) {
+    docs = await workspaceTexts([], Object.keys(files), ctx.reader, docs);
+    own.bumpReaderGeneration();
+    const workspace = { uri: pathToUri(ctx.entryKey), docs: () => Promise.resolve(docs!), fileOf };
+    const found = await referencesAt(files[ctx.entryKey], { line, character: 16 }, true, ctx, workspace);
+    eq(`moved down ${line}`, spots(found), [`/w/std/array.vl@${line}:16`, "/w/use.vl@0:9", "/w/use.vl@2:8"]);
+    files[ctx.entryKey] = `\n${files[ctx.entryKey]}`;
+  }
 });

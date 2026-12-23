@@ -38,7 +38,7 @@ import {
   signatureHelpAt,
   stoppedDiagnostic,
 } from "../../lsp/src/features.ts";
-import { uriToPath } from "../../lsp/src/moduleGraph.ts";
+import { uriToPath, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import {
   type CompletionEdit,
   type CompletionKind,
@@ -93,11 +93,7 @@ const contextFor = (entryKey: string): FeatureContext | undefined =>
 // document, its key standing in for a URI, and there is no disk.
 const workspaceFor = (entryKey: string): FeatureWorkspace => ({
   uri: entryKey,
-  openDocs: () =>
-    Object.entries(workspaceFiles())
-      .filter(([key]) => key !== entryKey)
-      .map(([key, text]) => ({ uri: key, text })),
-  diskFiles: () => [],
+  docs: () => workspaceTexts(Object.entries(workspaceFiles()).map(([uri, text]) => ({ uri, text })), [], reader),
 });
 
 // A result's document back to its project key: the shared crawl names the entry

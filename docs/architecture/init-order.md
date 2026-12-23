@@ -13,7 +13,8 @@ earlier; otherwise the check refuses.
 
 A read or write of a global, or of a captured local with no initialiser, before its initialiser
 ran passing the check: a run trap, or acceptance that depends on which calls a run takes. A
-run-time guard deciding by spelling what the checker resolved.
+run-time guard deciding by spelling what the checker resolved. A local function reading a copy of a
+local from before a later write, or a function value kept from an earlier run of its block.
 
 ## Interface
 
@@ -54,12 +55,17 @@ run-time guard deciding by spelling what the checker resolved.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
-  needs are met there, by moves of the same rule; and no statement between writes `g` or a `let`
-  the initialiser reads, by the write set. Moves are ordered by need, then source order. A failed
-  move is the refusal, and is not tried again. Inside a function body, or a top-level block (graded as a body), the same
-  plan moves a local declaration that a local function reads (S9.1) above the statement of its
-  block holding the run point. A `const` folded to
-  a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
+  needs are met there, by moves of the same rule; and no statement between changes what the
+  initialiser reads (`compiler/check_program.vl:ioChangeWhy`): `g` or a `let` it reads, by the write
+  set; a list, map or object from outside the statement, where it reads one from outside itself;
+  linear memory, where it reads that; or a call of unknown effect. The effect rows carry where a
+  written object comes from: the row created it, reached it through a parameter, which each call
+  resolves to its argument, or got it from elsewhere (`compiler/check_getter_effects.vl:esOriginOf`,
+  `compiler/check_getter_effects.vl:esCallWrites`). Moves are ordered by need, then source order. A
+  failed move is the refusal, and is not tried again. Inside a function body, or a top-level block
+  (graded as a body), the same plan moves a local declaration that a local function reads (S9.1)
+  above the statement of its block holding the run point. A `const` folded to a constant (E9.1) is
+  in no read set: S3.1 lets it be read above its declaration.
 - **Type of a late local:** a function body checked before the declaration it reads takes the type
   `compiler/check_fn_decl.vl:lateLetTy` gives. An initialiser no function it reaches reads back is
   typed where it is read. One that reads itself, through no
@@ -68,9 +74,13 @@ run-time guard deciding by spelling what the checker resolved.
   stands under), once a pass, reading the types so far, until a pass changes none. A type that never settles (a function that returns a value built
   from its own result) is refused at the read, and one the declaration's own check disagrees with
   at the declaration (`compiler/check_fn_decl.vl:lateLetAgree`).
-- **Storage of a late local:** a local of a body or a top-level block that a function can capture
-  before the declaration runs, in the order the plan gives the block, is a cell from its block's entry
-  (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
+- **Storage of a captured local:** a function a block declares is made where it is first named or
+  where it stands, whichever comes first in the order the plan gives the block
+  (`compiler/emit_rewrite.vl:cboxScanFn`), and a new one is made each time the block runs, as a
+  loop's turn (`compiler/ir_build.vl:envDrops`). A local written after that point is a cell the
+  function shares (`compiler/emit_rewrite.vl:cboxByRef`). One declared after it is a cell from its
+  block's entry (`compiler/emit_rewrite.vl:cboxSplitLates`), so the function reads what the
+  declaration sets. A block inside a top-level binding's initializer follows the same rule.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
   so that every statement-list reader gets the run order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
@@ -94,20 +104,27 @@ run-time guard deciding by spelling what the checker resolved.
      it runs;
    - creating a function value that reads a never-written local is not a run point;
    - only a top-level statement that names a function is known to run nothing;
-   - the move plan sees no change to what a `const` it reads holds, nor one made by a call of a
-     function value;
+   - the origin of an object is by name, with no alias sets. These count as changing any list: a local
+     function that fills its maker's own list, a list handed to a recursive function that writes one, a
+     write into what a function returned after reading a list, one inside a literal that also holds a
+     list from outside, and a function value handed to another function. An initialiser that only names a
+     list, as `{ items: xs }`, counts as reading it;
+   - a `toString` that a text hole of a generic function runs is in no write set;
+   - a change a host function makes to an `extern let` is in no write set;
+   - a default argument that reads a binding above its declaration is not a run point;
+   - a module-level list of std counts as none, since what its functions answer never depends on what an
+     earlier call left there; `std:test`'s do, so its lists count
+     (`compiler/ast.vl:ufcsModBoundAdd`);
    - a late local that does not read itself is typed under its reader's narrowings, not its
      declaration's, and nothing compares the two;
    - `lateReach` does not follow a member call to the function it runs, so a local that reads
      itself only through one is typed as if it did not;
    - a record's lambda that calls a function above the record that reads it, neither with its
      result written, checks clean and is refused at emit;
-   - a local written between where a function is first named and where it is declared is copied at
-     the name (`compiler/emit_rewrite.vl:cboxByRef`);
-   - a block inside a top-level binding's initializer gives no local a cell
-     (`compiler/emit_rewrite.vl:cboxModuleFrame` walks only the start statements);
-   - a function named above its declaration in a loop keeps the previous iteration's value when a
-     `continue` skips the declaration;
+   - a local function that reads a name its own block declares below it, and that an outer scope also
+     declares, reads the outer binding;
+   - in start code each mention of a function a block declares makes a function value, so `===`
+     between two mentions is false (`compiler/emit_sections.vl:envCacheOpen`);
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;

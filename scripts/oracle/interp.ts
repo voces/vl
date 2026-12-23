@@ -1692,20 +1692,20 @@ export class Interp {
     }
   }
 
-  // The arm of `st` that is a type parameter bound to a map or record type `v` belongs to, when
+  // The arm of `st` that is a type parameter bound to a record type `v` belongs to, when
   // `st` is a union holding one.
   boundParamArm(st: Ty | null, v: Val, env: Env): Ty | null {
-    if (!st || st.k !== "union" || !(v instanceof VMap || v instanceof Rec)) return null;
+    if (!st || st.k !== "union" || !(v instanceof Rec)) return null;
     // Only where it is the union's one arm of the value's kind; with two, the value's own tag decides.
     let kinds: Ty[];
-    try { kinds = this.unionArms(st, env).map((a) => this.resolve(a, env)).filter((r) => (r.k === "map" && v instanceof VMap) || (r.k === "rec" && v instanceof Rec)); } catch { return null; }
+    try { kinds = this.unionArms(st, env).map((a) => this.resolve(a, env)).filter((r) => r.k === "rec"); } catch { return null; }
     if (kinds.length !== 1) return null;
     for (const a of st.arms) {
       if (a.k !== "name" || a.args.length) continue;
       const d = env.lookupTy(a.name);
       if (!d || d === "param" || d.params.length || !d.bound) continue;
       const r = this.resolve(d.ty, env);
-      if ((r.k === "map" && v instanceof VMap) || (r.k === "rec" && v instanceof Rec)) return d.ty;
+      if (r.k === "rec") return d.ty;
     }
     return null;
   }
@@ -2031,11 +2031,10 @@ export class Interp {
     }
     this.litByValue = !intArm;
     this.litOwnArms = ownArms;
-    // Over a box whose arm is a bound type parameter, a map or record answers by that arm's tag:
-    // a structurally fitting type that is not the arm is not it (the instance's exact key).
-    const rv = v instanceof VMap || v instanceof Rec;
+    // Over a box whose arm is a bound type parameter, a record answers by that arm's tag:
+    // a structurally fitting type that is not the arm is not it (the instance's exact key), where T3.4 alone would test its fields.
     const st = this.staticTy(opnd, env);
-    const boxArm = rv ? this.boundParamArm(st, v, env) : null;
+    const boxArm = v instanceof Rec ? this.boundParamArm(st, v, env) : null;
     if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }
     let testTy = t;
     if (mentionsParam(testTy, env)) {
@@ -4613,7 +4612,12 @@ export class Interp {
   // field's type), so an empty container written there is built at it (ruling 4.4).
   // A map's key is written at `t.key` (`key`), a set's element at its one type argument.
   // The key relation's string for key `k` of map or set `o`, read at `o`'s key type (T7.3).
-  keyIn(o: Val, k: Val, map = true): string { return keyOf(litDefault1(this.atElem(o, k, undefined, map))); }
+  // A set asked for a constant its elements cannot be, through a wider `readonly` view, holds none.
+  keyIn(o: Val, k: Val, map = true): string {
+    let at = k;
+    try { at = this.atElem(o, k, undefined, map); } catch (e) { if (map || !(e instanceof TypeFault)) throw e; }
+    return keyOf(litDefault1(at));
+  }
   atElem(o: Val, v: Val, field?: string, key = false): Val {
     const b = builtAt.get(o as object);
     if (!b) return v;

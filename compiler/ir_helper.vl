@@ -196,6 +196,7 @@ import {
   MF_VALS,
   aTy,
   asFailFiles,
+  asFailWhys,
   ba8Ty,
   bl8Ty,
   cloStructIdx,
@@ -231,9 +232,11 @@ import {
   uVarTyIx,
   variantHeap,
 } from "./emit_state"
-import { mValKeyBackOf } from "./ir_val_key"
+import { strListHas, strListIndexOf } from "./listutil"
+import { AS_FAIL_FRACTION, AS_FAIL_OTHER, AS_FAIL_RANGE } from "./srcmap"
+import { mValKeyBackOf, mapStrNullKey } from "./ir_val_key"
 import { elabFnSetIsPassing } from "./emit_elab"
-import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import { MAP_KEY_VAL, mapKeyIsStr, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -769,7 +772,10 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   )
   const absent = test("eq", op(I64(), "and", mask, bit), oiOf(I64(), 0))
   open()
-  set(k, add(k, m))
+  // Loops from here: a value both arms reach would be a `select` under `-O`, and the next load
+  // would wait for this one.
+  set(k, add(k, add(m, i32(1))))
+  hb[hb.length - 1].push(br(4))
   when(absent, close())
   when(more, close())
   set(k, add(k, i32(1)))
@@ -1201,7 +1207,7 @@ function trapIf(c: Opnd) {
 
 // `text` streamed through `__print_char__` (import 2), unflushed.
 function printText(text: string) {
-  for cp in text { eff("call", -1, [i32(cp)], 2) }
+  for c in text.bytes() { eff("call", -1, [i32(c)], 2) }
 }
 
 // `__log__(offset, length)`: prints each tag/value pair of the linear-memory log, as the host's
@@ -1276,44 +1282,236 @@ function printDecimal(x: Opnd, p: OVar) {
   loop(1, close())
 }
 
-// `__as_fail__(file, line, colRow)`: prints "as! <domain> at <file>:<line>:<col>: not exact" and
-// returns; each site traps after it, so a reason costs a site one call. `file` indexes
-// `asFailFiles`, whose paths are this body's only per-program part.
+function ten(): Opnd { return oiOf(I64(), 10) }
+
+// The sign and the special values of the float `v` holds the bits of, for `printNumber`. NaN or
+// an infinity is printed and leaves the block labelled `end`; a whole value below 2^64 becomes the
+// integer `v`, its `kind` 0; `x` is the size of any other.
+function floatParts(v: OVar, kind: OVar, x: OVar, end: i32) {
+  set(x, instr(F64(), 0xbf, [v]))
+  const nan = test("ne", x, x)
+  open()
+  printText("NaN")
+  hb[hb.length - 1].push(br(end))
+  when(nan, close())
+  const neg = test("lt", x, f64(0.0))
+  open()
+  printText("-")
+  set(x, instr(F64(), 0x9a, [x]))
+  when(neg, close())
+  const inf = test("eq", x, f64(1.0 / 0.0))
+  open()
+  printText("Infinity")
+  hb[hb.length - 1].push(br(end))
+  when(inf, close())
+  const whole = instr(
+    BOOL(),
+    0x71,
+    [
+      test("eq", instr(F64(), 0x9d, [x]), x),
+      test("lt", x, f64(18446744073709551616.0)),
+    ],
+  )
+  open()
+  set(v, instr(I64(), 0xb1, [x]))
+  set(kind, i32(0))
+  when(whole, close())
+}
+
+// Rounds `x`, above 0, to twelve digits, or seven where `kind` is 2: `v` those digits as a whole
+// number, `pw` the power of ten of the first, and `pos` how many stand ahead of the point.
+function floatDigits(
+  v: OVar,
+  pw: OVar,
+  pos: OVar,
+  kind: OVar,
+  x: OVar,
+  lim: OVar,
+) {
+  set(pw, oiOf(I64(), 100000000000))
+  set(pos, i32(12))
+  const short = test("eq", kind, i32(2))
+  open()
+  set(pw, oiOf(I64(), 1000000))
+  set(pos, i32(7))
+  when(short, close())
+  set(lim, op(F64(), "mul", instr(F64(), 0xb9, [pw]), f64(10.0)))
+  open()
+  exitIf(test("lt", x, lim), 2)
+  set(x, op(F64(), "div", x, f64(10.0)))
+  set(pos, add(pos, i32(1)))
+  loopIn(2, close())
+  open()
+  exitIf(test("ge", op(F64(), "mul", x, f64(10.0)), lim), 4)
+  set(x, op(F64(), "mul", x, f64(10.0)))
+  set(pos, sub(pos, i32(1)))
+  loopIn(4, close())
+  set(v, instr(I64(), 0xb0, [op(F64(), "add", x, f64(0.5))]))
+  const carry = test("eq", v, op(I64(), "mul", pw, ten()))
+  open()
+  set(v, pw)
+  set(pos, add(pos, i32(1)))
+  when(carry, close())
+}
+
+// Prints number `v` as `print` lays it out: an integer where `kind` is 0, else the bits of an f64,
+// an f32 widened where it is 2. A whole number is printed in full and a fraction rounded
+// (`floatDigits`), marked where the rounding leaves no fraction. `floats` says whether the program
+// can hand it a float. Its locals start at slot `at`.
+function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
+  const pw = local(I64(), at)
+  const pos = local(I32(), at + 1)
+  const i = local(I32(), at + 2)
+  const e = local(I32(), at + 3)
+  const x = if floats { local(F64(), at + 4) } else { pw }
+  open()
+  set(pw, oiOf(I64(), 1))
+  set(pos, i32(1))
+  set(i, i32(0))
+  set(e, i32(0))
+  const given = eqz(kind)
+  open()
+  const neg = test("lt", v, oiOf(I64(), 0))
+  open()
+  printText("-")
+  set(v, op(I64(), "sub", oiOf(I64(), 0), v))
+  when(neg, close())
+  if floats {
+    const ints = close()
+    open()
+    floatParts(v, kind, x, 10)
+    put(sIf(given, ints, close(), -1, true))
+  } else {
+    when(given, close())
+  }
+  const isInt = eqz(kind)
+  open()
+  open()
+  exitIf(instr(BOOL(), 0x54, [instr(I64(), 0x80, [v, pw]), ten()]), 6)
+  set(pw, op(I64(), "mul", pw, ten()))
+  set(pos, add(pos, i32(1)))
+  loopIn(6, close())
+  if floats {
+    const ints = close()
+    open()
+    floatDigits(v, pw, pos, kind, x, local(F64(), at + 5))
+    const far = instr(
+      BOOL(),
+      0x72,
+      [test("gt", pos, i32(21)), test("lt", pos, i32(-5))],
+    )
+    open()
+    set(e, sub(pos, i32(1)))
+    set(pos, i32(1))
+    when(far, close())
+    const small = test("lt", pos, i32(1))
+    open()
+    set(i, sub(pos, i32(1)))
+    when(small, close())
+    put(sIf(isInt, ints, close(), -1, true))
+  } else {
+    when(isInt, close())
+  }
+  open()
+  exitIf(
+    instr(BOOL(), 0x71, [instr(BOOL(), 0x50, [v]), instr(BOOL(), 0x4e, [i, pos])]),
+    8,
+  )
+  const point = test("eq", i, pos)
+  open()
+  printText(".")
+  when(point, close())
+  const pad = instr(
+    BOOL(),
+    0x72,
+    [test("lt", i, i32(0)), instr(BOOL(), 0x50, [pw])],
+  )
+  open()
+  printText("0")
+  const zero = close()
+  open()
+  eff(
+    "call",
+    -1,
+    [add(instr(I32(), 0xa7, [instr(I64(), 0x80, [v, pw])]), i32(48))],
+    2,
+  )
+  set(v, instr(I64(), 0x82, [v, pw]))
+  set(pw, instr(I64(), 0x80, [pw, ten()]))
+  put(sIf(pad, zero, close(), -1, true))
+  set(i, add(i, i32(1)))
+  loopIn(8, close())
+  if floats {
+    const sci = truthy(e)
+    open()
+    printText("e")
+    const down = test("lt", e, i32(0))
+    open()
+    printText("-")
+    set(e, sub(i32(0), e))
+    const minus = close()
+    open()
+    printText("+")
+    put(sIf(down, minus, close(), -1, true))
+    printDecimal(e, p)
+    const exps = close()
+    open()
+    // A fraction, which is below 2^53, that printed no point: the rounding dropped it.
+    const lost = instr(
+      BOOL(),
+      0x71,
+      [
+        instr(
+          BOOL(),
+          0x71,
+          [test("ne", kind, i32(0)), test("le", i, pos)],
+        ),
+        test("lt", pos, i32(18)),
+      ],
+    )
+    open()
+    printText(" (rounded)")
+    when(lost, close())
+    put(sIf(sci, exps, close(), -1, true))
+  }
+  put({ bkLabel: 10, bkBody: close(), bkOut: -1 })
+}
+
+// `__as_fail__(file, line, colRow, why, v)`: prints "as! <domain> at <file>:<line>:<col>: ", the
+// number `v` that did not fit and why; each site traps after it, so a reason costs a site one
+// call. `file` and `why` index `asFailFiles` and `asFailWhys`; `printNumber` says how `v` is held.
 export function irAsFailFnCode(out: u8[]): i32 {
   begin(repNodeOfTy(TY_NEVER))
   const file = param(I32())
   const line = param(I32())
   const colRow = param(I32())
-  const p = local(I32(), 3)
+  const why = param(I32())
+  const v = param(I64())
+  const p = local(I32(), 5)
+  const kind = local(I32(), 6)
   printText("as! ")
-  let k = 0
-  while k < AS_FAIL_DOMS.length {
-    const c = test("eq", op(I32(), "and", colRow, i32(7)), i32(k))
-    open()
-    printText(AS_FAIL_DOMS[k])
-    when(c, close())
-    k = k + 1
-  }
+  set(p, op(I32(), "and", colRow, i32(7)))
+  printPick(p, AS_FAIL_DOMS)
+  set(kind, op(I32(), "and", shru(colRow, 3), i32(3)))
   const placed = truthy(line)
   open()
   printText(" at ")
-  let fk = 0
-  while fk < asFailFiles.length {
-    // A program of one module has no module table, its place no file to name.
-    if asFailFiles[fk] != "" {
-      const fc = test("eq", file, i32(fk))
-      open()
-      printText(asFailFiles[fk] + ":")
-      when(fc, close())
-    }
-    fk = fk + 1
-  }
+  printPick(file, asFailFiles)
   printDecimal(line, p)
   printText(":")
-  if colRow is OVar { set(colRow, shru(colRow, 3)) }
+  if colRow is OVar { set(colRow, shru(colRow, 5)) }
   printDecimal(colRow, p)
   when(placed, close())
-  printText(": not exact")
+  printText(": ")
+  // A program whose casts only miss a type holds no number to print.
+  if strListHas(asFailWhys, AS_FAIL_RANGE) {
+    const num = test("ne", why, i32(strListIndexOf(asFailWhys, AS_FAIL_OTHER)))
+    open()
+    printNumber(v, kind, strListHas(asFailWhys, AS_FAIL_FRACTION), p, 7)
+    printText(" is ")
+    when(num, close())
+  }
+  printPick(why, asFailWhys)
   eff("call", -1, [], gTrapFlushIdx)
   return finish("__as_fail__", out)
 }
@@ -1393,6 +1591,27 @@ function whenLive(lv: Opnd, ev: OVar, b: i32[]) {
   if gMapDeletes { when(truthy(aget(aTy(), lv, ev)), b) } else { putAll(b) }
 }
 
+// Whether key kind `kk` is a value key in the (tag, entry) layout.
+function keyIsVal(kk: i32): boolean {
+  return kk >= MAP_KEY_VAL && !mapKeyIsStr(kk)
+}
+
+// The rep the string layout's shared helpers take a key at: nullable once some map holds `null`.
+function strKey(): i32 { return arr(sTy(), mapStrNullKey() >= 0) }
+
+// The non-null string `x` holds.
+function strOf(x: Opnd): Opnd {
+  return raw(str(), "ref.as_non_null", sTy(), [x], 0)
+}
+
+// String-layout key `k`'s hash, `k` nullable under `nul`; a map that holds `null` hashes it.
+function strKeyHash(k: Opnd, nul: boolean): Opnd {
+  const c = mapStrNullKey()
+  if nul && c >= 0 { return keyHashOf(keyValRep(c - MAP_KEY_VAL), k) }
+  const kn = if nul { strOf(k) } else { k }
+  return raw(I32(), "call", -1, [kn], helpStrHashFn())
+}
+
 // Branches to `label` when string entry `ev` holds `key` of hash `h`, first setting `ent` to
 // `ev + 1` under `setEnt`. The stored key's memo gates the compare: the set that stores a key
 // hashes it first. A dead entry's key is null, so liveness is tested first.
@@ -1408,17 +1627,35 @@ function matchStr(
   label: i32,
 ) {
   open()
-  const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, ev], 0)
-  set(kv, raw(str(), "ref.as_non_null", sTy(), [k], 0))
+  const nulls = mapStrNullKey() >= 0
+  const at = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, ev], 0)
+  set(kv, if nulls { at } else { strOf(at) })
   open()
   open()
-  if setEnt { set(ent, add(ev, i32(1))) }
+  strHit(ent, ev, setEnt, label)
   const hit = close()
-  hit.push(br(label))
-  when(truthy(raw(I32(), "call", -1, [kv, key], helpStrEqFn())), hit)
+  const ks = if nulls { [strOf(kv), strOf(key)] } else { [kv, key] }
+  when(truthy(raw(I32(), "call", -1, ks, helpStrEqFn())), hit)
+  const alike = close()
+  open()
+  when(test("eq", field(kv, sTy(), 3, I32()), h), alike)
   const same = close()
-  when(test("eq", field(kv, sTy(), 3, I32()), h), same)
+  if nulls {
+    open()
+    strHit(ent, ev, setEnt, label)
+    const none = close()
+    when(instr(BOOL(), 0x71, [isNull(kv), isNull(key)]), none)
+    unless(instr(BOOL(), 0x72, [isNull(kv), isNull(key)]), same)
+  } else {
+    putAll(same)
+  }
   whenLive(lv, ev, close())
+}
+
+// A string probe's hit: `ent` set to entry `ev` under `setEnt`, and the branch to `label`.
+function strHit(ent: OVar, ev: OVar, setEnt: boolean, label: i32) {
+  if setEnt { set(ent, add(ev, i32(1))) }
+  putAll([br(label)])
 }
 
 // Small mode (an empty `index`, at most `SMALL_MAP` entries) scans the `count` entries in order
@@ -1562,7 +1799,7 @@ export function irMapProbeFnCode(out: u8[]): i32 {
   const count = param(I32())
   const lv = param(arr(aTy(), false))
   const kb = param(arr(mkArrTy(), false))
-  const key = param(str())
+  const key = param(strKey())
   const mask = local(I32(), 6)
   const slot = local(I32(), 7)
   const ent = local(I32(), 8)
@@ -1578,7 +1815,7 @@ export function irMapProbeFnCode(out: u8[]): i32 {
     ent,
     local(I32(), 9),
     local(I32(), 10),
-    local(str(), 11),
+    local(strKey(), 11),
   )
   ret(slot)
   return finish("__map_probe__", out)
@@ -1630,7 +1867,7 @@ function mapArr(m: Opnd, mapTy: i32, f: i32, heap: i32): Opnd {
 // twins); a string key's hash is `h`.
 function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
   const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
-  if t.keyKind == MAP_KEY_STR {
+  if mapKeyIsStr(t.keyKind) {
     const count = field(m, t.mapTy, MF_COUNT, I32())
     const lv = mapArr(m, t.mapTy, MF_LIVE, aTy())
     const kb = mapArr(m, t.mapTy, MF_KEYS, t.keysBack)
@@ -1658,7 +1895,7 @@ function setEntry(t: MapCompactTys, m: Opnd, slot: OVar, ent: OVar) {
   const small = close()
   open()
   const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
-  const pos = if t.keyKind == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  const pos = if mapKeyIsStr(t.keyKind) { slot } else { pairEnt(slot) }
   set(ent, aget(aTy(), ix, pos))
   const indexed = close()
   put(sIf(test("lt", slot, i32(0)), small, indexed, -1, true))
@@ -1730,7 +1967,7 @@ export function irMapSetValRep(vk: string, heap: i32): i32 {
 
 // The rep of a map store's key of key kind `kk`.
 function mapSetKeyRep(kk: i32): i32 {
-  if kk == MAP_KEY_STR { return str() }
+  if mapKeyIsStr(kk) { return if kk >= MAP_KEY_VAL { strKey() } else { str() } }
   if kk >= MAP_KEY_VAL { return eqReadRep(keyValRep(kk - MAP_KEY_VAL)) }
   return I32()
 }
@@ -1781,10 +2018,8 @@ export function irMapSetFnCode(
     ns = local(arr(ia64TypeIdx, false), next)
     next = next + 1
   }
-  if kk >= MAP_KEY_VAL { keyNumLocalsAt(keyValRep(vi), next) }
-  if kk == MAP_KEY_STR {
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
-  }
+  if keyIsVal(kk) { keyNumLocalsAt(keyValRep(vi), next) }
+  if mapKeyIsStr(kk) { set(h, strKeyHash(key, kk >= MAP_KEY_VAL)) }
   setProbe(t, m, key, h, slot)
   setEntry(t, m, slot, ent)
   open()
@@ -1807,8 +2042,8 @@ export function irMapSetFnCode(
   // An indexed map's slot takes the entry, beside an integer key's tag: an i32 key is its own,
   // a value key's is its hash.
   open()
-  if kk >= MAP_KEY_VAL { set(h, keyHashOf(keyValRep(vi), key)) }
-  if kk != MAP_KEY_STR {
+  if keyIsVal(kk) { set(h, keyHashOf(keyValRep(vi), key)) }
+  if !mapKeyIsStr(kk) {
     const ixt = mapArr(m, mapTy, MF_INDEX, aTy())
     eff(
       "array.set",
@@ -1818,7 +2053,7 @@ export function irMapSetFnCode(
     )
   }
   const ixe = mapArr(m, mapTy, MF_INDEX, aTy())
-  const pos = if kk == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  const pos = if mapKeyIsStr(kk) { slot } else { pairEnt(slot) }
   eff("array.set", aTy(), [ixe, pos, add(count, i32(1))], 0)
   const place = close()
   when(test("ge", slot, i32(0)), place)
@@ -1864,7 +2099,7 @@ export function irMapSetFnCode(
   const kb2 = mapArr(m, mapTy, MF_KEYS, t.keysBack)
   const lv2 = mapArr(m, mapTy, MF_LIVE, aTy())
   const n1 = add(count, i32(1))
-  if kk == MAP_KEY_STR {
+  if mapKeyIsStr(kk) {
     const sz = field(m, mapTy, MF_SIZE, I32())
     set(
       ni,
@@ -1947,9 +2182,9 @@ function mapFindFnCode(out: u8[], t: MapCompactTys): i32 {
   set(kb, field(m, t.mapTy, MF_KEYS, arr(t.keysBack, true)))
   set(count, field(m, t.mapTy, MF_COUNT, I32()))
   set(lv, field(m, t.mapTy, MF_LIVE, arr(aTy(), true)))
-  if t.keyKind == MAP_KEY_STR {
+  if mapKeyIsStr(t.keyKind) {
     const h = local(I32(), 11)
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+    set(h, strKeyHash(key, t.keyKind >= MAP_KEY_VAL))
     probeStr(
       h,
       ix,
@@ -1962,7 +2197,7 @@ function mapFindFnCode(out: u8[], t: MapCompactTys): i32 {
       ent,
       start,
       ev,
-      local(str(), 12),
+      local(strKey(), 12),
     )
   } else if t.keyKind < MAP_KEY_VAL {
     probeI32(ix, key, kb, count, lv, mask, slot, ent, start, ev)
@@ -2029,14 +2264,12 @@ function mapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
   const slot = local(I32(), 2)
   const ent = local(I32(), 3)
   const h = local(I32(), 4)
-  if kk == MAP_KEY_STR {
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
-  }
+  if mapKeyIsStr(kk) { set(h, strKeyHash(key, kk >= MAP_KEY_VAL)) }
   setProbe(t, m, key, h, slot)
   setEntry(t, m, slot, ent)
   const o = local(I32(), -1)
   open()
-  if kk != MAP_KEY_STR {
+  if !mapKeyIsStr(kk) {
     open()
     const ix = mapArr(m, mapTy, MF_INDEX, aTy())
     eff("array.set", aTy(), [ix, pairEnt(slot), i32(-1)], 0)
@@ -2184,11 +2417,7 @@ export function irMapResizeFnCode(out: u8[]): i32 {
   set(entry, add(i, i32(1)))
   open()
   const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, i], 0)
-  const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
-  set(
-    rslot,
-    op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
-  )
+  set(rslot, op(I32(), "and", strKeyHash(k, true), mask))
   placeEntry(nx, mask, null, entry, rslot)
   whenLive(lv, i, close())
   set(i, entry)
@@ -2307,8 +2536,8 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   const tag = local(I32(), 7)
   const entry = local(I32(), 8)
   const idx = local(arr(aTy(), true), 9)
-  const keyStr = t.keyKind == MAP_KEY_STR
-  if t.keyKind >= MAP_KEY_VAL {
+  const keyStr = mapKeyIsStr(t.keyKind)
+  if keyIsVal(t.keyKind) {
     keyNumLocalsAt(keyValRep(t.keyKind - MAP_KEY_VAL), 10)
   }
   set(count, field(m, mapTy, MF_COUNT, I32()))
@@ -2386,11 +2615,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   if keyStr {
     const kb = field(m, mapTy, MF_KEYS, arr(t.keysBack, true))
     const k = raw(arr(sTy(), true), "array.get", t.keysBack, [kb, i], 0)
-    const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
-    set(
-      rslot,
-      op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
-    )
+    set(rslot, op(I32(), "and", strKeyHash(k, true), mask))
     placeEntry(idx, mask, null, entry, rslot)
   } else {
     const kb = field(m, mapTy, MF_KEYS, arr(t.keysBack, true))

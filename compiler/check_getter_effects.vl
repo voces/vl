@@ -89,6 +89,7 @@ import {
   ufcsHomeUse,
   ufcsHomeUsed,
   ufcsModOfNode,
+  ufcsNodeInScratchMod,
   unwrapParen,
 } from "./ast"
 import {
@@ -97,17 +98,32 @@ import {
   memberPropOf,
   opIdxDeclared,
   opSiteDecls,
+  recvTyOf,
 } from "./check_callee"
 import { nodeLineOf } from "./check_capture_loss"
 import { crRows, cvuEpoch } from "./check_capture_rows"
 import { crCurRoot } from "./check_capture_widen"
 import { inferQuiet } from "./check_cursor"
 import { placeRootIdent } from "./check_place_ids"
-import { esIsPrivatePart } from "./check_escape_parts"
-import { ES_UNBOUNDED, esFrame, esRows, esScopeBase } from "./check_effect_rows"
+import { esIsPrivatePart, esScalarTy } from "./check_escape_parts"
+import {
+  ES_NEW,
+  ES_OUT,
+  ES_PARAM_BITS,
+  ES_RD_LET,
+  ES_RD_MEM,
+  ES_RD_OBJ,
+  ES_UNBOUNDED,
+  ES_WR_MEM,
+  ES_WR_OWN,
+  esFrame,
+  esRows,
+  esScopeBase,
+} from "./check_effect_rows"
 import {
   ATOMIC_SIG_LOAD,
   ATOMIC_SIG_WAIT,
+  SIMD_SIG_LOAD,
   atomicRow,
   atomicRowSig,
   floatIntrArity,
@@ -119,6 +135,8 @@ import {
   nameIsMemLoadIntrinsic,
   nameIsMemStoreIntrinsic,
   nameIsSimdIntrinsic,
+  simdRow,
+  simdRowSig,
   truncSatOp,
 } from "./check_intrinsics"
 import {
@@ -177,7 +195,12 @@ import {
 } from "./check_types"
 import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
 import { weInitIsFresh } from "./check_write_effects"
-import { cwPeel, declFirstParamIsSelf, fnDeclIx } from "./check_write_scan"
+import {
+  cwDeclAssigned,
+  cwPeel,
+  declFirstParamIsSelf,
+  fnDeclIx,
+} from "./check_write_scan"
 import { strListHas, strListIndexOf } from "./listutil"
 import { modIxOfId } from "./modid"
 import { identDeclOf, identSet } from "./symbols"
@@ -1091,6 +1114,10 @@ export function esCloseCycle(r: i32): i32[] {
     if esReaches(reach, a, a) {
       for b in members {
         if b != a && esReaches(reach, a, b) { esTakeFacts(a, b) }
+        // Which object a write around the cycle lands in is not tracked.
+        if esReaches(reach, a, b) && esRows.reach[b] != 0 {
+          esReach(a, ES_OUT, ES_SOME_OBJ)
+        }
         // Which argument reaches a parameter around the cycle is not tracked.
         if esReaches(reach, a, b) && esRows.runsParam[b].length > 0 {
           esSetUnknown(a, "a call of a function value", -1)
@@ -1125,7 +1152,8 @@ function esCallFirst(
       esCallFirst(c, reach, seen, out)
     }
   }
-  if esRows.cost[a] >= ES_UNBOUNDED && esRows.why[a] == "" { out.push(a) }
+  // A call deferred into the component gave only the facts its callee had by then.
+  if (reach[a] ?? Map()).length > 0 { out.push(a) }
   return 0
 }
 
@@ -1169,6 +1197,7 @@ function esTakeFacts(s: i32, c: i32) {
     }
     esRows.writeVia[s] = c
   }
+  esRows.facts[s] = esRows.facts[s] | (esRows.facts[c] & ~ES_WR_OWN)
   if esRows.readLet[s] == "" && esRows.readLet[c] != "" {
     esRows.readLet[s] = esRows.readLet[c]
     esRows.readLetVia[s] = c
@@ -1278,6 +1307,210 @@ function esTyVarErased(ty: i32): string {
   return gwErasedIs(b)
 }
 
+export function esFact(r: i32, bit: i32) {
+  esRows.facts[r] = esRows.facts[r] | bit
+  return 0
+}
+
+// Whether `d` declares a name that may be assigned: a `let`, or a parameter or loop variable that is.
+export function esIsLetDecl(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const n = nodeAt(d)
+  if n is LetDecl { return n.letKw == "let" }
+  return (n is Param || n is LoopVar || n is ForRange) && cwDeclAssigned(d)
+}
+
+// Whether a value of type `ty` may be a list, map or object, or a union with one.
+function esMayHoldObject(ty: i32): boolean {
+  if ty < 0 { return true }
+  const t = tyAt(nomErasedTyIx(ty))
+  if t is TyFunc { return false }
+  if t is TyNullable { return esMayHoldObject(t.nInner) }
+  if t is TyUnion && t.uHole == 0 {
+    for m in t.uMembers {
+      if esMayHoldObject(m) { return true }
+    }
+    return false
+  }
+  return !esScalarTy(ty)
+}
+
+// Whether type `ty` is a list, map, set or record whose parts are none, so that a copy of a value of it
+// shares nothing with the original.
+function esHoldsNoObject(ty: i32): boolean {
+  if ty < 0 { return false }
+  const t = tyAt(nomErasedTyIx(ty))
+  match t {
+    TyArray => {
+      return !esMayHoldObject(tyElemOf(t))
+    }
+    TyMap => {
+      return !esMayHoldObject(tyKeyOf(t)) && !esMayHoldObject(tyValOf(t))
+    }
+    TyObj => {
+      for f in t.objFieldTypes {
+        if esMayHoldObject(f) { return false }
+      }
+      return true
+    }
+    TyErr | TyPrim | TyLit | TyNullable | TyUnion | TyFunc | TyVar | TyNeg => {}
+  }
+  return false
+}
+
+// The origins (`ES_OUT`) of the lists, maps and objects the value of node `ix` may be or hold, in
+// row `r`: a literal holds its parts', a part of a value has that value's, and a call, a getter or an
+// operator answers what `esRows.callFrom` holds. A module-level list std works in is its own
+// (`ufcsNodeInScratchMod`).
+export function esOriginOf(r: i32, ix: i32): i32 {
+  const u = cwPeel(ix)
+  if u < 0 || u >= P.nodes.length { return 0 }
+  const n = nodeAt(u)
+  const told = esRows.callFrom[r][u] ?? -1
+  const answer = if told >= 0 { told & ~ES_NEW } else if n is Call { ES_OUT } else { -1 }
+  if answer == 0 { return 0 }
+  const ty = esShownTy(r, recvTyOf(u))
+  if !(n is FieldInit || n is Block) && !esMayHoldObject(ty) { return 0 }
+  if answer > 0 { return answer }
+  if (n is ArrayLit || n is ObjLit) && esHoldsNoObject(ty) { return 0 }
+  if n is Ident {
+    if esLocalKind(n.identName) >= 0 {
+      return esRows.scopeFrom[esRows.scopeTop[n.identName] ?? 0]
+    }
+    const own = identDeclOf(u) < 0 || (moduleGlobals[n.identName] ?? false)
+    return if own && ufcsNodeInScratchMod(u) { 0 } else { ES_OUT }
+  }
+  let from = 0
+  let at = u
+  while at >= 0 {
+    for c in nodeSpineChildren(at) { from = from | esOriginOf(r, c) }
+    at = elseIfLink(at)
+  }
+  return from
+}
+
+// Whether node `ix` answers an object it makes, whatever its parts are: a literal or a copying built-in.
+export function esMakesObject(r: i32, ix: i32): boolean {
+  const u = cwPeel(ix)
+  if u < 0 || u >= P.nodes.length { return false }
+  const n = nodeAt(u)
+  return n is ArrayLit
+    || n is ObjLit
+    || ((esRows.callFrom[r][u] ?? 0) & ES_NEW) != 0
+}
+
+// Whether node `ix` is a name that only ever holds one object the body made.
+function esNamesNew(ix: i32): boolean {
+  const u = cwPeel(ix)
+  const n = if u >= 0 { nodeAt(u) } else { null }
+  // A name the body does not bind may be one of its caller's.
+  if !(n is Ident) || esLocalKind(n.identName) < 0 { return false }
+  return esRows.scopeNew[esRows.scopeTop[n.identName] ?? 0]
+}
+
+// The origins in row `r` of the objects of origins `from` in a row it calls, whose parameter `i` takes
+// node `args[i]`: -1, or past the end, for one that may come from anywhere.
+function esResolve(r: i32, from: i32, args: i32[]): i32 {
+  let to = from & ES_OUT
+  let i = 0
+  while i < ES_PARAM_BITS && from >> i != 0 {
+    if (from & (1 << i)) != 0 {
+      to = to
+        | (if i < args.length && args[i] >= 0 { esOriginOf(r, args[i]) } else { ES_OUT })
+    }
+    i = i + 1
+  }
+  return to
+}
+
+// The origins of all of `args` in row `r`.
+function esOriginsOf(r: i32, args: i32[]): i32 {
+  let from = 0
+  for a in args {
+    from = from | (if a < 0 { ES_OUT } else { esOriginOf(r, a) })
+  }
+  return from
+}
+
+// Row `r` writes an object of origins `from`, `what` naming the place. A write into one the body
+// made or received may land in anything the body stored there, in any order (`esReachClose`).
+function esReach(r: i32, from: i32, what: string) {
+  esFact(r, ES_WR_OWN)
+  if (from & ES_OUT) != 0 && esRows.reachWhat[r] == "" {
+    esRows.reachWhat[r] = what
+  }
+  esRows.reach[r] = esRows.reach[r] | from
+  return 0
+}
+
+// Ends the walk of row `r`: what it stored counts as written where it wrote any object.
+export function esReachClose(r: i32) {
+  if (esRows.facts[r] & ES_WR_OWN) != 0 {
+    esReach(r, esRows.stores[r], ES_SOME_OBJ)
+  }
+  return 0
+}
+
+const ES_SOME_OBJ = "a list, map or object"
+
+// Call `ix` of row `r` runs row `c`, whose parameter `i` takes node `args[i]` (`esResolve`): what `c`
+// writes through a parameter is a write into that argument, which `c` may also store objects in, and the
+// value answered may be any argument, an object `c` reads or what a function handed to `c` answers,
+// unless `c` answers a `scalar`.
+export function esCallWrites(
+  r: i32,
+  c: i32,
+  args: i32[],
+  scalar: boolean,
+  ix: i32,
+) {
+  const wr = esRows.reach[c]
+  if (wr & ES_OUT) != 0 { esReach(r, ES_OUT, esRows.reachWhat[c]) }
+  let i = 0
+  while i < ES_PARAM_BITS && wr >> i != 0 {
+    if (wr & (1 << i)) != 0 {
+      const a = if i < args.length { args[i] } else { -1 }
+      const key = if a >= 0 { placeKeyOf(a) } else { "" }
+      // Nothing the body stored can be in an object of its own that holds none.
+      if !(esNamesNew(a) && esHoldsNoObject(esShownTy(r, recvTyOf(a)))) {
+        esReach(
+          r,
+          esResolve(r, 1 << i, args),
+          if key == "" { ES_SOME_OBJ } else { "`" + key + "`" },
+        )
+      }
+      esRows.stores[r] = esRows.stores[r] | esResolve(r, esRows.stores[c], args)
+    }
+    i = i + 1
+  }
+  const open = (esRows.facts[c] & ES_RD_OBJ) != 0
+    || esRows.onStack[c]
+    || esRows.runsParam[c].length > 0
+  const answer = if open { ES_OUT } else { esOriginsOf(r, args) }
+  const from = esRows.callFrom[r]
+  from[ix] = if scalar { 0 } else { answer | ((from[ix] ?? 0) & ~ES_NEW) }
+  return 0
+}
+
+// Call `ix` of row `r` of a built-in answers one of `args`, or holds what those do, unless it is a
+// `copy`: a new object, which shares nothing with them where its parts are no objects.
+export function esBuiltinAnswers(r: i32, args: i32[], copy: boolean, ix: i32) {
+  const out = esRows.callFrom[r]
+  if copy && esHoldsNoObject(esShownTy(r, recvTyOf(ix))) {
+    out[ix] = ES_NEW
+    return 0
+  }
+  let from = 0
+  for a in args {
+    const t = recvTyOf(a)
+    // A function handed to a method may answer any object.
+    const runs = t >= 0 && tyAt(nomErasedTyIx(t)) is TyFunc
+    from = from | (if runs { ES_OUT } else { esOriginOf(r, a) })
+  }
+  out[ix] = if copy { from | ES_NEW } else { from }
+  return 0
+}
+
 // A name read costs nothing, but naming a declared function as a value builds a closure, and a
 // read of a module `let` or an `extern let` is the read fact. The walk never visits a callee
 // name, so every name it reaches is in value position.
@@ -1285,6 +1518,8 @@ export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
   const nm = n.identName
   if esLocalKind(nm) >= 0 { return 0 }
   esNoteBinding(r, identDeclOf(ix), false)
+  if esIsLetDecl(identDeclOf(ix)) || esIsExternLet(nm) { esFact(r, ES_RD_LET) }
+  if esOriginOf(r, ix) != 0 { esFact(r, ES_RD_OBJ) }
   if fnDeclIx.has(nm) {
     esSetAlloc(r, "a function value", ix)
     return 0
@@ -1298,11 +1533,11 @@ export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
   return 0
 }
 
-// Records that row `r`'s own body reads (or writes) binding declaration `d`: a module binding or
-// a local of an enclosing body; anything else is no binding of the touch set.
+// Records that row `r`'s own body reads (or writes) binding declaration `d`: a module binding, or a
+// local, parameter or loop variable of an enclosing body; anything else is no binding of the touch set.
 export function esNoteBinding(r: i32, d: i32, write: boolean) {
   if d < 0 || d >= P.nodes.length { return 0 }
-  if !(nodeAt(d) is LetDecl) { return 0 }
+  if !(nodeAt(d) is LetDecl) && !esIsLetDecl(d) { return 0 }
   if write {
     const w = esRows.touchWr[r]
     w[d] = true
@@ -1324,7 +1559,7 @@ export function esTouchEdge(r: i32, to: i32) {
 }
 
 // Row `s`'s touch set gains row `c`'s.
-function esTouchJoin(s: i32, c: i32) {
+export function esTouchJoin(s: i32, c: i32) {
   if s == c { return 0 }
   const rd = esRows.touchRd[s]
   for d in esRows.touchRd[c].keys() { rd[d] = true }
@@ -1380,11 +1615,14 @@ export function esAssignWrite(r: i32, lhs: i32, rhs: i32) {
   if u < 0 || u >= P.nodes.length { return 0 }
   const t = nodeAt(u)
   if t is Ident {
-    if esLocalKind(t.identName) >= 0 { return 0 }
+    if esLocalKind(t.identName) >= 0 {
+      esRows.stores[r] = esRows.stores[r] | esOriginOf(r, rhs)
+      return 0
+    }
+    esNoteBinding(r, identDeclOf(u), true)
     if esIsExternLet(t.identName) {
       return esSetWrite(r, "the extern `" + t.identName + "`")
     }
-    esNoteBinding(r, identDeclOf(u), true)
     if moduleGlobals[t.identName] ?? false {
       return esSetWrite(r, "the module `let` `" + t.identName + "`")
     }
@@ -1412,9 +1650,18 @@ function esPlaceWrite(r: i32, ix: i32, how: string, stored: i32[]) {
     if key != "" { key = key + "[…]" }
   }
   const rootKind = esLocalKind(narrowKeyRoot(key))
-  let what = "a heap place"
-  if key != "" { what = "`" + key + "`" }
-  if how != "" { what = what + " (`." + how + "()`)" }
+  const by = if how == "" { "" } else { " (`." + how + "()`)" }
+  const what = (if key == "" { "a heap place" } else { "`" + key + "`" }) + by
+  const to = if how == "" { esPlaceHolder(ix) } else { ix }
+  // A write into an object the body made changes nothing that object holds.
+  if !esNamesNew(to) {
+    esReach(
+      r,
+      esOriginOf(r, to),
+      if key == "" { ES_SOME_OBJ + by } else { what },
+    )
+  }
+  esRows.stores[r] = esRows.stores[r] | esOriginsOf(r, stored)
   if key != "" && rootKind == 2 {
     const top = esRows.scopeTop[narrowKeyRoot(key)] ?? -1
     const path = esPlacePath(ix)
@@ -1625,9 +1872,28 @@ function esBindFunc(
   return 0
 }
 
+function esMemoryWrite(r: i32) {
+  esFact(r, ES_WR_MEM)
+  return esSetWrite(r, "linear memory")
+}
+
+// Whether built-in `nm` reads linear memory or its size.
+function esReadsMemory(nm: string): boolean {
+  if nm == "__memory_size__" || nm == "__load_i32__" { return true }
+  const arow = atomicRow(nm)
+  const srow = simdRow(nm)
+  return nameIsMemLoadIntrinsic(nm)
+    || srow >= 0 && simdRowSig(srow) == SIMD_SIG_LOAD
+    || arow >= 0 && atomicRowSig(arow) == ATOMIC_SIG_LOAD
+}
+
 // A call of a built-in named `nm`: a host call is I/O, a store writes linear memory, and each
 // allocating or looping builtin says so; an unclassified name is of unknown effect.
 export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
+  const call = nodeAt(ix)
+  if call is Call {
+    esBuiltinAnswers(r, call.callArgs, nm == "Map" || nm == "Set", ix)
+  }
   if (
     nm == "print"
     || nm == "__log__"
@@ -1635,20 +1901,23 @@ export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
     || externLinkOf(nm) >= 0
   ) {
     esSetHost(r, "`" + nm + "`")
+    // The host may fill memory it is handed an address in.
+    if nameIsFsIntrinsic(nm) { esFact(r, ES_WR_MEM) }
     if externMayCallBack(nm) { esRows.ext[r] = true }
     return esUnbound(r, "it calls the host function `" + nm + "`", -1)
   }
+  if esReadsMemory(nm) { esFact(r, ES_RD_MEM) }
   if getterIntrinsicName(nm) { return 0 }
   if (
     nm == "__store_i32__"
     || nm == "__store_v128__"
     || nameIsMemStoreIntrinsic(nm)
   ) {
-    esSetWrite(r, "linear memory")
+    esMemoryWrite(r)
     return 0
   }
   if nm == "__memory_grow__" {
-    esSetWrite(r, "linear memory")
+    esMemoryWrite(r)
     return 0
   }
   if nm == "__memory_size__" { return 0 }
@@ -1656,7 +1925,7 @@ export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
   if arow >= 0 {
     const asig = atomicRowSig(arow)
     if asig == ATOMIC_SIG_LOAD { return 0 }
-    esSetWrite(r, "linear memory")
+    esMemoryWrite(r)
     // A wait blocks the thread; bounded by its timeout, not by the program.
     if asig == ATOMIC_SIG_WAIT {
       return esUnbound(r, "it waits on an address with `" + nm + "`", -1)
@@ -1664,7 +1933,7 @@ export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
     return 0
   }
   if nameIsMemBulkIntrinsic(nm) {
-    esSetWrite(r, "linear memory")
+    esMemoryWrite(r)
     return esUnbound(r, "it copies or fills a byte range with `" + nm + "`", -1)
   }
   if nm == "Map" || nm == "Set" {
@@ -1686,6 +1955,13 @@ export function gcBuiltinCall(r: i32, nm: string, ix: i32): i32 {
   }
   if intrinsicWrittenArg(nm) >= 0 {
     esSetWrite(r, "a list, with `" + nm + "`")
+    const n = nodeAt(ix)
+    if n is Call {
+      const at = intrinsicWrittenArg(nm)
+      const to = if at < n.callArgs.length { esOriginOf(r, n.callArgs[at]) } else { ES_OUT }
+      esReach(r, to, "a list")
+      esRows.stores[r] = esRows.stores[r] | esOriginsOf(r, n.callArgs)
+    }
     return esUnbound(r, "it copies a list range with `" + nm + "`", -1)
   }
   esSetUnknown(r, "the built-in `" + nm + "`", ix)
@@ -1699,6 +1975,11 @@ export function gcBuiltinMethod(r: i32, cf: Member, args: i32[], ix: i32): i32 {
   if methodWrites(m) { esPlaceWrite(r, cf.memObj, m, args) }
   if esMethodBuilds(m) { esSetAlloc(r, "`." + m + "()`", ix) }
   return esUnbound(r, "it calls the built-in `." + m + "()`" + esAtLine(ix), -1)
+}
+
+// Whether built-in method `m` answers a new object.
+export function esMethodCopies(m: string): boolean {
+  return esMethodBuilds(m) && !methodWrites(m)
 }
 
 function esMethodBuilds(m: string): boolean {
