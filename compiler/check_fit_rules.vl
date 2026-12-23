@@ -261,11 +261,7 @@ import {
   sourceBuildTy,
   viewifyLists,
 } from "./check_leaf_steps"
-import {
-  LW_INFERRED,
-  callResultIsInferred,
-  listOriginExpr,
-} from "./check_list_origin"
+import { LW_INFERRED, listOriginExpr } from "./check_list_origin"
 import { isVarTyIxOf, monoRecheckDepth } from "./check_list_union"
 import {
   allLitMembers,
@@ -768,6 +764,7 @@ import {
   tyHoldsHole,
   tyIsListTy,
   tyLitSetMemberLexes,
+  tyMapValOf,
 } from "./tyquery"
 
 // The type a container infers its element from for the read `ix` typed `ty`: a read narrowed to
@@ -8483,23 +8480,35 @@ function listWidenMap(
   const d = tyAt(dst)
   if !(d is TyMap) { return false }
   if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
-  if mapHeldCallAdopts(x, tyValOf(s), tyValOf(d)) { return false }
   if listElemWidens(tyKeyOf(s), tyKeyOf(d))
     || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
+    || mapValueConverts(tyValOf(s), tyValOf(d), 8)
     || mapElemWidens(tyValOf(s), tyValOf(d)) {
     return listWidenClaim(x, src, dst)
   }
   return false
 }
 
-// Whether `x` reads a binding of an inferred call, or of the un-annotated `Map()` one returns, whose
-// values are records `sv`: they are built at the records `dv` they are delivered to.
-function mapHeldCallAdopts(x: i32, sv: i32, dv: i32): boolean {
-  if x < 0 || sv < 0 || dv < 0 { return false }
-  if !(tyAt(sv) is TyObj) || !(tyAt(dv) is TyObj) { return false }
-  const c = recHeldCallOrigin(x)
-  return c >= 0
-    && (callResultIsInferred(c) || exprIsCollCtorCall(c) && !callHasTyArgs(c))
+// Whether map value `sv` is stored apart from `dv` though both are references: a list whose own
+// element differs, a function beside `null`, or a record holding either. The view has no copy.
+function mapValueConverts(sv: i32, dv: i32, depth: i32): boolean {
+  const dn = nonNullTy(dv)
+  if sv < 0 || dn < 0 || sv == dv || depth <= 0 { return false }
+  const s = tyAt(nonNullTy(sv))
+  if s is TyFunc { return !tyAdmitsNull(sv) && tyAdmitsNull(dv) }
+  const d = tyAt(dn)
+  if s is TyArray && d is TyArray {
+    return listElemDiffers(tyElemOf(s), tyElemOf(d))
+      || mapValueConverts(tyElemOf(s), tyElemOf(d), depth - 1)
+  }
+  if s is TyObj && d is TyObj {
+    for nm, i in d.objFieldNames {
+      if mapValueConverts(objFieldType(s, nm), d.objFieldTypes[i], depth - 1) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 // Whether container element `se` read as `de` is a map read at a wider value: a map's view is made
@@ -9729,7 +9738,9 @@ function objShapeElemPairErr(
   if !innerNamed { hint = "" }
   const pairNote = tyToStr(sT) + " is not " + tyToStr(dT) + through
   let copyFix = buildFix
-  if hint != "" { copyFix = " Copy it" + hint.slice(12, hint.length) }
+  if hint != "" {
+    copyFix = if tyAt(sT) is TyMap { buildFix + hint } else { " Copy it" + hint.slice(12, hint.length) }
+  }
   // Only a union source reaches a readonly pair with no node to deliver it at; under a list that is
   // not readonly the pair is the container rule's.
   const srcUn = nonNullTy(src)
@@ -9791,7 +9802,9 @@ function objShapeReadonlyFixErr(
     } else if hint != "" {
       fix = fix + hint
     }
-  } else if isMap && hint != "" {
+  } else if isMap
+    && hint != ""
+    && !mapValueConverts(tyMapValOf(sT), tyMapValOf(dT), 8) {
     const own = tyToStr(dT)
     fix = " Declare it `readonly "
       + own

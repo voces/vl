@@ -776,10 +776,11 @@ record ([T4.6](#t4-6)): it is shared, and a write that would store another layou
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
-that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
+that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union, a
+record into a narrower record or a union holding it, or a list into a `readonly`
 list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a string, a map or any other list put
-into a union, is refused, since a view never copies. Converting the
+delivery that would store each element differently, such as a number into its nullable, or a
+string, a map or any other list put into a union of other types, is refused, since a view never copies. Converting the
 list itself needs a copy, such as `.map`.
 
 ```vl
@@ -1030,17 +1031,16 @@ print(s.length) // prints 1
 <a id="t7-5"></a>**T7.5** A map widens as a list does ([T6.2](#t6-2)): a mutable map never, a `readonly`
 map where its values read in place.
 
-- A mutable `{[K]: S}` is not a `{[K]: T}` for any `S` other than `T`, whether or not anything
-  writes to it and whether or not the two values are stored alike. The exception for a list of a
-  narrower record ([T4.6](#t4-6)) holds for a map's values too.
-- `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later write to the
-  map shows in the view. It takes a `{[K]: S}` when each `S` reads as a `T` in place, and is never
-  delivered to a mutable map.
-- A write through the view (`m[k] = v`, `set`, `delete`, `clear`) is refused.
-- The key type never widens, `readonly` or not. `readonly Set<T>` therefore takes only a `Set<T>`,
-  and promises not to call `add`, `delete` or `clear`.
-- An empty `Map()` or `Set()` nothing annotates is still open ([T7.2](#t7-2)), so it is built at the
-  type it is delivered to.
+- **Mutable.** A `{[K]: S}` is not a `{[K]: T}` for any `S` other than `T`, whether or not anything
+  writes to it and whether or not the two values are stored alike. [T6.2](#t6-2)'s exception for a
+  narrower record holds for a map's values: the map is shared, and a write that would store another
+  layout is refused.
+- **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
+  write to the map shows in the view. It takes a `{[K]: S}` when each `S` reads as a `T` in place,
+  refuses `m[k] = v`, `set`, `delete` and `clear`, and is never delivered to a mutable map.
+- **Keys.** The key type never widens, `readonly` or not.
+- **Sets.** A set's member is its key, so `readonly Set<T>` takes only a `Set<T>`. It refuses `add`,
+  `delete` and `clear`.
 
 ```vl
 const m: {[string]: string} = Map()
@@ -1068,8 +1068,8 @@ const v: readonly {[string]: f64} = m
 print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 
-> Status: partial: a value that reads in place but is stored differently (`i32` as `f64`, a record as a union holding it or as a narrower record) is refused in a `readonly` map.
+> Status: partial: refused though allowed: a value that reads in place but is stored differently (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, and most maps of a narrower record. Accepted though refused: a map keyed by a record at a narrower record key, while nothing writes it.
 
-> Why: One rule for lists and maps means a reader need not know how a value is stored or search for
-> writes to tell whether a delivery is allowed. A key is looked up as well as read, and a lookup
-> compares at the key's own type.
+> Why: One rule for lists and maps means a reader need not know how a value is stored to tell
+> whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
+> key's own type.

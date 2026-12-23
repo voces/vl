@@ -4,7 +4,7 @@
 // list-widening and record-width checks ask it; it owns only its recursion bound and does not
 // import the checker.
 import { i32ListHas } from "./listutil"
-import { recLitOnlyDeclOf } from "./check_rec_fresh"
+import { recHeldCallOrigin, recLitOnlyDeclOf } from "./check_rec_fresh"
 import {
   ArrayLit,
   BinExpr,
@@ -61,19 +61,25 @@ export function listOriginExpr(expr: i32): i32 {
     if x < 0 || x >= P.nodes.length { return -1 }
     const e = nodeAt(x)
     if e is Ident {
-      const init = ctnLitInitOf(x, e.identName)
+      let init = ctnLitInitOf(x, e.identName)
+      // A map is also followed through a `let` nothing re-points and a binding of a call.
+      const xt = nodeTyOf(x)
+      if init < 0 && xt >= 0 && xt < T.tys.length && tyAt(xt) is TyMap {
+        init = recHeldCallOrigin(x)
+      }
       if init < 0 { return x }
       // A const whose contents receive an existing list holds more than its literal built.
       if !mapHoldsNoColl(nodeTyOf(x))
         && constStoresForeignList(cwKeyOfRoot(x)) {
         return x
       }
-      if exprIsCollCtorCall(init) && !callHasTyArgs(init) { return LW_INFERRED }
       x = parenPeelIx(init)
       hops = hops + 1
       continue
     }
-    if callResultIsInferred(x) { return LW_INFERRED }
+    if callResultIsInferred(x) || exprIsCollCtorCall(x) && !callHasTyArgs(x) {
+      return LW_INFERRED
+    }
     return x
   }
   return x
@@ -232,7 +238,7 @@ export function callPassesList(c: Call): boolean {
 // Is `ix` a call whose result is built at the type it flows into: the fill intrinsic, a
 // function with no declared return, or a generic whose declared result names a type parameter
 // and which no existing list goes into (`filled(2, { r: 1 })`, not `id(xs)`)?
-export function callResultIsInferred(ix: i32): boolean {
+function callResultIsInferred(ix: i32): boolean {
   const e = nodeAt(ix)
   if e is Call {
     if e.callFn < 0 { return false }

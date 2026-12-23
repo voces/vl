@@ -164,6 +164,9 @@ map-only rule beside a list rule would be two producers of one fact.
   and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
   `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).
+- `compiler/check_types.vl:mkViewTy` marks a map or list type read-only,
+  `compiler/check_types.vl:mkMapOf` rebuilds a map type with its mark, and
+  `compiler/check_types.vl:mkMapTy` makes a mutable one.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
@@ -201,8 +204,9 @@ keep one producer. A scalar list delivered from a named source is always a view
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
-only where both value types share one storage (`listWidenMap` in `compiler/check_fit_rules.vl`).
-`mkMapOf` rebuilds a map type with its mark; `mkMapTy` makes a mutable one.
+only where both value types share one storage: `listWidenMap` in `compiler/check_fit_rules.vl`
+refuses a value of another storage class, and `mapValueConverts` one of the same class the emitter
+would convert (a list of a wider element, a function beside `null`).
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
@@ -254,11 +258,14 @@ tag, canonical key, compaction or growth one writer has and another lacks: one s
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
 call site: one operation helper per shape answers each. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each.
+optimisation level or call site: one find and one entry read answer each. A map whose type the program wrote, written
+through a name whose value type is wider than its own.
 
 ## Status
 
-Partial. The layouts hold for every collection; whether a list is written is approximated, and
+Partial. The layouts hold for every collection; a map whose type nothing in the program wrote is
+delivered at a wider value type unless the write search (`rcwCovs`) finds a store through it, until
+an unwritten container is typed once, at its destination; whether a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
 and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a

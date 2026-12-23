@@ -175,8 +175,8 @@ any program; (c) is refused either way.
 Raised by [types.md §T3.4](types.md#t3-4).
 
 **Today.** Record types are structural and open: a value with extra fields is accepted wherever
-fewer are asked for, and `x is A` holds of a record with extra fields. Only `readonly T[]` limits
-what a receiver may do with a value.
+fewer are asked for, and `x is A` holds of a record with extra fields. Only a `readonly` list,
+map or set limits what a receiver may do with a value.
 
 ```vl
 type P = { x: i32 }

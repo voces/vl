@@ -152,7 +152,7 @@ print(total(circles)) // prints 1
 * A `readonly T[]` never converts back to `T[]`.
 
 `readonly {[K]: V}` and `readonly Set<T>` are the same kind of view of a map or a set. They
-refuse `m[k] = v`, `set`, `add`, `delete` and `clear`.
+refuse `m[k] = v`, `set`, `add`, `delete` and `clear`. A `readonly Set<T>` takes only a `Set<T>`.
 
 ## A list or map does not widen on its own
 
