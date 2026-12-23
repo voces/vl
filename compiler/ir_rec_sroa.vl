@@ -67,11 +67,17 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
   if !holdsRecord(f) || f.irPacked != null { return rows }
   let d = irDuOf(f)
   const hidden = hiddenVars(f)
-  // The webs first, all in one rewrite: each split below reads the function's uses again.
+  // The webs first, all in one rewrite; the def-use is read again after them.
   if splitWebs(f, d, hidden, noValue, rows) {
     if !holdsRecord(f) { return rows }
     d = irDuOf(f)
   }
+  // One def-use and one walk serve every split: a split changes a record variable's uses only in
+  // its own tree, moves a field temp's one use, and puts new nodes after old ones of the same body.
+  // Each key of `after` is a literal or the `let` of a temp one literal alone uses, so none repeats.
+  const order = walkOrder(f)
+  const after: {[i32]: i32[]} = Map()
+  const gone: {[i32]: boolean} = Map()
   let v = 0
   const nv = f.irVars.length
   while v < nv {
@@ -82,12 +88,10 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
       const t = recTree(f, d, v, [], -1, hidden, tree)
       if (
         t >= 0
-        && treeSettable(f, d, tree, hidden)
-        && splitTree(f, d, tree, noValue)
+        && treeSettable(f, d, order, tree, hidden)
+        && splitTree(f, d, tree, noValue, after, gone)
       ) {
         rows.push("rec sroa: split")
-        // The rewrite leaves `d` describing the old arena.
-        d = irDuOf(f)
       } else if t >= 0 || recWhy != "" {
         rows.push(
           "rec sroa: kept: "
@@ -96,6 +100,10 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
       }
     }
     v = v + 1
+  }
+  if gone.length > 0 {
+    dropRereads(f, gone)
+    placeAfter(f, after)
   }
   return rows
 }
@@ -381,6 +389,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
 function treeSettable(
   f: IrFn,
   d: IrDu,
+  order: WalkOrder,
   tree: RecNode[],
   hidden: {[i32]: boolean},
 ): boolean {
@@ -388,7 +397,7 @@ function treeSettable(
     if !fieldsSettable(f, d, t.rnMk, hidden) {
       return why("a field no local can take")
     }
-    if !setDominates(f, d, bodyHolding(f, t.rnMk), t) {
+    if !setDominates(d, order, t) {
       return why("a use the literal's set does not dominate")
     }
   }
@@ -429,8 +438,16 @@ function fieldsSettable(
 
 // Rewrites every record of `tree`: each local-held kid moves into a fresh local, a read of it becomes
 // a copy of the local and a store an assignment to it; a read of a nested kid, a copy between
-// members and each literal with no local-held kid become drops. True once the tree is rewritten.
-function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
+// members and each literal with no local-held kid become drops. True once the tree is rewritten,
+// its members in `gone` and the statements to place in `after`.
+function splitTree(
+  f: IrFn,
+  d: IrDu,
+  tree: RecNode[],
+  noValue: i32,
+  after: {[i32]: i32[]},
+  gone: {[i32]: boolean},
+): boolean {
   const locals: i32[][] = []
   let any = -1
   for t in tree {
@@ -471,17 +488,13 @@ function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
   }
   // A split record is never built, so no re-read (`irReadVar`) may name a member; one the field
   // reads above did not re-point fails its own lowering instead of reading an unset local.
-  const gone: {[i32]: boolean} = Map()
   for t in tree {
     for m in t.rnCls { gone[m] = true }
   }
-  dropRereads(f, gone)
-  const after: {[i32]: i32[]} = Map()
   for t, i in tree {
     const sets = literalSets(f, d, t.rnMk, locals[i], noValue, after)
     defineBy(f, t.rnMk, sets, drop, noValue, after)
   }
-  placeAfter(f, after)
   return true
 }
 
@@ -540,55 +553,49 @@ function rewriteUse(
   return 0
 }
 
-// Whether every use of a member of `t` stands after its literal in `body` or in a body nested
-// under such a statement, so the field locals set where the literal stood are set before each
-// read in wasm's block structure, which a local declared non-null at its rep needs.
-function setDominates(f: IrFn, d: IrDu, body: i32[], t: RecNode): boolean {
-  let p = 0
-  while p < body.length && body[p] != t.rnMk { p = p + 1 }
-  const after: {[i32]: boolean} = Map()
-  const bodies: i32[][] = [body]
-  const pos: i32[] = [p + 1]
+// Each node's place in a walk of the bodies, from 1, and the last place in the body that lists it;
+// 0 for a node no body lists.
+type WalkOrder = { woAt: i32[], woEnd: i32[] }
+
+function walkOrder(f: IrFn): WalkOrder {
+  const o: WalkOrder = { woAt: [], woEnd: [] }
+  for _n in f.irNodes {
+    o.woAt.push(0)
+    o.woEnd.push(0)
+  }
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  let n = 0
   while bodies.length > 0 {
     const top = bodies.length - 1
     const b = bodies[top]
     const k = pos[top]
     if k >= b.length {
+      for id in b { o.woEnd[id] = n }
       bodies.pop()
       pos.pop()
       continue
     }
     pos[top] = k + 1
-    after[b[k]] = true
+    n = n + 1
+    o.woAt[b[k]] = n
     irPushBodies(f, b[k], bodies, pos)
   }
+  return o
+}
+
+// Whether every use of a member of `t` stands after its literal in the literal's body or in a body
+// nested under such a statement, so the field locals set where the literal stood are set before
+// each read in wasm's block structure, which a local declared non-null at its rep needs.
+function setDominates(d: IrDu, o: WalkOrder, t: RecNode): boolean {
   for m in t.rnCls {
     for u in irDuUses(d, m) {
-      if !(after[u] ?? false) { return false }
+      if o.woAt[u] <= o.woAt[t.rnMk] || o.woAt[u] > o.woEnd[t.rnMk] {
+        return false
+      }
     }
   }
   return true
-}
-
-// The body that lists node `id`, found by the walk `irDce` takes; empty where none does.
-function bodyHolding(f: IrFn, id: i32): i32[] {
-  const bodies: i32[][] = [f.irBody]
-  const pos: i32[] = [0]
-  while bodies.length > 0 {
-    const top = bodies.length - 1
-    const b = bodies[top]
-    const k = pos[top]
-    if k >= b.length {
-      bodies.pop()
-      pos.pop()
-      continue
-    }
-    pos[top] = k + 1
-    if b[k] == id { return b }
-    irPushBodies(f, b[k], bodies, pos)
-  }
-  const none: i32[] = []
-  return none
 }
 
 // Every source span that closed at `mk` closes at `last` instead, so it still covers the fields.
