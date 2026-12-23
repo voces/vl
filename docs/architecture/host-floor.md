@@ -55,7 +55,7 @@ that are not UTF-8, never another name; Node and Bun open such a path as its byt
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
-- On the JS engines a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
+- On Node and Bun a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
   ended by a signal the engine does not name (a real-time one) answers 128. Node and Deno run an
   executable file with no `#!` line through `/bin/sh`; wasmtime does so only for a command with no
   `/` when the spawn edits `PATH`, and Bun never does. Bun drops a child's variable named

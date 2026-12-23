@@ -308,6 +308,7 @@ const floor = {
       errno = WASI.EINVAL;
       return listOf(EMPTY);
     }
+    const raw = rawEnv.get(name.toString("latin1"));
     let v;
     try {
       // A name the environment does not hold, `toString` among them, is not one of its variables.
@@ -315,11 +316,11 @@ const floor = {
       if (Object.hasOwn(process.env, n)) v = enc.encode(process.env[n]);
     } catch (e) {
       if (e.code !== "EILSEQ") {
+        // Deno throws for a value that is not UTF-8, which the raw bytes answer.
         errno = errnoOf("__env_get__", e);
-        return listOf(EMPTY);
+        if (raw === undefined) return listOf(EMPTY);
       }
     }
-    const raw = rawEnv.get(name.toString("latin1"));
     if (raw !== undefined) v = Buffer.from(raw, "latin1");
     errno = v === undefined ? WASI.ENOENT : 0;
     return listOf(v ?? EMPTY);
