@@ -1010,7 +1010,7 @@ let lwRowOpenTemp: {[i32]: i32} = Map()
 export function irLMiss(why: string) {
   if lwMiss == "" {
     lwMiss = why
-    eqForce()
+    forceLocals()
   }
   return 0
 }
@@ -1028,9 +1028,9 @@ export function callPlanFault() {
   return 0
 }
 
-// A stack-order miss: a reader took a value in an order the stack does not hold. Inside an
-// equality write, the function is lowered again with the values pending at the node that missed in
-// locals (`lwForced`); a temp a legacy tail re-read retries as `tempsRetry` says. Any other is
+// A stack-order miss: a reader took a value in an order the stack does not hold. The function is
+// lowered once more with no value left on the stack below a statement (`lwForced`); a temp a legacy
+// tail re-read retries as `tempsRetry` says. A miss after those is
 // the compiler's fault, never a refusal; `why` names the construct.
 export function irLRetry(why: string) {
   return retryOrFault(
@@ -1054,7 +1054,7 @@ function retryOrFault(fault: string) {
   if lwMiss != "" { return 0 }
   lwMiss = "stack-order retry"
 
-  eqForce()
+  forceLocals()
   if !retryPending() {
     emitSoftFail = false
     emitFail(fault)
@@ -1062,13 +1062,10 @@ function retryOrFault(fault: string) {
   return 0
 }
 
-// Inside an equality write, names the node being lowered for the next try, which puts the values
-// pending there in locals.
-function eqForce() {
-  if lwEqDepth > 0 && lwCurNode >= 0 && !lwForced.has(lwCurNode) {
-    lwForced[lwCurNode] = true
-    lwForcedFresh = true
-  }
+// Asks for one more try, with every staged value in a local.
+function forceLocals() {
+  if !lwForced { lwForcedFresh = true }
+  lwForced = true
   return 0
 }
 
@@ -1723,15 +1720,12 @@ function retPassedVar(r: Rhs): i32 {
 }
 
 // The stackify marks of the function being lowered (`stackifyMarks`), by variable; by staging
-// node, the pending values it leaves beneath itself; the nodes an equality write could not read
-// in order, whose pending values take locals; and whether a try added one.
+// node, the pending values it leaves beneath itself; whether every staged value takes a local, a
+// try having missed the stack's order; and whether that try is still to come.
 let lwMarks: i32[] = []
 let lwRoots: {[i32]: i32[]} = Map()
-let lwForced: {[i32]: boolean} = Map()
+let lwForced = false
 let lwForcedFresh = false
-// How deep the lowering is in an equality write (`structEq`, `lowerListEq`), the one reader whose
-// stack-order miss retries (`irLRetry`).
-let lwEqDepth = 0
 // The node being lowered.
 let lwCurNode = -1
 
@@ -1740,17 +1734,6 @@ let lwCurNode = -1
 function markLocal(v: i32): boolean {
   if v < 0 || v >= lwMarks.length { return false }
   return lwMarks[v] == STK_LOCAL || lwMarks[v] == STK_SPILL
-}
-
-// Opens and closes an equality write's extent (`lwEqDepth`).
-export function irLEqEnter() {
-  lwEqDepth = lwEqDepth + 1
-  return 0
-}
-
-export function irLEqLeave() {
-  lwEqDepth = lwEqDepth - 1
-  return 0
 }
 
 // Whether a try left temps a legacy tail re-derived that no earlier try kept; each is marked kept
@@ -1780,13 +1763,11 @@ function tempNulOf(v: i32): i32 {
   if k == null { return -1 }
   // The null unit's value is an i32 or a null ref by its consumer, which no one local holds.
   if k == "nulnone" { return 6 }
-  // A struct or list of structs with no interned shape has no valtype to declare its local at.
+  // A struct with no interned shape has no valtype to declare its local at.
   const shaped = k == "struct"
     || k == "nulstruct"
     || k == "variant"
     || k == "nulvariant"
-    || k == "reflist"
-    || k == "nulreflist"
   if shaped && d.rdSlot < 0 && rowlessRecHeap(r, ty) < 0 { return 6 }
   return if d.rdNul == 0 && !vkIsNonNullRef(k) { 5 } else { d.rdNul }
 }
@@ -8224,9 +8205,8 @@ type LwFrame = {
   lfSlotHeaps: i32[],
   lfMarks: i32[],
   lfRoots: {[i32]: i32[]},
-  lfForced: {[i32]: boolean},
+  lfForced: boolean,
   lfForcedFresh: boolean,
-  lfEqDepth: i32,
 }
 
 function lwSave(): LwFrame {
@@ -8279,7 +8259,6 @@ function lwSave(): LwFrame {
     lfRoots: lwRoots,
     lfForced: lwForced,
     lfForcedFresh: lwForcedFresh,
-    lfEqDepth: lwEqDepth,
   }
   return f
 }
@@ -8334,7 +8313,6 @@ function lwRestore(f: LwFrame) {
   lwRoots = f.lfRoots
   lwForced = f.lfForced
   lwForcedFresh = f.lfForcedFresh
-  lwEqDepth = f.lfEqDepth
   return 0
 }
 
@@ -8363,9 +8341,8 @@ export function irLowerFragment(
   lwTempWriting.push(-1)
   // The fragment is marked as a claimed function is (`lwSave` keeps the marks of the function
   // whose lowering it interrupts).
-  lwForced = Map()
+  lwForced = false
   lwForcedFresh = false
-  lwEqDepth = 0
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
@@ -8474,9 +8451,8 @@ export function irLowerClaim(
   if gTestClaimRefusal == 1 {
     emitFail("emitProgram: test claim refusal before the body")
   }
-  lwForced = Map()
+  lwForced = false
   lwForcedFresh = false
-  lwEqDepth = 0
   let got = entry(f, ctx)
   let tries = 1
   while tempsRetry() {
@@ -8487,8 +8463,8 @@ export function irLowerClaim(
     tries = tries + 1
   }
   lwTempKept = []
-  // Under `$VL_IR_SHADOW`, a function lowered more than once (an equality write's miss, or a temp
-  // a legacy tail re-read) is a row: equality's own IR op closes the first kind.
+  // Under `$VL_IR_SHADOW`, a function lowered more than once (a stack-order miss, or a temp a
+  // legacy tail re-read) is a row.
   if gIrShadow == 1 && tries > 1 { lwRowFits.push("stackify retried") }
 
   if gTestClaimRefusal == 2 {

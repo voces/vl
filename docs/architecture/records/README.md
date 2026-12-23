@@ -82,10 +82,12 @@ asks for a copy of a record another name can reach.
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
    field store or a copy into another such name. Each field of any rep a local holds
    (`heldInLocal`; a record field splits as a nested literal) moves into a local of its own,
-   declared at the field's rep. Each field local is set where the literal stood. A record with a
-   field local of a reference rep, which has no default, is split only where every use of every
-   member lies after the literal in its body or in a body nested there, so the set dominates
-   each read structurally; a scalar local starts at zero and needs no such set. The builder's re-read
+   declared at the field's rep, and set just after the temp that computes the field, or where the
+   literal stood, so the fields keep their order of evaluation. It is split only where every use of
+   every member lies after the literal in its body or in a body nested there, so the set dominates
+   each read structurally. A record of numbers written more than once (`splitWebs`) is split where
+   its variables are closed under copies, every value a literal or another of them, and no field is
+   stored: each variable has field locals of its own, so a copy keeps the value it copied. The builder's re-read
    tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
    receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
    whose entries name the field read's temp, not the record. `irReadAgain` and `irReadBoxed`

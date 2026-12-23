@@ -2,6 +2,7 @@
 // read, a field store or a copy into another such name never leaves its function, so each field
 // is held in a local of its own and the record is not built. A use this module does not prove
 // local escapes the whole alias class; the statements it replaces become drops `irDce` deletes.
+// A record written more than once is split where no field of it is stored (`splitWebs`).
 import { oiOf, ovOf } from "./ir"
 import {
   IrFn,
@@ -12,7 +13,6 @@ import {
   RCopy,
   RGetField,
   RMakeRec,
-  RPrimOp,
   SArmSite,
   SArmWrite,
   SAssign,
@@ -36,15 +36,13 @@ import {
   irOpndRep,
   irOutVarOf,
   irPushBodies,
-  irRhsOpnds,
   irVarNew,
   repIsScalar,
   repSubWord,
 } from "./ir"
-import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { irNodeKeyed } from "./ir_dce"
 import { testFault } from "./test_fault"
-import { irEffectPure, irRhsEffect } from "./ir_effect"
 import {
   RAtom,
   RBox,
@@ -69,6 +67,11 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
   if !holdsRecord(f) || f.irPacked != null { return rows }
   let d = irDuOf(f)
   const hidden = hiddenVars(f)
+  // The webs first, all in one rewrite: each split below reads the function's uses again.
+  if splitWebs(f, d, hidden, noValue, rows) {
+    if !holdsRecord(f) { return rows }
+    d = irDuOf(f)
+  }
   let v = 0
   const nv = f.irVars.length
   while v < nv {
@@ -79,7 +82,7 @@ export function irRecSroa(f: IrFn, noValue: i32): string[] {
       const t = recTree(f, d, v, [], -1, hidden, tree)
       if (
         t >= 0
-        && treeUnstaged(f, d, tree, hidden)
+        && treeSettable(f, d, tree, hidden)
         && splitTree(f, d, tree, noValue)
       ) {
         rows.push("rec sroa: split")
@@ -373,37 +376,52 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
     && f.irVars[n.lDst].vRep == kids[r.gfIx]
 }
 
-// Whether every literal of `tree` has its fields unstaged (`fieldsUnstaged`), where a nested
-// literal of the same tree may stand among the statements before its outer one, and its set
-// dominates every use of its class (`setDominates`).
-function treeUnstaged(
+// Whether every literal of `tree` can set its fields (`fieldsSettable`) and dominates every use of
+// its class (`setDominates`).
+function treeSettable(
   f: IrFn,
   d: IrDu,
   tree: RecNode[],
   hidden: {[i32]: boolean},
 ): boolean {
-  const mks: {[i32]: boolean} = Map()
-  for t in tree { mks[t.rnMk] = true }
   for t in tree {
-    const lit = f.irNodes[t.rnMk]
-    if !(lit is SLet) { return false }
-    const r = lit.lRhs
-    if !(r is RMakeRec) { return false }
-    const body = bodyHolding(f, t.rnMk)
-    if body.length == 0 { return why("no body lists it") }
-    if r.mrLayout.length != t.rnChild.length {
-      return why("a layout unlike its row")
+    if !fieldsSettable(f, d, t.rnMk, hidden) {
+      return why("a field no local can take")
     }
-    for k in r.mrLayout {
-      if k < 0 || k >= t.rnChild.length {
-        return why("a layout unlike its row")
-      }
-    }
-    if !fieldsUnstaged(f, body, t.rnMk, r, hidden, mks) {
-      return why("a field the lowering stages")
-    }
-    if needsDominance(f, t) && !setDominates(f, d, body, t) {
+    if !setDominates(f, d, bodyHolding(f, t.rnMk), t) {
       return why("a use the literal's set does not dominate")
+    }
+  }
+  return true
+}
+
+// Whether each field of literal `u` is an immediate, a variable, or a temp the literal's own body
+// defines for it alone: a number, or a nested literal. Another reference is built at the literal's
+// own row, which a local at the field's rep may not hold.
+function fieldsSettable(
+  f: IrFn,
+  d: IrDu,
+  u: i32,
+  hidden: {[i32]: boolean},
+): boolean {
+  const n = f.irNodes[u]
+  const r = if n is SLet { n.lRhs } else { null }
+  if !(r is RMakeRec) || r.mrLayout.length != r.mrFields.length { return false }
+  for o in r.mrFields {
+    if o is OVar {
+      if hidden[o.ov] ?? false { return false }
+      if f.irVars[o.ov].vKind == "temp" {
+        const rep = f.irVars[o.ov].vRep
+        if heldInLocal(rep) && !repIsScalar(rep) { return false }
+        const ds = irDuDefs(d, o.ov)
+        if (
+          irDuUses(d, o.ov).length != 1
+          || ds.length != 1
+          || irDuParent(d, ds[0]) != irDuParent(d, u)
+        ) {
+          return false
+        }
+      }
     }
   }
   return true
@@ -457,34 +475,25 @@ function splitTree(f: IrFn, d: IrDu, tree: RecNode[], noValue: i32): boolean {
   for t in tree {
     for m in t.rnCls { gone[m] = true }
   }
-  // Test fault `sroa-reread` leaves the entries, which verifier rule 4 must refuse.
+  dropRereads(f, gone)
+  const after: {[i32]: i32[]} = Map()
+  for t, i in tree {
+    const sets = literalSets(f, d, t.rnMk, locals[i], noValue, after)
+    defineBy(f, t.rnMk, sets, drop, noValue, after)
+  }
+  placeAfter(f, after)
+  return true
+}
+
+// Drops every re-read (`irReadVar`) of a variable in `gone`. Test fault `sroa-reread` leaves the
+// entries, which verifier rule 4 must refuse.
+function dropRereads(f: IrFn, gone: {[i32]: boolean}) {
   for k in f.irReadVar.keys() {
     if (gone[f.irReadVar[k] ?? -1] ?? false) && testFault("sroa-reread") == 0 {
       f.irReadVar.delete(k)
     }
   }
-  // Each literal, innermost first, so an outer literal's splice finds its body unchanged after it.
-  let j = tree.length - 1
-  while j >= 0 {
-    const t = tree[j]
-    const lit = f.irNodes[t.rnMk]
-    if !(lit is SLet) { return false }
-    const r = lit.lRhs
-    if !(r is RMakeRec) { return false }
-    const inits: IrNode[] = []
-    for k in r.mrLayout {
-      if t.rnChild[k] < 0 {
-        inits.push({ asDst: locals[j][k], asSrc: r.mrFields[k] })
-      }
-    }
-    if inits.length == 0 { inits.push(drop) }
-    const body = bodyHolding(f, t.rnMk)
-    if body.length == 0 || !spliceInits(f, body, t.rnMk, inits, noValue) {
-      return false
-    }
-    j = j - 1
-  }
-  return true
+  return 0
 }
 
 // Rewrites use `u` of a member of `t`, whose local-held kids `ls` holds: the outer literal reading a
@@ -531,64 +540,6 @@ function rewriteUse(
   return 0
 }
 
-// Whether no field of literal `mk` is staged on the stack below another: every temp a field reads,
-// through its definition's operands, is defined earlier in `body`, and every statement from the
-// first of them up to the literal is a pure primitive `let` or a literal in `mks`, also split.
-function fieldsUnstaged(
-  f: IrFn,
-  body: i32[],
-  mk: i32,
-  r: RMakeRec,
-  hidden: {[i32]: boolean},
-  mks: {[i32]: boolean},
-): boolean {
-  let p = 0
-  while p < body.length && body[p] != mk { p = p + 1 }
-  if p >= body.length { return false }
-  let first = p
-  const todo: Opnd[] = []
-  for o in r.mrFields {
-    // An out-variable holds a valued statement's value, which the lowering may stage.
-    if o is OVar && (hidden[o.ov] ?? false) { return false }
-    todo.push(o)
-  }
-  let i = 0
-  while i < todo.length {
-    const o = todo[i]
-    i = i + 1
-    if (
-      o is OVar
-      && o.ov >= 0
-      && o.ov < f.irVars.length
-      && f.irVars[o.ov].vKind == "temp"
-    ) {
-      let q = 0
-      while q < p && !definesVar(f.irNodes[body[q]], o.ov) { q = q + 1 }
-      if q >= p { return false }
-      if q < first { first = q }
-      const dn = f.irNodes[body[q]]
-      if dn is SLet {
-        for x in irRhsOpnds(dn.lRhs) { todo.push(x) }
-      }
-    }
-  }
-  let q = first
-  while q < p {
-    const n = f.irNodes[body[q]]
-    const nestedLit = mks[body[q]] ?? false
-    if (
-      !nestedLit
-      && (!(n is SLet)
-        || !(n.lRhs is RPrimOp)
-        || !irEffectPure(irRhsEffect(n.lRhs)))
-    ) {
-      return false
-    }
-    q = q + 1
-  }
-  return true
-}
-
 // Whether every use of a member of `t` stands after its literal in `body` or in a body nested
 // under such a statement, so the field locals set where the literal stood are set before each
 // read in wasm's block structure, which a local declared non-null at its rep needs.
@@ -619,22 +570,6 @@ function setDominates(f: IrFn, d: IrDu, body: i32[], t: RecNode): boolean {
   return true
 }
 
-// Whether a field local of `t` has no default (a reference rep, declared non-null): a scalar
-// local starts at zero, so a record of scalars needs no set before its reads.
-function needsDominance(f: IrFn, t: RecNode): boolean {
-  const kids = repNodeKids(f.irVars[t.rnCls[0]].vRep)
-  let k = 0
-  while k < kids.length {
-    if t.rnChild[k] < 0 && !repIsScalar(kids[k]) { return true }
-    k = k + 1
-  }
-  return false
-}
-
-function definesVar(n: IrNode, v: i32): boolean {
-  return n is SLet && n.lDst == v
-}
-
 // The body that lists node `id`, found by the walk `irDce` takes; empty where none does.
 function bodyHolding(f: IrFn, id: i32): i32[] {
   const bodies: i32[][] = [f.irBody]
@@ -654,39 +589,6 @@ function bodyHolding(f: IrFn, id: i32): i32[] {
   }
   const none: i32[] = []
   return none
-}
-
-// Puts `inits` where literal `mk` stood in `body`: the first in its node, the rest just after it,
-// so each field local is set, in field order, before any read the literal dominated.
-function spliceInits(
-  f: IrFn,
-  body: i32[],
-  mk: i32,
-  inits: IrNode[],
-  noValue: i32,
-): boolean {
-  const at = f.irNodeAt[mk]
-  f.irNodes[mk] = inits[0]
-  f.irNodeTy[mk] = -1
-  f.irNodeRep[mk] = noValue
-  const tail: i32[] = []
-  let p = 0
-  while p < body.length && body[p] != mk { p = p + 1 }
-  if p >= body.length { return false }
-  let q = p + 1
-  while q < body.length {
-    tail.push(body[q])
-    q = q + 1
-  }
-  while body.length > p + 1 { body.pop() }
-  let k = 1
-  while k < inits.length {
-    body.push(irNodeNew(f, inits[k], -1, noValue, at))
-    k = k + 1
-  }
-  for t in tail { body.push(t) }
-  moveSpanEnds(f, mk, body[p + inits.length - 1])
-  return true
 }
 
 // Every source span that closed at `mk` closes at `last` instead, so it still covers the fields.
@@ -723,4 +625,219 @@ function i32Has(xs: i32[], x: i32): boolean {
     if y == x { return true }
   }
   return false
+}
+
+// ── records written more than once ──────────────────────────────────────────────────────────
+
+// Splits every web of `f`: record variables closed under copies, whose every value is a literal or
+// another member and whose every use is a field read or a copy into a member. No field of one is
+// stored and none is compared, so two members holding one record read as two holding its fields.
+function splitWebs(
+  f: IrFn,
+  d: IrDu,
+  hidden: {[i32]: boolean},
+  noValue: i32,
+  rows: string[],
+): boolean {
+  // Each member's field locals; a member whose copy partner is not one goes out until none does.
+  const web: {[i32]: i32[]} = Map()
+  let v = 0
+  while v < f.irVars.length {
+    if webVar(f, d, v, hidden) { web[v] = [] }
+    v = v + 1
+  }
+  let n = -1
+  while n != web.length {
+    n = web.length
+    for m in web.keys() {
+      if !webClosed(f, d, m, web) { web.delete(m) }
+    }
+  }
+  if n == 0 { return false }
+  const gone: {[i32]: boolean} = Map()
+  const owns: {[i32]: boolean} = Map()
+  for m in web.keys() {
+    gone[m] = true
+    const o = webOwner(f, d, m)
+    owns[m] = o == m
+    const ls = web[o] ?? []
+    if ls.length == 0 {
+      for k in repNodeKids(f.irVars[m].vRep) {
+        ls.push(irVarNew(f, k, repTyOf(k), "local", -1))
+      }
+    }
+    web[m] = ls
+    rows.push("rec sroa: split")
+  }
+  dropRereads(f, gone)
+  for m in web.keys() {
+    const ls = web[m] ?? []
+    const drop: IrNode = { dpV: oiOf(f.irVars[ls[0]].vRep, 0) }
+    const t: RecNode = { rnMk: -1, rnCls: [m], rnChild: [] }
+    for _l in ls { t.rnChild.push(-1) }
+    for u in irDuUses(d, m) {
+      if copiedVar(f.irNodes[u]) != m { rewriteUse(f, u, ls, drop, noValue, t) }
+    }
+  }
+  // The copies last, as the loop above tells one by the member it reads.
+  const after: {[i32]: i32[]} = Map()
+  for m in web.keys() {
+    const ls = web[m] ?? []
+    const drop: IrNode = { dpV: oiOf(f.irVars[ls[0]].vRep, 0) }
+    for u in irDuDefs(d, m) {
+      const src = copiedVar(f.irNodes[u])
+      const sets = if !(owns[m] ?? false) { [] } else if src >= 0 { fieldCopies(ls, web[src] ?? []) } else { literalSets(f, d, u, ls, noValue, after) }
+      defineBy(f, u, sets, drop, noValue, after)
+    }
+  }
+  placeAfter(f, after)
+  return true
+}
+
+// The member whose field locals `m` shares: where `m` and what it copies are each written once,
+// they hold one record at every read of `m`, which its one copy dominates.
+function webOwner(f: IrFn, d: IrDu, m: i32): i32 {
+  let o = m
+  while irDuDefs(d, o).length == 1 {
+    const s = copiedVar(f.irNodes[irDuDefs(d, o)[0]])
+    if s < 0 || irDuDefs(d, s).length != 1 { return o }
+    o = s
+  }
+  return o
+}
+
+// Rewrites definition `u` of a split record as `sets`, the first in its own node and the rest queued
+// in `after`; as `drop` where there are none.
+function defineBy(
+  f: IrFn,
+  u: i32,
+  sets: IrNode[],
+  drop: IrNode,
+  noValue: i32,
+  after: {[i32]: i32[]},
+) {
+  f.irNodes[u] = if sets.length > 0 { sets[0] } else { drop }
+  f.irNodeTy[u] = -1
+  f.irNodeRep[u] = noValue
+  const ids: i32[] = []
+  let k = 1
+  while k < sets.length {
+    ids.push(irNodeNew(f, sets[k], -1, noValue, f.irNodeAt[u]))
+    k = k + 1
+  }
+  if ids.length > 0 {
+    after[u] = ids
+    moveSpanEnds(f, u, ids[ids.length - 1])
+  }
+  return 0
+}
+
+// Puts the statements `after` names by node just after that node, in every body.
+function placeAfter(f: IrFn, after: {[i32]: i32[]}) {
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  while bodies.length > 0 {
+    const b = bodies.pop()
+    pos.pop()
+    const old = b.slice(0, b.length)
+    while b.length > 0 { b.pop() }
+    for id in old {
+      b.push(id)
+      for x in after[id] ?? [] { b.push(x) }
+      irPushBodies(f, id, bodies, pos)
+    }
+  }
+  return 0
+}
+
+// The sets of a member's field locals `to` from another's, `from`.
+function fieldCopies(to: i32[], from: i32[]): IrNode[] {
+  const out: IrNode[] = []
+  let k = 0
+  while k < to.length {
+    out.push({ asDst: to[k], asSrc: ovOf(from[k]) })
+    k = k + 1
+  }
+  return out
+}
+
+// The sets of field locals `ls` from literal `u`, to stand where it does, a kid at -1 (a nested
+// record) aside. A field held in a temp is set just after that temp's `let` (`after`) instead, so
+// the fields keep their order of evaluation and none is staged; every read of `ls` follows `u`.
+function literalSets(
+  f: IrFn,
+  d: IrDu,
+  u: i32,
+  ls: i32[],
+  noValue: i32,
+  after: {[i32]: i32[]},
+): IrNode[] {
+  const out: IrNode[] = []
+  const n = f.irNodes[u]
+  const r = if n is SLet { n.lRhs } else { null }
+  if !(r is RMakeRec) { return out }
+  for k in r.mrLayout {
+    if ls[k] < 0 { continue }
+    const o = r.mrFields[k]
+    const set: IrNode = { asDst: ls[k], asSrc: o }
+    if o is OVar && f.irVars[o.ov].vKind == "temp" {
+      const at = irDuDefs(d, o.ov)[0]
+      after[at] = [irNodeNew(f, set, -1, noValue, f.irNodeAt[at])]
+    } else {
+      out.push(set)
+    }
+  }
+  return out
+}
+
+// The variable `n` copies whole into another, or -1.
+function copiedVar(n: IrNode): i32 {
+  const r = if n is SLet { n.lRhs } else { null }
+  const o = if n is SAssign { n.asSrc } else { if r is RCopy { r.cpV } else { null } }
+  return if o is OVar { o.ov } else { -1 }
+}
+
+// Whether `v` may join a web, its copies aside (`webClosed`): a record of numbers, not a parameter;
+// each definition a copy or a literal whose field temps its own body defines for it alone; each use
+// a copy or a field read.
+function webVar(f: IrFn, d: IrDu, v: i32, hidden: {[i32]: boolean}): boolean {
+  if f.irVars[v].vKind == "param" || (hidden[v] ?? false) { return false }
+  if !(repNodeAt(f.irVars[v].vRep) is RRecord) { return false }
+  const kids = repNodeKids(f.irVars[v].vRep)
+  for k in kids {
+    if !repIsScalar(k) { return false }
+  }
+  for u in irDuUses(d, v) {
+    if u < 0 || u >= f.irNodes.length { return false }
+    const n = f.irNodes[u]
+    if copiedVar(n) != v && (n is SSetField || !fieldUse(f, n, v, kids)) {
+      return false
+    }
+  }
+  const defs = irDuDefs(d, v)
+  for u in defs {
+    if u < 0 || u >= f.irNodes.length || irNodeKeyed(f, u) { return false }
+    if copiedVar(f.irNodes[u]) < 0
+      && (recordRoot(f, d, v) != u || !fieldsSettable(f, d, u, hidden)) {
+      return false
+    }
+  }
+  return defs.length > 0
+}
+
+// Whether every copy into or out of `m` is between members at one rep.
+function webClosed(f: IrFn, d: IrDu, m: i32, web: {[i32]: i32[]}): boolean {
+  const rep = f.irVars[m].vRep
+  for u in irDuDefs(d, m) {
+    const s = copiedVar(f.irNodes[u])
+    if s >= 0 && (!web.has(s) || f.irVars[s].vRep != rep) { return false }
+  }
+  for u in irDuUses(d, m) {
+    const n = f.irNodes[u]
+    if copiedVar(n) == m {
+      const w = if n is SAssign { n.asDst } else { if n is SLet { n.lDst } else { -1 } }
+      if !web.has(w) || f.irVars[w].vRep != rep { return false }
+    }
+  }
+  return true
 }

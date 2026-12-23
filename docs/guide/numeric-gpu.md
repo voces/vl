@@ -42,8 +42,10 @@ print(a.normalized().z) // prints 0.8
 `smoothstep`, `PI` and the rest. `sqrt`, `floor`, `abs`, `min` and `max` are also methods of a
 number, with no import: `x.sqrt()`.
 
-Each vector result is a new record. `vl build -O3` removes most records that live only inside one
-expression, so build with it before measuring vector code.
+A vector that stays inside one function costs no allocation: the compiler copies small operators
+into their caller and holds the fields in local variables, in every build. One that is returned,
+stored in a list, held in a top-level variable or written through a field after a copy is a record
+on the heap. `vl build -O3` removes some of those too.
 
 ## Rounding to an integer
 

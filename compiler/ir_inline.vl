@@ -24,6 +24,7 @@ import {
   RCall,
   RCopy,
   RGetField,
+  RMakeRec,
   RMemAccess,
   RNumCast,
   RPrimOp,
@@ -60,11 +61,13 @@ import {
   irVarNew,
   irVarRow,
   irVarRowNote,
+  repIsScalar,
   repPrim,
+  repSubWord,
 } from "./ir"
 import { Member, nodeAt, ufcsModOfNode } from "./ast"
 import { emitFail } from "./emit_bytes"
-import { RClosure, repNodeAt } from "./emit_rep"
+import { RClosure, repNodeAt, repNodeKids } from "./emit_rep"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
 import { bodyUnfolds } from "./unfold"
@@ -75,6 +78,9 @@ const IL_MAX_NODES = 12
 
 // The most statements, nested ones counted, a body copied by the general rule may hold.
 const INL_BUDGET = 16
+
+// The same for a callee that only builds a record of numbers (`recMaker`): a cross product's 23.
+const INL_BUDGET_REC = 26
 
 // `ilRoot`'s mark for a callee the general rule claimed: it has no single ending node.
 const IL_GEN = -2
@@ -437,7 +443,11 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
       if bd != null && inlineAt(f, bd, i) { n = n + 1 }
     } else if open && c != null && gen {
       if bd == null { bd = bodyOf(f, b) }
-      if bd != null && !heldAcross(f, bd, i) && genAt(f, bd, i) { n = n + 1 }
+      if bd != null
+        && (recCallee(c.caCallee) || !heldAcross(f, bd, i))
+        && genAt(f, bd, i) {
+        n = n + 1
+      }
     }
     i = i + 1
   }
@@ -455,6 +465,25 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
   while b.length > 0 { b.pop() }
   for id in out { b.push(id) }
   return n
+}
+
+// Whether the callee claimed at slot `pos` is a `recMaker`.
+function recCallee(pos: i32): boolean {
+  const g = ilLeaf[pos] ?? null
+  return g != null && recMaker(g)
+}
+
+// Whether `f` is lets and a last `return`, one let a record literal. Its copy may stand below a
+// held value: a let is written where it is read, in definition order (`irLSettle`), and a spill or
+// a split field's set first writes every value held before it (`stageLeadOf`).
+function recMaker(f: IrFn): boolean {
+  let made = false
+  for id in f.irBody {
+    const n = f.irNodes[id]
+    if n is SLet { made = made || n.lRhs is RMakeRec }
+    else if !(n is SReturn) { return false }
+  }
+  return made
 }
 
 // The index in body `bd` of the let defining caller temp `v`, when it is at or before `limit`;
@@ -1045,13 +1074,14 @@ function genCost(f: IrFn): i32 {
   for v in f.irVars {
     if repNodeAt(v.vRep) is RClosure { return -1 }
   }
+  const most = if recMaker(f) { INL_BUDGET_REC } else { INL_BUDGET }
   let n = 0
   let k = 0
   while k < b.length {
     const c = genNodeCost(f, b[k], k == b.length - 1)
     if c < 0 { return -1 }
     n = n + c
-    if n > INL_BUDGET { return -1 }
+    if n > most { return -1 }
     k = k + 1
   }
   return n
@@ -1063,7 +1093,8 @@ function genNodeCost(f: IrFn, id: i32, last: boolean): i32 {
   if id < 0 || id >= f.irNodes.length { return -1 }
   const n = f.irNodes[id]
   return match n {
-    SLet => if f.irVars[n.lDst].vKind == "temp" && genRhsOk(f, n.lRhs) { 1 } else { -1 }
+    SLet => if f.irVars[n.lDst].vKind == "temp"
+      && (genRhsOk(f, n.lRhs) || numRecLit(n.lRhs, f.irVars[n.lDst].vRep)) { 1 } else { -1 }
     SEffect => if genRhsOk(f, n.efRhs) { 1 } else { -1 }
     SAssign => if f.irVars[n.asDst].vKind != "temp" { 1 } else { -1 }
     STrap | SDrop | SBoundsCheck => 1
@@ -1099,6 +1130,17 @@ function genIfCost(f: IrFn, n: SIf): i32 {
     c = c + k
   }
   return c
+}
+
+// Whether `r` is a plain record literal of numbers at rep `rep`, built by its fields.
+function numRecLit(r: Rhs, rep: i32): boolean {
+  if !(r is RMakeRec) || r.mrSet || r.mrSrc.length > 0 || r.mrVariant {
+    return false
+  }
+  for k in repNodeKids(rep) {
+    if !repIsScalar(k) || repSubWord(k) { return false }
+  }
+  return true
 }
 
 // Whether the general rule copies right side `r` of `f`, a list of admitted kinds: the leaf's, a
@@ -1543,6 +1585,21 @@ function genRhs(cp: GenCopy, r: Rhs): Rhs {
       gfShared: r.gfShared,
     }
     return gf
+  }
+  if r is RMakeRec {
+    const fs: Opnd[] = []
+    for o in r.mrFields { fs.push(genOpnd(cp, o)) }
+    const mk: Rhs = {
+      mrFields: fs,
+      mrLayout: r.mrLayout,
+      mrSrc: r.mrSrc,
+      mrAt: r.mrAt,
+      mrRow: r.mrRow,
+      mrVariant: r.mrVariant,
+      mrBuiltRow: r.mrBuiltRow,
+      mrSet: r.mrSet,
+    }
+    return mk
   }
   if r is RCopy {
     const cv: Rhs = { cpV: genOpnd(cp, r.cpV) }
