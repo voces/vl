@@ -27,8 +27,7 @@ baseline tier for its whole life.
 
 - [`ir-closed`](ir-closed/README.md): the IR emits the module the step rewrites; the step
   reads no IR table.
-- The `-O` chain (`compiler/opt_pipe.vl`): the step is one step of it, over the
-  decoded module the multi-value step already edits.
+- The `-O` chain (`compiler/opt_pipe.vl`): the step is one step of it, over a decoded module.
 
 ## Interface
 
@@ -83,9 +82,8 @@ baseline tier for its whole life.
   appended as its own implicit rec group, so no existing group changes identity. A chunk is
   appended after every function and named from its parent with a suffix holding no `*` or `?`, so
   a trap reads as the parent and binaryen's wildcards cannot match it.
-- **Moves:** the step reports each moved byte range, as the multi-value step does, so a source
-  map follows a chunked loop to its line. An output that does not validate is dropped and the
-  chain continues on the input, as for the multi-value step.
+- **Moves:** the step reports each moved byte range, so a source map follows a chunked loop to its
+  line. An output that does not validate is dropped and the chain continues on the input.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
   the host's own wasmtime run. `compiler/cli_build.vl:bOptions` says so from the parsed `--engine`,
   in one option bit of `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key.
@@ -93,7 +91,7 @@ baseline tier for its whole life.
   its innermost loops in place on every engine, so the one build whose engine is known to be wasmtime does not chunk
   and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
   below.
-  `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_MULTIVALUE`, not a consumer opt-out.
+  `$VL_OPT_NO_CHUNK` is a test instrument, not a consumer opt-out.
 
 ## Entry points
 
