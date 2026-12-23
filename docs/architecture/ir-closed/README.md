@@ -66,7 +66,15 @@ order:
    and index arithmetic folds to fixed addresses. It stays rolled when the body writes the variable,
    holds a closure (per-iteration capture), or makes a call: a call outweighs the saved test and
    step, and unrolling a call in run-once code would make the callee run-once and stop it being
-   inlined. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
+   inlined. A walk over a module `const` list of 1 to 16 `i32` constants, with no index name, is
+   unrolled the same way (`compiler/const_walk.vl:forInConstList`) within a 160-node budget, since
+   such walks sit in ordinary code. Each trip's value is the literal's because nothing writes the
+   list (`compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`): each use is a walk, an index
+   read, a `length`, or an argument whose parameter is used only so. An argument is followed into
+   the declared function its call names, through every arena call that holds it; a call that picks
+   its function at run time, one in a generic body, or one that names no declared function keeps the
+   walk rolled. So does another unroll's copy around it, which keeps the two budgets from
+   multiplying. Loops stay top-tested (`block { loop { br_if exit; body; br loop } }`): the
    bottom-tested form makes the back-edge conditional, which costs Cranelift a register shuffle and
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
@@ -76,9 +84,10 @@ order:
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
-   (`compiler/ir_str_view.vl:irStrViewSplit`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
-   bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
-   come from the per-op effect class ([`effects`](../effects.md)).
+   (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a remainder of the
+   same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
+   (`compiler/ir_dce.vl:irDce`) and bounds-check elimination (`compiler/ir_bce.vl:irBce`). The
+   deletable and movable classes come from the per-op effect class ([`effects`](../effects.md)).
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
@@ -195,6 +204,8 @@ so a body may add one.
   reps; the passes above rewrite a unit in place.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
+- **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
+  `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
@@ -207,7 +218,7 @@ so a body may add one.
   writes them on the node with the address plan: `primOperands` delivers each operand at its prim
   before the next runs. Readers `compiler/ir_lower.vl` and `compiler/ir_verify.vl`.
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
-  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
+  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forIterConst`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points
@@ -245,7 +256,8 @@ type test that answers by a tag two members share. A value box, unbox, niche rea
 atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
 its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
-rebuilt at every evaluation.
+rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
+holds: it is unrolled only when every use only reads, through every function a call may run.
 
 ## Status
 
@@ -270,12 +282,20 @@ the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms 
 (`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
 delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
 (`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag, and leaves the stored
-tag where the wide field has a member the read's type lacks.
+tag where the wide field has a member the read's type lacks. A joined source (`RListJoin`) is
+recovered, refreshed and converted at lowering from its node (`compiler/ir_lower.vl:joinSrcTail`),
+until the builder writes each source as a delivery.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
 on a local `const` and on one naming another `const`, until the rolled loop reads the first. A
-vector lane's immediate reads `rangeConstIs` too.
+vector lane's immediate and a constant list's elements (`compiler/const_walk.vl:constListVals`) read
+`rangeConstIs` too. That module's shape and size tests (`globalLetOfRead`, `stmtAssignsName`,
+`unrollCost`) are the legacy emitters', until the builder owns them.
+
+A constant list's unroll reads the bodies the list is handed to in any module, so it is the one
+emit that depends on another module's body, until the emit interface records which parameters are
+only read.
 
 The checker's signature of a vector, atomic or truncation intrinsic
 (`compiler/check_decl_scan.vl:simdRowTy`, `atomicRowTy`, `declareTruncSatIntrinsics`) is a second
