@@ -206,9 +206,11 @@ function isTypeName(p: string): boolean {
 
 // What the lint rules know about the compiler's own source, read from `compiler/*.vl`: the
 // closed sets in name order, the set each record field is typed as, the fields only `Node`
-// variants declare, and the functions `runEmitPass` dispatches to. A table that comes back empty
-// stops the tool, and so does a literal union, a `Node` variant or a shared field name that fits
-// no table, so a rule never reads less than the source declares.
+// variants declare, and the functions `runEmitPass` returns a
+// call of. A table that comes back empty
+// stops the tool, and so does a declaration the reader cannot place: a union with a literal that is
+// no closed set, a record that is not one `{ … }`, a `Node` variant with no fields, a field name
+// two tables claim. A field counts as set-typed when the set's name comes first in its type.
 export type CompilerFacts = {
   sets: ClosedSet[],
   fieldSets: {[string]: string},
@@ -230,21 +232,47 @@ export function compilerFacts(tool: string, root: string): CompilerFacts {
     while n < lines.length {
       const head = typeHead(lines[n])
       if head.length == 0 {
+        if startsWith(lines[n], "type ")
+          || startsWith(lines[n], "export type ") {
+          unread(
+            tool,
+            "\{m[0]}:\{n + 1}",
+            "a type whose name and `=` do not parse",
+          )
+        }
         n = n + 1
         continue
       }
       if startsWith(head[1], "{") {
-        n = recordFields(lines, n, head[0], fields)
+        const next = recordFields(lines, n, head[0], fields)
+        if next < 0 {
+          unread(tool, "\{m[0]}:\{n + 1}", "a record that is not one `{ … }`")
+        }
+        n = next
         continue
       }
       const r = typeRhs(lines, n, head[1])
+      if startsWith(strip(r.rhs), "{") {
+        unread(tool, "\{m[0]}:\{n + 1}", "a record that is not one `{ … }`")
+      }
       const set = closedSet(tool, m[0], head[0], r.rhs)
-      if set is ClosedSet { byName[head[0]] = set }
+      if set is ClosedSet {
+        const prev = byName[head[0]]
+        if prev is ClosedSet
+          && join(prev.members, "|") != join(set.members, "|") {
+          unread(
+            tool,
+            "\{m[0]}:\{n + 1}",
+            "a second closed set named `\{head[0]}`",
+          )
+        }
+        byName[head[0]] = set
+      }
       n = r.next
     }
     for fam in CONST_FAMILIES {
       if m[0] == "compiler/\{fam[2]}" {
-        const set = constFamily(fam, lines)
+        const set = constFamily(tool, fam, lines)
         if set is ClosedSet { byName[set.name] = set }
       }
     }
@@ -272,6 +300,10 @@ export function compilerFacts(tool: string, root: string): CompilerFacts {
     if set is ClosedSet { sets.push(set) }
   }
   return { sets: sets, fieldSets: setOf, nodeFields: ofNode, passes: passes }
+}
+
+function unread(tool: string, at: string, what: string): never {
+  die("\{tool}: \{at}: the lint rules cannot read \{what}", 2)
 }
 
 function noFacts(tool: string, what: string, where: string): never {
@@ -319,32 +351,42 @@ function closedSet(
 // constant runs (`TY_*`, `RB_*`) are not one closed vocabulary.
 const CONST_FAMILIES = [["HdKind", "HD_", "check_hole_pins.vl"]]
 
-// Family `fam`'s set: every `export const <prefix>X = <int>` of its module's lines, in value
-// order. Members spell as literal members do, by name.
+// Family `fam`'s set: every `const <prefix>X = <int>` of its module's lines, in value order.
+// Members spell as literal members do, by name.
 function constFamily(
+  tool: string,
   fam: string[],
   lines: readonly string[],
 ): ClosedSet | null {
   const names: string[] = []
   const vals: i32[] = []
-  const head = "export const \{fam[1]}"
-  for ln in lines {
-    if !startsWith(ln, head) { continue }
-    const eq = ln.indexOf(" = ")
-    const v = parseI32(strip(ln.slice(eq + 3, ln.length)))
-    if eq > 0 && v is i32 {
-      let k = vals.length
-      while k > 0 && vals[k - 1] > v { k = k - 1 }
-      names.insert(k, ln.slice(13, eq))
-      vals.insert(k, v)
+  let n = 0
+  while n < lines.length {
+    const ln = cutComment(lines[n])
+    n = n + 1
+    const at = if startsWith(ln, "export ") { 13 } else { 6 }
+    if ln.slice(at - 6, at + fam[1].length) != "const \{fam[1]}" { continue }
+    const e = wordEnd(ln, at)
+    const v = parseI32(strip(ln.slice(e + 3, ln.length)))
+    if ln.slice(e, e + 3) != " = " || !(v is i32) {
+      unread(
+        tool,
+        "compiler/\{fam[2]}:\{n}",
+        "an `\{fam[1]}*` constant that is no plain integer",
+      )
     }
+    let k = vals.length
+    while k > 0 && vals[k - 1] > v { k = k - 1 }
+    names.insert(k, ln.slice(at, e))
+    vals.insert(k, v)
   }
   if names.length < 3 { return null }
   return { name: fam[0], members: names, isType: false }
 }
 
 // Appends the fields of record `record`, whose `{` is on line `n`, and answers the first line
-// past it. A nested record's fields are not its own.
+// past it, or -1 when anything but its `}` ends the declaration. A nested record's fields are
+// not its own.
 function recordFields(
   lines: readonly string[],
   n: i32,
@@ -354,14 +396,16 @@ function recordFields(
   let depth = 0
   let j = n
   while j < lines.length {
-    const ln = cutComment(lines[j])
+    const ln = stripLine(lines[j])
     let i = if j == n { ln.indexOf("{") } else { 0 }
     while i < ln.length {
       const c = ln[i]
       if c == '{' || c == '[' || c == '(' { depth = depth + 1 }
       if c == '}' || c == ']' || c == ')' {
         depth = depth - 1
-        if depth == 0 { return j + 1 }
+        if depth == 0 {
+          return if strip(ln.slice(i + 1, ln.length)) == "" { j + 1 } else { -1 }
+        }
       }
       const e = wordEnd(ln, i)
       if e == i {
@@ -383,7 +427,7 @@ function recordFields(
     }
     j = j + 1
   }
-  return j
+  return -1
 }
 
 // The closed set each field is typed as.
