@@ -1,8 +1,5 @@
-// Which coercion is recorded at a node where it is delivered: a box, an arm unbox, an atom's
-// string, a list or record copy, a closure wrap or a map retag. Legacy's writers and the IR's
-// lowering read the same answer.
-// The seats (`boxSeat`, `armSeat`, `atomSeat`) are legacy's delivery marks: legacy sets them
-// around one delivery, and they are -1 wherever the IR lowers a whole function.
+// Which coercion is recorded at a node where it is delivered: a list or record copy, a closure
+// wrap or a map unbox, and the box the checker's record owes there.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
 import { IfStmt, nodeAt } from "./ast"
@@ -16,13 +13,13 @@ import {
 import { primTyIxOfName } from "./check_decl_scan"
 import { nodeTyIxOf } from "./check_node_tys"
 import { listArmAt } from "./check_fit_rules"
-import { mapDeliveryRecorded } from "./check_side_rows"
+import { listShareOf } from "./check_emit_queries"
 import {
   T,
   TyFunc,
   TyNullable,
   TyUnion,
-  mkNullableTyOf,
+  mkNullableTy,
   nhInnerOpen,
   tyAt,
   tyIsRecord,
@@ -32,6 +29,8 @@ import { unwrapParen } from "./emit_base"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { boxDstTyAt, nodeTyAt } from "./emit_capture_frames"
 import {
+  callIsArrSlice,
+  callIsMapFilter,
   exprStruct,
   exprUnion,
   structIndexOfExpr,
@@ -140,7 +139,7 @@ export function boxRecordTyAt(ix: i32, fnIx: i32): i32 {
 // its member tag, else `ty`.
 export function boxRecordUnionTyOf(ty: i32): i32 {
   if ty < 0 || unRowOfRecordTy(ty) >= 0 || !boxRecordIsTagSet(ty) { return ty }
-  return mkNullableTyOf(primTyIxOfName("i32"))
+  return mkNullableTy(primTyIxOfName("i32"))
 }
 
 // Whether `ty` is a nullable function set whose value is its member tag.
@@ -186,9 +185,6 @@ export function boxDstName(name: string, ty: i32): string {
 // The union a box of type `ty` is built into, by `boxDstName`'s rungs; "" where `ty` names none.
 export function boxTyName(ty: i32): string { return boxDstName("", ty) }
 
-// The node whose next emission the table unboxes to its recorded arm (`armOpen`), or -1.
-export let armSeat = -1
-
 // The union `unionNameOfExpr` names for a read of a box (`unionBoxStoreTyOf`), else the read's
 // own type.
 export function unionBoxTyOfRead(ix: i32, fnIx: i32): i32 {
@@ -206,6 +202,15 @@ export function listCopyAtNode(ix: i32): i32 {
   return listCopyTyOf(o)
 }
 
+// Who else reaches the list delivered at `ix`, judged there or at the node `ix` stands in for: no
+// one a `.map`, `.filter` or `.slice` result.
+export function listShareAt(ix: i32, fnIx: i32) {
+  const u = unwrapParen(ix)
+  if callIsMapFilter(u, fnIx) || callIsArrSlice(u, fnIx) { return "sole" }
+  const s = listShareOf(ix)
+  return if s == "none" { listShareOf(nodeSrcOf(u)) } else { s }
+}
+
 // The list type node `ix`'s delivery copies or views its list as in instance `fnIx`: the record
 // (`listCopyAtNode`), or where that is a union a generic pass left open, the arm the instance's
 // list lands in (`listArmAt`); -1 for none.
@@ -215,40 +220,30 @@ export function listCopyArmAt(ix: i32, fnIx: i32): i32 {
   return listArmAt(nodeTyAt(ix, fnIx), t)
 }
 
+// The list member of union type `d` a list of type `s` lands in by the checker's rule (`listArmAt`);
+// -1 where it names none.
+export function listLandsTy(s: i32, d: i32): i32 {
+  const t = listArmAt(s, d)
+  return if t == d { -1 } else { t }
+}
+
 // The coercion a delivery's checker record owes at its node: a list copy into another
 // element's list, a tagged one-member set's closure at a declared function type, a union of maps
-// read as its one map, a record copied into another row, or a value boxed into the union the
-// checker records it delivered into.
+// read as its one map, or a record copied into another row.
 export type CoerceKind = "none"
   | "listCopy"
   | "fnClo"
   | "mapUnbox"
   | "recCopy"
-  | "box"
-  | "unbox"
-  | "atomstr"
 
-// The coercion recorded at `ix` in instance `fnIx`. A box is the outer one: any other record
-// at the node converts the value inside it. Otherwise each record is of one value type (a list,
-// a function, a union box, a record), so at most one holds; a union of maps is read first.
+// The coercion recorded at `ix` in instance `fnIx`. Each record is of one value type (a list, a
+// function, a union box, a record), so at most one holds; a union of maps is read before a record.
 export function coerceKindAt(ix: i32, fnIx: i32): CoerceKind {
-  if boxAtTable(ix, fnIx) { return "box" }
-  if armSeat >= 0 && ix == armSeat { return "unbox" }
-  if atomSeat >= 0 && ix == atomSeat { return "atomstr" }
   if listCopyAtNode(ix) >= 0 { return "listCopy" }
   if fnCloCoerceAtNode(ix) >= 0 { return "fnClo" }
-  if mapDeliveryRecorded && mapUnboxTyOf(ix) >= 0 { return "mapUnbox" }
+  if mapUnboxTyOf(ix) >= 0 { return "mapUnbox" }
   if recCopyRowAt(ix, fnIx) != -1 { return "recCopy" }
   return "none"
-}
-
-// The node a delivery position hands the table (`emitDelivered`), or -1. A box is owed only
-// there: a node beneath it, or one a position emits for its own lowering, is emitted as built.
-export let boxSeat = -1
-
-// Whether the table boxes `ix`: it is the delivery seat and its record owes a box.
-function boxAtTable(ix: i32, fnIx: i32): boolean {
-  return boxSeat >= 0 && ix == boxSeat && boxOwedAt(ix, fnIx)
 }
 
 // Whether the checker records `ix` delivered into a union box a registry row names.
@@ -274,9 +269,6 @@ export function instTyOrSelf(t: i32, fnIx: i32): i32 {
   if it >= 0 { return it }
   return t
 }
-
-// The node whose next emission the table decodes to a string at its recorded set, or -1.
-export let atomSeat = -1
 
 // The cast target is the destination's heap and not `variantHeap(vi)`: the slot is what the store
 // must satisfy, and where the arm is merged with a declared twin the indices are the same
