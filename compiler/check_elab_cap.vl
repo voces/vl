@@ -920,10 +920,13 @@ function instPlaceWrites(ix: i32): i32 {
 }
 
 // What the elaboration knows of writes to collections, by node: 0 at a node that writes one in a
-// check at a key, -1 at one that writes a collection into a slot of one; at a binding of an
-// unwritten one that a round found such a write reaches, 1 where the write is to the collection
-// itself and 2 where it is to one it holds.
+// check at a key; at a binding of an unwritten one that a round found such a write reaches, 1 where
+// the write is to the collection itself and 2 where it is to one it holds.
 const instWrites: {[i32]: i32} = Map()
+
+// The keys at which each node of a round writes a collection into a slot of one
+// (`instSlotWriteNote`).
+const instSlotWrites: {[i32]: i32[]} = Map()
 
 // Raises each binding `ds[i]` that `held` marks to level `levels[i]`; true when there is one.
 export function instWritesRaise(
@@ -952,35 +955,53 @@ export function instWriteSiteNote(ix: i32) {
 export function instSlotWriteNote(ix: i32, vt: i32, own: i32, slot: i32) {
   const e = if slot >= 0 { tyAt(slot) } else { null }
   if ix < 0 || vt < 0 || !(e is TyArray || e is TyMap) { return 0 }
-  if unwrittenMark(vt) == "" && unwrittenMark(own) == "" { instWrites[ix] = -1 }
+  if unwrittenMark(vt) != "" || unwrittenMark(own) != "" { return 0 }
+  const ks = instSlotWrites[ix] ?? []
+  ks.push(elabCapKey)
+  instSlotWrites[ix] = ks
   return 0
 }
 
+// The bindings a round's writes reach: `any` at every key, true where what the binding holds is
+// written, not only itself; `at` the keys where only an instance's write reaches what it holds. `ds`
+// lists each once per step of its rise.
+type InstReach = { any: {[i32]: boolean}, at: {[i32]: i32[]}, ds: i32[] }
+
 // Carries each write to the bindings it reaches: its receiver, argument `args[i]` of a call whose
-// callee writes parameter `params[i]`, and what either's literal or initializer holds. Onto `out` and
-// `levels`, each binding `instWrites` holds at a lower level and the level it rises to.
+// callee writes parameter `params[i]`, and what either's literal or initializer holds; the call is
+// from key `from[i]` to key `to[i]`. Onto `out` and `levels`, each binding `instWrites` holds at a
+// lower level and the level it rises to.
 export function instWrittenNews(
   params: i32[],
   args: i32[],
+  from: i32[],
+  to: i32[],
   out: i32[],
   levels: i32[],
 ) {
-  const seen: {[i32]: boolean} = Map()
-  const news: i32[] = []
+  const rs: InstReach = { any: Map(), at: Map(), ds: [] }
   for ix in instWrites.keys() {
-    const w = instWrites[ix] ?? 1
-    if w <= 0 { instWrittenAt(writeRecvOf(ix), w < 0, seen, news) }
+    if instWrites[ix] == 0 { instWrittenAt(writeRecvOf(ix), false, -1, rs) }
   }
-  let at = -1
-  while at < news.length {
-    at = news.length
-    for p, i in params {
-      const w = seen[p]
-      if w != null { instWrittenAt(args[i], w, seen, news) }
+  for ix in instSlotWrites.keys() {
+    for k in instSlotWrites[ix] ?? [] {
+      instWrittenAt(writeRecvOf(ix), true, k, rs)
     }
   }
-  for d in news {
-    const w = if seen[d] ?? false { 2 } else { 1 }
+  instSlotWrites.clear()
+  let n = -1
+  while n < rs.ds.length {
+    n = rs.ds.length
+    for p, i in params {
+      const w = rs.any[p]
+      if w != null { instWrittenAt(args[i], w, -1, rs) }
+      if i32ListHas(rs.at[p] ?? [], to[i]) {
+        instWrittenAt(args[i], true, from[i], rs)
+      }
+    }
+  }
+  for d in rs.ds {
+    const w = if (rs.any[d] ?? false) || rs.at.has(d) { 2 } else { 1 }
     if (instWrites[d] ?? 0) < w {
       out.push(d)
       levels.push(w)
@@ -989,32 +1010,36 @@ export function instWrittenNews(
   return 0
 }
 
-// Adds the binding expression `x` reads to `seen` (true where what it holds is written, not only
-// itself) and `news`, and what its own value holds: a literal's parts only where `deep`.
-function instWrittenAt(
-  x: i32,
-  deep0: boolean,
-  seen: {[i32]: boolean},
-  news: i32[],
-) {
+// Adds to `rs` the binding expression `x` reads, at key `k` (-1 for every key), and what its own
+// value holds: a literal's parts only where `deep0`. A binding of another function than `x`'s is
+// reached at every key.
+function instWrittenAt(x: i32, deep0: boolean, k: i32, rs: InstReach) {
   const u = unwrapParen(x)
   const n = if u >= 0 { nodeAt(u) } else { null }
   const lit = n is ObjLit || n is ArrayLit
   if lit || n is FieldInit || n is IfStmt || n is Block {
     if lit && !deep0 { return 0 }
-    for k in nodeChildren(u) { instWrittenAt(k, deep0, seen, news) }
+    for c in nodeChildren(u) { instWrittenAt(c, deep0, k, rs) }
     return 0
   }
   const path: string[] = []
   const root = if u < 0 { -1 } else { cwSlotPath(u, path) }
   const d = if root < 0 { -1 } else { cwBindingOf(root) }
   const deep = deep0 || path.length > 0
-  const was = seen[d]
+  const was = rs.any[d]
   if d < 0 || was != null && (was || !deep) { return 0 }
-  seen[d] = deep
-  news.push(d)
+  const at = if k < 0 || elabEnclOf(d) != elabEnclOf(u) { -1 } else { k }
+  const ks = rs.at[d] ?? []
+  if at < 0 {
+    rs.any[d] = deep
+  } else {
+    if i32ListHas(ks, at) { return 0 }
+    ks.push(at)
+    rs.at[d] = ks
+  }
+  rs.ds.push(d)
   const dn = nodeAt(d)
-  if dn is LetDecl { instWrittenAt(dn.letInit, deep, seen, news) }
+  if dn is LetDecl { instWrittenAt(dn.letInit, deep, at, rs) }
   return 0
 }
 
@@ -7863,6 +7888,7 @@ function hbcReturnedValues(body: i32): i32[] {
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
   instWrites.clear()
+  instSlotWrites.clear()
   instFitPendReset()
   adoptTermSrc = []
   adoptTermDst = []
