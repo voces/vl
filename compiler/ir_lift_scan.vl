@@ -45,7 +45,6 @@ import {
   nodeChildren,
 } from "./ast"
 import { emitFail } from "./emit_bytes"
-import { i32ListHas } from "./listutil"
 import { listIsTestedName, moduleLocalLetOfAt, unwrapParen } from "./emit_base"
 import {
   cloCellTarget,
@@ -61,7 +60,6 @@ import {
   monoInstFe,
   monoInstOrig,
   monoOrigNode,
-  monoStubSlots,
 } from "./emit_state"
 import { elabInstSlotAt, elabKeyAtPos } from "./emit_elab"
 import { fnHasUnannotatedParam } from "./emit_atom_kinds"
@@ -177,13 +175,11 @@ export function cloLiftScan() {
 }
 
 // Refuses when a capturer of a binding `captureBoxRewrite` left unboxed is not lifted: that
-// judgement reads only the syntax tree, and a closure value would copy what it assigns. A stubbed
-// slot's body is empty, so it neither reads nor writes the binding.
+// judgement reads only the syntax tree, and a closure value would copy what it assigns.
 function cloUnboxCheck() {
   let ni = 0
   while ni < cloUnboxNeed.length {
-    const at = fnStmtsPosOf(cloUnboxNeed[ni])
-    if !cloLifted(at) && !i32ListHas(monoStubSlots, at) {
+    if !cloLifted(fnStmtsPosOf(cloUnboxNeed[ni])) {
       return emitFail(
         "emitProgram: a function sharing a captured `let` as a plain local was not lambda-lifted",
       )
@@ -289,7 +285,8 @@ function cuPickOne(fe: i32, body: i32, nm: string): boolean {
 }
 
 // No frame from `fe` outward has type parameters, an un-annotated parameter or a parameter
-// whose type reaches a function, so none is monomorphized or specialised after this pass.
+// whose type reaches a function, so none is monomorphized or specialised after this pass; and each
+// is named where it is declared, so none is emptied, with what it holds, as never called.
 function cuChainOk(fe: i32): boolean {
   let pp = fe
   let steps = 0
@@ -305,11 +302,36 @@ function cuChainOk(fe: i32): boolean {
       }
       pi = pi + 1
     }
-    if pp >= fnParent.length { return false }
+    if pp >= fnParent.length || !cuNamed(pp) { return false }
     pp = fnParent[pp]
     steps = steps + 1
   }
   return true
+}
+
+// Whether the function enclosing slot `fe` names it; true of one no nested name binds.
+function cuNamed(fe: i32): boolean {
+  const host = fnParent[fe]
+  const hn = if host >= 0 { nodeAt(fnStmts[host]) } else { null }
+  if !(hn is FuncDecl) { return true }
+  const self = fnStmts[fe]
+  const sn = nodeAt(self)
+  const at = clhBind[clIndexHost(host, hn) + i32ToStr(self)] ?? -1
+  const d = if at >= 0 { at } else { self }
+  if at < 0 && !(sn is FuncDecl && sn.fnName != "" && lfBlockOf(fe) >= 0) {
+    return true
+  }
+  return cuReads(hn.fnBody, d)
+}
+
+// Whether a read under `ix` resolves to declaration `d`.
+function cuReads(ix: i32, d: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  if nodeAt(ix) is Ident && identDeclOf(ix) == d { return true }
+  for k in nodeChildren(ix) {
+    if cuReads(k, d) { return true }
+  }
+  return false
 }
 
 // Collects in `cuFns` the functions nested directly in the frame that name `cuName`. A use
