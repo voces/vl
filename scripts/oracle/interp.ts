@@ -754,6 +754,15 @@ function radixValue(l: Lit): bigint {
   return widthDep(l) && !l.countRadix ? wrap64(v64(l)) : l.i!;
 }
 
+// T2.3: the radix constant `l` read beside both `i32` and `i64`, as the decimal of its value.
+function radixDecimal(l: Lit): Lit {
+  // A negated leaf wider than 32 bits is its `i64` negated at 64 bits, as at `i64`.
+  const x = l.negLone && l.radix === 64 && -l.i! < 1n << 64n ? wrap64(l.i!) : radixValue(l);
+  const d = new Lit(x, null, 0);
+  d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
+  return d;
+}
+
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
 // At a destination or a peer the float must hold it exactly, as a decimal literal must;
 // only `as f32` / `as f64` rounds. The bit-pattern reading is for integer contexts only.
@@ -1967,6 +1976,11 @@ export class Interp {
       arms = rs && rs.k === "union" ? this.unionArms(rs, env) : [];
     } catch { return v; }
     const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
+    // A radix tree is read as a delivery there reads it (T2.3).
+    if (v.radix && !v.lone && !(v.negLone && v.radix === 64) && has("i32") && has("i64")) {
+      v = radixDecimal(v);
+      if (!litHolds(v, "i64")) return has("f64") ? toKind(v, "f64") : v;
+    }
     if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
     if (has("i64") && litHolds(v, "i64")) return toKind(v, "i64");
     if (has("i32") || has("i64") || arms.some((a) => a.k === "lit" && typeof a.v === "bigint")) return v;
@@ -2379,13 +2393,10 @@ export class Interp {
       let names: string[] = [];
       try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (names.includes("i32") && names.includes("i64")) {
-        // A negated leaf wider than 32 bits is its `i64` negated at 64 bits, as at `i64`.
-        const x = v.negLone && v.radix === 64 && -v.i < 1n << 64n ? wrap64(v.i) : radixValue(v);
+        const d = radixDecimal(v), x = d.i!;
         // A value no `i64` holds lands on a float member, as a decimal one does (T3.1).
         const floats = names.includes("f64") || names.includes("f32");
         if (x !== wrap64(x) && !floats) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
-        const d = new Lit(x, null, 0);
-        d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
         v = d;
       }
     }
@@ -2603,7 +2614,8 @@ export class Interp {
   hoist(body: Stmt[], env: Env) {
     if (!t25Done.has(body) && body.some((s) => s.k === "let" && !s.ty)) {
       const r = this.t25Resolver(env);
-      const got = useJoin(body, r);
+      const ret = this.retTy(env);
+      const got = useJoin(body, r, ret && !mentionsParam(ret, env) ? ret : null);
       for (const s of body) if (s.k === "let") { const k = got.get(s); if (k) t25Ty.set(s, k); else t25Ty.delete(s); }
       // A body whose answer read a hole argument's run-time type is read again at the next call.
       if (!r.dynamic) { t25Done.add(body); t25Stats.cached++; } else t25Stats.dynamic++;
@@ -3819,6 +3831,8 @@ export class Interp {
     // several members it keeps its default type, absorbed into a member that type widens into
     // (T2.6); the ruling names one typed value, so that half follows today's compiler.
     const fit = (l: Lit) => {
+      // Beside both integers a radix element is the value its digits spell (T2.3).
+      if (l.radix && kinds.has("i32") && kinds.has("i64")) return litDefault(radixDecimal(l));
       const k = kinds.size === 1 ? [...kinds][0]! : null;
       if (k && joinFits(l, k)) { try { return litTo(l, k); } catch { /* falls to the default */ } }
       const d = litDefault(l), dk = numKind(d)!;
@@ -3960,6 +3974,15 @@ export class Interp {
         if (this.coalFloatDefault(lit, e.l, env)) return l;
         const dk = numKind(litDefault(lit))!;
         return WIDENS[dk]?.includes(k) || WIDENS[k]?.includes(dk) ? toKind(l, wider(dk, k)) : l;
+      }
+      if (!litR && isConstTree(e.r) && treeHas(e.r, "radix") && this.bothInts(e.l, env)) {
+        return this.atBothInts(e.r, env);
+      }
+      // Beside a left of one integer type the default takes it before the destination does (T3.6).
+      const lk = !litR && isConstTree(e.r) && treeHas(e.r, "radix") ? this.coalIntKind(e.l, env) : null;
+      if (lk) {
+        const d = this.eval(e.r, env, { k: "name", name: lk, args: [] });
+        return d instanceof Lit && d.i !== null && joinFits(d, lk) ? litTo(d, lk) : d;
       }
       if (!litR) return this.eval(e.r, env, exp);
       const lit = this.eval(e.r, env, null) as Lit;
@@ -5172,8 +5195,32 @@ export class Interp {
       return ns.includes("i64") && !ns.includes("i32") && (ns.includes("f64") || ns.includes("f32"));
     } catch { return false; }
   }
+  // The constant tree `e` read beside both an `i32` and an `i64` (T2.3).
+  atBothInts(e: Expr, env: Env): Val {
+    const v = this.eval(e, env, { k: "union", arms: [{ k: "name", name: "i32", args: [] }, I64_TY] });
+    return v instanceof Lit && v.radix ? litDefault(radixDecimal(v)) : v;
+  }
+  // The one integer type `e`'s non-null type is, or null.
+  coalIntKind(e: Expr, env: Env): string | null {
+    try {
+      const t = this.staticTy(e, env);
+      const ks = t && !mentionsParam(t, env) ? this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env)).filter((x) => x.k !== "null").map((x) => x.k === "name" ? x.name : "") : [];
+      return ks.length === 1 && (ks[0] === "i32" || ks[0] === "i64") ? ks[0] : null;
+    } catch { return null; }
+  }
+  // T2.3: whether `e`'s type is a union with both an `i32` and an `i64` member.
+  bothInts(e: Expr, env: Env): boolean {
+    try {
+      const t = this.staticTy(e, env);
+      const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
+      if (r?.k !== "union") return false;
+      const ns = this.unionArms(r, env).map((x) => this.resolve(x, env)).map((x) => x.k === "name" ? x.name : "");
+      return ns.includes("i64") && ns.includes("i32");
+    } catch { return false; }
+  }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
+    if (v instanceof Lit && v.radix && tk?.k === "expr" && isConstTree(tk.e) && ok?.k === "expr" && this.bothInts(ok.e, env)) return this.atBothInts(tk.e, env);
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.
     // A literal f32 cannot hold keeps its default (T3.6), so only one that fits folds at f32.
@@ -5366,6 +5413,9 @@ export class Interp {
       const r = Array.isArray(arm.body)
         ? this.execBlock(arm.body, new Env(armEnv))
         : this.eval(arm.body, armEnv, this.radixArmCtx(armTail(arm), peer, env, exp));
+      const kinds = r instanceof Lit && r.radix ? others.map((o) => o?.k === "expr" ? this.staticKind(o.e, env) : null) : [];
+      const own = armTail(arm);
+      if (kinds.includes("i32") && kinds.includes("i64") && own?.k === "expr") return this.atBothInts(own.e, env);
       return this.litJoin(r, armTail(arm), peer, env, exp);
     }
     throw new TypeFault("no match arm fits " + show(v));

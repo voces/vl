@@ -21,7 +21,8 @@ rows through the literal-binding lattice in `check_num_lits.vl` (`lbiChoose`: th
 typed uses, else the meet of the destinations, else the narrowest type the rows need).
 `lbiApplyPins` writes each solved type back as the declaration's annotation, and the program is
 checked again as if the author had written it. The literal's spelling fixes the binding's kind;
-its uses choose only its width within that kind. A store of a hole types the binding as that
+its uses choose only its width within that kind. An un-annotated `let` over a tree whose value waits
+for a width (`lbiInitTree`) is a candidate too, so its uses choose the width the tree computes at. A store of a hole types the binding as that
 hole (`lbiHoleStoreTy`); `lbiApplyHolePin` records the binding's kind with the pin
 (`lbiHolePinInt`), each store into it then records an `OP_INTKIND` demand, and every instance's
 pin is judged against that kind (`binOpDefinedFor`), so no instance makes it a float.
@@ -48,15 +49,19 @@ two apart, and a name reads as the constant it holds. A cast settles a join's ar
 is an integer constant; any other arm fixes the join's type, which the cast converts. Joined with
 values of one float type, a radix tree folds to its exact value where that float holds it (`radixLeavesAtFloat`). At a
 union with an `i64` and no `i32` member a tree is its `i64` pattern at a delivery, a `??` default and an arm alike
-(T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`); an arm beside literals alone is delivered as the tree alone is. An arithmetic or ordering operand beside
+(T2.3), an arm's context being the type of the other arms (`numLitAdoptJoin`); an arm beside literals alone is delivered as the tree alone is. Beside
+one value or several whose types hold both an `i32` and an `i64`, an arm or list element is the value it spells
+(`njBesideBothInts`, `radixElemsAtInts`). An inner join takes its own arms' type first, so a tree in one with
+no integer value beside it is its pattern before the outer join reads it (`joinArmsSettle`). An arithmetic or ordering operand beside
 a union with an `i64` and a float member has one lexeme for each: its exact value at the float and its pattern at the
 `i64` (`cexI64LexNote`), and beside such a union with no `i32` a value within `i64` that
 the float does not hold is refused (`radixLitAdoptPeer`). An equality beside a union
-with an `i64` and no `i32` member reads the pattern. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+with an `i64` and no `i32` member reads the pattern, and beside one with both the value a delivery there stores. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
-tree (`lbiInlineTree`), so it computes at the read's width as the tree written there does. The IR
+tree (`lbiInlineTree`), so it computes at the read's width as the tree written there does: a parameter
+default naming one (`lbiDefaultTree`) and a tree over one (`cexNameTree`) included. The IR
 builder computes an operation over two float immediates at their width (`immFold`), its NaN the
 canonical quiet one, so a kept tree's bits never take the engine's NaN sign.
 A literal tree over one `if` or `match` whose tails are literal trees of one kind (decimal, radix,
@@ -65,9 +70,9 @@ tail (`joinTreeDistribute`, from `compiler/lower.vl`), so each path is a straigh
 value, and the condition still runs once.
 
 A string hole is no destination: the checker seeds its value from none and leaves it, a join's tails
-included, at its own type (`callFtyArgAssign`). An instance builds a literal at its destination, so
-one that is the whole hole is exempted there (`widenPlanOf`). Two values still take a destination: a
-join whose type is a union of number types, and an assignment's.
+included, at its own type (`callFtyArgAssign`), a radix tree among those tails at its pattern (`holeJoinSettle`). An instance builds a literal at its destination, so
+one that is the whole hole is exempted there (`widenPlanOf`). A join whose type is a union
+of number types still takes a destination.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -216,14 +221,12 @@ left operand's width, which the count's spelling does not choose.
 ## Status
 
 Partial. Literals and literal-spelled trees meet the invariant at every delivery position except a
-few that round or wrap a tree at the wrong width (a `const` over arithmetic on a kept `const`, a parameter default naming one, an un-annotated `let` over a tree whose value differs by
-width, an arm beside arms of two number types, and an arm in an open function, whose one value serves a float call and an `i64` one). A tree past the `i64` range beside an `i64 | f64`
-operand wraps, a tree equal to a stored one at `i32 | i64` compares unequal, and one store does not join the width solve.
+few that round or wrap a tree at the wrong width: an arm in an open function, whose one value serves a float
+call and an `i64` one, and a returned or `break` value beside an `i32` and an `i64` one. A tree over two or more
+joins, or over a `break` join, is not read per path. One store does not join the width solve.
 The checker does not judge a zero divisor whose width an instance decides, so that division traps.
-An assignment in a string hole gives a radix literal 64 bits. A join nested in
-another is read with the outer join's arms, and a join in a string hole keeps a radix tree's exact value. A tree operand a
-float member does not hold is rounded, not refused, beside a union with an `i32` member, and a `??` default
-under an operator keeps its exact value at a union with both integers. An operand beside a hole parameter is
+A tree operand a
+float member does not hold is rounded, not refused, beside a union with an `i32` member. An operand beside a hole parameter is
 computed at 64 bits and converted in a float instance, not read as its exact value. `castConstDecide` still picks
 the width of an integer cast itself, `widenPlanOf` picks an instance's literal by its destination, and
 `immFold` computes a kept tree in the IR; each goes when the
