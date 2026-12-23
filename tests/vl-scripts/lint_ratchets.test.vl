@@ -15,7 +15,7 @@
 import { fail, it } from "std:test"
 import { Json, JsonError, parseJson } from "std:json"
 import { sort } from "std:array"
-import { endsWith, join, split, trim } from "std:str"
+import { join, split, trim } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import {
   env,
@@ -26,6 +26,7 @@ import {
   vlIn,
   writeOrFail,
 } from "../vl/support/harness"
+import { selfLint } from "../vl/support/selflint"
 
 function root(): string {
   const s = env("VL_STD")
@@ -220,11 +221,6 @@ const UNGUARDED = "sentinel-index-unguarded"
 const STRICT = "sentinel-index-strict-untested"
 const CODES = [UNGUARDED, STRICT]
 
-function num(j: Json | null): string {
-  if j is f64 { return "\{j as! i32}" }
-  return "?"
-}
-
 function sorted(xs: string[]): string {
   sort(xs, (a: string, b: string) => a < b)
   return join(xs, ",")
@@ -232,42 +228,19 @@ function sorted(xs: string[]): string {
 
 type Lint = { at: Map<string, string>, msgs: Map<string, string[]> }
 
-let selfLintWasm = ""
-function ensureSelfLint(): string {
-  if selfLintWasm != "" { return selfLintWasm }
-  selfLintWasm = built("scripts/self-lint.vl", "lint-ratchets-self-lint-bin")
-  return selfLintWasm
-}
-
-// `scripts/self-lint.vl compiler/<file>` from `dir`: per code, the sorted `line:col` list and the
+// Self-lint of `compiler/<file>` from `dir`: per code, the sorted `line:col` list and the
 // messages. The rule grades `compiler/` alone, so the fixture sits there.
 function lint(dir: string, file: string): Lint {
-  const path = "compiler/" + file
-  const r = runIn(dir, [env("VL_BIN"), "run", ensureSelfLint(), "--", path])
-  if r.code > 1 {
-    fail(
-      "self-lint " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  const all = parseJson(decodeUtf8Lossy(r.stdout))
+  const all = selfLint(dir, "compiler/" + file)
   const at: Map<string, string> = Map()
   const msgs: Map<string, string[]> = Map()
   for c in CODES {
     const hits: string[] = []
     const said: string[] = []
-    if all is Json[] {
-      for d in all {
-        const o = obj(d, "a diagnostic")
-        const f = o.get("file")
-        if !(f is string) || !(endsWith(f, "/" + path) || f == path) {
-          continue
-        }
-        const code = o.get("code")
-        if !(code is string) || code != c { continue }
-        hits.push(num(o.get("line")) + ":" + num(o.get("col")))
-        const m = o.get("message")
-        if m is string { said.push(m) }
-      }
+    for d in all {
+      if d.code != c { continue }
+      hits.push("\{d.line}:\{d.col}")
+      said.push(d.message)
     }
     at.set(c, sorted(hits))
     msgs.set(c, said)

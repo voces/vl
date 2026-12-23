@@ -42,34 +42,23 @@ const want = (what: string, got: unknown, expected: unknown) => {
   }
 };
 
-// `server.ts`'s hover ladder, verbatim in shape: each rung fires only when the
-// one before it had no answer, and all three run when the cursor is on a word
-// the checker knows nothing about.
-const hoverRequest = async (
+/** The type a hover at the position shows. */
+const hoverRequest = (
   checker: ReturnType<typeof loadWasmChecker>,
   source: string,
   read: (key: string) => string | undefined,
   line: number,
   character: number,
-): Promise<string | undefined> => {
-  const c = checker!;
-  const t = await c.hoverTypeAt(source, ENTRY_KEY, read, line, character);
-  if (t !== undefined) return t;
-  const m = await c.memberTypeAt(source, ENTRY_KEY, read, line, character);
-  if (m !== undefined) return m;
-  return await c.typeAliasAt(source, ENTRY_KEY, read, line, character);
-};
+): Promise<string | undefined> => checker!.hoverTypeAt(source, ENTRY_KEY, read, line, character);
 
 test("wasm-memo: one hover request is ONE graph check, the next query zero", { skip: ignore }, async () => {
   const c = loadWasmChecker(SEED, log)!;
   const read = readerFor(() => utilI32);
   want("a fresh checker has run nothing", c.graphCheckCount(), 0);
 
-  // The worst case the ladder has: `import` is a word, and no rung resolves it,
-  // so all three run. Before the memo this cost three whole-graph checks.
   const nothing = await hoverRequest(c, entry, read, 0, 2);
   want("hovering a keyword answers nothing", nothing, undefined);
-  want("the three-rung ladder costs one check", c.graphCheckCount(), 1);
+  want("it costs one check", c.graphCheckCount(), 1);
 
   // A second hover, ANOTHER position, same unchanged document: free.
   const r = await hoverRequest(c, entry, read, 1, 6);
@@ -190,7 +179,7 @@ test("wasm-memo: an edit then a hover is ONE graph check, not two", { skip: igno
 
 // `onSemanticTokens`'s three calls, in `server.ts`'s order. The last of them is
 // the LEXICAL slice, and it re-pushes the entry source — `lexScan` writes only
-// its own four span tables and calls `tokenize`, whose state is the lexer's own
+// its own span tables and calls `tokenize`, whose state is the lexer's own
 // scanner globals, so over the text already staged the check survives it.
 const tokensRequest = async (
   checker: ReturnType<typeof loadWasmChecker>,
@@ -200,7 +189,7 @@ const tokensRequest = async (
   const c = checker!;
   await c.tokensAt(source, ENTRY_KEY, read);
   await c.memberTokensAt(source, ENTRY_KEY, read);
-  return c.lexicalTokensAt(source);
+  return c.tokens(source);
 };
 
 test("wasm-memo: the whole keystroke burst is ONE graph check", { skip: ignore }, async () => {
@@ -231,13 +220,13 @@ test("wasm-memo: a lexical scan keeps the check only over the text already stage
   want("one check", c.graphCheckCount(), 1);
 
   // SAME text: free, and still right.
-  c.lexicalTokensAt(entry);
+  c.tokens(entry);
   want("`r` after a lexical scan of the same text", await hoverRequest(c, entry, read, 1, 6), "i32");
   want("which cost nothing", c.graphCheckCount(), 1);
 
   // ANOTHER text: the instance now holds a program the memo does not describe,
   // so the staging must be gone — the answer has to be re-earned, not reused.
-  c.lexicalTokensAt("const q = 2\nprint(q)\n");
+  c.tokens("const q = 2\nprint(q)\n");
   want("`r` after a lexical scan of another text", await hoverRequest(c, entry, read, 1, 6), "i32");
   want("which cost a re-check", c.graphCheckCount(), 2);
 
@@ -324,12 +313,11 @@ test("wasm-memo: a parse-only pass re-stages the source, and the answer holds", 
   want("`r` after a surface scan", await hoverRequest(c, entry, read, 1, 6), "i32");
 });
 
-test("wasm-memo: the highlight pair (references + definition) is one check", { skip: ignore }, async () => {
+test("wasm-memo: a references and definition pair is one check", { skip: ignore }, async () => {
   const c = loadWasmChecker(SEED, log)!;
   const read = readerFor(() => utilI32);
-  // `onDocumentHighlight` asks both at the same cursor over the same text.
   const refs = await c.referencesAt(entry, ENTRY_KEY, read, 1, 6, true);
-  const decl = await c.definitionAt(entry, ENTRY_KEY, read, 1, 6);
+  const decl = await c.definitionSiteAt(entry, ENTRY_KEY, read, 1, 6);
   want("both occurrences of `r`", refs.length, 2);
   if (decl === undefined) throw new Error("want a declaration span for `r`, got undefined");
   want("the pair costs one graph check", c.graphCheckCount(), 1);

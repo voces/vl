@@ -20,10 +20,9 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
   }
 };
 
-// ---- kill-TS: inlay hints off the self-hosted checker -----------------------
+// ---- inlay hints off the self-hosted checker -----------------------
 // `wasmChecker.inlayHintsAt` supplies the inferred types + name-end positions;
-// `inlayHintsFromWasm` applies the same source-scan annotation/range filters as
-// the TS path. Seed-gated; self-ignores when the seed is absent.
+// `inlayHintsFromWasm` drops the annotated ones and those outside the range. Seed-gated; self-ignores when the seed is absent.
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -36,7 +35,7 @@ test("wasm-inlay: value + function-return hints, annotated suppressed", { skip: 
   // annotated (suppressed), `s` inferred (hint).
   const src = "let x = 1 + 2\nfunction add(a: i32, b: i32) {\n  return a + b\n}\nlet s = \"hi\"\n";
   const candidates = await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings);
-  const hints = inlayHintsFromWasm(candidates, undefined, src);
+  const hints = inlayHintsFromWasm(candidates, undefined, checker.tokens(src));
   const labels = hints.map((h) => h.label).sort();
   // `: i32` for `x`, `: i32` for the `add` return, `: string` for `s` — the two
   // annotated params produce no hint.
@@ -47,6 +46,20 @@ test("wasm-inlay: value + function-return hints, annotated suppressed", { skip: 
   assertEquals(ret.char, "function add(a: i32, b: i32)".length, "return hint after `)`");
 });
 
+test("wasm-inlay: a return hint sits after the parameter list, whatever a default or comment holds", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, () => {})!;
+  const rows: [string, number[][]][] = [
+    ['function f(a: string = ")", b: i32 = 1) { return b }\n', [[0, 39]]],
+    ["function f(\n  a: i32, // )\n  b: i32,\n) { return b }\n", [[3, 1]]],
+    ["function f(a: (i32) => i32, b: i32): i32 { return b }\n", []],
+  ];
+  for (const [src, want] of rows) {
+    const candidates = await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings);
+    const hints = inlayHintsFromWasm(candidates, undefined, checker.tokens(src));
+    assertEquals(hints.map((h) => [h.line, h.char]), want, src);
+  }
+});
+
 test("wasm-inlay: a range filters the native hints", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const src = "let a = 1\nlet b = 2\nlet c = 3\n";
@@ -54,7 +67,7 @@ test("wasm-inlay: a range filters the native hints", { skip: ignore }, async () 
   const ranged = inlayHintsFromWasm(candidates, {
     start: { line: 1, character: 0 },
     end: { line: 1, character: 100 },
-  }, src);
+  }, checker.tokens(src));
   assertEquals(ranged.map((h) => h.line), [1], "only the line-1 hint survives the range");
 });
 
@@ -86,7 +99,7 @@ export const TAU: f64 = 6.28318
     "main.vl",
     (key) => files[key],
   );
-  const hints = inlayHintsFromWasm(candidates, undefined, main);
+  const hints = inlayHintsFromWasm(candidates, undefined, checker.tokens(main));
   // The ONLY unannotated decl in main.vl is `let r` (inferred `i32`). `mathx`'s
   // params/returns/`TAU` are in module 1 and must not appear.
   assertEquals(
@@ -103,7 +116,7 @@ test("wasm-inlay: a function called only as a statement shows its inferred retur
   const checker = loadWasmChecker(SEED, () => {})!;
   const src = 'function greet(n: string) {\n  print(n)\n  return "hi " + n\n}\ngreet("a")\n';
   const candidates = await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings);
-  const hints = inlayHintsFromWasm(candidates, undefined, src);
+  const hints = inlayHintsFromWasm(candidates, undefined, checker.tokens(src));
   assertEquals(hints.map((h) => h.label), [": string"], "statement-only function's return inlay");
   const hover = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 9);
   assertEquals(hover, "(n: string) => string", "statement-only function's hover");

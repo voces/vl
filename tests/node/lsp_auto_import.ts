@@ -1,22 +1,20 @@
 // std auto-import completions (LSP): a std-module export that is NOT in scope
 // is offered as a completion whose accept ALSO rewrites the import statement
 // (`additionalTextEdits`), placed where `vl fmt` keeps it (fmt sorts a
-// statement's specifiers alphabetically). Pure-helper tests for
-// `importInsertionEdit` / `stdAutoImportCompletions` (`lsp/src/typeFeatures.ts`)
-// plus seed-backed checks: the real formatter spelling, and the native
-// `scopeAt` module filter these items depend on (dep-module bindings no longer
-// leak into entry completions — only the entry's own bindings + its imports).
+// statement's specifiers alphabetically). Tests `importInsertionEdit` and
+// `stdAutoImportCompletions` (`lsp/src/typeFeatures.ts`), plus the `scopeAt` module filter
+// these items depend on: only the entry's own bindings and its imports are in its scope.
 //
 // Run: node --test tests/node/lsp_auto_import.ts
 
 import { test } from "node:test";
-import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { file, seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 import {
   importInsertionEdit,
   stdAutoImportCompletions,
   type StdExportCandidate,
 } from "../../lsp/src/typeFeatures.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { makeWorkspaceReader } from "../../lsp/src/moduleGraph.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 
@@ -26,9 +24,9 @@ const assert = (cond: boolean, msg: string): void => {
 
 // ---- importInsertionEdit: merge into an existing import ----------------------
 
-test("auto-import: merges into an existing import, alphabetically (fallback)", () => {
+test("auto-import: merges into an existing import, alphabetically", { skip: SEED_SKIP }, () => {
   const src = 'import { it } from "std:test"\n\nit("x", () => {})\n';
-  const edit = importInsertionEdit(src, "std:test", "expect");
+  const edit = importInsertionEdit(file(src), "std:test", "expect");
   if (edit === undefined) throw new Error("expected an edit");
   assert(
     edit.newText === 'import { expect, it } from "std:test"',
@@ -45,40 +43,22 @@ test("auto-import: merges into an existing import, alphabetically (fallback)", (
   );
 });
 
-test("auto-import: the formatter spells the merged statement when supplied", () => {
-  const src = 'import { it } from "std:test"\n';
-  const seen: string[] = [];
-  const edit = importInsertionEdit(src, "std:test", "expect", (stmt) => {
-    seen.push(stmt);
-    return 'import { expect, it } from "std:test"\n';
-  });
-  assert(edit !== undefined, "expected an edit");
-  assert(
-    edit!.newText === 'import { expect, it } from "std:test"',
-    `formatter output (trimmed) wins; got ${JSON.stringify(edit!.newText)}`,
-  );
-  assert(
-    seen.length === 1 && seen[0].includes("expect") && seen[0].includes("it"),
-    `formatter must see the merged statement; got ${JSON.stringify(seen)}`,
-  );
-});
-
-test("auto-import: a name already imported (plain or alias source) yields no edit", () => {
+test("auto-import: a name already imported (plain or alias source) yields no edit", { skip: SEED_SKIP }, () => {
   const plain = 'import { expect, it } from "std:test"\n';
   assert(
-    importInsertionEdit(plain, "std:test", "expect") === undefined,
+    importInsertionEdit(file(plain), "std:test", "expect") === undefined,
     "plain: already imported",
   );
   const aliased = 'import { expect as check } from "std:test"\n';
   assert(
-    importInsertionEdit(aliased, "std:test", "expect") === undefined,
+    importInsertionEdit(file(aliased), "std:test", "expect") === undefined,
     "alias source: already imported",
   );
 });
 
-test("auto-import: a multi-line import statement is replaced whole", () => {
+test("auto-import: a multi-line import statement is replaced whole", { skip: SEED_SKIP }, () => {
   const src = 'import {\n  it,\n  describe,\n} from "std:test"\nprint(1)\n';
-  const edit = importInsertionEdit(src, "std:test", "expect");
+  const edit = importInsertionEdit(file(src), "std:test", "expect");
   if (edit === undefined) throw new Error("expected an edit");
   assert(
     edit.newText === 'import { describe, expect, it } from "std:test"',
@@ -92,9 +72,9 @@ test("auto-import: a multi-line import statement is replaced whole", () => {
 
 // ---- importInsertionEdit: a fresh statement ----------------------------------
 
-test("auto-import: a new import lands after the last existing import", () => {
+test("auto-import: a new import lands after the last existing import", { skip: SEED_SKIP }, () => {
   const src = 'import { trim } from "std:str"\nimport { it } from "std:test"\n\nit("x", () => {})\n';
-  const edit = importInsertionEdit(src, "std:fmt", "pad");
+  const edit = importInsertionEdit(file(src), "std:fmt", "pad");
   if (edit === undefined) throw new Error("expected an edit");
   assert(
     edit.newText === 'import { pad } from "std:fmt"\n' &&
@@ -104,9 +84,9 @@ test("auto-import: a new import lands after the last existing import", () => {
   );
 });
 
-test("auto-import: a file with no imports gets one at the very top", () => {
+test("auto-import: a file with no imports gets one at the very top", { skip: SEED_SKIP }, () => {
   const src = 'print("hi")\n';
-  const edit = importInsertionEdit(src, "std:test", "it");
+  const edit = importInsertionEdit(file(src), "std:test", "it");
   if (edit === undefined) throw new Error("expected an edit");
   // The insertion lands directly above a statement, so it carries the blank
   // line fmt guarantees between the import block and the first statement.
@@ -117,11 +97,11 @@ test("auto-import: a file with no imports gets one at the very top", () => {
   );
 });
 
-test("auto-import: a new import directly above a statement carries the blank line", () => {
+test("auto-import: a new import directly above a statement carries the blank line", { skip: SEED_SKIP }, () => {
   // No blank after the import block (pre-fmt source): the inserted line lands
   // above `it(...)`, so it must bring the blank line with it to stay fmt-stable.
   const src = 'import { it } from "std:test"\nit("x", () => {})\n';
-  const edit = importInsertionEdit(src, "std:fmt", "pad");
+  const edit = importInsertionEdit(file(src), "std:fmt", "pad");
   if (edit === undefined) throw new Error("expected an edit");
   assert(
     edit.newText === 'import { pad } from "std:fmt"\n\n' &&
@@ -144,9 +124,9 @@ const CANDIDATES = new Map<string, StdExportCandidate[]>([
   ]],
 ]);
 
-test("auto-import completions: skips in-scope names, carries module + edit", () => {
+test("auto-import completions: skips in-scope names, carries module + edit", { skip: SEED_SKIP }, () => {
   const src = 'import { it } from "std:test"\n\nit("x", () => {})\n';
-  const items = stdAutoImportCompletions(src, CANDIDATES, (n) => n === "it");
+  const items = stdAutoImportCompletions(file(src), CANDIDATES, (n) => n === "it");
   const names = items.map((c) => c.name).sort();
   assert(
     names.join(",") === "expect,trim",
@@ -181,9 +161,9 @@ const REEXPORT_CANDIDATES = new Map<string, StdExportCandidate[]>([
   ["std:str", [{ name: "join", kind: "function", detail: "(string[], string) => string" }]],
 ]);
 
-test("auto-import: with neither module imported, the DECLARING module wins", () => {
+test("auto-import: with neither module imported, the DECLARING module wins", { skip: SEED_SKIP }, () => {
   const src = 'const s = join(["a"], ",")\n';
-  const items = stdAutoImportCompletions(src, REEXPORT_CANDIDATES, () => false);
+  const items = stdAutoImportCompletions(file(src), REEXPORT_CANDIDATES, () => false);
   assert(items.length === 1, `one offer for one name; got ${items.length}`);
   assert(
     items[0].description === "std:str",
@@ -191,9 +171,9 @@ test("auto-import: with neither module imported, the DECLARING module wins", () 
   );
 });
 
-test("auto-import: the module the file already imports wins over the declarer", () => {
+test("auto-import: the module the file already imports wins over the declarer", { skip: SEED_SKIP }, () => {
   const src = 'import { toString } from "std:fmt"\n\nconst s = join(["a"], ",")\n';
-  const items = stdAutoImportCompletions(src, REEXPORT_CANDIDATES, () => false);
+  const items = stdAutoImportCompletions(file(src), REEXPORT_CANDIDATES, () => false);
   assert(
     items[0].description === "std:fmt",
     `the already-imported re-exporter wins; got ${items[0].description}`,
@@ -207,11 +187,11 @@ test("auto-import: the module the file already imports wins over the declarer", 
   );
 });
 
-test("auto-import: a re-exporter is offered when it is the only provider", () => {
+test("auto-import: a re-exporter is offered when it is the only provider", { skip: SEED_SKIP }, () => {
   const only = new Map<string, StdExportCandidate[]>([
     ["std:args", [{ name: "Utf8Error", kind: "function", origin: "std:utf8" }]],
   ]);
-  const items = stdAutoImportCompletions("const x = 1\n", only, () => false);
+  const items = stdAutoImportCompletions(file("const x = 1\n"), only, () => false);
   assert(
     items.length === 1 && items[0].description === "std:args",
     `a re-export with no declarer in the map is still offered; got ${
@@ -222,27 +202,8 @@ test("auto-import: a re-exporter is offered when it is the only provider", () =>
 
 // ---- seed-backed: real formatter spelling + the native scopeAt filter --------
 
-const SEED = COMPILER;
-const seedExists = !SEED_SKIP;
-const ignore = !seedExists;
-
-test("auto-import: the seed's formatter sorts the merged specifiers", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
-  const src = 'import { it } from "std:test"\n\nit("x", () => {})\n';
-  const edit = importInsertionEdit(
-    src,
-    "std:test",
-    "expect",
-    (stmt) => checker.formatSrc?.(stmt),
-  );
-  if (edit === undefined) throw new Error("expected an edit");
-  if (edit.newText !== 'import { expect, it } from "std:test"') {
-    throw new Error(`fmt spelling; got ${JSON.stringify(edit.newText)}`);
-  }
-});
-
-test("scopeAt filter: a dep module's internals and un-imported exports stay out of entry scope", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+test("scopeAt filter: a dep module's internals and un-imported exports stay out of entry scope", { skip: SEED_SKIP }, async () => {
+  const checker = seedChecker();
   const reader = makeWorkspaceReader({ get: () => undefined }, () => undefined, () => undefined);
   const entry = 'import { it } from "std:test"\n\nlet localX = 1\nit("ok", () => {\n  print(localX)\n})\n';
   const scope = await checker.scopeAt(entry, "/proj/main.vl", reader, 4, 2);
@@ -268,8 +229,8 @@ test("scopeAt filter: a dep module's internals and un-imported exports stay out 
 // precisely so a caller of `programArgs` needs no second import, and the editor
 // never offered it — 86 of 86 files in the first external consumer import it
 // from `std:utf8` instead (glean VL-002, survey §3.5).
-test("auto-import: a file importing std:args is offered Utf8Error from std:args", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+test("auto-import: a file importing std:args is offered Utf8Error from std:args", { skip: SEED_SKIP }, () => {
+  const checker = seedChecker();
   const stdExports = new Map<string, StdExportCandidate[]>();
   for (const key of Object.keys(STD_SOURCES)) {
     stdExports.set(
@@ -285,12 +246,7 @@ test("auto-import: a file importing std:args is offered Utf8Error from std:args"
     "\n" +
     "const a = programArgs()\n" +
     "if a is Utf8Error { print(a.at) }\n";
-  const items = stdAutoImportCompletions(
-    src,
-    stdExports,
-    () => false,
-    (stmt) => checker.formatSrc?.(stmt),
-  );
+  const items = stdAutoImportCompletions(file(src), stdExports, () => false);
   const item = items.find((c) => c.name === "Utf8Error");
   if (item === undefined) {
     throw new Error("Utf8Error must be offered");

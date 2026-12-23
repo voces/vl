@@ -2,11 +2,13 @@
 // Kind: harness
 // Siblings: scripts/lint-self.sh
 //
-//     vl run scripts/self-lint.vl -- [--root <dir>] [--skip-imports] [--json] <target>...
+//     vl run scripts/self-lint.vl -- [--root <dir>] [--facts <dir>] [--skip-imports] [--json] <target>...
 //
 // Walks the target files/directories (plus relative imports unless `--skip-imports`), stages
 // module-graph facts for sentinel-index and kind-ladder rules, runs all VL-repo-internal rules
-// from scripts/self-lint-rules.vl, and emits a `vl check --json`-compatible finding array.
+// from scripts/self-lint-rules.vl, and emits a `vl check --json`-compatible finding array. The
+// closed sets, node fields and passes those rules know are read from `<dir>/compiler/` of
+// `--facts`, by default the `--root`.
 
 import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
@@ -15,29 +17,18 @@ import { stderr, stdout } from "std:io"
 import { IoError, listDir, readTextFile, stat } from "std:fs"
 import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
 import { sort } from "std:array"
-import { toString } from "std:fmt"
 import {
+  ReaderScan,
+  emptyReaderScan,
   lintFnGlobalsOf,
   lintHoleFieldsOf,
   lintMapGlobalsOf,
   lintReaderScanOf,
   lintReadersOf,
-  lintScopeReadsGraph,
-  lintSetGraphHoles,
-  lintSetImportedFns,
-  lintSetImportedMaps,
-  lintSetImportedReaders,
-  lintSetPath,
-  lintSetSource,
-  selfLintCodeAt,
-  selfLintColAt,
-  selfLintCount,
-  selfLintEndAt,
-  selfLintLineAt,
-  selfLintMsgAt,
+  scaIsCompiler,
   selfLintRun,
-  selfLintSevAt,
 } from "./self-lint-rules"
+import { CompilerFacts, compilerFacts } from "./lib/ladder-walk"
 
 function isIdChar(c: i32): boolean {
   return (c >= 'a' && c <= 'z')
@@ -138,8 +129,8 @@ function parseSpecImports(
   while i < lines.length {
     const raw = lines[i]
     const trimmed = trim(raw)
-    const isExp = startsWith(trimmed, "export ")
-    if (startsWith(trimmed, "import ") || isExp) && trimmed.includes("{") {
+    const isExp = startsWith(trimmed, "export {")
+    if isExp || startsWith(trimmed, "import {") {
       let stmt = trimmed
       while !stmt.includes("from ") && i + 1 < lines.length {
         i = i + 1
@@ -205,17 +196,18 @@ function scopeKeyOf(root: string, key: string): string {
 
 function main(args: string[]): i32 {
   let root = "."
+  let factsRoot = ""
   let skipImports = false
   const targets: string[] = []
   let i = 0
   while i < args.length {
     const a = args[i]
-    if a == "--root" {
+    if a == "--root" || a == "--facts" {
       if i + 1 >= args.length {
-        stderr.writeLine("self-lint: --root requires a path")
+        stderr.writeLine("self-lint: \{a} requires a path")
         return 2
       }
-      root = args[i + 1]
+      if a == "--root" { root = args[i + 1] } else { factsRoot = args[i + 1] }
       i = i + 2
     } else if a == "--skip-imports" {
       skipImports = true
@@ -232,7 +224,7 @@ function main(args: string[]): i32 {
   }
   if targets.length == 0 {
     stderr.writeLine(
-      "usage: vl run scripts/self-lint.vl -- [--root <dir>] [--skip-imports] [--json] <target>...",
+      "usage: vl run scripts/self-lint.vl -- [--root <dir>] [--facts <dir>] [--skip-imports] [--json] <target>...",
     )
     return 2
   }
@@ -290,16 +282,24 @@ function main(args: string[]): i32 {
 
   let needsGraph = false
   for sc in modScopes {
-    if lintScopeReadsGraph(sc) { needsGraph = true }
+    if scaIsCompiler(sc) { needsGraph = true }
   }
+  if factsRoot == "" { factsRoot = root }
 
   const ilMaps: {[string]: i32}[] = []
   const ilFns: {[string]: i32}[] = []
   const ilReaders: {[string]: i32}[] = []
-  const ilScanOf: i32[] = []
+  const scans: ReaderScan[] = []
   const ilHoles: {[string]: i32} = Map()
 
+  let facts: CompilerFacts = {
+    sets: [],
+    fieldSets: Map(),
+    nodeFields: Map(),
+    passes: [],
+  }
   if needsGraph {
+    facts = compilerFacts("self-lint", factsRoot)
     const ownMaps: {[string]: i32}[] = []
     const ownFns: {[string]: i32}[] = []
     const ownReaders: {[string]: i32}[] = []
@@ -312,7 +312,7 @@ function main(args: string[]): i32 {
       ilFns.push(Map())
       ilReaders.push(Map())
       ownReaders.push(Map())
-      ilScanOf.push(lintReaderScanOf(modSrcs[m], -1))
+      scans.push(lintReaderScanOf(modSrcs[m]))
       stale.push(true)
       const h = lintHoleFieldsOf(modSrcs[m])
       for f in h.keys() {
@@ -356,7 +356,7 @@ function main(args: string[]): i32 {
       m = 0
       while m < modKeys.length {
         if stale[m] {
-          ownReaders[m] = lintReadersOf(ilScanOf[m], ilReaders[m])
+          ownReaders[m] = lintReadersOf(scans[m], ilReaders[m])
           stale[m] = false
         }
         m = m + 1
@@ -381,30 +381,23 @@ function main(args: string[]): i32 {
   while m < modKeys.length {
     const src = modSrcs[m]
     const srcLines = split(src, "\n")
-    lintSetSource(src)
-    lintSetPath(modScopes[m])
-    if needsGraph {
-      lintSetImportedMaps(ilMaps[m])
-      lintSetImportedFns(ilFns[m])
-      lintSetGraphHoles(ilHoles)
-      lintSetImportedReaders(ilReaders[m], ilScanOf[m])
-    } else {
-      lintSetImportedMaps(Map())
-      lintSetImportedFns(Map())
-      lintSetGraphHoles(Map())
-      lintSetImportedReaders(Map(), -1)
-    }
-    selfLintRun()
-    let k = 0
-    while k < selfLintCount() {
-      const ln = selfLintLineAt(k)
-      const col = selfLintColAt(k)
-      let endc = selfLintEndAt(k)
-      if endc < col + 1 { endc = col + 1 }
-      const text = if ln >= 1 && ln <= srcLines.length { srcLines[ln - 1] } else { "" }
-      const item = "{\"file\":\"\{jsonEsc(modKeys[m])}\",\"severity\":\"\{jsonEsc(selfLintSevAt(k))}\",\"stage\":\"lint\",\"code\":\"\{jsonEsc(selfLintCodeAt(k))}\",\"line\":\{toString(ln)},\"col\":\{toString(col + 1)},\"endCol\":\{toString(endc + 1)},\"message\":\"\{jsonEsc(selfLintMsgAt(k))}\",\"text\":\"\{jsonEsc(text)}\"}"
-      jsonItems.push(item)
-      k = k + 1
+    const found = selfLintRun(
+      {
+        src: src,
+        path: modScopes[m],
+        maps: if needsGraph { ilMaps[m] } else { Map() },
+        fns: if needsGraph { ilFns[m] } else { Map() },
+        readers: if needsGraph { ilReaders[m] } else { Map() },
+        scan: if needsGraph { scans[m] } else { emptyReaderScan() },
+        holes: ilHoles,
+      },
+      facts,
+    )
+    for f in found {
+      const text = if f.line <= srcLines.length { srcLines[f.line - 1] } else { "" }
+      jsonItems.push(
+        "{\"file\":\"\{jsonEsc(modKeys[m])}\",\"severity\":\"\{f.sev}\",\"stage\":\"lint\",\"code\":\"\{f.code}\",\"line\":\{f.line},\"col\":\{f.col + 1},\"endCol\":\{f.end + 1},\"message\":\"\{jsonEsc(f.msg)}\",\"text\":\"\{jsonEsc(text)}\"}",
+      )
     }
     m = m + 1
   }

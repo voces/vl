@@ -2,26 +2,32 @@
 //
 // Pinned here, per fixture at `-O`, by OUTPUT: every optimized module prints the fixture's
 // `@log` lines, because an index that shifted wrongly can still validate. `-O3` changes only
-// binaryen's passes after the step, so it rebuilds only the `melts` kinds, whose allocation
-// count is binaryen's to keep. Whether the step flattened a list is whether it wrote
-// `$VL_OPT_FLAT_DUMP`. And per fixture kind:
+// binaryen's passes, so it rebuilds only the `melts` kinds, whose allocation count is
+// binaryen's to keep. A boxed list is an array of references in the module's types. And per
+// fixture kind:
 //
-// * `melts`: `struct.new` sites left in function bodies equal the fixture's `@allocs`, and its
-//   CONTROL, the same rung with the step off (`$VL_OPT_NO_FLAT`), has more;
-// * `grid`: every list op, in a list the step flattens;
-// * `kept`: a disqualifier (a null element, a written field, a `filled` list) or the cost rule
-//   (a list read far more than it is written, or one whose elements are held whole or passed to
-//   a function taking them as a shorter record) leaves every list boxed;
-// * `stable`: an export hands JS the list: flattened by default, kept under `--stable-layout`.
+// * `melts`: no list is boxed, and `struct.new` sites left in function bodies equal the
+//   fixture's `@allocs`;
+// * `flat`: no list is boxed;
+// * `grid`: every list op, two lists of `f64` records among them flat;
+// * `kept`: a disqualifier (a null element, a written field, a `filled` list, an exported list) or
+//   the cost rule (a list read far more than it is written, or one whose elements are held whole
+//   or passed to a function taking them as a shorter record) leaves the list boxed.
 
 import { fail, it } from "std:test"
-import { pathExists } from "std:fs"
-import { EnvOverride } from "std:process"
 import { split, startsWith } from "std:str"
-import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { scratchDir } from "../vl/support/harness"
 import { count } from "./support/dis"
-import { listAfter, same, show } from "./support/calls"
-import { NO_CHUNK, logsOf, readText, root, vlRun } from "./support/release"
+import { same, show } from "./support/calls"
+import {
+  NO_CHUNK,
+  boxedLists,
+  logsOf,
+  readText,
+  root,
+  vlRun,
+  watOf,
+} from "./support/release"
 
 const DIR = root() + "/tests/fixtures/opt-inline"
 
@@ -33,10 +39,11 @@ const FIXTURES: Fixture[] = [
   { name: "flat-kept-prefix-param", kind: "kept" },
   { name: "flat-kept-walked", kind: "kept" },
   { name: "flat-grid", kind: "grid" },
+  { name: "flat-field-orders", kind: "flat" },
   { name: "flat-kept-nullable", kind: "kept" },
   { name: "flat-kept-written", kind: "kept" },
   { name: "flat-kept-filled", kind: "kept" },
-  { name: "flat-stable-export", kind: "stable" },
+  { name: "flat-kept-export", kind: "kept" },
   { name: "flat-costly", kind: "kept" },
   { name: "flat-costly-unscalarized", kind: "kept" },
   { name: "flat-costly-self-copy", kind: "kept" },
@@ -72,25 +79,6 @@ function allocsOf(src: string): i32 {
   return -1
 }
 
-function features(): string[] {
-  return listAfter(
-    readText(root() + "/compiler/cli_build.vl"),
-    "const BINARYEN_FEATURES = [",
-  )
-}
-
-function exists(path: string): boolean {
-  const e = pathExists(path)
-  return e is boolean && e
-}
-
-function set(name: string, value: string): EnvOverride {
-  return { name: name, value: value }
-}
-
-// What a build left: the module it wrote, and whether the step flattened a list.
-type Built = { out: string, flat: boolean }
-
 // Whether the unoptimized build still prints the `@log` lines, which tells a stale fixture
 // from a wrong step; asked only once an optimized module prints something else.
 function plainSays(src: string, dir: string, logs: string[]): string {
@@ -107,29 +95,14 @@ function plainSays(src: string, dir: string, logs: string[]): string {
     + " rc=\{r0.code}: the fixture is stale"
 }
 
-// One build of `fx` at `rung` under `env` and `flags`, graded by output.
-function built(
-  fx: string,
-  rung: string,
-  tag: string,
-  env: EnvOverride[],
-  flags: string[],
-): Built {
+// The text of the module `fx` builds to at `rung`, graded by its output.
+function built(fx: string, rung: string): string {
   const src = DIR + "/" + fx + ".vl"
   const logs = logsOf(readText(src))
-  const dir = scratchDir("release-inline-" + fx + rung + "-" + tag)
+  const dir = scratchDir("release-inline-" + fx + rung)
   const out = dir + "/m.wasm"
-  const dump = dir + "/flat.wasm"
-  const args = ["build", src, rung]
-  for f in flags { args.push(f) }
-  args.push("-o")
-  args.push(out)
-  const edits = [set("VL_OPT_FLAT_DUMP", dump), NO_CHUNK]
-  for e in env { edits.push(e) }
-  const b = vlRun(args, edits)
-  if b.code != 0 {
-    fail(fx + " " + rung + " " + tag + ": vl build failed: " + b.err)
-  }
+  const b = vlRun(["build", src, rung, "-o", out], [NO_CHUNK])
+  if b.code != 0 { fail(fx + " " + rung + ": vl build failed: " + b.err) }
   const r = vlRun(["run", out], [])
   const got = linesOf(r.out)
   if r.code != 0 || !same(got, logs) {
@@ -137,8 +110,6 @@ function built(
       fx
         + " "
         + rung
-        + " "
-        + tag
         + ": the optimized module prints something else\n"
         + "  want: "
         + show(logs)
@@ -150,41 +121,24 @@ function built(
         + plainSays(src, dir, logs),
     )
   }
-  return { out: out, flat: exists(dump) }
+  return watOf(out)
 }
 
-// `struct.new` sites left in a built module's function bodies.
-function countOf(b: Built): i32 {
-  const args = [b.out]
-  for f in features() { args.push(f) }
-  return allocations(mustRun(binaryen("wasm-dis"), args))
-}
-
-// The step flattens a list at both rungs, and leaves `@allocs` allocations where the build
-// without it leaves more.
+// No list is boxed at either rung, and `@allocs` allocations are left.
 function melts(fx: string) {
   const allocs = allocsOf(readText(DIR + "/" + fx + ".vl"))
   for rung in ["-O", "-O3"] {
-    const b = built(fx, rung, "step", [], [])
-    if !b.flat { fail(fx + " " + rung + ": the step flattened no list") }
-    const n = countOf(b)
-    if n != allocs {
+    const wat = built(fx, rung)
+    const n = allocations(wat)
+    if boxedLists(wat) != 0 || n != allocs {
       fail(
         fx
           + " "
           + rung
-          + ": \{n} struct.new left in function bodies, want \{allocs}: every list "
-          + "here holds its elements' fields",
+          + ": \{boxedLists(wat)} boxed lists and \{n} struct.new left in function bodies, want "
+          + "none and \{allocs}: every list here holds its elements' fields",
       )
     }
-  }
-  const off = countOf(built(fx, "-O", "off", [set("VL_OPT_NO_FLAT", "1")], []))
-  if off <= allocs {
-    fail(
-      fx
-        + ": with no list flattened \{off} struct.new are left, not more than "
-        + "with it (\{allocs}): the fixture no longer exercises the step",
-    )
   }
 }
 
@@ -193,19 +147,15 @@ for f in FIXTURES {
     "native-release: a list of never-written records is stored flat — \{f.name}",
     () => {
       if f.kind == "melts" { return melts(f.name) }
-      const flat = built(f.name, "-O", "step", [], []).flat
-      if flat != (f.kind != "kept") {
-        fail(
-          f.name
-            + (if flat { ": the step flattened a list it should keep boxed" } else { ": the step flattened no list" }),
-        )
+      const wat = built(f.name, "-O")
+      if f.kind == "kept" && boxedLists(wat) == 0 {
+        fail(f.name + ": a list that should stay boxed was stored flat")
       }
-      if f.kind == "stable"
-        && built(f.name, "-O", "stable", [], ["--stable-layout"]).flat {
-        fail(
-          f.name
-            + ": under --stable-layout the step flattened a list an export reaches",
-        )
+      if f.kind == "flat" && boxedLists(wat) != 0 {
+        fail(f.name + ": a list was boxed")
+      }
+      if f.kind == "grid" && count(wat, "(array (mut f64))") < 2 {
+        fail(f.name + ": no list of `f64` records was stored flat")
       }
     },
   )

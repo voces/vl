@@ -1,4 +1,6 @@
 import { listPushLost } from "./wasmEmit"
+import { flatRowOf } from "./ir_flat_rows"
+import { flatReadAt } from "./ir_flat_help"
 import {
   emitArrLenHeld,
   emitFail,
@@ -48,8 +50,10 @@ import {
   lbCnt,
   lbList,
   lbWrap,
+  lhBack,
   listBuildRegionOf,
   listFitGrowLenOpen,
+  listIdxStash,
   pushListBacking,
   pushListCap,
   pushListLen,
@@ -241,6 +245,7 @@ import {
   helpStrOrderFn,
   listIdxScratchBase,
   nvDstIdx,
+  rlBackIdx,
   rlRowsMinted,
   rlWrapIdx,
   sBackTy,
@@ -375,6 +380,30 @@ function lowerGet(r: RListGet): i32 {
     irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
     provenArm(r)
+    const kept = rslot >= 0
+      && rslot < rlBackIdx.length
+      && rslot < rlWrapIdx.length
+    const fr = if kept { flatRowOf(rlBackIdx[rslot]) } else { -1 }
+    const wrap = if kept { rlWrapIdx[rslot] } else { -1 }
+    if fr >= 0 && (rz >= 0 || !refViewMay(rslot)) {
+      const held = if rz >= 0 { -1 } else { listIdxWrapSlot("reflist", rslot) }
+      const ix = listIdxStash(held)
+      fbLocalGet(ix)
+      if rz >= 0 {
+        emitListIdxGuardHoisted(rz)
+      } else {
+        emitListIdxGuard(held, wrap)
+      }
+      // the guard's backing and index, which each load pushes for itself
+      fbDrop()
+      fbDrop()
+      const back = () => {
+        if rz >= 0 { return fbLocalGet(lhBack[rz]) }
+        fbLocalGet(held)
+        return fbStructGet(wrap, 0)
+      }
+      return flatReadAt(fr, r.lgSlots, back, ix, 0)
+    }
     return refListGetTail(nd, r.lgAt, fnIx, rslot, rz)
   }
   const ek = nk ?? scalarListElemKind(nd.idxArr, fnIx)

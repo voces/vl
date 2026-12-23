@@ -53,8 +53,8 @@ is the same seed the VS Code extension and `vl check`/`vl build` use.
 
 If the seed cannot be fetched or instantiated (for example, a browser without
 WasmGC), the status line says "Compiler failed to load". Run and the
-seed-backed editor features stay disabled. Folding and the Monarch grammar's
-basic colouring still work.
+seed-backed editor features stay disabled. Folding by
+indentation and the Monarch grammar's basic colouring still work.
 
 ## Editor features
 

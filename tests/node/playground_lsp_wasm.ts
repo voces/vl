@@ -163,7 +163,7 @@ lspTest("a code action's kind filter is the protocol's", async () => {
   }
 });
 
-test("playground-lsp: before a seed is wired each feature answers nothing, and folding still works", async () => {
+test("playground-lsp: before a seed is wired each feature answers nothing", async () => {
   lsp.initLsp(undefined);
   const src = "let x = 1\n";
   const p = at(0, 4);
@@ -181,7 +181,7 @@ test("playground-lsp: before a seed is wired each feature answers nothing, and f
     "queries",
   );
   assertEq(lsp.format("let x=1\n"), undefined, "format");
-  assertEq(lsp.foldingRanges("function f() {\n  return\n}\n"), [{ startLine: 0, endLine: 1 }], "folds");
+  assertEq(lsp.foldingRanges("function f() {\n  return\n}\n"), [], "folds");
 });
 
 // ── the seed gate ───────────────────────────────────────────────────────────
@@ -205,9 +205,13 @@ for (const [name, patch, words] of STALE) {
       assertEq(diags.map((d) => d.code), ["seed-abi-mismatch"], "diagnostics");
       for (const w of words) has("message", diags[0].message, w);
     }
-    assertEq(await c.definitionAt("const x = 1\nprint(x)\n", "main.vl", none, 1, 6), undefined, "definitionAt");
+    assertEq(await c.definitionSiteAt("const x = 1\nprint(x)\n", "main.vl", none, 1, 6), undefined, "definitionSiteAt");
   });
 }
+
+lspTest("folds a block once the seed is wired", () => {
+  assertEq(lsp.foldingRanges("function f() {\n  return\n}\n"), [{ startLine: 0, endLine: 1 }], "folds");
+});
 
 test("lsp-abi: the tree's own seed passes, so a clean program checks clean", { skip: SKIP }, async () => {
   assertEq(await seedChecker().check(P, "main.vl", none), [], "diagnostics");
@@ -217,6 +221,9 @@ test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
   const src = ["wasmChecker.ts", "claimFallback.ts"]
     .map((f) => readFileSync(new URL(`../../lsp/src/${f}`, import.meta.url), "utf8")).join("\n");
   const called = new Set([...src.matchAll(/\bexp\.(\w+)/g)].map((m) => m[1]));
+  // `rowText` and `textQuery` build their export names from a column's.
+  for (const [, name] of src.matchAll(/\browText\(exp, "(\w+)"/g)) called.add(`${name}Len`);
+  for (const [, name] of src.matchAll(/\btextQuery\("(\w+)"/g)) called.add(`${name}At`).add(`${name}CharAt`);
   const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n));
   assertEq(missing, [], "add to REQUIRED_EXPORTS");
 });

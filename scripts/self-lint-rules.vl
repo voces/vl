@@ -1,10 +1,11 @@
-// Repo-internal lint rules for the VL source tree, extracted from compiler/lint.vl so
+// Repo-internal lint rules for the VL source tree, kept out of compiler/lint.vl so
 // user-facing `vl check` never enforces VL-repo policy on external projects.
 // Kind: lib
 // Siblings: scripts/lib/common.vl
 
 import { includes } from "std:array"
 import { join } from "std:str"
+import { CompilerFacts } from "./lib/ladder-walk"
 
 function isDigit(c: i32): boolean { return c >= '0' && c <= '9' }
 
@@ -15,40 +16,23 @@ function isIdPart(c: i32): boolean {
     || c == '_'
 }
 
-function strListHas(xs: string[], s: string): boolean { return includes(xs, s) }
-
-function strContains(s: string, sub: string): boolean { return s.includes(sub) }
-
 function capIsBound(bound: {[string]: i32}, name: string): boolean {
   return (bound[name] ?? 0) == 1
 }
 
-// ── diagnostic sink ──────────────────────────────────────────────────────────
+// ── one module's run ─────────────────────────────────────────────────────────
 
-let lintCodes: string[] = []
-let lintMsgs: string[] = []
-let lintSevs: string[] = []
-let lintLines: i32[] = []
-let lintCols: i32[] = []
-let lintEnds: i32[] = []
-
-export function selfLintReset(): i32 {
-  lintCodes = []
-  lintMsgs = []
-  lintSevs = []
-  lintLines = []
-  lintCols = []
-  lintEnds = []
-  return 0
+// A finding: a 1-based line and the 0-based columns `[col, end)` it covers.
+export type Finding = {
+  code: string,
+  msg: string,
+  sev: string,
+  line: i32,
+  col: i32,
+  end: i32,
 }
 
-export function selfLintCount(): i32 { return lintCodes.length }
-export function selfLintCodeAt(i: i32): string { return lintCodes[i] }
-export function selfLintMsgAt(i: i32): string { return lintMsgs[i] }
-export function selfLintSevAt(i: i32): string { return lintSevs[i] }
-export function selfLintLineAt(i: i32): i32 { return lintLines[i] }
-export function selfLintColAt(i: i32): i32 { return lintCols[i] }
-export function selfLintEndAt(i: i32): i32 { return lintEnds[i] }
+let findings: Finding[] = []
 
 function lintEmitAtSpan(
   code: string,
@@ -57,20 +41,83 @@ function lintEmitAtSpan(
   ln: i32,
   co: i32,
   endCo: i32,
-): i32 {
-  lintCodes.push(code)
-  lintMsgs.push(msg)
-  lintSevs.push(sev)
-  lintLines.push(ln)
-  lintCols.push(co)
-  let e = endCo
-  if e < co + 1 { e = co + 1 }
-  lintEnds.push(e)
-  return 0
+) {
+  const end = if endCo < co + 1 { co + 1 } else { endCo }
+  findings.push({ code: code, msg: msg, sev: sev, line: ln, col: co, end: end })
 }
 
-// ── std-intrinsic-wrapper (source-text pass) ─────────────────────────────────
+// A module to lint: its source, its path from the checkout root ("" outside it, which no rule
+// grades), and what one module's text cannot say: which import locals bind another module's map
+// global, function or -1 reader, its reader scan, and the hole fields of the whole graph.
+export type LintModule = {
+  src: string,
+  path: string,
+  maps: {[string]: i32},
+  fns: {[string]: i32},
+  readers: {[string]: i32},
+  scan: ReaderScan,
+  holes: {[string]: i32},
+}
 
+// The module being linted, and the compiler's own declarations the rules read.
+let txSource = ""
+let scaRunPath = ""
+let klImportedFns: {[string]: i32} = Map()
+let siImportedMaps: {[string]: i32} = Map()
+let siGraphHoles: {[string]: i32} = Map()
+let siFnReader: i32[] = []
+let facts: CompilerFacts = {
+  sets: [],
+  fieldSets: Map(),
+  nodeFields: Map(),
+  passes: [],
+}
+
+// Every finding in `m`. `about` is empty in a run with no module under `compiler/`.
+export function selfLintRun(m: LintModule, about: CompilerFacts): Finding[] {
+  findings = []
+  txSource = m.src
+  scaRunPath = m.path
+  klImportedFns = m.fns
+  siImportedMaps = m.maps
+  siGraphHoles = m.holes
+  facts = about
+  klEnsureIndex(m.src)
+  if scaIsStd(m.path) {
+    stdIntrinsicLint()
+    arenaScanLint()
+    stdCommentAudience()
+  }
+  if scaIsCompiler(m.path) {
+    siFnReader = siCloseReaders(m.scan, m.readers)
+    arenaSlotWriteLint()
+    arenaScanLint()
+    kindLadderLint()
+    sentinelIndexLint()
+    literalByteWriteLint()
+    compilerInterpLint()
+    arenaWriteLint()
+    walkLimitLint()
+    commentBudget()
+  }
+  return findings
+}
+
+// Whether `p` names a VL std module: the `std:` key the graph walk hands over, or a
+// target rooted at `std/`, which is how `lint-self.sh`'s `vl check std/` names each
+// file. Prefix-only: `scripts/self-lint.vl` hands over checkout-relative paths.
+function scaIsStd(p: string): boolean {
+  const b = p.length
+  return txAt(p, 0, b, "std/") || txAt(p, 0, b, "std:")
+}
+
+// Whether `p` names a file under `compiler/`: the tree that becomes the seed, and the only one
+// whose rules read the module graph and the compiler's declarations.
+export function scaIsCompiler(p: string): boolean {
+  return txAt(p, 0, p.length, "compiler/")
+}
+
+// ── std-intrinsic-wrapper ────────────────────────────────────────────────────
 const stdFloor = [
   "args",
   "array:filled",
@@ -99,236 +146,101 @@ function stdModuleOf(p: string): string {
   return m
 }
 
-function stdIntrinsicLint(): i32 {
+function stdIntrinsicLint() {
   const m = stdModuleOf(scaRunPath)
-  if m == "" || strListHas(stdFloor, m) { return 0 }
+  if m == "" || includes(stdFloor, m) { return }
   const s = txSource
-  klEnsureIndex(s)
-  klIndexFns(s)
-  let fi = 0
-  let ln = 0
-  while ln < klLnStart.length {
-    const a = klLnStart[ln]
-    const b = klLnEnd[ln]
-    while fi < klFnHi.length && klFnHi[fi] < ln { fi = fi + 1 }
-    let fnName = ""
-    if fi < klFnLo.length && ln >= klFnLo[fi] && ln <= klFnHi[fi] {
-      fnName = klFnName[fi]
+  scanCode((ln: i32, a: i32, e: i32, i: i32): i32 => {
+    if !txAt(s, i, e, "__") || txWordAt(s, i - 1, e) { return i + 1 }
+    const end = txIdentEnd(s, i, e)
+    const nm = s.slice(i, end)
+    const open = klIndentEnd(s, end, e)
+    if nm.length < 5
+      || nm == "__trap__"
+      || !txAt(s, end - 2, e, "__")
+      || txCharOr(s, open, e) != '('
+      || includes(stdFloor, "\{m}:\{fnNameAt(ln)}") {
+      return end
     }
-    let i = a
-    while i < b {
-      const c = s[i]
-      if c == '/' && i + 1 < b && s[i + 1] == '/' { break }
-      if c == '"' || c == '\'' || c == '`' {
-        i = klSkipLit(s, i, b)
-        continue
-      }
-      if c == '_' && i + 1 < b && s[i + 1] == '_' && !txWordAt(s, i - 1, b) {
-        let e = i + 2
-        while e < b && isIdPart(s[e]) { e = e + 1 }
-        const nm = s.slice(i, e)
-        if nm.length >= 5
-          && nm != "__trap__"
-          && txAt(nm, nm.length - 2, nm.length, "__") {
-          let k = e
-          while k < b && (s[k] == ' ' || s[k] == '\t') { k = k + 1 }
-          if k < b && s[k] == '(' {
-            const host = "\{m}:\{fnName}"
-            if !strListHas(stdFloor, host) {
-              let endPos = k + 1
-              let depth = 1
-              while endPos < b && depth > 0 {
-                const cc = s[endPos]
-                if cc == '"' || cc == '\'' || cc == '`' {
-                  endPos = klSkipLit(s, endPos, b)
-                  continue
-                }
-                if cc == '(' { depth = depth + 1 }
-                else if cc == ')' { depth = depth - 1 }
-                endPos = endPos + 1
-              }
-              lintEmitAtSpan(
-                "std-intrinsic-wrapper",
-                "std:\{m} is a library module and calls no intrinsic: call the floor module's export that wraps `\{nm}`, or write it in VL",
-                "warning",
-                ln + 1,
-                i - a,
-                endPos - a,
-              )
-            }
-          }
-        }
-        i = e
-        continue
-      }
-      i = i + 1
-    }
-    ln = ln + 1
-  }
-  return 0
+    const close = klCloser(s, open, e, '(', ')')
+    lintEmitAtSpan(
+      "std-intrinsic-wrapper",
+      "std:\{m} is a library module and calls no intrinsic: call the floor module's export that wraps `\{nm}`, or write it in VL",
+      "warning",
+      ln + 1,
+      i - a,
+      if close < 0 { e - a } else { close - a },
+    )
+    return end
+  })
 }
 
-// ── compiler-interpolation (source-text pass) ───────────────────────────────
+// ── compiler-interpolation ───────────────────────────────────────────────────
 
 // An interpolation hole in a `compiler/` string literal. Each one costs the seed's check fuel,
 // and a float hole makes the seed import `print`, which the seed build refuses, so the compiler
 // builds strings with `+` and `vl check`'s `prefer-interpolation` is not graded there
-// (`scripts/lint-filter.vl`).
-function compilerInterpLint(): i32 {
-  if !scaIsCompiler(scaRunPath) { return 0 }
+// (`scripts/lint-filter.vl`). A string may span lines, so this reads the source whole.
+function compilerInterpLint() {
   const s = txSource
   const b = s.length
-  let ln = 1
-  let lineAt = 0
   let i = 0
   while i < b {
     const c = s[i]
-    if c == '\n' {
-      ln = ln + 1
-      lineAt = i + 1
-    } else if c == '/' && i + 1 < b && s[i + 1] == '/' {
-      while i + 1 < b && s[i + 1] != '\n' { i = i + 1 }
-    } else if c == '\'' {
-      i = klSkipLit(s, i, b) - 1
-    } else if c == '"' {
+    if txAt(s, i, b, "//") {
+      while i < b && s[i] != '\n' { i = i + 1 }
+    } else if c == '"' || c == '\'' {
+      const end = klSkipLit(s, i, b)
       let j = i + 1
-      while j < b && s[j] != '"' {
-        if s[j] == '\\' && j + 1 < b {
-          if s[j + 1] == '{' {
-            lintEmitAtSpan(
-              "compiler-interpolation",
-              "an interpolation hole in compiler/ — build the string with `+`: each hole costs the seed's check fuel, and a float hole makes the seed import `print`",
-              "error",
-              ln,
-              j - lineAt,
-              j + 2 - lineAt,
-            )
-          }
-          if s[j + 1] == '\n' {
+      while c == '"' && j + 1 < end {
+        if txAt(s, j, end, "\\{") {
+          let ln = 0
+          while ln + 1 < klLnStart.length && klLnStart[ln + 1] <= j {
             ln = ln + 1
-            lineAt = j + 2
           }
-          j = j + 2
-          continue
+          lintEmitAtSpan(
+            "compiler-interpolation",
+            "an interpolation hole in compiler/ — build the string with `+`: each hole costs the seed's check fuel, and a float hole makes the seed import `print`",
+            "error",
+            ln + 1,
+            j - klLnStart[ln],
+            j + 2 - klLnStart[ln],
+          )
         }
-        if s[j] == '\n' {
-          ln = ln + 1
-          lineAt = j + 1
-        }
-        j = j + 1
+        j = if s[j] == '\\' { j + 2 } else { j + 1 }
       }
-      i = j
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// ── arena-slot-write (source-text pass) ──────────────────────────────────────
-
-function arenaSlotWriteLint(): i32 {
-  if !scaIsCompiler(scaRunPath) || scaRunPath == "compiler/ast.vl" { return 0 }
-  const s = txSource
-  klEnsureIndex(s)
-  let ln = 0
-  while ln < klLnStart.length {
-    const a = klLnStart[ln]
-    const b = klLnEnd[ln]
-    let i = a
-    while i < b {
-      const c = s[i]
-      if c == '/' && i + 1 < b && s[i + 1] == '/' { break }
-      if c == '"' || c == '\'' || c == '`' {
-        i = klSkipLit(s, i, b)
-        continue
-      }
-      if c == 'P' && !txWordAt(s, i - 1, b) && txAt(s, i, b, "P.nodes[") {
-        let k = i + 8
-        let depth = 1
-        while k < b && depth > 0 {
-          const cc = s[k]
-          if cc == '"' || cc == '\'' || cc == '`' {
-            k = klSkipLit(s, k, b)
-            continue
-          }
-          if cc == '[' { depth = depth + 1 }
-          else if cc == ']' { depth = depth - 1 }
-          k = k + 1
-        }
-        if depth == 0 {
-          while k < b && (s[k] == ' ' || s[k] == '	') { k = k + 1 }
-          if k < b && s[k] == '=' && (k + 1 >= b || s[k + 1] != '=') {
-            let endPos = b
-            while endPos > k && (s[endPos - 1] == ' ' || s[endPos - 1] == '	') {
-              endPos = endPos - 1
-            }
-            lintEmitAtSpan(
-              "arena-slot-write",
-              "this writes an arena slot directly — call `arenaSetNode(i, n)` from ast.vl, which logs the edit that the write scan and the parse bank read",
-              "warning",
-              ln + 1,
-              i - a,
-              endPos - a,
-            )
-          }
-        }
-      }
+      i = end
+    } else {
       i = i + 1
     }
-    ln = ln + 1
   }
-  return 0
 }
 
-export function selfLintRun(): i32 {
-  selfLintReset()
-  scaRunPath = scaPath
-  scaPath = ""
-  stdIntrinsicLint()
-  arenaSlotWriteLint()
-  arenaScanLint()
-  kindLadderLint()
-  sentinelIndexLint()
-  literalByteWriteLint()
-  compilerInterpLint()
-  arenaWriteLint()
-  walkLimitLint()
-  lintSetImportedMaps(Map())
-  lintSetImportedFns(Map())
-  lintSetImportedReaders(Map(), -1)
-  stdCommentAudience()
-  commentBudget()
-  return lintCodes.length
-}
+// ── arena-slot-write ─────────────────────────────────────────────────────────
 
-// ── comment rules: the four codes over one block walk ────────────────────────
-
-// A block is a maximal run of lines whose first non-space token is `//`; a blank line,
-// code, or a trailing comment ends it. Four clauses read it, each a rule of
-// `docs/internals/comment-style.md`: length, a measurement with no graded home,
-// emphasis by capitalisation, and history.
-const cbBudget = 4
-
-// The module header is the first block with no code before it — blank lines and
-// `import` declarations may precede it, which is what `format.vl`'s header needs.
-// It is the file's contract rather than a note beside one line, so it earns more
-// room: what the module is for, and what it deliberately does not do.
-const cbHeaderBudget = 12
-
-// The module source, handed in by the driver before `lint(root)`. Comments are lexer
-// trivia the parse path never carries, so the text is the only reader here. The scan
-// consumes it, so a caller that forgets the setter reports nothing rather than the
-// previous module's blocks. A `//` opening a line inside a template literal reads as one.
-let txSource = ""
-export function lintSetSource(src: string) {
-  txSource = src
-  return 0
+function arenaSlotWriteLint() {
+  if scaRunPath == "compiler/ast.vl" { return }
+  const s = txSource
+  scanCode((ln: i32, a: i32, e: i32, i: i32): i32 => {
+    if !txAt(s, i, e, "P.nodes[") || txWordAt(s, i - 1, e) { return i + 1 }
+    const close = klCloser(s, i + 7, e, '[', ']')
+    if close < 0 { return i + 1 }
+    const k = klIndentEnd(s, close, e)
+    if txCharOr(s, k, e) == '=' && txCharOr(s, k + 1, e) != '=' {
+      lintEmitAtSpan(
+        "arena-slot-write",
+        "this writes an arena slot directly — call `arenaSetNode(i, n)` from ast.vl, which logs the edit that the write scan and the parse bank read",
+        "warning",
+        ln + 1,
+        i - a,
+        klTrimEnd(s, a, e) - a,
+      )
+    }
+    return i + 1
+  })
 }
 
 // ── the shared text primitives ───────────────────────────────────────────────
-// What more than one rule reads, over the one `txSource` the driver hands in. A `cb` /
-// `kl` / `si` / `sca` / `as` prefix below is rule-local: exactly one rule calls it. The
-// exception is `kl`'s line index, which every rule takes through `klEnsureIndex`.
 
 // The `\b` both scanners spell: a word char at `i`, false off either end.
 function txWordAt(s: string, i: i32, b: i32) {
@@ -453,34 +365,9 @@ function txRowIdAt(s: string, i: i32, b: i32) {
   return e - i - 1 >= 2 && e - i - 1 <= 4 && !txWordAt(s, e, b)
 }
 
-// `s[i, e)` is exactly `w` — `txAt`'s prefix match with the length pinned.
-function txSpanIs(s: string, i: i32, e: i32, w: string) {
-  return e - i == w.length && txAt(s, i, e, w)
-}
-
-// The decimal spelling of `n`. The compiler graph reaches no i32→string builtin —
-// the CLI's number printers are host-side.
-function txNumStr(n: i32) {
-  if n <= 0 { return "0" }
-  let v = n
-  let out = ""
-  while v > 0 {
-    out = fromCodePoint('0' + (v % 10)) + out
-    v = v / 10
-  }
-  return out
-}
-
-// The already-indent-skipped line `[k, e)` opens a `//` comment. Both comment scans
-// ask it of the same index, so neither can drift from the other's idea of a comment.
-function txCommentAt(s: string, k: i32, e: i32) {
-  return k + 1 < e && s[k] == '/' && s[k + 1] == '/'
-}
-
 // How far the module header region has got, encoded: bit 0 is "inside a multi-line
 // `import { … } from`", bit 1 is "code has been seen". Stepped once per non-blank,
-// non-comment line, so the two comment scans cannot decide the header ends in different
-// places — the header is the first block with no code before it, imports excepted.
+// non-comment line, the header is the first block with no code before it, imports excepted.
 function txHeaderStep(s: string, k: i32, le: i32, region: i32) {
   if region % 2 == 1 {
     if txFind(s, k, le, "} from ") { return region - 1 }
@@ -493,13 +380,6 @@ function txHeaderStep(s: string, k: i32, le: i32, region: i32) {
   return 2
 }
 
-// Whether the block just closed is the module header: the first one, with `txHeaderStep`'s
-// code bit still clear.
-function txIsHeader(region: i32, headerTaken: i32) {
-  if region < 2 && headerTaken == 0 { return 1 }
-  return 0
-}
-
 // The name declared by a top-level `function f(` / `export function f(` line, else "".
 function txFnNameOf(s: string, k: i32, b: i32) {
   let p = k
@@ -508,22 +388,107 @@ function txFnNameOf(s: string, k: i32, b: i32) {
   return txIdentAt(s, txSpacesEnd(s, p + 9, b), b)
 }
 
-// A unit a count can carry. `i32` never reads as the number 32: the caller only asks
-// on a digit run that starts at a word boundary (CLAUDE.md's `iN` lesson).
-function cbUnitAt(s: string, i: i32, b: i32) {
-  return txWordIs(s, i, b, "cells")
-    || txWordIs(s, i, b, "cell")
-    || txWordIs(s, i, b, "rows")
-    || txWordIs(s, i, b, "row")
-    || txWordIs(s, i, b, "bytes")
-    || txWordIs(s, i, b, "classes")
-    || txWordIs(s, i, b, "class")
-    || txWordIs(s, i, b, "programs")
-    || txWordIs(s, i, b, "program")
+// ── comment blocks ───────────────────────────────────────────────────────────
+
+// A maximal run of own-line `//` comments: its first line index, its line count, whether it is
+// the module header (the first block, with no code but `import`s before it), and whether the
+// next code after it, with no other block between, is an `export`.
+type CommentBlock = {
+  first: i32,
+  n: i32,
+  header: boolean,
+  exported: boolean,
 }
 
-function cbVerdictAt(s: string, i: i32, b: i32) {
-  return txWordIs(s, i, b, "loud") || txWordIs(s, i, b, "silent")
+function commentBlocks(s: string): CommentBlock[] {
+  const out: CommentBlock[] = []
+  let open = false
+  let pending = false
+  let region = 0
+  let ln = 0
+  while ln < klLnStart.length {
+    const le = klLnEnd[ln]
+    const k = klIndentEnd(s, klLnStart[ln], le)
+    if txAt(s, k, le, "//") {
+      if !open {
+        out.push(
+          {
+            first: ln,
+            n: 0,
+            header: out.length == 0 && region < 2,
+            exported: false,
+          },
+        )
+      }
+      open = true
+      pending = true
+      const b = out[out.length - 1]
+      b.n = b.n + 1
+    } else {
+      open = false
+      if k < le {
+        if pending { out[out.length - 1].exported = txAt(s, k, le, "export ") }
+        pending = false
+        region = txHeaderStep(s, k, le, region)
+      }
+    }
+    ln = ln + 1
+  }
+  return out
+}
+
+// Reports `msg` over the whole of line index `ln`, which holds a comment.
+function reportCommentLine(s: string, code: string, msg: string, ln: i32) {
+  const a = klLnStart[ln]
+  const e = klLnEnd[ln]
+  lintEmitAtSpan(
+    code,
+    msg,
+    "warning",
+    ln + 1,
+    klIndentEnd(s, a, e) - a,
+    klTrimEnd(s, a, e) - a,
+  )
+}
+
+// The first of `words` standing whole at `i`, its case folded, or "".
+function wordOf(s: string, i: i32, b: i32, words: string[]): string {
+  if !txWordAt(s, i, b) || txWordAt(s, i - 1, b) { return "" }
+  for w in words {
+    if txWordIsI(s, i, b, w) { return w }
+  }
+  return ""
+}
+
+// ── the compiler's comment rules ─────────────────────────────────────────────
+
+// Four rules of `docs/internals/comment-style.md`: length, a measurement with no graded home,
+// emphasis by capitalisation, and history. The module header is the file's contract rather than
+// a note beside one line, so it earns more room.
+const cbBudget = 4
+const cbHeaderBudget = 12
+
+// What a count can count, and the graded verdicts it can stand beside.
+const cbUnits = [
+  "cells", "cell", "rows", "row", "bytes", "classes", "class", "programs",
+  "program",
+]
+const cbVerdicts = ["loud", "silent"]
+
+// The acronyms a comment may spell in capitals. A word under three letters needs no entry.
+const cbAcronyms = [
+  "ABI", "API", "ASCII", "AST", "CLI", "IEEE", "JSON", "LEB", "LSP", "OOB",
+  "RFC", "UFCS", "UTF", "WASM",
+]
+
+// `was`/`were` earn their place on volume: they are how a past state gets told, and the
+// passive-voice contract sentence they also match reads better rewritten active.
+const cbHistory = [
+  "no longer", "used to", "previously", "measured", "landed", "was", "were",
+]
+
+function cbWordIn(s: string, i: i32, b: i32, words: string[]): boolean {
+  return includes(words, txIdentAt(s, i, b))
 }
 
 // A count at `i` carrying a unit (`12 cells`), a denominator (`4 of 315`), or a
@@ -532,14 +497,14 @@ function cbVerdictAt(s: string, i: i32, b: i32) {
 function cbCountAt(s: string, i: i32, b: i32) {
   const d = txDigitsEnd(s, i, b)
   const k = txSpacesEnd(s, d, b)
-  if k > d && cbUnitAt(s, k, b) { return true }
+  if k > d && cbWordIn(s, k, b, cbUnits) { return true }
   if (
     txAt(s, k, b, "of ")
     && isDigit(txCharOr(s, txSpacesEnd(s, k + 2, b), b))
   ) {
     return true
   }
-  return cbVerdictAt(s, k, b)
+  return cbWordIn(s, k, b, cbVerdicts)
 }
 
 // A `%` whose number is to its left (`52.8%` and `52.8 %` alike) — CLAUDE.md's
@@ -575,14 +540,8 @@ function cbMdRefAt(s: string, i: i32, b: i32) {
 // A graded VERDICT beside a count, in either order (`48 loud`, `loud 48`) — see
 // CLAUDE.md's comment-budget section.
 function cbVerdictCountAt(s: string, i: i32, b: i32) {
-  if txWordAt(s, i - 1, b) { return false }
-  if txWordIs(s, i, b, "loud") {
-    return isDigit(txCharOr(s, txSpacesEnd(s, i + 4, b), b))
-  }
-  if txWordIs(s, i, b, "silent") {
-    return isDigit(txCharOr(s, txSpacesEnd(s, i + 6, b), b))
-  }
-  return false
+  if txWordAt(s, i - 1, b) || !cbWordIn(s, i, b, cbVerdicts) { return false }
+  return isDigit(txCharOr(s, txSpacesEnd(s, txIdentEnd(s, i, b), b), b))
 }
 
 // One left-to-right pass over the comment line `[a, b)`: 1 = states a measurement,
@@ -619,25 +578,6 @@ function cbLineFlags(s: string, a: i32, b: i32) {
   return m + d * 2
 }
 
-// The acronyms a comment may spell in capitals — the whole allow-list, in one
-// place. A word under three letters never reaches here, so `GC` needs no entry.
-function cbIsAcronym(s: string, i: i32, e: i32) {
-  return txSpanIs(s, i, e, "ABI")
-    || txSpanIs(s, i, e, "API")
-    || txSpanIs(s, i, e, "ASCII")
-    || txSpanIs(s, i, e, "AST")
-    || txSpanIs(s, i, e, "CLI")
-    || txSpanIs(s, i, e, "IEEE")
-    || txSpanIs(s, i, e, "JSON")
-    || txSpanIs(s, i, e, "LEB")
-    || txSpanIs(s, i, e, "LSP")
-    || txSpanIs(s, i, e, "OOB")
-    || txSpanIs(s, i, e, "RFC")
-    || txSpanIs(s, i, e, "UFCS")
-    || txSpanIs(s, i, e, "UTF")
-    || txSpanIs(s, i, e, "WASM")
-}
-
 // `s[i, e)` is three or more letters, every one a capital, and not an acronym —
 // the unit rule 5 forbids two of in a row.
 function cbIsShoutWord(s: string, i: i32, e: i32) {
@@ -648,7 +588,7 @@ function cbIsShoutWord(s: string, i: i32, e: i32) {
     if c < 'A' || c > 'Z' { return false }
     k = k + 1
   }
-  return !cbIsAcronym(s, i, e)
+  return !includes(cbAcronyms, s.slice(i, e))
 }
 
 // Whether the comment line `[a, b)` shouts: two shout words in a row. A backticked
@@ -683,37 +623,6 @@ function cbShoutLine(s: string, a: i32, b: i32) {
   return false
 }
 
-// The letters rule 3's phrases start with, so the list is consulted only where one
-// could begin.
-function cbHistStart(c: i32) {
-  return c == 'n'
-    || c == 'N'
-    || c == 'u'
-    || c == 'U'
-    || c == 'p'
-    || c == 'P'
-    || c == 'm'
-    || c == 'M'
-    || c == 'l'
-    || c == 'L'
-    || c == 'w'
-    || c == 'W'
-}
-
-// The history phrase at `i`, or "". `was`/`were` earn their place on volume: they
-// are how a past state gets told, and the passive-voice contract sentence they also
-// match reads better rewritten active.
-function cbHistPhraseAt(s: string, i: i32, b: i32): string {
-  if txWordIsI(s, i, b, "no longer") { return "no longer" }
-  if txWordIsI(s, i, b, "used to") { return "used to" }
-  if txWordIsI(s, i, b, "previously") { return "previously" }
-  if txWordIsI(s, i, b, "measured") { return "measured" }
-  if txWordIsI(s, i, b, "landed") { return "landed" }
-  if txWordIsI(s, i, b, "was") { return "was" }
-  if txWordIsI(s, i, b, "were") { return "were" }
-  return ""
-}
-
 // The first history phrase the comment line `[a, b)` carries, or "". A date is
 // history with no verb. Backticked spans are skipped, so `` `was` `` naming a field
 // is not narration; same bound on an unpaired backtick as `cbShoutLine`.
@@ -727,8 +636,8 @@ function cbHistLine(s: string, a: i32, b: i32): string {
     } else if tick == 0 {
       if isDigit(c) {
         if txDateAt(s, i, b) { return "a date" }
-      } else if cbHistStart(c) && !txWordAt(s, i - 1, b) {
-        const w = cbHistPhraseAt(s, i, b)
+      } else {
+        const w = wordOf(s, i, b, cbHistory)
         if w.length > 0 { return w }
       }
     }
@@ -737,147 +646,59 @@ function cbHistLine(s: string, a: i32, b: i32): string {
   return ""
 }
 
-// Report one finished block's length and its uncited measurement. All four codes are
-// `warning`; `scripts/lint-self.sh` holds each out of its own `info` gate while the
-// ratchet baseline still owes it.
-function cbReport(
-  s: string,
-  n: i32,
-  ln: i32,
-  co: i32,
-  meas: i32,
-  cited: i32,
-  hdr: i32,
-) {
-  let cap = cbBudget
-  let what = "comment block of "
-  if hdr == 1 {
-    cap = cbHeaderBudget
-    what = "module header of "
-  }
-  // The span is the block's first line, not its whole run: a span is one line, and the
-  // first line is where the block is read from.
-  const endCo = klLineEndCol(s, ln)
-  if n > cap {
-    lintEmitAtSpan(
-      "comment-block-too-long",
-      what
-        + txNumStr(n)
-        + " lines exceeds the "
-        + txNumStr(cap)
-        + "-line budget — state the contract and the non-obvious why here, and leave the rest to the commit message (docs/internals/comment-style.md rule 2)",
-      "warning",
-      ln,
-      co,
-      endCo,
-    )
-  }
-  if meas == 1 && cited == 0 {
-    lintEmitAtSpan(
-      "comment-measurement-uncited",
-      "a comment states a measurement but cites no doc — a comment is never re-graded; put the number in a doc and cite it (docs/internals/comment-style.md rule 1)",
-      "warning",
-      ln,
-      co,
-      endCo,
-    )
-  }
-  return 0
-}
-
-// Walk the source line by line over the shared index, accumulating own-line `//` runs.
-// O(bytes); the only per-line state is a handful of counters. Length and the uncited
-// measurement are block facts and report when the block closes; shouting and history
-// are line facts and report where they stand, once per block per code.
+// Shouting and history are line facts, reported where they stand and once per block; length and
+// an uncited measurement are block facts, reported on its first line.
 function commentBudget() {
   const s = txSource
-  txSource = ""
-  // `comment-style.md` is the rubric of `compiler/` alone: a std comment is graded by
-  // `std-comment-audience` instead, and a file outside the checkout arrives
-  // here with "" and is graded by nothing.
-  if !scaIsCompiler(scaRunPath) { return 0 }
-  klEnsureIndex(s)
-  let n = 0
-  let blockLine = 0
-  let blockCol = 0
-  let meas = 0
-  let cited = 0
-  let shouted = 0
-  let told = 0
-  let region = 0
-  let headerTaken = 0
-  let ln = 0
-  while ln < klLnStart.length {
-    const i = klLnStart[ln]
-    const le = klLnEnd[ln]
-    const k = klIndentEnd(s, i, le)
-    const line = ln + 1
-    if txCommentAt(s, k, le) {
-      if n == 0 {
-        blockLine = line
-        blockCol = k - i
-      }
-      n = n + 1
-      if meas == 0 || cited == 0 {
-        const f = cbLineFlags(s, k, le)
-        if f == 1 || f == 3 { meas = 1 }
-        if f == 2 || f == 3 { cited = 1 }
-      }
-      if shouted == 0 && cbShoutLine(s, k, le) {
-        shouted = 1
-        lintEmitAtSpan(
+  for block in commentBlocks(s) {
+    let flags = 0
+    let shouted = false
+    let told = false
+    let ln = block.first
+    while ln < block.first + block.n {
+      const a = klLnStart[ln]
+      const e = klLnEnd[ln]
+      flags = flags | cbLineFlags(s, a, e)
+      if !shouted && cbShoutLine(s, a, e) {
+        shouted = true
+        reportCommentLine(
+          s,
           "comment-shouting",
           "a comment line shouts — two or more words in capitals in a row; put identifiers in backticks and ordinary words in lower case (docs/internals/comment-style.md rule 5)",
-          "warning",
-          line,
-          k - i,
-          klLineEndCol(s, line),
+          ln,
         )
       }
-      if told == 0 {
-        const w = cbHistLine(s, k, le)
-        if w.length > 0 {
-          told = 1
-          lintEmitAtSpan(
-            "comment-history",
-            "a comment line narrates history (\""
-              + w
-              + "\") — what the code did before belongs in the commit message, and `git log -S` finds the rest (docs/internals/comment-style.md rule 3)",
-            "warning",
-            line,
-            k - i,
-            klLineEndCol(s, line),
-          )
-        }
+      const w = if told { "" } else { cbHistLine(s, a, e) }
+      if w.length > 0 {
+        told = true
+        reportCommentLine(
+          s,
+          "comment-history",
+          "a comment line narrates history (\"\{w}\") — what the code did before belongs in the commit message, and `git log -S` finds the rest (docs/internals/comment-style.md rule 3)",
+          ln,
+        )
       }
-    } else {
-      if n > 0 {
-        const hdr = txIsHeader(region, headerTaken)
-        if hdr == 1 { headerTaken = 1 }
-        cbReport(s, n, blockLine, blockCol, meas, cited, hdr)
-        n = 0
-        meas = 0
-        cited = 0
-        shouted = 0
-        told = 0
-      }
-      // A non-blank, non-comment line: still the import region, or the first code.
-      if k < le { region = txHeaderStep(s, k, le, region) }
+      ln = ln + 1
     }
-    ln = ln + 1
+    const cap = if block.header { cbHeaderBudget } else { cbBudget }
+    const what = if block.header { "module header" } else { "comment block" }
+    if block.n > cap {
+      reportCommentLine(
+        s,
+        "comment-block-too-long",
+        "\{what} of \{block.n} lines exceeds the \{cap}-line budget — state the contract and the non-obvious why here, and leave the rest to the commit message (docs/internals/comment-style.md rule 2)",
+        block.first,
+      )
+    }
+    if flags == 1 {
+      reportCommentLine(
+        s,
+        "comment-measurement-uncited",
+        "a comment states a measurement but cites no doc — a comment is never re-graded; put the number in a doc and cite it (docs/internals/comment-style.md rule 1)",
+        block.first,
+      )
+    }
   }
-  if n > 0 {
-    cbReport(
-      s,
-      n,
-      blockLine,
-      blockCol,
-      meas,
-      cited,
-      txIsHeader(region, headerTaken),
-    )
-  }
-  return 0
 }
 
 // ── std-comment-audience ─────────────────────────────────────────────────────
@@ -886,80 +707,14 @@ function commentBudget() {
 // says what the module is for in a few lines, an export's doc comment says what it
 // does and what its edges are, and nothing cites a defect row, a pull request, a date
 // or the vocabulary of how VL is built. Rubric: `docs/internals/std-api-review.md` §4.
-
-// Scoped to `std/` by the module path the driver sets beside the source; the
-// ordinary comment budget above grades `compiler/` alone.
 const scaHeaderBudget = 10
 const scaDocBudget = 4
 
-// The path or module key the current source belongs to, STAGED by a caller ahead of
-// `lint()` and consumed exactly once, at that call's top, into `scaRunPath` below — a
-// caller that forgets the setter lints nothing rather than grading this module
-// against the previous one's path.
-let scaPath = ""
-// This run's path, frozen for the duration of one `lint()` call — every path-scoped
-// rule reads this, never `scaPath`,
-// so a rule that runs before `commentBudget` (the walk) sees the same answer as one
-// that runs after it.
-let scaRunPath = ""
-export function lintSetPath(p: string) {
-  scaPath = p
-  return 0
-}
-
-// Whether `p` names a VL std module: the `std:` key the graph walk hands over, or a
-// target rooted at `std/`, which is how `lint-self.sh`'s `vl check std/` names each
-// file. Prefix-only: `scripts/self-lint.vl` hands over checkout-relative paths.
-function scaIsStd(p: string): boolean {
-  const b = p.length
-  return txAt(p, 0, b, "std/") || txAt(p, 0, b, "std:")
-}
-
-// Whether `p` names a file under `compiler/` — the tree that becomes the seed and
-// the only one the repo-policy rules grade.
-// Prefix-only, for the same reason as `scaIsStd` above.
-function scaIsCompiler(p: string): boolean {
-  return txAt(p, 0, p.length, "compiler/")
-}
-
-// Whether a module linted under scope key `p` runs a rule that reads the facts the driver
-// stages from the graph: imported maps, functions and readers, and the graph's hole fields.
-export function lintScopeReadsGraph(p: string): boolean {
-  return scaIsCompiler(p)
-}
-
-// `txWordIsI` with the leading boundary taken here rather than by the caller, so
-// `Inventory` and `inventory` are the same word and neither matches inside a longer one.
-function scaWordIsI(s: string, i: i32, b: i32, w: string) {
-  return !txWordAt(s, i - 1, b) && txWordIsI(s, i, b, w)
-}
-
-// The letters the jargon words start with, so the whole list is consulted only
-// where one could begin.
-function scaJargonStart(c: i32) {
-  return c == 'd'
-    || c == 'D'
-    || c == 'i'
-    || c == 'I'
-    || c == 'e'
-    || c == 'E'
-    || c == 'a'
-    || c == 'A'
-    || c == 'r'
-    || c == 'R'
-}
-
-// A word that names how VL is built rather than how it is used.
-function scaJargonAt(s: string, i: i32, b: i32) {
-  return scaWordIsI(s, i, b, "decisions")
-    || scaWordIsI(s, i, b, "inventory")
-    || scaWordIsI(s, i, b, "emitter")
-    || scaWordIsI(s, i, b, "emitters")
-    || scaWordIsI(s, i, b, "arena")
-    || scaWordIsI(s, i, b, "arenas")
-    || scaWordIsI(s, i, b, "rep")
-    || scaWordIsI(s, i, b, "reps")
-}
+// The words that name how VL is built rather than how it is used.
+const scaJargon = [
+  "decisions", "inventory", "emitter", "emitters", "arena", "arenas", "rep",
+  "reps",
+]
 
 // `#` + 3-4 digits as a whole token — a pull-request number.
 function scaPrAt(s: string, i: i32, b: i32) {
@@ -977,7 +732,7 @@ function scaLineTell(s: string, a: i32, b: i32): string {
     if c == 'D' && txRowIdAt(s, i, b) { return "a defect id" }
     if c == '#' && scaPrAt(s, i, b) { return "a pull-request number" }
     if isDigit(c) && txDateAt(s, i, b) { return "a date" }
-    if scaJargonStart(c) && scaJargonAt(s, i, b) {
+    if wordOf(s, i, b, scaJargon).length > 0 {
       return "compiler-internal vocabulary"
     }
     i = i + 1
@@ -985,126 +740,43 @@ function scaLineTell(s: string, a: i32, b: i32): string {
   return ""
 }
 
-// Report one finished block. `hdr` = it is the module header; `isExp` = the next
-// declaration is an `export`, so the block documents one.
-function scaReport(
-  s: string,
-  n: i32,
-  ln: i32,
-  co: i32,
-  tell: string,
-  tellLine: i32,
-  hdr: i32,
-  isExp: i32,
-) {
-  // Each clause spans one comment line: the block's first for the two budgets, and the
-  // line carrying the tell for the third, which is the line to rewrite.
-  const endCo = klLineEndCol(s, ln)
-  if hdr == 1 && n > scaHeaderBudget {
-    lintEmitAtSpan(
-      "std-comment-audience",
-      "a std module header of \{txNumStr(n)} lines exceeds the \{txNumStr(scaHeaderBudget)}-line budget — say what the module is for, how to import it, and what it deliberately does not do; the rest belongs in docs/internals/",
-      "warning",
-      ln,
-      co,
-      endCo,
-    )
-  }
-  if hdr == 0 && isExp == 1 && n > scaDocBudget {
-    lintEmitAtSpan(
-      "std-comment-audience",
-      "a std doc comment of \{txNumStr(n)} lines exceeds the \{txNumStr(scaDocBudget)}-line budget — say what the export does, what its arguments mean, what it returns, and the edge case a caller must know",
-      "warning",
-      ln,
-      co,
-      endCo,
-    )
-  }
-  if tell.length > 0 {
-    lintEmitAtSpan(
-      "std-comment-audience",
-      "a std comment cites "
-        + tell
-        + " — std is API surface, read by a consumer of VL; move the compiler-internal material to docs/internals/",
-      "warning",
-      tellLine,
-      co,
-      klLineEndCol(s, tellLine),
-    )
-  }
-  return 0
-}
-
-// Walk the source line by line over the shared index, resolving each block against what
-// follows it: a block whose next non-blank line declares an `export` documents that
-// export and takes the tighter budget. A block followed by another comment block
-// documents nothing, so a section banner is not held to it. O(bytes), like the scan above.
+// A block documents the `export` that follows it and takes the tighter budget there; a section
+// banner, followed by another block, documents nothing.
 function stdCommentAudience() {
-  if !scaIsStd(scaRunPath) { return 0 }
   const s = txSource
-  klEnsureIndex(s)
-  let n = 0
-  let blockLine = 0
-  let blockCol = 0
-  let tell = ""
-  let tellLine = 0
-  let pend = 0
-  let pendHdr = 0
-  let region = 0
-  let headerTaken = 0
-  let ln = 0
-  while ln < klLnStart.length {
-    const i = klLnStart[ln]
-    const le = klLnEnd[ln]
-    const k = klIndentEnd(s, i, le)
-    const line = ln + 1
-    if txCommentAt(s, k, le) {
-      // A new block starting while one is pending settles the pending one: what
-      // follows it is a comment, not a declaration.
-      if pend == 1 {
-        scaReport(s, n, blockLine, blockCol, tell, tellLine, pendHdr, 0)
-        pend = 0
-        n = 0
-        tell = ""
-      }
-      if n == 0 {
-        blockLine = line
-        blockCol = k - i
-      }
-      n = n + 1
-      if tell.length == 0 {
-        const t = scaLineTell(s, k, le)
-        if t.length > 0 {
-          tell = t
-          tellLine = line
-        }
-      }
-    } else {
-      if n > 0 && pend == 0 {
-        pendHdr = txIsHeader(region, headerTaken)
-        if pendHdr == 1 { headerTaken = 1 }
-        pend = 1
-      }
-      if k < le {
-        if pend == 1 {
-          let isExp = 0
-          if txAt(s, k, le, "export ") { isExp = 1 }
-          scaReport(s, n, blockLine, blockCol, tell, tellLine, pendHdr, isExp)
-          pend = 0
-          n = 0
-          tell = ""
-        }
-        region = txHeaderStep(s, k, le, region)
-      }
+  const code = "std-comment-audience"
+  for b in commentBlocks(s) {
+    if b.header && b.n > scaHeaderBudget {
+      reportCommentLine(
+        s,
+        code,
+        "a std module header of \{b.n} lines exceeds the \{scaHeaderBudget}-line budget — say what the module is for, how to import it, and what it deliberately does not do; the rest belongs in docs/internals/",
+        b.first,
+      )
     }
-    ln = ln + 1
+    if !b.header && b.exported && b.n > scaDocBudget {
+      reportCommentLine(
+        s,
+        code,
+        "a std doc comment of \{b.n} lines exceeds the \{scaDocBudget}-line budget — say what the export does, what its arguments mean, what it returns, and the edge case a caller must know",
+        b.first,
+      )
+    }
+    let ln = b.first
+    while ln < b.first + b.n {
+      const tell = scaLineTell(s, klLnStart[ln], klLnEnd[ln])
+      if tell.length > 0 {
+        reportCommentLine(
+          s,
+          code,
+          "a std comment cites \{tell} — std is API surface, read by a consumer of VL; move the compiler-internal material to docs/internals/",
+          ln,
+        )
+        break
+      }
+      ln = ln + 1
+    }
   }
-  // A file with no trailing newline can end inside a block the loop never closed.
-  if pend == 0 && n > 0 { pendHdr = txIsHeader(region, headerTaken) }
-  if pend == 1 || n > 0 {
-    scaReport(s, n, blockLine, blockCol, tell, tellLine, pendHdr, 0)
-  }
-  return 0
 }
 
 // ── arena-scan-outside-pass ──────────────────────────────────────────────────
@@ -1114,9 +786,8 @@ function stdCommentAudience() {
 // the shape has no other tell — the source reads identically either way, and a wall
 // clock only says so one bootstrap step late (docs/internals/profiling-the-compiler.md).
 
-// So the rule is structural: a scanner is legitimate when it is a pass (the ordered
-// table in `emit_sections.vl`'s `runEmitPass`, plus the checker's entry) or on the
-// allow-list below; else it is carried by `scan-budget-baseline.json`'s ratchet. A scan
+// So the rule is structural: a scanner is legitimate when it is a pass `runEmitPass`
+// (`emit_sections.vl`) dispatches to or on the allow-list below; else it is carried by `scan-budget-baseline.json`'s ratchet. A scan
 // resuming from a memo is exempt — that is the fix, not the shape.
 
 // This reads the source text, not the arena, so it knows the compiler's own tables by
@@ -1133,46 +804,28 @@ const asTables = [
   "P.nodes", "fnStmts", "sNames", "unNames", "uVariants", "globalStmts",
 ]
 
-// The emitter's ordered pass table (`emit_sections.vl`, `runEmitPass`) plus
-// `checkProgramPass`, the checker's walk. `tests/vl/scan_passes.test.vl` re-derives this list
-// from `runEmitPass` and fails when the two disagree, so this copy cannot go stale.
-const asPasses = [
-  "collectTyParamNames", "collectU", "collectS", "collectUnionAndHeldRows",
-  "collectFns", "buildFnMap", "recordedVoidFns", "fnRetColsFromRecorded",
-  "shadowRespell", "assignValueSpill", "dispatchRewrite", "captureBoxRewrite",
-  "registerRetJoinUnions", "scanArrLitCommit", "monomorphize",
-  "collectGenAliasShapes", "collectAnnShapes", "collectArrNewFrames",
-  "synthVoidTwins", "synthExternValues", "recordRetTys", "collectMapFilterUse",
-  "collectFnValUse", "collectCloSigs", "scanPrintUse", "registerReachRows",
-  "initGuardScan", "capCacheBuild", "foldMemShared", "loopValueRewrite",
-  "nulScalarSplit", "scanExprArmLocals", "cloLiftScan", "checkProgramPass",
-  "unionInstNote",
-]
-
 // Scanners that are not pass-table rows and still run once per program. Each entry is
 // graded by counting its callers, and a new one owes the same.
 const asAllow = [
   "canonEmitTypeNames", "collectAnonShapes", "collectStrPool",
-  "computeGlobalPromotion", "structEmitOrder", "assignTags",
-  "startFnDetectScratch", "strAccScanStart", "markNeverCallsByDecl",
-  "esDumpText", "captureFoldedConsts", "progBindsAmbientName",
-  "objFieldHolesToI32", "ihAmbientScan", "skDeclKeys", "emitLinkSection",
-  "ihIxArena", "elabRun", "initAtCompute", "auditRecordJoinLeaves",
-  "fvaAliasConflictsAll", "anyLitUnionUsed", "mAssignStructHeaps",
-  "mAssignUnionHeaps", "mAssignClosureTypes", "buildStructTwins",
-  "buildVariantTwins", "buildStructSupers", "computeInitWindows",
-  "unionKeySweep", "nonConstGlobalCount", "collectGenAliasFieldAnns",
-  "collectTypeNameRefs", "csCallsiteFns", "fvaMakerCallRows",
-  "fvaMakerCoverCheck", "paramCopyBuild", "elabSlotFacts", "lamChainSnap",
-  "instSigDemands", "parenNamesCollapse", "elabTpDefaultsPrime",
+  "computeGlobalPromotion", "structEmitOrder", "assignTags", "strAccScanStart",
+  "markNeverCallsByDecl", "esDumpText", "captureFoldedConsts",
+  "progBindsAmbientName", "objFieldHolesToI32", "elabRun", "initAtCompute",
+  "auditRecordJoinLeaves", "fvaAliasConflictsAll", "anyLitUnionUsed",
+  "mAssignStructHeaps", "mAssignUnionHeaps", "mAssignClosureTypes",
+  "buildStructTwins", "buildVariantTwins", "buildStructSupers",
+  "computeInitWindows", "unionKeySweep", "nonConstGlobalCount",
+  "collectGenAliasFieldAnns", "collectTypeNameRefs", "csCallsiteFns",
+  "fvaMakerCallRows", "fvaMakerCoverCheck", "paramCopyBuild", "elabSlotFacts",
+  "lamChainSnap", "instSigDemands", "parenNamesCollapse", "elabTpDefaultsPrime",
   "elabStubArgsPrime", "elabInstUnionArmTys", "icraAnyCandidate",
   "setBindBuild", "callOwnSigKeys", "frameAnonLambdas", "elabHeldFnLitStamps",
   "fnTagParamWriteValsFill", "armLeadBuild", "armDeliveriesInto",
   "rowCodingsAgreeCheck", "redunEmptyFinish", "nameUserGlobals",
   "elabUnkeyedLitDefaults", "readsIndexAll", "ftDecideByRule", "ftValueCalls",
   "fnTagWriteJoinsMint", "elabNestedDecls", "closureCallSigKeys",
-  "nulFnBoxReach", "elabRootConvReach", "irFnrepEarlyParamStore",
-  "parStoreWalk", "fnrepEarlyCensus", "fnrepDecideEarly", "ovPickBuild",
+  "nulFnBoxReach", "elabRootConvReach", "ovPickBuild", "checkProgramPass",
+  "collectAnnShapes", "monomorphize", "recordRetTys", "unionInstNote",
   "checkSettle",
 ]
 // Each entry above runs once per module from its caller(s): arena renames, shape and type
@@ -1238,11 +891,7 @@ function asZeroedNameOf(s: string, k: i32, b: i32) {
 // reading `klFnName`, which holds column-0 headers only — an indented `function` opens a
 // body here. O(bytes), one array of names per body.
 function arenaScanLint() {
-  // The tables it knows are the compiler's own, so it grades only the two trees
-  // `scripts/scan-budget-baseline.json` covers.
-  if !scaIsCompiler(scaRunPath) && !scaIsStd(scaRunPath) { return 0 }
   const s = txSource
-  klEnsureIndex(s)
   let fnName = ""
   let zeroed: string[] = []
   let ln = 0
@@ -1263,9 +912,9 @@ function arenaScanLint() {
         const v = asWhileVarOf(s, k, le)
         if (
           v.length > 0
-          && strListHas(zeroed, v)
-          && !strListHas(asPasses, fnName)
-          && !strListHas(asAllow, fnName)
+          && includes(zeroed, v)
+          && !includes(facts.passes, fnName)
+          && !includes(asAllow, fnName)
         ) {
           lintEmitAtSpan(
             "arena-scan-outside-pass",
@@ -1292,1015 +941,14 @@ function arenaScanLint() {
 // end in a default that names what it excludes — a refusal channel, a sentence, or a
 // delegation to the ladder that owns the rest. A fall-through to `-1` names nothing.
 
-// `scripts/ladder-sets.vl` re-derives every set below from the `export type` that
-// declares it, failing when one has drifted.
-
-// This reads the source text, not the arena, so a user program declaring its own
-// `type Node = …` is graded against the compiler's. The tree this polices is this one.
+// The closed sets are the ones `compiler/*.vl` declares (`compilerFacts`): each
+// `type X = a | b | c …` whose members are all string literals or all type names.
 
 // Two arms, not three: at one arm the `const n = P.nodes[ix]; if n is X { … }` guard
 // idiom floods the report, while a real two-arm ladder has exactly two.
 const klMinArms = 2
 // A quoted run at least this long is a SENTENCE — a default that said something.
 const klMsgLen = 12
-
-// `AsMode` — compiler/ast.vl
-const klAsMode = ["prop", "null", "trap", "wrap"]
-// `BtKind` — compiler/emit_closure_callee.vl
-const klBtKind = ["f64", "f32", "i64"]
-// `ListKind` — compiler/emit_state.vl
-const klListKind = [
-  "list", "u8list", "i64list", "f32list", "v128list", "f64list", "strlist",
-  "reflist",
-]
-// `PushKind` — compiler/emit_local_slots.vl
-const klPushKind = ["i32", "ref", "str", "f64", "i64", "f32", "u8"]
-// `PrimName` — compiler/typecheck.vl
-const klPrimName = [
-  "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never",
-  "u8", "i8", "u16", "i16", "v128",
-]
-// `Ty` — compiler/typecheck.vl
-const klTy = [
-  "TyPrim", "TyErr", "TyObj", "TyFunc", "TyUnion", "TyNullable", "TyArray",
-  "TyMap", "TyVar", "TyLit", "TyNeg",
-]
-// `RpPrim` — compiler/emit_rep.vl
-const klRpPrim = [
-  "i32", "bool", "i64", "f64", "f32", "str", "u8", "null", "v128",
-]
-// `RepNode` — compiler/emit_rep.vl
-const klRepNode = [
-  "RPrim", "RAtom", "RList", "RMap", "RBox", "RClosure", "RRecord", "RNullable",
-  "RUnsup", "RNoValue", "RRaw",
-]
-// `EqCmpKind` — compiler/typecheck.vl
-const klEqCmpKind = [
-  "", "str", "scalar", "closure", "struct", "none", "list", "strlist",
-  "reflist", "glist", "nulglist", "nulstr", "nulclosure", "nulstruct",
-  "nullist", "nulstrlist", "nulreflist",
-]
-// `VKind` — compiler/emit_state.vl
-const klVKind = [
-  "i32", "struct", "list", "str", "union", "reflist", "map", "strlist",
-  "variant", "nulvariant", "nulstruct", "i64", "f64", "f64list", "f32",
-  "closure", "nullist", "nulstr", "nulbool", "nulreflist", "nulclosure",
-  "i64list", "f32list", "v128list", "nulstrlist", "nulf64list", "nuli64list",
-  "nulf32list", "nulv128list", "nulu8list", "nulmap", "nulnone", "u8list",
-  "v128",
-]
-// `Syn` — compiler/ast.vl
-const klSyn = [
-  "CompoundAssign", "PreIncr", "PostIncr", "TemplateLit", "NegIs", "IdentEq",
-  "TypePat", "RecPat", "ForPat", "BreakVal", "ExprBody", "OptParam",
-]
-// `Node` — compiler/ast.vl
-const klNode = [
-  "NumLit", "StrLit", "CharLit", "BoolLit", "NullLit", "Ident", "Unary",
-  "BinExpr", "Call", "Member", "OptMember", "Paren", "ErrExpr", "LetDecl",
-  "Param", "TypeRef", "FuncDecl", "IfStmt", "WhileStmt", "BreakStmt",
-  "ContinueStmt", "RetStmt", "Block", "Program", "FieldDef", "TypeDecl",
-  "FieldInit", "ObjLit", "ArrayLit", "Index", "UnionDecl", "IsExpr", "AsExpr",
-  "ForRange", "ForIn", "MatchExpr", "ImportDecl", "Spread", "LoopVar",
-  "ShapeForm",
-]
-// `TokKind` — compiler/lexer.vl
-const klTokKind = [
-  "", "IDENT", "LABEL", "NUMBER", "STRING", "CHAR", "TEMPLATE", "TEMPLATE_HEAD",
-  "TEMPLATE_MID", "TEMPLATE_TAIL", "NEWLINE", "EOF", "ERROR", "IF", "IS",
-  "IMPORT", "FUNCTION", "FOR", "FALSE", "CONST", "CONTINUE", "ELSE", "EXPORT",
-  "EXTERN", "TYPE", "TRUE", "RETURN", "LET", "WHILE", "AWAIT", "BREAK", "MATCH",
-  "NULL", "LPAREN", "RPAREN", "LBRACE", "RBRACE", "LBRACK", "RBRACK", "COMMA",
-  "SEMI", "DOT", "COLON", "QUESTION", "TILDE", "PLUS", "MINUS", "STAR", "SLASH",
-  "PERCENT", "CARET", "EQUAL", "BANG", "GT", "LT", "PIPE", "AMPERSAND",
-  "PLUSPLUS", "MINUSMINUS", "PLUSEQ", "MINUSEQ", "STAREQ", "SLASHEQ",
-  "PERCENTEQ", "AMPEQ", "PIPEEQ", "CARETEQ", "SHLEQ", "SHREQ", "USHREQ", "SHL",
-  "AND", "OR", "QUESTION_DOT", "QUESTION_QUESTION", "EQ", "NE", "GE", "LE",
-  "SHR", "USHR", "ELLIPSIS",
-]
-
-// `RepKeyMode` — compiler/emit_rep.vl
-const klRepKeyMode = ["canon", "elem", "mv", "row", "store"]
-// `CliWithheld` — compiler/cli.vl
-const klCliWithheld = ["shown", "std", "prefixed", "import", "exclude"]
-// `CliImportScope` — compiler/cli.vl
-const klCliImportScope = ["linted", "std", "prefixed", "skipped"]
-// `PlTable` — compiler/driver.vl
-const klPlTable = ["plus", "strIdx", "scalar"]
-// `PlaceKind` — compiler/ir_rep.vl
-const klPlaceKind = ["field", "variantField", "element", "mapValue"]
-// `PinPhase` — compiler/check_pins.vl
-const klPinPhase = [
-  "typeof", "tyArg", "lamRet", "expParam", "width", "slot", "literal", "judge",
-]
-// `PinSolver` — compiler/check_pin_refusals.vl
-const klPinSolver = ["lbi", "recAd", "expParam"]
-// `EmitPhase` — compiler/emit_state.vl
-const klEmitPhase = [
-  "passes", "monomorphizing", "monomorphized", "rowsFinal", "capsCached",
-  "arenaFinal",
-]
-// `EqCore` — compiler/typecheck.vl
-const klEqCore = [
-  "none", "i32list", "strlist", "reflist", "glist", "str", "closure",
-]
-// `ArrNewKind` — compiler/emit_struct_order.vl
-const klArrNewKind = [
-  "none", "list", "f64list", "strlist", "reflist", "i64list", "u8list",
-  "f32list", "v128list",
-]
-// `CoerceKind` — compiler/wasmEmit.vl
-const klCoerceKind = [
-  "none", "listCopy", "fnClo", "mapUnbox", "recCopy", "box", "unbox", "atomstr",
-]
-// `FieldSlotTable` — compiler/emit_atom_kinds.vl
-const klFieldSlotTable = ["struct", "map", "reflist", "packed", "none"]
-// `EmitPass` — compiler/emit_sections.vl
-const klEmitPass = [
-  "loopValueRewrite", "nulScalarSplit", "foldMemShared", "shadowRespell",
-  "collectTyParams", "collectU", "collectS", "assignValueSpill", "collectFns",
-  "buildFnMap", "recordedVoidFns", "dispatchRewrite", "captureBoxRewrite",
-  "registerRetJoinUnions", "scanArrLitCommit", "monomorphize",
-  "collectGenAliasShapes", "collectAnnShapes", "collectArrNewFrames",
-  "synthVoidTwins", "synthExternValues", "recordedVoidFns#2",
-  "collectMapFilterUse", "collectFnValUse", "collectCloSigs", "initGuardScan",
-  "scanPrintUse", "registerReachRows", "capCacheBuild", "scanExprArmLocals",
-  "cloLiftScan",
-]
-
-// `Opnd`, `VarKind`, `StrOp`, `IrNode`, `PrimOp`, `Rhs` — compiler/ir.vl
-const klStorePlace = ["SpBinding", "SpField", "SpReturned", "SpElem"]
-const klHeldPlace = ["StorePlace", "SpResult", "SpExpr"]
-const klOpnd = [
-  "OVar",
-  "OImm",
-  "OStr",
-]
-const klVarKind = [
-  "param",
-  "local",
-  "temp",
-]
-// `CgKind` — compiler/ir_callgraph.vl
-const klCgKind = ["direct", "closure", "setMember", "indirect", "host"]
-// `DuDefKind` — compiler/ir_defuse.vl
-const klDuDefKind = [
-  "param",
-  "let",
-  "assign",
-  "loopVar",
-  "writeBack",
-  "armVar",
-  "brOut",
-  "sink",
-]
-const klStrOp = [
-  "concat",
-  "site",
-  "acc",
-  "len",
-  "at",
-  "slice",
-  "eq",
-  "lt",
-  "gt",
-  "le",
-  "ge",
-  "cplen",
-  "fromcp",
-  "fromcps",
-  "frombytes",
-  "indexof",
-  "includes",
-  "charcode",
-  "cpat",
-  "charbound",
-  "bytes",
-]
-const klIrNode = [
-  "SArmSite",
-  "SArmWrite",
-  "SAssign",
-  "SBlock",
-  "SBoundsCheck",
-  "SBr",
-  "SDrop",
-  "SEffect",
-  "SForIn",
-  "SGlobalSet",
-  "SIf",
-  "SIntSwitch",
-  "SLet",
-  "SListSet",
-  "SLoop",
-  "SRawOp",
-  "SReturn",
-  "SSetField",
-  "STrap",
-]
-const klPrimOp = [
-  "add",
-  "sub",
-  "mul",
-  "div",
-  "divu",
-  "rem",
-  "remu",
-  "and",
-  "or",
-  "xor",
-  "shl",
-  "shr",
-  "shru",
-  "eq",
-  "ne",
-  "lt",
-  "ltu",
-  "le",
-  "leu",
-  "gt",
-  "gtu",
-  "ge",
-  "geu",
-  "neg",
-  "not",
-]
-const klRhs = [
-  "RAfterEffects",
-  "RArmElem",
-  "RAsHit",
-  "RAsUnion",
-  "RAsgParked",
-  "RAtomEq",
-  "RAtomSole",
-  "RAtomic",
-  "RBoxField",
-  "RBundlePick",
-  "RCall",
-  "RCallHost",
-  "RCallRef",
-  "RCallRefHead",
-  "RCast",
-  "RCloTag",
-  "RCoerce",
-  "RCopy",
-  "RDeadNever",
-  "RDeadNullTest",
-  "RDeliver",
-  "REnvDrop",
-  "REnvGet",
-  "RFieldNull",
-  "RFreshEmpty",
-  "RGetField",
-  "RGlobalGet",
-  "RHandPick",
-  "RHolderPick",
-  "RHoleOptBox",
-  "RIdentityEq",
-  "RInitProgress",
-  "RIsStaged",
-  "RJoinNull",
-  "RListCopy",
-  "RListCount",
-  "RListCut",
-  "RListElem",
-  "RListEmpty",
-  "RListEmptyArms",
-  "RListFitIs",
-  "RListGet",
-  "RListIsAcross",
-  "RListJoin",
-  "RListLen",
-  "RListNew",
-  "RListPush",
-  "RListPushMany",
-  "RListSlice",
-  "RLitArms",
-  "RMaFoldInit",
-  "RMakeClo",
-  "RMakeList",
-  "RMakeRec",
-  "RMapEntryRead",
-  "RMapFilter",
-  "RMapHelperOp",
-  "RMapNew",
-  "RMapOp",
-  "RMapSet",
-  "RMemAccess",
-  "RMemOp",
-  "RNulTest",
-  "RNullOf",
-  "RNumCast",
-  "RNumIntr",
-  "RNumIs",
-  "RNumUnionBin",
-  "ROptRead",
-  "RPrimOp",
-  "RPrint",
-  "RRawOp",
-  "RRecCopyPure",
-  "RRecMember",
-  "RRecordFitIs",
-  "RRecover",
-  "RRel",
-  "RResultPick",
-  "RRetNull",
-  "RSharedFieldSet",
-  "RSharedRead",
-  "RSimd",
-  "RStage",
-  "RStashSet",
-  "RStrOp",
-  "RTagClo",
-  "RTagIs",
-  "RTagStash",
-  "RTest",
-  "RValEq",
-  "RVariantChain",
-  "RVariantDiscrim",
-]
-// RhsOwn — compiler/ir.vl
-const klRhsOwn = [
-  "RCall",
-  "RCallHost",
-  "RCallRef",
-  "RCallRefHead",
-  "RCopy",
-  "RDeadNever",
-  "RIsStaged",
-  "RListEmpty",
-  "RListEmptyArms",
-  "RMakeClo",
-  "RMapFilter",
-  "RTagClo",
-]
-// `ListCatRoute` — compiler/wasmEmit.vl
-const klListCatRoute = ["none", "refused", "plain", "widen"]
-// `GlobalReadClass`, `GlobalWriteClass` — compiler/emit_bytes.vl
-const klGlobalReadClass = ["fold", "promo", "guard", "plain"]
-const klGlobalWriteClass = ["promo", "immutable", "guard", "plain"]
-// `RawOp`, `RawEff` — compiler/ir.vl
-const klRawOp = [
-  "struct.get",
-  "struct.new",
-  "array.get",
-  "array.new_default",
-  "array.len",
-  "ref.eq",
-  "ref.cast",
-  "ref.as_non_null",
-  "ref.null",
-  "ref.is_null",
-  "call",
-  "tee",
-  "test",
-  "load",
-  "tag64",
-  "bits64",
-  "ref.test",
-  "select",
-  "push",
-]
-const klRawEff = [
-  "struct.set",
-  "array.set",
-  "array.copy",
-  "array.init_data",
-  "array.fill",
-  "call",
-  "reserve.open",
-  "reserve.close",
-  "sink.put",
-  "sink.null",
-  "sink.close",
-  "as.fail",
-]
-// `NarrowUnboxArm` — compiler/wasmEmit.vl
-const klNarrowUnboxArm = ["container", "atom", "unbox", "none"]
-// `HoleOptShape` — compiler/wasmEmit.vl
-const klHoleOptShape = ["null", "exact", "box", "none"]
-// `HoleBoxArm` — compiler/wasmEmit.vl
-const klHoleBoxArm = [
-  "null", "pass", "memberBox", "atom", "atomList", "lit", "atomStr",
-  "atomAsStr", "nulNiche", "nulBool", "rec", "obj", "recCopy", "recRep",
-  "refList", "armLit", "mapScalar", "mapBox", "map", "nulMap", "clo", "ladder",
-]
-// `AsgValueArm` — compiler/wasmEmit.vl
-const klAsgValueArm = [
-  "lit", "nullLit", "reRead", "parked", "nonNullRead", "nonNullPark",
-  "boxedArm", "widerRow", "none",
-]
-// `IdxArm` — compiler/wasmEmit.vl
-const klIdxArm = [
-  "twolists", "nulscalar", "ref", "nulstr", "str", "scalar", "string", "none",
-]
-// `WidenArm` — compiler/wasmEmit.vl
-const klWidenArm = [
-  "instLit", "floatLit", "asgLit", "radix", "convert", "plain",
-]
-// `AtomHookArm` — compiler/wasmEmit.vl
-const klAtomHookArm = ["wideLit", "strToAtom", "perArmJoin", "litJoin"]
-// `AtomEqArm` — compiler/wasmEmit.vl
-const klAtomEqArm = ["fold", "static", "ids", "none"]
-const klStrToAtomArm = ["sole", "chain", "staged"]
-// `EqRoute` — compiler/emit_plan_union.vl
-const klEqRoute = [
-  "identMixed", "identRef", "numUnion", "deadNull", "nullNull", "scalarMap",
-  "unionUnion", "unionLeft", "unionRight", "atomFold", "atomStatic", "atomIds",
-  "nulName", "nulNone", "noLowering", "gRepUnresolved", "xrep", "nulNiche",
-  "str", "list", "nulTest", "variantEq", "structEq", "recordRefused", "closure",
-  "numeric",
-]
-// `ScalarMapEqArm` — compiler/wasmEmit.vl
-const klSOp = ["index", "iter", "key"]
-const klScalarMapEqArm = ["none", "pair", "read", "box"]
-// `NulTestArm` — compiler/wasmEmit.vl
-const klNulTestArm = [
-  "nnfold", "nulfold", "nullty", "bool", "atom", "optChain", "mapHas", "boxTag",
-  "nullRef", "nulStr", "instMap", "none",
-]
-// `ArrLitArm` — compiler/wasmEmit.vl
-const klArrLitArm = [
-  "notLit", "spread", "clash", "emptyHole", "v128", "u8", "f32", "f64", "i64",
-  "str", "ref", "i32",
-]
-// `LitIsArm` — compiler/wasmEmit.vl
-const klLitIsArm = [
-  "mapNull", "mapHas", "nicheNever", "nicheTest", "nicheRaw", "atomNotNul", "atomTrue",
-  "atomEq", "boxLits", "numBox", "memberTrue", "memberNoRecv", "memberEq", "none",
-]
-// `LitMemberEqArm` — compiler/wasmEmit.vl
-const klLitMemberEqArm = ["union", "nulStr", "str", "num"]
-// `UnionLitIsArm` — compiler/wasmEmit.vl
-const klUnionLitIsArm = ["noSet", "noArm", "never", "tag"]
-// `NarrowedMapReadArm` — compiler/wasmEmit.vl
-const klNarrowedMapReadArm = ["none", "unbox", "container", "nonNull"]
-// `IdentReadArm` — compiler/wasmEmit.vl
-const klIdentReadArm = [
-  "nulnone", "nullread", "defglobal", "unbox", "niche", "reflist", "map",
-  "capture", "nonlocal", "local",
-]
-// `TagIsArm` — compiler/wasmEmit.vl
-const klTagIsArm = [
-  "boxLitSet", "softTwin", "lacks", "strTag", "tagAbsent", "identBox",
-  "memNarrow", "memStruct", "memVariant", "optField", "box", "none",
-]
-// `EmptyFitArm` — compiler/wasmEmit.vl
-const klEmptyFitArm = ["decline", "captured", "union", "shadow", "loop"]
-// `IsArm` — compiler/wasmEmit.vl
-const klIsArm = [
-  "optNull", "nullInst", "never", "floatLits", "recordFit", "listFit",
-  "listAcross", "pinNever", "litArms", "emptyFit", "armTag", "numLit",
-  "litMember", "nulTest", "noMembership", "fnSetId", "static", "nulClosure",
-  "noUnion", "variant", "notIs",
-]
-// `VariantIsArm` — compiler/wasmEmit.vl
-const klVariantIsArm = ["row", "recordTrue", "tagChain", "pinFalse", "noArm"]
-// `VariantRowArm` — compiler/emit_plan_union.vl
-const klVariantRowArm = [
-  "lost",
-  "foldTrue",
-  "foldFalse",
-  "neverFits",
-  "notUnion",
-  "plainTag",
-  "discrim",
-  "chain",
-]
-// `IntSelOp` — compiler/wasmEmit.vl
-const klIntSelOp = ["abs", "min", "max"]
-// `NumIntrSel` — compiler/ir.vl
-const klNumIntrSel = ["op", "abs", "min", "max"]
-// `AsCastArm`, `AsWrapArm` — compiler/wasmEmit.vl
-const klAsCastArm = [
-  "zextLoad", "v128", "wrap", "instMiss", "numUnion", "mapProbeTrap",
-  "holeMiss", "holeExact", "holeOpt", "exact", "union", "plain", "notCast",
-]
-// `IdentCallArm` — compiler/wasmEmit.vl
-const klIdentCallArm = [
-  "strFromBytes",
-  "fromCodePoints",
-  "fromCodePoint",
-  "print",
-  "memAccess",
-  "memOp",
-  "simd",
-  "atomic",
-  "truncSat",
-  "log",
-  "host",
-  "trap",
-  "arrNew",
-  "arrCopy",
-  "userFn",
-]
-// `IdentListOverride` — compiler/wasmEmit.vl
-const klIdentListOverride = ["luOv", "fitShadow", "none"]
-// `MapGetOrArm` — compiler/wasmEmit.vl
-const klMapGetOrArm = [
-  "helper", "widen", "mv", "scalarBox", "sentinel", "atom", "i32",
-]
-const klAsWrapArm = [
-  "floatFloor", "unionFloor", "narrowMask", "litFold", "plain", "notCast",
-]
-// `FieldStoreArm` — compiler/wasmEmit.vl
-const klFieldStoreArm = [
-  "narrowVariant", "variantParam", "nulVariant", "shared", "struct",
-]
-// `PrintArm` — compiler/emit_bytes.vl
-const klPrintArm = [
-  "nulNone", "nulRefNiche", "boxNull", "mapScalar", "nulLitPin", "nulAtom",
-  "atom", "nulStr", "nulBool", "union", "unrenderable", "str", "f32", "f64",
-  "i64", "bool", "i32",
-]
-// `StartInitArm` — compiler/wasmEmit.vl
-const klSharedArmMode = [
-  "null",
-  "litAtom",
-  "setToStr",
-  "strToAtom",
-  "nulSetBox",
-  "read",
-]
-const klStartInitArm = [
-  "holder", "widen", "mapBox", "unionBox", "variant", "alias", "nulnone",
-  "atom", "plain",
-]
-// `MapSetValArm` — compiler/wasmEmit.vl
-const klMapSetValArm = [
-  "scalar", "union", "variant", "atomNull", "boolNull", "boolNulNone",
-  "atomStr", "plain",
-]
-// `FieldStoreValArm` — compiler/wasmEmit.vl
-const klFieldStoreValArm = [
-  "noKind", "plain", "box", "atomToStr", "strValue", "f64", "i64", "f32",
-  "nulnone", "armDelivery", "unencodable",
-]
-// `FnValueArm` — compiler/wasmEmit.vl
-const klFnValueArm = ["twin", "unfixed", "inert", "aliasCore", "checked"]
-// `ObjLitArm` — compiler/wasmEmit.vl
-const klObjLitArm = ["variant", "struct", "unionBox"]
-// `StructFieldArm` — compiler/wasmEmit.vl
-const klStructFieldArm = [
-  "mapClash", "holder", "noKind", "nested", "cloArray", "lambda",
-  "explicitNull", "refSlot", "union", "f64", "i64", "f32", "nulStrAtom",
-  "strAtom", "nulnone", "armDelivery", "plain",
-]
-// `VariantFieldArm` — compiler/wasmEmit.vl
-const klVariantFieldArm = [
-  "noKind", "lambda", "f64", "i64", "f32", "nulnone", "box", "strAtom", "plain",
-]
-// `RefIfArm` — compiler/wasmEmit.vl
-const klRefIfArm = [
-  "plain", "recover", "unbox", "null", "atomStr", "recordCopy", "nestedIf",
-  "noValue",
-]
-// `ArmUnboxPlan` — compiler/wasmEmit.vl
-const klArmUnboxPlan = ["asIs", "unbox", "crossTag"]
-// `BoxArm` — compiler/ir.vl
-const klBoxArm = [
-  "atom", "atomList", "rec", "recCopy", "ref", "nulRef", "nulBool", "atomStr",
-]
-// `CallRefArgArm` — compiler/wasmEmit.vl
-const klCallRefArgArm = [
-  "widenI64", "widenF64", "widenF32", "wideIntoI32", "heapIntoI32",
-  "boxUnrecorded", "armNotBuilt", "armUnbox", "nulArm", "box", "atomToStr",
-  "scalarList", "general", "atom",
-]
-// `CapturedArgArm` — compiler/wasmEmit.vl
-const klCapturedArgArm = [
-  "boxTable", "boxFloor", "widenI64", "widenF64", "widenF32", "lit", "atomStr",
-  "unbox", "plain",
-]
-// `ForInHoist` — compiler/emit_plan_list.vl
-const klForInHoist = ["none", "header", "unroll"]
-// `CoalArm` — compiler/wasmEmit.vl
-const klCoalArm = [
-  "chain", "nulnone", "pinNonNull", "retypedDead", "deadJoin", "fieldFlat",
-  "niche",
-]
-
-// `MemAddrArm` — compiler/wasmEmit.vl
-const klMemAddrArm = ["bad", "const", "fold", "wide", "rest"]
-// `MemOpArm` — compiler/wasmEmit.vl
-const klMemberLengthArm = [
-  "field",
-  "growCandidate",
-  "armSite",
-  "atomStr",
-  "list",
-  "map",
-  "mem",
-]
-const klMemOpArm = [
-  "size", "grow", "fill", "copy", "heapBase", "heapLimit", "shared",
-  "ioWindowSet", "ioWindow", "ioWindowBytes",
-]
-// `IoArm` — compiler/mem_layout.vl
-const klIoArm = ["ioWindowSet", "ioWindow", "ioWindowBytes"]
-// `MemReadArm` — compiler/emit_plan_union.vl
-const klMemReadArm = ["narrowed", "variant", "nulVariant", "shared"]
-// `OptLeafArm` — compiler/wasmEmit.vl
-const klOptLeafArm = [
-  "record", "ref", "map", "closure", "sentinel", "boxUnion", "boxScalar",
-  "nulstr", "nonNull", "fail",
-]
-// `VariantCoerceArm` — compiler/emit_plan_union.vl
-const klVariantCoerceArm = [
-  "none", "never", "ifValue", "struct", "bare", "box", "crossTag", "pass",
-]
-// `IsPreArm` — compiler/emit_plan_union.vl
-const klIsPreArm = [
-  "storage", "apart", "tautology", "covers", "fits", "prim", "pin", "test",
-]
-// `BoxNarrowArm` — compiler/ir_build.vl
-const klBoxNarrowArm = ["none", "variant", "atom", "container", "box"]
-// `BundleArgArm` — compiler/wasmEmit.vl
-const klBundleArgArm = [
-  "lambda", "member", "holder", "fnRead", "choice", "none",
-]
-// `NullNarrowArm` — compiler/ir_build.vl
-const klNullNarrowArm = ["none", "plain", "held", "miss", "box"]
-// `IfJoinArm` — compiler/emit_plan_if_join.vl
-const klIfJoinArm = ["null", "atom", "union", "ref", "scalar"]
-// `StmtClass` — compiler/ir_build.vl
-const klStmtClass = [
-  "temp",
-  "valuedIf",
-  "voidIf",
-  "store",
-  "stash",
-  "tagStash",
-  "effect",
-  "control",
-]
-// `HD_*` — compiler/check_hole_pins.vl, a family of integer constants in value order
-const klHdKind = [
-  "HD_FLD", "HD_RET", "HD_ELEM", "HD_GALT", "HD_BINOP", "HD_GNOT", "HD_COAL",
-  "HD_ELEMV", "HD_PARAM", "HD_COALD", "HD_TVW", "HD_HWR", "HD_OFLD", "HD_ITER1",
-  "HD_ITER2", "HD_DISC", "HD_ARMJ", "HD_LITW", "HD_LITJ", "HD_GIS", "HD_SETR",
-  "HD_JOIN",
-]
-// One closed set: its name, 1 when its members are type names (`x is TyObj`) and 0 when string
-// literals, and its members.
-type KlSet = { ksName: string, ksType: i32, ksMembers: string[] }
-
-// Every closed set, one row each, ordered by name (scripts/ladder-sets.vl): a new set is one row
-// at its name's place, and no row moves when a set grows. `klSetOf` picks the smallest itself.
-const klSets: KlSet[] = [
-  {
-    ksName: "ArmUnboxPlan",
-    ksType: 0,
-    ksMembers: klArmUnboxPlan,
-  },
-  {
-    ksName: "ArrLitArm",
-    ksType: 0,
-    ksMembers: klArrLitArm,
-  },
-  {
-    ksName: "ArrNewKind",
-    ksType: 0,
-    ksMembers: klArrNewKind,
-  },
-  {
-    ksName: "AsCastArm",
-    ksType: 0,
-    ksMembers: klAsCastArm,
-  },
-  { ksName: "AsMode", ksType: 0, ksMembers: klAsMode },
-  {
-    ksName: "AsWrapArm",
-    ksType: 0,
-    ksMembers: klAsWrapArm,
-  },
-  {
-    ksName: "AsgValueArm",
-    ksType: 0,
-    ksMembers: klAsgValueArm,
-  },
-  {
-    ksName: "AtomEqArm",
-    ksType: 0,
-    ksMembers: klAtomEqArm,
-  },
-  {
-    ksName: "AtomHookArm",
-    ksType: 0,
-    ksMembers: klAtomHookArm,
-  },
-  { ksName: "BoxArm", ksType: 0, ksMembers: klBoxArm },
-  {
-    ksName: "BoxNarrowArm",
-    ksType: 0,
-    ksMembers: klBoxNarrowArm,
-  },
-  { ksName: "BtKind", ksType: 0, ksMembers: klBtKind },
-  {
-    ksName: "BundleArgArm",
-    ksType: 0,
-    ksMembers: klBundleArgArm,
-  },
-  {
-    ksName: "CallRefArgArm",
-    ksType: 0,
-    ksMembers: klCallRefArgArm,
-  },
-  {
-    ksName: "CapturedArgArm",
-    ksType: 0,
-    ksMembers: klCapturedArgArm,
-  },
-  { ksName: "CgKind", ksType: 0, ksMembers: klCgKind },
-  {
-    ksName: "CliImportScope",
-    ksType: 0,
-    ksMembers: klCliImportScope,
-  },
-  {
-    ksName: "CliWithheld",
-    ksType: 0,
-    ksMembers: klCliWithheld,
-  },
-  { ksName: "CoalArm", ksType: 0, ksMembers: klCoalArm },
-  {
-    ksName: "CoerceKind",
-    ksType: 0,
-    ksMembers: klCoerceKind,
-  },
-  {
-    ksName: "DuDefKind",
-    ksType: 0,
-    ksMembers: klDuDefKind,
-  },
-  { ksName: "EmitPass", ksType: 0, ksMembers: klEmitPass },
-  {
-    ksName: "EmitPhase",
-    ksType: 0,
-    ksMembers: klEmitPhase,
-  },
-  {
-    ksName: "EmptyFitArm",
-    ksType: 0,
-    ksMembers: klEmptyFitArm,
-  },
-  {
-    ksName: "EqCmpKind",
-    ksType: 0,
-    ksMembers: klEqCmpKind,
-  },
-  { ksName: "EqCore", ksType: 0, ksMembers: klEqCore },
-  { ksName: "EqRoute", ksType: 0, ksMembers: klEqRoute },
-  {
-    ksName: "FieldSlotTable",
-    ksType: 0,
-    ksMembers: klFieldSlotTable,
-  },
-  {
-    ksName: "FieldStoreArm",
-    ksType: 0,
-    ksMembers: klFieldStoreArm,
-  },
-  {
-    ksName: "FieldStoreValArm",
-    ksType: 0,
-    ksMembers: klFieldStoreValArm,
-  },
-  {
-    ksName: "FnValueArm",
-    ksType: 0,
-    ksMembers: klFnValueArm,
-  },
-  {
-    ksName: "ForInHoist",
-    ksType: 0,
-    ksMembers: klForInHoist,
-  },
-  {
-    ksName: "GlobalReadClass",
-    ksType: 0,
-    ksMembers: klGlobalReadClass,
-  },
-  {
-    ksName: "GlobalWriteClass",
-    ksType: 0,
-    ksMembers: klGlobalWriteClass,
-  },
-  { ksName: "HdKind", ksType: 0, ksMembers: klHdKind },
-  {
-    ksName: "HeldPlace",
-    ksType: 1,
-    ksMembers: klHeldPlace,
-  },
-  {
-    ksName: "HoleBoxArm",
-    ksType: 0,
-    ksMembers: klHoleBoxArm,
-  },
-  {
-    ksName: "HoleOptShape",
-    ksType: 0,
-    ksMembers: klHoleOptShape,
-  },
-  {
-    ksName: "IdentCallArm",
-    ksType: 0,
-    ksMembers: klIdentCallArm,
-  },
-  {
-    ksName: "IdentListOverride",
-    ksType: 0,
-    ksMembers: klIdentListOverride,
-  },
-  {
-    ksName: "IdentReadArm",
-    ksType: 0,
-    ksMembers: klIdentReadArm,
-  },
-  { ksName: "IdxArm", ksType: 0, ksMembers: klIdxArm },
-  {
-    ksName: "IfJoinArm",
-    ksType: 0,
-    ksMembers: klIfJoinArm,
-  },
-  { ksName: "IntSelOp", ksType: 0, ksMembers: klIntSelOp },
-  { ksName: "IoArm", ksType: 0, ksMembers: klIoArm },
-  { ksName: "IrNode", ksType: 1, ksMembers: klIrNode },
-  { ksName: "IsArm", ksType: 0, ksMembers: klIsArm },
-  { ksName: "IsPreArm", ksType: 0, ksMembers: klIsPreArm },
-  {
-    ksName: "ListCatRoute",
-    ksType: 0,
-    ksMembers: klListCatRoute,
-  },
-  { ksName: "ListKind", ksType: 0, ksMembers: klListKind },
-  { ksName: "LitIsArm", ksType: 0, ksMembers: klLitIsArm },
-  {
-    ksName: "LitMemberEqArm",
-    ksType: 0,
-    ksMembers: klLitMemberEqArm,
-  },
-  {
-    ksName: "MapGetOrArm",
-    ksType: 0,
-    ksMembers: klMapGetOrArm,
-  },
-  {
-    ksName: "MapSetValArm",
-    ksType: 0,
-    ksMembers: klMapSetValArm,
-  },
-  {
-    ksName: "MemAddrArm",
-    ksType: 0,
-    ksMembers: klMemAddrArm,
-  },
-  { ksName: "MemOpArm", ksType: 0, ksMembers: klMemOpArm },
-  {
-    ksName: "MemReadArm",
-    ksType: 0,
-    ksMembers: klMemReadArm,
-  },
-  {
-    ksName: "MemberLengthArm",
-    ksType: 0,
-    ksMembers: klMemberLengthArm,
-  },
-  {
-    ksName: "NarrowUnboxArm",
-    ksType: 0,
-    ksMembers: klNarrowUnboxArm,
-  },
-  {
-    ksName: "NarrowedMapReadArm",
-    ksType: 0,
-    ksMembers: klNarrowedMapReadArm,
-  },
-  { ksName: "Node", ksType: 1, ksMembers: klNode },
-  {
-    ksName: "NulTestArm",
-    ksType: 0,
-    ksMembers: klNulTestArm,
-  },
-  {
-    ksName: "NullNarrowArm",
-    ksType: 0,
-    ksMembers: klNullNarrowArm,
-  },
-  {
-    ksName: "NumIntrSel",
-    ksType: 0,
-    ksMembers: klNumIntrSel,
-  },
-  {
-    ksName: "ObjLitArm",
-    ksType: 0,
-    ksMembers: klObjLitArm,
-  },
-  { ksName: "Opnd", ksType: 1, ksMembers: klOpnd },
-  {
-    ksName: "OptLeafArm",
-    ksType: 0,
-    ksMembers: klOptLeafArm,
-  },
-  { ksName: "PinPhase", ksType: 0, ksMembers: klPinPhase },
-  {
-    ksName: "PinSolver",
-    ksType: 0,
-    ksMembers: klPinSolver,
-  },
-  { ksName: "PlTable", ksType: 0, ksMembers: klPlTable },
-  {
-    ksName: "PlaceKind",
-    ksType: 0,
-    ksMembers: klPlaceKind,
-  },
-  { ksName: "PrimName", ksType: 0, ksMembers: klPrimName },
-  { ksName: "PrimOp", ksType: 0, ksMembers: klPrimOp },
-  { ksName: "PrintArm", ksType: 0, ksMembers: klPrintArm },
-  { ksName: "PushKind", ksType: 0, ksMembers: klPushKind },
-  { ksName: "RawEff", ksType: 0, ksMembers: klRawEff },
-  { ksName: "RawOp", ksType: 0, ksMembers: klRawOp },
-  { ksName: "RefIfArm", ksType: 0, ksMembers: klRefIfArm },
-  {
-    ksName: "RepKeyMode",
-    ksType: 0,
-    ksMembers: klRepKeyMode,
-  },
-  { ksName: "RepNode", ksType: 1, ksMembers: klRepNode },
-  { ksName: "Rhs", ksType: 1, ksMembers: klRhs },
-  { ksName: "RhsOwn", ksType: 1, ksMembers: klRhsOwn },
-  { ksName: "RpPrim", ksType: 0, ksMembers: klRpPrim },
-  { ksName: "SOp", ksType: 0, ksMembers: klSOp },
-  {
-    ksName: "ScalarMapEqArm",
-    ksType: 0,
-    ksMembers: klScalarMapEqArm,
-  },
-  {
-    ksName: "SharedArmMode",
-    ksType: 0,
-    ksMembers: klSharedArmMode,
-  },
-  {
-    ksName: "StartInitArm",
-    ksType: 0,
-    ksMembers: klStartInitArm,
-  },
-  {
-    ksName: "StmtClass",
-    ksType: 0,
-    ksMembers: klStmtClass,
-  },
-  {
-    ksName: "StorePlace",
-    ksType: 1,
-    ksMembers: klStorePlace,
-  },
-  { ksName: "StrOp", ksType: 0, ksMembers: klStrOp },
-  {
-    ksName: "StrToAtomArm",
-    ksType: 0,
-    ksMembers: klStrToAtomArm,
-  },
-  {
-    ksName: "StructFieldArm",
-    ksType: 0,
-    ksMembers: klStructFieldArm,
-  },
-  { ksName: "Syn", ksType: 1, ksMembers: klSyn },
-  { ksName: "TagIsArm", ksType: 0, ksMembers: klTagIsArm },
-  { ksName: "TokKind", ksType: 0, ksMembers: klTokKind },
-  { ksName: "Ty", ksType: 1, ksMembers: klTy },
-  {
-    ksName: "UnionLitIsArm",
-    ksType: 0,
-    ksMembers: klUnionLitIsArm,
-  },
-  { ksName: "VKind", ksType: 0, ksMembers: klVKind },
-  { ksName: "VarKind", ksType: 0, ksMembers: klVarKind },
-  {
-    ksName: "VariantCoerceArm",
-    ksType: 0,
-    ksMembers: klVariantCoerceArm,
-  },
-  {
-    ksName: "VariantFieldArm",
-    ksType: 0,
-    ksMembers: klVariantFieldArm,
-  },
-  {
-    ksName: "VariantIsArm",
-    ksType: 0,
-    ksMembers: klVariantIsArm,
-  },
-  {
-    ksName: "VariantRowArm",
-    ksType: 0,
-    ksMembers: klVariantRowArm,
-  },
-  { ksName: "WidenArm", ksType: 0, ksMembers: klWidenArm },
-]
 
 // The refusal channels a default may speak through. A ladder whose tail reaches one
 // of these has named what it excludes, whatever it says. A fixed-sentence `tErr`
@@ -2361,22 +1009,10 @@ function klTrimEnd(s: string, a: i32, b: i32) {
   return e
 }
 
-// The end column of 1-based line `ln` — `klCodeEndCol` to the end of its code,
-// `klLineEndCol` to the end of the line itself, which is what a comment line has. Both
-// answer 0 for a line the shared index does not hold, and the span emitter widens that
-// back to the one-column anchor.
-function klCodeEndCol(s: string, ln: i32) {
-  const k = ln - 1
-  if k < 0 || k >= klLnStart.length { return 0 }
-  const a = klLnStart[k]
-  return klTrimEnd(s, a, klCodeEnd(s, a, klLnEnd[k])) - a
-}
-
-function klLineEndCol(s: string, ln: i32) {
-  const k = ln - 1
-  if k < 0 || k >= klLnStart.length { return 0 }
-  const a = klLnStart[k]
-  return klTrimEnd(s, a, klLnEnd[k]) - a
+// The end column of the code on line index `n`.
+function klCodeEndCol(s: string, n: i32) {
+  const a = klLnStart[n]
+  return klTrimEnd(s, a, klCodeEnd(s, a, klLnEnd[n])) - a
 }
 
 // Where the line's code ends: at its `//` comment, or at `b`. A `//` inside a literal
@@ -2439,6 +1075,10 @@ function klCloser(s: string, i: i32, b: i32, op: i32, cl: i32) {
   let d = 0
   let j = i
   while j < b {
+    if s[j] == '"' || s[j] == '\'' {
+      j = klSkipLit(s, j, b)
+      continue
+    }
     if s[j] == op {
       d = d + 1
     } else if s[j] == cl {
@@ -2486,11 +1126,11 @@ function klArmLead(s: string, a: i32, e: i32) {
   return -1
 }
 
-// `klTestAt`'s answer: the subject text, the member text, and 1 when the member is a
+// `klTestAt`'s answer: the subject text, the member text, and whether the member is a
 // type name. Read only after it returns true; it writes all three on every true.
 let klTSubj = ""
 let klTMem = ""
-let klTIsType = 0
+let klTIsType = false
 
 // The arm test beginning at `k`: a strict forward parse — subject, then `is` / `!is` /
 // `==` / `!=`. So `if !p(x)`, `if i >= 0` and `if a && b is C` are not arms. A scan
@@ -2499,7 +1139,7 @@ let klTIsType = 0
 function klTestAt(s: string, k: i32, b: i32) {
   klTSubj = ""
   klTMem = ""
-  klTIsType = 0
+  klTIsType = false
   const p = txSpacesEnd(s, k, b)
   const e = klSubjEnd(s, p, b)
   if e < 0 { return false }
@@ -2514,7 +1154,7 @@ function klTestAt(s: string, k: i32, b: i32) {
     if s[r] < 'A' || s[r] > 'Z' { return false }
     klTSubj = s.slice(p, e)
     klTMem = s.slice(r, me)
-    klTIsType = 1
+    klTIsType = true
     return true
   }
   if !txAt(s, q, b, "==") && !txAt(s, q, b, "!=") { return false }
@@ -2525,7 +1165,7 @@ function klTestAt(s: string, k: i32, b: i32) {
   if ce > r {
     klTSubj = s.slice(p, e)
     klTMem = s.slice(r, ce)
-    klTIsType = 0
+    klTIsType = false
     return true
   }
   if s[r] != '"' { return false }
@@ -2534,7 +1174,7 @@ function klTestAt(s: string, k: i32, b: i32) {
   if j >= b { return false }
   klTSubj = s.slice(p, e)
   klTMem = s.slice(r + 1, j)
-  klTIsType = 0
+  klTIsType = false
   return true
 }
 
@@ -2617,18 +1257,60 @@ function klIndexFns(s: string) {
   return 0
 }
 
-// The import locals binding a top-level function of the module they name. One module's text
-// cannot see them, so the driver stages them from the graph it resolved; a ladder handing
-// its default to one has delegated as much as to a function of its own module.
-let klImportedFns: {[string]: i32} = Map()
-
-// Stage the next module's imported functions; that module's `lint()` consumes them.
-export function lintSetImportedFns(names: {[string]: i32}) {
-  klImportedFns = names
-  return 0
+// The function whose lines hold line index `ln`, or "".
+function fnNameAt(ln: i32): string {
+  let f = 0
+  while f < klFnName.length {
+    if ln >= klFnLo[f] && ln <= klFnHi[f] { return klFnName[f] }
+    f = f + 1
+  }
+  return ""
 }
 
-// Every function `src` declares at column 0, the set `lintSetImportedFns` is built from.
+// The function the nearest header at or above line index `ln` names, at any indent, or "".
+function headerNameBefore(ln: i32): string {
+  let n = ln
+  while n >= 0 {
+    const e = klLnEnd[n]
+    const nm = txFnNameOf(txSource, klIndentEnd(txSource, klLnStart[n], e), e)
+    if nm.length > 0 { return nm }
+    n = n - 1
+  }
+  return ""
+}
+
+// Offers `at` every index of `[a, e)` outside a string or char literal. It answers the next
+// index to visit; a negative answer stops the walk and its complement is where, which this
+// returns. -1 when the walk reached `e`.
+function walkCode(s: string, a: i32, e: i32, at: (i: i32) => i32): i32 {
+  let i = a
+  while i < e {
+    if s[i] == '"' || s[i] == '\'' {
+      i = klSkipLit(s, i, e)
+    } else {
+      const n = at(i)
+      if n < 0 { return 0 - n - 1 }
+      i = n
+    }
+  }
+  return -1
+}
+
+// `walkCode` over every line of the module: `at` gets the line index, where the line and its
+// code start and end, and the index.
+function scanCode(at: (ln: i32, a: i32, e: i32, i: i32) => i32) {
+  const s = txSource
+  let n = 0
+  while n < klLnStart.length {
+    const ln = n
+    const a = klLnStart[ln]
+    const e = klCodeEnd(s, a, klLnEnd[ln])
+    walkCode(s, a, e, (i: i32): i32 => at(ln, a, e, i))
+    n = n + 1
+  }
+}
+
+// Every function `src` declares at column 0, the set `LintModule.fns` is built from.
 export function lintFnGlobalsOf(src: string): {[string]: i32} {
   const out: {[string]: i32} = Map()
   let a = 0
@@ -2648,9 +1330,8 @@ let klIndexedSrc = ""
 let klIndexed = false
 
 // Build the line and function indexes for `s`, unless they already describe it. Both are
-// pure functions of the source, so every text rule may ask and none has to run after any
-// other: `kindLadderLint` and `sentinelIndexLint` each ask, and stay order-independent
-// without paying for the build twice.
+// pure functions of the source, so every text rule may ask; the graph pass and the module's own run
+// share one build when they read the same module.
 function klEnsureIndex(s: string) {
   if klIndexed && s == klIndexedSrc { return 0 }
   klIndexLines(s)
@@ -2733,8 +1414,8 @@ function klLineCallsAny(s: string, a: i32, e: i32) {
         const p = txSpacesEnd(s, j, e)
         if p < e && s[p] == '(' {
           const nm = s.slice(i, j)
-          if strListHas(klNamingCalls, nm) { return true }
-          if strListHas(klFnName, nm) { return true }
+          if includes(klNamingCalls, nm) { return true }
+          if includes(klFnName, nm) { return true }
           if capIsBound(klImportedFns, nm) { return true }
         }
         i = j
@@ -2794,328 +1475,69 @@ function klBodyCalls(s: string, f: i32, target: string) {
 }
 
 // ── grading a group of arms ──────────────────────────────────────────────────
+
+// Whether closed set `si` is one of type names when `isType`, and holds every one of `mems`.
+function klSetHolds(si: i32, mems: string[], isType: boolean): boolean {
+  if si < 0 || facts.sets[si].isType != isType { return false }
+  for m in mems {
+    if !includes(facts.sets[si].members, m) { return false }
+  }
+  return true
+}
+
 // The closed set a group of arms is a ladder over: the smallest set holding every one of them,
 // the first by name among sets of that size. -1 when no set holds them all, which means the
 // arms are not one vocabulary and the group is not a ladder.
-function klSetOf(mems: string[], a: i32, n: i32, isType: i32) {
+function klSetOf(mems: string[], isType: boolean): i32 {
   let best = -1
   let si = 0
-  while si < klSets.length {
-    if klSets[si].ksType == isType {
-      const ms = klSets[si].ksMembers
-      let ok = best < 0 || ms.length < klSets[best].ksMembers.length
-      let k = 0
-      while ok && k < n {
-        if !strListHas(ms, mems[a + k]) { ok = false }
-        k = k + 1
-      }
-      if ok { best = si }
+  while si < facts.sets.length {
+    const n = facts.sets[si].members.length
+    if (best < 0 || n < facts.sets[best].members.length)
+      && klSetHolds(si, mems, isType) {
+      best = si
     }
     si = si + 1
   }
   return best
 }
 
-// One set-typed field: its name and the closed set its type is.
-type KlField = { kfName: string, kfSet: string }
-
-// A field read's set is the field's declaring type, which lives in another module the lint is
-// not handed, so this hardcodes `type X = { f: T }` for every field whose type is exactly one
-// closed set, one row each by name — drift-gated by scripts/ladder-sets.vl. Without it a chain
-// over three of `primName`'s members grades exhaustive against a smaller set like `BtKind`.
-const klFields: KlField[] = [
-  { kfName: "aeEff", kfSet: "Opnd" },
-  { kfName: "aeIx", kfSet: "Opnd" },
-  { kfName: "aeL", kfSet: "Opnd" },
-  { kfName: "aeR", kfSet: "Opnd" },
-  { kfName: "aeV", kfSet: "Opnd" },
-  { kfName: "ahV", kfSet: "Opnd" },
-  { kfName: "amArgs", kfSet: "Opnd" },
-  { kfName: "aqArm", kfSet: "AtomEqArm" },
-  { kfName: "asMode", kfSet: "AsMode" },
-  { kfName: "asSrc", kfSet: "Opnd" },
-  { kfName: "auV", kfSet: "Opnd" },
-  { kfName: "awV", kfSet: "Opnd" },
-  { kfName: "bcIx", kfSet: "Opnd" },
-  { kfName: "bcV", kfSet: "Opnd" },
-  { kfName: "bfV", kfSet: "Opnd" },
-  { kfName: "bpV", kfSet: "Opnd" },
-  { kfName: "brVal", kfSet: "Opnd" },
-  { kfName: "caArgs", kfSet: "Opnd" },
-  { kfName: "caCaps", kfSet: "Opnd" },
-  { kfName: "caVia", kfSet: "Opnd" },
-  { kfName: "cfBound", kfSet: "Opnd" },
-  { kfName: "chArgs", kfSet: "Opnd" },
-  { kfName: "chFn", kfSet: "Opnd" },
-  { kfName: "ckV", kfSet: "Opnd" },
-  { kfName: "cpV", kfSet: "Opnd" },
-  { kfName: "crArgs", kfSet: "Opnd" },
-  { kfName: "crFn", kfSet: "Opnd" },
-  { kfName: "csKind", kfSet: "CgKind" },
-  { kfName: "ctV", kfSet: "Opnd" },
-  { kfName: "cvV", kfSet: "Opnd" },
-  { kfName: "dnRead", kfSet: "Opnd" },
-  { kfName: "dnV", kfSet: "Opnd" },
-  { kfName: "dpDefK", kfSet: "DuDefKind" },
-  { kfName: "dpV", kfSet: "Opnd" },
-  { kfName: "duDefKind", kfSet: "DuDefKind" },
-  { kfName: "dvV", kfSet: "Opnd" },
-  { kfName: "dxArm", kfSet: "BoxArm" },
-  { kfName: "efArm", kfSet: "EmptyFitArm" },
-  { kfName: "efKind", kfSet: "ListKind" },
-  { kfName: "efRhs", kfSet: "Rhs" },
-  { kfName: "elIx", kfSet: "Opnd" },
-  { kfName: "elV", kfSet: "Opnd" },
-  { kfName: "enIx", kfSet: "Opnd" },
-  { kfName: "enOf", kfSet: "Opnd" },
-  { kfName: "erKind", kfSet: "ListKind" },
-  { kfName: "gfV", kfSet: "Opnd" },
-  { kfName: "gsSrc", kfSet: "Opnd" },
-  { kfName: "hbArm", kfSet: "HoleBoxArm" },
-  { kfName: "hfC", kfSet: "Opnd" },
-  { kfName: "hfEnv", kfSet: "Opnd" },
-  { kfName: "hfV", kfSet: "Opnd" },
-  { kfName: "hkV", kfSet: "Opnd" },
-  { kfName: "hoArgs", kfSet: "Opnd" },
-  { kfName: "hpV", kfSet: "Opnd" },
-  { kfName: "hxV", kfSet: "Opnd" },
-  { kfName: "idArm", kfSet: "IsPreArm" },
-  { kfName: "ieL", kfSet: "Opnd" },
-  { kfName: "ieR", kfSet: "Opnd" },
-  { kfName: "ijArm", kfSet: "IfJoinArm" },
-  { kfName: "irNodes", kfSet: "IrNode" },
-  { kfName: "isOn", kfSet: "Opnd" },
-  { kfName: "jnKind", kfSet: "VKind" },
-  { kfName: "jnSrcs", kfSet: "Opnd" },
-  { kfName: "kind", kfSet: "TokKind" },
-  { kfName: "kwOps", kfSet: "Opnd" },
-  { kfName: "lRhs", kfSet: "Rhs" },
-  { kfName: "laV", kfSet: "Opnd" },
-  { kfName: "lcArgs", kfSet: "Opnd" },
-  { kfName: "leV", kfSet: "Opnd" },
-  { kfName: "lfIsRef", kfSet: "VKind" },
-  { kfName: "lfTempRhs", kfSet: "Rhs" },
-  { kfName: "lfV", kfSet: "Opnd" },
-  { kfName: "lfrRead", kfSet: "Opnd" },
-  { kfName: "lgIx", kfSet: "Opnd" },
-  { kfName: "lgV", kfSet: "Opnd" },
-  { kfName: "liArm", kfSet: "LitIsArm" },
-  { kfName: "liV", kfSet: "Opnd" },
-  { kfName: "lkN", kfSet: "Opnd" },
-  { kfName: "lkV", kfSet: "Opnd" },
-  { kfName: "llV", kfSet: "Opnd" },
-  { kfName: "lnFill", kfSet: "Opnd" },
-  { kfName: "lnLen", kfSet: "Opnd" },
-  { kfName: "lpV", kfSet: "Opnd" },
-  { kfName: "lpX", kfSet: "Opnd" },
-  { kfName: "lrFieldKind", kfSet: "VKind" },
-  { kfName: "lrKinds", kfSet: "ListKind" },
-  { kfName: "lsIx", kfSet: "Opnd" },
-  { kfName: "lsSrc", kfSet: "Opnd" },
-  { kfName: "lsV", kfSet: "Opnd" },
-  { kfName: "ltIx", kfSet: "Opnd" },
-  { kfName: "ltV", kfSet: "Opnd" },
-  { kfName: "lzLhKind", kfSet: "ListKind" },
-  { kfName: "maArm", kfSet: "MemAddrArm" },
-  { kfName: "mcEnv", kfSet: "Opnd" },
-  { kfName: "meEntry", kfSet: "Opnd" },
-  { kfName: "meLoc", kfSet: "Opnd" },
-  { kfName: "mfDstKinds", kfSet: "ListKind" },
-  { kfName: "mfKind", kfSet: "ListKind" },
-  { kfName: "mfResK", kfSet: "ListKind" },
-  { kfName: "mfSrcKinds", kfSet: "ListKind" },
-  { kfName: "mfiV", kfSet: "Opnd" },
-  { kfName: "mkHeld", kfSet: "Opnd" },
-  { kfName: "mkKey", kfSet: "Opnd" },
-  { kfName: "mkLoc", kfSet: "Opnd" },
-  { kfName: "mlElems", kfSet: "Opnd" },
-  { kfName: "mmArgs", kfSet: "Opnd" },
-  { kfName: "moArgs", kfSet: "Opnd" },
-  { kfName: "moArm", kfSet: "MemOpArm" },
-  { kfName: "moOpnds", kfSet: "Opnd" },
-  { kfName: "mpArgs", kfSet: "Opnd" },
-  { kfName: "mrFields", kfSet: "Opnd" },
-  { kfName: "mrKind", kfSet: "VKind" },
-  { kfName: "msKey", kfSet: "Opnd" },
-  { kfName: "msLoc", kfSet: "Opnd" },
-  { kfName: "msVal", kfSet: "Opnd" },
-  { kfName: "nbArgs", kfSet: "Opnd" },
-  { kfName: "ncMiss", kfSet: "Opnd" },
-  { kfName: "ncV", kfSet: "Opnd" },
-  { kfName: "needs", kfSet: "EmitPass" },
-  { kfName: "next", kfSet: "Node" },
-  { kfName: "niV", kfSet: "Opnd" },
-  { kfName: "noKind", kfSet: "ListKind" },
-  { kfName: "nodes", kfSet: "Node" },
-  { kfName: "ntArm", kfSet: "NulTestArm" },
-  { kfName: "ntV", kfSet: "Opnd" },
-  { kfName: "nuRead", kfSet: "Opnd" },
-  { kfName: "nxArgs", kfSet: "Opnd" },
-  { kfName: "nxSel", kfSet: "NumIntrSel" },
-  { kfName: "orV", kfSet: "Opnd" },
-  { kfName: "pass", kfSet: "EmitPass" },
-  { kfName: "pkAgainV", kfSet: "Rhs" },
-  { kfName: "pkElemV", kfSet: "Rhs" },
-  { kfName: "plKind", kfSet: "PlaceKind" },
-  { kfName: "pmL", kfSet: "Opnd" },
-  { kfName: "pmV", kfSet: "Opnd" },
-  { kfName: "pnV", kfSet: "Opnd" },
-  { kfName: "poArgs", kfSet: "Opnd" },
-  { kfName: "poOp", kfSet: "PrimOp" },
-  { kfName: "primName", kfSet: "PrimName" },
-  { kfName: "rcV", kfSet: "Opnd" },
-  { kfName: "rdKind", kfSet: "VKind" },
-  { kfName: "rfV", kfSet: "Opnd" },
-  { kfName: "rhV", kfSet: "Rhs" },
-  { kfName: "rjKind", kfSet: "VKind" },
-  { kfName: "rkV", kfSet: "Opnd" },
-  { kfName: "rmbV", kfSet: "Opnd" },
-  { kfName: "rpK", kfSet: "RpPrim" },
-  { kfName: "rpV", kfSet: "Opnd" },
-  { kfName: "rrKind", kfSet: "VKind" },
-  { kfName: "rsKind", kfSet: "VKind" },
-  { kfName: "rtV", kfSet: "Opnd" },
-  { kfName: "rwArgs", kfSet: "Opnd" },
-  { kfName: "rwOp", kfSet: "RawOp" },
-  { kfName: "rzWant", kfSet: "ListKind" },
-  { kfName: "saOps", kfSet: "Opnd" },
-  { kfName: "scArgs", kfSet: "Opnd" },
-  { kfName: "scV", kfSet: "Opnd" },
-  { kfName: "sdArgs", kfSet: "Opnd" },
-  { kfName: "sfSrc", kfSet: "Opnd" },
-  { kfName: "sfV", kfSet: "Opnd" },
-  { kfName: "sgV", kfSet: "Opnd" },
-  { kfName: "shR", kfSet: "Opnd" },
-  { kfName: "shVs", kfSet: "Opnd" },
-  { kfName: "siCond", kfSet: "Opnd" },
-  { kfName: "sk", kfSet: "VKind" },
-  { kfName: "smArm", kfSet: "ScalarMapEqArm" },
-  { kfName: "soArgs", kfSet: "Opnd" },
-  { kfName: "soOp", kfSet: "StrOp" },
-  { kfName: "spKind", kfSet: "ListKind" },
-  { kfName: "spSrcKinds", kfSet: "ListKind" },
-  { kfName: "srArgs", kfSet: "Opnd" },
-  { kfName: "srOp", kfSet: "RawEff" },
-  { kfName: "srV", kfSet: "Opnd" },
-  { kfName: "ssV", kfSet: "Opnd" },
-  { kfName: "stTest", kfSet: "Opnd" },
-  { kfName: "stV", kfSet: "Opnd" },
-  { kfName: "tcV", kfSet: "Opnd" },
-  { kfName: "teV", kfSet: "Opnd" },
-  { kfName: "textKind", kfSet: "TokKind" },
-  { kfName: "tgsV", kfSet: "Opnd" },
-  { kfName: "tys", kfSet: "Ty" },
-  { kfName: "ufBound", kfSet: "Opnd" },
-  { kfName: "ulArm", kfSet: "UnionLitIsArm" },
-  { kfName: "vKind", kfSet: "VarKind" },
-  { kfName: "vcV", kfSet: "Opnd" },
-  { kfName: "vdV", kfSet: "Opnd" },
-  { kfName: "veL", kfSet: "Opnd" },
-  { kfName: "veR", kfSet: "Opnd" },
-  { kfName: "wpArm", kfSet: "WidenArm" },
-  { kfName: "xfHoist", kfSet: "ForInHoist" },
-  { kfName: "xfList", kfSet: "Opnd" },
-]
-
-// The closed set the field-read subject `subj` (`t.primName`) names, or -1: the segment after
-// its last `.` looked up in the table, declined unless the set carries every arm.
-function klFieldSetOf(
-  subj: string,
-  isType: i32,
-  mems: string[],
-  a: i32,
-  n: i32,
-) {
-  // The field is the text after the last `.`; a subject with none is not a field read.
-  let dot = -1
-  let d = 0
-  while d < subj.length {
-    if subj[d] == '.' { dot = d }
-    // An index or call in the subject (`P.nodes[ix]`, `kindAt(k)`) is not a plain field read.
-    if subj[d] == '[' || subj[d] == '(' { return -1 }
-    d = d + 1
-  }
-  if dot < 0 { return -1 }
-  const field = subj.slice(dot + 1, subj.length)
-  let fi = 0
-  while fi < klFields.length {
-    if klFields[fi].kfName == field {
-      const si = klSetIndexOf(klFields[fi].kfSet)
-      if si < 0 { return -1 }
-      if klSets[si].ksType != isType { return -1 }
-      const ms = klSets[si].ksMembers
-      let k = 0
-      while k < n {
-        if !strListHas(ms, mems[a + k]) { return -1 }
-        k = k + 1
-      }
-      return si
-    }
-    fi = fi + 1
+// The index of the closed set named `nm`, or -1.
+function klSetIndexOf(nm: string): i32 {
+  let i = 0
+  while i < facts.sets.length {
+    if facts.sets[i].name == nm { return i }
+    i = i + 1
   }
   return -1
 }
 
-// The closed set the subject's own PARAMETER annotation names, or -1. `"f64"` is a member
-// of five sets, so the smallest-containing answer above can name a set the scrutinee does
-// not have and grade three arms exhaustive over three when the type carries thirty-one. A
-// declaration is the deciding input.
-function klParamSetOf(
-  s: string,
-  f: i32,
-  subj: string,
-  isType: i32,
-  mems: string[],
-  a: i32,
-  n: i32,
-) {
-  if subj == "" { return -1 }
-  // A field or index read has no parameter annotation to consult, and the field's own
-  // declaration lives in another module the lint is not handed.
-  let d = 0
-  while d < subj.length {
-    if subj[d] == '.' || subj[d] == '[' || subj[d] == '(' { return -1 }
-    d = d + 1
+// The closed set `subj`'s own declaration names, or -1: a field read's (`t.primName`) by the
+// type its records declare, a bare name's by function `f`'s parameter annotation. `"f64"` is a
+// member of five sets, so without it `klSetOf` can name a set the scrutinee does not have. An
+// index or a call in the subject (`P.nodes[ix]`, `kindAt(k)`) has no declaration to consult.
+function klDeclaredSetOf(s: string, f: i32, subj: string): i32 {
+  if subj.includes("[") || subj.includes("(") { return -1 }
+  let dot = subj.length - 1
+  while dot >= 0 && subj[dot] != '.' { dot = dot - 1 }
+  if dot >= 0 {
+    return klSetIndexOf(facts.fieldSets[subj.slice(dot + 1, subj.length)] ?? "")
   }
   // The signature text, joined across a wrapped parameter list: up to the line whose code
-  // ends in `{`, and never past the function's own last line.
-  // `f` is a fall-through parameter into two parallel tables, so it is bound-tested here
-  // rather than at each read: a miss would take another function's line range.
-  if f < 0 || f >= klFnLo.length || f >= klFnHi.length { return -1 }
+  // ends in a brace, and never past the function's own last line.
   let hdr = ""
   let i = klFnLo[f]
-  let going = true
-  let seen = 0
-  while going && i <= klFnHi[f] && seen < 40 {
-    const a0 = klLnStart[i]
-    const e0 = klCodeEnd(s, a0, klLnEnd[i])
-    hdr = hdr + " " + s.slice(a0, e0)
-    // The signature ends at the body brace, and a one-line function's code line ends in
-    // `}`: without that arm the join reaches the function's end and reads a `name:` pair out
-    // of an object literal, which is a set this subject does not have.
-    if e0 > a0 {
-      if s[e0 - 1] == '{' { going = false }
-      if s[e0 - 1] == '}' { going = false }
-    }
-    seen = seen + 1
+  while i <= klFnHi[f] {
+    const a = klLnStart[i]
+    const e = klCodeEnd(s, a, klLnEnd[i])
+    hdr = hdr + " " + s.slice(a, e)
+    if e > a && (s[e - 1] == '{' || s[e - 1] == '}') { break }
     i = i + 1
   }
   const at = klParamAnnAt(hdr, subj)
   if at < 0 { return -1 }
   const en = klParamAnnEnd(hdr, at)
-  if en < 0 { return -1 }
-  const si = klSetIndexOf(hdr.slice(at, en))
-  if si < 0 { return -1 }
-  if klSets[si].ksType != isType { return -1 }
-  // Declined unless the set carries every arm: a declaration the arms do not belong to is
-  // a mis-parse, and the smallest-containing answer is the safer one.
-  const ms = klSets[si].ksMembers
-  let k = 0
-  while k < n {
-    if !strListHas(ms, mems[a + k]) { return -1 }
-    k = k + 1
-  }
-  return si
+  return if en < 0 { -1 } else { klSetIndexOf(hdr.slice(at, en)) }
 }
 
 // Where `subj`'s annotation type begins in the signature text `hdr`, or -1: the first
@@ -3159,141 +1581,69 @@ function klParamAnnEnd(hdr: string, at: i32) {
   return -1
 }
 
-// The index of the closed set named `nm`, or -1. The one reader of `klSets` by name.
-function klSetIndexOf(nm: string) {
-  let i = 0
-  while i < klSets.length {
-    if klSets[i].ksName == nm { return i }
-    i = i + 1
-  }
-  return -1
+// One group of arms: every test of `subj` in a function against members of one kind, in
+// first-seen order, with the line indexes of its first and last arm and the first's column.
+type ArmGroup = {
+  subj: string,
+  isType: boolean,
+  first: i32,
+  col: i32,
+  last: i32,
+  mems: string[],
 }
 
-// The ladders this module declares, in source order. Flat parallel arrays: the arm names
-// live in one `klLadMem` run per ladder, addressed by start + count.
-let klLadFn: i32[] = []
-let klLadSet: i32[] = []
-let klLadMem: string[] = []
-let klLadMemAt: i32[] = []
-let klLadMemN: i32[] = []
-let klLadLine: i32[] = []
-let klLadCol: i32[] = []
-let klLadEnd: i32[] = []
-let klLadLast: i32[] = []
+// A group that is an incomplete ladder of function `fn` over closed set `set`.
+type Ladder = { fn: i32, set: i32, arms: ArmGroup }
 
-// Per-function scratch: one group per (subject, member kind), its arms appended to
-// `klGMem` in first-seen order.
-let klGSubj: string[] = []
-let klGType: i32[] = []
-let klGFirst: i32[] = []
-let klGCol: i32[] = []
-let klGLast: i32[] = []
-let klGSeen: i32[] = []
-let klGMem: string[] = []
-let klGOwner: i32[] = []
+let klLadders: Ladder[] = []
 
-// The group index for `subj` at this member kind, appending one when it is new.
-function klGroupFor(subj: string, isType: i32) {
-  let g = 0
-  while g < klGSubj.length {
-    if klGSubj[g] == subj && klGType[g] == isType { return g }
-    g = g + 1
+function klGroupFor(
+  groups: ArmGroup[],
+  subj: string,
+  isType: boolean,
+): ArmGroup {
+  for g in groups {
+    if g.subj == subj && g.isType == isType { return g }
   }
-  klGSubj.push(subj)
-  klGType.push(isType)
-  klGFirst.push(0)
-  klGCol.push(0)
-  klGLast.push(0)
-  klGSeen.push(0)
-  return klGSubj.length - 1
-}
-
-// `mem` is already an arm of group `g`.
-function klGroupHas(g: i32, mem: string) {
-  let i = 0
-  while i < klGMem.length {
-    if klGOwner[i] == g && klGMem[i] == mem { return true }
-    i = i + 1
+  const g: ArmGroup = {
+    subj: subj,
+    isType: isType,
+    first: -1,
+    col: 0,
+    last: 0,
+    mems: [],
   }
-  return false
-}
-
-// The arms `x` tests and `y` does not.
-function klArmsMissing(x: i32, y: i32) {
-  const out: string[] = []
-  let i = 0
-  while i < klLadMemN[x] {
-    const m = klLadMem[klLadMemAt[x] + i]
-    let found = false
-    let j = 0
-    while j < klLadMemN[y] {
-      if klLadMem[klLadMemAt[y] + j] == m { found = true }
-      j = j + 1
-    }
-    if !found { out.push(m) }
-    i = i + 1
-  }
-  return out
+  groups.push(g)
+  return g
 }
 
 // The first six names, then `…` — a diagnostic names the shape, the census lists the set.
-function klJoinFirst(xs: string[]) {
-  let out = ""
-  let i = 0
-  while i < xs.length && i < 6 {
-    if i > 0 { out = out + " " }
-    out = out + xs[i]
-    i = i + 1
-  }
-  if xs.length > 6 { out = out + " …" }
-  return out
+function klJoinFirst(xs: string[]): string {
+  if xs.length <= 6 { return join(xs, " ") }
+  return join(xs.slice(0, 6), " ") + " …"
 }
 
 // Grade one group and, when it is an incomplete ladder, record it and report a silent one.
-function klRecordLadder(s: string, f: i32, g: i32) {
-  if klGSeen[g] < klMinArms { return 0 }
-  const at = klLadMem.length
-  let n = 0
-  let i = 0
-  while i < klGMem.length {
-    if klGOwner[i] == g {
-      klLadMem.push(klGMem[i])
-      n = n + 1
-    }
-    i = i + 1
-  }
-  let si = klParamSetOf(s, f, klGSubj[g], klGType[g], klLadMem, at, n)
-  if si < 0 { si = klFieldSetOf(klGSubj[g], klGType[g], klLadMem, at, n) }
-  if si < 0 { si = klSetOf(klLadMem, at, n, klGType[g]) }
+function klRecordLadder(s: string, f: i32, g: ArmGroup) {
+  if g.mems.length < klMinArms { return }
+  let si = klDeclaredSetOf(s, f, g.subj)
+  // A declaration the arms do not belong to is a mis-parse; the smallest set is safer.
+  if !klSetHolds(si, g.mems, g.isType) { si = klSetOf(g.mems, g.isType) }
   // Not one vocabulary, or exhaustive over it — either way there is no default to name.
-  if si < 0 || n >= klSets[si].ksMembers.length {
-    while klLadMem.length > at { klLadMem.pop() }
-    return 0
-  }
-  const total = klSets[si].ksMembers.length
-  const endCo = klCodeEndCol(s, klGFirst[g] + 1)
-  klLadFn.push(f)
-  klLadSet.push(si)
-  klLadMemAt.push(at)
-  klLadMemN.push(n)
-  klLadLine.push(klGFirst[g] + 1)
-  klLadCol.push(klGCol[g])
-  klLadEnd.push(endCo)
-  klLadLast.push(klGLast[g])
-  if !klTailNames(s, klGLast[g], klFnHi[f]) {
-    // The span is the ladder's first arm line, not the function the message names: a
-    // function may carry several ladders, so its header cannot separate two findings,
-    // and the fix — a missing arm, or a default naming the rest — is written here.
-    lintEmitAtSpan(
-      "kind-ladder-incomplete",
-      "`\{klFnName[f]}` tests \{txNumStr(n)} of \{txNumStr(total)} \{klSets[si].ksName} kinds and ends without naming the rest — add the missing arms or an `emitFail`/message default that lists them",
-      "warning",
-      klGFirst[g] + 1,
-      klGCol[g],
-      endCo,
-    )
-  }
-  return 0
+  if si < 0 || g.mems.length >= facts.sets[si].members.length { return }
+  klLadders.push({ fn: f, set: si, arms: g })
+  if klTailNames(s, g.last, klFnHi[f]) { return }
+  // The span is the ladder's first arm line, not the function the message names: a
+  // function may carry several ladders, so its header cannot separate two findings,
+  // and the fix — a missing arm, or a default naming the rest — is written here.
+  lintEmitAtSpan(
+    "kind-ladder-incomplete",
+    "`\{klFnName[f]}` tests \{g.mems.length} of \{facts.sets[si].members.length} \{facts.sets[si].name} kinds and ends without naming the rest — add the missing arms or an `emitFail`/message default that lists them",
+    "warning",
+    g.first + 1,
+    g.col,
+    klCodeEndCol(s, g.first),
+  )
 }
 
 // ── the `match` form ─────────────────────────────────────────────────────────
@@ -3304,7 +1654,7 @@ function klRecordLadder(s: string, f: i32, g: i32) {
 // default test. A `_`-less match is the language's own gate and is never reported.
 
 // The split rule reads only the `if` form: a delegating `_` is graded as naming its
-// default, so it never reaches that rule, and these ladders stay out of `klLad*`.
+// default, so it never reaches that rule, and these ladders stay out of `klLadders`.
 
 // `klMatchAt`'s answer: the `match` keyword's column. Read only after it returns true.
 let klMCol = 0
@@ -3342,10 +1692,10 @@ function klBlockEnd(s: string, lo: i32, hi: i32) {
   return hi
 }
 
-// `klArmAt`'s answer: the arm's patterns (a literal's inner text, or a type name), 1
-// when they are type names, and whether one of them is the `_` wildcard.
+// `klArmAt`'s answer: the arm's patterns (a literal's inner text, or a type name), whether
+// they are type names, and whether one of them is the `_` wildcard.
 let klAMem: string[] = []
-let klAIsType = 0
+let klAIsType = false
 let klAWild = false
 
 // True when `[a, e)` is a match arm at column `col`. An or-pattern contributes each
@@ -3354,7 +1704,7 @@ let klAWild = false
 // column, and a lambda's is never at the head of a line.
 function klArmAt(s: string, a: i32, e: i32, col: i32) {
   klAMem = []
-  klAIsType = 0
+  klAIsType = false
   klAWild = false
   const k = klIndentEnd(s, a, e)
   if k - a != col { return false }
@@ -3385,13 +1735,13 @@ function klArmAt(s: string, a: i32, e: i32, col: i32) {
     if te - ts == 1 && s[ts] == '_' {
       klAWild = true
     } else if te - ts >= 2 && s[ts] == '"' && s[te - 1] == '"' {
-      if klAIsType == 1 { return false }
+      if klAIsType { return false }
       klAMem.push(s.slice(ts + 1, te - 1))
     } else {
       if txIdentEnd(s, ts, te) != te { return false }
       if s[ts] < 'A' || s[ts] > 'Z' { return false }
-      if klAMem.length > 0 && klAIsType == 0 { return false }
-      klAIsType = 1
+      if klAMem.length > 0 && !klAIsType { return false }
+      klAIsType = true
       klAMem.push(s.slice(ts, te))
     }
     p = q + 1
@@ -3422,8 +1772,7 @@ function klMatchWildNames(s: string, wild: i32, end: i32) {
 function klMatchGrade(s: string, f: i32, ln: i32, col: i32, hi: i32) {
   const end = klBlockEnd(s, ln, hi)
   const mems: string[] = []
-  let isType = 0
-  let kindSet = false
+  let isType = false
   let wild = 0 - 1
   let j = ln + 1
   while j <= end {
@@ -3432,16 +1781,9 @@ function klMatchGrade(s: string, f: i32, ln: i32, col: i32, hi: i32) {
     if klArmAt(s, a, e, col + 2) {
       if klAWild { wild = j }
       if klAMem.length > 0 {
-        if !kindSet {
-          isType = klAIsType
-          kindSet = true
-        }
-        if klAIsType == isType {
-          let m = 0
-          while m < klAMem.length {
-            if !strListHas(mems, klAMem[m]) { mems.push(klAMem[m]) }
-            m = m + 1
-          }
+        if mems.length == 0 { isType = klAIsType }
+        for m in klAMem {
+          if klAIsType == isType && !includes(mems, m) { mems.push(m) }
         }
       }
     }
@@ -3450,73 +1792,43 @@ function klMatchGrade(s: string, f: i32, ln: i32, col: i32, hi: i32) {
   // A `_`-less match is exhaustive by the checker, and arms already covering the whole
   // set leave the `_` unreachable — neither is a hole anything could name.
   if wild < 0 || mems.length < klMinArms { return 0 }
-  const si = klSetOf(mems, 0, mems.length, isType)
+  const si = klSetOf(mems, isType)
   if si < 0 { return 0 }
-  const total = klSets[si].ksMembers.length
+  const total = facts.sets[si].members.length
   if mems.length >= total { return 0 }
   if klMatchWildNames(s, wild, end) { return 0 }
   lintEmitAtSpan(
     "kind-ladder-incomplete",
-    "`\{klFnName[f]}` matches \{txNumStr(mems.length)} of \{txNumStr(total)} \{klSets[si].ksName} kinds and its `_` arm names none of the rest — add the missing arms and drop the `_`, or an `emitFail`/message default that lists them",
+    "`\{klFnName[f]}` matches \{mems.length} of \{total} \{facts.sets[si].name} kinds and its `_` arm names none of the rest — add the missing arms and drop the `_`, or an `emitFail`/message default that lists them",
     "warning",
     ln + 1,
     col,
-    klCodeEndCol(s, ln + 1),
+    klCodeEndCol(s, ln),
   )
   return 0
 }
 
-// Every `match` in function `f`.
-function klMatchScanFn(s: string, f: i32) {
+// Grade every `match` in function `f`, then every group of `if` arms that is a ladder.
+function klScanFn(s: string, f: i32) {
+  const groups: ArmGroup[] = []
   let i = klFnLo[f]
   while i <= klFnHi[f] {
     const a = klLnStart[i]
     const e = klCodeEnd(s, a, klLnEnd[i])
     if klMatchAt(s, a, e) { klMatchGrade(s, f, i, klMCol, klFnHi[f]) }
-    i = i + 1
-  }
-  return 0
-}
-
-// Collect one function's groups, then record every one that is a ladder.
-function klScanFn(s: string, f: i32) {
-  klMatchScanFn(s, f)
-  klGSubj = []
-  klGType = []
-  klGFirst = []
-  klGCol = []
-  klGLast = []
-  klGSeen = []
-  klGMem = []
-  klGOwner = []
-  let i = klFnLo[f]
-  while i <= klFnHi[f] {
-    const a = klLnStart[i]
-    const e = klCodeEnd(s, a, klLnEnd[i])
     const lead = klArmLead(s, a, e)
     if lead >= 0 && klTestAt(s, lead, e) {
-      const g = klGroupFor(klTSubj, klTIsType)
-      if g >= 0 {
-        if !klGroupHas(g, klTMem) {
-          klGMem.push(klTMem)
-          klGOwner.push(g)
-          klGSeen[g] = klGSeen[g] + 1
-        }
-        if klGSeen[g] == 1 {
-          klGFirst[g] = i
-          klGCol[g] = klIndentEnd(s, a, e) - a
-        }
-        klGLast[g] = i
+      const g = klGroupFor(groups, klTSubj, klTIsType)
+      if g.first < 0 {
+        g.first = i
+        g.col = klIndentEnd(s, a, e) - a
       }
+      g.last = i
+      if !includes(g.mems, klTMem) { g.mems.push(klTMem) }
     }
     i = i + 1
   }
-  let g = 0
-  while g < klGSubj.length {
-    klRecordLadder(s, f, g)
-    g = g + 1
-  }
-  return 0
+  for g in groups { klRecordLadder(s, f, g) }
 }
 
 // ── the split walk ───────────────────────────────────────────────────────────
@@ -3532,74 +1844,57 @@ function klScanFn(s: string, f: i32) {
 // the defect this rule is for.
 
 // Report `x` and `y` when x's default delegates to y, y's body calls x back, and y
-// drops a kind x tests.
-function klGradePair(s: string, x: i32, y: i32) {
-  const fx = klLadFn[x]
-  const fy = klLadFn[y]
-  if !klTailCalls(s, klLadLast[x], klFnHi[fx], klFnName[fy]) { return 0 }
-  if klTailCalls(s, klLadLast[y], klFnHi[fy], klFnName[fx]) { return 0 }
-  if !klBodyCalls(s, fy, klFnName[fx]) { return 0 }
-  const drops = klArmsMissing(x, y)
-  if drops.length == 0 { return 0 }
+// drops a kind x tests. Answers whether it did.
+function klGradePair(s: string, x: Ladder, y: Ladder): boolean {
+  const nx = klFnName[x.fn]
+  const ny = klFnName[y.fn]
+  if !klTailCalls(s, x.arms.last, klFnHi[x.fn], ny) { return false }
+  if klTailCalls(s, y.arms.last, klFnHi[y.fn], nx) { return false }
+  if !klBodyCalls(s, y.fn, nx) { return false }
+  const drops: string[] = []
+  for m in x.arms.mems {
+    if !includes(y.arms.mems, m) { drops.push(m) }
+  }
+  if drops.length == 0 { return false }
   lintEmitAtSpan(
     "kind-ladder-split",
-    "`\{klFnName[fx]}` and `\{klFnName[fy]}` split the \{klSets[klLadSet[x]].ksName} ladder: this default hands the rest to `\{klFnName[fy]}`, which hands none back, so \{txNumStr(drops.length)} kinds only `\{klFnName[fx]}` tests fall through it — \{klJoinFirst(drops)}",
+    "`\{nx}` and `\{ny}` split the \{facts.sets[x.set].name} ladder: this default hands the rest to `\{ny}`, which hands none back, so \{drops.length} kinds only `\{nx}` tests fall through it — \{klJoinFirst(drops)}",
     "warning",
-    klLadLine[x],
-    klLadCol[x],
-    klLadEnd[x],
+    x.arms.first + 1,
+    x.arms.col,
+    klCodeEndCol(s, x.arms.first),
   )
-  return 1
+  return true
 }
 
 // One diagnostic per function pair, not per ladder pair: `parseBlock` and `parseStmt`
 // each carry two `TokKind` ladders, and one sentence twice at one position reads as a
 // doubled finding rather than one split walk.
-let klSplitDone: string[] = []
-
 function klSplitWalks(s: string) {
-  klSplitDone = []
-  let x = 0
-  while x < klLadFn.length {
-    let y = 0
-    while y < klLadFn.length {
-      if x != y && klLadSet[x] == klLadSet[y] && klLadFn[x] != klLadFn[y] {
-        const key = txNumStr(klLadFn[x]) + ":" + txNumStr(klLadFn[y])
-        if !strListHas(klSplitDone, key) {
-          if klGradePair(s, x, y) == 1 { klSplitDone.push(key) }
-        }
+  const done: string[] = []
+  for x in klLadders {
+    for y in klLadders {
+      const key = "\{x.fn}:\{y.fn}"
+      if x.set == y.set
+        && x.fn != y.fn
+        && !includes(done, key)
+        && klGradePair(s, x, y) {
+        done.push(key)
       }
-      y = y + 1
     }
-    x = x + 1
   }
-  return 0
 }
 
-// One pass to index the module, one per function to collect its ladders, and one over the
-// recorded ladders for the split rule. Linear in bytes for the first two; the third is
-// quadratic in LADDERS, of which the largest module has under two hundred.
+// One pass per function to collect its ladders, and one over the recorded ladders for the
+// split rule, quadratic in ladders, of which the largest module has under two hundred.
 function kindLadderLint() {
-  // The closed sets are the compiler's own kinds, so only `compiler/` is graded.
-  if !scaIsCompiler(scaRunPath) { return 0 }
-  const s = txSource
-  klLadFn = []
-  klLadSet = []
-  klLadMem = []
-  klLadMemAt = []
-  klLadMemN = []
-  klLadLine = []
-  klLadCol = []
-  klLadEnd = []
-  klLadLast = []
-  klEnsureIndex(s)
+  klLadders = []
   let f = 0
   while f < klFnName.length {
-    klScanFn(s, f)
+    klScanFn(txSource, f)
     f = f + 1
   }
-  klSplitWalks(s)
-  return 0
+  klSplitWalks(txSource)
 }
 
 // ── sentinel-index-unguarded / sentinel-index-strict-untested ────────────────
@@ -3619,17 +1914,7 @@ function kindLadderLint() {
 // earns its place from the guards the module already spells: the shape is
 // `T.tys[t.nInner]` missing the guard its sibling carries.
 let siHoleF: {[string]: i32} = Map()
-// The hole fields of every module in the graph. A field is absent wherever its type is
-// used, so a module that reads `t.nInner` and never tests it still reads a hole.
-let siGraphHoles: {[string]: i32} = Map()
-
-// Stage the graph's hole fields for the next module's `lint()`; none outside a graph.
-export function lintSetGraphHoles(names: {[string]: i32}) {
-  siGraphHoles = names
-  return 0
-}
-
-// Every field `src` compares against 0 or a negative, the set `lintSetGraphHoles` unions.
+// Every field `src` compares against 0 or a negative, the set `LintModule.holes` unions.
 export function lintHoleFieldsOf(src: string): {[string]: i32} {
   siHoleF = Map()
   let a = 0
@@ -3638,7 +1923,7 @@ export function lintHoleFieldsOf(src: string): {[string]: i32} {
     while e < src.length && src[e] != '\n' { e = e + 1 }
     let le = e
     if le > a && src[le - 1] == '\r' { le = le - 1 }
-    siWalkLine(src, a, klCodeEnd(src, a, le), siWorkHole)
+    siScanHoles(src, a, klCodeEnd(src, a, le))
     a = e + 1
   }
   const out = siHoleF
@@ -3646,23 +1931,14 @@ export function lintHoleFieldsOf(src: string): {[string]: i32} {
   return out
 }
 
-// Whether field `f` is a hole field of this module or of any module in its graph.
+// A field is absent wherever its type is used, so a module that reads `t.nInner` and never
+// tests it still reads a hole. Whether field `f` is a hole field of this module or of any module in its graph.
 function siIsHole(f: string) {
   return capIsBound(siHoleF, f) || capIsBound(siGraphHoles, f)
 }
 // This module's MAP globals — a key subscript, never an index.
 let siMapG: {[string]: i32} = Map()
-// The import locals binding another module's map global. One module's text cannot tell
-// them from a list, so the driver stages them from the graph it resolved.
-let siImportedMaps: {[string]: i32} = Map()
-
-// Stage the next module's imported map globals; that module's `lint()` consumes them.
-export function lintSetImportedMaps(names: {[string]: i32}) {
-  siImportedMaps = names
-  return 0
-}
-
-// Every map global `src` declares at column 0, the set `lintSetImportedMaps` is built from.
+// Every map global `src` declares at column 0, the set `LintModule.maps` is built from.
 export function lintMapGlobalsOf(src: string): {[string]: i32} {
   const out: {[string]: i32} = Map()
   let a = 0
@@ -3672,68 +1948,6 @@ export function lintMapGlobalsOf(src: string): {[string]: i32} {
     siAdd(out, siMapGlobalOf(src, a, e))
     a = e + 1
   }
-  return out
-}
-
-// Per top-level function, parallel to `klFnName` — this pass reuses the kind-ladder
-// module index. 1 when the function answers -1 in band, directly or by handing back a
-// reader's answer. The parameter arm is scoped by it: a function whose contract is
-// "-1 where nothing answers" is called with values that may not answer.
-let siFnReader: i32[] = []
-
-// Module reader scans, one slot each, read once from a source: the source, its function
-// names, whether each answers -1 itself, the forwarding edges resolved to its own functions
-// (`siScFrom` hands its answer to `siScTo`), and the tail calls naming no function there
-// (`siScOpenFn` hands its answer to the name `siScOpenName`). Closing never re-walks.
-const siScSrc: string[] = []
-const siScNames: string[][] = []
-const siScDirect: i32[][] = []
-const siScFrom: i32[][] = []
-const siScTo: i32[][] = []
-const siScOpenFn: i32[][] = []
-const siScOpenName: string[][] = []
-// The slot a run with no staged scan walks into, so `lint()` alone never grows the table.
-let siScratchSlot = -1
-
-// The import locals naming a reader of another module, so handing an answer to one makes
-// a reader here as much as a function of this module would. Staged by the driver from the
-// graph's fixpoint (`lintReadersOf`); without it a module carve hides every such read.
-let siImportedReaders: {[string]: i32} = Map()
-// The driver's scan slot for the module about to be linted, or -1.
-let siStagedSlot = -1
-
-// Stage the next module's imported readers and its scan slot (-1 for none); that module's
-// `lint()` consumes them.
-export function lintSetImportedReaders(names: {[string]: i32}, slot: i32) {
-  siImportedReaders = names
-  siStagedSlot = slot
-  return 0
-}
-
-// Scan `src` into `slot`, or into a new slot when `slot` is not one; answers the slot,
-// which `lintReadersOf` closes while the caller's `src` stands.
-export function lintReaderScanOf(src: string, slot: i32): i32 {
-  klEnsureIndex(src)
-  return siScanLines(src, slot)
-}
-
-// The readers slot `slot`'s module declares when `imported` names the import locals that
-// are readers, the step the driver iterates over the graph until no module's set grows.
-export function lintReadersOf(
-  slot: i32,
-  imported: {[string]: i32},
-): {[string]: i32} {
-  const out: {[string]: i32} = Map()
-  if slot < 0 || slot >= siScNames.length { return out }
-  siImportedReaders = imported
-  siCloseReaders(slot)
-  const names = siScNames[slot]
-  let f = 0
-  while f < names.length && f < siFnReader.length {
-    if siFnReader[f] == 1 { siAdd(out, names[f]) }
-    f = f + 1
-  }
-  siImportedReaders = Map()
   return out
 }
 
@@ -3795,52 +2009,6 @@ function siAdd(xs: {[string]: i32}, name: string) {
 function siDrop(xs: {[string]: i32}, name: string) {
   xs[name] = 0
   return 0
-}
-
-// ── one walk over a line, seven kinds of work ────────────────────────────────
-// Every pass below reads a line index by index with string and char literals stepped
-// over. The walk is `siWalkLine` and the work is chosen by kind, so a pass that
-// mis-skips a literal cannot exist in one place and not another.
-
-// The seven works, named at the call site rather than spelled as an integer there.
-const siWorkHole = 0
-const siWorkNegAnswer = 1
-const siWorkRetCall = 2
-const siWorkReturn = 3
-const siWorkHdrDecl = 4
-const siWorkHdrParam = 5
-const siWorkBrace = 6
-
-// The work at one index. A function VALUE would read better and costs the seed 4.3%: one
-// address-taken function makes the emitter list every function of the program in the
-// table.
-function siWorkAt(kind: i32, s: string, a: i32, e: i32, i: i32) {
-  if kind == siWorkHole { return siHoleAt(s, a, e, i) }
-  if kind == siWorkNegAnswer { return siNegAnswerAt(s, a, e, i) }
-  if kind == siWorkRetCall { return siRetCallAt(s, a, e, i) }
-  if kind == siWorkReturn { return siReturnAt(s, a, e, i) }
-  if kind == siWorkHdrDecl { return siHdrDeclAt(s, a, e, i) }
-  if kind == siWorkBrace { return siBraceAt(s, a, e, i) }
-  return siHdrParamAt(s, a, e, i)
-}
-
-// The work is offered every index the line's own text holds and answers with the next one
-// to visit — `i + 1` to step one character, further to consume a token. A negative answer
-// stops the walk and its complement is where, which is how a pass that answers on a hit
-// says which index hit. Returns that index, or -1 when the work reached `e`.
-function siWalkLine(s: string, a: i32, e: i32, kind: i32): i32 {
-  let i = a
-  while i < e {
-    const c = s[i]
-    if c == '"' || c == '\'' {
-      i = klSkipLit(s, i, e)
-    } else {
-      const n = siWorkAt(kind, s, a, e, i)
-      if n < 0 { return 0 - n - 1 }
-      i = n
-    }
-  }
-  return -1
 }
 
 // A BOUND: `0` (not the head of a longer number), `-1`, or any `x.length` — the three
@@ -3942,264 +2110,176 @@ function siMapGlobalOf(s: string, a: i32, e: i32) {
   return nm
 }
 
-// The work pass 1 does at one index: a `.` whose left side is a name opens a field, and a
-// hole test after it makes that field one. Records into `siHoleF` and never stops.
-function siHoleAt(s: string, _a: i32, e: i32, i: i32) {
-  if s[i] == '.' && txWordAt(s, i - 1, e) {
-    const f = txIdentAt(s, i + 1, e)
-    if f.length > 0 {
+// Records into `siHoleF` every field of code `[a, e)` a hole test follows.
+function siScanHoles(s: string, a: i32, e: i32) {
+  walkCode(s, a, e, (i: i32): i32 => {
+    if s[i] == '.' && txWordAt(s, i - 1, e) {
+      const f = txIdentAt(s, i + 1, e)
       if siHoleTestAt(s, txSpacesEnd(s, i + 1 + f.length, e), e) {
         siAdd(siHoleF, f)
       }
     }
-  }
-  return i + 1
-}
-
-function siScanHoles(s: string) {
-  siHoleF = Map()
-  siMapG = Map()
-  let n = 0
-  while n < klLnStart.length {
-    const a = klLnStart[n]
-    const e = klCodeEnd(s, a, klLnEnd[n])
-    siAdd(siMapG, siMapGlobalOf(s, a, e))
-    siWalkLine(s, a, e, siWorkHole)
-    n = n + 1
-  }
-  return 0
+    return i + 1
+  })
 }
 
 // ── pass 2: which functions answer -1 ────────────────────────────────────────
 // A function reads a sentinel when it answers -1: `return -1`, a bare `-1` tail, or
 // `return 0 - 1`.
 
-// The two `return` spellings, at one index. Stops at the `return`.
-function siNegAnswerAt(s: string, _a: i32, e: i32, i: i32) {
-  if txAt(s, i, e, "return ") && !txWordAt(s, i - 1, e) {
-    const p = txSpacesEnd(s, i + 7, e)
-    if txAt(s, p, e, "-1") && !txWordAt(s, p + 2, e) { return 0 - i - 1 }
-    if p < e && s[p] == '0' {
-      const q = txSpacesEnd(s, p + 1, e)
-      if q < e && s[q] == '-' {
-        const r = txSpacesEnd(s, q + 1, e)
-        if txAt(s, r, e, "1") && !txWordAt(s, r + 1, e) { return 0 - i - 1 }
-      }
-    }
-  }
-  return i + 1
+// Where the operand of a `return` at `i` starts, or -1 when none opens there.
+function siReturnOperand(s: string, i: i32, e: i32): i32 {
+  if !txAt(s, i, e, "return ") || txWordAt(s, i - 1, e) { return -1 }
+  return txSpacesEnd(s, i + 7, e)
 }
 
-function siNegAnswerLine(s: string, a: i32, e: i32) {
+// A `-1` or `0 - 1` at `p`.
+function siNegOneAt(s: string, p: i32, e: i32): boolean {
+  if txAt(s, p, e, "-1") { return !txWordAt(s, p + 2, e) }
+  if txCharOr(s, p, e) != '0' { return false }
+  const q = txSpacesEnd(s, p + 1, e)
+  const r = txSpacesEnd(s, q + 1, e)
+  return txCharOr(s, q, e) == '-' && txWordIs(s, r, e, "1")
+}
+
+function siNegAnswerLine(s: string, a: i32, e: i32): boolean {
   const k = txSpacesEnd(s, a, e)
   if txAt(s, k, e, "-1") && txSpacesEnd(s, k + 2, e) >= e { return true }
-  return siWalkLine(s, a, e, siWorkNegAnswer) >= 0
+  return walkCode(s, a, e, (i: i32): i32 => {
+    const p = siReturnOperand(s, i, e)
+    return if p >= 0 && siNegOneAt(s, p, e) { 0 - i - 1 } else { i + 1 }
+  })
+    >= 0
 }
 
-// A `return f(…)`. Stops at the `return`, and `siRetCallOf` reads the name back from
-// there rather than carrying it out — a walk answers with an index, not with a value.
-function siRetCallAt(s: string, _a: i32, e: i32, i: i32) {
-  if txAt(s, i, e, "return ") && !txWordAt(s, i - 1, e) {
-    const p = txSpacesEnd(s, i + 7, e)
-    const t = txIdentAt(s, p, e)
-    if t.length > 0 {
-      if txCharOr(s, txSpacesEnd(s, p + t.length, e), e) == '(' {
-        return 0 - i - 1
-      }
-    }
-  }
-  return i + 1
+// The name called at `p`, or "".
+function siCalleeAt(s: string, p: i32, e: i32): string {
+  const t = txIdentAt(s, p, e)
+  if txCharOr(s, txSpacesEnd(s, p + t.length, e), e) != '(' { return "" }
+  return t
 }
 
 // The name a line hands its answer to: a bare two-space tail `f(…)`, or `return f(…)`.
-function siRetCallOf(s: string, a: i32, e: i32) {
-  if a + 2 < e && s[a] == ' ' && s[a + 1] == ' ' && s[a + 2] != ' ' {
-    const t = txIdentAt(s, a + 2, e)
-    if t.length > 0 {
-      if txCharOr(s, txSpacesEnd(s, a + 2 + t.length, e), e) == '(' { return t }
-    }
-  }
-  const h = siWalkLine(s, a, e, siWorkRetCall)
-  if h < 0 { return "" }
-  return txIdentAt(s, txSpacesEnd(s, h + 7, e), e)
-}
-
-// A `return` opening a token. Stops there; the leading test is what makes it a token
-// rather than the tail of a longer name.
-function siReturnAt(s: string, a: i32, e: i32, i: i32) {
-  const prev = txCharOr(s, i - 1, e)
-  const lead = i == a || prev == ' ' || prev == '\t' || prev == '{'
-  if lead && txAt(s, i, e, "return") && !txWordAt(s, i + 6, e) {
-    return 0 - i - 1
-  }
-  return i + 1
+function siRetCallOf(s: string, a: i32, e: i32): string {
+  let out = ""
+  if txAt(s, a, e, "  ") { out = siCalleeAt(s, a + 2, e) }
+  if out.length > 0 { return out }
+  walkCode(s, a, e, (i: i32): i32 => {
+    const p = siReturnOperand(s, i, e)
+    if p >= 0 { out = siCalleeAt(s, p, e) }
+    return if out.length > 0 { -1 } else { i + 1 }
+  })
+  return out
 }
 
 // A `return` opening a token on this line — the tell that what follows is a fall-through.
 // A body's own top-level `return` is its last statement, so nothing falls through it.
-function siLineReturns(s: string, a: i32, e: i32) {
+function siLineReturns(s: string, a: i32, e: i32): boolean {
   if txAt(s, a, e, "  return ") { return false }
-  return siWalkLine(s, a, e, siWorkReturn) >= 0
+  return walkCode(s, a, e, (i: i32): i32 => {
+    const prev = txCharOr(s, i - 1, e)
+    const lead = i == a || prev == ' ' || prev == '\t' || prev == '{'
+    return if lead && txWordIs(s, i, e, "return") { 0 - i - 1 } else { i + 1 }
+  })
+    >= 0
 }
 
-// Mark every function answering -1 directly or handing back an imported reader's answer,
-// then close under the forwarding edges four rounds deep: a function handing back a
-// reader's answer is one too. The driver's staged slot stands in for the walk when it
-// holds this source.
-function siScanReaders(s: string) {
-  const slot = siStagedSlot
-  const staged = slot >= 0
-    && slot < siScSrc.length
-    && slot < siScNames.length
-    && siScNames[slot].length == klFnName.length
-  if staged && siScSrc[slot] == s {
-    siCloseReaders(slot)
-  } else {
-    siScratchSlot = siScanLines(s, siScratchSlot)
-    siCloseReaders(siScratchSlot)
-  }
+// One module's reader scan: its function names, whether each answers -1 itself, the forwarding
+// edges resolved to its own functions (`from` hands its answer to `to`), and the tail calls
+// naming no function there (`openFn` hands its answer to the name `openName`).
+export type ReaderScan = {
+  names: string[],
+  direct: i32[],
+  from: i32[],
+  to: i32[],
+  openFn: i32[],
+  openName: string[],
 }
 
-// The one walk over the module's lines `siCloseReaders` needs, against the module index,
-// into `slot` (a new one when `slot` is not a slot). Answers the slot.
-function siScanLines(s: string, slot: i32): i32 {
-  const names = klFnName
-  const direct: i32[] = []
-  const from: i32[] = []
-  const to: i32[] = []
-  const openFn: i32[] = []
-  const openName: string[] = []
+export function emptyReaderScan(): ReaderScan {
+  return { names: [], direct: [], from: [], to: [], openFn: [], openName: [] }
+}
+
+export function lintReaderScanOf(s: string): ReaderScan {
+  klEnsureIndex(s)
+  const scan = emptyReaderScan()
+  scan.names = klFnName
   const ix: {[string]: i32} = Map()
   let g = 0
-  while g < names.length {
-    ix[names[g]] = g
+  while g < klFnName.length {
+    ix[klFnName[g]] = g
     g = g + 1
   }
   let f = 0
-  while f < names.length {
-    direct.push(0)
+  while f < klFnName.length {
+    scan.direct.push(0)
     let n = klFnLo[f]
     while n <= klFnHi[f] {
       const a = klLnStart[n]
       const e = klCodeEnd(s, a, klLnEnd[n])
-      if siNegAnswerLine(s, a, e) { direct[f] = 1 }
+      if siNegAnswerLine(s, a, e) { scan.direct[f] = 1 }
       const t = siRetCallOf(s, a, e)
       if t.length > 0 {
         const at = ix[t]
         if at != null {
-          from.push(f)
-          to.push(at)
+          scan.from.push(f)
+          scan.to.push(at)
         } else {
-          openFn.push(f)
-          openName.push(t)
+          scan.openFn.push(f)
+          scan.openName.push(t)
         }
       }
       n = n + 1
     }
     f = f + 1
   }
-  if slot >= 0 && slot < siScSrc.length {
-    siScSrc[slot] = s
-    siScNames[slot] = names
-    siScDirect[slot] = direct
-    siScFrom[slot] = from
-    siScTo[slot] = to
-    siScOpenFn[slot] = openFn
-    siScOpenName[slot] = openName
-    return slot
-  }
-  siScSrc.push(s)
-  siScNames.push(names)
-  siScDirect.push(direct)
-  siScFrom.push(from)
-  siScTo.push(to)
-  siScOpenFn.push(openFn)
-  siScOpenName.push(openName)
-  return siScSrc.length - 1
+  return scan
 }
 
-// `siFnReader` from slot `slot` under the staged imported readers. The edges are resolved,
-// so each round is linear in them rather than a name search per edge.
-function siCloseReaders(slot: i32) {
-  siFnReader = []
-  if slot < 0 || slot >= siScDirect.length { return 0 }
-  const direct = siScDirect[slot]
-  const openFn = siScOpenFn[slot]
-  const openName = siScOpenName[slot]
-  const from = siScFrom[slot]
-  const to = siScTo[slot]
+// The readers `scan`'s module declares when `imported` names the import locals that are
+// readers, the step the driver iterates over the graph until no module's set grows.
+export function lintReadersOf(
+  scan: ReaderScan,
+  imported: {[string]: i32},
+): {[string]: i32} {
+  const out: {[string]: i32} = Map()
+  const reader = siCloseReaders(scan, imported)
   let f = 0
-  while f < direct.length {
-    siFnReader.push(direct[f])
+  while f < reader.length {
+    if reader[f] == 1 { siAdd(out, scan.names[f]) }
     f = f + 1
   }
+  return out
+}
+
+// Per function of `scan`, 1 when it answers -1 in band: directly, by handing back an imported
+// reader's answer, or under the forwarding edges four rounds deep. The parameter arm is scoped
+// by it: a function whose contract is "-1 where nothing answers" is called with values that may
+// not answer.
+function siCloseReaders(scan: ReaderScan, imported: {[string]: i32}): i32[] {
+  const reader = scan.direct.slice(0, scan.direct.length)
   let k = 0
-  while k < openFn.length && k < openName.length {
-    const at = openFn[k]
-    if (
-      at >= 0
-      && at < siFnReader.length
-      && capIsBound(siImportedReaders, openName[k])
-    ) {
-      siFnReader[at] = 1
-    }
+  while k < scan.openFn.length {
+    if capIsBound(imported, scan.openName[k]) { reader[scan.openFn[k]] = 1 }
     k = k + 1
   }
   let round = 0
   while round < 4 {
     k = 0
-    while k < from.length && k < to.length {
-      const a = from[k]
-      const b = to[k]
-      if a >= 0 && a < siFnReader.length && b >= 0 && b < siFnReader.length {
-        if siFnReader[a] == 0 && siFnReader[b] == 1 { siFnReader[a] = 1 }
-      }
+    while k < scan.from.length {
+      if reader[scan.to[k]] == 1 { reader[scan.from[k]] = 1 }
       k = k + 1
     }
     round = round + 1
   }
-  return 0
+  return reader
 }
 
 // ── pass 3: one function's declarations ──────────────────────────────────────
 // Every name the function's header declares — a parameter is `name:`, and the `i32` ones
 // alone can be an index. The header runs to the `{` that opens the body, so a parameter
 // `vl fmt` wrapped onto a continuation line counts like any other.
-
-// Where `nm` at `i` declares its type, or -1 when a `:` does not follow it and the name is
-// therefore not a parameter. The half both walks below share.
-function siHdrTy(s: string, e: i32, i: i32, nm: string) {
-  const p = txSpacesEnd(s, i + nm.length, e)
-  if p >= e || s[p] != ':' { return -1 }
-  return txSpacesEnd(s, p + 1, e)
-}
-
-// The two destinations, one walk each: every declared name, and only the `i32` ones. Each
-// names its own destination, so neither walk has to close over one.
-function siHdrDeclAt(s: string, _a: i32, e: i32, i: i32) {
-  const nm = txIdentAt(s, i, e)
-  if nm.length == 0 { return i + 1 }
-  if siHdrTy(s, e, i, nm) >= 0 { siAdd(siDeclared, nm) }
-  return i + nm.length
-}
-
-function siHdrParamAt(s: string, _a: i32, e: i32, i: i32) {
-  const nm = txIdentAt(s, i, e)
-  if nm.length == 0 { return i + 1 }
-  const q = siHdrTy(s, e, i, nm)
-  if q >= 0 && txAt(s, q, e, "i32") && !txWordAt(s, q + 3, e) {
-    siAdd(siParams, nm)
-  }
-  return i + nm.length
-}
-
-// A `{` here opens the function's body, so the header ends on this line.
-function siBraceAt(s: string, _a: i32, _e: i32, i: i32) {
-  if s[i] == '{' { return 0 - i - 1 }
-  return i + 1
-}
-
-function siHeaderNames(s: string, f: i32, kind: i32) {
+function siHeaderNames(s: string, f: i32) {
   let n = klFnLo[f]
   while n <= klFnHi[f] {
     const a = klLnStart[n]
@@ -4208,11 +2288,25 @@ function siHeaderNames(s: string, f: i32, kind: i32) {
     if n == klFnLo[f] {
       while from < e && s[from] != '(' { from = from + 1 }
     }
-    siWalkLine(s, from, e, kind)
-    if siWalkLine(s, a, e, siWorkBrace) >= 0 { return 0 }
+    walkCode(s, from, e, (i: i32): i32 => {
+      const nm = txIdentAt(s, i, e)
+      if nm.length == 0 { return i + 1 }
+      const p = txSpacesEnd(s, i + nm.length, e)
+      if txCharOr(s, p, e) == ':' {
+        siAdd(siDeclared, nm)
+        if siFnReader[f] == 1
+          && txWordIs(s, txSpacesEnd(s, p + 1, e), e, "i32") {
+          siAdd(siParams, nm)
+        }
+      }
+      return i + nm.length
+    })
+    const body = walkCode(s, a, e, (i: i32): i32 => {
+      return if s[i] == '{' { 0 - i - 1 } else { i + 1 }
+    })
+    if body >= 0 { return }
     n = n + 1
   }
-  return 0
 }
 
 // The name a `let` / `const` / `for … in` line declares, or "".
@@ -4368,16 +2462,9 @@ function siGradeRead(
 
 // The arena accessors and the table each one reads: `nodeAt(ix)` is `P.nodes[ix]` with its
 // bounds check held in one body, so a call of one is graded as a read of its table.
-const siAccessorFn = ["nodeAt", "tyAt"]
-const siAccessorTable = ["P.nodes", "T.tys"]
-
-// The table `name` reads when it is an arena accessor, or "".
-function siAccessorTableOf(name: string) {
-  let k = 0
-  while k < siAccessorFn.length && k < siAccessorTable.length {
-    if siAccessorFn[k] == name { return siAccessorTable[k] }
-    k = k + 1
-  }
+function siAccessorTableOf(name: string): string {
+  if name == "nodeAt" { return "P.nodes" }
+  if name == "tyAt" { return "T.tys" }
   return ""
 }
 
@@ -4418,8 +2505,7 @@ function siGradeFn(s: string, f: i32) {
   siPText = []
   siGuarded = Map()
   siReturned = false
-  siHeaderNames(s, f, siWorkHdrDecl)
-  if siFnReader[f] == 1 { siHeaderNames(s, f, siWorkHdrParam) }
+  siHeaderNames(s, f)
   let n = klFnLo[f]
   while n <= klFnHi[f] {
     siAdd(
@@ -4432,20 +2518,15 @@ function siGradeFn(s: string, f: i32) {
   while ln <= klFnHi[f] {
     const a = klLnStart[ln]
     const e = klCodeEnd(s, a, klLnEnd[ln])
-    let i = a
-    while i < e {
-      const c = s[i]
-      if c == '"' || c == '\'' {
-        i = klSkipLit(s, i, e)
-      } else {
-        if siFreshAt(s, i) {
-          siMarkGuards(s, i, e)
-          const prev = txCharOr(s, i - 1, e)
-          if prev != ']' && prev != ')' { siReadAt(s, a, e, i, ln) }
-        }
-        i = i + 1
+    const at = ln
+    walkCode(s, a, e, (i: i32): i32 => {
+      if siFreshAt(s, i) {
+        siMarkGuards(s, i, e)
+        const prev = txCharOr(s, i - 1, e)
+        if prev != ']' && prev != ')' { siReadAt(s, a, e, i, at) }
       }
-    }
+      return i + 1
+    })
     if siLineReturns(s, a, e) { siReturned = true }
     siBindAt(s, a, e)
     if siBindKind > 0 {
@@ -4468,22 +2549,24 @@ function siGradeFn(s: string, f: i32) {
   return 0
 }
 
-// Two module passes and one per function, all linear in bytes. This pass asks for the
-// module index rather than inheriting one, so it does not depend on running after the
-// kind-ladder pass; `klEnsureIndex` is what keeps that free.
+// One module pass for the holes and maps, and one per function, all linear in bytes.
 function sentinelIndexLint() {
-  // Tuned to the compiler's `-1` conventions and ratcheted over `compiler/` alone.
-  if !scaIsCompiler(scaRunPath) { return 0 }
   const s = txSource
-  klEnsureIndex(s)
-  siScanHoles(s)
-  siScanReaders(s)
+  siHoleF = Map()
+  siMapG = Map()
+  let n = 0
+  while n < klLnStart.length {
+    const a = klLnStart[n]
+    const e = klCodeEnd(s, a, klLnEnd[n])
+    siAdd(siMapG, siMapGlobalOf(s, a, e))
+    siScanHoles(s, a, e)
+    n = n + 1
+  }
   let f = 0
   while f < klFnName.length {
     siGradeFn(s, f)
     f = f + 1
   }
-  return 0
 }
 
 // ── arena-write-after-lower ──────────────────────────────────────────────────
@@ -4493,42 +2576,19 @@ function sentinelIndexLint() {
 // the parsed tree stays the parser's (medium 6, step 6.3). Ratcheted per file by
 // `scripts/budget.vl` against scripts/arena-write-budget-baseline.json, whose count may only fall.
 
-// The fields of `ast.vl`'s `Node` variants, minus the names another record type also declares,
-// space-separated.
-// `tests/vl/arena_write_fields.test.vl` re-derives the list from `ast.vl`.
-const awFields = join(
-  [
-    " arrElems asMode asObj asTy binCompound binIdent binLeft binOp ",
-    " binRight binTpl blkStmts boolVal brkHasVal brkKw brkLabel callArgNames callArgs callFn ",
-    " charText contKw contLabel errAt errWhat fdName fdType fiBody fiDecl1 fiDecl2 fiIter fiLabel ",
-    " fiName fiValue fiVar fiVar2 fnBody fnName fnParams fnTyParams frBody frExcl frFrom frLabel ",
-    " frStep frTo frVar identName idxArr idxIndex ifCond ifElse ifThen impLocals impNameToks ",
-    " impNames impPath isFit isNeg isObj isVariant letInit letKw letName letType lvLoop lvSlot ",
-    " matchArmCount matchArmStart matchBinds matchBodies matchPats matchScrut memObj memProp ",
-    " nullKw numText objFields omDot omObj omProp parDefault parInner parName parRest ",
-    " parType progStmts retArg shA shB shKind shName shTy spdArg strText tdFields tdFlat tdName tdNew tyName udName udNew ",
-    " udVariants unArg unOp whileBlk whileBody whileCond whileLabel whileLv ",
-  ],
-  "",
-)
-
 // The resolve-time lowering's own rewrites, which run before any table is keyed on a node.
-const awLowering = join(
-  [
-    " annotateLambdaFrom hmsBindMatch hmsBindMatchInPlace hmsBindOptCallInPlace ",
-    " hmsBindOptInPlace hmsBindOptRecv hmsCopyRead hmsInsertBefore hmsPointArms hmsRedirectRoot ",
-    " hmsWrapArm hrfBlock ivHoist ivSpelledRef ivWrap joinTreeDistribute parenNamesCollapse ",
-    " shapeDeclsDetach ",
-    " shapeFormsLower shapeLower shapeWalkLower ",
-    " tailBlocksAsValues ",
-    " tpbDropLetAnn tpbDropParamAnn ",
-    " tpbSplitOne ",
-  ],
-  "",
-)
+const awLowering = [
+  "annotateLambdaFrom", "hmsBindMatch", "hmsBindMatchInPlace",
+  "hmsBindOptCallInPlace", "hmsBindOptInPlace", "hmsBindOptRecv", "hmsCopyRead",
+  "hmsInsertBefore", "hmsPointArms", "hmsRedirectRoot", "hmsWrapArm",
+  "hrfBlock", "ivHoist", "ivSpelledRef", "ivWrap", "joinTreeDistribute",
+  "parenNamesCollapse", "shapeDeclsDetach", "shapeFormsLower", "shapeLower",
+  "shapeWalkLower", "tailBlocksAsValues", "tpbDropLetAnn", "tpbDropParamAnn",
+  "tpbSplitOne",
+]
 
 // The end of a node write starting at `i`, or -1: a slot-writer call, or `.f = `, `.f[…] = ` or
-// `.f.push(` (also `pop`, `splice`, `unshift`) for a node field `f`.
+// `.f.push(` (also `pop`, `splice`, `unshift`) for a field `f` only `Node` variants declare.
 function awWriteEnd(s: string, i: i32, b: i32) {
   if !txWordAt(s, i - 1, b) {
     if txAt(s, i, b, "arenaSetNode(") { return i + 13 }
@@ -4536,7 +2596,7 @@ function awWriteEnd(s: string, i: i32, b: i32) {
   }
   if s[i] != '.' { return -1 }
   const f = txIdentAt(s, i + 1, b)
-  if f.length == 0 || !strContains(awFields, " " + f + " ") { return -1 }
+  if !facts.nodeFields.has(f) { return -1 }
   let p = i + 1 + f.length
   if txCharOr(s, p, b) == '[' {
     while p < b && s[p] != ']' { p = p + 1 }
@@ -4550,24 +2610,25 @@ function awWriteEnd(s: string, i: i32, b: i32) {
 }
 
 function arenaWriteLint() {
-  if !scaIsCompiler(scaRunPath) { return 0 }
   if scaRunPath == "compiler/ast.vl" || scaRunPath == "compiler/parser.vl" {
-    return 0
+    return
   }
   const s = txSource
-  klEnsureIndex(s)
-  let fnName = ""
-  let ln = 0
-  while ln < klLnStart.length {
-    const k = klIndentEnd(s, klLnStart[ln], klLnEnd[ln])
-    const fn = txFnNameOf(s, k, klLnEnd[ln])
-    if fn.length > 0 { fnName = fn }
-    if !strContains(awLowering, " " + fnName + " ") {
-      codeScanLine(s, ln, true)
+  scanCode((ln: i32, a: i32, e: i32, i: i32): i32 => {
+    const end = awWriteEnd(s, i, e)
+    if end < 0 { return i + 1 }
+    if !includes(awLowering, headerNameBefore(ln)) {
+      lintEmitAtSpan(
+        "arena-write-after-lower",
+        "this writes into an existing node; after the resolve-time lowering only appends grow the arena",
+        "warning",
+        ln + 1,
+        i - a,
+        end - a,
+      )
     }
-    ln = ln + 1
-  }
-  return 0
+    return end
+  })
 }
 
 // ── walk-limit ────────────────────────────────────────────────────────────────
@@ -4579,21 +2640,23 @@ function arenaWriteLint() {
 
 // The bare counter names; a `depth…` or `budget…` prefix, or a camel-case `…Depth` or `…Budget`
 // suffix, also counts.
-const wlCounters = " hop hops guard steps rounds tries iters fuel "
+const wlCounters = [
+  "hop", "hops", "guard", "steps", "rounds", "tries", "iters", "fuel",
+]
 
 // The walks whose `.length` is a counter.
-const wlWalks = " path seen visiting visited rev steps work stack chain walk suffix tsuf trail "
+const wlWalks = [
+  "path", "seen", "visiting", "visited", "rev", "steps", "work", "stack",
+  "chain", "walk", "suffix", "tsuf", "trail",
+]
 
 // A bound above this selects a code path, not a limit.
 const WL_MODE_BOUND = 1000
 
-// The hits of the function being scanned, flushed when the next one opens: line, span start and
-// end, and the `counter=bound` text a sentinel assignment would spell.
-let wlHitLine: i32[] = []
-let wlHitStart: i32[] = []
-let wlHitEnd: i32[] = []
-let wlHitKey: string[] = []
-let wlHitText: string[] = []
+// A hit, held until its function ends: its span and the `counter=bound` text a sentinel
+// assignment would spell.
+type WalkHit = { line: i32, start: i32, end: i32, key: string, text: string }
+let wlHits: WalkHit[] = []
 // The `counter=bound` assignments of the function being scanned: a loop that ends by setting its
 // counter to the bound exits normally there, so that bound is no limit.
 let wlAssigned: string[] = []
@@ -4629,7 +2692,7 @@ function wlHeaderLine(s: string, a: i32, b: i32): boolean {
 function wlCounterName(n: string): boolean {
   if n.length == 0 { return false }
   if wlDepthName(n) { return true }
-  return strContains(wlCounters, " " + n + " ")
+  return includes(wlCounters, n)
 }
 
 // Whether `n` names a depth or budget: `depth…`, `budget…`, or a camel-case `…Depth`, `…Budget`.
@@ -4647,10 +2710,7 @@ function wlCounterAt(s: string, i: i32, b: i32): string {
   const n = txIdentAt(s, i, b)
   if n.length == 0 { return "" }
   if txAt(s, i + n.length, b, ".length") {
-    if (
-      strContains(wlWalks, " " + n + " ")
-      && !txWordAt(s, i + n.length + 7, b)
-    ) {
+    if (includes(wlWalks, n) && !txWordAt(s, i + n.length + 7, b)) {
       return n + ".length"
     }
     return ""
@@ -4719,86 +2779,59 @@ function wlScanAt(s: string, a: i32, i: i32, b: i32, ln: i32): i32 {
     const v = wlValue(bt)
     const low = (bt == "0" && c0 == '<')
       || (bt == "1" && c0 == '<' && opLen == 1)
-    const budget = countdown && low && strListHas(wlParams, cn)
+    const budget = countdown && low && includes(wlParams, cn)
     if v > WL_MODE_BOUND || (v < 3 && !budget) { return -1 }
   }
-  wlHitLine.push(ln + 1)
-  wlHitStart.push(i - a)
-  wlHitEnd.push(q + bt.length - a)
-  wlHitKey.push(cn + "=" + bt)
-  wlHitText.push(s.slice(i, q + bt.length))
+  wlHits.push(
+    {
+      line: ln + 1,
+      start: i - a,
+      end: q + bt.length - a,
+      key: "\{cn}=\{bt}",
+      text: s.slice(i, q + bt.length),
+    },
+  )
   return q + bt.length
 }
 
 // Emits the buffered hits of the function just scanned, but for a sentinel exit.
 function wlFlush() {
-  let k = 0
-  while k < wlHitLine.length {
-    if !strListHas(wlAssigned, wlHitKey[k]) {
-      lintEmitAtSpan(
-        "walk-limit",
-        "`"
-          + wlHitText[k]
-          + "` stops a walk at a fixed size; walk a path or a visited set, where a revisit is a cycle and keeps the exhausted answer",
-        "warning",
-        wlHitLine[k],
-        wlHitStart[k],
-        wlHitEnd[k],
-      )
-    }
-    k = k + 1
+  for h in wlHits {
+    if includes(wlAssigned, h.key) { continue }
+    lintEmitAtSpan(
+      "walk-limit",
+      "`\{h.text}` stops a walk at a fixed size; walk a path or a visited set, where a revisit is a cycle and keeps the exhausted answer",
+      "warning",
+      h.line,
+      h.start,
+      h.end,
+    )
   }
-  wlHitLine = []
-  wlHitStart = []
-  wlHitEnd = []
-  wlHitKey = []
-  wlHitText = []
+  wlHits = []
   wlAssigned = []
-  return 0
+  wlParams = []
 }
 
 function walkLimitLint() {
-  if !scaIsCompiler(scaRunPath) { return 0 }
   const s = txSource
-  klEnsureIndex(s)
-  wlFlush()
-  wlParams = []
   wlInHeader = false
-  let ln = 0
-  while ln < klLnStart.length {
+  let n = 0
+  while n < klLnStart.length {
+    const ln = n
     const a = klLnStart[ln]
-    const b = klLnEnd[ln]
-    const k = klIndentEnd(s, a, b)
-    if txFnNameOf(s, k, b).length > 0 {
+    const b = klCodeEnd(s, a, klLnEnd[ln])
+    if txFnNameOf(s, klIndentEnd(s, a, b), b).length > 0 {
       wlFlush()
-      wlParams = []
       wlInHeader = true
     }
     if wlInHeader { wlInHeader = !wlHeaderLine(s, a, b) }
-    let i = a
-    let inStr = false
-    while i < b {
-      const c = s[i]
-      if inStr {
-        if c == '\\' { i = i + 1 }
-        else if c == '"' { inStr = false }
-        i = i + 1
-      } else if c == '"' {
-        inStr = true
-        i = i + 1
-      } else if c == '\'' {
-        if txCharOr(s, i + 1, b) == '\\' { i = i + 4 } else { i = i + 3 }
-      } else if c == '/' && txCharOr(s, i + 1, b) == '/' {
-        i = b
-      } else {
-        const e = wlScanAt(s, a, i, b, ln)
-        i = if e > i { e } else { i + 1 }
-      }
-    }
-    ln = ln + 1
+    walkCode(s, a, b, (i: i32): i32 => {
+      const e = wlScanAt(s, a, i, b, ln)
+      return if e > i { e } else { i + 1 }
+    })
+    n = n + 1
   }
   wlFlush()
-  return 0
 }
 
 // ── literal-byte-write ───────────────────────────────────────────────────────
@@ -4821,72 +2854,22 @@ function lbwIsHexLetter(c: i32) {
 }
 
 // A wasm encoding byte written as a bare integer outside `emit_bytes.vl`, the module
-// that names them. Code only: a string, a char literal and a `//` tail are skipped.
-// Ratcheted per file by `scripts/budget.vl` against scripts/byte-budget-baseline.json.
+// that names them. Ratcheted per file by `scripts/budget.vl` against
+// scripts/byte-budget-baseline.json.
 function literalByteWriteLint() {
-  if !scaIsCompiler(scaRunPath) || scaRunPath == "compiler/emit_bytes.vl" {
-    return 0
-  }
+  if scaRunPath == "compiler/emit_bytes.vl" { return }
   const s = txSource
-  klEnsureIndex(s)
-  let ln = 0
-  while ln < klLnStart.length {
-    codeScanLine(s, ln, false)
-    ln = ln + 1
-  }
-  return 0
-}
-
-// One line of code for `literalByteWriteLint`, or for `arenaWriteLint` when `aw`; a string, a char
-// literal and a `//` tail are skipped.
-function codeScanLine(s: string, ln: i32, aw: boolean) {
-  const a = klLnStart[ln]
-  const b = klLnEnd[ln]
-  let i = a
-  let inStr = false
-  while i < b {
-    const c = s[i]
-    if inStr {
-      if c == '\\' { i = i + 1 }
-      else if c == '"' { inStr = false }
-      i = i + 1
-    } else if c == '"' {
-      inStr = true
-      i = i + 1
-    } else if c == '\'' {
-      if txCharOr(s, i + 1, b) == '\\' { i = i + 4 } else { i = i + 3 }
-    } else if c == '/' && txCharOr(s, i + 1, b) == '/' {
-      i = b
-    } else {
-      let e = -1
-      if aw { e = awWriteEnd(s, i, b) }
-      else if !txWordAt(s, i - 1, b) { e = lbwCallEnd(s, i, b) }
-      if e > 0 && aw {
-        lintEmitAtSpan(
-          "arena-write-after-lower",
-          "this writes into an existing node; after the resolve-time lowering only appends grow the arena",
-          "warning",
-          ln + 1,
-          i - a,
-          e - a,
-        )
-        i = e
-      } else if e > 0 {
-        lintEmitAtSpan(
-          "literal-byte-write",
-          "`"
-            + s.slice(i, e)
-            + "` writes a wasm encoding byte as a bare integer: name it in emit_bytes.vl, as an `fb*` builder method or a constant",
-          "warning",
-          ln + 1,
-          i - a,
-          e - a,
-        )
-        i = e
-      } else {
-        i = i + 1
-      }
-    }
-  }
-  return 0
+  scanCode((ln: i32, a: i32, e: i32, i: i32): i32 => {
+    const end = if txWordAt(s, i - 1, e) { -1 } else { lbwCallEnd(s, i, e) }
+    if end < 0 { return i + 1 }
+    lintEmitAtSpan(
+      "literal-byte-write",
+      "`\{s.slice(i, end)}` writes a wasm encoding byte as a bare integer: name it in emit_bytes.vl, as an `fb*` builder method or a constant",
+      "warning",
+      ln + 1,
+      i - a,
+      end - a,
+    )
+    return end
+  })
 }

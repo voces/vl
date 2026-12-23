@@ -15,6 +15,13 @@ import {
   nodeAt,
 } from "./ast"
 import { emitCurSrcIx } from "./src_cursor"
+import {
+  FlatOp,
+  flatFn,
+  flatIsRec,
+  flatRowAt,
+  flatRowNamed,
+} from "./ir_flat_rows"
 import { MAP_KEY_I32, MAP_KEY_STR, MAP_KEY_VAL } from "./check_ty_rep"
 import {
   mapFixedShapeKeyKind,
@@ -323,38 +330,40 @@ const OP_REF_EQ = 0xd3
 const OP_REF_AS_NON_NULL = 0xd4
 const OP_BR_ON_NON_NULL = 0xd6
 // GC prefix (0xfb) + its sub-opcodes (the byte following the prefix).
-const GC_PREFIX = 0xfb
+export const GC_PREFIX = 0xfb
 const GC_STRUCT_NEW = 0x00 // struct.new
 const GC_STRUCT_GET = 0x02 // struct.get
 const GC_STRUCT_SET = 0x05 // struct.set
 const GC_ARRAY_NEW = 0x06 // array.new
-const GC_ARRAY_NEW_DEFAULT = 0x07 // array.new_default
-const GC_ARRAY_NEW_FIXED = 0x08 // array.new_fixed
+export const GC_ARRAY_NEW_DEFAULT = 0x07 // array.new_default
+export const GC_ARRAY_NEW_FIXED = 0x08 // array.new_fixed
 const GC_ARRAY_NEW_DATA = 0x09 // array.new_data
 const GC_ARRAY_INIT_DATA = 0x12 // array.init_data
-const GC_ARRAY_GET = 0x0b // array.get
+export const GC_ARRAY_GET = 0x0b // array.get
 // The PACKED read. `array.get_s` (0x0c) sign-extends and `array.get_u` (0x0d)
 // zero-extends; `u8[]` is unsigned by name and by the 0..255 range its element type
 // claims, so only the `_u` form appears. (An `i8[]` storage type, if VL ever grows one,
 // is the same machinery with 0x0c — see the report.)
 const GC_ARRAY_GET_S = 0x0c // array.get_s
 const GC_ARRAY_GET_U = 0x0d // array.get_u
-const GC_ARRAY_SET = 0x0e // array.set
+export const GC_ARRAY_SET = 0x0e // array.set
 const GC_ARRAY_LEN = 0x0f // array.len
-const GC_ARRAY_COPY = 0x11 // array.copy
+export const GC_ARRAY_COPY = 0x11 // array.copy
 const GC_REF_TEST = 0x14 // ref.test (non-null)
 const GC_REF_CAST = 0x16 // ref.cast (non-null)
+// The form byte that opens a function type.
+export const FORM_FUNC = 0x60
 // Value-type bytes.
 const VT_F64 = 0x7c
-const VT_F32 = 0x7d
-const VT_I64 = 0x7e
-const VT_I32 = 0x7f
+export const VT_F32 = 0x7d
+export const VT_I64 = 0x7e
+export const VT_I32 = 0x7f
 // The 128-bit SIMD vector valtype. WasmGC-invisible like the scalars above it; a `v128`
 // local/param/result carries this byte.
 const VT_V128 = 0x7b
 // Reference-type leading bytes.
-const RT_REF_NULL = 0x63 // (ref null ht) — nullable ref
-const RT_REF = 0x64 // (ref ht) — non-null ref
+export const RT_REF_NULL = 0x63 // (ref null ht) — nullable ref
+export const RT_REF = 0x64 // (ref ht) — non-null ref
 // Abstract heap-type bytes (operand of `ref.null`).
 const HT_STRUCT = 0x6b // structref
 
@@ -1680,20 +1689,37 @@ export function fbStructGet(heapIdx: i32, field: i32) {
   return 0
 }
 export function fbStructSet(heapIdx: i32, field: i32) {
+  if flatIsRec(heapIdx) { return flatRefused("a field write") }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_SET) // struct.set
   wULEB(heapIdx)
   wULEB(vidSlotOf(heapIdx, field))
   return 0
 }
+// A list the decision (`ir_flat.vl`) stored flat, though the module does `what` to its records.
+export function flatRefused(what: string) {
+  return emitFail(
+    "emitProgram: internal: " + what + " reached a record stored flat",
+  )
+}
+// Calls the helper that does `op` on backing `back`, if it is stored flat.
+function flatCall(back: i32, op: FlatOp, arg: i32): boolean {
+  const r = flatRowNamed(back)
+  if r < 0 { return false }
+  fbCall(flatFn(op, r, arg))
+  if op == "get" { fbStructNew(flatRowAt(r).frRec) }
+  return true
+}
 // GC array ops (Phase D):
 export function fbArrayNew(heapIdx: i32) {
+  if flatRowNamed(heapIdx) >= 0 { return flatRefused("a filled list") }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_NEW) // array.new
   wULEB(heapIdx)
   return 0
 }
 export function fbArrayNewDefault(heapIdx: i32) {
+  if flatCall(heapIdx, "default", 0) { return 0 }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_NEW_DEFAULT) // array.new_default
   wULEB(heapIdx)
@@ -1701,12 +1727,15 @@ export function fbArrayNewDefault(heapIdx: i32) {
 }
 // array.fill: (array, offset, value, count) -> () — 0xfb 0x10 <type>.
 export function fbArrayFill(heapIdx: i32) {
+  if flatRowNamed(heapIdx) >= 0 { return flatRefused("a filled list") }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(16)        // 0x10 array.fill
   wULEB(heapIdx)
   return 0
 }
 export function fbArrayNewFixed(heapIdx: i32, n: i32) {
+  // An empty array is the same instruction either way, which a constant initializer can hold.
+  if n > 0 && flatCall(heapIdx, "fixed", n) { return 0 }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_NEW_FIXED) // array.new_fixed
   wULEB(heapIdx)
@@ -1737,6 +1766,10 @@ export function fbArrayInitData(heapIdx: i32, seg: i32) {
 // `i16[]` sign-extend; `u8[]`, `u16[]` and the string backing zero-extend. Keyed on the heap
 // index, which every reader already passes.
 export function fbArrayGet(heapIdx: i32) {
+  if flatCall(heapIdx, "get", -1) { return 0 }
+  return arrayGetRaw(heapIdx)
+}
+function arrayGetRaw(heapIdx: i32) {
   const row = pkRowOfBack(heapIdx)
   if row >= 0 || isSBackTy(heapIdx) {
     wU8(GC_PREFIX)
@@ -1752,6 +1785,7 @@ export function fbArrayGet(heapIdx: i32) {
   return 0
 }
 export function fbArraySet(heapIdx: i32) {
+  if flatCall(heapIdx, "set", 0) { return 0 }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_ARRAY_SET) // 0x0e array.set
   wULEB(heapIdx)
@@ -1763,6 +1797,10 @@ export function fbArrayLen() {
   return 0
 }
 export function fbArrayCopy(destHeapIdx: i32, srcHeapIdx: i32) {
+  if flatRowNamed(srcHeapIdx) != flatRowNamed(destHeapIdx) {
+    return flatRefused("a copy between layouts")
+  }
+  if flatCall(destHeapIdx, "copy", 0) { return 0 }
   wU8(GC_PREFIX)     // 0xfb GC prefix
   wU8(GC_ARRAY_COPY) // 0x11 array.copy
   wULEB(destHeapIdx) // dest array type index
@@ -3329,7 +3367,7 @@ export function idxGuardTake(): boolean {
 
 // Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
 // index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
-// a failing one traps (`emitListIdxTrap`) instead of reading the zero-init slack `.push` leaves
+// a failing one traps (`emitListIdxTrapOf`) instead of reading the zero-init slack `.push` leaves
 // past `len`. A list whose backing this module never typed keeps the older `select` to -1.
 export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
   const back = listBackOfWrap(lTy)
@@ -3395,21 +3433,10 @@ export function listBackOfWrap(w: i32): i32 {
   return -1
 }
 
-// Whether `back` is a record list's backing, which `-O` may store flattened: its trap is a
-// copy, which the flattening rewrites as it does a list's growth, where a read it would box.
-function listBackIsRecord(back: i32): boolean {
-  let k = 0
-  while k < rlBackIdx.length {
-    if rlBackIdx[k] == back { return true }
-    k = k + 1
-  }
-  return false
-}
-
-// A guard's failing arm over backing `back` (local `backSlot`, else wrapper `wrapSlot`'s field 0).
-// A plain build reads index 0 of the module's one empty array of the backing's type, the same
-// bounds trap at the access without reloading the backing; `-O` keeps `emitListIdxTrap`, whose
-// trap binaryen shares between checks of one index.
+// A guard's failing arm over backing `back` (local `backSlot`, else wrapper `wrapSlot`'s field 0): the
+// engine's own bounds trap. A plain build reads index 0 of the module's empty array of that type,
+// which reloads no backing; `-O` reads the backing raw at -1. The closing `unreachable` lets
+// binaryen drop a later check of the same index and share one trap block.
 export function emitListIdxTrapOf(
   back: i32,
   wrapSlot: i32,
@@ -3419,46 +3446,14 @@ export function emitListIdxTrapOf(
   const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
   if g >= 0 {
     fbGlobalGet(g)
-    fbI32Const(0)
-    fbArrayGet(back)
-    fbUnreachable()
-    return 0
-  }
-  emitListIdxBackRef(wrapSlot, lTy, backSlot)
-  if listBackIsRecord(back) {
-    emitListIdxBackRef(wrapSlot, lTy, backSlot)
-    fbArrayLen()
-    emitListIdxBackRef(wrapSlot, lTy, backSlot)
-  }
-  return emitListIdxTrap(back)
-}
-
-// The backing ref `emitListIdxTrapOf` names: local `backSlot`, or field 0 of the wrapper.
-function emitListIdxBackRef(wrapSlot: i32, lTy: i32, backSlot: i32) {
-  if backSlot >= 0 {
-    fbLocalGet(backSlot)
-    return 0
-  }
-  fbLocalGet(wrapSlot)
-  return fbStructGet(lTy, 0)
-}
-
-// Traps with the engine's own bounds trap from the guard's untaken branch: a read at -1 of the
-// backing, or for a record list (`listBackIsRecord`) a one-element copy to index `len` from
-// `[backing, len, backing]`. The closing `unreachable` lets `-O` drop a later check of the same
-// index and share one trap block, where a trap that fell through kept every check.
-function emitListIdxTrap(back: i32) {
-  if listBackIsRecord(back) {
-    fbI32Const(0)
-    fbI32Const(1)
-    fbArrayCopy(back, back)
   } else {
-    fbI32Const(-1)
-    fbArrayGet(back)
-    fbDrop()
+    fbLocalGet(if backSlot >= 0 { backSlot } else { wrapSlot })
+    if backSlot < 0 { fbStructGet(lTy, 0) }
   }
-  fbUnreachable()
-  return 0
+  fbI32Const(if g >= 0 { 0 } else { -1 })
+  arrayGetRaw(back)
+  if g < 0 { fbDrop() }
+  return fbUnreachable()
 }
 
 // The indexed-store value stash slot for list kind `kind` (`slot` the ref-list table slot
@@ -4487,7 +4482,7 @@ export function fbMemoryGrow() {
 
 // How `print` writes its argument: the word `null`, a niche, a box dispatch, an atom chain, a
 // string stream, or one scalar print import (`f32` … `i32`).
-export type PrintArm = "nulNone"
+type PrintArm = "nulNone"
   | "nulRefNiche"
   | "boxNull"
   | "mapScalar"

@@ -54,7 +54,6 @@
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
-  displayableType,
   inlayHintsFromWasm,
   isDisplayableType,
   scopeCompletionsFromBindings,
@@ -108,14 +107,6 @@ test("displayable-type: absence markers are filtered, elision is not", () => {
   ) {
     assertEquals(isDisplayableType(s), true, `present ${s}`);
   }
-  // The hover-chain filter maps undisplayable → undefined so the caller falls through.
-  assertEquals(
-    displayableType("(<error>) => string"),
-    undefined,
-    "chain drops",
-  );
-  assertEquals(displayableType("i32"), "i32", "chain keeps");
-  assertEquals(displayableType(undefined), undefined, "chain passes undefined");
 });
 
 // ---- the owner's program, end to end ---------------------------------------
@@ -125,19 +116,15 @@ const inlayLabels = async (
   src: string,
 ): Promise<string[]> => {
   const cands = await checker.inlayHintsAt(src, "/tmp/x.vl", noSiblings);
-  return inlayHintsFromWasm(cands, undefined, src).map((h) => h.label);
+  return inlayHintsFromWasm(cands, undefined, checker.tokens(src)).map((h) => h.label);
 };
 
 // Hover over the function NAME (line 0), which is where a return-type hover lands.
-const hoverAtFnName = async (
+const hoverAtFnName = (
   checker: NonNullable<ReturnType<typeof loadWasmChecker>>,
   src: string,
 ): Promise<string | undefined> =>
-  displayableType(
-    await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 10).catch(() =>
-      undefined
-    ),
-  );
+  checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 10);
 
 test("undisplayable: the owner's exact program shows no non-VL type name", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
@@ -397,10 +384,8 @@ function f() {
 f()
 print(mk().length)
 `;
-  const hover = async (line: number, col: number) =>
-    displayableType(
-      await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, line, col),
-    );
+  const hover = (line: number, col: number) =>
+    checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, line, col);
   assertEquals(await hover(3, 8), "_[] | null", "binding hover");
   assertEquals(await hover(1, 10), "() => A[]", "function hover");
   const diags = await checker.check(src, "/tmp/x.vl", noSiblings);

@@ -25,7 +25,9 @@ field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
-When that set is not known, the call is opaque.
+A `.` call one of several overloads takes, on a receiver whose type is still open, runs any of them
+(`compiler/check_callee.vl:memberOverloads`), and is opaque when a built-in method shares the name,
+since an instance may take that instead. When that set is not known, the call is opaque.
 
 **The narrowing kill.** A narrowing (`if x is K`, a null test, a field or element fact) holds
 until something may change what it observed. At each call while a narrowing is live, the checker
@@ -54,7 +56,12 @@ and cannot disagree with it.
 
 **Other summaries.** The per-instance effect summary of the getter contract and hover
 (`compiler/check_program.vl:esRowFor`) records first write, allocation, host calls and a step
-cost. The IR passes use a local per-op effect class
+cost; [start order](init-order.md) reads it to decide whether an initializer may move. A row is one
+instance, so an overloaded call is charged with the overload its receiver's type selects
+(`compiler/check_program.vl:gcOverloads`). A built-in method that runs its argument charges the
+row with that function (`compiler/check_program.vl:gcCallback`); a parameter handed to one is
+charged at each call, with the argument passed there. A write below a literal the body built is no
+effect unless it lands in, or below, a place where the body stores an object from elsewhere (`compiler/check_getter_effects.vl:esFreshWrite`). The IR passes use a local per-op effect class
 (`compiler/ir_effect.vl:irRhsEffect`: may trap, writes, calls), which treats every call as a
 write ([`ir-closed`](ir-closed/README.md)).
 
@@ -66,6 +73,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - **Producers** (write the fact): `compiler/check_write_effects.vl:fnWriteEffects`,
   `compiler/check_write_effects.vl:fnWriteFreePaths` (per-function summaries);
   `compiler/check_callee.vl:callFnValueDecls` (the functions a call through a value may run);
+  `compiler/check_program.vl:esRowFor` (the per-instance row);
   `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class).
 - **Reads** the write sites of `write-sites`: an intrinsic's write is
   `compiler/check_write_effects.vl:weIntrinsicShape`, over
@@ -74,7 +82,8 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
   readers are `compiler/check_narrow_flow.vl:crCaptureLosesNarrowing` and
   `compiler/check_narrow_paths.vl:crNoteLostName` (the note).
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
-  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries); `compiler/ir_dce.vl:irDce`,
+  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries);
+  `compiler/check_program.vl:checkInitOrder` (may an initializer move, from the row); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).
 
 ## Entry points
@@ -83,6 +92,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - `compiler/check_write_effects.vl:fnWriteFreePaths`: the free names a function may assign.
 - `compiler/check_callee.vl:memberCalleeFn`: what a member call runs ([`member-call`](member-call.md)).
 - `compiler/check_callee.vl:callFnValueDecls`: the functions a call through a held value may run.
+- `compiler/check_callee.vl:memberOverloads`: the overloads a `.` call on an open receiver may run.
 - `compiler/check_narrow_flow.vl:callMayWrite`: whether a call ends a narrowing.
 - `compiler/check_narrow_paths.vl:crCallReaches`: the bare-name half of that question.
 - `compiler/check_narrow_flow.vl:narListDeliveryErr`: the narrowed-delivery refusal.
@@ -97,16 +107,24 @@ the known cases (`tests/cases/known/`).
 
 ## Prevents by construction
 
-A narrowing outliving a write that invalidates it (a wrong value), and a narrowing dying at a call
+A narrowing outliving a write that invalidates it (a wrong value), an initializer moved above a
+change it makes or runs (a wrong value), and a narrowing dying at a call
 that cannot touch it (a refusal of a correct program).
 
 ## Status
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
-every narrowing of a path. Two `.` calls have no recorded rung to read, and are charged with the one
-declaration the binder recorded for the name, or with nothing where there is none, so a field's or
-another overload's writes are missed: a call in a body not yet checked when its caller is, and,
-for a name that is no built-in, a call on an un-annotated or type-parameter receiver.
-The open defects are the known cases that name this mechanism:
+every narrowing of a path. A narrowing of a module `let` in a top-level statement outlives a write
+reached through a method call. Two `.` calls have no recorded rung to read, and are charged with the one
+declaration the binder recorded for the name, or with nothing where there is none. So a
+field's writes are missed in a body not yet checked when its caller is, and, for a name that is no
+built-in, on an un-annotated or type-parameter receiver. The kill reads a function's summary once
+for all its instances, so an overloaded call there ends what any overload writes. The row refuses some initializers that have no effect. A stored value counts as from
+elsewhere unless it is a scalar, a string or a literal of those, so a copy, a concatenation, a
+conditional, a call's result and another local's object do. A function handed to a built-in method is known only as a lambda, a
+named function or an unassigned parameter outside a recursion, and its body is charged as if written
+in its caller, so a write to a `Map()`, a `let` list or a second name of a local, or a call of a
+local lambda, counts. The kill (`callFnValueDecls`) and the row (`gcCallback`) resolve a function
+value separately; nothing merges them. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.
