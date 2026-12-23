@@ -6814,14 +6814,18 @@ fn pump_session(
                 // which is every root when there is one worker, unless each is owed a record
                 // (`batch`), so that a crash costs one. Modules are judged one root at a time.
                 let owed = g.text("cliCmdData")?;
-                let batch = owed.starts_with("batch") && !compile_cache::printing_rows();
                 let queue = std::mem::take(&mut check_queue);
                 let ceiling = if vl_jobs().is_some() { usize::MAX } else { CHECK_POOL_MAX };
                 let codegen = owed == "batch codegen";
                 let ceiling = if codegen { 1 } else { ceiling };
                 let workers = pool_workers(0, queue.len(), CHECK_ROOT_BUDGET).min(ceiling);
                 trace_workers("check", workers);
-                let outcomes = if workers <= 1 && !batch {
+                let pooled = if owed.starts_with("batch") {
+                    !compile_cache::printing_rows()
+                } else {
+                    workers > 1
+                };
+                let outcomes = if !pooled {
                     vec![CheckedRoot::Deferred; queue.len()]
                 } else {
                     let argv = [args, &[color_arg.to_string()]].concat();
