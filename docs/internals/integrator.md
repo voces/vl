@@ -8,7 +8,7 @@ The integrator keeps nothing that only its conversation knows. Everything anothe
 
 - **The `integrator-log` issue** (one open issue with that label). Its body is rewritten in place, never appended to, and holds:
   - `Active integrator`: the account label and the time it took over.
-  - The **lane table**: at most 5 rows of `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
+  - The **lane table**: one row per live worker, `worker thread, owned paths, work order, open PR, status`. A row is deleted once its PR merges and its handoff card is in the PR.
   - **Pending owner questions** and the **next chapters** in order.
 - **The month's `supervisor-log` issue**: the latest baseline, open watch items, and owner rulings. Read the body and the last comment, not the history.
 - **Each PR's description**: the chapter's proof, verdicts, and handoff card.
@@ -23,7 +23,7 @@ for f in check_fn_tag check_write_scan emit_elab emit_mono wasmEmit emit_classif
 done
 ```
 
-Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defects (the known cases in `tests/cases/known/`), and capability sites (`vl run scripts/capability-probes.vl -- --sites`).
+Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defects (the known cases in `tests/cases/known/`), and capability sites (`vl run scripts/emit-refusal-sites.vl`).
 
 ## Accounts and handoff
 
@@ -35,7 +35,7 @@ The work moves between several Claude accounts during a week. Each account has i
 
 ## Starting a chapter
 
-1. **Concurrency**: at most 5 workers: up to 3 on `compiler/` and 2 on cleanup outside it. Run fewer on lighter models or during repo-wide deletions. Fill a free lane with the next queued chapter whose prerequisites have landed and that rewrites no function a live chapter owns ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3).
+1. **Concurrency**: run every chapter whose prerequisites have landed and that rewrites no function a live chapter owns ([`cleanup-master-plan.md`](cleanup-master-plan.md) §3). Keep a finished brief queued for each lane that is about to free. Run fewer on lighter models or during repo-wide deletions.
 2. **Ownership by function**: two live workers never rewrite the same function.
    - Chapters may share a file. Each brief names the functions it owns there and the ones another live chapter owns.
    - Chapters that rewrite the same function take turns. So do chapters where one builds on the other's change. A chapter that deletes or restructures a file owns all of it.
@@ -46,8 +46,8 @@ The work moves between several Claude accounts during a week. Each account has i
    - **Owned paths**: the exact files or directories the worker may edit, with function names for a file it shares.
    - **Spec and architecture**: the `docs/spec/` rule and `docs/architecture/` page it cites.
    - **Done when**: the exact `vl test`, `bookkeeping-preflight.vl`, or `ready-check.vl` command.
-   - **Step 0**: a read-only dependency probe that runs before any code is written. The worker traces where each target's witnesses fail and which files and functions the change must edit. If any of them is outside its owned paths, it asks for them at once rather than building inside its grant and stopping later.
-   - **Size**: one substantial PR that lands the chapter's real deletion. Intermediate and net-zero steps stay as commits on the branch. A second PR is fine only when it is a real deletion too.
+   - **Step 0**: a read-only dependency probe that runs before any code is written. The worker traces where each target's witnesses fail and which files and functions the change must edit. If any of them is outside its owned paths, it asks for them at once rather than building inside its grant and stopping later. When the chapter rests on a rule nobody has tried, Step 0 also tests that rule: a throwaway build, run over the corpus and at least 2,000 freshly generated programs, with the result that would stop the chapter named in the brief.
+   - **Size**: one substantial PR that lands the chapter's real deletion. Intermediate and net-zero steps stay as commits on the branch. A second PR is fine only when it is a real deletion too. When a second review blocks part of a chapter, the part that held up lands as its own PR if it is substantial and net-deleting.
 4. **Launch**:
    - **Claude Code**: start a new thread in the project with the brief. The environment's setup script has already run the worker setup. Reuse a thread only for follow-ups on its own PRs.
    - **Other platforms**: start an isolated session or checkout, run the setup in [`worker.md`](worker.md), and paste the brief.
