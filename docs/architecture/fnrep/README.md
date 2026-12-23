@@ -188,6 +188,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A capture's kind, row, loop and owning frame are read from that declaration (`capRefOf`). The
     env field of a read is found by name (`captureSlotOf`), since `shadowRespell` gives a
     captured `let` or loop variable a name of its own.
+  - `compiler/ir_lift_scan.vl:cloUnboxPick`: the captured `let`s that stay plain locals: those
+    where every function capturing one is lifted, and no function around it is instanced or emptied.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
