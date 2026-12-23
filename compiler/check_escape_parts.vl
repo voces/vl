@@ -11,6 +11,7 @@ import {
   LetDecl,
   MC_RUNG_SELF_FN,
   Member,
+  NumLit,
   ObjLit,
   OptMember,
   P,
@@ -23,7 +24,13 @@ import {
   opDeclOpOf,
 } from "./ast"
 import {
+  TyArray,
+  TyErr,
+  TyFunc,
   TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
   TyPrim,
   TyUnion,
@@ -41,6 +48,7 @@ import {
   memberObjOf,
   memberPropOf,
   opDeclAtNode,
+  openOverloadRow,
 } from "./check_callee"
 import { getSiteFnOf } from "./check_places"
 import { identDeclOf, memberDeclOf } from "./symbols"
@@ -50,6 +58,8 @@ export function esScopePush(name: string, kind: i32) {
   esRows.scopeTop[name] = esRows.scopeNames.length
   esRows.scopeNames.push(name)
   esRows.scopeKind.push(kind)
+  esRows.scopeStored.push([])
+  esRows.scopeWritten.push([])
   return 0
 }
 
@@ -59,6 +69,8 @@ export function esScopeTruncate(mark: i32) {
     esRows.scopeTop[esRows.scopeNames[k]] = esRows.scopePrev[k]
     esRows.scopeNames.pop()
     esRows.scopeKind.pop()
+    esRows.scopeStored.pop()
+    esRows.scopeWritten.pop()
     esRows.scopePrev.pop()
   }
   return 0
@@ -102,16 +114,32 @@ function esIsBuiltList(u: i32): boolean {
 
 // Whether value node `ix` shares no mutable object with anything: a scalar or string, or a
 // literal `esIsBuiltLiteral` accepts.
-function esIsPrivatePart(ix: i32): boolean {
+export function esIsPrivatePart(ix: i32): boolean {
   if esIsBuiltLiteral(ix) { return true }
   return esScalarTy(nodeTyIxOf(ix))
 }
 
-// Whether `ty` is a number, string or boolean, which has no contents to change.
-function esScalarTy(ty: i32): boolean {
+// Whether `ty` is a number, string, boolean, null or a union of these, none of which has contents to
+// change.
+export function esScalarTy(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(nomErasedTyIx(ty))
-  return t is TyPrim || t is TyLit
+  match t {
+    TyPrim | TyLit => {
+      return true
+    }
+    TyNullable => {
+      return esScalarTy(t.nInner)
+    }
+    TyUnion => {
+      for m in t.uMembers {
+        if !esScalarTy(m) { return false }
+      }
+      return t.uHole == 0
+    }
+    TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyNeg => {}
+  }
+  return false
 }
 
 // ── the summary walk ─────────────────────────────────────────────────────────
@@ -127,6 +155,11 @@ export function esIsBareName(ix: i32): boolean {
   if u < 0 || u >= P.nodes.length { return false }
   const n = nodeAt(u)
   return n is Ident
+}
+
+export function esIsNumLit(ix: i32): boolean {
+  const u = cwPeel(ix)
+  return u >= 0 && nodeAt(u) is NumLit
 }
 
 export function esIsTyVar(ty: i32): boolean {
@@ -204,9 +237,11 @@ export function esLocalFn(d: i32): boolean {
 
 // The function the member callee at node `calleeIx` (`.` or `?.`) of call `ix` runs: the
 // `self`-function that takes the call (`memberCalleeFn`), a `const` lambda's included; -1 when it
-// is not a member, or a field's value or a built-in method takes it.
+// is not a member, one of several overloads may take it (`openOverloadRow`), or a field's value or
+// a built-in method takes it.
 export function esUfcsCallee(calleeIx: i32, ix: i32): i32 {
   if memberPropOf(calleeIx) == "" { return -1 }
+  if openOverloadRow(calleeIx, ix) >= 0 { return -1 }
   const d = memberCalleeFn(calleeIx, ix)
   if d >= 0 { return d }
   if d == -1 && memberCallRungOf(ix) == MC_RUNG_SELF_FN {

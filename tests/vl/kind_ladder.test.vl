@@ -1,5 +1,5 @@
-// The kind-ladder lint, graded to the line. `compiler/lint.vl` grades one module at a time and
-// is the only implementation. This runs it over the fixtures and compares the hit lines
+// The kind-ladder lint, graded to the line. `scripts/self-lint-rules.vl` is
+// the only implementation. This runs it over the fixtures and compares the hit lines
 // with each fixture's pinned ones, not totals. The fixtures also pin the false positives the rule
 // designs out: a delegating default, a one-expression membership test, a refusal default, a
 // single-arm guard, and two walkers that partition a set and hand back both ways. A `match` is in
@@ -7,11 +7,9 @@
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { IoError, listDir, readFile, writeFile } from "std:fs"
-import { Json, parseJson } from "std:json"
-import { endsWith, join } from "std:str"
-import { env, makeDir, scratchDir, writeIn } from "./support/harness"
-import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { join } from "std:str"
+import { makeDir, scratchDir, writeIn } from "./support/harness"
+import { selfLint, selfLintProc } from "./support/selflint"
 
 const INCOMPLETE = "kind-ladder-incomplete"
 const SPLIT = "kind-ladder-split"
@@ -29,27 +27,6 @@ type Fixture = {
   saysCode: string,
   saysText: string,
   deps: Dep[],
-}
-
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-const NATIVE: EnvOverride[] = [
-  { name: "VL_NO_CACHE", value: "compile" },
-  { name: "NO_COLOR", value: "1" },
-]
-
-// The binary under test, run from `dir` with the native suites' environment.
-function vlFrom(dir: string, args: string[]): ProcessOutput {
-  const r = runProgramWith(
-    env("VL_BIN"),
-    args,
-    { cwd: dir, stdin: null, env: NATIVE },
-  )
-  if r is ProcessOutput { return r }
-  fail("could not start " + env("VL_BIN") + ": " + r.msg)
 }
 
 // Every fixture dispatches on a `string` against `VKind` members, so it needs no type
@@ -217,68 +194,16 @@ function sorted(xs: i32[]): i32[] {
   return out
 }
 
-function str(j: Json, key: string): string {
-  if j is { [string]: Json } {
-    const v = j[key]
-    if v is string { return v }
-  }
-  return ""
-}
-
-let selfLintWasm = ""
-function ensureSelfLint(): string {
-  if selfLintWasm != "" { return selfLintWasm }
-  const out = scratchDir("kl-self-lint") + "/self-lint.wasm"
-  const br = vlFrom(
-    root(),
-    [
-      "build",
-      "scripts/self-lint.vl",
-      "-o",
-      out,
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
-  if br.code != 0 {
-    fail(
-      "vl build scripts/self-lint.vl exited \{br.code}: "
-        + decodeUtf8Lossy(br.stderr),
-    )
-  }
-  selfLintWasm = out
-  return out
-}
-
 // The rule grades `compiler/` alone, so the fixture is
 // checked as `compiler/<file>` relative to its temp root. `msgCode` picks whose messages return.
 function lint(dir: string, file: string, msgCode: string): Hits {
-  const path = "compiler/" + file
-  const r = vlFrom(dir, ["run", ensureSelfLint(), "--", path])
-  if r.code > 1 {
-    fail(
-      "self-lint " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  const all = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(all is Json[]) {
-    fail("self-lint --json printed no array: " + decodeUtf8Lossy(r.stdout))
-  }
   const inc: i32[] = []
   const spl: i32[] = []
   const msgs: string[] = []
-  for d in all {
-    const f = str(d, "file")
-    if !(endsWith(f, "/" + path) || f == path) { continue }
-    const code = str(d, "code")
-    let line = 0
-    if d is { [string]: Json } {
-      const l = d["line"]
-      if l is f64 { line = l as! i32 }
-    }
-    if code == INCOMPLETE { inc.push(line) }
-    if code == SPLIT { spl.push(line) }
-    if code == msgCode && code != "" { msgs.push(str(d, "message")) }
+  for d in selfLint(dir, "compiler/" + file) {
+    if d.code == INCOMPLETE { inc.push(d.line) }
+    if d.code == SPLIT { spl.push(d.line) }
+    if d.code == msgCode { msgs.push(d.message) }
   }
   return { incomplete: sorted(inc), split: sorted(spl), msgs: msgs }
 }
@@ -307,7 +232,7 @@ it(
             + INCOMPLETE
             + " at lines "
             + show(f.incomplete)
-            + ", compiler/lint.vl got "
+            + ", self-lint got "
             + show(l.incomplete),
         )
       }
@@ -318,7 +243,7 @@ it(
             + SPLIT
             + " at lines "
             + show(f.split)
-            + ", compiler/lint.vl got "
+            + ", self-lint got "
             + show(l.split),
         )
       }
@@ -340,56 +265,133 @@ it(
   },
 )
 
-// The sets are read from the tree, not copied into it: `scripts/ladder-sets.vl` re-derives every
-// closed set from the `export type` that declares it and compares against `compiler/lint.vl`'s
-// `const kl<Name>` arrays, exiting non-zero on drift. The committed tree is gate.sh's
-// `kind-ladder sets` row; this holds the check to a copy of compiler/ with one new closed set.
+// The rules read the closed sets, node fields and passes from `compiler/`. A declaration there
+// that no longer fits a table must stop self-lint by name, never leave a rule reading less.
+type FactFile = { name: string, src: string }
+const FACT_FILES: FactFile[] = [
+  {
+    name: "ast.vl",
+    src: "export type FnA = { aBody: i32 }\nexport type FnB = { bBody: i32 }\nexport type FnC = { cBody: i32 }\nexport type Node = FnA | FnB | FnC\n",
+  },
+  {
+    name: "kinds.vl",
+    src: "export type Kind = \"ka\" | \"kb\" | \"kc\"\nexport type Row = { rowKind: Kind }\n",
+  },
+  {
+    name: "check_hole_pins.vl",
+    src: "export const HD_A = 0\nexport const HD_B = 1\nexport const HD_C = 2\n",
+  },
+  {
+    name: "emit_sections.vl",
+    src: "function runEmitPass(n: i32): i32 {\n  return passA()\n}\n",
+  },
+]
+
+// `file` rewritten to `src` in the tree above, and what self-lint's stop then says.
+type FactLoss = { file: string, src: string, says: string }
+const FACT_LOSSES: FactLoss[] = [
+  {
+    file: "ast.vl",
+    src: "",
+    says: "found no field of a `type Node",
+  },
+  {
+    file: "ast.vl",
+    src: "type FnA = { aBody: i32 }\ntype FnB = { bBody: i32 }\ntype Node = FnA | FnB | FnC\n",
+    says: "found no fields of `Node` variant `FnC`",
+  },
+  {
+    file: "kinds.vl",
+    src: "",
+    says: "found no set-typed record field",
+  },
+  {
+    file: "check_hole_pins.vl",
+    src: "",
+    says: "found no `HD_*` constants",
+  },
+  {
+    file: "check_hole_pins.vl",
+    src: "const HD_A = 0 // first\nconst HD_B = 1\nconst HD_C = 2\nconst HD_D = HD_C + 1\n",
+    says: "compiler/check_hole_pins.vl:4: the lint rules cannot read an `HD_*` constant",
+  },
+  {
+    file: "emit_sections.vl",
+    src: "",
+    says: "found no `runEmitPass` dispatch",
+  },
+  {
+    file: "extra.vl",
+    src: "type Soft = \"ka\" | \"kb\"\ntype Mixed = Soft | \"kd\" | \"ke\"\n",
+    says: "compiler/extra.vl: `Mixed` is a union of literals",
+  },
+  {
+    file: "extra.vl",
+    src: "type Tag<T> = \"ta\" | \"tb\" | \"tc\"\n",
+    says: "compiler/extra.vl:1: the lint rules cannot read a type whose name",
+  },
+  {
+    file: "extra.vl",
+    src: "type Two = { a: i32 } | { b: i32 }\n",
+    says: "compiler/extra.vl:1: the lint rules cannot read a record that is not one",
+  },
+  {
+    file: "extra.vl",
+    src: "type Kind = \"ka\" | \"kb\" | \"kd\"\n",
+    says: "compiler/kinds.vl:1: the lint rules cannot read a second closed set named `Kind`",
+  },
+  {
+    file: "extra.vl",
+    src: "type Span = { bBody: i32 }\n",
+    says: "`Span` declares `bBody`, which is a `Node` variant's field",
+  },
+  {
+    file: "extra.vl",
+    src: "type Tag = \"ta\" | \"tb\" | \"tc\"\ntype Other = { rowKind: Tag }\n",
+    says: "`Row` declares `rowKind`, which is typed `Tag` elsewhere",
+  },
+]
+
+const FACT_LADDER = "function f(k: string): i32 {\n  if k == \"za\" { return 1 }\n  if k == \"zb\" { return 2 }\n  return -1\n}\nf(\"za\")\n"
+
+// The mini tree above in a fresh `dir`, with one file of it replaced or added.
+function factsRun(dir: string, file: string, src: string): string {
+  for f in FACT_FILES { writeIn(dir + "/compiler", f.name, f.src) }
+  writeIn(dir + "/compiler", "extra.vl", "")
+  writeIn(dir + "/compiler", file, src)
+  const r = selfLintProc(dir, ["compiler/x.vl"])
+  return "\{r.code} " + decodeUtf8Lossy(r.stdout)
+}
+
+it("kind-ladder: a declaration self-lint cannot read stops it by name", () => {
+  const dir = scratchDir("kind-facts")
+  makeDir(dir + "/compiler")
+  writeIn(dir, "compiler/x.vl", FACT_LADDER)
+  const whole = factsRun(dir, "extra.vl", "")
+  if whole != "0 []\n" { fail("the whole tree: want 0 [], got " + whole) }
+  for l in FACT_LOSSES {
+    const got = factsRun(dir, l.file, l.src)
+    if !got.startsWith("2 self-lint: " + l.says) {
+      fail("want a stop saying \{l.says}, got \{got}")
+    }
+  }
+})
+
 it(
-  "kind-ladder: ladder-sets.vl names a closed set the lint's copy lacks",
+  "kind-ladder: a closed set new to compiler/ is graded with no list to edit",
   () => {
-    const dir = scratchDir("kind-sets")
+    const dir = scratchDir("kind-new-set")
     makeDir(dir + "/compiler")
-    makeDir(dir + "/scripts")
-    const rulesB = readFile(root() + "/scripts/self-lint-rules.vl")
-    if rulesB is IoError {
-      fail("could not read scripts/self-lint-rules.vl: " + rulesB.msg)
-    }
-    const rulesW = writeFile(dir + "/scripts/self-lint-rules.vl", rulesB)
-    if rulesW is IoError {
-      fail("could not copy scripts/self-lint-rules.vl: " + rulesW.msg)
-    }
-    const names = listDir(root() + "/compiler")
-    if names is IoError { fail("could not list compiler/: " + names.msg) }
-    for n in names {
-      if !endsWith(n, ".vl") { continue }
-      const b = readFile(root() + "/compiler/" + n)
-      if b is IoError { continue }
-      const w = writeFile(dir + "/compiler/" + n, b)
-      if w is IoError { fail("could not copy " + n + ": " + w.msg) }
-    }
-    writeIn(
-      dir + "/compiler",
-      "zz_drift.vl",
-      "export type ZzDrift = \"a\" | \"b\" | \"c\"\n",
-    )
-    const r = vlFrom(
-      root(),
-      [
-        "run",
-        root() + "/scripts/ladder-sets.vl",
-        "--compiler",
-        env("VL_COMPILER_WASM"),
-        "--",
-        "--root",
-        dir,
-      ],
-    )
-    const out = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
-    const want = "`ZzDrift` (compiler/zz_drift.vl:1) is declared in the tree and missing"
-    if r.code != 1 || !out.includes(want) {
-      fail(
-        "the drifted control must exit 1 naming ZzDrift; got \{r.code}:\n" + out,
-      )
+    writeIn(dir, "compiler/x.vl", FACT_LADDER)
+    for head in [
+      "export type Fresh = ",
+      "type Fresh =\n  ",
+      "type Tok = { open: \"{\" | \"[\" }\ntype Fresh = ",
+    ] {
+      const got = factsRun(dir, "extra.vl", head + "\"za\" | \"zb\" | \"zc\"\n")
+      if !got.includes("tests 2 of 3 Fresh kinds") {
+        fail("\{head}: want the ladder graded over Fresh, got \{got}")
+      }
     }
   },
 )

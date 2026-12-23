@@ -14,15 +14,7 @@ import {
   trimEnd,
 } from "std:str"
 import { env, runIn, scratchDir, writeIn } from "./support/harness"
-
-type Diag = {
-  file: string,
-  code: string,
-  line: i32,
-  col: i32,
-  endCol: i32,
-  message: string,
-}
+import { LintFinding, selfLint } from "./support/selflint"
 
 function str(d: { [string]: Json }, k: string): string {
   const v = d.get(k)
@@ -36,72 +28,11 @@ function num(d: { [string]: Json }, k: string): i32 {
   fail("diagnostic field " + k + " is not a number")
 }
 
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-let selfLintWasm = ""
-function ensureSelfLint(): string {
-  if selfLintWasm != "" { return selfLintWasm }
-  const out = scratchDir("lint-span-self-lint") + "/self-lint.wasm"
-  const br = runIn(
-    root(),
-    [
-      env("VL_BIN"),
-      "build",
-      "scripts/self-lint.vl",
-      "-o",
-      out,
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
-  if br.code != 0 {
-    fail(
-      "vl build scripts/self-lint.vl exited \{br.code}: "
-        + decodeUtf8Lossy(br.stderr),
-    )
-  }
-  selfLintWasm = out
-  return out
-}
-
-function collectFrom(dir: string, name: string, argv: string[], out: Diag[]) {
-  const r = runIn(dir, argv)
-  if r.code > 1 {
-    fail("lint " + name + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
-  }
-  const j = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(j is Json[]) {
-    fail("lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
-  }
-  for x in j {
-    if x is { [string]: Json } {
-      const file = str(x, "file")
-      if endsWith(file, name) {
-        out.push(
-          {
-            file: file,
-            code: str(x, "code"),
-            line: num(x, "line"),
-            col: num(x, "col"),
-            endCol: num(x, "endCol"),
-            message: str(x, "message"),
-          },
-        )
-      }
-    }
-  }
-}
-
 // `vl check <name> --severity info --json` (plus `scripts/self-lint.vl` for `compiler/`
 // repo-internal rule fixtures) from `dir`; the findings in `name`.
-function check(dir: string, name: string): Diag[] {
-  const out: Diag[] = []
-  collectFrom(
+function check(dir: string, name: string): LintFinding[] {
+  const r = runIn(
     dir,
-    name,
     [
       env("VL_BIN"),
       "check",
@@ -112,15 +43,25 @@ function check(dir: string, name: string): Diag[] {
       "--compiler",
       env("VL_COMPILER_WASM"),
     ],
-    out,
   )
-  if startsWith(name, "compiler/") {
-    collectFrom(
-      dir,
-      name,
-      [env("VL_BIN"), "run", ensureSelfLint(), "--", name],
-      out,
-    )
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if r.code > 1 || !(j is Json[]) {
+    fail("vl check \{name}: rc \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  const out = if startsWith(name, "compiler/") { selfLint(dir, name) } else { [] }
+  for x in j {
+    if x is { [string]: Json } && endsWith(str(x, "file"), name) {
+      out.push(
+        {
+          code: str(x, "code"),
+          severity: str(x, "severity"),
+          line: num(x, "line"),
+          col: num(x, "col"),
+          endCol: num(x, "endCol"),
+          message: str(x, "message"),
+        },
+      )
+    }
   }
   return out
 }
@@ -132,7 +73,7 @@ function lineOf(src: string, n: i32): string {
 }
 
 // The source text a finding's `[col, endCol)` underlines.
-function spanText(src: string, d: Diag): string {
+function spanText(src: string, d: LintFinding): string {
   const l = lineOf(src, d.line)
   let a = d.col - 1
   let b = d.endCol - 1
@@ -151,14 +92,14 @@ function backticked(msg: string): string {
 }
 
 // The finding's line from `col` to the end of its code (a `//` comment cut, trailing space cut).
-function codeFrom(src: string, d: Diag): string {
+function codeFrom(src: string, d: LintFinding): string {
   const l = lineOf(src, d.line)
   let c = indexOfFrom(l, "//", 0)
   if c < 0 { c = l.length }
   return trimEnd(l.slice(d.col - 1, c))
 }
 
-type Got = { src: string, diags: Diag[] }
+type Got = { src: string, diags: LintFinding[] }
 
 let serial = 0
 
@@ -173,15 +114,15 @@ function run(name: string, lines: string[]): Got {
   return { src: src, diags: check(dir, name) }
 }
 
-function ofCode(diags: Diag[], code: string): Diag[] {
-  const out: Diag[] = []
+function ofCode(diags: LintFinding[], code: string): LintFinding[] {
+  const out: LintFinding[] = []
   for d in diags {
     if d.code == code { out.push(d) }
   }
   return out
 }
 
-function one(diags: Diag[], code: string): Diag {
+function one(diags: LintFinding[], code: string): LintFinding {
   const mine = ofCode(diags, code)
   if mine.length != 1 {
     let at = ""
@@ -191,7 +132,7 @@ function one(diags: Diag[], code: string): Diag {
   return mine[0]
 }
 
-function first(diags: Diag[], code: string): Diag {
+function first(diags: LintFinding[], code: string): LintFinding {
   const mine = ofCode(diags, code)
   if mine.length == 0 { fail("no " + code + " fired") }
   return mine[0]
