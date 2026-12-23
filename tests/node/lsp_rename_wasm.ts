@@ -667,6 +667,26 @@ test("rename: a shorthand field keeps its name, and a block's lone name is not o
   }
 });
 
+test("rename: a pattern keeps its field, and a parenthesized constant is a use, whatever else the file holds", { skip: ignore }, async () => {
+  const lib = "export function mk(): { a: i32, b: i32 } { return { a: 1, b: 2 } }\n";
+  const rows: [string, string, number, string][] = [
+    ["a", "b", 0, 'import { mk } from "./lib"\nconst { a } = mk()\nprint(a)\n'],
+    ["a", "b", 0, 'import { mk } from "./lib"\nfor { a } in [mk()] { print(a) }\n'],
+    ["a", "b", 0, 'const { a } = { a: 1, b: 2 }\nprint("v=\\{a}")\n'],
+  ];
+  for (const [name, to, nth, src] of rows) {
+    const got = await renamed({ "/w/main.vl": src, "/w/lib.vl": lib }, name, to, nth);
+    const want = src.replace("{ a }", "{ a: b }").replace("print(a)", "print(b)").replace("\\{a}", "\\{b}");
+    assert(got === `${want}---\n${lib}`, `got ${JSON.stringify(got)}`);
+  }
+  for (const use of ["(a)", "((a))", "(a) as i64", "if (a) == 2 { 1 } else { 0 }", '"\\{(a)}"']) {
+    const src = `const a = 1\nfunction f() {\n  const a = 2\n  return ${use}\n}\nprint(f())\nprint(a)\n`;
+    const got = await renamed({ "/w/main.vl": src }, "a", "zz", 1);
+    const want = src.replace("const a = 2", "const zz = 2").replace(use, use.replace("a)", "zz)"));
+    assert(got === want, `${use}: got ${JSON.stringify(got)}`);
+  }
+});
+
 test("rename: a read before a shadowing declaration in its block is the outer binding's", { skip: ignore }, async () => {
   const src = "type R = { a: i32 | null }\nfunction f(v: R) {\n  if v.a != null {\n    print(v.a)\n" +
     "    const v = 3\n    print(v)\n  }\n}\nf({ a: 1 })\n";

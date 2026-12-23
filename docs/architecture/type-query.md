@@ -21,7 +21,8 @@ renderings that are not types (`<error>`, `<?>`).
 no emit. It fills the occurrence table (`symOcc*`: each identifier's token, the binding it resolves
 to, whether it is the declaration), the binding types and the member-access table. A read the
 walk answers without visiting its name (from a narrowed path, in a dead branch) takes the
-declaration the binder gave it (`symSettle` over `identDeclOf`). Nothing reads
+declaration the binder gave it (`symSettle` over `identDeclOf`). `symIsDecl` also marks a token
+that names a record's field and a variable at once (`{ a }`), which rename reads. Nothing reads
 the tables to decide code generation, so filling them cannot change a build.
 
 **One ladder, keyed by the token.** `symHoverAnswerAt(line, col)` finds the entry module's word

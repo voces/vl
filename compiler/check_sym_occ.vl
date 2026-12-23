@@ -55,10 +55,10 @@ import {
   nodeAt,
   nodeIsTplRender,
   nodeTokOf,
-  patGeneratedAt,
   tokCol,
   tokKind,
   tokLine,
+  tokStart,
   tokText,
 } from "./ast"
 import { srcmapModOfTok } from "./srcmap"
@@ -365,8 +365,9 @@ export function symNameIsMinted(name: string) {
 // — only under a live narrowing shadow, so an un-narrowed use stores -1 and hovers as its final type.
 export function symUse(useNode: i32, name: string, curTy: i32) {
   if symEnabled == 0 { return 0 }
-  // A string hole's renderer stands on the hole's own token, which names the value.
-  if symNameIsMinted(name) || nodeIsTplRender(useNode) { return 0 }
+  // A hole's renderer and a pattern's temporary `{ a }` stand on a token that names something else.
+  const temp = symNameIsMinted(name) || name.slice(0, 1) == "{"
+  if temp || nodeIsTplRender(useNode) { return 0 }
   // A name read as the function it holds is still the name the entry spells.
   const tok = nodeTokOf(useNode)
   const own = if tok >= 0 && srcmapModOfTok(tok) == 0 { symResolve(tokText(tok)) } else { -1 }
@@ -419,16 +420,10 @@ export function symFlushMethodCalls() {
 }
 
 // The tokens that spell a record's field and a variable at once, `{ a }`.
-let shorthandToks: {[i32]: boolean} = Map()
+export let shorthandToks: {[i32]: boolean} = Map()
 
-// 2 when the token of occurrence `i` is such a one, else 0.
-export function symOccShorthand(i: i32): i32 {
-  return if i >= 0 && i < sx.occs.length && shorthandToks.has(sx.occs[i].tok) { 2 } else { 0 }
-}
-
-// Give every name the entry spells its occurrence, once the walk is done: the walk leaves out a
-// read it answers from a narrowed path or a decided branch, and a rewritten call can stand on its
-// argument's token. The binder says which declaration each name reads (`identDeclOf`).
+// Give every name the entry spells its occurrence, from the declaration the binder gave it: the
+// walk leaves out a read it answers from a narrowed path or in a decided branch.
 export function symSettle() {
   if symEnabled == 0 { return 0 }
   const decls: {[i32]: i32} = Map()
@@ -439,11 +434,12 @@ export function symSettle() {
   let ix = 0
   while ix < P.nodes.length {
     const n = nodeAt(ix)
+    // A pattern's binding starts at its own name, a plain `let` at the keyword.
     const at = symDeclTok(ix)
     if n is FieldInit && nodePos(n.fiValue) == n.pos {
       shorthandToks[nodeStartTok(n.fiValue)] = true
-    } else if patGeneratedAt(ix) && at > 0 && tokKind(at - 1) != "COLON" {
-      shorthandToks[at] = true
+    } else if n is LetDecl && at > 0 && tokStart(at) == n.pos {
+      shorthandToks[at] = tokKind(at - 1) != "COLON"
     }
     const bound = if n is Ident { identDeclOf(ix) } else { -1 }
     const tok = nodeStartTok(ix)
@@ -465,9 +461,9 @@ export function symSettle() {
 
 // Record the use `useNode` of `name` as an occurrence of the binding declared at `decl`.
 export function symUseDecl(useNode: i32, curTy: i32, decl: i32) {
-  const tok = nodeTokOf(useNode)
-  // A parenthesized name's anchor is the `)`; `symSettle` finds the name itself.
-  if tok >= 0 && tokKind(tok) == "RPAREN" { return 0 }
+  const last = nodeTokOf(useNode)
+  // A parenthesized name is anchored at its `)`.
+  const tok = if last >= 0 && tokKind(last) == "RPAREN" { nodeStartTok(useNode) } else { last }
   if symOccSkipTok(tok) { return 0 }
   let occTy = -1
   if curTy >= 0 {
