@@ -3,7 +3,12 @@ import { joinIsVerdictFn } from "./check_relate_core"
 import { symNameIsMinted } from "./check_sym_occ"
 import { isVerdictAt } from "./check_operators"
 import { recConsPassReset } from "./check_rec_cons"
-import { memberCallRetAt, ovPickFor, selfFnOpenAt } from "./check_demands"
+import {
+  memberCallRetAt,
+  memberRungAt,
+  ovPickFor,
+  selfFnOpenAt,
+} from "./check_demands"
 import { methodReadsOnly, methodReturnsCell, methodStores } from "./write_sites"
 import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
@@ -73,6 +78,8 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  MC_RUNG_BUILTIN,
+  MC_RUNG_FIELD,
   MatchExpr,
   Member,
   Node,
@@ -120,7 +127,6 @@ import {
   nodeAt,
   nodeChildren,
   nodeTokOf,
-  ovSiteSetOf,
   recDupList,
   spreadArgOf,
   tailValueLeaves,
@@ -166,12 +172,15 @@ import {
   opBinHoleDeclNode,
 } from "./check_call_resolve"
 import {
+  builtinMethodOn,
   builtinMethodRunsArgs,
   calleeNameOf,
   memberObjOf,
   memberOverloads,
   memberPropOf,
   opDeclAtNode,
+  openOverloadRow,
+  recvTyOf,
   selfFnOpenSet,
 } from "./check_callee"
 import {
@@ -6353,15 +6362,23 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   return gcAdd(c, esUnbound(r, "it calls a function value" + esAtLine(ix), -1))
 }
 
-// The overloads member call `ix` of callee `cfIx` may run in row `r` (`memberOverloads`): the one the
-// type the row binds its receiver `recv` to selects (`ovPickFor`), or all when that selects none.
+// What member call `ix` of callee `cfIx` runs in row `r` when it picks an overload per instance
+// (`openOverloadRow`): the pick of the type the row binds its receiver `recv` to, or while it binds
+// none, each overload. -1 stands for a function not known; [] is a built-in method or any other call.
 function gcOverloads(r: i32, cfIx: i32, recv: i32, ix: i32): i32[] {
-  const all = memberOverloads(cfIx, ix)
-  if all.length == 0 { return all }
-  const rt = esShownTy(r, nodeTyIxOf(recv))
-  if rt < 0 || esIsTyVar(rt) { return all }
-  const d = fnDeclIx[ovPickFor(ovSiteSetOf(ix), rt)] ?? -1
-  return if d >= 0 { [d] } else { all }
+  const row = openOverloadRow(cfIx, ix)
+  if row < 0 { return [] }
+  const rt = esShownTy(r, recvTyOf(recv))
+  if rt < 0 || esIsTyVar(rt) {
+    const all = memberOverloads(cfIx, ix)
+    return if all.length > 0 { all } else { [-1] }
+  }
+  const prop = memberPropOf(cfIx)
+  const rung = memberRungAt(ix, rt, prop)
+  if rung == MC_RUNG_BUILTIN && builtinMethodOn(rt, prop) { return [] }
+  return [
+    if rung == MC_RUNG_FIELD { -1 } else { fnDeclIx[ovPickFor(row, rt)] ?? -1 },
+  ]
 }
 
 // Row `r` calls the function `a` it hands a built-in method that runs it. A lambda written there is
@@ -6424,7 +6441,8 @@ function gcCallDecl(r: i32, d: i32, args: i32[], ix: i32): i32 {
   const c = esCalleeRow(r, d, args)
   esRows.edgeFrom.push(r)
   esRows.edgeTo.push(c)
-  for j in esRows.runsParam[c] {
+  const runs: i32[] = if c >= 0 && c < esRows.runsParam.length { esRows.runsParam[c] } else { [] }
+  for j in runs {
     if j < args.length {
       gcCallback(r, args[j], ix)
     } else {

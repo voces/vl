@@ -1416,41 +1416,58 @@ function esPlaceWrite(r: i32, ix: i32, how: string, stored: i32[]) {
   if how != "" { what = what + " (`." + how + "()`)" }
   if key != "" && rootKind == 2 {
     const top = esRows.scopeTop[narrowKeyRoot(key)] ?? -1
-    return esFreshWrite(r, top, esPlaceIsDeep(ix, how), what, stored)
+    const path = esPlacePath(ix)
+    if how != "" {
+      return esFreshWrite(r, top, path, path + "*/", what, stored)
+    }
+    return esFreshWrite(r, top, esHolderPath(ix), path, what, stored)
   }
   if key != "" && rootKind >= 0 { return esSetLocalWrite(r, what) }
   return esSetWrite(r, what)
 }
 
-// Records a write `what` of the values `stored` through scope entry `k`, a local bound to a literal
-// the body built. The literal's own fields and elements are the body's; what they hold is too until
-// an object from elsewhere is stored in them, in any order, since a loop may run the store first.
+// Records a write `what` into the object at path `at` of scope entry `k`, a local bound to a literal
+// the body built, storing `stored` at path `slot`. The write is the body's own unless an object from
+// elsewhere is stored at `at` or above it, in any order, since a loop may run the store first.
 function esFreshWrite(
   r: i32,
   k: i32,
-  deep: boolean,
+  at: string,
+  slot: string,
   what: string,
   stored: i32[],
 ) {
-  if deep && esRows.scopeDeep[k] == "" { esRows.scopeDeep[k] = what }
+  const written = esRows.scopeWritten[k]
+  const held = esRows.scopeStored[k]
+  if !strListHas(written, at) { written.push(at) }
   for v in stored {
-    if !esIsPrivatePart(v) { esRows.scopeShared[k] = true }
+    if !esIsPrivatePart(v) && !strListHas(held, slot) { held.push(slot) }
   }
-  if esRows.scopeShared[k] && esRows.scopeDeep[k] != "" {
-    return esSetLocalWrite(r, esRows.scopeDeep[k])
+  for h in held {
+    for w in written {
+      if w.slice(0, h.length) == h { return esSetLocalWrite(r, what) }
+    }
   }
   return 0
 }
 
-// Whether a write into place `ix` lands below the fields and elements of the value its root name
-// holds. Method `how` writes the value at `ix`; an assignment ("") writes the object `ix` is in.
-function esPlaceIsDeep(ix: i32, how: string): boolean {
-  if how != "" { return !esIsBareName(ix) }
+// The fields and elements that lead from its root name to place `ix`, each ended by `/`, every
+// element spelled `*`; "" for the root itself.
+function esPlacePath(ix: i32): string {
   const u = cwPeel(ix)
   const n = if u >= 0 { nodeAt(u) } else { null }
-  if n is Member { return !esIsBareName(n.memObj) }
-  if n is Index { return !esIsBareName(n.idxArr) }
-  return true
+  if n is Member { return esPlacePath(n.memObj) + n.memProp + "/" }
+  if n is Index { return esPlacePath(n.idxArr) + "*/" }
+  return ""
+}
+
+// The path of the object an assignment to place `ix` writes: the place without its last step.
+function esHolderPath(ix: i32): string {
+  const u = cwPeel(ix)
+  const n = if u >= 0 { nodeAt(u) } else { null }
+  if n is Member { return esPlacePath(n.memObj) }
+  if n is Index { return esPlacePath(n.idxArr) }
+  return ""
 }
 
 // The name narrowing key `key` is rooted at: `p` for `p.x.y` or `p[0]`, a name itself.

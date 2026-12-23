@@ -26,7 +26,8 @@ through a binding, or an element or field of one, runs every function stored int
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
 A `.` call one of several overloads takes, on a receiver whose type is still open, runs any of them
-(`compiler/check_callee.vl:memberOverloads`). When that set is not known, the call is opaque.
+(`compiler/check_callee.vl:memberOverloads`), and is opaque when a built-in method shares the name,
+since an instance may take that instead. When that set is not known, the call is opaque.
 
 **The narrowing kill.** A narrowing (`if x is K`, a null test, a field or element fact) holds
 until something may change what it observed. At each call while a narrowing is live, the checker
@@ -59,9 +60,8 @@ cost; [start order](init-order.md) reads it to decide whether an initializer may
 instance, so an overloaded call is charged with the overload its receiver's type selects
 (`compiler/check_program.vl:gcOverloads`). A built-in method that runs its argument charges the
 row with that function (`compiler/check_program.vl:gcCallback`); a parameter handed to one is
-charged at each call, with the argument passed there. A write into a literal the body built is no
-effect until the body has both stored an object from elsewhere in it and written below its own
-fields (`compiler/check_getter_effects.vl:esFreshWrite`). The IR passes use a local per-op effect class
+charged at each call, with the argument passed there. A write below a literal the body built is no
+effect unless it lands in, or below, a place where the body stores an object from elsewhere (`compiler/check_getter_effects.vl:esFreshWrite`). The IR passes use a local per-op effect class
 (`compiler/ir_effect.vl:irRhsEffect`: may trap, writes, calls), which treats every call as a
 write ([`ir-closed`](ir-closed/README.md)).
 
@@ -73,6 +73,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - **Producers** (write the fact): `compiler/check_write_effects.vl:fnWriteEffects`,
   `compiler/check_write_effects.vl:fnWriteFreePaths` (per-function summaries);
   `compiler/check_callee.vl:callFnValueDecls` (the functions a call through a value may run);
+  `compiler/check_program.vl:esRowFor` (the per-instance row);
   `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class).
 - **Reads** the write sites of `write-sites`: an intrinsic's write is
   `compiler/check_write_effects.vl:weIntrinsicShape`, over
@@ -81,7 +82,8 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
   readers are `compiler/check_narrow_flow.vl:crCaptureLosesNarrowing` and
   `compiler/check_narrow_paths.vl:crNoteLostName` (the note).
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
-  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries); `compiler/ir_dce.vl:irDce`,
+  `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries);
+  `compiler/check_program.vl:checkInitOrder` (may an initializer move, from the row); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).
 
 ## Entry points
@@ -90,6 +92,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - `compiler/check_write_effects.vl:fnWriteFreePaths`: the free names a function may assign.
 - `compiler/check_callee.vl:memberCalleeFn`: what a member call runs ([`member-call`](member-call.md)).
 - `compiler/check_callee.vl:callFnValueDecls`: the functions a call through a held value may run.
+- `compiler/check_callee.vl:memberOverloads`: the overloads a `.` call on an open receiver may run.
 - `compiler/check_narrow_flow.vl:callMayWrite`: whether a call ends a narrowing.
 - `compiler/check_narrow_paths.vl:crCallReaches`: the bare-name half of that question.
 - `compiler/check_narrow_flow.vl:narListDeliveryErr`: the narrowed-delivery refusal.
@@ -115,5 +118,8 @@ every narrowing of a path. Two `.` calls have no recorded rung to read, and are 
 declaration the binder recorded for the name, or with nothing where there is none, so a field's
 writes are missed: a call in a body not yet checked when its caller is, and,
 for a name that is no built-in, a call on an un-annotated or type-parameter receiver.
-The open defects are the known cases that name this mechanism:
+The row refuses some initializers that have no effect: an object a call returns counts as stored
+from elsewhere, a function handed to a built-in method is known only as a lambda, a named function
+or an unassigned parameter outside a recursion, and a named lambda's write to a local of its maker
+counts. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.
