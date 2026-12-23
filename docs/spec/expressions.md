@@ -1206,7 +1206,9 @@ const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i
 intrinsic that step 3 finds, with `x` as that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
 steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
-1. The names in scope in the calling module.
+1. The names in scope in the calling module. A block's `const` or `let` counts only for calls
+   written below its declaration ([statements.md §S3.1](statements.md#s3-1)), so
+   `const size = xs.size()` calls the function `size`.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
 3. If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
    a string, the exports of `std:str`; if it is a number (any number type or number literal), the
@@ -1234,6 +1236,15 @@ are, while a free name stays imported.
 function double(self: i32): i32 { return self * 2 }
 const n = 4
 print(n.double()) // prints 8
+```
+
+```vl
+function size(self: i32[]): i32 { return self.length }
+function f(xs: i32[]): i32 {
+  const size = xs.size()
+  return size * 2
+}
+print(f([1, 2])) // prints 4
 ```
 
 ```vl

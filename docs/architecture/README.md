@@ -58,8 +58,13 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 - **Lexer** (`compiler/lexer.vl`) turns source into tokens. **Parser** (`compiler/parser.vl`)
   builds the node arena; a node is its index. One lexical binder walk per module
   (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
-  first so a forward function resolves; nothing else resolves a name, because resolving through the
-  checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
+  first so a forward function resolves. A block's names are the block's from its start: its functions
+  and each `let` are entered before its statements are walked. Every reader takes the declaration
+  the binder gives, because resolving through the checker's scope stack as it walks would be a
+  second, late producer of the same fact. Two rewrites resolve names themselves and keep the same
+  rule: the module merge, which renames before binding (`compiler/driver.vl:modRwBlock`), and the
+  deep `is` walk, which moves reads after it (`compiler/json_walk.vl:jwDeclares`). Each goes once it
+  can read the binder's answer. An identifier
   minted after binding takes its declaration from its source, never from its name. Emit asks about a
   capture by name within a frame, so `compiler/emit_rewrite.vl:shadowRespell` gives each `let` and
   loop variable a spelling of its own where a nested function captures or bears a name its top-level

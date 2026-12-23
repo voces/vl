@@ -825,7 +825,7 @@ function upeAstMark(ix: i32, depth: i32) {
 function upeAstMarkName(ix: i32) {
   const e = nodeAt(ix)
   if e is Ident {
-    if upeDeclScalar(lintBindDecl(e.identName)) {
+    if upeDeclScalar(lintNameDecl(ix, e.identName)) {
       while upeAstIdx.length <= ix { upeAstIdx.push(0) }
       upeAstIdx[ix] = 1
     }
@@ -1587,7 +1587,7 @@ function bacSliceStr(ix: i32, depth: i32): boolean {
 function bacNameStr(ix: i32, depth: i32): boolean {
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintBindDecl(e.identName)
+    const d = lintNameDecl(ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
     return bacDeclStr(d, depth)
   }
@@ -1869,7 +1869,7 @@ function vecFloatOf(ix: i32, depth: i32): string {
     NumLit => if lintNumLexIsFloat(e.numText) { "lit" } else { "" }
     Paren => vecFloatOf(e.parInner, depth + 1)
     Unary => if e.unOp == "-" { vecFloatOf(e.unArg, depth + 1) } else { "" }
-    Ident => vecFloatOfName(e.identName, depth)
+    Ident => vecFloatOfName(ix, e.identName, depth)
     AsExpr => vecFloatName(e.asTy)
     Call => vecFloatName(annNameOf(vecModFnRet(e.callFn)))
     BinExpr => vecFloatOfArith(e, depth)
@@ -1889,8 +1889,8 @@ function vecFloatName(name: string): string {
 
 // The float type of a name read: its parameter's or binding's annotation, else the
 // initialiser of an un-annotated binding.
-function vecFloatOfName(name: string, depth: i32): string {
-  const d = lintBindDecl(name)
+function vecFloatOfName(ix: i32, name: string, depth: i32): string {
+  const d = lintNameDecl(ix, name)
   if d < 0 || d >= P.nodes.length { return "" }
   const ann = bindAnnAt(d)
   if ann >= 0 { return vecFloatName(annNameOf(ann)) }
@@ -2031,12 +2031,8 @@ function vecLetCandidate(ix: i32): string {
   return ""
 }
 
-// Classify one `Ident` occurrence against the binding it resolves to: a constant-index
-// read, or any other use.
-function vecNoteUse(ix: i32, nid: i32) {
-  const i = lnHead[nid]
-  if i < 0 { return 0 }
-  const id = visIds[i]
+// Classify one `Ident` occurrence of declaration `id`: a constant-index read, or any other use.
+function vecNoteUse(ix: i32, id: i32) {
   if id < 0 || !vecTy.has(id) { return 0 }
   if (vecIdxUse[ix] ?? 0) == 1 {
     vecReads[id] = (vecReads[id] ?? 0) + 1
@@ -2386,7 +2382,7 @@ function intWidthOf(ix: i32, depth: i32): i32 {
     NumLit => if lintNumLexIsFloat(e.numText) { 0 } else { -1 }
     Paren => intWidthOf(e.parInner, depth + 1)
     Unary => if e.unOp == "-" || e.unOp == "~" { intWidthOf(e.unArg, depth + 1) } else { 0 }
-    Ident => intWidthOfName(e.identName, depth)
+    Ident => intWidthOfName(ix, e.identName, depth)
     AsExpr => intWidthName(e.asTy)
     Call => intWidthName(annNameOf(vecModFnRet(e.callFn)))
     BinExpr => intWidthOfArith(e, depth)
@@ -2408,8 +2404,8 @@ function intWidthName(name: string): i32 {
 
 // A name read's width: its annotation, else the initialiser of an un-annotated binding.
 // A binding of a bare literal is unknown, since the literal takes its type from later uses.
-function intWidthOfName(name: string, depth: i32): i32 {
-  const d = lintBindDecl(name)
+function intWidthOfName(ix: i32, name: string, depth: i32): i32 {
+  const d = lintNameDecl(ix, name)
   if d < 0 || d >= P.nodes.length { return 0 }
   const ann = bindAnnAt(d)
   if ann >= 0 { return intWidthName(annNameOf(ann)) }
@@ -2872,14 +2868,11 @@ let visIds: i32[] = []
 // and pops are LIFO, so the head is the innermost — a resolution is one read, not a walk
 // as deep as the module has bindings (B6a, `docs/internals/perf-opportunities-2026-09.md`).
 let visPrev: i32[] = []
-// The name token that declares each entry (-1 when the source holds none), and the
-// `visReadSeq` stamp of the last read that resolved to it.
+// The name token that declares each entry (-1 when the source holds none).
 let visToks: i32[] = []
-let visLastRead: i32[] = []
 // 1 when the entry belongs to a chain `shadowedLocal` reported, so a deeper binding of
 // the same name joins that chain instead of reporting again.
 let visShadowed: i32[] = []
-let visReadSeq = 0
 // The stack depth at which the innermost enclosing function's entries begin, or -1
 // outside any function. An entry at or above it belongs to that function.
 let visFnMark = -1
@@ -2894,7 +2887,6 @@ function visPushId(nid: i32, id: i32, tok: i32) {
   visNames.push(nid)
   visIds.push(id)
   visToks.push(tok)
-  visLastRead.push(0)
   visShadowed.push(0)
   return 0
 }
@@ -2934,10 +2926,15 @@ function bindTrim(mark: i32) {
     visIds.pop()
     visPrev.pop()
     visToks.pop()
-    visLastRead.pop()
     visShadowed.pop()
   }
   return 0
+}
+
+// The `declNodes` index of the innermost visible binding of the name with id `nid`, or -1.
+function visIdOf(nid: i32): i32 {
+  const i = if nid >= 0 { lnHead[nid] } else { -1 }
+  return if i >= 0 { visIds[i] } else { -1 }
 }
 
 // Resolve `name` to its innermost visible binding; `flag` 0 marks it USED,
@@ -2947,14 +2944,7 @@ function bindMark(name: string, flag: i32) { bindMarkId(lnFind(name), flag) }
 
 // `bindMark` for the name with id `nid` (-1 for a name the scan never met).
 function bindMarkId(nid: i32, flag: i32) {
-  if nid < 0 { return 0 }
-  const i = lnHead[nid]
-  if i < 0 { return 0 }
-  if flag == 0 {
-    visReadSeq = visReadSeq + 1
-    visLastRead[i] = visReadSeq
-  }
-  const id = visIds[i]
+  const id = visIdOf(nid)
   if id >= 0 {
     if flag == 0 { declUsed[id] = 1 } else { declWritten[id] = 1 }
   }
@@ -3007,20 +2997,32 @@ function repointedReceiverRead(call: i32) {
   const nid = lnFind(tokText(t - 3))
   bindMarkId(nid, 0)
   nuRead[tokText(t - 1)] = true
-  return nuNoteIdent(-1, nid)
+  return nuNoteIdent(-1, visIdOf(nid))
 }
 
-// Marks the declaration the binder resolved each placed-nowhere read to as used: a function
-// body's read of a binding its block declares later.
+// Whether `Ident` `ix` of name `nid` stands above the `let` it names, in a function that runs
+// later: the scope stack has no entry for that `let` yet, though it may have an outer one.
+function readsLater(ix: i32, nid: i32) {
+  const d = lintDeclOf(ix)
+  return d >= 0 && lintBindDeclId(nid) != d && nodeAt(d) is LetDecl
+}
+
+// Marks what each occurrence `readsLater` held back does to the declaration it names.
 function lateReadsMark() {
-  for ix in lateReads {
-    const d = lintDeclOf(ix)
-    if d >= 0 && d < P.nodes.length && nodeAt(d) is LetDecl {
-      const id = declIdOfNode[d] ?? -1
-      if id >= 0 { declUsed[id] = 1 }
-    }
+  for ix in lateReads { identUse(ix, declIdOfNode[lintDeclOf(ix)] ?? -1) }
+  for ix in lateWrites {
+    const id = declIdOfNode[lintDeclOf(ix)] ?? -1
+    if id >= 0 { declWritten[id] = 1 }
   }
   return 0
+}
+
+// Marks declaration `id` for its occurrence at `ix`.
+function identUse(ix: i32, id: i32) {
+  if id < 0 { return 0 }
+  declUsed[id] = 1
+  vecNoteUse(ix, id)
+  return nuNoteIdent(ix, id)
 }
 
 // Marks each `typeof` operand's binding used and read, and its field steps read (spec D3.5): the
@@ -3098,12 +3100,12 @@ function nameVisit(ix: i32) {
     // write-only binding off the unused-variable list.
     const nid = lnId(n.identName)
     lnMark(nid, LN_REF)
-    vecNoteUse(ix, nid)
     vecNoteFnRef(ix, nid)
-    bindMarkId(nid, 0)
-    // A function body's read of a binding its block declares later is placed by the binder.
-    if nid < 0 || nid >= lnHead.length || lnHead[nid] < 0 { lateReads.push(ix) }
-    nuNoteIdent(ix, nid)
+    if readsLater(ix, nid) {
+      lateReads.push(ix)
+    } else {
+      identUse(ix, visIdOf(nid))
+    }
   } else if n is Unary {
     // The name is recorded although there is no unary operator dispatch: `n.unOp` is
     // `"-"`, `"!"`, `"p+"` or `"p-"`, none of which can name a declaration this linter
@@ -3135,7 +3137,11 @@ function nameVisit(ix: i32) {
       if lhsIx >= 0 && lhsIx < P.nodes.length {
         const lhs = nodeAt(lhsIx)
         if lhs is Ident {
-          bindMark(lhs.identName, 1)
+          if readsLater(lhsIx, lnFind(lhs.identName)) {
+            lateWrites.push(lhsIx)
+          } else {
+            bindMark(lhs.identName, 1)
+          }
           nuSink[lhsIx] = true
         }
         if lhs is Index {
@@ -3173,8 +3179,14 @@ function matchPatNamesVisit(n: MatchExpr) {
       const p = nodeAt(pix)
       if p is IsExpr {
         const nm = p.isVariant
-        if lintIsBareName(nm) && lintBindIsLitConst(nm) {
-          if !lintTyCapable.has(nm) || matchLooksValued(n) { bindMark(nm, 0) }
+        if lintIsBareName(nm) && lintBindIsLitConst(pix, nm) {
+          if !lintTyCapable.has(nm) || matchLooksValued(n) {
+            if readsLater(pix, lnFind(nm)) {
+              lateReads.push(pix)
+            } else {
+              bindMark(nm, 0)
+            }
+          }
         }
       }
     }
@@ -3245,23 +3257,24 @@ function lintHasLitVariant(vs: string[]) {
   return false
 }
 
-// The declaration the innermost visible binding of `name` came from, or -1.
-function lintBindDecl(name: string) { return lintBindDeclId(lnFind(name)) }
+// The declaration name `ix`, spelled `name`, means: the `let` the binder gives it, which may
+// stand below it, else the innermost visible binding's, or -1.
+function lintNameDecl(ix: i32, name: string) {
+  const d = lintDeclOf(ix)
+  if d >= 0 && nodeAt(d) is LetDecl { return d }
+  return lintBindDeclId(lnFind(name))
+}
 
-// `lintBindDecl` for the name with id `nid` (-1 for a name the scan never met).
+// The declaration of the innermost visible binding of the name with id `nid`, or -1.
 function lintBindDeclId(nid: i32) {
-  if nid < 0 { return -1 }
-  const i = lnHead[nid]
-  if i < 0 { return -1 }
-  const id = visIds[i]
-  if id < 0 { return -1 }
-  return declNodes[id]
+  const id = visIdOf(nid)
+  return if id >= 0 { declNodes[id] } else { -1 }
 }
 
 // Whether `name`'s innermost binding is a `const` whose initializer is a number, `-` over one,
 // a string, or a copy of a numeric one — the constants a `match` arm takes.
-function lintBindIsLitConst(name: string) {
-  const d = lintBindDecl(name)
+function lintBindIsLitConst(ix: i32, name: string) {
+  const d = lintNameDecl(ix, name)
   if d < 0 || d >= P.nodes.length { return false }
   const dn = nodeAt(d)
   if dn is LetDecl {
@@ -3279,7 +3292,7 @@ function lintIsNumCopy(ix: i32, depth: i32): boolean {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return false }
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintBindDecl(e.identName)
+    const d = lintNameDecl(ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
     const dn = nodeAt(d)
     if dn is LetDecl {
@@ -3335,7 +3348,7 @@ function lintScrutIsInt(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintBindDecl(e.identName)
+    const d = lintNameDecl(ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
     return lintAnnIsInt(bindAnnAt(d))
   }
@@ -3369,9 +3382,8 @@ function lintIsBareName(s: string) {
 
 // shadowed-local: warns when binding `name` (token `tok`) hides one of the same function,
 // and returns 1 when it joins a reported chain. Skips module names, an outer function's or
-// lambda's bindings, and a rebinding whose initialiser read the outer one after `readMark`
-// (`const x = x as f64`; -1 for a loop variable), and `_`, which names nothing.
-function shadowedLocal(name: string, nid: i32, tok: i32, readMark: i32): i32 {
+// lambda's bindings, and `_`, which names nothing.
+function shadowedLocal(name: string, nid: i32, tok: i32): i32 {
   if name == "_" || visFnMark < 0 || tok < 0 { return 0 }
   if nid < 0 || nid >= lnHead.length { return 0 }
   const i = lnHead[nid]
@@ -3379,7 +3391,6 @@ function shadowedLocal(name: string, nid: i32, tok: i32, readMark: i32): i32 {
   const outer = visToks[i]
   if outer < 0 { return 0 }
   if visShadowed[i] == 1 { return 1 }
-  if readMark >= 0 && visLastRead[i] > readMark { return 0 }
   lintEmitAtTok(
     "shadowed-local",
     "`"
@@ -3405,8 +3416,8 @@ const LINT_BUILTIN_FNS = [
 ]
 
 // Whether the subtree at `root` holds a call of the bare name `name` whose callee token
-// comes before token `before`.
-function lintCallsNameBefore(root: i32, name: string, before: i32) {
+// comes before token `before`, and names something other than declaration `decl`.
+function lintCallsNameBefore(root: i32, name: string, before: i32, decl: i32) {
   const work = [root]
   while work.length > 0 {
     const ix = work.pop() ?? -1
@@ -3418,7 +3429,10 @@ function lintCallsNameBefore(root: i32, name: string, before: i32) {
           const cn = nodeAt(cf)
           const ct = nodeTokOf(cf)
           if cn is Ident {
-            if cn.identName == name && ct >= 0 && ct < before { return true }
+            const own = lintDeclOf(cf) == decl
+            if cn.identName == name && ct >= 0 && ct < before && !own {
+              return true
+            }
           }
         }
       }
@@ -3428,17 +3442,17 @@ function lintCallsNameBefore(root: i32, name: string, before: i32) {
   return false
 }
 
-// shadowed-function: warns when a function's binding `name` (token `tok`) hides a function
+// shadowed-function: warns when a function's binding `name` (declaration `ix`, token `tok`) hides a function
 // of the module or a builtin that the same function calls above it, since the calls on either
 // side of the binding then mean different things. A name that already shadows one of
 // the same function is `shadowed-local`'s.
-function shadowedFunction(name: string, nid: i32, tok: i32) {
+function shadowedFunction(name: string, nid: i32, tok: i32, ix: i32) {
   if visFnMark < 0 || tok < 0 || nid < 0 || nid >= lnHead.length { return 0 }
   if lnHead[nid] >= visFnMark { return 0 }
   // Only a module function or a builtin can be shadowed, so the body walk runs for no other name.
   const ft = lnModFnTok[nid]
   if ft < 0 && (lnFlags[nid] & LN_BUILTIN) == 0 { return 0 }
-  if !lintCallsNameBefore(visFnBody, name, tok) { return 0 }
+  if !lintCallsNameBefore(visFnBody, name, tok, ix) { return 0 }
   let what = ""
   if ft >= 0 {
     what = "the function `"
@@ -3456,7 +3470,7 @@ function shadowedFunction(name: string, nid: i32, tok: i32) {
       + name
       + "` shadows "
       + what
-      + ", which this function calls above it; below it the name means the binding, so rename one",
+      + ", which this function calls above it; in its block the name means the binding, so rename one",
     "warning",
     tok,
   )
@@ -3530,13 +3544,12 @@ function bindScan(ix: i32) {
   } else if n is LetDecl {
     // Initializer first (reads the OUTER binding on a same-name init), then the
     // binding — visible until the enclosing scope's trim.
-    const readMark = visReadSeq
     bindScanLetInit(ix)
     const vecTyOf = vecLetCandidate(ix)
     const nid = lnId(n.letName)
     const nTok = declNameTokOf(ix)
-    shadowedFunction(n.letName, nid, nTok)
-    const shadowed = shadowedLocal(n.letName, nid, nTok, readMark)
+    shadowedFunction(n.letName, nid, nTok, ix)
+    const shadowed = shadowedLocal(n.letName, nid, nTok)
     bindPushId(nid, n.letName, ix, 0, -1)
     visShadowed[visNames.length - 1] = shadowed
     if vecTyOf != "" { vecTrack(declNodes.length - 1, vecTyOf) }
@@ -3572,7 +3585,7 @@ function bindScan(ix: i32) {
         const pn = nodeAt(pix)
         if pn is Param {
           const pid = lnId(pn.parName)
-          shadowedFunction(pn.parName, pid, declNameTokOf(pix))
+          shadowedFunction(pn.parName, pid, declNameTokOf(pix), pix)
           bindPushId(pid, pn.parName, pix, 1, -1)
           vecTrackParam(pix, declNodes.length - 1)
         }
@@ -3591,8 +3604,8 @@ function bindScan(ix: i32) {
     const mark = visNames.length
     const vTok = declNameTokOf(ix)
     const vid = lnId(n.frVar)
-    shadowedFunction(n.frVar, vid, vTok)
-    const shadowed = shadowedLocal(n.frVar, vid, vTok, -1)
+    shadowedFunction(n.frVar, vid, vTok, ix)
+    const shadowed = shadowedLocal(n.frVar, vid, vTok)
     visPushId(vid, -1, vTok)
     visShadowed[visNames.length - 1] = shadowed
     bindScan(n.frBody)
@@ -3602,16 +3615,16 @@ function bindScan(ix: i32) {
     const mark = visNames.length
     const vTok = declNameTokOf(ix)
     const vid = lnId(n.fiVar)
-    shadowedFunction(n.fiVar, vid, vTok)
-    const shadowed = shadowedLocal(n.fiVar, vid, vTok, -1)
+    shadowedFunction(n.fiVar, vid, vTok, ix)
+    const shadowed = shadowedLocal(n.fiVar, vid, vTok)
     visPushId(vid, -1, vTok)
     visShadowed[visNames.length - 1] = shadowed
     if n.fiVar2 != "" {
       let v2Tok = -1
       if vTok >= 0 { v2Tok = vTok + 2 }
       const v2id = lnId(n.fiVar2)
-      shadowedFunction(n.fiVar2, v2id, v2Tok)
-      const shadowed2 = shadowedLocal(n.fiVar2, v2id, v2Tok, -1)
+      shadowedFunction(n.fiVar2, v2id, v2Tok, ix)
+      const shadowed2 = shadowedLocal(n.fiVar2, v2id, v2Tok)
       visPushId(v2id, -1, v2Tok)
       visShadowed[visNames.length - 1] = shadowed2
     }
@@ -3650,6 +3663,7 @@ function collectBindingsAndRefs(progRoot: i32) {
   declNodes = []
   declIdOfNode = Map()
   lateReads = []
+  lateWrites = []
   declKinds = []
   declNames = []
   declToks = []
@@ -3662,9 +3676,7 @@ function collectBindingsAndRefs(progRoot: i32) {
   visIds = []
   visPrev = []
   visToks = []
-  visLastRead = []
   visShadowed = []
-  visReadSeq = 0
   bacAstIdx = []
   upeAstIdx = []
   vecReset()
@@ -3695,10 +3707,11 @@ function declIsExported(ix: i32) { return declHasExportKw(ix) }
 // the declared name, and the name token (kind 2 only; -1 elsewhere). No de-dup needed
 // — one node per declaration, with one entry per name for an `ImportDecl`.
 let declNodes: i32[] = []
-// The declaration id of each declaring node, and the reads the positional scan placed nowhere,
+// The declaration id of each declaring node, and the occurrences above the `let` they name,
 // marked once the scan has met every declaration (`lateReadsMark`).
 let declIdOfNode: {[i32]: i32} = Map()
 let lateReads: i32[] = []
+let lateWrites: i32[] = []
 let declKinds: i32[] = []
 let declNames: string[] = []
 let declToks: i32[] = []
@@ -4139,12 +4152,8 @@ function nuNoteEquality(n: BinExpr) {
   return 0
 }
 
-// An `Ident` occurrence of the name `nid` at node `ix`, resolved as `bindMarkId` does.
-function nuNoteIdent(ix: i32, nid: i32) {
-  if nid < 0 { return 0 }
-  const i = lnHead[nid]
-  if i < 0 { return 0 }
-  const id = visIds[i]
+// An `Ident` occurrence of declaration `id` at node `ix`.
+function nuNoteIdent(ix: i32, id: i32) {
   if id < 0 { return 0 }
   if !nuSink.has(ix) { declRead[id] = 1 }
   if !nuMemObj.has(ix) { declEscaped[id] = 1 }

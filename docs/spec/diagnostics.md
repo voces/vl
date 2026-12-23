@@ -198,7 +198,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
-| `shadowed-function` | warning | a binding hiding a function the same function calls above it |
+| `shadowed-function` | warning | a binding hiding a function that the same function calls above the binding's block |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
 | `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |

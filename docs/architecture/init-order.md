@@ -121,8 +121,6 @@ local from before a later write, or a function value kept from an earlier run of
      itself only through one is typed as if it did not;
    - a record's lambda that calls a function above the record that reads it, neither with its
      result written, checks clean and is refused at emit;
-   - a local function that reads a name its own block declares below it, and that an outer scope also
-     declares, reads the outer binding;
    - in start code each mention of a function a block declares makes a function value, so `===`
      between two mentions is false (`compiler/emit_sections.vl:envCacheOpen`);
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call

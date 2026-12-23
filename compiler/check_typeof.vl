@@ -91,7 +91,10 @@ import { tyArgsInstTy } from "./check_call_bounds"
 import { numLexIsFloat } from "./emit_bignum"
 import { lbiInitLit } from "./check_num_lit_state"
 import { tyHasTyVar } from "./tyquery"
+import { earlyReadWhy } from "./check_getter_effects"
 import { moduleDeclOf } from "./bind"
+import { lateLetTy } from "./check_fn_decl"
+import { litTyOfExpr } from "./check_match_desugar"
 import { curFnDeclIx, tpEnvNames } from "./check_cursor"
 import { fnOwnerKey } from "./check_subst"
 import { recEnclosingFn } from "./check_fit_rules"
@@ -255,6 +258,8 @@ function typeofOperandTy(op: i32): i32 {
 
 // The binding type of the declaration the root name `op`, spelled `name`, resolves to.
 function typeofRootTy(op: i32, name: string): i32 {
+  const early = earlyReadWhy(op, name)
+  if early != "" { return typeofRefuse(op, early) }
   const d = identDeclOf(op)
   if d < 0 || d >= P.nodes.length || d == IDENT_BUILTIN {
     if nameToTy(name) >= 0 {
@@ -303,6 +308,13 @@ function typeofRootTy(op: i32, name: string): i32 {
     return TY_ERR
   }
   let t = typeofInstTy(op, typeofStoreTy(op, name, dn))
+  if t < 0
+    && dn is LetDecl
+    && moduleDeclOf(name) != d
+    && !typeofInHoistedSig(op) {
+    // A function's body names a `let` its block declares below it.
+    t = typeofConstTy(dn, lateLetTy(op))
+  }
   // A bound answer is a copy of its spelled type, never the binding's own row: a write through
   // the `typeof` place must not choose the binding's type (spec T11.4), nor an inferred return
   // fill with this very place. A type holding a variable is shared, since no write fills one; a
@@ -434,7 +446,11 @@ function typeofConstNoLitTy(dn: Node): boolean {
 // where no frame binds it now. An unannotated `const` of an exact constant is its value's literal
 // type, or `f64` for a float (spec T11.2), and the widening form a `const` infers is that type.
 function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
-  const t = identStoreTyOf(op, name)
+  return typeofConstTy(dn, identStoreTyOf(op, name))
+}
+
+// Type `t` that declaration `dn` stores, an exact constant's as its literal type.
+function typeofConstTy(dn: Node, t: i32): i32 {
   if t < 0 || t == TY_ERR || t >= T.tys.length { return t }
   if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 {
     const lit = lbiInitLit(dn.letInit)
@@ -444,6 +460,9 @@ function typeofStoreTy(op: i32, name: string, dn: Node): i32 {
         if numLexIsFloat(ln.numText) { return TY_F64 }
         return mkLitTy("int", ln.numText)
       }
+    }
+    if nodeAt(unwrapParen(dn.letInit)) is StrLit {
+      return litTyOfExpr(dn.letInit)
     }
   }
   const lt = tyAt(t)
