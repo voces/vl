@@ -63,8 +63,8 @@ operator's own. For any other pair `ir_build.vl:valEq` builds both operands in w
 and hands them to one node (`RValEq`). The lowering calls the `$eq` of the two reps. Two operands that read
 back as one scalar primitive compare inline. A function, map or vector meets no value of
 another class (`eqPlanClass`), a nullable function or map is compared by its null alone
-(`eqRepNullTested`), and a record member answers for every box tag its rows ride
-(`eqRecTags`).
+(`eqRepNullTested`), and a record or list member answers for every box tag its
+values ride (`eqArmTags`).
 
 **Identity.** The parser's `===` and `!==` become a compare marked `binIdent`, the one record that it
 is an identity. A pass that rebuilds a compare over new operands uses `ast.vl:mkBinaryOver`, which
