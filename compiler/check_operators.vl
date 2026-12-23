@@ -1,6 +1,7 @@
 // The type of an operator expression: binary and assignment operators (with a declared
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
+import { demangleSpelling } from "./tyname"
 import { tyIsGradualTerm } from "./check_tp_join"
 import { checkShapeTest } from "./check_shape_tpl"
 import { shapePatNote, shapePatWord } from "./check_shape_record"
@@ -8,6 +9,7 @@ import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
 import {
   KIND_INTEGER,
   KIND_NUMBER,
+  explainCondition,
   explainKind,
   explainMismatch,
   explainStore,
@@ -26,6 +28,7 @@ import {
   newBrandName,
   nhInnerOpen,
   strLitRecvTy,
+  tyMentionsErr,
 } from "./check_types"
 import { wsSlotTestNote } from "./check_width"
 import { isOpenMemberOf, openMemberRows } from "./check_leaf_steps"
@@ -510,6 +513,7 @@ import {
   eqNonNullMutual,
   fnJoinSetsOnlySet,
   fnSlotRetWidens,
+  hintNext,
   isArmSetFit,
   joinArmLit,
   joinArmTys,
@@ -897,12 +901,11 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
     // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
     const lgLeft = if vOp >= 0 { vOp == n.binLeft } else { !assignable(clt, TY_BOOL) }
-    const lgMsg = explainMismatch(
+    const lgMsg = explainCondition(
       posOperand(op, if lgLeft { "left" } else { "right" }),
       if lgLeft { n.binLeft } else { n.binRight },
       if lgLeft { clt } else { crt },
-      TY_BOOL,
-      "",
+      if lgLeft { op } else { "" },
     )
     if vOp >= 0 { voidValueErr(lgMsg, vOp, ix) } else { tErr(lgMsg, ix) }
   }
@@ -2472,6 +2475,28 @@ function castOrNullNote(n: BinExpr): string {
     + " | null`"
 }
 
+// What to write for `n`, refused over operand types `lt` and `rt`, where one may be `null` or a number
+// meets a string; `compound` for the operator of an `x op= v`. "" for any other pair.
+function operandNote(n: BinExpr, lt: i32, rt: i32, compound: boolean): string {
+  const right = tyAdmitsNull(rt) || !tyAdmitsNull(lt) && isNumeric(rt)
+  const ty = if right { rt } else { lt }
+  const other = if right { lt } else { rt }
+  const v = if right { n.binRight } else { n.binLeft }
+  const vn = nodeAt(v)
+  const name = if vn is Ident { vn.identName } else { placeKeyOf(v) }
+  const k = if name == "" { "…" } else { demangleSpelling(name) }
+  const place = compound && !right
+  if n.binOp == "+" && isNumeric(ty) && isStringTy(other) && !place {
+    return " — write the number as a string, `\"\\{" + k + "}\"`"
+  }
+  const some = nonNullTy(ty)
+  const dflt = if isNumeric(some) && isNumeric(other) { "0" } else if isStringTy(some) && isStringTy(other) { "\"\"" } else { "" }
+  if some == ty || dflt == "" { return "" }
+  const full = k + " ?? " + dflt + ")"
+  const fix = if place { "write `" + k + " = (" + full + " " + n.binOp + " …`" } else { "give it a default, `(" + full + "`" }
+  return " — `" + k + "` may be `null`: " + fix
+}
+
 // Arithmetic once ordering and concatenation have declined: numeric-only, one numeric type
 // or a widening pair. Answers the result type, `TY_ERR` after a refusal.
 function checkBinNumTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
@@ -2492,6 +2517,11 @@ function checkBinNumTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
   // A hole operand reaching arithmetic is used numerically — record the demand so the call-arg
   // check enforces a numeric (or operator-overloaded) argument (`isNumeric(TyVar)` passes below).
   if !isNumeric(lt) || !isNumeric(rt) {
+    // An operand built from an error already raised is that error's cascade.
+    if T.diags.length + P.diags.length > 0
+      && (tyMentionsErr(lt) || tyMentionsErr(rt)) {
+      return TY_ERR
+    }
     // Reached only after string-concat and array-concat are ruled out above, so this is a
     // genuine operand-type mismatch, not a claim that `+` is numeric-only.
     const opMsg = "operator '"
@@ -2504,6 +2534,7 @@ function checkBinNumTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
       + bitCmpPrecNote(n)
     // A `void` operand of a function that discards its last call names that function.
     const vOp = if isVoidTy(ltWrote) { n.binLeft } else if isVoidTy(rtWrote) { n.binRight } else { -1 }
+    hintNext(operandNote(n, lt, rt, ix == nlCmpdInner))
     if vOp >= 0 { voidValueErr(opMsg, vOp, ix) } else { tErr(opMsg, ix) }
     return TY_ERR
   }
@@ -3909,13 +3940,7 @@ export function checkUnaryNode(n: Unary, ix: i32) {
   if n.unOp == "p!" { return checkNonNullAssert(n, ix, arg) }
   if n.unOp == "!" {
     if !assignable(arg, TY_BOOL) {
-      const notMsg = explainMismatch(
-        posOperand("!", ""),
-        n.unArg,
-        arg,
-        TY_BOOL,
-        "",
-      )
+      const notMsg = explainCondition(posOperand("!", ""), n.unArg, arg, "!")
       if isVoidTy(arg) {
         voidValueErr(notMsg, n.unArg, ix)
       } else {
