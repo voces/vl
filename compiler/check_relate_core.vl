@@ -872,6 +872,7 @@ import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   i32ListHas,
+  i32ListIndexOf,
   strListDropLast,
   strListHas,
   strListIndexOf,
@@ -2951,20 +2952,73 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   return joinTysRule(acc, a, b, apart)
 }
 
-// A join of open list `a` with a list `b` of a known element is a use that fixes `a`, as a push is.
-function joinFixesList(a: i32, b: i32) {
+// The callee's own arms in the joins being answered at a call's pin, and whether each is held in a
+// name of a function's. Every call shares them, so a call's types answer the join and fix none.
+let joinOwnRows: i32[] = []
+let joinOwnHeld: boolean[] = []
+
+// Notes own arm `t`, and drops those noted past the first `n`.
+function joinOwnNote(t: i32, held: boolean) {
+  joinOwnRows.push(t)
+  joinOwnHeld.push(held)
+}
+function joinOwnDrop(n: i32) {
+  while joinOwnRows.length > n {
+    joinOwnRows.pop()
+    joinOwnHeld.pop()
+  }
+}
+
+// The open lists held in a name that such joins met, each beside the typed list it met.
+let joinHeldOpen: i32[] = []
+let joinHeldBy: i32[] = []
+
+// Whether list `a` is the callee's own and says nothing of a call's elements, still open or closed
+// only by the default, so list `b` answers their join alone and links to nothing.
+function joinOwnTypedBy(a: i32, b: i32): boolean {
+  const k = i32ListIndexOf(joinOwnRows, a)
+  if k < 0 { return false }
+  const l = tyAt(a)
+  if l is TyArray && tyAt(b) is TyArray && !i32ListHas(joinOwnRows, b) {
+    if !tyElemOpen(l) {
+      return !joinOwnHeld[k] && rowSettled(a) && !rowWritten(a)
+    }
+    if unresolvedHole(b) { return true }
+  }
+  if !joinTypesList(a, b) { return false }
+  if joinOwnHeld[k] {
+    joinHeldOpen.push(a)
+    joinHeldBy.push(b)
+  }
+  return true
+}
+
+// Types each held list still open once every use is in, as the first call to join it did.
+export function joinHeldSettle() {
+  for a, i in joinHeldOpen { constrainEmpty(a, joinHeldBy[i]) }
+  joinHeldOpen.clear()
+  joinHeldBy.clear()
+}
+
+// Whether list `b` of a known element types open list `a` where the two join.
+function joinTypesList(a: i32, b: i32): boolean {
   const l = tyAt(a)
   const o = tyAt(b)
-  if l is TyArray
+  return l is TyArray
     && o is TyArray
     && tyElemOpen(l)
     && !tyElemOpen(o)
     && !listElemUnbound(b)
-    && !tyHasHole(b) {
-    noteRowWritten(a)
-    // A generic body's literal serves every instance, one handed an open list included.
-    if !tyHasTyVar(b) && ownTextChecked() { openJoinedNote(a) }
-  }
+    && !tyHasHole(b)
+}
+
+// A join of open list `a` with a list `b` of a known element is a use that fixes `a`, as a push is.
+function joinFixesList(a: i32, b: i32) {
+  if !joinTypesList(a, b) { return 0 }
+  noteRowWritten(a)
+  // A generic body's literal serves every instance, one handed an open list included.
+  if !tyHasTyVar(b) && ownTextChecked() { openJoinedNote(a) }
+  return 0
 }
 
 // The join mark a join under rule `apart` records: 2 keeps its members apart at each pin, 1
@@ -2998,6 +3052,8 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   if a == b && !apart && tyAt(a) is TyPrim { return a }
   // A join is a destination for both sides: an empty `[]` / `Map()` arm takes its sibling's
   // element type, in either order, so the literal is built at the type it flows into.
+  if joinOwnTypedBy(a, b) { return b }
+  if joinOwnTypedBy(b, a) { return a }
   joinFixesList(a, b)
   joinFixesList(b, a)
   constrainEmpty(a, b)
@@ -11885,7 +11941,9 @@ export function holeRetTyOf(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
   if !(f is FuncDecl) || f.fnRet >= 0 { return -1 }
   const ctx = substCtxSelf(substCtxNow(), topFnOwnerOf(calleeFn))
   const was = substCtxEnter(ctx)
+  const nOwn = joinOwnRows.length
   const r = bodyRetTyAt(calleeFn, vNames, vTys)
+  joinOwnDrop(nOwn)
   substCtxLeave(was, ctx)
   return r
 }
@@ -12022,6 +12080,7 @@ function holeRetLeaves(
       if an is LetDecl { return false }
       const t = holeCallNodeTy(at, vNames, vTys, calleeFn, 0)
       if t < 0 || t == TY_VOID { return false }
+      if t == nodeTyIxOf(at) { joinOwnNote(t, false) }
       rts.push(t)
       rlits.push(joinArmIsLit(at))
     }
@@ -12046,7 +12105,7 @@ function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
     // The first value, and one the same as those before it, joins nothing.
     if got < 0 || tyEq(got, ts[i]) {
       gotLit = retWitnessLit(got, gotLit, ts[i], lits[i])
-      if got < 0 { got = ts[i] }
+      if got < 0 || i32ListHas(joinOwnRows, got) { got = ts[i] }
     } else {
       const j = retWitnessJoin(got, gotLit, ts[i], lits[i])
       gotLit = retWitnessLit(got, gotLit, ts[i], lits[i])
@@ -13501,7 +13560,9 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
     return -1
   }
   joinTermsOpen.push(row)
+  const nOwn = joinOwnRows.length
   const r = joinTermAtGo(row, bNames, bTys)
+  joinOwnDrop(nOwn)
   joinTermsOpen.pop()
   return r
 }
@@ -13539,6 +13600,7 @@ function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
       if sub < 0 { return -1 }
       const lf = if q < jArms.length { parenPeelIx(jArms[q]) } else { -1 }
       const fresh = lf >= 0 && nodeAt(lf) is ObjLit
+      if sub == jt { joinOwnNote(sub, !(lf >= 0 && nodeAt(lf) is ArrayLit)) }
       if !fresh && tyHasHole(sub) { open = true }
       arms.push(if q < jArms.length { jArms[q] } else { -1 })
       vals.push(sub)
