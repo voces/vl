@@ -53,7 +53,7 @@ define an instance.
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
   parameter, in canonical order. Two calls with one solved vector share one instance. A nominal
   type keys apart from its base (T10.2): a brand is its own `TyId`, though its representation is
-  the base's (`compiler/check_canon_key.vl:elabCanonGo`). Besides the
+  the base's (`compiler/check_canon_key.vl:canonGo`). Besides the
   types, a parameter the body calls by name enters the key as the functions its argument may be
   (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
   reads the enclosing key's entry), so one key, and one slot, holds one called class. A template
