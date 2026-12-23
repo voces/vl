@@ -5,7 +5,7 @@ import { hashMix } from "./hash_mix"
 // scans identifiers, keywords and `@name` labels, integer and real literals (`12`, `3.14`,
 // `1.5e-7`, and `0x`/`0b`/`0o`), char and string literals over one shared escape grammar, the
 // one- to three-char operator set, `//` line and `///` doc comments (retained as trivia in
-// `gComments`, never emitted as tokens), and significant newlines.
+// `LexResult.comments`, never emitted as tokens), and significant newlines.
 //
 // There is ONE string form. A `"…"` literal may span lines and keeps the raw newline; a
 // `\` immediately before a newline joins the next line and drops its indentation. An
@@ -145,17 +145,34 @@ type LexResult = {
   comments: Comment[]
 }
 
-// ---- scanner state (ref-typed module globals) ----------------------------
-// The source and cursor travel together for every helper, so they live as
-// module globals (including the ref-typed source string and diag array) rather
-// than a struct threaded to each call.
+// ---- scanner state -------------------------------------------------------
 
-let gSrc = ""
-let gPos = 0
-let gLine = 1
-let gCol = 0
-let gDiags: Diag[] = []
-let gComments: Comment[] = []
+// The opening delimiter of a template still scanning: where it is, so an unterminated literal
+// reports there, and the `{` depth its hole started at.
+type TplOpen = { line: i32, col: i32, pos: i32, brace: i32 }
+
+// One `tokenize` run: the source, the cursor, and what it has gathered.
+type Lexer = {
+  src: string,
+  pos: i32,
+  line: i32,
+  col: i32,
+  diags: Diag[],
+  comments: Comment[],
+  // The `keywordKind` of the string `lexText` or `lexIdText` last returned. Each interned
+  // slot keeps its spelling's kind, so a repeated spelling is classified once.
+  textKind: TokKind,
+  // Whether an intern slot already views `src`, whose bytes `gPinned` then counts.
+  pinned: boolean,
+  // An interpolated literal is context-sensitive: the `}` that ends a hole is spelled like the
+  // one that closes a block. The open `{` count against the depth each open hole started at
+  // separates them, so holes nest for free.
+  brace: i32,
+  tplOpen: TplOpen[],
+  // Why the last part stopped: 0 = closing delimiter, 1 = `\{`, 2 = ran out of input.
+  tplStop: i32,
+}
+
 // The short-lexeme intern table (`lexText`): open addressing, a power-of-two size, a slot
 // empty while its value is "". `gInUsed` counts the filled slots.
 let gInKey: i32[] = []
@@ -170,21 +187,6 @@ let gIdHash: i32[] = []
 let gIdVal: string[] = []
 let gIdKind: TokKind[] = []
 let gIdUsed = 0
-// The `keywordKind` of the string `lexText` or `lexIdText` last returned. Each interned
-// slot keeps its spelling's kind, so a repeated spelling is classified once.
-let gTextKind: TokKind = "IDENT"
-
-// An interpolated literal is context-sensitive: the `}` that ends a hole is spelled like
-// the one that closes a block, and the `{` depth (`gBrace`) against the depth each open
-// hole started at (`gTplBrace`) separates them, so holes nest for free. The parallel
-// `gTplOpen*` rows hold the opening delimiter, so an unterminated literal reports there.
-let gTplStop = 0 // why the last part stopped: 0 = closing delimiter, 1 = `\{`, 2 = ran out of input
-let gTplOpenLine: i32[] = []
-let gTplOpenCol: i32[] = []
-let gTplOpenPos: i32[] = []
-let gTplBrace: i32[] = []
-let gTplQuote: i32[] = []
-let gBrace = 0
 
 // ---- character classes (char literals) -----------------------------------
 
@@ -239,34 +241,34 @@ function isRadixDigit(c: i32, base: i32) {
 // ---- scanner primitives --------------------------------------------------
 
 // The char code at the current position, or -1 at end of input.
-export function peek() {
-  if gPos >= gSrc.length { return -1 }
-  return gSrc[gPos]
+function peek(lx: Lexer) {
+  if lx.pos >= lx.src.length { return -1 }
+  return lx.src[lx.pos]
 }
 
 // The char code one past the current position, or -1 if none.
-function peek2() {
-  if gPos + 1 >= gSrc.length { return -1 }
-  return gSrc[gPos + 1]
+function peek2(lx: Lexer) {
+  if lx.pos + 1 >= lx.src.length { return -1 }
+  return lx.src[lx.pos + 1]
 }
 
 // The char code `n` past the current position, or -1 if none.
-function peekN(n: i32) {
-  if gPos + n >= gSrc.length { return -1 }
-  return gSrc[gPos + n]
+function peekN(lx: Lexer, n: i32) {
+  if lx.pos + n >= lx.src.length { return -1 }
+  return lx.src[lx.pos + n]
 }
 
 // Consume one char, tracking line/column, and return its code. A line ends at
 // `\n` or at a lone `\r` (classic-Mac / stray-CR input) — a `\r` that is part
 // of `\r\n` defers the bump to the `\n` so the pair counts as one line.
-export function advance() {
-  const c = gSrc[gPos]
-  gPos = gPos + 1
-  if c == '\n' || (c == '\r' && peek() != '\n') {
-    gLine = gLine + 1
-    gCol = 0
+function advance(lx: Lexer) {
+  const c = lx.src[lx.pos]
+  lx.pos = lx.pos + 1
+  if c == '\n' || (c == '\r' && peek(lx) != '\n') {
+    lx.line = lx.line + 1
+    lx.col = 0
   } else {
-    gCol = gCol + 1
+    lx.col = lx.col + 1
   }
   return c
 }
@@ -274,10 +276,10 @@ export function advance() {
 // Consume the run of identifier characters at the cursor, returning the hash `lexIdText`
 // keys that run by. None of them ends a line, so the column moves by the run's length,
 // exactly as `advance` would move it one at a time.
-function skipIdRun(): i32 {
-  const src = gSrc
+function skipIdRun(lx: Lexer): i32 {
+  const src = lx.src
   const end = src.length
-  let p = gPos
+  let p = lx.pos
   let h = 0
   while p < end {
     const d = src[p]
@@ -293,55 +295,55 @@ function skipIdRun(): i32 {
       break
     }
   }
-  gCol = gCol + (p - gPos)
-  gPos = p
+  lx.col = lx.col + (p - lx.pos)
+  lx.pos = p
   return h
 }
 
 // Consume the run of spaces and tabs at the cursor; the `skipIdRun` of whitespace.
-function skipBlankRun() {
-  const src = gSrc
+function skipBlankRun(lx: Lexer) {
+  const src = lx.src
   const end = src.length
-  let p = gPos
+  let p = lx.pos
   while p < end && (src[p] == ' ' || src[p] == '\t') { p = p + 1 }
-  gCol = gCol + (p - gPos)
-  gPos = p
+  lx.col = lx.col + (p - lx.pos)
+  lx.pos = p
   return 0
 }
 
 // Consume up to, not including, the next `\n` or `\r`; the `skipIdRun` of a comment's text.
-function skipLineRest() {
-  const src = gSrc
+function skipLineRest(lx: Lexer) {
+  const src = lx.src
   const end = src.length
-  let p = gPos
+  let p = lx.pos
   while p < end && src[p] != '\n' && src[p] != '\r' { p = p + 1 }
-  gCol = gCol + (p - gPos)
-  gPos = p
+  lx.col = lx.col + (p - lx.pos)
+  lx.pos = p
   return 0
 }
 
 // Record a diagnostic at the current position. Returns the diagnostic count
 // (VL has no `void`; functions infer their return type).
-export function diag(msg: string) {
-  gDiags.push({ msg: msg, line: gLine, col: gCol, endCol: gCol })
-  return gDiags.length
+function diag(lx: Lexer, msg: string) {
+  lx.diags.push({ msg: msg, line: lx.line, col: lx.col, endCol: lx.col })
+  return lx.diags.length
 }
 
 // Record a diagnostic at an explicit position (1-based line, 0-based column) —
 // for reports that anchor at a construct's start (an opening quote, a
 // backslash) after the scanner has already moved past it.
-function diagAt(msg: string, line: i32, col: i32) {
-  gDiags.push({ msg: msg, line: line, col: col, endCol: col })
-  return gDiags.length
+function diagAt(lx: Lexer, msg: string, line: i32, col: i32) {
+  lx.diags.push({ msg: msg, line: line, col: col, endCol: col })
+  return lx.diags.length
 }
 
 // `diagAt` with a span: the report covers `[col, endCol)` on `line` rather than
 // rendering as a point. For a diagnostic whose subject is a whole lexeme the
 // scanner has just consumed — a char literal of the wrong length, an unterminated
-// quote — where `gCol` is already sitting one past it.
-function diagSpan(msg: string, line: i32, col: i32, endCol: i32) {
-  gDiags.push({ msg: msg, line: line, col: col, endCol: endCol })
-  return gDiags.length
+// quote — where `lx.col` is already sitting one past it.
+function diagSpan(lx: Lexer, msg: string, line: i32, col: i32, endCol: i32) {
+  lx.diags.push({ msg: msg, line: line, col: col, endCol: endCol })
+  return lx.diags.length
 }
 
 // ---- keyword + operator tables -------------------------------------------
@@ -534,8 +536,14 @@ function decodeSimpleEscape(e: i32) {
 
 // ---- token builder -------------------------------------------------------
 
-function mkTok(kind: TokKind, start: i32, startLine: i32, startCol: i32): Tok {
-  return mkTokText(kind, lexText(start, gPos), start, startLine, startCol)
+function mkTok(
+  lx: Lexer,
+  kind: TokKind,
+  start: i32,
+  startLine: i32,
+  startCol: i32,
+): Tok {
+  return mkTokText(kind, lexText(lx, start, lx.pos), start, startLine, startCol)
 }
 
 function mkTokText(
@@ -554,34 +562,34 @@ function mkTokText(
   }
 }
 
-// The lexeme `gSrc[a, b)`. One of at most four bytes is interned for the life of the
+// The lexeme `lx.src[a, b)`. One of at most four bytes is interned for the life of the
 // tables, so every occurrence of `(`, a newline or a short name shares one string.
 // A longer lexeme is a fresh slice.
-function lexText(a: i32, b: i32): string {
+function lexText(lx: Lexer, a: i32, b: i32): string {
   const n = b - a
-  gTextKind = "IDENT"
+  lx.textKind = "IDENT"
   if n == 1 {
-    const one = gOneVal[gSrc[a]]
+    const one = gOneVal[lx.src[a]]
     if one.length > 0 { return one }
   }
-  if n < 1 || n > 4 { return gSrc.slice(a, b) }
+  if n < 1 || n > 4 { return lx.src.slice(a, b) }
   let key = 0
   let i = a
   while i < b {
-    key = (key << 8) | gSrc[i]
+    key = (key << 8) | lx.src[i]
     i = i + 1
   }
   const mask = gInVal.length - 1
   let h = hashMix(key) & mask
-  if h < 0 || h >= gInKey.length { return gSrc.slice(a, b) }
+  if h < 0 || h >= gInKey.length { return lx.src.slice(a, b) }
   while gInVal[h].length > 0 {
     if gInKey[h] == key && gInVal[h].length == n {
-      gTextKind = gInKind[h]
+      lx.textKind = gInKind[h]
       return gInVal[h]
     }
     h = (h + 1) & mask
   }
-  const s = gSrc.slice(a, b)
+  const s = lx.src.slice(a, b)
   const kind = keywordKind(s)
   if (gInUsed + 1) * 2 > gInVal.length {
     lexShortGrow()
@@ -592,9 +600,9 @@ function lexText(a: i32, b: i32): string {
     gInKind[h] = kind
     gInUsed = gInUsed + 1
   }
-  if n == 1 { gOneVal[gSrc[a]] = s }
-  lexPinSource()
-  gTextKind = kind
+  if n == 1 { gOneVal[lx.src[a]] = s }
+  lexPinSource(lx)
+  lx.textKind = kind
   return s
 }
 
@@ -646,10 +654,8 @@ function lexShortGrow() {
 // an editor's instance re-lexing one file per keystroke stays bounded.
 const LEX_PIN_LIMIT = 33554432
 let gPinned = 0
-let gPinnedThis = false
 
 function lexInternReset(srcLen: i32) {
-  gPinnedThis = false
   if gInVal.length > 0 && gPinned + srcLen <= LEX_PIN_LIMIT { return 0 }
   lexShortSized(256)
   lexIdTableSized(64)
@@ -660,43 +666,45 @@ function lexInternReset(srcLen: i32) {
   return 0
 }
 
-// Records that a slot now views `gSrc`, counting its bytes once per `tokenize`.
-function lexPinSource() {
-  if gPinnedThis { return 0 }
-  gPinnedThis = true
-  gPinned = gPinned + gSrc.length
+// Records that a slot now views `lx.src`, counting its bytes once per `tokenize`.
+function lexPinSource(lx: Lexer) {
+  if lx.pinned { return 0 }
+  lx.pinned = true
+  gPinned = gPinned + lx.src.length
   return 0
 }
 
-// The identifier `gSrc[a, b)`, one string per spelling for the life of the tables, so
+// The identifier `lx.src[a, b)`, one string per spelling for the life of the tables, so
 // every later comparison of two occurrences short-circuits on identity instead of walking
 // bytes. A lexeme of four bytes or fewer goes through `lexText`'s table. `run` is the
-// lexeme's hash as `skipIdRun` returned it. Sets `gTextKind` to the spelling's kind.
-function lexIdText(a: i32, b: i32, run: i32): string {
+// lexeme's hash as `skipIdRun` returned it. Sets `lx.textKind` to the spelling's kind.
+function lexIdText(lx: Lexer, a: i32, b: i32, run: i32): string {
   const n = b - a
-  if n <= 4 { return lexText(a, b) }
+  if n <= 4 { return lexText(lx, a, b) }
   const h = run ^ (run >>> 15)
   const mask = gIdVal.length - 1
   let s = h & mask
   while gIdVal[s].length > 0 {
-    if gIdHash[s] == h && gIdVal[s].length == n && lexIdSame(gIdVal[s], a, n) {
-      gTextKind = gIdKind[s]
+    if gIdHash[s] == h
+      && gIdVal[s].length == n
+      && lexIdSame(lx, gIdVal[s], a, n) {
+      lx.textKind = gIdKind[s]
       return gIdVal[s]
     }
     s = (s + 1) & mask
   }
-  const text = gSrc.slice(a, b)
+  const text = lx.src.slice(a, b)
   const kind = keywordKind(text)
   if (gIdUsed + 1) * 2 > gIdVal.length { lexIdGrow() }
   lexIdPlace(h, text, kind)
-  lexPinSource()
-  gTextKind = kind
+  lexPinSource(lx)
+  lx.textKind = kind
   return text
 }
 
-// Whether `t` holds the bytes `gSrc[a, a + n)`; the caller has checked `t.length == n`.
-function lexIdSame(t: string, a: i32, n: i32): boolean {
-  const src = gSrc
+// Whether `t` holds the bytes `lx.src[a, a + n)`; the caller has checked `t.length == n`.
+function lexIdSame(lx: Lexer, t: string, a: i32, n: i32): boolean {
+  const src = lx.src
   let i = 0
   while i < n {
     if t[i] != src[a + i] { return false }
@@ -750,22 +758,22 @@ function lexIdGrow() {
 // consumed. It validates digits and `_` separators, emits at most one diagnostic, and eats
 // a trailing identifier run so `0xG` never cascades into "undeclared identifier". Each
 // `isRadixDigit`/`isIdPart` call goes in a bool local: the host drops a bare call as an `if`.
-function scanRadix(base: i32, baseName: string, prefixChar: i32) {
+function scanRadix(lx: Lexer, base: i32, baseName: string, prefixChar: i32) {
   let any = false
   let bad = false
-  while gPos < gSrc.length {
-    const p = peek()
+  while lx.pos < lx.src.length {
+    const p = peek(lx)
     const pIsDigit = isRadixDigit(p, base)
-    const p2IsDigit = isRadixDigit(peek2(), base)
+    const p2IsDigit = isRadixDigit(peek2(lx), base)
     if pIsDigit {
-      advance()
+      advance(lx)
       any = true
     } else if p == '_' && any && p2IsDigit {
       // A separator is legal only between two digits.
-      advance()
+      advance(lx)
     } else if p == '_' {
       // A separator at the start, doubled, or trailing (`0x_F`, `0xF__F`, `0xF_`).
-      diag("`_` may only separate digits in a numeric literal")
+      diag(lx, "`_` may only separate digits in a numeric literal")
       bad = true
       break
     } else {
@@ -773,15 +781,16 @@ function scanRadix(base: i32, baseName: string, prefixChar: i32) {
     }
   }
   if !bad {
-    const pc = peek()
+    const pc = peek(lx)
     const stray = isIdPart(pc)
     if !any && stray {
       // No valid digit, a stray id char names the bad digit (`0xG`).
-      diag("invalid " + baseName + " digit '" + fromCodePoint(pc) + "'")
+      diag(lx, "invalid " + baseName + " digit '" + fromCodePoint(pc) + "'")
       bad = true
     } else if !any {
       // Nothing usable after the prefix (`0x`).
       diag(
+        lx,
         baseName
           + " literal has no digits after `0"
           + fromCodePoint(prefixChar)
@@ -790,34 +799,34 @@ function scanRadix(base: i32, baseName: string, prefixChar: i32) {
       bad = true
     } else if stray {
       // Digits, then a non-base id char (`0xFG`).
-      diag("invalid " + baseName + " digit '" + fromCodePoint(pc) + "'")
+      diag(lx, "invalid " + baseName + " digit '" + fromCodePoint(pc) + "'")
       bad = true
     }
   }
-  if bad { skipIdRun() }
-  return gDiags.length
+  if bad { skipIdRun(lx) }
+  return lx.diags.length
 }
 
 // Scan a quoted literal, the cursor on the opening quote; `quote` is the quote char code.
 // Returns the decoded code-point count — one per escape plus each escape-free run
-// `[runStart, gPos)` — which is all a caller needs (the char literal's "exactly one
+// `[runStart, lx.pos)` — which is all a caller needs (the char literal's "exactly one
 // character" rule). The decoded text is `decodeStr`'s at emit time, so there is one decoder.
-export function scanQuoted(quote: i32) {
+function scanQuoted(lx: Lexer, quote: i32) {
   // The opening quote anchors the unterminated-literal diagnostic: reporting
   // there (not wherever scanning stopped) keeps a missing quote a local error.
-  const openLine = gLine
-  const openCol = gCol
-  // Hole mode covers `"` but never `'`: a `\{` ends the part (recorded in `gTplStop`, since
+  const openLine = lx.line
+  const openCol = lx.col
+  // Hole mode covers `"` but never `'`: a `\{` ends the part (recorded in `lx.tplStop`, since
   // a VL function returns one value), and `'\{'` keeps its unknown-escape diagnostic. A `"`
   // literal MAY span lines and keeps the raw newline; a char literal still may not.
   const holes = quote == '"'
-  if holes { gTplStop = 2 }
-  advance() // opening quote
+  if holes { lx.tplStop = 2 }
+  advance(lx) // opening quote
   let nCp = 0
   let closed = false
-  let runStart = gPos
-  while gPos < gSrc.length {
-    const ch = peek()
+  let runStart = lx.pos
+  while lx.pos < lx.src.length {
+    const ch = peek(lx)
     // A raw newline is CONTENT in a `"` literal and terminates a char literal, where a
     // missing quote would otherwise mask every later error up to EOF. The newline is left
     // in the input there, so it becomes an ordinary NEWLINE token.
@@ -826,91 +835,98 @@ export function scanQuoted(quote: i32) {
     // stays an ordinary character in every string, while `\{` had no prior meaning to
     // break. Tested before the escape arm, so `\{` never reaches `decodeSimpleEscape`;
     // `\\{` is a literal backslash then a literal brace.
-    if holes && ch == '\\' && peek2() == '{' {
-      nCp = nCp + cpCount(gSrc.slice(runStart, gPos))
-      advance() // backslash
-      advance() // {
-      runStart = gPos
+    if holes && ch == '\\' && peek2(lx) == '{' {
+      nCp = nCp + cpCount(lx.src.slice(runStart, lx.pos))
+      advance(lx) // backslash
+      advance(lx) // {
+      runStart = lx.pos
       closed = true
-      gTplStop = 1
+      lx.tplStop = 1
       break
     }
     if ch == '\\' {
-      nCp = nCp + cpCount(gSrc.slice(runStart, gPos))
+      nCp = nCp + cpCount(lx.src.slice(runStart, lx.pos))
       // Escape diagnostics anchor at the backslash, not the scan position
       // after the sequence has been consumed.
-      const escLine = gLine
-      const escCol = gCol
-      advance() // backslash
-      if gPos >= gSrc.length {
-        runStart = gPos
+      const escLine = lx.line
+      const escCol = lx.col
+      advance(lx) // backslash
+      if lx.pos >= lx.src.length {
+        runStart = lx.pos
         break
       }
-      const e = peek()
+      const e = peek(lx)
       // \xXX — two hex digits.
       if e == 'x' {
-        if isHex(peek2()) && isHex(peekN(2)) {
-          advance() // x
-          advance() // first hex digit
-          advance() // second hex digit
+        if isHex(peek2(lx)) && isHex(peekN(lx, 2)) {
+          advance(lx) // x
+          advance(lx) // first hex digit
+          advance(lx) // second hex digit
         } else {
-          advance() // x
-          diagAt("Invalid \\x escape (needs two hex digits)", escLine, escCol)
+          advance(lx) // x
+          diagAt(
+            lx,
+            "Invalid \\x escape (needs two hex digits)",
+            escLine,
+            escCol,
+          )
         }
         // One code point either way: the valid escape decodes to one, and the
         // invalid one keeps the `x` verbatim.
         nCp = nCp + 1
-        runStart = gPos
+        runStart = lx.pos
         continue
       }
       // \uXXXX — four hex digits — or \u{…} — 1-6 hex digits.
       if e == 'u' {
-        if peek2() == '{' {
+        if peek2(lx) == '{' {
           // \u{…}: scan hex digits until `}`, decode the code point.
-          advance() // u
-          advance() // {
+          advance(lx) // u
+          advance(lx) // {
           let cp = 0
           let n = 0
-          while gPos < gSrc.length && peek() != '}' && isHex(peek()) {
-            cp = cp * 16 + hexVal(advance())
+          while lx.pos < lx.src.length && peek(lx) != '}' && isHex(peek(lx)) {
+            cp = cp * 16 + hexVal(advance(lx))
             n = n + 1
           }
-          if peek() == '}' && n >= 1 && n <= 6 && cp <= 1114111 {
-            advance() // }
+          if peek(lx) == '}' && n >= 1 && n <= 6 && cp <= 1114111 {
+            advance(lx) // }
           } else {
             diagAt(
+              lx,
               "Invalid \\u{…} escape (needs 1-6 hex digits for a valid code point)",
               escLine,
               escCol,
             )
             // Consume a closing `}` if present so the span stays sane.
-            if peek() == '}' { advance() }
+            if peek(lx) == '}' { advance(lx) }
           }
           nCp = nCp + 1
-          runStart = gPos
+          runStart = lx.pos
           continue
         }
         if (
-          isHex(peek2())
-          && isHex(peekN(2))
-          && isHex(peekN(3))
-          && isHex(peekN(4))
+          isHex(peek2(lx))
+          && isHex(peekN(lx, 2))
+          && isHex(peekN(lx, 3))
+          && isHex(peekN(lx, 4))
         ) {
-          advance() // u
-          advance() // the four hex digits
-          advance()
-          advance()
-          advance()
+          advance(lx) // u
+          advance(lx) // the four hex digits
+          advance(lx)
+          advance(lx)
+          advance(lx)
         } else {
-          advance() // u
+          advance(lx) // u
           diagAt(
+            lx,
             "Invalid \\u escape (needs four hex digits or \\u{…})",
             escLine,
             escCol,
           )
         }
         nCp = nCp + 1
-        runStart = gPos
+        runStart = lx.pos
         continue
       }
       // Line continuation: a backslash immediately before a newline drops both, and the
@@ -918,16 +934,16 @@ export function scanQuoted(quote: i32) {
       // whitespace is the layout of the source rather than content of the string — which is
       // what lets a long literal be indented with the code that holds it.
       if e == '\n' || e == '\r' {
-        advance() // the newline char
-        if e == '\r' && peek() == '\n' { advance() }
-        while gPos < gSrc.length && (peek() == ' ' || peek() == '\t') {
-          advance()
+        advance(lx) // the newline char
+        if e == '\r' && peek(lx) == '\n' { advance(lx) }
+        while lx.pos < lx.src.length && (peek(lx) == ' ' || peek(lx) == '\t') {
+          advance(lx)
         }
-        runStart = gPos
+        runStart = lx.pos
         continue
       }
       // Simple escape (\n \t \r \\ \" \' \0 \b \f \v) or unknown (verbatim char).
-      advance() // the escaped char
+      advance(lx) // the escaped char
       const dec = decodeSimpleEscape(e)
       if dec == "" {
         // Unknown escape: keep the char after the backslash verbatim, and warn. `\$` gets
@@ -936,40 +952,41 @@ export function scanQuoted(quote: i32) {
         if e == '$' {
           // pre-v1 migration: `\$` as an escape, from the `${…}` holes
           diagAt(
+            lx,
             "`\\$` is not an escape — write `$` (an interpolation hole is `\\{…}`)",
             escLine,
             escCol,
           )
         } else {
-          diagAt("Unknown escape sequence", escLine, escCol)
+          diagAt(lx, "Unknown escape sequence", escLine, escCol)
         }
-        runStart = gPos - 1
+        runStart = lx.pos - 1
       } else {
         nCp = nCp + 1
-        runStart = gPos
+        runStart = lx.pos
       }
       continue
     }
     if ch == quote {
-      nCp = nCp + cpCount(gSrc.slice(runStart, gPos))
-      advance() // closing quote
-      runStart = gPos
+      nCp = nCp + cpCount(lx.src.slice(runStart, lx.pos))
+      advance(lx) // closing quote
+      runStart = lx.pos
       closed = true
-      if holes { gTplStop = 0 }
+      if holes { lx.tplStop = 0 }
       break
     }
-    advance()
+    advance(lx)
   }
-  nCp = nCp + cpCount(gSrc.slice(runStart, gPos))
+  nCp = nCp + cpCount(lx.src.slice(runStart, lx.pos))
   if !closed {
     // An interpolable literal's unterminated report is the caller's: only the caller knows
     // where the opening delimiter is (a `MID` or `TAIL` part opens at a `}`) and can
-    // measure a span for a literal that may be multiline. `gTplStop` carries the verdict
-    // and `gTplQuote` names the literal; a char literal still reports here.
+    // measure a span for a literal that may be multiline. `lx.tplStop` carries the verdict;
+    // a char literal still reports here.
     if holes {
-      gTplStop = 2
+      lx.tplStop = 2
     } else {
-      diagSpan("Unterminated char literal", openLine, openCol, gCol)
+      diagSpan(lx, "Unterminated char literal", openLine, openCol, lx.col)
     }
   }
   return nCp
@@ -1031,74 +1048,89 @@ export function tplPartStrLex(raw: string): string {
 // opens a template when the scan stops at a hole. An unterminated literal is reported at
 // its opening quote.
 function lexStringLit(
+  lx: Lexer,
   toks: Tok[],
   startPos: i32,
   startLine: i32,
   startCol: i32,
 ) {
-  scanQuoted('"')
-  if gTplStop == 1 {
-    tplOpenPush(startLine, startCol, startPos, '"')
-    toks.push(mkTok("TEMPLATE_HEAD", startPos, startLine, startCol))
+  scanQuoted(lx, '"')
+  if lx.tplStop == 1 {
+    lx.tplOpen.push(
+      { line: startLine, col: startCol, pos: startPos, brace: lx.brace },
+    )
+    toks.push(mkTok(lx, "TEMPLATE_HEAD", startPos, startLine, startCol))
   } else {
     // Reported at the OPENING quote, spanning its own line: a `"` literal may run to
     // EOF now, and `diagSpan`'s columns are one pair on one line, so the first line is
     // the only honest span — and the opening quote is the character to fix.
-    if gTplStop == 2 {
+    if lx.tplStop == 2 {
       diagSpan(
+        lx,
         "Unterminated string literal",
         startLine,
         startCol,
-        tplLineEndCol(startPos, startCol),
+        tplLineEndCol(lx, startPos, startCol),
       )
     }
-    toks.push(mkTok("STRING", startPos, startLine, startCol))
+    toks.push(mkTok(lx, "STRING", startPos, startLine, startCol))
   }
 }
 
 // A `@name` label at `startPos`, one `LABEL` token; a bare `@` is reported and is an `ERROR`
 // token.
-function lexLabel(toks: Tok[], startPos: i32, startLine: i32, startCol: i32) {
-  advance()
-  if gPos < gSrc.length && isIdStart(peek()) {
-    skipIdRun()
-    toks.push(mkTok("LABEL", startPos, startLine, startCol))
+function lexLabel(
+  lx: Lexer,
+  toks: Tok[],
+  startPos: i32,
+  startLine: i32,
+  startCol: i32,
+) {
+  advance(lx)
+  if lx.pos < lx.src.length && isIdStart(peek(lx)) {
+    skipIdRun(lx)
+    toks.push(mkTok(lx, "LABEL", startPos, startLine, startCol))
   } else {
     diagSpan(
+      lx,
       "`@` starts a label and needs its name: `@outer while …`, `break @outer`",
       startLine,
       startCol,
-      gCol,
+      lx.col,
     )
-    toks.push(mkTok("ERROR", startPos, startLine, startCol))
+    toks.push(mkTok(lx, "ERROR", startPos, startLine, startCol))
   }
 }
 
 // A `}` at `startPos`: at the innermost open hole's depth it resumes the template as a
 // `TEMPLATE_MID` or `TEMPLATE_TAIL`, else it closes a brace as `RBRACE`.
-function lexRBrace(toks: Tok[], startPos: i32, startLine: i32, startCol: i32) {
-  if atTplHoleDepth() {
-    // Resumed in the mode the run opened in — one form now, but the column stays the
-    // record of which delimiter opened this run rather than an assumption about it.
-    scanQuoted(gTplQuote[gTplQuote.length - 1]) // the `}` is this part's opener
-    if gTplStop == 1 {
-      toks.push(mkTok("TEMPLATE_MID", startPos, startLine, startCol))
+function lexRBrace(
+  lx: Lexer,
+  toks: Tok[],
+  startPos: i32,
+  startLine: i32,
+  startCol: i32,
+) {
+  if atTplHoleDepth(lx) {
+    scanQuoted(lx, '"') // the `}` is this part's opener
+    if lx.tplStop == 1 {
+      toks.push(mkTok(lx, "TEMPLATE_MID", startPos, startLine, startCol))
     } else {
-      if gTplStop == 2 { tplOpenDiag() }
-      tplOpenPop()
-      toks.push(mkTok("TEMPLATE_TAIL", startPos, startLine, startCol))
+      if lx.tplStop == 2 { tplUnterminated(lx) } else { lx.tplOpen.pop() }
+      toks.push(mkTok(lx, "TEMPLATE_TAIL", startPos, startLine, startCol))
     }
     return 0
   }
-  gBrace = gBrace - 1
-  advance()
-  toks.push(mkTok("RBRACE", startPos, startLine, startCol))
+  lx.brace = lx.brace - 1
+  advance(lx)
+  toks.push(mkTok(lx, "RBRACE", startPos, startLine, startCol))
   return 0
 }
 
 // The operator or punctuation token starting with `c` at `startPos`, longest match first; a
 // character no table knows is reported, consumed whole and pushed as an `ERROR` token.
 function lexOperator(
+  lx: Lexer,
   toks: Tok[],
   c: i32,
   startPos: i32,
@@ -1107,107 +1139,125 @@ function lexOperator(
 ) {
   // A char that begins no multi-char operator is a token alone, as is a `.` with no `.` after it.
   const solo = soloCharKind(c)
-  if solo != "" && (c != '.' || peek2() != '.') {
-    advance()
-    toks.push(mkTok(solo, startPos, startLine, startCol))
+  if solo != "" && (c != '.' || peek2(lx) != '.') {
+    advance(lx)
+    toks.push(mkTok(lx, solo, startPos, startLine, startCol))
     return 0
   }
   // Three-char operator (`>>>`) — longest match first. The three no-match tests below
   // run for every token: a `TokKind` is an i32 atom, so `x != ""` is one `i32.ne` against
   // a constant. (`.length` is not spellable on a `TokKind` — the checker rejects a field
   // read that is not on every member of the union.)
-  if c == '>' && peek2() == '>' && peekN(2) == '>' && peekN(3) == '=' {
-    advance()
-    advance()
-    advance()
-    advance()
-    toks.push(mkTok("USHREQ", startPos, startLine, startCol))
+  if c == '>'
+    && peek2(lx) == '>'
+    && peekN(lx, 2) == '>'
+    && peekN(lx, 3) == '=' {
+    advance(lx)
+    advance(lx)
+    advance(lx)
+    advance(lx)
+    toks.push(mkTok(lx, "USHREQ", startPos, startLine, startCol))
     return 0
   }
-  const three = threeCharKind(c, peek2(), peekN(2))
+  const three = threeCharKind(c, peek2(lx), peekN(lx, 2))
   if three != "" {
-    advance()
-    advance()
-    advance()
-    toks.push(mkTok(three, startPos, startLine, startCol))
+    advance(lx)
+    advance(lx)
+    advance(lx)
+    toks.push(mkTok(lx, three, startPos, startLine, startCol))
     return 0
   }
 
   // Two-char operator (longest match first).
-  const two = twoCharKind(c, peek2())
+  const two = twoCharKind(c, peek2(lx))
   if two != "" {
-    advance()
-    advance()
-    toks.push(mkTok(two, startPos, startLine, startCol))
+    advance(lx)
+    advance(lx)
+    toks.push(mkTok(lx, two, startPos, startLine, startCol))
     return 0
   }
 
   // One-char operator / punctuation.
   const one = oneCharKind(c)
   if one != "" {
-    advance()
-    toks.push(mkTok(one, startPos, startLine, startCol))
+    advance(lx)
+    toks.push(mkTok(lx, one, startPos, startLine, startCol))
     return 0
   }
 
   // Unknown character — record a diagnostic naming the offender (positioned
   // AT the char, not one past it), emit an ERROR token, make progress. A non-ASCII
   // character is named whole and consumed whole, not as its first UTF-8 byte.
-  diag("Unexpected character " + charDesc(gSrc.cpAt(gPos)))
-  advance()
-  while gPos < gSrc.length && (gSrc[gPos] & 0xC0) == 0x80 { advance() }
-  toks.push(mkTok("ERROR", startPos, startLine, startCol))
+  diag(lx, "Unexpected character " + charDesc(lx.src.cpAt(lx.pos)))
+  advance(lx)
+  while lx.pos < lx.src.length && (lx.src[lx.pos] & 0xC0) == 0x80 {
+    advance(lx)
+  }
+  toks.push(mkTok(lx, "ERROR", startPos, startLine, startCol))
   return 0
 }
 
 // ---- main scanner --------------------------------------------------------
 // Tokenize `source`, returning the tokens in order terminated by an EOF token, plus any
 // diagnostics. Whitespace is skipped, NEWLINE is emitted as a real token, and `//` / `///`
-// comments are retained as trivia in `gComments` rather than emitted into the stream.
+// comments are retained as trivia in `lx.comments` rather than emitted into the stream.
 export function tokenize(source: string): LexResult {
-  lexReset(source)
+  lexInternReset(source.length)
+  const lx: Lexer = {
+    src: source,
+    pos: 0,
+    line: 1,
+    col: 0,
+    diags: [],
+    comments: [],
+    textKind: "IDENT",
+    pinned: false,
+    brace: 0,
+    tplOpen: [],
+    tplStop: 0,
+  }
 
   const toks: Tok[] = []
 
-  while gPos < gSrc.length {
-    const startPos = gPos
-    const startLine = gLine
-    const startCol = gCol
-    const c = gSrc[gPos]
+  while lx.pos < lx.src.length {
+    const startPos = lx.pos
+    const startLine = lx.line
+    const startCol = lx.col
+    const c = lx.src[lx.pos]
 
     // Newline `\r?\n`. A lone `\r` before `\n` is consumed with it.
     if c == '\r' || c == '\n' {
-      if c == '\r' && peek2() == '\n' { advance() }
-      advance()
+      if c == '\r' && peek2(lx) == '\n' { advance(lx) }
+      advance(lx)
       // Suppressed inside a template hole, at the hole's own brace depth: a hole is an
       // expression, so a newline there cannot be the statement terminator NEWLINE means
       // elsewhere, and emitting one would end the hole's expression mid-way. A newline
       // inside a `{ … }` nested in the hole is deeper and keeps its NEWLINE.
-      if atTplHoleDepth() { continue }
-      toks.push(mkTok("NEWLINE", startPos, startLine, startCol))
+      if atTplHoleDepth(lx) { continue }
+      toks.push(mkTok(lx, "NEWLINE", startPos, startLine, startCol))
       continue
     }
 
     // Whitespace: space, tab.
     if c == ' ' || c == '\t' {
-      skipBlankRun()
+      skipBlankRun(lx)
       continue
     }
 
     // Line comment `// ...` (and doc `/// ...`) — consumed up to the newline and
-    // retained as trivia in `gComments` (not emitted into `toks`, so the parser
+    // retained as trivia in `lx.comments` (not emitted into `toks`, so the parser
     // is untouched). A doc comment is `///`; a comment is `trailing` when the
     // last emitted token sits on this same source line (`let x = 1 // c`).
-    if c == '/' && peek2() == '/' {
-      lexComment(toks, startPos, startLine, startCol)
+    if c == '/' && peek2(lx) == '/' {
+      lexComment(lx, toks, startPos, startLine, startCol)
       continue
     }
 
     // Identifier / keyword.
     if isIdStart(c) {
-      const run = skipIdRun()
-      const text = lexIdText(startPos, gPos, run)
-      toks.push(mkTokText(gTextKind, text, startPos, startLine, startCol))
+      const run = skipIdRun(lx)
+      const text = lexIdText(lx, startPos, lx.pos, run)
+      toks.push(mkTokText(lx.textKind, text, startPos, startLine, startCol))
       continue
     }
 
@@ -1216,15 +1266,15 @@ export function tokenize(source: string): LexResult {
     // a digit follows the dot, so `a.5` and `p.x` keep `.` as a separate DOT. The token's
     // `text` is the raw lexeme; the base is folded at value time in `parseI32`.
     if isDigit(c) {
-      lexNumber(c)
-      toks.push(mkTok("NUMBER", startPos, startLine, startCol))
+      lexNumber(lx, c)
+      toks.push(mkTok(lx, "NUMBER", startPos, startLine, startCol))
       continue
     }
 
     // Char literal `'...'`.
     if c == '\'' {
-      lexCharLit(startLine, startCol)
-      toks.push(mkTok("CHAR", startPos, startLine, startCol))
+      lexCharLit(lx, startLine, startCol)
+      toks.push(mkTok(lx, "CHAR", startPos, startLine, startCol))
       continue
     }
 
@@ -1233,14 +1283,14 @@ export function tokenize(source: string): LexResult {
     // downstream changes for it; one with a hole opens a `TEMPLATE_HEAD` and rides
     // the split-run machinery.
     if c == '"' {
-      lexStringLit(toks, startPos, startLine, startCol)
+      lexStringLit(lx, toks, startPos, startLine, startCol)
       continue
     }
 
     // `@name` is a label, one token spelled the same where it is declared (`@outer while …`)
     // and where a jump names it (`break @outer`). A bare `@` names nothing.
     if c == '@' {
-      lexLabel(toks, startPos, startLine, startCol)
+      lexLabel(lx, toks, startPos, startLine, startCol)
       continue
     }
 
@@ -1248,12 +1298,13 @@ export function tokenize(source: string): LexResult {
     // interpolates, so there is one string form. Refused by NAME rather than left to the
     // operator tables, whose "unexpected character" says nothing about what to write.
     if c == '`' {
-      advance()
+      advance(lx)
       diagSpan(
+        lx,
         "A backtick is not a string delimiter — write a `\"` string, which may span lines and interpolate with `\\{…}`",
         startLine,
         startCol,
-        gCol,
+        lx.col,
       )
       continue
     }
@@ -1262,70 +1313,48 @@ export function tokenize(source: string): LexResult {
     // tracked (see the template-scanner state block). A `}` at the innermost
     // open hole's depth is not a closer at all: it resumes the template.
     if c == '{' {
-      gBrace = gBrace + 1
-      advance()
-      toks.push(mkTok("LBRACE", startPos, startLine, startCol))
+      lx.brace = lx.brace + 1
+      advance(lx)
+      toks.push(mkTok(lx, "LBRACE", startPos, startLine, startCol))
       continue
     }
     if c == '}' {
-      lexRBrace(toks, startPos, startLine, startCol)
+      lexRBrace(lx, toks, startPos, startLine, startCol)
       continue
     }
 
-    lexOperator(toks, c, startPos, startLine, startCol)
+    lexOperator(lx, toks, c, startPos, startLine, startCol)
   }
 
   // Input ran out inside a hole (`` `a${x ``): no part ever scanned to EOF, so
   // nothing above reported it. One diagnostic per still-open template.
-  while gTplOpenLine.length > 0 {
-    tplOpenDiag()
-    tplOpenPop()
-  }
+  while lx.tplOpen.length > 0 { tplUnterminated(lx) }
 
-  toks.push(mkTok("EOF", gPos, gLine, gCol))
-  return { tokens: toks, diags: gDiags, comments: gComments }
-}
-
-// Resets the module-global scanner state for a `tokenize` run over `source`.
-function lexReset(source: string) {
-  gSrc = source
-  lexInternReset(source.length)
-  gPos = 0
-  gLine = 1
-  gCol = 0
-  const fresh: Diag[] = []
-  gDiags = fresh
-  const freshC: Comment[] = []
-  gComments = freshC
-  gTplStop = 0
-  const freshTL: i32[] = []
-  gTplOpenLine = freshTL
-  const freshTC: i32[] = []
-  gTplOpenCol = freshTC
-  const freshTP: i32[] = []
-  gTplOpenPos = freshTP
-  const freshTB: i32[] = []
-  gTplBrace = freshTB
-  const freshTQ: i32[] = []
-  gTplQuote = freshTQ
-  gBrace = 0
+  toks.push(mkTok(lx, "EOF", lx.pos, lx.line, lx.col))
+  return { tokens: toks, diags: lx.diags, comments: lx.comments }
 }
 
 // `tokenize`'s comment arm, at the `//` that starts at `startPos`: consumes up to the
-// newline and records the comment in `gComments`, `trailing` when the last token in `toks`
+// newline and records the comment in `lx.comments`, `trailing` when the last token in `toks`
 // sits on the same source line.
-function lexComment(toks: Tok[], startPos: i32, startLine: i32, startCol: i32) {
-  const isDoc = peekN(2) == '/'
-  skipLineRest()
+function lexComment(
+  lx: Lexer,
+  toks: Tok[],
+  startPos: i32,
+  startLine: i32,
+  startCol: i32,
+) {
+  const isDoc = peekN(lx, 2) == '/'
+  skipLineRest(lx)
   let isTrailing = false
   if toks.length > 0 {
     const lt = toks[toks.length - 1]
     if lt.kind != "NEWLINE" && lt.line == startLine { isTrailing = true }
   }
-  gComments.push(
+  lx.comments.push(
     {
       doc: isDoc,
-      text: gSrc.slice(startPos, gPos),
+      text: lx.src.slice(startPos, lx.pos),
       start: startPos,
       line: startLine,
       col: startCol,
@@ -1336,39 +1365,39 @@ function lexComment(toks: Tok[], startPos: i32, startLine: i32, startCol: i32) {
 
 // `tokenize`'s number arm, at the digit `c`: consumes a hex, binary, octal or decimal
 // literal, reporting a malformed one, and leaves the token to the caller.
-function lexNumber(c: i32) {
+function lexNumber(lx: Lexer, c: i32) {
   // Base-prefixed integer: `0x`/`0X` hex, `0b`/`0B` binary, `0o`/`0O` octal.
   // The prefix is recognized regardless of what follows, so a malformed
   // literal (`0x`, `0xG`, `0x_FF`) becomes one clear lex error via `scanRadix`
   // instead of silently splitting into `0` + an identifier.
-  if c == '0' && (peek2() == 'x' || peek2() == 'X') {
-    advance() // '0'
-    advance() // 'x' / 'X'
-    scanRadix(16, "hex", 'x')
-  } else if c == '0' && (peek2() == 'b' || peek2() == 'B') {
-    advance() // '0'
-    advance() // 'b' / 'B'
-    scanRadix(2, "binary", 'b')
-  } else if c == '0' && (peek2() == 'o' || peek2() == 'O') {
-    advance() // '0'
-    advance() // 'o' / 'O'
-    scanRadix(8, "octal", 'o')
+  if c == '0' && (peek2(lx) == 'x' || peek2(lx) == 'X') {
+    advance(lx) // '0'
+    advance(lx) // 'x' / 'X'
+    scanRadix(lx, 16, "hex", 'x')
+  } else if c == '0' && (peek2(lx) == 'b' || peek2(lx) == 'B') {
+    advance(lx) // '0'
+    advance(lx) // 'b' / 'B'
+    scanRadix(lx, 2, "binary", 'b')
+  } else if c == '0' && (peek2(lx) == 'o' || peek2(lx) == 'O') {
+    advance(lx) // '0'
+    advance(lx) // 'o' / 'O'
+    scanRadix(lx, 8, "octal", 'o')
   } else {
     // Plain decimal, optional fractional part. A `_` separator is legal only
     // between digits (consumed when a digit follows).
     while (
-      gPos < gSrc.length
-      && (isDigit(peek()) || (peek() == '_' && isDigit(peek2())))
+      lx.pos < lx.src.length
+      && (isDigit(peek(lx)) || (peek(lx) == '_' && isDigit(peek2(lx))))
     ) {
-      advance()
+      advance(lx)
     }
-    if peek() == '.' && isDigit(peek2()) {
-      advance()
+    if peek(lx) == '.' && isDigit(peek2(lx)) {
+      advance(lx)
       while (
-        gPos < gSrc.length
-        && (isDigit(peek()) || (peek() == '_' && isDigit(peek2())))
+        lx.pos < lx.src.length
+        && (isDigit(peek(lx)) || (peek(lx) == '_' && isDigit(peek2(lx))))
       ) {
-        advance()
+        advance(lx)
       }
     }
     // Scientific notation: `e`/`E`, an optional sign, then a decimal digit run with the
@@ -1376,38 +1405,39 @@ function lexNumber(c: i32) {
     // `0x1e5` is a hex digit. Taken eagerly — once an `e` follows the mantissa the
     // literal is committed — so `1e` and `1e+` report at the literal, with no cascade.
     let expBad = false
-    if peek() == 'e' || peek() == 'E' {
-      advance() // 'e' / 'E'
-      if peek() == '+' || peek() == '-' { advance() }
+    if peek(lx) == 'e' || peek(lx) == 'E' {
+      advance(lx) // 'e' / 'E'
+      if peek(lx) == '+' || peek(lx) == '-' { advance(lx) }
       // The bool goes through a local first — the shape `scanRadix`'s header
       // records for every `if` over a boolean call in this file.
-      const eDigit = isDigit(peek())
+      const eDigit = isDigit(peek(lx))
       if eDigit {
         while (
-          gPos < gSrc.length
-          && (isDigit(peek()) || (peek() == '_' && isDigit(peek2())))
+          lx.pos < lx.src.length
+          && (isDigit(peek(lx)) || (peek(lx) == '_' && isDigit(peek2(lx))))
         ) {
-          advance()
+          advance(lx)
         }
       } else {
-        diag("float exponent has no digits after `e`")
+        diag(lx, "float exponent has no digits after `e`")
         expBad = true
-        skipIdRun()
+        skipIdRun(lx)
       }
     }
     // A misplaced separator (doubled `1__0`, trailing `1_`, `1e5_`) — a `_` left
     // here sits at the start, end, or against another `_`, never between digits.
     // Skipped when the exponent already reported: its recovery ate the id run, so
     // a `_` here would be a second diagnostic for one broken literal.
-    if !expBad && peek() == '_' {
-      diag("`_` may only separate digits in a numeric literal")
-      skipIdRun()
-    } else if !expBad && isIdStart(peek()) {
+    if !expBad && peek(lx) == '_' {
+      diag(lx, "`_` may only separate digits in a numeric literal")
+      skipIdRun(lx)
+    } else if !expBad && isIdStart(peek(lx)) {
       // `5381i64` from another language: the type goes on the binding or in a cast.
-      const s0 = gPos
-      skipIdRun()
-      const suf = gSrc.slice(s0, gPos)
+      const s0 = lx.pos
+      skipIdRun(lx)
+      const suf = lx.src.slice(s0, lx.pos)
       diag(
+        lx,
         "a number literal takes no type suffix (`"
           + suf
           + "`); annotate the binding (`const a: "
@@ -1422,25 +1452,26 @@ function lexNumber(c: i32) {
 
 // `tokenize`'s char-literal arm, at the `'` at `startLine`/`startCol`: consumes the literal
 // and reports one that is not exactly one code point, spanning the whole literal.
-function lexCharLit(startLine: i32, startCol: i32) {
+function lexCharLit(lx: Lexer, startLine: i32, startCol: i32) {
   // A char literal must decode to exactly one code point; empty `''` or multi-char
   // `'ab'` is an error, and a CHAR token is still emitted to recover. `scanQuoted`
   // counts code points, not bytes — a byte count would reject `'é'` as
   // multi-character — and is rep-stable, which the bootstrap ladder needs.
-  const cpn = scanQuoted('\'')
+  const cpn = scanQuoted(lx, '\'')
   if cpn != 1 {
     // Span the whole literal, opening quote through closing quote: the scanner sits
-    // one past it, so `startCol` is the open quote and `gCol` the exclusive end. The
+    // one past it, so `startCol` is the open quote and `lx.col` the exclusive end. The
     // offence is the literal's length, so a one-column caret would point at the one
     // character that is not the problem.
     if cpn == 0 {
-      diagSpan("Empty char literal", startLine, startCol, gCol)
+      diagSpan(lx, "Empty char literal", startLine, startCol, lx.col)
     } else {
       diagSpan(
+        lx,
         "Char literal must contain exactly one character",
         startLine,
         startCol,
-        gCol,
+        lx.col,
       )
     }
   }
@@ -1450,54 +1481,33 @@ function lexCharLit(startLine: i32, startCol: i32) {
 // (column `col`) sits on. A template is the one literal that spans lines, so the whole-run
 // span `scanQuoted` gives `"` and `'` is not expressible for it — `diagSpan`'s columns are
 // one pair on one line — and the honest span for an unterminated one is its first line.
-function tplLineEndCol(pos: i32, col: i32) {
+function tplLineEndCol(lx: Lexer, pos: i32, col: i32) {
   let p = pos
-  while p < gSrc.length && gSrc[p] != '\n' && gSrc[p] != '\r' { p = p + 1 }
+  while p < lx.src.length && lx.src[p] != '\n' && lx.src[p] != '\r' {
+    p = p + 1
+  }
   return col + (p - pos)
 }
 
 // True when the scanner sits inside a template hole at that hole's own brace
 // depth — the test that tells a hole-closing `}` from a block-closing one, and
 // the same test that suppresses NEWLINE there.
-function atTplHoleDepth() {
-  if gTplBrace.length == 0 { return false }
-  return gBrace == gTplBrace[gTplBrace.length - 1]
+function atTplHoleDepth(lx: Lexer) {
+  const n = lx.tplOpen.length
+  return n > 0 && lx.brace == lx.tplOpen[n - 1].brace
 }
 
-// Open a split run: the four stacks move together, and `quote` is the
-// delimiter the `}` arm resumes in and the unterminated report names.
-function tplOpenPush(line: i32, col: i32, pos: i32, quote: i32) {
-  gTplOpenLine.push(line)
-  gTplOpenCol.push(col)
-  gTplOpenPos.push(pos)
-  gTplBrace.push(gBrace)
-  gTplQuote.push(quote)
-  return 0
-}
-
-// Report the innermost open run as unterminated, at its opening delimiter — naming the
-// literal the author opened, which is the only one they can fix.
-function tplOpenDiag() {
-  const oi = gTplOpenLine.length - 1
-  if oi >= 0 {
+// Report the innermost open template as unterminated, at its opening delimiter, and close it.
+function tplUnterminated(lx: Lexer) {
+  const o = lx.tplOpen.pop()
+  if o != null {
     diagSpan(
+      lx,
       "Unterminated string literal",
-      gTplOpenLine[oi],
-      gTplOpenCol[oi],
-      tplLineEndCol(gTplOpenPos[oi], gTplOpenCol[oi]),
+      o.line,
+      o.col,
+      tplLineEndCol(lx, o.pos, o.col),
     )
-  }
-  return gDiags.length
-}
-
-// Close the innermost open run (the four stacks move together).
-function tplOpenPop() {
-  if gTplOpenLine.length > 0 {
-    gTplOpenLine.pop()
-    gTplOpenCol.pop()
-    gTplOpenPos.pop()
-    gTplBrace.pop()
-    gTplQuote.pop()
   }
   return 0
 }
