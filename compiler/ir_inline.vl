@@ -24,8 +24,10 @@ import {
   RCall,
   RCopy,
   RGetField,
+  RMakeRec,
   RMemAccess,
   RNumCast,
+  RNumIntr,
   RPrimOp,
   Rhs,
   SArmSite,
@@ -60,11 +62,13 @@ import {
   irVarNew,
   irVarRow,
   irVarRowNote,
+  repIsScalar,
   repPrim,
+  repSubWord,
 } from "./ir"
 import { Member, nodeAt, ufcsModOfNode } from "./ast"
 import { emitFail } from "./emit_bytes"
-import { RClosure, repNodeAt } from "./emit_rep"
+import { RClosure, repNodeAt, repNodeKids } from "./emit_rep"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
 import { bodyUnfolds } from "./unfold"
@@ -75,6 +79,9 @@ const IL_MAX_NODES = 12
 
 // The most statements, nested ones counted, a body copied by the general rule may hold.
 const INL_BUDGET = 16
+
+// The same for a callee that builds a record of numbers (`recMaker`): a cross product's 23.
+const INL_BUDGET_REC = 26
 
 // `ilRoot`'s mark for a callee the general rule claimed: it has no single ending node.
 const IL_GEN = -2
@@ -135,12 +142,15 @@ export function irLeafNote(pos: i32, f: IrFn) {
 }
 
 // Why right side `r` is outside the leaf whitelist, or "" for a numeric cast with no miss operand,
-// a widening, a primitive op or a memory access.
+// a widening, a primitive op, a numeric intrinsic (`sqrt`, `min`) or a memory access.
 function leafWhy(r: Rhs): string {
   if r is RNumCast {
     return if r.ncMiss is OVar && r.ncMiss.ov < 0 { "" } else { "a cast with a miss operand" }
   }
-  if r is RDeliver && r.dvOp is DWiden || r is RPrimOp || r is RMemAccess {
+  if r is RDeliver && r.dvOp is DWiden
+    || r is RPrimOp
+    || r is RNumIntr
+    || r is RMemAccess {
     return ""
   }
   return "a right side outside the leaf whitelist"
@@ -178,6 +188,15 @@ function leafRebuild(r: Rhs, ops: Opnd[]): Rhs {
   if r is RPrimOp {
     const p: Rhs = { poOp: r.poOp, poArgs: ops }
     return p
+  }
+  if r is RNumIntr {
+    const i: Rhs = {
+      nxArgs: ops,
+      nxOp: r.nxOp,
+      nxSel: r.nxSel,
+      nxPrim: r.nxPrim,
+    }
+    return i
   }
   if r is RMemAccess { return memAccessAt(r, ops, r.mmOff) }
   emitFail(
@@ -437,7 +456,11 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
       if bd != null && inlineAt(f, bd, i) { n = n + 1 }
     } else if open && c != null && gen {
       if bd == null { bd = bodyOf(f, b) }
-      if bd != null && !heldAcross(f, bd, i) && genAt(f, bd, i) { n = n + 1 }
+      if bd != null
+        && (letsCallee(c.caCallee) || !heldAcross(f, bd, i))
+        && genAt(f, bd, i) {
+        n = n + 1
+      }
     }
     i = i + 1
   }
@@ -455,6 +478,32 @@ function inlineBody(f: IrFn, b: i32[], open: boolean): i32 {
   while b.length > 0 { b.pop() }
   for id in out { b.push(id) }
   return n
+}
+
+// Whether the callee claimed at slot `pos` may stand below a held value: its body is lets, sets of its
+// locals and a last `return`. A let is written where it is read, in definition order (`irLSettle`), a
+// set first writes every value held before it (`stageLeadOf`), and a value the stack cannot give in
+// that order waits in a local (`irLRetry`).
+function letsCallee(pos: i32): boolean {
+  const g = ilLeaf[pos] ?? null
+  return g != null && letsOnly(g)
+}
+
+function letsOnly(f: IrFn): boolean {
+  for id in f.irBody {
+    const n = f.irNodes[id]
+    if !(n is SLet || n is SAssign || n is SReturn) { return false }
+  }
+  return true
+}
+
+// Whether `f` is such a body, one let a record literal.
+function recMaker(f: IrFn): boolean {
+  for id in f.irBody {
+    const n = f.irNodes[id]
+    if n is SLet && n.lRhs is RMakeRec { return letsOnly(f) }
+  }
+  return false
 }
 
 // The index in body `bd` of the let defining caller temp `v`, when it is at or before `limit`;
@@ -1045,13 +1094,14 @@ function genCost(f: IrFn): i32 {
   for v in f.irVars {
     if repNodeAt(v.vRep) is RClosure { return -1 }
   }
+  const most = if recMaker(f) { INL_BUDGET_REC } else { INL_BUDGET }
   let n = 0
   let k = 0
   while k < b.length {
     const c = genNodeCost(f, b[k], k == b.length - 1)
     if c < 0 { return -1 }
     n = n + c
-    if n > INL_BUDGET { return -1 }
+    if n > most { return -1 }
     k = k + 1
   }
   return n
@@ -1063,7 +1113,8 @@ function genNodeCost(f: IrFn, id: i32, last: boolean): i32 {
   if id < 0 || id >= f.irNodes.length { return -1 }
   const n = f.irNodes[id]
   return match n {
-    SLet => if f.irVars[n.lDst].vKind == "temp" && genRhsOk(f, n.lRhs) { 1 } else { -1 }
+    SLet => if f.irVars[n.lDst].vKind == "temp"
+      && (genRhsOk(f, n.lRhs) || numRecLit(n.lRhs, f.irVars[n.lDst].vRep)) { 1 } else { -1 }
     SEffect => if genRhsOk(f, n.efRhs) { 1 } else { -1 }
     SAssign => if f.irVars[n.asDst].vKind != "temp" { 1 } else { -1 }
     STrap | SDrop | SBoundsCheck => 1
@@ -1099,6 +1150,17 @@ function genIfCost(f: IrFn, n: SIf): i32 {
     c = c + k
   }
   return c
+}
+
+// Whether `r` is a plain record literal of numbers at rep `rep`, built by its fields.
+function numRecLit(r: Rhs, rep: i32): boolean {
+  if !(r is RMakeRec) || r.mrSet || r.mrSrc.length > 0 || r.mrVariant {
+    return false
+  }
+  for k in repNodeKids(rep) {
+    if !repIsScalar(k) || repSubWord(k) { return false }
+  }
+  return true
 }
 
 // Whether the general rule copies right side `r` of `f`, a list of admitted kinds: the leaf's, a
@@ -1543,6 +1605,21 @@ function genRhs(cp: GenCopy, r: Rhs): Rhs {
       gfShared: r.gfShared,
     }
     return gf
+  }
+  if r is RMakeRec {
+    const fs: Opnd[] = []
+    for o in r.mrFields { fs.push(genOpnd(cp, o)) }
+    const mk: Rhs = {
+      mrFields: fs,
+      mrLayout: r.mrLayout,
+      mrSrc: r.mrSrc,
+      mrAt: r.mrAt,
+      mrRow: r.mrRow,
+      mrVariant: r.mrVariant,
+      mrBuiltRow: r.mrBuiltRow,
+      mrSet: r.mrSet,
+    }
+    return mk
   }
   if r is RCopy {
     const cv: Rhs = { cpV: genOpnd(cp, r.cpV) }

@@ -91,12 +91,21 @@ order:
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
-   for, and a larger budget buys bigger copies at more compile cost. Wasm adds a memarg offset
-   without wrapping, so folding an address's constant `C` into the offset changes only accesses
-   whose effective address is below `C` plus the offset; under `--low-memory-unused=<N>` the fold is
-   taken only when that sum is below `N`, which makes the two forms the same program. The fold is
-   done before binaryen so that `(p + C) as% i32` and the explicit-offset spelling build
-   identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
+   for, and a larger budget buys bigger copies at more compile cost. A copied right side is one
+   whose lowering reads only its operands and its own fields: a primitive op, a numeric intrinsic, a
+   widening, a cast with no miss value, a memory access, a copy, a field read at a noted row, or a
+   record literal of numbers. A callee that builds a record of numbers may hold 26, a cross
+   product's 23 among them, because its copy is mostly field reads that splitting the record
+   deletes; where the result escapes, the copy is only larger. A copy may stand while an earlier
+   value waits for its reader only where the callee is lets, sets of its own locals and a last
+   `return`: each let is written where it is read, a set first writes every value held before it,
+   and a value the lowering cannot take in that order waits in a local (`stackify.md`), so neither a
+   trap nor an effect moves past another. Wasm adds a memarg offset without wrapping, so folding an
+   address's constant `C` into the offset changes only accesses whose effective address is below `C`
+   plus the offset; under `--low-memory-unused=<N>` the fold is taken only when that sum is below
+   `N`, which makes the two forms the same program. The fold is done before binaryen so that `(p +
+   C) as% i32` and the explicit-offset spelling build identically, and so a promise larger than
+   binaryen's fixed 1 KiB can be used.
 
    One more callee class is admitted at any size: an IR-minted operation helper (a map's find,
    delete, clear) with exactly one reference in the linked program. The count is taken over the
