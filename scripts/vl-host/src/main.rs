@@ -7004,15 +7004,6 @@ fn stage_host_arg(store: &mut Store<()>, inst: &Instance, arg: &str) -> Result<(
     input.send(store, arg)
 }
 
-/// `$VL_INLINE_FAULT`: 1 faults the census (`optInline`), 2 the decision, 3 the rewrite
-/// (`optInlineRewrite`) and 4 the list-flattening step (`optInlineFlatStep`).
-fn inline_fault() -> u32 {
-    std::env::var("VL_INLINE_FAULT")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 /// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`) that come from the
 /// environment; the seed adds those of the build's own flags and its run's engine.
 fn opt_pipe_options() -> Result<i32> {
@@ -7028,15 +7019,8 @@ fn opt_pipe_options() -> Result<i32> {
         other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
     };
     let bits = [
-        (set("VL_OPT_NO_INLINE"), 1),
-        (on("VL_INLINE_EXPLAIN"), 2),
-        (on("VL_INLINE_REBOX"), 4),
-        (on("VL_INLINE_SPILL"), 8),
         (on("VL_OPT_NO_FLAT"), 16),
         (set("VL_OPT_NO_MULTIVALUE"), 32),
-        (on("VL_MV_EXPLAIN"), 64),
-        (on("VL_MV_FAULT"), 128),
-        (set("VL_OPT_INLINE_DUMP"), 8192),
         (set("VL_OPT_FLAT_DUMP"), 16384),
         (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
@@ -7091,9 +7075,9 @@ fn build_facts(run: bool) -> Result<Vec<String>> {
     let dump = |n: &str| std::env::var(n).unwrap_or_default();
     let mut host = vec![
         opt_pipe_options()?.to_string(),
-        inline_fault().to_string(),
+        String::new(),
         u8::from(run).to_string(),
-        dump("VL_OPT_INLINE_DUMP"),
+        String::new(),
         dump("VL_OPT_FLAT_DUMP"),
         dump("VL_OPT_MV_DUMP"),
         dump("VL_OPT_ESCAPE_DUMP"),

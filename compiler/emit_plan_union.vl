@@ -86,7 +86,6 @@ import {
   catListKindOfExpr,
   catWidenSideOfBin,
   coalesceNulRefNicheOperand,
-  defExprNullable,
   exactOperandTyOf,
   exprArray,
   exprF32Array,
@@ -230,7 +229,6 @@ import {
   nulStrReadRecovers,
   nulTestArmOf,
   nullOwnOfTy,
-  unionResidualSoloKindOfSet,
 } from "./emit_plan_null"
 import {
   RpPrim,
@@ -305,7 +303,6 @@ import {
   bl8Ty,
   cboxReadTy,
   cloStructIdx,
-  cmSlot,
   fitGrowTy,
   fitShLocal,
   fitShName,
@@ -520,6 +517,7 @@ import {
   lhLive,
   lhOpen,
   lhSlot,
+  listBackOfWrap,
   mapTypeIdxOf,
   pkWrapAt,
 } from "./emit_bytes"
@@ -561,11 +559,7 @@ import {
   variantFieldLitLexes,
   variantHasDiscrimField,
 } from "./emit_map_twins"
-import {
-  mvValTyIxAt,
-  mvValUnionHasNull,
-  unMemRefArrArmSlot,
-} from "./emit_map_value_slots"
+import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
   PopPlan,
@@ -1179,6 +1173,15 @@ export function listIsArmTag(ty: i32): i32 {
     return -1
   }
   return scalarTagOfKind(7)
+}
+
+// Whether a walk of a box of lists can read arm `m`: it has a tag and a wrapper, and is no view,
+// which a raw element read does not unwrap.
+export function listArmWalks(m: i32): boolean {
+  if listIsArmTag(m) < 0 || listBackOfWrap(listArmHeapOf(m)) < 0 {
+    return false
+  }
+  return !(unMemIsRefElemArray(m) && refViewMay(unMemRefArrArmSlot(m)))
 }
 
 // Plans `recv is chk` for list type `chk` over a box: one entry per tag in `tags`, with how
@@ -2375,13 +2378,6 @@ function mapReadBoxPlanOf(exprIx: i32, unionTy: i32, fnIx: i32): HoleBox {
     return ladder
   }
   return holeBox("mapScalar", k, -1)
-}
-
-// The value type of the map that map read `idxIx` reads, or -1.
-export function mapReadValTyOf(idxIx: i32, fnIx: i32): i32 {
-  const rd = nodeAt(unwrapParen(idxIx))
-  if !(rd is Index) { return -1 }
-  return tyMapValOf(mapRecvTyIn(rd.idxArr, fnIx))
 }
 
 // Whether `exprIx` (bare `bareIx`) is a record that cannot be null, so its arm is decided by its
@@ -6385,13 +6381,6 @@ export function sharedArmNullOf(code: i32, vi: i32, fi: i32): i32 {
   return SHARED_NULL_NONE
 }
 
-// After a map op's receiver and key: the op context pinned to the receiver's folded shape
-// `mshape`, since an inner map op in the key expression clobbers it.
-export function mapRecvKeyTail(mshape: i32): i32 {
-  cmSlot = mshape
-  return 0
-}
-
 // How `recvIx[k] ?? defIx` (`rk` the `??`'s atom kind, -1 none) reads its map: through the
 // find helper and an entry read, widened to `rk`, at an mv slot's value, as a nullable value boxed or
 // held at its null sentinel, or as the plain `i32` read with the default in its miss arm, an
@@ -6403,12 +6392,6 @@ export type MapGetOrArm = "helper"
   | "sentinel"
   | "atom"
   | "i32"
-
-// Lower `m[k] ?? d` over a boxed value-union map value that includes null: read the box
-// (miss → the null-tagged box), then coalesce on its null tag — `scalar | null` peels to the
-// raw scalar, widened to `rk` (the `??`'s atom kind, -1 none) when that is wider, and a
-// multi-member `… | null` peels to the non-null union box.
-export type MapUnionPlan = { muKind: i32, muWide: i32, muVb: i32 }
 
 // The string literal `for` iterable element `ix` hoists as, written as a string (`emitStrValue`
 // of a literal that is no atom): the element's own, or a module `const`'s it reads; -1 otherwise.
@@ -6478,13 +6461,6 @@ export function numUnionStashSlot(isUnion: boolean, k: i32, key: i32): i32 {
 // The kind scalar side `ix` is stashed at, its recorded type's, or -1 when it has none.
 export function numUnionSideKindOf(ix: i32): i32 {
   return njKindOfTy(nodeTyIxOf(ix))
-}
-
-// True when `coalWidenUnboxed` converts atom kind `from` to a different kind `to`.
-export function coalWidens(from: i32, to: i32): boolean {
-  if from == 0 { return to == 3 || to == 4 || to == 5 }
-  if from == 3 || from == 5 { return to == 4 }
-  return false
 }
 
 // The null an omitted or explicit-`null` field `fi` of struct row `si` takes, where it is one
@@ -6652,39 +6628,6 @@ export function arrLitUnionLongSlot(
     return -1
   }
   return rs
-}
-
-// The scalar plan of `m[k] ?? d` over boxed union-valued mv slot `mslot`, a `scalar | null` value
-// with a non-nullable default: the scalar's kind, the result kind it widens to (`rk` where wider),
-// and its value box; `muKind` -1 for any other value or default.
-export function mapGetOrUnionScalarPlanOf(
-  mslot: i32,
-  defIx: i32,
-  rk: i32,
-): MapUnionPlan {
-  const no: MapUnionPlan = { muKind: -1, muWide: -1, muVb: -1 }
-  if mslot < 0 || mvValKindAt(mslot) != "union" || !mvValUnionHasNull(mslot) {
-    return no
-  }
-  const mtys: i32[] = []
-  const uvsid = msSetOfTy(mvValTyIxAt(mslot))
-  if (
-    !msMemberTysOfSet(uvsid, mtys)
-    || mtys.length != 2
-    || defExprNullable(defIx)
-  ) {
-    return no
-  }
-  const ak = unionResidualSoloKindOfSet(uvsid)
-  if ak < 0 { return no }
-  const vb = vbHeapIdxOfKind(ak)
-  if vb < 0 { return no }
-  const p: MapUnionPlan = {
-    muKind: ak,
-    muWide: if coalWidens(ak, rk) { rk } else { ak },
-    muVb: vb,
-  }
-  return p
 }
 
 // The wrapper struct type index a row's header is read out of — the mirror of

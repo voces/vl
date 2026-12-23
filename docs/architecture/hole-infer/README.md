@@ -135,7 +135,7 @@ of its holes.
    (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
    elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`),
    at a record pin too: a record element enters the element union at the arm its producer
-   injects it at (`compiler/ir_union.vl:injectRecArm`, read by `compiler/wasmEmit.vl:armElemRowOf`),
+   injects it at (`compiler/ir_union.vl:injectRecArm`, read by `compiler/ir_build.vl:walkElemInto`),
    an element stored as a union box is read as stored, and any value holding the union but an
    element read is a receiver each arm re-reads (`compiler/emit_classify.vl:armSiteReads`).
    Not yet: a fresh literal with no term (`[t]`, a list beside two parameters) is stored as built
