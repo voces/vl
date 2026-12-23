@@ -202,7 +202,7 @@ of its holes.
 6. **Joined empty lists.** An open list joined with a typed one is a join row
    (`compiler/check_open_join.vl:openListJoin`), settled at the program's end. The code that joins
    the arms a body writes says so (`compiler/check_relate_core.vl:joinWrittenSet`), and that row fixes
-   its members, whose literals carry no open mark. Not yet: a row over a call's join fixes none.
+   its members, whose literals carry no open mark. Not yet: other rows fix none.
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
@@ -272,6 +272,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     its function's own body check, one `BND_DST` row per site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
+  - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 6).
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
@@ -309,26 +310,24 @@ A call through a function held anywhere in an argument (a list element, an itera
 field, at any depth) keyed at another result than the same call gets through the function passed
 directly; a literal binding pinned beside one call reading a join of the holder's other calls. A
 hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a recursion whose bindings grow, or on a bound whose relation re-enters
-the solve that consults it. A call that infers, or
-bounds as self-recursion, a declaration other than the one its scope resolves, such as a nested
-function sharing its encloser's name. An index read or store
-through a hole whose pin is indexed answering no type, or another type than the concrete index
-site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
-parameter to it is, typed at one result variable. A literal delivered at a destination derived from
-a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver, an argument at a generic's
-variable a hole argument's part binds) built at
-another width than the direct spelling builds it at each pin, or two calls whose
-shapes differ only by a width the callee's binding decides keyed apart. A body hole and a later
-number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. A
-free call's structured parameter at a body hole bound by a later argument rather than at the
-hole's parts. An operator's or `??`'s
-result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it. A float intrinsic's result over a
-hole operand, beside a hole, a literal or a concrete operand, computed at a pin at another width
-than the direct spelling computes it at those operands. A join of arms over a parameter,
-in any join form, typed at an instance otherwise than the concrete join of its arms' types at that
-pin.
+re-check. A check that does not end on a recursion whose bindings grow, or on a bound whose relation
+re-enters the solve that consults it. A call that infers, or bounds as self-recursion, a declaration
+other than the one its scope resolves, such as a nested function sharing its encloser's name. An
+index read or store through a hole whose pin is indexed answering no type, or another type than the
+concrete index site at that receiver. A call through a hole read at two argument shapes, as a lambda
+forwarding its parameter to it is, typed at one result variable. A literal delivered at a
+destination derived from a parameter hole (a hole call's parameter, a `.push` argument on a hole
+receiver, an argument at a generic's variable a hole argument's part binds) built at another width
+than the direct spelling builds it at each pin, or two calls whose shapes differ only by a width the
+callee's binding decides keyed apart. A body hole and a later number at one type parameter bound by
+which argument came last, rather than by T9.6 at each pin. A free call's structured parameter at a
+body hole bound by a later argument rather than at the hole's parts. An operator's or `??`'s result
+over a number literal operand computed at a pin at another width than the literal takes beside the
+pinned operand, as the direct spelling computes it. A float intrinsic's result over a hole operand,
+beside a hole, a literal or a concrete operand, computed at a pin at another width than the direct
+spelling computes it at those operands. A join of arms over a parameter, in any join form, typed at
+an instance otherwise than the concrete join of its arms' types at that pin. An empty list a body's
+text joins, fixed by the types one call gives that body.
 
 An un-annotated binding no write can reach typed otherwise than its annotated `null` twin, by the
 spelling of its `null`.
