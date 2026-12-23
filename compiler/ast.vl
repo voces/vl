@@ -3015,7 +3015,7 @@ export type UfcsImp = {
 type UfcsTables = {
   scopes: UfcsScope[],
   // Module `mod`'s highest arena node, ascending.
-  mods: { mod: i32, last: i32 }[],
+  mods: { mod: i32, last: i32, scratch: boolean }[],
   imps: UfcsImp[],
   // A call node minted as a copy of another, mapped to the node it copies, or -1. A copy is the
   // same call site, so it resolves as the merge-walked original does.
@@ -3160,16 +3160,29 @@ export function ufcsExportedScopeIn(m: i32, plain: string) {
 }
 // Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
 export function ufcsModsMerged(): boolean { return uf.mods.length > 0 }
-// Record module `m`'s highest arena node (its `Program` root, minted last). Pushed
-// in merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
-export function ufcsModBoundAdd(m: i32, rootIx: i32) {
-  uf.mods.push({ mod: m, last: rootIx })
+// Record module `m`'s highest arena node (its `Program` root, minted last), and whether no function it
+// exports answers what an earlier call left in its module-level lists (`scratch`). Pushed in
+// merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
+export function ufcsModBoundAdd(m: i32, rootIx: i32, scratch: boolean) {
+  uf.mods.push({ mod: m, last: rootIx, scratch })
   return 0
 }
 // The module owning arena node `ix`, or -1 when no merge ran (a single file) or the node
 // is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
 // check", which the readers below spell as the plain name.
 export function ufcsModOfNode(ix: i32) {
+  const k = ufcsModSlot(ix)
+  return if k < uf.mods.length { uf.mods[k].mod } else { -1 }
+}
+
+// Whether arena node `ix` belongs to a module whose module-level lists only it can see (`ufcsModBoundAdd`).
+export function ufcsNodeInScratchMod(ix: i32): boolean {
+  const k = ufcsModSlot(ix)
+  return k < uf.mods.length && uf.mods[k].scratch
+}
+
+// The slot of `uf.mods` whose module holds node `ix`; past the end for none.
+function ufcsModSlot(ix: i32): i32 {
   const mods = uf.mods
   let lo = 0
   let hi = mods.length
@@ -3177,7 +3190,7 @@ export function ufcsModOfNode(ix: i32) {
     const mid = (lo + hi) / 2
     if ix <= mods[mid].last { hi = mid } else { lo = mid + 1 }
   }
-  return if lo < mods.length { mods[lo].mod } else { -1 }
+  return lo
 }
 // The merged `self`-function plain `name` resolves to in the scope of the module
 // owning node `nodeIx` — the reader for a question asked away from a call site
