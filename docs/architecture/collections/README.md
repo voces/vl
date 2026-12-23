@@ -270,6 +270,9 @@ element.
 ## Status
 
 Partial. The layouts hold for every collection; the element row and its co-producers can disagree
-on whether a list is written, and legacy writers emit part of the map walk.
+on whether a list is written, and legacy writers emit part of the map walk. A write through a
+declared type parameter misses an empty list that a second name defaulted, where the call stands in
+a function with instances, is method-style, or hands two unwritten lists: the default is made at the
+second name's declaration (`compiler/check_statements.vl:letDeclInferredBound`), before the write.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: collections$" tests/cases/known`.
