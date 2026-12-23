@@ -1181,6 +1181,8 @@ import {
 } from "./tyquery"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
+import { narrowedFromTyOf } from "./check_node_tys"
+import { recBuildElemTyOf } from "./check_rec_rows"
 import {
   RCF_BUILT,
   RCF_FINISHED,
@@ -1219,13 +1221,11 @@ import {
   TY_STR,
   TyArray,
   TyFunc,
-  TyNullable,
   TyObj,
   TyUnion,
   mkArrayTy,
   mkFuncTy,
   mkNullableTy,
-  mkNullableTyOf,
   mkObjTy,
   tyArrayElemIx,
   tyAt,
@@ -4747,6 +4747,8 @@ export function exprTyOf(ix: i32): i32 {
   if ht >= 0 { return ht }
   const rbt = recBuiltReadTy(ix)
   if rbt >= 0 { return rbt }
+  const mbt = if ix >= 0 && nodeAt(unwrapParen(ix)) is Ident { mapBuiltTy(identDeclOf(unwrapParen(ix)), heldTy(nodeTyAt(ix, ibFnIx))) } else { -1 }
+  if mbt >= 0 { return mbt }
   // A read of a keyed instance's `let` whose storage FNREP decided is of that storage.
   const dl = decidedLetReadTy(ix, ibFnPos)
   if dl >= 0 { return dl }
@@ -4914,7 +4916,7 @@ function capturedClosureTy(ix: i32): i32 {
 // record, or `| null` beside it where the binding's type holds null, as a map read's miss; else -1.
 function holderHeldRecordTy(d: i32, frame: i32): i32 {
   const ht = holderRecordTy(d, frame)
-  return if ht >= 0 && holderHoldsNull(d, frame) { mkNullableTyOf(ht) } else { ht }
+  return if ht >= 0 && holderHoldsNull(d, frame) { mkNullableTy(ht) } else { ht }
 }
 
 // The record type read `ix` of a holding binding is (`holderRecordTy`), where this frame's
@@ -5766,6 +5768,8 @@ function declRowLetTy(d: i32, rep: i32): i32 {
 // storage: the binding column's row (`letBindTy`), as legacy's cell does, or a list a
 // `const` is held at as built (`builtHeldTy`); `v` is retyped.
 function localStoredAt(v: i32, d: i32, built: i32): boolean {
+  // An atom's slot holds an id, so no other value is stored in it as it stands.
+  if repNodeAt(ib.irVars[v].vRep) is RAtom { return false }
   const bt = heldTy(letBindTy(d, ibFnIx))
   const st0 = if bt >= 0 && repNodeOfTy(bt) == built { bt } else { localSlotRecordTy(d, built) }
   const st = if st0 >= 0 { st0 } else { builtHeldTy(v, d, built) }
@@ -7149,7 +7153,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     if fr != null { return fr }
   }
   if captureSlotOf(n.identName, ibFnIx) >= 0 {
-    return captureRead(b, n, ix, rep)
+    return captureRead(b, n, ix, rep, cell)
   }
   // A read in a `shadow` arm's region is the arm's empty list (`fitShadowVar`).
   const fv = fitShadowReadVar(n, ix)
@@ -7660,7 +7664,13 @@ function globalStoredRead(
 
 // Capture `n` read at `rep` on legacy's `capture` arm (`emitCapturedRead`): a lifted function's
 // own parameter after its environment, else its environment's field; at the capture's own rep.
-function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
+function captureRead(
+  b: i32[],
+  n: Ident,
+  ix: i32,
+  rep: i32,
+  cell: boolean,
+): Opnd {
   // Legacy's `unbox` arm reads a captured union box narrowed to a member: the box, then unboxed.
   const arm = identReadArmOf(n, ix, ibFnIx, false)
   // A `null`-typed capture read on legacy's `nulnone` arm is its destination's null, as a `null`
@@ -7683,9 +7693,10 @@ function captureRead(b: i32[], n: Ident, ix: i32, rep: i32): Opnd {
   }
   const cr = capRepFor(fe, name, if unbox { -1 } else { rep })
   if cr == rep { noteCapHeap(fe, name, rep) }
-  // A capture of a binding legacy holds as an atom, read at a string, is that atom, decoded.
+  // A capture held at the atom, read at a string, is its id where a delivery reads it seated
+  // (`cell`), as a local's read is, else decoded.
   const ar = if !unbox && cr != rep { captureAtomCellRep(fe, name, ix, rep) } else { -1 }
-  if ar >= 0 { return capturedAtomDecoded(b, fe, name, ix, ar, rep) }
+  if ar >= 0 { return capturedAtom(b, fe, name, ix, ar, rep, cell) }
   // A nullable capture read at the member the checker narrowed it to: the capture at its own rep.
   const na: NullNarrowArm = if cr != rep && !unbox { nullNarrowArmOf(ix, cr, rep) } else { "none" }
   const ak = if unbox && heldAsBox(cr) { identUnboxAtomOf(ix, ibFnIx) } else { -1 }
@@ -7842,48 +7853,40 @@ function captureAtomCellRep(fe: i32, name: string, ix: i32, rep: i32): i32 {
   if repPrim(rep) != "str" || strNullable(rep) || !exprIsLitAtom(ix, ibFnIx) {
     return -1
   }
-  if exprNulLitUnion(ix, ibFnIx) {
-    irBMiss("capture atom niche")
-    return -1
-  }
-  const ar = heldAtomRepOf(ix)
-  if ar < 0 { return -1 }
-  // The binding itself is stored at the atom, so its environment slot holds the id.
-  if storageOf(capPlace(fe, name)).stRep != ar { return -1 }
-  return if capRepFor(fe, name, ar) == ar { ar } else { -1 }
+  if captureHeldAt(fe, name, repAtomNode()) { return repAtomNode() }
+  if exprNulLitUnion(ix, ibFnIx) { irBMiss("capture atom niche") }
+  return -1
 }
 
-// The atom rep read `ix` is held at where its storage keeps a literal as its atom id
-// (`exprIsLitAtom`), whatever literal set its type names; -1 otherwise. A type of one literal is a
-// string, so a read narrowed to one member asks its storage here, not its type.
-function heldAtomRepOf(ix: i32): i32 {
-  return if exprIsLitAtom(ix, ibFnIx) { repAtomNode() } else { -1 }
+// Whether capture `name` of `fe` is held at atom rep `ar`: its binding is stored at the atom, so its
+// environment slot holds the id.
+function captureHeldAt(fe: i32, name: string, ar: i32): boolean {
+  return storageOf(capPlace(fe, name)).stRep == ar
+    && capRepFor(fe, name, ar) == ar
 }
 
 // Capture `name` of `fe`, held at atom rep `ar`, read at string `rep`: the environment's field or
-// the lifted function's parameter, decoded to its member string (`DAtomStr`).
-function capturedAtomDecoded(
+// the lifted function's parameter, its id under `cell`, else decoded to its member string (`DAtomStr`).
+function capturedAtom(
   b: i32[],
   fe: i32,
   name: string,
   ix: i32,
   ar: i32,
   rep: i32,
+  cell: boolean,
 ): Opnd {
   const aty = atomRecordAt(ix, ibFnIx)
-  // A read typed one literal is the id, as a local's read of its atom cell is: its consumer
-  // decodes it where it needs the string.
-  const keep = repNodeOfTy(heldTy(aty)) != ar
   if !cloLifted(fe) {
     const ev: Rhs = { evSlot: captureSlotOf(name, ibFnIx), evAt: ix }
     const t = irBLetTempTy(b, ev, ix, ar, aty)
-    return if keep { t } else { atomToStr(b, t, ix, rep) }
+    return if cell { t } else { atomToStr(b, t, ix, rep) }
   }
   const v = liftCapVarAt(fe, name, ar, aty)
   if v < 0 || ib.irVars[v].vRep != ar { return irBMiss("capture binding") }
   ib.irReadVar[ix] = v
   const o: Opnd = ovOf(v)
-  return if keep { o } else { atomToStr(b, o, ix, rep) }
+  return if cell { o } else { atomToStr(b, o, ix, rep) }
 }
 
 // Notes the heap of the struct row legacy's capture `name` of `fe` is stored at
@@ -8709,7 +8712,7 @@ function globalStorage(d: i32): Storage {
   if dr >= 0 { return storageAt(dr, dt, -1) }
   const ht = globalHolderTy(d)
   // A holder's cell beside `null` (cell kind `nulstruct`) is the record's nullable.
-  const ct = if ht >= 0 && globalCellKind(d) == "nulstruct" { mkNullableTyOf(ht) } else { ht }
+  const ct = if ht >= 0 && globalCellKind(d) == "nulstruct" { mkNullableTy(ht) } else { ht }
   const r0 = globalTyRep(if ht >= 0 { ct } else { globalHeldTy(d) })
   const r = if ht < 0 { atomCellRep(d, cellAtStorageRow(d, openCellRep(d, r0))) } else { r0 }
   if r < 0 { return storageMiss("global rep") }
@@ -10244,7 +10247,7 @@ function bundleCaptureRead(b: i32[], fx: i32): Opnd {
   if cr < 0 || !(repNodeAt(cr) is RRecord) {
     return irBMiss("bundle callee capture rep")
   }
-  return captureRead(b, n, fx, cr)
+  return captureRead(b, n, fx, cr, false)
 }
 
 // Callee `x.f` at node `at`, a generic's shared template member no instance typed (mono shares it
@@ -13119,8 +13122,6 @@ function nullBindingCall(ix: i32): boolean {
     && !userFnCallRoutesRef(c, cf, ibFnIx, -1)
 }
 
-// The value of `ix` delivered at rep `dst`: as built, or widened where legacy widens it, through
-// `widenPlanOf`'s `plain` arm. Its literal arms write the constant at the destination width with
 // Whether `??` `n`'s default reads a binding holding a returned record whole at rep `dst`: the
 // `??` is that record, built there rather than at its own open type.
 function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
@@ -13130,6 +13131,8 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
   return ht >= 0 && repNodeOfTy(ht) == dst
 }
 
+// The value of `ix` delivered at rep `dst`: as built, or widened where legacy widens it, through
+// `widenPlanOf`'s `plain` arm. Its literal arms write the constant at the destination width with
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // An empty list literal holds no element to type it, so it is built at the list it is delivered
@@ -13642,6 +13645,13 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       return a
     }
   }
+  // A map read typed `null` is read at its destination, which names the values' type.
+  if ibMiss == "" && dst >= 0 && repPrim(dst) != "null" {
+    const u = unwrapParen(ix)
+    if mapReadAtNull(u) {
+      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
+    }
+  }
   // A member record read the box plan passes as its field's box is built at its storage.
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) && memberBoxReadAt(ix, ibFnIx) {
     return memberBoxTemp(b, ix, dst)
@@ -13745,6 +13755,21 @@ function litTwinTyOnHeap(
   const rh = recordHeapOfTy(sTyIx[row])
   const own = if rh < 0 && ask { recHeapOf(repNodeOfTy(sTyIx[row])) } else { rh }
   return if h >= 0 && h == own { dt } else { -1 }
+}
+
+// Whether `ix` reads a map the checker typed `null` before a write gave the map its values: no test
+// narrowed the read, and the map holds another type.
+function mapReadTypedEarly(ix: i32): boolean {
+  return mapReadAtNull(ix) && narrowedFromTyOf(ix) < 0
+}
+
+// Whether `ix` reads a map holding another type at `null`, by a test or as `mapReadTypedEarly`.
+function mapReadAtNull(ix: i32): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(n is Index) || repPrim(exprRepOf(ix)) != "null" { return false }
+  if !repIsMapAt(n.idxArr, ibFnIx) { return false }
+  const vr = mapValRepOf(exprRepOf(n.idxArr))
+  return vr >= 0 && !(repNodeAt(vr) is RNoValue) && repPrim(vr) != "null"
 }
 
 // The box rep the map read at `ix` finds in its map's entries, or -1 for any other node or values.
@@ -14670,14 +14695,17 @@ function atomCompare(
     const at = b.length
     const a = atomSide(b, aIx)
     if ibMiss != "" { return a }
+    // A left side that is an atom value, not a spelling, is the id it holds.
+    const lit = nodeAt(unwrapParen(sIx)) is StrLit
     // A statement nothing is staged below (a stash or a void `if`) keeps the id at its reader, which the lowering refuses.
     if (
       p.aqStaticLeft
+      && (lit || repNodeAt(irBOpRep(sl)) is RAtom)
       && ifBelowLeadHas(b, at, b.length)
       && !stashSetFrom(b, at)
       && !voidIfFrom(b, at)
     ) {
-      const id = stagedStaticId(b, at, sIx, aIx, p.aqLex)
+      const id = if lit { stagedStaticId(b, at, sIx, aIx, p.aqLex) } else { sl }
       if ibMiss != "" { return id }
       return irBLetTemp(
         b,
@@ -14729,7 +14757,7 @@ function stagedStaticId(
     return stagePlanFault("staged atom compare literal")
   }
   const sl = nodeAt(u)
-  const ty = heldTy(exprTyOf(unwrapParen(aIx)))
+  const ty = nonNullTy(heldTy(exprTyOf(unwrapParen(aIx))))
   const ar = repNodeOfTy(ty)
   if !(sl is StrLit) || sl.strText != lex || !(repNodeAt(ar) is RAtom) {
     return stagePlanFault("staged atom compare literal")
@@ -14838,7 +14866,7 @@ function nulTest(
 function nulTestAt(b: i32[], bt: BinNulTest, ix: i32, rep: i32): Opnd {
   // A nullable place FNREP decided is tested by its decided rep's discipline, as `testNull` is.
   const dt = fnrepDecidedTyAt(unwrapParen(bt.bnRef), ibFnIx)
-  if dt >= 0 && tyAt(dt) is TyNullable {
+  if dt >= 0 && tyAdmitsNull(dt) {
     return testNullAs(b, irBExpr(b, bt.bnRef), ix, bt.bnInvert)
   }
   const arm = nulTestArmOf(bt.bnRef, ibFnIx, bt.bnInvert, false)
@@ -16188,6 +16216,12 @@ function coalEntryRead(
   const st = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
   const ty = if rep != rep0 { storedRowTy(lt) } else if repNodeOfTy(ty0) != rep && st >= 0 && repNodeOfTy(st) == rep { st } else { ty0 }
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
+  // A map of `never` values holds no entry: past its key, the result is the default.
+  if map && rd is Index && repNodeAt(vr) is RNoValue {
+    if mapFind(b, rd, lx) == null { return missKept() }
+    const o = deliver(b, n.binRight, rep, ty)
+    return if ibMiss != "" { o } else { irConvert(b, o, rep, ty, n.binRight) }
+  }
   const en = if m != null { listFind(b, m, lx) } else if rd is Index { mapFind(b, rd, lx) } else { null }
   if en == null { return missKept() }
   const c = entryMissing(b, en, ix)
@@ -16342,6 +16376,15 @@ function storedRowTy(t: i32): i32 {
 
 // A bare map read `m[k]` at Index node `ix`, at rep `rep`.
 export function mapGetBare(b: i32[], ix: i32, rep: i32): Opnd {
+  // An atom entry read as its literal's string is read at the atom; its consumer decodes it, as a
+  // list element's is.
+  const n = nodeAt(ix)
+  if n is Index && repPrim(rep) == "str" && exprIsLitAtom(ix, ibFnIx) {
+    const vr = mapValRepOf(exprRepOf(n.idxArr))
+    if vr >= 0 && repNodeAt(vr) is RAtom {
+      return mapGetAt(b, ix, vr, -1, false)
+    }
+  }
   return mapGetAt(b, ix, rep, -1, false)
 }
 
@@ -16357,7 +16400,10 @@ function mapGetAt(
   trap: boolean,
 ): Opnd {
   const rd = nodeAt(ix)
-  if !(rd is Index) { return irBMiss("map get") }
+  // The entry an early typed read finds has no place at `null`, where nothing names another type.
+  if !(rd is Index) || repPrim(rep) == "null" && mapReadTypedEarly(ix) {
+    return irBMiss("map get")
+  }
   const en = mapFind(b, rd, ix)
   if en == null { return missKept() }
   return entryAt(b, en, ix, rep, tempTy, trap)
@@ -16390,6 +16436,10 @@ function entryAt(
       irBoxTyNote(ib, v.ov, mkNullableTy(entryTy(en, ix, vr, -1)))
     }
     return unionRetagged(b, v, dstTyAt(rep, tempTy), ix)
+  }
+  // A map of `never` values holds no entry: its read is the null of a miss.
+  if !trap && repNodeAt(vr) is RNoValue && repPrim(rep) == "null" {
+    return nullUnitTemp(b, ix, rep, [])
   }
   if trap || placeNullOwn(rep) < 0 {
     const v = entryVal(
@@ -16801,13 +16851,26 @@ function mapSlotHeldTy(ty: i32, recvIx: i32, fnIx: i32, pos: i32): i32 {
   return if mt >= 0 && repNodeAt(repNodeOfTy(mt)) is RMap { mt } else { ty }
 }
 
+// The map type un-annotated binding `d`, a map of type `ty`, is held at where the record solve builds
+// its values at a record that stores a field differently (`recBuildElemTyOf`); else -1.
+function mapBuiltTy(d: i32, ty: i32): i32 {
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(n is LetDecl) || n.letType >= 0 { return -1 }
+  const m = repNodeAt(repNodeOfTy(ty))
+  if !(m is RMap) || !(repNodeAt(m.rmVal) is RRecord) { return -1 }
+  const bv = recBuildElemTyOf(d)
+  if bv < 0 || repNodeOfTy(bv) == m.rmVal { return -1 }
+  return mapTyWithVal(ty, bv)
+}
+
 // Local `d`'s type `ty` in frame `fnIx` (`fnStmts` slot `pos`) as it is stored: a map held at the
 // mv slot its initializer stores (`mapSlotHeldTy`), else `ty`. The IR's local and legacy's cell
 // (`letBindTy`) read it.
 export function localMapHeldTy(d: i32, fnIx: i32, pos: i32, ty: i32): i32 {
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const ht = heldTy(ty)
-  const mt = if dn is LetDecl { mapSlotHeldTy(ht, dn.letInit, fnIx, pos) } else { ht }
+  const bt = mapBuiltTy(d, ht)
+  const mt = if bt >= 0 { bt } else if dn is LetDecl { mapSlotHeldTy(ht, dn.letInit, fnIx, pos) } else { ht }
   return if mt != ht { mt } else { ty }
 }
 

@@ -60,13 +60,12 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
   first so a forward function resolves; nothing else resolves a name, because resolving through the
   checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
-  minted after binding takes its declaration from its source, never from its name. Emit's shadow
-  respell (`shadowRespell`), which exists because a capture is asked by name within a frame, reads
-  the binder's shadow rows (`declShadowOf`): it respells within a function holding a closure only
-  when a binding the function binds or the closure reads hides another. It decides no binding of
-  its own; a closure reading one name at two bindings, or at none, also respells, as a safety net.
-  A rebinding in a sibling block hides nothing, so it is not respelled: captures resolve by
-  binding there.
+  minted after binding takes its declaration from its source, never from its name. Emit asks about a
+  capture by name within a frame, so `compiler/emit_rewrite.vl:shadowRespell` gives each `let` and
+  loop variable a spelling of its own where a nested function captures or bears a name its top-level
+  function declares twice or the module also binds, the module's own statements included. A captured
+  parameter that a nested function's parameter hides is copied into a respelled local at the top of
+  its body, because a named argument matches the parameter's own spelling.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
