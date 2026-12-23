@@ -102,6 +102,9 @@ import {
   checkNodeHook,
   chkStmtBlk,
   chkStmtBlkSet,
+  openBlkFrameOf,
+  openBlkPop,
+  openBlkPush,
   cycleBreakCount,
   cycleBreakCountSet,
   dstOpenBinds,
@@ -223,7 +226,12 @@ import {
   spineAtSet,
   tyIsCallerLoc,
 } from "./check_leaf_steps"
-import { declTyOf, narFnEpoch } from "./check_nar_store"
+import {
+  declTyOf,
+  narFnEpoch,
+  npRowsHide,
+  npRowsShow,
+} from "./check_nar_store"
 import {
   bodyStmtEnter,
   bodyStmtLeave,
@@ -1759,6 +1767,7 @@ function fnDeclCheckBody(
   let ucShowRet = TY_VOID
   const savedStmtBlk = chkStmtBlk
   chkStmtBlkSet(n.fnBody)
+  openBlkPush(n.fnBody, T.frames.length - 1)
   if n.fnBody >= 0 {
     const body = nodeAt(n.fnBody)
     if body is Block {
@@ -1844,6 +1853,7 @@ function fnDeclCheckBody(
     }
   }
   chkStmtBlkSet(savedStmtBlk)
+  openBlkPop()
   if symEnabled != 0 && !inferQuiet { fnRetainParamDemands(params, paramTys) }
   // Capture body TOTALITY (missing-return soundness) while the body scope is still LIVE
   // — `ifCondIsDiscriminating` looks up a discriminated param/local's type, which the
@@ -2399,6 +2409,11 @@ export function lateLetTy(ix: i32): i32 {
   }
   const kept = if monoRecheckDepth == 0 { lateDoneIx.indexOf(d) } else { -1 }
   if kept >= 0 { return lateDoneTy[kept] }
+  // Typed as its own statement would be: in its block's frame, under no narrowing of the reader.
+  const frame = openBlkFrameOf(d)
+  const at0 = if frame >= 0 { frame } else { T.frames.length - 1 }
+  const hid = scopeHideAbove(at0)
+  const rows = npRowsHide(at0)
   const run = quietRunOpen()
   const before = cycleBreakCount
   // A lambda being inferred reads its own result here as the last pass left it.
@@ -2425,7 +2440,8 @@ export function lateLetTy(ix: i32): i32 {
   const endless = at == 0 && lateMoved
   if at == 0 {
     const rests = cycleBreakCount != breaks || pendRetCalls != pends
-    if !endless
+    if frame >= 0
+      && !endless
       && !rests
       && monoRecheckDepth == 0
       && t != TY_ERR
@@ -2440,6 +2456,8 @@ export function lateLetTy(ix: i32): i32 {
   inferStackPut(stack)
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
+  npRowsShow(rows)
+  scopeHideLeave(hid)
   if endless {
     tErr(
       "`"
