@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Obtain a `build/vl-compiler.wasm` seed by downloading the rolling `seed-latest`
-# release asset (a seed published by the previous master push). The fetched seed need only be new enough to compile
+# release asset (the seed the last Release run published). The fetched seed need only be new enough to compile
 # current compiler/*.vl — refresh-compiler.sh self-compiles current source with it
-# and native-fixpoint.sh re-proves it — so a one-push-stale `seed-latest` is fine.
+# and native-fixpoint.sh re-proves it — so a `seed-latest` a few merges old is fine.
 # Kind: seed
 #
 # The published release IS the seed's source of truth: there is no TypeScript
@@ -94,8 +94,8 @@ fi
 echo "== fetch $ASSET from $REPO release '$TAG' =="
 if ! fetch "$ASSET"; then
   echo "ERROR: ${HAVE:+a stale seed (sha256 $HAVE) and }no current seed in $OUT; could not fetch '$TAG/$ASSET' from $REPO." >&2
-  echo "  Ensure network access to github.com (or 'gh auth login'); the seed is" >&2
-  echo "  republished on every master push, so '$TAG' tracks current master." >&2
+  echo "  Ensure network access to github.com (or 'gh auth login'); the Release" >&2
+  echo "  workflow publishes '$TAG'." >&2
   exit 1
 fi
 

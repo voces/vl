@@ -3,7 +3,9 @@
 // and whether a call's result is built at the type it flows into (`callResultIsInferred`). The
 // list-widening and record-width checks ask it; it owns only its recursion bound and does not
 // import the checker.
-import { recLitOnlyDeclOf } from "./check_rec_fresh"
+import { recBindDeclOf } from "./check_record_origins"
+import { i32ListHas, i32PopTo } from "./listutil"
+import { recHeldCallOrigin, recLitOnlyDeclOf } from "./check_rec_fresh"
 import {
   ArrayLit,
   BinExpr,
@@ -16,6 +18,7 @@ import {
   P,
   Param,
   Spread,
+  callHasTyArgs,
   nodeAt,
   nodeChildrenPush,
 } from "./ast"
@@ -24,8 +27,16 @@ import { a20RetWalk } from "./check_nj_gate"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { exprIsCollCtorCall, parenPeelIx } from "./check_places"
 import { declDepthOf, identDepthOf, identFnDeclOf } from "./check_scopes"
-import { tyHasTyVar } from "./tyquery"
-import { T, TyFunc, tyAt, tyContainsList } from "./check_types"
+import { tyHasTyVar, tyHoldsHole } from "./tyquery"
+import {
+  T,
+  TyFunc,
+  TyMap,
+  tyAt,
+  tyContainsColl,
+  tyKeyOf,
+  tyValOf,
+} from "./check_types"
 import {
   CW_OCC_USE,
   cwIxBuild,
@@ -51,19 +62,37 @@ export function listOriginExpr(expr: i32): i32 {
     if x < 0 || x >= P.nodes.length { return -1 }
     const e = nodeAt(x)
     if e is Ident {
-      const init = ctnLitInitOf(x, e.identName)
+      let init = ctnLitInitOf(x, e.identName)
+      // A map is also followed through a `let` nothing re-points and a binding of a call.
+      const xt = nodeTyOf(x)
+      if init < 0 && xt >= 0 && xt < T.tys.length && tyAt(xt) is TyMap {
+        init = recHeldCallOrigin(x)
+      }
       if init < 0 { return x }
       // A const whose contents receive an existing list holds more than its literal built.
-      if constStoresForeignList(cwKeyOfRoot(x)) { return x }
-      if exprIsCollCtorCall(init) { return LW_INFERRED }
+      if !mapHoldsNoColl(nodeTyOf(x))
+        && constStoresForeignList(cwKeyOfRoot(x)) {
+        return x
+      }
       x = parenPeelIx(init)
       hops = hops + 1
       continue
     }
-    if callResultIsInferred(x) { return LW_INFERRED }
+    if callResultIsInferred(x) || exprIsCollCtorCall(x) && !callHasTyArgs(x) {
+      return LW_INFERRED
+    }
     return x
   }
   return x
+}
+
+// Whether `ty` is a map whose settled keys and values hold no list or map, so no store carries one.
+function mapHoldsNoColl(ty: i32): boolean {
+  const m = if ty >= 0 && ty < T.tys.length { tyAt(ty) } else { null }
+  return m is TyMap
+    && !tyHoldsHole(ty)
+    && !tyContainsColl(tyKeyOf(m))
+    && !tyContainsColl(tyValOf(m))
 }
 
 // Does a store INTO the value the binding keyed `k` (`cwKeyOfRoot`) is bound to — an element or field store
@@ -71,8 +100,10 @@ export function listOriginExpr(expr: i32): i32 {
 // any projection depth — put there a list that is not itself fresh (`lwValueIsFresh`)?
 function constStoresForeignList(k: i32): boolean {
   if k == -1 { return true }
-  if lwFreshDepth > 8 { return true }
-  lwFreshDepth = lwFreshDepth + 1
+  // A binding already asked about adds nothing: one foreign store anywhere ends the walk.
+  if i32ListHas(lwFreshSeen, k) { return false }
+  const outer = lwFreshSeen.length == 0
+  lwFreshSeen.push(k)
   cwIxBuild()
   let found = false
   const ow = cwOccWalk(k)
@@ -83,13 +114,13 @@ function constStoresForeignList(k: i32): boolean {
       if st >= 0 && lwStoreCarriesForeignList(st) { found = true }
     }
   }
-  lwFreshDepth = lwFreshDepth - 1
+  if outer { i32PopTo(lwFreshSeen, 0) }
   return found
 }
 
-// The recursion bound shared by `constStoresForeignList` and `lwValueIsFresh`, which reach each
-// other through a const that stores into itself.
-let lwFreshDepth = 0
+// The bindings `constStoresForeignList`'s walk has reached, since it and `lwValueIsFresh` reach
+// each other through what one const stores into another or into itself.
+const lwFreshSeen: i32[] = []
 
 // Does the store at `st` (an assignment or a mutating call) carry a list that is not fresh?
 function lwStoreCarriesForeignList(st: i32): boolean {
@@ -120,15 +151,9 @@ function lwValueIsFresh(v: i32): boolean {
   if v < 0 || v >= P.nodes.length { return false }
   // A value the check has not typed yet (a store after the delivery) is judged by its origin.
   const vt = nodeTyIxOf(v)
-  if vt >= 0 && !tyContainsList(vt) { return true }
-  if lwFreshDepth > 8 { return false }
-  lwFreshDepth = lwFreshDepth + 1
+  if vt >= 0 && !tyContainsColl(vt) { return true }
   const o = listOriginExpr(v)
-  let fresh = false
-  if o == LW_INFERRED { fresh = true }
-  else if o >= 0 && o < P.nodes.length { fresh = lwLitIsFresh(o) }
-  lwFreshDepth = lwFreshDepth - 1
-  return fresh
+  return o == LW_INFERRED || o >= 0 && o < P.nodes.length && lwLitIsFresh(o)
 }
 
 // Is the node `o` a list or object literal all of whose parts are fresh (`lwValueIsFresh`)? A
@@ -140,7 +165,7 @@ function lwLitIsFresh(o: i32): boolean {
     while i < n.arrElems.length {
       const el = nodeAt(n.arrElems[i])
       if el is Spread {
-        if tyContainsList(nodeTyIxOf(el.spdArg)) { return false }
+        if tyContainsColl(nodeTyIxOf(el.spdArg)) { return false }
       } else if !lwValueIsFresh(n.arrElems[i]) {
         return false
       }
@@ -179,7 +204,7 @@ function argCarriesList(ix: i32): boolean {
     while i < e.arrElems.length {
       const el = nodeAt(e.arrElems[i])
       if el is Spread {
-        if tyContainsList(nodeTyIxOf(el.spdArg)) { return true }
+        if tyContainsColl(nodeTyIxOf(el.spdArg)) { return true }
       } else if argCarriesList(e.arrElems[i]) {
         return true
       }
@@ -198,7 +223,7 @@ function argCarriesList(ix: i32): boolean {
     }
     return false
   }
-  return tyContainsList(nodeTyIxOf(px))
+  return tyContainsColl(nodeTyIxOf(px))
 }
 
 // Does any argument of `c` hand in an existing list?
@@ -239,29 +264,47 @@ function callResultIsInferred(ix: i32): boolean {
 // Whether the function at `fd`, which declares no result, hands call `c` back an existing list:
 // some value it returns names a parameter `c` passes a list to, or a module-level binding that
 // holds more than literals: not a literal `const`, nor a `let` every write of which is a literal
-// (`recLitOnlyDeclOf`). A name its body declares is judged as inferred.
+// (`recLitOnlyDeclOf`). A name its body declares is judged as inferred, or by the name it aliases.
 export function noRetFnRelaysList(fd: i32, c: Call): boolean {
   const f = nodeAt(fd)
   if !(f is FuncDecl) || declDepthOf(fd) != 0 { return false }
   const vals: i32[] = []
   a20RetWalk(f.fnBody, true, vals)
-  for v in vals {
-    const x = nodeAt(parenPeelIx(v))
+  for r in vals {
+    const v = retAliasRoot(r)
+    if v < 0 || v >= P.nodes.length { continue }
+    const x = nodeAt(v)
     if x is Ident {
       const nm = x.identName
       if fnParamNamed(f.fnParams, nm) {
         if callPassesList(c) { return true }
       } else if (
         !subtreeDeclares(f.fnBody, nm)
-        && identDepthOf(parenPeelIx(v), nm) == 0
-        && ctnLitInitOf(parenPeelIx(v), nm) < 0
-        && recLitOnlyDeclOf(parenPeelIx(v)) < 0
+        && identDepthOf(v, nm) == 0
+        && ctnLitInitOf(v, nm) < 0
+        && recLitOnlyDeclOf(v) < 0
       ) {
         return true
       }
     }
   }
   return false
+}
+
+// The read a returned name `v` stands for, through each `const` that only names another binding.
+function retAliasRoot(v: i32): i32 {
+  let x = parenPeelIx(v)
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const d = if nodeAt(x) is Ident { recBindDeclOf(x) } else { -1 }
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    if !(dn is LetDecl) || dn.letKw != "const" || dn.letInit < 0 { return x }
+    const init = parenPeelIx(dn.letInit)
+    if init < 0 || !(nodeAt(init) is Ident) { return x }
+    x = init
+  }
+  return x
 }
 
 // Whether a parameter in `params` is named `nm`.
