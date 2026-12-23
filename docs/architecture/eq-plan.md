@@ -16,14 +16,14 @@ list element or a record field. Map and set keys are equal by the same relation
 ## Prevents by construction
 
 A pair the relation admits answers the same at every position: an operand, a union member, a list
-element, a record field and a map or set key. An identity compare is never a value compare in an
-instance of its function.
+element, a record field and a map or set key, except for records stored apart (Gaps). An identity
+compare is never a value compare in an instance of its function.
 
 ## Interface
 
 - Producers: `check_operators.vl:eqApart` (admission and the refusal message) and
   `ir_eq.vl:eqPairPlan` (the compare plan over reps).
-- Readers: `checkEqualityBinNode`, `ir_build.vl:valEq` (each compare of a union,
+- Readers: `checkEqualityBinNode`, `recEqFieldsAt`, `ir_build.vl:valEq` (each compare of a union,
   list, record or nullable string),
   `ir_lower_ref.vl:lowerValEqWrite` (the call), the `$eq` bodies and the key helpers in
   `ir_helper.vl`.
@@ -38,12 +38,11 @@ around it take its type (`tailParensSync`). A literal holding a name keeps its o
 relation refuses is reported once, with the message the same walk returns: the first number pair
 of two types and its path (`.f`, `[]`), with the `as` cast to write.
 
-**Declared record pairs.** `check_operators.vl:recEqOddRefuse` refuses two records of different
-field sets. Every other pair of records is left to the pair's `$eq`, so two declared types that
-differ in a field's type (`{f: i32}` beside `{f: i32 | null}`) are never equal, and
-`({x: i32} | null) == ({x: f64} | null)` is true only when both are `null`, as
-`({x: i32} | string) == ({x: f64} | string)` is true only for one string. A generic instance
-compares its pair the same way.
+**Declared record pairs.** `check_operators.vl:recEqFieldsAt` rewrites a pair of two record rows
+stored apart into a compare of its field pairs under the null guards a nullable side needs.
+Records that share no value are left to the pair's `$eq`, so `({x: i32} | null) == ({x: f64} |
+null)` is true only when both are `null`, as `({x: i32} | string) == ({x: f64} | string)` is true
+only for one string.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 is a pair it does not read (Gaps). A
@@ -52,7 +51,10 @@ meets, so an arm no value of the other side reaches never decides the compare. T
 elements share no value are equal when both are empty.
 Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair by member pair;
 records meet at one concrete shape (`eqShapeSame`), each concrete record a side may hold
-(`eqRecCands`) meeting the other side's record of its shape, wherever the pair sits.
+(`eqRecCands`) meeting the other side's record of its shape. Two records of one field-name set
+stored apart, neither with a sub heap, meet field pair by field pair (`eqDeclaredMeet`) at an
+operand, a list element or a field not below a union member; as two union members, or below one
+(`eqMemberPlan`), they share no value.
 The null arms of two nullable records meet whatever their record arms share, at an operand, a list
 element or a field alike.
 
@@ -85,10 +87,16 @@ with its own model of the relation.
 
 ## Gaps
 
-- A record shape is told apart by its fields' reps, and a number literal type (`1 | 2`) has its base's rep, so
-  `{f: i32}` and `{f: 1 | 2}` compare as one shape. It goes when a shape is told by its field types.
+- A record shape is told apart by its fields' reps, and types with one rep make one shape: `{f: i32}` beside
+  `{f: 1 | 2}`, and `{f: "a" | "b"}` beside `{f: "a" | "c"}`. It goes when a shape is told by its field types.
 - A record with a nested record whose type lists its fields in another order than the row it is stored at has no
   readable row (`ir_eq.vl:eqRecRow`), so its compare with such a twin is refused at emit.
+- A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
+  `{f: i32 | null}`) compares field by field: `recEqFieldsAt`,
+  `check_operators.vl:recEqTypedChain` and `ir_eq.vl:eqDeclaredMeet` judge the declared types, not the
+  concrete shapes. Below a union member the same two records are unequal (`eqMemberPlan`, a
+  member-mode `$eq` row), so `a == b` and `(a as A | X) == b` answer differently; the split goes
+  when the declared pair is judged at its concrete shapes.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
   before `valEq` reads their reps. Every route but the number, numeric-union and no-value ones ends
   in `valEq`, so the rest go when those three are picked by rep too.

@@ -103,10 +103,13 @@ import {
   i32ToStr,
   mkBinary,
   mkBlock,
+  mkBool,
   mkCall,
   mkIf,
+  mkMember,
   mkNull,
   mkStr,
+  mkUnary,
   nodeAt,
   nodeChildren,
   nodeToks,
@@ -363,6 +366,7 @@ import {
   luRef,
   luTrap,
   luValueAt,
+  luValueNode,
   luWriteTgtPut,
   monoRecheckDepth,
 } from "./check_list_union"
@@ -566,6 +570,7 @@ import {
   mapTwinTestMsg,
   mixesNumeric,
   numWidens,
+  recEqFieldWise,
   recEqSide,
   widerNumeric,
 } from "./check_ty_relate"
@@ -1990,7 +1995,7 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     eqM = eqM + 1
   }
   if eqMsgs.length == 0 && eqMutual {
-    const rw = recEqOddRefuse(ix, lt, rt)
+    const rw = recEqFieldsAt(n, ix, lt, rt)
     if rw >= 0 { return rw }
   }
   if eqMsgs.length == 0 && !isNullTy(lt) && !isNullTy(rt) {
@@ -2014,9 +2019,11 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   return TY_BOOL
 }
 
-// Refuses `l == r` over two records of different field sets: TY_BOOL once refused, else -1. Two
-// records of one field set stored apart are two shapes, which the pair's `$eq` answers.
-function recEqOddRefuse(ix: i32, lt: i32, rt: i32): i32 {
+// `l == r` over two records of one field set stored apart, rewritten in place to
+// `{ const $el = l; const $er = r; $el.f == $er.f && … }` under a null guard for a nullable
+// side, so each field pair reaches its own `==` and a nested pair is rewritten in turn.
+// TY_BOOL once rewritten; -1 leaves the node to the one-row compare.
+function recEqFieldsAt(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   const lr = recEqSide(lt)
   const rr = recEqSide(rt)
   if lr < 0 || rr < 0 || fieldStorageEq(lr, rr) { return -1 }
@@ -2047,12 +2054,209 @@ function recEqOddRefuse(ix: i32, lt: i32, rt: i32): i32 {
     )
     return TY_BOOL
   }
-  return -1
+  // Two records that share no value (`eqApart`) are left to the pair's `$eq`.
+  if eqApart(n.binOp, lr, rr, "", 12) != "" { return -1 }
+  if inferQuiet { return TY_BOOL }
+  const pos = n.pos
+  // Unannotated, so an operand whose row is settled later (a literal-only binding) keeps it.
+  const ld = luDecl("const", "$el" + i32ToStr(ix), -1, n.binLeft, ix, pos)
+  const rd = luDecl("const", "$er" + i32ToStr(ix), -1, n.binRight, ix, pos)
+  let eq = -1
+  for f in names {
+    const lf = luAt(mkMember(luRef(ld, ix, pos), f, pos), ix)
+    const rf = luAt(mkMember(luRef(rd, ix, pos), f, pos), ix)
+    const c = luAt(mkBinary("==", lf, rf, pos), ix)
+    eq = if eq < 0 { c } else { luAt(mkBinary("&&", eq, c, pos), ix) }
+  }
+  // A null side is equal only to a null side; a null left is tested first, outermost.
+  if rr != rt { eq = recEqNullArm(rd, ld, false, eq, ix, pos) }
+  if lr != lt { eq = recEqNullArm(ld, rd, rr != rt, eq, ix, pos) }
+  if n.binOp == "!=" { eq = luAt(mkUnary("!", eq, pos), ix) }
+  const stmts: i32[] = []
+  stmts.push(ld)
+  stmts.push(rd)
+  stmts.push(eq)
+  luValueAt(ix, stmts, pos)
+  return checkNodeHook(ix)
 }
 
 // `list` with the backticked field name `f` appended, comma-separated.
 function recEqOdd(list: string, f: string): string {
   return if list == "" { "`" + f + "`" } else { list + ", `" + f + "`" }
+}
+
+// `if side == null { other == null } else { rest }` for nullable binding `side`; the arm is
+// `false` when `other` cannot be null.
+function recEqNullArm(
+  side: i32,
+  other: i32,
+  otherNul: boolean,
+  rest: i32,
+  ix: i32,
+  pos: i32,
+) {
+  const isNul = luAt(
+    mkBinary(
+      "==",
+      luRef(side, ix, pos),
+      luAt(mkNull("null", pos), ix),
+      pos,
+    ),
+    ix,
+  )
+  const ans = if otherNul { luAt(
+    mkBinary("==", luRef(other, ix, pos), luAt(mkNull("null", pos), ix), pos),
+    ix,
+  ) } else { luAt(mkBool(0, pos), ix) }
+  const thenS: i32[] = []
+  thenS.push(ans)
+  const elseS: i32[] = []
+  elseS.push(rest)
+  const v = luAt(
+    mkIf(
+      isNul,
+      luAt(mkBlock(thenS, pos), ix),
+      luAt(mkBlock(elseS, pos), ix),
+      pos,
+    ),
+    ix,
+  )
+  valueIfAdd(v)
+  return v
+}
+
+// `l == r` (or `!=` when `neg`) over records `lt` and `rt` of one field set stored apart, built
+// typed for an instance the checker sees only at its type parameters: one `==` per field pair, a
+// null side equal only to a null side. An operand with a possible effect is bound once
+// to a fresh `const` at `site` and the compare reads that binding.
+export function recEqTypedChain(
+  l: i32,
+  r: i32,
+  lt: i32,
+  rt: i32,
+  neg: boolean,
+  site: i32,
+  pos: i32,
+): i32 {
+  if !recEqFieldWise(lt, rt) { return -1 }
+  const stmts: i32[] = []
+  let lv = l
+  let rv = r
+  if !recEqPureRead(l, 8) {
+    const d = luDecl("const", "$el" + i32ToStr(site), -1, l, site, pos)
+    nodeTySetGrow(d, lt)
+    stmts.push(d)
+    lv = luRef(d, site, pos)
+    nodeTySetGrow(lv, lt)
+  }
+  if !recEqPureRead(r, 8) {
+    const d = luDecl("const", "$er" + i32ToStr(site), -1, r, site, pos)
+    nodeTySetGrow(d, rt)
+    stmts.push(d)
+    rv = luRef(d, site, pos)
+    nodeTySetGrow(rv, rt)
+  }
+  const eq = recEqTyped(lv, rv, lt, rt, neg, pos)
+  if eq < 0 || stmts.length == 0 { return eq }
+  stmts.push(eq)
+  const v = luValueNode(site, stmts, pos)
+  nodeTySetGrow(v, TY_BOOL)
+  return v
+}
+
+// Whether `x` is a read with no effect, so re-reading it once per field answers as reading it
+// once: a name, a field of one, or an element of one at a name or literal index.
+function recEqPureRead(x: i32, depth: i32): boolean {
+  if x < 0 || x >= P.nodes.length || depth <= 0 { return false }
+  const n = nodeAt(x)
+  return match n {
+    Ident => true
+    Paren => recEqPureRead(n.parInner, depth - 1)
+    Member => recEqPureRead(n.memObj, depth - 1)
+    Index => {
+      const ix = nodeAt(n.idxIndex)
+      recEqPureRead(n.idxArr, depth - 1) && (ix is NumLit || ix is Ident)
+    }
+    // Any other operand may have an effect, or reads a value no place holds.
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => false
+  }
+}
+
+// `recEqTypedChain` over operand reads already known to be names or fields of names.
+function recEqTyped(
+  l: i32,
+  r: i32,
+  lt: i32,
+  rt: i32,
+  neg: boolean,
+  pos: i32,
+): i32 {
+  if !recEqFieldWise(lt, rt) { return -1 }
+  const lr = recEqSide(lt)
+  const rr = recEqSide(rt)
+  if lr < 0 || rr < 0 || lr >= T.tys.length || rr >= T.tys.length { return -1 }
+  const lo = tyAt(lr)
+  const ro = tyAt(rr)
+  if !(lo is TyObj) || !(ro is TyObj) { return -1 }
+  let eq = -1
+  let i = 0
+  while i < lo.objFieldNames.length {
+    const f = lo.objFieldNames[i]
+    const lft = lo.objFieldTypes[i]
+    const rft = ro.objFieldTypes[strListIndexOf(ro.objFieldNames, f)]
+    const lm = mkMember(l, f, pos)
+    nodeTySetGrow(lm, lft)
+    const rm = mkMember(r, f, pos)
+    nodeTySetGrow(rm, rft)
+    let c = recEqTyped(lm, rm, lft, rft, false, pos)
+    if c < 0 {
+      c = mkBinary("==", lm, rm, pos)
+      nodeTySetGrow(c, TY_BOOL)
+    }
+    eq = if eq < 0 { c } else { recEqAnd(eq, c, pos) }
+    i = i + 1
+  }
+  // A null side equals only a null side: `(l == null && r == null) || (l != null && r != null && eq)`.
+  if lr != lt || rr != rt {
+    const both = recEqAnd(
+      recEqNullTest(l, lr != lt, "==", pos),
+      recEqNullTest(r, rr != rt, "==", pos),
+      pos,
+    )
+    const live = recEqAnd(
+      recEqNullTest(l, lr != lt, "!=", pos),
+      recEqNullTest(r, rr != rt, "!=", pos),
+      pos,
+    )
+    eq = mkBinary("||", both, recEqAnd(live, eq, pos), pos)
+    nodeTySetGrow(eq, TY_BOOL)
+  }
+  if neg {
+    eq = mkUnary("!", eq, pos)
+    nodeTySetGrow(eq, TY_BOOL)
+  }
+  return eq
+}
+
+// `a && b`, typed boolean.
+function recEqAnd(a: i32, b: i32, pos: i32): i32 {
+  const t = mkBinary("&&", a, b, pos)
+  nodeTySetGrow(t, TY_BOOL)
+  return t
+}
+
+// `x == null` (or `!=`) typed boolean; a side that cannot be null answers `false` (or `true`).
+function recEqNullTest(x: i32, nullable: boolean, op: string, pos: i32): i32 {
+  if !nullable {
+    const k = mkBool(if op == "!=" { 1 } else { 0 }, pos)
+    nodeTySetGrow(k, TY_BOOL)
+    return k
+  }
+  const nl = mkNull("null", pos)
+  nodeTySetGrow(nl, TY_NULL)
+  const t = mkBinary(op, x, nl, pos)
+  nodeTySetGrow(t, TY_BOOL)
+  return t
 }
 
 // The operators left once logicals, assignment, `??` and equality have answered: operator

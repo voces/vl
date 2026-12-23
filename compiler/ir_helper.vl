@@ -82,6 +82,8 @@ import {
   KEY_OP_SAME,
   eqArmKind,
   eqAtomStrPair,
+  eqDeclaredMeet,
+  eqMemberPlan,
   eqPairPlan,
   eqParamHeap,
   eqRecCands,
@@ -101,13 +103,13 @@ import {
   eqRepSlot,
   eqRepWrapIdx,
   eqShapeIn,
-  eqShapeSame,
   eqSideIsAtom,
   eqUnionArms,
   eqUnionPairClaimed,
   eqUnionSide,
   gEqRepKey,
   gEqRepL,
+  gEqRepMem,
   gEqRepR,
   gIsMode,
   gIsMs,
@@ -2926,26 +2928,40 @@ function eqParamRep(r: i32): i32 {
 // Both null is equal and one null is not; then the lengths, then each element pair
 // (`eqRepElemSame`). No reference shortcut: a NaN element is not equal to itself ([E3.2]).
 export function irEqRepFnCode(out: u8[], row: i32): i32 {
-  const saved = eqKeyMode
-  eqKeyMode = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
+  const saved = eqModes
+  const key = row >= 0 && row < gEqRepKey.length && gEqRepKey[row]
+  const mem = row >= 0 && row < gEqRepMem.length && gEqRepMem[row]
+  eqModes = (if key { EQ_MODE_KEY } else { 0 })
+    | (if mem { EQ_MODE_MEM } else { 0 })
   const r = eqRepFnBody(out, row)
-  eqKeyMode = saved
+  eqModes = saved
   return r
 }
 
-// Whether the `$eq` being written is in key mode (`gEqRepKey`), whose float leaves compare as
-// SameValueZero.
-let eqKeyMode = false
+// The modes of the `$eq` being written: key mode (`gEqRepKey`), whose float leaves compare as
+// SameValueZero, and member mode (`gEqRepMem`), whose values are held below a union member.
+let eqModes = 0
+const EQ_MODE_KEY = 1
+const EQ_MODE_MEM = 2
 
-// The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current mode.
+function eqKeyMode(): boolean { return (eqModes & EQ_MODE_KEY) != 0 }
+
+function eqMemMode(): boolean { return (eqModes & EQ_MODE_MEM) != 0 }
+
+// The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current modes.
 function eqChildFn(l: i32, r: i32): i32 {
-  return helpEqRepFnMode(l, r, eqKeyMode)
+  return helpEqRepFnMode(l, r, eqKeyMode(), eqMemMode())
+}
+
+// `eqPairPlan` of `a` and `b` where the `$eq` being written compares them.
+function eqModePlan(a: i32, b: i32): i32 {
+  return if eqMemMode() { eqMemberPlan(a, b) } else { eqPairPlan(a, b) }
 }
 
 // Whether numbers `va` and `vb` read at kind `w` differ: by `!=`, or not SameValueZero for a float
 // in key mode.
 function eqNumDiffer(va: Opnd, vb: Opnd, w: i32): Opnd {
-  if eqKeyMode && (w == 4 || w == 5) {
+  if eqKeyMode() && (w == 4 || w == 5) {
     return eqz(raw(I32(), "call", -1, [va, vb], helpKeyFn(KEY_OP_FEQ, w)))
   }
   return test("ne", va, vb)
@@ -2989,7 +3005,7 @@ function eqRepFnBody(out: u8[], row: i32): i32 {
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   set(n, field(a, wa, 1, I32()))
   yieldIf(test("ne", n, field(b, wb, 1, I32())), 0, i32(0))
-  if eqPairPlan(eqRepElem(la), eqRepElem(lb)) == 0 {
+  if eqModePlan(eqRepElem(la), eqRepElem(lb)) == 0 {
     // Elements that share no value: equal only when both are empty.
     set(o, instr(I32(), 0x45, [n]))
     put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
@@ -3028,10 +3044,12 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
   open()
   if sa == 1 { set(ta, field(a, uBoxIdx, 0, I32())) }
   if sb == 1 { set(tb, field(b, uBoxIdx, 0, I32())) }
+  const savedModes = eqModes
+  eqModes = eqModes | EQ_MODE_MEM
   for x in eqUnionArms(l) {
     for y in eqUnionArms(r) {
       const kx = eqArmKind(x)
-      if eqPairPlan(x, y) == 1 {
+      if eqMemberPlan(x, y) == 1 {
         const c = eqArmBoth(
           eqArmHolds(sa, a, ta, l, x),
           eqArmHolds(sb, b, tb, r, y),
@@ -3048,6 +3066,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
       }
     }
   }
+  eqModes = savedModes
   set(o, i32(0))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
   ret(o)
@@ -3146,7 +3165,7 @@ function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32, sa: i32, sb: i32): Opnd {
     const fi = if k == 7 { eqChildFn(eqRepList(x), eqRepList(y)) } else { eqChildFn(eqRepRec(x), eqRepRec(y)) }
     return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
-  if eqKeyMode && (k == 4 || k == 5) { return eqz(eqNumDiffer(va, vb, k)) }
+  if eqKeyMode() && (k == 4 || k == 5) { return eqz(eqNumDiffer(va, vb, k)) }
   return test("eq", va, vb)
 }
 
@@ -3427,7 +3446,7 @@ export function irAtomReadersRewrite(held: ByteChunk[]): i32 {
     const l = gEqRepL[row]
     const r = gEqRepR[row]
     if eqAtomStrPair(l, r) || eqAtomStrPair(r, l) {
-      const e = helpEqRepFnMode(l, r, gEqRepKey[row]) - gImports
+      const e = helpEqRepFnMode(l, r, gEqRepKey[row], gEqRepMem[row]) - gImports
       const rows = emitFnSpanStart.length
       const calls = dfeCallee.length
       const entry: u8[] = []
@@ -3508,7 +3527,7 @@ function eqPairSame(
   sa: OVar,
   sb: OVar,
 ) {
-  if eqPairPlan(ea, eb) == 0 {
+  if eqModePlan(ea, eb) == 0 {
     yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
     return 0
   }
@@ -3579,7 +3598,7 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
   yieldIf(test("or", isNull(a), isNull(b)), 0, i32(0))
   const ka = eqRecCands(ra)
   const kb = eqRecCands(rb)
-  const declared = eqShapeSame(ka[0], kb[0])
+  const declared = eqDeclaredMeet(ka, kb, !eqMemMode())
   if ka.length > 1 || kb.length > 1 {
     // Each side's shape, numbered by its index in `ka`, or `ka.length` for one `ka` lacks.
     const ca = local(I32(), 4)
@@ -4043,8 +4062,8 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   const sa = local(sn, 2)
   const sb = local(sn, 3)
   const o = local(I32(), -1)
-  const saved = eqKeyMode
-  eqKeyMode = true
+  const saved = eqModes
+  eqModes = eqModes | EQ_MODE_KEY
   open()
   eqPairSame(
     e,
@@ -4056,7 +4075,7 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   )
   set(o, i32(1))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
-  eqKeyMode = saved
+  eqModes = saved
   ret(o)
   return finish("__key_same__", out)
 }
