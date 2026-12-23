@@ -175,6 +175,8 @@ import {
   builtinMethodOn,
   builtinMethodRunsArgs,
   calleeNameOf,
+  isBuiltinMethodName,
+  memberCalleeFn,
   memberObjOf,
   memberOverloads,
   memberPropOf,
@@ -6345,6 +6347,13 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
     if kind < 0 { esNoteBinding(r, identDeclOf(n.callFn), false) }
   }
   const local = kind >= 0
+  if gcRunsField(r, n.callFn, recv, ix) {
+    esSetUnknown(r, "a call of a function value", ix)
+    return gcAdd(
+      c,
+      esUnbound(r, "it calls a function value" + esAtLine(ix), -1),
+    )
+  }
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
   if d >= 0 { return gcAdd(c, gcCallDecl(r, d, esCallArgs(n), ix)) }
   const over = gcOverloads(r, n.callFn, recv, ix)
@@ -6370,6 +6379,19 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   }
   esSetUnknown(r, "a call of a function value", ix)
   return gcAdd(c, esUnbound(r, "it calls a function value" + esAtLine(ix), -1))
+}
+
+// Whether member call `ix` of callee `cfIx`, on a receiver `recv` of open type, runs a function a
+// field holds in row `r`: the type the row binds has the field, or none is known and no `self`-function
+// or built-in method has the name.
+function gcRunsField(r: i32, cfIx: i32, recv: i32, ix: i32): boolean {
+  if recv < 0 || !esIsTyVar(recvTyOf(recv)) { return false }
+  const prop = memberPropOf(cfIx)
+  const rt = esShownTy(r, recvTyOf(recv))
+  if !esIsTyVar(rt) { return memberRungAt(ix, rt, prop) == MC_RUNG_FIELD }
+  return openOverloadRow(cfIx, ix) < 0
+    && !isBuiltinMethodName(prop)
+    && memberCalleeFn(cfIx, ix) < 0
 }
 
 // What member call `ix` of callee `cfIx` runs in row `r` when it picks an overload per instance
