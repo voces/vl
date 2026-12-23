@@ -142,6 +142,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   tyTestNamesMembers,
+  tyTestPartFit,
   tyTestPartly,
   unknownTyErr,
   voidStoreCheck,
@@ -182,6 +183,7 @@ import {
   mkMapTy,
   mkNullableTy,
   nomNameOfTy,
+  objFieldType,
   tvSlotSet,
   tyArrayElemIx,
   tyAt,
@@ -1082,7 +1084,35 @@ export function recPartFitArm(objTy: i32, chkTy: i32): i32 {
   if !(tyAt(chkTy) is TyObj) || !(ot is TyUnion || ot is TyNullable) {
     return -1
   }
-  return partFitArmOf(objTy, chkTy, false)
+  const arm = partFitArmOf(objTy, chkTy, false)
+  if arm < 0 || !recSameNames(arm, chkTy) { return arm }
+  // A minted check reads the arm out of the value once tested, so no other member may always pass
+  // that test.
+  for m in tyTestMembers(objTy) {
+    if m != arm && tyTestMemberFit(m, arm) == TT_COVERED { return -1 }
+  }
+  return if recFieldByTag(arm, chkTy) { -1 } else { arm }
+}
+
+// Whether record `chk` tests a field of `arm` at a union of several members one list of the field
+// fits in part: that test, asked of the field alone, answers by the list's tag.
+function recFieldByTag(arm: i32, chk: i32): boolean {
+  const at = tyAt(arm)
+  const ct = tyAt(chk)
+  if !(at is TyObj) || !(ct is TyObj) { return false }
+  let i = 0
+  while i < ct.objFieldNames.length {
+    const ft = ct.objFieldTypes[i]
+    if tyTestMembers(nonNullTy(ft)).length > 1 {
+      for m in tyTestMembers(objFieldType(at, ct.objFieldNames[i])) {
+        if tyArrayElemIx(m) >= 0 && tyTestMemberFit(m, ft) == TT_PARTLY {
+          return true
+        }
+      }
+    }
+    i = i + 1
+  }
+  return false
 }
 
 // The one member of union `objTy` a test of `chkTy` fits in part, by what it holds, where every
@@ -1112,12 +1142,12 @@ export function partFitArmOf(objTy: i32, chkTy: i32, coveredOk: boolean): i32 {
 }
 
 // Whether member `m` the test partly fits holds values a `chk` does not: a record by its arm set,
-// any other kind where it does not assign.
+// any other kind where it does not assign or holds a number that only a conversion delivers.
 function partFitOwes(m: i32, chk: i32): boolean {
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
     return isArmSetFit(chk, m) == TT_PARTLY
   }
-  return !assignable(m, chk)
+  return !assignable(m, chk) || tyTestPartFit(m, chk) != TT_COVERED
 }
 
 // The member the then arm of `x is chk` over union `cur` reads: the record arm a field test

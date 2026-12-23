@@ -85,7 +85,8 @@ map-only rule beside a list rule would be two producers of one fact.
    function of it. Every map and set type's key is coded before the emit passes
    (`compiler/check_ty_rep.vl:mapValKeyMintAll`), and a code minted later is an `emitFail`, so the
    union code bands above the integer-keyed monos are laid out at the final count; the helper rows
-   pair each kind's mono map with its Set, so no row depends on the count. Every switch on the key code is exhaustive and fails on a code it does not know,
+   (`compiler/map_shapes.vl:mapShapeRow`) are each kind's mono map and Set, then the value slots in
+   mint order, so a map laid out later moves no row. Every switch on the key code is exhaustive and fails on a code it does not know,
    never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
    `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
@@ -247,7 +248,8 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A map read's value that differs by
+call site: one operation helper per shape answers each. A helper called for another shape, or
+refused, because a map type was laid out after its row was numbered. A map read's value that differs by
 optimisation level or call site: one find and one entry read answer each.
 
 ## Status
