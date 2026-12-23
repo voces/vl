@@ -482,18 +482,45 @@ export function dgSpanEndTok(i: i32): i32 {
 // for a clean parse, so a caller that cares tests `P.diags.length` itself, as the driver's
 // `vcParseBlocked` does. The scan is O(diags × marks), both user-error counts.
 export function dgAllLossless(): boolean {
-  let i = 0
-  while i < P.diags.length {
-    let found = false
-    let k = 0
-    while k < pt.dgLossless.length {
-      if pt.dgLossless[k] == i { found = true }
-      k = k + 1
-    }
-    if !found { return false }
-    i = i + 1
+  for i in 0 until P.diags.length {
+    if !dgIsLossless(i) { return false }
   }
   return true
+}
+
+// `dgMarkLossless` for a recovery that dropped tokens: the check goes on, and a reader of what the
+// user wrote (lint, quick fixes, rename) asks `dgDropped` first.
+export function dgMarkDropped(i: i32) {
+  dgDropSet()
+  return dgMarkLossless(i)
+}
+
+export function dgDropSet() { pt.dgDrop = true }
+
+export function dgDropped(): boolean { return pt.dgDrop }
+
+// The token of the last diagnostic no recovery marked, which lost tokens, or -1.
+export function dgLossyTok(): i32 {
+  let k = pt.dgLossless.length - 1
+  for i in 0 until P.diags.length {
+    const d = P.diags.length - 1 - i
+    while k >= 0 && pt.dgLossless[k] > d { k = k - 1 }
+    if k < 0 || pt.dgLossless[k] != d { return P.diags[d].at }
+  }
+  return -1
+}
+
+// Records that a refused statement may have declared `name`.
+export function dgLose(name: string) { pt.dgLost.push(name) }
+
+// Whether `name` may have been declared by a statement the parse refused and skipped.
+export function dgLostName(name: string): boolean {
+  return strListHas(pt.dgLost, name)
+}
+
+// Whether parse diagnostic `i` is a lossless recovery's.
+export function dgIsLossless(i: i32): boolean {
+  return i32ListHas(pt.dgLossless, i)
 }
 
 // The in-place edits of the arena. The counts are monotone, so a reader (`driver.vl`'s parse
@@ -863,8 +890,11 @@ export function nodeEndOf(nodeIx: i32) {
 // apart again, so this records what the parser saw as a flat tree — `tsKind[i]` the kind,
 // `tsText[i]` the lexeme, children at `tsKids[tsKidStart[i], +tsKidCount[i])`. A spelling
 // tree, not a type: resolving `Box<i32>` needs an environment the parser cannot have.
-export const TS_NAME = 0    // a bare identifier or primitive name (`i32`, `Cat`, `T`)
-export const TS_APP = 1     // `Head<a, b>` — tsText = head, kids = the arguments
+export const TS_NAME = 0 // a bare identifier or primitive name (`i32`, `Cat`, `T`)
+export const TS_APP = 1  // `Head<a, b>` — tsText = head, kids = the arguments
+// The `TS_APP` head of `readonly` before a map, a set or an alias; its space keeps it from a
+// declared name.
+export const RO_MARK = "readonly "
 export const TS_ARR = 2     // `X[]` — one kid
 export const TS_UNION = 3   // `A | B | …` — two or more kids
 export const TS_ISECT = 4   // `A & B` — two or more kids
@@ -1151,6 +1181,9 @@ type ParseTables = {
   // diagnostics only when every one is in here. Sparse, since a dense column would need pushing
   // in lockstep by every `P.diags.push` in the tree.
   dgLossless: i32[],
+  dgDrop: boolean,
+  // The names a skipped statement may have declared: reads of them raise nothing.
+  dgLost: string[],
   // A parse diagnostic whose span runs past its anchor token: its `P.diags` index and the token
   // it ends at.
   dgSpanIdx: i32[],
@@ -1226,6 +1259,8 @@ function newParseTables(): ParseTables {
     aliasRootMap: Map(),
     aliasRootLen: -1,
     dgLossless: [],
+    dgDrop: false,
+    dgLost: [],
     dgSpanIdx: [],
     dgSpanTok: [],
     dgCodeIdx: [],
@@ -2230,6 +2265,7 @@ export function tsToName(ix: i32): string {
       inner = inner + tsToName(tsKidAt(ix, i))
       i = i + 1
     }
+    if k == TS_APP && tsTextAt(ix) == RO_MARK { return RO_MARK + inner }
     if k == TS_APP { return tsTextAt(ix) + "<" + inner + ">" }
     if k == TS_PAREN { return "(" + inner + ")" }
     if k == TS_OBJ { return "{" + inner + "}" }

@@ -129,6 +129,7 @@ import {
   P,
   Param,
   Paren,
+  RO_MARK,
   RetStmt,
   SHAPE_MATCH,
   SHAPE_TEST,
@@ -163,6 +164,7 @@ import {
   callHasTyArgs,
   callTyArgsOf,
   declNameTokOf,
+  dgLostName,
   fnNameIsLambda,
   hasNamedArgs,
   i32ToStr,
@@ -712,10 +714,12 @@ import {
   mkFuncTy,
   mkJoinNullableTy,
   mkLitTy,
+  mkMapOf,
   mkMapTy,
   mkNegTy,
   mkNullableTy,
   mkObjTy,
+  mkViewTy,
   nestParentOf,
   newBrandName,
   nhInnerOpen,
@@ -758,6 +762,7 @@ import {
   tyIsLitUnion,
   tyIsNulValueUnionBox,
   tyIsParamHole,
+  tyIxIsView,
   tyJoinMark,
   tyJoinMarked,
   tyJoinMinted,
@@ -916,11 +921,12 @@ import {
   nameIsBraceSpanEnds,
   nameIsMapSpanEnds,
   nameIsParenSpanEnds,
-  nameIsReadOnlyList,
+  nameIsView,
   parenEnclosesWhole,
-  roListInnerName,
+  roOperandMsg,
   tyTopIndexOf,
   tyTopLevelSplit,
+  viewInnerName,
 } from "./tyname"
 import {
   armLiteralBaseTy,
@@ -2782,6 +2788,8 @@ export function tErrPush(
     const lnote = crLostNote(msg, at)
     if lnote != "" { msg = msg + lnote }
   }
+  if msg == msg0 { msg = msg0 + crRows.hint }
+  crRows.hint = ""
   // A demand re-asked at a pin away from the delivery it came through names that delivery.
   if cvNow >= 0 && at != cvNow { msg = msg + cvViaNote(cvNow) }
   if code == "" && zeroBytesFixIx.length > 0 && i32ListHas(zeroBytesFixIx, at) {
@@ -2820,6 +2828,9 @@ export function tErrPush(
   )
   return 0
 }
+
+// Adds `note` to the next diagnostic raised, unless a note on what ended a narrowing explains it.
+export function hintNext(note: string) { crRows.hint = note }
 
 // ── small numeric / string helpers (no union narrowing) ──────────────────────
 
@@ -4796,6 +4807,16 @@ export function tsLeafTy(name: string) {
   return builtinCtorTyLeafFail(name)
 }
 
+// The view `readonly` makes of `t`, a list, a map or a set spelled `spelled`; refused before any
+// other type.
+function readonlyTy(t: i32, spelled: string): i32 {
+  if t < 0 || t == TY_ERR { return t }
+  const v = mkViewTy(t)
+  if v >= 0 { return v }
+  tErr(roOperandMsg(spelled, tyToStr(t)), annotDiagAt)
+  return TY_ERR
+}
+
 // `Map<K, V>` is the map type `{[K]: V}`, a long spelling of it. `Set<T>` is its own type, the
 // set flavor (`mSet` 1) over the same rep, so both lower through the index signature
 // (`builtinCollSpelling`). Arguments come from the spelling tree when `appIx` has one, else
@@ -4846,6 +4867,7 @@ function builtinCollAppTy(head: string, inner: string, appIx: i32) {
 export function unknownTyErr(name: string, tail: string, at: i32) {
   let part = unkTyPart
   if part.length == 0 { part = name }
+  if dgLostName(demangleName(part)) { return 0 }
   if unkTyClash.length == 0 && nameIsBareIdent(part) && !isAmbientTyName(part) {
     const from = ufcsModOfNode(at)
     const specs = mimpSpecsFor(part, from, -1)
@@ -5722,6 +5744,9 @@ function tsToTyReal(ix: i32) {
   // A generic alias application `Box<i32>` / `Pair<i32,string>` — substitute the
   // arguments into the declared body. The head is the identifier the parser read,
   // never a slice of a rendered name.
+  if k == TS_APP && tsTextAt(ix) == RO_MARK {
+    return readonlyTy(tsToTy(tsKidAt(ix, 0)), tsToName(tsKidAt(ix, 0)))
+  }
   if k == TS_APP { return applyGenAliasArgs(tsTextAt(ix), "", ix) }
   // `TS_NAME` (a bare identifier), and `TS_ERR`, whose `""` text falls through
   // every leaf rung to -1 exactly as `nameToTy("")` does.
@@ -5776,15 +5801,10 @@ function nameToTyReal(name: string) {
   if subWordTyOfName(name) >= 0 { return storageTyLeafFail(name) }
   const pv = primTyOfName(name)
   if pv >= 0 { return pv }
-  // `readonly T[]` — the view's marker prefixes the whole list spelling, so it is stripped
-  // here and the list under it resolves through the array arm below. A marker over anything
-  // but a list resolves to nothing: there is no read-only view of a scalar or a map.
-  if nameIsReadOnlyList(name) {
-    const listIx = nameToTy(roListInnerName(name))
-    if listIx < 0 { return -1 }
-    const lt = tyAt(listIx)
-    if lt is TyArray { return mkArrayViewTy(tyElemOf(lt)) }
-    return -1
+  // `readonly T[]`, `readonly {[K]:V}`: the view's marker prefixes the whole container spelling.
+  if nameIsView(name) {
+    const inner = viewInnerName(name)
+    return readonlyTy(nameToTy(inner), inner)
   }
   // An array type `T[]`: the parser appends a literal `[]` per array suffix to the type
   // name (`i32[]`, `Tok[]`, `i32[][]`). Strip one suffix and wrap the element. Not
@@ -6347,6 +6367,8 @@ function assignableGo(src: i32, dst: i32) {
         // A set and a map are distinct types, neither assignable to the other, and a set is
         // invariant in its element. A bare `Map()`/`Set()` (holes, `-1`) fits its own flavor.
         if sTail.mSet != d.mSet { return false }
+        // A view never satisfies a map or set that may be written, as for a list.
+        if sTail.mRead == 1 && d.mRead == 0 { return false }
         if d.mSet == 1 {
           return assignableOrOpen(tyKeyOf(sTail), tyKeyOf(d))
             && assignableOrOpen(tyKeyOf(d), tyKeyOf(sTail))
@@ -11195,7 +11217,7 @@ function holeFnRetSubstAt(ty: i32, hN: string[], hT: i32[], depth: i32): i32 {
     const k = holeFnRetSubstAt(tyKeyOf(t), hN, hT, depth + 1)
     const v = holeFnRetSubstAt(tyValOf(t), hN, hT, depth + 1)
     if k == tyKeyOf(t) && v == tyValOf(t) { return ty }
-    return mkMapTy(k, v, t.mSet)
+    return mkMapOf(t, k, v)
   }
   if t is TyObj {
     const fs: i32[] = []
@@ -15487,7 +15509,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   } else if t is TyMap {
     const k2 = substTyDeep(tyKeyOf(t), bNames, bTys)
     const v2 = substTyDeep(tyValOf(t), bNames, bTys)
-    if k2 != tyKeyOf(t) || v2 != tyValOf(t) { res = mkMapTy(k2, v2, t.mSet) }
+    if k2 != tyKeyOf(t) || v2 != tyValOf(t) { res = mkMapOf(t, k2, v2) }
   } else if t is TyNeg {
     const g2 = substTyDeep(t.negTy, bNames, bTys)
     if g2 != t.negTy { res = mkNegTy(g2) }
@@ -15978,14 +16000,7 @@ export function ufcsSelfAccepts(name: string, fnTy: i32, recvTy: i32): boolean {
 export function substSelfTy(p0: i32, bNames: string[], bTys: i32[]): i32 {
   const sub = substTyDeep(p0, bNames, bTys)
   if sub == p0 || p0 < 0 || sub < 0 { return sub }
-  const pt = tyAt(p0)
-  const st = tyAt(sub)
-  if pt is TyArray {
-    if st is TyArray {
-      if pt.aRead == 1 && st.aRead == 0 { return mkArrayViewTy(tyElemOf(st)) }
-    }
-  }
-  return sub
+  return if tyIxIsView(p0) { mkViewTy(sub) } else { sub }
 }
 
 // Resolves a call's explicit type-argument nodes in the call's own scope, banking each type
@@ -16658,7 +16673,10 @@ function fillUnionDeclMembers(
       // A union member is a parser spelling, banked on this declaration node in member
       // order (`setUdTs`) — resolves the tree via `annotResolve`, the shared ladder every
       // positioned annotation and the `is` test already climb, not the concatenated name.
+      const anchor = annotDiagAt
+      annotDiagAtSet(sx)
       let m = annotResolve(variants[vi], udTsRootAt(sx, vi))
+      annotDiagAtSet(anchor)
       // A member blocked by a declaration cycle falls back to its placeholder
       // rather than being dropped: `annotResolve` answers -1 while the fill is still in
       // progress, and dropping the arm silently narrowed the declared union to a type
@@ -16987,7 +17005,7 @@ function widenLitTyGo(ty: i32, depth: i32): i32 {
       const wk = widenLitTyGo(tyKeyOf(t), depth - 1)
       const wv = widenLitTyGo(tyValOf(t), depth - 1)
       if wk == tyKeyOf(t) && wv == tyValOf(t) { return ty }
-      return mkMapTy(wk, wv, t.mSet)
+      return mkMapOf(t, wk, wv)
     }
     TyPrim => {
       return ty
@@ -17144,11 +17162,7 @@ function storageNormGo(
     TyMap => {
       const wk = storageNormGo(tyKeyOf(t), depth - 1, false, param)
       const wv = storageNormGo(tyValOf(t), depth - 1, false, param)
-      if wk == tyKeyOf(t) && wv == tyValOf(t) {
-        ty
-      } else {
-        mkMapTy(wk, wv, t.mSet)
-      }
+      if wk == tyKeyOf(t) && wv == tyValOf(t) { ty } else { mkMapOf(t, wk, wv) }
     }
     TyObj | TyPrim | TyErr | TyVar | TyNeg => ty
   }

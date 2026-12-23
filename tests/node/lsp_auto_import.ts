@@ -9,13 +9,15 @@
 
 import { test } from "node:test";
 import { file, seedChecker } from "./support/lsp.ts";
-import { SEED_SKIP } from "./support/vl.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   importInsertionEdit,
   stdAutoImportCompletions,
   type StdExportCandidate,
 } from "../../lsp/src/typeFeatures.ts";
+import { type StdSurfaceCache, stdExportSurfaces } from "../../lsp/src/editorText.ts";
 import { makeWorkspaceReader } from "../../lsp/src/moduleGraph.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 
 const assert = (cond: boolean, msg: string): void => {
@@ -268,4 +270,20 @@ test("auto-import: a file importing std:args is offered Utf8Error from std:args"
     join.description === "std:str",
     `the declaring module; got ${join.description}`,
   );
+});
+
+test("std surfaces: a std module's types return once the module it imports parses again", { skip: SEED_SKIP }, async () => {
+  const checker = loadWasmChecker(COMPILER, () => {}, () => "/w/std")!;
+  const cache: StdSurfaceCache = new Map();
+  let utf8 = "function (";
+  const onDisk = (path: string) => path === "/w/std/utf8.vl" ? utf8 : undefined;
+  const read = makeWorkspaceReader({ get: () => undefined }, onDisk, () => "/w/std");
+  const getEnv = async () =>
+    (await stdExportSurfaces(checker, read, read, cache)).get("std:env")!.find((e) => e.name === "getEnv")!.detail;
+  const broken = await getEnv();
+  assert(broken === undefined, `std:env has no types over a broken import; got ${broken}`);
+  utf8 = STD_SOURCES["std:utf8"];
+  checker.bumpReaderGeneration();
+  const mended = await getEnv();
+  assert(mended?.includes("IoError") === true, `std:env's types follow its import; got ${mended}`);
 });

@@ -16,6 +16,7 @@ import {
   parseI64Pair,
 } from "./emit_bignum"
 import {
+  RO_MARK,
   TS_APP,
   TS_ARR,
   TS_FIELD,
@@ -136,10 +137,10 @@ export type TyNullable = { nInner: i32, nJoin: i32 }
 export type TyArray = { aElem: i32, aRead: i32 }
 
 // A string-keyed map `{[K]: V}` or a set over it: key and value type-arena indices (`-1`
-// for the holes of a bare `Map()`/`Set()`, pinned by the binding annotation or the first
-// `.set`/`.add`). `mSet` is 1 for the set flavor, which is internally a boolean-valued map
-// but exposes only `.add`/`.has`/`.delete`/`.length`/`.values()`.
-export type TyMap = { mKey: i32, mVal: i32, mSet: i32 }
+// for the holes of a bare `Map()`/`Set()`, pinned by the binding annotation or the first store).
+// `mSet` is 1 for the set flavor, internally a boolean-valued map; `mRead` is 1 for the read-only
+// view `readonly {[K]: V}` or `readonly Set<K>`, stored as the map is.
+export type TyMap = { mKey: i32, mVal: i32, mSet: i32, mRead: i32 }
 
 // A type parameter (`T` in `id<T>`) or an inference hole (`tvKind`): opaque inside its body, bound
 // per call to its argument's type. `(tvBinder, tvIdx)` is the declaration slot it names, -1 for a
@@ -1054,12 +1055,11 @@ function arrElemRender(el: string, elTy: i32, elAtoms: i32): string {
   return el + "[]"
 }
 
-// Is arena index `ix` a `readonly T[]` view? Total in `ix`, like `tyIxIsFunc`.
+// Is arena index `ix` a `readonly` list, map or set? Total in `ix`, like `tyIxIsFunc`.
 export function tyIxIsView(ix: i32): boolean {
   if ix < 0 || ix >= T.tys.length { return false }
   const t = tyAt(ix)
-  if t is TyArray { return t.aRead == 1 }
-  return false
+  return t is TyArray && t.aRead == 1 || t is TyMap && t.mRead == 1
 }
 
 // Is arena index `ix` a function type? Total in `ix`, and that is the whole reason it exists: `-1`
@@ -1359,16 +1359,17 @@ function tyToStrArray(t: TyArray, nominal: boolean): string {
 // A map's render, `{[K]: V}`, or a set's `Set<K>`; one atom.
 function tyToStrMap(t: TyMap, nominal: boolean): string {
   const mk = tyToStrAt(tyKeyOf(t), nominal)
+  const ro = if t.mRead == 1 { "readonly " } else { "" }
   // A set is its own type and reads as one in every render, so no name the emitter keys by
   // folds it into its boolean map.
   if t.mSet == 1 {
     tyStrAtoms = 1
-    return "Set<" + mk + ">"
+    return ro + "Set<" + mk + ">"
   }
   const mv = tyToStrAt(tyValOf(t), nominal)
   // The key/value separators sit inside the braces — one atom.
   tyStrAtoms = 1
-  return "{[" + mk + "]: " + mv + "}"
+  return ro + "{[" + mk + "]: " + mv + "}"
 }
 
 // The spelling tree of `tyToStr(ix)`: the tree `parseType` builds from that render, built from
@@ -1447,11 +1448,11 @@ function tyTsBody(ix: i32): i32 {
     TyMap => {
       const k = tyTsGo(tyKeyOf(t))
       if k < 0 { return -1 }
-      if t.mSet == 1 { return tsMkKids(TS_APP, "Set", [k]) }
+      if t.mSet == 1 { return tyTsReadonly(t, tsMkKids(TS_APP, "Set", [k])) }
       if tsKindAt(k) != TS_NAME { return -1 }
       const v = tyTsGo(tyValOf(t))
       if v < 0 { return -1 }
-      return tsMkKids(TS_MAP, tsTextAt(k), [v])
+      return tyTsReadonly(t, tsMkKids(TS_MAP, tsTextAt(k), [v]))
     }
     TyVar => {
       if tvShowsBlank(t.tvName) { return tsLeaf(TS_NAME, "_") }
@@ -1524,6 +1525,11 @@ function tyTsArray(t: TyArray): i32 {
   }
   const ro = if t.aRead == 1 { "readonly" } else { "" }
   return tsMkKids(TS_ARR, ro, [el])
+}
+
+// Tree `k` of map `t`, under its `readonly` marker where `t` is a view.
+function tyTsReadonly(t: TyMap, k: i32): i32 {
+  return if t.mRead == 1 { tsMkKids(TS_APP, RO_MARK, [k]) } else { k }
 }
 
 // Tree `k` of type `ty`, grouped when `ty` is a function type, which a bare `|` or `[]` after
@@ -1876,7 +1882,7 @@ function tyEqGo(a: i32, b: i32) {
     }
     TyMap => {
       if tb is TyMap {
-        if ta.mSet != tb.mSet { return false }
+        if ta.mSet != tb.mSet || ta.mRead != tb.mRead { return false }
         if (
           tyEqCellsExact
           && (tyKeyOpen(ta) || tyValOpen(ta) || tyKeyOpen(tb) || tyValOpen(tb))
@@ -3436,26 +3442,26 @@ function tyHoldsObjDeepIn(ty: i32, seen: i32[]): boolean {
   }
 }
 
-// Does `ty` hold a list anywhere a store could reach one?
-export function tyContainsList(ty: i32): boolean {
+// Does `ty` hold a list, a map or a set anywhere a store could reach one?
+export function tyContainsColl(ty: i32): boolean {
   const seen: i32[] = []
-  return tyContainsListIn(ty, seen)
+  return tyContainsCollIn(ty, seen)
 }
 
-function tyContainsListIn(ty: i32, seen: i32[]): boolean {
+function tyContainsCollIn(ty: i32, seen: i32[]): boolean {
   if ty < 0 || ty >= T.tys.length || !tyWalkEnter(ty, seen) { return false }
   const t = tyAt(ty)
   match t {
-    TyArray => {
+    TyArray | TyMap => {
       return true
     }
     TyNullable => {
-      return tyContainsListIn(t.nInner, seen)
+      return tyContainsCollIn(t.nInner, seen)
     }
     TyUnion => {
       let i = 0
       while i < t.uMembers.length {
-        if tyContainsListIn(t.uMembers[i], seen) { return true }
+        if tyContainsCollIn(t.uMembers[i], seen) { return true }
         i = i + 1
       }
       return false
@@ -3463,14 +3469,10 @@ function tyContainsListIn(ty: i32, seen: i32[]): boolean {
     TyObj => {
       let i = 0
       while i < t.objFieldTypes.length {
-        if tyContainsListIn(t.objFieldTypes[i], seen) { return true }
+        if tyContainsCollIn(t.objFieldTypes[i], seen) { return true }
         i = i + 1
       }
       return false
-    }
-    TyMap => {
-      return tyContainsListIn(tyKeyOf(t), seen)
-        || tyContainsListIn(tyValOf(t), seen)
     }
     TyPrim | TyErr | TyFunc | TyVar | TyLit | TyNeg => {
       return false
@@ -5616,6 +5618,8 @@ function tyInternKeyNow(ix: i32): string {
         + i32ToStr(t.mVal)
         + "/"
         + i32ToStr(t.mSet)
+        + "/"
+        + i32ToStr(t.mRead)
     }
     TyNeg => {
       return "G" + i32ToStr(t.negTy)
@@ -5643,6 +5647,23 @@ export function mapIndexReadTy(mapTy: i32, tpl: i32, slot: i32): i32 {
   return if tyAt(tpl) is TyNullable && !(tyAt(slot) is TyNullable) { mkNullableTy(slot) } else { slot }
 }
 
+// The read-only view of list, map or set `ty`; -1 where `ty` is none of them.
+export function mkViewTy(ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return -1 }
+  const t = tyAt(ty)
+  if t is TyArray { return mkArrayViewTy(tyElemOf(t)) }
+  return if t is TyMap { mkMapRow(tyKeyOf(t), tyValOf(t), t.mSet, 1) } else { -1 }
+}
+
+// The list or map `ty` views (a `readonly T[]` gives `T[]`), else `ty`, so a hint
+// naming a source's declaration never proposes a view the source is then written through.
+export function listMutableTwin(ty: i32): i32 {
+  const t = tyAt(ty)
+  if !tyIxIsView(ty) { return ty }
+  if t is TyArray { return mkArrayTy(tyElemOf(t)) }
+  return if t is TyMap { mkMapTy(tyKeyOf(t), tyValOf(t), t.mSet) } else { ty }
+}
+
 // The read-only view over the same element (`readonly T[]`). A sibling constructor rather
 // than a flag on `mkArrayTy`, so every existing mint stays a mutable list by construction.
 export function mkArrayViewTy(elem: i32) { return mkListRow(elem, 1) }
@@ -5650,16 +5671,33 @@ export function mkArrayViewTy(elem: i32) { return mkListRow(elem, 1) }
 // A map of `key` to `val`, or a Set of `key` (`isSet` 1), whose value is `boolean` whatever `val`
 // says: a Set's value is no slot to open or pin.
 export function mkMapTy(key: i32, val: i32, isSet: i32) {
+  return mkMapRow(key, val, isSet, 0)
+}
+
+// Map or set `t` at another key and value, `readonly` where `t` is.
+export function mkMapOf(t: TyMap, key: i32, val: i32): i32 {
+  return mkMapRow(key, val, t.mSet, t.mRead)
+}
+
+// A map or set row, read-only when `read` is 1; interned unless a writer can change it in place.
+function mkMapRow(key: i32, val: i32, isSet: i32, read: i32): i32 {
   tyMapMinted = true
   const k = openChild(strLitAsSet(key))
   const v = if isSet != 0 { TY_BOOL } else { openChild(strLitAsSet(val)) }
-  const t: Ty = { mKey: k, mVal: v, mSet: isSet }
+  const t: Ty = { mKey: k, mVal: v, mSet: isSet, mRead: read }
   // An open key or value that is no hole is pinned by writing the field.
   if k < 0 || v < 0 { return addTy(t) }
   // A later store joins its function set into the value in place.
   if tyMayHoldFn(v) { return addTy(t) }
   return tyInternRow(
-    "M" + i32ToStr(k) + "," + i32ToStr(v) + "/" + i32ToStr(isSet),
+    "M"
+      + i32ToStr(k)
+      + ","
+      + i32ToStr(v)
+      + "/"
+      + i32ToStr(isSet)
+      + "/"
+      + i32ToStr(read),
     t,
   )
 }
