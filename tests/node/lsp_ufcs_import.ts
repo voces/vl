@@ -18,18 +18,15 @@
 // at the raise, and the answer rides the diagnostic's `data.modules` — one field
 // per candidate, spelled as a specifier this file can write.
 //
-// Seed-gated (loads the real `build/vl-compiler.wasm`); the pure helpers
-// (`ufcsProbeSource` / `ufcsCompletions` / `ufcsMissingImportAt` /
-// `ufcsImportModules` / `ufcsImportFixes`) run unconditionally.
 //   node --test tests/node/lsp_ufcs_import.ts
 
 import { test } from "node:test";
-import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { file, seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 import {
   importInsertionEdit,
   importSpecifierForKey,
   UFCS_PROBE_PROP,
-  type UfcsCandidate,
   ufcsCompletions,
   ufcsProbeSource,
 } from "../../lsp/src/typeFeatures.ts";
@@ -38,15 +35,12 @@ import {
   ufcsImportModules,
   ufcsMissingImportAt,
 } from "../../lsp/src/codeActions.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import type { WasmUfcsCandidate } from "../../lsp/src/wasmChecker.ts";
 import { makeWorkspaceReader } from "../../lsp/src/moduleGraph.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 
-// The compiler's resolver, which an import edit's specifier is checked against
-// (`WasmChecker.resolveSpecifier`); these helpers need a seed for it.
-const resolveSeed = SEED_SKIP ? undefined : loadWasmChecker(COMPILER, () => {});
-const resolve = (spec: string, from: string): string =>
-  resolveSeed?.resolveSpecifier(spec, from) ?? "";
+// The compiler's resolver, which an import edit's specifier is checked against.
+const resolve = (spec: string, from: string): string => seedChecker().resolveSpecifier(spec, from);
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
@@ -54,20 +48,20 @@ const assert = (cond: boolean, msg: string): void => {
 
 // ---- pure: the probe source --------------------------------------------------
 
-test("ufcs probe: inserts the probe property at the cursor", () => {
+test("ufcs probe: inserts the probe property at the cursor", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1 + 2).\n';
-  const p = ufcsProbeSource(src, [], { line: 2, character: 14 });
+  const p = ufcsProbeSource(src, file(src).imports, [], { line: 2, character: 14 });
   assert(p.lineOffset === 0, `no probe modules, no offset; got ${p.lineOffset}`);
   const want = `import { expect } from "std:test"\n\nexpect(1 + 2).${UFCS_PROBE_PROP}\n`;
   assert(p.source === want, `probe prop at the cursor; got ${JSON.stringify(p.source)}`);
 });
 
-test("ufcs probe: one aliased import per un-imported module, cursor shifts by that many lines", () => {
+test("ufcs probe: one aliased import per un-imported module, cursor shifts by that many lines", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).\n';
-  const p = ufcsProbeSource(src, [
+  const p = ufcsProbeSource(src, file(src).imports, [
     { key: "std:str", anyExport: "trim" },
     { key: "std:fmt", anyExport: "toString" },
-  ]);
+  ], { line: 2, character: 10 });
   assert(p.lineOffset === 2, `two fresh modules; got ${p.lineOffset}`);
   assert(
     p.source.startsWith(
@@ -78,16 +72,16 @@ test("ufcs probe: one aliased import per un-imported module, cursor shifts by th
   );
 });
 
-test("ufcs probe: a module the file already imports is not probed again", () => {
+test("ufcs probe: a module the file already imports is not probed again", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).\n';
-  const p = ufcsProbeSource(src, [{ key: "std:test", anyExport: "it" }]);
+  const p = ufcsProbeSource(src, file(src).imports, [{ key: "std:test", anyExport: "it" }], { line: 2, character: 10 });
   assert(p.lineOffset === 0, `already imported; got ${p.lineOffset}`);
-  assert(p.source === src, "source must be untouched");
+  assert(p.source === src.replace("(1).", `(1).${UFCS_PROBE_PROP}`), "only the probe property is added");
 });
 
 // ---- pure: candidates -> completion items ------------------------------------
 
-const cand = (name: string, moduleKey: string, detail = "() => void"): UfcsCandidate => ({
+const cand = (name: string, moduleKey: string, detail = "() => void"): WasmUfcsCandidate => ({
   name,
   detail,
   moduleKey,
@@ -95,7 +89,7 @@ const cand = (name: string, moduleKey: string, detail = "() => void"): UfcsCandi
 
 test("ufcs completions: an un-imported method carries its module and an import edit", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it } from "std:test"\n\nit("x", () => {})\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
   assert(items.length === 1, `one item; got ${items.length}`);
   assert(items[0].kind === "function", `a method is a function; got ${items[0].kind}`);
   assert(items[0].description === "std:test", `module in the detail; got ${items[0].description}`);
@@ -109,7 +103,7 @@ test("ufcs completions: an un-imported method carries its module and an import e
 
 test("ufcs completions: a name already imported gets NO edit", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it, toEqual } from "std:test"\n\nit("x", () => {})\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
   assert(items.length === 1, `still offered; got ${items.length}`);
   assert(
     items[0].extraEdits === undefined,
@@ -121,7 +115,7 @@ test("ufcs completions: a method declared in THIS file gets no edit and no modul
   const src = "type Box = { n: i32 }\n\nfunction twice(self: Box): i32 { return self.n * 2 }\n";
   // The entry's own decls come back with the entry key, or "" in a single-file check.
   for (const key of ["/proj/main.vl", ""]) {
-    const items = ufcsCompletions(src, "/proj/main.vl", [cand("twice", key)], () => false, resolve);
+    const items = ufcsCompletions(file(src), "/proj/main.vl", [cand("twice", key)], () => false, resolve);
     assert(items.length === 1, `offered; got ${items.length}`);
     assert(items[0].extraEdits === undefined, `local needs no import (key ${JSON.stringify(key)})`);
     assert(items[0].description === undefined, `local needs no module label (key ${JSON.stringify(key)})`);
@@ -130,14 +124,14 @@ test("ufcs completions: a method declared in THIS file gets no edit and no modul
 
 test("ufcs completions: a FIELD of the same name wins — the free function is dropped", { skip: SEED_SKIP }, () => {
   const src = 'import { area } from "./shapes"\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("area", "./other")], (n) => n === "area", resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", [cand("area", "./other")], (n) => n === "area", resolve);
   assert(items.length === 0, `field precedence; got ${JSON.stringify(items)}`);
 });
 
 test("ufcs completions: two modules exporting one name are two items", { skip: SEED_SKIP }, () => {
   const src = "const c = 1\n";
   const items = ufcsCompletions(
-    src,
+    file(src),
     "/proj/main.vl",
     [cand("area", "/proj/a.vl"), cand("area", "/proj/b.vl")],
     () => false,
@@ -154,7 +148,7 @@ test("ufcs completions: two modules exporting one name are two items", { skip: S
 
 test("specifier: a std key is its own specifier", { skip: SEED_SKIP }, () => {
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "std:test", resolve) === "std:test",
+    importSpecifierForKey([], "/proj/main.vl", "std:test", resolve) === "std:test",
     "std keys are verbatim",
   );
 });
@@ -162,39 +156,39 @@ test("specifier: a std key is its own specifier", { skip: SEED_SKIP }, () => {
 test("specifier: the file's own spelling wins over a derived one", { skip: SEED_SKIP }, () => {
   const src = 'import { Circle } from "./shapes"\n';
   assert(
-    importSpecifierForKey(src, "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
+    importSpecifierForKey(file(src).imports, "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
     "reuse the statement the edit will merge into",
   );
   const nested = 'import { Circle } from "../../lib/shapes"\n';
   assert(
-    importSpecifierForKey(nested, "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
+    importSpecifierForKey(file(nested).imports, "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
     "an author's `../` spelling is kept",
   );
 });
 
 test("specifier: derived relative to the entry when the file has no such import", { skip: SEED_SKIP }, () => {
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
+    importSpecifierForKey([], "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
     "sibling module",
   );
   assert(
-    importSpecifierForKey("", "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
+    importSpecifierForKey([], "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
     "one directory up",
   );
 });
 
 test("specifier: unspellable keys yield \"\" and are never offered", { skip: SEED_SKIP }, () => {
-  assert(importSpecifierForKey("", "/proj/main.vl", "", resolve) === "", "no module");
+  assert(importSpecifierForKey([], "/proj/main.vl", "", resolve) === "", "no module");
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/proj/main.vl", resolve) === "",
+    importSpecifierForKey([], "/proj/main.vl", "/proj/main.vl", resolve) === "",
     "the entry itself needs no import",
   );
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/elsewhere/x.vl", resolve) === "",
+    importSpecifierForKey([], "/proj/main.vl", "/elsewhere/x.vl", resolve) === "",
     "no shared root is left unspelt rather than guessed",
   );
   const src = "const c = 1\n";
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("f", "/elsewhere/x.vl")], () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", [cand("f", "/elsewhere/x.vl")], () => false, resolve);
   assert(items.length === 0, `an unspellable module is dropped; got ${JSON.stringify(items)}`);
 });
 
@@ -212,7 +206,7 @@ const noFieldDiag = (source: string, name: string, line: number) => {
   };
 };
 
-test("quick-fix: the member name is read from the diagnostic's RANGE, not its sentence", () => {
+test("quick-fix: the member name is read from the diagnostic's RANGE, not its sentence", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it } from "std:test"\n\nexpect(1 + 2).toEqual(3)\n';
   assert(
     ufcsMissingImportAt(src, {
@@ -223,13 +217,13 @@ test("quick-fix: the member name is read from the diagnostic's RANGE, not its se
   );
 });
 
-test("quick-fix: keys on the stable code when the diagnostic carries one", () => {
+test("quick-fix: keys on the stable code when the diagnostic carries one", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const d = { ...noFieldDiag(src, "toEqual", 2), code: "ufcs-not-imported", message: "anything at all" };
   assert(ufcsMissingImportAt(src, d) === "toEqual", "the code alone identifies it");
 });
 
-test("quick-fix: an unrelated diagnostic is not one of ours", () => {
+test("quick-fix: an unrelated diagnostic is not one of ours", { skip: SEED_SKIP }, () => {
   const src = "let x = 1\n";
   const d = {
     source: "vl",
@@ -243,7 +237,7 @@ test("quick-fix: an unrelated diagnostic is not one of ours", () => {
 
 // ---- the candidate modules come from `data`, never from a parsed code --------
 
-test("quick-fix: the candidate modules are the diagnostic's own `data.modules`", () => {
+test("quick-fix: the candidate modules are the diagnostic's own `data.modules`", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const d = {
     ...noFieldDiag(src, "toEqual", 2),
@@ -256,7 +250,7 @@ test("quick-fix: the candidate modules are the diagnostic's own `data.modules`",
   );
 });
 
-test("quick-fix: TWO candidate modules come back in wire order", () => {
+test("quick-fix: TWO candidate modules come back in wire order", { skip: SEED_SKIP }, () => {
   const src = 'import { A } from "./a"\nimport { B } from "./b"\n\nx.area()\n';
   const d = {
     ...noFieldDiag(src, "area", 3),
@@ -272,7 +266,7 @@ test("quick-fix: TWO candidate modules come back in wire order", () => {
 // `Diagnostic.data` is LSP 3.16 and a client is NOT obliged to round-trip it. The
 // server's own cache always has it, so the reader falls back to the identically
 // coded, identically anchored cached twin rather than silently offering nothing.
-test("quick-fix: a client that dropped `data` is covered by the server's cache", () => {
+test("quick-fix: a client that dropped `data` is covered by the server's cache", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const stripped = { ...noFieldDiag(src, "toEqual", 2), code: "ufcs-not-imported" };
   const cached = {
@@ -298,7 +292,7 @@ test("quick-fix: a client that dropped `data` is covered by the server's cache",
 // A payload that is not the shape we wrote — a client that mangled it, a seed
 // that changed the format — yields NOTHING, not a partial read. A wrong import is
 // worse than the sentence the reader already has.
-test("quick-fix: a malformed `data` offers no modules", () => {
+test("quick-fix: a malformed `data` offers no modules", { skip: SEED_SKIP }, () => {
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const base = { ...noFieldDiag(src, "toEqual", 2), code: "ufcs-not-imported" };
   const bad: unknown[] = [null, "std:test", { modules: "std:test" }, { modules: [1, 2] }, {}];
@@ -310,7 +304,7 @@ test("quick-fix: a malformed `data` offers no modules", () => {
   }
 });
 
-test("quick-fix: a packed code is not the missing-import diagnostic", () => {
+test("quick-fix: a packed code is not the missing-import diagnostic", { skip: SEED_SKIP }, () => {
   // The fix keys on equality, so a packed code does not identify it.
   const src = 'import { expect } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const packed = {
@@ -323,13 +317,12 @@ test("quick-fix: a packed code is not the missing-import diagnostic", () => {
   );
 });
 
-test("quick-fix: one action per candidate module, titled with the module", () => {
+test("quick-fix: one action per candidate module, titled with the module", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it } from "std:test"\n\nexpect(1).toEqual(3)\n';
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     "toEqual",
     ["std:test"],
-    (s, key, name) => importInsertionEdit(s, key, name),
   );
   assert(fixes.length === 1, `one candidate; got ${fixes.length}`);
   assert(
@@ -343,13 +336,12 @@ test("quick-fix: one action per candidate module, titled with the module", () =>
   );
 });
 
-test("quick-fix: two candidate modules yield two actions and no preferred one", () => {
+test("quick-fix: two candidate modules yield two actions and no preferred one", { skip: SEED_SKIP }, () => {
   const src = 'import { A } from "./a"\nimport { B } from "./b"\n\nx.area()\n';
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     "area",
     ["./a", "./b"],
-    (s, key, name) => importInsertionEdit(s, key, name),
   );
   assert(fixes.length === 2, `two candidates; got ${fixes.length}`);
   assert(fixes.every((f) => f.isPreferred === undefined), "no default when the author must pick");
@@ -357,33 +349,29 @@ test("quick-fix: two candidate modules yield two actions and no preferred one", 
 
 // ---- seed-backed: the real checker query -------------------------------------
 
-const SEED = COMPILER;
-const seedExists = !SEED_SKIP;
-const ignore = !seedExists;
-
 const checkerAndReader = (extra?: (key: string) => string | undefined) => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = seedChecker();
   const base = makeWorkspaceReader({ get: () => undefined }, () => undefined, () => undefined);
   const read = (key: string) => extra?.(key) ?? base(key);
   return { checker, read };
 };
 
 // The probe modules the server assembles, off each std module's own surface.
-const stdProbeModules = (checker: ReturnType<typeof loadWasmChecker>) => {
+const stdProbeModules = (checker: ReturnType<typeof seedChecker>) => {
   const out: { key: string; anyExport: string }[] = [];
   for (const key of Object.keys(STD_SOURCES)) {
-    const exports = checker!.moduleSurface(STD_SOURCES[key], key).exports;
+    const exports = checker.moduleSurface(STD_SOURCES[key], key).exports;
     if (exports.length > 0) out.push({ key, anyExport: exports[0].name });
   }
   return out;
 };
 
-test("seed: completion after `expect(1).` offers toEqual from std:test with the import edit", { skip: ignore }, async () => {
+test("seed: completion after `expect(1).` offers toEqual from std:test with the import edit", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   // What the editor holds when the author has just typed the `.`.
   const src = 'import { expect, it } from "std:test"\n\nit("x", () => {\n  expect(1).\n})\n';
   const cursor = { line: 3, character: 12 };
-  const probe = ufcsProbeSource(src, stdProbeModules(checker), cursor);
+  const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
   const candidates = await checker.ufcsCandidatesAt(
     probe.source,
     "/proj/main.vl",
@@ -391,7 +379,7 @@ test("seed: completion after `expect(1).` offers toEqual from std:test with the 
     cursor.line + probe.lineOffset,
     cursor.character,
   );
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", candidates, () => false, resolve);
   const toEqual = items.find((i) => i.name === "toEqual");
   if (toEqual === undefined) {
     throw new Error(`toEqual must be offered; got ${JSON.stringify(items.map((i) => i.name))}`);
@@ -411,7 +399,7 @@ test("seed: completion after `expect(1).` offers toEqual from std:test with the 
   );
 });
 
-test("seed: applying the completion's import edit makes the file check CLEAN", { skip: ignore }, async () => {
+test("seed: applying the completion's import edit makes the file check CLEAN", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   // A `u8[]`'s home module is `std:array`, which has no `encodeBase64`, so the call still needs
   // its import from `std:base64`.
@@ -421,12 +409,7 @@ test("seed: applying the completion's import edit makes the file check CLEAN", {
     before.some((d) => typeof d.code === "string" && d.code.startsWith("ufcs-not-imported")),
     `the ufcs-not-imported diagnostic must be present; got ${JSON.stringify(before.map((d) => d.message))}`,
   );
-  const edit = importInsertionEdit(
-    src,
-    "std:base64",
-    "encodeBase64",
-    (stmt) => checker.formatSrc?.(stmt),
-  );
+  const edit = importInsertionEdit(file(src), "std:base64", "encodeBase64");
   if (edit === undefined) throw new Error("expected an import edit");
   const lines = src.split("\n");
   lines[edit.range.start.line] = lines[edit.range.start.line].slice(0, edit.range.start.character) +
@@ -439,14 +422,14 @@ test("seed: applying the completion's import edit makes the file check CLEAN", {
   );
 });
 
-test("seed: a WORKSPACE module's exported self-function is offered, its private one is not", { skip: ignore }, async () => {
+test("seed: a WORKSPACE module's exported self-function is offered, its private one is not", { skip: SEED_SKIP }, async () => {
   const shapes = "export type Circle = { r: f64 }\n\n" +
     "export function area(self: Circle): f64 { return self.r * self.r * 3.14 }\n\n" +
     "function secret(self: Circle): f64 { return 1.0 }\n";
   const { checker, read } = checkerAndReader((key) => key.endsWith("shapes.vl") ? shapes : undefined);
   const src = 'import { Circle } from "./shapes"\n\nconst c: Circle = { r: 2.0 }\nc.\n';
   const cursor = { line: 3, character: 2 };
-  const probe = ufcsProbeSource(src, stdProbeModules(checker), cursor);
+  const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
   const candidates = await checker.ufcsCandidatesAt(
     probe.source,
     "/proj/main.vl",
@@ -459,7 +442,7 @@ test("seed: a WORKSPACE module's exported self-function is offered, its private 
   assert(!names.includes("secret"), `a PRIVATE dep self-fn must not be offered; got ${JSON.stringify(names)}`);
   const area = candidates.find((c) => c.name === "area")!;
   assert(area.moduleKey === "/proj/shapes.vl", `declaring module; got ${area.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", candidates, () => false, resolve);
   const areaItem = items.find((i) => i.name === "area");
   assert(
     areaItem?.description === "./shapes",
@@ -476,12 +459,12 @@ test("seed: a WORKSPACE module's exported self-function is offered, its private 
   );
 });
 
-test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: ignore }, async () => {
+test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   // `Box` is local, no self-function anywhere accepts it, and no std module does.
   const src = "type Box = { n: i32 }\n\nconst b: Box = { n: 1 }\nb.\n";
   const cursor = { line: 3, character: 2 };
-  const probe = ufcsProbeSource(src, stdProbeModules(checker), cursor);
+  const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
   const candidates = await checker.ufcsCandidatesAt(
     probe.source,
     "/proj/main.vl",
@@ -499,7 +482,7 @@ test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: igno
 // returns the diagnostic; its `code` is the bare category and its `data` carries
 // the modules; `ufcsImportFixes` writes the import. That is the server's
 // `onCodeAction` arm, which is why it no longer awaits anything.
-test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applying it fixes the file", { skip: ignore }, async () => {
+test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applying it fixes the file", { skip: SEED_SKIP }, async () => {
   // `area` is an ORPHAN self-function — `Box`'s home ("./shapes") does not export it, so
   // type-bound resolution does not fire and the import is still needed.
   // An object receiver gives the diagnostic a member-exact range, which the range-based
@@ -523,10 +506,9 @@ test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applyi
   const name = ufcsMissingImportAt(src, d1230);
   assert(name === "area", `the fix knows the member; got ${name}`);
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     name!,
     ufcsImportModules(d1230),
-    (s, key, n) => importInsertionEdit(s, key, n, (stmt) => checker.formatSrc?.(stmt)),
   );
   assert(fixes.length === 1, `one action; got ${JSON.stringify(fixes.map((f) => f.title))}`);
   assert(
@@ -548,7 +530,7 @@ test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applyi
 // mapped checker module KEYS back to specifiers in the host. The payload carries
 // the specifiers the compiler already chose, so both actions are offered and
 // neither is preferred — the author picks.
-test("seed: two candidate modules yield two actions, both from the payload", { skip: ignore }, async () => {
+test("seed: two candidate modules yield two actions, both from the payload", { skip: SEED_SKIP }, async () => {
   // `Box`'s home ("./a") exports NO `area`, so type-bound resolution does not fire;
   // two ORPHAN modules ("./b", "./c") each export one, so both are live candidates.
   const mods: Record<string, string> = {
@@ -572,10 +554,9 @@ test("seed: two candidate modules yield two actions, both from the payload", { s
     `both specifiers, in the graph's order; got ${JSON.stringify(specs)}`,
   );
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     ufcsMissingImportAt(src, d1230)!,
     specs,
-    (s, key, n) => importInsertionEdit(s, key, n, (stmt) => checker.formatSrc?.(stmt)),
   );
   assert(fixes.length === 2, `two actions; got ${JSON.stringify(fixes.map((f) => f.title))}`);
   assert(
@@ -596,11 +577,11 @@ test("seed: two candidate modules yield two actions, both from the payload", { s
   }
 });
 
-test("seed: a string receiver reaches std:str, which the file never imported", { skip: ignore }, async () => {
+test("seed: a string receiver reaches std:str, which the file never imported", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   const src = 'const s = "hi"\ns.\n';
   const cursor = { line: 1, character: 2 };
-  const probe = ufcsProbeSource(src, stdProbeModules(checker), cursor);
+  const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
   const candidates = await checker.ufcsCandidatesAt(
     probe.source,
     "/proj/main.vl",
@@ -613,7 +594,7 @@ test("seed: a string receiver reaches std:str, which the file never imported", {
     throw new Error(`std:str's trim must be reachable; got ${JSON.stringify(candidates.map((c) => c.name))}`);
   }
   assert(trim.moduleKey === "std:str", `module; got ${trim.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", candidates, () => false, resolve);
   const edit = items.find((i) => i.name === "trim")?.extraEdits?.[0];
   if (edit === undefined) throw new Error("expected a fresh import statement");
   assert(
@@ -627,13 +608,13 @@ test("seed: a string receiver reaches std:str, which the file never imported", {
 // graph — and the offer names `std:str`, the module that DECLARES it. That is
 // the same provider rule the std auto-import pass applies, and this pins the
 // UFCS half of it against the surface now carrying re-exports (survey §3.5).
-test("seed: a re-exported self-function is reachable through the re-exporter, offered from its declarer", { skip: ignore }, async () => {
+test("seed: a re-exported self-function is reachable through the re-exporter, offered from its declarer", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   const src = 'const parts = "a,b".\n';
   const cursor = { line: 0, character: 20 };
   const onlyFmt = stdProbeModules(checker).filter((m) => m.key === "std:fmt");
   assert(onlyFmt.length === 1, "std:fmt must have a nameable export to probe with");
-  const probe = ufcsProbeSource(src, onlyFmt, cursor);
+  const probe = ufcsProbeSource(src, file(src).imports, onlyFmt, cursor);
   const candidates = await checker.ufcsCandidatesAt(
     probe.source,
     "/proj/main.vl",
@@ -650,7 +631,7 @@ test("seed: a re-exported self-function is reachable through the re-exporter, of
     );
   }
   assert(split.moduleKey === "std:str", `the declarer; got ${split.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
+  const items = ufcsCompletions(file(src), "/proj/main.vl", candidates, () => false, resolve);
   const edit = items.find((i) => i.name === "split")?.extraEdits?.[0];
   if (edit === undefined) throw new Error("expected an import edit");
   assert(
@@ -663,7 +644,7 @@ test("seed: a re-exported self-function is reachable through the re-exporter, of
 // diagnostic for a std receiver-style export, in the editor as on the CLI — the candidate
 // comes from the checker's std catalog, not from the module graph — and its quick-fix
 // writes an import that makes the file check clean.
-test("seed: an un-imported std method on a list names its module with no import in the file", { skip: ignore }, async () => {
+test("seed: an un-imported std method on a list names its module with no import in the file", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   const src = "export function f(): string {\n  const b: u8[] = [104, 105]\n  return b.encodeBase64()\n}\n";
   const diags = await checker.check(src, "/proj/main.vl", read);
@@ -684,10 +665,9 @@ test("seed: an un-imported std method on a list names its module with no import 
   const name = ufcsMissingImportAt(src, d);
   assert(name === "encodeBase64", `the fix knows the member; got ${name}`);
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     name!,
     ufcsImportModules(d),
-    (s, key, n) => importInsertionEdit(s, key, n, (stmt) => checker.formatSrc?.(stmt)),
   );
   assert(fixes.length === 1, `one action; got ${JSON.stringify(fixes.map((f) => f.title))}`);
   const edit = fixes[0].edits[0];
@@ -702,7 +682,7 @@ test("seed: an un-imported std method on a list names its module with no import 
 });
 
 // E11.4 step 3: a list's or a string's method its home module exports needs no import at all.
-test("seed: a list's std:array method and a string's std:str method check clean with no import", { skip: ignore }, async () => {
+test("seed: a list's std:array method and a string's std:str method check clean with no import", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   const src = 'const xs = [1, 2, 3]\nprint(xs.indexOf(2))\nprint("  x  ".trim())\n';
   const diags = await checker.check(src, "/proj/main.vl", read);
@@ -711,7 +691,7 @@ test("seed: a list's std:array method and a string's std:str method check clean 
 
 // ---- an undeclared name some module exports (`missing-import`, lane IM) -------
 
-test("quick-fix: `missing-import` is read like `ufcs-not-imported`", () => {
+test("quick-fix: `missing-import` is read like `ufcs-not-imported`", { skip: SEED_SKIP }, () => {
   const src = "print(hypot(3.0, 4.0))\n";
   const d = {
     ...noFieldDiag(src, "hypot", 0),
@@ -725,7 +705,7 @@ test("quick-fix: `missing-import` is read like `ufcs-not-imported`", () => {
   );
 });
 
-test("seed: an undeclared std function carries `missing-import`, and its quick-fix checks clean", { skip: ignore }, async () => {
+test("seed: an undeclared std function carries `missing-import`, and its quick-fix checks clean", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
   const src = "print(hypot(3.0, 4.0))\n";
   const diags = await checker.check(src, "/proj/main.vl", read);
@@ -745,10 +725,9 @@ test("seed: an undeclared std function carries `missing-import`, and its quick-f
     `payload; got ${JSON.stringify(d.data)}`,
   );
   const fixes = ufcsImportFixes(
-    src,
+    file(src),
     ufcsMissingImportAt(src, d)!,
     ufcsImportModules(d),
-    (s, key, n) => importInsertionEdit(s, key, n, (stmt) => checker.formatSrc?.(stmt)),
   );
   assert(fixes.length === 1 && fixes[0].isPreferred === true, "one preferred action");
   const edit = fixes[0].edits[0];

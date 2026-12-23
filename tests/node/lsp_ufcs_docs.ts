@@ -12,23 +12,21 @@
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { file, seedChecker } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   type Completion,
   docMarkdown,
-  type UfcsCandidate,
   ufcsCompletions,
 } from "../../lsp/src/typeFeatures.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { createWasmChecker, type Exports, type WasmUfcsCandidate } from "../../lsp/src/wasmChecker.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 
 // The compiler's resolver, which an import edit's specifier is checked against
 // (`WasmChecker.resolveSpecifier`); these helpers need a seed for it.
-const resolveSeed = SEED_SKIP ? undefined : loadWasmChecker(COMPILER, () => {});
-const resolve = (spec: string, from: string): string =>
-  resolveSeed?.resolveSpecifier(spec, from) ?? "";
+const resolve = (spec: string, from: string): string => seedChecker().resolveSpecifier(spec, from);
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -63,7 +61,7 @@ const SRC = [
 // The cursor: on `p` in `p.x` (line 18), which is the receiver the scan resolves.
 const RECEIVER = { line: 18, character: 6 };
 
-const candidates = async (): Promise<UfcsCandidate[]> => {
+const candidates = async (): Promise<WasmUfcsCandidate[]> => {
   const checker = loadWasmChecker(SEED, () => {})!;
   return await checker.ufcsCandidatesAt(
     SRC,
@@ -77,7 +75,7 @@ const candidates = async (): Promise<UfcsCandidate[]> => {
 // The candidates as the completion pass renders them: nothing is `taken` by a field scan
 // here, and every candidate is local, so no item carries an import edit.
 const items = async (): Promise<Completion[]> =>
-  ufcsCompletions(SRC, "/tmp/x.vl", await candidates(), () => false, resolve);
+  ufcsCompletions(file(SRC), "/tmp/x.vl", await candidates(), () => false, resolve);
 
 const docOf = (cs: Completion[], name: string): string | undefined => {
   const c = cs.find((x) => x.name === name);
@@ -123,7 +121,7 @@ test("ufcs docs: a trailing `///` documents nothing", { skip: ignore }, async ()
   ].join("\n");
   const checker = loadWasmChecker(SEED, () => {})!;
   const cands = await checker.ufcsCandidatesAt(src, "/tmp/x.vl", noSiblings, 4, 6);
-  const cs = ufcsCompletions(src, "/tmp/x.vl", cands, () => false, resolve);
+  const cs = ufcsCompletions(file(src), "/tmp/x.vl", cands, () => false, resolve);
   for (const name of ["tail", "after"]) {
     const got = docOf(cs, name);
     if (got !== undefined) {
@@ -212,7 +210,7 @@ test("ufcs docs: an `import` does not silence the panel", { skip: ignore }, asyn
       MM_RECV.line,
       MM_RECV.character,
     );
-    return ufcsCompletions(src, "/tmp/main.vl", cands, () => false, resolve)
+    return ufcsCompletions(file(src), "/tmp/main.vl", cands, () => false, resolve)
       .find((c) => c.name === "twice")?.doc;
   };
   const solo = await docOf(MM_SOLO, noSiblings);
@@ -264,7 +262,7 @@ test("ufcs docs: the playground offers the method, with its prose", { skip: igno
 
 test("ufcs docs: ufcsCompletions carries `doc` through, absent and present", { skip: SEED_SKIP }, () => {
   const cs = ufcsCompletions(
-    "print(1)\n",
+    file("print(1)\n"),
     "/tmp/x.vl",
     [
       { name: "a", detail: "() => i32", moduleKey: "", doc: "Documented." },

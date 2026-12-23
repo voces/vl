@@ -21,8 +21,7 @@ const unitBytes = (c: number): number =>
 const build = (text: string): ColumnMap => {
   // An all-ASCII text has equal units: the common case pays one scan and nothing more.
   if (!/[^\x00-\x7f]/.test(text)) return IDENTITY;
-  const starts = [0];
-  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+  const starts = lineStarts(text);
   const span = (line: number): [number, number] | undefined => {
     if (line < 0 || line >= starts.length) return undefined;
     const end = line + 1 < starts.length ? starts[line + 1] - 1 : text.length;
@@ -70,4 +69,23 @@ export const columnMap = (text: string | undefined): ColumnMap => {
   if (cache.size >= 8) cache.delete(cache.keys().next().value!);
   cache.set(text, m);
   return m;
+};
+
+/** Each line's starting offset in `text`; lines end at `\n`, as the lexer counts them. */
+export const lineStarts = (text: string): number[] => {
+  const starts = [0];
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
+  return starts;
+};
+
+/** The offset `bytes` UTF-8 bytes past the offset `from` of `text`. */
+export const endOffset = (text: string, from: number, bytes: number): number => {
+  if (columnMap(text) === IDENTITY) return from + bytes;
+  let i = from;
+  for (let left = bytes; left > 0 && i < text.length;) {
+    const w = unitBytes(text.charCodeAt(i));
+    left -= w;
+    i += w === 4 ? 2 : 1;
+  }
+  return i;
 };

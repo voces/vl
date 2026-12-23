@@ -3,9 +3,8 @@
 // seed. Each export builds the request context, calls the shared feature and
 // returns plain, Monaco-free data; `main.ts` maps it onto Monaco's providers.
 //
-// Every seed-backed export answers empty before `initLsp` is given a checker, and
-// forever when the seed failed to load. Folding, formatting and the quick fixes
-// still answer without one, as the server's do.
+// Every export answers empty before `initLsp` is given a checker, and forever when the
+// seed failed to load.
 //
 // Positions are the LSP wire form (0-based line and character); `main.ts` converts
 // to Monaco's 1-based lines and columns. Files are named by their project key
@@ -13,7 +12,7 @@
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
-import { isStdKey, type StdSurfaceCache } from "../../lsp/src/editorText.ts";
+import { isStdKey, type StdSurfaceCache, wordAt } from "../../lsp/src/editorText.ts";
 import {
   codeActionsAt,
   completionPresentation,
@@ -37,7 +36,6 @@ import {
   renameAt,
   semanticTokensAt,
   signatureHelpAt,
-  wordRangeAt,
 } from "../../lsp/src/features.ts";
 import { uriToPath } from "../../lsp/src/moduleGraph.ts";
 import {
@@ -163,7 +161,7 @@ export const hover = async (
   if (ctx === undefined) return null;
   const contents = await hoverAt(text, pos, ctx);
   if (contents === null) return null;
-  return { contents, range: wordRangeAt(text, pos) ?? undefined };
+  return { contents, range: wordAt(text, pos)?.range };
 };
 
 /** One inferred-type inlay hint. */
@@ -238,7 +236,7 @@ export const documentSymbols = async (
   entryKey: string = DEFAULT_ENTRY,
 ): Promise<OutlineNode[] | null> => {
   const ctx = contextFor(entryKey);
-  return ctx === undefined ? null : await documentSymbolsAt(text, ctx);
+  return ctx === undefined ? null : documentSymbolsAt(text, ctx);
 };
 
 /** The signature of the call around `pos`, with the argument it is in. */
@@ -282,13 +280,13 @@ export const rename = async (
   return { changes };
 };
 
-// ---- features that answer without a seed ----------------------------------------
+// ---- features over one file's text -------------------------------------------
 
 /** `source` through the seed's formatter, or undefined when nothing changes. */
 export const format = (source: string): string | undefined =>
   formattingEditsAt(source, checker)[0]?.newText;
 
-/** Foldable regions; the lexical scan alone answers before the seed loads. */
+/** Foldable regions. */
 export const foldingRanges = (source: string): FeatureFoldingRange[] =>
   foldingRangesAt(source, checker);
 

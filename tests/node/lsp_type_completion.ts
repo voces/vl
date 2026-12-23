@@ -19,9 +19,9 @@ import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   type Completion,
-  type ExtTypeName,
   typeCompletionsFromWasm,
 } from "../../lsp/src/typeFeatures.ts";
+import type { WasmTypeName } from "../../lsp/src/wasmChecker.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
 import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 
@@ -42,10 +42,10 @@ const libRead = (key: string): string | undefined =>
 const typesAt = async (
   src: string,
   r: (k: string) => string | undefined,
-): Promise<ExtTypeName[]> =>
+): Promise<WasmTypeName[]> =>
   await loadWasmChecker(SEED, () => {})!.typeNamesAt(src, "/tmp/main.vl", r);
 
-const one = (ts: ExtTypeName[], name: string): ExtTypeName => {
+const one = (ts: WasmTypeName[], name: string): WasmTypeName => {
   const t = ts.find((x) => x.name === name);
   if (t === undefined) throw new Error(`no type named ${name} in ${JSON.stringify(ts)}`);
   return t;

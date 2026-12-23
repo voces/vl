@@ -47,6 +47,7 @@ import {
   uriToPath,
 } from "./moduleGraph.ts";
 import { isCurrent, latestWins } from "./latestWins.ts";
+import { DISCOVER_TESTS, type DiscoveredTest, discoverTests } from "./testDiscovery.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -58,7 +59,6 @@ import {
 import {
   type Completion,
   type CompletionKind,
-  type DocRefResolver,
   type HighlightKind,
   type OutlineNode,
   type OutlineSymbolKind,
@@ -205,9 +205,9 @@ const recheckImporters = async (checker: WasmChecker): Promise<void> => {
     try {
       const text = doc.getText();
       const lintDiags = await checker.lintInGraph(text, key, workspaceReader);
-      const got = await checker.recheck(text, key, workspaceReader);
-      diagnosticsByUri.set(doc.uri, [...got.diagnostics, ...lintDiags]);
-      checkedOver.set(doc.uri, { stamp, graph: got.graph });
+      const errors = await checker.check(text, key, workspaceReader);
+      diagnosticsByUri.set(doc.uri, [...errors, ...lintDiags]);
+      checkedOver.set(doc.uri, { stamp, graph: checker.lastGraph() });
       connection.console.log(`[wasm-checker] re-checked ${key}`);
     } catch (err) {
       connection.console.log(`[wasm-checker] re-check failed: ${err}`);
@@ -452,19 +452,17 @@ const outlineNodeToSymbol = (n: OutlineNode): DocumentSymbol => {
   return sym;
 };
 connection.onDocumentSymbol(
-  async (params): Promise<DocumentSymbol[] | null> => {
+  (params): DocumentSymbol[] | null => {
     const doc = documents.get(params.textDocument.uri);
     const ctx = featureContext(params.textDocument.uri);
     if (!doc || ctx === undefined) return null;
-    const nodes = await documentSymbolsAt(doc.getText(), ctx);
-    return nodes?.map(outlineNodeToSymbol) ?? null;
+    return documentSymbolsAt(doc.getText(), ctx).map(outlineNodeToSymbol);
   },
 );
 
-// Folding ranges (D9.9): `foldingRanges` over the host tokenizer (braces, multi-line groups,
-// comment runs, the import block) plus one region per seed extent, starting at its header
-// line. This is the one handler that works without a seed: the lexical scan alone still
-// folds every brace, and sticky scroll's `foldingProviderModel` reads it.
+// Folding ranges (D9.9): `foldingRanges` over the seed's tokens (braces, multi-line groups,
+// comment runs, the import block) plus one region per extent, starting at its header line.
+// Sticky scroll's `foldingProviderModel` reads them too.
 connection.onFoldingRanges((params): FoldingRange[] | null => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
@@ -587,13 +585,9 @@ const completionKind: Record<CompletionKind, CompletionItemKind> = {
 
 // `completionPresentation` (shared with the playground) puts the type inline and in the
 // highlighted `documentation`; `detail` stays unset, since VS Code would show it twice.
-// `resolve` (D7) links `[Name]` spans in the doc.
-const toCompletionItem = (
-  c: Completion,
-  resolve?: DocRefResolver,
-): CompletionItem => {
+const toCompletionItem = (c: Completion): CompletionItem => {
   const item: CompletionItem = { label: c.name, kind: completionKind[c.kind] };
-  const { labelDetail, documentation } = completionPresentation(c, resolve);
+  const { labelDetail, documentation } = completionPresentation(c);
   if (labelDetail !== undefined) item.labelDetails = { detail: labelDetail };
   if (documentation !== undefined) {
     item.documentation = { kind: MarkupKind.Markdown, value: documentation };
@@ -625,7 +619,7 @@ connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   const ctx = featureContext(params.textDocument.uri);
   if (!doc || ctx === undefined) return [];
   const items = await completionsAt(doc.getText(), params.position, ctx, stdExportCache);
-  return items.map((c) => toCompletionItem(c));
+  return items.map(toCompletionItem);
 });
 
 // Formatting (D4): one full-document edit from `formatSrc`; a parse error or no seed gives no edits.
@@ -684,6 +678,10 @@ connection.onCodeLensResolve(async (lens): Promise<CodeLens> => {
   };
   return lens;
 });
+
+// The Test Explorer's registrations in a `*.test.vl` text: the extension has no seed of its own.
+connection.onRequest(DISCOVER_TESTS, ({ text }: { text: string }): DiscoveredTest[] =>
+  discoverTests(wasmChecker?.tokens(text) ?? []));
 
 documents.listen(connection);
 
@@ -796,8 +794,6 @@ connection.onInitialize((params) => {
       referencesProvider: true,
       documentHighlightProvider: true,
       documentSymbolProvider: true,
-      // Folding ranges (D9.9) — purely lexical, so it is served even with no
-      // compiler seed.
       foldingRangeProvider: true,
       documentFormattingProvider: true,
       codeActionProvider: {

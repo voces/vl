@@ -2,21 +2,21 @@
 // (`lsp/src/testDiscovery.ts`): the `describe`/`it`/`itSkip` scanner, the `-t`
 // filter plan, and the `vl test` report parser.
 //
-// Pure by construction — no `vscode`, no seed, no child process — so this file
-// needs neither the seed nor the binary; it runs in `npm run test:node` with the
-// other `node --test` files.
+// The scanner reads the seed's tokens, so its tests are skipped without a seed; the plan and
+// the parser are pure.
 //
 // The report fixtures below are the runner's REAL output, captured from
 // `vl test` on 2026-09-01 (seed 5446e243, `dist/vl` of the same build) rather
 // than retyped from cli.vl — a paraphrased witness is a different program.
 
 import { test } from "node:test";
+import { seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 import {
   discoverTests,
   failureAnchor,
   failureLocation,
   filterFor,
-  flattenTests,
   leafPaths,
   parseTestReport,
   planFileRun,
@@ -26,6 +26,8 @@ import {
   substringPaths,
 } from "../../lsp/src/testDiscovery.ts";
 
+const discover = (src: string) => discoverTests(seedChecker().tokens(src));
+
 const eq = (got: unknown, want: unknown, what: string): void => {
   const g = JSON.stringify(got);
   const w = JSON.stringify(want);
@@ -34,7 +36,7 @@ const eq = (got: unknown, want: unknown, what: string): void => {
 
 // ---- discovery ---------------------------------------------------------------
 
-test("discovery: nested describes build the runner's own ` > ` paths", () => {
+test("discovery: nested describes build the runner's own ` > ` paths", { skip: SEED_SKIP }, () => {
   const src = `import { describe, expect, it, itSkip, toEqual } from "std:test"
 
 describe("outer", () => {
@@ -55,7 +57,7 @@ it("top level", () => {
   expect("x").toEqual("x")
 })
 `;
-  const tree = discoverTests(src);
+  const tree = discover(src);
   eq(tree.map((n) => n.kind), ["describe", "it"], "top-level kinds");
   eq(
     leafPaths(tree),
@@ -67,38 +69,34 @@ it("top level", () => {
     ],
     "registered paths, in registration order",
   );
-  eq(
-    flattenTests(tree).map((n) => n.kind),
-    ["describe", "it", "describe", "it", "itSkip", "it"],
-    "every node, depth-first",
-  );
+  eq(tree[0].children.map((n) => n.kind), ["it", "describe"], "nested kinds");
   // `describe` scopes are NOT registered names — only its leaves are.
   eq(tree[0].path, "outer", "a describe's path is the prefix it contributes");
 });
 
-test("discovery: an `it`'s range starts on its own line (the gutter icon)", () => {
+test("discovery: an `it`'s range starts on its own line (the gutter icon)", { skip: SEED_SKIP }, () => {
   const src = `import { it } from "std:test"\n\nit("adds", () => {\n})\n`;
-  const [node] = discoverTests(src);
+  const [node] = discover(src);
   eq(node.range.start, { line: 2, character: 0 }, "range starts at the `it`");
   // The range ends at the closing quote of the name, so the selection covers
   // `it("adds"` and nothing of the body.
   eq(node.range.end, { line: 2, character: 9 }, "range ends after the name");
 });
 
-test("discovery: the formatter's one-line form nests correctly", () => {
+test("discovery: the formatter's one-line form nests correctly", { skip: SEED_SKIP }, () => {
   // `vl fmt`'s trailing-lambda exception hugs `it("name", () => { … })`, so a
   // whole suite can live on one line. Paren depth — not brace depth — is what
   // closes the describe.
   const src =
     `describe("a", () => { it("b", () => {}) }); it("c", () => {}); describe("d", () => { describe("e", () => { it("f", () => {}) }) })`;
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     ["a > b", "c", "d > e > f"],
     "one-line describes close at their own `)`",
   );
 });
 
-test("discovery: a name may hold braces, quotes and escapes", () => {
+test("discovery: a name may hold braces, quotes and escapes", { skip: SEED_SKIP }, () => {
   const src = [
     `it("a } brace {", () => {})`,
     `it("a \\"quoted\\" name", () => {})`,
@@ -109,7 +107,7 @@ test("discovery: a name may hold braces, quotes and escapes", () => {
     `line", () => {})`,
   ].join("\n");
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     [
       "a } brace {",
       'a "quoted" name',
@@ -122,17 +120,17 @@ test("discovery: a name may hold braces, quotes and escapes", () => {
   );
 });
 
-test("discovery: a name holding a brace does not swallow the next test", () => {
+test("discovery: a name holding a brace does not swallow the next test", { skip: SEED_SKIP }, () => {
   // The failure mode a brace-depth scanner has: `"{"` opens a phantom scope.
   const src = `describe("with { brace", () => {\n  it("inside", () => {})\n})\nit("after", () => {})\n`;
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     ["with { brace > inside", "after"],
     "the sibling after the describe stays at file scope",
   );
 });
 
-test("discovery: `it` that is not a registration call is ignored", () => {
+test("discovery: `it` that is not a registration call is ignored", { skip: SEED_SKIP }, () => {
   const src = [
     `function it(name: string, body: () => void) {}`, // a declaration
     `const it = 3`, // a binding
@@ -142,13 +140,13 @@ test("discovery: `it` that is not a registration call is ignored", () => {
     `it("real", () => {})`, // the only registration here
   ].join("\n");
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     ["real"],
     "only `ident ( \"literal\"` registers",
   );
 });
 
-test("discovery: commented-out tests do not register", () => {
+test("discovery: commented-out tests do not register", { skip: SEED_SKIP }, () => {
   const src = [
     `// it("dead", () => {})`,
     `it("live", () => {}) // it("trailing", () => {})`,
@@ -159,41 +157,41 @@ test("discovery: commented-out tests do not register", () => {
     `})`,
   ].join("\n");
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     ["live", "scope > live inside"],
     "`//` and `///` comments are skipped whole",
   );
 });
 
-test("discovery: a char literal holding a quote does not derail the scan", () => {
+test("discovery: a char literal holding a quote does not derail the scan", { skip: SEED_SKIP }, () => {
   const src = `const q = '"'\nit("after the char literal", () => {})\n`;
   eq(
-    leafPaths(discoverTests(src)),
+    leafPaths(discover(src)),
     ["after the char literal"],
     "`'\"'` is a char literal, not the start of a string",
   );
 });
 
-test("discovery: an unterminated string does not hang or mis-scope", () => {
+test("discovery: an unterminated string does not hang or mis-scope", { skip: SEED_SKIP }, () => {
   // A `"` string may span lines, as in the lexer, so the quote on the next line
   // closes it and the test is named across the newline.
   eq(
-    leafPaths(discoverTests(`it("two\nlines", () => {})\n`)),
+    leafPaths(discover(`it("two\nlines", () => {})\n`)),
     ["two\nlines"],
     "a string spans the newline",
   );
   // With no closing quote anywhere, the literal ends at its first newline and
   // the next line is scanned normally.
   const src = `it("unterminated\nit(name, () => {})\nit('x')\n`;
-  eq(leafPaths(discoverTests(src)), [], "the scan recovers at the newline");
-  eq(discoverTests("").length, 0, "an empty source discovers nothing");
+  eq(leafPaths(discover(src)), [], "the scan recovers at the newline");
+  eq(discover("").length, 0, "an empty source discovers nothing");
 });
 
-test("discovery: a describe body ending early does not orphan later tests", () => {
+test("discovery: a describe body ending early does not orphan later tests", { skip: SEED_SKIP }, () => {
   // Unbalanced parens (a file mid-edit). The open describe stays open — the
   // honest answer for a source that does not parse — but nothing crashes.
   const src = `describe("open", () => {\n  it("inside", () => {})\n`;
-  eq(leafPaths(discoverTests(src)), ["open > inside"], "mid-edit source scans");
+  eq(leafPaths(discover(src)), ["open > inside"], "mid-edit source scans");
 });
 
 // ---- the `-t` plan -----------------------------------------------------------

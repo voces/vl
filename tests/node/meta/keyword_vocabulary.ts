@@ -3,17 +3,15 @@
 //
 //   1. `compiler/lexer.vl` `keywordKind`          THE AUTHORITY (hard keywords)
 //   2. `compiler/parser.vl` contextual guards     THE AUTHORITY (soft keywords)
-//   3. `compiler/driver.vl` `lexClassOf`          the LSP's semantic-token class
-//   4. `lsp/src/typeFeatures.ts`                  VL_HARD_KEYWORDS / VL_SOFT_KEYWORDS
+//   3. `lsp/src/typeFeatures.ts`                  VL_HARD_KEYWORDS / VL_SOFT_KEYWORDS
 //                                                 → completion, signature help, and
 //                                                   rename's new-name validation
-//   5. `lsp/syntaxes/vl.tmLanguage.json`       the VS Code TextMate grammar
-//   6. `playground/src/main.ts`                   the playground's Monarch table
+//   4. `lsp/syntaxes/vl.tmLanguage.json`       the VS Code TextMate grammar
+//   5. `playground/src/main.ts`                   the playground's Monarch table
 //
 // WHAT DRIFT COSTS:
 //
-//   • `match` was missing from THREE of the lists (`driver.vl` contained the
-//     string "MATCH" zero times). `VL_HARD_KEYWORDS` feeds `invalidNewNameReason`,
+//   • `match` was missing from THREE of the lists. `VL_HARD_KEYWORDS` feeds `invalidNewNameReason`,
 //     so THE LSP ACCEPTED RENAMING A BINDING TO `match` and wrote a file that does
 //     not parse — measured: `const foo = 1` renamed to `match` yields five parse
 //     errors. `match` was also never offered in completion and never painted.
@@ -31,7 +29,7 @@
 //
 // WHAT THIS TEST DOES: it DERIVES both sets from the compiler's own source and
 // requires every other list to match. Adding a keyword to `lexer.vl` therefore
-// reddens this test until all four consumers follow, and inventing one that the
+// reddens this test until all three consumers follow, and inventing one that the
 // parser does not know reddens it too. Both extractions carry a floor that fails
 // LOUDLY if the pattern they read goes stale, so an extraction that quietly finds
 // nothing can never pass as "no drift".
@@ -52,7 +50,6 @@ const read = (rel: string): string => readFileSync(`${ROOT}/${rel}`, "utf8");
 
 const LEXER = "compiler/lexer.vl";
 const PARSER = "compiler/parser.vl";
-const DRIVER = "compiler/driver.vl";
 const TYPE_FEATURES = "lsp/src/typeFeatures.ts";
 const TMLANGUAGE = "lsp/syntaxes/vl.tmLanguage.json";
 const MONARCH = "playground/src/main.ts";
@@ -195,27 +192,7 @@ test("keywords: the two sets are disjoint, and hard means reserved", () => {
   );
 });
 
-// ── 2. the semantic-token class (`driver.vl` `lexClassOf`) ────────────────────
-
-test("keywords: lexClassOf classifies every hard keyword the lexer mints", () => {
-  const body = declText(read(DRIVER), "function lexClassOf(", DRIVER);
-  const classified = set([...body.matchAll(/kind == "([A-Z_]+)"/g)].map((m) => m[1]));
-  assert(
-    classified.length >= 10,
-    `${DRIVER}: derived only ${classified.length} kinds from \`lexClassOf\` — this ` +
-      `guard's extraction is stale, not the driver (it reads \`kind == "KIND"\`)`,
-  );
-  const missing = HARD.map((s) => s.toUpperCase()).filter((k) => !classified.includes(k));
-  assert(
-    missing.length === 0,
-    `${DRIVER} \`lexClassOf\` gives no class to [${missing}] — the editor paints ` +
-      `those keywords as NOTHING AT ALL (measured: \`match\` produced no token). ` +
-      `Add each to the keyword group (class 0) or, for a literal, the boolean/null ` +
-      `group (class 3).`,
-  );
-});
-
-// ── 3. the two grammars ───────────────────────────────────────────────────────
+// ── 2. the two grammars ───────────────────────────────────────────────────────
 //
 // Both must match EXACTLY the union of the two sets. Soft keywords are painted
 // because each is real syntax where it appears; a same-spelled identifier is
@@ -280,7 +257,7 @@ test("keywords: the playground's Monarch table is exactly the hard + soft vocabu
   );
 });
 
-// ── 4. the consequence the drift had, pinned as a fact ────────────────────────
+// ── 3. the consequence the drift had, pinned as a fact ────────────────────────
 
 test("keywords: rename refuses every hard and soft keyword as a new name", async () => {
   const { invalidNewNameReason } = await import("../../../lsp/src/rename.ts");

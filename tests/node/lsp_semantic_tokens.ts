@@ -195,71 +195,39 @@ test("wasm-tokens: a deep-`is` program's generated walkers reach no query family
   }
 });
 
-// ---- kill-TS: the wasm LEXICAL slice + whole-document wasm-only assembly ------
-// `lexicalTokensAt` is the native counterpart of the TS `tokenize` + comment
-// scan; `semanticTokensDataFromWasm` assembles a whole document from the wasm
-// identifier + lexical + member slices with NO TS.
+// ---- the lexical layer and the whole document --------------------------------
 
-// The whole document's semantic tokens sourced ENTIRELY from the wasm checker.
 const wasmTokensOf = async (
   checker: ReturnType<typeof loadWasmChecker>,
   src: string,
 ): Promise<Decoded[]> => {
   const c = checker!;
   const idents = await c.tokensAt(src, "/tmp/x.vl", noSiblings);
-  const lexical = c.lexicalTokensAt(src);
+  const lexical = c.tokens(src);
   const members = await c.memberTokensAt(src, "/tmp/x.vl", noSiblings);
   return decode(semanticTokensDataFromWasm(idents, lexical, members));
 };
 
-test("wasm-lexical: classifies keywords / operators / literals / comments", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
-  const lex = checker.lexicalTokensAt(
-    "let x = 1 + 2 // hi\nif x == 3 { return true }\n",
-  );
-  const cls = new Map(
-    lex.map((t) => [`${t.line}:${t.char}`, t.tokenClass]),
-  );
-  // class: 0=keyword 1=operator 2=number 3=boolean 4=comment
-  assertEquals(cls.get("0:0"), 0, "`let` keyword");
-  assertEquals(cls.get("0:6"), 1, "`=` operator");
-  assertEquals(cls.get("0:8"), 2, "`1` number");
-  assertEquals(cls.get("0:10"), 1, "`+` operator");
-  assertEquals(cls.get("0:14"), 4, "`// hi` comment");
-  assertEquals(cls.get("1:0"), 0, "`if` keyword");
-  // `==` (EQ) — the host's old `lexicalTokenType` never matched this kind, so it
-  // went uncoloured; the native classifier keys off the real lexer tag.
-  assertEquals(cls.get("1:5"), 1, "`==` operator (drift fix)");
-  assertEquals(cls.get("1:12"), 0, "`return` keyword");
-  assertEquals(cls.get("1:19"), 3, "`true` boolean");
+/** `text kind` per token of `src`. */
+const kindsOf = (src: string): string[] =>
+  loadWasmChecker(SEED, () => {})!.tokens(src).map((t) => `${t.text} ${t.kind}`);
+
+test("wasm-lexical: every token carries its class", { skip: ignore }, () => {
+  assertEquals(kindsOf("let x = 1 + 2 // hi\nif x == 3 { return true }\n"), [
+    "let keyword", "x name", "= operator", "1 number", "+ operator", "2 number", "// hi comment",
+    "if keyword", "x name", "== operator", "3 number", "{ punct", "return keyword", "true literal", "} punct",
+  ]);
+  // The exponent is part of the lexeme, so its sign is no operator.
+  assertEquals(kindsOf("1.5e-7 / 2E+10 % n"), [
+    "1.5e-7 number", "/ operator", "2E+10 number", "% operator", "n name",
+  ]);
 });
 
-test("wasm-lexical: a scientific float literal is ONE number token, whole span", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
-  // The exponent is part of the LEXEME, so the editor must colour `1.5e-7` as one
-  // number rather than a number followed by an identifier and a minus — which is
-  // what a `-`-splitting lexer would hand the highlighter.
-  const src = "let a = 1.5e-7\nlet b = 2E+10\n";
-  const lex = checker.lexicalTokensAt(src);
-  const at = new Map(lex.map((t) => [`${t.line}:${t.char}`, t]));
-  const a = at.get("0:8");
-  assertEquals([a?.tokenClass, a?.length], [2, 6], "`1.5e-7` one number token");
-  const b = at.get("1:8");
-  assertEquals([b?.tokenClass, b?.length], [2, 5], "`2E+10` one number token");
-  // No stray token inside either lexeme (a split would put one at the sign).
-  if (lex.some((t) => t.line === 0 && t.char > 8 && t.char < 14)) {
-    throw new Error("the exponent must not lex as separate tokens");
-  }
-});
-
-test("wasm-lexical: every operator kind the lexer emits is coloured", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
-  // `/` and `%` (SLASH/PERCENT) were among the kinds the TS host mislabelled and
-  // dropped; assert the native pass colours them as operators.
-  const lex = checker.lexicalTokensAt("let q = 7 / 2 % 3\n");
-  const cls = new Map(lex.map((t) => [`${t.line}:${t.char}`, t.tokenClass]));
-  assertEquals(cls.get("0:10"), 1, "`/` operator");
-  assertEquals(cls.get("0:14"), 1, "`%` operator");
+test("wasm-lexical: a string token carries its value, in one piece without holes", { skip: ignore }, () => {
+  assertEquals(kindsOf('f("a\\tb \\u{1F600}", "v=\\{x} ok")'), [
+    "f name", "( punct", "a\tb \u{1F600} string", ", punct",
+    '"v=\\{ template', "x name", '} ok" template', ") punct",
+  ]);
 });
 
 test("wasm-lexical: whole-document wasm-only assembly covers the TS feature", { skip: ignore }, async () => {
@@ -294,100 +262,27 @@ test("wasm-lexical: whole-document wasm-only assembly covers the TS feature", { 
   assertEquals(find(3, 12)?.type, "property", "`a` member");
 });
 
-// ---- the arrow fuse: `=>` renders as ONE keyword token, not two plain ops ----
-// The lexer emits `=` and `>` as two one-char operator tokens; themes leave the
-// operator scope at default foreground, so the arrow rendered white. With the
-// source supplied, the assembly fuses the pair into one keyword-class token
-// (the TS convention — its arrow is scoped keyword-ish). Without the source
-// (the playground's current call shape) the old two-token form is preserved.
-
-test("wasm-lexical: `=>` fuses to one keyword token when source is supplied", { skip: ignore }, () => {
+test("wasm-lexical: `=>` is one keyword token, and `>=` stays an operator", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
-  const src = "const f = (a: i32) => a + 1\n";
-  const lexical = checker.lexicalTokensAt(src);
-  const fused = decode(semanticTokensDataFromWasm([], lexical, [], src));
-  const arrow = fused.find((t) => t.line === 0 && t.char === 19);
-  if (arrow === undefined || arrow.type !== "keyword" || arrow.length !== 2) {
-    throw new Error(`expected one 2-char keyword token at 0:19, got ${JSON.stringify(arrow)}`);
-  }
-  if (fused.some((t) => t.line === 0 && t.char === 20)) {
-    throw new Error("the second half of the arrow must be consumed by the fuse");
-  }
-  // Back-compat: no source → the two operator chars survive unfused.
-  const unfused = decode(semanticTokensDataFromWasm([], lexical, []));
-  const half = unfused.find((t) => t.line === 0 && t.char === 20);
-  if (half === undefined || half.type !== "operator") {
-    throw new Error(`sourceless call must keep the old shape, got ${JSON.stringify(half)}`);
-  }
-  // A real `>=` comparison must NOT fuse (lexeme check, not class adjacency).
-  const cmp = checker.lexicalTokensAt("const b = 1 >= 2\n");
-  const cmpFused = decode(semanticTokensDataFromWasm([], cmp, [], "const b = 1 >= 2\n"));
-  const ge = cmpFused.filter((t) => t.line === 0 && t.char >= 12 && t.char <= 13);
-  if (ge.some((t) => t.type === "keyword")) {
-    throw new Error(`\`>=\` must stay operator-classed, got ${JSON.stringify(ge)}`);
-  }
+  const toks = await wasmTokensOf(checker, "const f = (a: i32) => a >= 1\n");
+  const at = (char: number) => toks.find((t) => t.char === char);
+  assertEquals([at(19)?.type, at(19)?.length, at(20)], ["keyword", 2, undefined], "arrow");
+  assertEquals([at(24)?.type, at(24)?.length], ["operator", 2], "comparison");
 });
 
-// ---- interpolated literals: text parts colour as string, holes do not --------
-// An interpolated literal is NOT one token — its text runs arrive as the split
-// HEAD/MID/TAIL kinds with the hole EXPRESSIONS lexed in between — so leaving it
-// to the TextMate grammar would paint a hole's identifiers as string content.
-// `lexClassOf` gives those kinds class 5 (string), which covers exactly the text
-// parts and the `\{` / `}` delimiters riding on them; everything inside a hole
-// keeps the colour it would have anywhere else.
-//
-// BOTH QUOTED FORMS mint those kinds, and both are pinned here. The geometry is
-// identical because `\{` is two characters just as `${` was, which is the point:
-// nothing downstream of the lexer learned a second literal form exists.
-//
-// The spans are what this pins. For `const s = `v=\{x} ok``:
-//   col 10 `` `v=\{ `` — 5 chars, string      (HEAD: delimiter + text + `\{`)
-//   col 15 `x`         — the hole, NOT string (the symbol slice owns it)
-//   col 16 `} ok``     — 5 chars, string      (TAIL: `}` + text + delimiter)
-
-test("wasm-lexical: an interpolated literal's parts are string-classed, its hole is not", { skip: ignore }, () => {
+test("wasm-lexical: a keyword naming a member or a binding colours once, as the name", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
-  // One literal form since 2026-09-06, so one row: the backtick spelling this suite used to
-  // pair against is refused by the lexer now.
-  for (const [what, src] of [
-    ["plain string", 'const x = 1\nconst s = "v=\\{x} ok"\n'],
-  ] as const) {
-    const lexical = checker.lexicalTokensAt(src);
-    const toks = decode(semanticTokensDataFromWasm([], lexical, [], src));
-    const at = (line: number, char: number) =>
-      toks.find((t) => t.line === line && t.char === char);
+  const member = await wasmTokensOf(checker, "const r = { type: 1 }\nprint(r.type)\n");
+  assertEquals(member.filter((t) => t.line === 1 && t.char === 8).map((t) => t.type), ["property"], "member");
+  const bound = await wasmTokensOf(checker, "const from = 1\nprint(from)\n");
+  assertEquals(bound.filter((t) => t.line === 1 && t.char === 6).map((t) => t.type), ["variable"], "binding");
+});
 
-    const head = at(1, 10);
-    if (head === undefined || head.type !== "string" || head.length !== 5) {
-      throw new Error(
-        `${what}: expected a 5-char string token at 1:10, got ${JSON.stringify(head)}`,
-      );
-    }
-    const tail = at(1, 16);
-    if (tail === undefined || tail.type !== "string" || tail.length !== 5) {
-      throw new Error(
-        `${what}: expected a 5-char string token at 1:16, got ${JSON.stringify(tail)}`,
-      );
-    }
-    // The hole's `x` must not be swallowed by either part: no string token starts
-    // at its column, and no string token spans it.
-    const holeString = toks.find((t) =>
-      t.type === "string" && t.line === 1 && t.char <= 15 && t.char + t.length > 15
-    );
-    if (holeString !== undefined) {
-      throw new Error(
-        `${what}: the hole must not be string-classed, got ${JSON.stringify(holeString)}`,
-      );
-    }
-  }
-
-  // A hole-LESS string carries NO class — it is one `STRING` token and the TextMate
-  // grammar's, whose finer escape scopes would be lost to a flat semantic token. Only a
-  // HOLED literal splits, and only a split one is coloured here; that asymmetry is
-  // deliberate and this is where it is pinned.
-  const dq = checker.lexicalTokensAt('const q = "abc"\n');
-  const dqToks = decode(semanticTokensDataFromWasm([], dq, [], 'const q = "abc"\n'));
-  if (dqToks.some((t) => t.type === "string")) {
-    throw new Error(`a "" string must stay unclassed, got ${JSON.stringify(dqToks)}`);
-  }
+// An interpolated string's text runs are coloured here, since the TextMate grammar would paint
+// its holes as string too. A string without holes is left to the grammar and its escape scopes.
+test("wasm-lexical: an interpolated string's parts are strings, its hole and a plain string are not", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, () => {})!;
+  const toks = await wasmTokensOf(checker, 'const x = 1\nconst s = "v=\\{x} ok"\nconst q = "abc"\n');
+  const strings = toks.filter((t) => t.type === "string").map((t) => [t.line, t.char, t.length]);
+  assertEquals(strings, [[1, 10, 5], [1, 16, 5]]);
 });
