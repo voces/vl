@@ -6835,7 +6835,7 @@ fn note_src_map(bytes: &[u8]) {
     }
 }
 
-/// The module offsets of a trap's wasm frames, innermost first, for `trap_report`.
+/// The module offsets of a trap's wasm frames, innermost first, for `trap_render`.
 fn wasm_frames(err: &Error) -> Vec<u32> {
     // anyhow's own downcast, not the `chain()` one: wasmtime attaches the backtrace as a
     // CONTEXT value and `WasmBacktrace` does not implement `std::error::Error`.
@@ -7035,7 +7035,7 @@ const SEED_WASM_STACK: usize = 512 << 20;
 /// own frames and wasmtime's trap handling beneath it.
 const MAIN_THREAD_STACK: usize = SEED_WASM_STACK + (64 << 20);
 
-/// Set by the `MAIN_THREAD_STACK` thread as it starts, and only there: `seed_engine_sized`
+/// Set by the `MAIN_THREAD_STACK` thread as it starts, and only there: `seed_engine`
 /// raises the wasm stack only when the native stack beneath it can hold it.
 static ON_SEED_STACK_THREAD: AtomicBool = AtomicBool::new(false);
 
