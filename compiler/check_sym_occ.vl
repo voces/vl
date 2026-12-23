@@ -6,7 +6,7 @@
 // `symOccReset` clears the rows per program; `symScopePush`, `symSpanPush` and
 // `symScopePop` follow the checker's scopes.
 
-import { nodeLastTok, nodeStartTok } from "./fmt_util"
+import { nodeLastTok, nodePos, nodeStartTok } from "./fmt_util"
 import {
   ArrayLit,
   AsExpr,
@@ -55,6 +55,7 @@ import {
   nodeAt,
   nodeIsTplRender,
   nodeTokOf,
+  patGeneratedAt,
   tokCol,
   tokKind,
   tokLine,
@@ -417,6 +418,14 @@ export function symFlushMethodCalls() {
   return 0
 }
 
+// The tokens that spell a record's field and a variable at once, `{ a }`.
+let shorthandToks: {[i32]: boolean} = Map()
+
+// 2 when the token of occurrence `i` is such a one, else 0.
+export function symOccShorthand(i: i32): i32 {
+  return if i >= 0 && i < sx.occs.length && shorthandToks.has(sx.occs[i].tok) { 2 } else { 0 }
+}
+
 // Give every name the entry spells its occurrence, once the walk is done: the walk leaves out a
 // read it answers from a narrowed path or a decided branch, and a rewritten call can stand on its
 // argument's token. The binder says which declaration each name reads (`identDeclOf`).
@@ -426,9 +435,17 @@ export function symSettle() {
   for o in sx.occs {
     if o.isDecl { decls[o.tok] = o.decl }
   }
+  shorthandToks = Map()
   let ix = 0
   while ix < P.nodes.length {
-    const bound = if nodeAt(ix) is Ident { identDeclOf(ix) } else { -1 }
+    const n = nodeAt(ix)
+    const at = symDeclTok(ix)
+    if n is FieldInit && nodePos(n.fiValue) == n.pos {
+      shorthandToks[nodeStartTok(n.fiValue)] = true
+    } else if patGeneratedAt(ix) && at > 0 && tokKind(at - 1) != "COLON" {
+      shorthandToks[at] = true
+    }
+    const bound = if n is Ident { identDeclOf(ix) } else { -1 }
     const tok = nodeStartTok(ix)
     if bound >= 0 && tok >= 0 && srcmapModOfTok(tok) == 0 {
       // A rewrite's own name, such as a hole's renderer, stands on a token that spells another.

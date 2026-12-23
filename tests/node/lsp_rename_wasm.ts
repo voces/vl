@@ -653,10 +653,16 @@ test("rename: a shorthand field keeps its name, and a block's lone name is not o
     ["const v = 1\nconst r = { v }\nprint(r.v)\n", "const n = 1\nconst r = { v: n }\nprint(r.v)\n"],
     ["const v = 1\nconst r = { v, w: 2 }\nprint(r.v)\n", "const n = 1\nconst r = { v: n, w: 2 }\nprint(r.v)\n"],
     ["const r = { v: 1 }\nconst { v } = r\nprint(v)\n", "const r = { v: 1 }\nconst { v: n } = r\nprint(n)\n"],
+    ["const f = (v: i32) => { v }\nprint(f(1).v)\n", "const f = (n: i32) => { v: n }\nprint(f(1).v)\n"],
+    [
+      "type R = { v: i32 }\nfor { v } in [{ v: 1 }] { print(v) }\n",
+      "type R = { v: i32 }\nfor { v: n } in [{ v: 1 }] { print(n) }\n",
+    ],
+    ["const v = 1\nprint(match v { 1 => { v }, _ => 0 })\n", "const n = 1\nprint(match n { 1 => { n }, _ => 0 })\n"],
     ["const v = 1\nprint(if v > 0 { v } else { 2 })\n", "const n = 1\nprint(if n > 0 { n } else { 2 })\n"],
   ];
   for (const [src, want] of rows) {
-    const got = await renamed({ "/w/main.vl": src }, "v", "n", src.startsWith("const r") ? 2 : 0);
+    const got = await renamed({ "/w/main.vl": src }, "v", "n", src.startsWith("const r") ? 2 : src.startsWith("type") ? 1 : 0);
     assert(got === want, `got ${JSON.stringify(got)}`);
   }
 });

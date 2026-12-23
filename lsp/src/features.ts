@@ -396,7 +396,7 @@ export const renameAt = async (
   if ("error" in answer) return answer;
   const entry = { uri: workspace.uri, text };
   const texts = await workspaceTexts(ctx.entryKey, entry, openDocs, diskFiles, ctx.reader);
-  const changes = keepFieldNames(answer.changes, texts, ctx.checker);
+  const changes = await keepFieldNames(answer.changes, plan.word, texts, ctx.reader, ctx.checker);
   const hazard = await renameHazard(changes, plan.word, newName, texts, ctx.reader, ctx.checker);
   return hazard === undefined ? { changes } : { error: hazard };
 };

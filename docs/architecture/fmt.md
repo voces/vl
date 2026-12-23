@@ -179,8 +179,8 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
 - A line break inside explicit type arguments (`h<i32` then `>(null)`), or after a type in
   `x is B` then `| null`, parses as comparisons, and the one-line form does not. `formatSrc` sees
   the node counts differ and leaves such a file unformatted.
-- The drift check does not compare the tokens of the import block, only counts the comments beside
-  it, and accepts an added `:`, `=` or `>` anywhere, which the arrow form of an object's method
+- The drift check does not compare what `emitImports` hoists (imports, `export { … } from` and
+  the comments it moves with them, `hoisted`), only counts the comments, and accepts an added `:`, `=` or `>` anywhere, which the arrow form of an object's method
   needs; the parse of the output is the check on those.
 - The trial-render replay is per expression node: a statement printer that renders a statement
   twice outside `expr` is not covered, nor is a trailing comment a discarded trial placed by its

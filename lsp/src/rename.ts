@@ -332,42 +332,22 @@ export const renameEdits = async (
   return { changes };
 };
 
-/** Whether the name `toks[i]` is a field too: a shorthand in a record literal or a pattern, `{ a }`. */
-const isShorthand = (toks: readonly Token[], i: number): boolean => {
-  const before = toks[i - 1]?.text;
-  const after = toks[i + 1]?.text;
-  if (before !== "{" && before !== "," || after !== "}" && after !== ",") return false;
-  let open = i - 1;
-  for (let depth = 0; open >= 0; open--) {
-    const { kind, text } = toks[open];
-    if (kind !== "punct") continue;
-    if (")]}".includes(text)) depth++;
-    if ("([{".includes(text) && depth-- === 0) break;
-  }
-  if (toks[open]?.text !== "{") return false;
-  const lead = toks[open - 1];
-  if (lead?.text === "import" || lead?.text === "export") return false;
-  if (before === "," || after === ",") return true;
-  // `{ a }` alone is a block after a condition, an arrow or `else`.
-  const arrow = lead?.text === ">" && toks[open - 2]?.text === "=";
-  const value = lead?.kind === "operator" || ["(", "[", ",", ":"].includes(lead?.text ?? "");
-  return value && !arrow || ["let", "const", "for", "return"].includes(lead?.text ?? "");
-};
-
 /** `changes` with each shorthand `{ a }` written `{ a: new }`, which keeps the field's name. */
-export const keepFieldNames = (
+export const keepFieldNames = async (
   changes: RenameEditsByUri,
+  oldName: string,
   texts: ReadonlyMap<string, OpenDocument>,
+  read: ModuleReader,
   checker: WasmChecker,
-): RenameEditsByUri => {
+): Promise<RenameEditsByUri> => {
   const out: RenameEditsByUri = {};
-  for (const { uri, text } of texts.values()) {
+  for (const [key, { uri, text }] of texts) {
     if (changes[uri] === undefined) continue;
-    const toks = checker.tokens(text).filter((t) => t.kind !== "comment");
-    out[uri] = changes[uri].map(({ range, newText }) => {
-      const i = toks.findIndex((t) => t.kind === "name" && touches(t, range.start));
-      return { range, newText: i >= 0 && isShorthand(toks, i) ? `${toks[i].text}: ${newText}` : newText };
-    });
+    const shorthands = new Set((await checker.shorthandsAt(text, key, read)).map(rangeKey));
+    out[uri] = changes[uri].map(({ range, newText }) => ({
+      range,
+      newText: shorthands.has(rangeKey(range)) ? `${oldName}: ${newText}` : newText,
+    }));
   }
   return out;
 };
