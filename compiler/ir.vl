@@ -18,6 +18,7 @@ import {
   structRowHeap,
 } from "./emit_shape_intern"
 import { CoalValArm, NulTestArm } from "./emit_plan_null"
+import { ForInHoist } from "./emit_plan_list"
 import { LitIsArm } from "./emit_plan_union"
 import { VKind } from "./emit_state"
 import {
@@ -107,6 +108,9 @@ export type StrOp = "concat"
   | "slice"
   | "eq"
   | "lt"
+  | "gt"
+  | "le"
+  | "ge"
   | "cplen"
   | "fromcp"
   | "fromcps"
@@ -336,6 +340,9 @@ export type RListGet = {
 }
 // `llAt`: the `.length` `Member` node, which legacy's hoist and view decisions key on.
 export type RListLen = { llV: Opnd, llAt: i32 }
+// The length (`aeLen`), or the element at `aeIx`, of the list of type `aeTy` that box `aeV` holds,
+// the index in bounds.
+export type RArmElem = { aeV: Opnd, aeIx: Opnd, aeTy: i32, aeLen: boolean }
 // A standalone `?.` at node `orAt` over the chain base `orV`, read twice: its null test and leaf
 // head, then the base as non-null and the leaf's tail, as `emitOptMemberValueGo` writes them.
 // With `orTag` at least 0, `orAt` is an `is` over `x?.f`, a record's box field, which legacy's
@@ -469,22 +476,19 @@ export type RListSlice = {
   // The ref-list row `scV` is stored at, or -1 where its rep names the heaps.
   scRow: i32,
 }
-// A map operation `mpOp` at node `mpAt` over `mpArgs`, its receiver first: `size` is `m.length`,
+// A map operation `mpOp` on a map of shape `mpShape` over `mpArgs`, its receiver first: `size` is `m.length`,
 // legacy's live entry count (`mapLengthPlain`).
-export type RMapOp = { mpOp: MapOp, mpArgs: Opnd[], mpAt: i32 }
+export type RMapOp = { mpOp: MapOp, mpArgs: Opnd[], mpShape: i32 }
 // The empty map a builtin `Map()` or `Set()` call at node `mnAt` builds, by legacy's writer.
 export type RMapNew = { mnAt: i32 }
-// A set of `msVal` at key `msKey` into map global `msSym` (receiver node `msRecv`, recovered for
-// `msNonNull`), or, with `msSym` -1, into receiver operand `msLoc`; a Set's `add` (`msAdd`) stores the
-// constant `true`. `msPark`: the set keeps its value for its assignment's value (`RAsgParked`).
+// A set of `msVal` at key `msKey` into map `msLoc` of store shape `msShape` (a Set's own); a Set's
+// `add` stores the constant `true`. `msPark`: the set keeps its value for its assignment's value
+// (`RAsgParked`).
 export type RMapSet = {
-  msSym: i32,
-  msNonNull: boolean,
   msLoc: Opnd,
-  msRecv: i32,
+  msShape: i32,
   msKey: Opnd,
   msVal: Opnd,
-  msAdd: boolean,
   msPark: boolean,
 }
 // A tagged call's set id `tgsV`, kept in the dispatch slot its arms test (`tagStashTail`).
@@ -554,63 +558,26 @@ export type RSimd = {
   sdPrims: string[],
   sdResPrim: string,
 }
-// A `print` statement at call `pnAt` of argument `pnV`, written by legacy's tail for its arm: the
-// arm `pnArm` and a union's box kinds `pnKinds` the build decided its operand at; the lowering
-// decides neither again, and refuses an arm it does not know. A streamed string ends at import
-// `pnFlush`: `__print_str_flush__`, or `__trap_flush__` for a trap's reason.
-export type RPrint = {
-  pnV: Opnd,
-  pnAt: i32,
-  pnOpened: i32,
-  pnArm: string,
-  pnKinds: i32[],
-  pnFlush: i32,
-}
-// The blocks legacy opens before a nullable string's (`poArm` 0) or boolean's (1) `print` operand
-// (`printNulStrOpen`), placed before the operand's statements; the `RPrint` whose `pnOpened` is
-// that arm closes them. `pnOpened` is -1 for a print that opens its own.
-export type RPrintOpen = { poArm: i32 }
-// `m[k] ?? d` at `??` node `mgAt`: receiver
-// `mgLoc`, key `mgKey`; by `mgForm` the default `mgDef` is in the miss arm of: `i32` read (1), mv slot (2), `scalar | null` value's scalar (3), niche null (4),
-// nullable union's box (5), sentinel (6), boxed union join (7), scalar boxed as `T | null` (8).
-export type RMapGetOr = {
-  mgLoc: Opnd,
-  mgKey: Opnd,
-  mgAt: i32,
-  mgForm: i32,
-  mgDef: Opnd,
-}
-// A bare `m[k]` at Index `mtAt` (receiver `mtLoc`, key `mtKey`), by
-// `mapGetArmOf`: `mtBox` the box plan's atom kind or -1, `mtRow` banks the element-read row,
-// `mtTrap` traps on a miss, `mtPrint` (a scalar kind or -1) prints it, and `mtWhole` reads a
-// union-valued map's box past its narrowing (`emitMapGetUnionBox`).
-export type RMapGet = {
-  mtLoc: Opnd,
-  mtKey: Opnd,
-  mtAt: i32,
-  mtBox: i32,
-  mtRow: boolean,
-  mtTrap: boolean,
-  mtPrint: i32,
-  mtWhole: boolean,
-}
-// The value receiver `meLoc` (map node `meRecv`) stores at find entry `meEntry` (1-based, 0 a
-// miss), or the i32 `meMiss` on a miss: a map read's site half after its find (`RMapHelperOp`).
+// The scalar `pnV` printed along atom kind `pnKind` (`scalarAtomKindOfRep`; a string is streamed, and
+// kind 6 is the word `null`, `pnV` unread). A streamed string ends at import `pnFlush`:
+// `__print_str_flush__`, or `__trap_flush__` for a trap's reason.
+export type RPrint = { pnV: Opnd, pnKind: i32, pnFlush: i32 }
+// The value map `meLoc` of shape `meShape` stores at find entry `meEntry` (1-based), read at the
+// map's value rep; under `meNul` at a rep that holds null, which entry 0 reads as.
 export type RMapEntryRead = {
   meLoc: Opnd,
   meEntry: Opnd,
-  meRecv: i32,
-  meMiss: Opnd,
+  meShape: i32,
+  meNul: boolean,
 }
-// A map operation `hoOp` (`MAP_OP_*`) at call node `hoAt` on receiver node `hoRecv`: the shape's
-// helper called on operands `hoArgs` (the receiver, then the key for find and delete). `hoHit`: the
-// result is the find entry tested against 0, an i32 0 or 1; delete's result is that flag; keys,
-// values and clear are a fresh list and nothing.
+// A map operation `hoOp` (`MAP_OP_*`) on a map of shape `hoShape`: the shape's helper called on
+// operands `hoArgs` (the receiver, then the key for find and delete). `hoHit`: the result is the
+// find entry tested against 0, an i32 0 or 1; delete's result is that flag; keys, values and clear
+// are a fresh list and nothing.
 export type RMapHelperOp = {
   hoOp: i32,
-  hoRecv: i32,
+  hoShape: i32,
   hoArgs: Opnd[],
-  hoAt: i32,
   hoHit: boolean,
 }
 // `soHoles[i]` marks argument `i` of a concat, site or accumulator append as an integer `toString`
@@ -746,6 +713,7 @@ export type DBox = {
 // converted between the two members (`unionRetagOf`).
 export type DRebox = { drFrom: i32[], drTo: i32[] }
 export type Rhs = RAfterEffects
+  | RArmElem
   | RAsHit
   | RAsTail
   | RAsUnion
@@ -801,8 +769,6 @@ export type Rhs = RAfterEffects
   | RMakeRec
   | RMapEntryRead
   | RMapFilter
-  | RMapGet
-  | RMapGetOr
   | RMapHelperOp
   | RMapNew
   | RMapOp
@@ -818,7 +784,6 @@ export type Rhs = RAfterEffects
   | ROptRead
   | RPrimOp
   | RPrint
-  | RPrintOpen
   | RRawOp
   | RRecCopyPure
   | RRecMember
@@ -854,10 +819,9 @@ export type SBoundsCheck = { bcV: Opnd, bcIx: Opnd }
 export type SEffect = { efRhs: Rhs }
 export type SBlock = { bkLabel: i32, bkBody: i32[], bkOut: i32 }
 export type SLoop = { lpLabel: i32, lpBody: i32[] }
-// The plain walk of `for` statement `xfAt` over `xfList` into `xfVar` (`forInPlainWhy`): legacy's
-// loop around `xfBody`, `break` to `xfBrk` and `continue` to `xfCont`. A map walk reads map global
-// `xfMap` (recovered for `xfMapNonNull`), `xfList` then an unread immediate; with `xfMap` -1 a map
-// walk's `xfList` is its receiver, at a map rep.
+// The walk of `for` statement `xfAt` over list, string or map `xfList` into `xfVar`, around `xfBody`,
+// with `break` to `xfBrk` and `continue` to `xfCont`. A map walk may read map global `xfMap`
+// (recovered for `xfMapNonNull`) instead, `xfList` then an unread immediate.
 export type SForIn = {
   xfList: Opnd,
   xfVar: i32,
@@ -874,9 +838,14 @@ export type SForIn = {
   xfKeyRep: i32,
   // A keys walk's value key code (`valKeyWalkCode`), else -1.
   xfKeyCode: i32,
-  // A walk of a union of lists' box (`luForWalkPlanOf`): each element read off the arm the box holds,
-  // boxed into the element union or converted to the flat kind, the body written once.
-  xfLu: boolean,
+  // The map's shape, or a reference list's storage row; -1 for a list or string whose rep names its
+  // storage.
+  xfRow: i32,
+  // `xfVar2` takes a map's value, not the count of the trips before this one.
+  xfPairVal: boolean,
+  // The walk reads a copy of the map, which a body that writes the map leaves alone.
+  xfSnap: boolean,
+  xfHoist: ForInHoist,
 }
 // `siElseKw`: the source wrote a live `else`, which legacy writes even when its arm is empty.
 // `siJoin`, `siJoinNul`: a reference join decided for this `if` (a chain's head's, as
@@ -919,7 +888,7 @@ export function sIf(
 export function coalArmStagesLeads(a: CoalValArm): boolean {
   return match a {
     "asProp" => true
-    "popOr" | "listGetOr" | "mapIndexGetOr" => false
+    "popOr" | "listGetOr" => false
   }
 }
 // An integer `match` chain written as one `br_table` (`IntSwitchPlan`): operand `isOn` less
@@ -938,7 +907,7 @@ export type SIntSwitch = {
 }
 // A `??` at `cbAt` whose head and present arm are legacy's shared tails along arm `cbArm`, with a
 // lazy default and a valued out: operand `cbL`, the `if` or block the tails open on it, and the
-// default `cbNull`, which writes out `cbOut` on the null path; `cbMap`, a fused map read's probe.
+// default `cbNull`, which writes out `cbOut` on the null path.
 // `cbLB` builds `cbL` inside the block a nullable reference's plain arm opens, empty elsewhere.
 export type SCoalBox = {
   cbL: Opnd,
@@ -947,17 +916,9 @@ export type SCoalBox = {
   cbNull: i32[],
   cbOut: i32,
   cbAt: i32,
-  cbMap: MapProbe | null,
   // The `listGetOr` arm's index, an immediate or a variable the lowering writes to the head's
   // index local; null on every other arm.
   cbIdx: Opnd | null,
-}
-// A fused map read's probe: the
-// receiver in `cbL`, key `prKey`, and `RMapGetOr`'s inline form `prForm` (1 the `i32` read, 2 mv,
-// 3 a union value's scalar, 4 a ref niche, 5 a nullable union's box).
-export type MapProbe = {
-  prKey: Opnd,
-  prForm: i32,
 }
 export type SBr = { brLabel: i32, brHas: boolean, brVal: Opnd }
 export type SReturn = { rtHas: boolean, rtV: Opnd }
@@ -1143,9 +1104,6 @@ export type IrFn = {
   irHasSiteArms: boolean,
   // The variable each name read the builder took as a plain read of it, by the read's node.
   irReadVar: {[i32]: i32},
-  // The union map read a delivery is building where legacy's box ladder reads it past `emitExpr`
-  // (`unionBoxArgReadsMapBox`), banking no element-read row; -1 at any other.
-  irUnbankedRead: i32,
   // A global read the builder built, by the read's node: written again as it stands.
   irReadAgain: {[i32]: Rhs},
   // The box read a global's narrowed unbox in `irReadAgain` takes when written again, by the read's
@@ -1186,8 +1144,9 @@ export type IrFn = {
   irCallsLeaf: boolean,
   // The node-keyed side tables once `irCompact` packed them (`pkPack`); null before.
   irPacked: IrPacked | null,
-  // The temps a `DRebox` defines, each already at its delivery's union (`irBoxRetagNote`).
-  irBoxRetagged: {[i32]: boolean},
+  // The union whose tags each noted box temp carries, where its node's type need not be it: a
+  // `DRebox`'s destination, a map read's value union (`irBoxTyNote`).
+  irBoxTy: {[i32]: i32},
 }
 
 // The rep operand `o` of `f` holds; -1 for a variable `f` does not have.
@@ -1495,7 +1454,7 @@ export function irCompact(f: IrFn) {
   f.irSpanFirst = []
   f.irGlobalAt = noI32
   f.irCloFieldRetag = noBool
-  f.irBoxRetagged = noBool
+  f.irBoxTy = noI32
   f.irGlobalStoreTy = noI32
   f.irFactTy = noI32
   f.irFactInt = noI32
@@ -1590,7 +1549,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irVarRow: Map(),
     irRowRep: Map(),
     irCloFieldRetag: Map(),
-    irBoxRetagged: Map(),
+    irBoxTy: Map(),
     irPushRecv: Map(),
     irStrViews: Map(),
     irGlobalStoreTy: Map(),
@@ -1618,7 +1577,6 @@ export function irFnNew(at: i32, name: string): IrFn {
     irSiteArmAt: Map(),
     irHasSiteArms: false,
     irReadVar: Map(),
-    irUnbankedRead: -1,
     irNoTail: [],
     irNoTailEff: [],
     irReadAgain: Map(),
@@ -1739,21 +1697,17 @@ export function irCloFieldRetagNote(f: IrFn, id: i32) {
   return 0
 }
 
-// Whether variable `v` of `f` is the temp of a `DRebox`, so no delivery retags it again.
-export function irBoxRetaggedAt(f: IrFn, v: i32): boolean {
-  return f.irBoxRetagged[v] ?? false
-}
-
-// Notes variable `v` of `f` as the temp of a `DRebox`.
-export function irBoxRetagNote(f: IrFn, v: i32) {
-  f.irBoxRetagged[v] = true
+// Notes that box variable `v` of `f` carries the tags of union `ty`.
+export function irBoxTyNote(f: IrFn, v: i32, ty: i32) {
+  f.irBoxTy[v] = ty
   return 0
 }
 
-// The type union box variable `v` of node `at` is retagged from: the type a retag already gave it,
+// The type union box variable `v` of node `at` is retagged from: the one noted for it (`irBoxTyNote`),
 // else the node's checked type in emitted function `fnIx`, since union boxes share one rep.
 export function retagSrcTy(f: IrFn, v: i32, at: i32, fnIx: i32): i32 {
-  if irBoxRetaggedAt(f, v) { return f.irVars[v].vTy }
+  const held = f.irBoxTy[v] ?? -1
+  if held >= 0 { return held }
   const u = unwrapParen(at)
   const nt = if u >= 0 && u < P.nodes.length { nodeTyAt(u, fnIx) } else { -1 }
   // A field read off a record delivered at the record's node is typed by its field: that is its source.
@@ -1923,6 +1877,7 @@ export function irNodeEndsPath(n: IrNode): boolean {
     // A dead call writes `unreachable`.
     RDeadNever => true
     RAfterEffects |
+      RArmElem |
       RAsHit |
       RAsTail |
       RAsUnion |
@@ -1973,8 +1928,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RMakeRec |
       RMapEntryRead |
       RMapFilter |
-      RMapGet |
-      RMapGetOr |
       RMapHelperOp |
       RMapNew |
       RMapOp |
@@ -1990,7 +1943,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       ROptRead |
       RPrimOp |
       RPrint |
-      RPrintOpen |
       RRawOp |
       RRecCopyPure |
       RRecMember |
@@ -2013,26 +1965,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RVariantChain |
       RVariantDiscrim => false
   }
-}
-
-// Whether a map of rep `mrep` holds a ref niche (discipline 1) whose non-null value is rep `out`:
-// the value a `??` read over that niche yields.
-export function mapNicheReadsAt(mrep: i32, out: i32): boolean {
-  const mr = repNodeAt(mrep)
-  if !(mr is RMap) { return false }
-  const v = repNodeAt(mr.rmVal)
-  return v is RNullable && v.rnDisc == 1 && v.rnInner == out
-}
-
-// Whether a map of rep `mrep` holds a boxed nullable union (discipline 4) whose `??` read is rep
-// `out`: the value's rep itself under a nullable default, else the box inside it.
-export function mapBoxReadsAt(mrep: i32, out: i32): boolean {
-  const mr = repNodeAt(mrep)
-  if !(mr is RMap) { return false }
-  const v = repNodeAt(mr.rmVal)
-  return v is RNullable
-    && v.rnDisc == 4
-    && (out == mr.rmVal || out == v.rnInner)
 }
 
 // Whether rep `r` is held as an `i32`: an `i32` or `boolean`, a literal-union atom, or its
@@ -2287,6 +2219,7 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RMemOp => r.moArgs
     RListGet => [r.lgV, r.lgIx]
     RListLen => [r.llV]
+    RArmElem => [r.aeV, r.aeIx]
     RListPush => pushOpnds(r)
     RListPushMany => [r.pmV, r.pmL]
     RListStage => [r.rsgV]
@@ -2297,12 +2230,9 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RMapOp => r.mpArgs
     RMapNew => []
     RMapSet => [r.msLoc, r.msKey, r.msVal]
-    RMapGetOr => [r.mgLoc, r.mgKey, r.mgDef]
-    RMapGet => [r.mtLoc, r.mtKey]
     RMapHelperOp => r.hoArgs
-    RMapEntryRead => [r.meLoc, r.meEntry, r.meMiss]
+    RMapEntryRead => [r.meLoc, r.meEntry]
     RPrint => [r.pnV]
-    RPrintOpen => []
     RStrOp => r.soArgs
     ROptRead => [r.orV]
     RNumCast => if r.ncMiss is OVar && r.ncMiss.ov < 0 { [r.ncV] } else { [r.ncV, r.ncMiss] }
@@ -2373,6 +2303,7 @@ export function irRhsWrites(r: Rhs): i32[] {
     RMapFilter => if r.hfRes >= 0 { [r.hfElem, r.hfRes] } else { [r.hfElem] }
     // these kinds write only their destination
     RAfterEffects |
+      RArmElem |
       RAsHit |
       RAsTail |
       RAsUnion |
@@ -2423,8 +2354,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RMakeList |
       RMakeRec |
       RMapEntryRead |
-      RMapGet |
-      RMapGetOr |
       RMapHelperOp |
       RMapNew |
       RMapOp |
@@ -2440,7 +2369,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       ROptRead |
       RPrimOp |
       RPrint |
-      RPrintOpen |
       RRawOp |
       RRecCopyPure |
       RRecMember |
