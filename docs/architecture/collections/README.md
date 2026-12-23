@@ -60,9 +60,12 @@ map-only rule beside a list rule would be two producers of one fact.
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run.
 5. An empty literal's element is a hole its uses pin: a write, a typed place, or a join, `+` or
-   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`), a later value a push,
-   a map `set` or an index store puts in the same slot included
-   (`compiler/check_assignable.vl:storeFillSlot`). One nothing pins is pinned to the open element
+   `==` beside a typed list (`compiler/check_relate_core.vl:constrainEmpty`). A later write fixes
+   it too, also after a read defaulted it (`compiler/check_types.vl:tyReachesUnwritten`): a value a
+   push, a map `set`, an index store or an assignment puts in the same slot
+   (`compiler/check_assignable.vl:storeFillSlot`), one a called function puts there
+   (`compiler/check_demands.vl:cnhPinBmElem`), and one that meets it at a call's type parameter
+   (`compiler/check_relate_core.vl:fillDefaultedArgs`). One nothing pins is pinned to the open element
    (`compiler/check_types.vl:openElemTy`): a binding only read where it is declared, any other at
    the program's end, and a call's argument nothing else binds there
    (`compiler/check_narrow_flow.vl:defaultCallRow`, whose open map key is a string, as the
