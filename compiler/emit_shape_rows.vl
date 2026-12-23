@@ -223,6 +223,7 @@ import {
   rlElemKindAt,
   rowFieldAsksHold,
   rowFieldAsksReset,
+  rowFieldReLaid,
   sFieldElemTyIxAt,
   slotRowTyOf,
   tyDenotesFunc,
@@ -2997,17 +2998,15 @@ export function repSigNulVariantTok(vi: i32): string {
 // row with no record type has no twin. Asked from the checked types alone, so it answers before
 // the map slots are interned.
 export function variantStructHeapTwinAt(vi: i32): i32 {
-  if vi < 0 { return -1 }
-  if vi >= uVarTyIx.length { return -1 }
-  if vi >= uFieldCount.length { return -1 }
+  if vi < 0 || vi >= uVarTyIx.length || vi >= uFieldCount.length { return -1 }
   let si = repSlotOfTy(uVarTyIx[vi])
   // The anonymous claimant: `repSlotOfTy` answers only for a declared row, so an arm
   // whose only layout-mate is an interned `#anonN` literal row is found by the whole-table
   // scan, confirm-only and second, so a declared answer stays untouched.
   if si < 0 { si = repRowOfTyStruct(uVarTyIx[vi], sScanLim()) }
-  if si < 0 { return -1 }
-  if si >= sFieldCount.length { return -1 }
-  if uFieldCount[vi] != sFieldCount[si] { return -1 }
+  if si < 0 || si >= sFieldCount.length || uFieldCount[vi] != sFieldCount[si] {
+    return -1
+  }
   const ac = recordRowClassOf(uVarTyIx[vi])
   const rt = slotRowTyOf(si)
   if ac == "" || rt < 0 { return -1 }
@@ -3605,15 +3604,15 @@ export function famRelayReset() {
 }
 
 // Records that the family of record type `recTy` stores field `name`, typed by literal set
-// `litTy`, at the string, and re-lays every struct row of the family minted so far.
+// `litTy`, at the string, and re-lays every struct row of the family minted so far. Runs while the
+// rows are collected, before any code is lowered, so the reps built so far are built again.
 export function famRelayField(recTy: i32, name: string, litTy: i32) {
   if recTy < 0 || litTy < 0 { return 0 }
   famRelay[i32ToStr(repCanonId(recTy)) + ":" + name] = litTy
-  let si = 0
-  while si < sFieldStart.length && si < sFieldCount.length {
+  for si in 0 until sFieldCount.length {
     if !sIsRefRow(si) { famRelayRow(si) }
-    si = si + 1
   }
+  rowFieldReLaid()
   return rowFieldAsksCheck()
 }
 
@@ -3654,8 +3653,7 @@ function famRelayRow(si: i32) {
   if si < 0 || si >= sTyIx.length || sTyIx[si] < 0 { return 0 }
   if si >= sFieldStart.length || si >= sFieldCount.length { return 0 }
   const c = i32ToStr(repCanonId(sTyIx[si])) + ":"
-  let fi = 0
-  while fi < sFieldCount[si] {
+  for fi in 0 until sFieldCount[si] {
     const sr = sFieldStart[si] + fi
     const lty = famRelay.get(c + sFieldNames[sr])
     if (lty != null && fieldCodeIn(sFieldStoreTy, sr, "famRelay") == FC_I32) {
@@ -3664,7 +3662,6 @@ function famRelayRow(si: i32) {
       tyRegNoteWrite()
       setSFieldElemRowTy(sr, lty)
     }
-    fi = fi + 1
   }
   return 0
 }
@@ -3673,7 +3670,8 @@ function famRelayRow(si: i32) {
 // as the literal-union atom: 1 the atom, 0 a string, -1 for no row or field, or any other code,
 // where the rep keeps the type's default. The rep tree's answer for a record's literal field, so a literal, a read and a binding agree.
 export function rowFieldStorage(ty: i32, name: string): i32 {
-  return structRowFieldStoresAtom(structRowOfRecordTy(ty), name)
+  const at = structRowFieldStoresAtom(structRowOfRecordTy(ty), name)
+  return if at < 0 && famRelayHas(ty, name) { 0 } else { at }
 }
 
 // Whether struct row `si` stores field `name` as the literal-union atom: 1 the atom, 0 a string,
