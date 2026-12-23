@@ -127,14 +127,19 @@ function src(): string {
   return s.slice(0, s.length - 4) + "/bench/buffer-view-bounds"
 }
 
-// `fixture` built at `flag` ("" for none) on the suite's own `wasm-opt`, then counted.
-function shapeOf(dir: string, fixture: string, flag: string): Counts {
+// `fixture` built at `flag` ("" for none) on the suite's own `wasm-opt`, as printed text; the loop-chunk
+// step runs unless `noChunk`.
+function printed(
+  dir: string,
+  fixture: string,
+  flag: string,
+  noChunk: boolean,
+): string {
   const out = dir + "/" + fixture + flag + ".wasm"
   const argv = [
     "env",
     "VL_WASM_OPT=" + binaryen("wasm-opt"),
-    // The loop-chunk step off: these cells pin the bounds shape of the loop itself.
-    "VL_OPT_NO_CHUNK=1",
+    "VL_OPT_NO_CHUNK=" + (if noChunk { "1" } else { "" }),
     env("VL_BIN"),
     "build",
     src() + "/" + fixture + ".vl",
@@ -156,8 +161,31 @@ function shapeOf(dir: string, fixture: string, flag: string): Counts {
         + decodeUtf8Lossy(b.stderr),
     )
   }
-  return countInLoops(mustRun(wasmTools(), ["print", out]))
+  return mustRun(wasmTools(), ["print", out])
 }
+
+// The cells pin the bounds shape of the loop itself, so the loop-chunk step is off.
+function shapeOf(dir: string, fixture: string, flag: string): Counts {
+  return countInLoops(printed(dir, fixture, flag, true))
+}
+
+// The two fixtures differ only in how often an idempotent seed helper is called. A view is the one
+// struct of scalars either program has, so with no such type left nothing builds or reads a view.
+it(
+  "view-bounds shape: a kernel called from a run-once driver has no view left at -O3",
+  () => {
+    for fixture in ["scale-view", "scale-seedtwice"] {
+      const wat = printed(scratchDir("viewbounds-melt"), fixture, "-O3", false)
+      for l in split(wat, "\n") {
+        if l.includes("(type ")
+          && l.includes("(struct (")
+          && !l.includes("ref") {
+          fail(fixture + ": a view is still built: " + l)
+        }
+      }
+    }
+  },
+)
 
 function show(x: Counts): string { return "[\{x.trap},\{x.call},\{x.sget}]" }
 
