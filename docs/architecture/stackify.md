@@ -19,8 +19,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   then set into a local (a spill). It also gives, per staging node, the values that node leaves
   beneath itself. A value staged below a statement and read out of stack order is spilled where it
   stages, because the temps pending before it are written later.
-- **Producer inputs:** the nodes an equality write could not read in order (`forced`), and, per
-  variable, which locals the lowering cannot give (`noLocal`, from
+- **Producer inputs:** per variable, which locals the lowering cannot give (`noLocal`, from
   `compiler/ir_lower.vl:lwMarksOf`): a temp a legacy tail re-reads or a `return` writes as a tail
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
@@ -30,7 +29,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,
   or the one it does not read takes a local (`compiler/ir_stackify.vl:skConsume`, a body's end
   included); a reader takes the values staged for it in their stack order, so one it takes after
-  a constant or a local's read, or below one it took already, takes a local
+  a constant, a variable or a local's read, or below one it took already, takes a local
   (`compiler/ir_stackify.vl:skTakeOrder`). It walks a reader's operands in the order the lowering
   writes them (`compiler/ir_stackify.vl:skWrites` over `compiler/ir.vl:irRhsOpnds`, a record
   literal's by `compiler/ir.vl:irRecWriteOrder`).
@@ -53,12 +52,11 @@ so the lowering proves order at the gaps below; each is a second producer of a r
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
 locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 
-- **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
-  reads as writes above the stack, but not a variable's read, because a variable receiver is read
-  where its plan wants it, nor an at-use temp's own result. A reader that writes between its operands is ordered only where
-  `compiler/ir_stackify.vl:skWrites` says so (an atom compare that drops a side for its literal's
-  id); any other miss is an internal
-  error at `compiler/ir_lower.vl:irLOrderFault`. Deleted by strict ANF.
+- **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants, variables' reads
+  and local reads as writes above the stack, but not an at-use temp's own result. A reader that
+  writes between its operands is ordered only where `compiler/ir_stackify.vl:skWrites` says so (an
+  atom compare that drops a side for its literal's id); any other miss is an internal error at
+  `compiler/ir_lower.vl:irLOrderFault`. Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the
