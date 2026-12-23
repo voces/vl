@@ -69,7 +69,7 @@ run-time guard deciding by spelling what the checker resolved.
   from its own result) is refused at the read, and one the declaration's own check disagrees with
   at the declaration (`compiler/check_fn_decl.vl:lateLetAgree`).
 - **Storage of a late local:** a local of a body or a top-level block that a function can capture
-  before the declaration runs is a cell from its block's entry
+  before the declaration runs, in the order the plan gives the block, is a cell from its block's entry
   (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,

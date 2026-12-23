@@ -5148,30 +5148,26 @@ function cboxNoInitMsg(nm: string) {
     + " one"
 }
 
-// The frame's `let`s that a nested function captures where it can run before
-// the declaration: the function sits before the `let` in the arena, or a read of its name does
-// (an earlier statement, or the initializer itself).
+// The frame's `let`s that a nested function captures where it can run before the declaration: the
+// function is made ahead of the `let` in the order the frame runs, or its name is read there (an
+// earlier statement, or the initializer itself).
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
-  // The first arena position each name is read at in the frame, taken once on first need.
+  const at: {[i32]: i32} = Map()
   const firstRead: {[string]: i32} = Map()
-  let firstReadTaken = false
   for d in dlets {
     const ld = nodeAt(d)
     if !(ld is LetDecl) || (cboxKind[d] ?? CBOX_LET) != CBOX_LET { continue }
     let late = false
     let ci = cboxCapHead[d] ?? -1
     while ci >= 0 && !late {
+      if at.length == 0 { cboxRunOrder(body, at, firstRead) }
+      const own = at[d] ?? 0
       const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
       const fd = if f >= 0 { nodeAt(f) } else { null }
-      if fd is FuncDecl && f < d { late = true }
-      if !late && fd is FuncDecl && fd.fnName != "" {
-        if !firstReadTaken {
-          cboxFirstReads(body, firstRead)
-          firstReadTaken = true
-        }
-        if (firstRead[fd.fnName] ?? d) < d { late = true }
-      }
+      late = fd is FuncDecl
+        && ((at[f] ?? own) < own
+        || fd.fnName != "" && (firstRead[fd.fnName] ?? own) < own)
       ci = cboxCapNext[ci]
     }
     if late { out.push(d) }
@@ -5179,12 +5175,14 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   return out
 }
 
-// Records in `out` the lowest arena position each name is read at in the subtree at `ix`.
-function cboxFirstReads(ix: i32, out: {[string]: i32}) {
+// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children, and
+// notes in `reads` where each name is first read.
+function cboxRunOrder(ix: i32, at: {[i32]: i32}, reads: {[string]: i32}) {
   if ix < 0 { return }
+  for k in nodeChildren(ix) { cboxRunOrder(k, at, reads) }
   const n = nodeAt(ix)
-  if n is Ident && ix < (out[n.identName] ?? ix + 1) { out[n.identName] = ix }
-  for c in nodeChildren(ix) { cboxFirstReads(c, out) }
+  at[ix] = at.length
+  if n is Ident && !reads.has(n.identName) { reads[n.identName] = at[ix] ?? 0 }
 }
 
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
