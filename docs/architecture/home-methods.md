@@ -28,19 +28,26 @@ program it checks.
   list, a string, a number type or number literal, through `T | null` and a union of one home);
   the home modules are one list, `HOME_SPECS`, which `scripts/gen-std.vl` writes into
   `compiler/std_receivers.vl` and every reader indexes. `homeModuleFor(recv, name)`
-  answers the named type's module when it exports `name`, else the head's home module, and notes a
-  miss when that module is held. Every reader that has the method's name asks `homeModuleFor`.
-- **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
-  injected edge to the `HOME_SPECS` module whose bit `modHomeMask` sets when a module spells a `.f(` whose `f` is a list or
+  answers the named type's module when it exports `name`, else the head's home module. Every reader
+  that has the method's name asks `homeModuleFor`.
+- **Membership.** The driver's token scan (`compiler/driver.vl:modScan`) adds an
+  injected edge to the `HOME_SPECS` module whose bit `check_getter_effects.vl:homeMaskOf` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
   gate arms on the same spelling (`cliHasHomeMethod`, which every host reaches through the seed's
-  `srcNeedsModules`). The host fetches the module, but the graph
-  follows the edge only under `modHomeForce`: a compile first checks without it, and when a method
-  call on a list or a string misses a name the held module exports (`homeModuleFor`, which sets
-  `ufcsHomeMissed`), `modCompileHome` compiles again with the home modules merged. Re-exports of a
-  home module are home methods too (`scripts/gen-std.vl:homeReExportRows`). A program whose
-  calls never reach a home module merges nothing it did not import, so its output is the output
-  it had before this mechanism.
+  `srcNeedsModules`). The host fetches the module.
+- **Which compile stands.** A program is compiled with its home edges followed exactly when a call
+  uses a module only an edge names, so a program that uses none is the one it is without the edges,
+  its diagnostics included. `homeModuleFor` files each home module a call finds, or would find, a
+  method in (`ast.vl:ufcsHomeUse`). `driver.vl:homeSureMask` guesses from the tokens which compile to
+  run first, and `homeGuessWrong` compares the guess with what the check filed: a wrong one compiles
+  again the other way (`HOME_RERUN`), so the guess decides only the cost. The std modules are checked
+  ahead of the rest, and what their own bodies filed is dropped (`ufcsHomeRest`). A call only the
+  elaboration resolves turns the edges on after its error.
+- **What an edge brings in.** A home module no written import reaches lends only what the program
+  spells ([lazy-check](lazy-check.md)). Re-exports of a home module are home methods too
+  (`scripts/gen-std.vl:homeReExportRows`). A spelled one injects an edge to its declaring module as
+  well, so such a home module does not bring that module in itself (`driver.vl:modReachSet`); the
+  generator refuses a home module that calls a name it re-exports.
 - **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method
   rung); for a number, `compiler/check_getter_effects.vl:homeIntrinsicOf`, which answers the
   numeric intrinsic `std:math` exports when it takes the receiver as its first operand (the
@@ -68,16 +75,18 @@ program it checks.
 
 ## Costs
 
-- Seed: +4,553 bytes (0.056%) for the scan, the classifier, the producer and the rerun.
 - A program that calls only a string's built-in `indexOf`: the gate arms and the host fetches
-  `std:array` (about 6.5M fuel at `vl check` over a 2M-fuel program); nothing is merged.
-- A program that uses a home method checks twice; the second check costs what the same program
-  with the import written costs.
-- Self-compile: +0.098% fuel.
+  `std:array` (9.6M fuel at `vl check`, about 2M without the call); the output is the same bytes.
+- A program that uses a home method checks once, for less than the same program with the import
+  written costs (`tests/vl/check_cost.test.vl`), when the guess is right. A wrong guess costs both
+  compiles, and the one with the edges is the larger for a small program. It is wrong for a call
+  whose name is a built-in method's too (`.indexOf`, `.includes`) on a list the tokens do not show to
+  be one, for a home call beside a function or field of its name, and for another module's method
+  or a value held under a std name.
 - A number's home (`std:math`): seed +216 bytes, self-compile +0.035% fuel. `x.sqrt()` with no
   import costs what `sqrt(x)` with its import costs (117.9M against 116.9M fuel at `vl check`).
   A program that spells an intrinsic's name as a method on another receiver (`"a".max()`) arms
-  the gate and the host fetches `std:math` (1.9M to 10.5M fuel); nothing is merged.
+  the gate and the host fetches `std:math`.
 
 ## Status and gaps
 
@@ -90,7 +99,7 @@ program it checks.
 - A home method through `?.` (`s?.trim()`, `m?.sqrt()`) is refused for want of an import, on
   every home head: the optional call does not reach the home rung. It closes when `?.` lowers to
   a guarded member call, which then goes through the same rung.
-- The first, held check is whole: a large program that uses one home method pays its check
-  twice. A check that stops at the first home miss would halve that.
+- The host fetches and lexes `std:str` and `std:bytes` with `std:array`, also where the program
+  spells no method they declare.
 - `compiler/check_overload.vl:homeStepsAside` repeats the nominal class-disjointness test of
   `ufcsScopeStepsAside`; one body serving both a named head and a home head removes it.
