@@ -76,7 +76,7 @@ declared at one valtype and written at another is a broken rule at the unit.
 - **Producers** (write the facts checked): `compiler/ir_build.vl:irPrebuildFn` (reps on every
   variable and node); the builder's name and field reads write the re-read tables
   (`compiler/ir_build.vl`), which an in-place pass re-points or drops
-  (`compiler/ir_rec_sroa.vl:splitTree`); `compiler/ir_defuse.vl:irDuOf` answers which statements
+  (`compiler/ir_rec_sroa.vl:dropRereads`); `compiler/ir_defuse.vl:irDuOf` answers which statements
   write a variable.
 - **Readers** (consume the verdict): `compiler/ir_build.vl:verifyIce` turns a broken rule into
   the unit's refusal; the claim and keep paths read that refusal.

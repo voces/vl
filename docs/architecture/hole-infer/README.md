@@ -249,6 +249,12 @@ of its holes.
    finite set of instances, so `pgrRefusals` refuses it by name and nothing composes them.
    An instance's result read off its live returned values asks no key twice: a returned call that
    leads back to one adds no type (`compiler/inst_credit_state.vl:instEnter`).
+9. **Element reads before the first write.** A read of an element no write has typed yet is banked
+   and typed after the last pin (`compiler/check_operators.vl:resolveOpenElemReads`). What cannot
+   wait is refused by name: a store through such an element, a map key and a loop variable's read.
+   A record field holding one stays `TY_OPEN` (`_` in a message), so a walk over a record's field
+   types tests each before it reads its row. A declared nullable field the record flows into
+   supplies the type; a read of the field, or a declared field of another type, is refused.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
