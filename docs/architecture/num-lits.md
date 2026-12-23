@@ -76,7 +76,7 @@ value, and the condition still runs once.
 A string hole is no destination: the checker seeds its value from none and leaves it, a join's tails
 included, at its own type (`callFtyArgAssign`), a radix tree among those tails at its pattern (`tplJoinSettle`). An instance builds a literal at its destination, so
 one that is the whole hole is exempted there (`widenPlanOf`). An assignment's value is its
-cell's. A join whose type is a union of number types still takes a destination.
+right side's (E7.1). A join whose type is a union of number types still takes a destination.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -229,7 +229,10 @@ few that round or wrap a tree at the wrong width: an un-annotated `let` over a t
 an un-annotated `const` over a join of trees, an arm in an open function, whose one value serves every call, a
 returned or `break` value beside an `i32` and an `i64` one, an inner join delivered to one float type, a join of
 trees as an operand beside both integers, a tree as an arithmetic operand beside both integers and a float, and the
-last arm of a `match` after an `i32` arm where an earlier one is `i64`, since a `match` is lowered to nested links. A tree over two or more joins, or over a `break` join, is not read per path.
+arm of a `match` whose later arms hold one integer type and whose earlier ones the other, since a `match` is lowered to
+nested links. A tree with a leaf past `i32` in an `i64` join delivered to a union with both integers reads its exact
+value, a list with a `null` or an `i64 | f64` element reads a tree at 32 bits, and an assignment in a string hole to an
+`i64` or `f64` cell takes the cell's width. A tree over two or more joins, or over a `break` join, is not read per path.
 A tree past the `i64` range that no float member holds wraps beside an `i64 | f64` operand, and an `f64` or `f32`
 parameter's default naming a constant past `i64`, or an infinity at `f32`, is refused. One store does not join the
 width solve.
