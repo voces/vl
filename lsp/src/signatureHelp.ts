@@ -1,23 +1,15 @@
 // Signature help's pure half: which call the cursor is in and which argument. The hosts ask
 // the checker's `sigAt` about the callee position found here.
 //
-// It scans `vlLex.ts` tokens, so commas in strings, nested calls and brackets are not
-// separators. A cursor inside a string or template text is in that literal; a cursor inside a
-// `\{…}` hole (in either quoted form) re-enters the hole as expression source and answers
-// about the call written there. The scan stops at the cursor and reads the groups still
-// open, so an unclosed `(` is the question rather than an error, and a stray closer is
-// dropped. `repairedSource` adds the missing closers for the checker, which needs a parse.
+// It reads the seed's tokens, so commas in strings, nested calls and brackets are not
+// separators. A cursor inside a string's text is in that literal; one inside a `\{…}` hole is
+// among the hole's own tokens and answers about the call written there. The scan stops at the
+// cursor and reads the groups still open, so an unclosed `(` is the question rather than an
+// error, and a stray closer is dropped. `repairedSource` adds the missing closers for the
+// checker, which needs a parse.
 
-import {
-  type LexPos,
-  type LexToken,
-  lineStarts,
-  scanStringLiteral,
-  scanTemplate,
-  type TemplateHole,
-  tokenize,
-} from "./vlLex.ts";
-import { VL_HARD_KEYWORDS } from "./typeFeatures.ts";
+import type { Token } from "./tokens.ts";
+import { lineStarts } from "./utf16Columns.ts";
 
 /** A 0-based LSP position. */
 export interface SigPosition {
@@ -65,8 +57,9 @@ export interface SigLabel {
   parameters: [number, number][];
 }
 
-const OPENERS = "([{";
-const MATCHING: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+/** The closer of each group opener. A string with holes is a group: `\{` opens it, its last part closes it. */
+const CLOSER_OF: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+const HOLE = "\\{";
 
 interface Group {
   open: string;
@@ -76,144 +69,78 @@ interface Group {
   args: number;
 }
 
-/** A call site inside one slice of source, in that slice's own offsets. */
-interface RawSite {
-  name: string;
-  nameStart: number;
-  activeArgument: number;
-  member: boolean;
-  missingClosers: string;
-}
-
-const CLOSER_OF: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
-
 /**
  * Closers for the stack, innermost first, when the call is the group at `callAt`. A `{`
- * outside the call is the enclosing body, closed further down, and is left alone; one at or
- * inside the call is a literal or lambda still being typed.
+ * outside the call is the enclosing body, closed further down, and is left alone, as is
+ * everything outside the string whose hole holds the call; one at or inside the call is a
+ * literal or lambda still being typed.
  */
 const closersFor = (stack: Group[], callAt: number): string => {
   let out = "";
   for (let j = stack.length - 1; j >= 0; j--) {
-    if (stack[j].open === "{" && j < callAt) continue;
-    out += CLOSER_OF[stack[j].open];
+    const { open } = stack[j];
+    if (open === HOLE && j < callAt) break;
+    if (open === HOLE || (open === "{" && j < callAt)) continue;
+    out += CLOSER_OF[open];
   }
   return out;
 };
 
-/**
- * The hole of the literal at `litStart` containing `offset` (inclusive at both ends), or
- * undefined when the offset is in the literal's text.
- */
-const holeAround = (
-  text: string,
-  litStart: number,
-  offset: number,
-): TemplateHole | undefined => {
-  const holes: TemplateHole[] = [];
-  if (text[litStart] === "`") scanTemplate(text, litStart, holes);
-  else scanStringLiteral(text, litStart, holes);
-  return holes.find((h) => offset >= h.start && offset <= h.end);
+/** The groups open at the 0-based (`line`, `character`), outermost first. */
+const openGroups = (toks: readonly Token[], line: number, character: number): Group[] => {
+  const stack: Group[] = [];
+  const close = (open: string): void => {
+    // Pop to the nearest matching opener. A closer with no opener anywhere on the stack closes
+    // nothing: mid-edit source is full of them.
+    const k = stack.map((g) => g.open).lastIndexOf(open);
+    if (k >= 0) stack.length = k;
+  };
+  const reached = (p: { line: number; character: number }): boolean =>
+    p.line < line || (p.line === line && p.character <= character);
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    // Everything from the cursor rightward is the user's future, and a token the cursor is
+    // inside is opaque.
+    if (!reached(t.end)) break;
+    if (t.kind === "template") {
+      if (t.text[0] === "}") close(HOLE);
+      if (t.text.endsWith(HOLE)) stack.push({ open: HOLE, openTok: i, args: 0 });
+    }
+    if (t.kind !== "punct") continue;
+    if (t.text in CLOSER_OF) stack.push({ open: t.text, openTok: i, args: 0 });
+    else if (t.text === "," && stack.length > 0) stack[stack.length - 1].args++;
+    else {
+      const open = Object.keys(CLOSER_OF).find((o) => CLOSER_OF[o] === t.text);
+      if (open !== undefined) close(open);
+    }
+  }
+  return stack;
 };
 
 /**
- * The innermost `(`-group that is a call (its opener follows a plain identifier, not a
- * keyword). A grouping paren reports the enclosing call.
+ * The call the 0-based (`line`, `character`) is inside, or undefined: the innermost `(` that
+ * follows a name. A grouping paren reports the enclosing call.
  */
-const innermostCall = (
-  stack: Group[],
-  toks: LexToken[],
-  offsetOf: (p: LexPos) => number,
-): RawSite | undefined => {
+export const callSiteAt = (
+  tokens: readonly Token[],
+  line: number,
+  character: number,
+): CallSite | undefined => {
+  const toks = tokens.filter((t) => t.kind !== "comment");
+  const stack = openGroups(toks, line, character);
   for (let k = stack.length - 1; k >= 0; k--) {
     const g = stack[k];
-    if (g.open !== "(") continue;
     const callee = toks[g.openTok - 1];
-    if (callee === undefined || callee.kind !== "ident") continue;
-    if (VL_HARD_KEYWORDS.includes(callee.s)) continue;
-    const before = toks[g.openTok - 2];
+    if (g.open !== "(" || callee?.kind !== "name") continue;
     return {
-      name: callee.s,
-      nameStart: offsetOf(callee.start),
+      name: callee.text,
+      callee: callee.start,
       activeArgument: g.args,
-      member: before !== undefined && before.kind === "punct" && before.s === ".",
+      member: toks[g.openTok - 2]?.text === ".",
       missingClosers: closersFor(stack, k),
     };
   }
   return undefined;
-};
-
-const callSiteInSlice = (
-  text: string,
-  offset: number,
-): RawSite | undefined => {
-  const toks = tokenize(text);
-  const starts = lineStarts(text);
-  const offsetOf = (p: LexPos): number => (starts[p.line] ?? 0) + p.character;
-  const stack: Group[] = [];
-
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    const start = offsetOf(t.start);
-    // Everything from the cursor rightward is the user's future, not their call.
-    if (start >= offset) break;
-    if (offsetOf(t.end) > offset) {
-      // Inside this token. A `"` or template literal's holes are expression source, so
-      // re-enter the one holding the cursor; any other token is opaque.
-      if (t.kind === "str" && (text[start] === "`" || text[start] === '"')) {
-        const hole = holeAround(text, start, offset);
-        if (hole !== undefined) {
-          const inner = callSiteInSlice(
-            text.slice(hole.start, hole.end),
-            offset - hole.start,
-          );
-          // A hole with no call in it (`f(\`\{x|}\`)`) falls back to the call the
-          // literal is an argument of — the stack below still has it.
-          if (inner !== undefined) {
-            return { ...inner, nameStart: inner.nameStart + hole.start };
-          }
-        }
-      }
-      break;
-    }
-    if (t.kind !== "punct" || t.s.length !== 1) continue;
-    if (OPENERS.includes(t.s)) {
-      stack.push({ open: t.s, openTok: i, args: 0 });
-    } else if (t.s in MATCHING) {
-      // Pop to the nearest matching opener. A closer with no opener anywhere on
-      // the stack closes nothing — mid-edit source is full of them.
-      let k = stack.length - 1;
-      while (k >= 0 && stack[k].open !== MATCHING[t.s]) k--;
-      if (k >= 0) stack.length = k;
-    } else if (t.s === "," && stack.length > 0) {
-      stack[stack.length - 1].args++;
-    }
-  }
-  return innermostCall(stack, toks, offsetOf);
-};
-
-/** The call the 0-based (`line`, `character`) is inside, or undefined. */
-export const callSiteAt = (
-  source: string,
-  line: number,
-  character: number,
-): CallSite | undefined => {
-  const starts = lineStarts(source);
-  const lineStart = starts[line];
-  if (lineStart === undefined) return undefined;
-  const site = callSiteInSlice(source, lineStart + character);
-  if (site === undefined) return undefined;
-  // Back to a position: the callee name never straddles a newline, so the line
-  // is the last line start at or before it.
-  let l = 0;
-  while (l + 1 < starts.length && starts[l + 1] <= site.nameStart) l++;
-  return {
-    name: site.name,
-    callee: { line: l, character: site.nameStart - starts[l] },
-    activeArgument: site.activeArgument,
-    member: site.member,
-    missingClosers: site.missingClosers,
-  };
 };
 
 /**

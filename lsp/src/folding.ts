@@ -1,11 +1,11 @@
 // Folding ranges' pure half; `server.ts` maps the result onto the protocol. Regions come from
-// `vlLex.ts` tokens, so a brace in a string or comment is text and folding works with no seed.
+// the seed's tokens, so a brace in a string or comment is text.
 //
 // A client folds `startLine + 1 … endLine`, so a bracketed block ends one line above its
 // closer and the `}` stays visible; comment runs and the import block end on their last line.
 // No character offsets are produced: `vscode-languageclient` drops them.
 
-import { type LexToken, tokenize } from "./vlLex.ts";
+import { importStatements, type Token } from "./tokens.ts";
 
 /**
  * The protocol kinds VL produces. A bracketed block has no kind: "region" means an explicit
@@ -34,16 +34,16 @@ interface OpenBracket {
  * opener is ignored, one matching a deeper opener discards the unclosed ones above it, and an
  * opener never closed yields no range rather than a fold to the end of the file.
  */
-const bracketRanges = (toks: readonly LexToken[]): VlFoldingRange[] => {
+const bracketRanges = (toks: readonly Token[]): VlFoldingRange[] => {
   const out: VlFoldingRange[] = [];
   const stack: OpenBracket[] = [];
   for (const t of toks) {
     if (t.kind !== "punct") continue;
-    if (OPENERS[t.s] !== undefined) {
-      stack.push({ ch: t.s, line: t.start.line });
+    if (OPENERS[t.text] !== undefined) {
+      stack.push({ ch: t.text, line: t.start.line });
       continue;
     }
-    const wants = CLOSERS[t.s];
+    const wants = CLOSERS[t.text];
     if (wants === undefined) continue;
     let at = -1;
     for (let i = stack.length - 1; i >= 0; i--) {
@@ -65,7 +65,7 @@ const bracketRanges = (toks: readonly LexToken[]): VlFoldingRange[] => {
  * Runs of two or more own-line `//` or `///` comments. A trailing comment is not part of a run,
  * since folding it would hide the code before it.
  */
-const commentRanges = (toks: readonly LexToken[]): VlFoldingRange[] => {
+const commentRanges = (toks: readonly Token[]): VlFoldingRange[] => {
   const out: VlFoldingRange[] = [];
   let runStart = -1;
   let runEnd = -1;
@@ -98,43 +98,20 @@ const commentRanges = (toks: readonly LexToken[]): VlFoldingRange[] => {
   return out;
 };
 
-/**
- * The leading run of `import` statements (comments between included), from the first
- * `import` to the last path literal. As in `parseImport` (compiler/parser.vl), a statement
- * ends at its path literal or at a newline at brace depth 0.
- */
-const importRange = (toks: readonly LexToken[]): VlFoldingRange | undefined => {
+/** The leading run of `import` statements, comments between included. */
+const importRange = (toks: readonly Token[]): VlFoldingRange | undefined => {
   const code = toks.filter((t) => t.kind !== "comment");
-  let i = 0;
-  let startLine = -1;
-  let endLine = -1;
-  while (i < code.length && code[i].kind === "ident" && code[i].s === "import") {
-    if (startLine < 0) startLine = code[i].start.line;
-    let depth = 0;
-    let lastLine = code[i].end.line;
-    let j = i + 1;
-    let stmtEnd = -1;
-    while (j < code.length) {
-      const t = code[j];
-      if (depth === 0 && t.start.line > lastLine) break; // NEWLINE ends it
-      if (t.kind === "str") {
-        stmtEnd = t.end.line; // the path literal — the statement ends here
-        j++;
-        break;
-      }
-      if (t.kind === "punct") {
-        if (t.s === "{") depth++;
-        else if (t.s === "}" && depth > 0) depth--;
-      }
-      lastLine = t.end.line;
-      j++;
-    }
-    if (stmtEnd < 0) break; // an unfinished import: the block ends before it
-    endLine = stmtEnd;
-    i = j;
+  const stmts = importStatements(toks);
+  let run = 0;
+  let next = 0; // the token after the run
+  while (run < stmts.length && stmts[run].from === code[next]?.from) {
+    while (next < code.length && code[next].from < stmts[run].to) next++;
+    run++;
   }
-  if (startLine < 0 || endLine <= startLine) return undefined;
-  return { startLine, endLine, kind: "imports" };
+  if (run === 0) return undefined;
+  const startLine = stmts[0].start.line;
+  const endLine = stmts[run - 1].end.line;
+  return endLine > startLine ? { startLine, endLine, kind: "imports" } : undefined;
 };
 
 /**
@@ -155,23 +132,22 @@ const extentRanges = (
   return out;
 };
 
-/** A seed extent reduced to its 0-based header and closing-brace lines, so folding needs no seed type. */
+/** A seed extent reduced to its 0-based header and closing-brace lines. */
 export type FoldableExtent = {
   headerLine: number;
   endLine: number;
 };
 
 /**
- * Every foldable region of `source`, outermost first, without duplicate line pairs.
- * `extents` is optional, so folding works with no seed. VS Code keeps one region per start
- * line, so an extent evicts the bracket regions sharing its start (a wrapped signature would
- * otherwise fold only its parameter list); pre-order lets the outermost construct win.
+ * Every foldable region of a file, outermost first, without duplicate line pairs. VS Code
+ * keeps one region per start line, so an extent evicts the bracket regions sharing its start
+ * (a wrapped signature would otherwise fold only its parameter list); pre-order lets the
+ * outermost construct win.
  */
 export const foldingRanges = (
-  source: string,
+  toks: readonly Token[],
   extents: readonly FoldableExtent[] = [],
 ): VlFoldingRange[] => {
-  const toks = tokenize(source, { comments: true });
   const ast: VlFoldingRange[] = [];
   const astStarts = new Set<number>();
   for (const r of extentRanges(extents)) {

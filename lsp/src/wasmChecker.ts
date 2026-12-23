@@ -13,7 +13,8 @@ import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRefusals } from "./claimFallback.ts";
-import { columnMap } from "./utf16Columns.ts";
+import { TOKEN_KINDS, type Token } from "./tokens.ts";
+import { columnMap, endOffset, lineStarts } from "./utf16Columns.ts";
 
 /**
  * The seed's driver exports: every argument and result is an `i32`, and strings cross one
@@ -39,12 +40,12 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "hoverTypeStrCharAt impCount impKeyCharAt impKeyLen impLocalCharAt impLocalLen impModAt " +
   "impNameCharAt impNameLen inlayColAt inlayKindAt inlayLineAt inlayModuleAt inlayScan " +
   "inlayTypeCharAt inlayTypeLen irShadowRowAt irShadowRowCount irShadowRowLen lexClassAt " +
-  "lexColAt lexLenAt lexLineAt lexScan lintCodeByte lintCodeLen lintCol lintEnd lintLine " +
+  "lexColAt lexLenAt lexLineAt lexScan lexValueByte lexValueLen lintCodeByte lintCodeLen lintCol lintEnd lintLine " +
   "lintMsgByte lintMsgLen lintSevByte lintSevLen " +
   "lintSrc memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
   "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
   "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
-  "memberTypeStrAt memberTypeStrCharAt modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
+  "modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
   "modKeyCount modKeyPush modPendingAt modPendingCount modPendingLen modReset modRootCommit " +
   "modRootDirPush modRootKeyPush modSrcPush rbyteAt rbyteLen rcoalCodeByte rcoalCodeLen " +
   "rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
@@ -57,7 +58,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "sigParamTypeCharAt sigParamTypeLen sigRetCharAt sigRetLen srcNeedsModules srcPush srcReset " +
   "symBindingId symCount symIsDecl symOccModuleAt symSpanEndCol symSpanEndLine symSpanStartCol " +
   "symSpanStartLine tokBindKindAt tokCount tokSpanEndCol tokSpanStartCol tokSpanStartLine " +
-  "typeAliasAt typeAliasCharAt typeScan typeScanDetailCharAt typeScanDetailLen " +
+  "typeScan typeScanDetailCharAt typeScanDetailLen " +
   "typeScanDocCharAt typeScanDocLen typeScanNameCharAt typeScanNameLen ufcsScanAt " +
   "ufcsScanDetailCharAt ufcsScanDetailLen ufcsScanDocCharAt ufcsScanDocLen ufcsScanExportedAt " +
   "ufcsScanModuleAt ufcsScanNameCharAt ufcsScanNameLen vlRootCommit vlRootPush"
@@ -80,6 +81,9 @@ export type WasmDefinitionSite = {
   line: number;
   name: string;
 };
+
+/** An export as `referencesInEntry` looks for it: its module, its name, and that name's 1-based line and UTF-16 column. */
+export type WasmExportTarget = { key: string; exportedName: string; declLine: number; declCol: number };
 
 /**
  * One occurrence from {@link WasmChecker.referencesInEntry}: its 0-based span and whether it
@@ -119,18 +123,6 @@ export type WasmMemberToken = {
   isGetter?: boolean;
 };
 
-/**
- * One lexical token from `lexScan`: `tokenClass` is 0=keyword 1=operator 2=number 3=boolean
- * 4=comment 5=string. Identifiers, `"` strings (left to the TextMate grammar) and structural
- * punctuation are not emitted. Class 5 is template text only: a template's holes are lexed
- * as expressions, so one grammar rule from `` ` `` to `` ` `` would paint them as string.
- */
-export type WasmLexicalToken = {
-  line: number; // 0-based
-  char: number; // 0-based
-  length: number;
-  tokenClass: number; // 0=keyword 1=operator 2=number 3=boolean 4=comment 5=string
-};
 
 /** What a {@link WasmExtent} describes. The order is the wire encoding (`extents.vl`): append only. */
 export const EXTENT_KINDS = [
@@ -262,19 +254,6 @@ export type WasmBuiltin = {
 };
 
 /**
- * Where an imported local name is exported, keyed by the local name: the exporting module's
- * `key`, its `exportedName`, and the declaration name's `line`/`col` (1-based line, UTF-16
- * col of that module's text) and `length`.
- */
-export type WasmImportedSource = {
-  key: string;
-  exportedName: string;
-  line: number; // 1-based native line
-  col: number; // 0-based UTF-16 column
-  length: number; // exported name length (for the range end)
-};
-
-/**
  * One export of a module: `declLine`/`declCol` locate the name and `kwLine`/`kwCol` the
  * `export` keyword (1-based line, UTF-16 col). `origin` is `""` for a declared name and the
  * declaring module's key for a re-export; readers must pick which one they mean.
@@ -297,278 +276,11 @@ export type WasmModuleSurface = {
   imports: WasmModuleImport[];
 };
 
-export type WasmChecker = {
-  /** Diagnostics for `source` as the entry module at `entryKey`. */
-  check: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<VLDiagnostic[]>;
-  /**
-   * Compile `source` as the entry at `entryKey` with `compileSrc` (the `vl build` path),
-   * plus its error-tier diagnostics. `bytes` is undefined when no module was produced.
-   * The module uses the standard VL host-import ABI.
-   */
-  compile: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<{ bytes: Uint8Array | undefined; diagnostics: VLDiagnostic[] }>;
-  /**
-   * Emit the name and `vl-src` sections in the next `compile` (`--names`). Off by default so
-   * keystroke compiles stay lean; a caller resolving traps to source lines turns it on.
-   */
-  setEmitNames: (on: boolean) => void;
-  /**
-   * Test only: refuse `__vl_test_emit_refusal__` / `__vl_test_emit_refusal_decl__` at emit
-   * in the next `compile` (`vl check --test-emit-refusal`).
-   */
-  setTestEmitRefusal: (on: boolean) => void;
-  /** Compile the next `compile` for `-O`; its bytes go on to `optimizeModule` (`compiler/optHost.ts`). */
-  setOptimized: (on: boolean) => void;
-  /** The declaring span of the binding at (`line`, `character`), 0-based, or undefined. */
-  definitionAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmRange | undefined>;
-  /** `definitionAt` with the declaring module, as resolved at that site. */
-  definitionSiteAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmDefinitionSite | undefined>;
-  /**
-   * Every occurrence (declaration and uses) of the binding under the cursor; without
-   * `includeDeclaration` the declaration is dropped.
-   */
-  referencesAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-    includeDeclaration: boolean,
-  ) => Promise<WasmRange[]>;
-  /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
-  hoverTypeAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<string | undefined>;
-  /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
-  constAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmExactConstAt | undefined>;
-  /** The type of the member access whose property name is under the cursor. */
-  memberTypeAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<string | undefined>;
-  /**
-   * The parameter table of the callable whose name is at the cursor (D9.10), or undefined.
-   * A zero-parameter function gives `{ params: [], ret }`. A UFCS call drops its `self` row,
-   * so argument N is `params[N]` in both spellings.
-   */
-  signatureAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmSignature | undefined>;
-  /** The rendered type of the user `type` name under the cursor (declaration or use). */
-  typeAliasAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<string | undefined>;
-  /**
-   * The `///` block directly above the declaration the name under the cursor resolves to
-   * (D9.11). A `//` comment or a block separated by a blank line is not a doc.
-   */
-  docAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<string | undefined>;
-  /**
-   * The one-line effects summary of the function under the cursor ("writes: none · reads:
-   * none · allocates: no · cost: 3 steps · I/O: none"), or undefined.
-   */
-  effectsAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<string | undefined>;
-  /**
-   * One `name<bindings>: summary` line per top-level function and getter of the entry, each
-   * followed by the instances its calls pinned. Read by `tests/node/effects_summary.ts`.
-   */
-  effectsDump: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<string>;
-  /** Every classified identifier occurrence (binding kind, declaration flag, span). */
-  tokensAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<WasmToken[]>;
-  /** Every member-access property name, classified `method` or `property` from its type. */
-  memberTokensAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<WasmMemberToken[]>;
-  /** Every keyword, operator, literal and comment in `source`. Lexing only, so synchronous. */
-  lexicalTokensAt: (source: string) => WasmLexicalToken[];
-  /**
-   * Declaration and block extents with their enclosing rows, for nested symbols and folding.
-   * Parse-only, so a file mid-edit still outlines up to the parse error.
-   */
-  declExtentsAt: (source: string) => WasmExtent[];
-  /** The compiler's builtin type names and functions, a fixed set. */
-  builtinCompletions: () => WasmBuiltin[];
-  /** The inferred type at each unannotated declaration; the caller filters annotated ones and the range. */
-  inlayHintsAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<WasmInlayCandidate[]>;
-  /** The user bindings visible at the 0-based cursor; builtins, imports and types are not included. */
-  scopeAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmScopeBinding[]>;
-  /** The `type` names offerable at the cursor. */
-  typeNamesAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<WasmTypeName[]>;
-  /**
-   * The fields or `string` methods of the receiver at the cursor. The caller strips the
-   * trailing `.` (the parser is not error-tolerant there) and points at the receiver name.
-   * Empty off a typed binding or for receivers without members.
-   */
-  memberCompletionsAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmMemberCompletion[]>;
-  /**
-   * The `self`-functions the receiver at the cursor dispatches to, with their declaring
-   * modules, from every module in the checked graph whether imported or not. Takes the same
-   * `.`-stripped source as `memberCompletionsAt` (see `ufcsProbeSource`).
-   */
-  ufcsCandidatesAt: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ) => Promise<WasmUfcsCandidate[]>;
-  /**
-   * For each local imported name in `source`, where its module declares it. Unresolvable
-   * imports, imports of the entry itself and bare `import "x"` are omitted.
-   */
-  importedNameSources: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<Record<string, WasmImportedSource>>;
-  /** The entry's exports and resolved imports, for the unused-export pass. */
-  moduleSurface: (
-    source: string,
-    entryKey: string,
-  ) => WasmModuleSurface;
-  /**
-   * The module key `spec` names from `fromKey` per the compiler's resolver, or `""` for a
-   * refused specifier or a `root:` path whose importer has no staged root.
-   */
-  resolveSpecifier: (spec: string, fromKey: string) => string;
-  /**
-   * The occurrences in `candidateSource` (staged as the entry) of the export `target`.
-   * Empty when the candidate does not reach the declaring module. The caller
-   * (`crossFileReferences`) checks each candidate as its own entry and unions the results.
-   */
-  referencesInEntry: (
-    candidateSource: string,
-    candidateKey: string,
-    read: ModuleReader,
-    target: {
-      key: string;
-      exportedName: string;
-      declLine: number; // 1-based native line of the decl name
-      declCol: number; // 0-based UTF-16 column of the decl name
-    },
-  ) => Promise<WasmOccurrence[]>;
-  /** `source` reprinted by `formatSrc`, or undefined on a parse error. */
-  formatSrc: (source: string) => string | undefined;
-  /**
-   * The lint pass (`lint.vl`) over `source`, each finding with its `code` and severity.
-   * Parse-only.
-   */
-  lint: (source: string) => VLDiagnostic[];
-  /**
-   * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
-   * module's declarations. Shares the staging `check` reuses.
-   */
-  lintInGraph: (source: string, entryKey: string, read: ModuleReader) => Promise<VLDiagnostic[]>;
-  /**
-   * Invalidate the staging memo because a reader answer may have moved: an entry's own
-   * text is unchanged when a dependency changes. The host calls this on any buffer change,
-   * after the workspace pass, and when a closed document falls back to disk.
-   */
-  bumpReaderGeneration: () => void;
-  /** Whole-graph checks run so far; tests use it to prove the memo is live. */
-  graphCheckCount: () => number;
-  /**
-   * Module commits so far, split by whether the source crossed the boundary (`pushed`) or the
-   * seed already held it (`cached`). Re-staging after an entry edit pushes one module.
-   */
-  stagingCounts: () => { pushed: number; cached: number };
-  /**
-   * Diagnostics from a plain module check; `graph` lists the checked modules, entry first.
-   * Leaves no symbol tables, so the next symbol query re-checks.
-   */
-  recheck: (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ) => Promise<{ diagnostics: VLDiagnostic[]; graph: string[] }>;
-  /** The module keys of the program the last check staged, entry first. */
-  lastGraph: () => string[];
-};
-
 /** A native 1-based line as an LSP 0-based one; 0 means "no position". */
 const lspLineOf = (line: number): number => (line > 0 ? line - 1 : 0);
+
+/** The row indices of an `n`-row table; none for a negative count. */
+const count = (n: number): number[] => Array.from({ length: Math.max(0, n) }, (_, i) => i);
 
 /** One wasm call per code point — fine at editor scale (~0.2 ms/file). */
 const pushString = (push: (cp: number) => number, text: string) => {
@@ -582,20 +294,9 @@ const pushString = (push: (cp: number) => number, text: string) => {
 const readString = (len: number, at: (j: number) => number): string =>
   new TextDecoder().decode(readBytes(len, at));
 
-/** A string's UTF-8 byte length (a VL string's `.length`), counted without encoding. */
-const utf8Length = (text: string): number => {
-  let n = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c < 0xdc00) {
-      n += 4;
-      i++; // the low surrogate belongs to the code point just counted
-    } else n += 3;
-  }
-  return n;
-};
+
+/** A string's UTF-8 byte length (a VL string's `.length`). */
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 
 /** The same per-byte pull, left as BYTES — what a length-prefixed payload needs
  *  (`decodeDiagData`), since its lengths are UTF-8 byte counts. */
@@ -604,6 +305,42 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
   for (let j = 0; j < len; j++) bytes[j] = at(j);
   return bytes;
 };
+
+/** Row `i` of the string column `name`: the export `<name>Len` and its element reader. */
+const rowText = (exp: Exports, name: string, i: number): string => {
+  const at = exp[`${name}CharAt`] ?? exp[`${name}Byte`] ?? exp[`${name}At`];
+  return readString(Math.max(0, exp[`${name}Len`](i)), (j) => at(i, j));
+};
+
+const moduleKey = (exp: Exports, m: number): string => rowText(exp, "modKeyAt", m);
+
+/** The module keys the instance holds, entry first; none for a single-source check. */
+const graphOf = (exp: Exports): string[] => count(exp.modKeyCount()).map((m) => moduleKey(exp, m));
+
+/** A one-line seed span (1-based line, byte columns) as a 0-based UTF-16 start and length. */
+const spanOf = (source: string, line: number, col: number, endCol: number) => {
+  const cols = columnMap(source);
+  const at = lspLineOf(line);
+  const char = cols.toUtf16(at, col);
+  return { line: at, char, length: cols.toUtf16(at, endCol) - char };
+};
+
+/** A seed span in `text` (1-based lines, byte columns) as an LSP range; line 0 gives the origin. */
+const seedRange = (
+  text: string | undefined,
+  line: number,
+  col: number,
+  endLine: number,
+  endCol: number,
+): WasmRange => {
+  const pos = (l: number, c: number) =>
+    l > 0 ? { line: l - 1, character: columnMap(text).toUtf16(l - 1, c) } : { line: 0, character: 0 };
+  return { start: pos(line, col), end: pos(line > 0 ? endLine : 0, endCol) };
+};
+
+/** A severity word of the seed's; an unknown one still surfaces, as a warning. */
+const asSeverity = (s: string): VLDiagnostic["severity"] =>
+  s === "error" || s === "info" || s === "hint" ? s : "warning";
 
 /**
  * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
@@ -616,7 +353,7 @@ export const createWasmChecker = (
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
   testUnsupported = false,
-): WasmChecker => {
+) => {
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
   // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
   let lazyOffFor: Exports | undefined;
@@ -664,6 +401,15 @@ export const createWasmChecker = (
     return pushedByKey;
   };
 
+  // The source the seed holds, pushed again only when it differs.
+  let held: { exp: Exports; source: string } | undefined;
+  const pushSource = (exp: Exports, source: string): void => {
+    if (held?.exp === exp && held.source === source) return;
+    exp.srcReset();
+    pushString(exp.srcPush, source);
+    held = { exp, source };
+  };
+
   // Reset the module table, run the import-fetch loop against the reader, then stage the
   // entry source, ready for `checkSrc`/`checkSrcSym`.
   const prepare = async (
@@ -686,8 +432,7 @@ export const createWasmChecker = (
     exp.checkEntryPathCommit();
     // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
     // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST.
-    exp.srcReset();
-    pushString(exp.srcPush, source);
+    pushSource(exp, source);
     if (exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper.
       const readModule = wrapReader ? wrapReader(read) : read;
@@ -799,30 +544,8 @@ export const createWasmChecker = (
     s.checked = true;
   };
 
-  // The module table is gone (`moduleSurface` resets it and commits one module),
-  // so nothing about the previous staging survives.
-  const dropStaging = (): void => {
-    staged = undefined;
-  };
 
-  // The staging that survives pushing the entry source again: the same one when the text is
-  // unchanged, else none. Never re-commits the graph.
-  const restagedFor = (exp: Exports, source: string): Staged | undefined => {
-    const held = staged;
-    if (held === undefined) return undefined;
-    if (held.exp !== exp || held.source !== source) {
-      staged = undefined;
-      return undefined;
-    }
-    return held;
-  };
 
-  // A parse-only pass (`lint`, `formatSrc`, `declExtentsAt`) re-parses into the shared
-  // arena, so the staging it leaves owes a check again.
-  const restagedSource = (exp: Exports, source: string): void => {
-    const held = restagedFor(exp, source);
-    if (held !== undefined) held.checked = false;
-  };
 
   // The host-seed ABI generation. It matches the Rust host's `HOST_ABI` and the seed's
   // `hostAbi()`; all three change together.
@@ -882,56 +605,72 @@ export const createWasmChecker = (
   const seedCol = (source: string, line: number, character: number): number =>
     columnMap(source).toByte(line, character);
 
-  // The k-th coordinate-set of occurrence `occ`, as a 0-based LSP range. The
-  // native spans are 1-based line / 0-based byte column, in the occurrence's module.
+  // Occurrence `occ` as a 0-based LSP range, its columns in the occurrence's own module.
   const occRange = (exp: Exports, occ: number, entry: string): WasmRange => {
-    const m = exp.symOccModuleAt(occ);
-    const cols = columnMap(moduleText(exp, entry, m));
-    const sl = lspLineOf(exp.symSpanStartLine(occ));
-    const el = lspLineOf(exp.symSpanEndLine(occ));
+    const cols = columnMap(moduleText(exp, entry, exp.symOccModuleAt(occ)));
+    const pos = (line: number, col: number) => ({ line, character: cols.toUtf16(line, col) });
     return {
-      start: { line: sl, character: cols.toUtf16(sl, exp.symSpanStartCol(occ)) },
-      end: { line: el, character: cols.toUtf16(el, exp.symSpanEndCol(occ)) },
+      start: pos(lspLineOf(exp.symSpanStartLine(occ)), exp.symSpanStartCol(occ)),
+      end: pos(lspLineOf(exp.symSpanEndLine(occ)), exp.symSpanEndCol(occ)),
     };
   };
 
-  const definitionAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<WasmRange | undefined> => {
+  /** A query over the checked graph of `source` as the entry at `entryKey`; `none` without a usable seed. */
+  const fileQuery = <T>(none: () => T, ask: (exp: Exports, source: string) => T) =>
+  async (source: string, entryKey: string, read: ModuleReader): Promise<T> => {
     const exp = usable();
-    if (exp === undefined) return undefined;
+    if (exp === undefined) return none();
     await ensurePrepared(exp, source, entryKey, read);
-    // Native lines are 1-based; the LSP cursor line is 0-based.
-    const occ = exp.defAt(line + 1, seedCol(source, line, character));
-    return occ >= 0 ? occRange(exp, occ, source) : undefined;
+    return ask(exp, source);
   };
 
-  const definitionSiteAt = async (
+  /** A {@link fileQuery} at a 0-based position, which `ask` gets as the seed's 1-based line and byte column. */
+  const atQuery = <T>(
+    none: () => T,
+    ask: (exp: Exports, line: number, col: number, source: string, entryKey: string) => T,
+  ) =>
+  async (
     source: string,
     entryKey: string,
     read: ModuleReader,
     line: number,
     character: number,
-  ): Promise<WasmDefinitionSite | undefined> => {
+  ): Promise<T> => {
     const exp = usable();
-    if (exp === undefined) return undefined;
+    if (exp === undefined) return none();
     await ensurePrepared(exp, source, entryKey, read);
-    const occ = exp.defAt(line + 1, seedCol(source, line, character));
+    return ask(exp, line + 1, seedCol(source, line, character), source, entryKey);
+  };
+
+  const nothing = () => undefined;
+
+  /** The query of an export pair `<name>At(line, col)`, `<name>CharAt(j)` answering one string. */
+  const textQuery = (name: string) =>
+    atQuery<string | undefined>(nothing, (exp, line, col) => {
+      const len = exp[`${name}At`](line, col);
+      return len <= 0 ? undefined : readString(len, (j) => exp[`${name}CharAt`](j));
+    });
+
+  /** The declaration of the binding at the cursor, with its module, as resolved at that site. */
+  const definitionSiteAt = atQuery<WasmDefinitionSite | undefined>(nothing, (exp, line, col, source, entryKey) => {
+    const occ = exp.defAt(line, col);
     if (occ < 0) return undefined;
     const m = exp.symOccModuleAt(occ);
-    const key = m <= 0 || m >= exp.modKeyCount()
-      ? entryKey
-      : readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
+    const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
     const range = occRange(exp, occ, source);
     const declLine = (moduleText(exp, source, m) ?? "").split(/\r\n|\r|\n/)[range.start.line] ?? "";
     const name = declLine.slice(range.start.character, range.end.character);
     return { key, range, line: exp.symSpanStartLine(occ), name };
-  };
+  });
 
+  /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
+  const occurrencesAt = atQuery<WasmOccurrence[]>(() => [], (exp, line, col, source) =>
+    count(exp.refsCountAt(line, col))
+      .map((k) => exp.refAt(line, col, k))
+      .filter((occ) => occ >= 0)
+      .map((occ) => ({ range: occRange(exp, occ, source), isDecl: exp.symIsDecl(occ) === 1 })));
+
+  /** The spans of {@link occurrencesAt}, without the declaration when `includeDeclaration` is false. */
   const referencesAt = async (
     source: string,
     entryKey: string,
@@ -939,525 +678,227 @@ export const createWasmChecker = (
     line: number,
     character: number,
     includeDeclaration: boolean,
-  ): Promise<WasmRange[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    const nativeLine = line + 1;
-    const col = seedCol(source, line, character);
-    const count = exp.refsCountAt(nativeLine, col);
-    const out: WasmRange[] = [];
-    for (let k = 0; k < count; k++) {
-      const occ = exp.refAt(nativeLine, col, k);
-      if (occ < 0) continue;
-      if (!includeDeclaration && exp.symIsDecl(occ) === 1) continue;
-      out.push(occRange(exp, occ, source));
-    }
-    return out;
-  };
+  ): Promise<WasmRange[]> =>
+    (await occurrencesAt(source, entryKey, read, line, character))
+      .filter((o) => includeDeclaration || !o.isDecl)
+      .map((o) => o.range);
 
+  /**
+   * The occurrences in `candidateSource`, staged as the entry, of the export `target`; none when
+   * the candidate does not reach the declaring module. `crossFileReferences` unions candidates.
+   */
   const referencesInEntry = async (
     candidateSource: string,
     candidateKey: string,
     read: ModuleReader,
-    target: {
-      key: string;
-      exportedName: string;
-      declLine: number;
-      declCol: number;
-    },
+    target: WasmExportTarget,
   ): Promise<WasmOccurrence[]> => {
     const exp = usable();
     if (exp === undefined) return [];
-    // The candidate as its own entry: its graph includes the declaring module iff it imports it.
     await ensurePrepared(exp, candidateSource, candidateKey, read);
+    // An import-free candidate has no module table and reaches only its own declarations.
+    const graph = graphOf(exp);
+    const declModule = (graph.length === 0 ? [candidateKey] : graph).indexOf(target.key);
+    if (declModule < 0) return [];
 
-    // The declaring module's table index. An import-free candidate has no module table and
-    // reaches the declaration only if it is the declaring file.
-    const modCount = exp.modKeyCount();
-    let declModuleIndex = -1;
-    if (modCount === 0) {
-      declModuleIndex = candidateKey === target.key ? 0 : -1;
-    } else {
-      for (let m = 0; m < modCount; m++) {
-        const k = readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
-        if (k === target.key) {
-          declModuleIndex = m;
-          break;
-        }
-      }
-    }
-    if (declModuleIndex < 0) return [];
-
-    // The canonical binding id is the declaration occurrence in the declaring module; an
-    // importer's uses share it. `target.declCol` is UTF-16 in the declaring module's text.
-    const declCol = columnMap(moduleText(exp, candidateSource, declModuleIndex))
+    // The declaration occurrence in the declaring module carries the binding id an importer's
+    // uses share. `target.declCol` is UTF-16 in that module's text.
+    const declCol = columnMap(moduleText(exp, candidateSource, declModule))
       .toByte(lspLineOf(target.declLine), target.declCol);
-    const count = exp.symCount();
-    let canonicalBinding = -1;
-    for (let i = 0; i < count; i++) {
-      if (exp.symOccModuleAt(i) !== declModuleIndex) continue;
-      if (exp.symIsDecl(i) !== 1) continue;
-      if (exp.symSpanStartLine(i) !== target.declLine) continue;
-      if (exp.symSpanStartCol(i) !== declCol) continue;
-      canonicalBinding = exp.symBindingId(i);
-      break;
-    }
-    if (canonicalBinding < 0) return [];
-
-    // Collect only THIS candidate's own occurrences (module 0) of the binding.
-    const out: WasmOccurrence[] = [];
-    for (let i = 0; i < count; i++) {
-      if (exp.symOccModuleAt(i) !== 0) continue;
-      if (exp.symBindingId(i) !== canonicalBinding) continue;
-      out.push({ range: occRange(exp, i, candidateSource), isDecl: exp.symIsDecl(i) === 1 });
-    }
-    return out;
+    const occs = count(exp.symCount());
+    const decl = occs.find((i) =>
+      exp.symOccModuleAt(i) === declModule && exp.symIsDecl(i) === 1 &&
+      exp.symSpanStartLine(i) === target.declLine && exp.symSpanStartCol(i) === declCol
+    );
+    if (decl === undefined) return [];
+    const binding = exp.symBindingId(decl);
+    return binding < 0 ? [] : occs
+      .filter((i) => exp.symOccModuleAt(i) === 0 && exp.symBindingId(i) === binding)
+      .map((i) => ({ range: occRange(exp, i, candidateSource), isDecl: exp.symIsDecl(i) === 1 }));
   };
 
-  const hoverTypeAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<string | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    // The seed's whole type ladder (binding, member, type name), the text `vl type` prints.
-    const len = exp.hoverTypeStrAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    return readString(len, (j) => exp.hoverTypeStrCharAt(j));
-  };
-
+  /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
   const constAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
+    ...at: Parameters<typeof constText>
   ): Promise<WasmExactConstAt | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.constAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    const [role, type, ...fields] = readString(len, (j) => exp.constCharAt(j)).split("\n");
+    const [role, type, ...fields] = (await constText(...at) ?? "").split("\n");
     if (role !== "decl" && role !== "use") return undefined;
     const value = parseExactConst(fields.join("\n"));
     return value === undefined ? undefined : { ...value, role, type };
   };
+  const constText = textQuery("const");
 
-  const memberTypeAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<string | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.memberTypeStrAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    return readString(len, (j) => exp.memberTypeStrCharAt(j));
-  };
-
-  const signatureAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<WasmSignature | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    // -1 is "nothing callable here"; 0 is a real zero-parameter signature, so
-    // the sign is the only thing that separates them.
-    const count = exp.sigAt(line + 1, seedCol(source, line, character));
-    if (count < 0) return undefined;
-    const params: { name: string; type: string; dflt: string }[] = [];
-    for (let i = 0; i < count; i++) {
-      params.push({
-        name: readString(exp.sigParamNameLen(i), (j) => exp.sigParamNameCharAt(i, j)),
-        type: readString(exp.sigParamTypeLen(i), (j) => exp.sigParamTypeCharAt(i, j)),
-        dflt: readString(exp.sigParamDefaultLen(i), (j) => exp.sigParamDefaultCharAt(i, j)),
-      });
-    }
+  /**
+   * The parameter table of the callable whose name is at the cursor (D9.10), or undefined. A UFCS
+   * call drops its `self` row, so argument N is `params[N]` in both spellings.
+   */
+  const signatureAt = atQuery<WasmSignature | undefined>(nothing, (exp, line, col) => {
+    // -1 is "nothing callable here"; 0 is a zero-parameter signature.
+    const n = exp.sigAt(line, col);
+    if (n < 0) return undefined;
     return {
-      params,
+      params: count(n).map((i) => ({
+        name: rowText(exp, "sigParamName", i),
+        type: rowText(exp, "sigParamType", i),
+        dflt: rowText(exp, "sigParamDefault", i),
+      })),
       ret: readString(exp.sigRetLen(), (j) => exp.sigRetCharAt(j)),
     };
-  };
+  });
 
-  const typeAliasAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<string | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.typeAliasAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    return readString(len, (j) => exp.typeAliasCharAt(j));
-  };
+  /**
+   * One `name<bindings>: summary` line per top-level function and getter of the entry, each
+   * followed by the instances its calls pinned. Read by `tests/node/effects_summary.ts`.
+   */
+  const effectsDump = fileQuery(() => "", (exp) =>
+    readString(Math.max(0, exp.effectsDump()), (j) => exp.effectsDumpCharAt(j)));
 
-  const docAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<string | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.docAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    return readString(len, (j) => exp.docCharAt(j));
-  };
-
-  const effectsAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<string | undefined> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.effectsAt(line + 1, seedCol(source, line, character));
-    if (len <= 0) return undefined;
-    return readString(len, (j) => exp.effectsCharAt(j));
-  };
-
-  const effectsDump = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<string> => {
-    const exp = usable();
-    if (exp === undefined) {
-      return "";
-    }
-    await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.effectsDump();
-    if (len <= 0) return "";
-    return readString(len, (j) => exp.effectsDumpCharAt(j));
-  };
-
-  const tokensAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<WasmToken[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    const count = exp.tokCount();
-    // The occurrence table spans every committed module; keep module 0's so a dependency's
-    // tokens don't render against this document. Single-file mode reports 0 for all.
-    const cols = columnMap(source);
-    const out: WasmToken[] = [];
-    for (let i = 0; i < count; i++) {
-      if (exp.symOccModuleAt(i) !== 0) continue;
-      const bindKind = exp.tokBindKindAt(i);
-      // Only identifiers with a known binding kind are coloured by this slice;
-      // a -1 (not a tracked binding) is skipped (the host's lexical pass owns it).
-      if (bindKind < 0) continue;
-      const line = lspLineOf(exp.tokSpanStartLine(i));
-      const startCol = cols.toUtf16(line, exp.tokSpanStartCol(i));
-      const length = cols.toUtf16(line, exp.tokSpanEndCol(i)) - startCol;
-      if (length <= 0) continue; // defensive: a name never has a zero-width span
-      out.push({
-        line,
-        char: startCol,
-        length,
-        bindKind,
+  /** Every identifier of the entry with a known binding kind. */
+  const tokensAt = fileQuery<WasmToken[]>(() => [], (exp, source) =>
+    count(exp.tokCount())
+      // The table spans every committed module; module 0 is this document.
+      .filter((i) => exp.symOccModuleAt(i) === 0 && exp.tokBindKindAt(i) >= 0)
+      .map((i) => ({
+        ...spanOf(source, exp.tokSpanStartLine(i), exp.tokSpanStartCol(i), exp.tokSpanEndCol(i)),
+        bindKind: exp.tokBindKindAt(i),
         isDecl: exp.symIsDecl(i) === 1,
-      });
-    }
-    return out;
-  };
+      }))
+      .filter((t) => t.length > 0));
 
-  const memberTokensAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<WasmMemberToken[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    const count = exp.memberCount();
-    const cols = columnMap(source);
-    const out: WasmMemberToken[] = [];
-    for (let i = 0; i < count; i++) {
-      const bytes = exp.memberLenAt(i);
-      if (bytes <= 0) continue; // defensive: a name never has a zero-width span
-      const line = lspLineOf(exp.memberLineAt(i));
-      const col = exp.memberColAt(i);
-      const char = cols.toUtf16(line, col);
-      out.push({
-        line,
-        char,
-        length: cols.toUtf16(line, col + bytes) - char,
+  /** Every member-access property name, classified by its type. */
+  const memberTokensAt = fileQuery<WasmMemberToken[]>(() => [], (exp, source) =>
+    count(exp.memberCount())
+      .map((i) => ({
+        ...spanOf(source, exp.memberLineAt(i), exp.memberColAt(i), exp.memberColAt(i) + exp.memberLenAt(i)),
         isMethod: exp.memberIsMethodAt(i) === 1,
-        // Younger than the rest of the member ABI, so probed per call.
         isGetter: exp.memberIsGetterAt(i) === 1,
-      });
-    }
-    return out;
-  };
+      }))
+      .filter((t) => t.length > 0));
 
-  const scopeAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<WasmScopeBinding[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    // Native lines are 1-based; the LSP cursor line is 0-based.
-    const count = exp.scopeAt(line + 1, seedCol(source, line, character));
-    const out: WasmScopeBinding[] = [];
-    for (let i = 0; i < count; i++) {
-      // The seed rebuilds its name and type buffers per index, so read one string fully
-      // before the next.
-      const name = readString(exp.scopeNameLen(i), (j) => exp.scopeNameCharAt(i, j));
-      if (name.length === 0) continue; // defensive: a binding always has a name
-      const typeLen = exp.scopeTypeLen(i);
-      const type = typeLen <= 0
-        ? ""
-        : readString(typeLen, (j) => exp.scopeTypeCharAt(i, j));
-      const docLen = exp.scopeDocLen(i);
-      const doc = docLen <= 0
-        ? undefined
-        : readString(docLen, (j) => exp.scopeDocCharAt(i, j));
-      const constLen = exp.scopeConstLen(i);
-      const exact = constLen <= 0
-        ? undefined
-        : parseExactConst(readString(constLen, (j) => exp.scopeConstCharAt(i, j)));
-      out.push({ name, kind: exp.scopeKindAt(i), type, doc, ...(exact ? { exact } : {}) });
-    }
-    return out;
-  };
+  /** The user bindings visible at the cursor; builtins, imports and types are not included. */
+  const scopeAt = atQuery<WasmScopeBinding[]>(() => [], (exp, line, col) =>
+    count(exp.scopeAt(line, col)).map((i) => {
+      const exact = parseExactConst(rowText(exp, "scopeConst", i));
+      return {
+        name: rowText(exp, "scopeName", i),
+        kind: exp.scopeKindAt(i),
+        type: rowText(exp, "scopeType", i),
+        doc: rowText(exp, "scopeDoc", i) || undefined,
+        ...(exact ? { exact } : {}),
+      };
+    }));
 
-  // No position: every name this answers is in scope for the whole file (see `symTypeScan`).
-  const typeNamesAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<WasmTypeName[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    const count = exp.typeScan();
-    const out: WasmTypeName[] = [];
-    for (let i = 0; i < count; i++) {
-      const name = readString(exp.typeScanNameLen(i), (j) => exp.typeScanNameCharAt(i, j));
-      if (name.length === 0) continue; // defensive: a declaration always has a name
-      const dLen = exp.typeScanDetailLen(i);
-      const detail = dLen <= 0 ? "" : readString(dLen, (j) => exp.typeScanDetailCharAt(i, j));
-      const docLen = exp.typeScanDocLen(i);
-      const doc = docLen <= 0
-        ? undefined
-        : readString(docLen, (j) => exp.typeScanDocCharAt(i, j));
-      out.push({ name, detail, doc });
-    }
-    return out;
-  };
+  /** The `type` names offerable anywhere in the file. */
+  const typeNamesAt = fileQuery<WasmTypeName[]>(() => [], (exp) =>
+    count(exp.typeScan()).map((i) => ({
+      name: rowText(exp, "typeScanName", i),
+      detail: rowText(exp, "typeScanDetail", i),
+      doc: rowText(exp, "typeScanDoc", i) || undefined,
+    })));
 
-  const memberCompletionsAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<WasmMemberCompletion[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    // Native lines are 1-based; the LSP cursor line is 0-based.
-    const count = exp.memberScanAt(line + 1, seedCol(source, line, character));
-    const out: WasmMemberCompletion[] = [];
-    for (let i = 0; i < count; i++) {
-      // Per-index buffers (like `scopeAt`): read this index's NAME fully, then its
-      // detail TYPE fully, before moving on.
-      const name = readString(
-        exp.memberScanNameLen(i),
-        (j) => exp.memberScanNameCharAt(i, j),
-      );
-      if (name.length === 0) continue; // defensive: a member always has a name
-      const detailLen = exp.memberScanTypeLen(i);
-      const detail = detailLen <= 0
-        ? ""
-        : readString(detailLen, (j) => exp.memberScanTypeCharAt(i, j));
-      const docLen = exp.memberScanDocLen(i);
-      const doc = docLen <= 0
-        ? undefined
-        : readString(docLen, (j) => exp.memberScanDocCharAt(i, j));
-      const isGetter = exp.memberScanIsGetter(i) === 1;
-      out.push({ name, detail, isMethod: exp.memberScanIsFn(i) === 1, isGetter, doc });
-    }
-    return out;
-  };
+  /**
+   * The fields or `string` methods of the receiver at the cursor. The caller strips the trailing
+   * `.` (the parser is not error-tolerant there) and points at the receiver name.
+   */
+  const memberCompletionsAt = atQuery<WasmMemberCompletion[]>(() => [], (exp, line, col) =>
+    count(exp.memberScanAt(line, col)).map((i) => ({
+      name: rowText(exp, "memberScanName", i),
+      detail: rowText(exp, "memberScanType", i),
+      isMethod: exp.memberScanIsFn(i) === 1,
+      isGetter: exp.memberScanIsGetter(i) === 1,
+      doc: rowText(exp, "memberScanDoc", i) || undefined,
+    })));
 
-  const ufcsCandidatesAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<WasmUfcsCandidate[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    // Native lines are 1-based; the LSP cursor line is 0-based.
-    const count = exp.ufcsScanAt(line + 1, seedCol(source, line, character));
-    // Read the module table once; candidates name their module by index.
-    const modCount = exp.modKeyCount();
-    const keyOf: string[] = [];
-    for (let m = 0; m < modCount; m++) {
-      keyOf[m] = readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
-    }
-    const out: WasmUfcsCandidate[] = [];
-    for (let i = 0; i < count; i++) {
-      // Module 0's `self`-functions are in scope already; any other module's must be exported,
-      // or the import written for it would be refused.
-      const mod = exp.ufcsScanModuleAt(i);
-      if (mod !== 0 && exp.ufcsScanExportedAt(i) !== 1) continue;
-      const name = readString(
-        exp.ufcsScanNameLen(i),
-        (j) => exp.ufcsScanNameCharAt(i, j),
-      );
-      if (name.length === 0) continue; // defensive: a declaration always has a name
-      const detailLen = exp.ufcsScanDetailLen(i);
-      const detail = detailLen <= 0
-        ? ""
-        : readString(detailLen, (j) => exp.ufcsScanDetailCharAt(i, j));
-      const docLen = exp.ufcsScanDocLen(i);
-      const doc = docLen <= 0
-        ? undefined
-        : readString(docLen, (j) => exp.ufcsScanDocCharAt(i, j));
-      out.push({ name, detail, moduleKey: keyOf[mod] ?? "", doc });
-    }
-    return out;
-  };
+  /**
+   * The `self`-functions the receiver at the cursor dispatches to, from every module of the graph,
+   * imported or not. Takes the source `ufcsProbeSource` writes.
+   */
+  const ufcsCandidatesAt = atQuery<WasmUfcsCandidate[]>(() => [], (exp, line, col) => {
+    const rows = count(exp.ufcsScanAt(line, col));
+    const keyOf = graphOf(exp);
+    return rows
+      // Another module's function must be exported, or the import written for it is refused.
+      .filter((i) => exp.ufcsScanModuleAt(i) === 0 || exp.ufcsScanExportedAt(i) === 1)
+      .map((i) => ({
+        name: rowText(exp, "ufcsScanName", i),
+        detail: rowText(exp, "ufcsScanDetail", i),
+        moduleKey: keyOf[exp.ufcsScanModuleAt(i)] ?? "",
+        doc: rowText(exp, "ufcsScanDoc", i) || undefined,
+      }));
+  });
 
-  const inlayHintsAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<WasmInlayCandidate[]> => {
-    const exp = usable();
-    if (exp === undefined) return [];
-    await ensurePrepared(exp, source, entryKey, read);
-    const count = exp.inlayScan();
-    // Keep module 0's hints; a dependency's would render at its own positions in this document.
+  /** The inferred type at each unannotated declaration; the caller filters annotated ones and the range. */
+  const inlayHintsAt = fileQuery<WasmInlayCandidate[]>(() => [], (exp, source) => {
     const cols = columnMap(source);
-    const out: WasmInlayCandidate[] = [];
-    for (let i = 0; i < count; i++) {
-      if (exp.inlayModuleAt(i) !== 0) continue;
-      const typeLen = exp.inlayTypeLen(i);
-      if (typeLen <= 0) continue; // no renderable type — nothing to hint
-      const type = readString(typeLen, (j) => exp.inlayTypeCharAt(i, j));
-      out.push({
+    return count(exp.inlayScan())
+      .filter((i) => exp.inlayModuleAt(i) === 0 && exp.inlayTypeLen(i) > 0)
+      .map((i) => ({
         kind: exp.inlayKindAt(i),
         line: exp.inlayLineAt(i),
         col: cols.toUtf16(lspLineOf(exp.inlayLineAt(i)), exp.inlayColAt(i)),
-        type,
-      });
-    }
-    return out;
+        type: rowText(exp, "inlayType", i),
+      }));
+  });
+
+  // One row of the export table (`exp`) or the re-export table (`reExp`), its columns in `text`.
+  const exportRow = (exp: Exports, table: "exp" | "reExp", i: number, text: string | undefined): WasmModuleExport => {
+    const at = (line: number, col: number) => columnMap(text).toUtf16(lspLineOf(line), col);
+    const field = (name: string) => exp[table + name](i);
+    return {
+      name: rowText(exp, `${table}Name`, i),
+      declLine: field("DeclLineAt"),
+      declCol: at(field("DeclLineAt"), field("DeclColAt")),
+      kwLine: field("KwLineAt"),
+      kwCol: at(field("KwLineAt"), field("KwColAt")),
+      origin: table === "exp" ? "" : rowText(exp, "reExpKey", i),
+    };
   };
 
+  // The resolved, named imports of the entry module: bare and unresolved ones are left out.
+  const entryImports = (exp: Exports) =>
+    count(exp.impCount())
+      .filter((i) => exp.impModAt(i) === 0)
+      .map((i) => ({
+        key: rowText(exp, "impKey", i),
+        name: rowText(exp, "impName", i),
+        local: rowText(exp, "impLocal", i),
+      }))
+      .filter((m) => m.key !== "" && m.name !== "");
+
+  /**
+   * For each local imported name in `source`, where its module declares it. Unresolvable
+   * imports and imports of the entry itself are omitted.
+   */
   const importedNameSources = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
-  ): Promise<Record<string, WasmImportedSource>> => {
+  ): Promise<Record<string, WasmExportTarget>> => {
     const exp = usable();
     if (exp === undefined) return {};
-    // The import/export tables are filled at commit (`modScan`), so no check is needed and the
-    // staging stays reusable by a symbol query.
+    // The tables are filled at commit (`modScan`), so no check is needed and the staging stays
+    // reusable by a symbol query.
     await ensureStaged(exp, source, entryKey, read);
-
-    // Module KEY by table index — the bridge between an import's resolved key and
-    // the export entry's owning module.
-    const modCount = exp.modKeyCount();
-    const keyOf = new Array<string>(modCount);
-    for (let m = 0; m < modCount; m++) {
-      keyOf[m] = readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j));
+    const keyOf = graphOf(exp);
+    const exportsByKey = new Map<string, WasmModuleExport>();
+    for (const i of count(exp.expCount())) {
+      const m = exp.expModAt(i);
+      const row = exportRow(exp, "exp", i, moduleText(exp, source, m));
+      exportsByKey.set(`${keyOf[m]} ${row.name}`, row);
     }
-
-    // Index every export by `${moduleKey} ${exportName}` so an import resolves in
-    // one lookup. Native line is 1-based, col 0-based.
-    const exportsByKey = new Map<string, { line: number; col: number }>();
-    const expCount = exp.expCount();
-    for (let i = 0; i < expCount; i++) {
-      const mod = exp.expModAt(i);
-      const modKey = mod >= 0 && mod < modCount ? keyOf[mod] : "";
-      if (modKey === "") continue;
-      const name = readString(exp.expNameLen(i), (j) => exp.expNameCharAt(i, j));
-      if (name.length === 0) continue;
-      const line = exp.expDeclLineAt(i);
-      const cols = columnMap(moduleText(exp, source, mod));
-      exportsByKey.set(`${modKey} ${name}`, {
-        line,
-        col: cols.toUtf16(lspLineOf(line), exp.expDeclColAt(i)),
-      });
-    }
-
-    const out: Record<string, WasmImportedSource> = {};
-    const impCount = exp.impCount();
-    for (let i = 0; i < impCount; i++) {
-      // Only the entry module's own imports (table index 0); a transitive dep's
-      // imports are not the current file's.
-      if (exp.impModAt(i) !== 0) continue;
-      const key = readString(exp.impKeyLen(i), (j) => exp.impKeyCharAt(i, j));
-      if (key === "" || key === entryKey) continue; // unresolved or self
-      const name = readString(exp.impNameLen(i), (j) => exp.impNameCharAt(i, j));
-      if (name.length === 0) continue; // bare `import "x"` — no name to resolve
+    const out: Record<string, WasmExportTarget> = Object.create(null); // a name may be `constructor`
+    for (const { key, name, local } of entryImports(exp)) {
       const decl = exportsByKey.get(`${key} ${name}`);
-      if (decl === undefined) continue; // not exported by the resolved module
-      const local = readString(
-        exp.impLocalLen(i),
-        (j) => exp.impLocalCharAt(i, j),
-      );
-      if (local.length === 0) continue; // defensive: an import always binds a name
-      out[local] = {
-        key,
-        exportedName: name,
-        line: decl.line,
-        col: decl.col,
-        length: name.length,
-      };
+      if (key === entryKey || decl === undefined) continue;
+      out[local] = { key, exportedName: name, declLine: decl.declLine, declCol: decl.declCol };
     }
     return out;
   };
 
+  /**
+   * The module key `spec` names from `fromKey` per the compiler's resolver, or `""` for a
+   * refused specifier or a `root:` path whose importer has no staged root.
+   */
   const resolveSpecifier = (spec: string, fromKey: string): string => {
     const exp = usable();
     if (exp === undefined) return "";
@@ -1467,166 +908,92 @@ export const createWasmChecker = (
     return readString(exp.resolveRun(), (j) => exp.resolveKeyAt(j));
   };
 
-  const moduleSurface = (
-    source: string,
-    entryKey: string,
-  ): WasmModuleSurface => {
+  /** The entry's own exports and resolved imports, for the unused-export pass. */
+  const moduleSurface = (source: string, entryKey: string): WasmModuleSurface => {
     const exp = usable();
-    if (exp === undefined) {
-      return { exports: [], imports: [] };
-    }
-    // Commit the entry alone so `modScan` fills its tables, even with no imports. No
-    // dependency fetch is needed. The one-module table is not a reusable staging.
-    dropStaging();
+    if (exp === undefined) return { exports: [], imports: [] };
+    // Commit the entry alone so `modScan` fills its tables; no dependency fetch is needed. The
+    // one-module table is not a reusable staging.
+    staged = undefined;
     exp.modReset();
     pushString(exp.modKeyPush, entryKey);
     pushString(exp.modSrcPush, source);
     exp.modCommit(1);
-    // This push is what the seed's cache now holds for `entryKey`; recording it keeps
-    // the staging memo describing the instance rather than only `prepare`'s own writes.
+    // This push is what the seed's cache now holds for `entryKey`.
     pushedFor(exp).set(entryKey, { text: source, bytes: utf8Length(source) });
 
-    const cols = columnMap(source);
-    const at = (line: number, col: number) => cols.toUtf16(lspLineOf(line), col);
-    const exports: WasmModuleExport[] = [];
-    const expCount = exp.expCount();
-    for (let i = 0; i < expCount; i++) {
-      if (exp.expModAt(i) !== 0) continue; // entry module only
-      const name = readString(exp.expNameLen(i), (j) => exp.expNameCharAt(i, j));
-      if (name.length === 0) continue;
-      exports.push({
-        name,
-        declLine: exp.expDeclLineAt(i),
-        declCol: at(exp.expDeclLineAt(i), exp.expDeclColAt(i)),
-        kwLine: exp.expKwLineAt(i),
-        kwCol: at(exp.expKwLineAt(i), exp.expKwColAt(i)),
-        origin: "",
-      });
+    const exports = count(exp.expCount())
+      .filter((i) => exp.expModAt(i) === 0)
+      .map((i) => exportRow(exp, "exp", i, source));
+    // A name both declared and re-exported keeps its declaration entry.
+    const seen = new Set(exports.map((e) => e.name));
+    for (const i of count(exp.reExpCount())) {
+      if (exp.reExpModAt(i) !== 0) continue;
+      const row = exportRow(exp, "reExp", i, source);
+      if (seen.has(row.name)) continue;
+      seen.add(row.name);
+      if (row.origin !== "") exports.push(row); // an unresolved specifier names no origin
     }
-
-    // Re-exports come after declarations, so a name both declared and re-exported keeps its
-    // declaration entry.
-    const declared = new Set(exports.map((e) => e.name));
-    const reCount = exp.reExpCount();
-    for (let i = 0; i < reCount; i++) {
-      if (exp.reExpModAt(i) !== 0) continue; // entry module only
-      const name = readString(
-        exp.reExpNameLen(i),
-        (j) => exp.reExpNameCharAt(i, j),
-      );
-      if (name.length === 0 || declared.has(name)) continue;
-      declared.add(name);
-      const origin = readString(
-        exp.reExpKeyLen(i),
-        (j) => exp.reExpKeyCharAt(i, j),
-      );
-      if (origin.length === 0) continue; // unresolved specifier — no origin to name
-      exports.push({
-        name,
-        declLine: exp.reExpDeclLineAt(i),
-        declCol: at(exp.reExpDeclLineAt(i), exp.reExpDeclColAt(i)),
-        kwLine: exp.reExpKwLineAt(i),
-        kwCol: at(exp.reExpKwLineAt(i), exp.reExpKwColAt(i)),
-        origin,
-      });
-    }
-
-    const imports: WasmModuleImport[] = [];
-    const impCount = exp.impCount();
-    for (let i = 0; i < impCount; i++) {
-      if (exp.impModAt(i) !== 0) continue; // entry module only
-      const key = readString(exp.impKeyLen(i), (j) => exp.impKeyCharAt(i, j));
-      if (key.length === 0) continue; // unresolved specifier
-      const name = readString(exp.impNameLen(i), (j) => exp.impNameCharAt(i, j));
-      if (name.length === 0) continue; // bare `import "x"`
-      imports.push({ key, name });
-    }
-
-    return { exports, imports };
+    return { exports, imports: entryImports(exp).map(({ key, name }) => ({ key, name })) };
   };
 
-  // Read the error-tier diagnostic store that `checkSrc` and `compileSrc` share. Lines are
-  // 1-based (0 is positionless), columns 0-based; the end column counts from `diagEndLine`.
+  // The error-tier diagnostics `checkSrc` and `compileSrc` share. Lines are 1-based (0 is
+  // positionless), columns 0-based; the end column counts from `diagEndLine`.
   const readDiags = (exp: Exports, source: string): VLDiagnostic[] => {
-    const count = exp.diagCount();
-    const diags: VLDiagnostic[] = [];
+    const total = exp.diagCount();
     // Type diagnostics in module order, each module's in raise order, so armed and unarmed
     // checks publish the same list. A row with no key keeps its place.
-    const rows = [...Array(count).keys()];
+    const rows = count(total);
     const key = rows.map((i) => exp.diagOrderKey(i));
-    for (let lo = 0; lo < count;) {
+    for (let lo = 0; lo < total;) {
       let hi = lo;
-      while (hi < count && key[hi] >= 0) hi++;
+      while (hi < total && key[hi] >= 0) hi++;
       const run = rows.slice(lo, hi).sort((a, b) => key[a] - key[b] || a - b);
       rows.splice(lo, run.length, ...run);
       lo = hi + 1;
     }
-    for (const i of rows) {
-      const message = readString(exp.diagMsgLen(i), (j) => exp.diagMsgAt(i, j));
-      const line = exp.diagLine(i); // 1-based; 0 = positionless
-      const col = exp.diagCol(i); // 0-based
+    const diags = rows.map((i): VLDiagnostic => {
+      const line = exp.diagLine(i);
+      const col = exp.diagCol(i);
       const endLine = Math.max(exp.diagEndLine(i), line);
-      const lspLine = line > 0 ? line - 1 : 0;
-      const lspEndLine = line > 0 ? endLine - 1 : 0;
-      // The `col` floor holds only within one line: a span ending on a LATER line ends at
-      // a column of that line, which may sit anywhere, `0` included.
-      const rawEnd = exp.diagEndCol(i);
-      const byteEnd = line > 0
-        ? (endLine > line ? rawEnd : Math.max(rawEnd, col))
-        : 0;
-      // A dependency's diagnostic carries ITS module's columns.
-      const cols = columnMap(moduleText(exp, source, exp.diagModule(i)));
-      const startChar = line > 0 ? cols.toUtf16(lspLine, col) : 0;
-      const endChar = line > 0 ? cols.toUtf16(lspEndLine, byteEnd) : 0;
-      const code = readString(exp.diagCodeLen(i), (j) => exp.diagCodeByte(i, j));
+      // The `col` floor holds only within one line: a span ending on a later line ends at any
+      // column of that line.
+      const endCol = endLine > line ? exp.diagEndCol(i) : Math.max(exp.diagEndCol(i), col);
+      // A dependency's diagnostic carries its own module's columns.
+      const text = moduleText(exp, source, exp.diagModule(i));
+      const code = rowText(exp, "diagCode", i);
       const dataLen = exp.diagDataLen(i);
-      const data = dataLen > 0
-        ? decodeDiagData(readBytes(dataLen, (j) => exp.diagDataByte(i, j)))
-        : undefined;
-      diags.push({
-        message,
+      return {
+        message: rowText(exp, "diagMsg", i),
         severity: "error",
         source: "vl",
-        ...(code.length > 0 ? { code } : {}),
-        ...(data !== undefined ? { data } : {}),
-        range: {
-          start: { line: lspLine, character: startChar },
-          end: { line: lspEndLine, character: endChar },
-        },
-      });
-    }
+        ...(code === "" ? {} : { code }),
+        ...(dataLen > 0
+          ? { data: decodeDiagData(readBytes(dataLen, (j) => exp.diagDataByte(i, j))) }
+          : {}),
+        range: seedRange(text, line, col, endLine, endCol),
+      };
+    });
     return diags.concat(readFindings(exp, source));
   };
 
-  // Read the checker's finding table (`rcoalCount`/`rcoal*`/`findingSev*`): the entry module's
-  // warnings, infos and hints whose condition reads a checked fact, each with the severity its
-  // code gives in the seed.
-  const readFindings = (exp: Exports, source: string): VLDiagnostic[] => {
-    const cols = columnMap(source);
-    const out: VLDiagnostic[] = [];
-    const n = exp.rcoalCount();
-    for (let i = 0; i < n; i++) {
-      if (exp.rcoalModuleAt(i) !== 0) continue; // entry module only
-      const sev = readString(exp.findingSevLen(i), (j) => exp.findingSevByte(i, j));
-      if (sev.length === 0) continue;
-      const line = exp.rcoalLineAt(i); // 1-based
-      const lspLine = line > 0 ? line - 1 : 0;
-      const startChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalColAt(i)) : 0;
-      const endChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalEndAt(i)) : 0;
-      out.push({
-        message: readString(exp.rcoalMsgLen(i), (j) => exp.rcoalMsgByte(i, j)),
-        severity: asSeverity(sev),
-        source: "vl",
-        code: readString(exp.rcoalCodeLen(i), (j) => exp.rcoalCodeByte(i, j)),
-        range: {
-          start: { line: lspLine, character: startChar },
-          end: { line: lspLine, character: endChar },
-        },
+  // The checker's finding table: the entry module's warnings, infos and hints whose condition
+  // reads a checked fact, each with the severity its code gives in the seed.
+  const readFindings = (exp: Exports, source: string): VLDiagnostic[] =>
+    count(exp.rcoalCount())
+      .filter((i) => exp.rcoalModuleAt(i) === 0 && exp.findingSevLen(i) > 0)
+      .map((i) => {
+        const line = exp.rcoalLineAt(i);
+        return {
+          message: rowText(exp, "rcoalMsg", i),
+          severity: asSeverity(rowText(exp, "findingSev", i)),
+          source: "vl",
+          code: rowText(exp, "rcoalCode", i),
+          range: seedRange(source, line, exp.rcoalColAt(i), line, exp.rcoalEndAt(i)),
+        };
       });
-    }
-    return out;
-  };
 
+  /** Diagnostics for `source` as the entry module at `entryKey`. */
   const check = async (
     source: string,
     entryKey: string,
@@ -1645,64 +1012,40 @@ export const createWasmChecker = (
     return readDiags(exp, source);
   };
 
-  const recheck = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<{ diagnostics: VLDiagnostic[]; graph: string[] }> => {
-    const exp = instantiate();
-    if (exp === undefined) {
-      throw new Error("wasm checker became unavailable (seed removed?)");
-    }
-    if (!speaksAbi(exp)) return { diagnostics: abiMismatchDiag(exp), graph: [] };
-    const s = await ensureStaged(exp, source, entryKey, read);
-    graphChecks++;
-    exp.checkSrc();
-    s.checked = false;
-    return {
-      diagnostics: readDiags(exp, source),
-      graph: graphOf(exp),
-    };
-  };
-
-  // The module keys the instance holds, entry first; none for a single-source check.
-  const graphOf = (exp: Exports): string[] => {
-    const graph: string[] = [];
-    const n = exp.modKeyCount();
-    for (let m = 0; m < n; m++) {
-      graph.push(readString(exp.modKeyAtLen(m), (j) => exp.modKeyAtCharAt(m, j)));
-    }
-    return graph;
-  };
-
+  /** The module keys of the program the last check staged, entry first. */
   const lastGraph = (): string[] => {
     const exp = usable();
     return exp === undefined || staged?.exp !== exp ? [] : graphOf(exp);
   };
 
-  // Emit the name and `vl-src` sections in the next compile; the browser Run path needs
-  // them to resolve traps to source.
+  /**
+   * Emit the name and `vl-src` sections in the next `compile` (`--names`). Off by default so
+   * keystroke compiles stay lean; a caller resolving traps to source lines turns it on.
+   */
   const setEmitNames = (on: boolean): void => {
-    const exp = usable();
-    if (exp === undefined) return;
-    exp.setEmitNames(on ? 1 : 0);
+    usable()?.setEmitNames(on ? 1 : 0);
   };
 
+  /**
+   * Test only: refuse `__vl_test_emit_refusal__` / `__vl_test_emit_refusal_decl__` at emit
+   * in the next `compile` (`vl check --test-emit-refusal`).
+   */
   const setTestEmitRefusal = (on: boolean): void => {
     const exp = usable();
-    if (exp === undefined) {
-      if (on) throw new Error("setTestEmitRefusal: the seed exports no `setTestEmitRefusal`");
-      return;
-    }
-    exp.setTestEmitRefusal(on ? 1 : 0);
+    if (exp === undefined && on) throw new Error("setTestEmitRefusal: no usable seed");
+    exp?.setTestEmitRefusal(on ? 1 : 0);
   };
 
+  /** Compile the next `compile` for `-O`; its bytes go on to `optimizeModule` (`compiler/optHost.ts`). */
   const setOptimized = (on: boolean): void => {
-    const exp = usable();
-    if (exp === undefined) return;
-    exp.setOptimized(on ? 1 : 0);
+    usable()?.setOptimized(on ? 1 : 0);
   };
 
+  /**
+   * Compile `source` as the entry at `entryKey` with `compileSrc` (the `vl build` path), plus its
+   * error-tier diagnostics. `bytes` is undefined when no module was produced. The module uses the
+   * standard VL host-import ABI.
+   */
   const compile = async (
     source: string,
     entryKey: string,
@@ -1756,44 +1099,37 @@ export const createWasmChecker = (
     return bytes;
   };
 
-  const formatSrc = (source: string): string | undefined => {
+  // Stage `source` alone for a pass that never resolves imports. `parses` is whether the pass
+  // re-parses into the shared arena, so the staging it leaves owes a check again.
+  const stageText = (source: string, parses: boolean): Exports | undefined => {
     const exp = usable();
-    if (exp === undefined) {
-      return undefined;
-    }
-    // No `prepare`: the formatter is purely syntactic (lex → parse → print) and
-    // never resolves imports, so the source is staged directly.
-    restagedSource(exp, source);
-    exp.srcReset();
-    pushString(exp.srcPush, source);
-    const len = exp.formatSrc();
-    if (len < 0) return undefined; // parse error — the driver signals -1
-    return readString(len, (j) => exp.fmtByteAt(j));
+    if (exp === undefined) return undefined;
+    if (staged !== undefined && (staged.exp !== exp || staged.source !== source)) staged = undefined;
+    if (staged !== undefined && parses) staged.checked = false;
+    pushSource(exp, source);
+    return exp;
   };
 
-  // Coerce the native severity lexeme to a VLSeverity; an unknown value (a future
-  // tier) degrades to "warning" so it still surfaces.
-  const asSeverity = (s: string): VLDiagnostic["severity"] =>
-    s === "error" || s === "warning" || s === "info" || s === "hint"
-      ? s
-      : "warning";
+  /** `source` reprinted by `formatSrc`, or undefined on a parse error. */
+  const formatSrc = (source: string): string | undefined => {
+    const exp = stageText(source, true);
+    const len = exp?.formatSrc() ?? -1;
+    return exp === undefined || len < 0 ? undefined : readString(len, (j) => exp.fmtByteAt(j));
+  };
 
   // The end column for a finding whose `lintEnd` does not pass its start: the identifier
   // (or one char) starting at `col` on `line`, so the squiggle is visible and a quick-fix
   // range overlaps the cursor.
   const wordEndCol = (source: string, line: number, col: number): number => {
-    const lines = source.split("\n");
-    const text = lines[line] ?? "";
-    let end = col;
-    while (end < text.length && /[A-Za-z0-9_]/.test(text[end])) end++;
-    return end > col ? end : col + 1;
+    const text = source.split("\n")[line] ?? "";
+    return col + (/^\w+/.exec(text.slice(col))?.[0].length ?? 1);
   };
 
   // Lint codes whose span is dead code, tagged `unnecessary` so editors fade it. The lint
   // store has no tag field.
   const UNNECESSARY_CODES = new Set([
     "unused-import",
-    // A repeated specifier binds nothing new — dead in the same sense.
+    // A repeated specifier binds nothing new: dead in the same sense.
     "duplicate-import",
     "unused-variable",
     "unused-function",
@@ -1802,177 +1138,152 @@ export const createWasmChecker = (
     "unused-pure-expression",
   ]);
 
-  // Like `formatSrc`: single-file, parse-only, no `prepare`.
+  /** The lint pass (`lint.vl`) over `source`, each finding with its `code` and severity. Parse-only. */
   const lint = (source: string): VLDiagnostic[] => {
-    const exp = usable();
-    if (exp === undefined) {
-      return [];
-    }
-    restagedSource(exp, source);
-    exp.srcReset();
-    pushString(exp.srcPush, source);
-    const n = exp.lintSrc();
-    if (n <= 0) return []; // -1 = parse error, 0 = no lint diagnostics
-    const cols = columnMap(source);
-    const out: VLDiagnostic[] = [];
-    for (let i = 0; i < n; i++) {
-      const message = readString(exp.lintMsgLen(i), (j) => exp.lintMsgByte(i, j));
-      const code = readString(exp.lintCodeLen(i), (j) => exp.lintCodeByte(i, j));
-      const sev = readString(exp.lintSevLen(i), (j) => exp.lintSevByte(i, j));
-      const line = exp.lintLine(i); // 1-based; 0 = positionless
-      const col = exp.lintCol(i); // 0-based
-      const lspLine = line > 0 ? line - 1 : 0;
-      const startChar = line > 0 ? cols.toUtf16(lspLine, col) : 0;
-      // The rule's own span, exclusive (`lintEnd`), or the identifier guess above.
-      const ruleEnd = exp.lintEnd(i);
-      const endChar = line <= 0
-        ? 0
-        : ruleEnd > col
-        ? cols.toUtf16(lspLine, ruleEnd)
-        : wordEndCol(source, lspLine, startChar);
-      out.push({
-        message,
-        severity: asSeverity(sev),
+    const exp = stageText(source, true);
+    if (exp === undefined) return [];
+    return count(exp.lintSrc()).map((i) => { // -1 is a parse error: no rows
+      const code = rowText(exp, "lintCode", i);
+      const line = exp.lintLine(i);
+      const range = seedRange(source, line, exp.lintCol(i), line, exp.lintEnd(i));
+      if (line > 0 && exp.lintEnd(i) <= exp.lintCol(i)) {
+        range.end.character = wordEndCol(source, range.start.line, range.start.character);
+      }
+      return {
+        message: rowText(exp, "lintMsg", i),
+        severity: asSeverity(rowText(exp, "lintSev", i)),
         source: "vl",
-        code: code.length > 0 ? code : undefined,
-        // Reconstruct the `unnecessary` tag from the code.
-        tags: code.length > 0 && UNNECESSARY_CODES.has(code)
-          ? ["unnecessary"]
-          : undefined,
-        range: {
-          start: { line: lspLine, character: startChar },
-          end: { line: lspLine, character: endChar },
-        },
-      });
-    }
-    return out;
+        code: code === "" ? undefined : code,
+        tags: UNNECESSARY_CODES.has(code) ? ["unnecessary"] : undefined,
+        range,
+      };
+    });
   };
 
-  // The seed's single-source lint reads the import tables of a staged graph whose entry
-  // is this same text, and of nothing else; staging first is what hands it those.
+  /**
+   * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
+   * module's declarations. Shares the staging `check` reuses.
+   */
   const lintInGraph = async (
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<VLDiagnostic[]> => {
     const exp = usable();
-    if (exp !== undefined) {
-      await ensureStaged(exp, source, entryKey, read);
-    }
+    if (exp !== undefined) await ensureStaged(exp, source, entryKey, read);
     return lint(source);
   };
 
-  // Like `formatSrc`/`lint`: single-file, parse-free, no `prepare`.
-  const lexicalTokensAt = (source: string): WasmLexicalToken[] => {
-    const exp = usable();
-    if (exp === undefined) {
-      return [];
-    }
-    // `lexScan` touches only its own tables and the lexer, so the check over this text survives.
-    restagedFor(exp, source);
-    exp.srcReset();
-    pushString(exp.srcPush, source);
-    const n = exp.lexScan();
+  const scanTokens = (exp: Exports, source: string): Token[] => {
+    const starts = lineStarts(source);
     const cols = columnMap(source);
-    const out: WasmLexicalToken[] = [];
-    for (let i = 0; i < n; i++) {
-      const bytes = exp.lexLenAt(i);
-      if (bytes <= 0) continue; // defensive: a coloured token never has zero width
+    return count(exp.lexScan()).map((i): Token => {
       const line = lspLineOf(exp.lexLineAt(i));
-      const col = exp.lexColAt(i);
-      const char = cols.toUtf16(line, col);
-      out.push({
-        line,
-        char,
-        length: cols.toUtf16(line, col + bytes) - char,
-        tokenClass: exp.lexClassAt(i),
-      });
-    }
-    return out;
-  };
-
-  // Like `lexicalTokensAt`: single-file, no `prepare`.
-  const declExtentsAt = (source: string): WasmExtent[] => {
-    const exp = usable();
-    if (exp === undefined) {
-      return [];
-    }
-    restagedSource(exp, source);
-    exp.srcReset();
-    pushString(exp.srcPush, source);
-    const n = exp.extentScan();
-    const cols = columnMap(source);
-    const pos = (line: number, col: number) => {
-      const l = lspLineOf(line);
-      return { line: l, character: cols.toUtf16(l, col) };
-    };
-    const out: WasmExtent[] = [];
-    // Native row → index in `out`, or its nearest surviving ancestor, so dropping a row of an
-    // unknown kind re-parents its children. Parents precede children.
-    const mapped: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const nativeParent = exp.extentParentAt(i);
-      const parent = nativeParent >= 0 && nativeParent < mapped.length
-        ? mapped[nativeParent]
-        : -1;
-      const kind = EXTENT_KINDS[exp.extentKindAt(i)];
-      if (kind === undefined) {
-        mapped.push(parent);
-        continue;
-      }
-      mapped.push(out.length);
-      const nameLen = exp.extentNameLen(i);
-      out.push({
+      const start = { line, character: cols.toUtf16(line, exp.lexColAt(i)) };
+      const from = starts[line] + start.character;
+      const to = endOffset(source, from, exp.lexLenAt(i));
+      const raw = source.slice(from, to);
+      const kind = TOKEN_KINDS[exp.lexClassAt(i)];
+      let endLine = line;
+      while (endLine + 1 < starts.length && starts[endLine + 1] <= to) endLine++;
+      return {
         kind,
-        name: nameLen <= 0
-          ? ""
-          : readString(nameLen, (j) => exp.extentNameCharAt(i, j)),
-        parent,
-        header: pos(exp.extentHdrLineAt(i), exp.extentHdrColAt(i)),
-        range: {
-          start: pos(exp.extentStartLineAt(i), exp.extentStartColAt(i)),
-          end: pos(exp.extentEndLineAt(i), exp.extentEndColAt(i)),
-        },
-      });
-    }
-    return out;
+        text: kind !== "string"
+          ? raw
+          : raw.includes("\\")
+          ? readString(exp.lexValueLen(i), (j) => exp.lexValueByte(j))
+          : raw.slice(1, -1),
+        start,
+        end: { line: endLine, character: to - starts[endLine] },
+        from,
+        to,
+      };
+    }).sort((a, b) => a.from - b.from);
   };
 
-  // Called when a reader answer may have moved (see `WasmChecker.bumpReaderGeneration`).
+  // `scanTokens` over the staged `source`, with a `"` never closed ended at its line.
+  const tokensOf = (exp: Exports, source: string): Token[] => {
+    const toks = scanTokens(exp, source);
+    const last = toks.filter((t) => t.kind !== "comment").at(-1);
+    const lexeme = last === undefined ? "" : source.slice(last.from, last.to);
+    if (last?.kind !== "string" && last?.kind !== "template" || /.["{]$/s.test(lexeme)) return toks;
+    const open = toks.filter((t) => source[t.from] === '"' && t.from <= last.from).at(-1)!;
+    const eol = /[\r\n]/.exec(source.slice(open.from));
+    if (eol === null) return toks;
+    const blank = source.slice(0, open.from) + " ".repeat(eol.index) + source.slice(open.from + eol.index);
+    return tokensOf(stageText(blank, false)!, blank);
+  };
+
+  // One edit asks for the same text several times: folds, colours, hints, the open call.
+  let lastTokens: { exp: Exports; source: string; toks: readonly Token[] } | undefined;
+
+  /**
+   * Every token of `source` in order, comments included. Lexing only, so synchronous and good
+   * mid-edit: a `"` never closed ends at its own line instead of taking the rest of the file.
+   */
+  const tokens = (source: string): readonly Token[] => {
+    const now = usable();
+    if (lastTokens !== undefined && lastTokens.exp === now && lastTokens.source === source) return lastTokens.toks;
+    const exp = stageText(source, false);
+    if (exp === undefined) return [];
+    lastTokens = { exp, source, toks: tokensOf(exp, source) };
+    return lastTokens.toks;
+  };
+
+  /**
+   * Declaration and block extents with their enclosing rows, for nested symbols and folding.
+   * Parse-only, so a file mid-edit still outlines up to the parse error.
+   */
+  const declExtentsAt = (source: string): WasmExtent[] => {
+    const exp = stageText(source, true);
+    if (exp === undefined) return [];
+    return count(exp.extentScan()).map((i) => {
+      const at = seedRange(source, exp.extentHdrLineAt(i), exp.extentHdrColAt(i), exp.extentHdrLineAt(i), 0);
+      return {
+        kind: EXTENT_KINDS[exp.extentKindAt(i)],
+        name: rowText(exp, "extentName", i),
+        parent: exp.extentParentAt(i),
+        header: at.start,
+        range: seedRange(
+          source,
+          exp.extentStartLineAt(i),
+          exp.extentStartColAt(i),
+          exp.extentEndLineAt(i),
+          exp.extentEndColAt(i),
+        ),
+      };
+    });
+  };
+
+  /**
+   * Invalidate the staging memo because a reader answer may have moved: an entry's own
+   * text is unchanged when a dependency changes. The host calls this on any buffer change,
+   * after the workspace pass, and when a closed document falls back to disk.
+   */
   const bumpReaderGeneration = (): void => {
     readerGeneration++;
   };
 
-  // The graph-check counter, for the tests that grade the memo (see
-  // `WasmChecker.graphCheckCount`).
+  /** Whole-graph checks run so far; tests use it to prove the memo is live. */
   const graphCheckCount = (): number => graphChecks;
 
-  // The staging counters, for the test that grades the per-module cache (see
-  // `WasmChecker.stagingCounts`).
+  /**
+   * Module commits so far, split by whether the source crossed the boundary (`pushed`) or the
+   * seed already held it (`cached`). Re-staging after an entry edit pushes one module.
+   */
   const stagingCounts = (): { pushed: number; cached: number } => ({
     pushed: pushedCommits,
     cached: cachedCommits,
   });
 
-  // Static (no source / `prepare`) — the builtin surface is fixed.
+  /** The compiler's builtin type names and functions, a fixed set. */
   const builtinCompletions = (): WasmBuiltin[] => {
     const exp = usable();
-    if (exp === undefined) return [];
-    const n = exp.builtinScan();
-    const out: WasmBuiltin[] = [];
-    for (let i = 0; i < n; i++) {
-      const name = readString(
-        exp.builtinNameLen(i),
-        (j) => exp.builtinNameCharAt(i, j),
-      );
-      if (name.length === 0) continue;
-      const detailLen = exp.builtinTypeLen(i);
-      const detail = detailLen <= 0
-        ? ""
-        : readString(detailLen, (j) => exp.builtinTypeCharAt(i, j));
-      out.push({ name, kind: exp.builtinKindAt(i), detail });
-    }
-    return out;
+    return exp === undefined ? [] : count(exp.builtinScan()).map((i) => ({
+      name: rowText(exp, "builtinName", i),
+      kind: exp.builtinKindAt(i),
+      detail: rowText(exp, "builtinType", i),
+    }));
   };
 
   return {
@@ -1981,21 +1292,22 @@ export const createWasmChecker = (
     setEmitNames,
     setTestEmitRefusal,
     setOptimized,
-    definitionAt,
     definitionSiteAt,
+    occurrencesAt,
     referencesAt,
     referencesInEntry,
-    hoverTypeAt,
+    /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
+    hoverTypeAt: textQuery("hoverTypeStr"),
     constAt,
-    memberTypeAt,
     signatureAt,
-    typeAliasAt,
-    docAt,
-    effectsAt,
+    /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
+    docAt: textQuery("doc"),
+    /** The one-line effects summary of the function under the cursor. */
+    effectsAt: textQuery("effects"),
     effectsDump,
     tokensAt,
     memberTokensAt,
-    lexicalTokensAt,
+    tokens,
     declExtentsAt,
     builtinCompletions,
     inlayHintsAt,
@@ -2012,7 +1324,8 @@ export const createWasmChecker = (
     bumpReaderGeneration,
     graphCheckCount,
     stagingCounts,
-    recheck,
     lastGraph,
   };
 };
+
+export type WasmChecker = ReturnType<typeof createWasmChecker>;

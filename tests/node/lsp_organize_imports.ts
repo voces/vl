@@ -2,9 +2,8 @@
 // aligned with `vl fmt`'s canon — unused specifiers (from the lint tier)
 // dropped, survivors fmt-sorted, a specifier-less statement's line deleted
 // whole; statements are never merged or reordered (fmt preserves statement
-// order). Pure-helper tests for `organizeImportEdits`
-// (`lsp/src/typeFeatures.ts`) plus seed-backed checks with the REAL lint and
-// the REAL formatter spelling.
+// order). Tests `organizeImportEdits` (`lsp/src/typeFeatures.ts`) on chosen ranges, then
+// on the lint's own.
 //
 // The load-bearing invariant is IDEMPOTENCE: a clean (canonical, no-unused)
 // file yields NO edits, so `editor.codeActionsOnSave` is byte-stable and the
@@ -13,9 +12,9 @@
 // Run: node --test tests/node/lsp_organize_imports.ts
 
 import { test } from "node:test";
-import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { file, seedChecker } from "./support/lsp.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 import { organizeImportEdits } from "../../lsp/src/typeFeatures.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
 type LspPosition = { line: number; character: number };
 type LspRange = { start: LspPosition; end: LspPosition };
@@ -65,9 +64,9 @@ const rangeAt = (src: string, line: number, needle: string): LspRange => {
 
 // ---- pure: dropping unused specifiers ----------------------------------------
 
-test("organize: multiple unused in ONE statement fold into one edit, survivors sorted", () => {
+test("organize: multiple unused in ONE statement fold into one edit, survivors sorted", { skip: SEED_SKIP }, () => {
   const src = 'import { zeta, alpha, mid } from "std:x"\n\nprint(mid)\n';
-  const edits = organizeImportEdits(src, [
+  const edits = organizeImportEdits(file(src), [
     rangeAt(src, 0, "zeta"),
     rangeAt(src, 0, "alpha"),
   ]);
@@ -83,9 +82,9 @@ test("organize: multiple unused in ONE statement fold into one edit, survivors s
   );
 });
 
-test("organize: all specifiers unused deletes the whole line, trailing newline included", () => {
+test("organize: all specifiers unused deletes the whole line, trailing newline included", { skip: SEED_SKIP }, () => {
   const src = 'import { gone } from "std:x"\nprint(1)\n';
-  const edits = organizeImportEdits(src, [rangeAt(src, 0, "gone")]);
+  const edits = organizeImportEdits(file(src), [rangeAt(src, 0, "gone")]);
   assert(edits.length === 1, `one edit; got ${edits.length}`);
   assert(edits[0].newText === "", "a deletion");
   assert(
@@ -101,9 +100,9 @@ test("organize: all specifiers unused deletes the whole line, trailing newline i
   );
 });
 
-test("organize: a fully-unused statement on the LAST line (no trailing newline) deletes to EOF", () => {
+test("organize: a fully-unused statement on the LAST line (no trailing newline) deletes to EOF", { skip: SEED_SKIP }, () => {
   const src = 'print(1)\nimport { gone } from "std:x"';
-  const edits = organizeImportEdits(src, [rangeAt(src, 1, "gone")]);
+  const edits = organizeImportEdits(file(src), [rangeAt(src, 1, "gone")]);
   assert(edits.length === 1, `one edit; got ${edits.length}`);
   assert(
     applyEdits(src, edits) === "print(1)\n",
@@ -111,13 +110,13 @@ test("organize: a fully-unused statement on the LAST line (no trailing newline) 
   );
 });
 
-test("organize: an unused `x as y` alias drops the WHOLE alias clause", () => {
+test("organize: an unused `x as y` alias drops the WHOLE alias clause", { skip: SEED_SKIP }, () => {
   const src = 'import { pad as padded, trim } from "std:x"\n\nprint(trim)\n';
   // The real lint's range starts at the SOURCE name (`pad`) — see the
   // seed-backed test below — but either half sits inside the specifier span,
   // so both spellings of the diagnostic must drop `pad as padded` whole.
   for (const needle of ["pad", "padded"]) {
-    const edits = organizeImportEdits(src, [rangeAt(src, 0, needle)]);
+    const edits = organizeImportEdits(file(src), [rangeAt(src, 0, needle)]);
     assert(edits.length === 1, `${needle}: one edit; got ${edits.length}`);
     assert(
       edits[0].newText === 'import { trim } from "std:x"',
@@ -128,9 +127,9 @@ test("organize: an unused `x as y` alias drops the WHOLE alias clause", () => {
   }
 });
 
-test("organize: a multi-line statement is replaced whole by the single-line canonical form", () => {
+test("organize: a multi-line statement is replaced whole by the single-line canonical form", { skip: SEED_SKIP }, () => {
   const src = 'import {\n  unusedB,\n  keepA,\n} from "std:x"\nprint(keepA)\n';
-  const edits = organizeImportEdits(src, [rangeAt(src, 1, "unusedB")]);
+  const edits = organizeImportEdits(file(src), [rangeAt(src, 1, "unusedB")]);
   assert(edits.length === 1, `one edit; got ${edits.length}`);
   assert(
     edits[0].newText === 'import { keepA } from "std:x"',
@@ -147,9 +146,9 @@ test("organize: a multi-line statement is replaced whole by the single-line cano
   );
 });
 
-test("organize: statements are rewritten in place — never merged or reordered", () => {
+test("organize: statements are rewritten in place — never merged or reordered", { skip: SEED_SKIP }, () => {
   const src = 'import { unusedB, keep } from "std:b"\nimport { also } from "std:a"\n\nprint(keep + also)\n';
-  const edits = organizeImportEdits(src, [rangeAt(src, 0, "unusedB")]);
+  const edits = organizeImportEdits(file(src), [rangeAt(src, 0, "unusedB")]);
   // Only the statement with an unused specifier changes; std:a's canonical
   // statement stays untouched even though "std:a" < "std:b".
   assert(edits.length === 1, `one edit; got ${edits.length}`);
@@ -162,9 +161,9 @@ test("organize: statements are rewritten in place — never merged or reordered"
 
 // ---- pure: canonicalizing a misspelled statement -----------------------------
 
-test("organize: a misspelled statement (unsorted / odd whitespace) is canonicalized with NO unused", () => {
+test("organize: a misspelled statement (unsorted / odd whitespace) is canonicalized with NO unused", { skip: SEED_SKIP }, () => {
   const src = 'import {zeta,  alpha} from "std:x"\n\nprint(zeta + alpha)\n';
-  const edits = organizeImportEdits(src, []);
+  const edits = organizeImportEdits(file(src), []);
   assert(edits.length === 1, `one edit; got ${edits.length}`);
   assert(
     edits[0].newText === 'import { alpha, zeta } from "std:x"',
@@ -172,40 +171,20 @@ test("organize: a misspelled statement (unsorted / odd whitespace) is canonicali
   );
 });
 
-test("organize: the formatter spells the rewritten statement when supplied", () => {
-  const src = 'import { b, a } from "std:x"\n\nprint(a + b)\n';
-  const seen: string[] = [];
-  const edits = organizeImportEdits(src, [], (stmt) => {
-    seen.push(stmt);
-    return 'import { a, b } from "std:x"\n';
-  });
-  assert(edits.length === 1, `one edit; got ${edits.length}`);
-  assert(
-    edits[0].newText === 'import { a, b } from "std:x"',
-    `formatter output (trimmed) wins; got ${JSON.stringify(edits[0].newText)}`,
-  );
-  // The reconstruction hands the formatter the DECLARED order — sorting is
-  // the formatter's job (mirrors `importInsertionEdit`).
-  assert(
-    seen.length === 1 && seen[0] === 'import { b, a } from "std:x"\n',
-    `formatter sees the reconstructed statement; got ${JSON.stringify(seen)}`,
-  );
-});
-
 // ---- pure: idempotence / the no-op contract ----------------------------------
 
-test("organize: a clean file yields NO edits (on-save no-op)", () => {
+test("organize: a clean file yields NO edits (on-save no-op)", { skip: SEED_SKIP }, () => {
   const src = 'import { a, b } from "std:x"\nimport { c } from "std:y"\n\nprint(a + b + c)\n';
-  const edits = organizeImportEdits(src, []);
+  const edits = organizeImportEdits(file(src), []);
   assert(
     edits.length === 0,
     `no edits on a canonical file; got ${JSON.stringify(edits)}`,
   );
 });
 
-test("organize: applying the edits then re-organizing yields NO edits (idempotent)", () => {
+test("organize: applying the edits then re-organizing yields NO edits (idempotent)", { skip: SEED_SKIP }, () => {
   const src = 'import { zeta, alpha, unusedQ } from "std:x"\nimport {\n  m,\n} from "std:y"\n\nprint(alpha + zeta + m)\n';
-  const first = organizeImportEdits(src, [rangeAt(src, 0, "unusedQ")]);
+  const first = organizeImportEdits(file(src), [rangeAt(src, 0, "unusedQ")]);
   assert(first.length === 2, `both statements rewritten; got ${first.length}`);
   const organized = applyEdits(src, first);
   assert(
@@ -213,16 +192,27 @@ test("organize: applying the edits then re-organizing yields NO edits (idempoten
       'import { alpha, zeta } from "std:x"\nimport { m } from "std:y"\n\nprint(alpha + zeta + m)\n',
     `organized text; got ${JSON.stringify(organized)}`,
   );
-  const second = organizeImportEdits(organized, []);
+  const second = organizeImportEdits(file(organized), []);
   assert(
     second.length === 0,
     `second pass must be a no-op; got ${JSON.stringify(second)}`,
   );
 });
 
-test("organize: side-effect and empty-brace imports are never touched", () => {
+test("organize: a comment inside an import stays with the names around it", { skip: SEED_SKIP }, () => {
+  const src = 'import {\n  bb, // second, of two\n  aa,\n} from "./m"\n\nprint(aa() + bb())\n';
+  assert(organizeImportEdits(file(src), []).length === 0, "fmt leaves a commented import as written");
+  const cut = applyEdits(src, organizeImportEdits(file(src), [rangeAt(src, 2, "aa")]));
+  assert(
+    cut.startsWith("import {\n  bb, // second, of two\n") && !cut.split("print")[0].includes("aa"),
+    `only \`aa\` goes; got ${JSON.stringify(cut)}`,
+  );
+  assert(seedChecker().formatSrc(cut) !== undefined, "the result parses");
+});
+
+test("organize: side-effect and empty-brace imports are never touched", { skip: SEED_SKIP }, () => {
   const src = 'import "std:polyfill"\nimport {} from "std:x"\n\nprint(1)\n';
-  const edits = organizeImportEdits(src, []);
+  const edits = organizeImportEdits(file(src), []);
   assert(
     edits.length === 0,
     `nothing to organize; got ${JSON.stringify(edits)}`,
@@ -231,20 +221,14 @@ test("organize: side-effect and empty-brace imports are never touched", () => {
 
 // ---- seed-backed: the real lint + the real formatter -------------------------
 
-const SEED = COMPILER;
-const seedExists = !SEED_SKIP;
-const ignore = !seedExists;
-
-test("organize (seed): real lint feeds the rewrite, real formatter spells it, and it is idempotent", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
-  const formatImport = (stmt: string) => checker.formatSrc?.(stmt);
+test("organize (seed): real lint feeds the rewrite, real formatter spells it, and it is idempotent", { skip: SEED_SKIP }, () => {
+  const checker = seedChecker();
   const organize = (text: string) =>
     organizeImportEdits(
-      text,
+      file(text),
       checker.lint(text)
         .filter((d) => d.code === "unused-import")
         .map((d) => d.range),
-      formatImport,
     );
 
   // `expect` (plain) and `padded` (the local of `pad as padded`) are unused;
@@ -275,15 +259,14 @@ test("organize (seed): real lint feeds the rewrite, real formatter spells it, an
   );
 });
 
-test("organize (seed): a fully-unused statement's line is deleted whole", { skip: ignore }, () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+test("organize (seed): a fully-unused statement's line is deleted whole", { skip: SEED_SKIP }, () => {
+  const checker = seedChecker();
   const src = 'import { expect } from "std:test"\nimport { trim } from "std:str"\n\nprint(trim(" a "))\n';
   const edits = organizeImportEdits(
-    src,
+    file(src),
     checker.lint(src)
       .filter((d) => d.code === "unused-import")
       .map((d) => d.range),
-    (stmt) => checker.formatSrc?.(stmt),
   );
   assert(edits.length === 1, `one deletion; got ${JSON.stringify(edits)}`);
   const organized = applyEdits(src, edits);

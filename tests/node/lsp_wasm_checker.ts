@@ -665,9 +665,9 @@ function main(): i32 {
 const TOTAL_USE = { line: 6, character: 9 };
 const TOTAL_DECL_LINE = 5;
 
-test("wasm-symbols: definitionAt jumps to the declaration", { skip: ignore }, async () => {
+test("wasm-symbols: definitionSiteAt jumps to the declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const def = await checker.definitionAt(
+  const def = await checker.definitionSiteAt(
     SYM_FIXTURE,
     "/tmp/x.vl",
     noSiblings,
@@ -675,13 +675,13 @@ test("wasm-symbols: definitionAt jumps to the declaration", { skip: ignore }, as
     TOTAL_USE.character,
   );
   if (def === undefined) throw new Error("expected a definition span");
-  if (def.start.line !== TOTAL_DECL_LINE) {
+  if (def.range.start.line !== TOTAL_DECL_LINE) {
     throw new Error(
-      `expected decl on line ${TOTAL_DECL_LINE}, got ${def.start.line}`,
+      `expected decl on line ${TOTAL_DECL_LINE}, got ${def.range.start.line}`,
     );
   }
-  if (def.start.character !== 6) {
-    throw new Error(`expected decl at column 6, got ${def.start.character}`);
+  if (def.range.start.character !== 6) {
+    throw new Error(`expected decl at column 6, got ${def.range.start.character}`);
   }
 });
 
@@ -1122,31 +1122,21 @@ test("wasm-symbols: hover after a fill-on-null join and under a `.length` test",
   }
 });
 
-test("wasm-symbols: typeAliasAt renders a user type name (decl + use)", { skip: ignore }, async () => {
+test("wasm-symbols: a type name hovers as its body (decl + use)", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // `type Pt = { x: i32 }` on line 0 (name at col 5); `let p: Pt = …` on line 1
   // (the `Pt` annotation use at col 7). Both resolve to the alias's body.
   const src = "type Pt = { x: i32 }\nlet p: Pt = { x: 1 }\n";
-  const declTy = await checker.typeAliasAt(src, "/tmp/x.vl", noSiblings, 0, 5);
+  const declTy = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 5);
   if (declTy !== "{x: i32}") {
     throw new Error(
       `expected the alias body at the decl, got ${JSON.stringify(declTy)}`,
     );
   }
-  const useTy = await checker.typeAliasAt(src, "/tmp/x.vl", noSiblings, 1, 7);
+  const useTy = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 1, 7);
   if (useTy !== "{x: i32}") {
     throw new Error(
       `expected the alias body at the use, got ${JSON.stringify(useTy)}`,
-    );
-  }
-  // The value binding `p` (col 4) is NOT a type name — typeAliasAt yields nothing
-  // (it's served by `hoverTypeAt`); a non-identifier position likewise.
-  const atValue = await checker.typeAliasAt(src, "/tmp/x.vl", noSiblings, 1, 4);
-  if (atValue !== undefined && atValue !== "") {
-    throw new Error(
-      `expected no type-alias at the value binding, got ${
-        JSON.stringify(atValue)
-      }`,
     );
   }
 });
@@ -1158,7 +1148,7 @@ test("wasm-symbols: hover containment is end-inclusive at a name's right edge", 
   // `spanContains`), including the type-alias and member hovers.
   const src = "type Pt = { x: i32 }\nlet p: Pt = { x: 1 }\nprint(p.x)\n";
   // `Pt` use on line 1 spans cols 7-8; its right edge (col 9) still hits.
-  const aliasEdge = await checker.typeAliasAt(
+  const aliasEdge = await checker.hoverTypeAt(
     src,
     "/tmp/x.vl",
     noSiblings,
@@ -1171,7 +1161,7 @@ test("wasm-symbols: hover containment is end-inclusive at a name's right edge", 
     );
   }
   // The member `x` of `p.x` on line 2 sits at col 8; its right edge (col 9) still hits.
-  const memberEdge = await checker.memberTypeAt(
+  const memberEdge = await checker.hoverTypeAt(
     src,
     "/tmp/x.vl",
     noSiblings,
@@ -1224,8 +1214,8 @@ test("wasm-symbols: an imported name resolves through the reader", { skip: ignor
   const read = (key: string) => (key.endsWith("util.vl") ? util : undefined);
   // `s` is a local binding (line 1, name at column 4) typed by an imported call —
   // its definition + hover come from the native symbol table through the reader.
-  const def = await checker.definitionAt(entry, "/proj/main.vl", read, 2, 6);
-  if (def === undefined || def.start.line !== 1) {
+  const def = await checker.definitionSiteAt(entry, "/proj/main.vl", read, 2, 6);
+  if (def === undefined || def.range.start.line !== 1) {
     throw new Error(`expected s's decl on line 1, got ${JSON.stringify(def)}`);
   }
   const ty = await checker.hoverTypeAt(entry, "/proj/main.vl", read, 1, 4);
@@ -1613,26 +1603,24 @@ test("wasm-checker: lint returns [] on a parse error", { skip: ignore }, () => {
   },
 );
 
-// ── member hover (kill-TS: the typeFeatures.ts member-typing consumer) ────────
-// `memberTypeAt` types the `.member` half of `receiver.member` via the seed —
-// the member hover the binding-only `hoverTypeAt` can't serve.
+// ── member hover ──
 
-test("wasm-symbols: memberTypeAt types an object field at the cursor", { skip: ignore }, async () => {
+test("wasm-symbols: hover types an object field", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // line 2 `print(p.x)`: `p`@6 `.`@7 `x`@8.
   const src =
     "type P = { x: i32, y: i32 }\nlet p: P = { x: 1, y: 2 }\nprint(p.x)\n";
-  const t = await checker.memberTypeAt(src, "/tmp/x.vl", noSiblings, 2, 8);
+  const t = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 2, 8);
   if (t !== "i32") {
     throw new Error(`expected i32 for p.x, got ${JSON.stringify(t)}`);
   }
 });
 
-test("wasm-symbols: memberTypeAt types string .length", { skip: ignore }, async () => {
+test("wasm-symbols: hover types string .length", { skip: ignore }, async () => {
     const checker = loadWasmChecker(SEED, log)!;
     // line 1 `print(s.length)`: `s`@6 `.`@7 `length`@8..13.
     const src = 'let s = "hi"\nprint(s.length)\n';
-    const t = await checker.memberTypeAt(src, "/tmp/x.vl", noSiblings, 1, 8);
+    const t = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 1, 8);
     if (t !== "i32") {
       throw new Error(
         `expected i32 for s.length, got ${JSON.stringify(t)}`,
@@ -1640,19 +1628,6 @@ test("wasm-symbols: memberTypeAt types string .length", { skip: ignore }, async 
     }
   },
 );
-
-test("wasm-symbols: memberTypeAt is undefined off any member access", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
-  const src =
-    "type P = { x: i32, y: i32 }\nlet p: P = { x: 1, y: 2 }\nprint(p.x)\n";
-  // line 1, char 4 — the `p` binding decl, not a member access.
-  const t = await checker.memberTypeAt(src, "/tmp/x.vl", noSiblings, 1, 4);
-  if (t !== undefined) {
-    throw new Error(
-      `expected undefined off a member, got ${JSON.stringify(t)}`,
-    );
-  }
-});
 
 // `memberTokensAt` enumerates every member-access property name with its span and
 // `method`/`property` class — the native member slice for semantic tokens.
@@ -1865,7 +1840,7 @@ test("wasm-symbols: hover demangles a dep-nominal type (Expectation, not Expecta
 
 test("wasm-symbols: member hover demangles (b.inner is Pair, not Pair$m1)", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const ty = await checker.memberTypeAt(
+  const ty = await checker.hoverTypeAt(
     DEMANGLE_ENTRY,
     "/proj/main.vl",
     demangleRead,
@@ -1912,7 +1887,7 @@ test("wasm-symbols: type-alias hover survives a multi-module compile (the entry'
   // import: the merge renamed the entry's `W` → `W$m0` in the declared-types map
   // while the hovered token still read `W`. The body render also demangles (the
   // nested NEWTYPE name `Id` is the one nominal a structural render keeps).
-  const ty = await checker.typeAliasAt(
+  const ty = await checker.hoverTypeAt(
     DEMANGLE_ENTRY,
     "/proj/main.vl",
     demangleRead,
