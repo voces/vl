@@ -292,6 +292,12 @@ row. Whether a push writes into a stand-in for the list it names
 (`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
 known, until the builder decides the fit.
 
+A read of an atom's storage, whichever storage it is, yields the id to a consumer that asks for the
+cell and the member string to any other. A local, a captured name and a field answer it in their own
+read (`cell` in `compiler/ir_build.vl:capturedAtom`). A map entry's id is asked by the delivery
+(`atomReadInto`), and an entry `==` narrowed to a member misses by name when delivered to a union
+box, until `mapGetAt` takes the consumer's ask as the others do.
+
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
 on a local `const` and on one naming another `const`, until the rolled loop reads the first. A
