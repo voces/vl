@@ -199,11 +199,10 @@ of its holes.
    or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
-6. **Joined empty lists.** An open list joined with a typed one is pinned to its element
-   (`check_relate_core.vl:joinTysRule`) and built without the run-time open mark. An un-annotated
-   body's own list is every call's: a call's list answers their join alone, and each instance marks
-   the literal it returns (`elab_reads.vl:instTypesOwnLit`). A list open at the end has its tests read
-   the mark (`listTestReturnOpen`). Not yet: `==`, `+` or a typed place clears no mark.
+6. **Joined empty lists.** An open list joined in written text with a typed one is pinned to its
+   element (`check_relate_core.vl:joinFixesList`) and built without the run-time open mark. Where a
+   call types the other list, the body's own `[]` serves other calls too, so the join is a row of its
+   own whose tests read the mark (`check_open_join.vl:openListJoin`).
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
