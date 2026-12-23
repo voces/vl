@@ -85,9 +85,11 @@ asks for a copy of a record another name can reach.
    declared at the field's rep, and set just after the temp that computes the field, or where the
    literal stood, so the fields keep their order of evaluation. It is split only where every use of
    every member lies after the literal in its body or in a body nested there, so the set dominates
-   each read structurally. A record of numbers written more than once (`splitWebs`) is split where
-   its variables are closed under copies, every value a literal or another of them, and no field is
-   stored: each variable has field locals of its own, so a copy keeps the value it copied. The builder's re-read
+   each read structurally. `splitWebs` runs first
+   and takes records of numbers whose fields are never stored, written once or more: their variables
+   are closed under copies, every value a literal or another of them, and each has field locals of
+   its own, so a copy keeps the value it copied. `splitTree` takes the rest, each written once:
+   records with stored fields, nested records or references. The builder's re-read
    tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
    receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
    whose entries name the field read's temp, not the record. `irReadAgain` and `irReadBoxed`
