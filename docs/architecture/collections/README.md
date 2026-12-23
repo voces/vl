@@ -144,7 +144,7 @@ map-only rule beside a list rule would be two producers of one fact.
    before the first entry with a later sequence, where JS `Map` iteration goes next.
 5. A `keys()` or `values()` head walks a copy of the entries taken at the call: the list the
    shape's keys or values helper (`compiler/ir_helper.vl:irMapOpFnCode`) materialises, or, for a map whose value slot stores another type, a clone of its entry arrays
-   (`compiler/emit_classify.vl:forInMapSnaps`). The clone is read at the slot's rep through its own
+   (`compiler/ir_lower.vl:mapWalkClone`). The clone is read at the slot's rep through its own
    variable rather than typed at that rep, which would put a type the checker never gave into
    every consumer.
 
