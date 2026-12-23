@@ -74,7 +74,7 @@ tail (`joinTreeDistribute`, from `compiler/lower.vl`), so each path is a straigh
 value, and the condition still runs once.
 
 A string hole is no destination: the checker seeds its value from none and leaves it, a join's tails
-included, at its own type (`callFtyArgAssign`), a radix tree among those tails at its pattern (`holeJoinSettle`). An instance builds a literal at its destination, so
+included, at its own type (`callFtyArgAssign`), a radix tree among those tails at its pattern (`tplJoinSettle`). An instance builds a literal at its destination, so
 one that is the whole hole is exempted there (`widenPlanOf`). An assignment's value is its
 cell's. A join whose type is a union of number types still takes a destination.
 

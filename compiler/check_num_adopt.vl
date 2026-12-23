@@ -629,7 +629,9 @@ export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
     const fm = if ft >= 0 || cexFitsSigned(v, 64) { -1 } else { cexFloatMemberAt(v, dstTy) }
     ty = if ft >= 0 { ft } else if fm >= 0 { fm } else if cexFitsSigned(v, 32) && primNameOf(nonNullTy(dstTy)) != "i64" { -1 } else { TY_I64 }
     // A tree a wide leaf typed `i64` lands at the `i32` member its value selects.
-    if ty < 0 && nodeTyOf(ix) == TY_I64 && radixIntValueCtx(dstTy) { ty = TY_I32 }
+    if ty < 0 && nodeTyOf(ix) == TY_I64 && radixIntValueCtx(dstTy) {
+      ty = TY_I32
+    }
   } else if ty == TY_I64 {
     // A decimal leaf or negation chain no `i64` holds lands on a float member, as the literal does.
     const lt = numLitDstTy(ix, dstTy)
@@ -828,7 +830,7 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
     if kind[k] != NJ_LEAF && keeps[k] && ends[k] > heldTo { heldTo = ends[k] }
     if kind[k] == NJ_LEAF {
       const rt = njRadixTy(nodes, ends, kind, k, t)
-      if rt >= 0 { radixLitAdoptAtFn(nodes[k], rt) }
+      if rt >= 0 { radixReadAt(nodes[k], rt) }
     }
     // A tail its join wrote a number for takes it where `joinNumTaken` (kind 18) says so, inside
     // a join that keeps its own type too, since that join counted the tail.
@@ -909,16 +911,14 @@ function radixElemsAtInts(elems: i32[], t: i32) {
     if litTreeOps(el) >= 0 && cexRadixTree(el) {
       if at < 0 { at = joinIntsOf(elems) }
       const rt = joinRadixTy(at, el, t)
-      if rt >= 0 { radixLitAdoptAtFn(el, rt) }
+      if rt >= 0 { radixReadAt(el, rt) }
     }
   }
 }
 
-// What the joined `vals` give their radix literals (T3.6). `JOIN_UNTYPED`: none is typed.
-// `JOIN_I32`: each typed one is an `i32`, whose pattern they take before the join meets a
-// destination. `JOIN_I64`: the join is `i64`, by its typed values or by a literal `i32` cannot hold
-// beside an `i32`. `JOIN_BOTH_INTS`: the typed ones hold both, so a literal is the value its digits
-// spell (T2.3).
+// What the typed values among joined `vals` give their radix literals (T3.6): nothing, the `i32`
+// pattern each takes before the join meets a destination, the `i64` one (a literal past `i32`
+// makes an `i32` join `i64` too), or, beside both, the value its digits spell (T2.3).
 export const JOIN_UNTYPED = 0
 export const JOIN_I32 = 1
 export const JOIN_I64 = 2
@@ -976,10 +976,8 @@ export function innerJoinsSettle(arms: i32[]) {
     if !typed && !joinTypedAmong(joinArmsLeaves(arms), false) { return }
     typed = true
     const pn = primNameOf(nodeTyOf(j))
-    if pn != "i64"
-      && pn != "i32"
-      && !joinTypedAmong(valueTailLeaves(j), true) {
-      holeJoinSettle(j)
+    if pn != "i64" && pn != "i32" && !joinTypedAmong(valueTailLeaves(j), true) {
+      tplJoinSettle(j)
     }
   }
 }
@@ -1016,15 +1014,22 @@ function joinTypedAmong(leaves: i32[], open: boolean): boolean {
 
 // The value join at `ix` in a string hole has no destination (L7.3), so each radix tree among its
 // arms is the pattern it is on its own.
-export function holeJoinSettle(ix: i32) {
+export function tplJoinSettle(ix: i32) {
   if valueJoinAt(ix) < 0 { return }
   for lf in valueTailLeaves(ix) { treePatternSettle(lf) }
 }
 
-// Reads radix literal `ix` at the union `t`: `radixLitAdoptDst`, set by `checkProgram`, which this
-// module sits below.
-export let radixLitAdoptAtFn: (ix: i32, t: i32) => i32 = radixLitAdoptNone
-function radixLitAdoptNone(_ix: i32, _t: i32): i32 { return 0 }
+// Reads radix literal or tree `ix`, an arm or element, at `t`: `i64`, or a union with both integers.
+function radixReadAt(ix: i32, t: i32) {
+  if adoptUnrecorded() { return }
+  if radixOpTree(ix) {
+    litTreeAdoptDst(ix, t)
+  } else {
+    const p = parenPeelIx(ix)
+    litWide64SetAt(p, true)
+    litTreeAdopt(p, TY_I64)
+  }
+}
 
 // A join tail that is a tree of literals computes at the join's type `t`, as a bare literal
 // tail is built there, so `if c { 0xFFFFFFFF % 7 } else { 3000000000 }` is 3 (spec T3.6).
@@ -1035,11 +1040,10 @@ function joinTreeTailAdopt(lf: i32, t: i32, wide: boolean) {
   return litTreeAdoptDst(lf, t)
 }
 
-// Folds the literal tree `ix`, a radix one or one typed `i64`, an operand or arm beside a value of
-// type `t`, into its exact value's `i64` literal where a float member of `t` holds that value or
-// `always` (a call may make `t` a float, or the operator is to refuse the value): the float reads
-// its value, one past `i64` where `past` says the caller keeps the `i64` member's own. A tree of the
-// 32-bit context `t` keeps its pattern (T2.3). Whether it folded.
+// Folds the literal tree `ix`, a radix one or one typed `i64`, beside a value of type `t` into its
+// exact value where a float member of `t` holds it or `always` (a call may make `t` a float, or the
+// operator is to refuse it), one past `i64` only where `past` (the caller keeps the `i64` member's
+// own). A tree of the 32-bit context `t` keeps its pattern (T2.3). Whether it folded.
 export function radixTreeAtFloatMember(
   ix: i32,
   t: i32,
