@@ -2,7 +2,7 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
-import { openElemPlain, openElemTy } from "./check_types"
+import { openElemPlain, openElemTy, tyReachesUnwritten } from "./check_types"
 import { sparseSet } from "./sparse_table"
 import { elabCanonStr } from "./check_canon_key"
 import { keyDerivedEntries } from "./inst_arm_names"
@@ -172,6 +172,9 @@ import {
   elabArgAtKey,
   elabFnSetTyMint,
   elabFnSetTyMintSet,
+  elabKeyRowNote,
+  elabKeyRowsReset,
+  elabKeyStable,
   elabLayoutOpenAt,
   elabMakerTwinNote,
   elabOwnName,
@@ -184,8 +187,7 @@ import {
   fnTagCallSetOf,
   fnTagCalls,
   fnTagHoldsTy,
-  instWritesRaise,
-  instWrittenNews,
+  instWritesTake,
 } from "./check_elab_cap"
 import {
   elabCallDemandFn,
@@ -2339,7 +2341,7 @@ function elabEnqueueOne(
       && (elabGuessKeys[have] ?? false)
       && !elabBindsStub(have)
     ) {
-      const st = ekStable.get(have) ?? ""
+      const st = elabKeyStable(have)
       if st != "" && !(elabRealReachCarried.get(st) ?? false) {
         elabRealReachNew[st] = true
       }
@@ -2364,10 +2366,7 @@ function elabEnqueueOne(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
-  const stable = (if parent >= 0 { ekStable.get(parent) ?? "?" } else { "" })
-    + ">"
-    + elabKeyOf(decl, names, tys)
-  ekStable[k] = stable
+  const stable = elabKeyRowNote(k, decl, parent, elabKeyOf(decl, names, tys))
   if !realDemand && !(elabRealReachCarried.get(stable) ?? false) {
     elabGuessKeys[k] = true
   }
@@ -3247,6 +3246,7 @@ function elabWideTwin(k: i32, w: i32, from: i32): i32 {
     elabLateNames.push(elabLateName(ekDecl[k]))
   }
   ekByDeclNote(ekDecl[k], k2)
+  elabKeyRowNote(k2, ekDecl[k], ekParent[k], elabKeyStable(k))
   ekDecl.push(ekDecl[k])
   ekNames.push(ekNames[k])
   ekTys.push(ekTys[k])
@@ -3349,6 +3349,7 @@ export function elabSpecInst(
       i = i + 1
     }
   }
+  elabKeyRowNote(k2, decl, parent, elabKeyOf(decl, names, tys))
   ekDecl.push(decl)
   ekNames.push(names)
   ekTys.push(tys)
@@ -9012,8 +9013,6 @@ function elabSetRepFactsTake(): boolean {
 
 // The refusal a call through a set raises where its members take one argument at two types, so no
 // one value can be built for it.
-// Each instance's spelling a round can mint again: its parent's, then its own key.
-let ekStable: {[i32]: string} = Map()
 // The default instances a non-guess demand reached, carried so a later round mints them real.
 let elabRealReachCarried: {[string]: boolean} = Map()
 let elabRealReachNew: {[string]: boolean} = Map()
@@ -9053,7 +9052,7 @@ function elabHoleRowSite(r: i32): boolean {
 }
 
 // After a round: takes every carried fact, each whatever another found; true when any is new. A write
-// is carried (`instWrittenNews`) over every parameter an instance's call fills and the argument
+// is carried (`instWritesTake`) over every parameter an instance's call fills and the argument
 // handed to it, through a function value as through a name.
 export function elabRoundFactsTake(): boolean {
   const r = elabRealReachTake()
@@ -9079,21 +9078,15 @@ export function elabRoundFactsTake(): boolean {
       }
     }
   }
-  const news: i32[] = []
-  const levels: i32[] = []
-  instWrittenNews(params, args, from, to, news, levels)
-  const held: boolean[] = []
-  for d in news { held.push(elabHoldsUnwritten(d)) }
-  return instWritesRaise(news, levels, held) || r || s || m
+  const w = instWritesTake(params, args, from, to, elabHoldsUnwritten)
+  return w || r || s || m
 }
 
-// Whether binding `d` holds an unwritten collection in the check or at one of its keys.
-function elabHoldsUnwritten(d: i32): boolean {
+// Whether binding `d` holds an unwritten collection in the check or at key `k`.
+function elabHoldsUnwritten(d: i32, k: i32): boolean {
   const t = nodeTyIxOf(d)
-  for k in ekByDecl[elabEnclOf(d)] ?? [] {
-    if unwrittenMark(substTyDeep(t, ekNames[k], ekTys[k])) != "" { return true }
-  }
-  return unwrittenMark(t) != ""
+  if unwrittenMark(t) != "" || tyReachesUnwritten(t) { return true }
+  return k >= 0 && unwrittenMark(substTyDeep(t, ekNames[k], ekTys[k])) != ""
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
@@ -10259,7 +10252,7 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
-  ekStable = Map()
+  elabKeyRowsReset()
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()
