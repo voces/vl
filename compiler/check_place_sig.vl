@@ -1,12 +1,13 @@
 import { methodStores } from "./write_sites"
 import { fnTagReadSetsOf } from "./check_elab_cap"
+import { declHostExported } from "./check_exp_obs"
 
 // `check_place_sig.vl` — the check-time function place sets (`place-sig`): every move in the
 // program is an edge, closed before any read, and `setOf` is the functions that flow into a place,
 // which a held function value may run. A container is a member with a place per slot, so its
 // aliases share its slots. A place is per instance (an instance key from `ikKeyIn`), never per
-// template. A move between two modules is cut: what crosses it is opaque or escapes. Built only
-// when a call reads the sets or the check holds a set of functions.
+// template. A read of another module's binding is opaque: its type comes from its own module.
+// Built only when a call reads the sets or the check holds a set of functions.
 
 import { ikMemberBinding } from "./check_member_binding"
 import {
@@ -64,6 +65,7 @@ import {
   ovInstPickDeclAt,
   ufcsAliasAtSite,
   ufcsModOfNode,
+  ufcsModsMerged,
 } from "./ast"
 import {
   IV_SET_CALL,
@@ -164,6 +166,7 @@ import {
   tyFieldTyOf,
   tyHasHole,
   tyKeyOf,
+  tySame,
   tyValOf,
 } from "./check_types"
 import {
@@ -181,12 +184,14 @@ const PS_RES = 2
 const PS_VAL = 3
 // A built-in's callback result, by its call.
 const PS_CB = 4
+// A place read as a container another module holds (`psView`).
+const PS_VIEW = 5
+// No place: what a place makes of whose container arrives there (`psFromAt`).
+const PS_FROM = 6
 // Instance 0 is module scope and every function with one instance; 1 is a top-level function's
 // instance the check left open, whose parameters are opaque (a nested one's is minted per parent).
 const PS_INST_PLAIN = 0
 const PS_INST_OPEN = 1
-// The instance of a function of another module named as a value: a member whose body is not walked.
-const PS_INST_CUT = 2
 // A method call whose callee the binder did not record and the walk will not guess.
 const PS_CALLEE_UNKNOWN = -3
 
@@ -262,7 +267,7 @@ let psLoopPlace: i32[] = []
 // Method names some call the walk cannot name used; such a method's parameters are opaque.
 let psUnknownNames: {[string]: boolean} = Map()
 let psInstIx: {[string]: i32} = Map()
-let psInstCount = 3
+let psInstCount = 2
 // Per instance id: the declaration it instances, the binding its key closed to, its depth, and
 // the instance its declaration's enclosing frame lives in.
 let psInstFn: {[i32]: i32} = Map()
@@ -403,8 +408,8 @@ function psAccess(p: i32, k: string, q: i32, write: boolean, at: i32) {
   return 0
 }
 
-// Marks `p` opaque for reason `why`: `boundary` (the module cut), `open-instance` and
-// `open-member` (an instance the check left open), or a spelling the walker reads no move for
+// Marks `p` opaque for reason `why`: `boundary` (the host), `import` (another module's binding),
+// `open-instance` and `open-member` (an instance the check left open), or a spelling the walker reads no move for
 // (`builtin-bare`, `builtin-result`, `value-call-empty`, `callee-not-fn`).
 // The value at `p` is handed to a callee the walk does not see, for reason `why` (`psEscape`).
 function psEscapeAt(p: i32, why: string) {
@@ -603,6 +608,7 @@ function psWalkFn(d: i32, inst: i32) {
     if !psResInert(d) { psEscapeAt(psPlace(PS_RES, d, inst), "pruned") }
     return 0
   }
+  const host = declHostExported(d)
   for pp in f.fnParams {
     const pn = nodeAt(pp)
     // A parameter no function reaches through has no place; its default is walked for its moves.
@@ -611,15 +617,13 @@ function psWalkFn(d: i32, inst: i32) {
       continue
     }
     const bp = psPlace(PS_BIND, pp, inst)
-    if declExported(d) { psOpaqueAt(bp, "boundary") }
+    if host { psOpaqueAt(bp, "boundary") }
     if pn is Param && pn.parDefault >= 0 {
       psMove(bp, psVal(pn.parDefault, inst, d))
     }
   }
-  // What an exported function returns is handed to its importers.
-  if declExported(d) && !psResInert(d) {
-    psEscapeAt(psPlace(PS_RES, d, inst), "boundary")
-  }
+  // What a function the host may call returns is handed to the host.
+  if host && !psResInert(d) { psEscapeAt(psPlace(PS_RES, d, inst), "boundary") }
   // A written result type stores what the body returns, as a written binding type does.
   if f.fnRet >= 0 && !psResInert(d) {
     psAnnotPlace.push(psPlace(PS_RES, d, inst))
@@ -765,7 +769,7 @@ function psValGo(e: i32, n: Node, inst: i32, cur: i32): i32 {
       return psVal(n.asObj, inst, cur)
     }
     Ident => {
-      return psIdent(e, inst)
+      return psIdentRead(e, inst)
     }
     FuncDecl => {
       const p = psPlace(PS_VAL, e, inst)
@@ -941,24 +945,45 @@ function psLval(e: i32, inst: i32, cur: i32): i32 {
 }
 
 // The place a name reads: a declared function is a fresh member place; a binding is its place in
-// the instance it lives in; a binding of another module is opaque.
+// the instance it lives in.
 function psIdent(e: i32, inst: i32): i32 {
   const d = identDeclOf(e)
   if d < 0 || d >= P.nodes.length { return -1 }
   const dn = nodeAt(d)
   if dn is FuncDecl {
-    // A function of another module is a known member whose body this module does not walk.
     const p = psPlace(PS_VAL, e, inst)
-    const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-    const mi = if cut { PS_INST_CUT } else { psValueInst(d, inst) }
+    const mi = psValueInst(d, inst)
     psMember(p, d, mi)
     // A nested function with one instance is walked with its enclosing frame.
     if mi == PS_INST_PLAIN && cwEnclosingFnOf(d) < 0 { psEnqueue(d, mi) }
     return p
   }
   const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
-  if ufcsModOfNode(d) != ufcsModOfNode(e) { psOpaqueAt(p, "boundary") }
+  if cwEnclosingFnOf(d) < 0 {
+    pcKeySet(PS, psKey(PS_FROM, p, 0), PS_FROM_KEPT + ufcsModOfNode(d))
+  }
   return p
+}
+
+// A read of name `e`. One of another module's binding is a place of its own, opaque for reason
+// `import`, which whatever is read through it carries; so is one of a binding a closure captures.
+function psIdentRead(e: i32, inst: i32): i32 {
+  const p = psIdent(e, inst)
+  const d = identDeclOf(e)
+  if p < 0 || d < 0 || !ufcsModsMerged() || nodeAt(d) is FuncDecl { return p }
+  const m = ufcsModOfNode(d)
+  const leaves = psLeaves(m, ufcsModOfNode(e))
+  const f = cwEnclosingFnOf(d)
+  if leaves == 0 && (f < 0 || f == cwEnclosingFnOf(e)) { return p }
+  const q = psPlace(PS_VAL, e, inst)
+  pcKeySet(
+    PS,
+    psKey(PS_FROM, q, 0),
+    if leaves == 0 { PS_FROM_HELD + m } else { leaves },
+  )
+  psMove(q, p)
+  if leaves != 0 { psOpaqueAt(q, "import") }
+  return q
 }
 
 // No argument types: a call keyed without its arguments' sets.
@@ -1005,7 +1030,7 @@ function psCalleeInst(
           const depth = if od.length > 0 { od[0] } else { 0 }
           return psInstOf(d, k, ns, ts, depth, parent)
         }
-        i = if i <= PS_INST_CUT { -1 } else { psInstParent[i] ?? -1 }
+        i = if i <= PS_INST_OPEN { -1 } else { psInstParent[i] ?? -1 }
       }
     }
   }
@@ -1017,7 +1042,7 @@ function psCalleeInst(
 // may repeat an encloser's, and substitution takes the first, innermost, binding.
 function psChain(i: i32, ns: string[], ts: i32[]) {
   let j = i
-  while j > PS_INST_CUT {
+  while j > PS_INST_OPEN {
     if !psIsOpen(j) {
       for n in psInstNames[j] ?? [] { ns.push(n) }
       for t in psInstTys[j] ?? [] { ts.push(t) }
@@ -1038,7 +1063,7 @@ function psArgInst(c: i32, m: i32, parent: i32): i32 {
   const inst = psVcInst[c]
   const own = ikSlotArgs(fnTy, psVcRaw[c])
   if ikClosedOutsideSets(own) { return psArgKey(m, own, -1, parent) }
-  if inst <= PS_INST_CUT { return psOpenInst(m, parent) }
+  if inst <= PS_INST_OPEN { return psOpenInst(m, parent) }
   const at = ikSlotArgs(psInstTy(fnTy, inst), psArgTys(c))
   if !ikClosedOutsideSets(at) { return psOpenInst(m, parent) }
   return psArgKey(m, at, psInstDepth[inst] ?? 0, parent)
@@ -1090,7 +1115,7 @@ function psVcResultTy(c: i32, open: i32): i32 {
     if psResVc[i] == c && psResLive[i] {
       const m = psResMember[i]
       const mi = psResInst[i]
-      if m < 0 || mi == PS_INST_CUT || psIsOpen(mi) { return open }
+      if m < 0 || psIsOpen(mi) { return open }
       const r = psFnRet(m)
       if r < 0 { return open }
       acc = retWitnessJoin(acc, false, psInstTy(r, mi), false)
@@ -1281,27 +1306,37 @@ function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
 
 // A call of declaration `d`: each argument moves to its parameter in the instance the call takes
 // (a rest argument arrives packed as one list), keyed with its arguments' sets in instance `inst`
-// (`psDirectArgTys`). A callee in another module is not walked: what it is handed and what it
-// returns are opaque. A call its arguments' sets do not yet close waits for a later closure.
+// (`psDirectArgTys`). A call its arguments' sets do not yet close waits for a later closure.
 function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
-  const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
   const rcv = psRecv(cn.callFn)
   const args: i32[] = []
   if rcv >= 0 { args.push(rcv) }
   for a in cn.callArgs { args.push(a) }
   if !(f is FuncDecl) {
-    if !cut && psIsOpen(psCalleeInst(e, d, inst, psParentInst(inst, d))) {
+    if psIsOpen(psCalleeInst(e, d, inst, psParentInst(inst, d))) {
       psOpenCalls = psOpenCalls + 1
     }
     return psOpaqueVal(e, inst, "callee-not-fn")
   }
   const vs: i32[] = []
   for a in args { vs.push(psVal(a, inst, cur)) }
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d), psDirectArgTys(cn, f, vs, inst)) }
-  if cut { return psDirectWire(e, d, ci, cut, vs, inst, -1) }
+  const ci = psCalleeInst(
+    e,
+    d,
+    inst,
+    psParentInst(inst, d),
+    psDirectArgTys(cn, f, vs, inst),
+  )
   const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
+  if pv >= 0 {
+    pcKeySet(
+      PS,
+      psKey(PS_FROM, pv, 0),
+      psLeaves(ufcsModOfNode(d), ufcsModOfNode(e)),
+    )
+  }
   const wired = !psIsOpen(ci)
   psPendCall.push(e)
   psPendDecl.push(d)
@@ -1310,42 +1345,24 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   psPendVal.push(pv)
   psPendWired.push(wired)
   psPendCi.push(ci)
-  if wired { psDirectWire(e, d, ci, cut, vs, inst, pv) }
+  if wired { psDirectWire(d, ci, vs, pv) }
   return pv
 }
 
-// Direct call `e` of `d` in instance `inst` wired at callee instance `ci`: each argument place of
-// `vs` moves to its parameter, or escapes at a module boundary; the call's value is
-// `pv` where the call waited (-1: none yet).
-function psDirectWire(
-  e: i32,
-  d: i32,
-  ci: i32,
-  cut: boolean,
-  vs: i32[],
-  inst: i32,
-  pv: i32,
-): i32 {
+// A direct call of `d` wired at callee instance `ci`: each argument place of `vs` moves to its
+// parameter, and the result to `pv`, the call's value (-1: inert).
+function psDirectWire(d: i32, ci: i32, vs: i32[], pv: i32) {
   const f = nodeAt(d)
-  let i = 0
-  while i < vs.length {
-    if cut {
-      psEscapeAt(vs[i], "boundary")
-    } else if f is FuncDecl && i < f.fnParams.length {
+  if f is FuncDecl {
+    let i = 0
+    while i < vs.length && i < f.fnParams.length {
       psMoveTo(PS_BIND, f.fnParams[i], ci, vs[i])
+      i = i + 1
     }
-    i = i + 1
-  }
-  if cut {
-    if pv < 0 { return psOpaqueVal(e, inst, "boundary") }
-    psOpaqueAt(pv, "boundary")
-    return pv
   }
   psEnqueue(d, ci)
-  const res = if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
-  if pv < 0 { return res }
-  psMove(pv, res)
-  return pv
+  if pv >= 0 { psMove(pv, psPlace(PS_RES, d, ci)) }
+  return 0
 }
 
 // Keys each direct call at its arguments' sets as the last closure gives them, and wires it at
@@ -1380,7 +1397,7 @@ function psPendRetry(giveUp: boolean): i32 {
         }
         psPendWired[i] = true
         psPendCi[i] = ci
-        psDirectWire(e, d, ci, false, vs, inst, psPendVal[i])
+        psDirectWire(d, ci, vs, psPendVal[i])
         n = n + 1
       }
     }
@@ -1719,9 +1736,6 @@ function psBuild() {
   psAccWrite = []
   psOpenWrites = Map()
   psAccNode = []
-  psXmAcc = []
-  psXmSlot = []
-  psXmObj = []
   psAnnotPlace = []
   psCopyBind = Map()
   psObjWritten = Map()
@@ -1736,7 +1750,7 @@ function psBuild() {
   psLoopPlace = []
   psUnknownNames = Map()
   psInstIx = Map()
-  psInstCount = 3
+  psInstCount = 2
   psInstFn = Map()
   psInstParent = Map()
   psInstNames = Map()
@@ -1839,6 +1853,50 @@ function psKeyInst(k: i64): i32 { return (k % 4194304) as% i32 }
 
 const PS_OPAQUE_KEY: i64 = 4194304
 
+// In a program of several modules, whose a container is at a place, carried above its key: one no
+// module keeps yet, one module `m` keeps (PS_FROM_KEPT + m), or that module's as another reads it
+// (PS_FROM_IMPORT + m).
+const PS_FROM_FRESH = 1
+const PS_FROM_KEPT = 2
+const PS_FROM_IMPORT = 4096
+// A place module `m`'s own containers arrive at from the function that makes them, through a
+// closure (PS_FROM_HELD + m), and one a value leaves a module at (`psLeaves`).
+const PS_FROM_HELD = 8192
+const PS_FROM_LEAVE = 16384
+const PS_FROM_UNIT: i64 = 1125899906842624
+
+// Whose container `k` is at place `p`, arriving there as `from` (the mark keyed PS_FROM).
+function psFromAt(p: i32, k: i64, from: i32): i32 {
+  const s = pcKeyed(PS, psKey(PS_FROM, p, 0))
+  const turn = PS_FROM_IMPORT - PS_FROM_KEPT
+  if s >= PS_FROM_LEAVE {
+    if from == PS_FROM_KEPT + s / PS_FROM_LEAVE - 1 { return from + turn }
+    return if from == PS_FROM_IMPORT + s % PS_FROM_LEAVE { from - turn } else { from }
+  }
+  if s >= PS_FROM_HELD {
+    const own = from == PS_FROM_FRESH
+      && ufcsModOfNode(psKeyDecl(k)) == s - PS_FROM_HELD
+    return if own { s - PS_FROM_HELD + PS_FROM_KEPT } else { from }
+  }
+  const same = from + turn == s || s + turn == from
+  return if s > 0 && (from == PS_FROM_FRESH || same) { s } else { from }
+}
+
+// The value at `src` as `from` marks what arrives (`psFromAt`), in a place keyed by `key`: `src`
+// itself where the mark changes nothing.
+function psView(src: i32, from: i32, key: i32): i32 {
+  if from <= PS_FROM_FRESH { return src }
+  const v = psPlace(PS_VIEW, src, key)
+  pcKeySet(PS, psKey(PS_FROM, v, 0), from)
+  psEdge(src, v)
+  return v
+}
+
+// The mark of a value of module `m` read in module `at`, 0 for one that does not leave it.
+function psLeaves(m: i32, at: i32): i32 {
+  return if m == at || m < 0 || at < 0 { 0 } else { PS_FROM_LEAVE * (m + 1) + at }
+}
+
 // Whether key `k` is a function, as opposed to a container or the opaque supplier.
 function psKeyIsFn(k: i64): boolean {
   const m = psKeyDecl(k)
@@ -1878,53 +1936,34 @@ function psClose() {
   psObjEscaped = Map()
   psWorkRoot = []
   psWorkKey = []
-  let i = 0
-  while i < psEdgeSrc.length {
-    psEdge(psEdgeSrc[i], psEdgeDst[i])
-    i = i + 1
-  }
-  i = 0
-  while i < psVcCallee.length {
-    const cs = psCallsAt[psVcCallee[i]] ?? []
+  psXmSlot = Map()
+  for src, i in psEdgeSrc { psEdge(src, psEdgeDst[i]) }
+  for p, i in psVcCallee {
+    const cs = psCallsAt[p] ?? []
     cs.push(i)
-    psCallsAt[psVcCallee[i]] = cs
-    i = i + 1
+    psCallsAt[p] = cs
   }
-  i = 0
-  while i < psAccPlace.length {
-    const as = psAccsAt[psAccPlace[i]] ?? []
+  for p, i in psAccPlace {
+    const as = psAccsAt[p] ?? []
     as.push(i)
-    psAccsAt[psAccPlace[i]] = as
-    i = i + 1
+    psAccsAt[p] = as
   }
-  i = 0
-  while i < psOpaque.length {
-    psAdd(psOpaque[i], PS_OPAQUE_KEY, [psOpaqueWhy[i]])
-    i = i + 1
-  }
-  i = 0
-  while i < psMemPlace.length {
-    psAdd(psMemPlace[i], psKeyOf(psMemDecl[i], psMemInst[i]), [])
-    i = i + 1
-  }
-  i = 0
-  while i < psEscPlace.length {
-    psEscape(psEscPlace[i], [psEscWhy[i]])
-    i = i + 1
-  }
+  for p, i in psOpaque { psAdd(p, PS_OPAQUE_KEY, [psOpaqueWhy[i]]) }
+  for p, i in psMemPlace { psAdd(p, psKeyOf(psMemDecl[i], psMemInst[i]), []) }
+  for p, i in psEscPlace { psEscape(p, [psEscWhy[i]]) }
   psDrain()
   // A call through a value whose set holds no function returns an opaque value, never an empty one.
   let grew = true
   while grew {
     grew = false
-    i = 0
-    while i < psVcCallee.length {
-      if !psHoldsFn(psVcCallee[i]) && !psHolds(psVcRes[i], PS_OPAQUE_KEY) {
+    for p, i in psVcCallee {
+      if !psHoldsFn(p) && !psHolds(psVcRes[i], PS_OPAQUE_KEY) {
         psAdd(psVcRes[i], PS_OPAQUE_KEY, ["value-call-empty"])
         grew = true
       }
-      i = i + 1
     }
+    for a, qs in psXmSlot { psImportMisfits(psAccAt[a], qs, Map()) }
+    if psWorkRoot.length > 0 { grew = true }
     psDrain()
   }
   return 0
@@ -1952,22 +1991,39 @@ function psEdge(src: i32, dst: i32) {
   }
   ss.push(dst)
   psSucc[src] = ss
-  for k in psSet[src] ?? [] { psAdd(dst, k, psWhy[src] ?? []) }
+  for k in (psSetHas[src] ?? Map()).keys() {
+    // A container's own key stands for each `from` it is held as.
+    if k >= PS_FROM_UNIT
+      || !ufcsModsMerged()
+      || k == PS_OPAQUE_KEY
+      || psKeyIsFn(k) {
+      psAdd(dst, k, psWhy[src] ?? [])
+    }
+  }
   return 0
 }
 
-// Adds key `k` to place `r`'s set, with the reasons `ws` an opaque key carries; queues what is new.
-function psAdd(r: i32, k: i64, ws: string[]) {
+// Adds key `key` to place `r`'s set, with the reasons `ws` an opaque key carries; queues what is
+// new. In a program of several modules a container's key also says whose it is (`PS_FROM_UNIT`).
+function psAdd(r: i32, key: i64, ws: string[]) {
   if r < 0 { return 0 }
+  const k = key % PS_FROM_UNIT
+  const h = psSetHas[r] ?? Map()
+  let held = k
   let fresh = false
-  if !psHolds(r, k) {
-    const h = psSetHas[r] ?? Map()
+  if !(h[k] ?? false) {
     h[k] = true
     psSetHas[r] = h
     const s = psSet[r] ?? []
     s.push(k)
     psSet[r] = s
     fresh = true
+  }
+  if ufcsModsMerged() && k != PS_OPAQUE_KEY && !psKeyIsFn(k) {
+    const from = if key == k { PS_FROM_FRESH } else { (key / PS_FROM_UNIT) as% i32 }
+    held = k + PS_FROM_UNIT * (psFromAt(r, k, from) as i64)
+    fresh = !(h[held] ?? false)
+    h[held] = true
   }
   if k == PS_OPAQUE_KEY {
     const have = psWhy[r] ?? []
@@ -1981,7 +2037,7 @@ function psAdd(r: i32, k: i64, ws: string[]) {
   }
   if fresh {
     psWorkRoot.push(r)
-    psWorkKey.push(k)
+    psWorkKey.push(held)
   }
   return 0
 }
@@ -1992,13 +2048,16 @@ function psDrain() {
   while psWorkRoot.length > 0 {
     const top = psWorkRoot.length - 1
     const r = psWorkRoot[top]
-    const k = psWorkKey[top]
+    const key = psWorkKey[top]
+    const k = key % PS_FROM_UNIT
     psWorkRoot.pop()
     psWorkKey.pop()
     const ws = if k == PS_OPAQUE_KEY { psWhy[r] ?? [] } else { [] }
-    for d in psSucc[r] ?? [] { psAdd(d, k, ws) }
+    for d in psSucc[r] ?? [] { psAdd(d, key, ws) }
     for c in psCallsAt[r] ?? [] { psResolve(c, k, ws) }
-    for a in psAccsAt[r] ?? [] { psReach(a, k, ws) }
+    for a in psAccsAt[r] ?? [] {
+      psReach(a, k, (key / PS_FROM_UNIT) as% i32, ws)
+    }
     if k != PS_OPAQUE_KEY && (psEscaped[r] ?? false) {
       psEscapeKey(k, ["escaped"])
     }
@@ -2007,8 +2066,9 @@ function psDrain() {
 }
 
 // Slot access `a` reached by key `k`: a container's slot moves into a read and takes a write; an
-// opaque supplier's slot reads opaque.
-function psReach(a: i32, k: i64, ws: string[]) {
+// opaque supplier's slot reads opaque. An importer's write waits for the slot's members
+// (`psImportMisfits`).
+function psReach(a: i32, k: i64, from: i32, ws: string[]) {
   if k == PS_OPAQUE_KEY {
     // What is written into a container an unknown supplier provides is handed to unknown code.
     if psAccWrite[a] {
@@ -2019,21 +2079,16 @@ function psReach(a: i32, k: i64, ws: string[]) {
     return 0
   }
   if psKeyIsFn(k) { return 0 }
-  const o = psKeyDecl(k)
-  const q = psSlot(o, psKeyInst(k), psAccName[a])
+  const q = psSlot(psKeyDecl(k), psKeyInst(k), psAccName[a])
   if !psAccWrite[a] {
-    psEdge(q, psAccAt[a])
-    return 0
+    psEdge(psView(q, from, from), psAccAt[a])
+  } else if from >= PS_FROM_IMPORT {
+    const qs = psXmSlot[a] ?? []
+    qs.push(q)
+    psXmSlot[a] = qs
+  } else {
+    psEdge(psAccAt[a], q)
   }
-  // A write from another module into a container is judged against the slot's own set, never
-  // moved into it: an export's type comes from its own module (M7.1).
-  if psAccNode[a] >= 0 && ufcsModOfNode(psAccNode[a]) != ufcsModOfNode(o) {
-    psXmAcc.push(a)
-    psXmSlot.push(q)
-    psXmObj.push(o)
-    return 0
-  }
-  psEdge(psAccAt[a], q)
   return 0
 }
 
@@ -2067,10 +2122,80 @@ function psObjWrittenBuild() {
   return 0
 }
 
-// The writes from another module into a container's slot (`psReach`), judged by `psImportWrites`.
-let psXmAcc: i32[] = []
-let psXmSlot: i32[] = []
-let psXmObj: i32[] = []
+// The importers' writes into containers other modules' exports hand out (`psReach`): by access,
+// every slot it may reach.
+let psXmSlot: {[i32]: i32[]} = Map()
+
+// Whether function `k` has the type of `h`, a function a slot holds. The checker judges an
+// open `k` at that type; an `h` an open context types is known by its parameters' types alone.
+function psFitsBeside(k: i32, h: i32): boolean {
+  const t = psExprTy(k)
+  const ht = psExprTy(h)
+  if k == h || t < 0 || ht < 0 { return k == h }
+  if !tyHasTyVar(ht) { return tyHasTyVar(t) || tySame(t, ht) }
+  const kf = nodeAt(k)
+  const hf = nodeAt(h)
+  if !(kf is FuncDecl && hf is FuncDecl)
+    || kf.fnParams.length != hf.fnParams.length {
+    return false
+  }
+  for p, i in hf.fnParams {
+    const a = psExprTy(p)
+    const b = psExprTy(kf.fnParams[i])
+    if a < 0 || b < 0 || tyHasTyVar(a) || !(tyHasTyVar(b) || tySame(a, b)) {
+      return false
+    }
+  }
+  return true
+}
+
+// Moves into `dsts`, the slots of other modules' exports one write may reach, each function of
+// `src` that fits one they hold (`psFitsBeside`), and does the same slot by slot for the containers
+// of both. Returns the functions left out, which would change that export's type (M7.1): all under
+// `src` where `dsts` is empty.
+function psImportMisfits(
+  src: i32,
+  dsts: i32[],
+  seen: {[string]: boolean},
+): i32[] {
+  const out: i32[] = []
+  let at = i32ToStr(src)
+  for d in dsts { at = at + ":" + i32ToStr(d) }
+  if seen.has(at) { return out }
+  seen[at] = true
+  for k in (psSet[src] ?? []).slice(0) {
+    if k == PS_OPAQUE_KEY { continue }
+    const isFn = psKeyIsFn(k)
+    const tos: i64[] = []
+    let fits = false
+    for d in dsts {
+      for h in psSet[d] ?? [] {
+        if h == PS_OPAQUE_KEY || psKeyIsFn(h) != isFn { continue }
+        // The checker judged what goes into a container whose type a declaration writes.
+        if isFn && psFitsBeside(psKeyDecl(k), psKeyDecl(h))
+          || !isFn && (psWrittenTy[psKeyDecl(h)] ?? false) {
+          fits = true
+        }
+        tos.push(h)
+      }
+    }
+    if isFn {
+      if !fits { psInsertAsc(out, psKeyDecl(k)) }
+      for d in if fits { dsts } else { [] } { psAdd(d, k, []) }
+      continue
+    }
+    for q in (psObjSlots[k] ?? []).slice(0) {
+      const qs: i32[] = []
+      for h in tos {
+        qs.push(psSlot(psKeyDecl(h), psKeyInst(h), psSlotKey[q] ?? ""))
+      }
+      for m in psImportMisfits(q, qs, seen) {
+        if !fits { psInsertAsc(out, m) }
+      }
+    }
+  }
+  return out
+}
 
 // The calls value call `c`'s result feeds are typed by its members: resolve them again.
 function psResFeed(c: i32) {
@@ -2082,7 +2207,7 @@ function psResFeed(c: i32) {
 }
 
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
-// returns into the call's value; an opaque or imported one returns an opaque value and is handed the
+// returns into the call's value; an opaque one returns an opaque value and is handed the
 // arguments as an unknown callee is. A container is no callee.
 function psResolve(c: i32, k: i64, ws: string[]) {
   const args = psVcArgs[c]
@@ -2111,14 +2236,12 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     return 0
   }
   psResRow[sk] = -1
-  if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
-    psEnqueue(m, mi)
-  }
+  if k != PS_OPAQUE_KEY && f is FuncDecl { psEnqueue(m, mi) }
   // An opaque supplier is a member no key closes: its row is open, so the class is refused.
   if k == PS_OPAQUE_KEY || f is FuncDecl {
     psResVc.push(c)
     psResMember.push(if k == PS_OPAQUE_KEY { -1 } else { m })
-    psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_CUT } else { mi })
+    psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_OPEN } else { mi })
     psResLive.push(true)
     if k != PS_OPAQUE_KEY {
       if (psResLast[lk] ?? -1) >= 0 { psResLive[psResLast[lk] ?? 0] = false }
@@ -2127,7 +2250,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     }
     psResFeed(c)
   }
-  if (k == PS_OPAQUE_KEY || mi == PS_INST_CUT || !(f is FuncDecl)) {
+  if k == PS_OPAQUE_KEY || !(f is FuncDecl) {
     const why = if k == PS_OPAQUE_KEY { ws } else { ["open-member"] }
     psAdd(psVcRes[c], PS_OPAQUE_KEY, why)
     for a in args { psEscape(a, why) }
@@ -2138,7 +2261,12 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     psEdge(args[i], psPlace(PS_BIND, f.fnParams[i], mi))
     i = i + 1
   }
-  psEdge(psPlace(PS_RES, m, mi), psVcRes[c])
+  const res = psPlace(PS_RES, m, mi)
+  const at = ufcsModOfNode(psVcNode[c])
+  psEdge(
+    psView(res, psLeaves(ufcsModOfNode(m), at), PS_FROM_HELD + at),
+    psVcRes[c],
+  )
   return 0
 }
 
@@ -2160,9 +2288,7 @@ function psEscapeKey(k: i64, ws: string[]) {
   const mi = psKeyInst(k)
   if psKeyIsFn(k) {
     if m < 0 || m >= P.nodes.length { return 0 }
-    // An open value reaching unknown code runs its open walk, and what it returns escapes; another
-    // module's function is cut, its body not walked.
-    if mi == PS_INST_CUT { return 0 }
+    // An open value reaching unknown code runs its open walk, and what it returns escapes.
     if psIsOpen(mi) { psEnqueue(m, mi) }
     const f = nodeAt(m)
     if f is FuncDecl {
@@ -2440,34 +2566,27 @@ export function placeSigJudgeUnsettled() {
   return 0
 }
 
-// Notes each write from another module into a container's slot of a function outside the set
-// that slot's own module gives it: an export's type comes from its own module (M7.1).
+// Notes each importer's write, into a slot of a container an export hands out, of a function whose
+// type that slot does not hold: an export's type comes from its own module (M7.1).
 function psImportWrites() {
-  let i = 0
-  while i < psXmAcc.length {
-    const a = psXmAcc[i]
-    // Into a container whose type a declaration writes, the checker checks the write against it.
-    if psWrittenTy[psXmObj[i]] ?? false {
-      i = i + 1
-      continue
-    }
+  for a, qs in psXmSlot {
     const have: i32[] = []
-    for m in setOf(psXmSlot[i]) {
-      if m >= 0 && nodeAt(m) is FuncDecl { have.push(m) }
+    let written = false
+    for q in qs {
+      // Into a container whose type a declaration writes, the checker checks the write against it.
+      if psWrittenTy[psSlotObj[q] ?? -1] ?? false { written = true }
+      for m in psImportMisfits(q, [], Map()) { psInsertAsc(have, m) }
     }
-    for m in setOf(psAccAt[a]) {
-      if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(have, m) {
-        setCallRefusalNote(
-          psAccNode[a],
-          m,
-          "cannot write "
-            + psMemberSpelling(m)
-            + " into a container another module makes: an export's type comes from its own module, where that slot holds "
-            + (if have.length == 0 { "no function" } else { psMembersSpelling(have) }),
-        )
-      }
+    for m in if written { [] } else { psImportMisfits(psAccAt[a], qs, Map()) } {
+      setCallRefusalNote(
+        psAccNode[a],
+        m,
+        "cannot write "
+          + psMemberSpelling(m)
+          + " into a container an export holds: an export's type comes from its own module, where that slot holds "
+          + (if have.length == 0 { "no function" } else { psMembersSpelling(have) }),
+      )
     }
-    i = i + 1
   }
   return 0
 }
@@ -2506,8 +2625,9 @@ function psArgMisfits() {
     const ms = setOf(psCallPlace[i])
     if cn is Call && !psIsOpen(psCallInst[i]) {
       const ds: i32[] = []
+      const ft = psInstTy(psExprTy(cn.callFn), psCallInst[i])
       for m in ms {
-        if m >= 0 && nodeAt(m) is FuncDecl { ds.push(m) }
+        if m >= 0 && nodeAt(m) is FuncDecl && psMemberFits(m, ft) { ds.push(m) }
       }
       // One function is the call's own callee, which the instance's re-check judges at the
       // call's contextual argument types; a callee whose function type is written is typed and
@@ -2557,27 +2677,36 @@ function psValWritten(e: i32, p: i32, reads: {[i32]: i32}): boolean {
   return psValWritten(obj, r, reads)
 }
 
+// Whether member `m` may run at a call whose callee's checked type is `t`: a closed function type,
+// as an `is` leaves, runs only the closed members of its parameters (T9.14).
+function psMemberFits(m: i32, t: i32): boolean {
+  const a = psClosedParams(t)
+  const b = psClosedParams(psExprTy(m))
+  return a == null || b == null || fnTagSetOfTy(t) >= 0 || psSameTys(a, b)
+}
+
+// The parameter types of type `t`, null where it is not a closed function type.
+function psClosedParams(t: i32): i32[] | null {
+  if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return null }
+  const ft = tyAt(t)
+  return if ft is TyFunc { ft.fnParamTypes } else { null }
+}
+
+function psSameTys(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for t, i in a {
+    if !tySame(t, b[i]) { return false }
+  }
+  return true
+}
+
 // Whether functions `ds` share one closed parameter list: the instance's re-check types the call
 // at it, so it judges the call at the call's contextual argument types, as for one function.
 function psOneSignature(ds: i32[]): boolean {
-  const f0 = nodeTyIxOf(ds[0])
-  if f0 < 0 || f0 >= T.tys.length || tyHasTyVar(f0) { return false }
-  const a = tyAt(f0)
-  if !(a is TyFunc) { return false }
+  const a = psClosedParams(nodeTyIxOf(ds[0]))
   for m in ds {
-    const fm = nodeTyIxOf(m)
-    if fm < 0 || fm >= T.tys.length { return false }
-    const b = tyAt(fm)
-    if !(b is TyFunc)
-      || tyHasTyVar(fm)
-      || b.fnParamTypes.length != a.fnParamTypes.length {
-      return false
-    }
-    let k = 0
-    while k < a.fnParamTypes.length {
-      if b.fnParamTypes[k] != a.fnParamTypes[k] { return false }
-      k = k + 1
-    }
+    const b = psClosedParams(nodeTyIxOf(m))
+    if a == null || b == null || !psSameTys(a, b) { return false }
   }
   return true
 }
