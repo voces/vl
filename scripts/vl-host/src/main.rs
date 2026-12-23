@@ -7224,7 +7224,8 @@ fn report(err: Error) -> ! {
         eprintln!("");
     }
     // The seed renders the report; a seed that does not load leaves the engine's own text.
-    let frames = wasm_frames(&err);
+    // The compiler's own frames are no line of the program's.
+    let frames = if compiler_bug { Vec::new() } else { wasm_frames(&err) };
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
     let message = trap.map(|t| t.to_string()).unwrap_or_default();
     let facts = [&format!("{err:?}"), "", "", &message];
