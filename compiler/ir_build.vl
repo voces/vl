@@ -1180,6 +1180,7 @@ import {
 } from "./tyquery"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy, fusedMapReadRecvIx } from "./check_leaf_steps"
+import { recBuildElemTyOf } from "./check_rec_rows"
 import {
   RCF_BUILT,
   RCF_FINISHED,
@@ -4722,6 +4723,8 @@ export function exprTyOf(ix: i32): i32 {
   if ht >= 0 { return ht }
   const rbt = recBuiltReadTy(ix)
   if rbt >= 0 { return rbt }
+  const mbt = if ix >= 0 && nodeAt(unwrapParen(ix)) is Ident { mapBuiltTy(identDeclOf(unwrapParen(ix)), heldTy(nodeTyAt(ix, ibFnIx))) } else { -1 }
+  if mbt >= 0 { return mbt }
   // A read of a keyed instance's `let` whose storage FNREP decided is of that storage.
   const dl = decidedLetReadTy(ix, ibFnPos)
   if dl >= 0 { return dl }
@@ -13118,6 +13121,24 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
   return ht >= 0 && repNodeOfTy(ht) == dst
 }
 
+// Read `u` of a capture or a map entry held at atom rep `dst`, as its id, whatever type the read was
+// narrowed or widened to, as a local's read is; null for any other node.
+function atomReadInto(b: i32[], u: i32, dst: i32): Opnd | null {
+  const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  if n is Ident
+    && ibFnIx >= 0
+    && identReadArmOf(n, u, ibFnIx, false) == "capture"
+    && captureHeldAt(fnStmtsPosOf(ibFnIx), n.identName, dst) {
+    return captureRead(b, n, u, dst)
+  }
+  if n is Index
+    && repPrim(exprRepOf(u)) == "str"
+    && mapValRepOf(exprRepOf(n.idxArr)) == dst {
+    return mapGetAt(b, u, dst, -1, false)
+  }
+  return null
+}
+
 // legacy's own literal writers, which the IR does not share yet, so each is a named miss.
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // An empty list literal holds no element to type it, so it is built at the list it is delivered
@@ -13130,14 +13151,9 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && repNodeAt(dst) is RList {
     return arrayLit(b, xn, xu, dst, arrLitListBuild(xu, ibFnIx), repTyOf(dst))
   }
-  // A capture held as the atom goes into an atom cell as its id, as a local's read does.
-  if dst >= 0
-    && repNodeAt(dst) is RAtom
-    && xn is Ident
-    && ibFnIx >= 0
-    && identReadArmOf(xn, xu, ibFnIx, false) == "capture"
-    && captureHeldAt(fnStmtsPosOf(ibFnIx), xn.identName, dst) {
-    return captureRead(b, xn, xu, dst)
+  if dst >= 0 && repNodeAt(dst) is RAtom && ibMiss == "" {
+    const a = atomReadInto(b, xu, dst)
+    if a != null { return a }
   }
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
@@ -16383,6 +16399,10 @@ function entryAt(
     }
     return unionRetagged(b, v, dstTyAt(rep, tempTy), ix)
   }
+  // A map of `never` values holds no entry: its read is the null of a miss.
+  if !trap && repNodeAt(vr) is RNoValue && repPrim(rep) == "null" {
+    return nullUnitTemp(b, ix, rep, [])
+  }
   if trap || placeNullOwn(rep) < 0 {
     const v = entryVal(
       b,
@@ -16793,13 +16813,26 @@ function mapSlotHeldTy(ty: i32, recvIx: i32, fnIx: i32, pos: i32): i32 {
   return if mt >= 0 && repNodeAt(repNodeOfTy(mt)) is RMap { mt } else { ty }
 }
 
+// The map type un-annotated binding `d`, a map of type `ty`, is held at where the record solve builds
+// its values at a record that stores a field differently (`recBuildElemTyOf`); else -1.
+function mapBuiltTy(d: i32, ty: i32): i32 {
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(n is LetDecl) || n.letType >= 0 { return -1 }
+  const m = repNodeAt(repNodeOfTy(ty))
+  if !(m is RMap) || !(repNodeAt(m.rmVal) is RRecord) { return -1 }
+  const bv = recBuildElemTyOf(d)
+  if bv < 0 || repNodeOfTy(bv) == m.rmVal { return -1 }
+  return mapTyWithVal(ty, bv)
+}
+
 // Local `d`'s type `ty` in frame `fnIx` (`fnStmts` slot `pos`) as it is stored: a map held at the
 // mv slot its initializer stores (`mapSlotHeldTy`), else `ty`. The IR's local and legacy's cell
 // (`letBindTy`) read it.
 export function localMapHeldTy(d: i32, fnIx: i32, pos: i32, ty: i32): i32 {
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const ht = heldTy(ty)
-  const mt = if dn is LetDecl { mapSlotHeldTy(ht, dn.letInit, fnIx, pos) } else { ht }
+  const bt = mapBuiltTy(d, ht)
+  const mt = if bt >= 0 { bt } else if dn is LetDecl { mapSlotHeldTy(ht, dn.letInit, fnIx, pos) } else { ht }
   return if mt != ht { mt } else { ty }
 }
 
