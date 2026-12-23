@@ -69,6 +69,8 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   whose writes a call is charged with; at an open receiver whose type has a built-in of the name,
   `compiler/check_demands.vl:selfFnOpenAt` picks from every `self`-function that admits its class:
   one stands for each instance's pick, and several, or a binding assigned again, are an unknown callee),
+  `compiler/check_guard.vl:guardCallPlace` (a call of a null-test function narrows only where it
+  runs that function; an open receiver, `guardRecvOpen`, is read by the name alone),
   `compiler/emit_mono.vl:monoPinMemberCall` (the per-instance rewrite, and its union-of-maps `get`
   read), `compiler/emit_rewrite.vl:drwWalkMemberCall` (a concrete site's rewrite, under `?.` at the
   non-null receiver's rung), `compiler/check_overload.vl:ufcsNotMethodMsg` (a refusal names the shadowed built-in),
@@ -101,12 +103,15 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   callee whatever its static type, per instance, and through an import.
 - `tests/cases/generics/error-member-call-pin-misfit.vl`: a pin the function does not admit takes
   the built-in, which must fit the body's use.
+- `tests/cases/types/guard-function-narrows-only-its-own-calls.vl`: a null-test function narrows no
+  call that runs a built-in, a field or another function of its name.
 
 ## Prevents by construction
 
 The same value calling different methods depending on its static type; an emitter or IR build that
 lowers a call as the built-in while the checker typed it against a `self`-function (check-clean
-invalid wasm); a narrowing kept across a shadowing function that writes the narrowed place.
+invalid wasm); a test narrowing by a function the call does not run, at a receiver
+of known type; a narrowing kept across a shadowing function that writes the narrowed place.
 
 ## Status
 
@@ -115,7 +120,8 @@ keyed on a member's spelling do not ask the rung. `memberCalleeFn` still decides
 built-in by the receiver's type (`builtinMethodOn`), until every call it is asked of has a banked
 rung, and the binder's declaration for a call with none, until a body is checked before its effects
 are summarised. `drwWalkMemberCall` also reads the receiver's type for a field, until every call it
-is asked of has a banked rung.
+is asked of has a banked rung. `guardCallPlace` reads an open receiver's call by its name, until
+an instance's answer can differ from its template's.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: member-call$" tests/cases/known`.
 
