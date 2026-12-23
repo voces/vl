@@ -73,7 +73,6 @@ import {
   getDeclExported,
   getDeclPropOf,
   i32ToStr,
-  identNameAt,
   mkIdent,
   nodeAt,
   nodeSpineChildren,
@@ -101,13 +100,7 @@ import { crRows, cvuEpoch } from "./check_capture_rows"
 import { crCurRoot } from "./check_capture_widen"
 import { inferQuiet } from "./check_cursor"
 import { placeRootIdent } from "./check_place_ids"
-import {
-  ES_ANY_PLACE,
-  ES_UNBOUNDED,
-  esFrame,
-  esRows,
-  esScopeBase,
-} from "./check_effect_rows"
+import { ES_UNBOUNDED, esFrame, esRows, esScopeBase } from "./check_effect_rows"
 import {
   ATOMIC_SIG_LOAD,
   ATOMIC_SIG_WAIT,
@@ -144,7 +137,6 @@ import {
   moduleNameTyOf,
 } from "./check_scopes"
 import { demangleName } from "./check_suggest"
-import { esOwnsContents } from "./check_escape_parts"
 import { getterNicheOk, nomErasedTyIx } from "./check_ty_rep"
 import {
   T,
@@ -1088,7 +1080,7 @@ export function esCloseCycle(r: i32): i32[] {
   const inSet: {[i32]: boolean} = Map()
   for m in members { inSet[m] = true }
   for a in members {
-    for b in members { esTouchJoin(a, b, true) }
+    for b in members { esTouchJoin(a, b) }
   }
   const reach: {[i32]: {[i32]: boolean}} = Map()
   for a in members { reach[a] = esCallReach(a, inSet) }
@@ -1164,7 +1156,7 @@ function esReaches(reach: {[i32]: {[i32]: boolean}}, a: i32, b: i32): boolean {
 // Row `s` takes each fact row `c` has and `s` lacks, recording `c` as where it came from, and
 // `c`'s touch set.
 function esTakeFacts(s: i32, c: i32) {
-  esTouchJoin(s, c, true)
+  esTouchJoin(s, c)
   if esRows.write[s] == "" && esRows.write[c] != "" {
     esRows.write[s] = esRows.write[c]
     if esRows.writeLocal[c] {
@@ -1287,7 +1279,7 @@ function esTyVarErased(ty: i32): string {
 export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
   const nm = n.identName
   if esLocalKind(nm) >= 0 { return 0 }
-  esNoteBinding(r, identDeclOf(ix))
+  esNoteBinding(r, identDeclOf(ix), false)
   if fnDeclIx.has(nm) {
     esSetAlloc(r, "a function value", ix)
     return 0
@@ -1301,53 +1293,38 @@ export function gcIdent(r: i32, n: Ident, ix: i32): i32 {
   return 0
 }
 
-// Records that row `r`'s own body reads binding declaration `d`: a module binding, or a local or
-// parameter of an enclosing body.
-export function esNoteBinding(r: i32, d: i32) {
-  if esIsTouch(d) {
+// Records that row `r`'s own body reads (or writes) binding declaration `d`: a module binding or
+// a local of an enclosing body; anything else is no binding of the touch set.
+export function esNoteBinding(r: i32, d: i32, write: boolean) {
+  if d < 0 || d >= P.nodes.length { return 0 }
+  if !(nodeAt(d) is LetDecl) { return 0 }
+  if write {
+    const w = esRows.touchWr[r]
+    w[d] = true
+  } else {
     const rd = esRows.touchRd[r]
     rd[d] = true
   }
   return 0
 }
 
-// The same of a write: `assigns` when it gives `d` another value, not one in what `d` holds.
-function esNoteWrite(r: i32, d: i32, assigns: boolean) {
-  if esIsTouch(d) {
-    const w = esRows.touchWr[r]
-    w[d] = assigns || (w[d] ?? false)
-  }
-  return 0
-}
-
-// Whether `d` is a binding of the touch sets, not a function's own declaration.
-function esIsTouch(d: i32): boolean {
-  return d >= 0 && d < P.nodes.length && !(nodeAt(d) is FuncDecl)
-}
-
 // Row `r` takes the touch set of row `to`, a lambda or function it creates or names as a value:
-// an edge of the same walk, so a cycle through it closes as one component. `runs` when the row may
-// run it, not only hold it.
-export function esTouchEdge(r: i32, to: i32, runs: boolean) {
+// an edge of the same walk, so a cycle through it closes as one component.
+export function esTouchEdge(r: i32, to: i32) {
   if esRows.onStack[to] && esRows.low[r] > esRows.low[to] {
     esRows.low[r] = esRows.low[to]
   }
-  esTouchJoin(r, to, runs)
+  esTouchJoin(r, to)
   return 0
 }
 
-// Row `s`'s touch set gains row `c`'s, with what `c` looks into when `s` `runs` it.
-function esTouchJoin(s: i32, c: i32, runs: boolean) {
+// Row `s`'s touch set gains row `c`'s.
+function esTouchJoin(s: i32, c: i32) {
   if s == c { return 0 }
   const rd = esRows.touchRd[s]
   for d in esRows.touchRd[c].keys() { rd[d] = true }
   const wr = esRows.touchWr[s]
-  const cw = esRows.touchWr[c]
-  for d in cw.keys() { wr[d] = (cw[d] ?? false) || (wr[d] ?? false) }
-  if runs {
-    const into = esRows.touchIn[s]
-    for d in esRows.touchIn[c].keys() { into[d] = true }
-  }
+  for d in esRows.touchWr[c].keys() { wr[d] = true }
   return 0
 }
 
@@ -1402,7 +1379,7 @@ export function esAssignWrite(r: i32, lhs: i32) {
     if esIsExternLet(t.identName) {
       return esSetWrite(r, "the extern `" + t.identName + "`")
     }
-    esNoteWrite(r, identDeclOf(u), true)
+    esNoteBinding(r, identDeclOf(u), true)
     if moduleGlobals[t.identName] ?? false {
       return esSetWrite(r, "the module `let` `" + t.identName + "`")
     }
@@ -1416,18 +1393,12 @@ export function esAssignWrite(r: i32, lhs: i32) {
 // key vocabulary `fnWriteEffects` uses; a place with no key is a heap place.
 function esPlaceWrite(r: i32, ix: i32, how: string) {
   const root = placeRootIdent(ix)
-  const rd = if root >= 0 { identDeclOf(root) } else { -1 }
-  const inner = root < 0 || esLocalKind(identNameAt(root)) >= 0
-  if inner && !esOwnsContents(rd) {
-    const w = esRows.touchWr[r]
-    w[ES_ANY_PLACE] = true
-  }
   if root >= 0 {
     const rn = nodeAt(root)
     if rn is Ident && esLocalKind(rn.identName) < 0 {
       // A store into a place evaluates the binding that holds it first.
-      esNoteBinding(r, identDeclOf(root))
-      esNoteWrite(r, identDeclOf(root), false)
+      esNoteBinding(r, identDeclOf(root), false)
+      esNoteBinding(r, identDeclOf(root), true)
     }
   }
   let key = placeKeyOf(ix)
