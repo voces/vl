@@ -3,6 +3,7 @@
 //
 //     vl run scripts/emitter-state-audit.vl [-- --names]
 //     vl run scripts/emitter-state-audit.vl -- --check [--without-reset NAME] [--dir DIR]
+//     vl run scripts/emitter-state-audit.vl -- --tsv [--dir DIR]
 //
 // Every `let` at column 0 in a compiler module survives a program, and one wasm instance runs
 // many (`vl check --batch`, the LSP, `tests/vl-oracle`). For each one this finds
@@ -10,13 +11,15 @@
 // classifies the variable by the function that CLEARS it — writes its initial value back, or
 // overwrites it at top level without reading it: the compile prologue, a pass, a frame
 // builder, some inner function. A `let` none clears is safe by shape (`letShape`), by a
-// reviewed list (LSTAMPED, LSCOPED, LINSTANCE), or NEVER. The frame-builder table lists the
-// `FnCtx` fields one of the two frame builders resets and the other does not.
+// reviewed list (LSTAMPED, LSCOPED, LINSTANCE), or NEVER.
 //
 // `--check` is an invariant, not a ratchet: it exits 1 naming every NEVER row, every emitter
 // inner integer register holding a per-program id that GUARDED does not cover, and
 // every written module container (`const`, or a `let` mutated in place) nothing empties, and
-// every write to the scope stack outside emit_state.vl's push, pop and clear.
+// every write to the scope stack outside emit_state.vl's push, pop and clear, and every frame
+// builder that does not start from `fnCtxFresh`.
+// `--tsv` prints one `inner-state:<name>` row per `rebuiltRow`, which
+// scripts/arch-ratchets-check.vl grades against the change's base: a new one is red.
 // `--without-reset NAME` ignores one function's clears and `--dir` audits another tree, so the
 // tests' controls can make it red. Run from the checkout root: paths are relative to it.
 
@@ -39,6 +42,14 @@ import { die, findFrom, hasFlag, lstripWs, stripWs } from "./lib/common"
 
 // The compiler sources audited: `compiler`, or the tree `--dir` names (the tests' controls).
 let cdir = "compiler"
+
+// Whether a reviewed list entry the tree does not bear out stops the audit. Off under `--tsv`, which
+// reads a base tree older than these lists.
+let strictLists = true
+
+function listDie(msg: string) {
+  if strictLists { die(msg, 2) }
+}
 
 // The emitter's own modules, where the index-register rule (GUARDED) applies. The
 // never-cleared rule reads every compiler module.
@@ -92,7 +103,8 @@ const PASS = [
 ]
 
 // Reviewed `let`s outside the emitter that no reset clears and no shape rule (`letShape`)
-// proves. Each list's entries must be otherwise NEVER, or the audit stops, so none goes stale.
+// proves. Each list's entries must be otherwise NEVER or a `rebuiltRow`, or the audit stops, so
+// none goes stale.
 // `name:guard`: a memo key compared with a rising generation or a validity flag that is reset;
 // the guard must appear in a function of the key's module that names the key.
 const LSTAMPED = [
@@ -149,7 +161,26 @@ const GUARDED = [
 
 // One module-scope mutable. A name declared twice keeps its first slot and its last
 // declaration, as the Python original's dict did.
-type Decl = { name: string, file: string, line: i32, init: string }
+type Decl = {
+  name: string,
+  file: string,
+  line: i32,
+  init: string,
+  keyed: boolean,
+}
+
+// Whether the declaration line `ln` types its container as keyed by a node or type index.
+function keyedLine(ln: string): boolean {
+  return ln.indexOf(": Map<i32,") >= 0 || ln.indexOf(": {[i32]:") >= 0
+}
+
+// Whether state of class `kind` is graded by `--tsv`: the checker's, or keyed by node or type index,
+// and cleared only by a pass or an inner function, so what reads it before that clear gets the last
+// program's facts, whose ids name this program's nodes.
+function rebuiltRow(kind: string, file: string, keyed: boolean): boolean {
+  return (kind == "inner" || kind == "pass")
+    && (startsWith(file, "check_") || keyed)
+}
 
 // One `function` span, 1-based and inclusive.
 type Span = { name: string, a: i32, b: i32 }
@@ -216,7 +247,13 @@ function declOf(ln: string, file: string, line: i32): Decl | null {
   const cut = rest.indexOf("//")
   if cut >= 0 { rest = rest.slice(0, cut) }
   if isConst && !isMemoInit(stripWs(rest)) { return null }
-  return { name: name, file: file, line: line, init: stripWs(rest) }
+  return {
+    name: name,
+    file: file,
+    line: line,
+    init: stripWs(rest),
+    keyed: keyedLine(ln),
+  }
 }
 
 function readSrc(path: string): string {
@@ -1018,68 +1055,31 @@ type Audit = {
   homes: string[][],
   writes: i32[],
   assigned: string[][],
-  sides: string[][],
-  frameFields: string[],
-  sideClears: string[][],
+  unopened: string[],
   index: boolean[],
   guards: string[],
   cont: CAudit,
 }
 
-// The frame record's fields, read off `export type FnCtx = {` in emit_state.vl.
-function frameFieldsOf(srcs: Src[]): string[] {
+// The frame builders whose side never starts its frame at `fc = fnCtxFresh(…)`: the last
+// function's cursors and flags would outlive it.
+function unopenedOf(sides: string[][], srcs: Src[]): string[] {
   const out: string[] = []
-  for x in srcs {
-    if x.file == "emit_state.vl" {
-      let inType = false
-      for l in x.lines {
-        if startsWith(l, "export type FnCtx = {") {
-          inType = true
-        } else if inType && startsWith(l, "}") {
-          inType = false
-        } else if inType {
-          const t = stripWs(l)
-          const c = t.indexOf(":")
-          if c > 0 && !startsWith(t, "//") { out.push(t.slice(0, c)) }
-        }
-      }
-    }
-  }
-  if out.length == 0 {
-    die(
-      "emit_state.vl declares no `export type FnCtx`; the frame record moved",
-      2,
-    )
-  }
-  return out
-}
-
-// Per frame-builder side, the record fields its functions clear: every field at
-// `fc = fnCtxFresh(…)`, and each field `fc.F = …` writes.
-function sideClearsOf(
-  sides: string[][],
-  srcs: Src[],
-  fields: string[],
-): string[][] {
-  const out: string[][] = []
+  let r = 0
   for side in sides {
-    const got: string[] = []
+    let opens = false
     for x in srcs {
       let n = 0
       while n < x.lines.length {
-        if inList(side, x.lineFn[n]) {
-          const t = stripWs(x.lines[n])
-          if startsWith(t, "fc = fnCtxFresh(") {
-            for fl in fields { addUnique(got, fl) }
-          } else if startsWith(t, "fc.") {
-            const e = t.indexOf(" = ")
-            if e > 3 { addUnique(got, t.slice(3, e)) }
-          }
+        if startsWith(lstripWs(x.lines[n]), "fc = fnCtxFresh(")
+          && inList(side, x.lineFn[n]) {
+          opens = true
         }
         n = n + 1
       }
     }
-    out.push(got)
+    if !opens { out.push(FRAME_ROOTS[r]) }
+    r = r + 1
   }
   return out
 }
@@ -1206,10 +1206,14 @@ function audit(without: string): Audit {
     if anyIn(h, prologue) { kind = "prologue" }
     if kind == "NEVER" { kind = letShape(k, decls[k].name, ws, srcs, setters) }
     if kind == "NEVER" { kind = reviewedKind(decls[k].name) }
+    if rebuiltRow(kind, decls[k].file, decls[k].keyed) {
+      const r = reviewedKind(decls[k].name)
+      if r != "NEVER" { kind = r }
+    }
     kinds.push(kind)
     k = k + 1
   }
-  checkReviewed(decls, kinds, ixOf, srcs)
+  if strictLists { checkReviewed(decls, kinds, ixOf, srcs) }
   const letHomes = Map<string, string[]>()
   const letKinds = Map<string, string>()
   k = 0
@@ -1240,15 +1244,15 @@ function audit(without: string): Audit {
     const parts = split(g, ":")
     const gi = ixOf[parts[0]]
     if gi == null {
-      die("GUARDED names no emitter declaration: " + parts[0], 2)
+      listDie("GUARDED names no emitter declaration: " + parts[0])
       continue
     }
     if !index[gi] {
-      die("GUARDED names no inner index-shaped register: " + parts[0], 2)
+      listDie("GUARDED names no inner index-shaped register: " + parts[0])
     }
     if !guardHolds(decls[gi], parts[1], srcs, decls) {
       const d = decls[gi]
-      die("GUARDED \{parts[0]}: no \{parts[1]} guard in compiler/\{d.file}", 2)
+      listDie("GUARDED \{parts[0]}: no \{parts[1]} guard in compiler/\{d.file}")
     }
     guards[gi] = parts[1]
   }
@@ -1258,9 +1262,7 @@ function audit(without: string): Audit {
     homes: homes,
     writes: writes,
     assigned: assigned,
-    sides: sides,
-    frameFields: frameFieldsOf(srcs),
-    sideClears: sideClearsOf(sides, srcs, frameFieldsOf(srcs)),
+    unopened: unopenedOf(sides, srcs),
     index: index,
     guards: guards,
     cont: contAudit(srcs, without, prologue, pass, frame, letHomes, letKinds),
@@ -1360,6 +1362,7 @@ type CDecl = {
   line: i32,
   exported: boolean,
   isLet: boolean,
+  keyed: boolean,
 }
 
 // One write of a container: which, in which function of which source, at which 0-based line,
@@ -1394,6 +1397,7 @@ function contDeclOf(ln: string, file: string, line: i32): CDecl | null {
     line: line,
     exported: exported,
     isLet: isLet,
+    keyed: keyedLine(ln),
   }
 }
 
@@ -1785,11 +1789,15 @@ function contAudit(
     for nm in lists[li] {
       const at = ixOfName[nm]
       if at == null {
-        die("\{listKinds[li]} names no written container const: " + nm, 2)
+        listDie("\{listKinds[li]} names no written container const: " + nm)
         continue
       }
-      if kinds[at] != "" {
-        die("\{listKinds[li]} entry \{nm} is already \{kinds[at]}; drop it", 2)
+      if (
+        kinds[at] != ""
+        && !rebuiltRow(kinds[at], decls[at].file, decls[at].keyed)
+      ) {
+        listDie("\{listKinds[li]} entry \{nm} is already \{kinds[at]}; drop it")
+        continue
       }
       kinds[at] = listKinds[li]
     }
@@ -1799,11 +1807,15 @@ function contAudit(
     const parts = split(g, ":")
     const at = ixOfName[parts[0]]
     if at == null {
-      die("STAMPED names no written container const: " + parts[0], 2)
+      listDie("STAMPED names no written container const: " + parts[0])
       continue
     }
-    if kinds[at] != "" {
-      die("STAMPED entry \{parts[0]} is already \{kinds[at]}; drop it", 2)
+    if (
+      kinds[at] != ""
+      && !rebuiltRow(kinds[at], decls[at].file, decls[at].keyed)
+    ) {
+      listDie("STAMPED entry \{parts[0]} is already \{kinds[at]}; drop it")
+      continue
     }
     const comp = ixOfName[parts[1]]
     let ok = false
@@ -1826,9 +1838,8 @@ function contAudit(
       }
     }
     if !ok {
-      die(
+      listDie(
         "STAMPED \{g}: no comparison of \{parts[0]} against generation \{parts[1]}",
-        2,
       )
     }
     kinds[at] = "stamped"
@@ -1889,11 +1900,6 @@ function unguarded(a: Audit): i32[] {
   return sortedIx(a, (i: i32): boolean => a.index[i] && a.guards[i].length == 0)
 }
 
-function yesNo(b: boolean): string {
-  if b { return "yes" }
-  return "NO"
-}
-
 // The written containers no rule or reviewed list covers, by file then line.
 function contNever(a: Audit): i32[] {
   const out: i32[] = []
@@ -1929,47 +1935,6 @@ function report(a: Audit, names: boolean) {
       "  " + padEnd(k, 9, " ") + " " + padStart(toString(countKind(a, k)), 4, " "),
     )
   }
-  const ra = FRAME_ROOTS[0]
-  const rb = FRAME_ROOTS[1]
-  print(
-    "\nTHE TWO FRAME BUILDERS MUST AGREE — a flag one clears and the other does not",
-  )
-  print(
-    "survives into the next program's START function. Each side is the root plus the",
-  )
-  print("helpers its own module splits it into:")
-  let r = 0
-  while r < FRAME_ROOTS.length {
-    const rest: string[] = []
-    for x in a.sides[r] {
-      if x != FRAME_ROOTS[r] { rest.push(x) }
-    }
-    sort(rest, strLess)
-    let shown = join(rest, ", ")
-    if shown.length == 0 { shown = "-" }
-    print("  " + padEnd(FRAME_ROOTS[r], 16, " ") + " " + shown)
-    r = r + 1
-  }
-  print("")
-  const bad: string[] = []
-  const flags = a.frameFields
-  for fl in flags {
-    const n = "fc." + fl
-    const sa = inList(a.sideClears[0], fl)
-    const sb = inList(a.sideClears[1], fl)
-    let tail = ""
-    if sa != sb {
-      bad.push(n)
-      tail = "   <-- ASYMMETRIC"
-    }
-    const fa = padEnd(yesNo(sa), 4, " ")
-    const fb = padEnd(yesNo(sb), 4, " ")
-    print("  \{padEnd(n, 20, " ")} \{ra} \{fa} \{rb} \{fb}\{tail}")
-  }
-  let badShown = join(bad, ", ")
-  if badShown.length == 0 { badShown = "none" }
-  print("  \{bad.length} of \{flags.length} asymmetric: \{badShown}")
-
   const never = sortedIx(a, (i: i32): boolean => a.kinds[i] == "NEVER")
   print(
     "\nNEVER CLEARED (\{never.length}) — ask whether each is rewritten unconditionally per compile",
@@ -2049,6 +2014,35 @@ function report(a: Audit, names: boolean) {
   return 0
 }
 
+// The `--tsv` rows, one per name, sorted: a name declared in several modules counts once for each.
+function rebuiltRows(a: Audit): string[] {
+  const seen = Set<string>()
+  const n = Map<string, i32>()
+  const names: string[] = []
+  function add(name: string, file: string) {
+    if seen.has(file + " " + name) { return }
+    seen.add(file + " " + name)
+    if n[name] == null { names.push(name) }
+    n[name] = (n[name] ?? 0) + 1
+  }
+  let i = 0
+  while i < a.decls.length {
+    const d = a.decls[i]
+    if rebuiltRow(a.kinds[i], d.file, d.keyed) { add(d.name, d.file) }
+    i = i + 1
+  }
+  i = 0
+  while i < a.cont.decls.length {
+    const d = a.cont.decls[i]
+    if rebuiltRow(a.cont.kinds[i], d.file, d.keyed) { add(d.name, d.file) }
+    i = i + 1
+  }
+  sort(names, strLess)
+  return names.map(
+    (x: string): string => "inner-state:\{x}\t\{n[x] ?? 0}\tstate no per-program reset clears; clear it in one, or review it in emitter-state-audit.vl",
+  )
+}
+
 function flagValue(
   args: readonly string[],
   flag: string,
@@ -2064,7 +2058,12 @@ function flagValue(
 
 function main(args: readonly string[]) {
   cdir = flagValue(args, "--dir", cdir)
+  strictLists = !hasFlag(args, "--tsv")
   const a = audit(flagValue(args, "--without-reset", ""))
+  if hasFlag(args, "--tsv") {
+    for r in rebuiltRows(a) { print(r) }
+    return 0
+  }
   if hasFlag(args, "--check") {
     const never = sortedIx(a, (i: i32): boolean => a.kinds[i] == "NEVER")
     const open = unguarded(a)
@@ -2111,11 +2110,24 @@ function main(args: readonly string[]) {
       )
       for w in sw { print("  " + w) }
     }
-    if never.length > 0 || open.length > 0 || cn.length > 0 || sw.length > 0 {
+    const uo = a.unopened
+    const uline = "frame builders that keep the last frame \{uo.length} of \{FRAME_ROOTS.length}"
+    if uo.length > 0 {
+      print("emitter state invariant BROKEN: " + uline)
+      print(
+        "Start the frame with `fc = fnCtxFresh(…)` in the builder or a helper beside it:",
+      )
+      for r in uo { print("  " + r) }
+    }
+    if never.length > 0
+      || open.length > 0
+      || cn.length > 0
+      || sw.length > 0
+      || uo.length > 0 {
       exit(1)
       return 0
     }
-    print("\{line}; \{iline}; \{cline}; \{sline}")
+    print("\{line}; \{iline}; \{cline}; \{sline}; \{uline}")
     return 0
   }
   return report(a, hasFlag(args, "--names"))

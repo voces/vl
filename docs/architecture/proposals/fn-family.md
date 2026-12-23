@@ -67,8 +67,8 @@ through a unit at a signature its class does not call it at.
    `monoBundleReadFe`, `monoLamRowFe`, mono's member builds for a bundle (`monoBundleMembers`,
    FNREP R4-6), and `instFamilySlot`'s readers outside the decision. The `monoCadRowFe` rows stay while `monoTokenFe` reads them.
 
-Done when `scripts/inst-header-census.vl`'s "open function value" and "bundle argument closure"
-bins are empty for declared generics and hole functions, and stay empty as each deletion lands.
+Done when no instance slot of a declared generic or hole function declines its header for an open
+function value or a bundle argument closure, and none does as each deletion lands.
 
 ## Open questions
 

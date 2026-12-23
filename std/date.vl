@@ -188,39 +188,35 @@ function civilToInstant(
   offset: i64,
   at: i32,
 ): Instant | DateError {
-  const days = daysFromCivil(
+  const civil = daysFromCivil(
     dt.date.year as i64,
     dt.date.month as i64,
     dt.date.day as i64,
   )
   const t = dt.time
-  const tod = (t.hour as i64) * 3600000000000
+  // The offset moves the time of day first, so only the UTC instant has to be in range.
+  const ns = (t.hour as i64) * 3600000000000
     + (t.minute as i64) * 60000000000
     + (t.second as i64) * 1000000000
     + (t.nanosecond as i64)
-  // `days * NS_PER_DAY + tod - offset`, refused instead of wrapping.
-  let r: i64 = 0
+    - offset
+  const carry = floorDiv(ns, NS_PER_DAY)
+  const days = civil + carry
+  const tod = ns - carry * NS_PER_DAY
+  // `days * NS_PER_DAY + tod`, refused instead of wrapping.
   if days >= 0 {
     if days > (I64_MAX - tod) / NS_PER_DAY {
       return rangeErr(at, "instant out of range")
     }
-    r = days * NS_PER_DAY + tod
-  } else {
-    const up = days + 1
-    if up < I64_MIN / NS_PER_DAY { return rangeErr(at, "instant out of range") }
-    const base = up * NS_PER_DAY
-    if base < I64_MIN + (NS_PER_DAY - tod) {
-      return rangeErr(at, "instant out of range")
-    }
-    r = base + (tod - NS_PER_DAY)
+    return (days * NS_PER_DAY + tod) as Instant
   }
-  if offset > 0 && r < I64_MIN + offset {
+  const up = days + 1
+  if up < I64_MIN / NS_PER_DAY { return rangeErr(at, "instant out of range") }
+  const base = up * NS_PER_DAY
+  if base < I64_MIN + (NS_PER_DAY - tod) {
     return rangeErr(at, "instant out of range")
   }
-  if offset < 0 && r > I64_MAX + offset {
-    return rangeErr(at, "instant out of range")
-  }
-  return (r - offset) as Instant
+  return (base + (tod - NS_PER_DAY)) as Instant
 }
 
 // The UTC date and time of `self`. Total: every instant has one.
@@ -351,7 +347,9 @@ function parseDateAt(s: string): DateAt | DateError {
     if s[0] == 45 && v == 0 {
       return syntaxErr(0, "year -000000 is not allowed")
     }
-    if v > (YEAR_BOUND as i64) { return rangeErr(0, "year out of range") }
+    if n - 1 > 9 {
+      return syntaxErr(1, "a signed year has at most nine digits")
+    }
     year = v as% i32
     if s[0] == 45 { year = 0 - year }
     i = n
