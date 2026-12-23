@@ -36,6 +36,7 @@ import {
   emitFail,
   mvValsBackOf,
   vidHeapHasSub,
+  vidHeapIdIs,
   vidHeapIs,
   vidHeapStatic,
   wFuncTypeTag,
@@ -131,6 +132,7 @@ import {
   eqUnionArms,
   eqUnionPairClaimed,
   eqUnionSide,
+  gConvArm,
   gConvL,
   gConvR,
   gConvTexts,
@@ -218,6 +220,7 @@ import {
   uBoxIdx,
   uBoxPIdx,
   uTags,
+  uVarTyIx,
   variantHeap,
 } from "./emit_state"
 import { mValKeyBackOf } from "./ir_val_key"
@@ -4279,9 +4282,11 @@ export function irConvFuncType(row: i32) {
   return 0
 }
 
-// The conversion being written: whether its lists are views, and the texts its atoms decode among.
+// The conversion being written: whether its lists are views, the texts its atoms decode among, and
+// the variant its records land in or -1.
 let cvView = false
 let cvTexts: string[] = []
+let cvArm = -1
 
 // The next local of the helper being built, at rep `r`.
 function nextLocal(r: i32): OVar {
@@ -4303,6 +4308,7 @@ export function irConvFnCode(out: u8[], row: i32): i32 {
   const d = gConvR[row]
   cvView = gConvView[row]
   cvTexts = gConvTexts[row]
+  cvArm = gConvArm[row]
   const rr = convHeld(d, convNiche(d))
   begin(rr)
   const x = param(convHeld(s, true))
@@ -4369,7 +4375,7 @@ function convAt(rd: EqRead, s: i32, d: i32): Opnd {
     "call",
     -1,
     [convRead(rd, s)],
-    if fn >= 0 { fn } else { helpConvFn(s, d, cvView, cvTexts) },
+    if fn >= 0 { fn } else { helpConvFn(s, d, cvView, cvTexts, if isBoxed(d) { cvArm } else { -1 }) },
   )
 }
 
@@ -4401,11 +4407,11 @@ function convText(rd: EqRead, s: i32): Opnd {
 // The value `rd` names, of rep `s` and never null, boxed under the member of union `d` it lands in
 // (`convArm`).
 function convBoxed(rd: EqRead, s: i32, d: i32): Opnd {
-  const m = convArm(s, d, cvView)
+  const m = if cvArm >= 0 { repNodeOfTy(uVarTyIx[cvArm]) } else { convArm(s, d, cvView) }
   const k = eqRepNumKind(m)
   const v = convAt(rd, s, m)
   if eqRepRec(m) == m {
-    const vi = injectRecArm(m, repTyOf(m), repTyOf(d), -1, -1)
+    const vi = if cvArm >= 0 { cvArm } else { injectRecArm(m, repTyOf(m), repTyOf(d), -1, -1) }
     // A record some row of which subtypes the arm may carry another arm's id.
     if !vidHeapHasSub(variantHeap(vi)) && armSelfAtHeap(vi, convHeap(s)) {
       return raw(
@@ -4418,7 +4424,11 @@ function convBoxed(rd: EqRead, s: i32, d: i32): Opnd {
     }
     const rr = arr(uBoxIdx, false)
     const tag = i32(if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 })
-    if boxArmSubTags(vi).length > 0 {
+    // Another arm's id on the record is that arm's row it extends, not the arm it lands in.
+    const subs = boxArmSubTags(vi)
+    let strays = false
+    for t in subs { strays = strays || vidHeapIdIs(convHeap(s), t) }
+    if subs.length > 0 && !strays {
       return raw(rr, "call", -1, [tag, v], helpBoxArmFn(vi))
     }
     return raw(rr, "struct.new", uBoxIdx, [tag, v], 0)

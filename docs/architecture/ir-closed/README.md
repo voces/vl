@@ -294,9 +294,9 @@ record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`
 - A record that carries an id for a function value, or a list of them, is copied in the unit's own
   body (`recFieldsConvert`, `recFreshConvertAt`), because the set an id names is in the type and not
   in the rep. These go when a function value has one storage (`docs/architecture/fnrep/`).
-- A value boxed into a union takes its tag from the legacy box plan, and from `ir_eq.vl:convArm` only
-  where the plan names none or another member, until `convArm` picks every member. A rep names no
-  atoms, so `convArm` refuses a record that holds one and fits two members. A list outside a generic's
+- A value boxed into a union takes its tag from the legacy box plan, and a list's records from the
+  checker's rule (`ir_union.vl:listRecArm`). Where neither names one, `ir_eq.vl:convArm` picks by rep,
+  and refuses a wider record that holds an atom, which a rep does not name. A list outside a generic's
   instance goes to the member the checker's record names.
 - A record converted where the checker noted no copy (a value a generic's body stores) is refused when
   a field changes storage, not only number width, and a spread source when any record is made

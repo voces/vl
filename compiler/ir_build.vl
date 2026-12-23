@@ -89,6 +89,8 @@ import {
   convArm,
   convNiche,
   convNonNull,
+  convOpSplits,
+  convOpTakes,
   convRowListTy,
   convSpine,
   convSplits,
@@ -106,6 +108,7 @@ import {
   injectLitArm,
   injectRecArm,
   injectRecPlan,
+  listRecArm,
   recArmTagIn,
   unionArmOf,
   unionBankRetagOf,
@@ -14261,7 +14264,7 @@ function boxTempIn(
   const op = boxOpOf(p, lit, pAt, ibFnIx, boxSrcFree(ix) || asg)
   // The value's own rep picks the arm where the plan names no tag, passes a box whose members `dst`
   // stores otherwise, or names another list member than the one the value is already held at.
-  const asRep: DConv = { dcView: true, dcTexts: [] }
+  const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
   const apart = p.hbArm == "pass" && !convAlike(irBOpRep(bv), dst)
     || listTagStray(op, irBOpRep(bv), dst)
   const byRep = (opNamesNone(op) || apart)
@@ -14638,7 +14641,7 @@ function neverWidened(b: i32[], v: Opnd, ix: i32, to: i32): Opnd {
 // none.
 function listCat(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const ls = b.length
-  const lt = repTyOf(rep)
+  const lt = heldTy(outTyOf(ix, rep))
   const l0 = joinSrc(b, irBExpr(b, n.binLeft), n.binLeft, rep, lt)
   if ibMiss != "" { return l0 }
   const at = b.length
@@ -14660,11 +14663,23 @@ function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
   if listRetag(r, rep) || holeRetagNoted(r, rep, true) {
     return irDeliver(b, v, "retag", at, rep, ty)
   }
-  if convSplits(r, rep, false, false) && !listCopyIsSole(at, ibFnIx, r, rep) {
+  const op: DConv = {
+    dcView: false,
+    dcTexts: spreadSrcAtomTexts(at, ibFnIx),
+    dcArm: listArmAt(at, r, ty),
+  }
+  if convOpSplits(op, r, rep) && !listCopyIsSole(at, ibFnIx, r, rep) {
     return convertRefused(r, rep)
   }
-  const op: DConv = { dcView: false, dcTexts: spreadSrcAtomTexts(at, ibFnIx) }
   return irDeliver(b, v, op, at, rep, ty)
+}
+
+// The variant the records of list node `at`, held at rep `src`, land in at list type `ty`
+// (`listRecArm`), or -1 where the node's type is not the one it is held at.
+function listArmAt(at: i32, src: i32, ty: i32): i32 {
+  const st = heldTy(exprTyOf(at))
+  if st < 0 || ty < 0 { return -1 }
+  return if convNonNull(repNodeOfTy(st)) == convNonNull(src) { listRecArm(st, ty) } else { -1 }
 }
 
 // `==`/`!=` over two values one `$eq` compares ([E3.1]): each operand built and held in written
@@ -15792,6 +15807,10 @@ function spreadLit(
   if grps.length != p.spSrcs.length {
     return irBMiss("array spread plan groups")
   }
+  // A minted literal (a variadic push's run) has no checker type; it holds its build's. A literal
+  // held at its laid-out row is typed at that row's list (`outTyOf`).
+  const lt = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
+  const ty = if placeHeldOpen(exprPlace(ix), lt, rep) && bt >= 0 { heldTy(bt) } else { lt }
   const srcs: Opnd[] = []
   const starts: i32[] = []
   let g = 0
@@ -15812,7 +15831,7 @@ function spreadLit(
       if fresh { lb } else { null },
     )
     if ibMiss != "" { return v0 }
-    const v = joinSrc(b, v0, grps[g], rep, repTyOf(rep))
+    const v = joinSrc(b, v0, grps[g], rep, ty)
     if ibMiss != "" { return v }
     srcs.push(v)
     g = g + 1
@@ -15824,10 +15843,6 @@ function spreadLit(
   }
   const row = if p.spKind == "reflist" && listRepHeaps(rep).length != 2 { p.spRow } else { -1 }
   const r: Rhs = { jnSrcs: srcs, jnRow: row }
-  // A minted literal (a variadic push's run) has no checker type; it holds its build's. A literal
-  // held at its laid-out row is typed at that row's list (`outTyOf`).
-  const lt = if rebuilt { heldTy(bt) } else { heldTy(outTyOf(ix, rep)) }
-  const ty = if placeHeldOpen(exprPlace(ix), lt, rep) && bt >= 0 { heldTy(bt) } else { lt }
   return irBLetTempTy(b, r, ix, rep, ty)
 }
 
@@ -17900,7 +17915,7 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   const dt = if nul { mkNullableTy(ty) } else { ty }
   const dst = if nul { repNodeOfTy(dt) } else { rep }
   const src = irBOpRep(v)
-  const op = if ck == "listCopy" { listCopyOp(ix, ibFnIx, src, dst) } else { mapUnboxOp(src, dst) }
+  const op = if ck == "listCopy" { listCopyOp(ix, ibFnIx, src, dst, listArmAt(ix, src, dt)) } else { mapUnboxOp(src, dst) }
   if op == null { return coerceRefused(ix, ck == "listCopy", repTyOf(src), dt) }
   // A value no op takes is handed on as built, for its consumer's own conversion at its own rep; a
   // box for another box is not, since its consumer reads one box as any other.
@@ -17928,10 +17943,6 @@ function coerceRefused(ix: i32, list: boolean, from: i32, to: i32): Opnd {
 
 function convertRefused(src: i32, dst: i32): Opnd {
   return irBMiss("convert " + repWhat(src) + " -> " + repWhat(dst))
-}
-
-function convOpTakes(o: DConv, src: i32, dst: i32): boolean {
-  return convTakes(src, dst, o.dcView, o.dcTexts.length > 0)
 }
 
 // Function value `v` of node `ix` as the closure of rep `rep` its delivery instances it at

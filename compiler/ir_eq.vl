@@ -24,7 +24,7 @@ import { rlWidenTagOf } from "./emit_ref_list_kinds"
 import { rvPairOf } from "./emit_collect"
 import { refViewMay, svDstOfKind } from "./emit_plan_union"
 import { refViewSyncFn } from "./emit_bytes"
-import { recHeapOf, repPrim } from "./ir"
+import { DConv, recHeapOf, repPrim } from "./ir"
 import { unionArmOf } from "./ir_union"
 import {
   RAtom,
@@ -1133,6 +1133,7 @@ export function isRowsReset() {
   gConvR = []
   gConvView = []
   gConvTexts = []
+  gConvArm = []
   gConvFn = []
   isMemo = Map()
   isOpen = []
@@ -1792,11 +1793,13 @@ const CONV_HELP_BASE = 1703936
 
 // The interned conversions, one row each in first-asked order: the source and destination reps,
 // whether a list is delivered as a view of its source rather than a copy, the member texts an atom
-// decodes among where the pair turns atoms into strings, and the function index.
+// decodes among where the pair turns atoms into strings, the variant a list's records land in or -1,
+// and the function index.
 export let gConvL: i32[] = []
 export let gConvR: i32[] = []
 export let gConvView: boolean[] = []
 export let gConvTexts: string[][] = []
+export let gConvArm: i32[] = []
 let gConvFn: i32[] = []
 
 // The function index of `$conv` from rep `l` to rep `r` (`convTakes`), minted on first ask and
@@ -1806,13 +1809,15 @@ export function helpConvFn(
   r: i32,
   view: boolean,
   texts: string[],
+  arm: i32,
 ): i32 {
   let k = 0
   while k < gConvFn.length {
     if gConvL[k] == l
       && gConvR[k] == r
       && gConvView[k] == view
-      && gConvTexts[k] == texts {
+      && gConvTexts[k] == texts
+      && gConvArm[k] == arm {
       return gConvFn[k]
     }
     k = k + 1
@@ -1821,6 +1826,7 @@ export function helpConvFn(
   gConvR.push(r)
   gConvView.push(view)
   gConvTexts.push(texts)
+  gConvArm.push(arm)
   const fi = tailHelpPush(CONV_HELP_BASE + gConvFn.length)
   gConvFn.push(fi)
   return fi
@@ -2043,21 +2049,18 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
   }
   let got = -1
   let near = 0
-  let fits = 0
   for m in ms {
     const n = if eqRepRec(s) == s && eqRepRec(m) == m { convRecDepth(s, m) } else { 0 }
-    if n <= 0 { continue }
-    const fit = convRecFits(s, m)
-    if fit { fits = fits + 1 }
-    // A record keeps the id of the nearest member's heap, so it lands there or nowhere.
-    if near == 0 || n < near {
+    if n <= 0 || near > 0 && n > near { continue }
+    // A record keeps the id of the nearest member's heap, so by rep it lands there or nowhere.
+    if n != near {
       near = n
       got = -1
     }
-    if n == near && fit && got < 0 { got = m }
+    if got < 0 && convRecFits(s, m) { got = m }
   }
-  // A rep names no atoms, so it cannot tell two members apart that differ in theirs.
-  if near > 0 { return if fits > 1 && convHoldsAtom(s) { -1 } else { got } }
+  // A rep names no atoms, so it cannot say which member a record holding one is.
+  if near > 0 { return if got >= 0 && convHoldsAtom(got) { -1 } else { got } }
   const k = eqRepNumKind(s)
   for w in [3, 4] {
     for m in ms {
@@ -2102,6 +2105,38 @@ export function convTakes(
   const sl: i32[] = []
   const sr: i32[] = []
   return convTakesAt(s, d, view, atoms, sl, sr)
+}
+
+// `convTakes` for op `o`: where it names a variant, a list's records each land in that one, shared or
+// converted.
+export function convOpTakes(o: DConv, s: i32, d: i32): boolean {
+  if o.dcArm < 0 { return convTakes(s, d, o.dcView, o.dcTexts.length > 0) }
+  const ls = eqRepList(convNonNull(s))
+  const ld = eqRepList(convNonNull(d))
+  if ls < 0 || ld < 0 || !isBoxed(eqRepElem(ld)) { return false }
+  if listRepHeaps(ls).length != 2 || listRepHeaps(ld).length != 2 {
+    return false
+  }
+  const e = eqRepElem(ls)
+  return (convNonNull(s) == s || convAdmitsNull(d))
+    && (convNonNull(e) == e || convAdmitsNull(eqRepElem(ld)))
+    && convArmTakes(convNonNull(e), o.dcArm)
+}
+
+function convArmTakes(e: i32, arm: i32): boolean {
+  const m = repNodeOfTy(uVarTyIx[arm])
+  return convAlike(e, m)
+    || convRecFits(e, m)
+    || eqRepRec(e) == e
+    && eqNamesSame(repRecordFieldNames(e), repRecordFieldNames(m))
+    && convTakes(e, m, false, false)
+}
+
+// Whether op `o`'s copy from rep `s` to `d` makes a new record for one `s` holds (`convSplits`).
+export function convOpSplits(o: DConv, s: i32, d: i32): boolean {
+  if o.dcArm < 0 { return convSplits(s, d, false, false) }
+  const e = eqRepElem(eqRepList(convNonNull(s)))
+  return convSplits(e, repNodeOfTy(uVarTyIx[o.dcArm]), false, false)
 }
 
 function convTakesAt(
