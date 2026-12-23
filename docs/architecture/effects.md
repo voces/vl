@@ -93,7 +93,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 Not checked mechanically as an invariant. Pinned case by case: the narrowing and write-effect
 cases under `tests/cases/`, the distilled cases (`tests/cases/distilled/`) among them; a
 narrowing killed too late shows up as a wrong value there, one killed too early as a refusal in
-the capability probes (`scripts/capability-probes.vl`).
+the known cases (`tests/cases/known/`).
 
 ## Prevents by construction
 
