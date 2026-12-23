@@ -72,6 +72,8 @@ host serves the effect and decides nothing.
 
 ## Gaps
 
+- A member call on a type parameter (`x.tag()`) is recorded as a use of the function `tag`, though
+  a caller's record may answer it with a field `tag`. Renaming the function renames that call.
 - An exact constant: hover leads with its value, and at a use with the type that read took
   (`lbiConstUseTy`), which is not the ladder's answer.
 - Inlay hints and completion detail render a binding's type through their own queries
