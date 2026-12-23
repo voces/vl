@@ -102,27 +102,15 @@ test("module-cache: the seed holds one slot per key however many edits arrive", 
   const rows = exp.modCacheStat(1);
   want("four modules, four slots", exp.modCacheStat(0), 4);
 
-  // The FIRST edit drops the entry's slot from the middle of the flat store — the
-  // deps banked after it — so one slot's rows are left behind. Every later edit
-  // drops a slot whose rows ARE trailing, and gives them straight back.
+  // Every edit replaces the entry's slot.
   for (let i = 0; i < 40; i++) stage(ENTRY + `// keystroke ${i}\n`);
   const after = { slots: exp.modCacheStat(0), rows: exp.modCacheStat(1) };
-  if (after.slots > 5) {
-    throw new Error(
-      `UNBOUNDED SLOTS — 40 edits of one entry left ${after.slots} slots for a ` +
-        `four-module graph. At most one dropped slot survives, at the position the ` +
-        `first edit vacated.`,
-    );
-  }
+  want("one slot per module after 40 edits of the entry", after.slots, 4);
   if (after.rows > rows * 2) {
     throw new Error(
       `UNBOUNDED TOKEN STORE — 40 edits of one entry grew the banked token rows from ` +
-        `${rows} to ${after.rows}. A slot dropped for a new source must give its rows ` +
+        `${rows} to ${after.rows}. A slot replaced for a new source must give its rows ` +
         `back, or the language server grows for as long as the file is open.`,
     );
   }
-  // A clear is the storage bound's fallback, for the pattern that leaves a dropped
-  // slot's rows stranded on every edit (alternating between two entries). Editing one
-  // file must never reach it: a clear costs a re-scan of the whole graph.
-  want("no whole-cache clear while one file is edited", exp.modCacheStat(3), 0);
 });

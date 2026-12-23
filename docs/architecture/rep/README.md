@@ -47,7 +47,8 @@ and read everywhere a value is built, moved or declared.
    of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
    destination's null (`compiler/ir_build.vl:nullUnitRepAt`). One exhaustive
    match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
-   temporary from that one answer.
+   temporary from that one answer. A value pushed to a ref list is held as the list's backing stores
+   it (`compiler/ir_lower.vl:rowElemValtype`).
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
@@ -119,6 +120,8 @@ A cell's declared type, its null and its field storage naming different heaps fo
 
 Partial. The rep tree is the one producer for the IR; a record rep names its heap except in the
 function-storage class, a box rep does not, and several paths turn a value into a valtype.
+`compiler/ir_lower.vl:heldDescOf` reads a value's checked type before its rep's own, until every
+local's type is its rep's.
 Two answers stand beside `vkHeap`: `compiler/emit_bytes.vl:fieldCodeKind` repeats the list codes of
 `compiler/emit_list_rep.vl:listRepOfFieldCode`, and `compiler/wasmEmit.vl:optChainLeafRefHeap`
 names the list heaps of a `?.` leaf until it retires with that file.

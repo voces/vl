@@ -302,21 +302,18 @@ import {
   diagAtSpot,
   diagSpotOf,
   diagSpotsReset,
+  docLinesIn,
   docLinesOf,
   docLinesReset,
   docLinesSet,
   vcLoadToks,
   vcParseBlocked,
 } from "./tok_load"
-// `isStmtKeyword` is the PARSER's import-clause bound, shared rather than
-// re-spelled: `modScan` below is a second scanner over the same statement, and
-// the two disagreeing about where an import ENDS is exactly the defect that made
-// a char-quoted specifier adopt the next string literal in the file.
 import {
   importSpecCharMsg,
-  isStmtKeyword,
   parseProgram,
   parseProgramFaithful,
+  readModClause,
 } from "./parser"
 import { parseBankKeep, parseBankOpen, parseBankServe } from "./parse_bank"
 // The identifier-intern table. The
@@ -572,75 +569,69 @@ const modSrcAcc = cpAccNew()
 // Key -> its FIRST row in `modKeys`; a key is an absolute path, so a scan's compares grow
 // with the path's length as well as the table's.
 let modKeyIx: {[string]: i32} = Map()
-// Flat per-import-entry tables (filled by the token scan at each commit):
-let impMod: i32[] = []      // importing module's table index
-let impSpec: string[] = []  // the raw specifier text (diagnostics)
-let impKey: string[] = []   // resolved key ("" = unsupported specifier)
-let impName: string[] = []  // the exported (source) name ("" = bare import)
-let impLocal: string[] = [] // the local binding name (after `as`)
-// Source positions per import entry (1-based line, 0-based col): the imported name
-// token and the specifier string token. `modVisit` anchors resolution diagnostics
-// here — a spec-shaped problem (unsupported/unresolvable/cycle) at the specifier, a
-// name-shaped one (not exported) at the name.
-let impNameLine: i32[] = []
-let impNameCol: i32[] = []
-let impSpecLine: i32[] = []
-let impSpecCol: i32[] = []
-// The specifier's EXCLUSIVE end column, so the "unsupported specifier" report can
-// underline the whole literal rather than its first character.
-let impSpecEnd: i32[] = []
-// What stood where the specifier belongs, one of the `SPEC_*` codes below. Only
-// `SPEC_STRING` resolves; the others are recorded rather than skipped so the reader
-// is told what stood there instead of getting an empty-specifier message.
-let impSpecChar: i32[] = []
+// One name a module imports, or one with empty names for a clause that lists none; the token scan
+// records them. `mod` is the importing module's table index and `key` the resolved module, "" when
+// the specifier is not supported. `line`/`col` place the imported name (1-based line, 0-based col)
+// and `spec*` the specifier token.
+type ImportRow = {
+  mod: i32,
+  spec: string,
+  key: string,
+  // The exported (source) name, and the local binding after `as`.
+  name: string,
+  local: string,
+  line: i32,
+  col: i32,
+  specLine: i32,
+  specCol: i32,
+  specEnd: i32,
+  specKind: i32,
+}
+let imps: ImportRow[] = []
+// `ImportRow.specKind`: what stood where the specifier belongs. Only `SPEC_STRING` resolves.
 const SPEC_STRING = 0
-// A char literal (`'std:fs'`); `impSpec` carries its raw lexeme for `importSpecCharMsg`.
+// A char literal (`'std:fs'`); `spec` carries its raw lexeme for `importSpecCharMsg`.
 const SPEC_CHAR = 1
 // No path token at all: `import { x } from` or `export { x } from`, cut short.
 const SPEC_ABSENT = 2
 // An export list with no `from`: `export { x }`. Only a re-export takes a list.
 const SPEC_NO_FROM = 3
-// Flat per-module export-name sets (token scan: `export`-modified declarations).
-let expMod: i32[] = []
-let expName: string[] = []
-// Re-exports (`export { a, b as c } from "spec"`): the public name each surfaces
-// (`a`/`c`) and the importing module, parallel arrays. Also recorded as an import (so
-// the symbol is pulled and the dependency edge exists), and drives the emitter to
-// alias the merged target function under its bare public name in the export section.
-let reExpMod: i32[] = []       // the re-exporting module's table index
-let reExpPublic: string[] = [] // the public bare name (the `as` alias, else the source name)
-let reExpLocal: string[] = []  // the local binding the import created (resolves to the target)
-// The public name token's position and the `export` keyword's, parallel to
-// `reExpPublic`, plus the resolved key of the module the name comes FROM. The editor
-// surface needs a re-export to carry the same span pair a declaration does, and the
-// origin key is what tells the two apart (a declaration has none).
-let reExpNameLine: i32[] = []
-let reExpNameCol: i32[] = []
-let reExpKwLine: i32[] = []
-let reExpKwCol: i32[] = []
-let reExpKey: string[] = []
-// Filled by `modCompile` once renames are known: the public name → the merged
-// target function name, consumed by `emitProgram`'s export section. Defined on the
-// emitter side and imported here so the driver→emitter→driver read forms no cycle.
-// The export name token's position, parallel to `expName` — the go-to-definition target.
-let expDeclLine: i32[] = []
-let expDeclCol: i32[] = []
-// The `export` KEYWORD token's source position, parallel to `expName` — the target
-// for the "redundant export keyword" hint (an export imported by no other module).
-let expKwLine: i32[] = []
-let expKwCol: i32[] = []
-// The modules each name is exported from by `expName` row, and each public name's `reExp*` rows,
+// One `export`-marked declaration: its name token's position and the `export` keyword's.
+type ExportRow = {
+  mod: i32,
+  name: string,
+  line: i32,
+  col: i32,
+  kwLine: i32,
+  kwCol: i32,
+}
+let exps: ExportRow[] = []
+// One name of an `export { a, b as c } from "spec"`: the public name, the local binding its import
+// row created, and the resolved module it comes from. The name is recorded as an import too, so
+// the symbol is pulled and the dependency edge exists.
+type ReExportRow = {
+  mod: i32,
+  name: string,
+  local: string,
+  key: string,
+  line: i32,
+  col: i32,
+  kwLine: i32,
+  kwCol: i32,
+}
+let reExps: ReExportRow[] = []
+// The modules each name is exported from by `exps` row, and each public name's `reExps` rows,
 // ascending: indexes over the two tables' rows `[0, *Read)`, extended on each read and dropped by
 // `modReset`.
 let expOwnBy: {[string]: i32[]} = Map()
-let expReRowsBy: {[string]: i32[]} = Map()
+let expReRowsBy: {[string]: ReExportRow[]} = Map()
 let expOwnRead = 0
 let expReRead = 0
 // Resolved keys imported by committed modules that are neither committed nor
 // marked missing — what the host fetch loop reads next. Recomputed per commit.
 let modPending: string[] = []
 
-// How many `impKey` rows `modRecomputePending` has read, and every key among them.
+// How many `imps` rows `modRecomputePending` has read, and every key among them.
 let modPendScanned = 0
 
 let modPendSeen: {[string]: i32} = Map()
@@ -732,215 +723,30 @@ let modBuiltinTyTargets: string[] = []
 let modAmbTyTargets: string[] = []
 let modAmbValTargets: string[] = []
 // ── per-instance module scan/token cache ──────────────────────────────────────
-// One slot per module key, holding that module's import/export scan and its token
-// stream, replayable under any later table index. A source change DROPS the key's
-// slot, so an editor re-committing one file cannot bank a slot per keystroke.
-let modCacheKeys: string[] = []
-// Per key in `modCacheKeys`, its slot.
-let modCacheSlots: {[string]: i32} = Map()
-let modCacheSrcs: string[] = []
-let modCacheImpOff: i32[] = []
-let modCacheImpEnd: i32[] = []
-let modCacheReOff: i32[] = []
-let modCacheReEnd: i32[] = []
-let modCacheExpOff: i32[] = []
-let modCacheExpEnd: i32[] = []
-// Each slot's token stream, the lexer's own array held by reference, and its length (-1 =
-// not captured); a replay pushes those tokens as they are, which is sound because no pass
-// writes a token or this array. Only a CLEAN tokenization (no lex diags) is cached, so a
-// hit never has diags to re-fold. `modCacheTokLive` sums the live slots' captured lengths.
-let modCacheTokArr: Tok[][] = []
-let modCacheTokN: i32[] = []
-let modCacheTokLive = 0
-// The module's `///` rows, banked with its tokens because both come from the same lex: the
-// cache exists so a module is not re-lexed, so a doc table filled only by `vcLoadToks` is
-// empty for every module the cache serves.
-let modCacheDocOff: i32[] = []
-let modCacheDocEnd: i32[] = []
+// What one lex of a module's source gives: its import and export rows, and the tokens and `///`
+// rows a parse needs, kept so an unchanged module is not lexed again. `toks` is the lexer's own
+// array, null when the lex left diagnostics, so a replay owes none; no pass writes a token.
+type ModFile = {
+  key: string,
+  src: string,
+  imports: ImportRow[],
+  exports: ExportRow[],
+  reExports: ReExportRow[],
+  toks: Tok[] | null,
+  docs: DocLine[],
+}
+// One file per module key: a source change replaces it, so an editor re-committing one file
+// keeps one entry.
+let modCache: {[string]: ModFile} = Map()
 // Set by a host that compiles once per instance and then drops it (`setOneShot`). Such an
 // instance never looks a module up again, so the cache is released once the parse has
 // replayed it, which keeps it out of the heap the check and emit passes run in.
 let modOneShot = 0
-// What a non-trailing drop leaves behind: the slot itself, since its tokens go with their
-// array. The whole cache clears once the dead slots outgrow the live ones, bounding the
-// storage without a compaction pass.
-let modCacheDeadSlots = 0
-let modCacheClears = 0
-// The token stream `modScan` just banked and its length (-1 = not banked), handed to
-// `modScanCached` for the slot it appends. `modScan` is called from exactly one
-// place and its result is recorded immediately, so scalars carry it
-// without threading a return type through the scan.
-let modScanToks: Tok[] = []
-let modScanTokN = -1
-let modScanDocOff = -1
-let modScanDocEnd = -1
-// Flat storage backing the slices above.
-let modCacheImpSpec: string[] = []
-let modCacheImpKey: string[] = []
-let modCacheImpName: string[] = []
-let modCacheImpLocal: string[] = []
-let modCacheImpNameLine: i32[] = []
-let modCacheImpNameCol: i32[] = []
-let modCacheImpSpecLine: i32[] = []
-let modCacheImpSpecCol: i32[] = []
-let modCacheImpSpecEnd: i32[] = []
-let modCacheImpSpecChar: i32[] = []
-let modCacheRePublic: string[] = []
-let modCacheReLocal: string[] = []
-let modCacheReNameLine: i32[] = []
-let modCacheReNameCol: i32[] = []
-let modCacheReKwLine: i32[] = []
-let modCacheReKwCol: i32[] = []
-let modCacheReKey: string[] = []
-let modCacheExpName: string[] = []
-let modCacheExpDeclLine: i32[] = []
-let modCacheExpDeclCol: i32[] = []
-let modCacheExpKwLine: i32[] = []
-let modCacheExpKwCol: i32[] = []
-let modCacheDocLine: i32[] = []
-let modCacheDocText: string[] = []
-// The slot holding `key`, or -1. A dropped slot keeps its row but takes the empty
-// key, which no module can carry, so it is skipped here and reused by nothing.
-function modCacheSlotOfKey(key: string): i32 {
-  const i = modCacheSlots[key] ?? -1
-  return if i >= 0 && i < modCacheKeys.length && modCacheKeys[i] == key { i } else { -1 }
-}
-// The cache slot for (key, src), or -1. The key has at most one slot, so a source
-// that does not match it is a miss and the slot is the one about to be dropped.
-function modCacheLookup(key: string, src: string): i32 {
-  const i = modCacheSlotOfKey(key)
-  if i >= 0 && modCacheSrcs[i] == src { return i }
-  return -1
-}
-// Empties every cache array. Called only when the dead rows outgrow the live ones;
-// the cache is transparent, so the cost of a clear is one re-scan per module.
-function modCacheClear(): i32 {
-  modCacheKeys = []
-  modCacheSlots = Map()
-  modCacheSrcs = []
-  modCacheImpOff = []
-  modCacheImpEnd = []
-  modCacheReOff = []
-  modCacheReEnd = []
-  modCacheExpOff = []
-  modCacheExpEnd = []
-  modCacheTokArr = []
-  modCacheTokN = []
-  modCacheTokLive = 0
-  modCacheDocOff = []
-  modCacheDocEnd = []
-  modCacheImpSpec = []
-  modCacheImpKey = []
-  modCacheImpName = []
-  modCacheImpLocal = []
-  modCacheImpNameLine = []
-  modCacheImpNameCol = []
-  modCacheImpSpecLine = []
-  modCacheImpSpecCol = []
-  modCacheImpSpecEnd = []
-  modCacheImpSpecChar = []
-  modCacheRePublic = []
-  modCacheReLocal = []
-  modCacheReNameLine = []
-  modCacheReNameCol = []
-  modCacheReKwLine = []
-  modCacheReKwCol = []
-  modCacheReKey = []
-  modCacheExpName = []
-  modCacheExpDeclLine = []
-  modCacheExpDeclCol = []
-  modCacheExpKwLine = []
-  modCacheExpKwCol = []
-  modCacheDocLine = []
-  modCacheDocText = []
-  modCacheDeadSlots = 0
-  modCacheClears = modCacheClears + 1
-  return 0
-}
-// Truncates `arr` back to `n`, for the trailing-row release below.
-function modCachePopTo(arr: string[], n: i32): i32 {
-  while arr.length > n { arr.pop() }
-  return 0
-}
-function modCachePopToI(arr: i32[], n: i32): i32 {
-  while arr.length > n { arr.pop() }
-  return 0
-}
-// Releases slot `ci`. Its key, source and any TRAILING flat rows go immediately —
-// the editor's own shape, since the file being edited commits first and so banked
-// last. Rows that are not trailing are left behind; the slot's tokens go with their array.
-function modCacheDrop(ci: i32): i32 {
-  if modCacheTokN[ci] >= 0 {
-    modCacheTokLive = modCacheTokLive - modCacheTokN[ci]
-    modCacheTokN[ci] = -1
-    const none: Tok[] = []
-    modCacheTokArr[ci] = none
-  }
-  // The doc rows are a flat store with its own trailing test.
-  const doff = modCacheDocOff[ci]
-  if doff >= 0 && modCacheDocEnd[ci] == modCacheDocLine.length {
-    modCachePopToI(modCacheDocLine, doff)
-    modCachePopTo(modCacheDocText, doff)
-  }
-  if modCacheImpEnd[ci] == modCacheImpSpec.length {
-    const ioff = modCacheImpOff[ci]
-    modCachePopTo(modCacheImpSpec, ioff)
-    modCachePopTo(modCacheImpKey, ioff)
-    modCachePopTo(modCacheImpName, ioff)
-    modCachePopTo(modCacheImpLocal, ioff)
-    modCachePopToI(modCacheImpNameLine, ioff)
-    modCachePopToI(modCacheImpNameCol, ioff)
-    modCachePopToI(modCacheImpSpecLine, ioff)
-    modCachePopToI(modCacheImpSpecCol, ioff)
-    modCachePopToI(modCacheImpSpecEnd, ioff)
-    modCachePopToI(modCacheImpSpecChar, ioff)
-  }
-  if modCacheReEnd[ci] == modCacheRePublic.length {
-    const roff = modCacheReOff[ci]
-    modCachePopTo(modCacheRePublic, roff)
-    modCachePopTo(modCacheReLocal, roff)
-    modCachePopToI(modCacheReNameLine, roff)
-    modCachePopToI(modCacheReNameCol, roff)
-    modCachePopToI(modCacheReKwLine, roff)
-    modCachePopToI(modCacheReKwCol, roff)
-    modCachePopTo(modCacheReKey, roff)
-  }
-  if modCacheExpEnd[ci] == modCacheExpName.length {
-    const eoff = modCacheExpOff[ci]
-    modCachePopTo(modCacheExpName, eoff)
-    modCachePopToI(modCacheExpDeclLine, eoff)
-    modCachePopToI(modCacheExpDeclCol, eoff)
-    modCachePopToI(modCacheExpKwLine, eoff)
-    modCachePopToI(modCacheExpKwCol, eoff)
-  }
-  modCacheKeys[ci] = ""
-  modCacheSrcs[ci] = ""
-  if ci == modCacheKeys.length - 1 {
-    modCachePopTo(modCacheKeys, ci)
-    modCachePopTo(modCacheSrcs, ci)
-    modCachePopToI(modCacheImpOff, ci)
-    modCachePopToI(modCacheImpEnd, ci)
-    modCachePopToI(modCacheReOff, ci)
-    modCachePopToI(modCacheReEnd, ci)
-    modCachePopToI(modCacheExpOff, ci)
-    modCachePopToI(modCacheExpEnd, ci)
-    while modCacheTokArr.length > ci { modCacheTokArr.pop() }
-    modCachePopToI(modCacheTokN, ci)
-    modCachePopToI(modCacheDocOff, ci)
-    modCachePopToI(modCacheDocEnd, ci)
-  } else {
-    modCacheDeadSlots = modCacheDeadSlots + 1
-  }
-  return 0
-}
-// The storage bound, applied after a bank rather than inside the drop: the editor drops a
-// slot and re-banks the same key at once, so a check between the two reads one module's
-// slot as half the cache and clears on every keystroke.
-function modCacheBound(): i32 {
-  if modCacheDeadSlots > modCacheKeys.length - modCacheDeadSlots {
-    return modCacheClear()
-  }
-  return 0
+// The cached file for (key, src), or null.
+function modCacheLookup(key: string, src: string): ModFile | null {
+  const file = modCache[key]
+  if file != null && file.src == src { return file }
+  return null
 }
 
 // The entry source and its lexed stream: `P.toks` itself, never a second copy. `n` is the length
@@ -2367,15 +2173,13 @@ export function scopeAt(line: i32, col: i32): i32 {
   symScopeAt(line, col)
   // The merged names the entry's imports denote — the only dep rows kept.
   const okDep: {[string]: i32} = Map()
-  let ij = 0
-  while ij < impMod.length {
-    if impMod[ij] == 0 && impLocal[ij] != "" && impName[ij] != "" {
-      const dd = modIndexOfKey(impKey[ij])
+  for r in imps {
+    if r.mod == 0 && r.local != "" && r.name != "" {
+      const dd = modIndexOfKey(r.key)
       if dd >= 0 {
-        for tg in modImportTargets(dd, impName[ij]) { okDep[tg] = 1 }
+        for tg in modImportTargets(dd, r.name) { okDep[tg] = 1 }
       }
     }
-    ij = ij + 1
   }
   return symScopeKeep(okDep)
 }
@@ -3321,31 +3125,9 @@ export function modReset(): i32 {
   modFound = []
   cpAccReset(modKeyAcc)
   cpAccReset(modSrcAcc)
-  impMod = []
-  impSpec = []
-  impKey = []
-  impName = []
-  impLocal = []
-  impNameLine = []
-  impNameCol = []
-  impSpecLine = []
-  impSpecCol = []
-  impSpecEnd = []
-  impSpecChar = []
-  expMod = []
-  expName = []
-  expDeclLine = []
-  expDeclCol = []
-  expKwLine = []
-  expKwCol = []
-  reExpMod = []
-  reExpPublic = []
-  reExpLocal = []
-  reExpNameLine = []
-  reExpNameCol = []
-  reExpKwLine = []
-  reExpKwCol = []
-  reExpKey = []
+  imps = []
+  exps = []
+  reExps = []
   reExpName = []
   reExpTarget = []
   expOwnBy = Map()
@@ -3412,12 +3194,11 @@ export function modCommitStr(rawKey: string, src: string, found: i32): i32 {
 // staged, so a miss is finished by `modSrcPush` + `modCommit`.
 export function modCommitCached(srcBytes: i32): i32 {
   const key = cpAccString(modKeyAcc)
-  const ci = modCacheSlotOfKey(modPathKey(key))
-  if ci < 0 { return 0 }
-  if modCacheSrcs[ci].length != srcBytes { return 0 }
+  const file = modCache[modPathKey(key)]
+  if file == null || file.src.length != srcBytes { return 0 }
   cpAccReset(modKeyAcc)
   cpAccReset(modSrcAcc)
-  modCommitStr(key, modCacheSrcs[ci], 1)
+  modCommitStr(key, file.src, 1)
   return 1
 }
 // Whether a compile on this instance may leave unreached std bodies unchecked (lazy-check.md); an
@@ -3434,178 +3215,58 @@ export function setOneShot(on: i32): i32 {
   modOneShot = on
   return 0
 }
-// The cache's own counters, for the test that grades the storage bound: 0 = slots,
-// 1 = live token rows, 2 = slots a non-trailing drop stranded, 3 = whole-cache clears.
+// The cache's size, for the test that grades it: 0 = files, 1 = banked tokens.
 export function modCacheStat(which: i32): i32 {
-  if which == 0 { return modCacheKeys.length }
-  if which == 1 { return modCacheTokLive }
-  if which == 2 { return modCacheDeadSlots }
-  if which == 3 { return modCacheClears }
-  return -1
+  if which == 0 { return modCache.length }
+  let n = 0
+  for _, file in modCache {
+    const toks = file.toks
+    if toks != null { n = n + toks.length }
+  }
+  return n
 }
-// `modScan` through the per-instance cache: replay a recorded scan under table
-// index `m` on a hit; on a miss, scan and record the entries the scan appended
-// (modScan only ever appends, and only for `m`, so the [before, after) slice IS
-// this module's scan result) together with the token range it banked.
+// Records module `m`'s imports and exports, from the cached scan when there is one. The rows are
+// shared with the cache and carry the table index, so a key committed twice is scanned twice.
 function modScanCached(m: i32, key: string, src: string): i32 {
-  const ci = modCacheLookup(key, src)
-  if ci < 0 {
-    // The key's own slot, if it has one, is now stale: its source is not this one and
-    // no later lookup can ask for it again. Released before the fresh scan banks.
-    const stale = modCacheSlotOfKey(key)
-    if stale >= 0 { modCacheDrop(stale) }
+  const kept = if modKeyIx[key] == m { modCacheLookup(key, src) } else { null }
+  const file = kept ?? modScan(key, src)
+  modCache[key] = file
+  for r in file.imports {
+    r.mod = m
+    imps.push(r)
   }
-  if ci >= 0 {
-    let ii = modCacheImpOff[ci]
-    while ii < modCacheImpEnd[ci] {
-      impMod.push(m)
-      impSpec.push(modCacheImpSpec[ii])
-      impKey.push(modCacheImpKey[ii])
-      impName.push(modCacheImpName[ii])
-      impLocal.push(modCacheImpLocal[ii])
-      impNameLine.push(modCacheImpNameLine[ii])
-      impNameCol.push(modCacheImpNameCol[ii])
-      impSpecLine.push(modCacheImpSpecLine[ii])
-      impSpecCol.push(modCacheImpSpecCol[ii])
-      impSpecEnd.push(modCacheImpSpecEnd[ii])
-      impSpecChar.push(modCacheImpSpecChar[ii])
-      ii = ii + 1
-    }
-    let ri = modCacheReOff[ci]
-    while ri < modCacheReEnd[ci] {
-      reExpMod.push(m)
-      reExpPublic.push(modCacheRePublic[ri])
-      reExpLocal.push(modCacheReLocal[ri])
-      reExpNameLine.push(modCacheReNameLine[ri])
-      reExpNameCol.push(modCacheReNameCol[ri])
-      reExpKwLine.push(modCacheReKwLine[ri])
-      reExpKwCol.push(modCacheReKwCol[ri])
-      reExpKey.push(modCacheReKey[ri])
-      ri = ri + 1
-    }
-    let ei = modCacheExpOff[ci]
-    while ei < modCacheExpEnd[ci] {
-      expMod.push(m)
-      expName.push(modCacheExpName[ei])
-      expDeclLine.push(modCacheExpDeclLine[ei])
-      expDeclCol.push(modCacheExpDeclCol[ei])
-      expKwLine.push(modCacheExpKwLine[ei])
-      expKwCol.push(modCacheExpKwCol[ei])
-      ei = ei + 1
-    }
-    return 0
+  for r in file.exports {
+    r.mod = m
+    exps.push(r)
   }
-  const impBefore = impSpec.length
-  const reBefore = reExpPublic.length
-  const expBefore = expName.length
-  modScan(m, src)
-  modCacheSlots[key] = modCacheKeys.length
-  modCacheKeys.push(key)
-  modCacheSrcs.push(src)
-  modCacheImpOff.push(modCacheImpSpec.length)
-  let ci2 = impBefore
-  while ci2 < impSpec.length {
-    modCacheImpSpec.push(impSpec[ci2])
-    modCacheImpKey.push(impKey[ci2])
-    modCacheImpName.push(impName[ci2])
-    modCacheImpLocal.push(impLocal[ci2])
-    modCacheImpNameLine.push(impNameLine[ci2])
-    modCacheImpNameCol.push(impNameCol[ci2])
-    modCacheImpSpecLine.push(impSpecLine[ci2])
-    modCacheImpSpecCol.push(impSpecCol[ci2])
-    modCacheImpSpecEnd.push(impSpecEnd[ci2])
-    modCacheImpSpecChar.push(impSpecChar[ci2])
-    ci2 = ci2 + 1
+  for r in file.reExports {
+    r.mod = m
+    reExps.push(r)
   }
-  modCacheImpEnd.push(modCacheImpSpec.length)
-  modCacheReOff.push(modCacheRePublic.length)
-  let cr = reBefore
-  while cr < reExpPublic.length {
-    modCacheRePublic.push(reExpPublic[cr])
-    modCacheReLocal.push(reExpLocal[cr])
-    modCacheReNameLine.push(reExpNameLine[cr])
-    modCacheReNameCol.push(reExpNameCol[cr])
-    modCacheReKwLine.push(reExpKwLine[cr])
-    modCacheReKwCol.push(reExpKwCol[cr])
-    modCacheReKey.push(reExpKey[cr])
-    cr = cr + 1
-  }
-  modCacheReEnd.push(modCacheRePublic.length)
-  modCacheExpOff.push(modCacheExpName.length)
-  let ce = expBefore
-  while ce < expName.length {
-    modCacheExpName.push(expName[ce])
-    modCacheExpDeclLine.push(expDeclLine[ce])
-    modCacheExpDeclCol.push(expDeclCol[ce])
-    modCacheExpKwLine.push(expKwLine[ce])
-    modCacheExpKwCol.push(expKwCol[ce])
-    ce = ce + 1
-  }
-  modCacheExpEnd.push(modCacheExpName.length)
-  modCacheTokArr.push(modScanToks)
-  modCacheTokN.push(modScanTokN)
-  if modScanTokN > 0 { modCacheTokLive = modCacheTokLive + modScanTokN }
-  const none: Tok[] = []
-  modScanToks = none
-  modCacheDocOff.push(modScanDocOff)
-  modCacheDocEnd.push(modScanDocEnd)
-  modCacheBound()
   return 0
 }
-// `vcLoadToks` for module `m` through the per-instance cache: on a hit, re-pushes
-// the cached token objects (only a clean tokenization is cached); on a miss, tokenizes
-// and banks the stream if it produced no lex diags. The miss covers a module the scan
-// skipped or one whose lex diags made it unbankable.
+// `vcLoadToks` for module `m` through the cache. A module whose lex left diagnostics is lexed
+// again, which raises them.
 function vcLoadToksMod(m: i32): i32 {
   entryTree = null
-  const ci = modCacheLookup(modKeys[m], modSrcs[m])
-  if ci >= 0 && modCacheTokN[ci] >= 0 {
-    const cached = modCacheTokArr[ci]
-    const dst = P.toks
-    const n = cached.length
-    const skip = if m < depSkip.length { depSkip[m] } else { [] }
-    let sk = 0
-    let ti = 0
-    while ti < n {
-      if sk < skip.length && ti == skip[sk] {
-        ti = skip[sk + 1]
-        sk = sk + 2
-      } else {
-        dst.push(cached[ti])
-        ti = ti + 1
-      }
+  const file = modCacheLookup(modKeys[m], modSrcs[m])
+  const cached = if file != null { file.toks } else { null }
+  if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
+  const dst = P.toks
+  const n = cached.length
+  const skip = if m < depSkip.length { depSkip[m] } else { [] }
+  let sk = 0
+  let ti = 0
+  while ti < n {
+    if sk < skip.length && ti == skip[sk] {
+      ti = skip[sk + 1]
+      sk = sk + 2
+    } else {
+      dst.push(cached[ti])
+      ti = ti + 1
     }
-    // The docs ride the same slot: a replay that restored the tokens alone would answer
-    // every doc query about this module with nothing at all.
-    const docs: DocLine[] = []
-    let di = modCacheDocOff[ci]
-    while di >= 0 && di < modCacheDocEnd[ci] {
-      docs.push({ docAt: modCacheDocLine[di], docText: modCacheDocText[di] })
-      di = di + 1
-    }
-    docLinesSet(m, docs)
-    return tokStreamLen()
   }
-  const tokBefore = tokStreamLen()
-  const diagBefore = P.diags.length
-  vcLoadToks(modSrcs[m], m)
-  if ci >= 0 && P.diags.length == diagBefore {
-    const banked: Tok[] = []
-    let ti2 = tokBefore
-    while ti2 < tokStreamLen() {
-      banked.push(P.toks[ti2])
-      ti2 = ti2 + 1
-    }
-    modCacheTokArr[ci] = banked
-    modCacheTokN[ci] = banked.length
-    modCacheTokLive = modCacheTokLive + banked.length
-    modCacheDocOff[ci] = modCacheDocLine.length
-    for doc in docLinesOf(m) {
-      modCacheDocLine.push(doc.docAt)
-      modCacheDocText.push(doc.docText)
-    }
-    modCacheDocEnd[ci] = modCacheDocLine.length
-  }
+  docLinesSet(m, file.docs)
   return tokStreamLen()
 }
 export function modPendingCount(): i32 { return modPending.length }
@@ -3620,43 +3281,43 @@ export function modPendingKeyAt(i: i32): string { return modPending[i] }
 // (`imp*`/`exp*`), exposed as accessors. After committing the graph, the host reads
 // each import specifier's local alias, exported name, and resolved key, and each
 // module's exports with position. Disk crawl and dedup stay host-side.
-export function impCount(): i32 { return impMod.length }
-export function impModAt(i: i32): i32 { return impMod[i] }
-export function impLocalLen(i: i32): i32 { return impLocal[i].length }
-export function impLocalCharAt(i: i32, j: i32): i32 { return impLocal[i][j] }
-export function impNameLen(i: i32): i32 { return impName[i].length }
-export function impNameCharAt(i: i32, j: i32): i32 { return impName[i][j] }
-export function impKeyLen(i: i32): i32 { return impKey[i].length }
-export function impKeyCharAt(i: i32, j: i32): i32 { return impKey[i][j] }
+export function impCount(): i32 { return imps.length }
+export function impModAt(i: i32): i32 { return imps[i].mod }
+export function impLocalLen(i: i32): i32 { return imps[i].local.length }
+export function impLocalCharAt(i: i32, j: i32): i32 { return imps[i].local[j] }
+export function impNameLen(i: i32): i32 { return imps[i].name.length }
+export function impNameCharAt(i: i32, j: i32): i32 { return imps[i].name[j] }
+export function impKeyLen(i: i32): i32 { return imps[i].key.length }
+export function impKeyCharAt(i: i32, j: i32): i32 { return imps[i].key[j] }
 
-export function expCount(): i32 { return expMod.length }
-export function expModAt(i: i32): i32 { return expMod[i] }
-export function expNameLen(i: i32): i32 { return expName[i].length }
-export function expNameCharAt(i: i32, j: i32): i32 { return expName[i][j] }
-export function expDeclLineAt(i: i32): i32 { return expDeclLine[i] }
-export function expDeclColAt(i: i32): i32 { return expDeclCol[i] }
-export function expKwLineAt(i: i32): i32 { return expKwLine[i] }
-export function expKwColAt(i: i32): i32 { return expKwCol[i] }
+export function expCount(): i32 { return exps.length }
+export function expModAt(i: i32): i32 { return exps[i].mod }
+export function expNameLen(i: i32): i32 { return exps[i].name.length }
+export function expNameCharAt(i: i32, j: i32): i32 { return exps[i].name[j] }
+export function expDeclLineAt(i: i32): i32 { return exps[i].line }
+export function expDeclColAt(i: i32): i32 { return exps[i].col }
+export function expKwLineAt(i: i32): i32 { return exps[i].kwLine }
+export function expKwColAt(i: i32): i32 { return exps[i].kwCol }
 
 // The `exp*` twins for a re-export. A second table rather than rows folded into
-// `exp*`, because `expName` also means "declared with the keyword here" — the
+// `exps`, because a row there also means "declared with the keyword here" — the
 // emitter's alias pass and the UFCS candidate registry both read it that way, and
 // `reExpKey*` is the origin a reader needs to tell the two apart.
-export function reExpCount(): i32 { return reExpMod.length }
-export function reExpModAt(i: i32): i32 { return reExpMod[i] }
-export function reExpNameLen(i: i32): i32 { return reExpPublic[i].length }
+export function reExpCount(): i32 { return reExps.length }
+export function reExpModAt(i: i32): i32 { return reExps[i].mod }
+export function reExpNameLen(i: i32): i32 { return reExps[i].name.length }
 export function reExpNameCharAt(i: i32, j: i32): i32 {
-  return reExpPublic[i][j]
+  return reExps[i].name[j]
 }
-export function reExpDeclLineAt(i: i32): i32 { return reExpNameLine[i] }
-export function reExpDeclColAt(i: i32): i32 { return reExpNameCol[i] }
-export function reExpKwLineAt(i: i32): i32 { return reExpKwLine[i] }
-export function reExpKwColAt(i: i32): i32 { return reExpKwCol[i] }
-export function reExpKeyLen(i: i32): i32 { return reExpKey[i].length }
-export function reExpKeyCharAt(i: i32, j: i32): i32 { return reExpKey[i][j] }
+export function reExpDeclLineAt(i: i32): i32 { return reExps[i].line }
+export function reExpDeclColAt(i: i32): i32 { return reExps[i].col }
+export function reExpKwLineAt(i: i32): i32 { return reExps[i].kwLine }
+export function reExpKwColAt(i: i32): i32 { return reExps[i].kwCol }
+export function reExpKeyLen(i: i32): i32 { return reExps[i].key.length }
+export function reExpKeyCharAt(i: i32, j: i32): i32 { return reExps[i].key[j] }
 
 // The committed modules' KEYS, by table index — lets the host map an import's
-// resolved key to the module that owns a matching export (`impKey` ↔ `expMod`).
+// resolved key to the module that owns a matching export (`ImportRow.key` ↔ `ExportRow.mod`).
 export function modKeyCount(): i32 { return modKeys.length }
 export function modKeyAtLen(m: i32): i32 { return modKeys[m].length }
 export function modKeyAtCharAt(m: i32, j: i32): i32 { return modKeys[m][j] }
@@ -4144,39 +3805,33 @@ function modAbsoluteFix(spec: string, fromKey: string): string {
 // each import records one entry per specifier, each exported declaration records a
 // name. A clean tokenization is banked and `vcLoadToksMod` replays it instead.
 
-// One `export`-marked declaration recorded for module `m`. The declared NAME token sits at
+// One `export`-marked declaration recorded for `file`. The declared NAME token sits at
 // `i + dOff + 1`, and the `export` keyword's own span is the target of the redundant-export
 // hint (an export used locally but imported nowhere).
 function modExportRecord(
-  m: i32,
+  file: ModFile,
   name: string,
   nameLine: i32,
   nameCol: i32,
   kwLine: i32,
   kwCol: i32,
 ) {
-  expMod.push(m)
-  expName.push(name)
-  expDeclLine.push(nameLine)
-  expDeclCol.push(nameCol)
-  expKwLine.push(kwLine)
-  expKwCol.push(kwCol)
+  file.exports.push(
+    { mod: -1, name, line: nameLine, col: nameCol, kwLine, kwCol },
+  )
   return 0
 }
 
-// How far past `export` its declaration keyword sits, given the next two tokens: 2 past a
-// `flat` before `type`, or an `extern` before `function`/`let`/`const`; else 1. `more` says
-// a token follows the second, so a declared name can exist.
-function modExportDeclOff(
-  k1: TokKind,
-  t1: string,
-  k2: TokKind,
-  more: boolean,
-): i32 {
-  const flat = k1 == "IDENT" && t1 == "flat" && k2 == "TYPE"
+// The token after the declaration keyword of the `export` at `toks[at]`, past a `flat` before
+// `type` or an `extern` before `function`/`let`/`const`; -1 when it exports no declaration.
+function modExportDeclName(toks: Tok[], at: i32): i32 {
+  if at + 2 >= toks.length { return -1 }
+  const k1 = toks[at + 1].kind
+  const k2 = toks[at + 2].kind
+  const flat = k1 == "IDENT" && toks[at + 1].text == "flat" && k2 == "TYPE"
   const ext = k1 == "EXTERN" && k2 != "TYPE" && modExportDeclKind(k2)
-  if more && (flat || ext) { return 2 }
-  return 1
+  const kw = if at + 3 < toks.length && (flat || ext) { at + 2 } else { at + 1 }
+  return if modExportDeclKind(toks[kw].kind) { kw + 1 } else { -1 }
 }
 
 // The brace depth change token kind `k` makes: +1 for `{`, -1 for `}`, else 0.
@@ -4199,55 +3854,32 @@ export function modExportNamesOf(src: string): string[] | null {
   const out: string[] = []
   const r = tokenize(src)
   if r.diags.length > 0 { return null }
-  const toks = r.tokens
   let depth = 0
-  let i = 0
-  while i < toks.length {
-    const k = toks[i].kind
-    depth = depth + modBraceStep(k)
-    if k == "EXPORT" && depth == 0 && i + 2 < toks.length {
-      const dOff = modExportDeclOff(
-        toks[i + 1].kind,
-        toks[i + 1].text,
-        toks[i + 2].kind,
-        i + 3 < toks.length,
-      )
-      if i + dOff + 1 < toks.length && modExportDeclKind(toks[i + dOff].kind) {
-        out.push(toks[i + dOff + 1].text)
-      }
-    }
-    i = i + 1
+  for t, i in r.tokens {
+    depth = depth + modBraceStep(t.kind)
+    const at = if t.kind == "EXPORT" && depth == 0 { modExportDeclName(r.tokens, i) } else { -1 }
+    if at >= 0 { out.push(r.tokens[at].text) }
   }
   return out
 }
 
-function modScan(m: i32, src: string): i32 {
+function modScan(key: string, src: string): ModFile {
   const r = tokenize(src)
   const toks = r.tokens
-  modScanTokN = -1
-  modScanDocOff = -1
-  modScanDocEnd = -1
-  if r.diags.length == 0 {
-    modScanToks = toks
-    modScanTokN = toks.length
-    // This lex is the only one most modules get, so the `///` rows are banked here on the
-    // same gate the tokens are — see `modCacheDocOff`.
-    modScanDocOff = modCacheDocLine.length
-    let dc = 0
-    while dc < r.comments.length {
-      const cm = r.comments[dc]
-      if cm.doc && !cm.trailing {
-        modCacheDocLine.push(cm.line)
-        modCacheDocText.push(cm.text)
-      }
-      dc = dc + 1
-    }
-    modScanDocEnd = modCacheDocLine.length
+  const clean = r.diags.length == 0
+  const file: ModFile = {
+    key,
+    src,
+    imports: [],
+    exports: [],
+    reExports: [],
+    toks: if clean { toks } else { null },
+    docs: if clean { docLinesIn(r.comments) } else { [] },
   }
   let depth = 0
   let sawTplHole = false
   let wantHome = 0
-  const homeScan = !modKeyIsStd(modKeys[m])
+  const homeScan = !modKeyIsStd(key)
   let i = 0
   while i < toks.length {
     const k = toks[i].kind
@@ -4269,37 +3901,24 @@ function modScan(m: i32, src: string): i32 {
       depth = depth - 1
       i = i + 1
     } else if k == "IMPORT" && depth == 0 {
-      i = modScanImport(m, toks, i)
+      i = modScanClause(file, toks, i)
     } else if k == "EXPORT" && depth == 0 {
+      const at = modExportDeclName(toks, i)
       if i + 1 < toks.length && toks[i + 1].kind == "LBRACE" {
-        i = modScanReExport(m, toks, i)
-      } else if i + 2 < toks.length {
-        // `export flat type N = { … }` puts a contextual keyword between `export`
-        // and the declaration keyword, so the declared name is one token further
-        // along. This token-level scanner runs before any parse, so it must
-        // recognize the `flat`/`type` pair itself, the same guard the parser uses.
-        const dOff = modExportDeclOff(
-          toks[i + 1].kind,
-          toks[i + 1].text,
-          toks[i + 2].kind,
-          i + 3 < toks.length,
-        )
-        const dk = toks[i + dOff].kind
-        if modExportDeclKind(dk) && toks[i + dOff + 1].kind == "LBRACE" {
-          modExportPattern(m, toks, i + dOff + 1, toks[i].line, toks[i].col)
-        } else if modExportDeclKind(dk) {
-          const dnt = toks[i + dOff + 1]
+        i = modScanClause(file, toks, i)
+      } else {
+        if at >= 0 && toks[at].kind == "LBRACE" {
+          modExportPattern(file, toks, at, toks[i].line, toks[i].col)
+        } else if at >= 0 {
           modExportRecord(
-            m,
-            dnt.text,
-            dnt.line,
-            dnt.col,
+            file,
+            toks[at].text,
+            toks[at].line,
+            toks[at].col,
             toks[i].line,
             toks[i].col,
           )
         }
-        i = i + 1
-      } else {
         i = i + 1
       }
     } else {
@@ -4308,39 +3927,32 @@ function modScan(m: i32, src: string): i32 {
   }
   // ── the injected import ────────────────────────────────────────────────────
   // A module holding a template hole gets a `std:fmt` dependency it never wrote,
-  // the same row shape a bare import pushes but with `impName`/`impLocal` both
-  // empty — the no-pollution mechanism. Every `imp*` column is still pushed.
-  if sawTplHole && modKeys[m] != TPL_RENDER_MODULE {
-    impMod.push(m)
-    impSpec.push(TPL_RENDER_MODULE)
-    impKey.push(TPL_RENDER_MODULE)
-    impName.push("")
-    impLocal.push("")
-    impNameLine.push(1)
-    impNameCol.push(0)
-    impSpecLine.push(1)
-    impSpecCol.push(0)
-    impSpecEnd.push(0)
-    impSpecChar.push(0)
+  // the same row a bare import records, with `name` and `local` both empty — the
+  // no-pollution mechanism.
+  if sawTplHole && key != TPL_RENDER_MODULE {
+    modInjectEdge(file, TPL_RENDER_MODULE, 1)
   }
   // A built-in head's std home module, when a `.f(` spelling names one of its `self`-exports: the
   // same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
   const sureHome = if wantHome == 0 { 0 } else { homeSureMask(toks) }
   for spec, h in HOME_SPECS {
     const line = if (sureHome & (1 << h)) != 0 { HOME_SURE_LINE } else { HOME_EDGE_LINE }
-    if (wantHome & (1 << h)) != 0 { modInjectEdge(m, spec, line) }
+    if (wantHome & (1 << h)) != 0 { modInjectEdge(file, spec, line) }
   }
-  return 0
+  return file
 }
 
 // `modCompile`, again with the home edges followed or not after a wrong first guess, or with the
 // dependencies whole when a diagnostic's near name may be one of the functions left out.
 function modCompileNear(emit: i32): i32 {
   depWhole = false
-  homeOn = i32ListHas(impSpecLine, HOME_SURE_LINE)
-  for key, i in impKey {
+  homeOn = false
+  for r in imps {
+    if r.specLine == HOME_SURE_LINE { homeOn = true }
+  }
+  for r in imps {
     // A host that brought no such module compiles without it.
-    if !impWritten(i) && modIndexOfKey(key) < 0 { homeOn = false }
+    if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
   }
   homeKept = false
   let rc = modCompile(emit)
@@ -4372,8 +3984,10 @@ function modHomeIx(key: string): i32 {
 // call spelled can only be a home method, by what its module declares.
 const HOME_EDGE_LINE = -7
 const HOME_SURE_LINE = -8
-// Whether import row `i` stands in the source.
-function impWritten(i: i32): boolean { return impSpecLine[i] > HOME_EDGE_LINE }
+// Whether import row `r` stands in the source.
+function impWritten(r: ImportRow): boolean {
+  return r.specLine > HOME_EDGE_LINE
+}
 // `modCompile`'s answer when a diagnostic may owe its near name to a function left out.
 const DEP_RERUN = 97
 let depWhole = false
@@ -4435,10 +4049,10 @@ function homeSureMask(toks: Tok[]): i32 {
 // The home modules only a home edge names, bit `k` for `HOME_SPECS[k]`.
 function homeOnlyMask(): i32 {
   let only = 0
-  for key, i in impKey {
-    const m = if impWritten(i) { -1 } else { modIndexOfKey(key) }
+  for r in imps {
+    const m = if impWritten(r) { -1 } else { modIndexOfKey(r.key) }
     if m >= 0 && !depWritten[m] {
-      only = only | (1 << strListIndexOf(HOME_SPECS, key))
+      only = only | (1 << strListIndexOf(HOME_SPECS, r.key))
     }
   }
   return only
@@ -4458,26 +4072,30 @@ function depNamesOwed(): boolean {
   return T.diags.length > 0 && nearNameAmong(depSkipNames, modHeld)
 }
 
-// Module `m` may need `key` with no name imported: an edge no source line writes.
-function modInjectEdge(m: i32, key: string, line: i32) {
-  impMod.push(m)
-  impSpec.push(key)
-  impKey.push(key)
-  impName.push("")
-  impLocal.push("")
-  impNameLine.push(1)
-  impNameCol.push(0)
-  impSpecLine.push(line)
-  impSpecCol.push(0)
-  impSpecEnd.push(0)
-  impSpecChar.push(0)
+// `file` may need `key` with no name imported: an edge no source line writes.
+function modInjectEdge(file: ModFile, key: string, line: i32) {
+  file.imports.push(
+    {
+      mod: -1,
+      spec: key,
+      key,
+      name: "",
+      local: "",
+      line: 1,
+      col: 0,
+      specLine: line,
+      specCol: 0,
+      specEnd: 0,
+      specKind: SPEC_STRING,
+    },
+  )
   return 0
 }
 
 // `export const { a, b: n } = v` from the `{` at `at`: each name the pattern binds (`n`, not the
-// field `b`) is an export of module `m`, as `export const n = …` would be (statements.md S2.6).
+// field `b`) is an export of `file`, as `export const n = …` would be (statements.md S2.6).
 function modExportPattern(
-  m: i32,
+  file: ModFile,
   toks: Tok[],
   at: i32,
   kwLine: i32,
@@ -4493,7 +4111,7 @@ function modExportPattern(
         nt = j + 2
       }
       modExportRecord(
-        m,
+        file,
         toks[nt].text,
         toks[nt].line,
         toks[nt].col,
@@ -4508,248 +4126,56 @@ function modExportPattern(
   return 0
 }
 
-// `modScan`'s import arm, from the `import` keyword at `kw`: one `import { a as b, … } from
-// "spec"` row per specifier (`as` honored), or one row with empty names for a specifier-less
-// import. Returns the token index past the path string.
-function modScanImport(m: i32, toks: Tok[], kw: i32): i32 {
-  let i = kw
-  const kwLine = toks[i].line
-  const kwCol = toks[i].col
-  i = i + 1
-  const names: string[] = []
-  const locals: string[] = []
-  const nameLines: i32[] = []
-  const nameCols: i32[] = []
-  if i < toks.length {
-    if toks[i].kind == "LBRACE" {
-      i = i + 1
-      let going = true
-      while going && i < toks.length {
-        const ck = toks[i].kind
-        if ck == "RBRACE" {
-          i = i + 1
-          going = false
-        } else {
-          if ck == "IDENT" {
-            const nm = toks[i].text
-            let loc = nm
-            nameLines.push(toks[i].line)
-            nameCols.push(toks[i].col)
-            if i + 2 < toks.length {
-              if (
-                toks[i + 1].kind == "IDENT"
-                && toks[i + 1].text == "as"
-                && toks[i + 2].kind == "IDENT"
-              ) {
-                loc = toks[i + 2].text
-                i = i + 2
-              }
-            }
-            names.push(nm)
-            locals.push(loc)
-          }
-          i = i + 1
-        }
-      }
+// `modScan`'s arm for an `import` or an `export { … }` whose keyword is `toks[kw]`: one import row
+// per name, or one with empty names for a clause that lists none. A re-exported name is also
+// recorded under its public name. Returns the token index past the clause.
+function modScanClause(file: ModFile, toks: Tok[], kw: i32): i32 {
+  const c = readModClause(toks, kw, true)
+  const reExport = toks[kw].kind == "EXPORT"
+  const at = toks[if c.pathAt >= 0 { c.pathAt } else { kw }]
+  const spec = if c.pathAt < 0 {
+    if reExport && !c.from { SPEC_NO_FROM } else { SPEC_ABSENT }
+  } else if at.kind == "CHAR" {
+    SPEC_CHAR
+  } else {
+    SPEC_STRING
+  }
+  const key = if spec == SPEC_STRING { modResolveSpecifier(c.path, file.key) } else { "" }
+  const rows = if c.names.length == 0 && !reExport { [kw] } else { c.names }
+  for row, n in rows {
+    const named = row != kw
+    const local = if named { toks[c.locals[n]] } else { toks[kw] }
+    file.imports.push(
+      {
+        mod: -1,
+        spec: c.path,
+        key,
+        name: if named { toks[row].text } else { "" },
+        local: if named { local.text } else { "" },
+        line: toks[row].line,
+        col: toks[row].col,
+        specLine: at.line,
+        specCol: at.col,
+        specEnd: at.col + (if c.pathAt >= 0 { at.text.length } else { 0 }),
+        specKind: spec,
+      },
+    )
+    if reExport {
+      file.reExports.push(
+        {
+          mod: -1,
+          name: local.text,
+          local: local.text,
+          key,
+          line: local.line,
+          col: local.col,
+          kwLine: toks[kw].line,
+          kwCol: toks[kw].col,
+        },
+      )
     }
   }
-  // Forwards to the path string (the `from` keyword rides as an ident), then
-  // strips its surrounding quotes. Bounded exactly as `parseImport` bounds its
-  // own walk (a newline, semi, or statement-start keyword ends it) — unbounded,
-  // a mis-lexed single-quoted specifier would adopt the next string in the file.
-  let spec = ""
-  let specLine = kwLine
-  let specCol = kwCol
-  let specEnd = kwCol
-  let specChar = SPEC_ABSENT
-  let scanning = true
-  while scanning && i < toks.length {
-    const sk = toks[i].kind
-    if sk == "STRING" {
-      spec = toks[i].text
-      specLine = toks[i].line
-      specCol = toks[i].col
-      specEnd = toks[i].col + toks[i].text.length
-      specChar = SPEC_STRING
-      if spec.length >= 2 {
-        if spec[0] == '"' && spec[spec.length - 1] == '"' {
-          spec = spec.slice(1, spec.length - 1)
-        }
-      }
-      i = i + 1
-      scanning = false
-    } else if sk == "CHAR" {
-      // A char literal in the specifier slot. Recorded, not skipped: it is not
-      // a resolvable key, and the reader needs to be told THAT rather than
-      // that the import has no specifier at all. `spec` carries the RAW
-      // lexeme, which is what `importSpecCharMsg` re-quotes.
-      spec = toks[i].text
-      specLine = toks[i].line
-      specCol = toks[i].col
-      specEnd = toks[i].col + toks[i].text.length
-      specChar = SPEC_CHAR
-      i = i + 1
-      scanning = false
-    } else if sk == "EOF" || sk == "NEWLINE" || sk == "SEMI" {
-      scanning = false
-    } else if isStmtKeyword(sk) {
-      scanning = false
-    } else {
-      i = i + 1
-    }
-  }
-  let key = ""
-  if specChar == SPEC_STRING { key = modResolveSpecifier(spec, modKeys[m]) }
-  let n = 0
-  while n < names.length {
-    impMod.push(m)
-    impSpec.push(spec)
-    impKey.push(key)
-    impName.push(names[n])
-    impLocal.push(locals[n])
-    impNameLine.push(nameLines[n])
-    impNameCol.push(nameCols[n])
-    impSpecLine.push(specLine)
-    impSpecCol.push(specCol)
-    impSpecEnd.push(specEnd)
-    impSpecChar.push(specChar)
-    n = n + 1
-  }
-  if names.length == 0 {
-    impMod.push(m)
-    impSpec.push(spec)
-    impKey.push(key)
-    impName.push("")
-    impLocal.push("")
-    impNameLine.push(kwLine)
-    impNameCol.push(kwCol)
-    impSpecLine.push(specLine)
-    impSpecCol.push(specCol)
-    impSpecEnd.push(specEnd)
-    impSpecChar.push(specChar)
-  }
-  return i
-}
-
-// `modScan`'s re-export arm, from the `export` before `{` at `kw`: scanned like an import's
-// name list, and each entry is also recorded as a public re-export under its local binding
-// (the `as` alias, else the name). Returns the token index past the path string.
-function modScanReExport(m: i32, toks: Tok[], kw: i32): i32 {
-  let i = kw
-  const rkwLine = toks[i].line
-  const rkwCol = toks[i].col
-  i = i + 2 // past EXPORT and LBRACE
-  const rnames: string[] = []
-  const rlocals: string[] = []
-  const rnameLines: i32[] = []
-  const rnameCols: i32[] = []
-  // The PUBLIC token's own span (the `as` alias when there is one), which the
-  // editor surface underlines. Separate from `rnameLines`/`rnameCols` — those
-  // anchor the import row, whose name is the SOURCE half of an alias.
-  const rpubLines: i32[] = []
-  const rpubCols: i32[] = []
-  let rgoing = true
-  while rgoing && i < toks.length {
-    const ck = toks[i].kind
-    if ck == "RBRACE" {
-      i = i + 1
-      rgoing = false
-    } else {
-      if ck == "IDENT" {
-        const nm = toks[i].text
-        let loc = nm
-        rnameLines.push(toks[i].line)
-        rnameCols.push(toks[i].col)
-        let pubLine = toks[i].line
-        let pubCol = toks[i].col
-        if i + 2 < toks.length {
-          if (
-            toks[i + 1].kind == "IDENT"
-            && toks[i + 1].text == "as"
-            && toks[i + 2].kind == "IDENT"
-          ) {
-            loc = toks[i + 2].text
-            pubLine = toks[i + 2].line
-            pubCol = toks[i + 2].col
-            i = i + 2
-          }
-        }
-        rpubLines.push(pubLine)
-        rpubCols.push(pubCol)
-        rnames.push(nm)
-        rlocals.push(loc)
-      }
-      i = i + 1
-    }
-  }
-  // BOUNDED and CHAR-aware for the same reasons the import arm above is —
-  // `export { a } from 'dep'` stole the next string literal too.
-  let rspec = ""
-  let rspecLine = rkwLine
-  let rspecCol = rkwCol
-  let rspecEnd = rkwCol
-  let rspecChar = SPEC_NO_FROM
-  let rscan = true
-  while rscan && i < toks.length {
-    const sk = toks[i].kind
-    if sk == "STRING" {
-      rspec = toks[i].text
-      rspecLine = toks[i].line
-      rspecCol = toks[i].col
-      rspecEnd = toks[i].col + toks[i].text.length
-      rspecChar = SPEC_STRING
-      if rspec.length >= 2 {
-        if rspec[0] == '"' && rspec[rspec.length - 1] == '"' {
-          rspec = rspec.slice(1, rspec.length - 1)
-        }
-      }
-      i = i + 1
-      rscan = false
-    } else if sk == "CHAR" {
-      rspec = toks[i].text
-      rspecLine = toks[i].line
-      rspecCol = toks[i].col
-      rspecEnd = toks[i].col + toks[i].text.length
-      rspecChar = SPEC_CHAR
-      i = i + 1
-      rscan = false
-    } else if sk == "EOF" || sk == "NEWLINE" || sk == "SEMI" {
-      rscan = false
-    } else if isStmtKeyword(sk) {
-      rscan = false
-    } else {
-      if sk == "IDENT" && toks[i].text == "from" { rspecChar = SPEC_ABSENT }
-      i = i + 1
-    }
-  }
-  let rkey = ""
-  if rspecChar == SPEC_STRING { rkey = modResolveSpecifier(rspec, modKeys[m]) }
-  let rn = 0
-  while rn < rnames.length {
-    // Pull the symbol (an import edge) so the merge binds it and the host fetches `spec`.
-    impMod.push(m)
-    impSpec.push(rspec)
-    impKey.push(rkey)
-    impName.push(rnames[rn])
-    impLocal.push(rlocals[rn])
-    impNameLine.push(rnameLines[rn])
-    impNameCol.push(rnameCols[rn])
-    impSpecLine.push(rspecLine)
-    impSpecCol.push(rspecCol)
-    impSpecEnd.push(rspecEnd)
-    impSpecChar.push(rspecChar)
-    // Record the PUBLIC re-export (its merged target is resolved in `modCompile`).
-    reExpMod.push(m)
-    reExpPublic.push(rlocals[rn])
-    reExpLocal.push(rlocals[rn])
-    reExpNameLine.push(rpubLines[rn])
-    reExpNameCol.push(rpubCols[rn])
-    reExpKwLine.push(rkwLine)
-    reExpKwCol.push(rkwCol)
-    reExpKey.push(rkey)
-    rn = rn + 1
-  }
-  return i
+  return c.end
 }
 
 // ── where a template hole's renderer comes from ───────────────────────────────
@@ -4763,8 +4189,8 @@ function modIndexOfKey(key: string): i32 { return modKeyIx[key] ?? -1 }
 // grow until `modReset`, so only the imports since the last call are read, and a key once
 // resolved leaves the list for good.
 function modRecomputePending(): i32 {
-  while modPendScanned < impKey.length {
-    const k = impKey[modPendScanned]
+  while modPendScanned < imps.length {
+    const k = imps[modPendScanned].key
     if k != "" && modPendSeen[k] == null {
       modPendSeen[k] = 1
       if k == INTR_KEY && modIndexOfKey(k) < 0 {
@@ -4816,24 +4242,22 @@ function modDiagSpan(
 function modExportListNoFromMsg(m: i32, name: string, pub: string): string {
   let head = "`export { " + name + " }`"
   if pub != name { head = "`export { " + name + " as " + pub + " }`" }
-  let j = 0
-  while j < impMod.length {
+  for r in imps {
     if (
-      impMod[j] == m
-      && impLocal[j] == name
-      && impName[j] != ""
-      && impSpecChar[j] == SPEC_STRING
+      r.mod == m
+      && r.local == name
+      && r.name != ""
+      && r.specKind == SPEC_STRING
     ) {
-      let src = impName[j]
+      let src = r.name
       if src != pub { src = src + " as " + pub }
       return head
         + " names an imported binding; re-export it with `export { "
         + src
         + " } from \""
-        + impSpec[j]
+        + r.spec
         + "\"`"
     }
-    j = j + 1
   }
   return head
     + " has no `from` — an export list only re-exports another module's names; to export `"
@@ -4841,33 +4265,36 @@ function modExportListNoFromMsg(m: i32, name: string, pub: string): string {
     + "` from this module, write `export` on its declaration"
 }
 // Whether `name` is part of module `m`'s public surface — the union of two tables:
-// `expName` for a plain `export` declaration, `reExpPublic` for a re-export. Kept
-// separate rather than merged, since `expName` also means "declared with the
+// `exps` for a plain `export` declaration, `reExps` for a re-export. Kept
+// separate rather than merged, since an `exps` row also means "declared with the
 // keyword here" for go-to-definition. Visibility is the union, provenance is not.
 function modExportsHas(m: i32, name: string): boolean {
-  // A re-export publishes its PUBLIC name (`reExpPublic` — the `as` alias, else the
+  // A re-export publishes its PUBLIC name (the `as` alias, else the
   // source name), so `export { a as b } from "dep"` surfaces `b` and NOT `a`.
   if modDeclExports(m, name) { return true }
   for r in expReRowsOf(name) {
-    if reExpMod[r] == m { return true }
+    if r.mod == m { return true }
   }
   return false
 }
-// Whether module `m` declares `name` with the `export` keyword (an `expName` row).
+// Whether module `m` declares `name` with the `export` keyword (an `exps` row).
 function modDeclExports(m: i32, name: string) {
   if m >= 0 && m < modKeys.length && modKeys[m] == INTR_KEY {
     return intrOfExport(name) != ""
   }
-  while expOwnRead < expMod.length {
-    strMapListPush(expOwnBy, expName[expOwnRead], expMod[expOwnRead])
+  while expOwnRead < exps.length {
+    strMapListPush(expOwnBy, exps[expOwnRead].name, exps[expOwnRead].mod)
     expOwnRead = expOwnRead + 1
   }
   return i32ListHas(expOwnBy[name] ?? [], m)
 }
-// The `reExp*` rows publishing `name`, ascending, with `expReRowsBy` brought up to every row.
-function expReRowsOf(name: string): i32[] {
-  while expReRead < reExpMod.length {
-    strMapListPush(expReRowsBy, reExpPublic[expReRead], expReRead)
+// The `reExps` rows publishing `name`, in order, with `expReRowsBy` brought up to every row.
+function expReRowsOf(name: string): ReExportRow[] {
+  while expReRead < reExps.length {
+    const x = reExps[expReRead]
+    const rows = expReRowsBy[x.name] ?? []
+    if rows.length == 0 { expReRowsBy[x.name] = rows }
+    rows.push(x)
     expReRead = expReRead + 1
   }
   return expReRowsBy[name] ?? []
@@ -4969,7 +4396,7 @@ export function stdExportsText(): string {
     }
     si = si + 1
   }
-  let exps = ""
+  let lines = ""
   let recvs = ""
   const rowMod: i32[] = []
   const rowName: string[] = []
@@ -4978,10 +4405,9 @@ export function stdExportsText(): string {
     const spec = modKeys[mm]
     const occ: {[string]: i32} = Map()
     const seen: string[] = []
-    let e = 0
-    while e < expMod.length {
-      if expMod[e] == mm {
-        const n = expName[e]
+    for x in exps {
+      if x.mod == mm {
+        const n = x.name
         const ts = modImportTargets(mm, n)
         const k = occ[n] ?? 0
         occ[n] = k + 1
@@ -4993,7 +4419,7 @@ export function stdExportsText(): string {
             && (vals.has(t) || isNumIntrinsicName(t))
           ) {
             seen.push(n)
-            exps = exps + "exp\t" + spec + "\t" + n + "\n"
+            lines = lines + "exp\t" + spec + "\t" + n + "\n"
           }
           const tail = stdRecvRowOf(t)
           if tail != "" {
@@ -5004,14 +4430,12 @@ export function stdExportsText(): string {
           }
         }
       }
-      e = e + 1
     }
   }
   for mm in mods {
-    let r = 0
-    while r < reExpMod.length {
-      if reExpMod[r] == mm {
-        const o = modExportOrigin(mm, reExpPublic[r])
+    for x in reExps {
+      if x.mod == mm {
+        const o = modExportOrigin(mm, x.name)
         // A re-exported numeric intrinsic (`std:math`'s `sqrt`) is a number's method: its row is
         // the intrinsic's own (`stdRecvRowOf`).
         const intr = if modKeys[o.oMod] == INTR_KEY { intrOfExport(o.oName) } else { "" }
@@ -5019,19 +4443,19 @@ export function stdExportsText(): string {
         if intrTail != "" {
           recvs = recvs
             + "recv\t"
-            + reExpPublic[r]
+            + x.name
             + "\t"
             + modKeys[mm]
             + "\t"
             + intrTail
             + "\n"
-        } else if o.oName != reExpPublic[r] {
+        } else if o.oName != x.name {
           let j = 0
           while j < rowMod.length {
             if rowMod[j] == o.oMod && rowName[j] == o.oName {
               recvs = recvs
                 + "recv\t"
-                + reExpPublic[r]
+                + x.name
                 + "\t"
                 + modKeys[mm]
                 + "\t"
@@ -5042,10 +4466,9 @@ export function stdExportsText(): string {
           }
         }
       }
-      r = r + 1
     }
   }
-  return exps + recvs
+  return lines + recvs
 }
 
 type ModOrigin = { oMod: i32, oName: string }
@@ -5056,28 +4479,16 @@ function modExportOrigin(m: i32, name: string): ModOrigin {
   while hops < MOD_DEPTH_MAX {
     let nextMod = -1
     let nextName = ""
-    const rows = expReRowsOf(cn)
-    let k = 0
-    while k < rows.length && nextMod < 0 {
-      const r = rows[k]
-      if reExpMod[r] == cm {
-        let ii = 0
-        while ii < impMod.length && nextMod < 0 {
-          if (
-            impMod[ii] == cm
-            && impLocal[ii] == reExpLocal[r]
-            && impName[ii] != ""
-          ) {
-            const dd = modIndexOfKey(impKey[ii])
-            if dd >= 0 {
-              nextMod = dd
-              nextName = impName[ii]
-            }
+    for x in expReRowsOf(cn) {
+      if nextMod < 0 && x.mod == cm {
+        for r in imps {
+          if r.mod == cm && r.local == x.local && r.name != "" {
+            nextMod = modIndexOfKey(r.key)
+            nextName = r.name
+            if nextMod >= 0 { break }
           }
-          ii = ii + 1
         }
       }
-      k = k + 1
     }
     if nextMod < 0 { return { oMod: cm, oName: cn } }
     cm = nextMod
@@ -5109,10 +4520,10 @@ function modReachBy(home: boolean): boolean[] {
     out.push(false)
     edges.push([])
   }
-  for key, k in impKey {
-    const d = modIndexOfKey(key)
-    const on = if home { all || depWritten[impMod[k]] || !impReExports(k) } else { impWritten(k) }
-    if d >= 0 && on { edges[impMod[k]].push(d) }
+  for r in imps {
+    const d = modIndexOfKey(r.key)
+    const on = if home { all || depWritten[r.mod] || !impReExports(r) } else { impWritten(r) }
+    if d >= 0 && on { edges[r.mod].push(d) }
   }
   const work = [0]
   while work.length > 0 {
@@ -5125,15 +4536,11 @@ function modReachBy(home: boolean): boolean[] {
   return out
 }
 
-// Whether import row `k` is one name of an `export { … } from` list whose module is a std home.
-function impReExports(k: i32): boolean {
-  if !strListHas(HOME_SPECS, impKey[k]) { return false }
-  for m, r in reExpMod {
-    if m == impMod[k]
-      && reExpKey[r] == impKey[k]
-      && reExpLocal[r] == impLocal[k] {
-      return true
-    }
+// Whether import row `r` is one name of an `export { … } from` list whose module is a std home.
+function impReExports(r: ImportRow): boolean {
+  if !strListHas(HOME_SPECS, r.key) { return false }
+  for x in reExps {
+    if x.mod == r.mod && x.key == r.key && x.local == r.local { return true }
   }
   return false
 }
@@ -5145,47 +4552,46 @@ function impReExports(k: i32): boolean {
 const MOD_DEPTH_MAX = 256
 function modVisit(m: i32, depth: i32): i32 {
   modState[m] = 1
-  let i = 0
-  while i < impMod.length {
-    if impMod[i] == m {
-      const spec = impSpec[i]
-      const key = impKey[i]
+  for r in imps {
+    if r.mod == m {
+      const spec = r.spec
+      const key = r.key
       if key == "" {
         // Texts mirror the host's `loadProgram` — keep them aligned. Spec-shaped
         // problems anchor at the specifier STRING token of THIS import.
-        if impSpecChar[i] == SPEC_CHAR {
+        if r.specKind == SPEC_CHAR {
           // A CHAR literal where the specifier belongs — the parser's sentence,
           // shared (`importSpecCharMsg`), because the two scanners must agree.
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             importSpecCharMsg(spec),
           )
-        } else if impSpecChar[i] == SPEC_NO_FROM {
+        } else if r.specKind == SPEC_NO_FROM {
           modDiagSpan(
             m,
-            impNameLine[i],
-            impNameCol[i],
-            impNameCol[i] + impName[i].length,
-            modExportListNoFromMsg(m, impName[i], impLocal[i]),
+            r.line,
+            r.col,
+            r.col + r.name.length,
+            modExportListNoFromMsg(m, r.name, r.local),
           )
-        } else if impSpecChar[i] == SPEC_ABSENT {
+        } else if r.specKind == SPEC_ABSENT {
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             "missing module path — write `from \"./util\"` or `from \"std:math\"` after the name list",
           )
         } else {
           // The resolver decided the refusal; this renders it at the specifier.
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             modResolve(spec, modKeys[m]).why,
           )
         }
@@ -5196,25 +4602,25 @@ function modVisit(m: i32, depth: i32): i32 {
         } else if d < 0 {
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             "Cannot resolve import \"" + spec + "\" (no module \"" + key + "\")",
           )
         } else if modFound[d] == 0 {
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             "Cannot resolve import \"" + spec + "\" (no module \"" + key + "\")",
           )
         } else if modState[d] == 1 {
           modDiagSpan(
             m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
+            r.specLine,
+            r.specCol,
+            r.specEnd,
             "Import cycle detected through \""
               + spec
               + "\" (module \""
@@ -5226,9 +4632,9 @@ function modVisit(m: i32, depth: i32): i32 {
             if depth >= MOD_DEPTH_MAX {
               modDiagSpan(
                 m,
-                impSpecLine[i],
-                impSpecCol[i],
-                impSpecEnd[i],
+                r.specLine,
+                r.specCol,
+                r.specEnd,
                 "Import chain exceeds the maximum depth ("
                   + i32ToStr(MOD_DEPTH_MAX)
                   + ") at \""
@@ -5241,26 +4647,25 @@ function modVisit(m: i32, depth: i32): i32 {
               modVisit(d, depth + 1)
             }
           }
-          if impName[i] != "" {
-            if !modExportsHas(d, impName[i]) {
+          if r.name != "" {
+            if !modExportsHas(d, r.name) {
               // A name-shaped problem anchors at the imported NAME token.
               modDiag(
                 m,
-                impNameLine[i],
-                impNameCol[i],
+                r.line,
+                r.col,
                 "\""
-                  + impName[i]
+                  + r.name
                   + "\" is not exported by \""
                   + spec
                   + "\""
-                  + modNotExportedNote(m, d, impName[i], spec),
+                  + modNotExportedNote(m, d, r.name, spec),
               )
             }
           }
         }
       }
     }
-    i = i + 1
   }
   modState[m] = 2
   modOrder.push(m)
@@ -5303,29 +4708,21 @@ function modMissingImportIndex() {
   const wKey: string[] = []
   const wSpec: string[] = []
   const wLocal: string[] = []
-  let wi = 0
-  while wi < impMod.length {
-    if impWritten(wi) {
-      wMod.push(impMod[wi])
-      wKey.push(impKey[wi])
-      wSpec.push(impSpec[wi])
-      wLocal.push(impLocal[wi])
+  for r in imps {
+    if impWritten(r) {
+      wMod.push(r.mod)
+      wKey.push(r.key)
+      wSpec.push(r.spec)
+      wLocal.push(r.local)
     }
-    wi = wi + 1
   }
   mimpBegin(modKeys, wMod, wKey, wSpec, wLocal)
-  let e = 0
-  while e < expMod.length {
-    mimpAddExport(expName[e], expMod[e])
-    e = e + 1
-  }
-  let r = 0
-  while r < reExpMod.length {
-    const origin = modIndexOfKey(reExpKey[r])
-    if origin < 0 || !modExportsHas(origin, reExpPublic[r]) {
-      mimpAddExport(reExpPublic[r], reExpMod[r])
+  for x in exps { mimpAddExport(x.name, x.mod) }
+  for x in reExps {
+    const origin = modIndexOfKey(x.key)
+    if origin < 0 || !modExportsHas(origin, x.name) {
+      mimpAddExport(x.name, x.mod)
     }
-    r = r + 1
   }
   return 0
 }
@@ -5474,29 +4871,20 @@ function modRewriteAll(roots: i32[]) {
 function modResolveRootReExports() {
   reExpName = []
   reExpTarget = []
-  let re = 0
-  while re < reExpMod.length {
-    const rm = reExpMod[re]
-    const rloc = reExpLocal[re]
-    let ii2 = 0
-    // A dependency's re-export (`rm != 0`) publishes to its importers, not to the ABI:
-    // start the scan already `done` so its row contributes no alias.
-    let done = true
-    if rm == 0 { done = false }
-    while ii2 < impMod.length && !done {
-      if impMod[ii2] == rm && impLocal[ii2] == rloc && impName[ii2] != "" {
-        const dd = modIndexOfKey(impKey[ii2])
+  for x in reExps {
+    // A dependency's re-export publishes to its importers, not to the ABI.
+    if x.mod != 0 { continue }
+    for r in imps {
+      if r.mod == 0 && r.local == x.local && r.name != "" {
+        const dd = modIndexOfKey(r.key)
         if dd >= 0 {
-          reExpName.push(reExpPublic[re])
-          // NOT `impName[ii2]$mdd`: `dd` may itself only RE-EXPORT the name, in
-          // which case that target names nothing. Chase to the declaring module.
-          reExpTarget.push(modMergedTargetOf(dd, impName[ii2]))
+          reExpName.push(x.name)
+          // `dd` may itself only RE-EXPORT the name, so the target is the declaring module's.
+          reExpTarget.push(modMergedTargetOf(dd, r.name))
         }
-        done = true
+        break
       }
-      ii2 = ii2 + 1
     }
-    re = re + 1
   }
 }
 
@@ -5510,22 +4898,20 @@ function modAliasRootExports() {
     rexSeen[reExpName[rsi]] = true
     rsi = rsi + 1
   }
-  let rex = 0
-  while rex < expMod.length {
-    if expMod[rex] == 0 && !rexSeen.has(expName[rex]) {
+  for x in exps {
+    if x.mod == 0 && !rexSeen.has(x.name) {
       // An exported EXTERN publishes to VL importers and not to the wasm ABI: there is no
       // local function to forward to, so an alias row would name a target the merge never
       // defines. Its own import entry is what a host sees.
       if (
-        externLinkOf(expName[rex] + modSuffixOf(0)) < 0
-        && externGlobalLinkOfName(expName[rex] + modSuffixOf(0)) < 0
+        externLinkOf(x.name + modSuffixOf(0)) < 0
+        && externGlobalLinkOfName(x.name + modSuffixOf(0)) < 0
       ) {
-        rexSeen[expName[rex]] = true
-        reExpName.push(expName[rex])
-        reExpTarget.push(expName[rex] + modSuffixOf(0))
+        rexSeen[x.name] = true
+        reExpName.push(x.name)
+        reExpTarget.push(x.name + modSuffixOf(0))
       }
     }
-    rex = rex + 1
   }
 }
 
@@ -5562,7 +4948,7 @@ function modCompile(emit: i32): i32 {
   const roots = modParseAll()
   depSkip = []
   // A rerun reads the scanned streams again.
-  if modOneShot != 0 && (homeKept || homeOnlyMask() == 0) { modCacheClear() }
+  if modOneShot != 0 && (homeKept || homeOnlyMask() == 0) { modCache = Map() }
   // The same stage-1 rule the single-source paths use, so a file does not lose
   // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
   // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
@@ -5664,8 +5050,9 @@ let depSkipNames: string[] = []
 
 // Module `m`'s tokens: the scan's when it kept them.
 function modTokens(m: i32): Tok[] {
-  const ci = modCacheLookup(modKeys[m], modSrcs[m])
-  return if ci >= 0 && modCacheTokN[ci] >= 0 { modCacheTokArr[ci] } else { tokenize(modSrcs[m]).tokens }
+  const file = modCacheLookup(modKeys[m], modSrcs[m])
+  const kept = if file != null { file.toks } else { null }
+  return kept ?? tokenize(modSrcs[m]).tokens
 }
 
 // Clears `depMods` for each dependency read whole, and lists the others with their streams. One is
@@ -5678,9 +5065,9 @@ function depOpenDrop(
 ) {
   const edges: i32[][] = []
   for _ in modKeys { edges.push([]) }
-  for key, k in impKey {
-    const im = modIndexOfKey(key)
-    if im >= 0 { edges[impMod[k]].push(im) }
+  for r in imps {
+    const im = modIndexOfKey(r.key)
+    if im >= 0 { edges[r.mod].push(im) }
   }
   // Each module's stream, scanned only for a dependency and for what one imports.
   const whole: {[i32]: boolean} = Map()
@@ -5691,10 +5078,10 @@ function depOpenDrop(
   while o >= 0 {
     const m = modOrder[o]
     if depMods[m] || met.has(m) {
-      const ci = modCacheLookup(modKeys[m], modSrcs[m])
+      const file = modCacheLookup(modKeys[m], modSrcs[m])
       const s = depStream(modTokens(m))
       all[m] = s
-      if ci >= 0 && modCacheTokN[ci] < 0 || !depFixed(s, lets) {
+      if file != null && file.toks == null || !depFixed(s, lets) {
         whole[m] = true
       }
       for im in edges[m] { met[im] = true }
@@ -5737,15 +5124,12 @@ function lazyReach() {
   }
   // Only an import from a dependency or a re-exporting module can name a dependency's function.
   const reExp: {[i32]: boolean} = Map()
-  for rm in reExpMod { reExp[rm] = true }
-  for key, k in impKey {
-    const im = modIndexOfKey(key)
-    if im >= 0 && impName[k] != "" && !depMods[impMod[k]] {
-      if reExp.has(im) {
-        depSpelled[modExportOrigin(im, impName[k]).oName] = true
-      } else if depMods[im] {
-        depSpelled[impName[k]] = true
-      }
+  for x in reExps { reExp[x.mod] = true }
+  for r in imps {
+    const im = modIndexOfKey(r.key)
+    if im >= 0 && r.name != "" && !depMods[r.mod] {
+      if reExp.has(im) { depSpelled[modExportOrigin(im, r.name).oName] = true }
+      else if depMods[im] { depSpelled[r.name] = true }
     }
   }
   if depWhole { return }
@@ -5894,13 +5278,13 @@ function modCheckReservedDecls(root: i32): i32 {
   }
   return 0
 }
-// Whether import row `ii` binds a `vl:intrinsics` export under its own `__name__` spelling, which
+// Whether import row `r` binds a `vl:intrinsics` export under its own `__name__` spelling, which
 // the merge maps to the ambient intrinsic itself, so it hides no call.
-function modImportIsIntrinsic(ii: i32): boolean {
-  const d = modIndexOfKey(impKey[ii])
-  if d < 0 || !modExportsHas(d, impName[ii]) { return false }
-  const o = modExportOrigin(d, impName[ii])
-  return modKeys[o.oMod] == INTR_KEY && impLocal[ii] == o.oName
+function modImportIsIntrinsic(r: ImportRow): boolean {
+  const d = modIndexOfKey(r.key)
+  if d < 0 || !modExportsHas(d, r.name) { return false }
+  const o = modExportOrigin(d, r.name)
+  return modKeys[o.oMod] == INTR_KEY && r.local == o.oName
 }
 
 // An import's local binding (an `import` or a re-export, aliased or not) may not take
@@ -5908,22 +5292,20 @@ function modImportIsIntrinsic(ii: i32): boolean {
 // in the module would silently reach the import. Anchored at the local's own token, found in
 // the module's token range `[t0, t1)` by the position `modScan` recorded for the source name.
 function modCheckReservedImports(m: i32, root: i32, t0: i32, t1: i32): i32 {
-  for ii in modImpRowsOf(m) {
-    const local = impLocal[ii]
-    if impName[ii] != ""
+  for r in modImpRowsOf(m) {
+    const local = r.local
+    if r.name != ""
       && declNameRefusal(local) != ""
-      && !modImportIsIntrinsic(ii) {
+      && !modImportIsIntrinsic(r) {
       let tk = -1
       let t = t0
       while t < t1 && tk < 0 {
         const tok = t
-        if tokLine(tok) == impNameLine[ii] && tokCol(tok) == impNameCol[ii] {
-          tk = t
-        }
+        if tokLine(tok) == r.line && tokCol(tok) == r.col { tk = t }
         t = t + 1
       }
       // The alias follows `as`, two tokens on; the bare form binds the name token itself.
-      if tk >= 0 && local != impName[ii] {
+      if tk >= 0 && local != r.name {
         if tk + 2 < t1 && tokText(tk + 2) == local {
           tk = tk + 2
         } else {
@@ -5935,22 +5317,20 @@ function modCheckReservedImports(m: i32, root: i32, t0: i32, t1: i32): i32 {
   }
   return 0
 }
-// Each module's rows of the `imp*` tables, ascending, built once per `modCompile` before the
+// Each module's rows of `imps`, ascending, built once per `modCompile` before the
 // per-module passes, so each walks its own imports rather than every module's.
-let modImpRows: i32[][] = []
+let modImpRows: ImportRow[][] = []
 function modImpRowsBuild(): i32 {
   modImpRows = []
   for _ in modKeys { modImpRows.push([]) }
-  let k = 0
-  while k < impMod.length {
-    const m = impMod[k]
-    if m >= 0 && m < modImpRows.length { modImpRows[m].push(k) }
-    k = k + 1
+  for r in imps {
+    const m = r.mod
+    if m >= 0 && m < modImpRows.length { modImpRows[m].push(r) }
   }
   return 0
 }
 // Module `m`'s import rows, or none for an index outside the table.
-function modImpRowsOf(m: i32): i32[] {
+function modImpRowsOf(m: i32): ImportRow[] {
   if m < 0 || m >= modImpRows.length { return [] }
   return modImpRows[m]
 }
@@ -6043,8 +5423,8 @@ function modBuildRename(m: i32, root: i32): i32 {
   modRenameClear()
   const impLocals: string[] = []
   const rows = modImpRowsOf(m)
-  for ii in rows {
-    if impLocal[ii] != "" { impLocals.push(impLocal[ii]) }
+  for row in rows {
+    if row.local != "" { impLocals.push(row.local) }
   }
   const suffix = modSuffixOf(m)
   const r = nodeAt(root)
@@ -6109,15 +5489,15 @@ function modBuildRename(m: i32, root: i32): i32 {
     }
     xd = xd + 1
   }
-  for ij in rows {
-    if impLocal[ij] != "" {
-      const dd = modIndexOfKey(impKey[ij])
+  for row in rows {
+    if row.local != "" {
+      const dd = modIndexOfKey(row.key)
       // The dep may only RE-EXPORT this name rather than declare it, so the
-      // target is the chased declaration, not the flat `impName[ij]$mdd` (which
+      // target is the chased declaration, not the flat `row.name$mdd` (which
       // would rewrite every reference onto a name the merge never defines).
       if dd >= 0 {
-        for tg in modImportTargets(dd, impName[ij]) {
-          modRenamePush(impLocal[ij], tg)
+        for tg in modImportTargets(dd, row.name) {
+          modRenamePush(row.local, tg)
         }
       }
     }
@@ -6202,12 +5582,10 @@ function modNoteUfcsImportCand(m: i32, base: string, mangled: string): i32 {
 // `modUfcsSpecFromEntry`'s first branch and the not-imported "add to the existing import" phrasing,
 // so the two never disagree about it.
 function modKeyIsEntryImported(key: string): boolean {
-  let i = 0
-  while i < impMod.length {
-    if impMod[i] == 0 && impKey[i] == key && impSpec[i] != "" && impWritten(i) {
+  for r in imps {
+    if r.mod == 0 && r.key == key && r.spec != "" && impWritten(r) {
       return true
     }
-    i = i + 1
   }
   return false
 }
@@ -6217,12 +5595,8 @@ function modKeyIsEntryImported(key: string): boolean {
 // the entry does not import falls through to "" rather than risk a wrong computed path.
 function modUfcsSpecFromEntry(m: i32): string {
   const key = modKeys[m]
-  let i = 0
-  while i < impMod.length {
-    if impMod[i] == 0 && impKey[i] == key && impSpec[i] != "" {
-      return impSpec[i]
-    }
-    i = i + 1
+  for r in imps {
+    if r.mod == 0 && r.key == key && r.spec != "" { return r.spec }
   }
   if modIsStdSpec(key) { return key }
   return ""
@@ -6266,19 +5640,17 @@ function modCandsOf(name: string): string[] {
   }
   return out
 }
-// The import row through which module `m` binds `name` to `target`, or -1 (its own).
-function modOvImpRow(m: i32, name: string, target: string): i32 {
-  let ii = 0
-  while ii < impMod.length {
-    if impMod[ii] == m && impLocal[ii] == name && impName[ii] != "" {
-      const dd = modIndexOfKey(impKey[ii])
-      if dd >= 0 && strListHas(modImportTargets(dd, impName[ii]), target) {
-        return ii
+// The import row through which module `m` binds `name` to `target`, or null (its own).
+function modOvImpRow(m: i32, name: string, target: string): ImportRow | null {
+  for r in imps {
+    if r.mod == m && r.local == name && r.name != "" {
+      const dd = modIndexOfKey(r.key)
+      if dd >= 0 && strListHas(modImportTargets(dd, r.name), target) {
+        return r
       }
     }
-    ii = ii + 1
   }
-  return -1
+  return null
 }
 // Banks every name module `m`'s live rename map binds to two or more targets as a set.
 // Whether the set may stand is `modCheckOverloads`' question, asked after the rewrite.
@@ -6295,8 +5667,8 @@ function modNoteOverloads(m: i32): i32 {
       if cands.length > 1 {
         const specs: string[] = []
         for c in cands {
-          const ii = modOvImpRow(m, nm, c)
-          if ii >= 0 { specs.push(impSpec[ii]) } else { specs.push("") }
+          const from = modOvImpRow(m, nm, c)
+          if from != null { specs.push(from.spec) } else { specs.push("") }
         }
         ovSetAdd(m, nm, cands, specs)
       }
@@ -6525,8 +5897,8 @@ function modOvSiteTok(
   cand: string,
   decls: {[string]: i32},
 ): i32 {
-  const ii = modOvImpRow(m, name, cand)
-  if ii >= 0 { return modTokAt(m, impNameLine[ii], impNameCol[ii]) }
+  const from = modOvImpRow(m, name, cand)
+  if from != null { return modTokAt(m, from.line, from.col) }
   const d = decls[cand] ?? -1
   if d >= 0 { return declNameTokOf(d) }
   return -1
@@ -6575,25 +5947,24 @@ function modCheckOverloads(roots: i32[]): i32 {
     modOvCheckSet(row, tyDecls, fnDecls, decls)
     row = row + 1
   }
-  let re = 0
-  while re < reExpMod.length && !modOvSingle {
-    const rr = ovSetOf(reExpMod[re], reExpLocal[re])
+  for x in reExps {
+    if modOvSingle { break }
+    const rr = ovSetOf(x.mod, x.local)
     if rr >= 0 && !ovSetRows()[rr].refused {
       P.diags.push(
         {
           msg: "`export { "
-            + reExpPublic[re]
+            + x.name
             + " } from` cannot re-export `"
-            + reExpLocal[re]
+            + x.local
             + "`: here it names "
             + ovCandsText(rr)
             + ", and a module exports one function per name — "
-            + ovReExpFix(rr, reExpLocal[re]),
-          at: modTokAt(reExpMod[re], reExpNameLine[re], reExpNameCol[re]),
+            + ovReExpFix(rr, x.local),
+          at: modTokAt(x.mod, x.line, x.col),
         },
       )
     }
-    re = re + 1
   }
   let u = 0
   while u < modOvUseIx.length {
