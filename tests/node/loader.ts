@@ -12,6 +12,7 @@
 //   6. `std:io`'s writes on the line sinks: call order, partial lines, flush on return and throw.
 //   7. `std:io`'s reads from the `stdin` option: lines then the rest in order, bytes kept, and
 //      the end of input when it is not given.
+//   8. A leading byte order mark is kept in every text the loader decodes.
 //
 // @test-timing native
 
@@ -19,7 +20,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { defaultExterns, load, VlLoadError } from "../../runtime/loader.js";
+import { defaultExterns, load, printImports, VlLoadError } from "../../runtime/loader.js";
 import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
 
 const KINDS = `
@@ -178,6 +179,35 @@ if a is string[] { print(a[0] + a[1]) }
     }),
   });
   assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
+});
+
+test("loader: a leading byte order mark is kept in a line, a trap's reason and a returned string", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { stderr, writeLine } from "std:io"
+export function marked(s: string): string { return "\\u{feff}" + s }
+print("\\u{feff}a")
+stderr.writeLine("\\u{feff}b")
+`);
+  const lines: string[] = [];
+  const push = (l: string) => lines.push(l);
+  const vl = await load(bytes, { print: push, stderr: push });
+  lines.push(vl.exports.marked("\u{feff}c"));
+  const by = printImports(push, push);
+  for (const flush of ["__print_str_flush__", "__trap_flush__"]) {
+    for (const b of new TextEncoder().encode("\u{feff}d")) by.__print_char__(b);
+    by[flush]();
+  }
+  assertEq(
+    lines,
+    ["\u{feff}a", "\u{feff}b", "\u{feff}\u{feff}c", "\u{feff}d", "\u{feff}d"],
+    "each text as the program wrote it",
+  );
+});
+
+test("loader: entropyU64 never hands out a word twice across its pool's refills", () => {
+  const words = Array.from({ length: 5000 }, () => defaultExterns.entropyU64());
+  assertEq(new Set(words).size, words.length, "distinct words");
+  assertEq(words.some((w) => w < 0n) && words.some((w) => w > 0n), true, "the whole i64 range");
 });
 
 test("loader: std:io reads the `stdin` option in order, keeps its bytes, and is at its end without it", { skip: SKIP }, async () => {
