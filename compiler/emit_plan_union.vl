@@ -429,9 +429,10 @@ import { litTyOfExpr } from "./check_match_desugar"
 import {
   assignable,
   isArmSetKind,
-  tyFitKind,
+  tyFitsAsStored,
   writeMemberTy,
 } from "./check_relate_core"
+import { typeFitsApart, typeHeldAtField } from "./check_type_test"
 import { instFitReadsAt, instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
@@ -457,7 +458,7 @@ import {
 import { cexLitPeel, isFloatLitExpr, numUnionMembersOf } from "./check_num_lits"
 import { canonUnionMemberTysOf } from "./check_program"
 import { testsNonNull } from "./nul_fn_test"
-import { tyIsTpJoinUnion } from "./check_tp_join"
+import { tyIsLooseTpUnion } from "./check_tp_join"
 import {
   mapTwinUnionMember,
   tyIsNulLitUnionNiche,
@@ -480,6 +481,7 @@ import {
   numLitUnionBaseName,
   numLitUnionBaseTy,
   oneListUnionRender,
+  oneStrLitSpelling,
   softenLitTy,
   tyArrayElemIx,
   tyAt,
@@ -489,7 +491,6 @@ import {
   tyHasHole,
   tyIsLitUnion,
   tyIsLitUnionOrLit,
-  tyIsOneStrLit,
   tyIsPrimIx,
   tyIsRecord,
   tyLitMemberTexts,
@@ -501,7 +502,7 @@ import {
 } from "./check_types"
 import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
-import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
+import { nodeUnwidenedTyOf } from "./check_wide_lits"
 import {
   cpsToUtf8,
   decodeStr,
@@ -633,7 +634,6 @@ import {
   tyHasTyVar,
   tyIntLitWideTexts,
   tyIsNumericBox,
-  tyIsUnionShaped,
   tyMapValOf,
   tyNumLitMemberTexts,
   tyUnionCovers,
@@ -1856,13 +1856,15 @@ function listAcrossIsPlanned(isIx: i32, nd: IsExpr, fnIx: i32): boolean {
   const tags: i32[] = []
   const fits: i32[] = []
   const slotsAt: i32[][] = []
-  return listIsAcrossRepsPlan(
-    nd.isObj,
-    isVarTyIxOf(isIx),
-    fnIx,
-    tags,
-    fits,
-    slotsAt,
+  const chk = isVarTyIxOf(isIx)
+  if listIsAcrossRepsPlan(nd.isObj, chk, fnIx, tags, fits, slotsAt) {
+    return true
+  }
+  return exprUnion(nd.isObj, fnIx)
+    && typeFitsApart(
+    nodeTyAt(unwrapParen(nd.isObj), fnIx),
+    isOperandTyAt(isIx, fnIx, -1),
+    chk,
   )
 }
 
@@ -1912,10 +1914,7 @@ function isNoMembershipRecv(isIx: i32, nd: IsExpr, fnIx: i32): boolean {
   const msObj = nodeTyAt(unwrapParen(nd.isObj), fnIx)
   return tyIsLitUnion(isVarTyIxOf(isIx))
     && !unionEqOperandOk(nd.isObj)
-    && msObj >= 0
-    && tyHasTyVar(msObj)
-    && tyIsUnionShaped(msObj)
-    && !tyIsTpJoinUnion(msObj)
+    && tyIsLooseTpUnion(msObj)
 }
 
 // Which arm of `emitMem` reads member `memIx`: `narrowed`, a box receiver narrowed to one
@@ -2011,7 +2010,7 @@ export function listWrapHeapOfKind(k: i32) {
 // Whether `x is chk` answers right for a value of arm `other` boxed under `chk`'s tag: every
 // such value fits `chk`, or the list test reads the elements.
 function armTagTestHolds(chk: i32, other: i32): boolean {
-  if tyFitKind(other, chk) == 1 { return true }
+  if tyFitsAsStored(other, chk) { return true }
   if tyArrayElemIx(chk) < 0 || tyArrayElemIx(other) < 0 { return false }
   if listArmFitAcrossReps(other, chk) != 0 || recListArmFits(other, chk) {
     return true
@@ -3222,10 +3221,8 @@ function staticStrLitLex(ix: i32, fnIx: i32): string {
   if u < 0 { return "" }
   const n = nodeAt(u)
   if n is StrLit { return n.strText }
-  if nodeHasWideStrLit(u) { return quoteLex(nodeWideStrLitText(u)) }
-  const t = nodeTyAt(u, fnIx)
-  if !tyIsOneStrLit(t) { return "" }
-  return quoteLex(tyLitMemberTexts(t)[0])
+  const wide = oneStrLitSpelling(nodeUnwidenedTyOf(u))
+  return if wide != "" { wide } else { oneStrLitSpelling(nodeTyAt(u, fnIx)) }
 }
 
 // Whether two string lexemes (quotes kept) spell the same value — decoded, so an escape and the
@@ -3962,12 +3959,15 @@ export function isTestedTyAt(isIx: i32, fnIx: i32): i32 {
 }
 
 // The type of `is` test `isIx`'s operand in function `fnIx`: an instance holds a number at its
-// argument's type, yet tests it at the declared one (T3.3).
-export function isOperandTyAt(isIx: i32, fnIx: i32): i32 {
+// argument's type, yet tests it at the declared one (T3.3). `but` as `typeHeldAtField` takes it.
+export function isOperandTyAt(isIx: i32, fnIx: i32, but: i32): i32 {
   const n = nodeAt(isIx)
   const d = isObjTyAtClosedOf(isIx)
   if d >= 0 && tyIsNumericBox(d) || !(n is IsExpr) { return d }
-  return nodeTyAt(unwrapParen(n.isObj), fnIx)
+  const o = unwrapParen(n.isObj)
+  const on = if o >= 0 { nodeAt(o) } else { null }
+  const t = nodeTyAt(o, fnIx)
+  return if on is Member { typeHeldAtField(t, nodeTyAt(unwrapParen(on.memObj), fnIx), on.memProp, but) } else { t }
 }
 
 export function isPreArmOf(isIx: i32, fnIx: i32): IsPreArm {
@@ -4001,9 +4001,12 @@ export function isPreArmOf(isIx: i32, fnIx: i32): IsPreArm {
   ) {
     return "tautology"
   }
-  if union && isTestedEveryMember(covOp, tested) { return "covers" }
+  // A read an arm stores apart from its type is not answered by that type.
+  const own = isOperandTyAt(isIx, fnIx, tested) == covOp
+  if own && union && isTestedEveryMember(covOp, tested) { return "covers" }
   if (
-    covOp >= 0
+    own
+    && covOp >= 0
     && !isUnionOfTy(covOp)
     && !union
     && tyUnionCovers(tested, covOp)
@@ -4052,7 +4055,7 @@ export function isDecidedPlanOf(isIx: i32, fnIx: i32): IsDecided {
       d
     }
     "covers" | "fits" => {
-      const d: IsDecided = { idArm: arm, idEval: true, idBit: 1 }
+      const d: IsDecided = { idArm: arm, idEval: !exprEffectFree(op), idBit: 1 }
       d
     }
     // An effect-free operand answers a bare constant `staticIsGuard` reads, so the arm it

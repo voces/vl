@@ -2,12 +2,16 @@
 // which members of the value's type belong to the tested type always, never or by their content,
 // and the parts such a content test visits. It reads types alone; `ir_eq.vl:isPlan` maps its
 // answers to tags, heaps and reads.
+import { mkUnionTy } from "./check_union_mint"
 import {
   TT_COVERED,
   TT_NONE,
   TT_PARTLY,
   sameVariantTy,
+  tyArmFit,
   tyTestMemberFit,
+  tyTestMembers,
+  tyTestPartFit,
 } from "./check_relate_core"
 import {
   TY_STR,
@@ -138,6 +142,39 @@ export function typeTest(
   return q
 }
 
+// The type a read of field `f` of record type `recv` holds its value at, `t` its checked type: `t`,
+// and each list or map of an arm that `t` joins into another stored apart, save one whose every
+// value fits `but` (-1 for none).
+export function typeHeldAtField(t: i32, recv: i32, f: string, but: i32): i32 {
+  if t < 0 { return t }
+  const held = tyTestMembers(t)
+  const n = held.length
+  for r in tyTestMembers(recv) {
+    const rt = if r >= 0 { tyAt(r) } else { null }
+    if !(rt is TyObj) { continue }
+    for m in tyTestMembers(objFieldType(rt, f)) {
+      let own = typeKid(m, m) < 0
+        || but >= 0 && tyTestPartFit(m, but) == TT_COVERED
+      for h in held { own = own || tySame(h, m) }
+      if !own { held.push(m) }
+    }
+  }
+  return if held.length == n { t } else { mkUnionTy(held) }
+}
+
+// Whether a value of type `held`, read at type `t`, may be a list or map that fits `chk`, one too,
+// under another box tag than `chk`'s, while no member of `t` is `chk` or `held` holds more than `t`.
+export function typeFitsApart(t: i32, held: i32, chk: i32): boolean {
+  let own = false
+  let other = false
+  for m in tyTestMembers(held) {
+    if typeKid(m, chk) < 0 { continue }
+    if tySame(m, chk) { own = true }
+    else if tyTestMemberFit(m, chk) != TT_NONE { other = true }
+  }
+  return other && (!own || held != t)
+}
+
 // The members of the union of `ts`, each once.
 function typeMembers(ts: i32[]): i32[] {
   const flat: i32[] = []
@@ -165,7 +202,7 @@ function typeLands(m: i32, t: i32): boolean {
 // How member `m` of `all` fits `t`: a number literal at the member it lands on (T3.3), where its
 // type holds the number, else by the checker's relation.
 function typeFit(m: i32, all: i32[], t: i32): i32 {
-  const f = if !typeLands(m, t) { tyTestMemberFit(m, t) } else if m == numLitByValueAmong(all, t) { TT_PARTLY } else { TT_NONE }
+  const f = if !typeLands(m, t) { tyArmFit(m, all, t) } else if m == numLitByValueAmong(all, t) { TT_PARTLY } else { TT_NONE }
   const l = tyAt(t)
   const num = l is TyLit && l.litKind != "str"
   return if f == TT_PARTLY && num && l is TyLit && !typeHolds(m, l.litText) { TT_NONE } else { f }
@@ -189,12 +226,17 @@ function valueFit(m: i32, t: i32): i32 {
   return if typeKid(m, t) >= 0 { TT_PARTLY } else { TT_NONE }
 }
 
-// The element or value type of list or map `m` that `t`, one of its kind and key, tests; else -1.
+// The element or value type of list or map `m` that `t`, one of its kind that takes its keys, tests;
+// else -1.
 function typeKid(m: i32, t: i32): i32 {
+  if m < 0 || t < 0 { return -1 }
   const mt = tyAt(m)
   const tt = tyAt(t)
   if mt is TyArray && tt is TyArray { return tyArrayElemIx(m) }
-  const maps = mt is TyMap && tt is TyMap && tySame(tyKeyOf(mt), tyKeyOf(tt))
+  const maps = mt is TyMap
+    && tt is TyMap
+    && mt.mSet == tt.mSet
+    && tyTestPartFit(tyKeyOf(mt), tyKeyOf(tt)) == TT_COVERED
   return if maps { tyMapValOf(m) } else { -1 }
 }
 
