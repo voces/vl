@@ -1,321 +1,122 @@
-// `vl build --source-map` + `vl addr2line` against a JS engine's trap: a trap's byte offset maps
-// to the LINE that trapped, through -O/-O3 (sunpa SP-010).
-//
-// A `--names` frame reads `pick@2`, the line `pick` is DECLARED on. The build writes a source map
-// v3 beside the module (one generated line, each column a MODULE byte offset), threads it through
-// every `wasm-opt` run, and names it in a `sourceMappingURL` section; `vl addr2line` reads it
-// back. Each case traps a module under Node's V8, takes the `wasm-function[i]:0xOFF` the engine
-// printed, and asks addr2line for the line, so what is pinned is the offset an engine really
-// reports, not one this test computed. The cases that need no trap (no map without the flag, an
-// offset in no function) are `tests/vl/addr2line.test.vl`.
-//
-// Cases: sunpa's witness at every rung, a trap in a multi-value twin, a 300-line function
-// trapping deep inside, a callee inlined at -O3 (binaryen keeps the CALLEE's line, the ideal), a
-// pasted trace on stdin, an unnamed function beside imports, and the `vl-src` fallback. Needs
-// binaryen's `wasm-opt` (`node_modules/.bin`) and skips without it.
-//
-// Run: node --test tests/node/
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+// `vl build --source-map` and `vl addr2line` against a JS engine's trap: the byte offset the engine
+// prints maps to the line that trapped, through -O and -O3. (A `--names` frame reads `pick@2`, the
+// line `pick` is declared on.) Each case traps a module under V8 and asks addr2line about the
+// `wasm-function[i]:0xOFF` in the trace. The cases that need no trap are
+// `tests/vl/addr2line.test.vl`. Needs binaryen's `wasm-opt` (`npm ci`).
+import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { load } from "../../runtime/loader.js";
-import { binaryen, COMPILER, ROOT, SKIP as NO_VL, STD, VL } from "./support/vl.ts";
+import { assertEq, binaryen, COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
 
 const WASM_OPT = binaryen("wasm-opt");
-/** A path spelled as the host prints it: forward slashes on Windows too. */
-const slash = (p: string): string => process.platform === "win32" ? p.replaceAll("\\", "/") : p;
-const SKIP = NO_VL || (WASM_OPT ? false : "no wasm-opt: run `npm ci`");
+const skip = SKIP || (WASM_OPT ? false : "no wasm-opt: run `npm ci`");
 
-// Real paths: the map names its sources relative to itself, which addr2line resolves.
-const DIR = slash(realpathSync(join(ROOT, "tests/fixtures/source-map")));
+/** A real path as the host prints it: the map names its sources relative to itself, which
+ * addr2line resolves, and uses forward slashes on Windows too. */
+const real = (p: string): string =>
+  process.platform === "win32" ? realpathSync(p).replaceAll("\\", "/") : realpathSync(p);
+const DIR = real(join(ROOT, "tests/fixtures/source-map"));
 
-/** Run `vl args` with `stdin` (none when undefined); the exit code and both streams. */
-const run = (args: string[], stdin?: string | Uint8Array, env: Record<string, string> = {}) => {
-  const r = spawnSync(VL, args, {
-    input: stdin,
-    stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    env: { ...process.env, RUST_BACKTRACE: "0", VL_STD: STD, VL_WASM_OPT: WASM_OPT ?? "", ...env },
-    encoding: "utf8",
-  });
-  if (r.error) throw r.error;
-  return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
+const vl = (args: string[], env = {}, input: string | Uint8Array = ""): string => {
+  const { code, out, err } = exec(VL, args, { env: { VL_WASM_OPT: WASM_OPT ?? "", ...env }, input });
+  if (code !== 0) throw new Error(`vl ${args.join(" ")}: exit ${code}\n${out}${err}`);
+  return out;
 };
 
-const build = (src: string, out: string, flags: string[]) => {
-  const r = run(["build", src, "--compiler", COMPILER, "-o", out, ...flags]);
-  if (r.code !== 0) {
-    throw new Error(`vl build ${src} ${flags.join(" ")} failed (rc ${r.code}): ${r.err.trim()}`);
-  }
-};
-
-/** Call `fn(arg)` on the module, which must trap; the engine's stack trace. */
-const trapTrace = async (wasm: string, fn: string, arg: number): Promise<string> => {
+/** Builds `src` into `dir` and traps `fn(arg)`: the module's path and the engine's stack trace. The
+ * module is named after its entry, which is how addr2line finds the entry of one with no map. */
+const trap = async (dir: string, src: string, flags: string[], fn: string, arg: number, env = {}) => {
+  const wasm = `${dir}/${basename(src, ".vl")}.wasm`;
+  vl(["build", src, "--compiler", COMPILER, "-o", wasm, ...flags], env);
   // The module runs unrewritten (`deferStart: false`), so a frame's offset is the built module's.
   const { instance } = await load(new Uint8Array(readFileSync(wasm)), { print: () => {}, deferStart: false });
+  let got: unknown;
   try {
-    const got = (instance.exports[fn] as (n: number) => number)(arg);
-    throw new Error(`${wasm}: ${fn}(${arg}) returned ${got}, want a trap`);
+    got = (instance.exports[fn] as (n: number) => number)(arg);
   } catch (e) {
-    if (!(e instanceof WebAssembly.RuntimeError)) throw e;
-    return e.stack ?? "";
+    if (e instanceof WebAssembly.RuntimeError) return { wasm, trace: e.stack ?? "" };
+    throw e;
   }
+  throw new Error(`${fn}(${arg}) returned ${got}, want a trap`);
 };
 
-/** The first `wasm-function[i]:0xOFF` in a trace — the frame that trapped. */
-const topFrame = (trace: string): string => {
-  const m = trace.match(/wasm-function\[\d+\]:0x[0-9a-f]+/);
-  if (!m) throw new Error(`no wasm frame in the trace:\n${trace}`);
-  return m[0];
-};
+/** The frame that trapped, and what addr2line says of it. */
+const topFrame = (trace: string): string =>
+  trace.match(/wasm-function\[\d+\]:0x[0-9a-f]+/)?.[0] ?? `no wasm frame in ${trace}`;
+const lineOf = (t: { wasm: string; trace: string }): string =>
+  vl(["addr2line", t.wasm, topFrame(t.trace)]).trim();
 
-/** The custom sections' names, in module order. */
-const customSections = (wasm: string): string[] =>
-  sectionNames(new Uint8Array(readFileSync(wasm)));
+const it = (name: string, body: (dir: string) => Promise<void>) =>
+  test(`vl addr2line: ${name}`, { skip }, () => withDir("vl-node-addr2line-", (d) => body(real(d))));
 
-function sectionNames(b: Uint8Array): string[] {
-  const names: string[] = [];
-  let i = 8;
-  const uleb = () => {
-    let v = 0, s = 0;
-    for (;;) {
-      const x = b[i++];
-      v |= (x & 0x7f) << s;
-      s += 7;
-      if (x < 0x80) return v >>> 0;
-    }
-  };
-  while (i < b.length) {
-    const id = b[i++];
-    const n = uleb();
-    const end = i + n;
-    if (id === 0) {
-      const l = uleb();
-      names.push(new TextDecoder().decode(b.subarray(i, i + l)));
-    }
-    i = end;
-  }
-  return names;
-}
+const MAP = "--source-map";
 
-const addr2line = (wasm: string, loc: string) => {
-  const r = run(["addr2line", wasm, loc]);
-  if (r.code !== 0) {
-    throw new Error(`vl addr2line ${wasm} ${loc} failed (rc ${r.code}): ${r.out}${r.err}`);
-  }
-  return r.out.trim();
-};
-
-const expectLine = (got: string, want: string, what: string) => {
-  if (!got.startsWith(want)) {
-    throw new Error(`${what}: want \`${want}…\`, got \`${got}\``);
-  }
-};
-
-// A trap inside a producer whose record the caller only reads: at -O/-O3 the call goes to
-// the multi-value step's twin, and the step moved the code the map names, so the map was
-// made again from the moved rows. The step leaves its output only when it rewrote the
-// module, so the dump's presence is what says there was a twin to trap in.
+// The caller only reads the record `pick` returns, so under -O the call goes to the multi-value
+// step's twin, code that step moved. It dumps its output only when it changed the module.
 for (const flags of [["-O"], ["-O3"], ["-O3", "--names"]]) {
-    test(`vl addr2line: a trap in a multi-value twin keeps its line [${
-      flags.join(" ")
-    }]`, { skip: SKIP }, async () => {
-      const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-      try {
-        const wasm = `${tmp}/record.wasm`;
-        const dump = `${tmp}/step.wasm`;
-        const r = run(
-          ["build", `${DIR}/record.vl`, "--compiler", COMPILER, "-o", wasm, ...flags, "--source-map"],
-          undefined,
-          { VL_OPT_MV_DUMP: dump },
-        );
-        if (r.code !== 0) throw new Error(`build: ${r.err}`);
-        if (!existsSync(dump)) {
-          throw new Error(
-            "the multi-value step changed nothing: no twin to trap in",
-          );
-        }
-        const frame = topFrame(await trapTrace(wasm, "pick", 7));
-        expectLine(
-          addr2line(wasm, frame),
-          `${DIR}/record.vl:4:`,
-          frame,
-        );
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
+  it(`a trap in a multi-value twin keeps its line [${flags.join(" ")}]`, async (dir) => {
+    const dump = `${dir}/step.wasm`;
+    const t = await trap(dir, `${DIR}/record.vl`, [...flags, MAP], "pick", 7, { VL_OPT_MV_DUMP: dump });
+    assertEq(existsSync(dump), true, "CONTROL: the multi-value step made a twin");
+    assertEq(lineOf(t).split(":").slice(0, -1).join(":"), `${DIR}/record.vl:4`, "the trap's line");
   });
 }
 
 for (const flags of [[], ["-O"], ["-O3"], ["--names"], ["-O3", "--names"]]) {
-    test(`vl addr2line: sunpa's witness traps on line 5 [${
-      flags.join(" ") || "plain"
-    }]`, { skip: SKIP }, async () => {
-      const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-      try {
-        const wasm = `${tmp}/pick.wasm`;
-        build(`${DIR}/pick.vl`, wasm, [...flags, "--source-map"]);
-        const sections = customSections(wasm);
-        if (!sections.includes("sourceMappingURL")) {
-          throw new Error(
-            `no sourceMappingURL section; sections: ${sections.join(", ")}`,
-          );
-        }
-        if (sections.includes("name") !== flags.includes("--names")) {
-          throw new Error(
-            `a name section exactly when --names is given; got ${
-              sections.join(", ")
-            }`,
-          );
-        }
-        const frame = topFrame(await trapTrace(wasm, "pick", 7));
-        const got = addr2line(wasm, frame);
-        expectLine(got, `${DIR}/pick.vl:5:14`, `${frame}`);
-        // An unnamed function gets no label (see the imports case).
-        const want = flags.includes("--names") ? "  in `pick`" : "5:14";
-        if (!got.endsWith(want)) {
-          throw new Error(`want the answer to end \`${want}\`, got \`${got}\``);
-        }
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
+  it(`a trap's line and column, and the function's name when kept [${flags.join(" ") || "plain"}]`, async (dir) => {
+    const named = flags.includes("--names");
+    const t = await trap(dir, `${DIR}/pick.vl`, [...flags, MAP], "pick", 7);
+    const module = new WebAssembly.Module(readFileSync(t.wasm));
+    const has = (s: string) => WebAssembly.Module.customSections(module, s).length;
+    assertEq([has("sourceMappingURL"), has("name")], [1, named ? 1 : 0], "sourceMappingURL and name sections");
+    assertEq(lineOf(t), `${DIR}/pick.vl:5:14` + (named ? "  in `pick`" : ""), "the trap");
   });
 }
 
-test("vl addr2line: a 300-line function names the line deep inside it at -O3", { skip: SKIP }, async () => {
-    const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-    try {
-      const trapAt = 251;
-      const lines = [
-        "const xs = [1, 2, 3]",
-        "export function big(i: i32): i32 {",
-        "  let s = i",
-      ];
-      while (lines.length < 302) {
-        const n = lines.length + 1;
-        lines.push(
-          n === trapAt
-            ? "  s = s + xs[i]"
-            : `  s = (s * ${n % 7 + 2} + ${n}) % 1000003`,
-        );
-      }
-      lines.push("  return s", "}");
-      writeFileSync(`${tmp}/big.vl`, lines.join("\n") + "\n");
-      const wasm = `${tmp}/big.wasm`;
-      build(`${tmp}/big.vl`, wasm, ["-O3", "--names", "--source-map"]);
-      const trace = await trapTrace(wasm, "big", 7);
-      if (!trace.includes("big@2")) {
-        throw new Error(
-          `the name section's frame is the declaration's:\n${trace}`,
-        );
-      }
-      expectLine(
-        addr2line(wasm, topFrame(trace)),
-        `${slash(realpathSync(tmp))}/big.vl:${trapAt}:11`,
-        "300-line body",
-      );
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+it("a 300-line function names the line deep inside it at -O3", async (dir) => {
+  const lines = ["const xs = [1, 2, 3]", "export function big(i: i32): i32 {", "  let s = i"];
+  for (let n = 4; n <= 302; n++) {
+    lines.push(n === 251 ? "  s = s + xs[i]" : `  s = (s * ${n % 7 + 2} + ${n}) % 1000003`);
+  }
+  writeFileSync(`${dir}/big.vl`, [...lines, "  return s", "}", ""].join("\n"));
+  const t = await trap(dir, `${dir}/big.vl`, ["-O3", "--names", MAP], "big", 7);
+  assertEq(t.trace.includes("big@2"), true, "the engine's frame names the declaration's line");
+  assertEq(lineOf(t), `${dir}/big.vl:251:11  in \`big\``, "the trap");
 });
 
-test("vl addr2line: a callee inlined at -O3 keeps the callee's line", { skip: SKIP }, async () => {
-    const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-    try {
-      const wasm = `${tmp}/main.wasm`;
-      build(`${DIR}/inline/main.vl`, wasm, [
-        "-O3",
-        "--names",
-        "--source-map",
-      ]);
-      const trace = await trapTrace(wasm, "outer", 9);
-      // Inlined: the engine reports one frame, the caller's.
-      if (trace.includes("grab")) {
-        throw new Error(`want \`grab\` inlined into \`outer\`:\n${trace}`);
-      }
-      const got = addr2line(wasm, topFrame(trace));
-      expectLine(got, `${DIR}/inline/helper.vl:6:10`, "inlined callee");
-      if (!/in `outer\$m\d+`$/.test(got)) {
-        throw new Error(`want the caller's frame named, got \`${got}\``);
-      }
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+// A name in a module of several files carries its file's id, a hash of its key; `$m<id>` here.
+const ids = (s: string): string => s.replace(/\$m\d+/g, () => "$m<id>");
+
+it("a callee inlined at -O3 keeps the callee's line, in the caller's frame", async (dir) => {
+  const t = await trap(dir, `${DIR}/inline/main.vl`, ["-O3", "--names", MAP], "outer", 9);
+  assertEq(t.trace.includes("grab"), false, "CONTROL: `grab` is inlined");
+  assertEq(ids(lineOf(t)), `${DIR}/inline/helper.vl:6:10  in \`outer$m<id>\``, "the trap");
 });
 
-test("vl addr2line: `-` annotates a pasted stack trace frame by frame", { skip: SKIP }, async () => {
-    const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-    try {
-      const wasm = `${tmp}/main.wasm`;
-      build(`${DIR}/inline/main.vl`, wasm, ["--names", "--source-map"]);
-      const trace = await trapTrace(wasm, "outer", 9);
-      const r = run(["addr2line", wasm, "-"], trace);
-      // A merged name carries its module's stable id, a hash of its key; spelled `$m<id>` here.
-      const marks = r.out.split("\n").filter((l) => l.startsWith("    => "))
-        .map((l) => l.replace(/\$m\d+/g, () => "$m<id>"));
-      const want = [
-        "    => " + `${DIR}/inline/helper.vl:6:10` + "  in `grab$m<id>`",
-        "    => " + `${DIR}/inline/main.vl:5:3` + "  in `outer$m<id>`",
-      ];
-      if (r.code !== 0 || JSON.stringify(marks) !== JSON.stringify(want)) {
-        throw new Error(
-          `rc ${r.code}; want ${JSON.stringify(want)}, got:\n${r.out}${r.err}`,
-        );
-      }
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+it("`-` annotates a pasted stack trace frame by frame", async (dir) => {
+  const t = await trap(dir, `${DIR}/inline/main.vl`, ["--names", MAP], "outer", 9);
+  const marks = vl(["addr2line", t.wasm, "-"], {}, t.trace).split("\n").filter((l) => l.startsWith("    => "));
+  assertEq(marks.map(ids), [
+    `    => ${DIR}/inline/helper.vl:6:10  in \`grab$m<id>\``,
+    `    => ${DIR}/inline/main.vl:5:3  in \`outer$m<id>\``,
+  ], "the annotations");
 });
 
-test("vl addr2line: an unnamed function in a module with imports gets no index label", { skip: SKIP }, async () => {
-    const tmp = slash(mkdtempSync(join(tmpdir(), "vl-node-addr2line-")));
-    try {
-      const wasm = `${tmp}/imports.wasm`;
-      build(`${DIR}/imports.vl`, wasm, ["--source-map"]);
-      const nImports = WebAssembly.Module.imports(
-        new WebAssembly.Module(new Uint8Array(readFileSync(wasm))),
-      ).filter((i) => i.kind === "function").length;
-      if (nImports === 0) {
-        throw new Error("the fixture must import a function to test this");
-      }
-      const frame = topFrame(await trapTrace(wasm, "boom", 7));
-      // V8 13.6 (Node 24) counts imported functions in `wasm-function[i]` and V8 15 (Deno
-      // 2.9) does not, so any index addr2line printed would be wrong under one of them.
-      const got = addr2line(wasm, frame);
-      if (got !== `${DIR}/imports.vl:4:10`) {
-        throw new Error(
-          `want \`${DIR}/imports.vl:4:10\` and no label, got \`${got}\``,
-        );
-      }
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+it("an unnamed function in a module with imports gets no index label", async (dir) => {
+  // Engines disagree on whether `wasm-function[i]` counts imported functions.
+  const t = await trap(dir, `${DIR}/imports.vl`, [MAP], "boom", 7);
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(t.wasm)));
+  assertEq(imports.some((i) => i.kind === "function"), true, "CONTROL: the fixture imports a function");
+  assertEq(lineOf(t), `${DIR}/imports.vl:4:10`, "the trap");
 });
 
-test("vl addr2line: the `vl-src` fallback names the entry file, and stdin need not be UTF-8", { skip: SKIP }, async () => {
-    const tmp = slash(realpathSync(mkdtempSync(join(tmpdir(), "vl-node-addr2line-"))));
-    try {
-      copyFileSync(`${DIR}/pick.vl`, `${tmp}/pick.vl`);
-      const wasm = `${tmp}/pick.wasm`;
-      build(`${tmp}/pick.vl`, wasm, ["--names"]);
-      const frame = topFrame(await trapTrace(wasm, "pick", 7));
-      expectLine(
-        addr2line(wasm, frame),
-        `${tmp}/pick.vl:5:14`,
-        "vl-src fallback",
-      );
-      const r = run(
-        ["addr2line", wasm, "-"],
-        new Uint8Array([0x6a, 0xff, 0xfe, 0x0a, ...new TextEncoder().encode(`    at (${frame})\n`)]),
-      );
-      const out = r.out;
-      if (r.code !== 0 || !out.includes(`=> ${tmp}/pick.vl:5:14`)) {
-        throw new Error(`non-UTF-8 stdin: rc ${r.code}, got:\n${out}`);
-      }
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+it("with no map the `vl-src` section names the entry file, and stdin need not be UTF-8", async (dir) => {
+  copyFileSync(`${DIR}/pick.vl`, `${dir}/pick.vl`);
+  const t = await trap(dir, `${dir}/pick.vl`, ["--names"], "pick", 7);
+  const want = `${dir}/pick.vl:5:14`;
+  assertEq(lineOf(t).slice(0, want.length), want, "the trap");
+  const pasted = Buffer.concat([Buffer.from([0x6a, 0xff, 0xfe, 0x0a]), Buffer.from(`    at (${topFrame(t.trace)})\n`)]);
+  assertEq(vl(["addr2line", t.wasm, "-"], {}, pasted).includes(`=> ${want}`), true, "the pasted frame");
 });
-
