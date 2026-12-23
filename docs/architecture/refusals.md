@@ -136,7 +136,7 @@ the contract (annotate the binding).
   pairs entries from the rep table (`cliRepSev`, `cliRepIx`, `cliRepLeads`), never from rendered
   text, so pooling, self-order and dedupe cannot part an error from its explainer or misfile a
   severity (diagnostics.md D4.6);
-  `scripts/emit-refusal-sites.vl` and `scripts/capability-probes.vl`.
+  `scripts/emit-refusal-sites.vl`.
 
 ## Entry points
 
@@ -153,9 +153,8 @@ the contract (annotate the binding).
 
 ## How it is checked
 
-- `scripts/capability-probes.vl` (gate row "capability probes"): each probe is a program
-  `vl check` accepts; a refusal is a clause-2 violation and a silent wrong answer a clause-1 one.
-  `--live-sites` pins the refusal literals known to be reachable.
+- `tests/cases/known/` holds each program `vl check` accepts and the emitter refuses, graded by the
+  corpus oracle at the outcome it is filed under.
 - `scripts/emit-refusal-sites.vl` counts the emit and IR refusal sites and their templates;
   the distinct IR decline templates are an architecture ratchet (`scripts/arch-ratchets.vl`).
 - Wording, and whether a refusal names a contract, is not checked mechanically.

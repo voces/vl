@@ -29,22 +29,11 @@ vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 - **Report**: user + sys CPU, median, min/max (and each pair's sign for claims under 10%), and name the heap (`VL_COMPILE_GC_HEAP`).
 - **Fuel is not CPU**: guest fuel excludes GC and cache effects. Check `VL_GC_STATS=1` alongside fuel. Do not use a guest profile as a wall timer.
 
-## Function coverage (`scripts/fn-coverage.vl`)
-
-Exact execution coverage over a `--names` seed instrumented with binaryen `--log-execution`:
-
-```sh
-vl build compiler/entry.vl --names -o /tmp/names.wasm
-vl run scripts/fn-coverage.vl -- --names /tmp/names.wasm --matrix --jobs 4
-```
-
-Read the output as coverage, not proof of dead code (CLI/lint/fmt/LSP/opt entries, env-gated instruments, and `emitFail` arms may not fire).
-
 ## Performance guards
 
 - **Every per-PR gate is deterministic**: guest fuel plus allocation counts/field bytes (`scripts/alloc-census.vl`). Wall time is never a per-PR gate; paired interleaved wall runs decide whether an optimization is kept.
 - **`tests/vl-scaling/scaling_shape.test.vl`**: doubling-ratio pairs along compiler axes (functions, types, unions, call sites, closures, callback slots, modules, generic pins, covariant bindings), graded by `$VL_FUEL=1` ratio (runtime string-append pairs stay on CPU).
 - **`arena-scan-outside-pass`** (`scripts/self-lint-rules.vl`): `scripts/lint-self.sh` ratchets whole-arena scans outside pass functions against `scripts/scan-budget-baseline.json` (downward only).
 - **`scripts/self-compile-time.sh`**: gates L2 self-compile fuel at `+1%` over base master's L2 and `1.5x` over `scripts/self-compile-baseline.json` (plus allocation tier). Accepted rises update the baseline from a fixpoint seed and append a line to `scripts/self-compile-ledger.txt`. Note: a `Map.delete` anywhere in `compiler/*.vl` reserves the map-delete family program-wide (~+0.5% fuel); prefer a stack or tombstone.
-- **`scripts/plumb-shape-cost.vl`**: compiles a generated 2 MB unit (`scripts/perf/gen-plumb-shape.vl`, main and `--shape tail`) against `scripts/plumb-shape-baseline.json`, gating guest fuel (`+5%`) and live at compile end (`+5%`), with peak live and RSS printed as readings. Update with `--write-baseline` on a quiet box.
+- **`scripts/plumb-shape-cost.vl`**: compiles a generated 2 MB unit (`scripts/perf/gen-plumb-shape.vl`, main and `--shape tail`) against `scripts/plumb-shape-baseline.json`, gating guest fuel (`+5%`) and live at compile end (`+5%`), with peak live printed as a reading. Update with `--write-baseline`.
 - **`scripts/bench-fuel.vl`**: gates generated-code fuel and allocation rows at `+5%` per benchmark; a fall past a bar requires `--write-baseline` from a fixpoint seed.

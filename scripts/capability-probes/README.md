@@ -1,22 +1,8 @@
-# Capability probes — the gaps the corpus cannot see
+# The capability matrix: one template, every position, both faces
 
-`tests/cases/distilled/` holds programs generated over a fixed set of axes, so **it can only show a
-gap it has a program for**: every one can run while a capability refusal stands untouched.
-
-This directory is the answer to that. One `.vl` per gap, each a program the type system accepts
-and codegen refuses. Every probe here **must eventually run**; until it does it is a standing
-clause-2 violation with a name.
-
-    scripts/vl-host/target/release/vl run scripts/capability-probes.vl \
-        --compiler build/vl-compiler.wasm --        # the gate rows run this
-
-Its report is pinned as goldens in `tests/vl-scripts/capability_probes_port.test.vl`.
-
-Exit 0 when every probe runs and prints what its header says. Non-zero names the ones that
-still refuse — which today is the point of the directory, so **it is not a merge gate.** It is
-the thing you re-run to find out whether a fix moved anything the corpus was blind to.
-
-## The position matrix — `capability-matrix.vl`, one template, every position, both faces
+Programs that must run live in `tests/cases/`, and programs that should run and do not live in
+`tests/cases/known/`. This directory holds the templates that generate a program per delivery
+position.
 
 A capability is enforced in ONE place and served in MANY, so a fix is graded at every
 delivery position in the ANNOTATED and UN-ANNOTATED face. Hand-written sets of ~40 programs
@@ -26,8 +12,7 @@ miss positions; write the template instead, and run from the checkout root:
     vl run scripts/capability-matrix.vl -- <t> --before old.wasm --after new.wasm
     vl run scripts/capability-matrix.vl -- <t> --only array_push,global_assign --keep
 
-The script lives beside this directory rather than in it because every flat `.vl` here is
-a probe. `--list-positions` prints the positions and what each face annotates.
+`--list-positions` prints the positions and what each face annotates.
 
 ### Template format
 
@@ -86,56 +71,12 @@ first marker is a free header.
 bare `{ }`, each with a capture and a plain-read variant, so a closure capturing a ref local
 declared in a module-scope block is graded like every other position.
 
-Grading is `scripts/lib/probe-grade.vl`'s, the same vocabulary as the probe runner: RUNS /
+Grading is `scripts/lib/probe-grade.vl`'s, with these verdicts: RUNS /
 WRONG / check refuses / emit refuses / SILENT / COMPILER TRAP / TRAP (program) / TIMEOUT. A
 trap is COMPILER TRAP only when the host says the compiler module trapped (exit 70, or its
 `the compiler itself trapped` banner); a check-clean program that traps when run is TRAP
 (program), clause 1. It exits non-zero on `runs -> not-runs` between two seeds or any `SILENT`
 or `TRAP (program)` cell after, so **a brief runs it before the
-fix and after it** and pastes both tables. `--keep` leaves the cells, which is how a red one
-becomes a probe here. A template is a fragment collection, not a program: `lint-self.sh`
-prunes `matrix/` from its fmt sweep, and the probe runner's count is untouched because it
-never descends into it.
-
-## Adding one
-
-A probe earns its place by being reached by NO corpus cell. Check before adding:
-
-    grep -rF '<the literal it refuses with>' tests/cases   # no hit
-
-Write the smallest program that reaches the refusal, put the expected output in a header
-comment, and name the file after the capability rather than after a row id — rows close, and
-the gap outlives the row that happened to name it.
-
-## Why not just add these to the census
-
-Because the census is a DISCOVERY instrument at ~35 minutes and re-distilling after it is a
-separate step. A gap found today should be measurable today. If a probe's family turns out to
-be large enough to deserve an axis, that is a good reason to add the axis and re-distil — but
-the probe stays either way, because a distilled representative can be collapsed away and a
-named file cannot.
-
-## `live-sites.json` — the refusals a witness reaches
-
-One row per refusal literal, each naming a probe in this directory that reaches it from a
-`vl check`-clean program. A refusal need not say the program was legal (most emit-side refusal
-sites do not), so its wording proves nothing; a witness does.
-
-    vl run scripts/capability-probes.vl -- --live-sites # re-grade every row
-    bash scripts/vl-test.sh "" "" tests/vl-scripts   # the structural half is tests/vl-scripts/live_sites.test.vl
-
-**It is a ratchet in one direction.** A row may only be ADDED with a probe that reaches its
-literal — the test refuses a row whose probe does not exist or whose header does not quote
-the literal. A row comes OFF when its witness starts RUNNING, in the PR that closed the gap;
-`--live-sites` reds until it does, and also on a witness that drifted onto another message or
-a literal that has left `compiler/*.vl`.
-
-**An empty list needs an `empty` note, and the note is not "clause 2 met".** `sites` may be `[]`
-only beside an `empty` object giving the date, the commit, the probe runner's passed/total and
-every probe still refusing, each with the stage it refuses at (`check` or `parse`). The test
-refuses a note whose GAP count disagrees with passed/total, names a missing probe, or names a
-GAP at `emit`: that is a live site, and its row goes back in `sites`. Delete the note when a row
-returns.
-
-`vl run scripts/emit-refusal-sites.vl` counts the population the list is a subset of: sites and
-templates.
+fix and after it** and pastes both tables. `--keep` leaves the cells, so a red one
+can be filed as a known case. A template is a fragment collection, not a program: `lint-self.sh`
+prunes `matrix/` from its fmt sweep.
