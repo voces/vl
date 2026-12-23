@@ -177,7 +177,15 @@ of its holes.
    `compiler/check_assignable.vl:lamPinArm`), so a pin is in force from its row on, and a row
    earlier in body order reads the element open and re-defers; no other pass over a callee's
    rows decides a type in body order. A pin, like every rule, runs under the call's strict
-   context, so an owner-less row is not pinned in an instance re-check. The method spelling
+   context, so an owner-less row is not pinned in an instance re-check. A row that asks of a
+   lambda's own parameter, where the lambda is written as another call's argument and this call
+   hands the same parameter another function, is not this call's to answer: the lambda's parameter
+   holds one link, to the helper's, which every call reads
+   (`compiler/check_demands.vl:cstrOfOtherFn`). It is skipped where the helper only calls the
+   function or hands it to a parameter that does (`fnParamOnlyRuns`). It is a refusal at this call
+   where the row would type its open list and the helper may keep the function, or where the row was
+   skipped and this call's own function reads more than a parameter's length yet left the list open.
+   The method spelling
    (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
    (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
    rebinds the call's binding by each literal argument a hole call takes, from the callee's
