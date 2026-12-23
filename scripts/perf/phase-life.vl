@@ -1,30 +1,23 @@
 // The static lifetime table of `phase-life` (docs/architecture/phase-life.md): for each
 // compiler table, the last phase of each compile entry whose code can read it.
 // Kind: census
-// Run by hand: on a `--names` seed, before a lifetime ruling or to price a cut.
+// Run by hand: on a `--names` seed, before a lifetime ruling.
 // Siblings: scripts/alloc-census.vl reads a seed too, but counts allocations; this derives table lifetimes from the static call graph.
 //
 //     vl build compiler/entry.vl --names -o names.wasm --compiler build/vl-compiler.wasm
-//     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv] [--holds [--sizes s.tsv]]
-//     vl run scripts/perf/phase-life.vl -- names.wasm --path <entry> <table> [--avoid f,g]
-//     vl run scripts/perf/phase-life.vl -- names.wasm --holds --cut f,g
-//     vl run scripts/perf/phase-life.vl -- names.wasm --unreset
+//     vl run scripts/perf/phase-life.vl -- names.wasm --tsv out.tsv
 //
 // A table is a named user global or a field of the parser's `P`. A phase reads its whole closure
 // (to the per-compile reset); driver code is walked per path, charging a read at the level reached;
 // an indirect call reaches every address-taken function of its canonical type. It dies on what it
 // does not model (exception handlers, a supertype, a round cap), so no lifetime is too short.
-// `--holds` groups the tables the native path keeps to the payload phase or later by the first
-// call on the shortest path to a reader; `--sizes` (`name<TAB>bytes`, from a heap walk) sums them.
-// `--cut f,g` prices deleting those functions: their reads and callees stop counting, so the
-// table counts show what the deletion would release (a hold moves to the next reader, not away).
 
 import { IoError, readFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
 import { exit } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { indexOf } from "std:array"
-import { parseI32, toString } from "std:fmt"
+import { toString } from "std:fmt"
 import {
   WasmCursor,
   wcByte,
@@ -40,7 +33,7 @@ import {
 import { indexOfFrom, join, split, trim } from "std:str"
 import { sort } from "std:array"
 
-const USAGE = "usage: vl run scripts/perf/phase-life.vl -- <names.wasm> [--tsv <out.tsv>]"
+const USAGE = "usage: vl run scripts/perf/phase-life.vl -- <names.wasm> --tsv <out.tsv>"
 
 // The phases a build or check passes through, in order, each by its entry functions' names.
 const PHASES = [
@@ -96,8 +89,6 @@ const fnType: i32[] = []
 let tableNames: string[] = []
 let fieldBase = 0
 let structTy = -1
-let whyOn = false
-let traceFn = ""
 let typeClass: i32[] = []
 const typeFieldCount: i32[] = []
 const funcHasSuper: boolean[] = []
@@ -106,13 +97,6 @@ const typeSupers: i32[] = []
 const typeFieldKinds: string[] = []
 // What the walk does not model, if the seed contains it; the run refuses.
 let unmodelled = ""
-let holdsOn = false
-let unresetOn = false
-// Per function, the tables it rebinds (`global.set`, a `P` field's `struct.set`).
-const writes: i32[][] = []
-let sizesPath = ""
-// The entry whose holds `--holds` lists: the native CLI's.
-const HOLDS_ENTRY = "cliNext"
 const defFnTypes: i32[] = []
 // Body byte ranges by defined-function index.
 const bodyStart: i32[] = []
@@ -130,13 +114,8 @@ let memoKey: i32[] = []
 let memoOut: i32[] = []
 let provisional: Map<i32, i32> = Map()
 let reentered: Map<i32, boolean> = Map()
-let pathTable = ""
-let pathEntry = "compileSrc"
-// Functions `--path` does not walk through, comma-separated: to find the next path once one is cut.
-let markerPath = "compiler/entry.vl"
+const MARKERS = "compiler/entry.vl"
 const lifeClass: Map<string, string> = Map()
-let pathAvoid: string[] = []
-let cutFns: string[] = []
 
 function die(msg: string): i32 {
   print(msg)
@@ -268,10 +247,6 @@ function readElems(c: WasmCursor) {
   }
 }
 
-function addWrite(f: i32, t: i32) {
-  if indexOf(writes[f], t) < 0 { writes[f].push(t) }
-}
-
 function addRead(f: i32, t: i32) {
   if indexOf(reads[f], t) < 0 { reads[f].push(t) }
 }
@@ -295,22 +270,14 @@ function readBody(c: WasmCursor, f: i32, end: i32) {
       const p = wcNew(c.b, at + 1, end)
       const g = wcU32(p)
       if g < fieldBase { addRead(f, g) }
-    } else if op0 == 0x24 {
-      const p = wcNew(c.b, at + 1, end)
-      const g = wcU32(p)
-      if g < fieldBase { addWrite(f, g) }
     } else if op0 == 0xfb {
       const p = wcNew(c.b, at + 1, end)
       const sub = wcU32(p)
-      if sub >= 2 && sub <= 5 {
+      if sub >= 2 && sub <= 4 {
         const ty = wcU32(p)
         const fld = wcU32(p)
         if structTy >= 0 && classOf(ty) == classOf(structTy) {
-          if sub == 5 {
-            addWrite(f, fieldBase + fld)
-          } else {
-            addRead(f, fieldBase + fld)
-          }
+          addRead(f, fieldBase + fld)
         }
       }
     } else if op0 == 0x11 || op0 == 0x13 || op0 == 0x14 || op0 == 0x15 {
@@ -583,37 +550,8 @@ function readSet(fs: boolean[]): boolean[] {
 }
 
 function main(argv: string[]): i32 {
-  if argv.length < 1 { return die(USAGE) }
-  let tsvOut = ""
-  let ai = 1
-  while ai < argv.length {
-    if argv[ai] == "--why" { whyOn = true }
-    if argv[ai] == "--holds" { holdsOn = true }
-    if argv[ai] == "--unreset" { unresetOn = true }
-    if argv[ai] == "--trace" && ai + 1 < argv.length {
-      traceFn = argv[ai + 1]
-      ai = ai + 1
-    }
-    if argv[ai] == "--sizes" && ai + 1 < argv.length {
-      sizesPath = argv[ai + 1]; ai = ai + 1
-    }
-    if argv[ai] == "--path" && ai + 2 < argv.length {
-      pathEntry = argv[ai + 1]; pathTable = argv[ai + 2]; ai = ai + 2
-    }
-    if argv[ai] == "--avoid" && ai + 1 < argv.length {
-      pathAvoid = argv[ai + 1].split(","); ai = ai + 1
-    }
-    if argv[ai] == "--cut" && ai + 1 < argv.length {
-      cutFns = argv[ai + 1].split(","); ai = ai + 1
-    }
-    if argv[ai] == "--markers" && ai + 1 < argv.length {
-      markerPath = argv[ai + 1]; ai = ai + 1
-    }
-    if argv[ai] == "--tsv" && ai + 1 < argv.length {
-      tsvOut = argv[ai + 1]; ai = ai + 1
-    }
-    ai = ai + 1
-  }
+  if argv.length != 3 || argv[1] != "--tsv" { return die(USAGE) }
+  const tsvOut = argv[2]
   const bytes = readFile(argv[0])
   if bytes is IoError { return die("cannot read " + argv[0]) }
   const b = bytes
@@ -654,7 +592,6 @@ function main(argv: string[]): i32 {
     fnNames.push("#" + toString(i))
     callees.push([])
     reads.push([])
-    writes.push([])
     indirect.push(false)
     indirectTypes.push([])
     fnType.push(
@@ -775,7 +712,6 @@ function main(argv: string[]): i32 {
   let rf = 0
   while rf < nFns {
     const bn = baseName(fnNames[rf])
-    if indexOf(cutFns, bn) >= 0 { resetStop[rf] = true }
     if bn == "pipelineReset" {
       isPhaseFn[rf] = true; resetStop[rf] = true; nResets = nResets + 1
     }
@@ -791,10 +727,9 @@ function main(argv: string[]): i32 {
   // The query surface by class (the `// life:` marker beside each export of entry.vl): `post-build`
   // follows any compile, `lsp` follows only a check or lint entry; setup and probe(<setter>) exports
   // are not readers of a released table.
-  const mb = readFile(markerPath)
-  if mb is IoError { return die("cannot read " + markerPath) }
+  const mb = readFile(MARKERS)
+  if mb is IoError { return die("cannot read " + MARKERS) }
   const mt = decodeUtf8Lossy(mb)
-  if mt is Utf8Error { return die("not utf-8: " + markerPath) }
   for ln in mt.split("\n") {
     const at = ln.indexOf("// life: ")
     if at < 0 { continue }
@@ -812,7 +747,7 @@ function main(argv: string[]): i32 {
         "export "
           + exportNames[qi]
           + " has no `// life:` marker in "
-          + markerPath,
+          + MARKERS,
       )
     }
     if c == "post-build" { postRoots.push(exportFns[qi]) }
@@ -827,68 +762,6 @@ function main(argv: string[]): i32 {
       + " tables, lsp "
       + toString(countTrue(lspReads)),
   )
-  if whyOn {
-    let h = 0
-    while h < nFns {
-      if addrTaken[h] {
-        print(
-          "taken "
-            + fnNames[h]
-            + " reads "
-            + toString(countTrue(readSet(reach([h], resetStop)))),
-        )
-      }
-      if indirect[h] { print("indirect caller " + fnNames[h]) }
-      h = h + 1
-    }
-  }
-  if pathTable.length > 0 {
-    // Breadth-first from compileSrc, outside every phase, to the first reader of the table.
-    let tix = -1
-    let k = 0
-    while k < tableNames.length {
-      if baseName(tableNames[k]) == pathTable { tix = k }
-      k = k + 1
-    }
-    const parent: i32[] = []
-    k = 0
-    while k < nFns { parent.push(-2); k = k + 1 }
-    const q: i32[] = []
-    k = 0
-    while k < nFns {
-      if baseName(fnNames[k]) == pathEntry && q.length == 0 {
-        q.push(k); parent[k] = -1
-      }
-      k = k + 1
-    }
-    let head = 0
-    let found = -1
-    while head < q.length && found < 0 {
-      const g = q[head]
-      head = head + 1
-      if indexOf(reads[g], tix) >= 0 { found = g }
-      for h in callees[g] {
-        if parent[h] == -2
-          && !resetStop[h]
-          && indexOf(pathAvoid, baseName(fnNames[h])) < 0 {
-          parent[h] = g
-          q.push(h)
-        }
-      }
-    }
-    const chain: string[] = []
-    let x = found
-    while x >= 0 { chain.push(baseName(fnNames[x])); x = parent[x] }
-    print("path to " + pathTable + ": " + chain.join(" <- "))
-  }
-  if whyOn {
-    let k = 0
-    while k < exportNames.length {
-      const one = readSet(reach([exportFns[k]], resetStop))
-      print("export " + exportNames[k] + " reads " + toString(countTrue(one)))
-      k = k + 1
-    }
-  }
   // Per entry, walked in instruction order: a read is charged to the last phase called before it.
   phaseIdxOf = []
   let k0 = 0
@@ -939,22 +812,6 @@ function main(argv: string[]): i32 {
       if exportNames[k] == e { walkFn(b, exportFns[k], 0) }
       k = k + 1
     }
-    if whyOn && e == "compileSrc" {
-      let lvx = 0
-      while lvx <= END {
-        const seenNm: string[] = []
-        for g in pending[lvx] {
-          const nm = baseName(fnNames[g])
-          if indexOf(seenNm, nm) >= 0 { continue }
-          seenNm.push(nm)
-          const n = countTrue(readSet(reach([g], stopFn)))
-          if n > 500 {
-            print("pending@\{phaseName(lvx)} \{nm} reads \{toString(n)}")
-          }
-        }
-        lvx = lvx + 1
-      }
-    }
     // Phase-free callees: their whole closure reads at the level they were called at.
     lv = 0
     while lv <= END {
@@ -995,14 +852,8 @@ function main(argv: string[]): i32 {
     print(ENTRIES[e] + ": " + counts.join(", "))
     e = e + 1
   }
-  if unresetOn { printUnreset(phaseReads, phaseRoots, resetStop) }
-  if holdsOn {
-    printHolds(perEntryLast[indexOf(ENTRIES, HOLDS_ENTRY)], phaseRoots)
-  }
-  if tsvOut.length > 0 {
-    if writeTextFile(tsvOut, lines.join("\n") + "\n") is IoError {
-      return die("cannot write " + tsvOut)
-    }
+  if writeTextFile(tsvOut, lines.join("\n") + "\n") is IoError {
+    return die("cannot write " + tsvOut)
   }
   return 0
 }
@@ -1075,7 +926,7 @@ function walkFn(b: u8[], f: i32, cur: i32): i32 {
   while round < 16 {
     reentered[key] = false
     if d >= 0 && d < bodyStart.length {
-      out = walkRange(b, f, bodyStart[d], bodyEnd[d], cur)
+      out = walkRange(b, bodyStart[d], bodyEnd[d], cur)
     }
     if !(reentered[key] ?? false) || out == provisional[key] { break }
     // A higher provisional level invalidates what this round memoized beneath it.
@@ -1102,7 +953,7 @@ function walkFn(b: u8[], f: i32, cur: i32): i32 {
 // construct ends (validation makes it unreachable); a branch's level reaches every enclosing
 // construct; an `if`'s arms join at its end; a loop whose level rose is walked again from the
 // higher level. A `pipelineReset` call starts a fresh compile on the path that makes it.
-function walkRange(b: u8[], f: i32, start: i32, end: i32, cur0: i32): i32 {
+function walkRange(b: u8[], start: i32, end: i32, cur0: i32): i32 {
   const c = wcNew(b, start, end)
   const nLocalGroups = wcU32(c)
   let i = 0
@@ -1195,11 +1046,6 @@ function walkRange(b: u8[], f: i32, start: i32, end: i32, cur0: i32): i32 {
     }
     if op == 0x10 || op == 0x12 {
       const g = c.imm
-      if traceFn.length > 0 && baseName(fnNames[f]) == traceFn {
-        print(
-          "trace \{traceFn} level \{phaseName(cur)} calls \{baseName(fnNames[g])}",
-        )
-      }
       if phaseIdxOf[g] >= 0 {
         const lv = maxOf(cur, phaseIdxOf[g])
         for t in phaseReadList[phaseIdxOf[g]] { rec(t, lv) }
@@ -1267,115 +1113,6 @@ function recReadAt(b: u8[], at: i32, end: i32, cur: i32) {
   return 0
 }
 
-// The shortest call path from a phase's entries to a function that reads table `t`, outside every
-// other phase, reader first; empty when only the driver code between phases reads it.
-function holdPath(roots: i32[], t: i32): i32[] {
-  const parent: i32[] = []
-  let k = 0
-  while k < fnNames.length { parent.push(-2); k = k + 1 }
-  const q: i32[] = []
-  for r in roots { q.push(r); parent[r] = -1 }
-  let head = 0
-  while head < q.length {
-    const g = q[head]
-    head = head + 1
-    if indexOf(reads[g], t) >= 0 {
-      const chain: i32[] = []
-      let x = g
-      while x >= 0 { chain.push(x); x = parent[x] }
-      return chain
-    }
-    for h in callees[g] {
-      if parent[h] == -2 && !stopFn[h] { parent[h] = g; q.push(h) }
-    }
-    if indirect[g] {
-      let h = 0
-      while h < addrTaken.length {
-        if (
-          addrTaken[h]
-          && parent[h] == -2
-          && !stopFn[h]
-          && takesType(indirectTypes[g], fnType[h])
-        ) {
-          parent[h] = g
-          q.push(h)
-        }
-        h = h + 1
-      }
-    }
-  }
-  return []
-}
-
-// `--holds`: each table the native path keeps to `buildCodePayload` or later, grouped by its cut,
-// the first call out of the holding phase on the shortest path to a reader; with `--sizes`
-// (a `name<TAB>bytes` file, from a heap walk), each cut's bytes, largest first.
-function printHolds(lastOf: i32[], phaseRoots: i32[][]) {
-  const sizeNames: string[] = []
-  const sizeBytes: i32[] = []
-  if sizesPath.length > 0 {
-    const raw = readFile(sizesPath)
-    if raw is IoError { print("cannot read " + sizesPath); return 0 }
-    for line in decodeUtf8Lossy(raw).split("\n") {
-      const tab = line.indexOf("\t")
-      if tab < 0 { continue }
-      sizeNames.push(line.slice(0, tab))
-      sizeBytes.push(parseI32(line.slice(tab + 1, line.length)) ?? 0)
-    }
-  }
-  const payload = indexOf(PHASES, "payload")
-  const cuts: string[] = []
-  const cutBytes: i32[] = []
-  const cutTables: i32[] = []
-  const cutTop: string[] = []
-  const cutTopBytes: i32[] = []
-  let t = 0
-  while t < tableNames.length {
-    if lastOf[t] >= payload {
-      const chain = holdPath(phaseRoots[payload], t)
-      const cut = if chain.length >= 2 { baseName(fnNames[chain[chain.length - 2]]) } else if chain.length == 1 { "(the phase entry itself)" } else { "(driver code)" }
-      const si = indexOf(sizeNames, tableNames[t])
-      const by = if si >= 0 { sizeBytes[si] } else { 0 }
-      let ci = indexOf(cuts, cut)
-      if ci < 0 {
-        cuts.push(cut)
-        cutBytes.push(0)
-        cutTables.push(0)
-        cutTop.push("")
-        cutTopBytes.push(-1)
-        ci = cuts.length - 1
-      }
-      if by >= 1048576 && cut == "(driver code)" {
-        print(
-          "held-by-driver \{baseName(tableNames[t])} \{toString(by / 1048576)} MiB",
-        )
-      }
-      cutBytes[ci] = cutBytes[ci] + by
-      cutTables[ci] = cutTables[ci] + 1
-      if by > cutTopBytes[ci] {
-        cutTopBytes[ci] = by
-        const names: string[] = []
-        for f in chain { names.push(baseName(fnNames[f])) }
-        cutTop[ci] = baseName(tableNames[t]) + ": " + names.join(" <- ")
-      }
-    }
-    t = t + 1
-  }
-  const order: i32[] = []
-  let i = 0
-  while i < cuts.length { order.push(i); i = i + 1 }
-  order.sort(
-    (a, b) => cutBytes[a] > cutBytes[b]
-      || cutBytes[a] == cutBytes[b] && cutTables[a] > cutTables[b],
-  )
-  for k in order {
-    print(
-      "hold \{cuts[k]}\t\{toString(cutTables[k])} tables\t\{toString(cutBytes[k] / 1048576)} MiB\tlargest \{cutTop[k]}",
-    )
-  }
-  return 0
-}
-
 function phaseName(l: i32): string {
   if l == END { return "end" }
   if l < 0 { return "unread" }
@@ -1403,66 +1140,4 @@ if args is Utf8Error {
   exit(die("argv is not UTF-8"))
 } else {
   exit(main(args))
-}
-
-// `--unreset`: the tables the front, check and elab phases read that the per-compile reset never
-// rebinds, one `<bucket> <table>` line each: `entry` (rebound in one of those phases), `outside`
-// (rebound only elsewhere: a later phase, the driver or a host input), `inplace` (the reset reads
-// it, so it may clear it in place), `never` (a constant, or grown in place and never cleared).
-function printUnreset(
-  phaseReads: boolean[][],
-  phaseRoots: i32[][],
-  resetStop: boolean[],
-) {
-  const resetFns: i32[] = []
-  const later = filledBool(fnNames.length)
-  let f = 0
-  while f < fnNames.length {
-    const bn = baseName(fnNames[f])
-    if bn == "pipelineReset" { resetFns.push(f) }
-    if !bn.startsWith("__start") && !bn.startsWith("#") { later[f] = true }
-    f = f + 1
-  }
-  const resetReach = reach(resetFns, filledBool(fnNames.length))
-  const byReset = writeSet(resetReach)
-  const resetReads = readSet(resetReach)
-  const anyLater = writeSet(later)
-  const inPhase: boolean[][] = []
-  for p in [0, 1, 3] { inPhase.push(writeSet(reach(phaseRoots[p], resetStop))) }
-  const BUCKETS = ["entry", "outside", "inplace", "never"]
-  const lists: string[][] = [[], [], [], []]
-  let t = 0
-  while t < tableNames.length {
-    const read = phaseReads[0][t] || phaseReads[1][t] || phaseReads[3][t]
-    if read && !byReset[t] {
-      const b = if inPhase[0][t] || inPhase[1][t] || inPhase[2][t] { 0 } else if anyLater[t] { 1 } else if resetReads[t] { 2 } else { 3 }
-      lists[b].push(tableNames[t])
-    }
-    t = t + 1
-  }
-  const counts: string[] = []
-  let b = 0
-  while b < 4 {
-    counts.push("\{BUCKETS[b]} \{toString(lists[b].length)}"); b = b + 1
-  }
-  print("unreset: " + counts.join(", "))
-  b = 0
-  while b < 4 {
-    lists[b].sort((x, y) => x < y)
-    for nm in lists[b] { print("  \{BUCKETS[b]} \{nm}") }
-    b = b + 1
-  }
-  return 0
-}
-
-function writeSet(fs: boolean[]): boolean[] {
-  const out = filledBool(tableNames.length)
-  let f = 0
-  while f < fs.length {
-    if fs[f] {
-      for t in writes[f] { out[t] = true }
-    }
-    f = f + 1
-  }
-  return out
 }
