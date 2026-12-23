@@ -17,8 +17,6 @@ export type OptOptions = {
   release?: boolean;
   /** `--names`: keep the name section through binaryen (`-g`). */
   names?: boolean;
-  /** `--stable-layout`. */
-  stableLayout?: boolean;
   /** `--low-memory-unused=<bytes>`; 0 or absent means no promise. */
   lowMemoryUnused?: number;
   /** Extra `optPipeStart` option bits (`O_*` in `compiler/opt_pipe.vl`), as the env adds natively. */
@@ -216,7 +214,7 @@ export const optimizeModule = (
   bytes: Uint8Array,
   opts: OptOptions = {},
 ): Uint8Array => {
-  const bits = (opts.bits ?? 0) | (opts.names ? 2048 : 0) | (opts.stableLayout ? 4096 : 0);
+  const bits = (opts.bits ?? 0) | (opts.names ? 2048 : 0);
   const argv = (): string[] => {
     fn(exp, "optPipeArgv")();
     const lines = new TextDecoder().decode(readOut(exp)).split("\n");
