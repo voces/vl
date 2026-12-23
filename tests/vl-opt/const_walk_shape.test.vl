@@ -1,0 +1,69 @@
+// The shapes behind two rewrites whose prints cannot show them: a walk over a constant list nothing
+// writes holds no loop (`compiler/const_walk.vl`), and a quotient beside its remainder divides once
+// (`compiler/ir_divrem.vl`). Each has a control the rewrite must leave alone.
+
+import { fail, it } from "std:test"
+import { split } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+// How often `what` stands in the listing of `src`, built plain.
+function count(tag: string, src: string, what: string): i32 {
+  const dir = scratchDir("const-walk-" + tag)
+  writeOrFail(dir + "/p.vl", src)
+  const out = build(dir + "/p.vl", dir + "/p.wasm", [])
+  return split(mustRun(binaryen("wasm-dis"), [out]), what).length - 1
+}
+
+function want(got: i32, n: i32, what: string) {
+  if got != n { fail("want \{n} \{what}, got \{got}") }
+}
+
+const WALK = "const D = [1, -10, 7]
+export function main(n: i32): i32 {
+  let t = 0
+  for d in D { t = t * n + d }
+  return t
+}
+"
+
+it("a walk over a constant list nothing writes holds no loop", () => {
+  want(count("read", WALK, "(loop"), 0, "loops")
+})
+
+it("a walk over one an export writes keeps its loop", () => {
+  const src = WALK + "export function set(n: i32) { D[0] = n }\n"
+  if count("written", src, "(loop") == 0 { fail("the walk was unrolled") }
+})
+
+it(
+  "a walk over one handed to a function chosen at run time keeps its loop",
+  () => {
+    const src = WALK
+      + "function a(xs: i32[]): i32 { return xs[0] }
+function b(xs: i32[]): i32 { return xs[1] }
+"
+    const named = "export function pick(n: i32): i32 { return a(D) + b(D) }\n"
+    want(count("named", src + named, "(loop"), 0, "loops")
+    const chosen = "export function pick(n: i32): i32 { return (if n > 0 { a } else { b })(D) }\n"
+    if count("chosen", src + chosen, "(loop") == 0 {
+      fail("the walk was unrolled")
+    }
+  },
+)
+
+it("a quotient and its later remainder divide once", () => {
+  const src = "export function main(a: i32, b: i32): i32 { return a / b + a % b }\n"
+  want(count("div", src, "i32.div_s"), 1, "divisions")
+  want(count("rem", src, "i32.rem_s"), 0, "remainders")
+})
+
+it("a remainder that runs first keeps its instruction", () => {
+  const src = "export function main(a: i32, b: i32): i32 { return a % b + a / b }\n"
+  want(count("first", src, "i32.rem_s"), 1, "remainders")
+})
