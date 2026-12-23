@@ -88,7 +88,9 @@ of its holes.
    into the term the pin asks by the storage rule
    ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
    binding that leaves a held leaf open (a caller's own parameter) re-mints the term over the
-   substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
+   substituted leaves, rooted at that parameter, so the caller's pin answers it. A term re-minted
+   from the same one with alike types and the same open parameter is the term minted first
+   (`joinTermLike`); the fit
    (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
    node types at a parameter at its type in the arm at the pin. In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
@@ -120,8 +122,8 @@ of its holes.
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
    holding anything else fits a pin only as a whole, so it keeps its own type. A leaf in a node that never runs at the
    pin joins nothing: liveness at a pin is the instance liveness rule
-   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, through the bindings a
-   term re-minted at a caller's pin was minted under. In the body the term is the gradual union its
+   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, each test's
+   operand read at the type it had when the term was re-minted. In the body the term is the gradual union its
    face is for every gradual-union rule (`compiler/check_tp_join.vl:tyIsGradualTerm`), and the
    join is gradual: a member whose only variables are width terms is closed at its own face
    (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
@@ -281,6 +283,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
   - `compiler/check_relate_core.vl:judgeOptHoleHints`: a null hole nothing filled, at the program's end.
   - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete slot.
+    It is held to the bounds of its own body, and to another body's where an operand is its
+    parameter, stored outside it (`cstrReadsBound`).
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
 
 ## Entry points
