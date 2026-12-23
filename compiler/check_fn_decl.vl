@@ -359,6 +359,7 @@ import {
   tyReachesEmptyHole,
   tyToStr,
 } from "./check_types"
+import { resultSame, tyHoldsRead, tyKnot } from "./check_self_held"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { wsBodyErr } from "./check_width"
 import { fnDeclIx, fnInferKey } from "./check_write_scan"
@@ -617,6 +618,7 @@ function settleOne(dIx: i32, nested: boolean) {
   let going = true
   let rounds = 0
   let last = -2
+  let tied = false
   while going && rounds < 2000 {
     rounds = rounds + 1
     settleCellSet({ fnIx: dIx, read: -1 })
@@ -627,17 +629,44 @@ function settleOne(dIx: i32, nested: boolean) {
     }
     const now = settledRetOf(dIx, nested)
     const read = settleCell.read
-    const moved = now != last && (now < 0 || last < 0 || !tySame(now, last))
+    const moved = now != last && (now < 0 || last < 0 || !resultSame(now, last))
     const open = now >= 0 && tyHasHole(now)
     going = moved
       && !open
-      && (read == -3 || (read >= 0 && (now < 0 || !tySame(read, now))))
+      && (read == -3 || (read >= 0 && (now < 0 || !resultSame(read, now))))
+    // A round whose result holds the one it read holds itself, and is closed once (`tyKnot`).
+    if going
+      && read >= 0
+      && last >= 0
+      && tySame(read, last)
+      && tyHoldsRead(now, read) {
+      const knot = if tied { -1 } else { tyKnot(now, read) }
+      tied = true
+      if knot < 0 {
+        settledMemo[dIx] = TY_ERR
+        going = false
+      }
+      last = if knot < 0 { TY_ERR } else { knot }
+      settleRetPut(dIx, last)
+      continue
+    }
     last = now
     if !going && nested && !open && now >= 0 && now != TY_ERR {
       settledMemo[dIx] = now
     }
   }
   settleCellSet(saved)
+  return 0
+}
+
+// Writes `ret` as the return declaration `dIx` holds.
+function settleRetPut(dIx: i32, ret: i32) {
+  const b = declTyOf(dIx)
+  const t = if b >= 0 { tyAt(b) } else { null }
+  if t is TyFunc {
+    t.fnRet = ret
+    tyMutBump(b, -1)
+  }
   return 0
 }
 
