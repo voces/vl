@@ -219,8 +219,8 @@ so a body may add one.
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
 - **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation),
-  `compiler/check_type_test.vl:typeTest` (types), `typeHeldAtField` (a shared field's) and
-  `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
+  `check_type_test.vl:typeTest` (types), `typeHeldAtField` and `typeFitsApart` (what else a shared
+  field holds) and `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
   `compiler/ir_deliver.vl`, the node's `compiler/ir_build.vl:irDeliver`; reader
@@ -282,9 +282,9 @@ lowering is exhaustive over ops only.
 Three type tests bypass the plan. The builder's rungs and decided answers
 (`compiler/ir_build.vl:isRung`, `compiler/emit_plan_union.vl:isDecidedPlanOf`, `numLitDeclNever`) go
 when the builder dispatches on the plan; until then a union test settled by a tag may pass a value whose
-content does not fit, or miss one that does. A test naming one record arm answers by the arm where
-another meets it only in `null` contents (`tyArmFit`). Maps stored alike, a set beside a map to
-`boolean`, are refused, as is a shared field its arms store apart (`ir_build_ref.vl:buildMember`). A
+content does not fit, or miss one that does (a map at a narrower key). A test naming one record arm
+answers by the arm where another meets it only in `null` contents (`tyArmFit`). Maps stored alike
+are refused, as is a shared field its arms store apart (`ir_build_ref.vl:buildMember`). A
 test's own operand passes a member stored apart from the tested type only where the relation passes it;
 a field, element or map value passes by content alone. Where a test names a list the operand's type also
 names, another list that fits in part is told by its tag until such a test reads elements. The checker's

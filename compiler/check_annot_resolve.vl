@@ -151,7 +151,7 @@ import {
 import { identConstDeclOf } from "./check_scopes"
 import { joinClashMsgSet, mkTyVarSlot } from "./check_subst"
 import { fieldStorageEq, fvaFnMayDiffer } from "./check_ty_relate"
-import { flatScalarWidth } from "./check_ty_rep"
+import { flatScalarWidth, mapTwinPair } from "./check_ty_rep"
 import {
   flatFieldTyOf,
   listFitLitLeafOf,
@@ -1128,7 +1128,8 @@ export function partFitArmOf(objTy: i32, chkTy: i32, coveredOk: boolean): i32 {
     if m == TY_NULL { continue }
     const f = tyArmFit(m, ms, chkTy)
     if f == TT_PARTLY && partFitOwes(m, chkTy) {
-      if arm >= 0 { return -1 }
+      // Maps stored alike are one arm, whose own test then refuses to tell them apart.
+      if arm >= 0 && !mapTwinPair(arm, m) { return -1 }
       arm = m
     } else if f == TT_NONE {
       none = true
@@ -1153,16 +1154,18 @@ function partFitOwes(m: i32, chk: i32): boolean {
 }
 
 // The member the then arm of `x is chk` over union `cur` reads: the record arm a field test passes,
-// or a list or map the contents decide, outside a JSON tree, stored apart from `chk`; else -1.
+// or a list or map the contents decide, outside a JSON tree, whose storage `chk` does not read: a map
+// among other members keeps its own type, since a write through it may store a `null`; else -1.
 export function partArmThenOf(cur: i32, chk: i32): i32 {
   const r = recPartFitArm(cur, chk)
   if r >= 0 { return r }
   if cur < 0 || chk < 0 || tyHasTyVar(cur) || tyHasTyVar(chk) { return -1 }
-  if !(tyAt(cur) is TyUnion || tyAt(cur) is TyNullable) { return -1 }
+  if listFitLitLeafOf(chk, nonNullTy(cur), []) >= 0 && !listBoxedLeafFit(cur, chk) { return -1 }
   const a = partFitArmOf(cur, chk, false)
   if a < 0
     || !(tyAt(a) is TyArray || tyAt(a) is TyMap)
-    || fieldStorageEq(a, chk) {
+    || fieldStorageEq(a, chk)
+    || !(tyAt(cur) is TyUnion && tyAt(a) is TyMap) && nullNicheAlike(a, chk) {
     return -1
   }
   // A JSON tree's test is the deep walk (`jsonDeepIsSite`), which reads at the pattern.
@@ -1577,7 +1580,9 @@ function nullNicheAlike(a: i32, c: i32): boolean {
   const vc = if ct is TyMap { tyValOf(ct) } else { tyArrayElemIx(c) }
   if va < 0 || vc < 0 { return false }
   const inner = nonNullTy(va)
-  if inner < 0 || inner == va || !fieldStorageEq(inner, vc) { return false }
+  if inner < 0 { return false }
+  if inner == va { return nullNicheAlike(va, vc) }
+  if !fieldStorageEq(inner, vc) { return false }
   const it = tyAt(inner)
   return tyIsNicheNulScalarElem(va)
     || it is TyObj
