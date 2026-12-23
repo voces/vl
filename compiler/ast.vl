@@ -3109,97 +3109,185 @@ export function ufcsAliasAtSite(callIx: i32, name: string) {
 // may bind one plain name to several functions whose first parameters' head classes are
 // pairwise disjoint. One set per (module, name), the local declaration first; a member call
 // that must choose names its set, and the chosen candidate is banked through `ufcsSiteAdd`.
-export let ovSetMod: i32[] = []
-export let ovSetName: string[] = []
-export let ovSetCands: string[][] = []
-// How the module names each candidate's module: its import specifier, "" for its own.
-export let ovSetSpecs: string[][] = []
-// A set the merge refused (two candidates overlap); its sites stay unresolved.
-export let ovSetBad: boolean[] = []
-let ovSiteRow: {[i32]: i32} = Map()
-// Plain calls the local declaration answers while the set has imported candidates too.
-let ovPlainRow: {[i32]: i32} = Map()
-// The head class of every merged function's first parameter (`ovHeadsOverlap`).
-export let ovFnHead: {[string]: string} = Map()
-// Each declared type's home renderer: the `toString(self: T)` its own module declares, which an
-// interpolation hole over `T` calls (merged type name to its declaration).
-export let tplHomeFn: {[string]: i32} = Map()
-// A home `toString(self: T, …)` that is no renderer (another parameter, a type parameter).
-export let tplHomeBad: {[string]: i32} = Map()
-// Each `toString(self: T, …)` declared outside `T`'s module: the type and the declaration.
-export let tplNonHomeTy: string[] = []
-export let tplNonHomeDecl: i32[] = []
-// Per monomorphized instance, the candidate a generic body's member call took there.
-export let ovInstSite: i32[] = []
-export let ovInstRecv: string[] = []
-export let ovInstPick: string[] = []
-// The receiver's arena type per row, which the monomorphizer keys an instance's pick by: two
-// receivers may render alike (`Circle` of two modules).
-export let ovInstRecvTy: i32[] = []
-// The declaration each row picked, or -1: two modules' `self`-functions can share a merged name.
-// A hole's row at a union rendered member by member holds its chain instead (`ovInstChainAt`).
-export let ovInstPickDecl: i32[] = []
+export type OvSet = {
+  setMod: i32,
+  plain: string,
+  cands: string[],
+  // How the module names each candidate's module: its import specifier, "" for its own.
+  specs: string[],
+  // Whether the merge refused it (two candidates overlap); its sites stay unresolved.
+  refused: boolean,
+}
+
+// One `toString(self: T, …)` declared outside `T`'s module.
+type TplNonHome = { ofTy: string, declIx: i32 }
+
+// What the merge records about overloaded names and interpolation renderers.
+type OvTables = {
+  sets: OvSet[],
+  // The set each member call must choose from, and each plain call the local declaration answers
+  // while its set has imported candidates too.
+  siteRow: {[i32]: i32},
+  plainRow: {[i32]: i32},
+  // The head class of every merged function's first parameter (`ovHeadsOverlap`).
+  fnHead: {[string]: string},
+  // Each declared type's home renderer: the `toString(self: T)` its own module declares, which an
+  // interpolation hole over `T` calls (merged type name to its declaration).
+  homeFn: {[string]: i32},
+  // A home `toString(self: T, …)` that is no renderer (another parameter, a type parameter).
+  homeBad: {[string]: i32},
+  nonHome: TplNonHome[],
+  // The plain name of every top-level `self`-function the merge registered, in any module: a
+  // member call on a type parameter by another name cannot reach the type-bound rung.
+  selfFnPlain: {[string]: boolean},
+}
+
+function newOvTables(): OvTables {
+  return {
+    sets: [],
+    siteRow: Map(),
+    plainRow: Map(),
+    fnHead: Map(),
+    homeFn: Map(),
+    homeBad: Map(),
+    nonHome: [],
+    selfFnPlain: Map(),
+  }
+}
+
+let ovt: OvTables = newOvTables()
+
+// The candidate a generic body's member call took at one instance. The instance is keyed by the
+// receiver's arena type, since two receivers may render alike (`Circle` of two modules).
+export type OvInst = {
+  site: i32,
+  recvTy: i32,
+  pick: string,
+  // The declaration picked, or -1: two modules' `self`-functions can share a merged name. A hole's
+  // row at a union rendered member by member holds its chain instead (`ovInstChainAt`).
+  pickDecl: i32,
+}
+
+let ovInsts: OvInst[] = []
 // The function declarations whose body holds a per-instance pick (a type-bound member call on a
 // type parameter, a hole over one): the elaboration keys their instances by the pins' declared
 // names, so two records of one shape take their own picks.
-export let ovPickFns: {[i32]: boolean} = Map()
-// `ov_pick.vl`'s closure of `ovPickFns`, and the entry count it holds (-1 before it is built).
-export let ovPickClosed: {[i32]: boolean} = Map()
-export let ovPickBuiltAt = -1
-// The plain name of every top-level `self`-function the merge registered, in any module: a member
-// call on a type parameter by another name cannot reach the type-bound rung.
-export let ovSelfFnPlain: {[string]: boolean} = Map()
+let ovPickFns: {[i32]: boolean} = Map()
 
-// `check_canon_key.vl`'s interned canonical spellings: each structure's id, the next id, and each
-// type's spelling where it does not depend on the walk's stack.
-export let elabCanonIds: {[string]: i32} = Map()
-export let elabCanonN = 0
-export let elabCanonMemo: {[i32]: string} = Map()
-// Whether the spelling being built met a type on the walk's stack, so it is not memoized.
-export let elabCanonCyc = false
+// The picking functions closed over names and enclosers (`ov_pick.vl` builds it), and how many
+// picking functions it covers.
+export type OvPickClosure = { covers: i32, fns: {[i32]: boolean} }
+let pickClosure: OvPickClosure = { covers: 0, fns: Map() }
 
 export function ovReset() {
-  ovSetMod = []
-  ovSetName = []
-  ovSetCands = []
-  ovSetSpecs = []
-  ovSetBad = []
-  ovSiteRow = Map()
-  ovPlainRow = Map()
-  ovFnHead = Map()
+  ovt = newOvTables()
+  ovInsts = []
   ovPickFns = Map()
-  elabCanonIds = Map()
-  elabCanonN = 0
-  elabCanonMemo = Map()
-  elabCanonCyc = false
-  ovPickClosed = Map()
-  ovPickBuiltAt = -1
-  ovSelfFnPlain = Map()
-  tplHomeFn = Map()
-  tplHomeBad = Map()
-  tplNonHomeTy = []
-  tplNonHomeDecl = []
-  ovInstSite = []
-  ovInstRecv = []
-  ovInstPick = []
-  ovInstRecvTy = []
-  ovInstPickDecl = []
+  pickClosure = { covers: 0, fns: Map() }
   return 0
 }
-// The `self`-function member call `site` took at an instance whose receiver is `recvTy`, as the
-// checker's pin or instance re-check recorded it (an overload set's or the type-bound rung's
-// pick), or "" when none did.
-// The declaration `ovInstPickAt`'s row picked, or -1.
-export function ovInstPickDeclAt(site: i32, recvTy: i32): i32 {
-  const at = ufcsSiteRoot(site)
-  let k = 0
-  while k < ovInstSite.length && k < ovInstPickDecl.length {
-    if ovInstSite[k] == at && ovInstRecvTy[k] == recvTy {
-      return ovInstPickDecl[k]
-    }
-    k = k + 1
+
+export function ovSetRows(): OvSet[] { return ovt.sets }
+
+// Refuses set `row`.
+export function ovSetRefuse(row: i32) {
+  ovt.sets[row].refused = true
+  return 0
+}
+
+// The head class of merged function `fn`'s first parameter, "" when none is recorded.
+export function ovHeadOfFn(fn: string): string { return ovt.fnHead[fn] ?? "" }
+export function ovHeadSet(fn: string, head: string) {
+  ovt.fnHead[fn] = head
+  return 0
+}
+
+export function ovSelfFnNote(plain: string) {
+  ovt.selfFnPlain[plain] = true
+  return 0
+}
+export function ovIsSelfFn(plain: string): boolean {
+  return ovt.selfFnPlain[plain] ?? false
+}
+
+// Records the `toString` declared at `declIx` in the module of type `ty`; `renders` when it is
+// a renderer.
+export function tplHomeAdd(ty: string, declIx: i32, renders: boolean) {
+  if renders { ovt.homeFn[ty] = declIx } else { ovt.homeBad[ty] = declIx }
+  return 0
+}
+export function tplHomeFnOf(ty: string): i32 { return ovt.homeFn[ty] ?? -1 }
+export function tplHomeBadOf(ty: string): i32 { return ovt.homeBad[ty] ?? -1 }
+
+export function tplNonHomeAdd(ty: string, declIx: i32) {
+  ovt.nonHome.push({ ofTy: ty, declIx: declIx })
+  return 0
+}
+
+// The `toString(self: T, …)` that the module holding `ix` declares for `ty` outside `ty`'s
+// module, or -1.
+export function tplNonHomeAt(ty: string, ix: i32): i32 {
+  const m = ufcsModOfNode(ix)
+  for d in ovt.nonHome {
+    if d.ofTy == ty && ufcsModOfNode(d.declIx) == m { return d.declIx }
   }
   return -1
+}
+
+export function ovPickFnAdd(declIx: i32) {
+  ovPickFns[declIx] = true
+  return 0
+}
+export function ovPickFnList(): i32[] { return ovPickFns.keys() }
+export function ovPickClosure(): OvPickClosure { return pickClosure }
+export function ovPickClosureSet(c: OvPickClosure) {
+  pickClosure = c
+  return 0
+}
+
+// The row of member call `site` at receiver type `recvTy`, or null.
+function ovInstOf(site: i32, recvTy: i32): OvInst | null {
+  const at = ufcsSiteRoot(site)
+  for r in ovInsts {
+    if r.site == at && r.recvTy == recvTy { return r }
+  }
+  return null
+}
+
+// Records that member call `site` took `pick` at receiver `recvTy`, once per (site, receiver).
+// Whether the row is new.
+export function ovInstAdd(
+  site: i32,
+  recvTy: i32,
+  pick: string,
+  pickDecl: i32,
+): boolean {
+  if ovInstOf(site, recvTy) != null { return false }
+  ovInsts.push(
+    { site: ufcsSiteRoot(site), recvTy: recvTy, pick: pick, pickDecl: pickDecl },
+  )
+  return true
+}
+
+// Gives hole `site` the chain it renders through at `recvTy`.
+export function ovInstChainSet(site: i32, recvTy: i32, chain: i32) {
+  const r = ovInstOf(site, recvTy)
+  if r != null { r.pickDecl = chain }
+  return 0
+}
+
+// The picks member call `site` took over every instance.
+export function ovInstPicks(site: i32): string[] {
+  const out: string[] = []
+  for r in ovInsts {
+    if r.site == site { out.push(r.pick) }
+  }
+  return out
+}
+// The declaration `ovInstPickAt`'s row picked, or -1.
+export function ovInstPickDeclAt(site: i32, recvTy: i32): i32 {
+  const r = ovInstOf(site, recvTy)
+  return if r == null { -1 } else { r.pickDecl }
 }
 
 // The `if v is A {…} else …` chain hole `site` renders through at `recvTy` in place of one
@@ -3209,28 +3297,22 @@ export function ovInstChainAt(site: i32, recvTy: i32): i32 {
   return if d >= 0 && d < P.nodes.length && nodeAt(d) is IfStmt { d } else { -1 }
 }
 
+// The `self`-function member call `site` took at an instance whose receiver is `recvTy`, as the
+// checker's pin or instance re-check recorded it (an overload set's or the type-bound rung's
+// pick), or "" when none did.
 export function ovInstPickAt(site: i32, recvTy: i32): string {
-  const at = ufcsSiteRoot(site)
-  let k = 0
-  while k < ovInstSite.length {
-    if ovInstSite[k] == at && ovInstRecvTy[k] == recvTy { return ovInstPick[k] }
-    k = k + 1
-  }
-  return ""
+  const r = ovInstOf(site, recvTy)
+  return if r == null { "" } else { r.pick }
 }
 
 // Whether the instances of the template holding use `site` banked different picks there, so the
 // shared node names no one declaration and each instance resolves its own.
 export function ovInstPicksDiffer(site: i32): boolean {
-  const at = ufcsSiteRoot(site)
+  const picks = ovInstPicks(ufcsSiteRoot(site))
   let first = ""
-  let k = 0
-  while k < ovInstSite.length {
-    if ovInstSite[k] == at {
-      if first == "" { first = ovInstPick[k] }
-      else if ovInstPick[k] != first { return true }
-    }
-    k = k + 1
+  for p in picks {
+    if first == "" { first = p }
+    else if p != first { return true }
   }
   return false
 }
@@ -3241,19 +3323,17 @@ export function ovSetAdd(
   cands: string[],
   specs: string[],
 ) {
-  ovSetMod.push(m)
-  ovSetName.push(name)
-  ovSetCands.push(cands)
-  ovSetSpecs.push(specs)
-  ovSetBad.push(false)
-  return ovSetMod.length - 1
+  ovt.sets.push(
+    { setMod: m, plain: name, cands: cands, specs: specs, refused: false },
+  )
+  return ovt.sets.length - 1
 }
 
 // The set module `m` binds `name` to, or -1 when it binds one function or none.
 export function ovSetOf(m: i32, name: string) {
   let i = 0
-  while i < ovSetMod.length {
-    if ovSetMod[i] == m && ovSetName[i] == name { return i }
+  while i < ovt.sets.length {
+    if ovt.sets[i].setMod == m && ovt.sets[i].plain == name { return i }
     i = i + 1
   }
   return -1
@@ -3263,7 +3343,7 @@ export function ovSetOf(m: i32, name: string) {
 // within one module, `ovMintLocalSets`).
 export function ovLocalCount(row: i32): i32 {
   let n = 0
-  for sp in ovSetSpecs[row] {
+  for sp in ovt.sets[row].specs {
     if sp == "" { n = n + 1 }
   }
   return n
@@ -3283,28 +3363,30 @@ export function ovModOfNode(ix: i32) {
 }
 
 export function ovSiteAdd(callIx: i32, row: i32) {
-  ovSiteRow[callIx] = row
+  ovt.siteRow[callIx] = row
   return 0
 }
 
 // The set member call `callIx` must choose from, or -1.
 export function ovSiteSetOf(callIx: i32) {
-  if ovSetMod.length == 0 { return -1 }
+  if ovt.sets.length == 0 { return -1 }
   // A copied call that banked no set of its own answers its original's.
-  const row = ovSiteRow[callIx] ?? ovSiteRow[ufcsSiteRoot(callIx)] ?? -1
-  if row < 0 || ovSetBad[row] { return -1 }
+  const row = ovt.siteRow.get(callIx)
+    ?? ovt.siteRow.get(ufcsSiteRoot(callIx))
+    ?? -1
+  if row < 0 || ovt.sets[row].refused { return -1 }
   return row
 }
 
 export function ovPlainAdd(callIx: i32, row: i32) {
-  ovPlainRow[callIx] = row
+  ovt.plainRow[callIx] = row
   return 0
 }
 
 // The set whose local declaration plain call `callIx` reached, or -1.
 export function ovPlainSetOf(callIx: i32) {
-  if ovSetMod.length == 0 { return -1 }
-  return ovPlainRow[callIx] ?? -1
+  if ovt.sets.length == 0 { return -1 }
+  return ovt.plainRow.get(callIx) ?? -1
 }
 
 // Whether two head classes can both take one receiver: they share a class, and an open
@@ -3436,28 +3518,28 @@ export function ovDemangle(nm: string) {
 
 // One candidate of set `row` as a diagnostic names it: its module and its head.
 export function ovCandText(row: i32, k: i32) {
-  const fnm = ovSetCands[row][k]
-  let from = "the local `" + ovSetName[row] + "`"
+  const fnm = ovt.sets[row].cands[k]
+  let from = "the local `" + ovt.sets[row].plain + "`"
   // A candidate minted within this module reads as its declaration (`min(self: F32x4, …)`).
   const own = ovDemangle(fnm)
   const at = opDeclAt(own)
   if at >= 0 {
     from = "`"
-      + ovSetName[row]
+      + ovt.sets[row].plain
       + "(self: "
       + own.slice(at + 1, own.length)
       + ", …)`"
   }
-  const sp = ovSetSpecs[row][k]
-  if sp != "" { from = "`" + ovSetName[row] + "` from \"" + sp + "\"" }
-  return from + " (" + ovHeadText(ovFnHead[fnm] ?? "any") + ")"
+  const sp = ovt.sets[row].specs[k]
+  if sp != "" { from = "`" + ovt.sets[row].plain + "` from \"" + sp + "\"" }
+  return from + " (" + ovHeadText(ovt.fnHead[fnm] ?? "any") + ")"
 }
 
 // Every candidate of set `row`, joined for a sentence.
 export function ovCandsText(row: i32) {
   let out = ""
   let k = 0
-  const last = ovSetCands[row].length - 1
+  const last = ovt.sets[row].cands.length - 1
   while k <= last {
     if k > 0 && k == last { out = out + " and " }
     else if k > 0 { out = out + ", " }

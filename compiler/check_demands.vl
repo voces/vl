@@ -143,29 +143,22 @@ import {
   ovDeclPlain,
   ovDemangle,
   ovHeadsOverlap,
+  ovInstAdd,
   ovInstChainAt,
-  ovInstPick,
-  ovInstPickDecl,
-  ovInstRecv,
-  ovInstRecvTy,
-  ovInstSite,
+  ovInstChainSet,
   ovLocalCount,
   ovModOfNode,
-  ovPickFns,
-  ovSetBad,
-  ovSetCands,
-  ovSetMod,
+  ovPickFnAdd,
   ovSetOf,
-  ovSetSpecs,
+  ovSetRows,
   ovSiteSetOf,
   restParamIndex,
   setAnnTs,
   tokStart,
   tokStreamLen,
   tokText,
-  tplHomeBad,
-  tplNonHomeDecl,
-  tplNonHomeTy,
+  tplHomeBadOf,
+  tplNonHomeAt,
   tsKidAt,
   tsKidN,
   tsKindAt,
@@ -176,7 +169,6 @@ import {
   ufcsImpMangled,
   ufcsImpName,
   ufcsImpSpec,
-  ufcsModOfNode,
   ufcsSiteRoot,
   unwrapParen,
   valueIfAdd,
@@ -1809,7 +1801,7 @@ export function tplHoleHandled(
   if t is TyErr { return false }
   // A hole over a type parameter renders per instance, by its pin's declared name.
   if template && (tyIsHole(at) || tyHasTyVar(at)) && curFnDeclIx >= 0 {
-    ovPickFns[curFnDeclIx] = true
+    ovPickFnAdd(curFnDeclIx)
   }
   if tyIsHole(at) { return false }
   // A gradual union is checked at its concrete members, and the pin re-asks the whole union
@@ -1888,7 +1880,7 @@ function tplWhyNone(ty: i32, holeIx: i32): string {
   const names = tplNamesOf(ty)
   if names.length == 0 { return "" }
   const nm = names[0]
-  const bad = tplHomeBad[nm] ?? -1
+  const bad = tplHomeBadOf(nm)
   let out = ", and `"
     + ovDemangle(nm)
     + "`'s module declares no `toString(self: "
@@ -1899,7 +1891,7 @@ function tplWhyNone(ty: i32, holeIx: i32): string {
       + ovDemangle(nm)
       + ", …)` in its module is not a renderer: a renderer takes `self` alone and no type parameters"
   }
-  if tplNonHomeHere(nm, holeIx) >= 0 {
+  if tplNonHomeAt(nm, holeIx) >= 0 {
     out = out
       + "; the `toString(self: "
       + ovDemangle(nm)
@@ -1928,25 +1920,11 @@ function tplNamesOf(ty: i32): string[] {
   return out
 }
 
-// The `toString(self: T, …)` that the module holding `holeIx` declares for `T` outside `T`'s
-// module, or -1.
-function tplNonHomeHere(nm: string, holeIx: i32): i32 {
-  const m = ufcsModOfNode(holeIx)
-  let i = 0
-  while i < tplNonHomeTy.length {
-    if tplNonHomeTy[i] == nm && ufcsModOfNode(tplNonHomeDecl[i]) == m {
-      return tplNonHomeDecl[i]
-    }
-    i = i + 1
-  }
-  return -1
-}
-
 // Warns at a non-home `toString(self: T)` in a file that interpolates a `T`: the hole calls
 // `T`'s home renderer, so this one does not change what it prints.
 function tplNonHomeWarn(ty: i32, holeIx: i32): i32 {
   for nm in tplNamesOf(ty) {
-    const d = tplNonHomeHere(nm, holeIx)
+    const d = tplNonHomeAt(nm, holeIx)
     if d >= 0 {
       recordTestWarning(
         d,
@@ -2001,9 +1979,8 @@ function tplInstUnion(
     if chain < 0 { return false }
     valueIfAdd(chain)
     tplChainCaps(chain)
-    ovInstNote(holeIx, at, tyToStrUser(at), "", -1)
-    const k = ovInstChainRow(holeIx, at)
-    if k >= 0 { ovInstPickDecl[k] = chain }
+    ovInstNote(holeIx, at, "", -1)
+    ovInstChainSet(holeIx, at, chain)
   }
   checkNodeHook(chain)
   tplChainStamp(chain)
@@ -2022,17 +1999,6 @@ function tplChainStamp(chain: i32): i32 {
     for k in nodeChildren(n) { todo.push(k) }
   }
   return 0
-}
-
-// The row `ovInstNote` keeps for hole `site` at `recvTy`, or -1.
-function ovInstChainRow(site: i32, recvTy: i32): i32 {
-  const at = ufcsSiteRoot(site)
-  let k = 0
-  while k < ovInstSite.length {
-    if ovInstSite[k] == at && ovInstRecvTy[k] == recvTy { return k }
-    k = k + 1
-  }
-  return -1
 }
 
 // Whether every member of union `at` renders (`tplUnionChain` builds an arm for it).
@@ -2143,7 +2109,7 @@ function tplRewrite(callIx: i32, node: i32): i32 {
 // monomorphizer repoints that instance's render call (`ovInstPickAt`), as it does a type-bound
 // member call's.
 export function tplInstPick(holeIx: i32, ty: i32, home: i32): i32 {
-  return ovInstNote(holeIx, ty, tyToStrUser(ty), binderNameAt(home), home)
+  return ovInstNote(holeIx, ty, binderNameAt(home), home)
 }
 
 // Whether call `callIx` already names declaration `d` (a hole rewritten onto its home renderer).
@@ -2298,7 +2264,7 @@ function keyedMethodNote(objTy: i32, prop: string, ix: i32): string {
   // Only a member that is a call's callee: `const g = a.ltF32x4` is no call to respell.
   if calleeCallOf(ix) < 0 { return "" }
   nearNamesNote()
-  if ovSetMod.length == 0 { return "" }
+  if ovSetRows().length == 0 { return "" }
   const args = callArgsOfCallee(ix)
   const sp = ovKeyedSplit(prop, ovModOfNode(ix), args.length + 1)
   if (
@@ -2550,10 +2516,13 @@ export function typeBoundNameIn(hm: i32, prop: string, recv: i32): string {
   if name == "" { return "" }
   const row = ovSetOf(hm, prop)
   if row < 0 || ovLocalCount(row) < 2 { return name }
-  if ovSetBad[row] { return "" }
+  if ovSetRows()[row].refused { return "" }
   const pick = ovPickFor(row, recv)
   if pick == "" || pick == "*" { return "" }
-  if ovSetSpecs[row][strListIndexOf(ovSetCands[row], pick)] != "" { return "" }
+  if ovSetRows()[row].specs[strListIndexOf(ovSetRows()[row].cands, pick)]
+    != "" {
+    return ""
+  }
   return pick
 }
 
@@ -3891,7 +3860,7 @@ function opBinInstBank(op: string, site: i32, lt: i32) {
   if inferQuiet || !opIdxDeclared() || lt < 0 || lt >= T.tys.length { return 0 }
   if !(tyAt(lt) is TyObj) { return 0 }
   const fn = opSelfFnKeyFor(op, lt, site)
-  return if fn == "" { 0 } else { ovInstNote(site, lt, tyToStrUser(lt), fn, fnDeclIx[fn] ?? -1) }
+  return if fn == "" { 0 } else { ovInstNote(site, lt, fn, fnDeclIx[fn] ?? -1) }
 }
 
 // Banks operator declaration `fn`, resolved at a pin for receiver `recv`, on use `site` for the
@@ -3899,7 +3868,7 @@ function opBinInstBank(op: string, site: i32, lt: i32) {
 export function opPinBank(site: i32, recv: i32, fn: string) {
   opSiteBank(site, fn)
   if inferQuiet || tyHasTyVar(recv) || tyHasHole(recv) { return 0 }
-  return ovInstNote(site, recv, tyToStrUser(recv), fn, fnDeclIx[fn] ?? -1)
+  return ovInstNote(site, recv, fn, fnDeclIx[fn] ?? -1)
 }
 
 // Rewrite `f(a, b, c)` into `f(a, [b, c])` when `f`'s last parameter is a rest one, in place,
@@ -4429,7 +4398,7 @@ function selfFnDeclsOf(
   const root = ufcsSiteRoot(site)
   const ovRow = ovSiteSetOf(root)
   if ovRow >= 0 {
-    for c in ovSetCands[ovRow] {
+    for c in ovSetRows()[ovRow].cands {
       const cd = fnDeclIx[c] ?? -1
       if selfCandAdmits(cd, recvTy) {
         out.push(cd)
@@ -4492,35 +4461,25 @@ function selfCandAdmits(decl: i32, recvTy: i32): boolean {
 // candidate would. "" when none does, "*" when several do. One lookup, after the receiver is
 // typed, so the choice never feeds back into the receiver's inference.
 export function ovPickFor(row: i32, recvTy: i32): string {
-  return ovPickAmong(ovSetCands[row], recvTy)
+  return ovPickAmong(ovSetRows()[row].cands, recvTy)
 }
 
 // Records that member call `site` took `pick` at receiver `recvTy`, once per (site, receiver).
 export function ovInstNote(
   site: i32,
   recvTy: i32,
-  recvStr: string,
   pick: string,
   pickDecl: i32,
 ) {
-  const at = ufcsSiteRoot(site)
-  let k = 0
-  while k < ovInstSite.length {
-    if ovInstSite[k] == at && ovInstRecvTy[k] == recvTy { return 0 }
-    k = k + 1
+  if ovInstAdd(site, recvTy, pick, pickDecl) {
+    siteDeclRecord(ufcsSiteRoot(site), pickDecl)
   }
-  ovInstSite.push(at)
-  ovInstRecv.push(recvStr)
-  ovInstPick.push(pick)
-  ovInstRecvTy.push(recvTy)
-  ovInstPickDecl.push(pickDecl)
-  siteDeclRecord(at, pickDecl)
   return 0
 }
 
 // One instance's answer for the overloaded member call `site`, whose receiver this pin
 // binds to `ur`: the candidate its head selects, its receiver and arguments checked under the
-// pin, and the choice recorded per instance (`ovInstSite`) for the editor.
+// pin, and the choice recorded per instance (`ovInstAdd`) for the editor.
 function ovPinCheck(
   site: i32,
   ur: i32,
@@ -4535,7 +4494,7 @@ function ovPinCheck(
   // An `<error>` receiver has no head to pick by; the error that made it is already reported.
   const urT = tyAt(ur)
   if urT is TyErr {
-    ovInstNote(site, ur, tyToStrUser(ur), "", -1)
+    ovInstNote(site, ur, "", -1)
     return 0
   }
   let pick = ovPickFor(row, ur)
@@ -4544,7 +4503,7 @@ function ovPinCheck(
     pick = ""
   }
   // Recorded refused or not ("" picks nothing), so the site is not also reported unpinned.
-  ovInstNote(site, ur, tyToStrUser(ur), pick, fnDeclIx[pick] ?? -1)
+  ovInstNote(site, ur, pick, fnDeclIx[pick] ?? -1)
   if pick == "" { return 0 }
   const ft = tyAt(moduleNameTyOf(pick))
   const c = nodeAt(site)
@@ -4574,7 +4533,7 @@ function ovPinCheck(
                 "the receiver "
                   + tyToStrUser(ur)
                   + " picks "
-                  + ovCandText(row, strListIndexOf(ovSetCands[row], pick)),
+                  + ovCandText(row, strListIndexOf(ovSetRows()[row].cands, pick)),
               )
                 + " ("
                 + where
