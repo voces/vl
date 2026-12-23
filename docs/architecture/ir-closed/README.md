@@ -301,14 +301,10 @@ record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`
   another name may hold it, unless it is a literal or a call whose result nothing holds. A field widened
   to another number is still copied. The rule goes when the checker decides each instance's copies.
 - The checker records one conversion per list node, shared by every instance of a generic. An instance
-  converts to the rep the value is delivered at (`compiler/ir_build.vl:listIntoRep`). Whether the list
-  is copied or viewed is read per node (`compiler/ir_deliver.vl:listCopyOp`), until the record is made
-  per instance.
+  converts to the rep the value is delivered at (`compiler/ir_build.vl:listIntoRep`), but copies or
+  views per node (`compiler/ir_deliver.vl:listCopyOp`), until the record is made per instance.
 - A value `if` takes its row from the legacy join plan (`compiler/emit_plan_if_join.vl:ifRefJoinOf`),
   and from its rep only where the two differ, until the join opens at its rep alone.
-
-A list whose binding settled at one row and whose value was built at another is refused where it is
-indexed or converted, until one row is chosen for both.
 
 Conversions outside `RDeliver`: the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
