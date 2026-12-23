@@ -1,6 +1,7 @@
 // Results that hold themselves: a function whose inferred result holds the result of its own call,
 // closed on the record, union or function that holds it.
 
+import { listElemUnbound } from "./check_hole_links"
 import { assignable, tErr } from "./check_relate_core"
 import {
   TY_NULL,
@@ -27,6 +28,7 @@ import {
   tySameKey,
   tyValOf,
 } from "./check_types"
+import { tyStepElem } from "./tyquery"
 import { mkUnionTy, noteUnionMembers } from "./check_union_mint"
 import { i32ListEq, i32ListHas, i32ListIndexOf, strListEq } from "./listutil"
 
@@ -78,13 +80,15 @@ function hasSame(ts: i32[], t: i32): boolean {
 // Whether `a` and `b` are one type, an unwritten element in one being an unwritten one in the
 // other: a call reads its own copy of each.
 export function sameRead(a: i32, b: i32): boolean {
-  if a == b || unwritten(a) && unwritten(b) { return true }
-  if a < 0 || b < 0 { return false }
+  if a == b { return true }
+  if a < 0 || b < 0 { return a < 0 && b < 0 }
   if tySame(a, b) || tyReachesCycle(a) { return resultSame(a, b) }
   const x = tyAt(a)
   const y = tyAt(b)
   if x is TyErr && y is TyErr { return true }
-  if x is TyArray && y is TyArray { return sameRead(tyElemOf(x), tyElemOf(y)) }
+  if x is TyArray && y is TyArray {
+    return unwritten(a) && unwritten(b) || sameRead(tyElemOf(x), tyElemOf(y))
+  }
   if x is TyMap && y is TyMap {
     return sameRead(tyKeyOf(x), tyKeyOf(y)) && sameRead(tyValOf(x), tyValOf(y))
   }
@@ -108,8 +112,11 @@ export function sameRead(a: i32, b: i32): boolean {
   return true
 }
 
-// Whether element `t` is open, or the slot variable of a list no write reached.
-function unwritten(t: i32): boolean { return t < 0 || tyAt(t) is TyVar }
+// Whether no write reached list `t`: its element is open, its default, or its call's slot variable.
+function unwritten(t: i32): boolean {
+  const e = tyStepElem(t)
+  return listElemUnbound(t) || e >= 0 && tyAt(e) is TyVar
+}
 
 function hasRead(ts: i32[], t: i32): boolean {
   for x in ts {
@@ -349,15 +356,14 @@ function nestOf(t: i32, key: i32, memo: Map<i32, i32>): i32 {
   return most
 }
 
-// The refusal of function `name`, whose inferred result holds the result of its own call.
+// The refusal of function `name`, whose inferred result wraps the result of its own call without
+// end. Its fix is a record: no annotation of the list or map itself describes it.
 export function selfCallHeldErr(name: string, fnIx: i32) {
   tErr(
-    "cannot infer a return type for '"
-      + name
-      + "': its result holds the result of calling '"
-      + name
-      + "' — annotate a return type that is a record holding itself, such as `type T = { items: T[] }`",
+    "cannot infer a return type for '\{name}': its result is its own result wrapped in one more layer, so no finite type describes it — return the layers in a named record instead, such as `\{SELF_HELD_FIX}`",
     fnIx,
   )
   return 0
 }
+
+const SELF_HELD_FIX = "type T = { items: T[] }"
