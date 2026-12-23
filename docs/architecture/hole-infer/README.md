@@ -201,16 +201,15 @@ of its holes.
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Joined empty lists.** A join is a destination for both sides, so an open list beside a typed
    one is pinned to its element (`compiler/check_relate_core.vl:joinTysRule`), and its literal is
-   built without the run-time open mark (`compiler/check_open_join.vl:openRowJoined`); a literal
-   in a generic body, which serves every instance, keeps the mark. An empty literal still open
-   when the check ends has its list tests tagged where no write reaches it
-   (`compiler/check_open_join.vl:openSoloTag`,
-   `compiler/check_covar_write.vl:covarRowWriteState`), and so has a test a call hands a name or a
-   call's result that may hold one (`compiler/check_operators.vl:listTestReturnOpen`): a tagged
-   test reads the list's run-time mark. Not yet: a literal keeps the mark after `==`, `+` or a
-   typed place fixes it. The write predicate and that search stay while a lambda parameter's one
-   link, and a function's one result row, let one call's writes type another call's list, which
-   the tag hides.
+   built without the run-time open mark (`compiler/symbols.vl:listLitJoined`); a literal in a
+   generic body, which serves every instance, keeps the mark. A literal still open at the check's
+   end has its list tests tagged where no write reaches it
+   (`compiler/check_open_join.vl:openSoloTag`, `compiler/check_covar_write.vl:covarRowWriteState`),
+   and so has a test a call hands a name or a call's result that may hold one
+   (`compiler/check_operators.vl:listTestReturnOpen`): a tagged test reads the list's run-time
+   mark. Not yet: a literal keeps the mark after `==`, `+` or a typed place fixes it. The write
+   predicate and that search stay while a lambda parameter's one link, and a function's one result
+   row, let one call's writes type another call's list.
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
