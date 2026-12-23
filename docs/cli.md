@@ -28,8 +28,8 @@ report by default, one line each under `--concise`.
 
 `-O` / `-O3` (optimize) and `--wat` (text dump) call binaryen (`wasm-opt` / `wasm-dis`) on the
 `PATH`: `brew install binaryen`, or the [prebuilt releases](https://github.com/WebAssembly/binaryen/releases),
-or point `$VL_WASM_OPT` / `$VL_WASM_DIS` at them. When binaryen is absent, each flag is a no-op
-with a note.
+or point `$VL_WASM_OPT` / `$VL_WASM_DIS` at them. Without them, `-O` and `-O3`
+fail and write nothing, and `--wat` writes the module alone, with a note.
 
 `-O3` is the release profile. It is a flag set, not a level:
 `wasm-opt --closed-world -O3 --gufa -O3`. It removes per-tick scratch allocations: a union box

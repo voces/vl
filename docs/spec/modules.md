@@ -249,7 +249,7 @@ print(f())
 
 ```vl
 function g() {
-  import { f } from "./c" // refused: expected an expression but found IMPORT
+  import { f } from "./c" // refused: expected an expression but found `import`
 }
 ```
 

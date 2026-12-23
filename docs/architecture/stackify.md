@@ -25,6 +25,8 @@ Operands evaluated in a different order from the source, or a lowering that cann
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
   expression.
+  A bare `null` can hold no local, so where every staged value takes one it is written at its use
+  instead (`compiler/ir_stackify.vl:skUnordered`).
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
   producer's input so that the lowering never overrides a mark as a second decider.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,

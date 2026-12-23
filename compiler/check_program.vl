@@ -6030,7 +6030,7 @@ function esWalkRow(r: i32) {
     c = gcNode(r, d.fnBody)
   } else if d is LetDecl {
     // A declaration's row is its initialiser's, which the start order may run earlier.
-    c = gcInit(r, d)
+    c = gcInit(r, d, esRows.decl[r])
   } else {
     c = gcNode(r, esRows.decl[r])
   }
@@ -6067,7 +6067,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is OptMember { return gcMember(r, n.omObj, ix) }
   if n is Index { return gcIndex(r, n, ix) }
   if n is LetDecl {
-    const c = gcInit(r, n)
+    const c = gcInit(r, n, ix)
     let kind = 1
     if n.letKw == "const" && esIsBuiltLiteral(n.letInit) { kind = 2 }
     const from = if n.letInit >= 0 { esOriginOf(r, n.letInit) } else { 0 }
@@ -6176,10 +6176,10 @@ function gcNode(r: i32, ix: i32): i32 {
   return 0
 }
 
-// Declaration `n`'s initializer. A function a `const` binds runs where the `const` is named, so
-// binding it joins no touch set.
-function gcInit(r: i32, n: LetDecl): i32 {
-  const i = if n.letInit >= 0 && esBindsFn(n) { nodeAt(n.letInit) } else { null }
+// The initializer of declaration `n` at `at`. A function an `esBindsFn` binding holds runs where
+// the binding is named, so binding it joins no touch set.
+function gcInit(r: i32, n: LetDecl, at: i32): i32 {
+  const i = if n.letInit >= 0 && esBindsFn(at) { nodeAt(n.letInit) } else { null }
   if i is FuncDecl {
     esSetAlloc(r, "a closure", n.letInit)
     return 0
@@ -6551,6 +6551,40 @@ function esRetScalar(d: i32): boolean {
   return t is TypeRef && primTyIxOfName(t.tyName) >= 0
 }
 
+// The argument call `n`, by position `args`, gives its callee's parameter `p`, number `i`, or -1.
+function gcArgAt(n: Node, args: i32[], p: Node, i: i32): i32 {
+  let a = if i < args.length { args[i] } else { -1 }
+  if n is Call && args.length == 0 && p is Param {
+    const known = if n.callFn >= 0 && memberObjOf(n.callFn) >= 0 { 1 } else { 0 }
+    if i < known { a = memberObjOf(n.callFn) }
+    for nm, k in n.callArgNames {
+      if nm == p.parName || nm == "" && k + known == i { a = n.callArgs[k] }
+    }
+  }
+  return a
+}
+
+// What run point `i`, running `fn`, runs in turn: `fn`, and each default its call leaves in place. A
+// call through a function value passes every argument, so `fn` handed on runs none.
+function ioRunsAll(i: i32, fn: i32): i32[] {
+  const out = [fn]
+  const site = ioSite[i]
+  const up = if site < cwIxParent.length { cwIxParent[site] } else { -1 }
+  const pn = if up >= 0 { nodeAt(up) } else { null }
+  const c = if pn is Call && pn.callFn == site { pn } else { nodeAt(site) }
+  const f = nodeAt(fn)
+  if f is FuncDecl && c is Call {
+    const args = esCallArgs(c)
+    for q, k in f.fnParams {
+      const p = nodeAt(q)
+      if p is Param && p.parDefault >= 0 && gcArgAt(c, args, p, k) < 0 {
+        out.push(p.parDefault)
+      }
+    }
+  }
+  return out
+}
+
 // The node each parameter of function `d` takes from call `ix`, whose arguments by position are `args`
 // (`esCallArgs`), or -1 where that object may come from anywhere. Row `r` reads what the defaults the call
 // leaves in place read; only the start order asks, so no cost is charged.
@@ -6559,16 +6593,9 @@ function gcArgsAt(r: i32, d: i32, args: i32[], ix: i32): i32[] {
   const n = nodeAt(ix)
   if !(f is FuncDecl) { return args }
   const out: i32[] = []
-  const known = if n is Call && n.callFn >= 0 && memberObjOf(n.callFn) >= 0 { 1 } else { 0 }
   for q, i in f.fnParams {
     const p = nodeAt(q)
-    let a = if i < args.length { args[i] } else { -1 }
-    if n is Call && args.length == 0 && p is Param {
-      if i < known { a = memberObjOf(n.callFn) }
-      for nm, k in n.callArgNames {
-        if nm == p.parName || nm == "" && k + known == i { a = n.callArgs[k] }
-      }
-    }
+    let a = gcArgAt(n, args, p, i)
     if p is Param && a < 0 && p.parDefault >= 0 {
       const v = esDeclRow(p.parDefault)
       if v >= 0 && v < esRows.facts.length {
@@ -6967,8 +6994,10 @@ function checkInitOrder(root: i32) {
   while i < ioSite.length {
     const fn = ioRuns(i)
     if ioGraded(mv, i, fn) {
-      if ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
-      ioDemandBody(mv, fn, ioSite[i])
+      for x in ioRunsAll(i, fn) {
+        if ioStmt[i] >= 0 { ioDemandTop(mv, x, ioStmt[i]) }
+        ioDemandBody(mv, x, ioSite[i])
+      }
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       for x in ioReentered(fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
@@ -6982,7 +7011,7 @@ function checkInitOrder(root: i32) {
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       mv.own = ioOwnBinding(i)
-      ioGrade(mv, fn, ioSite[i], j, ioLive[i])
+      for x in ioRunsAll(i, fn) { ioGrade(mv, x, ioSite[i], j, ioLive[i]) }
       mv.own = -1
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {

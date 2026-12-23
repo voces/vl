@@ -181,7 +181,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 
 | code | severity | reported for |
 | --- | --- | --- |
-| `unused-variable` | warning | a binding that is never read or named by `typeof` ([D3.5](#d3-5)) |
+| `unused-variable` | warning | a binding, other than a `self` parameter, that is never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-function` | warning | a function never called, referenced or named by `typeof` ([D3.5](#d3-5)), and not exported |
 | `unused-field` | warning | a record field never read or named by `typeof` ([D3.5](#d3-5)) |
 | `unused-container` | warning | a container written but never read or named by `typeof` ([D3.5](#d3-5)) |
@@ -322,8 +322,8 @@ function f(a: i32) {
 print(f(1)) // prints 2
 ```
 
-<a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable, parameter
-or function so named gets no finding.
+<a id="d3-2"></a>**D3.2** An unused variable, parameter or function whose name starts with `_` gets no
+finding, and neither does an unused `self` parameter.
 
 ```vl
 function f(_x: i32, y: i32) { // warns: Unused parameter `y`
@@ -333,8 +333,8 @@ function f(_x: i32, y: i32) { // warns: Unused parameter `y`
 print(f(1, 2)) // prints 0
 ```
 
-> Why: The leading `_` already says the binding is unused on purpose; a finding that repeats it
-> is noise.
+> Why: The leading `_` already says the binding is unused on purpose, and `self` is there to make
+> the function a method; a finding on either is noise.
 
 <a id="d3-3"></a>**D3.3** A redundant-type hint is reported only on a `let` or `const` binding's annotation.
 An annotation that is part of a signature, an exported binding's or a function's or lambda's
