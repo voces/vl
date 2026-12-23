@@ -14251,14 +14251,30 @@ export function bindGenTakesRet(
   return true
 }
 
-// Two arguments that meet at one type variable are a join: an empty collection either holds, which
-// an earlier use defaulted, takes what the other holds there.
-function bgMeetUnwritten(have: i32, at: i32) {
-  if tyHasHole(have) || tyHasHole(at) || tyHasTyVar(have) || tyHasTyVar(at) {
-    return 0
+// The arguments of a call, its receiver typed `recv` (-1 for none) and nodes `nodes`, that meet at a
+// type variable of its parameters `params` are a join: an empty collection one holds, which an
+// earlier use defaulted, takes what the others bind there.
+export function fillDefaultedArgs(params: i32[], recv: i32, nodes: i32[]) {
+  const args: i32[] = if recv >= 0 { [recv] } else { [] }
+  for a in nodes { args.push(nodeTyIxOf(a)) }
+  let any = false
+  for a in args { any = any || tyReachesUnwritten(a) }
+  if !any { return 0 }
+  const names: string[] = []
+  const tys: i32[] = []
+  for a, i in args {
+    if i < params.length && !tyReachesUnwritten(a) && !tyHasHole(a) {
+      bindGenWalk(params[i], a, names, tys)
+    }
   }
-  if tyReachesUnwritten(have) { constrainEmpty(have, at) }
-  if tyReachesUnwritten(at) { constrainEmpty(at, have) }
+  if names.length == 0 { return 0 }
+  for a, i in args {
+    if i >= params.length || !tyReachesUnwritten(a) || tyReachesEmptyHole(a) {
+      continue
+    }
+    const want = substTyDeep(params[i], names, tys)
+    if !tyHasTyVar(want) && !tyHasHole(want) { constrainEmpty(a, want) }
+  }
   return 0
 }
 
@@ -14279,7 +14295,6 @@ export function bindGenWalk(
     // instantiate an i32-list over a packed backing — declined so `assignable` reports it.
     if primIsSubWord(primNameOf(atIx)) { return 0 }
     const have = bindOf(bNames, bTys, e.tvName)
-    if bgCallArg && have >= 0 { bgMeetUnwritten(have, atIx) }
     if have < 0 {
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
