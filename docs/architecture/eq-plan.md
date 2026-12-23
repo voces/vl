@@ -11,7 +11,8 @@ Two numbers overlap only at one primitive; two unions where some member pair doe
 pair does. The emitter compares each admitted pair by the same relation over reps, so a pair that
 shares no value answers `false` (`true` for `!=`) wherever it sits: an operand, a union member, a
 list element or a record field. Map and set keys are equal by the same relation
-([T7.3](../spec/records.md#t7-3)).
+([T7.3](../spec/records.md#t7-3)). One pair is refused by choice instead: two records of different
+field sets (Record pairs).
 
 ## Prevents by construction
 
@@ -47,11 +48,14 @@ the `as` cast to write.
 **Record pairs.** Two record types of different field sets are refused by choice (E3.1), though a
 narrower one may hold a wider record: `eqApart` refuses them wherever no other member pair overlaps,
 naming the fields that differ (`recEqOddMsg`), and two nullable ones, which share only `null`, too.
-An instance's types are its call's, not ones the text declares, so there only the two operands
-themselves are refused; a pair below them, in a list or a field, is admitted and compares `false`
-(`eqOddAt`). Records of one field set whose field pairs overlap are admitted, and the pair's `$eq`
-tells their shapes apart: `{f: i32}` and `{f: i32 | null}` are never equal, and `({x: i32} | null)
-== ({x: f64} | null)` is true only when both are `null`.
+An instance's types are its call's, not ones the text declares: where the re-check of a body meets
+such a pair below its operands, in a list or a field, it admits the pair and the compare answers
+`false` (`eqInstPart`), while the two operands themselves are refused. A parameter made generic for
+a wider record is bound at its declared type by every argument that type takes as it stands
+(`check_demands.vl:wsArgPinTy`), so one call does not change what another compares. Records of one
+field set whose field pairs overlap are admitted, and the pair's `$eq` tells their shapes apart:
+`{f: i32}` and `{f: i32 | null}` are never equal, and `({x: i32} | null) == ({x: f64} | null)` is
+true only when both are `null`.
 
 **Same shape.** `tyShapeSame` compares two types as types: record fields by name, union members as a
 set, and a recursive pair met again inside itself as the same, so field order, member order, a
@@ -127,6 +131,11 @@ with its own model of the relation.
   with a nested record in another field order, and the copy has the narrower shape, so it equals a
   record of that type. A map keyed by such a type takes a wider key at the wrong heap. Both go when
   the twins share one layout.
+- A record literal in an instance (`{ k: a }` with `a: T | null`) may be built at a declared record
+  of the same field names whose field is another record, and is then refused at emit. It goes when a
+  literal is laid out at its own instance's type.
+- The pin of an un-annotated function value (`binOpDefinedFor`) refuses a pair of different field
+  sets below an operand where neither side is assignable to the other.
 - `literal` mode covers all of the compare, so a named record declared at another shape than the
   field it meets also compares field by field when a literal holds it (`w == { o: b }`) or stands
   beside it in a list. It goes when the mode follows the written records alone.
