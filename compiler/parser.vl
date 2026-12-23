@@ -435,7 +435,7 @@ function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
 function refuseStrayStmt(cx: ParseCx, k: TokKind, s0: i32): i32 {
   const prev = P.pos - 1
   const lone = s0 == prev && kindAt(s0) == "IDENT"
-  const at = if ["mut", "not", "typeof"].includes(textAt(prev)) { prev } else if lone || k == "LBRACE" { s0 } else { P.pos }
+  const at = if strListHas(["mut", "not", "typeof"], textAt(prev)) { prev } else if lone || k == "LBRACE" { s0 } else { P.pos }
   const note = if kindAt(at) == "IDENT" { foreignWordNote(textAt(at)) } else { "" }
   if note == "" && !lone && startsStmt(k) { return 0 }
   dgMarkDropped(P.diags.length)
@@ -505,7 +505,9 @@ function skipStmtRest(cx: ParseCx) {
       return 0
     }
     if depth < 2 { loseNameAt(P.pos) }
-    if ["return", "throw", "raise"].includes(textAt(P.pos)) { dgLose("return") }
+    if strListHas(["return", "throw", "raise"], textAt(P.pos)) {
+      dgLose("return")
+    }
     if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { depth = depth + 1 }
     if isCloser(k) && depth > 0 { depth = depth - 1 }
     advance()
@@ -4004,8 +4006,7 @@ function parseFuncBodyInner(
     tpi = tpi + 1
   }
   // No body at all: a line break, or a statement whose `{` is missing.
-  if !cx.arrowBody
-    && ["NEWLINE", "LET", "CONST", "RETURN"].includes(peekKind()) {
+  if !cx.arrowBody && peekKind() is "NEWLINE" | "LET" | "CONST" | "RETURN" {
     refuseHere(
       "a function's body starts on this line: `{ … }`, or one expression",
     )
@@ -4301,7 +4302,7 @@ function looksLikeArrowLambda() {
   // `i` indexes the matching `)`. A lambda iff `=>` (or its misspelling `->`) follows, or a `:`
   // opens a return-type annotation (which `parseArrowLambda` consumes before `=>`).
   if kindAt(i + 1) == "COLON" { return true }
-  return ["EQUAL", "MINUS"].includes(kindAt(i + 1)) && kindAt(i + 2) == "GT"
+  return kindAt(i + 1) is "EQUAL" | "MINUS" && kindAt(i + 2) == "GT"
 }
 
 // `"(" params? ")" (":" type)? "=>" body` — an arrow lambda: anonymous, with an optional
@@ -5379,7 +5380,7 @@ function refuseForHead(cx: ParseCx, label: string): i32 {
 
 // Moves the cursor to the `{` that opens a body on this line, or to the line's end.
 function skipToBody() {
-  while !["LBRACE", "NEWLINE", "RBRACE", "EOF"].includes(peekKind()) {
+  while peekKind() !is "LBRACE" | "NEWLINE" | "RBRACE" | "EOF" {
     loseNameAt(P.pos)
     advance()
   }
@@ -5615,20 +5616,21 @@ function parseReturn(cx: ParseCx) {
 // The `{` to blame when the input ends inside the block opened at `open`: the first block whose `}`
 // sits left of the line that opened it, since the missing `}` is that block's, else `open`.
 function misnestedOpen(cx: ParseCx, open: i32): i32 {
+  if peekKind() == "EOF" && cx.misnested >= 0 { return cx.misnested }
+  if peekKind() != "RBRACE"
+    || cx.misnested >= 0
+    || kindAt(P.pos - 1) != "NEWLINE"
+    || tokLine(open) == tokLine(P.pos) {
+    return open
+  }
   let first = open
   while first > 0
     && tokLine(first - 1) == tokLine(open)
     && kindAt(first - 1) != "NEWLINE" {
     first = first - 1
   }
-  const own = kindAt(P.pos - 1) == "NEWLINE" && tokLine(open) != tokLine(P.pos)
-  if peekKind() == "RBRACE"
-    && cx.misnested < 0
-    && own
-    && tokCol(first) > tokCol(P.pos) {
-    cx.misnested = open
-  }
-  return if peekKind() == "EOF" && cx.misnested >= 0 { cx.misnested } else { open }
+  if tokCol(first) > tokCol(P.pos) { cx.misnested = open }
+  return open
 }
 
 // `"{" stmt* "}"`
