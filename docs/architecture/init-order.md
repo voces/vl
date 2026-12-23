@@ -100,6 +100,8 @@ run-time guard deciding by spelling what the checker resolved.
      declaration's, and nothing compares the two;
    - `lateReach` does not follow a member call to the function it runs, so a local that reads
      itself only through one is typed as if it did not;
+   - a record's lambda that calls a function above the record that reads it, neither with its
+     result written, checks clean and is refused at emit;
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;

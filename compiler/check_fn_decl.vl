@@ -2401,8 +2401,12 @@ function latePlainTy(d: i32, ln: LetDecl): i32 {
 function lateReach(d: i32): LateReach {
   const known = late.reachOf[d]
   if known != null { return known }
-  const r: LateReach = { self: false, names: Map(), open: false }
-  const todo: i32[] = [d]
+  const r: LateReach = { self: false, names: Map(), open: false, fns: Map() }
+  let todo: i32[] = [d]
+  let named: i32[] = []
+  let own = true
+  const ln = nodeAt(d)
+  const whole = if ln is LetDecl { ln.letInit } else { -1 }
   const seen: {[i32]: boolean} = Map()
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -2417,11 +2421,17 @@ function lateReach(d: i32): LateReach {
         || tn is FuncDecl && tn.fnRet < 0
       if walked {
         seen[to] = true
-        todo.push(to)
+        named.push(to)
       }
     } else if n != null {
+      if own && n is FuncDecl { r.fns[fnDeclInferKey(n, x)] = x != whole }
       if n is Call && nodeAt(n.callFn) is Member { r.open = true }
       for k in nodeChildren(x) { todo.push(k) }
+    }
+    if todo.length == 0 {
+      own = false
+      todo = named
+      named = []
     }
   }
   late.reachOf[d] = r
@@ -2500,8 +2510,7 @@ export function lateLetTy(ix: i32): i32 {
   if late.decls.length == 0 && !lateReach(d).self { return latePlainTy(d, ln) }
   const run = quietRunOpen()
   const before = cycleBreakCount
-  // A lambda being inferred reads its own result here as the last pass left it.
-  inferStackOpen()
+  inferStackOpen(lateReach(d))
   at = late.decls.length
   late.sigIn.push(curFnDeclIx)
   late.decls.push(d)

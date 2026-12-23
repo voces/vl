@@ -69,12 +69,19 @@ export let inferTentative: string[] = []
 // The mark `inferStackOpen` leaves; no function's key.
 const INFER_RUN = "#"
 
-// Is `name` currently being inferred (on the in-progress stack)?
+// Is `name` currently being inferred (on the in-progress stack)? A lambda written in the
+// initializer a run below it types is not: the run checks it in place each time. One that is a whole
+// initializer is, when another run reads it, as a declared function would be.
 export function onInferStack(name: string) {
+  let run = late.runs.length - 1
   let i = inferStack.length - 1
   while i >= 0 {
     if inferStack[i] == name { return true }
-    if inferStack[i] == INFER_RUN { return false }
+    if inferStack[i] == INFER_RUN {
+      const inside = late.runs[run].fns[name]
+      if inside != null && (inside || run == 0) { return false }
+      run = run - 1
+    }
     i = i - 1
   }
   return false
@@ -143,15 +150,16 @@ export function inferRetTruncate(rets: i32, stack: i32, tentative: i32) {
   return 0
 }
 
-// Opens a run that types lambdas from their results so far: it checks each one's body, the one
-// being inferred included, so a lambda below the mark it pushes is not on the stack.
-export function inferStackOpen() {
+// Opens a run of passes over the initializer `r` describes (`onInferStack`).
+export function inferStackOpen(r: LateReach) {
   inferStack.push(INFER_RUN)
+  late.runs.push(r)
   return 0
 }
 
 export function inferStackClose() {
   inferStack.pop()
+  late.runs.pop()
   return 0
 }
 
@@ -201,14 +209,18 @@ type LateLets = {
   plainDepth: i32,
   // `lateReach`, by declaration.
   reachOf: {[i32]: LateReach},
+  // The runs `inferStackOpen` has open, outermost first.
+  runs: LateReach[],
 }
 
 // What typing a `let`'s initializer reads: whether that is the `let` itself, the names, and
-// whether a member call may read more than those.
+// whether a member call may read more than those. `fns` keys the lambdas written in it, each with
+// whether it is only a part of it.
 export type LateReach = {
   self: boolean,
   names: {[string]: boolean},
   open: boolean,
+  fns: {[string]: boolean},
 }
 
 function lateLetsNew(): LateLets {
@@ -226,6 +238,7 @@ function lateLetsNew(): LateLets {
     plainTy: Map(),
     plainDepth: 0,
     reachOf: Map(),
+    runs: [],
   }
 }
 

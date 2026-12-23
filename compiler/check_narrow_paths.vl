@@ -3,8 +3,6 @@
 // Emptied by `narPathsReset`. Does not import the checker.
 import {
   declIsConst,
-  fnCheckingPush,
-  fnCheckingTake,
   identDepthOf,
   identSlotOf,
   scopeFramePush,
@@ -389,8 +387,9 @@ type ReaderHid = {
   loops: i32[][],
 }
 
-// Sets aside every binding, narrowing, function body and loop opened above scope frame `frame`, so
-// that what is typed next is typed as a statement of that frame's block.
+// Sets aside every binding, narrowing and loop opened above scope frame `frame`, so that what is
+// typed next is typed as a statement of that frame's block. A function body opened above it keeps
+// its level, since rows are keyed by how many are open, and stands for the frame's own function.
 export function readerHide(frame: i32): ReaderHid {
   const h: ReaderHid = {
     scope: scopeHideAbove(frame),
@@ -399,18 +398,19 @@ export function readerHide(frame: i32): ReaderHid {
     loops: [],
   }
   const c = crRows
-  while c.fnBases.length > 0 && c.fnBases[c.fnBases.length - 1] > frame {
-    const fn = c.fnIxs.pop() ?? -1
+  let own = c.fnBases.length - 1
+  while own >= 0 && c.fnBases[own] > frame { own = own - 1 }
+  let i = own + 1
+  while i < c.fnBases.length {
     h.fns.push(
-      [
-        fn,
-        c.fnBases.pop() ?? 0,
-        c.fnNpBases.pop() ?? 0,
-        c.fnReBases.pop() ?? 0,
-        c.fnRoots.pop() ?? -1,
-        fnCheckingTake(fn),
-      ],
+      [i, c.fnIxs[i], c.fnBases[i], c.fnNpBases[i], c.fnReBases[i], c.fnRoots[i]],
     )
+    if own >= 0 { c.fnIxs[i] = c.fnIxs[own] }
+    c.fnBases[i] = if own >= 0 { c.fnBases[own] } else { 0 }
+    c.fnNpBases[i] = if own >= 0 { c.fnNpBases[own] } else { 0 }
+    c.fnReBases[i] = if own >= 0 { c.fnReBases[own] } else { 0 }
+    c.fnRoots[i] = if own >= 0 { c.fnRoots[own] } else { c.progRoot }
+    i = i + 1
   }
   while reScopeBases.length > 0
     && reScopeBases[reScopeBases.length - 1] > frame {
@@ -430,20 +430,12 @@ export function readerShow(h: ReaderHid) {
     reRdMarks.push(l[2])
     i = i - 1
   }
-  i = h.fns.length - 1
-  while i >= 0 {
-    const f = h.fns[i]
-    crRows.fnIxs.push(f[0])
-    crRows.fnBases.push(f[1])
-    crRows.fnNpBases.push(f[2])
-    crRows.fnReBases.push(f[3])
-    crRows.fnRoots.push(f[4])
-    let k = 0
-    while k < f[5] {
-      fnCheckingPush(f[0])
-      k = k + 1
-    }
-    i = i - 1
+  for f in h.fns {
+    crRows.fnIxs[f[0]] = f[1]
+    crRows.fnBases[f[0]] = f[2]
+    crRows.fnNpBases[f[0]] = f[3]
+    crRows.fnReBases[f[0]] = f[4]
+    crRows.fnRoots[f[0]] = f[5]
   }
   npRowsShow(h.rows)
   scopeHideLeave(h.scope)
