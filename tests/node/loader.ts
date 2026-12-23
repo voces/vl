@@ -204,6 +204,12 @@ stderr.writeLine("\\u{feff}b")
   );
 });
 
+test("loader: entropyU64 never hands out a word twice across its pool's refills", () => {
+  const words = Array.from({ length: 5000 }, () => defaultExterns.entropyU64());
+  assertEq(new Set(words).size, words.length, "distinct words");
+  assertEq(words.some((w) => w < 0n) && words.some((w) => w > 0n), true, "the whole i64 range");
+});
+
 test("loader: std:io reads the `stdin` option in order, keeps its bytes, and is at its end without it", { skip: SKIP }, async () => {
   const bytes = build(`
 import { readAll, readLine, stdin, stdout } from "std:io"

@@ -59,14 +59,23 @@ export class VlLoadError extends Error {
  * }} Loaded
  */
 
+// Random words drawn 512 at a time, since one draw costs about as much as a full pool. A word is
+// cleared as it is handed out.
+const entropy = new BigUint64Array(512);
+let entropyLeft = 0;
+
 /** The externs `vl run` provides (`EXTERN_FNS` in the native host), which a module may import. */
 export const defaultExterns = {
   nowMillis: () => BigInt(Date.now()),
   monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
   entropyU64: () => {
-    const b = new BigUint64Array(1);
-    crypto.getRandomValues(b);
-    return BigInt.asIntN(64, b[0]);
+    if (entropyLeft === 0) {
+      crypto.getRandomValues(entropy);
+      entropyLeft = entropy.length;
+    }
+    const word = entropy[--entropyLeft];
+    entropy[entropyLeft] = 0n;
+    return BigInt.asIntN(64, word);
   },
 };
 
