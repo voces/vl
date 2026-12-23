@@ -65,6 +65,8 @@ import {
   instCreditReadHook,
   instCreditReset,
   instCreditsRunHook,
+  instEnter,
+  instLeave,
   instMakerKeyHook,
   instRetLamSigHook,
 } from "./inst_credit_state"
@@ -16809,14 +16811,15 @@ export function elabRetOf(k: i32): i32 {
   }
   if r < 0 { r = elabSubstClosed(f.fnRet, k) }
   if r < 0 { r = elabRetOfValues(k) }
-  if r < 0 { r = elabRetOfLive(k) }
+  const live = if instEnter(k) { instLeave(elabRetOfLive(k), TY_NEVER) } else { TY_NEVER }
+  if r < 0 { r = live }
   if r < 0 { r = elabKeyResultOf(k) }
   if r < 0 { return -1 }
   // An un-annotated result is the instance's own values where the template's cannot take them:
   // a union they widen it to (a `??` defaulting to the instance's record), or closed values a
   // closed template result cannot be assigned. A template result that holds them stays,
   // and so does one whose live values leave out a dead arm's (`elabRetOfLive`).
-  const own = if elabRetOfLive(k) >= 0 { -1 } else { elabValuesResultOf(ekDecl[k], k) }
+  const own = if live < 0 && instEnter(k) { instLeave(elabValuesResultOf(k), TY_NEVER) } else { -1 }
   const closed = !tyHasTyVar(f.fnRet) && elabTyClosed(own)
   if own >= 0 && (elabTyWidensTo(r, own) || closed && !assignable(own, r)) {
     r = own
@@ -16880,7 +16883,7 @@ function elabRetOfLive(k: i32): i32 {
       t = vt
     }
   }
-  return if dropped { t } else { -1 }
+  return if !dropped { -1 } else if t < 0 { TY_NEVER } else { t }
 }
 
 // Each key's result where its returned values are calls whose reached keys' results close, the
@@ -18191,25 +18194,24 @@ function elabResultAtParams(decl0: i32, pTys: i32[], ret: i32): i32 {
 export function elabResultOf(k: i32): i32 {
   const r = elabRetOf(k)
   if r >= 0 || k < 0 { return r }
-  return elabValuesResultOf(ekDecl[k], k)
+  return elabValuesResultOf(k)
 }
 
-// The one type instance `k`'s elaboration gives every value un-annotated function `fd` yields,
-// a call of `fd` itself skipped (it yields that type); -1 where they disagree or stay open.
-function elabValuesResultOf(fd: i32, k: i32): i32 {
-  if fd < 0 || fd >= P.nodes.length { return -1 }
-  const dn = nodeAt(fd)
+// The one type instance `k`'s elaboration gives every value its un-annotated function yields, a call
+// of itself and a `never` skipped (neither adds a type); -1 where they disagree or stay open.
+function elabValuesResultOf(k: i32): i32 {
+  const dn = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { null }
   if !(dn is FuncDecl) || dn.fnRet >= 0 || dn.fnBody < 0 { return -1 }
   const vals: i32[] = []
   // A written block's last statement is a statement, as the checker reads it.
   a20RetWalk(dn.fnBody, !isBlockBody(dn.fnBody), vals)
   let t = -1
   for v in vals {
-    if !elabIsSelfCall(v, fd) {
-      const vt = elabEmitNodeTy(v, k)
-      if vt < 0 || (t >= 0 && !tySameSealed(t, vt)) { return -1 }
-      t = vt
-    }
+    if elabIsSelfCall(v, ekDecl[k]) { continue }
+    const vt = elabEmitNodeTy(v, k)
+    if vt < 0 { return -1 }
+    if t < 0 || t == TY_NEVER { t = vt }
+    else if vt != TY_NEVER && !tySameSealed(t, vt) { return -1 }
   }
   return t
 }
@@ -21565,12 +21567,13 @@ function eplStepOfRecv(recv: i32): string {
 
 function eplDeclsFile() {
   elabWorkLive().declAt = []
-  let x = liveNodeNext(0)
+  // Read by node, so every node has an entry, one in a pruned body too.
+  let x = 0
   while x < cwIxCoveredLen() && x < P.nodes.length {
     elabWorkLive().declAt.push(
       if nodeAt(x) is Ident { identDeclOf(x) } else { -1 },
     )
-    x = liveNodeNext(x + 1)
+    x = x + 1
   }
   return 0
 }

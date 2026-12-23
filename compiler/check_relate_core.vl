@@ -12752,8 +12752,19 @@ function pinAllPass(pin: i32, alt: i32): boolean {
 export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
   const ver = shMemoSync(bNames, bTys)
   if ver >= 0 && shMemo.has(tyIx) { return shMemo.get(tyIx) ?? -1 }
+  // Inside a composite its own memo serves: a call's shape holds the calls it is made of.
+  const depth = stSeenStack.length
+  const inner = depth > 0 && substMemoOn(bNames, bTys)
+  if inner {
+    const m = substMemoGet(tyIx)
+    if m != -2 { return m }
+  }
   const cuts = joinCutHits
+  const hit0 = substSeenEnter(depth)
   const r = substHoleTyReal(tyIx, bNames, bTys)
+  if substSeenLeave(hit0) >= depth && inner && joinCutHits == cuts {
+    substMemoKeep(tyIx, r)
+  }
   if r >= 0 && hdRowOf(tyIx) >= 0 && !tyIsHole(r) {
     const t = tyAt(tyIx)
     if t is TyVar && !holePinHeld {
@@ -12790,6 +12801,7 @@ function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   if a < 0 { return -1 }
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
+  if shapeNests(a, bNames, bTys) { return -1 }
   const m = if tyHasTyVar(a) { substTyDeep(a, bNames, bTys) } else { a }
   // Only a shape the binding closes on is the call's at that binding. An arrow the binding moves
   // only at the frame's allocations is the same variable: the template is the call's copy there.
@@ -12801,6 +12813,73 @@ function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   const out = rebaseDerivedHole(row, if mb >= 0 { mb } else { hdBase[row] }, m)
   hdSiteNote(out, hdSiteOf(row))
   return out
+}
+
+// Whether the binding puts a call `t` holds inside that call's own shape (`g(x)` at `x := g(x)`):
+// no substitution closes on `t` then, so a call of that shape stays the variable it is.
+function shapeNests(t: i32, bNames: string[], bTys: i32[]): boolean {
+  for b in bTys {
+    if b >= 0 && tyHasTyVar(b) { return shapeNestsIn(t, [], [], bNames, bTys) }
+  }
+  return false
+}
+
+// `shapeNests` from the types `path`, past those in `done`.
+function shapeNestsIn(
+  t: i32,
+  path: i32[],
+  done: i32[],
+  bNames: string[],
+  bTys: i32[],
+): boolean {
+  if t < 0 || i32ListHas(done, t) { return false }
+  if i32ListHas(path, t) {
+    let i = path.length - 1
+    while i >= 0 {
+      if hdRowOf(path[i]) >= 0 && hdKind[hdRowOf(path[i])] == HD_RET {
+        return true
+      }
+      if path[i] == t { return false }
+      i = i - 1
+    }
+  }
+  const parts: i32[] = []
+  const v = tyAt(t)
+  const b = if v is TyVar { bindOfRow(bNames, bTys, v) } else { -1 }
+  if b >= 0 { parts.push(b) } else { tyHolePartsOf(t, parts) }
+  path.push(t)
+  for p in parts {
+    if shapeNestsIn(p, path, done, bNames, bTys) { return true }
+  }
+  path.pop()
+  done.push(t)
+  return false
+}
+
+// How many types deep `t` nests, a type inside itself counted once; `had` holds those already read.
+export function tyHoleDepth(t: i32, had: {[i32]: i32}): i32 {
+  const got = had[t]
+  if got != null { return got }
+  had[t] = 0
+  const parts: i32[] = []
+  tyHolePartsOf(t, parts)
+  let d = 0
+  for p in parts {
+    const pd = 1 + tyHoleDepth(p, had)
+    if pd > d { d = pd }
+  }
+  had[t] = d
+  return d
+}
+
+// The types `t` is built from: a derived hole's base and side inputs, else its children.
+function tyHolePartsOf(t: i32, out: i32[]) {
+  const r = hdRowOf(t)
+  if r < 0 { return tyChildrenOf(t, out) }
+  out.push(hdBase[r])
+  if hdInnerIsTy(hdKind[r]) { out.push(hdOwnArrow(hdInner[r], hdBase[r])) }
+  if hdAltIsTy(hdKind[r]) { out.push(hdAlt[r]) }
+  return 0
 }
 
 // Arrow `a` under the bindings other than allocation entries (`$al.`); -1 when the bindings hold
@@ -13258,6 +13337,9 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
           const ret = holeCallPinRet(row, fi, it.fnRet, bNames, bTys)
           return optCallPinRet(hdBase[row], ret, bNames, bTys)
         }
+      }
+      if shapeNests(hdOwnArrow(hdInner[row], hdBase[row]), bNames, bTys) {
+        return rebaseDerivedHole(row, inner, hdInner[row])
       }
       return rebaseHoleUnder(row, inner, bNames, bTys)
     }

@@ -102,7 +102,9 @@ instances settle (`lazyHeldSettleFn`), then demands those of the arms reached (`
 place sets, the fn-tag walk and the global reach skip it (`declBodyPruned`, `nodePruned`).
 
 **The live view.** From the elaboration on (`liveFreeze`), the passes that walk the arena walk the
-nodes outside every pruned body (`liveNodeNext`). A body demanded after that point would be missed
+nodes outside every pruned body (`liveNodeNext`). A list read by node number has an entry for every
+node, pruned ones included, so a live walk fills only maps and lists of what it met (the self-lint
+rule `live-walk-index`). A body demanded after that point would be missed
 by them, so the driver reports the first such demand as an internal error. The build guard
 (`prunedKeptNames`) refuses a function the emitter keeps whose pruned body no check read.
 
@@ -140,6 +142,8 @@ by them, so the driver reports the first such demand as an internal error. The b
   functions' errors are not reported, whatever its layout, and its statements run.
 - `tests/cases/modules/unreached-dependency-function-types-binding.vl` pins library bindings an
   unreached function types, through an accessor, a shared row, a call and a project module.
+- `tests/cases/modules/unreached-library-arm-beside-*.vl` pin generic function values returned,
+  stored and handed on beside a library's pruned body.
 - `tests/node/parse_replay.ts` holds the modules of an instance with the parse bank on and one with
   it off identical, over programs that reach different std functions, and holds a std binding typed
   by an unreached function to the type it has with std whole.
