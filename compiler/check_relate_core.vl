@@ -689,7 +689,6 @@ import {
   asgNegHit,
   brandReaches,
   brandsApart,
-  cTyIxSetHas,
   cUserTypes,
   cUserTypesVer,
   cVariantMemberTyIxSet,
@@ -698,11 +697,9 @@ import {
   gaAppArgCount,
   gaAppArgFlat,
   gaAppArgStart,
-  gaAppFinite,
   gaAppHeads,
-  gaAppTyIxSet,
-  gaAppTyIxs,
   genAppNameOfTy,
+  genAppRecord,
   genAppRowCyclic,
   genAppRowOf,
   listArmFitAcrossReps,
@@ -4383,27 +4380,13 @@ function gaGrowsOpen(gi: i32, args: i32[]): boolean {
 function gaArgHolds(t: i32, old: i32, depth: i32, under: boolean): boolean {
   if t == old { return under }
   if t < 0 || t >= T.tys.length || depth <= 0 { return false }
-  if cTyIxSetHas(gaAppTyIxSet, t) {
-    let ai = 0
-    while ai < gaAppTyIxs.length {
-      if gaAppTyIxs[ai] == t {
-        let k = 0
-        while k < gaAppArgCount[ai] {
-          if (
-            gaArgHolds(
-              gaAppArgFlat[gaAppArgStart[ai] + k],
-              old,
-              depth - 1,
-              true,
-            )
-          ) {
-            return true
-          }
-          k = k + 1
-        }
-      }
-      ai = ai + 1
+  const ai = genAppRowOf(t)
+  let k = 0
+  while ai >= 0 && k < gaAppArgCount[ai] {
+    if gaArgHolds(gaAppArgFlat[gaAppArgStart[ai] + k], old, depth - 1, true) {
+      return true
     }
+    k = k + 1
   }
   const ty = tyAt(t)
   match ty {
@@ -4445,23 +4428,16 @@ function gaArgHolds(t: i32, old: i32, depth: i32, under: boolean): boolean {
 // `t` spelled for the growth refusal: an alias application by its head and arguments, since
 // the one being expanded is a record still being filled in; any other type by `tyToStr`.
 function gaArgStr(t: i32, depth: i32): string {
-  if depth > 0 && t >= 0 && cTyIxSetHas(gaAppTyIxSet, t) {
-    let ai = 0
-    while ai < gaAppTyIxs.length {
-      if gaAppTyIxs[ai] == t {
-        let s = gaAppHeads[ai] + "<"
-        let k = 0
-        while k < gaAppArgCount[ai] {
-          if k > 0 { s = s + ", " }
-          s = s + gaArgStr(gaAppArgFlat[gaAppArgStart[ai] + k], depth - 1)
-          k = k + 1
-        }
-        return s + ">"
-      }
-      ai = ai + 1
-    }
+  const ai = if depth > 0 { genAppRowOf(t) } else { -1 }
+  if ai < 0 { return tyToStr(t) }
+  let s = gaAppHeads[ai] + "<"
+  let k = 0
+  while k < gaAppArgCount[ai] {
+    if k > 0 { s = s + ", " }
+    s = s + gaArgStr(gaAppArgFlat[gaAppArgStart[ai] + k], depth - 1)
+    k = k + 1
   }
-  return tyToStr(t)
+  return s + ">"
 }
 
 // The refusal of a growing application of alias `head` at `args`.
@@ -4580,16 +4556,7 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
   // Bank the fact that this arena index is the application `head<argTys>`. Recorded on the memo
   // miss, so exactly one row exists per distinct application — the same population `cUserTypes`
   // keys, and the same index every later hit returns.
-  cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, resIx)
-  gaAppHeads.push(head)
-  gaAppArgStart.push(gaAppArgFlat.length)
-  gaAppArgCount.push(argTys.length)
-  gaAppFinite.push(-1)
-  let gaf = 0
-  while gaf < argTys.length {
-    gaAppArgFlat.push(argTys[gaf])
-    gaf = gaf + 1
-  }
+  genAppRecord(resIx, head, argTys)
   const envAt = tpEnvNames.length
   let bi = 0
   while bi < pcount {
@@ -4664,14 +4631,7 @@ function gaBrand(head: string, argTys: i32[], base: i32): i32 {
   const ix = nwBrandRow(nm + ">", base)
   // The brand's own application row, so inference binds its arguments and substitution
   // re-applies it; a scalar base is shared by every instance and has none to carry.
-  if genAppRowOf(ix) < 0 {
-    cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, ix)
-    gaAppHeads.push(head)
-    gaAppArgStart.push(gaAppArgFlat.length)
-    gaAppArgCount.push(argTys.length)
-    gaAppFinite.push(-1)
-    for at in argTys { gaAppArgFlat.push(at) }
-  }
+  if genAppRowOf(ix) < 0 { genAppRecord(ix, head, argTys) }
   return ix
 }
 
@@ -13969,9 +13929,6 @@ export function bindGenWalkFull(
 
 // Binds generic application `expIx`'s arguments to `atIx`'s where both apply one head. 0.
 function bindGenAppArgs(expIx: i32, atIx: i32, bNames: string[], bTys: i32[]) {
-  if !cTyIxSetHas(gaAppTyIxSet, expIx) || !cTyIxSetHas(gaAppTyIxSet, atIx) {
-    return 0
-  }
   const er = genAppRowOf(expIx)
   const ar = genAppRowOf(atIx)
   if er < 0 || ar < 0 || gaAppHeads[er] != gaAppHeads[ar] { return 0 }
@@ -14898,39 +14855,17 @@ function bindFnRetOpenDefault(open: i32, uNames: string[], uTys: i32[]) {
 function genAppCarry(origTy: i32, newTy: i32, bNames: string[], bTys: i32[]) {
   if origTy < 0 || newTy < 0 { return 0 }
   if origTy == newTy { return 0 }
-  let k = 0
-  while k < gaAppTyIxs.length {
-    if gaAppTyIxs[k] == newTy { return 0 }
-    k = k + 1
+  if genAppRowOf(newTy) >= 0 { return 0 }
+  const j = genAppRowOf(origTy)
+  if j < 0 { return 0 }
+  // Substitutes the arguments before recording the row: `substTyDeep` can record rows of its own.
+  const subbed: i32[] = []
+  let a = 0
+  while a < gaAppArgCount[j] {
+    subbed.push(substTyDeep(gaAppArgFlat[gaAppArgStart[j] + a], bNames, bTys))
+    a = a + 1
   }
-  let j = 0
-  while j < gaAppTyIxs.length {
-    if gaAppTyIxs[j] == origTy {
-      const st = gaAppArgStart[j]
-      const cn = gaAppArgCount[j]
-      // Reads the substituted arguments before pushing the row: `substTyDeep` can bank rows
-      // of its own, and a half-written row would be visible to it.
-      const subbed: i32[] = []
-      let a = 0
-      while a < cn {
-        subbed.push(substTyDeep(gaAppArgFlat[st + a], bNames, bTys))
-        a = a + 1
-      }
-      cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, newTy)
-      gaAppHeads.push(gaAppHeads[j])
-      gaAppArgStart.push(gaAppArgFlat.length)
-      gaAppArgCount.push(cn)
-      gaAppFinite.push(0 - 1)
-      let b = 0
-      while b < subbed.length {
-        gaAppArgFlat.push(subbed[b])
-        b = b + 1
-      }
-      return 0
-    }
-    j = j + 1
-  }
-  return 0
+  return genAppRecord(newTy, gaAppHeads[j], subbed)
 }
 
 // The members of a union re-joined one at a time, as the join that made it would at these types.
