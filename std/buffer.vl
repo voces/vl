@@ -4,10 +4,12 @@
 //
 // A `Buf` is a plain value describing linear memory a host reads in place. Only the u8, u16,
 // i32 and f32 views (there is no signed narrow view), `window` and `storeBytes`/`loadBytes`
-// check a range and trap; any other read past a `Buf`'s end, or through a view whose
-// `base`/`length` was overwritten, reads whatever is there. `bufferRelease(mark)` invalidates
+// check a range and trap; any other access past a `Buf`'s end, or through a view whose
+// `base`/`length` was overwritten, reaches whatever is there. `bufferRelease(mark)` invalidates
 // every later `Buf`. `Buffer` uses only the heap window, [1024, 2 GiB) unless `vl build` moves
 // it. Under `--shared-memory` its first 8 bytes hold the pointer; a release frees only its `Buf`s.
+
+import { __geU__ as geU } from "vl:intrinsics"
 
 // A linear-memory extent: the byte address of its first byte, and the number of
 // bytes the caller asked for. `.length` is a plain field read.
@@ -469,61 +471,53 @@ export function u16view(self: Buf, off: i32, count: i32): U16View {
 
 // Element `i` of an f32 view. Traps on an index outside `[0, length)`.
 export function getF32(self: F32View, i: i32): f32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   return __load_f32__(self.base + (i << 2))
 }
 
 // Write element `i` of an f32 view. Traps on an index outside `[0, length)`.
 export function setF32(self: F32View, i: i32, v: f32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   __store_f32__(self.base + (i << 2), v)
 }
 
 // Element `i` of an i32 view. Traps on an index outside `[0, length)`.
 export function getI32(self: I32View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   return __load_i32__(self.base + (i << 2))
 }
 
 // Write element `i` of an i32 view. Traps on an index outside `[0, length)`.
 export function setI32(self: I32View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   __store_i32__(self.base + (i << 2), v)
 }
 
 // Element `i` of a u8 view, zero-extended: 0 to 255. Traps on an index outside
 // `[0, length)`.
 export function getU8(self: U8View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   return __load_u8__(self.base + i)
 }
 
 // Write the low 8 bits of `v` to element `i` of a u8 view; higher bits are
 // discarded, not checked. Traps on an index outside `[0, length)`.
 export function setU8(self: U8View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   __store_i8__(self.base + i, v)
 }
 
 // Element `i` of a u16 view, zero-extended: 0 to 65535. Traps on an index
 // outside `[0, length)`.
 export function getU16(self: U16View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   return __load_u16__(self.base + (i << 1))
 }
 
 // Write the low 16 bits of `v` to element `i` of a u16 view; higher bits are
 // discarded, not checked. Traps on an index outside `[0, length)`.
 export function setU16(self: U16View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if geU(i, self.length) { __trap__() }
   __store_i16__(self.base + (i << 1), v)
 }
 
@@ -571,12 +565,13 @@ export function byteAddrU16(self: U16View, i: i32): i32 {
 // ── hoisted accessors ────────────────────────────────────────────────────────
 
 // These take the base and the length as SCALARS, so a loop hoists them once
-// instead of re-reading the view on every access. Same traps, same loads and
-// stores. Two things are given up, which is why `v[i]` stays the default: the
-// pair can be MISMATCHED across two same-width columns, and the extent is the
-// one you CLAIM — only a base from a view's `*base` (`f32base`, `i32base`, `u8base`,
-// `u16base`) carries the view's check, unless the view's `base` or `length` was
-// overwritten since.
+// instead of re-reading the view on every access. Same loads and stores, and the
+// same traps; `length` is the caller's here, so a negative one traps on every
+// index, which one unsigned compare would let through. Two things are given up,
+// which is why `v[i]` stays the default: the pair can be MISMATCHED across two
+// same-width columns, and the extent is the one you CLAIM — only a base from a
+// view's `*base` (`f32base`, `i32base`, `u8base`, `u16base`) carries the view's
+// check, unless the view's `base` or `length` was overwritten since.
 // They are also NOT methods: a base is a plain address, not a receiver, so
 // `getF32At(b, n, i)` is the only spelling and `b.getF32At(n, i)` is a type error.
 

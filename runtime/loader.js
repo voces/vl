@@ -10,6 +10,8 @@ const KIND_MAX = 9;
 const KIND_NAMES = ["void", "i32", "i64", "f32", "f64", "boolean", "string", "u8[]", "reference", "opaque scalar"];
 const [VOID, I32, I64, F32, F64, BOOL, STR, U8S, REF, SCALAR] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const enc = new TextEncoder();
+/** A program's bytes as text, a leading byte order mark kept: a `TextDecoder` drops it unless told. */
+const utf8 = (fatal = false) => new TextDecoder("utf-8", { fatal, ignoreBOM: true });
 
 /** A load or a crossing this loader refuses; `message` names the import, export or parameter. */
 export class VlLoadError extends Error {
@@ -57,14 +59,23 @@ export class VlLoadError extends Error {
  * }} Loaded
  */
 
+// Random words drawn 512 at a time, since one draw costs about as much as a full pool. A word is
+// cleared as it is handed out.
+const entropy = new BigUint64Array(512);
+let entropyLeft = 0;
+
 /** The externs `vl run` provides (`EXTERN_FNS` in the native host), which a module may import. */
 export const defaultExterns = {
   nowMillis: () => BigInt(Date.now()),
   monotonicNanos: () => BigInt(Math.round(performance.now() * 1e6)),
   entropyU64: () => {
-    const b = new BigUint64Array(1);
-    crypto.getRandomValues(b);
-    return BigInt.asIntN(64, b[0]);
+    if (entropyLeft === 0) {
+      crypto.getRandomValues(entropy);
+      entropyLeft = entropy.length;
+    }
+    const word = entropy[--entropyLeft];
+    entropy[entropyLeft] = 0n;
+    return BigInt.asIntN(64, word);
   },
 };
 
@@ -97,7 +108,7 @@ function ulebBytes(v) {
 /** @param {Uint8Array} b @param {{ p: number }} at */
 function nameAt(b, at) {
   const n = uleb(b, at);
-  const s = new TextDecoder().decode(b.subarray(at.p, at.p + n));
+  const s = utf8().decode(b.subarray(at.p, at.p + n));
   at.p += n;
   return s;
 }
@@ -320,11 +331,11 @@ export function printImports(sink, trap = (reason) => console.error(reason), wri
     },
     __print_str_flush__: () => {
       if (write) write(1, Uint8Array.from([...chars, 10]));
-      else sink(new TextDecoder().decode(new Uint8Array(chars)));
+      else sink(utf8().decode(new Uint8Array(chars)));
       chars.length = 0;
     },
     __trap_flush__: () => {
-      trap(new TextDecoder().decode(new Uint8Array(chars)));
+      trap(utf8().decode(new Uint8Array(chars)));
       chars.length = 0;
     },
   };
@@ -502,7 +513,7 @@ export async function load(source, options = {}) {
   // lines to the `print` and `stderr` options, each stream decoded on its own and a partial line
   // held until its stream's next newline or the end of the program.
   const lineSinks = [sink, errSink];
-  const decoders = [new TextDecoder(), new TextDecoder()];
+  const decoders = [utf8(), utf8()];
   const pend = ["", ""];
   /** @param {number} fd @param {Uint8Array} b */
   const toLines = (fd, b) => {
@@ -684,7 +695,7 @@ export async function load(source, options = {}) {
     /** @param {unknown} s */
     fromStr(s) {
       try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(cx.fromU8(raw.__vl_u8_of_str__(s)));
+        return utf8(true).decode(cx.fromU8(raw.__vl_u8_of_str__(s)));
       } catch {
         throw new VlLoadError("the module returned a string that is not UTF-8");
       }

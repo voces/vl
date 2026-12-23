@@ -1,0 +1,99 @@
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  pathExists,
+  readFile,
+  readFileRange,
+  readTextFile,
+  removeFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
+import { EnvOverride, runProgram, runProgramWith } from "std:process"
+import { Utf8Error, decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { programArgs } from "std:args"
+import { getEnv } from "std:env"
+
+function code(r: IoError | null): i32 {
+  if r is IoError { return r.code }
+  return 0
+}
+
+// A child's exit code and output, or the errno of one that never ran.
+function ran(
+  args: string[],
+  cwd: string | null,
+  input: string,
+  env: EnvOverride[],
+): string {
+  const r = runProgramWith("sh", args, { cwd, stdin: encodeUtf8(input), env })
+  if r is IoError { return "errno \{r.code}" }
+  return "\{r.code} \{decodeUtf8Lossy(r.stdout)}"
+}
+
+const a = programArgs()
+if a is string[] {
+  const d = a[0]
+  // A leading byte order mark is part of a name, so only the marked directory goes.
+  const marked = "\u{feff}t"
+  print(code(ensureDir("\{d}/t")))
+  print(code(ensureDir(marked)))
+  print(code(ensureDir("t")))
+  print(
+    ran(
+      ["-c", "printf %s \"$1\" | wc -c | tr -d ' '", "x", marked],
+      marked,
+      "",
+      [],
+    ),
+  )
+  print(code(removeTree(marked)))
+  print("\{pathExists("t") == true} \{pathExists(marked) == false}")
+  // A missing directory named with a last `.` is made; a link that leads to itself is in the way.
+  print(code(ensureDir("\{d}/dot/.")))
+  runProgram("ln", ["-s", "loop", "\{d}/loop"])
+  print(code(ensureDir("\{d}/loop")))
+  // What is in the way is `EEXIST`, however the path ends.
+  runProgram("ln", ["-s", "nowhere", "\{d}/dang"])
+  for p in ["five/.", "five/./", "dang/.", "loop//."] {
+    print(code(ensureDir("\{d}/\{p}")))
+  }
+  // Each path row reaches the marked name, not the bare one beside it.
+  print(code(writeTextFile("\{marked}x", "marked")))
+  print(code(writeTextFile("x", "plain")))
+  const m = readTextFile("\{marked}x")
+  if m is string { print(m) }
+  print(code(removeFile("\{marked}x")))
+  print(code(removeFile("x")))
+  // A NUL cannot be in a path.
+  print(code(writeTextFile("a\u{0}b", "")))
+  // Far past the end of a file is its end, and a directory is still a directory.
+  for at in [9007199254740993, 9223372036854775807] {
+    const r = readFileRange("\{d}/five", at, 10)
+    if r is IoError { print("errno \{r.code}") } else { print(r.length) }
+    const e = readFileRange(d, at, 10)
+    if e is IoError { print("errno \{e.code}") }
+  }
+  // More bytes than a `u8[]` holds.
+  runProgram("truncate", ["-s", "3000000000", "\{d}/big"])
+  const b = readFile("\{d}/big")
+  if b is IoError { print("errno \{b.code}") }
+  print(code(removeFile("\{d}/big")))
+  // A child may exit with its input unread.
+  let long = "0123456789abcdef"
+  while long.length < 1000000 { long = long + long }
+  print(ran(["-c", "echo early; exit 7"], null, long, []))
+  // Names JavaScript's own objects answer to are variables like any other.
+  for n in ["toString", "constructor", "__proto__"] { print(getEnv(n) == null) }
+  print(
+    ran(["-c", "echo $toString"], null, "", [{ name: "toString", value: "set" }]),
+  )
+  const names = listDir(d)
+  if names is string[] { print(names.length) }
+}
+
+// An argument and a variable that are not UTF-8 are refused, never altered.
+if a is Utf8Error { print(a.msg) }
+const v = getEnv("VL_ENGINE_BYTES")
+if v is IoError { print(v.msg) }

@@ -2,7 +2,7 @@
 // Kind: ratchet
 //
 //     vl run scripts/emitter-state-audit.vl [-- --names]
-//     vl run scripts/emitter-state-audit.vl -- --check [--without-reset NAME] [--dir DIR]
+//     vl run scripts/emitter-state-audit.vl -- --check [--without-reset NAME,…] [--dir DIR]
 //     vl run scripts/emitter-state-audit.vl -- --tsv [--dir DIR]
 //
 // Every `let` at column 0 in a compiler module survives a program, and one wasm instance runs
@@ -20,7 +20,7 @@
 // builder that does not start from `fnCtxFresh`.
 // `--tsv` prints one `inner-state:<name>` row per `rebuiltRow`, which
 // scripts/arch-ratchets-check.vl grades against the change's base: a new one is red.
-// `--without-reset NAME` ignores one function's clears and `--dir` audits another tree, so the
+// `--without-reset NAME,…` ignores those functions' clears and `--dir` audits another tree, so the
 // tests' controls can make it red. Run from the checkout root: paths are relative to it.
 
 import { IoError, listDir, readTextFile } from "std:fs"
@@ -186,7 +186,14 @@ type Span = { name: string, a: i32, b: i32 }
 
 // One compiler source: its lines (split on "\n", a trailing empty piece kept), its spans,
 // and the enclosing function of each line ("<module>" outside every span).
-type Src = { file: string, lines: string[], spans: Span[], lineFn: string[] }
+// `code` holds each line as `codeOf` gives it, read many times over by the container rules.
+type Src = {
+  file: string,
+  lines: string[],
+  code: string[],
+  spans: Span[],
+  lineFn: string[],
+}
 
 function isIdStart(b: i32): boolean {
   return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
@@ -321,7 +328,13 @@ function loadSrc(file: string): Src {
       k = k + 1
     }
   }
-  return { file: file, lines: lines, spans: spans, lineFn: lineFn }
+  return {
+    file: file,
+    lines: lines,
+    code: lines.map(codeOf),
+    spans: spans,
+    lineFn: lineFn,
+  }
 }
 
 // `root` plus the functions it calls that its own module declares: one level deep, since a
@@ -778,7 +791,7 @@ function checkReviewed(
           let guard = false
           let li = sp.a
           while li < sp.b && li < s.lines.length {
-            const t = codeOf(s.lines[li])
+            const t = s.code[li]
             if hasWord(t, nm) { key = true }
             if hasWord(t, parts[1]) { guard = true }
             li = li + 1
@@ -801,7 +814,7 @@ function checkReviewed(
 function noExitBetween(s: Src, a: i32, b: i32): boolean {
   let k = a + 1
   while k < b {
-    const t = codeOf(s.lines[k])
+    const t = s.code[k]
     if hasWord(t, "return") || hasWord(t, "break") || hasWord(t, "continue") {
       return false
     }
@@ -818,7 +831,7 @@ function savesOf(s: Src, fn: string, name: string): string[] {
     if sp.name != fn { continue }
     let k = sp.a
     while k < sp.b && k < s.lines.length {
-      const t = stripWs(codeOf(s.lines[k]))
+      const t = stripWs(s.code[k])
       let i = -1
       if startsWith(t, "const ") { i = 6 }
       else if startsWith(t, "let ") { i = 4 }
@@ -1020,14 +1033,18 @@ function writesField(rest: string): boolean {
 }
 
 // `fc.<field> file:line` for every write to a scope-stack field outside its owners.
-function scopeWriters(): string[] {
+function scopeWriters(srcs: Src[]): string[] {
   const out: string[] = []
-  for f in compilerFiles() {
+  for s in srcs {
+    const f = s.file
     if f == "emit_state.vl" { continue }
-    const lines = split(readSrc(cdir + "/" + f), "\n")
     let ln = 0
-    while ln < lines.length {
-      const code = codeOf(lines[ln])
+    while ln < s.code.length {
+      const code = s.code[ln]
+      if code.indexOf("fc.") < 0 {
+        ln = ln + 1
+        continue
+      }
       for fld in SCOPE_FIELDS {
         if fld == "scopeFrames" && f == "emit_mv_slots.vl" { continue }
         const k = "fc." + fld
@@ -1055,6 +1072,7 @@ type Audit = {
   writes: i32[],
   assigned: string[][],
   unopened: string[],
+  scoped: string[],
   index: boolean[],
   guards: string[],
   cont: CAudit,
@@ -1088,8 +1106,8 @@ function addUnique(xs: string[], x: string) {
   return 0
 }
 
-// `without` names one function whose clears are not counted ("" for none): the check's control.
-function audit(without: string): Audit {
+// `without` names the functions whose clears are not counted: the check's control.
+function audit(without: string[]): Audit {
   const files = compilerFiles()
   const srcs: Src[] = []
   for f in files { srcs.push(loadSrc(f)) }
@@ -1174,8 +1192,9 @@ function audit(without: string): Audit {
   for w in ws {
     writes[w.ix] = writes[w.ix] + 1
     addUnique(assigned[w.ix], w.fn)
-    if w.clear && w.fn != without { addUnique(homes[w.ix], w.fn) }
-    if w.late && w.fn != without { addUnique(homes[w.ix], "~" + w.fn) }
+    if inList(without, w.fn) { continue }
+    if w.clear { addUnique(homes[w.ix], w.fn) }
+    if w.late { addUnique(homes[w.ix], "~" + w.fn) }
   }
   // Memo keys and generations are registered, and `memoCompileReset` resets them all.
   let di = 0
@@ -1262,6 +1281,7 @@ function audit(without: string): Audit {
     writes: writes,
     assigned: assigned,
     unopened: unopenedOf(sides, srcs),
+    scoped: scopeWriters(srcs),
     index: index,
     guards: guards,
     cont: contAudit(srcs, without, prologue, pass, frame, letHomes, letKinds),
@@ -1548,7 +1568,7 @@ function mutatingHelpers(srcs: Src[]): Map<string, boolean> {
       if ps.length == 0 { continue }
       let k = sp.a
       while k < sp.b && k < s.lines.length {
-        const t = codeOf(s.lines[k])
+        const t = s.code[k]
         let pi = -1
         for p in ps {
           pi = pi + 1
@@ -1600,7 +1620,7 @@ function pushBalanced(w: CWrite, ws: CWrite[], srcs: Src[]): boolean {
   const s = srcs[w.src]
   let k = w.line + 1
   while k < pop {
-    const t = codeOf(s.lines[k])
+    const t = s.code[k]
     if hasWord(t, "return") || hasWord(t, "break") || hasWord(t, "continue") {
       return false
     }
@@ -1614,6 +1634,7 @@ function isGeneration(g: string, srcs: Src[]): boolean {
   let decl = false
   for s in srcs {
     for raw in s.lines {
+      if !hasWord(raw, g) { continue }
       const d = declOf(raw, s.file, 0)
       if d != null && d.name == g {
         if isMemoInit(d.init) { return true }
@@ -1623,8 +1644,7 @@ function isGeneration(g: string, srcs: Src[]): boolean {
   }
   if !decl { return false }
   for s in srcs {
-    for raw in s.lines {
-      const t = codeOf(raw)
+    for t in s.code {
       let at = t.indexOf(g)
       while at >= 0 {
         const e = at + g.length
@@ -1648,7 +1668,7 @@ function isGeneration(g: string, srcs: Src[]): boolean {
 
 function contAudit(
   srcs: Src[],
-  without: string,
+  without: string[],
   prologue: string[],
   pass: string[],
   frame: string[],
@@ -1677,7 +1697,7 @@ function contAudit(
     const s = srcs[si]
     let li = 0
     while li < s.lines.length {
-      const t = codeOf(s.lines[li])
+      const t = s.code[li]
       let i = 0
       while i < t.length {
         if !isIdChar(t[i]) {
@@ -1733,7 +1753,9 @@ function contAudit(
   for w in ws {
     if w.op != "clear" { writes[w.ix] = writes[w.ix] + 1 }
     if w.fn != "<module>" { atModule[w.ix] = false }
-    if w.op == "clear" && w.fn != without { addUnique(homes[w.ix], w.fn) }
+    if w.op == "clear" && !inList(without, w.fn) {
+      addUnique(homes[w.ix], w.fn)
+    }
     if w.op != "push" && w.op != "pop" && w.op != "clear" {
       stackOnly[w.ix] = false
     }
@@ -1821,8 +1843,7 @@ function contAudit(
     } else if isGeneration(parts[1], srcs) {
       for s in srcs {
         const home = s.file == decls[at].file
-        for raw in s.lines {
-          const t = codeOf(raw)
+        for t in s.code {
           if (
             hasWord(t, parts[1])
             && (home || hasWord(t, parts[0]))
@@ -2052,10 +2073,13 @@ function flagValue(
   return fallback
 }
 
+// One `--check` rule: its count line, what to do about a breach, and a row per breach.
+type Rule = { line: string, help: string, rows: string[] }
+
 function main(args: readonly string[]) {
   cdir = flagValue(args, "--dir", cdir)
   strictLists = !hasFlag(args, "--tsv")
-  const a = audit(flagValue(args, "--without-reset", ""))
+  const a = audit(split(flagValue(args, "--without-reset", ""), ","))
   if hasFlag(args, "--tsv") {
     for r in rebuiltRows(a) { print(r) }
     return 0
@@ -2063,67 +2087,47 @@ function main(args: readonly string[]) {
   if hasFlag(args, "--check") {
     const never = sortedIx(a, (i: i32): boolean => a.kinds[i] == "NEVER")
     const open = unguarded(a)
-    const line = "never-cleared module state \{never.length} of \{a.decls.length} mutables"
-    const iline = "unguarded inner index registers \{open.length}"
-    if never.length > 0 {
-      print("emitter state invariant BROKEN: " + line)
-      print(
-        "A module-scope `let` that no reset clears survives into the next program on the same instance (`vl check --batch`, the LSP).\nClear it in its module's per-program reset, a pass or a frame builder, derive it per call, or name it in LSTAMPED, LSCOPED or LINSTANCE with its reason:",
-      )
-      for i in never {
-        const d = a.decls[i]
-        print("  \{d.name} \{d.file}:\{d.line}")
-      }
-    }
-    if open.length > 0 {
-      print("emitter state invariant BROKEN: " + iline)
-      print(
-        "An integer register holding a node index or other per-program id, cleared only inside an inner function, keeps the last program's id on a shared instance.\nReset it in its module's per-program reset, or name it in GUARDED with the memo key or length that rebuilds it:",
-      )
-      for i in open {
-        const d = a.decls[i]
-        print("  \{d.name} \{d.file}:\{d.line}")
-      }
-    }
     const cn = contNever(a)
-    const cline = "never-cleared const containers \{cn.length} of \{contWritten(a)} written"
-    if cn.length > 0 {
-      print("compiler state invariant BROKEN: " + cline)
-      print(
-        "A module-scope `const` list or map that is written and that nothing empties keeps the last program's entries on a shared instance (#6759).\nMake it a `let` reset in its module's per-program reset, or name it in STAMPED, SCOPED or CINSTANCE with its reason:",
-      )
-      for i in cn {
-        const d = a.cont.decls[i]
-        print("  \{d.name} \{d.file}:\{d.line}")
-      }
+    const at = (i: i32): string => "\{a.decls[i].name} \{a.decls[i].file}:\{a.decls[i].line}"
+    const rules: Rule[] = [
+      {
+        line: "never-cleared module state \{never.length} of \{a.decls.length} mutables",
+        help: "A module-scope `let` that no reset clears survives into the next program on the same instance (`vl check --batch`, the LSP).\nClear it in its module's per-program reset, a pass or a frame builder, derive it per call, or name it in LSTAMPED, LSCOPED or LINSTANCE with its reason:",
+        rows: never.map(at),
+      },
+      {
+        line: "unguarded inner index registers \{open.length}",
+        help: "An integer register holding a node index or other per-program id, cleared only inside an inner function, keeps the last program's id on a shared instance.\nReset it in its module's per-program reset, or name it in GUARDED with the memo key or length that rebuilds it:",
+        rows: open.map(at),
+      },
+      {
+        line: "never-cleared const containers \{cn.length} of \{contWritten(a)} written",
+        help: "A module-scope `const` list or map that is written and that nothing empties keeps the last program's entries on a shared instance.\nMake it a `let` reset in its module's per-program reset, or name it in STAMPED, SCOPED or CINSTANCE with its reason:",
+        rows: cn.map(
+          (i: i32): string => "\{a.cont.decls[i].name} \{a.cont.decls[i].file}:\{a.cont.decls[i].line}",
+        ),
+      },
+      {
+        line: "scope-stack writers outside their owners \{a.scoped.length}",
+        help: "The scope stack's name index stays exact only while emit_state.vl's push, pop and clear write the stack, and the body's identity only while `fnCtxFresh` sets it.\nCall `scopeStackPush`, `scopeStackPop`, `scopeStackClear` or `fnCtxFresh` instead:",
+        rows: a.scoped,
+      },
+      {
+        line: "frame builders that keep the last frame \{a.unopened.length} of \{FRAME_ROOTS.length}",
+        help: "Start the frame with `fc = fnCtxFresh(…)` in the builder or a helper beside it:",
+        rows: a.unopened,
+      },
+    ]
+    const broken = rules.filter((r: Rule): boolean => r.rows.length > 0)
+    for r in broken {
+      print("compiler state invariant BROKEN: \{r.line}\n\{r.help}")
+      for row in r.rows { print("  " + row) }
     }
-    const sw = scopeWriters()
-    const sline = "scope-stack writers outside their owners \{sw.length}"
-    if sw.length > 0 {
-      print("emitter state invariant BROKEN: " + sline)
-      print(
-        "The scope stack's name index stays exact only while emit_state.vl's push, pop and clear write the stack, and the body's identity only while `fnCtxFresh` sets it.\nCall `scopeStackPush`, `scopeStackPop`, `scopeStackClear` or `fnCtxFresh` instead:",
-      )
-      for w in sw { print("  " + w) }
-    }
-    const uo = a.unopened
-    const uline = "frame builders that keep the last frame \{uo.length} of \{FRAME_ROOTS.length}"
-    if uo.length > 0 {
-      print("emitter state invariant BROKEN: " + uline)
-      print(
-        "Start the frame with `fc = fnCtxFresh(…)` in the builder or a helper beside it:",
-      )
-      for r in uo { print("  " + r) }
-    }
-    if never.length > 0
-      || open.length > 0
-      || cn.length > 0
-      || sw.length > 0
-      || uo.length > 0 {
+    if broken.length > 0 {
       exit(1)
-      return 0
+    } else {
+      print(join(rules.map((r: Rule): string => r.line), "; "))
     }
-    print("\{line}; \{iline}; \{cline}; \{sline}; \{uline}")
     return 0
   }
   return report(a, hasFlag(args, "--names"))

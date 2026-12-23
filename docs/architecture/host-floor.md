@@ -41,9 +41,34 @@ spawn.
 entries, `NAME=VALUE` to set and a bare `NAME` to remove; an empty block is "none". std refuses a
 value the block cannot carry before the host sees it, so every host reads the same grammar.
 
+**Bytes the engine takes only as text.** The JS engines hand a program its arguments and variables,
+and take a child's arguments, working directory and variables, as text. The native host passes the
+program's arguments, and each variable whose value is not UTF-8, to the shim as bytes, so `std:args`
+and `std:env` answer as they do on wasmtime. Bun starts without the `.env` and `bunfig.toml` it
+would read from the working directory. Going the other way the shim answers `EILSEQ` for bytes
+that are not UTF-8, never another name; Node and Bun open such a path as its bytes, except in
+`__fs_mkdirs__` and `__fs_rmtree__`. Every decoder keeps a leading byte order mark.
+
 ## Gaps
 
 - The host agreement test checks names only; a row's permission entry in `NEEDS` and `deno_permissions` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
+- On Node and Bun a child inherits a variable that is not UTF-8 with U+FFFD in its place, and one
+  ended by a signal the engine does not name (a real-time one) answers 128. Node and Deno run an
+  executable file with no `#!` line through `/bin/sh`; wasmtime does so only for a command with no
+  `/` when the spawn edits `PATH`, and Bun never does. Bun drops a child's variable named
+  `__proto__`.
+- Deno gives no reason for a spawn that fails other than `ENOENT`, a withheld `--allow-run` among
+  them, and loses the status and output of a child that leaves its input unread or ends by a signal
+  it does not name; each answers `EIO`. Its directory listing alters a name that is not UTF-8.
+- `ensureDir` through a link that leads nowhere is `EEXIST` on wasmtime and `ENOENT` on Node and
+  Bun, `removeFile` on such a link with a last `/` is `ENOTDIR` and `ENOENT`, and Deno resolves `..`
+  in `ensureDir`'s path by spelling.
+- A JS engine keeps at most 1 GiB of a child's output: more is an `IoError`.
+- The native host reads a standard input open only for writing as empty, and it and Deno drop output
+  to a standard output open only for reading, where STD3.6 and STD3.7 end the program with the
+  reason.
+- A JS engine's call stack holds fewer frames than wasmtime's, so a deep recursion can trap there
+  alone.
