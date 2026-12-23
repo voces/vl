@@ -61,6 +61,8 @@ locals that strict ANF adds are a fuel and seed-size cost.
   does not; a kind missing there costs a local. A kind named there whose lowering does write between
   its operands, or a value no local holds (a typed `null`) under a reader that writes first, is an
   internal error at `compiler/ir_lower.vl:irLOrderFault`, on a program that is valid. Deleted by strict ANF.
+- **A value written at its `let` needs every pending value written first.** `compiler/ir_stackify.vl:skNode`
+  moves each one not yet written to a local of its own `let`, a spill that waits to be staged included.
 - **A valued `if`'s local is typed by its join, not its rep.** The checker can type a join of maps of
   un-annotated functions looser than the maps it yields, so `compiler/ir_lower.vl:valuedIfOpen`
   records the type the `if` opens at and `compiler/ir_lower.vl:tempRepValtypeOf` answers it. Deleted

@@ -20,7 +20,9 @@ import {
   RCast,
   RCopy,
   RDeliver,
+  RFieldNull,
   RGetField,
+  RJoinNull,
   RListLen,
   RListPush,
   RListPushMany,
@@ -29,6 +31,7 @@ import {
   RMapSet,
   RMemAccess,
   RNulTest,
+  RNullOf,
   RNumCast,
   RNumIntr,
   RNumUnionBin,
@@ -37,6 +40,7 @@ import {
   RPrint,
   RRawOp,
   RRecover,
+  RRetNull,
   RSimd,
   RStage,
   RStashSet,
@@ -86,6 +90,17 @@ export type StackMarks = { skMark: i32[], skRoots: {[i32]: i32[]} }
 // Shared empty lists the walk reads and never writes: no allocation where a node has none.
 const SK_NONE: i32[] = []
 const SK_NO_OPS: Opnd[] = []
+
+// Whether a temp of `f` that `r` defines is written at its use in no order with the others: a bare
+// `null` where records are held as their fields, which can hold no local to wait in.
+export function skUnordered(f: IrFn, r: Rhs): boolean {
+  return f.irFieldsHeld && isTypedNull(r)
+}
+
+// Whether `r` is a typed `null`, which fits every reader's reference and so takes no local at one.
+export function isTypedNull(r: Rhs): boolean {
+  return r is RNullOf || r is RRetNull || r is RJoinNull || r is RFieldNull
+}
 
 // The marks of `f`. `noLocal` says, by variable, which locals the lowering cannot give
 // (`SK_NO_LET`, `SK_NO_LOCAL`): no mark asks for one.
@@ -239,11 +254,12 @@ function skSpill(w: SkWalk, v: i32) {
   return 0
 }
 
-// Marks `v` local where it would wait elsewhere.
+// Marks `v` local where it would wait elsewhere, a spill included: that one is written only where it
+// is staged.
 function skLocal(w: SkWalk, v: i32) {
   if v < 0 || v >= w.kwMark.length || skBar(w, v) >= SK_NO_LET { return 0 }
   const m = w.kwMark[v]
-  if m == STK_AT_USE || m == STK_STACK {
+  if m == STK_AT_USE || m == STK_STACK || m == STK_SPILL {
     w.kwMark[v] = STK_LOCAL
     w.kwMoved = true
   }
@@ -371,13 +387,13 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
       // local too.
       if w.kwMark[v] == STK_LOCAL {
         for p in pending {
-          if w.kwMark[p] == STK_AT_USE { skLocal(w, p) }
+          if skUnwritten(w, p) { skLocal(w, p) }
         }
         skTakeOrder(w, w.kwOps[v], pending)
         return 0
       }
       if w.kwMark[v] == STK_NONE { w.kwMark[v] = STK_AT_USE }
-      pending.push(v)
+      if !skUnordered(f, r) { pending.push(v) }
     }
     SIf => {
       const exitBr = n.siOut < 0
@@ -542,7 +558,9 @@ function skSpillIn(w: SkWalk, o: Opnd) {
 // A valued statement's out `t` waits on the stack for its reader, unless it takes a local.
 function skOut(w: SkWalk, t: i32, pending: i32[]) {
   if t < 0 || t >= w.kwMark.length { return 0 }
-  if w.kwMark[t] == STK_NONE { w.kwMark[t] = STK_STACK }
+  if w.kwMark[t] == STK_NONE {
+    w.kwMark[t] = if w.kwF.irFieldsHeld && skBar(w, t) == 0 { STK_LOCAL } else { STK_STACK }
+  }
   if w.kwMark[t] != STK_LOCAL { pending.push(t) }
   return 0
 }
@@ -597,12 +615,22 @@ function skBodies(w: SkWalk, st: SkStack, id: i32, out: i32) {
   return 0
 }
 
+// Whether every value of `pending` waits in a local below the statements after it: where records
+// are held as their fields, unless one takes none at its `let`.
+function skAllHeld(w: SkWalk, pending: i32[]): boolean {
+  if !w.kwF.irFieldsHeld { return false }
+  for v in pending {
+    if skBar(w, v) != 0 { return false }
+  }
+  return true
+}
+
 // Stages, below node `id` reading `cs`, the pending values defined before the first one `cs`
 // reads that no other pending temp's definition reads; a temp among them is marked stack-carried.
 // Leaves `pending` holding the values from that first one on, and returns and records the staged
 // ones.
 function skStage(w: SkWalk, id: i32, cs: Opnd[], pending: i32[]): i32[] {
-  if pending.length == 0 { return SK_NONE }
+  if pending.length == 0 || skAllHeld(w, pending) { return SK_NONE }
   const ep = skEpoch(w)
   for c in cs { skReads(w, c, ep) }
   for v in pending {
