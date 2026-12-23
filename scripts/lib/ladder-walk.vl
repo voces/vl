@@ -1,6 +1,7 @@
-// The source walk the kind-ladder tools share: `compiler/*.vl` read line by line, a line
-// cut at its comment with literal content blanked, the closed sets the tree declares, and
-// its top-level functions. Import with a relative path, e.g. `from "./lib/ladder-walk"`.
+// The source walk the self-lint rules and the phase census share: `compiler/*.vl` read line by
+// line, a line cut at its comment with literal content blanked, the closed sets and record
+// fields the tree declares, and its top-level functions. Import with a relative path, e.g.
+// `from "./lib/ladder-walk"`.
 // Kind: lib
 //
 // Text is bytes: a width or a position counts bytes, not characters. Paths resolve
@@ -13,13 +14,8 @@ import { parseI32 } from "std:fmt"
 import { die } from "./common"
 
 // A `type X = a | b | c …` of at least three members, all string literals or all type
-// names. `at` is `compiler/<file>:<line>`.
-export type ClosedSet = {
-  name: string,
-  members: string[],
-  isType: boolean,
-  at: string,
-}
+// names (`isType`).
+export type ClosedSet = { name: string, members: string[], isType: boolean }
 
 // One top-level function: its name and its first and last line index.
 export type Fn = { name: string, lo: i32, hi: i32 }
@@ -30,8 +26,7 @@ export function isWord(c: i32): boolean {
     || (c >= '0' && c <= '9')
     || c == '_'
 }
-export function isUpper(c: i32): boolean { return c >= 'A' && c <= 'Z' }
-export function isLower(c: i32): boolean { return c >= 'a' && c <= 'z' }
+function isUpper(c: i32): boolean { return c >= 'A' && c <= 'Z' }
 export function isDigitC(c: i32): boolean { return c >= '0' && c <= '9' }
 
 // A word's first character: a letter or `_`.
@@ -84,7 +79,7 @@ export function strLess(a: string, b: string): boolean {
   return a.length < b.length
 }
 
-export function hasStr(xs: readonly string[], x: string): boolean {
+function hasStr(xs: readonly string[], x: string): boolean {
   for y in xs {
     if y == x { return true }
   }
@@ -163,8 +158,8 @@ export function stripLine(ln: string): string {
 }
 
 // The name and right-hand side of a `[export ]type NAME = RHS` line, or [] when `ln`
-// is not one.
-export function typeHead(ln: string): string[] {
+// is not one. RHS is "" when it starts on the next line.
+function typeHead(ln: string): string[] {
   let i = 0
   if startsWith(ln, "export ") { i = 7 }
   if ln.slice(i, i + 5) != "type " { return [] }
@@ -172,20 +167,17 @@ export function typeHead(ln: string): string[] {
   const a = i
   if i >= ln.length || !isIdentStart(ln[i]) { return [] }
   while i < ln.length && isWord(ln[i]) { i = i + 1 }
-  if ln.slice(i, i + 3) != " = " { return [] }
-  return [ln.slice(a, i), ln.slice(i + 3, ln.length)]
+  const rest = rstrip(ln.slice(i, ln.length))
+  if rest != " =" && !startsWith(rest, " = ") { return [] }
+  return [ln.slice(a, i), lstrip(rest.slice(2, rest.length))]
 }
 
 // The right-hand side of the `type` declared on `lines[n]` (head `rhs`), joined across
 // its continuation lines, and the index of the first line past it. `|` may lead the next
 // line or trail this one; blank and comment lines between continuations are skipped.
-export type TypeRhs = { rhs: string, next: i32 }
+type TypeRhs = { rhs: string, next: i32 }
 
-export function typeRhs(
-  lines: readonly string[],
-  n: i32,
-  head: string,
-): TypeRhs {
+function typeRhs(lines: readonly string[], n: i32, head: string): TypeRhs {
   let rhs = cutComment(head)
   let j = n + 1
   while j < lines.length {
@@ -194,7 +186,7 @@ export function typeRhs(
       j = j + 1
       continue
     }
-    if startsWith(t, "|") || endsWith(rstrip(rhs), "|") {
+    if startsWith(t, "|") || strip(rhs) == "" || endsWith(rstrip(rhs), "|") {
       rhs = "\{rhs} \{cutComment(t)}"
       j = j + 1
       continue
@@ -204,7 +196,7 @@ export function typeRhs(
   return { rhs: rhs, next: j }
 }
 
-export function isTypeName(p: string): boolean {
+function isTypeName(p: string): boolean {
   if p.length == 0 || !isUpper(p[0]) { return false }
   for c in p {
     if !isWord(c) { return false }
@@ -212,53 +204,146 @@ export function isTypeName(p: string): boolean {
   return true
 }
 
-// Every closed set the compiler declares. A later declaration of the same name replaces
-// an earlier one in place.
-export function closedSets(tool: string, root: string): ClosedSet[] {
-  const out: ClosedSet[] = []
+// What the lint rules know about the compiler's own source, read from `compiler/*.vl`: the
+// closed sets in name order, the set each record field is typed as, the fields only `Node`
+// variants declare, and the functions `runEmitPass` returns a
+// call of. A table that comes back empty
+// stops the tool, and so does a declaration the reader cannot place: a union with a literal that is
+// no closed set, a record that is not one `{ … }`, a `Node` variant with no fields, a field name
+// two tables claim. A field counts as set-typed when the set's name comes first in its type.
+export type CompilerFacts = {
+  sets: ClosedSet[],
+  fieldSets: {[string]: string},
+  nodeFields: {[string]: boolean},
+  passes: string[],
+}
+
+// One field of a `type NAME = { … }` record. `type` is the first word of its type, or "".
+type RecordField = { record: string, name: string, type: string }
+
+export function compilerFacts(tool: string, root: string): CompilerFacts {
+  const byName: {[string]: ClosedSet} = Map()
+  const fields: RecordField[] = []
+  let passes: string[] = []
   for m in modules(tool, root) {
-    const lines = split(readOrDie(tool, m[1]), "\n")
+    const src = readOrDie(tool, m[1])
+    const lines = split(src, "\n")
     let n = 0
     while n < lines.length {
       const head = typeHead(lines[n])
       if head.length == 0 {
+        if startsWith(lines[n], "type ")
+          || startsWith(lines[n], "export type ") {
+          unread(
+            tool,
+            "\{m[0]}:\{n + 1}",
+            "a type whose name and `=` do not parse",
+          )
+        }
         n = n + 1
         continue
       }
+      if startsWith(head[1], "{") {
+        const next = recordFields(lines, n, head[0], fields)
+        if next < 0 {
+          unread(tool, "\{m[0]}:\{n + 1}", "a record that is not one `{ … }`")
+        }
+        n = next
+        continue
+      }
       const r = typeRhs(lines, n, head[1])
-      const lits: string[] = []
-      const tys: string[] = []
-      const parts = split(r.rhs, "|")
-      for raw in parts {
-        const p = strip(raw)
-        if p.length >= 2 && p[0] == '"' && p[p.length - 1] == '"' {
-          lits.push(p.slice(1, p.length - 1))
-        }
-        if isTypeName(p) { tys.push(p) }
+      if startsWith(strip(r.rhs), "{") {
+        unread(tool, "\{m[0]}:\{n + 1}", "a record that is not one `{ … }`")
       }
-      let members: string[] = []
-      let isType = false
-      if lits.length == parts.length && parts.length >= 3 {
-        members = lits
-      } else if tys.length == parts.length && parts.length >= 3 {
-        members = tys
-        isType = true
-      }
-      if members.length > 0 {
-        const set: ClosedSet = {
-          name: head[0],
-          members: members,
-          isType: isType,
-          at: "\{m[0]}:\{n + 1}",
+      const set = closedSet(tool, m[0], head[0], r.rhs)
+      if set is ClosedSet {
+        const prev = byName[head[0]]
+        if prev is ClosedSet
+          && join(prev.members, "|") != join(set.members, "|") {
+          unread(
+            tool,
+            "\{m[0]}:\{n + 1}",
+            "a second closed set named `\{head[0]}`",
+          )
         }
-        const at = findSet(out, head[0])
-        if at >= 0 { out[at] = set } else { out.push(set) }
+        byName[head[0]] = set
       }
       n = r.next
     }
+    for fam in CONST_FAMILIES {
+      if m[0] == "compiler/\{fam[2]}" {
+        const set = constFamily(tool, fam, lines)
+        if set is ClosedSet { byName[set.name] = set }
+      }
+    }
+    if m[0] == "compiler/emit_sections.vl" { passes = passCalls(src) }
   }
-  for fam in CONST_FAMILIES { constFamily(root, fam, out) }
-  return out
+  for fam in CONST_FAMILIES {
+    if !byName.has(fam[0]) {
+      noFacts(tool, "`\{fam[1]}*` constants", "compiler/\{fam[2]}")
+    }
+  }
+  const setOf = fieldSets(tool, byName, fields)
+  if setOf.length == 0 { noFacts(tool, "set-typed record field", "compiler/") }
+  const ofNode = nodeFields(tool, byName, fields)
+  if ofNode.length == 0 {
+    noFacts(tool, "field of a `type Node = A | B | …` variant", "compiler/")
+  }
+  if passes.length == 0 {
+    noFacts(tool, "`runEmitPass` dispatch", "compiler/emit_sections.vl")
+  }
+  const names = byName.keys()
+  sort(names, strLess)
+  const sets: ClosedSet[] = []
+  for name in names {
+    const set = byName[name]
+    if set is ClosedSet { sets.push(set) }
+  }
+  return { sets: sets, fieldSets: setOf, nodeFields: ofNode, passes: passes }
+}
+
+function unread(tool: string, at: string, what: string): never {
+  die("\{tool}: \{at}: the lint rules cannot read \{what}", 2)
+}
+
+function noFacts(tool: string, what: string, where: string): never {
+  die("\{tool}: found no \{what} in \{where}, which the lint rules read", 2)
+}
+
+// The unions of a literal and record names, which no ladder grades.
+const MIXED_UNIONS = ["DeliverOp"]
+
+// The closed set `type NAME = RHS` in `file` declares, or null when `rhs` is not one.
+function closedSet(
+  tool: string,
+  file: string,
+  name: string,
+  rhs: string,
+): ClosedSet | null {
+  const parts = split(rhs, "|")
+  if parts.length < 3 { return null }
+  const lits: string[] = []
+  const tys: string[] = []
+  for raw in parts {
+    const p = strip(raw)
+    if p.length >= 2 && p[0] == '"' && p[p.length - 1] == '"' {
+      lits.push(p.slice(1, p.length - 1))
+    }
+    if isTypeName(p) { tys.push(p) }
+  }
+  if lits.length == parts.length {
+    return { name: name, members: lits, isType: false }
+  }
+  if tys.length == parts.length {
+    return { name: name, members: tys, isType: true }
+  }
+  if rhs.includes("\"") && !hasStr(MIXED_UNIONS, name) {
+    die(
+      "\{tool}: \{file}: `\{name}` is a union of literals the lint rules cannot read — spell every member out, or name it in MIXED_UNIONS (scripts/lib/ladder-walk.vl)",
+      2,
+    )
+  }
+  return null
 }
 
 // The integer-constant families a ladder dispatches on by name (`kind == HD_RET`): a set's
@@ -266,132 +351,151 @@ export function closedSets(tool: string, root: string): ClosedSet[] {
 // constant runs (`TY_*`, `RB_*`) are not one closed vocabulary.
 const CONST_FAMILIES = [["HdKind", "HD_", "check_hole_pins.vl"]]
 
-// Appends family `fam`'s set: every `export const <prefix>X = <int>` of its module, in value
-// order, or none when the module is absent. Members spell as literal members do, by name.
-function constFamily(root: string, fam: string[], out: ClosedSet[]) {
-  const rel = "compiler/\{fam[2]}"
-  // A tree without the family's module (a fixture) has no such set.
-  const text = readTextFile("\{root}/\{rel}")
-  if text is IoError { return }
-  const lines = split(text, "\n")
+// Family `fam`'s set: every `const <prefix>X = <int>` of its module's lines, in value order.
+// Members spell as literal members do, by name.
+function constFamily(
+  tool: string,
+  fam: string[],
+  lines: readonly string[],
+): ClosedSet | null {
   const names: string[] = []
   const vals: i32[] = []
-  let first = -1
   let n = 0
   while n < lines.length {
-    const ln = lines[n]
-    const head = "export const \{fam[1]}"
-    if startsWith(ln, head) {
-      const eq = ln.indexOf(" = ")
-      const v = parseI32(strip(ln.slice(eq + 3, ln.length)))
-      if eq > 0 && v is i32 {
-        if first < 0 { first = n }
-        let k = vals.length
-        while k > 0 && vals[k - 1] > v { k = k - 1 }
-        names.insert(k, ln.slice(13, eq))
-        vals.insert(k, v)
-      }
-    }
+    const ln = cutComment(lines[n])
     n = n + 1
+    const at = if startsWith(ln, "export ") { 13 } else { 6 }
+    if ln.slice(at - 6, at + fam[1].length) != "const \{fam[1]}" { continue }
+    const e = wordEnd(ln, at)
+    const v = parseI32(strip(ln.slice(e + 3, ln.length)))
+    if ln.slice(e, e + 3) != " = " || !(v is i32) {
+      unread(
+        tool,
+        "compiler/\{fam[2]}:\{n}",
+        "an `\{fam[1]}*` constant that is no plain integer",
+      )
+    }
+    let k = vals.length
+    while k > 0 && vals[k - 1] > v { k = k - 1 }
+    names.insert(k, ln.slice(at, e))
+    vals.insert(k, v)
   }
-  if names.length >= 3 {
-    out.push(
-      { name: fam[0], members: names, isType: false, at: "\{rel}:\{first + 1}" },
-    )
-  }
+  if names.length < 3 { return null }
+  return { name: fam[0], members: names, isType: false }
 }
 
-export function findSet(sets: readonly ClosedSet[], name: string): i32 {
-  let i = 0
-  while i < sets.length {
-    if sets[i].name == name { return i }
-    i = i + 1
+// Appends the fields of record `record`, whose `{` is on line `n`, and answers the first line
+// past it, or -1 when anything but its `}` ends the declaration. A nested record's fields are
+// not its own.
+function recordFields(
+  lines: readonly string[],
+  n: i32,
+  record: string,
+  out: RecordField[],
+): i32 {
+  let depth = 0
+  let j = n
+  while j < lines.length {
+    const ln = stripLine(lines[j])
+    let i = if j == n { ln.indexOf("{") } else { 0 }
+    while i < ln.length {
+      const c = ln[i]
+      if c == '{' || c == '[' || c == '(' { depth = depth + 1 }
+      if c == '}' || c == ']' || c == ')' {
+        depth = depth - 1
+        if depth == 0 {
+          return if strip(ln.slice(i + 1, ln.length)) == "" { j + 1 } else { -1 }
+        }
+      }
+      const e = wordEnd(ln, i)
+      if e == i {
+        i = i + 1
+        continue
+      }
+      const colon = skipWs(ln, e)
+      if depth == 1 && colon < ln.length && ln[colon] == ':' {
+        const t = skipWs(ln, colon + 1)
+        out.push(
+          {
+            record: record,
+            name: ln.slice(i, e),
+            type: ln.slice(t, wordEnd(ln, t)),
+          },
+        )
+      }
+      i = e
+    }
+    j = j + 1
   }
   return -1
 }
 
-// `{field: set}` for every field some `type X = { f: T }` declares with a closed set as
-// its whole type, kept only when every declaration of that field names the same set.
-// Pairs are read up to the record's first `}`.
-export function fieldIndex(
+// The closed set each field is typed as.
+function fieldSets(
   tool: string,
-  root: string,
-  sets: readonly ClosedSet[],
-  fields: string[],
-  setOf: string[],
-) {
-  const ambiguous: string[] = []
-  for m in modules(tool, root) {
-    const src = readOrDie(tool, m[1])
-    let i = 0
-    while i < src.length {
-      const body = recordBodyAt(src, i)
-      if body < 0 {
-        i = i + 1
-        continue
-      }
-      let k = body
-      while k < src.length && src[k] != '}' {
-        if isWord(src[k]) && (k == body || !isWord(src[k - 1])) {
-          const e = wordEnd(src, k)
-          const c = skipWs(src, e)
-          if c < src.length && src[c] == ':' {
-            const t = skipWs(src, c + 1)
-            if t < src.length && isIdentStart(src[t]) {
-              const te = wordEnd(src, t)
-              const f = src.slice(k, e)
-              const ty = src.slice(t, te)
-              if findSet(sets, ty) >= 0 {
-                let at = -1
-                let q = 0
-                while q < fields.length {
-                  if fields[q] == f { at = q }
-                  q = q + 1
-                }
-                if at < 0 {
-                  fields.push(f)
-                  setOf.push(ty)
-                } else if setOf[at] != ty {
-                  ambiguous.push(f)
-                }
-              }
-              k = te
-              continue
-            }
-          }
-          k = e
-          continue
-        }
-        k = k + 1
-      }
-      i = k
-    }
+  sets: {[string]: ClosedSet},
+  fields: readonly RecordField[],
+): {[string]: string} {
+  const out: {[string]: string} = Map()
+  for f in fields {
+    if !sets.has(f.type) { continue }
+    const prev = out[f.name] ?? f.type
+    if prev != f.type { sharedField(tool, f, "typed `\{prev}` elsewhere") }
+    out[f.name] = f.type
   }
-  // A field two declarations type differently names no one set.
-  let w = 0
-  let r = 0
-  while r < fields.length {
-    if !hasStr(ambiguous, fields[r]) {
-      fields[w] = fields[r]
-      setOf[w] = setOf[r]
-      w = w + 1
-    }
-    r = r + 1
-  }
-  while fields.length > w {
-    fields.pop()
-    setOf.pop()
-  }
-  return 0
+  return out
 }
 
-// The index just past `{` when `type <word> = {` starts at `i`, else -1.
-function recordBodyAt(src: string, i: i32): i32 {
-  if src.slice(i, i + 5) != "type " { return -1 }
-  const a = i + 5
-  const k = wordEnd(src, a)
-  if k == a || src.slice(k, k + 4) != " = {" { return -1 }
-  return k + 4
+// The `Node` variant fields another record also declares. A write to one is not counted.
+const SHARED_NODE_FIELDS = ["fnRet", "pos"]
+
+// The fields of `Node`'s variants that no other record declares.
+function nodeFields(
+  tool: string,
+  sets: {[string]: ClosedSet},
+  fields: readonly RecordField[],
+): {[string]: boolean} {
+  const out: {[string]: boolean} = Map()
+  const members = sets["Node"]?.members ?? []
+  const read: {[string]: boolean} = Map()
+  for f in fields {
+    if !hasStr(members, f.record) { continue }
+    read[f.record] = true
+    if !hasStr(SHARED_NODE_FIELDS, f.name) { out[f.name] = true }
+  }
+  for v in members {
+    if !read.has(v) {
+      noFacts(tool, "fields of `Node` variant `\{v}`", "compiler/")
+    }
+  }
+  for f in fields {
+    if out.has(f.name) && !hasStr(members, f.record) {
+      sharedField(tool, f, "a `Node` variant's field")
+    }
+  }
+  return out
+}
+
+function sharedField(tool: string, f: RecordField, other: string): never {
+  die(
+    "\{tool}: `\{f.record}` declares `\{f.name}`, which is \{other}: a lint rule reads fields by name, so rename it",
+    2,
+  )
+}
+
+// The functions `runEmitPass` answers with a call of: `return <name>(`.
+function passCalls(src: string): string[] {
+  const out: string[] = []
+  const at = src.indexOf("function runEmitPass(")
+  if at < 0 { return out }
+  for ln in split(src.slice(at, src.length), "\n") {
+    if ln == "}" { break }
+    const t = lstrip(ln)
+    if !startsWith(t, "return ") { continue }
+    const e = wordEnd(t, 7)
+    if e > 7 && e < t.length && t[e] == '(' { out.push(t.slice(7, e)) }
+  }
+  return out
 }
 
 // The function name a column-0 `[export ]function NAME(` or `NAME<` header declares,
@@ -413,7 +517,7 @@ export function fnHead(ln: string): FnHead {
 }
 
 // The line the function opening at `lo` closes on, or `hi` when its braces never
-// balance. Mirrors `klFnEnd` in compiler/lint.vl.
+// balance. Mirrors `klFnEnd` in scripts/self-lint-rules.vl.
 export function fnEnd(lines: readonly string[], lo: i32, hi: i32): i32 {
   let depth = 0
   let opened = false

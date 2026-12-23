@@ -8,6 +8,7 @@ import { join } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { Json, parseJson } from "std:json"
 import { env, runIn, scratchDir, writeIn } from "./support/harness"
+import { selfLint } from "./support/selflint"
 
 // The INTERNAL codes this fixture trips under `compiler/`.
 const INTERNAL = [
@@ -146,50 +147,9 @@ function wantConsumer(where: string, codes: string[]) {
   }
 }
 
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-function buildSelfLint(): string {
-  const out = scratchDir("self-lint-bin") + "/self-lint.wasm"
-  const r = runIn(
-    root(),
-    [
-      env("VL_BIN"),
-      "build",
-      "scripts/self-lint.vl",
-      "-o",
-      out,
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
-  if r.code != 0 {
-    fail(
-      "vl build scripts/self-lint.vl exited \{r.code}: "
-        + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  return out
-}
-
-function selfLintCodes(wasm: string, cwd: string, target: string): string[] {
-  const r = runIn(cwd, [env("VL_BIN"), "run", wasm, "--", target])
-  if r.code > 1 {
-    fail(
-      "self-lint " + target + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
-    )
-  }
-  const j = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(j is Json[]) { fail("self-lint " + target + ": want a JSON array") }
+function selfLintCodes(cwd: string, target: string): string[] {
   const out: string[] = []
-  for d in j {
-    if d is { [string]: Json } {
-      const c = d.get("code")
-      if c is string { out.push(c) } else { out.push("") }
-    }
-  }
+  for d in selfLint(cwd, target) { out.push(d.code) }
   return out
 }
 
@@ -242,8 +202,7 @@ it(
       fail("relative std/dirty.vl must still fire " + LANGUAGE)
     }
     // Repo-internal `scripts/self-lint.vl` enforces all INTERNAL rules on `compiler/` and `std/`.
-    const wasm = buildSelfLint()
-    const selfCompiler = selfLintCodes(wasm, dir, "compiler/x.vl")
+    const selfCompiler = selfLintCodes(dir, "compiler/x.vl")
     const missing: string[] = []
     for c in INTERNAL {
       if !has(selfCompiler, c) { missing.push(c) }
@@ -256,7 +215,7 @@ it(
           + join(selfCompiler, ", "),
       )
     }
-    const selfStd = selfLintCodes(wasm, dir, "std/dirty.vl")
+    const selfStd = selfLintCodes(dir, "std/dirty.vl")
     if !has(selfStd, "std-comment-audience")
       || !has(selfStd, "std-intrinsic-wrapper") {
       fail(
@@ -264,10 +223,10 @@ it(
           + join(selfStd, ", "),
       )
     }
-    if selfLintCodes(wasm, dir, "main.vl").length != 0 {
+    if selfLintCodes(dir, "main.vl").length != 0 {
       fail("self-lint main.vl: expected 0 findings outside compiler/ and std/")
     }
-    if selfLintCodes(wasm, dir, "src/compiler/x.vl").length != 0 {
+    if selfLintCodes(dir, "src/compiler/x.vl").length != 0 {
       fail(
         "self-lint src/compiler/x.vl: expected 0 findings outside top-level compiler/",
       )
