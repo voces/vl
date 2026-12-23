@@ -9,7 +9,7 @@
 // No regex and no pattern arguments: `includes`, `indexOf` and `slice` stay in the core,
 // and importing a second copy of one of those names would not compile.
 
-import { decodeUtf8Unchecked } from "std:bytes"
+import { decodeUtf8Unchecked, zeroBytes } from "std:bytes"
 
 // ── the shared cores ─────────────────────────────────────────────────────────
 
@@ -133,6 +133,39 @@ function bytesStr(buf: u8[]): string {
   return decodeUtf8Unchecked(buf, 0, buf.length)
 }
 
+// `s` with U+FFFD in place of each ill-formed character; `s` itself when it has none.
+function wellFormed(s: string): string {
+  let i = 0
+  while i < s.length {
+    const n = cpStep(s, i, s.length)
+    if n < 0 {
+      const buf: u8[] = []
+      pushStr(buf, s)
+      return bytesStr(buf)
+    }
+    i = i + n
+  }
+  return s
+}
+
+// The first `size` bytes of `unit` repeated without end; `unit` is not empty.
+function tiled(unit: string, size: i64): string {
+  if size > 2147483647 {
+    __trap__("std:str: the repeated text is too long for a string")
+  }
+  const len = size as! i32
+  const out = zeroBytes(len)
+  let have = if len < unit.length { len } else { unit.length }
+  for i in 0 until have { out[i] = unit[i] }
+  // Each pass copies what is there, doubling it.
+  while have < len {
+    const more = if len - have < have { len - have } else { have }
+    for i in 0 until more { out[have + i] = out[i] }
+    have = have + more
+  }
+  return bytesStr(out)
+}
+
 // ── ASCII character classes ──────────────────────────────────────────────────
 
 // Whether `self`, a byte or code point, is one of the six ASCII whitespace characters:
@@ -212,9 +245,31 @@ export function endsWith(self: string, suffix: string): boolean {
 // needle answers `self.length`. Occurrences may OVERLAP here, unlike in
 // `split` and `replaceAll`: `"aaa".lastIndexOf("aa")` is 1.
 export function lastIndexOf(self: string, needle: string): i32 {
-  let i = self.length - needle.length
+  const m = needle.length
+  if m > self.length { return -1 }
+  // A short needle is cheap to compare again at each index, and a huge one's table may not fit.
+  if m <= 32 || m > 100000000 {
+    let i = self.length - m
+    while i >= 0 && !matchAt(self, needle, i) { i = i - 1 }
+    return i
+  }
+  // Knuth-Morris-Pratt, read from the end: with `needle`'s last `k + 1` bytes matched,
+  // `keep[k]` is how many of its last bytes still match after the next byte does not.
+  const keep: i32[] = [0]
+  let k = 0
+  while keep.length < m {
+    const b = needle[m - 1 - keep.length]
+    while k > 0 && b != needle[m - 1 - k] { k = keep[k - 1] }
+    if b == needle[m - 1 - k] { k = k + 1 }
+    keep.push(k)
+  }
+  k = 0
+  let i = self.length - 1
   while i >= 0 {
-    if matchAt(self, needle, i) { return i }
+    const b = self[i]
+    while k > 0 && b != needle[m - 1 - k] { k = keep[k - 1] }
+    if b == needle[m - 1 - k] { k = k + 1 }
+    if k == m { return i }
     i = i - 1
   }
   return -1
@@ -229,7 +284,12 @@ export function lastIndexOf(self: string, needle: string): i32 {
 export function split(self: string, sep: string): string[] {
   const out: string[] = []
   if sep.length == 0 {
-    for cp in self { out.push(fromCodePoint(cp)) }
+    let i = 0
+    while i < self.length {
+      const n = cpStep(self, i, self.length)
+      out.push(if n < 0 { "\u{FFFD}" } else { self.slice(i, i + n) })
+      i = if n < 0 { i - n } else { i + n }
+    }
     return out
   }
   let start = 0
@@ -243,9 +303,9 @@ export function split(self: string, sep: string): string[] {
   return out
 }
 
-// The elements of `self` with `sep` between each adjacent pair — `split`'s
-// inverse. An empty list joins to `""` and a one-element list to that element,
-// neither touching `sep`; there is never a trailing separator.
+// The elements of `self` with `sep` between each adjacent pair — `split`'s inverse, never
+// with a trailing separator. An empty list joins to `""`. A one-element list answers that
+// element as it is; joining two or more reads ill-formed UTF-8 as U+FFFD.
 export function join(self: string[], sep: string): string {
   if self.length == 0 { return "" }
   if self.length == 1 { return self[0] }
@@ -331,17 +391,13 @@ export function trim(self: string): string {
 
 // `self` concatenated `n` times. `n <= 0` answers `""` rather than failing: a
 // count that came out negative is an empty result, not a bug in the program.
+// `n == 1` answers `self` as it is; a larger `n` reads ill-formed UTF-8 as U+FFFD.
 export function repeat(self: string, n: i32): string {
   if n <= 0 { return "" }
   if n == 1 { return self }
   if self.length == 0 { return "" }
-  const buf: u8[] = []
-  let i = 0
-  while i < n {
-    pushStr(buf, self)
-    i = i + 1
-  }
-  return bytesStr(buf)
+  const unit = wellFormed(self)
+  return tiled(unit, (unit.length as i64) * (n as i64))
 }
 
 // The CODE POINTS of `pad` that bring `self` to `len` of them, tiled and truncated wherever
@@ -351,28 +407,12 @@ function padFill(self: string, len: i32, pad: string): string {
   // `len` is tested first, so the subtraction cannot wrap.
   const n = if len <= 0 { 0 } else { len - self.cpLen() }
   if n <= 0 || pad.length == 0 { return "" }
-  // The pad's characters as they read, and where each one starts in that copy.
-  const tile: u8[] = []
-  const at: i32[] = []
-  let j = 0
-  while j < pad.length {
-    at.push(tile.length)
-    j = pushCpAt(tile, pad, j, pad.length)
-  }
-  at.push(tile.length)
-  const k = at.length - 1
-  const buf: u8[] = []
-  let i = 0
-  while i < n {
-    const c = i % k
-    let b = at[c]
-    while b < at[c + 1] {
-      buf.push(tile[b])
-      b = b + 1
-    }
-    i = i + 1
-  }
-  return bytesStr(buf)
+  const tile = wellFormed(pad)
+  const k = tile.cpLen()
+  // The bytes of the last, partial tile.
+  let end = 0
+  for _ in 0 until n % k { end = end + cpStep(tile, end, tile.length) }
+  return tiled(tile, (tile.length as i64) * ((n / k) as i64) + (end as i64))
 }
 
 // `self` padded on the LEFT with `pad` until it is `len` CODE POINTS wide.

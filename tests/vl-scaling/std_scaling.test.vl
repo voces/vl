@@ -1,0 +1,101 @@
+// std at size: support/std_calls.vl calls a std function on input of `n` and of `2n`, and the fuel of
+// the call alone (a run that only builds the input is subtracted) may grow by at most `BAR`. Linear
+// reads 2 and quadratic 4; the last case, quadratic by construction, must go over the bar.
+import { fail, it } from "std:test"
+import { IoError, ensureDir, removeTree } from "std:fs"
+import { runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { parseI64, toFixed } from "std:fmt"
+import { split, startsWith } from "std:str"
+import { env } from "../vl/support/harness"
+
+const BAR = 2.4
+const N = 4000
+const SOURCE = "tests/vl-scaling/support/std_calls.vl"
+
+
+const dir = env("VL_TEST_TMP") + "/std-scaling"
+let built = false
+
+function vl(argv: string[], fuel: boolean): string {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    {
+      cwd: null,
+      stdin: null,
+      env: [{ name: "VL_FUEL", value: if fuel { "1" } else { null } }],
+    },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("vl \{argv.join(" ")}: exit \{r.code}\n\{err}") }
+  return err
+}
+
+// The program, built by the first case that needs it.
+function program(): string {
+  const wasm = dir + "/std.wasm"
+  if !built {
+    const made = ensureDir(dir)
+    if made is IoError { fail(made.msg) }
+    vl(
+      ["build", SOURCE, "-o", wasm, "--compiler", env("VL_COMPILER_WASM")],
+      false,
+    )
+    built = true
+  }
+  return wasm
+}
+
+function fuel(name: string, n: i32, what: string): f64 {
+  for l in split(vl(["run", program(), name, "\{n}", what], true), "\n") {
+    if startsWith(l, "[fuel] program: ") {
+      const v = parseI64(l.slice(16, l.length))
+      if v is i64 { return v as! f64 }
+    }
+  }
+  fail("no `[fuel] program` line")
+}
+
+// The fuel of the call alone.
+function callFuel(name: string, n: i32): f64 {
+  return fuel(name, n, "run") - fuel(name, n, "build")
+}
+
+function growth(name: string): f64 {
+  return callFuel(name, 2 * N) / callFuel(name, N)
+}
+
+// Each call and the most fuel one unit of `n` may cost it, which a second pass or a slower
+// algorithm of the same growth goes over.
+type Row = { name: string, most: f64 }
+const ROWS: Row[] = [
+  { name: "lastIndexOf", most: 200.0 },
+  { name: "split", most: 155.0 },
+  { name: "repeat", most: 1200.0 },
+  { name: "padStart", most: 600.0 },
+  { name: "padEnd", most: 600.0 },
+  { name: "parseJson names", most: 4000.0 },
+  { name: "parseJson escapes", most: 2150.0 },
+  { name: "toJson", most: 200.0 },
+  { name: "parseF64", most: 1000.0 },
+  { name: "toString f32", most: 500.0 },
+  { name: "encodeHex", most: 150.0 },
+  { name: "encodeBase64", most: 120.0 },
+  { name: "parseOptions", most: 400.0 },
+]
+for row in ROWS {
+  it("std scaling: " + row.name, () => {
+    const g = growth(row.name)
+    if g > BAR { fail("fuel grew \{toFixed(g, 2)}x per doubling, over \{BAR}") }
+    const each = callFuel(row.name, N) / (N as f64)
+    if each > row.most { fail("\{toFixed(each, 0)} fuel per unit, over \{row.most}") }
+  })
+}
+
+it("std scaling: a quadratic call goes over the bar", () => {
+  const g = growth("control")
+  removeTree(dir)
+  if g <= BAR { fail("fuel grew only \{toFixed(g, 2)}x per doubling") }
+})
