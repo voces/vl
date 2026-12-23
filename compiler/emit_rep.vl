@@ -975,16 +975,6 @@ function repKeyGo(ty: i32, mode: RepKeyMode): string {
   return "@" + i32ToStr(ty)
 }
 
-// The type a mixed union's member `m` keys as: a literal's base, where it is stored, but a number
-// literal itself in a list's element, which tells apart the list types a box tags. Others are `m`.
-function repLitBaseOf(m: i32, mode: RepKeyMode): i32 {
-  const t = tyAt(m)
-  if t is TyLit {
-    return if mode == "elem" && t.litKind != "str" { m } else { litBaseTy(t) }
-  }
-  return if t is TyUnion && tyIsLitUnion(m) { repLitBaseOf(t.uMembers[0], mode) } else { m }
-}
-
 // Whether union member `m` is a literal: a litunion, or a bare `TyLit`.
 function repMemberIsLit(m: i32): boolean {
   if tyIsLitUnion(m) { return true }
@@ -993,8 +983,9 @@ function repMemberIsLit(m: i32): boolean {
   return false
 }
 
-// A union over `mems` is MIXED when some member is neither a literal nor `null`. A literal of a
-// mixed union is stored as its base in the box, so every key renders it as that (`repLitBaseOf`).
+// Whether a union over `mems` is MIXED: some member is neither a literal nor `null`. A
+// litunion member of a mixed union is string-repped in the box, so every key renders it as
+// `string` (the `mvCanonValNameTy`/`rlInternNameTy` discipline at the key layer).
 function repUnionIsMixed(mems: i32[]): boolean {
   let mi = 0
   while mi < mems.length {
@@ -1056,10 +1047,20 @@ function repKeyUnion(mems: i32[], mode: RepKeyMode): string {
   const parts: string[] = []
   let s = "("
   let emitted = 0
-  for m in mems {
-    const k = if mixed { repLitBaseOf(m, mode) } else { m }
-    const r = repKeyOf(k, repUnionMemberMode(k, mode))
-    if !mixed || !(tyAt(k) is TyPrim) || !parts.includes(r) { parts.push(r) }
+  let sawWideStr = false
+  let i = 0
+  while i < mems.length {
+    let r = repKeyOf(mems[i], repUnionMemberMode(mems[i], mode))
+    let skip = false
+    if mixed {
+      if repMemberIsLit(mems[i]) { r = "string" }
+      if r == "string" {
+        if sawWideStr { skip = true }
+        sawWideStr = true
+      }
+    }
+    if !skip { parts.push(r) }
+    i = i + 1
   }
   // The row key names a member set in one order: a union field is a box whatever its spelling
   // lists first.
@@ -2049,14 +2050,29 @@ function hcUnionId(given: i32[], mode: RepKeyMode): i32 {
 // `hcUnionId` over a flat member set holding no `null`.
 function hcUnionSetId(mems: i32[], mode: RepKeyMode): i32 {
   const mixed = repUnionIsMixed(mems)
+  const strId = hcPrimId("string")
   const a: i32[] = []
-  let len = 1
-  for m in mems {
-    const k = if mixed { repLitBaseOf(m, mode) } else { m }
-    const r = repIdOf(k, repUnionMemberMode(k, mode))
-    if mixed && tyAt(k) is TyPrim && i32ListHas(a, r) { continue }
-    a.push(r)
-    len = len + 1 + internLen(r)
+  let len = 2
+  let emitted = 0
+  let sawWideStr = false
+  let i = 0
+  while i < mems.length {
+    let r = repIdOf(mems[i], repUnionMemberMode(mems[i], mode))
+    let skip = false
+    if mixed {
+      if repMemberIsLit(mems[i]) { r = strId }
+      if r == strId {
+        if sawWideStr { skip = true }
+        sawWideStr = true
+      }
+    }
+    if !skip {
+      if emitted > 0 { len = len + 1 }
+      a.push(r)
+      len = len + internLen(r)
+      emitted = emitted + 1
+    }
+    i = i + 1
   }
   // A union is a SET, so a member's place in the spelling is not part of its identity
   // — the same rule and the same insertion sort the `TyObj` arm applies to its
@@ -6117,10 +6133,7 @@ function rtOfUnion(ty: i32, members: i32[]): i32 {
     const ix = rtAlloc(bn, ty)
     rtByTyPut(ty, ix)
     const arms: i32[] = []
-    for m in members {
-      const k = rtGo(m)
-      if !(rtNode[k] is RPrim) || !i32ListHas(arms, k) { arms.push(k) }
-    }
+    for m in members { arms.push(rtGo(m)) }
     bn.rbArms = arms
     return rtComplete(ix, ty)
   }
