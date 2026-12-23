@@ -54,9 +54,10 @@ run-time guard deciding by spelling what the checker resolved.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
-  needs are met there, by moves of the same rule; and no statement between writes `g` or a binding
-  the initialiser reads, or changes what one holds, by the write set. A change through another name
-  for the same object is not seen. Moves are ordered by need, then source order. A failed
+  needs are met there, by moves of the same rule; and no statement between writes `g` or changes what the
+  initialiser reads (`compiler/check_program.vl:ioChanges`): a `let` it names, or the contents of a
+  value it looks into (the row's `touchIn`). A change that may reach those contents through another
+  name counts, unless both bindings own theirs (`compiler/check_escape_parts.vl:esOwnsContents`). Moves are ordered by need, then source order. A failed
   move is the refusal. Inside a function body, or a top-level block (graded as a body), the same
   plan moves a local declaration that a local function reads (S9.1) above the statement of its
   block holding the run point. A `const` folded to
@@ -87,7 +88,8 @@ run-time guard deciding by spelling what the checker resolved.
      it runs;
    - creating a function value that reads a never-written local is not a run point;
    - only a top-level statement that names a function is known to run nothing;
-   - the effect walk resolves a getter read's callee by function name.
+   - the effect walk resolves a getter read's callee by function name, and a member call the binder
+     recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s

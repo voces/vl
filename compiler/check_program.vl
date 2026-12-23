@@ -5995,7 +5995,7 @@ function esWalkRow(r: i32) {
     c = gcNode(r, d.fnBody)
   } else if d is LetDecl {
     // A declaration's row is its initialiser's, which the start order may run earlier.
-    c = gcInit(r, d)
+    c = gcInit(r, d, true)
   } else {
     c = gcNode(r, esRows.decl[r])
   }
@@ -6031,7 +6031,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is OptMember { return gcMember(r, n.omObj, ix) }
   if n is Index { return gcIndex(r, n, ix) }
   if n is LetDecl {
-    const c = gcInit(r, n)
+    const c = gcInit(r, n, false)
     let kind = 1
     if n.letKw == "const" && esIsBuiltLiteral(n.letInit) { kind = 2 }
     esScopePush(n.letName, kind)
@@ -6098,7 +6098,7 @@ function gcNode(r: i32, ix: i32): i32 {
     let c = 0
     let i = 0
     while i < n.objFields.length {
-      c = gcAdd(c, gcHeld(r, n.objFields[i]))
+      c = gcAdd(c, gcNode(r, n.objFields[i]))
       i = i + 1
     }
     return c
@@ -6109,7 +6109,7 @@ function gcNode(r: i32, ix: i32): i32 {
     let c = 0
     let i = 0
     while i < n.arrElems.length {
-      c = gcAdd(c, gcHeld(r, n.arrElems[i]))
+      c = gcAdd(c, gcNode(r, n.arrElems[i]))
       i = i + 1
     }
     return c
@@ -6134,22 +6134,26 @@ function gcNode(r: i32, ix: i32): i32 {
 }
 
 // Declaration `n`'s initializer. A function a `const` binds runs where the `const` is named, so
-// binding it joins no touch set.
-function gcInit(r: i32, n: LetDecl): i32 {
-  if !esBindsFn(n) { return gcHeld(r, n.letInit) }
-  const i = nodeAt(n.letInit)
-  if i is Ident { return gcIdent(r, i, n.letInit) }
-  esSetAlloc(r, "a closure", n.letInit)
-  return 0
+// binding it joins no touch set. `held` when `n` is the row's own declaration, whose value is
+// only held; the code around any other one may look into it.
+function gcInit(r: i32, n: LetDecl, held: boolean): i32 {
+  const i = if esBindsFn(n) { nodeAt(n.letInit) } else { null }
+  if i is FuncDecl {
+    esSetAlloc(r, "a closure", n.letInit)
+    return 0
+  }
+  if i is Ident && esNameRuns(n.letInit) != -1 {
+    return gcIdent(r, i, n.letInit)
+  }
+  return if held { gcHeld(r, n.letInit) } else { gcNode(r, n.letInit) }
 }
 
-// Value `ix` that row `r` puts into a literal or a binding: a name or a lambda there is held, and
-// its contents are not looked into. Any other node is `gcNode`'s.
+// Value `ix` that a declaration yields: a name or a lambda that is the value, or a part of the
+// literal that is, is held, and its contents are not looked into. Any other node is `gcNode`'s.
 function gcHeld(r: i32, ix: i32): i32 {
   const u = if ix >= 0 { cwPeel(ix) } else { -1 }
   if u < 0 { return 0 }
   const n = nodeAt(u)
-  if n is FieldInit { return gcHeld(r, n.fiValue) }
   if n is Ident {
     gcNameRuns(r, u, false)
     return gcIdent(r, n, u)
@@ -6158,6 +6162,18 @@ function gcHeld(r: i32, ix: i32): i32 {
     esSetAlloc(r, "a closure", u)
     esTouchEdgeTo(r, u, false)
     return 0
+  }
+  if n is FieldInit { return gcHeld(r, n.fiValue) }
+  let c = 0
+  if n is ObjLit {
+    esSetAlloc(r, "a struct literal", u)
+    for f in n.objFields { c = gcAdd(c, gcHeld(r, f)) }
+    return c
+  }
+  if n is ArrayLit {
+    esSetAlloc(r, "a list literal", u)
+    for e in n.arrElems { c = gcAdd(c, gcHeld(r, e)) }
+    return c
   }
   return gcNode(r, ix)
 }
@@ -7006,7 +7022,7 @@ function ioBodyBefore(mv: IoMoves, d: i32, site: i32): boolean {
 
 // Moves declaration `d` of plan `pl` to just before statement `t` (S3.6): its initialiser has no
 // effect, what it reads is initialised there, moving it first where need be, and no statement
-// between writes `d` or a `let` it reads. Otherwise records why not, and leaves the order.
+// between writes `d` or changes what it reads (`ioChanges`). Otherwise records why not, and leaves the order.
 function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   if (pl.at[d] ?? -1) < (pl.at[t] ?? -1) { return true }
   if d == t { mv.why[d] = "its initializer reads it" }
