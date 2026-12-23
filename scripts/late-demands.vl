@@ -1,15 +1,15 @@
 // The late-demand ratchet: elaboration work a compile asks for after `elabRun` returned.
 // Kind: ratchet
 //
-//     vl run scripts/late-demands.vl [-- --check [--shard K/N] | --write-baseline] [--seed P] [paths…]
+//     vl run scripts/late-demands.vl [-- --check [--shard A-B/N] | --write-baseline] [--seed P] [paths…]
 //
 // The elaboration is meant to know every instance before emission starts, so a key it mints
 // afterwards is a demand the run did not foresee. This builds every program under `paths`
 // (default `tests`, less the known-defect cases of `tests/cases/known/`) through `vl check
 // --codegen` with `$VL_LATE_DEMANDS=1` and counts, per file, the keys minted late. `--check` exits 1 when any file's count is above the committed
 // `scripts/late-demands-baseline.txt` or a file the baseline does not list has one;
-// `--write-baseline` records the current counts. A count that FELL prints and passes. `--shard K/N`
-// builds every Nth chunk of 50 files from the Kth on and grades only the files it built.
+// `--write-baseline` records the current counts. A count that FELL prints and passes. `--shard A-B/N`
+// builds, of every N chunks of 50 files, the Ath to the Bth, and grades only the files it built.
 // The same run fails on any function set FNREP's re-type tagged (a `fnrep <class> {members}
 // why=<gate>` row): the check decides every set.
 // A `setgap` row, an instance whose record of the function set a value holds has a gap, is counted
@@ -25,7 +25,7 @@ import { getEnv } from "std:env"
 import { runProgram } from "std:process"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
-import { join, split, startsWith, trim } from "std:str"
+import { join, replaceAll, split, startsWith, trim } from "std:str"
 import { sort } from "std:array"
 import { die, fanOutArgv, fixpointSeed } from "./lib/common"
 import {
@@ -61,8 +61,8 @@ type Row = {
   gaps: i32,
 }
 
-// The part of the chunks one run builds: every `of`th from the `k`th, counted from 0.
-type Shard = { k: i32, of: i32 }
+// The part of the chunks one run builds: of every `of`, those from `from` to `to`, counted from 1.
+type Shard = { from: i32, to: i32, of: i32 }
 
 // The text `vl check --codegen` prints under `$VL_LATE_DEMANDS=1` for `paths`: the `.vl` files
 // under them in chunks of 50, run `$JOBS` (default 4) at a time, which print per file, so the
@@ -84,13 +84,18 @@ function checkText(paths: string[], seed: string, shard: Shard): string {
   const jv = getEnv("JOBS")
   const jobs = if jv is string { parseI32(jv) ?? 4 } else { 4 }
   const names: string[] = []
-  let end = files.length - shard.k * CHUNK
+  let end = files.length
+  let chunk = 0
   while end > 0 {
     const start = if end > CHUNK { end - CHUNK } else { 0 }
-    const name = "\{root}/\{names.length}.list"
-    writeTextFile(name, join(files.slice(start, end), "\n") + "\n")
-    names.push(name)
-    end = end - shard.of * CHUNK
+    const at = chunk % shard.of + 1
+    if at >= shard.from && at <= shard.to {
+      const name = "\{root}/\{chunk}.list"
+      writeTextFile(name, join(files.slice(start, end), "\n") + "\n")
+      names.push(name)
+    }
+    end = start
+    chunk = chunk + 1
   }
   writeTextFile("\{root}/jobs", join(names, "\n") + "\n")
   const x = runProgram(
@@ -264,7 +269,7 @@ function main() {
   const argv = programArgs()
   if argv is Utf8Error { die("late-demands: an argument is not UTF-8", 2) }
   let seed = ""
-  let shard: Shard = { k: 0, of: 1 }
+  let shard: Shard = { from: 1, to: 1, of: 1 }
   let i = 0
   while i < argv.length {
     const a = argv[i]
@@ -274,13 +279,13 @@ function main() {
       seed = argv[i + 1]
       i = i + 1
     } else if a == "--shard" && i + 1 < argv.length {
-      const kn = split(argv[i + 1], "/").map(
+      const n = split(replaceAll(argv[i + 1], "/", "-"), "-").map(
         (x: string): i32 => parseI32(x) ?? 0,
       )
-      if kn.length != 2 || kn[0] < 1 || kn[0] > kn[1] {
-        die("late-demands: --shard takes K/N, K from 1 to N", 2)
+      if n.length != 3 || n[0] < 1 || n[0] > n[1] || n[1] > n[2] {
+        die("late-demands: --shard takes A-B/N, 1 <= A <= B <= N", 2)
       }
-      shard = { k: kn[0] - 1, of: kn[1] }
+      shard = { from: n[0], to: n[1], of: n[2] }
       i = i + 1
     } else {
       paths.push(a)
