@@ -81,7 +81,6 @@ fn is_bypass(k: &str) -> bool {
             | "VL_FNREP_SHADOW"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
-        || k.ends_with("_EXPLAIN")
 }
 
 /// What decides whether a printed error carries a backtrace: keyed, since a stored refusal's
