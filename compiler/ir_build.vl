@@ -13620,10 +13620,10 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       return a
     }
   }
-  // A map read typed before its map had values is read at its destination, which names their type.
+  // A map read typed `null` is read at its destination, which names the values' type.
   if ibMiss == "" && dst >= 0 && repPrim(dst) != "null" {
     const u = unwrapParen(ix)
-    if mapReadTypedEarly(u) {
+    if mapReadAtNull(u) {
       return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
     }
   }
@@ -13735,12 +13735,13 @@ function litTwinTyOnHeap(
 // Whether `ix` reads a map the checker typed `null` before a write gave the map its values: no test
 // narrowed the read, and the map holds another type.
 function mapReadTypedEarly(ix: i32): boolean {
+  return mapReadAtNull(ix) && narrowedFromTyOf(ix) < 0
+}
+
+// Whether `ix` reads a map holding another type at `null`, by a test or as `mapReadTypedEarly`.
+function mapReadAtNull(ix: i32): boolean {
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  if !(n is Index)
-    || repPrim(exprRepOf(ix)) != "null"
-    || narrowedFromTyOf(ix) >= 0 {
-    return false
-  }
+  if !(n is Index) || repPrim(exprRepOf(ix)) != "null" { return false }
   if !repIsMapAt(n.idxArr, ibFnIx) { return false }
   const vr = mapValRepOf(exprRepOf(n.idxArr))
   return vr >= 0 && !(repNodeAt(vr) is RNoValue) && repPrim(vr) != "null"
@@ -14664,6 +14665,7 @@ function atomCompare(
   if p.aqArm == "static" {
     const sIx = if p.aqStaticLeft { n.binLeft } else { n.binRight }
     const aIx = if p.aqStaticLeft { n.binRight } else { n.binLeft }
+    const ss = b.length
     const sl = if p.aqStaticLeft { staticSideOf(b, sIx) } else { none }
     if ibMiss != "" { return sl }
     const at = b.length
@@ -14689,6 +14691,21 @@ function atomCompare(
     const sr = if p.aqStaticLeft { none } else { staticSideOf(b, sIx) }
     if ibMiss != "" { return sr }
     const st = if p.aqStaticLeft { 1 } else { 2 }
+    const led = [sl]
+    // A left side that is an atom value, not a spelling, compares as the id it holds.
+    if (
+      p.aqStaticLeft
+      && repNodeAt(irBOpRep(sl)) is RAtom
+      && ifBelowLeadHas(b, at, b.length)
+    ) {
+      if !stageLeadBelow(b, ss, at, led, sIx) { return sl }
+      return irBLetTemp(
+        b,
+        { aeL: led[0], aeR: a, aeStatic: 0, aeNe: ne, aeAt: ix },
+        ix,
+        rep,
+      )
+    }
     const l = if p.aqStaticLeft { sl } else { a }
     const r = if p.aqStaticLeft { a } else { sr }
     return irBLetTemp(
@@ -14729,7 +14746,7 @@ function stagedStaticId(
     return stagePlanFault("staged atom compare literal")
   }
   const sl = nodeAt(u)
-  const ty = heldTy(exprTyOf(unwrapParen(aIx)))
+  const ty = nonNullTy(heldTy(exprTyOf(unwrapParen(aIx))))
   const ar = repNodeOfTy(ty)
   if !(sl is StrLit) || sl.strText != lex || !(repNodeAt(ar) is RAtom) {
     return stagePlanFault("staged atom compare literal")

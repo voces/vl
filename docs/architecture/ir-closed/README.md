@@ -300,9 +300,11 @@ the id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name 
 a `K | null` capture or map entry tested equal to one member, and a capture of a loop variable or of
 a `const` bound under such a test.
 
-A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at
-its destination's type and refuses it by name where none is written, until the solve types the read
-from the map's values.
+A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at the
+type of the destination it is delivered to directly, and refuses it by name elsewhere: a bare
+statement, an un-annotated binding, an `if` joined before its delivery, a record stored into another
+map, and a string or list read into a wider union, until the solve types the read from the map's
+values.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ
