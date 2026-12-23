@@ -2,6 +2,7 @@
 // pinned or hole type a binding, operand or instance carries.
 
 import {
+  mapFixedShapeKeyKind,
   mapMonoShapeOfKey,
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -71,6 +72,7 @@ import {
   repVariantShapeRowOf,
   tyMapKeyKind,
 } from "./emit_rep"
+import { mapKeyStructOf } from "./ir_val_key"
 import { mvCanonRepOf } from "./emit_shape_rows"
 import { tyCanonSet, tyCanonSpelled, tyEqSealed } from "./emit_ty_seal"
 import {
@@ -616,4 +618,44 @@ export function forInWalksMapValues(iterIx: i32, fnIx: i32): boolean {
     }
   }
   return false
+}
+
+// The union member of `mems` a map of type `ty` is boxed as, or -1 for none: the member of its own
+// type, else that type's `readonly` or mutable form, else the one it is assignable to that is
+// stored in its struct. A box, a retag and a test all read a map's tag off this member.
+export function mapArmFor(ty: i32, mems: i32[]): i32 {
+  if ty < 0 { return -1 }
+  const t = unMemPeelAliasWrapper(ty)
+  let form = -1
+  let wider = -1
+  for m0 in mems {
+    const m = unMemPeelAliasWrapper(m0)
+    if !unMemIsMap(m) || !mapsOneStruct(t, m) { continue }
+    if (tyEqSealed(t, m) || mapSoftTwin(t, m)) { return m }
+    if form < 0 && mapFormSame(t, m) { form = m }
+    if wider < 0 && assignable(t, m) { wider = m }
+  }
+  return if form >= 0 { form } else { wider }
+}
+
+// Whether maps `a` and `b` are one type but for the `readonly` mark.
+function mapFormSame(a: i32, b: i32): boolean {
+  const x = tyAt(a)
+  const y = tyAt(b)
+  return x is TyMap
+    && y is TyMap
+    && x.mSet == y.mSet
+    && tyEqSealed(tyKeyOf(x), tyKeyOf(y))
+    && tyEqSealed(tyValOf(x), tyValOf(y))
+}
+
+// Whether maps `a` and `b` are stored in one struct. Two key kinds' mono maps may be one struct
+// under two shapes (`mapValTy`).
+function mapsOneStruct(a: i32, b: i32): boolean {
+  const x = mapShapeFoldSet(mapArmShapeOfTy(a))
+  const y = mapShapeFoldSet(mapArmShapeOfTy(b))
+  if mapTwinOneStruct(x, y) { return true }
+  if !mapShapeIsMono(x) || !mapShapeIsMono(y) { return false }
+  const t = mapKeyStructOf(mapFixedShapeKeyKind(x))
+  return t >= 0 && t == mapKeyStructOf(mapFixedShapeKeyKind(y))
 }

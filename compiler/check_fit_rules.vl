@@ -9284,9 +9284,8 @@ function nestUnionMembers(s: i32, d: i32, out: i32[]): boolean {
   return out.length > 0
 }
 
-// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list, or a source union's
-// list member, fits more than one list arm of a destination union, none storing it as it is, and
-// the scalar ladder picks none (`listArmByElem`). "" for any other delivery or a literal.
+// The refusal of a delivery of `srcExpr` (`srcTy` into `dstTy`) in which a list or map, or a source
+// union's member, fits more than one such arm of a destination union, none its own, and the scalar ladder picks none (`listArmByElem`). "" for any other delivery or a literal.
 export function listArmAmbiguityWhy(
   srcExpr: i32,
   srcTy: i32,
@@ -9306,30 +9305,39 @@ export function listArmAmbiguityWhy(
       }
     }
   }
+  const isMap = tyAt(at[0]) is TyMap
   return tyToStr(at[0])
-    + " fits more than one list arm of "
+    + (if isMap { " fits more than one member of " } else { " fits more than one list arm of " })
     + tyToStr(at[1])
     + " ("
     + arms
-    + "), each storing its elements differently: say which by binding it first to a name "
-    + "annotated with that arm"
+    + (if isMap { ")" } else { "), each storing its elements differently" })
+    + ": say which by binding it first to a name annotated with that arm"
 }
 
-// Whether list `s` fits `d`'s list arm `a`.
+// Whether list or map `s` fits arm `a`: a list's arm is a list, and a map's is a map or set that
+// reads `s` in place.
 function listArmFits(s: i32, a: i32): boolean {
-  return a >= 0 && a < T.tys.length && tyAt(a) is TyArray && assignable(s, a)
+  if a < 0 || a >= T.tys.length || !assignable(s, a) { return false }
+  const st = tyAt(s)
+  const at = tyAt(a)
+  return at is TyArray || st is TyMap && at is TyMap && mapViewServes(st, at)
 }
 
 // Whether list `s` lands in arm `a` it fits only by a conversion: `a` is `readonly` and reads its
-// elements another way.
+// elements another way. A map lands so in any other map type, but for the `readonly` mark.
 function listArmWidens(s: i32, a: i32): boolean {
   const at = tyAt(a)
+  const st = tyAt(s)
+  if st is TyMap && at is TyMap {
+    return !tyEq(tyKeyOf(st), tyKeyOf(at)) || !tyEq(tyValOf(st), tyValOf(at))
+  }
   if !(at is TyArray) || at.aRead != 1 || tyEq(s, a) { return false }
   return listTysElemDiffer(s, a)
 }
 
-// Whether `s` delivered into `d` holds a list that fits two or more list arms of a union in `d`
-// and none as it stands; `at` gets that list and union. `seen` holds the pairs walked, so a
+// Whether `s` delivered into `d` holds a list or map that fits two or more such arms of a union in
+// `d` and none as it stands; `at` gets that container and union. `seen` holds the pairs walked, so a
 // recursive type ends at its revisit.
 function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
   const sn = nonNulTyOf(s)
@@ -9354,8 +9362,8 @@ function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
     }
     return false
   }
-  if !(st is TyArray) { return false }
-  if dt is TyArray {
+  if !(st is TyArray || st is TyMap) { return false }
+  if st is TyArray && dt is TyArray {
     return ambiguousListArm(tyElemOf(st), tyElemOf(dt), seen, at)
   }
   if !(dt is TyUnion) { return false }

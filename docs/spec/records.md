@@ -1039,8 +1039,12 @@ print(s.length) // prints 1
   write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
   never delivered to a mutable map.
 - **Keys.** The key type never widens, `readonly` or not.
-- **Sets.** A set's member is its key, so `readonly Set<T>` takes only a `Set<T>`. It refuses `add`,
-  `delete` and `clear`.
+- **Sets.** A set follows the same rule for its element. `readonly Set<T>` is a view that refuses
+  `add`, `delete` and `clear`. Its `has` takes any `T`, and answers `false` for a value the set
+  cannot hold.
+- **Unions.** A map or set that fits several members of a union lands in the one of its own type,
+  or else of that type's `readonly` form. If it is neither, it is refused, as in
+  [T3.1](types.md#t3-1).
 
 ```vl
 const m: {[string]: string} = Map()
@@ -1061,6 +1065,19 @@ function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignm
 ```
 
 ```vl
+const s: Set<string> = Set()
+const v: readonly Set<string | null> = s
+s.add("a")
+print(v.has("a")) // prints true
+print(v.has(null)) // prints false
+```
+
+```vl
+const s: Set<string> = Set()
+const w: Set<string | null> = s // refused: `w`: expected Set<string | null>, got Set<string>
+```
+
+```vl
 // diverges: see Status
 const m: {[string]: i32} = Map()
 m["a"] = 1
@@ -1069,7 +1086,7 @@ print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 
 > Why: One rule for lists and maps means a reader need not know how a value is stored to tell
-> whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
-> key's own type.
+> whether a delivery is allowed. A map's key is what a reader supplies
+> and its value what it gets back, so only the value widens. A walk of a set gives its elements.
 
-> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.
+> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.

@@ -73,17 +73,17 @@ map-only rule beside a list rule would be two producers of one fact.
 
 1. The key type picks the struct (`mapKeyKindOfTy`): string and `i32` keys each have their own
    map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
-   layout with its values never written. A `boolean` key takes the `i32` struct. Every other key
+   layout with its values never written. A `boolean` key takes the `i32` struct, and a
+   `string | null` key the string-keyed one (`mapKeyIsStr`). Every other key
    type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
    included, takes the value-key kind (`MAP_KEY_VAL`): a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
    `keys()` copies the backing with no conversion. Codes whose key lists store one element share one
    struct (`compiler/ir_val_key.vl:mapValTy`), so `Set<R>` and `Set<R | null>` are one layout under
-   two codes, each with its own helpers and its own tag in a union. A `string | null` key takes the
-   string-keyed struct (`mapKeyIsStr`). A stored `null` marks nothing there: an index slot holds an
-   entry number, and a dead entry is one whose `live` is 0, tested before its key. While some map
-   holds such keys (`mapStrNullKey`), the string layout's helpers test a key for `null` before they
-   read its hash; otherwise their code has no test. The key code names the key
+   two codes, each with its own helpers. A `null` key marks nothing in either struct: an index slot
+   holds an entry number, and a dead entry is one whose `live` is 0, tested before its key. While
+   some map holds `string | null` keys (`mapStrNullKey`), the string layout's helpers test a key for
+   `null` before they read its hash; otherwise their code has no test. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every
@@ -209,8 +209,15 @@ once or a labelled block still views, and adoption (`heldListElemAdopt`) shares 
 keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
+A map or set put into a union takes the tag of one member, which
+`compiler/emit_ty_canon.vl:mapArmFor` picks for every box and retag: the member of its own type,
+else that type's `readonly` or mutable form, else the one it is assignable to in its struct. The
+check refuses two of the last (`ambiguousListArm`).
+
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
-`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
+`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
+both element types in one struct and hashed alike, which `setViewServes` in
+`compiler/check_fit_rules.vl` answers. A map's is made
 only where both value types share one storage, which `mapViewServes` in
 `compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
 same class the emitter would convert (a list or map of a wider element, a union boxing a list of
@@ -282,7 +289,8 @@ written map reached through a join with no destination of its own, and some an u
 returns, are delivered at a wider value type unless the write search (`rcwCovs`) finds a store
 through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
 never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
-predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
+predicts what the emitter's `convertKindOf` decides, and `setViewServes` which key codes `mapValTy`
+gives one struct and one hash, until the check reads the value's rep. Whether
 a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
