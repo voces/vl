@@ -343,12 +343,14 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
 
 /**
- * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
+ * A checker over a seed instantiator, called per query so a reloaded seed is picked up. Its argument
+ * is the last instance that threw: a trap or an overflowed stack stops the compiler halfway, and its
+ * tables answer wrongly from then on, so the instantiator gives another in its place. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
  * CLI would.
  */
 export const createWasmChecker = (
-  instantiateSeed: () => Exports | undefined,
+  instantiateSeed: (broken?: Exports) => Exports | undefined,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
@@ -357,8 +359,10 @@ export const createWasmChecker = (
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
   // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
   let lazyOffFor: Exports | undefined;
+  let serving: Exports | undefined;
+  let broken: Exports | undefined;
   const instantiate = (): Exports | undefined => {
-    const exp = instantiateSeed();
+    const exp = serving = instantiateSeed(broken);
     if (exp !== undefined && exp !== lazyOffFor && speaksAbi(exp)) {
       exp.setLazyCheck(0);
       lazyOffFor = exp;
@@ -1292,7 +1296,21 @@ export const createWasmChecker = (
     }));
   };
 
-  return {
+  // `query`, giving up the instance it ran on when it throws.
+  const guarded = <A extends unknown[], R>(query: (...args: A) => R) => (...args: A): R => {
+    const failed = (err: unknown): never => {
+      broken = serving;
+      throw err;
+    };
+    try {
+      const answer = query(...args);
+      return answer instanceof Promise ? answer.catch(failed) as R : answer;
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
+  const queries = {
     check,
     compile,
     setEmitNames,
@@ -1333,6 +1351,9 @@ export const createWasmChecker = (
     stagingCounts,
     lastGraph,
   };
+  return Object.fromEntries(
+    Object.entries(queries).map(([name, query]) => [name, guarded(query as (...args: unknown[]) => unknown)]),
+  ) as typeof queries;
 };
 
 export type WasmChecker = ReturnType<typeof createWasmChecker>;

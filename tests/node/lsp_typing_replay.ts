@@ -304,3 +304,16 @@ test("typing: a cancelled request is dropped, and every request is answered", { 
   ok(seen.filter((s) => s === "cancelled").length > 20, `${seen}`);
   e.stop();
 });
+
+test("typing: a text that overflows the compiler says so, and the next text is checked", { skip: SEED_SKIP }, async () => {
+  const root = stage({ "main.vl": MAIN, "shape.vl": SHAPE });
+  const main = join(root, "main.vl");
+  const e = await Editor.start(root);
+  const deep = 5000;
+  e.type(main, "{".repeat(deep) + "\n" + "}".repeat(deep) + "\n");
+  const said = await e.problems(main);
+  ok(said.length === 1 && said[0].message.includes("compiler stopped"), JSON.stringify(said).slice(0, 500));
+  e.type(main, MAIN + "print(nope)\n");
+  await compare(e, root, new Map([[main, MAIN + "print(nope)\n"]]), main, 60);
+  e.stop();
+});

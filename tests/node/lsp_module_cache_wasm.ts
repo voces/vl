@@ -22,7 +22,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { createWasmChecker, loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { stageGraph } from "./support/stdGraph.ts";
 
 const SEED = COMPILER;
@@ -113,4 +113,23 @@ test("module-cache: the seed holds one slot per key however many edits arrive", 
         `back, or the language server grows for as long as the file is open.`,
     );
   }
+});
+
+test("module-cache: an instance that throws is given up for a new one", { skip: ignore }, async () => {
+  const module = new WebAssembly.Module(readFileSync(SEED));
+  const made: Exports[] = [];
+  const fresh = (): Exports => {
+    const exports = { ...new WebAssembly.Instance(module, {}).exports } as unknown as Exports;
+    made.push(exports);
+    return exports;
+  };
+  const c = createWasmChecker((broken) => broken === made.at(-1) ? fresh() : made.at(-1)!);
+  await c.check(ENTRY, ENTRY_KEY, read);
+  made[0].checkSrcSym = () => {
+    throw new RangeError("Maximum call stack size exceeded");
+  };
+  const threw = await c.check(ENTRY + "print(a())\n", ENTRY_KEY, read).then(() => false, () => true);
+  want("the failure reaches the caller", threw, true);
+  want("the next check is on a new instance", (await c.check(ENTRY + "nope\n", ENTRY_KEY, read)).length, 1);
+  want("one replacement", made.length, 2);
 });

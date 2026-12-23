@@ -280,6 +280,15 @@ const checkDocument = async (uri: string): Promise<void> => {
       graph = wasmChecker.lastGraph();
     } catch (err) {
       connection.console.log(`[wasm-checker] check failed: ${err}`);
+      // Said in the file, since a list without errors reads as a clean one.
+      const top = { line: 0, character: 0 };
+      diagnostics = [{
+        message: "The VL compiler stopped while checking this file, so its errors are not shown. " +
+          "This is a bug in vl, not in your program.",
+        severity: "error",
+        range: { start: top, end: top },
+        source: "vl",
+      }];
     }
   }
   // A newer edit superseded this check while it ran: its own check publishes.
