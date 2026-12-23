@@ -72,10 +72,6 @@ function spawnWith(
     stderr.writeLine("arch-ratchets: could not start " + cmd + ": " + r.msg)
     return { code: 127, stdout: [], stderr: [], cpuMicros: null }
   }
-  let a0 = ""
-  if args.length > 0 { a0 = args[0] }
-  if args.length > 1 { a0 = a0 + " " + args[1].slice(0, 60) }
-  stderr.writeLine("[t] \{cmd} \{a0} cpu \{(r.cpuMicros ?? 0) / 1000}")
   return r
 }
 
@@ -260,18 +256,16 @@ function readings(
     const run = "VL_BIN=\{quoted(vl)} \{quoted(vl)} run \{quoted(here)}"
     const flags = join(args.map(quoted), " ") + " -- --tsv"
     const bad = " || echo > \{out}.bad"
+    jobs.push("cd \{at} && \{run}/arch-ratchets.vl \{flags} > \{out}.1\{bad}")
     jobs.push(
-      "time cd \{at} && time \{run}/arch-ratchets.vl \{flags} > \{out}.1\{bad}",
+      "\{run}/phase-state-census.vl \{flags} --root \{at} > \{out}.2\{bad}",
     )
     jobs.push(
-      "time \{run}/phase-state-census.vl \{flags} --root \{at} > \{out}.2\{bad}",
-    )
-    jobs.push(
-      "time \{run}/emitter-state-audit.vl \{flags} --dir \{at}/compiler > \{out}.3\{bad}",
+      "\{run}/emitter-state-audit.vl \{flags} --dir \{at}/compiler > \{out}.3\{bad}",
     )
   }
   writeFile(work + "/jobs", encodeUtf8(join(jobs, "\n") + "\n"))
-  must("sh", fanOutArgv(work + "/jobs", "3", ["bash", "-c"]))
+  must("sh", fanOutArgv(work + "/jobs", "3", ["sh", "-c"]))
   let failed = ""
   for side in sides {
     const out = work + "/" + side[0]
@@ -281,6 +275,13 @@ function readings(
     if failed == "" && bad is boolean && bad { failed = side[0] }
   }
   return failed
+}
+
+// Whether this checkout holds only part of its history, as CI's do.
+function shallow(): boolean {
+  const r = spawn("git", ["rev-parse", "--is-shallow-repository"])
+  passErr(r)
+  return subst(text(r.stdout)) == "true"
 }
 
 function catFile(path: string) {
@@ -351,29 +352,15 @@ function main() {
   args.push("--compiler")
   args.push(compiler)
   const ref = baseRef(false)
-  // A base branch this clone has not fetched yet (a stacked PR's parent) is fetched, narrowly.
+  // A base branch this clone has not fetched yet (a stacked PR's parent) is fetched, narrowly. A
+  // shallow clone leaves that to ci-merge-base.sh: this fetch would bring in its whole history.
   const named = envOr("RATCHET_BASE", "")
-  if named == "" {
-    const v = spawn(
-      "git",
-      [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "origin/" + ref + "^{commit}",
-      ],
-    )
-    if v.code != 0 {
-      spawn(
-        "git",
-        [
-          "fetch",
-          "--no-tags",
-          "origin",
-          "+" + ref + ":refs/remotes/origin/" + ref,
-        ],
-      )
-    }
+  const tip = "refs/remotes/origin/" + ref
+  if named == ""
+    && !shallow()
+    && spawn("git", ["rev-parse", "--verify", "--quiet", tip + "^{commit}"]).code
+      != 0 {
+    spawn("git", ["fetch", "--no-tags", "origin", "+" + ref + ":" + tip])
   }
   let base = named
   if base == "" {
@@ -393,9 +380,7 @@ function main() {
     ["rev-parse", "--verify", "--quiet", base + "^{commit}"],
   )
   if have.code != 0 {
-    const sh = spawn("git", ["rev-parse", "--is-shallow-repository"])
-    passErr(sh)
-    if subst(text(sh.stdout)) == "true" {
+    if shallow() {
       const h = spawn("git", ["rev-parse", "HEAD"])
       passErr(h)
       spawn(
