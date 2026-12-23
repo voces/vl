@@ -61,10 +61,12 @@ run-time guard deciding by spelling what the checker resolved.
   block holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
 - **Type of a late local:** a function body checked before the declaration it reads takes the type
-  `compiler/check_fn_decl.vl:lateLetTy` gives, read off the declaration alone: its initialiser is
-  typed in its block's frame, under no narrowing of the reader. Every initialiser the read reaches
-  is typed once a pass, reading the others' types so far, until a pass changes none. A type
-  that never settles (a function that returns a value built from its own result) is refused at the read.
+  `compiler/check_fn_decl.vl:lateLetTy` gives. An initialiser no function it reaches reads back is
+  typed where it is read. One that reads itself (`compiler/check_fn_decl.vl:lateReadsItself`) is
+  typed in its block's frame, under no narrowing of the reader, once a pass, reading the types so
+  far, until a pass changes none. A type that never settles (a function that returns a value built
+  from its own result) is refused at the read, and one the declaration's own check disagrees with
+  at the declaration (`compiler/check_fn_decl.vl:lateLetAgree`).
 - **Storage of a late local:** a local of a body or a top-level block that a function can capture
   before the declaration runs is a cell from its block's entry
   (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
@@ -93,6 +95,8 @@ run-time guard deciding by spelling what the checker resolved.
    - only a top-level statement that names a function is known to run nothing;
    - the move plan sees no change to what a `const` it reads holds, nor one made by a call of a
      function value;
+   - a late local that does not read itself is typed under its reader's narrowings, not its
+     declaration's, and nothing compares the two;
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, nor a call
      through a late record whose result rests on an un-annotated parameter;
    - the effect walk resolves a getter read's callee by function name, and a member call the binder

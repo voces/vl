@@ -63,6 +63,7 @@ import {
   i32ToStr,
   isTailBlockIf,
   nodeAt,
+  nodeChildren,
   paramDefaultIsCallsite,
   stmtAlwaysExits,
   tailBlockIfInner,
@@ -266,6 +267,7 @@ import {
 import { lbiPinnedReads } from "./check_num_lit_state"
 import { joinTermFace } from "./check_redundant_annot"
 import {
+  assignable,
   blockTailIsValue,
   braceNameNote,
   nameToTyAt,
@@ -346,6 +348,7 @@ import {
   tyEq,
   tyHasHole,
   tyHasInferHole,
+  tyMentionsErr,
   tyMutBump,
   tyReachesEmptyHole,
   tyToStr,
@@ -2353,7 +2356,18 @@ let lateSigs = 0
 let lateDoneIx: i32[] = []
 let lateDoneTy: i32[] = []
 
+// The `let`s the current run of `latePlainTy` has typed, each with its type, and its nesting.
+let latePlainIx: i32[] = []
+let latePlainTys: i32[] = []
+let latePlainDepth = 0
+// `lateReadsItself`, by declaration.
+let lateSelfOf: {[i32]: boolean} = Map()
+
 export function lateLetReset() {
+  latePlainIx = []
+  latePlainTys = []
+  latePlainDepth = 0
+  lateSelfOf = Map()
   lateDoneIx = []
   lateDoneTy = []
   return lateLetClose()
@@ -2382,6 +2396,83 @@ function lateLetPass(at: i32) {
   latePrior = lateTys[at]
   lateTys[at] = t
   return 0
+}
+
+// The type of `let` `d`, which no function its initializer reaches reads: its initializer's, typed
+// where it is read. One run types each such `let` once.
+function latePlainTy(d: i32, ln: LetDecl): i32 {
+  const seen = latePlainIx.indexOf(d)
+  if seen >= 0 { return latePlainTys[seen] }
+  const run = quietRunOpen()
+  latePlainDepth = latePlainDepth + 1
+  const t = checkNodeHook(ln.letInit)
+  latePlainDepth = latePlainDepth - 1
+  if latePlainDepth > 0 {
+    latePlainIx.push(d)
+    latePlainTys.push(t)
+  } else {
+    latePlainIx = []
+    latePlainTys = []
+  }
+  quietRunEnd(run)
+  quietRunDrop(run, RB_RETURNS, "lateLetTy")
+  return t
+}
+
+// Whether typing `let` `d`'s initializer reads `d` again: a function it holds or names, or the
+// initializer of an un-annotated `let` those read, reads it.
+function lateReadsItself(d: i32): boolean {
+  const known = lateSelfOf[d]
+  if known != null { return known }
+  const todo: i32[] = [d]
+  const seen: {[i32]: boolean} = Map()
+  let hit = false
+  while todo.length > 0 && !hit {
+    const x = todo.pop() ?? -1
+    const n = if x >= 0 { nodeAt(x) } else { null }
+    if n is Ident {
+      const late = bindLateDeclOf(x)
+      const to = if late >= 0 { late } else { identDeclOf(x) }
+      if to == d { hit = true }
+      const tn = if to >= 0 && !seen.has(to) { nodeAt(to) } else { null }
+      if tn is LetDecl && tn.letType < 0 || tn is FuncDecl {
+        seen[to] = true
+        todo.push(to)
+      }
+    } else if n != null {
+      for k in nodeChildren(x) { todo.push(k) }
+    }
+  }
+  lateSelfOf[d] = hit
+  return hit
+}
+
+// Refuses each `let` whose own check gives another type than its readers above it were given.
+export function lateLetAgree() {
+  let i = 0
+  while i < lateDoneIx.length {
+    const ln = nodeAt(lateDoneIx[i])
+    const was = lateDoneTy[i]
+    const now = if ln is LetDecl { nodeTyIxOf(ln.letInit) } else { -1 }
+    if ln is LetDecl
+      && now >= 0
+      && !tyMentionsErr(now)
+      && !tyHasHole(now)
+      && !(assignable(was, now) && assignable(now, was)) {
+      tErr(
+        "`"
+          + ln.letName
+          + "` is `"
+          + tyToStr(was)
+          + "` where a function above it reads it and `"
+          + tyToStr(now)
+          + "` here — annotate its type",
+        lateDoneIx[i],
+      )
+    }
+    i = i + 1
+  }
+  return lateLetReset()
 }
 
 // Whether type `t` holds type `part` anywhere inside it.
@@ -2425,6 +2516,7 @@ export function lateLetTy(ix: i32): i32 {
   }
   const kept = if monoRecheckDepth == 0 { lateDoneIx.indexOf(d) } else { -1 }
   if kept >= 0 { return lateDoneTy[kept] }
+  if lateDecls.length == 0 && !lateReadsItself(d) { return latePlainTy(d, ln) }
   // Typed as its own statement would be: in its block's frame, under no narrowing of the reader.
   const frame = openBlkFrameOf(d)
   const at0 = if frame >= 0 { frame } else { T.frames.length - 1 }
