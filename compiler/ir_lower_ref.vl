@@ -1,3 +1,4 @@
+import { listPushLost } from "./wasmEmit"
 import {
   emitArrLenHeld,
   emitFail,
@@ -53,7 +54,6 @@ import {
   pushListCap,
   pushListLen,
   refViewLenFn,
-  refViewSyncFn,
   rvTestView,
   strBytesTail,
   strCpLenTail,
@@ -65,7 +65,6 @@ import {
 import { RList } from "./emit_rep"
 import {
   fcpSpillStashSlot,
-  irOnceSlot,
   listIdxKindOf,
   listIdxWrapSlot,
   mfCallbackLocal,
@@ -105,7 +104,6 @@ import {
   P,
   StrLit,
   WhileStmt,
-  memberCallRecvOf,
   nodeAt,
 } from "./ast"
 import { coerceKindAt, recCopyRowAt } from "./emit_plan_coerce"
@@ -115,17 +113,13 @@ import {
   OImm,
   OVar,
   Opnd,
-  PStaged,
-  PushRecv,
   RCoerce,
-  RListClear,
+  RListCut,
   RListGet,
   RListLen,
-  RListPop,
   RListPush,
   RListPushMany,
   RListSlice,
-  RListStage,
   RMapFilter,
   RStrOp,
   RValEq,
@@ -145,6 +139,7 @@ import {
   listRepHeaps,
 } from "./ir_eq"
 import {
+  Hold,
   LoopOpened,
   arrLenHoistOf,
   callPlanFault,
@@ -152,6 +147,9 @@ import {
   emitClosureValue,
   emitListIdxGuardHoisted,
   emitStaleBoxRetag,
+  holdClose,
+  holdOpen,
+  i32Hold,
   idxStoreHoistOf,
   idxStoreTail,
   irLAt,
@@ -167,7 +165,6 @@ import {
   irLMakeClo,
   irLMiss,
   irLOpnd,
-  irLPlanRetry,
   irLReadAgain,
   irLRecvOpnd,
   irLSkip,
@@ -175,27 +172,24 @@ import {
   irLViewOf,
   irLViewWant,
   irLoopHoistOpen,
+  listCut,
   listEqOperandTail,
   listFitGrowLenClose,
   listHeapsAt,
-  listOpRecvHeld,
   listSliceTail,
   lwRowBuilt,
   lwRowRecvHeap,
   mapFilterPlanOf,
   opRepOf,
-  popRefTail,
-  popScalarTail,
-  pushManyOpen,
   rawStrGetTail,
   rawStrHoistOf,
+  refHold,
   refListGetTail,
   refListHoistOf,
+  repLocalValtype,
   saAccGet,
   saAccSet,
   scalarListHoistOf,
-  stageListRecvTail,
-  stagedLive,
   strCpAtTail,
   strEqLitHead,
   strIsCharBoundaryTail,
@@ -203,23 +197,17 @@ import {
   strSliceTail,
   structHeapOf,
   svSyncRecv,
-  takeThenSpill,
 } from "./ir_lower"
 import {
   MfPlan,
-  PushManyPlan,
   arrLenWideKind,
-  clearPlanOf,
   eqOperandRecovers,
   idxArmOf,
   idxCellReadIsNull,
   listFitGrowLenRowOf,
-  listOpStageBase,
   loopHoistClose,
   nulRecvNeedsRecover,
   nullReadDstOwnOf,
-  popAnyPlanOf,
-  pushPlainWhy,
   refViewGetFn,
   refViewMay,
   refViewRecvSlot,
@@ -231,13 +219,8 @@ import {
   strSiteIsGlobal,
   svDstOfKind,
 } from "./emit_plan_union"
-import {
-  IdxStore,
-  PushPlan,
-  idxStorePlanOf,
-  pushPlanOf,
-} from "./emit_plan_list"
-import { nulNicheRecoverOwed, scalarListElemKind } from "./emit_value_sites"
+import { IdxStore, idxStorePlanOf } from "./emit_plan_list"
+import { scalarListElemKind } from "./emit_value_sites"
 import {
   exprNullableRefArray,
   exprRefArray,
@@ -252,7 +235,6 @@ import {
   cloStructIdx,
   gHelpSvGet,
   gHelpSvLen,
-  gHelpSvSync,
   gOptimized,
   helpListGrowFn,
   helpStrOrderFn,
@@ -264,7 +246,7 @@ import {
 } from "./emit_state"
 import { callRefBundleTail } from "./fnrep_conv"
 import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
-import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
+import { callSpillsFcpArg } from "./emit_fn_scans"
 
 // Why the IR does not lower list read `idxIx`, or "" when it does: legacy's own arm decision
 // (`idxArmOf`) took a scalar list, collected and not a view, a string or `(string | null)` list,
@@ -301,16 +283,6 @@ function lwRowRefListSlot(x: i32, fnIx: i32, o: Opnd | null): i32 {
   return s
 }
 
-// Push `at`'s plan (`pushPlanOf`), its list wrapper checked against receiver `o`; a staged
-// receiver is not an operand and is not compared.
-function lwRowPushPlan(at: i32, fnIx: i32, o: PushRecv): PushPlan | null {
-  const pp = pushPlanOf(at, fnIx)
-  if pp != null && !(o is PStaged) {
-    lwRowRecvHeap(pp.ppSlot.lTy, o, "pushPlanOf")
-  }
-  return pp
-}
-
 // Store target `t`'s plan (`idxStorePlanOf`), its list wrapper checked against receiver `o`.
 function lwRowStorePlan(t: Index, fnIx: i32, o: Opnd): IdxStore | null {
   const st = idxStorePlanOf(t, fnIx)
@@ -328,7 +300,7 @@ function refReadWhy(nd: Index, fnIx: i32): string {
 
 // `RListGet`: legacy's read arm, scalar or ref, its receiver and index the read's operands. A
 // receiver a live loop hoist holds is consumed without being written.
-function lowerList(r: Rhs, dst: i32): i32 {
+export function irLowerRefList(r: Rhs): i32 {
   if r is RListLen { return lowerLen(r) }
   if r is RStrOp { return lowerStr(r) }
   if r is RValEq { return lowerValEq(r) }
@@ -339,7 +311,6 @@ function lowerList(r: Rhs, dst: i32): i32 {
   }
   if r is RListPush { return lowerPush(r, true) }
   if r is RListPushMany { return lowerPushMany(r, true) }
-  if r is RListPop { return lowerPop(r, true, dst) }
   if r is RMapFilter { return lowerMapFilter(r) }
   if r is RListSlice { return lowerListSlice(r) }
   if !(r is RListGet) { return irLMiss("list rhs") }
@@ -360,7 +331,7 @@ function provenArm(r: RListGet) {
   return 0
 }
 
-// `RListGet`'s read, its element-read row banked around it by `lowerList`.
+// `RListGet`'s read, its element-read row banked around it by `irLowerRefList`.
 function lowerGet(r: RListGet): i32 {
   const nd = nodeAt(r.lgAt)
   if !(nd is Index) { return irLMiss("list read node") }
@@ -478,89 +449,37 @@ function repListGetTail(o: Opnd, ek: VKind | null, hz: i32): i32 {
   return 0
 }
 
-// `RListPush`: the receiver held in its local, staged as legacy stages it, or already staged by
-// its `RListStage`; then the value and legacy's append. `want` leaves the new length.
+// `RListPush`: the value, held in a local where it is built here, then the append to the list the
+// receiver's local holds. `want` leaves the new length.
 function lowerPush(r: RListPush, want: boolean): i32 {
-  const fnIx = irLFn().irAt
-  const pp = lwRowPushPlan(r.lpAt, fnIx, r.lpV)
-  if pp == null { return irLMiss("push plan") }
-  let lIdx = listOpRecvHeld(pp.ppRecv, fnIx, ".push")
-  if lIdx == -2 { return irLMiss("push receiver") }
-  const v = r.lpV
-  // A receiver staged by its `RListStage` is appended through the stage's slot.
-  if v is PStaged {
-    lIdx = pp.ppSlot.base + 3
-  } else if lIdx >= 0 {
-    // A receiver the lowering reads from its local writes nothing here; it is consumed in the
-    // order the builder defined it (`lpRecvLast`). A receiver the builder held in a local of its
-    // own (`lpRecvHeld`, E10.1) is appended through that local.
-    if r.lpRecvHeld {
-      const own = irLVarLocal(v)
-      if own < 0 { return irLMiss("push held receiver") }
-      lIdx = own
-    }
-    if r.lpRecvLast {
-      irLOpnd(r.lpX)
-      pushValueTail(pp, fnIx)
-      irLSkip(v)
-      return pushAppendTail(r.lpAt, pp, lIdx, want)
-    }
-    irLSkip(v)
-  } else if (exprPopBits(pp.ppArg, fnIx) & 512) != 0 {
-    // A late receiver is staged after the value (`pushLateRhs`).
-    irLOpnd(r.lpX)
-    pushValueTail(pp, fnIx)
-    irLOpnd(v)
-    stageListRecvTail(pp.ppRecv, fnIx, pp.ppSlot.base)
-    return pushAppendTail(r.lpAt, pp, pp.ppSlot.base + 3, want)
-  } else {
-    irLOpnd(v)
-    stageListRecvTail(pp.ppRecv, fnIx, pp.ppSlot.base)
-    lIdx = pp.ppSlot.base + 3
+  if listPushLost(r.lpAt, irLFn().irAt) { return -1 }
+  const h = listHeapsAt(r.lpRow, opRepOf(r.lpV))
+  const l = irLVarLocal(r.lpV)
+  if h.length != 2 || l < 0 { return irLMiss("push receiver") }
+  const x = r.lpX
+  if x is OImm || irLVarLocal(x) >= 0 {
+    return pushAppend(r.lpAt, l, h, x, null, want)
   }
-  irLOpnd(r.lpX)
-  pushValueTail(pp, fnIx)
-  return pushAppendTail(r.lpAt, pp, lIdx, want)
+  const vt = repLocalValtype(
+    opRepOf(x),
+    if x is OVar { irLFn().irVars[x.ov].vTy } else { -1 },
+  )
+  if vt.length == 0 { return irLMiss("push value local") }
+  if vt[0] == 0x64 { vt[0] = 0x63 }
+  irLOpnd(x)
+  const hd = holdOpen(vt)
+  fbLocalSet(hd.hdSlot)
+  pushAppend(r.lpAt, l, h, x, hd, want)
+  return holdClose(hd)
 }
 
-// `RListPushMany`: legacy's plan asked before the receiver (`pushManyOpen`), the receiver and its
-// stage, the run, then legacy's bulk append (`pushManyTail`). `want` leaves the new length.
+// `RListPushMany`: the run, then its bulk append.
 function lowerPushMany(r: RListPushMany, want: boolean): i32 {
-  const fnIx = irLFn().irAt
-  const recv = memberCallRecvOf(r.pmAt)
-  if recv < 0 { return irLMiss("push many node") }
-  const p = pushManyOpen(r.pmAt, fnIx)
-  if p == null { return -1 }
-  // With a value staged below, the receiver and the run are both taken first, in order; the run
-  // is set into its slot before the receiver's tail writes, and read back for the append.
-  if stagedLive() {
-    takeThenSpill([r.pmV, r.pmL], [p.pmSrcS])
-    pushManyRecvTail(p, recv, fnIx)
-    fbLocalGet(p.pmSrcS)
-    return pushManyTail(p, want)
-  }
-  irLOpnd(r.pmV)
-  pushManyRecvTail(p, recv, fnIx)
+  const h = listHeapsAt(r.pmRow, opRepOf(r.pmV))
+  const l = irLVarLocal(r.pmV)
+  if h.length != 2 || l < 0 { return irLMiss("push many receiver") }
   irLOpnd(r.pmL)
-  return pushManyTail(p, want)
-}
-
-// `RListStage`: the receiver of push `rsgAt` read and staged as legacy stages it, ahead of the
-// push's value; legacy must stage this receiver early, or the push is legacy's.
-function lowerListStage(r: RListStage): i32 {
-  const fnIx = irLFn().irAt
-  const pp = lwRowPushPlan(r.rsgAt, fnIx, r.rsgV)
-  if pp == null { return irLMiss("push plan") }
-  // A nullable element slot's push is the plain build of its value, as the builder takes it.
-  const why = pushPlainWhy(pp, fnIx)
-  if (
-    listOpRecvHeld(pp.ppRecv, fnIx, ".push") == -2
-    || why != "" && why != "push nested list element"
-  ) {
-    return irLPlanRetry("push stage disagrees")
-  }
-  irLOpnd(r.rsgV)
-  return stageListRecvTail(pp.ppRecv, fnIx, pp.ppSlot.base)
+  return pushManyTail(h[0], h[1], l, want)
 }
 
 // `SListSet`: the receiver (or its live hoist), index and value, then legacy's park, guard and
@@ -582,136 +501,11 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   return 0
 }
 
-// `RListPop`: the receiver held or staged as for a push, then legacy's scalar or ref pop tail, at a
-// value position when `want`.
-function lowerPop(r: RListPop, want: boolean, dst: i32): i32 {
-  if r.lqIx.length > 0 { return lowerListGetCall(r, want, dst) }
-  const fnIx = irLFn().irAt
-  const pq = popAnyPlanOf(r.lqAt, fnIx)
-  if pq == null { return irLMiss("pop plan") }
-  let lIdx = listOpRecvHeld(pq.pqRecv, fnIx, ".pop")
-  if lIdx == -2 { return irLMiss("pop receiver") }
-  if lIdx >= 0 {
-    irLSkip(r.lqV)
-  } else {
-    irLOpnd(r.lqV)
-    const sb = listOpStageBase(pq.pqBase, pq.pqRefSlot)
-    stageListRecvTail(pq.pqRecv, fnIx, sb)
-    lIdx = sb + 3
-  }
-  // A statement drops what the tail left, as legacy's statement caller does.
-  if want && !pq.pqElemRef && dst < 0 { return irLMiss("pop destination rep") }
-  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, -1, pq.pqRefSlot, fnIx) } else { popScalarTail(
-    r.lqAt,
-    pq.pqRecv,
-    lIdx,
-    pq.pqWrap,
-    pq.pqBack,
-    -1,
-    want,
-    popDstBoxKind(dst),
-    fnIx,
-  ) }
-  if got < 0 { return -1 }
-  if !want && got == 0 { fbDrop() }
-  return 0
-}
-
-// The value box kind (`emitPopNulBox`'s) destination rep `dst` of a value pop holds: its boxed
-// nullable's numeric prim; -1 for every other rep, which takes the element bare.
-function popDstBoxKind(dst: i32): i32 {
-  const dn = if dst >= 0 { repNodeAt(dst) } else { null }
-  if !(dn is RNullable) || dn.rnDisc != 4 { return -1 }
-  const p = repPrim(dn.rnInner)
-  if p == null { return -1 }
-  return match p {
-    "i32" => 0
-    "i64" => 3
-    "f64" => 4
-    "f32" => 5
-    "v128" => 14
-    "bool" | "str" | "u8" | "null" => -1
-  }
-}
-
-// `RListPop` with an index, a `.get(i)`: the receiver as for a pop, the view sync, the index in
-// its local, then legacy's tail. The tail leaves `T | null` as at a value; a statement drops it.
-function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
-  const fnIx = irLFn().irAt
-  const pq = popAnyPlanOf(r.lqAt, fnIx)
-  if pq == null { return irLMiss("get plan") }
-  const c = nodeAt(r.lqAt)
-  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 1 {
-    return irLMiss("get call")
-  }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Member) { return irLMiss("get call") }
-  let lIdx = listOpRecvHeld(pq.pqRecv, fnIx, ".get")
-  if lIdx == -2 { return irLMiss("get receiver") }
-  if lIdx >= 0 {
-    irLSkip(r.lqV)
-  } else {
-    irLOpnd(r.lqV)
-    const sb = listOpStageBase(pq.pqBase, pq.pqRefSlot)
-    stageListRecvTail(pq.pqRecv, fnIx, sb)
-    lIdx = sb + 3
-  }
-  const ek = scalarListElemKind(callee.memObj, fnIx)
-  emitListGetViewSync(
-    lIdx,
-    if ek == "i32" { null } else { ek },
-    callee.memObj,
-    fnIx,
-  )
-  // The index is written once to a local of its own, which the tail reads at each use.
-  irLOpnd(r.lqIx[0])
-  const gi = irOnceSlot([127])
-  fbLocalSet(gi)
-  if want && !pq.pqElemRef && dst < 0 { return irLMiss("pop destination rep") }
-  const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, gi, pq.pqRefSlot, fnIx) } else { popScalarTail(
-    r.lqAt,
-    pq.pqRecv,
-    lIdx,
-    pq.pqWrap,
-    pq.pqBack,
-    gi,
-    true,
-    popDstBoxKind(dst),
-    fnIx,
-  ) }
-  if got < 0 { return -1 }
-  if !want && got == 0 { fbDrop() }
-  return 0
-}
-
-// `RListClear`: the receiver held or staged as for a pop, then legacy's length reset.
-function lowerClear(r: RListClear): i32 {
-  const fnIx = irLFn().irAt
-  const p = clearPlanOf(r.lkAt, fnIx)
-  if p.clFail != "" { return irLMiss("clear plan") }
-  let lIdx = listOpRecvHeld(p.clRecv, fnIx, ".clear")
-  if lIdx == -2 { return irLMiss("clear receiver") }
-  if lIdx >= 0 {
-    irLSkip(r.lkV)
-  } else {
-    irLOpnd(r.lkV)
-    const sb = listOpStageBase(p.clBase, p.clRefSlot)
-    stageListRecvTail(p.clRecv, fnIx, sb)
-    lIdx = sb + 3
-  }
-  fbLocalGet(lIdx)
-  fbI32Const(0)
-  fbStructSet(p.clWrap, 1)
-  return 0
-}
-
 // A list op in statement position.
 export function irLowerRefEffect(r: Rhs): i32 {
   if r is RListPush { return lowerPush(r, false) }
   if r is RListPushMany { return lowerPushMany(r, false) }
-  if r is RListStage { return lowerListStage(r) }
-  if r is RListPop { return lowerPop(r, false, -1) }
-  if r is RListClear { return lowerClear(r) }
+  if r is RListCut { return listCut(r.lkV, r.lkN, r.lkRow) }
   if r is RStrOp && r.soOp == "acc" { return lowerStr(r) }
   return irLMiss("effect outside I1")
 }
@@ -1308,12 +1102,6 @@ function loopClose(n: LoopOpened): i32 { return loopHoistClose(n.loHoists) }
 // reads consume nothing, so the temps it names stay pending for that read.
 function lowerBounds(_n: SBoundsCheck, _pending: i32[]): i32 { return 0 }
 
-// The list lowering of `r` into a temp of rep `dst` (-1 where no temp is the destination): a value
-// pop's box is that rep.
-export function irLowerRefList(r: Rhs, dst: i32): i32 {
-  return lowerList(r, dst)
-}
-
 export function irLowerRefBounds(n: SBoundsCheck, pending: i32[]): i32 {
   return lowerBounds(n, pending)
 }
@@ -1342,13 +1130,18 @@ export function strEqFirstOf(e: BinExpr, lit: i32): i32 {
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its
 // capacity is short, the run copied in, the length written, and (`wantValue`) that length.
-function pushManyTail(p: PushManyPlan, wantValue: boolean): i32 {
-  const wrap = p.pmWrap
-  const back = p.pmBack
-  const recvS = p.pmRecvS
-  const srcS = p.pmSrcS
-  const backS = p.pmBackS
-  const totL = p.pmTot
+function pushManyTail(
+  wrap: i32,
+  back: i32,
+  recvS: i32,
+  wantValue: boolean,
+): i32 {
+  const src = refHold(wrap)
+  const grown = refHold(back)
+  const tot = i32Hold()
+  const srcS = src.hdSlot
+  const backS = grown.hdSlot
+  const totL = tot.hdSlot
   fbLocalSet(srcS)
   // tot = recv.len + new.len
   fbLocalGet(recvS)
@@ -1400,14 +1193,9 @@ function pushManyTail(p: PushManyPlan, wantValue: boolean): i32 {
   // The value a `.push` yields is the new length, read back from the field this
   // same sequence just wrote, so the two cannot disagree.
   if wantValue { fbLocalGet(totL) }
-  return 0
-}
-
-// After a variadic push's receiver is on the stack: its recover where owed, then its stage.
-function pushManyRecvTail(p: PushManyPlan, recv: i32, fnIx: i32): i32 {
-  if nulRecvNeedsRecover(recv, fnIx) { fbRefAsNonNull() }
-  fbLocalSet(p.pmRecvS)
-  return 0
+  holdClose(tot)
+  holdClose(grown)
+  return holdClose(src)
 }
 
 // `!=` negates value-equality: `i32.eqz` after the 0/1 a string `==` left.
@@ -1483,39 +1271,19 @@ function fcpSpillTail() {
   return fcpLenTail()
 }
 
-// After a plain push's value is on the stack: its recover where owed, then its stage.
-function pushValueTail(pp: PushPlan, fnIx: i32) {
-  if nulNicheRecoverOwed(pp.ppSlot.destKind, pp.ppArg, fnIx) {
-    fbRefAsNonNull()
-  }
-  fbLocalSet(pp.ppSlot.base)
-  return 0
-}
-
-// The append of a plain push whose receiver is in local `lIdx` and value staged.
-function pushAppendTail(
-  callIx: i32,
-  pp: PushPlan,
-  lIdx: i32,
-  wantValue: boolean,
-) {
-  const ps = pp.ppSlot
-  emitPushAppend(callIx, lIdx, ps.lTy, ps.aTy, ps.base, wantValue)
-  return 0
-}
-
-// Appends the value staged in local `base` to the list in local `lIdx` (wrapper `lTy`,
-// backing `aTy`), growing the backing when full; a counted push of an open build region
-// appends through its locals. With `wantValue`, leaves the new length.
-function emitPushAppend(
+// Appends `x`, read from local `held` where that is one, to the list in local `lIdx` (wrapper and
+// backing `h`), growing the backing when full; a counted push of an open build region appends
+// through its locals. With `wantValue`, leaves the new length.
+function pushAppend(
   callIx: i32,
   lIdx: i32,
-  lTy: i32,
-  aTy: i32,
-  base: i32,
+  h: i32[],
+  x: Opnd,
+  held: Hold | null,
   wantValue: boolean,
 ) {
-  const valIdx = base
+  const lTy = h[0]
+  const aTy = h[1]
   // A counted push of an open build region appends through its locals while under the
   // reserve, and otherwise syncs `len` and takes the growing append below.
   const reg = listBuildRegionOf(callIx)
@@ -1532,7 +1300,7 @@ function emitPushAppend(
       fbIf(64)
       fbLocalGet(lbBack[reg])
       fbLocalGet(lbCnt[reg])
-      fbLocalGet(valIdx)
+      pushedVal(x, held)
       fbArraySet(aTy)
       fbElse()
     }
@@ -1551,14 +1319,18 @@ function emitPushAppend(
     fbLocalGet(lIdx)
     fbCall(helpListGrowFn(lTy, aTy))
   } else {
-    pushGrowInline(lIdx, lTy, aTy, base + 1, base + 2)
+    const cap = i32Hold()
+    const back = refHold(aTy)
+    pushGrowInline(lIdx, lTy, aTy, cap.hdSlot, back.hdSlot)
+    holdClose(back)
+    holdClose(cap)
   }
   fbEnd() // 0x0b end (if)
   // backing(L)[len(L)] = V
   pushListBacking(lIdx, lTy)
   pushListLen(lIdx, lTy)
-  fbLocalGet(valIdx) // local.get V
-  fbArraySet(aTy)    // 0xfb 0x0e <aTy>
+  pushedVal(x, held)
+  fbArraySet(aTy) // 0xfb 0x0e <aTy>
   // L.len = len(L) + 1
   fbLocalGet(lIdx)    // local.get L
   pushListLen(lIdx, lTy)
@@ -1576,30 +1348,11 @@ function emitPushAppend(
   // only in value position; a bare `.push` statement leaves the stack empty, and
   // `memberCallYieldsValue` is the one predicate both sides consult.
   if wantValue { pushListLen(lIdx, lTy) }
+  return 0
 }
 
-// A `.get` of a view reads its refreshed snapshot: sync the scalar view of
-// kind `popEk` or the ref view behind receiver `recvIx` whose wrapper is in local `lIdx`.
-function emitListGetViewSync(
-  lIdx: i32,
-  popEk: VKind | null,
-  recvIx: i32,
-  fnIx: i32,
-) {
-  if popEk != null {
-    const gsv = svDstOfKind(popEk)
-    if gsv >= 0 {
-      fbLocalGet(lIdx)
-      fbCall(gHelpSvSync[gsv])
-      fbDrop()
-    }
-  }
-  const rs = refViewRecvSlot(recvIx, fnIx)
-  if rs >= 0 {
-    fbLocalGet(lIdx)
-    fbCall(refViewSyncFn(rs))
-    fbDrop()
-  }
+function pushedVal(x: Opnd, held: Hold | null) {
+  return if held != null { fbLocalGet(held.hdSlot) } else { irLOpnd(x) }
 }
 
 // The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when it is under 2 or

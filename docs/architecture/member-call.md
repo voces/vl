@@ -78,10 +78,9 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
   demand on a member-call callee: only the field rung is judged as a field read).
 - **Gated sites** (each asks `memberCallTakesBuiltin` before lowering a spelling as its built-in,
   so the predicate is the one place an emit-side reader learns the rung):
-  `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:stmtNode` (the statement-position `pop`,
-  `clear` and map-store arms), `compiler/emit_classify.vl:exprIsStrMethod`,
-  `compiler/emit_classify.vl:callIsArrSlice`, `compiler/emit_fn_scans.vl:exprIsStrIndexOf` and
-  `compiler/emit_list_rep.vl:popRecvOf`.
+  `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:listTakeOf` (`pop` and `get`),
+  `compiler/ir_build.vl:stmtNode` (the statement-position `clear` and map-store arms), `compiler/emit_classify.vl:exprIsStrMethod`,
+  `compiler/emit_classify.vl:callIsArrSlice` and `compiler/emit_fn_scans.vl:exprIsStrIndexOf`.
 
 ## Entry points
 

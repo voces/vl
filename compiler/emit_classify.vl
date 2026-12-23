@@ -25,6 +25,7 @@ import {
   ownTagHeldTys,
   repAtomMk,
   repDescNone,
+  repIsBoxShaped,
   repNodeAt,
   repNodeKids,
   repOfNode,
@@ -6319,33 +6320,6 @@ export function coalesceLitUnionFits(exprIx: i32, fnIx: i32) {
   return false
 }
 
-// True when the `??` at `exprIx` joins a `K | null` niche with a default outside `K`, so the
-// checker typed it `string` and the present atom widens to its member string. The
-// reservation scan and the emit arm both ask this.
-export function coalesceNulAtomToStr(exprIx: i32, fnIx: i32): boolean {
-  const e = nodeAt(unwrapParen(exprIx))
-  if !(e is BinExpr) { return false }
-  if e.binOp != "??" { return false }
-  if coalesceLitUnionFits(exprIx, fnIx) { return false }
-  if !exprNulLitUnion(e.binLeft, fnIx) { return false }
-  const texts = nulLitAtomTexts(e.binLeft, fnIx)
-  if texts.length == 0 { return false }
-  const rt = nodeTyInOf(exprIx, fnIx)
-  // An instance's `??` records its generic's hole, where a string default outside the set is
-  // what makes the join `string`.
-  if fnInPinnedInstance(fnIx) && (rt < 0 || tyHasTyVar(rt)) {
-    const d = nodeAt(unwrapParen(e.binRight))
-    if d is StrLit { return !litLexIsMember(d.strText, texts) }
-  }
-  if rt < 0 || rt >= T.tys.length { return false }
-  // A nullable `string` default leaves the join `string | null`.
-  const pr = tyPeelNul(rt)
-  if pr < 0 { return false }
-  const r = tyAt(pr)
-  if r is TyPrim { return r.primName == "string" }
-  return false
-}
-
 // Whether the `??` at `exprIx` in the pinned instance `fnIx` reads an operand `lhsIx` the
 // instance typed without `null`, at the `??`'s own type or at a numeric literal type that reps
 // as its scalar: the default is dead, the fold the template's rewrite makes of a concrete one.
@@ -9948,18 +9922,9 @@ export function exprUnion(exprIx: i32, fnIx: i32) {
   }
 }
 
-// Whether `as` node `ix` casts a union box to a literal-union target or one string literal, whose
-// arm rides the box at its base's rep: the base scalar for numeric members, the member string for
-// string ones.
-export function asExprBoxToLitUnion(ix: i32, fnIx: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  if !(n is AsExpr) { return false }
-  if n.asMode == "wrap" { return false }
-  if !exprUnion(n.asObj, fnIx) { return false }
-  let tty = nodeTyIxOf(ix)
-  if n.asMode == "null" { tty = tyPeelNul(tty) }
-  return tyLitTargetByValue(tty)
+// Whether a cast to `ty` of a value at rep `r` tests a box by its payload: `ty` names literals.
+export function castTestsPayload(r: i32, ty: i32): boolean {
+  return repIsBoxShaped(r) && tyLitTargetByValue(ty)
 }
 
 // Whether `as` node `ix` casts a numeric literal-union scalar to a numeric literal union of the

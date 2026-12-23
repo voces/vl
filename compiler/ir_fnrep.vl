@@ -67,14 +67,11 @@ import {
   IrFn,
   IrNode,
   OImm,
-  OStr,
   OVar,
   Opnd,
-  PStaged,
   RAfterEffects,
   RArmElem,
   RAsHit,
-  RAsTail,
   RAsUnion,
   RAsgParked,
   RAtomEq,
@@ -106,8 +103,10 @@ import {
   RInitProgress,
   RIsStaged,
   RJoinNull,
-  RListClear,
   RListCopy,
+  RListCount,
+  RListCut,
+  RListElem,
   RListEmpty,
   RListEmptyArms,
   RListFitIs,
@@ -116,11 +115,9 @@ import {
   RListJoin,
   RListLen,
   RListNew,
-  RListPop,
   RListPush,
   RListPushMany,
   RListSlice,
-  RListStage,
   RLitArms,
   RMaFoldInit,
   RMakeClo,
@@ -171,7 +168,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCoalBox,
   SDrop,
   SEffect,
   SForIn,
@@ -2126,7 +2122,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // Moves, out of and into boxes and nullables included: `flow` reads the reps.
     RAfterEffects => flowVO(fnPos, f, dst, r.aeV)
     RAsHit => flowVO(fnPos, f, dst, r.ahV)
-    RAsTail => flowVO(fnPos, f, dst, r.akV)
     RAsUnion => flowVO(fnPos, f, dst, r.auV)
     RCallRefHead => flowVO(fnPos, f, dst, r.chFn)
     RCast => flowVO(fnPos, f, dst, r.ctV)
@@ -2135,7 +2130,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RCopy => flowVO(fnPos, f, dst, r.cpV)
     RDeliver => if deliverMovesFn(r.dvOp) { flowVO(fnPos, f, dst, r.dvV) }
     RHoleOptBox => flowVO(fnPos, f, dst, r.hxV)
-    RListStage => flowVO(fnPos, f, dst, r.rsgV)
     ROptRead => optReadFlow(fnPos, f, dRep, dP, r)
     RRecover => flowVO(fnPos, f, dst, r.rcV)
     RStage => flowVO(fnPos, f, dst, r.sgV)
@@ -2305,35 +2299,25 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     // Lists.
     RArmElem => elemRead(dRep, dP, ctrOf(fnPos, f, r.aeV), irOpndRep(f, r.aeV), opTy(f, r.aeV))
     RListGet => elemRead(dRep, dP, ctrOf(fnPos, f, r.lgV), irOpndRep(f, r.lgV), opTy(f, r.lgV))
-    RListPop => {
-      listWrite(ctrOf(fnPos, f, r.lqV))
+    RListElem => {
+      if r.elTake { listWrite(ctrOf(fnPos, f, r.elV)) }
       elemRead(
         dRep,
         dP,
-        ctrOf(fnPos, f, r.lqV),
-        irOpndRep(f, r.lqV),
-        opTy(f, r.lqV),
+        ctrOf(fnPos, f, r.elV),
+        irOpndRep(f, r.elV),
+        opTy(f, r.elV),
       )
     }
-    RListPush => {
-      const lr = match r.lpV {
-        PStaged => stagedRep(f, r.lpV.pstNode)
-        OVar => varRep(f, r.lpV.ov)
-        OImm => r.lpV.oiRep
-        OStr => r.lpV.osRep
-      }
-      const lt = match r.lpV {
-        PStaged => stagedTy(f, r.lpV.pstNode)
-        OVar => varTy(f, r.lpV.ov)
-        OImm | OStr => -1
-      }
-      const lc = match r.lpV {
-        OVar => ctrOf(fnPos, f, r.lpV)
-        PStaged | OImm | OStr => -1
-      }
-      elemWrite(lc, lr, lt, fnPos, f, r.lpX)
-    }
-    RListClear => listWrite(ctrOf(fnPos, f, r.lkV))
+    RListPush => elemWrite(
+      ctrOf(fnPos, f, r.lpV),
+      irOpndRep(f, r.lpV),
+      opTy(f, r.lpV),
+      fnPos,
+      f,
+      r.lpX,
+    )
+    RListCut => listWrite(ctrOf(fnPos, f, r.lkV))
     RListPushMany => {
       listWrite(ctrOf(fnPos, f, r.pmV))
       ctrCopy(fnPos, f, r.pmL, irOpndRep(f, r.pmV), ctrOf(fnPos, f, r.pmV), "e")
@@ -2438,6 +2422,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RInitProgress |
       RIsStaged |
       RJoinNull |
+      RListCount |
       RListEmpty |
       RListEmptyArms |
       RListFitIs |
@@ -2467,19 +2452,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       RVariantDiscrim => {}
   }
   return 0
-}
-
-// The rep of the list the `RListStage` at node `nd` staged.
-function stagedRep(f: IrFn, nd: i32): i32 {
-  if nd < 0 || nd >= f.irNodes.length { return -1 }
-  const n = f.irNodes[nd]
-  return if n is SLet { varRep(f, n.lDst) } else { -1 }
-}
-
-function stagedTy(f: IrFn, nd: i32): i32 {
-  if nd < 0 || nd >= f.irNodes.length { return -1 }
-  const n = f.irNodes[nd]
-  return if n is SLet { varTy(f, n.lDst) } else { -1 }
 }
 
 // Statement `n` at node `id`; nested bodies are walked by the caller.
@@ -2564,21 +2536,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
           lr,
           lt,
         )
-      }
-    }
-    SCoalBox => {
-      // A fused read's operand is its receiver: the out holds the receiver's element, never the
-      // receiver (`RListPop`, `RListGet`).
-      const recv = n.cbArm == "listGetOr" || n.cbArm == "popOr"
-      if n.cbOut >= 0 && !recv { flowVO(fnPos, f, n.cbOut, n.cbL) }
-      const dR = varRep(f, n.cbOut)
-      const dP = varPlace(fnPos, f, n.cbOut)
-      if recv {
-        const lc = ctrOf(fnPos, f, n.cbL)
-        if n.cbArm == "popOr" { listWrite(lc) }
-        if n.cbOut >= 0 {
-          elemRead(dR, dP, lc, irOpndRep(f, n.cbL), opTy(f, n.cbL))
-        }
       }
     }
     SArmSite => {
