@@ -300,9 +300,9 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
 - A list lands in the member of a box the checker's types name, its records in the variant they name;
-  two types that land apart are refused, unless the tags tell them. A list type has one tag in the
-  program: its row's, marked with the number literals the row's key hides (`refArrSlotTag`). A list
-  held bare as one of several types rides a tag its rep picks, until such a value is held in a box.
+  two that land apart are refused, unless the tags tell them. A list type has one tag, its row's with a
+  mark for number literals the key hides (`refArrSlotTag`), and lists of one layout are told apart by
+  the plan (`armTagTest`). One held bare as any of several types rides the widest's, until boxed.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per
