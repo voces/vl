@@ -28,8 +28,9 @@ the one call site of the helper for its (op, row). A map read's probe is the sha
 its value is read only by `RMapEntryRead`: the find's entry (1-based, 0 a miss) into a local, then
 the value at that entry or the read's miss. The read takes the receiver again, so a receiver no
 slot holds is first held in a local, below the key by the lead rule. A read of a map whose values
-are union boxes, delivered into a union, is the entry's box (`mapBoxRepAt`), whatever member the
-read is narrowed to; delivered anywhere else it is that member, unboxed.
+are union boxes, delivered into a union, is the entry's box (`mapGetAt`), whatever member the
+read is narrowed to, retagged by `unionRetagged` where the destination holds a member under another
+tag; delivered anywhere else it is that member, unboxed.
 
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
