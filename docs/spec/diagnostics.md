@@ -197,7 +197,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively |
 | `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
-| `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
+| `shadowed-local` | warning | a block-scoped binding hiding one of the same function, unless its name is `_` |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot hold `null`; the default is never used |
@@ -552,6 +552,11 @@ hands its reason to the host through an import of its own, apart from `print`'s:
 it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. Only a
 module whose program holds such a trap, called or not, declares that import: a host that provides
 a module's imports itself provides it for such a module, and a module without one links as before.
+A list index out of range has a reason too, `index 5 is outside a list of length 2`, which needs no
+import. A module that indexes a list exports two mutable `i32` globals: after such a trap
+`__vl_trap_index__` holds the index and `__vl_trap_length__` the list's length, and until one the
+length is -1. The host reads them once the call has failed, reports the reason where it reports
+the others, and sets the length back to -1.
 
 > Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
 > pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An

@@ -482,6 +482,7 @@ import {
   SYNTH_CONST_REF,
   SYNTH_EMPTY_BACKING,
   SYNTH_FMT_SCRATCH,
+  SYNTH_IDX_FAIL,
   SYNTH_NULL_BOX,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
@@ -631,6 +632,7 @@ import {
   gHelpBoxNew,
   gHelpBoxPayload,
   gHelpF64Rem,
+  gHelpIdxFail,
   gHelpInitFail,
   gHelpMapCompact,
   gHelpMapProbe,
@@ -659,6 +661,7 @@ import {
   gHelpUtf8Dec,
   gHelpUtf8Enc,
   gHelpViewRoot,
+  gIdxFailAt,
   gImportMemory,
   gImports,
   gInitAny,
@@ -694,6 +697,7 @@ import {
   gNeedsF64Print,
   gNeedsF64Rem,
   gNeedsI64Print,
+  gNeedsIdxFail,
   gNeedsStrFromBytes,
   gOptimized,
   gPromoInStart,
@@ -725,6 +729,7 @@ import {
   helpBoxNewFn,
   ia64Ty,
   ia64TypeIdx,
+  idxFailMint,
   il64Ty,
   il64TypeIdx,
   lTy,
@@ -840,6 +845,7 @@ import {
   valKeyRefHeap,
 } from "./ir_val_key"
 import {
+  EXPORT_GLOBAL,
   LazyRows,
   RT_REF,
   RT_REF_NULL,
@@ -3090,6 +3096,7 @@ function nameMapCount(n: i32): i32 {
   count = count + nvPairs.length + 3 * nvDsts.length
   if gHelpViewRoot >= 0 { count = count + 1 }
   if gHelpAsFail >= 0 { count = count + 1 }
+  if gHelpIdxFail >= 0 { count = count + 1 }
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
   count = count + hostHelpers.length
@@ -3221,6 +3228,10 @@ function nameHelpers() {
   if gHelpAsFail >= 0 {
     wULEB(gHelpAsFail)
     wName("__as_fail__")
+  }
+  if gHelpIdxFail >= 0 {
+    wULEB(gHelpIdxFail)
+    wName("__index_fail__")
   }
   if gHelpStrFromBytes >= 0 {
     wULEB(gHelpStrFromBytes)
@@ -4070,6 +4081,11 @@ function assignSharedHelperIndices(helpBase: i32) {
     gHelpAsFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
+  gHelpIdxFail = -1
+  if gNeedsIdxFail {
+    gHelpIdxFail = helpBase + nHelpers
+    nHelpers = nHelpers + 1
+  }
   // `__str_from_bytes__`, after them.
   gHelpStrFromBytes = -1
   if gNeedsStrFromBytes {
@@ -4667,6 +4683,7 @@ function scanPrintUse() {
     mapTwinNoteUnionTy(nodeTyIxOf(pscan), twinDone)
     // A shared field read over a record union whose members store the field at different
     // atoms is the box of their join, which nothing else in the program may spell.
+    if pn is Index { gNeedsIdxFail = true }
     if pn is Member { registerSharedReadUnion(pscan, pn.memObj) }
     // The numeric exact-or-fail cast, both halves this pass is for. (1) `as!` streams its
     // reason before the abort, through the same two imports `__trap__("reason")` uses, so it
@@ -4700,6 +4717,7 @@ function scanPrintUse() {
       // `u8[]` anywhere — the annotation scan matches a type, and `for b in s.bytes()` has none — so
       // without this the `ba8`/`bl8` pair is never minted and `struct.new $bl8` names a heap type
       // that does not exist. Matched on the property name alone, deliberately: over-forcing is a pair of unused 3-byte types, under-forcing is invalid wasm.
+      if pcallee is Member && pcallee.memProp == "map" { gNeedsIdxFail = true }
       if pcallee is Member
         && (pcallee.memProp == "delete" || pcallee.memProp == "clear") {
         // Any `.delete(…)` or `.clear()` reserves the map delete family and the i64 array its
@@ -5007,6 +5025,7 @@ function emitProgramReset(rootIx: i32) {
   // `__f64_rem__` this module's tail never emits. `scanPrintUse` writes it.
   gNeedsF64Rem = false
   gNeedsAsFail = false
+  gNeedsIdxFail = false
   asFailFiles = []
   asFailWhys = []
   gNeedsStrFromBytes = false
@@ -6859,6 +6878,10 @@ function tsEmitHelperFuncTypes() {
   if gHelpAsFail >= 0 {
     helpFuncType("iiiij", "") // __as_fail__: (file, line, place and kinds, why, number) -> ()
   }
+  // __index_fail__: (index, length) -> (0 in a plain build, nothing under `-O`)
+  if gHelpIdxFail >= 0 {
+    helpFuncType("ii", if gOptimized == 0 { "i" } else { "" })
+  }
   if gHelpStrFromBytes >= 0 {
     helpFuncType("yii", "s") // __str_from_bytes__: (u8[], at, count) -> (ref str)
   }
@@ -7309,6 +7332,7 @@ function emitGlobalSection() {
   // The synthetic constants trail everything, and the section is framed once the bodies that
   // mint them are built (`frameGlobalSection`), at this point of the module.
   gSynthBase = externGlobalCount() + np + nCells + nHeap + nProg + nBits
+  idxFailMint()
   gGlobalFixedN = nCells + np + nHeap + nProg + nBits
   gGlobalRopeAt = W.chunks.length
   gGlobalEntries = []
@@ -7443,15 +7467,23 @@ function frameGlobalSection() {
     if gSynthKind[i] != SYNTH_CLOSURE { ty = gSynthArg[i] }
     // An append site's pair is mutable and starts empty; every other synthetic is a constant.
     const site = gSynthKind[i] == SYNTH_SITE_BUF
+      || gSynthKind[i] == SYNTH_IDX_FAIL
       || gSynthKind[i] == SYNTH_SITE_EDGE
-    if gSynthKind[i] == SYNTH_SITE_BUF { fbRefNullValtype(sBackTy()) }
-    else if gSynthKind[i] == SYNTH_SITE_EDGE { fbValtype("i32", -1) }
-    else { fbRefValtype(ty) }
+    if gSynthKind[i] == SYNTH_SITE_BUF {
+      fbRefNullValtype(sBackTy())
+    } else if gSynthKind[i] == SYNTH_SITE_EDGE
+      || gSynthKind[i] == SYNTH_IDX_FAIL {
+      fbValtype("i32", -1)
+    } else {
+      fbRefValtype(ty)
+    }
     wU8(if site { 1 } else { 0 }) // mutability
     if gSynthKind[i] == SYNTH_SITE_BUF {
       fbRefNull(sBackTy())
     } else if gSynthKind[i] == SYNTH_SITE_EDGE {
       fbI32Const(0)
+    } else if gSynthKind[i] == SYNTH_IDX_FAIL {
+      fbI32Const(-1)
     } else if gSynthKind[i] == SYNTH_EMPTY_BACKING {
       fbArrayNewFixed(ty, 0)
     } else if gSynthKind[i] == SYNTH_NULL_BOX {
@@ -7710,6 +7742,7 @@ function emitExportSection(_n: i32) {
   if reExpNm.length == 0
     && gExpNm.length == 0
     && !memExported
+    && !gNeedsIdxFail
     && hostHelpers.length + memLayoutExportCount() == 0 {
     return 0
   }
@@ -7717,6 +7750,7 @@ function emitExportSection(_n: i32) {
   if memExported { nExports = nExports + 1 }
   nExports = nExports + memLayoutExportCount()
   nExports = nExports + hostHelpers.length
+  if gNeedsIdxFail { nExports = nExports + 2 }
   const exportPayload: u8[] = []
   const exPrev = wTarget(exportPayload)
   wULEB(nExports)
@@ -7757,6 +7791,14 @@ function emitExportSection(_n: i32) {
     wULEB(0) // memory index 0 (the one module-defined memory)
   }
   writeMemLayoutExports()
+  if gNeedsIdxFail {
+    wName("__vl_trap_index__")
+    wU8(EXPORT_GLOBAL)
+    wULEB(gIdxFailAt)
+    wName("__vl_trap_length__")
+    wU8(EXPORT_GLOBAL)
+    wULEB(gIdxFailAt + 1)
+  }
   wTarget(exPrev)
   wSection(7, exportPayload)
   return 0
@@ -8305,6 +8347,24 @@ function buildCodePayload(
     const entry: u8[] = []
     if irAsFailFnCode(entry) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, -1, -1, 5, "__as_fail__")
+  }
+  if gHelpIdxFail >= 0 {
+    const rows = emitFnSpanStart.length
+    const body: u8[] = []
+    const prev = wTarget(body)
+    wU8(0)
+    fbLocalGet(0)
+    fbGlobalSet(gIdxFailAt)
+    fbLocalGet(1)
+    fbGlobalSet(gIdxFailAt + 1)
+    if gOptimized == 0 { fbI32Const(0) }
+    fbEnd()
+    const entry: u8[] = []
+    wTarget(entry)
+    wULEB(body.length)
+    wBytes(body)
+    wTarget(prev)
+    placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__index_fail__")
   }
   if gHelpStrFromBytes >= 0 {
     const rows = emitFnSpanStart.length

@@ -192,6 +192,11 @@ list or a record is an opaque reference, and a `boolean` is 0 or 1.
 `as!` cast, sends its reason one byte at a time to `__print_char__`, calls `__trap_flush__` and
 then traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
 
+**Read `__vl_trap_index__` and `__vl_trap_length__` to see which list index failed.** After a call
+throws, `exports.__vl_trap_length__.value` is the list's length and `exports.__vl_trap_index__.value`
+the index, unless the length is -1, which means no list index failed. Set the length back to -1
+once you have read it. A module that indexes no list exports neither.
+
 A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
 built separately can use it to satisfy its own `extern function f(a: i32): void`. You can link
 them either way:

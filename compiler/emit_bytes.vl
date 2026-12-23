@@ -146,6 +146,7 @@ import {
   gFoldOk,
   gFoldPool,
   gHelpF64Rem,
+  gHelpIdxFail,
   gHelpRvLen,
   gHelpRvSync,
   gHelpStrFromBytes,
@@ -3265,7 +3266,7 @@ export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
     fbStructGet(lTy, 1) // field 1: len
     fbI32Bin(79) // 0x4f i32.ge_u
     fbIf(64)
-    emitListIdxTrapOf(back, wrapSlot, lTy, -1)
+    emitListIdxTrapOf(back, wrapSlot, lTy, -1, ix, -1)
     fbEnd()
     fbLocalGet(wrapSlot)
     fbStructGet(lTy, 0) // field 0: backing
@@ -3312,26 +3313,38 @@ export function listBackOfWrap(w: i32): i32 {
   return -1
 }
 
-// A guard's failing arm over backing `back` (local `backSlot`, else wrapper `wrapSlot`'s field 0): the
-// engine's own bounds trap. A plain build reads index 0 of the module's empty array of that type,
-// which reloads no backing; `-O` reads the backing raw at -1. The closing `unreachable` lets
-// binaryen drop a later check of the same index and share one trap block.
+// A guard's failing arm: `__index_fail__` takes the index (`ix`) and the length (`lenSlot`, else the
+// wrapper's field 1), then the trap is here, in the read's own frame. A plain build makes the
+// engine's bounds trap on the module's empty array of `back`, at the 0 the helper answers; `-O`
+// has `unreachable` alone, so binaryen can share one trap block.
 export function emitListIdxTrapOf(
   back: i32,
   wrapSlot: i32,
   lTy: i32,
   backSlot: i32,
+  ix: i32,
+  lenSlot: i32,
 ) {
   const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
-  if g >= 0 {
-    fbGlobalGet(g)
+  if g >= 0 { fbGlobalGet(g) }
+  if gHelpIdxFail >= 0 {
+    fbLocalGet(ix)
+    if lenSlot >= 0 {
+      fbLocalGet(lenSlot)
+    } else {
+      fbLocalGet(wrapSlot)
+      fbStructGet(lTy, 1)
+    }
+    fbCall(gHelpIdxFail)
+  } else if g >= 0 {
+    fbI32Const(0)
   } else {
     fbLocalGet(if backSlot >= 0 { backSlot } else { wrapSlot })
     if backSlot < 0 { fbStructGet(lTy, 0) }
+    fbI32Const(-1)
   }
-  fbI32Const(if g >= 0 { 0 } else { -1 })
-  arrayGetRaw(back)
-  if g < 0 { fbDrop() }
+  if g >= 0 || gHelpIdxFail < 0 { arrayGetRaw(back) }
+  if g < 0 && gHelpIdxFail < 0 { fbDrop() }
   return fbUnreachable()
 }
 

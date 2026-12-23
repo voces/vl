@@ -1,0 +1,177 @@
+// A list index out of range says which index and how long the list was (diagnostics.md D6.1): for
+// every element representation and each way in, on both engines and with and without `-O`, in a
+// `vl test` report, and never for a trap of another kind that follows one.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, env, scratchDir, vl, writeIn } from "./support/harness"
+import { exportEntries, moduleBytes } from "./support/wasm"
+
+type Case = { name: string, xs: string, body: string }
+
+const CASES: Case[] = [
+  { name: "i32", xs: "i32[] = [1]", body: "print(xs[i])" },
+  { name: "i64", xs: "i64[] = [1]", body: "print(xs[i])" },
+  { name: "f32", xs: "f32[] = [1.5]", body: "print(xs[i])" },
+  { name: "f64", xs: "f64[] = [1.5]", body: "print(xs[i])" },
+  { name: "u8", xs: "u8[] = [1]", body: "print(xs[i])" },
+  {
+    name: "boolean",
+    xs: "boolean[] = [true]",
+    body: "print(xs[i])",
+  },
+  {
+    name: "string",
+    xs: "string[] = [\"a\"]",
+    body: "print(xs[i])",
+  },
+  {
+    name: "record",
+    xs: "P[] = [{ x: 1, s: \"a\" }]",
+    body: "print(xs[i].s)",
+  },
+  {
+    name: "list",
+    xs: "i32[][] = [[1]]",
+    body: "print(xs[i][0])",
+  },
+  {
+    name: "inner list",
+    xs: "i32[][] = [[1]]",
+    body: "print(xs[0][i])",
+  },
+  {
+    name: "nullable",
+    xs: "(i32 | null)[] = [1]",
+    body: "print(xs[i] ?? 4)",
+  },
+  {
+    name: "union",
+    xs: "(i32 | string)[] = [1]",
+    body: "print(xs[i] is i32)",
+  },
+  {
+    name: "closure",
+    xs: "((q: i32) => i32)[] = [(q) => q]",
+    body: "print(xs[i](1))",
+  },
+  { name: "write", xs: "i32[] = [1]", body: "xs[i] = 2" },
+  {
+    name: "compound write",
+    xs: "i32[] = [1]",
+    body: "xs[i] += 2",
+  },
+  {
+    name: "field write",
+    xs: "P[] = [{ x: 1, s: \"a\" }]",
+    body: "xs[i].x = 2",
+  },
+]
+
+const RUNS: string[][] = [
+  [],
+  ["-O"],
+  ["-O3"],
+  ["--engine=node"],
+  ["-O3", "--engine=node"],
+]
+
+function stderrOf(args: string[]): string {
+  const all = args.slice(0)
+  all.push("--compiler")
+  all.push(env("VL_COMPILER_WASM"))
+  const r = vl(all)
+  if r.code != 1 {
+    fail("want exit 1, got \{r.code}\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return decodeUtf8Lossy(r.stderr)
+}
+
+for c in CASES {
+  it("index trap reason: \{c.name}", () => {
+    const src = "type P = { x: i32, s: string }\nconst xs: \{c.xs}\nfunction at(i: i32) {\n  \{c.body}\n}\nif xs.length > 5 { at(0) }\nat(xs.length + 3)\n"
+    const file = writeIn(scratchDir("index-trap-" + c.name), "m.vl", src)
+    for flags in RUNS {
+      const args = ["run", file]
+      for f in flags { args.push(f) }
+      expect(split(stderrOf(args), "\n")[0]).toEqual(
+        "index 4 is outside a list of length 1",
+      )
+    }
+  })
+}
+
+it(
+  "index trap reason: a list its `.map` callback shortens, and a negative index",
+  () => {
+    const dir = scratchDir("index-trap-map")
+    const map = writeIn(
+      dir,
+      "map.vl",
+      "const a = [1, 2, 3]\nconst b = a.map((x) => {\n  a.pop()\n  return x\n})\nprint(b.length)\n",
+    )
+    expect(split(stderrOf(["run", map]), "\n")[0]).toEqual(
+      "index 2 is outside a list of length 1",
+    )
+    const neg = writeIn(
+      dir,
+      "neg.vl",
+      "const a = [1, 2]\nprint(a[a.length - 3])\n",
+    )
+    expect(split(stderrOf(["run", neg]), "\n")[0]).toEqual(
+      "index -1 is outside a list of length 2",
+    )
+  },
+)
+
+it(
+  "index trap reason: `vl test` reports it for the test that failed only",
+  () => {
+    const file = writeIn(
+      scratchDir("index-trap-test"),
+      "m.test.vl",
+      "import { it } from \"std:test\"\nconst a = [0]\nit(\"index\", () => { print(a[a.length + 1]) })\nit(\"zero\", () => { print(1 / a[0]) })\n",
+    )
+    const r = vl(["test", file])
+    const lines: string[] = []
+    for l in split(decodeUtf8Lossy(r.stderr), "\n") {
+      if startsWith(l, "       ") { lines.push(l.slice(7, l.length)) }
+    }
+    expect(lines).toEqual(
+      [
+        "index 2 is outside a list of length 1",
+        "wasm trap: out of bounds array access",
+        "wasm trap: integer divide by zero",
+      ],
+    )
+  },
+)
+
+it(
+  "index trap reason: only a module that indexes a list exports the globals",
+  () => {
+    const dir = scratchDir("index-trap-exports")
+    const has = (src: string, flag: string) => {
+      const wasm = build(writeIn(dir, "m.vl", src), dir + "/m.wasm", [flag])
+      let n = 0
+      for e in exportEntries(moduleBytes(wasm)) {
+        if startsWith(e.name, "__vl_trap_") { n += 1 }
+      }
+      return n
+    }
+    for flag in ["--names", "-O3"] {
+      expect(has("export function f(a: i32): i32 { return a + 1 }\n", flag)).toEqual(
+        0,
+      )
+      expect(
+        has(
+          "const xs = [1, 2]\nexport function f(a: i32): i32 { return xs[a] }\n",
+          flag,
+        ),
+      ).toEqual(
+        2,
+      )
+    }
+  },
+)

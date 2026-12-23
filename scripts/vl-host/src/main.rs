@@ -330,6 +330,8 @@ fn gc_engine_config(collector: Collector, initial: u64) -> Result<Config> {
     // For a `--shared-memory` module; one without a shared memory pays nothing.
     cfg.wasm_threads(true);
     cfg.shared_memory(true);
+    // `failed_index` reads a trapped start function's instance from it.
+    cfg.coredump_on_trap(true);
     Ok(cfg)
 }
 
@@ -3927,6 +3929,45 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
     )
 }
 
+/// A list index that failed on its way to a trap (diagnostics.md D6.1), as the reason a host
+/// reports: what the module's exported `__vl_trap_index__` and `__vl_trap_length__` hold when the
+/// length is not -1, cleared once read. `inst` is the instance called; with none, after a trap in
+/// a start function, the error's core dump names it.
+fn failed_index(store: &mut Store<()>, inst: Option<Instance>, e: &Error) -> Option<String> {
+    let insts = match inst {
+        Some(i) => vec![i],
+        None => e.downcast_ref::<WasmCoreDump>()?.instances().to_vec(),
+    };
+    insts.iter().find_map(|i| {
+        let at = i.get_global(&mut *store, "__vl_trap_index__")?;
+        let len = i.get_global(&mut *store, "__vl_trap_length__")?;
+        let (at, n) = (at.get(&mut *store).i32()?, len.get(&mut *store).i32()?);
+        if n < 0 {
+            return None;
+        }
+        len.set(&mut *store, Val::I32(-1)).ok()?;
+        Some(format!("index {at} is outside a list of length {n}"))
+    })
+}
+
+/// `e` as wasmtime prints it with no core dump attached: its first message, then its causes.
+fn error_text(e: &Error) -> String {
+    if e.downcast_ref::<WasmCoreDump>().is_none() {
+        return format!("{e:?}");
+    }
+    let mut parts = e.chain().skip(1).map(|c| c.to_string());
+    let mut out = parts.next().unwrap_or_default();
+    let causes: Vec<String> = parts.collect();
+    for (i, c) in causes.iter().enumerate() {
+        out.push_str(if i == 0 { "\n\nCaused by:\n    " } else { "\n    " });
+        if causes.len() > 1 {
+            out.push_str(&format!("{i}: "));
+        }
+        out.push_str(c);
+    }
+    out
+}
+
 /// What the window of the calling instance holds, sent to `out`.
 fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&[u8])) {
     if let Some(w) = io_win_of_caller(c) {
@@ -4884,15 +4925,7 @@ fn instantiate_program(
     let s = sink.clone();
     linker.func_wrap("imports", "__trap_flush__", move |mut cx: Caller<'_, ()>| {
         io_quiet(|| io_drain_caller(&mut cx, &s));
-        let mut buf = std::mem::take(&mut *chars.lock().unwrap());
-        if TRAP_KEEP.with(std::cell::Cell::get) {
-            TRAP_REASON.with(|r| *r.borrow_mut() = String::from_utf8_lossy(&buf).into_owned());
-        } else {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            buf.push(b'\n');
-            let _ = std::io::stderr().write_all(&buf);
-        }
+        trap_reason(&std::mem::take(&mut *chars.lock().unwrap()));
     })?;
     io_start_reset();
     register_fs_imports(&mut linker, module, &Arc::default(), Arc::new(sink.clone()))?;
@@ -4905,11 +4938,16 @@ fn instantiate_program(
                 io_drain(&mut store, &w, &sink);
             }
         }
-        Err(_) => io_quiet(|| {
-            if let Some(w) = START_WIN.with(|w| w.borrow_mut().take()) {
-                io_drain(&mut store, &w, &sink);
+        Err(e) => {
+            io_quiet(|| {
+                if let Some(w) = START_WIN.with(|w| w.borrow_mut().take()) {
+                    io_drain(&mut store, &w, &sink);
+                }
+            });
+            if let Some(why) = failed_index(&mut store, None, e) {
+                trap_reason(why.as_bytes());
             }
-        }),
+        }
     }
     Ok(Guest { inst: from_user(ran)?, store })
 }
@@ -5219,7 +5257,7 @@ fn serve_batch(
                 }),
                 None => run_compiled(&run_engine, &bytes, None, sink.clone(), Palette::OFF),
             };
-            ran.map_err(|e| format!("{e:?}\n"))
+            ran.map_err(|e| format!("{}\n", error_text(&e)))
         });
         CASE_DEADLINE.with(|c| c.set(None));
         write_file(&format!("{out_dir}/{name}.out"), &captured.lock().unwrap())?;
@@ -5499,6 +5537,17 @@ thread_local! {
     static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+/// A trap's reason: to stderr after the program's stdout, or kept for the failing test's report.
+fn trap_reason(reason: &[u8]) {
+    if TRAP_KEEP.with(std::cell::Cell::get) {
+        TRAP_REASON.with(|r| *r.borrow_mut() = String::from_utf8_lossy(reason).into_owned());
+    } else {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().write_all(&[reason, b"\n"].concat());
+    }
+}
+
 /// Keeps trap reasons on this thread until dropped, however the test runner returns.
 struct TrapKeepGuard;
 impl TrapKeepGuard {
@@ -5528,7 +5577,10 @@ fn trap_text_with_reason(e: &Error) -> String {
 /// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
 fn trap_text(e: &Error) -> String {
     let trap = e.downcast_ref::<Trap>();
-    let head = trap.map_or_else(|| format!("{e}"), Trap::to_string);
+    let head = trap.map_or_else(
+        || error_text(e).lines().next().unwrap_or_default().to_string(),
+        Trap::to_string,
+    );
     let root = e.chain().last().map_or_else(String::new, |c| c.to_string());
     trap_render("trapCauseBuild", None, [&head, &root, "", ""], &[]).unwrap_or(head)
 }
@@ -5630,6 +5682,9 @@ fn run_one_test(g: &mut Guest, sink: &TestSink, local: i32) -> (TestOutcome, boo
             TestOutcome { output, ..failed }
         }
         Err(e) => {
+            if let Some(why) = failed_index(&mut g.store, Some(g.inst), &e) {
+                trap_reason(why.as_bytes());
+            }
             let mut message = g.text("vltFail").unwrap_or_default();
             if message.is_empty() {
                 message = trap_text_with_reason(&e);
@@ -7244,10 +7299,11 @@ fn report(err: Error) -> ! {
     let frames = if compiler_bug { Vec::new() } else { wasm_frames(&err) };
     let module = SRC_MODULE.lock().ok().and_then(|m| m.clone());
     let message = trap.map(|t| t.to_string()).unwrap_or_default();
-    let facts = [&format!("{err:?}"), "", "", &message];
+    let text = error_text(&err);
+    let facts = [text.as_str(), "", "", &message];
     match trap_render("trapReportBuild", module.as_deref(), facts, &frames) {
         Some(text) => eprint!("{text}"),
-        None => eprintln!("Error: {err:?}"),
+        None => eprintln!("Error: {text}"),
     }
     // No automatic retry under copying: docs/internals/profiling-the-compiler.md says why.
     // The escape is named instead.

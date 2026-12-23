@@ -182,6 +182,8 @@ fn guest_engine() -> Result<Engine> {
     cfg.shared_memory(true);
     // A failure keeps its first line only, so a trap at the stack cap walks no frames.
     cfg.wasm_backtrace_max_frames(None);
+    // `crate::failed_index` reads a trapped start function's instance from it.
+    cfg.coredump_on_trap(true);
     crate::pin_seed_isa(&mut cfg)?;
     Engine::new(&cfg)
 }
@@ -311,7 +313,10 @@ fn none_of(req: &Req) -> Out {
 
 /// A failed guest call's fault: a `trap`, whose message is the reason the guest streamed before
 /// trapping when it streamed one.
-fn guest_fault(g: &Guest, e: &Error) -> Fault {
+fn guest_fault(g: &mut Guest, e: &Error) -> Fault {
+    if let Some(why) = crate::failed_index(&mut g.store, Some(g.inst), e) {
+        return Fault(TRAP, why);
+    }
     Fault(TRAP, trap_msg(g.io.as_deref(), e))
 }
 
@@ -328,7 +333,7 @@ fn trap_msg(io: Option<&GuestIo>, e: &Error) -> String {
 fn first_line(e: &Error) -> String {
     let s = match e.downcast_ref::<Trap>() {
         Some(t) => t.to_string(),
-        None => format!("{e:#}"),
+        None => format!("{e:#}").trim_start_matches("wasm core dump captured: ").to_string(),
     };
     s.lines().next().unwrap_or("").to_string()
 }
@@ -511,6 +516,9 @@ impl Tables {
                 if let Some(w) = w {
                     drain(&mut store, &w, io);
                 }
+            }
+            if let Some(why) = crate::failed_index(&mut store, None, &e) {
+                return Fault(TRAP, why);
             }
             match e.downcast_ref::<Trap>() {
                 Some(_) => Fault(TRAP, trap_msg(io.as_deref(), &e)),

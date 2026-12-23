@@ -307,7 +307,7 @@ print(xs[k])
     threw = true;
   }
   assertEq(threw, true, "the out-of-bounds read traps");
-  assertEq(events, ["out:partial", "err:half"], "both pending lines are emitted when the start throws");
+  assertEq(events, ["out:partial", "err:half", "trap:index 3 is outside a list of length 1"], "both pending lines are emitted when the start throws");
   events.length = 0;
   await load(build(`
 import { panic } from "std:panic"
@@ -376,4 +376,31 @@ test("loader: the default externs are the native host's `EXTERN_FNS`", () => {
   if (!m) throw new Error("want `EXTERN_FNS` in scripts/vl-host/src/main.rs");
   const native = [...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]).sort();
   assertEq(Object.keys(defaultExterns).sort(), native, "the loader's defaults vs EXTERN_FNS");
+});
+
+test("loader: a failed list index reaches the `trap` sink once, and a later trap has no index", { skip: SKIP }, async () => {
+  for (const flags of [[], ...(WASM_OPT ? [["-O3"]] : [])]) {
+    const bytes = build(
+      `const xs = [1, 2]
+export function at(i: i32): i32 { return xs[i] }
+export function div(a: i32, b: i32): i32 { return a / b }
+`,
+      flags,
+    );
+    const said: string[] = [];
+    const { exports } = await load(bytes, { trap: (r: string) => said.push(r) });
+    const throws = (f: () => unknown) => {
+      try {
+        f();
+      } catch (e) {
+        return e instanceof WebAssembly.RuntimeError;
+      }
+      return false;
+    };
+    assertEq(throws(() => exports.at(5)), true, "the index traps");
+    assertEq(throws(() => exports.div(1, 0)), true, "the division traps");
+    assertEq(exports.at(1), 2, "the instance still answers");
+    assertEq(said, ["index 5 is outside a list of length 2"], "the reasons");
+    assertEq(Object.keys(exports).some((n) => n.startsWith("__vl_")), false, "the globals stay hidden");
+  }
 });

@@ -530,15 +530,13 @@ export async function load(source, options = {}) {
     pend[i] = "";
     if (p !== "") lineSinks[i](p);
   };
-  const prints = printImports(
-    sink,
-    (reason) => {
-      flushPend(0);
-      flushPend(1);
-      trapTo(reason);
-    },
-    write,
-  );
+  /** @param {string} reason */
+  const trapWith = (reason) => {
+    flushPend(0);
+    flushPend(1);
+    trapTo(reason);
+  };
+  const prints = printImports(sink, trapWith, write);
   const ioWrite = ioWriteImport(write, () => ioMem());
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
   // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
@@ -580,6 +578,16 @@ export async function load(source, options = {}) {
       quietSend = false;
     }
     dv.setInt32(base, 0, true);
+  };
+  // After a failed call: a list index that failed (diagnostics.md D6.1) is the trap's reason. The
+  // module leaves the index and the list's length in two globals; a length of -1 is none.
+  const failedIndex = () => {
+    const at = rawExports?.__vl_trap_index__;
+    const len = rawExports?.__vl_trap_length__;
+    if (!(at instanceof WebAssembly.Global && len instanceof WebAssembly.Global) || len.value < 0) return;
+    const reason = `index ${at.value} is outside a list of length ${len.value}`;
+    len.value = -1;
+    trapWith(reason);
   };
   /** @type {MemoryView | null} */
   let memory = null;
@@ -715,6 +723,10 @@ export async function load(source, options = {}) {
         const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
         try {
           return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        } catch (e) {
+          drain(1);
+          failedIndex();
+          throw e;
         } finally {
           drain();
         }
@@ -737,6 +749,7 @@ export async function load(source, options = {}) {
       raw[startExport]();
     } catch (e) {
       drain(1);
+      failedIndex();
       // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;
