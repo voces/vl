@@ -132,13 +132,13 @@ import {
   isArmSetFit,
   joinVariantTys,
   mintedAnnTy,
-  recFieldsFit,
   resolveCallTyArgs,
   spellsNever,
   tErr,
   tErrUnsupported,
   tsLeafTy,
   tsToTy,
+  tyArmFit,
   tyTestMayFit,
   tyTestMemberFit,
   tyTestMembers,
@@ -1127,7 +1127,7 @@ export function partFitArmOf(objTy: i32, chkTy: i32, coveredOk: boolean): i32 {
   let covered = false
   for m in ms {
     if m == TY_NULL { continue }
-    const f = tyTestMemberFit(m, chkTy)
+    const f = tyArmFit(m, ms, chkTy)
     if f == TT_PARTLY && partFitOwes(m, chkTy) {
       if arm >= 0 { return -1 }
       arm = m
@@ -1148,7 +1148,9 @@ function partFitOwes(m: i32, chk: i32): boolean {
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
     return isArmSetFit(chk, m) == TT_PARTLY
   }
-  return !assignable(m, chk) || tyTestPartFit(m, chk) != TT_COVERED
+  return !assignable(m, chk)
+    || tyTestPartFit(m, chk) != TT_COVERED
+    || !fieldStorageEq(m, chk)
 }
 
 // The member the then arm of `x is chk` over union `cur` reads: the record arm a field test
@@ -1158,12 +1160,12 @@ export function partArmThenOf(cur: i32, chk: i32): i32 {
   const r = recPartFitArm(cur, chk)
   if r >= 0 { return r }
   if cur < 0 || chk < 0 || tyHasTyVar(cur) || tyHasTyVar(chk) { return -1 }
-  if !(tyAt(cur) is TyUnion) { return -1 }
+  if !(tyAt(cur) is TyUnion || tyAt(cur) is TyNullable) { return -1 }
   const a = partFitArmOf(cur, chk, false)
   if a < 0 || fieldStorageEq(a, chk) { return -1 }
   // A JSON tree's test is the deep walk (`jsonDeepIsSite`), which reads at the pattern.
   if tyAt(a) is TyMap { return if jsonUnionRootIn(cur) >= 0 { -1 } else { a } }
-  return if listBoxedLeafFit(a, chk) { a } else { -1 }
+  return if listBoxedLeafFit(a, chk) || tyTestPartFit(a, chk) == TT_COVERED { a } else { -1 }
 }
 
 // The fields of `chk`, by index, whose values `recFieldFitBuild` tests over a record `objTy`; empty
@@ -1176,7 +1178,7 @@ function recFieldFitNeeds(objTy: i32, chkTy: i32): i32[] {
   const ot = tyAt(objTy)
   const ct = tyAt(chkTy)
   if !(ot is TyObj) || !(ct is TyObj) || luTs(objTy) < 0 { return none }
-  if recFieldsFit(chkTy, objTy) != TT_PARTLY { return none }
+  if isArmSetFit(chkTy, objTy) != TT_PARTLY { return none }
   const need: i32[] = []
   let i = 0
   while i < ct.objFieldNames.length {

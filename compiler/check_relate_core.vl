@@ -5137,12 +5137,24 @@ export const TT_COVERED = 2
 // every value of which fits is covered only where it is also read as `chk` is.
 export function tyTestMemberFit(m: i32, chk: i32): i32 {
   const f = tyValueFit(m, chk)
-  if f == TT_PARTLY && tyNullAloneMeets(m, chk) { return TT_NONE }
   if f != TT_COVERED || contentTyOf(m) < 0 { return f }
   for c in tyTestMembers(chk) {
     if tySame(m, c) || listElemCovered(m, c) { return TT_COVERED }
   }
   return TT_PARTLY
+}
+
+// `tyTestMemberFit` of member `m` of `all`, save that a test naming another record of `all` tells it
+// from one it meets only in `null` contents by its tag.
+export function tyArmFit(m: i32, all: i32[], chk: i32): i32 {
+  const f = tyTestMemberFit(m, chk)
+  if f != TT_PARTLY || !(tyAt(m) is TyObj) || !tyNullAloneMeets(m, chk, []) {
+    return f
+  }
+  for x in all {
+    if x >= 0 && x != m && tySame(x, chk) { return TT_NONE }
+  }
+  return f
 }
 
 // `tyTestMemberFit` by the values alone, whatever stores them.
@@ -5220,14 +5232,16 @@ function tyValueFitGo(m: i32, chk: i32): i32 {
   const me = contentTyOf(m)
   const ce = contentTyOf(chk)
   if me >= 0 && ce >= 0 {
-    return if sameKindOf(m, chk) { tyTestPartFit(me, ce) } else { TT_NONE }
+    const k = kindFit(m, chk)
+    const f = if k == TT_NONE { k } else { tyTestPartFit(me, ce) }
+    return if f < k { f } else { k }
   }
   if tyTestIsMember(m, chk) { return TT_COVERED }
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
-    const f = recFieldsFit(chk, m)
+    const f = isArmSetFit(chk, m)
     // A `chk` wider than `m` is a downward test: the stored tag decides it until the emitter reads
     // the arm set (is-width step 3), since a flow type may name a narrower arm than the box holds.
-    if f == TT_NONE && recFieldsFit(m, chk) == TT_COVERED { return TT_PARTLY }
+    if f == TT_NONE && isArmSetFit(m, chk) == TT_COVERED { return TT_PARTLY }
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
@@ -5239,39 +5253,42 @@ function tyValueFitGo(m: i32, chk: i32): i32 {
   return TT_NONE
 }
 
-// Whether record arms `m` and `chk` meet at a list or map field only in `null` contents, which
-// leave the arms told apart by their tag: a read of the field has one storage to be read at.
-function tyNullAloneMeets(m: i32, chk: i32): boolean {
+// Whether types `m` and `chk` meet, at a list or map in them, only in `null` contents, which leave
+// two record arms told apart by their tag: a read of the field has one storage to be read at.
+function tyNullAloneMeets(m: i32, chk: i32, seen: i32[]): boolean {
+  if m < 0 || chk < 0 || i32ListHas(seen, m) { return false }
   const a = tyAt(m)
   const c = tyAt(chk)
-  if !(a is TyObj) || !(c is TyObj) { return false }
-  for f, i in c.objFieldNames {
-    const x = objFieldType(a, f)
-    const y = c.objFieldTypes[i]
-    if x < 0 { continue }
-    const me = contentTyOf(x)
-    const ce = contentTyOf(y)
-    if me < 0 || ce < 0 {
-      if tyNullAloneMeets(x, y) { return true }
-    } else if me != TY_NULL
-      && ce != TY_NULL
-      && tyTestPartFit(me, ce) == TT_PARTLY
-      && tyTestPartFit(nonNullTy(me), nonNullTy(ce)) == TT_NONE {
-      return true
+  if a is TyObj && c is TyObj {
+    seen.push(m)
+    for f, i in c.objFieldNames {
+      if tyNullAloneMeets(objFieldType(a, f), c.objFieldTypes[i], seen) {
+        return true
+      }
     }
+    return false
   }
-  return false
+  const me = contentTyOf(m)
+  const ce = contentTyOf(chk)
+  if me < 0 || ce < 0 { return false }
+  if me != TY_NULL
+    && ce != TY_NULL
+    && tyTestPartFit(me, ce) == TT_PARTLY
+    && tyTestPartFit(nonNullTy(me), nonNullTy(ce)) == TT_NONE {
+    return true
+  }
+  return tyNullAloneMeets(nonNullTy(me), nonNullTy(ce), seen)
 }
 
-// Whether containers `a` and `b` are two lists, or two maps or sets whose keys may be of one type.
-function sameKindOf(a: i32, b: i32): boolean {
-  const x = tyAt(a)
-  const y = tyAt(b)
-  if x is TyMap && y is TyMap {
-    return x.mSet == y.mSet
-      && (tyKeyOpen(x) || tyKeyOpen(y) || tySame(tyKeyOf(x), tyKeyOf(y)))
+// How the kinds of containers `m` and `chk` fit: two lists do, two maps or two sets as their keys do.
+function kindFit(m: i32, chk: i32): i32 {
+  const a = tyAt(m)
+  const c = tyAt(chk)
+  if a is TyMap && c is TyMap {
+    if a.mSet != c.mSet { return TT_NONE }
+    return if tyKeyOpen(a) || tyKeyOpen(c) { TT_COVERED } else { tyTestPartFit(tyKeyOf(a), tyKeyOf(c)) }
   }
-  return !(x is TyMap || y is TyMap)
+  return if a is TyMap || c is TyMap { TT_NONE } else { TT_COVERED }
 }
 
 // Whether `m` is a read-only view of `chk`: the same structure, every `chk` delivers to it, but it
@@ -5334,17 +5351,10 @@ function scalarFit(m: i32, ms: i32[], c: i32): i32 {
   return if assignable(m, c) { TT_COVERED } else { tyValueFit(m, c) }
 }
 
-// Where record arm `m` sits in `is chk`'s arm set (is-width), told apart from its siblings:
-// `recFieldsFit`, save that arms meeting only in `null` contents are apart.
-export function isArmSetFit(chk: i32, m: i32): i32 {
-  const f = recFieldsFit(chk, m)
-  return if f == TT_PARTLY && tyNullAloneMeets(m, chk) { TT_NONE } else { f }
-}
-
-// How record `m` fits record `chk`: covered when `m` is assignable to `chk`, extra fields
+// How record `m` fits record `chk`, its place in `is chk`'s arm set: covered when `m` is assignable to `chk`, extra fields
 // included; partly when each field of `chk` is one of `m`'s and some only meets it, so a field
 // test answers; else none.
-export function recFieldsFit(chk: i32, m: i32): i32 {
+export function isArmSetFit(chk: i32, m: i32): i32 {
   const ct = tyAt(chk)
   const mt = tyAt(m)
   if !(ct is TyObj) || !(mt is TyObj) { return TT_NONE }
