@@ -3,7 +3,7 @@
 // (soundness-architecture-review-2026-11-30.md §5.0; rules-ratchets.md, "Architecture ratchets").
 // Kind: ratchet
 //
-//     vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [--ledger F] [--owner P] [<entry>...]]
+//     vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [--ledger F] [<entry>...]]
 //
 // No flag or `--tsv` prints `name<TAB>count<TAB>what` for the tree under the working directory.
 // `--compare` grades two such readings (scripts/arch-ratchets-check.vl takes them at the change's
@@ -11,9 +11,8 @@
 // `scripts/ratchet-ledger.d/` entries names that row and the rise exactly (an entry for a total
 // covers its `<total>:<file>` rows, which can also be named alone); an entry whose row did not rise
 // so fails. `legacy-emit-lines` accepts only an `ir wiring` or `transitional` entry.
-// `compiler-lines` rows are a report: a rise prints, never fails, and an entry naming one is ignored. `--owner P` grades only entries whose row starts
-// with P; by default, all but `fnrep-holds:` and `spec-` ones (`spec-diverges`, `spec-sketch`). Template counts run
-// through `$VL_BIN`.
+// `compiler-lines` rows are a report: a rise prints, never fails, and an entry naming one is ignored, as
+// is a `spec-` one (`spec-diverges`, `spec-sketch`). Template counts run through `$VL_BIN`.
 
 import { IoError, listDir, readTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -28,10 +27,8 @@ import { concat, includes } from "std:array"
 
 const LINES = "compiler-lines"
 const LEGACY = "legacy-emit-lines"
-const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [--ledger F] [--owner P] [<entry>...]]"
-// The row prefix another check owns: its ledger lines are not this check's unless `--owner` names it.
-const FNREP_HOLDS = "fnrep-holds:"
-// The row tests/node/spec_examples.ts grades: the count of `// diverges:` marks in docs/spec.
+const USAGE = "usage: vl run scripts/arch-ratchets.vl [-- --tsv | --compare <base.tsv> <head.tsv> [--ledger F] [<entry>...]]"
+// The rows tests/vl-scripts/spec_examples.test.vl grades: `// diverges:` marks and sketches in docs/spec.
 const SPEC_ROWS = "spec-"
 
 // The prefixes of the operand-staging helpers lane 5 (STACK) deletes.
@@ -471,6 +468,61 @@ function legacyImports(): i32 {
   return n
 }
 
+// The renderers whose spelling a later decision reads: a name, a row key, a pin. The ones that only
+// feed a message (`tyToStr*`) are not counted.
+const RENDERERS = [
+  "tyToEmitName", "tyToNominalName", "tyToNominalNameAt",
+  "canonUnionKeyTextOfTy", "canonUnionKeyAtomOfTy", "unionSpellingOfTy",
+  "cloSigNameOfTy", "rlRowNameOfTy", "monoPinSpellNoAnon", "monoPinSpellShaped",
+]
+
+// The parsers of a type spelling declared outside compiler/tyname.vl, whose own exports all are
+// parsers but the two in `NOT_PARSERS`.
+const EXTRA_PARSERS = [
+  "nameToTy", "nameToTyAt", "resolveAnnot", "nameIsLitUnionType",
+  "isTopLevelFuncTypeName", "isValueUnionName", "valueAtomKind",
+  "nameIsInlineLitUnion", "canonUnionMembersInto",
+]
+const NOT_PARSERS = ["demangleSpelling", "nameIdentChar"]
+
+function typeNameParsers(): string[] {
+  const out = EXTRA_PARSERS.slice(0, EXTRA_PARSERS.length)
+  const head = "export function "
+  for ln in split(readText("compiler/tyname.vl"), "\n") {
+    if !startsWith(ln, head) { continue }
+    const name = split(ln.slice(head.length, ln.length), "(")[0]
+    if !includes(NOT_PARSERS, name) { out.push(name) }
+  }
+  return out
+}
+
+// Calls of a function in `names` from the emitter: `emit_*.vl`, `wasmEmit.vl` and
+// `check_emit_queries.vl`, comments and declarations left out.
+function emitterCalls(names: string[]): i32 {
+  const wanted: {[string]: boolean} = Map()
+  for name in names { wanted[name] = true }
+  const files = compilerFiles("emit_").concat(
+    ["compiler/wasmEmit.vl", "compiler/check_emit_queries.vl"],
+  )
+  let n = 0
+  for f in files {
+    for ln in split(readText(f), "\n") {
+      const code = split(ln, "//")[0]
+      const pieces = split(code, "(")
+      let k = 0
+      while k + 1 < pieces.length {
+        const p = pieces[k]
+        let at = p.length
+        while at > 0 && identByte(p[at - 1]) { at = at - 1 }
+        const declared = at >= 9 && p.slice(at - 9, at) == "function "
+        if !declared && (wanted[p.slice(at, p.length)] ?? false) { n = n + 1 }
+        k = k + 1
+      }
+    }
+  }
+  return n
+}
+
 // The distinct IR decline templates `emit-refusal-sites.vl` reports.
 function irTemplates(): i32 {
   let vl = "scripts/vl-host/target/release/vl"
@@ -526,6 +578,16 @@ function counts(): Count[] {
       name: "twin-aliases",
       n: twinAliases(),
       what: "re-exports under another name and one-line pure forwarders in compiler/*.vl (merged twins' old names)",
+    },
+    {
+      name: "type-renders",
+      n: emitterCalls(RENDERERS),
+      what: "emitter calls that render a type to a name or key (docs/architecture/ty-canon.md)",
+    },
+    {
+      name: "type-name-parses",
+      n: emitterCalls(typeNameParsers()),
+      what: "emitter calls that parse a type's spelling back; ask the type instead",
     },
     {
       name: "staging-helper-refs",
@@ -607,15 +669,15 @@ function rowsOf(path: string): Count[] {
 // One ledger entry: `row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`, from `file`.
 type Entry = { row: string, delta: i32, file: string, mech: string }
 
-// The entry lines of `paths` whose row `owner` grades: those starting with it, or with no owner every
-// row but another check's.
-function entriesOf(paths: string[], owner: string): Entry[] {
+// The entry lines of `paths` this check grades: every row but a `spec-` or a reported one.
+function entriesOf(paths: string[]): Entry[] {
   const out: Entry[] = []
   for p in paths {
     for ln in split(readText(p), "\n") {
       if trim(ln) == "" || startsWith(ln, "#") { continue }
-      const mine = if owner == "" { !startsWith(ln, FNREP_HOLDS) && !startsWith(ln, SPEC_ROWS) } else { startsWith(ln, owner) }
-      if !mine || isLinesRow(split(ln, "\t")[0]) { continue }
+      if startsWith(ln, SPEC_ROWS) || isLinesRow(split(ln, "\t")[0]) {
+        continue
+      }
       const parts = split(ln, "\t")
       const dt = if parts.length >= 5 { trim(parts[1]) } else { "" }
       const d = parseI32(
@@ -658,12 +720,11 @@ function compare(
   basePath: string,
   headPath: string,
   entryPaths: string[],
-  owner: string,
   ledger: string,
 ): i32 {
   const base: {[string]: i32} = Map()
   for b in rowsOf(basePath) { base[b.name] = b.n }
-  const es = entriesOf(entryPaths, owner)
+  const es = entriesOf(entryPaths)
   const used: boolean[] = []
   for _e in es { used.push(false) }
   let red = 0
@@ -739,22 +800,17 @@ function main(args: string[]): i32 {
   const mode = if args.length > 0 { args[0] } else { "" }
   if mode == "--compare" && args.length >= 3 {
     const es: string[] = []
-    let owner = ""
     let ledger = "scripts/ratchet-ledger.d/<branch>.txt"
     let k = 3
     if k + 1 < args.length && args[k] == "--ledger" {
       ledger = args[k + 1]
       k = k + 2
     }
-    if k + 1 < args.length && args[k] == "--owner" {
-      owner = args[k + 1]
-      k = k + 2
-    }
     while k < args.length {
       es.push(args[k])
       k = k + 1
     }
-    return compare(args[1], args[2], es, owner, ledger)
+    return compare(args[1], args[2], es, ledger)
   }
   if args.length > 1 || !(mode == "" || mode == "--tsv") {
     print(USAGE)

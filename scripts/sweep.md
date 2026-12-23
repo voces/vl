@@ -24,7 +24,6 @@ these fields:
 | `stdout` | the first 16 hex digits of the sha256 of what the program printed, or `""` when it did not run |
 | `msg` | the first error, normalised as `scripts/sweep.vl:norm` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
 | `module` | the first 16 hex digits of the sha256 of the module `vl check --codegen` kept, or `""` |
-| `said` | on a `trap` line only: the last line the program printed, where a `__trap__` puts its sentence. Only the owed check reads it. |
 
 Programs are graded in chunks of 100. For each chunk the tool runs one
 `vl check --batch --json --codegen` and one `vl run --batch` of the modules the check kept,
@@ -59,50 +58,6 @@ output movers (outcome, exit, stdout or message changed), `runs → not-runs`, n
 and programs recorded on one side only. It lists every output mover and every `runs → not-runs`
 by key, then the first 20 bytes-only movers. It **exits 1** on any `runs → not-runs` or new
 compiler trap, and exits 0 otherwise. Every other movement is printed for a person to read.
-
-## Owed refusals
-
-A clause-1 fix can turn a program that ran WRONG into an outcome the design owes: its known case
-was check-clean and printed a wrong answer, and the fix refuses it at check, or makes it stop at
-the run-time error the design gives it (a read before the first write traps and names the
-binding, spec S3.2). That is a `runs → not-runs`, and the one the veto allows. The PR that earns
-it lists the cell in `scripts/sweep-owed.txt`, one line each, naming the outcome:
-
-```text
-tests/cases/known/D16044-<slug>.vl D16044
-tests/cases/known/D16023-<slug>.vl D16023 trap: read before it is assigned
-tests/cases/traps/twin-record-cast-bang-miss.vl D18086 as!-trap: 8
-tests/cases/known/D18103-<slug>.vl D18103 refused-wrong: emitProgram: a value delivered at
-```
-
-`diff` then accepts that cell's `runs → not-runs` only when **all** of these hold:
-
-* the new outcome is the listed one. A line with no `trap:` allows only `check_reject`. A line
-  with `trap: <sentence>` allows only a `trap` that is a `__trap__` (its message is the wasm
-  `unreachable` it lowers to) and whose last printed line (`said`) contains the sentence. A trap
-  with another sentence or none, any other wasm trap, an emit refusal or any other outcome still
-  blocks, since a trap is also what a compiler defect looks like;
-* an `as!-trap: <line>` entry is for an `as!` miss, which traps with a bare `unreachable` and no
-  sentence by design. It allows only a `trap` whose message is the wasm `unreachable`, where line
-  `<line>` of the program (the cell key is its path) holds an `as!`, **and** the oracle traps on
-  the same program: CI writes the cells it traps on to `out/oracle-traps.txt` before the diff, and
-  `diff --oracle-traps <file>` reads them. A bare trap the oracle does not trap still blocks;
-* a `refused-wrong: <message prefix>` entry is for a clause-1 close made loud: the base ran and
-  printed a wrong answer, and the fix refuses the program. It allows only an emit or check refusal
-  whose message starts with the prefix, **and** only where the oracle ran the program and printed
-  other than the base: CI writes the oracle's stdout per listed key before the diff, and
-  `diff --oracle-out <file>` reads `key<TAB>file` lines, hashed as a recording hashes stdout. A
-  refusal of a program whose base printed the oracle's answer still blocks;
-* the cited id names a known case (`tests/cases/known/D<id>-<slug>.vl` or `D<id>-<slug>/entry.vl`), or lies
-  below the D20100 floor of ids that have no case file;
-* the entry is used. A listed key that did not move from `runs` to its listed outcome fails as
-  stale, so the list cannot rot. A key the base already has at that outcome is inert: the fix has
-  merged, and the entry waits for the fold without failing other PRs' diffs.
-
-An entry lives only in the PR that earns it, and the orchestrator clears the file at each fold.
-`diff` prints the accepted cells under "owed refusals accepted", and `--owed <file>` reads
-another list (the test's). Keep the `sweep` label on such a PR: removing it would turn the gate
-green the same way an admin merge does.
 
 A local proof against master looks like this:
 
