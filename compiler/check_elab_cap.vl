@@ -88,6 +88,7 @@ import {
   cwBindingOf,
   cwBindingWrittenValues,
   cwBoundInitOf,
+  cwCallArgsOf,
   cwCalleeDeclOf,
   cwCalleeRecvOf,
   cwDeclFieldFnWrites,
@@ -1003,17 +1004,68 @@ export function instSlotWriteNote(ix: i32, vt: i32, own: i32, slot: i32) {
   return instWriteSiteAdd(ix, true)
 }
 
-// Carries a round's writes to the bindings they reach: a write's receiver, argument `args[i]` of a
-// call from key `from[i]` whose callee writes parameter `params[i]` at key `to[i]`, and what either's
-// literal or initializer holds. A write at a key no call is to belongs to no call. True when one of
-// an unwritten collection, in the check or as `holds` says at its key, is new.
+// The calls of a round, by argument: parameter `params[i]` at key `to[i]` takes `args[i]` read at key
+// `from[i]`.
+type InstCallArgs = { params: i32[], args: i32[], from: i32[], to: i32[] }
+
+// `InstCallArgs` of `calls`, each call's pairs of caller and callee key, over the round's `n` keys. A
+// key no call is to is one of the function a call is to beside it, where `alike` finds their
+// bindings the same.
+function instCallArgsOf(
+  calls: {[i32]: i32[]},
+  n: i32,
+  alike: (a: i32, b: i32) => boolean,
+): InstCallArgs {
+  const cs: InstCallArgs = { params: [], args: [], from: [], to: [] }
+  const called: {[i32]: boolean} = Map()
+  for ix in calls.keys() {
+    for kd, j in calls[ix] ?? [] {
+      if j % 2 == 1 { called[kd] = true }
+    }
+  }
+  const uncalled: {[i32]: i32[]} = Map()
+  for k in elabKeyRows.keys() {
+    const r = elabKeyRows[k]
+    if r == null || k >= n || called.has(k) { continue }
+    const ks = uncalled[r.decl] ?? []
+    ks.push(k)
+    uncalled[r.decl] = ks
+  }
+  for ix in calls.keys() {
+    const as = cwCallArgsOf(ix)
+    const ks = calls[ix] ?? []
+    for kd, j in ks {
+      const r = if j % 2 == 1 { elabKeyRows[kd] } else { null }
+      const f = if r != null { nodeAt(r.decl) } else { null }
+      if r == null || !(f is FuncDecl) { continue }
+      const at = (uncalled[r.decl] ?? []).filter((k) => alike(k, kd))
+      at.push(kd)
+      for k in at {
+        for p, i in f.fnParams {
+          if i < as.length && as[i] >= 0 {
+            cs.params.push(p)
+            cs.args.push(as[i])
+            cs.from.push(ks[j - 1])
+            cs.to.push(k)
+          }
+        }
+      }
+    }
+  }
+  return cs
+}
+
+// Carries a round's writes to the bindings they reach: a write's receiver, the argument of a call
+// whose callee writes the parameter it fills, by name or through a function value (`instCallArgsOf`),
+// and what either's literal or initializer holds. A write at a key no call is to belongs to no call.
+// True when one of an unwritten collection, in the check or as `holds` says at its key, is new.
 export function instWritesTake(
-  params: i32[],
-  args: i32[],
-  from: i32[],
-  to: i32[],
+  calls: {[i32]: i32[]},
+  nKeys: i32,
+  alike: (a: i32, b: i32) => boolean,
   holds: (d: i32, k: i32) => boolean,
 ): boolean {
+  const { params, args, from, to } = instCallArgsOf(calls, nKeys, alike)
   const seen: {[i32]: i32[]} = Map()
   const ds: i32[] = []
   for ix in instWriteSites.keys() {
