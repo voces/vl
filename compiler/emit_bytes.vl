@@ -8,7 +8,6 @@ import { LazyKeyed, lazyKeyedCopy, lazyKeyedFresh } from "./ir_lazy_keyed"
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas, u8ListEq } from "./listutil"
 import {
-  ForIn,
   LetDecl,
   externGlobalCount,
   externGlobalLinkOfNode,
@@ -76,7 +75,6 @@ import {
   MF_COUNT,
   MF_FRAME,
   MF_SEQS,
-  MF_VALS,
   NSTRPUSH_FRAME,
   OPTRECV_FRAME,
   PKPUSH_FRAME,
@@ -325,7 +323,6 @@ const OP_REF_NULL = 0xd0
 const OP_REF_IS_NULL = 0xd1
 const OP_REF_EQ = 0xd3
 const OP_REF_AS_NON_NULL = 0xd4
-const OP_BR_ON_NULL = 0xd5
 const OP_BR_ON_NON_NULL = 0xd6
 // GC prefix (0xfb) + its sub-opcodes (the byte following the prefix).
 const GC_PREFIX = 0xfb
@@ -1095,13 +1092,6 @@ export function fbBrTable(table: i32[], dflt: i32) {
   wULEB(table.length)
   for t in table { wULEB(t) }
   wULEB(dflt)
-  return 0
-}
-// br_on_null / br_on_non_null: 0xd5/0xd6 <depth-uleb>. `br_on_null` branches on a null and
-// leaves the non-null ref otherwise; `br_on_non_null` branches carrying the non-null ref.
-export function fbBrOnNull(depth: i32) {
-  wU8(OP_BR_ON_NULL)
-  wULEB(depth)
   return 0
 }
 export function fbBrOnNonNull(depth: i32) {
@@ -4334,18 +4324,6 @@ export function sharedRecvSlotGet(slot: i32) {
 // The current op's map struct heap type / vals backing.
 export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 
-// After a mono-valued map's receiver ref of folded shape `mshape`: its `i32` vals backing.
-export function mapEntryValTail(mshape: i32): i32 {
-  cmSlot = mshape
-  fbStructGet(cmMapTy(), MF_VALS)
-  return 0
-}
-
-export function mapGetOrI32Tail() {
-  fbEnd()
-  return 0
-}
-
 // Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its
 // flavor-blind row's helper.
 export function mapOpTail(op: i32, shape: i32): i32 {
@@ -4496,66 +4474,6 @@ export function uBoxSinkToPair() {
 // both are chosen in docs/architecture/ir-closed/README.md.
 export const PARTIAL_UNROLL_COPIES = 4
 
-// A walk's break block, which every `break` out of it targets.
-export function forInBreakOpen(s: ForIn) {
-  fbBlock(64) // 0x02 block, void
-  fc.loopBrkDepth.push(fc.ctrlDepth)
-  fc.loopBrkLabel.push(s.fiLabel)
-  return 0
-}
-
-// The locals and types a `for`-in walk's unrolled copies read: the hoisted backing and `len`,
-// the cursor, the loop var, the backing's array type, whether an element is recovered non-null
-// (`ref.as_non_null`) as the rolled walk recovers it, whether a copy has a continue block, and
-// the `let` cursor each copy starts from (set by `forInCopiesHead`).
-export type ForInCopies = {
-  back: i32,
-  len: i32,
-  cursor: i32,
-  v: i32,
-  backTy: i32,
-  recover: boolean,
-  hasCont: boolean,
-  cur0: i32,
-}
-
-// The unrolled trips' loop up to the first copy: its exit while fewer than a trip's elements remain.
-export function forInCopiesHead(c: ForInCopies) {
-  const limSlot = strI32Slot()
-  fbLocalGet(c.len)
-  fbI32Const(PARTIAL_UNROLL_COPIES - 1)
-  fbI32Bin(107) // 0x6b i32.sub — `len` is never negative, so this cannot wrap
-  fbLocalSet(limSlot)
-  fbBlock(64)   // 0x02 block, void — the main loop's exit
-  fbLoop(64)    // 0x03 loop, void
-  fbLocalGet(c.cursor)
-  fbLocalGet(limSlot)
-  fbI32Bin(78)  // 0x4e i32.ge_s
-  fbBrIf(1)     // leave the main loop
-  c.cur0 = fc.emitLetCursor
-  return 0
-}
-
-// Copy `k` up to its body: the element at `cursor + k` bound, then its continue block if any.
-export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
-  fc.emitLetCursor = c.cur0
-  fbLocalGet(c.back)
-  fbLocalGet(c.cursor)
-  if k > 0 {
-    fbI32Const(k)
-    fbI32Bin(106) // 0x6a i32.add
-  }
-  fbArrayGet(c.backTy)
-  if c.recover { fbRefAsNonNull() }
-  fbLocalSet(c.v)
-  if c.hasCont {
-    fbBlock(64) // this copy's continue block
-    fc.loopContDepth.push(fc.ctrlDepth)
-    fc.loopContLabel.push(s.fiLabel)
-  }
-  return 0
-}
-
 // Writes the immediate `captureFoldedConsts` banked for folded const `gi`. A read before the
 // capture ran has no cell to fall back on, so it fails loudly.
 export function emitFoldedConstRead(gi: i32) {
@@ -4592,57 +4510,6 @@ export function emitPrintNullWord() {
   fbI32Const(108) // 'l'
   fbCall(2)
   fbCall(3)       // __print_str_flush__
-  return 0
-}
-
-// Before a `print` of a `string | null`: the `$out` block, then the `$null` block.
-export function printNulStrOpen(): i32 {
-  fbBlock(64) // $out
-  fbBlock(64) // $null
-  return 0
-}
-
-// After a `print` argument's nullable reference whose other arm has no printed form: the word
-// `null` where it is null, else `unreachable`.
-export function printNulRefNicheTail(): i32 {
-  fbRefIsNull()
-  fbIf(64)
-  emitPrintNullWord()
-  fbElse()
-  fbUnreachable()
-  fbEnd()
-  return 0
-}
-
-// Before a `print` of a `boolean | null`: the `$out`, `$null`, `$true` and `$false` blocks.
-export function printNulBoolOpen(): i32 {
-  fbBlock(64) // $out
-  fbBlock(64) // $null
-  fbBlock(64) // $true
-  fbBlock(64) // $false
-  return 0
-}
-
-// After a `print` argument's `boolean | null` niche: the `br_table` on it, then each arm's print,
-// all three leaving through `$out`.
-export function printNulBoolTail(): i32 {
-  wU8(14)   // 0x0e br_table
-  wULEB(3)  // three indexed targets, then the default
-  wULEB(0)  // 0 → $false (depth 0 from here)
-  wULEB(1)  // 1 → $true
-  wULEB(2)  // 2 → $null
-  wULEB(2)  // default → $null (unreachable: the niche is 0/1/2)
-  fbEnd()
-  fbI32Const(0)
-  fbCall(1) // __print_bool__ → "false"
-  fbBr(2)   // → $out
-  fbEnd()
-  fbI32Const(1)
-  fbCall(1) // __print_bool__ → "true"
-  fbBr(1)   // → $out
-  fbEnd()
-  emitPrintNullWord()
-  fbEnd()
   return 0
 }
 
@@ -5162,23 +5029,6 @@ export type PrintArm = "nulNone"
   | "bool"
   | "i32"
 
-// After a scalar `print` argument's value: the call of its host print import. Returns 0.
-export function printScalarTail(arm: PrintArm): i32 {
-  match arm {
-    "f32" => fbCall(gF32PrintIdx)
-    "f64" => fbCall(gF64PrintIdx)
-    "i64" => fbCall(4) // __print_i64__
-    "bool" => fbCall(1) // __print_bool__
-    "i32" => fbCall(0) // __print_i32__
-    "nulNone" | "nulRefNiche" | "boxNull" | "mapScalar" | "nulLitPin" | "nulAtom" | "atom" | "nulStr" | "nulBool" | "union" | "unrenderable" | "str" => {
-      return emitFail(
-        "emitProgram: internal: a print scalar tail for a non-scalar arm",
-      )
-    }
-  }
-  return 0
-}
-
 // The member a call `callIx` through a bundle parameter, or else a named holder
 // (`holderPickOf`), reads in frame `fnIx`: the record's heap, field `c<k>`, that closure's type and
 // its `$fnsig` key; `bpField` -1 for none.
@@ -5211,47 +5061,6 @@ export function emitForInMapResync(
   fbLocalSet(curL)
   fbEnd()      // end (if)
   return 0
-}
-
-// From arm `i` on, the length of the list a union-of-lists box in local `box` holds: a tag test
-// per arm, the last arm untested (a checked walk's box holds one of them).
-export function luForLenChain(box: i32, plan: LuForPlan, i: i32) {
-  const last = i + 1 >= plan.tags.length
-  if !last {
-    luForArmTest(box, plan.tags[i])
-    fbIf(127) // 0x7f: (result i32)
-  }
-  fbLocalGet(box)
-  boxPayloadAs(plan.heaps[i])
-  fbStructGet(plan.heaps[i], 1) // field 1: len
-  if last { return 0 }
-  fbElse()
-  luForLenChain(box, plan, i + 1)
-  fbEnd()
-  return 0
-}
-
-// Whether the box in local `box` carries tag `tag`.
-export function luForArmTest(box: i32, tag: i32) {
-  fbLocalGet(box)
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(tag)
-  fbI32Bin(70) // 0x46 i32.eq
-  return 0
-}
-
-// A per-arm `for` walk's arms: each list arm's tag and wrapper heap, then how its element enters
-// the element union (`eTags`: a box tag, -2 a stored box, -3 an atom widened by `eTexts`, -4 as
-// read), at the element union's rep `destKind`.
-export type LuForPlan = {
-  tags: i32[],
-  heaps: i32[],
-  eTags: i32[],
-  eBoxes: i32[],
-  eNul: boolean[],
-  eTexts: string[][],
-  eFrom: VKind[],
-  destKind: VKind,
 }
 
 // The wasm global index of the user global at `globalStmts` position `gi`. Imported globals
@@ -5392,43 +5201,6 @@ export function njConvert(from: i32, to: i32) {
   )
 }
 
-// Widen a `??`'s unboxed operand from its own atom kind to the RESULT's, for the case where a
-// wider default widened the whole expression (`i32 | null ?? 1.5` is an f64). Equal kinds emit
-// nothing; a pair with no conversion refuses loudly, the block type already being the
-// result's.
-export function coalWidenUnboxed(from: i32, to: i32) {
-  if from == to { return 0 }
-  if from == 0 {
-    if to == 4 {
-      fbF64ConvertI32S() // i32 -> f64
-      return 0
-    }
-    if to == 5 {
-      fbF32ConvertI32S() // i32 -> f32
-      return 0
-    }
-    if to == 3 {
-      fbI64ExtendI32S() // i32 -> i64
-      return 0
-    }
-  }
-  if from == 5 {
-    if to == 4 {
-      fbF64PromoteF32() // f32 -> f64
-      return 0
-    }
-  }
-  if from == 3 {
-    if to == 4 {
-      fbF64ConvertI64S() // i64 -> f64
-      return 0
-    }
-  }
-  return emitFail(
-    "emitProgram: `??` widens its operand to a result kind with no conversion",
-  )
-}
-
 // Print the scalar of value-atom kind `k` on the stack through its `__print_*__` import.
 export function emitPrintScalarSink(k: i32) {
   if k == 0 {
@@ -5539,4 +5311,3 @@ export function boxNullNewTag(tag: i32): i32 {
 
 // Whether map key kind `kk` is the string-keyed or value-keyed rep.
 export function mapKeyIsStr(kk: i32): boolean { return kk == MAP_KEY_STR }
-export function mapKeyIsVal(kk: i32): boolean { return kk >= MAP_KEY_VAL }
