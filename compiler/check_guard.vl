@@ -48,7 +48,20 @@ import {
 } from "./ast"
 import { memberCalleeFn, recvTyOf } from "./check_callee"
 import { identFnDeclOf } from "./check_scopes"
-import { TyNullable, TyUnion, TyVar, tyAt } from "./check_types"
+import {
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+} from "./check_types"
 import { i32ListIndexOf } from "./listutil"
 
 // The `is`-guard alternative rows (indices into `holeAlt*`) whose then-branch is currently
@@ -96,8 +109,10 @@ export function guardCallPlace(callIx: i32, wantThen: i32): i32 {
   if guardDecls.length == 0 || !(c is Call) || c.callFn < 0 { return -1 }
   const cf = nodeAt(c.callFn)
   let gi = -1
-  if cf is Member && guardRecvOpen(recvTyOf(cf.memObj)) {
-    // What the call runs is each instance's answer, so the guard of the spelled name stands for all.
+  const open = cf is Member && guardRecvOpen(recvTyOf(cf.memObj))
+  if cf is Member && open {
+    // What the call runs is each instance's answer, so the last guard of the spelled name stands
+    // for all, in the order its arguments are written.
     gi = guardNamed(cf.memProp)
   } else {
     const d = if cf is Member { memberCalleeFn(c.callFn, callIx) } else { identFnDeclOf(c.callFn) }
@@ -107,7 +122,7 @@ export function guardCallPlace(callIx: i32, wantThen: i32): i32 {
   const at = guardParamIdxs[gi]
   const off = if cf is Member { 1 } else { 0 }
   if cf is Member && at == 0 { return cf.memObj }
-  const args = guardArgsInOrder(c, guardDecls[gi], off)
+  const args = if open { c.callArgs } else { guardArgsInOrder(c, guardDecls[gi], off) }
   return if at - off < args.length { args[at - off] } else { -1 }
 }
 
@@ -128,14 +143,21 @@ function guardArgsInOrder(c: Call, decl: i32, off: i32): i32[] {
 function guardRecvOpen(ty: i32): boolean {
   if ty < 0 { return true }
   const t = tyAt(ty)
-  if t is TyNullable { return guardRecvOpen(t.nInner) }
-  if t is TyUnion {
-    for m in t.uMembers {
-      if guardRecvOpen(m) { return true }
+  match t {
+    TyVar => {
+      return true
     }
-    return false
+    TyNullable => {
+      return guardRecvOpen(t.nInner)
+    }
+    TyUnion => {
+      for m in t.uMembers {
+        if guardRecvOpen(m) { return true }
+      }
+    }
+    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyLit | TyNeg => {}
   }
-  return t is TyVar
+  return false
 }
 
 // The last guard registered under the declared name `name`, or -1.
