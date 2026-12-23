@@ -972,7 +972,7 @@ export function innerJoinsSettle(arms: i32[]) {
   let typed = false
   for a in arms {
     const j = cwPeel(a)
-    if j < 0 || !nodeIsValueJoin(j) { continue }
+    if j < 0 || !nodeIsValueJoin(j) || !joinHoldsRadix(j) { continue }
     if !typed && !joinTypedAmong(joinArmsLeaves(arms), false) { return }
     typed = true
     const pn = primNameOf(nodeTyOf(j))
@@ -980,6 +980,27 @@ export function innerJoinsSettle(arms: i32[]) {
       tplJoinSettle(j)
     }
   }
+}
+
+// Per join, whether a radix tree is among its values, and the arena epoch it was read at, so a nest
+// of joins is walked once.
+let radixJoinSum: {[i32]: i32[]} = Map()
+
+// Whether an arm of the join `j`, or of a join in it, is a radix tree.
+function joinHoldsRadix(j: i32): boolean {
+  const s = radixJoinSum.get(j) ?? null
+  if s != null && s[1] == arenaEpochNow() { return s[0] == 1 }
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTailP(j, ents, kinds, [], [])
+  let has = false
+  let i = 0
+  while i < ents.length && !has {
+    has = if kinds[i] == JT_JOIN { joinHoldsRadix(ents[i]) } else { kinds[i] == JT_LEAF && radixOpTree(ents[i]) }
+    i = i + 1
+  }
+  radixJoinSum[j] = [if has { 1 } else { 0 }, arenaEpochNow()]
+  return has
 }
 
 // `innerJoinsSettle` over the arms of the join at `ix`, its `else if` links among them.
@@ -1178,6 +1199,7 @@ function numLitJoinSpineSync(nodes: i32[], ends: i32[], kind: i32[], t: i32) {
 // Clears this module's tables (called from `initChecker`).
 export function numAdoptReset() {
   adoptSumReset()
+  radixJoinSum = Map()
   return litTreeTy = sparseNew(-1)
 }
 
