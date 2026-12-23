@@ -32,7 +32,7 @@ import {
   lamRetFreshRetype,
 } from "./check_inferred_return"
 import { nestedFnHoist } from "./check_fn_decl"
-import { settleOpenLetNames } from "./check_statements"
+import { settleNeverLoops, settleOpenLetNames } from "./check_statements"
 import {
   defaultInferredRet,
   isThenFaceTy,
@@ -905,13 +905,12 @@ import {
 } from "./check_fit_rules"
 import {
   arrDefPinHoleElem,
-  defaultOpenHoles,
+  defaultCallRow,
   flushOpenArgMaps,
   flushUnfixedReads,
   flushUninferred,
   objFieldHolesToI32,
   scWrReset,
-  tyHoldsOpenMap,
 } from "./check_narrow_flow"
 import {
   annotResolve,
@@ -5052,22 +5051,6 @@ function ckRootsSplit(rootIx: i32) {
   }
 }
 
-// Whether call `callNode` hands on a function that takes a map no use fixed.
-function callHandsOpenMapFn(callNode: i32): boolean {
-  const c = nodeAt(callNode)
-  if !(c is Call) { return false }
-  for a in c.callArgs {
-    const ty = nodeTyOf(a)
-    const t = if ty >= 0 { tyAt(ty) } else { null }
-    if t is TyFunc {
-      for p in t.fnParamTypes {
-        if tyHoldsOpenMap(p) { return true }
-      }
-    }
-  }
-  return false
-}
-
 // Settles what the check of `rootIx` left open, once every body it checked is in.
 function checkSettle(rootIx: i32): i32 {
   holeSetEarlyCallsJudge()
@@ -5094,6 +5077,7 @@ function checkSettle(rootIx: i32): i32 {
   settleHeldPins()
   settleOpenUnionRows()
   settleNeverIsTests()
+  settleNeverLoops()
   settleFractionCasts()
   settleOpenLetNames()
   flushDeferredRetFloors()
@@ -5103,16 +5087,12 @@ function checkSettle(rootIx: i32): i32 {
   // unbound below, and an open slot in a function's signature is that function's own.
   for sc in solvedCallsAll() {
     if ikGeneric(cwEnclosingFnOf(sc.callNode)) { continue }
-    // Each instance builds a bare map at its own reads, unless a passed function's signature is
-    // laid out at it.
-    const fnTakes = callHandsOpenMapFn(sc.callNode)
     let i = 0
     while i < sc.paramNames.length {
       const nm = sc.paramNames[i]
       for t in [sc.keyTys[i] ?? -1, sc.paramTys[i] ?? -1] {
         if t < 0 || allocEntryName(nm) || tyAt(t) is TyFunc { continue }
-        if tyAt(t) is TyMap && !fnTakes { continue }
-        defaultOpenHoles(t, 8, true)
+        defaultCallRow(t)
       }
       i = i + 1
     }

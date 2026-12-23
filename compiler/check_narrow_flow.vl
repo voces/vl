@@ -679,6 +679,7 @@ import {
   TY_I32,
   TY_NEVER,
   TY_NULL,
+  TY_STR,
   TY_VOID,
   Ty,
   TyArray,
@@ -1856,7 +1857,9 @@ export function settleOpenUnionRows() {
     }
     const chk = isPatTyIxOf(vacIsNode[i])
     const apart = chk >= 0 && !vac && tyTestApart(vacIsRow[i], chk)
-    vacArmsSettle(vacIsNode[i], vac || !apart)
+    if !(vac && rowSolvedApart(vacIsRow[i])) {
+      vacArmsSettle(vacIsNode[i], vac || !apart)
+    }
     i = i + 1
   }
   // Two arms' demands that need the collection apart, with no write outside an arm fixing it first.
@@ -1867,6 +1870,12 @@ export function settleOpenUnionRows() {
     k = k + 3
   }
   return 0
+}
+
+// Whether each instance or call of the frame that allocates `row` solves it apart, so the arms of a
+// test of it are each one's to decide.
+function rowSolvedApart(row: i32): boolean {
+  return instAllocPerBinding(row) || (instAllocCopies.get(row) ?? []).length > 0
 }
 
 // Settles vacuous test `test` and the arms its `if` deferred: when its row matches, the arm a
@@ -1891,13 +1900,29 @@ function vacArmsSettle(test: i32, matches: boolean) {
 // Give every open list element and map or set key or value `ty` holds, through records, lists,
 // map values, function results and `| null`, the unbound default (a read's key, for a key): no
 // write fixes it, so no value of it exists. With `apply` false, only whether a read reached one.
-export function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
+function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
+  return defaultOpenHolesAt(ty, depth, apply, openElemTy())
+}
+
+// The unbound default for argument or key type `ty` of a call: a map's open key is the string the
+// elaboration closes a hole's at (`elabHoleContainerClosed`), so both lay the map out alike.
+export function defaultCallRow(ty: i32) {
+  return defaultOpenHolesAt(ty, 8, true, TY_STR)
+}
+
+// `defaultOpenHoles` with `dk` the default of an open map key.
+function defaultOpenHolesAt(
+  ty: i32,
+  depth: i32,
+  apply: boolean,
+  dk: i32,
+): boolean {
   if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
       if !calleeWritePinCopy(c) && calleeWrittenElem(c) < 0 {
-        defaultOpenHoles(c, depth, true)
+        defaultOpenHolesAt(c, depth, true, dk)
       }
     }
   }
@@ -1905,10 +1930,10 @@ export function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   return match t {
     TyArray => {
       if !tyElemOpen(t) {
-        return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
+        return defaultOpenHolesAt(tyElemOf(t), depth - 1, apply, dk)
       }
       if calleeWriteSettles(ty, apply) {
-        return defaultOpenHoles(ty, depth - 1, apply)
+        return defaultOpenHolesAt(ty, depth - 1, apply, dk)
       }
       // A per-binding allocation's slot is each key's, read or not.
       const pb = instAllocPerBinding(ty)
@@ -1921,7 +1946,7 @@ export function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     }
     TyMap => {
       if (tyKeyOpen(t) || tyValOpen(t)) && calleeWriteSettles(ty, apply) {
-        return defaultOpenHoles(ty, depth - 1, apply)
+        return defaultOpenHolesAt(ty, depth - 1, apply, dk)
       }
       if tyKeyOpen(t) || tyValOpen(t) {
         const pb = instAllocPerBinding(ty)
@@ -1929,23 +1954,23 @@ export function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
         if apply && !openSlotsToVars(ty) {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
-            tyPinKey(t, if rk >= 0 { openKeyTyAt(rk) } else { openElemTy() })
+            tyPinKey(t, if rk >= 0 { openKeyTyAt(rk) } else { dk })
           }
           if tyValOpen(t) { tyPinVal(t, openElemTy()) }
           noteSettledRow(ty)
         }
       }
-      defaultOpenHoles(tyValOf(t), depth - 1, apply)
+      defaultOpenHolesAt(tyValOf(t), depth - 1, apply, dk)
     }
     TyObj => {
       let read = false
       for f in t.objFieldTypes {
-        if defaultOpenHoles(f, depth - 1, apply) { read = true }
+        if defaultOpenHolesAt(f, depth - 1, apply, dk) { read = true }
       }
       read
     }
-    TyNullable => defaultOpenHoles(t.nInner, depth - 1, apply)
-    TyFunc => defaultOpenHoles(t.fnRet, depth - 1, apply)
+    TyNullable => defaultOpenHolesAt(t.nInner, depth - 1, apply, dk)
+    TyFunc => defaultOpenHolesAt(t.fnRet, depth - 1, apply, dk)
     // A union or scalar holds no container a literal left open.
     TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
@@ -2339,7 +2364,7 @@ export function judgeHoleLinks() {
 
 // Whether `ty` holds a map with an open key or value, through a function's result, a `| null`,
 // a list element or a record field.
-export function tyHoldsOpenMap(ty: i32): boolean {
+function tyHoldsOpenMap(ty: i32): boolean {
   const path: i32[] = []
   return tyHoldsOpenMapIn(ty, path)
 }
