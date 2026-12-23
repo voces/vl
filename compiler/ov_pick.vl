@@ -1,14 +1,15 @@
 // `ov_pick.vl` — whether a function's instances are keyed by their pins' declared names: its body
-// holds a per-instance pick (`ovPickFns`), names a function whose instances are so keyed, or
+// holds a per-instance pick (`ovPickFnAdd`), names a function whose instances are so keyed, or
 // encloses one, so each instance reaches its own type's operator (functions.md T9.1).
 import {
   FuncDecl,
   Ident,
+  OvPickClosure,
   P,
   nodeAt,
-  ovPickBuiltAt,
-  ovPickClosed,
-  ovPickFns,
+  ovPickClosure,
+  ovPickClosureSet,
+  ovPickFnList,
 } from "./ast"
 import { recEnclosingFn } from "./check_fit_rules"
 import { cwIxReadCovered } from "./check_write_scan"
@@ -16,23 +17,20 @@ import { identDeclOf } from "./symbols"
 
 // Whether `decl`'s instances are keyed apart by their pins' declared names.
 export function ovPickOf(decl: i32): boolean {
-  const n = ovPickFns.keys().length
+  const n = ovPickFnList().length
   if n == 0 { return false }
-  if n != ovPickBuiltAt {
-    ovPickBuild()
-    ovPickBuiltAt = n
-  }
-  return ovPickClosed[decl] ?? false
+  if n != ovPickClosure().covers { ovPickClosureSet(ovPickBuild()) }
+  return ovPickClosure().fns[decl] ?? false
 }
 
 // Marks `d` and every function enclosing it, each newly marked one onto `work`.
-function ovPickMark(d: i32, work: i32[]) {
+function ovPickMark(d: i32, fns: {[i32]: boolean}, work: i32[]) {
   let f = d
   while f >= 0
     && f < P.nodes.length
     && nodeAt(f) is FuncDecl
-    && !(ovPickClosed[f] ?? false) {
-    ovPickClosed[f] = true
+    && !(fns[f] ?? false) {
+    fns[f] = true
     work.push(f)
     f = ovPickEncl(f)
   }
@@ -41,8 +39,8 @@ function ovPickMark(d: i32, work: i32[]) {
 
 // Builds the closure: each picking function, its enclosers, and every function whose body names
 // a marked function (a call, an alias, a value handed on). One scan of the names, then a worklist.
-function ovPickBuild() {
-  ovPickClosed = Map()
+function ovPickBuild(): OvPickClosure {
+  const fns: {[i32]: boolean} = Map()
   const users: {[i32]: i32[]} = Map()
   let ix = 0
   while ix < P.nodes.length {
@@ -58,15 +56,14 @@ function ovPickBuild() {
     ix = ix + 1
   }
   const work: i32[] = []
-  for d in ovPickFns.keys() {
-    if ovPickFns[d] ?? false { ovPickMark(d, work) }
-  }
+  const picking = ovPickFnList()
+  for d in picking { ovPickMark(d, fns, work) }
   let i = 0
   while i < work.length {
-    for f in users[work[i]] ?? [] { ovPickMark(f, work) }
+    for f in users[work[i]] ?? [] { ovPickMark(f, fns, work) }
     i = i + 1
   }
-  return 0
+  return { covers: picking.length, fns: fns }
 }
 
 // The function enclosing node `x`, or -1: a node the write-scan index does not cover (one minted
