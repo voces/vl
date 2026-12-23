@@ -56,25 +56,7 @@ import {
   nodeAt,
   nodeChildren,
   tailValueLeaves,
-  tokCol,
-  tokLine,
 } from "./ast"
-import {
-  nodeLastTok,
-  nodeSpanEndTok,
-  nodeStartTok,
-  tokFirstLineEndCol,
-} from "./fmt_util"
-import {
-  isvalCol,
-  isvalEnd,
-  isvalLine,
-  isvalLit,
-  isvalMsg,
-  isvalName,
-  isvalTok,
-  isvalType,
-} from "./check_state"
 import { i32ListAt, strListHas, strListIndexOf } from "./listutil"
 import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { ctnLitBindPopTo, ctnLitBindReset } from "./check_ctn_lit_bind"
@@ -104,6 +86,7 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
+import { findingAdd, findingNewTok, isTestRows } from "./check_findings"
 import { demangleName } from "./check_suggest"
 import { fnDeclIx } from "./check_write_scan"
 import {
@@ -184,33 +167,7 @@ let fnLitBindName: string[] = []
 
 let fnLitBindDecl: i32[] = []
 
-// The token a node-anchored FINDING starts at: the node's first token, else its last, since a
-// node minted after parsing owns no start. `-1` when it has neither, which drops the finding
-// rather than placing it where the author wrote nothing. The raise family's
-// `tErrPushNodeSpan` takes the same two rungs, for the same reason.
-export function findingStartTok(ix: i32) {
-  const first = nodeStartTok(ix)
-  if first >= 0 { return first }
-  return nodeLastTok(ix)
-}
-
-// That finding's 0-based exclusive end column: the node's last token on the start line, so the
-// span covers the construct the message names. Degrades to `tk`'s own end.
-export function findingEndCol(ix: i32, tk: i32) {
-  const end = nodeSpanEndTok(ix)
-  if end >= 0 { return tokFirstLineEndCol(end) }
-  return tokFirstLineEndCol(tk)
-}
-
-export function isvalReset() {
-  isvalLine = []
-  isvalCol = []
-  isvalEnd = []
-  isvalTok = []
-  isvalName = []
-  isvalType = []
-  isvalLit = []
-  isvalMsg = []
+export function bindTablesReset() {
   collBindDepth = []
   collBindName = []
   objLitBindDepth = []
@@ -1165,29 +1122,26 @@ export function fnRetCollapsed(fnIx: i32) {
   return false
 }
 
-// Record the finding at an `is <literal>` whose operand's declared type collapsed.
-// `ix` is the `IsExpr` node; `name` the operand binding; `objTy` its (collapsed) type;
-// `lit` the tested spelling exactly as the author wrote it.
+// Record the finding at an `is <literal>` whose operand's declared type collapsed: a subsumed
+// literal arm collapses, so `string | "err"` is the type `string` and an `is "err"` on it compares
+// against ordinary data. `ix` is the `IsExpr` node; `name` the operand binding; `objTy` its
+// (collapsed) type; `lit` the tested spelling exactly as the author wrote it.
 function recordCollapsedIs(ix: i32, name: string, objTy: i32, lit: string) {
-  const tk = findingStartTok(ix)
+  const tk = findingNewTok(isTestRows(), ix)
   if tk < 0 { return 0 }
-  const t = tk
-  // An exact repeat (same anchor) is the re-check of one node, not a second finding — the
-  // de-duplication `recordDeadCoalesce` and `tErrCoded` both apply.
-  let i = 0
-  while i < isvalTok.length {
-    if isvalTok[i] == tk { return 0 }
-    i = i + 1
-  }
-  isvalLine.push(tokLine(t))
-  isvalCol.push(tokCol(t))
-  isvalEnd.push(findingEndCol(ix, tk))
-  isvalTok.push(tk)
-  isvalName.push(demangleName(name))
-  // User-facing (the finding's message quotes it) — the user render, not the raw one.
-  isvalType.push(tyToStrUser(objTy))
-  isvalLit.push(lit)
-  isvalMsg.push("")
+  findingAdd(
+    isTestRows(),
+    ix,
+    tk,
+    "collapsed-arm-value-test",
+    "`"
+      + demangleName(name)
+      + "` is `"
+      + tyToStrUser(objTy)
+      + "` — `is "
+      + lit
+      + "` is a value test (`==`) and cannot tell a failure from data; give the failure a distinguishable arm (`| null` or a struct)",
+  )
   return 0
 }
 
