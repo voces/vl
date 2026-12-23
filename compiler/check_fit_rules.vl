@@ -576,6 +576,7 @@ import {
   tyIsNulI32BackedListInner,
   tyIsPrimIx,
   tyIsPrimNamed,
+  tyIxIsFunc,
   tyIxIsView,
   tyKeyOf,
   tyKeyOpen,
@@ -742,7 +743,7 @@ import {
 } from "./const_exact"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok, nodePos } from "./fmt_util"
-import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import { i32ListHas, i32PairsHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nameIsBareIdent, nameIsQuotedLeaf } from "./tyname"
 import {
@@ -8482,7 +8483,7 @@ function listWidenMap(
   if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
   if listElemWidens(tyKeyOf(s), tyKeyOf(d))
     || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
-    || mapValueConverts(tyValOf(s), tyValOf(d), 8)
+    || mapValueConverts(tyValOf(s), tyValOf(d), [])
     || mapElemWidens(tyValOf(s), tyValOf(d)) {
     return listWidenClaim(x, src, dst)
   }
@@ -8491,21 +8492,29 @@ function listWidenMap(
 
 // Whether map value `sv` is stored apart from `dv` though both are references: a list whose own
 // element differs, a function beside `null`, or a record holding either. The view has no copy.
-function mapValueConverts(sv: i32, dv: i32, depth: i32): boolean {
+function mapValueConverts(sv: i32, dv: i32, seen: i32[]): boolean {
   const dn = nonNullTy(dv)
-  if sv < 0 || dn < 0 || sv == dv || depth <= 0 { return false }
+  if sv < 0 || dn < 0 || sv == dv || i32PairsHas(seen, sv, dv) { return false }
+  seen.push(sv)
+  seen.push(dv)
   const s = tyAt(nonNullTy(sv))
-  if s is TyFunc { return !tyAdmitsNull(sv) && tyAdmitsNull(dv) }
-  const d = tyAt(dn)
-  if s is TyArray && d is TyArray {
-    return listElemDiffers(tyElemOf(s), tyElemOf(d))
-      || mapValueConverts(tyElemOf(s), tyElemOf(d), depth - 1)
+  if s is TyObj { return mapRecordConverts(s, dn, seen) }
+  if s is TyArray {
+    const d = tyAt(dn)
+    return d is TyArray
+      && (listElemDiffers(tyElemOf(s), tyElemOf(d))
+      || mapValueConverts(tyElemOf(s), tyElemOf(d), seen))
   }
-  if s is TyObj && d is TyObj {
-    for nm, i in d.objFieldNames {
-      if mapValueConverts(objFieldType(s, nm), d.objFieldTypes[i], depth - 1) {
-        return true
-      }
+  return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
+}
+
+// `mapValueConverts` for a record value, by the fields `dv` declares.
+function mapRecordConverts(s: TyObj, dv: i32, seen: i32[]): boolean {
+  const d = tyAt(dv)
+  if !(d is TyObj) { return false }
+  for nm, i in d.objFieldNames {
+    if mapValueConverts(objFieldType(s, nm), d.objFieldTypes[i], seen) {
+      return true
     }
   }
   return false
@@ -9804,7 +9813,7 @@ function objShapeReadonlyFixErr(
     }
   } else if isMap
     && hint != ""
-    && !mapValueConverts(tyMapValOf(sT), tyMapValOf(dT), 8) {
+    && !mapValueConverts(tyMapValOf(sT), tyMapValOf(dT), []) {
     const own = tyToStr(dT)
     fix = " Declare it `readonly "
       + own
