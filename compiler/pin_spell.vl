@@ -388,56 +388,64 @@ export function monoPinOwnTvAtRep(
 // The type a pin over closed type `ty` denotes once its rep collapses, as `monoAnnPinName` and the
 // canon spelling collapse a name: a newtype brand is its base, a `readonly` list the list, a
 // `Set<K>` the map `{[K]: boolean}`, a union of numeric literals its base scalar, at every depth.
-// `ty` itself where nothing collapses.
-export function monoAnnPinTy(ty: i32): i32 { return monoAnnPinTyAt(ty, 0) }
+// `ty` itself where nothing collapses; a recursive type is kept where it meets itself.
+export function monoAnnPinTy(ty: i32): i32 {
+  const memo: {[i32]: i32} = Map()
+  return monoAnnPinTyAt(ty, memo)
+}
 
-function monoAnnPinTyAt(ty: i32, depth: i32): i32 {
-  if ty < 0 || ty >= T.tys.length || depth > 64 { return ty }
+// `monoAnnPinTy` with `memo` the answer for each record and union walked, itself while inside it.
+function monoAnnPinTyAt(ty: i32, memo: {[i32]: i32}): i32 {
+  if ty < 0 || ty >= T.tys.length { return ty }
+  const had = memo[ty] ?? -1
+  if had >= 0 { return had }
   const b = nomErasedTyIx(ty)
-  if b != ty { return monoAnnPinTyAt(b, depth + 1) }
+  if b != ty { return monoAnnPinTyAt(b, memo) }
   const t = tyAt(ty)
   match t {
     TyArray => {
-      const e = monoAnnPinTyAt(tyElemOf(t), depth + 1)
+      const e = monoAnnPinTyAt(tyElemOf(t), memo)
       if e == tyElemOf(t) && t.aRead == 0 { return ty }
       return mkArrayTy(e)
     }
     TyNullable => {
-      const inner = monoAnnPinTyAt(t.nInner, depth + 1)
+      const inner = monoAnnPinTyAt(t.nInner, memo)
       if inner == t.nInner { return ty }
       return mkNullableTy(inner)
     }
     TyMap => {
-      const k = monoAnnPinTyAt(tyKeyOf(t), depth + 1)
+      const k = monoAnnPinTyAt(tyKeyOf(t), memo)
       if t.mSet != 0 { return mkMapTy(k, TY_BOOL, 0) }
-      const v = monoAnnPinTyAt(tyValOf(t), depth + 1)
+      const v = monoAnnPinTyAt(tyValOf(t), memo)
       if k == tyKeyOf(t) && v == tyValOf(t) { return ty }
       return mkMapTy(k, v, 0)
     }
     TyObj => {
+      memo[ty] = ty
       const fs: i32[] = []
       let changed = false
       for f in t.objFieldTypes {
-        const c = monoAnnPinTyAt(f, depth + 1)
+        const c = monoAnnPinTyAt(f, memo)
         if c != f { changed = true }
         fs.push(c)
       }
-      if changed { return mkObjTy(t.objFieldNames, fs) }
+      if changed { memo[ty] = mkObjTy(t.objFieldNames, fs) }
     }
     TyUnion => {
       if numLitUnionBaseName(ty) != "" { return numLitUnionBaseTy(ty) }
+      memo[ty] = ty
       const ms: i32[] = []
       let changed = false
       for m in t.uMembers {
-        const c = monoAnnPinTyAt(m, depth + 1)
+        const c = monoAnnPinTyAt(m, memo)
         if c != m { changed = true }
         ms.push(c)
       }
-      if changed { return mkUnionTy(ms) }
+      if changed { memo[ty] = mkUnionTy(ms) }
     }
     TyPrim | TyLit | TyFunc | TyErr | TyVar | TyNeg => {}
   }
-  return ty
+  return memo[ty] ?? ty
 }
 
 // The type closed argument type `t` pins at (`monoArgTyName`'s first rung; `rec` where it is

@@ -12741,18 +12741,28 @@ function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   if a < 0 { return -1 }
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
+  // A binding that puts this call inside its own shape (`f(g(x), g)` at `x := g(x)`) never closes.
+  if i32ListHas(shapeRowsOpen, row) {
+    joinCutHits = joinCutHits + 1
+    substSeenAt(0)
+    return -1
+  }
+  shapeRowsOpen.push(row)
   const m = if tyHasTyVar(a) { substTyDeep(a, bNames, bTys) } else { a }
   // Only a shape the binding closes on is the call's at that binding. An arrow the binding moves
   // only at the frame's allocations is the same variable: the template is the call's copy there.
-  if m < 0
+  const still = m < 0
     || (m == a || shapeAtNonAllocs(a, bNames, bTys) == a) && mb < 0
-    || !tyEqSameHoles(substTyDeep(m, bNames, bTys), m) {
-    return -1
-  }
+    || !tyEqSameHoles(substTyDeep(m, bNames, bTys), m)
+  shapeRowsOpen.pop()
+  if still { return -1 }
   const out = rebaseDerivedHole(row, if mb >= 0 { mb } else { hdBase[row] }, m)
   hdSiteNote(out, hdSiteOf(row))
   return out
 }
+
+// The rows `holeCallShapeMoved` is substituting the shape of, innermost last.
+let shapeRowsOpen: i32[] = []
 
 // Arrow `a` under the bindings other than allocation entries (`$al.`); -1 when the bindings hold
 // no allocation entry.
@@ -17222,6 +17232,7 @@ export function checkRelateCoreStateReset() {
   njNoFieldwise = false
   svClosedMemo = Map()
   joinTermsOpen = []
+  shapeRowsOpen = []
   joinCutHits = 0
   armSetRowsMemo = Map()
   armSetRowsByField = Map()
