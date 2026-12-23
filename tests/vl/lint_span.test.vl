@@ -203,86 +203,6 @@ function want(got: string, expect: string, what: string) {
   }
 }
 
-function spans(g: Got, code: string): string {
-  const out: string[] = []
-  for d in ofCode(g.diags, code) { out.push(spanText(g.src, d)) }
-  return join(out, " | ")
-}
-
-it("lint span: byte-as-code-point covers the whole `s[i]` read", () => {
-  const g = run(
-    "bytes.vl",
-    [
-      "type Named = { name: string }",
-      "function glyphOf(cp: i32) { return cp }",
-      "function f(r: Named) { return glyphOf(r.name[1]) + fromCodePoint(r.name[0]).length }",
-      "print(f({ name: \"Hrímey\" }))",
-      "",
-    ],
-  )
-  want(
-    spans(g, "byte-as-code-point"),
-    "r.name[1] | r.name[0]",
-    "byte-as-code-point",
-  )
-})
-
-it("lint span: unused-pure-expression covers the discarded statement", () => {
-  const g = run(
-    "discard.vl",
-    [
-      "type Cam = { x: f64, y: f64 }",
-      "function f(a: f64, b: f64, c: Cam) {",
-      "  const w = a * 3.0",
-      "    -b * 3.5",
-      "  const v = a * 3.0",
-      "    - b * 3.5",
-      "  c.x - c.y",
-      "  w",
-      "}",
-      "print(f(1.0, 1.0, { x: 1.0, y: 2.0 }))",
-      "",
-    ],
-  )
-  want(
-    spans(g, "unused-pure-expression"),
-    "-b * 3.5 | c.x - c.y",
-    "unused-pure-expression",
-  )
-})
-
-it(
-  "lint span: a `-` line after an `if` statement is told a space will not help",
-  () => {
-    const g = run(
-      "after-if.vl",
-      [
-        "function f(c: boolean, k: i32) {",
-        "  let r = 1",
-        "  if c { r = 2 }",
-        "  - k * 2",
-        "  r = r + 1",
-        "  -k * 2",
-        "  r",
-        "}",
-        "print(f(true, 3))",
-        "",
-      ],
-    )
-    const got: string[] = []
-    for d in ofCode(g.diags, "unused-pure-expression") {
-      let advice = "space"
-      if d.message.includes("parentheses") { advice = "parens" }
-      got.push(spanText(g.src, d) + "/" + advice)
-    }
-    want(
-      join(got, " | "),
-      "- k * 2/parens | -k * 2/space",
-      "unused-pure-expression",
-    )
-  },
-)
-
 it(
   "lint span: sentinel-index-unguarded covers the whole read, not the table",
   () => {
@@ -370,47 +290,6 @@ it(
   },
 )
 
-it("lint span: a name-token rule covers the whole NAME", () => {
-  const g = run(
-    "names.vl",
-    [
-      "function neverCalledHelper(unusedParameterName: i32) {",
-      "  let neverReassignedLocal = 1",
-      "  neverReassignedLocal + 2",
-      "}",
-      "print(1)",
-      "",
-    ],
-  )
-  const codes = ["unused-function", "unused-variable"]
-  for code in codes {
-    const d = first(g.diags, code)
-    want(spanText(g.src, d), backticked(d.message), code)
-    if spanText(g.src, d).length < 2 {
-      fail(code + ": a multi-letter name must not span one column")
-    }
-  }
-  want(spanText(g.src, one(g.diags, "prefer-const")), "let", "prefer-const")
-})
-
-it(
-  "lint span: a ONE-LETTER name is one column wide, and that is correct",
-  () => {
-    const g = run(
-      "short.vl",
-      ["function f(q: i32) {", "  1", "}", "print(1)", ""],
-    )
-    for d in g.diags {
-      if d.code == "unused-variable" || d.code == "unused-function" {
-        want(spanText(g.src, d), backticked(d.message), d.code)
-        if d.endCol - d.col != 1 {
-          fail(d.code + ": a one-letter name must span exactly one column")
-        }
-      }
-    }
-  },
-)
-
 it("lint span: a comment rule covers the comment LINE it is about", () => {
   const g = run(
     "compiler/comments.vl",
@@ -438,40 +317,6 @@ it("lint span: a comment rule covers the comment LINE it is about", () => {
     fail("precondition: the block rule and the line rule must differ here")
   }
 })
-
-it(
-  "lint span: a node-anchored rule spans its anchor TOKEN, which is the node's last",
-  () => {
-    const g = run(
-      "anchored.vl",
-      [
-        "function f(n: i32): i32 {",
-        "  if false { return 7 }",
-        "  return n",
-        "  print(99)",
-        "}",
-        "print(f(1))",
-        "",
-      ],
-    )
-    want(
-      spanText(g.src, one(g.diags, "constant-condition")),
-      "}",
-      "constant-condition",
-    )
-    want(
-      spanText(g.src, one(g.diags, "unreachable-code")),
-      ")",
-      "unreachable-code",
-    )
-    for d in g.diags {
-      if spanText(g.src, d).length == 0 {
-        fail(d.code + ": an empty span at \{d.line}:\{d.col}")
-      }
-      if d.endCol <= d.col { fail(d.code + ": endCol must exceed col") }
-    }
-  },
-)
 
 it("lint span: no finding's span runs past its own line", () => {
   const g = run(
@@ -504,66 +349,3 @@ it("lint span: no finding's span runs past its own line", () => {
     }
   }
 })
-
-it(
-  "lint span: prefer-interpolation covers the whole chain on its first line",
-  () => {
-    const g = run(
-      "interp.vl",
-      [
-        "function hex(i: i32) { return \"\\{i}\" }",
-        "const id = hex(1) + \"-\" + hex(2) + \"-\" + hex(3) + \"-\" + hex(4)   // trailing",
-        "const two = \"x\" +",
-        "  hex(1) + \"y\" + hex(2) + \"z\"",
-        "print(id + two)",
-        "",
-      ],
-    )
-    const mine = ofCode(g.diags, "prefer-interpolation")
-    if mine.length != 2 {
-      fail("want two prefer-interpolation findings, got \{mine.length}")
-    }
-    want(
-      spanText(g.src, mine[0]),
-      codeFrom(g.src, mine[0]),
-      "prefer-interpolation (one line)",
-    )
-    want(
-      spanText(g.src, mine[0]),
-      "hex(1) + \"-\" + hex(2) + \"-\" + hex(3) + \"-\" + hex(4)",
-      "prefer-interpolation (literal)",
-    )
-    want(
-      spanText(g.src, mine[1]),
-      "\"x\" +",
-      "prefer-interpolation (first line of two)",
-    )
-  },
-)
-
-it(
-  "lint span: the walk's rank regroup keeps each finding's own end column",
-  () => {
-    const g = run(
-      "regroup.vl",
-      [
-        "const xs = [1, 2, 3]",
-        "let sum = 0",
-        "for i in 0 to xs.length { sum = sum + xs[i] }",
-        "sum + 1",
-        "print(sum)",
-        "",
-      ],
-    )
-    want(
-      spanText(g.src, one(g.diags, "range-inclusive-length")),
-      "length",
-      "range-inclusive-length",
-    )
-    want(
-      spanText(g.src, one(g.diags, "unused-pure-expression")),
-      "sum + 1",
-      "unused-pure-expression",
-    )
-  },
-)

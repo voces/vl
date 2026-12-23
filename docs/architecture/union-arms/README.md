@@ -86,7 +86,9 @@ The rung a boxing site or a narrowed read takes is a function of the union's rep
    holds only under the rule's wider arm. The IR builder decides it once per value
    (`unionRetagged`), wherever the value is first converted or delivered at a closed union type:
    the source is the delivered node's checked type, the destination the delivery's declared type,
-   and a type with a hole or type variable decides nothing. The retag is an `RDeliver` node
+   and a type with a hole or type variable decides nothing. Where the checker recorded a box
+   union at the value, that union is the destination, unless it is the source's own: then the
+   delivery's declared type decides (`unionBankRetagOf`). The retag is an `RDeliver` node
    whose operation is a `DRebox`,
    lowered by `boxRetagPairs`.
 

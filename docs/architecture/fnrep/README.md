@@ -47,7 +47,8 @@ lowered:
    its function type and keeps its `| null` (`compiler/ir_fnrep.vl:slotLeafMint`): a Tag stores
    the id in the `i32 | null` box, registered where the reach walk meets a closed `F | null`
    (`compiler/nul_fn_test.vl:nulFnIdTyNoted`, through `collectTyReachRegisterGo`), and the re-type
-   refuses a Tag when the walk met none. Its
+   refuses a Tag when the walk met none. A box plan taken from a box's rep
+   (`compiler/ir_build.vl:boxPlanInRep`) answers that box's `i32`, whichever type named the rep. Its
    `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`),
    by its decided rep's discipline (`compiler/ir_build.vl:nulTestAt`).
 4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
