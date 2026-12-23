@@ -1976,8 +1976,8 @@ export class Interp {
       arms = rs && rs.k === "union" ? this.unionArms(rs, env) : [];
     } catch { return v; }
     const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
-    // A radix tree is read as a delivery there reads it (T2.3).
-    if (v.radix && !v.lone && !(v.negLone && v.radix === 64) && has("i32") && has("i64")) {
+    // A radix constant is read as a delivery there reads it (T2.3).
+    if (v.radix && !((v.lone || v.negLone) && v.radix === 64) && has("i32") && has("i64")) {
       v = radixDecimal(v);
       if (!litHolds(v, "i64")) return has("f64") ? toKind(v, "f64") : v;
     }
@@ -2614,8 +2614,7 @@ export class Interp {
   hoist(body: Stmt[], env: Env) {
     if (!t25Done.has(body) && body.some((s) => s.k === "let" && !s.ty)) {
       const r = this.t25Resolver(env);
-      const ret = this.retTy(env);
-      const got = useJoin(body, r, ret && !mentionsParam(ret, env) ? ret : null);
+      const got = useJoin(body, r);
       for (const s of body) if (s.k === "let") { const k = got.get(s); if (k) t25Ty.set(s, k); else t25Ty.delete(s); }
       // A body whose answer read a hole argument's run-time type is read again at the next call.
       if (!r.dynamic) { t25Done.add(body); t25Stats.cached++; } else t25Stats.dynamic++;
@@ -3436,7 +3435,7 @@ export class Interp {
           const ks = new Set<string>();
           for (const it of e.items) {
             if (it.k === "spread" || isConstTree(it)) continue;
-            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : "?"); } catch { ks.add("?"); }
+            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : this.staticKind(it, env) ?? "?"); } catch { ks.add("?"); }
           }
           if (ks.size === 1 && !ks.has("?")) typedK = [...ks][0];
           if (elOne && (typedK === elOne || (typedK !== "f32" && typedK !== "f64"))) typedK = null;
@@ -3450,7 +3449,9 @@ export class Interp {
             // constants a join adopts (E15.2).
             out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
-            let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            // A radix tree computes at the typed elements' one integer type (T2.3).
+            const intK = (typedK === "i32" || typedK === "i64") && isConstTree(it) && treeHas(it, "radix") ? typedK : null;
+            let v = this.litSetAtFloat(this.eval(it, env, intK ? { k: "name", name: intK, args: [] } : el), it, el, env);
             // A float literal takes the join's number too (T3.6): `[0.1, x32()]` lands 0.1 at f32.
             if (typedK && v instanceof Lit && (v.i !== null || v.f !== null) && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);

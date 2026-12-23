@@ -49,9 +49,9 @@ export function treeKind(e: Expr): "int" | "float" | null {
   }
 }
 
-// The types the pass settles, by `let` statement, for the lets written directly in `body`, whose
-// function returns `ret`; only a type other than the literal's default is reported.
-export function useJoin(body: Stmt[], r: T25Resolver, ret: Ty | null): Map<Stmt, string> {
+// The types the pass settles, by `let` statement, for the lets written directly in `body`; only a
+// type other than the literal's default is reported.
+export function useJoin(body: Stmt[], r: T25Resolver): Map<Stmt, string> {
   const cands: Cand[] = [];
   const own = new Set<Stmt>(body.filter((s) => s.k === "let"));
   const scopes: Scope[] = [new Map()];
@@ -69,7 +69,7 @@ export function useJoin(body: Stmt[], r: T25Resolver, ret: Ty | null): Map<Stmt,
     else if (x.k === "call" && x.f.k === "id" && INTRINSIC.has(x.f.name) && look(x.f.name) === undefined) for (const a of x.args) carried(a.e, out);
     return out;
   };
-  const rets: (Ty | null)[] = [ret];
+  const rets: (Ty | null)[] = [null];
 
   const paramAt = (e: Extract<Expr, { k: "call" }>, i: number, name: string | null): Ty | null => {
     if (e.f.k === "id") {

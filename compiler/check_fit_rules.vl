@@ -325,7 +325,8 @@ import {
   numPairOpTy,
   innerJoinsSettle,
   radixTreeHeld,
-  joinTypedMembers,
+  JOIN_I32,
+  joinIntsOf,
   radixLeavesAtFloat,
   radixTreeAtFloatMember,
   tailParensSync,
@@ -351,6 +352,7 @@ import {
   lbiKeptDeclUnread,
   readsLitConst,
   zeroDivisorNodes,
+  cexRadixTree,
   radixOpTree,
 } from "./check_num_lit_state"
 import {
@@ -1609,6 +1611,11 @@ function radixLitAdoptElems(e: ArrayLit, dstTy: i32) {
     // A bare literal element is pinned by the element-wise delivery, but not at a union element,
     // whose literal member is the 64-bit place (`dstIntWidth`).
     const atUnion = unionPlace(tyElemOf(d))
+    if atUnion
+      && radixCtxWidth(tyElemOf(d)) == 64
+      && radixJoinAt32(e.arrElems) {
+      return 0
+    }
     let i = 0
     while i < e.arrElems.length {
       const el = e.arrElems[i]
@@ -1708,14 +1715,17 @@ function litLeavesOnly(leaves: i32[]): boolean {
   return true
 }
 
-// Whether every typed tail among `leaves` is an `i32`, which the join's literals take before the
-// join meets its destination (T3.6).
-function radixJoinAt32(leaves: i32[]): boolean {
-  const typed = joinTypedMembers(leaves)
-  for t in typed {
-    if t != TY_I32 { return false }
+// Whether the joined `vals` are typed `i32` before they meet a destination (`JOIN_I32`); each radix
+// tree among them is then folded to its `i32` pattern.
+function radixJoinAt32(vals: i32[]): boolean {
+  if joinIntsOf(vals) != JOIN_I32 { return false }
+  for v in vals {
+    if radixOpTree(v) && nodeTyOf(v) == TY_I32 {
+      const w = cexEvalWide(v, 32, false)
+      if cexOk(w) { cexRewrite(v, w) }
+    }
   }
-  return typed.length > 0
+  return true
 }
 
 // Whether a tail among `leaves` is a value of a 32-bit integer type, not an integer literal, an
@@ -1755,7 +1765,6 @@ export function radixLitAdoptPeer(
   exprIx: i32,
   peerTy: i32,
   whole: boolean,
-  eq: boolean,
 ): i32 {
   const pn = primNameOf(nonNullTy(peerTy))
   if (pn == "f64" || pn == "f32") && litTreeOps(exprIx) >= 1 {
@@ -1777,16 +1786,33 @@ export function radixLitAdoptPeer(
       return TY_I64
     }
   }
-  // An equality beside both integers reads a tree as the value a delivery there stores (T2.3).
-  if whole
-    && eq
-    && radixIntValueCtx(peerTy)
-    && radixOpTree(exprIx)
-    && radixTreeHeld(exprIx, peerTy) {
-    return litTreeAdoptDst(exprIx, peerTy)
+  // Beside both integers a `whole` operand is the value a delivery there stores (T2.3); any other
+  // meets each member at that member's width.
+  if radixIntValueCtx(peerTy) && cexRadixTree(exprIx) {
+    if whole {
+      if !radixTreeHeld(exprIx, peerTy) { return -1 }
+      return radixAtBothInts(exprIx, peerTy)
+    }
+    if radixOpTree(exprIx)
+      && nodeTyOf(exprIx) == TY_I32
+      && cexFloatMemberAt(cexOfLexeme("0"), peerTy) < 0 {
+      const lo = cexEvalWide(exprIx, 32, false)
+      const hi = cexEvalWide(exprIx, 64, false)
+      if cexOk(lo) && cexOk(hi) {
+        cexRewrite(exprIx, lo)
+        cexI64LexNote(exprIx, hi)
+        return TY_I32
+      }
+    }
   }
   if dstIntWidth(peerTy, 3) != 64 { return -1 }
   return if radixLitAdoptDst(exprIx, peerTy) == 1 { TY_I64 } else { -1 }
+}
+
+// Reads radix literal or tree `ix` at `t`, a union with both integers: the type it takes, or -1.
+function radixAtBothInts(ix: i32, t: i32): i32 {
+  if radixOpTree(ix) { return litTreeAdoptDst(ix, t) }
+  return if radixLitAdoptDst(ix, t) == 1 { TY_I64 } else { -1 }
 }
 
 // The type on the right of an `is` / `!is` test, and of a `match` type pattern, which
