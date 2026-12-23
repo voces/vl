@@ -478,7 +478,7 @@ field, a declared result, or a slot of a fresh literal delivered to a closed typ
 hole, a type variable or an open `null` is not closed. Only the first in the
 body is consulted: the parameter keeps its argument's type if that destination admits it, and
 otherwise the literal is built there. Every other must admit the resulting type. These are passed over:
-- a union of several representations, other than a union of literals;
+- a union of several representations, other than a union of literals or a type with `null`;
 - an assignment into a nullable place (above);
 - a function type, for a hole the body also meets at another function type, or calls at an arity
   or argument type it does not take.
@@ -519,11 +519,12 @@ print(widenT({ x: 1 }))
 
 > Why: A delivery on one line must not turn another line's integer division into a float one, so it
 > converts the value and leaves the parameter alone. A list or record is shared and cannot be
-> converted there, so a literal of one is built at the type it will be delivered at. A declared
-> `<T>` promises a body that works at every type its callers pick, so its body never chooses its type.
+> converted there, and a number whose type the destination does not admit has no implicit
+> conversion, so a literal of either is built at the type it will be delivered at. A declared `<T>`
+> promises a body that works at every type its callers pick, so its body never chooses its type.
 
-> Status: partial: at a nullable or `readonly` list destination, only a name with a type annotation
-> keeps its own type; any other argument takes the destination's.
+> Status: partial: at a destination that is not a plain number type, only a name with a type
+> annotation keeps its own type; any other argument takes the destination's.
 
 Open question: whether an integer literal argument takes the width of an `i64` its body delivers it to
 ([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
