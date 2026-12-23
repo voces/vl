@@ -128,8 +128,12 @@ test("module-cache: an instance that throws is given up for a new one", { skip: 
   made[0].checkSrcSym = () => {
     throw new RangeError("Maximum call stack size exceeded");
   };
-  const threw = await c.check(ENTRY + "print(a())\n", ENTRY_KEY, read).then(() => false, () => true);
-  want("the failure reaches the caller", threw, true);
+  const bad = ENTRY + "print(a())\n";
+  const threw = () => c.check(bad, ENTRY_KEY, read).then(() => false, () => true);
+  want("the failure reaches the caller", await threw(), true);
+  const checks = c.graphCheckCount();
+  want("the same text fails again", await threw(), true);
+  want("without another check", c.graphCheckCount(), checks);
   want("the next check is on a new instance", (await c.check(ENTRY + "nope\n", ENTRY_KEY, read)).length, 1);
   want("one replacement", made.length, 2);
 });

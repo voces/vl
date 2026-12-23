@@ -533,18 +533,30 @@ export const createWasmChecker = (
 
   /**
    * `ensureStaged` plus `checkSrcSym`, once per staging, so a hover's three-rung ladder pays
-   * for one graph check.
+   * for one graph check. A check that threw throws again at once for the same staging: a text the
+   * compiler stops on takes seconds to fail, and every question about it would.
    */
+  let threw: { over: Omit<Staged, "exp" | "checked">; err: unknown } | undefined;
   const ensurePrepared = async (
     exp: Exports,
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<void> => {
+    const was = threw?.over;
+    if (
+      was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
+      was.generation === readerGeneration
+    ) throw threw!.err;
     const s = await ensureStaged(exp, source, entryKey, read);
     if (s.checked) return;
     graphChecks++;
-    exp.checkSrcSym();
+    try {
+      exp.checkSrcSym();
+    } catch (err) {
+      threw = { over: { source, entryKey, read, generation: s.generation }, err };
+      throw err;
+    }
     s.checked = true;
   };
 
@@ -1296,10 +1308,13 @@ export const createWasmChecker = (
     }));
   };
 
-  // `query`, giving up the instance it ran on when it throws.
+  // `query`, giving up the instance it ran on when it throws, once per error: `ensurePrepared`
+  // repeats one without running.
+  let gaveUpOver: unknown;
   const guarded = <A extends unknown[], R>(query: (...args: A) => R) => (...args: A): R => {
     const failed = (err: unknown): never => {
-      broken = serving;
+      if (err !== gaveUpOver) broken = serving;
+      gaveUpOver = err;
       throw err;
     };
     try {
