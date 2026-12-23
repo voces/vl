@@ -166,7 +166,6 @@ import { irRecSroa } from "./ir_rec_sroa"
 import { irStrViewSplit } from "./ir_str_view"
 import { numNearestOf } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
-import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
   fnrepFault,
   fnrepWalkOn,
@@ -192,7 +191,6 @@ import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 import { constListVals, forInConstList } from "./const_walk"
 import { irDivRem } from "./ir_divrem"
 import { CopyFact } from "./ir_loop_copy"
-import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
   fnTagValueArmFn,
@@ -553,7 +551,6 @@ import {
   irGlobalWriteMiss,
   irLowerClaim,
   irLowerFragment,
-  irLowerRowFitsTake,
   irLowerThunk,
   irSlotRowTy,
   irSlotRunAgrees,
@@ -1440,7 +1437,6 @@ export function irClaimFn(fnIx: i32, fnPos: i32, out: u8[]): boolean {
   const s = claimScopeBegin()
   const ok = claimFn(fnIx, fnPos, out)
   claimScopeEnd(s, ok)
-  if !ok && gIrGraph == 1 { cgNoteLegacy() }
   return ok
 }
 
@@ -1513,7 +1509,7 @@ export function irShadowBuild(fnIx: i32, fnPos: i32, key: i32): string {
     for r in irRecSroa(ib, ibNoValue) { count(r) }
     for r in irStrViewSplit(ib) { count(r) }
     irDivRem(ib, ibNoValue)
-    dceNoted(irDce(ib))
+    irDce(ib)
     irBce(ib)
     const ice = verifyIce("this function")
     if ice != "" { why = "ice " + ice }
@@ -1553,7 +1549,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     for r in irRecSroa(ib, ibNoValue) { count(r) }
     for r in irStrViewSplit(ib) { count(r) }
     irDivRem(ib, ibNoValue)
-    dceNoted(irDce(ib))
+    irDce(ib)
     irBce(ib)
     ice = verifyIce("this function")
     ok = ice == ""
@@ -1813,7 +1809,7 @@ export function irRecValuePlan(exported: i32[], nStarts: i32) {
 // Drops the tables of `f`, the kept IR of slot `fnPos`, that no lowering reads.
 function compactKept(fnPos: i32, f: IrFn) {
   irCompact(f)
-  if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(f) }
+  if !irIsLeaf(fnPos) { irCompactNonLeaf(f) }
 }
 
 // Finds the functions closure copies are made of (`ir_clo_copy.vl`), once no unit is built again.
@@ -1863,7 +1859,6 @@ function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
     )
   }
   const why = irLowerClaim(ib, globalCtxOf(fnPos), fnPos, out)
-  for r in irLowerRowFitsTake() { count(r) }
   // A type read back off a rep node several types share: the instrument that reaches 0.
   const shared = repTyOfSharedReads() - ibSharedBase
   ibSharedBase = ibSharedBase + shared
@@ -1884,11 +1879,6 @@ function claimKept(fnIx: i32, fnPos: i32, kept: IrFn, out: u8[]): boolean {
   }
   declUnit = -1
   count("claimed")
-  if gIrGraph == 1 {
-    cgRecord(fnPos, ib)
-    for r in irDuRows(ib) { count(r) }
-    for r in irEffRows(ib) { count(r) }
-  }
   return true
 }
 
@@ -1923,7 +1913,6 @@ export function irClaimStart(
   startKept.delete(k)
   const ok = if ks != null { claimStartKept(order, ks, out) } else { claimStart(order, orderGi, poolFill, out) }
   claimScopeEnd(s, ok)
-  if !ok && gIrGraph == 1 { cgNoteLegacy() }
   return ok
 }
 
@@ -1949,7 +1938,7 @@ function claimStart(
   for r in irRecSroa(ib, ibNoValue) { count(r) }
   for r in irStrViewSplit(ib) { count(r) }
   irDivRem(ib, ibNoValue)
-  dceNoted(irDce(ib))
+  irDce(ib)
   irBce(ib)
   return claimStartLower(out)
 }
@@ -1964,7 +1953,6 @@ function claimStartKept(order: i32[], ks: KeptStart, out: u8[]): boolean {
     "this top-level code",
   )
   for r in ks.ksSroa { count(r) }
-  dceNoted(ks.ksDce)
   flipRule = ks.ksFlipRule
   flipMsg = ks.ksFlipMsg
   return claimStartLower(out)
@@ -1975,7 +1963,6 @@ function claimStartKept(order: i32[], ks: KeptStart, out: u8[]): boolean {
 function claimStartLower(out: u8[]): boolean {
   if verifierRefused("this top-level code") { return false }
   const why = irLowerClaim(ib, startGlobalCtx(), -1, out)
-  for r in irLowerRowFitsTake() { count(r) }
   if why != "" {
     declineWhy("this top-level code", why)
     count("claim fell back: " + why)
@@ -1983,7 +1970,6 @@ function claimStartLower(out: u8[]): boolean {
   }
   declUnit = -1
   count("claimed start")
-  if gIrGraph == 1 { cgRecord(-1, ib) }
   return true
 }
 
@@ -1995,7 +1981,6 @@ let startPos = 0
 type KeptStart = {
   ksIr: IrFn,
   ksSroa: string[],
-  ksDce: i32,
   ksFlipRule: i32,
   ksFlipMsg: string,
 }
@@ -2035,7 +2020,7 @@ export function irPrebuildStart(
     const rows = irRecSroa(ib, ibNoValue)
     for r in irStrViewSplit(ib) { rows.push(r) }
     irDivRem(ib, ibNoValue)
-    const gone = irDce(ib)
+    irDce(ib)
     irBce(ib)
     if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
     startSeen.delete(k)
@@ -2044,7 +2029,6 @@ export function irPrebuildStart(
       startKept[k] = {
         ksIr: ib,
         ksSroa: rows,
-        ksDce: gone,
         ksFlipRule: flipRule,
         ksFlipMsg: flipMsg,
       }
@@ -2104,20 +2088,12 @@ export function irRebuildDecline(ci: i32, speculative: boolean): boolean {
 // Whether start body `k` has IR its prebuild kept.
 export function irStartKept(k: i32): boolean { return startKept.has(k) }
 
-// Under `gIrGraph`, banks how many statements `irDce` deleted from the unit being claimed.
-function dceNoted(gone: i32) {
-  if gIrGraph == 1 { count("dce " + ib.irName + " " + i32ToStr(gone)) }
-  return 0
-}
-
 // The shared `repTyOf` answers counted before this compile's report began.
 let ibSharedBase = 0
 
 // Starts a compile's report.
 export function irShadowBegin() {
-  irLowerRowFitsTake()
   irInlineReset()
-  cgReset()
   ibRowKey = []
   ibRowN = []
   ibSharedBase = repTyOfSharedReads()
@@ -2140,17 +2116,6 @@ function countBy(key: string, n: i32) {
   }
   ibRowKey.push(key)
   ibRowN.push(n)
-  return 0
-}
-
-// Closes the claim pass for the call graph once every unit's code is written; under `gIrGraph`
-// banks the graph's rows.
-export function irClaimsSealed() {
-  // A row a fragment's lowering noted after the last claim is this program's.
-  for r in irLowerRowFitsTake() { count(r) }
-  if gIrGraph != 1 { return 0 }
-  cgSeal()
-  for r in irCgRows() { count(r) }
   return 0
 }
 
@@ -23899,7 +23864,7 @@ function lowerNodeIn(
       return "local cell rep"
     }
   }
-  return irLowerFragment(ib, out, globalCtxNow(), fnPos, probe)
+  return irLowerFragment(ib, out, globalCtxNow())
 }
 
 // The inner rep of nullable rep `r`, or -1.

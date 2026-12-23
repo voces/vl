@@ -13,7 +13,6 @@ import {
   cpAccReset,
   cpAccString,
   cpAccTake,
-  pushCps,
 } from "./strutil"
 import {
   mimpAddExport,
@@ -106,7 +105,6 @@ import {
   declGpBaseOf,
   declGpParamsOf,
   declNameTokOf,
-  dgCodeOf,
   dgDropped,
   dgSpanEndTok,
   externArityAt,
@@ -358,7 +356,7 @@ import {
   expInfSetEntryStd,
   expInfSetReExports,
 } from "./check_pins"
-import { demangleSpelling, nameIdentChar, skipQuotedName } from "./tyname"
+import { demangleSpelling } from "./tyname"
 import {
   initChecker,
   memSharedCalls,
@@ -393,9 +391,7 @@ import {
 } from "./check_getter_effects"
 import { T, demangleMsg, nearNameAmong } from "./check_types"
 import {
-  expInfMsgAt,
   expInfTokAt,
-  isvalMsgAt,
   isvalTokAt,
   rcoalCodeAt,
   rcoalMsgAt,
@@ -408,7 +404,6 @@ import {
   symDocAt,
   symHoverTypeAt,
   symInlayColAt,
-  symInlayCount,
   symInlayKindAt,
   symInlayLineAt,
   symInlayOccAt,
@@ -422,7 +417,6 @@ import {
   symMemberLen,
   symMemberLine,
   symMemberScanAt,
-  symMemberScanCount,
   symMemberScanDocCharAt,
   symMemberScanDocLen,
   symMemberScanIsFn,
@@ -462,7 +456,6 @@ import {
   symSigRetCharAt,
   symSigRetLen,
   symTypeScan,
-  symTypeScanCount,
   symTypeScanDetailCharAt,
   symTypeScanDetailLen,
   symTypeScanDocCharAt,
@@ -470,7 +463,6 @@ import {
   symTypeScanNameCharAt,
   symTypeScanNameLen,
   symUfcsScanAt,
-  symUfcsScanCount,
   symUfcsScanDetailCharAt,
   symUfcsScanDetailLen,
   symUfcsScanDocCharAt,
@@ -657,7 +649,7 @@ let modLoadMod: i32[] = []
 // Per-module rename map (`name` → `name$mN`) and the lexical shadow stack, keyed by
 // interned id so a reader is one `sidLookup` plus one array read rather than a linear
 // scan. Two index arrays because the readers disagree on a duplicate key by design:
-// `modRenamed` takes the first matching row, `modRwTsName`/`modTypeRenamed` the last.
+// `modRenamed` takes the first matching row, `modRwTsName`/`modDeclRenamed` the last.
 let modRenameTo: string[] = []
 // The `from` keys, parallel to `modRenameTo`. The sid views index BY name and
 // cannot be walked back to the spellings, and the per-module UFCS scope is
@@ -1038,7 +1030,7 @@ function parseStateReset(): i32 {
   externReset()
   sidKeyedTablesReset()
   P.diags = []
-  vcDiagMemoReset()
+  vcDiagMsgBufI = -1
   P.pos = 0
   tsReset()
   tplRenderNamesSet("", "")
@@ -1620,8 +1612,6 @@ export function lintGraphModule(i: i32): i32 { return lgMods[i] }
 export function lintGraphLine(i: i32): i32 { return lgLines[i] }
 export function lintGraphCol(i: i32): i32 { return lgCols[i] }
 export function lintGraphEnd(i: i32): i32 { return lgEnds[i] }
-export function lintGraphSevLen(i: i32): i32 { return lgSevs[i].length }
-export function lintGraphSevByte(i: i32, j: i32): i32 { return lgSevs[i][j] }
 export function lintGraphMsgLen(i: i32): i32 { return lgMsgs[i].length }
 export function lintGraphMsgByte(i: i32, j: i32): i32 { return lgMsgs[i][j] }
 export function lintGraphCodeLen(i: i32): i32 { return lgCodes[i].length }
@@ -1698,11 +1688,6 @@ export function fmtLen(): i32 { return vcFmtOut.length }
 export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
 
 // ── LSP symbol query: a symbol-aware check ────────────────────────────────────
-// The host's capability probe for "`checkSrcSym`'s diagnostics ARE `checkSrc`'s", so one
-// symbol-aware check can serve an editor's diagnostics AND its symbol queries. A seed
-// predating the parity does not export this, and the host runs the two checks separately.
-export function checkSymDiagsComplete(): i32 { return 1 }
-
 // Identical to `checkSrc` but with the symbol table on, so the query accessors
 // below can read occurrence and binding-type tables. Used only by the LSP's
 // go-to-def/find-refs/hover path; every other consumer forces the table off.
@@ -2053,7 +2038,6 @@ export function effectsDumpCharAt(j: i32): i32 { return effectsDumpBuf[j] }
 // since every name it answers is in scope for the whole file; the accessors read each one's
 // name, rendered body and `///` block.
 export function typeScan(): i32 { return symTypeScan() }
-export function typeScanCount(): i32 { return symTypeScanCount() }
 export function typeScanNameLen(i: i32): i32 { return symTypeScanNameLen(i) }
 export function typeScanNameCharAt(i: i32, j: i32): i32 {
   return symTypeScanNameCharAt(i, j)
@@ -2074,7 +2058,6 @@ export function typeScanDocCharAt(i: i32, j: i32): i32 {
 // value binding's type, 1 = function's return type), the name-end position, and
 // the rendered type label (per-codepoint).
 export function inlayScan(): i32 { return symInlayScan() }
-export function inlayCount(): i32 { return symInlayCount() }
 export function inlayKindAt(i: i32): i32 { return symInlayKindAt(i) }
 export function inlayLineAt(i: i32): i32 { return symInlayLineAt(i) }
 export function inlayColAt(i: i32): i32 { return symInlayColAt(i) }
@@ -2123,16 +2106,9 @@ export function findingSevByte(i: i32, j: i32): i32 {
   return findingSeverity(rcoalCodeAt(i))[j]
 }
 
-// The collapsed-operand `is` stream's module + message ABI — the same twin again,
-// for the same reason (type-informed, so invisible to `lintSrc`).
+// The module each collapsed-operand `is` finding and each inferred export parameter is in.
 export function isvalModuleAt(i: i32): i32 { return modOfTok(isvalTokAt(i)) }
-export function isvalMsgLen(i: i32): i32 { return isvalMsgAt(i).length }
-export function isvalMsgByte(i: i32, j: i32): i32 { return isvalMsgAt(i)[j] }
-
-// The inferred-export-parameter stream's module + message ABI, the same twin.
 export function expInfModuleAt(i: i32): i32 { return modOfTok(expInfTokAt(i)) }
-export function expInfMsgLen(i: i32): i32 { return expInfMsgAt(i).length }
-export function expInfMsgByte(i: i32, j: i32): i32 { return expInfMsgAt(i)[j] }
 
 // Signature help: after a `checkSrcSym`, the parameter table of the function whose
 // name sits at (line, col). `sigAt` returns the row count, or -1 when nothing there
@@ -2222,7 +2198,6 @@ export function scopeConstCharAt(i: i32, j: i32): i32 {
 export function memberScanAt(line: i32, col: i32): i32 {
   return symMemberScanAt(line, col)
 }
-export function memberScanCount(): i32 { return symMemberScanCount() }
 export function memberScanNameLen(i: i32): i32 {
   return symMemberScanNameLen(i)
 }
@@ -2254,7 +2229,6 @@ export function memberScanDocCharAt(i: i32, j: i32): i32 {
 export function ufcsScanAt(line: i32, col: i32): i32 {
   return symUfcsScanAt(line, col)
 }
-export function ufcsScanCount(): i32 { return symUfcsScanCount() }
 export function ufcsScanNameLen(i: i32): i32 { return symUfcsScanNameLen(i) }
 export function ufcsScanNameCharAt(i: i32, j: i32): i32 {
   return symUfcsScanNameCharAt(i, j)
@@ -2366,49 +2340,9 @@ export function lexValueLen(i: i32): i32 {
 }
 export function lexValueByte(j: i32): i32 { return lexValue[j] }
 
-// All failure diagnostics, newline-joined: parse diags, then typecheck diags,
-// then the emit failure message (whichever stage failed populated its store).
-function vcDiags(): string {
-  let out = ""
-  let i = 0
-  while i < P.diags.length {
-    const d = P.diags[i]
-    out = out + demangleMsg(d.msg) + "\n"
-    i = i + 1
-  }
-  let j = 0
-  while j < T.diags.length {
-    const d2 = T.diags[j]
-    out = out + demangleMsg(d2.tmsg + diagNoteLine(d2.tdata)) + "\n"
-    j = j + 1
-  }
-  if emitErr.length > 0 { out = out + demangleMsg(emitErr) + "\n" }
-  return out
-}
-// The host reads the joined text one code point per call (`diagAt(i)`), so
-// re-rendering on each read would make error reporting quadratic in the diagnostic
-// text. Memoized (the `symTyBuf` idiom); the pipeline entry points invalidate it
-// (`vcDiagMemoReset`) before repopulating the diagnostic stores.
-let vcDiagsBuf = ""
-let vcDiagsBufValid = 0
-function vcDiagsMemo(): string {
-  if vcDiagsBufValid == 0 {
-    vcDiagsBuf = vcDiags()
-    vcDiagsBufValid = 1
-  }
-  return vcDiagsBuf
-}
-// Per-message memo for the structured stream (`diagMsgAt(i, j)` is likewise
-// read once per character): the last (index, rendered message) pair.
+// The last message `diagMsgAt(i, j)` rendered and its index: a host reads it one byte per call.
 let vcDiagMsgBufI = -1
 let vcDiagMsgBuf = ""
-function vcDiagMemoReset(): i32 {
-  vcDiagsBufValid = 0
-  vcDiagMsgBufI = -1
-  return 0
-}
-export function diagLen(): i32 { return vcDiagsMemo().length }
-export function diagAt(i: i32): i32 { return vcDiagsMemo()[i] }
 
 // The closing note line payload `data` renders after its message (its `note` field, in the
 // encoding `diagDataField` documents), or ""; rendered last, after every appended sentence.
@@ -3030,12 +2964,11 @@ export function diagEndCol(i: i32): i32 {
   return diagCol(i)
 }
 // The diagnostic's stable category code, "" when it has none: "unsupported-lowering" on a
-// type-valid construct codegen cannot lower yet, apart from a soundness verdict. A parse
-// diagnostic carries none today (`dgCodeOf` stays empty), an emit one never.
+// type-valid construct codegen cannot lower yet, apart from a soundness verdict. Only a check
+// diagnostic carries one.
 export function vcDiagCode(i: i32): string {
-  if i < P.diags.length { return dgCodeOf(i) }
   const j = i - P.diags.length
-  if j < T.diags.length && !checkDropped { return T.diags[j].tcode }
+  if j >= 0 && j < T.diags.length && !checkDropped { return T.diags[j].tcode }
   return ""
 }
 export function diagCodeLen(i: i32): i32 { return vcDiagCode(i).length }
@@ -5208,12 +5141,11 @@ function modDeclBase(ix: i32, name: string): string {
   return name
 }
 // Carries the merge's rename into the bank immediately after it lands in the
-// declared name, so `modTypeRenamed` gives the bare base exactly the head segment
-// it gave the folded name — the two cannot drift. A stale base here would register
+// declared name, whose head segment it is. A stale base here would register
 // the alias under `Box` while every application spells `Box$m1`.
 function modRwDeclBase(ix: i32): i32 {
   const b = declGpBaseOf(ix)
-  if b != "" { setDeclGpBase(ix, modTypeRenamed(b)) }
+  if b != "" { setDeclGpBase(ix, modTyRenamedSeg(b)) }
   return 0
 }
 // The reserved-name rule, in a module either: a `function` or `const` may not take a compiler
@@ -6340,54 +6272,12 @@ function modShadowBind(name: string): string {
   if to == "" { return name }
   return to
 }
-// A type-position name ("A|B", "Point[]"): identifier segments rename through the map, quoted
-// ones copy verbatim. A block-local type is minted unique (`P` → `P$b7`) and needs no shadow;
-// `$` continues a segment, so that name is one segment here as it is one `TS_NAME` in the
-// spelling tree, and a declaration renames with its references.
-function modTypeRenamed(tn: string): string {
-  const out: i32[] = []
-  // STAGE 2c: identifier runs and quoted literal members are SLICED out of `tn` rather
-  // than rebuilt from elements. An identifier run is ASCII by `nameIdentChar`'s own test,
-  // but a QUOTED member is not — a literal-union arm can be spelled `"é"` — and that arm
-  // copied `tn[i]` into the same code-point buffer.
-  let runStart = 0
-  let i = 0
-  while i <= tn.length {
-    const atEnd = i == tn.length
-    let c = 0
-    if !atEnd { c = tn[i] }
-    let isIdent = false
-    if !atEnd { isIdent = nameIdentChar(c) || c == '$' }
-    if isIdent {
-      if runStart < 0 { runStart = i }
-    } else {
-      if runStart >= 0 && i > runStart {
-        const seg = tn.slice(runStart, i)
-        runStart = 0 - 1
-        let rep = seg
-        // A live generic type-parameter name is the PARAMETER here, never the
-        // top-level binding it may textually collide with.
-        if !strListHas(modTyShadow, seg) { rep = modTyRenamedSeg(seg) }
-        pushCps(out, rep)
-      }
-      runStart = 0 - 1
-      if !atEnd {
-        if c == '"' {
-          // Copy a quoted literal member verbatim. `skipQuotedName` owns where one ends —
-          // it lands just past the closing quote, or at `tn.length` for an unterminated
-          // segment, so the span is total. The trailing decrement hands the outer `i + 1`
-          // the character AFTER the member.
-          const qEnd = skipQuotedName(tn, i)
-          pushCps(out, tn.slice(i, qEnd))
-          i = qEnd - 1
-        } else {
-          out.push(c)
-        }
-      }
-    }
-    i = i + 1
-  }
-  return fromCodePoints(out)
+// A type declaration's name, `Box` or `Box<T>`, its head renamed. A block-local type is minted
+// unique (`P` → `P$b7`), so its declaration renames with its references.
+function modDeclRenamed(name: string): string {
+  const lt = name.indexOf("<")
+  const head = if lt < 0 { name } else { name.slice(0, lt) }
+  return modTyRenamedSeg(head) + name.slice(head.length, name.length)
 }
 
 // ── scope-aware arena rewrite ────────────────────────────────────────────────
@@ -6422,15 +6312,8 @@ function modRwType(tyIx: i32): i32 {
     // in-place string rewrite between producer and consumer is exactly what left
     // the spelling tree describing the PRE-merge name).
     const root = annTsOf(tyIx)
-    if root >= 0 {
-      modRwTsName(root)
-      t.tyName = tsToName(root)
-      return 0
-    }
-    // No recorded spelling: a `TypeRef` the parser never built. None exist at
-    // merge time (the emitter's `synthTypeRef` runs much later), but the
-    // character scanner stays as the fall-through so the pass is total either way.
-    t.tyName = modTypeRenamed(t.tyName)
+    modRwTsName(root)
+    t.tyName = tsToName(root)
   }
   return 0
 }
@@ -6645,7 +6528,7 @@ function modRwStmt(ix: i32): i32 {
       modTyShadow.push(tdPs[tdPi])
       tdPi = tdPi + 1
     }
-    n.tdName = modTypeRenamed(n.tdName)
+    n.tdName = modDeclRenamed(n.tdName)
     modRwDeclBase(ix)
     // A BOUND alias carries its whole body as one annotation and NO fields, so
     // the loop below is empty for it and this is the rename that matters.
@@ -6667,7 +6550,7 @@ function modRwStmt(ix: i32): i32 {
       modTyShadow.push(udPs[udPi])
       udPi = udPi + 1
     }
-    n.udName = modTypeRenamed(n.udName)
+    n.udName = modDeclRenamed(n.udName)
     modRwDeclBase(ix)
     const vs: string[] = []
     let i = 0
@@ -6677,12 +6560,8 @@ function modRwStmt(ix: i32): i32 {
       // string directly — a `type v = i32` alongside a member `{ v: i32 }` would
       // otherwise rename the field, breaking the match to its own literal.
       const vRoot = udTsRootAt(ix, i)
-      if vRoot >= 0 {
-        modRwTsName(vRoot)
-        vs.push(tsToName(vRoot))
-      } else {
-        vs.push(modTypeRenamed(n.udVariants[i]))
-      }
+      modRwTsName(vRoot)
+      vs.push(tsToName(vRoot))
       i = i + 1
     }
     n.udVariants = vs
@@ -6724,12 +6603,8 @@ function modRwIsType(ix: i32): i32 {
   const n = nodeAt(ix)
   if n is IsExpr {
     const isRoot = annTsOf(ix)
-    if isRoot >= 0 {
-      modRwTsName(isRoot)
-      n.isVariant = tsToName(isRoot)
-      return 0
-    }
-    n.isVariant = modTypeRenamed(n.isVariant)
+    modRwTsName(isRoot)
+    n.isVariant = tsToName(isRoot)
   }
   return 0
 }
@@ -6847,12 +6722,8 @@ function modRwExpr(ix: i32): i32 {
       // spelling alone while the declaration renamed to `Id$mN` failed every module
       // program casting to a named alias.
       const asRoot = annTsOf(ix)
-      if asRoot >= 0 {
-        modRwTsName(asRoot)
-        n.asTy = tsToName(asRoot)
-        return 0
-      }
-      n.asTy = modTypeRenamed(n.asTy)
+      modRwTsName(asRoot)
+      n.asTy = tsToName(asRoot)
       return 0
     }
     // An if-expression (the same `IfStmt` node in value position: a `return`,
