@@ -270,8 +270,9 @@ define an instance.
   keyed once its positional arguments close (`elabKeylessCalls`), in a generic body under its
   instances alone; never by an unwritten list's default. Where a function argument leaves a declared
   generic's key undecided, the key or bind row gives the rest (`instKeyOrRowBindTy`) but one bound
-  at a function type or an unwritten list or copied from a parameter. The row binds one a function
-  argument returns at its result, and the arguments are checked again there (`callFedTyParams`).
+  at a function type or an unwritten list or copied from a parameter. Where one function argument
+  returns a parameter another takes, the row binds it at that result and checks the arguments there
+  (`callFedTyParams`).
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
