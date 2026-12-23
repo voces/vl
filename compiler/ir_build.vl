@@ -1,3 +1,4 @@
+import { recCallHeld } from "./check_rec_fresh"
 import { monoCloCoerceSetFes } from "./emit_state"
 import { instReadsHeldUnwritten } from "./inst_built_row"
 import { exprIsBool } from "./emit_closure_sites"
@@ -14200,6 +14201,10 @@ function boxTempIn(
   if ibMiss != "" { return bv }
   if p.hbArm == "recCopy" {
     const vt = uVarTyIx[p.hbKind]
+    if convSplits(irBOpRep(bv), repNodeOfTy(vt), true, false)
+      && !recMadeAt(ix) {
+      return convertRefused(irBOpRep(bv), dst)
+    }
     const cv = irDeliver(b, bv, convCopy(), ix, repNodeOfTy(vt), vt)
     return irDeliver(b, cv, boxOpOf(p, null, pAt, ibFnIx, false), ix, dst, -1)
   }
@@ -14213,7 +14218,16 @@ function boxTempIn(
     || listTagStray(op, irBOpRep(bv), dst)
   const byRep = (opNamesNone(op) || apart)
     && convOpTakes(asRep, irBOpRep(bv), dst)
+  if byRep && convSplits(irBOpRep(bv), dst, false, false) && !recMadeAt(ix) {
+    return convertRefused(irBOpRep(bv), dst)
+  }
   return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
+}
+
+// Whether node `ix` makes the record it is: a literal, or a call whose result nothing else holds.
+function recMadeAt(ix: i32): boolean {
+  const u = unwrapParen(ix)
+  return nodeAt(u) is ObjLit || nodeAt(u) is Call && !recCallHeld(u, [])
 }
 
 // Whether box op `op` tags a list of rep `src`, itself a member of box `dst`, as another member. A
@@ -14586,7 +14600,7 @@ function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
   if listRetag(r, rep) || holeRetagNoted(r, rep, true) {
     return irDeliver(b, v, "retag", at, rep, ty)
   }
-  if convSplits(r, rep, false) && !listCopyIsSole(at, ibFnIx, r, rep) {
+  if convSplits(r, rep, false, false) && !listCopyIsSole(at, ibFnIx, r, rep) {
     return convertRefused(r, rep)
   }
   const op: DConv = { dcView: false, dcTexts: spreadSrcAtomTexts(at, ibFnIx) }
@@ -24824,8 +24838,9 @@ function recFieldsConvert(
   dstTy: i32,
   at: i32,
 ): Opnd | null {
+  const an = nodeAt(unwrapParen(at))
   if !(repNodeAt(irBOpRep(v)) is RRecord)
-    || !(nodeAt(unwrapParen(at)) is ObjLit) && convSplits(irBOpRep(v), dst, true) {
+    || convSplits(irBOpRep(v), dst, !(an is BinExpr), true) && !(an is ObjLit) {
     return null
   }
   // The source's fields are typed at whichever of its node's record type and its variable's type
@@ -24982,7 +24997,10 @@ function recFreshConvert(
   // stands otherwise.
   const fresh = missOtherwise && kind == 2
   const rt = if fresh { elabCallRetTyAt(u, ibFnIx) } else { -1 }
-  if !noted && rt < 0 { return null }
+  if !noted
+    && (rt < 0 || convSplits(irBOpRep(v), dst, true, true) && !recMadeAt(u)) {
+    return null
+  }
   const srcTy = if noted { heldTy(nodeTyAt(u, ibFnIx)) } else { rt }
   // With no destination type given, the value's own checked type is where it is read: a closure
   // rep's type is a placeholder, so an open field there takes its member's own closure.

@@ -1936,42 +1936,57 @@ function convSeen(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
 }
 
 // Whether a copy from rep `s` to `d` makes a new record for one `s` holds, so a later write through
-// one name misses the other; under `boxed`, only a record one of whose fields goes into a box.
-export function convSplits(s: i32, d: i32, boxed: boolean): boolean {
+// one name misses the other; under `widens`, one whose fields only widen as numbers does not count,
+// its own records' fields included under `deep`.
+export function convSplits(
+  s: i32,
+  d: i32,
+  widens: boolean,
+  deep: boolean,
+): boolean {
   const sl: i32[] = []
   const sr: i32[] = []
-  return convSplitsAt(s, d, boxed, sl, sr)
+  return convSplitsAt(convNonNull(s), convNonNull(d), widens, deep, sl, sr)
 }
 
 function convSplitsAt(
-  s0: i32,
-  d0: i32,
-  boxed: boolean,
+  s: i32,
+  d: i32,
+  widens: boolean,
+  deep: boolean,
   sl: i32[],
   sr: i32[],
 ): boolean {
-  const s = convNonNull(s0)
-  const d = convNonNull(d0)
   if convAlike(s, d) || convSpine(s, d) || convSeen(s, d, sl, sr) {
     return false
   }
   sl.push(s)
   sr.push(d)
   let out = false
-  if eqRepList(s) == s && eqRepList(d) == d {
-    out = convSplitsAt(eqRepElem(s), eqRepElem(d), boxed, sl, sr)
-  } else if isBoxed(d) && !isBoxed(s) {
-    const m = convArm(s, d, false)
-    out = m >= 0 && convSplitsAt(s, m, boxed, sl, sr)
-  } else if eqRepRec(s) == s && eqRepRec(d) == d {
-    out = !boxed
+  if eqRepRec(s) == s && eqRepRec(d) == d {
+    out = !widens
     for nm in repRecordFieldNames(d) {
       const f = eqRecField(s, nm)
       const g = eqRecField(d, nm)
+      const num = eqRepNumKind(f) >= 0 && eqRepNumKind(g) >= 0
+      const rec = eqRepRec(f) == f && eqRepRec(g) == g
       out = out
-        || f >= 0
-        && (isBoxed(g) && !isBoxed(f) || convSplitsAt(f, g, boxed, sl, sr))
+        || !num
+        && (convNiche(f) != convNiche(g) || !convAlike(f, g))
+        && (!rec || convSplitsAt(f, g, widens && deep, deep, sl, sr))
     }
+  } else if eqRepList(s) >= 0 && eqRepList(d) >= 0 {
+    out = convSplitsAt(
+      convNonNull(eqRepElem(eqRepList(s))),
+      convNonNull(eqRepElem(eqRepList(d))),
+      widens,
+      deep,
+      sl,
+      sr,
+    )
+  } else if isBoxed(d) && !isBoxed(s) {
+    const m = convArm(s, d, false)
+    out = m >= 0 && convSplitsAt(s, m, widens, deep, sl, sr)
   }
   sl.pop()
   sr.pop()
