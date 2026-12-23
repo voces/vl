@@ -83,13 +83,12 @@ of its holes.
    as its returns fold (`retFoldTys`), every other
    form's (`compiler/check_relate_core.vl:armJoinAt`) the held record where every held leaf is that
    record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
-   else the leaves joined as an
-   `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
+   else the leaves joined as an `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
    into the term the pin asks by the storage rule
    ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
    binding that leaves a held leaf open (a caller's own parameter) re-mints the term over the
-   substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
-   (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
+   substituted leaves, rooted at that parameter, so the caller's pin answers it, one term for the same
+   types and open parameter (`joinTermLike`); the fit (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
    node types at a parameter at its type in the arm at the pin. In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
@@ -120,8 +119,8 @@ of its holes.
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
    holding anything else fits a pin only as a whole, so it keeps its own type. A leaf in a node that never runs at the
    pin joins nothing: liveness at a pin is the instance liveness rule
-   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, through the bindings a
-   term re-minted at a caller's pin was minted under. In the body the term is the gradual union its
+   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, each operand's
+   template type at its test (`isObjTyAt`) under each re-mint's binding. In the body the term is the gradual union its
    face is for every gradual-union rule (`compiler/check_tp_join.vl:tyIsGradualTerm`), and the
    join is gradual: a member whose only variables are width terms is closed at its own face
    (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
@@ -287,7 +286,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
   - `compiler/check_relate_core.vl:judgeOptHoleHints`: a null hole nothing filled, at the program's end.
-  - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete slot.
+  - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete slot, held to its
+    own body's bounds and any over its parameter stored outside, bare or in a container (`cstrReadsBound`).
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
 
 ## Entry points

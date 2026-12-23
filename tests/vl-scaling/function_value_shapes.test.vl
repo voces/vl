@@ -1,0 +1,123 @@
+// Scaling shape of `vl check` on calls that pass functions while one of them is being checked:
+// `n` calls of one shape stand in the body of `id2`, which each of them also passes. The check's
+// guest fuel (`$VL_FUEL=1`) may grow at most `BAR` from each size to the next. Sizes start small,
+// so a shape that grows by a multiple per call reds before it reaches a size that never ends.
+
+import { fail, it } from "std:test"
+import { IoError, writeTextFile } from "std:fs"
+import { runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, startsWith } from "std:str"
+import { parseI64, toFixed } from "std:fmt"
+import { env } from "../vl/support/harness"
+
+const SIZES = [1, 2, 3, 4, 8]
+const BAR = 3.5
+
+function checkFuel(name: string, src: string): f64 {
+  const file = env("VL_TEST_TMP") + "/fn-shape-" + name + ".vl"
+  const w = writeTextFile(file, src)
+  if w is IoError { fail("could not write " + file + ": " + w.msg) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    ["check", file, "--compiler", env("VL_COMPILER_WASM")],
+    { cwd: null, stdin: null, env: [{ name: "VL_FUEL", value: "1" }] },
+  )
+  if r is IoError { fail("could not start vl check: " + r.msg) }
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 { fail("\{name} is refused: \{err}") }
+  const mark = "[fuel] guest: "
+  for l in split(err, "\n") {
+    if startsWith(l, mark) {
+      const n = parseI64(l.slice(mark.length, l.length))
+      if n is i64 { return n as! f64 }
+    }
+  }
+  fail("vl check printed no `[fuel]` line")
+}
+
+function program(head: string, call: string, n: i32): string {
+  const ls = ["function id1(a) { return a }", "function id2(a) {", head]
+  for _ in 0 until n { ls.push("print(" + call + ")") }
+  ls.push("return a }\nprint(id2(1))")
+  return join(ls, "\n") + "\n"
+}
+
+function shape(name: string, head: string, call: string) {
+  it("checks in line with the calls: \{name}", () => {
+    let last = 0.0
+    for n in SIZES {
+      const fuel = checkFuel("\{n}", program(head, call, n))
+      if last > 0.0 && fuel > last * BAR {
+        fail(
+          "\{n} calls cost "
+            + toFixed(fuel / last, 1)
+            + " times the size before (bar "
+            + toFixed(BAR, 1)
+            + "): `genericFnAssignable` or a join term asks one question again and again "
+            + "(compiler/check_relate_core.vl).",
+        )
+      }
+      last = fuel
+    }
+  })
+}
+
+const C = "const c = 1 > 0\n"
+const REC = C + "function g(r) { return r.f(2) }"
+const FN = C + "function g(r) { return r(2) }"
+const PASS = FN + "\nfunction k(r) { return g(r) + r(1) }"
+
+shape(
+  "a record of a function",
+  REC,
+  "g(if c { { f: id1 } } else { { f: id2 } })",
+)
+shape(
+  "a record whose function is called twice",
+  C + "function g(r) { return r.f(2) + r.f(3) }",
+  "g(if c { { f: id1 } } else { { f: id2 } })",
+)
+shape(
+  "a record from a match",
+  "const n = 3\nfunction g(r) { return r.f(2) }",
+  "g(match n {\n1 => { f: id1 }\n_ => { f: id2 }\n})",
+)
+shape(
+  "a record of a list of functions",
+  C + "function g(r) { return r.f[0](2) }",
+  "g(if c { { f: [id1] } } else { { f: [id2] } })",
+)
+shape(
+  "calls nested in arguments",
+  C + "function h(r, v) { return r.f(v) }",
+  "h(if c { { f: id1 } } else { { f: id2 } }, h(if c { { f: id1 } } else { { f: id2 } }, 2))",
+)
+shape(
+  "an operator on the result",
+  REC,
+  "g(if c { { f: id1 } } else { { f: id2 } }) + 1",
+)
+shape("a function", FN, "g(if c { id1 } else { id2 })")
+shape("a function called in place", C, "(if c { id1 } else { id2 })(2) + 1")
+shape("a function passed on", PASS, "k(if c { id1 } else { id2 })")
+shape(
+  "a list of functions",
+  "function g(r) { return r[0](2) }",
+  "g([id1, id2])",
+)
+shape(
+  "a list walked by the callee",
+  C + "function g(rs) {\nlet t = 0\nfor r in rs { t = t + r(2) }\nreturn t }",
+  "g([if c { id1 } else { id2 }, id1])",
+)
+shape(
+  "a function chosen by an is test",
+  "const v: i32 | string = if 1 > 0 { 1 } else { \"s\" }\n" + PASS,
+  "k(if v is i32 { id1 } else { id2 })",
+)
+shape(
+  "a function chosen by a test of a parameter",
+  FN + "\nfunction k(r, x) { return g(if x is i32 { r } else { id1 }) + r(1) }",
+  "k(id2, 1)",
+)
