@@ -2,7 +2,7 @@
 // aliases and calls, whether such a binding is ever reassigned, and what else may hold it.
 // Does not import the checker.
 import { sparseGet } from "./sparse_table"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListHas } from "./listutil"
 import {
   ArrayLit,
   BinExpr,
@@ -19,7 +19,6 @@ import {
   MatchExpr,
   Member,
   Node,
-  NullLit,
   NumLit,
   ObjLit,
   P,
@@ -1110,50 +1109,6 @@ export function recCallHeld(c: i32, within: i32[]): boolean {
   return rets.length == 0
 }
 
-// Whether something besides the read or call `x` can hold a record in it where `x` is delivered: a
-// returned local as the call of its function asks, another name where any other use is left. A
-// binding's own node reads nothing: what it takes is its first holder.
-export function recNodeHeld(x: i32): boolean {
-  const n = nodeAt(x)
-  if !(n is Ident || n is Call) { return false }
-  cwIxBuild()
-  const fd = cwEnclosingFnOf(x)
-  const d = if n is Ident { identDeclOf(x) } else { -1 }
-  if n is Call || nodeAt(d) is LetDecl && recReturns(x) {
-    return recValueHeld(x, [fd])
-  }
-  const ow = cwOccWalk(d)
-  while cwOccNext(ow) {
-    const k = cwIxKind[ow.row]
-    if (k == CW_OCC_USE || k == CW_OCC_ASG) && cwIxNode[ow.row] != x {
-      return true
-    }
-  }
-  if cwUseCaptures(x) || !cwRunsOncePerBind(x, d) { return true }
-  const dn = nodeAt(d)
-  return if dn is LetDecl { recValueHeld(dn.letInit, [fd]) } else { recParamHeld(d, fd) }
-}
-
-// Whether a caller of `fd` can hold the record its parameter `d` takes: unless each call is known
-// and passes a value made there that nothing else holds.
-function recParamHeld(d: i32, fd: i32): boolean {
-  const f = if fd >= 0 { nodeAt(fd) } else { null }
-  const k = if f is FuncDecl { i32ListIndexOf(f.fnParams, d) } else { -1 }
-  const sites: i32[] = []
-  if k < 0 || rcwCallSites(fd, sites) >= 0 { return true }
-  for s in sites {
-    const c = nodeAt(s / 2)
-    if s % 2 != 0
-      || !(c is Call)
-      || hasNamedArgs(c.callArgNames)
-      || k >= c.callArgs.length
-      || recValueHeld(c.callArgs[k], []) {
-      return true
-    }
-  }
-  return sites.length == 0
-}
-
 // The checked type of `x`, past a `null`.
 function recNodeTy(x: i32): i32 { return nonNulTyOf(nodeTyIxOf(x)) }
 
@@ -1166,7 +1121,6 @@ function recIsScalar(x: i32): boolean {
 // Whether something else can hold the value `x`, or a record in it, of the function `within`
 // names last: not a literal of unheld parts, an unheld call or an unheld local.
 function recValueHeld(x: i32, within: i32[]): boolean {
-  if nodeAt(x) is NullLit { return false }
   const leaves: i32[] = []
   tailValueLeaves(x, leaves)
   for v in leaves {

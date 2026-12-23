@@ -299,6 +299,10 @@ list. Six neighbours are decided elsewhere:
   only where the plan names none or names another member than the one the value is converted to,
   until `convArm` picks every member. A list whose exact type is a member stays that member. Any other
   list outside a generic's instance goes to the member the checker's record names.
+- A record converted where the checker noted no copy (a value a generic's body stores) is refused
+  when a field goes into a box, and a spread source when any record is made (`ir_eq.vl:convSplits`),
+  since another name may hold it. A field widened to another number is still copied (D20405). The
+  rule goes when the checker decides each instance's copies.
 - The checker records one conversion per list node, which every instance of a generic shares. In an
   instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
   (`listIntoRep`) and uses the record only where the builder names no destination. Whether the list is
