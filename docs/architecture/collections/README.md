@@ -27,7 +27,9 @@ carrying the operation, the receiver node (which fixes the shape's row) and its 
 the one call site of the helper for its (op, row). A map read's probe is the shape's find, and
 its value is read only by `RMapEntryRead`: the find's entry (1-based, 0 a miss) into a local, then
 the value at that entry or the read's miss. The read takes the receiver again, so a receiver no
-slot holds is first held in a local, below the key by the lead rule.
+slot holds is first held in a local, below the key by the lead rule. A read of a map whose values
+are union boxes, delivered into a union, is the entry's box (`mapBoxRepAt`), whatever member the
+read is narrowed to; delivered anywhere else it is that member, unboxed.
 
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
@@ -106,9 +108,8 @@ map-only rule beside a list rule would be two producers of one fact.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/emit_classify.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
-   `mapKeyArmOf` and `mapGetHelperShape`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
-   `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
+   `forInVarStructIdx`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
    enumeration, and each point only dispatches to an `ir_helper` function per key code that holds
    the logic: `$hash`, the probe, the resize's re-place and compaction. A key is read back at its
@@ -156,7 +157,9 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
-  map), and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
+  map), `compiler/ir_build.vl:mapFind` (a read's entry) and `compiler/ir_build.vl:mapEntryVal` (the
+  value at it), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep),
+  and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
   `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
@@ -178,8 +181,9 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:irMapOpFnCode`,
   `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
-  `compiler/ir_helper.vl:irListCopyFnCode`), and the
-  IR lowering of the map walk.
+  `compiler/ir_helper.vl:irListCopyFnCode`), the IR walk
+  (`compiler/ir_lower.vl:forIn`), and `RArmElem`, the element or length read of one arm of a union
+  of lists.
 
 **Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, a
 list into a `readonly` list arm of a union element, or a record list as a list of a union holding
@@ -247,6 +251,9 @@ optimisation level or call site: one find and one entry read answer each.
 ## Status
 
 Partial. The layouts hold for every collection; whether a list is written is approximated, and
-legacy writers emit part of the map walk.
+`compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
+walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
+and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a
+generic instance can be typed apart from the value it returns, until `inst` types it once.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: collections$" tests/cases/known`.
