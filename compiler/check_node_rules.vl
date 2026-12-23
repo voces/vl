@@ -10,9 +10,11 @@ import { elabFnSetOf } from "./check_elab_cap"
 import { TyMap, admits, tyElemOf, tyKeyOpen, tyMayHoldFn } from "./check_types"
 import { recInferRetPend } from "./check_rec_rows"
 import {
+  calleeDeclParams,
   identDepthOf,
   identFnAliasOf,
   identFnDeclOf,
+  moduleFnDeclOf,
   scopeVisibleNames,
 } from "./check_scopes"
 import {
@@ -22,6 +24,7 @@ import {
   tySuggestBudget,
 } from "./check_suggest"
 import { nameIsBareIdent } from "./tyname"
+import { paramNamesOfNodes, paramsAfterFirst } from "./check_overload"
 import { strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -647,6 +650,40 @@ function nameVisibleAt(ix: i32, name: string): boolean {
   if d >= 0 { return ufcsModOfNode(d) == from }
   return strListHas(scopeVisibleNames(), name)
     || strListHas(builtinCallNames(), name)
+}
+
+// For `f(1, c = 9)`, whose `c` at `ix` is undeclared and a parameter of `f`: that a named argument
+// takes a colon. "" anywhere else.
+export function namedArgNote(name: string, ix: i32): string {
+  let i = 0
+  while i < P.nodes.length {
+    const c = nodeAt(i)
+    i = i + 1
+    if !(c is Call) { continue }
+    for arg in c.callArgs {
+      const a = nodeAt(arg)
+      if !(a is BinExpr) || a.binOp != "=" || a.binLeft != ix { continue }
+      const f = nodeAt(c.callFn)
+      let ps = calleeDeclParams(c.callFn)
+      let callee = ""
+      if f is Ident { callee = f.identName }
+      if f is Member {
+        callee = f.memProp
+        const di = moduleFnDeclOf(callee, ufcsModOfNode(ix))
+        const d = if di >= 0 { nodeAt(di) } else { null }
+        if d is FuncDecl { ps = paramsAfterFirst(d.fnParams) }
+      }
+      if !strListHas(paramNamesOfNodes(ps), name) { return "" }
+      return "; `"
+        + name
+        + "` is a parameter of `"
+        + demangleName(callee)
+        + "`, and a named argument is written `"
+        + name
+        + ": …`"
+    }
+  }
+  return ""
 }
 
 // The undeclared-name note for `name` read at `ix`: that it names a type, else the nearest
