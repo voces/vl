@@ -215,7 +215,11 @@ keep one producer. A scalar list delivered from a named source is always a view
 A map or set put into a union takes the tag of one member, which `mapArmOf` in
 `compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly`
 form, else the one member that can view it (`mapViewServes`). The check refuses a map two
-members can view, and every box and retag reads the same answer.
+members can view, and every box and retag reads the same answer. The rep of a set names its element
+(`RMap.rmKey`), so a set delivered as one of a wider element changes rep, as a map of a wider value
+does, and its box is retagged there; `mapRetag` takes it as it stands. A container hands its
+elements over unvisited, so a list, map, record or spread of a union whose map or set the
+destination's union holds as another member (`boxedMapMoves`) is refused at the check.
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
