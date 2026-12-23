@@ -1756,8 +1756,8 @@ function elabRowClosedOrSet(tys: i32[]): boolean {
   return true
 }
 
-// The type parameters of each declaration an inferred call that leaves them unbound defaults
-// (`elabTpDefaultTy`); primed when the elaboration starts (`elabTpDefaultsPrime`).
+// The type parameters of each declaration an inferred call that leaves them unbound defaults;
+// primed when the elaboration starts (`elabTpDefaultsPrime`).
 let elabTpDefaults: {[i32]: string[]} = Map()
 
 // Records the type parameters of declaration `d` an inferred call that leaves them unbound
@@ -1918,14 +1918,6 @@ export function elabTpDefaulted(body: i32, tp: string): boolean {
   return false
 }
 
-// The type parameter `tp` of declaration `d` defaults to: `openElemTy`, so a list of it is one nothing
-// wrote; `i32` where a result is a value of it, which a function value's signature spells.
-function elabTpDefaultTy(d: i32, tp: string): i32 {
-  const f = tyAt(nodeTyIxOf(d))
-  const v = if f is TyFunc && f.fnRet >= 0 { tyAt(nonNullTy(f.fnRet)) } else { null }
-  return if v is TyVar && v.tvName == tp { TY_I32 } else { openElemTy() }
-}
-
 // Each source declaration by its body, so an emitted rebuild finds the declaration it copies.
 let elabBodyDecl: {[i32]: i32} = Map()
 
@@ -2016,27 +2008,29 @@ export function elabCanon(
   // A type parameter the call leaves unbound takes the type of the parameter a binding annotated
   // with it is seeded from, else defaults as the instance it emits as.
   // An open one the call binds `never` (T9.6) takes the default too, since no read can tell.
+  // The default is `openElemTy`, so a list of it is one nothing wrote; `i32` where a result is a
+  // value of it, which a function value's signature spells.
+  const sig = nodeTyIxOf(decl)
+  const sf = if sig >= 0 { tyAt(sig) } else { null }
+  const res = if sf is TyFunc && sf.fnRet >= 0 { tyAt(nonNullTy(sf.fnRet)) } else { null }
   for tp in elabTpDefaults[decl] ?? [] {
+    const dt = if res is TyVar && res.tvName == tp { TY_I32 } else { openElemTy() }
     const at = strListIndexOf(names, tp)
     if at < 0 {
       const st = elabTpSeedTy(decl, tp, names, tys)
       names.push(tp)
-      tys.push(if st >= 0 { st } else { elabTpDefaultTy(decl, tp) })
+      tys.push(if st >= 0 { st } else { dt })
     } else if tys[at] == TY_NEVER {
-      tys[at] = elabTpDefaultTy(decl, tp)
+      tys[at] = dt
     }
   }
   // A string literal bound where the signature names a literal lowers as the `string` the
   // monomorphizer builds the instance at, so the instance is keyed at it.
-  const sig = nodeTyIxOf(decl)
-  if sig >= 0 && sig < T.tys.length {
-    const f = tyAt(sig)
-    if f is TyFunc && elabSigHasLit(f) {
-      let i = 0
-      while i < tys.length {
-        tys[i] = elabStrLitWiden(tys[i], 4)
-        i = i + 1
-      }
+  if sf is TyFunc && elabSigHasLit(sf) {
+    let i = 0
+    while i < tys.length {
+      tys[i] = elabStrLitWiden(tys[i], 4)
+      i = i + 1
     }
   }
   // Each call shape's result is keyed (L2 §2.2), and each `infer` name a taken arm binds.
@@ -9101,7 +9095,13 @@ export function elabRoundFactsTake(): boolean {
       }
     }
   }
-  const w = instWritesTake(params, args, from, to, elabHoldsUnwritten)
+  const w = instWritesTake(
+    params,
+    args,
+    from,
+    to,
+    (d, k) => unwrittenMark(substTyDeep(nodeTyIxOf(d), ekNames[k], ekTys[k])) != "",
+  )
   return w || r || s || m
 }
 
@@ -9118,11 +9118,6 @@ function elabKeysAgree(a: i32, b: i32): boolean {
     }
   }
   return true
-}
-
-// Whether binding `d` holds an unwritten collection at key `k`.
-function elabHoldsUnwritten(d: i32, k: i32): boolean {
-  return unwrittenMark(substTyDeep(nodeTyIxOf(d), ekNames[k], ekTys[k])) != ""
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
