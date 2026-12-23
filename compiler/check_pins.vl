@@ -1,4 +1,4 @@
-import { fnTagWriteJoinsMint } from "./check_elab_cap"
+import { elabHoleRowCut, fnTagWriteJoinsMint } from "./check_elab_cap"
 import { shapeDischargeRun } from "./check_shape_discharge"
 import { joinBrandUnionsJudge } from "./check_call_brands"
 import { recConsSettle } from "./check_rec_cons"
@@ -51,6 +51,7 @@ import {
   mkTypeRef,
   nodeAt,
   nodeChildren,
+  nodeChildrenPush,
   orderArgsByParamNames,
   paramDefaultOf,
   setAnnTs,
@@ -153,6 +154,14 @@ import {
   recAdLateMiss,
 } from "./check_fit_rules"
 import { recBindDeclOf } from "./check_record_origins"
+import { calleeFnDeclOf } from "./check_scopes"
+import {
+  dstWideArgs,
+  dstWideOf,
+  dstWideOwedTake,
+  dstWideReset,
+  dstWideUndo,
+} from "./check_hole_pins"
 import {
   PinSolver,
   pinRefAt,
@@ -238,7 +247,14 @@ export function checkProgram(rootIx: i32) {
   pinDeepIsRan = false
   tyFillMisuseReset()
   typeofReset()
+  dstWideReset()
   checkProgramResumed(rootIx)
+  checkWidthsSettle(rootIx)
+  checkProgramEnd(rootIx)
+}
+
+// What follows the pass that stands.
+function checkProgramEnd(rootIx: i32) {
   recConsSettle()
   shapeDischargeRun()
   copySafeRecordAll()
@@ -256,6 +272,52 @@ export function checkProgram(rootIx: i32) {
   }
 }
 
+// Takes each literal argument that widened to its callee's `i64` back to its own type where a
+// refusal lies in the argument, or in a body its call reaches, and checks the program again (T9.5);
+// whether it did.
+function checkWidthsSettle(rootIx: i32): boolean {
+  let any = false
+  while T.diags.length > 0 {
+    const at: {[i32]: boolean} = Map()
+    for d in T.diags { at[d.tat] = true }
+    for a in dstWideArgs() {
+      if widthReaches(a, at) { dstWideUndo([a]) }
+    }
+    if !dstWideOwedTake() { break }
+    any = true
+    elabHoleRowCut(0)
+    pinsRestart()
+    ckPassCause("argWidth")
+    checkProgramResumed(rootIx)
+  }
+  return any
+}
+
+// `checkWidthsSettle` for the refusals the elaboration's instances raise, after which the program is
+// elaborated again.
+export function elabWidthsSettle(rootIx: i32): boolean {
+  if !checkWidthsSettle(rootIx) { return false }
+  checkProgramEnd(rootIx)
+  return true
+}
+
+// Whether a node of `at` lies in widened argument `a`, or in a body its call reaches.
+function widthReaches(a: i32, at: {[i32]: boolean}): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const todo = [a, dstWideOf(a) - 1]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || seen.has(x) { continue }
+    if at.has(x) { return true }
+    seen[x] = true
+    const n = nodeAt(x)
+    if n is Ident { todo.push(calleeFnDeclOf(x)) }
+    if n is Call { todo.push(cwUfcsDeclOf(n.callFn)) }
+    nodeChildrenPush(x, todo)
+  }
+  return false
+}
+
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
 // The parameter solve's rows: its annotations are written into the tree, so a fresh solve would infer nothing
 // and lose both its hints and the pins the redundancy lint reads.
@@ -268,6 +330,12 @@ function checkProgramResumed(rootIx: i32) {
   holeSlotLateReset()
   if ckPassWhy == "unnamed" { ckPassCause("resumed") }
   checkProgramPass(rootIx)
+  // Before a solver writes an annotation read off a width the program does not check at.
+  while dstWideOwedTake() {
+    elabHoleRowCut(0)
+    ckPassCause("argWidth")
+    checkProgramAgain(rootIx)
+  }
   holeSlotLateRun()
   pinSolve()
   pinRun("typeof", rootIx)
@@ -1040,7 +1108,7 @@ function expInferParam(
   i = 0
   while i < bndCount(BND_DST) {
     const b = bndAt(BND_DST, i)
-    if expDstReads(b, hole, nm) && !i32ListHas(seen, b.site) {
+    if b.c < 3 && expDstReads(b, hole, nm) && !i32ListHas(seen, b.site) {
       seen.push(b.site)
       expPinOf(f, nm, b.site, b.a, up, pinTy, pinAt, pinUse)
     }

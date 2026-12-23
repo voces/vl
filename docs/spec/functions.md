@@ -468,6 +468,28 @@ print(half(3)) // prints 1
 print(half(3.0)) // prints 1.5
 ```
 
+An integer literal written as an argument, negated or in a constant expression of literals too, takes
+the width `i64` where the body delivers the parameter to an `i64` and every other closed destination
+(below) admits an `i64`; otherwise it stays an `i32`. What counts as a delivery is what counts for a
+literal binding ([types.md §T2.5](types.md#t2-5)): an `i64 | null` and `t += x` do, and arithmetic on
+the parameter delivered to an `i32`, or used as an index, keeps it an `i32`. A name keeps its type,
+a `const` holding a literal included.
+
+```vl
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+print(next(2147483647)) // prints 2147483648
+const k = 2147483647
+print(next(k)) // prints -2147483648
+function at(x) {
+  const b: i64 = x
+  return [10, 20][x] // an index is an i32, so `x` is one
+}
+print(at(1)) // prints 20
+```
+
 A fresh literal whose own type the *closed destination* does not admit is built at that destination
 instead, as at an annotated parameter: a list, record, number or function literal, or a binding
 that holds only a record literal ([records.md §T4.5](records.md#t4-5)). The parameter then has
@@ -475,8 +497,8 @@ the destination's type. An existing value there is refused.
 
 A closed destination has one representation, and is a call's parameter, an annotated binding or
 field, a declared result, or a slot of a fresh literal delivered to a closed type; one holding a
-hole, a type variable or an open `null` is not closed. Only the first in the
-body is consulted: the parameter keeps its argument's type if that destination admits it, and
+hole, a type variable or an open `null` is not closed. Except for an integer literal's width
+(above), only the first in the body is consulted: the parameter keeps its argument's type if that destination admits it, and
 otherwise the literal is built there. Every other must admit the resulting type. These are passed over:
 - a union of several representations, other than a union of literals or a type with `null`;
 - an assignment into a nullable place (above);
@@ -520,14 +542,13 @@ print(widenT({ x: 1 }))
 > Why: A delivery on one line must not turn another line's integer division into a float one, so it
 > converts the value and leaves the parameter alone. A list or record is shared and cannot be
 > converted there, and a number whose type the destination does not admit has no implicit
-> conversion, so a literal of either is built at the type it will be delivered at. A declared `<T>`
+> conversion, so a literal of either is built at the type it will be delivered at. An integer literal
+> has no width of its own, so it takes the one the body needs, and arithmetic on it there does
+> not overflow. A declared `<T>`
 > promises a body that works at every type its callers pick, so its body never chooses its type.
 
 > Status: partial: at a destination that is not a plain number type, only a name with a type
 > annotation keeps its own type; any other argument takes the destination's.
-
-Open question: whether an integer literal argument takes the width of an `i64` its body delivers it to
-([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
