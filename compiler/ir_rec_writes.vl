@@ -1,0 +1,193 @@
+// Which record heaps the program writes a field of or compares by identity, for each function with
+// every function it can call and for the whole program. The passes that hold a record as its fields
+// read it: `ir_rec_value.vl` and `ir_flat.vl`.
+import { BinExpr, nodeAt, unwrapParen } from "./ast"
+import { sharedFieldStorePlan } from "./emit_plan_union"
+import { RNullable, RRecord, repNodeAt, repNodeKids } from "./emit_rep"
+import { sHeapIdx, sSubbedAt, sSuperAt, variantHeap } from "./emit_state"
+import { vidHeapIs } from "./emit_bytes"
+import {
+  IrFn,
+  RCall,
+  RCallHost,
+  RIdentityEq,
+  RSharedFieldSet,
+  SEffect,
+  SLet,
+  SSetField,
+  irOpndRep,
+  irRhsOpnds,
+  recHeapOf,
+} from "./ir"
+import { irRhsEffect } from "./ir_effect"
+
+// What a function writes: record heaps, each by its root (`rootOf`), or any heap some function writes.
+type Wr = { wrHeaps: {[i32]: boolean}, wrAny: boolean, wrCalls: i32[] }
+
+let writes: {[i32]: Wr} = Map()
+let touched: {[i32]: boolean} = Map()
+let anyTouched = false
+let roots: {[i32]: i32} = Map()
+
+// The heap of the topmost type record heap `h` extends: a write through one of those types reaches a
+// record of any other.
+function rootOf(h: i32): i32 {
+  const had = roots[h]
+  if had != null { return had }
+  let out = h
+  let x = 0
+  while x < sHeapIdx.length {
+    const up = if sHeapIdx[x] == out { sSuperAt(x) } else { -1 }
+    if up >= 0 {
+      out = sHeapIdx[up]
+      x = 0
+    } else {
+      x = x + 1
+    }
+  }
+  roots[h] = out
+  return out
+}
+
+function heapOf(r: i32): i32 {
+  const n = repNodeAt(r)
+  return recHeapOf(if n is RNullable { n.rnInner } else { r })
+}
+
+function touch(w: Wr, h: i32) {
+  touched[rootOf(h)] = true
+  w.wrHeaps[rootOf(h)] = true
+}
+
+// A field write through a union of records writes each arm it names.
+function sharedWrite(w: Wr, f: IrFn, r: RSharedFieldSet) {
+  const a = nodeAt(r.shAt)
+  const at = if a is BinExpr { unwrapParen(a.binLeft) } else { -1 }
+  const arms: i32[] = []
+  if at < 0 || sharedFieldStorePlan(at, f.irAt, arms, []) == 0 {
+    anyTouched = true
+    w.wrAny = true
+  }
+  for v in arms { touch(w, variantHeap(v)) }
+}
+
+function noteFn(f: IrFn): Wr {
+  const w: Wr = { wrHeaps: Map(), wrAny: false, wrCalls: [] }
+  for n in f.irNodes {
+    if n is SSetField {
+      const r = irOpndRep(f, n.sfV)
+      const h = heapOf(r)
+      if h >= 0 {
+        touch(w, h)
+      } else {
+        anyTouched = true
+        w.wrAny = true
+      }
+    }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    if r == null { continue }
+    if r is RCallHost {
+      for o in irRhsOpnds(r) { crosses(irOpndRep(f, o), Map()) }
+    }
+    if r is RCall {
+      w.wrCalls.push(r.caCallee)
+    } else if r is RSharedFieldSet {
+      sharedWrite(w, f, r)
+    } else if r is RIdentityEq {
+      // A compare reads no field, so only the program's answer needs it.
+      for o in [r.ieL, r.ieR] {
+        const h = heapOf(irOpndRep(f, o))
+        if h >= 0 { touched[rootOf(h)] = true } else { anyTouched = true }
+      }
+    } else if irRhsEffect(r).rxRuns {
+      w.wrAny = true
+    }
+  }
+  return w
+}
+
+export function recWritesReset() {
+  writes = Map()
+  touched = Map()
+  anyTouched = false
+  roots = Map()
+  return 0
+}
+
+// Marks every record reachable from rep `r`, which the module's boundary hands over, as compared: a
+// host may.
+function crosses(r: i32, seen: {[i32]: boolean}) {
+  if r < 0 || (seen[r] ?? false) { return }
+  seen[r] = true
+  if repNodeAt(r) is RRecord {
+    const h = recHeapOf(r)
+    if h >= 0 { touched[rootOf(h)] = true } else { anyTouched = true }
+  }
+  for k in repNodeKids(r) { crosses(k, seen) }
+}
+
+// Notes every body of the program: functions by position, start body `i` at `-1 - i`; `exported` is
+// the positions of the exported functions.
+export function recWritesNote(
+  kept: {[i32]: IrFn},
+  starts: IrFn[],
+  exported: i32[],
+) {
+  recWritesReset()
+  const seen: {[i32]: boolean} = Map()
+  for p in exported {
+    const f = kept[p]
+    if f == null {
+      anyTouched = true
+      continue
+    }
+    for v in f.irParams { crosses(f.irVars[v].vRep, seen) }
+    crosses(f.irRetRep, seen)
+  }
+  for p, f in kept { writes[p] = noteFn(f) }
+  for f, i in starts { writes[-1 - i] = noteFn(f) }
+  let more = true
+  while more {
+    more = false
+    for _p, w in writes {
+      for c in w.wrCalls {
+        const o = writes[c]
+        if (o == null || o.wrAny) && !w.wrAny {
+          w.wrAny = true
+          more = true
+        }
+        if o == null { continue }
+        for h in o.wrHeaps.keys() {
+          if !w.wrHeaps.has(h) {
+            w.wrHeaps[h] = true
+            more = true
+          }
+        }
+      }
+    }
+  }
+}
+
+// Whether some body writes or compares a record at heap `h`, or a host may compare one.
+export function recTouched(h: i32): boolean {
+  return h < 0 || anyTouched || (touched[rootOf(h)] ?? false)
+}
+
+// Whether the body at `pos` can write a record at heap `h` while it runs.
+export function recWrites(pos: i32, h: i32): boolean {
+  const w = writes[pos]
+  return h < 0
+    || w == null
+    || (w.wrHeaps[rootOf(h)] ?? false)
+    || w.wrAny && recTouched(h)
+}
+
+// Whether a record at heap `h` may be more than its fields: a tag, or a type that extends another,
+// whose records it may hold.
+export function recHasKin(h: i32): boolean {
+  if vidHeapIs(h) { return true }
+  for x in 0 until sHeapIdx.length {
+    if sHeapIdx[x] == h && (sSuperAt(x) >= 0 || sSubbedAt(x)) { return true }
+  }
+  return false
+}

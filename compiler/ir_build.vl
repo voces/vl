@@ -352,6 +352,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { cloCopyHolds, cloCopyPlan, cloCopyReset } from "./ir_clo_copy"
+import { recValueOn, recValuePlan, recValueReset } from "./ir_rec_value"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -1371,8 +1372,13 @@ function verifyIce(whole: string): string {
   const fv: IrVerdict = { vfRule: flipRule, vfNode: -1, vfMsg: flipMsg }
   flipRule = 0
   const v = if fv.vfRule != 0 { fv } else { irBVerify(ib) }
+  if v.vfRule != 0 { count("claim fell back: verifier") }
+  return iceOf(v, whole)
+}
+
+// Verdict `v` on `whole` as the error it stops the compile with, "" for a pass.
+function iceOf(v: IrVerdict, whole: string): string {
   if v.vfRule == 0 { return "" }
-  count("claim fell back: verifier")
   return "internal compiler error: the IR built for "
     + whole
     + " breaks verifier rule "
@@ -1463,6 +1469,7 @@ export function irPrebuildReset() {
   ibRcN = 0
   preKept = Map()
   cloCopyReset()
+  recValueReset()
   unitParamsReset()
   startKept = Map()
   startSeen = Map()
@@ -1601,8 +1608,8 @@ function keepBuilt(fnPos: i32) {
   if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
   irLeafNote(fnPos, ib)
   if rebuildOn { rbNoteSigs(fnPos, ib) }
-  irCompact(ib)
-  if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+  // Under `-O` a later pass rewrites it first (`irRecValuePlan`).
+  if !recValueOn() { compactKept(fnPos, ib) }
   preKept[fnPos] = ib
   return 0
 }
@@ -1763,15 +1770,42 @@ export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
 }
 
 // Decides which lists are stored flat (`ir_flat.vl`), over every function and the module's
-// `nStarts` start bodies, `exported` the positions of the exported functions.
-export function irFlatPlan(exported: i32[], nStarts: i32) {
+// `nStarts` start bodies, after `irRecValuePlan`, whose scan of writes it asks.
+export function irFlatPlan(nStarts: i32) {
   const starts = startSeen.values()
   return flatDecide(
     preKept,
     starts,
     preDecl.length == 0 && starts.length == nStarts,
-    exported,
   )
+}
+
+// Decides which records travel as their fields and rewrites the bodies (`ir_rec_value.vl`), once no
+// unit is built again; `nStarts` as for `irFlatPlan`, `exported` the positions of the exported functions.
+export function irRecValuePlan(exported: i32[], nStarts: i32) {
+  const starts: IrFn[] = []
+  for ks in startKept.values() { starts.push(ks.ksIr) }
+  recValuePlan(
+    preKept,
+    starts,
+    preDecl.length == 0 && starts.length == nStarts,
+    exported,
+    repNodeOfTy(TY_NEVER),
+  )
+  for f in [...preKept.values(), ...starts] {
+    const ice = if f.irFieldsHeld { iceOf(irBVerify(f), "`" + f.irName + "`") } else { "" }
+    if ice != "" { emitFail(ice) }
+  }
+  if recValueOn() {
+    for pos, f in preKept { compactKept(pos, f) }
+  }
+  return 0
+}
+
+// Drops the tables of `f`, the kept IR of slot `fnPos`, that no lowering reads.
+function compactKept(fnPos: i32, f: IrFn) {
+  irCompact(f)
+  if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(f) }
 }
 
 // Finds the functions closure copies are made of (`ir_clo_copy.vl`), once no unit is built again.
@@ -12461,7 +12495,7 @@ function listTake(b: i32[], m: Member, ix: i32, rep: i32): Opnd {
     )
   }
   const en = listFind(b, m, ix)
-  return if en == null { missKept() } else { entryAt(b, en, ix, rep, -1, false) }
+  return if en == null { missKept() } else { entryAt(b, en, ix, rep, -1, -1) }
 }
 
 // Whether `pop`/`get` call `ix` over `recv`, a binding of an un-annotated `[]`, reads an element
@@ -13709,9 +13743,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A map read typed `null` is read at its destination, which names the values' type.
   if ibMiss == "" && dst >= 0 && repPrim(dst) != "null" {
     const u = unwrapParen(ix)
-    if mapReadAtNull(u) {
-      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
-    }
+    if mapReadAtNull(u) { return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), -1) }
   }
   // A member record read the box plan passes as its field's box is built at its storage.
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) && memberBoxReadAt(ix, ibFnIx) {
@@ -13721,7 +13753,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
     const u = unwrapParen(ix)
     if mapBoxRepAt(u) >= 0 {
-      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), false)
+      return mapGetAt(b, u, dst, dstTyAt(dst, dstTy), -1)
     }
   }
   if ibMiss == "" && dst >= 0 && repNodeAt(dst) is RRecord {
@@ -16597,24 +16629,16 @@ export function mapGetBare(b: i32[], ix: i32, rep: i32): Opnd {
   const n = nodeAt(ix)
   if n is Index && repPrim(rep) == "str" && exprIsLitAtom(ix, ibFnIx) {
     const vr = mapValRepOf(exprRepOf(n.idxArr))
-    if vr >= 0 && repNodeAt(vr) is RAtom {
-      return mapGetAt(b, ix, vr, -1, false)
-    }
+    if vr >= 0 && repNodeAt(vr) is RAtom { return mapGetAt(b, ix, vr, -1, -1) }
   }
-  return mapGetAt(b, ix, rep, -1, false)
+  return mapGetAt(b, ix, rep, -1, -1)
 }
 
 // Map read `m[k]` at Index node `ix`, at rep `rep` (typed `tempTy`, or as the read is where -1): the
 // find, then the entry's value, a miss the null `rep` holds. At a `rep` with no null the read is
 // narrowed past it, so the key is there: an entry of 0 traps at its element read, and first at its
-// own trap under `trap`, `as!`'s.
-function mapGetAt(
-  b: i32[],
-  ix: i32,
-  rep: i32,
-  tempTy: i32,
-  trap: boolean,
-): Opnd {
+// own trap for `as!` cast `asAt`, -1 for no cast.
+function mapGetAt(b: i32[], ix: i32, rep: i32, tempTy: i32, asAt: i32): Opnd {
   const rd = nodeAt(ix)
   // The entry an early typed read finds has no place at `null`, where nothing names another type.
   if !(rd is Index) || repPrim(rep) == "null" && mapReadTypedEarly(ix) {
@@ -16622,7 +16646,7 @@ function mapGetAt(
   }
   const en = mapFind(b, rd, ix)
   if en == null { return missKept() }
-  return entryAt(b, en, ix, rep, tempTy, trap)
+  return entryAt(b, en, ix, rep, tempTy, asAt)
 }
 
 // Entry `en`, read at node `ix`, at rep `rep` as `mapGetAt` reads a map's.
@@ -16632,11 +16656,13 @@ function entryAt(
   ix: i32,
   rep: i32,
   tempTy: i32,
-  trap: boolean,
+  asAt: i32,
 ): Opnd {
   const vr = entryRepOf(en)
+  const trap = asAt >= 0
   if trap {
     const tb: i32[] = []
+    asFailReport(tb, asAt)
     irBNode(tb, { tpWhy: 0 }, -1, ibNoValue, ix)
     entryIf(b, en, tb, [], ix)
     if ibMiss != "" { return missKept() }
@@ -19132,7 +19158,7 @@ function asMapProbeTrap(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if repPrim(rep) == null { return irBMiss("map cast trap rep") }
   const ty = outTyOf(ix, rep)
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  return mapGetAt(b, rd, rep, ty, true)
+  return mapGetAt(b, rd, rep, ty, ix)
 }
 
 // `as?` at an instance whose operand it can never hit (`asCastArmOf`'s `instMiss`), as
@@ -19146,6 +19172,18 @@ function asInstMissOpt(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   return repTemp(b, { nuAt: ix, nuOwn: own, nuRead: [] }, ix, rep)
 }
 
+// The report of `as!` cast `ix`, ahead of its trap.
+function asFailReport(b: i32[], ix: i32) {
+  irBNode(
+    b,
+    { srOp: "as.fail", srHeap: -1, srArgs: [], srImm: ix },
+    -1,
+    ibNoValue,
+    ix,
+  )
+  return 0
+}
+
 // `as!` or a bare `as` at an instance whose operand it can never hit, as `emitAsInstMiss` writes
 // them: `as!` drops the operand and traps, `as` returns it as the remainder. Nothing reaches the
 // cast's own value (`RDeadNever`, whose `unreachable` is `as!`'s trap).
@@ -19154,6 +19192,7 @@ function asInstMissEnd(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
     const v = irBExpr(b, n.asObj)
     if ibMiss != "" { return v }
     irBNode(b, { dpV: v }, -1, ibNoValue, ix)
+    asFailReport(b, ix)
   } else {
     const v = retAtResult(b, retDelivered(b, n.asObj), n.asObj, ix)
     if ibMiss != "" { return v }
@@ -19178,13 +19217,7 @@ function asHoleMiss(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   if ibMiss != "" { return v }
   irBNode(b, { dpV: v }, -1, ibNoValue, ix)
   if n.asMode == "trap" {
-    irBNode(
-      b,
-      { srOp: "as.fail", srHeap: -1, srArgs: [], srImm: ix },
-      -1,
-      ibNoValue,
-      ix,
-    )
+    asFailReport(b, ix)
   } else {
     const nn = numCastNullNode(ix)
     if nn < 0 { return irBMiss("as miss null") }
@@ -22725,7 +22758,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
       unwrapParen(n.letInit),
       ib.irVars[v].vRep,
       ib.irVars[v].vTy,
-    ) } else if letNulMapReadUnionBox(ix, ibFnIx) { mapGetAt(b, unwrapParen(n.letInit), ib.irVars[v].vRep, ib.irVars[v].vTy, false) } else if letCellNulArmUnbox(ix, n.letInit, ib.irVars[v].vRep) { armUnboxTemp(b, n.letInit, ib.irVars[v].vRep, ib.irVars[v].vTy, true) } else if letIsArmCell(ix) { variantCoerced(
+    ) } else if letNulMapReadUnionBox(ix, ibFnIx) { mapGetAt(b, unwrapParen(n.letInit), ib.irVars[v].vRep, ib.irVars[v].vTy, -1) } else if letCellNulArmUnbox(ix, n.letInit, ib.irVars[v].vRep) { armUnboxTemp(b, n.letInit, ib.irVars[v].vRep, ib.irVars[v].vTy, true) } else if letIsArmCell(ix) { variantCoerced(
       b,
       n.letInit,
       ib.irVars[v].vRep,
@@ -24444,7 +24477,7 @@ function globalInitSrc(
   // A union cell is the box, its initializer boxed at the binding's union type as legacy's
   // `emitUnionBoxOwed` writes it.
   const ut = if arm == "unionBox" { letBindingUnionTy(gst, -1) } else { -1 }
-  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, false) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
+  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, -1) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
   if ibMiss != "" || irBOpRep(v) == rep { return v }
   return irConvertStored(
     b,

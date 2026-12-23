@@ -567,9 +567,35 @@ function's caller.
 
 | spelling | type | on failure |
 | --- | --- | --- |
-| `x as! T` | `T` | traps, with `as! T at <line>:<col>: not exact` |
+| `x as! T` | `T` | traps, with `as! T at <file>:<line>:<col>: <why>` |
 | `x as? T` | `T \| null` | gives `null` |
 | `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
+
+| the cast | `<why>` |
+| --- | --- |
+| converts a number that is a fraction or NaN | `1.5 is not a whole number` |
+| converts any other number `T` does not hold | `300 is out of range` |
+| selects a union's member ([E8.6](#e8-6)), tests for a literal type, or has an operand that is no number | `not of that type` |
+
+A cast of a type parameter follows the type it has in that call. A whole number below 2^64 is
+written in full. Any other `f64` is rounded to about 12 significant digits and an `f32` to about 7
+(the last may be off by one), and a fraction that rounds to a whole number says so: `0.29 * 100.0`
+is `29 (rounded) is not a whole number`. `<file>` is relative to the entry file's directory when
+inside it, otherwise the path the module was loaded by.
+
+```vl
+function whole(u: string | i32): i32 { return u as! i32 }
+print(whole(4)) // prints 4
+print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
+```
+
+```vl
+function half(n: i32): f64 { return (n as f64) / 2.0 }
+print(half(4) as! i32) // prints 2
+print(half(3) as! i32) // traps: as! i32 at main.vl:3:19: 1.5 is not a whole number
+```
+
+> Status: partial: where the operand's type is or contains a type parameter, or its parameter has no annotation, a failed cast to a type other than a number, or from a union such as `T | null` or `T | string`, traps with no message.
 
 A bare `as` that can fail is legal only in a function whose return type admits what it returns:
 `null`, or, over a union, the operand's other members.
@@ -808,7 +834,7 @@ print(size(5)) // prints 5
 <a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
 type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
 type is only the operand's own type less `null`, which a cast would make the writer spell out.
-When `x` is `null` at run time it traps with `! at <line>:<col>: null`, naming the `!`. It is a
+When `x` is `null` at run time it traps with `! at <file>:<line>:<col>: null`, naming the `!`. It is a
 postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`, and
 `x! as! T` asserts and then casts.
 

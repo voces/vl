@@ -188,7 +188,7 @@ reachable units: a `__trap__` with a reason, a checked `as!`, a guarded global, 
 instance's trap body. Over-reserving costs one unused import; under-reserving would be a call to a
 missing index. A streamer is the `print` node `trapMessage` builds, or the `as!` or guarded-global
 helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
-already reserved and reserves nothing itself.
+already reserved and reserves nothing itself. `compiler/srcmap.vl:srcmapPlaceOfTok` spells the place.
 
 **Module constants.** A value the program would rebuild identically at every evaluation, which
 no reader can tell from a shared one, is built once as a synthetic global

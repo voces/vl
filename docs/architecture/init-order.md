@@ -54,12 +54,17 @@ run-time guard deciding by spelling what the checker resolved.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
-  needs are met there, by moves of the same rule; and no statement between writes `g` or a `let`
-  the initialiser reads, by the write set. Moves are ordered by need, then source order. A failed
-  move is the refusal, and is not tried again. Inside a function body, or a top-level block (graded as a body), the same
-  plan moves a local declaration that a local function reads (S9.1) above the statement of its
-  block holding the run point. A `const` folded to
-  a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
+  needs are met there, by moves of the same rule; and no statement between changes what the
+  initialiser reads (`compiler/check_program.vl:ioChangeWhy`): `g` or a `let` it reads, by the write
+  set; a list, map or object from outside the statement, where it reads one from outside itself;
+  linear memory, where it reads that; or a call of unknown effect. The effect rows carry where a
+  written object comes from: the row created it, reached it through a parameter, which each call
+  resolves to its argument, or got it from elsewhere (`compiler/check_getter_effects.vl:esOriginOf`,
+  `compiler/check_getter_effects.vl:esCallWrites`). Moves are ordered by need, then source order. A
+  failed move is the refusal, and is not tried again. Inside a function body, or a top-level block
+  (graded as a body), the same plan moves a local declaration that a local function reads (S9.1)
+  above the statement of its block holding the run point. A `const` folded to a constant (E9.1) is
+  in no read set: S3.1 lets it be read above its declaration.
 - **Type of a late local:** a function body checked before the declaration it reads takes the type
   `compiler/check_fn_decl.vl:lateLetTy` gives. An initialiser no function it reaches reads back is
   typed where it is read. One that reads itself, through no
@@ -94,8 +99,17 @@ run-time guard deciding by spelling what the checker resolved.
      it runs;
    - creating a function value that reads a never-written local is not a run point;
    - only a top-level statement that names a function is known to run nothing;
-   - the move plan sees no change to what a `const` it reads holds, nor one made by a call of a
-     function value;
+   - the origin of an object is by name, with no alias sets. These count as changing any list: a local
+     function that fills its maker's own list, a list handed to a recursive function that writes one, a
+     write into what a function returned after reading a list, one inside a literal that also holds a
+     list from outside, and a function value handed to another function. An initialiser that only names a
+     list, as `{ items: xs }`, counts as reading it;
+   - a `toString` that a text hole of a generic function runs is in no write set;
+   - a change a host function makes to an `extern let` is in no write set;
+   - a default argument that reads a binding above its declaration is not a run point;
+   - a module-level list of std counts as none, since what its functions answer never depends on what an
+     earlier call left there; `std:test`'s do, so its lists count
+     (`compiler/ast.vl:ufcsModBoundAdd`);
    - a late local that does not read itself is typed under its reader's narrowings, not its
      declaration's, and nothing compares the two;
    - `lateReach` does not follow a member call to the function it runs, so a local that reads
