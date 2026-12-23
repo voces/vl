@@ -831,7 +831,6 @@ import {
   mvUnionIsScalarNull,
   mvValInnerRlSlotAt,
   mvValTyIxAt,
-  mvValUnionHasNull,
   rlElemIsNulNiche,
   structIdxOfElemTy,
   tyRefArrElemOf,
@@ -6392,7 +6391,7 @@ function coalPinTyOf(ix: i32, fnIx: i32): i32 {
 // when the iterable is not a map keys/values walk. Drives the tombstone-aware skip in
 // the for-in loop (the map's `live` array is consulted per entry).
 export function forInMapRecv(iterIx: i32, fnIx: i32) {
-  // A held map's keys or values head walks the map, over a clone (`forInMapSnaps`).
+  // A held map's keys or values head walks the map, over a clone (`SForIn.xfSnap`).
   const e = nodeAt(iterIx)
   if e is Call && e.callFn >= 0 {
     const callee = nodeAt(e.callFn)
@@ -6406,13 +6405,6 @@ export function forInMapRecv(iterIx: i32, fnIx: i32) {
   // A bare map iterable (`for k in m`) is its own receiver — the live-skip walks it.
   if exprMap(iterIx, fnIx) { return iterIx }
   return -1
-}
-
-// Whether the walk of `iterIx` reads a held map's values at the slot's rep (`forInMapRecv`): it
-// walks a clone of the map's entry arrays, so a write in the body leaves the walk's entries alone.
-export function forInMapSnaps(iterIx: i32, fnIx: i32): boolean {
-  const r = forInMapRecv(iterIx, fnIx)
-  return r >= 0 && r != iterIx
 }
 
 // Whether map `recv`'s value slot stores its values at another type than its checked value type:
@@ -10169,15 +10161,6 @@ export function coalHoleNulNumTy(e: BinExpr, fnIx: i32): i32 {
   return vt
 }
 
-// Whether `??` node `e`'s operand is a map read the checker narrowed out of a union value.
-export function coalLeftNarrowedFromUnion(e: BinExpr, fnIx: i32): boolean {
-  const l = unwrapParen(e.binLeft)
-  if l < 0 || !(nodeAt(l) is Index) { return false }
-  const st = readNarrowedStoreAt(l, fnIx)
-  const su = if st >= 0 { nonNullTy(st) } else { -1 }
-  return su >= 0 && su < T.tys.length && tyAt(su) is TyUnion
-}
-
 // Whether join `ix`, whose checked type is a union, is built as one record or list: it is stamped
 // as that container, or every value it yields is, at the instance being emitted.
 export function ifBuiltAtContainer(ix: i32): boolean {
@@ -10715,17 +10698,6 @@ let unNameRowLast = -1
 
 // The row behind the name the last completed `unionNameOfExpr` call returned, or -1.
 let unNameRowOut = -1
-
-// `unionNameOfExpr` that also appends to `rowOut` the row behind the name it returns, -1 for none.
-export function unionNameOfExprRow(
-  exprIx: i32,
-  fnIx: i32,
-  rowOut: i32[],
-): string {
-  const n = unionNameOfExpr(exprIx, fnIx)
-  rowOut.push(unNameRowOut)
-  return n
-}
 
 // The union `exprIx`'s box is built in, named off its box type, else off its own type; `rowOut`
 // gets the row that type keys, then the type. A nullable's miss names its non-null part's union.
@@ -15523,29 +15495,6 @@ function repIsI32(r: i32): boolean {
 // What a bare map read `m[k]` at `idxIx` owes after its read: nothing (`none`), a union value's
 // unbox to atom kind `nmAk`, a union value's container narrowing, or a ref value's non-null recovery.
 export type NarrowedMapReadArm = "none" | "unbox" | "container" | "nonNull"
-export type NarrowedMapRead = { nmArm: NarrowedMapReadArm, nmAk: i32 }
-
-export function narrowedMapReadOf(idxIx: i32, fnIx: i32): NarrowedMapRead {
-  const none: NarrowedMapRead = { nmArm: "none", nmAk: -1 }
-  const mrs = mapReadNarrowableSlot(idxIx, fnIx)
-  if mrs < 0 { return none }
-  const rt = nodeTyAt(unwrapParen(idxIx), fnIx)
-  if rt < 0 || tyAdmitsNull(rt) { return none }
-  if mvValKindAt(mrs) != "union" {
-    const nn: NarrowedMapRead = { nmArm: "nonNull", nmAk: -1 }
-    return nn
-  }
-  const ak = mapReadNarrowedAtomKind(idxIx, fnIx)
-  if ak >= 0 {
-    const u: NarrowedMapRead = { nmArm: "unbox", nmAk: ak }
-    return u
-  }
-  if mapReadNarrowedContainer(idxIx, fnIx) {
-    const c: NarrowedMapRead = { nmArm: "container", nmAk: -1 }
-    return c
-  }
-  return none
-}
 
 const MEM_OFFSET_MAX: i64 = 4294967295
 
@@ -16343,27 +16292,6 @@ export function mapRecvShapeOf(recvIx: i32, fnIx: i32): i32 {
   const sh = mapShapeOfExpr(recvIx, fnIx)
   if sh == -3 { return -3 }
   return mapShapeFoldSet(sh)
-}
-
-// True when a `??` DEFAULT is itself nullable — a bare `null` literal or a nullable-typed
-// expression. `m[k] ?? null` (over a nullable-value map) stays `V | null`, so the ref recover
-// must be skipped; a non-null default makes the whole `??` non-null.
-export function defExprNullable(ix: i32) {
-  const u = nodeAt(unwrapParen(ix))
-  if u is NullLit { return true }
-  return nodeTyIsNullable(ix)
-}
-
-// Whether a `??` read of union map slot `mslot`, whose union has null, keeps the box: a value of
-// more than one non-null member, or a nullable default (`mapGetOrUnionBoxOpen`, `…Tail`).
-export function mapGetOrUnionBoxOf(mslot: i32, defIx: i32): boolean {
-  if mslot < 0 || mslot >= mvValName.length || mvValKindAt(mslot) != "union" {
-    return false
-  }
-  if !mvValUnionHasNull(mslot) { return false }
-  const mtys: i32[] = []
-  if !msMemberTysOfSet(msSetOfTy(mvValTyIxAt(mslot)), mtys) { return false }
-  return mtys.length != 2 || defExprNullable(defIx)
 }
 
 // Whether map receiver `recvIx` is a Set, whose store leaves its never-read `vals` alone on
