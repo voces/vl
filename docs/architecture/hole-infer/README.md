@@ -246,11 +246,12 @@ of its holes.
    A record field holding one stays `TY_OPEN` (`_` in a message), so a walk over a record's field
    types tests each before it reads its row. A declared nullable field the record flows into
    supplies the type; a read of the field, or a declared field of another type, is refused.
-10. **An integer literal's width.** `compiler/check_relate_core.vl:dstLitWidens` binds an integer
-   literal argument's hole at `i64` where a callee's row is an `i64` or `i64 | null`
-   ([§T9.5a](../../spec/functions.md#t9-5a)). A refusal the call can reach takes the `i64` back at
-   every call, one candidate hole at a time, and the driver compiles again from the parse, since
-   elaboration rewrites the tree (`compiler/check_pins.vl:widthsOwed`).
+10. **An integer literal's width.** An integer literal argument binds its hole at `i64` where a
+   callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
+   records a use that needs an `i32`: where refusals reach such holes, the driver compiles again
+   from the parse with all of them at `i32`, then gives them back by halves, keeping what is not
+   refused again. An error with another cause costs one compile, each hole left at `i32` about log₂
+   of the holes reached. Those holes are the one fact a compile hands the next.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -271,14 +272,13 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     result through a hole the binding answers with a function type.
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term its forms'
     exit mints, answered at each pin by `armJoinAt`.
-  - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination in
-    its function's own body check, one `BND_DST` row per site.
+  - `compiler/check_cstr_rows.vl:noteDstRow`: one `BND_DST` row per delivery of a hole parameter.
+  - `compiler/check_relate_core.vl:dstLitWidens`, `compiler/check_pins.vl:widthsOwed`: step 10's holes.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
   - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 6).
 - **Readers** (consume it):
-  - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
-    bounds in body order.
+  - `compiler/check_assignable.vl:ifaceSolveAt`: walks the callee's bounds in body order.
   - `compiler/check_relate_core.vl:dstPreBind` and `dstRowsHold`: a hole parameter bound at the first
     destination row that binds, ahead of its argument, unless `dstArgOwnHolds`: the argument
     is a name annotated with a type that meets it, or the destination is a number type the
@@ -331,8 +331,8 @@ beside a hole, a literal or a concrete operand, computed at a pin at another wid
 spelling computes it at those operands. A join of arms over a parameter, in any join form, typed at
 an instance otherwise than the concrete join of its arms' types at that pin. An empty list a body's
 text joins, fixed by the types one call gives that body. An un-annotated binding no write can reach
-typed otherwise than its annotated `null` twin, by the spelling of its `null`. A literal argument's
-`i64` left in part of a program that refuses it elsewhere.
+typed otherwise than its annotated `null` twin, by the spelling of its `null`. A literal argument
+left at `i32` by a refusal its own `i64` does not cause.
 
 ## Status
 

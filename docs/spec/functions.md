@@ -455,7 +455,8 @@ if s != null {
 
 A hole parameter keeps its argument's own type where its body can deliver that type. The delivery
 converts the value there and leaves the parameter alone, as a use of the other kind does for a
-literal binding ([types.md §T2.5](types.md#t2-5)).
+literal binding ([types.md §T2.5](types.md#t2-5)). An integer literal argument may take an `i64`
+instead ([T9.5a](#t9-5a)).
 
 ```vl
 function half(x) {
@@ -524,20 +525,26 @@ print(widenT({ x: 1 }))
 > promises a body that works at every type its callers pick, so its body never chooses its type.
 
 > Status: partial: at a destination that is not a plain number type, only a name with a type
-> annotation keeps its own type; any other argument takes the destination's.
+> annotation keeps its own type; any other argument takes the destination's. A call above the
+> declaration, of a function with a declared result or through an alias, misses a destination the
+> body assigns to.
 
-<a id="t9-5a"></a>**T9.5a** An integer literal argument that would be an `i32` is an `i64` instead where the body
-delivers the parameter to an `i64` and every other use of the parameter admits one. This is an
-exception to [T9.5](#t9-5), which leaves the parameter at its argument's type.
-- **Literal:** a number written in the call, negated or in a constant expression of literals too. A
-  name keeps its type, a `const` included ([types.md §T2.4](types.md#t2-4)).
+<a id="t9-5a"></a>**T9.5a** An integer literal passed to a parameter with no annotation is an `i64`,
+where it would be an `i32`, if the body delivers the parameter to an `i64` and every other use of
+the parameter admits one. This is an exception to [T9.5](#t9-5), which leaves the parameter at its
+argument's type. A declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an
+`i32`.
+- **Literal:** a number written in the call, negated or in arithmetic over literals too. An `if` or
+  `match` is not one, and neither is an expression that reads a name. A name keeps its type, a
+  `const` included ([types.md §T2.4](types.md#t2-4)).
 - **Radix literal:** read at the `i64`, so `0xFFFFFFFF` is 4294967295.
 - **Delivered:** bound, assigned, passed or returned where an `i64` or `i64 | null` is declared,
-  directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x + 1`
-  and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
-- **A use that needs an `i32`:** an index, an `i32` destination, or arithmetic delivered to one, in
-  the body or in a function it passes the parameter to. An `f64` destination needs one too, since it
-  does not admit an `i64` ([types.md §T2.6](types.md#t2-6)).
+  directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x +
+  1` and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
+- **A use that does not admit an `i64`:** any use an `i64` is refused at, in the body or in a
+  function it passes the parameter to: an index, a range bound, an `i32` destination or arithmetic
+  delivered to one, and an `f64` destination or arithmetic with a float ([types.md
+  §T2.6](types.md#t2-6)).
 - **Unknown callee:** a call through a parameter has no body to read, so its literal stays an `i32`.
 
 The result takes the width too, so a use of it that needs an `i32` is refused.
@@ -568,10 +575,10 @@ const r: i32 = next(1) // refused: `r`: expected i32, got i64 — the conversion
 > Why: A literal has no width of its own to keep, so it takes the one the body asks for, and
 > arithmetic on it does not wrap at 32 bits. Its kind never changes, so an integer division stays one.
 
-> Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call checked
-> before the function's body, above the declaration or through an alias above it, misses a
-> destination the body assigns to. A literal a function passes to itself stays an `i32`. Where one
-> call needs the `i32`, every call of the function may keep it.
+> Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
+> the declaration, of a function with a declared result or through an alias, misses a destination the
+> body assigns to. A literal a function passes to itself stays an `i32`. Where one call needs the
+> `i32`, every call of the function may keep it.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

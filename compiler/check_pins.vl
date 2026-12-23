@@ -268,168 +268,107 @@ export function checkProgram(rootIx: i32) {
   }
 }
 
-// What a compile started over for its literal arguments' widths keeps for a refused node: the holes
-// taken back for it that cleared a refusal, the one on trial, those that did not, how many refusals
-// stood there, and whether every hole is taken back since no trial cleared the last.
-type WidthTry = {
-  kept: string[],
-  now: string,
-  no: string[],
-  count: i32,
-  all: boolean,
-}
-let widthTries: {[i32]: WidthTry} = Map()
+// The holes whose integer literal arguments a compile started over leaves at an `i32`
+// (`dstWideNo`) are found in two steps: every hole a refusal reaches is taken back, then groups of
+// them are given back, halving a group that is refused again. `widthTrial` is the group given back
+// now, `widthGroups` those to try, and `widthStep` what the next compile is for.
+const WIDTH_TAKE = 0
+const WIDTH_GIVE = 1
+const WIDTH_LAST = 2
+let widthStep = WIDTH_TAKE
+let widthTrial: string[] = []
+let widthGroups: string[][] = []
 let widthAgain = false
-// The refused nodes that began their trials again, which each does once.
-const widthMoved: {[i32]: boolean} = Map()
 
 function widthsStart() {
   if !widthAgain {
-    widthTries = Map()
-    for at in widthMoved.keys() { widthMoved.delete(at) }
+    widthStep = WIDTH_TAKE
+    widthTrial = []
+    widthGroups = []
     for k in dstWideNo.keys() { dstWideNo.delete(k) }
   }
   widthAgain = false
   dstWideReset()
 }
 
-// Whether the program is compiled again, from its parse, with fewer literal arguments at an `i64`
-// (T9.5): a refusal in such an argument's call, or in a body the call reaches, takes back the
-// holes that clear it, those the refused code names first, or every such hole where none does.
-export function widthsOwed(): boolean {
-  // A check with nothing refused settles its trials: what the elaboration then refuses is new.
-  if T.diags.length == 0 {
-    for at in widthTries.keys() {
-      const w = widthTries[at]
-      if w != null && w.now != "" {
-        w.kept.push(w.now)
-        w.now = ""
-      }
+// Whether the program is compiled again, from its parse, with other literal arguments at an `i64`
+// (T9.5a); asked after the check, and after the elaboration, which is `last`. A program refused
+// with every such hole its refusals reach at an `i32` is reported as that compile finds it.
+export function widthsOwed(last: boolean): boolean {
+  if widthStep == WIDTH_LAST || T.diags.length == 0 && !last { return false }
+  const reached = widthsReached()
+  if T.diags.length > 0 && reached.length == 0 { return false }
+  if widthStep == WIDTH_TAKE {
+    for h in reached { dstWideNo[h] = true }
+    if reached.length == 0 {
+      const taken = dstWideNo.keys()
+      if taken.length < 2 { return false }
+      widthStep = WIDTH_GIVE
+      widthSplit(taken)
     }
+  } else if reached.length > 0 {
+    for h in widthTrial { dstWideNo[h] = true }
+    widthSplit(widthTrial)
+  } else if widthGroups.length == 0 {
     return false
   }
-  const now: {[i32]: string[]} = Map()
-  const count: {[i32]: i32} = Map()
-  for d in T.diags {
-    now[d.tat] = []
-    count[d.tat] = (count[d.tat] ?? 0) + 1
+  if widthStep == WIDTH_GIVE {
+    widthTrial = widthGroups.pop() ?? []
+    if widthTrial.length == 0 { widthStep = WIDTH_LAST }
+    for h in widthTrial { dstWideNo.delete(h) }
   }
+  widthAgain = true
+  return true
+}
+
+// Leaves the halves of a refused group to try, the first half next; a lone hole stays taken back.
+function widthSplit(group: string[]) {
+  if group.length > 1 {
+    const mid = group.length / 2
+    widthGroups.push(group.slice(mid))
+    widthGroups.push(group.slice(0, mid))
+  }
+  return 0
+}
+
+// The holes with a literal argument at an `i64` that a refusal reaches: one in the argument or its
+// call, or in a body the call runs.
+function widthsReached(): string[] {
+  const out: string[] = []
+  if T.diags.length == 0 { return out }
+  const bad: {[i32]: boolean} = Map()
+  const badArg: {[i32]: boolean} = Map()
+  for d in T.diags {
+    bad[d.tat] = true
+    for a in dstWideBadAt(d.tat) { badArg[a] = true }
+  }
+  const bodies: {[i32]: boolean} = Map()
   for a in dstWideArgs() {
     const h = dstWideOf(a)
-    if h != "" { widthReach(a, h, now) }
+    if h == "" || dstWideNo.has(h) || strListHas(out, h) { continue }
+    const f = holeParamDecl(h)
+    const inBody = bodies[f] ?? widthRuns(f, bad)
+    bodies[f] = inBody
+    if inBody || badArg.has(a) || widthRuns(a, bad) { out.push(h) }
   }
-  // A refusal gone only because another now stands for it, at a body's node for its call's or behind
-  // an earlier one, was not cleared by the hole last taken back for it.
-  const fresh = now.keys().filter((at) => !widthTries.has(at))
-  for was in widthTries.keys() {
-    const w = widthTries[was]
-    if w != null
-      && !now.has(was)
-      && !widthMoved.has(was)
-      && fresh.some((at) => strListHas(now[at] ?? [], w.now)) {
-      widthTries.delete(was)
-      widthMoved[was] = true
-    }
-  }
-  // Every node's trial runs at once, so the nodes with one hole left choose first, and another node
-  // that can use a chosen hole waits for what that one clears.
-  const picked: string[] = []
-  const waits: i32[] = []
-  for at in now.keys() {
-    const n = count[at] ?? 0
-    const w: WidthTry = widthTries[at]
-      ?? { kept: [], now: "", no: [], count: n, all: false }
-    if (now[at] ?? []).length == 0 || w.all { continue }
-    if w.now != "" {
-      if n < w.count { w.kept.push(w.now) } else { w.no.push(w.now) }
-    }
-    for h in now[at] ?? [] {
-      if dstWideNo.has(h) && !strListHas(w.kept, h) && !strListHas(w.no, h) {
-        w.no.push(h)
-      }
-    }
-    w.now = ""
-    w.count = n
-    widthTries[at] = w
-    widthAgain = true
-    const left = widthLeft(w, now[at] ?? [])
-    w.all = left.length == 0
-    if left.length == 1 {
-      w.now = left[0]
-      picked.push(w.now)
-    } else if left.length > 1 {
-      waits.push(at)
-    }
-  }
-  for at in waits {
-    const w = widthTries[at]
-    if w != null {
-      const left = widthLeft(w, now[at] ?? [])
-      w.now = left.find((h) => strListHas(picked, h)) ?? left[0]
-      picked.push(w.now)
-    }
-  }
-  for k in dstWideNo.keys() { dstWideNo.delete(k) }
-  for at in widthTries.keys() {
-    const w = widthTries[at]
-    if w != null {
-      if w.now != "" { dstWideNo[w.now] = true }
-      for h in [...w.kept, ...(if w.all { w.no } else { [] })] {
-        dstWideNo[h] = true
-      }
-    }
-  }
-  return widthAgain
+  return out
 }
 
-// The holes of `holes` that node's trials have not taken back yet.
-function widthLeft(w: WidthTry, holes: string[]): string[] {
-  return holes.filter((h) => !strListHas(w.kept, h) && !strListHas(w.no, h))
-}
-
-// Adds hole `h` to each refused node of `now` that lies in argument `a`, in its call's refusal, or
-// in a body its call reaches: first where the node names the hole's parameter or lies in `a`.
-function widthReach(a: i32, h: string, now: {[i32]: string[]}) {
-  const d = holeParamDecl(h)
-  const f = nodeAt(d)
-  let name = ""
-  if f is FuncDecl {
-    for p, i in f.fnParams {
-      const pn = nodeAt(p)
-      if pn is Param && paramHoleName(f.fnName, d, i) == h { name = pn.parName }
-    }
-  }
-  for at in now.keys() {
-    if i32ListHas(dstWideBadAt(at), a) {
-      widthHoleAdd(now, at, h, nodeContains(a, at))
-    }
-  }
+// Whether a node of `bad` is in the tree at `root` or in a body it calls or names.
+function widthRuns(root: i32, bad: {[i32]: boolean}): boolean {
   const seen: {[i32]: boolean} = Map()
-  const todo = [a, d]
+  const todo = [root]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x < 0 || seen.has(x) { continue }
+    if bad.has(x) { return true }
     seen[x] = true
-    if now.has(x) { widthHoleAdd(now, x, h, crSubtreeMentions(x, name)) }
     const n = nodeAt(x)
     if n is Ident { todo.push(calleeFnDeclOf(x)) }
     if n is Call { todo.push(cwUfcsDeclOf(n.callFn)) }
     nodeChildrenPush(x, todo)
   }
-  return 0
-}
-
-function widthHoleAdd(
-  now: {[i32]: string[]},
-  at: i32,
-  h: string,
-  first: boolean,
-) {
-  const holes = now[at] ?? []
-  if !strListHas(holes, h) {
-    now[at] = if first { [h, ...holes] } else { [...holes, h] }
-  }
-  return 0
+  return false
 }
 
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
