@@ -576,10 +576,10 @@ inference from the arguments or a type argument's spelling (except a function ar
 ## Status
 
 Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
-from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter nothing at
-the call binds takes the default (`SolvedCall.defaulted`, `monoDefaultTyParamsOnlyGenFns`), the call
-refused where a function argument's result may bind it otherwise (`monoFnArgDeniesDefault`), until a
-call's row says how a function argument is held. The emitter's readers keep a co-producer
+from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter the call's
+row leaves unbound takes the default (`SolvedCall.defaulted`, `monoDefaultTyParamsOnlyGenFns`), the
+call refused where a function argument's result may bind it otherwise (`monoFnArgDeniesDefault`),
+until a call's row says how a function argument is held. The emitter's readers keep a co-producer
 (`elabEmitNodeTy`), and some tests' checks, function values' instances and callees' bundle
 parameters are partly decided outside the key. A list tested above a write that reaches it through a
 holder, a join or a function's result passes a test its type fails. A returned lambda first called
