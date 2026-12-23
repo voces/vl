@@ -739,7 +739,7 @@ print(xs.length) // prints 1
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
 > that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: after an arm fixes a type, a later write, `+` or `==` of another type is refused, passing it to a parameter of another type can be, and a later join of another type leaves the arm's type; two arms of different types reached through separate calls are not refused, and the first decides; in an arm, a user function called as `x.f()` fixes nothing and what it writes is lost, and a spread fixes the type; an empty list from a reassigned function variable stays open where another function it could hold returns a typed list, and one stored in a map stays open where a typed list is stored later; an open `Map()` or `Set()` returned beside `null` can fail a test; and once an open list or `Map()` has a second name (`const copy = xs`), a write, `+` or `==` on `xs` at a type other than `i32` is refused, and `xs is T[]` can be false.
+> Status: partial: a later write, `+`, `==` or join of a type other than the one an arm fixed is refused or leaves the arm's type; `x.f()` in an arm fixes nothing and loses what `f` writes, and a spread fixes the type; and once an open list or `Map()` has a second name (`const copy = xs`), using `xs` at a type other than `i32` is refused, and `xs is T[]` can be false.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
