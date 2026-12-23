@@ -248,8 +248,6 @@ let vf = irFnNew(-1, "")
 let vfRule = 0
 let vfAt = -1
 let vfMsg = ""
-// The member id each `is` test of the flip dispatch being verified keeps, by variable.
-let vfFlipTests: {[i32]: i32} = Map()
 let vfDefined: boolean[] = []
 // The temps defined in the open bodies, in order, so a body's exit undoes its own.
 let vfDefLog: i32[] = []
@@ -3170,10 +3168,11 @@ function flipCopiedFrom(v: i32): Opnd {
 
 function flipNoCall(_why: string): i32 { return -1 }
 
-// The member id an `is` test of the dispatch being verified keeps in variable `v`, or -1.
-function flipTestId(v: i32): i32 { return vfFlipTests[v] ?? -1 }
+// The member id one of the dispatch's `is` tests keeps in variable `v`, or -1; `tests` holds each
+// by its variable.
+function flipTestId(tests: {[i32]: i32}, v: i32): i32 { return tests[v] ?? -1 }
 
-// `f`'s statements by the node each was built at, for the nodes `f.irFlipArms` records.
+// `f`'s statements by the node that built it, for the nodes `f.irFlipArms` records.
 function flipNodesAt(f: IrFn): {[i32]: i32[]} {
   const at: {[i32]: i32[]} = Map()
   let i = 0
@@ -3189,11 +3188,11 @@ function flipNodesAt(f: IrFn): {[i32]: i32[]} {
 }
 
 // The chain's `if` at node `at` in body `ids`, or -1.
-function flipIfIn(ids: i32[], at: i32): i32 {
+function flipIfIn(ids: i32[], at: i32, tests: {[i32]: i32}): i32 {
   for id in ids {
     if id < 0 || id >= vf.irNodes.length || vf.irNodeAt[id] != at { continue }
     const n = vf.irNodes[id]
-    if n is SIf && n.siCond is OVar && flipTestId(n.siCond.ov) >= 0 {
+    if n is SIf && n.siCond is OVar && flipTestId(tests, n.siCond.ov) >= 0 {
       return id
     }
   }
@@ -3296,11 +3295,11 @@ export function irVerifyCallPlans(f: IrFn): IrVerdict {
 // `all` is every statement built at `at`.
 function flipChain(at: i32, all: i32[], ms: i32[], us: i32[]) {
   if ms.length == 0 { return fail(11, at, "flip dispatch has no members") }
-  vfFlipTests = Map()
+  const tests: {[i32]: i32} = Map()
   for id in all {
     const n = vf.irNodes[id]
-    if n is SLet && n.lRhs is RTagIs && vfFlipTests[n.lDst] == null {
-      vfFlipTests[n.lDst] = n.lRhs.tgiId
+    if n is SLet && n.lRhs is RTagIs && tests[n.lDst] == null {
+      tests[n.lDst] = n.lRhs.tgiId
     }
   }
   if ms.length == 1 {
@@ -3314,7 +3313,7 @@ function flipChain(at: i32, all: i32[], ms: i32[], us: i32[]) {
   const ifs: i32[] = []
   for id in all {
     const n = vf.irNodes[id]
-    if n is SIf && n.siCond is OVar && flipTestId(n.siCond.ov) >= 0 {
+    if n is SIf && n.siCond is OVar && flipTestId(tests, n.siCond.ov) >= 0 {
       ifs.push(id)
     }
   }
@@ -3322,7 +3321,7 @@ function flipChain(at: i32, all: i32[], ms: i32[], us: i32[]) {
   for x in ifs {
     const n = vf.irNodes[x]
     if n is SIf {
-      const y = flipIfIn(n.siElse, at)
+      const y = flipIfIn(n.siElse, at, tests)
       if y >= 0 { inner.push(y) }
     }
   }
@@ -3336,7 +3335,7 @@ function flipChain(at: i32, all: i32[], ms: i32[], us: i32[]) {
   while cur >= 0 && vfRule == 0 {
     const n = vf.irNodes[cur]
     if !(n is SIf) || !(n.siCond is OVar) { break }
-    const m = flipTestId(n.siCond.ov)
+    const m = flipTestId(tests, n.siCond.ov)
     const u = flipUnitOf(ms, us, m)
     if (u < 0 && u != IR_STUB_UNIT) || i32ListHas(seen, m) {
       return fail(
@@ -3350,7 +3349,7 @@ function flipChain(at: i32, all: i32[], ms: i32[], us: i32[]) {
     seen.push(m)
     flipArmOk(flipCallsIn(n.siThen, at), u, at, "arm " + i32ToStr(m))
     last = n.siElse
-    cur = flipIfIn(n.siElse, at)
+    cur = flipIfIn(n.siElse, at, tests)
   }
   if vfRule != 0 { return 0 }
   if seen.length != ms.length - 1 {
