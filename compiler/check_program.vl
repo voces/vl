@@ -100,26 +100,14 @@ import {
   clearAnnTs,
   clearUdTs,
   declNameTokOf,
-  extDeclLink,
-  extDeclPos,
-  extDeclSig,
-  extDeclVl,
-  extGDeclLink,
-  extGDeclMut,
-  extGDeclNode,
-  extGDeclPos,
-  extGDeclTy,
-  extGMut,
-  extGNames,
-  extGTys,
-  extNames,
-  extPoss,
-  extSigs,
   externArityAt,
   externCount,
-  externDeclCount,
+  externDecls,
+  externGlobalDecls,
   externGlobalLinkOfNode,
+  externGlobals,
   externLinkOf,
+  externLinks,
   externNameAt,
   externParamAt,
   externRetAt,
@@ -4758,7 +4746,7 @@ function checkExternDecls() {
   let k = 0
   while k < externCount() {
     const nm = externNameAt(k)
-    const tok = extPoss[k]
+    const tok = externLinks()[k].tokIx
     if nm == "" {
       externErr(
         "`extern function` needs a name — it is the host import's name",
@@ -4787,37 +4775,30 @@ function checkExternDecls() {
   // extern is private to name lookup while the link it points at stays shared. A declaration
   // whose signature disagrees with its link row is reported at its own site: same signature is
   // the supported shape, and only a disagreement has no import section that satisfies both.
-  let d = 0
-  while d < externDeclCount() {
-    const link = extDeclLink[d]
-    if link >= 0 && link < linkTys.length {
-      const dsig = extDeclSig[d]
-      if (
-        extSigs[link] != dsig
-        && dsig.length >= 2
-        && dsig.slice(dsig.length - 2, dsig.length) == "->"
-      ) {
+  for d in externDecls() {
+    if d.link >= 0 && d.link < linkTys.length {
+      const linkSig = externLinks()[d.link].sig
+      if (linkSig != d.sig && d.ret == "") {
         // This declaration names no return type while an earlier one does: the fix is the
         // annotation, not agreement with the other declaration.
-        externNoRetErr(extNames[link], extDeclPos[d])
-      } else if extSigs[link] != dsig {
+        externNoRetErr(d.imp, d.tokIx)
+      } else if linkSig != d.sig {
         externErr(
           "extern `"
-            + extNames[link]
+            + d.imp
             + "` is declared `"
-            + extDeclSig[d]
+            + d.sig
             + "` here and `"
-            + extSigs[link]
+            + linkSig
             + "` elsewhere — one name is one host import, so every declaration of it must agree",
-          extDeclPos[d],
+          d.tokIx,
         )
       }
-      if extDeclVl[d] != "" {
-        declareAmbient(extDeclVl[d], linkTys[link])
-        extFnTyMark(linkTys[link])
+      if d.vl != "" {
+        declareAmbient(d.vl, linkTys[d.link])
+        extFnTyMark(linkTys[d.link])
       }
     }
-    d = d + 1
   }
   checkExternGlobals()
   return 0
@@ -4827,30 +4808,24 @@ function checkExternDecls() {
 // kinds, and every declaration of one name agreeing on type and mutability. The binding
 // itself is an ordinary `LetDecl`, declared by `checkNode` like any module global.
 function checkExternGlobals() {
-  let g = 0
-  while g < extGNames.length {
-    const nm = extGNames[g]
-    let fk = 0
-    while fk < extNames.length {
-      if extNames[fk] == nm {
+  for g in externGlobals() {
+    for f in externLinks() {
+      if f.imp == g.imp {
         externErr(
           "extern `"
-            + nm
+            + g.imp
             + "` is declared both as a function and as a global — one name is one host import",
-          extPoss[fk],
+          f.tokIx,
         )
       }
-      fk = fk + 1
     }
-    g = g + 1
   }
-  let d = 0
-  while d < extGDeclNode.length {
-    const link = extGDeclLink[d]
-    const tok = extGDeclPos[d]
-    if link >= 0 && link < extGNames.length {
-      const nm = extGNames[link]
-      const ty = extGDeclTy[d]
+  for d in externGlobalDecls() {
+    const tok = d.tokIx
+    if d.link >= 0 && d.link < externGlobals().length {
+      const first = externGlobals()[d.link]
+      const nm = d.imp
+      const ty = d.ty
       // The closed set is `externScalarTy`'s; a global has no `Buf` workaround to name.
       if (
         ty != ""
@@ -4870,20 +4845,19 @@ function checkExternGlobals() {
           tok,
         )
       }
-      if extGTys[link] != ty || extGMut[link] != extGDeclMut[d] {
+      if first.ty != ty || first.isMut != d.isMut {
         externErr(
           "extern `"
             + nm
             + "` is declared `"
-            + externGlobalSig(extGDeclMut[d], ty)
+            + externGlobalSig(d.isMut, ty)
             + "` here and `"
-            + externGlobalSig(extGMut[link], extGTys[link])
+            + externGlobalSig(first.isMut, first.ty)
             + "` elsewhere — one name is one host import, so every declaration of it must agree",
           tok,
         )
       }
     }
-    d = d + 1
   }
   return 0
 }
