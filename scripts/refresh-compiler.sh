@@ -27,7 +27,7 @@
 # construct newly used BY THE COMPILER ITSELF cannot compile current source (e.g.
 # "unsupported statement in body" after the compiler starts using a feature only
 # newer emitters lower). That is a LOUD failure — the fix is to re-fetch
-# `seed-latest` (republished on every master push, so it tracks current master).
+# `seed-latest`, which each Release run publishes.
 #
 # The new seed replaces build/vl-compiler.wasm ATOMICALLY (temp + mv) and only
 # after a sanity run, so an interrupted/broken build never clobbers a good seed.
@@ -285,7 +285,7 @@ fi
 # cache restored by a prefix `restore-keys` match) can be arbitrarily stale — older
 # than the rolling `seed-latest` that DOES compile current source. If the warm seed
 # fails and we have not already fetched fresh this run, re-fetch `seed-latest`
-# (republished on every master push) and retry the self-compile ONCE before failing
+# and retry the self-compile ONCE before failing
 # loud. This makes the refresh robust to the CI seed-cache staleness race.
 if [ "$ok" = 0 ] && [ "$fetched" = 0 ] && [ "$ALLOW_REFETCH" = 0 ]; then
   echo "ERROR: the seed $SEED cannot compile compiler/*.vl (read the diagnostics above)." >&2

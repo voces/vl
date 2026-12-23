@@ -53,7 +53,9 @@ an index, never by a spelling.
 
 - **Producers** (write the fact): `compiler/intern.vl:internId` (the table),
   `compiler/emit_rep.vl:repCanonId` and `compiler/emit_ty_seal.vl:tyCanonSet` (a type's id),
-  `compiler/check_program.vl:canonEmitTypeNames` (canonical spellings).
+  `compiler/check_program.vl:canonEmitTypeNames` (canonical spellings),
+  `compiler/check_types.vl:genAppRecord` (the generic application a type is, one row per type, read
+  by `genAppRowOf`).
 - **Readers** (consume it): the emitter's row, shape and memo tables, which key on interned ids;
   `compiler/check_types.vl:tyToEmitName` for every printed name; diagnostics through
   `compiler/check_canon_raw.vl`.
