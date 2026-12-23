@@ -24,9 +24,12 @@
 // reads until the guest hands the result back (`CMD_CACHE_PUT`).
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use super::{cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, user_cache_root};
+use super::{
+    cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, unhex, user_cache_root,
+    write_atomic,
+};
 
 /// The exit code of a `VL_COMPILE_CACHE_VERIFY=1` mismatch: a cache defect, not a compiler
 /// crash (70), so the two stay separable in a report.
@@ -296,16 +299,6 @@ fn transcript_text(reads: &Reads) -> String {
     s
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 /// A manifest's transcripts, most recent first. A file that does not parse reads as empty,
 /// which is a miss.
 fn parse_manifest(text: &str) -> Vec<Reads> {
@@ -338,21 +331,6 @@ fn parse_manifest(text: &str) -> Vec<Reads> {
         out.push(reads);
     }
     out
-}
-
-/// Write `bytes` to `path` through a temp file unique to this process and thread, so a
-/// concurrent reader sees the whole old file or the whole new one. Best-effort.
-fn publish(path: &Path, bytes: &[u8]) {
-    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // The clock as well as the pid: processes in different pid namespaces can share a cache.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let tmp = path.with_extension(format!("{}.{nanos}.{n}.tmp", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
 }
 
 impl Action {
@@ -475,14 +453,14 @@ impl Action {
         file.extend_from_slice(RESULT_MAGIC);
         file.extend_from_slice(&sha256(bytes));
         file.extend_from_slice(bytes);
-        publish(&rpath, &file);
+        write_atomic(&rpath, &file);
         let mpath = self.manifest_path();
         let old = std::fs::read_to_string(&mpath).map(|t| parse_manifest(&t)).unwrap_or_default();
         let mut text = format!("{MANIFEST_MAGIC}\n{}", transcript_text(&reads));
         for t in old.into_iter().filter(|t| *t != reads).take(MANIFEST_KEEP - 1) {
             text.push_str(&transcript_text(&t));
         }
-        publish(&mpath, text.as_bytes());
+        write_atomic(&mpath, text.as_bytes());
         prune_user_cache(&rpath);
         self.trace("stored");
     }
@@ -604,13 +582,9 @@ impl GuestPending {
             None => self.action.store(reads, bytes),
         }
     }
-
-    /// Stop recording and store nothing: the guest stopped before it had a result, or did
-    /// something since the lookup that a replay cannot re-ask.
-    pub fn abandon(self) {}
 }
 
-/// Recording ends with the pending entry however it ends: put, abandoned, or dropped on an error.
+/// Recording ends with the pending entry however it ends: put, or dropped to store nothing.
 impl Drop for GuestPending {
     fn drop(&mut self) {
         RECORDING.with(|r| r.borrow_mut().take());

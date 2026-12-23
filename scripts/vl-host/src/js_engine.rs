@@ -106,8 +106,9 @@ fn is_executable(p: &Path) -> bool {
 struct ModuleFacts {
     /// Every `imports` function the module declares.
     floor_rows: Vec<String>,
-    /// `(name, wasm type, mutable)` for each `extern` global import.
-    ext_globals: Vec<(String, &'static str, bool)>,
+    /// `(name, wasm type, mutable)` for each `extern` global import; any type but a number is V128,
+    /// which no `--extern` value spells.
+    ext_globals: Vec<(String, ValType, bool)>,
     /// Each `extern` function import.
     ext_funcs: Vec<String>,
     shared_memory: bool,
@@ -130,11 +131,11 @@ fn read_facts(bytes: &[u8]) -> Result<ModuleFacts> {
                         }
                         ("extern", TypeRef::Global(g)) => {
                             let ty = match g.content_type {
-                                WV::I32 => "i32",
-                                WV::I64 => "i64",
-                                WV::F32 => "f32",
-                                WV::F64 => "f64",
-                                _ => "other",
+                                WV::I32 => ValType::I32,
+                                WV::I64 => ValType::I64,
+                                WV::F32 => ValType::F32,
+                                WV::F64 => ValType::F64,
+                                _ => ValType::V128,
                             };
                             f.ext_globals.push((imp.name.to_string(), ty, g.mutable));
                         }
@@ -205,7 +206,8 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     out
 }
 
-fn json_str(s: &str) -> String {
+/// `s` as a JSON string.
+pub(crate) fn json_str(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
         match c {
@@ -273,58 +275,27 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
     if facts.shared_memory {
         bail!("vl run --engine={name}: a --shared-memory module runs on wasmtime only");
     }
-    for f in &facts.ext_funcs {
-        if !EXTERN_FNS.contains(&f.as_str()) {
-            bail!(
-                "extern function `{f}` is declared but this host does not provide it \
-                 (`vl` implements: {})",
-                EXTERN_FNS.join(", ")
-            );
-        }
+    if let Some(f) = facts.ext_funcs.iter().find(|f| !EXTERN_FNS.contains(&f.as_str())) {
+        bail!("{}", unprovided_extern(f));
     }
     let defines = GLOBAL_DEFINES.lock().unwrap().clone();
     let ext_bools = extern_bool_names(bytes);
     let mut externs = Vec::new();
     for (g, ty, mutable) in &facts.ext_globals {
-        let Some((_, raw)) = defines.iter().find(|(n, _)| n == g) else {
-            bail!(
-                "extern `{g}` is not supplied — pass {EXTERN_FLAG} {g}=<value>, or build \
-                 it with `vl build` and link it against the unit or host that exports `{g}`"
-            );
-        };
-        let vt = match *ty {
-            "i32" => ValType::I32,
-            "i64" => ValType::I64,
-            "f32" => ValType::F32,
-            "f64" => ValType::F64,
-            _ => bail!(
-                "extern global `{g}` has a type `{EXTERN_FLAG}` cannot spell \
-                 (it takes i32, i64, f32 and f64 globals)"
-            ),
-        };
-        let bits = match parse_global_value(g, &vt, ext_bools.contains(g), raw)? {
-            Val::I32(v) => (v as i64).to_string(),
-            Val::I64(v) => v.to_string(),
-            Val::F32(b) => b.to_string(),
-            Val::F64(b) => b.to_string(),
-            _ => unreachable!("parse_global_value answers a scalar"),
+        let (shown, bits) = match define_value(&defines, g, ty, &ext_bools)? {
+            Val::I32(v) => ("i32", v.to_string()),
+            Val::I64(v) => ("i64", v.to_string()),
+            Val::F32(b) => ("f32", b.to_string()),
+            Val::F64(b) => ("f64", b.to_string()),
+            _ => unreachable!("define_value answers a scalar"),
         };
         externs.push(format!(
-            "{{\"name\":{},\"type\":\"{ty}\",\"mutable\":{mutable},\"value\":\"{bits}\"}}",
+            "{{\"name\":{},\"type\":\"{shown}\",\"mutable\":{mutable},\"value\":\"{bits}\"}}",
             json_str(g)
         ));
     }
-    for (d, _) in &defines {
-        if !facts.ext_globals.iter().any(|(g, _, _)| g == d) {
-            let declared: Vec<&str> = facts.ext_globals.iter().map(|g| g.0.as_str()).collect();
-            let have = if declared.is_empty() {
-                "it declares no extern global".to_string()
-            } else {
-                format!("it declares: {}", declared.join(", "))
-            };
-            bail!("`{EXTERN_FLAG} {d}=…` names no extern global this program declares ({have})");
-        }
-    }
+    let globals: Vec<&str> = facts.ext_globals.iter().map(|g| g.0.as_str()).collect();
+    refuse_undeclared_defines(&defines, &globals)?;
 
     // `$VL_ENGINE_DIR` keeps the files the engine was given, for a test or a bug report.
     let kept = std::env::var_os("VL_ENGINE_DIR").map(PathBuf::from);
@@ -428,9 +399,8 @@ pub(crate) fn launch(engine: &JsEngine, bytes: &[u8], capture: bool) -> Result<L
 }
 
 /// The report `vl run` prints for a trap on a JavaScript engine, from the shim's `trap.txt`: its
-/// message, then one offset per frame into the module as `vl` wrote it (the shim maps the loader's
-/// start deferral back). Rendered by the seed (`trap_report`), which names the kind from the
-/// message; without one it is the engine's message.
+/// message, then one offset per frame into the module as `vl` wrote it. Rendered by the seed
+/// (`trap_render`), which names the kind from the message; without one it is the engine's message.
 fn render_trap(engine: &str, bytes: &[u8], text: &str) -> String {
     let mut lines = text.lines();
     let message = lines.next().unwrap_or("");
@@ -439,6 +409,6 @@ fn render_trap(engine: &str, bytes: &[u8], text: &str) -> String {
         .filter(|off| *off >= 0)
         .map(|off| off as u32)
         .collect();
-    crate::trap_report(Some(bytes), "", engine, message, &frames)
+    trap_render("trapReportBuild", Some(bytes), ["", "", engine, message], &frames)
         .unwrap_or_else(|| format!("Error: {engine}: {message}\n"))
 }
