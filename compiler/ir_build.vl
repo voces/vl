@@ -1,5 +1,6 @@
 import { instReadsHeldUnwritten } from "./inst_built_row"
 import { exprIsBool } from "./emit_closure_sites"
+import { flatDecide } from "./ir_flat"
 import { mapShapeFoldSet } from "./map_shapes"
 import { mapShapeOfSet } from "./map_shapes"
 import { isArmTagOfTy } from "./emit_obj_lit_fits"
@@ -1439,6 +1440,7 @@ export function irPrebuildReset() {
   cloCopyReset()
   unitParamsReset()
   startKept = Map()
+  startSeen = Map()
   startPos = 0
   preDecl = Map()
   rbBefore = Map()
@@ -1735,6 +1737,18 @@ export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
   return ""
 }
 
+// Decides which lists are stored flat (`ir_flat.vl`), over every function and the module's
+// `nStarts` start bodies, `exported` the positions of the exported functions.
+export function irFlatPlan(exported: i32[], nStarts: i32) {
+  const starts = startSeen.values()
+  return flatDecide(
+    preKept,
+    starts,
+    preDecl.length == 0 && starts.length == nStarts,
+    exported,
+  )
+}
+
 // Finds the functions closure copies are made of (`ir_clo_copy.vl`), once no unit is built again.
 export function irCloCopyPlan() { cloCopyPlan(preKept) }
 
@@ -1921,6 +1935,9 @@ type KeptStart = {
 
 // By start body: -1 the single start, else the init function's index.
 let startKept: {[i32]: KeptStart} = Map()
+// Each start body whose last build minted no rep: a build at its claim holds its values at the
+// same reps.
+let startSeen: {[i32]: IrFn} = Map()
 
 // FNREP R2a: builds start body `k` (the single start, or an init function's) before any claim, so
 // the one decision sees its places. A body that built clean, interning no rep and minting no global
@@ -1952,6 +1969,8 @@ export function irPrebuildStart(
     const gone = irDce(ib)
     irBce(ib)
     if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
+    startSeen.delete(k)
+    if repNodeGen() == gen && synthMintCount() == minted { startSeen[k] = ib }
     if keep {
       startKept[k] = {
         ksIr: ib,
@@ -20947,6 +20966,7 @@ function forInStmtAt(
       xfRow: if mr >= 0 { irMapRecvShapeOf(mr, ibFnIx, ibFnPos) } else if ln is RList && eqRepKind(lr) == LBK_REF { refListSlotOfExpr(n.fiIter, ibFnIx) } else { -1 },
       xfPairVal: v2 >= 0 && forInPairIsMapVal(n.fiIter, ibFnIx),
       xfSnap: mr >= 0 && mr != n.fiIter,
+      xfSlots: -1,
       xfHoist: if ln is RList { forInHoistOf(n, ibFnIx) } else { "none" },
     },
     -1,
