@@ -324,6 +324,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { cloCopyHolds, cloCopyPlan, cloCopyReset } from "./ir_clo_copy"
+import { recValueOn, recValuePlan, recValueReset } from "./ir_rec_value"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -1346,8 +1347,13 @@ function verifyIce(whole: string): string {
   const fv: IrVerdict = { vfRule: flipRule, vfNode: -1, vfMsg: flipMsg }
   flipRule = 0
   const v = if fv.vfRule != 0 { fv } else { irBVerify(ib) }
+  if v.vfRule != 0 { count("claim fell back: verifier") }
+  return iceOf(v, whole)
+}
+
+// Verdict `v` on `whole` as the error it stops the compile with, "" for a pass.
+function iceOf(v: IrVerdict, whole: string): string {
   if v.vfRule == 0 { return "" }
-  count("claim fell back: verifier")
   return "internal compiler error: the IR built for "
     + whole
     + " breaks verifier rule "
@@ -1438,6 +1444,7 @@ export function irPrebuildReset() {
   ibRcN = 0
   preKept = Map()
   cloCopyReset()
+  recValueReset()
   unitParamsReset()
   startKept = Map()
   startSeen = Map()
@@ -1576,8 +1583,11 @@ function keepBuilt(fnPos: i32) {
   if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
   irLeafNote(fnPos, ib)
   if rebuildOn { rbNoteSigs(fnPos, ib) }
-  irCompact(ib)
-  if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+  // Under `-O` a later pass rewrites it (`irRecValuePlan`).
+  if !recValueOn() {
+    irCompact(ib)
+    if !irIsLeaf(fnPos) && gIrGraph != 1 { irCompactNonLeaf(ib) }
+  }
   preKept[fnPos] = ib
   return 0
 }
@@ -1738,15 +1748,33 @@ export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
 }
 
 // Decides which lists are stored flat (`ir_flat.vl`), over every function and the module's
-// `nStarts` start bodies, `exported` the positions of the exported functions.
-export function irFlatPlan(exported: i32[], nStarts: i32) {
+// `nStarts` start bodies, after `irRecValuePlan`, whose scan of writes it asks.
+export function irFlatPlan(nStarts: i32) {
   const starts = startSeen.values()
   return flatDecide(
     preKept,
     starts,
     preDecl.length == 0 && starts.length == nStarts,
-    exported,
   )
+}
+
+// Decides which records travel as their fields and rewrites the bodies (`ir_rec_value.vl`), once no
+// unit is built again; `nStarts` as for `irFlatPlan`, `exported` the positions of the exported functions.
+export function irRecValuePlan(exported: i32[], nStarts: i32) {
+  const starts: IrFn[] = []
+  for ks in startKept.values() { starts.push(ks.ksIr) }
+  recValuePlan(
+    preKept,
+    starts,
+    preDecl.length == 0 && starts.length == nStarts,
+    exported,
+    repNodeOfTy(TY_NEVER),
+  )
+  for f in [...preKept.values(), ...starts] {
+    const ice = if f.irFieldsHeld { iceOf(irBVerify(f), "`" + f.irName + "`") } else { "" }
+    if ice != "" { emitFail(ice) }
+  }
+  return 0
 }
 
 // Finds the functions closure copies are made of (`ir_clo_copy.vl`), once no unit is built again.

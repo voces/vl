@@ -4902,8 +4902,6 @@ fn opt_pipe_options() -> Result<i32> {
         other => bail!("$VL_OPT_ROUNDTRIP={other} — expected `1` or `fault`"),
     };
     let bits = [
-        (set("VL_OPT_NO_MULTIVALUE"), 32),
-        (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
         (set("VL_OPT_NO_CHUNK"), 262144),
     ];
@@ -4950,15 +4948,14 @@ fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
 
 fn build_facts(run: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
-    let dump = |n: &str| std::env::var(n).unwrap_or_default();
     let mut host = vec![
         opt_pipe_options()?.to_string(),
         String::new(),
         u8::from(run).to_string(),
         String::new(),
         String::new(),
-        dump("VL_OPT_MV_DUMP"),
-        dump("VL_OPT_ESCAPE_DUMP"),
+        String::new(),
+        std::env::var("VL_OPT_ESCAPE_DUMP").unwrap_or_default(),
         // The install hint a missing binaryen names.
         if cfg!(target_os = "macos") { "macos" } else { "" }.to_string(),
     ];

@@ -1,0 +1,1066 @@
+// Records passed, returned and held in module variables as their fields, under `-O`
+// (docs/architecture/record-fields.md). `recValuePlan` decides it once, over the IR of every function
+// and start body: a parameter every use of which reads a field takes the fields, a function every
+// return of which hands over fields returns them, and a module variable holding numbers is one
+// global per field. Then it rewrites the bodies.
+import { vidHeapIs } from "./emit_bytes"
+import { fnHasEnvParam } from "./emit_classify"
+import { fnSigIdxOfFn } from "./emit_closure_sites"
+import { initBitOf } from "./emit_plan_union"
+import { globalCellIsImmutable, globalIsNonConst } from "./emit_query"
+import {
+  RMap,
+  RNullable,
+  RPrim,
+  RRecord,
+  repNodeAt,
+  repNodeKids,
+  repRecordKidOf,
+  repTyOf,
+} from "./emit_rep"
+import {
+  SYNTH_FIELD,
+  fnValUsed,
+  gOptimized,
+  gPromoOk,
+  gSynthArg,
+  gSynthBase,
+  gSynthInit,
+  gSynthKind,
+  globalStmts,
+  sFieldCount,
+  sFieldNames,
+  sFieldStart,
+  sHeapIdx,
+} from "./emit_state"
+import {
+  IrFn,
+  IrNode,
+  OVar,
+  Opnd,
+  RCall,
+  RCallRef,
+  RCallRefHead,
+  RCopy,
+  RGetField,
+  RGlobalGet,
+  RMakeRec,
+  RRecMember,
+  Rhs,
+  SAssign,
+  SDrop,
+  SEffect,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SReturn,
+  SSetField,
+  irGlobalNote,
+  irNodeNew,
+  irOpndRep,
+  irOutVarOf,
+  irPushBodies,
+  irVarNew,
+  oiOf,
+  ovOf,
+  recHeapOf,
+} from "./ir"
+import { IrDu, irDuDefKinds, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { cloLifted } from "./ir_lift"
+import { heldInLocal, hiddenVars } from "./ir_rec_sroa"
+import {
+  recHasKin,
+  recTouched,
+  recWrites,
+  recWritesNote,
+  recWritesReset,
+} from "./ir_rec_writes"
+import {
+  RECV_PARAMS,
+  paramRep,
+  recSigReset,
+  recValueParam,
+  recValueResult,
+  recvShift,
+  recvSlot,
+  resultRep,
+} from "./ir_rec_sig"
+import { i32ListHas, strListHas } from "./listutil"
+
+// The most fields a record is split into, returns as results or holds in globals, and the most
+// parameters a function has before and after. Engines cap both a signature and a frame.
+const MAX_FIELDS = 64
+const MAX_RESULTS = 8
+const MAX_PARAMS = 64
+const MAX_SPLIT_PARAMS = 128
+
+// The widest record a caller holding it whole reads out for a callee that may not read every field.
+const SMALL = 4
+
+// By global, the rep of a module variable held as its fields, and the first of its field globals.
+let cellRep: {[i32]: i32} = Map()
+let cellBase: {[i32]: i32} = Map()
+
+// The rep of a value there is none of (`recValuePlan`).
+let noRep = -1
+
+// By record rep, the heap slot of each kid (`slotsOf`).
+let slotsMemo: {[i32]: i32[]} = Map()
+
+// Whether the module's records may travel as their fields, so a kept unit is rewritten after it is
+// built.
+export function recValueOn(): boolean { return gOptimized != 0 }
+
+export function recValueReset() {
+  recSigReset()
+  recWritesReset()
+  cellRep = Map()
+  cellBase = Map()
+  slotsMemo = Map()
+  noRep = -1
+  return 0
+}
+
+function isNumber(r: i32): boolean {
+  const n = repNodeAt(r)
+  return n is RPrim
+    && n.rpPacked == 0
+    && strListHas(["i32", "i64", "f32", "f64", "bool"], n.rpK)
+}
+
+// Whether record rep `r` is up to `MAX_RESULTS` numbers.
+function isNumbers(r: i32): boolean {
+  const n = slotsOf(r).length
+  if n == 0 || n > MAX_RESULTS { return false }
+  for k in repNodeKids(r) {
+    if !isNumber(k) { return false }
+  }
+  return true
+}
+
+// The heap slot of each kid of record rep `r`; none where no local may hold a field, or where the
+// record is more than its fields.
+function slotsOf(r: i32): i32[] {
+  const had = slotsMemo[r]
+  if had != null { return had }
+  const out = slotsNow(r)
+  slotsMemo[r] = out
+  return out
+}
+
+function slotsNow(r: i32): i32[] {
+  const n = repNodeAt(r)
+  if !(n is RRecord) || n.rrVariant || n.rrFields.length > MAX_FIELDS {
+    return []
+  }
+  for k in n.rrFields {
+    const kn = repNodeAt(k)
+    const inner = if kn is RNullable { repNodeAt(kn.rnInner) } else { kn }
+    if inner is RMap || !heldInLocal(k) { return [] }
+  }
+  const h = recHeapOf(r)
+  if h < 0 || vidHeapIs(h) { return [] }
+  let out: i32[] = []
+  for x in 0 until sHeapIdx.length {
+    if sHeapIdx[x] != h || sFieldCount[x] != n.rrFields.length { continue }
+    const at = n.rrFields.map((_k) => -1)
+    for s in 0 until sFieldCount[x] {
+      const k = repRecordKidOf(r, repTyOf(r), sFieldNames[sFieldStart[x] + s])
+      if k >= 0 { at[k] = s }
+    }
+    if i32ListHas(at, -1) { continue }
+    // Rows that share the heap agree on where each field is.
+    for s, k in out {
+      if at[k] != s { return [] }
+    }
+    out = at
+  }
+  return out
+}
+
+function isVar(o: Opnd, v: i32): boolean { return o is OVar && o.ov == v }
+
+// The right-hand side of `n`, a `let`'s or an effect's.
+function rhsOf(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+function callOf(n: IrNode): RCall | null {
+  const r = rhsOf(n)
+  return if r is RCall && r.caCallee >= 0 { r } else { null }
+}
+
+// A body the plan covers: its position (-1 for a start body) and its key in `recWrites`, and the
+// record variables still held as their fields.
+type Body = {
+  bdPos: i32,
+  bdKey: i32,
+  bdFn: IrFn,
+  bdDu: IrDu,
+  bdSplit: {[i32]: boolean},
+}
+
+function bodyOf(pos: i32, key: i32, f: IrFn): Body {
+  const hidden = hiddenVars(f)
+  // The out of a valued `if` is hidden, but its arms' writes are plain assignments.
+  for n in f.irNodes {
+    const o = irOutVarOf(n)
+    if o >= 0 && n is SIf && !sideRead(f, o) { hidden.delete(o) }
+  }
+  const split: {[i32]: boolean} = Map()
+  for x, v in f.irVars {
+    if slotsOf(x.vRep).length > 0 && !(hidden[v] ?? false) { split[v] = true }
+  }
+  return { bdPos: pos, bdKey: key, bdFn: f, bdDu: irDuOf(f), bdSplit: split }
+}
+
+// Whether a table of `f`, no node, reads variable `v`.
+function sideRead(f: IrFn, v: i32): boolean {
+  if f.irPushRecv.has(v) || f.irSkipBase.has(v) || i32ListHas(f.irNoTail, v) {
+    return true
+  }
+  for x in f.irSkipBase.values() {
+    if x == v { return true }
+  }
+  return false
+}
+
+// The nodes of `b` some body still holds.
+function liveNodes(b: Body): IrNode[] {
+  const out: IrNode[] = []
+  for n, id in b.bdFn.irNodes {
+    if b.bdDu.duParent[id] != -2 { out.push(n) }
+  }
+  return out
+}
+
+function splits(b: Body, o: Opnd): boolean {
+  return o is OVar && (b.bdSplit[o.ov] ?? false)
+}
+
+// What a definition of a record variable hands over: nothing a split variable takes, a record that
+// exists already, or its fields.
+const FROM_NONE = 0
+const FROM_WHOLE = 1
+const FROM_FIELDS = 2
+
+// What node `n` hands record variable `v`.
+function source(b: Body, n: IrNode, v: i32): i32 {
+  const f = b.bdFn
+  const rep = f.irVars[v].vRep
+  if !(n is SAssign) && !(n is SLet && n.lDst == v) { return FROM_NONE }
+  const o = movedFrom(n)
+  if o != null {
+    if !(o is OVar) || irOpndRep(f, o) != rep { return FROM_NONE }
+    return if splits(b, o) { FROM_FIELDS } else { FROM_WHOLE }
+  }
+  const r = rhsOf(n)
+  const fields = if r is RMakeRec { !r.mrSet
+    && r.mrSrc.length == 0
+    && !r.mrVariant
+    && r.mrFields.length == repNodeKids(rep).length
+    && r.mrLayout.length == r.mrFields.length } else if r is RCall { recValueResult(r.caCallee) == rep } else { r is RGlobalGet && cellRep.has(r.ggSym) }
+  return if fields { FROM_FIELDS } else { FROM_WHOLE }
+}
+
+// The operand node `n` moves to its variable unchanged, if it does.
+function movedFrom(n: IrNode): Opnd | null {
+  if n is SAssign { return n.asSrc }
+  const r = rhsOf(n)
+  return if r is RCopy { r.cpV } else { null }
+}
+
+// Whether variable `v`'s record can be held as its fields, given what the plan still holds.
+function canSplit(b: Body, v: i32): boolean {
+  const f = b.bdFn
+  const rep = f.irVars[v].vRep
+  const w = recWrites(b.bdKey, recHeapOf(rep))
+  const kinds = irDuDefKinds(b.bdDu, v)
+  // Another name may reach a record written here, unless its one definition makes it.
+  if kinds.length == 0 || w && kinds.length != 1 { return false }
+  let fields = false
+  let made = true
+  for d, i in irDuDefs(b.bdDu, v) {
+    if kinds[i] == "param" {
+      if paramOf(b, v) < 0 { return false }
+      fields = true
+      made = false
+      continue
+    }
+    if kinds[i] != "let" && kinds[i] != "assign" { return false }
+    const from = source(b, f.irNodes[d], v)
+    if from == FROM_NONE || w && from != FROM_FIELDS { return false }
+    if from == FROM_FIELDS { fields = true }
+    const r = rhsOf(f.irNodes[d])
+    if from != FROM_FIELDS || !(r is RMakeRec || r is RCall) { made = false }
+  }
+  if !fields { return false }
+  for at in irDuUses(b.bdDu, v) {
+    if at < 0 || !fieldUse(b, f.irNodes[at], v, rep, w, made) { return false }
+  }
+  return true
+}
+
+// Whether node `n` uses split variable `v`, of rep `rep`, by its fields alone. `w`: a record of its
+// heap is written while the body runs. `made`: every definition of `v` makes its record.
+function fieldUse(
+  b: Body,
+  n: IrNode,
+  v: i32,
+  rep: i32,
+  w: boolean,
+  made: boolean,
+): boolean {
+  const f = b.bdFn
+  const kids = repNodeKids(rep)
+  if n is SDrop { return true }
+  if n is SReturn {
+    return recValueResult(b.bdPos) == rep
+      && (made || !recTouched(recHeapOf(rep)))
+  }
+  if n is SGlobalSet { return cellRep[n.gsSym] == rep }
+  if n is SSetField {
+    return isVar(n.sfV, v)
+      && !isVar(n.sfSrc, v)
+      && !n.sfPark
+      && irOpndRep(f, n.sfSrc) == kids[n.sfIx]
+  }
+  if movedFrom(n) != null {
+    const to = if n is SAssign { n.asDst } else if n is SLet { n.lDst } else { -1 }
+    return !w && (b.bdSplit[to] ?? false)
+  }
+  const r = rhsOf(n)
+  if r is RGetField && n is SLet {
+    return !r.gfShared
+      && !r.gfStored
+      && !r.gfStr
+      && r.gfIx >= 0
+      && r.gfIx < kids.length
+      && f.irVars[n.lDst].vRep == kids[r.gfIx]
+  }
+  const c = callOf(n)
+  if c == null { return false }
+  for a, i in c.caArgs {
+    if isVar(a, v) && recValueParam(c.caCallee, i) != rep { return false }
+  }
+  for a in c.caCaps {
+    if isVar(a, v) { return false }
+  }
+  return true
+}
+
+// The position of parameter `v` of `b`, where it is passed as its fields, or -1.
+function paramOf(b: Body, v: i32): i32 {
+  for p, i in b.bdFn.irParams {
+    if p == v && recValueParam(b.bdPos, i) >= 0 { return i }
+  }
+  return -1
+}
+
+// Whether every caller of function `pos` is a direct call the plan sees, and its signature is its
+// parameters and result alone.
+function isOpen(pos: i32, f: IrFn, exported: i32[]): boolean {
+  return !i32ListHas(exported, pos)
+    && !fnHasEnvParam(pos)
+    && !cloLifted(pos)
+    && f.irRetExtra.length == 0
+    && !f.irThunk
+    && !(fnValUsed && fnSigIdxOfFn(pos) >= 0)
+}
+
+// Notes what function `pos` may pass and return as fields, before anything is ruled out.
+function noteFn(pos: i32, f: IrFn) {
+  let total = f.irParams.length
+  if total < MAX_PARAMS {
+    for p, i in f.irParams {
+      const r = f.irVars[p].vRep
+      const n = slotsOf(r).length
+      if n == 0
+        || recWrites(pos, recHeapOf(r))
+        || total + n > MAX_SPLIT_PARAMS {
+        continue
+      }
+      total = total + n
+      paramRep[pos * RECV_PARAMS + i] = r
+    }
+  }
+  if isNumbers(f.irRetRep) && f.irEndPad != "null" {
+    resultRep[pos] = f.irRetRep
+  }
+  return 0
+}
+
+// Notes the module variables the nodes of `b` read and write as records of numbers, adding to `bad`
+// each one a global per field cannot stand for, and rules out the calls' misfits.
+function noteUses(b: Body, bad: {[i32]: boolean}) {
+  const f = b.bdFn
+  for n in liveNodes(b) {
+    const r = rhsOf(n)
+    if n is SGlobalSet {
+      noteCell(n.gsSym, irOpndRep(f, n.gsSrc), n.gsSrc is OVar, bad)
+    } else if r is RGlobalGet {
+      noteCell(
+        r.ggSym,
+        if n is SLet { f.irVars[n.lDst].vRep } else { -1 },
+        r.ggNn <= 0,
+        bad,
+      )
+    }
+    const c = callOf(n)
+    if c == null { continue }
+    for a, i in c.caArgs {
+      if !(a is OVar) || irOpndRep(f, a) != recValueParam(c.caCallee, i) {
+        paramRep.delete(c.caCallee * RECV_PARAMS + i)
+      }
+    }
+    if c.caWb.length > 0 || c.caEnv { resultRep.delete(c.caCallee) }
+  }
+  return 0
+}
+
+function noteCell(g: i32, rep: i32, plain: boolean, bad: {[i32]: boolean}) {
+  const had = cellRep[g] ?? rep
+  if (
+    !plain
+    || had != rep
+    || !isNumbers(rep)
+    || recTouched(recHeapOf(rep))
+    || recHasKin(recHeapOf(rep))
+    || g < gPromoOk.length && gPromoOk[g] == 1
+    || initBitOf(g) >= 0
+    || !globalIsNonConst(globalStmts[g])
+    || globalCellIsImmutable(g)
+  ) {
+    bad[g] = true
+  } else {
+    cellRep[g] = rep
+  }
+  return 0
+}
+
+// Whether `b` can return the fields of `o`: they are apart, or `o` is a parameter whose record no
+// function writes. (A whole record a call made would cost that call its tail form.)
+function handsBack(b: Body, o: Opnd): boolean {
+  if splits(b, o) { return true }
+  if !(o is OVar) || recTouched(recHeapOf(b.bdFn.irVars[o.ov].vRep)) {
+    return false
+  }
+  const kinds = irDuDefKinds(b.bdDu, o.ov)
+  return kinds.length == 1 && kinds[0] == "param"
+}
+
+// Rules out what body `b` cannot hold as fields. Answers whether it held any before.
+function ruleOut(b: Body): boolean {
+  const was = b.bdSplit.length
+    + paramRep.length
+    + resultRep.length
+    + cellRep.length
+  for v in b.bdSplit.keys() {
+    if !canSplit(b, v) { b.bdSplit.delete(v) }
+  }
+  for p, i in b.bdFn.irParams {
+    if recValueParam(b.bdPos, i) >= 0 && !(b.bdSplit[p] ?? false) {
+      paramRep.delete(b.bdPos * RECV_PARAMS + i)
+    }
+  }
+  const rr = recValueResult(b.bdPos)
+  for n in liveNodes(b) {
+    if n is SReturn
+      && rr >= 0
+      && !(n.rtHas && handsBack(b, n.rtV) && irOpndRep(b.bdFn, n.rtV) == rr) {
+      resultRep.delete(b.bdPos)
+    }
+    const r = rhsOf(n)
+    if r is RGlobalGet && n is SLet && !(b.bdSplit[n.lDst] ?? false) {
+      cellRep.delete(r.ggSym)
+    }
+  }
+  return b.bdSplit.length + paramRep.length + resultRep.length + cellRep.length
+    < was
+}
+
+// Where the fields of a split variable come from, as bits: made apart, read out of a whole record in
+// this body, or read out of one by a caller.
+const APART = 1
+const WHOLE = 2
+const PASSED = 4
+
+// What a caller does with a record: takes its fields, or keeps it whole.
+const TAKEN = 1
+const KEPT = 2
+
+// `x` as the callee sees it.
+function handed(x: i32): i32 {
+  return (x & APART) | (if (x & (WHOLE | PASSED)) != 0 { PASSED } else { 0 })
+}
+
+// Where fields come from, for each body's variables, by parameter (`paramRep`'s key) and for each
+// function's result; the parameters some caller reads out of a whole record; and by function,
+// what callers do with its record (`TAKEN`, `KEPT`).
+type Origins = {
+  orVars: {[i32]: i32}[],
+  orParams: {[i32]: i32},
+  orResults: {[i32]: i32},
+  orDear: {[i32]: boolean},
+  orUses: {[i32]: i32},
+}
+
+// Adds `x` to `m[k]`. Whether that is new.
+function addBits(m: {[i32]: i32}, k: i32, x: i32): boolean {
+  const had = m[k] ?? 0
+  if (had | x) == had { return false }
+  m[k] = had | x
+  return true
+}
+
+// Follows the origins through body `i` of `bs`. Whether a parameter's or a result's grew.
+function follow(bs: Body[], i: i32, or: Origins): boolean {
+  const b = bs[i]
+  const vars = or.orVars[i]
+  let again = true
+  while again {
+    again = false
+    for v in b.bdSplit.keys() {
+      const kinds = irDuDefKinds(b.bdDu, v)
+      for d, j in irDuDefs(b.bdDu, v) {
+        const x = if kinds[j] == "param" { or.orParams[b.bdPos * RECV_PARAMS + paramOf(b, v)] ?? 0 } else { originOf(b, b.bdFn.irNodes[d], v, vars, or) }
+        if addBits(vars, v, x) { again = true }
+      }
+    }
+  }
+  let more = false
+  for n in liveNodes(b) {
+    if n is SReturn && n.rtV is OVar && b.bdPos >= 0 {
+      const x = if splits(b, n.rtV) { vars[n.rtV.ov] ?? 0 } else { WHOLE }
+      if addBits(or.orResults, b.bdPos, x) { more = true }
+    }
+    const c = callOf(n)
+    if c == null { continue }
+    if n is SLet && !(b.bdSplit[n.lDst] ?? false) {
+      addBits(or.orUses, c.caCallee, KEPT)
+    } else if c.caCallee != b.bdPos {
+      addBits(or.orUses, c.caCallee, TAKEN)
+    }
+    for a, k in c.caArgs {
+      if recValueParam(c.caCallee, k) < 0 || !(a is OVar) { continue }
+      const key = c.caCallee * RECV_PARAMS + k
+      const x = if splits(b, a) { vars[a.ov] ?? 0 } else { WHOLE }
+      if (x & WHOLE) != 0 { or.orDear[key] = true }
+      if addBits(or.orParams, key, handed(x)) { more = true }
+    }
+  }
+  return more
+}
+
+// Where the fields node `n` hands split variable `v` come from.
+function originOf(
+  b: Body,
+  n: IrNode,
+  v: i32,
+  vars: {[i32]: i32},
+  or: Origins,
+): i32 {
+  if source(b, n, v) != FROM_FIELDS { return WHOLE }
+  const o = movedFrom(n)
+  if o is OVar { return vars[o.ov] ?? 0 }
+  const c = callOf(n)
+  return if c != null { or.orResults[c.caCallee] ?? 0 } else { APART }
+}
+
+// Rules out what costs more than it saves, and answers whether anything did. The origins start empty and
+// grow, so functions that only call each other never vouch for one another.
+function unpaid(bs: Body[]): boolean {
+  const or: Origins = {
+    orVars: [],
+    orParams: Map(),
+    orResults: Map(),
+    orDear: Map(),
+    orUses: Map(),
+  }
+  for _b in bs { or.orVars.push(Map()) }
+  sweep(bs, or)
+  const was = paramRep.length + resultRep.length + cellRep.length
+  for b, at in bs {
+    for p, i in b.bdFn.irParams {
+      const rep = recValueParam(b.bdPos, i)
+      const key = b.bdPos * RECV_PARAMS + i
+      if rep < 0 { continue }
+      const dear = (or.orDear[key] ?? false)
+        && repNodeKids(rep).length > SMALL
+        && !readsAll(b.bdFn, p, rep)
+      if ((or.orParams[key] ?? 0) & APART) == 0 || dear { paramRep.delete(key) }
+    }
+    // A record no caller takes apart, or that exists already, is handed back as it is, unless others
+    // are made and every caller takes a small one apart.
+    const from = or.orResults[b.bdPos] ?? 0
+    const uses = or.orUses[b.bdPos] ?? 0
+    const mixed = (from & APART) != 0
+      && uses == TAKEN
+      && repNodeKids(b.bdFn.irRetRep).length <= SMALL
+    if from != APART && !mixed || (uses & TAKEN) == 0 {
+      resultRep.delete(b.bdPos)
+    }
+    for n in liveNodes(b) {
+      const o = if n is SGlobalSet { n.gsSrc } else { null }
+      if (
+        n is SGlobalSet
+        && o is OVar
+        && (or.orVars[at][o.ov] ?? 0) > APART
+        && repNodeKids(b.bdFn.irVars[o.ov].vRep).length > SMALL
+      ) {
+        cellRep.delete(n.gsSym)
+      }
+    }
+  }
+  return paramRep.length + resultRep.length + cellRep.length < was
+}
+
+// Whether `f` reads every field of parameter `v`, of rep `rep`, outside any branch.
+function readsAll(f: IrFn, v: i32, rep: i32): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const bodies = [f.irBody]
+  let i = 0
+  while i < bodies.length {
+    for at in bodies[i] {
+      const n = f.irNodes[at]
+      if !(n is SIf) { irPushBodies(f, at, bodies, []) }
+      const r = rhsOf(n)
+      if r is RGetField && isVar(r.gfV, v) { seen[r.gfIx] = true }
+    }
+    i = i + 1
+  }
+  return seen.length >= repNodeKids(rep).length
+}
+
+// Follows the origins `or` over every body, or with none rules out, until no body reports a change.
+// Each round goes the other way: an answer that travels down or up a chain of calls crosses it in one.
+function sweep(bs: Body[], or: Origins | null) {
+  let more = true
+  let up = false
+  while more {
+    more = false
+    up = !up
+    for k in 0 until bs.length {
+      const i = if up { k } else { bs.length - 1 - k }
+      const changed = if or == null { ruleOut(bs[i]) } else { follow(bs, i, or) }
+      if changed { more = true }
+    }
+  }
+  return 0
+}
+
+// Decides which records travel as their fields and rewrites the bodies, before any is lowered. `kept`
+// is every function's IR by position and `starts` every start body's; with one missing
+// (`complete` false) nothing changes. `exported` is the positions of the exported functions, `never`
+// the rep of a value there is none of.
+export function recValuePlan(
+  kept: {[i32]: IrFn},
+  starts: IrFn[],
+  complete: boolean,
+  exported: i32[],
+  never: i32,
+) {
+  if !recValueOn() || !complete { return 0 }
+  noRep = never
+  recWritesNote(kept, starts, exported)
+  const bs: Body[] = []
+  for pos, f in kept {
+    if isOpen(pos, f, exported) { noteFn(pos, f) }
+    bs.push(bodyOf(pos, pos, f))
+  }
+  for f, i in starts { bs.push(bodyOf(-1, -1 - i, f)) }
+  const bad: {[i32]: boolean} = Map()
+  for b in bs { noteUses(b, bad) }
+  for g in bad.keys() { cellRep.delete(g) }
+  let more = true
+  while more {
+    sweep(bs, null)
+    more = unpaid(bs)
+  }
+  for g, r in cellRep {
+    cellBase[g] = gSynthBase + gSynthKind.length
+    for k in repNodeKids(r) {
+      const n = repNodeAt(k)
+      const p = if n is RPrim { n.rpK } else { "i32" }
+      gSynthKind.push(SYNTH_FIELD)
+      gSynthArg.push(
+        if p == "i64" { 126 } else if p == "f32" { 125 } else if p == "f64" { 124 } else { 127 },
+      )
+      gSynthInit.push([])
+    }
+  }
+  for k, r in paramRep {
+    const pos = k / RECV_PARAMS
+    recvShift[pos] = (recvShift[pos] ?? 0) + repNodeKids(r).length - 1
+  }
+  for b in bs { rewrite(b) }
+  return 0
+}
+
+// A body being rewritten: the locals of each split variable's fields, and the node being replaced's
+// source position and the body its replacement goes to.
+type Edit = { edFn: IrFn, edFields: {[i32]: i32[]}, edAt: i32, edOut: i32[] }
+
+const NO_VALUE: i32 = -1
+
+function put(e: Edit, n: IrNode) {
+  e.edOut.push(irNodeNew(e.edFn, n, NO_VALUE, noRep, e.edAt))
+  return 0
+}
+
+// The value of `r`, at rep `rep`, as an operand.
+function valueOf(e: Edit, r: Rhs, rep: i32): Opnd {
+  const t = irVarNew(e.edFn, rep, repTyOf(rep), "temp", -1)
+  e.edOut.push(
+    irNodeNew(e.edFn, { lDst: t, lRhs: r }, repTyOf(rep), rep, e.edAt),
+  )
+  return ovOf(t)
+}
+
+// A local for each field of record rep `rep`.
+function fieldLocals(f: IrFn, rep: i32): i32[] {
+  const out: i32[] = []
+  for k in repNodeKids(rep) {
+    const l = irVarNew(f, k, repTyOf(k), "local", -1)
+    if !isNumber(k) { f.irNullLocals[l] = true }
+    out.push(l)
+  }
+  return out
+}
+
+// The symbol naming the global of field `i`, at rep `rep`, of module variable `g`: below every
+// declared one's, and read back by `ir_lower.vl`.
+function fieldSym(f: IrFn, g: i32, i: i32, rep: i32): i32 {
+  const s = -2 - (cellBase[g] ?? -1) - i
+  irGlobalNote(f, s, rep)
+  return s
+}
+
+// The record at rep `rep` whose fields the locals `ls` hold.
+function remade(rep: i32, ls: i32[]): RMakeRec {
+  const layout = ls.map((_l) => -1)
+  for s, k in slotsOf(rep) { layout[s] = k }
+  let row = 0
+  while sHeapIdx[row] != recHeapOf(rep) { row = row + 1 }
+  return {
+    mrFields: ls.map((l): Opnd => ovOf(l)),
+    mrLayout: layout,
+    mrSrc: [],
+    mrAt: -1,
+    mrRow: -1,
+    mrVariant: false,
+    mrBuiltRow: row,
+    mrSet: false,
+  }
+}
+
+// Sets `to` to the fields of variable `v`'s record.
+function copyFields(e: Edit, v: i32, to: i32[]) {
+  const own = e.edFields[v]
+  if own != null {
+    for x, i in to { put(e, { asDst: x, asSrc: ovOf(own[i]) }) }
+    return 0
+  }
+  // A whole record's value may be readable once, so its fields are read off a local.
+  const x = e.edFn.irVars[v]
+  const from = irVarNew(e.edFn, x.vRep, x.vTy, "local", -1)
+  put(e, { asDst: from, asSrc: ovOf(v) })
+  const at = slotsOf(x.vRep)
+  for k, i in repNodeKids(x.vRep) {
+    const r: RRecMember = {
+      rmbV: ovOf(from),
+      rmbHeap: recHeapOf(x.vRep),
+      rmbField: at[i],
+    }
+    put(e, { asDst: to[i], asSrc: valueOf(e, r, k) })
+  }
+  return 0
+}
+
+// The locals holding the fields of variable `v`'s record.
+function fieldsOf(e: Edit, v: i32): i32[] {
+  const own = e.edFields[v]
+  if own != null { return own }
+  const out = fieldLocals(e.edFn, e.edFn.irVars[v].vRep)
+  copyFields(e, v, out)
+  return out
+}
+
+// Every body `f` holds, its own first.
+function bodiesOf(f: IrFn): i32[][] {
+  const out: i32[][] = [f.irBody]
+  let i = 0
+  while i < out.length {
+    for id in out[i] { irPushBodies(f, id, out, []) }
+    i = i + 1
+  }
+  return out
+}
+
+// Gives `f` its new parameters, each field after the one before it in the record's place.
+function rewriteParams(e: Edit, pos: i32) {
+  const f = e.edFn
+  const more = recvShift[pos]
+  if more == null { return 0 }
+  let slot = f.irVars[f.irParams[0]].vSlot
+  for v in f.irVars {
+    if v.vSlot >= 0 { v.vSlot = v.vSlot + more }
+  }
+  for i in 0 until f.irMaSlot.length { f.irMaSlot[i] = f.irMaSlot[i] + more }
+  const ps: i32[] = []
+  for p, i in f.irParams {
+    const x = f.irVars[p]
+    recvSlot[pos * RECV_PARAMS + i] = slot
+    if recValueParam(pos, i) < 0 {
+      x.vSlot = slot
+      slot = slot + 1
+      ps.push(p)
+      continue
+    }
+    const own: i32[] = []
+    for k in repNodeKids(x.vRep) {
+      own.push(irVarNew(f, k, repTyOf(k), "param", slot))
+      slot = slot + 1
+    }
+    for q in own { ps.push(q) }
+    e.edFields[p] = own
+    x.vKind = "local"
+    x.vSlot = -1
+  }
+  f.irParams = ps
+  return 0
+}
+
+// Records the new signatures of the functions `f` calls.
+function rewriteSigs(f: IrFn) {
+  for pos, si in f.irSigFn {
+    const ps: i32[] = []
+    for r, i in f.irSigParams[si] {
+      if recValueParam(pos, i) < 0 {
+        ps.push(r)
+      } else {
+        for k in repNodeKids(r) { ps.push(k) }
+      }
+    }
+    f.irSigParams[si] = ps
+    const rr = recValueResult(pos)
+    if rr >= 0 {
+      f.irSigRet[si] = noRep
+      f.irSigOut[pos] = repNodeKids(rr)
+    }
+  }
+  return 0
+}
+
+// Whether the rewrite adds statements to `f`: a call hands fields over even where no variable splits.
+function addsStatements(e: Edit): boolean {
+  if e.edFields.length > 0 { return true }
+  for n in e.edFn.irNodes {
+    const c = callOf(n)
+    if c == null { continue }
+    if recValueResult(c.caCallee) >= 0 { return true }
+    for _a, i in c.caArgs {
+      if recValueParam(c.caCallee, i) >= 0 { return true }
+    }
+  }
+  return false
+}
+
+// A closure call's head has no local to wait in below an added statement: its closure waits instead,
+// and the call writes the head.
+function headsAtCall(f: IrFn) {
+  const heads: {[i32]: boolean} = Map()
+  for n in f.irNodes {
+    const h = rhsOf(n)
+    if !(n is SLet) || !(h is RCallRefHead) { continue }
+    const c: RCopy = { cpV: h.chFn }
+    n.lRhs = c
+    f.irVars[n.lDst].vRep = irOpndRep(f, h.chFn)
+    if h.chFn is OVar { f.irVars[n.lDst].vTy = f.irVars[h.chFn.ov].vTy }
+    heads[n.lDst] = true
+  }
+  for n in f.irNodes {
+    const r = rhsOf(n)
+    if r is RCallRef && r.crFn is OVar && heads.has(r.crFn.ov) {
+      r.crHead = false
+    }
+  }
+  return 0
+}
+
+function rewrite(b: Body) {
+  const f = b.bdFn
+  const e: Edit = { edFn: f, edFields: Map(), edAt: -1, edOut: [] }
+  rewriteParams(e, b.bdPos)
+  for v in b.bdSplit.keys() {
+    if !e.edFields.has(v) { e.edFields[v] = fieldLocals(f, f.irVars[v].vRep) }
+  }
+  const rr = recValueResult(b.bdPos)
+  if rr >= 0 {
+    f.irRetExtra = fieldLocals(f, rr)
+    f.irRetRep = noRep
+  }
+  if addsStatements(e) {
+    f.irFieldsHeld = true
+    headsAtCall(f)
+  }
+  for body in bodiesOf(f) {
+    const old = [...body]
+    while body.length > 0 { body.pop() }
+    e.edOut = body
+    let tail = false
+    for id, i in old {
+      const n = f.irNodes[id]
+      e.edAt = f.irNodeAt[id]
+      // The call before it left the fields where the return reads them.
+      if tail {
+        tail = false
+        returnFields(f, id)
+        body.push(id)
+        continue
+      }
+      const next = if i + 1 < old.length { f.irNodes[old[i + 1]] } else { null }
+      const c = callOf(n)
+      if (
+        rr >= 0
+        && c != null
+        && recValueResult(c.caCallee) >= 0
+        && n is SLet
+        && next is SReturn
+        && isVar(next.rtV, n.lDst)
+      ) {
+        passFields(e, c)
+        c.caWb = f.irRetExtra
+        put(e, { efRhs: c })
+        tail = true
+      } else if rewriteNode(b, e, id, n) {
+        body.push(id)
+      }
+    }
+  }
+  // A read noted as taking a split variable whole reads none.
+  for k in f.irReadVar.keys() {
+    if e.edFields.has(f.irReadVar[k] ?? -1) { f.irReadVar.delete(k) }
+  }
+  return rewriteSigs(f)
+}
+
+function returnFields(f: IrFn, id: i32) {
+  f.irNodes[id] = { rtHas: false, rtV: oiOf(noRep, 0) }
+  return 0
+}
+
+// Hands call `c` the fields its callee takes.
+function passFields(e: Edit, c: RCall) {
+  const args: Opnd[] = []
+  for a, i in c.caArgs {
+    if a is OVar && recValueParam(c.caCallee, i) >= 0 {
+      for l in fieldsOf(e, a.ov) { args.push(ovOf(l)) }
+    } else {
+      args.push(a)
+    }
+  }
+  c.caArgs = args
+  return 0
+}
+
+// Writes what stands for node `id`, `n`. Whether the node itself follows it.
+function rewriteNode(b: Body, e: Edit, id: i32, n: IrNode): boolean {
+  const f = e.edFn
+  if n is SReturn
+    && n.rtV is OVar
+    && f.irRetExtra.length > 0
+    && recValueResult(b.bdPos) >= 0 {
+    copyFields(e, n.rtV.ov, f.irRetExtra)
+    returnFields(f, id)
+    return true
+  }
+  if n is SDrop { return !(n.dpV is OVar && e.edFields.has(n.dpV.ov)) }
+  if n is SIf {
+    if e.edFields.has(n.siOut) {
+      n.siOut = -1
+      n.siJoin = { rjKind: null, rjSlot: -1 }
+      n.siJoinNul = false
+    }
+    return true
+  }
+  if n is SSetField && n.sfV is OVar {
+    const own = e.edFields[n.sfV.ov]
+    if own == null { return true }
+    put(e, { asDst: own[n.sfIx], asSrc: n.sfSrc })
+    return false
+  }
+  if n is SGlobalSet {
+    const o = n.gsSrc
+    if !(o is OVar) || !cellRep.has(n.gsSym) { return true }
+    for l, i in fieldsOf(e, o.ov) {
+      put(
+        e,
+        { gsSym: fieldSym(f, n.gsSym, i, f.irVars[l].vRep), gsSrc: ovOf(l) },
+      )
+    }
+    return false
+  }
+  const c = callOf(n)
+  if c != null { passFields(e, c) }
+  const v = if n is SLet { n.lDst } else if n is SAssign { n.asDst } else { -1 }
+  const own = e.edFields[v]
+  const rr = if c != null { recValueResult(c.caCallee) } else { -1 }
+  if c != null && rr >= 0 {
+    c.caWb = own ?? fieldLocals(f, rr)
+    put(e, { efRhs: c })
+    if v < 0 || own != null { return false }
+    f.irNodes[id] = { lDst: v, lRhs: remade(rr, c.caWb) }
+    return true
+  }
+  if own != null { return splitDef(b, e, n, v, own) }
+  const r = rhsOf(n)
+  if r is RGetField && n is SLet && r.gfV is OVar {
+    const from = e.edFields[r.gfV.ov]
+    if from != null {
+      const field: RCopy = { cpV: ovOf(from[r.gfIx]) }
+      n.lRhs = field
+      if f.irReadField.has(e.edAt) {
+        f.irReadField.delete(e.edAt)
+        f.irReadVar[e.edAt] = from[r.gfIx]
+      }
+    }
+  }
+  return true
+}
+
+// Writes node `n`, which defines split variable `v`, as writes of its fields' locals `own`.
+function splitDef(b: Body, e: Edit, n: IrNode, v: i32, own: i32[]): boolean {
+  const o = movedFrom(n)
+  if o is OVar {
+    copyFields(e, o.ov, own)
+    return false
+  }
+  const r = rhsOf(n)
+  const fields = source(b, n, v) == FROM_FIELDS
+  if fields && r is RMakeRec {
+    // Last first, as the stack holds them.
+    let i = r.mrLayout.length - 1
+    while i >= 0 {
+      const k = r.mrLayout[i]
+      put(e, { asDst: own[k], asSrc: r.mrFields[k] })
+      i = i - 1
+    }
+  } else if fields && r is RGlobalGet {
+    for l, i in own {
+      const k = e.edFn.irVars[l].vRep
+      const g: RGlobalGet = {
+        ggSym: fieldSym(e.edFn, r.ggSym, i, k),
+        ggNonNull: false,
+        ggNn: 0,
+      }
+      put(e, { asDst: l, asSrc: valueOf(e, g, k) })
+    }
+  } else if r != null {
+    // A record that exists already: its value goes to a variable of its own.
+    const x = e.edFn.irVars[v]
+    const whole = valueOf(e, r, x.vRep)
+    if whole is OVar { copyFields(e, whole.ov, own) }
+  }
+  return false
+}

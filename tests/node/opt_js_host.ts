@@ -4,7 +4,7 @@
 // native `vl build -O` — the compiler decides every step and argv, so any difference is the
 // adapter misreading `wasm-opt`'s CLI (levels, StackIR, a global flag, a pass argument).
 //
-// Fixtures reach each step: escape (record-result), multi-value (fresh-argument),
+// Fixtures reach each step: escape (record-result), records as fields (fresh-argument),
 // list flattening (flat-melts), a loop rung, and two corpus programs that
 // import std. `--names` and `--low-memory-unused=` each change both the compile and argv.
 //
@@ -20,6 +20,7 @@ import process from "node:process";
 import { test } from "node:test";
 import { COMPILER, ROOT, STD, VL, binaryen, command, exists, nativeEnv } from "./support/tree.ts";
 import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { load } from "../../runtime/loader.js";
 import { optimizeModule, runWasmOpt, type Binaryen } from "../../compiler/optHost.ts";
 
 const WASM_OPT = binaryen("wasm-opt");
@@ -139,6 +140,21 @@ test("opt js host: the JS host's -O module is byte-identical to native vl build'
         }
       }
       if (bad.length > 0) throw new Error(bad.join("\n"));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+test("opt js host: a record an -O module exports keeps its identity", { skip: !ENABLED }, async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "vl-opt-js-"));
+    try {
+      const bytes = nativeBuild(`${ROOT}/tests/fixtures/opt-multivalue/exported-identity.vl`, { flag: "-O" }, `${tmp}/m.wasm`);
+      const { instance } = await load(bytes, { print: () => {} });
+      const { get, renew } = instance.exports as Record<string, (n?: number) => unknown>;
+      const first = get();
+      if (first !== get()) throw new Error("want one object from two calls, got two");
+      renew(9);
+      if (first === get()) throw new Error("want another object after the write, got the same");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
