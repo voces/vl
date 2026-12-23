@@ -30,7 +30,8 @@ record of the other.
 Two halves that disagree on a signature. A function's type, its parameters' slots, its body and
 every call of it read one table (`recValueParam`, `recValueResult`). Each rewritten body is
 verified again (`ir-verify`), so a call that hands over the wrong number of values, or values of
-other reps, is an internal error and never a module.
+other reps, is an internal error and never a module. One rule is not asked again, the row a record or
+list `if` opens at, since rows are decided after the body is built.
 
 A value read out of order. In a rewritten body every value that would wait on the wasm stack below
 another statement waits in a local (`irFieldsHeld`), so the added statements need no order of their
@@ -38,8 +39,9 @@ own. Two values can hold none. A typed `null` is written at its use in no order 
 (`compiler/ir_stackify.vl:skUnordered`). A value read at type `null` is dropped where it is read,
 and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`). One the next
 statement returns is left as it is, so a tail call stays one, and an `if`'s value at type `null`
-waits on the stack as in any other body. The local an `if`'s value waits in has the type the `if`
-opens at (`compiler/ir_lower.vl:valuedIfOpen`), which for a map of functions its rep need not name.
+waits on the stack as in any other body. The local an `if`'s or a `match`'s value waits in has the
+type its frame opens at (`compiler/ir_lower.vl:outOpenedAt`), which for a map of functions its rep
+need not name.
 
 ## Relation to other pages
 
