@@ -93,9 +93,10 @@ order:
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists
    for, and a larger budget buys bigger copies at more compile cost. A callee that only builds a
    record of numbers may hold 26, a cross product's 23 among them, because its copy is mostly field
-   reads that splitting the record deletes. It alone is copied while an earlier value waits for its
-   reader: its body is lets, each written where it is read, and the lowering refuses a value read
-   out of the order the lets stand in, so neither a trap nor an effect moves past another. Wasm adds a memarg offset
+   reads that splitting the record deletes. A copy may stand while an earlier value waits for its
+   reader only where the callee is lets and a last `return`: each let is written where it is read,
+   and the lowering refuses a value read out of the order the lets stand in, so neither a trap nor
+   an effect moves past another. Wasm adds a memarg offset
    without wrapping, so folding an address's constant `C` into the offset changes only accesses
    whose effective address is below `C` plus the offset; under `--low-memory-unused=<N>` the fold is
    taken only when that sum is below `N`, which makes the two forms the same program. The fold is
