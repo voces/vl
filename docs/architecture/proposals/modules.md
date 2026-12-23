@@ -19,21 +19,15 @@ clause are read from its tokens by one function, and every phase takes them from
   needs it before any module is parsed, so it takes tokens, not nodes.
 - **Readers:** `compiler/driver.vl:modScanClause` records the import and re-export rows;
   `compiler/parser.vl:parseImport` builds the `ImportDecl`, and
-  `compiler/parser.vl:parseModClause` reports what the clause lacks.
+  `compiler/parser.vl:parseModClause` reports the clause's faults, the tokens its form has no
+  place for, and a missing path; `compiler/format.vl:fmtImport` prints the names from it.
 - `compiler/driver.vl:modExportDeclName` finds the name an `export` declaration gives, for the graph
   and for `check --fix`.
 
 ## How it would be built
 
-- `readModClause` has two recoveries inside `{ … }`, chosen by `graph`: the graph reads a list to its
-  first `}`, and the parser counts nested braces and stops at a statement keyword. When the parser
-  refuses whatever is not a name, an alias or a comma in a list, one recovery serves both.
-- `compiler/format.vl:fmtImport` and the `cliImport*` functions of `compiler/cli.vl` find a clause's
-  parts in the source text. Each would take them from `readModClause`; the formatter comes first,
-  since it holds the tokens.
+- The `cliImport*` functions of `compiler/cli.vl` find a clause's parts in the source text. They
+  would take them from `readModClause`, and so would `compiler/dep_reach.vl:plainList`, which looks
+  for the text `as`.
 - The binding half replaces the import and export columns of `compiler/driver.vl` with one row per
   exported name, which an import row points at.
-
-## Open questions
-
-- Whether a clause with stray tokens between `}` and its path is refused.
