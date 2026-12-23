@@ -194,6 +194,7 @@ import {
   elabCapOn,
   elabCapTy,
   elabDefaultRowNote,
+  elabEnclOf,
   elabFnFieldWidened,
   elabFnSetOf,
   elabFnSetTyMint,
@@ -514,10 +515,12 @@ import {
   setMemberRetAt,
   substTyDeep,
   substTyDeepOf,
+  t96Widens,
   tErr,
   tErrUnsupported,
   tyArgsTaken,
   tyArgsTakenNote,
+  tyVarsReached,
   voidStoreRefuse,
   voidValueErr,
   widenLitTy,
@@ -649,6 +652,8 @@ import {
   tyToStr,
   tyToStrUser,
   tyValOf,
+  tyVarOwnerOf,
+  tyVarsOneParam,
 } from "./check_types"
 import {
   argLitAt,
@@ -1765,32 +1770,54 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   const argAt: i32[] = []
   while argAt.length < args.length { argAt.push(-1) }
   // A type variable's uses join over numeric widening: a use wider than the first one re-checks
-  // the arguments with the variable bound at the wider number.
+  // the arguments with the variable bound at the wider number. So does one a function argument's
+  // result closes (`callFedTyParams`). `kN`/`kT` hold what earlier passes bound.
   const b0N = bNames.slice(0, bNames.length)
   const b0T = bTys.slice(0, bTys.length)
   const wm = checkMark()
   let wPass = 0
+  let fPass = 0
+  let kN: string[] = []
+  let kT: i32[] = []
   bgWidenClear()
   let oi = 0
   while oi <= argOrder.length {
     if oi == argOrder.length {
       // An instance joins only a call its template joined: the template typed what reads it.
       const wTpl = !elabCapLive() || callNumJoined(ix)
-      if explicitTa || !wTpl || wPass >= 2 || bgWidenCount() == 0 { break }
       const wN: string[] = []
       const wT: i32[] = []
       let wi = 0
       // Only a binding an argument made joins: the destination's and a written one stand.
-      while wi < bgWidenCount() {
+      while !explicitTa && wTpl && wPass < 2 && wi < bgWidenCount() {
         if !strListHas(b0N, bgWidenNameAt(wi)) {
           wN.push(bgWidenNameAt(wi))
           wT.push(bgWidenTyAt(wi))
         }
         wi = wi + 1
       }
+      if wN.length > 0 {
+        wPass = wPass + 1
+      } else if !explicitTa && fPass < 2 {
+        callFedTyParams(
+          calleeOwnTyParams(cfn, n.callFn),
+          params,
+          args,
+          bNames,
+          bTys,
+          wN,
+          wT,
+        )
+        fPass = fPass + 1
+      }
       if wN.length == 0 { break }
       checkRollback(wm, RB_CALL_REJOIN)
       bgWidenClear()
+      for nm, i in kN {
+        if !strListHas(wN, nm) { wN.push(nm); wT.push(kT[i]) }
+      }
+      kN = wN
+      kT = wT
       callFtyRebind(bNames, bTys, b0N, b0T, wN, wT)
       while uNames.length > 0 { uNames.pop() }
       while uTys.length > 0 { uTys.pop() }
@@ -1800,7 +1827,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
         argAt[wi] = -1
         wi = wi + 1
       }
-      wPass = wPass + 1
       oi = 0
       continue
     }
@@ -1934,7 +1960,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     ix,
     cfn,
     calleeOwnTyParams(cfn, n.callFn),
-    params,
     args,
     vNames,
     vTys,
@@ -2129,66 +2154,111 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   return cRetTy
 }
 
-// Whether type `t` names one of the type variables `tvs`.
-function tyNamesAny(t: i32, tvs: string[]): boolean {
-  for v in tvs {
-    if tyMentionsTyVarNamed(t, v) { return true }
+// Whether type variable `v` is one a function enclosing the call declares, by its type parameters
+// or its parameters' holes.
+function tyVarInScope(v: i32): boolean {
+  const t = tyAt(v)
+  const nm = if t is TyVar { t.tvName } else { "" }
+  const own = tyVarOwnerOf(v)
+  let e = curFnDeclIx
+  while e >= 0 {
+    const f = nodeAt(e)
+    if !(f is FuncDecl) { break }
+    if own != "" && own == fnOwnerKey(f.fnName, e) { return true }
+    for _, i in f.fnParams {
+      if nm == paramHoleName(f.fnName, e, i) { return true }
+    }
+    e = elabEnclOf(e)
+  }
+  return own == "" && strListHas(tpEnvNames, nm)
+}
+
+// Whether type `t` reaches one of the type variables `vs`.
+function tyReachesAny(t: i32, vs: i32[]): boolean {
+  const mine: i32[] = []
+  tyVarsReached(t, mine)
+  for v in mine {
+    for w in vs {
+      if tyVarsOneParam(v, w) { return true }
+    }
   }
   return false
 }
 
-// Binds each of the callee's own type parameters `calleeTps` still bound to one of `own`, the type
-// variables of the functions its arguments name, that a function argument's result gives: that
-// function's result at the types the call binds its parameters to, to a fixed point.
+// Onto `outN`/`outT`, each of the callee's own type parameters `calleeTps` no argument closes and
+// a function argument returns, bound at that function's result at the types the call binds its
+// parameters to, a wider number joining it, to a fixed point. `bNames`/`bTys` are the call's
+// bindings; one that reaches a type variable of the functions handed over binds nothing yet.
 function callFedTyParams(
   calleeTps: string[],
-  own: string[],
   params: i32[],
   args: i32[],
-  vNames: string[],
-  vTys: i32[],
+  bNames: string[],
+  bTys: i32[],
+  outN: string[],
+  outT: i32[],
 ) {
+  const open: i32[] = []
+  for a, j in args {
+    const slot = if j < params.length { tyAt(params[j]) } else { null }
+    const f = if slot is TyFunc && nodeTyOf(a) >= 0 { tyAt(nodeTyOf(a)) } else { null }
+    if f is TyFunc {
+      for p in f.fnParamTypes { tyVarsReached(p, open) }
+    }
+  }
+  const own: i32[] = []
+  for v in open {
+    if !tyVarInScope(v) { own.push(v) }
+  }
+  if own.length == 0 { return 0 }
+  const names: string[] = []
+  const tys: i32[] = []
+  for nm, i in bNames {
+    if !tyReachesAny(bTys[i], own) { names.push(nm); tys.push(bTys[i]) }
+  }
   let grew = true
   while grew {
     grew = false
     for pt, j in params {
-      const slot = if pt >= 0 && j < args.length { tyAt(pt) } else { null }
-      const at = if j < args.length { nodeTyOf(args[j]) } else { -1 }
+      const slot = if j < args.length { tyAt(pt) } else { null }
+      const at = if slot is TyFunc { nodeTyOf(args[j]) } else { -1 }
       const f = if at >= 0 { tyAt(at) } else { null }
       if !(slot is TyFunc) || !(f is TyFunc) || slot.fnRet < 0 || f.fnRet < 0 {
         continue
       }
       if slot.fnParamTypes.length != f.fnParamTypes.length { continue }
-      const names: string[] = []
-      const tys: i32[] = []
-      for v, i in vNames {
-        if !tyNamesAny(vTys[i], own) { names.push(v); tys.push(vTys[i]) }
-      }
+      let shut = true
       const pins: i32[] = []
-      let open = false
       for q in slot.fnParamTypes {
         for tp in calleeTps {
           if tyMentionsTyVarNamed(q, tp) && !strListHas(names, tp) {
-            open = true
+            shut = false
           }
         }
         pins.push(substTyDeep(q, names, tys))
       }
-      if open { continue }
+      if !shut { continue }
       const an: string[] = []
       const aty: i32[] = []
       bindGenAtSig(at, pins, -1, an, aty)
       const ret = widenLitTy(substTyDeep(f.fnRet, an, aty))
-      if tyNamesAny(ret, own) || tyHoldsHole(ret) { continue }
+      if ret == TY_ERR || tyReachesAny(ret, own) { continue }
       const rn: string[] = []
       const rt: i32[] = []
       bindGenWalk(slot.fnRet, ret, rn, rt)
       for r, b in rn {
-        const i = strListIndexOf(vNames, r)
-        if i >= 0 && strListHas(calleeTps, r) && tyNamesAny(vTys[i], own) {
-          vTys[i] = rt[b]
+        const k = strListIndexOf(outN, r)
+        if k >= 0 && t96Widens(outT[k], rt[b], false) {
+          outT[k] = rt[b]
+          tys[strListIndexOf(names, r)] = rt[b]
           grew = true
         }
+        if !strListHas(calleeTps, r) || strListHas(names, r) { continue }
+        names.push(r)
+        tys.push(rt[b])
+        outN.push(r)
+        outT.push(rt[b])
+        grew = true
       }
     }
   }
@@ -2202,14 +2272,12 @@ function callDefaultArgTyParams(
   ix: i32,
   cfn: Node,
   calleeTps: string[],
-  params: i32[],
   args: i32[],
   vNames: string[],
   vTys: i32[],
 ): i32 {
   const own: string[] = []
   const holeNames: string[] = []
-  const aliased: string[] = []
   let ownLam = false
   for a in args {
     const ax = parenPeelIx(a)
@@ -2217,20 +2285,6 @@ function callDefaultArgTyParams(
     if d < 0 && ax >= 0 && ax < P.nodes.length && nodeAt(ax) is FuncDecl {
       d = ax
       ownLam = true
-    }
-    // One read through a `const` has its variables closed by a function argument's result alone:
-    // they take no default here.
-    const xn = if d < 0 && ax >= 0 && ax < P.nodes.length { nodeAt(ax) } else { null }
-    const al = if xn is Ident { identFnAliasOf(ax) } else { -1 }
-    const lam = if al >= 0 { al } else if xn is Ident { constLambdaOf(xn, ax) } else { -1 }
-    const ln = if lam >= 0 { nodeAt(lam) } else { null }
-    if ln is FuncDecl {
-      for tp in ln.fnTyParams {
-        if !strListHas(tpEnvNames, tp) { aliased.push(tp) }
-      }
-      for _, pi in ln.fnParams {
-        aliased.push(paramHoleName(ln.fnName, lam, pi))
-      }
     }
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(0) }
     if dn is FuncDecl {
@@ -2249,7 +2303,6 @@ function callDefaultArgTyParams(
       }
     }
   }
-  callFedTyParams(calleeTps, [...own, ...aliased], params, args, vNames, vTys)
   if own.length == 0 { return 0 }
   let i = 0
   while i < vTys.length {

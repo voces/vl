@@ -262,17 +262,16 @@ define an instance.
   so its liveness is banked before the units run, and a call or name in it is neither checked nor
   instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
   the value keys and the per-call facts).
-- **A call's closed types come from its key.** Mono pins each type parameter of a call to a declared
-  generic at its binding in the callee key the call's check recorded under the caller's key
-  (`elabCallInstFrom`), and each parameter at its type at that key (`instKeyParamTy`,
-  `elabCallHoleParamTy`): its `$rep.<i>` storage entry where the key has one, else the annotation or
-  hole under its bindings, an encloser's read at the caller's key. A call left with no key, to a
-  callee writing no type parameters, is keyed once its positional arguments close
-  (`elabKeylessCalls`), in a generic body under its instances alone; an unwritten list's default
-  keys none. Where a function argument leaves a declared generic's key undecided, the key or bind
-  row gives the rest (`instKeyOrRowBindTy`) but one bound at a function type or an unwritten list or
-  copied from a parameter. The row binds one a function argument returns at its result
-  (`callFedTyParams`).
+- **A call's closed types come from its key.** Mono pins each type parameter of a declared generic's
+  call at its binding in the callee key recorded under the caller's key (`elabCallInstFrom`), and
+  each parameter at its type at that key (`instKeyParamTy`, `elabCallHoleParamTy`): its `$rep.<i>`
+  storage entry where the key has one, else the annotation or hole under its bindings, an encloser's
+  read at the caller's key. A call left with no key, to a callee writing no type parameters, is
+  keyed once its positional arguments close (`elabKeylessCalls`), in a generic body under its
+  instances alone; never by an unwritten list's default. Where a function argument leaves a declared
+  generic's key undecided, the key or bind row gives the rest (`instKeyOrRowBindTy`) but one bound
+  at a function type or an unwritten list or copied from a parameter. The row binds one a function
+  argument returns at its result, and the arguments are checked again there (`callFedTyParams`).
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
