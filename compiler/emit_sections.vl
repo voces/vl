@@ -31,12 +31,7 @@ import {
 import { elabKeyBodyRefused, elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fpkReset } from "./fn_param_key"
-import {
-  mapRowShape,
-  mapShapeIsMono,
-  mapShapeIsSet,
-  mapShapeRowCount,
-} from "./map_shapes"
+import { mapRowShape, mapShapeIsSet } from "./map_shapes"
 import { nameSubsection, nameUserGlobals } from "./name_section"
 import {
   cloBundleType,
@@ -468,7 +463,6 @@ import {
   HELP_UTF8_ENC,
   INIT_REACH_NEVER,
   MAP_OP_ROWS,
-  MVK_STR,
   NvPair,
   PK_I16,
   PK_U16,
@@ -679,9 +673,7 @@ import {
   gMapDeletes,
   gMapSetFn,
   gMapSetFnBase,
-  gMapSetTy,
   gMapSetTyBase,
-  gMapSetTyN,
   gMapSetTyRows,
   gMaxMemPages,
   gMemLogIdx,
@@ -754,7 +746,6 @@ import {
   mvMapTypeIdx,
   mvValClassOf,
   mvValName,
-  mvValRep,
   mvValTyIx,
   nestedNameBySid,
   nvDstIdx,
@@ -1042,7 +1033,7 @@ import {
   loopValueRewrite,
   nulScalarSplit,
   registerRetJoinUnions,
-  rewriteCountersReset,
+  rewriteStateReset,
   shadowRespell,
   synthExternValues,
   synthVoidTwins,
@@ -2365,18 +2356,6 @@ function tsMutRef(h: i32) {
   wU8(1)
 }
 
-// Whether map shape `sh` (-1, -4, or an mv slot) has every heap type its compaction helper
-// and store helper name, asked without recording a failure: a slot no map op resolved gets no
-// helper. The keyed structs and the shared probes mint on first ask.
-function mapShapeCompactable(sh: i32): boolean {
-  if mapShapeIsMono(sh) || mapShapeIsSet(sh) { return true }
-  if sh < 0 || sh >= mvMapTypeIdx.length { return false }
-  const k = mvValClassOf(sh)
-  if k == MVK_STR || mvClassIsScalar(k) { return true }
-  const r = mvValRep[sh].mrSlot
-  return r >= 0 && r < rlBackIdx.length && r < rlWrapIdx.length
-}
-
 // The compaction helper's functype: `(ref <mapTy>) -> ()`.
 function mapCompactFuncType(sh: i32) {
   wU8(96)  // 0x60 func
@@ -2423,7 +2402,7 @@ function mapSetValRepOf(sh: i32): i32 {
 function mapOpOf(kind: i32): i32 { return (kind - HELP_MAP_OP) / MAP_OP_ROWS }
 function mapOpTys(kind: i32): MapCompactTys {
   const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
-  return mapCompactTysOf(mapRowShape(row, mvMapTypeIdx.length))
+  return mapCompactTysOf(mapRowShape(row))
 }
 
 function mapCompactTysOf(sh: i32): MapCompactTys {
@@ -3312,9 +3291,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   }
   return irMapCompactFnCode(
     out,
-    mapCompactTysOf(
-      mapRowShape(kind - HELP_MAP_COMPACT, mvMapTypeIdx.length),
-    ),
+    mapCompactTysOf(mapRowShape(kind - HELP_MAP_COMPACT)),
   )
 }
 
@@ -4015,17 +3992,6 @@ function assignSharedHelperIndices(helpBase: i32) {
   // One compaction helper per map shape, since each names its shape's heap types.
   gHelpMapResync = -1
   gHelpMapCompact = []
-  if gMapDeletes {
-    let ck = 0
-    while ck < mapShapeRowCount(mvMapTypeIdx.length) {
-      if mapShapeCompactable(mapRowShape(ck, mvMapTypeIdx.length)) {
-        gHelpMapCompact.push(-2)
-      } else {
-        gHelpMapCompact.push(-1)
-      }
-      ck = ck + 1
-    }
-  }
   // The read-before-init trap, last for the same reason.
   gHelpInitFail = -1
   gInitGIdx = []
@@ -4100,10 +4066,9 @@ function assignSharedHelperIndices(helpBase: i32) {
   const hxRes: i32[] = []
   for hs in hxSlots { hxRes.push(abiResultKind(hs, fnOwnResultKind(hs))) }
   nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
-  // The map store helpers reserve a row per shape here (-2). Each takes its functype ordinal and
-  // a function index, after every helper above and before the thunks, when a set site first
-  // calls it, so a shape no site sets costs nothing.
-  gMapSetTy = []
+  // Each map store helper takes its functype ordinal and a function index, after every helper
+  // above and before the thunks, when a set site first calls it, so a shape no site sets costs
+  // nothing.
   gMapSetTyRows = []
   gMapSetFn = []
   gTailFnRows = []
@@ -4111,15 +4076,8 @@ function assignSharedHelperIndices(helpBase: i32) {
   eqRepRowsReset()
   isRowsReset()
   gTailHelpTyN = 0
-  gMapSetTyN = 0
   gMapSetTyBase = 0
   gMapSetFnBase = 0
-  let sr = 0
-  while sr < mapShapeRowCount(mvMapTypeIdx.length) {
-    gMapSetTy.push(-2)
-    gMapSetFn.push(-1)
-    sr = sr + 1
-  }
   return nHelpers
 }
 
@@ -5016,7 +4974,7 @@ function emitProgramReset(rootIx: i32) {
   monoIsCopyReset()
   iisReset()
   mvShapeNestReset()
-  rewriteCountersReset()
+  rewriteStateReset()
   shapeRowsReset()
   monoStateReset()
   monoOrigReset()
@@ -6668,7 +6626,7 @@ function emitTypeSection(
       + nPrintTypes
       + memFn
       + nHelpers
-      + gMapSetTyN
+      + gMapSetTyRows.length
       + gTailHelpTyN,
   )
   if typeOffset > 0 {
@@ -6885,7 +6843,7 @@ function tsEmitHelperFuncTypes() {
   }
   // In ordinal order, which is the order the set sites first called each row.
   for sfr in gMapSetTyRows {
-    const sh = mapRowShape(sfr, mvMapTypeIdx.length)
+    const sh = mapRowShape(sfr)
     irMapSetFuncType(mapCompactTysOf(sh), mapSetValRepOf(sh))
   }
   for row in gTailFnRows {
@@ -6926,9 +6884,7 @@ function tailHelpFuncType(kind: i32) {
   if kind >= HELP_MAP_OP {
     return irMapOpFuncType(mapOpOf(kind), mapOpTys(kind))
   }
-  return mapCompactFuncType(
-    mapRowShape(kind - HELP_MAP_COMPACT, mvMapTypeIdx.length),
-  )
+  return mapCompactFuncType(mapRowShape(kind - HELP_MAP_COMPACT))
 }
 
 // The wasm valtype byte an extern's type spelling writes. The set is the checker's
@@ -7239,7 +7195,8 @@ function frameFunctionSection(
   }
   gMapSetTyBase = helpTyBase + nHelpers
   wTarget(thunkBuf)
-  let helpTy = gMapSetTyBase + gMapSetTyN
+  let setTy = gMapSetTyBase
+  let helpTy = gMapSetTyBase + gMapSetTyRows.length
   for row in gTailFnRows {
     if row >= TAIL_HELP {
       wULEB(helpTy)
@@ -7247,7 +7204,8 @@ function frameFunctionSection(
     } else if row < 0 {
       slotFuncType(cloCopyFe(-1 - row), typeOffset)
     } else {
-      wULEB(gMapSetTyBase + gMapSetTy[row])
+      wULEB(setTy)
+      setTy = setTy + 1
     }
   }
   let k = 0
@@ -8354,8 +8312,8 @@ function buildCodePayload(
       cloCopyOpen(-1)
       placeCodeEntry(codePayload, entry, rows, fnStmts[cf], cf, 0, "")
     } else {
-      const sh = mapRowShape(row, mvMapTypeIdx.length)
-      const cmp = helpMapCompactFn(row)
+      const sh = mapRowShape(row)
+      const cmp = if gMapDeletes { helpMapCompactFn(row) } else { -1 }
       if irMapSetFnCode(entry, mapCompactTysOf(sh), mapSetValRepOf(sh), cmp)
         < 0 {
         return -1
