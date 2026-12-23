@@ -431,6 +431,36 @@ function writesIn(body: Stmt[]): TextWrite[] {
   return out;
 }
 
+// The joins `body` makes: the values its `return`s and last statement hand back, and those of each
+// value `if` with an `else`, outside the functions it declares.
+type TextJoin = { vals: Expr[]; line: number };
+const textJoins = new WeakMap<Stmt[], TextJoin[]>();
+// Whether `e` is a list literal whose first element is a constant, read without running the program.
+const typedList = (e: Expr): e is Extract<Expr, { k: "list" }> =>
+  e.k === "list" && e.items.length > 0 && (isNumLit(e.items[0]) || e.items[0].k === "str" || e.items[0].k === "bool");
+function joinsIn(body: Stmt[]): TextJoin[] {
+  const hit = textJoins.get(body);
+  if (hit) return hit;
+  const out: TextJoin[] = [];
+  const tail = (b: Stmt[]): Expr[] => { const l = b[b.length - 1]; return l?.k === "expr" ? leaves(l.e) : []; };
+  const leaves = (e: Expr): Expr[] => e.k === "if" && e.f ? [...tail(e.t), ...tail(e.f)] : [e];
+  const rets: Expr[] = [];
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) { x.forEach(walk); return; }
+    if (!x || typeof x !== "object") return;
+    const n = x as { k?: string; e?: Expr | null; line?: number };
+    if (n.k === "fn" || n.k === "lambda") return;
+    if (n.k === "return" && n.e) rets.push(...leaves(n.e));
+    if (n.k === "if" && (n as Expr & { k: "if" }).f) out.push({ vals: leaves(n as Expr), line: n.line ?? 0 });
+    Object.values(n).forEach(walk);
+  };
+  walk(body);
+  if (rets.length) out.push({ vals: [...rets, ...tail(body)], line: 0 });
+  const joins = out.filter((j) => j.vals.some(typedList));
+  textJoins.set(body, joins);
+  return joins;
+}
+
 // What a written value says about a list's element, for telling a text write's news apart.
 export function writeSig(v: Val | KV): string {
   if (v instanceof KV) return writeSig(v.k) + "=>" + writeSig(v.v);
@@ -1456,6 +1486,22 @@ export class Interp {
         if (xs.some((x) => x.key === key)) continue;
         xs.push({ v, line: w.line, key });
         found.set(site, xs);
+      }
+    }
+    // An empty list joined with a typed one takes its element (T6.1), whichever arm runs.
+    for (const [body, env] of this.scopes) {
+      for (const j of joinsIn(body)) {
+        const typed = j.vals.find(typedList)!;
+        const v = this.eval(typed.items[0], env, null);
+        for (const e of j.vals) {
+          const o = e.k === "id" ? env.lookup(e.name)?.v : undefined;
+          const site = e.k === "list" && e.items.length === 0 ? e : Array.isArray(o) && !builtAt.has(o) ? siteOf.get(o) : undefined;
+          if (!site) continue;
+          const xs = found.get(site) ?? [];
+          const key = `join:${writeSig(v)}`;
+          if (!xs.some((x) => x.key === key)) xs.push({ v, line: j.line, key });
+          found.set(site, xs);
+        }
       }
     }
     return new Map([...found].map(([s, xs]) => [s, xs.sort((a, b) => a.line - b.line).map((x) => x.v)]));
@@ -2718,7 +2764,7 @@ export class Interp {
   execBlock(body: Stmt[], env: Env, expLast: Ty | null = null): Val {
     this.hoist(body, env);
     const n = this.scopesOf.get(body) ?? 0;
-    if (n < 32 && writesIn(body).length) { this.scopes.push([body, env]); this.scopesOf.set(body, n + 1); }
+    if (n < 32 && (writesIn(body).length || joinsIn(body).length)) { this.scopes.push([body, env]); this.scopesOf.set(body, n + 1); }
     let last: Val = VOID;
     for (let i = 0; i < body.length; i++) {
       const s = body[i];
