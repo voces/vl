@@ -646,6 +646,7 @@ import {
 import {
   containerElemClassDiffers,
   eqRefusals,
+  fieldStorageEq,
   fvaSlotMayDiffer,
   isWidenNotVariant,
   joinWidensMap,
@@ -952,6 +953,7 @@ import {
   nhOpen,
   nonNullTy,
   nulFoldMemberTy,
+  numLitByValueAmong,
   numLitByValueMember,
   numericRepsApart,
   primIsSubWord,
@@ -5188,11 +5190,36 @@ export const TT_NONE = 0
 export const TT_PARTLY = 1
 export const TT_COVERED = 2
 
-// What a type test of `chk` answers for a value of one operand member `m`, the one rule `is`,
-// `as` and `match` share: covered where every value of `m` fits `chk` (`m` is `chk`, the type
-// parameter it names, or a record it contains), partly where some may (`chk` fits `m`, or `m` is
-// a parameter a pin may bind to `chk`), else none. A union `chk` answers its best member.
+// What a type test of `chk` answers for a value of one operand member `m`, the one rule `is`, `as`
+// and `match` share: covered where every value of `m` fits `chk`, partly where some may (or `m` is a
+// parameter a pin may bind to `chk`), else none. A union `chk` answers its best member. A list or map
+// every value of which fits is covered only where it is also read as `chk` is.
 export function tyTestMemberFit(m: i32, chk: i32): i32 {
+  const f = tyValueFit(m, chk)
+  if f != TT_COVERED || contentTyOf(m) < 0 { return f }
+  for c in tyTestMembers(chk) {
+    // Two spellings of one type hold the same values, stored alike.
+    const alike = tyValueFit(c, m) == TT_COVERED && fieldStorageEq(m, c)
+    if alike || tySame(m, c) || listElemCovered(m, c) { return TT_COVERED }
+  }
+  return TT_PARTLY
+}
+
+// `tyTestMemberFit` of member `m` of `all`, save that a test naming another record of `all` tells it
+// from one it meets only in `null` contents by its tag.
+export function tyArmFit(m: i32, all: i32[], chk: i32): i32 {
+  const f = tyTestMemberFit(m, chk)
+  if f != TT_PARTLY || !(tyAt(m) is TyObj) || !tyNullAloneMeets(m, chk, []) {
+    return f
+  }
+  for x in all {
+    if x >= 0 && x != m && tySame(x, chk) { return TT_NONE }
+  }
+  return f
+}
+
+// `tyTestMemberFit` by the values alone, whatever stores them.
+function tyValueFit(m: i32, chk: i32): i32 {
   if m < 0 || chk < 0 || m >= T.tys.length || chk >= T.tys.length {
     return TT_NONE
   }
@@ -5219,7 +5246,7 @@ export function tyTestMemberFit(m: i32, chk: i32): i32 {
   ttfOpen.push(m)
   ttfOpen.push(chk)
   ttfOpen.push(at)
-  const f = tyTestMemberFitGo(m, chk)
+  const f = tyValueFitGo(m, chk)
   const low = ttfOpen.pop() ?? at
   ttfOpen.pop()
   ttfOpen.pop()
@@ -5242,40 +5269,24 @@ const ttfSome = pairMemoNew()
 const ttfAll = pairMemoNew()
 let ttfEpoch = -1
 
-// Whether list `m` and list `chk`, or two maps of one key type, hold elements (values) some of
-// which may pass the other's test and not all of which are covered: such a value is tested by its
-// elements (N2.2).
-function tyTestElemMayFit(m: i32, chk: i32): boolean {
-  const me = tyArrayElemIx(m)
-  const ce = tyArrayElemIx(chk)
-  if me >= 0 && ce >= 0 { return tyTestPartly(me, ce) }
-  const mt = tyAt(m)
-  const ct = tyAt(chk)
-  if !(mt is TyMap) || !(ct is TyMap) || !tySame(tyKeyOf(mt), tyKeyOf(ct)) {
-    return false
-  }
-  return tyTestPartly(tyValOf(mt), tyValOf(ct))
-}
-
-// Whether some member of `obj` may pass test `chk` and some is not covered by it.
-export function tyTestPartly(obj: i32, chk: i32): boolean {
-  if tyTestApart(obj, chk) { return false }
-  for m in tyTestMembers(obj) {
-    if tyTestMemberFit(m, chk) != TT_COVERED { return true }
-  }
-  return false
-}
-
-function tyTestMemberFitGo(m: i32, chk: i32): i32 {
+function tyValueFitGo(m: i32, chk: i32): i32 {
   if tyReadViewOf(m, chk) { return TT_COVERED }
   const ct = tyAt(chk)
   if ct is TyUnion || ct is TyNullable {
     let best = TT_NONE
     for c in tyTestMembers(chk) {
-      const f = if c == chk { TT_NONE } else { tyTestMemberFit(m, c) }
+      const f = if c == chk { TT_NONE } else { tyValueFit(m, c) }
       if f > best { best = f }
     }
     return best
+  }
+  // A list or map fits by its elements or values (T3.4, N2.2).
+  const me = contentTyOf(m)
+  const ce = contentTyOf(chk)
+  if me >= 0 && ce >= 0 {
+    const k = kindFit(m, chk)
+    const f = if k == TT_NONE { k } else { tyTestPartFit(me, ce) }
+    return if f < k { f } else { k }
   }
   if tyTestIsMember(m, chk) { return TT_COVERED }
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
@@ -5286,20 +5297,60 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
-  // A list each of whose elements is covered by the pattern's element is covered (T3.4).
-  if listElemCovered(m, chk) { return TT_COVERED }
-  // A list stored apart from `chk` whose elements may still fit it is tested by its elements (N2.2).
-  if listArmFitAcrossReps(m, chk) != 0 { return TT_PARTLY }
-  if tyTestElemMayFit(m, chk) { return TT_PARTLY }
-  if (
-    assignable(chk, m)
+  if assignable(chk, m)
     && !isWidenNotVariant(chk, m)
-    && !fnSlotRetWidens(chk, m)
-    && !listElemNeverFits(m, chk)
-  ) {
+    && !fnSlotRetWidens(chk, m) {
     return TT_PARTLY
   }
   return TT_NONE
+}
+
+// Whether types `m` and `chk` meet, at a list or map in them, only in `null` contents, which leave
+// two record arms told apart by their tag: a read of the field has one storage to be read at. Lists
+// holding numbers on both sides are told apart by no tag.
+function tyNullAloneMeets(m: i32, chk: i32, seen: i32[]): boolean {
+  if m < 0 || chk < 0 || i32ListHas(seen, m) { return false }
+  const a = tyAt(m)
+  const c = tyAt(chk)
+  if a is TyObj && c is TyObj {
+    seen.push(m)
+    for f, i in c.objFieldNames {
+      if tyNullAloneMeets(objFieldType(a, f), c.objFieldTypes[i], seen) {
+        return true
+      }
+    }
+    return false
+  }
+  const me = contentTyOf(m)
+  const ce = contentTyOf(chk)
+  if me < 0 || ce < 0 { return false }
+  if me != TY_NULL
+    && ce != TY_NULL
+    && !(tyHoldsNum(me) && tyHoldsNum(ce))
+    && tyTestPartFit(me, ce) == TT_PARTLY
+    && tyTestPartFit(nonNullTy(me), nonNullTy(ce)) == TT_NONE {
+    return true
+  }
+  return tyNullAloneMeets(nonNullTy(me), nonNullTy(ce), seen)
+}
+
+// Whether some member of `t` is a number type.
+function tyHoldsNum(t: i32): boolean {
+  for m in tyTestMembers(t) {
+    if isNumeric(m) { return true }
+  }
+  return false
+}
+
+// How the kinds of containers `m` and `chk` fit: two lists do, two maps or two sets as their keys do.
+function kindFit(m: i32, chk: i32): i32 {
+  const a = tyAt(m)
+  const c = tyAt(chk)
+  if a is TyMap && c is TyMap {
+    if a.mSet != c.mSet { return TT_NONE }
+    return if tyKeyOpen(a) || tyKeyOpen(c) { TT_COVERED } else { tyTestPartFit(tyKeyOf(a), tyKeyOf(c)) }
+  }
+  return if a is TyMap || c is TyMap { TT_NONE } else { TT_COVERED }
 }
 
 // Whether `m` is a read-only view of `chk`: the same structure, every `chk` delivers to it, but it
@@ -5331,49 +5382,40 @@ export function tyReadViewMeet(obj: i32, chk: i32): i32 {
   return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
-// What a test of `dst` answers for a part of type `src` (a field, an element or a map value):
-// `tyFitKind` by the number types the part holds, since a number of another type fits only by a
-// conversion, and a number literal is tested at the member it lands on (T3.3).
+// What a test of `dst` answers for a part of type `src` (a field, an element or a map value): each
+// member of `src` by the best member of `dst`, a number literal at the member it lands on (T3.3).
 export function tyTestPartFit(src: i32, dst: i32): i32 {
-  const lists = listArmFitAcrossReps(src, dst) == 1 && assignable(src, dst)
-  const k = if lists { 1 } else { tyFitKind(src, dst) }
-  if k == 1 && !numsConvert(src, dst) { return TT_COVERED }
-  if k == 2 || k == 1 && tysShareValue(src, dst) { return TT_PARTLY }
-  for c in tyTestMembers(dst) {
-    if numLitByValueMember(src, c) >= 0 { return TT_PARTLY }
-  }
-  return TT_NONE
-}
-
-// Whether some member of `src` reaches members of `dst` only by converting a number it holds.
-function numsConvert(src: i32, dst: i32): boolean {
-  if src == dst { return false }
-  for m in tyTestMembers(src) {
-    let met = false
-    let kept = false
-    for c in tyTestMembers(dst) {
-      if !kept && assignable(m, c) {
-        met = true
-        kept = !numsApart(m, c)
-      }
+  if src == dst { return TT_COVERED }
+  const ms = tyTestMembers(src)
+  const cs = tyTestMembers(dst)
+  let some = false
+  let all = true
+  for m in ms {
+    let best = TT_NONE
+    for c in cs {
+      const f = if tyAt(m) is TyObj || contentTyOf(m) >= 0 { tyValueFit(m, c) } else { scalarFit(m, ms, c) }
+      if f > best { best = f }
     }
-    if met && !kept { return true }
+    some = some || best != TT_NONE
+    all = all && best == TT_COVERED
   }
-  return false
+  return if all { TT_COVERED } else if some { TT_PARTLY } else { TT_NONE }
 }
 
-// Whether `m`, assignable to or from `c`, is so only by converting its numbers: a list or map no
-// element of which both hold, or a record with such a field.
-function numsApart(m: i32, c: i32): boolean {
-  if tyAt(m) is TyObj { return tyTestMemberFit(m, c) != TT_COVERED }
-  const me = contentTyOf(m)
-  const ce = contentTyOf(c)
-  return if me >= 0 && ce >= 0 { me != ce && !tysShareValue(me, ce) } else { numericRepsApart(m, c) }
+// `tyTestPartFit` of member `m` of `ms`, no container or record, against one member `c`.
+function scalarFit(m: i32, ms: i32[], c: i32): i32 {
+  if m == numLitByValueAmong(ms, c) { return TT_PARTLY }
+  // A brand holds only values delivered as it (T10.2).
+  const brand = nomNameOfTy(c)
+  if numericRepsApart(m, c) || brand != "" && brand != nomNameOfTy(m) {
+    return TT_NONE
+  }
+  return if assignable(m, c) { TT_COVERED } else { tyValueFit(m, c) }
 }
 
-// Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
-// `chk`, extra fields included; partly when each field of `chk` is one of `m`'s and some only
-// meets it, so a field test answers; else none. `tyTestMemberFit` caches it per pair.
+// How record `m` fits record `chk`, its place in `is chk`'s arm set: covered when `m` is assignable
+// to `chk`, extra fields included; partly when each field of `chk` is one of `m`'s and some only
+// meets it, so a field test answers; else none.
 export function isArmSetFit(chk: i32, m: i32): i32 {
   const ct = tyAt(chk)
   const mt = tyAt(m)
@@ -5389,7 +5431,9 @@ export function isArmSetFit(chk: i32, m: i32): i32 {
     i = i + 1
   }
   if !all { return TT_PARTLY }
-  return if assignable(m, chk) { TT_COVERED } else { TT_NONE }
+  if assignable(m, chk) { return TT_COVERED }
+  // A field a value fits whole is stored apart from `chk`'s, unless one type names a brand.
+  return if nomNameOfTy(m) == nomNameOfTy(chk) { TT_PARTLY } else { TT_NONE }
 }
 
 // The rows of `rowTys` (each a record type, or -1) in record `xTy`'s arm set, as flattened
@@ -5470,16 +5514,6 @@ export function tyRecOrRecList(t: i32): boolean {
   return a is TyArray && tyRecOrRecList(tyElemOf(a))
 }
 
-// Whether lists `m` and `chk` store elements no value of which fits the other's: a list's
-// element type is fixed by its annotation or its writes, so an empty one fits no other.
-function listElemNeverFits(m: i32, chk: i32): boolean {
-  const a = tyAt(m)
-  const c = tyAt(chk)
-  return a is TyArray
-    && c is TyArray
-    && tyTestMemberFit(tyElemOf(a), tyElemOf(c)) == TT_NONE
-}
-
 // Whether operand member `m` is the tested type `c` itself: the same variant, or the type
 // parameter `c` names.
 export function tyTestIsMember(m: i32, c: i32): boolean {
@@ -5511,10 +5545,10 @@ export function tyTestMayFit(obj: i32, chk: i32): boolean {
   const ms = tyTestMembers(obj)
   const cs = tyTestMembers(chk)
   if cs.length == 0 || ms.length == 0 { return false }
-  if ms.length == 1 && tyTestMemberFit(ms[0], chk) == TT_COVERED { return true }
+  if ms.length == 1 && tyValueFit(ms[0], chk) == TT_COVERED { return true }
   for c in cs {
     for m in ms {
-      if tyTestMemberFit(m, c) != TT_NONE { return true }
+      if tyValueFit(m, c) != TT_NONE { return true }
     }
   }
   return false
@@ -6046,61 +6080,18 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
-// only for some values, so a test has to read the value; a list stored apart is read by its elements.
-export function tyFitKind(src: i32, dst: i32): i32 {
-  if listArmFitAcrossReps(src, dst) != 0 { return 2 }
-  if numericRepsApart(src, dst) { return 0 }
-  if assignable(src, dst) { return 1 }
-  return if tysShareValue(src, dst) { 2 } else { 0 }
+// Whether every value of type `src` is a `dst` as stored: assignable, with no number converted and
+// no list stored apart.
+export function tyFitsAsStored(src: i32, dst: i32): boolean {
+  return listArmFitAcrossReps(src, dst) == 0
+    && !numericRepsApart(src, dst)
+    && assignable(src, dst)
 }
-
-// Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
-// the other, or two records one of which is in the other's arm set (`isArmSetFit`), at any width.
-// A pair met again inside its own comparison (a recursive record) may share one.
-function tysShareValue(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 { return false }
-  let k = 0
-  while k < tsvA.length {
-    if tsvA[k] == a && tsvB[k] == b { return true }
-    k = k + 1
-  }
-  tsvA.push(a)
-  tsvB.push(b)
-  const r = tysShareValueGo(a, b)
-  tsvA.pop()
-  tsvB.pop()
-  return r
-}
-
-// The pairs `tysShareValue` is comparing, outermost first.
-let tsvA: i32[] = []
-let tsvB: i32[] = []
 
 // The element type of list `t` or the value type of map `t`, else -1.
 function contentTyOf(t: i32): i32 {
   const m = tyAt(t)
   return if m is TyMap { tyValOf(m) } else { tyArrayElemIx(t) }
-}
-
-function tysShareValueGo(a: i32, b: i32): boolean {
-  const ams: i32[] = []
-  const bms: i32[] = []
-  flattenVariantsInto(a, ams)
-  flattenVariantsInto(b, bms)
-  for ma in ams {
-    for mb in bms {
-      if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
-        if (assignable(ma, mb) || assignable(mb, ma)) && !numsApart(ma, mb) {
-          return true
-        }
-        if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
-          return true
-        }
-      }
-    }
-  }
-  return false
 }
 
 // —— unions whose arms share one runtime representation ——
@@ -17320,8 +17311,6 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
   lookInOperand = []
-  tsvA = []
-  tsvB = []
   holeLetClosedRet = -1
   joinPinNames = []
   joinPinTys = []

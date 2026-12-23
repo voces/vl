@@ -138,12 +138,12 @@ import {
   tErrUnsupported,
   tsLeafTy,
   tsToTy,
+  tyArmFit,
   tyTestMayFit,
   tyTestMemberFit,
   tyTestMembers,
   tyTestNamesMembers,
   tyTestPartFit,
-  tyTestPartly,
   unknownTyErr,
   voidStoreCheck,
   voidStoreRefuse,
@@ -151,7 +151,7 @@ import {
 import { identConstDeclOf } from "./check_scopes"
 import { joinClashMsgSet, mkTyVarSlot } from "./check_subst"
 import { fieldStorageEq, fvaFnMayDiffer } from "./check_ty_relate"
-import { flatScalarWidth } from "./check_ty_rep"
+import { flatScalarWidth, mapTwinPair } from "./check_ty_rep"
 import {
   flatFieldTyOf,
   listFitLitLeafOf,
@@ -1105,7 +1105,7 @@ function recFieldByTag(arm: i32, chk: i32): boolean {
     const ft = ct.objFieldTypes[i]
     if tyTestMembers(nonNullTy(ft)).length > 1 {
       for m in tyTestMembers(objFieldType(at, ct.objFieldNames[i])) {
-        if tyArrayElemIx(m) >= 0 && tyTestMemberFit(m, ft) == TT_PARTLY {
+        if tyArrayElemIx(m) >= 0 && tyTestPartFit(m, ft) == TT_PARTLY {
           return true
         }
       }
@@ -1126,9 +1126,10 @@ export function partFitArmOf(objTy: i32, chkTy: i32, coveredOk: boolean): i32 {
   let covered = false
   for m in ms {
     if m == TY_NULL { continue }
-    const f = tyTestMemberFit(m, chkTy)
+    const f = tyArmFit(m, ms, chkTy)
     if f == TT_PARTLY && partFitOwes(m, chkTy) {
-      if arm >= 0 { return -1 }
+      // Maps stored alike are one arm, whose own test then refuses to tell them apart.
+      if arm >= 0 && !mapTwinPair(arm, m) { return -1 }
       arm = m
     } else if f == TT_NONE {
       none = true
@@ -1147,22 +1148,31 @@ function partFitOwes(m: i32, chk: i32): boolean {
   if tyAt(m) is TyObj && tyAt(chk) is TyObj {
     return isArmSetFit(chk, m) == TT_PARTLY
   }
-  return !assignable(m, chk) || tyTestPartFit(m, chk) != TT_COVERED
+  return !assignable(m, chk)
+    || tyTestPartFit(m, chk) != TT_COVERED
+    || !fieldStorageEq(m, chk)
 }
 
-// The member the then arm of `x is chk` over union `cur` reads: the record arm a field test
-// passes, or a container arm the contents decide, stored apart from `chk`, that no read at `chk`
-// converts (a map outside a JSON tree, or a list of boxed elements against a literal set); else -1.
+// The member the then arm of `x is chk` over union `cur` reads: the record arm a field test passes,
+// or a list or map the contents decide, outside a JSON tree, whose storage `chk` does not read: a map
+// among other members keeps its own type, since a write through it may store a `null`; else -1.
 export function partArmThenOf(cur: i32, chk: i32): i32 {
   const r = recPartFitArm(cur, chk)
   if r >= 0 { return r }
   if cur < 0 || chk < 0 || tyHasTyVar(cur) || tyHasTyVar(chk) { return -1 }
-  if !(tyAt(cur) is TyUnion) { return -1 }
+  if listFitLitLeafOf(chk, nonNullTy(cur), []) >= 0
+    && !listBoxedLeafFit(cur, chk) {
+    return -1
+  }
   const a = partFitArmOf(cur, chk, false)
-  if a < 0 || fieldStorageEq(a, chk) { return -1 }
+  if a < 0
+    || !(tyAt(a) is TyArray || tyAt(a) is TyMap)
+    || fieldStorageEq(a, chk)
+    || !(tyAt(cur) is TyUnion && tyAt(a) is TyMap) && nullNicheAlike(a, chk) {
+    return -1
+  }
   // A JSON tree's test is the deep walk (`jsonDeepIsSite`), which reads at the pattern.
-  if tyAt(a) is TyMap { return if jsonUnionRootIn(cur) >= 0 { -1 } else { a } }
-  return if listBoxedLeafFit(a, chk) { a } else { -1 }
+  return if jsonUnionRootIn(cur) >= 0 { -1 } else { a }
 }
 
 // The fields of `chk`, by index, whose values `recFieldFitBuild` tests over a record `objTy`; empty
@@ -1372,10 +1382,7 @@ function litSetKindOf(m: i32): string {
 
 // Whether every value of field type `fa` fits `fb`: each member covered.
 function recFieldCovered(fa: i32, fb: i32): boolean {
-  for m in tyTestMembers(fa) {
-    if tyTestMemberFit(m, fb) != TT_COVERED { return false }
-  }
-  return true
+  return tyTestPartFit(fa, fb) == TT_COVERED
 }
 
 // `v is t`, minted at `site`, banked at `t`.
@@ -1576,7 +1583,9 @@ function nullNicheAlike(a: i32, c: i32): boolean {
   const vc = if ct is TyMap { tyValOf(ct) } else { tyArrayElemIx(c) }
   if va < 0 || vc < 0 { return false }
   const inner = nonNullTy(va)
-  if inner < 0 || inner == va || !fieldStorageEq(inner, vc) { return false }
+  if inner < 0 { return false }
+  if inner == va { return nullNicheAlike(va, vc) }
+  if !fieldStorageEq(inner, vc) { return false }
   const it = tyAt(inner)
   return tyIsNicheNulScalarElem(va)
     || it is TyObj
@@ -1632,14 +1641,19 @@ function contentFitPlanOf(objTy: i32, chkTy: i32): i32[] {
       || tyKeyOpen(o)
       || tyValOpen(o)
       || tyValOpen(c)
-      || !tyEq(tyKeyOf(o), tyKeyOf(c))
+      || tyTestPartFit(tyKeyOf(o), tyKeyOf(c)) != TT_COVERED
     ) {
       return []
     }
     ov = tyValOf(o)
     cv = tyValOf(c)
   }
-  if !tyTestPartly(ov, cv) { return [] }
+  // A list every element of which fits is tested by its storage, a map by its values.
+  const fit = tyTestPartFit(ov, cv)
+  if fit == TT_NONE
+    || fit == TT_COVERED && (isList || tyTestMemberFit(inner, chkTy) == fit) {
+    return []
+  }
   return [
     if isList { 1 } else { 0 },
     ov,
@@ -1740,7 +1754,9 @@ export function contentFitBuild(
   const stmts: i32[] = []
   stmts.push(recv)
   stmts.push(ok)
-  if arm >= 0 {
+  if tyTestPartFit(plan[1], cv) == TT_COVERED {
+    // Each value fits, so there is none to read.
+  } else if arm >= 0 {
     const armStmts: i32[] = []
     armStmts.push(loop)
     stmts.push(

@@ -10,9 +10,11 @@ import { elabFnSetOf } from "./check_elab_cap"
 import { TyMap, admits, tyElemOf, tyKeyOpen, tyMayHoldFn } from "./check_types"
 import { recInferRetPend } from "./check_rec_rows"
 import {
+  calleeDeclParams,
   identDepthOf,
   identFnAliasOf,
   identFnDeclOf,
+  moduleFnDeclOf,
   scopeVisibleNames,
 } from "./check_scopes"
 import {
@@ -22,6 +24,7 @@ import {
   tySuggestBudget,
 } from "./check_suggest"
 import { nameIsBareIdent } from "./tyname"
+import { paramNamesOfNodes, paramsAfterFirst } from "./check_overload"
 import { strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -56,6 +59,7 @@ import {
   joinTail,
   markCallNever,
   nodeAt,
+  nodeChildrenPush,
   opDeclLabelBin,
   stmtAlwaysExits,
   tokCol,
@@ -108,7 +112,7 @@ import {
   oerIsPending,
   oerSourceRead,
 } from "./check_asg_rows"
-import { curFnDeclIx, inferQuiet } from "./check_cursor"
+import { ckDeclIx, curFnDeclIx, inferQuiet } from "./check_cursor"
 import { joinTreeNote, valueJoinArmTys } from "./check_value_join"
 import { boundObjRootOf } from "./check_decl_scan"
 import {
@@ -647,6 +651,50 @@ function nameVisibleAt(ix: i32, name: string): boolean {
   if d >= 0 { return ufcsModOfNode(d) == from }
   return strListHas(scopeVisibleNames(), name)
     || strListHas(builtinCallNames(), name)
+}
+
+// The call that passes an assignment to node `ix` (`f(ix = v)`) as an argument, or -1, looked for
+// in the declaration being checked.
+function assignPassedTo(ix: i32): i32 {
+  const stack: i32[] = [if curFnDeclIx >= 0 { curFnDeclIx } else { ckDeclIx }]
+  while stack.length > 0 {
+    const at = stack.pop() ?? -1
+    const c = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
+    if c is Call {
+      for arg in c.callArgs {
+        const a = if arg >= 0 { nodeAt(arg) } else { null }
+        if a is BinExpr && a.binOp == "=" && a.binLeft == ix { return at }
+      }
+    }
+    if at >= 0 { nodeChildrenPush(at, stack) }
+  }
+  return -1
+}
+
+// For `f(1, c = 9)`, whose `c` at `ix` is undeclared and a parameter of `f`: that a named argument
+// takes a colon. "" anywhere else.
+export function namedArgNote(name: string, ix: i32): string {
+  const at = assignPassedTo(ix)
+  const c = if at >= 0 { nodeAt(at) } else { null }
+  if !(c is Call) || c.callFn < 0 { return "" }
+  const f = nodeAt(c.callFn)
+  let ps = calleeDeclParams(c.callFn)
+  let callee = ""
+  if f is Ident { callee = f.identName }
+  if f is Member {
+    callee = f.memProp
+    const di = moduleFnDeclOf(callee, ufcsModOfNode(ix))
+    const d = if di >= 0 { nodeAt(di) } else { null }
+    if d is FuncDecl { ps = paramsAfterFirst(d.fnParams) }
+  }
+  if !strListHas(paramNamesOfNodes(ps), name) { return "" }
+  return "; `"
+    + name
+    + "` is a parameter of `"
+    + demangleName(callee)
+    + "`, and a named argument is written `"
+    + name
+    + ": …`"
 }
 
 // The undeclared-name note for `name` read at `ix`: that it names a type, else the nearest
