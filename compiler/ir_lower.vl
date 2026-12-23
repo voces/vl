@@ -660,6 +660,7 @@ import {
   sharedArmAtomTexts,
   sharedArmBoxTagOf,
   sharedUnionFieldPlan,
+  stmtAssignsName,
   structIndexOfExpr,
   structIndexOfObjCtx,
   tyArrayElemOrNeg,
@@ -5147,10 +5148,12 @@ function forIn(n: SForIn, pending: i32[]) {
   const s = if n.xfAt >= 0 { nodeAt(n.xfAt) } else { null }
   const v = varSlot(n.xfVar)
   if !(s is ForIn) || v < 0 { return irLMiss("walk node") }
-  const w = walkOpen(n, v, pending)
+  // A second name that counts trips is the counter itself where no statement of the body writes it.
+  const cs = if n.xfVar2 >= 0 && !n.xfPairVal && !stmtAssignsName(s.fiBody, s.fiVar2) { varSlot(n.xfVar2) } else { -1 }
+  const w = walkOpen(n, v, cs, pending)
   if w == null { return irLMiss("walk storage") }
   if n.xfVar2 >= 0 && !n.xfPairVal && (w.wkStr || w.wkMap) {
-    w.wkTrip = strI32Slot()
+    w.wkTrip = if cs >= 0 { cs } else { strI32Slot() }
     fbI32Const(0)
     fbLocalSet(w.wkTrip)
   }
@@ -5218,8 +5221,8 @@ function localStep(l: i32, k: i32) {
 }
 
 // The walk's operand written and held, its cursor at its start and its hoist read; null where the
-// operand's rep names no storage.
-function walkOpen(n: SForIn, v: i32, pending: i32[]): Walk | null {
+// operand's rep names no storage. A list's cursor is local `cs` where that is one.
+function walkOpen(n: SForIn, v: i32, cs: i32, pending: i32[]): Walk | null {
   const lr = opRepOf(n.xfList)
   const map = n.xfMap >= 0 || !(repNodeAt(lr) is RList) && repPrim(lr) == null
   const w: Walk = {
@@ -5240,6 +5243,7 @@ function walkOpen(n: SForIn, v: i32, pending: i32[]): Walk | null {
     wkRow: -1,
     wkTrip: -1,
   }
+  if cs >= 0 && !map && !w.wkStr { w.wkCur = cs }
   if map {
     if n.xfMap >= 0 {
       irLSettle(pending)
@@ -5394,7 +5398,9 @@ function walkBind(n: SForIn, w: Walk): i32 {
     fbArrayGet(mvValsBackOf(n.xfRow))
     if repHeldNonNull(varRepOf(n.xfVar2)) { fbRefAsNonNull() }
   } else {
-    fbLocalGet(if w.wkTrip >= 0 { w.wkTrip } else { w.wkCur })
+    const c = if w.wkTrip >= 0 { w.wkTrip } else { w.wkCur }
+    if c == varSlot(n.xfVar2) { return 0 }
+    fbLocalGet(c)
   }
   const s = varSlot(n.xfVar2)
   fbLocalSet(if s >= 0 { s } else { ownedSlot(n.xfVar2) })
