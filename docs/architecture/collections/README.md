@@ -60,7 +60,10 @@ map-only rule beside a list rule would be two producers of one fact.
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
-   nothing and answers 0, so the loop's own checks run.
+   nothing and answers 0, so the loop's own checks run. A failing check first stores its index and
+   the list's length through `__index_fail__` (`compiler/ir_index_trap.vl`), the view getters' own
+   included, and a check emitted in a module that reserved no helper is refused. The hosts read the
+   two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit

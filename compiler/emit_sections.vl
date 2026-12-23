@@ -24,6 +24,19 @@ import {
   trapFlushReset,
   trapReasonReserve,
 } from "./trap_flush"
+import {
+  IDX_FAIL_PARAMS,
+  idxFailAssign,
+  idxFailCode,
+  idxFailCount,
+  idxFailExports,
+  idxFailGlobalDecl,
+  idxFailMint,
+  idxFailName,
+  idxFailNote,
+  idxFailReset,
+  idxFailResult,
+} from "./ir_index_trap"
 import { genericAliasNote } from "./generic_alias"
 import {
   hostDemand,
@@ -3090,6 +3103,7 @@ function nameMapCount(n: i32): i32 {
   count = count + nvPairs.length + 3 * nvDsts.length
   if gHelpViewRoot >= 0 { count = count + 1 }
   if gHelpAsFail >= 0 { count = count + 1 }
+  count = count + idxFailCount()
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
   count = count + hostHelpers.length
@@ -3222,6 +3236,7 @@ function nameHelpers() {
     wULEB(gHelpAsFail)
     wName("__as_fail__")
   }
+  idxFailName()
   if gHelpStrFromBytes >= 0 {
     wULEB(gHelpStrFromBytes)
     wName("__str_from_bytes__")
@@ -4070,6 +4085,7 @@ function assignSharedHelperIndices(helpBase: i32) {
     gHelpAsFail = helpBase + nHelpers
     nHelpers = nHelpers + 1
   }
+  nHelpers = idxFailAssign(helpBase + nHelpers) - helpBase
   // `__str_from_bytes__`, after them.
   gHelpStrFromBytes = -1
   if gNeedsStrFromBytes {
@@ -4659,6 +4675,7 @@ function scanPrintUse() {
     // a value built or read, an annotation, a cast target. An unused import is harmless, a
     // missed one is invalid wasm.
     scanSawMask(saw, repNodeScalarMask(pscan))
+    idxFailNote(pn)
     // A map an `is` or `as` names joins its struct's tag family even where no union arm is
     // that map, so a pin whose union lacks it cannot answer with a twin's tag.
     if pn is IsExpr { mapTwinNotePattern(isVarTyIxOf(pscan), twinDone) }
@@ -5007,6 +5024,7 @@ function emitProgramReset(rootIx: i32) {
   // `__f64_rem__` this module's tail never emits. `scanPrintUse` writes it.
   gNeedsF64Rem = false
   gNeedsAsFail = false
+  idxFailReset()
   asFailFiles = []
   asFailWhys = []
   gNeedsStrFromBytes = false
@@ -6859,6 +6877,7 @@ function tsEmitHelperFuncTypes() {
   if gHelpAsFail >= 0 {
     helpFuncType("iiiij", "") // __as_fail__: (file, line, place and kinds, why, number) -> ()
   }
+  if idxFailCount() > 0 { helpFuncType(IDX_FAIL_PARAMS, idxFailResult()) }
   if gHelpStrFromBytes >= 0 {
     helpFuncType("yii", "s") // __str_from_bytes__: (u8[], at, count) -> (ref str)
   }
@@ -7309,6 +7328,7 @@ function emitGlobalSection() {
   // The synthetic constants trail everything, and the section is framed once the bodies that
   // mint them are built (`frameGlobalSection`), at this point of the module.
   gSynthBase = externGlobalCount() + np + nCells + nHeap + nProg + nBits
+  idxFailMint()
   gGlobalFixedN = nCells + np + nHeap + nProg + nBits
   gGlobalRopeAt = W.chunks.length
   gGlobalEntries = []
@@ -7435,7 +7455,7 @@ function frameGlobalSection() {
   wTarget(synthBuf)
   let i = 0
   while i < gSynthKind.length {
-    if fieldGlobalDecl(i) {
+    if fieldGlobalDecl(i) || idxFailGlobalDecl(i) {
       i = i + 1
       continue
     }
@@ -7710,13 +7730,13 @@ function emitExportSection(_n: i32) {
   if reExpNm.length == 0
     && gExpNm.length == 0
     && !memExported
-    && hostHelpers.length + memLayoutExportCount() == 0 {
+    && hostHelpers.length + memLayoutExportCount() + idxFailCount() == 0 {
     return 0
   }
   let nExports = reExpNm.length + gExpNm.length
   if memExported { nExports = nExports + 1 }
   nExports = nExports + memLayoutExportCount()
-  nExports = nExports + hostHelpers.length
+  nExports = nExports + hostHelpers.length + 2 * idxFailCount()
   const exportPayload: u8[] = []
   const exPrev = wTarget(exportPayload)
   wULEB(nExports)
@@ -7757,6 +7777,7 @@ function emitExportSection(_n: i32) {
     wULEB(0) // memory index 0 (the one module-defined memory)
   }
   writeMemLayoutExports()
+  idxFailExports()
   wTarget(exPrev)
   wSection(7, exportPayload)
   return 0
@@ -8305,6 +8326,18 @@ function buildCodePayload(
     const entry: u8[] = []
     if irAsFailFnCode(entry) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, -1, -1, 5, "__as_fail__")
+  }
+  if idxFailCount() > 0 {
+    const rows = emitFnSpanStart.length
+    placeCodeEntry(
+      codePayload,
+      idxFailCode(),
+      rows,
+      -1,
+      -1,
+      3,
+      "__index_fail__",
+    )
   }
   if gHelpStrFromBytes >= 0 {
     const rows = emitFnSpanStart.length
