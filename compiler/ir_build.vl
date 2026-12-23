@@ -646,7 +646,6 @@ import {
   intSwitchMayLower,
   intSwitchPlanOf,
   irEnvCached,
-  isArmTagOf,
   isDecidedFalse,
   keptDeclStoresNothing,
   letStoresGenericAliasCore,
@@ -857,6 +856,7 @@ import {
   recCopyCrossesTag,
   recCopyDstTyAt,
   recCopyRowAt,
+  unionBoxTyOfRead,
 } from "./emit_plan_coerce"
 import {
   EmptyFitArmsPlan,
@@ -4013,7 +4013,7 @@ function storedBoxTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   const ta: TagIsArm = if arm == "armTag" { tagIsArmOf(ix, n, ibFnIx) } else { "none" }
   const vi = if arm == "variant" { isVariantTagPlain(ix, ibFnIx) } else { -1 }
   const memTa = ta == "memStruct" || ta == "memVariant" || ta == "memNarrow"
-  const tag = if ta == "identBox" || ta == "box" || memTa { isArmTagOf(ix, n, ibFnIx) } else if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 }
+  const tag = if ta == "identBox" || ta == "box" || memTa { isArmTagOf(ix, n) } else if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 }
   storageReadLeave(mark)
   // Any other rung is the ordinary one, its receiver read at the storage legacy marks, as is a
   // variant with no plain tag, whose row or chain the ordinary rung tests.
@@ -4166,6 +4166,21 @@ function rawBoxVar(r: i32): i32 {
   return v
 }
 
+// The tag box-tag `is` test `ix` compares, or -1: its pattern's, or for a list type no other member
+// is stored as, the tag its lists ride in the receiver's box (`unionArmOfTy`).
+function isArmTagOf(ix: i32, n: IsExpr): i32 {
+  const p = isArmPatTy(ix, n, ibFnIx)
+  const u = unionBoxTyOfRead(n.isObj, ibFnIx)
+  const t = isArmTagOfTy(p)
+  if p < 0 || u < 0 || !(tyAt(p) is TyArray) { return t }
+  for m in tyMembersOrSelf(nonNullTy(u)) {
+    if m >= 0 && repNodeOfTy(m) == repNodeOfTy(p) && isArmTagOfTy(m) != t {
+      return t
+    }
+  }
+  return unionArmOfTy(repNodeOfTy(u), p)?.uaTag ?? t
+}
+
 // The tag box test `ix` compares at rung `arm`: variant row `vi`'s tag, or the pattern's arm tag
 // at `tagIsArmOf`'s answer `ta`: a box value's, a record's box field's, or a local box's read raw
 // (`identBox`). `tagAbsent` never reaches here: it is `isTagAbsentTest`'s.
@@ -4191,7 +4206,7 @@ function boxTestTagOf(
     || ta == "memNarrow"
     || ta == "memVariant"
   ) {
-    return isArmTagOf(ix, n, ibFnIx)
+    return isArmTagOf(ix, n)
   }
   if ta != "identBox" {
     irBMiss("is arm tag " + ta)
@@ -4208,7 +4223,7 @@ function boxTestTagOf(
     irBMiss("is box not a local")
     return 0
   }
-  return isArmTagOf(ix, n, ibFnIx)
+  return isArmTagOf(ix, n)
 }
 
 // Whether rep `r` holds a literal union's id, the `K | null` niche's bits: that niche, or `K` a
@@ -14765,7 +14780,7 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
     to = l
     moves = moves || tr != r && !(alone && convAlike(r, tr))
   }
-  return if !moves && !lands || apart && tagged { -1 } else if apart { -2 } else { to }
+  return if !moves && (!lands || apart) || apart && tagged { -1 } else if apart { -2 } else { to }
 }
 
 // Value `v` of node `ix`, a list or a box of one, at box rep `dst` of type `ty`, its list
@@ -14782,9 +14797,7 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   // A nullable list held at the member it lands in is boxed under that member.
   const at = if convNiche(src) { listMoves(st, ty, -1, false) } else { -1 }
   // A rep list types share names no one tag, so a list's own type does.
-  const by = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, bare) } else { -1 }
-  // One rep holding a list of either type is boxed under the member the rep names.
-  const to = if by == -2 && bare && convArm(list, dst, true) >= 0 { listMoves(st, ty, list, false) } else { by }
+  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, bare) } else { -1 }
   if to == -1 { return null }
   if to == -2 && bare { return convertRefused(src, dst) }
   // A list stored as the member stores it needs only the member's tag.
@@ -19409,7 +19422,7 @@ function optFieldTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   if readOwesNonNullRecover(m.omObj, ibFnIx) {
     return irBMiss("is optional field recover")
   }
-  const tag = isArmTagOf(ix, n, ibFnIx)
+  const tag = isArmTagOf(ix, n)
   if tag < 0 { return irBMiss("is optional field tag") }
   const v = irBExpr(b, m.omObj)
   if ibMiss != "" { return v }
