@@ -538,7 +538,8 @@ element (a map's value) would land, and a function that fits several function me
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an
-argument, a store, a field, an element), and a function with an un-annotated parameter that fits
+argument, a store, a field, an element), a list, map or set that fits several members, none picked
+above, and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,
 and so does a join whose other arm fixes the element.
 
@@ -589,7 +590,7 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > is where a float constant delivered alone lands, and is where [T2.6](#t2-6) widens an `i32`;
 > `f32` is a storage choice the program names.
 
-> Status: partial: an integer constant past `i32` that both floats hold, in a list delivered to `f32[] | f64[]`, is refused.
+> Status: partial: an integer constant past `i32` that both floats hold, in a list delivered to `f32[] | f64[]`, is refused; a list that only one of several list members can view is refused.
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.

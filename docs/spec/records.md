@@ -822,7 +822,7 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
+> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which lands in the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -1039,17 +1039,16 @@ print(s.length) // prints 1
 and to a `readonly` one also at a wider type, where its values or elements read in place as a list's
 do ([T6.2](#t6-2)).
 
-- **Mutable.** This holds whether or not anything writes to the map and whether or not the two
+- **Mutable.** This holds whether or not anything writes to it and whether or not the two
   values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
   map of a narrower record: it is shared, and a write that would store another layout is refused.
 - **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
   write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
   never delivered to a mutable map.
 - **Keys.** A map's key type never widens, `readonly` or not.
-- **Sets.** A set follows the same rule for its element, without the record exception.
-  `readonly Set<T>` is a view that refuses `add`, `delete` and `clear`. Its `has` takes any `T`, and
-  is `true` when an element, read as a `T`, is the same key ([T7.3](#t7-3)).
-- **Unions.** Which member of a union a map or set lands in is [T3.1](types.md#t3-1)'s rule.
+- **Sets.** A mutable set has no record exception. `readonly Set<T>` refuses `add`, `delete` and
+  `clear`. Its `has` takes any `T`, and is `true` when an element, read as a `T`, is the same key
+  ([T7.3](#t7-3)).
 
 ```vl
 const m: {[string]: string} = Map()
@@ -1095,4 +1094,4 @@ print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 > `readonly` set must widen by it or not at all. A map widens by its value, and its key type stays
 > the one its lookups are checked against.
 
-> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set lands in another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a literal type as its base type, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function delivers to a union in which two members fit it.
+> Status: partial: refused though allowed: a value or a set element read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map, a set or a list of a wider element inside a `readonly` map or set, a list, map or spread of a union whose map or set lands in another member of the wider union, most maps and sets of a narrower record, a set of `boolean` as one of `boolean | null`, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, a map keyed by a record at a narrower record key, and a map a generic function delivers to a union in which two members fit it.
