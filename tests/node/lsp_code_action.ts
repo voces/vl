@@ -480,4 +480,11 @@ test("empty-container-contradicted rewrites the constructor from the diagnostic'
   // No payload (a key contradiction, or a map built away from its binding): no fix.
   const none = quickFixesForDiagnostic(file(src), { code: "empty-container-contradicted", range: rangeOf(2, 0, 1), data: {} });
   if (none.length !== 0) throw new Error(`want no fix, got ${JSON.stringify(none)}`);
+  // A type with a part not decided yet has no spelling.
+  const open = quickFixesForDiagnostic(file(lsrc), {
+    code: "empty-container-contradicted",
+    range: rangeOf(2, 0, 13),
+    data: { ...ldata, text: [": ({a: i32} | {a: _})[]"] },
+  });
+  if (open.length !== 0) throw new Error(`want no fix, got ${JSON.stringify(open)}`);
 });

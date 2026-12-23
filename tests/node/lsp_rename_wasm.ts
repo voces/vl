@@ -589,6 +589,12 @@ test("rename: every spelling of a binding is renamed, where the checker answers 
     ["parentheses", "function f(v: i32 | string) { return (v) is i32 }\nprint(f(1))\n", "v"],
     ["code after a return", "function f(v: i32) {\n  return v\n  print(v)\n}\nprint(f(1))\n", "v"],
     ["a function held by a variable", 'function v(x) { return x }\nlet g = v\nprint(g("s"))\n', "v"],
+    ["a function called through a field", "function v() { return 1 }\nconst o = { a: v }\nprint(o.a())\n", "v"],
+    [
+      "a payload name on the line after its colon",
+      "type M = { x: i32 }\nfunction f(m: M | string) { return match m { M{x:\n  v} => v, string => 0 } }\nprint(f({ x: 1 }))\n",
+      "v",
+    ],
   ];
   for (const [what, src, name] of rows) {
     const got = await renamed({ "/w/main.vl": src }, name, "fresh");

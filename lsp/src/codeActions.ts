@@ -303,7 +303,8 @@ export const emptyContainerFix = (data: unknown): QuickFix | null => {
   const nums = ["line", "col", "endLine", "endCol"].map((k) => Number(one(k)));
   if (text === undefined || nums.some((n) => !Number.isInteger(n))) return null;
   const [line, col, endLine, endCol] = nums;
-  if (line < 1 || endLine < line) return null;
+  // A `_` stands for a type not decided yet, which no program can spell.
+  if (line < 1 || endLine < line || /\b_\b/.test(text)) return null;
   return {
     title: text.startsWith(":")
       ? `Annotate the list \`${text.slice(1).trim()}\``
