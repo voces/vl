@@ -14,7 +14,8 @@
 // The AST data layer (`compiler/ast.vl`): the token type, the token stream and arena
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
-import { TokKind, keywordKind, tplPartStrLex } from "./lexer"
+import { srcmapModOfTok } from "./srcmap"
+import { TokKind, foreignWordNote, keywordKind, tplPartStrLex } from "./lexer"
 import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
 import { lowerSyntax } from "./lower_syntax"
@@ -38,6 +39,7 @@ import {
   OptParam,
   P,
   Param,
+  RO_MARK,
   RecPat,
   SHAPE_FIELD,
   SHAPE_FINISH,
@@ -70,6 +72,11 @@ import {
   arenaEpochBump,
   braceNameAdd,
   callHasTyArgs,
+  dgDropSet,
+  dgIsLossless,
+  dgLose,
+  dgLossyTok,
+  dgMarkDropped,
   dgMarkLossless,
   dgMarkSpanEnd,
   exportDeclAdd,
@@ -242,6 +249,8 @@ type ParseCx = {
   // braces may open an object (A1). Read before any nested body.
   arrowNext: boolean,
   arrowBody: boolean,
+  // The `{` of the first block whose `}` sits left of its opening line, or -1.
+  misnested: i32,
 }
 
 function newParseCx(): ParseCx {
@@ -276,6 +285,7 @@ function newParseCx(): ParseCx {
     asTargetCtx: false,
     arrowNext: false,
     arrowBody: false,
+    misnested: -1,
   }
 }
 
@@ -311,42 +321,52 @@ function expectArrow() {
     P.pos = P.pos + 2
     if tokStart(gt) != tokStart(eq) + 1 {
       dgMarkLossless(P.diags.length)
-      P.diags.push(
-        {
-          msg: "the arrow is the one token `=>`: write `=` and `>` with nothing between them",
-          at: P.pos - 1,
-        },
+      parseErr(
+        "the arrow is the one token `=>`: write `=` and `>` with nothing between them",
+        P.pos - 1,
       )
     }
     return true
   }
-  expect("EQUAL")
-  return expect("GT")
+  if peekKind() == "MINUS" && peek2Kind() == "GT" {
+    refuseHere("expected `=>` but found `->`")
+    P.pos = P.pos + 2
+    return false
+  }
+  refuseHere(
+    if textAt(P.pos - 1) == "case" { "a `match` arm is its pattern alone, `1 => …`, with no `case`" } else { "expected `=>` but found " + foundDesc(peekTok()) },
+  )
+  while !isSyncKind(peekKind()) && peekKind() != "LBRACE" {
+    if accept("EQUAL") && accept("GT") { return false }
+    advance()
+  }
+  return false
+}
+
+// Raises `msg` at token `at`, the cursor unless one is given.
+function parseErr(msg: string, at: i32 = -1) {
+  P.diags.push({ msg: msg, at: if at < 0 { P.pos } else { at } })
 }
 
 // Consume and return the current token.
 function advance(): Tok {
   const t = peekTok()
-  if P.pos < tokStreamLen() { P.pos = P.pos + 1 }
+  if t.kind != "EOF" { P.pos = P.pos + 1 }
   return t
 }
 
-// The kind of the token `i` positions from the stream start (an absolute index), clamped
-// to the trailing EOF so a lookahead never indexes out of range. Unlike the
-// cursor-relative `peekKind`, this reads an absolute index without moving the cursor, for
-// the multi-token lookaheads that scan ahead with raw indices.
+// The kind of the token at absolute index `i`, for lookaheads that scan ahead without moving the
+// cursor: clamped to the trailing EOF, and a line break before the first token.
 function kindAt(i: i32): TokKind {
-  let j = i
-  if j >= tokStreamLen() { j = tokStreamLen() - 1 }
-  return tokKind(j)
+  if i < 0 { return "NEWLINE" }
+  return tokKind(if i < tokStreamLen() { i } else { tokStreamLen() - 1 })
 }
 
 // The lexeme of the token at absolute index `i`, clamped to the trailing EOF exactly as
 // `kindAt` clamps, for the lookaheads that must read a contextual keyword's spelling.
 function textAt(i: i32): string {
-  let j = i
-  if j >= tokStreamLen() { j = tokStreamLen() - 1 }
-  return tokText(j)
+  if i < 0 { return "" }
+  return tokText(if i < tokStreamLen() { i } else { tokStreamLen() - 1 })
 }
 
 // If the current token has `kind`, consume it and return true; else leave the
@@ -372,11 +392,11 @@ function skipNewlines() {
   return 0
 }
 
-// Two statements on one line need a `;` or a newline between them (lexical.md L4.1). The
-// refusal consumes nothing, so the recovery is lossless and the formatter, which inserts the
-// separator, still prints the file. It is not raised where the parser is already out of sync:
-// the statement raised its own error, or another error lies on the refusal token's line.
-function expectStmtSep(cx: ParseCx, d0: i32) {
+// Two statements on one line need a `;` or a newline between them (lexical.md L4.1). The refusal
+// consumes nothing, so the formatter can insert the separator; where a `;` would leave no two
+// statements, `refuseStrayStmt` says what the text is. Silent where the statement, from token `s0`,
+// raised its own error or another lies on this line. Answers 2 when that statement goes.
+function expectStmtSep(cx: ParseCx, d0: i32, s0: i32) {
   const k = peekKind()
   if k == "NEWLINE" || k == "SEMI" || k == "RBRACE" || k == "EOF" { return 0 }
   // A declaration that looked past its line for a continuation (`|`, `[]`) consumed the
@@ -391,18 +411,132 @@ function expectStmtSep(cx: ParseCx, d0: i32) {
   while i < P.diags.length {
     while s < cx.stmtSepIdx.length && cx.stmtSepIdx[s] < i { s = s + 1 }
     const isSep = s < cx.stmtSepIdx.length && cx.stmtSepIdx[s] == i
-    if !isSep && (i >= d0 || parseDiagLine(i) == line) { return 0 }
+    if !isSep && (i >= d0 || parseDiagLine(i) == line) {
+      // A statement that lost tokens takes the rest of its line with it.
+      if !dgIsLossless(i) || isCloser(k) { skipStmtRest(cx) }
+      return 0
+    }
     i = i + 1
   }
+  const stray = refuseStrayStmt(cx, k, s0)
+  if stray != 0 { return stray }
   cx.stmtSepIdx.push(P.diags.length)
   dgMarkLossless(P.diags.length)
-  P.diags.push(
-    {
-      msg: "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
-      at: P.pos,
-    },
+  parseErr(
+    "expected `;` or a newline between two statements on one line — `vl fmt` inserts it",
   )
   return 0
+}
+
+// The statement from token `s0` is followed on its line by a `k`, and a `;` between them would
+// not make two statements: one refusal, and the rest is skipped, brackets whole. Answers 0 when
+// nothing is refused, 1 when the statement before `k` is whole and stays, 2 when it goes and the
+// names it may have declared are lost.
+function refuseStrayStmt(cx: ParseCx, k: TokKind, s0: i32): i32 {
+  const prev = P.pos - 1
+  const lone = s0 == prev && kindAt(s0) == "IDENT"
+  const at = if strListHas(["mut", "not", "typeof"], textAt(prev)) { prev } else if lone || k == "LBRACE" { s0 } else { P.pos }
+  const note = if kindAt(at) == "IDENT" { foreignWordNote(textAt(at)) } else { "" }
+  if note == "" && !lone && startsStmt(k) { return 0 }
+  dgMarkDropped(P.diags.length)
+  if note != "" {
+    parseErr("`" + textAt(at) + "` " + note, at)
+  } else if lone {
+    parseErr(
+      "`"
+        + textAt(at)
+        + "` starts no statement: a declaration starts with `let`, `const`, `function` or `type`",
+      at,
+    )
+  } else {
+    parseErr(strayTokMsg(P.pos))
+  }
+  if lone { P.pos = s0 }
+  loseNameAt(s0)
+  loseNameAt(if kindAt(s0) == "EXPORT" { s0 + 2 } else { s0 + 1 })
+  skipStmtRest(cx)
+  return if isCloser(k) { 1 } else { 2 }
+}
+
+// Records the name token `i` spells, if it is one, as lost to a refused statement.
+function loseNameAt(i: i32) {
+  if kindAt(i) == "IDENT" { dgLose(textAt(i)) }
+}
+
+function isCloser(k: TokKind): boolean {
+  return k == "RPAREN" || k == "RBRACK" || k == "RBRACE"
+}
+
+// The refusal of token `at` where a statement has ended or has yet to start.
+function strayTokMsg(at: i32): string {
+  const k = kindAt(at)
+  const head = foundDesc(P.toks[at])
+  if isCloser(k) {
+    return head
+      + " closes nothing: it is one too many, or its opening bracket is missing"
+  }
+  if k == "LBRACE" {
+    return if kindAt(at - 1) == "IDENT" { "a record literal takes no type name: write `const v: T = { … }`" } else { "`{` opens nothing here: a block follows `if`, `else`, `while`, `for`, `match` or a function's parameters" }
+  }
+  if k == "ELSE" { return "`else` follows no `if`" }
+  return "expected the statement to end but found " + head + foundNote(k)
+}
+
+// What to write in place of a token that begins or continues nothing in VL, or "".
+function foundNote(k: TokKind): string {
+  if k == "QUESTION" {
+    return " — a choice between two values is `if c { a } else { b }`, and a type that may be absent is `T | null`"
+  }
+  return if k == "PIPE" { " — a lambda is written `(x) => …`" } else if k == "AMPERSAND" { " — VL has no references; records and lists are shared as they are" } else { "" }
+}
+
+// Moves the cursor to the end of the current statement's last line, or to the `}` of the block
+// around it, taking each bracketed run whole.
+function skipStmtRest(cx: ParseCx) {
+  dgDropSet()
+  let depth = 0
+  while peekKind() != "EOF" {
+    const k = peekKind()
+    // A `}` with more of the line after it closes no block around the statement.
+    if depth == 0
+      && isSyncKind(k)
+      && (k != "RBRACE"
+        || cx.btDepth > 0 && (tyArgsEndExpr(peek2Kind()) || peek2Kind() == "ELSE")) {
+      return 0
+    }
+    if depth < 2 { loseNameAt(P.pos) }
+    if strListHas(["return", "throw", "raise"], textAt(P.pos)) {
+      dgLose("return")
+    }
+    if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { depth = depth + 1 }
+    if isCloser(k) && depth > 0 { depth = depth - 1 }
+    advance()
+  }
+  return 0
+}
+
+// Whether an earlier refusal already explains what the parser meets at token `i`: the last one the
+// parse lost tokens to, on the same source line or, for `anyLine`, anywhere above in the module.
+function faultedBefore(i: i32, anyLine: boolean): boolean {
+  let j = if i < tokStreamLen() { i } else { tokStreamLen() - 1 }
+  const line = tokLine(j)
+  const lossy = dgLossyTok()
+  if lossy >= 0
+    && lossy < tokStreamLen()
+    && srcmapModOfTok(lossy) == srcmapModOfTok(j)
+    && (anyLine || tokLine(lossy) == line) {
+    return true
+  }
+  while j >= 0 && tokLine(j) == line {
+    if kindAt(j) == "ERROR" { return true }
+    j = j - 1
+  }
+  return false
+}
+
+// Raises `msg` at the cursor unless an earlier refusal explains it (`faultedBefore`).
+function refuseHere(msg: string, anyLine: boolean = false) {
+  if !faultedBefore(P.pos, anyLine) { parseErr(msg) }
 }
 
 // The 1-based line of parse-stage diagnostic `i`: a lex diagnostic's own, else its token's.
@@ -428,24 +562,7 @@ function isSyncKind(k: TokKind) {
 // ordinary path, and `else` because `if c else { … }` is a missing then-branch.
 function startsStmt(k: TokKind) {
   if isStmtKeyword(k) { return true }
-  return k == "IDENT"
-    || k == "LABEL"
-    || k == "NUMBER"
-    || k == "STRING"
-    || k == "TEMPLATE"
-    || k == "TEMPLATE_HEAD"
-    || k == "CHAR"
-    || k == "TRUE"
-    || k == "FALSE"
-    || k == "NULL"
-    || k == "MATCH"
-    || k == "LPAREN"
-    || k == "LBRACK"
-    || k == "BANG"
-    || k == "MINUS"
-    || k == "TILDE"
-    || k == "PLUSPLUS"
-    || k == "MINUSMINUS"
+  return k is "IDENT" | "LABEL" | "NUMBER" | "STRING" | "TEMPLATE" | "TEMPLATE_HEAD" | "CHAR" | "TRUE" | "FALSE" | "NULL" | "MATCH" | "LPAREN" | "LBRACK" | "BANG" | "MINUS" | "TILDE" | "PLUSPLUS" | "MINUSMINUS"
 }
 
 // Whether the token kind plausibly starts an expression — `startsStmt`'s set minus the
@@ -506,11 +623,12 @@ function expect(kind: TokKind) {
     P.pos = P.pos + 1
     return true
   }
-  P.diags.push(
-    {
-      msg: "expected " + kindDesc(kind) + " but found " + foundDesc(peekTok()),
-      at: P.pos,
-    },
+  refuseHere(
+    "expected "
+      + kindDesc(kind)
+      + " but found "
+      + foundDesc(peekTok())
+      + foundNote(peekKind()),
   )
   const k = peekKind()
   if !isSyncKind(k) && k != "LBRACE" { P.pos = P.pos + 1 }
@@ -520,34 +638,66 @@ function expect(kind: TokKind) {
 // `expect` for a structural closer (`)`, `]`, `}`, the generic `>`): on mismatch, diagnose
 // once and skip forward to the closer, consuming it, bounded by the sync tokens, a
 // statement-start keyword and `{`. A zero-token skip is a faithful recovery and is marked
-// lossless; a skip that consumed tokens is not, because those tokens are gone.
-function expectClose(kind: TokKind) {
-  if peekKind() == kind {
-    P.pos = P.pos + 1
+// lossless; a longer one lost its tokens. A closer the input ends without is reported at `opener`.
+function expectClose(kind: TokKind, opener: i32 = -1) {
+  if accept(kind) { return true }
+  const dgIx = P.diags.length // the index this push is about to occupy
+  const k0 = peekKind()
+  // `f(x})`: one bracket too many, with the wanted one right after it.
+  if isCloser(k0) && peek2Kind() == kind {
+    dgMarkDropped(dgIx)
+    parseErr(strayTokMsg(P.pos))
+    P.pos = P.pos + 2
     return true
   }
-  const dgIx = P.diags.length // the index this push is about to occupy
-  P.diags.push(
-    {
-      msg: "expected " + kindDesc(kind) + " but found " + foundDesc(peekTok()),
-      at: P.pos,
-    },
-  )
-  const from = P.pos
-  let scanning = true
-  while scanning {
-    const k = peekKind()
-    if k == kind {
-      P.pos = P.pos + 1
-      scanning = false
-    } else if isSyncKind(k) || isStmtKeyword(k) || k == "LBRACE" {
-      scanning = false
-    } else {
-      P.pos = P.pos + 1
-    }
+  // What a line break should have held is missing from the line above, not from the next one.
+  const prev = lastTokBefore(P.pos)
+  const back = prev < P.pos - 1 && (startsStmt(k0) || k0 == "RBRACE")
+  const closer = if back || k0 == "LBRACE" { closerAhead(kind) } else { -1 }
+  if !faultedBefore(P.pos, k0 == "EOF") {
+    const want = kindDesc(if closer >= 0 { "COMMA" } else { kind })
+    const found = if back { "end of line" } else { foundDesc(peekTok()) + foundNote(k0) }
+    parseErr(
+      "expected " + want + " but found " + found,
+      if k0 == "EOF" && opener >= 0 { opener } else if back || k0 == "EOF" { prev } else { P.pos },
+    )
   }
-  if P.pos == from { dgMarkLossless(dgIx) }
+  if back || closer >= 0 {
+    P.pos = if closer >= 0 { closer + 1 } else { prev + 1 }
+  }
+  const from = P.pos
+  // Another bracket's closer is that bracket's: this one is only missing.
+  let scanning = !back && closer < 0 && !isCloser(k0)
+  while scanning && !accept(kind) {
+    const k = peekKind()
+    scanning = !isSyncKind(k) && !isStmtKeyword(k) && k != "LBRACE"
+    if scanning { P.pos = P.pos + 1 }
+  }
+  if P.pos == from && closer < 0 && P.diags.length > dgIx {
+    dgMarkLossless(dgIx)
+  }
   return false
+}
+
+// The `kind` that closes the bracketed run the cursor is in, when no statement starts before it;
+// else -1.
+function closerAhead(kind: TokKind): i32 {
+  let depth = 0
+  for i in P.pos until tokStreamLen() {
+    const k = kindAt(i)
+    if depth == 0 && k == kind { return i }
+    if k == "EOF" || isStmtKeyword(k) || depth == 0 && isCloser(k) { return -1 }
+    depth = depth
+      + (if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { 1 } else if isCloser(k) { -1 } else { 0 })
+  }
+  return -1
+}
+
+// The nearest token before `i` that is not a line break.
+function lastTokBefore(i: i32): i32 {
+  let j = i - 1
+  while j > 0 && kindAt(j) == "NEWLINE" { j = j - 1 }
+  return j
 }
 
 function kwTrimTo(cx: ParseCx, n: i32) {
@@ -578,11 +728,9 @@ function bindNameTok(cx: ParseCx, role: string): i32 {
     expect("IDENT")
     return -1
   }
-  P.diags.push(
-    {
-      msg: "`" + t.text + "` is a keyword and can't name " + role + " — rename it",
-      at: at,
-    },
+  parseErr(
+    "`" + t.text + "` is a keyword and can't name " + role + " — rename it",
+    at,
   )
   cx.kwBoundNames.push(t.text)
   advance()
@@ -651,10 +799,9 @@ function takeSep(startsElem: boolean): boolean {
   }
   if !startsElem { return false }
   if P.pos == 0 || kindAt(P.pos - 1) == "NEWLINE" { return false }
+  if faultedBefore(P.pos, false) { return true }
   dgMarkLossless(P.diags.length) // the index this push is about to occupy
-  P.diags.push(
-    { msg: "expected `,` but found " + foundDesc(peekTok()), at: P.pos },
-  )
+  parseErr("expected `,` but found " + foundDesc(peekTok()))
   return true
 }
 
@@ -866,17 +1013,7 @@ function rightAssoc(kind: TokKind) {
 
 // The compound assignments `op=`, each desugared by the climber to `a = a op (b)`.
 function isCompoundAssign(kind: TokKind) {
-  return kind == "PLUSEQ"
-    || kind == "MINUSEQ"
-    || kind == "STAREQ"
-    || kind == "SLASHEQ"
-    || kind == "PERCENTEQ"
-    || kind == "AMPEQ"
-    || kind == "PIPEEQ"
-    || kind == "CARETEQ"
-    || kind == "SHLEQ"
-    || kind == "SHREQ"
-    || kind == "USHREQ"
+  return kind is "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ"
 }
 
 // ── type annotations ─────────────────────────────────────────────────────────
@@ -1155,7 +1292,7 @@ function parseType(cx: ParseCx) {
   // silently close some later unrelated generic annotation.
   if cx.pendingGt > 0 {
     cx.pendingGt = 0
-    P.diags.push({ msg: "extra `>` in type annotation", at: P.pos })
+    parseErr("extra `>` in type annotation")
   }
   return ix
 }
@@ -1217,11 +1354,8 @@ function parseFnTypeParam(cx: ParseCx, names: string[], nameToks: i32[]) {
   ) {
     // A keyword where a name goes: the same refusal a declared parameter gets, and the
     // name still counts toward all-or-none so only one diagnostic fires.
-    P.diags.push(
-      {
-        msg: "`" + t.text + "` is a keyword and can't name a parameter — rename it",
-        at: P.pos,
-      },
+    parseErr(
+      "`" + t.text + "` is a keyword and can't name a parameter — rename it",
     )
   }
   if (
@@ -1257,11 +1391,9 @@ function fnTypeParamNamesText(
   }
   if named == 0 { return "" }
   if !isFunc {
-    P.diags.push(
-      {
-        msg: "a parameter name is written only in a function type `(name: T) => R`",
-        at: P.pos - 1,
-      },
+    parseErr(
+      "a parameter name is written only in a function type `(name: T) => R`",
+      P.pos - 1,
     )
     return ""
   }
@@ -1287,15 +1419,13 @@ function dupNameDiag(names: string[], toks: i32[], what: string): boolean {
               + ":"
               + i32ToStr(tokCol(ft) + 1)
           }
-          P.diags.push(
-            {
-              msg: "the parameter name `"
-                + names[i]
-                + "` appears twice in this "
-                + what
-                + first,
-              at: toks[i],
-            },
+          parseErr(
+            "the parameter name `"
+              + names[i]
+              + "` appears twice in this "
+              + what
+              + first,
+            toks[i],
           )
           return true
         }
@@ -1543,15 +1673,13 @@ function parseTypeAtom(cx: ParseCx) {
   let name = ""
   const inAs = cx.asTargetCtx
   cx.asTargetCtx = false
-  // `readonly T[]` — the read-only list view. A CONTEXTUAL keyword: only an identifier
+  // `readonly T[]`, `readonly {[K]: V}` — the read-only view. A CONTEXTUAL keyword: only an identifier
   // spelled `readonly` and followed by a token a type can start with reads as the marker,
   // so a declared type named `readonly` still resolves.
   let ro = false
-  let roAt = 0
   if peekKind() == "IDENT" {
     if peekTok().text == "readonly" {
       if kindStartsType(peek2Kind()) {
-        roAt = P.pos
         advance() // "readonly"
         ro = true
       }
@@ -1609,15 +1737,13 @@ function parseTypeAtom(cx: ParseCx) {
     // names is a list (spec T11.5).
     name = "readonly " + name
     tsSetText(tsTop(), name)
+  } else if ro && lastArr < 0 {
+    // A map, a set or an alias: the checker asks that the type it names is a container.
+    tsWrap(TS_APP, RO_MARK)
+    name = RO_MARK + name
   } else if ro {
-    if lastArr < 0 {
-      P.diags.push(
-        { msg: "`readonly` describes a list — write `readonly T[]`", at: roAt },
-      )
-    } else {
-      tsSetText(lastArr, "readonly")
-      name = "readonly " + name
-    }
+    tsSetText(lastArr, "readonly")
+    name = "readonly " + name
   }
   return name
 }
@@ -1632,7 +1758,7 @@ function parseInferName(cx: ParseCx): string {
   advance() // "infer"
   const nm = advance().text
   if cx.inferPatDepth == 0 {
-    P.diags.push({ msg: INFER_OUTSIDE_MSG, at: at })
+    parseErr(INFER_OUTSIDE_MSG, at)
   } else {
     cx.inferNames.push(nm)
   }
@@ -1670,7 +1796,7 @@ function parseTypeofAtom(cx: ParseCx, inAs: boolean, tm: i32): string {
   advance() // "typeof"
   const p0 = peekTok().start
   if peekKind() != "IDENT" {
-    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+    parseErr(TYPEOF_OPERAND_MSG)
     tsMk(TS_ERR, "", tm)
     return ""
   }
@@ -1689,9 +1815,9 @@ function parseTypeofAtom(cx: ParseCx, inAs: boolean, tm: i32): string {
   // An operand ends at its name path; anything that would extend it is the refusal of T11.1.
   const nk = peekKind()
   if (nk == "LT" && !inAs) || nk == "QUESTION_DOT" || nk == "LPAREN" {
-    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+    parseErr(TYPEOF_OPERAND_MSG)
   } else if nk == "LBRACK" && peek2Kind() != "RBRACK" {
-    P.diags.push({ msg: TYPEOF_OPERAND_MSG, at: P.pos })
+    parseErr(TYPEOF_OPERAND_MSG)
   }
   tsTypeofAnySet()
   const name = "typeof#" + i32ToStr(op)
@@ -1735,13 +1861,8 @@ function parsePrimary(cx: ParseCx) {
   // `new Map()` from another language: a constructor is called directly. Named, then read
   // as the call it meant.
   if k == "IDENT" && peekTok().text == "new" && kindAt(P.pos + 1) == "IDENT" {
-    P.diags.push(
-      {
-        msg: "VL has no `new`; call the constructor directly: `"
-          + textAt(P.pos + 1)
-          + "()`",
-        at: P.pos,
-      },
+    parseErr(
+      if textAt(P.pos + 1) == "Map" || textAt(P.pos + 1) == "Set" { "VL has no `new`; call the constructor directly: `" + textAt(P.pos + 1) + "()`" } else { "VL has no `new`; a record is written as a literal, `{ x: 1 }`" },
     )
     advance()
     return parsePrimary(cx)
@@ -1767,13 +1888,11 @@ function parsePrimary(cx: ParseCx) {
     // `(params) => body`. A named `function f(...)` declaration is a statement, dispatched
     // by `parseStmt` before expression parsing, so a `function` token here is a misplaced
     // lambda.
-    P.diags.push(
-      {
-        msg: "anonymous functions use arrow syntax `(params) => body`, not `function(...)`",
-        at: P.pos,
-      },
+    parseErr(
+      "anonymous functions use arrow syntax `(params) => body`, not `function(...)`",
     )
     advance()
+    if peekKind() == "LPAREN" { return parseFuncTail(cx, "", [], -1, p0) }
     return mkErr("expr", P.pos, p0)
   }
   if k == "IF" {
@@ -1791,6 +1910,15 @@ function parsePrimary(cx: ParseCx) {
     if kindAt(P.pos + 1) == "COLON" {
       const old = oldLabelAt(cx, P.pos)
       if old >= 0 { return old }
+    }
+    if kindAt(P.pos + 1) == "EQUAL"
+      && kindAt(P.pos + 2) == "GT"
+      && tokStart(P.pos + 2) == tokStart(P.pos + 1) + 1 {
+      refuseHere(
+        "a lambda's parameters take parentheses: `(" + peekTok().text + ") => …`",
+      )
+      P.pos = P.pos + 3
+      return if peekKind() == "LBRACE" { parseBlock(cx) } else { parseExpr(cx) }
     }
     if atRefuse() { return parseRefuse(p0) }
     if atFinish() { return parseFinish(p0) }
@@ -1832,18 +1960,25 @@ function parsePrimary(cx: ParseCx) {
     // The token is legal in two positions and `parseSpreadable` has already taken it in
     // both, so reaching here means neither — say where it may appear rather than leaving
     // the reader with "expected an expression but found ELLIPSIS".
-    P.diags.push(
-      {
-        msg: "`...` may only appear before a call argument or a list element",
-        at: P.pos,
-      },
-    )
+    parseErr("`...` may only appear before a call argument or a list element")
     advance()
     return mkErr("expr", P.pos, p0)
   }
-  P.diags.push(
-    { msg: "expected an expression but found " + kindTag(k), at: P.pos },
-  )
+  // `foo(` and then `const x` on the next line: the line above is the unfinished one.
+  if isStmtKeyword(k)
+    && kindAt(P.pos - 1) == "NEWLINE"
+    && !faultedBefore(P.pos, false) {
+    parseErr(
+      "expected an expression but found end of line",
+      lastTokBefore(P.pos),
+    )
+  } else if (isCloser(k) || k == "ELSE") && isSyncKind(kindAt(P.pos - 1)) {
+    refuseHere(strayTokMsg(P.pos), true)
+  } else {
+    // docs/spec quotes the kind of these two.
+    const found = if k == "DOT" || k == "IMPORT" { kindTag(k) } else { foundDesc(peekTok()) }
+    refuseHere("expected an expression but found " + found + foundNote(k))
+  }
   advance()
   return mkErr("expr", P.pos, p0)
 }
@@ -1878,9 +2013,7 @@ function parseTemplate(cx: ParseCx, p0: i32) {
       // `\{}` — the delimiters with nothing between them. Reported here rather
       // than left to "expected an expression but found TEMPLATE_TAIL", which
       // names a token the author never typed.
-      P.diags.push(
-        { msg: "an interpolation hole `\\{}` needs an expression", at: P.pos },
-      )
+      parseErr("an interpolation hole `\\{}` needs an expression")
       hole = mkErr("interpolation hole", P.pos, holePos)
     } else {
       hole = parseExpr(cx)
@@ -1895,11 +2028,8 @@ function parseTemplate(cx: ParseCx, p0: i32) {
     // hole does not swallow the rest of the file.
     let k2 = peekKind()
     if k2 != "TEMPLATE_MID" && k2 != "TEMPLATE_TAIL" && k2 != "EOF" {
-      P.diags.push(
-        {
-          msg: "expected `}` to close the interpolation hole but found " + kindTag(k2),
-          at: P.pos,
-        },
+      parseErr(
+        "expected `}` to close the interpolation hole but found " + kindTag(k2),
       )
       while k2 != "TEMPLATE_MID" && k2 != "TEMPLATE_TAIL" && k2 != "EOF" {
         advance()
@@ -1986,11 +2116,8 @@ function parseOneArg(cx: ParseCx, args: i32[], names: string[]) {
     names.push("")
   }
   if named && peekKind() == "ELLIPSIS" {
-    P.diags.push(
-      {
-        msg: "a spread fills the rest parameter by position, so it cannot be named",
-        at: P.pos,
-      },
+    parseErr(
+      "a spread fills the rest parameter by position, so it cannot be named",
     )
   }
   args.push(parseSpreadable(cx))
@@ -2065,12 +2192,7 @@ function parseObjLit(cx: ParseCx) {
     // binding no program can declare.
     if kwFieldKind(peekKind()) && kindAt(P.pos + 1) != "COLON" {
       const kw = peekTok().text
-      P.diags.push(
-        {
-          msg: "a field named `" + kw + "` needs its value: `" + kw + ": …`",
-          at: P.pos,
-        },
-      )
+      parseErr("a field named `" + kw + "` needs its value: `" + kw + ": …`")
       advance()
       badKey = true
     } else if atFieldName() {
@@ -2086,12 +2208,7 @@ function parseObjLit(cx: ParseCx) {
     } else {
       // A friendlier message than the generic `expect("IDENT")` ("expected IDENT
       // but found COMMA") — name what's wanted and show the offending lexeme.
-      P.diags.push(
-        {
-          msg: "expected a field name but found `" + peekTok().text + "`",
-          at: P.pos,
-        },
-      )
+      parseErr("expected a field name but found " + foundDesc(peekTok()))
       advance()
       badKey = true
     }
@@ -2198,14 +2315,8 @@ function chainDotAfterNewlines(): i32 {
 
 // Whether a type-argument run with no call may end before a token of kind `k`: one that neither
 // continues an expression nor starts one, as TypeScript's instantiation expression requires.
-function tyArgsEndExpr(k: string): boolean {
-  return k == "NEWLINE"
-    || k == "EOF"
-    || k == "SEMI"
-    || k == "COMMA"
-    || k == "RPAREN"
-    || k == "RBRACK"
-    || k == "RBRACE"
+function tyArgsEndExpr(k: TokKind): boolean {
+  return isSyncKind(k) || isCloser(k) || k == "COMMA"
 }
 
 // At a `<` after a callee, type arguments by TypeScript's rule: a type list closed by `>` and then
@@ -2260,11 +2371,8 @@ function tryCallTyArgs(cx: ParseCx, instOk: boolean, inType: boolean): i32[] {
       && (tyArgsEndExpr(peekKind()) || peekKind() == "DOT")
     ok = cx.callTyArgInst
     if ok && peekKind() == "DOT" {
-      P.diags.push(
-        {
-          msg: "an instantiation `f<A>` cannot be followed by `.` — call it first, or if this was a comparison, parenthesise it: `(a < b)`",
-          at: P.pos,
-        },
+      parseErr(
+        "an instantiation `f<A>` cannot be followed by `.` — call it first, or if this was a comparison, parenthesise it: `(a < b)`",
       )
     }
   } else if ok {
@@ -2371,11 +2479,8 @@ function parsePostfix(cx: ParseCx) {
       if j < 0 { going = false } else { P.pos = j }
     } else if k == "BANG" && postfixBangBeforeIs(P.pos) {
       // `x! is O`: an assertion the test already answers, which `!is` would read as negating it.
-      P.diags.push(
-        {
-          msg: "`x! is O` is not `x !is O`, and `x is O` is already false on `null`; write `x is O` to test the type, or `x !is O` to negate the test",
-          at: P.pos,
-        },
+      parseErr(
+        "`x! is O` is not `x !is O`, and `x is O` is already false on `null`; write `x is O` to test the type, or `x !is O` to negate the test",
       )
       advance()
     } else if k == "BANG" && kindAt(P.pos + 1) != "IS" {
@@ -2405,11 +2510,8 @@ function parsePostfix(cx: ParseCx) {
       // would silently re-parse as a prefix operator on whatever follows.
       let opTxt = "++"
       if pk2 == "MINUSMINUS" { opTxt = "--" }
-      P.diags.push(
-        {
-          msg: "postfix `" + opTxt + "` target must be a name, a field or an element",
-          at: P.pos,
-        },
+      parseErr(
+        "postfix `" + opTxt + "` target must be a name, a field or an element",
       )
       advance()
     }
@@ -2466,7 +2568,7 @@ function parseWalkFieldAccess(cx: ParseCx, obj: i32, p0: i32): i32 {
   if peekKind() == "IDENT" && peek2Kind() == "RBRACK" {
     prop = advance().text
   } else {
-    P.diags.push({ msg: WALK_FIELD_MSG, at: at })
+    parseErr(WALK_FIELD_MSG, at)
     parseExpr(cx)
   }
   expectClose("RBRACK")
@@ -2493,17 +2595,9 @@ function parseUnary(cx: ParseCx) {
   // construct's start — captured before anything is consumed.
   const p0 = peekTok().start
   const k = peekKind()
-  let node = -1
-  if (
-    k == "BANG"
-    || k == "PLUSPLUS"
-    || k == "MINUSMINUS"
-    || k == "MINUS"
-    || k == "TILDE"
-  ) {
-    node = parsePrefixed(cx)
-  } else {
-    node = parsePostfix(cx)
+  const node = match k {
+    "BANG" | "PLUSPLUS" | "MINUSMINUS" | "MINUS" | "TILDE" => parsePrefixed(cx)
+    _ => parsePostfix(cx)
   }
   return parseGuardSuffix(cx, parseCastChain(cx, node, p0), p0)
 }
@@ -2799,13 +2893,11 @@ function parseBinary(cx: ParseCx, left: i32, minPrec: i32, leftPos: i32) {
         // operand of the other family trips the error.
         const mixed = coalesceMixOp(opText, acc, right)
         if mixed != "" {
-          P.diags.push(
-            {
-              msg: "unparenthesized `??` mixed with `"
-                + mixed
-                + "` — add parentheses to make the grouping explicit",
-              at: opTok,
-            },
+          parseErr(
+            "unparenthesized `??` mixed with `"
+              + mixed
+              + "` — add parentheses to make the grouping explicit",
+            opTok,
           )
         }
         if opText == "===" || opText == "!==" {
@@ -2858,11 +2950,9 @@ function parseNoPowOp(cx: ParseCx, leftPos: i32) {
   let op = "`**`"
   if isAssign { op = "`**=`" }
   dgMarkSpanEnd(P.diags.length, tail)
-  P.diags.push(
-    {
-      msg: "VL has no " + op + " operator; use " + call + " from `std:math`",
-      at: opTok,
-    },
+  parseErr(
+    "VL has no " + op + " operator; use " + call + " from `std:math`",
+    opTok,
   )
   return mkErr("expr", opTok, leftPos)
 }
@@ -2877,17 +2967,10 @@ function plainSpelling(from: i32, to: i32): string {
   while i < to {
     const t = i
     const k = tokKind(t)
-    const plain = k == "IDENT"
-      || k == "NUMBER"
-      || k == "DOT"
-      || k == "LPAREN"
-      || k == "RPAREN"
-      || k == "LBRACK"
-      || k == "RBRACK"
-      || k == "COMMA"
-      || k == "PLUS"
-      || k == "MINUS"
-      || k == "SLASH"
+    const plain = match k {
+      "IDENT" | "NUMBER" | "DOT" | "LPAREN" | "RPAREN" | "LBRACK" | "RBRACK" | "COMMA" | "PLUS" | "MINUS" | "SLASH" => true
+      _ => false
+    }
     if !plain { return "" }
     if i > from && tokStart(t) > tokStart(i - 1) + tokText(i - 1).length {
       out = out + " "
@@ -3008,9 +3091,7 @@ function parseLetPattern(cx: ParseCx, kw: string, p0: i32): i32 {
   if accept("EQUAL") {
     init = parseExpr(cx)
   } else {
-    P.diags.push(
-      { msg: "a record pattern needs a value: `" + kw + " { … } = v`", at: P.pos },
-    )
+    parseErr("a record pattern needs a value: `" + kw + " { … } = v`")
   }
   const temp = patTempName(cx, pp)
   const ats: i32[] = []
@@ -3045,11 +3126,8 @@ function patBindSlots(at: i32, tk: i32) {
 
 // A `[` where a binding's name goes: there are no list patterns.
 function patListRefusal() {
-  P.diags.push(
-    {
-      msg: "there are no list patterns; a list's length is not part of its type — bind the list and index it",
-      at: P.pos,
-    },
+  parseErr(
+    "there are no list patterns; a list's length is not part of its type — bind the list and index it",
   )
 }
 
@@ -3130,15 +3208,13 @@ function parseTypeDeclBodyless(
   gpBase: string,
   gpNames: string[],
 ): i32 {
-  P.diags.push(
-    {
-      msg: "A type alias requires a body; write `type "
-        + name
-        + " = …` to define `"
-        + name
-        + "`",
-      at: nameTok,
-    },
+  parseErr(
+    "A type alias requires a body; write `type "
+      + name
+      + " = …` to define `"
+      + name
+      + "`",
+    nameTok,
   )
   const bodyless: i32[] = []
   bodyless.push(-1)
@@ -3255,15 +3331,13 @@ function parseTypeDecl(cx: ParseCx, flatAt: i32) {
   if nameTok >= 0 && btDeclaredInScope(cx, srcName) {
     // It consumes nothing, so the rest of the program is still checked.
     dgMarkLossless(P.diags.length)
-    P.diags.push(
-      {
-        msg: "redeclared "
-          + srcName
-          + ": two types named `"
-          + srcName
-          + "` are declared in one scope",
-        at: nameTok,
-      },
+    parseErr(
+      "redeclared "
+        + srcName
+        + ": two types named `"
+        + srcName
+        + "` are declared in one scope",
+      nameTok,
     )
   }
   if cx.btDepth == 0 { cx.btTopNames.push(srcName) }
@@ -3613,11 +3687,8 @@ function parseTypeDeclBound(
     || peekKind() == "AMPERSAND"
     || peekKind() == "PIPE"
   ) {
-    P.diags.push(
-      {
-        msg: "a bound (a type with method members) cannot be combined with `&`, `|` or `[]` — it constrains a type parameter and has no values of its own",
-        at: P.pos,
-      },
+    parseErr(
+      "a bound (a type with method members) cannot be combined with `&`, `|` or `[]` — it constrains a type parameter and has no values of its own",
     )
   }
   const bKids: i32[] = []
@@ -3674,13 +3745,11 @@ function recFieldSeen(
 // and an intersection have no layout, so there is nothing to measure and no reason to carry
 // the marker onto a `UnionDecl`. Recovery is total — it parses as the ordinary alias.
 function flatNeedsRecord(name: string, nameTok: i32) {
-  P.diags.push(
-    {
-      msg: "a `flat` type needs a record body — write `flat type "
-        + name
-        + " = { field: i32, … }`, or drop `flat`",
-      at: nameTok,
-    },
+  parseErr(
+    "a `flat` type needs a record body — write `flat type "
+      + name
+      + " = { field: i32, … }`, or drop `flat`",
+    nameTok,
   )
   return 0
 }
@@ -3699,13 +3768,10 @@ function parseOptionalParamType(cx: ParseCx, name: string) {
   // spelling tree and text disagree.
   if inner >= 0 && inner < tsCount() {
     if tsKindAt(inner) == TS_FUNC {
-      P.diags.push(
-        {
-          msg: "`?` does not apply to a function type — write `"
-            + name
-            + ": ((…) => …) | null = null`",
-          at: P.pos,
-        },
+      parseErr(
+        "`?` does not apply to a function type — write `"
+          + name
+          + ": ((…) => …) | null = null`",
       )
     }
   }
@@ -3730,31 +3796,22 @@ function parseParam(cx: ParseCx) {
   const opt = accept("QUESTION")
   if rest {
     if opt {
-      P.diags.push(
-        {
-          msg: "a rest parameter is the empty list when no argument reaches it, so `"
-            + name
-            + "` cannot also be optional",
-          at: P.pos,
-        },
+      parseErr(
+        "a rest parameter is the empty list when no argument reaches it, so `"
+          + name
+          + "` cannot also be optional",
       )
     }
     if peekKind() != "COLON" {
-      P.diags.push(
-        {
-          msg: "a rest parameter packs its arguments into a list — write `..."
-            + name
-            + ": T[]`",
-          at: P.pos,
-        },
+      parseErr(
+        "a rest parameter packs its arguments into a list — write `..."
+          + name
+          + ": T[]`",
       )
     }
     if name == "self" {
-      P.diags.push(
-        {
-          msg: "`self` is the receiver and comes first, so it cannot be a rest parameter",
-          at: P.pos,
-        },
+      parseErr(
+        "`self` is the receiver and comes first, so it cannot be a rest parameter",
       )
     }
   }
@@ -3763,33 +3820,22 @@ function parseParam(cx: ParseCx) {
   if accept("COLON") {
     if opt { ty = parseOptionalParamType(cx, name) } else { ty = parseType(cx) }
   } else if opt {
-    P.diags.push(
-      {
-        msg: "an optional parameter needs a type — write `" + name + "?: T`",
-        at: P.pos,
-      },
-    )
+    parseErr("an optional parameter needs a type — write `" + name + "?: T`")
   }
   if accept("EQUAL") {
     const d = parseExpr(cx)
     if opt {
       // `a?: T = e` spells the same thing twice and disagrees about the value.
-      P.diags.push(
-        {
-          msg: "`?` already means `= null` — write `"
-            + name
-            + ": T | null = e` for a different default",
-          at: P.pos,
-        },
+      parseErr(
+        "`?` already means `= null` — write `"
+          + name
+          + ": T | null = e` for a different default",
       )
     } else if rest {
-      P.diags.push(
-        {
-          msg: "a rest parameter is the empty list when no argument reaches it, so `"
-            + name
-            + "` cannot carry a default",
-          at: P.pos,
-        },
+      parseErr(
+        "a rest parameter is the empty list when no argument reaches it, so `"
+          + name
+          + "` cannot carry a default",
       )
     } else {
       dflt = d
@@ -3877,13 +3923,10 @@ function restPositionCheck(params: i32[]) {
         if seen >= 0 {
           const prev = paramAt(params[seen])
           if prev is Param {
-            P.diags.push(
-              {
-                msg: "a function has at most one rest parameter, and `"
-                  + prev.parName
-                  + "` is already this one's",
-                at: P.pos,
-              },
+            parseErr(
+              "a function has at most one rest parameter, and `"
+                + prev.parName
+                + "` is already this one's",
             )
           }
         }
@@ -3891,15 +3934,12 @@ function restPositionCheck(params: i32[]) {
       } else if seen >= 0 {
         const first = paramAt(params[seen])
         if first is Param {
-          P.diags.push(
-            {
-              msg: "a rest parameter must be last — `..."
-                + first.parName
-                + "` is followed by `"
-                + p.parName
-                + "`",
-              at: P.pos,
-            },
+          parseErr(
+            "a rest parameter must be last — `..."
+              + first.parName
+              + "` is followed by `"
+              + p.parName
+              + "`",
           )
         }
       }
@@ -3963,6 +4003,13 @@ function parseFuncBodyInner(
     cx.btTyParams.push(typarams[tpi])
     tpi = tpi + 1
   }
+  // No body at all: a line break, or a statement whose `{` is missing.
+  if !cx.arrowBody && peekKind() is "NEWLINE" | "LET" | "CONST" | "RETURN" {
+    refuseHere(
+      "a function's body starts on this line: `{ … }`, or one expression",
+    )
+    return mkFunc(name, typarams, params, ret, mkBlock([], -1), funcPos)
+  }
   if peekKind() != "LBRACE" {
     // The FuncDecl anchors at the function form's start; the body has no span.
     const bix = mkFunc(
@@ -4016,11 +4063,8 @@ function methodBodyBraceOnNextLine() {
   let k = P.pos
   while kindAt(k) == "NEWLINE" { k = k + 1 }
   if kindAt(k) != "LBRACE" { return 0 }
-  P.diags.push(
-    {
-      msg: "a method shorthand's body `{` must be on the same line as its `)` — write `name(...) {`",
-      at: P.pos,
-    },
+  parseErr(
+    "a method shorthand's body `{` must be on the same line as its `)` — write `name(...) {`",
   )
   skipNewlines()
   return 0
@@ -4038,6 +4082,11 @@ function parseFuncTail(
   funcPos: i32,
 ) {
   const params = parseParamList(cx)
+  if peekKind() == "RPAREN" {
+    dgMarkDropped(P.diags.length)
+    parseErr(strayTokMsg(P.pos))
+    advance()
+  }
   // An index-operator declaration is named for its receiver as well as its operator, so
   // several may coexist (`ast.opDeclName`). The receiver is the `self` parameter, which is
   // why the mint waits for the parameter list.
@@ -4056,15 +4105,13 @@ function parseFuncTail(
   // written for it. Reported here because arity is syntactic.
   if isBinOpFuncName(name) {
     if params.length != 2 {
-      P.diags.push(
-        {
-          msg: "operator `"
-            + name
-            + "` takes 2 parameters (self, other), got "
-            + i32ToStr(params.length)
-            + " — operator dispatch is binary only, so this declaration could never fire",
-          at: nameTok,
-        },
+      parseErr(
+        "operator `"
+          + name
+          + "` takes 2 parameters (self, other), got "
+          + i32ToStr(params.length)
+          + " — operator dispatch is binary only, so this declaration could never fire",
+        nameTok,
       )
     } else {
       // At the right arity, `opSelfFnTy` still returns -1 unless the first parameter
@@ -4074,22 +4121,27 @@ function parseFuncTail(
       const bp0 = paramAt(params[0])
       if bp0 is Param {
         if bp0.parName != "self" {
-          P.diags.push(
-            {
-              msg: "operator `"
-                + name
-                + "`'s first parameter must be named `self`, got `"
-                + bp0.parName
-                + "` — operator dispatch binds the LEFT operand to `self`, so this declaration could never fire",
-              at: nameTok,
-            },
+          parseErr(
+            "operator `"
+              + name
+              + "`'s first parameter must be named `self`, got `"
+              + bp0.parName
+              + "` — operator dispatch binds the LEFT operand to `self`, so this declaration could never fire",
+            nameTok,
           )
         }
       }
     }
   }
   let ret = -1
-  if accept("COLON") { ret = parseType(cx) }
+  if peekKind() == "MINUS" && peek2Kind() == "GT" {
+    dgMarkLossless(P.diags.length)
+    parseErr("a return type follows a `:`, not `->`")
+    P.pos = P.pos + 2
+    ret = parseType(cx)
+  } else if accept("COLON") {
+    ret = parseType(cx)
+  }
   return parseFuncBodyAndBuild(
     cx,
     dname,
@@ -4216,14 +4268,12 @@ function opSelfBare(params: i32[]): boolean {
 }
 
 function opSelfMissingDiag(op: string, nameTok: i32, what: string) {
-  P.diags.push(
-    {
-      msg: what
-        + " needs an annotated `self` parameter — write `function \""
-        + op
-        + "\"(self: T, …)` (the receiver TYPE is what it dispatches on)",
-      at: nameTok,
-    },
+  parseErr(
+    what
+      + " needs an annotated `self` parameter — write `function \""
+      + op
+      + "\"(self: T, …)` (the receiver TYPE is what it dispatches on)",
+    nameTok,
   )
 }
 
@@ -4247,10 +4297,10 @@ function looksLikeArrowLambda() {
     }
     if scanning { i = i + 1 }
   }
-  // `i` indexes the matching `)`. A lambda iff `=>` immediately follows, or a `:`
+  // `i` indexes the matching `)`. A lambda iff `=>` (or its misspelling `->`) follows, or a `:`
   // opens a return-type annotation (which `parseArrowLambda` consumes before `=>`).
   if kindAt(i + 1) == "COLON" { return true }
-  return kindAt(i + 1) == "EQUAL" && kindAt(i + 2) == "GT"
+  return kindAt(i + 1) is "EQUAL" | "MINUS" && kindAt(i + 2) == "GT"
 }
 
 // `"(" params? ")" (":" type)? "=>" body` — an arrow lambda: anonymous, with an optional
@@ -4277,18 +4327,7 @@ function parseArrowLambda(cx: ParseCx, p0: i32) {
 // function; `a + b` on user objects dispatches to it). The token
 // spelling of `isStrFuncName`'s symbol operators.
 function isOpFuncName(kind: TokKind) {
-  return kind == "PLUS"
-    || kind == "MINUS"
-    || kind == "STAR"
-    || kind == "SLASH"
-    || kind == "PERCENT"
-    || kind == "CARET"
-    || kind == "GT"
-    || kind == "GE"
-    || kind == "LT"
-    || kind == "LE"
-    || kind == "EQ"
-    || kind == "NE"
+  return kind is "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "GT" | "GE" | "LT" | "LE" | "EQ" | "NE"
 }
 
 // The operator names a quoted function name may spell: `isBinOpFuncName`'s set (`ast.vl`),
@@ -4331,17 +4370,15 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
     const rawName = advance().text
     name = rawName.slice(1, rawName.length - 1)
     if !isStrFuncName(name) {
-      P.diags.push(
-        {
-          msg: "a quoted function name must be an operator ("
-            + OP_INDEX_GET
-            + ", "
-            + OP_INDEX_SET
-            + ", +, -, *, /, %, ^, <, <=, >, >=), not \""
-            + name
-            + "\"",
-          at: nameTok,
-        },
+      parseErr(
+        "a quoted function name must be an operator ("
+          + OP_INDEX_GET
+          + ", "
+          + OP_INDEX_SET
+          + ", +, -, *, /, %, ^, <, <=, >, >=), not \""
+          + name
+          + "\"",
+        nameTok,
       )
     }
   } else if requireName {
@@ -4353,15 +4390,13 @@ function parseFuncHead(cx: ParseCx, requireName: boolean): i32 {
   // than implemented because the refusal's own customer is a container, whose compare
   // recurses through three cores with no per-element dispatch hook.
   if name == "==" || name == "!=" {
-    P.diags.push(
-      {
-        msg: "`"
-          + name
-          + "` is not overloadable — every type compares structurally, and a `function \""
-          + name
-          + "\"` declaration would be ignored",
-        at: nameTok,
-      },
+    parseErr(
+      "`"
+        + name
+        + "` is not overloadable — every type compares structurally, and a `function \""
+        + name
+        + "\"` declaration would be ignored",
+      nameTok,
     )
   }
   // Generic type parameters `<T, U>` — declaration position only, so there is no ambiguity
@@ -4448,12 +4483,9 @@ function parseExtern(cx: ParseCx) {
     return parseExternGlobal(cx, p0)
   }
   if peekKind() != "FUNCTION" {
-    P.diags.push(
-      {
-        msg: "`extern` declares a host import — write `extern function name(…): T`, "
-          + "`extern let name: T` or `extern const name: T`",
-        at: P.pos,
-      },
+    parseErr(
+      "`extern` declares a host import — write `extern function name(…): T`, "
+        + "`extern let name: T` or `extern const name: T`",
     )
     return -1
   }
@@ -4489,33 +4521,27 @@ function parseExternGlobal(cx: ParseCx, p0: i32) {
   if accept("COLON") {
     ty = parseType(cx)
   } else {
-    P.diags.push(
-      {
-        msg: "`extern "
-          + kw
-          + " "
-          + name
-          + "` needs a type — an imported global's type is "
-          + "the whole contract, so write it: `extern "
-          + kw
-          + " "
-          + name
-          + ": i64`",
-        at: P.pos,
-      },
+    parseErr(
+      "`extern "
+        + kw
+        + " "
+        + name
+        + "` needs a type — an imported global's type is "
+        + "the whole contract, so write it: `extern "
+        + kw
+        + " "
+        + name
+        + ": i64`",
     )
   }
   if peekKind() == "EQUAL" {
-    P.diags.push(
-      {
-        msg: "`extern "
-          + kw
-          + " "
-          + name
-          + "` has no initializer — the host or the linked "
-          + "unit that exports it provides its value",
-        at: P.pos,
-      },
+    parseErr(
+      "`extern "
+        + kw
+        + " "
+        + name
+        + "` has no initializer — the host or the linked "
+        + "unit that exports it provides its value",
     )
     advance()
     parseExpr(cx)
@@ -4546,11 +4572,8 @@ function parseExternParams(cx: ParseCx, out: string[], names: string[]) {
     if accept("COLON") {
       out.push(annNameOf(parseType(cx)))
     } else {
-      P.diags.push(
-        {
-          msg: "an `extern` parameter needs a type — a host import's signature is the whole contract",
-          at: P.pos,
-        },
+      parseErr(
+        "an `extern` parameter needs a type — a host import's signature is the whole contract",
       )
       out.push("")
     }
@@ -4570,11 +4593,8 @@ function parseExternParams(cx: ParseCx, out: string[], names: string[]) {
 // site lowers to the host import, so the statements would be emitted and unreachable.
 function externRejectBody() {
   if peekKind() == "LBRACE" {
-    P.diags.push(
-      {
-        msg: "an `extern function` has no body — the host provides it, so a body here would never run",
-        at: P.pos,
-      },
+    parseErr(
+      "an `extern function` has no body — the host provides it, so a body here would never run",
     )
   }
   return 0
@@ -4604,9 +4624,19 @@ function oneStmtBlock(cx: ParseCx): i32 {
 // When the offending token plausibly starts a statement, take it as the body: one diagnostic
 // anchored there and exactly one statement, and the arm is marked lossless.
 function parseBracedBody(cx: ParseCx, msg: string): i32 {
+  // `a > 1 and b {`, `not a {`: another language's word stands in the head.
+  for at in [P.pos - 1, P.pos] {
+    const note = if kindAt(at) == "IDENT" && kindAt(P.pos) != "LBRACE" { foreignWordNote(textAt(at)) } else { "" }
+    if note != "" {
+      parseErr("`" + textAt(at) + "` " + note, at)
+      skipToBody()
+    }
+  }
   if peekKind() != "LBRACE" && startsStmt(peekKind()) {
-    dgMarkLossless(P.diags.length) // the index this push is about to occupy
-    P.diags.push({ msg: msg, at: P.pos })
+    if !faultedBefore(P.pos, false) {
+      dgMarkLossless(P.diags.length) // the index this push is about to occupy
+      parseErr(msg)
+    }
     return oneStmtBlock(cx)
   }
   return parseBlock(cx)
@@ -4648,11 +4678,8 @@ function parseIf(cx: ParseCx) {
     if peekKind() == "IDENT" && peekTok().text == "then" {
       dgMarkLossless(P.diags.length) // the index this push is about to occupy
       // pre-v1 migration: `if cond then stmt`
-      P.diags.push(
-        {
-          msg: "`then` was removed — wrap the branch in braces: `if cond { … }`",
-          at: P.pos,
-        },
+      parseErr(
+        "`then` was removed — wrap the branch in braces: `if cond { … }`",
       )
       advance()                // the stranded "then"
       thenB = oneStmtBlock(cx) // recovery: the old one-stmt wrapper
@@ -4864,7 +4891,7 @@ function refuseMatchPayloadHere(pat: string) {
       + "`_` / an integer pattern — write `"
       + pat
       + " =>`"
-    P.diags.push({ msg: msg, at: P.pos })
+    parseErr(msg)
     skipBracedRun()
   }
   return 0
@@ -4928,7 +4955,7 @@ function parseMatchPattern(cx: ParseCx, scrut: i32, binds: i32[]): i32 {
   if peekKind() == "ELSE" {
     patMsg = patMsg + " — `else` is not a pattern; write `_` for the rest"
   }
-  P.diags.push({ msg: patMsg, at: P.pos })
+  parseErr(patMsg)
   advance()
   return mkErr("pat", P.pos, pp)
 }
@@ -4944,9 +4971,7 @@ function parseMatchPayload(scrut: i32, pat: string): i32 {
   // meaning and nothing for `vl fmt` to choose between. Refused with the nested clause's own
   // sentence, anchored at the `{`.
   if peek2Kind() == "RBRACE" {
-    P.diags.push(
-      { msg: "`" + pat + "{}` binds nothing — write `" + pat + "`", at: P.pos },
-    )
+    parseErr("`" + pat + "{}` binds nothing — write `" + pat + "`")
   }
   const lets: i32[] = []
   parseMatchPayloadFields(scrut, lets)
@@ -4977,9 +5002,7 @@ function parseMatchPayloadFields(base: i32, lets: i32[]): i32 {
         lets.push(mkLet("const", fname, -1, mkMember(base, fname, fp), fp))
       }
     } else {
-      P.diags.push(
-        { msg: "match payload binding must be a field name", at: P.pos },
-      )
+      parseErr("match payload binding must be a field name")
       advance()
     }
     skipNewlines()
@@ -5005,13 +5028,10 @@ function parseMatchPayloadBound(
 ): i32 {
   if peekKind() == "LBRACE" {
     if peek2Kind() == "RBRACE" {
-      P.diags.push(
-        {
-          msg: "`"
-            + fname
-            + ": {}` binds nothing — drop it, or name the fields to bind inside it",
-          at: P.pos,
-        },
+      parseErr(
+        "`"
+          + fname
+          + ": {}` binds nothing — drop it, or name the fields to bind inside it",
       )
     }
     return parseMatchPayloadFields(mkMember(base, fname, fp), lets)
@@ -5020,19 +5040,16 @@ function parseMatchPayloadBound(
     const bp = peekTok().start
     const bname = advance().text
     if peekKind() == "LBRACE" {
-      P.diags.push(
-        {
-          msg: "a payload clause reads fields, so `"
-            + fname
-            + ": "
-            + bname
-            + "{…}` is not a pattern here — bind the field with `"
-            + fname
-            + ": "
-            + bname
-            + "` and test it with `is` in the arm body",
-          at: P.pos,
-        },
+      parseErr(
+        "a payload clause reads fields, so `"
+          + fname
+          + ": "
+          + bname
+          + "{…}` is not a pattern here — bind the field with `"
+          + fname
+          + ": "
+          + bname
+          + "` and test it with `is` in the arm body",
       )
       return parseMatchPayloadFields(mkMember(base, fname, fp), lets)
     }
@@ -5042,17 +5059,14 @@ function parseMatchPayloadBound(
     lets.push(mkLet("const", bname, -1, mkMember(base, fname, fp), bp))
     return 0
   }
-  P.diags.push(
-    {
-      msg: "`"
-        + fname
-        + ":` in a payload clause takes a binding name (`"
-        + fname
-        + ": n`) or a nested clause (`"
-        + fname
-        + ": {…}`)",
-      at: P.pos,
-    },
+  parseErr(
+    "`"
+      + fname
+      + ":` in a payload clause takes a binding name (`"
+      + fname
+      + ": n`) or a nested clause (`"
+      + fname
+      + ": {…}`)",
   )
   return 0
 }
@@ -5088,26 +5102,22 @@ function parseLabelled(cx: ParseCx): i32 {
   const p0 = peekTok().start
   const label = labelOf(advance().text)
   if keywordKind(label) != "IDENT" {
-    P.diags.push(
-      {
-        msg: "`@" + label + "` cannot name a label: `" + label + "` is a keyword",
-        at: lt,
-      },
+    parseErr(
+      "`@" + label + "` cannot name a label: `" + label + "` is a keyword",
+      lt,
     )
   }
   const k = peekKind()
   if k == "WHILE" { return parseWhile(cx, label) }
   if k == "FOR" { return parseFor(cx, label) }
   if k == "LBRACE" { return parseLabelBlock(cx, label, p0) }
-  P.diags.push(
-    {
-      msg: "a label goes before `while`, `for` or `{`: `@"
-        + label
-        + " while …`, `@"
-        + label
-        + " { … }`",
-      at: lt,
-    },
+  parseErr(
+    "a label goes before `while`, `for` or `{`: `@"
+      + label
+      + " while …`, `@"
+      + label
+      + " { … }`",
+    lt,
   )
   const none: i32[] = []
   return mkBlock(none, p0)
@@ -5128,19 +5138,17 @@ function oldLabelAt(cx: ParseCx, i: i32): i32 {
   if k == "WHILE" { shape = "while …" }
   if k == "FOR" { shape = "for …" }
   // `name: { … }` is the pre-colon spelling of a label; the refusal states the rule (S6.2).
-  P.diags.push(
-    {
-      msg: "`"
-        + label
-        + ": "
-        + shape
-        + "` is not a label: a label `@name` stands before the loop or block — write `@"
-        + label
-        + " "
-        + shape
-        + "`",
-      at: i,
-    },
+  parseErr(
+    "`"
+      + label
+      + ": "
+      + shape
+      + "` is not a label: a label `@name` stands before the loop or block — write `@"
+      + label
+      + " "
+      + shape
+      + "`",
+    i,
   )
   P.pos = i
   const p0 = peekTok().start
@@ -5199,11 +5207,7 @@ function lblKindOf(cx: ParseCx, name: string): i32 {
 // Whether the token at `i` ends a statement, so no operand of `break`/`continue` follows.
 function stmtEndAt(i: i32): boolean {
   const k = kindAt(i)
-  return k == "NEWLINE"
-    || k == "SEMI"
-    || k == "RBRACE"
-    || k == "EOF"
-    || k == "COMMA"
+  return isSyncKind(k) || k == "COMMA"
 }
 
 // `for v in <from> (to | until) <to> [step <s>] { body }` (a numeric range) or
@@ -5214,6 +5218,14 @@ function parseFor(cx: ParseCx, label: string) {
   const p0 = peekTok().start // the `for` keyword
   if atFieldWalk(P.pos) { return parseFieldWalk(cx, label, p0) }
   advance()                  // "for"
+  const h = peekKind()
+  if h == "LPAREN"
+    || (h == "LBRACE" && peek2Kind() == "NEWLINE")
+    || ((h == "LET" || h == "CONST")
+      && peek2Kind() == "IDENT"
+      && textAt(P.pos + 1) != "in") {
+    return refuseForHead(cx, label)
+  }
   const kwSaved = cx.kwBoundNames.length
   let v = ""
   let vTok = -1
@@ -5240,7 +5252,8 @@ function parseFor(cx: ParseCx, label: string) {
   if peekKind() == "IDENT" && peekTok().text == "in" {
     advance()
   } else {
-    P.diags.push({ msg: "expected `in` in for-loop", at: P.pos })
+    kwTrimTo(cx, kwSaved)
+    return refuseForHead(cx, label)
   }
   const first = parseExpr(cx) // the range start, or the iterable
   lblPush(cx, label, 0)
@@ -5248,13 +5261,10 @@ function parseFor(cx: ParseCx, label: string) {
   // `to` so the rest of the loop raises nothing of its own.
   const down = peekKind() == "IDENT" && forDownWord(peekTok().text)
   if down {
-    P.diags.push(
-      {
-        msg: "`"
-          + peekTok().text
-          + "` is not a range keyword — a descending range is `to` with a negative step: `for i in hi to lo step -1`",
-        at: P.pos,
-      },
+    parseErr(
+      "`"
+        + peekTok().text
+        + "` is not a range keyword — a descending range is `to` with a negative step: `for i in hi to lo step -1`",
     )
   }
   if (
@@ -5277,26 +5287,19 @@ function parseFor(cx: ParseCx, label: string) {
     // A RANGE counts one value, so there is no companion for a second name to bind.
     // Anchored at that name, which is the token to delete.
     if v2 != "" {
-      P.diags.push(
-        {
-          msg: "a `for` range binds one variable, so `"
-            + v
-            + ", "
-            + v2
-            + "` has nothing for `"
-            + v2
-            + "` to bind — a second name is an index over a sequence or a value over a map",
-          at: v2Tok,
-        },
+      parseErr(
+        "a `for` range binds one variable, so `"
+          + v
+          + ", "
+          + v2
+          + "` has nothing for `"
+          + v2
+          + "` to bind — a second name is an index over a sequence or a value over a map",
+        v2Tok,
       )
     }
     if patted {
-      P.diags.push(
-        {
-          msg: "a `for` range binds an integer, which has no fields to unpack",
-          at: P.pos,
-        },
-      )
+      parseErr("a `for` range binds an integer, which has no fields to unpack")
     }
     const frix = mkForRange(v, first, to, step, excl, rbody, label, p0)
     mkDeclNameTok(frix, vTok)
@@ -5352,6 +5355,36 @@ function parseFor(cx: ParseCx, label: string) {
   return fiix
 }
 
+// A `for` head in another language's shape, refused once; the loop's body is still parsed.
+function refuseForHead(cx: ParseCx, label: string): i32 {
+  const dgIx = P.diags.length
+  let j = P.pos - 1
+  while kindAt(j) == "IDENT" || kindAt(j) == "COMMA" {
+    loseNameAt(j)
+    j = j - 1
+  }
+  refuseHere(
+    if peekKind() == "LBRACE" { "a `for` walks something; a loop with no end is `while true { … }`" } else { "expected `in` in for-loop: a loop is `for x in xs { … }`, or `for i in 0 until n { … }` to count" },
+  )
+  skipToBody()
+  if peekKind() != "LBRACE" { return mkErr("for", P.pos, -1) }
+  // The head's names are lost and its body is whole, so the check goes on.
+  if P.diags.length > dgIx { dgMarkDropped(dgIx) }
+  lblPush(cx, label, 0)
+  const body = parseBlock(cx)
+  lblPop(cx)
+  return body
+}
+
+// Moves the cursor to the `{` that opens a body on this line, or to the line's end.
+function skipToBody() {
+  while peekKind() !is "LBRACE" | "NEWLINE" | "RBRACE" | "EOF" {
+    loseNameAt(P.pos)
+    advance()
+  }
+  return 0
+}
+
 // Whether token `i` opens a field walk head, `for field f: …` (types.md T9.12): `field` is a
 // keyword only before a name and a colon, so `for field in xs` stays an ordinary loop.
 function atFieldWalk(i: i32): boolean {
@@ -5390,7 +5423,7 @@ function parseWalkHead(): WalkHead {
   if peekKind() == "IDENT" && peekTok().text == "in" {
     advance()
   } else {
-    P.diags.push({ msg: "expected `in` in for-loop", at: P.pos })
+    parseErr("expected `in` in for-loop")
   }
   let subj = ""
   let subjIx = -1
@@ -5407,9 +5440,7 @@ function parseWalkHead(): WalkHead {
 
 // `for field f: F in T { … }`: a `SHAPE_WALK` form over the walked type's name.
 function parseFieldWalk(cx: ParseCx, label: string, p0: i32): i32 {
-  if label != "" {
-    P.diags.push({ msg: "a field walk takes no label", at: P.pos })
-  }
+  if label != "" { parseErr("a field walk takes no label") }
   const h = parseWalkHead()
   cx.shapeScope.push(h.wty)
   const body = parseBracedBody(
@@ -5447,11 +5478,9 @@ function parseBreak(cx: ParseCx) {
   const kw = advance()       // "break"
   // A function body starts the stack afresh, so a `break` in a lambda inside a loop is here too.
   if cx.lblNames.length == 0 {
-    P.diags.push(
-      {
-        msg: "`break` is not inside a loop or labelled block of this function",
-        at: P.pos - 1,
-      },
+    parseErr(
+      "`break` is not inside a loop or labelled block of this function",
+      P.pos - 1,
     )
   }
   const kwAt = P.pos - 1
@@ -5461,15 +5490,13 @@ function parseBreak(cx: ParseCx) {
   if label == "" {
     const blk = lblBareBlock(cx)
     if blk != "" {
-      P.diags.push(
-        {
-          msg: "inside labelled block `@"
-            + blk
-            + "`: write `break @"
-            + blk
-            + "` to leave the block, or label the loop and write `break @L`",
-          at: kwAt,
-        },
+      parseErr(
+        "inside labelled block `@"
+          + blk
+          + "`: write `break @"
+          + blk
+          + "` to leave the block, or label the loop and write `break @L`",
+        kwAt,
       )
     }
   }
@@ -5493,9 +5520,7 @@ function parseContinue(cx: ParseCx) {
   const p0 = peekTok().start // the `continue` keyword
   const kw = advance()       // "continue"
   if !lblHasLoop(cx) {
-    P.diags.push(
-      { msg: "`continue` is not inside a loop of this function", at: P.pos - 1 },
-    )
+    parseErr("`continue` is not inside a loop of this function", P.pos - 1)
   }
   const lblAt = P.pos
   const kwAt = P.pos - 1
@@ -5503,35 +5528,28 @@ function parseContinue(cx: ParseCx) {
   if label == "" && lblHasLoop(cx) {
     const blk = lblBareBlock(cx)
     if blk != "" {
-      P.diags.push(
-        {
-          msg: "inside labelled block `@"
-            + blk
-            + "`: label the loop and write `continue @L` to continue it",
-          at: kwAt,
-        },
+      parseErr(
+        "inside labelled block `@"
+          + blk
+          + "`: label the loop and write `continue @L` to continue it",
+        kwAt,
       )
     }
   }
   if label != "" && lblKindOf(cx, label) == 1 {
-    P.diags.push(
-      {
-        msg: "`continue @"
-          + label
-          + "` names a labelled block, and only a loop can continue; use `break @"
-          + label
-          + "` to leave the block",
-        at: lblAt,
-      },
+    parseErr(
+      "`continue @"
+        + label
+        + "` names a labelled block, and only a loop can continue; use `break @"
+        + label
+        + "` to leave the block",
+      lblAt,
     )
   }
   if !stmtEndAt(P.pos) && peekKind() == "IDENT" {
     const nm = peekTok().text
-    P.diags.push(
-      {
-        msg: "labels are written `continue @" + nm + "`; `continue` takes no value",
-        at: P.pos,
-      },
+    parseErr(
+      "labels are written `continue @" + nm + "`; `continue` takes no value",
     )
     advance()
     return mkContinue(kw.text, nm, p0)
@@ -5549,19 +5567,17 @@ function parseJumpLabel(cx: ParseCx, kw: string): string {
   } else if peekKind() == "COLON" && kindAt(P.pos + 1) == "IDENT" {
     name = textAt(P.pos + 1)
     // pre-v1 migration: `break :label` and `continue :label`
-    P.diags.push(
-      {
-        msg: "`"
-          + kw
-          + " :"
-          + name
-          + "` names no label: a jump names its label with `@` — write `"
-          + kw
-          + " @"
-          + name
-          + "`",
-        at: lt,
-      },
+    parseErr(
+      "`"
+        + kw
+        + " :"
+        + name
+        + "` names no label: a jump names its label with `@` — write `"
+        + kw
+        + " @"
+        + name
+        + "`",
+      lt,
     )
     P.pos = P.pos + 2
     return name
@@ -5576,11 +5592,9 @@ function parseJumpLabel(cx: ParseCx, kw: string): string {
         + name
         + " { … })`"
     }
-    P.diags.push(
-      {
-        msg: "`" + kw + " @" + name + "` names no enclosing loop or labelled block" + fix,
-        at: lt,
-      },
+    parseErr(
+      "`" + kw + " @" + name + "` names no enclosing loop or labelled block" + fix,
+      lt,
     )
   }
   return name
@@ -5597,9 +5611,35 @@ function parseReturn(cx: ParseCx) {
   return mkReturn(arg, p0)
 }
 
+// The `{` to blame when the input ends inside the block opened at `open`: the first block whose `}`
+// sits left of the line that opened it, since the missing `}` is that block's, else `open`.
+function misnestedOpen(cx: ParseCx, open: i32): i32 {
+  if peekKind() == "EOF" && cx.misnested >= 0 { return cx.misnested }
+  if peekKind() != "RBRACE"
+    || cx.misnested >= 0
+    || kindAt(P.pos - 1) != "NEWLINE"
+    || tokLine(open) == tokLine(P.pos) {
+    return open
+  }
+  let first = open
+  while first > 0
+    && tokLine(first - 1) == tokLine(open)
+    && kindAt(first - 1) != "NEWLINE" {
+    first = first - 1
+  }
+  if tokCol(first) > tokCol(P.pos) { cx.misnested = open }
+  return open
+}
+
 // `"{" stmt* "}"`
 function parseBlock(cx: ParseCx) {
   const p0 = peekTok().start // the opening `{`
+  const open = P.pos
+  if peekKind() == "COLON" {
+    refuseHere("a block goes in braces, `{ … }`, not after a `:`")
+    advance()
+    return mkBlock([], p0)
+  }
   expect("LBRACE")
   // A block opens a `type` scope. The mark is taken here and trimmed at
   // the close, which is the whole of "lexically scoped to the block".
@@ -5626,13 +5666,14 @@ function parseBlock(cx: ParseCx) {
       // every other token opens a statement
       "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
         const d0 = P.diags.length
-        stmts.push(parseStmt(cx))
-        expectStmtSep(cx, d0)
+        const s0 = P.pos
+        const st = parseStmt(cx)
+        if expectStmtSep(cx, d0, s0) != 2 { stmts.push(st) }
       }
     }
   }
   cx.brDepth = brSavedB
-  expectClose("RBRACE")
+  expectClose("RBRACE", misnestedOpen(cx, open))
   cx.btDepth = cx.btDepth - 1
   btTrimTo(cx, btSaved)
   cx.btBlockFloor = floorSaved
@@ -5644,16 +5685,7 @@ function parseBlock(cx: ParseCx) {
 // one of these is a block, never an object literal (mirrors the host's
 // `STATEMENT_KEYWORDS` set, consulted by `looksLikeObject`).
 export function isStmtKeyword(kind: TokKind) {
-  return kind == "LET"
-    || kind == "CONST"
-    || kind == "RETURN"
-    || kind == "IF"
-    || kind == "WHILE"
-    || kind == "FOR"
-    || kind == "BREAK"
-    || kind == "CONTINUE"
-    || kind == "TYPE"
-    || kind == "FUNCTION"
+  return kind is "LET" | "CONST" | "RETURN" | "IF" | "WHILE" | "FOR" | "BREAK" | "CONTINUE" | "TYPE" | "FUNCTION"
 }
 
 // An object literal that failed to parse with a field `name: { … }` (or `name: while …`) at
@@ -5666,17 +5698,15 @@ function oldLabelFieldNote(keyTok: i32) {
   if kindAt(v) == "WHILE" { shape = "while …" }
   if kindAt(v) == "FOR" { shape = "for …" }
   // pre-v1 migration: `name: { … }` as a label
-  P.diags.push(
-    {
-      msg: "`"
-        + name
-        + ": …` is an object field here; a label is written `@"
-        + name
-        + " "
-        + shape
-        + "`",
-      at: keyTok,
-    },
+  parseErr(
+    "`"
+      + name
+      + ": …` is an object field here; a label is written `@"
+      + name
+      + " "
+      + shape
+      + "`",
+    keyTok,
   )
   return 0
 }
@@ -5827,13 +5857,11 @@ function exportNameFits(at: i32): i32 {
   if at < 0 || at >= tokStreamLen() || tokKind(at) != "IDENT" { return 0 }
   const n = tokText(at).length
   if n <= EXPORT_NAME_MAX_BYTES { return 0 }
-  P.diags.push(
-    {
-      msg: "an exported name is at most 100000 bytes, the limit WebAssembly engines place on an export's name; this one is "
-        + i32ToStr(n)
-        + " bytes",
-      at: at,
-    },
+  parseErr(
+    "an exported name is at most 100000 bytes, the limit WebAssembly engines place on an export's name; this one is "
+      + i32ToStr(n)
+      + " bytes",
+    at,
   )
   return 0
 }
@@ -5885,34 +5913,28 @@ function parseGetter(cx: ParseCx, exported: boolean) {
     }
   }
   if recv == "" {
-    P.diags.push(
-      {
-        msg: "a getter takes exactly one parameter, its annotated receiver — write `get "
-          + prop
-          + "(self: T): R`",
-        at: nameTok,
-      },
+    parseErr(
+      "a getter takes exactly one parameter, its annotated receiver — write `get "
+        + prop
+        + "(self: T): R`",
+      nameTok,
     )
   }
   if cx.btDepth > 0 {
-    P.diags.push(
-      {
-        msg: "a getter is a top-level declaration — `get "
-          + prop
-          + "` cannot be declared inside a block",
-        at: getTok,
-      },
+    parseErr(
+      "a getter is a top-level declaration — `get "
+        + prop
+        + "` cannot be declared inside a block",
+      getTok,
     )
   }
   let ret = -1
   if accept("COLON") {
     ret = parseType(cx)
   } else {
-    P.diags.push(
-      {
-        msg: "a getter declares its result type — write `get " + prop + "(self: T): R`",
-        at: nameTok,
-      },
+    parseErr(
+      "a getter declares its result type — write `get " + prop + "(self: T): R`",
+      nameTok,
     )
   }
   let dname = getDeclName(prop, recv)
@@ -5942,11 +5964,8 @@ function parseTopStmt(cx: ParseCx) {
   // file without the token. The keyword is still consumed after the diagnostic, so
   // the statement itself parses and reports nothing further.
   if !exportableFollows() {
-    P.diags.push(
-      {
-        msg: "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
-        at: P.pos,
-      },
+    parseErr(
+      "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
     )
   }
   advance()
@@ -5984,9 +6003,7 @@ function parseStmt(cx: ParseCx) {
     return valueIfDrop(parseExpr(cx)) // see `kwBoundNames`
   }
   if peekKind() == "EXPORT" {
-    P.diags.push(
-      { msg: "`export` is written on a top-level declaration", at: P.pos },
-    )
+    parseErr("`export` is written on a top-level declaration")
     advance()
   }
   const k = peekKind()
@@ -6027,7 +6044,7 @@ function parseStmt(cx: ParseCx) {
       stmtBraceAdd(eb, tail)
       if tail { return eb }
       dgMarkLossless(P.diags.length) // the index this push is about to occupy
-      P.diags.push({ msg: EMPTY_BLOCK_MSG, at: at })
+      parseErr(EMPTY_BLOCK_MSG, at)
       return eb
     }
     if looksLikeObject(P.pos) { return parseExpr(cx) }
@@ -6060,17 +6077,14 @@ function noteBraceName(b: i32): i32 {
 function refuseKeyedStmt(): i32 {
   const p0 = peekTok().start
   // pre-v1 migration: the label half, `name: { … }` as a label
-  P.diags.push(
-    {
-      msg: "`"
-        + peekTok().text
-        + ": …` starts no statement: an object literal here needs parentheses, `({ "
-        + peekTok().text
-        + ": … })`, and a label is written `@"
-        + peekTok().text
-        + " { … }`",
-      at: P.pos,
-    },
+  parseErr(
+    "`"
+      + peekTok().text
+      + ": …` starts no statement: an object literal here needs parentheses, `({ "
+      + peekTok().text
+      + ": … })`, and a label is written `@"
+      + peekTok().text
+      + " { … }`",
   )
   let depth = 0
   while kindAt(P.pos) != "EOF" && (depth > 0 || !endsKeyedRun(P.pos)) {
@@ -6246,14 +6260,12 @@ function parseModClause(what: string): ModClause {
   P.pos = c.end
   for d in c.faults { P.diags.push(d) }
   if c.pathAt < 0 {
-    P.diags.push(
-      {
-        msg: "malformed " + what + ": expected a module path string literal",
-        at: kwAt,
-      },
+    parseErr(
+      "malformed " + what + ": expected a module path string literal",
+      kwAt,
     )
   } else if tokKind(c.pathAt) == "CHAR" {
-    P.diags.push({ msg: importSpecCharMsg(c.path), at: c.pathAt })
+    parseErr(importSpecCharMsg(c.path), c.pathAt)
     c.path = ""
   }
   return c
@@ -6275,16 +6287,12 @@ function parseImport(): i32 {
       && textAt(c.star + 1) == "as"
       && kindAt(c.star + 2) == "IDENT"
     const alias = if named { textAt(c.star + 2) } else { "" }
-    P.diags.push(
-      {
-        msg: importNamespaceMsg(alias, c.path, importAliasMembers(alias)),
-        at: c.star,
-      },
+    parseErr(
+      importNamespaceMsg(alias, c.path, importAliasMembers(alias)),
+      c.star,
     )
   } else if c.path != "" && c.bare >= 0 {
-    P.diags.push(
-      { msg: importDefaultMsg(c.path, textAt(c.bare), names), at: c.bare },
-    )
+    parseErr(importDefaultMsg(c.path, textAt(c.bare), names), c.bare)
   }
   return mkImport(c.path, names, locals, c.names, p0)
 }
@@ -6384,40 +6392,42 @@ export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
       advance()
     } else if kwUseAt(cx, P.pos) {
       const d0 = P.diags.length
+      const s0 = P.pos
       stmts.push(parseStmt(cx))
-      expectStmtSep(cx, d0)
+      expectStmtSep(cx, d0, s0)
       seenCode = true
     } else if k == "IMPORT" {
       const d0 = P.diags.length
+      const s0 = P.pos
       if seenCode {
         cx.lateImportDiags = cx.lateImportDiags + 1
         dgMarkLossless(P.diags.length)
-        P.diags.push(
-          {
-            msg: "imports run before the module's code: move this import above the first statement",
-            at: P.pos,
-          },
+        parseErr(
+          "imports run before the module's code: move this import above the first statement",
         )
       }
       stmts.push(parseImport())
-      expectStmtSep(cx, d0)
+      expectStmtSep(cx, d0, s0)
     } else if k == "EXPORT" && kindAt(P.pos + 1) == "LBRACE" {
       const d0 = P.diags.length
+      const s0 = P.pos
       skipReexport()
-      expectStmtSep(cx, d0)
+      expectStmtSep(cx, d0, s0)
     } else if (
       k == "EXTERN"
       || (k == "EXPORT" && kindAt(P.pos + 1) == "EXTERN")
     ) {
       const d0 = P.diags.length
+      const s0 = P.pos
       const xg = parseExtern(cx)
       if xg >= 0 { stmts.push(xg) }
-      expectStmtSep(cx, d0)
+      expectStmtSep(cx, d0, s0)
       seenCode = true
     } else {
       const d0 = P.diags.length
-      stmts.push(parseTopStmt(cx))
-      expectStmtSep(cx, d0)
+      const s0 = P.pos
+      const st = parseTopStmt(cx)
+      if expectStmtSep(cx, d0, s0) != 2 { stmts.push(st) }
       seenCode = true
     }
   }
