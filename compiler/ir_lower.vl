@@ -7,8 +7,9 @@
 import { numKindOf } from "./ir_verify"
 import { flatHolds, flatMarkReads } from "./ir_flat"
 import { flatRowOf } from "./ir_flat_rows"
+import { recValueParam, recValueResult } from "./ir_rec_sig"
 import { flatReadAt } from "./ir_flat_help"
-import { flatRefused } from "./emit_bytes"
+import { GLOBAL_MUT, flatRefused } from "./emit_bytes"
 import {
   atomConvOp,
   boxHeapUnboxTail,
@@ -412,7 +413,6 @@ import {
 import {
   armIndexWriteArmsOf,
   arrLitMarkOf,
-  asFailReport,
   atomArmBoxTail,
   atomHookArmOf,
   atomNulStrTail,
@@ -505,6 +505,7 @@ import {
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import {
   armIdxSlot,
+  asExprHoleNumSad,
   asExprNumCastDomain,
   asExprNumTgtName,
   callRefNestSlot,
@@ -537,6 +538,7 @@ import {
   nullValKind,
   repIsBoxShaped,
   repNodeAt,
+  repNodeKids,
   repNodeOfTy,
   repOfTy,
   repPackedRow,
@@ -566,6 +568,8 @@ import {
   SK_NO_LOCAL,
   STK_LOCAL,
   STK_SPILL,
+  isTypedNull,
+  skUnordered,
   stackifyMarks,
 } from "./ir_stackify"
 import { fnEnvIdxOf, nodeTyAt } from "./emit_capture_frames"
@@ -689,6 +693,8 @@ import {
   mkStr,
   nodeAt,
   nodeChildren,
+  tokCol,
+  tokLine,
 } from "./ast"
 import {
   ALLOC_LIT_CHUNK,
@@ -810,6 +816,7 @@ import {
 } from "./emit_plan_if_join"
 import { ifLinkYieldsNull } from "./emit_plan_if_tail"
 import {
+  AS_FAIL_DOMS,
   FC_F32,
   FC_I32,
   FC_NUL_BOOL,
@@ -837,8 +844,11 @@ import {
   MF_VALS,
   PK_I16,
   PK_U16,
+  SYNTH_FIELD,
   VKind,
   aTy,
+  asFailFiles,
+  asFailWhys,
   bankSpanRow,
   bankedRowsDrop,
   callRefDepth,
@@ -871,13 +881,17 @@ import {
   gCellIdx,
   gConstExprEmit,
   gHeapGlobalIdx,
+  gHelpAsFail,
   gHelpF64Rem,
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvSync,
+  gImports,
   gIrShadow,
   gMapDeletes,
   gPromoOk,
+  gSynthArg,
+  gSynthKind,
   gTestClaimRefusal,
   globalStmts,
   helpBoxPayloadFn,
@@ -905,7 +919,14 @@ import {
 } from "./emit_state"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid, popUnionBoxElem } from "./emit_fn_ret_kinds"
-import { i32ListHas } from "./listutil"
+import { nodeLastTok } from "./fmt_util"
+import { i32ListHas, strListIndexOf } from "./listutil"
+import {
+  AS_FAIL_FRACTION,
+  AS_FAIL_OTHER,
+  AS_FAIL_RANGE,
+  srcmapPlaceOfTok,
+} from "./srcmap"
 import { bundleParamOfRead } from "./emit_bundle"
 import { fieldRowKind } from "./emit_eq_rows"
 import {
@@ -1169,6 +1190,8 @@ function coalNodeAt(ix: i32): boolean {
 // kind `k` and slot `sl`. Where legacy names a valtype too, one that differs is refused as an
 // internal error: legacy's callers build the argument at it.
 export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
+  const rec = recValueParam(ti, pi)
+  if rec >= 0 { return fieldsDecl(rec) }
   const dv = unitParamDeclValtype(ti, pi)
   if dv.length == 0 { return fbValtype(k, sl) }
   wBytes(dv)
@@ -1181,6 +1204,34 @@ export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
   return emitFail(
     "emitProgram: internal: a kept unit's parameter is declared at its IR rep's valtype, which its legacy callers' kind and slot do not build",
   )
+}
+
+// Writes the valtypes of the fields of record rep `r`.
+function fieldsDecl(r: i32) {
+  for k in repNodeKids(r) { wBytes(repValueValtype(k, repTyOf(k))) }
+  return 0
+}
+
+// Writes the results of function `ti` where it returns a record as its fields; false, writing
+// nothing, where it does not.
+export function unitFieldsDecl(ti: i32): boolean {
+  const rec = recValueResult(ti)
+  if rec < 0 { return false }
+  wULEB(repNodeKids(rec).length)
+  fieldsDecl(rec)
+  return true
+}
+
+// Writes synthetic global `i` where it is a field of a module variable (`SYNTH_FIELD`); false,
+// writing nothing, where it is not.
+export function fieldGlobalDecl(i: i32): boolean {
+  if gSynthKind[i] != SYNTH_FIELD { return false }
+  const vt: u8[] = [gSynthArg[i] as% u8]
+  wBytes(vt)
+  wU8(GLOBAL_MUT)
+  valtypeZeroInit(vt)
+  fbEnd()
+  return true
 }
 
 // The valtype slot `ti`'s kept IR function declares parameter `pi` at: its rep's value valtype
@@ -1651,11 +1702,6 @@ function rhsReadsUnmapped(r: Rhs, seen: {[i32]: boolean}): boolean {
   return false
 }
 
-// Whether right-hand side `r` writes a `null` constant.
-function tempIsNull(r: Rhs): boolean {
-  return r is RNullOf || r is RRetNull || r is RJoinNull || r is RFieldNull
-}
-
 // Whether temp `e`'s right-hand side writes variable `v`: a call handing `v` back (`caWb`), the
 // one right-hand side that writes a caller's local.
 function tempRhsWritesVar(e: i32, v: i32): boolean {
@@ -1855,7 +1901,11 @@ export function cellDeclValtype(st: i32): u8[] {
 // Writes module cell `st`'s zero initializer at its declared valtype: `ref.null` at its heap, or a
 // scalar zero; false, writing nothing, for a valtype that names no heap index.
 export function cellZeroInit(st: i32): boolean {
-  const vt = cellDeclValtype(st)
+  return valtypeZeroInit(cellDeclValtype(st))
+}
+
+// Writes the zero of valtype `vt` (`cellZeroInit`).
+export function valtypeZeroInit(vt: u8[]): boolean {
   if vt.length > 1 && vt[0] == 99 { fbRefNullEncoded(vt.slice(1)) }
   else if vt.length == 1 && vt[0] == 127 { fbI32Const(0) }
   else if vt.length == 1 && vt[0] == 126 { fbI64Const(0, 0) }
@@ -1938,12 +1988,15 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
   if isTemp(v) && r is RCallRefHead { return true }
   // A typed `null` fits every reader's reference, which a local at the rep's heap would not; a null
   // box is of the one box heap every reader takes.
-  if isTemp(v) && tempIsNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
+  if isTemp(v) && isTypedNull(r) && !repIsBoxShaped(lw.irVars[v].vRep) {
     return true
   }
   // A raw heap reference is held at its own heap whatever its type's rep names.
   if tempNulOf(v) == 6 && !(repNodeAt(lw.irVars[v].vRep) is RRaw) {
-    return true
+    // The null unit has none anywhere; a struct with no interned shape, only where one may wait.
+    return !lw.irFieldsHeld
+      || repPrim(lw.irVars[v].vRep) == "null"
+      || tempRepValtypeOf(v, r).length == 0
   }
   return tempRepValtypeOf(v, r).length == 0
 }
@@ -2103,7 +2156,7 @@ export function irLSkip(o: Opnd) {
     if r is RGetField { irLSkip(r.gfV) }
     const base = lw.irSkipBase.get(o.ov) ?? -1
     if base >= 0 { irLSkip(ovOf(base)) }
-    lwSeq.push(o.ov)
+    if !skUnordered(lw, r) { lwSeq.push(o.ov) }
   }
   return 0
 }
@@ -2133,7 +2186,7 @@ export function irLOpnd(o: Opnd) {
         }
         tempOpenNote(v)
         if lw.irInlOwn < 0 { tempRhsWrite(v) } else { tempRhsWriteInl(v) }
-        lwSeq.push(v)
+        if !skUnordered(lw, tempRhs(v)) { lwSeq.push(v) }
         return 0
       }
       // A split view holds no header; a reader that needs one builds it from the locals.
@@ -2386,13 +2439,15 @@ function call(c: RCall, tail: boolean) {
   const callee = cloCopyCallee(lw, c)
   // A call whose callee hands captures back is followed by their sets, so it is never a tail,
   // except a lifted function's call of itself (`liftSelfTail`).
-  if tail && !c.caNever && (c.caWb.length == 0 || liftSelfTail(c)) {
+  if tail
+    && !c.caNever
+    && (c.caWb.length == 0 || liftSelfTail(c) || wbIsRet(c)) {
     fbReturnCall(callee)
   } else {
     fbCall(callee)
     let j = c.caWb.length - 1
     while j >= 0 {
-      const w = varSlot(c.caWb[j])
+      const w = irLBindLocal(c.caWb[j])
       if w < 0 { return irLMiss("call write-back slot") }
       fbLocalSet(w)
       j = j - 1
@@ -2818,8 +2873,19 @@ function rawEff(n: SRawOp, pending: i32[], at: i32) {
     "reserve.open" => reserveOpen(n, at)
     "reserve.close" => listBuildClose(n.srImm)
     "sink.put" | "sink.null" | "sink.close" => sinkPairOp(n)
-    "as.fail" => asFailReport(n.srImm)
+    "as.fail" => asFailOther(n.srImm)
   }
+  return 0
+}
+
+// The report of `as!` cast `at` on a value not of its type, where the print scan reserved it: a
+// cast to a number whose operand's type is the instance's.
+function asFailOther(at: i32): i32 {
+  if !asExprHoleNumSad(at) { return 0 }
+  if asFailPlace(at, 0) < 0 { return -1 }
+  fbI32Const(textRow(asFailWhys, AS_FAIL_OTHER))
+  fbI64Const(0, 0)
+  fbCall(gHelpAsFail)
   return 0
 }
 
@@ -3544,7 +3610,7 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   fbI32Eqz()
   fbIf(64)
   if c.asMode == "trap" {
-    if asFailReport(r.ncAt) < 0 { return -1 }
+    if numCastFail(r.ncAt, slot, from, whole, cut != null) < 0 { return -1 }
     // A whole float out of the target's own range traps at the conversion, which names the range.
     if !whole || dom == "u8" { fbUnreachable() }
   } else {
@@ -3555,6 +3621,59 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   fbEnd()
   fbLocalGet(slot)
   return numConvTail(from, to)
+}
+
+// `as!` cast `at`'s failure report, all but its cause and number: the caller pushes a row of
+// `asFailWhys` and the number held as `kind` says (`printNumber`), calls `__as_fail__`, then traps.
+function asFailPlace(at: i32, kind: i32): i32 {
+  if gHelpAsFail < 0 || gImports < 4 || at < 0 || at >= P.nodes.length {
+    return emitFail("emitProgram: `as!` with no `__as_fail__` reserved")
+  }
+  // The type as spelled, which a cast from a union to a wider number converts to after its test.
+  const n = nodeAt(at)
+  const own = if n is AsExpr { strListIndexOf(AS_FAIL_DOMS, n.asTy) } else { -1 }
+  const row = if own >= 0 { own } else { strListIndexOf(AS_FAIL_DOMS, asExprNumCastDomain(at)) }
+  if row < 0 { return emitFail("emitProgram: `as!` to no domain row") }
+  const t = nodeLastTok(at)
+  fbI32Const(textRow(asFailFiles, srcmapPlaceOfTok(t)))
+  fbI32Const(if t < 0 { 0 } else { tokLine(t) })
+  fbI32Const((if t < 0 { 0 } else { (tokCol(t) + 1) << 5 }) | kind << 3 | row)
+  return 0
+}
+
+// The row of `text` in `rows`, added where it is new.
+function textRow(rows: string[], text: string): i32 {
+  const k = strListIndexOf(rows, text)
+  if k < 0 { rows.push(text) }
+  return if k < 0 { rows.length - 1 } else { k }
+}
+
+// The report of failed cast `at` of the kind-`from` number in `slot`, under `cut` truncated: an
+// integer is out of range, a float too where it is whole. `whole` says only a NaN is not.
+function numCastFail(
+  at: i32,
+  slot: i32,
+  from: i32,
+  whole: boolean,
+  cut: boolean,
+): i32 {
+  if asFailPlace(at, from - 3) < 0 { return -1 }
+  const trunc = if from == 5 { F32_TRUNC } else { F64_TRUNC }
+  fbI32Const(textRow(asFailWhys, AS_FAIL_RANGE))
+  if from != 3 {
+    fbI32Const(textRow(asFailWhys, AS_FAIL_FRACTION))
+    fbLocalGet(slot)
+    if !whole { fbI32Bin(trunc) }
+    fbLocalGet(slot)
+    fbI32Bin(lexOpcode("==", if from == 5 { "f32" } else { "f64" }))
+    fbSelect()
+  }
+  fbLocalGet(slot)
+  if cut { fbI32Bin(trunc) }
+  if from == 5 { fbI32Bin(0xbb) } // f64.promote_f32
+  if from != 3 { fbI64ReinterpretF64() }
+  fbCall(gHelpAsFail)
+  return 0
 }
 
 // Whether the i64 in `slot` is in integer domain `dom`.
@@ -3755,6 +3874,7 @@ function isCast(o: Opnd, at: i32, tested: boolean): i32 {
   fbI32Eqz()
   fbIf(64)
   if n.asMode == "trap" {
+    if asFailOther(at) < 0 { return -1 }
     fbUnreachable()
   } else {
     fbLocalGet(slot)
@@ -5018,6 +5138,7 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
 function globalGetRhs(r: RGlobalGet) {
+  if r.ggSym < -1 { return fbGlobalGet(-2 - r.ggSym) }
   // A receiver its `struct.get` reads next needs no recover: the read traps on null as the
   // recover would (`getField`). The writer checks the `struct.get` does follow.
   if lwNnElideNow {
@@ -6441,7 +6562,23 @@ function callReturns(b: i32[], i: i32): boolean {
   if !(n is SEffect && nx is SReturn) || nx.rtHas { return false }
   const r = n.efRhs
   if r is RCallRef { return r.crVoid && !r.crNever }
-  return r is RCall && !r.caNever && voidTailCallee(r.caCallee)
+  return r is RCall
+    && !r.caNever
+    && (voidTailCallee(r.caCallee) && r.caWb.length == 0 || wbIsRet(r))
+}
+
+// Whether what call `c` hands back is exactly what this function returns after it, so the call can take
+// its tail form.
+function wbIsRet(c: RCall): boolean {
+  if c.caWb.length == 0
+    || c.caCallee < 0
+    || c.caWb.length != lw.irRetExtra.length {
+    return false
+  }
+  for w, i in c.caWb {
+    if w != lw.irRetExtra[i] { return false }
+  }
+  return true
 }
 
 // A tag dispatch's callee id stash. An operand the dispatch follows reaches the stack first, as
@@ -6554,6 +6691,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         }
         if tempAsLocal(n.lDst) { return 0 }
       }
+      if skUnordered(lw, n.lRhs) { return 0 }
       pending.push(n.lDst)
       // A push is consumed through `lwPushed`, not the pending order of the next node.
       const r = n.lRhs
@@ -6591,6 +6729,10 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       fbLocalSet(s)
     }
     SGlobalSet => {
+      if n.gsSym < -1 {
+        cond(n.gsSrc, pending)
+        return fbGlobalSet(-2 - n.gsSym)
+      }
       const wc = userGlobalWriteClass(n.gsSym, lwGlobalCtx)
       // A write into the cell itself takes its declaration's valtype; a misfit is a builder fault.
       if (wc == "plain" || wc == "guard") && !cellTakesHeap(n.gsSym, n.gsSrc) {
@@ -6636,7 +6778,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       const r = n.efRhs
       if r is RCall {
         const t = tail
-          && (lw.irThunk || voidTailCallee(r.caCallee))
+          && (lw.irThunk || voidTailCallee(r.caCallee) || wbIsRet(r))
           && !irNoTailEffHas(lw, id)
         call(r, t)
         irLSettle(pending)
@@ -7674,7 +7816,7 @@ function sinkExit() {
 // pushes them (`fbPushRetExtra`); the IR's exits write `fbReturnOp`, never legacy's seeded list.
 function retExtra() {
   for v in lw.irRetExtra {
-    const w = varSlot(v)
+    const w = irLBindLocal(v)
     if w < 0 { return irLMiss("lifted extra result slot") }
     fbLocalGet(w)
   }
