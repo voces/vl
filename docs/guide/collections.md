@@ -37,8 +37,8 @@ An empty `[]` takes its element type from how you use it.
 
 ## Maps
 
-`Map<K, V>` and `{[K]: V}` are two spellings of one type. Keys are `string`, `i32`, `i64` or
-`f64`.
+`Map<K, V>` and `{[K]: V}` are two spellings of one type. A key can be any type `==` compares by
+value, such as a string, a number, a record or a list ([spec T7.3](../spec/records.md#t7-3)).
 
 ```vl
 const ages = Map()
@@ -95,7 +95,7 @@ refused with the VL name in the message:
 | --- | --- |
 | `xs.size`, `xs.count` | `xs.length` |
 | `len(xs)` | `xs.length` |
-| `xs.contains(x)` | `xs.includes(x)`, imported from `std:array` |
+| `xs.contains(x)` | `xs.includes(x)` |
 | `"a" in m` | `m.has("a")` |
 | `Array<i32>` | `i32[]` |
 | `Record<string, i32>` | `{[string]: i32}` |
@@ -136,7 +136,8 @@ visited, and a `pop` ends the walk early.
 ## Read-only lists
 
 `readonly T[]` is a view of a list that cannot write to it. Passing a `T[]` where a
-`readonly T[]` is wanted costs nothing; it is the same list.
+`readonly T[]` is wanted costs nothing; it is the same list. A view at a wider element type, as
+below, still shows every write to the list, but making one costs O(n).
 
 ```vl
 type Circle = { r: i32 }

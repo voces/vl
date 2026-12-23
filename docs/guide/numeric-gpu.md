@@ -46,7 +46,7 @@ A vector built from literals and small operators, and only read or copied inside
 held in local variables and costs no allocation. A vector is a record on the heap when it is
 returned, stored in a list or a top-level variable, copied from a parameter, chosen by an `if`,
 compared, passed to or built by a function too large to copy in, or both reassigned and written
-through a field. `vl build -O3` removes some of those too.
+through a field. `vl build -O` and `-O3` remove many of those too.
 
 ## Rounding to an integer
 

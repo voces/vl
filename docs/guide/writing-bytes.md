@@ -29,7 +29,7 @@ for p in [0.0, 1.5, -2.25] { putF32le(verts, p) }
 print(verts.length) // prints 12
 ```
 
-`f32bits` and `f64bits` (built in, no import) give a float's bit pattern as an `i32` or
+`f32bits` and `f64bits` from `std:math` give a float's bit pattern as an `i32` or
 `i64`; `f32fromBits` and `f64fromBits` go back. Text goes in as UTF-8 with `encodeUtf8` from
 `std:utf8`. `std:bytes` has no multi-byte writes, so helpers like `put32le` live in your
 program.

@@ -13,9 +13,9 @@ print(b.u16le(0)) // prints 3
 print(b.i32le(2)) // prints 10000
 ```
 
-Each read takes the list first, so you can call it as a method: `b.u16le(0)`. A method call
-like this finds only names that are in scope, so every read you use must be in the `import`
-list.
+Each read takes the list first, so you can call it as a method: `b.u16le(0)`. Every read you use
+must be in the `import` list: with no import, a list finds only the methods of `std:array`
+([methods](methods.md)).
 
 `readFile` from `std:fs` gives you the same kind of `u8[]`. This example writes a small file
 first so that it runs on its own:
@@ -92,7 +92,7 @@ There is nothing wider than `i64`, so a 64-bit field at or above 2^63 always rea
 ## Floats
 
 There is no `f32le` or `f64le`. Read the bits as an integer, then turn them into a float with
-`f32fromBits` or `f64fromBits` (built in, no import):
+`f32fromBits` or `f64fromBits` from `std:math`:
 
 ```vl
 import { f32fromBits, f64fromBits } from "std:math"

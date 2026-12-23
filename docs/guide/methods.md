@@ -24,9 +24,11 @@ it. The precise rules are [spec E11.4](../spec/expressions.md#e11-4) to
      a `self`-function declared beside the type is found from `v` alone.
 3. **A built-in method of `v`'s type**: `push`, `pop`, `slice` and the other operations the
    compiler provides for lists, strings, maps and sets.
+4. **A standard library method**: a `self`-function of `std:array` for a list, of `std:str` for a
+   string, and of `std:math` for a number, with its numeric intrinsics such as `x.sqrt()`.
 
-A list, a string, a map, a number or an anonymous record `{ … }` has no home module, so for
-those only the names in scope count.
+A map, a set, a boolean or an anonymous record `{ … }` has no home module, so its functions are
+found only when they are in scope.
 
 So whether a call needs an import depends on whose method it is:
 
@@ -37,23 +39,27 @@ export function rng(): Rng { return { state: 1 } }
 export function range(self: Rng, lo: i32, hi: i32): i32 { return lo }
 // file: main.vl
 import { rng } from "./rng"
-import { includes } from "std:array"
+import { u16le } from "std:bytes"
 
 const r = rng()
 print(r.range(1, 6)) // prints 1
 
-const xs: i32[] = [1, 2, 3]
+const xs = [1, 2, 3]
 print(xs.includes(3)) // prints true
+
+const b: u8[] = [1, 2]
+print(b.u16le(0)) // prints 513
 ```
 
 `r.range` needs no import: importing the type, or getting a value of it from a call, is enough.
-`xs.includes` does need one, because `i32[]` is built in. Without the import, the error names
-the module and the line to add, and `vl check --fix` adds it:
+`xs.includes` needs none either, because `std:array` is where a list's methods live. `b.u16le` does
+need one, because `std:bytes` is not. Without it, the error names the module and the line to add,
+and `vl check --fix` adds it:
 
 ```text
-'includes' is not imported — a free `includes(self: …)` accepting i32[] is exported by
-"std:array"; a UFCS call resolves only names in scope, so import `includes` from there —
-add `import { includes } from "std:array"`
+'u16le' is not imported — a free `u16le(self: …)` accepting u8[] is exported by "std:bytes";
+a UFCS call resolves only names in scope, so import `u16le` from there — add
+`import { u16le } from "std:bytes"`
 ```
 
 A function in scope wins over one found through the type's home module.
