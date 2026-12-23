@@ -107,15 +107,24 @@ print(2.0 as! i32) // prints 2
 
 ## Quick start
 
-VL is built from source today. You need Rust 1.96 or newer:
+`vl` is one file with the compiler and the standard library inside. Download the one for your
+machine from the [`vl-latest` release](https://github.com/voces/vl/releases/tag/vl-latest); on
+Linux:
+
+```sh
+curl -fsSL -o vl https://github.com/voces/vl/releases/download/vl-latest/vl-x86_64-unknown-linux-gnu
+chmod +x vl
+
+echo 'print("hello, \{6 * 7}")' > hello.vl
+./vl run hello.vl
+```
+
+To build it from source you need Rust 1.96 or newer:
 
 ```sh
 cargo build --release --manifest-path scripts/vl-host/Cargo.toml
 scripts/fetch-seed.sh
 export PATH="$PWD/scripts/vl-host/target/release:$PATH"
-
-echo 'print("hello, \{6 * 7}")' > hello.vl
-vl run hello.vl
 ```
 
 The first command builds the `vl` tool, and the second fetches the compiler it runs. [`docs/building.md`](docs/building.md) has the details.
