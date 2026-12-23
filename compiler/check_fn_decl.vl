@@ -347,6 +347,7 @@ import {
   tyAt,
   tyBearsNull,
   tyElemOf,
+  tyChildrenOf,
   tyEq,
   tyHasHole,
   tyHasInferHole,
@@ -2345,6 +2346,8 @@ let lateTys: i32[] = []
 let latePass: i32[] = []
 let latePassNo = 0
 let lateMoved = false
+// The type the last initializer typed had before that pass.
+let latePrior = -1
 // The functions typing an initializer by signature: each function it writes there is taken with
 // its result pending. `lateSigs` counts them.
 let lateSigIn: i32[] = []
@@ -2367,6 +2370,7 @@ function lateLetClose() {
   latePass = []
   latePassNo = 0
   lateMoved = false
+  latePrior = -1
   lateSigIn = []
   lateSigs = 0
   return 0
@@ -2379,8 +2383,24 @@ function lateLetPass(at: i32) {
   if !(ln is LetDecl) { return 0 }
   const t = checkNodeHook(ln.letInit)
   if !tyEq(t, lateTys[at]) { lateMoved = true }
+  latePrior = lateTys[at]
   lateTys[at] = t
   return 0
+}
+
+// Whether type `t` holds type `part` anywhere inside it.
+function lateHolds(t: i32, part: i32): boolean {
+  const todo: i32[] = [t]
+  const seen: {[i32]: boolean} = Map()
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x == part { return true }
+    if x >= 0 && !seen.has(x) {
+      seen[x] = true
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
 }
 
 // The type of a `let` a function body reads before the statement declaring it has run (the body
@@ -2437,7 +2457,8 @@ export function lateLetTy(ix: i32): i32 {
     lateLetPass(at)
   }
   const t = lateTys[at]
-  const endless = at == 0 && lateMoved
+  // A type still moving that holds what the last pass gave grows with every pass.
+  const endless = at == 0 && lateMoved && lateHolds(t, latePrior)
   if at == 0 {
     const rests = cycleBreakCount != breaks || pendRetCalls != pends
     if frame >= 0
