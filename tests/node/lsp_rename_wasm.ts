@@ -28,7 +28,8 @@ import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import type { LspRange } from "../../lsp/src/typeFeatures.ts";
 import { type FeatureContext, renameAt } from "../../lsp/src/features.ts";
-import { pathToUri } from "../../lsp/src/moduleGraph.ts";
+import type { OpenDocument } from "../../lsp/src/exportUsers.ts";
+import { pathToUri, workspaceTexts } from "../../lsp/src/moduleGraph.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   invalidNewNameReason,
@@ -71,6 +72,10 @@ const applyEdits = (
 };
 
 // ---- pure: new-name validation ----------------------------------------------
+
+/** The entry's text, the other open documents and `disk`, as `renameEdits` takes them. */
+const docsOf = (text: string, uri: string, open: OpenDocument[], disk: string[], read: ModuleReader) =>
+  workspaceTexts([{ uri, text }, ...open], disk, read);
 
 test("rename: new-name validation accepts identifiers, refuses grammar + keywords", () => {
   assert(invalidNewNameReason("ok_Name2") === undefined, "plain identifier must pass");
@@ -143,8 +148,7 @@ test("rename: the seed-backed path refuses `match` and still accepts a plain nam
     src,
     "/proj/m.vl",
     pathToUri("/proj/m.vl"),
-    [],
-    [],
+    await docsOf(src, pathToUri("/proj/m.vl"), [], [], read),
     read,
     checker!,
   );
@@ -214,7 +218,7 @@ test("rename: an import holding a comment is edited along with the uses", { skip
   const plan = await planRenameAt(main, "/proj/main.vl", read, checker!, 4, 7);
   assert(plan !== undefined && plan.kind === "export", `an export rename; got ${JSON.stringify(plan)}`);
   const uri = "file:///proj/main.vl";
-  const got = await renameEdits(plan, "times", main, "/proj/main.vl", uri, [], ["/proj/util.vl"], read, checker!);
+  const got = await renameEdits(plan, "times", main, "/proj/main.vl", uri, await docsOf(main, uri, [], ["/proj/util.vl"], read), read, checker!);
   assert(!("error" in got), "no refusal");
   assert(
     applyEdits(main, got.changes[uri]) === main.replaceAll("mul", "times"),
@@ -244,8 +248,7 @@ test("rename: edit assembly dedupes by (uri, range)", async () => {
     "let x = 1\nprint(x)\n",
     "/proj/main.vl",
     pathToUri("/proj/main.vl"),
-    [],
-    [],
+    new Map(),
     () => undefined,
     // The local path touches neither the reader nor the checker.
     undefined as unknown as WasmChecker,
@@ -284,8 +287,7 @@ test("rename: a local binding renames every same-file occurrence", { skip: ignor
     src,
     "/proj/main.vl",
     pathToUri("/proj/main.vl"),
-    [],
-    [],
+    await docsOf(src, pathToUri("/proj/main.vl"), [], [], read),
     read,
     checker!,
   );
@@ -315,8 +317,7 @@ test("rename: a plainly-imported name renames the export everywhere (decl + uses
     mainPlain,
     "/proj/main.vl",
     pathToUri("/proj/main.vl"),
-    [],
-    ["/proj/util.vl", "/proj/main.vl"],
+    await docsOf(mainPlain, pathToUri("/proj/main.vl"), [], ["/proj/util.vl", "/proj/main.vl"], read),
     read,
     checker!,
   );
@@ -343,8 +344,7 @@ test("rename: at the export's decl the plan is identical (decl + importer uses +
     util,
     "/proj/util.vl",
     pathToUri("/proj/util.vl"),
-    [],
-    ["/proj/main.vl"],
+    await docsOf(util, pathToUri("/proj/util.vl"), [], ["/proj/main.vl"], read),
     read,
     checker!,
   );
@@ -380,8 +380,7 @@ test("rename: the alias of `import { x as y }` renames ONLY the local alias (sin
     mainAlias,
     "/proj/alias.vl",
     pathToUri("/proj/alias.vl"),
-    [],
-    ["/proj/util.vl"],
+    await docsOf(mainAlias, pathToUri("/proj/alias.vl"), [], ["/proj/util.vl"], read),
     read,
     checker!,
   );
@@ -410,8 +409,7 @@ test("rename: renaming the export leaves an aliased importer's alias + uses inta
     util,
     "/proj/util.vl",
     pathToUri("/proj/util.vl"),
-    [{ uri: pathToUri("/proj/alias.vl"), text: mainAlias }],
-    [],
+    await docsOf(util, pathToUri("/proj/util.vl"), [{ uri: pathToUri("/proj/alias.vl"), text: mainAlias }], [], read),
     read,
     checker!,
   );
@@ -489,8 +487,7 @@ test("rename: the LOCAL alias of a std import is renameable (touches only the us
     src,
     "/proj/t.vl",
     pathToUri("/proj/t.vl"),
-    [],
-    [],
+    await docsOf(src, pathToUri("/proj/t.vl"), [], [], read),
     read,
     checker!,
   );
@@ -546,8 +543,7 @@ test("rename: a local that shadows an import renames locally (binding identity, 
     src,
     "/proj/shadow.vl",
     pathToUri("/proj/shadow.vl"),
-    [],
-    [],
+    await docsOf(src, pathToUri("/proj/shadow.vl"), [], [], read),
     read,
     checker!,
   );
@@ -574,7 +570,7 @@ const renamed = async (files: Record<string, string>, name: string, newName: str
     reader: memoryReader(files),
     log: () => {},
   };
-  const workspace = { uri: pathToUri("/w/main.vl"), openDocs: () => [], diskFiles: () => Object.keys(files) };
+  const workspace = { uri: pathToUri("/w/main.vl"), docs: () => workspaceTexts([], Object.keys(files), ctx.reader) };
   checker!.bumpReaderGeneration();
   const answer = await renameAt(main, pos, newName, ctx, workspace, (k) => k.startsWith("std:"));
   if (answer === null) return "nothing to rename";

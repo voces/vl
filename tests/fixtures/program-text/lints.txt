@@ -78,3 +78,139 @@ sum + 1
 print(sum)
 //= warning 3:18-24 [length] an inclusive `to` range up to `.length` reaches that index, one past the last element — use `until` for the half-open `[0, .length)`, or `for x in …` to iterate the elements
 //= warning 4:1-8 [sum + 1] This expression has no effect: it is not the final statement of its block, so its value is discarded
+//# a masked shift is read through names, parentheses and every radix
+export function f(a: i32, b: i64): i64 {
+  const near = (a + 1) + 2
+  const m = near
+  const p = (near >> 4) & 0x0fffffff
+  const q = (m >> 28) & 0B1111
+  const r = (a >> 24) & 0O377
+  const s = (b >> 60) & 0b1_111
+  const t = (a >> 24) & 0Xff
+  const x = (a >> 0x18) & 255
+  return p + q + r + s + t + x
+}
+//= hint 4:13-37 [(near >> 4) & 0x0fffffff] masking `near >> 4` to its low 28 bits is the logical shift `near >>> 4`: `>>>` shifts in zeros where `>>` copies the sign bit
+//= hint 5:13-31 [(m >> 28) & 0B1111] masking `m >> 28` to its low 4 bits is the logical shift `m >>> 28`: `>>>` shifts in zeros where `>>` copies the sign bit
+//= hint 6:13-30 [(a >> 24) & 0O377] masking `a >> 24` to its low 8 bits is the logical shift `a >>> 24`: `>>>` shifts in zeros where `>>` copies the sign bit
+//= hint 7:13-32 [(b >> 60) & 0b1_111] masking `b >> 60` to its low 4 bits is the logical shift `b >>> 60`: `>>>` shifts in zeros where `>>` copies the sign bit
+//= hint 8:13-29 [(a >> 24) & 0Xff] masking `a >> 24` to its low 8 bits is the logical shift `a >>> 24`: `>>>` shifts in zeros where `>>` copies the sign bit
+//= hint 9:13-30 [(a >> 0x18) & 255] masking `a >> 24` to its low 8 bits is the logical shift `a >>> 24`: `>>>` shifts in zeros where `>>` copies the sign bit
+//# a map probed twice, containers only written, and lists read at fixed indexes
+type M = {[string]: i32}
+export function probed(m: M, k: string): i32 {
+  if m.has(k) {
+    const more = 1
+    print("{more}")
+  }
+  if m.has(k) { return m[k] ?? 0 }
+  if m.has(k) { return 1 + (m[k] as! i32) }
+  if m.has(k) {
+    print("")
+    return m[k] ?? 0
+  }
+  if m.has("k") {
+    if k == "" { return m["k"] ?? 0 }
+  }
+  if m.has(k) {
+    m[k] = 3
+    return m[k] ?? 0
+  }
+  return 0
+}
+function written(xs: i32[]) {
+  const seen: M = Map()
+  const kept: Set<i32> = Set()
+  const all: i32[] = []
+  let n = 0
+  for x in xs {
+    seen["\{x}"] = x
+    kept.add(x)
+    all.push(x)
+    n = n + 1
+  }
+}
+function pair(a: f64): f64[] { return [a, a + 1.0] }
+function sum3(v: f64[]): f64 { return v[0] + v[1] + v[2] }
+export function vectors(a: f64): f64 {
+  written([1])
+  const p = [a, 2.0]
+  const q = [a, 2.0]
+  let i = 0
+  while i < 1 { i = i + 1 }
+  const r = pair(a)
+  return p[0] * p[1] + q[i] + r[0] + r[1] + pair(a)[1] + sum3([a, a, a])
+}
+//= warning 4:11-15 [more] Unused variable `more` (prefix with `_` to suppress, or remove it)
+//= info 7:27-28 []] `m` is probed twice — the guard does not narrow the read. Use `m[k] as! T` to assert presence, or bind once with `const v = m[k]` and narrow `v`
+//= info 8:38-41 [i32] `m` is probed twice — `as!` already asserts presence and traps without a guard, so the `m` check around it is the redundant half; drop it
+//= info 14:30-31 []] `m` is probed twice — the guard does not narrow the read. Use `m[k] as! T` to assert presence, or bind once with `const v = m[k]` and narrow `v`
+//= warning 23:9-13 [seen] Container `seen` is written but never read (remove it)
+//= hint 23:13-17 [: M ] redundant type annotation: `seen` is inferred as `{[string]: i32}` — remove it to lean on inference
+//= warning 24:9-13 [kept] Container `kept` is written but never read (remove it)
+//= hint 24:13-24 [: Set<i32> ] redundant type annotation: `kept` is inferred as `Set<i32>` — remove it to lean on inference
+//= warning 25:9-12 [all] Container `all` is written but never read (remove it)
+//= hint 25:12-20 [: i32[] ] redundant type annotation: `all` is inferred as `i32[]` — remove it to lean on inference
+//= hint 34:39-51 [[a, a + 1.0]] this 2-element `f64[]` is returned to callers that read it only at fixed indexes, so it is used as a vector: a list allocates every time it is built, and a record `{ x, y }` does not
+//= hint 38:13-21 [[a, 2.0]] this 2-element `f64[]` is only read at fixed indexes, so it is used as a vector: a list allocates every time it is built, and a record `{ x, y }` does not
+//= hint 43:63-72 [[a, a, a]] this 3-element `f64[]` goes to a parameter read only at fixed indexes, so it is used as a vector: a list allocates every time it is built, and a record `{ x, y, z }` does not
+//# a renderer of a one-type alias is unused, recursion is named at the declaration, a guard whose map moves is not reread
+type C = {
+  d: i32
+}
+type D = i32[]
+function toString(self: D): string { return "d" }
+function "+"(self: C, o: C): C {
+  return self + o
+}
+function again(n: i32): i32 {
+  if n > 1 { return again(n) }
+  return again(n - 1)
+}
+print(again(1))
+const c: C = { d: 1 }
+print((c + c).d)
+export function moved(m: {[string]: i32}, k: string): i32 {
+  let n = m
+  let j = k
+  if n.has(j) {
+    n = Map()
+    return n[j] ?? 0
+  }
+  if n.has(j) {
+    j = "b"
+    return n[j] ?? 0
+  }
+  return 0
+}
+//= warning 5:10-18 [toString] Unused function `toString` (prefix with `_` to suppress, remove it, or `export` it)
+//= warning 9:10-15 [again] This function always recurses: every path through `again` calls it again, so the call never returns
+//# a union let written on two paths of a loop
+type P = { x: i32 }
+export function f(n: i32): i32 {
+  let s = 0
+  for i in 0 until n {
+    let a: i32|string = i
+    if i > 2 { a = "x" }
+    let b: 1 | 2 | "k" = 1
+    if i > 2 { b = "k" }
+    let c: P | null = null
+    if i > 2 { c = { x: i } }
+    let d: (i32 | string)[] = [i]
+    if i > 2 { d = ["y"] }
+    let e: P | string | null = null
+    if i > 2 { e = "z" }
+    let g: "a" | i32 = i
+    if i > 2 { g = "a" }
+    s += if a is i32 { a } else { 0 }
+    s += if b == 1 { 1 } else { 0 }
+    s += c?.x ?? 0
+    s += d.length
+    s += if e is null { 1 } else { 0 }
+    s += if g is i32 { g } else { 0 }
+  }
+  return s
+}
+//= info 5:25-26 [i] `a` is a union-typed `let` written on more than one path inside a loop, so its box is allocated every trip and cannot be optimized away — build it in one place instead: `const a = if … { … } else { … }`
+//= info 13:32-36 [null] `e` is a union-typed `let` written on more than one path inside a loop, so its box is allocated every trip and cannot be optimized away — build it in one place instead: `const e = if … { … } else { … }`
+//= info 15:24-25 [i] `g` is a union-typed `let` written on more than one path inside a loop, so its box is allocated every trip and cannot be optimized away — build it in one place instead: `const g = if … { … } else { … }`
