@@ -21,6 +21,7 @@ import { OP_SHIFTFIT, njFnTyParams } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
 import { cexDecText } from "./const_exact"
 import {
+  Ty,
   brandsApart,
   mkLitTy,
   newBrandName,
@@ -78,6 +79,7 @@ import {
   LoopVar,
   MatchExpr,
   Member,
+  Node,
   NullLit,
   NumLit,
   OP_INDEX_GET,
@@ -1734,6 +1736,51 @@ function eqLitConst(ix: i32): boolean {
   return cexLitPeel(x) >= 0 || n is StrLit || n is BoolLit || n is NullLit
 }
 
+// Whether operand `ix`, read as `eqLitConst` reads it, is a value of `dst` with no leaf converted:
+// a leaf that is no literal holds no record, list or map, and shares a value with `dst`'s leaf
+// (`eqApart`) at each member of its type.
+function eqLitAt(op: string, ix: i32, dst: i32): boolean {
+  const x = parenPeelIx(ix)
+  if x < 0 || x >= P.nodes.length { return false }
+  if eqLitConst(x) { return true }
+  const n = nodeAt(x)
+  const ds = eqMembersOf(dst)
+  if n is ArrayLit || n is ObjLit {
+    for d in ds {
+      if d >= 0 && d < T.tys.length && eqLitPartsAt(op, n, tyAt(d)) {
+        return true
+      }
+    }
+    return false
+  }
+  for m in eqMembersOf(nodeTyIxOf(x)) {
+    const t = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
+    if t == null || t is TyObj || t is TyArray || t is TyMap { return false }
+    let hit = false
+    for d in ds { hit = hit || eqApart(op, m, d, "", []) == "" }
+    if !hit { return false }
+  }
+  return true
+}
+
+// Whether each part of literal `n` is `eqLitAt` the part of `t` it fills.
+function eqLitPartsAt(op: string, n: Node, t: Ty): boolean {
+  if n is ArrayLit && t is TyArray {
+    for e in n.arrElems {
+      if !eqLitAt(op, e, tyElemOf(t)) { return false }
+    }
+    return true
+  }
+  if !(n is ObjLit) || !(t is TyObj) { return false }
+  for fi in n.objFields {
+    const f = nodeAt(fi)
+    const k = if f is FieldInit { strListIndexOf(t.objFieldNames, f.fiName) } else { -1 }
+    if !(f is FieldInit) || k < 0 { return false }
+    if !eqLitAt(op, f.fiValue, t.objFieldTypes[k]) { return false }
+  }
+  return true
+}
+
 // Records literal `lit` (typed `own`) delivered at `other` when it fits it, else at `own`, and
 // each parenthesis around it as the literal it wraps. The fit is asked quietly first, so a
 // refused one leaves no element recorded at `other`.
@@ -1954,16 +2001,20 @@ function checkEqualityBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // A literal operand is delivered at the other operand's type where it fits it, as any typed
   // delivery is: a record, a list (packed elements included) or a nesting of both.
   if lt != rt && !isNullTy(lt) && !isNullTy(rt) {
-    // Only a literal whose every leaf is a literal takes the other side's type; one holding a
-    // name keeps its own, which the relation judges.
+    // One holding a name is, only where that delivery converts no named value (`eqLitAt`);
+    // otherwise it keeps its own type.
     const cl = eqLitConst(n.binLeft)
     const cr = eqLitConst(n.binRight)
-    const litR = cr && !cl && eqOperandIsLit(n.binRight)
-    if litR && eqLitDeliver(n.binRight, rt, lt) == 1 {
+    if !cl
+      && eqOperandIsLit(n.binRight)
+      && eqLitAt(op, n.binRight, lt)
+      && eqLitDeliver(n.binRight, rt, lt) == 1 {
       return checkEqualityBinNode(n, ix, lt, lt)
     }
-    const litL = cl && !cr && eqOperandIsLit(n.binLeft)
-    if litL && eqLitDeliver(n.binLeft, lt, rt) == 1 {
+    if !cr
+      && eqOperandIsLit(n.binLeft)
+      && eqLitAt(op, n.binLeft, rt)
+      && eqLitDeliver(n.binLeft, lt, rt) == 1 {
       return checkEqualityBinNode(n, ix, rt, rt)
     }
   }

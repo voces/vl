@@ -16,8 +16,8 @@ list element or a record field. Map and set keys are equal by the same relation
 ## Prevents by construction
 
 A pair the relation admits answers the same at every position: an operand, a union member, a list
-element, a record field and a map or set key. Two records are never compared as one shape at one
-place and as two at another. An identity compare is never a value compare in an instance of its
+element, a record field and a map or set key. Two record types are one shape by one answer, whatever
+the names, field order, member order or heap (Gaps lists the shapes one heap does not tell). An identity compare is never a value compare in an instance of its
 function.
 
 ## Interface
@@ -37,8 +37,9 @@ function.
 bare number literal on either side takes the other side's type first ([T2](../spec/types.md#t2)),
 and a list or record literal whose every leaf is a literal is delivered at the other operand's type
 (`eqLitConst`, `eqLitDeliver`), so `[x] == [3]` with `x: i64` compares two `i64[]`; parentheses
-around it take its type (`tailParensSync`). A literal holding a name keeps its own type. A pair the
-relation refuses is reported once, with the message the same walk returns: the first number pair
+around it take its type (`tailParensSync`). A literal holding a named scalar is delivered too, where
+no named value is converted (`eqLitAt`); one holding a record or list value keeps its own type. A
+pair the relation refuses is reported once, with the message the same walk returns: the first number pair
 of two types and its path (`.f`, `[]`), with the `as` cast to write.
 
 **Record pairs.** Two records of different field sets share no value, so `eqApart` refuses them
@@ -53,7 +54,9 @@ second declaration and an unrolled recursion do not count. `eqShapeSame` asks it
 record reps stand for, whatever heap each is stored at, and a record with no rep is an internal
 error, never unequal. Its readers are the plan (`eqRecPlan`), the `$eq` body (`eqRecFnCode`), the row
 a record is read at (`eqRecRow`) and the operand's rep (`ir_build.vl:eqOpndRep`: a variable held at
-a twin row on one heap is compared at its checked type's rep). A key compare is the same `$eq` in key
+a twin row on one heap is compared at its checked type's rep; it goes when a variable is held at its
+own type's rep). A record or union field is comparable when what it holds is, so a map at any depth
+is refused (`isEquatable`), whatever the shapes. A key compare is the same `$eq` in key
 mode, so keys follow it. `is` does not ask it: a type test asks assignability.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
@@ -98,10 +101,12 @@ with its own model of the relation.
 
 ## Gaps
 
+- Two shapes stored on one heap are told apart only by the operand's checked type, so read through a
+  narrower type they compare as one: `{l: R}` beside `{l: R | null}` with `R` a record.
 - A shape does not tell a number literal type from its base (`{f: i32}` beside `{f: 1 | 2}`), nor two
   string literal sets of one size (`{f: "a" | "b"}` beside `{f: "a" | "c"}`): the two are one rep on
-  one heap. A record of the first number pair may be read at either type, so only a heap per
-  literal type would tell its shape.
+  one heap. A record of the first number pair may be read at either type. Both gaps go when each
+  shape has its own heap.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
   before `valEq` reads their reps. Every route but the number, numeric-union and no-value ones ends
   in `valEq`, so the rest go when those three are picked by rep too.
