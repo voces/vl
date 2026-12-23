@@ -1,0 +1,41 @@
+// The constant elements of a list walk: a `for` over a module `const` list of constants visits the
+// same values on every run while nothing writes the list, so the builder unrolls it as it does a
+// constant range. This module reads the walk's shape and size; the builder asks who writes the list.
+import { ArrayLit, ForIn, LetDecl, nodeAt, unwrapParen } from "./ast"
+import { globalLetOfRead, stmtAssignsName } from "./emit_classify"
+import { rangeConstIs, rangeConstVal } from "./emit_plan_list"
+import { UNROLL_MAX_TRIPS, unrollCost } from "./wasmEmit"
+
+// The most body nodes summed over every copy: tighter than a constant range's, since these walks
+// sit in ordinary code, where size costs more than the list reads saved.
+const WALK_MAX_NODES = 160
+
+// The module `const` list that walk `n` in function `fnIx` is over, when its literal holds only
+// constants and the walk may be unrolled: no index name, no assignment to the variable, and within
+// the limits (`UNROLL_MAX_TRIPS`, `WALK_MAX_NODES`). -1 otherwise.
+export function forInConstList(n: ForIn, fnIx: i32): i32 {
+  const li = if n.fiVar2 == "" { globalLetOfRead(fnIx, unwrapParen(n.fiIter)) } else { -1 }
+  const trips = constListVals(li).length
+  if trips == 0
+    || trips > UNROLL_MAX_TRIPS
+    || stmtAssignsName(n.fiBody, n.fiVar) {
+    return -1
+  }
+  const cost = unrollCost(n.fiBody, fnIx, WALK_MAX_NODES)
+  return if cost < 0 || cost * trips > WALK_MAX_NODES { -1 } else { li }
+}
+
+// The elements of the `const` list declared at `li`, in order; none unless it is a literal of
+// constants.
+export function constListVals(li: i32): i32[] {
+  const d = if li >= 0 { nodeAt(li) } else { null }
+  if !(d is LetDecl) || d.letKw != "const" || d.letInit < 0 { return [] }
+  const lit = nodeAt(unwrapParen(d.letInit))
+  const vals: i32[] = []
+  if !(lit is ArrayLit) { return vals }
+  for e in lit.arrElems {
+    if !rangeConstIs(e, -1) { return [] }
+    vals.push(rangeConstVal(e, -1))
+  }
+  return vals
+}

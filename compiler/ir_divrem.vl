@@ -1,0 +1,116 @@
+// One division for a quotient and a remainder of the same operands. Where `a / b` has already run
+// in a body and nothing since wrote `a` or `b`, `a % b` is `a - (a / b) * b`: the division trapped
+// on every pair the remainder traps on, and on the overflowing one, whose remainder is 0. A
+// remainder that runs first keeps its own instruction, since the division could trap where it
+// does not. An engine already shares the work of a constant divisor, so only variables count.
+import {
+  IrFn,
+  OVar,
+  PrimOp,
+  RCopy,
+  RPrimOp,
+  SAssign,
+  SLet,
+  irNodeNew,
+  irPushBodies,
+  irRhsWrites,
+  irVarNew,
+  ovOf,
+  repPrim,
+} from "./ir"
+import { i32ListHas } from "./listutil"
+
+// The integer op `op` node `id` of `f` applies to two parameters or locals, as `[left, right]`,
+// or none: only a write that names one changes it.
+function pairOf(f: IrFn, id: i32, op: PrimOp): i32[] {
+  const n = f.irNodes[id]
+  if !(n is SLet) { return [] }
+  const r = n.lRhs
+  if !(r is RPrimOp) || r.poOp != op { return [] }
+  const vs: i32[] = []
+  for o in r.poArgs {
+    const x = if o is OVar && o.ov >= 0 { f.irVars[o.ov] } else { null }
+    if o is OVar && x != null && (x.vKind == "param" || x.vKind == "local") {
+      const p = repPrim(x.vRep)
+      if p == "i32" || p == "i64" { vs.push(o.ov) }
+    }
+  }
+  return if vs.length == 2 { vs } else { [] }
+}
+
+// Rewrites each such remainder of `f`; `noValue` is the rep a statement of no value carries. Most
+// functions hold no remainder, and pay one scan.
+export function irDivRem(f: IrFn, noValue: i32) {
+  let any = false
+  for n in f.irNodes {
+    if n is SLet {
+      const r = n.lRhs
+      if r is RPrimOp && (r.poOp == "rem" || r.poOp == "remu") { any = true }
+    }
+  }
+  if !any { return 0 }
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = []
+  let k = 0
+  while k < bodies.length {
+    const b = bodies[k]
+    let j = 0
+    while j < b.length {
+      let i = divBefore(f, b, j, "rem", "div")
+      if i < 0 { i = divBefore(f, b, j, "remu", "divu") }
+      if i >= 0 { j = j + shareAt(f, b, i, j, noValue) }
+      j = j + 1
+    }
+    for id in b { irPushBodies(f, id, bodies, pos) }
+    k = k + 1
+  }
+  return 0
+}
+
+// Where `b[j]` is remainder `rem` of two variables, the statement of `b` before it that divides the
+// same two with `div`, nothing between them writing either; else -1. Only `let`s and assignments
+// are looked past.
+function divBefore(f: IrFn, b: i32[], j: i32, rem: PrimOp, div: PrimOp): i32 {
+  const vs = pairOf(f, b[j], rem)
+  let i = if vs.length == 2 { j - 1 } else { -1 }
+  while i >= 0 {
+    const n = f.irNodes[b[i]]
+    if !(n is SLet || n is SAssign) { return -1 }
+    const ds = pairOf(f, b[i], div)
+    if ds.length == 2 && ds[0] == vs[0] && ds[1] == vs[1] { return i }
+    const ws = if n is SLet { irRhsWrites(n.lRhs) } else if n is SAssign { [n.asDst] } else { [] }
+    if i32ListHas(ws, vs[0]) || i32ListHas(ws, vs[1]) { return -1 }
+    i = i - 1
+  }
+  return -1
+}
+
+// Rewrites remainder `b[j]` by quotient `b[i]`, held in a local since a temp is read once; how many
+// statements that put before the remainder. Each op keeps its node, whose position a trap reports.
+function shareAt(f: IrFn, b: i32[], i: i32, j: i32, noValue: i32): i32 {
+  const dn = f.irNodes[b[i]]
+  const rn = f.irNodes[b[j]]
+  if !(dn is SLet) || !(rn is SLet) { return 0 }
+  const r = rn.lRhs
+  if !(r is RPrimOp) { return 0 }
+  const v = f.irVars[dn.lDst]
+  const t = irVarNew(f, v.vRep, v.vTy, "temp", -1)
+  const m = irVarNew(f, v.vRep, v.vTy, "temp", -1)
+  const q = irVarNew(f, v.vRep, v.vTy, "local", -1)
+  const cp: RCopy = { cpV: ovOf(q) }
+  const mul: RPrimOp = { poOp: "mul", poArgs: [ovOf(q), r.poArgs[1]] }
+  const sub: RPrimOp = { poOp: "sub", poArgs: [r.poArgs[0], ovOf(m)] }
+  f.irNodes[b[i]] = { lDst: t, lRhs: dn.lRhs }
+  f.irNodes[b[j]] = { lDst: rn.lDst, lRhs: sub }
+  const ty = f.irNodeTy[b[i]]
+  const at = f.irNodeAt[b[i]]
+  const out = b.slice(0, i + 1)
+  out.push(irNodeNew(f, { asDst: q, asSrc: ovOf(t) }, -1, noValue, at))
+  out.push(irNodeNew(f, { lDst: dn.lDst, lRhs: cp }, ty, v.vRep, at))
+  for id in b.slice(i + 1, j) { out.push(id) }
+  out.push(irNodeNew(f, { lDst: m, lRhs: mul }, ty, v.vRep, f.irNodeAt[b[j]]))
+  for id in b.slice(j, b.length) { out.push(id) }
+  b.clear()
+  for id in out { b.push(id) }
+  return 3
+}
