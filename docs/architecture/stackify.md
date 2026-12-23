@@ -54,7 +54,8 @@ so the lowering proves order at the gaps below; each is a second producer of a r
 operand write order, or a check the lowering makes, and names the step that deletes it. Extra
 locals that strict ANF adds are a fuel and seed-size cost.
 
-- **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants, variables' reads,
+- **The take-order rule.** `compiler/ir_stackify.vl:skTaken` lists what each statement takes, and
+  `compiler/ir_stackify.vl:skTakeOrder` runs over that list before any arm. It counts constants, variables' reads,
   local reads and an at-use temp's result as writes above the stack. It takes every reader to write
   bytes of its own before each operand, unless `compiler/ir_stackify.vl:skTight` names it as one that
   does not; a kind missing there costs a local. A kind named there whose lowering does write between
