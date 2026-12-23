@@ -1,0 +1,206 @@
+// `std:date` against JavaScript's `Date`, the same model: proleptic Gregorian UTC with days of
+// 86,400 seconds. Over instants spread across an `Instant`'s whole range (1677 to 2262) the text,
+// the fields and the milliseconds are pinned as digests of Node's, and both parsers must invert
+// them.
+
+import { fail, it } from "std:test"
+import {
+  DateError,
+  Instant,
+  durationFromMillis,
+  epochMillis,
+  instantFromEpochMillis,
+  minus,
+  parseInstant,
+  parsePlainDate,
+  plus,
+  since,
+  toInstantUtc,
+  toIso,
+  toIsoUtc,
+  toPlainDateTimeUtc,
+  totalMillis,
+} from "std:date"
+import { parseI64 } from "std:fmt"
+import { indexOfFrom, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+import { nextBits, seedBits, wantDigests } from "./support/digest"
+
+const MAX: i64 = 9223372036854775807
+
+function textOf(r: Instant | DateError): string {
+  if r is DateError { return "\{r.kind} \{r.at}" }
+  return "\{r as i64}"
+}
+
+it("std:date: every Instant prints as Date does, and parses back", () => {
+  const xs: i64[] = [
+    0,
+    -1,
+    1,
+    999999,
+    1000000,
+    -1000000,
+    86400000000000,
+    -86400000000000,
+    951782400000000000,
+    951868800000000000,
+    -MAX - 1,
+    -MAX,
+    MAX,
+    MAX - 1,
+  ]
+  seedBits()
+  // Every fourth one is whole milliseconds, every fourth whole microseconds.
+  for k in 0 until 600 {
+    const v = nextBits()
+    const unit: i64 = if k % 4 == 1 { 1000000 } else if k % 4 == 2 { 1000 } else { 1 }
+    xs.push(v - v % unit)
+  }
+  const rows: string[] = []
+  for x in xs {
+    const t = x as Instant
+    const s = toIsoUtc(t)
+    const p = toPlainDateTimeUtc(t)
+    rows.push(
+      "\{s} \{p.date.year} \{p.date.month} \{p.date.day} \{p.time.hour} \{p.time.minute} \{p.time.second} \{p.time.nanosecond} \{epochMillis(t)}",
+    )
+    if textOf(parseInstant(s)) != "\{x}" {
+      fail(s + " parses to " + textOf(parseInstant(s)))
+    }
+    if textOf(toInstantUtc(p)) != "\{x}" {
+      fail(s + "'s fields make " + textOf(toInstantUtc(p)))
+    }
+  }
+  wantDigests(
+    rows,
+    154,
+    [
+      -2412595619963122471,
+      6149619537480083524,
+      2966647367508712162,
+      2018321386258899967,
+    ],
+  )
+})
+
+// The text, `|`, and the nanoseconds or the refusal's kind and offset. The first eight are
+// `Date.parse`'s answers.
+const INSTANTS = "1970-01-01T00:00:00Z|0
+2026-12-03T00:40:12.345Z|1796258412345000000
+2026-12-03t00:40:12.345z|1796258412345000000
+2026-12-03 00:40:12Z|1796258412000000000
+2026-12-03T05:30:00+05:30|1796256000000000000
+2026-12-02T19:00:00-04:30|1796254200000000000
+2026-12-03T00:00:00-00:00|1796256000000000000
+2024-02-29T23:59:59.9Z|1709251199900000000
+2026-12-03T00:00:00.123456789Z|1796256000123456789
+2026-12-03T00:00:00.123456789999Z|1796256000123456789
+1969-12-31T23:59:59.999999999Z|-1
+2262-04-11T23:47:16.854775807Z|9223372036854775807
+1677-09-21T00:12:43.145224192Z|-9223372036854775808
+2026-02-30T00:00:00Z|range 8
+2025-02-29T00:00:00Z|range 8
+2100-02-29T00:00:00Z|range 8
+2026-13-01T00:00:00Z|range 5
+2026-12-03T24:00:00Z|range 11
+2026-12-03T00:60:00Z|range 14
+2026-12-03T00:00:60Z|range 17
+2026-12-03T00:00:00+24:00|range 20
+2026-12-03T01:02:03|syntax 19
+26-12-03T00:00:00Z|syntax 0
+2026-12-03X00:00:00Z|syntax 10
+2026-12-03T00:00:00.Z|syntax 20
+2026-12-03T00:00:00Zjunk|syntax 20
+2262-04-11T23:47:16.854775808Z|range 0
+1677-09-21T00:12:43.145224191Z|range 0
+2262-04-11T23:47:16.854775807-00:01|range 0
++012026-01-01T00:00:00Z|range 0
+-000000-01-01T00:00:00Z|syntax 0"
+
+const DATES = "2026-12-03|2026-12-03
++012026-02-28|+012026-02-28
+-000001-12-31|-000001-12-31
+2026-02-29|range 8
+2026-12-03T00:00:00Z|syntax 10
++12026-01-01|syntax 1"
+
+const MILLIS = "0|0
+9223372036854|9223372036854000000
+9223372036855|range 0
+-9223372036854|-9223372036854000000
+-9223372036855|range 0"
+
+function dateOf(s: string): string {
+  const d = parsePlainDate(s)
+  if d is DateError { return "\{d.kind} \{d.at}" }
+  return toIso(d)
+}
+
+function wantTable(table: string, answer: (s: string) => string) {
+  for row in split(table, "\n") {
+    const p = split(row, "|")
+    const got = answer(p[0])
+    if got != p[1] { fail(p[0] + ": want " + p[1] + ", got " + got) }
+  }
+}
+
+it(
+  "std:date: parsing reads RFC 3339 to the nanosecond, and refuses with kind and offset",
+  () => {
+    wantTable(INSTANTS, (s: string) => textOf(parseInstant(s)))
+    wantTable(DATES, dateOf)
+    wantTable(
+      MILLIS,
+      (s: string) => textOf(instantFromEpochMillis(parseI64(s)!)),
+    )
+  },
+)
+
+it("std:date: plus, minus and since step and measure exactly", () => {
+  const at: i64[] = [0, 1764720000123456789, -5]
+  const by: i64[] = [1500, -86400000, 1]
+  for i in 0 until at.length {
+    const t = at[i] as Instant
+    const later = t.plus(durationFromMillis(by[i]))
+    const sooner = t.minus(durationFromMillis(by[i]))
+    const got = [
+      later as i64,
+      sooner as i64,
+      totalMillis(later.since(t)),
+      totalMillis(sooner.since(t)),
+    ]
+    const ns = by[i] * 1000000
+    if got != [at[i] + ns, at[i] - ns, by[i], -by[i]] {
+      fail("\{at[i]} and \{by[i]} ms: \{got[0]} \{got[1]} \{got[2]} \{got[3]}")
+    }
+  }
+})
+
+// The function each program traps in: arithmetic past either end of `Instant`, and a date
+// `parsePlainDate` would refuse.
+const TRAPS = "plus|(9223372036854775807 as Instant).plus(durationFromMillis(1)) as i64
+minus|((-9223372036854775807 - 1) as Instant).minus(durationFromMillis(1)) as i64
+since|(9223372036854775807 as Instant).since((-1) as Instant) as i64
+durationFromMillis|durationFromMillis(9223372036855) as i64
+toIso|toIso({ year: 2024, month: -1, day: 5 })"
+
+it("std:date: what has no answer traps, naming the function", () => {
+  const dir = scratchDir("std-date-traps")
+  for row in split(TRAPS, "\n") {
+    const p = split(row, "|")
+    const src = writeIn(
+      dir,
+      p[0] + ".vl",
+      "import { Instant, durationFromMillis, minus, plus, since, toIso } from \"std:date\"\nprint(\{p[1]})\n",
+    )
+    const r = vl(["run", src, "--compiler", env("VL_COMPILER_WASM")])
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code == 0 || indexOfFrom(err, "std:date." + p[0], 0) < 0 {
+      fail(
+        p[1] + ": want a trap naming std:date.\{p[0]}, got \{r.code}\n" + err,
+      )
+    }
+  }
+})

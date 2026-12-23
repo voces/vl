@@ -1,5 +1,5 @@
 // Where a delivered record comes from: the literal it names through un-annotated bindings,
-// aliases and calls, and whether such a binding is ever reassigned.
+// aliases and calls, whether such a binding is ever reassigned, and what else may hold it.
 // Does not import the checker.
 import { sparseGet } from "./sparse_table"
 import { i32ListHas } from "./listutil"
@@ -27,6 +27,7 @@ import {
   TypeRef,
   callHasTyArgs,
   declExported,
+  hasNamedArgs,
   letInitAt,
   nodeAt,
   tailValueLeaves,
@@ -44,7 +45,15 @@ import {
 import { identBoundFnDeclOf } from "./check_scopes"
 import { fnDeclParent } from "./check_decl_scan"
 import { nodeTyIxOf } from "./check_node_tys"
-import { tySame } from "./check_types"
+import { nonNulTyOf } from "./tyquery"
+import {
+  TyArray,
+  tyAt,
+  tyFieldTyOf,
+  tyIsFuncArena,
+  tySame,
+  tyScalarBasePrim,
+} from "./check_types"
 import { identDeclOf } from "./symbols"
 import { a20RetWalk } from "./check_nj_gate"
 import { rcwCallSites } from "./check_record_writes"
@@ -66,12 +75,15 @@ import {
   CW_UP_LETINIT,
   CW_UP_OBJ,
   CW_UP_RET,
+  CW_UP_TAIL,
   cwCalleeDeclOf,
+  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
   cwIxNode,
   cwIxParent,
+  cwIxReadCovered,
   cwIxUp,
   cwIxUpAux,
   cwIxUpKind,
@@ -81,6 +93,8 @@ import {
   cwOccWalk,
   cwPeel,
   cwPeelValue,
+  cwRunsOncePerBind,
+  cwUseCaptures,
 } from "./check_write_scan"
 
 // Where a delivered record comes from: an object or list literal it names through un-annotated
@@ -211,6 +225,7 @@ function recHeldDeclIn(x: i32, within: i32[]): i32 {
 function recRetParamArg(iv: i32): i32 {
   const c = nodeAt(iv)
   if !(c is Call) || c.callFn < 0 || !(nodeAt(c.callFn) is Ident) { return -1 }
+  if hasNamedArgs(c.callArgNames) { return -1 }
   const fd = identBoundFnDeclOf(c.callFn)
   const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
   if !(f is FuncDecl) || f.fnBody < 0 { return -1 }
@@ -401,15 +416,15 @@ function recSameInstanceCall(a: i32, b: i32): boolean {
   ) {
     return false
   }
-  if !tySame(nodeTyIxOf(a), nodeTyIxOf(b)) { return false }
-  let i = 0
-  while i < ca.callArgs.length {
-    if !tySame(nodeTyIxOf(ca.callArgs[i]), nodeTyIxOf(cb.callArgs[i])) {
-      return false
-    }
-    i = i + 1
+  for x, i in ca.callArgs {
+    if !recSameNodeTy(x, cb.callArgs[i]) { return false }
   }
-  return true
+  return recSameNodeTy(a, b)
+}
+
+// Whether nodes `a` and `b` are checked at one type.
+function recSameNodeTy(a: i32, b: i32): boolean {
+  return tySame(nodeTyIxOf(a), nodeTyIxOf(b))
 }
 
 // Whether `x` sits inside a generic function, or one with an un-annotated parameter, whose body
@@ -1070,4 +1085,120 @@ function bindFreshLit(n: Node): boolean {
     || n is NumLit
     || n is StrLit
     || n is BoolLit
+}
+
+// Whether something besides call `c`'s result can hold a record in it, which a converting copy
+// would split: true for all but what is proved here. `within` holds the functions being asked.
+export function recCallHeld(c: i32, within: i32[]): boolean {
+  cwIxBuild()
+  const n = nodeAt(c)
+  const known = if n is Call { cwCalleeDeclOf(n.callFn) } else { -1 }
+  const fd = if known >= 0 { known } else { recInferredFnOf(c) }
+  const fn = if fd >= 0 && !i32ListHas(within, fd) { nodeAt(fd) } else { null }
+  const rets: i32[] = []
+  if fn is FuncDecl && fn.fnBody >= 0 { a20RetWalk(fn.fnBody, true, rets) }
+  // A function that hands back its argument adds no holder where it only reads the parameter.
+  const arg = recRetParamArg(c)
+  if arg >= 0 && rets.length > 0 {
+    return recUsesKeep(identDeclOf(cwPeelValue(rets[0])), -1, within)
+      || recValueHeld(arg, within)
+  }
+  for r in rets {
+    if recValueHeld(r, [...within, fd]) { return true }
+  }
+  return rets.length == 0
+}
+
+// The checked type of `x`, past a `null`.
+function recNodeTy(x: i32): i32 { return nonNulTyOf(nodeTyIxOf(x)) }
+
+// Whether `x` is a primitive, a literal type or a function, which no write changes.
+function recIsScalar(x: i32): boolean {
+  const t = recNodeTy(x)
+  return tyScalarBasePrim(t) != null || tyIsFuncArena(t)
+}
+
+// Whether something else can hold the value `x`, or a record in it, of the function `within`
+// names last: not a literal of unheld parts, an unheld call or an unheld local.
+function recValueHeld(x: i32, within: i32[]): boolean {
+  const leaves: i32[] = []
+  tailValueLeaves(x, leaves)
+  for v in leaves {
+    const n = nodeAt(v)
+    const parts = if n is ObjLit { n.objFields } else if n is ArrayLit { n.arrElems } else { null }
+    if parts != null {
+      for p in parts {
+        const f = nodeAt(p)
+        const e = if f is FieldInit { f.fiValue } else { p }
+        if recValueHeld(e, within) { return true }
+      }
+    } else if !recIsScalar(v)
+      && (if n is Call { recCallHeld(v, within) } else { recLocalHeld(v, within) }) {
+      return true
+    }
+  }
+  return leaves.length == 0
+}
+
+// `recValueHeld` of the read `at` of a name: held unless it is a local of the asked function
+// with one unheld value, read here once, that no other use keeps.
+function recLocalHeld(at: i32, within: i32[]): boolean {
+  const d = if nodeAt(at) is Ident { identDeclOf(at) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  return !(dn is LetDecl)
+    || !i32ListHas(within, cwEnclosingFnOf(d))
+    || cwUseCaptures(at)
+    || !recReturns(at) && !cwRunsOncePerBind(at, d)
+    || recValueHeld(dn.letInit, within)
+    || recUsesKeep(d, at, within)
+}
+
+// Whether a use of the local or parameter `d` may keep its record or change which it names. The
+// read `at` is not asked, nor are other returns where it is a return or -1.
+function recUsesKeep(d: i32, at: i32, within: i32[]): boolean {
+  const ends = at < 0 || recReturns(at)
+  const ow = cwOccWalk(d)
+  while cwOccNext(ow) {
+    const u = cwIxNode[ow.row]
+    const a = nodeAt(u)
+    if cwIxKind[ow.row] == CW_OCC_ASG {
+      if !(a is BinExpr)
+        || nodeAt(parenPeelIx(a.binLeft)) is Ident
+        || !recIsScalar(a.binRight) {
+        return true
+      }
+    } else if cwIxKind[ow.row] == CW_OCC_USE
+      && u != at
+      && (cwUseCaptures(u) || !(ends && recReturns(u)) && recReadKeeps(u, within)) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether `x` is what its function returns.
+function recReturns(x: i32): boolean {
+  const k = if cwIxReadCovered(x) { cwIxUpKind[x] } else { -1 }
+  return k == CW_UP_RET || k == CW_UP_TAIL
+}
+
+// Whether the consumer of `x`, a name or a place in it, may keep a record: not a comparison, a
+// scalar read, or a push of unheld values.
+function recReadKeeps(x: i32, within: i32[]): boolean {
+  const k = if cwIxReadCovered(x) { cwIxUpKind[x] } else { -1 }
+  if k != CW_UP_OBJ { return k != CW_UP_CMP && k != CW_UP_IS }
+  const m = cwIxUp[x]
+  const n = nodeAt(m)
+  const s = recNodeTy(x)
+  const isList = s >= 0 && tyAt(s) is TyArray
+  const name = if n is Member { n.memProp } else { "" }
+  if isList && name == "push" && cwIxUpKind[m] == CW_UP_CALLEE {
+    const c = nodeAt(cwIxUp[m])
+    return !(c is Call)
+      || cwCalleeDeclOf(c.callFn) >= 0
+      || c.callArgs.length != 1
+      || recValueHeld(c.callArgs[0], within)
+  }
+  const place = if isList { n is Index || name == "length" } else { tyFieldTyOf(s, name) >= 0 }
+  return !place || !recIsScalar(m) && recReadKeeps(m, within)
 }
