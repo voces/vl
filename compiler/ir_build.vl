@@ -73,6 +73,7 @@ import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
+  EqMode,
   eqNamesSame,
   eqRepClaimed,
   eqRepKind,
@@ -383,6 +384,7 @@ import {
   shapeTyTestAt,
   spreadArgOf,
   stmtAlwaysExits,
+  tailValueLeaves,
   walkLeadAt,
 } from "./ast"
 import {
@@ -14839,12 +14841,15 @@ function valEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
       rep,
     )
   }
-  if !eqRepValClaimed(lr, rr) && !eqRepClaimed(lr, rr) {
+  const lit = litOpnd(n.binLeft) || litOpnd(n.binRight)
+  const mode: EqMode = if lit { "literal" } else { "value" }
+  const held = eqRepValClaimed(lr, rr, mode) || eqRepClaimed(lr, rr, mode)
+  if !held {
     return irBMiss("compare of " + repWhat(lr) + " and " + repWhat(rr))
   }
   return irBLetTemp(
     b,
-    { veL: l, veR: r, veLRep: lr, veRRep: rr, veAt: ix },
+    { veL: l, veR: r, veLRep: lr, veRRep: rr, veLit: lit, veAt: ix },
     ix,
     rep,
   )
@@ -14882,13 +14887,34 @@ function unionEqSide(b: i32[], ix: i32): Opnd {
   return irBExpr(b, ix)
 }
 
+// Whether compare operand `ix` holds a record that is a literal: itself, a tail of a value `if`,
+// `match` or `??`, or an element of a list literal. A record read from a name keeps its own shape.
+function litOpnd(ix: i32): boolean {
+  const leaves: i32[] = []
+  tailValueLeaves(ix, leaves)
+  for l in leaves {
+    const x = if l >= 0 { nodeAt(unwrapParen(l)) } else { null }
+    if x is ArrayLit {
+      for e in x.arrElems {
+        if litOpnd(e) { return true }
+      }
+    }
+    if x is ObjLit { return true }
+    if x is BinExpr
+      && x.binOp == "??"
+      && (litOpnd(x.binLeft) || litOpnd(x.binRight)) {
+      return true
+    }
+  }
+  return false
+}
+
 // The rep operand `o`, built from `ix`, is compared at: its checked type's where that is a record of
 // another shape on the heap `o` is held at, since a variable may be held at a twin of its row; else
 // its own, which a literal is always built at.
 function eqOpndRep(o: Opnd, ix: i32): i32 {
   const at = irBOpRep(o)
-  const x = nodeAt(unwrapParen(ix))
-  if x is ObjLit || x is ArrayLit { return at }
+  if litOpnd(ix) { return at }
   const t = nodeTyAt(ix, ibFnIx)
   const own = if t >= 0 && !irTyOpen(t) { repNodeOfTy(t) } else { -1 }
   const ra = eqRepRec(at)
@@ -18699,6 +18725,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       && (eqRepUnionClaimed(
         repNodeOfTy(exprTyOf(n.binLeft)),
         repNodeOfTy(exprTyOf(n.binRight)),
+        "value",
       )
         || unionSideOf(n.binLeft)
         || unionSideOf(n.binRight))

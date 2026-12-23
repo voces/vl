@@ -33,18 +33,13 @@ function.
 
 ## How it works
 
-**The checker's producer.** `check_operators.vl:eqApart` decides whether a pair is admitted. A
-bare number literal on either side takes the other side's type first ([T2](../spec/types.md#t2)),
-and a list or record literal whose every leaf is a literal is delivered at the other operand's type
+**The checker's producer.** `check_operators.vl:eqApart` decides whether a pair is admitted. A bare
+number literal on either side takes the other side's type first ([T2](../spec/types.md#t2)), and a
+list or record literal whose every leaf is a literal is delivered at the other operand's type
 (`eqLitConst`, `eqLitDeliver`), so `[x] == [3]` with `x: i64` compares two `i64[]`; parentheses
-around it take its type (`tailParensSync`). A literal holding a name is delivered too, by the same
-one function (`eqLitDeliver`), where no named value is converted (`eqLitAt`): a scalar shares a
-value with the field, a record or list is of the field's own shape. A literal already of the other
-side's shape has nothing to take, so a body used at several instances records none of them. An `if`,
-`match` or `??` it holds is seeded with the other side's type, as in a typed declaration, so a
-literal holding one is checked after a side holding none. A pair the relation refuses is reported
-once, with the message the same walk returns: the first number pair of two types and its path (`.f`,
-`[]`), with the `as` cast to write.
+around it take its type (`tailParensSync`). A pair the relation refuses is reported once, with the
+message the same walk returns: the first number pair of two types and its path (`.f`, `[]`), with
+the `as` cast to write.
 
 **Record pairs.** Two records of different field sets share no value, so `eqApart` refuses them
 wherever no other member pair overlaps, naming the fields that differ (`recEqOddMsg`). Two nullable
@@ -52,16 +47,22 @@ ones share only `null` and are refused too. Records of one field set whose field
 admitted, and the pair's `$eq` tells their shapes apart: `{f: i32}` and `{f: i32 | null}` are never
 equal, and `({x: i32} | null) == ({x: f64} | null)` is true only when both are `null`.
 
-**Same shape.** `tyShapeSame` compares two types as types: record fields by name, union members as
-a set, and a recursive pair met again inside itself as the same, so field order, member order, a
+**Same shape.** `tyShapeSame` compares two types as types: record fields by name, union members as a
+set, and a recursive pair met again inside itself as the same, so field order, member order, a
 second declaration and an unrolled recursion do not count. `eqShapeSame` asks it of the types two
 record reps stand for, whatever heap each is stored at, and a record with no rep is an internal
-error, never unequal. Its readers are the plan (`eqRecPlan`), the `$eq` body (`eqRecFnCode`), the row
-a record is read at (`eqRecRow`) and the operand's rep (`ir_build.vl:eqOpndRep`: a variable held at
-a twin row on one heap is compared at its checked type's rep; it goes when a variable is held at its
-own type's rep; a literal is always built at its own). A record or union field is comparable when what it holds is, so a map at any depth
-is refused (`isEquatable`), whatever the shapes. A key compare is the same `$eq` in key
-mode, so keys follow it. `is` does not ask it: a type test asks assignability.
+error, never unequal. `eqRecMeets` reads it for the plan (`eqRecPlan`), the `$eq` body
+(`eqRecFnCode`) and the row a record is read at (`eqRecRow`), and `ir_build.vl:eqOpndRep` for the
+operand's rep (a variable held at a twin row on one heap is compared at its checked type's rep; it
+goes when a variable is held at its own type's rep). A record or union field is comparable when what
+it holds is, so a map at any depth is refused (`isEquatable`), whatever the shapes. A key compare is
+the same `$eq` in key mode, so keys follow it. `is` does not ask it: a type test asks assignability.
+
+**A literal side.** A record literal has no declared shape, so a compare with one asks only that the
+two name the same fields and compares them pair by pair. `ir_build.vl:litOpnd` says whether an
+operand holds one, in the function's instance being built, and the whole compare then runs in the
+`literal` mode of `$eq` (`EqMode`), where `eqRecMeets` answers by field names instead of by shape. A
+list literal of named records is no such literal: those records keep their shapes.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 is a pair it does not read (Gaps). A
@@ -111,8 +112,9 @@ with its own model of the relation.
   string literal sets of one size (`{f: "a" | "b"}` beside `{f: "a" | "c"}`): the two are one rep on
   one heap. A record of the first number pair may be read at either type. Both gaps go when each
   shape has its own heap.
-- A literal holding a record of the field's shape stored apart (a string literal set in another
-  order) is refused, as a typed declaration refuses it. It goes when one shape is one storage.
+- `literal` mode covers all of the compare, so a named record of another shape held by a literal
+  (`w == { o: b }`) also compares field by field. It goes when the mode follows the literal's own
+  records alone.
 - A list whose element is a union of records (`(P | Q)[]`) compares inside a record but is refused as
   an operand (`eqCmpKindOfTy` answers no core for it). It goes when that answer asks the plan.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
