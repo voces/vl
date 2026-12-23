@@ -194,3 +194,17 @@ test("utf16 columns: a dependency's diagnostic converts against ITS text", { ski
     });
   }
 });
+
+test("utf16 columns: a second copy of a large text is read as fast as the first", { skip: ignore }, () => {
+  // Two reads of one file are two strings, which compare in full. Once per token, that is quadratic.
+  const checker = loadWasmChecker(SEED, log)!;
+  const row = "const total = first + second\n";
+  const copy = () => Buffer.from(row.repeat(20_000)).toString();
+  checker.tokens(copy());
+  checker.tokens("");
+  const from = performance.now();
+  checker.tokens(copy());
+  const took = performance.now() - from;
+  // About 30 ms, against 3 s when every token compares the copies.
+  eq(`read in ${took} ms, under a second`, took < 1000, true);
+});
