@@ -1931,11 +1931,6 @@ function elabTpDefaultsSet(d: i32, names: string[], t: i32) {
 // Each source declaration by its body, so an emitted rebuild finds the declaration it copies.
 let elabBodyDecl: {[i32]: i32} = Map()
 
-function elabBodyDeclNote(d: i32, body: i32) {
-  if body >= 0 { elabBodyDecl[body] = d }
-  return 0
-}
-
 // Notes each declaration by its body and the type parameters an inferred call that leaves them
 // unbound defaults (`elabTpDefaultsNote`). Only a body local can name such a parameter and it
 // holds no value of it, so no read tells.
@@ -1946,7 +1941,7 @@ function elabTpDefaultsPrime() {
   while d < P.nodes.length {
     const fn = nodeAt(d)
     if fn is FuncDecl {
-      elabBodyDeclNote(d, fn.fnBody)
+      if fn.fnBody >= 0 { elabBodyDecl[fn.fnBody] = d }
       elabTpDefaultsNote(d)
     }
     d = liveNodeNext(d + 1)
@@ -10213,6 +10208,71 @@ function elabArmHandsSet(a: i32, ad: i32): boolean {
     i = i + 1
   }
   return false
+}
+
+// Demands, at its arguments' closed types under instance `from` (-1 the root), the instance call
+// `c` of a function with no written type parameters reaches where no row keyed it; true when it
+// keyed the call. An unwritten list's default type closes no argument.
+function elabKeylessCallAt(c: i32, from: i32): boolean {
+  const cn = nodeAt(c)
+  if !(cn is Call) || elabCallInstFrom(c, from) >= 0 { return false }
+  const d = identFnDeclOf(parenPeelIx(cn.callFn))
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnTyParams.length > 0 || !monoIsGenericDecl(d) {
+    return false
+  }
+  const sig = nodeTyIxOf(d)
+  const st = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(st is TyFunc)
+    || st.fnParamTypes.length != cn.callArgs.length
+    || hasNamedArgs(cn.callArgNames) {
+    return false
+  }
+  const pTys: i32[] = []
+  for a, i in cn.callArgs {
+    const p = st.fnParamTypes[i]
+    const t = if !tyHasTyVar(p) { p } else { widenLitTy(elabTplTyAtIn(a, from)) }
+    if !elabTyClosed(t) || tyHasTyVar(t) || unwrittenMark(t) != "" {
+      return false
+    }
+    pTys.push(t)
+  }
+  const names: string[] = []
+  const tys: i32[] = []
+  if !elabParamsBind(d, pTys, -1, names, tys) { return false }
+  const k = elabDemandFrom(d, names, tys, pTys, -1, from, c)
+  if k < 0 { return false }
+  elabReachNote(from, k, c)
+  return elabCallInstFrom(c, from) >= 0
+}
+
+// Keys every call left without one, to a fixed point: a call's result closes when its callee is
+// checked, and may close another call's arguments.
+export function elabKeylessCalls() {
+  let grew = true
+  while grew {
+    grew = false
+    for c in elabCalls {
+      // A call in a generic body is keyed under that body's instances alone.
+      let e = elabEnclosingFn(c)
+      while e >= 0 && !monoIsGenericDecl(e) { e = elabEnclosingFn(e) }
+      if e < 0 && elabKeylessCallAt(c, -1) { grew = true }
+    }
+    let k = 0
+    while k < ekDecl.length {
+      const f = nodeAt(ekDecl[k])
+      const todo: i32[] = if f is FuncDecl { [f.fnBody] } else { [] }
+      while todo.length > 0 {
+        const x = todo.pop() ?? -1
+        if x < 0 || x >= P.nodes.length || elabShapeDeadAt(x, k) { continue }
+        if elabKeylessCallAt(x, k) { grew = true }
+        for y in nodeChildren(x) { todo.push(y) }
+      }
+      k = k + 1
+    }
+    if grew { elabSettle(0) }
+  }
+  return 0
 }
 
 // Runs the worklist from the generic pass's closed calls.
@@ -20713,15 +20773,10 @@ function elabKeyParamNodeTy(k: i32, p: i32, i: i32): i32 {
 function elabKeyGenericFnTy(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   if tyAt(t) is TyFunc { return true }
-  return (tyHasTyVar(t) || tyHoldsHole(t)) && elabKeyHeldGenericGo(t)
+  return (tyHasTyVar(t) || tyHoldsHole(t)) && elabKeyHeldGenericGoIn(t, [])
 }
 
-// Whether every open part of `t` sits beneath a function type, to depth 16.
-function elabKeyHeldGenericGo(t: i32): boolean {
-  const path: i32[] = []
-  return elabKeyHeldGenericGoIn(t, path)
-}
-
+// Whether every open part of `t` sits beneath a function type; `path` holds the types above it.
 function elabKeyHeldGenericGoIn(t: i32, path: i32[]): boolean {
   if tyPathCycles(t, path) { return false }
   const sub = tyPathWith(t, path)

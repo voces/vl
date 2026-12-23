@@ -262,15 +262,15 @@ define an instance.
   so its liveness is banked before the units run, and a call or name in it is neither checked nor
   instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
   the value keys and the per-call facts).
-- **A declared generic's call is pinned at its key.** Mono pins each type parameter of a call to
-  a declared generic at the closed binding of the callee key the call's own check recorded under
-  the caller's key (`elabCallInstFrom`), and each annotated parameter at its type at that key: the
-  key's storage entry `$rep.<i>` where it has one, else the annotation under the key's bindings
-  (`compiler/inst_key_bind.vl:instKeyParamTy`); a type parameter of an encloser that a binding or
-  annotation names is read at the caller's key. The argument's storage type the pin column carries
-  beside it is the reader's fact, read through the test the ladder shares (`monoArgPinTyAt`): it
-  decides the pin's kind and binds no type parameter. A call handed an argument built at another
-  record row returns at the instance's row.
+- **A call's closed types come from its key.** Mono pins each type parameter of a declared generic's
+  call at its binding in the callee key recorded under the caller's key (`elabCallInstFrom`), and
+  each parameter at its type at that key (`instKeyParamTy`, `elabCallHoleParamTy`): its `$rep.<i>`
+  storage entry where the key has one, else the annotation or hole under its bindings, an encloser's
+  read at the caller's key. A call left with no key, to a callee writing no type parameters, is
+  keyed once its positional arguments close (`elabKeylessCalls`), in a generic body under its
+  instances alone; never by an unwritten list's default. Where a function argument leaves a declared
+  generic's key undecided, the key or bind row gives the rest (`instKeyOrRowBindTy`) but one bound
+  at a function type or an unwritten list or copied from a parameter.
 - **A call's bind row binds a moved variable once.** Where an argument is built at another record
   row than its own type, the checker moves the variable it binds there. A declared type parameter
   binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
@@ -479,7 +479,8 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     `compiler/check_relate_core.vl:instAllocSlotFor` an allocation's slot, and
     `compiler/check_assignable.vl:instAllocSolvedNote` the entries a call's row bound.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: an instance's call rows, from the re-check at its key;
-    `compiler/inst_built_row.vl:instKeyAllocs` the copies each key takes in.
+    `compiler/inst_built_row.vl:instKeyAllocs` the copies each key takes in;
+    `compiler/emit_elab.vl:elabKeylessCalls` the key of a call that check left without one.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key.
   - `compiler/check_elab_cap.vl:adoptTyNote` and `litAdoptTyNote`: a literal's adopted width and
     shape; `compiler/check_elab_cap.vl:adoptEnterAt` the adoption terms at a key's entries.
@@ -510,7 +511,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, default, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -530,41 +531,38 @@ runs at another's binding.
 A caller instance shared by two declared types of one layout, calling one callee instance for
 both, so that callee's per-type pick runs at the wrong type.
 
-A reader of a node's type at an instance getting the template's open type, another instance's
-type, or a join over every instance; a delivery or result position read at the frame's binding of
-a variable its call instantiates; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; a narrowed read
-at an instance typed at the narrowing of the template's open storage where the instance's closed
-storage narrows otherwise; a node derived
-from a storage-keyed parameter typed at its declared type while its operand is built at the
-storage; a node's type at an instance whose evaluation re-enters itself through the delivery
-plan; a call or function value in an arm a type test never takes at a key, checked or instanced at
-that key; and, at an
-instance key, an instance holding a union two of whose members share a run-time representation; and a
-decision about which arms run that the template derived from a binding narrowing an instance
-keeps only as a path fact; a declared union, or a join of runtime values, read at an
-instance as the numeric or structural join of its substituted members; a lambda an instance
-hands back, called or handed on, typed at the template's or another instance's signature; a call
-read at its template's closed result where the instance it reaches is built to return another
-type; a container a callee allocates, read through a caller, or through a function value its
-frame holds, at the template's type or at another call's solution, or defaulted before the
+A reader of a node's type at an instance getting the template's open type, another instance's type,
+or a join over every instance; a delivery or result position read at the frame's binding of a
+variable its call instantiates; and a template node whose type a parameter decides recorded at a
+default that substitution cannot correct, such as a literal operand's width; a narrowed read at an
+instance typed at the narrowing of the template's open storage where the instance's closed storage
+narrows otherwise; a node derived from a storage-keyed parameter typed at its declared type while
+its operand is built at the storage; a node's type at an instance whose evaluation re-enters itself
+through the delivery plan; a call or function value in an arm a type test never takes at a key,
+checked or instanced at that key; and, at an instance key, an instance holding a union two of whose
+members share a run-time representation; and a decision about which arms run that the template
+derived from a binding narrowing an instance keeps only as a path fact; a declared union, or a join
+of runtime values, read at an instance as the numeric or structural join of its substituted members;
+a lambda an instance hands back, called or handed on, typed at the template's or another instance's
+signature; a call read at its template's closed result where the instance it reaches is built to
+return another type; a container a callee allocates, read through a caller, or through a function
+value its frame holds, at the template's type or at another call's solution, or defaulted before the
 delivery of that function value that pins it, whatever holds the value (except a copy the call marks
-as having no one answer); a value boxed at an instance
-into a union other than the one its destination or join holds there; a literal built at the arm
-or destination the template's adoption chose where the instance's destination chooses another;
-a call reaching an
-instance whose body does not check at its key running an unnamed `unreachable` instead of
-stopping on a message naming the instance; and an instance's call keyed at a binding the body
-walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
-declaring frame's key; a nested declaration's free name typed at the encloser's view where the
-declaration sits, or at whichever key was walked first; and an arm's
-liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
-a test anywhere in it) and not from the condition's value; an instance handed a collection nothing
-wrote keyed as one handed a written collection of the default type, or the reverse, after a write
-to the binding itself, through a call's parameter or through what a literal, a `let` or a join
-holds; and a generic function value a call hands back typed at the call's binding of its maker's
-same-named parameter; and explicit type arguments read from a callee's spelling, bound in one of
-two orders a callee's functions declare, or dropped by a call path that binds none.
+as having no one answer); a value boxed at an instance into a union other than the one its
+destination or join holds there; a literal built at the arm or destination the template's adoption
+chose where the instance's destination chooses another; a call reaching an instance whose body does
+not check at its key running an unnamed `unreachable` instead of stopping on a message naming the
+instance; and an instance's call keyed at a binding the body walk's flow supplied, or at a binding
+declared outside the frame's units answered other than by its declaring frame's key; a nested
+declaration's free name typed at the encloser's view where the declaration sits, or at whichever key
+was walked first; and an arm's liveness at a key taken from a side effect of checking its condition
+(a diagnostic raised in it, or a test anywhere in it) and not from the condition's value; an
+instance handed a collection nothing wrote keyed as one handed a written collection of the default
+type, or the reverse, after a write to the binding itself, through a call's parameter or through
+what a literal, a `let` or a join holds; and a generic function value a call hands back typed at the
+call's binding of its maker's same-named parameter; and explicit type arguments read from a callee's
+spelling, bound in one of two orders a callee's functions declare, or dropped by a call path that
+binds none.
 
 An `is` test that the contents, fields or record arm decide at an instance, answered by its types
 there, or read through a check other than the one the template's chain mints for the same types.
@@ -572,19 +570,21 @@ there, or read through a check other than the one the template's chain mints for
 A test's `never` at an instance key answered one way by the arm's liveness and another by the
 emitter's rung, for any operand or pattern kind.
 
-A declared generic's instance pinned at a binding or parameter type other than the one its call's
-key gives under the caller's key, by inference from the arguments or from a type argument's
-spelling, an encloser's type parameter in a parameter's annotation included (except the calls
-the ladder keeps).
+An instance pinned at a binding or parameter type other than the one its call's key gives, by
+inference from the arguments or a type argument's spelling (except a function argument, gap below).
 
 ## Status
 
-Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and a
-test's check, a function value's instance and a callee's bundle parameter are decided in part
-outside the key at some sites. A list tested above a write that reaches it through a holder, a join
-or a function's result passes a test its type fails. A returned lambda first called with a written
-list, or a map entry a written map shares, fails an unwritten one a test it passes alone; an entry
-per instance removes both. A written list can fail a wider element's test its elements fit, and an
-unwritten one fails it where the arm reads the list. A write in an arm an earlier vacuous test
-skips fixes nothing, and a callback's arm cannot read a list that holds an unwritten one.
-Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
+Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
+from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter the call's
+row leaves unbound takes the default (`SolvedCall.defaulted`, `monoDefaultTyParamsOnlyGenFns`), the
+call refused where a function argument's result may bind it otherwise (`monoFnArgDeniesDefault`),
+until a call's row says how a function argument is held. The emitter's readers keep a co-producer
+(`elabEmitNodeTy`), and some tests' checks, function values' instances and callees' bundle
+parameters are partly decided outside the key. A list tested above a write that reaches it through a
+holder, a join or a function's result passes a test its type fails. A returned lambda first called
+with a written list, or a map entry a written map shares, fails an unwritten one a test it passes
+alone; an entry per instance removes both. A written list can fail a wider element's test its
+elements fit, and an unwritten one fails it where the arm reads the list. A write in an arm an
+earlier vacuous test skips fixes nothing, and a callback's arm cannot read a list that holds an
+unwritten one. Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
