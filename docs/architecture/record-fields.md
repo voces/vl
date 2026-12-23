@@ -33,7 +33,8 @@ other reps, is an internal error and never a module.
 
 A value read out of order. In a rewritten body every value that would wait on the wasm stack below
 another statement waits in a local (`irFieldsHeld`), so the added statements need no order of their
-own. A bare `null` can hold none, and is written at its use in no order with the others
+own. A typed `null` can hold none: a read it carries runs where it
+stands, and the `null` is written at its use in no order with the others
 (`compiler/ir_stackify.vl:skUnordered`).
 
 ## Relation to other pages
