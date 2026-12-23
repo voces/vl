@@ -265,8 +265,8 @@ it(
   },
 )
 
-// The rules read the closed sets, node fields and passes from `compiler/`, so a declaration that
-// goes missing there must stop self-lint by name, never leave a rule reading an empty table.
+// The rules read the closed sets, node fields and passes from `compiler/`. A declaration there
+// that no longer fits a table must stop self-lint by name, never leave a rule reading less.
 type FactFile = { name: string, src: string }
 const FACT_FILES: FactFile[] = [
   {
@@ -275,7 +275,7 @@ const FACT_FILES: FactFile[] = [
   },
   {
     name: "kinds.vl",
-    src: "export type Kind = \"a\" | \"b\" | \"c\"\nexport type Row = { rowKind: Kind }\n",
+    src: "export type Kind = \"ka\" | \"kb\" | \"kc\"\nexport type Row = { rowKind: Kind }\n",
   },
   {
     name: "check_hole_pins.vl",
@@ -287,31 +287,87 @@ const FACT_FILES: FactFile[] = [
   },
 ]
 
-it("kind-ladder: a table self-lint cannot read stops it by name", () => {
+// `file` rewritten to `src` in the tree above, and what self-lint's stop then says.
+type FactLoss = { file: string, src: string, says: string }
+const FACT_LOSSES: FactLoss[] = [
+  {
+    file: "ast.vl",
+    src: "",
+    says: "found no field of a `type Node",
+  },
+  {
+    file: "ast.vl",
+    src: "type FnA = { aBody: i32 }\ntype FnB = { bBody: i32 }\ntype Node = FnA | FnB | FnC\n",
+    says: "found no fields of `Node` variant `FnC`",
+  },
+  {
+    file: "kinds.vl",
+    src: "",
+    says: "found no set-typed record field",
+  },
+  {
+    file: "check_hole_pins.vl",
+    src: "",
+    says: "found no `HD_*` constants",
+  },
+  {
+    file: "emit_sections.vl",
+    src: "",
+    says: "found no `runEmitPass` dispatch",
+  },
+  {
+    file: "extra.vl",
+    src: "type Soft = \"ka\" | \"kb\"\ntype Mixed = Soft | \"kd\" | \"ke\"\n",
+    says: "compiler/extra.vl: `Mixed` is a union of literals",
+  },
+  {
+    file: "extra.vl",
+    src: "type Span = { bBody: i32 }\n",
+    says: "`Span` declares `bBody`, which is a `Node` variant's field",
+  },
+  {
+    file: "extra.vl",
+    src: "type Tag = \"ta\" | \"tb\" | \"tc\"\ntype Other = { rowKind: Tag }\n",
+    says: "`Row` declares `rowKind`, which is typed `Tag` elsewhere",
+  },
+]
+
+const FACT_LADDER = "function f(k: string): i32 {\n  if k == \"za\" { return 1 }\n  if k == \"zb\" { return 2 }\n  return -1\n}\nf(\"za\")\n"
+
+// The mini tree above in a fresh `dir`, with one file of it replaced or added.
+function factsRun(dir: string, file: string, src: string): string {
+  for f in FACT_FILES { writeIn(dir + "/compiler", f.name, f.src) }
+  writeIn(dir + "/compiler", "extra.vl", "")
+  writeIn(dir + "/compiler", file, src)
+  const r = selfLintProc(dir, ["compiler/x.vl"])
+  return "\{r.code} " + decodeUtf8Lossy(r.stdout)
+}
+
+it("kind-ladder: a declaration self-lint cannot read stops it by name", () => {
   const dir = scratchDir("kind-facts")
   makeDir(dir + "/compiler")
-  const run = (): string => {
-    const r = selfLintProc(dir, ["compiler/x.vl"])
-    return "\{r.code} " + decodeUtf8Lossy(r.stdout)
-  }
-  writeIn(dir, "compiler/x.vl", "export const x = 1\n")
-  for f in FACT_FILES { writeIn(dir + "/compiler", f.name, f.src) }
-  if run() != "0 []\n" { fail("the whole tree: want 0 [], got " + run()) }
-  const wants = [
-    "field of a `type Node = A | B | …` variant",
-    "set-typed record field",
-    "`HD_*` constants",
-    "`runEmitPass` dispatch",
-  ]
-  let i = 0
-  while i < FACT_FILES.length {
-    const f = FACT_FILES[i]
-    writeIn(dir + "/compiler", f.name, "export const gone = 1\n")
-    const got = run()
-    if !got.startsWith("2 self-lint: found no " + wants[i]) {
-      fail(f.name + " emptied: want a stop naming " + wants[i] + ", got " + got)
+  writeIn(dir, "compiler/x.vl", FACT_LADDER)
+  const whole = factsRun(dir, "extra.vl", "")
+  if whole != "0 []\n" { fail("the whole tree: want 0 [], got " + whole) }
+  for l in FACT_LOSSES {
+    const got = factsRun(dir, l.file, l.src)
+    if !got.startsWith("2 self-lint: " + l.says) {
+      fail("want a stop saying \{l.says}, got \{got}")
     }
-    writeIn(dir + "/compiler", f.name, f.src)
-    i = i + 1
   }
 })
+
+it(
+  "kind-ladder: a closed set new to compiler/ is graded with no list to edit",
+  () => {
+    const dir = scratchDir("kind-new-set")
+    makeDir(dir + "/compiler")
+    writeIn(dir, "compiler/x.vl", FACT_LADDER)
+    for head in ["export type Fresh = ", "type Fresh =\n  "] {
+      const got = factsRun(dir, "extra.vl", head + "\"za\" | \"zb\" | \"zc\"\n")
+      if !got.includes("tests 2 of 3 Fresh kinds") {
+        fail("\{head}: want the ladder graded over Fresh, got \{got}")
+      }
+    }
+  },
+)
