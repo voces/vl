@@ -102,6 +102,8 @@ run-time guard deciding by spelling what the checker resolved.
      itself only through one is typed as if it did not;
    - a record's lambda that calls a function above the record that reads it, neither with its
      result written, checks clean and is refused at emit;
+   - a local written between where a function is first named and where it is declared is copied at
+     the name (`compiler/emit_rewrite.vl:cboxByRef`);
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
