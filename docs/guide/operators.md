@@ -266,6 +266,27 @@ print(xs[1]) // prints 8
 
 There is no `&&=`, `||=` or `??=`.
 
+## Operators on your own types
+
+`function "+"(self: T, other: U): R` declares `+` for the type `T`. The name goes in double
+quotes, the first parameter is `self` with its type written, and it is the left operand. The
+operators you can declare are `+ - * / % ^ < <= > >=`, and `"[]"` and `"[]="` for reading and
+writing by index.
+
+```vl
+type V = { x: f64, y: f64 }
+function "+"(self: V, o: V): V { return { x: self.x + o.x, y: self.y + o.y } }
+function "*"(self: V, k: f64): V { return { x: self.x * k, y: self.y * k } }
+
+const p: V = { x: 1.0, y: 2.0 }
+print((p + p * 3.0).y) // prints 8
+```
+
+`k * p` with the number first is not covered by this declaration, because a number's operators
+are the language's own. `==` and `!=` cannot be declared: records compare by value already. An
+operator is found the way a method is ([methods](methods.md)), so one exported beside its type
+needs no import. The rules are [spec E17](../spec/expressions.md#e17).
+
 ## Casts
 
 `as`, `as?`, `as!` and `as%` convert between numeric types.
