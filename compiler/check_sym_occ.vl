@@ -6,6 +6,7 @@
 // `symOccReset` clears the rows per program; `symScopePush`, `symSpanPush` and
 // `symScopePop` follow the checker's scopes.
 
+import { nodeLastTok } from "./fmt_util"
 import {
   ArrayLit,
   AsExpr,
@@ -51,52 +52,159 @@ import {
   declNameTokOf,
   memberCallRungOf,
   nodeAt,
-  nodeToks,
+  nodeTokOf,
   tokCol,
   tokLine,
-  tokStreamLen,
 } from "./ast"
 import { memberDeclOf } from "./symbols"
 import { narDeclaredTy } from "./check_nar_store"
-import {
-  SYM_MEM_METHOD,
-  symBindKind,
-  symBindNode,
-  symBindRow,
-  symBindType,
-  symEnabled,
-  symMemCol,
-  symMemEndCol,
-  symMemLine,
-  symMemNode,
-  symMemRow,
-  symMemRowOfTok,
-  symMemTy,
-  symOccDecl,
-  symOccIsDecl,
-  symOccTok,
-  symOccTy,
-  symVisEC,
-  symVisEL,
-  symVisKind,
-  symVisName,
-  symVisNode,
-  symVisSC,
-  symVisSL,
-  symVisSeen,
-} from "./check_state"
+import { SYM_MEM_METHOD, symEnabled } from "./check_state"
 
-export let symDeclScope: {[string]: i32}[] = []
+// One identifier appearance. `tok` is its token and `decl` the binding it resolves to, named by
+// its declaring node. `ty` is the flow-narrowed type in force there, or -1 when the binding's
+// retained type is the answer: narrowing is flow-sensitive while `SymBind.ty` is one type per
+// binding. An ordinary use and a declaration store -1.
+export type SymOcc = { tok: i32, decl: i32, isDecl: boolean, ty: i32 }
+// A binding and its retained type. `kind` colours a semantic token: 0 = variable, 1 = parameter,
+// 2 = function. Types and properties are not recorded as bindings.
+export type SymBind = { node: i32, ty: i32, kind: i32 }
+// A member access (`o.x` / `o?.y`): its node, the resolved member type, and the property name's
+// span (1-based line, 0-based `[col, endCol)`). The node's anchor is the property token, so the
+// span pins the `.member` half rather than the receiver.
+export type SymMem = { node: i32, ty: i32, line: i32, col: i32, endCol: i32 }
+// A source span: 1-based lines, 0-based columns, both ends inclusive.
+export type SymSpan = { sl: i32, sc: i32, el: i32, ec: i32 }
+// A binding (`kind` as in `SymBind`) and the span of the lexical scope it is visible in.
+// Builtins, imports and types are the host's half, not recorded.
+export type SymVis = { name: string, node: i32, kind: i32, span: SymSpan }
+// One binding `symScopeAt` found visible: `raw` is the undemangled merge name and `tok` the
+// decl-name token, which is how the driver drops a dep module's bindings; `exact` holds the
+// binding's exact-constant fields (`cqConstFields`), "" for any other.
+export type SymScopeRow = {
+  name: string,
+  kind: i32,
+  ty: string,
+  raw: string,
+  tok: i32,
+  exact: string,
+}
+type SymIndex = {
+  occs: SymOcc[],
+  // Each recorded token's row in `occs`: the dedup guard and a token's occurrence are one probe.
+  occOfTok: {[i32]: i32},
+  binds: SymBind[],
+  // Each binding by its declaring node: a lookup and a re-record are one probe, not a scan of
+  // every binding (a whole graph records hundreds of thousands).
+  bindOf: {[i32]: SymBind},
+  mems: SymMem[],
+  // Each member by its node, so a re-check's overwrite is one probe, and its row in `mems` by its
+  // property-name token: a position query's token.
+  memOf: {[i32]: SymMem},
+  memOfTok: {[i32]: i32},
+  // The getter's `FuncDecl` per member node that reads one: go-to-definition's target.
+  getterOf: {[i32]: i32},
+  // Each record field declaration's name token, keyed to the `cUserTypes` key of the `type` that
+  // declares it: the field rung of hover's ladder answers that field's type.
+  fieldOwner: {[i32]: string},
+  vis: SymVis[],
+  visSeen: {[i32]: boolean},
+  // The bindings visible at the last `symScopeAt` position, one per name.
+  scope: SymScopeRow[],
+  // The occurrences of the binding under one cursor, in occurrence order: the k-th result is an
+  // array read, and a query at another cursor refills.
+  refs: i32[],
+  refLine: i32,
+  refCol: i32,
+  // The open scopes, innermost last: each maps a name to its declaring node, in lockstep with
+  // `T.frames`, so a use resolves to the binding the checker did.
+  decls: {[string]: i32}[],
+  // The open scopes' spans, in lockstep with `decls` when symbols are collected; a
+  // narrowing-only scope pushes a full-file sentinel.
+  spans: SymSpan[],
+  // Uses whose name has no recorded binding where they stand: a read of a module binding declared
+  // below it. `symFlushPending` resolves them against the module frame after the walk.
+  pend: { node: i32, name: string }[],
+  // The method calls `r.f(…)` this check typed, each once, for `symFlushMethodCalls`.
+  calls: i32[],
+  callSeen: {[i32]: boolean},
+}
+function newSymIndex(): SymIndex {
+  return {
+    occs: [],
+    occOfTok: Map(),
+    binds: [],
+    bindOf: Map(),
+    mems: [],
+    memOf: Map(),
+    memOfTok: Map(),
+    getterOf: Map(),
+    fieldOwner: Map(),
+    vis: [],
+    visSeen: Map(),
+    scope: [],
+    refs: [],
+    refLine: -1,
+    refCol: -1,
+    decls: [],
+    spans: [],
+    pend: [],
+    calls: [],
+    callSeen: Map(),
+  }
+}
+// This check's symbols, replaced whole by `symOccReset`.
+let sx: SymIndex = newSymIndex()
 
-// The open-scope span stack, pushed and popped in lockstep with `symDeclScope`: the top is
-// the span of the scope a `symDecl` binds into, and a narrowing-only scope pushes a
-// full-file sentinel. `SCOPE_EOF` is past any real source line, so the global scope holds
-// every in-file position while staying the loosest, and an inner scope always shadows it.
+// `SCOPE_EOF` is past any real source line, so the global scope holds every in-file position
+// while staying the loosest, and an inner scope always shadows it.
 export const SCOPE_EOF = 1000000000
-export let scopeSL: i32[] = []
-export let scopeSC: i32[] = []
-export let scopeEL: i32[] = []
-export let scopeEC: i32[] = []
+
+// The recorded rows, in source-walk order.
+export function symOccs(): SymOcc[] { return sx.occs }
+export function symBinds(): SymBind[] { return sx.binds }
+export function symMems(): SymMem[] { return sx.mems }
+export function symVisRows(): SymVis[] { return sx.vis }
+export function symScopeRows(): SymScopeRow[] { return sx.scope }
+export function symScopeRowsSet(rows: SymScopeRow[]) {
+  sx.scope = rows
+  return rows.length
+}
+
+// The retained type and kind of the binding `declNode`, or null when it is not recorded.
+export function symBindOf(declNode: i32): SymBind | null {
+  return sx.bindOf[declNode]
+}
+// The row in `symMems` of the member access whose property name is token `tk`, or -1.
+export function symMemOfTok(tk: i32): i32 { return sx.memOfTok[tk] ?? -1 }
+// The getter declaration member access `ix` reads, or -1.
+export function symGetterOf(ix: i32): i32 { return sx.getterOf[ix] ?? -1 }
+export function symGetterNote(ix: i32, decl: i32) {
+  if !sx.getterOf.has(ix) { sx.getterOf[ix] = decl }
+  return 0
+}
+export function symFieldOwnerAt(tok: i32): string {
+  return sx.fieldOwner[tok] ?? ""
+}
+export function symFieldOwnerNote(tok: i32, key: string) {
+  sx.fieldOwner[tok] = key
+  return 0
+}
+export function symPendCount(): i32 { return sx.pend.length }
+// The declaring node module binding `name` has so far, or -1.
+export function symModuleDecl(name: string): i32 {
+  return sx.decls[0][name] ?? -1
+}
+
+// The filled references of the binding under (line, col), or null when another cursor's stand.
+export function symRefsHeld(line: i32, col: i32): i32[] | null {
+  return if sx.refLine == line && sx.refCol == col { sx.refs } else { null }
+}
+export function symRefsHold(line: i32, col: i32, refs: i32[]): i32[] {
+  sx.refLine = line
+  sx.refCol = col
+  sx.refs = refs
+  return refs
+}
 
 // The first token of the generated walkers, or -1 before the driver appends them. The walker
 // fragment is parsed onto the end of the token stream, so one comparison separates a finding
@@ -117,16 +225,15 @@ export function jwTokIsGenerated(tok: i32): boolean {
 // it after the scope closed. The last write for a node wins — a re-check during demand-inference
 // overwrites with the resolved type.
 export function symRetainType(declNode: i32, ty: i32, kind: i32) {
-  const row = symBindRow[declNode] ?? -1
-  if row >= 0 {
-    symBindType[row] = ty
-    symBindKind[row] = kind
+  const was = sx.bindOf[declNode]
+  if was != null {
+    was.ty = ty
+    was.kind = kind
     return 0
   }
-  symBindRow[declNode] = symBindNode.length
-  symBindNode.push(declNode)
-  symBindType.push(ty)
-  symBindKind.push(kind)
+  const b: SymBind = { node: declNode, ty: ty, kind: kind }
+  sx.bindOf[declNode] = b
+  sx.binds.push(b)
   return 0
 }
 
@@ -136,31 +243,20 @@ export function symRetainType(declNode: i32, ty: i32, kind: i32) {
 export function symDeclTok(declNode: i32) {
   const named = declNameTokOf(declNode)
   if named >= 0 { return named }
-  if declNode >= 0 && declNode < nodeToks.length { return nodeToks[declNode] }
-  return -1
+  return nodeTokOf(declNode)
 }
 
-// Stamp a binding's visibility scope for the position query, from open-scope span `spanIx`, a
-// `scope*` stack index; skipped when the index is out of range. The first stamp per binding wins,
+// Stamp a binding's visibility scope for the position query, from the span of the open scope `out`
+// levels from the innermost; skipped when there is none. The first stamp per binding wins,
 // so a demand-inference re-entry — which runs the body from an artificially deep stack — cannot
 // clobber a top-level function's correct global span.
-export function symStampVis(
-  name: string,
-  declNode: i32,
-  kind: i32,
-  spanIx: i32,
-) {
-  if spanIx < 0 || spanIx >= scopeSL.length { return 0 }
+export function symStampVis(name: string, declNode: i32, kind: i32, out: i32) {
+  const at = sx.spans.length - 1 - out
+  if at < 0 { return 0 }
   if jwTokIsGenerated(symDeclTok(declNode)) { return 0 }
-  if symVisSeen.has(declNode) { return 0 }
-  symVisSeen[declNode] = true
-  symVisName.push(name)
-  symVisNode.push(declNode)
-  symVisKind.push(kind)
-  symVisSL.push(scopeSL[spanIx])
-  symVisSC.push(scopeSC[spanIx])
-  symVisEL.push(scopeEL[spanIx])
-  symVisEC.push(scopeEC[spanIx])
+  if sx.visSeen.has(declNode) { return 0 }
+  sx.visSeen[declNode] = true
+  sx.vis.push({ name: name, node: declNode, kind: kind, span: sx.spans[at] })
   return 0
 }
 
@@ -169,51 +265,40 @@ export function symStampVis(
 // `nameTok` its identifier token, from the parser's `declNameTok` side table, falling back to the
 // node anchor when unset.
 export function symDecl(name: string, declNode: i32, ty: i32, kind: i32) {
-  if symDeclScope.length > 0 {
-    const top = symDeclScope.length - 1
-    symDeclScope[top][name] = declNode
+  if sx.decls.length > 0 {
+    const top = sx.decls.length - 1
+    sx.decls[top][name] = declNode
   }
   if symEnabled == 0 { return 0 }
   if symNameIsMinted(name) { return 0 }
   symRetainType(declNode, ty, kind)
   // Visibility for completion: a binding is visible across its own innermost scope. Stamped
   // before the occurrence dedup so a demand-inference re-check refreshes the span.
-  symStampVis(name, declNode, kind, scopeSL.length - 1)
+  symStampVis(name, declNode, kind, 0)
   return symOccPushDecl(declNode)
 }
 
 // Record the declaration occurrence of `declNode`, once per source token: a function body
 // re-checked during demand-inference would otherwise stamp the same identifier twice. A
 // declaration is never narrowed — it is the binding, and its type is the one `symRetainType`
-// just banked. See `symOccTy` in `check_state`.
+// just banked.
 function symOccPushDecl(declNode: i32) {
   const tok = symDeclTok(declNode)
   if symOccSkipTok(tok) { return 0 }
-  symOccTok.push(tok)
-  symOccRecordTok(tok)
-  symOccDecl.push(declNode)
-  symOccIsDecl.push(1)
-  symOccTy.push(-1)
-  return 0
+  return symOccPush({ tok: tok, decl: declNode, isDecl: true, ty: -1 })
 }
 
-// Each recorded token's occurrence row, mirroring `symOccTok`: the dedup guard and a token's
-// occurrence are one probe, not a scan of every prior occurrence. Reset with `symOccTok` (the
-// check preamble) and written at every occurrence append (`symOccRecordTok`).
-let symOccRowOfTok: {[i32]: i32} = Map()
-
-// Record token `tok` as the newest occurrence row (follows a `symOccTok.push(tok)`).
-// Negative tokens are never deduped, matching `symOccHasTok`, so they are skipped.
-function symOccRecordTok(tok: i32) {
-  if tok < 0 { return 0 }
-  symOccRowOfTok[tok] = symOccTok.length - 1
+// Negative tokens are never deduped, matching `symOccHasTok`, so they get no token row.
+function symOccPush(o: SymOcc) {
+  if o.tok >= 0 { sx.occOfTok[o.tok] = sx.occs.length }
+  sx.occs.push(o)
   return 0
 }
 
 // The occurrence row recorded at token `tok`, or -1: at most one, since recording dedups by token.
 export function symOccOfTok(tok: i32): i32 {
   if tok < 0 { return -1 }
-  return symOccRowOfTok[tok] ?? -1
+  return sx.occOfTok[tok] ?? -1
 }
 
 // Whether an occurrence at token `tok` must NOT be recorded: it is already recorded (the dedup),
@@ -226,14 +311,7 @@ function symOccSkipTok(tok: i32) {
 }
 
 // Whether an occurrence at token `tok` is already recorded (the dedup guard).
-// O(1) via `symOccRowOfTok`, kept in sync with `symOccTok` at every append/reset.
-function symOccHasTok(tok: i32) {
-  if tok < 0 { return false }
-  // A member-call cannot be a bare tail expression (the emitter rejects it as a
-  // statement) — bind the `.has` result first (see `sliceNode` in format.vl).
-  const present = symOccRowOfTok.has(tok)
-  return present
-}
+function symOccHasTok(tok: i32) { return tok >= 0 && sx.occOfTok.has(tok) }
 
 // Like `symDecl`, but binds into the enclosing decl scope, one level out from the innermost. A
 // function name lives in the scope surrounding its body, yet its body scope is already pushed when
@@ -245,20 +323,15 @@ export function symDeclInOuter(
   ty: i32,
   kind: i32,
 ) {
-  const outer = symDeclScope.length - 2
-  if outer >= 0 {
-    symDeclScope[outer][name] = declNode
-  } else if symDeclScope.length > 0 {
-    symDeclScope[symDeclScope.length - 1][name] = declNode
-  }
+  const outer = sx.decls.length - 2
+  if outer >= 0 { sx.decls[outer][name] = declNode }
+  else if sx.decls.length > 0 { sx.decls[sx.decls.length - 1][name] = declNode }
   if symEnabled == 0 { return 0 }
   symRetainType(declNode, ty, kind)
   // A function name is visible in the enclosing scope, where it binds, not its body — the
   // decl-scope frame is one out, so its span is one below the top. Stamped before the occurrence
   // dedup, as in `symDecl`.
-  let outerSpan = scopeSL.length - 2
-  if outerSpan < 0 { outerSpan = scopeSL.length - 1 }
-  symStampVis(name, declNode, kind, outerSpan)
+  symStampVis(name, declNode, kind, if sx.spans.length > 1 { 1 } else { 0 })
   return symOccPushDecl(declNode)
 }
 
@@ -266,9 +339,9 @@ export function symDeclInOuter(
 // (innermost first — mirrors `lookup`), or `-1` if it is not a tracked binding
 // (a builtin/intrinsic, or an import seeded with no decl node).
 export function symResolve(name: string) {
-  let i = symDeclScope.length - 1
+  let i = sx.decls.length - 1
   while i >= 0 {
-    if symDeclScope[i].has(name) { return symDeclScope[i][name] ?? (-1) }
+    if sx.decls[i].has(name) { return sx.decls[i][name] ?? (-1) }
     i = i - 1
   }
   return -1
@@ -282,47 +355,35 @@ export function symNameIsMinted(name: string) {
 
 // Record a use occurrence of the identifier node `useNode`, whose anchor token is the identifier.
 // It resolves through the decl-scope chain, and a name with no tracked binding records nothing.
-// `curTy` is retained per occurrence (`symOccTy`) so a position query can render the narrowed type
+// `curTy` is retained per occurrence (`SymOcc.ty`) so a position query can render the narrowed type
 // — only under a live narrowing shadow, so an un-narrowed use stores -1 and hovers as its final type.
 export function symUse(useNode: i32, name: string, curTy: i32) {
   if symEnabled == 0 { return 0 }
   if symNameIsMinted(name) { return 0 }
   const decl = symResolve(name)
   if decl < 0 {
-    symPendNode.push(useNode)
-    symPendName.push(name)
+    sx.pend.push({ node: useNode, name: name })
     return 0
   }
   return symUseDecl(useNode, curTy, decl)
 }
 
-// Uses whose name has no recorded binding where they stand: a read of a module binding declared
-// below it. `symFlushPending` resolves them against the module frame after the walk.
-export let symPendNode: i32[] = []
-export let symPendName: string[] = []
-
+// Resolve the uses waiting for a module binding declared below them.
 export function symFlushPending() {
-  if symEnabled == 0 || symDeclScope.length == 0 { return 0 }
-  let i = 0
-  while i < symPendNode.length {
-    const decl = symDeclScope[0][symPendName[i]] ?? -1
-    if decl >= 0 { symUseDecl(symPendNode[i], -1, decl) }
-    i = i + 1
+  if symEnabled == 0 || sx.decls.length == 0 { return 0 }
+  for p in sx.pend {
+    const decl = symModuleDecl(p.name)
+    if decl >= 0 { symUseDecl(p.node, -1, decl) }
   }
-  symPendNode = []
-  symPendName = []
+  sx.pend = []
   return 0
 }
 
-// The method calls `r.f(…)` this check typed, each once, for `symFlushMethodCalls`.
-let symMethodCall: i32[] = []
-let symMethodCallSeen: {[i32]: boolean} = Map()
-
 // Note method call `ix` for `symFlushMethodCalls`.
 export function symMethodCallNote(ix: i32) {
-  if symEnabled == 0 || ix < 0 || symMethodCallSeen.has(ix) { return 0 }
-  symMethodCallSeen[ix] = true
-  symMethodCall.push(ix)
+  if symEnabled == 0 || ix < 0 || sx.callSeen.has(ix) { return 0 }
+  sx.callSeen[ix] = true
+  sx.calls.push(ix)
   return 0
 }
 
@@ -331,9 +392,7 @@ export function symMethodCallNote(ix: i32) {
 // key: with an overload set two calls spelled `f` name different declarations.
 export function symFlushMethodCalls() {
   if symEnabled == 0 { return 0 }
-  let k = 0
-  while k < symMethodCall.length {
-    const ix = symMethodCall[k]
+  for ix in sx.calls {
     const n = nodeAt(ix)
     if n is Call {
       const f = n.callFn
@@ -345,25 +404,34 @@ export function symFlushMethodCalls() {
         }
       }
     }
-    k = k + 1
   }
   return 0
 }
 
 // Record the use `useNode` of `name` as an occurrence of the binding declared at `decl`.
 export function symUseDecl(useNode: i32, curTy: i32, decl: i32) {
-  let tok = -1
-  if useNode >= 0 && useNode < nodeToks.length { tok = nodeToks[useNode] }
+  const tok = nodeTokOf(useNode)
   if symOccSkipTok(tok) { return 0 }
-  symOccTok.push(tok)
-  symOccRecordTok(tok)
-  symOccDecl.push(decl)
-  symOccIsDecl.push(0)
   let occTy = -1
   if curTy >= 0 {
     if narDeclaredTy(decl, -1) >= 0 { occTy = curTy }
   }
-  symOccTy.push(occTy)
+  return symOccPush({ tok: tok, decl: decl, isDecl: false, ty: occTy })
+}
+
+// Append member access `ix` at property token `tk`, whose name is `pl` characters long.
+function symMemPush(ix: i32, ty: i32, tk: i32, pl: i32) {
+  const c = tokCol(tk)
+  const m: SymMem = {
+    node: ix,
+    ty: ty,
+    line: tokLine(tk),
+    col: c,
+    endCol: c + pl,
+  }
+  sx.memOf[ix] = m
+  sx.memOfTok[tk] = sx.mems.length
+  sx.mems.push(m)
   return 0
 }
 
@@ -374,12 +442,10 @@ export function symUseDecl(useNode: i32, curTy: i32, decl: i32) {
 export function symMem(ix: i32, ty: i32) {
   if symEnabled == 0 { return ty }
   if ty < 0 { return ty }
-  if ix < 0 || ix >= nodeToks.length { return ty }
-  const tk = nodeToks[ix]
-  if tk < 0 || tk >= tokStreamLen() { return ty }
+  const tk = nodeLastTok(ix)
+  if tk < 0 { return ty }
   // Generated walker code, on the same rule as `symOccSkipTok`.
   if jwTokIsGenerated(tk) { return ty }
-  const t = tk
   // Property-name length, to bound the span the cursor must fall within.
   let pl = 0
   const nd = nodeAt(ix)
@@ -393,18 +459,12 @@ export function symMem(ix: i32, ty: i32) {
     // any other node has no property name to span
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
-  const row = symMemRow[ix] ?? -1
-  if row >= 0 {
-    symMemTy[row] = ty
+  const was = sx.memOf[ix]
+  if was != null {
+    was.ty = ty
     return ty
   }
-  symMemRow[ix] = symMemNode.length
-  symMemRowOfTok[tk] = symMemNode.length
-  symMemNode.push(ix)
-  symMemTy.push(ty)
-  symMemLine.push(tokLine(t))
-  symMemCol.push(tokCol(t))
-  symMemEndCol.push(tokCol(t) + pl)
+  symMemPush(ix, ty, tk, pl)
   return ty
 }
 
@@ -414,12 +474,10 @@ export function symMem(ix: i32, ty: i32) {
 // `method`. A later `symMem` for the same node overwrites the type, so member hover still works.
 export function symMemMethod(ix: i32) {
   if symEnabled == 0 { return ix }
-  if ix < 0 || ix >= nodeToks.length { return ix }
-  const tk = nodeToks[ix]
-  if tk < 0 || tk >= tokStreamLen() { return ix }
+  const tk = nodeLastTok(ix)
+  if tk < 0 { return ix }
   // Generated walker code, on the same rule as `symOccSkipTok`.
   if jwTokIsGenerated(tk) { return ix }
-  const t = tk
   let pl = 0
   const nd = nodeAt(ix)
   match nd {
@@ -432,58 +490,34 @@ export function symMemMethod(ix: i32) {
     // any other node has no property name to span
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
-  if symMemRow.has(ix) { return ix }
-  symMemRow[ix] = symMemNode.length
-  symMemRowOfTok[tk] = symMemNode.length
-  symMemNode.push(ix)
-  symMemTy.push(SYM_MEM_METHOD)
-  symMemLine.push(tokLine(t))
-  symMemCol.push(tokCol(t))
-  symMemEndCol.push(tokCol(t) + pl)
+  if !sx.memOf.has(ix) { symMemPush(ix, SYM_MEM_METHOD, tk, pl) }
   return ix
 }
 
-// Clear the occurrence rows' sync set, the pending uses and both scope stacks, then open the
-// module scope: a decl-scope map always, and the full-file span when symbols are collected.
+// Clear every row and both scope stacks, then open the module scope: a decl-scope map always, and
+// the full-file span when symbols are collected.
 export function symOccReset() {
-  symMethodCall = []
-  symMethodCallSeen = Map()
-  symOccRowOfTok = Map()
-  symPendNode = []
-  symPendName = []
-  symDeclScope = []
-  scopeSL = []
-  scopeSC = []
-  scopeEL = []
-  scopeEC = []
-  symDeclScope.push(Map())
+  sx = newSymIndex()
+  sx.decls.push(Map())
   if symEnabled != 0 { symSpanPush(1, 0, SCOPE_EOF, 0) }
   return 0
 }
 
 // Open a scope's decl-scope map.
 export function symScopePush() {
-  symDeclScope.push(Map())
+  sx.decls.push(Map())
   return 0
 }
 
 // Push the open scope's span, from its first token's position to the end of its last.
 export function symSpanPush(startL: i32, startC: i32, endL: i32, endC: i32) {
-  scopeSL.push(startL)
-  scopeSC.push(startC)
-  scopeEL.push(endL)
-  scopeEC.push(endC)
+  sx.spans.push({ sl: startL, sc: startC, el: endL, ec: endC })
   return 0
 }
 
 // Close the innermost scope's decl-scope map and, when symbols are collected, its span.
 export function symScopePop() {
-  if symDeclScope.length > 0 { symDeclScope.pop() }
-  if symEnabled != 0 && scopeSL.length > 0 {
-    scopeSL.pop()
-    scopeSC.pop()
-    scopeEL.pop()
-    scopeEC.pop()
-  }
+  if sx.decls.length > 0 { sx.decls.pop() }
+  if symEnabled != 0 && sx.spans.length > 0 { sx.spans.pop() }
   return 0
 }

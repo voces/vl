@@ -29,6 +29,7 @@ import {
   StrLit,
   Unary,
   addNode,
+  adoptNodeTok,
   arenaSetNode,
   declHasExportKw,
   i32ToStr,
@@ -40,7 +41,6 @@ import {
   mkTypeRef,
   mkUnary,
   nodeAt,
-  nodeToks,
   setAnnTs,
   tailPushBlockTail,
   tailPushIfArms,
@@ -149,9 +149,15 @@ import {
   identDepthOf,
   identIntrShadowed,
 } from "./check_scopes"
-import { symEnabled, symOccTy } from "./check_state"
+import { symEnabled } from "./check_state"
 import { demangleName, isIdentCharAt } from "./check_suggest"
-import { symDeclScope, symPendNode, symUse, symUseDecl } from "./check_sym_occ"
+import {
+  symModuleDecl,
+  symOccs,
+  symPendCount,
+  symUse,
+  symUseDecl,
+} from "./check_sym_occ"
 import { flattenVariantsInto, nonNullTy, primNameOf } from "./tyquery"
 import {
   TY_F32,
@@ -1980,9 +1986,7 @@ export function joinTreeDistribute(ix: i32, memo: {[i32]: i32}): boolean {
   for l in leaves {
     // The tail's own record moves to a fresh slot, which the copy reads in the join's place.
     const moved = addNode(nodeAt(l))
-    if moved > 0 && moved < nodeToks.length && l < nodeToks.length {
-      nodeToks[moved] = nodeToks[l]
-    }
+    adoptNodeTok(moved, l)
     arenaSetNode(l, nodeAt(jtdCopy(ix, j, moved)))
     memo.delete(l)
     joinTreeDistribute(l, memo)
@@ -2127,9 +2131,7 @@ function jtdCopy(t: i32, from: i32, to: i32): i32 {
     const r = jtdCopy(e.binRight, from, to)
     out = mkBinary(e.binOp, l, r, e.pos)
   }
-  if out > 0 && out < nodeToks.length && t < nodeToks.length {
-    nodeToks[out] = nodeToks[t]
-  }
+  adoptNodeTok(out, t)
   return out
 }
 
@@ -2771,19 +2773,19 @@ export function argIsNullLit(ix: i32): boolean {
 export function lbiSymRead(ix: i32) {
   const nm = lbiInlinedName[ix] ?? ""
   if nm == "" { return 0 }
-  const o = symOccTy.length
-  const pend = symPendNode.length
-  if (lbiDefaultExpr[ix] ?? false) && symDeclScope.length > 0 {
+  const o = symOccs().length
+  const pend = symPendCount()
+  if lbiDefaultExpr[ix] ?? false {
     // A default's name is the module binding's, wherever the omitting call stands.
-    const d = symDeclScope[0][nm] ?? -1
+    const d = symModuleDecl(nm)
     if d >= 0 { symUseDecl(ix, -1, d) }
   } else {
     symUse(ix, nm, identTyOf(ix, nm))
   }
-  if symOccTy.length > o {
+  if symOccs().length > o {
     lbiOccIx.push(o)
     lbiOccNode.push(ix)
-  } else if symPendNode.length > pend {
+  } else if symPendCount() > pend {
     lbiOccIx.push(-1)
     lbiOccNode.push(ix)
   }
