@@ -222,11 +222,11 @@ define an instance.
   type has, and the written type where two arguments meet at one variable
   (`compiler/check_calls.vl:instRebindOpen`). An argument whose mark differs from its type
   parameter's binding is a `$rep.<i>` storage entry.
-- **A write in an instance reaches the bindings it writes through, at its key.** After a round, each
-  write an instance's check made, and each delivery at a parameter the checker itself typed, is
-  carried along the calls from callee key to caller key (`compiler/check_elab_cap.vl:instWritesTake`).
-  A new one runs the next round with that binding read as written at those keys and at no other
-  (a test that runs above the write: see [Status](#status)).
+- **A write in an instance reaches its bindings, at its key.** Each write an instance's check made,
+  and each delivery at a parameter the checker itself typed, is carried along the calls from callee
+  key to caller key (`compiler/check_elab_cap.vl:instWritesTake`). A new one runs another round with
+  that binding read as written there and, but for an empty literal nested in a body's literal, at
+  no other key. A key no call is to takes a called key's writes.
 - **A lambda has an instance per frame that wrote it.** A call that reaches a lambda from another
   function's instance keys it under each frame traced to create the value, beside the caller's own
   key (`compiler/emit_elab.vl:elabLamMadeNote`, `compiler/inst_made.vl`).
@@ -584,7 +584,7 @@ the ladder keeps).
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and a
 test's check, a function value's instance and a callee's bundle parameter are decided in part
 outside the key at some sites. A map called through a returned lambda that a written map shares
-fails a test it passes alone; an entry per instance removes that. A written list can fail a wider
-element's test its elements fit, and an unwritten one fails it where the arm reads the list. A
-callback's arm cannot read a list that holds an unwritten one. Open defects: `grep -rl "^//
-Mechanism: inst$" tests/cases/known`.
+fails a test it passes alone. A written list can fail a wider element's test its elements fit, and
+an unwritten one fails it where the arm reads the list. A callback's arm cannot read a list that
+holds an unwritten one. An empty literal in a body's literal has one type for every call. Open
+defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
