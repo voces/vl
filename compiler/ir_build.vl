@@ -353,6 +353,7 @@ import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { cloCopyHolds, cloCopyPlan, cloCopyReset } from "./ir_clo_copy"
 import { recValueOn, recValuePlan, recValueReset } from "./ir_rec_value"
+import { recWritesNote } from "./ir_rec_writes"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -1785,10 +1786,17 @@ export function irFlatPlan(nStarts: i32) {
 export function irRecValuePlan(exported: i32[], nStarts: i32) {
   const starts: IrFn[] = []
   for ks in startKept.values() { starts.push(ks.ksIr) }
+  const complete = preDecl.length == 0 && starts.length == nStarts
+  // A start body its claim builds again cannot be rewritten, yet what it writes counts. With one
+  // unseen, every record counts as written.
+  const seen = if complete { starts } else { startSeen.values() }
+  if recValueOn() && preDecl.length == 0 && seen.length == nStarts {
+    recWritesNote(preKept, seen, exported)
+  }
   recValuePlan(
     preKept,
     starts,
-    preDecl.length == 0 && starts.length == nStarts,
+    complete,
     exported,
     repNodeOfTy(TY_NEVER),
   )
@@ -2001,12 +2009,13 @@ let startSeen: {[i32]: IrFn} = Map()
 // FNREP R2a: builds start body `k` (the single start, or an init function's) before any claim, so
 // the one decision sees its places. A body that built clean, interning no rep and minting no global
 // or type, is kept for its claim and answers true; any other is left to its claim, which builds it
-// again.
+// again. `last`: no build but its claim's follows, so one that minted types is kept too.
 export function irPrebuildStart(
   order: i32[],
   orderGi: i32[],
   poolFill: boolean,
   k: i32,
+  last: boolean,
 ): boolean {
   declUnit = -1
   startPos = startPosOf(k)
@@ -2016,11 +2025,12 @@ export function irPrebuildStart(
   const tys = irTyCount()
   const built = buildStart(order, orderGi, poolFill)
   const ok = built == "" && emitSoftMsg == ""
-  // A build that minted a type may read a different type when built again after it.
+  // A build that minted a type may read a different type when built again after it. The `last` one is
+  // built after them all, as its claim would be: a closure's body mints its types on each.
   const keep = ok
     && repNodeGen() == gen
     && synthMintCount() == minted
-    && irTyCount() == tys
+    && (last || irTyCount() == tys)
   if ok {
     const rows = irRecSroa(ib, ibNoValue)
     for r in irStrViewSplit(ib) { rows.push(r) }

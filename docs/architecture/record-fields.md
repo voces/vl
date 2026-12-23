@@ -20,7 +20,8 @@ from the record, since telling takes a write, an identity compare or a host.
 
 A write the copy would miss. `compiler/ir_rec_writes.vl:recWritesNote` notes the two nodes that
 write a field and the calls of every body, and closes the writes over the calls: `recWrites`
-answers for a body and everything it may run. What may run a function no node names comes from
+answers for a body and everything it may run. The scan runs even where the plan cannot, since
+[`flat-lists`](flat-lists.md) asks it too, and before it has run every record counts as written. What may run a function no node names comes from
 `compiler/ir_effect.vl:irRhsEffect`, an exhaustive `match`, so a new kind must be classified. Only
 a record its one definition makes may be split where its heap is written, since no other name
 reaches it. A type and those it extends count as one heap, since a write through one reaches a
@@ -68,7 +69,8 @@ waits on the stack as in any other body.
 ## How it is checked
 
 - `tests/vl-opt/release_multivalue.test.vl` holds what the fixture programs print at `-O` and
-  `-O3`, and how many allocations are left.
+  `-O3`, and how many allocations are left. The `start-closure` ones have a closure at top level,
+  whose types each build of the start body mints again.
 - `tests/node/addr2line.ts` holds the line of a trap in a function that returns fields.
 
 ## Status and gaps
