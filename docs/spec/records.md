@@ -776,12 +776,12 @@ record ([T4.6](#t4-6)): it is shared, and a write that would store another layou
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
-that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union, a
-record into a narrower record or a union holding it, or a list into a `readonly`
-list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a number into its nullable, or a
-string, a map or any other list put into a union of other types, is refused, since a view never copies. Converting the
-list itself needs a copy, such as `.map`.
+that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union
+that stores it the same way, a record into a narrower record or a union holding it, or a list
+into a `readonly` list arm whose elements read as the arm's elements in place, the same element
+type included. A delivery that would store each element differently, such as a number into its
+nullable, or a string, a map or any other list put into a union of other types, is refused, since
+a view never copies. Converting the list itself needs a copy, such as `.map`.
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
@@ -1028,13 +1028,12 @@ print(s.length) // prints 1
 > Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
 > `length` takes no parentheses because it is O(1) and read-only.
 
-<a id="t7-5"></a>**T7.5** A map widens as a list does ([T6.2](#t6-2)): a mutable map never, a `readonly`
-map where its values read in place.
+<a id="t7-5"></a>**T7.5** A mutable map is never delivered to a map of another value type; a `readonly`
+map may be, where its values read in place, as for a list ([T6.2](#t6-2)).
 
-- **Mutable.** A `{[K]: S}` is not a `{[K]: T}` for any `S` other than `T`, whether or not anything
-  writes to it and whether or not the two values are stored alike. [T6.2](#t6-2)'s exception for a
-  narrower record holds for a map's values: the map is shared, and a write that would store another
-  layout is refused.
+- **Mutable.** This holds whether or not anything writes to the map and whether or not the two
+  values are stored alike. [T6.2](#t6-2)'s exception for a narrower record holds for a map's
+  values: the map is shared, and a write that would store another layout is refused.
 - **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
   write to the map shows in the view. It takes a `{[K]: S}` when each `S` reads as a `T` in place,
   refuses `m[k] = v`, `set`, `delete` and `clear`, and is never delivered to a mutable map.
@@ -1068,8 +1067,8 @@ const v: readonly {[string]: f64} = m
 print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 ```
 
-> Status: partial: refused though allowed: a value that reads in place but is stored differently (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, and most maps of a narrower record. Accepted though refused: a map keyed by a record at a narrower record key, while nothing writes it.
-
 > Why: One rule for lists and maps means a reader need not know how a value is stored to tell
 > whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
 > key's own type.
+
+> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, and a view made in a function literal or a default parameter. Accepted though refused, in some programs: a map an un-annotated function reads from a field, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.

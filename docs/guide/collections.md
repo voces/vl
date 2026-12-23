@@ -186,8 +186,9 @@ names["a"] = "Ada"
 print(filled(names)) // prints 1
 ```
 
-An `i32` is stored differently from an `i32 | null` or an `f64`, so a map of one is not viewed as
-a map of the other. Build the map at the wider type instead.
+An `i32` is stored differently from an `i32 | null`, so a map of one is not viewed as a map of the
+other. Build the map at the wider type instead. Viewing a map of `i32` as `f64`, as a list can be,
+is not built yet.
 
 ## Spread and rest parameters
 

@@ -353,8 +353,8 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 > computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
 > refuses the whole operator.
 
-<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a
-map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
+<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a map,
+a set, a function value, or a nullable of one; on a scalar or a `string` they are a check error
 pointing at `==`. `==` on two function values is refused, pointing at `===`
 ([functions.md §T8.4](functions.md#t8-4)). A list, map or set delivered as `readonly` is a view of it,
 not a copy ([records.md §T6.2](records.md#t6-2), [§T7.5](records.md#t7-5)), so the view is `===` to

@@ -765,7 +765,6 @@ import {
   tyHoldsHole,
   tyIsListTy,
   tyLitSetMemberLexes,
-  tyMapValOf,
 } from "./tyquery"
 
 // The type a container infers its element from for the read `ix` typed `ty`: a read narrowed to
@@ -8182,7 +8181,19 @@ export function recAdForce(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
 function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
   if src < 0 || dst < 0 || depth <= 0 { return false }
   if src >= T.tys.length || dst >= T.tys.length { return false }
-  if src == dst { return false }
+  // A join's own type is already the wider one, and so may a list literal's be, so what each
+  // delivers is judged first.
+  const j = if expr >= 0 { parenPeelIx(expr) } else { -1 }
+  if j >= 0 && (recIsJoin(j) || recCoalesceOperands(j).length == 2) {
+    return listWidenJoin(j, dst, depth)
+  }
+  if src == dst {
+    const jn = if j >= 0 { nodeAt(j) } else { null }
+    const dl = tyAt(dst)
+    return jn is ArrayLit
+      && dl is TyArray
+      && listWidenLitElems(jn.arrElems, tyElemOf(dl), depth)
+  }
   // A `let` holding only list literals is judged by each literal it is bound or assigned.
   const lets = recLetListLits(expr)
   if lets.length > 0 {
@@ -8202,10 +8213,10 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
   ) {
     return listWidenClaim(parenPeelIx(expr), src, dst)
   }
-  if x == LW_INFERRED { return false }
-  if x >= 0 && listWidenJoin(x, dst, depth) { return true }
+  // Nothing wrote an inferred container's type, but its map is the one already built.
+  if x == LW_INFERRED { return listWidenBuiltMap(expr, src, dst, []) }
   if x >= 0 && (recIsJoin(x) || recCoalesceOperands(x).length == 2) {
-    return false
+    return listWidenJoin(x, dst, depth)
   }
   const pa = if x >= 0 { recPassThroughArg(x) } else { -1 }
   if pa >= 0 { return listWidenWalk(pa, nodeTyIxOf(pa), dst, depth - 1) }
@@ -8224,6 +8235,66 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
     return listWidenIntoUnion(x, src, d.uMembers, depth)
   }
   return listWidenFromSrc(x, src, dst, depth)
+}
+
+// Whether a map inside `src`, a container whose type inference chose, is stored apart from the
+// one `dst` declares there. A record in it is built at `dst`; anything else is stored already.
+function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
+  const sn = nonNullTy(src)
+  const dn = nonNullTy(dst)
+  if sn < 0 || dn < 0 || sn == dn || i32PairsHas(seen, sn, dn) { return false }
+  seen.push(sn)
+  seen.push(dn)
+  const s = tyAt(sn)
+  const d = tyAt(dn)
+  if s is TyArray && d is TyArray {
+    return listWidenBuiltMap(x, tyElemOf(s), tyElemOf(d), seen)
+  }
+  if s is TyObj && d is TyObj {
+    for nm, i in d.objFieldNames {
+      if listWidenBuiltMap(x, objFieldType(s, nm), d.objFieldTypes[i], seen) {
+        return true
+      }
+    }
+  }
+  return s is TyMap
+    && d is TyMap
+    && builtValueConverts(tyValOf(s), tyValOf(d))
+    && listWidenClaim(x, sn, dn)
+}
+
+// Whether `sv`, a value already built in a map, converts to be a `dv`: a function beside `null`,
+// or a list or map holding, at any depth and outside a record, elements stored or read apart.
+function builtValueConverts(sv: i32, dv: i32): boolean {
+  const sn = nonNullTy(sv)
+  const dn = nonNullTy(dv)
+  if sn < 0 || dn < 0 { return false }
+  if tyIxIsFunc(sn) { return tyAdmitsNull(dv) && !tyAdmitsNull(sv) }
+  const s = tyAt(sn)
+  const d = tyAt(dn)
+  let se = -1
+  let de = -1
+  if s is TyArray && d is TyArray {
+    se = tyElemOf(s)
+    de = tyElemOf(d)
+  }
+  if s is TyMap && d is TyMap {
+    se = tyValOf(s)
+    de = tyValOf(d)
+  }
+  const sr = nonNullTy(se)
+  if sr < 0 || de < 0 || tyAt(sr) is TyObj { return false }
+  const nested = tyAt(sr) is TyArray || tyAt(sr) is TyMap
+  return if nested && tyAdmitsNull(se) == tyAdmitsNull(de) { builtValueConverts(se, de) } else { listElemDiffers(se, de) }
+}
+
+// Whether the values of map `s` are read as `d`'s where they are, so a `readonly` map can view it.
+function mapViewServes(s: TyMap, d: TyMap): boolean {
+  const sv = tyValOf(s)
+  const dv = tyValOf(d)
+  return !containerElemClassDiffers(sv, dv)
+    && !mapValueConverts(sv, dv, [])
+    && !mapElemWidens(sv, dv)
 }
 
 // The list literals a `let` read `x` holds, its initializer and each one assigned it whole, where
@@ -8483,8 +8554,7 @@ function listWidenMap(
   if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
   if listElemWidens(tyKeyOf(s), tyKeyOf(d))
     || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
-    || mapValueConverts(tyValOf(s), tyValOf(d), [])
-    || mapElemWidens(tyValOf(s), tyValOf(d)) {
+    || !mapViewServes(s, d) {
     return listWidenClaim(x, src, dst)
   }
   return false
@@ -9629,7 +9699,7 @@ export function objShapeAdapterlessErr(srcExpr: i32, src: i32, dst: i32) {
   if objLitHasDupKey(sX) || objLitHasDupKey(srcExpr) { return 0 }
   if objTyHasDupField(dT) || objTyHasDupField(dst) { return 0 }
   let through = ""
-  if !tyEq(sT, src) || !tyEq(dT, dst) {
+  if !tyEq(src, dst) && (!tyEq(sT, src) || !tyEq(dT, dst)) {
     through = " (reached through "
       + tyToStr(src)
       + " into "
@@ -9798,7 +9868,9 @@ function objShapeReadonlyFixErr(
   hint: string,
   copyFix: string,
 ) {
-  const isMap = tyAt(sT) is TyMap
+  const sm = tyAt(sT)
+  const dm = tyAt(dT)
+  const isMap = sm is TyMap
   const ro = readonlyFixOf(srcExpr, src, dst, sT, dT)
   let fix = ""
   if ro >= 0 {
@@ -9811,9 +9883,12 @@ function objShapeReadonlyFixErr(
     } else if hint != "" {
       fix = fix + hint
     }
-  } else if isMap
+  } else if (
+    sm is TyMap
+    && dm is TyMap
     && hint != ""
-    && !mapValueConverts(tyMapValOf(sT), tyMapValOf(dT), []) {
+    && mapViewServes(sm, dm)
+  ) {
     const own = tyToStr(dT)
     fix = " Declare it `readonly "
       + own

@@ -204,9 +204,11 @@ keep one producer. A scalar list delivered from a named source is always a view
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
-only where both value types share one storage: `listWidenMap` in `compiler/check_fit_rules.vl`
-refuses a value of another storage class, and `mapValueConverts` one of the same class the emitter
-would convert (a list of a wider element, a function beside `null`).
+only where both value types share one storage, which `mapViewServes` in
+`compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
+same class the emitter would convert (a list or map of a wider element, a function beside `null`).
+A map whose type nothing wrote is held to the same test (`listWidenBuiltMap`), save that a record in
+it is built at the destination.
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
@@ -258,14 +260,17 @@ tag, canonical key, compaction or growth one writer has and another lacks: one s
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
 call site: one operation helper per shape answers each. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each. A map whose type the program wrote, written
-through a name whose value type is wider than its own.
+optimisation level or call site: one find and one entry read answer each.
 
 ## Status
 
-Partial. The layouts hold for every collection; a map whose type nothing in the program wrote is
-delivered at a wider value type unless the write search (`rcwCovs`) finds a store through it, until
-an unwritten container is typed once, at its destination; whether a list is written is approximated, and
+Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, or
+one an un-annotated function reads from a field, is delivered at a wider value type unless the write
+search (`rcwCovs`) finds a store through it; such a map is followed through a `let` and a held call,
+where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
+never is. Both end when an unwritten container is typed once, at its destination. `mapViewServes`
+predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
+a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
 and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a

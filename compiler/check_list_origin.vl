@@ -3,6 +3,7 @@
 // and whether a call's result is built at the type it flows into (`callResultIsInferred`). The
 // list-widening and record-width checks ask it; it owns only its recursion bound and does not
 // import the checker.
+import { recBindDeclOf } from "./check_record_origins"
 import { i32ListHas, i32PopTo } from "./listutil"
 import { recHeldCallOrigin, recLitOnlyDeclOf } from "./check_rec_fresh"
 import {
@@ -263,29 +264,47 @@ function callResultIsInferred(ix: i32): boolean {
 // Whether the function at `fd`, which declares no result, hands call `c` back an existing list:
 // some value it returns names a parameter `c` passes a list to, or a module-level binding that
 // holds more than literals: not a literal `const`, nor a `let` every write of which is a literal
-// (`recLitOnlyDeclOf`). A name its body declares is judged as inferred.
+// (`recLitOnlyDeclOf`). A name its body declares is judged as inferred, or by the name it aliases.
 export function noRetFnRelaysList(fd: i32, c: Call): boolean {
   const f = nodeAt(fd)
   if !(f is FuncDecl) || declDepthOf(fd) != 0 { return false }
   const vals: i32[] = []
   a20RetWalk(f.fnBody, true, vals)
-  for v in vals {
-    const x = nodeAt(parenPeelIx(v))
+  for r in vals {
+    const v = retAliasRoot(r)
+    if v < 0 || v >= P.nodes.length { continue }
+    const x = nodeAt(v)
     if x is Ident {
       const nm = x.identName
       if fnParamNamed(f.fnParams, nm) {
         if callPassesList(c) { return true }
       } else if (
         !subtreeDeclares(f.fnBody, nm)
-        && identDepthOf(parenPeelIx(v), nm) == 0
-        && ctnLitInitOf(parenPeelIx(v), nm) < 0
-        && recLitOnlyDeclOf(parenPeelIx(v)) < 0
+        && identDepthOf(v, nm) == 0
+        && ctnLitInitOf(v, nm) < 0
+        && recLitOnlyDeclOf(v) < 0
       ) {
         return true
       }
     }
   }
   return false
+}
+
+// The read a returned name `v` stands for, through each `const` that only names another binding.
+function retAliasRoot(v: i32): i32 {
+  let x = parenPeelIx(v)
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const d = if nodeAt(x) is Ident { recBindDeclOf(x) } else { -1 }
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    if !(dn is LetDecl) || dn.letKw != "const" || dn.letInit < 0 { return x }
+    const init = parenPeelIx(dn.letInit)
+    if init < 0 || !(nodeAt(init) is Ident) { return x }
+    x = init
+  }
+  return x
 }
 
 // Whether a parameter in `params` is named `nm`.
