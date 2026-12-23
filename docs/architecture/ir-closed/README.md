@@ -276,7 +276,7 @@ two list members share passes a test of either.
 
 Conversions outside `RDeliver`: a list or record copied at another layout (`RCoerce`,
 `RRecCopyPure`, and the `recCopy` box, copied from its node) until a copy is keyed by its two reps;
-the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
+the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
 `RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
 (`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
@@ -285,6 +285,12 @@ delivery. The cast reads its target and domain from its node. A field read asks 
 tag where the wide field has a member the read's type lacks. A joined source (`RListJoin`) is
 recovered, refreshed and converted at lowering from its node (`compiler/ir_lower.vl:joinSrcTail`),
 until the builder writes each source as a delivery.
+
+A ref list's stored row is not in its rep: `compiler/ir_build.vl:listRowAt` reads it from the receiver
+expression, and each list op and its variable (`irListRow`) carries it, until a list rep names its
+row. Whether a push writes into a stand-in for the list it names
+(`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
+known, until the builder decides the fit.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ

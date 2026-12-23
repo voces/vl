@@ -904,6 +904,14 @@ export class Parser {
             } while (this.eat("|"));
             if (this.at("if")) throw new Unsupported("match guard");
             this.want("=>");
+            // `refuse "message"` (T9.11a) reads as a call no program can declare, so running it faults.
+            const no = this.peek();
+            if (no.k === "id" && no.v === "refuse" && this.peek(1)?.k === "str") {
+              this.i += 2;
+              arms.push({ pats, body: { k: "call", f: { k: "id", name: "refuse \"\"", line: no.line }, args: [], line: no.line } });
+              this.eat(",");
+              continue;
+            }
             const body = this.at("{") && !this.objAhead() ? this.block() : this.expr();
             arms.push(binds ? { pats, body, binds } : { pats, body });
             this.eat(",");
