@@ -350,6 +350,7 @@ import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { cloCopyHolds, cloCopyPlan, cloCopyReset } from "./ir_clo_copy"
 import { recValueOn, recValuePlan, recValueReset } from "./ir_rec_value"
+import { recWritesNote } from "./ir_rec_writes"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -1780,13 +1781,14 @@ export function irFlatPlan(nStarts: i32) {
 export function irRecValuePlan(exported: i32[], nStarts: i32) {
   const starts: IrFn[] = []
   for ks in startKept.values() { starts.push(ks.ksIr) }
-  recValuePlan(
-    preKept,
-    starts,
-    preDecl.length == 0 && starts.length == nStarts,
-    exported,
-    repNodeOfTy(TY_NEVER),
-  )
+  const complete = preDecl.length == 0 && starts.length == nStarts
+  // A start body its claim builds again cannot be rewritten, yet what it writes counts. With one
+  // unseen, every record counts as written.
+  const seen = if complete { starts } else { startSeen.values() }
+  if recValueOn() && preDecl.length == 0 && seen.length == nStarts {
+    recWritesNote(preKept, seen, exported)
+  }
+  recValuePlan(preKept, starts, complete, exported, repNodeOfTy(TY_NEVER))
   for f in [...preKept.values(), ...starts] {
     const ice = if f.irFieldsHeld { iceOf(irBVerify(f), "`" + f.irName + "`") } else { "" }
     if ice != "" { emitFail(ice) }
@@ -1983,14 +1985,15 @@ let startKept: {[i32]: KeptStart} = Map()
 let startSeen: {[i32]: IrFn} = Map()
 
 // FNREP R2a: builds start body `k` (the single start, or an init function's) before any claim, so
-// the one decision sees its places. A body that built clean, interning no rep and minting no global
-// or type, is kept for its claim and answers true; any other is left to its claim, which builds it
-// again.
+// the one decision sees its places. One that built clean, interning no rep and minting no global or
+// type, is kept for its claim and answers true; the claim builds any other again. `last`: no function
+// builds after it, so one that minted types is kept too.
 export function irPrebuildStart(
   order: i32[],
   orderGi: i32[],
   poolFill: boolean,
   k: i32,
+  last: boolean,
 ): boolean {
   declUnit = -1
   startPos = startPosOf(k)
@@ -2000,11 +2003,13 @@ export function irPrebuildStart(
   const tys = irTyCount()
   const built = buildStart(order, orderGi, poolFill)
   const ok = built == "" && emitSoftMsg == ""
-  // A build that minted a type may read a different type when built again after it.
+  // A build that minted a type may read a different type when built again after it. The `last` one is
+  // built after them all, as its claim would be: a closure's body mints its types on each.
   const keep = ok
     && repNodeGen() == gen
     && synthMintCount() == minted
-    && irTyCount() == tys
+    && (last || irTyCount() == tys)
+  startSeen.delete(k)
   if ok {
     const rows = irRecSroa(ib, ibNoValue)
     for r in irStrViewSplit(ib) { rows.push(r) }
@@ -2012,7 +2017,6 @@ export function irPrebuildStart(
     irDce(ib)
     irBce(ib)
     if fnrepWalkOn() { irFnrepStart(ib, ibDeclVar, k) }
-    startSeen.delete(k)
     if repNodeGen() == gen && synthMintCount() == minted { startSeen[k] = ib }
     if keep {
       startKept[k] = {
@@ -22640,22 +22644,28 @@ function stmtNodeIn(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   return r
 }
 
+// Drops the cached environment of each function statement list `sibs` declares, before the list's
+// first statement: a function is in scope throughout its block, so each run of the block, as a
+// loop's turn, makes a new function value.
+function envDrops(b: i32[], sibs: i32[]) {
+  for s in sibs {
+    const fe = if nodeAt(s) is FuncDecl { fnStmtsPosOf(s) } else { -1 }
+    if fe >= 0 && irEnvCached(fe) {
+      irBNode(b, { efRhs: { edFn: fe } }, -1, ibNoValue, s)
+    }
+  }
+}
+
 function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if ibMiss != "" { return 0 }
+  if pos == 0 { envDrops(b, sibs) }
   const n = nodeAt(ix)
   if n is Block {
     stmtRun(b, n.blkStmts)
     return 0
   }
-  // A nested function declaration is lifted, and writes nothing where it stands, unless it
-  // drops a cached environment.
-  if n is FuncDecl {
-    // A cached environment is dropped here, so each execution declares a new function value.
-    if irEnvCached(fnStmtsPosOf(ix)) {
-      irBNode(b, { efRhs: { edFn: fnStmtsPosOf(ix) } }, -1, ibNoValue, ix)
-    }
-    return 0
-  }
+  // A nested function declaration is lifted, and writes nothing where it stands.
+  if n is FuncDecl { return 0 }
   // A body-scope type or union declaration is hoisted to the program's, and writes nothing here.
   if n is TypeDecl || n is UnionDecl { return 0 }
   if n is LetDecl {

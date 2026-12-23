@@ -20,7 +20,9 @@ from the record, since telling takes a write, an identity compare or a host.
 
 A write the copy would miss. `compiler/ir_rec_writes.vl:recWritesNote` notes the two nodes that
 write a field and the calls of every body, and closes the writes over the calls: `recWrites`
-answers for a body and everything it may run. What may run a function no node names comes from
+answers for a body and everything it may run. The scan runs even where the plan cannot, since
+[`flat-lists`](flat-lists.md) asks it too, and before it has run every record counts as written.
+What may run a function no node names comes from
 `compiler/ir_effect.vl:irRhsEffect`, an exhaustive `match`, so a new kind must be classified. Only
 a record its one definition makes may be split where its heap is written, since no other name
 reaches it. A type and those it extends count as one heap, since a write through one reaches a
@@ -29,7 +31,8 @@ record of the other.
 Two halves that disagree on a signature. A function's type, its parameters' slots, its body and
 every call of it read one table (`recValueParam`, `recValueResult`). Each rewritten body is
 verified again (`ir-verify`), so a call that hands over the wrong number of values, or values of
-other reps, is an internal error and never a module.
+other reps, is an internal error and never a module. One rule is not asked again, the row a record or
+list `if` opens at, since rows are decided after the body is built.
 
 A value read out of order. In a rewritten body every value that would wait on the wasm stack below
 another statement waits in a local (`irFieldsHeld`), so the added statements need no order of their
@@ -37,14 +40,16 @@ own. Two values can hold none. A typed `null` is written at its use in no order 
 (`compiler/ir_stackify.vl:skUnordered`). A value read at type `null` is dropped where it is read,
 and a typed `null` takes its place (`compiler/ir_rec_value.vl:dropNullUnit`). One the next
 statement returns is left as it is, so a tail call stays one, and an `if`'s value at type `null`
-waits on the stack as in any other body.
+waits on the stack as in any other body. The local an `if`'s or a `match`'s value waits in has the
+type its frame opens at (`compiler/ir_lower.vl:outOpenedAt`), which for a map of functions its rep
+need not name. An arm site's frame has a type with no row, so its rep names it.
 
 ## Relation to other pages
 
 - [`ir-closed`](ir-closed/README.md): the plan reads built IR once no unit is built again, and
   before any body is lowered.
 - [`flat-lists`](flat-lists.md) decides after this plan, over the rewritten bodies, and asks the
-  scan of writes this plan makes.
+  same scan of writes, which `compiler/ir_build.vl:irRecValuePlan` runs for both.
 - [`records`](records/README.md): `compiler/ir_rec_sroa.vl` splits a record that stays within one
   function; this plan splits those that cross one.
 - [`stackify`](stackify.md): `irFieldsHeld` moves the pending values to locals.
@@ -68,12 +73,15 @@ waits on the stack as in any other body.
 ## How it is checked
 
 - `tests/vl-opt/release_multivalue.test.vl` holds what the fixture programs print at `-O` and
-  `-O3`, and how many allocations are left.
+  `-O3`, and how many allocations are left. The `start-closure` ones have a closure at top level,
+  whose types each build of the start body mints again.
 - `tests/node/addr2line.ts` holds the line of a trap in a function that returns fields.
 
 ## Status and gaps
 
 - A plain build passes every record whole.
+- So does a program with a start body whose last build makes a new rep or a synthetic global: its
+  claim builds that body again, so the plan cannot rewrite it.
 - A function used as a value, exported, or capturing a variable takes and returns records whole.
 - A build with `-O` takes longer the longer its longest chain of calls handing one record on: each
   round of the plan crosses one call where the functions are declared in no order. 3,000 such

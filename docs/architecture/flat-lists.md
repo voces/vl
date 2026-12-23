@@ -37,8 +37,8 @@ compare through a union.
 - [`ir-closed`](ir-closed/README.md): the decision reads built IR once no unit is built again, and
   writes only the slots a read needs (`lgSlots`, `xfSlots`).
 - [`clo-copy`](clo-copy.md) copies functions after the decision, so a copy reads the same table.
-- [`record-fields`](record-fields.md) decides first and makes the scan of writes this decision asks
-  (`compiler/ir_rec_writes.vl`).
+- [`record-fields`](record-fields.md) decides first. Both ask one scan of writes
+  (`compiler/ir_rec_writes.vl`), which `compiler/ir_build.vl:irRecValuePlan` runs.
 - [`loop-chunk`](loop-chunk.md) works on the emitted module.
 
 ## Interface
