@@ -116,10 +116,13 @@ that cannot touch it (a refusal of a correct program).
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
 every narrowing of a path. A narrowing of a module `let` in a top-level statement outlives a write
-reached through a method call. Two `.` calls have no recorded rung to read, and are charged with the one
-declaration the binder recorded for the name, or with nothing where there is none. So a
-field's writes are missed in a body not yet checked when its caller is, and, for a name that is no
-built-in, on an un-annotated or type-parameter receiver. The kill reads a function's summary once
+reached through a method call or a user operator. A built-in operator in a called function
+counts as every user operator of its symbol. Two `.` calls have no recorded rung to read, and are charged with the one
+declaration the binder recorded for the name, or with nothing where there is none. So the
+kill misses a field's writes in a body not yet checked when its caller is, and, for a name that is no
+built-in, on an un-annotated or type-parameter receiver. The row knows the receiver's type at each instance, and
+charges such a call as one of an unknown function (`compiler/check_program.vl:gcRunsField`). The
+kill reads a function's summary once
 for all its instances, so an overloaded call there ends what any overload writes. The row refuses some initializers that have no effect. A stored value counts as from
 elsewhere unless it is a scalar, a string or a literal of those, so a copy, a concatenation, a
 conditional, a call's result and another local's object do. A function handed to a built-in method is known only as a lambda, a
