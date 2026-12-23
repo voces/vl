@@ -967,6 +967,8 @@ let lwTempDepth: i32[] = []
 // The effectful temps written at their `let` since the last node settled.
 let lwEffLets: i32[] = []
 let lwTempUsed: boolean[] = []
+// The marks set in `lwTempDef`, `lwTempUsed` and `lwStackVal`, oldest first (`tempMark`).
+let lwMarkLog: i32[] = []
 // The receiver temp a field read is about to write, whose `struct.get` follows it directly, so a
 // global read it stands for owes no non-null recover (`getField`); -1 when none. `lwNnElideNow`
 // holds while that temp's own definition is written.
@@ -2088,7 +2090,7 @@ function takeUse(v: i32): boolean {
     }
     return false
   }
-  lwTempUsed[v] = true
+  tempMark(1, v)
   if (
     lwTempWriting.length > 0
     && lwTempWriting[lwTempWriting.length - 1] >= 0
@@ -2286,7 +2288,7 @@ function livePush(v: i32) {
     if lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
     return 0
   }
-  lwStackVal[v] = true
+  tempMark(2, v)
   lwLive.push(v)
   lwLiveEnd.push(wPos())
   return 0
@@ -5127,7 +5129,7 @@ function forIn(n: SForIn, pending: i32[]) {
   const cont = blockHasContinueFor(s.fiBody, s.fiLabel, false)
   fbBlock(64)
   lwFrames.push(n.xfBrk)
-  const marks = tempMarks()
+  const marks = lwMarkLog.length
   if n.xfHoist == "unroll" && repPrim(varRepOf(n.xfVar)) != "null" {
     walkCopies(n, w, cont, marks)
   }
@@ -5401,7 +5403,7 @@ function walkSkipDead(n: SForIn, w: Walk): i32 {
 
 // The body's copies, each over the element its place in the trip binds, looped while a whole trip
 // remains; the rolled loop walks the rest.
-function walkCopies(n: SForIn, w: Walk, cont: boolean, marks: TempMarks) {
+function walkCopies(n: SForIn, w: Walk, cont: boolean, marks: i32) {
   const lim = strI32Slot()
   fbLocalGet(w.wkLen)
   fbI32Const(PARTIAL_UNROLL_COPIES - 1)
@@ -5482,30 +5484,25 @@ function cloneLen(m: i32, src: i32, f: i32) {
   return 0
 }
 
-// The temps' definition and use marks, so a body lowered once per unrolled copy defines and uses
-// its temps afresh each time.
-type TempMarks = { tmDef: boolean[], tmUsed: boolean[], tmStack: boolean[] }
-
-function tempMarks(): TempMarks {
-  const m: TempMarks = { tmDef: [], tmUsed: [], tmStack: [] }
-  marksCopy(lwTempDef, m.tmDef)
-  marksCopy(lwTempUsed, m.tmUsed)
-  marksCopy(lwStackVal, m.tmStack)
-  return m
-}
-
-function tempMarksRestore(m: TempMarks) {
-  lwTempDef = []
-  lwTempUsed = []
-  lwStackVal = []
-  marksCopy(m.tmDef, lwTempDef)
-  marksCopy(m.tmUsed, lwTempUsed)
-  marksCopy(m.tmStack, lwStackVal)
+// Sets mark `k` of temp `v` (0 defined, 1 used, 2 on the stack), logging each it turns on.
+function tempMark(k: i32, v: i32) {
+  const m = tempMarksAt(k)
+  if !m[v] { lwMarkLog.push(v * 3 + k) }
+  m[v] = true
   return 0
 }
 
-function marksCopy(from: boolean[], to: boolean[]) {
-  for b in from { to.push(b) }
+function tempMarksAt(k: i32): boolean[] {
+  return if k == 0 { lwTempDef } else if k == 1 { lwTempUsed } else { lwStackVal }
+}
+
+// Clears every mark set past the first `n` in the log, so a body lowered once per unrolled copy
+// defines and uses its temps afresh each time.
+function tempMarksRestore(n: i32) {
+  while lwMarkLog.length > n {
+    const e = lwMarkLog.pop() ?? 0
+    tempMarksAt(e % 3)[e / 3] = false
+  }
   return 0
 }
 
@@ -6600,7 +6597,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       if !isTemp(n.lDst) { return irLMiss("let of a non-temp") }
       if n.lDst >= lwTempRhs.length { return irLMiss("let of a non-temp") }
       lwTempRhs[n.lDst] = n.lRhs
-      lwTempDef[n.lDst] = true
+      tempMark(0, n.lDst)
       tempOpenMark(id, n.lDst)
       if (
         markLocal(n.lDst)
@@ -8060,6 +8057,7 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwTempRhs = []
   lwTempDef = []
   lwTempUsed = []
+  lwMarkLog = []
   lwTempSlot = []
   lwTempSkipped = []
   lwTempOwner = []
@@ -8166,6 +8164,7 @@ type LwFrame = {
   lfTempRhs: Rhs[],
   lfTempDef: boolean[],
   lfTempUsed: boolean[],
+  lfMarkLog: i32[],
   lfTempSlot: i32[],
   lfTempSkipped: i32[],
   lfTempOwner: i32[],
@@ -8218,6 +8217,7 @@ function lwSave(): LwFrame {
     lfTempRhs: lwTempRhs,
     lfTempDef: lwTempDef,
     lfTempUsed: lwTempUsed,
+    lfMarkLog: lwMarkLog,
     lfTempSlot: lwTempSlot,
     lfTempSkipped: lwTempSkipped,
     lfTempOwner: lwTempOwner,
@@ -8272,6 +8272,7 @@ function lwRestore(f: LwFrame) {
   lwTempRhs = f.lfTempRhs
   lwTempDef = f.lfTempDef
   lwTempUsed = f.lfTempUsed
+  lwMarkLog = f.lfMarkLog
   lwTempSlot = f.lfTempSlot
   lwTempSkipped = f.lfTempSkipped
   lwTempOwner = f.lfTempOwner
