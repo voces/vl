@@ -1,4 +1,5 @@
 import {
+  type CancellationToken,
   CodeAction,
   CodeActionKind,
   CodeLens,
@@ -63,6 +64,7 @@ import {
   type Completion,
   type CompletionKind,
   type HighlightKind,
+  refCountLensTitle,
   type OutlineNode,
   type OutlineSymbolKind,
   SEMANTIC_TOKEN_LEGEND,
@@ -89,6 +91,7 @@ import {
   renameAt,
   semanticTokensAt,
   signatureHelpAt,
+  stoppedDiagnostic,
 } from "./features.ts";
 
 declare const process: NodeJS.Process;
@@ -217,9 +220,12 @@ const runUnusedExportPass = async (): Promise<void> => {
     workspaceReader,
     wasmChecker,
     new Set(open),
-    async () => {
-      await new Promise((next) => setImmediate(next));
-      if (changes !== started) throw new Error("a file changed");
+    {
+      fileOf,
+      pause: async () => {
+        await new Promise((next) => setImmediate(next));
+        if (changes !== started) throw new Error("a file changed");
+      },
     },
   );
 
@@ -280,15 +286,7 @@ const checkDocument = async (uri: string): Promise<void> => {
       graph = wasmChecker.lastGraph();
     } catch (err) {
       connection.console.log(`[wasm-checker] check failed: ${err}`);
-      // Said in the file, since a list without errors reads as a clean one.
-      const top = { line: 0, character: 0 };
-      diagnostics = [{
-        message: "The VL compiler stopped while checking this file, so its errors are not shown. " +
-          "This is a bug in vl, not in your program.",
-        severity: "error",
-        range: { start: top, end: top },
-        source: "vl",
-      }];
+      diagnostics = [stoppedDiagnostic()];
     }
   }
   // A newer edit superseded this check while it ran: its own check publishes.
@@ -368,10 +366,18 @@ const featureContext = (uri: string): FeatureContext | undefined =>
     log: (msg) => connection.console.log(msg),
   };
 
+// The file a module key names: the workspace's `std/` serves `std:` keys when it has the module.
+const fileOf = (key: string): string => uriToPath(crossFileUriOf(key, getStdDir));
+
 // The open buffers and the capped disk crawl under the workspace folder, or under the root
 // detected from the document.
-const featureWorkspace = (uri: string): FeatureWorkspace => ({
+const featureWorkspace = (uri: string, token: CancellationToken): FeatureWorkspace => ({
   uri,
+  fileOf,
+  pause: async () => {
+    await new Promise((next) => setImmediate(next));
+    if (token.isCancellationRequested) throw new ResponseError(LSPErrorCodes.RequestCancelled, "cancelled");
+  },
   openDocs: () => documents.all().map((d) => ({ uri: d.uri, text: d.getText() })),
   diskFiles: () =>
     enumerateWorkspaceFiles(
@@ -395,8 +401,8 @@ connection.onDefinition(async (params): Promise<Location | null> => {
   return Location.create(uri, target.range);
 });
 
-// Find-references: single-file, then open buffers and the crawl for a cross-module symbol.
-connection.onReferences(async (params): Promise<Location[] | null> => {
+// Find-references: this file for a local symbol, the open buffers and the crawl for an exported one.
+connection.onReferences(async (params, token): Promise<Location[] | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
   if (!doc || ctx === undefined) return null;
@@ -405,7 +411,7 @@ connection.onReferences(async (params): Promise<Location[] | null> => {
     params.position,
     params.context?.includeDeclaration ?? true,
     ctx,
-    featureWorkspace(params.textDocument.uri),
+    featureWorkspace(params.textDocument.uri, token),
   );
   return refs?.map((r) => Location.create(r.uri, r.range)) ?? null;
 });
@@ -514,27 +520,29 @@ connection.onPrepareRename(async (params) => {
   return answer;
 });
 
-connection.onRenameRequest(async (params) => {
+connection.onRenameRequest(async (params, token) => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
   if (!doc || ctx === undefined) return null;
+  const started = changes;
   const answer = await renameAt(
     doc.getText(),
     params.position,
     params.newName,
     ctx,
-    featureWorkspace(params.textDocument.uri),
+    featureWorkspace(params.textDocument.uri, token),
     isStdKeyForRename,
   );
   if (answer === null) return null;
+  if (changes !== started) throw new ResponseError(LSPErrorCodes.RequestFailed, "a file changed during the rename: try again");
   if ("error" in answer) {
     throw new ResponseError(LSPErrorCodes.RequestFailed, answer.error);
   }
-  const changes: Record<string, TextEdit[]> = {};
+  const edited: Record<string, TextEdit[]> = {};
   for (const [uri, edits] of Object.entries(answer.changes)) {
-    changes[uri] = edits.map((e) => TextEdit.replace(e.range, e.newText));
+    edited[uri] = edits.map((e) => TextEdit.replace(e.range, e.newText));
   }
-  return { changes };
+  return { changes: edited };
 });
 
 // Hover: the ladder in `hoverAt`, rendered as markdown.
@@ -646,10 +654,10 @@ connection.onCodeAction((params): CodeAction[] => {
   );
 });
 
-// Code lens (D9.4): "N refs" per export from `lastUseMap`, so rendering costs a
-// `moduleSurface` and a lookup; no lens appears before the first pass. Locations are resolved
-// on click in `codeLens/resolve` through the extension's `vl.showReferences`, which revives
-// the serialized arguments for `editor.action.showReferences`.
+// Code lens (D9.4): "N refs" per export `lastUseMap` has, so none appears before the first pass.
+// `codeLens/resolve`, asked for each lens in view, finds the references and counts them; a click
+// opens them through the extension's `vl.showReferences`, which revives the serialized arguments for
+// `editor.action.showReferences`.
 
 connection.onCodeLens((params): CodeLens[] => {
   const doc = documents.get(params.textDocument.uri);
@@ -659,16 +667,16 @@ connection.onCodeLens((params): CodeLens[] => {
 });
 
 // A closed document or a missing seed resolves to an empty peek, not an error.
-connection.onCodeLensResolve(async (lens): Promise<CodeLens> => {
+connection.onCodeLensResolve(async (lens, token): Promise<CodeLens> => {
   const data = lens.data as RefLensData | undefined;
   if (data === undefined) return lens;
   const doc = documents.get(data.uri);
   const ctx = featureContext(data.uri);
   const locations = doc && ctx !== undefined
-    ? await codeLensLocationsAt(data, doc.getText(), ctx, featureWorkspace(data.uri))
+    ? await codeLensLocationsAt(data, doc.getText(), ctx, featureWorkspace(data.uri, token))
     : [];
   lens.command = {
-    title: data.title,
+    title: refCountLensTitle(locations.length),
     command: "vl.showReferences",
     arguments: [
       data.uri,

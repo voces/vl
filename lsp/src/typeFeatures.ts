@@ -318,56 +318,6 @@ export const nestedDocumentSymbols = (
   return roots;
 };
 
-// Code lens: one "N refs" lens per export, read from the workspace use-map the save pass keeps
-// (`lastUseMap` in server.ts). Reference locations are computed lazily in `codeLens/resolve`.
-
-/** One export decl to consider for a lens (native 1-based line, 0-based col). */
-export type ExportDeclForLens = {
-  name: string;
-  declLine: number;
-  declCol: number;
-};
-
-/** One shaped lens: the export's name span (0-based, LSP) + its total count. */
-export type ExportRefLens = {
-  name: string;
-  line: number; // 0-based
-  char: number; // 0-based
-  length: number;
-  count: number; // cross + local
-};
-
-/**
- * One lens per export named in `counts` (this file's slice of the use-map), showing
- * `cross + local`. Undefined `counts` yields no lenses, and an export missing from the map is
- * skipped rather than shown as zero. The first declaration wins on a duplicate name.
- */
-export const exportRefLenses = (
-  exports: ExportDeclForLens[],
-  counts: ReadonlyMap<string, ExportRefCountsForLens> | undefined,
-): ExportRefLens[] => {
-  if (counts === undefined) return [];
-  const out: ExportRefLens[] = [];
-  const seen = new Set<string>();
-  for (const e of exports) {
-    if (seen.has(e.name)) continue;
-    seen.add(e.name);
-    const c = counts.get(e.name);
-    if (c === undefined) continue;
-    out.push({
-      name: e.name,
-      line: e.declLine > 0 ? e.declLine - 1 : 0,
-      char: e.declCol,
-      length: e.name.length,
-      count: c.cross + c.local,
-    });
-  }
-  return out;
-};
-
-/** The use-map's per-export counts (structurally `ExportRefCounts`). */
-export type ExportRefCountsForLens = { cross: number; local: number };
-
 /** The lens title: `0 refs` / `1 ref` / `N refs`. */
 export const refCountLensTitle = (count: number): string =>
   `${count} ref${count === 1 ? "" : "s"}`;

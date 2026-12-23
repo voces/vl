@@ -290,7 +290,7 @@ test("exact-const inlay: a declaration carries no type hint", { skip: ignore }, 
 test("exact-const: go-to-definition and references still resolve", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const def = await checker.definitionSiteAt(SRC, "/proj/main.vl", noSiblings, 10, 15);
-  if (def?.line !== 1 || def.range.start.character !== 13) {
+  if (def?.declLine !== 1 || def.range.start.character !== 13) {
     throw new Error(`SIZE definition: got ${JSON.stringify(def)}`);
   }
   const refs = await checker.referencesAt(SRC, "/proj/main.vl", noSiblings, 0, 13, true);
