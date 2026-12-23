@@ -299,11 +299,10 @@ pair, a fresh copy or a view of a list. Decided elsewhere:
   `ir_build.vl:convertRetag`; the rows go when a hole's rep is settled before the IR.
 - A record that carries a function value's id is copied in the unit's body (`recFieldsConvert`), since
   its type holds the id's set, until a function value has one storage.
-- A list lands in the member of a box the checker's types name (`ir_build.vl:listMoves`; for the lists
-  of a joined list, `listElemKeeps`), its records in the variant they name. A list of two types that
-  land apart is refused, unless boxed under tags the rep pick agrees with. Elsewhere `ir_eq.vl:convArm`
-  picks by rep, which names no literal type or field order: it refuses a wider record, and what two
-  members would hold, but for one a box tags.
+- A list lands in the member of a box the checker's types name (`ir_build.vl:listMoves`, `listElemKeeps`
+  in a join), its records in the variant they name; one of two types that land apart is refused, unless
+  its box's tags tell them. Elsewhere `ir_eq.vl:convArm` picks by rep, which names no literal type or
+  field order: it refuses a wider record, and what two members would hold, but for one a box tags.
 - A record converted where the checker noted no copy is refused where a write could tell (`convSplits`),
   until the checker decides each instance's copies.
 - An instance converts a list to the rep it is delivered at (`listIntoRep`), but copies or views it per
