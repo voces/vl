@@ -578,9 +578,10 @@ function's caller.
 | selects a union's member ([E8.6](#e8-6)), tests for a literal type, or has an operand that is no number | `not of that type` |
 
 A cast of a type parameter follows the type it has in that call. A whole number below 2^64 is
-written in full. Any other `f64` is rounded to 12 significant digits and an `f32` to 7, and a
-fraction that rounds to a whole number says so: `0.29 * 100.0` is `29 (rounded) is not a whole
-number`. `<file>` is the path from the entry file's directory.
+written in full. Any other `f64` is rounded to about 12 significant digits and an `f32` to about 7
+(the last may be off by one), and a fraction that rounds to a whole number says so: `0.29 * 100.0`
+is `29 (rounded) is not a whole number`. `<file>` is relative to the entry file's directory when
+inside it, otherwise the path the module was loaded by.
 
 ```vl
 function whole(u: string | i32): i32 { return u as! i32 }
