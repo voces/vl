@@ -1198,7 +1198,7 @@ import {
   tyPeelNul,
 } from "./tyquery"
 import { assignable, subtractTy } from "./check_relate_core"
-import { forInBindTy } from "./check_leaf_steps"
+import { forInBindTy, fusedMapReadRecvIx } from "./check_leaf_steps"
 import {
   RCF_BUILT,
   RCF_FINISHED,
@@ -5768,6 +5768,8 @@ function declRowLetTy(d: i32, rep: i32): i32 {
 // storage: the binding column's row (`letBindTy`), as legacy's cell does, or a list a
 // `const` is held at as built (`builtHeldTy`); `v` is retyped.
 function localStoredAt(v: i32, d: i32, built: i32): boolean {
+  // An atom's slot holds an id, so no other value is stored in it as it stands.
+  if repNodeAt(ib.irVars[v].vRep) is RAtom { return false }
   const bt = heldTy(letBindTy(d, ibFnIx))
   const st0 = if bt >= 0 && repNodeOfTy(bt) == built { bt } else { localSlotRecordTy(d, built) }
   const st = if st0 >= 0 { st0 } else { builtHeldTy(v, d, built) }
@@ -7850,9 +7852,14 @@ function captureAtomCellRep(fe: i32, name: string, ix: i32, rep: i32): i32 {
   }
   const ar = heldAtomRepOf(ix)
   if ar < 0 { return -1 }
-  // The binding itself is stored at the atom, so its environment slot holds the id.
-  if storageOf(capPlace(fe, name)).stRep != ar { return -1 }
-  return if capRepFor(fe, name, ar) == ar { ar } else { -1 }
+  return if captureHeldAt(fe, name, ar) { ar } else { -1 }
+}
+
+// Whether capture `name` of `fe` is held at atom rep `ar`: its binding is stored at the atom, so its
+// environment slot holds the id.
+function captureHeldAt(fe: i32, name: string, ar: i32): boolean {
+  return storageOf(capPlace(fe, name)).stRep == ar
+    && capRepFor(fe, name, ar) == ar
 }
 
 // The atom rep read `ix` is held at where its storage keeps a literal as its atom id
@@ -13181,9 +13188,9 @@ function atomAtStr(sr: i32, dst: i32): boolean {
 }
 
 // Atom `v`, node `ix`'s value, decoded at string rep `dst` as legacy's `emitAtomToStr` decodes it.
-// In a thunk, a node with no literal plan decodes at its variable's literal union (interned ids).
+// A node with no literal plan decodes at its variable's literal union (`atomVarLitTy`).
 function atomToStr(b: i32[], v: Opnd, ix: i32, dst: i32): Opnd {
-  const lt = if exprIsLitAtom(ix, ibFnIx) { -1 } else { atomVarLitTy(v) }
+  const lt = if exprIsLitAtom(ix, ibFnIx) { -1 } else { atomVarLitTy(v, ix) }
   if lt < 0 && !exprIsLitAtom(ix, ibFnIx) {
     return irBMiss("atom string source")
   }
@@ -13202,12 +13209,18 @@ function atomToStr(b: i32[], v: Opnd, ix: i32, dst: i32): Opnd {
   return irDeliver(b, v, op, ix, dst, -1)
 }
 
-// Variable operand `v`'s closed literal union of string members, null-free, in a thunk, whose
-// variables are its call's result at the member's own type; -1 for none.
-function atomVarLitTy(v: Opnd): i32 {
-  if !ib.irThunk || !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length {
-    return -1
-  }
+// Whether node `ix` reads a map's entry: `m[k]` or `m.get(k)`.
+function readsMapEntry(ix: i32): boolean {
+  const m = fusedMapReadRecvIx(unwrapParen(ix))
+  return m >= 0 && tyMapValOf(exprTyOf(m)) >= 0
+}
+
+// The closed, null-free literal union variable operand `v`, node `ix`'s value, holds by its own type,
+// whatever type the node was narrowed or widened to: in a thunk, its call's result, and elsewhere a
+// map entry, read at its map's value rep. -1 for any other: a field's row may store a string.
+function atomVarLitTy(v: Opnd, ix: i32): i32 {
+  if !ib.irThunk && !readsMapEntry(ix) { return -1 }
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
   const t = ib.irVars[v.ov].vTy
   if t < 0 || t >= T.tys.length || irTyOpen(t) || tyHasNull(t) { return -1 }
   return if tyLitMemberTexts(t).length > 0 { t } else { -1 }
@@ -13407,6 +13420,15 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && xn.arrElems.length == 0
     && repNodeAt(dst) is RList {
     return arrayLit(b, xn, xu, dst, arrLitListBuild(xu, ibFnIx), repTyOf(dst))
+  }
+  // A capture held as the atom goes into an atom cell as its id, as a local's read does.
+  if dst >= 0
+    && repNodeAt(dst) is RAtom
+    && xn is Ident
+    && ibFnIx >= 0
+    && identReadArmOf(xn, xu, ibFnIx, false) == "capture"
+    && captureHeldAt(fnStmtsPosOf(ibFnIx), xn.identName, dst) {
+    return captureRead(b, xn, xu, dst)
   }
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
@@ -25838,7 +25860,7 @@ function atomStrTakes(v: Opnd, src: i32, dst: i32, at: i32): boolean {
   const fits = atomAtStr(src, dst) || atomNullable(src) && repPrim(dst) == "str"
   if !fits { return false }
   if at < 0 || !exprIsLitAtom(at, ibFnIx) {
-    return atomAtStr(src, dst) && atomVarLitTy(v) >= 0
+    return atomAtStr(src, dst) && atomVarLitTy(v, at) >= 0
   }
   return strNullable(dst) || !atomStrPlanOf(at, ibFnIx, false).apNul
 }
