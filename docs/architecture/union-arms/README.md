@@ -124,6 +124,7 @@ member, and the union then never holds a value.
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap),
+  `compiler/emit_union_atoms.vl:armStructRowsFold` (the struct rows of those arms onto that heap),
   `compiler/emit_collect.vl:unifyMixedLitRepArms` (a literal-set field's storage, atom or string,
   on every arm of its layout family and its same-tag union partners) and
   `compiler/emit_shape_rows.vl:famRelayField` (the family's string sink, read back by

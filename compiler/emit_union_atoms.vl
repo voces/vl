@@ -10,6 +10,7 @@ import {
   pkTwinNote,
   repShadowAddReason,
   repShadowOn,
+  sFieldElemTyIxAt,
   twinChain,
   valueBoxOfTy,
 } from "./emit_rep"
@@ -117,6 +118,7 @@ import {
   repVariantShapeRowOf,
   rlElemKindAt,
   scalarTagOfKind,
+  structFieldCodesEq,
   tyMapKeyKind,
 } from "./emit_rep"
 import {
@@ -848,10 +850,8 @@ export function rlInternNameTyK(
   // slot — without it, two slots sharing one wrapper mint distinct iso-recursive functypes
   // and a value-call `ref.cast` trap. Declared struct twins stay apart, keyed nominally.
   const key = repElemIdOfNameTy(name, ty)
-  let i = 0
-  while i < rlElemName.length {
+  for i in 0 until rlElemName.length {
     if rlElemKey[i] == key { return i }
-    i = i + 1
   }
   rlInternDepth = rlInternDepth + 1
   const storeTy = if ty >= 0 { ty } else { kindTy }
@@ -931,11 +931,9 @@ export function buildVariantTwins() {
   // equality-preserving on the text, so `sigIds[d] == sigIds[i]` decides exactly what
   // comparing the two strings decided, and the memo is asked once a row rather than once a pair.
   const sigIds: i32[] = []
-  let i = 0
-  while i < uVariants.length {
+  for i in 0 until uVariants.length {
     keys.push(if uVarTyIx[i] >= 0 { repCanonId(uVarTyIx[i]) } else { -1 })
     sigIds.push(sidOf(variantSig(i)))
-    i = i + 1
   }
   // Each row is compared only with the earlier rows sharing its key or signature, in
   // ascending order, so the first hit is still the smallest twin.
@@ -946,8 +944,7 @@ export function buildVariantTwins() {
   const sigNext: i32[] = []
   twinChain(sigIds, sigFirst, sigNext)
   uVarTwin = []
-  i = 0
-  while i < uVariants.length {
+  for i in 0 until uVariants.length {
     let rep = i
     if keys[i] >= 0 {
       let j = keyFirst[keys[i]] ?? (-1)
@@ -984,12 +981,10 @@ export function buildVariantTwins() {
     // A twin names its root: an earlier row's own twin is already one.
     if rep < i { rep = uVarTwin[rep] }
     uVarTwin.push(rep)
-    i = i + 1
   }
   // A tag is one heap: arms of one union under one tag (`uTags`) are one twin, laid out alike.
   const tagTwin: {[string]: i32} = Map()
-  i = 0
-  while i < uVariants.length {
+  for i in 0 until uVariants.length {
     const tk = i32ToStr(unionOfVariant(i))
       + "|"
       + i32ToStr(if i < uTags.length { uTags[i] } else { -1 - i })
@@ -1001,39 +996,57 @@ export function buildVariantTwins() {
         "emitProgram: internal: two arms of one union share a tag but not a heap",
       )
     }
-    i = i + 1
-  }
-  uVarSTwin = []
-  i = 0
-  while i < uVariants.length {
-    uVarSTwin.push(variantStructHeapTwinAt(i))
-    i = i + 1
   }
 }
 
-// Variant `vi`'s own struct row: the row of the arm's own record type on the arm's heap, else -1.
-// The heap twin is tried first; it may be a layout twin of another type or another spelling. An
-// arm sharing its tag-mate's layout is on that heap, and its record's row is not.
+// Each arm's struct row (`uVarSTwin`), with the rows of twinned arms (`uVarTwin`) folded onto their
+// smallest one and a class whose first arm has none given a mate's, so the arms and every record of
+// their types share one heap. Runs between the two twin columns and the heap indices that read them.
+export function armStructRowsFold() {
+  uVarSTwin = []
+  const rowOf: {[i32]: i32} = Map()
+  for i in 0 until uVariants.length {
+    const s = variantStructHeapTwinAt(i)
+    uVarSTwin.push(s)
+    const r = rowOf[uVarTwin[i]] ?? (-1)
+    if s >= 0 && r >= 0 { structRowsJoin(sTwin[r], sTwin[s]) }
+    if s >= 0 && r < 0 { rowOf[uVarTwin[i]] = s }
+  }
+  for root, r in rowOf {
+    if uVarSTwin[root] < 0 { uVarSTwin[root] = r }
+  }
+}
+
+// Joins the struct twin classes of representatives `a` and `b` under the smaller row, where the two
+// lay their fields out alike; refuses rows whose records are stored apart.
+function structRowsJoin(a: i32, b: i32) {
+  if a == b || a < 0 || a >= sFieldCount.length { return 0 }
+  if structFieldCodesEq(a, b) == 0 {
+    for fi in 0 until sFieldCount[a] {
+      if tyAt(nonNullTy(sFieldElemTyIxAt(a, fi))) is TyObj {
+        return emitFail(
+          "emitProgram: two record members of a union share a layout but hold records stored apart",
+        )
+      }
+    }
+    return 0
+  }
+  const hi = if a < b { b } else { a }
+  for t, r in sTwin {
+    if t == hi { sTwin[r] = if a < b { a } else { b } }
+  }
+}
+
+// Variant `vi`'s own struct row: a row of the arm's own record type on the arm's heap, else -1.
 export function variantOwnRow(vi: i32, h: i32): i32 {
   if vi >= uVarTyIx.length || uVarTyIx[vi] < 0 { return -1 }
-  const vt = uVarTyIx[vi]
-  const st = if vi < uVarSTwin.length { uVarSTwin[vi] } else { -1 }
-  if (
-    st >= 0
-    && st < sTyIx.length
-    && st < sHeapIdx.length
-    && sHeapIdx[st] == h
-    && sTyIx[st] >= 0
-    && tySameSealed(vt, sTyIx[st])
-  ) {
-    return st
-  }
-  let r = 0
-  while r < sTyIx.length && r < sHeapIdx.length {
-    if sHeapIdx[r] == h && sTyIx[r] >= 0 && tySameSealed(vt, sTyIx[r]) {
+  for t, r in sTyIx {
+    if r < sHeapIdx.length
+      && sHeapIdx[r] == h
+      && t >= 0
+      && tySameSealed(uVarTyIx[vi], t) {
       return r
     }
-    r = r + 1
   }
   return -1
 }
@@ -1044,8 +1057,7 @@ export function variantOwnRow(vi: i32, h: i32): i32 {
 function variantRowAgree(vi: i32, r: i32) {
   if r < 0 || vi >= uFieldCount.length || r >= sFieldCount.length { return 0 }
   if uFieldCount[vi] != sFieldCount[r] { return 0 }
-  let k = 0
-  while k < uFieldCount[vi] {
+  for k in 0 until uFieldCount[vi] {
     const ui = uFieldStart[vi] + k
     const si = sFieldStart[r] + k
     if (
@@ -1064,7 +1076,6 @@ function variantRowAgree(vi: i32, r: i32) {
         sFieldElemTyIx[ui] = st
       }
     }
-    k = k + 1
   }
   return 0
 }
@@ -1076,15 +1087,13 @@ export function variantRowFieldsMatch(vi: i32, r: i32): boolean {
     return false
   }
   if uFieldCount[vi] != sFieldCount[r] { return false }
-  let k = 0
-  while k < uFieldCount[vi] {
+  for k in 0 until uFieldCount[vi] {
     const ui = uFieldStart[vi] + k
     const si = sFieldStart[r] + k
     if (sFieldNames[ui] != sFieldNames[si] || !fieldRowsStoreAlike(ui, si)) {
       return false
     }
     if !sFieldElemSame(ui, si) { return false }
-    k = k + 1
   }
   return true
 }
@@ -1226,8 +1235,7 @@ function rowMintFrom(
   const n = uFieldCount[vi]
   sFieldStart.push(fs)
   sFieldCount.push(n)
-  let k = 0
-  while k < n {
+  for k in 0 until n {
     const u = st + k
     sFieldNames.push(names[u])
     sFieldElemName.push(if u < ens.length { ens[u] } else { "" })
@@ -1235,7 +1243,6 @@ function rowMintFrom(
     sFieldElemTyIx.push(fieldElemTyIn(ets, sts, u))
     sFieldLitTyIx.push(fieldLitTyIn(lts, sts, u, "rowMint"))
     storeTyPut(sFieldStoreTy, fs + k, if u < sts.length { sts[u] } else { -1 })
-    k = k + 1
   }
   return si
 }
@@ -1269,15 +1276,13 @@ function armRealRow(vi: i32, st: i32, lim: i32): i32 {
 
 // Whether the `n` staged fields at `st` are row `r`'s fields by name and code.
 function stagedFieldsLayOn(st: i32, n: i32, r: i32): boolean {
-  let k = 0
-  while k < n {
+  for k in 0 until n {
     const a = st + k
     const b = sFieldStart[r] + k
     if a >= armStageNames.length || a >= armStageNames.length { return false }
     if (armStageNames[a] != sFieldNames[b] || !armStageRowStoredAsField(a, b)) {
       return false
     }
-    k = k + 1
   }
   return true
 }
