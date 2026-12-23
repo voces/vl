@@ -238,10 +238,9 @@ type CuUses = {
   cxBad: {[string]: boolean},
   cxSetTys: {[string]: i32[]},
   cxCalls: {[string]: i32[]},
+  // The declarations each function's body reads, by its slot.
+  cxReadBy: {[i32]: {[i32]: boolean}},
 }
-
-// The declarations each function's body reads, by its slot; built once per `cloUnboxPick`.
-let cuReadBy: {[i32]: {[i32]: boolean}} = Map()
 
 // The names among `cands` (bindings of frame `fe` a closure must share, typed `candTys`) that
 // can stay plain locals. Records the capturers `cloLiftScan` must lift and what each assigns.
@@ -252,8 +251,7 @@ export function cloUnboxPick(
 ): string[] {
   const out: string[] = []
   clIndexReset()
-  cuReadBy = Map()
-  if !fnNestUsed || cands.length == 0 || !cuChainOk(fe) { return out }
+  if !fnNestUsed || cands.length == 0 { return out }
   const host = nodeAt(fnStmts[fe])
   if !(host is FuncDecl) { return out }
   const uses: CuUses = {
@@ -261,7 +259,9 @@ export function cloUnboxPick(
     cxBad: Map(),
     cxSetTys: Map(),
     cxCalls: Map(),
+    cxReadBy: Map(),
   }
+  if !cuChainOk(fe, uses) { return out }
   cuIndex(host.fnBody, 0, -1, uses)
   let ci = 0
   while ci < cands.length {
@@ -285,7 +285,7 @@ function cuPickOne(fe: i32, uses: CuUses, nm: string, ty: i32): boolean {
   while fi < cuFns.length {
     const dfe = fnStmtsPosOf(cuFns[fi])
     if dfe < 0 || dfe >= fnParent.length || fnParent[dfe] != fe { return false }
-    if !cuChainOk(dfe) { return false }
+    if !cuChainOk(dfe, uses) { return false }
     if clChainIsGeneric(dfe) || clSyntax(dfe) < 0 { return false }
     cuCallees.push(clName)
     fi = fi + 1
@@ -319,7 +319,7 @@ function cuPickOne(fe: i32, uses: CuUses, nm: string, ty: i32): boolean {
 // No frame from `fe` outward is instanced, has an un-annotated parameter or takes one whose type
 // reaches a function, so none is monomorphized or specialised after this pass; and each is named
 // where it is declared, so none is emptied, with what it holds, as never called.
-function cuChainOk(fe: i32): boolean {
+function cuChainOk(fe: i32, u: CuUses): boolean {
   let pp = fe
   let steps = 0
   while pp >= 0 && steps <= fnStmts.length {
@@ -336,7 +336,7 @@ function cuChainOk(fe: i32): boolean {
       }
       pi = pi + 1
     }
-    if pp >= fnParent.length || !cuNamed(pp) { return false }
+    if pp >= fnParent.length || !cuNamed(pp, u) { return false }
     pp = fnParent[pp]
     steps = steps + 1
   }
@@ -345,7 +345,7 @@ function cuChainOk(fe: i32): boolean {
 
 // Whether the function enclosing slot `fe` names it; true of one no nested name binds. Never true
 // where `monoNestedFnDead` finds no name, so no function this keeps is emptied.
-function cuNamed(fe: i32): boolean {
+function cuNamed(fe: i32, u: CuUses): boolean {
   const host = fnParent[fe]
   const hn = if host >= 0 { nodeAt(fnStmts[host]) } else { null }
   if !(hn is FuncDecl) { return true }
@@ -356,10 +356,10 @@ function cuNamed(fe: i32): boolean {
   if at < 0 && !(sn is FuncDecl && sn.fnName != "" && lfBlockOf(fe) >= 0) {
     return true
   }
-  let reads = cuReadBy[host]
+  let reads = u.cxReadBy[host]
   if reads == null {
     reads = Map()
-    cuReadBy[host] = reads
+    u.cxReadBy[host] = reads
     cuReads(hn.fnBody, reads)
   }
   return reads[d] ?? false
