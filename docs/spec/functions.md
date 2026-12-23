@@ -468,42 +468,6 @@ print(half(3)) // prints 1
 print(half(3.0)) // prints 1.5
 ```
 
-An integer literal argument whose own type is `i32` is the exception. It takes the width `i64` where
-the body delivers the parameter to an `i64` and every other closed destination (below) admits an
-`i64`; otherwise its type is chosen as any other literal's is.
-- **Literal:** a number written in the call, negated or in a constant expression of literals too. A
-  name is not one, though a `const` is elsewhere its literal written in place
-  ([types.md §T2.4](types.md#t2-4)), so passing `k` passes an `i32`.
-- **Delivered to an `i64`:** an `i64 | null` counts, bound or assigned, and so does `t += x` where `t`
-  is an `i64`. Arithmetic on the parameter does not: `const b: i64 = x + 1` leaves `x` an `i32`.
-- **Kept an `i32`:** by any use that needs one, in the body or in a function it passes the parameter
-  to, such as an index or arithmetic delivered to an `i32`; by an `f64` destination, which does not
-  admit an `i64` ([types.md §T2.6](types.md#t2-6)); and where the call's callee is itself a parameter,
-  which has no body to read.
-
-```vl
-function next(x) {
-  const b: i64 = x
-  return x + 1
-}
-print(next(2147483647)) // prints 2147483648
-const k = 2147483647
-print(next(k)) // prints -2147483648
-function at(x) {
-  const b: i64 = x
-  return [10, 20][x] // an index is an i32, so `x` is one
-}
-print(at(1)) // prints 20
-```
-
-```vl
-function next(x) {
-  const b: i64 = x
-  return x + 1
-}
-const r: i32 = next(1) // refused: `x` is an i64 here, and so is the result
-```
-
 A fresh literal whose own type the *closed destination* does not admit is built at that destination
 instead, as at an annotated parameter: a list, record, number or function literal, or a binding
 that holds only a record literal ([records.md §T4.5](records.md#t4-5)). The parameter then has
@@ -511,12 +475,11 @@ the destination's type. An existing value there is refused.
 
 A closed destination has one representation, and is a call's parameter, an annotated binding or
 field, a declared result, or a slot of a fresh literal delivered to a closed type; one holding a
-hole, a type variable or an open `null` is not closed. Only the first in the body is consulted,
-except for an integer literal's width (above), which every one decides: the parameter keeps its
-argument's type if that destination admits it, and otherwise the literal is built there. Every other
-must admit the resulting type. These are passed over:
+hole, a type variable or an open `null` is not closed. Only the first in the
+body is consulted: the parameter keeps its argument's type if that destination admits it, and
+otherwise the literal is built there. Every other must admit the resulting type. These are passed over:
 - a union of several representations, other than a union of literals or a type with `null`;
-- an assignment into a nullable place (above), except for an integer literal's width;
+- an assignment into a nullable place (above);
 - a function type, for a hole the body also meets at another function type, or calls at an arity
   or argument type it does not take.
 
@@ -555,17 +518,60 @@ print(widenT({ x: 1 }))
 ```
 
 > Why: A delivery on one line must not turn another line's integer division into a float one, so it
-> converts the value and leaves the parameter alone; an integer literal's width changes no
-> division, and taking the body's keeps arithmetic on it from overflowing. A list or record is
-> shared and cannot be converted there, and a number whose type the destination does not admit has
-> no implicit conversion, so a literal of either is built at the type it will be delivered at. A
-> declared `<T>` promises a body that works at every type its callers pick, so its body never
-> chooses its type.
+> converts the value and leaves the parameter alone. A list or record is shared and cannot be
+> converted there, and a number whose type the destination does not admit has no implicit
+> conversion, so a literal of either is built at the type it will be delivered at. A declared `<T>`
+> promises a body that works at every type its callers pick, so its body never chooses its type.
 
 > Status: partial: at a destination that is not a plain number type, only a name with a type
-> annotation keeps its own type; any other argument takes the destination's. A call that is
-> checked before the function's body, as one through an alias above the declaration is, misses a
-> destination the body assigns to. An integer literal a function passes to itself stays an `i32`.
+> annotation keeps its own type; any other argument takes the destination's.
+
+<a id="t9-5a"></a>**T9.5a** An integer literal argument that would be an `i32` is an `i64` instead where the body
+delivers the parameter to an `i64` and every other use of the parameter admits one. This is an
+exception to [T9.5](#t9-5), which leaves the parameter at its argument's type.
+- **Literal:** a number written in the call, negated or in a constant expression of literals too. A
+  name keeps its type, a `const` included ([types.md §T2.4](types.md#t2-4)).
+- **Radix literal:** read at the `i64`, so `0xFFFFFFFF` is 4294967295.
+- **Delivered:** bound, assigned, passed or returned where an `i64` or `i64 | null` is declared,
+  directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x + 1`
+  and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
+- **A use that needs an `i32`:** an index, an `i32` destination, or arithmetic delivered to one, in
+  the body or in a function it passes the parameter to. An `f64` destination needs one too, since it
+  does not admit an `i64` ([types.md §T2.6](types.md#t2-6)).
+- **Unknown callee:** a call through a parameter has no body to read, so its literal stays an `i32`.
+
+The result takes the width too, so a use of it that needs an `i32` is refused.
+
+```vl
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+print(next(2147483647)) // prints 2147483648
+const k = 2147483647
+print(next(k)) // prints -2147483648
+function at(x) {
+  const b: i64 = x
+  return [10, 20][x] // an index is an i32, so `x` is one
+}
+print(at(1)) // prints 20
+```
+
+```vl
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+const r: i32 = next(1) // refused: `r`: expected i32, got i64 — the conversion is lossy
+```
+
+> Why: A literal has no width of its own to keep, so it takes the one the body asks for, and
+> arithmetic on it does not wrap at 32 bits. Its kind never changes, so an integer division stays one.
+
+> Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call checked
+> before the function's body, above the declaration or through an alias above it, misses a
+> destination the body assigns to. A literal a function passes to itself stays an `i32`. Where one
+> call needs the `i32`, every call of the function may keep it.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

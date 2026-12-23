@@ -1,4 +1,4 @@
-import { elabHoleRowCut, fnTagWriteJoinsMint } from "./check_elab_cap"
+import { fnTagWriteJoinsMint } from "./check_elab_cap"
 import { shapeDischargeRun } from "./check_shape_discharge"
 import { joinBrandUnionsJudge } from "./check_call_brands"
 import { recConsSettle } from "./check_rec_cons"
@@ -42,7 +42,6 @@ import {
   Spread,
   StrLit,
   arenaNoteEdit,
-  arenaSetNode,
   callHasTyArgs,
   declNameTokOf,
   fnDeclNameAt,
@@ -53,6 +52,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  nodeContains,
   orderArgsByParamNames,
   paramDefaultOf,
   setAnnTs,
@@ -65,7 +65,7 @@ import { expInfPinLets } from "./check_state"
 import { lamRetApply, lamRetReset } from "./check_fn_decl"
 import { pinHint, pinHintDrop, pinHintReport } from "./check_pin_hints"
 import { nodeStartTok } from "./fmt_util"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import { BND_DST, Bound, bndAt, bndCount } from "./check_iface"
 import { paramHoleName } from "./check_tp_join"
 import { identDeclOf, prunedAny } from "./symbols"
@@ -155,14 +155,15 @@ import {
   recAdLateMiss,
 } from "./check_fit_rules"
 import { recBindDeclOf } from "./check_record_origins"
+import { crSubtreeMentions } from "./check_capture_walks"
 import { calleeFnDeclOf } from "./check_scopes"
-import { holeParamDecl } from "./check_tp_join"
+import { holeParamDecl, paramHoleName } from "./check_tp_join"
 import {
   dstWideArgs,
+  dstWideBadAt,
+  dstWideNo,
   dstWideOf,
   dstWideReset,
-  dstWideTry,
-  dstWideUndo,
 } from "./check_hole_pins"
 import {
   PinSolver,
@@ -249,15 +250,8 @@ export function checkProgram(rootIx: i32) {
   pinDeepIsRan = false
   tyFillMisuseReset()
   typeofReset()
-  dstWideReset()
-  wideTree = []
+  widthsStart()
   checkProgramResumed(rootIx)
-  checkWidthsSettle(rootIx, false)
-  checkProgramEnd(rootIx)
-}
-
-// What follows the pass that stands.
-function checkProgramEnd(rootIx: i32) {
   recConsSettle()
   shapeDischargeRun()
   copySafeRecordAll()
@@ -275,54 +269,168 @@ function checkProgramEnd(rootIx: i32) {
   }
 }
 
-// The nodes before the first solver wrote an annotation, in a program with a widened argument: what
-// a solve wrote from a width taken back is dropped with it.
-let wideTree: Node[] = []
+// What a compile started over for its literal arguments' widths keeps for a refused node: the holes
+// taken back for it that cleared a refusal, the one on trial, those that did not, how many refusals
+// stood there, and whether every hole is taken back since no trial cleared the last.
+type WidthTry = {
+  kept: string[],
+  now: string,
+  no: string[],
+  count: i32,
+  all: boolean,
+}
+let widthTries: {[i32]: WidthTry} = Map()
+let widthAgain = false
+// The refused nodes that began their trials again, which each does once.
+const widthMoved: {[i32]: boolean} = Map()
 
-// Takes each parameter hole a literal argument widened at back to that literal's own type where a
-// refusal lies in the argument, or in a body its call reaches, and checks the program again (T9.5);
-// whether it did. `built` is whether the program's instances are checked too.
-function checkWidthsSettle(rootIx: i32, built: boolean): boolean {
-  let any = false
-  while true {
-    const at: {[i32]: boolean} = Map()
-    for d in T.diags { at[d.tat] = true }
-    const owed = if T.diags.length > 0 { dstWideUndo(dstWideArgs().filter((a) => widthReaches(a, at))) } else { built && !any && dstWideTry() }
-    if !owed { return any }
-    any = true
-    for n, d in wideTree {
-      if n is LetDecl || n is FuncDecl { arenaSetNode(d, n) }
-    }
-    elabHoleRowCut(0)
-    pinsRestart()
-    ckPassCause("argWidth")
-    checkProgramResumed(rootIx)
+function widthsStart() {
+  if !widthAgain {
+    widthTries = Map()
+    for at in widthMoved.keys() { widthMoved.delete(at) }
+    for k in dstWideNo.keys() { dstWideNo.delete(k) }
   }
-  return any
+  widthAgain = false
+  dstWideReset()
 }
 
-// `checkWidthsSettle` once the elaboration has checked the instances, which are then built again.
-export function elabWidthsSettle(rootIx: i32): boolean {
-  if !checkWidthsSettle(rootIx, true) { return false }
-  checkProgramEnd(rootIx)
-  return true
+// Whether the program is compiled again, from its parse, with fewer literal arguments at an `i64`
+// (T9.5): a refusal in such an argument's call, or in a body the call reaches, takes back the
+// holes that clear it, those the refused code names first, or every such hole where none does.
+export function widthsOwed(): boolean {
+  // A check with nothing refused settles its trials: what the elaboration then refuses is new.
+  if T.diags.length == 0 {
+    for at in widthTries.keys() {
+      const w = widthTries[at]
+      if w != null && w.now != "" {
+        w.kept.push(w.now)
+        w.now = ""
+      }
+    }
+    return false
+  }
+  const now: {[i32]: string[]} = Map()
+  const count: {[i32]: i32} = Map()
+  for d in T.diags {
+    now[d.tat] = []
+    count[d.tat] = (count[d.tat] ?? 0) + 1
+  }
+  for a in dstWideArgs() {
+    const h = dstWideOf(a)
+    if h != "" { widthReach(a, h, now) }
+  }
+  // A refusal gone only because another now stands for it, at a body's node for its call's or behind
+  // an earlier one, was not cleared by the hole last taken back for it.
+  const fresh = now.keys().filter((at) => !widthTries.has(at))
+  for was in widthTries.keys() {
+    const w = widthTries[was]
+    if w != null
+      && !now.has(was)
+      && !widthMoved.has(was)
+      && fresh.some((at) => strListHas(now[at] ?? [], w.now)) {
+      widthTries.delete(was)
+      widthMoved[was] = true
+    }
+  }
+  // Every node's trial runs at once, so the nodes with one hole left choose first, and another node
+  // that can use a chosen hole waits for what that one clears.
+  const picked: string[] = []
+  const waits: i32[] = []
+  for at in now.keys() {
+    const n = count[at] ?? 0
+    const w: WidthTry = widthTries[at]
+      ?? { kept: [], now: "", no: [], count: n, all: false }
+    if (now[at] ?? []).length == 0 || w.all { continue }
+    if w.now != "" {
+      if n < w.count { w.kept.push(w.now) } else { w.no.push(w.now) }
+    }
+    for h in now[at] ?? [] {
+      if dstWideNo.has(h) && !strListHas(w.kept, h) && !strListHas(w.no, h) {
+        w.no.push(h)
+      }
+    }
+    w.now = ""
+    w.count = n
+    widthTries[at] = w
+    widthAgain = true
+    const left = widthLeft(w, now[at] ?? [])
+    w.all = left.length == 0
+    if left.length == 1 {
+      w.now = left[0]
+      picked.push(w.now)
+    } else if left.length > 1 {
+      waits.push(at)
+    }
+  }
+  for at in waits {
+    const w = widthTries[at]
+    if w != null {
+      const left = widthLeft(w, now[at] ?? [])
+      w.now = left.find((h) => strListHas(picked, h)) ?? left[0]
+      picked.push(w.now)
+    }
+  }
+  for k in dstWideNo.keys() { dstWideNo.delete(k) }
+  for at in widthTries.keys() {
+    const w = widthTries[at]
+    if w != null {
+      if w.now != "" { dstWideNo[w.now] = true }
+      for h in [...w.kept, ...(if w.all { w.no } else { [] })] {
+        dstWideNo[h] = true
+      }
+    }
+  }
+  return widthAgain
 }
 
-// Whether a node of `at` lies in widened argument `a`, or in a body its call reaches.
-function widthReaches(a: i32, at: {[i32]: boolean}): boolean {
+// The holes of `holes` that node's trials have not taken back yet.
+function widthLeft(w: WidthTry, holes: string[]): string[] {
+  return holes.filter((h) => !strListHas(w.kept, h) && !strListHas(w.no, h))
+}
+
+// Adds hole `h` to each refused node of `now` that lies in argument `a`, in its call's refusal, or
+// in a body its call reaches: first where the node names the hole's parameter or lies in `a`.
+function widthReach(a: i32, h: string, now: {[i32]: string[]}) {
+  const d = holeParamDecl(h)
+  const f = nodeAt(d)
+  let name = ""
+  if f is FuncDecl {
+    for p, i in f.fnParams {
+      const pn = nodeAt(p)
+      if pn is Param && paramHoleName(f.fnName, d, i) == h { name = pn.parName }
+    }
+  }
+  for at in now.keys() {
+    if i32ListHas(dstWideBadAt(at), a) {
+      widthHoleAdd(now, at, h, nodeContains(a, at))
+    }
+  }
   const seen: {[i32]: boolean} = Map()
-  const todo = [a, holeParamDecl(dstWideOf(a))]
+  const todo = [a, d]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x < 0 || seen.has(x) { continue }
-    if at.has(x) { return true }
     seen[x] = true
+    if now.has(x) { widthHoleAdd(now, x, h, crSubtreeMentions(x, name)) }
     const n = nodeAt(x)
     if n is Ident { todo.push(calleeFnDeclOf(x)) }
     if n is Call { todo.push(cwUfcsDeclOf(n.callFn)) }
     nodeChildrenPush(x, todo)
   }
-  return false
+  return 0
+}
+
+function widthHoleAdd(
+  now: {[i32]: string[]},
+  at: i32,
+  h: string,
+  first: boolean,
+) {
+  const holes = now[at] ?? []
+  if !strListHas(holes, h) {
+    now[at] = if first { [h, ...holes] } else { [...holes, h] }
+  }
+  return 0
 }
 
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
@@ -337,15 +445,6 @@ function checkProgramResumed(rootIx: i32) {
   holeSlotLateReset()
   if ckPassWhy == "unnamed" { ckPassCause("resumed") }
   checkProgramPass(rootIx)
-  if wideTree.length == 0 && dstWideArgs().length > 0 {
-    wideTree = P.nodes.slice(0, P.nodes.length)
-  }
-  // Before a solver writes an annotation read off a width the program does not check at.
-  while dstWideUndo([]) {
-    elabHoleRowCut(0)
-    ckPassCause("argWidth")
-    checkProgramAgain(rootIx)
-  }
   holeSlotLateRun()
   pinSolve()
   pinRun("typeof", rootIx)
@@ -1118,7 +1217,7 @@ function expInferParam(
   i = 0
   while i < bndCount(BND_DST) {
     const b = bndAt(BND_DST, i)
-    if b.c < 3 && expDstReads(b, hole, nm) && !i32ListHas(seen, b.site) {
+    if expDstReads(b, hole, nm) && !i32ListHas(seen, b.site) {
       seen.push(b.site)
       expPinOf(f, nm, b.site, b.a, up, pinTy, pinAt, pinUse)
     }
