@@ -639,6 +639,7 @@ import {
 import {
   containerElemClassDiffers,
   eqRefusals,
+  fieldStorageEq,
   fvaSlotMayDiffer,
   isWidenNotVariant,
   joinWidensMap,
@@ -648,6 +649,7 @@ import {
   numWidens,
   numWidensName,
   objNumWidens,
+  recEqSide,
   recStorageFieldOf,
   xrepListPair,
 } from "./check_ty_relate"
@@ -6741,6 +6743,125 @@ function floatIntrPinOk(lt: i32, rt: i32): boolean {
   return assignable(lt, w) && assignable(rt, w)
 }
 
+// "" when `a` and `b` share a value (E3.1): numbers at one primitive, unions at some member pair
+// (`null` with `null`), lists at their elements, records of one field set at every field, any
+// other pair where one is assignable to the other. Else the refusal naming its first number pair
+// of two types at path `p`, or "!" where no number pair refuses it.
+export function eqApart(
+  op: string,
+  a: i32,
+  b: i32,
+  p: string,
+  path: i32[],
+): string {
+  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return "!" }
+  if a == b { return "" }
+  let k = 0
+  while k < path.length {
+    if path[k] == a && path[k + 1] == b { return "" }
+    k = k + 2
+  }
+  path.push(a)
+  path.push(b)
+  const m = eqApartIn(op, a, b, p, path)
+  path.pop()
+  path.pop()
+  return m
+}
+
+// `eqApart` of two types, `path` ending in the pair.
+function eqApartIn(op: string, a: i32, b: i32, p: string, path: i32[]): string {
+  const at = tyAt(a)
+  const bt = tyAt(b)
+  // Two nullable records of different field sets share only `null`, which is refused too.
+  const odd = if at is TyNullable && bt is TyNullable { recEqOddMsg(a, b) } else { "" }
+  if odd != "" { return odd }
+  if at is TyUnion || bt is TyUnion || at is TyNullable || bt is TyNullable {
+    let m = "!"
+    for x in eqMembersOf(a) {
+      for y in eqMembersOf(b) {
+        const q = eqApart(op, x, y, p, path)
+        if q == "" { return "" }
+        if m == "!" { m = q }
+      }
+    }
+    return m
+  }
+  if isNumericPrimTy(a) && isNumericPrimTy(b) {
+    if primNameOf(a) == primNameOf(b) { return "" }
+    const w = if p == "" { "" } else { " at `" + p + "`" }
+    const what = tyToStr(a) + " with " + tyToStr(b) + w
+    const head = "` compares numbers of one type, and this compares "
+    const tail = " — convert one side with `as` (`x as "
+    // The cast named widens losslessly; with no such direction, both.
+    const to = if numWidens(b, a) { a } else if numWidens(a, b) { b } else { -1 }
+    const or = "` or `x as "
+      + tyToStr(b)
+      + "`; neither holds the other's values)"
+    const cast = if to >= 0 { tyToStr(to) + "`)" } else { tyToStr(a) + or }
+    return "`" + op + head + what + tail + cast
+  }
+  if at is TyArray && bt is TyArray && !tyElemOpen(at) && !tyElemOpen(bt) {
+    return eqApart(op, tyElemOf(at), tyElemOf(bt), p + "[]", path)
+  }
+  const ns = if at is TyObj { at.objFieldNames } else { [] }
+  const ms = if bt is TyObj { bt.objFieldNames } else { [] }
+  let i = 0
+  while at is TyObj && bt is TyObj && ns.length == ms.length {
+    if i == ns.length { return "" }
+    const j = strListIndexOf(ms, ns[i])
+    if j < 0 { break }
+    const fb = bt.objFieldTypes[j]
+    const q = eqApart(op, at.objFieldTypes[i], fb, p + "." + ns[i], path)
+    if q != "" { return q }
+    i = i + 1
+  }
+  return if assignable(a, b) || assignable(b, a) { recEqOddMsg(a, b) } else { "!" }
+}
+
+// The members of `t` that `eqApart` pairs: a union's, a nullable's inner ones and `null`.
+function eqMembersOf(t: i32): i32[] {
+  if t < 0 || t >= T.tys.length { return [t] }
+  const o = tyAt(t)
+  const ms: i32[] = if o is TyNullable { eqMembersOf(o.nInner) } else { [] }
+  if o is TyNullable { ms.push(TY_NULL) } else { flattenVariantsInto(t, ms) }
+  return ms
+}
+
+// Why `==` refuses records (or nullable records) `lt` and `rt`: their field sets differ, so no
+// record is both. "" for any other pair.
+export function recEqOddMsg(lt: i32, rt: i32): string {
+  const lr = recEqSide(lt)
+  const rr = recEqSide(rt)
+  if lr < 0 || rr < 0 || fieldStorageEq(lr, rr) { return "" }
+  if tyHasTyVar(lt) || tyHasTyVar(rt) { return "" }
+  const lo = tyAt(lr)
+  const ro = tyAt(rr)
+  if !(lo is TyObj) || !(ro is TyObj) || lo.objFieldNames.length == 0 {
+    return ""
+  }
+  let odd = ""
+  for f in lo.objFieldNames {
+    if strListIndexOf(ro.objFieldNames, f) < 0 { odd = recEqOdd(odd, f) }
+  }
+  for f in ro.objFieldNames {
+    if strListIndexOf(lo.objFieldNames, f) < 0 { odd = recEqOdd(odd, f) }
+  }
+  if odd == "" { return "" }
+  return "`"
+    + tyToStr(lt)
+    + "` and `"
+    + tyToStr(rt)
+    + "` have different fields ("
+    + odd
+    + "); compare the fields you mean"
+}
+
+// `list` with the backticked field name `f` appended, comma-separated.
+function recEqOdd(list: string, f: string): string {
+  return if list == "" { "`" + f + "`" } else { list + ", `" + f + "`" }
+}
+
 // Whether the emitter can lower `lt op rt` for two concrete operand types — the soundness
 // criterion a generic call site checks after substituting a hole to its argument type. A
 // still-unresolved operand defers (true — the outer call validates it). Mirrors
@@ -6805,6 +6926,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
       && !assignable(eqL0, eqR0)
       && !assignable(eqR0, eqL0)
       && !eqNonNullMutual(eqL, eqR)
+      && eqApart(op, eqL, eqR, "", []) != ""
     ) {
       return false
     }

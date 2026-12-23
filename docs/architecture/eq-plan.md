@@ -15,25 +15,28 @@ list element or a record field. Map and set keys are equal by the same relation
 
 ## Prevents by construction
 
-A pair the relation admits answers the same at every position: an operand, a union member, a list
+A pair of declared types answers the same at every position: an operand, a union member, a list
 element, a record field and a map or set key. Two record types are one shape by one answer, whatever
-the names, field order, member order or heap (Gaps lists the shapes one heap does not tell). An identity compare is never a value compare in an instance of its
-function.
+the names, field order, member order or heap (Gaps lists the shapes one heap does not tell). A
+record written in the compare is the exception: it has no declared shape (A literal side). An
+identity compare is never a value compare in an instance of its function.
 
 ## Interface
 
-- Producers: `check_operators.vl:eqApart` (admission and the refusal message) and
+- Producers: `check_relate_core.vl:eqApart` (admission and the refusal message) and
   `ir_eq.vl:eqPairPlan` (the compare plan over reps).
 - The one answer to "same shape" ([T4.3](../spec/records.md#t4-3)): `tyquery.vl:tyShapeSame` over
-  types, asked by rep through `ir_eq.vl:eqShapeSame`.
-- Readers: `checkEqualityBinNode`, `ir_build.vl:valEq` (each compare of a union, list, record or
-  nullable string),
-  `ir_lower_ref.vl:lowerValEqWrite` (the call), the `$eq` bodies and the key helpers in
+  types, asked by rep through `ir_eq.vl:eqShapeSame`. Only the emitter reads it (`eqRecMeets`,
+  `ir_build.vl:eqOpndRep`): the checker admits records of one field set, and `$eq` tells their
+  shapes apart.
+- Readers: `checkEqualityBinNode` and `check_relate_core.vl:binOpDefinedFor` (admission, the second
+  at a generic instance), `ir_build.vl:valEq` (each compare of a union, list, record or nullable
+  string), `ir_lower_ref.vl:lowerValEqWrite` (the call), the `$eq` bodies and the key helpers in
   `ir_helper.vl`.
 
 ## How it works
 
-**The checker's producer.** `check_operators.vl:eqApart` decides whether a pair is admitted. A bare
+**The checker's producer.** `check_relate_core.vl:eqApart` decides whether a pair is admitted. A bare
 number literal on either side takes the other side's type first ([T2](../spec/types.md#t2)), and a
 list or record literal whose every leaf is a literal is delivered at the other operand's type
 (`eqLitConst`, `eqLitDeliver`), so `[x] == [3]` with `x: i64` compares two `i64[]`; parentheses
@@ -58,11 +61,15 @@ goes when a variable is held at its own type's rep). A record or union field is 
 it holds is, so a map at any depth is refused (`isEquatable`), whatever the shapes. A key compare is
 the same `$eq` in key mode, so keys follow it. `is` does not ask it: a type test asks assignability.
 
-**A literal side.** A record literal has no declared shape, so a compare with one asks only that the
-two name the same fields and compares them pair by pair. `ir_build.vl:litOpnd` says whether an
-operand holds one, in the function's instance being built, and the whole compare then runs in the
-`literal` mode of `$eq` (`EqMode`), where `eqRecMeets` answers by field names instead of by shape. A
-list literal of named records is no such literal: those records keep their shapes.
+**A literal side.** A record written in the compare has no declared shape, so a compare with one
+asks only that the two name the same fields and compares them pair by pair. `ir_build.vl:litOpnd`
+says whether an operand holds one: itself, through parentheses, a tail of a value `if`, `match` or
+`??`, or an element or spread of a list literal. A record read from a name, a call, an index or a
+method keeps its own shape. The whole compare then runs in the `literal` mode of `$eq` (`EqMode`),
+which the compare's node carries from the build to the call. In that mode `eqRecMeets` answers by
+field names for the two declared records only. A record below a declared one was built at its own
+type, so it is no literal and still meets by shape: a named record read at a narrower type keeps its
+shape beside a literal.
 
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 is a pair it does not read (Gaps). A
@@ -112,9 +119,9 @@ with its own model of the relation.
   string literal sets of one size (`{f: "a" | "b"}` beside `{f: "a" | "c"}`): the two are one rep on
   one heap. A record of the first number pair may be read at either type. Both gaps go when each
   shape has its own heap.
-- `literal` mode covers all of the compare, so a named record of another shape held by a literal
-  (`w == { o: b }`) also compares field by field. It goes when the mode follows the literal's own
-  records alone.
+- `literal` mode covers all of the compare, so a named record declared at another shape than the
+  field it meets also compares field by field when a literal holds it (`w == { o: b }`) or stands
+  beside it in a list. It goes when the mode follows the written records alone.
 - A list whose element is a union of records (`(P | Q)[]`) compares inside a record but is refused as
   an operand (`eqCmpKindOfTy` answers no core for it). It goes when that answer asks the plan.
 - The builder picks a compare's route off the operands' types (`emit_plan_union.vl:eqRouteOf`)
@@ -125,9 +132,11 @@ with its own model of the relation.
   relation.
 - `ir_lower_ref.vl:lowerValEqWrite` recovers two list operands by their nodes
   (`wasmEmit.vl:listEqOperandTail`) before their `$eq`. It goes when `valEq` delivers them recovered.
-- A nested or nullable list of number literals (`(1 | 2)[][]`, `(1 | 2 | null)[]`) shares its rep with its base's list
-  but not its box tag, and `unionArmOf` finds a tag through the rep's one recorded type, so in a
-  program with both, a union holding either reads as holding neither. It goes when
-  the two lists share a tag.
-- The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
-  `eqApart`; a body's `==` is refused at the instance by re-checking the body.
+- A nested or nullable list of number literals (`(1 | 2)[][]`, `(1 | 2 | null)[]`) shares its rep
+  with its base's list but not its box tag, and `unionArmOf` finds a tag through the rep's one
+  recorded type, so in a program with both, a union holding either reads as holding neither. A list
+  of string literals built through a join (`[{ d: ["b", "a"] }, a]`) does the same. It goes when the
+  two lists share a tag.
+- The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) admits a pair by assignability
+  first and asks `eqApart` for the rest, so it admits two number types of different width that a
+  direct compare refuses. A body's `==` is refused at the instance by re-checking the body.
