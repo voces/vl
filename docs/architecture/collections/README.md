@@ -7,7 +7,7 @@
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
 rep; a list delivered at a wider element type is a view of it, which every read and every identity
 compare reads through to that list, or is refused where no view serves it (the gaps list the
-deliveries not yet judged); a map or set is one struct per key code, with one value row per value
+deliveries not yet judged); a map or set is one struct per key storage, with one value row per value
 storage, insertion-ordered; a map or set's shape (its struct and value row) is a
 function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
 under any mutation.
@@ -75,9 +75,15 @@ map-only rule beside a list rule would be two producers of one fact.
    map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
    layout with its values never written. A `boolean` key takes the `i32` struct. Every other key
    type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
-   included, takes the value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing
+   included, takes the value-key kind (`MAP_KEY_VAL`): a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
-   `keys()` copies the backing with no conversion. The key code names the key
+   `keys()` copies the backing with no conversion. Codes whose key lists store one element share one
+   struct (`compiler/ir_val_key.vl:mapValTy`), so `Set<R>` and `Set<R | null>` are one layout under
+   two codes, each with its own helpers and its own tag in a union. A `string | null` key takes the
+   string-keyed struct (`mapKeyIsStr`). A stored `null` marks nothing there: an index slot holds an
+   entry number, and a dead entry is one whose `live` is 0, tested before its key. While some map
+   holds such keys (`mapStrNullKey`), the string layout's helpers test a key for `null` before they
+   read its hash; otherwise their code has no test. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every

@@ -542,6 +542,7 @@ import {
   listMutableTwin,
   litBaseTy,
   litUnionAliasNameOfTy,
+  mapKeyRepTy,
   mkArrayTy,
   mkFuncTy,
   mkJoinNullableTy,
@@ -8331,11 +8332,37 @@ function builtValueConverts(sv: i32, dv: i32): boolean {
 
 // Whether the values of map `s` are read as `d`'s where they are, so a `readonly` map can view it.
 function mapViewServes(s: TyMap, d: TyMap): boolean {
+  if d.mSet == 1 {
+    return d.mRead != 1 || setViewServes(tyKeyOf(s), tyKeyOf(d))
+  }
   const sv = tyValOf(s)
   const dv = tyValOf(d)
   return !containerElemClassDiffers(sv, dv)
     && !mapValueConverts(sv, dv)
     && !mapElemWidens(sv, dv)
+}
+
+// Whether a set of `sk` is one of `dk` as it stands: the members stored and hashed alike, so a
+// lookup at either type finds the same ones. A union's hash reads its member's.
+function setViewServes(sk: i32, dk: i32): boolean {
+  if tyEq(sk, dk) || tyHoldsHole(sk) || tyHoldsHole(dk) { return true }
+  if containerElemClassDiffers(sk, dk) { return false }
+  const sr = mapKeyRepTy(sk)
+  const dr = mapKeyRepTy(dk)
+  if sr < 0 || dr < 0 { return false }
+  if sr == TY_I32 || dr == TY_I32 { return sr == dr }
+  const s = tyAt(nonNullTy(sr))
+  const d = tyAt(nonNullTy(dr))
+  if s is TyUnion && d is TyUnion {
+    if tyAdmitsNull(sr) && !tyAdmitsNull(dr) { return false }
+    for m in s.uMembers {
+      let held = false
+      for a in d.uMembers { held = held || tyEq(m, a) }
+      if !held { return false }
+    }
+    return true
+  }
+  return !(s is TyUnion) && !(d is TyUnion) && !mapValueConverts(sr, dr)
 }
 
 // The list literals a `let` read `x` holds, its initializer and each one assigned it whole, where
@@ -8603,7 +8630,7 @@ function listWidenMap(
   const d = tyAt(dst)
   if !(d is TyMap) { return false }
   if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
-  if listElemWidens(tyKeyOf(s), tyKeyOf(d))
+  if listElemWidens(tyKeyOf(s), tyKeyOf(d)) && !(d.mSet == 1 && d.mRead == 1)
     || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
     || !mapViewServes(s, d) {
     return listWidenClaim(x, src, dst)
@@ -8655,7 +8682,10 @@ function mapElemWidens(se: i32, de: i32): boolean {
   if se < 0 || de < 0 { return false }
   const s = tyAt(nonNullTy(se))
   const d = tyAt(nonNullTy(de))
-  return s is TyMap && d is TyMap && listElemWidens(tyValOf(s), tyValOf(d))
+  return s is TyMap
+    && d is TyMap
+    && (listElemWidens(tyValOf(s), tyValOf(d))
+    || s.mSet == 1 && listElemWidens(tyKeyOf(s), tyKeyOf(d)))
 }
 
 // A function value: its result is covariant and its parameters contravariant, in the order
