@@ -1,19 +1,16 @@
 // Where a delivered record comes from: the literal it names through un-annotated bindings,
-// aliases and calls, whether such a binding is ever reassigned, and whether something besides a
-// call's result can hold the record it hands back.
+// aliases and calls, whether such a binding is ever reassigned, and what else may hold it.
 // Does not import the checker.
 import { sparseGet } from "./sparse_table"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListHas } from "./listutil"
 import {
   ArrayLit,
   BinExpr,
   Block,
   BoolLit,
-  BreakStmt,
   Call,
   FieldInit,
   ForIn,
-  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -22,23 +19,18 @@ import {
   MatchExpr,
   Member,
   Node,
-  NullLit,
   NumLit,
   ObjLit,
-  OptMember,
   P,
   Param,
-  Program,
-  Spread,
   StrLit,
   TypeRef,
-  WhileStmt,
   callHasTyArgs,
   declExported,
+  hasNamedArgs,
   letInitAt,
   nodeAt,
   tailValueLeaves,
-  unwrapParen,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
 import {
@@ -53,31 +45,17 @@ import {
 import { identBoundFnDeclOf } from "./check_scopes"
 import { fnDeclParent } from "./check_decl_scan"
 import { nodeTyIxOf } from "./check_node_tys"
-import { fieldStorageEq } from "./check_ty_relate"
-import { nonNulTyOf, tyHasTyVar } from "./tyquery"
+import { nonNulTyOf } from "./tyquery"
 import {
   TyArray,
-  TyFunc,
-  TyMap,
-  TyObj,
-  TyPrim,
-  TyUnion,
   tyAt,
-  tyElemOf,
   tyFieldTyOf,
+  tyIsFuncArena,
   tyIsPrimIx,
   tySame,
 } from "./check_types"
-import { breakValueAt } from "./check_unconsumed"
 import { identDeclOf } from "./symbols"
 import { a20RetWalk } from "./check_nj_gate"
-import {
-  methodCallbackElemArg,
-  methodReadsOnly,
-  methodReturnsCallback,
-  methodReturnsCell,
-  methodStores,
-} from "./write_sites"
 import { rcwCallSites } from "./check_record_writes"
 import {
   CW_OCC_ASG,
@@ -85,7 +63,6 @@ import {
   CW_OCC_CALL,
   CW_OCC_USE,
   CW_UP_ARG,
-  CW_UP_ARM,
   CW_UP_ASG_LHS,
   CW_UP_ASG_RHS,
   CW_UP_CALLEE,
@@ -96,16 +73,11 @@ import {
   CW_UP_IS,
   CW_UP_ITER,
   CW_UP_LETINIT,
-  CW_UP_NONE,
   CW_UP_OBJ,
   CW_UP_RET,
-  CW_UP_SPREAD,
   CW_UP_TAIL,
-  cwBindingWrittenValues,
-  cwCallArgsOf,
   cwCalleeDeclOf,
   cwEnclosingFnOf,
-  cwFnValueDeclOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -119,7 +91,6 @@ import {
   cwKeyOfRoot,
   cwOccNext,
   cwOccWalk,
-  cwParamOfDecl,
   cwPeel,
   cwPeelValue,
   cwRunsOncePerBind,
@@ -254,6 +225,7 @@ function recHeldDeclIn(x: i32, within: i32[]): i32 {
 function recRetParamArg(iv: i32): i32 {
   const c = nodeAt(iv)
   if !(c is Call) || c.callFn < 0 || !(nodeAt(c.callFn) is Ident) { return -1 }
+  if hasNamedArgs(c.callArgNames) { return -1 }
   const fd = identBoundFnDeclOf(c.callFn)
   const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
   if !(f is FuncDecl) || f.fnBody < 0 { return -1 }
@@ -433,11 +405,6 @@ export function recGenericOneInstance(fd: i32): boolean {
   return true
 }
 
-// Whether nodes `a` and `b` are checked at one type.
-function recSameNodeTy(a: i32, b: i32): boolean {
-  return tySame(nodeTyIxOf(a), nodeTyIxOf(b))
-}
-
 // Whether calls `a` and `b` of one function take one result type and argument types alike.
 function recSameInstanceCall(a: i32, b: i32): boolean {
   const ca = nodeAt(a)
@@ -449,10 +416,12 @@ function recSameInstanceCall(a: i32, b: i32): boolean {
   ) {
     return false
   }
-  if !recSameNodeTy(a, b) { return false }
+  if !tySame(nodeTyIxOf(a), nodeTyIxOf(b)) { return false }
   let i = 0
   while i < ca.callArgs.length {
-    if !recSameNodeTy(ca.callArgs[i], cb.callArgs[i]) { return false }
+    if !tySame(nodeTyIxOf(ca.callArgs[i]), nodeTyIxOf(cb.callArgs[i])) {
+      return false
+    }
     i = i + 1
   }
   return true
@@ -1118,465 +1087,117 @@ function bindFreshLit(n: Node): boolean {
     || n is BoolLit
 }
 
-// —— whether something else holds a call's record ——
-// Asked before a converting copy of the result: a copy of a record another name reaches loses
-// later writes. Follows the record by its uses (`cwIxUp`), through bindings, fields and the
-// parameters it is passed to. Anything the walk does not model counts as held.
-
-// One question's bindings being walked, each with its frame's call (a cycle back to one adds no
-// holder), and its steps left, past which the record counts as held.
-type HeldWalk = { busy: i32[], fuel: i32 }
-
-// One call the walk is inside: function `fnIx`, called at `call` from `up`; `returns` where every
-// value it hands back is being walked. The outermost frame has no `up`: its `fnIx` is -1 where
-// locals live on after the copy, and `end` is the literal the copy is a part of, whose other
-// parts may run after it, or -1.
-type HeldFrame = {
-  fnIx: i32,
-  call: i32,
-  returns: boolean,
-  end: i32,
-  up: HeldFrame | null,
-  walk: HeldWalk,
-}
-
-// The type a value is built at and the one its copy is, which decide the parts a copy splits.
-type CopyPair = { own: i32, dst: i32 }
-
-const HELD_FUEL = 2000
-
-// Whether something else can hold a record that copying call `c`'s result, built at `own`, into
-// `dst` rebuilds.
-export function recCallHeld(c: i32, own: i32, dst: i32): boolean {
+// Whether something besides call `c`'s result can hold a record in it, which a converting copy
+// would split: true for all but what is proved here. `within` holds the functions being asked.
+export function recCallHeld(c: i32, within: i32[]): boolean {
   cwIxBuild()
-  let u = c
-  let end = -1
-  while cwIxReadCovered(u)
-    && i32ListHas(
-      [CW_UP_ARM, CW_UP_COAL, CW_UP_FIELD, CW_UP_ELEM],
-      cwIxUpKind[u] as i32,
-    ) {
-    if cwIxUpKind[u] != CW_UP_ARM { end = cwIxUp[u] }
-    u = cwIxUp[u]
-  }
-  return heldValue(
-    c,
-    { own, dst },
-    {
-      fnIx: if heldEnds(u) { cwEnclosingFnOf(c) } else { -1 },
-      call: -1,
-      returns: false,
-      end,
-      up: null,
-      walk: { busy: [], fuel: HELD_FUEL },
-    },
-  )
-}
-
-// Whether the value of `u`, through the arms of joins, is what its function returns.
-function heldEnds(u: i32): boolean {
-  let x = u
-  while cwIxReadCovered(x) && cwIxUpKind[x] == CW_UP_ARM { x = cwIxUp[x] }
-  return cwIxReadCovered(x)
-    && (cwIxUpKind[x] == CW_UP_RET || cwIxUpKind[x] == CW_UP_TAIL)
-}
-
-// The checked type of `x`, past a `null`.
-export function recNodeTy(x: i32): i32 { return nonNulTyOf(nodeTyIxOf(x)) }
-
-// Whether a copy of a value of the pair `p` rebuilds it rather than sharing it or moving a scalar.
-function pairCopied(p: CopyPair): boolean {
-  const s = nonNulTyOf(p.own)
-  if s < 0 { return true }
-  if tyAt(s) is TyPrim { return false }
-  // An open type compares as stored like anything.
-  if tyHasTyVar(s) { return true }
-  const d = nonNulTyOf(p.dst)
-  return d < 0 || !fieldStorageEq(s, d)
-}
-
-// The pair of the part of `p` a field `name` holds, or an element where `name` is "".
-function pairPart(p: CopyPair, name: string): CopyPair {
-  return {
-    own: partTy(nonNulTyOf(p.own), name),
-    dst: partTy(nonNulTyOf(p.dst), name),
-  }
-}
-
-function partTy(t: i32, name: string): i32 {
-  if t < 0 { return -1 }
-  if name != "" { return tyFieldTyOf(t, name) }
-  const l = tyAt(t)
-  return if l is TyArray { tyElemOf(l) } else { -1 }
-}
-
-function pairIsList(p: CopyPair): boolean {
-  const s = nonNulTyOf(p.own)
-  return s >= 0 && tyAt(s) is TyArray
-}
-
-// Whether a copy of the pair `p` rebuilds a record or list inside the value too.
-function pairPartsCopied(p: CopyPair): boolean {
-  const s = nonNulTyOf(p.own)
-  const st = if s >= 0 { tyAt(s) } else { null }
-  if st is TyObj {
-    for f in st.objFieldNames {
-      if pairCopied(pairPart(p, f)) { return true }
-    }
-    return false
-  }
-  return pairCopied(pairPart(p, ""))
-}
-
-// Whether something other than the expression `x`, evaluated in `fr`, can hold its value.
-function heldValue(x: i32, p: CopyPair, fr: HeldFrame): boolean {
-  fr.walk.fuel = fr.walk.fuel - 1
-  if fr.walk.fuel <= 0 { return true }
-  const leaves: i32[] = []
-  tailValueLeaves(x, leaves)
-  for lf in leaves {
-    if heldLeaf(unwrapParen(lf), p, fr) { return true }
-  }
-  return leaves.length == 0
-}
-
-function heldLeaf(x: i32, at: CopyPair, fr: HeldFrame): boolean {
-  if x < 0 || x >= P.nodes.length || !cwIxReadCovered(x) { return true }
-  const n = nodeAt(x)
-  const t = recNodeTy(x)
-  // A scalar holds nothing.
-  if n is NullLit || tyIsPrimIx(t) { return false }
-  // Of a union's members, the copy rebuilds the one this value is.
-  const ut = nonNulTyOf(at.own)
-  const p = if ut >= 0 && tyAt(ut) is TyUnion { { own: t, dst: at.dst } } else { at }
-  if !pairCopied(p) { return false }
-  if n is ObjLit { return heldFields(n, p, fr) }
-  if n is ArrayLit { return heldElems(n, p, fr) }
-  if n is BinExpr && n.binOp == "??" {
-    return heldValue(n.binLeft, p, fr) || heldValue(n.binRight, p, fr)
-  }
-  if n is Call { return heldResult(x, n, p, fr) }
-  // A place read, and any other form, is held by what it is read from.
-  return !(n is Ident) || heldRead(x, p, fr)
-}
-
-// `heldValue` of the parts of record literal `n` that a copy rebuilds.
-function heldFields(n: ObjLit, p: CopyPair, fr: HeldFrame): boolean {
-  for fx in n.objFields {
-    const fi = nodeAt(fx)
-    if fi is FieldInit {
-      const q = pairPart(p, fi.fiName)
-      if pairCopied(q) && heldValue(fi.fiValue, q, fr) { return true }
-    } else if pairPartsCopied(p) {
-      return true
-    }
-  }
-  return false
-}
-
-// `heldValue` of the elements of list literal `n`.
-function heldElems(n: ArrayLit, p: CopyPair, fr: HeldFrame): boolean {
-  const q = pairPart(p, "")
-  if !pairCopied(q) { return false }
-  for e in n.arrElems {
-    const sp = nodeAt(e)
-    // A spread list hands its elements over, which only it may hold.
-    if (
-      if sp is Spread { heldValue(sp.spdArg, p, fr) } else { heldValue(e, q, fr) }
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-// `heldValue` of call `x`: some value its function returns is held.
-function heldResult(x: i32, c: Call, p: CopyPair, fr: HeldFrame): boolean {
-  let fd = cwCalleeDeclOf(c.callFn)
-  if fd < 0 { fd = recInferredFnOf(x) }
-  if fd < 0 { fd = heldFnOf(c.callFn, fr) }
-  if fd < 0 { return heldBuilt(c, p, fr) }
-  let f: HeldFrame | null = fr
-  while f != null {
-    // A recursive call hands back what the function's other returns do, or an argument.
-    if f.fnIx == fd {
-      for a in cwCallArgsOf(x) {
-        if !tyIsPrimIx(recNodeTy(a)) { return true }
-      }
-      return !f.returns
-    }
-    f = f.up
-  }
-  return heldReturns(fd, x, p, fr)
-}
-
-// The function the value `v` is in `fr`, through parameters nothing re-points, or -1.
-function heldFnOf(v: i32, fr: HeldFrame): i32 {
-  const d = identDeclOf(unwrapParen(v))
-  const a = heldArgOf(d, fr)
-  const up = fr.up
-  if a < 0 || up == null { return cwFnValueDeclOf(v) }
-  return if cwBindingWrittenValues(d).length > 0 { -1 } else { heldFnOf(a, up) }
-}
-
-// `heldValue` of what function `fd` returns to call `x`, -1 for a built-in's callback.
-function heldReturns(fd: i32, x: i32, p: CopyPair, fr: HeldFrame): boolean {
-  const fn = nodeAt(fd)
-  if !(fn is FuncDecl) || fn.fnBody < 0 { return true }
+  const n = nodeAt(c)
+  const known = if n is Call { cwCalleeDeclOf(n.callFn) } else { -1 }
+  const fd = if known >= 0 { known } else { recInferredFnOf(c) }
+  const fn = if fd >= 0 && !i32ListHas(within, fd) { nodeAt(fd) } else { null }
   const rets: i32[] = []
-  a20RetWalk(fn.fnBody, true, rets)
-  const g = heldCallee(fd, x, true, fr)
+  if fn is FuncDecl && fn.fnBody >= 0 { a20RetWalk(fn.fnBody, true, rets) }
+  // A function that hands back its argument adds no holder where it only reads the parameter.
+  const arg = recRetParamArg(c)
+  if arg >= 0 && rets.length > 0 {
+    return recUsesKeep(identDeclOf(cwPeelValue(rets[0])), -1, within)
+      || recValueHeld(arg, within)
+  }
   for r in rets {
-    if heldValue(r, p, g) { return true }
+    if recValueHeld(r, [...within, fd]) { return true }
   }
   return rets.length == 0
 }
 
-// The frame of function `fd` called at `call` from `up`, or by a built-in, its `call` -1.
-function heldCallee(
-  fd: i32,
-  call: i32,
-  returns: boolean,
-  up: HeldFrame,
-): HeldFrame {
-  return { fnIx: fd, call, returns, end: -1, up, walk: up.walk }
+// Whether `x` is a primitive or a function, which no write changes.
+function recIsScalar(x: i32): boolean {
+  const t = nonNulTyOf(nodeTyIxOf(x))
+  return tyIsPrimIx(t) || tyIsFuncArena(t)
 }
 
-// `heldValue` of the built-in call `c`'s result: a new list of what its receiver or callback hands
-// it, or a cell of its receiver.
-function heldBuilt(c: Call, p: CopyPair, fr: HeldFrame): boolean {
-  const m = nodeAt(unwrapParen(c.callFn))
-  // Every slot of the new list holds the one value.
-  if m is Ident && m.identName == "__array_new__" { return pairPartsCopied(p) }
-  if !(m is Member) || methodReturnsCell(m.memProp) { return true }
-  const rt = recNodeTy(m.memObj)
-  const r = if rt < 0 { null } else { tyAt(rt) }
-  if !(r is TyArray || r is TyMap || r is TyPrim) { return true }
-  if !pairPartsCopied(p) { return false }
-  if !(r is TyArray) { return true }
-  if methodReturnsCallback(m.memProp) {
-    const cb = if c.callArgs.length == 1 { heldFnOf(c.callArgs[0], fr) } else { -1 }
-    return cb < 0 || heldReturns(cb, -1, pairPart(p, ""), fr)
-  }
-  return heldValue(m.memObj, p, fr) || heldByCallback(c, m.memProp, p, fr)
-}
-
-// Whether the callback that `c`, built-in method `name` of a list of the pair `p`, runs on each
-// element keeps one. One the method table does not list may keep any.
-function heldByCallback(
-  c: Call,
-  name: string,
-  p: CopyPair,
-  fr: HeldFrame,
-): boolean {
-  const at = methodCallbackElemArg(name)
-  if at < 0 {
-    for a in c.callArgs {
-      const t = recNodeTy(a)
-      if t < 0 || tyAt(t) is TyFunc { return true }
+// Whether something else can hold the value `x`, or a record in it, of the function `within`
+// names last: not a literal of unheld parts, an unheld call or an unheld local.
+function recValueHeld(x: i32, within: i32[]): boolean {
+  const leaves: i32[] = []
+  tailValueLeaves(x, leaves)
+  for lf in leaves {
+    const v = parenPeelIx(lf)
+    const n = nodeAt(v)
+    const parts = if n is ObjLit { n.objFields } else if n is ArrayLit { n.arrElems } else { null }
+    if parts != null {
+      for p in parts {
+        const f = nodeAt(p)
+        const e = if f is FieldInit { f.fiValue } else { p }
+        if recValueHeld(e, within) { return true }
+      }
+    } else if !recIsScalar(v)
+      && (if n is Call { recCallHeld(v, within) } else { recLocalHeld(v, within) }) {
+      return true
     }
-    return false
   }
-  const cb = if c.callArgs.length == 1 { heldFnOf(c.callArgs[0], fr) } else { -1 }
-  const pm = cwParamOfDecl(cb, at)
-  return pm < 0
-    || heldBinding(pm, -1, pairPart(p, ""), heldCallee(cb, -1, false, fr))
+  return leaves.length == 0
 }
 
-// The argument `fr`'s call hands its function's parameter `d`, or -1.
-function heldArgOf(d: i32, fr: HeldFrame): i32 {
-  if d < 0 || fr.call < 0 { return -1 }
-  const args = cwCallArgsOf(fr.call)
-  let i = 0
-  while i < args.length && cwParamOfDecl(fr.fnIx, i) != d { i = i + 1 }
-  return if i < args.length { args[i] } else { -1 }
+// `recValueHeld` of the read `at` of a name: held unless it is a local of the asked function
+// with one unheld value, read here once, that no other use keeps.
+function recLocalHeld(at: i32, within: i32[]): boolean {
+  const d = if nodeAt(at) is Ident { identDeclOf(at) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  return !(dn is LetDecl)
+    || !i32ListHas(within, cwEnclosingFnOf(d))
+    || cwUseCaptures(at)
+    || !recReturns(at) && !cwRunsOncePerBind(at, d)
+    || recValueHeld(dn.letInit, within)
+    || recUsesKeep(d, at, within)
 }
 
-// `heldValue` of the read `x`: of a local or parameter of `fr`'s function, whose value is held where
-// what it is bound to is, or where another use of it keeps it.
-function heldRead(x: i32, p: CopyPair, fr: HeldFrame): boolean {
-  const d = identDeclOf(x)
-  if d < 0 { return true }
-  if fr.fnIx >= 0 && (cwUseCaptures(x) || cwEnclosingFnOf(d) != fr.fnIx) {
-    return true
-  }
-  // One evaluated again for one binding hands the record out twice; a return ends the call.
-  if !(fr.fnIx >= 0 && heldEnds(x)) && !cwRunsOncePerBind(x, d) { return true }
-  const dn = nodeAt(d)
-  if dn is LetDecl {
-    if fr.fnIx < 0 && declExported(d) { return true }
-    if dn.letInit >= 0 && heldValue(dn.letInit, p, fr) { return true }
-  } else {
-    const a = heldArgOf(d, fr)
-    const up = fr.up
-    if a < 0 || up == null || heldValue(a, p, up) { return true }
-  }
-  return heldBinding(d, x, p, fr)
-}
-
-// Whether a use of the binding `d` in `fr`, other than the read `at`, keeps its record past the
-// copy, or a value written to it that `at` may read is held. -1 where `d` is a name the record
-// flowed to.
-function heldBinding(d: i32, at: i32, p: CopyPair, fr: HeldFrame): boolean {
-  const busy = fr.walk.busy
-  const key = fr.call * 2 + (if at < 0 { 0 } else { 1 })
-  let i = 0
-  while i + 1 < busy.length {
-    if busy[i] == d && busy[i + 1] == key { return false }
-    i = i + 2
-  }
-  busy.push(d)
-  busy.push(key)
-  let held = false
+// Whether a use of the local or parameter `d` may keep its record or change which it names. The
+// read `at` is not asked, nor are other returns where it is a return or -1.
+function recUsesKeep(d: i32, at: i32, within: i32[]): boolean {
+  const ends = at < 0 || recReturns(at)
   const ow = cwOccWalk(d)
-  while !held && cwOccNext(ow) {
+  while cwOccNext(ow) {
     const u = cwIxNode[ow.row]
-    const n = nodeAt(u)
-    const kind = cwIxKind[ow.row]
-    if kind == CW_OCC_USE {
-      const ud = identDeclOf(u)
-      // A use of the name that resolves to no binding may be this one's.
-      if u != at && (ud == d || ud < 0) {
-        held = fr.fnIx < 0
-          || ud < 0
-          || cwUseCaptures(u)
-          || heldWithin(u, fr.end)
-          || heldUse(u, p, fr)
+    const a = nodeAt(u)
+    if cwIxKind[ow.row] == CW_OCC_ASG {
+      if !(a is BinExpr)
+        || nodeAt(parenPeelIx(a.binLeft)) is Ident
+        || !recIsScalar(a.binRight) {
+        return true
       }
-    } else if kind == CW_OCC_ASG && at >= 0 && n is BinExpr {
-      held = identDeclOf(unwrapParen(n.binLeft)) == d
-        && (heldValue(n.binRight, p, fr) || heldUse(u, p, fr))
-    } else if kind == CW_OCC_CALL && n is Call {
-      held = identDeclOf(unwrapParen(n.callFn)) == d
+    } else if cwIxKind[ow.row] == CW_OCC_USE
+      && u != at
+      && !(ends && recReturns(u))
+      && (cwUseCaptures(u) || recReadKeeps(u, within)) {
+      return true
     }
   }
-  busy.pop()
-  busy.pop()
-  return held
+  return false
 }
 
-// Whether node `u` is inside the expression `end`.
-function heldWithin(u: i32, end: i32): boolean {
-  let x = if end < 0 { -1 } else { u }
-  while x >= 0 && x != end && x < cwIxParent.length { x = cwIxParent[x] }
-  return x >= 0
+// Whether `x` is what its function returns.
+function recReturns(x: i32): boolean {
+  const k = if cwIxReadCovered(x) { cwIxUpKind[x] } else { -1 }
+  return k == CW_UP_RET || k == CW_UP_TAIL
 }
 
-// Whether what consumes the expression `u`, evaluated in `fr`, keeps its record.
-function heldUse(u: i32, p: CopyPair, fr: HeldFrame): boolean {
-  fr.walk.fuel = fr.walk.fuel - 1
-  if fr.walk.fuel <= 0 || !cwIxReadCovered(u) { return true }
-  const at = cwIxUp[u]
-  const k = cwIxUpKind[u]
-  if k == CW_UP_NONE {
-    // A break's value is its loop's and a labelled block's last expression is the block's. A
-    // statement before the last, or a loop body's last, drops its value; any other form is held.
-    const q = if u < cwIxParent.length { cwIxParent[u] } else { -1 }
-    const qn = if q >= 0 { nodeAt(q) } else { null }
-    if qn is Block {
-      const i = i32ListIndexOf(qn.blkStmts, u)
-      if i < 0 || cwIxParent[q] < 0 { return true }
-      if breakValueAt(qn.blkStmts, i) {
-        const lp = heldBreakLoop(qn.blkStmts[i + 1], q)
-        return lp < 0 || heldUse(lp, p, fr)
-      }
-      if i + 1 < qn.blkStmts.length { return false }
-      const of = nodeAt(cwIxParent[q])
-      if of is WhileStmt {
-        return of.whileBlk == 1 && heldUse(cwIxParent[q], p, fr)
-      }
-      return !(of is ForRange || of is ForIn)
-    }
-    return !(qn is Program)
-  }
-  const n = nodeAt(at)
-  if k == CW_UP_CMP || k == CW_UP_IS || k == CW_UP_ASG_LHS { return false }
-  if k == CW_UP_ITER && n is ForIn && pairIsList(p) && pairPartsCopied(p) {
-    return heldBinding(n.fiDecl1, -1, pairPart(p, ""), fr)
-  }
-  if k == CW_UP_ITER || k == CW_UP_SPREAD { return pairPartsCopied(p) }
-  if k == CW_UP_COAL || k == CW_UP_ARM { return heldUse(at, p, fr) }
-  if k == CW_UP_RET || k == CW_UP_TAIL {
-    const up = fr.up
-    return up != null && !fr.returns && heldUse(fr.call, p, up)
-  }
-  if k == CW_UP_LETINIT { return heldBinding(at, -1, p, fr) }
-  if k == CW_UP_ASG_RHS && n is BinExpr {
-    const l = identDeclOf(unwrapParen(n.binLeft))
-    if l < 0 || cwEnclosingFnOf(l) != fr.fnIx { return true }
-    return heldBinding(l, -1, p, fr) || heldUse(at, p, fr)
-  }
-  if k == CW_UP_ARG { return heldArg(u, at, p, fr) }
-  if k == CW_UP_OBJ { return heldPlace(at, p, fr) }
-  return true
-}
-
-// The loop or labelled block that the break `b`, in block `q`, leaves, or -1.
-function heldBreakLoop(b: i32, q: i32): i32 {
-  const bn = nodeAt(b)
-  if !(bn is BreakStmt) || q < 0 || q >= cwIxParent.length { return -1 }
-  let x = cwIxParent[q]
-  while x >= 0 && !(nodeAt(x) is FuncDecl) {
-    const n = nodeAt(x)
-    const label: string | null = if n is WhileStmt {
-      // Only its label names a block.
-      if n.whileBlk == 1 && bn.brkLabel == "" { null } else { n.whileLabel }
-    } else if n is ForRange { n.frLabel } else if n is ForIn { n.fiLabel } else { null }
-    if label != null && (bn.brkLabel == "" || label == bn.brkLabel) { return x }
-    x = cwIxParent[x]
-  }
-  return -1
-}
-
-// Whether the function called at `c` keeps its argument `u`.
-function heldArg(u: i32, c: i32, p: CopyPair, fr: HeldFrame): boolean {
-  const cn = nodeAt(c)
-  if !(cn is Call) { return true }
-  const known = cwCalleeDeclOf(cn.callFn)
-  const fd = if known >= 0 { known } else { heldFnOf(cn.callFn, fr) }
-  const args = cwCallArgsOf(c)
-  let i = 0
-  while i < args.length && unwrapParen(args[i]) != u { i = i + 1 }
-  const pm = cwParamOfDecl(fd, i)
-  if i >= args.length || pm < 0 { return true }
-  return heldBinding(pm, -1, p, heldCallee(fd, c, false, fr))
-}
-
-// Whether the place `m` read out of the record keeps a part of it that the copy rebuilds.
-function heldPlace(m: i32, p: CopyPair, fr: HeldFrame): boolean {
+// Whether the consumer of `x`, a name or a place in it, may keep a record: not a comparison, a
+// scalar read, or a push of unheld values.
+function recReadKeeps(x: i32, within: i32[]): boolean {
+  const k = if cwIxReadCovered(x) { cwIxUpKind[x] } else { -1 }
+  if k != CW_UP_OBJ { return k != CW_UP_CMP && k != CW_UP_IS }
+  const m = cwIxUp[x]
   const n = nodeAt(m)
-  const name = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
-  const s = nonNulTyOf(p.own)
-  const list = pairIsList(p)
-  const k = cwIxUpKind[m]
-  const up = if k == CW_UP_NONE { null } else { nodeAt(cwIxUp[m]) }
-  if k == CW_UP_CALLEE && up is Call && (s < 0 || tyFieldTyOf(s, name) < 0) {
-    const recv = if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
-    if cwCalleeDeclOf(up.callFn) >= 0 {
-      return heldArg(unwrapParen(recv), cwIxUp[m], p, fr)
-    }
-    if !list { return true }
-    if !pairPartsCopied(p) || methodReadsOnly(name) { return false }
-    if methodReturnsCell(name) {
-      return heldUse(cwIxUp[m], pairPart(p, ""), fr)
-    }
-    if methodStores(name) {
-      for a in up.callArgs {
-        if heldValue(a, pairPart(p, ""), fr) { return true }
-      }
-      return false
-    }
-    // Any other hands back a new list, of the receiver's elements or the callback's results.
-    return heldByCallback(up, name, p, fr)
-      || !methodReturnsCallback(name) && heldUse(cwIxUp[m], p, fr)
+  const s = nonNulTyOf(nodeTyIxOf(x))
+  const isList = s >= 0 && tyAt(s) is TyArray
+  const name = if n is Member { n.memProp } else { "" }
+  if isList && name == "push" && cwIxUpKind[m] == CW_UP_CALLEE {
+    const c = nodeAt(cwIxUp[m])
+    return !(c is Call)
+      || cwCalleeDeclOf(c.callFn) >= 0
+      || c.callArgs.length != 1
+      || recValueHeld(c.callArgs[0], within)
   }
-  if list && name == "length" { return false }
-  const q = pairPart(p, name)
-  if !pairCopied(q) { return false }
-  if k == CW_UP_ASG_LHS {
-    return !(up is BinExpr)
-      || heldValue(up.binRight, q, fr)
-      || heldUse(cwIxUp[m], q, fr)
-  }
-  return heldUse(m, q, fr)
+  const place = if isList { n is Index || name == "length" } else { tyFieldTyOf(s, name) >= 0 }
+  return !place || !recIsScalar(m) && recReadKeeps(m, within)
 }
