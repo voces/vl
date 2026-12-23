@@ -18,12 +18,12 @@ import {
   crossFileUriOf,
   detectProjectRoot,
   enumerateWorkspaceFiles,
-  type OpenDocument,
   pathToUri,
   stdKeyToUri,
   stdUriPathToKey,
   VL_STD_SCHEME,
 } from "../../lsp/src/moduleGraph.ts";
+import type { OpenDocument } from "../../lsp/src/exportUsers.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
@@ -83,15 +83,14 @@ test("cross-file find-refs: an exported symbol's references span the open graph"
   assert(refs !== undefined, "an imported symbol must resolve cross-module");
   const byUri = new Map<string, number>();
   for (const r of refs!) byUri.set(r.uri, (byUri.get(r.uri) ?? 0) + 1);
-  // util.vl: the declaration of `add`. main.vl: two uses (the import-statement
-  // synthetic decl is excluded for the importer).
+  // util.vl: the declaration of `add`. main.vl: its import and two uses.
   assert(
     (byUri.get(pathToUri("/proj/util.vl")) ?? 0) >= 1,
     `util.vl should hold the declaration; got ${JSON.stringify([...byUri])}`,
   );
   assert(
-    (byUri.get(pathToUri("/proj/main.vl")) ?? 0) === 2,
-    `main.vl should hold two uses; got ${JSON.stringify([...byUri])}`,
+    (byUri.get(pathToUri("/proj/main.vl")) ?? 0) === 3,
+    `main.vl should hold its import and two uses; got ${JSON.stringify([...byUri])}`,
   );
 });
 
@@ -181,20 +180,20 @@ test("on-disk find-refs: a symbol referenced in an UNOPENED on-disk sibling is i
     (byUri.get(pathToUri("/proj/util.vl")) ?? 0) >= 1,
     `util.vl should hold the declaration; got ${JSON.stringify([...byUri])}`,
   );
-  // main.vl: one use (the import-statement synthetic decl is excluded).
+  // main.vl: its import and one use.
   assert(
     (byUri.get(pathToUri("/proj/main.vl")) ?? 0) >= 1,
     `main.vl should hold a use; got ${JSON.stringify([...byUri])}`,
   );
-  // consumer.vl: two uses — this file was NOT open, only on disk.
+  // consumer.vl: its import and two uses — this file was NOT open, only on disk.
   assert(
-    (byUri.get(pathToUri("/proj/consumer.vl")) ?? 0) === 2,
-    `consumer.vl (on-disk only) should hold two uses; got ${JSON.stringify([...byUri])}`,
+    (byUri.get(pathToUri("/proj/consumer.vl")) ?? 0) === 3,
+    `consumer.vl (on-disk only) should hold its import and two uses; got ${JSON.stringify([...byUri])}`,
   );
 });
 
 test("on-disk find-refs: a file in BOTH openDocs and diskFiles is NOT double-counted", { skip: refsIgnore }, async () => {
-  // main.vl is in both openDocs and diskFiles — it must appear exactly once.
+  // main.vl is in both openDocs and diskFiles — each place must appear once.
   const util = "export function add(a: i32, b: i32) {\n  return a + b\n}\n";
   const main = 'import { add } from "./util"\n\nprint(add(1, 2))\n';
   const files = { "/proj/util.vl": util, "/proj/main.vl": main };
@@ -225,8 +224,8 @@ test("on-disk find-refs: a file in BOTH openDocs and diskFiles is NOT double-cou
 
   const mainCount = byUri.get(pathToUri("/proj/main.vl")) ?? 0;
   assert(
-    mainCount === 1,
-    `main.vl must appear exactly once (no double-count); got ${mainCount}`,
+    mainCount === 2,
+    `main.vl's import and use must each appear once (no double-count); got ${mainCount}`,
   );
   const utilCount = byUri.get(pathToUri("/proj/util.vl")) ?? 0;
   assert(
@@ -265,8 +264,8 @@ test("on-disk find-refs: empty diskFiles list behaves like the open-docs-only pa
     `util.vl should hold the declaration`,
   );
   assert(
-    (byUri.get(pathToUri("/proj/main.vl")) ?? 0) === 2,
-    `main.vl should hold two uses; got ${byUri.get(pathToUri("/proj/main.vl"))}`,
+    (byUri.get(pathToUri("/proj/main.vl")) ?? 0) === 3,
+    `main.vl should hold its import and two uses; got ${byUri.get(pathToUri("/proj/main.vl"))}`,
   );
 });
 

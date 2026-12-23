@@ -8,8 +8,9 @@ import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
+import { loadBrowserChecker } from "../../playground/src/wasmCheckerBrowser.ts";
 import { seedExports } from "./support/sharedInstance.ts";
-import { assertEq, SKIP } from "./support/vl.ts";
+import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
 
 /** A checker over its own instance of the seed, its exports first passed through `patch`. */
 const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
@@ -226,4 +227,35 @@ test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
   for (const [, name] of src.matchAll(/\btextQuery\("(\w+)"/g)) called.add(`${name}At`).add(`${name}CharAt`);
   const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n));
   assertEq(missing, [], "add to REQUIRED_EXPORTS");
+});
+
+// ── a compiler that stops ───────────────────────────────────────────────────
+
+test("playground: a stopped compiler is said in the file, and another takes its place", { skip: SKIP }, async () => {
+  const instantiate = WebAssembly.instantiate;
+  const made: Exports[] = [];
+  // Exports a test can replace: a wasm instance's own are read-only.
+  const patched = async (module: WebAssembly.Module) => {
+    made.push({ ...(await instantiate(module, {})).exports } as unknown as Exports);
+    return { exports: made.at(-1) };
+  };
+  (WebAssembly as { instantiate: unknown }).instantiate = patched;
+  try {
+    const response = { ok: true, arrayBuffer: () => Promise.resolve(readFileSync(COMPILER)) } as unknown as Response;
+    lsp.initLsp(await loadBrowserChecker(() => Promise.resolve(response)));
+    const messages = async (src: string) => (await lsp.diagnostics(src)).map((d) => d.message);
+    for (let round = 0; round < 3; round++) {
+      made[round].checkSrcSym = () => {
+        throw new RangeError("Maximum call stack size exceeded");
+      };
+      const stopped = await messages(`print(${round})\n`);
+      assertEq([stopped.length, stopped[0]?.startsWith("The VL compiler stopped")], [1, true], "the note");
+      has("the next check", (await messages(`nope(${round})\n`))[0], "nope");
+      await new Promise((next) => setTimeout(next, 100));
+      assertEq(made.length, round + 3, "one instance serves and one waits");
+    }
+  } finally {
+    WebAssembly.instantiate = instantiate;
+    lsp.initLsp(undefined);
+  }
 });
