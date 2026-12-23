@@ -48,8 +48,6 @@ A getter belongs to its receiver type and is found only through that type:
 
 - **Not writable.** `v.x = 1` and `v.x += 1` are refused. There are no setters.
 - **Not a method.** `v.x()` is refused, and the message says to drop the `()`.
-- **Not read through `?.`.** `v?.x` on a nullable receiver is refused. Narrow the receiver
-  instead: `if v != null { v.x }`.
 - **Not a narrowing place.** `v.p` behaves like a call result, so `if v.p != null { v.p.z }`
   does not narrow the second read, and the error says so. Bind it to a local first:
   `const p = v.p`, then test `p != null`.

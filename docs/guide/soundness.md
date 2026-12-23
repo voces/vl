@@ -159,15 +159,15 @@ const ns: i32[] = [1, 2]
 print(sum(ns)) // prints 3
 ```
 
-A list of records may be read as a list of a record with fewer fields. A write that would store
-the smaller record into it is refused, since the list still holds the larger records:
+A list of records may be read as a list of a record with fewer fields. If the program also stores a
+smaller record through that name, the binding is refused, since the list holds the larger records:
 
 ```vl
 type Animal = { a: string }
 type Cat = { a: string, z: i32 }
 const cats: Cat[] = [{ a: "c", z: 9 }]
-const animals: Animal[] = cats
-animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own record layout
+const animals: Animal[] = cats // refused: an existing list keeps its elements' own record layout
+animals.push({ a: "dog" })
 ```
 
 ## A constant range must be able to run
@@ -201,9 +201,9 @@ output printed before it is kept. These operations trap
 - integer `/` or `%` by zero, and the smallest integer divided by `-1`;
 - a list index out of range;
 - `as!` on a value that does not fit;
-- a read of a module binding before its initializer has run;
 - `panic(msg)` from `std:panic`, `x!` on `null`, or a call to a function whose result type is
-  `never`.
+  `never`;
+- a standard library function given arguments it cannot use, such as `Buffer(n)` past the memory.
 
 ```vl
 function f(a: i32, b: i32): i32 { return a / b }
