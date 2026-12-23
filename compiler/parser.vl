@@ -24,6 +24,7 @@ import {
   Block,
   BreakVal,
   Call,
+  Diag,
   ExprBody,
   ForIn,
   ForPat,
@@ -6104,7 +6105,7 @@ export function importSpecCharMsg(raw: string): string {
 export type ModClause = {
   names: i32[],
   locals: i32[], // each name's `as` alias, else the name
-  noComma: i32[], // the names a `,` should precede
+  faults: Diag[], // the tokens the clause's form has no place for
   path: string, // unquoted; a char literal's raw text
   pathAt: i32,
   star: i32, // `*` before any brace: the namespace form
@@ -6113,15 +6114,27 @@ export type ModClause = {
   end: i32,
 }
 
+// Whether `toks[at]` ends a clause that has no path yet: the end of the file, or a keyword that
+// starts a statement. Outside the braces every such keyword does, inside them one that starts a line
+// and is not an item alone (`type,`).
+function clauseCut(toks: Tok[], at: i32, inList: boolean): boolean {
+  const k = toks[at].kind
+  if k == "EOF" { return true }
+  if !isStmtKeyword(k) && k != "IMPORT" && k != "EXPORT" { return false }
+  if !inList { return true }
+  const next = if at + 1 < toks.length { toks[at + 1].kind } else { "EOF" }
+  const item = next == "COMMA" || next == "RBRACE" || next == "NEWLINE"
+  return toks[at - 1].kind == "NEWLINE" && !item
+}
+
 // Reads the clause whose keyword is `toks[kw]`, through its path string. A line break or `;`
-// outside the braces or a statement-start keyword ends it, so a clause missing its path cannot
-// take the next string in the file. For the module graph (`graph`) only a list right after the
-// keyword counts, and it runs to its `}` whatever stands in it.
-export function readModClause(toks: Tok[], kw: i32, graph: boolean): ModClause {
+// outside the braces, or a keyword that starts a statement (`clauseCut`), ends it, so a clause
+// missing its path or its `}` cannot take the next clause's.
+export function readModClause(toks: Tok[], kw: i32): ModClause {
   const c: ModClause = {
     names: [],
     locals: [],
-    noComma: [],
+    faults: [],
     path: "",
     pathAt: -1,
     star: -1,
@@ -6129,64 +6142,109 @@ export function readModClause(toks: Tok[], kw: i32, graph: boolean): ModClause {
     from: false,
     end: kw + 1,
   }
-  let depth = 0
-  let braced = false
+  let inList = false
+  let listed = false
   let needComma = false
+  // The first token outside the braces with no place there, and what belongs at it.
+  let stray = -1
+  let due = "`{`"
   while c.end < toks.length {
     const at = c.end
     const t = toks[at]
     const k = t.kind
+    if clauseCut(toks, at, inList) { break }
+    // The path of a list with no `}`.
+    const open = inList
+      && k == "STRING"
+      && toks[at - 1].text == "from"
+      && c.locals.length > 0
+      && c.locals[c.locals.length - 1] == at - 1
+    if open {
+      c.names.pop()
+      c.locals.pop()
+      c.from = true
+    }
+    const close = k == "RBRACE"
+    const comma = k == "COMMA"
     const named = k == "IDENT"
-    const inList = graph && depth == 1
-    if !inList && k == "STRING" || k == "CHAR" && depth == 0 {
+    const brk = k == "NEWLINE"
+    const stop = brk || k == "SEMI"
+    const opens = k == "LBRACE" && !listed
+    const path = k == "STRING" || k == "CHAR"
+    if inList && !open {
+      if close {
+        inList = false
+      } else if comma {
+        needComma = false
+      } else if !brk {
+        if needComma || !named {
+          const want = if needComma { "`,`" } else { "a name" }
+          c.faults.push(
+            { msg: "expected " + want + " but found `" + t.text + "`", at: at },
+          )
+        }
+        needComma = named
+        if named {
+          const as = at + 2 < toks.length
+            && toks[at + 1].kind == "IDENT"
+            && toks[at + 1].text == "as"
+            && toks[at + 2].kind == "IDENT"
+          if as { c.end = at + 2 }
+          c.names.push(at)
+          c.locals.push(c.end)
+        }
+      }
+    } else if path {
       const quoted = t.text.length >= 2
         && t.text[0] == '"'
         && t.text[t.text.length - 1] == '"'
       c.path = if quoted { t.text.slice(1, t.text.length - 1) } else { t.text }
       c.pathAt = at
       c.end = at + 1
+      if stray < 0 && listed && !c.from { stray = at }
+      if open && c.faults.length == 0 {
+        c.faults.push({ msg: "expected `}` but found `from`", at: at - 1 })
+      }
+      if stray >= 0 && c.faults.length == 0 && c.star < 0 && c.bare < 0 {
+        c.faults.push(
+          {
+            msg: "expected " + due + " but found `" + toks[stray].text + "`",
+            at: stray,
+          },
+        )
+      }
       return c
+    } else if stop {
+      break
+    } else if opens {
+      inList = true
+      listed = true
+      if stray < 0 { due = "`from`" }
+    } else if named && t.text == "from" && !c.from {
+      c.from = true
+      if stray < 0 {
+        if listed { due = "a module path" } else { stray = at }
+      }
+    } else if k == "STAR" && !listed && c.star < 0 {
+      c.star = at
+    } else if named && !listed && c.star < 0 && c.bare < 0 {
+      c.bare = at
+    } else if stray < 0 {
+      stray = at
     }
-    if !inList && (k == "EOF" || isStmtKeyword(k)) { return c }
-    if depth == 0 && (k == "NEWLINE" || k == "SEMI") { return c }
-    if k == "STAR" && depth == 0 && c.star < 0 { c.star = at }
-    if named && depth == 0 {
-      if t.text == "from" { c.from = true }
-      else if !braced && c.star < 0 && c.bare < 0 { c.bare = at }
-    }
-    if named && depth == 1 {
-      if needComma { c.noComma.push(at) }
-      needComma = true
-      const as = at + 2 < toks.length
-        && toks[at + 1].kind == "IDENT"
-        && toks[at + 1].text == "as"
-        && toks[at + 2].kind == "IDENT"
-      if as { c.end = at + 2 }
-      c.names.push(at)
-      c.locals.push(c.end)
-    }
-    const open = k == "LBRACE" && (!graph || at == kw + 1)
-    const close = k == "RBRACE" && depth > 0
-    needComma = needComma && !(k == "COMMA" && depth == 1)
-    braced = braced || open
-    depth = depth + (if open { 1 } else if close { -1 } else { 0 })
     c.end = c.end + 1
   }
+  // What a list with no `}` ran over is not its names: the first fault says where it broke.
+  if inList && c.faults.length > 1 { c.faults = [c.faults[0]] }
   return c
 }
 
-// Reads the clause at the cursor and steps past it, reporting a missing or char-quoted path.
+// Reads the clause at the cursor and reports its faults, and a path missing or in single quotes.
 function parseModClause(what: string): ModClause {
   const kwAt = P.pos
-  const c = readModClause(P.toks, kwAt, false)
+  const c = readModClause(P.toks, kwAt)
   P.pos = c.end
-  for at in c.noComma {
-    if what == "import" {
-      P.diags.push(
-        { msg: "expected `,` but found `" + tokText(at) + "`", at: at },
-      )
-    }
-  }
+  for d in c.faults { P.diags.push(d) }
   if c.pathAt < 0 {
     P.diags.push(
       {
