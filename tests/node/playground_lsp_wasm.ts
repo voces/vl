@@ -1,436 +1,222 @@
-// The browser playground's LSP adapter (`playground/src/lspAdapter.ts`) drives
-// the SAME self-hosted seed the Node LSP runs, through the env-agnostic
-// `createWasmChecker` core. `playground/verify.ts` proves the full bundled path
-// end-to-end, but it isn't part of `npm run test:node`; these tests pin the adapter
-// in CI by injecting a seed-backed checker (the headless analogue of the
-// browser's fetch) and exercising each seed-backed feature. They load the real
-// seed (`build/vl-compiler.wasm`) — absent (fresh clone, no `refresh-compiler.sh`
-// yet) they self-ignore, the same convention as the other wasm suites.
-//
-// It runs under `node --test` (the runner for JS-side tests, deno-deprecation.md J2): the
-// playground is browser code, and Node's V8 is the JS engine the project keeps.
-//
-// Run: node --test tests/node/
+// The browser playground's LSP adapter (`playground/src/lspAdapter.ts`) and Run path over the
+// on-disk seed, injected where the page fetches it: each seed-backed feature, the features' answers
+// before a seed is wired, and the gate on a seed of another host ABI.
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import {
-  createWasmChecker,
-  type Exports,
-  REQUIRED_EXPORTS,
-  type WasmChecker,
-} from "../../lsp/src/wasmChecker.ts";
+import { createWasmChecker, type Exports, REQUIRED_EXPORTS, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import * as lsp from "../../playground/src/lspAdapter.ts";
 import { runProgram } from "../../playground/src/playground.ts";
-import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
-import { COMPILER, SKIP } from "./support/vl.ts";
+import { seedExports } from "./support/sharedInstance.ts";
+import { assertEq, SKIP } from "./support/vl.ts";
 
-const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
-  const a = JSON.stringify(actual);
-  const e = JSON.stringify(expected);
-  if (a !== e) throw new Error(`${msg ? msg + ": " : ""}expected ${e}, got ${a}`);
+/** A checker over its own instance of the seed, its exports first passed through `patch`. */
+const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
+  // A copy: a wasm instance's exports are read-only.
+  const seed = { ...seedExports() } as unknown as Exports;
+  patch(seed);
+  return createWasmChecker(() => seed);
+};
+const none = () => undefined;
+const at = (line: number, character: number) => ({ line, character });
+const has = (what: string, got: string | undefined, want: string) => {
+  if (!got?.includes(want)) throw new Error(`${what}: want "${want}" in ${JSON.stringify(got)}`);
 };
 
+// ── the Run path ────────────────────────────────────────────────────────────
 
-// One compiled Module for the file, a FRESH Instance per call below. Compiling is
-// the expensive half and a `WebAssembly.Module` is immutable, so every helper still
-// hands out its own store — which is what makes the tests independent.
-const module = SKIP ? undefined : new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER)));
-const seedInstance = (): WebAssembly.Instance => {
-  if (!module) throw new Error(`no seed at ${COMPILER}`);
-  return new WebAssembly.Instance(module, {});
+const execute = workerExecutor(sourceRunWorker);
+const logsOf = async (src: string): Promise<string[]> => {
+  const { logs, compiled, diagnostics } = await runProgram(src, seedChecker(), { execute });
+  assertEq([!!compiled, diagnostics.filter((d) => d.severity === "error")], [true, []], "the run compiles");
+  return logs;
 };
 
-// Build a checker over the on-disk seed and wire it into the adapter (what the
-// page does via `wasmCheckerBrowser.ts` + `initLsp`). Idempotent across tests —
-// `initLsp` just replaces the module-level checker each call.
-const initFromSeed = (): void => {
-  const instance = seedInstance();
-  lsp.initLsp(createWasmChecker(() => instance.exports as unknown as Exports));
-};
-
-// A bare seed-backed checker (no LSP wiring) — for the Run-path tests, which call
-// `checker.compile` / `runProgram(…, checker)` directly.
-const seedChecker = (): WasmChecker => {
-  const instance = seedInstance();
-  return createWasmChecker(() => instance.exports as unknown as Exports);
-};
-
-const noSiblings = () => undefined;
-
-test("playground-run: compile emits wasm bytes for a clean program", { skip: SKIP }, async () => {
-  const { bytes, diagnostics } = await seedChecker().compile("print(1 + 2)\n", "main.vl", noSiblings);
-  if (diagnostics.length !== 0) {
-    throw new Error(`expected no diagnostics, got: ${diagnostics.map((d) => d.message).join("; ")}`);
-  }
-  if (bytes === undefined || bytes.length === 0) throw new Error("expected non-empty wasm bytes");
-  // A real wasm module starts with the `\0asm` magic.
-  assertEquals([...bytes.slice(0, 4)], [0x00, 0x61, 0x73, 0x6d], "wasm magic");
+test("playground-run: a program compiles, runs and has its output captured", { skip: SKIP }, async () => {
+  assertEq(await logsOf("print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)\n"), ["42", "10"], "output");
 });
 
-test("playground-run: compile yields no bytes + a diagnostic on a type error", { skip: SKIP }, async () => {
-  const { bytes, diagnostics } = await seedChecker().compile('const x: i32 = "no"\n', "main.vl", noSiblings);
-  if (bytes !== undefined) throw new Error("expected no bytes for a type error");
-  if (diagnostics.length === 0) throw new Error("expected a diagnostic");
+test("playground-run: a program that prints nothing asks for no print sink, and runs", { skip: SKIP }, async () => {
+  const { bytes } = await seedChecker().compile("const x = 1\n", "main.vl", none);
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes as BufferSource));
+  assertEq(imports.filter((i) => i.module === "imports"), [], "print sinks");
+  assertEq(await logsOf("const x = 1\n"), [], "output");
 });
 
-test("playground-run: an EMIT-stage failure yields a POSITIONED error diagnostic", { skip: SKIP }, async () => {
-  // The squiggle pass (`check`) runs parse+type only; an emit-stage failure
-  // surfaces solely under codegen (`compile`). Before the span fix it was
-  // positionless (line 0), so the playground counted "1 error" yet the
-  // Diagnostics pane — which the Run verdict points at — rendered nothing. Now the
-  // diagnostic anchors at the failing function's declaration (`useIt`, line 4 →
-  // LSP 0-based line 3), so the pane has a real location to show.
-  // The refusal is the harness's own: under `setTestEmitRefusal`, a call to
-  // `__vl_test_emit_refusal_decl__` is refused with no node of its own, so no fix moves it.
-  const src = "function __vl_test_emit_refusal_decl__() {}\n" +
-    "// the test hook, refused at emit\n" +
-    "const z = 9\n" +
-    "function useIt(n: i32) {\n" +
-    "  print(n + z)\n" +
-    "  __vl_test_emit_refusal_decl__()\n" +
-    "}\n" +
-    "useIt(1)\n";
+test("playground-run: a type error yields a diagnostic and no bytes", { skip: SKIP }, async () => {
+  const { bytes, diagnostics } = await seedChecker().compile('const x: i32 = "no"\n', "main.vl", none);
+  assertEq([bytes, diagnostics.length], [undefined, 1], "bytes and diagnostics");
+});
+
+test("playground-run: an emit-stage failure is anchored at the function that fails", { skip: SKIP }, async () => {
+  // Under `setTestEmitRefusal` a call to this function is refused at emit with no node of its own.
+  const src = `function __vl_test_emit_refusal_decl__() {}
+const z = 9
+function useIt(n: i32) {
+  print(n + z)
+  __vl_test_emit_refusal_decl__()
+}
+useIt(1)
+`;
   const checker = seedChecker();
   checker.setTestEmitRefusal(true);
-  let compiled;
-  try {
-    compiled = await checker.compile(src, "main.vl", noSiblings);
-  } finally {
-    checker.setTestEmitRefusal(false);
-  }
-  const { bytes, diagnostics } = compiled;
-  if (bytes !== undefined) throw new Error("expected no bytes for an emit-stage failure");
-  const errors = diagnostics.filter((d) => d.severity === "error");
-  if (errors.length !== 1) {
-    throw new Error(`expected 1 emit error, got: ${JSON.stringify(diagnostics)}`);
-  }
-  // Positioned (not the old positionless line-0/col-0 span) — anchored at `useIt`.
-  assertEquals(errors[0].range.start.line, 3, "emit error anchors at useIt's line");
-  if (errors[0].range.start.character <= 0) {
-    throw new Error(`expected a non-zero column, got ${errors[0].range.start.character}`);
-  }
+  const { bytes, diagnostics } = await checker.compile(src, "main.vl", none);
+  assertEq(bytes, undefined, "bytes");
+  assertEq(diagnostics.filter((d) => d.severity === "error").map((d) => d.range.start), [at(2, 9)], "errors");
 });
 
-test("playground-run: runProgram compiles + runs + captures print output", { skip: SKIP }, async () => {
-  const result = await runProgram("print(42)\nlet s = 0\nwhile s < 10 { s = s + 1 }\nprint(s)\n", seedChecker(), { execute: workerExecutor(sourceRunWorker) });
-  if (result.diagnostics.some((d) => d.severity === "error")) {
-    throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
-  }
-  if (!result.compiled) throw new Error("expected a compiled module");
-  assertEquals(result.logs, ["42", "10"], "captured print output");
-});
+// ── the editor features ─────────────────────────────────────────────────────
 
-// ---- the loader provides only the print sinks a module declares (veldt #4) ----
-
-test("host-imports: a print-free program declares no sinks and still runs", { skip: SKIP }, async () => {
-  const checker = seedChecker();
-  // A print-free program imports NOTHING under the `imports` namespace — measured
-  // 2026-09-08: `const x = 1` declares [], `print(1)` declares 4 of the 7 sinks.
-  const { bytes } = await checker.compile("const x = 1\n", "main.vl", noSiblings);
-  if (bytes === undefined) throw new Error("expected bytes for a clean program");
-  const module = await WebAssembly.compile(bytes as BufferSource);
-  const declared = WebAssembly.Module.imports(module)
-    .filter((i) => i.module === "imports")
-    .map((i) => i.name);
-  assertEquals(declared, [], "a print-free program declares no print sinks");
-
-  // And the Run path instantiates it against that empty sink object — no error,
-  // no output.
-  const result = await runProgram("const x = 1\n", checker, { execute: workerExecutor(sourceRunWorker) });
-  if (result.diagnostics.some((d) => d.severity === "error")) {
-    throw new Error(`unexpected errors: ${JSON.stringify(result.diagnostics)}`);
-  }
-  assertEquals(result.logs, [], "no output from a print-free program");
-});
-
-test("playground-lsp: cross-file hover resolves imported names + dependent locals", { skip: SKIP }, async () => {
-  // The regression: a single-file LSP can't see `./mathx`, so `add`/`square`
-  // (imported) come back untyped and `r` (whose type depends on them) collapses —
-  // only `print` (a static builtin) worked. With the project files wired as the
-  // workspace reader, the importer's graph resolves like it does in VS Code.
-  const main = `import { add, square } from "./mathx"\nlet r = add(square(3), 4)\nprint(r)\n`;
-  const mathx =
-    `export function add(a: i32, b: i32): i32 {\n  return a + b\n}\nexport function square(n: i32): i32 {\n  return n * n\n}\n`;
-  lsp.setWorkspace(() => ({ "main.vl": main, "mathx.vl": mathx }));
-  try {
-    initFromSeed();
-    // `add` use on line 1 (`let r = add(...)`), 'add' at col 8 → its function type.
-    const addHover = await lsp.hover(main, { line: 1, character: 8 }, "main.vl");
-    if (!addHover || !addHover.contents.includes("add: (a: i32, b: i32) => i32")) {
-      throw new Error(`add hover (cross-file): ${JSON.stringify(addHover)}`);
+/** A test over a seed-backed adapter, with `files` as the open project. */
+const lspTest = (name: string, body: () => Promise<void> | void, files: Record<string, string> = {}) =>
+  test(`playground-lsp: ${name}`, { skip: SKIP }, async () => {
+    lsp.initLsp(seedChecker());
+    lsp.setWorkspace(() => files);
+    try {
+      await body();
+    } finally {
+      lsp.setWorkspace(() => ({}));
     }
-    // `r` decl on line 1, col 4 → i32 — inferred only when add/square resolve.
-    const rHover = await lsp.hover(main, { line: 1, character: 4 }, "main.vl");
-    if (!rHover || !rHover.contents.includes("r: i32")) {
-      throw new Error(`r hover (depends on cross-file): ${JSON.stringify(rHover)}`);
-    }
-  } finally {
-    lsp.setWorkspace(() => ({})); // reset so the other tests run single-file
-  }
-});
-
-test("playground-lsp: go-to-definition jumps cross-file to an imported name's source", { skip: SKIP }, async () => {
-  // The regression: definitionAt returns the imported name's canonical decl span
-  // (in the DEPENDENCY) with no module, so the host landed on the current file's
-  // import line. The cross-file `importedNameSources` jump must win for imports.
-  const main = `import { add, square } from "./mathx"\nlet r = add(square(3), 4)\nprint(r)\n`;
-  const mathx =
-    `export function add(a: i32, b: i32): i32 {\n  return a + b\n}\nexport function square(n: i32): i32 {\n  return n * n\n}\n`;
-  lsp.setWorkspace(() => ({ "main.vl": main, "mathx.vl": mathx }));
-  try {
-    initFromSeed();
-    // `add` use on line 1, col 8 → mathx.vl, the `add` decl (line 0, col 16).
-    const addDef = await lsp.definition(main, { line: 1, character: 8 }, "main.vl");
-    assertEquals(addDef?.file, "mathx.vl", "cross-file target");
-    assertEquals(addDef?.start, { line: 0, character: 16 }, "add decl position in mathx");
-    // A local use stays in-file (no `file`): `r` use on line 2 → its decl line 1.
-    const rDef = await lsp.definition(main, { line: 2, character: 6 }, "main.vl");
-    if (rDef?.file !== undefined) throw new Error(`local def should not be cross-file: ${JSON.stringify(rDef)}`);
-    assertEquals(rDef?.start, { line: 1, character: 4 }, "r decl position");
-  } finally {
-    lsp.setWorkspace(() => ({}));
-  }
-});
-
-test("playground-lsp: hover resolves a binding type off the seed", { skip: SKIP }, async () => {
-  initFromSeed();
-  const result = await lsp.hover("let x = 41\nprint(x + 1)\n", { line: 0, character: 4 });
-  if (!result || !result.contents.includes("x: i32")) {
-    throw new Error(`expected "x: i32", got ${JSON.stringify(result)}`);
-  }
-});
-
-test("playground-lsp: semantic tokens are a well-formed delta stream", { skip: SKIP }, async () => {
-  initFromSeed();
-  const data = await lsp.semanticTokens("let x = 1\nprint(x)\n");
-  if (data.length === 0 || data.length % 5 !== 0) {
-    throw new Error(`malformed semantic-token data (len ${data.length})`);
-  }
-});
-
-test("playground-lsp: inlay hint surfaces the inferred type", { skip: SKIP }, async () => {
-  initFromSeed();
-  const hints = await lsp.inlayHints("let x = 41\nprint(x)\n", {
-    start: { line: 0, character: 0 },
-    end: { line: 10, character: 0 },
   });
-  if (!hints.some((h) => h.label.includes("i32"))) {
-    throw new Error(`no inferred-type inlay hint: ${JSON.stringify(hints)}`);
-  }
-});
 
-test("playground-lsp: go-to-definition jumps to the declaration", { skip: SKIP }, async () => {
-  initFromSeed();
-  // the `x` use on line 1 (`print(x)`) → its decl on line 0.
-  const def = await lsp.definition("let x = 41\nprint(x)\n", { line: 1, character: 6 });
-  if (!def || def.start.line !== 0) {
-    throw new Error(`expected a jump to line 0, got ${JSON.stringify(def)}`);
-  }
-});
+const MATHX = `export function add(a: i32, b: i32): i32 {
+  return a + b
+}
+export function square(n: i32): i32 {
+  return n * n
+}
+`;
+const MAIN = 'import { add, square } from "./mathx"\nlet r = add(square(3), 4)\nprint(r)\n';
+const PROJECT = { "main.vl": MAIN, "mathx.vl": MATHX };
 
-test("playground-lsp: identifier completion lists an in-scope binding", { skip: SKIP }, async () => {
-  initFromSeed();
-  const items = await lsp.completion("let x = 1\nprint(x)\n", { line: 1, character: 7 });
-  if (!items.some((c) => c.label === "x")) {
-    throw new Error(`missing in-scope \`x\`: ${JSON.stringify(items.map((c) => c.label))}`);
-  }
-});
+lspTest("hover types an imported name, and a local that depends on it", async () => {
+  has("add", (await lsp.hover(MAIN, at(1, 8), "main.vl"))?.contents, "add: (a: i32, b: i32) => i32");
+  has("r", (await lsp.hover(MAIN, at(1, 4), "main.vl"))?.contents, "r: i32");
+}, PROJECT);
 
-test("playground-lsp: member completion lists a struct's fields after `.`", { skip: SKIP }, async () => {
-  initFromSeed();
-  const items = await lsp.completion("let p = { x: 1, y: 2 }\nprint(p.)\n", { line: 1, character: 8 }, ".");
-  assertEquals(items.map((c) => c.label).sort(), ["x", "y"]);
-});
+lspTest("go-to-definition jumps into the file an imported name comes from", async () => {
+  const add = await lsp.definition(MAIN, at(1, 8), "main.vl");
+  assertEq([add?.file, add?.start], ["mathx.vl", at(0, 16)], "add");
+  const r = await lsp.definition(MAIN, at(2, 6), "main.vl");
+  assertEq([r?.file, r?.start], [undefined, at(1, 4)], "r, declared in this file");
+}, PROJECT);
 
-test("playground-lsp: format reprints via the self-hosted formatter", { skip: SKIP }, () => {
-  initFromSeed();
-  const formatted = lsp.format("let   x=1\nprint( x )\n");
-  if (formatted === undefined || !formatted.includes("let x = 1")) {
-    throw new Error(`format did not reprint via the seed: ${JSON.stringify(formatted)}`);
-  }
-});
+lspTest("rename edits every file that names the function", async () => {
+  const answer = await lsp.rename(MAIN, at(1, 8), "plus", "main.vl");
+  if (answer === null || "error" in answer) throw new Error(`rename: ${JSON.stringify(answer)}`);
+  assertEq(Object.keys(answer.changes).sort(), ["main.vl", "mathx.vl"], "files edited");
+  assertEq(answer.changes["mathx.vl"].map((e) => e.range.start), [at(0, 16)], "mathx.vl");
+}, PROJECT);
 
-// The features below reached the playground when its adapter became a transport
-// over `lsp/src/features.ts`; each is the server's answer, in project-key form.
-const THREE_X = "let x = 41\nprint(x)\nprint(x + 1)\n";
-const X_SPANS = [[0, 4], [1, 6], [2, 6]].map(([line, character]) => ({
-  start: { line, character },
-  end: { line, character: character + 1 },
-}));
-
-test("playground-lsp: references list every occurrence, by file", { skip: SKIP }, async () => {
-  initFromSeed();
-  const refs = await lsp.references(THREE_X, { line: 0, character: 4 }, true);
-  assertEquals(refs, X_SPANS.map((range) => ({ file: "main.vl", range })));
-});
-
-test("playground-lsp: document highlights mark the declaration as a write", { skip: SKIP }, async () => {
-  initFromSeed();
-  const spans = await lsp.documentHighlights(THREE_X, { line: 1, character: 6 });
-  assertEquals(spans?.map((s) => s.kind), ["write", "read", "read"]);
-  assertEquals(spans?.map((s) => s.range), X_SPANS);
-});
-
-test("playground-lsp: document symbols outline each declaration with its extent", { skip: SKIP }, async () => {
-  initFromSeed();
-  const src = "function f(): i32 {\n  return 1\n}\nconst k = 2\nprint(f() + k)\n";
-  const outline = await lsp.documentSymbols(src);
-  assertEquals(outline?.map((n) => [n.name, n.kind, n.range.start.line, n.range.end.line]), [
-    ["f", "function", 0, 2],
-    ["k", "constant", 3, 3],
-  ]);
-});
-
-test("playground-lsp: rename edits every occurrence, across project files", { skip: SKIP }, async () => {
-  initFromSeed();
-  assertEquals(await lsp.prepareRename(THREE_X, { line: 1, character: 6 }), {
-    range: X_SPANS[1],
-    placeholder: "x",
-  });
-  assertEquals(
-    await lsp.rename(THREE_X, { line: 1, character: 6 }, "y"),
-    { changes: { "main.vl": X_SPANS.map((range) => ({ range, newText: "y" })) } },
-  );
-  const main = `import { add } from "./mathx"\nlet r = add(1, 4)\nprint(r)\n`;
-  const mathx = `export function add(a: i32, b: i32): i32 {\n  return a + b\n}\n`;
-  lsp.setWorkspace(() => ({ "main.vl": main, "mathx.vl": mathx }));
-  try {
-    const answer = await lsp.rename(main, { line: 1, character: 8 }, "plus", "main.vl");
-    if (answer === null || "error" in answer) throw new Error(`rename: ${JSON.stringify(answer)}`);
-    assertEquals(Object.keys(answer.changes).sort(), ["main.vl", "mathx.vl"], "files edited");
-    assertEquals(answer.changes["mathx.vl"].map((e) => e.range.start), [{ line: 0, character: 16 }]);
-  } finally {
-    lsp.setWorkspace(() => ({}));
-  }
-});
-
-test("playground-lsp: hover carries the callee's effect summary", { skip: SKIP }, async () => {
-  initFromSeed();
+lspTest("hover carries the callee's effect summary", async () => {
   const src = "let a: i32[] = [1]\nfunction push1(xs: i32[]) {\n  xs.push(1)\n}\npush1(a)\n";
-  const result = await lsp.hover(src, { line: 4, character: 1 });
-  if (!result?.contents.includes("writes: `xs`")) {
-    throw new Error(`want the effect line, got ${JSON.stringify(result)}`);
-  }
+  has("push1", (await lsp.hover(src, at(4, 1)))?.contents, "writes: `xs`");
 });
 
-test("playground-lsp: a code action's kind filter is the protocol's", { skip: SKIP }, async () => {
-  initFromSeed();
+// `x`, declared on line 0 and read on lines 1 and 2.
+const X = "let x = 41\nprint(x)\nprint(x + 1)\n";
+const X_SPANS = [at(0, 4), at(1, 6), at(2, 6)].map((start) => ({ start, end: at(start.line, start.character + 1) }));
+
+lspTest("a binding's hover, inlay hint, definition, references, highlights and rename", async () => {
+  has("hover", (await lsp.hover(X, at(0, 4)))?.contents, "x: i32");
+  const hints = await lsp.inlayHints(X, { start: at(0, 0), end: at(10, 0) });
+  has("inlay hints", hints.map((h) => h.label).join(), "i32");
+  assertEq((await lsp.definition(X, at(1, 6)))?.start, at(0, 4), "definition");
+  assertEq(await lsp.references(X, at(0, 4), true), X_SPANS.map((range) => ({ file: "main.vl", range })), "references");
+  const marks = await lsp.documentHighlights(X, at(1, 6));
+  assertEq(marks?.map((m) => m.kind), ["write", "read", "read"], "highlight kinds");
+  assertEq(marks?.map((m) => m.range), X_SPANS, "highlights");
+  assertEq(await lsp.prepareRename(X, at(1, 6)), { range: X_SPANS[1], placeholder: "x" }, "prepareRename");
+  const edits = X_SPANS.map((range) => ({ range, newText: "y" }));
+  assertEq(await lsp.rename(X, at(1, 6), "y"), { changes: { "main.vl": edits } }, "rename");
+});
+
+lspTest("semantic tokens are a delta stream of five numbers each", async () => {
+  const data = await lsp.semanticTokens(X);
+  assertEq([data.length > 0, data.length % 5], [true, 0], "tokens");
+});
+
+lspTest("completion lists a binding in scope, and a record's fields after a dot", async () => {
+  has("in scope", (await lsp.completion("let xy = 1\nprint(x)\n", at(1, 7))).map((c) => c.label).join(), "xy");
+  const fields = await lsp.completion("let p = { x: 1, y: 2 }\nprint(p.)\n", at(1, 8), ".");
+  assertEq(fields.map((c) => c.label).sort(), ["x", "y"], "fields");
+});
+
+lspTest("format reprints the source", () => {
+  assertEq(lsp.format("let   x=1\nprint( x )\n"), "let x = 1\nprint(x)\n", "formatted");
+});
+
+lspTest("document symbols outline each declaration with its extent", async () => {
+  const outline = await lsp.documentSymbols("function f(): i32 {\n  return 1\n}\nconst k = 2\nprint(f() + k)\n");
+  const rows = outline?.map((n) => [n.name, n.kind, n.range.start.line, n.range.end.line]);
+  assertEq(rows, [["f", "function", 0, 2], ["k", "constant", 3, 3]], "outline");
+});
+
+lspTest("a code action's kind filter is the protocol's", async () => {
   const src = 'import { trim, join } from "std:str"\nprint(trim(" x "))\n';
-  const range = { start: { line: 0, character: 15 }, end: { line: 0, character: 19 } };
   await lsp.diagnostics(src);
-  const kinds = async (only?: string[]) =>
-    (await lsp.codeActions(src, range, [], "main.vl", only)).map((a) => a.kind);
-  assertEquals(await kinds(), ["quickfix", "source.organizeImports"], "no filter");
-  assertEquals(await kinds(["source.organizeImports"]), ["source.organizeImports"], "organize only");
-  assertEquals(await kinds(["source"]), ["source.organizeImports"], "a parent kind");
-  assertEquals(await kinds(["quickfix"]), ["quickfix"], "quick fixes only");
+  const [FIX, ORGANIZE] = ["quickfix", "source.organizeImports"];
+  for (const [only, want] of [[undefined, [FIX, ORGANIZE]], [[ORGANIZE], [ORGANIZE]], [["source"], [ORGANIZE]], [[FIX], [FIX]]] as const) {
+    const got = await lsp.codeActions(src, { start: at(0, 15), end: at(0, 19) }, [], "main.vl", only && [...only]);
+    assertEq(got.map((a) => a.kind), want, `only ${only}`);
+  }
 });
 
-test("playground-lsp: features degrade to empty before a seed is wired", async () => {
+test("playground-lsp: before a seed is wired each feature answers nothing, and folding still works", async () => {
   lsp.initLsp(undefined);
-  assertEquals(await lsp.semanticTokens("let x = 1\n"), []);
-  assertEquals(await lsp.hover("let x = 1\n", { line: 0, character: 4 }), null);
-  assertEquals(await lsp.definition("let x = 1\n", { line: 0, character: 4 }), null);
-  assertEquals(await lsp.completion("let x = 1\n", { line: 0, character: 4 }), []);
-  assertEquals(
-    await lsp.inlayHints("let x = 1\n", {
-      start: { line: 0, character: 0 },
-      end: { line: 1, character: 0 },
-    }),
-    [],
+  const src = "let x = 1\n";
+  const p = at(0, 4);
+  assertEq(
+    [await lsp.semanticTokens(src), await lsp.completion(src, p), await lsp.inlayHints(src, { start: at(0, 0), end: at(1, 0) })],
+    [[], [], []],
+    "lists",
   );
-  assertEquals(lsp.format("let x=1\n"), undefined);
-  assertEquals(await lsp.references("let x = 1\n", { line: 0, character: 4 }, true), null);
-  assertEquals(await lsp.documentHighlights("let x = 1\n", { line: 0, character: 4 }), null);
-  assertEquals(await lsp.documentSymbols("let x = 1\n"), null);
-  assertEquals(await lsp.rename("let x = 1\n", { line: 0, character: 4 }, "y"), null);
-  // Folding needs no seed: the lexical scan still answers.
-  assertEquals(lsp.foldingRanges("function f() {\n  return\n}\n"), [{ startLine: 0, endLine: 1 }]);
+  assertEq(
+    [
+      await lsp.hover(src, p), await lsp.definition(src, p), await lsp.references(src, p, true),
+      await lsp.documentHighlights(src, p), await lsp.documentSymbols(src), await lsp.rename(src, p, "y"),
+    ],
+    [null, null, null, null, null, null],
+    "queries",
+  );
+  assertEq(lsp.format("let x=1\n"), undefined, "format");
+  assertEq(lsp.foldingRanges("function f() {\n  return\n}\n"), [{ startLine: 0, endLine: 1 }], "folds");
 });
 
-// ── The seed gate ──────────────────────────────────────────────────────────
+// ── the seed gate ───────────────────────────────────────────────────────────
 //
-// The extension can run a workspace seed built from another compiler. `speaksAbi`
-// refuses a seed with another host ABI (strings would be mis-decoded) or one missing
-// any export the checker calls. Every query then answers "no result", except
-// diagnostics and compile, which report the mismatch: an empty diagnostic list reads
-// as "your file is clean".
+// A workspace seed built from another compiler may speak another host ABI (its strings would be
+// mis-decoded) or lack an export the checker calls. Each query then answers nothing, and
+// diagnostics and compile report the mismatch: an empty diagnostic list reads as "your file is clean".
 
-// A checker over a seed whose `hostAbi` is overridden. `undefined` removes the export
-// entirely, which is what a pre-stamp seed looks like.
-const checkerAtAbi = (abi: number | undefined, drop?: string): WasmChecker => {
-  const instance = seedInstance();
-  // A plain copy, not a Proxy: a wasm export is a non-configurable own data property,
-  // so a `get` trap that returns anything else throws a TypeError.
-  const real = instance.exports as unknown as Exports;
-  const patched: Exports = { ...real };
-  if (abi === undefined) delete patched.hostAbi;
-  else patched.hostAbi = () => abi;
-  if (drop !== undefined) delete patched[drop];
-  return createWasmChecker(() => patched);
-};
+const P = "print(1 + 2)\n";
+const STALE: [string, (e: Exports) => void, string[]][] = [
+  ["of another ABI", (e) => e.hostAbi = () => 1, ["host ABI 2", "host ABI 1"]],
+  ["with no ABI stamp", (e) => delete e.hostAbi, ["predates ABI versioning"]],
+  ["missing an export the checker calls", (e) => delete e.diagOrderKey, ["diagOrderKey"]],
+];
+for (const [name, patch, words] of STALE) {
+  test(`lsp-abi: a seed ${name} reports it, compiles nothing and answers no query`, { skip: SKIP }, async () => {
+    const c = seedChecker(patch);
+    const { bytes, diagnostics } = await c.compile(P, "main.vl", none);
+    assertEq(bytes, undefined, "bytes");
+    for (const diags of [await c.check(P, "main.vl", none), diagnostics]) {
+      assertEq(diags.map((d) => d.code), ["seed-abi-mismatch"], "diagnostics");
+      for (const w of words) has("message", diags[0].message, w);
+    }
+    assertEq(await c.definitionAt("const x = 1\nprint(x)\n", "main.vl", none, 1, 6), undefined, "definitionAt");
+  });
+}
 
-test("lsp-abi: the real seed matches, so a clean program still checks clean", { skip: SKIP }, async () => {
-  const diags = await seedChecker().check("print(1 + 2)\n", "main.vl", noSiblings);
-  if (diags.length !== 0) {
-    throw new Error(
-      `the on-disk seed should satisfy the gate; got: ${diags.map((d) => d.message).join("; ")}`,
-    );
-  }
-});
-
-test("lsp-abi: a MISMATCHED seed reports, and names both generations", { skip: SKIP }, async () => {
-  const diags = await checkerAtAbi(1).check("print(1 + 2)\n", "main.vl", noSiblings);
-  if (diags.length !== 1) {
-    throw new Error(`expected exactly one diagnostic, got ${diags.length}`);
-  }
-  const d = diags[0];
-  if (d.code !== "seed-abi-mismatch") throw new Error(`wrong code: ${d.code}`);
-  // Both numbers appear, so the reader can tell which of the two artifacts is stale.
-  if (!d.message.includes("host ABI 2") || !d.message.includes("host ABI 1")) {
-    throw new Error(`message names only one generation: ${d.message}`);
-  }
-});
-
-test("lsp-abi: a PRE-STAMP seed (no hostAbi export) is a mismatch too", { skip: SKIP }, async () => {
-  const diags = await checkerAtAbi(undefined).check("print(1 + 2)\n", "main.vl", noSiblings);
-  if (diags.length !== 1 || diags[0].code !== "seed-abi-mismatch") {
-    throw new Error(`expected the mismatch diagnostic, got: ${JSON.stringify(diags)}`);
-  }
-  if (!diags[0].message.includes("predates ABI versioning")) {
-    throw new Error(`should name the pre-stamp case: ${diags[0].message}`);
-  }
-});
-
-test("lsp-abi: a seed missing an export the checker calls is a mismatch", { skip: SKIP }, async () => {
-  const diags = await checkerAtAbi(2, "diagOrderKey").check("print(1 + 2)\n", "main.vl", noSiblings);
-  if (diags.length !== 1 || !diags[0].message.includes("diagOrderKey")) {
-    throw new Error(`expected the mismatch naming diagOrderKey, got: ${JSON.stringify(diags)}`);
-  }
+test("lsp-abi: the tree's own seed passes, so a clean program checks clean", { skip: SKIP }, async () => {
+  assertEq(await seedChecker().check(P, "main.vl", none), [], "diagnostics");
 });
 
 test("lsp-abi: REQUIRED_EXPORTS names every export the checker calls", () => {
   const src = ["wasmChecker.ts", "claimFallback.ts"]
-    .map((f) => readFileSync(new URL(`../../lsp/src/${f}`, import.meta.url), "utf8"))
-    .join("\n");
+    .map((f) => readFileSync(new URL(`../../lsp/src/${f}`, import.meta.url), "utf8")).join("\n");
   const called = new Set([...src.matchAll(/\bexp\.(\w+)/g)].map((m) => m[1]));
-  called.delete("hostAbi");
-  const listed = new Set(REQUIRED_EXPORTS);
-  const missing = [...called].filter((n) => !listed.has(n));
-  if (missing.length > 0) throw new Error(`add to REQUIRED_EXPORTS: ${missing.join(", ")}`);
-});
-
-test("lsp-abi: a mismatched seed emits NO wasm from the Run path", { skip: SKIP }, async () => {
-  const { bytes, diagnostics } = await checkerAtAbi(1).compile("print(1 + 2)\n", "main.vl", noSiblings);
-  if (bytes !== undefined) throw new Error("a mismatched seed must not hand back bytes");
-  if (diagnostics.length !== 1 || diagnostics[0].code !== "seed-abi-mismatch") {
-    throw new Error(`Run path should explain itself, got: ${JSON.stringify(diagnostics)}`);
-  }
-});
-
-test("lsp-abi: a mismatched seed degrades the QUERY paths to no result", { skip: SKIP }, async () => {
-  const c = checkerAtAbi(1);
-  const def = await c.definitionAt("const x = 1\nprint(x)\n", "main.vl", noSiblings, 1, 6);
-  if (def !== undefined) throw new Error("definitionAt should degrade to undefined");
+  const missing = [...called].filter((n) => n !== "hostAbi" && !REQUIRED_EXPORTS.includes(n));
+  assertEq(missing, [], "add to REQUIRED_EXPORTS");
 });

@@ -8,48 +8,7 @@
 // instances from passing.
 import { test } from "node:test";
 import { assertSeed, seedExports } from "./support/sharedInstance.ts";
-
-// The function names (subsection 1) of a module's `name` custom section.
-const namesOf = (bytes: Uint8Array): string[] => {
-  let p = 8;
-  const leb = (): number => {
-    let v = 0;
-    let shift = 0;
-    for (;;) {
-      const b = bytes[p++];
-      v += (b & 0x7f) * 2 ** shift;
-      shift += 7;
-      if ((b & 0x80) === 0) return v;
-    }
-  };
-  const str = (): string => {
-    const n = leb();
-    const s = new TextDecoder().decode(bytes.subarray(p, p + n));
-    p += n;
-    return s;
-  };
-  const out: string[] = [];
-  while (p < bytes.length) {
-    const id = bytes[p++];
-    const end = leb() + p;
-    if (id === 0 && str() === "name") {
-      while (p < end) {
-        const sub = bytes[p++];
-        const subEnd = leb() + p;
-        if (sub === 1) {
-          const count = leb();
-          for (let i = 0; i < count; i++) {
-            leb();
-            out.push(str());
-          }
-        }
-        p = subEnd;
-      }
-    }
-    p = end;
-  }
-  return out;
-};
+import { functionNames } from "./support/vl.ts";
 
 // The `len` instances of `src`. A copy made for a closure (`compiler/ir_clo_copy.vl`) keeps its
 // instance's name, so a name counts once.
@@ -63,7 +22,7 @@ const lenInstances = (src: string): string[] => {
   if (rc !== 0) throw new Error(`compile rc ${rc}, want 0`);
   const bytes = new Uint8Array(e.rbyteLen());
   for (let i = 0; i < bytes.length; i++) bytes[i] = e.rbyteAt(i);
-  return [...new Set(namesOf(bytes).filter((n) => /^len(\$\d+)?$/.test(n)))];
+  return [...new Set(functionNames(bytes).filter((n) => /^len(\$\d+)?$/.test(n)))];
 };
 
 const LEN = `function len<T>(f: () => T | null) {

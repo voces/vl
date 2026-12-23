@@ -68,8 +68,15 @@ asks for a copy of a record another name can reach.
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
    `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
-   decides freshness. So every delivery of a record another name can reach moves the same
-   reference.
+   decides how the copy is lowered. Once every delivery is settled,
+   `compiler/check_store_rep.vl:recHeldCopiesRefuse` refuses each such copy of a call's result
+   unless `compiler/check_rec_fresh.vl:recCallHeld` proves nothing else holds a record in it: the
+   function returns literals of unheld parts, calls that pass the same test, or locals whose other
+   uses are only comparisons, field reads, writes of a number, string, boolean or function,
+   pushes of unheld values, and returns. An identity's result is judged by its argument. A
+   capture, a store, a call it is passed to, a second name or a loop over it counts as a holder,
+   whether or not it keeps the record, and the result annotated at the wider type is the way
+   past the refusal. So every delivery of a record another name can reach moves the same reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
@@ -110,8 +117,9 @@ so a value's layout is its declaration's.
   `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes),
   `compiler/emit_rep.vl:repRowId` (a row's identity, its storage; `repRowIdSame` compares it);
   `compiler/check_top_level.vl` (a flat declaration's brand, `nwFlatNames`);
-  for a fresh copy,
-  `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
+  for a fresh copy, `compiler/check_fit_rules.vl:recSitesLandAt` (where one may land),
+  `compiler/check_rec_fresh.vl:recCallHeld` (whether something else holds the record) and
+  `compiler/check_fn_tag.vl:ftValueConvertKind` (the lowering).
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
   `compiler/emit_shape_intern.vl:recordHeapOfTy` and `compiler/emit_shape_intern.vl:recordHeapSubOf`
   (heap and subtyping), `compiler/ir.vl:RMakeRec` (construction),
@@ -133,6 +141,8 @@ so a value's layout is its declaration's.
 - `compiler/check_ty_relate.vl:fieldStorageEq`: whether two records store every field alike.
 - `compiler/check_fit_rules.vl:recSitesLandAt`: whether a fresh call result's sites may land at
   another storage of the same fields; `compiler/check_fit_rules.vl:recCopyNarrows` is its storage test.
+- `compiler/check_store_rep.vl:recHeldCopiesRefuse`: refuses a recorded copy of a call's result that
+  something else can hold.
 
 ## How it is checked
 
@@ -144,6 +154,9 @@ so a value's layout is its declaration's.
   `tests/cases/records/wider-record-write-value-in-each-position.vl`,
   `tests/cases/records/union-arm-subtype-stored-at-prefix.vl`,
   `tests/cases/records/wider-record-into-narrower-parameter-positions.vl`.
+- Pinned makers called twice, refused where their record is held and copied where it is not:
+  `tests/cases/records/error-held-maker-result-delivered-wider.vl`,
+  `tests/cases/records/unheld-maker-result-copied-wider.vl`.
 
 ## Prevents by construction
 
@@ -157,7 +170,9 @@ names whichever declaration came first.
 ## Status
 
 Partial. Every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies a record another name can reach; two producers decide a fresh copy
-(`recSitesLandAt` at check and `ftValueConvertKind`).
+delivery copies a record another name can reach. The producers of a fresh copy answer apart:
+`recCallHeld` for a call's record and `compiler/check_fit_rules.vl:callBuildsFreshList` for its
+list at check, and `ftValueConvertKind` at emit. One escape analysis answering for every caller
+replaces the first two.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: records$" tests/cases/known`.
