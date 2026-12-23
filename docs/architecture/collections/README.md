@@ -266,10 +266,9 @@ optimisation level or call site: one find and one entry read answer each.
 ## Status
 
 Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, a
-written map reached through an un-annotated join, and one an un-annotated function returns other than
-by its own name or a `const` alias of it, are delivered at a wider value type unless the write
-search (`rcwCovs`) finds a store through them; an unwritten a map is followed through a `let` and a held call,
-where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
+written map reached through a join with no destination of its own, and some an un-annotated function
+returns, are delivered at a wider value type unless the write search (`rcwCovs`) finds a store
+through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
 never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
 predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
 a list is written is approximated, and

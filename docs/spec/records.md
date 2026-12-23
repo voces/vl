@@ -778,8 +778,8 @@ written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
 that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union
 that stores it the same way, a record into a narrower record or a union holding it, or a list
-into a `readonly` list arm whose elements read as the arm's elements in place, the same element
-type included. A delivery that would store each element differently, such as a number into its
+or map into a `readonly` list or map whose elements or values the source's read as in place, the
+same type included. A delivery that would store each element differently, such as a number into its
 nullable, or a string, a map or any other list put into a union of other types, is refused, since
 a view never copies. Converting the list itself needs a copy, such as `.map`.
 
@@ -815,7 +815,7 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: partial: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a view in a default parameter, and a view returned by a function literal that is itself passed, stored or returned are refused. Two lists of different element types that meet at `break` values, or at a join with no destination, are joined at the wider list type though that is refused.
+> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps as a `readonly` list of `readonly` maps of a wider value, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -1072,4 +1072,4 @@ print((v["a"] ?? 0.0) / 2.0) // prints 0.5
 > whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
 > key's own type.
 
-> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function literal that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination, a map an un-annotated function returns other than by its own name or a `const` alias of it, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.
+> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.
