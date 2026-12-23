@@ -91,6 +91,7 @@ export function selfLintRun(m: LintModule, about: CompilerFacts): Finding[] {
   if scaIsCompiler(m.path) {
     siFnReader = siCloseReaders(m.scan, m.readers)
     arenaSlotWriteLint()
+    liveWalkIndexLint()
     arenaScanLint()
     kindLadderLint()
     sentinelIndexLint()
@@ -214,6 +215,59 @@ function compilerInterpLint() {
       i = i + 1
     }
   }
+}
+
+// ── live-walk-index ──────────────────────────────────────────────────────────
+
+// A `while` that steps by `liveNodeNext` skips every pruned body, so a `.push` it makes at each
+// step lands at the visit's number and not the node's. A push of the walk's own variable collects
+// nodes and is no hit. Reads the formatted layout, one indent inside the loop: a push under an
+// `if` or made by a function the loop calls is not seen.
+function liveWalkIndexLint() {
+  const s = txSource
+  for _, ln in klLnStart {
+    const at = klIndentEnd(s, klLnStart[ln], klLnEnd[ln]) - klLnStart[ln]
+    if txAt(s, klLnStart[ln] + at, klLnEnd[ln], "while ") {
+      const hit = lwIndexedPush(s, ln + 1, at)
+      if hit >= 0 {
+        lintEmitAtSpan(
+          "live-walk-index",
+          "this list gets one entry per live node, so its index is no node number once a body is pruned — step by one and push for every node",
+          "warning",
+          hit + 1,
+          at + 2,
+          klTrimEnd(s, klLnStart[hit], klLnEnd[hit]) - klLnStart[hit],
+        )
+      }
+    }
+  }
+}
+
+// The line of the first unconditional `.push(` in the loop whose body starts at line `from` and
+// whose head is indented `at`, when the loop steps by `liveNodeNext`; else -1.
+function lwIndexedPush(s: string, from: i32, at: i32): i32 {
+  const pushes: i32[] = []
+  let v = ""
+  let ln = from
+  while ln < klLnStart.length {
+    const a = klLnStart[ln]
+    const b = klLnEnd[ln]
+    const k = klIndentEnd(s, a, b)
+    if k < b && k - a == at && s[k] == '}' { break }
+    if k < b && k - a == at + 2 && s[k] != '/' {
+      if txFind(s, k, b, "= liveNodeNext(") { v = txIdentAt(s, k, b) }
+      // A statement opening with a call has no space before it.
+      let e = k
+      while e < b && s[e] != ' ' { e = e + 1 }
+      if txFind(s, k, e, ".push(") { pushes.push(ln) }
+    }
+    ln = ln + 1
+  }
+  if v == "" { return -1 }
+  for p in pushes {
+    if !txFind(s, klLnStart[p], klLnEnd[p], ".push(" + v + ")") { return p }
+  }
+  return -1
 }
 
 // ── arena-slot-write ─────────────────────────────────────────────────────────
