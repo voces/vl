@@ -114,7 +114,9 @@ import {
   injectRecArm,
   injectRecPlan,
   recArmTagIn,
+  tagOfTy,
   unionArmOf,
+  unionArmOfTy,
   unionBankRetagOf,
 } from "./ir_union"
 import {
@@ -14708,8 +14710,8 @@ function joinSrc(b: i32[], v: Opnd, at: i32, rep: i32, ty: i32): Opnd {
   return irDeliver(b, v, op, at, rep, ty)
 }
 
-// The rep of the lists a list of type `s`, held at rep `src`, holds, where the box a list of type `d`
-// holds has them as a member of their own by the checker's rule; -1 otherwise.
+// The type of the member the lists of a list of type `s`, held at rep `src`, land in by the checker's
+// rule in the box a list of type `d` holds, where they are stored as it is; -1 otherwise.
 function listElemKeeps(s: i32, src: i32, d: i32): i32 {
   if s < 0 || d < 0 { return -1 }
   const st = tyAt(nonNullTy(s))
@@ -14722,7 +14724,7 @@ function listElemKeeps(s: i32, src: i32, d: i32): i32 {
   const t = listLandsTy(e, u)
   return if t >= 0
     && repNodeOfTy(t) == r
-    && convAlike(convNonNull(eqRepElem(convNonNull(src))), r) { r } else { -1 }
+    && convAlike(convNonNull(eqRepElem(convNonNull(src))), r) { t } else { -1 }
 }
 
 // Whether a box a list of type `s` holds has a list landing in another member of the box a list of
@@ -14736,7 +14738,7 @@ function listElemMoves(s: i32, d: i32): boolean {
     && listMoves(tyElemOf(st), tyElemOf(dt), -1, false) != -1
 }
 
-// The rep of the member of union type `d` the list a value of type `s` may be lands in by the
+// The member type of union type `d` the list a value of type `s` may be lands in by the
 // checker's rule, where that one stores it otherwise; -1 where each list keeps its own, -2 where
 // two land apart, unless a box's tags name each. A value held as list rep `held`, or -1, is of the
 // members that rep can hold. Where `named`, a list that keeps its own has its member told too.
@@ -14765,9 +14767,13 @@ function listMoves(s: i32, d: i32, held: i32, named: boolean): i32 {
     const t = listLandsTy(m, d)
     const tr = if t >= 0 { repNodeOfTy(t) } else { r }
     lands = lands && t >= 0
-    apart = apart || to >= 0 && tr != to
-    tagged = tagged && convArmOfBoxed(r, repNodeOfTy(d), true) == tr
-    to = tr
+    const l = if t >= 0 { t } else { m }
+    apart = apart
+      || to >= 0 && !(repNodeOfTy(to) == tr && tagOfTy(to) == tagOfTy(l))
+    tagged = tagged
+      && convArmOfBoxed(r, repNodeOfTy(d), true) == tr
+      && tagOfTy(repTyOf(tr)) == tagOfTy(l)
+    to = l
     moves = moves || tr != r && !(alone && convAlike(r, tr))
   }
   return if !moves && !lands || apart && tagged { -1 } else if apart { -2 } else { to }
@@ -14787,12 +14793,29 @@ function listMoved(b: i32[], v: Opnd, ix: i32, dst: i32, ty: i32): Opnd | null {
   if !named && u >= 0 && nodeAt(u) is ArrayLit { return null }
   // A nullable list held at the member it lands in is boxed under that member.
   const at = if convNiche(src) { listMoves(st, ty, -1, false) } else { -1 }
-  const to = if at >= 0 && at == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, named) } else { -1 }
+  const to = if at >= 0 && repNodeOfTy(at) == list { at } else if bare || convAlike(repNodeOfTy(nonNullTy(st)), list) { listMoves(st, ty, if bare { list } else { -1 }, named) } else { -1 }
   if to == -1 { return null }
   if to == -2 && bare { return convertRefused(src, dst) }
+  // A list stored as the member stores it needs only the member's tag.
+  if named
+    && to >= 0
+    && convAlike(list, repNodeOfTy(to))
+    && unionArmOfTy(dst, to) != null {
+    const box: DBox = {
+      dxArm: if convNiche(src) { "nulRef" } else { "ref" },
+      dxKind: tagOfTy(to),
+      dxSrc: -1,
+      dxSelf: false,
+      dxTexts: [],
+      dxAt: ix,
+      dxFree: false,
+    }
+    return irDeliver(b, v, box, ix, dst, ty)
+  }
+  if u >= 0 && nodeAt(u) is ArrayLit { return null }
   const shown: DConv = { dcView: true, dcTexts: [], dcArm: -1, dcList: to }
   // A list no view reaches is copied where its own delivery to that member would be.
-  const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, to, -1) } else { null }
+  const cop = if bare && to >= 0 && !convOpTakes(shown, src, dst) { listCopyOp(ix, ibFnIx, src, repNodeOfTy(to), -1) } else { null }
   const op: DConv = {
     dcView: !(cop is DConv) || cop.dcView,
     dcTexts: [],
