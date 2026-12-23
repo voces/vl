@@ -38,6 +38,7 @@ import {
   tyPathCycles,
   tyPathWith,
   tyValOf,
+  tyWalkEnter,
 } from "./check_types"
 import { cwIxCovers, cwIxParent, fnDeclIx } from "./check_write_scan"
 import { tyHasTyVar, tyHasTyVarGo } from "./tyquery"
@@ -487,7 +488,7 @@ export function substSkipsForeignSig(ty: i32): boolean {
   ) {
     return false
   }
-  const owner = tyFirstVarOwner(ty, 64)
+  const owner = tyFirstVarOwner(ty)
   if owner == "" || owner == substSelfOwner { return false }
   const d = fnDeclIx[owner] ?? -1
   if d < 0 || d >= P.nodes.length { return false }
@@ -802,7 +803,7 @@ function tysOwnedBy(
 // pin of the declaration elsewhere speaks for this value.
 export function tyIsForeignGenericSig(ty: i32): boolean {
   if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyFunc) { return false }
-  const owner = tyFirstVarOwner(ty, 64)
+  const owner = tyFirstVarOwner(ty)
   if owner == "" || owner == curFnOwner { return false }
   const d = fnDeclIx[owner] ?? -1
   if d < 0 || d >= P.nodes.length || i32ListHas(cstrOwnerStack, d) {
@@ -834,22 +835,28 @@ export function tyIsHoleGenericSig(ty: i32): boolean {
 }
 
 // The recorded owner of the first type variable met in `ty`, or "" when none is met.
-export function tyFirstVarOwner(ty: i32, depth: i32): string {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return "" }
+export function tyFirstVarOwner(ty: i32): string {
+  const seen: i32[] = []
+  return tyFirstVarOwnerIn(ty, seen)
+}
+
+// `tyFirstVarOwner` past the records and unions in `seen`, each walked once.
+function tyFirstVarOwnerIn(ty: i32, seen: i32[]): string {
+  if ty < 0 || ty >= T.tys.length { return "" }
   const t = tyAt(ty)
   return match t {
     TyVar => tyVarOwnerOf(ty)
-    TyArray => tyFirstVarOwner(tyElemOf(t), depth - 1)
-    TyNullable => tyFirstVarOwner(t.nInner, depth - 1)
-    TyNeg => tyFirstVarOwner(t.negTy, depth - 1)
-    TyMap => tysFirstVarOwner([tyKeyOf(t), tyValOf(t)], depth - 1)
-    TyObj => tysFirstVarOwner(t.objFieldTypes, depth - 1)
+    TyArray => tyFirstVarOwnerIn(tyElemOf(t), seen)
+    TyNullable => tyFirstVarOwnerIn(t.nInner, seen)
+    TyNeg => tyFirstVarOwnerIn(t.negTy, seen)
+    TyMap => tysFirstVarOwner([tyKeyOf(t), tyValOf(t)], seen)
+    TyObj => if tyWalkEnter(ty, seen) { tysFirstVarOwner(t.objFieldTypes, seen) } else { "" }
     TyFunc => {
-      const p = tysFirstVarOwner(t.fnParamTypes, depth - 1)
+      const p = tysFirstVarOwner(t.fnParamTypes, seen)
       if p != "" { return p }
-      tyFirstVarOwner(t.fnRet, depth - 1)
+      tyFirstVarOwnerIn(t.fnRet, seen)
     }
-    TyUnion => tysFirstVarOwner(t.uMembers, depth - 1)
+    TyUnion => if tyWalkEnter(ty, seen) { tysFirstVarOwner(t.uMembers, seen) } else { "" }
     TyPrim | TyErr | TyLit => ""
   }
 }
@@ -988,10 +995,10 @@ function paramHoleDecl(nm: string): i32 {
   return h
 }
 
-// `tyFirstVarOwner` over `tys`, in order.
-function tysFirstVarOwner(tys: i32[], depth: i32): string {
+// `tyFirstVarOwnerIn` over `tys`, in order.
+function tysFirstVarOwner(tys: i32[], seen: i32[]): string {
   for t in tys {
-    const o = tyFirstVarOwner(t, depth)
+    const o = tyFirstVarOwnerIn(t, seen)
     if o != "" { return o }
   }
   return ""

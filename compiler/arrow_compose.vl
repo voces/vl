@@ -46,6 +46,7 @@ import {
   mkArrayTy,
   mkFuncTy,
   tyAt,
+  tyChildrenOf,
   tyElemOf,
   tyValOf,
 } from "./check_types"
@@ -221,8 +222,9 @@ function acMakesValueCall(fd: i32): boolean {
   return false
 }
 
-// Builds the composed instances and their facts from the call rows the last check left.
-export function arrowComposeBuild(rootIx: i32): i32 {
+// Builds the composed instances and their facts from the call rows the last check left; none for a
+// program refused as `endless`, which has no finite set of them.
+export function arrowComposeBuild(rootIx: i32, endless: boolean): i32 {
   acDecl = []
   acEnc = []
   acNested = Map()
@@ -241,7 +243,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acNoFnMemo = Map()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
-  if fnTagSetIds().length == 0 { return 0 }
+  if endless || fnTagSetIds().length == 0 { return 0 }
   // The sets the composition interns are asked about only: no enumeration of the program's sets
   // the decision reads holds one until something interns it for real.
   fnTagSetsAsking(true)
@@ -603,7 +605,7 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
   let k = i32ToStr(d) + "@" + i32ToStr(enc)
   let o = 0
   while o < cn.length && o < ct.length {
-    k = k + "|" + cn[o] + "=" + i32ToStr(ct[o])
+    k = k + "|" + cn[o] + "=" + acTyKey(ct[o])
     o = o + 1
   }
   const had = acMemo[k] ?? -1
@@ -752,25 +754,29 @@ function acInstFacts(q: i32) {
 function acTyDeeper(t: i32, n: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   if n < 0 { return true }
-  const a = tyAt(t)
-  const parts: i32[] = []
-  if a is TyArray { parts.push(tyElemOf(a)) }
-  if a is TyMap { parts.push(tyValOf(a)) }
-  if a is TyNullable { parts.push(a.nInner) }
-  if a is TyObj {
-    for f in a.objFieldTypes { parts.push(f) }
-  }
-  if a is TyUnion {
-    for u in a.uMembers { parts.push(u) }
-  }
-  if a is TyFunc {
-    for p in a.fnParamTypes { parts.push(p) }
-    parts.push(a.fnRet)
-  }
-  for x in parts {
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for x in kids {
     if acTyDeeper(x, n - 1) { return true }
   }
   return false
+}
+
+// Type `t`, no deeper than `AC_DEPTH`, spelled so that two types spell alike only where they have
+// one structure and hold the same function set at each place, whichever row minted each.
+function acTyKey(t: i32): string { return elabCanonStr(t) + acSetsKey(t) }
+
+function acSetsKey(t: i32): string {
+  if t < 0 || t >= T.tys.length { return "" }
+  const a = tyAt(t)
+  let k = if a is TyFunc { "#" + i32ToStr(fnTagSetOfTy(t)) } else { "" }
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for x in kids {
+    // Members spell in any order in a union's structure, so each names itself here.
+    k = k + (if a is TyUnion { elabCanonStr(x) } else { "" }) + acSetsKey(x)
+  }
+  return k
 }
 
 // Named set `s`'s results at closed argument types `args`, a member returning a function set
