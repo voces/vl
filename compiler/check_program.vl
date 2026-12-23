@@ -122,6 +122,7 @@ import {
   getDeclLabel,
   hasNamedArgs,
   i32ToStr,
+  joinedLitNote,
   lblBlkSeen,
   mkProgram,
   nodeAt,
@@ -257,10 +258,17 @@ import {
   annUnionAtomsSet,
   annUnionAtomsSetAt,
   ctnRootStmtsSet,
+  primTyIxOfName,
 } from "./check_decl_scan"
 import { containerWidenCopyHint } from "./check_diag_text"
 import {
+  ES_OUT,
+  ES_PARAM_BITS,
+  ES_RD_LET,
+  ES_RD_MEM,
+  ES_RD_OBJ,
   ES_UNBOUNDED,
+  ES_WR_MEM,
   esFrame,
   esGetterReach,
   esKeyIx,
@@ -283,6 +291,7 @@ import {
   esNameRuns,
   esRunTarget,
   esScalarTy,
+  esScopeFromSet,
   esScopePush,
   esScopeTruncate,
   esSiteCallee,
@@ -302,16 +311,24 @@ import {
   esAssignWrite,
   esAtLine,
   esBindWalk,
+  esBuiltinAnswers,
+  esCallWrites,
   esCloseCycle,
   esFactPath,
+  esIsLetDecl,
   esLocalKind,
+  esMakesObject,
+  esMethodCopies,
   esNoteBinding,
   esOpenOperator,
+  esOriginOf,
+  esReachClose,
   esSetAlloc,
   esSetUnknown,
   esShownTy,
   esText,
   esTouchEdge,
+  esTouchJoin,
   esUnbound,
   gcAdd,
   gcBuiltinCall,
@@ -822,6 +839,7 @@ import {
   openJoinRowAt,
   openJoinSettle,
   openJoinTagTestsInto,
+  openRowFixed,
   openSoloCount,
   openSoloNodesAt,
   openSoloNote,
@@ -4898,13 +4916,16 @@ function checkExternGlobals() {
 // One walk of the program; `initChecker()` must have run first. Every module table this walk
 // fills is emptied there, so a walk over a stale one reads another program's rows.
 // Settles each join row by the write predicate over the nodes of its type, before the flush reads
-// a member still open; a written row pins its members first, so no unwritten row tags them.
+// a member still open; a fixed or written row pins its members first, so no unwritten row tags them.
 function settleOpenJoins() {
   const n = openJoinCount()
   const written: boolean[] = []
   let i = 0
   while i < n {
-    written.push(covarRowWriteState(openJoinNodesAt(i), openJoinRowAt(i)) != 0)
+    const r = openJoinRowAt(i)
+    written.push(
+      openRowFixed(r) || covarRowWriteState(openJoinNodesAt(i), r) != 0,
+    )
     if written[i] { openJoinSettle(i, true) }
     i = i + 1
   }
@@ -5117,9 +5138,11 @@ function checkSettle(rootIx: i32): i32 {
   const listAt: i32[] = []
   let bo = 0
   while bo < P.nodes.length {
+    const bt = nodeTyIxOf(bo)
+    const lit = isEmptyArrayLitNode(bo)
+    if lit && openRowFixed(bt) { joinedLitNote(bo) }
     if joins || solos {
-      const bt = nodeTyIxOf(bo)
-      if solos && isEmptyArrayLitNode(bo) { openSoloNote(bt) }
+      if solos && lit { openSoloNote(bt) }
       if bt >= 0 && bt < T.tys.length && tyAt(bt) is TyArray {
         listAt.push(bo)
         listAt.push(bt)
@@ -5927,6 +5950,11 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.alloc.push("")
   esRows.host.push("")
   esRows.unknown.push("")
+  esRows.reach.push(0)
+  esRows.reachWhat.push("")
+  esRows.stores.push(0)
+  esRows.facts.push(0)
+  esRows.callFrom.push(Map())
   esRows.ext.push(false)
   esRows.readLet.push("")
   esRows.readLetVia.push(-1)
@@ -5992,7 +6020,11 @@ function esWalkRow(r: i32) {
     let i = 0
     while i < d.fnParams.length {
       const p = nodeAt(d.fnParams[i])
-      if p is Param { esScopePush(p.parName, 0) }
+      if p is Param {
+        esScopePush(p.parName, 0)
+        const from = if i < ES_PARAM_BITS { 1 << i } else { ES_OUT }
+        esScopeFromSet(d.fnParams[i], from, false)
+      }
       i = i + 1
     }
     c = gcNode(r, d.fnBody)
@@ -6002,6 +6034,7 @@ function esWalkRow(r: i32) {
   } else {
     c = gcNode(r, esRows.decl[r])
   }
+  esReachClose(r)
   gcSummarise(r, mark)
   while esRows.gcTrail.length > mark { esRows.gcTrail.pop() }
   esScopeTruncate(esScopeBase)
@@ -6037,7 +6070,12 @@ function gcNode(r: i32, ix: i32): i32 {
     const c = gcInit(r, n)
     let kind = 1
     if n.letKw == "const" && esIsBuiltLiteral(n.letInit) { kind = 2 }
+    const from = if n.letInit >= 0 { esOriginOf(r, n.letInit) } else { 0 }
     esScopePush(n.letName, kind)
+    const made = n.letKw == "const"
+      && n.letInit >= 0
+      && esMakesObject(r, n.letInit)
+    esScopeFromSet(ix, from, made)
     return c
   }
   if n is RetStmt { return gcNode(r, n.retArg) }
@@ -6066,8 +6104,13 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is ForIn {
     gcNode(r, n.fiIter)
     const mark = esRows.scopeNames.length
+    const from = esOriginOf(r, n.fiIter)
     esScopePush(n.fiVar, 1)
-    if n.fiVar2 != "" { esScopePush(n.fiVar2, 1) }
+    esScopeFromSet(n.fiDecl1, from, false)
+    if n.fiVar2 != "" {
+      esScopePush(n.fiVar2, 1)
+      esScopeFromSet(n.fiDecl2, from, false)
+    }
     gcNode(r, n.fiBody)
     esScopeTruncate(mark)
     return esUnbound(r, "it loops (`for … in`" + esAtLine(ix) + ")", -1)
@@ -6193,6 +6236,7 @@ function gcMember(r: i32, obj: i32, ix: i32): i32 {
   if d >= 0 {
     const to = esDeclRow(d)
     c = gcAdd(c, gcCharge(r, to))
+    esCallWrites(r, to, [obj], esRetScalar(d), ix)
   }
   return c
 }
@@ -6241,17 +6285,19 @@ function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
       const li = nodeAt(n.binLeft)
       if li is Index {
         const parts = gcAdd(gcNode(r, li.idxArr), gcNode(r, li.idxIndex))
+        const c = gcAdd(parts, gcNode(r, n.binRight))
         esAssignWrite(r, n.binLeft, n.binRight)
         const args: i32[] = [li.idxArr, li.idxIndex, n.binRight]
-        const c = gcAdd(parts, gcNode(r, n.binRight))
         return gcAdd(c, gcCallDecl(r, sd, args, ix))
       }
     }
     // A bare name assigned to is written, not read; a place's object and index are read.
     let lc = 0
     if !esIsBareName(n.binLeft) { lc = gcNode(r, n.binLeft) }
+    const c = gcAdd(lc, gcNode(r, n.binRight))
+    // The write reads what the calls of the right-hand side answer.
     esAssignWrite(r, n.binLeft, n.binRight)
-    return gcAdd(lc, gcNode(r, n.binRight))
+    return c
   }
   const c = if gwIsCompare(n.binOp) { gcAdd(gcCompared(r, n.binLeft), gcCompared(r, n.binRight)) } else { gcAdd(gcNode(r, n.binLeft), gcNode(r, n.binRight)) }
   if n.binTpl == 1 {
@@ -6385,6 +6431,9 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
         const on = tyArrayElemIx(esShownTy(r, recvTyOf(callee.memObj)))
         for a in n.callArgs { gcCallback(r, a, on, ix) }
       }
+      const all = [callee.memObj]
+      for a in n.callArgs { all.push(a) }
+      esBuiltinAnswers(r, all, esMethodCopies(callee.memProp), ix)
       return gcAdd(c, gcBuiltinMethod(r, callee, n.callArgs, ix))
     }
   }
@@ -6445,7 +6494,10 @@ function gcCallback(r: i32, a: i32, on: i32, ix: i32) {
   }
   const d = if u >= 0 { esNameRuns(u) } else { -1 }
   if d >= 0 {
-    gcCallRow(r, esRowOfTypes(r, d, [on]), [], ix)
+    // What the caller hands a function value is not told apart.
+    const f = nodeAt(d)
+    const args = if f is FuncDecl { f.fnParams.map((_) => -1) } else { [] }
+    gcCallRow(r, esRowOfTypes(r, d, [on]), args, ix)
     return 0
   }
   const at = gcParamAt(r, u)
@@ -6491,6 +6543,48 @@ function gcCallDecl(r: i32, d: i32, args: i32[], ix: i32): i32 {
   return gcCallRow(r, esCalleeRow(r, d, args), args, ix)
 }
 
+// Whether function `d` writes a primitive result type, which says what a call answers also where the
+// check read no body the call stands in, so recorded no type there.
+function esRetScalar(d: i32): boolean {
+  const n = nodeAt(d)
+  const t = if n is FuncDecl && n.fnRet >= 0 { nodeAt(n.fnRet) } else { null }
+  return t is TypeRef && primTyIxOfName(t.tyName) >= 0
+}
+
+// The node each parameter of function `d` takes from call `ix`, whose arguments by position are `args`
+// (`esCallArgs`), or -1 where that object may come from anywhere. Row `r` reads what the defaults the call
+// leaves in place read; only the start order asks, so no cost is charged.
+function gcArgsAt(r: i32, d: i32, args: i32[], ix: i32): i32[] {
+  const f = nodeAt(d)
+  const n = nodeAt(ix)
+  if !(f is FuncDecl) { return args }
+  const out: i32[] = []
+  const known = if n is Call && n.callFn >= 0 && memberObjOf(n.callFn) >= 0 { 1 } else { 0 }
+  for q, i in f.fnParams {
+    const p = nodeAt(q)
+    let a = if i < args.length { args[i] } else { -1 }
+    if n is Call && args.length == 0 && p is Param {
+      if i < known { a = memberObjOf(n.callFn) }
+      for nm, k in n.callArgNames {
+        if nm == p.parName || nm == "" && k + known == i { a = n.callArgs[k] }
+      }
+    }
+    if p is Param && a < 0 && p.parDefault >= 0 {
+      const v = esDeclRow(p.parDefault)
+      if v >= 0 && v < esRows.facts.length {
+        esTouchJoin(r, v)
+        esRows.facts[r] = esRows.facts[r] | esRows.facts[v]
+        if i >= args.length && (esRows.facts[v] & ES_RD_OBJ) == 0 {
+          a = p.parDefault
+        }
+      }
+    }
+    // A rest parameter takes every argument left.
+    out.push(if p is Param && p.parRest == 1 { -1 } else { a })
+  }
+  return out
+}
+
 // One call from row `r` of row `c` with argument nodes `args`.
 function gcCallRow(r: i32, c: i32, args: i32[], ix: i32): i32 {
   esRows.edgeFrom.push(r)
@@ -6503,7 +6597,10 @@ function gcCallRow(r: i32, c: i32, args: i32[], ix: i32): i32 {
       esSetUnknown(r, "a call of a function value", ix)
     }
   }
-  return gcCharge(r, c)
+  const at = gcArgsAt(r, esRows.decl[c], args, ix)
+  const cost = gcCharge(r, c)
+  esCallWrites(r, c, at, esRetScalar(esRows.decl[c]), ix)
+  return cost
 }
 
 // The row call arguments `args` from row `r` pin declaration `d` at: each type parameter bound
@@ -6830,6 +6927,8 @@ type IoMoves = {
   said: {[i32]: boolean},
   // Whether the export being graded is one the host may call back from the site.
   back: boolean,
+  // The functions the host may call back.
+  exports: i32[],
   // The binding whose initializer literal the graded function value escapes into, or -1.
   own: i32,
 }
@@ -6852,10 +6951,11 @@ function checkInitOrder(root: i32) {
     busy: Map(),
     said: Map(),
     back: false,
+    exports: [],
     own: -1,
   }
   mv.plans[root] = top
-  const exports: i32[] = []
+  const exports = mv.exports
   for st in stmts {
     if nodeAt(st) is FuncDecl
       && ufcsModOfNode(st) <= 0
@@ -7112,7 +7212,7 @@ function ioBodyBefore(mv: IoMoves, d: i32, site: i32): boolean {
 
 // Moves declaration `d` of plan `pl` to just before statement `t` (S3.6): its initialiser has no
 // effect, what it reads is initialised there, moving it first where need be, and no statement
-// between writes `d` or a `let` it reads. Otherwise records why not, and leaves the order.
+// between changes what it reads (`ioChangeWhy`). Otherwise records why not, and leaves the order.
 function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   if (pl.at[d] ?? -1) < (pl.at[t] ?? -1) { return true }
   if d == t { mv.why[d] = "its initializer reads it" }
@@ -7136,7 +7236,8 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
       if !ioTryMove(mv, pl, n, t) {
         mv.why[d] = "its initializer needs `"
           + ioNameOf(n)
-          + "`, which cannot move above here"
+          + "`, which cannot move either: "
+          + (mv.why[n] ?? "")
       }
     }
   }
@@ -7146,18 +7247,16 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   const end = pl.at[d] ?? -1
   while p >= 0 && p < end {
     const s = pl.ord[p]
-    if ioWritesOf(s).has(d) {
-      mv.why[d] = "it is written" + esAtLine(s) + ", before its declaration"
-      return false
-    }
-    for n in esRows.touchRd[r].keys() {
-      if ioWritesOf(s).has(n) && ioIsLet(n) {
-        mv.why[d] = "`"
-          + ioNameOf(n)
-          + "`, which its initializer reads, is written"
-          + esAtLine(s)
-        return false
+    const w = if ioRunsAny(s) { esDeclRow(s) } else { -1 }
+    let change = if w >= 0 { ioChangeWhy(w, r, d) } else { "" }
+    if w >= 0 && esRows.ext[w] {
+      for x in mv.exports {
+        if change == "" { change = ioChangeWhy(esDeclRow(x), r, d) }
       }
+    }
+    if change != "" {
+      mv.why[d] = "what runs" + esAtLine(s) + " " + change
+      return false
     }
     p = p + 1
   }
@@ -7192,18 +7291,39 @@ function ioRunsAny(s: i32): boolean {
   return !(n is FuncDecl || n is LetDecl && n.letInit < 0)
 }
 
-// The bindings statement `s` may write when it runs; none for a declaration that runs nothing.
-function ioWritesOf(s: i32): {[i32]: boolean} {
-  const none: {[i32]: boolean} = Map()
-  if !ioRunsAny(s) { return none }
-  const r = esDeclRow(s)
-  if r < 0 || r >= esRows.touchWr.length { return none }
-  return esRows.touchWr[r]
-}
-
-function ioIsLet(d: i32): boolean {
-  const ld = nodeAt(d)
-  return ld is LetDecl && ld.letKw == "let"
+// How running row `w` may change declaration `d`, whose initialiser row `r` summarises, or what that
+// reads, or "": a write of `d` or of a `let` it reads, one into a list, map or object from outside where
+// it reads one (two names may hold the same one), one of linear memory where it reads that, or a call
+// of unknown effect.
+function ioChangeWhy(w: i32, r: i32, d: i32): string {
+  const nm = "`" + ioNameOf(d) + "`"
+  const above = ". To give "
+    + nm
+    + " its value before that change, write its declaration above this statement; to give it after, move this statement below the declaration"
+  if esRows.touchWr[w].has(d) { return "writes it" }
+  for n in esRows.touchRd[r].keys() {
+    if esRows.touchWr[w].has(n) && esIsLetDecl(n) {
+      return "writes `" + ioNameOf(n) + "`, which its initializer reads" + above
+    }
+  }
+  const rd = esRows.facts[r]
+  if (rd & ES_RD_OBJ) != 0 && (esRows.reach[w] & ES_OUT) != 0 {
+    return "changes "
+      + esRows.reachWhat[w]
+      + ", which may be what its initializer reads"
+      + above
+  }
+  if (rd & ES_RD_MEM) != 0 && (esRows.facts[w] & ES_WR_MEM) != 0 {
+    return "writes memory, which its initializer reads" + above
+  }
+  if esRows.unknown[w] != ""
+    && ((rd & (ES_RD_OBJ | ES_RD_LET | ES_RD_MEM)) != 0 || esIsLetDecl(d)) {
+    return "makes "
+      + esRows.unknown[w]
+      + ", which may change what its initializer reads"
+      + above
+  }
+  return ""
 }
 
 function ioNameOf(d: i32): string {
@@ -7248,12 +7368,12 @@ function ioGrade(mv: IoMoves, fn: i32, site: i32, j: i32, live: i32[]) {
   }
   // A binding the run both reads and writes is reported as the write, which nothing rescues.
   for d in esRows.touchRd[r].keys() {
-    if !esRows.touchWr[r].has(d) || ioNoInit(d) {
+    if nodeAt(d) is LetDecl && (!esRows.touchWr[r].has(d) || ioNoInit(d)) {
       ioGradeOne(mv, d, false, fn, site, j, live)
     }
   }
   for d in esRows.touchWr[r].keys() {
-    ioGradeOne(mv, d, true, fn, site, j, live)
+    if nodeAt(d) is LetDecl { ioGradeOne(mv, d, true, fn, site, j, live) }
   }
   return 0
 }

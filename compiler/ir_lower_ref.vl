@@ -176,7 +176,6 @@ import {
   listFitGrowLenClose,
   listHeapsAt,
   listSliceTail,
-  lwRowRecvHeap,
   mapFilterPlanOf,
   opRepOf,
   rawStrGetTail,
@@ -217,7 +216,7 @@ import {
   strSiteIsGlobal,
   svDstOfKind,
 } from "./emit_plan_union"
-import { IdxStore, idxStorePlanOf } from "./emit_plan_list"
+import { idxStorePlanOf } from "./emit_plan_list"
 import { scalarListElemKind } from "./emit_value_sites"
 import {
   exprNullableRefArray,
@@ -265,28 +264,11 @@ export function listIdxPlainWhy(idxIx: i32, fnIx: i32): string {
   return ""
 }
 
-// The ref list slot `refListSlotOfExpr` reads node `x` at, its wrapper checked against receiver
-// `o` where one is given.
-function lwRowRefListSlot(x: i32, fnIx: i32, o: Opnd | null): i32 {
-  const s = refListSlotOfExpr(x, fnIx)
-  if o != null && s >= 0 && s < rlWrapIdx.length {
-    lwRowRecvHeap(rlWrapIdx[s], o, "refListSlotOfExpr")
-  }
-  return s
-}
-
-// Store target `t`'s plan (`idxStorePlanOf`), its list wrapper checked against receiver `o`.
-function lwRowStorePlan(t: Index, fnIx: i32, o: Opnd): IdxStore | null {
-  const st = idxStorePlanOf(t, fnIx)
-  if st != null { lwRowRecvHeap(st.lTy, o, "idxStorePlanOf") }
-  return st
-}
-
 function refReadWhy(nd: Index, fnIx: i32): string {
   if !rlRowsMinted() || exprNullableRefArray(nd.idxArr, fnIx) {
     return "index ref receiver"
   }
-  if lwRowRefListSlot(nd.idxArr, fnIx, null) < 0 { return "index ref slot" }
+  if refListSlotOfExpr(nd.idxArr, fnIx) < 0 { return "index ref slot" }
   return ""
 }
 
@@ -356,7 +338,7 @@ function lowerGet(r: RListGet): i32 {
     return 0
   }
   if arm == "ref" {
-    const rslot = lwRowRefListSlot(nd.idxArr, fnIx, r.lgV)
+    const rslot = refListSlotOfExpr(nd.idxArr, fnIx)
     const rz = irLHeldRow(r.lgV, refListHoistOf(nd, rslot))
     irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
@@ -502,7 +484,7 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if !(a is BinExpr) { return irLMiss("store node") }
   const t = nodeAt(unwrapParen(a.binLeft))
   if !(t is Index) { return irLMiss("store target") }
-  const st = lwRowStorePlan(t, irLFn().irAt, n.lsV)
+  const st = idxStorePlanOf(t, irLFn().irAt)
   if st == null { return irLMiss("store plan") }
   const hz = irLHeldRow(n.lsV, idxStoreHoistOf(t, st))
   if hz >= 0 { irLSkip(n.lsV) } else { irLOpnd(n.lsV) }
@@ -1212,7 +1194,7 @@ function strEqNegTail(e: BinExpr): i32 {
 function arrLenTail(m: Member, o: Opnd, fnIx: i32): i32 {
   // A REF list's `.length` is its wrapper's `len` field (`struct.get $wrap 1`).
   if exprRefArray(m.memObj, fnIx) {
-    const rslot = lwRowRefListSlot(m.memObj, fnIx, null)
+    const rslot = refListSlotOfExpr(m.memObj, fnIx)
     if rslot < 0 || rslot >= rlWrapIdx.length {
       return emitFailAt(
         "emitProgram: `.length` receiver's ref-list element does not resolve",

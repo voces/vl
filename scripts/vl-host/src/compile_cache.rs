@@ -64,7 +64,7 @@ const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 /// `VL_LATE_DEMANDS` prints the elaboration work the compile asked for after the run,
 /// `VL_TOUCH_SET` each function's touch set, `VL_CHECK_COST` the checker's passes and arena size,
 /// `VL_CLS_CENSUS` the classifier phase census, `VL_IR_SHADOW` the IR shadow's rows, and
-/// `VL_IR_GRAPH` adds the IR analyses' rows to them, as `VL_FNREP_SHADOW` adds FNREP R1's.
+/// `VL_FNREP_SHADOW` adds FNREP R1's to them.
 fn is_bypass(k: &str) -> bool {
     matches!(
         k,
@@ -80,10 +80,19 @@ fn is_bypass(k: &str) -> bool {
             | "VL_TOUCH_SET"
             | "VL_CLS_CENSUS"
             | "VL_IR_SHADOW"
-            | "VL_IR_GRAPH"
             | "VL_FNREP_SHADOW"
     ) || k.starts_with("VL_PROFILE")
         || k.ends_with("_DUMP")
+}
+
+/// Whether an observing variable is set that prints rows per compile, which a pool's workers
+/// would interleave or repeat.
+pub fn printing_rows() -> bool {
+    let quiet = ["VL_TEST_TRACE", "VL_FAULT_INJECT", "VL_CHECK_KEEP_MODULES"];
+    std::env::vars_os().any(|(k, _)| {
+        let k = k.to_string_lossy();
+        is_bypass(&k) && !quiet.contains(&&*k)
+    })
 }
 
 /// What decides whether a printed error carries a backtrace: keyed, since a stored refusal's

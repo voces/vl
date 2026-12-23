@@ -130,7 +130,8 @@ const HARD: readonly string[] = (() => {
 //
 // `_` (the match wildcard) is excluded by the identifier pattern below and stays
 // excluded on purpose: it is a PATTERN, not a name a surface would paint.
-const SOFT_EXCLUDED: readonly string[] = ["then"];
+// `get` is excluded because painting it would paint every `m.get(k)`.
+const SOFT_EXCLUDED: readonly string[] = ["then", "get"];
 const SOFT_ADDED: readonly string[] = ["from", "record"];
 
 const SOFT: readonly string[] = (() => {

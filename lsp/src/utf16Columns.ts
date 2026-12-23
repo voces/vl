@@ -57,16 +57,15 @@ const build = (text: string): ColumnMap => {
   };
 };
 
-/** The map for `text`, memoised on the last few texts (one query reads several).
- *  An unknown text (`undefined`) maps by identity: a column left in bytes is off by
- *  the line's excess, never dropped. */
+/** The map for `text`, memoised on the last few texts (one query reads several). A hit makes the
+ *  string asked with the key: two copies of one text compare in full at each lookup, and a query
+ *  looks up once per token. An unknown text (`undefined`) maps by identity: a column left in bytes
+ *  is off by the line's excess, never dropped. */
 const cache = new Map<string, ColumnMap>();
 export const columnMap = (text: string | undefined): ColumnMap => {
   if (text === undefined) return IDENTITY;
-  const hit = cache.get(text);
-  if (hit !== undefined) return hit;
-  const m = build(text);
-  if (cache.size >= 8) cache.delete(cache.keys().next().value!);
+  const m = cache.get(text) ?? build(text);
+  if (!cache.delete(text) && cache.size >= 8) cache.delete(cache.keys().next().value!);
   cache.set(text, m);
   return m;
 };

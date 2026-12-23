@@ -83,13 +83,12 @@ of its holes.
    as its returns fold (`retFoldTys`), every other
    form's (`compiler/check_relate_core.vl:armJoinAt`) the held record where every held leaf is that
    record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
-   else the leaves joined as an
-   `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
+   else the leaves joined as an `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
    into the term the pin asks by the storage rule
    ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
    binding that leaves a held leaf open (a caller's own parameter) re-mints the term over the
-   substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
-   (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
+   substituted leaves, rooted at that parameter, so the caller's pin answers it, one term for the same
+   types and open parameter (`joinTermLike`); the fit (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
    node types at a parameter at its type in the arm at the pin. In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
@@ -120,8 +119,8 @@ of its holes.
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
    holding anything else fits a pin only as a whole, so it keeps its own type. A leaf in a node that never runs at the
    pin joins nothing: liveness at a pin is the instance liveness rule
-   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, through the bindings a
-   term re-minted at a caller's pin was minted under. In the body the term is the gradual union its
+   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, each operand's
+   template type at its test (`isObjTyAt`) under each re-mint's binding. In the body the term is the gradual union its
    face is for every gradual-union rule (`compiler/check_tp_join.vl:tyIsGradualTerm`), and the
    join is gradual: a member whose only variables are width terms is closed at its own face
    (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
@@ -204,7 +203,11 @@ of its holes.
    or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
-6. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
+6. **Joined empty lists.** An open list joined with a typed one is a join row
+   (`compiler/check_open_join.vl:openListJoin`), settled at the program's end. The code that joins
+   the arms a body writes says so (`compiler/check_relate_core.vl:joinWrittenSet`), and that row fixes
+   its members, whose literals carry no open mark. Not yet: other rows fix none.
+7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
    read of it that flows on as a value, is a demand on the collection, which pins it to the tested
@@ -224,7 +227,7 @@ of its holes.
    the program's end refuses it unless a write, or a value use that hands the collection on, outside any arm fixed the row
    (`compiler/check_hole_links.vl:narClashRefusals`). Either way the test is false at run time.
 
-7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
+8. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
    A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
    a binding no write can reach, a `const` whose initializer is no narrowed read
    (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there
@@ -273,6 +276,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     its function's own body check, one `BND_DST` row per site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls bind
     a hole to a type built from itself ([functions.md §T9.8](../../spec/functions.md#t9-8)).
+  - `compiler/check_open_join.vl:openJoinFix`: the join row a body's own text fixes (item 6).
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
@@ -287,7 +291,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs.
   - `compiler/check_relate_core.vl:judgeOptHoleHints`: a null hole nothing filled, at the program's end.
-  - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete slot.
+  - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete slot, held to its
+    own body's bounds and any over its parameter stored outside, bare or in a container (`cstrReadsBound`).
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
 
 ## Entry points
@@ -330,7 +335,8 @@ another width than the literal takes beside the pinned operand, as the direct sp
 A float intrinsic's result over a hole operand, beside a hole, a literal or a concrete operand,
 computed at a pin at another width than the direct spelling computes it at those operands. A join of
 arms over a parameter, in any join form, typed at an instance otherwise than the concrete join of
-its arms' types at that pin.
+its arms' types at that pin. An empty list a body's text joins, fixed by the types one call gives
+that body.
 
 An un-annotated binding no write can reach typed otherwise than its annotated `null` twin, by the
 spelling of its `null`.

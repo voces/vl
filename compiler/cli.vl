@@ -10,7 +10,13 @@ import {
 import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { setTestEmitRefusal } from "./emit_state"
-import { strListDropLast, strListHas, u8ListLoadStaged } from "./listutil"
+import { tokenize } from "./lexer"
+import {
+  strLess,
+  strListDropLast,
+  strListHas,
+  u8ListLoadStaged,
+} from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   buildAfterCompile,
@@ -186,7 +192,6 @@ import {
   cliSevValid,
   cliSkipDir,
   cliSplitLines,
-  cliStrGt,
   cliUpper,
   cliVisualWidth,
 } from "./cli_util"
@@ -489,10 +494,9 @@ const FIX_STRICT_EQ = "strict equality"
 const FIX_ANNOTATE = "annotate the binding"
 const FIX_NAME_ARG = "name the argument"
 // The imports this file's own errors ask for, one exporter each (`cliAskImport`): the
-// specifier text to add, the module to add it to, and whether a method call asked for it.
-type CliImpAskCols = { item: string[], spec: string[], method: boolean[] }
-const cliImpAsk: CliImpAskCols = { item: [], spec: [], method: [] }
-let cliImpClash: string[] = []
+// specifier text to add, and the module to add it to.
+type CliImpAsk = { item: string, spec: string }
+let cliImpAsk: CliImpAsk[] = []
 // A `return ` insert this run owes another of its files, `path`: a callee there ends in a call a
 // caller here uses. It is applied once, when the run fixes that file, which sets `taken`.
 type CliOwedReturn = { path: string, line: i32, col: i32, taken: boolean }
@@ -809,6 +813,7 @@ export function cliArgReset() {
   mimpExtraSet([], [])
   return 0
 }
+
 export function cliArgPush(c: i32) {
   cliArgAcc.push(c)
   return 0
@@ -822,6 +827,9 @@ export function cliArgCommit() {
 // ── current-command payload accessors (valid until the next cliNext) ───────────
 export function cliCmdPathLen() { return cliCmdPath.length }
 export function cliCmdPathAt(j: i32) { return cliCmdPath[j] }
+// The root under check, for a crash report to name.
+export function cliCurFileLen() { return cliCurFile.length }
+export function cliCurFileAt(j: i32) { return cliCurFile[j] }
 export function cliCmdDataLen() { return cliCmdData.length }
 export function cliCmdDataAt(j: i32) { return cliCmdData[j] }
 // The bulk twin of `cliCmdDataAt` — the `<name>Store(off, count)` half of the host's
@@ -1003,16 +1011,6 @@ function cliAddDiagSpan(
   dgStage.push(stage)
   dgCause.push("")
   return 0
-}
-// The redundant-annotation hint's exclusive end column, on `redunELineAt(ri)`: `redunS`..
-// `redunE` is the range `--fix` DELETES (the `:` through just before the `=`), so the caret
-// covers exactly what goes. Only a span ending on the START line needs the one-column floor;
-// an annotation spanning lines ends at a column of its own on a line the report now carries.
-function cliRedunEndCol(ri: i32) {
-  if redunELineAt(ri) != redunSLineAt(ri) { return redunEColAt(ri) }
-  const e = redunEColAt(ri)
-  if e <= redunSColAt(ri) { return redunSColAt(ri) + 1 }
-  return e
 }
 // Empty the parallel diagnostic columns. One home for the three places that start a
 // fresh report, so a column added here cannot be left stale by one of them.
@@ -1565,7 +1563,7 @@ function cliSortFilesFrom(base: i32) {
         // The left run wins a tie, which is what keeps the sort stable.
         if (
           a < mid
-          && (b >= hi || !cliStrGt(cliFiles[src[a]], cliFiles[src[b]]))
+          && (b >= hi || !strLess(cliFiles[src[b]], cliFiles[src[a]]))
         ) {
           dst[k] = src[a]
           a = a + 1
@@ -1898,10 +1896,7 @@ function cliAddDriverDiagAt(i: i32) {
 // module's fixes when `--fix` is on.
 function cliCaptureErrorDiags() {
   cliClearDiags()
-  cliImpAsk.item = []
-  cliImpAsk.spec = []
-  cliImpClash = []
-  cliImpAsk.method = []
+  cliImpAsk = []
   cliFixAsks = []
   const n = diagCount()
   let i = 0
@@ -2019,7 +2014,7 @@ function cliRowAdd(
 function cliStreamRows(mod: i32): CliRows {
   const r = cliRowsNew()
   // Redundant explicit type annotations (a `hint`): `let x: T = e` where the initializer
-  // already infers to exactly `T`. The span is `cliRedunEndCol`'s.
+  // already infers to exactly `T`. The span is the text `--fix` deletes.
   let ri = 0
   while ri < redunCount() {
     if redunModuleAt(ri) == mod {
@@ -2030,7 +2025,7 @@ function cliStreamRows(mod: i32): CliRows {
         redunSLineAt(ri),
         redunSColAt(ri),
         redunELineAt(ri),
-        cliRedunEndCol(ri),
+        redunEColAt(ri),
         redunMsgAt(ri),
       )
     }
@@ -2101,30 +2096,54 @@ function cliStreamRows(mod: i32): CliRows {
 // a single `vl check <missing>` carries — rather than the walk's silent skip: a caller
 // keying on the paths it named must never read an unread file as a clean one.
 function cliBatchUnreadable() {
+  cliBatchUnread = 1
+  cliBatchUnchecked(
+    "read",
+    "cannot-read",
+    cliCannotRead(cliCurFile),
+    EXIT_USAGE,
+  )
+  cliFileIdx = cliFileIdx + 1
+  return cliStartFile()
+}
+
+// The current `--batch` entry got no check: one positionless error is its whole record.
+function cliBatchUnchecked(
+  stage: string,
+  code: string,
+  msg: string,
+  exit: CliExit,
+) {
   cliModMode = 0
   const jsonBase = cliJsonItems.length
   cliClearDiags()
-  cliAddDiag(
-    "error",
-    "read",
-    "cannot-read",
-    0,
-    0,
-    0,
-    cliCannotRead(cliCurFile),
-    0,
-  )
+  cliAddDiag("error", stage, code, 0, 0, 0, msg, 0)
   cliErrors = cliErrors + 1
   cliGating = cliGating + 1
-  cliBatchUnread = 1
   if cliJson != 0 {
     cliJsonItems.push(cliFmtJson(0))
-    cliBatchRecord(cliCurFile, EXIT_USAGE, jsonBase)
+    cliBatchRecord(cliCurFile, exit, jsonBase)
   } else {
-    cliOut.push("check: " + cliCannotRead(cliCurFile))
+    cliOut.push("check: " + msg)
   }
-  cliFileIdx = cliFileIdx + 1
-  return cliStartFile()
+  return 0
+}
+
+// The compiler trapped on `--batch` root `f` in a worker, which leaves this instance whole.
+function cliBatchCrashed(f: i32) {
+  cliCurFile = cliFiles[f]
+  cliInvalidModule = 1
+  cliBatchUnchecked(
+    "compiler",
+    "compiler-crash",
+    "the compiler itself trapped while compiling "
+      + cliCurFile
+      + ": "
+      + cliPoolPayload[f]
+      + ". This is a bug in vl, not in your program; please report it with this file",
+    EXIT_COMPILER_BUG,
+  )
+  return 0
 }
 
 // Say which imported modules this run did not lint, so a skipped module is never a silent
@@ -2464,6 +2483,8 @@ function cliTestEnqueueNext() {
     cliCmdData = "--color=never"
     if cliColor != 0 { cliCmdData = "--color=always" }
     if cliConcise != 0 { cliCmdData = "--concise\n" + cliCmdData }
+    // "all": every test is planned, so the host may run a file's once it has compiled.
+    cliCmdPath = if cliTestFilter == "" && !cliTestNoCapture { "all" } else { "" }
     cliState = ST_TEST_POOLED
     return CMD_TEST_COMPILE
   }
@@ -2484,14 +2505,14 @@ function cliTestWorkerDone(code: CliExit, msg: string) {
 
 // The check loop. With a host pool and two or more roots, every root is queued for the
 // pool first. `--fix` writes files and `--codegen` hands each module to the engine, so
-// both keep every root in this instance. A worker checks each root the host hands it.
+// both keep every root in this instance, except that `--batch` without `--fix` checks each in a
+// worker, where a compiler crash costs one record. A worker checks each root the host hands it.
 function cliCheckStart() {
   if cliCheckPoolMode == 2 { return cliCheckWorkerBegin() }
   if (
     cliCheckPoolMode == 1
-    && cliFiles.length >= 2
     && cliFix == 0
-    && cliCodegen == 0
+    && (cliBatch != 0 || cliFiles.length >= 2 && cliCodegen == 0)
   ) {
     cliCheckEnqIdx = 0
     return cliCheckEnqueueNext()
@@ -2530,12 +2551,12 @@ function cliCheckWorkerBegin() {
 // Queue the next root for the pool, or — all queued — ask the host to check them.
 // Outcomes come back through `cliCheckPooledCommit`, in queue order.
 function cliCheckEnqueueNext() {
-  if cliCheckEnqIdx >= cliFiles.length {
-    cliState = ST_CHECK_POOLED
-    return CMD_CHECK_POOL
-  }
   const root = cliCheckEnqIdx
-  if root >= cliFileFromDir.length {
+  if root >= cliFiles.length {
+    cliCmdData = ""
+    if cliBatch != 0 {
+      cliCmdData = if cliCodegen != 0 { "batch codegen" } else { "batch" }
+    }
     cliState = ST_CHECK_POOLED
     return CMD_CHECK_POOL
   }
@@ -2634,7 +2655,7 @@ function cliPpStr() {
 
 // Fold root `f`'s pooled payload into the run, as checking it here would have. The
 // per-root `cliLastStage`/`cliDirMode` are not carried: the summary reads them only for
-// a run of one root, which never pools.
+// a run of one root outside `--batch`, which never pools.
 function cliPoolApply(f: i32) {
   cliPpSrc = cliPoolPayload[f]
   cliPoolPayload[f] = ""
@@ -2679,9 +2700,7 @@ function cliPoolApply(f: i32) {
 function cliStartTestFile() {
   if cliFileIdx >= cliFiles.length { return cliTestBeginCollect() }
   cliCurFile = cliFiles[cliFileIdx]
-  if cliFileIdx < cliFileFromDir.length {
-    cliDirMode = cliFileFromDir[cliFileIdx]
-  }
+  cliDirMode = cliFileFromDir[cliFileIdx]
   cliTestFileErr.push("")
   const ci = cliSrcCacheGet(cliCurFile)
   if ci >= 0 && cliSrcCacheFound[ci] != 0 {
@@ -3072,9 +3091,10 @@ export function cliCheckNextRoot(pick: i32) {
   cliCheckPick = pick
   return 0
 }
-// One pooled root's outcome, in queue order: 0 = its worker's payload is on the shared
-// `cliResult`, anything else = this instance checks the root itself. A payload naming a
-// different root (the tree changed under the walk) is checked here too.
+// One pooled root's outcome, in queue order, its text on the shared `cliResult`: 0 = its
+// worker's payload, 1 = this instance checks the root itself, 2 = the compiler trapped on it,
+// and why, which only a `--batch` run records. A payload naming a different root (the tree
+// changed under the walk) is checked here too.
 export function cliCheckPooledCommit(status: i32) {
   const payload = cpAccTake(cliResultAcc)
   const f = cliPoolStatus.length
@@ -3086,8 +3106,9 @@ export function cliCheckPooledCommit(status: i32) {
     if cliPpStr() == cliFiles[f] { st = 0 }
     cliPpSrc = ""
   }
+  if status == 2 && cliBatch != 0 { st = 2 }
   cliPoolStatus.push(st)
-  cliPoolPayload.push(if st == 0 { payload } else { "" })
+  cliPoolPayload.push(if st == 1 { "" } else { payload })
   return 0
 }
 
@@ -3358,8 +3379,12 @@ function cliStartFile() {
   }
   // Roots the pool already checked contribute their payload here, in root order, so a
   // root this instance checks itself lands between them exactly where it always did.
-  while cliFileIdx < cliPoolStatus.length && cliPoolStatus[cliFileIdx] == 0 {
-    cliPoolApply(cliFileIdx)
+  while cliFileIdx < cliPoolStatus.length && cliPoolStatus[cliFileIdx] != 1 {
+    if cliPoolStatus[cliFileIdx] == 0 {
+      cliPoolApply(cliFileIdx)
+    } else {
+      cliBatchCrashed(cliFileIdx)
+    }
     cliFileIdx = cliFileIdx + 1
   }
   if cliFileIdx >= cliFiles.length {
@@ -3846,7 +3871,7 @@ function cliAskFix(i: i32) {
   const code = vcDiagCode(i)
   const data = vcDiagData(i)
   if code == "missing-import" || code == "ufcs-not-imported" {
-    cliAskImport(data, code == "ufcs-not-imported")
+    cliAskImport(data)
   } else if code == "filled-zero-bytes" {
     // A `filled(n, 0)` delivered into a `u8[]`.
     cliAskSpan(i, FIX_ZERO_BYTES, 0)
@@ -3940,14 +3965,14 @@ function cliAskedEdits(src: string, starts: i32[], what: string) {
 
 // Asks for the import payload `data` names with exactly one exporter. An undeclared name and a UFCS
 // `method` share the payload's `member` and `modules`.
-function cliAskImport(data: string, method: boolean) {
+function cliAskImport(data: string) {
   const mods = cliDataVals(data, "modules")
   const member = cliDataVals(data, "member")
   if mods.length != 1 || member.length != 1 { return 0 }
   // An aliased import also needs the call respelled, which this edit cannot do, so it is left
   // to the author rather than re-proposed under a fresh alias every round.
   if cliDataVals(data, "alias").length > 0 { return 0 }
-  return cliImpAdd(member[0], mods[0], method)
+  return cliImpAdd(member[0], mods[0])
 }
 
 // Asks for each `return ` a `void` call needs: its callee's block body discards its last value,
@@ -4036,7 +4061,7 @@ function cliZeroBytesEdit(src: string, starts: i32[], so: i32, eo: i32) {
   while b > a && cliSpaceAt(src, b - 1) { b = b - 1 }
   const txt = "zeroBytes(" + src.slice(a, b) + ")"
   cliPushFixRepl(so, eo - so, txt, FIX_ZERO_BYTES, starts)
-  if !cliZbImported(src) { cliImpAdd("zeroBytes", "std:bytes", false) }
+  if !cliZbImported(src) { cliImpAdd("zeroBytes", "std:bytes") }
   return 0
 }
 
@@ -4065,7 +4090,7 @@ function cliZbCountEnd(src: string, so: i32, eo: i32) {
       depth = depth + 1
     } else if c == ')' || c == ']' || c == '}' {
       depth = depth - 1
-    } else if c == '"' || c == '\'' || c == '`' {
+    } else if c == '"' || c == '\'' {
       return -1
     } else if c == '/' && (src[q + 1] == '/' || src[q + 1] == '*') {
       return -1
@@ -4081,33 +4106,14 @@ function cliZbCountEnd(src: string, so: i32, eo: i32) {
   return comma
 }
 
-// A name two modules are asked for is a clash when a plain use asked: either import alone
-// would refuse the other, so neither is added. Two method calls (`s.lastIndexOf`,
-// `xs.lastIndexOf`) each import their receiver's module, which receiver overloading allows.
-function cliImpAdd(item: string, spec: string, method: boolean) {
-  const local = cliImpLocal(item)
-  let k = 0
-  while k < cliImpAsk.item.length {
-    if cliImpLocal(cliImpAsk.item[k]) == local {
-      if cliImpAsk.spec[k] == spec { return 0 }
-      if !method || !cliImpAsk.method[k] {
-        cliImpClash.push(local)
-        return 0
-      }
-    }
-    k = k + 1
+// Asks for `item` to be imported from `spec`, once. Two method calls (`s.lastIndexOf`,
+// `xs.lastIndexOf`) can each ask for one name from their receiver's module.
+function cliImpAdd(item: string, spec: string) {
+  for a in cliImpAsk {
+    if a.item == item && a.spec == spec { return 0 }
   }
-  cliImpAsk.method.push(method)
-  cliImpAsk.item.push(item)
-  cliImpAsk.spec.push(spec)
+  cliImpAsk.push({ item, spec })
   return 0
-}
-
-// The name an import specifier binds: the alias after `as`, else the specifier.
-function cliImpLocal(item: string): string {
-  let i = item.length - 1
-  while i >= 0 && item[i] != ' ' { i = i - 1 }
-  return item.slice(i + 1, item.length)
 }
 
 // The values of `key` in a diagnostic payload: netstrings read as alternating key and value.
@@ -4147,30 +4153,18 @@ function cliImportClauseOf(src: string, spec: string) {
 // the leading run of blank and `//` lines, so a header comment stays first.
 function cliImportsEnd(src: string) {
   let end = -1
-  let ls = 0
-  while ls < src.length {
-    let eol = ls
-    while eol < src.length && src[eol] != '\n' { eol = eol + 1 }
-    let next = eol
-    if eol < src.length { next = eol + 1 }
-    const rb = cliImportRBraceAtLine(src, ls)
-    if rb >= 0 {
-      const e = cliImportStmtEnd(src, rb)
-      if e > end { end = e }
-    } else if cliIsImportLine(src, ls) && next > end {
-      end = next
+  let open = false
+  for t in tokenize(src).tokens {
+    if t.kind == "IMPORT" {
+      open = true
+    } else if open && t.kind == "STRING" {
+      open = false
+      end = t.start
     }
-    ls = next
   }
-  if end >= 0 { return end }
-  return cliHeaderEnd(src)
-}
-
-// Whether the line at `ls` opens an `import` statement: the keyword, then a blank, `{` or `*`.
-function cliIsImportLine(src: string, ls: i32): boolean {
-  if ls + 7 > src.length || src.slice(ls, ls + 6) != "import" { return false }
-  const c = src[ls + 6]
-  return c == ' ' || c == '\t' || c == '{' || c == '*'
+  if end < 0 { return cliHeaderEnd(src) }
+  while end < src.length && src[end] != '\n' { end = end + 1 }
+  return if end < src.length { end + 1 } else { end }
 }
 
 // The offset just past the leading run of blank and `//` lines: the header comment block.
@@ -4233,27 +4227,19 @@ function cliMissingImportEdits(src: string, starts: i32[]) {
   }
   let fresh = ""
   const done: string[] = []
-  let k = 0
-  while k < cliImpAsk.spec.length {
-    const spec = cliImpAsk.spec[k]
+  for x in cliImpAsk {
+    const spec = x.spec
     if !strListHas(done, spec) {
       done.push(spec)
       let list = ""
-      let j = k
-      while j < cliImpAsk.spec.length {
-        if (
-          cliImpAsk.spec[j] == spec
-          && !strListHas(cliImpClash, cliImpLocal(cliImpAsk.item[j]))
-        ) {
+      for y in cliImpAsk {
+        if y.spec == spec {
           if list != "" { list = list + ", " }
-          list = list + cliImpAsk.item[j]
+          list = list + y.item
         }
-        j = j + 1
       }
       const rb = cliImportClauseOf(src, spec)
-      if list == "" {
-        // Every name asked of this module clashed.
-      } else if rb >= 0 {
+      if rb >= 0 {
         let q = rb - 1
         while q > 0 && cliSpaceAt(src, q) { q = q - 1 }
         let txt = ", " + list
@@ -4264,7 +4250,6 @@ function cliMissingImportEdits(src: string, starts: i32[]) {
         fresh = fresh + "import { " + list + " } from \"" + spec + "\"\n"
       }
     }
-    k = k + 1
   }
   if fresh != "" {
     const at = cliImportsEnd(src)
@@ -4318,7 +4303,7 @@ function cliMovedImportEdit(
     return cliPushFixRepl(q, from.length, to, "moved import", starts)
   }
   cliImportFixEdits(src, lb, [hitAt], starts, "moved import")
-  return cliImpAdd(src.slice(hitAt, hitEnd), to, false)
+  return cliImpAdd(src.slice(hitAt, hitEnd), to)
 }
 
 // `src` with every edit that is `on` applied. A single forward pass into a

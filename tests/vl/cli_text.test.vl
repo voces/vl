@@ -1,0 +1,166 @@
+// What a command prints and how it exits, one short session per behaviour.
+// `tests/fixtures/cli/<topic>.txt` holds sessions one after another:
+//
+//   //# <name>                starts a session, in a fresh directory
+//   //@ <path>                starts a file, the lines up to the next `//` mark; `crlf` after the
+//                             path ends each line with CR LF, `bare` drops the last line's end
+//   //$ [NAME=value]... args  runs `vl args`; `"a b"` is one argument, `< path` its stdin
+//   //= <code>                its exit code, written when it is not 0
+//   //> <text>  //! <text>    a line of its stdout, of its stderr
+//
+// `<dir>` stands for the session's directory, in a file too, and `<vl>` for the compiler's path. A
+// `wrote` line leaves out the module's size; the notes that list every flag, and that another `vl`
+// is compiling the compiler, are left out.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { join, replaceAll, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { dirname } from "std:path"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  writeIn,
+} from "./support/harness"
+
+const DIR = "tests/fixtures/cli"
+
+// The words of `s`: split at spaces, a `"…"` run one word.
+function words(s: string): string[] {
+  const out: string[] = []
+  const quoted = split(s, "\"")
+  let i = 0
+  while i < quoted.length {
+    if i % 2 == 1 {
+      out.push(quoted[i])
+    } else {
+      for w in split(quoted[i], " ") {
+        if w != "" { out.push(w) }
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// The marked lines of the command `args` run in `dir`.
+function ran(dir: string, args: string[]): string[] {
+  const edits: EnvOverride[] = []
+  let at = 0
+  while at < args.length
+    && split(args[at], "=").length > 1
+    && args[at][0] <= 'Z'
+    && args[at][0] >= 'A' {
+    const pair = split(args[at], "=")
+    edits.push({ name: pair[0], value: join(pair.slice(1, pair.length), "=") })
+    at = at + 1
+  }
+  let argv = args.slice(at, args.length)
+  let stdin: u8[] = []
+  if argv.length > 1 && argv[argv.length - 2] == "<" {
+    const b = readFile(dir + "/" + argv[argv.length - 1])
+    if b is IoError { fail("no stdin file: " + b.msg) }
+    stdin = b
+    argv = argv.slice(0, argv.length - 2)
+  }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: dir, stdin: stdin, env: edits },
+  )
+  if !(r is ProcessOutput) { fail("could not start: " + r.msg) }
+  const out: string[] = []
+  if r.code != 0 { out.push("//= \{r.code}") }
+  marked(out, "//> ", decodeUtf8Lossy(r.stdout), dir)
+  marked(out, "//! ", decodeUtf8Lossy(r.stderr), dir)
+  return out
+}
+
+// `text`'s lines appended to `out`, each after `mark`.
+function marked(out: string[], mark: string, text: string, dir: string) {
+  const lines = split(text, "\n")
+  if lines[lines.length - 1] == "" { lines.pop() }
+  for l in lines {
+    if startsWith(l, "note: `vl ")
+      || startsWith(l, "vl: waiting for another vl") {
+      continue
+    }
+    const named = replaceAll(l, dir, "<dir>")
+    const wrote = split(named, " (")
+    const sized = startsWith(l, "wrote ") && wrote.length == 2
+    out.push(
+      mark
+        + (if sized { wrote[0] } else { replaceAll(named, env("VL_COMPILER_WASM"), "<vl>") }),
+    )
+  }
+}
+
+type Session = { name: string, wrote: string, got: string }
+
+// Runs every session of `text`: what the fixture holds after its commands, and what they gave.
+function sessions(topic: string, text: string): Session[] {
+  const out: Session[] = []
+  let dir = ""
+  let path = ""
+  let ends = "\n"
+  let bare = false
+  let body: string[] = []
+  const close = () => {
+    if path != "" {
+      makeDir(dirname(dir + "/" + path))
+      writeIn(dir, path, join(body, ends) + (if bare { "" } else { ends }))
+    }
+    path = ""
+    body = []
+  }
+  for l in split(text, "\n") {
+    const rest = if l.length > 4 { l.slice(4, l.length) } else { "" }
+    if startsWith(l, "//# ") {
+      close()
+      dir = scratchDir("cli-text-\{topic}-\{out.length}")
+      out.push({ name: rest, wrote: "", got: "" })
+    } else if startsWith(l, "//@ ") {
+      close()
+      const w = split(rest, " ")
+      path = w[0]
+      ends = if w.length > 1 && w[1] == "crlf" { "\r\n" } else { "\n" }
+      bare = w.length > 1 && w[1] == "bare"
+    } else if startsWith(l, "//$ ") {
+      close()
+      const s = out[out.length - 1]
+      s.wrote = s.wrote + l + "\n"
+      s.got = s.got + join([l].concat(ran(dir, words(rest))), "\n") + "\n"
+    } else if startsWith(l, "//= ")
+      || startsWith(l, "//> ")
+      || startsWith(l, "//! ")
+      || l == "//>"
+      || l == "//!" {
+      const s = out[out.length - 1]
+      s.wrote = s.wrote + l + "\n"
+    } else if path != "" {
+      body.push(replaceAll(l, "<dir>", dir))
+    }
+  }
+  return out
+}
+
+function grade(topic: string) {
+  const bad: string[] = []
+  for s in sessions(topic, readOrFail(DIR + "/" + topic + ".txt")) {
+    if s.wrote != s.got {
+      bad.push(s.name + ": want\n" + s.wrote + "got\n" + s.got)
+    }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+}
+
+it("cli text: args", () => grade("args"))
+it("cli text: fix", () => grade("fix"))
+it("cli text: modules", () => grade("modules"))
+it("cli text: test-command", () => grade("test-command"))
+it("cli text: type-fmt", () => grade("type-fmt"))
+it("cli text: addr2line", () => grade("addr2line"))
+it("cli text: lint", () => grade("lint"))

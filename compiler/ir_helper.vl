@@ -234,9 +234,9 @@ import {
 } from "./emit_state"
 import { strListHas, strListIndexOf } from "./listutil"
 import { AS_FAIL_FRACTION, AS_FAIL_OTHER, AS_FAIL_RANGE } from "./srcmap"
-import { mValKeyBackOf } from "./ir_val_key"
+import { mValKeyBackOf, mapStrNullKey } from "./ir_val_key"
 import { elabFnSetIsPassing } from "./emit_elab"
-import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import { MAP_KEY_VAL, mapKeyIsStr, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -772,7 +772,10 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   )
   const absent = test("eq", op(I64(), "and", mask, bit), oiOf(I64(), 0))
   open()
-  set(k, add(k, m))
+  // Loops from here: a value both arms reach would be a `select` under `-O`, and the next load
+  // would wait for this one.
+  set(k, add(k, add(m, i32(1))))
+  hb[hb.length - 1].push(br(4))
   when(absent, close())
   when(more, close())
   set(k, add(k, i32(1)))
@@ -1588,6 +1591,27 @@ function whenLive(lv: Opnd, ev: OVar, b: i32[]) {
   if gMapDeletes { when(truthy(aget(aTy(), lv, ev)), b) } else { putAll(b) }
 }
 
+// Whether key kind `kk` is a value key in the (tag, entry) layout.
+function keyIsVal(kk: i32): boolean {
+  return kk >= MAP_KEY_VAL && !mapKeyIsStr(kk)
+}
+
+// The rep the string layout's shared helpers take a key at: nullable once some map holds `null`.
+function strKey(): i32 { return arr(sTy(), mapStrNullKey() >= 0) }
+
+// The non-null string `x` holds.
+function strOf(x: Opnd): Opnd {
+  return raw(str(), "ref.as_non_null", sTy(), [x], 0)
+}
+
+// String-layout key `k`'s hash, `k` nullable under `nul`; a map that holds `null` hashes it.
+function strKeyHash(k: Opnd, nul: boolean): Opnd {
+  const c = mapStrNullKey()
+  if nul && c >= 0 { return keyHashOf(keyValRep(c - MAP_KEY_VAL), k) }
+  const kn = if nul { strOf(k) } else { k }
+  return raw(I32(), "call", -1, [kn], helpStrHashFn())
+}
+
 // Branches to `label` when string entry `ev` holds `key` of hash `h`, first setting `ent` to
 // `ev + 1` under `setEnt`. The stored key's memo gates the compare: the set that stores a key
 // hashes it first. A dead entry's key is null, so liveness is tested first.
@@ -1603,17 +1627,35 @@ function matchStr(
   label: i32,
 ) {
   open()
-  const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, ev], 0)
-  set(kv, raw(str(), "ref.as_non_null", sTy(), [k], 0))
+  const nulls = mapStrNullKey() >= 0
+  const at = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, ev], 0)
+  set(kv, if nulls { at } else { strOf(at) })
   open()
   open()
-  if setEnt { set(ent, add(ev, i32(1))) }
+  strHit(ent, ev, setEnt, label)
   const hit = close()
-  hit.push(br(label))
-  when(truthy(raw(I32(), "call", -1, [kv, key], helpStrEqFn())), hit)
+  const ks = if nulls { [strOf(kv), strOf(key)] } else { [kv, key] }
+  when(truthy(raw(I32(), "call", -1, ks, helpStrEqFn())), hit)
+  const alike = close()
+  open()
+  when(test("eq", field(kv, sTy(), 3, I32()), h), alike)
   const same = close()
-  when(test("eq", field(kv, sTy(), 3, I32()), h), same)
+  if nulls {
+    open()
+    strHit(ent, ev, setEnt, label)
+    const none = close()
+    when(instr(BOOL(), 0x71, [isNull(kv), isNull(key)]), none)
+    unless(instr(BOOL(), 0x72, [isNull(kv), isNull(key)]), same)
+  } else {
+    putAll(same)
+  }
   whenLive(lv, ev, close())
+}
+
+// A string probe's hit: `ent` set to entry `ev` under `setEnt`, and the branch to `label`.
+function strHit(ent: OVar, ev: OVar, setEnt: boolean, label: i32) {
+  if setEnt { set(ent, add(ev, i32(1))) }
+  putAll([br(label)])
 }
 
 // Small mode (an empty `index`, at most `SMALL_MAP` entries) scans the `count` entries in order
@@ -1757,7 +1799,7 @@ export function irMapProbeFnCode(out: u8[]): i32 {
   const count = param(I32())
   const lv = param(arr(aTy(), false))
   const kb = param(arr(mkArrTy(), false))
-  const key = param(str())
+  const key = param(strKey())
   const mask = local(I32(), 6)
   const slot = local(I32(), 7)
   const ent = local(I32(), 8)
@@ -1773,7 +1815,7 @@ export function irMapProbeFnCode(out: u8[]): i32 {
     ent,
     local(I32(), 9),
     local(I32(), 10),
-    local(str(), 11),
+    local(strKey(), 11),
   )
   ret(slot)
   return finish("__map_probe__", out)
@@ -1825,7 +1867,7 @@ function mapArr(m: Opnd, mapTy: i32, f: i32, heap: i32): Opnd {
 // twins); a string key's hash is `h`.
 function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
   const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
-  if t.keyKind == MAP_KEY_STR {
+  if mapKeyIsStr(t.keyKind) {
     const count = field(m, t.mapTy, MF_COUNT, I32())
     const lv = mapArr(m, t.mapTy, MF_LIVE, aTy())
     const kb = mapArr(m, t.mapTy, MF_KEYS, t.keysBack)
@@ -1853,7 +1895,7 @@ function setEntry(t: MapCompactTys, m: Opnd, slot: OVar, ent: OVar) {
   const small = close()
   open()
   const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
-  const pos = if t.keyKind == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  const pos = if mapKeyIsStr(t.keyKind) { slot } else { pairEnt(slot) }
   set(ent, aget(aTy(), ix, pos))
   const indexed = close()
   put(sIf(test("lt", slot, i32(0)), small, indexed, -1, true))
@@ -1925,7 +1967,7 @@ export function irMapSetValRep(vk: string, heap: i32): i32 {
 
 // The rep of a map store's key of key kind `kk`.
 function mapSetKeyRep(kk: i32): i32 {
-  if kk == MAP_KEY_STR { return str() }
+  if mapKeyIsStr(kk) { return if kk >= MAP_KEY_VAL { strKey() } else { str() } }
   if kk >= MAP_KEY_VAL { return eqReadRep(keyValRep(kk - MAP_KEY_VAL)) }
   return I32()
 }
@@ -1976,10 +2018,8 @@ export function irMapSetFnCode(
     ns = local(arr(ia64TypeIdx, false), next)
     next = next + 1
   }
-  if kk >= MAP_KEY_VAL { keyNumLocalsAt(keyValRep(vi), next) }
-  if kk == MAP_KEY_STR {
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
-  }
+  if keyIsVal(kk) { keyNumLocalsAt(keyValRep(vi), next) }
+  if mapKeyIsStr(kk) { set(h, strKeyHash(key, kk >= MAP_KEY_VAL)) }
   setProbe(t, m, key, h, slot)
   setEntry(t, m, slot, ent)
   open()
@@ -2002,8 +2042,8 @@ export function irMapSetFnCode(
   // An indexed map's slot takes the entry, beside an integer key's tag: an i32 key is its own,
   // a value key's is its hash.
   open()
-  if kk >= MAP_KEY_VAL { set(h, keyHashOf(keyValRep(vi), key)) }
-  if kk != MAP_KEY_STR {
+  if keyIsVal(kk) { set(h, keyHashOf(keyValRep(vi), key)) }
+  if !mapKeyIsStr(kk) {
     const ixt = mapArr(m, mapTy, MF_INDEX, aTy())
     eff(
       "array.set",
@@ -2013,7 +2053,7 @@ export function irMapSetFnCode(
     )
   }
   const ixe = mapArr(m, mapTy, MF_INDEX, aTy())
-  const pos = if kk == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  const pos = if mapKeyIsStr(kk) { slot } else { pairEnt(slot) }
   eff("array.set", aTy(), [ixe, pos, add(count, i32(1))], 0)
   const place = close()
   when(test("ge", slot, i32(0)), place)
@@ -2059,7 +2099,7 @@ export function irMapSetFnCode(
   const kb2 = mapArr(m, mapTy, MF_KEYS, t.keysBack)
   const lv2 = mapArr(m, mapTy, MF_LIVE, aTy())
   const n1 = add(count, i32(1))
-  if kk == MAP_KEY_STR {
+  if mapKeyIsStr(kk) {
     const sz = field(m, mapTy, MF_SIZE, I32())
     set(
       ni,
@@ -2142,9 +2182,9 @@ function mapFindFnCode(out: u8[], t: MapCompactTys): i32 {
   set(kb, field(m, t.mapTy, MF_KEYS, arr(t.keysBack, true)))
   set(count, field(m, t.mapTy, MF_COUNT, I32()))
   set(lv, field(m, t.mapTy, MF_LIVE, arr(aTy(), true)))
-  if t.keyKind == MAP_KEY_STR {
+  if mapKeyIsStr(t.keyKind) {
     const h = local(I32(), 11)
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+    set(h, strKeyHash(key, t.keyKind >= MAP_KEY_VAL))
     probeStr(
       h,
       ix,
@@ -2157,7 +2197,7 @@ function mapFindFnCode(out: u8[], t: MapCompactTys): i32 {
       ent,
       start,
       ev,
-      local(str(), 12),
+      local(strKey(), 12),
     )
   } else if t.keyKind < MAP_KEY_VAL {
     probeI32(ix, key, kb, count, lv, mask, slot, ent, start, ev)
@@ -2224,14 +2264,12 @@ function mapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
   const slot = local(I32(), 2)
   const ent = local(I32(), 3)
   const h = local(I32(), 4)
-  if kk == MAP_KEY_STR {
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
-  }
+  if mapKeyIsStr(kk) { set(h, strKeyHash(key, kk >= MAP_KEY_VAL)) }
   setProbe(t, m, key, h, slot)
   setEntry(t, m, slot, ent)
   const o = local(I32(), -1)
   open()
-  if kk != MAP_KEY_STR {
+  if !mapKeyIsStr(kk) {
     open()
     const ix = mapArr(m, mapTy, MF_INDEX, aTy())
     eff("array.set", aTy(), [ix, pairEnt(slot), i32(-1)], 0)
@@ -2379,11 +2417,7 @@ export function irMapResizeFnCode(out: u8[]): i32 {
   set(entry, add(i, i32(1)))
   open()
   const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, i], 0)
-  const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
-  set(
-    rslot,
-    op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
-  )
+  set(rslot, op(I32(), "and", strKeyHash(k, true), mask))
   placeEntry(nx, mask, null, entry, rslot)
   whenLive(lv, i, close())
   set(i, entry)
@@ -2502,8 +2536,8 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   const tag = local(I32(), 7)
   const entry = local(I32(), 8)
   const idx = local(arr(aTy(), true), 9)
-  const keyStr = t.keyKind == MAP_KEY_STR
-  if t.keyKind >= MAP_KEY_VAL {
+  const keyStr = mapKeyIsStr(t.keyKind)
+  if keyIsVal(t.keyKind) {
     keyNumLocalsAt(keyValRep(t.keyKind - MAP_KEY_VAL), 10)
   }
   set(count, field(m, mapTy, MF_COUNT, I32()))
@@ -2581,11 +2615,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   if keyStr {
     const kb = field(m, mapTy, MF_KEYS, arr(t.keysBack, true))
     const k = raw(arr(sTy(), true), "array.get", t.keysBack, [kb, i], 0)
-    const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
-    set(
-      rslot,
-      op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
-    )
+    set(rslot, op(I32(), "and", strKeyHash(k, true), mask))
     placeEntry(idx, mask, null, entry, rslot)
   } else {
     const kb = field(m, mapTy, MF_KEYS, arr(t.keysBack, true))

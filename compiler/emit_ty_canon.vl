@@ -2,6 +2,7 @@
 // pinned or hole type a binding, operand or instance carries.
 
 import {
+  mapFixedShapeKeyKind,
   mapMonoShapeOfKey,
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -40,7 +41,6 @@ import {
   TyMap,
   TyNullable,
   TyObj,
-  TyPrim,
   TyUnion,
   TyVar,
   litUnionBaseTy,
@@ -71,6 +71,7 @@ import {
   repVariantShapeRowOf,
   tyMapKeyKind,
 } from "./emit_rep"
+import { mapKeyStructOf } from "./ir_val_key"
 import { mvCanonRepOf } from "./emit_shape_rows"
 import { tyCanonSet, tyCanonSpelled, tyEqSealed } from "./emit_ty_seal"
 import {
@@ -86,6 +87,8 @@ import {
 } from "./emit_state"
 import { unMemIsMap, unMemPeelAliasWrapper } from "./emit_union_registry"
 import { assignable, tyProvesNonNull } from "./check_relate_core"
+import { mapArmOf } from "./check_fit_rules"
+import { emitFail } from "./emit_bytes"
 import {
   flattenVariantsInto,
   tyEmitPrimOf,
@@ -208,8 +211,7 @@ export function tyIsNulPrim(ty: i32, prim: string): boolean {
   const t = tyAt(ty)
   if t is TyNullable {
     if nhInnerOpen(t.nInner) { return false }
-    const it = tyAt(t.nInner)
-    if it is TyPrim { return it.primName == prim }
+    return tyPrimNameOf(t.nInner) == prim
   }
   return false
 }
@@ -616,4 +618,37 @@ export function forInWalksMapValues(iterIx: i32, fnIx: i32): boolean {
     }
   }
   return false
+}
+
+// The union member of `mems` a map of type `ty` is boxed as, or -1 for none: the member no test
+// tells from its own type, else the one the check lands it in (`mapArmOf`). A box, a retag and a
+// test all read a map's tag off this member, which must be stored in the map's struct.
+export function mapArmFor(ty: i32, mems: i32[]): i32 {
+  if ty < 0 { return -1 }
+  const t = unMemPeelAliasWrapper(ty)
+  const ms: i32[] = []
+  for m0 in mems {
+    const m = unMemPeelAliasWrapper(m0)
+    if !unMemIsMap(m) { continue }
+    if tyEqSealed(t, m) || mapSoftTwin(t, m) && assignable(t, m) { return m }
+    ms.push(m)
+  }
+  const a = mapArmOf(t, ms)
+  if a < -1 || a >= 0 && !mapsOneStruct(t, a) {
+    return emitFail(
+      "emitProgram: a map has no one member of a union to land in",
+    )
+  }
+  return a
+}
+
+// Whether maps `a` and `b` are stored in one struct. Two key kinds' mono maps may be one struct
+// under two shapes (`mapValTy`).
+function mapsOneStruct(a: i32, b: i32): boolean {
+  const x = mapShapeFoldSet(mapArmShapeOfTy(a))
+  const y = mapShapeFoldSet(mapArmShapeOfTy(b))
+  if mapTwinOneStruct(x, y) { return true }
+  if !mapShapeIsMono(x) || !mapShapeIsMono(y) { return false }
+  const t = mapKeyStructOf(mapFixedShapeKeyKind(x))
+  return t >= 0 && t == mapKeyStructOf(mapFixedShapeKeyKind(y))
 }

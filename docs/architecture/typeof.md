@@ -123,7 +123,7 @@ signature or alias, or a literal `let`, pays one re-check per round that pins, n
 - **Readers**: the annotation resolver (`compiler/check_relate_core.vl:annotResolve`, through
   `checkerForceFn` kind 5); `compiler/ast.vl:tsMentionsAnyName`;
   `compiler/check_num_lit_state.vl:lbiDropUnobservable`; hover
-  (`compiler/check_query.vl:symTypeStrAt`); the lint (`compiler/lint.vl:typeofReadsMark`) and the
+  (`compiler/check_query.vl:symTypeStrOfOcc`); the lint (`compiler/lint.vl:typeofReadsMark`) and the
   redundant-annotation hint (`compiler/check_redundant_annot.vl:annSpellsTypeof`).
 - **Operand binding**: `compiler/parser.vl:parseTypeofAtom`, `compiler/bind.vl:bdTypeof`,
   `compiler/driver.vl:modRwTsName`, `compiler/ast.vl:pbTypeofName`.
