@@ -540,7 +540,12 @@ import {
   tySuggestBudget,
 } from "./check_suggest"
 import { tpBoundOfName } from "./check_tp_bound"
-import { holeParamDecl, tpGradualView, tyIsGradualTerm } from "./check_tp_join"
+import {
+  holeParamDecl,
+  holeParamNode,
+  tpGradualView,
+  tyIsGradualTerm,
+} from "./check_tp_join"
 import {
   eqRefusals,
   fieldStorageEq,
@@ -625,12 +630,16 @@ import {
 } from "./check_width"
 import {
   CW_OCC_BIND,
+  CW_OCC_CALL,
   CW_OCC_USE,
   CW_UP_ARG,
+  CW_UP_CALLEE,
+  CW_UP_CMP,
   CW_UP_FIELD,
   CW_UP_LETINIT,
   CW_UP_OBJ,
   cwEnclosingFnOf,
+  cwFnDeclAt,
   cwIxBuild,
   cwIxKind,
   cwIxNode,
@@ -639,6 +648,9 @@ import {
   cwIxUpKind,
   cwOccNext,
   cwOccWalk,
+  cwParamOfDecl,
+  cwUpAuxOf,
+  cwUseInOtherFrame,
   declFirstParamIsSelf,
   fnDeclIx,
 } from "./check_write_scan"
@@ -3698,37 +3710,131 @@ function callNamedDecl(ix: i32): i32 {
   return identDeclOf(f)
 }
 
-// Whether bound `r` asks of a parameter of a lambda another call than `ix` hands its callee, where
-// `ix` hands the callee another function: a lambda's parameter takes the type its destination has
-// at each call (`lambdaHoleDstLink`), so what its body asks is no such call's. `hNames` and
-// `hArgNode` are the hole arguments of `ix`; one whose type is open or names the lambda's
-// parameters may be the lambda. A call in the lambda's own body asks all of it.
+// Judges bound `r` where it asks of a parameter of a lambda another call than `ix` hands its
+// callee, and `ix` hands the callee another function: a lambda's parameter takes the type its
+// destination has at each call (`lambdaHoleDstLink`), so what its body asks may be no such call's.
+// A callee that only runs the function runs no other call's, so `r` is skipped there; one that may
+// keep it has `ix` refused where `r` would give its empty list a type. `skipped` takes a row whose
+// skip leaves `ix`'s own function to type the list. Answers true where `r` is not judged further. `hNames` and `hArgNode` are the hole arguments of `ix`; one
+// whose type is open or names the lambda's parameters may be the lambda. A call in the lambda's own
+// body asks all of it.
 export function cstrOfOtherFn(
   r: Bound,
+  tys: boolean,
+  bNames: string[],
+  bTys: i32[],
   ix: i32,
   hNames: string[],
   hArgNode: i32[],
+  skipped: Bound[],
 ): boolean {
   if hNames.length == 0 { return false }
   const fns: i32[] = []
-  tyLinksOtherFns(r.on, hNames, hArgNode, fns, [])
-  tyLinksOtherFns(r.a, hNames, hArgNode, fns, [])
+  const ps: i32[] = []
+  const own: i32[] = []
+  tyLinksOtherFns(r.on, hNames, hArgNode, fns, ps, own, [])
+  if tys { tyLinksOtherFns(r.a, hNames, hArgNode, fns, ps, own, []) }
   if fns.length == 0 { return false }
   let e = cwEnclosingFnOf(ix)
   while e >= 0 {
     if i32ListHas(fns, e) { return false }
     e = cwEnclosingFnOf(e)
   }
+  let runs = true
+  for p in ps { runs = runs && fnParamOnlyRuns(p, []) }
+  if runs {
+    if tys {
+      for x in own {
+        if !fnAsksNothing(x) {
+          skipped.push(r)
+          return true
+        }
+      }
+    }
+    return true
+  }
+  if !tys || !otherFnTypes(r, bNames, bTys) { return false }
+  otherFnRefuse(ix)
+  return true
+}
+
+// Whether bound `r` of another call's function would give a type to a list this call's bindings
+// leave open.
+export function otherFnTypes(r: Bound, bNames: string[], bTys: i32[]): boolean {
+  const x = substTyDeep(r.on, bNames, bTys)
+  const y = substTyDeep(r.a, bNames, bTys)
+  return x >= 0 && y >= 0 && tyReachesUnwritten(x) != tyReachesUnwritten(y)
+}
+
+// Refuses call `ix`, whose empty list only another call's function gives a type.
+export function otherFnRefuse(ix: i32) {
+  tErr(
+    "this call's empty list would take the type the function of another call writes; annotate the list",
+    ix,
+  )
+}
+
+// Whether the function the argument `a` names or is reads its parameters for their length at most,
+// so its body gives none of them a type.
+function fnAsksNothing(a: i32): boolean {
+  const v = unwrapParen(a)
+  let d = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { v }
+  const l = if d >= 0 { nodeAt(d) } else { null }
+  if l is LetDecl {
+    d = if l.letKw == "const" { unwrapParen(l.letInit) } else { -1 }
+  }
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  for p in f.fnParams {
+    const ow = cwOccWalk(p)
+    while cwOccNext(ow) {
+      if cwIxKind[ow.row] == CW_OCC_BIND { continue }
+      const u = cwIxNode[ow.row]
+      if cwIxKind[ow.row] != CW_OCC_USE || cwIxUpKind[u] != CW_UP_OBJ {
+        return false
+      }
+      const m = nodeAt(cwIxUp[u])
+      if !(m is Member) || m.memProp != "length" { return false }
+    }
+  }
+  return true
+}
+
+// Whether function parameter `p` is only called or handed to a parameter that is, by its own
+// function: no value of it outlives the call it is handed at.
+function fnParamOnlyRuns(p: i32, seen: i32[]): boolean {
+  if p < 0 { return false }
+  if i32ListHas(seen, p) { return true }
+  seen.push(p)
+  const ow = cwOccWalk(p)
+  while cwOccNext(ow) {
+    const u = cwIxNode[ow.row]
+    if cwIxKind[ow.row] == CW_OCC_BIND || cwIxKind[ow.row] == CW_OCC_CALL {
+      continue
+    }
+    if cwIxKind[ow.row] != CW_OCC_USE || cwUseInOtherFrame(u) { return false }
+    const k = cwIxUpKind[u]
+    if k == CW_UP_CALLEE || k == CW_UP_CMP { continue }
+    if k != CW_UP_ARG { return false }
+    const c = nodeAt(cwIxUp[u])
+    if !(c is Call)
+      || !fnParamOnlyRuns(cwParamOfDecl(cwFnDeclAt(c.callFn), cwUpAuxOf(u)), seen) {
+      return false
+    }
+  }
   return true
 }
 
 // Adds to `fns` each lambda one of whose parameters type `t` names, where the lambda is a call's
-// argument and this call hands another function (`cstrOfOtherFn`).
+// argument and this call hands another function (`cstrOfOtherFn`), and to `ps` the parameter it is
+// handed to, and to `args` this call's argument there.
 function tyLinksOtherFns(
   t: i32,
   hNames: string[],
   hArgNode: i32[],
   fns: i32[],
+  ps: i32[],
+  args: i32[],
   seen: i32[],
 ) {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
@@ -3745,12 +3851,14 @@ function tyLinksOtherFns(
       && !tyIsHole(at)
       && !tyNamesParamOf(at, own, []) {
       fns.push(own)
+      args.push(hArgNode[k])
+      ps.push(holeParamNode(if to is TyVar { to.tvName } else { "" }))
     }
     return 0
   }
   const kids: i32[] = []
   tyChildrenOf(t, kids)
-  for x in kids { tyLinksOtherFns(x, hNames, hArgNode, fns, seen) }
+  for x in kids { tyLinksOtherFns(x, hNames, hArgNode, fns, ps, args, seen) }
   return 0
 }
 
