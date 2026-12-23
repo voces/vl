@@ -216,11 +216,10 @@ define an instance.
   `compiler/ir_fnrep.vl:creationUnitAt`): the unwritten list's, whose list test reads the list's
   run-time mark, and the written map's, as maps carry no mark. Where neither serves at every
   binding, the elaboration keys one that does (`elabCrossedKeysEnqueue`). A list holding an
-  unwritten one answers a list test by its contents
-  (`compiler/inst_built_row.vl:instReadsHeldUnwritten`), or its type where the arm reads it as
-  stored. In an instance a join or literal beside a written value has the written type
-  (`compiler/check_elab_cap.vl:instReadTy`); a call binds the mark its argument's own type has, and
-  the written type where two arguments meet at one variable
+  unwritten one answers a list test by its contents (`instReadsHeldUnwritten`), or its type where
+  the arm reads it as stored. In an instance a join or literal beside a written value has the
+  written type (`compiler/check_elab_cap.vl:instReadTy`); a call binds the mark its argument's own
+  type has, and the written type where two arguments meet at one variable
   (`compiler/check_calls.vl:instRebindOpen`). An argument whose mark differs from its type
   parameter's binding is a `$rep.<i>` storage entry.
 - **A write in an instance reaches the bindings it writes through.** After an elaboration round,
