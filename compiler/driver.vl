@@ -107,6 +107,7 @@ import {
   declGpParamsOf,
   declNameTokOf,
   dgCodeOf,
+  dgDropped,
   dgSpanEndTok,
   externArityAt,
   externCount,
@@ -224,6 +225,7 @@ import {
   elabValueSlotReset,
 } from "./emit_elab"
 import {
+  srcmapEntryName,
   srcmapModOfTok,
   srcmapPathOf,
   srcmapPush,
@@ -1055,10 +1057,22 @@ function phaseTop(p: i32) {
   return 0
 }
 
+// Whether the parse of the last check dropped tokens in any module, kept past the lint's own parse.
+// Its findings then carry no fix, and it records no symbols: neither saw all the user wrote.
+let checkDropped = false
+
+export function checkedPartTree(): boolean { return checkDropped }
+
+function noteDropped() {
+  checkDropped = dgDropped()
+  if checkDropped { symSetEnabled(0) }
+}
+
 // The reset prelude of a compile or check entry: the parse state, the emit-stage ABI (so a
 // prior compile's `W`/`emitErr` cannot leak into a check's read-back or diagnostics) and
 // the checker. The caller states the `symSetEnabled` mode and whether `entryTreeBank` follows.
 function pipelineReset(): i32 {
+  checkDropped = false
   parseStateReset()
   checkStateReset()
   paramDefaultTablesReset()
@@ -1198,6 +1212,7 @@ export function checkSrc(): i32 {
   if modKeys.length > 0 { return modCompileNear(0) }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
+  noteDropped()
   if vcParseBlocked() { return 1 }
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
   entryTreeBank(vcSource(), root)
@@ -1411,14 +1426,13 @@ export function checkEntryPathPush(c: i32): i32 {
   return 0
 }
 export function checkEntryPathCommit(): i32 {
-  checkEntryPath = cpAccTake(cepAcc)
-  return 0
+  return checkEntryPathSet(cpAccTake(cepAcc))
 }
 // The VL-to-VL twin of the push/commit pair above — `cli.vl` already holds a real
 // `string`, so it sets it directly rather than re-encoding through the accumulator.
 export function checkEntryPathSet(p: string): i32 {
   checkEntryPath = p
-  return 0
+  return srcmapSetKeys([p])
 }
 let checkEntryPath = ""
 
@@ -1470,7 +1484,7 @@ function lintSrcRun(): i32 {
   // are as real as any other file's; only a lossy parse still returns -1. The parse
   // diagnostics are not lost — every caller reads them from the error stream before
   // or beside this call.
-  if vcParseBlocked() {
+  if vcParseBlocked() || dgDropped() {
     // `lint(root)` is what normally clears the sink; it does not run here, so a caller
     // reading regardless would be handed the PREVIOUS source's findings.
     lintReset()
@@ -1587,7 +1601,7 @@ function lintGraphRun(): i32 {
       let root = parseBankServe(modKeys[m], modSrcs[m], [], pbo, true)
       if root < 0 { root = parseProgram() }
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
-      if !vcParseBlocked() {
+      if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
         lintSetSource(modSrcs[m])
         plusLinksFor(m, modSrcs[m])
@@ -1705,6 +1719,7 @@ export function checkSrcSym(): i32 {
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
   symCheckedRootIx = root
+  noteDropped()
   if vcParseBlocked() { return 1 }
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
   entryTreeBank(vcSource(), root)
@@ -2716,9 +2731,7 @@ function emitSrcSection(): i32 {
   }
   // A single-file program has no module table: its one file is the entry, spelled as the
   // module table spells an entry, by its name.
-  if files.length > 0 && files[0] == "" {
-    files[0] = srcEntryName(checkEntryPath)
-  }
+  if files.length > 0 && files[0] == "" { files[0] = srcmapEntryName() }
   const payload: u8[] = []
   const prev = wTarget(payload)
   wULEB(files.length)
@@ -2761,17 +2774,6 @@ function emitSrcSection(): i32 {
   // section's bytes at the offsets the rows name.
   wSection(0, sec)
   return 0
-}
-
-// The file name in path `p`: what follows its last `/`.
-function srcEntryName(p: string): string {
-  let cut = 0
-  let i = 0
-  while i < p.length {
-    if p[i] == '/' { cut = i + 1 }
-    i = i + 1
-  }
-  return p.slice(cut, p.length)
 }
 
 // The `vl-abi` custom section (docs/architecture/js-embed.md): the crossing kind of
@@ -3033,7 +3035,7 @@ export function diagEndCol(i: i32): i32 {
 export function vcDiagCode(i: i32): string {
   if i < P.diags.length { return dgCodeOf(i) }
   const j = i - P.diags.length
-  if j < T.diags.length { return T.diags[j].tcode }
+  if j < T.diags.length && !checkDropped { return T.diags[j].tcode }
   return ""
 }
 export function diagCodeLen(i: i32): i32 { return vcDiagCode(i).length }
@@ -3046,7 +3048,7 @@ export function diagCodeByte(i: i32, j: i32): i32 { return vcDiagCode(i)[j] }
 export function vcDiagData(i: i32): string {
   if i < P.diags.length { return "" }
   const j = i - P.diags.length
-  if j < T.diags.length { return T.diags[j].tdata }
+  if j < T.diags.length && !checkDropped { return T.diags[j].tdata }
   return ""
 }
 export function diagDataLen(i: i32): i32 { return vcDiagData(i).length }
@@ -4902,6 +4904,7 @@ function modCompile(emit: i32): i32 {
   // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
   // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
   // the merge for all of them, which is what the shared arena requires anyway.
+  noteDropped()
   if vcParseBlocked() { return 1 }
   constLetsAfterParse()
   modCheckReservedAll(roots)

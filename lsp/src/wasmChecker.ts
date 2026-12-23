@@ -70,20 +70,11 @@ export type WasmRange = {
   end: { line: number; character: number };
 };
 
-/**
- * The declaration of the binding under a cursor as resolved at that site: `key` is the
- * declaring module, `range` the name's span there, `line` its 1-based line. A method call
- * answers the candidate its receiver picked.
- */
-export type WasmDefinitionSite = {
-  key: string;
-  range: WasmRange;
-  line: number;
-  name: string;
-};
-
 /** An export as `referencesInEntry` looks for it: its module, its name, and that name's 1-based line and UTF-16 column. */
 export type WasmExportTarget = { key: string; exportedName: string; declLine: number; declCol: number };
+
+/** A declaration, its name's span with it. A method call answers the candidate its receiver picked. */
+export type WasmDefinitionSite = WasmExportTarget & { range: WasmRange };
 
 /**
  * One occurrence from {@link WasmChecker.referencesInEntry}: its 0-based span and whether it
@@ -267,8 +258,8 @@ export type WasmModuleExport = {
   origin: string; // "" when declared here; else the re-export's source module key
 };
 
-/** One resolved import: the exporting module's `key` and the exported `name`. */
-export type WasmModuleImport = { key: string; name: string };
+/** One resolved import or re-export: the exporting module's `key`, the exported `name` and the name it gets here. */
+export type WasmModuleImport = { key: string; name: string; local: string };
 
 /** A module's own exports and its resolved imports; bare and unresolved imports are omitted. */
 export type WasmModuleSurface = {
@@ -343,12 +334,14 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
 
 /**
- * A checker over a seed instantiator, called per query so a reloaded seed is picked up. `wrapReader`
+ * A checker over a seed instantiator, called per query so a reloaded seed is picked up. Its argument
+ * is the last instance that threw: a trap or an overflowed stack stops the compiler halfway, and its
+ * tables answer wrongly from then on, so the instantiator gives another in its place. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
  * CLI would.
  */
 export const createWasmChecker = (
-  instantiateSeed: () => Exports | undefined,
+  instantiateSeed: (broken?: Exports) => Exports | undefined,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
@@ -357,8 +350,10 @@ export const createWasmChecker = (
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
   // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
   let lazyOffFor: Exports | undefined;
+  let serving: Exports | undefined;
+  let broken: Exports | undefined;
   const instantiate = (): Exports | undefined => {
-    const exp = instantiateSeed();
+    const exp = serving = instantiateSeed(broken);
     if (exp !== undefined && exp !== lazyOffFor && speaksAbi(exp)) {
       exp.setLazyCheck(0);
       lazyOffFor = exp;
@@ -529,18 +524,30 @@ export const createWasmChecker = (
 
   /**
    * `ensureStaged` plus `checkSrcSym`, once per staging, so a hover's three-rung ladder pays
-   * for one graph check.
+   * for one graph check. A check that threw throws again at once for the same staging: a text the
+   * compiler stops on takes seconds to fail, and every question about it would.
    */
+  let threw: { over: Omit<Staged, "exp" | "checked">; err: unknown } | undefined;
   const ensurePrepared = async (
     exp: Exports,
     source: string,
     entryKey: string,
     read: ModuleReader,
   ): Promise<void> => {
+    const was = threw?.over;
+    if (
+      was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
+      was.generation === readerGeneration
+    ) throw threw!.err;
     const s = await ensureStaged(exp, source, entryKey, read);
     if (s.checked) return;
     graphChecks++;
-    exp.checkSrcSym();
+    try {
+      exp.checkSrcSym();
+    } catch (err) {
+      threw = { over: { source, entryKey, read, generation: s.generation }, err };
+      throw err;
+    }
     s.checked = true;
   };
 
@@ -660,7 +667,7 @@ export const createWasmChecker = (
     const range = occRange(exp, occ, source);
     const declLine = (moduleText(exp, source, m) ?? "").split(/\r\n|\r|\n/)[range.start.line] ?? "";
     const name = declLine.slice(range.start.character, range.end.character);
-    return { key, range, line: exp.symSpanStartLine(occ), name };
+    return { key, range, exportedName: name, declLine: exp.symSpanStartLine(occ), declCol: range.start.character };
   });
 
   /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
@@ -872,36 +879,6 @@ export const createWasmChecker = (
       .filter((m) => m.key !== "" && m.name !== "");
 
   /**
-   * For each local imported name in `source`, where its module declares it. Unresolvable
-   * imports and imports of the entry itself are omitted.
-   */
-  const importedNameSources = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-  ): Promise<Record<string, WasmExportTarget>> => {
-    const exp = usable();
-    if (exp === undefined) return {};
-    // The tables are filled at commit (`modScan`), so no check is needed and the staging stays
-    // reusable by a symbol query.
-    await ensureStaged(exp, source, entryKey, read);
-    const keyOf = graphOf(exp);
-    const exportsByKey = new Map<string, WasmModuleExport>();
-    for (const i of count(exp.expCount())) {
-      const m = exp.expModAt(i);
-      const row = exportRow(exp, "exp", i, moduleText(exp, source, m));
-      exportsByKey.set(`${keyOf[m]} ${row.name}`, row);
-    }
-    const out: Record<string, WasmExportTarget> = Object.create(null); // a name may be `constructor`
-    for (const { key, name, local } of entryImports(exp)) {
-      const decl = exportsByKey.get(`${key} ${name}`);
-      if (key === entryKey || decl === undefined) continue;
-      out[local] = { key, exportedName: name, declLine: decl.declLine, declCol: decl.declCol };
-    }
-    return out;
-  };
-
-  /**
    * The module key `spec` names from `fromKey` per the compiler's resolver, or `""` for a
    * refused specifier or a `root:` path whose importer has no staged root.
    */
@@ -940,7 +917,28 @@ export const createWasmChecker = (
       seen.add(row.name);
       if (row.origin !== "") exports.push(row); // an unresolved specifier names no origin
     }
-    return { exports, imports: entryImports(exp).map(({ key, name }) => ({ key, name })) };
+    return { exports, imports: entryImports(exp) };
+  };
+
+  /** Where the export `name` of module `key` is declared, through any modules that re-export it. */
+  const exportNamed = async (key: string, name: string, read: ModuleReader): Promise<WasmDefinitionSite | undefined> => {
+    const readModule = wrapReader ? wrapReader(read) : read;
+    for (const seen = new Set<string>(); !seen.has(`${key} ${name}`);) {
+      seen.add(`${key} ${name}`);
+      const source = await readModule(key);
+      const { exports, imports } = source === undefined ? { exports: [], imports: [] } : moduleSurface(source, key);
+      const found = exports.find((e) => e.name === name);
+      if (found === undefined) return undefined;
+      if (found.origin === "") {
+        const { declLine, declCol } = found;
+        const at = (character: number) => ({ line: lspLineOf(declLine), character });
+        return { key, exportedName: name, declLine, declCol, range: { start: at(declCol), end: at(declCol + name.length) } };
+      }
+      const from = imports.find((i) => i.local === name && i.key === found.origin);
+      if (from === undefined) return undefined;
+      ({ key, name } = from);
+    }
+    return undefined;
   };
 
   // The error-tier diagnostics `checkSrc` and `compileSrc` share. Lines are 1-based (0 is
@@ -1166,6 +1164,9 @@ export const createWasmChecker = (
     });
   };
 
+  /** Whether `source` lexes and parses. */
+  const parses = (source: string): boolean => (stageText(source, true)?.lintSrc() ?? 0) >= 0;
+
   /**
    * `lint` with `source` staged as the entry of its graph, so a rule can see an imported
    * module's declarations. Shares the staging `check` reuses.
@@ -1292,7 +1293,24 @@ export const createWasmChecker = (
     }));
   };
 
-  return {
+  // `query`, giving up the instance it ran on when it throws, once per error: `ensurePrepared`
+  // repeats one without running.
+  let gaveUpOver: unknown;
+  const guarded = <A extends unknown[], R>(query: (...args: A) => R) => (...args: A): R => {
+    const failed = (err: unknown): never => {
+      if (err !== gaveUpOver) broken = serving;
+      gaveUpOver = err;
+      throw err;
+    };
+    try {
+      const answer = query(...args);
+      return answer instanceof Promise ? answer.catch(failed) as R : answer;
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
+  const queries = {
     check,
     compile,
     setEmitNames,
@@ -1322,17 +1340,21 @@ export const createWasmChecker = (
     typeNamesAt,
     memberCompletionsAt,
     ufcsCandidatesAt,
-    importedNameSources,
     moduleSurface,
+    exportNamed,
     resolveSpecifier,
     formatSrc,
     lint,
+    parses,
     lintInGraph,
     bumpReaderGeneration,
     graphCheckCount,
     stagingCounts,
     lastGraph,
   };
+  return Object.fromEntries(
+    Object.entries(queries).map(([name, query]) => [name, guarded(query as (...args: unknown[]) => unknown)]),
+  ) as typeof queries;
 };
 
 export type WasmChecker = ReturnType<typeof createWasmChecker>;

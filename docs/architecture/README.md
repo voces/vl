@@ -132,6 +132,7 @@ line says how much.
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
 | [`flat-lists`](flat-lists.md) | under `-O`, a list of small records is stored as its fields side by side only where no function writes, compares or exports such a record; one decision names those lists and every reader asks it | partial |
 | [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
+| [`record-fields`](record-fields.md) | under `-O`, a record crosses a call, a return or a module variable as its fields only where no function that can run while it is held writes or compares a record of its heap | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |
 | [`lazy-check`](lazy-check.md) | leaving a dependency's function out of the parse or the check changes a compile's cost, and never what the program does or what a diagnostic about the program says | partial |

@@ -7,6 +7,7 @@
 // Imports no `vscode-languageserver` runtime values, so the module loads in the
 // playground bundle and under Node.
 
+import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import {
   type FixableDiagnostic,
@@ -24,10 +25,11 @@ import {
   wordAt,
   wordEndingBefore,
 } from "./editorText.ts";
+import type { OpenDocument, SearchHost } from "./exportUsers.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
 import {
   crossFileReferences,
-  type OpenDocument,
+  importedAt,
   type UnusedExportUseMap,
   workspaceTexts,
 } from "./moduleGraph.ts";
@@ -47,7 +49,6 @@ import {
   type DocumentHighlightSpan,
   documentHighlights,
   exactConstHover,
-  exportRefLenses,
   inlayHintsFromWasm,
   keywordCompletions,
   type LspRange,
@@ -55,7 +56,6 @@ import {
   nestedDocumentSymbols,
   organizeImportEdits,
   type OutlineNode,
-  refCountLensTitle,
   scopeCompletionsFromBindings,
   semanticTokensDataFromWasm,
   snippetCompletions,
@@ -117,7 +117,7 @@ export type FeatureContext = {
  * buffer, and the capped on-disk file list. The two lists are thunks because a
  * single-file answer never needs them.
  */
-export type FeatureWorkspace = {
+export type FeatureWorkspace = SearchHost & {
   uri: string;
   openDocs: () => OpenDocument[];
   diskFiles: () => string[];
@@ -132,6 +132,15 @@ const ask = <T, N>(ctx: FeatureContext, query: Promise<T>, none: N): Promise<T |
     ctx.log(`[wasm-checker] query failed: ${err?.stack ?? err}`);
     return none;
   });
+
+/** What a file shows when the compiler stopped on it, since a list without errors reads as a clean one. */
+export const stoppedDiagnostic = (): VLDiagnostic => ({
+  message: "The VL compiler stopped while checking this file, so its errors are not shown. " +
+    "This is a bug in vl, not in your program.",
+  severity: "error",
+  range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+  source: "vl",
+});
 
 // ---- go-to-definition (D2) --------------------------------------------------
 
@@ -149,25 +158,11 @@ export const definitionAt = async (
   ctx: FeatureContext,
 ): Promise<DefinitionTarget | null> => {
   const { checker, entryKey, reader } = ctx;
-  const site = await ask(
-    ctx,
-    checker.definitionSiteAt(text, entryKey, reader, pos.line, pos.character),
-    undefined,
-  );
-  if (site) return site.key === entryKey ? { range: site.range } : { key: site.key, range: site.range };
-  const at = wordAt(text, pos);
-  if (at === undefined || at.member) return null;
-  const sources = await ask(ctx, checker.importedNameSources(text, entryKey, reader), undefined);
-  const s = sources?.[at.word];
-  if (s === undefined) return null;
-  const line = Math.max(0, s.declLine - 1);
-  return {
-    key: s.key,
-    range: {
-      start: { line, character: s.declCol },
-      end: { line, character: s.declCol + s.exportedName.length },
-    },
-  };
+  const { word = "" } = wordAt(text, pos) ?? {};
+  const site = await ask(ctx, checker.definitionSiteAt(text, entryKey, reader, pos.line, pos.character), undefined) ??
+    await ask(ctx, importedAt(word, text, entryKey, reader, checker, pos), undefined);
+  if (site === undefined) return null;
+  return site.key === entryKey ? { range: site.range } : { key: site.key, range: site.range };
 };
 
 // ---- find references --------------------------------------------------------
@@ -176,10 +171,8 @@ export const definitionAt = async (
 export type FeatureLocation = { uri: string; range: LspRange };
 
 /**
- * Every occurrence of the binding at `pos`. The checker answers single-file; on a
- * miss the symbol may be cross-module, and the open buffers plus the capped disk
- * crawl are searched for it by name, unless it is a member property, which a name
- * does not identify. Null when neither finds anything.
+ * Every occurrence of the binding at `pos`: across the open buffers and the disk crawl for an
+ * exported one, else in this file. Null when there is none.
  */
 export const referencesAt = async (
   text: string,
@@ -189,28 +182,21 @@ export const referencesAt = async (
   workspace: FeatureWorkspace,
 ): Promise<FeatureLocation[] | null> => {
   const { checker, entryKey, reader } = ctx;
-  const localRefs = await ask(
+  const word = wordAt(text, pos)?.word;
+  if (word === undefined) return null;
+  const [open, disk] = [workspace.openDocs(), workspace.diskFiles()];
+  const everywhere = await ask(
+    ctx,
+    crossFileReferences(word, text, entryKey, open, reader, checker, includeDeclaration, disk, pos, workspace),
+    null,
+  );
+  if (everywhere !== undefined) return everywhere;
+  const here = await ask(
     ctx,
     checker.referencesAt(text, entryKey, reader, pos.line, pos.character, includeDeclaration),
     [],
   );
-  if (localRefs.length > 0) {
-    return localRefs.map((range) => ({ uri: workspace.uri, range }));
-  }
-  const at = wordAt(text, pos);
-  if (at === undefined || at.member) return null;
-  const crossRefs = await crossFileReferences(
-    at.word,
-    text,
-    entryKey,
-    workspace.openDocs(),
-    reader,
-    checker,
-    includeDeclaration,
-    workspace.diskFiles(),
-    pos,
-  );
-  return crossRefs ?? null;
+  return here.length === 0 ? null : here.map((range) => ({ uri: workspace.uri, range }));
 };
 
 // ---- document highlights (D9.1) ---------------------------------------------
@@ -392,12 +378,13 @@ export const renameAt = async (
     diskFiles,
     ctx.reader,
     ctx.checker,
+    workspace,
   );
   if ("error" in answer) return answer;
   const entry = { uri: workspace.uri, text };
   const texts = await workspaceTexts(ctx.entryKey, entry, openDocs, diskFiles, ctx.reader);
   const changes = await keepFieldNames(answer.changes, plan.word, texts, ctx.reader, ctx.checker);
-  const hazard = await renameHazard(changes, plan.word, newName, texts, ctx.reader, ctx.checker);
+  const hazard = await renameHazard(changes, plan.word, newName, texts, ctx.reader, ctx.checker, workspace);
   return hazard === undefined ? { changes } : { error: hazard };
 };
 
@@ -610,15 +597,13 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
 /** What a lens carries from compute to resolve (`CodeLens.data`, JSON-safe). */
 export type RefLensData = {
   uri: string;
-  name: string;
   line: number; // 0-based decl-name line
   character: number; // 0-based decl-name col
-  title: string;
 };
 
 /**
- * One "N refs" lens per export of `text`, counted from `useMap`, the unused-export
- * pass's last result. An export the pass has not counted yet gets no lens.
+ * One lens per export of `text` that `useMap`, the unused-export pass's last result, has a row
+ * for. Its count is the number of locations {@link codeLensLocationsAt} finds.
  */
 export const codeLensesAt = (
   text: string,
@@ -626,26 +611,18 @@ export const codeLensesAt = (
   ctx: FeatureContext,
   useMap: UnusedExportUseMap,
 ): { range: LspRange; data: RefLensData }[] => {
-  const surface = ctx.checker.moduleSurface(text, ctx.entryKey);
-  return exportRefLenses(surface.exports, useMap.get(ctx.entryKey)).map((l) => ({
-    range: {
-      start: { line: l.line, character: l.char },
-      end: { line: l.line, character: l.char + l.length },
-    },
-    data: {
-      uri,
-      name: l.name,
-      line: l.line,
-      character: l.char,
-      title: refCountLensTitle(l.count),
-    },
-  }));
+  const counted = useMap.get(ctx.entryKey);
+  const { exports } = ctx.checker.moduleSurface(text, ctx.entryKey);
+  // The first declaration of a name wins.
+  return exports.filter((e, i) => counted?.has(e.name) && exports.findIndex((f) => f.name === e.name) === i).map((e) => {
+    const start = { line: Math.max(0, e.declLine - 1), character: e.declCol };
+    return { range: { start, end: { ...start, character: e.declCol + e.name.length } }, data: { uri, ...start } };
+  });
 };
 
 /**
- * The locations behind a lens's count, found on click by the cross-file search
- * find-references uses, from the export's own document `text`. Empty when the
- * search fails.
+ * The references a lens counts and opens, without the declaration it stands on, from the export's
+ * own document `text`. Empty when the search fails.
  */
 export const codeLensLocationsAt = async (
   data: RefLensData,
@@ -653,20 +630,7 @@ export const codeLensLocationsAt = async (
   ctx: FeatureContext,
   workspace: FeatureWorkspace,
 ): Promise<FeatureLocation[]> => {
-  const refs = await ask(
-    ctx,
-    crossFileReferences(
-      data.name,
-      text,
-      ctx.entryKey,
-      workspace.openDocs(),
-      ctx.reader,
-      ctx.checker,
-      true,
-      workspace.diskFiles(),
-      { line: data.line, character: data.character },
-    ),
-    undefined,
-  );
+  const at = { line: data.line, character: data.character };
+  const refs = await referencesAt(text, at, false, ctx, workspace);
   return refs ?? [];
 };

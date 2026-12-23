@@ -100,11 +100,22 @@ import {
   Rhs,
 } from "./ir"
 
-// A right-hand side's effects: it may trap or not complete, it writes observable state, it calls.
-export type RhsEffect = { rxTrap: boolean, rxWrite: boolean, rxCall: boolean }
+// A right-hand side's effects: it may trap or not complete, it writes observable state, it calls,
+// and what it calls may be a function of the program the node does not name.
+export type RhsEffect = {
+  rxTrap: boolean,
+  rxWrite: boolean,
+  rxCall: boolean,
+  rxRuns: boolean,
+}
 
 function fx(trap: boolean, write: boolean, call: boolean): RhsEffect {
-  return { rxTrap: trap, rxWrite: write, rxCall: call }
+  return { rxTrap: trap, rxWrite: write, rxCall: call, rxRuns: false }
+}
+
+// `fx` of one that may run a function of the program it does not name.
+function runs(trap: boolean, write: boolean, call: boolean): RhsEffect {
+  return { rxTrap: trap, rxWrite: write, rxCall: call, rxRuns: true }
 }
 
 // Whether `e` has no effect, so its right-hand side may be deleted when its value is unused.
@@ -144,9 +155,9 @@ export function irRhsEffect(r: Rhs): RhsEffect {
     // A direct call: the callee's summary carries its effects.
     RCall => fx(false, false, true)
     // A call through a closure value: the callee is unknown, and a null closure traps.
-    RCallRef => fx(true, false, true)
+    RCallRef => runs(true, false, true)
     // A callback per element, into a list the loop builds in its own slots.
-    RMapFilter => fx(true, true, true)
+    RMapFilter => runs(true, true, true)
     // Casts, recoveries, field, element and table reads, and compares that read through them:
     // each may trap, none writes.
     RArmElem |
@@ -184,9 +195,10 @@ export function irRhsEffect(r: Rhs): RhsEffect {
       RStrOp |
       RTagClo |
       RTest |
-      RValEq |
       RVariantChain |
       RVariantDiscrim => fx(true, false, false)
+    // An equality may run one the program wrote.
+    RValEq => runs(true, false, false)
     RListElem => fx(true, r.elTake, false)
     RListCount => fx(true, false, false)
     RListEmpty => fx(true, r.leFit >= 0, false)
@@ -216,10 +228,9 @@ export function irRhsEffect(r: Rhs): RhsEffect {
       RMaFoldInit |
       RMakeList |
       RNumIs |
-      RStashSet |
       RTagStash |
-      RCallHost => fx(true, true, false)
-    // A host import: what it does is outside the program.
-
+      RStashSet => fx(true, true, false)
+    // A host import: what it does is outside the program, but it may call an exported function.
+    RCallHost => runs(true, true, false)
   }
 }

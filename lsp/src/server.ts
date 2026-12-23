@@ -1,4 +1,5 @@
 import {
+  type CancellationToken,
   CodeAction,
   CodeActionKind,
   CodeLens,
@@ -10,6 +11,7 @@ import {
   DiagnosticRelatedInformation,
   DiagnosticSeverity,
   DiagnosticTag,
+  DidChangeWatchedFilesNotification,
   DocumentHighlight,
   DocumentHighlightKind,
   DocumentSymbol,
@@ -22,6 +24,7 @@ import {
   LSPErrorCodes,
   MarkupKind,
   ProposedFeatures,
+  type RequestMessage,
   ResponseError,
   SemanticTokens,
   SignatureHelp,
@@ -42,11 +45,12 @@ import {
   detectProjectRoot,
   enumerateWorkspaceFiles,
   makeWorkspaceReader,
+  pathToUri,
   type UnusedExportUseMap,
   unusedExportHints,
   uriToPath,
 } from "./moduleGraph.ts";
-import { isCurrent, latestWins } from "./latestWins.ts";
+import { CHECK_DEBOUNCE_MS, isCurrent, latestWins } from "./latestWins.ts";
 import { DISCOVER_TESTS, type DiscoveredTest, discoverTests } from "./testDiscovery.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +64,7 @@ import {
   type Completion,
   type CompletionKind,
   type HighlightKind,
+  refCountLensTitle,
   type OutlineNode,
   type OutlineSymbolKind,
   SEMANTIC_TOKEN_LEGEND,
@@ -86,12 +91,20 @@ import {
   renameAt,
   semanticTokensAt,
   signatureHelpAt,
+  stoppedDiagnostic,
 } from "./features.ts";
 
 declare const process: NodeJS.Process;
 
-// Creates the LSP connection
-const connection = createConnection(ProposedFeatures.all);
+// Creates the LSP connection. A request cancelled while it waits is answered at once, so a burst
+// of typing leaves no queue of checks over texts the editor has moved past.
+const connection = createConnection(ProposedFeatures.all, {
+  cancelUndispatched: (message) => ({
+    jsonrpc: "2.0",
+    id: (message as RequestMessage).id,
+    error: { code: LSPErrorCodes.RequestCancelled, message: "cancelled" },
+  }),
+});
 
 // Create a manager for open text documents
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
@@ -135,9 +148,11 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
   deprecated: DiagnosticTag.Deprecated,
 };
 
-// The last published `vl` diagnostics per URI. `onCodeAction` receives only the diagnostics
-// overlapping the request range, so it also offers fixes for cached ones on overlapping lines.
-const diagnosticsByUri = new Map<string, VLDiagnostic[]>();
+// The last check of each open document: the version it read, its diagnostics, the module graph it
+// covered and how long it took. `onCodeAction` receives only the diagnostics overlapping the
+// request range, so it also offers fixes for these on overlapping lines.
+type Checked = { version: number; diagnostics: VLDiagnostic[]; graph: string[]; took: number };
+const checkedByUri = new Map<string, Checked>();
 
 // A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
 // the declaration its closing note line names. `defPath` is spelled relative to the entry's
@@ -187,33 +202,8 @@ let useMapDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 // Idle time after the last edit before the workspace pass runs; a save runs it at once.
 const UNUSED_EXPORT_DEBOUNCE_MS = 3000;
 
-// Which open buffer changed when, and which module graph each document's diagnostics were
-// checked over, so the workspace pass re-checks importers of a module edited since.
-let editStamp = 0;
-const editedAt = new Map<string, number>();
-const checkedOver = new Map<string, { stamp: number; graph: string[] }>();
-
-// Re-check every open document whose graph holds a module edited after its last check.
-const recheckImporters = async (checker: WasmChecker): Promise<void> => {
-  for (const doc of documents.all()) {
-    const key = entryKeyOf(doc.uri);
-    const was = checkedOver.get(doc.uri);
-    if (was === undefined) continue;
-    const stale = was.graph.some((k) => k !== key && (editedAt.get(k) ?? 0) > was.stamp);
-    if (!stale) continue;
-    const stamp = editStamp;
-    try {
-      const text = doc.getText();
-      const lintDiags = await checker.lintInGraph(text, key, workspaceReader);
-      const errors = await checker.check(text, key, workspaceReader);
-      diagnosticsByUri.set(doc.uri, [...errors, ...lintDiags]);
-      checkedOver.set(doc.uri, { stamp, graph: checker.lastGraph() });
-      connection.console.log(`[wasm-checker] re-checked ${key}`);
-    } catch (err) {
-      connection.console.log(`[wasm-checker] re-check failed: ${err}`);
-    }
-  }
-};
+// Bumped by each change, which ends a workspace pass still running over the texts before it.
+let changes = 0;
 
 const runUnusedExportPass = async (): Promise<void> => {
   // The pass runs on the checker; without one there is nothing to grade.
@@ -221,45 +211,55 @@ const runUnusedExportPass = async (): Promise<void> => {
   // The pass reads disk, so it sees changes made outside open buffers (a branch switch, another
   // editor); the memo must not outlive them.
   wasmChecker.bumpReaderGeneration();
-  await recheckImporters(wasmChecker);
-  // Determine the project root (same logic as onReferences).
-  const openUris = documents.all().map((d) => d.uri);
-  // Use the first open document's key to detect the root; fall back to an
-  // empty crawl if there are no open documents.
-  if (openUris.length === 0) return;
-  const firstKey = uriToPath(openUris[0]);
-  const crawlRoot = workspaceFolder
-    ? uriToPath(workspaceFolder)
-    : detectProjectRoot(firstKey);
-  const diskFiles = enumerateWorkspaceFiles(crawlRoot);
-
-  // Build the use-map over all project files (open buffers + disk).
-  const useMap = await buildUnusedExportUseMap(
-    diskFiles,
+  const open = documents.all().map((d) => entryKeyOf(d.uri));
+  if (open.length === 0) return;
+  const crawlRoot = workspaceFolder ? uriToPath(workspaceFolder) : detectProjectRoot(open[0]);
+  const started = changes;
+  lastUseMap = await buildUnusedExportUseMap(
+    enumerateWorkspaceFiles(crawlRoot),
     workspaceReader,
     wasmChecker,
+    new Set(open),
+    {
+      fileOf,
+      pause: async () => {
+        await new Promise((next) => setImmediate(next));
+        if (changes !== started) throw new Error("a file changed");
+      },
+    },
   );
-  lastUseMap = useMap;
 
-  // Re-publish diagnostics for every open document so hints update atomically.
-  for (const doc of documents.all()) {
-    const cached = diagnosticsByUri.get(doc.uri) ?? [];
-    const hints = unusedExportHints(
-      doc.getText(),
-      uriToPath(doc.uri),
-      useMap,
-      wasmChecker,
-    );
-    connection.sendDiagnostics({
-      uri: doc.uri,
-      version: doc.version,
-      diagnostics: [...cached, ...hints]
-        .map(toLspDiagnostic(doc.uri)),
-    });
-  }
+  // Re-publish every open document whose check is current, so hints update atomically.
+  for (const doc of documents.all()) publish(doc, exportHints(doc));
 
   // The export-count lenses (D9.4) read this map, so ask the client to re-query them.
   connection.sendRequest(CodeLensRefreshRequest.type).catch(() => {});
+};
+
+const armUnusedExportPass = (delayMs: number): void => {
+  if (useMapDebounceTimer !== undefined) clearTimeout(useMapDebounceTimer);
+  useMapDebounceTimer = setTimeout(() => {
+    useMapDebounceTimer = undefined;
+    runUnusedExportPass().catch((err) => connection.console.log(`[unused-export] pass ended: ${err}`));
+  }, delayMs);
+};
+
+// The last pass's hints, placed in the text the document holds now.
+const exportHints = (doc: TextDocument): VLDiagnostic[] =>
+  wasmChecker === undefined
+    ? []
+    : unusedExportHints(doc.getText(), entryKeyOf(doc.uri), lastUseMap, wasmChecker);
+
+// Sends a document's checked diagnostics with `hints`, unless it has been edited since its check:
+// the check that edit scheduled publishes.
+const publish = (doc: TextDocument, hints: VLDiagnostic[]): void => {
+  const checked = checkedByUri.get(doc.uri);
+  if (checked === undefined || !isCurrent(checked.version, doc.version)) return;
+  connection.sendDiagnostics({
+    uri: doc.uri,
+    version: doc.version,
+    diagnostics: [...checked.diagnostics, ...hints].map(toLspDiagnostic(doc.uri)),
+  });
 };
 
 // The check behind one pause in a document's edits (`latestWins`): lint and check over the text
@@ -267,97 +267,95 @@ const runUnusedExportPass = async (): Promise<void> => {
 const checkDocument = async (uri: string): Promise<void> => {
   const doc = documents.get(uri);
   if (doc === undefined) return;
-  // The last pass's hints, republished on every keystroke until the next pass refreshes them.
-  const hints = wasmChecker !== undefined
-    ? unusedExportHints(
-      doc.getText(),
-      entryKeyOf(doc.uri),
-      lastUseMap,
-      wasmChecker,
-    )
-    : [];
-
   // Diagnostics only (running is `vl.runFile`). `check` runs last: it alone leaves a checked
   // graph, which `lint` and `moduleSurface` would discard and the next hover or tokens reuse.
-  const version = doc.version;
-  const stamp = editStamp;
+  const hints = exportHints(doc);
+  const { version } = doc;
+  const began = Date.now();
   let diagnostics: VLDiagnostic[] = [];
+  let graph: string[] = [];
   if (wasmChecker !== undefined) {
     try {
       const text = doc.getText();
+      const key = entryKeyOf(uri);
       // Linted inside the document's module graph, so a rule reading an imported
       // declaration agrees with `vl check`; the staging is the one `check` reuses.
-      const lintDiags = await wasmChecker.lintInGraph(
-        text,
-        entryKeyOf(doc.uri),
-        workspaceReader,
-      );
-      const errors = await wasmChecker.check(
-        text,
-        entryKeyOf(doc.uri),
-        workspaceReader,
-      );
+      const lintDiags = await wasmChecker.lintInGraph(text, key, workspaceReader);
+      const errors = await wasmChecker.check(text, key, workspaceReader);
       diagnostics = [...errors, ...lintDiags];
-      checkedOver.set(doc.uri, { stamp, graph: wasmChecker.lastGraph() });
+      graph = wasmChecker.lastGraph();
     } catch (err) {
       connection.console.log(`[wasm-checker] check failed: ${err}`);
+      diagnostics = [stoppedDiagnostic()];
     }
   }
-
   // A newer edit superseded this check while it ran: its own check publishes.
   if (!isCurrent(version, documents.get(uri)?.version)) return;
-
-  // Cache the raw diagnostics for `onCodeAction`'s line-overlap fixes.
-  diagnosticsByUri.set(doc.uri, diagnostics);
-
-  connection.sendDiagnostics({
-    uri: doc.uri,
-    version,
-    diagnostics: [...diagnostics, ...hints]
-      .map(toLspDiagnostic(doc.uri)),
-  });
+  checkedByUri.set(uri, { version, diagnostics, graph, took: Date.now() - began });
+  publish(doc, hints);
 };
 
 const checks = latestWins(checkDocument);
+// A second scheduler for documents whose imports changed, so its longer waits never delay the
+// check of a document's own edit.
+const importerChecks = latestWins(checkDocument);
 
-documents.onDidChangeContent((event) => {
-  connection.console.log(
-    `[Server(${process.pid}) ${workspaceFolder}] Document changed: ${event.document.uri}`,
-  );
+// The module keys a path answers to: itself, and `std:NAME` for a file of the workspace's `std/`.
+const keysOf = (path: string): string[] => {
+  const stdDir = getStdDir();
+  return stdDir !== undefined && path.startsWith(`${stdDir}/`)
+    ? [path, `std:${path.slice(stdDir.length + 1).replace(/\.vl$/, "")}`]
+    : [path];
+};
 
-  // Any buffer change moves what `workspaceReader` answers for the documents importing this
-  // one, whose own text is unchanged, so the memo must be told.
+// The text `workspaceReader` gives for `uris` has moved: retire the staging memo, re-check each
+// open document that imports one, and start the idle time of the workspace pass over. While the import is being `typed`, an importer waits ten times
+// its last check, at most until the idle pass, so a large one does not check at every pause.
+const importsMoved = (uris: string[], typed: boolean): void => {
+  changes++;
+  armUnusedExportPass(UNUSED_EXPORT_DEBOUNCE_MS);
   wasmChecker?.bumpReaderGeneration();
-  editedAt.set(entryKeyOf(event.document.uri), ++editStamp);
-  checks.schedule(event.document.uri);
-
-  // Arm the idle debounce timer: after UNUSED_EXPORT_DEBOUNCE_MS of no edits,
-  // trigger a fresh workspace pass. A subsequent edit or a save resets the timer.
-  if (useMapDebounceTimer !== undefined) clearTimeout(useMapDebounceTimer);
-  useMapDebounceTimer = setTimeout(() => {
-    useMapDebounceTimer = undefined;
-    runUnusedExportPass().catch(() => {});
-  }, UNUSED_EXPORT_DEBOUNCE_MS);
-});
-
-// Closing a document switches its reader answer from the buffer to disk, so the memo is retired.
-documents.onDidClose((event) => {
-  checks.cancel(event.document.uri);
-  connection.console.log(
-    `[Server(${process.pid}) ${workspaceFolder}] Document closed: ${event.document.uri}`,
-  );
-  wasmChecker?.bumpReaderGeneration();
-});
-
-// A save runs the workspace pass at once and clears the idle timer.
-documents.onDidSave(async (_event) => {
-  if (useMapDebounceTimer !== undefined) {
-    clearTimeout(useMapDebounceTimer);
-    useMapDebounceTimer = undefined;
+  const moved = new Set(uris.flatMap((uri) => keysOf(entryKeyOf(uri))));
+  for (const [uri, { graph, took }] of checkedByUri) {
+    if (uris.includes(uri) || !graph.some((k) => moved.has(k))) continue;
+    importerChecks.schedule(
+      uri,
+      typed ? Math.min(UNUSED_EXPORT_DEBOUNCE_MS, Math.max(CHECK_DEBOUNCE_MS, 10 * took)) : CHECK_DEBOUNCE_MS,
+    );
   }
-  await runUnusedExportPass().catch(() => {});
+};
+
+documents.onDidChangeContent(({ document: { uri } }) => {
+  connection.console.log(`[Server(${process.pid}) ${workspaceFolder}] Document changed: ${uri}`);
+  checks.schedule(uri);
+  importsMoved([uri], true);
 });
 
+// Closing a document drops its problems, which the editor shows for open documents only, and
+// switches its reader answer from the buffer to disk.
+documents.onDidClose(async ({ document }) => {
+  const { uri } = document;
+  connection.console.log(`[Server(${process.pid}) ${workspaceFolder}] Document closed: ${uri}`);
+  checks.cancel(uri);
+  importerChecks.cancel(uri);
+  checkedByUri.delete(uri);
+  connection.sendDiagnostics({ uri, diagnostics: [] });
+  if (await workspaceReader(entryKeyOf(uri)) !== document.getText()) importsMoved([uri], false);
+});
+
+// A save runs the importer checks still waiting, then the workspace pass behind them.
+documents.onDidSave(() => {
+  for (const uri of checkedByUri.keys()) {
+    if (importerChecks.waiting(uri)) importerChecks.schedule(uri);
+  }
+  armUnusedExportPass(2 * CHECK_DEBOUNCE_MS);
+});
+
+// Files changed on disk, by another program or a branch switch. An open buffer hides its file.
+connection.onDidChangeWatchedFiles(({ changes: files }) => {
+  const uris = files.map((f) => pathToUri(uriToPath(f.uri))).filter((uri) => documents.get(uri) === undefined);
+  if (uris.length > 0) importsMoved(uris, false);
+});
 
 // The context every seed-backed feature in `features.ts` takes; undefined without a seed.
 const featureContext = (uri: string): FeatureContext | undefined =>
@@ -368,10 +366,18 @@ const featureContext = (uri: string): FeatureContext | undefined =>
     log: (msg) => connection.console.log(msg),
   };
 
+// The file a module key names: the workspace's `std/` serves `std:` keys when it has the module.
+const fileOf = (key: string): string => uriToPath(crossFileUriOf(key, getStdDir));
+
 // The open buffers and the capped disk crawl under the workspace folder, or under the root
 // detected from the document.
-const featureWorkspace = (uri: string): FeatureWorkspace => ({
+const featureWorkspace = (uri: string, token: CancellationToken): FeatureWorkspace => ({
   uri,
+  fileOf,
+  pause: async () => {
+    await new Promise((next) => setImmediate(next));
+    if (token.isCancellationRequested) throw new ResponseError(LSPErrorCodes.RequestCancelled, "cancelled");
+  },
   openDocs: () => documents.all().map((d) => ({ uri: d.uri, text: d.getText() })),
   diskFiles: () =>
     enumerateWorkspaceFiles(
@@ -395,8 +401,8 @@ connection.onDefinition(async (params): Promise<Location | null> => {
   return Location.create(uri, target.range);
 });
 
-// Find-references: single-file, then open buffers and the crawl for a cross-module symbol.
-connection.onReferences(async (params): Promise<Location[] | null> => {
+// Find-references: this file for a local symbol, the open buffers and the crawl for an exported one.
+connection.onReferences(async (params, token): Promise<Location[] | null> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
   if (!doc || ctx === undefined) return null;
@@ -405,7 +411,7 @@ connection.onReferences(async (params): Promise<Location[] | null> => {
     params.position,
     params.context?.includeDeclaration ?? true,
     ctx,
-    featureWorkspace(params.textDocument.uri),
+    featureWorkspace(params.textDocument.uri, token),
   );
   return refs?.map((r) => Location.create(r.uri, r.range)) ?? null;
 });
@@ -514,27 +520,29 @@ connection.onPrepareRename(async (params) => {
   return answer;
 });
 
-connection.onRenameRequest(async (params) => {
+connection.onRenameRequest(async (params, token) => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);
   if (!doc || ctx === undefined) return null;
+  const started = changes;
   const answer = await renameAt(
     doc.getText(),
     params.position,
     params.newName,
     ctx,
-    featureWorkspace(params.textDocument.uri),
+    featureWorkspace(params.textDocument.uri, token),
     isStdKeyForRename,
   );
   if (answer === null) return null;
+  if (changes !== started) throw new ResponseError(LSPErrorCodes.RequestFailed, "a file changed during the rename: try again");
   if ("error" in answer) {
     throw new ResponseError(LSPErrorCodes.RequestFailed, answer.error);
   }
-  const changes: Record<string, TextEdit[]> = {};
+  const edited: Record<string, TextEdit[]> = {};
   for (const [uri, edits] of Object.entries(answer.changes)) {
-    changes[uri] = edits.map((e) => TextEdit.replace(e.range, e.newText));
+    edited[uri] = edits.map((e) => TextEdit.replace(e.range, e.newText));
   }
-  return { changes };
+  return { changes: edited };
 });
 
 // Hover: the ladder in `hoverAt`, rendered as markdown.
@@ -640,16 +648,16 @@ connection.onCodeAction((params): CodeAction[] => {
     uri,
     params.range,
     params.context.diagnostics,
-    () => (diagnosticsByUri.get(uri) ?? []).map(toLspDiagnostic(uri)),
+    () => (checkedByUri.get(uri)?.diagnostics ?? []).map(toLspDiagnostic(uri)),
     params.context.only,
     wasmChecker,
   );
 });
 
-// Code lens (D9.4): "N refs" per export from `lastUseMap`, so rendering costs a
-// `moduleSurface` and a lookup; no lens appears before the first pass. Locations are resolved
-// on click in `codeLens/resolve` through the extension's `vl.showReferences`, which revives
-// the serialized arguments for `editor.action.showReferences`.
+// Code lens (D9.4): "N refs" per export `lastUseMap` has, so none appears before the first pass.
+// `codeLens/resolve`, asked for each lens in view, finds the references and counts them; a click
+// opens them through the extension's `vl.showReferences`, which revives the serialized arguments for
+// `editor.action.showReferences`.
 
 connection.onCodeLens((params): CodeLens[] => {
   const doc = documents.get(params.textDocument.uri);
@@ -659,16 +667,16 @@ connection.onCodeLens((params): CodeLens[] => {
 });
 
 // A closed document or a missing seed resolves to an empty peek, not an error.
-connection.onCodeLensResolve(async (lens): Promise<CodeLens> => {
+connection.onCodeLensResolve(async (lens, token): Promise<CodeLens> => {
   const data = lens.data as RefLensData | undefined;
   if (data === undefined) return lens;
   const doc = documents.get(data.uri);
   const ctx = featureContext(data.uri);
   const locations = doc && ctx !== undefined
-    ? await codeLensLocationsAt(data, doc.getText(), ctx, featureWorkspace(data.uri))
+    ? await codeLensLocationsAt(data, doc.getText(), ctx, featureWorkspace(data.uri, token))
     : [];
   lens.command = {
-    title: data.title,
+    title: refCountLensTitle(locations.length),
     command: "vl.showReferences",
     arguments: [
       data.uri,
@@ -691,6 +699,7 @@ documents.listen(connection);
 // `onInitialized`; a later reload sends at once.
 const SEED_ORIGIN_NOTIFICATION = "vl/seedOrigin";
 let clientInitialized = false;
+let watchesFiles = false;
 let seedOriginKnown = false;
 let lastSeedOrigin: SeedOrigin | undefined;
 const sendSeedOrigin = (): void => {
@@ -704,10 +713,15 @@ const sendSeedOrigin = (): void => {
 connection.onInitialized(() => {
   clientInitialized = true;
   sendSeedOrigin();
+  if (watchesFiles) {
+    connection.client.register(DidChangeWatchedFilesNotification.type, { watchers: [{ globPattern: "**/*.vl" }] })
+      .catch((err) => connection.console.log(`[watch] refused: ${err}`));
+  }
 });
 
 connection.onInitialize((params) => {
   workspaceFolder = params.rootUri;
+  watchesFiles = params.capabilities.workspace?.didChangeWatchedFiles?.dynamicRegistration === true;
   // A missing `<root>/std/NAME.vl` falls through to the embedded map.
   workspaceStdDir = params.rootUri
     ? join(uriToPath(params.rootUri), "std")

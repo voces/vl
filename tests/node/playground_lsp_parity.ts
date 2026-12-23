@@ -220,6 +220,7 @@ test("every server.ts handler has a parity-table row", () => {
     "connection.onPrepareRename", // the prepare half of the rename row above
     "connection.onRequest", // `vl/discoverTests`, for the extension's test view
     "documents.onDidSave", // save-triggered workspace pass; not a Monaco provider
+    "connection.onDidChangeWatchedFiles", // files changed on disk; the playground has no disk
   ]);
   for (const handler of found) {
     if (NON_FEATURE.has(handler)) continue;

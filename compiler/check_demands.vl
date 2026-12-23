@@ -37,6 +37,7 @@ import {
   eqLitMemberOk,
   eqLitNonMember,
   gnotDeadAtPin,
+  hintNext,
   holeBindInstance,
   holeCallResultAt,
   holeSetCallRetOf,
@@ -118,7 +119,6 @@ import {
   arenaNoteEdit,
   arenaReplaceNode,
   binderNameAt,
-  declHasExportKw,
   fillArgDefaults,
   fnRequiredArity,
   hasNamedArgs,
@@ -201,6 +201,7 @@ import {
 } from "./check_call_resolve"
 import {
   builtinMethodClaims,
+  builtinMethodNamesOf,
   mapMethodNames,
   memberRetBank,
   opIdxDeclared,
@@ -208,6 +209,7 @@ import {
   selfDeclTy,
 } from "./check_callee"
 import { crRows } from "./check_capture_rows"
+import { declHostExported } from "./check_exp_obs"
 import { numCastDomainName } from "./check_cast_bound"
 import {
   castClobbered,
@@ -564,6 +566,7 @@ import {
   TY_NEVER,
   TY_NULL,
   TY_OPEN,
+  TY_STR,
   TY_VOID,
   TyArray,
   TyErr,
@@ -669,7 +672,7 @@ import {
   methodFnOfDecl,
   siteDeclRecord,
 } from "./symbols"
-import { nameIsBareIdent } from "./tyname"
+import { demangleSpelling, nameIsBareIdent } from "./tyname"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -845,7 +848,7 @@ function wsElemBuildsRecord(ix: i32): boolean {
 
 // The declared record name argument `i` of call `n`, of type `at`, would make generic: the
 // parameter's record type `expected` (bare, `| null`, or a list's element) refuses `at` only for
-// its extra fields, and the function is not exported. "" where it is no such argument. A value
+// its extra fields, and the host cannot call the function. "" where it is no such argument. A value
 // read is declined on apply, and an instance that refuses its row undoes the rewrite.
 export function wsCandidate(
   n: Call,
@@ -896,7 +899,7 @@ export function wsCandidateAt(
   }
   if d < 0 || i32ListHas(wsNoDecl, d) { return "" }
   const fd = nodeAt(d)
-  if !(fd is FuncDecl) || i >= fd.fnParams.length || declHasExportKw(d) {
+  if !(fd is FuncDecl) || i >= fd.fnParams.length || declHostExported(d) {
     return ""
   }
   const pn = nodeAt(fd.fnParams[i])
@@ -1155,6 +1158,7 @@ function methodSuggestFor(recvTy: i32, prop: string) {
 export function methodDidYouMean(recvTy: i32, prop: string) {
   const s = methodSuggestFor(recvTy, prop)
   if s.length == 0 { return "" }
+  if s == "length" { return " — `.length` is a field, read with no `()`" }
   return "; did you mean '." + s + "'?"
 }
 
@@ -2246,6 +2250,7 @@ export function memberFloorErr(objTy: i32, prop: string, ix: i32) {
   if recv >= 0 && tyMentionsVoid(objTy, 8) {
     return voidValueErr(msg, recv, ix)
   }
+  hintNext(recvNullNote(recv, objTy, prop))
   return tErr(
     msg
       + unkeyedSubscriptNote(ix)
@@ -2254,6 +2259,27 @@ export function memberFloorErr(objTy: i32, prop: string, ix: i32) {
       + keyedMethodNote(objTy, prop, ix),
     ix,
   )
+}
+
+// What to write where `recv`, of type `ty`, may be `null` and its value has the member or index read:
+// field `prop` of a record, or "" for an index. "" where a test alone would not fix the read.
+export function recvNullNote(recv: i32, ty: i32, prop: string): string {
+  const some = nonNullTy(ty)
+  if some < 0 { return "" }
+  const st = tyAt(some)
+  if st is TyObj && prop == "" {
+    return " — a record's field is read by name, `.x`, and a map is built with `Map()`"
+  }
+  if some == ty
+    || st is TyUnion
+    || st is TyPrim && some != TY_STR
+    || prop != ""
+      && memberFloorMsg(some, prop) != ""
+      && !strListHas(builtinMethodNamesOf(some), prop) {
+    return ""
+  }
+  const k = demangleSpelling(placeKeyOf(recv))
+  return if k == "" { " — it may be `null`: name it with a `const` and test that with `!= null`" } else { " — `" + k + "` may be `null`: read it inside `if " + k + " != null { … }`" }
 }
 
 // `; did you mean \`a.lt(…)\`…?` for `a.ltF32x4(…)` on an `F32x4`, when a receiver-overload set

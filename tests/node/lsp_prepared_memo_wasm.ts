@@ -69,7 +69,6 @@ test("wasm-memo: one hover request is ONE graph check, the next query zero", { s
   await c.tokensAt(entry, ENTRY_KEY, read);
   await c.inlayHintsAt(entry, ENTRY_KEY, read);
   await c.scopeAt(entry, ENTRY_KEY, read, 2, 0);
-  await c.importedNameSources(entry, ENTRY_KEY, read);
   want("the other query families are free too", c.graphCheckCount(), 1);
 });
 

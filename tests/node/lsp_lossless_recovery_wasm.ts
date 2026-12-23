@@ -100,9 +100,8 @@ test("lsp lossless: a half-written call keeps its type feedback", { skip: ignore
 
 // The negative half, at the same surface: a LOSSY parse error still suppresses
 // the checker, so no type diagnostic read off a mangled tree reaches the editor.
-// `[{x: 1} {x: 2}]` is the skip-to-the-closer that SURVIVED stage 2 — `{` is not
-// an element start for the separator recovery, so `expectClose` still eats to
-// the `]` and the elements after the first are gone from the tree.
+// In `[{x: 1} {x: 2}]` a `{` is not an element start for the separator recovery, so
+// `expectClose` takes the text up to the `]` and the later elements are gone from the tree.
 const LOSSY_SKIP = 'const a = [{ x: 1 } { x: 2 }]\nconst n: i32 = "hi"\n';
 
 test("lsp lossless: a lossy parse error still suppresses the type tier", { skip: ignore }, async () => {
@@ -111,7 +110,7 @@ test("lsp lossless: a lossy parse error still suppresses the type tier", { skip:
   if (diags.some((d) => d.message === TYPE_ERR)) {
     throw new Error(`a type diagnostic escaped a LOSSY parse: ${fmt(diags)}`);
   }
-  if (!diags.some((d) => d.message.includes("expected `]`"))) {
+  if (!diags.some((d) => d.message.includes("expected `,`"))) {
     throw new Error(`want the parse diagnostic itself, got: ${fmt(diags)}`);
   }
 });
@@ -181,4 +180,17 @@ test("lsp lossless: hover still answers inside a recovered file", { skip: ignore
   if (ty !== "i32") {
     throw new Error(`want i32 for n across the recovery, got ${JSON.stringify(ty)}`);
   }
+});
+
+// A type error past a statement the parser dropped carries no code or payload, so no quick fix is
+// offered: the payload would describe the program without that statement.
+test("lsp lossless: no fix payload past a dropped statement", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  const src = (mid: string) =>
+    `const xs = []\nlet k = 1\nxs.push(1)\n${mid}\nxs.push("s")\nprint(xs.length)\n`;
+  const payloads = async (mid: string) =>
+    (await checker.check(src(mid), "/tmp/dropped.vl", noSiblings)).filter((d) => d.code || d.data).length;
+  if (await payloads("k = 2") === 0) throw new Error("the whole program's error carries no payload");
+  const n = await payloads("switch (k) { case 1: xs.push(true) }");
+  if (n !== 0) throw new Error(`want no payload past a dropped statement, got ${n}`);
 });
