@@ -201,7 +201,7 @@ of its holes.
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Joined empty lists.** A join is a destination for both sides, so an open list beside a typed
    one is pinned to its element (`compiler/check_relate_core.vl:joinTysRule`), and its literal is
-   built without the run-time open mark (`compiler/symbols.vl:listLitJoined`); a literal in a
+   built without the run-time open mark (`compiler/ast.vl:joinedLitIs`); a literal in a
    generic body, which serves every instance, keeps the mark. A literal still open at the check's
    end has its list tests tagged where no write reaches it
    (`compiler/check_open_join.vl:openSoloTag`, `compiler/check_covar_write.vl:covarRowWriteState`),
