@@ -1748,16 +1748,32 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
 // The local temp `v` would take, else -1.
 function tempSlotFor(v: i32): i32 {
   if tempNoLocal(v) { return -1 }
-  const vt = tempRepValtype(v)
+  // An `if`'s or a `match`'s out is held at the type its frame opened at (`outOpenedAt`).
+  const own = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
+  const vt = if own.length > 0 { own } else { tempRepValtype(v) }
   if vt.length == 0 { return -1 }
   const tag = tempTagFor(vt)
+  tempTagRoom(v)
+  lwTempTagOf[v] = tag
+  lwTempVtOf[v] = vt
+  return irOnceSlotAt(vt, tag)
+}
+
+// Notes the type the frame of out `t` opened at, its blocktype the bytes from `from` on: the local
+// `t` waits in takes it, since the rep of a map of functions need not name the map's row.
+function outOpenedAt(t: i32, from: i32) {
+  if !markLocal(t) || lwBuf[from] == 64 { return 0 }
+  tempTagRoom(t)
+  lwTempVtOf[t] = lwBuf.slice(from)
+  return 0
+}
+
+function tempTagRoom(v: i32) {
   while lwTempTagOf.length <= v {
     lwTempTagOf.push(0)
     lwTempVtOf.push([])
   }
-  lwTempTagOf[v] = tag
-  lwTempVtOf[v] = vt
-  return irOnceSlotAt(vt, tag)
+  return 0
 }
 
 // The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
@@ -6872,7 +6888,9 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean, at: i32) {
   const m = n.isArms.length
   const span = n.isTable.length - 1
   const lo = n.isLo
+  const from = lwBuf.length + 1
   if !switchFrameOpen(t, at) { return 0 }
+  outOpenedAt(t, from)
   lwFrames.push(-1)
   const endDepth = fc.ctrlDepth
   let k = 0
@@ -7247,6 +7265,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   cond(n.siCond, pending)
   lwFloor = lwLive.length
   for r in roots { pending.push(r) }
+  const from = lwBuf.length + 1
   if rr is RRaw && refOut {
     fbIfRefNul(rr.rwHeap, rr.rwNull)
   } else if strOut {
@@ -7293,6 +7312,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   } else {
     fbIf(vt)
   }
+  outOpenedAt(t, from)
   lwFrames.push(-1)
   body(n.siThen, false, t, false)
   fbElse()
@@ -7924,6 +7944,8 @@ type LwFrame = {
   lfTempDepth: i32[],
   lfEffLets: i32[],
   lfTempGlobalNn: i32[],
+  lfTempTagOf: i32[],
+  lfTempVtOf: u8[][],
   lfStackVal: boolean[],
   lfLive: i32[],
   lfLiveEnd: i32[],
@@ -7972,6 +7994,8 @@ function lwSave(): LwFrame {
     lfTempDepth: lwTempDepth,
     lfEffLets: lwEffLets,
     lfTempGlobalNn: lwTempGlobalNn,
+    lfTempTagOf: lwTempTagOf,
+    lfTempVtOf: lwTempVtOf,
     lfStackVal: lwStackVal,
     lfLive: lwLive,
     lfLiveEnd: lwLiveEnd,
@@ -8022,6 +8046,8 @@ function lwRestore(f: LwFrame) {
   lwTempDepth = f.lfTempDepth
   lwEffLets = f.lfEffLets
   lwTempGlobalNn = f.lfTempGlobalNn
+  lwTempTagOf = f.lfTempTagOf
+  lwTempVtOf = f.lfTempVtOf
   lwStackVal = f.lfStackVal
   lwLive = f.lfLive
   lwLiveEnd = f.lfLiveEnd
