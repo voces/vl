@@ -38,7 +38,12 @@ import {
   isThenFaceTy,
   settleOpenUnionRows,
 } from "./check_narrow_flow"
-import { cwCallRetsFn, cwEnclosingFnOf, cwIxCovers, ikGeneric } from "./check_write_scan"
+import {
+  cwCallRetsFn,
+  cwEnclosingFnOf,
+  cwIxCovers,
+  ikGeneric,
+} from "./check_write_scan"
 import { recDropAdopt } from "./check_rec_drop"
 import { constRangeTrips } from "./check_range_var"
 import {
@@ -5046,6 +5051,17 @@ function ckRootsSplit(rootIx: i32) {
   }
 }
 
+// Whether call `callNode` hands on a function.
+function callHandsFn(callNode: i32): boolean {
+  const c = nodeAt(callNode)
+  if !(c is Call) { return false }
+  for a in c.callArgs {
+    const t = nodeTyOf(a)
+    if t >= 0 && tyAt(t) is TyFunc { return true }
+  }
+  return false
+}
+
 // Settles what the check of `rootIx` left open, once every body it checked is in.
 function checkSettle(rootIx: i32): i32 {
   holeSetEarlyCallsJudge()
@@ -5077,15 +5093,20 @@ function checkSettle(rootIx: i32): i32 {
   flushDeferredRetFloors()
   flushOpenArgMaps()
   // A call hands on what its argument's own call built, which no binding or argument defaults. A
-  // frame with an instance per binding leaves that to each key, and an allocation entry left open
-  // is unbound below.
+  // frame with an instance per binding leaves that to each key, an allocation entry left open is
+  // unbound below, and an open slot in a function's signature is that function's own.
   for sc in solvedCallsAll() {
     if ikGeneric(cwEnclosingFnOf(sc.callNode)) { continue }
+    // Each instance builds a bare map at its own reads, unless a passed function's signature is
+    // laid out at it.
+    const handsFn = callHandsFn(sc.callNode)
     let i = 0
     while i < sc.paramNames.length {
-      if !allocEntryName(sc.paramNames[i]) {
-        defaultOpenHoles(sc.keyTys[i] ?? -1, 8, true)
-        defaultOpenHoles(sc.paramTys[i] ?? -1, 8, true)
+      const nm = sc.paramNames[i]
+      for t in [sc.keyTys[i] ?? -1, sc.paramTys[i] ?? -1] {
+        if t < 0 || allocEntryName(nm) || tyAt(t) is TyFunc { continue }
+        if tyAt(t) is TyMap && !handsFn { continue }
+        defaultOpenHoles(t, 8, true)
       }
       i = i + 1
     }
