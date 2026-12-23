@@ -289,11 +289,13 @@ list. Six neighbours are decided elsewhere:
 - A joined source (`RListJoin`) is delivered at the join's rep first, except records that
   `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
 - A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
-  only where the plan names none, until `convArm` picks every member.
+  only where the plan names none or names another member than the one the value is converted to,
+  until `convArm` picks every member.
 - The checker records one conversion per list node, which every instance of a generic shares. In an
   instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
-  (`listIntoRep`) and uses the record only where the builder names no destination. The record goes
-  when it is made per instance.
+  (`listIntoRep`) and uses the record only where the builder names no destination. Whether the list is
+  copied or viewed is still read per node (`compiler/ir_deliver.vl:listCopyOp`). Both go when the
+  record is made per instance.
 - A value `if` takes its row from the legacy join plan (`compiler/emit_plan_if_join.vl:ifRefJoinOf`),
   and from its rep only where the two differ (`ifRefJoinAtRep`), until the join opens at its rep alone.
 
