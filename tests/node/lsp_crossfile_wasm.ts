@@ -1,5 +1,5 @@
 // LSP-on-wasm step 3-C Stage 1: cross-file imported-source resolution off the
-// SELF-HOSTED checker. `wasmChecker.importedNameSources` drives the seed's
+// SELF-HOSTED checker. `wasmChecker.exportNamed` drives the seed's
 // import/export pass so go-to-definition and doc-xref on an imported name jump
 // to the EXPORTING sibling's declaration . These tests load the real seed
 // (`build/vl-compiler.wasm`); absent (fresh clone, no `refresh-compiler.sh` yet)
@@ -26,8 +26,7 @@ const read = (key: string) => (key.endsWith("util.vl") ? util : undefined);
 
 test("wasm-crossfile: an imported name resolves to the sibling's export decl", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const sources = await checker.importedNameSources(entry, "/proj/main.vl", read);
-  const src = sources.add;
+  const src = await checker.exportNamed("/proj/util.vl", "add", read);
   if (src === undefined) throw new Error("expected `add` to resolve cross-file");
   if (!src.key.endsWith("util.vl")) {
     throw new Error(`expected the util.vl key, got ${JSON.stringify(src.key)}`);
@@ -41,11 +40,10 @@ test("wasm-crossfile: an imported name resolves to the sibling's export decl", {
 
 test("wasm-crossfile: a name the sibling does not export is absent", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  // `sub` is not exported by `util`, so the import is unresolvable and omitted.
-  const missing = 'import { sub } from "./util"\nprint(sub(1, 2))\n';
-  const sources = await checker.importedNameSources(missing, "/proj/main.vl", read);
-  if (sources.sub !== undefined) {
-    throw new Error(`expected no entry for the non-exported name, got ${JSON.stringify(sources.sub)}`);
+  // `sub` is not exported by `util`, so an import of it is unresolvable.
+  const sub = await checker.exportNamed("/proj/util.vl", "sub", read);
+  if (sub !== undefined) {
+    throw new Error(`expected no entry for the non-exported name, got ${JSON.stringify(sub)}`);
   }
 });
 
@@ -68,13 +66,7 @@ test("wasm-crossfile: a std import resolves to the embedded module's export decl
   const checker = loadWasmChecker(SEED, log)!;
   // The server reads std through `withStd` (no workspace std dir here → the
   // embedded map). `expect` is a std:test export.
-  const stdEntry = 'import { expect } from "std:test"\nexpect(1)\n';
-  const sources = await checker.importedNameSources(
-    stdEntry,
-    "/proj/main.vl",
-    withStd(() => undefined),
-  );
-  const src = sources.expect;
+  const src = await checker.exportNamed("std:test", "expect", withStd(() => undefined));
   if (src === undefined) throw new Error("expected `expect` to resolve into std:test");
   if (src.key !== "std:test") {
     throw new Error(`expected key std:test, got ${JSON.stringify(src.key)}`);

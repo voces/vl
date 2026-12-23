@@ -525,7 +525,17 @@ when all of these hold:
   not create, calls no host function (so does not print), and calls no function value;
 - every binding the initialiser needs is initialised at the new place, a binding moved by this
   rule included;
-- nothing between the two places writes the binding or a `let` the initialiser reads.
+- no statement from the one holding the run point down to the declaration may change what the
+  declaration depends on:
+  - the binding itself, or a `let` or parameter the initialiser reads;
+  - any list, map or object which that statement did not create, where the initialiser uses one it did
+    not create itself;
+  - any memory, where the initialiser reads memory, as a load from a byte buffer does
+    ([std.md STD3.3](std.md#std3-3)).
+
+A call of a function value counts as an effect and as changing all of these, unless the function it runs
+is known: one bound to a name that is never assigned again, or one handed to a built-in method such as
+`map`.
 
 Inside a function body the same rule moves a local declaration that a local function reads
 ([S9.1](#s9-1)), within that body. Moved declarations run in the order their initialisers need,
@@ -551,12 +561,32 @@ const n = four()
 print(k) // prints start, 4
 ```
 
-> Why: Initializers are reordered at compile time wherever that preserves behaviour, for globals
-> and for locals. Moving only what the source order
-> refuses keeps every accepted program's order its text,
-> and accepts the program its author evidently meant; an initialiser with no effect has no
-> observable time, so running it early changes no output. Moving a write's target would change
-> the value the program prints, so a write stays refused.
+```vl
+const xs = [1, 2, 3]
+function f(): i32 { return n }
+print(f()) // refused: `n` may be read before its initializer runs
+xs.pop()
+const n = xs.length
+```
+
+```vl
+const base = 4
+const seen: i32[] = []
+function f(): i32 { return n }
+print(f()) // prints 8
+seen.push(1)
+const n = base * 2 // reads only a number, so it moves past the push
+```
+
+> Why: An initialiser with no effect has no observable time, so running it early accepts the program
+> its author evidently meant, and moving only what the source order refuses keeps every accepted
+> program's order its text. A move stops wherever something between might change what the initialiser
+> reads: two names may hold the same list, so a write through one may change what the other reads.
+
+> Status: partial: some programs this rule allows are refused, because the compiler does not see that the
+> statement created the list, map or object it changes: one that a nested or recursive function fills, one
+> returned by a function that also reads another, or one that holds others from outside, unless it is
+> written only through the `const` it was made in.
 
 ## <a id="s4"></a>S4. `if`
 
