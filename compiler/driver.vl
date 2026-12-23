@@ -111,7 +111,6 @@ import {
   declNameTok,
   declNameTokOf,
   dgCodeOf,
-  dgLosslessReset,
   dgSpanEndTok,
   extDeclLink,
   extDeclMod,
@@ -171,13 +170,15 @@ import {
   paramDefaultTablesReset,
   parseFlagsMerge,
   parseFlagsTake,
+  parsePadLens,
+  parsePadsCut,
+  parsePadsHold,
   patReset,
-  recDupField,
   setCallSiteLoc,
   setDeclGpBase,
   setMatchPatValueName,
   shapeInferRows,
-  shapeRowTy,
+  shapeTyAt,
   synReset,
   tokCol,
   tokKind,
@@ -185,18 +186,17 @@ import {
   tokStart,
   tokStreamLen,
   tokText,
-  tplHole,
   tplHomeBad,
   tplHomeFn,
   tplNonHomeDecl,
   tplNonHomeTy,
   tplRenderNamesSet,
-  tsKidCount,
-  tsKidStart,
-  tsKids,
-  tsKind,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
   tsReset,
-  tsText,
+  tsSetText,
+  tsTextAt,
   tsToName,
   typeofOpOfName,
   udTsRootAt,
@@ -584,10 +584,7 @@ export function vcSource(): string {
 // token is loaded and returns straight after, so its findings are always a prefix —
 // which is what lets `diagStage` call them `import` rather than `parse`.
 let modResolveDiagN = 0
-// Clears the index-keyed `P.diags` side tables — the tokenless-diag position table in
-// `tok_load.vl` and the parser's lossless column — in one home for the seven entry
-// points that must stay in lockstep. A stale lossless entry claims a different program's
-// diagnostic is lossless, the direction that wrongly lets the checker proceed.
+// Clears the tokenless-diag position table, keyed by `P.diags` index.
 function vcDgReset() {
   vcDgIdx = []
   vcDgLine = []
@@ -596,7 +593,6 @@ function vcDgReset() {
   vcDgMod = []
   vcLoadMod = 0
   modResolveDiagN = 0
-  dgLosslessReset()
   return 0
 }
 
@@ -1046,8 +1042,7 @@ let vcEpEpoch = -1
 let vcEpNodeN = 0
 let vcEpTokN = 0
 let vcEpDeclN = 0
-let vcEpTplN = 0
-let vcEpDupN = 0
+let vcEpPads: i32[] = []
 let vcEpRefs = -1
 
 // Releases the bank. Every entry token load takes it, since that load is what precedes a
@@ -1070,8 +1065,7 @@ function vcEpBank(src: string, root: i32): i32 {
   vcEpNodeN = P.nodes.length
   vcEpTokN = nodeToks.length
   vcEpDeclN = declNameTok.length
-  vcEpTplN = tplHole.length
-  vcEpDupN = recDupField.length
+  vcEpPads = parsePadLens()
   return 0
 }
 
@@ -1086,16 +1080,14 @@ function vcEpReplay(src: string): i32 {
   }
   if vcEpSrc != src { return -1 }
   if P.nodes.length < vcEpNodeN || nodeToks.length < vcEpTokN { return -1 }
-  if declNameTok.length < vcEpDeclN || tplHole.length < vcEpTplN { return -1 }
-  if recDupField.length < vcEpDupN { return -1 }
+  if declNameTok.length < vcEpDeclN || !parsePadsHold(vcEpPads) { return -1 }
   if vcEpPointsPast(vcEpNodeN) { return -1 }
   canonRestoreSpellings()
   while P.nodes.length > vcEpNodeN { P.nodes.pop() }
   sidNodeTruncate(vcEpNodeN)
   while nodeToks.length > vcEpTokN { nodeToks.pop() }
   while declNameTok.length > vcEpDeclN { declNameTok.pop() }
-  while tplHole.length > vcEpTplN { tplHole.pop() }
-  while recDupField.length > vcEpDupN { recDupField.pop() }
+  parsePadsCut(vcEpPads)
   return vcEpRoot
 }
 
@@ -1310,9 +1302,7 @@ function parseStateReset(): i32 {
   tsReset()
   declNameTok = []
   patReset()
-  tplHole = []
   tplRenderNamesSet("", "")
-  recDupField = []
   callRestPacked = []
   callNeverReset()
   vcDgReset()
@@ -1947,25 +1937,7 @@ export function formatSrc(): i32 {
     if parsed.fmtFixed > 0 { return -1 }
     return vcFmtOut.length
   }
-  P.toks = []
-  P.nodes = []
-  sidReset()
-  externReset()
-  getDeclReset()
-  sidKeyedTablesReset()
-  P.diags = []
-  P.pos = 0
-  nodeToks = []
-  synReset()
-  tsReset()
-  declNameTok = []
-  patReset()
-  tplHole = []
-  tplRenderNamesSet("", "")
-  recDupField = []
-  callRestPacked = []
-  callNeverReset()
-  vcDgReset()
+  parseStateReset()
   vcLoadToks(vcFmtOut)
   if P.diags.length == 0 { parseProgram() }
   if P.diags.length > 0 { return -2 }
@@ -6447,28 +6419,26 @@ function modOvHeadOfTs(
   depth: i32,
 ): string {
   if root < 0 || depth <= 0 { return "any" }
-  const k = tsKind[root]
+  const k = tsKindAt(root)
   if k == TS_ARR { return "arr" }
   if k == TS_MAP { return "map" }
   if k == TS_FUNC { return "fn" }
   if k == TS_LITSTR { return "str" }
   if k == TS_LITNUM { return "num" }
-  if k == TS_PAREN && tsKidCount[root] == 1 {
-    return modOvHeadOfTs(tsKids[tsKidStart[root]], tps, tyDecls, depth - 1)
+  if k == TS_PAREN && tsKidN(root) == 1 {
+    return modOvHeadOfTs(tsKidAt(root, 0), tps, tyDecls, depth - 1)
   }
   if k == TS_UNION {
     const hs: string[] = []
     let i = 0
-    while i < tsKidCount[root] {
-      hs.push(
-        modOvHeadOfTs(tsKids[tsKidStart[root] + i], tps, tyDecls, depth - 1),
-      )
+    while i < tsKidN(root) {
+      hs.push(modOvHeadOfTs(tsKidAt(root, i), tps, tyDecls, depth - 1))
       i = i + 1
     }
     return ovHeadJoin(hs)
   }
   if k != TS_NAME && k != TS_APP { return "any" }
-  const t = tsText[root]
+  const t = tsTextAt(root)
   if t == "Map" { return "map" }
   if t == "Set" { return "set" }
   if k == TS_NAME {
@@ -6569,7 +6539,7 @@ function modTplSelfTy(fd: FuncDecl): string {
   if p0 is Param {
     if p0.parName != "self" || p0.parType < 0 || p0.parRest != 0 { return "" }
     const ts = annTsOf(p0.parType)
-    if ts >= 0 && tsKind[ts] == TS_NAME { return tsText[ts] }
+    if ts >= 0 && tsKindAt(ts) == TS_NAME { return tsTextAt(ts) }
   }
   return ""
 }
@@ -6890,13 +6860,13 @@ function modRecFields(d: i32, ts: i32, names: string[], tys: i32[]): boolean {
     }
     return true
   }
-  if ts < 0 || tsKind[ts] != TS_OBJ { return false }
+  if ts < 0 || tsKindAt(ts) != TS_OBJ { return false }
   let k = 0
-  while k < tsKidCount[ts] {
-    const fk = tsKids[tsKidStart[ts] + k]
-    if tsKind[fk] != TS_FIELD || tsKidCount[fk] != 1 { return false }
-    names.push(tsText[fk])
-    tys.push(tsKids[tsKidStart[fk]])
+  while k < tsKidN(ts) {
+    const fk = tsKidAt(ts, k)
+    if tsKindAt(fk) != TS_FIELD || tsKidN(fk) != 1 { return false }
+    names.push(tsTextAt(fk))
+    tys.push(tsKidAt(fk, 0))
     k = k + 1
   }
   return true
@@ -6908,10 +6878,10 @@ function modTsResolved(ts: i32, tyDecls: {[string]: i32}, depth: i32): i32 {
   let t = ts
   let n = 0
   while t >= 0 && n < depth {
-    if tsKind[t] == TS_PAREN && tsKidCount[t] == 1 {
-      t = tsKids[tsKidStart[t]]
-    } else if tsKind[t] == TS_NAME {
-      const d = tyDecls[tsText[t]] ?? -1
+    if tsKindAt(t) == TS_PAREN && tsKidN(t) == 1 {
+      t = tsKidAt(t, 0)
+    } else if tsKindAt(t) == TS_NAME {
+      const d = tyDecls[tsTextAt(t)] ?? -1
       if d < 0 { return t }
       const dn = nodeAt(d)
       if !(dn is UnionDecl) { return t }
@@ -6927,8 +6897,8 @@ function modTsResolved(ts: i32, tyDecls: {[string]: i32}, depth: i32): i32 {
 
 // The record declaration name spelling `ts` resolves to, or -1.
 function modTsRecDecl(ts: i32, tyDecls: {[string]: i32}): i32 {
-  if ts < 0 || tsKind[ts] != TS_NAME { return -1 }
-  const d = tyDecls[tsText[ts]] ?? -1
+  if ts < 0 || tsKindAt(ts) != TS_NAME { return -1 }
+  const d = tyDecls[tsTextAt(ts)] ?? -1
   if d < 0 || !(nodeAt(d) is TypeDecl) { return -1 }
   return d
 }
@@ -6948,8 +6918,8 @@ function modTsSameShape(
   if a < 0 || b < 0 { return false }
   const da = modTsRecDecl(a, tyDecls)
   const db = modTsRecDecl(b, tyDecls)
-  const aRec = da >= 0 || tsKind[a] == TS_OBJ
-  const bRec = db >= 0 || tsKind[b] == TS_OBJ
+  const aRec = da >= 0 || tsKindAt(a) == TS_OBJ
+  const bRec = db >= 0 || tsKindAt(b) == TS_OBJ
   if aRec || bRec {
     if !aRec || !bRec { return false }
     if da >= 0 && da == db { return true }
@@ -6962,12 +6932,12 @@ function modTsSameShape(
     }
     return modFieldsSameShape(an, at, bn, bt, tyDecls, depth)
   }
-  if tsKind[a] != tsKind[b] || tsKidCount[a] != tsKidCount[b] { return false }
-  if tsKind[a] != TS_FUNC && tsText[a] != tsText[b] { return false }
+  if tsKindAt(a) != tsKindAt(b) || tsKidN(a) != tsKidN(b) { return false }
+  if tsKindAt(a) != TS_FUNC && tsTextAt(a) != tsTextAt(b) { return false }
   let k = 0
-  while k < tsKidCount[a] {
-    const ka = tsKids[tsKidStart[a] + k]
-    const kb = tsKids[tsKidStart[b] + k]
+  while k < tsKidN(a) {
+    const ka = tsKidAt(a, k)
+    const kb = tsKidAt(b, k)
     if !modTsSameShape(ka, kb, tyDecls, depth - 1) { return false }
     k = k + 1
   }
@@ -7138,20 +7108,19 @@ function modTypeRenamed(tn: string): string {
 // var or block-local binding is left alone for that scope's extent (`modShadow`).
 function modRwTsName(root: i32): i32 {
   if root < 0 { return 0 }
-  const k = tsKind[root]
+  const k = tsKindAt(root)
   // A `typeof` operand is a value read, renamed as one where the annotation stands.
-  if k == TS_TYPEOF { return modRwExpr(typeofOpOfName(tsText[root])) }
+  if k == TS_TYPEOF { return modRwExpr(typeofOpOfName(tsTextAt(root))) }
   if k == TS_NAME || k == TS_APP || k == TS_MAP {
-    const seg = tsText[root]
+    const seg = tsTextAt(root)
     if seg.length > 0 && !strListHas(modTyShadow, seg) {
-      tsText[root] = modTyRenamedSeg(seg)
+      tsSetText(root, modTyRenamedSeg(seg))
     }
   }
-  const start = tsKidStart[root]
-  const cnt = tsKidCount[root]
+  const cnt = tsKidN(root)
   let i = 0
   while i < cnt {
-    modRwTsName(tsKids[start + i])
+    modRwTsName(tsKidAt(root, i))
     i = i + 1
   }
   return 0
@@ -7243,7 +7212,7 @@ function modRwFunc(ix: i32): i32 {
 }
 // Adds the `infer` names pattern `pat` binds to the type names this rewrite leaves alone.
 function modTyShadowInfer(pat: i32): i32 {
-  for r in shapeInferRows(pat) { modTyShadow.push(shapeRowTy[r]) }
+  for r in shapeInferRows(pat) { modTyShadow.push(shapeTyAt(r)) }
   return 0
 }
 // Push arm `k`'s payload-binding names onto the merge's shadow set (the caller trims). Reads them
@@ -7444,8 +7413,8 @@ function modRwMatchPat(ix: i32): i32 {
   let valName = ""
   if n is IsExpr {
     const root = annTsOf(ix)
-    if root >= 0 && tsKind[root] == TS_NAME {
-      valName = modRenamed(tsText[root])
+    if root >= 0 && tsKindAt(root) == TS_NAME {
+      valName = modRenamed(tsTextAt(root))
     }
   }
   modRwIsType(ix)
