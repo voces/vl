@@ -11982,7 +11982,7 @@ function printVal(b: i32[], v: Opnd, at: i32, flush: i32, ix: i32) {
   if n is RAtom {
     let texts = litAtomWidenTexts(at, ibFnIx)
     if texts.length == 0 { texts = nulLitAtomTexts(at, ibFnIx) }
-    if texts.length == 0 && v is OVar {
+    if texts.length == 0 && v is OVar && v.ov < ib.irVars.length {
       texts = nulLitMemberTexts(ib.irVars[v.ov].vTy)
     }
     const op: DAtomStr = { dsTexts: texts, dsNul: false }
@@ -12011,7 +12011,10 @@ function printVal(b: i32[], v: Opnd, at: i32, flush: i32, ix: i32) {
   // A boolean read at an i32 rep (a hole instance's parameter) prints as the boolean it is.
   const k = printKindOf(r)
   if k < 0 || callHeldApart(at, k) { return skip("print operand rep") }
-  if k == nullValKind() && v is OVar && ib.irVars[v.ov].vKind == "temp" {
+  if k == nullValKind()
+    && v is OVar
+    && v.ov < ib.irVars.length
+    && ib.irVars[v.ov].vKind == "temp" {
     irBNode(b, { dpV: v }, -1, ibNoValue, ix)
   }
   const isBool = k == 0 && exprIsBool(at, ibFnIx)
@@ -13928,7 +13931,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   // A hole's map read `l ?? d` into a box is joined at the box: the shared node is typed at its hole.
   if ibMiss == "" && dst >= 0 && heldAsBox(dst) {
     const hu = unwrapParen(ix)
-    const hn = nodeAt(hu)
+    const hn = if hu >= 0 { nodeAt(hu) } else { null }
     if (
       hn is BinExpr
       && hn.binOp == "??"
@@ -16203,6 +16206,17 @@ function coalInto(b: i32[], n: BinExpr, ix: i32, rep: i32, ty: i32): Opnd {
   return coalArms(b, n, ix, rep, ty, l, c, again, null)
 }
 
+// Node `ix`, whose value variable `v` already holds, delivered at rep `rep` typed `ty`.
+function heldInto(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
+  if ibArmRecvVar >= 0 || !(v is OVar) { return irBMiss("coalesce box nested") }
+  ibArmRecvIx = ix
+  ibArmRecvVar = v.ov
+  const o = deliver(b, ix, rep, ty)
+  ibArmRecvIx = -1
+  ibArmRecvVar = -1
+  return o
+}
+
 // `coalNative`'s join at result rep `rep` typed `ty`, past operand `l`'s null test `c`: the
 // default delivered in the null arm, `l` past its null in the other (read `again` where named), or
 // where `en` is a map's entry its value.
@@ -16260,7 +16274,12 @@ function coalArms(
   const nd = if dec { readNonNull(pb, ds, ix) } else { ds }
   if ibMiss != "" { return nd }
   // Converted as the operand's value: a box plan is the operand's (`boxTempIn` at its node).
-  const x0 = if irBOpRep(nd) != rep { irConvert(pb, nd, rep, ty, n.binLeft) } else { nd }
+  const apart = en == null
+    && heldAsBox(irBOpRep(nd))
+    && heldAsBox(rep)
+    && irBOpRep(nd) != rep
+    && !boxRetag(irBOpRep(nd), rep)
+  const x0 = if apart { heldInto(pb, l, unwrapParen(n.binLeft), rep, ty) } else if irBOpRep(nd) != rep { irConvert(pb, nd, rep, ty, n.binLeft) } else { nd }
   if ibMiss != "" { return x0 }
   // A value that fits a nullable result as it stands is written at it.
   const xr = irBOpRep(x0)
@@ -16885,7 +16904,7 @@ function mapEntryTy(en: MapEntry, ix: i32, vr: i32, want: i32): i32 {
   let open = -1
   for t in [
     nonNullTy(heldTy(exprTyOf(ix))),
-    if m is OVar { heldTy(tyMapValOf(ib.irVars[m.ov].vTy)) } else { -1 },
+    if m is OVar && m.ov < ib.irVars.length { heldTy(tyMapValOf(ib.irVars[m.ov].vTy)) } else { -1 },
     if en.enShape >= 0 { mvValTyIxAt(en.enShape) } else { -1 },
     want,
   ] {
@@ -17005,18 +17024,11 @@ function mapRecvKeyHeldOf(
     irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos),
   )
   if ibMiss != "" { return null }
-  // The held local is read below a key that holds a valued `if`, by the one lead rule.
-  if spilled {
-    const held: Opnd[] = [loc0]
-    if !stageLeadBelow(b, recvAt, at, held, recvIx) { return null }
-    return { mkLoc: held[0], mkKey: k, mkHeld: loc0 }
-  }
-  // A key that assigns the receiver's local has the receiver read before it: staged below the
-  // key's statements by the one lead rule.
-  // A held receiver is copied into a fresh local there instead, since the entry read reads it again.
-  const lead: Opnd[] = [loc0]
-  if mapRecvReassigned(b, at, loc0) {
-    if hold && loc0 is OVar && loc0.ov >= 0 {
+  // The receiver is read below a key that holds a valued `if` or assigns the receiver's local, by
+  // the one lead rule. Where the key assigns it, a held receiver is copied into a fresh local there,
+  // since the entry read reads it again.
+  if !spilled && hold && mapRecvReassigned(b, at, loc0) {
+    if loc0 is OVar && loc0.ov >= 0 {
       const one: i32[] = []
       const lv = mapHold(one, loc0, recvIx)
       if ibMiss != "" { return null }
@@ -17032,16 +17044,16 @@ function mapRecvKeyHeldOf(
       }
       return { mkLoc: kept[0], mkKey: k, mkHeld: ovOf(lv) }
     }
-    if !stageLeadBelow(b, recvAt, at, lead, recvIx) { return null }
   }
-  const loc = lead[0]
-  return { mkLoc: loc, mkKey: k, mkHeld: loc }
+  const lead: Opnd[] = [loc0]
+  if !stageLeadBelow(b, recvAt, at, lead, recvIx) { return null }
+  return { mkLoc: lead[0], mkKey: k, mkHeld: loc0 }
 }
 
 // Map `v`, read at `recvIx`, held in a fresh local declared at its slot's shape: at the first of
 // `v`'s own type and its map at its slot's value type and at its rep's that names that shape.
 function mapHold(b: i32[], v: OVar, recvIx: i32): i32 {
-  const t = ib.irVars[v.ov].vTy
+  const t = if v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
   const r = irBOpRep(v)
   const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
   const vt = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
