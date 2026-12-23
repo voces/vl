@@ -29,6 +29,7 @@ import {
   StrLit,
   Unary,
   addNode,
+  adoptNodeTok,
   arenaSetNode,
   declHasExportKw,
   i32ToStr,
@@ -40,7 +41,6 @@ import {
   mkTypeRef,
   mkUnary,
   nodeAt,
-  nodeToks,
   setAnnTs,
   tailPushBlockTail,
   tailPushIfArms,
@@ -108,6 +108,7 @@ import {
   cexNamesNone,
   cexPosNone,
   cexRetypeLeaf,
+  cexRootShape,
   cexShapeNotTree,
   cexShown,
   cexWidePushOperands,
@@ -133,6 +134,7 @@ import {
   letDeclIsUnannotNumLit,
   litTreeOps,
   numLitAnnotNote,
+  numLitOwnTy,
   numLitPrimTy,
   numLitText,
   numLitValuesFit,
@@ -142,10 +144,20 @@ import {
 import { pinRefDrop, pinRefuse } from "./check_pin_refusals"
 import { parenPeelIx } from "./check_places"
 import { rcwModOf, rcwWhere } from "./check_record_writes"
-import { identDepthOf, identIntrShadowed } from "./check_scopes"
-import { symEnabled, symOccTy } from "./check_state"
+import {
+  identConstDeclOf,
+  identDepthOf,
+  identIntrShadowed,
+} from "./check_scopes"
+import { symEnabled } from "./check_state"
 import { demangleName, isIdentCharAt } from "./check_suggest"
-import { symDeclScope, symPendNode, symUse, symUseDecl } from "./check_sym_occ"
+import {
+  symModuleDecl,
+  symOccs,
+  symPendCount,
+  symUse,
+  symUseDecl,
+} from "./check_sym_occ"
 import { flattenVariantsInto, nonNullTy, primNameOf } from "./tyquery"
 import {
   TY_F32,
@@ -316,6 +328,12 @@ export let lbiCoalUnsafe: boolean[] = []
 let lbiLitNode: i32[] = []
 
 export let lbiModLit: {[string]: i32} = Map()
+// The root of the constant tree each un-annotated module `const` holds whose value waits for its
+// read's width, by name.
+export let lbiModTree: {[string]: i32} = Map()
+// By `lbiNameKey`, whether a `const` of such a name holds a kept tree (`lbiKeptTreeDecl`): the filter
+// ahead of a lookup.
+let lbiKeptKey: boolean[] = []
 // Every read of a candidate, and the type it widens to where it stands when it is delivered whole
 // to a scalar destination or met whole by a scalar operand (-1 otherwise).
 export let lbiReadNode: i32[] = []
@@ -388,6 +406,7 @@ export function lbiArenaReset() {
   cexFolded = Map()
   cexFoldedText = Map()
   cexTreeValue = Map()
+  cexWideFold = Map()
   zeroDivisorNodes = Map()
   cexFoldedShift = Map()
   cexF32Lex = Map()
@@ -395,6 +414,7 @@ export function lbiArenaReset() {
   cexNotTree = Map()
   shruCarrier32 = Map()
   cexKeptRoot = Map()
+  lbiKeptKey = []
   lbiKeptPlain = Map()
   return 0
 }
@@ -541,6 +561,18 @@ export function lbiInitLit(init: i32): i32 {
   return -1
 }
 
+// The root of the constant tree `init` of a module `const` whose value waits for its read's width,
+// or -1. No scope exists yet, so a name is read as the module `const` it names.
+export function lbiInitTree(init: i32): i32 {
+  const p = parenPeelIx(init)
+  if p < 0 || !cexRootShape(p) { return -1 }
+  cexModScan = true
+  const kept = (cexTreeShape(p, 0) == 1 || (cexKeptRoot[p] ?? false))
+    && cexEvalAt(p, 0).cxNo
+  cexModScan = false
+  return if kept { p } else { -1 }
+}
+
 // The literal candidate `c` holds, or -1.
 export function lbiLitOf(c: i32): i32 {
   if c < 0 || c >= lbiLitNode.length { return -1 }
@@ -579,6 +611,8 @@ export let zeroDivisorNodes: {[i32]: i32} = Map()
 export const ZERO_DIV_CLOSED = -2
 // The literals holding an operator tree's value (`cexIsTree`), a read's copy included.
 let cexTreeValue: {[i32]: boolean} = Map()
+// The literals a fold wrote for a tree with an integer leaf `i32` does not hold (`cexLeafWide`).
+let cexWideFold: {[i32]: boolean} = Map()
 // A shift a folded tree held and the constant count it shifted by: the largest, or a negative one.
 export type CexShift = { op: string, lex: string, neg: boolean }
 // Each rewritten root's shift, judged against the width its delivery gives it (spec E6.2).
@@ -1695,6 +1729,35 @@ export function lbiKeptDeclUnread(decl: i32): boolean {
   return lbiKeptTreeDecl(decl) >= 0 && !(lbiKeptPlain[decl] ?? false)
 }
 
+// Files `decl`'s name once its initializer is checked, when it is a `const` holding a kept tree.
+export function lbiKeptNote(decl: i32) {
+  if cexKeptRoot.length == 0 || lbiKeptTreeDecl(decl) < 0 { return }
+  const d = nodeAt(decl)
+  if d is LetDecl { lbiKeptKeyAdd(d.letName) }
+}
+
+// Marks `name` in `lbiKeptKey`.
+export function lbiKeptKeyAdd(name: string) {
+  while lbiKeptKey.length < LBI_KEYS { lbiKeptKey.push(false) }
+  lbiKeptKey[lbiNameKey(name)] = true
+}
+
+// The tree a parameter default naming the module `const` `name` reads at the parameter's type, or -1.
+export function lbiDefaultTree(name: string): i32 {
+  const t = lbiModTree[name] ?? -1
+  return if t >= 0 && lbiLitTree(t) && litTreeOps(t) >= 0 { t } else { -1 }
+}
+
+// The kept tree the read `ix` of `name` stands for in a tree, or -1 (`cexNameLit`).
+function cexNameTree(ix: i32, name: string): i32 {
+  if lbiKeptKey.length == 0
+    || !lbiKeptKey[lbiNameKey(name)]
+    || lbiKeepName > 0 && cexWidthNow() == 0 {
+    return -1
+  }
+  return lbiKeptTreeDecl(identConstDeclOf(ix))
+}
+
 // The tree of `lbiKeptTreeOf` the declaration `decl` holds, read guards aside; else -1.
 function lbiKeptTreeDecl(decl: i32): i32 {
   if decl < 0 || decl >= P.nodes.length { return -1 }
@@ -1923,9 +1986,7 @@ export function joinTreeDistribute(ix: i32, memo: {[i32]: i32}): boolean {
   for l in leaves {
     // The tail's own record moves to a fresh slot, which the copy reads in the join's place.
     const moved = addNode(nodeAt(l))
-    if moved > 0 && moved < nodeToks.length && l < nodeToks.length {
-      nodeToks[moved] = nodeToks[l]
-    }
+    adoptNodeTok(moved, l)
     arenaSetNode(l, nodeAt(jtdCopy(ix, j, moved)))
     memo.delete(l)
     joinTreeDistribute(l, memo)
@@ -2070,9 +2131,7 @@ function jtdCopy(t: i32, from: i32, to: i32): i32 {
     const r = jtdCopy(e.binRight, from, to)
     out = mkBinary(e.binOp, l, r, e.pos)
   }
-  if out > 0 && out < nodeToks.length && t < nodeToks.length {
-    nodeToks[out] = nodeToks[t]
-  }
+  adoptNodeTok(out, t)
   return out
 }
 
@@ -2100,6 +2159,7 @@ function cexF32LexCopy(from: i32, to: i32) {
   const l32 = cexF32Lex[from] ?? ""
   if l32 != "" && to >= 0 { cexF32Lex[to] = l32 }
   if to >= 0 && (cexTreeValue[from] ?? false) { cexTreeValue[to] = true }
+  if to >= 0 && cexWideFold.has(from) { cexWideFold[to] = true }
 }
 
 // The value of the constant tree at `ix`, or `cxNo` when it is not one.
@@ -2264,8 +2324,9 @@ export function cexWrittenText(ix: i32): string {
 
 // The literal tree the read `ix` of the literal `const` `name` stands for, else -1 (E9.1).
 function cexNameLit(ix: i32, name: string): i32 {
-  if cexModScan { return lbiModLit[name] ?? -1 }
-  return lbiConstLitAt(ix, name)
+  if cexModScan { return lbiModLit[name] ?? lbiModTree[name] ?? -1 }
+  const lit = lbiConstLitAt(ix, name)
+  return if lit >= 0 { lit } else { cexNameTree(ix, name) }
 }
 
 // Whether the node at `ix` has a constant tree's shape, reading no digits: 1 it has, 0 it has not,
@@ -2299,7 +2360,8 @@ export function cexTreeShape(ix: i32, depth: i32): i32 {
 // Whether the read `ix` of `name` is a literal `const`'s. A name no literal binding in scope
 // carries is answered from its interned id before the full lookup.
 function cexNameIsLitConst(ix: i32, name: string): boolean {
-  if cexModScan { return lbiModLit.has(name) }
+  if cexModScan { return lbiModLit.has(name) || lbiModTree.has(name) }
+  if cexNameTree(ix, name) >= 0 { return true }
   if lbiBindName.length == 0 || !lbiNameSeen[lbiNameKey(name)] { return false }
   if lbiDefaultExpr.length == 0 || !(lbiDefaultExpr[ix] ?? false) {
     // The newest literal binding of the name is the one in scope; a `let` there is no constant.
@@ -2711,23 +2773,35 @@ export function argIsNullLit(ix: i32): boolean {
 export function lbiSymRead(ix: i32) {
   const nm = lbiInlinedName[ix] ?? ""
   if nm == "" { return 0 }
-  const o = symOccTy.length
-  const pend = symPendNode.length
-  if (lbiDefaultExpr[ix] ?? false) && symDeclScope.length > 0 {
+  const o = symOccs().length
+  const pend = symPendCount()
+  if lbiDefaultExpr[ix] ?? false {
     // A default's name is the module binding's, wherever the omitting call stands.
-    const d = symDeclScope[0][nm] ?? -1
+    const d = symModuleDecl(nm)
     if d >= 0 { symUseDecl(ix, -1, d) }
   } else {
     symUse(ix, nm, identTyOf(ix, nm))
   }
-  if symOccTy.length > o {
+  if symOccs().length > o {
     lbiOccIx.push(o)
     lbiOccNode.push(ix)
-  } else if symPendNode.length > pend {
+  } else if symPendCount() > pend {
     lbiOccIx.push(-1)
     lbiOccNode.push(ix)
   }
   return 0
+}
+
+// Whether the literal tree `ix`, or the tree a fold replaced by it, has an integer leaf `i32` does
+// not hold, which makes it `i64` (T2.3).
+export function cexLeafWide(ix: i32): boolean {
+  const p = parenPeelIx(ix)
+  if p < 0 { return false }
+  const e = nodeAt(p)
+  if e is BinExpr { return cexLeafWide(e.binLeft) || cexLeafWide(e.binRight) }
+  if e is Unary { return cexLeafWide(e.unArg) }
+  return numLitOwnTy(p) == TY_I64
+    || cexWideFold.length > 0 && cexWideFold.has(p)
 }
 
 // Rewrite the node `ix` into the literal of `v`, a negation over it when `v` is negative. The
@@ -2740,6 +2814,7 @@ export function cexRewrite(ix: i32, v: Cex) {
   const lex = cexLexeme(v)
   const lex32 = cexF32LexAt(ix, v)
   const tree = cexIsTree(ix)
+  const wide = cexLeafWide(ix)
   zeroDivisorsClose(ix)
   let lit = ix
   if v.cxNeg {
@@ -2754,6 +2829,7 @@ export function cexRewrite(ix: i32, v: Cex) {
   }
   if lex32 != "" { cexF32Lex[lit] = lex32 }
   if tree { cexTreeValue[lit] = true }
+  if wide { cexWideFold[lit] = true }
   cexFolded[ix] = true
   cexFoldedText[ix] = text
   if sh != null { cexFoldedShift[ix] = sh }
@@ -2834,6 +2910,12 @@ export function cexI64LexNote(ix: i32, w: Cex) {
   const p = parenPeelIx(ix)
   const neg = exprNegatedArg(p)
   cexI64Lex[if neg >= 0 { neg } else { p }] = cexI64Lexeme(w, neg >= 0)
+}
+
+// Whether the folded operand `ix` has a lexeme of its own beside an `i64` member (`cexI64LexNote`).
+export function cexI64Noted(ix: i32): boolean {
+  const lit = cexLitPeel(ix)
+  return lit >= 0 && cexI64Lex.has(lit)
 }
 
 // The lexeme kept for the folded literal `ix` at width `w`, or "": at `f32` its value in `f32`

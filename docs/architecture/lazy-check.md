@@ -14,12 +14,13 @@ dependency's function the program cannot reach is not reported).
 
 A dependency is a std module or a module under another root than the entry's
 (`compiler/driver.vl:modIsDep`, diagnostics.md D4.7). The driver leaves dependency functions out of
-the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies
-(`lazyStartSet`). It does neither when the program holds no dependency, when std is the
-entry, and for an editor host (`setLazyCheck`, whose completion reads every std declaration's
-checked facts). An error inside a dependency function the program does not reach is reported only where the dependency is
-checked whole, as when its own module is the entry. A module of the entry's own project is always
-read whole, and so is every module but std's on a host that stages no root.
+the parse (`compiler/driver.vl:lazyReach`), then prunes dependency function bodies (`lazyStartSet`).
+It does neither when the program holds no dependency or std is the entry. For an editor host, whose
+completion reads every imported std declaration's checked facts (`setLazyCheck`), it does so only to
+a module no import reaches. An error inside a dependency function the program does not reach is
+reported only where the dependency is checked whole, as when its own module is the entry. A module
+of the entry's own project is always read whole, and so is every module but std's on a host that
+stages no root.
 
 ## How it works
 
@@ -28,6 +29,10 @@ names they can reach a dependency by (`depSpelled`): each name imported from one
 re-exports (`modExportOrigin`), and each member, operator and index spelling
 (`compiler/dep_reach.vl:depSpelledIn`), which may pick a dependency's method, getter or overload
 with no import. Both steps below start from this one set.
+
+**A module only a home edge reaches** ([home-methods](home-methods.md)) has no name the project
+imports, so more of it is left out: `depNameDecls` lets the parse drop its types and bindings as it
+drops functions.
 
 **The parse.** `compiler/dep_reach.vl:depUnreached` walks the dependencies' top-level statements and
 drops each named function no reached statement spells. Every other statement stays, so everything
@@ -52,17 +57,16 @@ proof does not know makes the module whole, so it costs time and never an answer
 module is pruned either. A project module that a dependency imports is held to the same proof.
 
 **Near names.** A "did you mean" search is the one reader that asks for a name the program did not
-spell, and it notes itself (`compiler/check_types.vl:nearNamesNote`). When a check that reports
-errors ran one and the parse had dropped something, the driver compiles again with the dependencies
-whole (`DEP_RERUN`), so a diagnostic reads the same either way.
+spell, and it notes the name it looks for (`compiler/check_types.vl:nearNamesNote`). When a check that
+reports errors ran one that a dropped function's name could answer (within the search's edit budget,
+or the prefix a keyed name starts with), or a module was held out of the merge, the driver compiles
+again with the dependencies whole (`DEP_RERUN`), so a diagnostic reads the same either way.
 
 **The starting set.** `lazyStartSet` decides which parsed dependency statements stay unpruned before
 the check. Its roots are every dependency statement but a function, and each function whose stem
 (`rfStem`) is a spelled name. `reachFirstCompute` then reaches over the dependency statements alone,
 with the check's operator picks and layouts unknown (`rfPreCheckSet`: only a literal global is
-filed). The other modules' `ImportDecl`s stay in its list, which tells the reach the program is
-modular (it is not `single`), so an import-free dependency keeps only what is reached. Every
-dependency statement neither reached nor a root has its body pruned (`nodesPrune`).
+filed). Every dependency statement neither reached nor a root has its body pruned (`nodesPrune`).
 
 **The mask.** `compiler/symbols.vl:astPruned` is one entry per node of the arena at prune time: 1
 plus the function whose pruned body holds the node, `PRUNE_DECL` at a pruned declaration,
@@ -76,10 +80,11 @@ node minted later answers for the node it copies (`maskOrigin`, through `instTem
 its facts. Every table that maps a site to a declaration records through `siteDeclRecord`, which
 calls the checker's `compiler/lazy_check.vl:lazyDemandAt`. A kept site's reference to a pruned
 function unprunes its body (`nodeUnprune`), queues it, and replays every reference already recorded
-inside it, which may demand more. A site whose declaration the mask leaves at 0 can demand nothing
-and skips the call. Reading a top-level binding whose type comes from its uses ([statements.md
-S2.2](../spec/statements.md#s2-2)) demands every pruned body that writes or delivers it
-(`lazyWritersBuild`), so a declaration's type never depends on what the importer reaches.
+inside it, which may demand more. A site whose declaration
+the mask leaves at 0 can demand nothing and skips the call. Reading a top-level binding whose type
+comes from its uses ([statements.md S2.2](../spec/statements.md#s2-2)) demands every pruned body
+that writes or delivers it (`lazyWritersBuild`), so a declaration's type never depends on what the
+importer reaches.
 
 **The settling read and the drain.** Pass 2 skips a pruned declaration: a function's signature is
 resolved and its statement typed at it, and `lazySkipNote` records the skip. Reading the type of an
@@ -107,7 +112,7 @@ by them, so the driver reports the first such demand as an internal error. The b
   parse filter a fixed number of passes over the dependencies' tokens. The
   starting set walks the parsed dependency statements once.
 - In a dependency `depFixed` proves, a function nothing spells costs its lexing and nothing after it. A compile with a
-  near-name diagnostic pays its check twice.
+  near-name diagnostic a dropped function could answer pays its check twice.
 - Pruning fills the mask once and walks each pruned body once.
 - A demand walks the one body it unprunes, plus its recorded references.
 - `siteDeclRecord`, `declBodyPruned` and `liveNodeNext` answer a node outside every pruned body from
@@ -120,7 +125,7 @@ by them, so the driver reports the first such demand as an internal error. The b
   whole, from `dep_reach.vl:depFixed`), `lazyStartSet` (the starting set),
   `compiler/symbols.vl:nodesPrune`, `nodesHold` and `nodeUnprune` (the mask),
   `compiler/lazy_check.vl:lazyDemand` (demand).
-- **Readers:** `vcLoadToksMod` (the parse filter), `modCompileHome` (`DEP_RERUN`), `siteDeclRecord`
+- **Readers:** `vcLoadToksMod` (the parse filter), `modCompileNear` (`DEP_RERUN`), `siteDeclRecord`
   (the demand gate), `nodePruned`, `nodePrunedOwner`, `declBodyPruned`, `prunedDecls` (the checker's
   skips and the place sets), `liveNodeNext` (the elaboration's walks), `prunedKeptNames` (the build
   guard).

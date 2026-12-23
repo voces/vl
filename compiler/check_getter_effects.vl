@@ -3,6 +3,7 @@
 // prints, the type-parameter binding and erasure that walk uses, and the sole-reference
 // and value-use tables a narrowed read consults.
 // Does not import the checker.
+import { nodeLastTok } from "./fmt_util"
 import { methodWrites } from "./write_sites"
 import {
   HOME_SPECS,
@@ -76,7 +77,6 @@ import {
   mkIdent,
   nodeAt,
   nodeSpineChildren,
-  nodeToks,
   opDeclLabel,
   opDeclOpOf,
   tokCol,
@@ -86,7 +86,8 @@ import {
   tokText,
   ufcsExportedScopeIn,
   ufcsHomeAt,
-  ufcsHomeMissNote,
+  ufcsHomeUse,
+  ufcsHomeUsed,
   ufcsModOfNode,
   unwrapParen,
 } from "./ast"
@@ -552,30 +553,34 @@ export function hasHomeHead(recvTy: i32): boolean {
   return homeSpecOfHead(recvTy) != ""
 }
 
-// The home module a method `.name(…)` on `recvTy` is looked up in, as `homeModuleOf`; when the
-// receiver's home module is held out of this merge and exports `name`, the miss is noted so the
-// driver compiles again with it merged. Every reader that has the method's name asks this.
+// The home module a method `.name(…)` on `recvTy` is looked up in, as `homeModuleOf`. Every reader
+// that has the method's name asks this.
 export function homeModuleFor(recvTy: i32, name: string): i32 {
   const hm = homeModuleOf(recvTy)
   const spec = homeSpecOfHead(recvTy)
   // A named type's module comes first; a named list or string falls through to its home module
   // for a name its own module does not export (E11.4 steps 2 and 3).
-  if hm >= 0 && (spec == "" || ufcsExportedScopeIn(hm, name) != "") {
+  if spec == "" { return hm }
+  const k = strListIndexOf(HOME_SPECS, spec)
+  if hm >= 0 && hm != ufcsHomeAt(k) && ufcsExportedScopeIn(hm, name) != "" {
     return hm
   }
-  if spec == "" { return -1 }
-  const home = ufcsHomeAt(strListIndexOf(HOME_SPECS, spec))
-  if home >= 0 { return home }
+  if (ufcsHomeUsed & (1 << k)) == 0 { ufcsHomeUse(homeMaskOf(name) & (1 << k)) }
+  return ufcsHomeAt(k)
+}
+
+// Which home modules have a `self`-export `name`, or a number's intrinsic of that name: bit `k` for
+// `HOME_SPECS[k]`.
+export function homeMaskOf(name: string): i32 {
   stdRecvLoad()
-  let r = 0
-  while r < stdRecvName.length {
-    if stdRecvName[r] == name && stdRecvSpec[r] == spec {
-      ufcsHomeMissNote()
-      return -1
+  let out = 0
+  for nm, r in stdRecvName {
+    if nm == name {
+      const k = strListIndexOf(HOME_SPECS, stdRecvSpec[r])
+      if k >= 0 { out = out | (1 << k) }
     }
-    r = r + 1
   }
-  return -1
+  return out
 }
 
 // The numeric intrinsic a method `.name(…)` on `recvTy` reaches through the receiver's home module
@@ -590,13 +595,8 @@ export function homeIntrinsicOf(recvTy: i32, name: string): string {
   const spec = homeSpecOfHead(recvTy)
   const hm = homeModuleFor(recvTy, name)
   if hm < 0 || hm != ufcsHomeAt(strListIndexOf(HOME_SPECS, spec)) { return "" }
-  stdRecvLoad()
-  let r = 0
-  while r < stdRecvName.length {
-    if stdRecvName[r] == name && stdRecvSpec[r] == spec { return name }
-    r = r + 1
-  }
-  return ""
+  const listed = homeMaskOf(name) & (1 << strListIndexOf(HOME_SPECS, spec))
+  return if listed != 0 { name } else { "" }
 }
 
 // The note for a method `.name(…)` on `recvTy` whose home module exports `name` with no `self`
@@ -667,9 +667,8 @@ export function isBuiltinCallName(nm: string): boolean {
 // name, naming the binding and where it is declared; "" when the callee is not such a binding.
 export function builtinShadowMsg(calleeIx: i32, fnTy: i32) {
   // A literal `const` read is rewritten to its literal, so the name comes from the token.
-  if calleeIx < 0 || calleeIx >= nodeToks.length { return "" }
-  const ctk = nodeToks[calleeIx]
-  if ctk < 0 || ctk >= tokStreamLen() || tokKind(ctk) != "IDENT" { return "" }
+  const ctk = nodeLastTok(calleeIx)
+  if ctk < 0 || tokKind(ctk) != "IDENT" { return "" }
   const raw = tokText(ctk)
   const nm = demangleName(raw)
   const m = ufcsModOfNode(calleeIx)
