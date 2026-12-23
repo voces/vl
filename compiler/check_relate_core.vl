@@ -2119,7 +2119,7 @@ export function subtractEach(ty: i32, removed: i32[]) {
     while i < kept.length {
       let hit = false
       for d in drop {
-        if sameVariantTy(kept[i], d) { hit = true }
+        if tyTestIsMember(kept[i], d) { hit = true }
       }
       if !hit {
         kept[n] = kept[i]
@@ -2164,7 +2164,7 @@ export function subtractLeavesNothing(ty: i32, removed: i32): boolean {
   for v in vars {
     let hit = false
     for d in drop {
-      if sameVariantTy(v, d) { hit = true }
+      if tyTestIsMember(v, d) { hit = true }
     }
     if !hit { return false }
   }
@@ -5291,6 +5291,46 @@ export function tyReadViewMeet(obj: i32, chk: i32): i32 {
   return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
+// What a test of `dst` answers for a part of type `src` (a field, an element or a map value):
+// `tyFitKind` by the number types the part holds, since a number of another type fits only by a
+// conversion, and a number literal is tested at the member it lands on (T3.3).
+export function tyTestPartFit(src: i32, dst: i32): i32 {
+  const lists = listArmFitAcrossReps(src, dst) == 1 && assignable(src, dst)
+  const k = if lists { 1 } else { tyFitKind(src, dst) }
+  if k == 1 && !numsConvert(src, dst) { return TT_COVERED }
+  if k == 2 || k == 1 && tysShareValue(src, dst) { return TT_PARTLY }
+  for c in tyTestMembers(dst) {
+    if numLitByValueMember(src, c) >= 0 { return TT_PARTLY }
+  }
+  return TT_NONE
+}
+
+// Whether some member of `src` reaches members of `dst` only by converting a number it holds.
+function numsConvert(src: i32, dst: i32): boolean {
+  if src == dst { return false }
+  for m in tyTestMembers(src) {
+    let met = false
+    let kept = false
+    for c in tyTestMembers(dst) {
+      if !kept && assignable(m, c) {
+        met = true
+        kept = !numsApart(m, c)
+      }
+    }
+    if met && !kept { return true }
+  }
+  return false
+}
+
+// Whether `m`, assignable to or from `c`, is so only by converting its numbers: a list or map no
+// element of which both hold, or a record with such a field.
+function numsApart(m: i32, c: i32): boolean {
+  if tyAt(m) is TyObj { return tyTestMemberFit(m, c) != TT_COVERED }
+  const me = contentTyOf(m)
+  const ce = contentTyOf(c)
+  return if me >= 0 && ce >= 0 { me != ce && !tysShareValue(me, ce) } else { numericRepsApart(m, c) }
+}
+
 // Where record arm `m` sits in `is chk`'s arm set (is-width): covered when `m` is assignable to
 // `chk`, extra fields included; partly when each field of `chk` is one of `m`'s and some only
 // meets it, so a field test answers; else none. `tyTestMemberFit` caches it per pair.
@@ -5303,9 +5343,9 @@ export function isArmSetFit(chk: i32, m: i32): i32 {
   while i < ct.objFieldNames.length {
     const fm = objFieldType(mt, ct.objFieldNames[i])
     if fm < 0 { return TT_NONE }
-    const k = tyFitKind(fm, ct.objFieldTypes[i])
-    if k == 0 { return TT_NONE }
-    if k == 2 { all = false }
+    const k = tyTestPartFit(fm, ct.objFieldTypes[i])
+    if k == TT_NONE { return TT_NONE }
+    if k == TT_PARTLY { all = false }
     i = i + 1
   }
   if !all { return TT_PARTLY }
@@ -5407,7 +5447,8 @@ export function tyTestIsMember(m: i32, c: i32): boolean {
   const mt = tyAt(m)
   const ct = tyAt(c)
   if mt is TyVar { return ct is TyVar && ct.tvName == mt.tvName }
-  return m == c || sameVariantTy(m, c)
+  // Records assignable both ways may still hold a number the other's field has no member for.
+  return m == c || sameVariantTy(m, c) && isArmSetFit(c, m) != TT_PARTLY
 }
 
 // The members of `t`, a union or nullable flattened, `null` among them.
@@ -5998,6 +6039,12 @@ function tysShareValue(a: i32, b: i32): boolean {
 let tsvA: i32[] = []
 let tsvB: i32[] = []
 
+// The element type of list `t` or the value type of map `t`, else -1.
+function contentTyOf(t: i32): i32 {
+  const m = tyAt(t)
+  return if m is TyMap { tyValOf(m) } else { tyArrayElemIx(t) }
+}
+
 function tysShareValueGo(a: i32, b: i32): boolean {
   const ams: i32[] = []
   const bms: i32[] = []
@@ -6006,7 +6053,9 @@ function tysShareValueGo(a: i32, b: i32): boolean {
   for ma in ams {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
-        if assignable(ma, mb) || assignable(mb, ma) { return true }
+        if (assignable(ma, mb) || assignable(mb, ma)) && !numsApart(ma, mb) {
+          return true
+        }
         if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
           return true
         }
