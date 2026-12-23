@@ -14265,11 +14265,14 @@ function boxTempIn(
   // The value's own rep picks the arm where the plan names no tag, passes a box whose members `dst`
   // stores otherwise, or names another list member than the one the value is already held at.
   const asRep: DConv = { dcView: true, dcTexts: [], dcArm: -1 }
-  const apart = p.hbArm == "pass" && !convAlike(irBOpRep(bv), dst)
-    || listTagStray(op, irBOpRep(bv), dst)
-  const byRep = (opNamesNone(op) || apart)
+  const stray = listTagStray(op, irBOpRep(bv), dst)
+  const apart = stray || p.hbArm == "pass" && !convAlike(irBOpRep(bv), dst)
+  // A list of numbers named apart is of a literal type its rep does not name.
+  const byRep = (opNamesNone(op)
+    || apart && !(stray && op is DBox && op.dxArm == "atom"))
     && convOpTakes(asRep, irBOpRep(bv), dst)
-  if byRep && convSplits(irBOpRep(bv), dst, false, false) && !recMadeAt(ix) {
+  if stray && !byRep
+    || byRep && convSplits(irBOpRep(bv), dst, false, false) && !recMadeAt(ix) {
     return convertRefused(irBOpRep(bv), dst)
   }
   return irDeliver(b, bv, if byRep { asRep } else { op }, ix, dst, -1)
@@ -14282,18 +14285,22 @@ function recMadeAt(ix: i32): boolean {
   return n is ObjLit || n is Call && !recCallHeld(u, [])
 }
 
-// Whether box op `op` tags a list of rep `src`, itself a member of box `dst`, as another member. A
+// Whether box op `op` tags a list of rep `src` as a member of box `dst` that stores it otherwise. A
 // list of atoms carries the one tag of its kind, and a map's rep names no key type, so neither is.
 function listTagStray(op: DeliverOp, src: i32, dst: i32): boolean {
-  if !(op is DBox)
-    || op.dxArm != "ref"
-    || !(repNodeAt(src) is RList)
-    || repHoldsMap(src, [])
-    || !i32ListHas(eqUnionMembersRaw(dst), src) {
+  if !(op is DBox) || !(repNodeAt(src) is RList) || repHoldsMap(src, []) {
     return false
   }
+  const ms = eqUnionMembersRaw(dst)
+  if !i32ListHas(ms, src) {
+    for m in ms {
+      if convAlike(src, m) { return false }
+    }
+    return true
+  }
   const arm = unionArmOf(dst, src)
-  return arm != null && arm.uaTag != op.dxKind
+  const tag = if op.dxArm == "ref" { op.dxKind } else if op.dxArm == "atom" { scalarTagOfKind(op.dxKind) } else { -1 }
+  return arm != null && tag >= 0 && arm.uaTag != tag
 }
 
 // The null box of node `ix` at rep `dst`, after `read` for its effects.
