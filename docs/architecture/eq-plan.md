@@ -44,11 +44,14 @@ around it take its type (`tailParensSync`). A pair the relation refuses is repor
 message the same walk returns: the first number pair of two types and its path (`.f`, `[]`), with
 the `as` cast to write.
 
-**Record pairs.** Two records of different field sets share no value, so `eqApart` refuses them
-wherever no other member pair overlaps, naming the fields that differ (`recEqOddMsg`). Two nullable
-ones share only `null` and are refused too. Records of one field set whose field pairs overlap are
-admitted, and the pair's `$eq` tells their shapes apart: `{f: i32}` and `{f: i32 | null}` are never
-equal, and `({x: i32} | null) == ({x: f64} | null)` is true only when both are `null`.
+**Record pairs.** Two record types of different field sets are refused by choice (E3.1), though a
+narrower one may hold a wider record: `eqApart` refuses them wherever no other member pair overlaps,
+naming the fields that differ (`recEqOddMsg`), and two nullable ones, which share only `null`, too.
+An instance's types are its call's, not ones the text declares, so there only the two operands
+themselves are refused; a pair below them, in a list or a field, is admitted and compares `false`
+(`eqOddAt`). Records of one field set whose field pairs overlap are admitted, and the pair's `$eq`
+tells their shapes apart: `{f: i32}` and `{f: i32 | null}` are never equal, and `({x: i32} | null)
+== ({x: f64} | null)` is true only when both are `null`.
 
 **Same shape.** `tyShapeSame` compares two types as types: record fields by name, union members as a
 set, and a recursive pair met again inside itself as the same, so field order, member order, a
@@ -119,6 +122,11 @@ with its own model of the relation.
   string literal sets of one size (`{f: "a" | "b"}` beside `{f: "a" | "c"}`): the two are one rep on
   one heap. A record of the first number pair may be read at either type. Both gaps go when each
   shape has its own heap.
+- A brand is not part of a shape: `{f: Id}` with `type Id = new i32` equals `{f: i32}`.
+- A wider record delivered to a narrower type is copied where a second type spells the narrower one
+  with a nested record in another field order, and the copy has the narrower shape, so it equals a
+  record of that type. A map keyed by such a type takes a wider key at the wrong heap. Both go when
+  the twins share one layout.
 - `literal` mode covers all of the compare, so a named record declared at another shape than the
   field it meets also compares field by field when a literal holds it (`w == { o: b }`) or stands
   beside it in a list. It goes when the mode follows the written records alone.
