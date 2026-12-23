@@ -22,42 +22,57 @@ import {
   tyToStructStr,
   tyValOf,
 } from "./check_types"
-import {
-  elabCanonCyc,
-  elabCanonIds,
-  elabCanonMemo,
-  elabCanonN,
-  i32ToStr,
-} from "./ast"
+import { i32ToStr } from "./ast"
 import { i32ListHas } from "./listutil"
 
+// Each structure's canonical spelling to its id, the next id, and each type's spelling where it
+// does not depend on the walk's stack.
+let canonIds: {[string]: i32} = Map()
+let canonN = 0
+let canonMemo: {[i32]: string} = Map()
+
+// One spelling walk: the types on its stack, and whether the spelling being built met one of them,
+// so it is not memoized.
+type CanonWalk = { stack: i32[], cyc: boolean }
+
+export function checkCanonKeyStateReset() {
+  canonIds = Map()
+  canonN = 0
+  canonMemo = Map()
+  return 0
+}
+
 // Type `t`'s canonical spelling: an interned id for its structure, which two types of one
-// structure share; a type on the walk's stack `tys` spells structurally, as a cycle's back edge.
-export function elabCanonStr(t: i32, tys: i32[]): string {
-  if t < 0 || t >= T.tys.length || i32ListHas(tys, t) {
-    elabCanonCyc = true
+// structure share; a type inside itself spells structurally there, as a cycle's back edge.
+export function elabCanonStr(t: i32): string {
+  return canonStr(t, { stack: [], cyc: false })
+}
+
+function canonStr(t: i32, w: CanonWalk): string {
+  if t < 0 || t >= T.tys.length || i32ListHas(w.stack, t) {
+    w.cyc = true
     return tyToStructStr(t)
   }
-  const m = elabCanonMemo[t] ?? ""
+  const m = canonMemo[t] ?? ""
   if m != "" { return m }
-  const cyc0 = elabCanonCyc
-  elabCanonCyc = false
-  tys.push(t)
-  const row = elabCanonGo(t, tys)
-  tys.pop()
-  let id = elabCanonIds[row] ?? -1
+  const cyc0 = w.cyc
+  w.cyc = false
+  w.stack.push(t)
+  const row = canonGo(t, w)
+  w.stack.pop()
+  let id = canonIds[row] ?? -1
   if id < 0 {
-    id = elabCanonN
-    elabCanonN = elabCanonN + 1
-    elabCanonIds[row] = id
+    id = canonN
+    canonN = canonN + 1
+    canonIds[row] = id
   }
   const r = "c" + i32ToStr(id)
-  if !elabCanonCyc && !tyHasInferHole(t) { elabCanonMemo[t] = r }
-  elabCanonCyc = cyc0 || elabCanonCyc
+  if !w.cyc && !tyHasInferHole(t) { canonMemo[t] = r }
+  w.cyc = cyc0 || w.cyc
   return r
 }
 
-function elabCanonGo(t: i32, tys: i32[]): string {
+function canonGo(t: i32, w: CanonWalk): string {
   if t < 0 || t >= T.tys.length { return tyToStructStr(t) }
   const ty = tyAt(t)
   // A nominal type keys apart from its base (T10.2): its `is` verdicts differ, its rep does not.
@@ -66,7 +81,7 @@ function elabCanonGo(t: i32, tys: i32[]): string {
     TyUnion => {
       const ms: string[] = []
       for m in ty.uMembers {
-        const s = elabCanonStr(m, tys)
+        const s = canonStr(m, w)
         let j = ms.length
         ms.push(s)
         while j > 0 && ms[j - 1] > s {
@@ -86,16 +101,16 @@ function elabCanonGo(t: i32, tys: i32[]): string {
     }
     TyArray => {
       const ro = if ty.aRead != 0 { "readonly " } else { "" }
-      "(" + ro + elabCanonStr(tyElemOf(ty), tys) + ")[]"
+      "(" + ro + canonStr(tyElemOf(ty), w) + ")[]"
     }
-    TyNullable => "(" + elabCanonStr(ty.nInner, tys) + ")?"
+    TyNullable => "(" + canonStr(ty.nInner, w) + ")?"
     TyMap => {
       const kind = if ty.mSet != 0 { "set" } else { "map" }
       kind
         + "{"
-        + elabCanonStr(tyKeyOf(ty), tys)
+        + canonStr(tyKeyOf(ty), w)
         + ":"
-        + elabCanonStr(tyValOf(ty), tys)
+        + canonStr(tyValOf(ty), w)
         + "}"
     }
     TyObj => {
@@ -105,7 +120,7 @@ function elabCanonGo(t: i32, tys: i32[]): string {
         r = r
           + ty.objFieldNames[i]
           + ":"
-          + elabCanonStr(ty.objFieldTypes[i], tys)
+          + canonStr(ty.objFieldTypes[i], w)
           + ","
         i = i + 1
       }
@@ -113,10 +128,10 @@ function elabCanonGo(t: i32, tys: i32[]): string {
     }
     TyFunc => {
       let r = "fn("
-      for p in ty.fnParamTypes { r = r + elabCanonStr(p, tys) + "," }
-      r + ")=>" + elabCanonStr(ty.fnRet, tys)
+      for p in ty.fnParamTypes { r = r + canonStr(p, w) + "," }
+      r + ")=>" + canonStr(ty.fnRet, w)
     }
-    TyNeg => "!(" + elabCanonStr(ty.negTy, tys) + ")"
+    TyNeg => "!(" + canonStr(ty.negTy, w) + ")"
     TyPrim | TyErr | TyVar | TyLit => tyToStructStr(t)
   }
 }
