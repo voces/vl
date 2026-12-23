@@ -60,6 +60,10 @@ locals that strict ANF adds are a fuel and seed-size cost.
   does not; a kind missing there costs a local. A kind named there whose lowering does write between
   its operands, or a value no local holds (a typed `null`) under a reader that writes first, is an
   internal error at `compiler/ir_lower.vl:irLOrderFault`, on a program that is valid. Deleted by strict ANF.
+- **A valued `if`'s local is typed by its join, not its rep.** The checker can type a join of maps of
+  un-annotated functions looser than the maps it yields, so `compiler/ir_lower.vl:valuedIfOpen`
+  records the type the `if` opens at and `compiler/ir_lower.vl:tempRepValtypeOf` answers it. Deleted
+  when a join's temp carries its plan's rep.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the
