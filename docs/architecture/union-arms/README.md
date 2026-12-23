@@ -233,9 +233,6 @@ member, and the union then never holds a value.
 
 ## How it is checked
 
-- `scripts/box-direct-check.vl` (an instrument): run over a built module, it traps where a direct
-  `$uBoxP` wrap holds a payload that is its own box, a value box or a string included. A boxing site whose tag
-  and value-box kind differ is not checked; it fails as a cast trap at the first narrowed read.
 - `compiler/emit_bytes.vl:fbStructNew`: a `struct.new` of an id-carrying heap with no open head
   is an internal error, the heads balanced per function body; a value box is exempt, its id being
   its boxing site's tag (`vidBuiltAtBox`).
