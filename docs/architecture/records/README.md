@@ -71,12 +71,13 @@ asks for a copy of a record another name can reach.
    decides how the copy is lowered. Once every delivery is settled,
    `compiler/check_store_rep.vl:recHeldCopiesRefuse` refuses each such copy of a call's result
    unless `compiler/check_rec_fresh.vl:recCallHeld` proves nothing else holds a record in it: the
-   function returns literals of unheld parts, calls that pass the same test, or locals whose other
-   uses are only comparisons, field reads, writes of a number, string, boolean or function,
-   pushes of unheld values, and returns. An identity's result is judged by its argument. A
-   capture, a store, a call it is passed to, a second name or a loop over it counts as a holder,
-   whether or not it keeps the record, and the result annotated at the wider type is the way
-   past the refusal. So every delivery of a record another name can reach moves the same reference.
+   function returns literals of unheld parts, an empty `Map()` or `Set()`, calls that pass the
+   same test, or locals whose other uses are only comparisons, field reads, writes of a number,
+   string, boolean or function, list, map and set methods given unheld values, and returns. An
+   identity's result is judged by its argument. A capture, a store, a call it is passed to, a second
+   name or a loop over it counts as a holder, whether or not it keeps the record, and the result
+   annotated at the wider type is the way past the refusal. So every delivery of a record another
+   name can reach moves the same reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
