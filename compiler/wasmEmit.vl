@@ -3,7 +3,6 @@ import { instReadsHeldUnwritten, instReadsUnwritten } from "./inst_built_row"
 import {
   REF_READ_CONTAINER,
   arrNewIntrKind,
-  asExprBoxToLitUnion,
   asExprIsUnionCastIn,
   asExprLitAtomCast,
   asExprNumLitScalarCast,
@@ -137,7 +136,6 @@ import {
   MfPlan,
   MfSrcTys,
   OptLeafArm,
-  PushManyPlan,
   armsHoldHeap,
   arrLenWideKind,
   atomKindNeedsValueBox,
@@ -159,7 +157,6 @@ import {
   listArmHeapOf,
   listFitShadowLocalOf,
   listFitShadowRead,
-  listIsAcrossRepsPlan,
   listIsArmTag,
   listWrapHeapOfKind,
   mapSoftTwinClashOf,
@@ -199,16 +196,12 @@ import {
 export {
   arrLitUnionLongSlot,
   arrLitVariantLongSlot,
-  asPropNicheHeapOf,
-  clearPlanOf,
   condFoldsTrue,
   eqRouteOf,
   fieldNullOwnOf,
   idxCellReadIsNull,
   mfCallbackSigOf,
   nullReadDstOwnOf,
-  popAnyPlanOf,
-  pushPlainWhy,
   scalarMapEqPlanOf,
   sharedFieldStorePlan,
   strAccRowsAre,
@@ -298,8 +291,6 @@ import {
   SPREAD_NUL_REF,
   fnTagIdSlot,
   listPayloadStashSlot,
-  spreadDstBackSlot,
-  spreadGroupWrapSlot,
   spreadSrcBoxAtom,
   spreadSrcNulMode,
   widenDstBackSlot,
@@ -470,7 +461,6 @@ import {
 } from "./emit_bundle"
 import {
   nodeArrayElemIsNulLitUnion,
-  nodeTyExcludesNull,
   nodeTyIntWidth,
   nodeTyIsLitUnionAlias,
   nodeTyIsNulLitUnion,
@@ -568,9 +558,7 @@ import {
   TyUnion,
   TyVar,
   numLitUnionBaseName,
-  numLitUnionBaseTy,
   objFieldType,
-  oneListUnionRender,
   primNameStr,
   tyArrayElemIx,
   tyAt,
@@ -584,7 +572,6 @@ import {
   tyIsStructBearingUnion,
   tyIxIsFunc,
   tyLitMemberTexts,
-  tyNulLitUnionInner,
   tyPrimNameOf,
   tySame,
   tyScalarBasePrim,
@@ -815,8 +802,6 @@ import {
   pkBackAt,
   pkWrapAt,
   promoSlotIn,
-  pushListBacking,
-  pushListLen,
   refViewLenFn,
   refViewSyncFn,
   rvTestView,
@@ -866,15 +851,12 @@ import {
   cloCallUnionResultUnrepresentable,
   cloSigRejectWhat,
   cloTailRefusal,
-  listElemIsBool,
 } from "./emit_closure_sites"
 import { eqKindIsRecord, eqRowFieldKind, fieldRowKind } from "./emit_eq_rows"
 import {
   cloSigPosOfKey,
   cloSigTypeIdxAt,
   globalIndexOf,
-  globalIndexOfSid,
-  popUnionBoxElem,
   readIsCallResult,
 } from "./emit_fn_ret_kinds"
 import { isScalarBackedListRep } from "./emit_list_rep"
@@ -1064,7 +1046,6 @@ import {
   refListRowRefused,
   scalarListBack,
   scalarListWrap,
-  scalarPushScratchBaseOf,
   spreadBackIdx,
   spreadWrapIdx,
   tyElemRepsAsAtom,
@@ -5279,15 +5260,6 @@ export function mapNewCall(e: Call): boolean {
 // on the operand stack ([mapRef, keyRef], keyRef on top) with `cmSlot` pinned to the shape. The
 // caller pops key (slot 1) then mapRef.
 
-// How a map op writes key `keyIx` for receiver `recvIx` of folded shape `mshape`: `plain` as
-// itself, `atom` widened to its member text; the other arms are keys the receiver's key rep
-// refuses.
-export type MapKeyArm = "i32Str" | "notStr" | "atom" | "plain"
-
-// How a bare map read `m[k]` at Index node `idxIx` reads its map: a union value through its
-// null-tagged box, a mono-valued map through the find helper and an entry read, or the probe inline.
-export type MapGetArm = "unionBox" | "helper" | "inline"
-
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
@@ -7091,7 +7063,7 @@ export function numCastExactSrc(exprIx: i32, fnIx: i32): string {
     "exact" => asExprNumSrcName(exprIx)
     "holeExact" => asExprHolePinSrc(exprIx, fnIx)
     "holeOpt" => holeOptExactSrc(exprIx, fnIx)
-    "plain" | "wrap" | "zextLoad" | "v128" | "instMiss" | "litAtom" | "numLitScalar" | "numUnion" | "mapProbeTrap" | "mapOptBox" | "mapOptRead" | "holeMiss" | "union" | "notCast" => ""
+    "plain" | "wrap" | "zextLoad" | "v128" | "instMiss" | "numUnion" | "mapProbeTrap" | "holeMiss" | "union" | "notCast" => ""
   }
 }
 
@@ -7147,147 +7119,14 @@ export function numWrapCastKind(exprIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-// Why the union-operand cast `exprIx` in `fnIx` takes a lowering other than the tag test, or "":
-// a niche operand, a map twin a numeric literal union reads as, a literal-union target, or a list
-// target tested by its elements across reps.
-export function asUnionTagWhy(exprIx: i32, fnIx: i32): string {
-  const e = nodeAt(exprIx)
-  if !(e is AsExpr) { return "no cast" }
-  if !exprUnion(e.asObj, fnIx) { return "niche" }
-  const tty = asUnionArmTyOf(exprIx)
-  if mapSoftTwinClashOf(e.asObj, tty, fnIx) >= 0 { return "map twin" }
-  if asExprBoxToLitUnion(exprIx, fnIx) { return "literal union" }
-  if asListAcrossRepsOf(e, tty, fnIx, [], [], []) >= 0 {
-    return "list across reps"
-  }
-  return ""
-}
-
-// The target arm type of cast `exprIx`: the cast's own recorded type, the checker's proof, with
-// `as?`'s `| null` peeled.
-function asUnionArmTyOf(exprIx: i32): i32 {
-  const e = nodeAt(exprIx)
-  const t = nodeTyIxOf(exprIx)
-  return if e is AsExpr && e.asMode == "null" { tyPeelNul(t) } else { t }
-}
-
-// The operand and target of the cast `e` (at `exprIx`) over a union of lists stored as its one
-// list (`emitAsOneListCast`): its nullability, its non-null type, the target arm, the arm's list
-// wrapper heap and the list's rep; null when the cast is not that shape.
-function asOneListOf(e: AsExpr, exprIx: i32, fnIx: i32): AsOneList | null {
-  const obj = e.asObj
-  const nullable = nodeTyIsNullable(obj)
-  const oty0 = nodeTyAt(unwrapParen(obj), fnIx)
-  const oty = if nullable { nonNullTy(oty0) } else { oty0 }
-  if oneListUnionRender(oty) == "" { return null }
-  const tty = if e.asMode == "null" { tyPeelNul(nodeTyIxOf(exprIx)) } else { nodeTyIxOf(exprIx) }
-  const heap = listArmHeapOf(tty)
-  const rep = exprListRep(obj, fnIx)
-  if (
-    heap < 0
-    || rep != "list" && rep != "i64list" && rep != "strlist" && rep != "reflist"
-  ) {
-    return null
-  }
-  const ol: AsOneList = {
-    olNullable: nullable,
-    olOty: oty,
-    olTty: tty,
-    olHeap: heap,
-    olRep: rep,
-  }
-  return ol
-}
-
-type AsOneList = {
-  olNullable: boolean,
-  olOty: i32,
-  olTty: i32,
-  olHeap: i32,
-  olRep: VKind | null,
-}
-
-// Why the cast `exprIx` over a niche operand in `fnIx` takes a lowering other than the operand
-// itself (`as?`) or its `ref.as_non_null` (`as!`), or "": a union of lists stored as one list, or
-// the propagating `as`, whose operand is written inside the block it leaves.
-export function asNicheCastWhy(exprIx: i32, fnIx: i32): string {
-  const e = nodeAt(exprIx)
-  if !(e is AsExpr) { return "no cast" }
-  if asOneListOf(e, exprIx, fnIx) != null { return "one list" }
-  if e.asMode == "prop" { return "propagate" }
-  return ""
-}
-
-// Whether the cast of `e` to list type `tty` is `emitAsListAcrossReps`'s shape: the heap of `tty`'s
-// wrapper, with the arms' tags, fits and slots filled in, or -1 when it is not.
-function asListAcrossRepsOf(
-  e: AsExpr,
-  tty: i32,
-  fnIx: i32,
-  tags: i32[],
-  fits: i32[],
-  slotsAt: i32[][],
-): i32 {
-  if nodeTyIsNullable(e.asObj) { return -1 }
-  if !listIsAcrossRepsPlan(e.asObj, tty, fnIx, tags, fits, slotsAt) {
-    return -1
-  }
-  const heap = listArmHeapOf(tty)
-  if heap < 0 { return -1 }
-  const arms: i32[] = []
-  if !unionTyMemberTys(unionBoxTyOfRead(e.asObj, fnIx), arms) { return -1 }
-  for a in arms {
-    if (
-      tyArrayElemIx(a) >= 0
-      && listIsArmTag(a) >= 0
-      && listArmHeapOf(a) != heap
-    ) {
-      let i = 0
-      while i < tags.length && tags[i] != listIsArmTag(a) { i = i + 1 }
-      if i < tags.length { return -1 }
-    }
-  }
-  return heap
-}
-
-// The sentence for a cast's arm asked of a node that is no cast.
-function asCastNotCastWhy(): string {
-  return "emitProgram: a cast's arm was asked of a node that is no cast"
-}
-
-// The numeric literal union the cast at `exprIx` targets, its `as?` null peeled.
-function numLitCastTargetTy(e: AsExpr, exprIx: i32): i32 {
-  const tty = nodeTyIxOf(exprIx)
-  return if e.asMode == "null" { tyPeelNul(tty) } else { tty }
-}
-
-// Why the numeric-literal cast at `exprIx` is refused, or "": the target has members of an i32 or
-// i64 base.
-export function asNumLitScalarWhy(exprIx: i32): string {
-  const e = nodeAt(exprIx)
-  if !(e is AsExpr) { return asCastNotCastWhy() }
-  const tty = numLitCastTargetTy(e, exprIx)
-  const k = boxTagOfTy(numLitUnionBaseTy(tty))
-  if tyNumLitMemberTexts(tty).length == 0 || (k != 0 && k != 3) {
-    return "emitProgram: `as "
-      + e.asTy
-      + "` names a literal union with no members"
-  }
-  return ""
-}
-
 // The arm `emitAsCast` takes for the cast at `exprIx`, decided once for legacy and the IR (whose
 // numeric arms are `plain`, `wrap` and `exact`).
 export type AsCastArm = "zextLoad"
   | "v128"
   | "wrap"
   | "instMiss"
-  | "litAtom"
-  | "numLitScalar"
   | "numUnion"
   | "mapProbeTrap"
-  | "mapOptBox"
-  | "mapOptRead"
   | "holeMiss"
   | "holeExact"
   | "holeOpt"
@@ -7309,8 +7148,9 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
   if e.asMode == "wrap" && !nodeIsNumUnion(obj, fnIx) { return "wrap" }
   // A cast this instance's operand can never hit misses, as the instance's re-check found.
   if asInstMisses(asCastRoot(exprIx), elabKeyAt(fnIx)) { return "instMiss" }
-  if asExprLitAtomCast(exprIx, fnIx) { return "litAtom" }
-  if asExprNumLitScalarCast(exprIx, fnIx) { return "numLitScalar" }
+  if asExprLitAtomCast(exprIx, fnIx) || asExprNumLitScalarCast(exprIx, fnIx) {
+    return "union"
+  }
   // A numeric union converts at whichever member it holds when no member's conversion fails, as
   // a wrap always does at the integer members the checker admits.
   if numUnionMinted && nodeIsNumUnion(obj, fnIx) {
@@ -7322,8 +7162,7 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
       return "numUnion"
     }
   }
-  // `m[k] as! V` fuses the map probe; `m[k] as? V` over a scalar map's `V | null` read is the
-  // read itself, boxed as a consumed read is, and a niche-bearing read carries its null.
+  // `m[k] as! V` fuses the map probe; `m[k] as? V` is the read itself.
   const ref = nodeAt(unwrapParen(obj))
   if (
     e.asMode == "trap"
@@ -7338,8 +7177,7 @@ export function asCastArmOf(exprIx: i32, fnIx: i32): AsCastArm {
     && exprMap(ref.idxArr, fnIx)
     && tySame(nodeTyAt(exprIx, fnIx), nodeTyAt(obj, fnIx))
   ) {
-    if mapReadScalarBoxKindIn(obj, fnIx) >= 0 { return "mapOptBox" }
-    return "mapOptRead"
+    return "union"
   }
   // A type-parameter operand fails as the direct spelling does at this instance's pin.
   if asExprHoleNumSad(exprIx) && !asExprIsUnionCastIn(exprIx, fnIx) {
@@ -7432,8 +7270,8 @@ export function numCastKindOf(exprIx: i32, fnIx: i32): i32 {
         -1
       }
     }
-    "zextLoad" | "v128" | "instMiss" | "litAtom" | "numLitScalar" | "numUnion" => -1
-    "mapProbeTrap" | "mapOptBox" | "mapOptRead" | "holeMiss" => -1
+    "zextLoad" | "v128" | "instMiss" | "numUnion" => -1
+    "mapProbeTrap" | "holeMiss" => -1
     "union" | "notCast" => -1
   }
 }
@@ -8798,10 +8636,8 @@ function identReadIsUnionUnbox(exprIx: i32, name: string, fnIx: i32) {
   return identChainTyBoxedUnion(exprIx, fnIx, 4)
 }
 
-// True when the list-op receiver at `objIx` is an identifier narrowed to a list arm of a
-// union box: such a name resolves like any local, but the local holds `(ref $uBox)`, so
-// it must be staged through `emitExpr` (which runs the unbox) like a global/field/index
-// receiver — else `.push`/`.clear` `struct.get`s the raw box, invalid wasm.
+// Whether the push receiver at `objIx` is a name narrowed to a list arm of a union box, whose list
+// is the box's own payload.
 function listOpRecvNarrowedUnion(objIx: i32, name: string, fnIx: i32) {
   if (
     identReadAtomKindAt(objIx, fnIx) < 0
@@ -8809,59 +8645,29 @@ function listOpRecvNarrowedUnion(objIx: i32, name: string, fnIx: i32) {
   ) {
     return false
   }
-  // the slot test is load-bearing: `callPopBits` reserves the scratch frame off
-  // `identSlotIsUnionBox` alone, so staging on a wider condition here would stage into a
-  // frame never laid out. The two passes ask the one question.
   if !identSlotIsUnionBox(fnIx, objIx) { return false }
   return identReadIsUnionUnbox(objIx, name, fnIx)
 }
 
-// The local list-op receiver `objIx` already is, -1 when it is staged, -3 when a push would land
-// in a fitted or captured stand-in list and be lost, and -4 when it is no list local, captured
-// list or global. It writes nothing and records no failure.
-export function listOpRecvHeldPlan(objIx: i32, fnIx: i32, op: string): i32 {
-  const recv = nodeAt(objIx)
-  if recv is Ident {
-    if !listOpRecvNarrowedUnion(objIx, recv.identName, fnIx) {
-      // An `is K[]` arm's empty list of another element: an op that only reads it
-      // reads the arm's own, and a push lands there when the arm keeps it.
-      const fitSh = listFitShadowRead(recv.identName, objIx, fnIx)
-      if fitSh >= 0 && op == ".push" && !listFitGrowHolds(fitSh) { return -3 }
-      if fitSh >= 0 { return fitSh }
-      // A closure's stand-in for such a list is its own, and a push into it would be lost.
-      if (
-        op == ".push"
-        && listFitCaptureStandIn(recv.identName, objIx, fnIx, true, []) >= 0
-      ) {
-        return -3
-      }
-      const lIdx = localIndexOf(fnIx, objIx)
-      if lIdx >= 0 { return lIdx }
-      // A captured list ident or a module global: the env field or global holds
-      // the wrapper ref, so staging it through `emitExpr` mutates that same list in place.
-      if (
-        !identIsEnvCapture(fnIx, recv.identName)
-        && globalIndexOfSid(sidOfNode(objIx)) < 0
-      ) {
-        return -4
-      }
-    }
+// Refuses push `callIx` where it would land in a fitted or captured stand-in list and be lost: an
+// `is K[]` arm's empty list of another element, unless the arm keeps what it is pushed.
+export function listPushLost(callIx: i32, fnIx: i32): boolean {
+  const objIx = memberCallRecvOf(callIx)
+  const recv = if objIx >= 0 { nodeAt(objIx) } else { null }
+  if (
+    !(recv is Ident)
+    || listOpRecvNarrowedUnion(objIx, recv.identName, fnIx)
+  ) {
+    return false
   }
-  return -1
-}
-
-// The local list-op receiver `objIx` already is, -1 when it is staged, or -2 after a refusal.
-export function listOpRecvHeld(objIx: i32, fnIx: i32, op: string): i32 {
-  const h = listOpRecvHeldPlan(objIx, fnIx, op)
-  if h == -3 {
-    emitFailAt(LIST_FIT_PUSH_MSG, objIx)
-    return -2
+  const fitSh = listFitShadowRead(recv.identName, objIx, fnIx)
+  if (
+    if fitSh >= 0 { listFitGrowHolds(fitSh) } else { listFitCaptureStandIn(recv.identName, objIx, fnIx, true, []) < 0 }
+  ) {
+    return false
   }
-  if h == -4 {
-    emitFail("emitProgram: " + op + " receiver is not a list local")
-    return -2
-  }
-  return h
+  emitFailAt(LIST_FIT_PUSH_MSG, objIx)
+  return true
 }
 
 // Lower a `recv.push(x)` member-call statement — the growable-list append, inlined rather
@@ -8884,35 +8690,6 @@ function pushRunListBuild(
   if nodeArrayElemIsNulLitUnion(recvIx) { k = LBK_NUL_LIT_UNION_LIST }
   const lb: ListBuild = { lbKind: k, lbSlot: row }
   return lb
-}
-
-export function pushManyOpen(callIx: i32, fnIx: i32): PushManyPlan | null {
-  const recv = memberCallRecvOf(callIx)
-  const kk = if recv >= 0 { mfRecvKindOf(recv, fnIx) } else { null }
-  if kk == null {
-    emitFail("emitProgram: .push receiver is not a list")
-    return null
-  }
-  let row = 0
-  if kk == "reflist" { row = refListSlotOfExpr(recv, fnIx) }
-  if kk == "u8list" { row = exprPackedRow(recv, fnIx) }
-  const wrap = spreadWrapIdx(kk, row)
-  const back = spreadBackIdx(kk, row)
-  if wrap < 0 || back < 0 {
-    emitFail("emitProgram: .push but list type not collected")
-    return null
-  }
-  const seq = liKinds.length
-  const p: PushManyPlan = {
-    pmWrap: wrap,
-    pmBack: back,
-    pmRecvS: spreadGroupWrapSlot(kk, row, seq),
-    pmSrcS: spreadGroupWrapSlot(kk, row, seq + 1),
-    pmBackS: spreadDstBackSlot(kk, row, seq),
-    pmTot: widenTmpSlot(3000 + seq),
-    pmLb: pushRunListBuild(recv, fnIx, kk, row),
-  }
-  return p
 }
 
 // The list build a variadic push's run takes in instance `fnIx` (`pushRunListBuild` at the
@@ -8952,252 +8729,6 @@ export function pushManyRunLit(callIx: i32, fnIx: i32): i32 {
 
 // Each variadic push call's runs, as (instance, node) pairs.
 let pushRunLits: {[i32]: i32[]} = Map()
-
-// A checked list read (`xs.pop()`/`xs.get(i)`) at a numeric-scalar element rep, delivered
-// as the `T | null` the checker gives it: the `{tag, anyref}` value-union box, absent →
-// the null tag. `vk` is the non-null member's kind. Mirrors the boolean arm one rep out —
-// i32/i64/f64/f32 have no spare bit pattern for absence, so both branches build the box.
-function emitPopNulBox(
-  lIdx: i32,
-  lTy: i32,
-  aTy: i32,
-  vk: i32,
-  idxIx: i32,
-  fnIx: i32,
-) {
-  const vb = vbHeapIdxOfKind(vk)
-  if vb < 0 {
-    return emitFail(
-      "emitProgram: this list read yields a nullable scalar but its value box was not collected",
-    )
-  }
-  if pushTakeCond(lIdx, lTy, idxIx, fnIx) < 0 { return -1 }
-  fbOpenIf()                      // 0x04 if
-  fbValtype("union", -1)          // result blocktype: the union box `(ref $uBox)`
-  fbI32Const(scalarTagOfKind(vk)) // the present arm's atom tag
-  if pushTakeElem(lIdx, lTy, aTy, idxIx, fnIx) < 0 { return -1 }
-  atomArmBoxTail(vk, true)        // the value boxed under its tag
-  fbElse()                        // 0x05 else — absent → the null-tagged box
-  boxNullNew()
-  fbEnd()                         // 0x0b end
-  return 0
-}
-
-// the checked-read condition, one home for `.pop()` and `.get(i)`: `idxIx < 0` is `.pop`
-// and asks `len != 0`; `idxIx >= 0` is `.get`, its index in local `idxIx`, and asks `i u< len`,
-// covering the negative and past-len cases together. Both faces deliver the same `T | null` at
-// the same four reps.
-function pushTakeCond(lIdx: i32, lTy: i32, idxIx: i32, _fnIx: i32): i32 {
-  if idxIx < 0 { return pushListLen(lIdx, lTy) }
-  fbLocalGet(idxIx)
-  pushListLen(lIdx, lTy)
-  fbI32Bin(73) // 0x49 i32.lt_u
-  return 0
-}
-
-// the element read under that condition. `.pop` decrements the length first, so the new
-// `len` is the removed element's index; `.get` reads at its index local `idxIx` and never mutates.
-function pushTakeElem(
-  lIdx: i32,
-  lTy: i32,
-  aTy: i32,
-  idxIx: i32,
-  _fnIx: i32,
-): i32 {
-  if idxIx < 0 { return pushPopElem(lIdx, lTy, aTy) }
-  pushListBacking(lIdx, lTy)
-  fbLocalGet(idxIx)
-  fbArrayGet(aTy) // backing[i] — the read element
-  return 0
-}
-
-// `.pop`'s element read over the list in local `lIdx`: the length decremented first, so the new
-// length is the removed element's index. Reads no expression. Returns 0.
-function pushPopElem(lIdx: i32, lTy: i32, aTy: i32) {
-  fbLocalGet(lIdx)    // L.len = len - 1
-  pushListLen(lIdx, lTy)
-  fbI32Const(1)
-  fbI32Bin(107)       // 0x6b i32.sub
-  fbStructSet(lTy, 1) // field 1: len
-  pushListBacking(lIdx, lTy)
-  pushListLen(lIdx, lTy)
-  fbArrayGet(aTy)     // backing[len], the popped element
-  return 0
-}
-
-// A numeric `.pop()` statement whose receiver is in local `lIdx`: under the length test, the
-// element taken and dropped, so an empty list is left as it is. Reads no expression.
-// Returns 1 (nothing left on the stack).
-export function popDropTail(lIdx: i32, wrapTy: i32, popBack: i32) {
-  pushListLen(lIdx, wrapTy)
-  fbIf(64) // 0x40 void
-  pushPopElem(lIdx, wrapTy, popBack)
-  fbDrop() // 0x1a drop
-  fbEnd()  // 0x0b end
-  return 1
-}
-
-// After a ref or string list's receiver is in local `lIdx`: `.pop()` or `.get` call `callIx`
-// leaves its element, non-null when the checker typed it so, else its checked nullable read.
-// `refSlot` is the ref list's row, -1 for a string list.
-export function popRefTail(
-  callIx: i32,
-  lIdx: i32,
-  wrapTy: i32,
-  popBack: i32,
-  getIdx: i32,
-  refSlot: i32,
-  fnIx: i32,
-) {
-  const opNm = if getIdx < 0 { ".pop" } else { ".get" }
-  // A pop the checker typed as the element itself, under a `.length` test of its receiver
-  // : the list is non-empty, so the element is read unchecked in its own rep.
-  if getIdx < 0 && nodeTyExcludesNull(callIx) {
-    if pushTakeElem(lIdx, wrapTy, popBack, getIdx, fnIx) < 0 { return -1 }
-    fbRefAsNonNull()
-    if popUnionBoxElem(refSlot) {
-      if emitStaleBoxRetag(refSlot) < 0 { return -1 }
-    }
-    return 0
-  }
-  return emitPopRefChecked(lIdx, wrapTy, popBack, getIdx, fnIx, refSlot, opNm)
-}
-
-// After an i32 or scalar list's receiver is in local `lIdx`: `.pop()` or `.get` call `callIx`
-// (`getIdx` the index, or -1). Returns 0 with the element, its niche or its null box (`nulBox`, a
-// value position) on the stack; 1 when a statement pop left none; or -1.
-export function popScalarTail(
-  callIx: i32,
-  recvIx: i32,
-  lIdx: i32,
-  wrapTy: i32,
-  popBack: i32,
-  getIdx: i32,
-  nulBox: boolean,
-  boxKind: i32,
-  fnIx: i32,
-) {
-  // A pop the checker typed as the element itself, under a `.length` test of its receiver
-  // : the list is non-empty, so the element is read unchecked in its own rep.
-  if getIdx < 0 && nodeTyExcludesNull(callIx) {
-    if pushTakeElem(lIdx, wrapTy, popBack, getIdx, fnIx) < 0 { return -1 }
-    return 0
-  }
-  // A boolean list pops checked on its i32 niche (null is 2), so an empty pop yields the
-  // sentinel instead of trapping.
-  if listElemIsBool(recvIx, fnIx) {
-    return emitPopNicheChecked(lIdx, wrapTy, popBack, getIdx, fnIx, 2)
-  }
-  // i32/i64/f64/f32 have no spare bit pattern for absence, so at a value position their
-  // `T | null` is the shared value box; a statement keeps the raw form. Which box, if any, is the
-  // IR destination's (`boxKind`), never the call's type.
-  if nulBox && boxKind >= 0 {
-    return emitPopNulBox(lIdx, wrapTy, popBack, boxKind, getIdx, fnIx)
-  }
-  // An atom list reads checked on the -1 sentinel below every interned id, at a statement too,
-  // since the read itself traps.
-  if tyNulLitUnionInner(nodeTyIxOf(callIx)) {
-    return emitPopNicheChecked(lIdx, wrapTy, popBack, getIdx, fnIx, 0 - 1)
-  }
-  // A number statement pop has no null cell to answer with: it pops under the length test and
-  // drops the element itself, leaving an empty list as it is.
-  if !nulBox && getIdx < 0 { return popDropTail(lIdx, wrapTy, popBack) }
-  if pushTakeElem(lIdx, wrapTy, popBack, getIdx, fnIx) < 0 { return -1 }
-  return 0
-}
-
-// A checked `.pop`/`.get` over an i32-niche list: the element when the list has one, else the
-// niche's `absent` sentinel (2 for `boolean | null`, -1 for a `K[]` atom list). Returns 0, or
-// -1 when the condition or the read fails.
-function emitPopNicheChecked(
-  lIdx: i32,
-  lTy: i32,
-  aTy: i32,
-  getIdx: i32,
-  fnIx: i32,
-  absent: i32,
-): i32 {
-  if pushTakeCond(lIdx, lTy, getIdx, fnIx) < 0 { return -1 }
-  fbIf(127) // 0x04 if, 0x7f i32 result blocktype
-  if pushTakeElem(lIdx, lTy, aTy, getIdx, fnIx) < 0 { return -1 }
-  fbElse()  // 0x05 else — absent → the niche's null sentinel
-  fbI32Const(absent)
-  fbEnd()   // 0x0b end
-  return 0
-}
-
-// A checked `.pop`/`.get` over a ref or string list (`popRefSlot` -1 for a string list): an
-// empty list answers `null`, it does not trap, and the result is the backing's own
-// `(ref null $elem)`, or the null-tagged box for a value-union element. Returns 0, or -1.
-function emitPopRefChecked(
-  lIdx: i32,
-  lTy: i32,
-  aTy: i32,
-  getIdx: i32,
-  fnIx: i32,
-  popRefSlot: i32,
-  opNm: string,
-): i32 {
-  let popElemHeap = -1
-  if popRefSlot >= 0 {
-    if popRefSlot >= rlElemHeap.length {
-      return emitFail("emitProgram: ref " + opNm + " element heap not interned")
-    }
-    popElemHeap = rlElemHeap[popRefSlot]
-  }
-  // A value-union element has no nullable niche: its `T | null` is the box itself
-  // with `null` riding as the null TAG, which is the rep every consumer of a
-  // union cell already reads. `emitMapGetUnionBox` answers the same question the
-  // same way for a union-valued map read.
-  if popUnionBoxElem(popRefSlot) {
-    if pushTakeCond(lIdx, lTy, getIdx, fnIx) < 0 { return -1 }
-    fbIfRef(uBoxIdx)
-    if pushTakeElem(lIdx, lTy, aTy, getIdx, fnIx) < 0 { return -1 }
-    fbRefAsNonNull()
-    if emitStaleBoxRetag(popRefSlot) < 0 { return -1 }
-    fbElse() // 0x05 else — absent → the null-tagged box
-    boxNullNew()
-    fbEnd() // 0x0b end
-    return 0
-  }
-  if popElemHeap < 0 { popElemHeap = sTy() }
-  if pushTakeCond(lIdx, lTy, getIdx, fnIx) < 0 { return -1 }
-  fbIfRefNul(popElemHeap, true)
-  if pushTakeElem(lIdx, lTy, aTy, getIdx, fnIx) < 0 { return -1 }
-  fbElse() // 0x05 else — absent → the typed null
-  fbRefNull(popElemHeap)
-  fbEnd()  // 0x0b end
-  return 0
-}
-
-// The list a fused `xs.pop() ?? d` reads: its element kind, wrapper and backing heap types, and
-// the scratch base a staged receiver parks in. Null when `popIx` is no zero-argument `.pop` on a
-// collected i32, f64, i64 or f32 list, which `emitPopOr` refuses by name.
-export type PopOrPlan = {
-  poEk: VKind,
-  poWrap: i32,
-  poBack: i32,
-  poBase: i32,
-  poRecv: i32,
-}
-
-export function popOrPlanOf(popIx: i32, fnIx: i32): PopOrPlan | null {
-  const c = nodeAt(popIx)
-  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 0 { return null }
-  const callee = nodeAt(c.callFn)
-  if !(callee is Member) { return null }
-  const ek0 = scalarListElemKind(callee.memObj, fnIx)
-  if ek0 == null || ek0 == "u8list" || !scalarListUsed(ek0) { return null }
-  const row = exprPackedRow(callee.memObj, fnIx)
-  const p: PopOrPlan = {
-    poEk: ek0,
-    poWrap: scalarListWrap(ek0, row),
-    poBack: scalarListBack(ek0, row),
-    poBase: scalarPushScratchBaseOf(ek0, row),
-    poRecv: callee.memObj,
-  }
-  return p
-}
 
 // Why the IR does not lower `.map`/`.filter` call `callIx`, or "": its receiver and result are
 // lists legacy's arm takes, and its callback a capture-free function or a function-typed binding.
