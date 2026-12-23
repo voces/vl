@@ -511,7 +511,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, default, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -576,15 +576,15 @@ inference from the arguments or a type argument's spelling (except a function ar
 ## Status
 
 Partial. A parameter its call's key leaves open or undecided because it holds a function is pinned
-from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter only they
-name takes the default (`monoDefaultTyParamsOnlyGenFns`), the call refused where a function argument
-returns another type for it (`monoFnArgDeniesDefault`), until a call's row says how a function
-argument is held. The emitter's readers keep a co-producer (`elabEmitNodeTy`), and some tests'
-checks, function values' instances and callees' bundle parameters are partly decided outside the
-key. A list tested above a write that reaches it through a holder, a join or a function's result
-passes a test its type fails. A returned lambda first called with a written list, or a map entry a
-written map shares, fails an unwritten one a test it passes alone; an entry per instance removes
-both. A written list can fail a wider element's test its elements fit, and an unwritten one fails it
-where the arm reads the list. A write in an arm an earlier vacuous test skips fixes nothing, and a
-callback's arm cannot read a list that holds an unwritten one. Open defects: `grep -rl "^//
-Mechanism: inst$" tests/cases/known`.
+from the argument (`monoPinOpenHoleParam`, `monoPinAnnotatedParam`), and a type parameter nothing at
+the call binds takes the default (`SolvedCall.defaulted`, `monoDefaultTyParamsOnlyGenFns`), the call
+refused where a function argument's result may bind it otherwise (`monoFnArgDeniesDefault`), until a
+call's row says how a function argument is held. The emitter's readers keep a co-producer
+(`elabEmitNodeTy`), and some tests' checks, function values' instances and callees' bundle
+parameters are partly decided outside the key. A list tested above a write that reaches it through a
+holder, a join or a function's result passes a test its type fails. A returned lambda first called
+with a written list, or a map entry a written map shares, fails an unwritten one a test it passes
+alone; an entry per instance removes both. A written list can fail a wider element's test its
+elements fit, and an unwritten one fails it where the arm reads the list. A write in an arm an
+earlier vacuous test skips fixes nothing, and a callback's arm cannot read a list that holds an
+unwritten one. Open defects: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
