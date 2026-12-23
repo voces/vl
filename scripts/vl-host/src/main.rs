@@ -2917,7 +2917,6 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<bool> {
         ("setOptimized", has("opt"), ""),
         ("setImportMemory", has("import-memory"), "--import-memory"),
         ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
-        ("setIrGraph", knob_on("VL_IR_GRAPH"), ""),
         ("setFnrepShadow", knob_on("VL_FNREP_SHADOW"), ""),
         ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
     ] {
@@ -2971,12 +2970,11 @@ fn arm_build(g: &mut Guest, record: &str) -> Result<bool> {
 }
 
 /// Arms the instruments every compiler instance's reports read, a compile's or a check's: the
-/// classifier census, the IR and rep shadows, and `$VL_TEST_FAULT`'s test-only faults, whose spec
+/// classifier census, the rep shadow, and `$VL_TEST_FAULT`'s test-only faults, whose spec
 /// goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
 fn arm_check(g: &mut Guest) -> Result<()> {
     for (name, on) in [
         ("setClsCensus", knob_on("VL_CLS_CENSUS")),
-        ("setIrShadow", ir_shadow_on()),
         ("setRepShadow", std::env::var_os("VL_REP_SHADOW").is_some()),
     ] {
         if on {
