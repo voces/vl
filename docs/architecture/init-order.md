@@ -62,7 +62,8 @@ run-time guard deciding by spelling what the checker resolved.
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
 - **Type of a late local:** a function body checked before the declaration it reads takes the type
   `compiler/check_fn_decl.vl:lateLetTy` gives. An initialiser no function it reaches reads back is
-  typed where it is read. One that reads itself (`compiler/check_fn_decl.vl:lateReadsItself`) is
+  typed where it is read. One that reads itself, through no
+  function with its result written (`compiler/check_fn_decl.vl:lateReadsItself`), is
   typed in its block's frame, under no narrowing of the reader, once a pass, reading the types so
   far, until a pass changes none. A type that never settles (a function that returns a value built
   from its own result) is refused at the read, and one the declaration's own check disagrees with

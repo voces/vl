@@ -228,7 +228,13 @@ import {
   spineAtSet,
   tyIsCallerLoc,
 } from "./check_leaf_steps"
-import { declTyOf, narFnEpoch, npRowsHide, npRowsShow } from "./check_nar_store"
+import {
+  declTyOf,
+  narFnEpoch,
+  npInForce,
+  npRowsHide,
+  npRowsShow,
+} from "./check_nar_store"
 import {
   bodyStmtEnter,
   bodyStmtLeave,
@@ -2351,12 +2357,25 @@ function lateLetClose() {
   return 0
 }
 
+// `let` `d`'s initializer typed as its own statement would be: in its block's frame, under no
+// narrowing of the reader.
+function lateInitTy(d: i32, ln: LetDecl): i32 {
+  const own = openBlkFrameOf(d)
+  const frame = if own >= 0 { own } else { T.frames.length - 1 }
+  const hid = scopeHideAbove(frame)
+  const rows = npRowsHide(frame)
+  const t = checkNodeHook(ln.letInit)
+  npRowsShow(rows)
+  scopeHideLeave(hid)
+  return t
+}
+
 // `late.decls` row `at`'s initializer typed once in this pass, noting whether its type moved.
 function lateLetPass(at: i32) {
   late.pass[at] = late.passNo
   const ln = nodeAt(late.decls[at])
   if !(ln is LetDecl) { return 0 }
-  const t = checkNodeHook(ln.letInit)
+  const t = lateInitTy(late.decls[at], ln)
   if !tyEq(t, late.tys[at]) { late.moved = true }
   late.prior = late.tys[at]
   late.tys[at] = t
@@ -2364,10 +2383,16 @@ function lateLetPass(at: i32) {
 }
 
 // The type of `let` `d`, which no function its initializer reaches reads: its initializer's, typed
-// where it is read. One run types each such `let` once.
+// where it is read. One run types each such `let` once per set of narrowings in force.
 function latePlainTy(d: i32, ln: LetDecl): i32 {
-  const seen = late.plainIx.indexOf(d)
-  if seen >= 0 { return late.plainTy[seen] }
+  const under = npInForce()
+  let i = late.plainIx.length - 1
+  while i >= 0 {
+    if late.plainIx[i] == d && late.plainNar[i] == under {
+      return late.plainTy[i]
+    }
+    i = i - 1
+  }
   const run = quietRunOpen()
   late.plainDepth = late.plainDepth + 1
   const t = checkNodeHook(ln.letInit)
@@ -2375,9 +2400,11 @@ function latePlainTy(d: i32, ln: LetDecl): i32 {
   if late.plainDepth > 0 {
     late.plainIx.push(d)
     late.plainTy.push(t)
+    late.plainNar.push(under)
   } else {
     late.plainIx = []
     late.plainTy = []
+    late.plainNar = []
   }
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
@@ -2400,7 +2427,10 @@ function lateReadsItself(d: i32): boolean {
       const to = if below >= 0 { below } else { identDeclOf(x) }
       if to == d { hit = true }
       const tn = if to >= 0 && !seen.has(to) { nodeAt(to) } else { null }
-      if tn is LetDecl && tn.letType < 0 || tn is FuncDecl {
+      // A function with its result written is read by its signature.
+      const walked = tn is LetDecl && tn.letType < 0 && lateLambdaSig(tn) < 0
+        || tn is FuncDecl && tn.fnRet < 0
+      if walked {
         seen[to] = true
         todo.push(to)
       }
@@ -2482,11 +2512,6 @@ export function lateLetTy(ix: i32): i32 {
   const kept = if !inMonoRecheck() { late.doneIx.indexOf(d) } else { -1 }
   if kept >= 0 { return late.doneTy[kept] }
   if late.decls.length == 0 && !lateReadsItself(d) { return latePlainTy(d, ln) }
-  // Typed as its own statement would be: in its block's frame, under no narrowing of the reader.
-  const frame = openBlkFrameOf(d)
-  const at0 = if frame >= 0 { frame } else { T.frames.length - 1 }
-  const hid = scopeHideAbove(at0)
-  const rows = npRowsHide(at0)
   const run = quietRunOpen()
   const before = cycleBreakCount
   // A lambda being inferred reads its own result here as the last pass left it.
@@ -2496,7 +2521,7 @@ export function lateLetTy(ix: i32): i32 {
   late.decls.push(d)
   late.pass.push(late.passNo)
   late.tys.push(-1)
-  late.tys[at] = checkNodeHook(ln.letInit)
+  late.tys[at] = lateInitTy(d, ln)
   late.sigIn.pop()
   let breaks = cycleBreakCount
   let pends = pendRetCalls
@@ -2515,7 +2540,7 @@ export function lateLetTy(ix: i32): i32 {
   const endless = at == 0 && late.moved && (!open || lateHolds(t, late.prior))
   if at == 0 {
     const rests = cycleBreakCount != breaks || pendRetCalls != pends
-    if frame >= 0
+    if openBlkFrameOf(d) >= 0
       && !endless
       && !rests
       && !inMonoRecheck()
@@ -2531,8 +2556,6 @@ export function lateLetTy(ix: i32): i32 {
   inferStackClose()
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
-  npRowsShow(rows)
-  scopeHideLeave(hid)
   if endless {
     tErr(
       "cannot infer the type of `"
