@@ -1010,6 +1010,11 @@ export const organizeImportEdits = (
     if (specs.length === 0) return [];
     const dead = new Set(unused.map((r) => specAt(specs, r.start)));
     if (specs.every((_, i) => dead.has(i))) {
+      const shared = file.tokens.some((t) =>
+        t.kind !== "comment" && (t.to <= stmt.from && t.end.line === stmt.start.line ||
+          t.from >= stmt.to && t.start.line === stmt.end.line && t.text !== ";")
+      );
+      if (shared) return [{ range: { start: stmt.start, end: stmt.end }, newText: "" }];
       const toEnd = file.source.indexOf("\n", stmt.to) < 0;
       const end = toEnd
         ? offsetToPos(file.source, file.source.length)

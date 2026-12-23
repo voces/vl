@@ -129,7 +129,7 @@ import {
   trimWsStart,
   unwrapOuterParen,
 } from "./fmt_util"
-import { strLess } from "./listutil"
+import { i32ListHas, strLess } from "./listutil"
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 let fmtWidth = 80
@@ -175,6 +175,7 @@ export function fmtResetComments() {
   cmtTrailing = []
   cmtCursor = 0
   cmtDone = []
+  keptAt = []
   return 0
 }
 
@@ -627,7 +628,11 @@ function emitTrailer(indent: i32, k: i32) {
 export function formatProgram(progRoot: i32) {
   fmtWidth = 80
   outBuf = []
+  printed = []
+  hoisted = []
   cmtCursor = 0
+  cmtDone = []
+  for _t in cmtText { cmtDone.push(false) }
   vbStart = []
   vbStop = []
   collectExterns()
@@ -814,6 +819,10 @@ function emitImportOwnLead(a: i32, b: i32) {
   return 0
 }
 
+// The source spans `emitImports` hoisted, each with the comments it took along.
+export let hoisted: Hoist[] = []
+export type Hoist = { from: i32, to: i32 }
+
 // Recover `import { … } from "path"` and re-export `export { … } from "path"` statements
 // from `P.toks`, which the parser consumes without building a node — a re-export being an
 // `EXPORT` immediately followed by `{`, since `export function` is a declaration the parser
@@ -854,7 +863,7 @@ function emitImports() {
       const startLine = tokLine(t)
       let ownFirst = -1
       let ownLast = -1
-      if sawCode {
+      if sawCode && tokKind(t - 1) == "NEWLINE" {
         ownLast = importOwnLeadLast(startLine)
         if ownLast >= 0 { ownFirst = importOwnLeadFirst(ownLast) }
       }
@@ -877,8 +886,12 @@ function emitImports() {
       }
       const src = fmtImport(i, c)
       emitLine(0, src)
-      const tk = trailerAt(tokStart(endTok) + tokText(endTok).length)
+      const stop = tokStart(endTok) + tokText(endTok).length
+      const tk = trailerAt(stop)
       if tk >= 0 { emitTrailer(0, tk) }
+      const lead = if ownFirst >= 0 { cmtStart[ownFirst] } else { tokStart(t) }
+      const to = if tk >= 0 { cmtStart[tk] + 1 } else { stop }
+      hoisted.push({ from: if sawCode { lead } else { 0 }, to: to })
       prevLine = tokLine(endTok)
       i = endTok + 1
     } else {
@@ -928,7 +941,8 @@ function collectExterns() {
         } else if kind == "NEWLINE" {
           keep = false
         }
-        if depth <= 0 && externEndsDecl(kind) {
+        const next = k > i && (kind == "EXPORT" || kind == "EXTERN")
+        if depth <= 0 && (next || externEndsDecl(kind)) {
           going = false
         } else {
           if keep { last = k }
@@ -1008,10 +1022,10 @@ function fmtExternNoParens(k: i32) {
   return out
 }
 
-// Whether a recovered extern is still unplaced and starts before source `line`.
-function externPendingBefore(line: i32) {
+// Whether a recovered extern is still unplaced and starts before source offset `at`.
+function externPendingBefore(at: i32) {
   if extCursor >= extRecStart.length { return false }
-  return tokLine(extRecStart[extCursor]) < line
+  return tokStart(extRecStart[extCursor]) < at
 }
 
 // Emit recovered extern `k` at top level: the blank-line policy a statement gets against
@@ -1060,6 +1074,31 @@ function joinOut() {
 
 // ── statements ────────────────────────────────────────────────────────────────
 
+// The statements printed as written, by start offset, each one `fmtDrift` found changed.
+let keptAt: i32[] = []
+let printed: i32[] = []
+
+// Keep the innermost statement around source offset `off`; false when every one is kept.
+export function fmtKeepAt(off: i32): boolean {
+  let best = -1
+  for ix in printed {
+    // The statements around one offset nest, so the innermost starts last.
+    const from = nodePos(ix)
+    const holds = from <= off && off < nodeEndOf(ix)
+    if holds && from > best && !i32ListHas(keptAt, from) { best = from }
+  }
+  if best >= 0 { keptAt.push(best) }
+  return best >= 0
+}
+
+// Statement `ix` as written, or "" when the printer lays it out.
+function keptText(ix: i32): string {
+  printed.push(ix)
+  if keptAt.length == 0 || !i32ListHas(keptAt, nodePos(ix)) { return "" }
+  markVerbatim(nodePos(ix), nodeEndOf(ix))
+  return exportPrefix(ix) + rstripWsAll(sliceNode(ix))
+}
+
 // The end index (exclusive) of the run `stmts[from..]` the author wrote on one source line as a
 // `;`-joined sequence, and whether every member is a leaf statement. `from + 1` when the next
 // statement is on another line. A run holding a non-leaf is split at every `;`, never in part.
@@ -1098,7 +1137,8 @@ function emitStatements(stmts: i32[], indent: i32) {
     const sLine = startLineOf(ix)
     // A recovered `extern function` has no node to sequence, so every one written before
     // this statement is placed here, in source order.
-    while indent == 0 && externPendingBefore(sLine) {
+    const externsTo = if nodePos(ix) < 0 { lineStartOffset(sLine) } else { nodePos(ix) }
+    while indent == 0 && externPendingBefore(externsTo) {
       prevLine = emitExternAt(extCursor, prevLine, afterImports)
       afterImports = false
       extCursor = extCursor + 1
@@ -1125,13 +1165,14 @@ function emitStatements(stmts: i32[], indent: i32) {
     if runEnd - i >= 2 {
       let joined = ""
       let ok = !commentInNodes(ix, stmts[runEnd - 1])
+        && writtenOnOneLine(ix, stmts[runEnd - 1])
         && allLeaves(stmts, i, runEnd)
       let g = i
       while ok && g < runEnd {
         const inner = statementInline(stmts[g], indent)
         if hasNewline(inner) { ok = false }
         if g > i { joined = joined + "; " }
-        joined = joined + inner
+        joined = joined + withoutSemi(inner)
         g = g + 1
       }
       if ok && indent * 2 + dispWidth(joined) <= fmtWidth {
@@ -1178,7 +1219,10 @@ function emitStatement(ix: i32, indent: i32) {
   const n = nodeAt(ix)
   const lv = letViewOf(ix)
   const fv = forViewOf(ix)
-  if lv != null {
+  const kept = keptText(ix)
+  if kept != "" {
+    emitMultiline(kept, indent)
+  } else if lv != null {
     emitLet(ix, lv, indent)
   } else if n is RetStmt {
     emitReturn(n, indent)
@@ -1397,8 +1441,12 @@ function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
     if codeLine[eq] == '=' { found = true } else { eq = eq + 1 }
   }
   if !found { return false }
-  const head = rstrip(codeLine.slice(0, eq + 1)) // `export type N =`
-  const body = rstrip(trimWsStart(codeLine.slice(eq + 1, codeLine.length)))
+  let head = rstrip(codeLine.slice(0, eq + 1)) // `export type N =`
+  let body = rstrip(trimWsStart(codeLine.slice(eq + 1, codeLine.length)))
+  if isRecord && body.length > 4 && body.slice(0, 4) == "new " {
+    head = head + " new"
+    body = trimWsStart(body.slice(4, body.length))
+  }
   if isRecord && body.length > 1 {
     // struct record — the RHS is exactly `{ … }`, so the peel is sound
     const inner = body.slice(1, body.length - 1)
@@ -1438,7 +1486,8 @@ function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
 // The span may include a trailing newline — a union's last consumed token is the line break
 // after the final variant name — which is stripped so no empty line is emitted.
 function emitTypeOrUnionDecl(ix: i32, indent: i32, isRecord: boolean) {
-  const raw = rstripWsAll(sliceNode(ix))
+  const slice = rstripWsAll(sliceNode(ix))
+  const raw = if commentInNodes(ix, ix) { slice } else { withoutSemi(slice) }
   const lines = splitLines(raw)
   // The AST keeps no type syntax, so the declaration is its source slice, which reproduces
   // every comment inside its span; the span is marked so none is placed a second time. The
@@ -1813,7 +1862,8 @@ function joinClauses(clauses: string[]): string {
 
 function emitFunction(ix: i32, node: FuncDecl, indent: i32) {
   const exp = exportPrefix(ix)
-  const header = exp + functionHeader(ix, node, indent * 2 + dispWidth(exp) + 2)
+  const used = indent * 2 + dispWidth(exp) + 2
+  const header = exp + functionHeader(ix, node, indent, used)
   const body = node.fnBody
   if isBracedBlock(body) && body >= 0 {
     const bn = nodeAt(body)
@@ -1850,7 +1900,7 @@ function emitFunction(ix: i32, node: FuncDecl, indent: i32) {
 // type syntax and are recovered verbatim per node; parameter names and their `:`
 // annotations are rebuilt with canonical spacing. `reserved` is the columns the header line
 // uses outside `prefix(params)ret`, so the list wraps when the whole line would overflow.
-function functionHeader(ix: i32, node: FuncDecl, reserved: i32) {
+function functionHeader(ix: i32, node: FuncDecl, indent: i32, reserved: i32) {
   let name = "function"
   // The source's own token, since a quoted operator's stored name (`[]@F32View`) carries its
   // receiver and `function "<"` fuses with a type-parameter list unquoted. An unnamed one has none.
@@ -1878,22 +1928,23 @@ function functionHeader(ix: i32, node: FuncDecl, reserved: i32) {
     typarams = typarams + ">"
   }
   const prefix = name + typarams
-  const params: string[] = []
-  let p = 0
-  while p < node.fnParams.length {
-    params.push(paramText(node.fnParams[p]))
-    p = p + 1
+  return prefix + arrowHeader(node, indent, dispWidth(prefix) + reserved)
+}
+
+// The parameters of `node` laid out around the comments between them, or "" with none there.
+function commentedParams(node: FuncDecl, indent: i32): string {
+  const ps = node.fnParams
+  let open = if ps.length == 0 { -1 } else { tokIndexAt(nodePos(ps[0])) }
+  while open >= 0 && tokKind(open) != "LPAREN" { open = open - 1 }
+  if open < 0 { return "" }
+  const last = nodeEndOf(ps[ps.length - 1])
+  let close = open
+  while tokStart(close) < last || tokKind(close) != "RPAREN" {
+    close = close + 1
   }
-  let ret = ""
-  if node.fnRet >= 0 { ret = ": " + recoverType(node.fnRet) }
-  const paramList = wrapList(
-    "(",
-    params,
-    ")",
-    0,
-    dispWidth(prefix) + dispWidth(ret) + reserved,
-  )
-  return prefix + paramList + ret
+  const stop = tokStart(close) + 1
+  if !commentInListGaps(tokStart(open), stop, ps) { return "" }
+  return commentedList(3, -1, ps, "(", tokStart(open), ")", stop, indent)
 }
 
 // One parameter `name: Type` (or `name` when untyped), with any default value; an `OptParam`
@@ -1912,8 +1963,16 @@ function paramText(ix: i32) {
   return ""
 }
 
+// The slice `text` of a statement less the `;` that a span ending in a type can hold.
+function withoutSemi(text: string): string {
+  if text == "" || text[text.length - 1] != ';' { return text }
+  return rstripWsAll(text.slice(0, text.length - 1))
+}
+
 // Render a one-line body statement (expression or simple statement).
 function statementInline(ix: i32, indent: i32) {
+  const kept = keptText(ix)
+  if kept != "" { return kept }
   const n = nodeAt(ix)
   if n is RetStmt {
     if n.retArg < 0 { return "return" }
@@ -2277,11 +2336,14 @@ function pushLines(out: string[], text: string) {
   return 0
 }
 
-// A literal: prefer the verbatim source lexeme; fall back to structural text.
+// A literal: the verbatim source lexeme, comments in its holes included, else structural text.
 function literalSlice(ix: i32, fallback: string) {
   const raw = trimWs(sliceNode(ix))
-  if raw.length > 0 { return raw }
-  return fallback
+  if raw == "" { return fallback }
+  if commentInGap(nodePos(ix), nodeEndOf(ix)) {
+    markVerbatim(nodePos(ix), nodeEndOf(ix))
+  }
+  return raw
 }
 
 // The binary-chain cluster, defined in dependency order (callee before caller) so no
@@ -2456,10 +2518,10 @@ function synRender(ix: i32, indent: i32, column: i32): string {
     PostIncr => expr(s.postTarget, indent, column) + s.postOp
     IdentEq => writtenBinary(ix, s.ieOp, indent, column)
     TypePat => trimWs(recoverType(ix))
-    NegIs => expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs)
+    NegIs => expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs, s.niObj)
     // A template reprints its own source bytes, as a string literal does: the bytes between the
     // delimiters are data, and a multiline template's newlines and indentation are content.
-    TemplateLit => sliceNode(ix)
+    TemplateLit => literalSlice(ix, "")
     ForPat => loopExpr(ix, indent)
     // What holds one of these prints it: a `let`, a `break`, a function, a parameter list.
     RecPat | BreakVal | ExprBody | OptParam => ""
@@ -2479,7 +2541,7 @@ function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
 
 function isExpr(ix: i32, node: IsExpr, indent: i32, column: i32) {
   const value = expr(node.isObj, indent, column)
-  const ty = recoverIsType(ix)
+  const ty = recoverIsType(ix, node.isObj)
   return value + " is " + ty
 }
 
@@ -2494,25 +2556,16 @@ function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
   return expr(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
 }
 
-// Recover the check-type source of an `is` from the node's span.
-function recoverIsType(ix: i32) {
-  const start = nodePos(ix)
+// The check-type source of the `is` at `ix`: what follows the operator, the first `is` past the
+// operand `objIx`, which may hold others of its own.
+function recoverIsType(ix: i32, objIx: i32) {
   const stop = nodeEndOf(ix)
-  if start < 0 || stop < 0 { return "" }
-  // Seat the scan at the node's start token by binary search and stop once past the node's
-  // end: this runs once per `is` expression, and a scan from token 0 is O(tokens) each. A
-  // `pos` not landing exactly on a token start degrades to the full scan.
-  let i = tokIndexAt(start)
+  if stop < 0 { return "" }
+  let i = tokIndexAt(nodePos(ix))
   if i < 0 { i = 0 }
-  while i < tokStreamLen() {
-    const t = i
-    if tokStart(t) >= stop { return "" }
-    // A field named `is` (`r.is`, `r?.is`) is not the operator.
-    const asField = i > 0
-      && (tokKind(i - 1) == "DOT" || tokKind(i - 1) == "QUESTION_DOT")
-    if tokKind(t) == "IS" && tokStart(t) >= start && !asField {
-      const afterStart = tokStart(t) + tokText(t).length
-      return collapseWs(fmtSrc.slice(afterStart, stop))
+  while i < tokStreamLen() && tokStart(i) < stop {
+    if tokKind(i) == "IS" && tokStart(i) >= nodeEndOf(objIx) {
+      return collapseWs(fmtSrc.slice(tokStart(i) + 2, stop))
     }
     i = i + 1
   }
@@ -2920,7 +2973,7 @@ function hugTrailingLambda(
     // `functionExpr` builds its first line as `arrowHeader(…) + " => {"` from
     // the same `indent` we are about to hand it, so this predicts that line
     // exactly rather than guessing at it.
-    const header = arrowHeader(lam, indent * 2 + 6)
+    const header = arrowHeader(lam, indent, indent * 2 + 6)
     if hasNewline(header) { return "" }
     const firstLine = head + "(" + joined + nm + header + " => {"
     if column + dispWidth(firstLine) > fmtWidth { return "" }
@@ -3144,7 +3197,7 @@ function parenExpr(ix: i32, node: Paren, indent: i32, column: i32) {
 // internal debug name, stamped from a binding so a trap backtrace reads `foo` rather than
 // `__lambda_N`; the source has no name there, so it is not printed.
 function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
-  const header = arrowHeader(node, indent * 2 + 6)
+  const header = arrowHeader(node, indent, indent * 2 + 6)
   const body = node.fnBody
   if isBracedBlock(body) && body >= 0 {
     const bn = nodeAt(body)
@@ -3190,7 +3243,8 @@ function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
 // `: Ret`, preserved verbatim so `vl fmt` never drops a load-bearing return type. Like
 // `functionHeader` but with no keyword, name or generics. `reserved` is the columns the line
 // uses outside the param list, so the list wraps only when the whole line would overflow.
-function arrowHeader(node: FuncDecl, reserved: i32) {
+function arrowHeader(node: FuncDecl, indent: i32, reserved: i32) {
+  const commented = commentedParams(node, indent)
   const params: string[] = []
   let p = 0
   while p < node.fnParams.length {
@@ -3199,6 +3253,7 @@ function arrowHeader(node: FuncDecl, reserved: i32) {
   }
   let ret = ""
   if node.fnRet >= 0 { ret = ": " + recoverType(node.fnRet) }
+  if commented != "" { return commented + ret }
   return wrapList("(", params, ")", 0, reserved + dispWidth(ret)) + ret
 }
 
@@ -3425,31 +3480,6 @@ function oneLineList(
   return oneLine
 }
 
-// A list with a comment between its items, one row per line: a row is the items the author
-// wrote on one line, every comment sits at its anchor (docs/architecture/fmt.md), and a blank
-// line between rows is kept. `kind`: 0 array element, 1 object field, 2 call `owner`'s arg.
-function commentedList(
-  kind: i32,
-  owner: i32,
-  items: i32[],
-  openTok: string,
-  openAt: i32,
-  closeTok: string,
-  stop: i32,
-  indent: i32,
-): string {
-  return commentedListText(
-    kind,
-    owner,
-    items,
-    openTok,
-    openAt,
-    closeTok,
-    stop,
-    indent,
-  )
-}
-
 // Make the comments from `from` up to the cursor's unplaced again: those in `[from, stop)` and
 // any after `stop` the cursor already passed, which only a discarded trial of an enclosing
 // node can have placed, since the cursor advances in source order.
@@ -3484,7 +3514,10 @@ function replayCommentsIn(from: i32, stop: i32) {
   return 0
 }
 
-function commentedListText(
+// A list with a comment between its items, one row per line the author wrote, each comment at its
+// anchor (docs/architecture/fmt.md) and a blank line between rows kept. `kind`: 0 array element,
+// 1 object field, 2 call `owner`'s arg, 3 parameter.
+function commentedList(
   kind: i32,
   owner: i32,
   items: i32[],
@@ -3597,6 +3630,7 @@ function listItemText(
   col: i32,
 ): string {
   if kind == 1 { return fieldInitText(ix, indent, col) }
+  if kind == 3 { return paramText(ix) }
   if kind == 2 {
     const c = nodeAt(owner)
     if c is Call { return callArgText(c, k, indent + 1, col) }
