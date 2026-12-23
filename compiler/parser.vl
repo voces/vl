@@ -15,7 +15,7 @@
 // `P`, and the arena `mk*` constructors. The parser's own `advance`/`peekTok`
 // cursor primitives stay private to this module.
 import { TokKind, keywordKind, tplPartStrLex } from "./lexer"
-import { vcDgFind, vcDgLine } from "./tok_load"
+import { diagSpotOf } from "./tok_load"
 import { strListHas } from "./listutil"
 import { lowerSyntax } from "./lower_syntax"
 import {
@@ -406,8 +406,8 @@ function expectStmtSep(cx: ParseCx, d0: i32) {
 
 // The 1-based line of parse-stage diagnostic `i`: a lex diagnostic's own, else its token's.
 function parseDiagLine(i: i32): i32 {
-  const k = vcDgFind(i)
-  if k >= 0 { return vcDgLine[k] }
+  const spot = diagSpotOf(i)
+  if spot != null { return spot.line }
   const at = P.diags[i].at
   if at >= 0 && at < tokStreamLen() { return tokLine(at) }
   return 0
@@ -6099,115 +6099,136 @@ export function importSpecCharMsg(raw: string): string {
     + "\""
 }
 
-// Parse an `import { a, b as c, … } from "path"` into an `ImportDecl`, the cursor on the
-// leading `import`. Binding stays the driver's `modScan`, which never reads this node; the
-// node exists for AST consumers. Token consumption runs to and including the trailing path
-// STRING, bounded by a line break or `;` outside the braces, or a statement-start keyword.
-function parseImport(): i32 {
-  const kwAt = P.pos // the `import` keyword, anchor for the diagnostic
-  const p0 = peekTok().start
-  advance()
-  let depth = 0 // `{ … }` nesting — a NEWLINE inside the name list is legal
-  let found = false
-  let going = true
-  const names: string[] = []
-  const locals: string[] = []
-  const nameToks: i32[] = []
-  let path = ""
-  let sawBrace = false
-  let starAt = -1 // a depth-0 `*`: the namespace form
-  let bareAt = -1 // a depth-0 name before any `{`: the default-import form
-  let needComma = false // a name-list item ended and no `,` has followed it yet
-  while going {
-    const k = peekKind()
-    if k == "STAR" && depth == 0 && starAt < 0 { starAt = P.pos }
-    if k == "LBRACE" { sawBrace = true }
-    if k == "IDENT" && depth == 0 && !sawBrace && starAt < 0 && bareAt < 0 {
-      if peekTok().text != "from" { bareAt = P.pos }
+// One `import …` or `export { … }` clause as spelled: every `i32` is an index into the tokens
+// read, -1 for none. `end` is past the path, or the token that cut the clause short.
+export type ModClause = {
+  names: i32[],
+  locals: i32[], // each name's `as` alias, else the name
+  noComma: i32[], // the names a `,` should precede
+  path: string, // unquoted; a char literal's raw text
+  pathAt: i32,
+  star: i32, // `*` before any brace: the namespace form
+  bare: i32, // a name before any brace: the default-import form
+  from: boolean,
+  end: i32,
+}
+
+// Reads the clause whose keyword is `toks[kw]`, through its path string. A line break or `;`
+// outside the braces or a statement-start keyword ends it, so a clause missing its path cannot
+// take the next string in the file. For the module graph (`graph`) only a list right after the
+// keyword counts, and it runs to its `}` whatever stands in it.
+export function readModClause(toks: Tok[], kw: i32, graph: boolean): ModClause {
+  const c: ModClause = {
+    names: [],
+    locals: [],
+    noComma: [],
+    path: "",
+    pathAt: -1,
+    star: -1,
+    bare: -1,
+    from: false,
+    end: kw + 1,
+  }
+  let depth = 0
+  let braced = false
+  let needComma = false
+  while c.end < toks.length {
+    const at = c.end
+    const t = toks[at]
+    const k = t.kind
+    const named = k == "IDENT"
+    const inList = graph && depth == 1
+    if !inList && k == "STRING" || k == "CHAR" && depth == 0 {
+      const quoted = t.text.length >= 2
+        && t.text[0] == '"'
+        && t.text[t.text.length - 1] == '"'
+      c.path = if quoted { t.text.slice(1, t.text.length - 1) } else { t.text }
+      c.pathAt = at
+      c.end = at + 1
+      return c
     }
-    if k == "STRING" {
-      // The path literal — the statement ends here. The STRING token's `text`
-      // keeps its surrounding quotes (mirroring `modScan`): strip them.
-      let raw = advance().text
-      if raw.length >= 2 {
-        if raw[0] == '"' && raw[raw.length - 1] == '"' {
-          raw = raw.slice(1, raw.length - 1)
-        }
-      }
-      path = raw
-      found = true
-      going = false
-    } else if k == "CHAR" && depth == 0 {
-      // A CHAR literal where the path belongs — the statement has a specifier
-      // (so this is not the `malformed import` case), it is just spelled with the
-      // wrong quotes. Report it here and stop: this is the specifier.
-      P.diags.push({ msg: importSpecCharMsg(peekTok().text), at: P.pos })
-      advance()
-      found = true
-      going = false
-    } else if k == "EOF" {
-      going = false
-    } else if (k == "NEWLINE" || k == "SEMI") && depth == 0 {
-      going = false
-    } else if isStmtKeyword(k) {
-      going = false // a name list never contains these — an unclosed clause
-    } else {
-      if k == "LBRACE" { depth = depth + 1 }
-      if k == "RBRACE" && depth > 0 { depth = depth - 1 }
-      if k == "COMMA" && depth == 1 { needComma = false }
-      if k == "IDENT" && depth == 1 {
-        // Two names with no comma between them, refused as a list literal's are.
-        if needComma {
-          P.diags.push(
-            { msg: "expected `,` but found `" + peekTok().text + "`", at: P.pos },
-          )
-        }
-        needComma = true
-        // One name-list item: `a` or `a as b`, the `as` riding as an IDENT. On the rename
-        // form, consume through the `as` so the loop's shared `advance()` lands past the alias.
-        const nmTok = P.pos
-        const nm = peekTok().text
-        let loc = nm
-        if kindAt(P.pos + 1) == "IDENT" && kindAt(P.pos + 2) == "IDENT" {
-          if tokText(P.pos + 1) == "as" {
-            advance() // the source name
-            advance() // `as` — the cursor lands on the local alias
-            loc = peekTok().text
-          }
-        }
-        names.push(nm)
-        locals.push(loc)
-        nameToks.push(nmTok)
-      }
-      advance()
+    if !inList && (k == "EOF" || isStmtKeyword(k)) { return c }
+    if depth == 0 && (k == "NEWLINE" || k == "SEMI") { return c }
+    if k == "STAR" && depth == 0 && c.star < 0 { c.star = at }
+    if named && depth == 0 {
+      if t.text == "from" { c.from = true }
+      else if !braced && c.star < 0 && c.bare < 0 { c.bare = at }
+    }
+    if named && depth == 1 {
+      if needComma { c.noComma.push(at) }
+      needComma = true
+      const as = at + 2 < toks.length
+        && toks[at + 1].kind == "IDENT"
+        && toks[at + 1].text == "as"
+        && toks[at + 2].kind == "IDENT"
+      if as { c.end = at + 2 }
+      c.names.push(at)
+      c.locals.push(c.end)
+    }
+    const open = k == "LBRACE" && (!graph || at == kw + 1)
+    const close = k == "RBRACE" && depth > 0
+    needComma = needComma && !(k == "COMMA" && depth == 1)
+    braced = braced || open
+    depth = depth + (if open { 1 } else if close { -1 } else { 0 })
+    c.end = c.end + 1
+  }
+  return c
+}
+
+// Reads the clause at the cursor and steps past it, reporting a missing or char-quoted path.
+function parseModClause(what: string): ModClause {
+  const kwAt = P.pos
+  const c = readModClause(P.toks, kwAt, false)
+  P.pos = c.end
+  for at in c.noComma {
+    if what == "import" {
+      P.diags.push(
+        { msg: "expected `,` but found `" + tokText(at) + "`", at: at },
+      )
     }
   }
-  if !found {
-    P.diags.push(
-      { msg: "malformed import: expected a module path string literal", at: kwAt },
-    )
-  }
-  if path != "" && starAt >= 0 {
-    let alias = ""
-    if (
-      kindAt(starAt + 1) == "IDENT"
-      && textAt(starAt + 1) == "as"
-      && kindAt(starAt + 2) == "IDENT"
-    ) {
-      alias = textAt(starAt + 2)
-    }
+  if c.pathAt < 0 {
     P.diags.push(
       {
-        msg: importNamespaceMsg(alias, path, importAliasMembers(alias)),
-        at: starAt,
+        msg: "malformed " + what + ": expected a module path string literal",
+        at: kwAt,
       },
     )
-  } else if path != "" && bareAt >= 0 {
+  } else if tokKind(c.pathAt) == "CHAR" {
+    P.diags.push({ msg: importSpecCharMsg(c.path), at: c.pathAt })
+    c.path = ""
+  }
+  return c
+}
+
+// Parse an `import { a, b as c, … } from "path"` into an `ImportDecl`, the cursor on the
+// leading `import`. Binding is the driver's `modScan`; the node exists for AST consumers.
+function parseImport(): i32 {
+  const p0 = peekTok().start
+  const c = parseModClause("import")
+  const names: string[] = []
+  const locals: string[] = []
+  for at, i in c.names {
+    names.push(tokText(at))
+    locals.push(tokText(c.locals[i]))
+  }
+  if c.path != "" && c.star >= 0 {
+    const named = kindAt(c.star + 1) == "IDENT"
+      && textAt(c.star + 1) == "as"
+      && kindAt(c.star + 2) == "IDENT"
+    const alias = if named { textAt(c.star + 2) } else { "" }
     P.diags.push(
-      { msg: importDefaultMsg(path, textAt(bareAt), names), at: bareAt },
+      {
+        msg: importNamespaceMsg(alias, c.path, importAliasMembers(alias)),
+        at: c.star,
+      },
+    )
+  } else if c.path != "" && c.bare >= 0 {
+    P.diags.push(
+      { msg: importDefaultMsg(c.path, textAt(c.bare), names), at: c.bare },
     )
   }
-  return mkImport(path, names, locals, nameToks, p0)
+  return mkImport(c.path, names, locals, c.names, p0)
 }
 
 // The member names a later `alias.name` spells, first-seen order, deduplicated; empty when
@@ -6276,55 +6297,11 @@ function importDefaultMsg(path: string, name: string, named: string[]): string {
 }
 
 // Consume a re-export `export { a, b as c, … } from "path"`, the cursor on the leading
-// `export`. Like an import it is a module-front-end concern and produces no AST node; tokens
-// up to and including the trailing path STRING are skipped, the `from` riding as an IDENT.
-// Distinguished from an `export function`/`let`/`type` by the `{` immediately after `export`.
-function skipReexport() { skipModuleClause("re-export") }
-
-// The bounded skip for the re-export form, the cursor on the leading `export`. It skips the
-// clause — a brace-enclosed name list, which may span lines, or a bare name — then the `from`
-// identifier and the path string. Bounded by a line break or `;` outside the braces, or by a
-// statement-start keyword, so a clause missing its path cannot swallow the following code.
-function skipModuleClause(what: string) {
-  const kwAt = P.pos // the `import`/`export` keyword, anchor for the diagnostic
-  advance()
-  let depth = 0 // `{ … }` nesting — a NEWLINE inside the name list is legal
-  let found = false
-  let going = true
-  while going {
-    const k = peekKind()
-    if k == "STRING" {
-      advance() // the path literal — the statement ends here
-      found = true
-      going = false
-    } else if k == "CHAR" && depth == 0 {
-      // A char-quoted path — `parseImport`'s arm, at the re-export spelling.
-      P.diags.push({ msg: importSpecCharMsg(peekTok().text), at: P.pos })
-      advance()
-      found = true
-      going = false
-    } else if k == "EOF" {
-      going = false
-    } else if (k == "NEWLINE" || k == "SEMI") && depth == 0 {
-      going = false
-    } else if isStmtKeyword(k) {
-      going = false // a name list never contains these — an unclosed clause
-    } else {
-      if k == "LBRACE" { depth = depth + 1 }
-      if k == "RBRACE" && depth > 0 { depth = depth - 1 }
-      if what == "re-export" { exportNameFits(P.pos) }
-      advance()
-    }
-  }
-  if !found {
-    P.diags.push(
-      {
-        msg: "malformed " + what + ": expected a module path string literal",
-        at: kwAt,
-      },
-    )
-  }
-  return 0
+// `export`. Like an import it is a module-front-end concern; it produces no AST node.
+function skipReexport() {
+  const kwAt = P.pos
+  const c = parseModClause("re-export")
+  for at in kwAt + 1 until c.end { exportNameFits(at) }
 }
 
 // Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Answers the root and
