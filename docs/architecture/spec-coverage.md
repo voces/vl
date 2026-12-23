@@ -111,6 +111,7 @@ By rule, in spec order.
 | [T7.2](../spec/records.md#t7-2) | [`collections`](collections/README.md) | owned |
 | [T7.3](../spec/records.md#t7-3) | [`ir-closed`](ir-closed/README.md) | unowned |
 | [T7.4](../spec/records.md#t7-4) | [`collections`](collections/README.md) | owned |
+| [T7.5](../spec/records.md#t7-5) | [`collections`](collections/README.md) | owned |
 | [T8.1](../spec/functions.md#t8-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T8.2](../spec/functions.md#t8-2) | [`hole-infer`](hole-infer/README.md) | unowned |
 | [T8.3](../spec/functions.md#t8-3) | [`ir-closed`](ir-closed/README.md) | unowned |

@@ -240,7 +240,6 @@ import {
   irwMarks,
   irwTys,
   keyStepTag,
-  listMutableTwin,
   njApartSet,
   njFnOpen,
   njFnTyParams,
@@ -252,8 +251,6 @@ import {
   objLitHasDupKey,
   radixLitNoParts,
   recAnnObjs,
-  shapeAdaptMapShared,
-  shapeAdaptMapSharedSet,
   shapeAdaptNestedCopy,
   shapeAdaptNestedCopySet,
   shapeAdaptRecField,
@@ -542,13 +539,14 @@ import {
   cVariantMemberTyIxs,
   flatBrandName,
   genAppRowOf,
+  listMutableTwin,
   litBaseTy,
   litUnionAliasNameOfTy,
   mkArrayTy,
   mkFuncTy,
   mkJoinNullableTy,
   mkLitTy,
-  mkMapTy,
+  mkMapOf,
   mkNullableTy,
   mkObjTy,
   newBrandName,
@@ -580,6 +578,7 @@ import {
   tyIsNulI32BackedListInner,
   tyIsPrimIx,
   tyIsPrimNamed,
+  tyIxIsFunc,
   tyIxIsView,
   tyKeyOf,
   tyKeyOpen,
@@ -747,7 +746,7 @@ import {
 } from "./const_exact"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok, nodePos } from "./fmt_util"
-import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import { i32ListHas, i32PairsHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nameIsBareIdent, nameIsQuotedLeaf } from "./tyname"
 import {
@@ -2190,7 +2189,9 @@ function rcwCovsGo(s: i32, d: i32, path: string, out: string[]): boolean {
         return false
       }
       walked = true
+      // A slot a view may be stored in hands it to the source, which would write it.
       differs = rcwCovs(tyElemOf(st), tyElemOf(dt), path + "[]", out)
+        || st.aRead < dt.aRead && path != ""
     }
   }
   if st is TyMap {
@@ -2200,6 +2201,7 @@ function rcwCovsGo(s: i32, d: i32, path: string, out: string[]): boolean {
       }
       walked = true
       differs = rcwCovs(tyValOf(st), tyValOf(dt), path + "[]", out)
+        || st.mRead < dt.mRead && path != ""
     }
   }
   if walked {
@@ -2344,7 +2346,6 @@ export function objShapeAdapterlessAt(
   dst: i32,
 ): boolean {
   shapeAdaptNestedCopySet(false)
-  shapeAdaptMapSharedSet(false)
   shapeAdaptRecFieldSet(false)
   recordCopySafe(srcExpr, src, dst)
   if objShapeAdapterless(srcExpr, src, dst, 12, true) { return true }
@@ -2504,7 +2505,6 @@ export function recRefuseAtOwnRow(at: i32, own: i32, dst: i32): boolean {
   shapeAdaptElemPairSet(isList)
   shapeAdaptWidthFieldSet(false)
   shapeAdaptNestedCopySet(false)
-  shapeAdaptMapSharedSet(false)
   shapeAdaptRecFieldSet(false)
   shapeAdaptRecStorageSet(!isList)
   if !isList { shapeAdaptRecStorageFieldSet(recStorageFieldOf(own, dst)) }
@@ -8196,7 +8196,19 @@ export function recAdForce(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
 function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
   if src < 0 || dst < 0 || depth <= 0 { return false }
   if src >= T.tys.length || dst >= T.tys.length { return false }
-  if src == dst { return false }
+  // A join's own type is already the wider one, and so may a list literal's be, so what each
+  // delivers is judged first.
+  const j = if expr >= 0 { parenPeelIx(expr) } else { -1 }
+  if j >= 0 && (recIsJoin(j) || recCoalesceOperands(j).length == 2) {
+    return listWidenJoin(j, dst, depth)
+  }
+  if src == dst {
+    const jn = if j >= 0 { nodeAt(j) } else { null }
+    const dl = tyAt(dst)
+    return jn is ArrayLit
+      && dl is TyArray
+      && listWidenLitElems(jn.arrElems, tyElemOf(dl), depth)
+  }
   // A `let` holding only list literals is judged by each literal it is bound or assigned.
   const lets = recLetListLits(expr)
   if lets.length > 0 {
@@ -8205,7 +8217,7 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
     }
     return false
   }
-  const x = listOriginExpr(expr)
+  const x = if mapIsViewed(src, dst) { -1 } else { listOriginExpr(expr) }
   // A list literal a `const` names is built at its own type, so a mutable list sharing it cannot
   // read a function set's elements at a closed function type.
   if (
@@ -8216,10 +8228,13 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
   ) {
     return listWidenClaim(parenPeelIx(expr), src, dst)
   }
-  if x == LW_INFERRED { return false }
-  if x >= 0 && listWidenJoin(x, dst, depth) { return true }
+  // Nothing wrote an inferred container's type, but its map is the one already built.
+  if x == LW_INFERRED {
+    const du = tyAt(nonNullTy(dst))
+    return if du is TyUnion && !(tyAt(src) is TyUnion) { listWidenIntoUnion(expr, src, du.uMembers, depth) } else { listWidenBuiltMap(expr, src, dst, []) }
+  }
   if x >= 0 && (recIsJoin(x) || recCoalesceOperands(x).length == 2) {
-    return false
+    return listWidenJoin(x, dst, depth)
   }
   const pa = if x >= 0 { recPassThroughArg(x) } else { -1 }
   if pa >= 0 { return listWidenWalk(pa, nodeTyIxOf(pa), dst, depth - 1) }
@@ -8238,6 +8253,89 @@ function listWidenWalk(expr: i32, src: i32, dst: i32, depth: i32): boolean {
     return listWidenIntoUnion(x, src, d.uMembers, depth)
   }
   return listWidenFromSrc(x, src, dst, depth)
+}
+
+// Whether a map inside `src`, a container whose type inference chose, is stored apart from the
+// one `dst` declares there. A record in it is built at `dst`; anything else is stored already.
+function listWidenBuiltMap(x: i32, src: i32, dst: i32, seen: i32[]): boolean {
+  const sn = nonNullTy(src)
+  const dn = nonNullTy(dst)
+  if sn < 0 || dn < 0 || sn == dn || i32PairsHas(seen, sn, dn) { return false }
+  seen.push(sn)
+  seen.push(dn)
+  if mapIsViewed(sn, dn) { return listWidenWalk(-1, sn, dn, 8) }
+  const s = tyAt(sn)
+  const d = tyAt(dn)
+  if s is TyUnion {
+    for m in s.uMembers {
+      if mapIsViewed(m, dn) && listWidenWalk(-1, m, dn, 8) { return true }
+    }
+  }
+  if s is TyArray && d is TyArray {
+    return listWidenBuiltMap(x, tyElemOf(s), tyElemOf(d), seen)
+  }
+  if s is TyObj && d is TyObj {
+    for nm, i in d.objFieldNames {
+      if listWidenBuiltMap(x, objFieldType(s, nm), d.objFieldTypes[i], seen) {
+        return true
+      }
+    }
+  }
+  return s is TyMap
+    && d is TyMap
+    && builtValueConverts(tyValOf(s), tyValOf(d))
+    && listWidenClaim(x, sn, dn)
+}
+
+// Whether `src`, a map, is delivered to a `readonly` map, alone or as a member of a union: a view
+// of what the map holds, which is judged by its type wherever the map comes from.
+export function mapIsViewed(src: i32, dst: i32): boolean {
+  const sn = nonNullTy(src)
+  const dn = nonNullTy(dst)
+  if sn < 0 || dn < 0 || !(tyAt(sn) is TyMap) { return false }
+  const d = tyAt(dn)
+  if d is TyUnion {
+    for m in d.uMembers {
+      if mapIsViewed(sn, m) { return true }
+    }
+    return false
+  }
+  return d is TyMap && d.mRead == 1
+}
+
+// Whether `sv`, a value a mutable map already holds, converts to be a `dv`: a function beside
+// `null`, or a list or map holding, outside a record, elements stored or read apart.
+function builtValueConverts(sv: i32, dv: i32): boolean {
+  const sn = nonNullTy(sv)
+  const dn = nonNullTy(dv)
+  if sn < 0 || dn < 0 { return false }
+  if tyIxIsFunc(sn) { return tyAdmitsNull(dv) && !tyAdmitsNull(sv) }
+  const s = tyAt(sn)
+  const d = tyAt(dn)
+  if s is TyMap && d is TyMap && d.mRead == 1 { return !mapViewServes(s, d) }
+  let se = -1
+  let de = -1
+  if s is TyArray && d is TyArray {
+    se = tyElemOf(s)
+    de = tyElemOf(d)
+  }
+  if s is TyMap && d is TyMap {
+    se = tyValOf(s)
+    de = tyValOf(d)
+  }
+  const er = nonNullTy(se)
+  if er < 0 || de < 0 || tyAt(er) is TyObj { return false }
+  const nested = tyAt(er) is TyArray || tyAt(er) is TyMap
+  return if nested && tyAdmitsNull(se) == tyAdmitsNull(de) { builtValueConverts(se, de) } else { listElemDiffers(se, de) }
+}
+
+// Whether the values of map `s` are read as `d`'s where they are, so a `readonly` map can view it.
+function mapViewServes(s: TyMap, d: TyMap): boolean {
+  const sv = tyValOf(s)
+  const dv = tyValOf(d)
+  return !containerElemClassDiffers(sv, dv)
+    && !mapValueConverts(sv, dv)
+    && !mapElemWidens(sv, dv)
 }
 
 // The list literals a `let` read `x` holds, its initializer and each one assigned it whole, where
@@ -8275,8 +8373,18 @@ function listWidenJoin(x: i32, dst: i32, depth: i32): boolean {
   } else {
     for o in recCoalesceOperands(x) { leaves.push(o) }
   }
+  // The left of a `??` is delivered only where it is not `null`.
+  const peel = if recIsJoin(x) { -1 } else { leaves[0] }
   for lf in leaves {
-    if listWidenWalk(lf, nodeTyIxOf(lf), dst, depth - 1) { return true }
+    const lt = nodeTyIxOf(lf)
+    if listWidenWalk(
+        lf,
+        if lf == peel { nonNullTy(lt) } else { lt },
+        dst,
+        depth - 1,
+      ) {
+      return true
+    }
   }
   return false
 }
@@ -8351,6 +8459,9 @@ function listWidenArray(
       }
     }
     if listWidenWalk(-1, tyElemOf(s), tyElemOf(d), depth - 1) { return true }
+    if mapElemWidens(tyElemOf(s), tyElemOf(d)) {
+      return listWidenClaim(x, src, dst)
+    }
     if d.aRead != 1 {
       if listElemWidens(tyElemOf(s), tyElemOf(d)) {
         return listWidenClaim(x, src, dst)
@@ -8480,10 +8591,8 @@ function listWidenClaimInner(st: i32, dt: i32, x: i32): boolean {
   return listWidenClaim(x, st, dt)
 }
 
-// A map into a map. A map has no read-only view, so a key or value holding a list whose
-// element widens is refused even into a `readonly` list: a store through the wider map puts a
-// wider list where the narrower map's readers expect their own. A list shared at
-// its own element type (`string[]` into `readonly string[]`) passes.
+// A map into a map, by the list's rule: the value pair first, then the map itself, which only a
+// `readonly` map may widen. A key is looked up, not only read, so no delivery widens it.
 function listWidenMap(
   x: i32,
   s: TyMap,
@@ -8492,17 +8601,61 @@ function listWidenMap(
   depth: i32,
 ): boolean {
   const d = tyAt(dst)
-  if d is TyMap {
-    if listWidenWalk(-1, tyKeyOf(s), tyKeyOf(d), depth - 1) { return true }
-    if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
-    const vw = listSlotWidens(tyValOf(s), tyValOf(d), 8)
-    const kw = listSlotWidens(tyKeyOf(s), tyKeyOf(d), 8)
-    if vw || kw {
-      shapeAdaptMapSharedSet(true)
-      return listWidenClaim(x, src, dst)
-    }
+  if !(d is TyMap) { return false }
+  if listWidenWalk(-1, tyValOf(s), tyValOf(d), depth - 1) { return true }
+  if listElemWidens(tyKeyOf(s), tyKeyOf(d))
+    || d.mRead != 1 && listElemWidens(tyValOf(s), tyValOf(d))
+    || !mapViewServes(s, d) {
+    return listWidenClaim(x, src, dst)
   }
   return false
+}
+
+// Whether map value `sv` is stored apart from `dv` though both are references: a list whose own
+// element differs, a union boxing one, or a function beside `null`. The view has no copy.
+function mapValueConverts(sv: i32, dv: i32): boolean {
+  const sn = nonNullTy(sv)
+  const dn = nonNullTy(dv)
+  if sn < 0 || dn < 0 || sv == dv { return false }
+  const s = tyAt(sn)
+  const d = tyAt(dn)
+  if s is TyArray {
+    return d is TyArray
+      && (listElemDiffers(tyElemOf(s), tyElemOf(d))
+      || mapValueConverts(tyElemOf(s), tyElemOf(d)))
+  }
+  if s is TyUnion && d is TyUnion {
+    for m in s.uMembers {
+      if boxedListConverts(m, d) { return true }
+    }
+    return false
+  }
+  return tyAdmitsNull(dv) && !tyAdmitsNull(sv) && tyIxIsFunc(sv)
+}
+
+// Whether union member `m` is a list, and each list of union `d` that accepts it stores its
+// elements in another class, so no box of `m` is a box of `d`.
+function boxedListConverts(m: i32, d: TyUnion): boolean {
+  const s = tyAt(m)
+  if !(s is TyArray) { return false }
+  let converts = false
+  for a in d.uMembers {
+    const t = tyAt(a)
+    if t is TyArray && assignable(m, a) {
+      if !containerElemClassDiffers(tyElemOf(s), tyElemOf(t)) { return false }
+      converts = true
+    }
+  }
+  return converts
+}
+
+// Whether container element `se` read as `de` is a map read at a wider value: a map's view is made
+// where the map is delivered, and a container delivers none of its elements.
+function mapElemWidens(se: i32, de: i32): boolean {
+  if se < 0 || de < 0 { return false }
+  const s = tyAt(nonNullTy(se))
+  const d = tyAt(nonNullTy(de))
+  return s is TyMap && d is TyMap && listElemWidens(tyValOf(s), tyValOf(d))
 }
 
 // A function value: its result is covariant and its parameters contravariant, in the order
@@ -9569,7 +9722,6 @@ function readonlyFixOf(
   const sE = shapeAdaptElemPair
   const sW = shapeAdaptWidthField
   const nN = shapeAdaptNestedCopy
-  const nM = shapeAdaptMapShared
   const nR = shapeAdaptRecField
   const nS = shapeAdaptRecStorage
   const nF = shapeAdaptRecStorageField
@@ -9584,7 +9736,6 @@ function readonlyFixOf(
   shapeAdaptElemPairSet(sE)
   shapeAdaptWidthFieldSet(sW)
   shapeAdaptNestedCopySet(nN)
-  shapeAdaptMapSharedSet(nM)
   if bad { return -1 }
   return ro
 }
@@ -9607,7 +9758,7 @@ export function objShapeAdapterlessErr(srcExpr: i32, src: i32, dst: i32) {
   if objLitHasDupKey(sX) || objLitHasDupKey(srcExpr) { return 0 }
   if objTyHasDupField(dT) || objTyHasDupField(dst) { return 0 }
   let through = ""
-  if !tyEq(sT, src) || !tyEq(dT, dst) {
+  if !tyEq(src, dst) && (!tyEq(sT, src) || !tyEq(dT, dst)) {
     through = " (reached through "
       + tyToStr(src)
       + " into "
@@ -9725,22 +9876,14 @@ function objShapeElemPairErr(
   if !innerNamed { hint = "" }
   const pairNote = tyToStr(sT) + " is not " + tyToStr(dT) + through
   let copyFix = buildFix
-  if hint != "" { copyFix = " Copy it" + hint.slice(12, hint.length) }
+  if hint != "" {
+    copyFix = if tyAt(sT) is TyMap { buildFix + hint } else { " Copy it" + hint.slice(12, hint.length) }
+  }
   // Only a union source reaches a readonly pair with no node to deliver it at; under a list that is
   // not readonly the pair is the container rule's.
   const srcUn = nonNullTy(src)
   if shapeAdaptNestedCopy && srcUn >= 0 && tyAt(srcUn) is TyUnion {
     tErr(pairNote + containerCopyGapWhy() + copyFix, srcExpr)
-    return 0
-  }
-  if shapeAdaptMapShared {
-    tErr(
-      pairNote
-        + ": a map never widens a list it holds, and it has no read-only view, so every handle "
-        + "would share entries of two types."
-        + buildFix,
-      srcExpr,
-    )
     return 0
   }
   if shapeAdaptRecField {
@@ -9784,19 +9927,43 @@ function objShapeReadonlyFixErr(
   hint: string,
   copyFix: string,
 ) {
+  const sm = tyAt(sT)
+  const dm = tyAt(dT)
+  const isMap = sm is TyMap
   const ro = readonlyFixOf(srcExpr, src, dst, sT, dT)
   let fix = ""
   if ro >= 0 {
     fix = " Declare the destination `" + tyToStr(ro) + "` for a read-only view"
-    if hint != "" { fix = fix + hint }
+    if isMap {
+      fix = fix
+        + ", or build the source as `"
+        + tyToStr(sourceBuildTy(dst))
+        + "`"
+    } else if hint != "" {
+      fix = fix + hint
+    }
+  } else if (
+    sm is TyMap
+    && dm is TyMap
+    && hint != ""
+    && mapViewServes(sm, dm)
+  ) {
+    const own = tyToStr(dT)
+    fix = " Declare it `readonly "
+      + own
+      + "` there for a read-only view, or build a new `"
+      + own
+      + "` from it"
   } else {
     fix = copyFix
   }
   tErr(
     pairNote
-      + ": a container never widens implicitly, and only a readonly list is covariant. "
+      + ": a container never widens implicitly, and only a readonly "
+      + (if isMap { "map" } else { "list" })
+      + " is covariant. "
       + containerWidenWhy(sT, dT)
-      + heldCallWhy(srcExpr)
+      + (if isMap { "" } else { heldCallWhy(srcExpr) })
       + fix,
     srcExpr,
   )
@@ -14013,7 +14180,7 @@ function recContainerDst(b: i32, dst: i32): i32 {
   const c = tyAt(bt)
   match c {
     TyMap => {
-      return mkMapTy(tyKeyOf(c), v, c.mSet)
+      return mkMapOf(c, tyKeyOf(c), v)
     }
     TyArray => {
       return mkArrayTy(v)

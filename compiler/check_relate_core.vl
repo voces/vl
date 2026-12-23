@@ -129,6 +129,7 @@ import {
   P,
   Param,
   Paren,
+  RO_MARK,
   RetStmt,
   SHAPE_MATCH,
   SHAPE_TEST,
@@ -689,7 +690,6 @@ import {
   asgNegHit,
   brandReaches,
   brandsApart,
-  cTyIxSetHas,
   cUserTypes,
   cUserTypesVer,
   cVariantMemberTyIxSet,
@@ -698,11 +698,9 @@ import {
   gaAppArgCount,
   gaAppArgFlat,
   gaAppArgStart,
-  gaAppFinite,
   gaAppHeads,
-  gaAppTyIxSet,
-  gaAppTyIxs,
   genAppNameOfTy,
+  genAppRecord,
   genAppRowCyclic,
   genAppRowOf,
   listArmFitAcrossReps,
@@ -715,10 +713,12 @@ import {
   mkFuncTy,
   mkJoinNullableTy,
   mkLitTy,
+  mkMapOf,
   mkMapTy,
   mkNegTy,
   mkNullableTy,
   mkObjTy,
+  mkViewTy,
   nestParentOf,
   newBrandName,
   nhInnerOpen,
@@ -761,6 +761,7 @@ import {
   tyIsLitUnion,
   tyIsNulValueUnionBox,
   tyIsParamHole,
+  tyIxIsView,
   tyJoinMark,
   tyJoinMarked,
   tyJoinMinted,
@@ -919,11 +920,12 @@ import {
   nameIsBraceSpanEnds,
   nameIsMapSpanEnds,
   nameIsParenSpanEnds,
-  nameIsReadOnlyList,
+  nameIsView,
   parenEnclosesWhole,
-  roListInnerName,
+  roOperandMsg,
   tyTopIndexOf,
   tyTopLevelSplit,
+  viewInnerName,
 } from "./tyname"
 import {
   armLiteralBaseTy,
@@ -4383,27 +4385,13 @@ function gaGrowsOpen(gi: i32, args: i32[]): boolean {
 function gaArgHolds(t: i32, old: i32, depth: i32, under: boolean): boolean {
   if t == old { return under }
   if t < 0 || t >= T.tys.length || depth <= 0 { return false }
-  if cTyIxSetHas(gaAppTyIxSet, t) {
-    let ai = 0
-    while ai < gaAppTyIxs.length {
-      if gaAppTyIxs[ai] == t {
-        let k = 0
-        while k < gaAppArgCount[ai] {
-          if (
-            gaArgHolds(
-              gaAppArgFlat[gaAppArgStart[ai] + k],
-              old,
-              depth - 1,
-              true,
-            )
-          ) {
-            return true
-          }
-          k = k + 1
-        }
-      }
-      ai = ai + 1
+  const ai = genAppRowOf(t)
+  let k = 0
+  while ai >= 0 && k < gaAppArgCount[ai] {
+    if gaArgHolds(gaAppArgFlat[gaAppArgStart[ai] + k], old, depth - 1, true) {
+      return true
     }
+    k = k + 1
   }
   const ty = tyAt(t)
   match ty {
@@ -4445,23 +4433,16 @@ function gaArgHolds(t: i32, old: i32, depth: i32, under: boolean): boolean {
 // `t` spelled for the growth refusal: an alias application by its head and arguments, since
 // the one being expanded is a record still being filled in; any other type by `tyToStr`.
 function gaArgStr(t: i32, depth: i32): string {
-  if depth > 0 && t >= 0 && cTyIxSetHas(gaAppTyIxSet, t) {
-    let ai = 0
-    while ai < gaAppTyIxs.length {
-      if gaAppTyIxs[ai] == t {
-        let s = gaAppHeads[ai] + "<"
-        let k = 0
-        while k < gaAppArgCount[ai] {
-          if k > 0 { s = s + ", " }
-          s = s + gaArgStr(gaAppArgFlat[gaAppArgStart[ai] + k], depth - 1)
-          k = k + 1
-        }
-        return s + ">"
-      }
-      ai = ai + 1
-    }
+  const ai = if depth > 0 { genAppRowOf(t) } else { -1 }
+  if ai < 0 { return tyToStr(t) }
+  let s = gaAppHeads[ai] + "<"
+  let k = 0
+  while k < gaAppArgCount[ai] {
+    if k > 0 { s = s + ", " }
+    s = s + gaArgStr(gaAppArgFlat[gaAppArgStart[ai] + k], depth - 1)
+    k = k + 1
   }
-  return tyToStr(t)
+  return s + ">"
 }
 
 // The refusal of a growing application of alias `head` at `args`.
@@ -4580,16 +4561,7 @@ function applyGenAliasTys(head: string, gi: i32, argTys: i32[]): i32 {
   // Bank the fact that this arena index is the application `head<argTys>`. Recorded on the memo
   // miss, so exactly one row exists per distinct application — the same population `cUserTypes`
   // keys, and the same index every later hit returns.
-  cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, resIx)
-  gaAppHeads.push(head)
-  gaAppArgStart.push(gaAppArgFlat.length)
-  gaAppArgCount.push(argTys.length)
-  gaAppFinite.push(-1)
-  let gaf = 0
-  while gaf < argTys.length {
-    gaAppArgFlat.push(argTys[gaf])
-    gaf = gaf + 1
-  }
+  genAppRecord(resIx, head, argTys)
   const envAt = tpEnvNames.length
   let bi = 0
   while bi < pcount {
@@ -4664,14 +4636,7 @@ function gaBrand(head: string, argTys: i32[], base: i32): i32 {
   const ix = nwBrandRow(nm + ">", base)
   // The brand's own application row, so inference binds its arguments and substitution
   // re-applies it; a scalar base is shared by every instance and has none to carry.
-  if genAppRowOf(ix) < 0 {
-    cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, ix)
-    gaAppHeads.push(head)
-    gaAppArgStart.push(gaAppArgFlat.length)
-    gaAppArgCount.push(argTys.length)
-    gaAppFinite.push(-1)
-    for at in argTys { gaAppArgFlat.push(at) }
-  }
+  genAppRecord(ix, head, argTys)
   return ix
 }
 
@@ -4833,6 +4798,16 @@ export function tsLeafTy(name: string) {
   const dv = declaredTyOfName(name)
   if dv >= 0 { return dv }
   return builtinCtorTyLeafFail(name)
+}
+
+// The view `readonly` makes of `t`, a list, a map or a set spelled `spelled`; refused before any
+// other type.
+function readonlyTy(t: i32, spelled: string): i32 {
+  if t < 0 || t == TY_ERR { return t }
+  const v = mkViewTy(t)
+  if v >= 0 { return v }
+  tErr(roOperandMsg(spelled, tyToStr(t)), annotDiagAt)
+  return TY_ERR
 }
 
 // `Map<K, V>` is the map type `{[K]: V}`, a long spelling of it. `Set<T>` is its own type, the
@@ -5776,6 +5751,9 @@ function tsToTyReal(ix: i32) {
   // A generic alias application `Box<i32>` / `Pair<i32,string>` — substitute the
   // arguments into the declared body. The head is the identifier the parser read,
   // never a slice of a rendered name.
+  if k == TS_APP && tsTextAt(ix) == RO_MARK {
+    return readonlyTy(tsToTy(tsKidAt(ix, 0)), tsToName(tsKidAt(ix, 0)))
+  }
   if k == TS_APP { return applyGenAliasArgs(tsTextAt(ix), "", ix) }
   // `TS_NAME` (a bare identifier), and `TS_ERR`, whose `""` text falls through
   // every leaf rung to -1 exactly as `nameToTy("")` does.
@@ -5830,15 +5808,10 @@ function nameToTyReal(name: string) {
   if subWordTyOfName(name) >= 0 { return storageTyLeafFail(name) }
   const pv = primTyOfName(name)
   if pv >= 0 { return pv }
-  // `readonly T[]` — the view's marker prefixes the whole list spelling, so it is stripped
-  // here and the list under it resolves through the array arm below. A marker over anything
-  // but a list resolves to nothing: there is no read-only view of a scalar or a map.
-  if nameIsReadOnlyList(name) {
-    const listIx = nameToTy(roListInnerName(name))
-    if listIx < 0 { return -1 }
-    const lt = tyAt(listIx)
-    if lt is TyArray { return mkArrayViewTy(tyElemOf(lt)) }
-    return -1
+  // `readonly T[]`, `readonly {[K]:V}`: the view's marker prefixes the whole container spelling.
+  if nameIsView(name) {
+    const inner = viewInnerName(name)
+    return readonlyTy(nameToTy(inner), inner)
   }
   // An array type `T[]`: the parser appends a literal `[]` per array suffix to the type
   // name (`i32[]`, `Tok[]`, `i32[][]`). Strip one suffix and wrap the element. Not
@@ -6443,6 +6416,8 @@ function assignableGo(src: i32, dst: i32) {
         // A set and a map are distinct types, neither assignable to the other, and a set is
         // invariant in its element. A bare `Map()`/`Set()` (holes, `-1`) fits its own flavor.
         if sTail.mSet != d.mSet { return false }
+        // A view never satisfies a map or set that may be written, as for a list.
+        if sTail.mRead == 1 && d.mRead == 0 { return false }
         if d.mSet == 1 {
           return assignableOrOpen(tyKeyOf(sTail), tyKeyOf(d))
             && assignableOrOpen(tyKeyOf(d), tyKeyOf(sTail))
@@ -11291,7 +11266,7 @@ function holeFnRetSubstAt(ty: i32, hN: string[], hT: i32[], depth: i32): i32 {
     const k = holeFnRetSubstAt(tyKeyOf(t), hN, hT, depth + 1)
     const v = holeFnRetSubstAt(tyValOf(t), hN, hT, depth + 1)
     if k == tyKeyOf(t) && v == tyValOf(t) { return ty }
-    return mkMapTy(k, v, t.mSet)
+    return mkMapOf(t, k, v)
   }
   if t is TyObj {
     const fs: i32[] = []
@@ -13969,9 +13944,6 @@ export function bindGenWalkFull(
 
 // Binds generic application `expIx`'s arguments to `atIx`'s where both apply one head. 0.
 function bindGenAppArgs(expIx: i32, atIx: i32, bNames: string[], bTys: i32[]) {
-  if !cTyIxSetHas(gaAppTyIxSet, expIx) || !cTyIxSetHas(gaAppTyIxSet, atIx) {
-    return 0
-  }
   const er = genAppRowOf(expIx)
   const ar = genAppRowOf(atIx)
   if er < 0 || ar < 0 || gaAppHeads[er] != gaAppHeads[ar] { return 0 }
@@ -14898,39 +14870,17 @@ function bindFnRetOpenDefault(open: i32, uNames: string[], uTys: i32[]) {
 function genAppCarry(origTy: i32, newTy: i32, bNames: string[], bTys: i32[]) {
   if origTy < 0 || newTy < 0 { return 0 }
   if origTy == newTy { return 0 }
-  let k = 0
-  while k < gaAppTyIxs.length {
-    if gaAppTyIxs[k] == newTy { return 0 }
-    k = k + 1
+  if genAppRowOf(newTy) >= 0 { return 0 }
+  const j = genAppRowOf(origTy)
+  if j < 0 { return 0 }
+  // Substitutes the arguments before recording the row: `substTyDeep` can record rows of its own.
+  const subbed: i32[] = []
+  let a = 0
+  while a < gaAppArgCount[j] {
+    subbed.push(substTyDeep(gaAppArgFlat[gaAppArgStart[j] + a], bNames, bTys))
+    a = a + 1
   }
-  let j = 0
-  while j < gaAppTyIxs.length {
-    if gaAppTyIxs[j] == origTy {
-      const st = gaAppArgStart[j]
-      const cn = gaAppArgCount[j]
-      // Reads the substituted arguments before pushing the row: `substTyDeep` can bank rows
-      // of its own, and a half-written row would be visible to it.
-      const subbed: i32[] = []
-      let a = 0
-      while a < cn {
-        subbed.push(substTyDeep(gaAppArgFlat[st + a], bNames, bTys))
-        a = a + 1
-      }
-      cTyIxSetAdd(gaAppTyIxs, gaAppTyIxSet, newTy)
-      gaAppHeads.push(gaAppHeads[j])
-      gaAppArgStart.push(gaAppArgFlat.length)
-      gaAppArgCount.push(cn)
-      gaAppFinite.push(0 - 1)
-      let b = 0
-      while b < subbed.length {
-        gaAppArgFlat.push(subbed[b])
-        b = b + 1
-      }
-      return 0
-    }
-    j = j + 1
-  }
-  return 0
+  return genAppRecord(newTy, gaAppHeads[j], subbed)
 }
 
 // The members of a union re-joined one at a time, as the join that made it would at these types.
@@ -15608,7 +15558,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   } else if t is TyMap {
     const k2 = substTyDeep(tyKeyOf(t), bNames, bTys)
     const v2 = substTyDeep(tyValOf(t), bNames, bTys)
-    if k2 != tyKeyOf(t) || v2 != tyValOf(t) { res = mkMapTy(k2, v2, t.mSet) }
+    if k2 != tyKeyOf(t) || v2 != tyValOf(t) { res = mkMapOf(t, k2, v2) }
   } else if t is TyNeg {
     const g2 = substTyDeep(t.negTy, bNames, bTys)
     if g2 != t.negTy { res = mkNegTy(g2) }
@@ -16099,14 +16049,7 @@ export function ufcsSelfAccepts(name: string, fnTy: i32, recvTy: i32): boolean {
 export function substSelfTy(p0: i32, bNames: string[], bTys: i32[]): i32 {
   const sub = substTyDeep(p0, bNames, bTys)
   if sub == p0 || p0 < 0 || sub < 0 { return sub }
-  const pt = tyAt(p0)
-  const st = tyAt(sub)
-  if pt is TyArray {
-    if st is TyArray {
-      if pt.aRead == 1 && st.aRead == 0 { return mkArrayViewTy(tyElemOf(st)) }
-    }
-  }
-  return sub
+  return if tyIxIsView(p0) { mkViewTy(sub) } else { sub }
 }
 
 // Resolves a call's explicit type-argument nodes in the call's own scope, banking each type
@@ -16779,7 +16722,10 @@ function fillUnionDeclMembers(
       // A union member is a parser spelling, banked on this declaration node in member
       // order (`setUdTs`) — resolves the tree via `annotResolve`, the shared ladder every
       // positioned annotation and the `is` test already climb, not the concatenated name.
+      const anchor = annotDiagAt
+      annotDiagAtSet(sx)
       let m = annotResolve(variants[vi], udTsRootAt(sx, vi))
+      annotDiagAtSet(anchor)
       // A member blocked by a declaration cycle falls back to its placeholder
       // rather than being dropped: `annotResolve` answers -1 while the fill is still in
       // progress, and dropping the arm silently narrowed the declared union to a type
@@ -17108,7 +17054,7 @@ function widenLitTyGo(ty: i32, depth: i32): i32 {
       const wk = widenLitTyGo(tyKeyOf(t), depth - 1)
       const wv = widenLitTyGo(tyValOf(t), depth - 1)
       if wk == tyKeyOf(t) && wv == tyValOf(t) { return ty }
-      return mkMapTy(wk, wv, t.mSet)
+      return mkMapOf(t, wk, wv)
     }
     TyPrim => {
       return ty
@@ -17265,11 +17211,7 @@ function storageNormGo(
     TyMap => {
       const wk = storageNormGo(tyKeyOf(t), depth - 1, false, param)
       const wv = storageNormGo(tyValOf(t), depth - 1, false, param)
-      if wk == tyKeyOf(t) && wv == tyValOf(t) {
-        ty
-      } else {
-        mkMapTy(wk, wv, t.mSet)
-      }
+      if wk == tyKeyOf(t) && wv == tyValOf(t) { ty } else { mkMapOf(t, wk, wv) }
     }
     TyObj | TyPrim | TyErr | TyVar | TyNeg => ty
   }

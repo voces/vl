@@ -164,6 +164,9 @@ map-only rule beside a list rule would be two producers of one fact.
   and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
   `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).
+- `compiler/check_types.vl:mkViewTy` marks a map or list type read-only,
+  `compiler/check_types.vl:mkMapOf` rebuilds a map type with its mark, and
+  `compiler/check_types.vl:mkMapTy` makes a mutable one.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
@@ -199,6 +202,20 @@ lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so 
 once or a labelled block still views, and adoption (`heldListElemAdopt`) shares the same gate to
 keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
+
+A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
+`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. So a view is made
+only where both value types share one storage, which `mapViewServes` in
+`compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
+same class the emitter would convert (a list or map of a wider element, a union boxing a list of
+another storage class, a function beside `null`). The record walk
+(`compiler/check_program.vl:recWidenWalk`) refuses a record storing a field apart. Both judge a
+`readonly` destination by the map's type wherever the map comes from (`mapIsViewed`), so a map whose
+type nothing wrote gets the answer a written one does. The exception is a `??` already typed as the
+destination, whose operands the record walk does not judge. Delivered to a mutable map, plain
+records are left to the store each came in by, which is judged at the record the destination
+declares; a map whose values are a union holds each record in a box, so its type judges it there too
+(`mapHoldsBoxes`).
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read.
@@ -254,7 +271,13 @@ optimisation level or call site: one find and one entry read answer each.
 
 ## Status
 
-Partial. The layouts hold for every collection; whether a list is written is approximated, and
+Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, a
+written map reached through a join with no destination of its own, and some an un-annotated function
+returns, are delivered at a wider value type unless the write search (`rcwCovs`) finds a store
+through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
+never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
+predicts what the emitter's `convertKindOf` decides, until the check reads the value's rep. Whether
+a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
 and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a

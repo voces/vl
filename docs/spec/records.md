@@ -363,7 +363,7 @@ refuses for a writable field, and promise not to write them.
 `readonly R` is `R` with every field marked read-only. It is shallow: it covers `R`'s own fields,
 not the fields of a record inside `R`. One rule covers every container: `readonly` marks the
 container's own slots, which are a record's fields, a list's elements and length ([T6.2](#t6-2)), a
-map's entries and a set's members.
+map's entries and a set's members ([T7.5](#t7-5)).
 
 A record whose field `foo` holds an `S` may be delivered where `{ readonly foo: T }` is expected
 when an `S` converts to a `T`, and never the reverse. An existing record is not delivered to a
@@ -374,7 +374,7 @@ built, and a position that cannot be specialised (a mixed list, a function-typed
 record field) is refused. A write through a read-only field is refused at the write. This gives
 [T4.5](#t4-5)'s same-storage reads-only tier a spelling; that rule stays.
 
-> Status: partial: `readonly` applies only to lists; a read-only field and `readonly R` are parse errors.
+> Status: partial: `readonly` applies only to lists, maps and sets; a read-only field is a parse error and `readonly R` of a record is refused.
 
 ```vl
 // diverges: see Status
@@ -776,11 +776,12 @@ record ([T4.6](#t4-6)): it is shared, and a write that would store another layou
 accept lists of every element type that converts to its own, and its caller knows the list is not
 written. A `readonly` list is covariant: an `S[]` may
 be delivered where `readonly T[]` is expected when each `S` reads as a `T` in place: a number
-that widens, a record into a narrower record or a union holding it, or a list into a `readonly`
-list arm whose elements read as the arm's elements in place, the same element type included. A
-delivery that would store each element differently, such as a string, a map or any other list put
-into a union, is refused, since a view never copies. Converting the
-list itself needs a copy, such as `.map`.
+that widens, a `string`, `boolean` or reference into its nullable, a union into a wider union
+that stores it the same way, a record into a narrower record or a union holding it, or a list
+or map into a `readonly` list or map whose elements or values the source's read as in place, the
+same type included. A delivery that would store each element differently, such as a number into its
+nullable, or a string, a map or any other list put into a union of other types, is refused, since
+a view never copies. Converting the list itself needs a copy, such as `.map`.
 
 ```vl
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
@@ -814,7 +815,7 @@ xs.push([3])
 print(y.length) // prints 2
 ```
 
-> Status: partial: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`) is refused.
+> Status: partial: refused though allowed: a list of records into a `readonly` list arm of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps as a `readonly` list of `readonly` maps of a wider value, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an un-annotated function, an un-annotated list delivered at two element types, and a list whose narrower record is nullable or in a union.
 
 `readonly` marks the one list it stands before (for records, see [T4.9](#t4-9)), and is shallow: the lists inside it are not
 read-only. `readonly T[][]` is a read-only list of mutable lists, and `(readonly T[])[]` is a
@@ -844,13 +845,10 @@ xs[0].push(2) // refused: `.push()` writes the list, and readonly i32[] is a rea
 ```
 
 ```vl
-const xs: (readonly i32)[] = [1] // refused: `readonly` describes a list — write `readonly T[]`
+const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map or a set
 ```
 
-> Status: partial: `readonly` before an alias of a list type is refused.
-
 ```vl
-// diverges: see Status
 type L = i32[]
 function f(xs: readonly L): i32 { return xs[0] }
 print(f([1])) // prints 1
@@ -1029,3 +1027,49 @@ print(s.length) // prints 1
 
 > Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.
 > `length` takes no parentheses because it is O(1) and read-only.
+
+<a id="t7-5"></a>**T7.5** A map is delivered to a mutable map only at its own value type, and to a
+`readonly` map also at a wider one, where its values read in place as a list's elements do
+([T6.2](#t6-2)).
+
+- **Mutable.** This holds whether or not anything writes to the map and whether or not the two
+  values are stored alike. The one exception is [T6.2](#t6-2)'s, a map of records delivered as a
+  map of a narrower record: it is shared, and a write that would store another layout is refused.
+- **Read-only.** `readonly {[K]: T}` is a read-only view of the map it is given, not a copy: a later
+  write to the map shows in the view. It refuses `m[k] = v`, `set`, `delete` and `clear`, and is
+  never delivered to a mutable map.
+- **Keys.** The key type never widens, `readonly` or not.
+- **Sets.** A set's member is its key, so `readonly Set<T>` takes only a `Set<T>`. It refuses `add`,
+  `delete` and `clear`.
+
+```vl
+const m: {[string]: string} = Map()
+const w: {[string]: string | null} = m // refused: … a container never widens implicitly, and only a readonly map is covariant
+```
+
+```vl
+function count(x: readonly {[string]: string | null}): i32 { return x.length }
+const m: {[string]: string} = Map()
+const v: readonly {[string]: string | null} = m
+m["a"] = "x"
+print(v["a"] ?? "-") // prints x
+print(count(m)) // prints 1
+```
+
+```vl
+function f(x: readonly {[string]: i32}) { x["a"] = 1 } // refused: index assignment writes the map, and readonly {[string]: i32} is a read-only view
+```
+
+```vl
+// diverges: see Status
+const m: {[string]: i32} = Map()
+m["a"] = 1
+const v: readonly {[string]: f64} = m
+print((v["a"] ?? 0.0) / 2.0) // prints 0.5
+```
+
+> Why: One rule for lists and maps means a reader need not know how a value is stored to tell
+> whether a delivery is allowed. A key is looked up as well as read, and a lookup compares at the
+> key's own type.
+
+> Status: partial: refused though allowed: a value read by a conversion (`i32` as `f64`, a record as a union holding it, a function as a nullable one), a map or a list of a wider element inside a `readonly` map, most maps of a narrower record, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: maps of different value types that meet at `break` values; and, where the compiler finds no wider value written, maps that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some maps returned by an un-annotated function, an un-annotated map delivered at two value types, a map whose narrower record is nullable or in a union, and a map keyed by a record at a narrower record key.

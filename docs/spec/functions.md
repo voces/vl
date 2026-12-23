@@ -1663,10 +1663,10 @@ print(p.y) // prints 4
 
 ```vl
 const r = { a: 1 }
-let v: readonly typeof r = r // refused: `readonly typeof r`: `readonly` describes a list
+let v: readonly typeof r = r // refused: `readonly typeof r`: `readonly` describes a list, a map or a set
 ```
 
-> Status: partial: `readonly typeof r` of a record is refused, since `readonly` applies only to lists ([T4.9](records.md#t4-9)).
+> Status: partial: `readonly typeof r` of a record is refused, since `readonly` applies only to lists, maps and sets ([T4.9](records.md#t4-9)).
 
 > Why: One atom under the existing precedence adds no grammar rule a reader must learn. An export's type is already in its
 > module's interface, so `typeof` of an import reads it there and needs no annotation on the export.
