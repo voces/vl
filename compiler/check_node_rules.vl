@@ -2,11 +2,12 @@
 // refusals, `if`-tail and `break` checks, duplicate keys, map-key and bound checks, and the
 // function-slot bookkeeping (`fsb*`) a stored function value is checked against.
 
+import { identDeclOf } from "./symbols"
 import { isNumIntrinsicName } from "./check_getter_effects"
 import { rtpFnHeldParams, rtpFnOpenParams } from "./check_rtp_hold"
 import { explainArgMismatch, mismatchErrAt } from "./check_mismatch"
 import { elabFnSetOf } from "./check_elab_cap"
-import { admits, tyElemOf, tyMayHoldFn } from "./check_types"
+import { TyMap, admits, tyElemOf, tyKeyOpen, tyMayHoldFn } from "./check_types"
 import { recInferRetPend } from "./check_rec_rows"
 import {
   identDepthOf,
@@ -1044,17 +1045,16 @@ function simdLaneLitCheck(nm: string, argIx: i32, max: i32) {
 // How many open-element refusals have been reported; a body that grew it reported the cause.
 export let oerDeclRefusals = 0
 
-// The list whose element pending expression `ix` reads, quoted, else "a list".
+// The list whose element expression `ix` reads, quoted, else "a list".
 export function openElemListName(ix: i32): string {
-  const readIx = oerSourceRead(ix)
+  const src = oerSourceRead(ix)
+  const readIx = if src >= 0 { src } else { parenPeelIx(ix) }
   const readDecl = oerIdentOf[readIx] ?? -1
   if readDecl >= 0 { return oerDeclList[readDecl] ?? "a list" }
   if readIx >= 0 {
     const r = nodeAt(readIx)
-    if r is Index {
-      const recv = nodeAt(parenPeelIx(r.idxArr))
-      if recv is Ident { return "'" + recv.identName + "'" }
-    }
+    const recv = if r is Index { nodeAt(parenPeelIx(r.idxArr)) } else { r }
+    if recv is Ident { return "'" + recv.identName + "'" }
   }
   return "a list"
 }
@@ -1066,8 +1066,7 @@ function openElemDeclErr(list: string, lead: string, own: string, at: i32) {
       + list
       + " whose type is not decided yet; annotate "
       + list
-      + " or "
-      + own,
+      + (if own == "" { "" } else { " or " + own }),
     at,
   )
   oerDeclRefusals = oerDeclRefusals + 1
@@ -1103,6 +1102,28 @@ export function refuseOpenElemDeferred(d: i32) {
     )
   }
   return 0
+}
+
+// Refuses the read `n` at `ix` of a loop variable over a list whose element no write had typed at
+// the loop. False, with nothing reported, for any other name.
+export function refuseOpenElemLoop(n: Ident, ix: i32): boolean {
+  const list = oerDeclList[identDeclOf(ix)]
+  if list == null { return false }
+  openElemDeclErr(list, "'" + n.identName + "' takes its type from", "", ix)
+  return true
+}
+
+// Refuses, at `at`, a use that `lead` names of `ix`, an element no write has typed yet.
+export function refuseOpenElemAt(ix: i32, lead: string, at: i32) {
+  return openElemDeclErr(openElemListName(ix), lead, "", at)
+}
+
+// Refuses key expression `ix`, checked to `ty`, read in map `m` before a write has typed either. False,
+// with nothing reported, where one of them has a type.
+export function refuseOpenElemKey(ix: i32, ty: i32, m: TyMap): boolean {
+  if ty >= 0 || !tyKeyOpen(m) { return false }
+  refuseOpenElemAt(ix, "this map key takes", ix)
+  return true
 }
 
 // Refuses a value the function being inferred returns, taken from an undecided open element
