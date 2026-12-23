@@ -6614,7 +6614,7 @@ fn pump_session(
         if step.is_err() {
             COMPILE_HEAP_AT_FAULT.store(g.store.gc_heap_capacity() as u64, Ordering::Relaxed);
             // Roots' sources are read ahead of their checks, so the seed says which one this is.
-            if cmd == "check" && g.has("cliCurFileLen") {
+            if cmd == "check" {
                 if let Ok(root) = g.text("cliCurFile") {
                     note_compiling(&root);
                 }
