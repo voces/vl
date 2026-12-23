@@ -227,6 +227,18 @@ of its holes.
    other closes at scope end, at its fill or at `null`. A `const` cannot be assigned. The rule covers
    the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
 
+8. **Every solve ends.** A solve that consults itself answers "not decided here" at the inner ask,
+   and no memo keeps an answer found under it: the shape of a call inside its own shape
+   (`compiler/check_relate_core.vl:holeCallShapeMoved`) and an instance's result while that result
+   is being read (`compiler/inst_credit_state.vl:instOnce`). A demand set over a recursion group is
+   finite because its members are compared by structure and not by the row that minted them: a
+   composed instance keys by its bindings' structure and the function set at each place
+   (`compiler/arrow_compose.vl:acAdd`), and a row a group's calls hand on passes no more calls than
+   the group has parameters (`compiler/check_assignable.vl:instGroupChecked`). A walk over a type
+   enters each record and union once. A recursion whose bindings nest in themselves has no finite
+   set of instances: `pgrRefusals` refuses it by name, and nothing composes a refused program's
+   instances.
+
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 [`fnrep`](../fnrep/README.md).
