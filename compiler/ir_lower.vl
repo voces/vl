@@ -53,7 +53,6 @@ import {
   isWhyNot,
   listRepHeaps,
 } from "./ir_eq"
-import { capturedNulListCellRead } from "./emit_fn_scans"
 import {
   BOX_ARM_ANY,
   BundlePick,
@@ -76,8 +75,6 @@ import {
   boxTagIsTail,
   callRefEnvOpen,
   cmMapTy,
-  coalNulRefBranch,
-  coalNulRefOpen,
   emitArmUnboxCast,
   emitEnvCacheClose,
   emitEnvCacheDrop,
@@ -138,7 +135,6 @@ import {
   fbI64TruncF32S,
   fbI64TruncF64S,
   fbIf,
-  fbIfForScalarListElem,
   fbIfForSharedField,
   fbIfRef,
   fbIfRefNul,
@@ -217,7 +213,6 @@ import {
   nulTestRefTail,
   numNarrowTail,
   objStructNewTail,
-  popOrOpen,
   promoSlotIn,
   pushFieldStorage,
   recBoxNew,
@@ -273,7 +268,6 @@ import {
   RAfterEffects,
   RArmElem,
   RAsHit,
-  RAsTail,
   RAsUnion,
   RAsgParked,
   RAtomEq,
@@ -304,8 +298,10 @@ import {
   RInitProgress,
   RIsStaged,
   RJoinNull,
-  RListClear,
   RListCopy,
+  RListCount,
+  RListCut,
+  RListElem,
   RListEmpty,
   RListEmptyArms,
   RListFitIs,
@@ -314,11 +310,9 @@ import {
   RListJoin,
   RListLen,
   RListNew,
-  RListPop,
   RListPush,
   RListPushMany,
   RListSlice,
-  RListStage,
   RLitArms,
   RMaFoldInit,
   RMakeClo,
@@ -368,7 +362,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCoalBox,
   SDrop,
   SEffect,
   SForIn,
@@ -449,7 +442,6 @@ import {
   listCastForPush,
   listFitGrowFill,
   listFitShadowSet,
-  listOpRecvHeld,
   listReserveOpen,
   loopHoistCands,
   luOvLocalEnter,
@@ -457,7 +449,6 @@ import {
   numCastExactSrc,
   objLitVariantDropStashAt,
   optLeafArmOf,
-  popOrPlanOf,
   pushRecvCastSet,
   strToAtomSoleTail,
   svSyncRecv,
@@ -471,11 +462,7 @@ export {
   idxStoreTail,
   listEqOperandTail,
   listFitGrowLenClose,
-  listOpRecvHeld,
   mapFilterPlanOf,
-  popRefTail,
-  popScalarTail,
-  pushManyOpen,
   rawStrHoistOf,
   refListGetTail,
   refListHoistOf,
@@ -517,7 +504,6 @@ import {
   asExprNumTgtName,
   callRefNestSlot,
   intMinMaxStashSlot,
-  irOnceRefSlot,
   irOnceSlot,
   irOnceSlotAt,
   numCastStashSlot,
@@ -726,10 +712,8 @@ import {
 } from "./emit_atom_kinds"
 import {
   exprIsIntegralFloat,
-  globalNulListCellRead,
   memReadBoxAmbiguous,
   nulNicheRecoverOwed,
-  scalarListElemKind,
 } from "./emit_value_sites"
 
 import {
@@ -749,7 +733,6 @@ import {
   armHeapOf,
   armSiteUName,
   armWrapLocal,
-  asPropNicheHeapOf,
   atomEqPlanOf,
   atomIsRefKind,
   condFoldsTrue,
@@ -768,7 +751,6 @@ import {
   listFitShadowHolds,
   listFitShadowLocalOf,
   listIsArmTag,
-  listOpStageBase,
   loopHoistClose,
   memRecvOwesNonNull,
   memberBoxReadAt,
@@ -908,6 +890,7 @@ import {
   localStructIdx,
   markFnAddrTaken,
   rlBackIdx,
+  rlElemHeap,
   rlWrapIdx,
   sFieldStart,
   sHeapIdx,
@@ -922,7 +905,7 @@ import {
   variantHeap,
 } from "./emit_state"
 import { identDeclOf, sidOfNode } from "./symbols"
-import { globalIndexOfSid } from "./emit_fn_ret_kinds"
+import { globalIndexOfSid, popUnionBoxElem } from "./emit_fn_ret_kinds"
 import { i32ListHas } from "./listutil"
 import { bundleParamOfRead } from "./emit_bundle"
 import { fieldRowKind } from "./emit_eq_rows"
@@ -1050,7 +1033,7 @@ export function irLRetry(why: string) {
   )
 }
 
-// A staging plan the lowering writes only from the stack (a receiver's stage, a staged `is` or
+// A staging plan the lowering writes only from the stack (a staged `is` or
 // compare, a valued `if`'s out): a miss retries as `irLRetry` does. `why` names the plan.
 export function irLPlanRetry(why: string) {
   return retryOrFault(
@@ -1142,6 +1125,27 @@ function ownedNonNull(v: i32): boolean {
   return vt.length > 0 && vt[0] == 0x64
 }
 
+// The valtype an element of ref-list row `row` is stored at, its backing's; none for no row.
+export function rowElemValtype(row: i32): u8[] {
+  const out: u8[] = []
+  if row < 0 || row >= rlElemHeap.length { return out }
+  const p = wTarget(out)
+  fbRefNullValtype(rlElemHeap[row])
+  wTarget(p)
+  return out
+}
+
+// The valtype of list variable `v` stored at a ref-list row (`irListRow`), or null.
+function listRowValtype(v: i32): u8[] | null {
+  const row = lw.irListRow[v] ?? -1
+  if row < 0 || row >= rlWrapIdx.length { return null }
+  const out: u8[] = []
+  const p = wTarget(out)
+  fbRefValtype(rlWrapIdx[row])
+  wTarget(p)
+  return out
+}
+
 // A local of its own for slotless local `v` at its assignment, declared at its rep's valtype and
 // keyed by `v`, so no other holder shares it; -1 where its rep writes no valtype. One the
 // builder marks (`irNullLocals`) of a non-null reference is declared nullable.
@@ -1149,7 +1153,8 @@ function ownedSlot(v: i32): i32 {
   if v < 0 || v >= lw.irVars.length || lw.irVars[v].vKind != "local" {
     return -1
   }
-  const vt = repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
+  const vt = listRowValtype(v)
+    ?? repLocalValtype(lw.irVars[v].vRep, lw.irVars[v].vTy)
   if vt.length == 0 { return -1 }
   if ownedNonNull(v) { vt[0] = 0x63 }
   const s = irOnceSlotAt(vt, v + 1)
@@ -1216,8 +1221,7 @@ function fnOwnResultNamed(ti: i32): boolean {
 // entry does not meet.
 export function repValueValtype(r: i32, ty: i32): u8[] {
   const out = repLocalValtype(r, ty)
-  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const d = heldDescOf(r, ty)
   const rn = repNodeAt(r)
   const refNull = d.rdNul == 1 || rn is RNullable && rn.rnDisc == 1
   if !refNull && out.length > 1 && out[0] == 99 { out[0] = 100 }
@@ -1231,10 +1235,7 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   const out: u8[] = []
   // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
   if repNodeAt(r) is RAtom { return [127] }
-  // A record type naming no row reads the rep's own type, which may (a binding's type is the
-  // checker's, its rep the row it is built at).
-  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const d = heldDescOf(r, ty)
   const k = d.rdKind
   // An i32-sentinel (discipline 2) or atom (3) nullable is its i32 cell, null a value of it.
   if k != null && (d.rdNul == 2 || d.rdNul == 3) {
@@ -1390,8 +1391,7 @@ function lwKindHeap(k: VKind, slot: i32): i32 {
 function lwRepHeap(r: i32, ty: i32): i32 {
   if !lwRowRep(r) { return -1 }
   const rn = repNodeAt(r)
-  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const d = heldDescOf(r, ty)
   const k = d.rdKind
   if k == null || d.rdNul == 2 || d.rdNul == 3 { return -1 }
   const h = rowlessRecHeap(r, ty)
@@ -1575,9 +1575,14 @@ function lwRowOptChainStruct(x: i32, fnIx: i32, o: Opnd): i32 {
   return lwRowRecvStruct(optChainStructIdxOf(x, fnIx), o, "optChainStructIdxOf")
 }
 
-// Whether variable `v` is a local (no parameter) held at a boxed nullable (discipline 4).
-// The struct heap a record rep `r`, plain or nullable, is held on where its type `ty` names no
-// interned row (a lambda's or a hole's record), from the rep (`recHeapOf`); else -1.
+// The descriptor a value of rep `r` typed `ty` (-1 for none) is held at. A type naming no kind (a
+// `never` read in a dead arm, held at its place's rep) or no record row reads the rep's own type,
+// which may: a binding's type is the checker's, its rep the row it is built at.
+function heldDescOf(r: i32, ty: i32): RepDesc {
+  const d = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  return if ty >= 0 && (d.rdKind == null || recSlotMissing(d)) { repOfTy(repTyOf(r)) } else { d }
+}
+
 // Whether descriptor `d` is a record's: `repOfTy` names no row for one, so its rep is asked.
 function recSlotMissing(d: RepDesc): boolean {
   const k = d.rdKind
@@ -1587,9 +1592,10 @@ function recSlotMissing(d: RepDesc): boolean {
     || k == "nulvariant"
 }
 
+// The struct heap a record rep `r`, plain or nullable, is held on where its type `ty` names no
+// interned row (a lambda's or a hole's record), from the rep (`recHeapOf`); else -1.
 function rowlessRecHeap(r: i32, ty: i32): i32 {
-  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const d = heldDescOf(r, ty)
   const k = d.rdKind
   if k != "struct" && k != "nulstruct" && k != "variant" && k != "nulvariant" {
     return -1
@@ -1762,8 +1768,7 @@ function tempsRetry(): boolean {
 function tempNulOf(v: i32): i32 {
   const r = lw.irVars[v].vRep
   const ty = lw.irVars[v].vTy
-  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
-  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const d = heldDescOf(r, ty)
   const k = d.rdKind
   if k == null { return -1 }
   // The null unit's value is an i32 or a null ref by its consumer, which no one local holds.
@@ -2521,7 +2526,7 @@ function rhs(r: Rhs, tail: boolean) {
     RCall => call(r, tail)
     RGlobalGet => globalGetRhs(r)
     RMapHelperOp => if r.hoOp == MAP_OP_CLEAR { irLMiss("map clear value") } else { mapHelperOp(r) }
-    RMapEntryRead => mapEntryRead(r)
+    RMapEntryRead => entryRead(r)
     RPrint => irLMiss("print value")
     RNumUnionBin => numUnionBin(r)
     RNumIntr => numIntr(r)
@@ -2557,15 +2562,15 @@ function rhs(r: Rhs, tail: boolean) {
     }
     RListGet |
       RListLen |
-      RListPop |
       RListPush |
       RListPushMany |
       RListSlice |
       RMapFilter |
       RStrOp |
-      RValEq => irLowerListHook(r, -1)
-    RListClear => irLMiss("clear value")
-    RListStage => irLPlanRetry("receiver stage value")
+      RValEq => irLowerListHook(r)
+    RListElem => entryRead(r)
+    RListCount => listCount(r)
+    RListCut => irLMiss("cut value")
     RDeliver => deliverWrite(r, -1)
     RNumCast => {
       const c = nodeAt(r.ncAt)
@@ -2621,7 +2626,6 @@ function rhs(r: Rhs, tail: boolean) {
       }
       if !staged { irLOpnd(v) }
     }
-    RAsTail => if r.akPart == "test" { isLowerTys(r.akV, castObjTy(r.akAt), nodeTyAt(r.akAt, lw.irAt), IS_ROOT) } else { isCast(r.akV, r.akAt, r.akPart == "hit") }
     RAsUnion => isCast(r.auV, r.auAt, r.auMissed)
     RCopy => irLOpnd(r.cpV)
     RStage => irLOpnd(r.sgV)
@@ -3636,29 +3640,6 @@ function floatConst(k: i32, text: string, neg: boolean) {
   return 0
 }
 
-// Whether receiver operand `o` of node `ix` can be read again: a variable, or a temp whose read the
-// builder recorded (`irHoistRecv`'s tables).
-function recvReadAgainOk(o: Opnd, ix: i32): boolean {
-  if o is OImm { return true }
-  if !(o is OVar) { return false }
-  if !isTemp(o.ov) { return true }
-  return hoistedReadKnown(ix)
-}
-
-// Whether `irHoistRecv` finds a recorded read for node `ix`.
-function hoistedReadKnown(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  if irReadVarOf(lw, ix) >= 0 { return true }
-  if irReadAgainOf(lw, ix) != null || irReadElemOf(lw, ix) != null {
-    return true
-  }
-  if lw.irReadOpt.get(ix) != null { return true }
-  const m = nodeAt(ix)
-  return irReadFieldHas(lw, ix)
-    && m is Member
-    && hoistedReadKnown(unwrapParen(m.memObj))
-}
-
 // Type test `is` at node `at` over operand `o`, by the one plan (`ir_eq.vl:isPlan`).
 function isLower(o: Opnd, at: i32): i32 {
   const n = nodeAt(at)
@@ -4637,20 +4618,20 @@ function dstListHeaps(row: i32, who: string): i32[] {
 }
 
 // A local of its own at valtype `vt`, held from `holdOpen` to `holdClose`.
-type Hold = { hdVt: u8[], hdTag: i32, hdSlot: i32 }
-function holdOpen(vt: u8[]): Hold {
+export type Hold = { hdVt: u8[], hdTag: i32, hdSlot: i32 }
+export function holdOpen(vt: u8[]): Hold {
   const tag = tempTagFor(vt)
   return { hdVt: vt, hdTag: tag, hdSlot: irOnceSlotAt(vt, tag) }
 }
-function holdClose(h: Hold): i32 {
+export function holdClose(h: Hold): i32 {
   lwFreeTag.push(h.hdTag)
   lwFreeVt.push(h.hdVt)
   return 0
 }
 
-function i32Hold(): Hold { return holdOpen([127]) }
+export function i32Hold(): Hold { return holdOpen([127]) }
 // A hold of a non-null reference to heap `heap`.
-function refHold(heap: i32): Hold {
+export function refHold(heap: i32): Hold {
   const vt: u8[] = []
   const prev = wTarget(vt)
   fbRefValtype(heap)
@@ -5512,34 +5493,34 @@ function mapOp(r: RMapOp) {
   return 0
 }
 
-// `RMapEntryRead`: the receiver's value at `entry - 1`; under `meNul` inside an `if` on the entry,
-// whose other arm is the destination's null: a sentinel, a null reference, or the box of null.
-function mapEntryRead(r: RMapEntryRead) {
+// `RMapEntryRead`, `RListElem`: the entry or element read; under a null read inside an `if` on its
+// presence, whose other arm is the destination rep's null, a scalar boxed in one that boxes it.
+function entryRead(r: RMapEntryRead | RListElem) {
   const d = i32At(lwBuildDst, lwBuildDst.length - 1)
-  const sh = r.meShape
-  const m = repNodeAt(opRepOf(r.meLoc))
-  const vr = if m is RMap { m.rmVal } else { -1 }
-  if !r.meNul { return mapEntryVal(r, sh, repHeldNonNull(vr)) }
+  const m = repNodeAt(opRepOf(if r is RMapEntryRead { r.meLoc } else { r.elV }))
+  const vr = if m is RMap { m.rmVal } else if m is RList { m.rlsElem } else { -1 }
+  if !(if r is RMapEntryRead { r.meNul } else { r.elNul }) {
+    return entryVal(r, repHeldNonNull(vr))
+  }
   const rep = if d >= 0 { varRepOf(d) } else { vr }
-  const box = repIsBoxShaped(rep)
-  irLOpnd(r.meEntry)
-  if box {
+  entryPresent(r)
+  if repIsBoxShaped(rep) {
     fbIfRef(uBoxIdx)
-    const k = if repIsBoxShaped(vr) { -1 } else if repPrim(vr) == "v128" { V128_ATOM_KIND } else if repPrim(vr) == "i32" { 0 } else { numKindOf(vr) }
+    const k = if repIsBoxShaped(vr) { -1 } else if repPrim(vr) == "v128" { V128_ATOM_KIND } else if repPrim(vr) == "i32" || repSubWord(vr) { 0 } else { numKindOf(vr) }
     if k >= 0 { fbI32Const(scalarTagOfKind(k)) }
-    mapEntryVal(r, sh, k < 0)
+    entryVal(r, k < 0)
     if k >= 0 && atomArmBoxTail(k, true) < 0 { return -1 }
     fbElse()
     boxNullNew()
   } else if repHeldAsI32(rep) || repPrim(rep) == "null" {
     fbIf(127)
-    mapEntryVal(r, sh, false)
+    entryVal(r, false)
     fbElse()
     fbI32Const(if atomNullable(rep) { -1 } else { 2 })
   } else {
-    const h = mvValElemHeapOf(sh)
+    const h = if r is RMapEntryRead { mvValElemHeapOf(r.meShape) } else if r.elRow >= 0 && r.elRow < rlElemHeap.length { rlElemHeap[r.elRow] } else { sTy() }
     fbIfRefNul(h, true)
-    mapEntryVal(r, sh, false)
+    entryVal(r, false)
     fbElse()
     fbRefNull(h)
   }
@@ -5547,16 +5528,75 @@ function mapEntryRead(r: RMapEntryRead) {
   return 0
 }
 
-// The value `r`'s receiver, of shape `sh`, stores at its entry, a stored reference read `nonNull` where asked.
-function mapEntryVal(r: RMapEntryRead, sh: i32, nonNull: boolean) {
-  irLOpnd(r.meLoc)
-  fbStructGet(mapTypeIdxOf(sh), MF_VALS)
-  irLOpnd(r.meEntry)
-  fbI32Const(1)
-  fbI32Bin(107) // 0x6b i32.sub
-  fbArrayGet(mvValsBackOf(sh))
-  if nonNull { fbRefAsNonNull() }
+// Whether `r`'s entry or element is there: a found map entry is not 0, a popped list's last index
+// not negative, and any other index below the length of its list, brought up to date first.
+function entryPresent(r: RMapEntryRead | RListElem) {
+  if r is RMapEntryRead { return irLOpnd(r.meEntry) }
+  irLOpnd(r.elIx)
+  if r.elTake {
+    fbI32Const(0)
+    return fbI32Bin(78) // 0x4e i32.ge_s
+  }
+  listLength(r.elV, r.elRow)
+  fbI32Bin(73) // 0x49 i32.lt_u
   return 0
+}
+
+// The value `r`'s receiver stores at its entry or index, a stored reference read `nonNull` where
+// asked. A taken element's list is cut first; its backing still holds the element.
+function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
+  if r is RMapEntryRead {
+    irLOpnd(r.meLoc)
+    fbStructGet(mapTypeIdxOf(r.meShape), MF_VALS)
+    irLOpnd(r.meEntry)
+    fbI32Const(1)
+    fbI32Bin(107) // 0x6b i32.sub
+    fbArrayGet(mvValsBackOf(r.meShape))
+    if nonNull { fbRefAsNonNull() }
+    return 0
+  }
+  const h = listHeapsAt(r.elRow, opRepOf(r.elV))
+  if h.length != 2 { return irLMiss("list element storage") }
+  if r.elTake { listCut(r.elV, r.elIx, r.elRow) }
+  irLOpnd(r.elV)
+  fbStructGet(h[0], 0)
+  irLOpnd(r.elIx)
+  fbArrayGet(h[1])
+  if nonNull { fbRefAsNonNull() }
+  return if nonNull && popUnionBoxElem(r.elRow) { emitStaleBoxRetag(r.elRow) } else { 0 }
+}
+
+// List `v` of row `row` cut to length `n` (`RListCut`).
+export function listCut(v: Opnd, n: Opnd, row: i32) {
+  const h = listHeapsAt(row, opRepOf(v))
+  if h.length != 2 { return irLMiss("list cut storage") }
+  irLOpnd(v)
+  irLOpnd(n)
+  return fbStructSet(h[0], 1)
+}
+
+// `RListCount`: unsigned, an index outside the list either way is at least its length.
+function listCount(r: RListCount) {
+  if r.ltIx is OVar && r.ltIx.ov < 0 { return listLength(r.ltV, r.ltRow) }
+  irLOpnd(r.ltIx)
+  listLength(r.ltV, r.ltRow)
+  return fbI32Bin(0x4f) // i32.ge_u
+}
+
+// The length of list `v` of row `row`; one that may be a view is brought up to date first.
+function listLength(v: Opnd, row: i32) {
+  const h = listHeapsAt(row, opRepOf(v))
+  if h.length != 2 { return irLMiss("list length storage") }
+  irLOpnd(v)
+  if row >= 0 {
+    if refViewMay(row) { fbCall(refViewSyncFn(row)) }
+  } else {
+    const ln = repNodeAt(opRepOf(v))
+    const p = if ln is RList { repPrim(ln.rlsElem) } else { null }
+    const d = if p == "f64" { svDstOfKind("f64") } else if p == "i64" { svDstOfKind("i64") } else { -1 }
+    if d >= 0 { fbCall(gHelpSvSync[d]) }
+  }
+  return fbStructGet(h[0], 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
@@ -6450,7 +6490,7 @@ function stashSetEffect(r: RStashSet, pending: i32[]) {
 // A discarded `.map`/`.filter`: its list built as the value builds it, then dropped. Kept out of
 // `node`, whose frame each level of a nested lowering pays.
 function mapFilterDropped(r: RMapFilter, pending: i32[]): i32 {
-  if irLowerListHook(r, -1) < 0 { return -1 }
+  if irLowerListHook(r) < 0 { return -1 }
   irLSettle(pending)
   fbDrop()
   return 0
@@ -6489,7 +6529,6 @@ function storeLeadOpnds(n: IrNode, armOut: i32): Opnd[] {
       SBlock |
       SBoundsCheck |
       SBr |
-      SCoalBox |
       SDrop |
       SEffect |
       SForIn |
@@ -6626,9 +6665,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       if (
         r is RListPush
         || r is RListPushMany
-        || r is RListStage
-        || r is RListPop
-        || r is RListClear
+        || r is RListCut
         || r is RStrOp
       ) {
         irLowerEffectHook(r)
@@ -6728,7 +6765,6 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       }
       irLMiss("effect outside I1")
     }
-    SCoalBox => coalBox(n, pending)
     SArmSite => armSiteStmt(n, pending)
     SArmWrite => armWriteStmt(n, pending)
     SBlock => {
@@ -7306,10 +7342,6 @@ function tempRhsWriteAt(v: i32) {
     lwNnElideNow = true
     return globalGetRhs(r0)
   }
-  // A pop's box is its destination's rep, so it is written knowing the temp it defines.
-  if r0 is RListPop && !irPushRecvAt(lw, v) {
-    return irLowerListHook(r0, lw.irVars[v].vRep)
-  }
   if !irPushRecvAt(lw, v) { return rhs(r0, false) }
   const was = listCastForPush
   pushRecvCastSet(true)
@@ -7455,163 +7487,6 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   body(n.siThen, false, t, false)
   fbElse()
   return IF_VALUED
-}
-
-// A `??` through legacy's shared tails, along its arm: a boxed operand's, or the fused pop's. The
-// out stays on the stack for its one later read, as a valued `if`'s does.
-function coalBox(n: SCoalBox, pending: i32[]) {
-  const t = n.cbOut
-  if varSlot(t) >= 0 { return irLMiss("coalesce box into a slot") }
-  if t < 0 || t >= lw.irVars.length || t >= lwStackVal.length {
-    return irLMiss("coalesce box out")
-  }
-  const e0 = nodeAt(n.cbAt)
-  if !(e0 is BinExpr) && !(e0 is AsExpr && n.cbArm == "asProp") {
-    return irLMiss("coalesce box node")
-  }
-  // An earlier operand's temps are written below the operand, as legacy writes that operand first.
-  const roots = stageLeadOf(pending)
-  if lwMiss != "" { return -1 }
-  lwFloors.push(lwFloor)
-  lwFloor = lwLive.length - liveCountIn(pending)
-  const got = coalBoxGo(n, pending)
-  lwFloor = lwFloors.pop() ?? 0
-  if got < 0 { return -1 }
-  for r in roots { pending.push(r) }
-  livePush(t)
-  pending.push(t)
-  return 0
-}
-
-// The `??` (or propagating `as`) itself along its arm, inside `coalBox`'s staging.
-function coalBoxGo(n: SCoalBox, pending: i32[]): i32 {
-  const e = nodeAt(n.cbAt)
-  if e is AsExpr { return coalAsProp(n, e, pending) }
-  if !(e is BinExpr) { return irLMiss("coalesce box node") }
-  return match n.cbArm {
-    "popOr" => coalPopOr(n, e, pending)
-    "listGetOr" => coalListGetOr(n, e, pending)
-    "asProp" => irLMiss("propagating as over a `??`")
-  }
-}
-
-// A propagating `as` over a nullable-ref niche, as `emitAsNulNiche` writes it: the plain block at
-// the non-null heap, the operand inside it, the branch out on non-null, then the null path, which
-// returns the function's null.
-function coalAsProp(n: SCoalBox, e: AsExpr, pending: i32[]): i32 {
-  if n.cbArm != "asProp" { return irLMiss("propagating as arm") }
-  const heap = asPropNicheHeapOf(e.asObj, lw.irAt)
-  if heap < 0 { return irLMiss("propagating as heap") }
-  if pending.length > 0 { return irLRetry("propagating as below a temp") }
-  coalNulRefOpen(heap, false)
-  cond(n.cbL, body(n.cbLB, false, -1, true))
-  coalNulRefBranch()
-  return coalNulRefTail(n, -1)
-}
-
-// The fused `xs.pop() ?? d`: the receiver held in its local or staged as legacy stages it, the
-// shared open, then the default writing the slotless out, and the end.
-function coalPopOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const fnIx = lw.irAt
-  const p = popOrPlanOf(unwrapParen(e.binLeft), fnIx)
-  if p == null { return irLMiss("popOr plan") }
-  let lIdx = listOpRecvHeld(p.poRecv, fnIx, ".pop")
-  if lIdx == -2 { return irLMiss("popOr receiver") }
-  lwSeq = []
-  if lIdx >= 0 {
-    irLSkip(n.cbL)
-  } else {
-    irLOpnd(n.cbL)
-    const sb = listOpStageBase(p.poBase, -1)
-    stageListRecvTail(p.poRecv, fnIx, sb)
-    lIdx = sb + 3
-  }
-  irLSettle(pending)
-  popOrOpen(p.poEk, p.poWrap, p.poBack, lIdx)
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// The fused `xs.get(i) ?? d`: the receiver read again where the builder found it re-readable and
-// the index in a local of its own, in source order (a temp index runs after the receiver is held,
-// ahead of the pending temps), then the bound test at the receiver's list rep, the element, the
-// default and the end.
-function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  lwSeq = []
-  irLSkip(n.cbL)
-  if lwMiss != "" { return -1 }
-  const ci = n.cbIdx
-  const call = nodeAt(unwrapParen(e.binLeft))
-  const callee = if call is Call && call.callFn >= 0 { nodeAt(call.callFn) } else { null }
-  const recvIx = if callee is Member { unwrapParen(callee.memObj) } else { -1 }
-  if ci == null || recvIx < 0 || !recvReadAgainOk(n.cbL, recvIx) {
-    return irLMiss("listGetOr operands")
-  }
-  const ek = scalarListElemKind(recvIx, lw.irAt)
-  const ln = repNodeAt(opRepOf(n.cbL))
-  const h = listRepHeaps(
-    if ln is RNullable { ln.rnInner } else { opRepOf(n.cbL) },
-  )
-  if ek == null || h.length != 2 {
-    return emitFail("emitProgram: .get receiver is not a collected scalar list")
-  }
-  const iS = irOnceSlot([127])
-  if ci is OVar && isTemp(ci.ov) {
-    const vt: u8[] = []
-    const prev = wTarget(vt)
-    fbRefNullValtype(h[0])
-    wTarget(prev)
-    const tag = tempTagFor(vt)
-    if opndAgain(n.cbL, recvIx) < 0 { return -1 }
-    fbLocalSet(irOnceSlotAt(vt, tag))
-    irLOpnd(ci)
-    fbLocalSet(iS)
-    irLSettle(pending)
-    fbLocalGet(irOnceSlotAt(vt, tag))
-    lwFreeTag.push(tag)
-    lwFreeVt.push(vt)
-  } else {
-    irLSettle(pending)
-    if opndAgain(n.cbL, recvIx) < 0 { return -1 }
-    irLOpnd(ci)
-    fbLocalSet(iS)
-  }
-  svSyncRecv(recvIx, lw.irAt)
-  const rS = irOnceRefSlot(h[0])
-  fbLocalSet(rS)
-  fbLocalGet(rS)
-  fbStructGet(h[0], 1)
-  fbLocalGet(iS)
-  fbI32Bin(75) // i32.gt_u
-  fbIfForScalarListElem(ek)
-  fbLocalGet(rS)
-  fbStructGet(h[0], 0)
-  fbLocalGet(iS)
-  fbArrayGet(h[1])
-  fbElse()
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  fbEnd()
-  return 0
-}
-
-// present arm boxing the staged reference under `tag`, and the end.
-function coalNulRefTail(n: SCoalBox, tag: i32): i32 {
-  lwFrames.push(-1)
-  body(n.cbNull, false, n.cbOut, false)
-  lwFrames.pop()
-  if tag >= 0 {
-    fbElse()
-    fbI32Const(tag)
-    fbLocalGet(optRecvScr())
-    boxNew(false)
-  }
-  fbEnd()
-  return 0
 }
 
 // Ends `if` node `id` that `ifOpen` opened as `k`, once its `else` is written; a valued `if`'s
@@ -8746,9 +8621,7 @@ function kindOf(ix: i32): string {
   }
 }
 
-function listUnset(_r: Rhs, _dst: i32): i32 {
-  return irLMiss("list hook not installed")
-}
+function listUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
 
 function effectUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
 
@@ -8770,7 +8643,7 @@ function loopCloseNone(_n: LoopOpened): i32 { return 0 }
 
 // The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
 // reads and bounds checks unlowered.
-export let irLowerListHook: (r: Rhs, dst: i32) => i32 = listUnset
+export let irLowerListHook: (r: Rhs) => i32 = listUnset
 // The start function's prologue (`emitStrFillCalls`), set by the emitter that owns it.
 export let irStartPrologueHook: () => i32 = noPrologue
 function noPrologue(): i32 { return irLMiss("start prologue unset") }
@@ -9233,21 +9106,4 @@ function armSiteArmCast(m: i32): i32 {
   boxPayloadAs(heap)
   fbLocalSet(loc)
   return loc
-}
-
-// After a staged list-op receiver's read: its recover where owed, then the frame's `recvRef`.
-export function stageListRecvTail(objIx: i32, fnIx: i32, base: i32) {
-  const r = nodeAt(unwrapParen(objIx))
-  if r is Ident {
-    if globalNulListCellRead(fnIx, unwrapParen(objIx)) {
-      fbRefAsNonNull() // 0xd4
-    } else if capturedNulListCellRead(fnIx, r.identName) {
-      fbRefAsNonNull() // 0xd4
-    }
-  } else if nulRecvNeedsRecover(objIx, fnIx) {
-    // A narrowed nullable field/index/call receiver reads `(ref null $wrap)`.
-    fbRefAsNonNull() // 0xd4
-  }
-  fbLocalSet(base + 3) // local.set recvRef
-  return 0
 }

@@ -17,7 +17,7 @@ import {
   recordRowLeadsWith,
   structRowHeap,
 } from "./emit_shape_intern"
-import { CoalValArm, NulTestArm } from "./emit_plan_null"
+import { NulTestArm } from "./emit_plan_null"
 import { ForInHoist } from "./emit_plan_list"
 import { LitIsArm } from "./emit_plan_union"
 import { VKind } from "./emit_state"
@@ -170,10 +170,9 @@ export type RCallHost = {
 // `teTag`: the tag a box test compares, a variant row's (`isVariantTagPlain`) or an arm's
 // (`isArmTagOf`).
 export type RTest = { teV: Opnd, teTag: i32 }
-// A cast's hit test of box variable `ahV`, typed `ahRecvTy`, against target type `ahTy`: the
-// target arms' tags, each with the arm's membership as `is` answers it (`asHitArms`), or for a
-// literal-set target (`ahLit`) the base tag and each member's payload compare: a bool.
-export type RAsHit = { ahV: Opnd, ahTy: i32, ahRecvTy: i32, ahLit: boolean }
+// A cast's hit test of variable `ahV`, typed `ahRecvTy`, against target type `ahTy`, as
+// `is` answers it: a bool.
+export type RAsHit = { ahV: Opnd, ahTy: i32, ahRecvTy: i32 }
 // Box variable `vdV` at arm `vdVi`'s tag, then, when it holds, each discriminant field's literal
 // set at `is` test `vdAt`, the variable read once per literal (`emitVariantDiscrimTest`): a bool.
 export type RVariantDiscrim = { vdV: Opnd, vdVi: i32, vdAt: i32 }
@@ -210,15 +209,9 @@ export type RSharedFieldSet = {
 // A nullable local read at its inner rep, `rcAt` the read; `rcNn` is how many `ref.as_non_null`
 // legacy writes after it, decided where the read is built (an assignment's re-read context).
 export type RRecover = { rcV: Opnd, rcAt: i32, rcNn: i32 }
-// The union-operand cast `auAt` over box `auV`, by legacy's tag test and tail
-// (`emitAsUnionTagged`): the target arm unboxed, the box at a sub-union, `null` on `as?`'s miss.
-// `auMissed`: the IR returned the cast's miss itself (`asMissReturned`), so the tail traps there.
+// Cast `auAt` of `auV`, tested as it is held: its value on a hit, and on a miss `as?`'s null or the
+// trap. `auMissed`: the IR returned the miss itself (`asMissReturned`), so nothing is tested here.
 export type RAsUnion = { auV: Opnd, auAt: i32, auMissed: boolean }
-// The literal-union cast `akAt` over operand `akV`, by legacy's staged member test and tail
-// (`asLitAtomTail`, `asNumLitScalarTail`), as `akPart` names: the whole tail (the hit, and by mode
-// the trap or `as?` null), the member test alone (a bool), or the hit whose miss the IR returned.
-export type RAsTail = { akV: Opnd, akAt: i32, akPart: AsTailPart }
-export type AsTailPart = "whole" | "test" | "hit"
 // Value `aeV` of node `aeAt` after operands `aeEff`, each written for its effect and dropped where
 // the value is read, as legacy writes a `??` whose left is typed `null` (`emitNulNoneForEffect`).
 export type RAfterEffects = { aeEff: Opnd[], aeV: Opnd, aeAt: i32 }
@@ -390,33 +383,26 @@ export type RValEq = { veL: Opnd, veR: Opnd, veAt: i32 }
 export type RIdentityEq = { ieL: Opnd, ieR: Opnd, ieAt: i32 }
 // Operand `cpV` at its own rep: a field read a local record's scalar replacement holds in a local.
 export type RCopy = { cpV: Opnd }
-// A push's receiver already staged by the `RListStage` statement at node `pstNode`.
-export type PStaged = { pstNode: i32 }
-// A push's receiver: an operand it reads, or the stage that holds it.
-export type PushRecv = OVar | OImm | OStr | PStaged
-// A one-argument `.push` of `lpX` onto list `lpV`, its call `lpAt`; as a value, the new length.
-// `lpRecvLast`: the receiver's read is defined after the value's, as a reader consumes them.
-// `lpRecvHeld`: the builder read the receiver first into a local of its own (`lpV`), which the
-// append goes through (E10.1).
-export type RListPush = {
-  lpV: PushRecv,
-  lpX: Opnd,
-  lpAt: i32,
-  lpRecvLast: boolean,
-  lpRecvHeld: boolean,
+// `.push` of `lpX` onto list `lpV`, a variable, its call `lpAt`; as a value, the new length. Here and
+// below a list's `Row` is the ref-list row it is stored at, -1 where its rep names its storage.
+export type RListPush = { lpV: Opnd, lpX: Opnd, lpRow: i32, lpAt: i32 }
+// A variadic `.push` (several arguments, or a spread) onto list `pmV`, a variable: `pmL`, a list of
+// the arguments, appended in bulk; as a value, the new length.
+export type RListPushMany = { pmV: Opnd, pmL: Opnd, pmRow: i32 }
+// The length of list `ltV`, a view brought up to date with its source first; or, where `ltIx` is no
+// `ovOf(-1)`, whether index `ltIx` is outside it either way.
+export type RListCount = { ltV: Opnd, ltRow: i32, ltIx: Opnd }
+// Element `elIx` of list `elV`, both variables or immediates, in bounds, or under `elNul` at a rep
+// that holds null, which an index out of bounds reads as. `elTake`: the read cuts the list to `elIx`.
+export type RListElem = {
+  elV: Opnd,
+  elIx: Opnd,
+  elRow: i32,
+  elNul: boolean,
+  elTake: boolean,
 }
-// A variadic `.push` (several arguments, or a spread) onto list `pmV`, its call `pmAt`: the run
-// `pmL`, legacy's own literal of the arguments, appended in bulk; as a value, the new length.
-export type RListPushMany = { pmV: Opnd, pmL: Opnd, pmAt: i32 }
-// The receiver `rsgV` of push call `rsgAt`, staged into that push's frame slot ahead of a value
-// that writes a valued `if`; a statement, named by exactly one later push.
-export type RListStage = { rsgV: Opnd, rsgAt: i32 }
-// A `.pop()` on list `lqV`, its call `lqAt`: the element is taken, and an empty list is left as
-// it is. With an index in `lqIx`, a `.get(i)`: the element at `i` read under the bound, the list
-// untouched; legacy writes the index from the call itself, twice (`pushTakeCond`).
-export type RListPop = { lqV: Opnd, lqIx: Opnd[], lqAt: i32 }
-// A `.clear()` statement on list `lkV`, its call `lkAt`: the length is zeroed, the backing kept.
-export type RListClear = { lkV: Opnd, lkAt: i32 }
+// List `lkV` cut to its first `lkN` elements, its backing kept; a statement.
+export type RListCut = { lkV: Opnd, lkN: Opnd, lkRow: i32 }
 // `RMapFilter`'s operands: the list, the callback, then the captures it builds the callback from.
 function mapFilterOpnds(r: RMapFilter): Opnd[] {
   const out: Opnd[] = [r.hfV, r.hfC]
@@ -701,7 +687,6 @@ export type DRebox = { drFrom: i32[], drTo: i32[] }
 export type Rhs = RAfterEffects
   | RArmElem
   | RAsHit
-  | RAsTail
   | RAsUnion
   | RAsgParked
   | RAtomEq
@@ -732,8 +717,10 @@ export type Rhs = RAfterEffects
   | RInitProgress
   | RIsStaged
   | RJoinNull
-  | RListClear
   | RListCopy
+  | RListCount
+  | RListCut
+  | RListElem
   | RListEmpty
   | RListEmptyArms
   | RListFitIs
@@ -742,11 +729,9 @@ export type Rhs = RAfterEffects
   | RListJoin
   | RListLen
   | RListNew
-  | RListPop
   | RListPush
   | RListPushMany
   | RListSlice
-  | RListStage
   | RLitArms
   | RMaFoldInit
   | RMakeClo
@@ -867,14 +852,6 @@ export function sIf(
     siAtDst: false,
   }
 }
-// Whether a `??` along arm `a` stages an earlier operand's temps below its operand: a nullable
-// reference's block reads only that operand before it opens.
-export function coalArmStagesLeads(a: CoalValArm): boolean {
-  return match a {
-    "asProp" => true
-    "popOr" | "listGetOr" => false
-  }
-}
 // An integer `match` chain written as one `br_table` (`IntSwitchPlan`): operand `isOn` less
 // `isLo`, read again under the range test when `isWide`; `isTable[d]` the arm index `d` takes,
 // `isArms.length` the else, whose body is `isElse`. A tail chain's (`isTail`) arms return; a
@@ -888,21 +865,6 @@ export type SIntSwitch = {
   isTable: i32[],
   isArms: i32[][],
   isElse: i32[],
-}
-// A `??` at `cbAt` whose head and present arm are legacy's shared tails along arm `cbArm`, with a
-// lazy default and a valued out: operand `cbL`, the `if` or block the tails open on it, and the
-// default `cbNull`, which writes out `cbOut` on the null path.
-// `cbLB` builds `cbL` inside the block a nullable reference's plain arm opens, empty elsewhere.
-export type SCoalBox = {
-  cbL: Opnd,
-  cbLB: i32[],
-  cbArm: CoalValArm,
-  cbNull: i32[],
-  cbOut: i32,
-  cbAt: i32,
-  // The `listGetOr` arm's index, an immediate or a variable the lowering writes to the head's
-  // index local; null on every other arm.
-  cbIdx: Opnd | null,
 }
 export type SBr = { brLabel: i32, brHas: boolean, brVal: Opnd }
 export type SReturn = { rtHas: boolean, rtV: Opnd }
@@ -952,7 +914,6 @@ export type IrNode = SArmSite
   | SBlock
   | SBoundsCheck
   | SBr
-  | SCoalBox
   | SDrop
   | SEffect
   | SForIn
@@ -974,6 +935,10 @@ export type IrVar = { vRep: i32, vTy: i32, vKind: VarKind, vSlot: i32 }
 // One function: the node arena with each node's type, rep and source node, the variables, the
 // top-level body, the parameters and result, and the signatures of the functions and the reps of
 // the globals it uses, and the source statement that built each run of nodes (`irSpan*`).
+
+// A delivery: its value's node, and its destination's rep, which picks a list's conversion in an
+// instance of a generic, whose checker record every instance shares.
+export type DeliverInto = { diAt: i32, diRep: i32 }
 
 export type IrFn = {
   irNodes: IrNode[],
@@ -1027,6 +992,8 @@ export type IrFn = {
   irVarRow: {[i32]: i32},
   // The rep each struct row a variable is noted at is laid out at (`irVarRowNote`).
   irRowRep: {[i32]: i32},
+  // The ref-list row each list variable is stored at, where its rep does not name its storage.
+  irListRow: {[i32]: i32},
   // The retag nodes the builder noted as a closure stored at a record field legacy writes plainly,
   // whose closure kid another row on the same heap typed (`irCloFieldRetagNote`).
   irCloFieldRetag: {[i32]: boolean},
@@ -1090,6 +1057,8 @@ export type IrFn = {
   irReadVar: {[i32]: i32},
   // A global read the builder built, by the read's node: written again as it stands.
   irReadAgain: {[i32]: Rhs},
+  // The delivery being built (`ir_build.vl:deliverInto`).
+  irInto: DeliverInto,
   // The box read a global's narrowed unbox in `irReadAgain` takes when written again, by the read's
   // node: the global's read, in place of the box temp its first read consumed.
   irReadBoxed: {[i32]: Rhs},
@@ -1462,6 +1431,7 @@ export function irCompact(f: IrFn) {
   if f.irVarHeap.length == 0 { f.irVarHeap = noI32 }
   if f.irVarRow.length == 0 { f.irVarRow = noI32 }
   if f.irRowRep.length == 0 { f.irRowRep = noI32 }
+  if f.irListRow.length == 0 { f.irListRow = noI32 }
   if f.irPushRecv.length == 0 { f.irPushRecv = noBool }
   if f.irIdxRowAt.length == 0 { f.irIdxRowAt = noI32 }
   if f.irRowOpens.length == 0 { f.irRowOpens = noBool }
@@ -1532,6 +1502,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irVarHeap: Map(),
     irVarRow: Map(),
     irRowRep: Map(),
+    irListRow: Map(),
     irCloFieldRetag: Map(),
     irBoxTy: Map(),
     irPushRecv: Map(),
@@ -1564,6 +1535,7 @@ export function irFnNew(at: i32, name: string): IrFn {
     irNoTail: [],
     irNoTailEff: [],
     irReadAgain: Map(),
+    irInto: { diAt: -1, diRep: -1 },
     irReadBoxed: Map(),
     irSkipBase: Map(),
     irReadElem: Map(),
@@ -1832,7 +1804,6 @@ export function irBodyLeaves(f: IrFn, body: i32[]): boolean {
         SAssign |
         SBlock |
         SBoundsCheck |
-        SCoalBox |
         SDrop |
         SEffect |
         SForIn |
@@ -1863,7 +1834,6 @@ export function irNodeEndsPath(n: IrNode): boolean {
     RAfterEffects |
       RArmElem |
       RAsHit |
-      RAsTail |
       RAsUnion |
       RAsgParked |
       RAtomEq |
@@ -1889,8 +1859,10 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListClear |
       RListCopy |
+      RListCount |
+      RListCut |
+      RListElem |
       RListEmpty |
       RListEmptyArms |
       RListFitIs |
@@ -1899,11 +1871,9 @@ export function irNodeEndsPath(n: IrNode): boolean {
       RListJoin |
       RListLen |
       RListNew |
-      RListPop |
       RListPush |
       RListPushMany |
       RListSlice |
-      RListStage |
       RLitArms |
       RMaFoldInit |
       RMakeClo |
@@ -2088,12 +2058,6 @@ export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
       bodies.push(n.siThen)
       pos.push(0)
     }
-    SCoalBox => {
-      bodies.push(n.cbNull)
-      pos.push(0)
-      bodies.push(n.cbLB)
-      pos.push(0)
-    }
     SArmSite => {
       let k = n.saArms.length - 1
       while k >= 0 {
@@ -2134,15 +2098,6 @@ export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
       STrap => {}
   }
   return 0
-}
-
-// A push's operands: its value, and its receiver unless a stage holds it.
-function pushOpnds(r: RListPush): Opnd[] {
-  const v = r.lpV
-  return match v {
-    PStaged => [r.lpX]
-    OVar | OImm | OStr => [v, r.lpX]
-  }
 }
 
 // `a` then `b`, as one list.
@@ -2201,11 +2156,11 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
     RListGet => [r.lgV, r.lgIx]
     RListLen => [r.llV]
     RArmElem => [r.aeV, r.aeIx]
-    RListPush => pushOpnds(r)
+    RListPush => [r.lpV, r.lpX]
     RListPushMany => [r.pmV, r.pmL]
-    RListStage => [r.rsgV]
-    RListPop => opndsCat([r.lqV], r.lqIx)
-    RListClear => [r.lkV]
+    RListCount => if r.ltIx is OVar && r.ltIx.ov < 0 { [r.ltV] } else { [r.ltIx, r.ltV] }
+    RListElem => [r.elV, r.elIx]
+    RListCut => [r.lkV, r.lkN]
     RMapFilter => mapFilterOpnds(r)
     RListSlice => opndsCat([r.scV], r.scArgs)
     RMapOp => r.mpArgs
@@ -2237,7 +2192,6 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
       os.push(r.aeV)
       os
     }
-    RAsTail => [r.akV]
     RTagStash => [r.tgsV]
     RStashSet => [r.ssV]
     RTagIs => []
@@ -2285,7 +2239,6 @@ export function irRhsWrites(r: Rhs): i32[] {
     RAfterEffects |
       RArmElem |
       RAsHit |
-      RAsTail |
       RAsUnion |
       RAsgParked |
       RAtomEq |
@@ -2314,19 +2267,19 @@ export function irRhsWrites(r: Rhs): i32[] {
       RIdentityEq |
       RInitProgress |
       RJoinNull |
-      RListClear |
       RListCopy |
+      RListCount |
+      RListCut |
+      RListElem |
       RListFitIs |
       RListGet |
       RListIsAcross |
       RListJoin |
       RListLen |
       RListNew |
-      RListPop |
       RListPush |
       RListPushMany |
       RListSlice |
-      RListStage |
       RLitArms |
       RMaFoldInit |
       RMakeClo |
@@ -3183,7 +3136,6 @@ export function irOutVarOf(n: IrNode): i32 {
     SBlock => n.bkOut
     SIf => n.siOut
     SIntSwitch => n.isOut
-    SCoalBox => n.cbOut
     SArmSite => n.saOut
     // these kinds write no out-variable
     SArmWrite |

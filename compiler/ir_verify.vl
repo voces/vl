@@ -41,11 +41,9 @@ import {
   OStr,
   OVar,
   Opnd,
-  PStaged,
   RAfterEffects,
   RArmElem,
   RAsHit,
-  RAsTail,
   RAsUnion,
   RAsgParked,
   RAtomEq,
@@ -76,8 +74,10 @@ import {
   RInitProgress,
   RIsStaged,
   RJoinNull,
-  RListClear,
   RListCopy,
+  RListCount,
+  RListCut,
+  RListElem,
   RListEmpty,
   RListEmptyArms,
   RListFitIs,
@@ -86,11 +86,9 @@ import {
   RListJoin,
   RListLen,
   RListNew,
-  RListPop,
   RListPush,
   RListPushMany,
   RListSlice,
-  RListStage,
   RLitArms,
   RMaFoldInit,
   RMakeClo,
@@ -140,7 +138,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCoalBox,
   SDrop,
   SEffect,
   SForIn,
@@ -162,7 +159,6 @@ import {
   irFnNew,
   irGlobalRepOf,
   irGlobalStoreTyOf,
-  irPushBodies,
   irRhsOpnds,
   irRowRepOf,
   irSigOf,
@@ -268,8 +264,6 @@ let vfHeadsRead: {[i32]: boolean} = Map()
 let vfSetAt: i32[] = []
 let vfSetK: i32[] = []
 let vfSetRep: i32[] = []
-// Whether the walk met a receiver stage, so the stage rule has a pairing to check.
-let vfStaged = false
 let vfLabels: i32[] = []
 let vfLabelOut: i32[] = []
 let vfBool = -1
@@ -596,7 +590,6 @@ function rhsResultRep(r: Rhs): i32 {
     RAfterEffects |
       RArmElem |
       RAsHit |
-      RAsTail |
       RAsUnion |
       RAsgParked |
       RAtomEq |
@@ -625,8 +618,10 @@ function rhsResultRep(r: Rhs): i32 {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListClear |
       RListCopy |
+      RListCount |
+      RListCut |
+      RListElem |
       RListEmpty |
       RListEmptyArms |
       RListFitIs |
@@ -635,11 +630,9 @@ function rhsResultRep(r: Rhs): i32 {
       RListJoin |
       RListLen |
       RListNew |
-      RListPop |
       RListPush |
       RListPushMany |
       RListSlice |
-      RListStage |
       RLitArms |
       RMaFoldInit |
       RMakeClo |
@@ -685,33 +678,6 @@ function rhsResultRep(r: Rhs): i32 {
   }
 }
 
-// Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
-// The receiver push `r` at node `at` appends to: its own operand, or the one its stage reads.
-// The stage is the receiver's one reader, so a staged push uses nothing of it.
-function pushRecvOpnd(r: RListPush, at: i32): Opnd {
-  const v = r.lpV
-  if v is PStaged {
-    const sg = stageAt(v.pstNode)
-    if sg == null || sg.rsgAt != r.lpAt {
-      fail(10, at, "a staged push names no stage of its own call")
-      const none: Opnd = ovOf(-1)
-      return none
-    }
-    return sg.rsgV
-  }
-  return v
-}
-
-// The receiver stage node `id` is, or null.
-function stageAt(id: i32): RListStage | null {
-  if id < 0 || id >= vf.irNodes.length { return null }
-  const n = vf.irNodes[id]
-  if !(n is SEffect) { return null }
-  const r = n.efRhs
-  if r is RListStage { return r }
-  return null
-}
-
 // Whether a read of global `sym` at node `at`, at rep `dst`, is at its checked type's rep or else at
 // the storage row the builder recorded taking it at (`irGlobalStoreTyOf`).
 // Whether retag node `at` of `o` into `dst` is a closure the builder noted at a plainly written
@@ -729,6 +695,22 @@ function globalReadAtTyOrStorage(sym: i32, dst: i32, at: i32): boolean {
   return st >= 0 && dst == repNodeOfTy(st)
 }
 
+// Rule 2's list receiver `v` of an operation at node `at`, a variable the operation reads more than
+// once: its element rep, -1 off a list.
+function listElemOf(v: Opnd, at: i32): i32 {
+  use(v, at)
+  const n = repNodeAt(opRep(v))
+  if !(n is RList) {
+    fail(2, at, "a list operation on a non-list")
+    return -1
+  }
+  if !readTwiceOk(v) {
+    fail(2, at, "a list operation's receiver is no variable")
+  }
+  return n.rlsElem
+}
+
+// Rule 2: `r`'s operands and its result rep against destination rep `dst` (-1 for an effect).
 function rhsCheck(r: Rhs, dst: i32, at: i32) {
   match r {
     RPrimOp => {
@@ -900,14 +882,11 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         return fail(
           2,
           at,
-          "a cast's hit test reads its box again, so a variable",
+          "a cast's hit test reads its operand again, so a variable",
         )
       }
       if dst >= 0 && dst != vfBool {
         return fail(2, at, "a cast's hit test yields bool")
-      }
-      if !(repNodeAt(opRep(r.ahV)) is RBox) {
-        return fail(2, at, "a cast's hit test's operand is a box")
       }
       0
     }
@@ -929,24 +908,8 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RAsTail => {
-      use(r.akV, at)
-      // The member test reads a staged scalar: an atom id, or a numeric literal's base.
-      const kr = opRep(r.akV)
-      if !repIsScalar(kr) && !(repNodeAt(kr) is RAtom) {
-        return fail(2, at, "a literal cast's operand is a scalar or an atom")
-      }
-      0
-    }
     RAsUnion => {
       use(r.auV, at)
-      // The tag test reads a box, a boxed nullable's null-tagged one too, and a union of lists
-      // stored as its one list reads that list; what it yields is the cast's own rep.
-      const on = repNodeAt(opRep(r.auV))
-      const ln = if on is RNullable { repNodeAt(on.rnInner) } else { on }
-      if !(nodeIsBoxShaped(on) || ln is RList) {
-        return fail(2, at, "a union cast's operand is a box")
-      }
       0
     }
     RCast => {
@@ -1324,28 +1287,14 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RListStage => {
-      vfStaged = true
-      if dst >= 0 { return fail(2, at, "a receiver stage is a statement") }
-      if !(repNodeAt(opRep(r.rsgV)) is RList) {
-        return fail(2, at, "a receiver stage of a non-list")
-      }
-      0
-    }
     RListPush => {
-      const rv = pushRecvOpnd(r, at)
-      if vfRule != 0 { return 0 }
-      use(rv, at)
       use(r.lpX, at)
-      const ln = repNodeAt(opRep(rv))
-      if !(ln is RList) {
-        return fail(2, at, "a push of a non-element onto a non-list")
-      }
+      const el = listElemOf(r.lpV, at)
       // A packed list's element is pushed as a plain i32, which its backing truncates; a `null[]`
       // list's as its i32 storage's sentinel.
-      const want = if repSubWord(ln.rlsElem) || repPrim(ln.rlsElem) == "null" { vfI32 } else { ln.rlsElem }
-      if opRep(r.lpX) != want {
-        return fail(2, at, "a push of a non-element onto a non-list")
+      const want = if repSubWord(el) || repPrim(el) == "null" { vfI32 } else { el }
+      if vfRule == 0 && opRep(r.lpX) != want {
+        return fail(2, at, "a push of a non-element")
       }
       if dst >= 0 && dst != vfI32 {
         return fail(2, at, "a push yields its i32 length")
@@ -1353,14 +1302,53 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RListPushMany => {
-      use(r.pmV, at)
       use(r.pmL, at)
-      const vn = repNodeAt(opRep(r.pmV))
-      if !(vn is RList) || !(repNodeAt(opRep(r.pmL)) is RList) {
-        return fail(2, at, "a variadic push of a non-list onto a non-list")
+      listElemOf(r.pmV, at)
+      if !(repNodeAt(opRep(r.pmL)) is RList) {
+        return fail(2, at, "a variadic push of a non-list")
       }
       if dst >= 0 && dst != vfI32 {
         return fail(2, at, "a push yields its i32 length")
+      }
+      0
+    }
+    RListCount => {
+      listElemOf(r.ltV, at)
+      const len = r.ltIx is OVar && r.ltIx.ov < 0
+      if !len { use(r.ltIx, at) }
+      if (
+        dst != (if len { vfI32 } else { vfBool })
+        || !len && opRep(r.ltIx) != vfI32
+      ) {
+        return fail(2, at, "a length is an i32, and its test of an i32 a bool")
+      }
+      0
+    }
+    RListCut => {
+      listElemOf(r.lkV, at)
+      use(r.lkN, at)
+      if dst >= 0 || opRep(r.lkN) != vfI32 {
+        return fail(2, at, "a cut is a statement to an i32 length")
+      }
+      0
+    }
+    RListElem => {
+      const el = listElemOf(r.elV, at)
+      use(r.elIx, at)
+      if opRep(r.elIx) != vfI32 || !(r.elIx is OImm) && !readTwiceOk(r.elIx) {
+        return fail(2, at, "an element's index is an i32 read again")
+      }
+      // A packed element is the i32 it is read as; a union's box read at a union is that box.
+      const vr = if repSubWord(el) { vfI32 } else { el }
+      const dn = repNodeAt(dst)
+      const boxes = repIsBoxShaped(dst) && repIsBoxShaped(vr)
+      const nul = r.elNul && dn is RNullable && dn.rnInner == vr
+      if dst >= 0 && dst != vr && !boxes && !nul {
+        return fail(
+          2,
+          at,
+          "an element read yields its list's element, or that element's nullable",
+        )
       }
       0
     }
@@ -1387,34 +1375,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if dst >= 0 && dst != opRep(r.scV) {
         return fail(2, at, "a slice is a list of its receiver's rep")
-      }
-      0
-    }
-    RListClear => {
-      use(r.lkV, at)
-      if !(repNodeAt(opRep(r.lkV)) is RList) {
-        return fail(2, at, "a clear of a non-list")
-      }
-      if dst >= 0 { return fail(2, at, "a clear is a statement") }
-      0
-    }
-    RListPop => {
-      use(r.lqV, at)
-      uses(r.lqIx, at)
-      if !(repNodeAt(opRep(r.lqV)) is RList) {
-        return fail(2, at, "a pop of a non-list")
-      }
-      // A `.get`'s one index is an i32.
-      if (
-        r.lqIx.length > 1
-        || (r.lqIx.length == 1 && opRep(r.lqIx[0]) != vfI32)
-      ) {
-        return fail(2, at, "a list get's index is one i32")
-      }
-      // A value pop leaves the element, its i32 niche, or its null box.
-      const el = kidAt(opRep(r.lqV), 0)
-      if dst >= 0 && dst != el && dst != vfI32 && repIsScalar(dst) {
-        return fail(2, at, "a pop's value is its element, a niche or a box")
       }
       0
     }
@@ -1940,64 +1900,6 @@ function endsWriting(body: i32[], out: i32, at: i32) {
   return fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
 }
 
-// Why a `string | null` `??` whose default computes is ill-formed, or "": it reads a nullable
-// string and yields that string or its non-null inner.
-// A propagating `as`'s block reads a nullable reference or string and yields its non-null inner;
-// its null path returns.
-function coalAsPropWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if !(lr is RNullable) || lr.rnDisc != 1 {
-    return "a propagating `as` reads no nullable reference"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length || vf.irVars[o].vRep != lr.rnInner {
-    return "a propagating `as` yields no non-null inner"
-  }
-  if n.cbNull.length == 0 || !exits(n.cbNull[n.cbNull.length - 1]) {
-    return "a propagating `as`'s null path does not leave"
-  }
-  return ""
-}
-
-// Why a fused `pop ?? d` is ill-formed, or "": it pops a list of a scalar or atom element, and its
-// out is at that element's rep.
-function coalPopOrWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if !(lr is RList) { return "a `pop ?? d` pops no list" }
-  if !scalarListElem(lr.rlsElem) {
-    return "a `pop ?? d` pops a list of no scalar element"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length || vf.irVars[o].vRep != lr.rlsElem {
-    return "a `pop ?? d` yields no element"
-  }
-  return ""
-}
-
-// Why a fused `get ?? d` is malformed, or "": as a fused pop, it reads a list of a scalar element
-// into an out at that element's rep.
-function coalListGetOrWhy(n: SCoalBox): string {
-  const lr = repNodeAt(opRep(n.cbL))
-  if !(lr is RList) { return "a `get ?? d` reads no list" }
-  if !scalarListElem(lr.rlsElem) {
-    return "a `get ?? d` reads a list of no scalar element"
-  }
-  const o = n.cbOut
-  if o < 0 || o >= vf.irVars.length || vf.irVars[o].vRep != lr.rlsElem {
-    return "a `get ?? d` yields no element"
-  }
-  return ""
-}
-
-// Whether element rep `e` is one a fused list read leaves on the stack: a number, a `boolean`, or
-// a literal-union atom, whose i32 id legacy reads as a scalar.
-function scalarListElem(e: i32): boolean {
-  const p = repPrim(e)
-  return p != null
-    && (p == "i32" || p == "i64" || p == "f64" || p == "f32" || p == "bool")
-    || repNodeAt(e) is RAtom
-}
-
 // The value rep of map rep `mrep`, or -1 for no map.
 function mapValOf(mrep: i32): i32 {
   const mr = repNodeAt(mrep)
@@ -2128,49 +2030,6 @@ function labelled(label: i32, out: i32, body: i32[]) {
   nested(body)
   vfLabels.pop()
   vfLabelOut.pop()
-  return 0
-}
-
-// A `??`'s checks: its operand block, operand, out, arm and default. Its own frame, so `stmt`'s
-// per-level frame stays as small as its other arms need.
-function coalBoxCheck(n: SCoalBox, id: i32) {
-  if n.cbLB.length > 0 && n.cbArm != "asProp" {
-    return fail(
-      2,
-      id,
-      "a `??` builds its operand inside off the nullable-reference arm",
-    )
-  }
-  // The operand block's definitions are seen by the operand, then dropped with the node.
-  const nDefs = vfDefLog.length
-  let lbPrev = -1
-  for lid in n.cbLB {
-    stmt(lid, lbPrev)
-    lbPrev = lid
-  }
-  use(n.cbL, id)
-  const ci = n.cbIdx
-  if ci != null {
-    if n.cbArm != "listGetOr" {
-      return fail(2, id, "a `??` holds a `.get` index off the list-read arm")
-    }
-    use(ci, id)
-  }
-  if n.cbOut < 0 || n.cbOut >= vf.irVars.length {
-    return fail(4, id, "a boxed `??` writes no variable")
-  }
-  const why = match n.cbArm {
-    "popOr" => coalPopOrWhy(n)
-    "listGetOr" => coalListGetOrWhy(n)
-    "asProp" => coalAsPropWhy(n)
-  }
-  if why != "" { return fail(2, id, why) }
-  nested(n.cbNull)
-  endsWriting(n.cbNull, n.cbOut, id)
-  while vfDefLog.length > nDefs {
-    const d = vfDefLog.pop() ?? -1
-    if d >= 0 && d < vfDefined.length { vfDefined[d] = false }
-  }
   return 0
 }
 
@@ -2412,7 +2271,6 @@ function stmt(id: i32, prev: i32) {
       vfLabelOut.pop()
     }
     SIf => ifSpine(id)
-    SCoalBox => coalBoxCheck(n, id)
     SArmSite => armSiteCheck(n, id)
     SArmWrite => armWriteCheck(n, id)
     SIntSwitch => intSwitchCheck(n, id)
@@ -2545,7 +2403,6 @@ function touchesList(n: IrNode): boolean {
       SAssign |
       SBlock |
       SBr |
-      SCoalBox |
       SDrop |
       SForIn |
       SGlobalSet |
@@ -2770,7 +2627,6 @@ function rhsReadsList(r: Rhs): boolean {
     RAfterEffects |
       RArmElem |
       RAsHit |
-      RAsTail |
       RAsUnion |
       RAsgParked |
       RAtomEq |
@@ -2801,8 +2657,10 @@ function rhsReadsList(r: Rhs): boolean {
       RInitProgress |
       RIsStaged |
       RJoinNull |
-      RListClear |
       RListCopy |
+      RListCount |
+      RListCut |
+      RListElem |
       RListEmpty |
       RListEmptyArms |
       RListFitIs |
@@ -2810,11 +2668,9 @@ function rhsReadsList(r: Rhs): boolean {
       RListJoin |
       RListLen |
       RListNew |
-      RListPop |
       RListPush |
       RListPushMany |
       RListSlice |
-      RListStage |
       RLitArms |
       RMaFoldInit |
       RMakeClo |
@@ -2858,61 +2714,6 @@ function rhsReadsList(r: Rhs): boolean {
       RVariantChain |
       RVariantDiscrim => false
   }
-}
-
-// The push a statement or temp `id` of `f` is, or null.
-function pushAt(f: IrFn, id: i32): RListPush | null {
-  if id < 0 || id >= f.irNodes.length { return null }
-  const n = f.irNodes[id]
-  const r = if n is SEffect { n.efRhs } else if n is SLet { n.lRhs } else { null }
-  if r is RListPush { return r }
-  return null
-}
-
-// The stage rule over `f`: "" when each receiver stage is named by exactly one push of its call,
-// later in the stage's own body, else what broke.
-function stagePairsWhy(f: IrFn): string {
-  const bodies: i32[][] = [f.irBody]
-  const pos: i32[] = [0]
-  const open: i32[][] = [[]]
-  while bodies.length > 0 {
-    const top = bodies.length - 1
-    const body = bodies[top]
-    const i = pos[top]
-    if i >= body.length {
-      if open[top].length > 0 {
-        return "node "
-          + i32ToStr(open[top][0])
-          + ": a receiver stage no push names"
-      }
-      bodies.pop()
-      pos.pop()
-      open.pop()
-      continue
-    }
-    pos[top] = i + 1
-    const id = body[i]
-    if stageAt(id) != null { open[top].push(id) }
-    const p = pushAt(f, id)
-    if p != null {
-      const v = p.lpV
-      if v is PStaged {
-        const rest: i32[] = []
-        for o in open[top] {
-          if o != v.pstNode { rest.push(o) }
-        }
-        if rest.length == open[top].length {
-          return "node "
-            + i32ToStr(id)
-            + ": a staged push whose stage is not open before it in its body"
-        }
-        open[top] = rest
-      }
-    }
-    irPushBodies(f, id, bodies, pos)
-    while open.length < bodies.length { open.push([]) }
-  }
-  return ""
 }
 
 export let irBoundsRuleHook: (f: IrFn) => string = boundsNone
@@ -3117,7 +2918,6 @@ export function irVerify(f: IrFn): IrVerdict {
   vfPushes = Map()
   vfHeads = Map()
   vfHeadsRead = Map()
-  vfStaged = false
   vfSetAt = []
   vfSetK = []
   vfSetRep = []
@@ -3181,10 +2981,6 @@ export function irVerify(f: IrFn): IrVerdict {
   if vfRule == 0 {
     const b = irBoundsRuleHook(f)
     if b != "" { fail(8, -1, b) }
-  }
-  if vfRule == 0 && vfStaged {
-    const sp = stagePairsWhy(f)
-    if sp != "" { fail(10, -1, sp) }
   }
   if vfRule == 0 && vfSetAt.length > 0 {
     fail(2, -1, "a stash set no record reads")

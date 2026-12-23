@@ -32,6 +32,7 @@ import {
   DStrAtom,
   DUnbox,
   DWiden,
+  DeliverInto,
   DeliverOp,
   RDeliver,
   boxedNullable,
@@ -44,11 +45,14 @@ import {
   asgNameWiderRow,
   captureLoopNodeOf,
   captureLoopVarDeclOf,
+  castTestsPayload,
+  coalesceMapReadJoins,
   exprListRep,
   mfResultKindOf,
   parentBindingFrameArenaOf,
   parentBindingOf,
   spreadSrcAtomTexts,
+  tyArrayElemOrNeg,
 } from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
@@ -199,6 +203,7 @@ import { repSigTokOfTy } from "./emit_rep_slot"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
   boxAtomKindOfMemberTy,
+  castHoldsAll,
   nodeIsBoxShaped,
   nullValKind,
   repIsBoxShaped,
@@ -251,12 +256,7 @@ import {
 import { mapUnionForPairTy, mapValuesAreKeys } from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
-import {
-  listLitCap,
-  popRecvIsList,
-  rangeConstIs,
-  rangeConstVal,
-} from "./emit_plan_list"
+import { listLitCap, rangeConstIs, rangeConstVal } from "./emit_plan_list"
 import { blockHasContinueFor, globalIsNonConst } from "./emit_query"
 import {
   asgUnwidenPrim,
@@ -407,21 +407,17 @@ import {
   OStr,
   OVar,
   Opnd,
-  PStaged,
   PrimOp,
-  PushRecv,
   RAsgParked,
   RCall,
   RCallRef,
   RListLen,
   RListSlice,
-  RListStage,
   RMakeRec,
   RMapHelperOp,
   RMapSet,
   ROptRead,
   RPrimOp,
-  RRecover,
   RStashSet,
   RStrOp,
   RTagStash,
@@ -432,7 +428,6 @@ import {
   SBlock,
   SBoundsCheck,
   SBr,
-  SCoalBox,
   SDrop,
   SEffect,
   SForIn,
@@ -451,7 +446,6 @@ import {
   atomNullable,
   binPrimOp,
   boolNullable,
-  coalArmStagesLeads,
   heldAsBox,
   irBodyLeaves,
   irBoxTyNote,
@@ -576,10 +570,6 @@ import {
   arrNewWhyOf,
   arrRefUnionElemTy,
   asCastArmOf,
-  asNicheCastWhy,
-  asNumLitScalarWhy,
-  asPropNicheHeapOf,
-  asUnionTagWhy,
   asWrapArmOf,
   asgValueArmOf,
   atomHookArmOf,
@@ -605,7 +595,6 @@ import {
   callStmtIdentDrops,
   calleeTypedDead,
   capturedArgArmOf,
-  clearPlanOf,
   cloCellReaches,
   closureValueCoreWhy,
   closureValueIsGeneric,
@@ -652,7 +641,6 @@ import {
   keptDeclStoresNothing,
   letStoresGenericAliasCore,
   listFitIsPlanOf,
-  listOpRecvHeldPlan,
   luForWalkElemTy,
   lvTailAssigns,
   mapFilterWhy,
@@ -696,11 +684,8 @@ import {
   objLitVariantStashOf,
   orderedDirectArgs,
   plainCoalesceAt,
-  popAnyPlanOf,
-  popOrPlanOf,
   pushManyRunBuild,
   pushManyRunLit,
-  pushPlainWhy,
   recMemberCallKey,
   recordFitPlanOf,
   recvReadsListPayload,
@@ -839,6 +824,7 @@ import {
   binNulNameTestOf,
   binNulTestOf,
   coalArmOf,
+  coalHoleMapReadValTy,
   deadNullTestOperand,
   localNulStrRecovers,
   nulNoneEqRoute,
@@ -886,7 +872,6 @@ import {
   fnInPinnedInstance,
   forInWalksMapValues,
   forRangeStepIsConst,
-  mapReadScalarBoxKindIn,
   nodeTyInOf,
   readContainerTyAt,
 } from "./emit_ty_canon"
@@ -895,7 +880,6 @@ import {
   arrLitListBuild,
   idxStorePlanOf,
   listReserveScan,
-  pushPlanOf,
 } from "./emit_plan_list"
 import {
   RAtom,
@@ -1019,7 +1003,6 @@ import {
   holderMemberTy,
   holderReadPastNull,
   holderRecordTy,
-  identIsEnvCapture,
   identNameIsUserBound,
   joinStampedContainerTy,
   letArmCellRow,
@@ -1065,7 +1048,6 @@ import {
   unionBoxStoreTyOf,
 } from "./emit_classify"
 import {
-  declaredSlotOf,
   declaredSlotOfDecl,
   rlElemTyIxAt,
   sFieldIndex,
@@ -1192,7 +1174,7 @@ import {
   paramStructIdxOf,
   vtKindOfParam,
 } from "./emit_nullable_rets"
-import { CoalValArm, nullRetPlanOf } from "./emit_plan_null"
+import { nullRetPlanOf } from "./emit_plan_null"
 import {
   f32Bytes,
   f64Bytes,
@@ -1226,9 +1208,7 @@ import {
 import { unwrittenReadRowIn } from "./unwritten_read"
 import {
   fnHasUnannotatedParam,
-  listGetIdxReReadable,
   optChainStagesRecv,
-  optRecvReReadable,
   sFieldTgtStructIdx,
   structIndexOfTy,
 } from "./emit_atom_kinds"
@@ -3580,7 +3560,7 @@ function objLitAt(
       oi > 0
       && stashRow < 0
       && valuedIfFrom(b, mark)
-      && !inPlaceFrom(b, mark)
+      && !stashSetFrom(b, mark)
     ) {
       // Off the stash, each earlier field is staged below this one's valued `if`, as an earlier
       // argument is.
@@ -3760,15 +3740,13 @@ function stashSetOf(
   return r
 }
 
-// Whether operands built into `b` from `at` on hold a valued `if` or a boxed `??`, which legacy
-// writes in place.
+// Whether operands built into `b` from `at` on hold a valued `if`, which legacy writes in
+// place.
 function writesInPlaceFrom(b: i32[], at: i32): boolean {
   let i = at
   while i < b.length {
     const n = ib.irNodes[b[i]]
-    if n is SIf && n.siOut >= 0 || n is SCoalBox || n is SArmSite {
-      return true
-    }
+    if n is SIf && n.siOut >= 0 || n is SArmSite { return true }
     i = i + 1
   }
   return false
@@ -4482,15 +4460,11 @@ function rowlessRecordRep(ix: i32, t: i32, r: i32): i32 {
   return repNodeOfTy(rt)
 }
 
-// The type of `??` `ix` along the `mapIndexGetOr` arm: its map's value, the default filling a
-// miss so it holds no `null`; -1 for any other node.
+// The type of `??` `ix` over a map read whose value type its default keeps: that value, the default
+// filling a miss so it holds no `null`; -1 for any other node.
 function openCoalMapTy(ix: i32): i32 {
   const n = nodeAt(ix)
-  if (
-    !(n is BinExpr)
-    || n.binOp != "??"
-    || coalArmOf(n, ix, ibFnIx) != "mapIndexGetOr"
-  ) {
+  if (!(n is BinExpr) || n.binOp != "??" || coalesceMapReadJoins(ix, ibFnIx)) {
     return -1
   }
   const lr = nodeAt(unwrapParen(n.binLeft))
@@ -6693,7 +6667,7 @@ function refIfArm(
     objLitLayoutRowOf(unwrapParen(tv), ibFnIx),
     false,
   ) } else { exprAt(body, tv, arm == "atomStr") }
-  ibInto = was
+  ib.irInto = was
   // An arm built at a closure rep the join's leaves open, or fills, is the same closure retagged.
   const holed = arm == "plain"
     && ibMiss == ""
@@ -10641,10 +10615,9 @@ export function irBStageLeads(
   // A store the operand makes (an assignment as its value) is a statement: an earlier operand
   // read at its use would see the stored value, so it is staged below the store, as below an `if`.
   const store = storeFrom(b, at)
-  const coal = coalBoxFrom(b, at, true) || coalBoxFrom(b, at, false)
   const stash = stashSetFrom(b, at) || tagStashFrom(b, at)
   if (
-    !valuedIfFrom(b, at) && !voidIfFrom(b, at) && !coal && !stash && !store
+    !valuedIfFrom(b, at) && !voidIfFrom(b, at) && !stash && !store
     || opndsAreTemps(args)
   ) {
     return true
@@ -10657,9 +10630,7 @@ export function irBStageLeads(
       return leadBelowFault("staged lead variable")
     }
     const held = a is OVar
-      && (ib.irVars[a.ov].vKind == "temp"
-      || valuedIfOut(b, a.ov)
-      || coal && coalBoxOut(b, a.ov))
+      && (ib.irVars[a.ov].vKind == "temp" || valuedIfOut(b, a.ov))
     if !held {
       const ty = stageTyOf(a, argIxs[j])
       if ty < 0 { return leadBelowFault("staged literal type") }
@@ -10769,32 +10740,6 @@ function insertAt(b: i32[], at: i32, id: i32) {
   return 0
 }
 
-// Whether operands built into `b` from `at` on hold a node the lowering writes in place: a boxed
-// `??`, or a push receiver's stage.
-function inPlaceFrom(b: i32[], at: i32): boolean {
-  return coalBoxFrom(b, at, true)
-    || coalBoxFrom(b, at, false)
-    || receiverStageFrom(b, at)
-}
-
-// `inPlaceFrom` less a `??` that writes the temps staged before it below its tag test
-// (`coalArmStagesLeads`), as a valued `if` does, and less a literal's order stash, whose fields
-// it sets below them too.
-function inPlaceUnstagedFrom(b: i32[], at: i32): boolean {
-  return coalBoxFrom(b, at, false) || listStageFrom(b, at)
-}
-
-// Whether operands built into `b` from `at` on hold a push receiver's stage, which the lowering
-// writes with nothing pending below it.
-function receiverStageFrom(b: i32[], at: i32): boolean {
-  return stmtFrom(b, at, "listStage") || stmtFrom(b, at, "stash")
-}
-
-// Whether operands built into `b` from `at` on hold a push receiver's stage.
-function listStageFrom(b: i32[], at: i32): boolean {
-  return stmtFrom(b, at, "listStage")
-}
-
 // Whether operands built into `b` from `at` on hold a tag dispatch's stash, which the lowering
 // writes below the operands staged before it (`tagStashEffect`).
 function tagStashFrom(b: i32[], at: i32): boolean {
@@ -10820,22 +10765,6 @@ function valuedIfOut(b: i32[], v: i32): boolean {
   return false
 }
 
-// Whether operands built into `b` from `at` on hold a `??` (`SCoalBox`) whose arm stages an
-// earlier operand below it, as a valued `if` does (`coalArmStagesLeads`), or, with `stages`
-// false, one whose arm does not.
-function coalBoxFrom(b: i32[], at: i32, stages: boolean): boolean {
-  return stmtFrom(b, at, if stages { "coalStaged" } else { "coalInPlace" })
-}
-
-// Whether `v` is the out of a `??` in `b` (`SCoalBox`).
-function coalBoxOut(b: i32[], v: i32): boolean {
-  for id in b {
-    const n = ib.irNodes[id]
-    if n is SCoalBox && n.cbOut == v { return true }
-  }
-  return false
-}
-
 // Whether operands built into `b` from `at` on hold a void `if` (a `null`-typed one run for its
 // effect), a statement as a store is.
 function voidIfFrom(b: i32[], at: i32): boolean {
@@ -10849,17 +10778,15 @@ function valuedIfFrom(b: i32[], at: i32): boolean {
 
 // What node `n` is to the operands built around it: a temp is written inline at its one use, any
 // other node is a statement written where it stands, which an operand built before it and used
-// after it must be staged below (`irBStageLeads`). A receiver stage is not yet staged around:
-// `irBStageLeads` refuses it.
-type StmtClass = "temp" | "valuedIf" | "voidIf" | "coalStaged" | "coalInPlace" | "store"
-  | "stash" | "tagStash" | "listStage" | "effect" | "control"
+// after it must be staged below (`irBStageLeads`).
+type StmtClass = "temp" | "valuedIf" | "voidIf" | "store"
+  | "stash" | "tagStash" | "effect" | "control"
 
 function stmtClassOf(n: IrNode): StmtClass {
   return match n {
     SLet => "temp"
     SIf => if n.siOut >= 0 { "valuedIf" } else { "voidIf" }
     SArmSite => "valuedIf"
-    SCoalBox => if coalArmStagesLeads(n.cbArm) { "coalStaged" } else { "coalInPlace" }
     SAssign | SGlobalSet | SSetField | SListSet => "store"
     SEffect => effectStmtClassOf(n.efRhs)
     SArmWrite | SDrop | SBoundsCheck | SRawOp => "effect"
@@ -10867,12 +10794,12 @@ function stmtClassOf(n: IrNode): StmtClass {
   }
 }
 
-// The class of an effect statement over `r`: a literal's order stash, a tag dispatch's stash or a
-// push receiver's stage; any other effect is a plain one, written where it stands.
+// The class of an effect statement over `r`: a literal's order stash, or a tag dispatch's stash; any
+// other effect is a plain one, written where it stands.
 function effectStmtClassOf(r: Rhs): StmtClass {
   if stashRhs(r) { return "stash" }
   if tagStashRhs(r) { return "tagStash" }
-  return if listStageRhs(r) { "listStage" } else { "effect" }
+  return "effect"
 }
 
 function stashRhs(r: Rhs): boolean { return r is RStashSet }
@@ -10889,34 +10816,13 @@ function stmtWrittenFrom(b: i32[], at: i32): boolean {
   return false
 }
 
-function listStageRhs(r: Rhs): boolean { return r is RListStage }
-
-// Whether a statement of class `c` is one `irBStageLeads` stages an earlier operand below: any
-// statement but a receiver's list stage, a plain effect or control flow.
-function stmtStagesBelow(c: StmtClass): boolean {
-  return match c {
-    "valuedIf" | "voidIf" | "coalStaged" | "coalInPlace" | "store" | "stash" | "tagStash" => true
-    "temp" | "listStage" | "effect" | "control" => false
-  }
-}
-
-// Whether body `b` from `at` on holds a statement `irBStageLeads` stages below (`stmtStagesBelow`).
-function stagedBelowFrom(b: i32[], at: i32): boolean {
-  let i = at
-  while i < b.length {
-    if stmtStagesBelow(stmtClassOf(ib.irNodes[b[i]])) { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // Whether a statement of class `c` among an operand's later siblings has the operands before it
-// written below it, as `ifBelowLeadHas` reads it: a valued or void `if`, a `??` box, a store or a
+// written below it, as `ifBelowLeadHas` reads it: a valued or void `if`, a store or a
 // literal's order stash.
 function stmtLeadsBelow(c: StmtClass): boolean {
   return match c {
-    "valuedIf" | "voidIf" | "coalStaged" | "coalInPlace" | "store" | "stash" => true
-    "temp" | "tagStash" | "listStage" | "effect" | "control" => false
+    "valuedIf" | "voidIf" | "store" | "stash" => true
+    "temp" | "tagStash" | "effect" | "control" => false
   }
 }
 
@@ -10930,7 +10836,7 @@ function stmtFrom(b: i32[], at: i32, c: StmtClass): boolean {
   return false
 }
 
-// Whether operands built into `b` from `at` on hold a valued `if` (a boxed `??` is one) below a
+// Whether operands built into `b` from `at` on hold a valued `if` (a `??` is one) below a
 // part their node writes first (a receiver or an earlier operand, read at its use), naming `why`
 // as the miss. Legacy writes such an `if` in place, which the IR's statement-level `if` cannot
 // reorder.
@@ -11157,7 +11063,7 @@ function stageLeadBelow(
 
 // Whether the operands built into `b` from `at` up to `to` write a statement legacy would write
 // below a lead opened before them: an `if` (valued, or one run for its effect: a `null` join's or
-// a `null`-typed if-expression's), a boxed `??` or a stash.
+// a `null`-typed if-expression's) or a stash.
 function ifBelowLeadHas(b: i32[], at: i32, to: i32): boolean {
   let i = at
   while i < to {
@@ -11773,16 +11679,6 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   ) {
     return pushRhs(b, c, m, ix)
   }
-  if m.memProp == "pop" && c.callArgs.length == 0 {
-    return popValueRhs(b, m, ix)
-  }
-  if (
-    m.memProp == "get"
-    && c.callArgs.length == 1
-    && popRecvIsList(m.memObj, ibFnIx)
-  ) {
-    return getValueRhs(b, c, m, ix)
-  }
   if (
     m.memProp == "has"
     && c.callArgs.length == 1
@@ -11886,22 +11782,15 @@ function nonBuiltinMethodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   return missRhs("method " + m.memProp)
 }
 
-// Whether call `c` is a no-argument `.pop()`.
-function isPopStmt(c: Call): boolean {
-  if c.callFn < 0 || c.callArgs.length != 0 { return false }
-  const f = nodeAt(c.callFn)
-  return f is Member && f.memProp == "pop"
-}
-
 // `print(m[k])`, map read `rd` at node `u`: the find, then the entry's value or `null` printed.
 function printMapRead(b: i32[], rd: Index, u: i32, ix: i32) {
   const en = mapFind(b, rd, u)
   if en == null { return 0 }
-  const vr = mapValRepOf(irBOpRep(en.enMap))
+  const vr = entryRepOf(en)
   const hit: i32[] = []
   printVal(
     hit,
-    mapEntryVal(hit, en, u, vr, mapEntryTy(en, u, vr, -1), false),
+    entryVal(hit, en, u, vr, entryTy(en, u, vr, -1), false),
     u,
     3,
     ix,
@@ -12417,20 +12306,121 @@ function mapSetStageLeads(
     || irBStageLeads(b, vAt + by, [recvAt, keyAt + by], leads, [recv, key])
 }
 
-// A `.pop()` at a value position over any list legacy pops (`popAnyPlanOf`): its receiver, then
-// legacy's scalar pop tail (`popScalarTail`). A ref or string list is legacy's.
-function popValueRhs(b: i32[], m: Member, ix: i32): Rhs {
+// The `.pop()` or `.get(i)` over a list that call `ix` is, its callee, or null.
+function listTakeOf(ix: i32): Member | null {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) || c.callFn < 0 || !memberCallTakesBuiltin(ix, ibFnIx) {
+    return null
+  }
+  const m = nodeAt(c.callFn)
+  if !(m is Member) || !repIsListAt(m.memObj, ibFnIx) { return null }
+  const n = c.callArgs.length
+  return if m.memProp == "pop" && n == 0 || m.memProp == "get" && n == 1 { m } else { null }
+}
+
+// The entry `.pop()` or `.get(i)` `m`, call `ix`, reads: its receiver, then its index. Null on a miss.
+function listFind(b: i32[], m: Member, ix: i32): Entry | null {
+  const v = listRecv(b, m.memObj)
+  if ibMiss != "" { return null }
+  const at = b.length
+  const row = listRowAt(m.memObj, irBOpRep(v))
+  if m.memProp == "pop" {
+    return {
+      enOf: v,
+      enIx: listLast(b, v, row, ix),
+      enShape: row,
+      enTake: true,
+    }
+  }
+  const c = nodeAt(ix)
+  const i = if c is Call { irBExpr(b, c.callArgs[0]) } else { oiOf(-1, 0) }
+  if ibMiss != "" { return null }
+  if repPrim(irBOpRep(i)) != "i32" {
+    irBMiss("get index operand")
+    return null
+  }
+  const at0 = if readsAgain(i) { i } else { heldInLocal(b, i, ix) }
+  return {
+    enOf: listRecvPast(b, v, at, m.memObj),
+    enIx: at0,
+    enShape: row,
+    enTake: false,
+  }
+}
+
+// List `recv` as the receiver of an operation that reads it again: in the variable it names, else in
+// a local of its own, set before the operation's other operands run (E10.1).
+function listRecv(b: i32[], recv: i32): Opnd {
+  const v = irBExpr(b, recv)
+  if ibMiss != "" { return v }
+  if !(repNodeAt(irBOpRep(v)) is RList) { return irBMiss("list receiver rep") }
+  if readsAgain(v) { return v }
+  return listRowNoted(heldAtRep(b, v, recv), recv)
+}
+
+// Local `v` holding list `recv`, its row noted for its declaration.
+function listRowNoted(v: Opnd, recv: i32): Opnd {
+  const row = listRowAt(recv, irBOpRep(v))
+  if v is OVar && v.ov >= 0 && row >= 0 { ib.irListRow[v.ov] = row }
+  return v
+}
+
+// Receiver `v` of `recv` (`listRecv`), held apart from its variable where an operand built from `at`
+// on assigns that.
+function listRecvPast(b: i32[], v: Opnd, at: i32, recv: i32): Opnd {
+  let i = at
+  while v is OVar && i < b.length {
+    if nodeAssigns(b[i], v.ov) {
+      return listRowNoted(heldAtRepBefore(b, v, at, recv), recv)
+    }
+    i = i + 1
+  }
+  return v
+}
+
+// The ref-list row list `recv`, of rep `rep`, is stored at; -1 where its rep names its storage.
+function listRowAt(recv: i32, rep: i32): i32 {
+  return if eqRepKind(rep) == LBK_REF { refListSlotOfExpr(recv, ibFnIx) } else { -1 }
+}
+
+function listCount(b: i32[], v: Opnd, row: i32, ix: i32): Opnd {
+  return irBLetTempTy(
+    b,
+    { ltV: v, ltRow: row, ltIx: ovOf(-1) },
+    ix,
+    repNodeOfTy(TY_I32),
+    TY_I32,
+  )
+}
+
+// The last index of list `v`, -1 where it is empty, held in a local.
+function listLast(b: i32[], v: Opnd, row: i32, ix: i32): Opnd {
+  const i32r = repNodeOfTy(TY_I32)
+  const n = listCount(b, v, row, ix)
+  const r: Rhs = { poOp: "sub", poArgs: [n, oiOf(i32r, 1)] }
+  return heldInLocal(b, irBLetTempTy(b, r, ix, i32r, TY_I32), ix)
+}
+
+// `.pop()` or `.get(i)` `m`, call `ix`, as a value at rep `rep`.
+function listTake(b: i32[], m: Member, ix: i32, rep: i32): Opnd {
   if popRecvNeverWritten(m.memObj, ix) {
-    return neverWrittenRead(b, [m.memObj], ix)
+    const c = nodeAt(ix)
+    for o in [[m.memObj], if c is Call { c.callArgs } else { [] }] {
+      for x in o {
+        const v = irBExpr(b, x)
+        if ibMiss != "" { return v }
+        irBNode(b, { dpV: v }, -1, ibNoValue, ix)
+      }
+    }
+    return irBLetTemp(
+      b,
+      { nuAt: ix, nuOwn: nullOwnAt(ix, ibFnIx), nuRead: [] },
+      ix,
+      rep,
+    )
   }
-  if popAnyPlanOf(ix, ibFnIx) == null { return missRhs("method pop") }
-  const v = irBExpr(b, m.memObj)
-  if ibMiss != "" { return missRhsKept() }
-  if !(repNodeAt(irBOpRep(v)) is RList) {
-    return missRhs("pop operand coercion")
-  }
-  const r: Rhs = { lqV: v, lqIx: [], lqAt: ix }
-  return r
+  const en = listFind(b, m, ix)
+  return if en == null { missKept() } else { entryAt(b, en, ix, rep, -1, false) }
 }
 
 // Whether `pop`/`get` call `ix` over `recv`, a binding of an un-annotated `[]`, reads an element
@@ -12447,71 +12437,7 @@ function popRecvNeverWritten(recv: i32, ix: i32): boolean {
   return repPrim(exprRepOf(ix)) == "null"
 }
 
-// The `null` a never-written list's `pop` or `get` at `ix` reads: `ops` (the receiver, an index)
-// written for their effects and dropped, then the null `ix` delivers.
-function neverWrittenRead(b: i32[], ops: i32[], ix: i32): Rhs {
-  for o in ops {
-    const v = irBExpr(b, o)
-    if ibMiss != "" { return missRhsKept() }
-    irBNode(b, { dpV: v }, -1, ibNoValue, ix)
-  }
-  const r: Rhs = { nuAt: ix, nuOwn: nullOwnAt(ix, ibFnIx), nuRead: [] }
-  return r
-}
-
-// A list `.get(i)` on legacy's arm, `.pop`'s body with a bound (`emitPop`): the receiver, then the
-// index, which legacy writes from the call twice, so only an index it re-reads in place is taken.
-function getValueRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
-  if popRecvNeverWritten(m.memObj, ix) {
-    return neverWrittenRead(b, [m.memObj, c.callArgs[0]], ix)
-  }
-  if popAnyPlanOf(ix, ibFnIx) == null { return missRhs("method get") }
-  const reRead = listGetIdxReReadable(c.callArgs[0])
-  const la = b.length
-  const v0 = irBExpr(b, m.memObj)
-  if ibMiss != "" { return missRhsKept() }
-  if !(repNodeAt(irBOpRep(v0)) is RList) {
-    return missRhs("get operand coercion")
-  }
-  // A receiver the index can write is held ahead of it; a plain read waits aside while an
-  // effect-free index builds, so an index's own fused `??` finds no temp waiting.
-  const aside: i32[] = []
-  const pure = optRecvReReadable(m.memObj) && exprEffectFree(c.callArgs[0])
-  if !reRead && pure {
-    while b.length > la { aside.push(b.pop() ?? -1) }
-  }
-  const v = if !reRead && !pure && v0 is OVar { heldInLocal(b, v0, ix) } else { v0 }
-  const at = b.length
-  const i0 = irBExpr(b, c.callArgs[0])
-  if ibMiss != "" { return missRhsKept() }
-  if irBOpRep(i0) != repNodeOfTy(TY_I32) { return missRhs("get index operand") }
-  // An index that built nothing is legacy's own re-read; any other is one temp, written once to a
-  // local at its first use, or held in a local of its own after its statements.
-  const idxNodes = b.length - at
-  const idxOneTemp = oneTempAt(b, at, i0)
-  const idxPlain = reRead && idxNodes == 0
-  if !idxPlain && !(i0 is OVar) { return missRhs("get index operand") }
-  const i = if !idxPlain && !idxOneTemp { heldInLocal(b, i0, ix) } else { i0 }
-  if aside.length > 0 {
-    const tail: i32[] = []
-    if idxNodes == 0 || idxOneTemp {
-      while b.length > at { tail.push(b.pop() ?? -1) }
-    }
-    while aside.length > 0 { b.push(aside.pop() ?? -1) }
-    while tail.length > 0 { b.push(tail.pop() ?? -1) }
-  }
-  const r: Rhs = { lqV: v, lqIx: [i], lqAt: ix }
-  return r
-}
-
-// Whether body `b` gained exactly one node from `at` on, the `let` defining temp `o`.
-function oneTempAt(b: i32[], at: i32, o: Opnd): boolean {
-  if b.length != at + 1 || !(o is OVar) || o.ov < 0 { return false }
-  const n = ib.irNodes[b[at]]
-  return n is SLet && n.lDst == o.ov && ib.irVars[o.ov].vKind == "temp"
-}
-
-// Operand `l` of a fused read at node `ix`, which legacy's head reads twice, held in a local of its
+// Operand `l` of node `ix`, read more than once, held in a local of its
 // own (the lowering's `ownedSlot`): a later operand's own fused `??` then finds no temp waiting.
 export function heldInLocal(b: i32[], l: Opnd, ix: i32): Opnd {
   if !(l is OVar) || l.ov < 0 || l.ov >= ib.irVars.length { return l }
@@ -12544,19 +12470,18 @@ function mapVariantLit(b: i32[], val: i32, sh: i32): Opnd {
   return variantRowLit(b, val, repNodeOfTy(ty), ty, mvValVariantOf(sh))
 }
 
-// A `.pop()` statement over any list legacy pops (`popAnyPlanOf`), through legacy's pop tail.
-function popStmt(b: i32[], c: Call, ix: i32) {
-  const pq = popAnyPlanOf(ix, ibFnIx)
-  // No plan is a ref list whose row is not collected.
-  if pq == null { return skip("pop ref element") }
-  if c.callFn < 0 || c.callFn >= P.nodes.length { return skip("pop callee") }
-  const f = nodeAt(c.callFn)
-  if !(f is Member) { return skip("pop callee") }
-  const v = irBExpr(b, f.memObj)
+// Statement `.pop()` `m`, call `ix`: the list cut by one where it holds any.
+function popStmt(b: i32[], m: Member, ix: i32) {
+  const v = listRecv(b, m.memObj)
   if ibMiss != "" { return 0 }
-  if !(repNodeAt(irBOpRep(v)) is RList) { return skip("pop operand coercion") }
-  irBNode(b, { efRhs: { lqV: v, lqIx: [], lqAt: ix } }, -1, ibNoValue, ix)
-  return 0
+  const row = listRowAt(m.memObj, irBOpRep(v))
+  const last = listLast(b, v, row, ix)
+  if ibMiss != "" { return 0 }
+  const r: Rhs = { poOp: "ge", poArgs: [last, oiOf(irBOpRep(last), 0)] }
+  const some = irBLetTempTy(b, r, ix, ibBool, TY_BOOL)
+  const cut: i32[] = []
+  irBNode(cut, { efRhs: { lkV: v, lkN: last, lkRow: row } }, -1, ibNoValue, ix)
+  return voidIf(b, some, cut, [], ix)
 }
 
 // Whether call `c` is a no-argument `.clear()` on a list.
@@ -12568,18 +12493,15 @@ function isListClearStmt(c: Call): boolean {
   return f is Member && f.memProp == "clear" && repIsListAt(f.memObj, ibFnIx)
 }
 
-// A list `.clear()` statement, through legacy's plan (`clearPlanOf`) and length reset.
+// A list `.clear()` statement.
 function clearStmt(b: i32[], c: Call, ix: i32) {
-  if clearPlanOf(ix, ibFnIx).clFail != "" { return skip("clear plan") }
-  if c.callFn < 0 || c.callFn >= P.nodes.length { return skip("clear callee") }
-  const f = nodeAt(c.callFn)
+  const f = if c.callFn >= 0 && c.callFn < P.nodes.length { nodeAt(c.callFn) } else { null }
   if !(f is Member) { return skip("clear callee") }
-  const v = irBExpr(b, f.memObj)
+  const v = listRecv(b, f.memObj)
   if ibMiss != "" { return 0 }
-  if !(repNodeAt(irBOpRep(v)) is RList) {
-    return skip("clear operand coercion")
-  }
-  irBNode(b, { efRhs: { lkV: v, lkAt: ix } }, -1, ibNoValue, ix)
+  const row = listRowAt(f.memObj, irBOpRep(v))
+  const none = oiOf(repNodeOfTy(TY_I32), 0)
+  irBNode(b, { efRhs: { lkV: v, lkN: none, lkRow: row } }, -1, ibNoValue, ix)
   return 0
 }
 
@@ -12615,30 +12537,11 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
   return 0
 }
 
-// Whether push receiver `recvIx` is a list held in its own local, so no input of
-// `listOpRecvHeldPlan` it reaches is emit-time state: a declared local or parameter excludes the
-// scope stack and a lifted closure's write slots, an unnarrowed read the fit regions and the
-// narrowed union, and an uncaptured one the capture stand-in.
-function pushRecvHeldAtRest(recvIx: i32): boolean {
-  const n = nodeAt(recvIx)
-  if !(n is Ident) || identDeclOf(recvIx) < 0 { return false }
-  if declaredSlotOf(recvIx) < 0 && paramIndexOf(ibFnIx, n.identName) < 0 {
-    return false
-  }
-  if (
-    readNarrowedTyAt(recvIx, ibFnIx) >= 0
-    || identIsEnvCapture(ibFnIx, n.identName)
-  ) {
-    return false
-  }
-  return listOpRecvHeldPlan(recvIx, ibFnIx, ".push") >= 0
-}
-
-// A `.push` receiver `recv`, its temps noted so the lowering writes any list payload cast in
-// them strict, as legacy reads a receiver (`recvReadsListPayload`, `listCastForPush`).
-function pushRecvExpr(b: i32[], recv: i32): Opnd {
+// A `.push` receiver `recv` (`listRecv`), its temps noted so the lowering writes any list payload
+// cast in them strict (`recvReadsListPayload`, `listCastForPush`).
+function pushRecv(b: i32[], recv: i32): Opnd {
   const v0 = ib.irVars.length
-  const v = irBExpr(b, recv)
+  const v = listRecv(b, recv)
   if recvReadsListPayload(recv, ibFnIx) {
     let t = v0
     while t < ib.irVars.length {
@@ -12649,191 +12552,42 @@ function pushRecvExpr(b: i32[], recv: i32): Opnd {
   return v
 }
 
-// A one-argument `.push` legacy writes as the plain append (`pushPlainWhy`): its receiver, then
-// its value at the list's element rep.
+// A one-argument `.push`: its receiver, then its value at the list's element rep.
 function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
-  const pp = pushPlanOf(ix, ibFnIx)
-  if pp == null { return missRhs("push plan") }
-  const why = pushPlainWhy(pp, ibFnIx)
-  const late = why == "push late receiver"
-  const held = pushRecvHeldAtRest(pp.ppRecv)
-  // A nullable element slot's push is legacy's plain build of the value (`pushNestSlot`).
-  const nest = why == "push nested list element"
-  if why != "" && !late && !nest { return missRhs(why) }
-  // A late receiver is read first and held in a local of its own.
-  if late { return pushLateRhs(b, c, m, ix) }
-  const clear = !endsInTemp(b)
-  const at = b.length
-  const v = pushRecvExpr(b, m.memObj)
-  const ln = repNodeAt(irBOpRep(v))
+  const v = pushRecv(b, m.memObj)
+  if ibMiss != "" { return missRhsKept() }
   const se = elemPlaceRepAt(irBOpRep(v), ibFnIx)
-  if ibMiss != "" || !(ln is RList) { return missRhs("push operand coercion") }
   // A packed list's element, at any sub-word width, is pushed as a plain i32, which its backing
-  // truncates.
-  const nulPush = repPrim(se) == "null"
-  const er = if repSubWord(se) || nulPush { repNodeOfTy(TY_I32) } else { se }
-  const xAt = b.length
-  // A `null[]`'s element is its i32 storage's sentinel, as an element store writes it.
-  const x0 = if nulPush { nulSentinelStore(b, c.callArgs[0], er) } else { deliver(b, c.callArgs[0], er, -1) }
+  // truncates; a `null[]`'s is its i32 storage's sentinel, as an element store writes it.
+  const nul = repPrim(se) == "null"
+  const er = if repSubWord(se) || nul { repNodeOfTy(TY_I32) } else { se }
+  const at = b.length
+  const x0 = if nul { nulSentinelStore(b, c.callArgs[0], er) } else { deliver(b, c.callArgs[0], er, -1) }
   if ibMiss != "" { return missRhsKept() }
   // A value at another rep goes into the element's slot through the one converter.
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  // A receiver held in its own local is read by index after the value, as legacy reads it. A value
-  // holding a statement `irBStageLeads` stages below (`stageLeadBelow`'s rule) stages the receiver
-  // below it; one with no valued `if` is staged as below a boxed `??`.
-  const stage = stagedBelowFrom(b, xAt) && !listStageFrom(b, xAt)
-  const cbx = stage && !valuedIfFrom(b, xAt)
-  // A receiver the lowering holds in a local (`listOpRecvHeld`, a narrowed one included) is read
-  // there after the value, so it is never staged; one whose value assigns that local is held.
-  const inLocal = held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0
-  const atUse = inLocal && !pushValueAssignsRecv(b, v, xAt)
-  const held1: boolean[] = [false]
-  // A receiver the lowering holds in its variable's local, whose value assigns that variable, is
-  // read first into a local of its own (E10.1), which the lowering appends through.
-  const kept = (held || listOpRecvHeldPlan(pp.ppRecv, ibFnIx, ".push") >= 0)
-    && !atUse
-  const recv: PushRecv = if kept { heldAtRepBefore(b, v, xAt, m.memObj) } else if atUse || !stage { v } else { pushStage(b, v, ix, at, xAt, clear, cbx, m.memObj, held1) }
-  if ibMiss != "" { return missRhsKept() }
-  // An unstaged receiver is written at its use, above any valued `if` the value builds; a receiver
-  // holding its own branch, or staged as a temp, is written whole before the value.
-  const atRest = kept
-    || recv is PStaged
-    || held1[0]
-    || pushRecvHeldAtRest(pp.ppRecv)
-  const readLate = !atRest && pushRecvReadAtUse(b, v, xAt)
-  if (
-    !atRest
-    && !readLate
-    && ifBelowLeadIn(b, xAt, b.length, "push short-circuit operand")
-  ) {
-    return missRhs("push short-circuit operand")
-  }
-  // A temp receiver read at its use sits after the value's statements (`pushRecvReadAtUse`).
   const r: Rhs = {
-    lpV: recv,
+    lpV: listRecvPast(b, v, at, m.memObj),
     lpX: x,
+    lpRow: listRowAt(m.memObj, irBOpRep(v)),
     lpAt: ix,
-    lpRecvLast: readLate && opndsAreTemps([v]),
-    lpRecvHeld: kept,
   }
   return r
 }
 
-// Whether push receiver `v` is read at its use, as legacy reads it, below the value's statements
-// built from `at` on: a local, or a temp recovering a local (`RRecover`) that none of them assigns,
-// at any depth, whose read is moved after them.
-function pushRecvReadAtUse(b: i32[], v: Opnd, at: i32): boolean {
-  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
-  if ib.irVars[v.ov].vKind != "temp" { return !pushValueAssignsRecv(b, v, at) }
-  let k = -1
-  let src = -1
-  let i = 0
-  while i < at {
-    const n = ib.irNodes[b[i]]
-    if n is SLet && n.lDst == v.ov {
-      const r = n.lRhs
-      if r is RRecover && r.rcV is OVar && !opndsAreTemps([r.rcV]) {
-        k = i
-        src = r.rcV.ov
-      }
-    }
-    i = i + 1
-  }
-  if k < 0 || k != at - 1 { return false }
-  i = at
-  while i < b.length {
-    if nodeAssigns(b[i], src) { return false }
-    i = i + 1
-  }
-  const id = b[k]
-  i = k
-  while i + 1 < b.length {
-    b[i] = b[i + 1]
-    i = i + 1
-  }
-  b[b.length - 1] = id
-  return true
-}
-
-// Whether a statement the push value built into `b` from `at` on assigns the local push receiver
-// `v` reads: itself, or the local a recovering temp (`RRecover`) defined before `at` reads. A call
-// writes no plain local (a captured one is a cell), so the local's assignments are all there are.
-function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
-  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return false }
-  let src = v.ov
-  if ib.irVars[v.ov].vKind == "temp" {
-    src = -1
-    let i = 0
-    while i < at && i < b.length {
-      const n = ib.irNodes[b[i]]
-      if (
-        n is SLet
-        && n.lDst == v.ov
-        && n.lRhs is RRecover
-        && n.lRhs.rcV is OVar
-      ) {
-        src = n.lRhs.rcV.ov
-      }
-      i = i + 1
-    }
-    if src < 0 { return false }
-  }
-  let i = at
-  while i < b.length {
-    if nodeAssigns(b[i], src) { return true }
-    i = i + 1
-  }
-  return false
-}
-
-// A `.push` `ix` whose value stages a list receiver of its own: the receiver first (E10.1), held
-// in a local of its own, so the value's list op cannot overwrite it; then the value at its element
-// rep. The lowering writes the value, then reads that local or the receiver variable's own.
-function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
-  const ln = repNodeAt(exprRepOf(m.memObj))
-  const se = elemPlaceRepAt(exprRepOf(m.memObj), ibFnIx)
-  if !(ln is RList) { return missRhs("push operand coercion") }
-  const er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
-  const at = b.length
-  const v0 = pushRecvExpr(b, m.memObj)
-  if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
-    return missRhs("push operand coercion")
-  }
-  if ifBelowLead(b, at, "push short-circuit operand") {
-    return missRhs("push short-circuit operand")
-  }
-  const v = heldAtRep(b, v0, m.memObj)
-  const x0 = deliver(b, c.callArgs[0], er, -1)
-  if ibMiss != "" { return missRhsKept() }
-  const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
-  if ibMiss != "" { return missRhs(ibMiss) }
-  if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  const r: Rhs = {
-    lpV: v,
-    lpX: x,
-    lpAt: ix,
-    lpRecvLast: false,
-    lpRecvHeld: true,
-  }
-  return r
-}
-
-// A variadic push `ix` (`emitPushMany`): the receiver, then the run legacy builds of the
-// arguments (`pushManyRunLit`) at the receiver's list build, appended in bulk.
+// A variadic push `ix`: the receiver, then a list of the arguments (`pushManyRunLit`) at the
+// receiver's list build, appended in bulk.
 function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
   const lb = pushManyRunBuild(ix, ibFnIx)
   if lb == null { return missRhs("push many receiver") }
-  const at = b.length
-  const v = pushRecvExpr(b, m.memObj)
-  if ibMiss != "" || !(repNodeAt(irBOpRep(v)) is RList) {
-    return missRhs("push many receiver rep")
-  }
+  const v = pushRecv(b, m.memObj)
+  if ibMiss != "" { return missRhsKept() }
   const lit = pushManyRunLit(ix, ibFnIx)
   const ln = if lit >= 0 && lit < P.nodes.length { nodeAt(lit) } else { null }
   if !(ln is ArrayLit) { return missRhs("push many run") }
-  const xAt = b.length
+  const at = b.length
   // The run is a synthesized literal no checker stamp reaches: it is typed at its receiver's list.
   const rt = heldTy(nodeTyAt(m.memObj, ibFnIx))
   const l = arrayLit(b, ln, lit, irBOpRep(v), lb, rt)
@@ -12841,56 +12595,12 @@ function pushManyRhs(b: i32[], m: Member, ix: i32): Rhs {
   // A union-box run at any box row is the receiver's list as it stands.
   const lr = if irBOpRep(l) != irBOpRep(v) && retagsAsStands(irBOpRep(l), irBOpRep(v), lit) { irDeliver(b, l, "retag", lit, irBOpRep(v), -1) } else { l }
   if irBOpRep(lr) != irBOpRep(v) { return missRhs("push many run rep") }
-  // A statement in the receiver itself has nothing below it; one the run writes has the receiver
-  // staged below it, by the one lead rule.
-  const why = "push many short-circuit operand"
-  const lead: Opnd[] = [v]
-  if (
-    ifBelowLeadIn(b, at, xAt, why)
-    || ifBelowLeadHas(b, xAt, b.length)
-      && !stageLeadBelow(b, at, xAt, lead, m.memObj)
-  ) {
-    return missRhs(if ibMiss != "" { ibMiss } else { why })
+  const r: Rhs = {
+    pmV: listRecvPast(b, v, at, m.memObj),
+    pmL: lr,
+    pmRow: listRowAt(m.memObj, irBOpRep(v)),
   }
-  const r: Rhs = { pmV: lead[0], pmL: lr, pmAt: ix }
   return r
-}
-
-// Push `ix`'s receiver `v` staged into its frame slot at `xAt`, before a valued `if` or boxed `??`
-// (`coal`) its value writes, as legacy stages it. Where that slot cannot hold it (something live
-// below it, a stage or stash in the value) the one lead rule stages it as a temp, and `held[0]` says
-// so. An `if` in the receiver's nodes is a miss.
-function pushStage(
-  b: i32[],
-  v: Opnd,
-  ix: i32,
-  at: i32,
-  xAt: i32,
-  clear: boolean,
-  coal: boolean,
-  recvIx: i32,
-  held: boolean[],
-): PushRecv {
-  let i = at
-  while ibMiss == "" && i < xAt {
-    const n = ib.irNodes[b[i]]
-    if n is SCoalBox || n is SArmSite { irBMiss("push short-circuit receiver") }
-    i = i + 1
-  }
-  if ibMiss != "" { return v }
-  const below = if coal { receiverStageFrom(b, xAt) } else { inPlaceFrom(b, xAt) }
-  if !clear || below {
-    const lead: Opnd[] = [v]
-    if !stageLeadBelow(b, at, xAt, lead, recvIx) { return v }
-    held[0] = true
-    return lead[0]
-  }
-  const one: i32[] = []
-  irBNode(one, { efRhs: { rsgV: v, rsgAt: ix } }, -1, ibNoValue, ix)
-  if ibMiss != "" || one.length != 1 { return v }
-  insertAt(b, xAt, one[0])
-  const st: PStaged = { pstNode: one[0] }
-  return st
 }
 
 // The member dispatch of numeric-union operator `n` in frame `fnIx`, its value at `rep`: each member
@@ -13317,19 +13027,14 @@ function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   if fv != null { return fv }
   const was = deliverInto(ix, dst)
   const o = irBExpr(b, ix)
-  ibInto = was
+  ib.irInto = was
   return o
 }
 
-// The delivery being built, its value's node and its destination's rep, which `coerced` reads in
-// an instance of a generic, whose checker record every instance shares.
-type DeliverInto = { diAt: i32, diRep: i32 }
-let ibInto: DeliverInto = { diAt: -1, diRep: -1 }
-
 // Notes `ix` delivered at rep `dst`; the delivery it is nested in, for the caller to restore.
 function deliverInto(ix: i32, dst: i32): DeliverInto {
-  const was = ibInto
-  ibInto = { diAt: unwrapParen(ix), diRep: dst }
+  const was = ib.irInto
+  ib.irInto = { diAt: unwrapParen(ix), diRep: dst }
   return was
 }
 
@@ -13337,9 +13042,9 @@ function deliverInto(ix: i32, dst: i32): DeliverInto {
 // being built or of the checker's box stamp: the list itself where a box has it as a member, and in
 // an instance the member it lands in, a nullable's own list, or the destination; else -1.
 function listIntoRep(ix: i32, src: i32): i32 {
-  const known = ibInto.diAt == unwrapParen(ix) && ibInto.diRep >= 0
+  const known = ib.irInto.diAt == unwrapParen(ix) && ib.irInto.diRep >= 0
   const bt = if known { -1 } else { boxRecordTyAt(ix, ibFnIx) }
-  const d = if known { ibInto.diRep } else if bt >= 0 { repNodeOfTy(bt) } else { -1 }
+  const d = if known { ib.irInto.diRep } else if bt >= 0 { repNodeOfTy(bt) } else { -1 }
   if d < 0 { return -1 }
   if heldAsBox(d) && i32ListHas(eqUnionMembersRaw(d), src) { return src }
   if elabKeyAt(ibFnIx) < 0 || !known { return -1 }
@@ -13457,7 +13162,7 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   }
   const was = deliverInto(ix, dst)
   const o = deliverAt(b, ix, dst, dstTy)
-  ibInto = was
+  ib.irInto = was
   if dst < 0 { return o }
   // A function value held at another rep than the closure it is delivered at crosses there; into
   // a nullable closure, at its closure and then into its niche.
@@ -14003,10 +13708,10 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
       hn is BinExpr
       && hn.binOp == "??"
       && hn.binCompound.length == 0
-      && coalArmOf(hn, hu, ibFnIx) == "holeMap"
+      && coalHoleMapReadValTy(hn, unwrapParen(hn.binLeft), ibFnIx) >= 0
     ) {
       const ht = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
-      return coalMapRead(b, hn, hu, dst, ht) ?? coalInto(b, hn, hu, dst, ht)
+      return coalEntryRead(b, hn, hu, dst, ht) ?? coalInto(b, hn, hu, dst, ht)
     }
   }
   const v0 = exprAt(b, ix, true)
@@ -14194,7 +13899,7 @@ export function testRecArm(b: i32[], v: Opnd, recRep: i32, at: i32): Opnd {
   if ibMiss != "" { return v }
   const vr = irBOpRep(v)
   if !heldAsBox(vr) { return irBMiss("record arm test of " + repWhat(vr)) }
-  const p = boxPlanOfRep(recRep, repTyOf(vr))
+  const p = boxPlanInRep(recRep, vr)
   if p.hbArm != "rec" || p.hbKind < 0 || p.hbKind >= uTags.length {
     return irBMiss("record arm test of " + repWhat(recRep))
   }
@@ -14215,6 +13920,13 @@ export function unboxRecArm(b: i32[], v: Opnd, recRep: i32, at: i32): Opnd {
     return irBMiss("record arm unbox of " + repWhat(irBOpRep(v)))
   }
   return recUnbox(b, v, at, recRep, -1)
+}
+
+// The box plan of a value at rep `rep` into box rep `box`. An `i32` in the `i32 | null` box is that
+// atom, whatever type named the rep: a tagged function's id is stored there too.
+function boxPlanInRep(rep: i32, box: i32): HoleBox {
+  const id: HoleBox = { hbArm: "atom", hbKind: 0, hbSrc: -1 }
+  return if tagIdBoxRep(box) && repPrim(rep) == "i32" { id } else { boxPlanOfRep(rep, repTyOf(box)) }
 }
 
 // The box plan of a value at rep `rep` into union `unionTy`, chosen from the member of `unionTy`
@@ -14465,7 +14177,7 @@ function boxTempIn(
   // A value the node's plan does not take (a `??`'s operand past its null, say) is boxed by its
   // own rep under the union member it is (`boxPlanOfRep`).
   if boxPlanWhy(p, v) != "" {
-    const dp = boxPlanOfRep(irBOpRep(v), repTyOf(dst))
+    const dp = boxPlanInRep(irBOpRep(v), dst)
     const rp0 = if dp.hbArm != "ladder" { dp } else { boxPlanOfRep(irBOpRep(v), uTy) }
     // A wide atom plan is the value's own width below (`wide`); only another plan widens by rep.
     const rp = if rp0.hbArm == "ladder" && !wideAtomPlan(p) { boxWidenPlanOfRep(irBOpRep(v), repTyOf(dst)) } else { rp0 }
@@ -14995,13 +14707,11 @@ function atomCompare(
     const at = b.length
     const a = atomSide(b, aIx)
     if ibMiss != "" { return a }
-    // A statement nothing is staged below (a `??` written in place, a receiver or list stage, a
-    // void `if`) keeps the id at its reader, which the lowering refuses.
+    // A statement nothing is staged below (a stash or a void `if`) keeps the id at its reader, which the lowering refuses.
     if (
       p.aqStaticLeft
       && ifBelowLeadHas(b, at, b.length)
-      && !inPlaceUnstagedFrom(b, at)
-      && !receiverStageFrom(b, at)
+      && !stashSetFrom(b, at)
       && !voidIfFrom(b, at)
     ) {
       const id = stagedStaticId(b, at, sIx, aIx, p.aqLex)
@@ -16236,7 +15946,7 @@ function coalArms(
   l: Opnd,
   c: Opnd,
   again: boolean,
-  en: MapEntry | null,
+  en: Entry | null,
 ): Opnd {
   const t = irVarNew(ib, rep, ty, "local", -1)
   const nb: i32[] = []
@@ -16250,14 +15960,14 @@ function coalArms(
   }
   const pb: i32[] = []
   // A union's box is a box of any union: read at the result's.
-  const er0 = if en != null { mapValRepOf(irBOpRep(l)) } else { -1 }
+  const er0 = if en != null { entryRepOf(en) } else { -1 }
   const er = if heldAsBox(er0) && heldAsBox(rep) { rep } else { er0 }
-  const lp = if en != null { mapEntryVal(
+  const lp = if en != null { entryVal(
     pb,
     en,
     n.binLeft,
     er,
-    mapEntryTy(en, unwrapParen(n.binLeft), er, ty),
+    entryTy(en, unwrapParen(n.binLeft), er, ty),
     false,
   ) } else if again { irBExpr(pb, n.binLeft) } else { l }
   if ibMiss != "" { return lp }
@@ -16389,7 +16099,7 @@ function coalJoinOf(rep: i32, ty: i32): RefJoin {
   return { rjKind: k, rjSlot: slot }
 }
 
-// `l ?? d` by legacy's own ladder: the arm `coalArmOf` names.
+// `l ?? d` by the arm `coalArmOf` names.
 // `cell` as `exprAt`'s: an arm that writes its left operand alone passes it to that operand.
 function coalesce(
   b: i32[],
@@ -16398,38 +16108,21 @@ function coalesce(
   rep: i32,
   cell: boolean,
 ): Opnd {
-  const mr = coalMapRead(b, n, ix, rep, outTyOf(ix, rep))
+  const mr = coalEntryRead(b, n, ix, rep, outTyOf(ix, rep))
   if mr != null { return mr }
   const arm = coalArmOf(n, ix, ibFnIx)
-  // A probe's fused read (a list `.get`, a `.pop`) keeps its arm; every other `??` is
-  // the IR's own (`coalNative`).
   if (
-    arm != "listGetOr"
-    && arm != "popOr"
-    && arm != "retypedDead"
+    arm != "retypedDead"
     && arm != "pinNonNull"
     && arm != "fieldFlat"
-    && arm != "popElem"
     && arm != "deadJoin"
     && arm != "nulnone"
   ) {
     return coalNative(b, n, ix, rep)
   }
-  if arm == "popOr" { return coalPopOr(b, n, ix, rep) }
-  // A fused list read writes its element's rep alone; a wider result (a chain's nullable inner
-  // link) is the IR's own `??` over the read.
-  if arm == "listGetOr" && !listGetOrAtElem(n, rep) {
-    return coalNative(b, n, ix, rep)
-  }
-  if arm == "listGetOr" { return coalListGetOr(b, n, ix, rep) }
   // The operand as itself where its type rules out `null`, or a dead join legacy types at the
   // join (`coalDeadJoinIfOf`), built as the valued `if` it is.
-  if (
-    arm == "retypedDead"
-    || arm == "pinNonNull"
-    || arm == "fieldFlat"
-    || arm == "popElem"
-  ) {
+  if (arm == "retypedDead" || arm == "pinNonNull" || arm == "fieldFlat") {
     if cell { return exprAt(b, n.binLeft, true) }
     return coalAsBuilt(b, unwrapParen(n.binLeft), rep, arm)
   }
@@ -16452,9 +16145,10 @@ function coalesce(
   return irBMiss("coalesce " + arm)
 }
 
-// `m[k] ?? d` at rep `rep0` typed `ty0`, over a map whose values are never null: the find, `d` where the key is absent, else
-// the entry's value. Null for any other `??`, whose operand holds a null of its own to test.
-function coalMapRead(
+// `l ?? d` at rep `rep0` typed `ty0`, `l` a map read, a list `.get` or a `.pop` whose values are
+// never null: the find, `d` where nothing is there, else the value. Null for any other `??`, whose
+// operand holds a null of its own to test.
+function coalEntryRead(
   b: i32[],
   n: BinExpr,
   ix: i32,
@@ -16463,12 +16157,16 @@ function coalMapRead(
 ): Opnd | null {
   const lx = unwrapParen(n.binLeft)
   const rd = if lx >= 0 { nodeAt(lx) } else { null }
-  if !(rd is Index) || !repIsMapAt(rd.idxArr, ibFnIx) { return null }
-  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
-  const vr = mapValRepOf(exprRepOf(rd.idxArr))
+  const map = rd is Index && repIsMapAt(rd.idxArr, ibFnIx)
+  const m = if map { null } else { listTakeOf(lx) }
+  if !map && m == null { return null }
+  const of = if m != null { m.memObj } else if rd is Index { rd.idxArr } else { -1 }
+  const sh = if map { irMapRecvShapeOf(of, ibFnIx, ibFnPos) } else { -1 }
+  const vr = heldRepIn(exprRepOf(of))
   if vr < 0 || sh == -3 { return null }
   if heldAsBox(vr) {
-    if mvValUnionHasNull(sh) || !heldAsBox(rep0) { return null }
+    const nul = if map { mvValUnionHasNull(sh) } else { boxedNullable(vr) || tyHasNull(heldTy(tyArrayElemOrNeg(nodeTyAt(of, ibFnIx)))) }
+    if nul || !heldAsBox(rep0) { return null }
   } else if placeNullOwn(vr) >= 0 || sh >= 0 && mvSlotNullable(sh) {
     return null
   }
@@ -16479,11 +16177,11 @@ function coalMapRead(
   const st = if sh >= 0 { mvValTyIxAt(sh) } else { -1 }
   const ty = if rep != rep0 { storedRowTy(lt) } else if repNodeOfTy(ty0) != rep && st >= 0 && repNodeOfTy(st) == rep { st } else { ty0 }
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  const en = mapFind(b, rd, lx)
+  const en = if m != null { listFind(b, m, lx) } else if rd is Index { mapFind(b, rd, lx) } else { null }
   if en == null { return missKept() }
   const c = entryMissing(b, en, ix)
   if ibMiss != "" { return c }
-  return coalArms(b, n, ix, rep, ty, en.enMap, c, false, en)
+  return coalArms(b, n, ix, rep, ty, en.enOf, c, false, en)
 }
 
 // A `null`-typed operand `x` run for its effect, as legacy's `emitNulNoneForEffect` writes it:
@@ -16547,142 +16245,6 @@ function coalAsBuilt(b: i32[], x: i32, rep: i32, arm: string): Opnd {
   if ibMiss != "" { return v }
   if irBOpRep(v) != rep { return irBMiss("coalesce " + arm + " rep") }
   return v
-}
-
-// The fused `xs.pop() ?? d` over a scalar list (legacy's `emitPopOr`): the receiver, then the
-// shared `if` on its length, the default built into its empty arm so it runs only there. The
-// default must already sit at the element rep, the one `emitScalarValue` writes it at.
-function coalPopOr(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const lhsIx = unwrapParen(n.binLeft)
-  const p = popOrPlanOf(lhsIx, ibFnIx)
-  if p == null { return irBMiss("coalesce popOr plan") }
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  const l = irBExpr(b, p.poRecv)
-  if ibMiss != "" { return l }
-  const ln = repNodeAt(irBOpRep(l))
-  if !(ln is RList) || ln.rlsElem != rep {
-    return irBMiss("coalesce popOr result rep")
-  }
-  const t = irVarNew(ib, rep, ty, "local", -1)
-  const nb: i32[] = []
-  if !coalNeverDefault(nb, n.binRight, rep, t) {
-    const d = irBExpr(nb, n.binRight)
-    if ibMiss != "" { return d }
-    if irBOpRep(d) != rep { return irBMiss("popOr default conversion") }
-    irBNode(nb, { asDst: t, asSrc: d }, -1, ibNoValue, ix)
-  }
-  if ibMiss != "" { return irBMiss(ibMiss) }
-  irBNode(
-    b,
-    {
-      cbL: l,
-      cbLB: [],
-      cbArm: "popOr",
-      cbNull: nb,
-      cbOut: t,
-      cbAt: ix,
-      cbIdx: null,
-    },
-    ty,
-    rep,
-    ix,
-  )
-  const o: Opnd = ovOf(t)
-  return o
-}
-
-// The fused `xs.get(i) ?? d` over a scalar list (legacy's `emitListGetOr`): its shared head reads
-// the receiver and the index twice from the call, so only operands it re-reads in place are
-// taken; the default is built into the `else` arm at the element rep, as `coalPopOr`'s.
-function coalListGetOr(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const c = nodeAt(unwrapParen(n.binLeft))
-  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 1 {
-    return irBMiss("coalesce listGetOr call")
-  }
-  const m = nodeAt(c.callFn)
-  if !(m is Member) { return irBMiss("coalesce listGetOr call") }
-  const recvReRead = optRecvReReadable(m.memObj)
-    && exprEffectFree(c.callArgs[0])
-  const idxReRead = listGetIdxReReadable(c.callArgs[0])
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  const la = b.length
-  const l = irBExpr(b, m.memObj)
-  if ibMiss != "" { return l }
-  // A receiver the index can write, or that is no plain read, is held in a local of its own.
-  if !recvReRead && !(l is OVar) {
-    return stagePlanFault("coalesce listGetOr staged operand")
-  }
-  const recv = if recvReRead { l } else { heldInLocal(b, l, ix) }
-  const ln = repNodeAt(irBOpRep(l))
-  if !(ln is RList) || ln.rlsElem != rep {
-    return irBMiss("coalesce listGetOr result rep")
-  }
-  // A receiver legacy re-reads is a pure read the lowering skips: its nodes wait aside while the
-  // index builds, so an index's own fused `??` finds no temp waiting, and go back before a plain
-  // index or after an index's statements.
-  const aside: i32[] = []
-  if recvReRead {
-    while b.length > la { aside.push(b.pop() ?? -1) }
-  }
-  const at = b.length
-  const i0 = irBExpr(b, c.callArgs[0])
-  if ibMiss != "" { return i0 }
-  const idxNodes = b.length - at
-  const idxOneTemp = oneTempAt(b, at, i0)
-  if irBOpRep(i0) != repNodeOfTy(TY_I32) {
-    return irBMiss("coalesce listGetOr index operand")
-  }
-  // An index that built nothing is legacy's own re-read; any other is one temp, held once in a
-  // local, or held in a local of its own after the statements it built (an inner
-  // fused `??`, say).
-  const idxPlain = idxReRead && idxNodes == 0
-  if !idxPlain && !(i0 is OVar) {
-    return irBMiss("coalesce listGetOr index operand")
-  }
-  const i = if !idxPlain && !idxOneTemp { heldInLocal(b, i0, ix) } else { i0 }
-  if aside.length > 0 {
-    const tail: i32[] = []
-    if idxNodes == 0 || idxOneTemp {
-      while b.length > at { tail.push(b.pop() ?? -1) }
-    }
-    while aside.length > 0 { b.push(aside.pop() ?? -1) }
-    while tail.length > 0 { b.push(tail.pop() ?? -1) }
-  }
-  // Legacy's head reads the index at each use, so an immediate, a variable or that temp is handed
-  // to it.
-  const reread = i is OImm
-    || i is OVar
-    && i.ov >= 0
-    && i.ov < ib.irVars.length
-    && (ib.irVars[i.ov].vKind != "temp" || !idxPlain)
-  const t = irVarNew(ib, rep, ty, "local", -1)
-  const nb: i32[] = []
-  if !coalNeverDefault(nb, n.binRight, rep, t) {
-    const d = irBExpr(nb, n.binRight)
-    if ibMiss != "" { return d }
-    if irBOpRep(d) != rep { return irBMiss("listGetOr default conversion") }
-    irBNode(nb, { asDst: t, asSrc: d }, -1, ibNoValue, ix)
-  }
-  if ibMiss != "" { return irBMiss(ibMiss) }
-  irBNode(
-    b,
-    {
-      cbL: recv,
-      cbLB: [],
-      cbArm: "listGetOr",
-      cbNull: nb,
-      cbOut: t,
-      cbAt: ix,
-      cbIdx: if reread { i } else { null },
-    },
-    ty,
-    rep,
-    ix,
-  )
-  const o: Opnd = ovOf(t)
-  return o
 }
 
 // Whether the read built at node `ix` can be written again as built (`irHoistRecv`): a variable's
@@ -16767,17 +16329,6 @@ function storedRowTy(t: i32): i32 {
   return if si >= 0 && si < sTyIx.length { rowStoredTy(si) } else { -1 }
 }
 
-// Whether `l.get(i) ?? d`'s result rep `rep` is the element rep of `l`'s list, which the fused read
-// writes.
-function listGetOrAtElem(n: BinExpr, rep: i32): boolean {
-  const c = nodeAt(unwrapParen(n.binLeft))
-  if !(c is Call) || c.callFn < 0 { return false }
-  const m = nodeAt(c.callFn)
-  if !(m is Member) { return false }
-  const ln = repNodeAt(exprRepOf(m.memObj))
-  return ln is RList && ln.rlsElem == rep
-}
-
 // A bare map read `m[k]` at Index node `ix`, at rep `rep`.
 export function mapGetBare(b: i32[], ix: i32, rep: i32): Opnd {
   return mapGetAt(b, ix, rep, -1, false)
@@ -16798,7 +16349,19 @@ function mapGetAt(
   if !(rd is Index) { return irBMiss("map get") }
   const en = mapFind(b, rd, ix)
   if en == null { return missKept() }
-  const vr = mapValRepOf(irBOpRep(en.enMap))
+  return entryAt(b, en, ix, rep, tempTy, trap)
+}
+
+// Entry `en`, read at node `ix`, at rep `rep` as `mapGetAt` reads a map's.
+function entryAt(
+  b: i32[],
+  en: Entry,
+  ix: i32,
+  rep: i32,
+  tempTy: i32,
+  trap: boolean,
+): Opnd {
+  const vr = entryRepOf(en)
   if trap {
     const tb: i32[] = []
     irBNode(tb, { tpWhy: 0 }, -1, ibNoValue, ix)
@@ -16810,40 +16373,40 @@ function mapGetAt(
   // A union's box read at a union is that box, whichever members the read is typed at, retagged
   // from the map's union, noted here, where a delivery's holds a member under another tag.
   if heldAsBox(vr) && heldAsBox(rep) {
-    const v = mapEntryVal(b, en, ix, rep, ty, true)
+    const v = entryVal(b, en, ix, rep, ty, true)
     if tempTy < 0 { return v }
     if v is OVar {
-      irBoxTyNote(ib, v.ov, mkNullableTy(mapEntryTy(en, ix, vr, -1)))
+      irBoxTyNote(ib, v.ov, mkNullableTy(entryTy(en, ix, vr, -1)))
     }
     return unionRetagged(b, v, dstTyAt(rep, tempTy), ix)
   }
   if trap || placeNullOwn(rep) < 0 {
-    const v = mapEntryVal(
+    const v = entryVal(
       b,
       en,
       ix,
       vr,
-      if vr == rep { ty } else { mapEntryTy(en, ix, vr, ty) },
+      if vr == rep { ty } else { entryTy(en, ix, vr, ty) },
       false,
     )
     if ibMiss != "" || vr == rep { return v }
     return mapValInto(b, v, ix, rep, ty)
   }
   if heldAsBox(vr) || placeNullOwn(vr) >= 0 {
-    const v = mapEntryVal(
+    const v = entryVal(
       b,
       en,
       ix,
       vr,
-      if vr == rep { ty } else { mapEntryTy(en, ix, vr, ty) },
+      if vr == rep { ty } else { entryTy(en, ix, vr, ty) },
       true,
     )
     if ibMiss != "" || vr == rep { return v }
     return mapValInto(b, v, ix, rep, ty)
   }
-  const nt = mkNullableTy(mapEntryTy(en, ix, vr, ty))
+  const nt = mkNullableTy(entryTy(en, ix, vr, ty))
   const nr = repNodeOfTy(nt)
-  const v = mapEntryVal(b, en, ix, nr, if nr == rep { ty } else { nt }, true)
+  const v = entryVal(b, en, ix, nr, if nr == rep { ty } else { nt }, true)
   if ibMiss != "" || nr == rep { return v }
   if holeRetagNoted(nr, rep, true) {
     return irDeliver(b, v, "retag", ix, rep, -1)
@@ -16878,12 +16441,24 @@ function mapValInto(b: i32[], v: Opnd, ix: i32, rep: i32, ty: i32): Opnd {
   return irConvert(b, v, rep, ty, ix)
 }
 
-// A map's entry found for a key: map `enMap` and the entry's 1-based index `enIx`, 0 where the key
-// is absent, each a variable; `enShape` the map's shape.
-type MapEntry = { enMap: Opnd, enIx: Opnd, enShape: i32 }
+// A place read once: in map `enOf`, of shape `enShape`, the 1-based entry `enIx` found for a key, 0
+// where it is absent; in list `enOf`, stored at ref-list row `enShape` (-1 where its rep names its
+// storage), index `enIx`, which may be out of bounds; under `enTake` the last, -1 where the list is
+// empty, its read cutting it off. Both are read again, so neither is a temp.
+type Entry = { enOf: Opnd, enIx: Opnd, enShape: i32, enTake: boolean }
+
+// The rep of the value entry `en` holds: a packed list's element is the i32 it is read as.
+function entryRepOf(en: Entry): i32 { return heldRepIn(irBOpRep(en.enOf)) }
+
+// The rep a value of map or list rep `r` is read at, or -1.
+function heldRepIn(r: i32): i32 {
+  const n = repNodeAt(r)
+  if !(n is RList) { return mapValRepOf(r) }
+  return if repSubWord(n.rlsElem) { repNodeOfTy(TY_I32) } else { n.rlsElem }
+}
 
 // The entry map read `rd` finds, its receiver and then its key evaluated once. Null on a miss.
-function mapFind(b: i32[], rd: Index, ix: i32): MapEntry | null {
+function mapFind(b: i32[], rd: Index, ix: i32): Entry | null {
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   if sh == -3 {
     irBMiss("map get value type")
@@ -16906,19 +16481,26 @@ function mapFind(b: i32[], rd: Index, ix: i32): MapEntry | null {
   }
   const ft = irBLetTempTy(b, fr, ix, i32r, TY_I32)
   if ibMiss != "" { return null }
-  return { enMap: rk.mkHeld, enIx: heldInLocal(b, ft, ix), enShape: sh }
+  return {
+    enOf: rk.mkHeld,
+    enIx: heldInLocal(b, ft, ix),
+    enShape: sh,
+    enTake: false,
+  }
 }
 
 // The type of the value read at node `ix` of entry `en`'s map, whose rep is `vr`: the first at that
 // rep of the read's past its null, the map variable's value type, its slot's, `want`, the type the
 // value goes to, a closed one ahead of an open; else the rep's own.
-function mapEntryTy(en: MapEntry, ix: i32, vr: i32, want: i32): i32 {
-  const m = en.enMap
+function entryTy(en: Entry, ix: i32, vr: i32, want: i32): i32 {
+  const m = en.enOf
+  const mt = if m is OVar && m.ov < ib.irVars.length { ib.irVars[m.ov].vTy } else { -1 }
+  const list = repNodeAt(irBOpRep(m)) is RList
   let open = -1
   for t in [
     nonNullTy(heldTy(exprTyOf(ix))),
-    if m is OVar && m.ov < ib.irVars.length { heldTy(tyMapValOf(ib.irVars[m.ov].vTy)) } else { -1 },
-    if en.enShape >= 0 { mvValTyIxAt(en.enShape) } else { -1 },
+    heldTy(if list { tyArrayElemOrNeg(mt) } else { tyMapValOf(mt) }),
+    if en.enShape >= 0 && !list { mvValTyIxAt(en.enShape) } else { -1 },
     want,
   ] {
     if t >= 0 && repNodeOfTy(t) == vr {
@@ -16931,16 +16513,26 @@ function mapEntryTy(en: MapEntry, ix: i32, vr: i32, want: i32): i32 {
 
 // The value at entry `en`, read at node `ix` at rep `rep` typed `ty`; under `nul` an absent key
 // reads as the null `rep` holds.
-function mapEntryVal(
+function entryVal(
   b: i32[],
-  en: MapEntry,
+  en: Entry,
   ix: i32,
   rep: i32,
   ty: i32,
   nul: boolean,
 ): Opnd {
+  if repNodeAt(irBOpRep(en.enOf)) is RList {
+    const e: Rhs = {
+      elV: en.enOf,
+      elIx: en.enIx,
+      elRow: en.enShape,
+      elNul: nul,
+      elTake: en.enTake,
+    }
+    return repTempTy(b, e, ix, rep, ty)
+  }
   const r: Rhs = {
-    meLoc: en.enMap,
+    meLoc: en.enOf,
     meEntry: en.enIx,
     meShape: en.enShape,
     meNul: nul,
@@ -16949,7 +16541,7 @@ function mapEntryVal(
 }
 
 // Bodies `miss` and `hit` run by whether entry `en` is absent.
-function entryIf(b: i32[], en: MapEntry, miss: i32[], hit: i32[], ix: i32) {
+function entryIf(b: i32[], en: Entry, miss: i32[], hit: i32[], ix: i32) {
   return voidIf(b, entryMissing(b, en, ix), miss, hit, ix)
 }
 
@@ -16976,8 +16568,10 @@ function voidIf(b: i32[], c: Opnd, yes: i32[], no: i32[], ix: i32) {
 }
 
 // Whether entry `en` is absent.
-function entryMissing(b: i32[], en: MapEntry, ix: i32): Opnd {
-  const r: Rhs = { poOp: "eq", poArgs: [en.enIx, oiOf(irBOpRep(en.enIx), 0)] }
+function entryMissing(b: i32[], en: Entry, ix: i32): Opnd {
+  const i32r = irBOpRep(en.enIx)
+  const list = repNodeAt(irBOpRep(en.enOf)) is RList
+  const r: Rhs = if list && !en.enTake { { ltV: en.enOf, ltRow: en.enShape, ltIx: en.enIx } } else { { poOp: if list { "lt" } else { "eq" }, poArgs: [en.enIx, oiOf(i32r, 0)] } }
   return irBLetTempTy(b, r, ix, ibBool, TY_BOOL)
 }
 
@@ -17107,7 +16701,7 @@ function mapRecvLoc(b: i32[], recvIx: i32, why: string): Opnd {
   const at = b.length
   const o = irBExpr(b, recvIx)
   if ibMiss != "" { return o }
-  // A valued `if`'s or a boxed `??`'s out is the receiver's value left on the stack, read first.
+  // A valued `if`'s out is the receiver's value left on the stack, read first.
   if (
     !(o is OVar)
     || b.length > at
@@ -17121,13 +16715,11 @@ function mapRecvLoc(b: i32[], recvIx: i32, why: string): Opnd {
 }
 
 // Whether receiver operand `o` is the out of the last statement built into `b` from `at`, a
-// valued `if` (`SIf` or `SArmSite`) or a boxed `??`.
+// valued `if` (`SIf` or `SArmSite`).
 function recvIfOut(b: i32[], at: i32, o: OVar): boolean {
   if b.length <= at { return false }
   const n = ib.irNodes[b[b.length - 1]]
-  return n is SIf && n.siOut == o.ov
-    || n is SArmSite && n.saOut == o.ov
-    || n is SCoalBox && n.cbOut == o.ov
+  return n is SIf && n.siOut == o.ov || n is SArmSite && n.saOut == o.ov
 }
 
 // Whether a node built into `b` from `at` on, at any depth, assigns map receiver variable `loc`:
@@ -17149,7 +16741,6 @@ function nodeAssigns(ni: i32, v: i32): boolean {
   return match n {
     SAssign => n.asDst == v
     SIf => bodyAssigns(n.siThen, v) || bodyAssigns(n.siElse, v)
-    SCoalBox => coalBoxAssigns(n, v)
     SArmSite => n.saOut == v
     SArmWrite => armsAssign(n.awArms, v)
     SBlock => bodyAssigns(n.bkBody, v)
@@ -17163,12 +16754,6 @@ function nodeAssigns(ni: i32, v: i32): boolean {
     }
     SLet | SSetField | SListSet | SGlobalSet | SBoundsCheck | SEffect | SBr | SReturn | STrap | SDrop | SRawOp => false
   }
-}
-
-// Whether a `??`'s default or its operand block assigns variable `v`; its own frame, so the
-// per-level `nodeAssigns` frame stays as small as its other arms need.
-function coalBoxAssigns(n: SCoalBox, v: i32): boolean {
-  return bodyAssigns(n.cbNull, v) || bodyAssigns(n.cbLB, v)
 }
 
 // Whether any arm body in `arms` assigns `v`.
@@ -18913,6 +18498,8 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       }
       return hv
     }
+    const take = listTakeOf(ix)
+    if take != null { return listTake(b, take, ix, rep) }
     const rhs = callRhs(b, n, ix)
     if ibMiss != "" { return missKept() }
     if rhs is RCall && bundlePickRefused(ix, rhs.caCallee) {
@@ -19053,18 +18640,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     const arm = asCastArmOf(ix, ibFnIx)
     if arm == "zextLoad" { return zextLoadRead(b, ix, rep) }
     if arm == "union" { return asUnion(b, n, ix, rep) }
-    if arm == "litAtom" || arm == "numLitScalar" {
-      return asLit(b, n, ix, rep, arm)
-    }
     if arm == "numUnion" { return asNumUnion(b, n, ix, rep) }
-    if arm == "mapOptBox" { return asMapOptBox(b, n, ix, rep) }
-    // `m[k] as? V` over a read already at `V | null` is the read itself (`emitAsCast`).
-    if arm == "mapOptRead" {
-      const v = irBExpr(b, n.asObj)
-      if ibMiss != "" { return v }
-      if irBOpRep(v) != rep { return irBMiss("map read cast rep") }
-      return v
-    }
     if arm == "mapProbeTrap" { return asMapProbeTrap(b, n, ix, rep) }
     if arm == "instMiss" && n.asMode == "null" {
       return asInstMissOpt(b, n, ix, rep)
@@ -19098,31 +18674,39 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   return irBMiss("expression " + irAstKind(ix))
 }
 
-// A cast over a union box by legacy's tag test, or its element test across list reps
-// (`asUnionTagWhy` names the other lowerings): the box, then the test and tail at the cast's rep. `as?`'s valued `if` takes its value from the
-// stack, so no temp an operand before it built may wait there.
+// A cast of a value tested as it is held (`RAsUnion`): a union's box, a niche, a literal's scalar or
+// a union of lists stored as one list.
 function asUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
-  const why = asUnionTagWhy(ix, ibFnIx)
-  if why == "niche" { return asNiche(b, n, ix, rep) }
-  if why != "" && why != "list across reps" && why != "literal union" {
-    return irBMiss("union cast " + why)
-  }
   const ty = outTyOf(ix, rep)
   if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  if rep != repNodeOfTy(ty) { return irBMiss("union cast result rep") }
+  if rep != repNodeOfTy(ty) { return irBMiss("cast result rep") }
   const v = irBExpr(b, n.asObj)
   if ibMiss != "" { return v }
-  if !(repNodeAt(irBOpRep(v)) is RBox) && !boxedNullable(irBOpRep(v)) {
-    return irBMiss("union cast operand rep")
+  const vr = irBOpRep(v)
+  const vn = repNodeAt(vr)
+  const vt = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
+  // Every value a nullable holds past its null is the target's.
+  if castHoldsAll(vt, ty) {
+    if vr == rep { return v }
+    if (
+      vn is RNullable
+      && vn.rnInner == rep
+      && (refNullable(vr) || strNullable(vr))
+    ) {
+      return if n.asMode == "prop" { asNicheProp(b, n, v, ix, rep) } else { irBLetTemp(b, { ctV: v, ctTarget: rep, ctOnFail: "trap" }, ix, rep) }
+    }
   }
-  const lit = why == "literal union"
+  const box = heldAsBox(vr)
+  if n.asMode == "prop" && !box { return asHeldProp(b, n, ix, rep, v) }
+  const lit = castTestsPayload(vr, ty)
   const bx = if n.asMode == "prop" { asMissReturned(b, n, ix, v, ty, lit) } else { -1 }
   if ibMiss != "" { return v }
   const bv: Opnd = if bx >= 0 { ovOf(bx) } else { v }
   // A target whose own rep is no box (a `T | null` niche) reads the kept box at that niche, as a box
   // local narrowed to it does, in every mode the tag test keeps a member: past `as`'s returned miss
   // or `as!`'s trap, the box holds a target member.
-  if why == ""
+  if box
+    && !lit
     && n.asMode != "null"
     && repNodeAt(rep) is RNullable
     && !heldAsBox(rep) {
@@ -19183,7 +18767,7 @@ function asMissReturned(
   // The hit is the cast's own arm test, membership included, as `is` answers it.
   const hit = irBLetTempTy(
     b,
-    { ahV: bo, ahTy: tgt, ahRecvTy: opTy, ahLit: litTgt },
+    { ahV: bo, ahTy: tgt, ahRecvTy: opTy },
     ix,
     ibBool,
     TY_BOOL,
@@ -19246,16 +18830,6 @@ function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
     return irBMiss("numeric union cast operand rep")
   }
   return numUnionDeliver(b, v, njMembersOf(n.asObj, ibFnIx), ix, rep)
-}
-
-// `m[k] as? V` over a scalar-valued map (`asCastArmOf`'s `mapOptBox`): the box plan's boxed read
-// (`emitMapGetScalarBox`), the value's box on a hit and its null on a miss.
-function asMapOptBox(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
-  const mk = mapReadScalarBoxKindIn(n.asObj, ibFnIx)
-  if mk < 0 || !boxedNullable(rep) { return irBMiss("map cast box rep") }
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  return mapGetAt(b, unwrapParen(n.asObj), rep, ty, false)
 }
 
 // `m[k] as! V` over a scalar-valued map (`asCastArmOf`'s `mapProbeTrap`), as `emitAsMapProbeTrap`
@@ -19375,142 +18949,39 @@ function wrapLit(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   return irBLetTemp(b, { poOp: "and", poArgs: [c, m] }, ix, rep)
 }
 
-// A literal-union cast (`asCastArmOf`'s `litAtom` and `numLitScalar` arms), as legacy writes it:
-// the operand by its own `emitExpr`, then the staged member test and tail (`RAsTail`), at the
-// cast's own rep. A numeric target with no members (`asNumLitScalarWhy`) is refused.
-function asLit(b: i32[], n: AsExpr, ix: i32, rep: i32, arm: string): Opnd {
-  const why = if arm == "litAtom" { "" } else { asNumLitScalarWhy(ix) }
-  // Each of these refusals is a contract on the cast as written, raised before the claim declines.
-  if why != "" && emitSoftFail { emitFailAt(why, ix) }
-  if why != "" { return irBMiss("literal cast refused") }
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  if rep != repNodeOfTy(ty) { return irBMiss("literal cast result rep") }
-  const v = irBExpr(b, n.asObj)
-  if ibMiss != "" { return v }
-  const vr = irBOpRep(v)
-  if !repIsScalar(vr) && !(repNodeAt(vr) is RAtom) {
-    return irBMiss("literal cast operand rep")
-  }
-  if n.asMode != "prop" {
-    return irBLetTemp(b, { akV: v, akAt: ix, akPart: "whole" }, ix, rep)
-  }
-  return asLitProp(b, n, ix, rep, v)
-}
-
-// A propagating literal-union cast: the operand held in a local, its member test (`RAsTail`'s
-// "test"), and on a miss the operand returned as `return` of it is delivered (`irConvert` at the
-// result); the cast is then the held operand's member value.
-function asLitProp(b: i32[], n: AsExpr, ix: i32, rep: i32, v: Opnd): Opnd {
+// A propagating cast of `v`, no box: the operand held, and on a miss returned as `return` of it is
+// delivered (`irConvert` at the result); the cast is then its value.
+function asHeldProp(b: i32[], n: AsExpr, ix: i32, rep: i32, v: Opnd): Opnd {
   const at = unwrapParen(n.asObj)
-  const bx = irVarNew(ib, irBOpRep(v), nodeTyAt(at, ibFnIx), "local", -1)
+  const vt = nodeTyAt(at, ibFnIx)
+  const bx = irVarNew(ib, irBOpRep(v), vt, "local", -1)
   irBNode(b, { asDst: bx, asSrc: v }, -1, ibNoValue, ix)
   const bo: Opnd = ovOf(bx)
-  const hit = irBLetTempTy(
-    b,
-    { akV: bo, akAt: ix, akPart: "test" },
-    ix,
-    ibBool,
-    TY_BOOL,
-  )
+  const hr: Rhs = { ahV: bo, ahTy: nodeTyAt(ix, ibFnIx), ahRecvTy: vt }
+  const hit = irBLetTempTy(b, hr, ix, ibBool, TY_BOOL)
   const miss: i32[] = []
   const c = retAtResult(miss, bo, at, ix)
   if ibMiss != "" { return c }
   irBNode(b, sIf(hit, [], miss, -1, true), -1, ibNoValue, ix)
-  return irBLetTemp(b, { akV: bo, akAt: ix, akPart: "hit" }, ix, rep)
+  return irBLetTemp(b, { auV: bo, auAt: ix, auMissed: true }, ix, rep)
 }
 
-// A cast over a niche-repped `T | null` operand, as `emitAsNulNiche` writes it: `as?` is the
-// operand at its own rep, `as!` its `ref.as_non_null` (`RCast`), and the propagating `as` a block.
-function asNiche(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
-  const why = asNicheCastWhy(ix, ibFnIx)
-  if why == "propagate" { return asNicheProp(b, n, ix, rep) }
-  if why == "one list" { return asOneList(b, n, ix, rep) }
-  if why != "" { return irBMiss("union cast niche " + why) }
-  const v = irBExpr(b, n.asObj)
-  if ibMiss != "" { return v }
-  const vr = irBOpRep(v)
-  if n.asMode == "null" {
-    if vr != rep { return irBMiss("union cast niche rep") }
-    return v
-  }
-  const vn = repNodeAt(vr)
-  if (
-    !(vn is RNullable)
-    || vn.rnInner != rep
-    || !refNullable(vr) && !strNullable(vr)
-  ) {
-    return irBMiss("union cast niche rep")
-  }
-  return irBLetTemp(b, { ctV: v, ctTarget: rep, ctOnFail: "trap" }, ix, rep)
-}
-
-// A cast over a union of lists stored as its one list (`asNicheCastWhy`'s "one list"), as
-// `emitAsOneListCast` writes it: the list, then legacy's fit and miss at the cast's own rep.
-function asOneList(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  if rep != repNodeOfTy(ty) { return irBMiss("union cast one list result rep") }
-  if n.asMode == "null" && endsInTemp(b) {
-    return irBMiss("union cast after an operand")
-  }
-  const v = irBExpr(b, n.asObj)
-  if ibMiss != "" { return v }
-  const vn = repNodeAt(irBOpRep(v))
-  const inner = if vn is RNullable { repNodeAt(vn.rnInner) } else { vn }
-  if !(inner is RList) { return irBMiss("union cast one list operand rep") }
-  return irBLetTemp(b, { auV: v, auAt: ix, auMissed: false }, ix, rep)
-}
-
-// The propagating `as` over a niche-repped `T | null` operand: the operand built inside the block,
-// whose null path returns the function's null (`RRetNull`) and leaves legacy's `unreachable`.
-function asNicheProp(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
-  // A target that holds every member of the operand propagates nothing: the cast is its operand.
-  const opTy = nodeTyAt(unwrapParen(n.asObj), ibFnIx)
-  const tgt = outTyOf(ix, rep)
-  if opTy >= 0 && tgt >= 0 && subtractTy(opTy, tgt) < 0 {
-    const w = irBExpr(b, n.asObj)
-    if ibMiss != "" { return w }
-    return irConvert(b, w, rep, tgt, ix)
-  }
-  if asPropNicheHeapOf(n.asObj, ibFnIx) < 0 {
-    return irBMiss("union cast niche propagate heap")
-  }
+// The propagating `as` over a niche-repped `T | null` operand: the operand held, the function's
+// null (`RRetNull`) returned where it is null, else its value.
+function asNicheProp(b: i32[], n: AsExpr, v: Opnd, ix: i32, rep: i32): Opnd {
   if nullRetPlanOf(ibFnIx) == null {
     return irBMiss("union cast niche propagate null plan")
   }
-  const ty = outTyOf(ix, rep)
-  if ibTyOpen(exprPlace(ix), ty, rep) { return irBMiss("open temp type") }
-  const lb: i32[] = []
-  const l = irBExpr(lb, n.asObj)
-  if ibMiss != "" { return l }
-  if !(l is OVar) || l.ov < 0 { return irBMiss("union cast niche operand") }
-  const vr = irBOpRep(l)
-  const vn = repNodeAt(vr)
-  if (
-    !(vn is RNullable)
-    || vn.rnInner != rep
-    || !refNullable(vr) && !strNullable(vr)
-  ) {
-    return irBMiss("union cast niche rep")
-  }
+  const l = if readsAgain(v) { v } else { heldAtRep(b, v, n.asObj) }
+  const c = testNull(b, l, ix)
+  if ibMiss != "" { return c }
   const nb: i32[] = []
-  const r: Rhs = { rnrAt: ix }
   // The null arm is built at the result's own rep; a union retag here has no box stamp to read.
-  const rt = irBLetTempTy(nb, r, ix, ib.irRetRep, ib.irRetTy)
+  const rt = irBLetTempTy(nb, { rnrAt: ix }, ix, ib.irRetRep, ib.irRetTy)
   irBNode(nb, { rtHas: true, rtV: rt }, -1, ibNoValue, ix)
-  irBNode(nb, { tpWhy: 0 }, -1, ibNoValue, ix)
-  const t = irVarNew(ib, rep, ty, "local", -1)
-  const arm: CoalValArm = "asProp"
-  irBNode(
-    b,
-    { cbL: l, cbLB: lb, cbArm: arm, cbNull: nb, cbOut: t, cbAt: ix },
-    ty,
-    rep,
-    ix,
-  )
-  const o: Opnd = ovOf(t)
-  return o
+  voidIf(b, c, nb, [], ix)
+  const o = readNonNull(b, l, ix)
+  return if ibMiss == "" && irBOpRep(o) != rep { irBMiss("union cast niche rep") } else { o }
 }
 
 // An `as` at a `v128` rep over a `v128` operand re-brands the same bits, which legacy writes as
@@ -19689,10 +19160,10 @@ function optChainTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd | null {
   return irBLetTemp(b, { teV: v, teTag: tag }, ix, rep)
 }
 
-// The box tag member rep `kr` boxes under in box rep `vr` (`boxPlanOfRep`), where the plan names
+// The box tag member rep `kr` boxes under in box rep `vr` (`boxPlanInRep`), where the plan names
 // a member's own tag, or -1: every member stored alike shares it.
 function memberBoxTagOf(kr: i32, vr: i32): i32 {
-  const p = boxPlanOfRep(kr, repTyOf(vr))
+  const p = boxPlanInRep(kr, vr)
   if p.hbKind < 0 { return -1 }
   return match p.hbArm {
     "atom" => scalarTagOfKind(p.hbKind)
@@ -23119,7 +22590,14 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   }
   // A call a `self`-function took over its spelling's built-in is that function's call, below.
   if n is Call && memberCallTakesBuiltin(ix, ibFnIx) {
-    if isPopStmt(n) { return popStmt(b, n, ix) }
+    const take = listTakeOf(ix)
+    if take != null {
+      if take.memProp == "pop" { return popStmt(b, take, ix) }
+      const v = listTake(b, take, ix, exprRepOf(ix))
+      if ibMiss != "" { return 0 }
+      irBNode(b, { dpV: v }, -1, ibNoValue, ix)
+      return 0
+    }
     if isListClearStmt(n) { return clearStmt(b, n, ix) }
     if isMapClearStmt(n) { return mapClearStmt(b, n, ix) }
   }
