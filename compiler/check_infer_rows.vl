@@ -66,12 +66,17 @@ export function openLetHold(ix: i32, bound: i32) {
 // re-infers them each round until the set stops shrinking.
 export let inferTentative: string[] = []
 
+// The mark `inferStackOpen` leaves; no function's key.
+const INFER_RUN = "#"
+
 // Is `name` currently being inferred (on the in-progress stack)?
 export function onInferStack(name: string) {
-  let i = 0
-  while i < inferStack.length {
+  const lambda = name.slice(0, 1) == "#"
+  let i = inferStack.length - 1
+  while i >= 0 {
     if inferStack[i] == name { return true }
-    i = i + 1
+    if lambda && inferStack[i] == INFER_RUN { return false }
+    i = i - 1
   }
   return false
 }
@@ -139,19 +144,15 @@ export function inferRetTruncate(rets: i32, stack: i32, tentative: i32) {
   return 0
 }
 
-// The infer stack as it stands, leaving on it the named functions alone: a run that types lambdas
-// from their results so far checks each one's body, the one being inferred included.
-export function inferStackTake(): string[] {
-  const was = inferStack
-  inferStack = []
-  for k in was {
-    if k.slice(0, 1) != "#" { inferStack.push(k) }
-  }
-  return was
+// Opens a run that types lambdas from their results so far: it checks each one's body, the one
+// being inferred included, so a lambda below the mark it pushes is not on the stack.
+export function inferStackOpen() {
+  inferStack.push(INFER_RUN)
+  return 0
 }
 
-export function inferStackPut(was: string[]) {
-  inferStack = was
+export function inferStackClose() {
+  inferStack.pop()
   return 0
 }
 
@@ -176,8 +177,57 @@ export function openLetsTake(): i32[] {
   return work
 }
 
+// The state of `lateLetTy`. A run types together the `let`s its outermost read reaches (`decls`),
+// each with its type so far and the pass that typed it last; each pass types every initializer
+// once, reading the others' types so far, until a pass changes none.
+type LateLets = {
+  decls: i32[],
+  tys: i32[],
+  pass: i32[],
+  passNo: i32,
+  moved: boolean,
+  // The type the last initializer typed had before that pass.
+  prior: i32,
+  // The functions typing an initializer by signature: each function it writes there is taken with
+  // its result pending. `sigs` counts them.
+  sigIn: i32[],
+  sigs: i32,
+  // The `let`s whose type a run settled for the whole check: it rests on no result still pending
+  // and holds no hole.
+  doneIx: i32[],
+  doneTy: i32[],
+  // The `let`s the current run of `latePlainTy` has typed, each with its type, and its nesting.
+  plainIx: i32[],
+  plainTy: i32[],
+  plainDepth: i32,
+  // `lateReadsItself`, by declaration.
+  selfOf: {[i32]: boolean},
+}
+
+function lateLetsNew(): LateLets {
+  return {
+    decls: [],
+    tys: [],
+    pass: [],
+    passNo: 0,
+    moved: false,
+    prior: -1,
+    sigIn: [],
+    sigs: 0,
+    doneIx: [],
+    doneTy: [],
+    plainIx: [],
+    plainTy: [],
+    plainDepth: 0,
+    selfOf: Map(),
+  }
+}
+
+export let late = lateLetsNew()
+
 // Clears every table here for a new program.
 export function inferRowsReset() {
+  late = lateLetsNew()
   inferStack = []
   inferRetLogTy = []
   inferRetLogSeed = []
