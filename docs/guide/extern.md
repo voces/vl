@@ -40,6 +40,36 @@ print(nowMillis() > 0) // prints true
 Importing anything from `std:time` declares both clocks, so a JS host that runs the module
 must supply both. `std:random` declares `entropyU64`.
 
+## A function only some hosts have
+
+Every host must supply every extern a module declares. Where a browser has a function that
+`vl run` lacks, such as a progress report, let the shared code take the function as a parameter,
+and give each host an entry file of its own. Only the browser's entry file declares the extern:
+
+```vl
+// file: sim.vl
+export function simulate(steps: i32, report: (done: f64) => void): i32 {
+  let total = 0
+  for i in 0 until steps {
+    total += i
+    report((i + 1) as f64 / steps)
+  }
+  return total
+}
+// file: web.vl
+import { simulate } from "./sim"
+
+extern function progress(done: f64): void
+
+export function run(steps: i32): i32 { return simulate(steps, progress) }
+// file: main.vl
+import { simulate } from "./sim"
+
+print(simulate(4, (done) => print(done)))
+```
+
+`vl build web.vl` imports `progress`, and `vl run main.vl` needs nothing from its host.
+
 ## Types that cross
 
 Parameters and results may be `i32`, `i64`, `f32`, `f64` or `boolean`. A `boolean` crosses as
