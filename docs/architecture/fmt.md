@@ -109,9 +109,10 @@ construct starts at (`fitsAt`), not from its indent.
 
 ## Interface
 
-- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, whose `fmtFixed` counts the parse diagnostics the formatter
-  may print through because its reprint is the fix (a missing separator it inserts, an import below
-  the code it hoists); `compiler/driver.vl:formatSrc` refuses an unchanged output that had one.
+- **The parse gate:** `compiler/parser.vl:parseProgramFaithful`, whose `fmtFixed` counts the parse
+  diagnostics the formatter may print through because its reprint is the fix (a missing separator it
+  inserts, an import below the code it hoists); `compiler/driver.vl:formatSrc` refuses an unchanged
+  output that had one.
 - **Producers:** `compiler/format.vl:trailerAt` (the comment anchored at a token's end offset);
   `compiler/format.vl:commentInNodes` (whether a construct holds a comment and must stay
   multi-line); `compiler/format.vl:writtenOnOneLine` (whether the author wrote it on one line).
