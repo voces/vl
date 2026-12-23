@@ -1,0 +1,102 @@
+// Programs graded by the module they build to, from tests/fixtures/opt-shape/<file>.txt:
+//   //# name     starts a program
+//   //@ f g      grade the body of each named function, and not the whole module
+//   //+ text     the disassembly holds `text`
+//   //- text     it does not
+//   //= n text   it holds `text` n times
+//   //> x.vl     starts a file the program imports as "./x"
+// A run of whitespace in the disassembly is one space.
+
+import { fail, it } from "std:test"
+import { join, split, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { count, dis, flat, isDigit } from "./dis"
+import { Fn, functionsOf } from "./fns"
+import { readText, root } from "./release"
+import { scratchDir, writeIn } from "../../vl/support/harness"
+
+type Shape = { name: string, fns: string[], rules: string[], src: string[] }
+
+// Whether `name` is `fn`, `fn@...`, or `fn$m<id>@...` in a build of several modules.
+function isOwn(name: string, fn: string): boolean {
+  if !startsWith(name, fn) { return false }
+  let i = fn.length
+  if startsWith(name.slice(i, name.length), "$m") {
+    i = i + 2
+    while i < name.length && isDigit(name, i) { i = i + 1 }
+  }
+  return i == name.length || name.slice(i, i + 1) == "@"
+}
+
+// The body of the one function `fn` names in the source of a `--names` build.
+export function ownBody(fns: Fn[], fn: string): string {
+  const hits = fns.filter((f) => isOwn(f.name, fn))
+  if hits.length != 1 { fail("want one function \{fn}, got \{hits.length}") }
+  return hits[0].body
+}
+
+// The first of `rules` that `text` breaks, or "".
+export function broken(text: string, rules: string[]): string {
+  const s = flat(text)
+  for rule in rules {
+    let want = rule.slice(4, rule.length)
+    let ok = false
+    if startsWith(rule, "//= ") {
+      const n = split(want, " ")[0]
+      want = want.slice(n.length + 1, want.length)
+      ok = count(s, want) == (parseI32(n) ?? -1)
+    } else {
+      ok = (count(s, want) > 0) == startsWith(rule, "//+ ")
+    }
+    if !ok { return rule + " (got \{count(s, want)})" }
+  }
+  return ""
+}
+
+function shapesIn(file: string): Shape[] {
+  const out: Shape[] = []
+  for l in split(readText(root() + "tests/fixtures/opt-shape/" + file), "\n") {
+    if startsWith(l, "//# ") {
+      out.push({ name: l.slice(4, l.length), fns: [], rules: [], src: [] })
+      continue
+    }
+    const c = out[out.length - 1]
+    if startsWith(l, "//@ ") {
+      c.fns = split(l.slice(4, l.length), " ")
+    } else if startsWith(l, "//+ ")
+      || startsWith(l, "//- ")
+      || startsWith(l, "//= ") {
+      c.rules.push(l)
+    } else {
+      c.src.push(l)
+    }
+  }
+  return out
+}
+
+// One test per program of `file`, each built at every one of `rungs`.
+export function itShapes(suite: string, file: string, rungs: string[][]) {
+  for c in shapesIn(file) {
+    it(suite + ": " + c.name, () => {
+      const dir = scratchDir("shape-" + suite)
+      const files = split(join(c.src, "\n"), "//> ")
+      const src = writeIn(dir, "p.vl", files[0])
+      for f in files.slice(1, files.length) {
+        const name = split(f, "\n")[0]
+        writeIn(dir, name, f.slice(name.length, f.length))
+      }
+      for rung in rungs {
+        const flags = ["--names"]
+        for f in rung { flags.push(f) }
+        const wat = dis(dir, "p", src, "", flags)
+        const parts: string[] = []
+        for fn in c.fns { parts.push(ownBody(functionsOf(wat), fn)) }
+        if parts.length == 0 { parts.push(wat) }
+        for p in parts {
+          const bad = broken(p, c.rules)
+          if bad != "" { fail(join(rung, " ") + " breaks " + bad + ":\n" + p) }
+        }
+      }
+    })
+  }
+}
