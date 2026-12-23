@@ -19,6 +19,11 @@ export class TypeFault extends Error {}
 // A constant that cannot take the width the oracle gave it. The checker types a literal
 // from its later uses (T2.5), which a dynamic oracle cannot see, so this is no verdict.
 export class LitFault extends Unsupported {}
+// S3.6: a declaration a read needs earlier moves above the statement of its block that holds the
+// read. The run that finds one ends here, and the next runs the declarations in `movedAbove` order.
+export class Moved extends Error {}
+type LetStmt = Extract<Stmt, { k: "let" }>;
+const movedAbove = new WeakMap<Stmt, LetStmt[]>();
 
 // ── values ─────────────────────────────────────────────────────────────────────────
 // i32 = JS number, i64 = bigint, f64/f32 = Flt, exact constant (E9.1, T2.4) = Lit.
@@ -277,10 +282,6 @@ const held = new WeakSet<object>();
 const boundList = new WeakSet<object>();
 // The function type each function value was last delivered at, canonical: its box's signature tag.
 const deliveredFn = new WeakMap<object, string>();
-// A map's static type at its last delivery to a map type, and the arm of a union of map types it
-// was delivered at: over that union `is` reads the arm, the box tag (coordinator ruling).
-const mapTy = new WeakMap<object, string>();
-const mapArm = new WeakMap<object, string>();
 // Checker-sourced fact 1: the literal bindings whose adoption the re-check undid, as
 // `<line>:<name>` (scripts/oracle/adoptions.txt). Whether a binding adopts depends on whether the
 // rest of the program checks under the adopted type, which an interpreter cannot decide.
@@ -459,7 +460,7 @@ class NullOut { v: Val; constructor(v: Val = null) { this.v = v; } }
 // its static type there or a union binding's it was handed on from.
 // `unset`: a `let` with no initialiser not yet assigned, whose read traps; a
 // module one is assigned only by a top-level statement (`modUnset`), not by a function it calls.
-type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean; intSpelled?: boolean };
+type Box = { v: Val; ty: Ty | null; mut: boolean; tree?: Expr; home?: Env; init?: Expr; arm?: string; unset?: boolean; modUnset?: boolean; neverNull?: boolean; intSpelled?: boolean };
 type TyDef = { params: string[]; ty: Ty; nominal?: boolean; bound?: boolean };
 
 // Whether a body holds a `return` with a value, outside the lambdas and functions it declares.
@@ -568,7 +569,11 @@ export class Env {
   }
   // The bindings this scope's body declares further down, not yet run: a read of one before its
   // declaration traps, except a literal `const`, which is its value wherever it stands.
-  pending = new Map<string, Extract<Stmt, { k: "let" }>>();
+  pending = new Map<string, LetStmt>();
+  // The statement of this scope's body that is running, and the declarations tried above it.
+  at: Stmt | null = null;
+  tried = new Set<LetStmt>();
+  moved = new Set<Stmt>();
   // Block-local functions whose declaration has not run yet.
   pendingFns = new Set<string>();
   // Places a matched deep `is` rebinds in this scope, by spelling (S1).
@@ -1644,8 +1649,6 @@ export class Interp {
       }
       case "map":
         if (!(v instanceof VMap)) return false;
-        // Over a union of map types `is` names an arm: the one the map was delivered at.
-        if (exact && mapArm.has(v)) { try { return this.canonTy(t, env) === mapArm.get(v); } catch { /* by value */ } }
         // An `is` over an empty map, at any depth, reads the type it was built at (ruling 4.4).
         if (exact && v.m.size === 0 && builtAt.has(v)) {
           const bt = builtAt.get(v)!;
@@ -1901,6 +1904,21 @@ export class Interp {
     return false;
   }
 
+  // T9.11: the type this instance gives the type parameter `e` names, or null when `e` is a value.
+  typeSubject(e: Expr, env: Env): Ty | null {
+    if (e.k !== "id" || env.lookup(e.name)) return null;
+    const d = env.lookupTy(e.name);
+    if (!d || (d !== "param" && !d.bound)) return null;
+    const t = d === "param" ? this.instanceOfParams({ k: "name", name: e.name, args: [] }, env) : d.ty;
+    if (!t) throw new Unsupported("a type parameter's instance");
+    return t;
+  }
+  // T9.11b: whether the type argument `t` fits the pattern `p`; a `new` type fits only its own name.
+  typeFits(t: Ty, p: Ty, env: Env): boolean {
+    if (this.nominalTy(t, env) || this.nominalTy(p, env)) return this.nominalTy(t, env) && this.nominalTy(p, env) && this.canonTy(t, env) === this.canonTy(p, env);
+    return this.subTy(t, env, p, env);
+  }
+
   // T3.4 tests the value, but `is` on an empty container decides by the type it was built at
   // (owner ruling 4.4, #8222): its annotation, or the first union arm an empty literal reached.
   // A container never delivered at a declared type is open and matches vacuously, unless the
@@ -1933,7 +1951,7 @@ export class Interp {
         });
       }
       // A narrower map tests its values, and an empty one has none (maps/is-narrower-map-tests-values).
-      if (v instanceof VMap && bt.k === "map" && !mapArm.has(v)) {
+      if (v instanceof VMap && bt.k === "map") {
         return arms.some((a) => {
           const ra = this.resolve(a, env);
           if (ra.k !== "map") return false;
@@ -2433,17 +2451,10 @@ export class Interp {
       if (fit.length > 1 && !fv.decl.ret) return fv;
       if (fit.length) return this.convert(v, fit[0], env, depth + 1);
     }
-    if (r.k === "union" && v instanceof VMap && !mentionsParam(r, env)) {
-      let arms: Ty[] = [];
-      try { arms = this.unionArms(r, env).filter((a) => a.k === "map"); } catch { /* none */ }
-      if (arms.length > 1) {
-        const own = mapTy.get(v);
-        const arm = arms.find((a) => this.canonTy(a, env) === own) ?? arms.find((a) => this.fits(v, a, env));
-        if (arm) { const c = this.canonTy(arm, env), w = this.mapHandle(v, c, own); mapArm.set(w, c); return w; }
-      }
-      mapArm.delete(v); // a union with one map arm tests by value again
-    }
     if (r.k === "union") {
+      // T8.3: a function lands in the one function arm, at that arm's type.
+      const fns = v instanceof Fn ? r.arms.filter((a) => this.resolve(a, env).k === "fn") : [];
+      if (fns.length === 1) return this.convert(v, fns[0], env, depth + 1);
       if (this.fits(v, r, env)) return v;
       for (const a of r.arms) {
         const c = this.convert(v, a, env, depth + 1);
@@ -2471,7 +2482,9 @@ export class Interp {
         } catch { m.clear(); }
         if (m.size === v.decl.tparams.length) {
           const params = v.decl.params.map((p) => p.ty ? { ...p, ty: subst(p.ty, m) } : p);
-          w = new Fn({ ...v.decl, tparams: [], params, ret: v.decl.ret ? subst(v.decl.ret, m) : rf.ret }, v.env);
+          const inst = new Env(v.env);
+          for (const [p, ty] of m) inst.types.set(p, { params: [], ty, bound: true });
+          w = new Fn({ ...v.decl, tparams: [], params, ret: v.decl.ret ? subst(v.decl.ret, m) : rf.ret }, inst);
           fnOrigin.set(w, fnOrigin.get(v) ?? v);
         }
       }
@@ -2514,18 +2527,12 @@ export class Interp {
         else if (!f.opt && this.fits(null, f.ty, env)) v.f.set(f.name, null); // completion
       }
     } else if (r.k === "map" && v instanceof VMap) {
-      let c: string | undefined;
-      if (!mentionsParam(r, env)) { try { c = this.canonTy(r, env); } catch { /* untyped */ } }
-      const mv = c === undefined ? v : this.mapHandle(v, undefined, c);
-      if (c !== undefined) mapTy.set(mv, c);
-      mapArm.delete(mv);
       // A key that keeps its identity keeps its place, so a walk of the map does not visit it again.
-      for (const [id, [k, x]] of [...mv.m]) {
+      for (const [id, [k, x]] of [...v.m]) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        if (keyOf(ck) !== id) mv.m.delete(id);
-        mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
+        if (keyOf(ck) !== id) v.m.delete(id);
+        v.m.set(keyOf(ck), [v.m.get(keyOf(ck))?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
       }
-      return mv;
     }
     return v;
   }
@@ -2558,18 +2565,6 @@ export class Interp {
       try { return this.canonTy(x, ownEnv) === this.canonTy(y, env); } catch { return false; }
     };
     return own.params.every((p, i) => same(p, a.params[i])) && same(own.ret, a.ret);
-  }
-
-  // A map delivered at a type other than the one its handle has gets a handle of its own on the
-  // same entries: the box the compiler hands a union, so a later delivery through
-  // another handle cannot change the arm or type this one reads.
-  mapHandle(v: VMap, arm: string | undefined, ty: string | undefined): VMap {
-    const same = (arm === undefined || !mapArm.has(v) || mapArm.get(v) === arm) && (ty === undefined || !mapTy.has(v) || mapTy.get(v) === ty);
-    if (same) return v;
-    const w = new VMap();
-    w.m = v.m;
-    for (const t of [builtAt, siteOf, mapTy, mapArm] as WeakMap<object, unknown>[]) if (t.has(v)) t.set(w, t.get(v));
-    return w;
   }
 
   // ── programs ──
@@ -2606,9 +2601,29 @@ export class Interp {
       // A `const` whose initializer is a call of a function returning the `null` type holds that one
       // value too, so it reads null before its call has run.
       if (s.kind === "const" && !s.ty && this.callsNullFn(s.e, e)) return null;
+      if (s.e && e.at && !e.tried.has(s)) {
+        const above = movedAbove.get(e.at) ?? [];
+        // One already moved here is needed by another moved here, so it goes first.
+        movedAbove.set(e.at, [s, ...above.filter((x) => x !== s)]);
+        if (above[0] !== s) throw new Moved();
+      }
       throw new Trap(`'${name}' is read before its declaration`);
     }
     return undefined;
+  }
+
+  // Runs the declarations S3.6 moves above `s`. One whose initialiser prints or fails to run there
+  // stays where it is written, so the read of it traps.
+  runMoved(s: Stmt, env: Env) {
+    env.at = s;
+    for (const d of movedAbove.get(s) ?? []) {
+      if (!env.pending.has(d.name)) continue;
+      env.tried.add(d);
+      const n = this.out.length;
+      this.exec(d, env);
+      if (this.out.length !== n) throw new Trap(`'${d.name}' is read before its declaration`);
+      env.moved.add(d);
+    }
   }
 
   hoist(body: Stmt[], env: Env) {
@@ -2641,6 +2656,12 @@ export class Interp {
     if (s.from.startsWith(".")) return this.importFile(s, env);
     const lib = STD[s.from];
     for (const n of s.names) {
+      // `vl:intrinsics` spells a numeric builtin `__abs__`, which installBuiltins binds bare.
+      const bare = /^__(\w+)__$/.exec(n.name)?.[1];
+      if (s.from === "vl:intrinsics" && bare && NUM_HOME.has(bare)) {
+        env.vars.set(n.as, topEnv(env).vars.get(bare)!);
+        continue;
+      }
       // A name two modules export overloads by its first parameter (E11.4 O1), which needs both
       // as functions, so a table entry already bound under it is read off its source instead.
       const had = env.vars.get(n.as)?.v, hb = had instanceof Bi ? had : null;
@@ -2667,6 +2688,8 @@ export class Interp {
   // A sibling module of a multi-file case: its top level runs once per run, in its own scope,
   // before the importer's next statement; its lines are offset as a std module's are.
   fileMods = new Map<string, Env | null>();
+  // The parsed modules, one tree for every run of a case, since `movedAbove` is kept by statement.
+  progs = new Map<string, Stmt[]>();
   importFile(s: Extract<Stmt, { k: "import" }>, env: Env) {
     const from = env.lookupDir() + "/" + s.from.replace(/^\.\//, "");
     const path = new URL(from.endsWith(".vl") ? from : from + ".vl").pathname;
@@ -2676,7 +2699,8 @@ export class Interp {
       this.fileMods.set(path, null);
       const src = readFileSync(path, "utf8");
       const off = 1_000_000 * (this.stdMods.size + this.fileMods.size + 8);
-      const prog = new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
+      const prog = this.progs.get(path) ?? new Parser(lex(src).map((t) => ({ ...t, line: t.line + off }))).program();
+      this.progs.set(path, prog);
       moduleFacts.load?.(path, off);
       const ambient = new Env(null);
       installBuiltins(ambient);
@@ -2734,6 +2758,8 @@ export class Interp {
     for (let i = 0; i < body.length; i++) {
       const s = body[i];
       last = VOID;
+      if (env.moved.has(s)) continue;
+      this.runMoved(s, env);
       if (s.k === "expr") last = this.eval(s.e, env, i === body.length - 1 ? expLast : null);
       // A loop ending a block is the block's value, as a loop expression is (S6.4).
       else if (i === body.length - 1 && (s.k === "while" || s.k === "forIn" || s.k === "forRange")) {
@@ -2791,7 +2817,7 @@ export class Interp {
             if (st && !mentionsParam(st, env) && this.resolve(st, env).k === "union") letTy = st;
           } catch { /* keep unannotated */ }
         }
-        env.vars.set(s.name, { v, ty: letTy, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, letTy, env), letTy, env) });
+        env.vars.set(s.name, { v, ty: letTy, mut: s.kind === "let", tree, home: env, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, letTy, env), letTy, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -3134,23 +3160,6 @@ export class Interp {
     per.set(key, k);
     return k;
   }
-  // The map type an `if` arm's tail has statically (an assignment's is its right side's).
-  mapArmTy(x: Expr, env: Env): Ty | null {
-    try {
-      const t = this.staticTy(x.k === "assign" && x.op === "=" ? x.e : x, env);
-      return t && !mentionsParam(t, env) && this.resolve(t, env).k === "map" ? t : null;
-    } catch { return null; }
-  }
-  // Whether two map types store their keys or values differently: a scalar beside a boxed
-  // (nullable or union) one, or two scalar widths.
-  mapRepsDiffer(a: Ty, b: Ty, env: Env): boolean {
-    const ra = this.resolve(a, env) as Extract<Ty, { k: "map" }>, rb = this.resolve(b, env) as Extract<Ty, { k: "map" }>;
-    const rep = (t: Ty): string => {
-      const x = this.resolve(t, env);
-      return x.k === "name" && (NUMERIC.has(x.name) || x.name === "boolean") ? x.name : "ref";
-    };
-    return rep(ra.key) !== rep(rb.key) || rep(ra.val) !== rep(rb.val);
-  }
   retTy(env: Env): Ty | null {
     for (let e: Env | null = env; e; e = e.parent) { const b = e.vars.get(" ret"); if (b) return (b.v as unknown as { ty: Ty | null }).ty; }
     return null;
@@ -3396,12 +3405,12 @@ export class Interp {
         // T2.5: a `let` slot holding a constant takes its type from later stores; a read
         // until then sees the default. A `const` constant is the exact value (T2.4).
         // A read of a radix tree `const` computes the tree at that read's own width.
-        if (b?.tree && b.v instanceof Lit && b.v.radix && !b.v.lone && !f32Fold && !(exp && this.isF32(exp, env))) return this.eval(b.tree, env, exp);
+        if (b?.tree && b.v instanceof Lit && b.v.radix && !b.v.lone && !f32Fold && !(exp && this.isF32(exp, env))) return this.eval(b.tree, b.home!, exp);
         if (b?.tree && !f32Fold && exp && this.isF32(exp, env)) {
           f32Fold = true;
-          try { return this.eval(b.tree, env, null); } finally { f32Fold = false; }
+          try { return this.eval(b.tree, b.home!, null); } finally { f32Fold = false; }
         }
-        if (b?.tree && f32Fold) return this.eval(b.tree, env, null);
+        if (b?.tree && f32Fold) return this.eval(b.tree, b.home!, null);
         if (b?.unset) throw new Trap(`'${e.name}' is read before its assignment`);
         if (b && !nearerVar(env, e.name)) { const fns = env.lookupFns(e.name); if (fns && fns.length === 1) return fns[0]; }
         if (b) return b.mut && b.v instanceof Lit ? litDefault(b.v) : b.v instanceof Lit ? constRead(b.v) : b.v;
@@ -3600,6 +3609,8 @@ export class Interp {
       }
       case "as": return this.cast(e, env);
       case "is": {
+        const targ = this.typeSubject(e.e, env);
+        if (targ) return this.typeFits(targ, e.ty, env) !== !!e.neg;
         // T2.4: an `is` gives its operand no type context, so an exact constant reads at its default.
         const v0 = this.eval(e.e, env, null);
         const v = v0 instanceof Lit && e.e.k === "id" ? litDefault(v0) : v0;
@@ -3663,12 +3674,6 @@ export class Interp {
         // builds it: it is not an unwritten list.
         if (armCtx !== exp && armCtx && Array.isArray(v) && v.length === 0 && tk?.k === "expr" && tk.e.k === "list") {
           try { const r = this.resolve(armCtx, env); if (r.k === "list") builtAt.set(v, { t: r, env }); } catch { /* unwritten */ }
-        }
-        // A join of two map types whose key or value reps differ is their union, so the
-        // value is tagged with the arm it came from and `is` answers by that arm.
-        if (v instanceof VMap && !exp && tk?.k === "expr" && ok?.k === "expr") {
-          const a = this.mapArmTy(tk.e, env), b = this.mapArmTy(ok.e, env);
-          if (a && b && this.mapRepsDiffer(a, b, env)) { const c = this.canonTy(a, env), w = this.mapHandle(v, c, c); mapArm.set(w, c); v = w; }
         }
         // A join of a hole function with a function whose parameters are stated is typed by them, and
         // an empty literal handed through the join takes that type, as an empty literal takes its
@@ -4291,6 +4296,8 @@ export class Interp {
         if (lv instanceof Lit) { lits.push([named[0], lv, a.e.k === "id"]); continue; }
       }
       if (a.e.k === "null" || isConstTree(a.e)) { open(); continue; }
+      // T9.6: a function handed to a function type is judged after the arguments that bind `T`.
+      if (p.ty.k === "fn" && (a.e.k === "index" || (a.e.k === "id" && env.lookupFns(a.e.name)?.[0].decl.tparams.length))) continue;
       let st: Ty | null = null;
       try { st = this.staticTy(a.e, env); } catch { st = null; }
       // A name with no static type binds by what it holds: a list built at a type, or one whose
@@ -4417,6 +4424,14 @@ export class Interp {
     try { r = this.resolve(t, env); } catch { return; }
     if (pat.k === "list" && r.k === "list") return this.unifyTy(pat.el, r.el, ps, m, env, depth + 1);
     if (pat.k === "map" && r.k === "map") { this.unifyTy(pat.key, r.key, ps, m, env, depth + 1); this.unifyTy(pat.val, r.val, ps, m, env, depth + 1); return; }
+    // `A | null` at `i32 | null` binds `A` to the arms the pattern does not name itself.
+    if (pat.k === "union" && r.k === "union") {
+      const open = pat.arms.filter((a) => ps.some((p) => mentions(a, p)));
+      const own = pat.arms.filter((a) => !open.includes(a)).map((a) => showTy(a));
+      const left = r.arms.filter((a) => !own.includes(showTy(a)));
+      if (open.length === 1 && left.length) this.unifyTy(open[0], left.length === 1 ? left[0] : { k: "union", arms: left }, ps, m, env, depth + 1);
+      return;
+    }
     if (pat.k === "rec" && r.k === "rec") {
       for (const f of pat.fields) { const g = r.fields.find((x) => x.name === f.name); if (g) this.unifyTy(f.ty, g.ty, ps, m, env, depth + 1); }
     }
@@ -5364,6 +5379,12 @@ export class Interp {
   }
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {
+    const targ = this.typeSubject(e.e, env);
+    if (targ) {
+      const arm = e.arms.find((a) => a.pats.some((p) => p === "_" || this.typeFits(targ, p as Ty, env)));
+      if (!arm) throw new TypeFault("no arm of the type match accepts " + showTy(targ));
+      return Array.isArray(arm.body) ? this.execBlock(arm.body, new Env(env)) : this.eval(arm.body, env, exp);
+    }
     const v = this.eval(e.e, env, null);
     // Over a value scrutinee (an integer or a literal union) no type but `null` is a
     // pattern, so a name that is both a literal-valued constant and a type is the constant.
@@ -5786,8 +5807,9 @@ function installBuiltins(env: Env) {
   const dv = new DataView(new ArrayBuffer(8));
   // A constant argument rounds once, at the parameter's type (E9.1).
   const at = (v: Val, k: string) => v instanceof Lit ? litTo(v, k) : v;
-  def("f32bits", (a) => { const x = at(a[0], "f32"); if (!(x instanceof Flt) || x.w !== 32) throw new TypeFault("f32bits of " + show(x)); dv.setFloat32(0, x.v); return dv.getInt32(0); });
-  def("f64bits", (a) => { const x = at(a[0], "f64"); if (!(x instanceof Flt)) throw new TypeFault("f64bits of " + show(x)); dv.setFloat64(0, x.v); return dv.getBigInt64(0); });
+  // JavaScript's own arithmetic gives the canonical NaN with its sign set; its bits read as the canonical one's.
+  def("f32bits", (a) => { const x = at(a[0], "f32"); if (!(x instanceof Flt) || x.w !== 32) throw new TypeFault("f32bits of " + show(x)); dv.setFloat32(0, x.v); const b = dv.getInt32(0); return b === (0xffc00000 | 0) ? 0x7fc00000 : b; });
+  def("f64bits", (a) => { const x = at(a[0], "f64"); if (!(x instanceof Flt)) throw new TypeFault("f64bits of " + show(x)); dv.setFloat64(0, x.v); const b = dv.getBigInt64(0); return b === -0x8000000000000n ? 0x7ff8000000000000n : b; });
   def("f32fromBits", (a) => { const x = at(a[0], "i32"); if (typeof x !== "number") throw new TypeFault("f32fromBits of " + show(x)); dv.setInt32(0, x); return new Flt(dv.getFloat32(0), 32); });
   def("f64fromBits", (a) => { const x = at(a[0], "i64"); if (typeof x !== "bigint" && typeof x !== "number") throw new TypeFault("f64fromBits of " + show(x)); dv.setBigInt64(0, BigInt(x)); return new Flt(dv.getFloat64(0), 64); });
   // A code point, or a list of them, as the UTF-8 string they spell (M5.3).

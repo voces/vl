@@ -14,7 +14,7 @@
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import process from "node:process";
-import { instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
+import { instanceLog, Interp, KV, Moved, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
 import { KNOWN, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
@@ -44,6 +44,13 @@ export function interpret(src: string, fuel = 2_000_000, dir: string | null = nu
       try {
         it.run(src, prog, dir);
       } catch (e) {
+        if (e instanceof Moved) {
+          const progs = it.progs;
+          it = new Interp(fuel, prior, pins);
+          it.progs = progs;
+          pass--;
+          continue;
+        }
         err = e;
       }
       const found: Map<object, Val[]> | null = pass === 0 ? newPins(it) : null;
