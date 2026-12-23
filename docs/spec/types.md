@@ -532,8 +532,9 @@ its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `
 literal (a negated one included) whose literal type is a member of the union, its value read in
 the union's context ([T2.3](#t2-3)), lands in that member, before any widening. An integer
 constant, its value read in the union's context, that no integer member holds lands in a float member that holds it exactly
-([T2.2](#t2-2)), and in `f64` where both an `f32` and an `f64` member do. A list
-lands where its element would, and a function that fits several function members only through
+([T2.2](#t2-2)), and in `f64` where both an `f32` and an `f64` member do. A list,
+map or set lands in the member of its own type, else in that type's `readonly` form, else where its
+element (a map's value) would land, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
 delivered to a union with more than one list member, at any delivery (a binding, a return, an

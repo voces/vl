@@ -41,7 +41,6 @@ import {
   TyMap,
   TyNullable,
   TyObj,
-  TyPrim,
   TyUnion,
   TyVar,
   litUnionBaseTy,
@@ -88,6 +87,8 @@ import {
 } from "./emit_state"
 import { unMemIsMap, unMemPeelAliasWrapper } from "./emit_union_registry"
 import { assignable, tyProvesNonNull } from "./check_relate_core"
+import { mapArmOf } from "./check_fit_rules"
+import { emitFail } from "./emit_bytes"
 import {
   flattenVariantsInto,
   tyEmitPrimOf,
@@ -210,8 +211,7 @@ export function tyIsNulPrim(ty: i32, prim: string): boolean {
   const t = tyAt(ty)
   if t is TyNullable {
     if nhInnerOpen(t.nInner) { return false }
-    const it = tyAt(t.nInner)
-    if it is TyPrim { return it.primName == prim }
+    return tyPrimNameOf(t.nInner) == prim
   }
   return false
 }
@@ -620,33 +620,26 @@ export function forInWalksMapValues(iterIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// The union member of `mems` a map of type `ty` is boxed as, or -1 for none: the member of its own
-// type, else that type's `readonly` or mutable form, else the one it is assignable to that is
-// stored in its struct. A box, a retag and a test all read a map's tag off this member.
+// The union member of `mems` a map of type `ty` is boxed as, or -1 for none: the member no test
+// tells from its own type, else the one the check lands it in (`mapArmOf`). A box, a retag and a
+// test all read a map's tag off this member, which must be stored in the map's struct.
 export function mapArmFor(ty: i32, mems: i32[]): i32 {
   if ty < 0 { return -1 }
   const t = unMemPeelAliasWrapper(ty)
-  let form = -1
-  let wider = -1
+  const ms: i32[] = []
   for m0 in mems {
     const m = unMemPeelAliasWrapper(m0)
-    if !unMemIsMap(m) || !mapsOneStruct(t, m) { continue }
-    if (tyEqSealed(t, m) || mapSoftTwin(t, m)) { return m }
-    if form < 0 && mapFormSame(t, m) { form = m }
-    if wider < 0 && assignable(t, m) { wider = m }
+    if !unMemIsMap(m) { continue }
+    if tyEqSealed(t, m) || mapSoftTwin(t, m) { return m }
+    ms.push(m)
   }
-  return if form >= 0 { form } else { wider }
-}
-
-// Whether maps `a` and `b` are one type but for the `readonly` mark.
-function mapFormSame(a: i32, b: i32): boolean {
-  const x = tyAt(a)
-  const y = tyAt(b)
-  return x is TyMap
-    && y is TyMap
-    && x.mSet == y.mSet
-    && tyEqSealed(tyKeyOf(x), tyKeyOf(y))
-    && tyEqSealed(tyValOf(x), tyValOf(y))
+  const a = mapArmOf(t, ms)
+  if a < -1 {
+    return emitFail(
+      "emitProgram: a map fits two members of a union, and neither is its own type",
+    )
+  }
+  return if a >= 0 && mapsOneStruct(t, a) { a } else { -1 }
 }
 
 // Whether maps `a` and `b` are stored in one struct. Two key kinds' mono maps may be one struct

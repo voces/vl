@@ -8342,6 +8342,31 @@ function mapViewServes(s: TyMap, d: TyMap): boolean {
     && !mapElemWidens(sv, dv)
 }
 
+// `mapArmOf`'s answer where two members view the map and neither is its own type.
+const MAP_ARM_MANY = -2
+
+// The member of a union's `mems` that map or set `s` lands in, for the check and the emitter alike:
+// the one of its own type, else that type's `readonly` or mutable form, else the one that can view
+// it (`mapViewServes`). `MAP_ARM_MANY` where two can, -1 where none does.
+export function mapArmOf(s: i32, mems: i32[]): i32 {
+  const st = tyAt(s)
+  if !(st is TyMap) { return -1 }
+  let form = -1
+  let view = -1
+  for m in mems {
+    const mt = tyAt(m)
+    if !(mt is TyMap) || mt.mSet != st.mSet { continue }
+    if tyEq(s, m) { return m }
+    if tyEq(tyKeyOf(st), tyKeyOf(mt)) && tyEq(tyValOf(st), tyValOf(mt)) {
+      form = m
+    } else if assignable(s, m) && mapViewServes(st, mt) {
+      if view == -1 { view = m }
+      else if view >= 0 && !tyEq(view, m) { view = MAP_ARM_MANY }
+    }
+  }
+  return if form >= 0 { form } else { view }
+}
+
 // Whether a set of `sk` is one of `dk` as it stands: the members stored and hashed alike, so a
 // lookup at either type finds the same ones. A union's hash reads its member's.
 function setViewServes(sk: i32, dk: i32): boolean {
@@ -9319,19 +9344,14 @@ export function listArmAmbiguityWhy(
 // reads `s` in place.
 function listArmFits(s: i32, a: i32): boolean {
   if a < 0 || a >= T.tys.length || !assignable(s, a) { return false }
-  const st = tyAt(s)
-  const at = tyAt(a)
-  return at is TyArray || st is TyMap && at is TyMap && mapViewServes(st, at)
+  return tyAt(a) is TyArray || mapArmOf(s, [a]) >= 0
 }
 
 // Whether list `s` lands in arm `a` it fits only by a conversion: `a` is `readonly` and reads its
-// elements another way. A map lands so in any other map type, but for the `readonly` mark.
+// elements another way. A map arm is asked only once no arm is the map's own type (`mapArmOf`).
 function listArmWidens(s: i32, a: i32): boolean {
   const at = tyAt(a)
-  const st = tyAt(s)
-  if st is TyMap && at is TyMap {
-    return !tyEq(tyKeyOf(st), tyKeyOf(at)) || !tyEq(tyValOf(st), tyValOf(at))
-  }
+  if at is TyMap { return true }
   if !(at is TyArray) || at.aRead != 1 || tyEq(s, a) { return false }
   return listTysElemDiffer(s, a)
 }
@@ -9367,6 +9387,12 @@ function ambiguousListArm(s: i32, d: i32, seen: i32[], at: i32[]): boolean {
     return ambiguousListArm(tyElemOf(st), tyElemOf(dt), seen, at)
   }
   if !(dt is TyUnion) { return false }
+  if st is TyMap {
+    if mapArmOf(sn, dt.uMembers) != MAP_ARM_MANY { return false }
+    at.push(sn)
+    at.push(dn)
+    return true
+  }
   const fits: i32[] = []
   for a in dt.uMembers {
     if listArmFits(sn, a) {

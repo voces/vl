@@ -180,6 +180,9 @@ map-only rule beside a list rule would be two producers of one fact.
   list arm a list lands in and whether a view serves it; `unionListMemberViews`,
   `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
   refusal of a named list's delivery that would need a converting copy.
+- `compiler/check_fit_rules.vl:mapArmOf` produces the union member a map or set lands in;
+  `ambiguousListArm` reads it at check, and `compiler/emit_ty_canon.vl:mapArmFor` for each box, retag
+  and tag.
 - `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
   0 views), which `compiler/ir_deliver.vl:listCopyOp` reads through
   `compiler/emit_plan_coerce.vl:listShareAt`, and
@@ -209,10 +212,10 @@ once or a labelled block still views, and adoption (`heldListElemAdopt`) shares 
 keep one producer. A scalar list delivered from a named source is always a view
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
-A map or set put into a union takes the tag of one member, which
-`compiler/emit_ty_canon.vl:mapArmFor` picks for every box and retag: the member of its own type,
-else that type's `readonly` or mutable form, else the one it is assignable to in its struct. The
-check refuses two of the last (`ambiguousListArm`).
+A map or set put into a union takes the tag of one member, which `mapArmOf` in
+`compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly` or
+mutable form, else the one member that can view it (`mapViewServes`). The check refuses a map two
+members can view, and every box and retag reads the same answer.
 
 A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
 `TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
@@ -278,7 +281,8 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A helper called for another shape, or
+call site: one operation helper per shape answers each. A map or set tagged as a union member other than the one
+its type selects, or by the order the members are written. A helper called for another shape, or
 refused, because a map type was laid out after its row was numbered. A map read's value that differs by
 optimisation level or call site: one find and one entry read answer each.
 
@@ -290,7 +294,9 @@ returns, are delivered at a wider value type unless the write search (`rcwCovs`)
 through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
 never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
 predicts what the emitter's `convertKindOf` decides, and `setViewServes` which key codes `mapValTy`
-gives one struct and one hash, until the check reads the value's rep. Whether
+gives one struct and one hash, until the check reads the value's rep. A map whose type the box plan
+cannot name takes the union's one member of its shape (`mapBoxTagOf`), and one a generic function
+delivers where two members fit takes either, until `inst` checks each instance. Whether
 a list is written is approximated, and
 `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
 walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep

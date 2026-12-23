@@ -187,7 +187,7 @@ names["a"] = "Ada"
 print(filled(names)) // prints 1
 ```
 
-So can a set. A `Set<string>` passed as a `readonly Set<string | null>` is the same set, and
+A set can be read the same way. A `Set<string>` passed as a `readonly Set<string | null>` is the same set, and
 `has(null)` on it is `false`.
 
 An `i32` is stored differently from an `i32 | null`, so a map or set of one is not viewed as a map
