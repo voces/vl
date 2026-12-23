@@ -27,6 +27,7 @@ import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import type { LspRange } from "../../lsp/src/typeFeatures.ts";
+import { type FeatureContext, renameAt } from "../../lsp/src/features.ts";
 import { pathToUri } from "../../lsp/src/moduleGraph.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
@@ -559,4 +560,80 @@ test("rename: a local that shadows an import renames locally (binding identity, 
     got === want,
     `shadow rename must leave the import intact:\nwant: ${JSON.stringify(want)}\ngot:  ${JSON.stringify(got)}`,
   );
+});
+
+/** Rename the `nth` spelling of `name` in `files["/w/main.vl"]`: the new texts, or the refusal. */
+const renamed = async (files: Record<string, string>, name: string, newName: string, nth = 0): Promise<string> => {
+  const main = files["/w/main.vl"];
+  const at = [...main.matchAll(new RegExp(`\\b${name}\\b`, "g"))][nth].index;
+  const before = main.slice(0, at).split("\n");
+  const pos = { line: before.length - 1, character: before[before.length - 1].length };
+  const ctx: FeatureContext = {
+    checker: checker!,
+    entryKey: "/w/main.vl",
+    reader: memoryReader(files),
+    log: () => {},
+  };
+  const workspace = { uri: pathToUri("/w/main.vl"), openDocs: () => [], diskFiles: () => Object.keys(files) };
+  checker!.bumpReaderGeneration();
+  const answer = await renameAt(main, pos, newName, ctx, workspace, (k) => k.startsWith("std:"));
+  if (answer === null) return "nothing to rename";
+  if ("error" in answer) return `refused: ${answer.error}`;
+  return Object.entries(files).map(([k, t]) => applyEdits(t, answer.changes[pathToUri(k)] ?? [])).join("---\n");
+};
+
+test("rename: every spelling of a binding is renamed, where the checker answers a read early too", { skip: ignore }, async () => {
+  const rows: [string, string, string][] = [
+    ["a string hole", 'const v = 1\nprint("\\{v}")\n', "v"],
+    ["a read after a null test", "type R = { a: i32 | null }\nfunction f(v: R) {\n  if v.a != null { print(v.a) }\n}\nf({ a: 1 })\n", "v"],
+    ["parentheses", "function f(v: i32 | string) { return (v) is i32 }\nprint(f(1))\n", "v"],
+    ["code after a return", "function f(v: i32) {\n  return v\n  print(v)\n}\nprint(f(1))\n", "v"],
+    ["a function held by a variable", 'function v(x) { return x }\nlet g = v\nprint(g("s"))\n', "v"],
+  ];
+  for (const [what, src, name] of rows) {
+    const got = await renamed({ "/w/main.vl": src }, name, "fresh");
+    const want = src.replace(/\bv\b/g, "fresh");
+    assert(got === want, `${what}: got ${JSON.stringify(got)}`);
+  }
+});
+
+test("rename: a rename that would change the program is refused", { skip: ignore }, async () => {
+  const rows: [string, Record<string, string>, string, string, RegExp][] = [
+    ["self", { "/w/main.vl": "function m(self: i32) { return self }\nprint(1.m())\n" }, "self", "me", /cannot rename `self`/],
+    [
+      "a name taken in an inner scope",
+      { "/w/main.vl": "const a = 1\nfunction f(b: i32) { return a + b }\nprint(f(2))\n" },
+      "a",
+      "b",
+      /already names something else|would not compile/,
+    ],
+    [
+      "an imported type",
+      { "/w/lib.vl": "export type T = { a: i32 }\n", "/w/main.vl": 'import { T } from "./lib"\nconst x: T = { a: 1 }\nprint(x.a)\n' },
+      "T",
+      "U",
+      /cannot be tracked/,
+    ],
+    [
+      "a parameter a call names",
+      { "/w/main.vl": "function f(a: i32, b: i32 = 2) { return a + b }\nprint(f(1, b: 3))\n" },
+      "b",
+      "c",
+      /would not compile/,
+    ],
+  ];
+  for (const [what, files, name, to, want] of rows) {
+    const got = await renamed(files, name, to);
+    assert(got.startsWith("refused: ") && want.test(got), `${what}: got ${JSON.stringify(got)}`);
+  }
+});
+
+test("rename: an export is renamed through a module that passes it on", { skip: ignore }, async () => {
+  const files = {
+    "/w/lib.vl": "export function v(): i32 { return 1 }\n",
+    "/w/mid.vl": 'export { v } from "./lib"\n',
+    "/w/main.vl": 'import { v } from "./mid"\nprint(v())\n',
+  };
+  const got = await renamed(files, "v", "fresh", 1);
+  assert(got === Object.values(files).join("---\n").replace(/\bv\b/g, "fresh"), `got ${JSON.stringify(got)}`);
 });

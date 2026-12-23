@@ -6,7 +6,7 @@
 // `symOccReset` clears the rows per program; `symScopePush`, `symSpanPush` and
 // `symScopePop` follow the checker's scopes.
 
-import { nodeLastTok } from "./fmt_util"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   ArrayLit,
   AsExpr,
@@ -37,6 +37,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -52,10 +53,15 @@ import {
   declNameTokOf,
   memberCallRungOf,
   nodeAt,
+  nodeIsTplRender,
   nodeTokOf,
   tokCol,
+  tokKind,
   tokLine,
+  tokText,
 } from "./ast"
+import { srcmapModOfTok } from "./srcmap"
+import { demangleName } from "./check_suggest"
 import { memberDeclOf } from "./symbols"
 import { narDeclaredTy } from "./check_nar_store"
 import { SYM_MEM_METHOD, symEnabled } from "./check_state"
@@ -359,7 +365,8 @@ export function symNameIsMinted(name: string) {
 // — only under a live narrowing shadow, so an un-narrowed use stores -1 and hovers as its final type.
 export function symUse(useNode: i32, name: string, curTy: i32) {
   if symEnabled == 0 { return 0 }
-  if symNameIsMinted(name) { return 0 }
+  // A string hole's renderer stands on the hole's own token, which names the value.
+  if symNameIsMinted(name) || nodeIsTplRender(useNode) { return 0 }
   const decl = symResolve(name)
   if decl < 0 {
     sx.pend.push({ node: useNode, name: name })
@@ -408,9 +415,71 @@ export function symFlushMethodCalls() {
   return 0
 }
 
+// Give every name the entry spells its occurrence, once the walk is done. The walk leaves out a
+// read it answers from a narrowed path or a decided branch, and a rewritten call can stand on
+// its argument's token: such a token takes the innermost binding of its name visible there.
+export function symSettle() {
+  if symEnabled == 0 { return 0 }
+  const rows: {[string]: SymVis[]} = Map()
+  for v in sx.vis {
+    const held = rows[v.name]
+    if held != null { held.push(v) } else { rows[v.name] = [v] }
+  }
+  let ix = 0
+  while ix < P.nodes.length {
+    const n = nodeAt(ix)
+    if n is Ident { symSettleName(ix, n.identName, rows) }
+    ix = ix + 1
+  }
+  return 0
+}
+
+function symSettleName(ix: i32, name: string, byName: {[string]: SymVis[]}) {
+  const tok = nodeStartTok(ix)
+  if tok < 0 || srcmapModOfTok(nodeTokOf(ix)) != 0 { return 0 }
+  const held = symOccOfTok(tok)
+  // A name read as the function it holds: only an occurrence already there is in question.
+  const other = tokText(tok) != demangleName(name)
+  if other && held < 0 { return 0 }
+  if held >= 0 && tokText(symDeclTok(sx.occs[held].decl)) == tokText(tok) {
+    return 0
+  }
+  let best: SymVis | null = null
+  for v in byName[if other { tokText(tok) } else { name }] ?? [] {
+    if visAtEntryPos(v, tokLine(tok), tokCol(tok)) {
+      if best == null || visTighter(v.span, best.span) { best = v }
+    }
+  }
+  if best == null || held < 0 && symOccSkipTok(tok) { return 0 }
+  const occ = { tok: tok, decl: best.node, isDecl: false, ty: -1 }
+  if held < 0 { return symOccPush(occ) }
+  sx.occs[held] = occ
+  return 0
+}
+
+// Whether `v` is visible at the entry file's (line, col), both ends of its span included. A span is
+// in its own file's lines, so only an entry binding is tested against the position; another
+// module's binding counts only at its module level, the one kind an import can name.
+export function visAtEntryPos(v: SymVis, line: i32, col: i32) {
+  const s = v.span
+  if srcmapModOfTok(symDeclTok(v.node)) == 0 {
+    return (line > s.sl || line == s.sl && col >= s.sc)
+      && (line < s.el || line == s.el && col <= s.ec)
+  }
+  return s.sl == 1 && s.sc == 0 && s.el == SCOPE_EOF
+}
+// Whether scope `a` is tighter (more deeply nested) than scope `b` — the
+// lexical-shadowing tiebreak: a same-line scope compares by column width, a multi-line
+// scope by line count.
+export function visTighter(a: SymSpan, b: SymSpan) {
+  if a.sl == a.el && b.sl == b.el { return a.ec - a.sc < b.ec - b.sc }
+  return a.el - a.sl < b.el - b.sl
+}
 // Record the use `useNode` of `name` as an occurrence of the binding declared at `decl`.
 export function symUseDecl(useNode: i32, curTy: i32, decl: i32) {
   const tok = nodeTokOf(useNode)
+  // A parenthesized name's anchor is the `)`; `symSettle` finds the name itself.
+  if tok >= 0 && tokKind(tok) == "RPAREN" { return 0 }
   if symOccSkipTok(tok) { return 0 }
   let occTy = -1
   if curTy >= 0 {

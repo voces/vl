@@ -53,12 +53,17 @@ export const localName = (s: ImportSpec): string => (s.alias ?? s.name).text;
 export const tokenRange = (t: Token): LspRange => ({ start: t.start, end: t.end });
 
 /** Every finished import statement, in order. One still being typed is left out. */
-export const importStatements = (toks: readonly Token[]): ImportStatement[] => {
+export const importStatements = (toks: readonly Token[]): ImportStatement[] => fromStatements(toks, "import");
+
+/** Every finished `export { … } from "…"` statement, in order. */
+export const reexportStatements = (toks: readonly Token[]): ImportStatement[] => fromStatements(toks, "export");
+
+const fromStatements = (toks: readonly Token[], keyword: "import" | "export"): ImportStatement[] => {
   const code = toks.filter((t) => t.kind !== "comment");
   const out: ImportStatement[] = [];
   for (let i = 0; i < code.length; i++) {
     const head = code[i];
-    if (head.kind !== "keyword" || head.text !== "import") continue;
+    if (head.kind !== "keyword" || head.text !== keyword) continue;
     let j = i + 1;
     let specs: ImportSpec[] | undefined;
     if (code[j]?.text === "{" && code[j].kind === "punct") {
@@ -79,7 +84,7 @@ export const importStatements = (toks: readonly Token[]): ImportStatement[] => {
       j += 2;
     }
     const path = code[j];
-    if (path?.kind !== "string") continue;
+    if (path?.kind !== "string" || (keyword === "export" && specs === undefined)) continue;
     out.push({ path: path.text, specs, start: head.start, end: path.end, from: head.from, to: path.to });
     i = j;
   }

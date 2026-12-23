@@ -29,12 +29,14 @@ import {
   crossFileReferences,
   type OpenDocument,
   type UnusedExportUseMap,
+  workspaceTexts,
 } from "./moduleGraph.ts";
 import {
   invalidNewNameReason,
   planRenameAt,
   type RenamePlan,
   renameEdits,
+  renameHazard,
 } from "./rename.ts";
 import { callSiteAt, repairedSource, signatureLabel } from "./signatureHelp.ts";
 import {
@@ -378,17 +380,24 @@ export const renameAt = async (
   if (plan === undefined) return null;
   if (plan.kind === "refused") return { error: plan.reason };
   const exported = plan.kind === "export";
-  return await renameEdits(
+  const openDocs = exported ? workspace.openDocs() : [];
+  const diskFiles = exported ? workspace.diskFiles() : [];
+  const answer = await renameEdits(
     plan,
     newName,
     text,
     ctx.entryKey,
     workspace.uri,
-    exported ? workspace.openDocs() : [],
-    exported ? workspace.diskFiles() : [],
+    openDocs,
+    diskFiles,
     ctx.reader,
     ctx.checker,
   );
+  if ("error" in answer) return answer;
+  const entry = { uri: workspace.uri, text };
+  const texts = await workspaceTexts(ctx.entryKey, entry, openDocs, diskFiles, ctx.reader);
+  const hazard = await renameHazard(answer.changes, newName, texts, ctx.reader, ctx.checker);
+  return hazard === undefined ? answer : { error: hazard };
 };
 
 const renamePlan = (

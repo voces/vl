@@ -202,8 +202,23 @@ test("removeStatementFix deletes every line of the statement", { skip: SEED_SKIP
   const rows: [string, string][] = [
     ["let x = [\n  1, // one ]\n  2,\n]\nprint(1)\n", "print(1)\n"],
     ["let x = 1 +\n  2\nprint(1)\n", "print(1)\n"],
-    ["let x = s\n  .trim()\nprint(1)\n", "print(1)\n"],
+    ["let x = s\n  .length\nprint(1)\n", "print(1)\n"],
+    ["let x = () =>\n  f()\nprint(1)\n", "print(1)\n"],
     ["let x = 1\n-2\n", "-2\n"],
+  ];
+  for (const [src, want] of rows) {
+    const fix = removeStatementFix(file(src), rangeOf(0, 4, 5), "t");
+    const got = fix === null ? "no fix" : applyEdit(src, fix.edits[0]);
+    assert(got === want, `${JSON.stringify(src)}: got ${JSON.stringify(got)}`);
+  }
+});
+
+test("removeStatementFix keeps an initializer that may do something", { skip: SEED_SKIP }, () => {
+  const rows: [string, string][] = [
+    ["let x = f()\nprint(1)\n", "f()\nprint(1)\n"],
+    ["let x = s\n  .trim()\nprint(1)\n", "s\n  .trim()\nprint(1)\n"],
+    ["let x: i32 = i++\nprint(1)\n", "i++\nprint(1)\n"],
+    ["let x = { a: f() }\nprint(1)\n", "no fix"],
   ];
   for (const [src, want] of rows) {
     const fix = removeStatementFix(file(src), rangeOf(0, 4, 5), "t");

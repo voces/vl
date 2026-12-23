@@ -1,0 +1,64 @@
+// What a format changed that is not layout (docs/architecture/fmt.md): the tokens stay but for
+// the separators and the import block, and every comment stays between the same two tokens.
+
+import { Comment, LexResult, Tok, tokenize } from "./lexer"
+import { rstrip } from "./fmt_util"
+
+// The source offset where `out` first differs from `src` by more than layout, or -1.
+export function fmtDrift(src: string, lexed: LexResult, out: string): i32 {
+  if out == src { return -1 }
+  const got = tokenize(out)
+  const a = significant(lexed.tokens, lexed.comments)
+  const b = significant(got.tokens, got.comments)
+  let i = 0
+  let j = 0
+  while i < a.length && j < b.length {
+    const add = b[j].text
+    // The arrow form of an object's method `f() { … }` adds only `:` and `=>`.
+    if a[i].text == add { i = i + 1 }
+    else if add != ":" && add != "=" && add != ">" { return a[i].at }
+    j = j + 1
+  }
+  if i < a.length { return a[i].at }
+  // A comment beside an import is held to being there, not to a place.
+  const same = j == b.length && got.comments.length == lexed.comments.length
+  return if same { -1 } else { src.length }
+}
+
+type Item = { text: string, at: i32 }
+
+// The tokens and comments a format keeps in order. The import block is hoisted and sorted, so
+// neither its tokens nor a comment beside it is here.
+function significant(toks: Tok[], comments: Comment[]): Item[] {
+  const items: Item[] = []
+  let c = 0
+  let inImport = false
+  let besideImport = false
+  let line = 0
+  for t in toks {
+    inImport = inImport || t.kind == "IMPORT"
+    if t.kind != "NEWLINE" && t.kind != "SEMI" && t.kind != "COMMA" {
+      while c < comments.length && comments[c].start < t.start {
+        const cm = comments[c]
+        // A comment trails the last token kept here, never a `;` alone on its line.
+        const place = if cm.line == line { "trails " } else { "alone " }
+        if !besideImport && !inImport {
+          items.push({ text: place + rstrip(cm.text), at: cm.start })
+        }
+        c = c + 1
+      }
+      besideImport = inImport
+      inImport = inImport && t.kind != "STRING"
+      line = t.line
+      // `Box<i32>= v` and `Box<i32> = v` lex differently: such a token counts as its characters.
+      const led = t.text != "" && (t.text[0] == '>' || t.text[0] == '=')
+      const step = if led { 1 } else { t.text.length + 1 }
+      let i = 0
+      while !besideImport && (i == 0 || i < t.text.length) {
+        items.push({ text: t.text.slice(i, i + step), at: t.start + i })
+        i = i + step
+      }
+    }
+  }
+  return items
+}

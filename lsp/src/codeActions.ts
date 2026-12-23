@@ -36,6 +36,31 @@ export const prefixWithUnderscoreFix = (range: LspRange): QuickFix => ({
   }],
 });
 
+/** `prefixWithUnderscoreFix`, or `null` for `self`, which makes a function a method, and where `_name` is taken. */
+const underscoreFix = (file: SourceText, range: LspRange): QuickFix | null => {
+  const name = lineAt(file.source, range.start.line).slice(range.start.character, range.end.character);
+  const taken = file.tokens.some((t) => t.kind === "name" && t.text === `_${name}`);
+  return name === "self" || taken ? null : prefixWithUnderscoreFix(range);
+};
+
+/** Whether an arrow starts at `i`: it lexes as `=` then `>`. */
+const isArrow = (toks: readonly Token[], i: number): boolean => toks[i].text === "=" && toks[i + 1]?.text === ">";
+
+/** Whether evaluating `init`, an initializer's tokens, may do something beyond its value. */
+const mayHaveEffects = (init: readonly Token[]): boolean => {
+  let depth = 0;
+  for (const [i, t] of init.entries()) {
+    if (t.kind === "punct" && "([{".includes(t.text)) depth++;
+    if (t.kind === "punct" && ")]}".includes(t.text)) depth--;
+    if (depth === 0 && isArrow(init, i)) return false; // a lambda, which is not run here
+  }
+  return init.some((t, i) =>
+    /^(\+\+|--|[^=!<>]*=)$/.test(t.text) && t.kind === "operator" ||
+    t.text === "(" && i > 0 && init[i - 1].text !== "Map" &&
+      (init[i - 1].kind === "name" || [")", "]", ">"].includes(init[i - 1].text))
+  );
+};
+
 /** The last line of the statement at `code[i]`; undefined when it shares that line's end. */
 const statementEnd = (code: readonly Token[], i: number): number | undefined => {
   for (let depth = 0; i < code.length; i++) {
@@ -70,6 +95,14 @@ export const removeStatementFix = (
   if (code[at]?.start.line !== line || code[at].start.character !== character) return null;
   const last = statementEnd(code, first);
   if (last === undefined) return null;
+  const eq = at > first ? code.findIndex((t, i) => i > at && t.text === "=" && !isArrow(code, i)) : -1;
+  const init = eq < 0 ? [] : code.slice(eq + 1).filter((t) => t.end.line <= last);
+  if (mayHaveEffects(init)) {
+    // A `{` would open a block where a statement starts.
+    if (init[0].text === "{") return null;
+    const edits = [{ range: { start: code[first].start, end: init[0].start }, newText: "" }];
+    return { title: `${title}, keep what it runs`, kind: "quickfix", edits };
+  }
   const lines = file.source.split("\n");
   const end = last + 1 < lines.length
     ? { line: last + 1, character: 0 }
@@ -291,9 +324,9 @@ export const quickFixesForDiagnostic = (
       case "empty-container-contradicted":
         return [emptyContainerFix(data)];
       case "unused-variable":
-        return [removeStatementFix(file, range, "Remove unused binding"), prefixWithUnderscoreFix(range)];
+        return [removeStatementFix(file, range, "Remove unused binding"), underscoreFix(file, range)];
       case "unused-function":
-        return [prefixWithUnderscoreFix(range)];
+        return [underscoreFix(file, range)];
       case "unused-import":
       case "duplicate-import":
         return [removeImportFix(file, range)];
