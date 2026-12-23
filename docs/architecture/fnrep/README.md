@@ -188,8 +188,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/emit_classify.vl:capWalk`: a lifted function's captures, the declarations its body
     reads, directly or through a nested function it names, that neither it nor the module makes.
     A capture's kind, row, loop and owning frame are read from that declaration (`capRefOf`). The
-    env field of a read is found by name (`captureSlotOf`), since `shadowRespell` leaves a frame
-    no two bindings of one name.
+    env field of a read is found by name (`captureSlotOf`), since `shadowRespell` gives a
+    captured `let` or loop variable a name of its own.
+  - `compiler/ir_lift_scan.vl:cloUnboxPick`: the captured `let`s that stay plain locals: those
+    where every function capturing one is lifted, and no function around it is instanced or emptied.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype` and `unitResultDecl`: a kept unit's function type.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`, `fnrepParamTyOf` and `fnrepLocalTyOf`: the IR
@@ -266,6 +268,11 @@ Partial. The IR decision runs over whole-program IR, and the check-time tag deci
 (`compiler/check_fn_tag.vl:fnTagDecide`) decides storage for every held class before it, so
 a held class has two producers. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: fnrep$" tests/cases/known`.
+
+Two written parameters of one name in one frame share an env field and a box, because
+`captureSlotOf` and the box plan ask by name. A parameter keeps its spelling, so
+one that shares a name with a nested function, its own included, is confused with it too. Asking by
+declaration removes both, and the need for `shadowRespell`.
 
 ## R4 invariants
 - **Single post-build decision:** every function-typed parameter, local, result, and container slot has one storage class decided by `compiler/ir_fnrep.vl` over the prebuilt IR, with touched units rebuilt once at their decided storage.
