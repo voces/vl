@@ -5149,25 +5149,24 @@ function cboxNoInitMsg(nm: string) {
 }
 
 // The frame's `let`s that a nested function captures where it can run before the declaration: the
-// function is made ahead of the `let` in the order the frame runs, or its name is read there (an
-// earlier statement, or the initializer itself).
+// function is made or first reached ahead of the `let` in the order the frame runs.
 function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   const out: i32[] = []
   const at: {[i32]: i32} = Map()
-  const firstRead: {[string]: i32} = Map()
   for d in dlets {
     const ld = nodeAt(d)
     if !(ld is LetDecl) || (cboxKind[d] ?? CBOX_LET) != CBOX_LET { continue }
     let late = false
     let ci = cboxCapHead[d] ?? -1
     while ci >= 0 && !late {
-      if at.length == 0 { cboxRunOrder(body, at, firstRead) }
-      const own = at[d] ?? 0
+      if at.length == 0 {
+        const fns: {[i32]: boolean} = Map()
+        cboxNamedFns(body, fns)
+        cboxRunOrder(body, at, fns)
+      }
       const f = if ci < cboxCapFn.length { cboxCapFn[ci] } else { -1 }
-      const fd = if f >= 0 { nodeAt(f) } else { null }
-      late = fd is FuncDecl
-        && ((at[f] ?? own) < own
-        || fd.fnName != "" && (firstRead[fd.fnName] ?? own) < own)
+      const own = at[d] ?? 0
+      late = (at[f] ?? own) < own
       ci = cboxCapNext[ci]
     }
     if late { out.push(d) }
@@ -5175,14 +5174,25 @@ function cboxLateLets(body: i32, dlets: i32[]): i32[] {
   return out
 }
 
-// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children, and
-// notes in `reads` where each name is first read.
-function cboxRunOrder(ix: i32, at: {[i32]: i32}, reads: {[string]: i32}) {
+// Adds each function declared by name in the subtree at `ix` to `fns`.
+function cboxNamedFns(ix: i32, fns: {[i32]: boolean}) {
   if ix < 0 { return }
-  for k in nodeChildren(ix) { cboxRunOrder(k, at, reads) }
   const n = nodeAt(ix)
-  at[ix] = at.length
-  if n is Ident && !reads.has(n.identName) { reads[n.identName] = at[ix] ?? 0 }
+  if n is FuncDecl && n.fnName != "" { fns[ix] = true }
+  for k in nodeChildren(ix) { cboxNamedFns(k, fns) }
+}
+
+// Numbers the nodes of the subtree at `ix` in the order they run, a node after its children. A
+// function in `fns` is numbered, with all it names, where it is first named or where it stands,
+// whichever comes first.
+function cboxRunOrder(ix: i32, at: {[i32]: i32}, fns: {[i32]: boolean}) {
+  if ix < 0 || at.has(ix) { return }
+  const n = nodeAt(ix)
+  if n is FuncDecl { at[ix] = at.length }
+  const to = if n is Ident { identDeclOf(ix) } else if n is Call { memberDeclOf(ix) } else { -1 }
+  if to >= 0 && fns.has(to) { cboxRunOrder(to, at, fns) }
+  for k in nodeChildren(ix) { cboxRunOrder(k, at, fns) }
+  if !(n is FuncDecl) { at[ix] = at.length }
 }
 
 // Splits late `let` `d`: its declaration moves to the head of its block, annotated and with no
