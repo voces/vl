@@ -1,0 +1,652 @@
+// Which lists of small records the module stores flat: the records' fields side by side in one array
+// of numbers, where a boxed list holds a reference per record (docs/architecture/flat-lists.md).
+// `flatDecide` answers it once, over the IR of every function and start body, and `flatMarkReads`
+// says which fields each read of such a list needs.
+
+import { BinExpr, Member, nodeAt, unwrapParen } from "./ast"
+import { sharedFieldStorePlan } from "./emit_plan_union"
+import {
+  RList,
+  RNullable,
+  RPrim,
+  RRecord,
+  repNodeAt,
+  repNodeKids,
+  repNodeOfTy,
+  rlElemKindAt,
+} from "./emit_rep"
+import {
+  RLK_STRUCT,
+  gOptimized,
+  mvValRep,
+  rlBackIdx,
+  rlElemHeap,
+  rlElemNullable,
+  sHeapIdx,
+  sSubbedAt,
+  sSuperAt,
+  variantHeap,
+} from "./emit_state"
+import { vidHeapIs } from "./emit_bytes"
+import { i32ListHas } from "./listutil"
+import { rlElemTyIxAt, sFieldIndex } from "./emit_struct_order"
+import {
+  FlatRow,
+  flatAny,
+  flatDecided,
+  flatIsRec,
+  flatNamed,
+} from "./ir_flat_rows"
+import {
+  IrFn,
+  OVar,
+  RAfterEffects,
+  RArmElem,
+  RAsHit,
+  RAsUnion,
+  RAsgParked,
+  RAtomEq,
+  RAtomSole,
+  RAtomic,
+  RBoxField,
+  RBundlePick,
+  RCall,
+  RCallHost,
+  RCallRef,
+  RCallRefHead,
+  RCast,
+  RCloTag,
+  RCoerce,
+  RCopy,
+  RDeadNever,
+  RDeadNullTest,
+  RDeliver,
+  REnvDrop,
+  REnvGet,
+  RFieldNull,
+  RFreshEmpty,
+  RGetField,
+  RGlobalGet,
+  RHandPick,
+  RHolderPick,
+  RHoleOptBox,
+  RIdentityEq,
+  RInitProgress,
+  RIsStaged,
+  RJoinNull,
+  RListCopy,
+  RListCount,
+  RListCut,
+  RListElem,
+  RListEmpty,
+  RListEmptyArms,
+  RListFitIs,
+  RListGet,
+  RListIsAcross,
+  RListJoin,
+  RListLen,
+  RListNew,
+  RListPush,
+  RListPushMany,
+  RListSlice,
+  RLitArms,
+  RMaFoldInit,
+  RMakeClo,
+  RMakeList,
+  RMakeRec,
+  RMapEntryRead,
+  RMapFilter,
+  RMapHelperOp,
+  RMapNew,
+  RMapOp,
+  RMapSet,
+  RMemAccess,
+  RMemOp,
+  RNulTest,
+  RNullOf,
+  RNumCast,
+  RNumIntr,
+  RNumIs,
+  RNumUnionBin,
+  ROptRead,
+  RPrimOp,
+  RPrint,
+  RRawOp,
+  RRecCopyPure,
+  RRecMember,
+  RRecordFitIs,
+  RRecover,
+  RRel,
+  RResultPick,
+  RRetNull,
+  RSharedFieldSet,
+  RSharedRead,
+  RSimd,
+  RStage,
+  RStashSet,
+  RStrOp,
+  RTagClo,
+  RTagIs,
+  RTagStash,
+  RTest,
+  RValEq,
+  RVariantChain,
+  RVariantDiscrim,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irOpndRep,
+  recHeapOf,
+} from "./ir"
+import { IrDu, irDuDefs, irDuOf, irDuUses } from "./ir_defuse"
+import { hiddenVars } from "./ir_rec_sroa"
+import { mValKeyHasBack } from "./ir_val_key"
+
+// The most fields a record stored flat has: a whole-record copy moves them all.
+const MAX_LANES = 8
+// A list stays boxed past this many field loads per field stored, counted over the source's reads
+// and writes. It changes speed alone.
+const READS_PER_STORE = 6
+
+// What the module does to the records at one heap. `ffWhole`: some read keeps or passes on the
+// record itself, where a boxed list hands over one reference.
+type Facts = {
+  ffWritten: boolean,
+  ffIdentity: boolean,
+  ffCrosses: boolean,
+  ffFilled: boolean,
+  ffWhole: boolean,
+  ffReads: i32,
+  ffStores: i32,
+}
+
+// What the scan has found. `scFacts`: by record heap, and by `-1 - shape` for a record no heap is
+// known for, which speaks for every record of that shape. `scAnyWritten`: a field write names no
+// record this can find, so any may be written. `scByField`: by `function position * 256 + parameter
+// position`, whether the function only reads fields of it.
+type Scan = {
+  scFacts: {[i32]: Facts},
+  scAnyWritten: boolean,
+  scByField: {[i32]: boolean},
+}
+
+// A function being scanned, with its definitions and uses and the variables something reads
+// without an operand naming them.
+type Unit = { fuFn: IrFn, fuDu: IrDu, fuHidden: {[i32]: boolean} }
+
+function unitOf(f: IrFn): Unit {
+  return { fuFn: f, fuDu: irDuOf(f), fuHidden: hiddenVars(f) }
+}
+
+// The wasm type of number rep `r`, or -1.
+function numByte(r: i32): i32 {
+  const n = repNodeAt(r)
+  if !(n is RPrim) || n.rpPacked != 0 { return -1 }
+  return match n.rpK {
+    "i32" => 127
+    "i64" => 126
+    "f32" => 125
+    "f64" => 124
+    "bool" | "null" | "str" | "u8" | "v128" => -1
+  }
+}
+
+// A record rep's number type and field count as `type * 16 + count`, or -1 where its fields are
+// not one to `MAX_LANES` numbers of one type or it is a union's arm.
+function shapeOf(r: i32): i32 {
+  const n = repNodeAt(r)
+  if !(n is RRecord) || n.rrVariant { return -1 }
+  const lanes = n.rrFields.length
+  if lanes == 0 || lanes > MAX_LANES { return -1 }
+  const t = numByte(n.rrFields[0])
+  for k in n.rrFields {
+    if t < 0 || numByte(k) != t { return -1 }
+  }
+  return t * 16 + lanes
+}
+
+function nonNull(r: i32): i32 {
+  const n = repNodeAt(r)
+  return if n is RNullable { n.rnInner } else { r }
+}
+
+// The element rep of list rep `l`, or -1.
+function elemOf(l: i32): i32 {
+  const n = repNodeAt(nonNull(l))
+  return if n is RList { nonNull(n.rlsElem) } else { -1 }
+}
+
+function lanesOf(r: i32): i32 { return shapeOf(r) % 16 }
+
+function factsAt(sc: Scan, key: i32): Facts {
+  const had = sc.scFacts[key]
+  if had != null { return had }
+  const f: Facts = {
+    ffWritten: false,
+    ffIdentity: false,
+    ffCrosses: false,
+    ffFilled: false,
+    ffWhole: false,
+    ffReads: 0,
+    ffStores: 0,
+  }
+  sc.scFacts[key] = f
+  return f
+}
+
+// The facts of a record at rep `r`, or null for one never stored flat.
+function factsOf(sc: Scan, r: i32): Facts | null {
+  const s = shapeOf(r)
+  if s < 0 { return null }
+  const h = recHeapOf(r)
+  return factsAt(sc, if h >= 0 { h } else { -1 - s })
+}
+
+// Marks every record reachable from rep `r` as crossing the module's boundary.
+function crosses(sc: Scan, r: i32, seen: {[i32]: boolean}) {
+  if r < 0 || (seen[r] ?? false) { return }
+  seen[r] = true
+  const f = factsOf(sc, r)
+  if f != null { f.ffCrosses = true }
+  for k in repNodeKids(r) { crosses(sc, k, seen) }
+}
+
+// The slots field `name` of a record at heap `h` may be in, as a mask. Record types that list the
+// same fields in different orders share a heap, so it asks every row of it.
+function slotsOf(h: i32, name: string): i32 {
+  let m = 0
+  for x in 0 until sHeapIdx.length {
+    const k = if sHeapIdx[x] == h { sFieldIndex(x, name) } else { -1 }
+    if k >= 0 { m = m | (1 << k) }
+  }
+  return m
+}
+
+// The slots variable `v`'s record is read at, where every use reads a field of it or of a copy set
+// once; -1 where some use takes the record itself. `seen`: the variables this walk has reached.
+function slotsRead(u: Unit, v: i32, seen: i32[]): i32 {
+  if v < 0 || i32ListHas(seen, v) || (u.fuHidden[v] ?? false) { return -1 }
+  seen.push(v)
+  let m = 0
+  for at in irDuUses(u.fuDu, v) {
+    const n = if at >= 0 { u.fuFn.irNodes[at] } else { null }
+    const r = if n is SLet { n.lRhs } else { null }
+    let s = -1
+    if r is RGetField && r.gfV is OVar && r.gfV.ov == v {
+      s = fieldSlots(u, r)
+    } else if r is RCopy && n is SLet {
+      s = slotsRead(u, n.lDst, seen)
+    } else if n is SAssign && irDuDefs(u.fuDu, n.asDst).length == 1 {
+      s = slotsRead(u, n.asDst, seen)
+    }
+    if s < 0 { return -1 }
+    m = m | s
+  }
+  return m
+}
+
+function fieldSlots(u: Unit, r: RGetField): i32 {
+  const m = nodeAt(r.gfAt)
+  const h = recHeapOf(nonNull(irOpndRep(u.fuFn, r.gfV)))
+  // A shared template's node reads the field its instance's record has there.
+  const s = if m is Member && h >= 0 && !r.gfShared { slotsOf(h, m.memProp) } else { 0 }
+  return if s == 0 { -1 } else { s }
+}
+
+function bits(m: i32): i32 {
+  let n = 0
+  for k in 0 until MAX_LANES { n = n + ((m >> k) & 1) }
+  return n
+}
+
+// Whether `r` is a call that hands variable `v` only to parameters read by field.
+function passed(sc: Scan, r: Rhs | null, v: i32): boolean {
+  if !(r is RCall) || r.caCallee < 0 { return false }
+  for a, i in r.caArgs {
+    if a is OVar
+      && a.ov == v
+      && !(sc.scByField[r.caCallee * 256 + i] ?? false) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether every use of variable `v` reads a field of it, of a copy set once, or passes it to a
+// parameter its function only reads by field.
+function byField(sc: Scan, u: Unit, v: i32, seen: i32[]): boolean {
+  if slotsRead(u, v, []) >= 0 { return true }
+  if i32ListHas(seen, v) { return false }
+  seen.push(v)
+  for at in irDuUses(u.fuDu, v) {
+    const n = if at >= 0 { u.fuFn.irNodes[at] } else { null }
+    if n is SAssign {
+      if irDuDefs(u.fuDu, n.asDst).length != 1
+        || !byField(sc, u, n.asDst, seen) {
+        return false
+      }
+      continue
+    }
+    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+    const copied = r is RCopy && n is SLet && byField(sc, u, n.lDst, seen)
+    if !(r is RGetField) && !copied && !passed(sc, r, v) { return false }
+  }
+  return true
+}
+
+// An element of a list at rep `l` read into variable `v`, by a node `flatMarkReads` marks where
+// `masked`; any other read loads every lane.
+function reads(sc: Scan, u: Unit, l: i32, v: i32, masked: boolean) {
+  const e = elemOf(l)
+  const f = factsOf(sc, e)
+  if f == null || v < 0 { return }
+  if !byField(sc, u, v, []) { f.ffWhole = true }
+  const m = if masked { slotsRead(u, v, []) } else { -1 }
+  f.ffReads = f.ffReads + (if m >= 0 { bits(m) } else { lanesOf(e) })
+}
+
+// A record at rep `r` stored in a list.
+function stores(sc: Scan, r: i32) {
+  const f = factsOf(sc, r)
+  if f != null { f.ffStores = f.ffStores + lanesOf(r) }
+}
+
+// A field write through a union of records writes each arm it names.
+function sharedWrite(sc: Scan, f: IrFn, r: RSharedFieldSet) {
+  const a = nodeAt(r.shAt)
+  const at = if a is BinExpr { unwrapParen(a.binLeft) } else { -1 }
+  const arms: i32[] = []
+  if at < 0 || sharedFieldStorePlan(at, f.irAt, arms, []) == 0 {
+    sc.scAnyWritten = true
+  }
+  for v in arms { factsAt(sc, variantHeap(v)).ffWritten = true }
+}
+
+function scan(sc: Scan, f: IrFn) {
+  const u = unitOf(f)
+  for n, id in f.irNodes {
+    if u.fuDu.duParent[id] == -2 { continue } // in no body
+    match n {
+      SLet => scanRhs(sc, u, n.lRhs, n.lDst)
+      SEffect => scanRhs(sc, u, n.efRhs, -1)
+      SSetField => {
+        const r = nonNull(irOpndRep(f, n.sfV))
+        const w = factsOf(sc, r)
+        if w != null { w.ffWritten = true }
+        else if !(repNodeAt(r) is RRecord) { sc.scAnyWritten = true }
+      }
+      SListSet => stores(sc, elemOf(irOpndRep(f, n.lsV)))
+      SForIn => reads(sc, u, irOpndRep(f, n.xfList), n.xfVar, true)
+      // these hold no write, compare or read of a record: an arm's are nodes of its body
+      SArmSite |
+        SArmWrite |
+        SAssign |
+        SBlock |
+        SBoundsCheck |
+        SBr |
+        SDrop |
+        SGlobalSet |
+        SIf |
+        SIntSwitch |
+        SLoop |
+        SRawOp |
+        SReturn |
+        STrap => {}
+    }
+  }
+}
+
+function scanRhs(sc: Scan, u: Unit, r: Rhs, dst: i32) {
+  const f = u.fuFn
+  const rep = if dst >= 0 { f.irVars[dst].vRep } else { -1 }
+  match r {
+    RIdentityEq => {
+      for o in [r.ieL, r.ieR] {
+        const i = factsOf(sc, nonNull(irOpndRep(f, o)))
+        if i != null { i.ffIdentity = true }
+      }
+    }
+    RSharedFieldSet => sharedWrite(sc, f, r)
+    RListGet => reads(sc, u, irOpndRep(f, r.lgV), dst, true)
+    RListElem => reads(sc, u, irOpndRep(f, r.elV), dst, false)
+    RArmElem => reads(sc, u, repNodeOfTy(r.aeTy), dst, false)
+    RListPush => stores(sc, nonNull(irOpndRep(f, r.lpX)))
+    RMakeList => if r.mlElems.length > 0 { stores(sc, elemOf(rep)) }
+    // The callback takes the element whole, and a filter keeps it.
+    RMapFilter => {
+      const e = factsOf(sc, elemOf(irOpndRep(f, r.hfV)))
+      if e != null { e.ffWhole = true }
+    }
+    RListNew => {
+      const e = if r.lnFill.length > 0 { factsOf(sc, elemOf(rep)) } else { null }
+      if e != null { e.ffFilled = true }
+    }
+    // these write and compare no record and take none out of a list alone
+    RAfterEffects |
+      RAsHit |
+      RAsUnion |
+      RAsgParked |
+      RAtomEq |
+      RAtomSole |
+      RAtomic |
+      RBoxField |
+      RBundlePick |
+      RCall |
+      RCallHost |
+      RCallRef |
+      RCallRefHead |
+      RCast |
+      RCloTag |
+      RCoerce |
+      RCopy |
+      RDeadNever |
+      RDeadNullTest |
+      RDeliver |
+      REnvDrop |
+      REnvGet |
+      RFieldNull |
+      RFreshEmpty |
+      RGetField |
+      RGlobalGet |
+      RHandPick |
+      RHolderPick |
+      RHoleOptBox |
+      RInitProgress |
+      RIsStaged |
+      RJoinNull |
+      RListCount |
+      RListCut |
+      RListCopy |
+      RListEmpty |
+      RListEmptyArms |
+      RListFitIs |
+      RListIsAcross |
+      RListJoin |
+      RListLen |
+      RListPushMany |
+      RListSlice |
+      RLitArms |
+      RMaFoldInit |
+      RMakeClo |
+      RMakeRec |
+      RMapEntryRead |
+      RMapHelperOp |
+      RMapNew |
+      RMapOp |
+      RMapSet |
+      RMemAccess |
+      RMemOp |
+      RNulTest |
+      RNullOf |
+      RNumCast |
+      RNumIntr |
+      RNumIs |
+      RNumUnionBin |
+      ROptRead |
+      RPrimOp |
+      RPrint |
+      RRawOp |
+      RRecCopyPure |
+      RRecMember |
+      RRecordFitIs |
+      RRecover |
+      RRel |
+      RResultPick |
+      RRetNull |
+      RSharedRead |
+      RSimd |
+      RStage |
+      RStashSet |
+      RStrOp |
+      RTagClo |
+      RTagIs |
+      RTagStash |
+      RTest |
+      RValEq |
+      RVariantChain |
+      RVariantDiscrim => {}
+  }
+}
+
+function noteParams(sc: Scan, pos: i32, f: IrFn) {
+  let u: Unit | null = null
+  for p, i in f.irParams {
+    if i >= 256 || shapeOf(f.irVars[p].vRep) < 0 { continue }
+    const w = u ?? unitOf(f)
+    u = w
+    sc.scByField[pos * 256 + i] = slotsRead(w, p, []) >= 0
+  }
+}
+
+// The rep of ref-list row `r`'s record element where it could be stored flat, or -1.
+function candidate(r: i32): i32 {
+  if rlElemKindAt(r) != RLK_STRUCT { return -1 }
+  const e = repNodeOfTy(rlElemTyIxAt(r))
+  return if shapeOf(e) >= 0 { e } else { -1 }
+}
+
+// Whether the module has a list `flatDecide` could store flat.
+export function flatMay(): boolean {
+  if gOptimized == 0 { return false }
+  for r in 0 until rlBackIdx.length {
+    if candidate(r) >= 0 { return true }
+  }
+  return false
+}
+
+// Whether something but a list of records at rep `e` uses backing `b`, or the record at heap `h`
+// is more than its fields.
+function shared(b: i32, h: i32, e: i32): boolean {
+  if vidHeapIs(h) || flatNamed(b) || mValKeyHasBack(b) { return true }
+  for q in 0 until rlBackIdx.length {
+    if rlBackIdx[q] != b { continue }
+    if rlElemNullable[q] != 0 || shapeOf(candidate(q)) != shapeOf(e) {
+      return true
+    }
+  }
+  for m in mvValRep {
+    if m.mrSlot >= 0
+      && m.mrSlot < rlBackIdx.length
+      && rlBackIdx[m.mrSlot] == b {
+      return true
+    }
+  }
+  for x in 0 until sHeapIdx.length {
+    if sHeapIdx[x] == h && (sSuperAt(x) >= 0 || sSubbedAt(x)) { return true }
+  }
+  return false
+}
+
+function staysBoxed(f: Facts): boolean {
+  return f.ffWritten || f.ffIdentity || f.ffCrosses || f.ffFilled || f.ffWhole
+}
+
+function hasBack(rows: FlatRow[], back: i32): boolean {
+  for r in rows {
+    if r.frBack == back { return true }
+  }
+  return false
+}
+
+// Decides the module's flat lists, before any function is lowered. `kept` is every function's IR
+// by position and `starts` every start body's; with one missing (`complete` false) no list is
+// flat. `exported` is the positions of the exported functions.
+export function flatDecide(
+  kept: {[i32]: IrFn},
+  starts: IrFn[],
+  complete: boolean,
+  exported: i32[],
+) {
+  const rows: FlatRow[] = []
+  if !complete || !flatMay() { return flatDecided(rows) }
+  const sc: Scan = { scFacts: Map(), scAnyWritten: false, scByField: Map() }
+  for pos, f in kept { noteParams(sc, pos, f) }
+  for _pos, f in kept { scan(sc, f) }
+  for f in starts { scan(sc, f) }
+  const seen: {[i32]: boolean} = Map()
+  for p in exported {
+    const f = kept[p]
+    if f == null { return flatDecided(rows) }
+    for v in f.irParams { crosses(sc, f.irVars[v].vRep, seen) }
+    crosses(sc, f.irRetRep, seen)
+  }
+  for r in 0 until rlBackIdx.length {
+    const e = candidate(r)
+    const back = rlBackIdx[r]
+    if e < 0 || sc.scAnyWritten || hasBack(rows, back) { continue }
+    const s = shapeOf(e)
+    const own = factsAt(sc, rlElemHeap[r])
+    const every = factsAt(sc, -1 - s)
+    const loads = own.ffReads + every.ffReads
+    if (
+      !staysBoxed(own)
+      && !staysBoxed(every)
+      && loads <= READS_PER_STORE * own.ffStores
+      && !shared(back, rlElemHeap[r], e)
+    ) {
+      rows.push(
+        { frBack: back, frRec: rlElemHeap[r], frNum: s / 16, frLanes: s % 16 },
+      )
+    }
+  }
+  return flatDecided(rows)
+}
+
+// Whether a value of rep `r` is a record stored flat somewhere, so it has no identity.
+export function flatHolds(r: i32): boolean {
+  return flatIsRec(recHeapOf(nonNull(r)))
+}
+
+// Notes on each read of a flat list in `f` the slots its element is read at.
+export function flatMarkReads(f: IrFn) {
+  if !flatAny() { return 0 }
+  let u: Unit | null = null
+  for n in f.irNodes {
+    const v = if n is SLet { n.lDst } else if n is SForIn { n.xfVar } else { -1 }
+    if v < 0 || shapeOf(f.irVars[v].vRep) < 0 { continue }
+    const r = if n is SLet { n.lRhs } else { null }
+    if !(r is RListGet) && !(n is SForIn) { continue }
+    const w = u ?? unitOf(f)
+    u = w
+    if r is RListGet { r.lgSlots = slotsRead(w, v, []) }
+    if n is SForIn { n.xfSlots = slotsRead(w, v, []) }
+  }
+  return 0
+}

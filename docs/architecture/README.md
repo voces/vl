@@ -131,6 +131,7 @@ line says how much.
 | [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
 | [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
+| [`flat-lists`](flat-lists.md) | under `-O`, a list of small records is stored as its fields side by side only where no function writes, compares or exports such a record; one decision names those lists and every reader asks it | partial |
 | [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |

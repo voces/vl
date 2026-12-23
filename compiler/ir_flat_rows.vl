@@ -1,0 +1,75 @@
+// Which list backings hold their records' fields side by side, and the helper functions that read
+// and write such a backing by record. `ir_flat.vl` fills the table; the array writers in
+// `emit_bytes.vl` ask it for every backing they name.
+
+import { i32ListHas } from "./listutil"
+import { tailHelpPush } from "./emit_state"
+
+// The first tail-helper kind of a flat backing's helpers; kind `FLAT_HELP_BASE + k` is `flatHelps[k]`.
+export const FLAT_HELP_BASE = 1703936
+
+// A flat backing `frBack` of records at heap `frRec`, each stored as `frLanes` numbers of wasm type
+// `frNum`, in the record's slot order.
+export type FlatRow = { frBack: i32, frRec: i32, frNum: i32, frLanes: i32 }
+export type FlatOp = "get" | "set" | "default" | "copy" | "fixed"
+// Function `fhFn`, which does `fhOp` on row `fhRow`. `fhArg`: how many records a literal takes.
+export type FlatHelp = { fhOp: FlatOp, fhRow: i32, fhArg: i32, fhFn: i32 }
+
+let rows: FlatRow[] = []
+let helps: FlatHelp[] = []
+// Whether `rows` is final. Until then a backing an instruction names (a constant initializer's)
+// goes in `named`, since that instruction is already written for a boxed backing.
+let decided = false
+let named: i32[] = []
+
+export function flatReset() {
+  rows = []
+  helps = []
+  decided = false
+  named = []
+  return 0
+}
+
+// Makes `rs` the flat backings of the module.
+export function flatDecided(rs: FlatRow[]) {
+  rows = rs
+  decided = true
+  return 0
+}
+
+export function flatNamed(back: i32): boolean { return i32ListHas(named, back) }
+export function flatAny(): boolean { return rows.length > 0 }
+export function flatRowAt(r: i32): FlatRow { return rows[r] }
+export function flatHelpAt(k: i32): FlatHelp { return helps[k] }
+
+// The row of backing `back`, or -1 for a boxed one.
+export function flatRowOf(back: i32): i32 {
+  for r, i in rows {
+    if r.frBack == back { return i }
+  }
+  return -1
+}
+
+// `flatRowOf` for an instruction about to name `back`.
+export function flatRowNamed(back: i32): i32 {
+  if !decided && !i32ListHas(named, back) { named.push(back) }
+  return flatRowOf(back)
+}
+
+// Whether records at heap `heap` are stored flat, so they have no identity and no field to write.
+export function flatIsRec(heap: i32): boolean {
+  for r in rows {
+    if r.frRec == heap { return true }
+  }
+  return false
+}
+
+// The function that does `op` on row `row` (`fhArg` is `arg`), added on its first use.
+export function flatFn(op: FlatOp, row: i32, arg: i32): i32 {
+  for h in helps {
+    if h.fhOp == op && h.fhRow == row && h.fhArg == arg { return h.fhFn }
+  }
+  const fn = tailHelpPush(FLAT_HELP_BASE + helps.length)
+  helps.push({ fhOp: op, fhRow: row, fhArg: arg, fhFn: fn })
+  return fn
+}
