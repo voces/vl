@@ -246,8 +246,8 @@ so a body may add one.
 - Module constants: `tests/vl/shared_constants.test.vl` pins each fixture's output and its
   allocation sites (`tests/fixtures/shared-constants/`).
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
-  ratchets"): the names `ir_build.vl` and `ir_deliver.vl` import from the legacy emitter, the distinct IR decline
-  templates, and the operand-staging helper references.
+  ratchets"): the names `ir_build.vl` and `ir_deliver.vl` import from the legacy emitter,
+  the distinct IR decline templates, and the operand-staging helper references.
 
 ## Prevents by construction
 
@@ -261,8 +261,8 @@ atom decode, or a copy or view of a list or record between two reps, written two
 carries them all, and its op names what is written; Status lists the copies not yet on it. An atom id
 read as a string, or a string as an id, because a reader judged the storage by its narrowed type. An
 importer's emit depending on a body outside its module's emit interface. A trap reason mixed into
-the program's output: a pipe or a test would capture it as output, and no host could tell the two apart. An identity-free value of constants
-rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
+the program's output: a pipe or a test would capture it as output, and no host could tell the two
+apart. An identity-free value of constants rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
 holds: it is unrolled only when every use only reads, through every function a call may run.
 
 ## Status
@@ -284,38 +284,31 @@ open-mark test of an unwritten empty list is a separate question and stays. An e
 two list members share passes a test of either.
 
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
-`compiler/ir_eq.vl:convTakes` says which pairs the op converts, the builder and the verifier both ask
-it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a
-list. Six neighbours are decided elsewhere:
+`compiler/ir_eq.vl:convTakes` says which pairs it converts, for the builder and the verifier both, and
+`compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a list. A
+record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`). Decided elsewhere:
 
-- A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by one of the
-  noted rows of `compiler/ir_build.vl:convertRetag`, which `compiler/ir_verify.vl:retagFits` checks
-  again. The noted rows go when a hole's rep is settled before the IR.
+- A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by a noted row
+  of `compiler/ir_build.vl:convertRetag`. The noted rows go when a hole's rep is settled before the IR.
 - A record that carries an id for a function value, or a list of them, is copied in the unit's own
   body (`recFieldsConvert`, `recFreshConvertAt`), because the set an id names is in the type and not
   in the rep. These go when a function value has one storage (`docs/architecture/fnrep/`).
-- A joined source (`RListJoin`) is delivered at the join's rep first, except records that
-  `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
 - A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
-  only where the plan names none or names another member than the one the value is converted to,
-  until `convArm` picks every member. A list whose exact type is a member stays that member. Any other
-  list outside a generic's instance goes to the member the checker's record names.
-- A record converted where the checker noted no copy (a value a generic's body stores) is refused
-  when a field changes storage (`ir_eq.vl:convSplits`), and a spread source when any record is made,
-  since another name may hold it. A literal, and a call whose result nothing holds, are converted. A
-  record read at a declared prefix of its fields is shared, never copied (`ir_eq.vl:convRecFits`). A
-  field widened to another number is still copied (D20405). The rule goes when the checker decides
-  each instance's copies.
-- The checker records one conversion per list node, which every instance of a generic shares. In an
-  instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
-  (`listIntoRep`) and uses the record only where the builder names no destination. Whether the list is
-  copied or viewed is still read per node (`compiler/ir_deliver.vl:listCopyOp`). Both go when the
-  record is made per instance.
+  only where the plan names none or another member than the one it is converted to, until `convArm`
+  picks every member. A list outside a generic's instance goes to the member the checker's record names.
+- A record converted where the checker noted no copy (a value a generic's body stores) is refused when
+  a field changes storage, and a spread source when any record is made (`ir_eq.vl:convSplits`), since
+  another name may hold it, unless it is a literal or a call whose result nothing holds. A field widened
+  to another number is still copied. The rule goes when the checker decides each instance's copies.
+- The checker records one conversion per list node, shared by every instance of a generic. An instance
+  converts to the rep the value is delivered at (`compiler/ir_build.vl:listIntoRep`). Whether the list
+  is copied or viewed is read per node (`compiler/ir_deliver.vl:listCopyOp`), until the record is made
+  per instance.
 - A value `if` takes its row from the legacy join plan (`compiler/emit_plan_if_join.vl:ifRefJoinOf`),
-  and from its rep only where the two differ (`ifRefJoinAtRep`), until the join opens at its rep alone.
+  and from its rep only where the two differ, until the join opens at its rep alone.
 
 A list whose binding settled at one row and whose value was built at another is refused where it is
-indexed ("index of a list built at another row"), until one row is chosen for both.
+indexed or converted, until one row is chosen for both.
 
 Conversions outside `RDeliver`: the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
