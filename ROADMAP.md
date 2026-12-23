@@ -18,8 +18,8 @@ native `vl` CLI, and an in-browser playground.
 ## Current priorities
 
 1. **Architecture cleanup & soundness (#11060 / cleanup master plan):**
-   - Finish legacy emitter/checker deletions (`emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`,
-     `check_fn_tag.vl`, `check_write_scan.vl`) and enforce single-producer invariants in
+   - Finish legacy emitter/checker deletions (`emit_mono.vl`, `wasmEmit.vl`, `emit_classify.vl`,
+     `check_fn_tag.vl`) and enforce single-producer invariants in
      [`docs/architecture/README.md`](docs/architecture/README.md).
    - Complete L2 inferred module interfaces
      and incremental module checking (`std` check reuse across programs).
