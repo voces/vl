@@ -81,7 +81,9 @@ import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import {
   convAlike,
+  convArm,
   convNiche,
+  convNonNull,
   convRowListTy,
   convSpine,
   convTakes,
@@ -6680,6 +6682,7 @@ function refIfArm(
   // A literal of a nested link, which legacy's planner arms as its own variant, is built at the
   // join's plain record row all the same.
   const nrow = if toJoin && nested { nestedLitRow(tv, rep) } else { -1 }
+  const was = deliverInto(tv, rep)
   const built = if nrow >= 0 { objLitAt(body, unwrapParen(tv), rep, repTyOf(rep), nrow, false) } else if toJoin { deliver(body, tv, rep, repTyOf(rep)) } else if lt >= 0 { objLitAt(
     body,
     unwrapParen(tv),
@@ -6688,6 +6691,7 @@ function refIfArm(
     objLitLayoutRowOf(unwrapParen(tv), ibFnIx),
     false,
   ) } else { exprAt(body, tv, arm == "atomStr") }
+  ibInto = was
   // An arm built at a closure rep the join's leaves open, or fills, is the same closure retagged.
   const holed = arm == "plain"
     && ibMiss == ""
@@ -13309,18 +13313,39 @@ function recordRepOrNull(r: i32): boolean {
 function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const fv = if dst >= 0 { deliverFresh(b, ix, dst, dstTy) } else { null }
   if fv != null { return fv }
-  // One record serves every instance of a generic: a list whose own rep is the destination's
-  // crosses no copy, whatever another instance's crosses.
-  if (
-    ibMiss == ""
-    && dst >= 0
-    && repNodeAt(dst) is RList
-    && coerceKindAt(ix, ibFnIx) == "listCopy"
-    && exprRepOf(ix) == dst
-  ) {
-    return exprAtPre(b, ix, false, exprPrePathPastCoerce(ix, ibFnIx))
+  const was = deliverInto(ix, dst)
+  const o = irBExpr(b, ix)
+  ibInto = was
+  return o
+}
+
+// The delivery being built, its value's node and its destination's rep, which `coerced` reads in
+// an instance of a generic, whose checker record every instance shares.
+type DeliverInto = { diAt: i32, diRep: i32 }
+let ibInto: DeliverInto = { diAt: -1, diRep: -1 }
+
+// Notes `ix` delivered at rep `dst`; the delivery it is nested in, for the caller to restore.
+function deliverInto(ix: i32, dst: i32): DeliverInto {
+  const was = ibInto
+  ibInto = { diAt: unwrapParen(ix), diRep: dst }
+  return was
+}
+
+// The rep a list of rep `src` delivered at `ix` in an instance is held at by its destination: the
+// member of a box it lands in, a nullable's own list, else the destination; -1 where none is known.
+function listIntoRep(ix: i32, src: i32): i32 {
+  if elabKeyAt(ibFnIx) < 0
+    || ibInto.diAt != unwrapParen(ix)
+    || ibInto.diRep < 0 {
+    return -1
   }
-  return irBExpr(b, ix)
+  const d = ibInto.diRep
+  if heldAsBox(src) { return d }
+  if heldAsBox(d) {
+    const m = convArm(src, d, true)
+    return if m >= 0 { m } else { src }
+  }
+  return if convNonNull(src) == src { convNonNull(d) } else { d }
 }
 
 // Fresh value `ix` built at destination rep `dst` (type `dstTy`, or `dst`'s own): an object literal
@@ -13427,7 +13452,9 @@ function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && repNodeAt(dst) is RList {
     return arrayLit(b, xn, xu, dst, arrLitListBuild(xu, ibFnIx), repTyOf(dst))
   }
+  const was = deliverInto(ix, dst)
   const o = deliverAt(b, ix, dst, dstTy)
+  ibInto = was
   if dst < 0 { return o }
   // A function value held at another rep than the closure it is delivered at crosses there; into
   // a nullable closure, at its closure and then into its niche.
@@ -18140,8 +18167,10 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
   }
   const v = exprAtPre(b, ix, cell, exprPrePathPastCoerce(ix, ibFnIx))
   if ibMiss != "" { return v }
-  const ty = coercedTy(ix, ck)
-  const rep = if ty >= 0 { primRepOfTy(ty) } else { -1 }
+  const into = if ck == "listCopy" { listIntoRep(ix, irBOpRep(v)) } else { -1 }
+  if into >= 0 && into == irBOpRep(v) { return v }
+  const ty = if into >= 0 { repTyOf(into) } else { coercedTy(ix, ck) }
+  const rep = if into >= 0 { into } else if ty >= 0 { primRepOfTy(ty) } else { -1 }
   if rep < 0 { return irBMiss("pre-path coercion " + ck + " rep") }
   if (
     ck != "listCopy"
@@ -18152,9 +18181,6 @@ function coerced(b: i32[], ix: i32, cell: boolean): Opnd {
     return irBMiss("pre-path coercion retag rep")
   }
   if ck == "fnClo" { return fnCloInto(b, v, ix, rep, ty) }
-  // One record serves every instance of a generic: a list it names a union for is boxed by its
-  // consumer, where this instance's is one.
-  if ck == "listCopy" && heldAsBox(rep) && !heldAsBox(irBOpRep(v)) { return v }
   // A list typed past its null still held with it: the null is delivered as the null of its rep.
   const nul = ck == "listCopy" && convNiche(irBOpRep(v)) && !convNiche(rep)
   const dt = if nul { mkNullableTy(ty) } else { ty }

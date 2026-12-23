@@ -290,9 +290,10 @@ list. Six neighbours are decided elsewhere:
   `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
 - A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
   only where the plan names none, until `convArm` picks every member.
-- A list whose recorded type is a union, or one no op reaches from its own rep on the same heap, is
-  handed on as built (`compiler/ir_build.vl:coerced`) for its consumer to convert, and one already at
-  its argument's rep crosses no copy (`builtAt`), until the record is made per instance of a generic.
+- The checker records one conversion per list node, which every instance of a generic shares. In an
+  instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
+  (`listIntoRep`) and uses the record only where the builder names no destination. The record goes
+  when it is made per instance.
 - A value `if` takes its row from the legacy join plan (`compiler/emit_plan_if_join.vl:ifRefJoinOf`),
   and from its rep only where the two differ (`ifRefJoinAtRep`), until the join opens at its rep alone.
 
