@@ -2991,10 +2991,12 @@ fn report_compile(g: &mut Guest, path: &str) {
     if knob_on("VL_CHECK_COST") {
         print_rows("check-cost", path, g.rows("checkStatsCount", "checkStats").unwrap_or_default());
     }
-    if let (true, Ok(n)) = (knob_on("VL_TOUCH_SET"), g.call("touchDumpBuild", ())) {
-        let bytes: Vec<u8> =
-            (0..n).map(|j| g.call("touchDumpAt", j).unwrap_or(63) as u8).collect();
-        print_rows("touch", path, String::from_utf8_lossy(&bytes).lines());
+    if knob_on("VL_TOUCH_SET") {
+        if let Ok(n) = g.call("touchDumpBuild", ()) {
+            let bytes: Vec<u8> =
+                (0..n).map(|j| g.call("touchDumpAt", j).unwrap_or(63) as u8).collect();
+            print_rows("touch", path, String::from_utf8_lossy(&bytes).lines());
+        }
     }
     if knob_on("VL_CLS_CENSUS") {
         print_rows("cls", path, g.rows("clsCensusCount", "clsCensus").unwrap_or_default());
