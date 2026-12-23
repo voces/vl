@@ -39,11 +39,12 @@ export const removeCharAt = (text: string, line: number, col: number): string =>
 };
 
 // Per std module, the export surface `stdAutoImportCompletions` ranks over. `readSrc` lets the
-// server read its workspace `std/` first (`undefined` takes the embedded source). `cache` is
-// keyed on module source, so a std edit refreshes its one entry.
+// server read its workspace `std/` first (`undefined` takes the embedded source). `cache` holds
+// each surface with the sources of the module's whole graph, so a std edit refreshes every
+// surface that reads it.
 export type StdSurfaceCache = Map<
   string,
-  { src: string; exports: StdExportCandidate[] }
+  { srcs: [key: string, src: string][]; exports: StdExportCandidate[] }
 >;
 
 const SCOPE_KINDS = ["variable", "parameter", "function"] as const;
@@ -55,10 +56,11 @@ export const stdExportSurfaces = async (
   cache: StdSurfaceCache,
 ): Promise<Map<string, StdExportCandidate[]>> => {
   const out = new Map<string, StdExportCandidate[]>();
-  for (const key of Object.keys(STD_SOURCES)) {
-    const src = (await readSrc(key)) ?? STD_SOURCES[key];
+  const now = new Map<string, string>();
+  for (const key of Object.keys(STD_SOURCES)) now.set(key, (await readSrc(key)) ?? STD_SOURCES[key]);
+  for (const [key, src] of now) {
     const cached = cache.get(key);
-    if (cached !== undefined && cached.src === src) {
+    if (cached !== undefined && cached.srcs.every(([k, s]) => now.get(k) === s)) {
       out.set(key, cached.exports);
       continue;
     }
@@ -78,7 +80,8 @@ export const stdExportSurfaces = async (
         ...(e.origin === "" ? {} : { origin: e.origin }),
       };
     });
-    cache.set(key, { src, exports });
+    const graph = new Set([key, ...checker.lastGraph()]);
+    cache.set(key, { srcs: [...now].filter(([k]) => graph.has(k)), exports });
     out.set(key, exports);
   }
   return out;

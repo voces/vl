@@ -563,7 +563,7 @@ function shortestDigits32(x: f32): DecDigits {
 // below is half its gap above when `smaller`. The value is held as R/S with its two
 // half-ulp boundaries, all exact, and digits are generated until the emitted prefix
 // already identifies the value uniquely — so no digit is emitted the interval does not force.
-function shortestDigitsOf(m: i64, e: i32, smaller: boolean): DecDigits {
+function exactDigits(m: i64, e: i32, smaller: boolean): DecDigits {
   const evenB = (m & 1) == 0
   const r = bnFromI64(m)
   const s = bnFromI64(1)
@@ -763,19 +763,19 @@ function mulHi(a: i64, b: i64): i64 {
   return ah * bh + (hl >>> 32) + (lh >>> 32) + (t >>> 32)
 }
 
-// `shortestDigits` by Grisu3, or null where its interval arithmetic cannot prove the result.
-function grisuDigits(x: f64): DecDigits | null {
-  const bits = f64bits(x)
-  const be = ((bits >>> 52) & 2047) as! i32
-  const frac = bits & 4503599627370495
-  const f = if be == 0 { frac } else { frac + 4503599627370496 }
-  const e = if be == 0 { -1074 } else { be - 1075 }
+// The shortest digits of `m * 2^e`, `closer` where the float below it is half as far as the one
+// above.
+function shortestDigitsOf(m: i64, e: i32, closer: boolean): DecDigits {
+  return grisuDigits(m, e, closer) ?? exactDigits(m, e, closer)
+}
+
+// `shortestDigitsOf` by Grisu3, or null where its interval arithmetic cannot prove the result.
+function grisuDigits(f: i64, e: i32, closer: boolean): DecDigits | null {
   const ws = clz(f) as! i32
   const wf = f << (ws as i64)
   const we = e - ws
   // The boundaries, scaled to `w`'s exponent; the lower one is closer at a binade's bottom.
   const pf = ((f << 1) + 1) << ((ws - 1) as i64)
-  const closer = frac == 0 && be > 1
   const mf = if closer { ((f << 2) - 1) << ((ws - 2) as i64) } else { ((f << 1) - 1) << ((ws - 1) as i64) }
   const minExp = -60 - (we + 64)
   const kk = 0
@@ -978,7 +978,7 @@ function f64Into(x: f64, dst: u8[], p: i32): i32 {
   }
   const fast = fastInto(ax, bits < 0, dst, p)
   if fast >= 0 { return fast }
-  const dd = grisuDigits(ax) ?? shortestDigits(ax)
+  const dd = shortestDigits(ax)
   return layoutDec(dd, bits < 0, dst, p)
 }
 
@@ -1136,6 +1136,37 @@ function pow10f(e: i32): f64 {
   return p
 }
 
+// The magnitude `digs`, at most 19 digits, times 10^`exp10` as the nearest f64, or null where 64
+// bits cannot settle the rounding, or the result is far below the normal range.
+function scaledF64(digs: i32[], exp10: i32): f64 | null {
+  let w: i64 = 0
+  for d in digs { w = w * 10 + (d as i64) }
+  const idx = (exp10 + 348) / 8
+  if exp10 < -348 || idx >= GRISU_F.length { return null }
+  // 10^exp10 is an exact power below 10^8 times Grisu's cached one; each factor is kept as 64
+  // significant bits and a binary exponent.
+  const small = P10I[(exp10 + 348) % 8]
+  let f = w << clz(w)
+  let e = 0 - (clz(w) as! i32)
+  f = mulHi(f, small << clz(small))
+  e = e + 64 - ((clz(small) + clz(f)) as! i32)
+  f = mulHi(f << clz(f), GRISU_F[idx])
+  e = e + 64 + GRISU_E[idx] - (clz(f) as! i32)
+  f = f << clz(f)
+  // The bits below the f64's last one: 11, and more for a subnormal.
+  const top = e + 63
+  const drop = if top < -1022 { -1011 - top } else { 11 }
+  if drop > 62 || top > 1023 { return null }
+  const half = ONE64 << ((drop - 1) as i64)
+  const low = f & ((half << 1) - 1)
+  // The products and the cached power round to within 5 units of `f`'s last bit.
+  if low - half <= 5 && half - low <= 5 { return null }
+  const q = (f >>> (drop as i64)) + (if low > half { 1 } else { 0 })
+  // A carry out of `q` steps to the next binary exponent, up to Infinity.
+  if top < -1022 { return f64fromBits(q) }
+  return f64fromBits((((top + 1022) as i64) << 52) + q)
+}
+
 // The f64 nearest to the number `self` spells, or `null` when `self` is not one:
 // the grammar is JSON's plus `"Infinity"` and `"NaN"`, so `"+1"`, `"1."`,
 // `".5"`, `"0x10"`, whitespace and digit separators are refused. Out of range
@@ -1247,6 +1278,10 @@ export function parseF64(self: string): f64 | null {
     return withSign(v, neg)
   }
 
+  if digs.length <= 19 {
+    const v = scaledF64(digs, exp10)
+    if v != null { return withSign(v, neg) }
+  }
   // The exact path: value = num / den, both integers, no rounding yet.
   const num = bnFromDigits(digs)
   const den = bnFromI64(1)
