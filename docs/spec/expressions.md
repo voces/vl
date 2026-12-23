@@ -571,8 +571,10 @@ function's caller.
 | `x as? T` | `T \| null` | gives `null` |
 | `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
 
-Where the cast converts a number, `<why>` is `not a whole number` for a fraction or NaN, and
-`out of range` for any other value `T` does not hold. Where it selects a union's member
+Where the cast converts a number, `<why>` is that number and its fault: `1.5 is not a whole number`
+for a fraction or NaN, and `300 is out of range` for any other value `T` does not hold. An integer
+is written in full, an `f64` to 12 significant digits and an `f32` to 7, so a value that close to a
+whole number reads as one. Where it selects a union's member
 ([E8.6](#e8-6)) or tests for a literal type, `<why>` is `not of that type`. A cast of a type
 parameter follows the type it has in that call, and `not of that type` is the answer for a type
 that is no number.

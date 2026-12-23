@@ -40,7 +40,8 @@ baseline tier for its whole life.
   loop immediately encloses. Its copy with no counter keeps each such loop that holds no loop in
   place, and a driver stands in place of each other one, calling the counted copy's chunk for the
   same loop with what that chunk carries, so a nest of k loops makes k chunks. The step runs once and does not
-  apply to its own output. A loop stays in place, with every loop it holds, when it lies inside a
+  apply to its own output. A loop stays in place, with every loop it holds, when its
+  function ends in the call of `__trap_flush__` (its caller traps next), when it lies inside a
   `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
   function holds a legacy `try`, when a slot type has no default (an exact reference), when it
   would carry more values than V8 allows, or when its block type does not decode.

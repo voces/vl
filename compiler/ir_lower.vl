@@ -2839,8 +2839,9 @@ function rawEff(n: SRawOp, pending: i32[], at: i32) {
 // cast to a number whose operand's type is the instance's.
 function asFailOther(at: i32): i32 {
   if !asExprHoleNumSad(at) { return 0 }
-  if asFailPlace(at) < 0 { return -1 }
+  if asFailPlace(at, 0) < 0 { return -1 }
   fbI32Const(textRow(asFailWhys, AS_FAIL_OTHER))
+  fbI64Const(0, 0)
   fbCall(gHelpAsFail)
   return 0
 }
@@ -3566,7 +3567,7 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   fbI32Eqz()
   fbIf(64)
   if c.asMode == "trap" {
-    if numCastFail(r.ncAt, slot, from, whole) < 0 { return -1 }
+    if numCastFail(r.ncAt, slot, from, whole, cut != null) < 0 { return -1 }
     // A whole float out of the target's own range traps at the conversion, which names the range.
     if !whole || dom == "u8" { fbUnreachable() }
   } else {
@@ -3579,9 +3580,9 @@ function numCastExact(r: RNumCast, c: AsExpr, from: i32, to: i32): i32 {
   return numConvTail(from, to)
 }
 
-// `as!` cast `at`'s failure report, all but its cause: the caller pushes a row of `asFailWhys`,
-// calls `__as_fail__`, then traps.
-function asFailPlace(at: i32): i32 {
+// `as!` cast `at`'s failure report, all but its cause and number: the caller pushes a row of
+// `asFailWhys` and the number held as `kind` says (`printNumber`), calls `__as_fail__`, then traps.
+function asFailPlace(at: i32, kind: i32): i32 {
   if gHelpAsFail < 0 || gImports < 4 {
     return emitFail("emitProgram: `as!` with no `__as_fail__` reserved")
   }
@@ -3590,7 +3591,7 @@ function asFailPlace(at: i32): i32 {
   const t = nodeLastTok(at)
   fbI32Const(textRow(asFailFiles, srcmapPlaceOfTok(t)))
   fbI32Const(if t < 0 { 0 } else { tokLine(t) })
-  fbI32Const(if t < 0 { row } else { ((tokCol(t) + 1) << 3) | row })
+  fbI32Const((if t < 0 { 0 } else { (tokCol(t) + 1) << 5 }) | kind << 3 | row)
   return 0
 }
 
@@ -3601,19 +3602,30 @@ function textRow(rows: string[], text: string): i32 {
   return if k < 0 { rows.length - 1 } else { k }
 }
 
-// The cause of failed cast `at` of the kind-`from` number in `slot`: an integer is out of range,
-// a float too where it is whole. `whole` says only a NaN is not.
-function numCastFail(at: i32, slot: i32, from: i32, whole: boolean): i32 {
-  if asFailPlace(at) < 0 { return -1 }
+// The report of failed cast `at` of the kind-`from` number in `slot`, under `cut` truncated: an
+// integer is out of range, a float too where it is whole. `whole` says only a NaN is not.
+function numCastFail(
+  at: i32,
+  slot: i32,
+  from: i32,
+  whole: boolean,
+  cut: boolean,
+): i32 {
+  if asFailPlace(at, from - 3) < 0 { return -1 }
+  const trunc = if from == 5 { F32_TRUNC } else { F64_TRUNC }
   fbI32Const(textRow(asFailWhys, AS_FAIL_RANGE))
   if from != 3 {
     fbI32Const(textRow(asFailWhys, AS_FAIL_FRACTION))
     fbLocalGet(slot)
-    if !whole { fbI32Bin(if from == 5 { F32_TRUNC } else { F64_TRUNC }) }
+    if !whole { fbI32Bin(trunc) }
     fbLocalGet(slot)
     fbI32Bin(lexOpcode("==", if from == 5 { "f32" } else { "f64" }))
     fbSelect()
   }
+  fbLocalGet(slot)
+  if cut { fbI32Bin(trunc) }
+  if from == 5 { fbI32Bin(0xbb) } // f64.promote_f32
+  if from != 3 { fbI64ReinterpretF64() }
   fbCall(gHelpAsFail)
   return 0
 }

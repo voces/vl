@@ -569,7 +569,7 @@ print(f(4, 0)) // traps: integer divide by zero
 ```vl
 const x: i64 = 5000000000
 print(1) // prints 1
-print(x as! i32) // traps: as! i32 at main.vl:3:13: out of range
+print(x as! i32) // traps: as! i32 at main.vl:3:13: 5000000000 is out of range
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a

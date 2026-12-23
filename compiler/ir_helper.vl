@@ -232,6 +232,8 @@ import {
   uVarTyIx,
   variantHeap,
 } from "./emit_state"
+import { strListHas, strListIndexOf } from "./listutil"
+import { AS_FAIL_FRACTION, AS_FAIL_OTHER, AS_FAIL_RANGE } from "./srcmap"
 import { mValKeyBackOf } from "./ir_val_key"
 import { elabFnSetIsPassing } from "./emit_elab"
 import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
@@ -1277,29 +1279,197 @@ function printDecimal(x: Opnd, p: OVar) {
   loop(1, close())
 }
 
-// `__as_fail__(file, line, colRow, why)`: prints "as! <domain> at <file>:<line>:<col>: <why>" and
-// returns; each site traps after it, so a reason costs a site one call. `file` and `why` index
-// `asFailFiles` and `asFailWhys`, this body's only per-program parts.
+function ten(): Opnd { return oiOf(I64(), 10) }
+
+// Splits float `x` for `printNumber`: `v` its digits as a whole number, its first digit at power
+// `pw`, and `pos` the digits ahead of the point. Twelve digits, seven under `single`. Leaves the
+// block labelled `end` with NaN or an infinity printed. `x` is not 0, which every cast holds.
+function floatDigits(
+  v: OVar,
+  pw: OVar,
+  pos: OVar,
+  single: OVar,
+  x: OVar,
+  lim: OVar,
+  end: i32,
+) {
+  set(x, instr(F64(), 0xbf, [v]))
+  const nan = test("ne", x, x)
+  open()
+  printText("NaN")
+  hb[hb.length - 1].push(br(end))
+  when(nan, close())
+  const neg = test("lt", x, f64(0.0))
+  open()
+  printText("-")
+  set(x, instr(F64(), 0x9a, [x]))
+  when(neg, close())
+  const inf = test("eq", x, f64(1.0 / 0.0))
+  open()
+  printText("Infinity")
+  hb[hb.length - 1].push(br(end))
+  when(inf, close())
+  set(pw, oiOf(I64(), 100000000000))
+  set(pos, i32(12))
+  const short = test("eq", single, i32(2))
+  open()
+  set(pw, oiOf(I64(), 1000000))
+  set(pos, i32(7))
+  when(short, close())
+  set(lim, op(F64(), "mul", instr(F64(), 0xb9, [pw]), f64(10.0)))
+  open()
+  exitIf(test("lt", x, lim), 2)
+  set(x, op(F64(), "div", x, f64(10.0)))
+  set(pos, add(pos, i32(1)))
+  loopIn(2, close())
+  open()
+  exitIf(test("ge", op(F64(), "mul", x, f64(10.0)), lim), 4)
+  set(x, op(F64(), "mul", x, f64(10.0)))
+  set(pos, sub(pos, i32(1)))
+  loopIn(4, close())
+  set(v, instr(I64(), 0xb0, [op(F64(), "add", x, f64(0.5))]))
+  const carry = test("eq", v, op(I64(), "mul", pw, ten()))
+  open()
+  set(v, pw)
+  set(pos, add(pos, i32(1)))
+  when(carry, close())
+}
+
+// Prints number `v` as `print` lays it out: an integer where `kind` is 0, else the bits of an f64,
+// rounded to twelve digits, or to seven where `kind` is 2, an f32 widened. `floats` says whether
+// the program can hand it a float. Its locals start at slot `at`.
+function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
+  const pw = local(I64(), at)
+  const pos = local(I32(), at + 1)
+  const i = local(I32(), at + 2)
+  const e = local(I32(), at + 3)
+  open()
+  set(pw, oiOf(I64(), 1))
+  set(pos, i32(1))
+  set(i, i32(0))
+  set(e, i32(0))
+  const isInt = eqz(kind)
+  open()
+  const neg = test("lt", v, oiOf(I64(), 0))
+  open()
+  printText("-")
+  set(v, op(I64(), "sub", oiOf(I64(), 0), v))
+  when(neg, close())
+  open()
+  exitIf(instr(BOOL(), 0x54, [instr(I64(), 0x80, [v, pw]), ten()]), 6)
+  set(pw, op(I64(), "mul", pw, ten()))
+  set(pos, add(pos, i32(1)))
+  loopIn(6, close())
+  if floats {
+    const ints = close()
+    open()
+    floatDigits(
+      v,
+      pw,
+      pos,
+      kind,
+      local(F64(), at + 4),
+      local(F64(), at + 5),
+      10,
+    )
+    const far = instr(
+      BOOL(),
+      0x72,
+      [test("gt", pos, i32(21)), test("lt", pos, i32(-5))],
+    )
+    open()
+    set(e, sub(pos, i32(1)))
+    set(pos, i32(1))
+    when(far, close())
+    const small = test("lt", pos, i32(1))
+    open()
+    set(i, sub(pos, i32(1)))
+    when(small, close())
+    put(sIf(isInt, ints, close(), -1, true))
+  } else {
+    when(isInt, close())
+  }
+  open()
+  exitIf(
+    instr(BOOL(), 0x71, [instr(BOOL(), 0x50, [v]), instr(BOOL(), 0x4e, [i, pos])]),
+    8,
+  )
+  const point = test("eq", i, pos)
+  open()
+  printText(".")
+  when(point, close())
+  const pad = instr(
+    BOOL(),
+    0x72,
+    [test("lt", i, i32(0)), instr(BOOL(), 0x50, [pw])],
+  )
+  open()
+  printText("0")
+  const zero = close()
+  open()
+  eff(
+    "call",
+    -1,
+    [add(instr(I32(), 0xa7, [instr(I64(), 0x80, [v, pw])]), i32(48))],
+    2,
+  )
+  set(v, instr(I64(), 0x82, [v, pw]))
+  set(pw, instr(I64(), 0x80, [pw, ten()]))
+  put(sIf(pad, zero, close(), -1, true))
+  set(i, add(i, i32(1)))
+  loopIn(8, close())
+  if floats {
+    const sci = truthy(e)
+    open()
+    printText("e")
+    const down = test("lt", e, i32(0))
+    open()
+    printText("-")
+    set(e, sub(i32(0), e))
+    const minus = close()
+    open()
+    printText("+")
+    put(sIf(down, minus, close(), -1, true))
+    printDecimal(e, p)
+    when(sci, close())
+  }
+  put({ bkLabel: 10, bkBody: close(), bkOut: -1 })
+}
+
+// `__as_fail__(file, line, colRow, why, v)`: prints "as! <domain> at <file>:<line>:<col>: ", the
+// number `v` that did not fit and why; each site traps after it, so a reason costs a site one
+// call. `file` and `why` index `asFailFiles` and `asFailWhys`; `printNumber` says how `v` is held.
 export function irAsFailFnCode(out: u8[]): i32 {
   begin(repNodeOfTy(TY_NEVER))
   const file = param(I32())
   const line = param(I32())
   const colRow = param(I32())
   const why = param(I32())
-  const p = local(I32(), 4)
+  const v = param(I64())
+  const p = local(I32(), 5)
+  const kind = local(I32(), 6)
   printText("as! ")
   set(p, op(I32(), "and", colRow, i32(7)))
   printPick(p, AS_FAIL_DOMS)
+  set(kind, op(I32(), "and", shru(colRow, 3), i32(3)))
   const placed = truthy(line)
   open()
   printText(" at ")
   printPick(file, asFailFiles)
   printDecimal(line, p)
   printText(":")
-  if colRow is OVar { set(colRow, shru(colRow, 3)) }
+  if colRow is OVar { set(colRow, shru(colRow, 5)) }
   printDecimal(colRow, p)
   when(placed, close())
   printText(": ")
+  // A program whose casts only miss a type holds no number to print.
+  if strListHas(asFailWhys, AS_FAIL_RANGE) {
+    const num = test("ne", why, i32(strListIndexOf(asFailWhys, AS_FAIL_OTHER)))
+    open()
+    printNumber(v, kind, strListHas(asFailWhys, AS_FAIL_FRACTION), p, 7)
+    printText(" is ")
+    when(num, close())
+  }
   printPick(why, asFailWhys)
   eff("call", -1, [], gTrapFlushIdx)
   return finish("__as_fail__", out)
