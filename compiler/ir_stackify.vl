@@ -8,6 +8,7 @@
 
 import {
   IrFn,
+  IrNode,
   OImm,
   OVar,
   Opnd,
@@ -163,38 +164,40 @@ function skWrites(r: Rhs): Opnd[] {
   return out
 }
 
-// Whether the lowering of `r` takes operands staged on the stack where they wait, with nothing
-// written before or between them. A kind not named here costs a local, never an order fault.
+// The kinds whose lowering takes operands staged on the stack where they wait, with nothing written
+// before or between them.
+type SkTight =
+  RCallHost
+  | RCallRefHead
+  | RCast
+  | RCopy
+  | RDeliver
+  | RGetField
+  | RListLen
+  | RListPush
+  | RListPushMany
+  | RMapSet
+  | RMemAccess
+  | RNulTest
+  | RNumIntr
+  | RNumUnionBin
+  | ROptRead
+  | RPrint
+  | RRecover
+  | RSimd
+  | RStage
+  | RTest
+
+// Whether `r` is of a kind in `SkTight`, or of one that is as tight in this form. A kind not named
+// here costs a local, never an order fault.
 function skTight(r: Rhs): boolean {
-  return match r {
-    RPrimOp => r.poOp != "neg"
-    RCall => !r.caEnv
-    RCallRef => r.crHead
-    RMakeRec => r.mrSrc.length == 0 && !r.mrSet
-    RMakeList => !r.mlIter && r.mlElems.length <= SK_LIST_TIGHT
-    RNumCast => irRhsOpnds(r).length == 1
-    RCallHost |
-      RCallRefHead |
-      RCast |
-      RCopy |
-      RDeliver |
-      RGetField |
-      RListLen |
-      RListPush |
-      RListPushMany |
-      RMapSet |
-      RMemAccess |
-      RNulTest |
-      RNumIntr |
-      RNumUnionBin |
-      ROptRead |
-      RPrint |
-      RRecover |
-      RSimd |
-      RStage |
-      RTest => true
-    _ => false
-  }
+  if r is SkTight { return true }
+  if r is RPrimOp { return r.poOp != "neg" }
+  if r is RCall { return !r.caEnv }
+  if r is RCallRef { return r.crHead }
+  if r is RMakeRec { return r.mrSrc.length == 0 && !r.mrSet }
+  if r is RMakeList { return !r.mlIter && r.mlElems.length <= SK_LIST_TIGHT }
+  return r is RNumCast && irRhsOpnds(r).length == 1
 }
 
 // The most elements a list literal is built from the stack with at every element kind.
@@ -349,6 +352,9 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
   const f = w.kwF
   if id < 0 || id >= f.irNodes.length { return 0 }
   const n = f.irNodes[id]
+  if n is SEffect { skFloorReads(w, n.efRhs) }
+  const ops = skTaken(n)
+  skTakeOrder(w, ops, pending)
   match n {
     SLet => {
       const v = n.lDst
@@ -378,102 +384,81 @@ function skNode(w: SkWalk, st: SkStack, id: i32, pending: i32[], armOut: i32) {
         && n.siThen.length == 0
         && n.siElse.length == 1
         && f.irNodes[n.siElse[0]] is SBr
-      const inline = n.siOut < 0
-        && skTrue(n.siCond)
-        && n.siElse.length == 0
-        && !n.siElseKw
+      const inline = skInline(n)
       // A helper's `if c { br L }` is a `br_if` on the condition alone.
       const brIf = f.irHelper
         && n.siOut < 0
         && n.siThen.length == 1
         && f.irNodes[n.siThen[0]] is SBr
         && n.siElse.length == 0
-      if !inline { skTakeOrder(w, [n.siCond], pending) }
-      const roots = if exitBr || inline || brIf { SK_NONE } else { skStage(w, id, [n.siCond], pending) }
-      skConsume(w, if inline { [] } else { [n.siCond] }, pending)
+      const roots = if exitBr || inline || brIf { SK_NONE } else { skStage(w, id, ops, pending) }
+      skConsume(w, ops, pending)
       skAfter(st, pending, roots, n.siOut)
       skBodies(w, st, id, n.siOut)
     }
     SArmSite => {
-      skTakeOrder(w, n.saOps, pending)
-      const roots = skStage(w, id, n.saOps, pending)
-      skConsume(w, n.saOps, pending)
+      const roots = skStage(w, id, ops, pending)
+      skConsume(w, ops, pending)
       skAfter(st, pending, roots, n.saOut)
       for a in n.saArms { skPushBody(st, a, n.saOut) }
     }
     SIntSwitch => {
-      const on = [n.isOn]
-      skTakeOrder(w, on, pending)
-      const roots = skStage(w, id, on, pending)
-      skConsume(w, on, pending)
+      const roots = skStage(w, id, ops, pending)
+      skConsume(w, ops, pending)
       skAfter(st, pending, roots, n.isOut)
       skPushBody(st, n.isElse, n.isOut)
       for a in n.isArms { skPushBody(st, a, n.isOut) }
     }
     SEffect => {
       const r = n.efRhs
-      skFloorReads(w, r)
-      const reads = skWrites(r)
-      skTakeOrder(w, reads, pending)
       const cs: Opnd[] = if r is RTagStash { [r.tgsV] } else if r is RStashSet { [r.ssV] } else { SK_NO_OPS }
-      skStore(w, id, cs, reads, pending)
+      skStore(w, id, cs, ops, pending)
     }
     SAssign => {
-      const src = [n.asSrc]
-      skTakeOrder(w, src, pending)
-      const cs = if armOut >= 0 && n.asDst == armOut { SK_NO_OPS } else { src }
-      skStore(w, id, cs, src, pending)
+      const cs = if armOut >= 0 && n.asDst == armOut { SK_NO_OPS } else { ops }
+      skStore(w, id, cs, ops, pending)
     }
-    SGlobalSet => {
-      const src = [n.gsSrc]
-      skTakeOrder(w, src, pending)
-      skStore(w, id, src, src, pending)
-    }
-    SSetField => {
-      const ops = [n.sfV, n.sfSrc]
-      skTakeOrder(w, ops, pending)
-      skStore(w, id, ops, ops, pending)
-    }
-    SListSet => {
-      const ops = [n.lsV, n.lsIx, n.lsSrc]
-      skTakeOrder(w, ops, pending)
+    SGlobalSet | SSetField | SListSet => {
       skStore(w, id, ops, ops, pending)
     }
     // A bounds check writes nothing; the values pending before it wait for the next node.
     SBoundsCheck => {}
-    SBr => {
-      const ops = [n.brVal]
-      skTakeOrder(w, ops, pending)
+    SBr | SDrop | SRawOp | SReturn => {
       skConsume(w, ops, pending)
     }
-    SDrop => {
-      const ops = [n.dpV]
-      skTakeOrder(w, ops, pending)
+    SArmWrite | SForIn | SBlock | SLoop | STrap => {
       skConsume(w, ops, pending)
-    }
-    SRawOp => {
-      skTakeOrder(w, n.srArgs, pending)
-      skConsume(w, n.srArgs, pending)
-    }
-    SReturn => {
-      const ops = [n.rtV]
-      skTakeOrder(w, ops, pending)
-      skConsume(w, ops, pending)
-    }
-    SArmWrite => {
-      skConsume(w, [n.awV], pending)
-      skBodies(w, st, id, -1)
-    }
-    SForIn => {
-      skConsume(w, [n.xfList], pending)
-      skBodies(w, st, id, -1)
-    }
-    SBlock | SLoop | STrap => {
-      skConsume(w, [], pending)
       skBodies(w, st, id, -1)
     }
   }
   return 0
+}
+
+// The values statement `n` takes, in the order its lowering writes them. A `let` takes its own when
+// its value is written there (`skNode`).
+function skTaken(n: IrNode): Opnd[] {
+  return match n {
+    SIf => if skInline(n) { SK_NO_OPS } else { [n.siCond] }
+    SArmSite => n.saOps
+    SIntSwitch => [n.isOn]
+    SEffect => skWrites(n.efRhs)
+    SAssign => [n.asSrc]
+    SGlobalSet => [n.gsSrc]
+    SSetField => [n.sfV, n.sfSrc]
+    SListSet => [n.lsV, n.lsIx, n.lsSrc]
+    SBr => [n.brVal]
+    SDrop => [n.dpV]
+    SRawOp => n.srArgs
+    SReturn => [n.rtV]
+    SArmWrite => [n.awV]
+    SForIn => [n.xfList]
+    SLet | SBoundsCheck | SBlock | SLoop | STrap => SK_NO_OPS
+  }
+}
+
+// Whether `n` is an else-less literal-true test, whose arm runs inline.
+function skInline(n: SIf): boolean {
+  return n.siOut < 0 && skTrue(n.siCond) && n.siElse.length == 0 && !n.siElseKw
 }
 
 // An after-effects value writes each effect not staged itself above a floor of its own, so
