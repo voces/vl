@@ -227,11 +227,21 @@ function clWritesRow(fe: i32) {
 // before `cloLiftScan` runs: the answer reads the syntax tree, in frames no later pass clones.
 
 let cuName = ""
-let cuTy = -1
-let cuOk = true
-let cuCur = -1
 let cuFns: i32[] = []
 let cuCallees: string[] = []
+
+// What one walk of a frame's body finds, by name (`cuIndex`): the functions nested directly in the
+// frame that name it, whether a deeper use or a nested binding of it refuses it, the types its
+// assignments yield, and the calls through it.
+type CuUses = {
+  cxFns: {[string]: i32[]},
+  cxBad: {[string]: boolean},
+  cxSetTys: {[string]: i32[]},
+  cxCalls: {[string]: i32[]},
+}
+
+// The declarations each function's body reads, by its slot; built once per `cloUnboxPick`.
+let cuReadBy: {[i32]: {[i32]: boolean}} = Map()
 
 // The names among `cands` (bindings of frame `fe` a closure must share, typed `candTys`) that
 // can stay plain locals. Records the capturers `cloLiftScan` must lift and what each assigns.
@@ -242,26 +252,34 @@ export function cloUnboxPick(
 ): string[] {
   const out: string[] = []
   clIndexReset()
+  cuReadBy = Map()
   if !fnNestUsed || cands.length == 0 || !cuChainOk(fe) { return out }
   const host = nodeAt(fnStmts[fe])
   if !(host is FuncDecl) { return out }
+  const uses: CuUses = {
+    cxFns: Map(),
+    cxBad: Map(),
+    cxSetTys: Map(),
+    cxCalls: Map(),
+  }
+  cuIndex(host.fnBody, 0, -1, uses)
   let ci = 0
   while ci < cands.length {
-    cuTy = candTys[ci]
-    if cuPickOne(fe, host.fnBody, cands[ci]) { out.push(cands[ci]) }
+    if cuPickOne(fe, uses, cands[ci], candTys[ci]) { out.push(cands[ci]) }
     ci = ci + 1
   }
   return out
 }
 
-// Whether binding `nm` of frame `fe`, whose body is `body`, can stay a plain local.
-function cuPickOne(fe: i32, body: i32, nm: string): boolean {
+// Whether binding `nm` of frame `fe`, typed `ty`, can stay a plain local. An assignment whose value
+// is typed apart from the binding refuses it: a cell yields the value, a local re-reads it.
+function cuPickOne(fe: i32, uses: CuUses, nm: string, ty: i32): boolean {
   cuName = nm
-  cuOk = true
-  cuCur = -1
-  cuFns = []
-  cuScan(body, 0)
-  if !cuOk || cuFns.length == 0 { return false }
+  cuFns = uses.cxFns[nm] ?? []
+  if (uses.cxBad[nm] ?? false) || cuFns.length == 0 { return false }
+  for t in uses.cxSetTys[nm] ?? [] {
+    if !tySameSealed(t, ty) { return false }
+  }
   cuCallees = []
   let fi = 0
   while fi < cuFns.length {
@@ -272,8 +290,17 @@ function cuPickOne(fe: i32, body: i32, nm: string): boolean {
     cuCallees.push(clName)
     fi = fi + 1
   }
-  cuArgsScan(body)
-  if !cuOk { return false }
+  // A capturer reads the value before its arguments run, and a cell is read after them.
+  for c in cuCallees {
+    for cx in uses.cxCalls[c] ?? [] {
+      const n = nodeAt(cx)
+      if n is Call {
+        for a in n.callArgs {
+          if cuArgDirty(a) { return false }
+        }
+      }
+    }
+  }
   fi = 0
   while fi < cuFns.length {
     cloUnboxNeed.push(cuFns[fi])
@@ -329,87 +356,59 @@ function cuNamed(fe: i32): boolean {
   if at < 0 && !(sn is FuncDecl && sn.fnName != "" && lfBlockOf(fe) >= 0) {
     return true
   }
-  return cuReads(hn.fnBody, d)
+  let reads = cuReadBy[host]
+  if reads == null {
+    reads = Map()
+    cuReadBy[host] = reads
+    cuReads(hn.fnBody, reads)
+  }
+  return reads[d] ?? false
 }
 
-// Whether a read under `ix` resolves to declaration `d`.
-function cuReads(ix: i32, d: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  if nodeAt(ix) is Ident && identDeclOf(ix) == d { return true }
-  for k in nodeChildren(ix) {
-    if cuReads(k, d) { return true }
-  }
-  return false
-}
-
-// Collects in `cuFns` the functions nested directly in the frame that name `cuName`. A use
-// further in, any binding of the name inside a nested function, or an assignment whose value
-// is typed apart from the binding (a cell yields the value, a local re-reads it) refuses.
-function cuScan(ix: i32, depth: i32) {
-  if !cuOk || ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if cuIsAssign(n) && !tySameSealed(nodeTyIxOf(ix), cuTy) { cuOk = false }
-  if n is Ident {
-    if n.identName == cuName {
-      if depth == 1 {
-        if cuFns.length == 0 || cuFns[cuFns.length - 1] != cuCur {
-          cuFns.push(cuCur)
-        }
-      }
-      if depth > 1 { cuOk = false }
-    }
-    return 0
-  }
-  if depth > 0 {
-    if n is LetDecl {
-      if n.letName == cuName { cuOk = false }
-    }
-    if n is Param {
-      if n.parName == cuName { cuOk = false }
-    }
-    if n is ForRange {
-      if n.frVar == cuName { cuOk = false }
-    }
-    if n is ForIn {
-      if n.fiVar == cuName || n.fiVar2 == cuName { cuOk = false }
-    }
-  }
-  let inner = depth
-  if n is FuncDecl {
-    if depth > 0 && n.fnName == cuName { cuOk = false }
-    inner = depth + 1
-    if depth == 0 { cuCur = ix }
-  }
-  const kids = nodeChildren(ix)
-  let k = 0
-  while k < kids.length {
-    cuScan(kids[k], inner)
-    k = k + 1
-  }
+// Adds the declaration each read under `ix` resolves to.
+function cuReads(ix: i32, out: {[i32]: boolean}) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  if nodeAt(ix) is Ident { out[identDeclOf(ix)] = true }
+  for k in nodeChildren(ix) { cuReads(k, out) }
   return 0
 }
 
-// Refuses when an argument of a call to a capturer could change `cuName`: a call to a
-// capturer, an assignment to the name, or a spread. A capturer reads the value before its
-// arguments run, and a cell is read after them.
-function cuArgsScan(ix: i32) {
-  if !cuOk || ix < 0 || ix >= P.nodes.length { return 0 }
+function cuNote(by: {[string]: i32[]}, nm: string, x: i32) {
+  const l = by[nm] ?? []
+  if l.length == 0 || l[l.length - 1] != x { l.push(x) }
+  by[nm] = l
+  return 0
+}
+
+// Fills `u` from the tree at `ix`, `depth` functions inside the frame, in its function `cur`.
+function cuIndex(ix: i32, depth: i32, cur: i32, u: CuUses) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
-  if n is Call {
-    if cuIsCapturerCall(n) {
-      let ai = 0
-      while ai < n.callArgs.length {
-        if cuArgDirty(n.callArgs[ai]) { cuOk = false }
-        ai = ai + 1
-      }
+  const set = cuAssignee(n)
+  if set != "" { cuNote(u.cxSetTys, set, nodeTyIxOf(ix)) }
+  if n is Ident {
+    if depth == 1 { cuNote(u.cxFns, n.identName, cur) }
+    if depth > 1 { u.cxBad[n.identName] = true }
+    return 0
+  }
+  if n is Call && n.callFn >= 0 {
+    const callee = nodeAt(n.callFn)
+    if callee is Ident { cuNote(u.cxCalls, callee.identName, ix) }
+  }
+  if depth > 0 {
+    if n is LetDecl { u.cxBad[n.letName] = true }
+    if n is Param { u.cxBad[n.parName] = true }
+    if n is ForRange { u.cxBad[n.frVar] = true }
+    if n is ForIn {
+      u.cxBad[n.fiVar] = true
+      u.cxBad[n.fiVar2] = true
     }
+    if n is FuncDecl { u.cxBad[n.fnName] = true }
   }
-  const kids = nodeChildren(ix)
-  let k = 0
-  while k < kids.length {
-    cuArgsScan(kids[k])
-    k = k + 1
-  }
+  const fn = n is FuncDecl
+  const inner = if fn { depth + 1 } else { depth }
+  const at = if fn && depth == 0 { ix } else { cur }
+  for k in nodeChildren(ix) { cuIndex(k, inner, at, u) }
   return 0
 }
 
@@ -457,14 +456,15 @@ function cuAssigns(ix: i32): boolean {
   return false
 }
 
-function cuIsAssign(n: Node): boolean {
-  if n is BinExpr {
-    if n.binOp == "=" {
-      const l = nodeAt(unwrapParen(n.binLeft))
-      if l is Ident { return l.identName == cuName }
-    }
+function cuIsAssign(n: Node): boolean { return cuAssignee(n) == cuName }
+
+// The name `n` assigns, or "".
+function cuAssignee(n: Node): string {
+  if n is BinExpr && n.binOp == "=" {
+    const l = nodeAt(unwrapParen(n.binLeft))
+    if l is Ident { return l.identName }
   }
-  return false
+  return ""
 }
 
 // Notes the lambda `const`s frame `pp`'s own code declares. A nested function is neither
