@@ -25,6 +25,10 @@ A read the binder resolved to a declaration that is neither a function nor top-l
 dead too, since the walk starts only from roots. `reachFirstLive` drops the dead statements from
 the list the emitter collects from, so the global section, the start function and its per-module
 init windows never see them.
+The emitter narrows the program's root to that list in place, so the root keeps its arena index: a
+node past it was minted since the parse, which is how `compiler/emit_local_scope.vl:lfFnAt` places a
+read. `compiler/driver.vl:modCompile` empties each module's own `Program` once the merged program and the
+lazy check's starting set have read it.
 
 **A global joins the reach as a function does.** A `let` or `const` is filed by name, not rooted,
 when `compiler/global_reach.vl:rfDeclName` files it: its initialiser is pure (`rfPureInit`: a literal, or a list,
@@ -42,7 +46,8 @@ read of its name keeps it, a stem collision with an unmerged spelling included, 
   `compiler/global_reach.vl:rfDeclName` and `rfPureInit` (which globals join it).
 - **Readers:** `compiler/emit_reach_first.vl:reachFirstLive` (the kept top level, which
   `compiler/emit_collect.vl:collectFns` collects from), `reachFirstDeadAt` (an arena scan's
-  dead-code filter, which each scan opts into on its own).
+  dead-code filter, which each scan opts into on its own; `compiler/fnrep_call_keys.vl:exprNamesFn`
+  asks it whether a name is a dropped function's).
 - **Read:** `compiler/check_callee.vl:opSiteDecls`, the checker's binding of an operator site.
 - **Co-producer:** the union and record row registration (`compiler/emit_collect.vl:registerReachRows`,
   over every arena node, and `compiler/emit_collect.vl:collectUnionAndHeldRows`), which counts
@@ -71,11 +76,14 @@ read of its name keeps it, a stem collision with an unmerged spelling included, 
 
 A program paying at start for a table no reached code reads, a dependency's tables included; a
 dropped global's initialiser keeping a function alive; a global built twice or not at all where
-reached code reads it.
+reached code reads it; a copied read taken for a source read because the reach dropped a function; a
+rewrite landing in a module's own `Program`, which the program is not built from.
 
 ## Status
 
 Partial. Built for functions and for pure globals at scalar and list-of-scalar types, at the top
 level only.
+The two roots the check splits a graph into (`compiler/check_program.vl:ckRootsSplit`) still list
+their statements at emit, until the check's split is dropped once the check ends.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: global-reach$" tests/cases/known`.
