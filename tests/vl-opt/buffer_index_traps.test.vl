@@ -1,0 +1,94 @@
+// Every `std:buffer` view accessor and its `*At` twin traps on an index outside `[0, length)`,
+// and a twin on a negative length, plain and at `-O`, on both engines (std.md STD3.3).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, scratchDir, vl, writeIn } from "../vl/support/harness"
+
+type Width = { name: string, view: string, base: string }
+
+const WIDTHS: Width[] = [
+  { name: "F32", view: "f32view", base: "f32base" },
+  { name: "I32", view: "i32view", base: "i32base" },
+  { name: "U8", view: "u8view", base: "u8base" },
+  { name: "U16", view: "u16view", base: "u16base" },
+]
+
+// One program per width: the first argument picks the accessor, the second the length and the
+// third the index. It writes element 0 of a 4-element view, prints it, then makes the access.
+function source(w: Width): string {
+  return "import { programArgs } from \"std:args\"\n"
+    + "import { parseI32 } from \"std:fmt\"\n"
+    + "import { Buffer, \{w.view}, get\{w.name}, set\{w.name}, \{w.base}, "
+    + "get\{w.name}At, set\{w.name}At } from \"std:buffer\"\n"
+    + "const given = programArgs()\n"
+    + "const words = if given is string[] { given } else { [] }\n"
+    + "function num(k: i32): i32 { return parseI32(words[k]) ?? 99 }\n"
+    + "const b = Buffer(64)\n"
+    + "const v = b.\{w.view}(16, 4)\n"
+    + "v[0] = 7\n"
+    + "print(v[0])\n"
+    + "const op = words[0]\n"
+    + "const n = num(1)\n"
+    + "const i = num(2)\n"
+    + "if op == \"get\" { print(b.\{w.view}(16, n)[i]) }\n"
+    + "if op == \"set\" { b.\{w.view}(16, n)[i] = 9 }\n"
+    + "if op == \"getAt\" { print(get\{w.name}At(\{w.base}(v), n, i)) }\n"
+    + "if op == \"setAt\" { set\{w.name}At(\{w.base}(v), n, i, 9) }\n"
+    + "print(\"reached\")\n"
+}
+
+type Access = { n: i32, i: i32, traps: boolean }
+
+const ACCESSES: Access[] = [
+  { n: 4, i: 3, traps: false },
+  { n: 4, i: 4, traps: true },
+  { n: 4, i: -1, traps: true },
+  { n: 4, i: -2147483648, traps: true },
+  { n: 0, i: 0, traps: true },
+]
+
+// Only the `*At` accessors take a length from the caller; a view refuses a negative count.
+const NEGATIVE_LENGTHS: Access[] = [
+  { n: -1, i: 0, traps: true },
+  { n: -2147483648, i: 3, traps: true },
+]
+
+function check(wasm: string, engine: string, op: string, a: Access): string {
+  const r = vl(
+    ["run", "--engine=\{engine}", wasm, "--", op, "\{a.n}", "\{a.i}"],
+  )
+  const out = decodeUtf8Lossy(r.stdout)
+  const what = "\{op} on \{engine}, length \{a.n}, index \{a.i}: "
+  if !out.startsWith("7\n") {
+    return what + "no write before it, stdout: " + out
+  }
+  const reached = out.includes("reached")
+  if a.traps && (reached || r.code == 0) { return what + "did not trap" }
+  if !a.traps && (!reached || r.code != 0) {
+    return what + "stopped: " + decodeUtf8Lossy(r.stderr)
+  }
+  return ""
+}
+
+for w in WIDTHS {
+  for flag in ["", "-O"] {
+    it("a \{w.name} access outside [0, length) traps, build \{flag}", () => {
+      const dir = scratchDir("buffer-index-\{w.name}\{flag}")
+      const src = writeIn(dir, "p.vl", source(w))
+      const flags = if flag == "" { [] } else { [flag] }
+      const wasm = build(src, dir + "/p.wasm", flags)
+      const bad: string[] = []
+      for engine in ["wasmtime", "node"] {
+        for op in ["get", "set", "getAt", "setAt"] {
+          const accesses = if op.includes("At") { ACCESSES + NEGATIVE_LENGTHS } else { ACCESSES }
+          for a in accesses {
+            const why = check(wasm, engine, op, a)
+            if why != "" { bad.push(why) }
+          }
+        }
+      }
+      if bad.length > 0 { fail(bad.join("\n")) }
+    })
+  }
+}

@@ -85,16 +85,9 @@ mkdir -p "$WORK" || exit 1
 # `scale-buf` while still checking — i.e. the clean isolation of the check at the
 # unoptimized rung, where `view` is paying for the forwarding hop as well.
 #
-# `axpy-fencedhoist` is the ATTRIBUTION control, not a spelling anyone should
-# write: the same six per-access compares as `axpy-view`, written by hand over a
-# base and an extent hoisted into locals. It separates the check from the field
-# reload, which is the whole question §M4 turns on.
-#
-# `scale-seedtwice` is the control that NAMES the axis: `scale-view` with its
-# idempotent seed helper called twice. Same one view, same one column, same
-# kernel source — and 3.0x slower, because the reload is decided by whether
-# binaryen's inlining budget lets Heap2Local melt the descriptor, not by how many
-# views the module holds (§M4).
+# `axpy-fencedhoist` checks each access by hand over a base and an extent held in locals, and
+# `scale-seedtwice` calls the seed helper twice so the module does not collapse into its driver.
+# Both are controls, not spellings to copy.
 KERNELS="scale-view scale-accessor scale-buf scale-hoist scale-seedtwice
 reduce-view reduce-buf reduce-hoist
 axpy-view axpy-fencedhoist axpy-buf axpy-hoist

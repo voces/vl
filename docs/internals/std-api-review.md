@@ -54,7 +54,7 @@ field, a flat-row column); anything else is a method.**
 wraps an intrinsic in an export that adds a contract; every other std module is library code,
 written in plain VL, reaching an intrinsic only through those exports (`filled`, `zeroBytes`,
 `decodeUtf8Unchecked`); a block copy is a plain loop the compiler lowers. `__trap__` is exempt
-so precondition traps report the caller's line. `fmt` and `stats` reach numeric intrinsics from
+so precondition traps report the caller's line. `buffer`, `fmt` and `stats` reach numeric intrinsics from
 `vl:intrinsics` directly. `std-intrinsic-wrapper` (`compiler/lint.vl`) enforces this with no
 baseline.
 
