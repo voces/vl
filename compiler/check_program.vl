@@ -31,14 +31,19 @@ import {
   flushDeferredRetFloors,
   lamRetFreshRetype,
 } from "./check_inferred_return"
-import { lateLetSettle, nestedFnHoist } from "./check_fn_decl"
+import { nestedFnHoist } from "./check_fn_decl"
 import { settleOpenLetNames } from "./check_statements"
 import {
   defaultInferredRet,
   isThenFaceTy,
   settleOpenUnionRows,
 } from "./check_narrow_flow"
-import { cwCallRetsFn, cwEnclosingFnOf, cwIxCovers } from "./check_write_scan"
+import {
+  cwCallRetsFn,
+  cwEnclosingFnOf,
+  cwIxCovers,
+  cwNeverAssigned,
+} from "./check_write_scan"
 import { recDropAdopt } from "./check_rec_drop"
 import { constRangeTrips } from "./check_range_var"
 import {
@@ -97,6 +102,7 @@ import {
   annTsOf,
   arenaSetNode,
   brkValSeen,
+  callIsNever,
   clearAnnTs,
   clearUdTs,
   declNameTokOf,
@@ -5208,7 +5214,6 @@ function checkFinish(rootIx: i32): i32 {
   cexCheckWideLits()
   rcwRunPending()
   recRunPending()
-  lateLetSettle()
   checkInitOrder(rootIx)
   checkProgramEndGetters()
   voidRetRewrite()
@@ -6386,7 +6391,7 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   if callee is Ident {
     kind = esLocalKind(callee.identName)
     // Calling a binding that holds a function value reads it, as `gcIdent` notes a read.
-    if kind < 0 { esNoteBinding(r, identDeclOf(n.callFn), false) }
+    if kind < 0 { esNoteBinding(r, identDeclOf(n.callFn)) }
   }
   const local = kind >= 0
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
@@ -7022,11 +7027,12 @@ function ioBodyBefore(mv: IoMoves, d: i32, site: i32): boolean {
 
 // Moves declaration `d` of plan `pl` to just before statement `t` (S3.6): its initialiser has no
 // effect, what it reads is initialised there, moving it first where need be, and no statement
-// between writes `d` or changes what it reads (`ioChanges`). Otherwise records why not, and leaves the order.
+// between leaves the block (`ioMayLeave`), writes `d` or changes what it reads (`ioChanges`). Otherwise records why not, and leaves the order.
 function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
   if (pl.at[d] ?? -1) < (pl.at[t] ?? -1) { return true }
   if d == t { mv.why[d] = "its initializer reads it" }
-  if d == t || (mv.busy[d] ?? false) { return false }
+  // A failed move is final: no later move brings what it needs any earlier.
+  if d == t || (mv.busy[d] ?? false) || (mv.why[d] ?? "") != "" { return false }
   const r = esDeclRow(d)
   if r < 0 || r >= esRows.touchRd.length { return false }
   const why = ioEffectWhy(r)
@@ -7057,6 +7063,10 @@ function ioTryMove(mv: IoMoves, pl: IoPlan, d: i32, t: i32): boolean {
     const s = pl.ord[p]
     if ioWritesOf(s).has(d) {
       mv.why[d] = "it is written" + esAtLine(s) + ", before its declaration"
+      return false
+    }
+    if ioMayLeave(s) {
+      mv.why[d] = "the code" + esAtLine(s) + " may leave before its declaration"
       return false
     }
     for n in esRows.touchRd[r].keys() {
@@ -7101,16 +7111,14 @@ function ioEffectWhy(r: i32): string {
 // it, or, where the initializer looks `into` what `n` holds, writes that through another name.
 function ioChanges(s: i32, n: i32, into: boolean): string {
   const w = ioWritesOf(s)
-  const ld = nodeAt(n)
-  if w.has(n) {
-    return if into || ld is LetDecl && ld.letKw == "let" { "is written" } else { "" }
-  }
-  if !into || esScalarDecl(n) || !ioRunsAny(s) { return "" }
+  if w.has(n) { return if into || (w[n] ?? false) { "is written" } else { "" } }
+  if !ioRunsAny(s) { return "" }
   const r = esDeclRow(s)
   const may = "may be changed"
-  if w.has(ES_ANY_PLACE) || esRows.unknown[r] != "" || esRows.ext[r] {
-    return may
-  }
+  const unseen = esRows.unknown[r] != "" || esRows.ext[r]
+  if unseen && !cwNeverAssigned(n) { return may }
+  if !into || esScalarDecl(n) { return "" }
+  if unseen || w.has(ES_ANY_PLACE) { return may }
   if esOwnsContents(n) {
     for b in w.keys() {
       if !esScalarDecl(b) && !esOwnsContents(b) { return may }
@@ -7121,6 +7129,22 @@ function ioChanges(s: i32, n: i32, into: boolean): string {
     if !esScalarDecl(b) { return may }
   }
   return ""
+}
+
+// Whether running statement `s` may end the block it is in, so that what follows does not run, or
+// runs with a type the exit narrowed.
+function ioMayLeave(s: i32): boolean {
+  const todo: i32[] = [s]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    const n = if ix >= 0 { nodeAt(ix) } else { null }
+    if n != null && !(n is FuncDecl) {
+      if n is RetStmt || n is BreakStmt || n is ContinueStmt { return true }
+      if n is Call && callIsNever(ix) { return true }
+      for k in nodeChildren(ix) { todo.push(k) }
+    }
+  }
+  return false
 }
 
 // Whether statement `s` runs anything: not a function declaration or a `let` with no initializer.

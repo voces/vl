@@ -525,17 +525,20 @@ when all of these hold:
   not create, calls no host function (so does not print), and calls no function value;
 - every binding the initialiser needs is initialised at the new place, a binding moved by this
   rule included;
-- nothing between the two places changes what the initialiser reads: no statement there writes
-  the binding, writes or changes the contents of a `let` the initialiser names, or changes the
-  contents of a value it looks into.
+- no statement between the two places writes the declared binding, assigns a binding the
+  initialiser reads, or changes the contents of a value the initialiser looks into;
+- no statement between them may leave the block: a `return`, `break` or `continue`, or a call that
+  never returns.
 
 An initialiser *looks into* a value when it, or a function it calls, reads the value's fields,
 elements or length, or passes it to a function. Only binding the value, capturing it, or storing it
 in the literal the initialiser yields does not look into it.
 
 A change made through another name counts, unless each name is a binding never reassigned and
-declared with its own new collection or literal of only numbers, strings and booleans. So does a
-call of a function value, or of an `extern` that may call back.
+declared with its own new collection or literal of only numbers, strings and booleans.
+
+A call of a function value, or of an `extern` that may call back, counts as a change to every
+binding assigned anywhere and to the contents of every value.
 
 Inside a function body the same rule moves a local declaration that a local function reads
 ([S9.1](#s9-1)), within that body. Moved declarations run in the order their initialisers need,
@@ -581,11 +584,22 @@ const r = { k: 1, xs: xs }
 print(r.xs.length) // prints 2
 ```
 
+```vl
+function half(x: i32 | null) {
+  function f(): i32 { return n }
+  print(f()) // refused: `n` may be read before its initializer runs
+  if x == null { return }
+  const n = x / 2
+}
+half(8)
+```
+
 > Why: Initializers are reordered only where the text shows that it cannot change a value. Moving
 > only what the source order refuses keeps every accepted program's order its text, and accepts the
 > program its author evidently meant. An initialiser with no effect, whose inputs do not change in
 > between, gives the same value at either place, so a write to an input or to the binding itself
-> stays refused.
+> stays refused. An early exit may be what gives an input its type (`if x == null { return }`), so
+> a declaration below one stays there.
 
 ## <a id="s4"></a>S4. `if`
 

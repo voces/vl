@@ -200,6 +200,8 @@ import {
   inferRetLogSeed,
   inferRetLogTy,
   inferStack,
+  inferStackPut,
+  inferStackTake,
   inferTentative,
   inferTentativeTake,
   onInferStack,
@@ -337,6 +339,7 @@ import {
   tyAt,
   tyBearsNull,
   tyElemOf,
+  tyEq,
   tyHasHole,
   tyHasInferHole,
   tyMutBump,
@@ -744,6 +747,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   if lateSigIn.length > 0 && lateSigIn[lateSigIn.length - 1] == curFnDeclIx {
     if !inferring { return mkFuncTy(paramTys, ret) }
     // Pending, as for a cycle on the infer stack.
+    lateSigs = lateSigs + 1
     cycleBreakCountSet(cycleBreakCount + 1)
     return TY_VOID
   }
@@ -2323,39 +2327,50 @@ function lateLambdaSig(ln: LetDecl): i32 {
   return mkFuncTy(ps, ret)
 }
 
-// The `let`s `lateLetTy` has typed since its outermost call, with each one's type, -1 while it is
-// being typed: each initializer's function bodies are walked once per outermost read.
+// The `let`s `lateLetTy` types together for its outermost read, each with its type so far and the
+// pass that typed it last. Each pass types every initializer once, reading the others' types so
+// far, until a pass changes none.
 let lateDecls: i32[] = []
 let lateTys: i32[] = []
-// The functions reading a `let` that is being typed. Its initializer is typed again there with
-// each function it writes taken by signature, whose body would read the `let` again.
+let latePass: i32[] = []
+let latePassNo = 0
+let lateMoved = false
+// The functions typing an initializer by signature: each function it writes there is taken with
+// its result pending. `lateSigs` counts them.
 let lateSigIn: i32[] = []
-// The reads `lateLetTy` answered with a function's result still pending, and each answer.
-let latePendIx: i32[] = []
-let latePendTy: i32[] = []
+let lateSigs = 0
+// The `let`s whose type a run settled for the whole check: it rests on no result still pending
+// and holds no hole.
+let lateDoneIx: i32[] = []
+let lateDoneTy: i32[] = []
 
 export function lateLetReset() {
+  lateDoneIx = []
+  lateDoneTy = []
+  return lateLetClose()
+}
+
+// Ends the outermost read's run.
+function lateLetClose() {
   lateDecls = []
   lateTys = []
+  latePass = []
+  latePassNo = 0
+  lateMoved = false
   lateSigIn = []
-  latePendIx = []
-  latePendTy = []
+  lateSigs = 0
   return 0
 }
 
-// Types each read answered with a result pending as its `let`, once every `let` is checked.
-export function lateLetSettle() {
-  let i = 0
-  while i < latePendIx.length {
-    const ix = latePendIx[i]
-    const ld = nodeAt(identDeclOf(ix))
-    if ld is LetDecl && nodeTyIxOf(ix) == latePendTy[i] {
-      const t = nodeTyIxOf(ld.letInit)
-      if t >= 0 && t != TY_ERR { nodeTySet(ix, t) }
-    }
-    i = i + 1
-  }
-  return lateLetReset()
+// `lateDecls` row `at`'s initializer typed once in this pass, noting whether its type moved.
+function lateLetPass(at: i32) {
+  latePass[at] = latePassNo
+  const ln = nodeAt(lateDecls[at])
+  if !(ln is LetDecl) { return 0 }
+  const t = checkNodeHook(ln.letInit)
+  if !tyEq(t, lateTys[at]) { lateMoved = true }
+  lateTys[at] = t
+  return 0
 }
 
 // The type of a `let` a function body reads before the statement declaring it has run (the body
@@ -2378,29 +2393,64 @@ export function lateLetTy(ix: i32): i32 {
   if sig >= 0 { return sig }
   let at = lateDecls.length - 1
   while at >= 0 && lateDecls[at] != d { at = at - 1 }
-  if at >= 0 && lateTys[at] >= 0 { return lateTys[at] }
-  const again = at >= 0
-  if again {
-    lateSigIn.push(curFnDeclIx)
-  } else {
-    at = lateDecls.length
-    lateDecls.push(d)
-    lateTys.push(-1)
+  if at >= 0 {
+    if latePass[at] != latePassNo { lateLetPass(at) }
+    return lateTys[at]
   }
+  const kept = if monoRecheckDepth == 0 { lateDoneIx.indexOf(d) } else { -1 }
+  if kept >= 0 { return lateDoneTy[kept] }
   const run = quietRunOpen()
-  const breaks = cycleBreakCount
-  const t = checkNodeHook(ln.letInit)
-  if again { lateSigIn.pop() } else { lateTys[at] = t }
-  if at == 0 && !again {
-    lateDecls = []
-    lateTys = []
+  const before = cycleBreakCount
+  // A lambda being inferred reads its own result here as the last pass left it.
+  const stack = inferStackTake()
+  at = lateDecls.length
+  lateSigIn.push(curFnDeclIx)
+  lateDecls.push(d)
+  latePass.push(latePassNo)
+  lateTys.push(-1)
+  lateTys[at] = checkNodeHook(ln.letInit)
+  lateSigIn.pop()
+  let breaks = cycleBreakCount
+  let pends = pendRetCalls
+  lateLetPass(at)
+  // Each pass settles one more pending result at least, or none ever settles.
+  while at == 0 && lateMoved && latePassNo <= lateSigs {
+    latePassNo = latePassNo + 1
+    lateMoved = false
+    breaks = cycleBreakCount
+    pends = pendRetCalls
+    lateLetPass(at)
   }
-  if cycleBreakCount > breaks {
-    latePendIx.push(ix)
-    latePendTy.push(t)
+  const t = lateTys[at]
+  const endless = at == 0 && lateMoved
+  if at == 0 {
+    const rests = cycleBreakCount != breaks || pendRetCalls != pends
+    if !endless
+      && !rests
+      && monoRecheckDepth == 0
+      && t != TY_ERR
+      && !tyHasHole(t) {
+      lateDoneIx.push(d)
+      lateDoneTy.push(t)
+    }
+    // The reader rests on nothing pending once a run settles.
+    if cycleBreakCount == breaks { cycleBreakCountSet(before) }
+    lateLetClose()
   }
+  inferStackPut(stack)
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
+  if endless {
+    tErr(
+      "`"
+        + ln.letName
+        + "` has no finite type: a function in its initializer returns `"
+        + ln.letName
+        + "` — annotate a return type",
+      ix,
+    )
+    return TY_ERR
+  }
   return t
 }
 

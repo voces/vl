@@ -54,14 +54,19 @@ run-time guard deciding by spelling what the checker resolved.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
-  needs are met there, by moves of the same rule; and no statement between writes `g` or changes what the
-  initialiser reads (`compiler/check_program.vl:ioChanges`): a `let` it names, or the contents of a
+  needs are met there, by moves of the same rule; and no statement between may leave the block
+  (`compiler/check_program.vl:ioMayLeave`), writes `g` or changes what the
+  initialiser reads (`compiler/check_program.vl:ioChanges`): the binding, or the contents of a
   value it looks into (the row's `touchIn`). A change that may reach those contents through another
   name counts, unless both bindings own theirs (`compiler/check_escape_parts.vl:esOwnsContents`). Moves are ordered by need, then source order. A failed
-  move is the refusal. Inside a function body, or a top-level block (graded as a body), the same
+  move is the refusal, and is not tried again. Inside a function body, or a top-level block (graded as a body), the same
   plan moves a local declaration that a local function reads (S9.1) above the statement of its
   block holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
+- **Type of a late local:** a function body checked before the declaration it reads takes the type
+  `compiler/check_fn_decl.vl:lateLetTy` gives: every initialiser the read reaches is typed once a
+  pass, reading the others' types so far, until a pass changes none. A type that never settles is
+  refused at the read.
 - **Storage of a late local:** a local of a body or a top-level block that a function can capture
   before the declaration runs is a cell from its block's entry
   (`compiler/emit_rewrite.vl:cboxLateLets`), so the function reads what the declaration sets.
@@ -88,6 +93,9 @@ run-time guard deciding by spelling what the checker resolved.
      it runs;
    - creating a function value that reads a never-written local is not a run point;
    - only a top-level statement that names a function is known to run nothing;
+   - ownership of contents is read off the initialiser's form, and two values whose types cannot
+     share contents still count as able to;
+   - a callback inlined by `map` or `filter` cannot read a late local at emit (D20253);
    - the effect walk resolves a getter read's callee by function name, and a member call the binder
      recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.
