@@ -94,16 +94,14 @@ import {
 } from "./check_types"
 import {
   cwBindingOf,
-  cwEnclosingFnOf,
   cwFnValueTargets,
   cwFramedNode,
   cwKeyOfRoot,
   cwLambdaDeclOf,
   cwPathFnTargets,
-  cwPeel,
   fnDeclIx,
 } from "./check_write_scan"
-import { i32ListIndexOf, strListHas, strListIndexOf } from "./listutil"
+import { strListHas, strListIndexOf } from "./listutil"
 import {
   fnParamsOfDecl,
   idCanon,
@@ -330,46 +328,28 @@ function slotFnValueDecls(base: i32, step: string): i32[] {
 }
 
 // The overload set member call `callIx` of callee `cfIx` picks from per instance: its row while the
-// receiver's type is open (not known yet, or a type parameter's), else -1.
+// receiver's type is open (a hole's or a type parameter's), else -1, as for a call in a body not
+// checked yet.
 export function openOverloadRow(cfIx: i32, callIx: i32): i32 {
   if callIx < 0 || memberPropOf(cfIx) == "" { return -1 }
   const row = ovSiteSetOf(callIx)
   if row < 0 || ovSetRows()[row].cands.length < 2 { return -1 }
   const rt = recvTyOf(memberObjOf(cfIx))
-  return if rt < 0 || tyIsHole(rt) || tyAt(rt) is TyVar { row } else { -1 }
+  return if rt >= 0 && (tyIsHole(rt) || tyAt(rt) is TyVar) { row } else { -1 }
 }
 
-// The overloads a call `openOverloadRow` answers for may run: the one whose `self` is of the type
-// written for a receiver whose body is not checked yet, else every candidate. [] for any other call,
-// when a candidate has no declaration, and when an instance may take a built-in method instead.
+// The overloads a call `openOverloadRow` answers for may run: every candidate. [] for any other
+// call, when a candidate has no declaration, and when an instance may take a built-in method instead.
 export function memberOverloads(cfIx: i32, callIx: i32): i32[] {
   const row = openOverloadRow(cfIx, callIx)
-  if row < 0 { return [] }
+  if row < 0 || isBuiltinMethodName(memberPropOf(cfIx)) { return [] }
   const out: i32[] = []
-  const wt = writtenParamTy(cwBindingOf(cwPeel(memberObjOf(cfIx))))
   for c in ovSetRows()[row].cands {
     const d = fnDeclIx[c] ?? -1
     if d < 0 { return [] }
-    const ps = fnParamsOfDecl(d)
-    if wt >= 0 && ps.length > 0 && writtenParamTy(ps[0]) == wt { return [d] }
     out.push(d)
   }
-  return if isBuiltinMethodName(memberPropOf(cfIx)) { [] } else { out }
-}
-
-// The type written for the parameter declared at `d`, from its function's own type; -1 for any other
-// node, and for a type that is open or names a type parameter.
-function writtenParamTy(d: i32): i32 {
-  const p = if d >= 0 { nodeAt(d) } else { null }
-  if !(p is Param) || p.parType < 0 { return -1 }
-  const f = cwEnclosingFnOf(d)
-  const ft = if f >= 0 { declTyOf(f) } else { -1 }
-  const t = if ft >= 0 { tyAt(ft) } else { null }
-  if !(t is TyFunc) { return -1 }
-  const at = i32ListIndexOf(fnParamsOfDecl(f), d)
-  if at < 0 || at >= t.fnParamTypes.length { return -1 }
-  const pt = t.fnParamTypes[at]
-  return if pt < 0 || tyHasHole(pt) || tyHasTyVar(pt) || tyAt(pt) is TyErr { -1 } else { pt }
+  return out
 }
 
 // Whether some built-in type has a method named `p`.

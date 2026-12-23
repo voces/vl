@@ -93,6 +93,8 @@ import {
 } from "./ast"
 import {
   builtinMethodNamesOf,
+  memberObjOf,
+  memberPropOf,
   opIdxDeclared,
   opSiteDecls,
 } from "./check_callee"
@@ -101,7 +103,7 @@ import { crRows, cvuEpoch } from "./check_capture_rows"
 import { crCurRoot } from "./check_capture_widen"
 import { inferQuiet } from "./check_cursor"
 import { placeRootIdent } from "./check_place_ids"
-import { esIsBareName, esIsPrivatePart } from "./check_escape_parts"
+import { esIsPrivatePart } from "./check_escape_parts"
 import { ES_UNBOUNDED, esFrame, esRows, esScopeBase } from "./check_effect_rows"
 import {
   ATOMIC_SIG_LOAD,
@@ -1420,7 +1422,14 @@ function esPlaceWrite(r: i32, ix: i32, how: string, stored: i32[]) {
     if how != "" {
       return esFreshWrite(r, top, path, path + "*/", what, stored)
     }
-    return esFreshWrite(r, top, esHolderPath(ix), path, what, stored)
+    return esFreshWrite(
+      r,
+      top,
+      esPlacePath(esPlaceHolder(ix)),
+      path,
+      what,
+      stored,
+    )
   }
   if key != "" && rootKind >= 0 { return esSetLocalWrite(r, what) }
   return esSetWrite(r, what)
@@ -1454,20 +1463,23 @@ function esFreshWrite(
 // The fields and elements that lead from its root name to place `ix`, each ended by `/`, every
 // element spelled `*`; "" for the root itself.
 function esPlacePath(ix: i32): string {
-  const u = cwPeel(ix)
-  const n = if u >= 0 { nodeAt(u) } else { null }
-  if n is Member { return esPlacePath(n.memObj) + n.memProp + "/" }
-  if n is Index { return esPlacePath(n.idxArr) + "*/" }
-  return ""
+  const step = esPlaceStep(ix)
+  return if step == "" { "" } else { esPlacePath(esPlaceHolder(ix)) + step + "/" }
 }
 
-// The path of the object an assignment to place `ix` writes: the place without its last step.
-function esHolderPath(ix: i32): string {
+// The last step of place `ix`: a field's name, `*` for an element, or "" for a name.
+function esPlaceStep(ix: i32): string {
   const u = cwPeel(ix)
-  const n = if u >= 0 { nodeAt(u) } else { null }
-  if n is Member { return esPlacePath(n.memObj) }
-  if n is Index { return esPlacePath(n.idxArr) }
-  return ""
+  if u < 0 { return "" }
+  return if nodeAt(u) is Index { "*" } else { memberPropOf(u) }
+}
+
+// The place that place `ix` is a field or an element of, or -1 for a name.
+function esPlaceHolder(ix: i32): i32 {
+  const u = cwPeel(ix)
+  if u < 0 { return -1 }
+  const n = nodeAt(u)
+  return if n is Index { n.idxArr } else { memberObjOf(u) }
 }
 
 // The name narrowing key `key` is rooted at: `p` for `p.x.y` or `p[0]`, a name itself.

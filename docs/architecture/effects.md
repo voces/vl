@@ -107,7 +107,8 @@ the known cases (`tests/cases/known/`).
 
 ## Prevents by construction
 
-A narrowing outliving a write that invalidates it (a wrong value), and a narrowing dying at a call
+A narrowing outliving a write that invalidates it (a wrong value), an initializer moved above a
+change it makes or runs (a wrong value), and a narrowing dying at a call
 that cannot touch it (a refusal of a correct program).
 
 ## Status
@@ -115,11 +116,13 @@ that cannot touch it (a refusal of a correct program).
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
 every narrowing of a path. Two `.` calls have no recorded rung to read, and are charged with the one
-declaration the binder recorded for the name, or with nothing where there is none, so a field's
-writes are missed: a call in a body not yet checked when its caller is, and,
-for a name that is no built-in, a call on an un-annotated or type-parameter receiver.
-The row refuses some initializers that have no effect: an object a call returns counts as stored
-from elsewhere, a function handed to a built-in method is known only as a lambda, a named function
-or an unassigned parameter outside a recursion, and a named lambda's write to a local of its maker
-counts. The open defects are the known cases that name this mechanism:
+declaration the binder recorded for the name, or with nothing where there is none. So a
+field's writes are missed in a body not yet checked when its caller is, and, for a name that is no
+built-in, on an un-annotated or type-parameter receiver. The kill reads a function's summary once
+for all its instances, so an overloaded call there ends what any overload writes. The row refuses some initializers that have no effect. An object a call returns, or another local holds,
+counts as stored from elsewhere. A function handed to a built-in method is known only as a lambda, a
+named function or an unassigned parameter outside a recursion, and its body is charged as if written
+in its caller, so a write to a `Map()`, a `let` list or a second name of a local, or a call of a
+local lambda, counts. The kill (`callFnValueDecls`) and the row (`gcCallback`) resolve a function
+value separately; nothing merges them. The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.
