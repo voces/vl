@@ -171,7 +171,12 @@ export function recHeldCallOrigin(x: i32): i32 {
 // The declaration of the un-annotated `let` or `const` the read `x` names, when it holds only
 // its initializer (a `let` is assigned nothing but object literals), else -1.
 // Read off the binder's declaration column, so a walk after the check answers alike.
-export function recHeldDecl(x: i32): i32 {
+export function recHeldDecl(x: i32): i32 { return recHeldDeclIn(x, NO_FNS) }
+
+const NO_FNS: i32[] = []
+
+// `recHeldDecl` for a read met while deciding what the functions `inFns` return.
+function recHeldDeclIn(x: i32, inFns: i32[]): i32 {
   const e = nodeAt(x)
   if e is Ident {
     const d = recBindDeclOf(x)
@@ -185,12 +190,12 @@ export function recHeldDecl(x: i32): i32 {
       const same = dn.letKw == "const" || !recBindAssigned(cwKeyOfRoot(x))
       const iv = cwPeelValue(dn.letInit)
       if same && iv >= 0 && iv != x && nodeAt(iv) is Ident {
-        const a = recHeldDecl(iv)
+        const a = recHeldDeclIn(iv, inFns)
         if a >= 0 && a != d { return a }
       }
-      const ie = if same && iv >= 0 { recHeldElemDecl(iv) } else { -1 }
+      const ie = if same && iv >= 0 { recHeldElemDecl(iv, inFns) } else { -1 }
       if ie >= 0 && ie != d { return ie }
-      const ic = if same && iv >= 0 { recHeldRetDecl(iv) } else { -1 }
+      const ic = if same && iv >= 0 { recHeldRetDecl(iv, inFns) } else { -1 }
       if ic >= 0 && ic != d { return ic }
       if dn.letKw == "const" { return d }
       if recBindReassigned(cwKeyOfRoot(x)) { return -1 }
@@ -248,25 +253,27 @@ function recRetParamArg(iv: i32): i32 {
 
 // The binding call `iv` returns: one every return of its un-annotated function names, where that
 // function has no other call site, so its result is built where this call delivers it; -1 else.
-function recHeldRetDecl(iv: i32): i32 {
+// A call met while deciding what its own function returns (`inFns`) has no such binding.
+function recHeldRetDecl(iv: i32, inFns: i32[]): i32 {
   // A call of a function every return of which is its parameter `k` hands back argument `k`.
   const pk = recRetParamArg(iv)
   if pk >= 0 {
     const pa = cwPeelValue(pk)
-    return if pa >= 0 && nodeAt(pa) is Ident { recHeldDecl(pa) } else if pa >= 0 && pa != iv && nodeAt(pa) is Call { recHeldRetDecl(pa) } else { -1 }
+    return if pa >= 0 && nodeAt(pa) is Ident { recHeldDeclIn(pa, inFns) } else if pa >= 0 && pa != iv && nodeAt(pa) is Call { recHeldRetDecl(pa, inFns) } else { -1 }
   }
   const fd = recInferredFnOf(iv)
   const f = if fd >= 0 { nodeAt(fd) } else { null }
-  if !(f is FuncDecl) || f.fnBody < 0 { return -1 }
+  if !(f is FuncDecl) || f.fnBody < 0 || i32ListHas(inFns, fd) { return -1 }
   const sites: i32[] = []
   if rcwCallSites(fd, sites) >= 0 || sites.length != 1 { return -1 }
   const rv: i32[] = []
   a20RetWalk(f.fnBody, true, rv)
   if rv.length == 0 { return -1 }
+  const within = [...inFns, fd]
   let one = -1
   for v in rv {
     const p = cwPeelValue(v)
-    const rd = if p >= 0 && nodeAt(p) is Ident { recHeldDecl(p) } else { -1 }
+    const rd = if p >= 0 && nodeAt(p) is Ident { recHeldDeclIn(p, within) } else { -1 }
     if rd < 0 || one >= 0 && rd != one { return -1 }
     one = rd
   }
@@ -275,12 +282,12 @@ function recHeldRetDecl(iv: i32): i32 {
 
 // The binding every element of the list literal that element read `iv` reads names
 // (`recHeldDecl` of its receiver), or -1.
-function recHeldElemDecl(iv: i32): i32 {
+function recHeldElemDecl(iv: i32, inFns: i32[]): i32 {
   const ix = nodeAt(iv)
   if !(ix is Index) { return -1 }
   const r = cwPeelValue(ix.idxArr)
   if r < 0 || !(nodeAt(r) is Ident) { return -1 }
-  const ld = recHeldDecl(r)
+  const ld = recHeldDeclIn(r, inFns)
   const ln = if ld >= 0 { nodeAt(ld) } else { null }
   if !(ln is LetDecl) || ln.letInit < 0 { return -1 }
   const lit = nodeAt(cwPeelValue(ln.letInit))
@@ -288,7 +295,7 @@ function recHeldElemDecl(iv: i32): i32 {
   let one = -1
   for e in lit.arrElems {
     const ev = cwPeelValue(e)
-    const ed = if ev >= 0 && nodeAt(ev) is Ident { recHeldDecl(ev) } else { -1 }
+    const ed = if ev >= 0 && nodeAt(ev) is Ident { recHeldDeclIn(ev, inFns) } else { -1 }
     if ed < 0 || one >= 0 && ed != one { return -1 }
     one = ed
   }

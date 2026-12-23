@@ -5929,6 +5929,49 @@ function parseGetter(cx: ParseCx, exported: boolean) {
   return fix
 }
 
+// One statement of the module's own list, where `export` may lead a declaration. The back end
+// exports every top-level function by name regardless, so the AST drops the modifier and parses
+// the underlying `function`/`type`/`let`/`const` declaration.
+function parseTopStmt(cx: ParseCx) {
+  if peekKind() != "EXPORT" { return parseStmt(cx) }
+  cx.pendingGt = 0
+  // An export needs a NAME, so the keyword is refused before anything that
+  // declares none: an accepted `export 55` exports nothing and `vl fmt` rewrote the
+  // file without the token. The keyword is still consumed after the diagnostic, so
+  // the statement itself parses and reports nothing further.
+  if !exportableFollows() {
+    P.diags.push(
+      {
+        msg: "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
+        at: P.pos,
+      },
+    )
+  }
+  advance()
+  if (
+    peekKind() == "FUNCTION"
+    || peekKind() == "LET"
+    || peekKind() == "CONST"
+  ) {
+    exportNameFits(P.pos + 1)
+  }
+  if getterFollowsAt(P.pos) { return parseGetter(cx, true) }
+  if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc(cx)) }
+  if peekKind() == "LET" || peekKind() == "CONST" {
+    const lx = parseLet(cx)
+    // A pattern exports the names it binds, never its temporary.
+    const rp = synAt(lx)
+    if !(rp is RecPat) { return exportDeclAdd(lx) }
+    let bi = 0
+    while bi < rp.rpNames.length {
+      exportDeclAdd(recPatBinding(lx, bi))
+      bi = bi + 1
+    }
+    return lx
+  }
+  return parseStmt(cx)
+}
+
 // One statement: dispatch on the leading keyword, else an expression statement.
 function parseStmt(cx: ParseCx) {
   // No type annotation spans statements, so any `>` credit still banked here belongs to a
@@ -5938,44 +5981,11 @@ function parseStmt(cx: ParseCx) {
   if kwUseAt(cx, P.pos) {
     return valueIfDrop(parseExpr(cx)) // see `kwBoundNames`
   }
-  // `export` is a top-level visibility modifier — the back end exports every
-  // top-level function by name regardless, so the AST drops the modifier and
-  // parses the underlying `function`/`type`/`let`/`const` declaration.
   if peekKind() == "EXPORT" {
-    // An export needs a NAME, so the keyword is refused before anything that
-    // declares none: an accepted `export 55` exports nothing and `vl fmt` rewrote the
-    // file without the token. The keyword is still consumed after the diagnostic, so
-    // the statement itself parses and reports nothing further.
-    if !exportableFollows() {
-      P.diags.push(
-        {
-          msg: "`export` needs a declaration to name — a `let`, `const`, `function` or `type`",
-          at: P.pos,
-        },
-      )
-    }
+    P.diags.push(
+      { msg: "`export` is written on a top-level declaration", at: P.pos },
+    )
     advance()
-    if (
-      peekKind() == "FUNCTION"
-      || peekKind() == "LET"
-      || peekKind() == "CONST"
-    ) {
-      exportNameFits(P.pos + 1)
-    }
-    if getterFollowsAt(P.pos) { return parseGetter(cx, true) }
-    if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc(cx)) }
-    if peekKind() == "LET" || peekKind() == "CONST" {
-      const lx = parseLet(cx)
-      // A pattern exports the names it binds, never its temporary.
-      const rp = synAt(lx)
-      if !(rp is RecPat) { return exportDeclAdd(lx) }
-      let bi = 0
-      while bi < rp.rpNames.length {
-        exportDeclAdd(recPatBinding(lx, bi))
-        bi = bi + 1
-      }
-      return lx
-    }
   }
   const k = peekKind()
   if getterFollowsAt(P.pos) { return parseGetter(cx, false) }
@@ -6372,7 +6382,7 @@ export function parseProgramFaithful(): { root: i32, fmtFixed: i32 } {
       seenCode = true
     } else {
       const d0 = P.diags.length
-      stmts.push(parseStmt(cx))
+      stmts.push(parseTopStmt(cx))
       expectStmtSep(cx, d0)
       seenCode = true
     }
