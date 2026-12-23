@@ -303,6 +303,7 @@ list. Six neighbours are decided elsewhere:
 - A record converted where the checker noted no copy (a value a generic's body stores) is refused
   when a field changes storage (`ir_eq.vl:convSplits`), and a spread source when any record is made,
   since another name may hold it. A literal, and a call whose result nothing holds, are converted. A
+  record read at a declared prefix of its fields is shared, never copied (`ir_eq.vl:convRecFits`). A
   field widened to another number is still copied (D20405). The rule goes when the checker decides
   each instance's copies.
 - The checker records one conversion per list node, which every instance of a generic shares. In an
