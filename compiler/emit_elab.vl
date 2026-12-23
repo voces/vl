@@ -2,7 +2,7 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
-import { openElemPlain, openElemTy, tyReachesUnwritten } from "./check_types"
+import { openElemPlain, openElemTy } from "./check_types"
 import { sparseSet } from "./sparse_table"
 import { elabCanonStr } from "./check_canon_key"
 import { keyDerivedEntries } from "./inst_arm_names"
@@ -173,7 +173,6 @@ import {
   elabFnSetTyMint,
   elabFnSetTyMintSet,
   elabKeyRowNote,
-  elabKeyRowsReset,
   elabKeyStable,
   elabLayoutOpenAt,
   elabMakerTwinNote,
@@ -2363,7 +2362,14 @@ function elabEnqueueOne(
   if !elabParamsClosed(decl, fn, ft) { return -1 }
   const k = ekDecl.length
   ekIndex[key] = k
-  const stable = elabKeyRowNote(k, decl, parent, elabKeyOf(decl, names, tys))
+  const stable = ekRowPush(
+    decl,
+    fn,
+    ft,
+    parent,
+    false,
+    elabKeyOf(decl, names, tys),
+  )
   if !realDemand && !(elabRealReachCarried.get(stable) ?? false) {
     elabGuessKeys[k] = true
   }
@@ -2386,12 +2392,6 @@ function elabEnqueueOne(
     if inh.length > 0 { elabInheritRows[k] = inh }
   }
   ekByDeclNote(decl, k)
-  ekDecl.push(decl)
-  ekNames.push(fn)
-  ekTys.push(ft)
-  ekParent.push(parent)
-  ekDone.push(false)
-  ekReach.push([])
   elabEnqueueSets(decl, k, names0, setSrc)
   return k
 }
@@ -2403,6 +2403,26 @@ export function elabFrameReal(k: i32): boolean {
     || (elabCandKeys[k] ?? false)
     || (elabReprKeys[k] ?? false)
     || (elabSigAltKeys[k] ?? false))
+}
+
+// Adds a key's row: its declaration, its bindings, the key it is minted under and whether its body
+// is checked. `own` spells it under that key; answers the spelling every round mints it at.
+export function ekRowPush(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  parent: i32,
+  done: boolean,
+  own: string,
+): string {
+  const stable = elabKeyRowNote(ekDecl.length, decl, parent, own)
+  ekDecl.push(decl)
+  ekNames.push(names)
+  ekTys.push(tys)
+  ekParent.push(parent)
+  ekDone.push(done)
+  ekReach.push([])
+  return stable
 }
 
 // Copies every set instance `k` states to `k2`, a twin minted beside `elabEnqueue` at `k`'s binding.
@@ -3243,13 +3263,14 @@ function elabWideTwin(k: i32, w: i32, from: i32): i32 {
     elabLateNames.push(elabLateName(ekDecl[k]))
   }
   ekByDeclNote(ekDecl[k], k2)
-  elabKeyRowNote(k2, ekDecl[k], ekParent[k], elabKeyStable(k))
-  ekDecl.push(ekDecl[k])
-  ekNames.push(ekNames[k])
-  ekTys.push(ekTys[k])
-  ekParent.push(ekParent[k])
-  ekDone.push(false)
-  ekReach.push([])
+  ekRowPush(
+    ekDecl[k],
+    ekNames[k],
+    ekTys[k],
+    ekParent[k],
+    false,
+    elabKeyStable(k),
+  )
   elabKeySetsCopy(k, k2)
   ekRetWide[k2] = w
   const n0 = ekDecl.length
@@ -3346,13 +3367,7 @@ export function elabSpecInst(
       i = i + 1
     }
   }
-  elabKeyRowNote(k2, decl, parent, elabKeyOf(decl, names, tys))
-  ekDecl.push(decl)
-  ekNames.push(names)
-  ekTys.push(tys)
-  ekParent.push(parent)
-  ekDone.push(false)
-  ekReach.push([])
+  ekRowPush(decl, names, tys, parent, false, elabKeyOf(decl, names, tys))
   if base >= 0 { elabKeySetsCopy(base, k2) }
   const n0 = ekDecl.length
   const was = elabSpecChecking
@@ -9079,11 +9094,9 @@ export function elabRoundFactsTake(): boolean {
   return w || r || s || m
 }
 
-// Whether binding `d` holds an unwritten collection in the check or at key `k`.
+// Whether binding `d` holds an unwritten collection at key `k`.
 function elabHoldsUnwritten(d: i32, k: i32): boolean {
-  const t = nodeTyIxOf(d)
-  if unwrittenMark(t) != "" || tyReachesUnwritten(t) { return true }
-  return k >= 0 && unwrittenMark(substTyDeep(t, ekNames[k], ekTys[k])) != ""
+  return unwrittenMark(substTyDeep(nodeTyIxOf(d), ekNames[k], ekTys[k])) != ""
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
@@ -10249,7 +10262,6 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
-  elabKeyRowsReset()
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()

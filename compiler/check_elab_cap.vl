@@ -169,6 +169,7 @@ import {
   tyMutEpoch,
   tyPathCycles,
   tyPathWith,
+  tyReachesUnwritten,
   tySame,
   tyValOf,
   tyValOpen,
@@ -928,10 +929,6 @@ export function elabKeyStable(k: i32): string {
   const r = elabKeyRows[k]
   return if r == null { "" } else { r.stable }
 }
-export function elabKeyRowsReset() {
-  elabKeyRows = Map()
-  return 0
-}
 
 // The key in `k`'s chain whose body declares binding `d`: the one its innermost enclosing function
 // with a key there is checked at; -1 where none is.
@@ -959,10 +956,14 @@ function instPlaceWrites(ix: i32): i32 {
   return if w == 1 && path.length > 0 { 0 } else { w }
 }
 
-// How far the writes the rounds found reach binding `d` at key `k`.
+// How far the writes the rounds found reach binding `d` at key `k`: one made at no key reaches it at
+// every key.
 function instWriteLevel(d: i32, k: i32): i32 {
   const at = instWrites[d]
-  return if at == null { 0 } else { at[elabKeyStable(instOwnerKey(k, d))] ?? 0 }
+  if at == null { return 0 }
+  const all = at[""] ?? 0
+  const own = at[elabKeyStable(instOwnerKey(k, d))] ?? 0
+  return if own > all { own } else { all }
 }
 
 // Each binding of an unwritten collection a round found a write reaches, by the spelling of the key
@@ -1005,8 +1006,8 @@ export function instSlotWriteNote(ix: i32, vt: i32, own: i32, slot: i32) {
 
 // Carries a round's writes to the bindings they reach: a write's receiver, argument `args[i]` of a
 // call from key `from[i]` whose callee writes parameter `params[i]` at key `to[i]`, and what either's
-// literal or initializer holds. True when one that `holds` says holds an unwritten collection there
-// is new.
+// literal or initializer holds. True when one of an unwritten collection, in the check or as `holds`
+// says at its key, is new.
 export function instWritesTake(
   params: i32[],
   args: i32[],
@@ -1027,7 +1028,9 @@ export function instWritesTake(
     n = ds.length
     for p, i in params {
       for deep in [false, true] {
-        if i32ListHas(seen[p] ?? [], instReachAt(to[i], deep)) {
+        const at = seen[p] ?? []
+        if i32ListHas(at, instReachAt(to[i], deep))
+          || i32ListHas(at, instReachAt(-1, deep)) {
           instWrittenAt(args[i], deep, from[i], seen, ds)
         }
       }
@@ -1035,11 +1038,13 @@ export function instWritesTake(
   }
   let grew = false
   for d in seen.keys() {
+    const t = nodeTyIxOf(d)
+    const open = unwrittenMark(t) != "" || tyReachesUnwritten(t)
     const at = instWrites[d] ?? Map()
     for w in seen[d] ?? [] {
       const k = w / 2 - 1
       const st = elabKeyStable(k)
-      if (at[st] ?? 0) < w % 2 + 1 && holds(d, k) {
+      if (at[st] ?? 0) < w % 2 + 1 && (open || k >= 0 && holds(d, k)) {
         at[st] = w % 2 + 1
         grew = true
       }
@@ -7930,7 +7935,7 @@ function hbcReturnedValues(body: i32): i32[] {
 export function checkElabCapStateReset() {
   instWrites.clear()
   instWriteSites.clear()
-  elabKeyRowsReset()
+  elabKeyRows = Map()
   instFitPendReset()
   adoptTermSrc = []
   adoptTermDst = []
