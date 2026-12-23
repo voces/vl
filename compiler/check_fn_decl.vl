@@ -39,6 +39,7 @@ import {
   BoolLit,
   Call,
   CharLit,
+  ForIn,
   FuncDecl,
   Ident,
   IfStmt,
@@ -50,9 +51,11 @@ import {
   NullLit,
   NumLit,
   ObjLit,
+  OptMember,
   P,
   Param,
   RetStmt,
+  Spread,
   StrLit,
   TypeRef,
   Unary,
@@ -66,6 +69,7 @@ import {
   isTailBlockIf,
   nodeAt,
   nodeChildren,
+  nodeChildrenPush,
   paramDefaultIsCallsite,
   stmtAlwaysExits,
   tailBlockIfInner,
@@ -364,11 +368,12 @@ import {
 import { noteOpenUnionRows } from "./check_hole_links"
 import {
   knotOf,
+  readyReturn,
   resultSame,
   sameRead,
+  tyDepth,
   tyHoldsRead,
   tyKnot,
-  tyNesting,
 } from "./check_self_held"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { wsBodyErr } from "./check_width"
@@ -616,10 +621,10 @@ function blockCycleGroup(fnIx: i32): i32[] {
   return cyc
 }
 
-// Infers declaration `dIx`'s return, then re-infers it against the return the last round left
-// until a round's self-calls read the return it produced, none read it, the return stops
-// moving, or it is open on a hole (a call site decides that one). A
-// top-level declaration whose return is already resolved is left alone.
+// Infers declaration `dIx`'s return, then re-infers it against the return the last round left until
+// a round's self-calls read the return it produced, none read it, an earlier round had it, or it is
+// open on a hole (a call site decides that one). Finitely many returns are no deeper than the reads
+// allow, so some round ends it. A top-level return already resolved is left alone.
 function settleOne(dIx: i32, nested: boolean) {
   const dn = nodeAt(dIx)
   if !(dn is FuncDecl) { return 0 }
@@ -628,7 +633,10 @@ function settleOne(dIx: i32, nested: boolean) {
   let going = true
   let last = -2
   let tied = false
-  let grew = false
+  const seen = [last]
+  let deep = 0
+  let step = 0
+  let reads = 0
   while going {
     settleCellSet({ fnIx: dIx, read: -1 })
     if nested {
@@ -638,32 +646,37 @@ function settleOne(dIx: i32, nested: boolean) {
     }
     const now = settledRetOf(dIx, nested)
     const read = settleCell.read
-    const moved = now != last && (now < 0 || last < 0 || !resultSame(now, last))
     const open = now >= 0 && tyHasHole(now)
-    going = moved
-      && !open
+    going = !open
       && (read == -3 || (read >= 0 && (now < 0 || !resultSame(read, now))))
-    // A round whose result holds the one it read is closed on itself once (`tyKnot`). One that
-    // moves again after that, or that twice running nests deeper and holds no read, never ends.
-    if going && read >= 0 && last >= 0 && sameRead(read, last) {
+    for x in seen {
+      if x == now || x >= 0 && now >= 0 && resultSame(x, now) { going = false }
+    }
+    // One deeper than its body's reads can nest without repeating wraps itself without end, and so
+    // does one that moves again after it was closed (`tyKnot`).
+    if going {
       const k = knotOf(now, read)
-      const holds = tyHoldsRead(now, k)
-      const grows = tyNesting(now) > tyNesting(read)
-      if tied || holds || grows && grew {
-        last = if tied || !holds { -1 } else { tyKnot(k) }
+      const ties = read >= 0
+        && last >= 0
+        && sameRead(read, last)
+        && (tied || tyHoldsRead(now, k))
+      const nest = tyDepth(now, Map())
+      if nest - deep > step { step = nest - deep }
+      deep = nest
+      if step > 0 && reads == 0 { reads = readsUnder(dIx) }
+      if ties || nest > (reads + 1) * (step + 1) {
+        last = if tied || !ties { -1 } else { tyKnot(k) }
         tied = true
         if last < 0 {
           last = TY_ERR
           settledMemo[dIx] = TY_ERR
           going = false
         }
-        const opens: i32[] = []
-        openMemberRows(last, opens)
-        noteOpenUnionRows(opens)
         settleRetPut(dIx, last)
+        seen.push(last)
         continue
       }
-      grew = grows
+      seen.push(now)
     }
     // A round that only unrolled the closed result once more leaves it as it was closed.
     if tied && !going && now >= 0 && last >= 0 && resultSame(now, last) {
@@ -687,7 +700,26 @@ function settleRetPut(dIx: i32, ret: i32) {
     t.fnRet = ret
     tyMutBump(b, -1)
   }
+  const opens: i32[] = []
+  openMemberRows(ret, opens)
+  noteOpenUnionRows(opens)
   return 0
+}
+
+// A node that can read a part of a value.
+type PartRead = Member | OptMember | Index | Call | ForIn | MatchExpr | Spread
+
+// How many `PartRead`s stand under `ix`.
+function readsUnder(ix: i32): i32 {
+  const todo = [ix]
+  let k = 0
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 { continue }
+    if nodeAt(at) is PartRead { k = k + 1 }
+    nodeChildrenPush(at, todo)
+  }
+  return k
 }
 
 // The return declaration `dIx` holds now: a top-level one's hoisted return, a nested one's
@@ -853,7 +885,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
     ucVoided,
   )
   expObsFnSet(obsWas)
-  fnDeclRetSetJoin(inferring, saved.retLogLen, saved.droppedLen, n.fnBody)
+  fnDeclRetSetJoin(fnIx, inferring, saved.retLogLen, saved.droppedLen, n.fnBody)
   fnDeclLeaveBody(
     n,
     fnIx,
@@ -1923,8 +1955,10 @@ function fnDeclCheckBody(
 
 // The return witnesses logged since `logLen`, then those dropped since `droppedLen`, met as a
 // join's arms while the body's parameters are still open: where one moves, the observed return
-// is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined.
+// is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined. While
+// the body's own calls read it pending, the fold is of what none of them reached (`readyReturn`).
 function fnDeclRetSetJoin(
+  fnIx: i32,
   inferring: boolean,
   logLen: i32,
   droppedLen: i32,
@@ -1948,7 +1982,11 @@ function fnDeclRetSetJoin(
     lits.push(inferDroppedLit[dk])
     dk = dk + 1
   }
-  const j = valueJoinRetFold(vals, tys, lits, body)
+  const pending = settleCell.fnIx == fnIx
+    && settleCell.read != -1
+    && settledRetOf(fnIx, false) == -2
+  const ready = if pending { readyReturn(tys, lits) } else { -1 }
+  const j = if ready >= 0 { ready } else { valueJoinRetFold(vals, tys, lits, body) }
   if j < 0 { return 0 }
   inferObservedSet(j)
   inferDroppedTruncate(droppedLen)

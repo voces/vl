@@ -2,7 +2,7 @@
 // closed on the record, union or function that holds it.
 
 import { listElemUnbound } from "./check_hole_links"
-import { assignable, tErr } from "./check_relate_core"
+import { assignable, retFoldTys, tErr } from "./check_relate_core"
 import {
   TY_NULL,
   TyArray,
@@ -25,7 +25,6 @@ import {
   tyMutBump,
   tyReachesCycle,
   tySame,
-  tySameKey,
   tyValOf,
 } from "./check_types"
 import { tyStepElem } from "./tyquery"
@@ -47,6 +46,27 @@ function holdsErr(t: i32): boolean {
     if tyAt(x) is TyErr { return true }
   }
   return false
+}
+
+// The join of the returned `tys` (each a literal where `lits`) that hold no part still pending, or
+// -1 where they are all there is, or hold no record, list, map or function.
+export function readyReturn(tys: i32[], lits: boolean[]): i32 {
+  const ts: i32[] = []
+  const ls: boolean[] = []
+  let whole = false
+  let cut = false
+  for t, i in tys {
+    for m in membersOf(t) {
+      if holdsErr(m) {
+        cut = true
+        continue
+      }
+      ts.push(m)
+      ls.push(lits[i])
+      if tyIsCompound(m) { whole = true }
+    }
+  }
+  return if whole && cut { retFoldTys(ts, ls) } else { -1 }
 }
 
 // The result `inferred` of function row `fn`: the one its settle closed (`tied`) where a check of
@@ -136,10 +156,7 @@ function membersOf(t: i32): i32[] {
     }
     return out
   }
-  if !(x is TyNullable) { return [t] }
-  const inner = membersOf(x.nInner)
-  inner.push(TY_NULL)
-  return inner
+  return if x is TyNullable { [...membersOf(x.nInner), TY_NULL] } else { [t] }
 }
 
 // One closing of result `now` over the result `read` its round's own calls gave: the members of
@@ -159,10 +176,7 @@ export type Knot = {
 export function knotOf(now: i32, read: i32): Knot {
   const ns = membersOf(now)
   const rs = membersOf(read)
-  const gone: i32[] = []
-  for r in rs {
-    if tyIsCompound(r) && !hasRead(ns, r) { gone.push(r) }
-  }
+  const gone = rs.filter((r) => tyIsCompound(r) && !hasRead(ns, r))
   return {
     now: ns,
     read: rs,
@@ -245,10 +259,7 @@ const KNOT_NONE = -9
 function partMembers(t: i32, k: Knot): i32[] {
   const ms = membersOf(t)
   if !isRead(t, k) { return ms }
-  const cut: i32[] = []
-  for r in k.read {
-    if !hasRead(ms, r) { cut.push(r) }
-  }
+  const cut = k.read.filter((r) => !hasRead(ms, r))
   const out: i32[] = []
   for m in ms {
     const put = if hasRead(k.read, m) { k.now } else { [m] }
@@ -266,10 +277,7 @@ function knotCopy(t: i32, k: Knot): i32 {
 
 // The row of a value of any of `ms`, a union's filled once every row it needs is made.
 function knotRow(ms: i32[], k: Knot): i32 {
-  const vs: i32[] = []
-  for m in ms {
-    if m != TY_NULL { vs.push(m) }
-  }
+  const vs = ms.filter((m) => m != TY_NULL)
   let row = -1
   if vs.length == 1 {
     row = knotMember(vs[0], k)
@@ -297,9 +305,7 @@ function knotMember(t: i32, k: Knot): i32 {
   const x = tyAt(t)
   let row = KNOT_NONE
   if x is TyObj {
-    const names: string[] = [...x.objFieldNames]
-    const tys: i32[] = [...x.objFieldTypes]
-    row = mkObjTy(names, tys)
+    row = mkObjTy([...x.objFieldNames], [...x.objFieldTypes])
   } else if x is TyFunc {
     // A lambda's row is this round's own, so its result is written in place.
     if tyHoldsRead(x.fnRet, k) || isRead(x.fnRet, k) { row = t }
@@ -322,24 +328,9 @@ function knotMember(t: i32, k: Knot): i32 {
   return row
 }
 
-// How often one kind of row (`tySameKey`) nests in itself on one path through `t`: what a result
-// that wraps its own call without end adds to each round.
-export function tyNesting(t: i32): i32 {
-  const keys: i32[] = []
-  for x in [t, ...rowsBelow(t)] {
-    if tyIsCompound(x) && !i32ListHas(keys, tySameKey(x)) {
-      keys.push(tySameKey(x))
-    }
-  }
-  let most = 0
-  for key in keys {
-    const n = nestOf(t, key, Map())
-    if n > most { most = n }
-  }
-  return most
-}
-
-function nestOf(t: i32, key: i32, memo: Map<i32, i32>): i32 {
+// How many records, lists, maps and functions nest on the deepest path through `t`, one met again
+// inside itself adding none (`memo`).
+export function tyDepth(t: i32, memo: Map<i32, i32>): i32 {
   if t < 0 { return 0 }
   const had = memo.get(t)
   if had != null { return had }
@@ -348,10 +339,10 @@ function nestOf(t: i32, key: i32, memo: Map<i32, i32>): i32 {
   tyChildrenOf(t, cs)
   let most = 0
   for c in cs {
-    const n = nestOf(c, key, memo)
+    const n = tyDepth(c, memo)
     if n > most { most = n }
   }
-  if tyIsCompound(t) && tySameKey(t) == key { most = most + 1 }
+  if tyIsCompound(t) { most = most + 1 }
   memo.set(t, most)
   return most
 }
@@ -360,10 +351,8 @@ function nestOf(t: i32, key: i32, memo: Map<i32, i32>): i32 {
 // end. Its fix is a record: no annotation of the list or map itself describes it.
 export function selfCallHeldErr(name: string, fnIx: i32) {
   tErr(
-    "cannot infer a return type for '\{name}': its result is its own result wrapped in one more layer, so no finite type describes it — return the layers in a named record instead, such as `\{SELF_HELD_FIX}`",
+    "cannot infer a return type for '\{name}': its result is its own result wrapped in one more layer, so the type inferred for it never ends — return the layers in a named record instead, such as `type T = { items: T[] }`",
     fnIx,
   )
   return 0
 }
-
-const SELF_HELD_FIX = "type T = { items: T[] }"
