@@ -517,6 +517,7 @@ import {
   substTyDeep,
   tErr,
   tErrCoded,
+  tyHoleDepth,
   tySubstOpen,
   widenLitTy,
 } from "./check_relate_core"
@@ -1501,6 +1502,7 @@ export function checkAssignableStateReset() {
   igcOwner = []
   igcCur = []
   igcMark = []
+  igcDepth = Map()
   igcDone = Map()
   instAllocTablesReset()
   instCopyOpenCall = []
@@ -4107,6 +4109,10 @@ let igcCtx: SubstCtx[] = []
 let igcOwner: i32[] = []
 let igcCur: i32[] = []
 let igcMark: i32[] = []
+// How deep the types of a row the group calls move out may nest, by row. In a finite set of rows
+// none nests deeper than its first and every parameter's deepest argument together: one past that
+// belongs to an endless set, which each instance's re-check and `pgrRefusals` answer.
+let igcDepth: {[i32]: i32} = Map()
 // The declarations the real pass has checked, for `instGroupChecked`.
 let igcDone: {[i32]: boolean} = Map()
 
@@ -4149,6 +4155,16 @@ export function instGroupChecked(fn: i32) {
   igcDone[fn] = true
   const others = inferCycleOthers(fn)
   if others.length == 0 { return 0 }
+  const deepest: {[string]: i32} = Map()
+  for at in igcAt {
+    for nm, i in at.bNames {
+      const d = tyHoleDepth(at.bTys[i], Map())
+      if d > (deepest[nm] ?? 0) { deepest[nm] = d }
+    }
+  }
+  // Twice each, as a row holds two types.
+  let grow = 0
+  for _, d in deepest { grow = grow + 2 * d }
   let going = true
   while going {
     going = false
@@ -4164,7 +4180,17 @@ export function instGroupChecked(fn: i32) {
         ifaceSolveDepth = ifaceSolveDepth + 1
         let ci = from
         while ci < n {
-          if cstrOwnedBy(bndAt(BND_ARG, ci).fn, at.callee) { argRule(at, ci) }
+          const row = bndAt(BND_ARG, ci)
+          if cstrOwnedBy(row.fn, at.callee) {
+            const deep = tyHoleDepth(row.on, Map()) + tyHoleDepth(row.a, Map())
+            const most = igcDepth[ci] ?? deep + grow
+            let k = bndCount(BND_ARG)
+            if deep <= most { argRule(at, ci) }
+            while k < bndCount(BND_ARG) {
+              igcDepth[k] = most
+              k = k + 1
+            }
+          }
           ci = ci + 1
         }
         ifaceSolveDepth = ifaceSolveDepth - 1
