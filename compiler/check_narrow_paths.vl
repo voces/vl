@@ -3,9 +3,13 @@
 // Emptied by `narPathsReset`. Does not import the checker.
 import {
   declIsConst,
+  fnCheckingPush,
+  fnCheckingTake,
   identDepthOf,
   identSlotOf,
   scopeFramePush,
+  scopeHideAbove,
+  scopeHideLeave,
   slotLayerDepth,
   slotLayerPrev,
   slotLayerTop,
@@ -132,6 +136,7 @@ import { holeShapeOf } from "./check_hole_rows"
 import {
   NAR_KIND_GUARD,
   NAR_KIND_POSTGUARD,
+  NpHidden,
   declTyOf,
   narBankRowsOf,
   narChainDepths,
@@ -147,6 +152,8 @@ import {
   npKeys,
   npKind,
   npPlace,
+  npRowsHide,
+  npRowsShow,
   npSettle,
   npSlotOf,
   npTys,
@@ -373,6 +380,75 @@ export function crIsTestedPlace(ix: i32): boolean {
 export let crLoopRdSlots: i32[] = []
 
 export let crLoopRdNodes: i32[] = []
+
+// What a reader stands under above a scope frame: `readerHide` sets it aside, outermost last.
+type ReaderHid = {
+  scope: i32,
+  rows: NpHidden,
+  fns: i32[][],
+  loops: i32[][],
+}
+
+// Sets aside every binding, narrowing, function body and loop opened above scope frame `frame`, so
+// that what is typed next is typed as a statement of that frame's block.
+export function readerHide(frame: i32): ReaderHid {
+  const h: ReaderHid = {
+    scope: scopeHideAbove(frame),
+    rows: npRowsHide(frame),
+    fns: [],
+    loops: [],
+  }
+  const c = crRows
+  while c.fnBases.length > 0 && c.fnBases[c.fnBases.length - 1] > frame {
+    const fn = c.fnIxs.pop() ?? -1
+    h.fns.push(
+      [
+        fn,
+        c.fnBases.pop() ?? 0,
+        c.fnNpBases.pop() ?? 0,
+        c.fnReBases.pop() ?? 0,
+        c.fnRoots.pop() ?? -1,
+        fnCheckingTake(fn),
+      ],
+    )
+  }
+  while reScopeBases.length > 0
+    && reScopeBases[reScopeBases.length - 1] > frame {
+    h.loops.push(
+      [reScopeBases.pop() ?? 0, reNpBases.pop() ?? 0, reRdMarks.pop() ?? 0],
+    )
+  }
+  return h
+}
+
+export function readerShow(h: ReaderHid) {
+  let i = h.loops.length - 1
+  while i >= 0 {
+    const l = h.loops[i]
+    reScopeBases.push(l[0])
+    reNpBases.push(l[1])
+    reRdMarks.push(l[2])
+    i = i - 1
+  }
+  i = h.fns.length - 1
+  while i >= 0 {
+    const f = h.fns[i]
+    crRows.fnIxs.push(f[0])
+    crRows.fnBases.push(f[1])
+    crRows.fnNpBases.push(f[2])
+    crRows.fnReBases.push(f[3])
+    crRows.fnRoots.push(f[4])
+    let k = 0
+    while k < f[5] {
+      fnCheckingPush(f[0])
+      k = k + 1
+    }
+    i = i - 1
+  }
+  npRowsShow(h.rows)
+  scopeHideLeave(h.scope)
+  return 0
+}
 
 // Enter or leave a re-execution barrier. Call before the body's narrowing scope is pushed, so a
 // narrowing the loop's own condition contributes counts as inside.

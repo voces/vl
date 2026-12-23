@@ -37,6 +37,7 @@ import {
   BinExpr,
   Block,
   BoolLit,
+  Call,
   CharLit,
   FuncDecl,
   Ident,
@@ -199,6 +200,7 @@ import {
   nodeIsTotal,
 } from "./check_if_value"
 import {
+  LateReach,
   inferRetLogLit,
   inferRetLogNode,
   inferRetLogSeed,
@@ -228,19 +230,14 @@ import {
   spineAtSet,
   tyIsCallerLoc,
 } from "./check_leaf_steps"
-import {
-  declTyOf,
-  narFnEpoch,
-  npInForce,
-  npRowsHide,
-  npRowsShow,
-} from "./check_nar_store"
+import { declTyOf, narFnEpoch } from "./check_nar_store"
 import {
   bodyStmtEnter,
   bodyStmtLeave,
   bodyWalkOpen,
   crCaptureWiden,
   narrowFreshBinding,
+  npInForce,
   popScope,
 } from "./check_narrow_flow"
 import {
@@ -250,6 +247,8 @@ import {
   narClobLedgerEnter,
   narClobLedgerLeave,
   pushScope,
+  readerHide,
+  readerShow,
   retSiteTypedByAnnot,
 } from "./check_narrow_paths"
 import { neLeave } from "./check_narrow_ends"
@@ -2357,16 +2356,14 @@ function lateLetClose() {
   return 0
 }
 
-// `let` `d`'s initializer typed as its own statement would be: in its block's frame, under no
-// narrowing of the reader.
+// `let` `d`'s initializer typed as its own statement would be: in its block's frame, with
+// what its reader stands under set aside.
 function lateInitTy(d: i32, ln: LetDecl): i32 {
   const own = openBlkFrameOf(d)
   const frame = if own >= 0 { own } else { T.frames.length - 1 }
-  const hid = scopeHideAbove(frame)
-  const rows = npRowsHide(frame)
+  const hid = readerHide(frame)
   const t = checkNodeHook(ln.letInit)
-  npRowsShow(rows)
-  scopeHideLeave(hid)
+  readerShow(hid)
   return t
 }
 
@@ -2383,51 +2380,39 @@ function lateLetPass(at: i32) {
 }
 
 // The type of `let` `d`, which no function its initializer reaches reads: its initializer's, typed
-// where it is read. One run types each such `let` once per set of narrowings in force.
+// where it is read. One run types each such `let` once per set of narrowings that bears on it.
 function latePlainTy(d: i32, ln: LetDecl): i32 {
-  const under = npInForce()
-  let i = late.plainIx.length - 1
-  while i >= 0 {
-    if late.plainIx[i] == d && late.plainNar[i] == under {
-      return late.plainTy[i]
-    }
-    i = i - 1
-  }
+  const key = "\{d} \{npInForce(lateReach(d))}"
+  const seen = late.plainTy[key]
+  if seen != null { return seen }
   const run = quietRunOpen()
   late.plainDepth = late.plainDepth + 1
   const t = checkNodeHook(ln.letInit)
   late.plainDepth = late.plainDepth - 1
-  if late.plainDepth > 0 {
-    late.plainIx.push(d)
-    late.plainTy.push(t)
-    late.plainNar.push(under)
-  } else {
-    late.plainIx = []
-    late.plainTy = []
-    late.plainNar = []
-  }
+  if late.plainDepth > 0 { late.plainTy[key] = t } else { late.plainTy = Map() }
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
   return t
 }
 
-// Whether typing `let` `d`'s initializer reads `d` again: a function it holds or names, or the
-// initializer of an un-annotated `let` those read, reads it.
-function lateReadsItself(d: i32): boolean {
-  const known = late.selfOf[d]
+// What typing `let` `d`'s initializer reads: the names in it, in a function it holds or names, and
+// in the initializer of an un-annotated `let` those read. A function with its result written is
+// read by its signature.
+function lateReach(d: i32): LateReach {
+  const known = late.reachOf[d]
   if known != null { return known }
+  const r: LateReach = { self: false, names: Map(), open: false }
   const todo: i32[] = [d]
   const seen: {[i32]: boolean} = Map()
-  let hit = false
-  while todo.length > 0 && !hit {
+  while todo.length > 0 {
     const x = todo.pop() ?? -1
     const n = if x >= 0 { nodeAt(x) } else { null }
     if n is Ident {
+      r.names[n.identName] = true
       const below = bindLateDeclOf(x)
       const to = if below >= 0 { below } else { identDeclOf(x) }
-      if to == d { hit = true }
+      if to == d { r.self = true }
       const tn = if to >= 0 && !seen.has(to) { nodeAt(to) } else { null }
-      // A function with its result written is read by its signature.
       const walked = tn is LetDecl && tn.letType < 0 && lateLambdaSig(tn) < 0
         || tn is FuncDecl && tn.fnRet < 0
       if walked {
@@ -2435,11 +2420,12 @@ function lateReadsItself(d: i32): boolean {
         todo.push(to)
       }
     } else if n != null {
+      if n is Call && nodeAt(n.callFn) is Member { r.open = true }
       for k in nodeChildren(x) { todo.push(k) }
     }
   }
-  late.selfOf[d] = hit
-  return hit
+  late.reachOf[d] = r
+  return r
 }
 
 // Refuses each `let` whose own check gives another type than its readers above it have.
@@ -2511,7 +2497,7 @@ export function lateLetTy(ix: i32): i32 {
   }
   const kept = if !inMonoRecheck() { late.doneIx.indexOf(d) } else { -1 }
   if kept >= 0 { return late.doneTy[kept] }
-  if late.decls.length == 0 && !lateReadsItself(d) { return latePlainTy(d, ln) }
+  if late.decls.length == 0 && !lateReach(d).self { return latePlainTy(d, ln) }
   const run = quietRunOpen()
   const before = cycleBreakCount
   // A lambda being inferred reads its own result here as the last pass left it.

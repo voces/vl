@@ -63,9 +63,9 @@ run-time guard deciding by spelling what the checker resolved.
 - **Type of a late local:** a function body checked before the declaration it reads takes the type
   `compiler/check_fn_decl.vl:lateLetTy` gives. An initialiser no function it reaches reads back is
   typed where it is read. One that reads itself, through no
-  function with its result written (`compiler/check_fn_decl.vl:lateReadsItself`), is
-  typed in its block's frame, under no narrowing of the reader, once a pass, reading the types so
-  far, until a pass changes none. A type that never settles (a function that returns a value built
+  function with its result written (`compiler/check_fn_decl.vl:lateReach`), is
+  typed as its own statement (`compiler/check_narrow_paths.vl:readerHide` sets aside what the reader
+  stands under), once a pass, reading the types so far, until a pass changes none. A type that never settles (a function that returns a value built
   from its own result) is refused at the read, and one the declaration's own check disagrees with
   at the declaration (`compiler/check_fn_decl.vl:lateLetAgree`).
 - **Storage of a late local:** a local of a body or a top-level block that a function can capture
@@ -98,8 +98,11 @@ run-time guard deciding by spelling what the checker resolved.
      function value;
    - a late local that does not read itself is typed under its reader's narrowings, not its
      declaration's, and nothing compares the two;
-   - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, nor a call
-     through a late record whose result rests on an un-annotated parameter;
+   - `lateReach` does not follow a member call to the function it runs, so a local that reads
+     itself only through one is typed as if it did not;
+   - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
+     through a late record whose result rests on an un-annotated parameter, nor a push from above
+     to a late record's empty list;
    - the effect walk resolves a getter read's callee by function name, and a member call the binder
      recorded no declaration for falls back to one (`compiler/check_callee.vl:memberCalleeFn`).
 3. **The move plan (built).** A program's bytes change only when a move fires.
