@@ -46,6 +46,7 @@ import {
   numStoreTy,
   repAtomNode,
   repNodeAt,
+  repNodeKids,
   repNodeOfNullUnit,
   repNodeOfTy,
   repOfTy,
@@ -1916,15 +1917,36 @@ function convAlikeAt(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
   } else if sm is RMap && dm is RMap {
     ok = convAlikeAt(sm.rmVal, dm.rmVal, sl, sr)
   } else if eqRepRec(s) >= 0 {
-    for nm in repRecordFieldNames(eqRepRec(d)) {
-      const f = eqRecField(eqRepRec(s), nm)
-      ok = f >= 0 && convAlikeAt(f, eqRecField(eqRepRec(d), nm), sl, sr)
-      if !ok { break }
-    }
+    ok = convFieldsAlike(s, d, sl, sr)
   }
   sl.pop()
   sr.pop()
   return ok
+}
+
+// Whether record rep `s` holds each field of record rep `d` as `d` does.
+function convFieldsAlike(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
+  for nm in repRecordFieldNames(eqRepRec(d)) {
+    const f = eqRecField(eqRepRec(s), nm)
+    if f < 0 || !convAlikeAt(f, eqRecField(eqRepRec(d), nm), sl, sr) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether a value of rep `r` holds an atom.
+function convHoldsAtom(r: i32): boolean {
+  const seen = [r]
+  let i = 0
+  while i < seen.length {
+    if repNodeAt(seen[i]) is RAtom { return true }
+    for k in repNodeKids(seen[i]) {
+      if !i32ListHas(seen, k) { seen.push(k) }
+    }
+    i = i + 1
+  }
+  return false
 }
 
 function convSeen(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
@@ -2020,13 +2042,22 @@ function convArmAt(s: i32, d: i32, view: boolean, sl: i32[], sr: i32[]): i32 {
     if convAlike(s, m) { return m }
   }
   let got = -1
+  let near = 0
+  let fits = 0
   for m in ms {
-    if convRecFits(s, m)
-      && (got < 0 || convRecDepth(s, m) < convRecDepth(s, got)) {
-      got = m
+    const n = if eqRepRec(s) == s && eqRepRec(m) == m { convRecDepth(s, m) } else { 0 }
+    if n <= 0 { continue }
+    const fit = convRecFits(s, m)
+    if fit { fits = fits + 1 }
+    // A record keeps the id of the nearest member's heap, so it lands there or nowhere.
+    if near == 0 || n < near {
+      near = n
+      got = -1
     }
+    if n == near && fit && got < 0 { got = m }
   }
-  if got >= 0 { return got }
+  // A rep names no atoms, so it cannot tell two members apart that differ in theirs.
+  if near > 0 { return if fits > 1 && convHoldsAtom(s) { -1 } else { got } }
   const k = eqRepNumKind(s)
   for w in [3, 4] {
     for m in ms {
@@ -2166,13 +2197,16 @@ export function convSpine(s: i32, d: i32): boolean {
 }
 
 // Whether a record of rep `s` is one of rep `d` as it stands, a width prefix read at its declared
-// supertype (`sSuper`).
+// supertype (`sSuper`), each field held as `d` holds it.
 export function convRecFits(s: i32, d: i32): boolean {
   if eqRepRec(convNonNull(s)) < 0 || eqRepRec(convNonNull(d)) < 0 {
     return false
   }
   if convNonNull(s) != s && convNonNull(d) == d { return false }
-  return convRecDepth(s, d) > 0
+  if convRecDepth(s, d) <= 0 { return false }
+  const sl = [s]
+  const sr = [d]
+  return convFieldsAlike(s, d, sl, sr)
 }
 
 // The supertypes from record rep `s`'s struct up to `d`'s, or 0 where it has no such supertype.

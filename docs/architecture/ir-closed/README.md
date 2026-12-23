@@ -294,13 +294,13 @@ record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`
 - A record that carries an id for a function value, or a list of them, is copied in the unit's own
   body (`recFieldsConvert`, `recFreshConvertAt`), because the set an id names is in the type and not
   in the rep. These go when a function value has one storage (`docs/architecture/fnrep/`).
-- A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
-  only where the plan names none or another member than the one it is converted to, until `convArm`
-  picks every member. A list outside a generic's instance goes to the member the checker's record names.
+- A value boxed into a union takes its tag from the legacy box plan, and from `ir_eq.vl:convArm` only
+  where the plan names none or another member, until `convArm` picks every member. A rep names no
+  atoms, so `convArm` refuses a record that holds one and fits two members. A list outside a generic's
+  instance goes to the member the checker's record names.
 - A record converted where the checker noted no copy (a value a generic's body stores) is refused when
-  a field changes storage, and a spread source when any record is made (`ir_eq.vl:convSplits`), since
-  another name may hold it, unless it is a literal or a call whose result nothing holds. A field widened
-  to another number is still copied. The rule goes when the checker decides each instance's copies.
+  a field changes storage, not only number width, and a spread source when any record is made
+  (`ir_eq.vl:convSplits`), unless nothing else holds it, until the checker decides each instance's copies.
 - The checker records one conversion per list node, shared by every instance of a generic. An instance
   converts to the rep the value is delivered at (`compiler/ir_build.vl:listIntoRep`), but copies or
   views per node (`compiler/ir_deliver.vl:listCopyOp`), until the record is made per instance.
