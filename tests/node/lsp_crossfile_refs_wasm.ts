@@ -1,133 +1,169 @@
-// LSP-on-wasm step 3-C Stage 3: cross-file FIND-REFERENCES off the SELF-HOSTED
-// checker. `crossFileReferences` resolves the cursor's symbol to its canonical
-// export via the seed's import/export pass, then compiles each candidate file as
-// its own entry through `wasmChecker.referencesInEntry` and unions the
-// per-candidate occurrences — the native counterpart of the host's old
-// tokenize/parseSymbols/checkDocument crawl. These tests load the real seed
-// (`build/vl-compiler.wasm`); absent (fresh clone, no `refresh-compiler.sh` yet)
-// they self-ignore, the same convention as the rest of the wasm suite.
+// Find-references, rename, the export-count lens and go-to-definition name the same files for one
+// export, from every place that names it. All answer from `exportUsers` (lsp/src/exportUsers.ts)
+// over the real seed (`build/vl-compiler.wasm`); without one these self-ignore.
 
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import type { ModuleReader } from "../../compiler/coreTypes.ts";
-import { crossFileReferences, pathToUri } from "../../lsp/src/moduleGraph.ts";
+import {
+  codeLensLocationsAt,
+  definitionAt,
+  type FeatureContext,
+  type FeatureWorkspace,
+  referencesAt,
+  renameAt,
+} from "../../lsp/src/features.ts";
+import { pathToUri, uriToPath } from "../../lsp/src/moduleGraph.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 
-const SEED = COMPILER;
-const seedExists = !SEED_SKIP;
-const ignore = !seedExists;
-const log = (_m: string) => {};
-
-const assert = (cond: boolean, msg: string): void => {
-  if (!cond) throw new Error(msg);
+const ignore = !!SEED_SKIP;
+const checker = ignore ? undefined : loadWasmChecker(COMPILER, () => {});
+const eq = (what: string, got: unknown, want: unknown) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    throw new Error(`${what}:\nwant ${JSON.stringify(want)}\ngot  ${JSON.stringify(got)}`);
+  }
 };
 
-// A reader keyed by RESOLVED filesystem path — `resolveSpecifier("./util",
-// "/proj/main.vl")` yields `/proj/util.vl`, exactly the key the entry resolves
-// its `./util` import to (mirrors the existing cross-file wasm test's setup).
-const memoryReader = (files: Record<string, string>): ModuleReader =>
-  (key: string) => files[key];
+type Pos = { line: number; character: number };
+type Files = Record<string, string>;
 
-const util = "export function add(a: i32, b: i32): i32 {\n  return a + b\n}\n";
-const main = 'import { add } from "./util"\n\nprint(add(2, 3))\nprint(add(4, 5))\n';
+/** `marked` files without their `«…»` marks, and the start of each mark. */
+const unmark = (marked: Files): { files: Files; marks: { key: string; pos: Pos }[] } => {
+  const files: Files = {};
+  const marks: { key: string; pos: Pos }[] = [];
+  for (const [name, text] of Object.entries(marked)) {
+    const key = `/w/${name}.vl`;
+    files[key] = text.replace(/[«»]/g, "");
+    for (const [line, row] of text.split("\n").entries()) {
+      row.split("«").slice(0, -1).reduce((from, part) => {
+        const character = from + part.replace(/»/g, "").length;
+        marks.push({ key, pos: { line, character } });
+        return character;
+      }, 0);
+    }
+  }
+  return { files, marks };
+};
 
-test("wasm-crossfile-refs: an exported symbol's references span the declaring file and an importer", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
-  const files = { "/proj/util.vl": util, "/proj/main.vl": main };
-  const open = [
-    { uri: pathToUri("/proj/util.vl"), text: util },
-    { uri: pathToUri("/proj/main.vl"), text: main },
+const host = (files: Files, key: string, more: Partial<FeatureWorkspace> = {}): [FeatureContext, FeatureWorkspace] => {
+  checker!.bumpReaderGeneration();
+  return [
+    { checker: checker!, entryKey: key, reader: (k) => files[k], log: () => {} },
+    { uri: pathToUri(key), openDocs: () => [], diskFiles: () => Object.keys(files), ...more },
   ];
-  // Cursor on `add` in main.vl (an imported name): references across the graph.
-  const refs = await crossFileReferences(
-    "add",
-    main,
-    "/proj/main.vl",
-    open,
-    memoryReader(files),
-    checker,
-    true,
-  );
-  assert(refs !== undefined, "an imported symbol must resolve cross-module");
-  const byUri = new Map<string, number>();
-  for (const r of refs!) byUri.set(r.uri, (byUri.get(r.uri) ?? 0) + 1);
-  // util.vl: the declaration of `add`. main.vl: two uses (the importer has no
-  // synthesized decl occurrence — imports are parser-skipped).
-  assert(
-    (byUri.get(pathToUri("/proj/util.vl")) ?? 0) >= 1,
-    `util.vl should hold the declaration; got ${JSON.stringify([...byUri])}`,
-  );
-  assert(
-    (byUri.get(pathToUri("/proj/main.vl")) ?? 0) === 2,
-    `main.vl should hold two uses; got ${JSON.stringify([...byUri])}`,
-  );
-  // The util.vl decl occurrence points at the `add` name (line 1, col 16:
-  // `export function ` is 16 chars; 0-based LSP line 0).
-  const utilUri = pathToUri("/proj/util.vl");
-  const declRef = refs!.find((r) => r.uri === utilUri);
-  assert(declRef !== undefined, "expected a util.vl reference");
-  assert(
-    declRef!.range.start.line === 0 && declRef!.range.start.character === 16,
-    `util.vl decl should be at 0:16; got ${JSON.stringify(declRef!.range.start)}`,
-  );
+};
+
+const spot = (key: string, { line, character }: Pos) => `${key}@${line}:${character}`;
+const spots = (found: { uri: string; range: { start: Pos } }[] | null) =>
+  found?.map((r) => spot(uriToPath(r.uri), r.range.start)).sort() ?? null;
+
+const refs = (files: Files, key: string, pos: Pos, more: Partial<FeatureWorkspace> = {}) => {
+  const [ctx, workspace] = host(files, key, more);
+  return referencesAt(files[key], pos, true, ctx, workspace);
+};
+
+// Each mark is one reference to the export; the first is its declaration.
+const PROGRAMS: Record<string, Files> = {
+  "a function": {
+    m: "export function «area»(w: i32) { return w }\nprint(«area»(1))\n",
+    plain: 'import { «area» } from "./m"\nfunction g(area: i32) { return area }\nprint(g(«area»(2)))\nconst r = { area: 1, b: «area»(3) }\nprint(r.area)\n',
+    alias: 'import { «area» as size } from "./m"\nconst area = 4\nprint(«size»(area))\n',
+    again: 'export { «area», «area» as space } from "./m"\n',
+    through: 'import { «area», «space» } from "./again"\nprint(«area»(3) + «space»(4))\nconst h = «area»\nprint(h(1))\n',
+    other: "function area() { return 1 }\nprint(area())\n",
+  },
+  "a constant hidden by locals": {
+    m: "export const «LIMIT» = 3\n",
+    use: 'import { «LIMIT» } from "./m"\nfunction f() {\n  const LIMIT = 1\n  return LIMIT\n}\nprint(f() + «LIMIT»)\nprint("\\{«LIMIT»}")\n',
+  },
+  "a type": {
+    m: "export type «Box» = { w: i32 }\nexport function make(): «Box» { return { w: 1 } }\n",
+    use: 'import { «Box», make } from "./m"\nconst b: «Box» = make()\nfunction id<Box>(x: Box): Box { return x }\n' +
+      "function f(): i32 {\n  type Box = i32\n  const n: Box = 1\n  return n\n}\nprint(id(b.w) + f())\nconst r = { Box: 1 }\nprint(r.Box)\n",
+  },
+  "a name a bound gives a method": {
+    m: 'export function «show»(n: i32): string { return "" }\n',
+    use: 'import { «show» } from "./m"\nfunction d<T: { show(): string }>(x: T): string { return x.show() }\nprint(«show»(1))\n',
+  },
+  "a method, called with no import": {
+    m: "export type Box = new { w: i32 }\nexport function «grow»(self: Box): i32 { return self.w }\n",
+    n: 'import { Box } from "./m"\nexport function make(): Box { return { w: 1 } }\n',
+    far: 'import { make } from "./n"\nprint(make().«grow»())\nconst r = { grow: 1 }\nprint(r.grow)\n',
+    not: "const r = { grow: 1 }\nprint(r.grow)\n",
+  },
+  "a getter": {
+    m: "export type Box = new { w: i32 }\nexport get «size»(self: Box): i32 { return self.w }\n",
+    n: 'import { Box } from "./m"\nexport function make(): Box { return { w: 1 } }\n',
+    far: 'import { make } from "./n"\nprint(make().«size»)\n',
+  },
+};
+
+for (const [what, program] of Object.entries(PROGRAMS)) {
+  test(`one set of files, from every place that names ${what}`, { skip: ignore }, async () => {
+    const { files, marks } = unmark(program);
+    const all = marks.map((m) => spot(m.key, m.pos)).sort();
+    const decl = marks[0];
+    for (const { key, pos } of marks) {
+      const from = `from ${spot(key, pos)}`;
+      const got = spots(await refs(files, key, pos));
+      eq(`references ${from}`, got, all);
+      const target = await definitionAt(files[key], pos, host(files, key)[0]);
+      const at = target && spot(target.key ?? key, target.range.start);
+      if (key !== decl.key) eq(`definition ${from}`, at, spot(decl.key, decl.pos));
+    }
+    const [ctx, workspace] = host(files, decl.key);
+    const lens = await codeLensLocationsAt({ uri: workspace.uri, ...decl.pos }, files[decl.key], ctx, workspace);
+    eq("lens", spots(lens), all.filter((s) => s !== spot(decl.key, decl.pos)));
+    const answer = await renameAt(files[decl.key], decl.pos, "fresh", ctx, workspace, () => false);
+    if (what === "a type") return eq("a type is not renamed", answer !== null && "error" in answer, true);
+    if (answer === null || "error" in answer) throw new Error(`rename: ${answer?.error}`);
+    // Every place spelled with the export's own name, and no other.
+    const word = files[decl.key].split("\n")[decl.pos.line].slice(decl.pos.character).match(/^\w+/)![0];
+    const own = marks.filter((m) => files[m.key].split("\n")[m.pos.line].slice(m.pos.character).match(/^\w+/)![0] === word);
+    const edits = Object.entries(answer.changes).flatMap(([uri, e]) => e.map(({ range }) => ({ uri, range })));
+    eq("rename", spots(edits), own.map((m) => spot(m.key, m.pos)).sort());
+  });
+}
+
+const { files: MATH, marks: MATH_MARKS } = unmark({
+  m: "export function «area»(): i32 { return 1 }\n",
+  use: 'import { «area» } from "./m"\nprint(«area»())\n',
+});
+const DECL = MATH_MARKS[0];
+
+test("references: an open buffer wins over its file, and a file that no longer parses keeps its uses", { skip: ignore }, async () => {
+  const open = [{ uri: pathToUri("/w/use.vl"), text: 'import { area } from "./m"\n\n\nprint(area())\nfunction (\n' }];
+  const got = spots(await refs(MATH, DECL.key, DECL.pos, { openDocs: () => open }));
+  eq("spots", got, ["/w/m.vl@0:16", "/w/use.vl@0:9", "/w/use.vl@3:6"]);
 });
 
-test("wasm-crossfile-refs: includeDeclaration:false drops the declaration", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
-  const files = { "/proj/util.vl": util, "/proj/main.vl": main };
-  const open = [
-    { uri: pathToUri("/proj/util.vl"), text: util },
-    { uri: pathToUri("/proj/main.vl"), text: main },
-  ];
-  const withDecl = await crossFileReferences(
-    "add",
-    main,
-    "/proj/main.vl",
-    open,
-    memoryReader(files),
-    checker,
-    true,
-  );
-  const withoutDecl = await crossFileReferences(
-    "add",
-    main,
-    "/proj/main.vl",
-    open,
-    memoryReader(files),
-    checker,
-    false,
-  );
-  assert(withDecl !== undefined && withoutDecl !== undefined, "both must resolve");
-  // Dropping the declaration removes exactly one occurrence (the util.vl decl).
-  assert(
-    withoutDecl!.length === withDecl!.length - 1,
-    `excluding the decl should drop one ref; got ${withDecl!.length} → ${withoutDecl!.length}`,
-  );
-  const utilUri = pathToUri("/proj/util.vl");
-  // util.vl's only occurrence is the decl, so it disappears entirely.
-  assert(
-    withoutDecl!.every((r) => r.uri !== utilUri),
-    `the declaring file's decl-only occurrence should be dropped; got ${
-      JSON.stringify(withoutDecl!.map((r) => r.uri))
-    }`,
-  );
+test("rename: a file it must edit that does not parse is refused by name", { skip: ignore }, async () => {
+  const files: Files = { ...MATH, "/w/use.vl": `${MATH["/w/use.vl"]}function (\n` };
+  const [ctx, workspace] = host(files, DECL.key);
+  const answer = await renameAt(files[DECL.key], DECL.pos, "fresh", ctx, workspace, () => false);
+  eq("refusal", answer, {
+    error: "cannot rename: /w/use.vl does not parse, so its uses of `area` cannot be tracked",
+  });
 });
 
-test("wasm-crossfile-refs: a purely-local symbol returns undefined (single-file fallback)", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
-  const local = "let only = 1\nprint(only)\nprint(only)\n";
-  const files = { "/proj/main.vl": local };
-  const refs = await crossFileReferences(
-    "only",
-    local,
-    "/proj/main.vl",
-    [{ uri: pathToUri("/proj/main.vl"), text: local }],
-    memoryReader(files),
-    checker,
-    true,
-  );
-  assert(
-    refs === undefined,
-    "a non-exported local must defer to the single-file references path",
-  );
+test("references: a search stops between files, and reads only those that can name the export", { skip: ignore }, async () => {
+  const files: Files = { ...MATH };
+  for (let i = 0; i < 40; i++) files[`/w/far${i}.vl`] = `function area() { return ${i} }\nprint(area())\n`;
+  let steps = 0;
+  await refs(files, DECL.key, DECL.pos, { pause: () => Promise.resolve(void steps++) });
+  eq("no step for the 40 files that never load it", steps < 6, true);
+  const cancelled = () => ++steps > 1 ? Promise.reject(new Error("cancelled")) : Promise.resolve();
+  steps = 0;
+  eq("a cancelled search answers nothing", await refs(files, DECL.key, DECL.pos, { pause: cancelled }), null);
+  eq("and takes no further step", steps, 2);
+});
+
+test("references: a workspace's own std file is the module its `std:` importers name", { skip: ignore }, async () => {
+  const files: Files = { "/w/std/args.vl": "export function pick(): i32 { return 1 }\n", "/w/use.vl": 'import { pick } from "std:args"\nprint(pick())\n' };
+  const reader = (k: string) => files[k] ?? (k === "std:args" ? files["/w/std/args.vl"] : undefined);
+  const own = loadWasmChecker(COMPILER, () => {}, () => "/w/std")!;
+  const ctx = { checker: own, entryKey: "/w/std/args.vl", reader, log: () => {} };
+  const fileOf = (k: string) => k.replace(/^std:(.*)$/, "/w/std/$1.vl");
+  const workspace = { uri: pathToUri(ctx.entryKey), openDocs: () => [], diskFiles: () => Object.keys(files), fileOf };
+  const got = await referencesAt(files["/w/std/args.vl"], { line: 0, character: 16 }, true, ctx, workspace);
+  eq("spots", spots(got), ["/w/std/args.vl@0:16", "/w/use.vl@0:9", "/w/use.vl@1:6"]);
 });

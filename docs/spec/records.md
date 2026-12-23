@@ -188,8 +188,8 @@ print(take({ x: 1 })) // prints 1
 > Why: Freshness belongs to the expression at the delivery, and is not part of a type. A parameter
 > fresh because of what its calls pass would make its body's meaning depend on its call sites,
 > where an instance is chosen by types alone ([functions.md §T9.5](functions.md#t9-5)). A
-> parameter that takes a literal at a wider type is annotated, or is bound at its body's
-> destination ([functions.md §T9.5](functions.md#t9-5)), so the literal is fresh at the call.
+> parameter that takes a literal at a wider type is annotated, or takes the type its body delivers
+> the literal at ([functions.md §T9.5](functions.md#t9-5)), so the literal is fresh at the call.
 
 Where the two records store every field alike (a literal type into its base, a list into its
 `readonly` view), an existing record may be delivered, and is shared, provided nothing it reaches

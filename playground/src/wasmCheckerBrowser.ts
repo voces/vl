@@ -5,8 +5,10 @@
 // content-hashed copy and serves std from the embedded map; the extension fetches the release
 // seed and reads std at the viewed commit.
 //
-// Single global instance, loaded once. A failed fetch or instantiate (an old browser without
+// One checker, loaded once. A failed fetch or instantiate (an old browser without
 // WasmGC, a missing seed) resolves to undefined, and every feature then degrades to no result.
+// An instance the compiler stopped in answers wrongly from then on, so a spare takes its place: a
+// browser's main thread may not instantiate a module this large at once.
 
 import {
   createWasmChecker,
@@ -36,9 +38,16 @@ export const loadBrowserChecker = (
       const bytes = new Uint8Array(await res.arrayBuffer());
       const module = await WebAssembly.compile(bytes);
       seedModule = module;
-      const instance = await WebAssembly.instantiate(module, {});
-      const exports = instance.exports as unknown as Exports;
-      checker = createWasmChecker(() => exports, wrapReader);
+      const instantiate = async () => (await WebAssembly.instantiate(module, {})).exports as unknown as Exports;
+      let [serving, spare] = [await instantiate(), await instantiate() as Exports | undefined];
+      checker = createWasmChecker((broken) => {
+        if (broken === serving && spare !== undefined) {
+          serving = spare;
+          spare = undefined;
+          instantiate().then((next) => spare = next, () => {});
+        }
+        return broken === serving ? undefined : serving;
+      }, wrapReader);
       return checker;
     } catch {
       return undefined;

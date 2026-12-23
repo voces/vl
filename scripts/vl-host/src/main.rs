@@ -1308,7 +1308,7 @@ fn cached_module(
     let load = |path: &std::path::Path| load_sidecar(engine, path);
     if let (Some(path), true) = (cache, usable) {
         if let Some(m) = load(path) {
-            touch_lru(path);
+            touch_sidecar(path);
             return Ok(m);
         }
     }
@@ -1336,8 +1336,8 @@ fn cached_module(
     Ok(m)
 }
 
-/// `$VL_CACHE_TRACE=1`: one stderr line per lookup of a user module, and per compile, rejection or
-/// precompiled load of the seed.
+/// `$VL_CACHE_TRACE=1`: one stderr line per lookup of a user module, and per compile, hashing,
+/// rejection or precompiled load of the seed.
 fn cache_trace(line: impl FnOnce() -> String) {
     if std::env::var_os("VL_CACHE_TRACE").is_some_and(|v| !v.is_empty() && v != "0") {
         eprintln!("vl: {}", line());
@@ -1394,6 +1394,7 @@ fn load_sidecar(engine: &Engine, path: &std::path::Path) -> Option<Module> {
     if before.is_some_and(|s| memo.as_deref() == Some(&render_seed_stamp(&s))) {
         return unsafe { Module::deserialize_file(engine, path) }.ok();
     }
+    cache_trace(|| format!("seed cache hashing: {}", path.display()));
     let at = std::time::SystemTime::now();
     let file = std::fs::read(path).ok()?;
     let (artifact, trailer) = file.split_at(file.len().saturating_sub(SIDECAR_TRAILER));
@@ -1665,7 +1666,10 @@ pub(crate) fn prune_user_cache(ours: &std::path::Path) {
             } else if name.ends_with(".ok") && !path.with_extension("cwasm").exists() {
                 let _ = std::fs::remove_file(&path);
             } else if [".cwasm", ".m", ".r"].iter().any(|s| name.ends_with(s)) && path != ours {
-                live.push((mtime, meta.len(), path));
+                // `touch_sidecar` ages a seed's sidecar on its memo.
+                let memo = name.starts_with("seed-").then(|| sidecar_memo(&path));
+                let used = memo.and_then(|m| std::fs::metadata(m).ok()?.modified().ok());
+                live.push((used.map_or(mtime, |t| t.max(mtime)), meta.len(), path));
             }
         }
     }
@@ -1685,6 +1689,13 @@ pub(crate) fn prune_user_cache(ours: &std::path::Path) {
             let _ = std::fs::remove_file(sidecar_memo(&path));
         }
     }
+}
+
+/// `touch_lru` for the seed sidecar `path`, whose memo carries its age: a touch of the sidecar moves
+/// the stamp the memo vouches for, and the next run would hash the whole file again.
+fn touch_sidecar(path: &std::path::Path) {
+    let memo = sidecar_memo(path);
+    touch_lru(if memo.exists() { &memo } else { path });
 }
 
 /// Make a cache entry young again for `prune_user_cache`, at most once a minute: an entry in
