@@ -242,7 +242,7 @@ so a body may add one.
 - Module constants: `tests/vl/shared_constants.test.vl` pins each fixture's output and its
   allocation sites (`tests/fixtures/shared-constants/`).
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
-  ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
+  ratchets"): the names `ir_build.vl` and `ir_deliver.vl` import from the legacy emitter, the distinct IR decline
   templates, and the operand-staging helper references.
 
 ## Prevents by construction
@@ -253,7 +253,8 @@ read back from its rep, which names whichever type laid out alike first. A block
 other elements than its loop, or skips a trap its loop would hit: the copy runs only when one
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
-atom decode written two ways: one node carries them all, and its op names what is written. An importer's emit depending on a body outside
+atom decode, or a copy or view of a list or record between two reps, written two ways: one node
+carries them all, and its op names what is written; Status lists the copies not yet on it. An importer's emit depending on a body outside
 its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
 capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
@@ -275,10 +276,21 @@ open-mark test of an unwritten empty list is a separate question and stays. An e
 two list members share passes a test of either.
 
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
-`compiler/ir_eq.vl:convTakes` is the one relation that says which pairs convert, the builder and the
-verifier both ask it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh
-copy or a view of a list. `compiler/ir_eq.vl:convAlike` says which pairs are stored alike, so the
-value is passed as it stands. A joined source (`RListJoin`) is delivered at the join's rep first.
+`compiler/ir_eq.vl:convTakes` says which pairs the op converts, the builder and the verifier both ask
+it, and `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a
+list. Three neighbours are decided elsewhere:
+
+- A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by one of the
+  noted rows of `compiler/ir_build.vl:convertRetag`, which `compiler/ir_verify.vl:retagFits` checks
+  again. The noted rows go when a hole's rep is settled before the IR.
+- A record that carries an id for a function value, or a list of them, is copied in the unit's own
+  body (`recFieldsConvert`, `recFreshConvertAt`), because the set an id names is in the type and not
+  in the rep.
+- A joined source (`RListJoin`) is delivered at the join's rep first, except records that
+  `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
+
+A list whose binding settled at one row and whose value was built at another is refused where it is
+indexed ("index of a list built at another row"), until one row is chosen for both.
 
 Conversions outside `RDeliver`: the cast tails (`RAsTail`, `RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
 `compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
