@@ -7,9 +7,23 @@
 // Positions: the checker reports 1-based line, 0-based column. These helpers emit plain
 // 0-based positions; the host wraps them in the real LSP shapes.
 
-import type { BindingKind, Position } from "../../compiler/coreTypes.ts";
-import type { WasmExactConst, WasmExactConstAt, WasmExtent } from "./wasmChecker.ts";
+import type { BindingKind } from "../../compiler/coreTypes.ts";
+import type {
+  WasmBuiltin,
+  WasmExactConst,
+  WasmExactConstAt,
+  WasmExtent,
+  WasmInlayCandidate,
+  WasmMemberCompletion,
+  WasmMemberToken,
+  WasmOccurrence,
+  WasmScopeBinding,
+  WasmToken,
+  WasmTypeName,
+  WasmUfcsCandidate,
+} from "./wasmChecker.ts";
 import { isStdKey } from "./editorText.ts";
+import { type ImportStatement, specAt, type Token, type TokenKind } from "./tokens.ts";
 
 // ---- semantic tokens (D5) ---------------------------------------------------
 
@@ -77,159 +91,52 @@ export const encodeSemanticTokens = (tokens: ClassifiedToken[]): number[] => {
   return data;
 };
 
-/**
- * One identifier classified by the checker's `tokensAt`. `bindKind` (0=variable
- * 1=parameter 2=function) indexes the legend's first three entries; `isDecl` sets the
- * declaration modifier. Position is 0-based.
- */
-export type IdentToken = {
-  line: number;
-  char: number;
-  length: number;
-  bindKind: number; // 0=variable 1=parameter 2=function
-  isDecl: boolean;
+// The legend entry of a lexical class. Names are coloured by the identifier and member layers,
+// and a plain string has no entry, so the TextMate grammar keeps its escape scopes there.
+const TOKEN_KIND_TYPE: Partial<Record<TokenKind, number>> = {
+  keyword: TT.keyword,
+  operator: TT.operator,
+  number: TT.number,
+  literal: TT.boolean,
+  comment: TT.comment,
+  template: TT.string,
 };
 
-/** An identifier classifier's tokens as {@link ClassifiedToken}s, keyed by position. */
-const identTokensByPos = (
-  idents: IdentToken[],
-): Map<string, ClassifiedToken> => {
-  const byPos = new Map<string, ClassifiedToken>();
-  for (const id of idents) {
-    if (id.length <= 0) continue;
-    // bindKind indexes the legend's first three entries (variable/parameter/
-    // function); guard defensively against an out-of-range kind.
-    if (id.bindKind < 0 || id.bindKind >= SEMANTIC_TOKEN_TYPES.length) continue;
-    byPos.set(`${id.line}:${id.char}`, {
-      line: id.line,
-      char: id.char,
-      length: id.length,
-      tokenType: id.bindKind,
-      tokenModifiers: id.isDecl ? DECLARATION_BIT : 0,
-    });
-  }
-  return byPos;
-};
-
-/** One member-access name from `memberTokensAt`, classified `method` or `property`. 0-based. */
-export type ExtMemberToken = {
-  line: number;
-  char: number;
-  length: number;
-  isMethod: boolean;
-  /** A getter read: still a `property`, carrying the `readonly` modifier. */
-  isGetter?: boolean;
-};
-
-/** External member tokens as {@link ClassifiedToken}s (the legend's method/property). */
-const memberTokensFromExternal = (
-  members: ExtMemberToken[],
-): ClassifiedToken[] => {
-  const out: ClassifiedToken[] = [];
-  for (const m of members) {
-    if (m.length <= 0) continue;
-    out.push({
-      line: m.line,
-      char: m.char,
-      length: m.length,
-      tokenType: m.isMethod ? TT.method : TT.property,
-      tokenModifiers: m.isGetter ? READONLY_BIT : 0,
-    });
-  }
-  return out;
-};
+/** The two operator tokens spelling `=>` colour as one keyword, a binder like TypeScript's. */
+const isArrow = (a: Token, b: Token | undefined): boolean =>
+  a.text === "=" && b?.text === ">" && a.to === b.from;
 
 /**
- * One lexical token from `lexicalTokensAt`. `tokenClass` is the checker's lexical enum
- * (0=keyword 1=operator 2=number 3=boolean 4=comment 5=template), mapped by {@link LEX_CLASS_TOKEN_TYPE}.
+ * The whole document's encoded tokens. Where layers overlap, a resolved identifier wins over
+ * a member name, and both over the lexical class.
  */
-export type ExtLexicalToken = {
-  line: number; // 0-based
-  char: number; // 0-based
-  length: number;
-  tokenClass: number;
-};
-
-// The checker's lexical class → legend index. The class numbers are `lexClassOf` in
-// `compiler/driver.vl`.
-const LEX_CLASS_TOKEN_TYPE: Record<number, number> = {
-  0: TT.keyword,
-  1: TT.operator,
-  2: TT.number,
-  3: TT.boolean,
-  4: TT.comment,
-  // Template literals only: a `"` string carries no class, so the TextMate grammar keeps its
-  // escape scopes there.
-  5: TT.string,
-};
-
-const lexicalTokensFromExternal = (
-  lexical: ExtLexicalToken[],
-): ClassifiedToken[] => {
-  const out: ClassifiedToken[] = [];
-  for (const t of lexical) {
-    if (t.length <= 0) continue;
-    const tokenType = LEX_CLASS_TOKEN_TYPE[t.tokenClass];
-    if (tokenType === undefined) continue; // a future class the host doesn't render
-    out.push({
-      line: t.line,
-      char: t.char,
-      length: t.length,
-      tokenType,
-      tokenModifiers: 0,
-    });
-  }
-  return out;
-};
-
-/**
- * Fuse the two one-char operator tokens spelling `=>` into one keyword-class token when
- * `source` confirms the lexemes, so the arrow colours as a binder like TypeScript's.
- */
-const fuseArrowTokens = (
-  tokens: ClassifiedToken[],
-  source: string,
-): ClassifiedToken[] => {
-  const lines = source.split("\n");
-  const out: ClassifiedToken[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const a = tokens[i];
-    const b = tokens[i + 1];
-    if (
-      b !== undefined &&
-      a.tokenType === TT.operator && b.tokenType === TT.operator &&
-      a.length === 1 && b.length === 1 &&
-      a.line === b.line && b.char === a.char + 1 &&
-      lines[a.line]?.slice(a.char, a.char + 2) === "=>"
-    ) {
-      out.push({ ...a, length: 2, tokenType: TT.keyword });
-      i++;
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
-};
-
 export const semanticTokensDataFromWasm = (
-  idents: IdentToken[],
-  lexical: ExtLexicalToken[],
-  extMembers: ExtMemberToken[],
-  source?: string,
+  idents: readonly WasmToken[],
+  lexical: readonly Token[],
+  members: readonly WasmMemberToken[],
 ): number[] => {
-  const identTokens = identTokensByPos(idents);
-  const merged: ClassifiedToken[] = [...identTokens.values()];
-  const lex = source !== undefined
-    ? fuseArrowTokens(lexicalTokensFromExternal(lexical), source)
-    : lexicalTokensFromExternal(lexical);
-  for (const t of lex) {
-    if (!identTokens.has(`${t.line}:${t.char}`)) merged.push(t);
+  const named = new Map<number, ClassifiedToken>();
+  const keyOf = (line: number, char: number): number => line * 2 ** 24 + char;
+  const add = (line: number, char: number, length: number, tokenType: number, tokenModifiers: number): void => {
+    if (length > 0) named.set(keyOf(line, char), { line, char, length, tokenType, tokenModifiers });
+  };
+  for (const m of members) {
+    add(m.line, m.char, m.length, m.isMethod ? TT.method : TT.property, m.isGetter ? READONLY_BIT : 0);
   }
-  for (const t of memberTokensFromExternal(extMembers)) {
-    if (!identTokens.has(`${t.line}:${t.char}`)) merged.push(t);
+  // `bindKind` indexes the legend's first three entries.
+  for (const id of idents) add(id.line, id.char, id.length, id.bindKind, id.isDecl ? DECLARATION_BIT : 0);
+  const out: ClassifiedToken[] = [...named.values()];
+  for (let i = 0; i < lexical.length; i++) {
+    const t = lexical[i];
+    const arrow = isArrow(t, lexical[i + 1]);
+    const tokenType = arrow ? TT.keyword : TOKEN_KIND_TYPE[t.kind];
+    const { line, character: char } = t.start;
+    if (tokenType !== undefined && !named.has(keyOf(line, char))) {
+      out.push({ line, char, length: arrow ? 2 : t.to - t.from, tokenType, tokenModifiers: 0 });
+    }
+    if (arrow) i++;
   }
-  merged.sort((a, b) => a.line - b.line || a.char - b.char);
-  return encodeSemanticTokens(merged);
+  return encodeSemanticTokens(out.sort((a, b) => a.line - b.line || a.char - b.char));
 };
 
 // ---- inlay hints (D6) -------------------------------------------------------
@@ -239,8 +146,6 @@ export type TypeInlayHint = {
   line: number; // 0-based
   char: number; // 0-based, one past the identifier's last char
   label: string;
-  /** The declared name, for tests / tooltips. */
-  name: string;
 };
 
 /** A 0-based half-open LSP range to filter hints by (the request's `range`). */
@@ -258,71 +163,28 @@ const posInRange = (line: number, char: number, range: LspRange): boolean => {
   return afterStart && beforeEnd;
 };
 
-/** The source split into lines; `lines[pos.line - 1][pos.column]` is the char at a VL position. */
-type SourceLines = string[];
-
-const splitLines = (source: string): SourceLines => source.split("\n");
-
-/** The first non-whitespace character at or after `from` (newlines included), or `null` at end of input. */
-const nextNonSpace = (
-  lines: SourceLines,
-  start: Position,
-): { ch: string; pos: Position } | null => {
-  let line = start.line - 1; // 0-based index into `lines`
-  let col = start.column;
-  while (line < lines.length) {
-    const text = lines[line] ?? "";
-    while (col < text.length) {
-      const ch = text[col];
-      if (!/\s/.test(ch)) return { ch, pos: { line: line + 1, column: col } };
-      col++;
-    }
-    line++;
-    col = 0;
+/** The index of the first token of `code` starting at or after the 0-based (`line`, `char`). */
+const tokenIndexAt = (code: readonly Token[], line: number, char: number): number => {
+  let lo = 0;
+  let hi = code.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const s = code[mid].start;
+    if (s.line < line || (s.line === line && s.character < char)) lo = mid + 1;
+    else hi = mid;
   }
-  return null;
+  return lo;
 };
 
-/**
- * Whether the binding whose name ends at `idEnd` has an explicit `: Type`: VL writes the
- * annotation right after the name, so it is annotated iff the next non-space char is `:`.
- * Inlay hints skip annotated bindings.
- */
-const isAnnotated = (lines: SourceLines, idEnd: Position): boolean =>
-  nextNonSpace(lines, idEnd)?.ch === ":";
-
-/**
- * The `)` closing the parameter list opened by the first `(` at or after `from`, or `null`.
- * Nested parens (defaults, parenthesised types) are depth-tracked. Places return-type hints.
- */
-const closingParen = (lines: SourceLines, from: Position): Position | null => {
-  let line = from.line - 1;
-  let col = from.column;
-  let depth = 0;
-  let opened = false;
-  while (line < lines.length) {
-    const text = lines[line] ?? "";
-    while (col < text.length) {
-      const ch = text[col];
-      if (ch === "(") {
-        depth++;
-        opened = true;
-      } else if (ch === ")") {
-        depth--;
-        if (opened && depth === 0) return { line: line + 1, column: col + 1 };
-      }
-      col++;
-    }
-    line++;
-    col = 0;
+/** The index of the `)` closing the first `(` at or after `i`, or -1. */
+const closingParen = (code: readonly Token[], i: number): number => {
+  for (let depth = 0; i < code.length; i++) {
+    if (code[i].kind !== "punct") continue;
+    if (code[i].text === "(") depth++;
+    else if (code[i].text === ")" && --depth <= 0) return depth === 0 ? i : -1;
   }
-  return null;
+  return -1;
 };
-
-const toLsp = (pos: Position): { line: number; char: number } => ({
-  line: pos.line - 1, // 1-based VL → 0-based LSP
-  char: pos.column,
-});
 
 // Editor types come from `tyToStr` (compiler/typecheck.vl). Inlay hints and hover fences claim
 // to be VL, so `<error>` and `<?>`, which mark an absent type, are suppressed; `…` and `_` still
@@ -336,60 +198,35 @@ const ABSENT_TYPE_MARKERS = ["<error>", "<?>"];
 export const isDisplayableType = (rendered: string): boolean =>
   rendered.length > 0 && !ABSENT_TYPE_MARKERS.some((m) => rendered.includes(m));
 
-/** {@link isDisplayableType} as a filter: `undefined` lets the hover chain fall through. */
-export const displayableType = (
-  rendered: string | undefined,
-): string | undefined =>
-  rendered !== undefined && isDisplayableType(rendered) ? rendered : undefined;
-
 /**
- * One inlay candidate from `inlayHintsAt`. `kind` 0 is a value binding (hint after the name);
- * 1 is a function (return-type hint after its `)`). `line`/`col` are the name end, 1-based line.
- */
-export type ExtInlayCandidate = {
-  kind: number; // 0=value 1=function-return
-  line: number; // 1-based name-end line
-  col: number; // 0-based name-end col
-  type: string;
-};
-
-/**
- * Type inlay hints from the checker's candidates, skipping annotated declarations, placing
- * function hints after `)`, and keeping only those inside `range`.
+ * Type inlay hints from the checker's candidates: a value's after its name, a function's
+ * return type after its `)`. One already annotated (a `:` comes next) or outside `range` is
+ * left out.
  */
 export const inlayHintsFromWasm = (
-  candidates: ExtInlayCandidate[],
+  candidates: readonly WasmInlayCandidate[],
   range: LspRange | undefined,
-  source: string,
+  tokens: readonly Token[],
 ): TypeInlayHint[] => {
-  const lines = splitLines(source);
+  const code = tokens.filter((t) => t.kind !== "comment");
   const hints: TypeInlayHint[] = [];
   for (const c of candidates) {
-    // An inlay hint is a suggestion of the annotation to WRITE (`: T`), so a
-    // rendering that names no type must not be offered as one.
+    // A hint suggests the annotation to write, so a type with no spelling gets none.
     if (!isDisplayableType(c.type)) continue;
-    const idEnd: Position = { line: c.line, column: c.col };
-    // A function's return-type hint sits after the param list's `)`; a value
-    // binding's after its name. Skip a function whose `)` can't be located.
-    let pos: Position;
+    let next = tokenIndexAt(code, c.line - 1, c.col);
+    let at = { line: c.line - 1, character: c.col };
     if (c.kind === 1) {
-      const close = closingParen(lines, idEnd);
-      if (!close) continue;
-      pos = close;
-    } else {
-      pos = idEnd;
+      const close = closingParen(code, next);
+      if (close < 0) continue;
+      at = code[close].end;
+      next = close + 1;
     }
-    // Skip a declaration the user already annotated (a `:` follows the position).
-    if (isAnnotated(lines, pos)) continue;
-    const lsp = toLsp(pos);
-    if (range && !posInRange(lsp.line, lsp.char, range)) continue;
-    hints.push({ line: lsp.line, char: lsp.char, label: `: ${c.type}`, name: "" });
+    if (code[next]?.text === ":" && code[next].kind !== "string") continue;
+    if (range && !posInRange(at.line, at.character, range)) continue;
+    hints.push({ line: at.line, char: at.character, label: `: ${c.type}` });
   }
   return hints;
 };
-
-// Document highlights: `referencesAt` gives the occurrences and `definitionAt` the declaring
-// span, which becomes the one `write`; every other occurrence is a `read`.
 
 /** LSP-neutral highlight kind; `server.ts` maps to `DocumentHighlightKind`. */
 export type HighlightKind = "read" | "write";
@@ -397,101 +234,12 @@ export type HighlightKind = "read" | "write";
 /** One document highlight: an occurrence span + read/write classification. */
 export type DocumentHighlightSpan = { range: LspRange; kind: HighlightKind };
 
-const sameLspRange = (a: LspRange, b: LspRange): boolean =>
-  a.start.line === b.start.line && a.start.character === b.start.character &&
-  a.end.line === b.end.line && a.end.character === b.end.character;
-
-/**
- * Shape references into highlights: the span equal to `decl` is a `write`, the rest `read`.
- * With `decl` undefined every occurrence is a `read`.
- */
-export const documentHighlightsFromRefs = (
-  refs: LspRange[],
-  decl: LspRange | undefined,
-): DocumentHighlightSpan[] =>
-  refs.map((range) => ({
-    range,
-    kind: decl !== undefined && sameLspRange(range, decl) ? "write" : "read",
-  }));
-
-// Flat document symbols, used when `declExtentsAt` returns no extents. Functions and
-// module-level `let`/`const` come from decl-flagged `tokensAt` identifiers, `type` aliases
-// from a line scan, and the exported flag from `moduleSurface().exports`. Parameters and
-// locals are left out.
+/** Occurrences as highlights: the declaration is a `write`, the rest `read`. */
+export const documentHighlights = (occurrences: readonly WasmOccurrence[]): DocumentHighlightSpan[] =>
+  occurrences.map((o) => ({ range: o.range, kind: o.isDecl ? "write" : "read" }));
 
 /** LSP-neutral outline kind; `server.ts` maps to `SymbolKind`. */
 export type OutlineSymbolKind = "function" | "variable" | "constant" | "type";
-
-/** One flat outline entry. Position is the NAME span (0-based, LSP). */
-export type OutlineSymbol = {
-  name: string;
-  kind: OutlineSymbolKind;
-  line: number; // 0-based
-  char: number; // 0-based
-  length: number;
-  exported: boolean;
-};
-
-// A module-level value declaration: the line before the binding name is exactly this prefix.
-// Locals are indented (fmt guarantees it) and loop variables follow `for `, so both fail.
-const MODULE_DECL_PREFIX = /^(export\s+)?(let|const)\s+$/;
-
-// A `type` alias declaration line: `type Name = …`, optionally exported.
-const TYPE_DECL_LINE = /^(export\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)/;
-
-/**
- * The flat outline for `source`, sorted by position. An empty `exportedNames` leaves every
- * exported flag false.
- */
-export const flatDocumentSymbols = (
-  idents: IdentToken[],
-  source: string,
-  exportedNames: ReadonlySet<string>,
-): OutlineSymbol[] => {
-  const lines = source.split("\n");
-  const out: OutlineSymbol[] = [];
-  for (const t of idents) {
-    if (!t.isDecl || t.length <= 0) continue;
-    const lineText = lines[t.line] ?? "";
-    const name = lineText.slice(t.char, t.char + t.length);
-    if (name.length !== t.length) continue; // span off the line's end; defensive
-    let kind: OutlineSymbolKind;
-    if (t.bindKind === 2) {
-      kind = "function";
-    } else if (t.bindKind === 0) {
-      const m = MODULE_DECL_PREFIX.exec(lineText.slice(0, t.char));
-      if (m === null) continue; // a local / loop binding — not outline material
-      kind = m[2] === "const" ? "constant" : "variable";
-    } else {
-      continue; // parameters
-    }
-    out.push({
-      name,
-      kind,
-      line: t.line,
-      char: t.char,
-      length: t.length,
-      exported: exportedNames.has(name),
-    });
-  }
-  // `type` aliases: not in the token slice, so scanned from the source. The
-  // name starts where the matched prefix ends.
-  for (let i = 0; i < lines.length; i++) {
-    const m = TYPE_DECL_LINE.exec(lines[i]);
-    if (m === null) continue;
-    const name = m[2];
-    out.push({
-      name,
-      kind: "type",
-      line: i,
-      char: m[0].length - name.length,
-      length: name.length,
-      exported: m[1] !== undefined || exportedNames.has(name),
-    });
-  }
-  out.sort((a, b) => a.line - b.line || a.char - b.char);
-  return out;
-};
 
 // Nested document symbols from `declExtentsAt`. `range` is the whole declaration, which lets
 // sticky scroll pin a function header, and nested declarations are children, so breadcrumbs
@@ -698,68 +446,12 @@ export const typeLabelDetail = (typeStr: string): string => `: ${typeStr}`;
 export const typeMarkdown = (typeStr: string, languageId: string): string =>
   "```" + languageId + "\n" + typeStr + "\n```";
 
-// Intra-doc links: a `[Name]` or `` [`Name`] `` in a `///` doc-comment that resolves to a
-// known symbol becomes a link to its definition; anything else is left as written.
-
-/** The definition URL for a symbol name (e.g. `file:///…#L5`), or `undefined` when unknown. */
-export type DocRefResolver = (name: string) => string | undefined;
-
 /**
- * Rewrite `[Name]` and `` [`Name`] `` (an identifier, no `(…)`/`[…]` after it) into markdown
- * links when `resolve` knows the name, keeping the backtick. Other bracket syntax, unknown
- * names and code-fenced lines are untouched.
+ * The hover and completion `documentation` body: the `///` doc prose, a blank line, then the
+ * fenced type. No doc gives the bare type block; an empty `typeStr` gives the prose alone.
  */
-export const linkifyDocRefs = (
-  doc: string,
-  resolve: DocRefResolver,
-): string => {
-  // Process line-by-line so fence state is tracked without complex look-behind.
-  const lines = doc.split("\n");
-  let insideFence = false;
-  const out: string[] = [];
-  for (const line of lines) {
-    // A line starting with ``` toggles fence state (open or close).
-    if (/^```/.test(line)) {
-      insideFence = !insideFence;
-      out.push(line);
-      continue;
-    }
-    if (insideFence) {
-      out.push(line);
-      continue;
-    }
-    // `[` with an optional backtick, an identifier, the matching backtick, `]`, and no
-    // following `(`, `[` or `]` (those mark a full link).
-    const processed = line.replace(
-      /\[(`?)([A-Za-z_][A-Za-z0-9_]*)\1\](?![([\]])/g,
-      (match, tick: string, name: string) => {
-        const url = resolve(name);
-        if (url === undefined) return match; // unknown — leave untouched
-        return `[${tick}${name}${tick}](${url})`;
-      },
-    );
-    out.push(processed);
-  }
-  return out.join("\n");
-};
-
-/**
- * The hover and completion `documentation` body: the `///` doc prose (links resolved when
- * `resolve` is given), a blank line, then the fenced type. No doc gives the bare type block;
- * an empty `typeStr` gives the prose alone.
- */
-export const docMarkdown = (
-  typeStr: string,
-  languageId: string,
-  doc?: string,
-  resolve?: DocRefResolver,
-): string => {
-  const fence = typeStr === "" ? "" : typeMarkdown(typeStr, languageId);
-  const trimmed = doc?.trim();
-  if (!trimmed) return fence;
-  const linked = resolve ? linkifyDocRefs(trimmed, resolve) : trimmed;
-  return fence ? `${linked}\n\n${fence}` : linked;
-};
+export const docMarkdown = (typeStr: string, languageId: string, doc?: string): string =>
+  [doc?.trim(), typeStr === "" ? "" : typeMarkdown(typeStr, languageId)].filter(Boolean).join("\n\n");
 
 /**
  * A hover body with a function's one-line effects summary under it ("writes: none · reads:
@@ -896,18 +588,6 @@ export const exactConstHover = (
   return { code: `${typed} = ${value}`, note: exactConstNote(c, c.type) };
 };
 
-/**
- * One in-scope binding from `scopeAt`. `kind` is 0=variable 1=parameter 2=function;
- * `type` is the rendered type, empty when none.
- */
-export type ScopeBinding = {
-  name: string;
-  kind: number; // 0=variable 1=parameter 2=function
-  type: string; // rendered type, "" when none
-  doc?: string; // the declaration's `///` block, absent when it carries none
-  exact?: WasmExactConst; // the value of an exact constant, absent for any other binding
-};
-
 /** Map a 0/1/2 scope kind to its {@link CompletionKind} (variable/parameter/function). */
 const scopeBindingKind = (kind: number): CompletionKind =>
   kind === 1 ? "parameter" : kind === 2 ? "function" : "variable";
@@ -917,7 +597,7 @@ const scopeBindingKind = (kind: number): CompletionKind =>
  * over the builtin completions, so a user binding shadows a builtin of the same name.
  */
 export const scopeCompletionsFromBindings = (
-  bindings: ScopeBinding[],
+  bindings: readonly WasmScopeBinding[],
 ): Completion[] => {
   const byName = new Map<string, Completion>();
   for (const b of bindings) {
@@ -946,15 +626,12 @@ export const scopeCompletionsFromBindings = (
   return [...byName.values()];
 };
 
-/** One `type` NAME from the wasm checker's `typeNamesAt`. */
-export type ExtTypeName = { name: string; detail: string; doc?: string };
-
 /**
  * Completions for the `type` names in scope, de-duped by name (first wins). Names in `taken`
  * (already offered as values) are skipped, so one label never carries two items.
  */
 export const typeCompletionsFromWasm = (
-  types: ExtTypeName[],
+  types: readonly WasmTypeName[],
   taken: (name: string) => boolean,
 ): Completion[] => {
   const byName = new Map<string, Completion>();
@@ -972,25 +649,9 @@ export const typeCompletionsFromWasm = (
   return [...byName.values()];
 };
 
-/** An external member-completion entry (the wasm checker's `memberCompletionsAt`). */
-export type ExtMemberCompletion = {
-  name: string;
-  detail: string;
-  isMethod: boolean;
-  isGetter?: boolean; // a getter, offered with the `property` completion kind
-  doc?: string; // the field's `///` block, absent when it carries none
-};
-
-/** An external builtin completion (the wasm checker's `builtinCompletions`). */
-export type ExtBuiltin = {
-  name: string;
-  kind: number; // 0=type 1=function
-  detail: string;
-};
-
 /** Completions from `builtinCompletions`: function-kind builtins as `function`, type-kind as `type`. */
 export const builtinCompletionsFromWasm = (
-  builtins: ExtBuiltin[],
+  builtins: readonly WasmBuiltin[],
 ): Completion[] =>
   builtins.map((b) => ({
     name: b.name,
@@ -1003,7 +664,7 @@ export const builtinCompletionsFromWasm = (
  * `variable`, de-duped by name (first wins).
  */
 export const memberCompletionsFromWasm = (
-  members: ExtMemberCompletion[],
+  members: readonly WasmMemberCompletion[],
 ): Completion[] => {
   const byName = new Map<string, Completion>();
   for (const m of members) {
@@ -1136,97 +797,68 @@ export const snippetCompletions = (afterDot: boolean): Completion[] => {
   ];
 };
 
-// Std auto-import: completions for std exports not in scope also rewrite the import
-// statement (`extraEdits`). The rewrite is spelled by the seed's `formatSrc` when the caller
-// passes `formatImport`, else by an alphabetical sort, matching `vl fmt`'s placement.
+// ---- import edits -----------------------------------------------------------
 
 /** Convert a char offset in `source` to a 0-based LSP position. */
 export const offsetToPos = (
   source: string,
   offset: number,
 ): { line: number; character: number } => {
-  let line = 0;
-  let lineStart = 0;
-  for (let i = 0; i < offset; i++) {
-    if (source[i] === "\n") {
-      line++;
-      lineStart = i + 1;
-    }
-  }
-  return { line, character: offset - lineStart };
+  const before = source.slice(0, offset);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  return { line: before.split("\n").length - 1, character: offset - lineStart };
 };
 
-const escapeRegExp = (s: string): string =>
-  s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A document as the import edits and quick fixes read it, with the seed's formatter. */
+export type SourceText = {
+  source: string;
+  tokens: readonly Token[];
+  imports: readonly ImportStatement[];
+  /** `undefined` when the text does not parse. */
+  format: (stmt: string) => string | undefined;
+};
 
-/** The compiler's resolver (`WasmChecker.resolveSpecifier`): the module key `spec` names from `fromKey`, or `""`. */
-export type SpecResolver = (spec: string, fromKey: string) => string;
+/** Replace `stmt` by `text` as `vl fmt` spells it; no edit when that changes nothing. */
+const statementEdit = (file: SourceText, stmt: ImportStatement, text: string): CompletionEdit[] => {
+  const newText = (file.format(text + "\n") ?? text).trimEnd();
+  return newText === file.source.slice(stmt.from, stmt.to)
+    ? []
+    : [{ range: { start: stmt.start, end: stmt.end }, newText }];
+};
 
 /**
- * The edit that imports `name` from `moduleKey` into `source`: an existing import of that
- * module is replaced with `name` merged in (fmt-sorted); otherwise a new statement goes after
- * the last import, or at the top, with the blank line fmt keeps below the import block.
- * `undefined` when the statement already binds `name`.
+ * The edit that imports `name` from `moduleKey`: an existing import of that module gains the
+ * specifier; otherwise a new statement goes after the last import, or at the top, with the
+ * blank line fmt keeps below the import block. `undefined` when the name is already bound.
  */
 export const importInsertionEdit = (
-  source: string,
+  file: SourceText,
   moduleKey: string,
   name: string,
-  formatImport?: (stmt: string) => string | undefined,
 ): CompletionEdit | undefined => {
-  const existing = new RegExp(
-    `import\\s*\\{([^}]*)\\}\\s*from\\s*"${escapeRegExp(moduleKey)}"`,
-  ).exec(source);
-  if (existing !== null) {
-    const specs = existing[1].split(",").map((s) => s.trim()).filter((s) =>
-      s.length > 0
-    );
-    // Already bound here — exactly, or as the source half of an `as` alias.
-    if (specs.some((s) => s === name || s.startsWith(`${name} `))) {
-      return undefined;
-    }
-    const stmt = `import { ${[...specs, name].join(", ")} } from "${moduleKey}"`;
-    const newText = (formatImport?.(stmt + "\n") ??
-      `import { ${[...specs, name].sort().join(", ")} } from "${moduleKey}"`)
-      .trimEnd();
-    return {
-      range: {
-        start: offsetToPos(source, existing.index),
-        end: offsetToPos(source, existing.index + existing[0].length),
-      },
-      newText,
-    };
+  const { source, imports } = file;
+  const existing = imports.filter((s) => s.path === moduleKey && s.specs !== undefined);
+  // Bound under its own name or an alias.
+  if (existing.some((s) => s.specs!.some((p) => p.name.text === name))) return undefined;
+  const merge = existing.find((s) => s.specs!.length > 0);
+  if (merge !== undefined) {
+    const at = merge.specs!.at(-1)!.to;
+    return statementEdit(
+      file,
+      merge,
+      `${source.slice(merge.from, at)}, ${name}${source.slice(at, merge.to)}`,
+    )[0];
   }
-  // No import of this module yet: a fresh statement after the last import. The regex spans
-  // statements, so a multi-line import stays whole.
-  const anyImport = /import\s*(\{[^}]*\}\s*from\s*)?"[^"]*"/g;
-  let lastEnd = -1;
-  for (let m = anyImport.exec(source); m !== null; m = anyImport.exec(source)) {
-    lastEnd = m.index + m[0].length;
-  }
-  // fmt keeps one blank line between the import block and the first statement, so an
-  // insertion above a non-blank, non-import line carries that blank.
-  const needsBlankAbove = (lineIdx: number): boolean => {
-    const line = (source.split("\n")[lineIdx] ?? "").trim();
-    return line !== "" && !/^(import\b|export\s*\{)/.test(line);
-  };
   const stmt = `import { ${name} } from "${moduleKey}"`;
-  if (lastEnd < 0) {
-    return {
-      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
-      newText: stmt + (needsBlankAbove(0) ? "\n\n" : "\n"),
-    };
-  }
-  const after = offsetToPos(source, lastEnd);
-  const insertAt = { line: after.line + 1, character: 0 };
+  const last = imports.at(-1);
   // A last import that the file ends on without a newline: append below it.
-  if (source.indexOf("\n", lastEnd) < 0) {
-    return { range: { start: after, end: after }, newText: "\n" + stmt };
+  if (last !== undefined && source.indexOf("\n", last.to) < 0) {
+    return { range: { start: last.end, end: last.end }, newText: "\n" + stmt };
   }
-  return {
-    range: { start: insertAt, end: insertAt },
-    newText: stmt + (needsBlankAbove(insertAt.line) ? "\n\n" : "\n"),
-  };
+  const at = { line: last === undefined ? 0 : last.end.line + 1, character: 0 };
+  const below = (source.split("\n")[at.line] ?? "").trim();
+  const blank = below !== "" && !/^(import\b|export\s*\{)/.test(below);
+  return { range: { start: at, end: at }, newText: stmt + (blank ? "\n\n" : "\n") };
 };
 
 // UFCS completion: `x.f(a)` is `f(x, a)` resolved against names in scope (spec E11.4), so
@@ -1245,108 +877,75 @@ export type UfcsProbeModule = { key: string; anyExport: string };
 
 /**
  * The source the UFCS scan runs on and how far the cursor line moved: a probe property at
- * `insertPropAt` keeps a trailing `receiver.` a member access (`undefined` when already
- * written), and an aliased import per unimported probe module offers its `self`-functions.
+ * `insertPropAt` keeps a trailing `receiver.` a member access, and an aliased import per
+ * module that `imports` lacks offers its `self`-functions.
  */
 export const ufcsProbeSource = (
   source: string,
+  imports: readonly ImportStatement[],
   modules: UfcsProbeModule[],
-  insertPropAt?: { line: number; character: number },
+  insertPropAt: { line: number; character: number },
 ): { source: string; lineOffset: number } => {
-  let text = source;
-  if (insertPropAt !== undefined) {
-    const lines = text.split("\n");
-    const l = lines[insertPropAt.line];
-    if (l !== undefined) {
-      const at = Math.min(insertPropAt.character, l.length);
-      lines[insertPropAt.line] = l.slice(0, at) + UFCS_PROBE_PROP + l.slice(at);
-      text = lines.join("\n");
-    }
-  }
-  // A module the file already imports is in the graph already; importing it twice
-  // is a `duplicate-import` the probe does not need.
-  const fresh = modules.filter((m) =>
-    m.anyExport.length > 0 &&
-    !new RegExp(`from\\s*"${escapeRegExp(m.key)}"`).test(text)
-  );
-  if (fresh.length === 0) return { source: text, lineOffset: 0 };
-  const prefix = fresh
-    .map((m, i) => `import { ${m.anyExport} as ${UFCS_PROBE_PROP}${i} } from "${m.key}"\n`)
-    .join("");
-  return { source: prefix + text, lineOffset: fresh.length };
+  const lines = source.split("\n");
+  const l = lines[insertPropAt.line] ?? "";
+  lines[insertPropAt.line] = l.slice(0, insertPropAt.character) + UFCS_PROBE_PROP + l.slice(insertPropAt.character);
+  const probes = modules
+    .filter((m) => m.anyExport.length > 0 && !imports.some((s) => s.path === m.key))
+    .map((m, i) => `import { ${m.anyExport} as ${UFCS_PROBE_PROP}${i} } from "${m.key}"`);
+  return { source: [...probes, ...lines].join("\n"), lineOffset: probes.length };
 };
 
 /**
  * How to spell `moduleKey` as an import specifier inside `entryKey`, or `""` when it cannot
  * be. A module key is not a specifier (`./shapes` resolves to `/proj/shapes.vl`). An existing
- * statement that already resolves to the key keeps its spelling; otherwise the specifier is
- * derived relative to the entry's directory.
+ * statement that `resolve`s to the key keeps its spelling; otherwise the specifier is derived
+ * relative to the entry's directory.
  */
 export const importSpecifierForKey = (
-  source: string,
+  imports: readonly ImportStatement[],
   entryKey: string,
   moduleKey: string,
-  resolve: SpecResolver,
+  resolve: (spec: string, fromKey: string) => string,
 ): string => {
   if (moduleKey === "" || moduleKey === entryKey) return "";
   if (isStdKey(moduleKey)) return moduleKey;
-  const stmtRe = /import\s*(?:\{[^}]*\}\s*from\s*)?"([^"]*)"/g;
-  for (let m = stmtRe.exec(source); m !== null; m = stmtRe.exec(source)) {
-    if (resolve(m[1], entryKey) === moduleKey) return m[1];
-  }
+  const spelled = imports.find((s) => resolve(s.path, entryKey) === moduleKey);
+  if (spelled !== undefined) return spelled.path;
   if (!moduleKey.endsWith(".vl")) return "";
   const stem = moduleKey.slice(0, -".vl".length);
-  const slash = entryKey.lastIndexOf("/");
-  const dir = slash >= 0 ? entryKey.slice(0, slash) : "";
-  if (dir !== "" && stem.startsWith(`${dir}/`)) {
-    return `./${stem.slice(dir.length + 1)}`;
-  }
+  const dir = entryKey.slice(0, Math.max(0, entryKey.lastIndexOf("/")));
+  if (dir !== "" && stem.startsWith(`${dir}/`)) return `./${stem.slice(dir.length + 1)}`;
   // Outside the entry's directory: walk up to the common prefix, then down. A
   // key with no shared root at all is left unspelt rather than guessed.
   const from = dir.split("/").filter((s) => s !== "");
   const to = stem.split("/").filter((s) => s !== "");
   let i = 0;
   while (i < from.length && i < to.length && from[i] === to[i]) i++;
-  if (i === 0) return "";
-  const up = from.length - i;
-  return `${"../".repeat(up === 0 ? 1 : up)}${to.slice(i).join("/")}`;
-};
-
-/** A UFCS candidate; `doc` is the declaring function's `///` block. */
-export type UfcsCandidate = {
-  name: string;
-  detail: string;
-  moduleKey: string;
-  doc?: string;
+  return i === 0 ? "" : `${"../".repeat(Math.max(1, from.length - i))}${to.slice(i).join("/")}`;
 };
 
 /**
  * Completion items for UFCS `candidates`, each with its module as `description` and, when
- * not already usable, the import rewrite. Names in `taken` (offered as fields, which win at a
+ * not already usable, the import edit. Names in `taken` (offered as fields, which win at a
  * call) are skipped. A candidate declared in this file or already imported needs no edit.
  */
 export const ufcsCompletions = (
-  source: string,
+  file: SourceText,
   entryKey: string,
-  candidates: UfcsCandidate[],
+  candidates: readonly WasmUfcsCandidate[],
   taken: (name: string) => boolean,
-  resolve: SpecResolver,
-  formatImport?: (stmt: string) => string | undefined,
+  resolve: (spec: string, fromKey: string) => string,
 ): Completion[] => {
-  const out: Completion[] = [];
-  const seen = new Set<string>();
+  const out = new Map<string, Completion>();
   for (const c of candidates) {
     const local = c.moduleKey === "" || c.moduleKey === entryKey;
     // A module that cannot be spelled from here is dropped (see `importSpecifierForKey`).
-    const spec = local ? "" : importSpecifierForKey(source, entryKey, c.moduleKey, resolve);
+    const spec = local ? "" : importSpecifierForKey(file.imports, entryKey, c.moduleKey, resolve);
     if (!local && spec === "") continue;
     const dedupe = `${c.name} ${spec}`;
-    if (taken(c.name) || seen.has(dedupe)) continue;
-    seen.add(dedupe);
-    const edit = local
-      ? undefined
-      : importInsertionEdit(source, spec, c.name, formatImport);
-    out.push({
+    if (taken(c.name) || out.has(dedupe)) continue;
+    const edit = local ? undefined : importInsertionEdit(file, spec, c.name);
+    out.set(dedupe, {
       name: c.name,
       kind: "function",
       detail: c.detail.length > 0 ? c.detail : undefined,
@@ -1355,7 +954,7 @@ export const ufcsCompletions = (
       ...(edit === undefined ? {} : { extraEdits: [edit] }),
     });
   }
-  return out;
+  return [...out.values()];
 };
 
 /** A std export the auto-import may offer; `origin` is set when the module re-exports it. */
@@ -1366,24 +965,16 @@ export type StdExportCandidate = {
   origin?: string;
 };
 
-/** Whether `source` already has an `import { … } from "<key>"` statement. */
-const importsModule = (source: string, key: string): boolean =>
-  new RegExp(`import\\s*\\{[^}]*\\}\\s*from\\s*"${escapeRegExp(key)}"`)
-    .test(source);
-
 /**
  * One auto-import item per std export not in `inScope`. Among several providers it picks a
  * module the file already imports from, else the declaring module, else the first
  * re-exporter in sorted key order.
  */
 export const stdAutoImportCompletions = (
-  source: string,
+  file: SourceText,
   stdExports: Map<string, StdExportCandidate[]>,
   inScope: (name: string) => boolean,
-  formatImport?: (stmt: string) => string | undefined,
 ): Completion[] => {
-  // Group by name first: the winner among the modules offering a name cannot be
-  // decided while walking one module at a time.
   const byName = new Map<string, { key: string; exp: StdExportCandidate }[]>();
   for (const key of [...stdExports.keys()].sort()) {
     for (const exp of stdExports.get(key) ?? []) {
@@ -1393,121 +984,43 @@ export const stdAutoImportCompletions = (
       else bucket.push({ key, exp });
     }
   }
-
+  const imported = new Set(file.imports.filter((s) => s.specs !== undefined).map((s) => s.path));
   const out: Completion[] = [];
-  for (const [, offers] of byName) {
-    const pick = offers.find((o) => importsModule(source, o.key)) ??
-      offers.find((o) => o.exp.origin === undefined) ??
-      offers[0];
-    const edit = importInsertionEdit(source, pick.key, pick.exp.name, formatImport);
-    if (edit === undefined) continue; // imported but not in scope; defensive
-    out.push({
-      name: pick.exp.name,
-      kind: pick.exp.kind,
-      detail: pick.exp.detail,
-      description: pick.key,
-      extraEdits: [edit],
-    });
+  for (const offers of byName.values()) {
+    const { key, exp } = offers.find((o) => imported.has(o.key)) ??
+      offers.find((o) => o.exp.origin === undefined) ?? offers[0];
+    const edit = importInsertionEdit(file, key, exp.name);
+    if (edit === undefined) continue; // imported but not in scope
+    out.push({ name: exp.name, kind: exp.kind, detail: exp.detail, description: key, extraEdits: [edit] });
   }
   return out;
 };
 
-// Organize imports follows `vl fmt`: each statement's specifiers are sorted and unused ones
-// dropped in place, and statements keep their order. A clean file yields no edits, so
-// `editor.codeActionsOnSave` is byte-stable.
-
-/** Convert a 0-based LSP position to a char offset in `source` (clamped). */
-const posToOffset = (
-  source: string,
-  pos: { line: number; character: number },
-): number => {
-  let offset = 0;
-  for (let line = 0; line < pos.line; line++) {
-    const nl = source.indexOf("\n", offset);
-    if (nl < 0) return source.length;
-    offset = nl + 1;
-  }
-  return Math.min(offset + pos.character, source.length);
-};
-
 /**
- * The organize-imports edits for `source`, one per statement: specifiers covered by an
- * `unusedRanges` entry are dropped; an emptied statement is deleted with its newline; a
- * statement not in canonical form is replaced by it (spelled by `formatImport` or a sort).
- * The edits are disjoint. An empty result means already organized.
+ * The organize-imports edits, one per statement: specifiers under an `unused` position are
+ * dropped, an emptied statement goes with its lines, and the rest is spelled as `vl fmt`
+ * spells it, in place. A clean file yields none, so organizing on save is byte-stable.
  */
 export const organizeImportEdits = (
-  source: string,
-  unusedRanges: LspRange[],
-  formatImport?: (stmt: string) => string | undefined,
-): CompletionEdit[] => {
-  const unusedOffsets = unusedRanges.map((r) => posToOffset(source, r.start));
-  const edits: CompletionEdit[] = [];
-  // Spans multi-line imports; a bare `import "…"` has no specifiers and is untouched.
-  const stmtRe = /import\s*\{([^}]*)\}\s*from\s*"([^"]*)"/g;
-  for (let m = stmtRe.exec(source); m !== null; m = stmtRe.exec(source)) {
-    const stmtStart = m.index;
-    const stmtEnd = m.index + m[0].length;
-    const list = m[1];
-    const listStart = stmtStart + m[0].indexOf("{") + 1;
-
-    // Specifiers are flat (`name` or `name as local`), so a comma split is exact.
-    const specs: { start: number; end: number; text: string }[] = [];
-    const pushSeg = (from: number, to: number): void => {
-      let s = from;
-      let e = to;
-      while (s < e && /\s/.test(list[s])) s++;
-      while (e > s && /\s/.test(list[e - 1])) e--;
-      if (e > s) {
-        specs.push({
-          start: listStart + s,
-          end: listStart + e,
-          text: list.slice(s, e).replace(/\s+/g, " "),
-        });
-      }
-    };
-    let segStart = 0;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i] === ",") {
-        pushSeg(segStart, i);
-        segStart = i + 1;
-      }
+  file: SourceText,
+  unused: readonly LspRange[],
+): CompletionEdit[] =>
+  file.imports.flatMap((stmt) => {
+    const specs = stmt.specs ?? [];
+    if (specs.length === 0) return [];
+    const dead = new Set(unused.map((r) => specAt(specs, r.start)));
+    if (specs.every((_, i) => dead.has(i))) {
+      const toEnd = file.source.indexOf("\n", stmt.to) < 0;
+      const end = toEnd
+        ? offsetToPos(file.source, file.source.length)
+        : { line: stmt.end.line + 1, character: 0 };
+      return [{ range: { start: { line: stmt.start.line, character: 0 }, end }, newText: "" }];
     }
-    pushSeg(segStart, list.length);
-    if (specs.length === 0) continue; // `import {} from "…"` — nothing to organize
-
-    // A diagnostic's start sits inside exactly one specifier's content span
-    // (the lint points at the specifier — its source name or alias local).
-    const surviving = specs.filter(
-      (sp) => !unusedOffsets.some((o) => o >= sp.start && o <= sp.end),
-    );
-
-    if (surviving.length === 0) {
-      // Delete the statement's whole line span, trailing newline included.
-      const startLine = offsetToPos(source, stmtStart).line;
-      const afterNl = source.indexOf("\n", stmtEnd);
-      const end = afterNl >= 0
-        ? { line: offsetToPos(source, afterNl).line + 1, character: 0 }
-        : offsetToPos(source, source.length);
-      edits.push({
-        range: { start: { line: startLine, character: 0 }, end },
-        newText: "",
-      });
-      continue;
+    let text = file.source.slice(stmt.from, stmt.to);
+    for (let i = specs.length - 1; i >= 0; i--) {
+      if (!dead.has(i)) continue;
+      const next = specs[i + 1]?.from ?? specs[i].end;
+      text = text.slice(0, specs[i].from - stmt.from) + text.slice(next - stmt.from);
     }
-
-    const names = surviving.map((sp) => sp.text);
-    const stmt = `import { ${names.join(", ")} } from "${m[2]}"`;
-    const canonical = (formatImport?.(stmt + "\n") ??
-      `import { ${[...names].sort().join(", ")} } from "${m[2]}"`).trimEnd();
-    if (canonical === m[0]) continue; // already canonical, nothing unused
-    edits.push({
-      range: {
-        start: offsetToPos(source, stmtStart),
-        end: offsetToPos(source, stmtEnd),
-      },
-      newText: canonical,
-    });
-  }
-  return edits;
-};
+    return statementEdit(file, stmt, text);
+  });

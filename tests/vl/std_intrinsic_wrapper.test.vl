@@ -2,40 +2,19 @@
 // `__trap__`, not in a floor module (`std:bytes`) or floor function (`std:array`'s `filled`), and
 // not outside `std/`.
 
-import { expect, fail, it, toEqual } from "std:test"
-import { Json, parseJson } from "std:json"
-import { decodeUtf8Lossy } from "std:utf8"
-import { env, scratchDir, vlIn, writeIn } from "./support/harness"
-import { runProgram } from "std:process"
+import { expect, it, toEqual } from "std:test"
+import { makeDir, scratchDir, writeIn } from "./support/harness"
+import { selfLint } from "./support/selflint"
 
 const CODE = "std-intrinsic-wrapper"
 const FILLED = "export function filled(n: i32, v: i32): i32[] {\n  return __array_new__(n, v)\n}\nexport function other(n: i32): i32[] {\n  return __array_new__(n, 0)\n}\n"
 const FIXTURE = "export function a(n: i32): u8[] {\n  if n < 0 { __trap__(\"negative\") }\n  const out: u8[] = __array_new_default__(n)\n  return out\n}\n"
 
-function root(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-// The lines `scripts/self-lint.vl` reports `CODE` at on `path`, run from `dir`.
-function lines(wasm: string, dir: string, path: string): i32[] {
-  const r = vlIn(dir, ["run", wasm, "--", path])
-  if r.code > 1 {
-    fail("self-lint \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
-  }
-  const j = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(j is Json[]) {
-    fail("self-lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
-  }
+// The lines self-lint reports `CODE` at on `path`, run from `dir`.
+function lines(dir: string, path: string): i32[] {
   const out: i32[] = []
-  for d in j {
-    if d is { [string]: Json } {
-      const code = d.get("code")
-      const line = d.get("line")
-      if code is string && code == CODE && line is f64 {
-        out.push(line as! i32)
-      }
-    }
+  for d in selfLint(dir, path) {
+    if d.code == CODE { out.push(d.line) }
   }
   return out
 }
@@ -44,32 +23,15 @@ it(
   "std-intrinsic-wrapper: a library module's intrinsic call fires, and only there",
   () => {
     const dir = scratchDir("siw")
-    const wasm = dir + "/self-lint.wasm"
-    const br = vlIn(
-      root(),
-      [
-        "build",
-        "scripts/self-lint.vl",
-        "-o",
-        wasm,
-        "--compiler",
-        env("VL_COMPILER_WASM"),
-      ],
-    )
-    if br.code != 0 {
-      fail(
-        "vl build scripts/self-lint.vl exited \{br.code}: "
-          + decodeUtf8Lossy(br.stderr),
-      )
-    }
-    runProgram("mkdir", ["-p", dir + "/std", dir + "/lib"])
+    makeDir(dir + "/std")
+    makeDir(dir + "/lib")
     writeIn(dir, "std/lib1.vl", FIXTURE)
     writeIn(dir, "std/bytes.vl", FIXTURE)
     writeIn(dir, "lib/lib1.vl", FIXTURE)
     writeIn(dir, "std/array.vl", FILLED)
-    expect(lines(wasm, dir, "std/lib1.vl")).toEqual([3])
-    expect(lines(wasm, dir, "std/bytes.vl").length).toEqual(0)
-    expect(lines(wasm, dir, "lib/lib1.vl").length).toEqual(0)
-    expect(lines(wasm, dir, "std/array.vl")).toEqual([5])
+    expect(lines(dir, "std/lib1.vl")).toEqual([3])
+    expect(lines(dir, "std/bytes.vl").length).toEqual(0)
+    expect(lines(dir, "lib/lib1.vl").length).toEqual(0)
+    expect(lines(dir, "std/array.vl")).toEqual([5])
   },
 )

@@ -17,9 +17,11 @@ import {
   ufcsMissingImportAt,
 } from "./codeActions.ts";
 import {
+  lineAt,
   removeCharAt,
   type StdSurfaceCache,
   stdExportSurfaces,
+  wordAt,
   wordEndingBefore,
 } from "./editorText.ts";
 import { foldingRanges, type VlFoldingKind } from "./folding.ts";
@@ -38,14 +40,11 @@ import { callSiteAt, repairedSource, signatureLabel } from "./signatureHelp.ts";
 import {
   builtinCompletionsFromWasm,
   type Completion,
-  type DocRefResolver,
   docMarkdown,
   type DocumentHighlightSpan,
-  documentHighlightsFromRefs,
+  documentHighlights,
   exactConstHover,
   exportRefLenses,
-  flatDocumentSymbols,
-  importInsertionEdit,
   inlayHintsFromWasm,
   keywordCompletions,
   type LspRange,
@@ -57,6 +56,7 @@ import {
   scopeCompletionsFromBindings,
   semanticTokensDataFromWasm,
   snippetCompletions,
+  type SourceText,
   stdAutoImportCompletions,
   type StdExportCandidate,
   type TypeInlayHint,
@@ -67,15 +67,8 @@ import {
   ufcsProbeSource,
   withEffects,
 } from "./typeFeatures.ts";
-import type {
-  WasmChecker,
-  WasmDefinitionSite,
-  WasmExactConstAt,
-  WasmImportedSource,
-  WasmMemberToken,
-  WasmRange,
-  WasmToken,
-} from "./wasmChecker.ts";
+import { importStatements } from "./tokens.ts";
+import type { WasmChecker } from "./wasmChecker.ts";
 
 /**
  * A protocol `FoldingRange` (lines only; see `folding.ts` for why no columns).
@@ -88,27 +81,15 @@ export type FeatureFoldingRange = {
   kind?: VlFoldingKind;
 };
 
-/**
- * Foldable regions of `text`. `checker` is optional: without a seed the lexical
- * scan alone folds every brace, and the declaration extents (which start at the
- * header line rather than the brace) are simply absent.
- */
+/** Foldable regions of `text`; none before a seed loads. */
 export const foldingRangesAt = (
   text: string,
-  checker: Pick<WasmChecker, "declExtentsAt"> | undefined,
+  checker: Pick<WasmChecker, "declExtentsAt" | "tokens"> | undefined,
 ): FeatureFoldingRange[] => {
-  const extents = (checker?.declExtentsAt(text) ?? []).map((e) => ({
-    headerLine: e.header.line,
-    endLine: e.range.end.line,
-  }));
-  return foldingRanges(text, extents).map((r) => {
-    const range: FeatureFoldingRange = {
-      startLine: r.startLine,
-      endLine: r.endLine,
-    };
-    if (r.kind !== undefined) range.kind = r.kind;
-    return range;
-  });
+  if (checker === undefined) return [];
+  const extents = checker.declExtentsAt(text)
+    .map((e) => ({ headerLine: e.header.line, endLine: e.range.end.line }));
+  return foldingRanges(checker.tokens(text), extents);
 };
 
 // ---- the request context ----------------------------------------------------
@@ -142,40 +123,12 @@ export type FeatureWorkspace = {
 /** The markdown fence info string: the language id the extension registers. */
 export const VL_LANGUAGE_ID = "vl";
 
-// The text of 0-based `line`, split on the terminators a `TextDocument` splits on.
-const lineAt = (text: string, line: number): string =>
-  text.split(/\r\n|\r|\n/)[line] ?? "";
-
-/**
- * The identifier `[A-Za-z_][A-Za-z0-9_]*` straddling `character` on `line`, or null
- * when the cursor is on no word or on a numeric literal.
- */
-export const wordAt = (line: string, character: number): string | null =>
-  wordSpan(line, character)?.word ?? null;
-
-// `wordAt`'s word with its start and end columns on the line.
-const wordSpan = (
-  line: string,
-  character: number,
-): { word: string; start: number; end: number } | null => {
-  const isWordChar = (c: string) => /[A-Za-z0-9_]/.test(c);
-  let start = character;
-  let end = character;
-  while (start > 0 && isWordChar(line[start - 1])) start--;
-  while (end < line.length && isWordChar(line[end])) end++;
-  if (start === end) return null;
-  const word = line.slice(start, end);
-  return /^[A-Za-z_]/.test(word) ? { word, start, end } : null;
-};
-
-/** The range of the identifier `wordAt` finds at `pos` in `text`, or null. */
-export const wordRangeAt = (text: string, pos: FeaturePosition): LspRange | null => {
-  const span = wordSpan(lineAt(text, pos.line), pos.character);
-  return span === null ? null : {
-    start: { line: pos.line, character: span.start },
-    end: { line: pos.line, character: span.end },
-  };
-};
+// `query`'s answer, or `none` with a log line when it rejects.
+const ask = <T, N>(ctx: FeatureContext, query: Promise<T>, none: N): Promise<T | N> =>
+  query.catch((err) => {
+    ctx.log(`[wasm-checker] query failed: ${err?.stack ?? err}`);
+    return none;
+  });
 
 // ---- go-to-definition (D2) --------------------------------------------------
 
@@ -192,59 +145,26 @@ export const definitionAt = async (
   pos: FeaturePosition,
   ctx: FeatureContext,
 ): Promise<DefinitionTarget | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const site = await siteAt(text, pos, ctx);
+  const { checker, entryKey, reader } = ctx;
+  const site = await ask(
+    ctx,
+    checker.definitionSiteAt(text, entryKey, reader, pos.line, pos.character),
+    undefined,
+  );
   if (site) return site.key === entryKey ? { range: site.range } : { key: site.key, range: site.range };
-  const word = wordAt(lineAt(text, pos.line), pos.character);
-  if (word && !onMemberProperty(text, pos)) {
-    const sources = await checker
-      .importedNameSources(text, entryKey, reader)
-      .catch((err) => {
-        log(`[wasm-symbols] importedNameSources failed: ${err}`);
-        return {} as Record<string, WasmImportedSource>;
-      });
-    const s = Object.hasOwn(sources, word) ? sources[word] : undefined;
-    if (s) {
-      const line = s.line > 0 ? s.line - 1 : 0;
-      return {
-        key: s.key,
-        range: {
-          start: { line, character: s.col },
-          end: { line, character: s.col + s.length },
-        },
-      };
-    }
-  }
-  const decl = await checker
-    .definitionAt(text, entryKey, reader, pos.line, pos.character)
-    .catch((err) => {
-      log(`[wasm-symbols] definitionAt failed: ${err}`);
-      return undefined;
-    });
-  return decl ? { range: decl } : null;
-};
-
-// The checker's site-resolved declaration under `pos`, or undefined off any binding.
-const siteAt = async (
-  text: string,
-  pos: FeaturePosition,
-  ctx: FeatureContext,
-): Promise<WasmDefinitionSite | undefined> => {
-  const { checker, entryKey, reader, log } = ctx;
-  return await checker
-    .definitionSiteAt(text, entryKey, reader, pos.line, pos.character)
-    .catch((err) => {
-      log(`[wasm-symbols] definitionSiteAt failed: ${err}`);
-      return undefined;
-    });
-};
-
-// Whether the word at `pos` is a member property (`r.f`, `r?.f`), which names no
-// lexical binding, so no name-keyed table may answer for it.
-const onMemberProperty = (text: string, pos: FeaturePosition): boolean => {
-  const line = lineAt(text, pos.line);
-  const span = wordSpan(line, pos.character);
-  return span !== null && /\.\s*$/.test(line.slice(0, span.start));
+  const at = wordAt(text, pos);
+  if (at === undefined || at.member) return null;
+  const sources = await ask(ctx, checker.importedNameSources(text, entryKey, reader), undefined);
+  const s = sources?.[at.word];
+  if (s === undefined) return null;
+  const line = Math.max(0, s.declLine - 1);
+  return {
+    key: s.key,
+    range: {
+      start: { line, character: s.declCol },
+      end: { line, character: s.declCol + s.exportedName.length },
+    },
+  };
 };
 
 // ---- find references --------------------------------------------------------
@@ -265,27 +185,19 @@ export const referencesAt = async (
   ctx: FeatureContext,
   workspace: FeatureWorkspace,
 ): Promise<FeatureLocation[] | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const localRefs = await checker
-    .referencesAt(
-      text,
-      entryKey,
-      reader,
-      pos.line,
-      pos.character,
-      includeDeclaration,
-    )
-    .catch((err) => {
-      log(`[wasm-symbols] referencesAt failed: ${err}`);
-      return [] as WasmRange[];
-    });
+  const { checker, entryKey, reader } = ctx;
+  const localRefs = await ask(
+    ctx,
+    checker.referencesAt(text, entryKey, reader, pos.line, pos.character, includeDeclaration),
+    [],
+  );
   if (localRefs.length > 0) {
     return localRefs.map((range) => ({ uri: workspace.uri, range }));
   }
-  const word = wordAt(lineAt(text, pos.line), pos.character);
-  if (!word || onMemberProperty(text, pos)) return null;
+  const at = wordAt(text, pos);
+  if (at === undefined || at.member) return null;
   const crossRefs = await crossFileReferences(
-    word,
+    at.word,
     text,
     entryKey,
     workspace.openDocs(),
@@ -300,67 +212,29 @@ export const referencesAt = async (
 
 // ---- document highlights (D9.1) ---------------------------------------------
 
-/**
- * Same-file occurrences of the symbol at `pos`, the declaration as a write and the
- * rest as reads. Without a `definitionAt` answer every occurrence is a read.
- */
+/** Same-file occurrences of the symbol at `pos`, the declaration as a write and the rest as reads. */
 export const documentHighlightsAt = async (
   text: string,
   pos: FeaturePosition,
   ctx: FeatureContext,
 ): Promise<DocumentHighlightSpan[] | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const refs = await checker
-    .referencesAt(text, entryKey, reader, pos.line, pos.character, true)
-    .catch((err) => {
-      log(`[wasm-symbols] referencesAt failed: ${err}`);
-      return [] as WasmRange[];
-    });
-  if (refs.length === 0) return null;
-  const decl = await checker
-    .definitionAt(text, entryKey, reader, pos.line, pos.character)
-    .catch(() => undefined);
-  return documentHighlightsFromRefs(refs, decl);
+  const { checker, entryKey, reader } = ctx;
+  const found = await ask(
+    ctx,
+    checker.occurrencesAt(text, entryKey, reader, pos.line, pos.character),
+    [],
+  );
+  return found.length === 0 ? null : documentHighlights(found);
 };
 
 // ---- document symbols (D9.3) ------------------------------------------------
 
-/**
- * The outline, nested by declaration extent. A seed reporting no extents gets the
- * flat outline off `tokensAt` instead, one leaf per declared name.
- */
-export const documentSymbolsAt = async (
-  text: string,
-  ctx: FeatureContext,
-): Promise<OutlineNode[] | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const exportedNames = new Set(
-    checker.moduleSurface(text, entryKey).exports.map((e) => e.name),
+/** The outline, nested by declaration extent. */
+export const documentSymbolsAt = (text: string, { checker, entryKey }: FeatureContext): OutlineNode[] =>
+  nestedDocumentSymbols(
+    checker.declExtentsAt(text),
+    new Set(checker.moduleSurface(text, entryKey).exports.map((e) => e.name)),
   );
-  // No extents: a file with no declarations, or one that does not parse.
-  const extents = checker.declExtentsAt(text);
-  if (extents.length > 0) return nestedDocumentSymbols(extents, exportedNames);
-  const idents = await checker
-    .tokensAt(text, entryKey, reader)
-    .catch((err) => {
-      log(`[wasm-symbols] tokensAt failed: ${err}`);
-      return [] as WasmToken[];
-    });
-  return flatDocumentSymbols(idents, text, exportedNames).map((s) => {
-    const range = {
-      start: { line: s.line, character: s.char },
-      end: { line: s.line, character: s.char + s.length },
-    };
-    return {
-      name: s.name,
-      kind: s.kind,
-      exported: s.exported,
-      selection: range,
-      range,
-      children: [],
-    };
-  });
-};
 
 // ---- signature help (D9.10) -------------------------------------------------
 
@@ -384,26 +258,16 @@ export const signatureHelpAt = async (
   pos: FeaturePosition,
   ctx: FeatureContext,
 ): Promise<FeatureSignature | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const site = callSiteAt(text, pos.line, pos.character);
+  const { checker, entryKey, reader } = ctx;
+  const site = callSiteAt(checker.tokens(text), pos.line, pos.character);
   if (site === undefined) return null;
-  const ask = (source: string) =>
-    checker
-      .signatureAt(
-        source,
-        entryKey,
-        reader,
-        site.callee.line,
-        site.callee.character,
-      )
-      .catch((err) => {
-        log(`[wasm-symbols] signatureAt failed: ${err}`);
-        return undefined;
-      });
-  let sig = await ask(text);
+  const { line, character } = site.callee;
+  const signature = (source: string) =>
+    ask(ctx, checker.signatureAt(source, entryKey, reader, line, character), undefined);
+  let sig = await signature(text);
   if (sig === undefined) {
     const repaired = repairedSource(text, pos.line, pos.character, site);
-    if (repaired !== undefined) sig = await ask(repaired);
+    if (repaired !== undefined) sig = await signature(repaired);
   }
   if (sig === undefined) return null;
   const { label, parameters } = signatureLabel(site.name, sig);
@@ -416,15 +280,6 @@ export const signatureHelpAt = async (
 const hoverMarkdown = (code: string, doc?: string, effects?: string): string =>
   withEffects(docMarkdown(code, VL_LANGUAGE_ID, doc), effects);
 
-// A position query of the checker's: (source, key, reader, line, character).
-type AtQuery<T> = (
-  source: string,
-  key: string,
-  read: ModuleReader,
-  line: number,
-  character: number,
-) => Promise<T | undefined>;
-
 /**
  * Hover markdown for the word at `pos`: an exact constant, else the seed's type
  * ladder (`hoverTypeAt`: a binding, a member, a `type` name or a builtin).
@@ -434,33 +289,20 @@ export const hoverAt = async (
   pos: FeaturePosition,
   ctx: FeatureContext,
 ): Promise<string | null> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const ask = async <T>(
-    name: string,
-    query: AtQuery<T> | undefined,
-  ): Promise<T | undefined> => {
-    if (query === undefined) return undefined;
-    return await query
-      .call(checker, text, entryKey, reader, pos.line, pos.character)
-      .catch((err) => {
-        log(`[wasm-symbols] ${name} failed: ${err}`);
-        return undefined;
-      });
-  };
-  const word = wordAt(lineAt(text, pos.line), pos.character);
-  if (!word) return null;
-  // Asked once for the whole ladder: every rung names the same declaration.
-  const doc = await ask("docAt", checker.docAt);
-  const exact = await ask<WasmExactConstAt>("constAt", checker.constAt);
+  const { checker, entryKey, reader } = ctx;
+  const word = wordAt(text, pos)?.word;
+  if (word === undefined) return null;
+  const at = [text, entryKey, reader, pos.line, pos.character] as const;
+  const doc = await ask(ctx, checker.docAt(...at), undefined);
+  const exact = await ask(ctx, checker.constAt(...at), undefined);
   if (exact) {
     const { code, note } = exactConstHover(word, exact);
     return hoverMarkdown(code, doc, note);
   }
-  // The seed's whole type ladder (`symHoverTypeAt`: binding, member, type name, already
-  // filtered), printed as given: `vl type` prints the same answer.
-  const t = await ask("hoverTypeAt", checker.hoverTypeAt);
-  if (t) return hoverMarkdown(`${word}: ${t}`, doc, await ask("effectsAt", checker.effectsAt));
-  return null;
+  // The seed's whole type ladder, printed as given: `vl type` prints the same answer.
+  const t = await ask(ctx, checker.hoverTypeAt(...at), undefined);
+  if (!t) return null;
+  return hoverMarkdown(`${word}: ${t}`, doc, await ask(ctx, checker.effectsAt(...at), undefined));
 };
 
 // ---- inlay hints (D6) -------------------------------------------------------
@@ -471,14 +313,9 @@ export const inlayHintsAt = async (
   range: LspRange,
   ctx: FeatureContext,
 ): Promise<TypeInlayHint[]> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const candidates = await checker
-    .inlayHintsAt(text, entryKey, reader)
-    .catch((err) => {
-      log(`[wasm-checker] inlayHintsAt failed: ${err}`);
-      return [];
-    });
-  return inlayHintsFromWasm(candidates, range, text);
+  const { checker, entryKey, reader } = ctx;
+  const candidates = await ask(ctx, checker.inlayHintsAt(text, entryKey, reader), []);
+  return inlayHintsFromWasm(candidates, range, checker.tokens(text));
 };
 
 // ---- semantic tokens (D5) ---------------------------------------------------
@@ -492,19 +329,10 @@ export const semanticTokensAt = async (
   text: string,
   ctx: FeatureContext,
 ): Promise<number[]> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const idents = await checker.tokensAt(text, entryKey, reader)
-    .catch((err) => {
-      log(`[wasm-symbols] tokensAt failed: ${err}`);
-      return [] as WasmToken[];
-    });
-  const members = await checker.memberTokensAt(text, entryKey, reader)
-    .catch((err) => {
-      log(`[wasm-symbols] memberTokensAt failed: ${err}`);
-      return [] as WasmMemberToken[];
-    });
-  const lexical = checker.lexicalTokensAt(text);
-  return semanticTokensDataFromWasm(idents, lexical, members, text);
+  const { checker, entryKey, reader } = ctx;
+  const idents = await ask(ctx, checker.tokensAt(text, entryKey, reader), []);
+  const members = await ask(ctx, checker.memberTokensAt(text, entryKey, reader), []);
+  return semanticTokensDataFromWasm(idents, checker.tokens(text), members);
 };
 
 // ---- rename -----------------------------------------------------------------
@@ -569,33 +397,29 @@ const renamePlan = (
   ctx: FeatureContext,
   isStdDecl: (key: string) => boolean,
 ): Promise<RenamePlan | undefined> =>
-  planRenameAt(
-    text,
-    ctx.entryKey,
-    ctx.reader,
-    ctx.checker,
-    pos.line,
-    pos.character,
-    isStdDecl,
-  ).catch((err) => {
-    ctx.log(`[rename] planRenameAt failed: ${err}`);
-    return undefined;
-  });
+  ask(
+    ctx,
+    planRenameAt(text, ctx.entryKey, ctx.reader, ctx.checker, pos.line, pos.character, isStdDecl),
+    undefined,
+  );
 
 // ---- completion (D3) --------------------------------------------------------
+
+/** `text` as the import edits and quick fixes read it. */
+export const sourceTextOf = (text: string, checker: Pick<WasmChecker, "tokens" | "formatSrc">): SourceText => {
+  const tokens = checker.tokens(text);
+  return { source: text, tokens, imports: importStatements(tokens), format: checker.formatSrc };
+};
 
 // Every std module, named by one of its exports, for the UFCS probe to import.
 // Workspace modules are not probed: the probe would compile up to the crawl cap on
 // every `.`, and the module declaring the receiver's type is already in the graph.
 const ufcsProbeModules = (
   stdExports: Map<string, StdExportCandidate[]>,
-): UfcsProbeModule[] => {
-  const out: UfcsProbeModule[] = [];
-  for (const [key, exports] of stdExports) {
-    if (exports.length > 0) out.push({ key, anyExport: exports[0].name });
-  }
-  return out;
-};
+): UfcsProbeModule[] =>
+  [...stdExports].flatMap(([key, exports]) =>
+    exports.length > 0 ? [{ key, anyExport: exports[0].name }] : []
+  );
 
 /**
  * Completions at `pos`. After a `.`: the receiver's fields, then the UFCS functions it
@@ -608,9 +432,9 @@ export const completionsAt = async (
   ctx: FeatureContext,
   stdCache: StdSurfaceCache,
 ): Promise<Completion[]> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const formatImport = (stmt: string) => checker.formatSrc(stmt);
-  const stdExports = () => stdExportSurfaces(checker, reader, reader, stdCache);
+  const { checker, entryKey, reader } = ctx;
+  const file = sourceTextOf(text, checker);
+  const stdExports = await stdExportSurfaces(checker, reader, reader, stdCache);
   const linePrefix = lineAt(text, pos.line).slice(0, pos.character);
 
   if (linePrefix[linePrefix.length - 1] === ".") {
@@ -618,37 +442,35 @@ export const completionsAt = async (
     // bare-identifier receiver is resolved at its own position.
     const receiver = wordEndingBefore(linePrefix, linePrefix.length - 1);
     const dotCol = pos.character - 1;
-    const members = receiver === null ? [] : await checker
-      .memberCompletionsAt(
+    const members = receiver === null ? [] : await ask(
+      ctx,
+      checker.memberCompletionsAt(
         removeCharAt(text, pos.line, dotCol),
         entryKey,
         reader,
         pos.line,
         dotCol - receiver.length,
-      )
-      .catch((err) => {
-        log(`[wasm-checker] memberCompletionsAt failed: ${err}`);
-        return [];
-      });
+      ),
+      [],
+    );
     const fields = memberCompletionsFromWasm(members);
     const byName = new Set(fields.map((f) => f.name));
-    const ufcs = ufcsCompletions(
-      text,
-      entryKey,
-      await ufcsCandidatesAt(text, pos, ctx, async () => ufcsProbeModules(await stdExports())),
-      (name) => byName.has(name),
-      checker.resolveSpecifier,
-      formatImport,
+    // The receiver's UFCS functions, over the file's graph plus every std module.
+    const probe = ufcsProbeSource(text, file.imports, ufcsProbeModules(stdExports), pos);
+    const candidates = await ask(
+      ctx,
+      checker.ufcsCandidatesAt(probe.source, entryKey, reader, pos.line + probe.lineOffset, pos.character),
+      [],
     );
-    return [...fields, ...ufcs];
+    const taken = (name: string) => byName.has(name);
+    return [...fields, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
   }
 
-  const bindings = await checker
-    .scopeAt(text, entryKey, reader, pos.line, pos.character)
-    .catch((err) => {
-      log(`[wasm-checker] scopeAt failed: ${err}`);
-      return [];
-    });
+  const bindings = await ask(
+    ctx,
+    checker.scopeAt(text, entryKey, reader, pos.line, pos.character),
+    [],
+  );
   const byName = new Map<string, Completion>();
   for (const c of builtinCompletionsFromWasm(checker.builtinCompletions())) {
     byName.set(c.name, c);
@@ -656,21 +478,11 @@ export const completionsAt = async (
   for (const c of scopeCompletionsFromBindings(bindings)) byName.set(c.name, c);
   // Type names never take a label a value already holds: at a use site the value is
   // what the author reaches for.
-  const typeNames = await checker
-    .typeNamesAt?.(text, entryKey, reader)
-    .catch((err) => {
-      log(`[wasm-checker] typeNamesAt failed: ${err}`);
-      return [];
-    }) ?? [];
+  const typeNames = await ask(ctx, checker.typeNamesAt(text, entryKey, reader), []);
   for (const c of typeCompletionsFromWasm(typeNames, (n) => byName.has(n))) {
     byName.set(c.name, c);
   }
-  const autoImports = stdAutoImportCompletions(
-    text,
-    await stdExports(),
-    (name) => byName.has(name),
-    formatImport,
-  );
+  const autoImports = stdAutoImportCompletions(file, stdExports, (name) => byName.has(name));
   return [
     ...byName.values(),
     ...autoImports,
@@ -682,43 +494,16 @@ export const completionsAt = async (
 /**
  * Where a completion shows its type: once inline (`labelDetail`, a compact
  * `: <type>`) and once as markdown, the `///` prose above a fenced block
- * (`documentation`). An item with neither a type nor a doc gets neither. `resolve`
- * turns `[Name]` spans in the doc into links.
+ * (`documentation`). An item with neither a type nor a doc gets neither.
  */
 export const completionPresentation = (
   c: Completion,
-  resolve?: DocRefResolver,
 ): { labelDetail?: string; documentation?: string } => {
   const out: { labelDetail?: string; documentation?: string } = {};
   if (c.detail !== undefined) out.labelDetail = c.labelDetail ?? typeLabelDetail(c.detail);
-  if (c.detail !== undefined || (c.doc && c.doc.trim() !== "")) {
-    out.documentation = docMarkdown(c.detail ?? "", VL_LANGUAGE_ID, c.doc, resolve);
-  }
+  const documentation = docMarkdown(c.detail ?? "", VL_LANGUAGE_ID, c.doc);
+  if (documentation !== "") out.documentation = documentation;
   return out;
-};
-
-// The UFCS functions the receiver before the cursor's `.` dispatches to, over the
-// file's graph plus `modules`.
-const ufcsCandidatesAt = async (
-  text: string,
-  pos: FeaturePosition,
-  ctx: FeatureContext,
-  modules: () => Promise<UfcsProbeModule[]>,
-): Promise<{ name: string; detail: string; moduleKey: string }[]> => {
-  const { checker, entryKey, reader, log } = ctx;
-  const probe = ufcsProbeSource(text, await modules(), pos);
-  return await checker
-    .ufcsCandidatesAt(
-      probe.source,
-      entryKey,
-      reader,
-      pos.line + probe.lineOffset,
-      pos.character,
-    )
-    .catch((err) => {
-      log(`[wasm-checker] ufcsCandidatesAt failed: ${err}`);
-      return [];
-    });
 };
 
 // ---- document formatting (D4) -----------------------------------------------
@@ -769,28 +554,19 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
   contextDiagnostics: D[],
   cached: () => D[],
   only: string[] | undefined,
-  checker: Pick<WasmChecker, "lint" | "formatSrc"> | undefined,
+  checker: Pick<WasmChecker, "lint" | "formatSrc" | "tokens"> | undefined,
 ): FeatureCodeAction<D>[] => {
-  const formatImport = (stmt: string) => checker?.formatSrc?.(stmt);
+  if (checker === undefined) return [];
+  const file = sourceTextOf(text, checker);
   const actions: FeatureCodeAction<D>[] = [];
   if (kindMatchesOnly(QUICK_FIX, only)) {
     const known = cached();
     for (const diag of fixableDiagnosticsForRange(contextDiagnostics, known, range)) {
-      const fixes = quickFixesForDiagnostic(
-        text,
-        diag.code,
-        diag.range,
-        diag.data,
-      );
+      const fixes = quickFixesForDiagnostic(file, diag);
       // The modules that can supply a missing UFCS import ride the diagnostic.
       const ufcsName = ufcsMissingImportAt(text, diag);
       if (ufcsName !== undefined) {
-        fixes.push(...ufcsImportFixes(
-          text,
-          ufcsName,
-          ufcsImportModules(diag, known),
-          (src, spec, name) => importInsertionEdit(src, spec, name, formatImport),
-        ));
+        fixes.push(...ufcsImportFixes(file, ufcsName, ufcsImportModules(diag, known)));
       }
       for (const fix of fixes) {
         actions.push({
@@ -804,10 +580,10 @@ export const codeActionsAt = <D extends FixableDiagnostic>(
     }
   }
   if (kindMatchesOnly(ORGANIZE_IMPORTS, only)) {
-    const redundant = (checker?.lint(text) ?? [])
+    const redundant = checker.lint(text)
       .filter((d) => d.code === "unused-import" || d.code === "duplicate-import")
       .map((d) => d.range);
-    const edits = organizeImportEdits(text, redundant, formatImport);
+    const edits = organizeImportEdits(file, redundant);
     if (edits.length > 0) {
       actions.push({
         title: "Organize imports",
@@ -867,20 +643,20 @@ export const codeLensLocationsAt = async (
   ctx: FeatureContext,
   workspace: FeatureWorkspace,
 ): Promise<FeatureLocation[]> => {
-  const openDocs = workspace.openDocs();
-  const refs = await crossFileReferences(
-    data.name,
-    text,
-    ctx.entryKey,
-    openDocs,
-    ctx.reader,
-    ctx.checker,
-    true,
-    workspace.diskFiles(),
-    { line: data.line, character: data.character },
-  ).catch((err) => {
-    ctx.log(`[code-lens] reference crawl failed: ${err}`);
-    return undefined;
-  });
+  const refs = await ask(
+    ctx,
+    crossFileReferences(
+      data.name,
+      text,
+      ctx.entryKey,
+      workspace.openDocs(),
+      ctx.reader,
+      ctx.checker,
+      true,
+      workspace.diskFiles(),
+      { line: data.line, character: data.character },
+    ),
+    undefined,
+  );
   return refs ?? [];
 };

@@ -472,21 +472,21 @@ monaco.languages.registerCompletionItemProvider(VL_LANGUAGE_ID, {
   },
 });
 
-// Folding answers before the checker loads (lexical scan) and adds declaration extents once it
-// has. Monaco's `FoldingRange` is 1-based and inclusive.
+// Registered once the checker loads; without a provider Monaco folds by indentation. Its
+// `FoldingRange` is 1-based and inclusive.
 const FOLDING_KIND: Record<string, monaco.languages.FoldingRangeKind> = {
   comment: monaco.languages.FoldingRangeKind.Comment,
   imports: monaco.languages.FoldingRangeKind.Imports,
 };
 
-monaco.languages.registerFoldingRangeProvider(VL_LANGUAGE_ID, {
+const foldingProvider: monaco.languages.FoldingRangeProvider = {
   provideFoldingRanges: (model) =>
     lsp.foldingRanges(model.getValue()).map((r) => ({
       start: r.startLine + 1,
       end: r.endLine + 1,
       kind: r.kind === undefined ? undefined : FOLDING_KIND[r.kind],
     })),
-});
+};
 
 // `(` and `,` open and advance the popup; `)` retriggers so closing an inner call hands the
 // session back to the outer one.
@@ -1347,6 +1347,9 @@ runBtn.disabled = true;
     // keys resolve from the embedded map.
     checker = await loadBrowserChecker(() => fetch(new URL(SEED_NAME, import.meta.url)), wrapStdReader);
     lsp.initLsp(checker);
+    if (checker !== undefined) {
+      monaco.languages.registerFoldingRangeProvider(VL_LANGUAGE_ID, foldingProvider);
+    }
     if (checker === undefined) {
       setStatus(
         "Compiler failed to load (the self-hosted seed could not be fetched or " +

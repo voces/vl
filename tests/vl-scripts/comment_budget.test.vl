@@ -1,12 +1,11 @@
-// The four comment rules (docs/internals/comment-style.md, implemented in compiler/lint.vl)
+// The four comment rules (docs/internals/comment-style.md, implemented in scripts/self-lint-rules.vl)
 // fire on exactly the pinned lines of each fixture and skip a std module.
 
 import { fail, it } from "std:test"
-import { Json, parseJson } from "std:json"
-import { decodeUtf8Lossy } from "std:utf8"
 import { sort } from "std:array"
-import { endsWith, join } from "std:str"
-import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import { join } from "std:str"
+import { runIn, scratchDir, writeIn } from "../vl/support/harness"
+import { LintFinding, selfLint } from "../vl/support/selflint"
 
 const TOO_LONG = "comment-block-too-long"
 const UNCITED = "comment-measurement-uncited"
@@ -82,71 +81,7 @@ function fixtures(): Fixture[] {
   ]
 }
 
-type Diag = { file: string, code: string, line: i32, message: string }
-
-// `vl check <rel> --severity info --json` from `dir`; every finding.
-function rootDir(): string {
-  const s = env("VL_STD")
-  return s.slice(0, s.length - 4)
-}
-
-let selfLintWasm = ""
-function ensureSelfLint(): string {
-  if selfLintWasm != "" { return selfLintWasm }
-  const out = scratchDir("cb-self-lint") + "/self-lint.wasm"
-  const br = runIn(
-    rootDir(),
-    [
-      env("VL_BIN"),
-      "build",
-      "scripts/self-lint.vl",
-      "-o",
-      out,
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
-  if br.code != 0 {
-    fail(
-      "vl build scripts/self-lint.vl exited \{br.code}: "
-        + decodeUtf8Lossy(br.stderr),
-    )
-  }
-  selfLintWasm = out
-  return out
-}
-
-function lintIn(dir: string, rel: string): Diag[] {
-  const r = runIn(dir, [env("VL_BIN"), "run", ensureSelfLint(), "--", rel])
-  if r.code > 1 {
-    fail("self-lint " + rel + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
-  }
-  const j = parseJson(decodeUtf8Lossy(r.stdout))
-  if !(j is Json[]) {
-    fail("self-lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
-  }
-  const out: Diag[] = []
-  for x in j {
-    if x is { [string]: Json } {
-      const f = x.get("file")
-      const c = x.get("code")
-      const l = x.get("line")
-      const m = x.get("message")
-      let file = ""
-      let code = ""
-      let line = 0
-      let message = ""
-      if f is string { file = f }
-      if c is string { code = c }
-      if l is f64 { line = l as! i32 }
-      if m is string { message = m }
-      out.push({ file: file, code: code, line: line, message: message })
-    }
-  }
-  return out
-}
-
-function linesOf(diags: Diag[], code: string): i32[] {
+function linesOf(diags: LintFinding[], code: string): i32[] {
   const out: i32[] = []
   for d in diags {
     if d.code == code { out.push(d.line) }
@@ -180,10 +115,7 @@ it(
     for f in fixtures() {
       const path = "compiler/" + f.name
       writeIn(dir, path, f.src)
-      const diags: Diag[] = []
-      for d in lintIn(dir, path) {
-        if endsWith(d.file, "/" + path) || d.file == path { diags.push(d) }
-      }
+      const diags = selfLint(dir, path)
       for c in CODES {
         const want = wantOf(f, c)
         const got = linesOf(diags, c)
@@ -194,7 +126,7 @@ it(
               + c
               + " at lines "
               + show(want)
-              + ", compiler/lint.vl got "
+              + ", self-lint got "
               + show(got),
           )
         }
@@ -231,7 +163,7 @@ it(
     const scoped = SCOPED_HEAD + dull(13, "body") + SCOPED_TAIL
     writeIn(dir, "std/scoped.vl", scoped)
     writeIn(dir, "compiler/scoped.vl", scoped)
-    const inCompiler = lintIn(dir, "compiler/scoped.vl")
+    const inCompiler = selfLint(dir, "compiler/scoped.vl")
     let fired = 0
     for c in CODES {
       if linesOf(inCompiler, c).length > 0 { fired = fired + 1 }
@@ -241,7 +173,7 @@ it(
         "the compiler-path twin must fire three of the four codes (the fixture carries no measurement), got \{fired}",
       )
     }
-    const inStd = lintIn(dir, "std/scoped.vl")
+    const inStd = selfLint(dir, "std/scoped.vl")
     for c in CODES {
       const ls = linesOf(inStd, c)
       if ls.length != 0 {
