@@ -71,21 +71,26 @@ asks for a copy of a record another name can reach.
    decides how the copy is lowered. Once every delivery is settled,
    `compiler/check_store_rep.vl:recHeldCopiesRefuse` refuses each such copy of a call's result
    unless `compiler/check_rec_fresh.vl:recCallHeld` proves nothing else holds a record in it: the
-   function returns literals of unheld parts, calls that pass the same test, or locals whose other
-   uses are only comparisons, field reads, writes of a number, string, boolean or function,
-   pushes of unheld values, and returns. An identity's result is judged by its argument. A
-   capture, a store, a call it is passed to, a second name or a loop over it counts as a holder,
-   whether or not it keeps the record, and the result annotated at the wider type is the way
-   past the refusal. So every delivery of a record another name can reach moves the same reference.
+   function returns literals of unheld parts, an empty `Map()` or `Set()`, calls that pass the
+   same test, or locals whose other uses are only comparisons, field reads, writes of a number,
+   string, boolean or function, list, map and set methods given unheld values, and returns. An
+   identity's result is judged by its argument. A capture, a store, a call it is passed to, a second
+   name or a loop over it counts as a holder, whether or not it keeps the record, and the result
+   annotated at the wider type is the way past the refusal. So every delivery of a record another
+   name can reach moves the same reference.
 7. **The IR.** A record is built by `RMakeRec` at a row. A record variable names its struct row,
    its rep is that row's, and it lives on that row's heap. Scalar replacement (`irRecSroa`, every
    rung) splits a record only where its identity cannot be observed: every use is a field read, a
    field store or a copy into another such name. Each field of any rep a local holds
    (`heldInLocal`; a record field splits as a nested literal) moves into a local of its own,
-   declared at the field's rep. Each field local is set where the literal stood. A record with a
-   field local of a reference rep, which has no default, is split only where every use of every
-   member lies after the literal in its body or in a body nested there, so the set dominates
-   each read structurally; a scalar local starts at zero and needs no such set. The builder's re-read
+   declared at the field's rep, and set just after the temp that computes the field, or where the
+   literal stood, so the fields keep their order of evaluation. It is split only where every use of
+   every member lies after the literal in its body or in a body nested there, so the set dominates
+   each read structurally. `splitWebs` runs first
+   and takes records of numbers whose fields are never stored, written once or more: their variables
+   are closed under copies, every value a literal or another of them, and each has field locals of
+   its own, so a copy keeps the value it copied. `splitTree` takes the rest, each written once:
+   records with stored fields, nested records or references. The builder's re-read
    tables keyed by syntax node are the record's other readers: the loop prologue re-reads a
    receiver through `irReadVar` and `irReadField`, and through `irReadElem` and `irReadOpt`,
    whose entries name the field read's temp, not the record. `irReadAgain` and `irReadBoxed`
