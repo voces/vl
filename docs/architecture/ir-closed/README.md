@@ -258,9 +258,10 @@ other elements than its loop, or skips a trap its loop would hit: the copy runs 
 checked helper proves the loop's ranges and order, and otherwise the loop runs as written. A lowered
 type test that answers by a tag two members share. A value box, unbox, niche read, number widening or
 atom decode, or a copy or view of a list or record between two reps, written two ways: one node
-carries them all, and its op names what is written; Status lists the copies not yet on it. An importer's emit depending on a body outside
-its module's emit interface. A trap reason mixed into the program's output: a pipe or a test would
-capture it as output, and no host could tell the two apart. An identity-free value of constants
+carries them all, and its op names what is written; Status lists the copies not yet on it. An atom id
+read as a string, or a string as an id, because a reader judged the storage by its narrowed type. An
+importer's emit depending on a body outside its module's emit interface. A trap reason mixed into
+the program's output: a pipe or a test would capture it as output, and no host could tell the two apart. An identity-free value of constants
 rebuilt at every evaluation. A walk over a constant list that reads a value the list no longer
 holds: it is unrolled only when every use only reads, through every function a call may run.
 
@@ -300,9 +301,10 @@ list. Six neighbours are decided elsewhere:
   until `convArm` picks every member. A list whose exact type is a member stays that member. Any other
   list outside a generic's instance goes to the member the checker's record names.
 - A record converted where the checker noted no copy (a value a generic's body stores) is refused
-  when a field goes into a box, and a spread source when any record is made (`ir_eq.vl:convSplits`),
-  since another name may hold it. A field widened to another number is still copied (D20405). The
-  rule goes when the checker decides each instance's copies.
+  when a field changes storage (`ir_eq.vl:convSplits`), and a spread source when any record is made,
+  since another name may hold it. A literal, and a call whose result nothing holds, are converted. A
+  field widened to another number is still copied (D20405). The rule goes when the checker decides
+  each instance's copies.
 - The checker records one conversion per list node, which every instance of a generic shares. In an
   instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
   (`listIntoRep`) and uses the record only where the builder names no destination. Whether the list is
@@ -326,6 +328,18 @@ expression, and each list op and its variable (`irListRow`) carries it, until a 
 row. Whether a push writes into a stand-in for the list it names
 (`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
 known, until the builder decides the fit.
+
+A list element or map entry held at an atom is read as its id, and each consumer decodes it
+(`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield
+the id only under `cell` (`compiler/ir_build.vl:capturedAtom`). Refused by name until they follow it:
+a `K | null` capture or map entry tested equal to one member, and a capture of a loop variable or of
+a `const` bound under such a test.
+
+A read of an un-annotated map above its first write keeps the type `null`. The builder reads it at the
+type of the destination it is delivered to directly, and refuses it by name elsewhere: a bare
+statement, an un-annotated binding, an `if` joined before its delivery, a record stored into another
+map, and a string or list read into a wider union, until the solve types the read from the map's
+values.
 
 Whether a range loop's end is a constant has two producers: `compiler/check_range_var.vl:constRangeParts`
 decides the full unroll, and `compiler/emit_plan_list.vl:rangeConstIs` the rolled loop's bound, step and wrap test. They differ

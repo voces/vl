@@ -5,6 +5,10 @@
 // into its own buffer and leaves the emitter's state as found.
 
 import { numKindOf } from "./ir_verify"
+import { flatHolds, flatMarkReads } from "./ir_flat"
+import { flatRowOf } from "./ir_flat_rows"
+import { flatReadAt } from "./ir_flat_help"
+import { flatRefused } from "./emit_bytes"
 import {
   atomConvOp,
   boxHeapUnboxTail,
@@ -5264,16 +5268,21 @@ function walkLen(w: Walk) {
   return 0
 }
 
+// The backing the walk reads.
+function walkBack(w: Walk) {
+  if w.wkBack >= 0 { return fbLocalGet(w.wkBack) }
+  fbLocalGet(w.wkHdr)
+  return fbStructGet(w.wkHdrTy, w.wkBackFld)
+}
+
 // The element `k` past the cursor into the walk's variable.
 function walkElem(n: SForIn, w: Walk, k: i32): i32 {
-  if w.wkSv >= 0 || w.wkRv >= 0 {
-    fbLocalGet(w.wkHdr)
-  } else if w.wkBack >= 0 {
-    fbLocalGet(w.wkBack)
-  } else {
-    fbLocalGet(w.wkHdr)
-    fbStructGet(w.wkHdrTy, w.wkBackFld)
+  const viewed = w.wkSv >= 0 || w.wkRv >= 0
+  if !viewed && flatRowOf(w.wkArr) >= 0 {
+    flatReadAt(flatRowOf(w.wkArr), n.xfSlots, () => walkBack(w), w.wkCur, k)
+    return fbLocalSet(w.wkVar)
   }
+  if viewed { fbLocalGet(w.wkHdr) } else { walkBack(w) }
   fbLocalGet(w.wkCur)
   if k > 0 {
     fbI32Const(k)
@@ -5557,7 +5566,7 @@ function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
   fbStructGet(h[0], 0)
   irLOpnd(r.elIx)
   fbArrayGet(h[1])
-  if nonNull { fbRefAsNonNull() }
+  if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull() }
   return if nonNull && popUnionBoxElem(r.elRow) { emitStaleBoxRetag(r.elRow) } else { 0 }
 }
 
@@ -5817,6 +5826,7 @@ function identityEq(r: RIdentityEq) {
 }
 
 function identityOperand(o: Opnd) {
+  if flatHolds(opRepOf(o)) { return flatRefused("an identity compare") }
   irLOpnd(o)
   if eqUnionSide(opRepOf(o)) != 1 { return 0 }
   fbCall(helpBoxPayloadFn())
@@ -8389,6 +8399,7 @@ export function irLowerClaim(
   fnPos: i32,
   out: u8[],
 ): string {
+  flatMarkReads(f)
   const callees0 = dfeCallee.length
   const heads0 = vidHeadsMark()
   if gTestClaimRefusal == 1 {
