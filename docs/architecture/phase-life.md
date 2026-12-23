@@ -53,7 +53,7 @@ table's emptiness for "no fact".
 - `compiler/check_pins.vl:checkProgram`, `compiler/emit_sections.vl:elabPrepare`,
   `compiler/emit_sections.vl:buildCodePayload`: phase boundaries.
 - `compiler/phase_life.vl:phaseProbeArm`: the probe flag.
-- `scripts/perf/phase-life.vl:main`: lifetime generator (`--holds` reports payload-holding paths).
+- `scripts/perf/phase-life.vl:main`: lifetime generator.
 - `compiler/name_section.vl:nameUserGlobals`: global-name subsection the generator reads.
 - `compiler/emit_elab.vl:elabWorkRelease` and `compiler/inst_delivered.vl:instDeliveredBank`:
   manual release ahead of the registry and its bank.
