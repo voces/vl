@@ -20,7 +20,7 @@ import {
 } from "./typeFeatures.ts";
 import { exportUsers, loadersOf, moduleSpecs, readAlone } from "./exportUsers.ts";
 import type { KeyedSpec, OpenDocument, SearchHost } from "./exportUsers.ts";
-import { canonicalExportOf, workspaceTexts } from "./moduleGraph.ts";
+import { canonicalExportOf } from "./moduleGraph.ts";
 
 // ---- new-name validation -----------------------------------------------------
 
@@ -161,8 +161,7 @@ const addEdits = (
 
 /**
  * The edits for a non-refused {@link RenamePlan}. `local` and `alias-local` edit the entry
- * only. `export` edits the files of the entry, open documents and `diskFiles` that name it
- * (`exportUsers`): an aliased importer contributes only its specifier's source side. Returns
+ * only. `export` edits the files of `docs` that name it (`exportUsers`): an aliased importer contributes only its specifier's source side. Returns
  * `{ error }` when one of them makes the rename unsafe.
  */
 export const renameEdits = async (
@@ -171,8 +170,7 @@ export const renameEdits = async (
   entrySource: string,
   entryKey: string,
   entryUri: string,
-  openDocs: OpenDocument[],
-  diskFiles: string[],
+  docs: ReadonlyMap<string, OpenDocument>,
   read: ModuleReader,
   checker: WasmChecker,
   host: SearchHost = {},
@@ -198,7 +196,6 @@ export const renameEdits = async (
   // ── kind === "export": the canonical export, everywhere. ────────────────────
   const target = plan.target;
 
-  const docs = await workspaceTexts(entryKey, { uri: entryUri, text: entrySource }, openDocs, diskFiles, read);
   const { kind, users } = await exportUsers(target, docs, read, checker, host);
   const word = target.exportedName;
   if (kind === "type") return { error: `cannot rename: the uses of \`${word}\` cannot be tracked` };
@@ -227,13 +224,14 @@ export const keepFieldNames = async (
   changes: RenameEditsByUri,
   oldName: string,
   texts: ReadonlyMap<string, OpenDocument>,
-  read: ModuleReader,
   checker: WasmChecker,
+  { pause = () => Promise.resolve() }: SearchHost = {},
 ): Promise<RenameEditsByUri> => {
   const out: RenameEditsByUri = {};
   for (const [key, { uri, text }] of texts) {
     if (changes[uri] === undefined) continue;
-    const shorthands = new Set((await checker.shorthandsAt(text, key, read)).map(rangeKey));
+    await pause();
+    const shorthands = new Set((await checker.shorthandsAt(text, key, readAlone(text, key, checker))).map(rangeKey));
     out[uri] = changes[uri].map(({ range, newText }) => ({
       range,
       newText: shorthands.has(rangeKey(range)) ? `${oldName}: ${newText}` : newText,
@@ -283,7 +281,7 @@ export const renameHazard = async (
   texts: ReadonlyMap<string, OpenDocument>,
   read: ModuleReader,
   checker: WasmChecker,
-  { fileOf, pause = () => Promise.resolve() }: SearchHost = {},
+  host: SearchHost = {},
 ): Promise<string | undefined> => {
   const after = new Map<string, ReturnType<typeof applied>>();
   for (const [key, doc] of texts) {
@@ -292,29 +290,30 @@ export const renameHazard = async (
   }
   // A method, a getter or a named argument is written with no import that names it, so every file
   // that loads a changed one and spells the name is checked too.
-  const loads = loadersOf(after.keys(), texts, checker, fileOf);
+  const { pause = () => Promise.resolve() } = host;
+  const loads = await loadersOf(after.keys(), texts, checker, host);
   for (const key of loads) if (!after.has(key) && !texts.get(key)!.text.includes(oldName)) loads.delete(key);
   const errors = async (text: string, key: string, from: ModuleReader) =>
     (await checker.check(text, key, from)).filter((d) => d.severity === "error").length;
   const renamed: ModuleReader = (key) => after.get(key)?.text ?? read(key);
   // One module that loads them all answers for every file at once, when it finds no error.
   const all = loadAll([...loads], checker);
-  const clean = all !== undefined && await errors(all.text, all.key, read) === 0;
-  const before = new Map<string, number>();
-  for (const key of loads) {
-    await pause();
-    before.set(key, clean ? 0 : await errors(texts.get(key)!.text, key, read));
-  }
+  const clean = async (from: ModuleReader) => all !== undefined && await errors(all.text, all.key, from) === 0;
   checker.bumpReaderGeneration();
   try {
-    const still = clean && await errors(all.text, all.key, renamed) === 0;
-    for (const key of still ? [] : loads) {
-      await pause();
-      if (await errors(after.get(key)?.text ?? texts.get(key)!.text, key, renamed) > before.get(key)!) {
-        return `cannot rename: \`${newName}\` would not compile in ${key}`;
+    await pause();
+    if (!await clean(renamed)) {
+      const wasClean = await clean(read);
+      for (const key of loads) {
+        await pause();
+        const before = wasClean ? 0 : await errors(texts.get(key)!.text, key, read);
+        if (await errors(after.get(key)?.text ?? texts.get(key)!.text, key, renamed) > before) {
+          return `cannot rename: \`${newName}\` would not compile in ${key}`;
+        }
       }
     }
     for (const [key, { text, starts }] of after) {
+      await pause();
       const specs = moduleSpecs(text, key, checker)
         .flatMap((s) => s.alias === undefined ? [s.name] : [s.name, s.alias]);
       const uses = starts.filter((p) => !specs.some((s) => touches(s, p)));

@@ -458,16 +458,6 @@ export function dgMarkSpanEnd(i: i32, tok: i32) {
 // The code of a `===` or `!==` over an operand with no identity; `check --fix` writes `==`.
 export const STRICT_EQ_CODE = "strict-equality"
 
-// The code of parse diagnostic `i`, or "" when it has none.
-export function dgCodeOf(i: i32): string {
-  let k = 0
-  while k < pt.dgCodeIdx.length {
-    if pt.dgCodeIdx[k] == i { return pt.dgCodeVal[k] }
-    k = k + 1
-  }
-  return ""
-}
-
 // The token parse diagnostic `i` ends at, or -1 when it ends at its own anchor.
 export function dgSpanEndTok(i: i32): i32 {
   let k = 0
@@ -700,44 +690,6 @@ function synOf(n: ErrExpr): Syn | null {
   return pt.synRecs[n.errAt]
 }
 
-// The written children of a placeholder; none for a reserved slot or a recovery leaf.
-function synKids(n: ErrExpr): i32[] {
-  const out: i32[] = []
-  const s = synOf(n)
-  if s is CompoundAssign {
-    out.push(s.caTarget)
-    out.push(s.caValue)
-  } else if s is PreIncr {
-    out.push(s.preTarget)
-  } else if s is PostIncr {
-    out.push(s.postTarget)
-  } else if s is TemplateLit {
-    for a in s.tplArgs {
-      if a >= 0 { out.push(a) }
-    }
-  } else if s is NegIs {
-    out.push(s.niObj)
-  } else if s is IdentEq {
-    out.push(s.ieLeft)
-    out.push(s.ieRight)
-  } else if s is RecPat {
-    if s.rpTy >= 0 { out.push(s.rpTy) }
-    if s.rpInit >= 0 { out.push(s.rpInit) }
-  } else if s is ForPat {
-    out.push(s.fpIter)
-    out.push(s.fpBody)
-  } else if s is BreakVal {
-    out.push(s.bvValue)
-  } else if s is ExprBody {
-    out.push(s.ebExpr)
-  } else if s is OptParam {
-    out.push(s.opType)
-  } else if s is TypePat {
-    // none written: `tpScrut` is the match's own scrutinee child
-  }
-  return out
-}
-
 // The `Param` an `OptParam` at slot `ix` lowers to.
 export function optParamRecord(s: OptParam, ix: i32): Param {
   return {
@@ -950,6 +902,12 @@ export function typeofSigFnSet(op: i32, f: i32) {
   return 0
 }
 export function typeofSigFnOf(op: i32): i32 { return nn.typeofSigFn[op] ?? -1 }
+
+// Notes that a join with a typed list fixed empty literal `lit`, and whether one did.
+export function joinedLitNote(lit: i32) { nn.joinedLits[lit] = true }
+export function joinedLitIs(lit: i32): boolean {
+  return nn.joinedLits[lit] ?? false
+}
 
 // The synthesized-annotation pin kinds. An emitter-synthesized `TypeRef` can carry a name
 // the annotation grammar cannot resolve, because it is an emitter-internal handle rather
@@ -1189,8 +1147,6 @@ type ParseTables = {
   dgSpanIdx: i32[],
   dgSpanTok: i32[],
   // A parse diagnostic `check --fix` can act on: its `P.diags` index and its stable code.
-  dgCodeIdx: i32[],
-  dgCodeVal: string[],
   // Whether the parse holds a `break v`, and a labelled block.
   brkValSeen: boolean,
   lblBlkSeen: boolean,
@@ -1263,8 +1219,6 @@ function newParseTables(): ParseTables {
     dgLost: [],
     dgSpanIdx: [],
     dgSpanTok: [],
-    dgCodeIdx: [],
-    dgCodeVal: [],
     brkValSeen: false,
     lblBlkSeen: false,
     nodeToks: [],
@@ -1288,6 +1242,8 @@ type NodeNotes = {
   // copy's `f.name` and `f.index`, and the name each binds, spelled so no source name meets it.
   walkVars: {[i32]: i32[]},
   walkVarName: {[i32]: string},
+  // The empty list literals a join with a typed list fixed, built without the open mark.
+  joinedLits: {[i32]: boolean},
   // The cast sites the checker rewrote in place to their test (`castFitAt`), which stay casts to
   // every reader that asks `castSiteAt`; the tail walk stops at one.
   castSites: {[i32]: boolean},
@@ -1304,6 +1260,7 @@ function newNodeNotes(): NodeNotes {
     matchPatVal: Map(),
     walkVars: Map(),
     walkVarName: Map(),
+    joinedLits: Map(),
     castSites: Map(),
     restPacked: sparseNew(0),
     callRung: sparseNew(0),
@@ -3015,7 +2972,7 @@ export type UfcsImp = {
 type UfcsTables = {
   scopes: UfcsScope[],
   // Module `mod`'s highest arena node, ascending.
-  mods: { mod: i32, last: i32 }[],
+  mods: { mod: i32, last: i32, scratch: boolean }[],
   imps: UfcsImp[],
   // A call node minted as a copy of another, mapped to the node it copies, or -1. A copy is the
   // same call site, so it resolves as the merge-walked original does.
@@ -3160,16 +3117,29 @@ export function ufcsExportedScopeIn(m: i32, plain: string) {
 }
 // Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
 export function ufcsModsMerged(): boolean { return uf.mods.length > 0 }
-// Record module `m`'s highest arena node (its `Program` root, minted last). Pushed
-// in merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
-export function ufcsModBoundAdd(m: i32, rootIx: i32) {
-  uf.mods.push({ mod: m, last: rootIx })
+// Record module `m`'s highest arena node (its `Program` root, minted last), and whether no function it
+// exports answers what an earlier call left in its module-level lists (`scratch`). Pushed in
+// merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
+export function ufcsModBoundAdd(m: i32, rootIx: i32, scratch: boolean) {
+  uf.mods.push({ mod: m, last: rootIx, scratch })
   return 0
 }
 // The module owning arena node `ix`, or -1 when no merge ran (a single file) or the node
 // is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
 // check", which the readers below spell as the plain name.
 export function ufcsModOfNode(ix: i32) {
+  const k = ufcsModSlot(ix)
+  return if k < uf.mods.length { uf.mods[k].mod } else { -1 }
+}
+
+// Whether arena node `ix` belongs to a module whose module-level lists only it can see (`ufcsModBoundAdd`).
+export function ufcsNodeInScratchMod(ix: i32): boolean {
+  const k = ufcsModSlot(ix)
+  return k < uf.mods.length && uf.mods[k].scratch
+}
+
+// The slot of `uf.mods` whose module holds node `ix`; past the end for none.
+function ufcsModSlot(ix: i32): i32 {
   const mods = uf.mods
   let lo = 0
   let hi = mods.length
@@ -3177,7 +3147,7 @@ export function ufcsModOfNode(ix: i32) {
     const mid = (lo + hi) / 2
     if ix <= mods[mid].last { hi = mid } else { lo = mid + 1 }
   }
-  return if lo < mods.length { mods[lo].mod } else { -1 }
+  return lo
 }
 // The merged `self`-function plain `name` resolves to in the scope of the module
 // owning node `nodeIx` — the reader for a question asked away from a call site
@@ -4942,12 +4912,8 @@ function nodeKidsOf(n: Node): i32[] {
     Program => {
       return n.progStmts
     }
-    // a placeholder's written children (`synKids`); a recovery leaf has none
-    ErrExpr => {
-      return synKids(n)
-    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return nodeNoKids
 }
@@ -5119,11 +5085,8 @@ function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
     Program => {
       return pushAll(out, n.progStmts)
     }
-    ErrExpr => {
-      return pushAll(out, synKids(n))
-    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return 0
 }
@@ -5373,15 +5336,6 @@ function piDiagRows(sp: i32[], rel: boolean, out: string[]) {
     }
     r = r + 1
   }
-  r = 0
-  while r < pt.dgCodeIdx.length {
-    if piIn(pt.dgCodeIdx[r], sp, 4) {
-      out.push(
-        "dgc " + piIx(pt.dgCodeIdx[r], sp, 4, rel) + " " + piStr(pt.dgCodeVal[r]),
-      )
-    }
-    r = r + 1
-  }
   return 0
 }
 
@@ -5620,7 +5574,6 @@ export function pbSideOpen(): i32[] {
     xt.gDecls.length,
     pt.dgLossless.length,
     pt.dgSpanIdx.length,
-    pt.dgCodeIdx.length,
     pt.tsStack.length,
     pt.exportDeclOrder.length,
     pt.shapeRowNode.length,
@@ -5633,8 +5586,8 @@ function pbGrew(len: i32, open: i32) {
   return 0
 }
 
-// The exported declarations in `[nb, ne)`, ascending and moved by `-nb`: read off the rows
-// added since `from` when those are ascending and in range, else by probing every node.
+// The exported declarations in `[nb, ne)`, moved by `-nb`: the rows added since `from`, which a
+// parse writes ascending and in range.
 function pbExportsIn(from: i32, nb: i32, ne: i32): i32[] {
   const exps: i32[] = []
   let k = from
@@ -5642,20 +5595,11 @@ function pbExportsIn(from: i32, nb: i32, ne: i32): i32[] {
     const x = pt.exportDeclOrder[k]
     const n = exps.length
     if x < nb || x >= ne || (n > 0 && exps[n - 1] >= x - nb) {
-      return pbExportsScan(nb, ne)
+      pbBad = true
+      return exps
     }
     exps.push(x - nb)
     k = k + 1
-  }
-  return exps
-}
-
-function pbExportsScan(nb: i32, ne: i32): i32[] {
-  const exps: i32[] = []
-  let i = nb
-  while i < ne {
-    if pt.exportDeclNodes[i] ?? false { exps.push(i - nb) }
-    i = i + 1
   }
   return exps
 }
@@ -5688,7 +5632,7 @@ const PB_REC_DUP = 20
 const PB_TP_BOUND = 21
 const PB_DECL_BOUND = 22
 const PB_GET = 23
-const PB_SHAPE = 31
+const PB_SHAPE = 30
 
 // Appends to `dst` the rows of `src` past the lengths `o` holds, node indices moved by `nd` and
 // spelling roots by `sp`. Banking a module and replaying it are this one move, there and back.
@@ -5811,12 +5755,12 @@ export function pbSideTake(o: i32[]): PbSide {
   if pt.dgLossless.length != o[26] || pt.dgSpanIdx.length != o[27] {
     pbBad = true
   }
-  if pt.dgCodeIdx.length != o[28] || pt.tsStack.length != o[29] { pbBad = true }
+  if pt.tsStack.length != o[28] { pbBad = true }
   if pt.nodeToks.length - o[5] != ne - nb { pbBad = true }
   pbGrew(pt.declNameTok.length, o[6])
   pbGrew(pt.tplHole.length, o[7])
   pbGrew(pt.valueIfNodes.length, o[15])
-  pbGrew(pt.shapeRowNode.length, o[31])
+  pbGrew(pt.shapeRowNode.length, o[30])
   const dntOn = pt.declNameTok.length > o[6]
   if dntOn && o[6] > nb { pbBad = true }
   const tplOn = pt.tplHole.length > o[7]
@@ -5825,7 +5769,7 @@ export function pbSideTake(o: i32[]): PbSide {
   if !dntOn { dntFrom = pt.declNameTok.length }
   let tplFrom = nb
   if !tplOn { tplFrom = pt.tplHole.length }
-  const exps = pbExportsIn(o[30], nb, ne)
+  const exps = pbExportsIn(o[29], nb, ne)
   const rows = newParseTables()
   ptAppend(rows, pt, o, { lo: nb, hi: ne, d: -nb }, { lo: sb, hi: se, d: -sb })
   const exs: ExternDecl[] = []

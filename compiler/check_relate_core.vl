@@ -7,6 +7,7 @@ import {
   elabPinsClosed,
   elabPinsClosedSet,
   instWriteSiteNote,
+  ownTextChecked,
 } from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
@@ -22,7 +23,7 @@ import {
   quietRunEnd,
   quietRunOpen,
 } from "./check_rollback"
-import { openListJoin } from "./check_open_join"
+import { openJoinFix, openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import {
   OP_INTKIND,
@@ -2915,13 +2916,11 @@ function tyMembersWithin(x: i32, u: i32): boolean {
   return true
 }
 
-// Whether the next `joinTys`'s first and second operands may be records that already exist;
-// read and cleared at its entry, like `njApart`.
-let njFixA = false
-let njFixB = false
+// What the next `joinTys` is told, read and cleared at its entry, like `njApart`: bits 1 and 2 where
+// its first and second operands may be records that already exist, 4 where the text writes the join.
+let njNext = 0
 export function njFixSet(a: boolean, b: boolean) {
-  njFixA = a
-  return njFixB = b
+  njNext = (if a { 1 } else { 0 }) + (if b { 2 } else { 0 })
 }
 
 // Set while `joinVariantTys` must keep same-field records as separate members.
@@ -2958,6 +2957,26 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   return joinTysRule(acc, a, b, apart)
 }
 
+// Whether the next join is one the text being checked writes: its own arms, elements, returns or
+// breaks meet there. A join it leads to, as a function value's body answered at the join's types,
+// is not written.
+export function joinWrittenSet(on: boolean) {
+  njNext = if on && ownTextChecked() { 4 } else { 0 }
+}
+
+// `joinArmLit` for two arms the text being checked joins (`joinWrittenSet`).
+export function joinArmWritten(
+  a: i32,
+  aLit: boolean,
+  b: i32,
+  bLit: boolean,
+): i32 {
+  joinWrittenSet(true)
+  const j = joinArmLit(a, aLit, b, bLit)
+  joinWrittenSet(false)
+  return j
+}
+
 // The join mark a join under rule `apart` records: 2 keeps its members apart at each pin, 1
 // re-folds them.
 function joinRuleMark(apart: boolean): i32 { return if apart { 2 } else { 1 } }
@@ -2966,8 +2985,9 @@ function joinRuleMark(apart: boolean): i32 { return if apart { 2 } else { 1 } }
 // it nests (a field, an element, a result) inherits.
 function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   const jm = joinRuleMark(apart)
-  const fixA = njFixA
-  const fixB = njFixB
+  const fixA = (njNext & 1) != 0
+  const fixB = (njNext & 2) != 0
+  const written = njNext == 4
   njFixSet(false, false)
   if a < 0 { return b }
   if b < 0 { return a }
@@ -2988,8 +3008,9 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   // parameter, union, container or record.
   if a == b && !apart && tyAt(a) is TyPrim { return a }
   // An open list beside a fixed one is a join row recording the open one, which end of check pins
-  // where a write reaches the joined value and tags otherwise.
+  // where the text writes the join or a write reaches the joined value, and tags otherwise.
   const olj = openListJoin(a, b)
+  if olj >= 0 && written && !tyHasTyVar(olj) { openJoinFix(olj, a, b) }
   if olj >= 0 { return olj }
   // A join is a destination for both sides: an empty `[]` / `Map()` arm takes its sibling's
   // element type, in either order, so the literal is built at the type it flows into.
@@ -17299,8 +17320,7 @@ export function checkRelateCoreStateReset() {
   instAllocTyAt = Map()
   instAllocFrame = Map()
   instAllocCopies = Map()
-  njFixA = false
-  njFixB = false
+  njNext = 0
   njNoFieldwise = false
   svClosedMemo = Map()
   joinTermsOpen = []

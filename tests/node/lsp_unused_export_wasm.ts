@@ -14,6 +14,7 @@ import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   buildUnusedExportUseMap,
   unusedExportHints,
+  workspaceTexts,
 } from "../../lsp/src/moduleGraph.ts";
 
 const SEED = COMPILER;
@@ -80,7 +81,7 @@ const read = (key: string): string | undefined => {
 
 test("wasm-unused-export: cross-module use exempts an export, dead one is hinted", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const useMap = await buildUnusedExportUseMap([utilKey, mainKey], read, checker);
+  const useMap = await buildUnusedExportUseMap(await workspaceTexts([], [utilKey, mainKey], read), read, checker);
 
   const utilCounts = useMap.get(utilKey);
   if (utilCounts === undefined) {
@@ -134,7 +135,7 @@ const readLocal = (key: string): string | undefined =>
 
 test("wasm-unused-export: a locally-used-but-unimported export hints the `export` keyword", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const useMap = await buildUnusedExportUseMap([localKey], readLocal, checker);
+  const useMap = await buildUnusedExportUseMap(await workspaceTexts([], [localKey], readLocal), readLocal, checker);
   const counts = useMap.get(localKey)?.get("localOnly");
   if (counts === undefined) throw new Error("expected localOnly seeded");
   if (counts.cross !== 0 || counts.local < 1) {
@@ -160,7 +161,7 @@ test("wasm-unused-export: a file with no exports yields no use-map entry and no 
   const src = "function f(): i32 {\n  return 1\n}\nprint(f())\n";
   const key = "/proj/noexport.vl";
   const readNone = (k: string): string | undefined => k === key ? src : undefined;
-  const useMap = await buildUnusedExportUseMap([key], readNone, checker);
+  const useMap = await buildUnusedExportUseMap(await workspaceTexts([], [key], readNone), readNone, checker);
   if (useMap.get(key) !== undefined) {
     throw new Error("expected no use-map entry for an export-free file");
   }
@@ -242,7 +243,7 @@ test("wasm-unused-export: moduleSurface reports re-exports with their origin", {
 test("wasm-unused-export: a re-export is counted for its origin and never hinted", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const useMap = await buildUnusedExportUseMap(
-    [baseKey, midKey, appKey],
+    await workspaceTexts([], [baseKey, midKey, appKey], readRe),
     readRe,
     checker,
   );
@@ -293,7 +294,7 @@ test("wasm-unused-export: a re-export is counted for its origin and never hinted
 
 test("wasm-unused-export: only the graded modules cost a check, and importers still count", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  const useMap = await buildUnusedExportUseMap([baseKey, midKey, appKey], readRe, checker, new Set([baseKey]));
+  const useMap = await buildUnusedExportUseMap(await workspaceTexts([], [baseKey, midKey, appKey], readRe), readRe, checker, new Set([baseKey]));
   if ([...useMap.keys()].join() !== baseKey) throw new Error(`expected base alone, got ${[...useMap.keys()]}`);
   const alpha = useMap.get(baseKey)!.get("alpha")!;
   if (alpha.cross !== 1) throw new Error(`expected mid's import of alpha counted, got ${JSON.stringify(alpha)}`);
