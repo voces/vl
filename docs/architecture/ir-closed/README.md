@@ -290,7 +290,8 @@ list. Six neighbours are decided elsewhere:
   `compiler/ir_eq.vl:convSpine` shows are the join's own elements, which are copied from their row.
 - A value boxed into a union takes its tag from the legacy box plan, and from `compiler/ir_eq.vl:convArm`
   only where the plan names none or names another member than the one the value is converted to,
-  until `convArm` picks every member.
+  until `convArm` picks every member. A list whose exact type is a member stays that member. Any other
+  list outside a generic's instance goes to the member the checker's record names.
 - The checker records one conversion per list node, which every instance of a generic shares. In an
   instance `compiler/ir_build.vl:coerced` converts to the rep the value is delivered at
   (`listIntoRep`) and uses the record only where the builder names no destination. Whether the list is
