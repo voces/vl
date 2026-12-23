@@ -141,7 +141,10 @@ removes members from the type while the box keeps its arms.
 The plan groups `V`'s members by storage class: a box tag, or the one rep of an unboxed value. A
 record member brings every row of its arm set (`compiler/check_relate_core.vl:armSetRowsOf`), since
 a box may hold a wider record under its own tag. The relation
-`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, and
+`compiler/check_relate_core.vl:tyTestMemberFit` answers each member, a record by its fields and a
+field, element or map value by the values it can hold (`tyTestPartFit` there): an `f32` widens into
+`f64 | i64` and is still no value of it. `is`, `match`, the member a test names and the failing
+side's remainder ask that relation (`tyTestIsMember`), so a member it covers only partly stays.
 `compiler/tyquery.vl:numLitByValueAmong` names the member a number literal is read at. A class whose
 members are all covered passes on its tag alone. A class with a member that is not covered is tested
 by content, against the union of its members' fields, elements or values: `{kind: "a"}` and
@@ -206,7 +209,8 @@ so a body may add one.
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Lists nothing writes:** producer `compiler/check_write_scan.vl:cwBindingOnlyReadInCalls`; reader
   `compiler/ir_build.vl:forInStmtAt`.
-- **Type tests:** producers `compiler/check_type_test.vl:typeTest` (types) and
+- **Type tests:** producers `compiler/check_relate_core.vl:tyTestMemberFit` (the relation, a part's
+  by `tyTestPartFit`), `compiler/check_type_test.vl:typeTest` (types) and
   `compiler/ir_eq.vl:isPlan` (tags and reads); readers the `is` and `as` arms of
   `compiler/ir_lower.vl` (`isTail`, `isCast`) and the writer `compiler/ir_helper.vl:irIsFnCode`.
 - **Deliveries** (a value at another rep than its own, `compiler/ir.vl:RDeliver`): the op's producer
@@ -269,7 +273,10 @@ Three type tests are decided without the plan. The builder's ladder of rungs and
 go when the builder dispatches on the plan; until then a union test it settles by a tag may pass a
 value whose content does not fit, or miss one whose content does. A test's own operand passes a
 member stored apart from the tested type only where the relation, which the narrowed read follows,
-passes it; a field, element or map value passes by content alone. The checker's content tests
+passes it; a field, element or map value passes by content alone. A list or map that holds some
+numbers only a conversion takes to the tested type, beside values it takes as they are, is covered
+whole, and one of several lists that fit in part is told by its tag, until every such test reads the
+elements. The checker's content tests
 (`compiler/check_operators.vl:isFitMint`) go when the checker hands the test over whole. The
 open-mark test of an unwritten empty list is a separate question and stays. An empty list under a tag
 two list members share passes a test of either.
