@@ -62,8 +62,8 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
   minted after binding takes its declaration from its source, never from its name. Emit asks about a
   capture by name within a frame, so `compiler/emit_rewrite.vl:shadowRespell` gives each `let` and
-  loop variable a spelling of its own where a closure captures a name its top-level function
-  declares twice or the module also binds, the module's own statements included. A captured
+  loop variable a spelling of its own where a nested function captures or bears a name its top-level
+  function declares twice or the module also binds, the module's own statements included. A captured
   parameter that a nested function's parameter hides is copied into a respelled local at the top of
   its body, because a named argument matches the parameter's own spelling.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
