@@ -104,6 +104,10 @@ run-time guard deciding by spelling what the checker resolved.
      result written, checks clean and is refused at emit;
    - a local written between where a function is first named and where it is declared is copied at
      the name (`compiler/emit_rewrite.vl:cboxByRef`);
+   - a block inside a top-level binding's initializer gives no local a cell
+     (`compiler/emit_rewrite.vl:cboxModuleFrame` walks only the start statements);
+   - a function named above its declaration in a loop keeps the previous iteration's value when a
+     `continue` skips the declaration;
    - emit cannot lower a callback inlined by `map` or `filter` that reads a late local, a call
      through a late record whose result rests on an un-annotated parameter, nor a push from above
      to a late record's empty list;
