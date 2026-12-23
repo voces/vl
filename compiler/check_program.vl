@@ -3,7 +3,7 @@ import { joinIsVerdictFn } from "./check_relate_core"
 import { symNameIsMinted } from "./check_sym_occ"
 import { isVerdictAt } from "./check_operators"
 import { recConsPassReset } from "./check_rec_cons"
-import { memberCallRetAt, selfFnOpenAt } from "./check_demands"
+import { memberCallRetAt, ovPickFor, selfFnOpenAt } from "./check_demands"
 import { methodReadsOnly, methodReturnsCell, methodStores } from "./write_sites"
 import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
@@ -120,6 +120,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeTokOf,
+  ovSiteSetOf,
   recDupList,
   spreadArgOf,
   tailValueLeaves,
@@ -165,8 +166,10 @@ import {
   opBinHoleDeclNode,
 } from "./check_call_resolve"
 import {
+  builtinMethodRunsArgs,
   calleeNameOf,
   memberObjOf,
+  memberOverloads,
   memberPropOf,
   opDeclAtNode,
   selfFnOpenSet,
@@ -5901,6 +5904,7 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.touchRd.push(Map())
   esRows.touchWr.push(Map())
   esRows.callOut.push([])
+  esRows.runsParam.push([])
   esRows.writeLocal.push(false)
   esRows.whyVia.push(-1)
   esRows.writeVia.push(-1)
@@ -6207,7 +6211,7 @@ function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
       const li = nodeAt(n.binLeft)
       if li is Index {
         const parts = gcAdd(gcNode(r, li.idxArr), gcNode(r, li.idxIndex))
-        esAssignWrite(r, n.binLeft)
+        esAssignWrite(r, n.binLeft, n.binRight)
         const args: i32[] = [li.idxArr, li.idxIndex, n.binRight]
         const c = gcAdd(parts, gcNode(r, n.binRight))
         return gcAdd(c, gcCallDecl(r, sd, args, ix))
@@ -6216,7 +6220,7 @@ function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
     // A bare name assigned to is written, not read; a place's object and index are read.
     let lc = 0
     if !esIsBareName(n.binLeft) { lc = gcNode(r, n.binLeft) }
-    esAssignWrite(r, n.binLeft)
+    esAssignWrite(r, n.binLeft, n.binRight)
     return gcAdd(lc, gcNode(r, n.binRight))
   }
   const c = if gwIsCompare(n.binOp) { gcAdd(gcCompared(r, n.binLeft), gcCompared(r, n.binRight)) } else { gcAdd(gcNode(r, n.binLeft), gcNode(r, n.binRight)) }
@@ -6325,6 +6329,11 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   const local = kind >= 0
   const d = esCalleeDecl(esRows.decl[r], n, ix, kind)
   if d >= 0 { return gcAdd(c, gcCallDecl(r, d, esCallArgs(n), ix)) }
+  const over = gcOverloads(r, n.callFn, recv, ix)
+  if over.length > 0 {
+    for o in over { c = gcAdd(c, gcCallDecl(r, o, esCallArgs(n), ix)) }
+    return c
+  }
   gcNameRuns(r, n.callFn)
   if callee is Ident {
     const nm = callee.identName
@@ -6334,11 +6343,71 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   }
   if callee is Member {
     if !esCalleeIsField(n.callFn) {
-      return gcAdd(c, gcBuiltinMethod(r, callee, ix))
+      if builtinMethodRunsArgs(callee.memProp) {
+        for a in n.callArgs { gcCallback(r, a, ix) }
+      }
+      return gcAdd(c, gcBuiltinMethod(r, callee, n.callArgs, ix))
     }
   }
   esSetUnknown(r, "a call of a function value", ix)
   return gcAdd(c, esUnbound(r, "it calls a function value" + esAtLine(ix), -1))
+}
+
+// The overloads member call `ix` of callee `cfIx` may run in row `r` (`memberOverloads`): the one the
+// type the row binds its receiver `recv` to selects (`ovPickFor`), or all when that selects none.
+function gcOverloads(r: i32, cfIx: i32, recv: i32, ix: i32): i32[] {
+  const all = memberOverloads(cfIx, ix)
+  if all.length == 0 { return all }
+  const rt = esShownTy(r, nodeTyIxOf(recv))
+  if rt < 0 || esIsTyVar(rt) { return all }
+  const d = fnDeclIx[ovPickFor(ovSiteSetOf(ix), rt)] ?? -1
+  return if d >= 0 { [d] } else { all }
+}
+
+// Row `r` calls the function `a` it hands a built-in method that runs it. A lambda written there is
+// walked as part of the row, whose locals it may write; any other known function is a call of it; and
+// a parameter of the row's own function is left to each call of the row (`esRows.runsParam`).
+function gcCallback(r: i32, a: i32, ix: i32) {
+  const u = cwPeel(a)
+  const n = if u >= 0 { nodeAt(u) } else { null }
+  if n is FuncDecl {
+    const mark = esRows.scopeNames.length
+    const tmark = esRows.gcTrail.length
+    for q in n.fnParams {
+      const p = nodeAt(q)
+      if p is Param { esScopePush(p.parName, 1) }
+    }
+    gcNode(r, n.fnBody)
+    esScopeTruncate(mark)
+    while esRows.gcTrail.length > tmark { esRows.gcTrail.pop() }
+    return 0
+  }
+  const d = if u >= 0 { esNameRuns(u) } else { -1 }
+  if d >= 0 {
+    gcCallDecl(r, d, [], ix)
+    return 0
+  }
+  const at = gcParamAt(r, u)
+  if at < 0 { return esSetUnknown(r, "a call of a function value", ix) }
+  if !i32ListHas(esRows.runsParam[r], at) { esRows.runsParam[r].push(at) }
+  return 0
+}
+
+// The position of the parameter of row `r`'s own function that name `ix` reads, never assigned; -1
+// for any other node.
+function gcParamAt(r: i32, ix: i32): i32 {
+  const f = nodeAt(esRows.decl[r])
+  const n = if ix >= 0 { nodeAt(ix) } else { null }
+  if !(f is FuncDecl) || !(n is Ident) || esLocalKind(n.identName) != 0 {
+    return -1
+  }
+  for q, i in f.fnParams {
+    const p = nodeAt(q)
+    if p is Param && p.parName == n.identName {
+      return if cwDeclAssigned(q) { -1 } else { i }
+    }
+  }
+  return -1
 }
 
 // One call from row `r` of declaration `d` with argument nodes `args`: the callee's row at the
@@ -6355,6 +6424,13 @@ function gcCallDecl(r: i32, d: i32, args: i32[], ix: i32): i32 {
   const c = esCalleeRow(r, d, args)
   esRows.edgeFrom.push(r)
   esRows.edgeTo.push(c)
+  for j in esRows.runsParam[c] {
+    if j < args.length {
+      gcCallback(r, args[j], ix)
+    } else {
+      esSetUnknown(r, "a call of a function value", ix)
+    }
+  }
   return gcCharge(r, c)
 }
 

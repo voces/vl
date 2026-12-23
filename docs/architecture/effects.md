@@ -25,7 +25,8 @@ field holds. A call
 through a binding, or an element or field of one, runs every function stored into it, collected
 from the binding's writes (`compiler/check_callee.vl:callFnValueDecls`, over
 `compiler/check_write_scan.vl:cwFnValueTargets` and `compiler/check_write_scan.vl:cwPathFnTargets`).
-When that set is not known, the call is opaque.
+A `.` call one of several overloads takes, on a receiver whose type is still open, runs any of them
+(`compiler/check_callee.vl:memberOverloads`). When that set is not known, the call is opaque.
 
 **The narrowing kill.** A narrowing (`if x is K`, a null test, a field or element fact) holds
 until something may change what it observed. At each call while a narrowing is live, the checker
@@ -54,7 +55,13 @@ and cannot disagree with it.
 
 **Other summaries.** The per-instance effect summary of the getter contract and hover
 (`compiler/check_program.vl:esRowFor`) records first write, allocation, host calls and a step
-cost. The IR passes use a local per-op effect class
+cost; [start order](init-order.md) reads it to decide whether an initializer may move. A row is one
+instance, so an overloaded call is charged with the overload its receiver's type selects
+(`compiler/check_program.vl:gcOverloads`). A built-in method that runs its argument charges the
+row with that function (`compiler/check_program.vl:gcCallback`); a parameter handed to one is
+charged at each call, with the argument passed there. A write into a literal the body built is no
+effect until the body has both stored an object from elsewhere in it and written below its own
+fields (`compiler/check_getter_effects.vl:esFreshWrite`). The IR passes use a local per-op effect class
 (`compiler/ir_effect.vl:irRhsEffect`: may trap, writes, calls), which treats every call as a
 write ([`ir-closed`](ir-closed/README.md)).
 
@@ -105,8 +112,8 @@ that cannot touch it (a refusal of a correct program).
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them. A `?.` call has an unknown callee, so it ends
 every narrowing of a path. Two `.` calls have no recorded rung to read, and are charged with the one
-declaration the binder recorded for the name, or with nothing where there is none, so a field's or
-another overload's writes are missed: a call in a body not yet checked when its caller is, and,
+declaration the binder recorded for the name, or with nothing where there is none, so a field's
+writes are missed: a call in a body not yet checked when its caller is, and,
 for a name that is no built-in, a call on an un-annotated or type-parameter receiver.
 The open defects are the known cases that name this mechanism:
 `grep -rl "^// Mechanism: effects$" tests/cases/known`.

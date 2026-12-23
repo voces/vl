@@ -62,6 +62,8 @@ import {
   nodeAt,
   nodeSpineChildren,
   ovPickFnAdd,
+  ovSetRows,
+  ovSiteSetOf,
   ufcsAliasAtSite,
   ufcsModOfNode,
   ufcsModsMerged,
@@ -88,6 +90,7 @@ import {
   TyVar,
   tyAt,
   tyHasHole,
+  tyIsHole,
 } from "./check_types"
 import {
   cwBindingOf,
@@ -204,7 +207,10 @@ export function callArgPlaces(cn: Call, callIx: i32) {
   if cn.callFn >= 0 {
     const cf = nodeAt(cn.callFn)
     if cf is Member {
-      if callDeclFnIx(cn, callIx) >= 0 { out.push(cf.memObj) }
+      if callDeclFnIx(cn, callIx) >= 0
+        || memberOverloads(cn.callFn, callIx).length > 0 {
+        out.push(cf.memObj)
+      }
     }
   }
   let i = 0
@@ -284,9 +290,12 @@ export function callDeclFnIx(cn: Call, callIx: i32) {
 
 // The declarations a call `callDeclFnIx` answers -1 for may run when its callee names a
 // binding, or an element or map slot of one: every function stored into it (`cwFnValueTargets`,
-// `cwPathFnTargets`). [] when that set is not known, which every caller reads as the opaque -1.
-export function callFnValueDecls(cn: Call): i32[] {
+// `cwPathFnTargets`); or, for a member call of an open receiver, each overload that may take it.
+// [] when that set is not known, which every caller reads as the opaque -1.
+export function callFnValueDecls(cn: Call, callIx: i32): i32[] {
   if cn.callFn < 0 || cn.callFn >= P.nodes.length { return [] }
+  const over = memberOverloads(cn.callFn, callIx)
+  if over.length > 0 { return over }
   const cf = nodeAt(cn.callFn)
   if cf is Index { return slotFnValueDecls(cf.idxArr, "[]") }
   if cf is Member { return slotFnValueDecls(cf.memObj, cf.memProp) }
@@ -312,6 +321,26 @@ function slotFnValueDecls(base: i32, step: string): i32[] {
   return ts
 }
 
+// The overloads member call `callIx`, of callee `cfIx`, may run when its receiver's type is still
+// open (not known yet, or a type parameter's, which each instance decides): every candidate of the
+// set the binder recorded for the call. [] for any other call, and when one has no declaration.
+export function memberOverloads(cfIx: i32, callIx: i32): i32[] {
+  const out: i32[] = []
+  if callIx < 0 || memberPropOf(cfIx) == "" { return out }
+  const row = ovSiteSetOf(callIx)
+  if row < 0 { return out }
+  const rt = recvTyOf(memberObjOf(cfIx))
+  if rt >= 0 && !tyIsHole(rt) && !(tyAt(rt) is TyVar) { return out }
+  const cands = ovSetRows()[row].cands
+  if cands.length < 2 { return out }
+  for c in cands {
+    const d = fnDeclIx[c] ?? -1
+    if d < 0 { return [] }
+    out.push(d)
+  }
+  return out
+}
+
 // What member callee `cfIx` of call `callIx` runs, by the member the checker recorded for the
 // call (spec E11.6): the `self`-function's declaration; -1 for a value, which a field holds or an
 // unresolved receiver may hold; -2 for a built-in method.
@@ -319,6 +348,7 @@ export function memberCalleeFn(cfIx: i32, callIx: i32): i32 {
   const prop = memberPropOf(cfIx)
   const rt = recvTyOf(memberObjOf(cfIx))
   const rung = memberCallRungOf(callIx)
+  if memberOverloads(cfIx, callIx).length > 0 { return -1 }
   // A type variable's field is one instance's answer, recorded by that instance's check.
   if rung == MC_RUNG_FIELD && (rt < 0 || !(tyAt(rt) is TyVar)) { return -1 }
   // A built-in, unless a `self`-function took the call or its class admits an open receiver, and so
