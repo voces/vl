@@ -44,10 +44,17 @@ related location exists.
 **What a note suggests.** A note naming what the author likely meant never changes what is
 refused (diagnostics.md D2.7). The head for a type read as a value is one sentence,
 `compiler/check_diag_text.vl:typeNotValueText`, which the undeclared-name note, `typeof` and a
-member read on a type all read. Another language's spelling is one table,
-`compiler/check_diag_text.vl:FOREIGN_NAMES`, keyed on the spelling and the receiver class (an
+member read on a type all read. Another language's spelling of a name is one `match`,
+`compiler/check_diag_text.vl:foreignNote`, on the spelling and the receiver class (an
 undeclared name, or a member read on a char literal through un-annotated `const`s); the
 undeclared-name read and the member floor (`compiler/check_demands.vl:memberFloorErr`) read it.
+Another language's keyword is `compiler/lexer.vl:foreignWordNote`, asked only where the
+parse is refused already. A value that may be `null` gets the
+form that fits where it stands from the check that refuses it
+(`compiler/check_operators.vl:operandNote`, `compiler/check_demands.vl:recvNullNote`, and
+`compiler/check_mismatch.vl:truthyNote` for a condition), passed to the raise with
+`compiler/check_relate_core.vl:hintNext`, which drops it when the diagnostic says what ended a
+narrowing.
 A string, list or map method misspelt is `compiler/check_suggest.vl`'s method tables: a type kind
 gets a rename, a literal's provenance gets a note.
 A name one width suffix away from another, either way (`store` for `storeF64`, `sinF64` for `sin`),
@@ -67,6 +74,20 @@ operand already has the target's type, or is a record contained in a record targ
 delivers to as written (`compiler/check_operators.vl:castRecordContained`, reading the same
 `fitsExprAsWritten`); an operand typed by a type parameter is not judged at an instance, and a
 contained record the rule leaves is handed back as itself (`castRecordFitAt`).
+
+**One mistake, one refusal.** A recovery that reads the tree the user wrote marks its diagnostic
+(`compiler/ast.vl:dgMarkLossless`); one that reads on without some of the tokens marks it dropped
+(`compiler/ast.vl:dgMarkDropped`). The check goes on over either, and any unmarked diagnostic stops
+it. Lint, rename and the editor's symbols read what the user wrote, so they stop at a dropped token
+too, and a check with one in any module hands out no finding's code or payload, which is what a
+quick fix is built from (`compiler/driver.vl:checkedPartTree`).
+
+An unmarked refusal silences the parse refusals after it on its line, and a closer with no opener
+or an input that ends inside a bracket anywhere below it in its module
+(`compiler/parser.vl:faultedBefore`). A statement that cannot be read is skipped whole
+(`compiler/parser.vl:refuseStrayStmt`), and a name in the skipped text, or a `return`, raises nothing
+where it is then missed, anywhere in the program (`compiler/ast.vl:dgLose`). A closing bracket missing before a line break
+is reported at the end of that line, and one the input ends without at its opener.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -162,7 +183,8 @@ the contract (annotate the binding).
 ## Prevents by construction
 
 A check-clean program refused later for a reason the design does not give, and one mistake
-reported several times in different words. One position wording a type mismatch differently from another,
+reported several times in different words. A quick fix or a rename worked out from a file the parser
+read only in part. One position wording a type mismatch differently from another,
 or a difference or remedy reaching one position but not its neighbour. A statement boundary decided
 twice, by the parser and by a later pass, with the two disagreeing. A note that names a different
 function than the one meant: a name one width suffix away from a name in scope or an export is
