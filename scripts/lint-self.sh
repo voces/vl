@@ -35,8 +35,7 @@
 #     each cell is FOR, and a reformat would change the program the census measured.
 #   * `scripts/capability-probes/matrix/` — a `*.matrix.vl` is a TEMPLATE, not a program:
 #     `// @@SECTION@@` blocks holding a prelude, a bare type spelling and free-text reasons,
-#     from which `capability-matrix.vl` GENERATES the programs a compiler sees. The hand-written probes
-#     beside it are still checked.
+#     from which `capability-matrix.vl` GENERATES the programs a compiler sees..
 #   * `tests/cases/known/` — each case is a defect's witness, filed with today's outcome; its
 #     spelling is part of the defect (a layout can decide a parse), so a reformat could hide it.
 #
