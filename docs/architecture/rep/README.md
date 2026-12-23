@@ -47,7 +47,9 @@ and read everywhere a value is built, moved or declared.
    of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
    destination's null (`compiler/ir_build.vl:nullUnitRepAt`). One exhaustive
    match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
-   temporary from that one answer.
+   temporary from that one answer. Where a value's type names no kind (a `never` read in a dead arm)
+   or no record row, its rep's own type answers (`compiler/ir_lower.vl:heldDescOf`), and a value
+   pushed to a ref list is held as the list's backing stores it (`rowElemValtype`).
 
    > Why: the key is the type's own, computed when the node is minted, rather than a twin table's
    > answer, which exists only after collect and, for a fold of one union's arms, depends on the
