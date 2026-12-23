@@ -286,7 +286,8 @@ two list members share passes a test of either.
 A list, a record or a box of them delivered at another layout is one op, `DConv`, for its two reps:
 `compiler/ir_eq.vl:convTakes` says which pairs it converts, for the builder and the verifier both, and
 `compiler/ir_helper.vl:irConvFnCode` writes one helper per pair, a fresh copy or a view of a list. A
-record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`). Decided elsewhere:
+record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`), and a list join
+(`RListJoin`) copies such a source without converting it (`convSpine`). Decided elsewhere:
 
 - A value passed as it stands is a retag, licensed by `compiler/ir_eq.vl:convAlike` or by a noted row
   of `compiler/ir_build.vl:convertRetag`. The noted rows go when a hole's rep is settled before the IR.
@@ -307,17 +308,16 @@ record read at a declared prefix of its fields is shared (`ir_eq.vl:convRecFits`
   and from its rep only where the two differ, until the join opens at its rep alone.
 
 Conversions outside `RDeliver`: the cast tails (`RAsUnion`, `RHoleOptBox`), `RRecover`, and the arms of
-`compiler/ir_build.vl:deliverAt`, until every delivery site asks one function; and
-`RNumCast`, `RNumUnionBin`, `RSharedRead` and a union field's unbox
-(`compiler/ir_lower.vl:fieldUnbox`), which convert at lowering, until the builder writes each as a
+`ir_build.vl:deliverAt`, until every delivery site asks one function; and `RNumCast`, `RNumUnionBin`,
+`RSharedRead` and `ir_lower.vl:fieldUnbox`, which convert at lowering, until the builder writes each as a
 delivery. The cast reads its target and domain from its node. A field read asks the legacy box plan
 (`compiler/emit_classify.vl:memReadBoxPlan`) whether its box needs a re-tag.
 
 A ref list's stored row is not in its rep: `compiler/ir_build.vl:listRowAt` reads it from the receiver
 expression, and each list op and its variable (`irListRow`) carries it, until a list rep names its
-row. Whether a push writes into a stand-in for the list it names
-(`compiler/wasmEmit.vl:listPushLost`) is asked at lowering, where the fitted empty lists are first
-known, until the builder decides the fit.
+row. A local laid out at another row than its rep is refused where it is indexed
+(`ir_build_ref.vl`) or converted (`ir_build.vl:listLocalStray`). Lowering, which first knows the
+fitted empty lists, asks whether a push writes into a stand-in (`wasmEmit.vl:listPushLost`).
 
 A list element or map entry held at an atom is read as its id, and each consumer decodes it
 (`compiler/emit_classify.vl:idxReadIsLitAtom` names the storage); a local and a captured name yield
