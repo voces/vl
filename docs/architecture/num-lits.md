@@ -194,8 +194,6 @@ from the folded literal's text, so no second rounding happens in codegen.
 - `scripts/oracle/gen.ts` generates well-typed programs over arithmetic, mixed widths, casts and
   constant folding; `scripts/oracle/fuzz.sh --gen arith` grades them against the oracle's
   definitional arithmetic.
-- `scripts/oracle/radix-float-grid.ts` is the acceptance grid for a radix literal in a float
-  context, one program per literal and position.
 - The corpus oracle (`scripts/lib/corpus-oracle.vl`) checks the literal-binding adoptions the
   oracle reads against the compiler, case by case; `oracle.ts cases --write-adoptions` regenerates
   them.

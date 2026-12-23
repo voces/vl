@@ -26,9 +26,7 @@ vl run scripts/kill-matrix/report.vl -- [DIR]
 The LSP, playground, and case suite compile multiple programs on one instance:
 
 - **Behavioural guard**: `tests/vl-instruments/shared_instance_diff.test.vl`.
-- **Shape ratchets** (`tests/vl-scripts/checker_state_ratchet.test.vl`):
-  - `scripts/checker-state-baseline.txt` / `scripts/checker-state-optout.txt` (every `compiler/check_*.vl` global must be reset on the per-compile reset surface).
-  - `scripts/keyed-state-baseline.txt` (every node- or type-index-keyed table in `compiler/*.vl` must be cleared by the reset surface). Both baselines only fall.
+- **Shape ratchet**: `scripts/emitter-state-audit.vl` classes every module-level table and variable of `compiler/` by what clears it. `--check` refuses state nothing clears. The `inner-state` rows of `scripts/arch-ratchets-check.vl` refuse new checker state, or a new table keyed by node or type index, that no per-program reset clears.
 
 ## 4. Measuring cost & test budgets
 

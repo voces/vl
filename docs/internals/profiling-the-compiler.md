@@ -14,7 +14,7 @@ vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 - **Every host entry supports it**: `check`, `build`, `run`, `fmt`, `test`, and `--batch`/`--json`. Profile the exact command you care about (`vl build` skips lint; `vl run`/`vl test` profile the compile, not the emitted user program; avoid `-O` when profiling emit since `-O` records only the in-guest optimizer store).
 - **First profiled run re-JITs** the seed to its own `.cwasm` sidecar (~10 s once, milliseconds after).
 - **Worktree `std:`**: always set `VL_STD="$PWD/std"` on secondary worktrees.
-- **Reading profiles**: rank by SELF time, not inclusive. When `__str_eq__` is high, use `vl run scripts/perf/profile-parents.vl -- <p.json> <func>` or `scripts/perf/profile-callers.vl -- <p.json>` to charge helper samples to their caller.
+- **Reading profiles**: rank by SELF time, not inclusive. When `__str_eq__` is high, use `vl run scripts/perf/profile-parents.vl -- <p.json> <func>` or `-- <p.json> --helpers` to charge every `__` helper's samples to the first caller that is not one.
 
 ## Allocation, GC, fuel, and checker stats
 
