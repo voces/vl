@@ -62,11 +62,10 @@ const u: UserId = 7
 print(lookup(u)) // prints user 7
 ```
 
-Lists and maps work with lambdas. Methods on built-in types come from `std:` imports.
+Lists and maps work with lambdas. A method call on a list, a string or a number finds the function
+in the standard library with no import.
 
 ```vl
-import { join, toUpperAscii } from "std:str"
-
 const words = ["apple", "fig", "banana", "kiwi", "avocado"]
 const long = words.filter((w) => w.length > 3).map((w) => w.toUpperAscii())
 print(long.join(", ")) // prints APPLE, BANANA, KIWI, AVOCADO
@@ -119,7 +118,7 @@ echo 'print("hello, \{6 * 7}")' > hello.vl
 ./vl run hello.vl
 ```
 
-To build it from source you need Rust 1.96 or newer:
+To build it from source you need Rust 1.98 or newer:
 
 ```sh
 cargo build --release --manifest-path scripts/vl-host/Cargo.toml

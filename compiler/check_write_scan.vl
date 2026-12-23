@@ -351,8 +351,8 @@ export function cwIxLeftTree(x: i32): boolean {
 let cwIxParentFiled = false
 // The same rows chained per declaration (`cwDeclFiled`), built for a name on its first query: each
 // row's next row on its chain, the newest row per declaration, and per name the newest row that
-// resolves to no declaration — a call, which may write anything — and whether it is chained. A
-// reader walks its declaration's chain and that one.
+// resolves to no declaration and whether it is chained. A reader walks its declaration's chain and
+// that one.
 let cwIxDNext: i32[] = []
 let cwIxDHead: i32[] = []
 let cwIxUHead: i32[] = []
@@ -442,13 +442,13 @@ function cwIxKey(sid: i32, d: i32): i32 {
 }
 
 // The chain key of row `r` of `sid`: the key of the declaration it binds, the one its read or
-// assigned name resolves to, or the function a call resolves to; -1 for a row resolving to no
-// frame, and for a call of anything else, which may write anything.
+// assigned name resolves to, or the one a call's callee names; -1 for a row resolving to no frame or
+// declaration.
 function cwIxRowKey(r: i32, sid: i32): i32 {
   if r < 0 || r >= cwIxNode.length { return -1 }
   const at = cwIxNode[r]
   const k = cwIxKind[r]
-  if k == CW_OCC_CALL { return cwIxKey(sid, cwCallFnOf(at)) }
+  if k == CW_OCC_CALL { return cwIxKey(sid, cwCallDeclOf(at)) }
   if cwIxFr[r] == CW_FR_UNKNOWN { return -1 }
   if k == CW_OCC_BIND { return cwIxKey(sid, at) }
   if k == CW_OCC_USE { return cwIxKey(sid, identDeclOf(at)) }
@@ -866,8 +866,9 @@ let cwIxBuilding = false
 // newest first; with `all`, of every row of the name instead.
 export type CwOccWalk = { a: i32, u: i32, all: boolean, row: i32 }
 
-// The rows of the binding `d` declares: those resolving to it, and the calls that may write it. Every row of its name when `d` has no frame
-// or is a key (`cwKeyOfDecl`) standing for every binding of a name.
+// The rows of the binding `d` declares: those resolving to it, and its name's unresolved rows. Every
+// row of its name when `d` has no frame or is a key (`cwKeyOfDecl`) standing for every binding of a
+// name.
 export function cwOccWalk(d: i32): CwOccWalk {
   if d <= -2 { return cwOccWalkAll(-2 - d) }
   if d < 0 || d >= P.nodes.length { return cwOccWalkAll(-1) }
@@ -1305,12 +1306,10 @@ export function cwFnDeclAt(ix: i32): i32 {
   return -1
 }
 
-// The function the call `c`'s callee name resolves to, or -1.
-function cwCallFnOf(c: i32): i32 {
-  if c < 0 || c >= P.nodes.length { return -1 }
+// The declaration call `c`'s callee name resolves to, a function or a binding, or -1.
+function cwCallDeclOf(c: i32): i32 {
   const n = nodeAt(c)
-  if n is Call { return cwFnDeclAt(n.callFn) }
-  return -1
+  return if n is Call { identDeclOf(cwPeelValue(n.callFn)) } else { -1 }
 }
 
 // The `self`-function the checker recorded for the method call `c` spelled `sid`: its overload
@@ -1341,12 +1340,14 @@ export function cwOccWalkSpelled(d: i32, nm: string): CwOccWalk {
 }
 
 // Every method call `recv.f(…)` that may reach the function `fnIx`, newest first: those the
-// checker picked it for, and those of its spelling it picked no function for. Before this pass's
-// checks have returned, every method call of the spelling.
+// checker picked it for, and those of its spelling it picked no function for; none when `fnIx`
+// has no `self`. Before this pass's checks have returned, every method call of the spelling.
 export function cwMethodCalls(fnIx: i32, out: i32[]) {
   if fnIx < 0 || fnIx >= P.nodes.length { return 0 }
   const fd = nodeAt(fnIx)
-  if !(fd is FuncDecl) || fd.fnName == "" { return 0 }
+  if !(fd is FuncDecl) || fd.fnName == "" || methodFnOfDecl(fnIx) != fnIx {
+    return 0
+  }
   const sid = sidLookup(demangleName(fd.fnName))
   if !cwPicksFinal || cwFrameOfDecl(fnIx) == CW_FR_UNKNOWN {
     const ow = cwOccWalkAll(sid)
@@ -1373,7 +1374,7 @@ export function cwMethodCalls(fnIx: i32, out: i32[]) {
 }
 
 // Every call of the function `fnIx`: those whose callee name resolves to it, and the calls of
-// its name whose callee resolves to no function.
+// its name whose callee resolves to no declaration.
 export function cwFnCalls(fnIx: i32, out: i32[]) {
   const ow = cwOccWalk(fnIx)
   while cwOccNext(ow) {
