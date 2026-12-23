@@ -203,10 +203,12 @@ of its holes.
    one is pinned to its element (`compiler/check_relate_core.vl:joinTysRule`). An empty literal still
    open when the check ends has its list tests tagged where no write reaches it
    (`compiler/check_open_join.vl:openSoloTag`, `compiler/check_covar_write.vl:covarRowWriteState`),
-   and so has a test handed a name that may hold one
-   (`compiler/check_operators.vl:listTestNameEmpty`): a tagged test reads the list's run-time mark.
-   Not yet: that name keeps its tag after a use fixes the list. The write predicate stays while a
-   lambda parameter's one link lets one call's writes type another call's list, which the tag hides.
+   and so has a test a call hands a name or a call's result that may hold one
+   (`compiler/check_operators.vl:listTestReturnOpen`), a call that returns it beside a list with an
+   element left out (`lroJoinsTyped`): a tagged test reads the list's run-time mark. Not yet: a tag
+   stays after a use fixes the list, and holds for every call of the function the test is in. The
+   write predicate and that search stay while a lambda parameter's one link, and a function's one
+   result row, let one call's writes type another call's list, which the tag hides.
 7. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
    shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a

@@ -740,7 +740,7 @@ print(xs.length) // prints 1
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
 > that type. Letting outside uses decide first keeps the answer independent of statement order.
 
-> Status: partial: once a use fixes the type of a list that has a name, a test inside a function the list is handed to can still pass for another type (D20486), also where the use is a write through a record field or in an arm of the list's own test (D18423, D18428); `pop`, `clear` and `delete` in an arm fix nothing; `x.f()` in an arm fixes nothing and loses what `f` writes; and a second arm is accepted at a type within the first one's.
+> Status: partial: once a use fixes the type of a list that has a name, came from a call or sits in a map, a test inside a function the list is handed to can still pass for another type (D20486, D20487, D20488, D20105), also where the use is a write through a record field or in an arm of the list's own test (D18423, D18428); `pop`, `clear` and `delete` in an arm fix nothing; `x.f()` in an arm fixes nothing and loses what `f` writes; and a second arm is accepted at a type within the first one's.
 
 > Open question: the type of an empty list joined with lists of two element types
 > ([Q27](OPEN-QUESTIONS.md#q27)). Today it takes the first one's.
