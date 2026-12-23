@@ -159,8 +159,10 @@ import { calleeFnDeclOf } from "./check_scopes"
 import { holeParamDecl, paramHoleName } from "./check_tp_join"
 import {
   dstWideArgs,
-  dstWideBadAt,
+  dstWideLoneAt,
   dstWideNo,
+  dstWideNullOn,
+  dstWideNullSet,
   dstWideOf,
   dstWideReset,
 } from "./check_hole_pins"
@@ -268,107 +270,111 @@ export function checkProgram(rootIx: i32) {
   }
 }
 
-// The holes whose integer literal arguments a compile started over leaves at an `i32`
-// (`dstWideNo`) are found in two steps: every hole a refusal reaches is taken back, then groups of
-// them are given back, halving a group that is refused again. `widthTrial` is the group given back
-// now, `widthGroups` those to try, and `widthStep` what the next compile is for.
-const WIDTH_TAKE = 0
-const WIDTH_GIVE = 1
+// The holes whose integer literal arguments a compile started over leaves at an `i32` are
+// `dstWideNo`. While those of `widthHoles` are searched for the ones the program needs there, the
+// first `widthTook` are left out beside the ones already found; the program is refused with
+// `widthLow` of them out, or not yet known to be at -1, and accepted with `widthHigh`.
+const WIDTH_LONE = 0
+const WIDTH_FIND = 1
 const WIDTH_LAST = 2
-let widthStep = WIDTH_TAKE
-let widthTrial: string[] = []
-let widthGroups: string[][] = []
+let widthStep = WIDTH_LONE
+let widthHoles: string[] = []
+let widthTook = 0
+let widthLow = 0
+let widthHigh = 0
 let widthAgain = false
 
 function widthsStart() {
   if !widthAgain {
-    widthStep = WIDTH_TAKE
-    widthTrial = []
-    widthGroups = []
+    widthStep = WIDTH_LONE
+    widthHoles = []
+    widthTook = 0
+    widthLow = 0
+    widthHigh = 0
+    dstWideNullSet(false)
     for k in dstWideNo.keys() { dstWideNo.delete(k) }
   }
   widthAgain = false
   dstWideReset()
 }
 
-// Whether the program is compiled again, from its parse, with other literal arguments at an `i64`
-// (T9.5a); asked after the check, and after the elaboration, which is `last`. A program refused
-// with every such hole its refusals reach at an `i32` is reported as that compile finds it.
+// Whether the program is compiled again, from its parse, with fewer literal arguments at an `i64`
+// (T9.5a), since it is refused with these; asked after the check, and after the elaboration, which
+// is `last`. A program refused with none at an `i64` is reported as that compile finds it.
 export function widthsOwed(last: boolean): boolean {
-  if widthStep == WIDTH_LAST || T.diags.length == 0 && !last { return false }
-  const reached = widthsReached()
-  if T.diags.length > 0 && reached.length == 0 { return false }
-  if widthStep == WIDTH_TAKE {
-    for h in reached { dstWideNo[h] = true }
-    if reached.length == 0 {
-      const taken = dstWideNo.keys()
-      if taken.length < 2 { return false }
-      widthStep = WIDTH_GIVE
-      widthSplit(taken)
+  const fits = T.diags.length == 0
+  if widthStep == WIDTH_LAST || fits && !last { return false }
+  const wide = widthsWide()
+  if widthStep == WIDTH_LONE {
+    if fits { return false }
+    const lone = widthsLone()
+    for h in lone { dstWideNo[h] = true }
+    if lone.length > 0 {
+      widthAgain = true
+      return true
     }
-  } else if reached.length > 0 {
-    for h in widthTrial { dstWideNo[h] = true }
-    widthSplit(widthTrial)
-  } else if widthGroups.length == 0 {
+    widthStep = WIDTH_FIND
+  }
+  // Until the program is accepted, every hole is out, those a compile finds later too.
+  if !fits && widthTook == widthHoles.length {
+    if wide.length == 0 && (dstWideNullOn() || dstWideNo.length == 0) {
+      return false
+    }
+    dstWideNullSet(wide.length == 0)
+    widthHoles = [...widthHoles, ...wide]
+    widthHigh = widthHoles.length
+    widthTake(widthHigh)
+    widthAgain = true
+    return true
+  }
+  if fits { widthHigh = widthTook } else { widthLow = widthTook }
+  // Refused with every hole out, or accepted with no more out than are needed.
+  if widthLow >= widthHigh || widthHigh == 0 || fits && widthHoles.length == 1 {
     return false
   }
-  if widthStep == WIDTH_GIVE {
-    widthTrial = widthGroups.pop() ?? []
-    if widthTrial.length == 0 { widthStep = WIDTH_LAST }
-    for h in widthTrial { dstWideNo.delete(h) }
+  if widthHigh - widthLow > 1 {
+    widthTake((widthLow + widthHigh) / 2)
+  } else {
+    // The last hole of the accepted ones is needed: it stays out, and the rest are searched.
+    widthHigh = widthHigh - 1
+    const need = widthHoles[widthHigh]
+    widthHoles = widthHoles.slice(0, widthHigh)
+    widthLow = -1
+    widthTake(0)
+    dstWideNo[need] = true
+    if widthHigh == 0 { widthStep = WIDTH_LAST }
   }
   widthAgain = true
   return true
 }
 
-// Leaves the halves of a refused group to try, the first half next; a lone hole stays taken back.
-function widthSplit(group: string[]) {
-  if group.length > 1 {
-    const mid = group.length / 2
-    widthGroups.push(group.slice(mid))
-    widthGroups.push(group.slice(0, mid))
+// Leaves out the first `n` holes searched, and not the rest.
+function widthTake(n: i32) {
+  widthTook = n
+  for h, i in widthHoles {
+    if i < n { dstWideNo[h] = true } else { dstWideNo.delete(h) }
   }
   return 0
 }
 
-// The holes with a literal argument at an `i64` that a refusal reaches: one in the argument or its
-// call, or in a body the call runs.
-function widthsReached(): string[] {
+// The holes with a literal argument at an `i64`.
+function widthsWide(): string[] {
   const out: string[] = []
-  if T.diags.length == 0 { return out }
-  const bad: {[i32]: boolean} = Map()
-  const badArg: {[i32]: boolean} = Map()
-  for d in T.diags {
-    bad[d.tat] = true
-    for a in dstWideBadAt(d.tat) { badArg[a] = true }
-  }
-  const bodies: {[i32]: boolean} = Map()
   for a in dstWideArgs() {
     const h = dstWideOf(a)
-    if h == "" || dstWideNo.has(h) || strListHas(out, h) { continue }
-    const f = holeParamDecl(h)
-    const inBody = bodies[f] ?? widthRuns(f, bad)
-    bodies[f] = inBody
-    if inBody || badArg.has(a) || widthRuns(a, bad) { out.push(h) }
+    if h != "" && !dstWideNo.has(h) && !strListHas(out, h) { out.push(h) }
   }
   return out
 }
 
-// Whether a node of `bad` is in the tree at `root` or in a body it calls or names.
-function widthRuns(root: i32, bad: {[i32]: boolean}): boolean {
-  const seen: {[i32]: boolean} = Map()
-  const todo = [root]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x < 0 || seen.has(x) { continue }
-    if bad.has(x) { return true }
-    seen[x] = true
-    const n = nodeAt(x)
-    if n is Ident { todo.push(calleeFnDeclOf(x)) }
-    if n is Call { todo.push(cwUfcsDeclOf(n.callFn)) }
-    nodeChildrenPush(x, todo)
+// Those of them that a standing refusal's call has as its one argument, and so needs at an `i32`.
+function widthsLone(): string[] {
+  const out: string[] = []
+  for d in T.diags {
+    const h = dstWideOf(dstWideLoneAt(d.tat))
+    if h != "" && !dstWideNo.has(h) && !strListHas(out, h) { out.push(h) }
   }
-  return false
+  return out
 }
 
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping

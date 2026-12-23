@@ -530,10 +530,9 @@ print(widenT({ x: 1 }))
 > body assigns to.
 
 <a id="t9-5a"></a>**T9.5a** An integer literal passed to a parameter with no annotation is an `i64`,
-where it would be an `i32`, if the body delivers the parameter to an `i64` and every other use of
-the parameter admits one. This is an exception to [T9.5](#t9-5), which leaves the parameter at its
-argument's type. A declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an
-`i32`.
+where it would be an `i32`, if the body delivers the parameter to an `i64` and no use needs the
+`i32`. This is an exception to [T9.5](#t9-5), which leaves the parameter at its argument's type. A
+declared `<T>` is bound by its call ([T9.6](#t9-6)), so its literal stays an `i32`.
 - **Literal:** a number written in the call, negated or in arithmetic over literals too. An `if` or
   `match` is not one, and neither is an expression that reads a name. A name keeps its type, a
   `const` included ([types.md §T2.4](types.md#t2-4)).
@@ -541,13 +540,12 @@ argument's type. A declared `<T>` is bound by its call ([T9.6](#t9-6)), so its l
 - **Delivered:** bound, assigned, passed or returned where an `i64` or `i64 | null` is declared,
   directly or through a binding with no annotation. Arithmetic does not count: `const b: i64 = x +
   1` and `t += x` leave `x` an `i32`. Nor does passing the parameter on to one with no annotation.
-- **A use that does not admit an `i64`:** any use an `i64` is refused at, in the body or in a
-  function it passes the parameter to: an index, a range bound, an `i32` destination or arithmetic
-  delivered to one, and an `f64` destination or arithmetic with a float ([types.md
-  §T2.6](types.md#t2-6)).
+- **Needs the `i32`:** a use that an `i64` is refused at, whether of the parameter, in the body or
+  in a function it passes the parameter to, or of the call's result: an index, a range bound, an
+  `i32` destination or arithmetic delivered to one, and an `f64` destination or arithmetic with a
+  float ([types.md §T2.6](types.md#t2-6)). So no literal is refused for the width this rule gives
+  it.
 - **Unknown callee:** a call through a parameter has no body to read, so its literal stays an `i32`.
-
-The result takes the width too, so a use of it that needs an `i32` is refused.
 
 ```vl
 function next(x) {
@@ -557,28 +555,31 @@ function next(x) {
 print(next(2147483647)) // prints 2147483648
 const k = 2147483647
 print(next(k)) // prints -2147483648
+```
+
+```vl
 function at(x) {
   const b: i64 = x
   return [10, 20][x] // an index is an i32, so `x` is one
 }
 print(at(1)) // prints 20
-```
-
-```vl
 function next(x) {
   const b: i64 = x
   return x + 1
 }
-const r: i32 = next(1) // refused: `r`: expected i32, got i64 — the conversion is lossy
+const r: i32 = next(2147483647) // the result is needed at an i32, so `x` is one
+print(r) // prints -2147483648
 ```
 
 > Why: A literal has no width of its own to keep, so it takes the one the body asks for, and
 > arithmetic on it does not wrap at 32 bits. Its kind never changes, so an integer division stays one.
+> A use that needs an `i32` wins, so no call is refused for a width that is written nowhere.
 
 > Status: partial: a delivery from an arm of an `if`, `match` or `??` does not count. A call above
-> the declaration, of a function with a declared result or through an alias, misses a destination the
-> body assigns to. A literal a function passes to itself stays an `i32`. Where one call needs the
-> `i32`, every call of the function may keep it.
+> the declaration, of a function with a declared result or through an alias, misses a destination
+> the body assigns to. A literal passed in a recursive call, direct or through another function,
+> stays an `i32`. Where one call needs the `i32`, every call of the function keeps it, and so may
+> another literal whose type must agree with that one's.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or

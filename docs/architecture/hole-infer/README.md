@@ -248,10 +248,10 @@ of its holes.
    supplies the type; a read of the field, or a declared field of another type, is refused.
 10. **An integer literal's width.** An integer literal argument binds its hole at `i64` where a
    callee's row is an `i64` or `i64 | null` ([§T9.5a](../../spec/functions.md#t9-5a)). No row
-   records a use that needs an `i32`: where refusals reach such holes, the driver compiles again
-   from the parse with all of them at `i32`, then gives them back by halves, keeping what is not
-   refused again. An error with another cause costs one compile, each hole left at `i32` about log₂
-   of the holes reached. Those holes are the one fact a compile hands the next.
+   records a use that needs an `i32`: a refused program is compiled again from its parse with fewer
+   such holes, the one fact a compile hands the next. A refused call's one argument is out at once,
+   then all are; if that is accepted, a binary search finds each hole that must stay out, in about
+   log₂ of the holes compiles.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -331,17 +331,17 @@ beside a hole, a literal or a concrete operand, computed at a pin at another wid
 spelling computes it at those operands. A join of arms over a parameter, in any join form, typed at
 an instance otherwise than the concrete join of its arms' types at that pin. An empty list a body's
 text joins, fixed by the types one call gives that body. An un-annotated binding no write can reach
-typed otherwise than its annotated `null` twin, by the spelling of its `null`. A literal argument
-left at `i32` by a refusal its own `i64` does not cause.
+typed otherwise than its annotated `null` twin, by the spelling of its `null`. A program refused
+for the `i64` a literal argument takes.
 
 ## Status
 
-Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders
-answer part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group
-of three, costs a multiple per arm; so does each lambda a group rotates beside its other parameters;
-and an un-annotated function returning a record that holds its own call never settles. The other open
-defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
+Partial. The scheme, the callee-first order and the one solver walk exist, and other deciders answer
+part of a hole's type. Step 8 has gaps: an `if` whose arms repeat arithmetic, in a group of three,
+costs a multiple per arm; so does each lambda a group rotates beside its other parameters; and an
+un-annotated function returning a record that holds its own call never settles. Step 10 tries holes
+apart, so one whose type must agree with another's may stay out. The other open defects are the
+known cases that name this mechanism: `grep -rl "^// Mechanism: hole-infer$" tests/cases/known`.
 
 ## Open questions
 
