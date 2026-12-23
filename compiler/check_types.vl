@@ -376,32 +376,42 @@ let tyStrAtoms = 1
 // so the short-circuit would skip the adoption block that records the destination rep.
 export function tyReachesEmptyHole(ty: i32): boolean {
   const seen: i32[] = []
-  return tyReachesEmptyHoleIn(ty, seen)
+  return tyReachesEmptyHoleIn(ty, seen, false)
 }
 
-// `tyReachesEmptyHole` over the types not in `seen`: one already walked held nothing, or is on a cycle.
-function tyReachesEmptyHoleIn(ty: i32, seen: i32[]): boolean {
+// `tyReachesEmptyHole`, or a collection only a default closed: what a later store still fixes.
+export function tyReachesUnwritten(ty: i32): boolean {
+  const seen: i32[] = []
+  return tyReachesEmptyHoleIn(ty, seen, true)
+}
+
+// `tyReachesEmptyHole` over the types not in `seen`, a defaulted element counting with `dflt`: one
+// already walked held nothing, or is on a cycle.
+function tyReachesEmptyHoleIn(ty: i32, seen: i32[], dflt: boolean): boolean {
   if ty < 0 || i32ListHas(seen, ty) { return false }
   seen.push(ty)
   const t = tyAt(ty)
   return match t {
     TyArray => {
-      if tyElemOpen(t) { return true }
-      tyReachesEmptyHoleIn(tyElemOf(t), seen)
+      if tyElemOpen(t) || dflt && openElemIs(tyElemRaw(t)) { return true }
+      tyReachesEmptyHoleIn(tyElemOf(t), seen, dflt)
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) { return true }
-      tyReachesEmptyHoleIn(tyValOf(t), seen)
+      if dflt && (openElemIs(tyKeyRaw(t)) || openElemIs(tyValRaw(t))) {
+        return true
+      }
+      tyReachesEmptyHoleIn(tyValOf(t), seen, dflt)
     }
     TyObj => {
       let i = 0
       while i < t.objFieldTypes.length {
-        if tyReachesEmptyHoleIn(t.objFieldTypes[i], seen) { return true }
+        if tyReachesEmptyHoleIn(t.objFieldTypes[i], seen, dflt) { return true }
         i = i + 1
       }
       false
     }
-    TyNullable => tyReachesEmptyHoleIn(t.nInner, seen)
+    TyNullable => tyReachesEmptyHoleIn(t.nInner, seen, dflt)
     // A union is not descended: the adoption it gates re-stamps a field, never a member.
     TyPrim | TyFunc | TyUnion | TyNeg | TyVar | TyLit | TyErr => false
   }
