@@ -231,11 +231,11 @@ of its holes.
    name and base (`compiler/check_coal.vl:hdMintNamed`), and one substitution answers each hole
    once (`compiler/check_relate_core.vl:substHoleTy`). A binding that puts a call inside its own
    shape (`g(g(x))` at `x := g(g(x))`, as a recursion handing it on binds it) closes on no shape,
-   so the call stays the variable it is (`shapeNests`). The rows a recursion group's calls hand on
-   are a finite set unless a parameter grows in itself, and a finite set nests no deeper than the
-   group's deepest arguments together: a deeper row is not handed on
-   (`compiler/check_assignable.vl:instGroupChecked`). A recursion whose bindings grow has no finite
-   set of instances: `pgrRefusals` refuses it by name, and nothing composes its instances.
+   so the call stays the variable it is (`shapeNests`). A finite set of the rows a recursion
+   group's calls hand on nests no deeper than the group's deepest arguments together, so a deeper
+   row is not handed on (`compiler/check_assignable.vl:instGroupChecked`): one of a parameter read
+   ever deeper (`x.next`) is judged at each instance, and a parameter growing in itself has no
+   finite set of instances, so `pgrRefusals` refuses it by name and nothing composes them.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
