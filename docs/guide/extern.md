@@ -6,11 +6,10 @@ declaration has no body. If the host does not supply the function, the module fa
 and the error names what is missing.
 
 ```vl
-extern function nowMillis(): i64
+extern function canvasWidth(): i32
 extern function drawRect(x: i32, y: i32, w: i32, h: i32): void
 
-drawRect(0, 0, 10, 10)
-print(nowMillis() > 0)
+drawRect(0, 0, canvasWidth(), 10)
 ```
 
 You need no flag and no manifest file. An extern may sit in any module. The compiler puts
@@ -154,15 +153,14 @@ await load(bytes, {
 **Without the loader.** A compiled module has two import namespaces:
 
 * `extern` holds your externs.
-* `imports` holds the `__print_*__` functions that `print` calls. The module declares only the
-  ones it uses.
+* `imports` holds the `__print_*__` functions that `print` calls, and `__trap_flush__`.
 
-`WebAssembly.Module.imports(module)` lists them all. At this level a string, a list or a record
-is an opaque reference, and a `boolean` is 0 or 1.
+`WebAssembly.Module.imports(module)` lists the ones this module needs. At this level a string, a
+list or a record is an opaque reference, and a `boolean` is 0 or 1.
 
-**Wire up the print functions to see why a module trapped.** A failed runtime check, such as
-a failed `as!` cast, writes its reason through the same `__print_*__` functions and then
-traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
+**Wire up `__trap_flush__` to see why a module trapped.** A failed runtime check, such as a failed
+`as!` cast, sends its reason one byte at a time to `__print_char__`, calls `__trap_flush__` and
+then traps. If your host stubs them out, you see only the engine's `RuntimeError: unreachable`.
 
 A VL module's `export function f(a: i32): void` is a wasm function with no result. So a unit
 built separately can use it to satisfy its own `extern function f(a: i32): void`. You can link
