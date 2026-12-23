@@ -491,8 +491,6 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
   - `compiler/check_hole_links.vl:instOpenTy`: an unwritten collection's type.
   - `compiler/check_relate_core.vl:bindExplicitTyArgs` and `compiler/check_call_bounds.vl:tyArgsInstTy`:
     explicit type arguments.
-  - `compiler/check_types.vl:genAppRecord`: the generic application a type is, one row per type, read
-    by `compiler/check_types.vl:genAppRowOf`.
 - **Readers** (consume it):
   - `compiler/inst_ty.vl:tyAt` and `tyAtIn`: a node's type at an instance, bare or in a frame;
     `compiler/check_hole_links.vl:unwrittenMark` whether it is an unwritten collection's.
