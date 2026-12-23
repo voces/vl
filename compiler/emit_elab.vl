@@ -66,6 +66,7 @@ import {
   instCreditReset,
   instCreditsRunHook,
   instMakerKeyHook,
+  instOnce,
   instRetLamSigHook,
 } from "./inst_credit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
@@ -4610,7 +4611,6 @@ function elabResultNow(k: i32): i32 {
   const was = ekResult
   const wasBy = ekByValues
   ekResult = []
-  ekLiveOpen = []
   ekByValues = []
   while ekResult.length < ekDecl.length {
     ekResult.push(0 - 2)
@@ -16810,14 +16810,14 @@ export function elabRetOf(k: i32): i32 {
   }
   if r < 0 { r = elabSubstClosed(f.fnRet, k) }
   if r < 0 { r = elabRetOfValues(k) }
-  if r < 0 { r = elabRetOfLive(k) }
+  if r < 0 { r = instOnce(k, elabRetOfLive) }
   if r < 0 { r = elabKeyResultOf(k) }
   if r < 0 { return -1 }
   // An un-annotated result is the instance's own values where the template's cannot take them:
   // a union they widen it to (a `??` defaulting to the instance's record), or closed values a
   // closed template result cannot be assigned. A template result that holds them stays,
   // and so does one whose live values leave out a dead arm's (`elabRetOfLive`).
-  const own = if elabRetOfLive(k) >= 0 { -1 } else { elabValuesResultOf(ekDecl[k], k) }
+  const own = if instOnce(k, elabRetOfLive) >= 0 { -1 } else { elabValuesResultOf(ekDecl[k], k) }
   const closed = !tyHasTyVar(f.fnRet) && elabTyClosed(own)
   if own >= 0 && (elabTyWidensTo(r, own) || closed && !assignable(own, r)) {
     r = own
@@ -16863,9 +16863,8 @@ export function elabTyWidensTo(r: i32, w: i32): boolean {
 // The closed type instance `k`'s live returned values agree on, read through a returned `if`'s or
 // `match`'s arms, where it leaves out one in an arm its re-check found dead or typed `never` there:
 // a call through a parameter bound at `null` returns nothing. -1 where it leaves none
-// out, one stays open or two disagree, and where a returned call asks for `k`'s result again.
+// out, one stays open or two disagree.
 function elabRetOfLive(k: i32): i32 {
-  if i32ListHas(ekLiveOpen, k) { return -1 }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) || dn.fnBody < 0 { return -1 }
   const vs: i32[] = []
@@ -16874,9 +16873,7 @@ function elabRetOfLive(k: i32): i32 {
   let dropped = false
   for v0 in vs {
     for v in valueTailLeaves(v0) {
-      ekLiveOpen.push(k)
       const vt = if elabDeadAt(v, k) { TY_NEVER } else { elabEmitNodeTy(v, k) }
-      ekLiveOpen.pop()
       dropped = dropped || vt == TY_NEVER
       if vt == TY_NEVER { continue }
       if vt < 0 || !elabTyClosed(vt) || tyHasTyVar(vt) { return -1 }
@@ -16886,9 +16883,6 @@ function elabRetOfLive(k: i32): i32 {
   }
   return if dropped { t } else { -1 }
 }
-
-// The keys `elabRetOfLive` is reading, innermost last.
-let ekLiveOpen: i32[] = []
 
 // Each key's result where its returned values are calls whose reached keys' results close, the
 // one writer `elabKeyResultsSettle` fills after `elabRun`. The lattice per key only rises:
