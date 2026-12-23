@@ -24,7 +24,7 @@ unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same ta
 
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
-`js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds; the shim's
+`js_engine.rs`. The host agreement test and the engine test refuse a name only one side holds; the shim's
 `withheld` set (the `__wasm_*` rows) counts as held, and the shim serves the loader every row but
 those, so the loader refuses a `std:wasm` module at load. The plain JS loader (`runtime/loader.js`)
 serves the two `std:io` rows: `__io_write__` on its line sinks and `__io_read__` from its `stdin`
@@ -43,7 +43,7 @@ value the block cannot carry before the host sees it, so every host reads the sa
 
 ## Gaps
 
-- `floor_drift` checks names only; a row's permission entry in `NEEDS` and `deno_permissions` is
+- The host agreement test checks names only; a row's permission entry in `NEEDS` and `deno_permissions` is
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
