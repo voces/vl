@@ -93,7 +93,7 @@ baseline tier for its whole life.
   its innermost loops in place on every engine, so the one build whose engine is known to be wasmtime does not chunk
   and no other build takes an engine flag. What a built module still costs wasmtime is in the gaps
   below.
-  `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.
+  `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_FLAT`, not a consumer opt-out.
 
 ## Entry points
 

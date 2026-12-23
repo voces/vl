@@ -1,6 +1,6 @@
 // The JS hosts' half of `-O` (L10): the compiler runs every step (`compiler/opt_pipe.vl`)
 // and this file only answers its requests, as `opt_pipeline` in `scripts/vl-host/src/main.rs`
-// does natively — validate through the engine, print, and run binaryen through binaryen.js.
+// does natively — validate through the engine and run binaryen through binaryen.js.
 // No compiler logic lives here: the argv binaryen runs is the compiler's, interpreted with
 // `wasm-opt`'s own rules, so a JS-host `-O` build is byte-identical to a native one.
 // Not served: `--source-map` (binaryen.js cannot read an input map) and the dump requests.
@@ -23,10 +23,6 @@ export type OptOptions = {
   lowMemoryUnused?: number;
   /** Extra `optPipeStart` option bits (`O_*` in `compiler/opt_pipe.vl`), as the env adds natively. */
   bits?: number;
-  /** `$VL_INLINE_FAULT`. */
-  inlineFault?: number;
-  /** Where a PRINT request's text goes (natively, stderr). */
-  print?: (text: string) => void;
 };
 
 // The features native `wasm-opt` runs with: binaryen's defaults plus `BINARYEN_FEATURES`.
@@ -220,7 +216,6 @@ export const optimizeModule = (
   bytes: Uint8Array,
   opts: OptOptions = {},
 ): Uint8Array => {
-  const print = opts.print ?? ((t: string) => console.error(t));
   const bits = (opts.bits ?? 0) | (opts.names ? 2048 : 0) | (opts.stableLayout ? 4096 : 0);
   const argv = (): string[] => {
     fn(exp, "optPipeArgv")();
@@ -239,7 +234,6 @@ export const optimizeModule = (
     opts.release ? 3 : 1,
     opts.lowMemoryUnused ?? 0,
     bits,
-    opts.inlineFault ?? 0,
   );
   let inputValid: boolean | undefined;
   for (;;) {
@@ -248,10 +242,6 @@ export const optimizeModule = (
     switch (rq) {
       case 0:
         return runWasmOpt(b, data, argv());
-      case 1:
-        print(new TextDecoder().decode(data));
-        answer = 0;
-        break;
       case 2: {
         const err = validationError(data);
         if (err !== undefined) stage(exp, new TextEncoder().encode(err));
@@ -263,7 +253,6 @@ export const optimizeModule = (
         answer = inputValid ? 1 : 0;
         break;
       case 4:
-      case 5:
       case 6:
       case 7:
       case 8:

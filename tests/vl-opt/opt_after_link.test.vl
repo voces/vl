@@ -10,16 +10,16 @@
 //      at those sites, and the artifact key carries the flavour (§13). A new reader is a new
 //      decision the key has to name, so the list is exhaustive and this test says which moved.
 //   3. The map-delete bit is written only by its merge and reset.
-//   4. The host calls the chain once per `-O` / `-O3` build and never on a plain one. The
-//      multi-value step prints its header once per chain run under `$VL_MV_EXPLAIN`.
+//   4. The chain runs once per `-O` / `-O3` build and never on a plain one: a build with an
+//      empty compile cache traces one `-O miss` per chain run.
 
 import { fail, it } from "std:test"
-import { IoError, listDir, readTextFile, writeTextFile } from "std:fs"
-import { ProcessOutput, runProgramWith } from "std:process"
+import { IoError, listDir, readTextFile } from "std:fs"
 import { includes, sorted } from "std:array"
-import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
-import { decodeUtf8Lossy } from "std:utf8"
-import { binaryen, env, scratchDir, writeIn } from "../vl/support/harness"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+import { binaryen, env, writeIn } from "../vl/support/harness"
+import { set } from "../vl/support/cache"
+import { cc, setupCc } from "../vl/support/ccache"
 
 type Src = { name: string, text: string }
 
@@ -306,40 +306,20 @@ it("opt-after-link: gMapDeletes is written only by its merge and reset", () => {
 })
 
 const PROGRAM = "function main() {\n  const m: { [string]: i32 } = Map()\n  m[\"a\"] = 1\n  print(m[\"a\"] ?? 0)\n}\nmain()\n"
-const HEADER = "mv-explain: writes are charged"
 
-// The number of chain runs `vl build <flags>` of a map program reports on stderr.
-function chainRuns(dir: string, flags: string[]): i32 {
-  const src = writeIn(dir, "p.vl", PROGRAM)
-  const args = ["build", src]
+// The number of chain runs `vl build <flags>` of a map program traces.
+function chainRuns(label: string, flags: string[]): i32 {
+  const s = setupCc("opt-after-link-" + label)
+  writeIn(s.p, "p.vl", PROGRAM)
+  const args = ["build", "p.vl"]
   for f in flags { args.push(f) }
   args.push("-o")
-  args.push(dir + "/p.wasm")
-  args.push("--compiler")
-  args.push(env("VL_COMPILER_WASM"))
-  const r = runProgramWith(
-    env("VL_BIN"),
-    args,
-    {
-      cwd: null,
-      stdin: null,
-      // A cache hit would skip the chain this counts.
-      env: [
-        { name: "VL_NO_CACHE", value: "compile" },
-        { name: "VL_NO_CACHE", value: "compile" },
-        { name: "VL_MV_EXPLAIN", value: "1" },
-        { name: "VL_WASM_OPT", value: binaryen("wasm-opt") },
-      ],
-    },
-  )
-  if r is IoError { fail("could not start vl: " + r.msg) }
-  const err = decodeUtf8Lossy(r.stderr)
-  if r.code != 0 {
-    fail("vl build " + join(flags, " ") + " exited \{r.code}: " + err)
-  }
+  args.push("p.wasm")
+  const r = cc(args, s.p, [set("VL_WASM_OPT", binaryen("wasm-opt"))])
+  if r.code != 0 { fail("vl build " + label + " exited \{r.code}") }
   let n = 0
-  for l in split(err, "\n") {
-    if startsWith(l, HEADER) { n = n + 1 }
+  for l in r.trace {
+    if l == "-O miss" { n = n + 1 }
   }
   return n
 }
@@ -348,17 +328,8 @@ function chainCase(label: string, flags: string[], want: i32) {
   it(
     "opt-after-link: vl build " + label + " runs the -O chain \{want} time(s)",
     () => {
-      const got = chainRuns(
-        scratchDir("opt-after-link-" + toLabel(flags)),
-        flags,
-      )
-      if got != want {
-        fail(
-          "want \{want} chain run(s), got \{got} (\""
-            + HEADER
-            + "\" lines on stderr)",
-        )
-      }
+      const got = chainRuns(toLabel(flags), flags)
+      if got != want { fail("want \{want} chain run(s), got \{got}") }
     },
   )
 }

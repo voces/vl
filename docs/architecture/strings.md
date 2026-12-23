@@ -36,6 +36,7 @@ guard where `irBce` proved it; a loop's header hoist declines a split view, whos
 locals already.
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
+ordering (`compiler/ir_helper.vl:irStrOrderFnCode`, one signed answer `<`, `>`, `<=` and `>=` each test),
 two-part concat, substring search, the byte view and its inverse, and the literal fill are shared
 helpers written once as IR in `ir_helper.vl` and lowered by `irLowerHelper` into the code
 section's helper slots. Hash is FNV-1a over the view's bytes, memoised in the header; equality
