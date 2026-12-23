@@ -70,7 +70,8 @@ import {
   mkNum,
   mkStr,
   nodeAt,
-  nodeToks,
+  nodeTokOf,
+  nodeTokSet,
   nodeValueSpineChildren,
   setTokText,
   stmtAlwaysExits,
@@ -634,32 +635,25 @@ function jwKeyRoot(key: string): string {
   return key
 }
 
-function jwSetTok(ix: i32, tok: i32): i32 {
-  if ix >= 0 {
-    if ix < nodeToks.length { nodeToks[ix] = tok }
-  }
-  return ix
-}
-
 // A fresh copy of a place expression — the builder call needs its own subtree,
 // because the original is now the predicate call's argument.
 function jwCopyPlace(ix: i32, tok: i32): i32 {
   if ix < 0 { return -1 }
   const n = nodeAt(ix)
   return match n {
-    Ident => jwSetTok(mkIdent(n.identName, n.pos), tok)
+    Ident => nodeTokSet(mkIdent(n.identName, n.pos), tok)
     Paren => jwCopyPlace(n.parInner, tok)
     Member => {
       const b = jwCopyPlace(n.memObj, tok)
       if b < 0 { return -1 }
-      jwSetTok(mkMember(b, n.memProp, n.pos), tok)
+      nodeTokSet(mkMember(b, n.memProp, n.pos), tok)
     }
     Index => {
       const a = jwCopyPlace(n.idxArr, tok)
       if a < 0 { return -1 }
       const i = jwCopyIndex(n.idxIndex, tok)
       if i < 0 { return -1 }
-      jwSetTok(mkIndex(a, i, n.pos), tok)
+      nodeTokSet(mkIndex(a, i, n.pos), tok)
     }
     // Not a place `jwPlaceKey` spells.
     NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
@@ -670,9 +664,9 @@ function jwCopyIndex(ix: i32, tok: i32): i32 {
   if ix < 0 { return -1 }
   const n = nodeAt(ix)
   return match n {
-    NumLit => jwSetTok(mkNum(n.numText, n.pos), tok)
-    StrLit => jwSetTok(mkStr(n.strText, n.pos), tok)
-    Ident => jwSetTok(mkIdent(n.identName, n.pos), tok)
+    NumLit => nodeTokSet(mkNum(n.numText, n.pos), tok)
+    StrLit => nodeTokSet(mkStr(n.strText, n.pos), tok)
+    Ident => nodeTokSet(mkIdent(n.identName, n.pos), tok)
     // Not an index `jwIndexKey` spells.
     CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
   }
@@ -929,7 +923,7 @@ function jwFirstTok(ix: i32): i32 {
       // Any other node is the target's root, so its token starts the target.
       NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
     }
-    if next < 0 { return nodeToks[cur] }
+    if next < 0 { return nodeTokOf(cur) }
     cur = next
   }
   return -1
@@ -955,10 +949,10 @@ function jwCutTok(ix: i32, key: string, root: string): i32 {
   const n = nodeAt(ix)
   if n is FuncDecl { return -1 }
   if n is Call && jwMethodWritesThrough(n, key) { return jwFirstTok(n.callFn) }
-  if n is Call && jwCallRetires(ix, key, root) { return nodeToks[ix] }
+  if n is Call && jwCallRetires(ix, key, root) { return nodeTokOf(ix) }
   if n is BinExpr && n.binOp == "=" {
     const lk = jwPlaceKey(n.binLeft)
-    if lk == key || lk == root { return nodeToks[ix] + 1 }
+    if lk == key || lk == root { return nodeTokOf(ix) + 1 }
     if jwWritesThrough(n.binLeft, key) { return jwFirstTok(n.binLeft) }
   }
   let best = -1
@@ -1004,11 +998,11 @@ function jwSubstBefore(ix: i32, key: string, name: string, cut: i32) {
   const root = jwKeyRoot(key)
   if jwIsWriter(ix, key, root) { return 0 }
   if nodeAt(ix) is FuncDecl {
-    if nodeToks[ix] < cut { jwSubst(ix, key, name) }
+    if nodeTokOf(ix) < cut { jwSubst(ix, key, name) }
     return 0
   }
   if jwPlaceKey(ix) == key {
-    if nodeToks[ix] < cut { arenaSetNode(ix, { identName: name, pos: -1 }) }
+    if nodeTokOf(ix) < cut { arenaSetNode(ix, { identName: name, pos: -1 }) }
     return 0
   }
   const n = nodeAt(ix)
@@ -1103,9 +1097,9 @@ function jwBindAfterGuard(
   }
   const cp = jwCopyPlace(recvIx, tok)
   if cp < 0 { return false }
-  const gid = jwSetTok(mkIdent(jwWalkerName(k), -1), tok)
-  const gcall = jwSetTok(mkCall(gid, [cp], -1), tok)
-  const letIx = jwSetTok(mkLet("const", vname, -1, gcall, -1), tok)
+  const gid = nodeTokSet(mkIdent(jwWalkerName(k), -1), tok)
+  const gcall = nodeTokSet(mkCall(gid, [cp], -1), tok)
+  const letIx = nodeTokSet(mkLet("const", vname, -1, gcall, -1), tok)
   return jwInsertStmt(blk, at + 1, letIx)
 }
 
@@ -1181,22 +1175,22 @@ function jwWrapOperand(
   jwVarCtr = jwVarCtr + 1
   const vname = "__vljv" + i32ToStr(jwVarCtr)
   jwVarPlaceOf[vname] = key
-  const thenB = jwSetTok(mkBlock([b.binRight], -1), tok)
+  const thenB = nodeTokSet(mkBlock([b.binRight], -1), tok)
   if jwSubstScoped(thenB, key, jwKeyRoot(key), vname) == JW_FAILED {
     return false
   }
   const cp = jwCopyPlace(recvIx, tok)
   if cp < 0 { return false }
-  const gid = jwSetTok(mkIdent(jwWalkerName(k), -1), tok)
-  const gcall = jwSetTok(mkCall(gid, [cp], -1), tok)
+  const gid = nodeTokSet(mkIdent(jwWalkerName(k), -1), tok)
+  const gcall = nodeTokSet(mkCall(gid, [cp], -1), tok)
   if (
-    !jwPrependStmt(thenB, jwSetTok(mkLet("const", vname, -1, gcall, -1), tok))
+    !jwPrependStmt(thenB, nodeTokSet(mkLet("const", vname, -1, gcall, -1), tok))
   ) {
     return false
   }
-  const elseB = jwSetTok(mkBlock([jwSetTok(mkBool(0, -1), tok)], -1), tok)
-  const cond = jwSetTok(mkBool(1, -1), tok)
-  const wrapped = valueIfAdd(jwSetTok(mkIf(cond, thenB, elseB, b.pos), tok))
+  const elseB = nodeTokSet(mkBlock([nodeTokSet(mkBool(0, -1), tok)], -1), tok)
+  const cond = nodeTokSet(mkBool(1, -1), tok)
+  const wrapped = valueIfAdd(nodeTokSet(mkIf(cond, thenB, elseB, b.pos), tok))
   arenaSetNode(
     bin,
     {
@@ -1275,7 +1269,7 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
   const n = nodeAt(siteIx)
   if n is IsExpr {
     const recvIx = n.isObj
-    const tok = nodeToks[siteIx]
+    const tok = nodeTokOf(siteIx)
     const arm = jwArmBlockOf(siteIx)
     const key = jwPlaceKey(recvIx)
     let armRan = JW_RAN
@@ -1290,11 +1284,11 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
       if armRan == JW_FAILED { return "internal: deep `is` arm is not a block" }
       const cp = jwCopyPlace(recvIx, tok)
       if cp < 0 { return "internal: deep `is` receiver has no copyable place" }
-      const gid = jwSetTok(mkIdent(jwWalkerName(k), -1), tok)
+      const gid = nodeTokSet(mkIdent(jwWalkerName(k), -1), tok)
       const gargs: i32[] = []
       gargs.push(cp)
-      const gcall = jwSetTok(mkCall(gid, gargs, -1), tok)
-      const letIx = jwSetTok(mkLet("const", vname, -1, gcall, -1), tok)
+      const gcall = nodeTokSet(mkCall(gid, gargs, -1), tok)
+      const letIx = nodeTokSet(mkLet("const", vname, -1, gcall, -1), tok)
       if !jwPrependStmt(arm, letIx) {
         return "internal: deep `is` arm is not a block"
       }
@@ -1315,7 +1309,7 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
         }
       }
     }
-    const fid = jwSetTok(mkIdent(jwPredName(k), n.pos), tok)
+    const fid = nodeTokSet(mkIdent(jwPredName(k), n.pos), tok)
     const args: i32[] = []
     const copyArm = jwSiteArmOf(siteIx)
     // The arm's reads after the cut are the original's, which the test leaves at its tree's
@@ -1329,8 +1323,8 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
       const cp = jwCopyPlace(recvIx, tok)
       if cp < 0 { return "internal: deep `is` receiver has no copyable place" }
       args.push(cp)
-      const pc = jwSetTok(mkCall(fid, args, n.pos), tok)
-      const pin = jwSetTok(mkIsExpr(recvIx, jwArmSpell(copyArm), n.pos), tok)
+      const pc = nodeTokSet(mkCall(fid, args, n.pos), tok)
+      const pin = nodeTokSet(mkIsExpr(recvIx, jwArmSpell(copyArm), n.pos), tok)
       repl = nodeAt(mkBinary("&&", pc, pin, n.pos))
     } else {
       args.push(recvIx)
